@@ -1,6 +1,6 @@
 // What the IDE drawer works out from the core's views before it draws: no elements and no commands.
 
-import { treeOf } from "../work/model.js";
+import { treeOf } from "./old_work.js";
 
 /**
  * `ui.ide_tab` of each tab. The Explorer has another name too, "explorer": with that one the overlays turn

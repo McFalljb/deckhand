@@ -3,7 +3,7 @@
 
 import { CommandPalette, PaletteState } from "deckhand-ui";
 
-/** @typedef {{ id: string, label: string, section: string, detail?: string, disabled?: boolean, on: (cx: any) => void }} Item */
+/** @typedef {{ id: string, label: string, section: string, detail?: string, disabled?: boolean, on: (cx: import("gpui-kit").Context) => void }} Item */
 
 export class Menus {
   /** In the view's `init`. */

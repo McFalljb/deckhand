@@ -1,5 +1,5 @@
 // Settings on the new core: its frame, its search, its switches, its forms and what comes late. (What draws them:
-// settings_core.ts. What is true of all pages while some are on the old core: settings_old.test.ts.)
+// settings_core.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import type { SettingRef } from "../../../schema/v2/protocol.gen.js";
@@ -425,7 +425,7 @@ describe("the switches", () => {
 
   test("each shows what the core has, and sends a command that the core takes", async () => {
     await open();
-    expect(Object.keys(SWITCHES).filter((id) => id !== "pi_ext_memory").sort()).toEqual(Object.keys(SENT).sort());
+    expect(Object.keys(SWITCHES).sort()).toEqual(Object.keys(SENT).sort());
     for (const [id, [now, command]] of Object.entries(SENT)) {
       expect([id, on(id), disabled(id)]).toEqual([id, now, false]);
       sent.length = 0;
@@ -442,7 +442,7 @@ describe("the switches", () => {
     expect([on("web_access"), disabled("web_access"), hint("web_access").split(" · ")[0]]).toEqual([false, true, "Not read yet"]);
     await start();
     await open();
-    expect([disabled("pi_ext_memory"), disabled("web_access"), hint("web_access")]).toEqual([true, false, described("web_access").hint]);
+    expect([disabled("web_access"), hint("web_access")]).toEqual([false, described("web_access").hint]);
     show({ settings: { extensions: [], choices: [], choices_problem: "choices.json: line 3" } });
     await settle();
     expect([hint("pi_ext_shell").split(" · ")[0], hint("codex_full_access").split(" · ")[0], disabled("codex_full_access")]).toEqual(["Not available yet", "Could not be read", true]);
@@ -647,7 +647,7 @@ describe("what is worked out", () => {
     expect([Object.keys(SHOWN.set).sort(), Object.keys(SHOWN.view).sort()]).toEqual([names.sort(), fields.sort()]);
     // … that a search finds, on a page there is
     const found = new Map<string, { label: string; place: string }>(index().map((one: { id: string; label: string; place: string }) => [one.id, one]));
-    for (const id of [...Object.values(SHOWN.set), ...Object.values(SHOWN.view), ...Object.keys(SWITCHES).filter((id) => id !== "pi_ext_memory")] as string[])
+    for (const id of [...Object.values(SHOWN.set), ...Object.values(SHOWN.view), ...Object.keys(SWITCHES)] as string[])
       expect([id, Boolean(found.get(id)?.label), PAGES.some(([page]: string[]) => page === found.get(id)?.place.split(".")[0])]).toEqual([id, true, true]);
     for (const { id, hint, place } of index()) if (id && described(id).hint === hint) expect([id, placeFor(id)?.page]).toEqual([id, place.split(".")[0]]);
     expect([found.get(SHOWN.set.stall_minutes)!.place, SHOWN.view.plugins_paused, SHOWN.view.memory_links]).toEqual(["tools.3", "mods-paused", "memory-links"]);

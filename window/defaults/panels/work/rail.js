@@ -1,66 +1,83 @@
 // The agent sidebar while it is shut: a slim column at the right edge of the session, with what waits in
 // it for this session alone. It is the work's own, so a page over the work (Jobs, Mods, Atlas) covers it.
+// What it counts is what the sidebar shows (../inspector/model.js).
 
 import { Icon, Panel, Row, Stack, Text, Tooltip } from "deckhand-ui";
 import { run } from "deckhand";
-import { agentsOf, clock, crewOf, crewState, currentSession, entriesOf, inFront, isDone, kindOf, panelKind, shellFacts, shellsOf } from "./rail_model.js";
-import { send } from "./send.js";
+import { agentRowsOf, agentTabsOf, clock, crewOf, crewState, inFront, shellState, shellsOf } from "../inspector/model.js";
+import { sessionOf, shownId } from "./model.js";
+import { may, send } from "./send.js";
+
+/** @import { NoticeRow } from "../../lib/protocol.gen.js" */
+/** @import { DeckhandState } from "../../lib/store.js" */
 
 const WIDTH = 48;
 /** How many of the session's notifications the bell lists. */
 const LISTED = 20;
 
-const noticesOf = (s, id) => (s.notifications.items ?? []).filter((one) => one.session === id);
+/** What a notification is of, and one of a job by how that ended. @type {Partial<Record<string, string>>} */
+const KINDS = { finished: "Finished", waiting: "Needs you", error: "Error", exited: "Exited", service: "Service", plugin: "Mod", agent: "Agent" };
+const JOBS = { finished: "Job finished", needs_user: "Job needs you", failed: "Job failed" };
+/** @param {NoticeRow} notice */
+const kindOf = ({ kind, ended = "finished" }) => (kind === "job" ? JOBS[ended] : KINDS[kind]) ?? "Notification";
 
-/** What the rail counts, flat for `shallow`; null while the agent sidebar is open, or there is no session. */
+/** @param {DeckhandState} s @returns {NoticeRow[]} */
+const noticesOf = (s) => (s.views.notifications?.rows ?? []).filter((one) => one.session === shownId(s));
+
+/** What the rail counts, flat for `shallow`; null while the agent sidebar is open, or there is no session. @param {DeckhandState} s */
 export function railOf(s) {
-  const id = currentSession(s);
-  if (s.desk.right_open === true || !id) return null;
-  const agents = agentsOf(s);
-  const front = s.desk.current_session === id ? s.desk.active_tab : s.sessions.open?.find((one) => one.id === id)?.active_tab;
-  const panels = inFront(agents, front).flatMap((agent) => agent.panels ?? []);
-  const of = (kind) => panels.filter((panel) => panelKind(panel) === kind);
-  const todos = of("todos").flatMap(entriesOf);
-  const runs = of("crew").flatMap((panel) => crewOf(panel).runs).map(({ row }) => crewState(row)[0]);
-  const shells = of("shells").flatMap((panel) => shellsOf(panel).shells).map((entry) => shellFacts(entry).tone);
+  const session = sessionOf(s);
+  if (s.views.navigation?.right_open !== false || !session) return null;
+  const rows = agentRowsOf(s);
+  const agents = Object.values(agentTabsOf(s)).flatMap(({ tab, shows }) => (shows.kind === "agent" ? [{ tab, shows, row: rows[shows.agent] }] : []));
+  const front = inFront(agents, session.front);
+  const todos = front.flatMap(({ shows }) => shows.todos ?? []);
+  const crew = front.flatMap(({ row }) => crewOf(row, rows)).map((one) => crewState(one)[0]);
+  const shells = front.flatMap(({ row }) => shellsOf(row)).map((one) => shellState(one)[0]);
+  const how = (all, tone) => all.filter((one) => one === tone).length;
   return {
-    unread: noticesOf(s, id).filter((one) => !one.read).length,
-    asks: agents.flatMap((agent) => agent.action_items ?? []).filter((item) => item.status === "open").length,
+    unread: noticesOf(s).filter((one) => !one.read).length,
+    asks: agents.flatMap(({ shows }) => shows.action_items ?? []).filter(({ state }) => state.state === "open").length,
     todos: todos.length,
-    done: todos.filter(({ row }) => isDone(row)).length,
-    crew: runs.length,
-    working: runs.filter((tone) => tone === "info").length,
-    waiting: runs.filter((tone) => tone === "warning").length,
+    done: todos.filter(({ state }) => state === "done").length,
+    crew: crew.length,
+    working: how(crew, "info"),
+    waiting: how(crew, "warning"),
     shells: shells.length,
-    running: shells.filter((tone) => tone === "info").length,
+    running: how(shells, "info"),
   };
 }
 
-/** What the bell offers: this session's notifications, newest first, then all there are. @returns {import("./menu.js").Item[]} */
+/** What the bell offers: this session's notifications, newest first, then all there are. @param {DeckhandState} s @returns {import("./menu.js").Item[]} */
 export function railNotices(s) {
   const section = "This session";
-  const own = noticesOf(s, currentSession(s)).slice(0, LISTED);
-  const items = own.map((one) => ({
-    id: `notice-${one.id}`,
-    label: one.title || kindOf(one)[1],
-    section,
-    detail: [!one.read && "Unread", kindOf(one)[1], clock(one.at)].filter(Boolean).join(" · "),
-    on: () => {
-      if (!one.read) void send({ type: "notifications_mark_read", id: one.id });
-      if (one.tab) void send({ type: "focus_tab", tab_id: one.tab });
-    },
-  }));
-  const none = { id: "none", label: "No notifications from this session", section, disabled: true, on: () => {} };
+  const items = noticesOf(s).toSorted((a, b) => b.at - a.at).slice(0, LISTED).map((one) => {
+    const tab = s.views.tabs?.[one.tab] ? one.tab : undefined;
+    const [marks, goes] = [!one.read && may("notice.mark_read", s), Boolean(tab) && may("tab.focus", s)];
+    return {
+      id: `notice-${one.notice}`,
+      label: one.title || kindOf(one),
+      section,
+      detail: [!one.read && "Unread", kindOf(one), clock(one.at)].filter(Boolean).join(" · "),
+      disabled: !marks && !goes,
+      on: () => {
+        if (marks) void send({ type: "notice.mark_read", which: { notice: one.notice } });
+        if (goes) void send({ type: "tab.focus", tab });
+      },
+    };
+  });
+  const none = { id: "none", label: s.views.notifications ? "No notifications from this session" : "Its notifications are not read yet", section, disabled: true, on: () => {} };
   return [...(items.length > 0 ? items : [none]), { id: "all", label: "All notifications…", section: "Deckhand", on: () => run("notifications") }];
 }
 
 /** @param {NonNullable<ReturnType<typeof railOf>>} at @param {() => void} bell */
 export function rail(at, bell) {
   const open = () => run("toggle_right");
-  /** @type {(id: string, icon: string, label: string, count: string | number, ink: any, go: () => void) => any} */
+  /** @param {string} id @param {string} icon @param {string} label @param {string | number} count @param {"accent" | "info" | "secondary" | "warning"} ink @param {() => void} go */
   const item = (id, icon, label, count, ink, go) =>
     Tooltip.new(label).child(
       Row.new()
+        .id(id)
         .justify("center")
         .inset("sm")
         .label(label)

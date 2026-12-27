@@ -2,38 +2,16 @@
 
 import { Badge, BrandMark, Button, Card, EmptyState, Icon, IconButton, Row, ScrollArea, Section, Stack, StatusPill, Text } from "deckhand-ui";
 import { run, setUi } from "deckhand";
-import { harnessOf, iconOf, sessionOf, statusOf } from "./model.js";
-import { reopen, send } from "./send.js";
+import { may, send } from "./send.js";
+
+/** @import { SessionId } from "../../lib/protocol.gen.js" */
+/** @import { deckOf } from "./model.js" */
 
 const GROUPS = [["needs", "Needs you"], ["working", "Working"], ["other", "Other sessions"]];
-const NONE = Object.freeze([]);
-
-/** What a card says of each session, flat; nothing while a session is on screen. */
-export function deckOf(s) {
-  if (sessionOf(s)) return NONE;
-  const { items = [], machines = [] } = s.workspaces;
-  return (s.sessions.open ?? NONE).filter((one) => !one.home).map((one) => {
-    const project = items.find(({ id }) => id === one.project);
-    const machine = one.machine ? machines.find(({ no }) => no === one.machine)?.name : "";
-    const [tone, status] = statusOf(one);
-    return {
-      id: one.id,
-      title: one.title || "Untitled session",
-      icon: iconOf({ kind: one.agent, harness: harnessOf(one) }),
-      place: [!project || project.group === "chats" ? "Chats" : project.name || project.label, machine].filter(Boolean).join(" · "),
-      group: one.waiting || one.error || (one.question && !one.working) || one.unseen ? "needs" : one.working ? "working" : "other",
-      tone,
-      status,
-      unread: one.unseen === true,
-      pinned: one.pinned === true,
-      chat: one.pi_session_id || "",
-    };
-  });
-}
 
 const newSession = () => setUi({ new_menu_open: true });
 
-/** @param {ReturnType<typeof deckOf>} sessions @param {(what: { session: number }) => void} close */
+/** @param {ReturnType<typeof deckOf>} sessions @param {(what: { session: SessionId }) => void} close */
 export function deck(sessions, close) {
   if (sessions.length === 0) return nothing();
   return Stack.new()
@@ -57,8 +35,8 @@ export function deck(sessions, close) {
     );
 }
 
-function card({ id, title, icon, place, tone, status, unread, pinned, chat }, close) {
-  const focus = () => reopen(id);
+function card({ id, title, icon, place, tone, status, unread, pinned }, close) {
+  const focus = () => void send({ type: "session.focus", session: id });
   return Card.new()
     .inset("none")
     .spacing("none")
@@ -74,6 +52,7 @@ function card({ id, title, icon, place, tone, status, unread, pinned, chat }, cl
         .spacing("sm")
         .inset("md", "sm")
         .align("start")
+        .disabled(!may("session.focus"))
         .on_click(focus)
         .child(Icon.new(icon).mt(2))
         .child(Stack.new().flex_1().min_w_0().spacing("xxs").child(Text.new(title).weight("medium")).child(Text.new(place).size("sm").ink("muted"))),
@@ -86,16 +65,15 @@ function card({ id, title, icon, place, tone, status, unread, pinned, chat }, cl
         .child(StatusPill.new(tone, status))
         .when(unread, (row) => row.child(Badge.new("Unread").tone("info")))
         .child(Stack.new().flex_1())
-        .when(chat !== "", (row) =>
-          row.child(
-            IconButton.new(`deck-pin-${id}`, pinned ? "star-fill" : "star", pinned ? `Unpin ${title}` : `Pin ${title}`)
-              .size("sm")
-              .variant("ghost")
-              .on_click(() => void send({ type: "set_pinned", pi_session_id: chat, pinned: !pinned })),
-          ),
+        .child(
+          IconButton.new(`deck-pin-${id}`, pinned ? "star-fill" : "star", pinned ? `Unpin ${title}` : `Pin ${title}`)
+            .size("sm")
+            .variant("ghost")
+            .disabled(!may("session.pin"))
+            .on_click(() => void send({ type: "session.pin", what: { kind: "session", session: id }, pinned: !pinned })),
         )
-        .child(Button.new(`deck-focus-${id}`).label("Focus").size("sm").variant("ghost").on_click(focus))
-        .child(IconButton.new(`deck-close-${id}`, "close", `Close ${title}`).size("sm").variant("ghost").on_click(() => close({ session: id }))),
+        .child(Button.new(`deck-focus-${id}`).label("Focus").size("sm").variant("ghost").disabled(!may("session.focus")).on_click(focus))
+        .child(IconButton.new(`deck-close-${id}`, "close", `Close ${title}`).size("sm").variant("ghost").disabled(!may("session.close")).on_click(() => close({ session: id }))),
     );
 }
 

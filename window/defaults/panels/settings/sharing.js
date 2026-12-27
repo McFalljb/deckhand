@@ -1,9 +1,9 @@
 // What is shared, and with whom. Which projects something is for: all, the one that is chosen, or some that are ticked. The
-// core takes their folders; an empty list of them is every project, so ticking none is not an answer. And which plugins of
-// other machines may draw their panels here.
+// core goes by their ids; an empty list of them would be every project, so ticking none is not an answer. And which plugins
+// of other machines may draw their panels here.
 
 import { command, toast } from "deckhand";
-import { able, facts, lacking, nameOf, when } from "./model.js";
+import { able, facts, lacking, when } from "./model.js";
 import { beside, button, group, pill, row, said } from "./parts.js";
 
 /** @typedef {import("./main.js").default} Settings */
@@ -11,30 +11,30 @@ import { beside, button, group, pill, row, said } from "./parts.js";
 /** @typedef {import("../../lib/protocol.gen.js").PluginRow} PluginRow */
 /** One version of a plugin on one machine: what the user says yes to, and nothing less. @typedef {{ machine: string, plugin: string, package: string }} Panel */
 
-/** @param {Settings} v @param {string[]} paths @returns {[string, string][]} */
-const known = (v, paths) => {
-  const projects = v.localProjects().filter((project) => project.cwd).map((project) => /** @type {[string, string]} */ ([project.cwd, nameOf(project)]));
-  // one that is not a project any more is still in the list, or saving would drop it unsaid
-  return [...projects, ...paths.filter((path) => !projects.some(([own]) => own === path)).map((path) => /** @type {[string, string]} */ ([path, path]))];
+/** @param {Settings} v @param {string[]} ids @returns {[string, string][]} */
+const known = (v, ids) => {
+  const projects = v.localProjects().map(({ id, name }) => /** @type {[string, string]} */ ([id, name]));
+  // one that is not here any more is still in the list, or saving would drop it unsaid
+  return [...projects, ...ids.filter((id) => !projects.some(([own]) => own === id)).map((id) => /** @type {[string, string]} */ ([id, v.views.projects?.[id]?.name ?? id]))];
 };
 
 /**
- * The fields that ask it. `paths`: the folders it is for now; none is every project.
+ * The fields that ask it. `ids`: the projects it is for now; none is every project.
  * @param {Settings} v
- * @param {string[]} paths
+ * @param {string[]} ids
+ * @param {{ id: string, name: string }} [here]
  * @returns {import("./main.js").Field[]}
  */
-export function projectFields(v, paths = []) {
-  const here = v.scoped ?? v.projectOf(v.planTarget.id);
-  const only = here?.cwd && paths.length === 1 && paths[0] === here.cwd;
+export function projectFields(v, ids = [], here = v.scoped ?? v.projectOf(v.planTarget.id)) {
+  const only = here && ids.length === 1 && ids[0] === here.id;
   return [
-    { key: "access", label: "Projects", kind: "choice", value: paths.length === 0 ? "all" : only ? "here" : "some", options: [["all", "Every project"], ...(here?.cwd ? [["here", `Only ${here.name}`]] : []), ["some", "Only some…"]] },
-    { key: "projects", label: "Which projects", kind: "many", value: paths.join("\n"), options: known(v, paths), when: ({ access }) => access === "some" },
+    { key: "access", label: "Projects", kind: "choice", value: ids.length === 0 ? "all" : only ? "here" : "some", options: [["all", "Every project"], ...(here ? [["here", `Only ${here.name}`]] : []), ["some", "Only some…"]] },
+    { key: "projects", label: "Which projects", kind: "many", value: ids.join("\n"), options: known(v, ids), when: ({ access }) => access === "some" },
   ];
 }
 
 /**
- * The folders that were chosen: none for every project. `here` is the folder that was offered when it was asked.
+ * The projects that were chosen: none for every project. `here` is the one that was offered when it was asked.
  * @param {Record<string, string>} values @param {string} [here]
  */
 export const projectsIn = ({ access, projects }, here) => (access === "all" ? [] : access === "here" ? [here] : projects.split("\n").filter(Boolean));

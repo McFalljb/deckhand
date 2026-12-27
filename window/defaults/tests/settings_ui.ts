@@ -1,5 +1,5 @@
 // What Settings draws with in its tests: a `deckhand-ui` that writes down what it is told, with layers, states and timers
-// that behave as the window's do. It has no core: settings_core.ts brings the new one, settings.ts the old.
+// that behave as the window's do. It has no core: settings_core.ts brings that.
 //
 // Not a test file itself.
 

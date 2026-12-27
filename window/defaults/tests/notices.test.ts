@@ -1,272 +1,375 @@
-// The notices over the work. (What draws them: work.ts.)
+// The notices over the work. (What draws them, and what they send to: work.ts.)
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { all, last } from "./load";
-import { answers, begin, box, button, cx, end, has, items, label, named, ONE, pending, press, put, putPanes, putSession, putTab, ran, rig, sent, settle, setUi, SPLIT, start, store, submit, tab, TABS, toasted, took, work } from "./work";
+import { last } from "./load";
+import {
+  agent, begin, box, button, can, comment, copied, core, cx, document_, does, end, front, has, inUi, isOff, LATER, OFF, ON, page, press, ran, refuse, says, SEEN, sent, session, SESSION, setUi, settle, show, showAgent, showPanes, showSession, showTab, split, start, start_, starts,
+  status, tab, toasted, took, work,
+} from "./work";
 beforeEach(begin);
 afterEach(end);
 
-test("comments that were asked about before the panel was there are asked about", async () => {
-  start({ tabs: { main_tab: 70, items: TABS.map((one) => (one.id === 71 ? { ...one, comments_ask: true } : one)) } });
-  expect(work.unsent.shown).toBe(true);
-  await submit("FormModal", "Send this tab's comments first?");
-  expect(took()).toEqual([{ type: "close_tab", tab_id: 71, comments: "send" }]);
-  start();
-  expect(work.unsent.shown).toBe(false);
-});
+const label = (id: string) => last(button(id), "label");
+const EXITED = (outcome: object) => ({ activity: { state: "exited", outcome } });
 
 describe("the notices", () => {
-  const putTabs = (more: any) => put((s: any) => ({ tabs: { ...s.tabs, ...more } }));
-  const says = (text: string) => named("Text", text).length > 0;
-  /** An answer that is given when the test wants to. */
-  const hold = (type: string) => {
-    let answer!: (result: any) => void;
-    answers[type] = new Promise((done) => (answer = done));
-    return async (result: any = { ok: true }) => (answer(result), settle());
-  };
-
   test("there are none while the core has nothing to say", () => {
     expect(work.notices.render(work.session.value, work.focusedTab())).toBeNull();
   });
 
   test("why the tab in front ended is said, with the ways to start it again", async () => {
-    putTab(70, { exit_message: "Codex ended: exit code 1", status: "exited" });
-    expect([says("Codex ended: exit code 1"), has("exit-restart-model")]).toEqual([true, false]);
+    const why = "Codex failed: exit code 1.", resume = { type: "agent.resume", what: { kind: "agent", agent: "agt_70" } };
+    await showAgent(EXITED({ result: "failed", code: "program_failed", message: "exit code 1" }));
+    expect(says(why)).toBe(true);
     await press("exit-restart");
-    putTab(70, { kind: "pi", pick_model: true });
     await press("exit-restart-model");
-    expect(took()).toEqual([{ type: "claude_restart", tab_id: 70 }, { type: "pi_restart", tab_id: 70, pick_model: true }]);
-    putPanes({ ...ONE, active: 71, panes: [{ id: 1, active: 71 }] });
-    expect(says("Codex ended: exit code 1")).toBe(false);
+    expect(took()).toEqual([resume, { ...resume, pick_model: true }]);
+    for (const [outcome, words] of [[{ result: "done", warnings: [] }, "Codex ended."], [{ result: "stopped" }, "Codex was stopped."], [{ result: "failed", code: "not_installed", message: "it is not there" }, "Codex failed: it is not there."]] as const) {
+      await showAgent(EXITED(outcome));
+      expect([words, says(words), has("exit-restart-model")]).toEqual([words, true, false]); // no other model helps those
+    }
+    await show({ panes: { ses_7: { main: { ...split().main, focused: "pane_2" } } } });
+    expect(has("exit-restart")).toBe(false); // it is not in front
   });
 
   test("what other agents ask of the tab in front is approved or dropped", async () => {
-    const ask = { mail_id: "m1", ask_id: "a", from_tab: 80, from_harness: "pi", from_title: "Reviewer", awaiting: true, bytes: 2048 };
-    putTab(70, { peer_notices: [ask, { mail_id: "m2", from_tab: 81, from_harness: "codex", from_title: "Codex", awaiting: false, bytes: 12 }] });
-    expect(["Peer ask from Reviewer (pi, tab 80) · 2.0 KB · Awaiting approval", "Peer message from Codex (tab 81) · 12 B · Queued"].map(says)).toEqual([true, true]);
-    expect(has("peer-approve-m2")).toBe(false);
-    await press("peer-approve-m1");
-    await press("peer-drop-m2");
-    expect(took()).toEqual([{ type: "peer_approve", mail_id: "m1" }, { type: "peer_drop", mail_id: "m2" }]);
-    putTab(70, { peer_muted: true });
-    expect(last(button("peer-approve-m1"), "disabled")).toBe(true);
+    const mail = (n: number, state: string, more: object = {}) => ({ mail: `mail_${n}`, from: { agent: "agt_80", harness: "pi", title: "Reviewer" }, bytes: 2048, state, expects_reply: false, ...more });
+    await showTab(70, { shows: { waiting_mail: [mail(2, "queued", { from: { agent: "agt_81", harness: "codex", title: "" }, bytes: 12 }), mail(1, "awaiting_approval", { expects_reply: true }), mail(3, "read")] } });
+    expect(["Reviewer asks Fix the release · pi · 2.0 KB · expects a reply · Awaiting approval", "Codex writes to Fix the release · Codex · 12 B · Queued"].map(says)).toEqual([true, true]);
+    expect([has("peer-approve-mail_2"), has("peer-drop-mail_3")]).toEqual([false, false]);
+    await press("peer-approve-mail_1");
+    await press("peer-drop-mail_2");
+    expect(took()).toEqual([{ type: "agent.mail_approve", mail: "mail_1" }, { type: "agent.mail_drop", mail: "mail_2" }]);
+    await showAgent({ muted: true });
+    expect([isOff("peer-approve-mail_1"), isOff("peer-drop-mail_1")]).toEqual([true, false]);
   });
 
   test("files whose unsaved text was kept are said until they are put off, and again when there are more", async () => {
-    const kept = (recoverable: number) => put({ docs: { recoverable } });
-    kept(2);
+    const kept = (count: number) => show({ recoverable: Object.fromEntries(Array.from({ length: count }, (_, i) => [`rec_${i + 1}`, { path: `/a/${i}`, rev: 2, at: 1, bytes: 3, diverged: false, missing: false, drawn: false }])) });
+    await kept(2);
     expect(says("Deckhand kept unsaved text of 2 files when it stopped.")).toBe(true);
     await press("recovered-show");
     expect(ran).toEqual(["recovered_files"]);
     await press("recovered-later");
     expect(has("recovered-show")).toBe(false);
-    kept(3);
+    await kept(3);
     expect(has("recovered-show")).toBe(true);
-    kept(0);
+    await kept(0);
     expect(has("recovered-show")).toBe(false);
   });
 
-  test("a browser that has the desk is said, and it is taken back", async () => {
-    put({ notifications: { web: { listening: true, viewer: "Safari" } } });
-    expect(says("Viewed in Safari")).toBe(true);
-    await press("viewer-take-back");
-    expect(took()).toEqual([{ type: "focus_session", session: 7 }]);
-  });
+  describe("what changed for a harness", () => {
+    const offer = (kind: string, more: object = {}) => ({ harness: "codex", offer: kind, later: false, ...more });
+    const need = (kind: string, more: object = {}) => ({ restart: false, state: "open", offer: kind, ...more });
+    /** The session's own agent and another of Codex, in another session. */
+    const both = (offers: object[], first: object[], second: object[] = []) =>
+      show({ status: status({ offers }), tabs: { ...SEEN.tabs, tab_70: { ...SEEN.tabs.tab_70, shows: { kind: "agent", agent: "agt_70", needs: first } }, tab_90: tab(90, { kind: "agent", agent: "agt_90", needs: second }, "x", { session: "ses_8" }) }, agents: { ...SEEN.agents, agt_90: agent(90, "codex") } });
 
-  test("each reload and update has its own commands, on a session and without one", async () => {
-    const bars: [string, any, any][] = [
-      ["pi_update", { type: "pi_restart_updated" }, { type: "pi_reload_later", restart: true }],
-      ["pi_reload", { type: "pi_reload_all", only_changed: true }, { type: "pi_reload_later" }],
-      ["claude_reload", { type: "claude_restart_changed" }, { type: "claude_reload_later" }],
-      ["claude_update", { type: "claude_restart_changed", update: true }, { type: "claude_reload_later", update: true }],
-    ];
-    for (const desk of [{ current_session: 7 }, {}]) {
-      put({ desk });
-      for (const [key, now, later] of bars) {
-        putTabs({ [key]: { message: `${key} says`, can: true, details: ["one tab"] } });
-        expect([key, says(`${key} says`), says("one tab")]).toEqual([key, true, false]);
-        await press(`${key}-details`);
-        expect([key, says("one tab")]).toEqual([key, true]);
-        await press(`${key}-now`);
-        await press(`${key}-later`);
-        expect(took()).toEqual([now, later]);
-        putTabs({ [key]: { message: "busy", can: false } });
-        expect([key, has(`${key}-now`), has(`${key}-later`)]).toEqual([key, false, true]);
-        putTabs({ [key]: undefined });
-        expect([key, has(`${key}-later`)]).toEqual([key, false]);
+    test("each reload and update has its own commands, on a session and without one", async () => {
+      const kinds: [string, object, string][] = [
+        ["files", { files: { count: 2 } }, "2 files that Codex reads changed."], ["version", { version: "1.4" }, "Codex 1.4 is installed, and older ones run."], ["integration", {}, "Deckhand's own part for Codex changed."],
+        ["extensions", {}, "The extensions of Codex changed."], ["tools", {}, "The tools of Codex changed."],
+      ];
+      for (const desk of [SEEN.desk, { atlas_open: false, left_tab: "sessions" }]) {
+        await show({ desk });
+        for (const [kind, more, words] of kinds) {
+          await both([offer(kind, more)], [need(kind)], [need(kind, { restart: true })]);
+          const key = `codex-${kind}`, which = { kind: "changed", harness: "codex", offer: kind };
+          expect([kind, says(words), label(`${key}-reload`), label(`${key}-restart`)]).toEqual([kind, true, "Reload 1", "Restart 2"]);
+          for (const what of ["reload", "restart", "later"]) await press(`${key}-${what}`);
+          expect(took()).toEqual([{ type: "agent.reload", which }, { type: "agent.restart", which }, { type: "agent.reload_later", harness: "codex", offer: kind }]);
+          // put off, or needed by nobody, it is not there
+          await both([offer(kind, { ...more, later: true })], [need(kind)], [need(kind)]);
+          expect([kind, has(`${key}-later`), has("tab-reload")]).toEqual([kind, false, false]);
+          await both([offer(kind, more)], []);
+          expect([kind, has(`${key}-later`)]).toEqual([kind, false]);
+        }
       }
-    }
-  });
+    });
 
-  test("the files that changed for Claude Code are listed", async () => {
-    putTabs({ claude_reload: { message: "2 files changed", can: true, files: ["~/a.md", "~/b.md"] } });
-    await press("claude_reload-details");
-    expect(["~/a.md", "~/b.md"].filter(says)).toEqual(["~/a.md", "~/b.md"]);
-  });
+    test("the files that changed are listed, with what each agent does", async () => {
+      await both([offer("files", { files: { count: 2, names: ["~/a.md", "~/b.md"] } })], [need("files", { state: "queued" })], [need("files", { restart: true, state: "by_hand" })]);
+      const details = ["~/a.md", "~/b.md", "Fix the release: reloads once it is idle", "Docs: restarts only by hand: Deckhand can't"];
+      expect([details.filter(says), has("codex-files-reload"), has("codex-files-restart")]).toEqual([[], false, false]);
+      await press("codex-files-details");
+      expect(details.filter(says)).toEqual(details);
+      await press("codex-files-details");
+      expect(details.filter(says)).toEqual([]);
+    });
 
-  test("the tab in front is reloaded alone, by its own agent's command", async () => {
-    putTab(70, { reload: "changed" });
-    await press("tab-reload");
-    putTab(70, { kind: "pi", harness: "pi" });
-    await press("tab-reload");
-    expect(took()).toEqual([{ type: "claude_restart_changed", harness: "codex" }, { type: "pi_reload", tab_id: 70 }]);
-    for (const other of [{ reload: "update" }, { reload: "" }, { reload: "changed", kind: "claude", harness: "claude" }]) {
-      putTab(70, other);
-      expect(has("tab-reload")).toBe(false);
-    }
+    test("the tab in front is reloaded alone, by its own agent's command", async () => {
+      const which = { kind: "one", agent: "agt_70" };
+      for (const [restart, type, words] of [[false, "agent.reload", "Reload this tab"], [true, "agent.restart", "Restart this tab"]] as const) {
+        await both([offer("files")], [need("files", { restart })], [need("files")]);
+        expect(label("tab-reload")).toBe(words);
+        await press("tab-reload");
+        expect(took()).toEqual([{ type, which }]);
+      }
+      // the bar over it says the same where that is about this one alone
+      await both([offer("files")], [need("files")]);
+      expect([has("codex-files-reload"), has("tab-reload")]).toEqual([true, false]);
+      // one that is under way is said, and can't be asked for again
+      await both([], [{ restart: true, state: "queued" }]);
+      expect([says("Codex restarts once it is idle."), has("tab-reload")]).toEqual([true, false]);
+    });
   });
 
   test("a warning is dismissed in the core, which says it no more", async () => {
-    putTab(70, { harness_warnings: ["Hooks missing"], update_command: "claude update", hooks_silent: true });
-    let copied = "";
-    last(button("warning-copy"), "on_click")({}, { ...cx, write_to_clipboard: (text: string) => void (copied = text) });
-    expect([copied, toasted.length]).toEqual(["claude update", 1]);
+    const banner = (kind: string, more: object = {}) => showTab(70, { shows: { banner: { kind, text: "Something is wrong.", ...more } } });
+    const actions = () => ["start", "copy", "settings", "dismiss"].filter((one) => has(`warning-${one}`));
+    await show({ start: { everywhere: starts("codex").map((one) => ({ ...one, ...(one.harness === "codex" && { install: { command: "npm i -g codex", update: true, runs_here: true } }) })), projects: [] } });
+    await banner("too_old");
+    expect([says("Something is wrong."), actions()]).toEqual([true, ["copy", "dismiss"]]);
+    await press("warning-copy");
+    expect([copied, toasted]).toEqual([["npm i -g codex"], [["Copied: paste it in a shell tab", "success"]]]);
+    await banner("silent");
+    expect(actions()).toEqual(["settings", "dismiss"]);
     await press("warning-settings");
-    expect(took()).toEqual([{ type: "set_focus", widget: "settings:claude_status" }]);
+    await banner("not_started");
+    expect(actions()).toEqual(["start", "dismiss"]);
+    await press("warning-start");
     await press("warning-dismiss");
-    expect(took()).toEqual([{ type: "claude_status_dismiss", tab_id: 70 }]);
-    putTab(70, { harness_warnings: ["Too old"], kind: "pi" }); // pi's goes when it is put right
-    expect([says("Too old"), has("warning-dismiss")]).toEqual([true, false]);
+    expect(took()).toEqual([{ type: "view.focus", widget: "settings:codex_status" }, { type: "agent.resume", what: { kind: "agent", agent: "agt_70" } }, { type: "agent.dismiss_banner", agent: "agt_70" }]);
+    await banner("quota", { until: new Date().setHours(17, 5, 0, 0) });
+    expect([says("Something is wrong. It goes on at 17:05."), actions()]).toEqual([true, ["dismiss"]]);
   });
 
-  test("messages that wait are sent or dropped", async () => {
-    putTab(70, { held_texts: { count: 2, who: "Atlas" } });
-    expect(says("2 messages from Atlas waiting")).toBe(true);
+  test("messages that wait are sent or dropped, of the list that was seen", async () => {
+    const held = (count: number, more: object = {}) => showTab(70, { shows: { held: Array.from({ length: count }, (_, i) => ({ text: `text ${i}`, at: 1, from: { kind: "script" }, maybe_there: false })), held_revision: 4, ...more } });
+    await held(2, { held_why: "user_typing" });
+    expect(says("Waiting: 2 from a script · you are typing a message · “text 0”")).toBe(true);
+    expect(label("held-drop")).toBe("Drop all 2");
     await press("held-send");
     await press("held-drop");
-    expect(took()).toEqual([{ type: "claude_held", tab_id: 70, op: "send" }, { type: "claude_held", tab_id: 70, op: "drop" }]);
+    expect(took()).toEqual(["send_first", "drop_all"].map((action) => ({ type: "agent.held", agent: "agt_70", action, revision: 4 })));
+    // what the core would not pass over isn't offered
+    await held(1, { held_why: "working" });
+    expect([isOff("held-send"), label("held-drop"), isOff("held-drop")]).toEqual([true, "Drop", false]);
   });
 
   describe("comments", () => {
-    beforeEach(() => {
-      putTabs({ pending_comments: 2, session_comments: [{ id: 5, text: "Review layout", resolved: false }] });
-      putTab(70, { comment_list: [{ id: 6, text: "Rename it", file: "a.ts", line: 3, resolved: false }, { id: 8, text: "hidden", resolved: false, redacted: true }] });
+    const ROWS = [
+      comment(5, "Review layout", { source: "window" }), comment(6, "Rename it", { tab: "tab_70", path: "a.ts", line: 3 }), comment(8, "hidden", { tab: "tab_70", shortened: true }),
+    ];
+    let rows: any[];
+    const [list, edit, text] = [() => sent.filter(({ type }) => type === "comment.list").length, (n: number, words: string) => ({ type: "comment.edit", comment: `com_${n}`, text: words }), () => work.notices.comments.text];
+    const ask = async (more: object) => (setUi({ comment_ask: { tab: "tab_70", comment: "com_6", n: 1, ...more } }), await settle());
+    /** They are there, and so many are counted. */
+    const have = async (all: any[], count = all.length) => ((rows = all), await showSession({ unsent_comments: count }));
+    beforeEach(async () => {
+      core.on("comment.list", ({ session }) => ({ comments: session === "ses_7" ? rows : [] }) as any);
+      await have(ROWS);
     });
 
     test("a click on a page's marker goes to its tab and opens that comment", async () => {
-      setUi({ comment_ask: { tab_id: 70, comment_id: 6, n: 1 } });
-      await settle();
-      expect(took()).toEqual([{ type: "focus_tab", tab_id: 70 }]);
-      expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "Rename it"]);
+      await ask({});
+      expect([took(), has("comment-save"), text().value(), inUi()]).toEqual([[{ type: "tab.focus", tab: "tab_70" }], true, "Rename it", {}]);
       // the same again leaves what is typed; anything else of `ui` asks for nothing
-      work.notices.text.set_value("Rename it to site");
-      expect(store.getState().ui.comment_ask).toBeFalsy(); // that it goes is what draws the list with the field
+      text().set_value("Rename it to site");
       setUi({ ide_open: true });
       await settle();
       expect(took()).toEqual([]);
-      setUi({ comment_ask: { tab_id: 70, comment_id: 6, n: 2 } });
-      await settle();
-      expect([took().length, work.notices.text.value()]).toEqual([1, "Rename it to site"]);
-      // one whose words are not all here is not opened
+      await ask({ n: 2 });
+      expect([took().length, text().value()]).toEqual([1, "Rename it to site"]);
+      // one whose words are not all here is not opened, nor is one whose tab is gone
       await press("comment-cancel");
-      setUi({ comment_ask: { tab_id: 70, comment_id: 8, n: 3 } });
-      await settle();
+      await ask({ comment: "com_8", n: 3 });
       expect(has("comment-save")).toBe(false);
+      core.on("tab.focus", () => refuse("not_found", "It is gone."));
+      await ask({ n: 4 });
+      expect([has("comment-save"), toasted]).toEqual([false, [["It is gone.", "danger"]]]);
+    });
+
+    test("one that was clicked before the panel was there is opened", async () => {
+      await start({ sessions: { ...SEEN.sessions, ses_7: { ...SEEN.sessions.ses_7, unsent_comments: 3 } } }, { comment_ask: { tab: "tab_70", comment: "com_6", n: 1 } }, () => {
+        core.on("comment.list", () => ({ comments: ROWS }));
+      });
+      expect([took(), has("comment-save"), text().value(), inUi()]).toEqual([[{ type: "tab.focus", tab: "tab_70" }], true, "Rename it", {}]);
+    });
+
+    test("follow-up reads respect comment.list, active session, stale clicks, and unread tabs", async () => {
+      // Unread tabs with a session-level comment (no tab) plus a tab comment must not crash render
+      await start({ tabs: undefined, sessions: { ...SEEN.sessions, ses_7: { ...SEEN.sessions.ses_7, unsent_comments: 2 } } }, {}, () => {
+        core.on("comment.list", () => ({ comments: [ROWS[0], ROWS[1]] }));
+      });
+      expect([says("2 comments not sent yet"), has("comments-send-tab")]).toEqual([true, false]);
+
+      // Late delete and late save from session A must not re-read and blank session B's comments
+      await start({ sessions: { ...SEEN.sessions, ses_7: { ...SEEN.sessions.ses_7, unsent_comments: 2 }, ses_8: session(8, "Other", ["tab_90"], { unsent_comments: 1 }) } }, {}, () => {
+        core.on("comment.list", ({ session: s }) => ({ comments: s === "ses_7" ? ROWS : [comment(9, "B note", { session: "ses_8", source: "window" })] }));
+      });
+      await press("comments-show");
+      core.on("comment.delete", () => LATER);
+      start_("comment-delete-com_5");
+      await settle();
+      const [del] = core.runningAll("comment.delete");
+      await show({ desk: { ...SEEN.desk, session: "ses_8", tab: "tab_90" } });
+      expect(says("B note")).toBe(true);
+      const afterSwitchDel = sent.length;
+      core.finish(del, {});
+      await settle();
+      expect([says("B note"), sent.slice(afterSwitchDel).some((c) => c.type === "comment.list")]).toEqual([true, false]);
+
+      await show({ desk: SEEN.desk });
+      await press("comment-edit-com_5");
+      text().set_value("Updated A");
+      core.on("comment.edit", () => LATER);
+      start_("comment-save");
+      await settle();
+      const [edit] = core.runningAll("comment.edit");
+      await show({ desk: { ...SEEN.desk, session: "ses_8", tab: "tab_90" } });
+      expect(says("B note")).toBe(true);
+      const afterSwitchEdit = sent.length;
+      core.finish(edit, {});
+      await settle();
+      expect([says("B note"), sent.slice(afterSwitchEdit).some((c) => c.type === "comment.list")]).toEqual([true, false]);
+
+      // Follow-up read after delete/edit is skipped when comment.list is not allowed
+      await show({ desk: SEEN.desk });
+      await show({ actions: { can: SEEN.actions.can.filter((c) => c !== "comment.list") } });
+      core.on("comment.delete", () => ({}));
+      const before = sent.length;
+      await press("comment-delete-com_5");
+      expect(sent.slice(before).some((c) => c.type === "comment.list")).toBe(false);
+    });
+
+    test("of two clicks the last one counts, whichever is answered first", async () => {
+      core.on("tab.focus", () => LATER);
+      await ask({ comment: "com_6", n: 1 });
+      await ask({ comment: "com_5", n: 2 });
+      const [first, second] = core.runningAll("tab.focus");
+      core.finish(second, {});
+      await settle();
+      const afterSecond = list();
+      core.finish(first, {});
+      await settle();
+      expect([list(), text().value(), inUi()]).toEqual([afterSecond, "Review layout", {}]);
     });
 
     test("are listed when asked for, sent now, and deleted", async () => {
-      expect([says("2 comments not sent yet"), has("comment-delete-5")]).toEqual([true, false]);
+      expect([says("3 comments not sent yet"), has("comment-delete-com_5")]).toEqual([true, false]);
       await press("comments-send");
       await press("comments-show");
       expect(["a.ts:3 · Rename it", "Review layout"].filter(says)).toHaveLength(2);
-      expect([5, 6, 8].map((id) => has(`comment-edit-${id}`))).toEqual([true, true, false]); // a shortened text would be saved as it is shown
-      await press("comment-delete-8");
-      expect(took()).toEqual([{ type: "comments_send_now", session: 7 }, { type: "comment_delete", comment_id: 8 }]);
+      expect([5, 6, 8].map((id) => has(`comment-edit-com_${id}`))).toEqual([true, true, false]); // a shortened text would be saved as it is shown
+      await press("comment-delete-com_8");
+      expect(took()).toEqual([{ type: "comment.send", session: "ses_7", which: { all: true } }, { type: "comment.delete", comment: "com_8" }]);
       await press("comments-show");
-      expect(has("comment-delete-5")).toBe(false);
+      expect(has("comment-delete-com_5")).toBe(false);
+      await have([]);
+      expect(has("comments-send")).toBe(false);
     });
 
-    const pageInFront = (id = 72) => putPanes({ ...SPLIT, panes: SPLIT.panes.map((pane) => (pane.id === 2 ? { ...pane, active: id } : pane)), focused: 2, active: id });
-    const words = (id: string) => last(button(id), "label");
+    test("they are read again when there are more, and never another session's", async () => {
+      const before = list();
+      await show({ tabs: { ...SEEN.tabs, tab_71: { ...SEEN.tabs.tab_71, title: "make" } } });
+      expect(list()).toBe(before);
+      await press("comments-show");
+      await have([...ROWS, comment(9, "One more")]);
+      expect(says("One more")).toBe(true);
+      // an answer for the session before counts for nothing
+      core.on("comment.list", () => LATER);
+      await have([]);
+      await have(ROWS, 2);
+      const old = core.running("comment.list");
+      core.on("comment.list", () => ({ comments: [{ ...comment(1, "Another's"), session: "ses_8" }] }) as any);
+      await show({ sessions: { ...SEEN.sessions, ses_7: { ...SESSION, unsent_comments: 2 }, ses_8: session(8, "Docs", ["tab_90"], { unsent_comments: 1 }) }, desk: { ...SEEN.desk, session: "ses_8", tab: "tab_90" } });
+      core.finish(old, { comments: ROWS } as any);
+      await settle();
+      expect([says("Another's"), says("Review layout")]).toEqual([true, false]);
+    });
 
-    test("a page's go to pi without the others", async () => {
-      putSession({ agent: "pi" });
-      pageInFront();
-      putTab(72, { comments: 1, comment_list: [{ id: 9, text: "Too wide", resolved: false }] });
-      expect([words("comments-send-tab"), words("comments-send")]).toEqual(["Send this page's", "Send now"]);
+    test("a page's go without the others", async () => {
+      await show({ panes: { ses_7: split({ focused: "pane_2" }) }, desk: { ...SEEN.desk, tab: "tab_72" } });
+      expect(has("comments-send-tab")).toBe(false);
+      await have([...ROWS, comment(9, "Too wide", { source: "page", tab: "tab_72" })]);
+      expect([label("comments-send-tab"), label("comments-send")]).toEqual(["Send this page's", "Send now"]);
       await press("comments-send-tab");
-      expect(took()).toEqual([{ type: "comments_send_now", session: 7, tab_id: 72 }]);
-    });
-
-    test("without pi a page's take all of the session's along, and the button says so", async () => {
-      put((s: any) => ({ tabs: { ...s.tabs, session_comments: [], items: [...s.tabs.items.map((one: any) => ({ ...one, comments: 0, comment_list: [] })), tab(74, "browser", "docs", { pane: 2 })] } }));
-      const on = (id: number, resolved = false) => ({ comments: 1, comment_list: [{ id, text: "Too wide", resolved }] });
-      putTab(72, on(9));
-      putTab(74, on(10));
-      for (const id of [72, 74]) {
-        pageInFront(id);
-        expect([id, words("comments-send-tab"), has("comments-send")]).toEqual([id, "Send all 2 pending", false]); // the core refuses the session's own while a page is in front
-        await press("comments-send-tab");
-        expect(took()).toEqual([{ type: "comments_send_now", session: 7, tab_id: id }]);
-      }
-      // one that is resolved is not sent
-      putTab(72, on(9, true));
-      putTabs({ pending_comments: 1 });
-      expect(words("comments-send-tab")).toBe("Send this page's");
+      expect(took()).toEqual([{ type: "comment.send", session: "ses_7", which: { tab: "tab_72" } }]);
+      await front(70);
+      await showPanes(split());
+      expect(label("comments-send-tab")).toBe("Send this tab's");
+      // where all of them are its own, one button does for both; and one that is resolved isn't sent
+      await have([comment(6, "Rename it", { tab: "tab_70" })]);
+      expect([has("comments-send-tab"), has("comments-send")]).toEqual([false, true]);
+      await have([comment(6, "Rename it", { tab: "tab_70", resolved: true }), comment(5, "x")]);
+      expect(has("comments-send-tab")).toBe(false);
     });
 
     test("one is written again, not as nothing, and stays with the words when it is refused", async () => {
       await press("comments-show");
-      await press("comment-edit-6");
-      expect(work.notices.text.value()).toBe("Rename it");
-      work.notices.text.set_value("  ");
-      expect(last(button("comment-save"), "disabled")).toBe(true);
-      work.notices.text.set_value(" Rename both ");
-      answers.comment_edit = { ok: false, error: "gone" };
+      await press("comment-edit-com_6");
+      expect(text().value()).toBe("Rename it");
+      text().set_value("  ");
+      expect(isOff("comment-save")).toBe(true);
+      text().set_value(" Rename both ");
+      core.on("comment.edit", () => refuse("not_found", "It is gone."));
       await press("comment-save");
-      expect([toasted, work.notices.text.value()]).toEqual([[["gone", "danger"]], " Rename both "]);
-      rig.answers = {};
+      expect([toasted, text().value()]).toEqual([[["It is gone.", "danger"]], " Rename both "]);
+      core.on("comment.edit", () => ({}));
       await press("comment-save");
-      expect(took()).toEqual(Array(2).fill({ type: "comment_edit", comment_id: 6, text: "Rename both" }));
-      expect(has("comment-save")).toBe(false);
+      expect([took(), has("comment-save")]).toEqual([Array(2).fill(edit(6, "Rename both")), false]);
     });
 
     test("Esc leaves it as it was, and Command-Enter saves", async () => {
-      const key = (keystroke: string) => last(box("comment-field"), "on_key_down")({ keystroke }, { ...cx, stop_propagation() {} });
+      const key = (keystroke: string) => does(last(box("comment-field"), "on_key_down"), { keystroke });
       await press("comments-show");
-      await press("comment-edit-6");
-      work.notices.text.set_value("Rename both");
-      key("escape");
-      expect([has("comment-save"), took()]).toEqual([false, []]);
-      await press("comment-edit-6");
-      work.notices.text.set_value("Rename both");
-      key("cmd-enter");
-      expect(took()).toEqual([{ type: "comment_edit", comment_id: 6, text: "Rename both" }]);
+      for (const [keystroke, sends] of [["escape", []], ["cmd-enter", [edit(6, "Rename both")]]] as const) {
+        await press("comment-edit-com_6");
+        text().set_value("Rename both");
+        await key("a");
+        expect(has("comment-save")).toBe(true);
+        await key(keystroke);
+        expect([has("comment-save"), took()]).toEqual([false, [...sends]]);
+      }
+      // it is no way around the button, which can't be pressed offline
+      await press("comment-edit-com_6");
+      text().set_value("Again");
+      setUi(OFF);
+      await settle();
+      await key("cmd-enter");
+      expect([took(), text().value(), isOff("comment-save")]).toEqual([[], "Again", true]);
+      setUi(ON);
+      await settle();
+      await key("cmd-enter");
+      expect(took()).toEqual([edit(6, "Again")]);
     });
 
-    test("an answer to one that was left does not close the one after it", async () => {
+    test("an answer to one that was left does not close the one after it, or take what was typed since", async () => {
+      core.on("comment.edit", () => LATER);
+      const answer = async () => (core.finish(core.running("comment.edit"), {}), await settle());
+      const shows = () => [has("comment-save"), text().value()];
+      const save = async () => (start_("comment-save"), await settle());
       await press("comments-show");
-      await press("comment-edit-6");
-      const answer = hold("comment_edit");
-      last(button("comment-save"), "on_click")({}, cx); // (`press` would wait for the answer)
-      last(button("comment-cancel"), "on_click")({}, cx);
-      last(button("comment-edit-5"), "on_click")({}, cx);
-      work.notices.text.set_value("Half typed");
+      await press("comment-edit-com_6");
+      await save();
+      await press("comment-cancel");
+      await press("comment-edit-com_5");
+      text().set_value("Half typed");
       await answer();
-      expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "Half typed"]);
+      expect(shows()).toEqual([true, "Half typed"]);
+      // typed on in the same field
+      await save();
+      text().set_value("Half typed, and more");
+      await answer();
+      expect(shows()).toEqual([true, "Half typed, and more"]);
+      // opened again with the very words that were sent: it is another edit all the same
+      await save();
+      await press("comment-cancel");
+      await press("comment-edit-com_5");
+      text().set_value("Half typed, and more");
+      await answer();
+      expect(shows()).toEqual([true, "Half typed, and more"]);
+      await save();
+      await answer();
+      expect(has("comment-save")).toBe(false);
+      expect(took().map((one) => one.text)).toEqual(["Rename it", "Half typed", "Half typed, and more", "Half typed, and more"]);
     });
 
-    test("nor does it take what was typed since, in the same field or in that comment's opened again", async () => {
-      const save = () => last(button("comment-save"), "on_click")({}, cx);
-      await press("comments-show");
-      await press("comment-edit-6");
-      work.notices.text.set_value("First");
-      const first = hold("comment_edit");
-      save();
-      work.notices.text.set_value("First, and more");
-      await first();
-      expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "First, and more"]);
-      const second = hold("comment_edit");
-      save();
-      last(button("comment-cancel"), "on_click")({}, cx);
-      last(button("comment-edit-6"), "on_click")({}, cx);
-      work.notices.text.set_value("First, and more"); // the very words that were sent: it is another edit all the same
-      await second();
-      expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "First, and more"]);
-      const third = hold("comment_edit");
-      save();
-      await third();
-      expect(has("comment-save")).toBe(false);
-      expect(took().map(({ text }) => text)).toEqual(["First", "First, and more", "First, and more"]);
+    test("without leave they are counted, and nothing else", async () => {
+      await start({ sessions: { ...SEEN.sessions, ses_7: { ...SESSION, unsent_comments: 2 } }, actions: { can: [] } });
+      expect([says("2 comments not sent yet"), isOff("comments-show"), isOff("comments-send"), list()]).toEqual([true, true, true, 0]);
+      await can();
+      expect([list(), isOff("comments-send")]).toEqual([1, false]); // and are read once that may be
     });
   });
 });

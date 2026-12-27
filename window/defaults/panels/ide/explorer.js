@@ -5,7 +5,7 @@ import { Button, ConfirmModal, ContextMenu, EmptyState, FormModal, IconButton, I
 import { copiedFiles, copyFiles, setUi, toast } from "deckhand";
 import { store } from "../../lib/store.js";
 import { pathsToType } from "../../lib/paths.js";
-import { isAgent, sessionOf } from "../work/model.js";
+import { isAgent, sessionOf } from "./old_work.js";
 import { baseName, fileIcon, fileTab, folderOf, pathProblem, sessionHere, sessionOn, statusByPath, statusMark, withinDir } from "./model.js";
 import { openFile } from "./open.js";
 import { Ops, freeName, placeProblem, placesIn, sameName } from "./ops.js";

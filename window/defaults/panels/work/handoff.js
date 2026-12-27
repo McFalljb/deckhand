@@ -1,44 +1,35 @@
 // The Handoff sheet, open while `ui.handoff_open` is true: another agent goes on beside this session
 // with the user's note as its first prompt, or a copy of a pi conversation goes on on another machine.
 
-import { command, setUi, store, toast } from "deckhand";
+import { setUi, store, toast } from "deckhand";
 import { CodeEditor, CodeEditorState, FormSheet, OverlayState, Select, SelectState, SettingRow, Stack, Text } from "deckhand-ui";
-import { HARNESSES, sessionOf } from "./model.js";
-import { follow, send } from "./send.js";
+import { handoffOf } from "../inspector/model.js";
+import { startsIn } from "../modals/parts.js";
+import { went } from "../settings/model.js";
+import { isAway, sessionOf } from "./model.js";
+import { follow, may, send } from "./send.js";
 
-const MACHINE = "machine:";
+/** @import { DeckhandState, PanelCommand } from "../../lib/store.js" */
 
-/** Who can take the session: an agent installed here, or a machine the core offers (`pi_handoff`). */
-export function targetsOf(session, harnesses) {
-  if (!session || session.home || session.agent === "files") return [];
-  const here = (harnesses ?? [])
-    // a new pi session is made from the folder, which must be here
-    .filter(({ id, installed }) => installed && HARNESSES[id] && (id !== "pi" || (!session.machine && session.cwd)))
-    .map(({ id }) => ({ value: id, label: HARNESSES[id] }));
-  const elsewhere = (session.handoff ?? []).filter((one) => one.to_project_id).map((one) => ({ value: `${MACHINE}${one.to_project_id}`, label: `This conversation, on ${one.label}` }));
-  return [...here, ...elsewhere];
-}
+/** Who can take the session, and what hands it over. `copies`: the conversation goes along, so there is no note. @typedef {{ value: string, label: string, copies: boolean, request: (note: string) => PanelCommand<"agent.start" | "conversation.resume_copy"> }} Target */
 
-/**
- * The commands that hand `session` to `target`, one after the other. Returns whether all of them went.
- * `wanted` is `send`'s: once the sheet was left, nothing more is sent.
- */
-async function handOff(session, target, note, wanted) {
-  if (target.startsWith(MACHINE)) {
-    const { project_id, pi_session_id, to_project_id, run, folder } = session.handoff.find((one) => `${MACHINE}${one.to_project_id}` === target);
-    return (await send({ type: "pi_handoff", project_id, pi_session_id, to_project_id, run, folder }, wanted)).ok;
-  }
-  if (target === "pi") {
-    const opened = await send({ type: "pi_tab_open", cwd: session.cwd, title: session.title, ...(note && { prompt: note }) }, wanted);
-    // it opens behind what is on screen
-    return opened.ok && wanted() && (await send({ type: "focus_tab", tab_id: opened.created_id }, wanted)).ok;
-  }
-  // the core takes `harness` too; it is left out for Claude Code
-  const opened = await send({ type: "new_claude_tab", session: session.id, ...(target !== "claude" && { harness: target }) }, wanted);
-  if (!opened.ok || !note || !wanted()) return opened.ok;
-  const told = await command({ type: "claude_prompt", tab_id: opened.created_id, text: note });
-  if (!told.ok && wanted()) toast(`${HARNESSES[target]} is open, but did not get your note: ${told.error}`, "danger");
-  return told.ok;
+/** An agent that is ready where the session is, or a machine that has its project, too. For the session on screen. @param {DeckhandState} s @returns {Target[]} */
+export function targetsOf(s) {
+  const session = sessionOf(s);
+  if (!session || session.home || session.files) return [];
+  const revision = s.views.projects?.[session.project]?.launch_revision;
+  // (a chat of another machine has no project to say which: its own id does)
+  const here = isAway(session) ? [] : startsIn(s.views, session.project ?? session.id);
+  return [
+    ...here.map(({ harness, name }) => ({
+      value: harness, label: name, copies: false,
+      request: (/** @type {string} */ note) => /** @type {const} */ ({ type: "agent.start", harness, place: { kind: "tab", session: session.id }, ...(note && { prompt: note }), ...(revision && { launch_revision: revision }) }),
+    })),
+    ...handoffOf(s).filter((one) => one.online).map(({ label, online, ...to }) => ({
+      value: `machine:${to.project}`, label: `This conversation, on ${label}`, copies: true,
+      request: () => /** @type {const} */ ({ type: "conversation.resume_copy", ...to }),
+    })),
+  ];
 }
 
 export class Handoff {
@@ -48,7 +39,9 @@ export class Handoff {
     this.target = SelectState.new([]);
     this.note = CodeEditorState.new("markdown", "What is done, what is left, and what to look out for");
     this.note.on("change", () => this.sheet.set_dirty(this.note.value().trim() !== ""));
-    this.session = null;
+    /** The session that is handed off, whatever is on screen by then. */
+    this.title = "";
+    /** @type {Target[]} */
     this.targets = [];
     this.sending = false;
     /** Which opening of the sheet this is: an answer to what an earlier one sent is not for it. */
@@ -62,10 +55,11 @@ export class Handoff {
     if (this.sheet.is_open()) return;
     this.renew();
     const state = store.getState();
-    this.session = sessionOf(state);
-    this.targets = targetsOf(this.session, state.settings.harnesses);
-    this.target.set_options(this.targets);
-    const other = this.targets.find((one) => one.value !== (this.session.harness || this.session.agent)) ?? this.targets[0];
+    const session = sessionOf(state);
+    this.title = session ? `“${session.title || "Untitled session"}” stays as it is.` : "";
+    this.targets = targetsOf(state);
+    this.target.set_options(this.targets.map(({ value, label }) => ({ value, label })));
+    const other = this.targets.find((one) => one.value !== session.harness) ?? this.targets[0];
     if (other) this.target.set_value(other.value);
     this.sheet.open();
   }
@@ -75,29 +69,37 @@ export class Handoff {
     this.sending = false;
   }
 
+  /** The one that is chosen. */
+  chosen() {
+    return this.targets.find((one) => one.value === this.target.value());
+  }
+
   submit(cx) {
-    const target = this.target.value();
-    if (this.sending || !this.targets.some((one) => one.value === target)) return;
+    const target = this.chosen();
+    if (this.sending || !target) return;
     this.sending = true;
     const { gen } = this;
     const wanted = () => gen === this.gen;
     cx.notify();
     cx.spawn(async (cx) => {
-      const done = await handOff(this.session, target, this.note.value().trim(), wanted);
+      const ended = await send(target.request(this.note.value().trim()), wanted);
       if (!wanted()) return;
       this.sending = false;
-      if (done) this.sheet.commit();
+      if (went(ended)) this.sheet.commit();
+      const { warnings = [] } = /** @type {{ warnings?: string[] }} */ (ended.end === "ok" ? ended.reply : {});
+      if (warnings.length > 0) toast(`${target.label} is open, but: ${warnings.join(" ")}`, "warning");
       cx.notify();
     });
   }
 
   render() {
+    const target = this.chosen();
     const none = this.targets.length === 0;
-    const copies = this.target.value()?.startsWith(MACHINE) ?? false;
+    const copies = target?.copies === true;
     return FormSheet.new(this.sheet, "Hand off")
-      .description(this.session ? `“${this.session.title || "Untitled session"}” stays as it is.` : "Open a session to hand it off.")
+      .description(this.title || "Open a session to hand it off.")
       .submit_label("Hand off")
-      .submit_disabled(none)
+      .submit_disabled(!target || !may(copies ? "conversation.resume_copy" : "agent.start"))
       .submitting(this.sending)
       .on_submit((cx) => this.submit(cx))
       .on_close((_, cx) => {

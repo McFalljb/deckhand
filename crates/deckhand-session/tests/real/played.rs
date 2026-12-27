@@ -168,7 +168,7 @@ fn an_answer_comes_with_its_text_and_before_what_the_document_did_next() {
     let patch = json!({ "type": "doc.anew", "doc": "doc_1", "rev": 2 });
     for whole in [true, false] {
         let asked = peer.hears_a("command");
-        peer.is_done(&asked, json!({ "with": "disk", "text": Streamed::new(Channel::MIN, b"abc") }));
+        peer.is_done(&asked, json!({ "with": "disk", "rev": 1, "text": Streamed::new(Channel::MIN, b"abc") }));
         peer.says(patch.clone());
         peer.sends(&Frame::Data { channel: Channel::MIN, offset: 0, bytes: b"ab" });
         if whole {

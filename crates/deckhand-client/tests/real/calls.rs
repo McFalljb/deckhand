@@ -94,7 +94,7 @@ fn a_long_text_comes_whole_with_its_reply() {
         assert!(matches!(client.call(compare(), soon()), Ok(Answer::Done(it)) if it.text == LongText::Here(its.into())));
         let Ok(Answer::Done(it)) = client.call_any(compare().into(), soon()) else { panic!() };
         let whole: serde_json::Value = it.whole().unwrap().read().unwrap();
-        assert_eq!(whole, json!({ "with": "disk", "text": its }), "as JSON it stands where it belongs, and no channel is there");
+        assert_eq!(whole, json!({ "with": "disk", "rev": 1, "text": its }), "as JSON it stands where it belongs, and no channel is there");
     }
 }
 

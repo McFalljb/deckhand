@@ -597,7 +597,10 @@ pub fn commit_pair_local(cx: &mut Cx<'_>, handle: &PairHandle, commit: PairCommi
         enabled: existing.is_none_or(|r| r.enabled),
         update: existing.and_then(|r| r.update.clone()),
     };
-    cx.model[Machines].ssh.remove(&handle.key.peer);
+    // A worker can still be waiting for confirmation. Removal must cancel that wait, too.
+    if cx.model[Machines].ssh.get(&handle.key.peer) != Some(&SshStatus::Running(handle.attempt)) {
+        cx.model[Machines].ssh.remove(&handle.key.peer);
+    }
     cx.model[Machines].pending.remove(&handle.key);
     cx.model[Machines].records.insert(commit.responder_machine, record);
     let _ = ensure_link(cx, commit.responder_machine);
@@ -818,23 +821,40 @@ pub fn on_disconnect(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, nex
     applied
 }
 
-/// Only the first SSH install on a headless Linux account supplies its initial choice. Never undo a user's refusal.
-pub fn accept_first_install(cx: &mut Cx<'_>) -> Result<(), Refusal> {
-    let state = &cx.model[Machines];
-    if state.is_reachable() {
-        return Ok(());
+/// The receiver alone decides whether a fresh Linux installation can accept this authenticated attempt.
+/// Nothing changes until the same exchange is confirmed, including the user's choice of reachability.
+pub fn may_pair_here(model: &Model, first_install: bool) -> bool {
+    let state = &model[Machines];
+    if !state.is_enabled() {
+        return false;
     }
-    if cx.model.engine.setup().os.as_str() != "linux" || state.settings.find(&()).is_some() || !state.records.is_empty() || !state.removed.is_empty() {
+    state.is_reachable()
+        || (first_install
+            && model.engine.setup().os.as_str() == "linux"
+            && state.settings.find(&()).is_none()
+            && state.records.is_empty()
+            && !state.records.has_unread()
+            && state.removed.is_empty()
+            && !state.removed.has_unread())
+}
+
+/// A failed store commit takes back both changes together. No SSH message can turn a previous refusal into consent.
+pub fn confirm_ssh(cx: &mut Cx<'_>, handle: &PairHandle, rev: u64, first_install: bool) -> Result<MachineId, Refusal> {
+    if !may_pair_here(cx.model, first_install) {
         return Err(Refusal::new(ErrorCode::NotAccepting, "Turn on Allow other machines to connect there."));
     }
-    MachineSetReachable { on: true }.run(cx).map(drop)
+    let machine = commit_pair_remote(cx, handle, rev)?;
+    if !is_reachable(cx.model) {
+        MachineSetReachable { on: true }.run(cx).map(drop)?;
+    }
+    Ok(machine)
 }
 
 /// A retry is always explicit. Only a newly committed Pair or Repair may start SSH.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SshStatus {
     Queued,
-    Running,
+    Running(u64),
     Stopped(MachineState, &'static str),
 }
 
@@ -843,15 +863,20 @@ pub fn take_ssh(cx: &mut Cx<'_>) -> Option<PendingPair> {
     let machine = cx.model[Machines].ssh.iter().find_map(|(id, status)| (*status == SshStatus::Queued).then_some(*id))?;
     let key = PairKey { local: cx.model.engine.machine(), peer: machine };
     let pending = pending_pair_of(cx.model, &key)?.clone();
-    cx.model[Machines].ssh.insert(machine, SshStatus::Running);
+    cx.model[Machines].ssh.insert(machine, SshStatus::Running(pending.attempt));
     Some(pending)
+}
+
+/// The attempt number stays the same when the placeholder gives way to the actual identity.
+pub fn ssh_running(model: &Model, attempt: u64) -> bool {
+    model[Machines].ssh.iter().any(|(_, state)| *state == SshStatus::Running(attempt))
 }
 
 /// Check again after each trip outside the core, including a login or a repair.
 pub fn ssh_current(model: &Model, handle: &PairHandle) -> Result<(), Refusal> {
     let state = &model[Machines];
     if state.is_enabled()
-        && state.ssh.get(&handle.key.peer) == Some(&SshStatus::Running)
+        && state.ssh.get(&handle.key.peer) == Some(&SshStatus::Running(handle.attempt))
         && state.pending.get(&handle.key).is_some_and(|p| p.side == PairSide::Initiator && p.attempt == handle.attempt)
     {
         return Ok(());
@@ -891,7 +916,7 @@ pub fn bind_ssh(cx: &mut Cx<'_>, handle: &PairHandle, peer: MachineId, public: P
     cx.model[Machines].pending.remove(&handle.key);
     cx.model[Machines].ssh.remove(&handle.key.peer);
     cx.model[Machines].pending.insert(key.clone(), pair);
-    cx.model[Machines].ssh.insert(peer, SshStatus::Running);
+    cx.model[Machines].ssh.insert(peer, SshStatus::Running(handle.attempt));
     let setup = cx.model.engine.setup();
     let offer = PairOffer {
         initiator_attempt: handle.attempt,
@@ -909,11 +934,13 @@ pub fn bind_ssh(cx: &mut Cx<'_>, handle: &PairHandle, peer: MachineId, public: P
 }
 
 /// The last confirmation or direct dial can fail after the local save. Never give that result to a new pairing.
-pub fn ssh_finished(cx: &mut Cx<'_>, machine: MachineId, rev: u64, failure: Option<(MachineState, &'static str)>) -> Result<(), Refusal> {
-    if pending_handle_of(cx.model, machine).is_some() {
+pub fn ssh_finished(cx: &mut Cx<'_>, handle: &PairHandle, rev: u64, failure: Option<(MachineState, &'static str)>) -> Result<(), Refusal> {
+    let machine = handle.key.peer;
+    if pending_handle_of(cx.model, machine).is_some() || cx.model[Machines].ssh.get(&machine) != Some(&SshStatus::Running(handle.attempt)) {
         return Err(no_such_machine(machine));
     }
     complete_login(cx, machine, rev)?;
+    cx.model[Machines].ssh.remove(&machine);
     if let Some((state, problem)) = failure {
         cx.model[Machines].ssh.insert(machine, SshStatus::Stopped(state, problem));
     }
@@ -936,6 +963,10 @@ impl Handle<Machines> for MachineRepair {
         let key = PairKey { local: cx.model.engine.machine(), peer };
         let pending = pending_pair_of(cx.model, &key).filter(|p| p.side == PairSide::Initiator).cloned();
         if self.cancel == Some(true) {
+            if pending.is_none() && matches!(cx.model[Machines].ssh.get(&peer), Some(SshStatus::Running(_))) {
+                cx.model[Machines].ssh.remove(&peer);
+                return Ok(Done {}.into());
+            }
             let pair = pending.ok_or_else(|| no_such_machine(peer))?;
             cancel_pair(cx, &PairHandle { key, attempt: pair.attempt });
             return Ok(Done {}.into());
@@ -943,7 +974,7 @@ impl Handle<Machines> for MachineRepair {
         if !is_enabled(cx.model) {
             return Err(Refusal::new(ErrorCode::SwitchedOff, "Turn on Machines in Settings first."));
         }
-        if matches!(cx.model[Machines].ssh.get(&peer), Some(SshStatus::Queued | SshStatus::Running)) {
+        if matches!(cx.model[Machines].ssh.get(&peer), Some(SshStatus::Queued | SshStatus::Running(_))) {
             return Err(Refusal::new(ErrorCode::AlreadyExists, "Pairing or repair is already under way."));
         }
         if let Some(mut pair) = pending {
@@ -972,6 +1003,7 @@ impl Handle<Machines> for MachineSetEnabled {
         }
         if !self.on {
             cx.model[Machines].ssh.remove_each(|_, _| true);
+            cx.model[Machines].pending.remove_each(|_, pending| pending.side == PairSide::Responder);
         }
         settings.enabled = self.on;
         cx.model[Machines].settings.insert((), settings);
@@ -1019,6 +1051,8 @@ impl Handle<Machines> for MachineSetReachable {
         settings.reachable = self.on;
         cx.model[Machines].settings.insert((), settings);
         if !self.on {
+            // A re-enable must not revive an unconfirmed incoming offer.
+            cx.model[Machines].pending.remove_each(|_, pending| pending.side == PairSide::Responder);
             // Close any active incoming machine links right away.
             let incoming: Vec<_> = cx.model.engine.links().filter_map(|(id, link)| matches!(link.caller, Some(Caller::UserElsewhere { .. })).then_some(*id)).collect();
             for link in incoming {
@@ -1335,14 +1369,29 @@ mod ssh_tests {
     #[test]
     fn initial_linux_pairing_cannot_override_a_later_refusal_or_enable_a_mac() {
         let mut t = TwoCores::new();
-        assert!(t.a.commits(accept_first_install).is_err());
-        assert!(!is_reachable(t.a.model()));
-        t.b.commits(accept_first_install).unwrap();
-        assert!(is_reachable(t.b.model()));
+        assert!(!may_pair_here(t.a.model(), true));
+        assert!(!may_pair_here(t.b.model(), false));
+        let (_, offer) = t.a.commits(|cx| begin_pair_with_identity(cx, t.id_b, t.key_b, "peer", PairedHow::Direct, &[])).unwrap();
+        let (handle, commit) = t.b.commits(|cx| accept_pair_offer(cx, offer, t.key_b, &[])).unwrap();
+        assert!(may_pair_here(t.b.model(), true));
+        assert!(!is_reachable(t.b.model()));
+        let confirm = |cx: &mut Cx<'_>| confirm_ssh(cx, &handle, commit.responder_removal_rev, true);
+        t.b.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "No space."));
+        assert_eq!(t.b.commits(confirm).unwrap_err().code(), ErrorCode::DiskFull);
+        t.b.there.0.borrow_mut().trouble = None;
+        assert!(!is_reachable(t.b.model()) && record_of(t.b.model(), t.id_a).is_none());
+        t.b.asks(&mut t.win_b, MachineSetReachable { on: false });
+        assert_eq!(t.b.answer(&mut t.win_b), Heard::Done);
+        assert!(t.b.commits(confirm).is_err());
+        super::proofs::enable_reachable(&mut t.b, &mut t.win_b);
+        assert!(t.b.commits(confirm).is_err(), "re-enabling must not revive the old offer");
+        t.b.asks(&mut t.win_b, MachineSetEnabled { on: false });
+        assert_eq!(t.b.answer(&mut t.win_b), Heard::Done);
+        assert!(!may_pair_here(t.b.model(), true));
         t.b.asks(&mut t.win_b, MachineSetReachable { on: false });
         assert_eq!(t.b.answer(&mut t.win_b), Heard::Done);
         t.b.restart(Ends::Killed);
-        assert!(t.b.commits(accept_first_install).is_err());
+        assert!(t.b.commits(confirm).is_err());
         assert!(!is_reachable(t.b.model()));
     }
 
@@ -1374,8 +1423,17 @@ mod ssh_tests {
         let job = t.a.commits(|cx| Ok(take_ssh(cx).unwrap())).unwrap();
         let handle = PairHandle { key: job.key, attempt: job.attempt };
         assert!(ssh_current(t.a.model(), &handle).is_ok());
+        t.a.commits(|cx| ssh_stopped(cx, &handle, MachineState::Offline, "Interrupted")).unwrap();
+        t.a.asks(&mut t.win_a, MachineRepair { machine, cancel: None });
+        assert_eq!(t.a.answer(&mut t.win_a), Heard::Done);
+        let job = t.a.commits(|cx| Ok(take_ssh(cx).unwrap())).unwrap();
+        assert!(!ssh_running(t.a.model(), handle.attempt));
+        assert!(t.a.commits(|cx| bind_ssh(cx, &handle, machine, t.key_b)).is_err());
+        let handle = PairHandle { key: job.key, attempt: job.attempt };
+        assert!(ssh_running(t.a.model(), handle.attempt));
         t.a.asks(&mut t.win_a, MachineRemove { machine });
         confirm_ok(&mut t.a, &mut t.win_a);
+        assert!(!ssh_running(t.a.model(), handle.attempt));
         for _ in 0..2 {
             assert!(t.a.commits(|cx| ssh_stopped(cx, &handle, MachineState::NeedsLogin, "Log in")).is_err());
             assert!(t.a.commits(|cx| bind_ssh(cx, &handle, machine, t.key_b)).is_err());

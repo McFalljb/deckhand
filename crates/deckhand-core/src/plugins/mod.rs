@@ -3,14 +3,23 @@
 //! `News::Stopped` revokes a generation in the same unit as a hold or switch. Keep questions, surfaces,
 //! work and services keyed by that generation, not by the id that a later version can reuse.
 
+mod actions;
 mod brakes;
+mod exec;
 mod found;
 mod holds;
 mod manifest;
 mod package;
 #[cfg(test)]
 pub(crate) mod proofs;
+mod store;
+mod surfaces;
 mod versions;
+mod worker;
+
+pub use actions::in_confirmations;
+use deckhand_holder_wire::Moment;
+pub use surfaces::{in_desk, in_file_tree, in_sessions};
 
 use crate::{
     engine::{Cx, Handle, Now, Outcome, command::stubs, tokens},
@@ -22,15 +31,15 @@ use crate::{
 use deckhand_protocol::{
     caller::Caller,
     command::{
-        automation::{PluginAdds, PluginList, PluginListReply, PluginRow, PluginState},
+        automation::{PluginAdds, PluginList, PluginListReply, PluginRow, PluginState, PluginUse},
         library::{GrantUndoGroup, UndoReply},
     },
     error::{ErrorCode, Refusal},
-    id::{AskId, PluginId},
-    plugin::{PluginManifest, PluginShown},
+    id::{ExecId, PluginId},
+    plugin::{ManifestAction, PluginManifest, PluginShown},
     table::Table,
     text::Sha256,
-    view::{AskRow, PluginView, SettingsView},
+    view::{PluginView, SettingsView},
 };
 use holds::Switches;
 use versions::{Hold, Record};
@@ -39,10 +48,23 @@ state! {
     pub struct Plugins {
         records: Kept<PluginId, Record> = "plugins",
         switches: Kept<(), Switches> = "plugins_switches",
+        data: Kept<PluginId, store::Data> = "plugin_data",
+        measures: Live<(), Now>,
+        counts: Live<(), worker::Counts>,
+        metrics: Kept<PluginId, PluginUse> = "plugin_use",
+        dirty: Live<PluginId, (Moment, PluginUse)>,
+        starting: Live<PluginId, Run>,
+        hosts: Live<PluginId, worker::Active>,
+        retiring: Live<PluginId, crate::engine::io::PluginHost>,
+        actions: Live<Run, Vec<ManifestAction>>,
+        gestures: Live<Run, Moment>,
+        prompt: Live<(), actions::Prompt>,
+        surfaces: Live<surfaces::Owner, surfaces::Surface>,
+        jobs: Live<ExecId, exec::Job>,
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Run {
     pub plugin: PluginId,
     pub package: Sha256,
@@ -69,14 +91,43 @@ impl Domain for Plugins {
         found::start(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &crate::model::News) {
-        if let Some(ledger::News::Undone { change, .. }) = news.of::<ledger::News>() {
+        actions::hear(cx, news);
+        surfaces::hear(cx, news);
+        if let Some(News::Stopped(run)) = news.of() {
+            worker::stopped(cx, run);
+            exec::stopped(cx, run);
+            let state = &mut cx.model[Plugins];
+            state.surfaces.remove(&surfaces::Owner::Worker(run.clone()));
+            state.gestures.remove(run);
+            state.actions.remove(run);
+        } else if let Some(crate::engine::PluginCommand(name)) = news.of() {
+            worker::command(cx, *name);
+        } else if let Some(ledger::News::Undone { change, .. }) = news.of::<ledger::News>() {
             versions::undone(cx, *change);
             brakes::apply(cx);
         } else if news.of::<policy::News>().is_some() {
             brakes::apply(cx);
         }
     }
+    fn next(model: &Model, now: Now) -> Option<Moment> {
+        worker::next(model, now).into_iter().chain(exec::next(model, now.mono)).min()
+    }
+    fn due(cx: &mut Cx<'_>) {
+        worker::due(cx);
+        exec::due(cx);
+    }
     fn check(model: &Model) {
+        surfaces::check(model);
+        store::check(model);
+        exec::check(model);
+        let state = &model[Plugins];
+        for (id, host) in state.hosts.iter() {
+            assert_eq!(current(model, id).as_ref(), Some(&host.run));
+            assert!(state.starting.get(id).is_none());
+        }
+        for run in state.actions.iter().map(|(run, _)| run).chain(state.prompt.iter().map(|(_, p)| &p.run)) {
+            assert_eq!(current(model, &run.plugin).as_ref(), Some(run));
+        }
         for (id, row) in model[Plugins].records.iter() {
             if let Some(run) = current(model, id) {
                 let approved = &row.approved.as_ref().unwrap().version;
@@ -88,7 +139,7 @@ impl Domain for Plugins {
         }
     }
     fn keeps_awake(model: &Model, _: Now) -> bool {
-        model[Plugins].records.iter().any(|(id, row)| row.approved.as_ref().is_some_and(|a| a.version.manifest.spec.background == Some(true)) && current(model, id).is_some())
+        exec::awake(model) || model[Plugins].records.iter().any(|(id, row)| row.approved.as_ref().is_some_and(|a| a.version.manifest.spec.background == Some(true)) && current(model, id).is_some())
     }
 }
 
@@ -147,8 +198,8 @@ impl Record {
             asks_for: self.waiting.as_ref().map(|v| v.manifest.spec.capabilities.clone()),
             adds: approved.map(|a| adds(&a.manifest.spec)),
             would_add: self.waiting.as_ref().map(|v| adds(&v.manifest.spec)),
-            errors: 0,
-            last_error: self.problem.clone(),
+            errors: self.errors,
+            last_error: self.problem.clone().or_else(|| self.last_error.clone()),
             actions: None,
             can_revert: Some(self.previous.is_some()),
             by_agent: Some(self.agent),
@@ -161,7 +212,19 @@ impl Record {
 fn list(see: &See<'_>) -> PluginListReply {
     let state = &see.model[Plugins];
     let switches = state.settings();
-    let plugins = state.records.iter().filter_map(|(id, row)| row.row(id, switches)).collect();
+    let plugins = state
+        .records
+        .iter()
+        .filter_map(|(id, row)| {
+            let mut about = row.row(id, switches)?;
+            about.actions = current(see.model, id).and_then(|run| state.actions.get(&run).cloned());
+            about.used = state.dirty.get(id).map(|(_, used)| used).or_else(|| state.metrics.get(id)).cloned();
+            if let Some(promise) = &mut about.promise {
+                promise.now = worker::measure(see.model, promise.metric.as_str(), about.errors);
+            }
+            Some(about)
+        })
+        .collect();
     PluginListReply { plugins, enabled: switches.on, paused: switches.paused }
 }
 impl Handle<Plugins> for PluginList {
@@ -171,15 +234,27 @@ impl Handle<Plugins> for PluginList {
 }
 pub fn plugins(see: &See<'_>) -> Option<Table<PluginId, PluginView>> {
     let mut result = Table::default();
+    if !see.who.is_user() {
+        return None;
+    }
+    let state = &see.model[Plugins];
+    let rows = crate::sessions::sessions(see).unwrap_or_default();
     for about in list(see).plugins {
-        let actions = if current(see.model, &about.plugin).is_some() { about.adds.as_ref().map(|a| a.actions.clone()).unwrap_or_default() } else { vec![] };
-        let shown = PluginShown { bars: vec![], styles: vec![], actions };
-        result.0.insert(about.plugin.clone(), see.all(PluginView { about, shown, data: Table::default() }));
+        let mut shown = PluginShown { bars: vec![], styles: vec![], actions: vec![] };
+        if let Some(run) = current(see.model, &about.plugin)
+            && about.capabilities.contains(&deckhand_protocol::plugin::PluginCapability::Display)
+        {
+            if let Some(s) = state.surfaces.get(&surfaces::Owner::Worker(run)) {
+                shown = s.shown(&rows, state.settings().hide);
+            }
+            shown.actions = about.adds.as_ref().map(|a| a.actions.clone()).unwrap_or_default();
+            shown.actions.extend(about.actions.iter().flatten().cloned());
+        }
+        let data = state.data.get(&about.plugin).map(|data| Table(data.values.clone())).unwrap_or_default();
+        result.0.insert(about.plugin.clone(), PluginView { about: see.all(about), shown: see.all(shown), data });
     }
     Some(result)
 }
-/// A review takes an id and hash from the plugins view. Only a worker's prompt takes an AskId.
-pub fn in_confirmations(_: &See<'_>, _: &mut Table<AskId, AskRow>) {}
 pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
     let switches = see.model[Plugins].settings();
     view.plugins_on = switches.on;
@@ -195,6 +270,5 @@ impl Handle<Plugins> for GrantUndoGroup {
 
 stubs! {
     Plugins;
-    automation: PluginApproveRemotePanel PluginRevokeRemotePanel PluginOpen PluginAction PluginRegisterAction PluginReport PluginPrompt PluginPromptReply
-        PluginExec PluginExecStatus PluginExecCancel PluginBarSet PluginBarRemove PluginStyleSet PluginStyleClear PluginStore;
+    automation: PluginApproveRemotePanel PluginRevokeRemotePanel;
 }

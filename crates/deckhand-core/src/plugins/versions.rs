@@ -2,7 +2,7 @@
 use super::{
     Plugins, bad, brakes, holds,
     package::{self, Package, Publish, Version},
-    stale,
+    stale, store, worker,
 };
 use crate::{
     engine::{
@@ -54,6 +54,12 @@ pub(super) struct Record {
     pub first: Wall,
     pub generation: u64,
     pub problem: Option<Line>,
+    #[serde(default)]
+    pub errors: u32,
+    #[serde(default)]
+    pub strikes: u32,
+    #[serde(default)]
+    pub last_error: Option<Line>,
     /// The most recent source change, never a choice about enabling it.
     source: Option<(ChangeId, Sha256)>,
     /// No restart inherits an earlier core's inspection of a copy.
@@ -64,7 +70,23 @@ pub(super) struct Record {
 pub(super) struct Stamp(u64, Option<Sha256>, Option<Sha256>, bool);
 impl Record {
     pub(super) fn new(first: Wall, agent: bool) -> Self {
-        Self { approved: None, previous: None, waiting: None, enabled: false, agent, hold: None, archived: false, first, generation: 0, problem: None, source: None, verified: false }
+        Self {
+            errors: 0,
+            strikes: 0,
+            last_error: None,
+            approved: None,
+            previous: None,
+            waiting: None,
+            enabled: false,
+            agent,
+            hold: None,
+            archived: false,
+            first,
+            generation: 0,
+            problem: None,
+            source: None,
+            verified: false,
+        }
     }
     pub(super) fn stamp(&self) -> Stamp {
         Stamp(self.generation, self.approved_hash(), self.waiting.as_ref().map(|v| v.hash), self.archived)
@@ -139,6 +161,12 @@ impl Step for Promote {
         if replacing && Some(version.hash) != row.base() {
             return Err(stale());
         }
+        if replacing && let Some(from) = row.approved_hash() {
+            store::snapshot(cx, &self.id, from)?;
+        }
+        if version.worker && version.manifest.enabled {
+            worker::handoff(cx, &self.id);
+        }
         holds::retire(cx, &self.id);
         let at = cx.now().wall;
         let row = cx.model[Plugins].records.change(&self.id).expect("checked");
@@ -154,6 +182,7 @@ impl Step for Promote {
             row.previous = row.approved.replace(Approval { version, source, by: cx.caller.clone(), at });
             row.waiting = None;
         }
+        worker::approved(cx, &self.id);
         if self.explicit {
             ledger::chosen_for_good(cx, LedgerKind::Plugin, Line::cleaned("approved"), Line::cleaned(self.id.local.as_str()));
         }
@@ -295,6 +324,15 @@ impl Step for Written {
 }
 
 impl Handle<Plugins> for PluginRevert {
+    fn warns(&self, cx: &Cx<'_>) -> Option<crate::engine::Warning> {
+        if self.restore_data != Some(true) {
+            return None;
+        }
+        let row = get(cx, &self.plugin).ok()?;
+        let data = cx.model[Plugins].data.get(&self.plugin)?;
+        let previous = row.previous.as_ref()?.version.hash;
+        Some(crate::engine::Warning::new(&(&self.plugin, row.approved_hash()?, previous, data.revision), "Replace the current plugin data with the previous version’s snapshot?"))
+    }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<PluginRevertReply> {
         let row = get(cx, &self.plugin)?;
         let Some(previous) = &row.previous else {
@@ -302,15 +340,22 @@ impl Handle<Plugins> for PluginRevert {
             holds::hold(cx, &self.plugin, Hold::User);
             return reverted(cx, self.plugin, package, false);
         };
-        if self.restore_data == Some(true) {
-            return Err(Refusal::new(ErrorCode::Unsupported, "There is no saved plugin data to restore."));
-        }
+        let restore = if self.restore_data == Some(true) {
+            let data = cx.model[Plugins].data.get(&self.plugin).ok_or_else(stale)?;
+            if data.saved.as_ref().map(|(v, _)| *v) != Some(previous.version.hash) {
+                return Err(stale());
+            }
+            Some(data.revision)
+        } else {
+            None
+        };
         let job = Publish { data: cx.model.engine.data().clone(), id: self.plugin.clone(), hash: previous.version.hash, from_source: false };
-        cx.wait(on::work(job), Revert { id: self.plugin, before: row.stamp() })
+        cx.wait(on::work(job), Revert { id: self.plugin, before: row.stamp(), restore })
     }
 }
 #[derive(Debug, Clone, PartialEq)]
 struct Revert {
+    restore: Option<u64>,
     id: PluginId,
     before: Stamp,
 }
@@ -322,6 +367,15 @@ impl Step for Revert {
         let row = get(cx, &self.id)?;
         if self.before != row.stamp() || row.previous.as_ref().map(|a| &a.version) != Some(&previous) {
             return Err(stale());
+        }
+        if let Some(revision) = self.restore {
+            let data = cx.model[Plugins].data.change(&self.id).ok_or_else(stale)?;
+            let (version, values) = data.saved.take().ok_or_else(stale)?;
+            if version != previous.hash || revision != data.revision {
+                return Err(stale());
+            }
+            data.values = values;
+            data.revision += 1;
         }
         reverted(cx, self.id, previous.hash, true)
     }
@@ -345,6 +399,9 @@ fn reverted(cx: &mut Cx<'_>, plugin: PluginId, package: Sha256, went_back: bool)
     Ok(PluginRevertReply { plugin, package, state: PluginState::Disabled, went_back }.into())
 }
 fn back(cx: &mut Cx<'_>, id: &PluginId) {
+    if let Some(data) = cx.model[Plugins].data.change(id) {
+        data.saved = None;
+    }
     holds::hold(cx, id, Hold::User);
     let row = cx.model[Plugins].records.change(id).expect("known");
     if let Some(previous) = row.previous.take() {

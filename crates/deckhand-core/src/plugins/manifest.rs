@@ -26,7 +26,7 @@ pub(super) fn name(s: &str) -> bool {
     (1..=48).contains(&s.len()) && s.bytes().enumerate().all(|(i, b)| b.is_ascii_lowercase() || b.is_ascii_digit() || (i != 0 && matches!(b, b'-' | b'_')))
 }
 
-fn open(s: &str) -> bool {
+pub(super) fn open(s: &str) -> bool {
     if s.len() > 512 || !s.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') {
         return false;
     }

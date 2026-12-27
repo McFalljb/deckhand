@@ -50,8 +50,8 @@ const BY_HAND: &[ByHand] = {
     &[
         (Level::ALL, &[Atlas, Script], "atlas foreign muted other_account", "agent.stop", Ask, "it ends in a tab of the user's: closing one asks on every preset, as in v1"),
         (Level::ALL, &[Job], "atlas foreign muted", "agent.stop", Deny, "the same, and nobody is there to say yes to a job"),
-        (&[Strict, Balanced], &[Atlas, Script], "beyond_author", "job.create job.save", Ask, "D19: outside its author's limits it asks"),
-        (&[Free], &[Atlas, Script], "beyond_author", "job.create job.save", Allow, "D19: except on Free"),
+        (&[Strict, Balanced], &[Atlas, Script], "beyond_author", "job.create job.save job.set_enabled job.set_owner", Ask, "D19: outside its author's limits it asks"),
+        (&[Free], &[Atlas, Script], "beyond_author", "job.create job.save job.set_enabled job.set_owner", Allow, "D19: except on Free"),
         (Level::ALL, &[Plugin], "beyond_author", "job.create", Ask, "no preset is about plugins, so none lets one do it without a yes"),
         (&[Strict, Balanced], &[Atlas], "", "memory.pin", Ask, "§3.16 B: asks, except on Free"),
         (&[Balanced], &[Tab], "", "memory.pin", Ask, "the same"),

@@ -172,7 +172,9 @@ fn what_is_offered_is_what_it_may() {
     let askers: Vec<_> = user.into_iter().chain(plugins).chain(rights.iter().map(Asker::Agent)).chain(scripts.iter().map(Asker::Script)).collect();
     let (mut told, mut kept, mut words) = (0, 0, BTreeSet::new());
     for command in CommandName::ALL {
-        let targets = targets(*command, Reach::ALL);
+        let mut targets = targets(*command, Reach::ALL);
+        // (a job that is only switched off gets nothing, whatever its note says)
+        targets.retain(|it| *command != JobSetEnabled || !it.harmless || it.is != Is::JobText { beyond_author: true });
         for asker in &askers {
             let said: Vec<_> = targets.iter().map(|target| decide(*asker, *command, target)).filter(|it| !matches!(it, Verdict::Refuse(_))).collect();
             let (may, asked) = (!said.is_empty(), said.iter().filter(|it| **it == Verdict::Ask).count());

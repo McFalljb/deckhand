@@ -566,7 +566,7 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("less", &[Job], "@all_local", "memory.search memory.open", "| A job's agent | As an agent of the job's project."),
     ("less", &[Atlas], "beyond_author", "job.create", BEYOND_AUTHOR),
     ("less", &[Script, Plugin], "beyond_author @local", "job.create", BEYOND_AUTHOR),
-    ("less", &[Atlas], "beyond_author @local", "job.save", BEYOND_AUTHOR),
+    ("less", &[Atlas], "beyond_author @local", "job.save job.set_enabled job.set_owner", BEYOND_AUTHOR),
     ("less", &[Atlas], "taken_over", "tab.close session.close", TYPED),
     ("less", &[Script, Plugin], "taken_over @local", "tab.close session.close", TYPED),
     ("less", &[Tab], "taken_over @own_session", "tab.close", TYPED),

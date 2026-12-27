@@ -1,8 +1,10 @@
 //! Whose a job is, by its note and then by its folder, and that nothing else hangs on it.
 
 use deckhand_protocol::{
-    command::automation::{JobOfProject, JobOwner, OwnedByAtlas, OwnedByChats, OwnedByNobody},
-    id::ProjectId,
+    command::automation::{JobCreate, JobOfProject, JobOwner, OwnedByAtlas, OwnedByChats, OwnedByNobody},
+    error::ErrorCode,
+    id::{JobId, ProjectId},
+    text::FileArg,
 };
 use proptest::prelude::*;
 
@@ -80,9 +82,25 @@ fn another_owner_is_one_line_and_no_more_power() {
     assert_eq!(to(None), before.replace("for_project: \"~/x\" # whose\n", ""));
     assert!(places.set_owner(&before, Some(&project(9))).is_none());
     assert!(places.set_owner("no keys", Some(&ATLAS)).unwrap().is_err());
-    // A new job of theirs runs in their folder.
-    let folders = [project(3), ATLAS, CHATS, NOBODY].map(|owner| places.folder_of(&owner).unwrap());
-    assert_eq!(folders, ["/srv/api", "~/main/atlas", "~/main/chats", "~"]);
+}
+
+#[test]
+fn a_new_job_of_theirs_runs_in_their_folder() {
+    let mut places = places();
+    let create = |places: &Places, owner: JobOwner, folder: Option<&str>| {
+        let wish = JobCreate { name: None, schedule: None, prompt: None, folder: folder.map(|it| FileArg::new(it).unwrap()), owner: Some(owner) };
+        create(&wish, places, &JobId::named("b2").unwrap(), jiff::civil::date(2026, 12, 27), &Secrets::default()).map(|made| Note::read(&made, "")).map_err(|refusal| refusal.code())
+    };
+    for (owner, says, folder) in
+        [(project(2), "~/work/api", "~/work/api"), (project(3), "/srv/api", "/srv/api"), (ATLAS, "atlas", "~/main/atlas"), (CHATS, "chats", "~/main/chats"), (NOBODY, "none", "~")]
+    {
+        let made = create(&places, owner.clone(), None).unwrap();
+        assert_eq!((&*made.for_project, &*made.folder), (says, folder));
+        assert_eq!(places.whose(&made.for_project, &made.folder).owner, Some(owner.clone()));
+        assert_eq!(create(&places, owner, Some("/x")).unwrap().folder, "/x", "somebody said where");
+    }
+    places.atlas = None;
+    assert_eq!([create(&places, project(9), None), create(&places, ATLAS, None)].map(Result::unwrap_err), [ErrorCode::NotFound; 2]);
 }
 
 proptest! {

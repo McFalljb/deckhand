@@ -214,7 +214,10 @@ proptest! {
         if let Ok(changed) = form.write(&note) {
             let scripts = |steps: &[Listed]| steps.iter().filter(|step| step.kind == StepKind::Script && !step.text.trim().is_empty()).count();
             // (between its steps the runs may be from then on, which no form shows)
-            let Ok(read) = Form::read(&changed) else { return Ok(prop_assert!(changed.contains("## Recent runs"))) };
+            let Ok(read) = Form::read(&changed) else {
+                prop_assert!(changed.contains("## Recent runs"));
+                return Ok(());
+            };
             prop_assert_eq!(scripts(&read.steps), scripts(&form.steps));
             prop_assert_eq!(&read.values, &form.values);
             prop_assert_eq!(read.write(&changed).unwrap(), changed);

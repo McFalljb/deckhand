@@ -217,7 +217,7 @@ fn a_secret_is_hidden_before_anything_is_cut() {
     ] {
         assert_eq!(secrets.hide(&text), shown, "{text:?}");
     }
-    assert_eq!(format!("{secrets:?}").contains("hunter"), false);
+    assert!(!format!("{secrets:?}").contains("hunter"));
 
     // In a title, a prompt, a schedule, a model, and in what is wrong with a key.
     let long = "x".repeat(230);

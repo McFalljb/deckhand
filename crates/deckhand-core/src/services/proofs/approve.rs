@@ -1,6 +1,8 @@
 //! Approval hashing, exact-bytes + resolved-program persistence, authority, ports, symlinks,
 //! non-blocking worker reads, views, and `Kept` unread/downgrade safety.
 
+use std::time::Duration;
+
 use deckhand_protocol::{
     caller::{Caller, Placement},
     command::{
@@ -10,6 +12,7 @@ use deckhand_protocol::{
     },
     error::ErrorCode,
     id::{PluginId, SandboxId, ServiceId},
+    limits::ID_BYTES_MAX,
     message::ClientMessage,
     plugin::PluginCapability,
     policy::Level,
@@ -21,7 +24,8 @@ use proptest::prelude::*;
 use super::{a_desk, data_dir, disk, extract_answer, list, place, put_exec, save, send, services_view, set_env};
 use crate::{
     engine::testing::{self, Ends, HOME},
-    services::{SERVICES_MAX, Services, approve_plugin_service, hash_short, reserved_ports, spec_hash, user_id},
+    limits::CANCEL_WAIT,
+    services::{SERVICES_MAX, Services, approve_plugin_service, capture_spec_image, hash_short, port_conflict, reserved_ports, spec_hash, user_id, write_spec_file},
 };
 
 const WEB_SPEC: &str = "name = \"Web Server\"\nargv = [\"/bin/cat\"]\nports = [18787]\nhealth = \"tcp:18787\"\nstart = \"manual\"\n";
@@ -678,15 +682,29 @@ fn updating_readable_record_preserves_unknown_persisted_fields() {
     let (mut desk, mut window) = a_desk();
     let saved = save(&mut desk, &mut window, WEB_SPEC, None, None).unwrap();
 
-    // Add unknown persisted fields on both Record and Approved, then restart to load them.
+    // Add unknown persisted fields on Record, Approved, AND both Owner variants (User + Plugin), then restart.
+    let plugin = PluginId::named("docs").unwrap();
+    let plugin_toml = "name = \"Plugin Web\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n";
+    let plugin_id = desk.tries(|cx| approve_plugin_service(cx, plugin.clone(), "pweb", plugin_toml.into(), place("/bin/cat"))).unwrap();
+
     {
         let mut world = desk.there.0.borrow_mut();
-        let key = ("services".into(), "\"u/web-server\"".into());
-        let mut val: serde_json::Value = serde_json::from_str(world.store.get(&key).unwrap()).unwrap();
+        let user_key = ("services".into(), "\"u/web-server\"".into());
+        let mut val: serde_json::Value = serde_json::from_str(world.store.get(&user_key).unwrap()).unwrap();
         val.as_object_mut().unwrap().insert("future_flag".into(), serde_json::json!(true));
         val.as_object_mut().unwrap().insert("future_meta".into(), serde_json::json!({ "tier": 2 }));
         val["approved"].as_object_mut().unwrap().insert("future_sig".into(), serde_json::json!("sig-v9"));
-        world.store.insert(key, val.to_string());
+        val["owner"].as_object_mut().unwrap().insert("origin".into(), serde_json::json!("import"));
+        val["owner"].as_object_mut().unwrap().insert("owner_meta".into(), serde_json::json!({ "v": 3 }));
+        world.store.insert(user_key, val.to_string());
+
+        let plugin_key = ("services".into(), format!("\"{plugin_id}\""));
+        let mut pval: serde_json::Value = serde_json::from_str(world.store.get(&plugin_key).unwrap()).unwrap();
+        pval.as_object_mut().unwrap().insert("future_plugin_flag".into(), serde_json::json!("keep"));
+        pval["approved"].as_object_mut().unwrap().insert("future_psig".into(), serde_json::json!("psig-v4"));
+        pval["owner"].as_object_mut().unwrap().insert("channel".into(), serde_json::json!("beta"));
+        pval["owner"].as_object_mut().unwrap().insert("nested".into(), serde_json::json!({ "rev": 9 }));
+        world.store.insert(plugin_key, pval.to_string());
     }
 
     desk.restart(Ends::Killed);
@@ -695,23 +713,37 @@ fn updating_readable_record_preserves_unknown_persisted_fields() {
     let updated = save(&mut desk, &mut window2, updated_toml, Some(saved.service), Some(saved.hash)).unwrap();
     assert_eq!(updated.hash, spec_hash(updated_toml, &place("/bin/cat")));
 
-    // Unknown fields must survive load -> update -> save -> restart!
-    let stored: serde_json::Value = {
+    let updated_plugin_toml = "name = \"Plugin Web\"\nargv = [\"/bin/cat\", \"-u\"]\nstart = \"manual\"\n";
+    desk.tries(|cx| approve_plugin_service(cx, plugin, "pweb", updated_plugin_toml.into(), place("/bin/cat"))).unwrap();
+
+    // Unknown fields at Record, Approved, and BOTH Owner variants must survive load -> update -> save -> restart!
+    desk.restart(Ends::Killed);
+    let (stored_user, stored_plugin): (serde_json::Value, serde_json::Value) = {
         let world = desk.there.0.borrow();
-        serde_json::from_str(world.store.get(&("services".into(), "\"u/web-server\"".into())).unwrap()).unwrap()
+        let u = serde_json::from_str(world.store.get(&("services".into(), "\"u/web-server\"".into())).unwrap()).unwrap();
+        let p = serde_json::from_str(world.store.get(&("services".into(), format!("\"{plugin_id}\""))).unwrap()).unwrap();
+        (u, p)
     };
-    assert_eq!(stored.get("future_flag"), Some(&serde_json::json!(true)), "top-level unknown field dropped: {stored}");
-    assert_eq!(stored.get("future_meta"), Some(&serde_json::json!({ "tier": 2 })), "top-level unknown object dropped: {stored}");
-    assert_eq!(stored["approved"].get("future_sig"), Some(&serde_json::json!("sig-v9")), "approved unknown field dropped: {stored}");
+    assert_eq!(stored_user.get("future_flag"), Some(&serde_json::json!(true)), "top-level unknown field dropped: {stored_user}");
+    assert_eq!(stored_user.get("future_meta"), Some(&serde_json::json!({ "tier": 2 })), "top-level unknown object dropped: {stored_user}");
+    assert_eq!(stored_user["approved"].get("future_sig"), Some(&serde_json::json!("sig-v9")), "approved unknown field dropped: {stored_user}");
+    assert_eq!(stored_user["owner"].get("origin"), Some(&serde_json::json!("import")), "user owner unknown field dropped: {stored_user}");
+    assert_eq!(stored_user["owner"].get("owner_meta"), Some(&serde_json::json!({ "v": 3 })), "user owner nested field dropped: {stored_user}");
+
+    assert_eq!(stored_plugin.get("future_plugin_flag"), Some(&serde_json::json!("keep")), "plugin top-level unknown field dropped: {stored_plugin}");
+    assert_eq!(stored_plugin["approved"].get("future_psig"), Some(&serde_json::json!("psig-v4")), "plugin approved unknown field dropped: {stored_plugin}");
+    assert_eq!(stored_plugin["owner"].get("channel"), Some(&serde_json::json!("beta")), "plugin owner unknown field dropped: {stored_plugin}");
+    assert_eq!(stored_plugin["owner"].get("nested"), Some(&serde_json::json!({ "rev": 9 })), "plugin owner nested field dropped: {stored_plugin}");
 }
 
 #[test]
-fn save_tightens_existing_dir_and_file_permissions_to_0700_and_0600() {
+fn save_tightens_existing_dir_and_file_permissions_to_0700_and_0600_without_touching_hard_links() {
     let (mut desk, mut window) = a_desk();
     let files = disk(&desk);
     let root = format!("{}/services", data_dir(&desk));
     let svc_dir = format!("{root}/web-server");
     let spec_file = format!("{svc_dir}/service.toml");
+    let sibling_file = format!("{HOME}/hardlink-sibling.toml");
 
     // Pre-create `<data>/services` with overly permissive 0755 mode, then create service.
     files.folder(&root);
@@ -721,34 +753,314 @@ fn save_tightens_existing_dir_and_file_permissions_to_0700_and_0600() {
     assert_eq!(files.about(&svc_dir).unwrap().mode & 0o777, 0o700, "service dir must be 0700");
     assert_eq!(files.about(&spec_file).unwrap().mode & 0o777, 0o600, "new service.toml must be 0600");
 
-    // Loosen existing dirs to 0755 and service.toml to 0644, then update service.
+    // Loosen existing dirs to 0755, service.toml to 0644, and add a hard-linked sibling; update must replace with 0600 while leaving sibling 0644!
     files.mode(&root, 0o755);
     files.mode(&svc_dir, 0o755);
     files.mode(&spec_file, 0o644);
+    files.name(&spec_file, &sibling_file);
     let updated_toml = "name = \"Web Server\"\nargv = [\"/bin/cat\", \"-u\"]\nports = [18787]\nstart = \"manual\"\n";
-    save(&mut desk, &mut window, updated_toml, Some(created.service), Some(created.hash)).unwrap();
+    let updated = save(&mut desk, &mut window, updated_toml, Some(created.service.clone()), Some(created.hash)).unwrap();
     assert_eq!(files.about(&root).unwrap().mode & 0o777, 0o700, "reused services root dir must be tightened to 0700 on update");
     assert_eq!(files.about(&svc_dir).unwrap().mode & 0o777, 0o700, "reused service dir must be tightened to 0700 on update");
     assert_eq!(files.about(&spec_file).unwrap().mode & 0o777, 0o600, "overwritten service.toml must be tightened to 0600");
+    assert_eq!(files.about(&sibling_file).unwrap().mode & 0o777, 0o644, "hard-linked sibling must keep 0644 after successful replacement");
+    assert_eq!(files.get(&sibling_file).as_deref(), Some(WEB_SPEC.as_bytes()));
 
-    // Also verify real OS filesystem permissions via `Acts<System, _>` (`disk::real`) and `write_spec_file`.
+    // Failed replacement (stale disk edit) must ALSO leave a hard-linked 0644 sibling unchanged.
+    let sibling_fail = format!("{HOME}/hardlink-fail.toml");
+    files.mode(&spec_file, 0o644);
+    files.name(&spec_file, &sibling_fail);
+    let fail_req = window.request(ServiceSave { toml: Text::new(WEB_SPEC).unwrap(), service: Some(created.service), hash: Some(updated.hash) });
+    let fail_id = fail_req.id;
+    desk.says(&window, &ClientMessage::Command(fail_req));
+    desk.works("ResolveForSave");
+    files.put(&spec_file, "name = \"External\"\nargv = [\"/bin/cat\"]\n");
+    desk.works("WriteSpecWork");
+    assert_eq!(extract_answer::<ServiceSave>(fail_id, desk.reads(window.link)).unwrap().unwrap_err().code(), ErrorCode::Stale);
+    assert_eq!(files.about(&sibling_fail).unwrap().mode & 0o777, 0o644, "hard-linked sibling must keep 0644 after failed replacement");
+
+    // Also verify real OS filesystem permissions and hard-link preservation via `Acts<System, _>` (`disk::real`).
     use std::os::unix::fs::PermissionsExt as _;
     let tmp = tempfile::tempdir().unwrap();
     let real_data = tmp.path().join("data");
     let real_root = real_data.join("services");
     let real_svc = real_root.join("web-server");
     let real_spec = real_svc.join("service.toml");
+    let real_sibling = tmp.path().join("sibling.toml");
     std::fs::create_dir_all(&real_svc).unwrap();
     std::fs::write(&real_spec, WEB_SPEC).unwrap();
     std::fs::set_permissions(&real_root, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::set_permissions(&real_svc, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::set_permissions(&real_spec, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::hard_link(&real_spec, &real_sibling).unwrap();
 
     let steps = testing::disk::Steps::default();
     let mut real_files = testing::disk::real(tmp.path(), &steps);
     let data_place = place(real_data.to_str().unwrap());
-    crate::services::write_spec_file(&mut real_files, &data_place, "web-server", updated_toml.as_bytes()).unwrap();
+    let base = capture_spec_image(&mut real_files, &data_place, "web-server").unwrap();
+    write_spec_file(&mut real_files, &data_place, "web-server", updated_toml.as_bytes(), &base).unwrap();
     assert_eq!(std::fs::metadata(&real_root).unwrap().permissions().mode() & 0o777, 0o700, "real OS services dir must be 0700");
     assert_eq!(std::fs::metadata(&real_svc).unwrap().permissions().mode() & 0o777, 0o700, "real OS service dir must be 0700");
     assert_eq!(std::fs::metadata(&real_spec).unwrap().permissions().mode() & 0o777, 0o600, "real OS service.toml must be 0600");
+    assert_eq!(std::fs::metadata(&real_sibling).unwrap().permissions().mode() & 0o777, 0o644, "real OS hard-linked sibling must remain 0644");
+    assert_eq!(std::fs::read_to_string(&real_sibling).unwrap(), WEB_SPEC);
+
+    // Real OS failed replacement (stale) also leaves hard-linked 0644 sibling untouched.
+    let real_sibling2 = tmp.path().join("sibling2.toml");
+    std::fs::set_permissions(&real_spec, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::hard_link(&real_spec, &real_sibling2).unwrap();
+    let base2 = capture_spec_image(&mut real_files, &data_place, "web-server").unwrap();
+    std::fs::write(&real_spec, "name = \"Intervened\"\nargv = [\"/bin/cat\"]\n").unwrap();
+    assert_eq!(write_spec_file(&mut real_files, &data_place, "web-server", WEB_SPEC.as_bytes(), &base2).unwrap_err().code(), ErrorCode::Stale);
+    assert_eq!(std::fs::metadata(&real_sibling2).unwrap().permissions().mode() & 0o777, 0o644, "real OS hard-linked sibling must remain 0644 on failure");
+}
+
+#[test]
+fn stalled_writer_past_cancel_wait_keeps_reservation_until_worker_exits_and_due_releases() {
+    let (mut desk, mut window) = a_desk();
+    let mut paired = desk.pairs(testing::a_machine()).unwrap();
+    let initial = save(&mut desk, &mut window, WEB_SPEC, None, None).unwrap();
+    let spec_path = format!("{}/services/web-server/service.toml", data_dir(&desk));
+
+    // Start an update and advance past ResolveForSave so WriteSpecWork is actively running on a worker.
+    let spec_v1 = "name = \"Web Server\"\nargv = [\"/bin/cat\", \"-v1\"]\nports = [18787]\nstart = \"manual\"\n";
+    let req1 = window.request(ServiceSave { toml: Text::new(spec_v1).unwrap(), service: Some(initial.service.clone()), hash: Some(initial.hash) });
+    let id1 = req1.id;
+    desk.says(&window, &ClientMessage::Command(req1));
+    desk.works("ResolveForSave");
+    assert!(desk.is_at_work("WriteSpecWork"));
+
+    // Exceed WriteSpecWork's AT_MOST (30s) plus CANCEL_WAIT: engine abandons wait with Interrupted while worker still runs!
+    desk.later(Duration::from_secs(30));
+    desk.later(CANCEL_WAIT);
+    let timed_out = extract_answer::<ServiceSave>(id1, desk.reads(window.link)).expect("timed-out save must answer");
+    assert_eq!(timed_out.unwrap_err().code(), ErrorCode::Interrupted);
+    assert!(desk.model()[Services].saving.get(&initial.service).is_some(), "abandoned writer must keep saving reservation while worker still runs");
+    assert!(desk.model()[Services].draining.get(&initial.service).is_some(), "abandoned writer must schedule deferred cleanup in draining");
+
+    // Advancing `due` while the worker is STILL running must NOT release the reservation.
+    desk.later(Duration::from_secs(2));
+    assert!(desk.model()[Services].saving.get(&initial.service).is_some(), "reservation must remain held while worker is still running");
+
+    // Competing update for the same service is blocked with Busy; competing port claim is blocked with AlreadyExists.
+    // Send directly without pumping workers so the stalled WriteSpecWork stays running throughout both refusals.
+    let spec_v2 = "name = \"Web Server\"\nargv = [\"/bin/cat\", \"-v2\"]\nports = [18787]\nstart = \"manual\"\n";
+    let req2 = paired.request(ServiceSave { toml: Text::new(spec_v2).unwrap(), service: Some(initial.service.clone()), hash: Some(initial.hash) });
+    let id2 = req2.id;
+    desk.says(&paired, &ClientMessage::Command(req2));
+    assert_eq!(extract_answer::<ServiceSave>(id2, desk.reads(paired.link)).expect("competing update refused immediately").unwrap_err().code(), ErrorCode::Busy);
+
+    let port_stealer = "name = \"Port Stealer\"\nargv = [\"/bin/cat\"]\nports = [18787]\nstart = \"manual\"\n";
+    let req3 = paired.request(ServiceSave { toml: Text::new(port_stealer).unwrap(), service: None, hash: None });
+    let id3 = req3.id;
+    desk.says(&paired, &ClientMessage::Command(req3));
+    assert_eq!(extract_answer::<ServiceSave>(id3, desk.reads(paired.link)).expect("competing port claim refused immediately").unwrap_err().code(), ErrorCode::AlreadyExists);
+    assert!(desk.is_at_work("WriteSpecWork"), "stalled WriteSpecWork must still be running during competing saves");
+
+    // Now the stalled WriteSpecWork finally completes on disk: late completion must NOT auto-approve `spec_v1`!
+    desk.works("WriteSpecWork");
+    assert_eq!(disk(&desk).get(&spec_path).as_deref(), Some(spec_v1.as_bytes()));
+    assert_eq!(desk.model()[Services].services.get(&initial.service).unwrap().approved.hash(), initial.hash, "late completion must never infer approval");
+
+    // Once `Services::due` runs after the worker exited, the reservation is released cleanly.
+    desk.later(Duration::from_secs(2));
+    assert!(desk.model()[Services].saving.get(&initial.service).is_none(), "due must release saving reservation after worker exits");
+    assert!(desk.model()[Services].draining.get(&initial.service).is_none(), "due must clear draining entry after release");
+
+    // Reviewing shows the unapproved disk text (`WaitingForReview`), and a follow-up save succeeds.
+    let listed = list(&mut desk, &mut window, Some(initial.service.clone())).unwrap();
+    assert!(listed.services[0].changed);
+    assert_eq!(listed.services[0].status, ServiceStatus::WaitingForReview);
+    assert_eq!(listed.text.unwrap().file.as_ref().map(|t| t.as_str()), Some(spec_v1));
+    let committed = save(&mut desk, &mut window, spec_v2, Some(initial.service), Some(initial.hash)).unwrap();
+    assert_eq!(committed.hash, spec_hash(spec_v2, &place("/bin/cat")));
+    assert_eq!(disk(&desk).get(&spec_path).as_deref(), Some(spec_v2.as_bytes()));
+}
+
+#[test]
+fn intervening_disk_replacement_is_rejected_against_immutable_baseline() {
+    let (mut desk, mut window) = a_desk();
+    let initial = save(&mut desk, &mut window, WEB_SPEC, None, None).unwrap();
+    let spec_path = format!("{}/services/web-server/service.toml", data_dir(&desk));
+
+    // 1. External edit with different content between ResolveForSave and WriteSpecWork is rejected as Stale.
+    let spec_v1 = "name = \"Web Server\"\nargv = [\"/bin/cat\", \"-v1\"]\nports = [18787]\nstart = \"manual\"\n";
+    let req1 = window.request(ServiceSave { toml: Text::new(spec_v1).unwrap(), service: Some(initial.service.clone()), hash: Some(initial.hash) });
+    let id1 = req1.id;
+    desk.says(&window, &ClientMessage::Command(req1));
+    desk.works("ResolveForSave");
+    let external = "name = \"Web Server\"\nargv = [\"/bin/cat\", \"-external\"]\nports = [18787]\nstart = \"manual\"\n";
+    disk(&desk).put_anew(&spec_path, external);
+    desk.works("WriteSpecWork");
+    assert_eq!(extract_answer::<ServiceSave>(id1, desk.reads(window.link)).unwrap().unwrap_err().code(), ErrorCode::Stale);
+    assert_eq!(disk(&desk).get(&spec_path).as_deref(), Some(external.as_bytes()), "stale save must not overwrite intervening disk edit");
+    assert!(desk.model()[Services].saving.get(&initial.service).is_none());
+
+    // 2. Even a brand-new inode with IDENTICAL bytes between ResolveForSave and WriteSpecWork is rejected as Stale!
+    let req2 = window.request(ServiceSave { toml: Text::new(spec_v1).unwrap(), service: Some(initial.service.clone()), hash: Some(initial.hash) });
+    let id2 = req2.id;
+    desk.says(&window, &ClientMessage::Command(req2));
+    desk.works("ResolveForSave");
+    disk(&desk).put_anew(&spec_path, external);
+    desk.works("WriteSpecWork");
+    assert_eq!(extract_answer::<ServiceSave>(id2, desk.reads(window.link)).unwrap().unwrap_err().code(), ErrorCode::Stale);
+
+    // 3. Fresh create where another actor creates `service.toml` between ResolveForSave and WriteSpecWork is rejected as Stale.
+    let fresh_spec = "name = \"Fresh\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n";
+    let req3 = window.request(ServiceSave { toml: Text::new(fresh_spec).unwrap(), service: None, hash: None });
+    let id3 = req3.id;
+    desk.says(&window, &ClientMessage::Command(req3));
+    desk.works("ResolveForSave");
+    let fresh_path = format!("{}/services/fresh/service.toml", data_dir(&desk));
+    disk(&desk).put(&fresh_path, "preexisting = true\n");
+    desk.works("WriteSpecWork");
+    assert_eq!(extract_answer::<ServiceSave>(id3, desk.reads(window.link)).unwrap().unwrap_err().code(), ErrorCode::Stale);
+    assert_eq!(disk(&desk).get(&fresh_path).as_deref(), Some(b"preexisting = true\n".as_slice()));
+}
+
+#[test]
+fn overlong_composed_plugin_id_is_quarantined_unread_without_panic() {
+    let (mut desk, mut window) = a_desk();
+    let ok_svc = save(&mut desk, &mut window, WEB_SPEC, None, None).unwrap();
+
+    // Valid 128-byte PluginId + valid slug "web" => composed "p/<128>/web" (134 bytes > ID_BYTES_MAX = 128).
+    let long_plugin = "a".repeat(ID_BYTES_MAX);
+    assert!(PluginId::named(&long_plugin).is_ok());
+    let clean_toml = "name = \"Overlong\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n";
+    let clean_hash = spec_hash(clean_toml, &place("/bin/cat"));
+    let overlong_row = serde_json::json!({
+        "owner": { "kind": "plugin", "plugin": long_plugin },
+        "slug": "web",
+        "approved": { "toml": clean_toml, "program": "/bin/cat", "hash": clean_hash, "approved_at": 0 },
+        "placement": "host",
+        "stopped_by_user": false,
+        "restarts": 0
+    })
+    .to_string();
+    {
+        let mut world = desk.there.0.borrow_mut();
+        world.store.insert(("services".into(), "\"p/short/web\"".into()), overlong_row.clone());
+    }
+
+    // Must quarantine into unread on restart without panicking in startup or check().
+    desk.restart(Ends::Killed);
+    let mut window2 = desk.window();
+    let listed = list(&mut desk, &mut window2, None).unwrap();
+    assert_eq!(listed.services.len(), 1);
+    assert_eq!(listed.services[0].service, ok_svc.service);
+    let bad_id = ServiceId::named("p/short/web").unwrap();
+    assert_eq!(list(&mut desk, &mut window2, Some(bad_id)).unwrap_err().code(), ErrorCode::CoreOutdated);
+    assert_eq!(desk.there.0.borrow().store.get(&("services".into(), "\"p/short/web\"".into())).map(String::as_str), Some(overlong_row.as_str()));
+}
+
+#[test]
+fn unread_service_port_conflict_uses_constant_label_and_never_leaks_secrets() {
+    let (mut desk, _window) = a_desk();
+    let secret_val = ["tok", "Unread", "Secret77"].concat();
+    set_env(&mut desk, &[("HOME", HOME), ("PATH", "/usr/bin:/bin"), ("SHELL", "/bin/zsh"), ("API_KEY", &secret_val)]);
+
+    // Future-version unread service whose `name` contains an env secret AND declares port 19350.
+    let future_toml = format!("name = \"Billing {secret_val}\"\nargv = [\"/bin/cat\"]\nports = [19350]\npass_env = [\"API_KEY\"]\nenv = \"FUTURE=1\"\n");
+    let future_hash = spec_hash(&future_toml, &place("/bin/cat"));
+    let future_row = serde_json::json!({
+        "owner": { "kind": "user" },
+        "slug": "secret-unread",
+        "approved": { "toml": future_toml, "program": "/bin/cat", "hash": future_hash, "approved_at": 0 },
+        "placement": "host",
+        "stopped_by_user": false,
+        "restarts": 0
+    })
+    .to_string();
+
+    // Unread service with an unparseable key format whose `name` ALSO contains the secret and declares port 19351.
+    let key_future_toml = format!("name = \"Keyed {secret_val}\"\nargv = [\"/bin/cat\"]\nports = [19351]\npass_env = [\"API_KEY\"]\nenv = \"FUTURE=1\"\n");
+    let key_future_hash = spec_hash(&key_future_toml, &place("/bin/cat"));
+    let key_future_row = serde_json::json!({
+        "owner": { "kind": "user" },
+        "slug": "key-future",
+        "approved": { "toml": key_future_toml, "program": "/bin/cat", "hash": key_future_hash, "approved_at": 0 },
+        "placement": "host",
+        "stopped_by_user": false,
+        "restarts": 0
+    })
+    .to_string();
+
+    {
+        let mut world = desk.there.0.borrow_mut();
+        world.store.insert(("services".into(), "\"u/secret-unread\"".into()), future_row);
+        world.store.insert(("services".into(), "\"future key with spaces\"".into()), key_future_row);
+    }
+
+    desk.restart(Ends::Killed);
+    set_env(&mut desk, &[("HOME", HOME), ("PATH", "/usr/bin:/bin"), ("SHELL", "/bin/zsh"), ("API_KEY", &secret_val)]);
+    let mut window2 = desk.window();
+
+    // `port_conflict` query itself returns constant `"an unread service"` and never the spec name or secret.
+    let conflict = port_conflict(desk.model(), None, &[19350]).expect("must detect unread port conflict");
+    assert_eq!(conflict.owner_name.as_str(), "an unread service");
+
+    // Both user save and plugin approval refuse port 19350 with `"an unread service"` and ZERO secret/name leakage.
+    let claim_19350 = "name = \"Stealer\"\nargv = [\"/bin/cat\"]\nports = [19350]\nstart = \"manual\"\n";
+    let err = save(&mut desk, &mut window2, claim_19350, None, None).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::AlreadyExists);
+    assert!(err.message().contains("an unread service"), "{}", err.message());
+    assert!(!err.message().contains(&secret_val) && !err.message().contains("Billing"), "secret/name leaked: {}", err.message());
+
+    let plugin = PluginId::named("docs").unwrap();
+    let perr = desk.tries(|cx| approve_plugin_service(cx, plugin, "stealer", claim_19350.into(), place("/bin/cat"))).unwrap_err();
+    assert_eq!(perr.code(), ErrorCode::AlreadyExists);
+    assert!(perr.message().contains("an unread service"), "{}", perr.message());
+    assert!(!perr.message().contains(&secret_val) && !perr.message().contains("Billing"), "secret/name leaked: {}", perr.message());
+
+    // Unparseable-key unread row claiming port 19351 also refuses with `"an unread service"` and ZERO secret/name leakage.
+    let claim_19351 = "name = \"Stealer 2\"\nargv = [\"/bin/cat\"]\nports = [19351]\nstart = \"manual\"\n";
+    let err2 = save(&mut desk, &mut window2, claim_19351, None, None).unwrap_err();
+    assert_eq!(err2.code(), ErrorCode::AlreadyExists);
+    assert!(err2.message().contains("an unread service"), "{}", err2.message());
+    assert!(!err2.message().contains(&secret_val) && !err2.message().contains("Keyed"), "secret/name leaked: {}", err2.message());
+}
+
+#[test]
+fn startup_overflow_beyond_services_max_quarantines_excess_unread_cleanly() {
+    let (mut desk, _window) = a_desk();
+    let mut overflow_raw = String::new();
+    {
+        let mut world = desk.there.0.borrow_mut();
+        for i in 0..=SERVICES_MAX {
+            let slug = format!("svc-{i:02}");
+            let toml = format!("name = \"Service {i:02}\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n");
+            let hash = spec_hash(&toml, &place("/bin/cat"));
+            let row = serde_json::json!({
+                "owner": { "kind": "user" },
+                "slug": slug,
+                "approved": { "toml": toml, "program": "/bin/cat", "hash": hash, "approved_at": 0 },
+                "placement": "host",
+                "stopped_by_user": false,
+                "restarts": 0
+            })
+            .to_string();
+            if i == SERVICES_MAX {
+                overflow_raw = row.clone();
+            }
+            world.store.insert(("services".into(), format!("\"u/{slug}\"")), row);
+        }
+    }
+
+    // Must not panic in `check()`; first SERVICES_MAX load cleanly and the excess row is quarantined unread.
+    desk.restart(Ends::Killed);
+    let mut window2 = desk.window();
+    assert_eq!(desk.model()[Services].services.len(), SERVICES_MAX);
+    assert_eq!(desk.model()[Services].services.unread().count(), 1);
+    let listed = list(&mut desk, &mut window2, None).unwrap();
+    assert_eq!(listed.services.len(), SERVICES_MAX);
+
+    let excess_slug = format!("svc-{SERVICES_MAX:02}");
+    let excess_id = user_id(&excess_slug).unwrap();
+    assert_eq!(list(&mut desk, &mut window2, Some(excess_id.clone())).unwrap_err().code(), ErrorCode::CoreOutdated);
+    assert_eq!(save(&mut desk, &mut window2, WEB_SPEC, Some(excess_id), None).unwrap_err().code(), ErrorCode::CoreOutdated);
+    assert_eq!(desk.there.0.borrow().store.get(&("services".into(), format!("\"u/{excess_slug}\""))).map(String::as_str), Some(overflow_raw.as_str()));
+
+    // Creating any new service is refused with NoRoom while at or above SERVICES_MAX.
+    let extra = "name = \"Extra\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n";
+    assert_eq!(save(&mut desk, &mut window2, extra, None, None).unwrap_err().code(), ErrorCode::NoRoom);
 }

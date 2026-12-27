@@ -628,3 +628,53 @@ fn a_save_within_a_folder_lands_in_no_other() {
         let _ = fs::remove_file(folder.path().join("a"));
     }
 }
+
+/// `Policy::Private` creates and replaces files at exact `0o600` on the temporary file without ever chmodding
+/// the replaced inode (so any hard-linked `0o644` sibling keeps `0o644` on both success and failure).
+#[test]
+fn private_save_writes_0600_without_touching_hard_linked_sibling() {
+    let places = Credentials::new(&Places::default());
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("spec.toml");
+    let sibling = dir.path().join("sibling.toml");
+
+    // 1. Replacing an existing 0o644 hard-linked file writes a new 0o600 inode; sibling stays 0o644.
+    fs::write(&target, b"old").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::hard_link(&target, &sibling).unwrap();
+    let found = look(&target, &places, 100).unwrap().policy(Policy::Private);
+    assert!(matches!(save(found, b"new", 0o666), Saved::Saved(_)));
+    assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    assert_eq!(fs::metadata(&sibling).unwrap().permissions().mode() & 0o777, 0o644);
+    assert_eq!(fs::read(&sibling).unwrap(), b"old");
+
+    // 2. Failed replacement (stale change before commit) also leaves sibling mode 0o644 untouched.
+    let target2 = dir.path().join("spec2.toml");
+    let sibling2 = dir.path().join("sibling2.toml");
+    fs::write(&target2, b"v1").unwrap();
+    fs::set_permissions(&target2, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::hard_link(&target2, &sibling2).unwrap();
+    let found2 = look(&target2, &places, 100).unwrap().policy(Policy::Private);
+    fs::write(&target2, b"v2-external").unwrap();
+    assert!(matches!(save(found2, b"ours", 0o666), Saved::Untouched(Why::Changed)));
+    assert_eq!(fs::metadata(&sibling2).unwrap().permissions().mode() & 0o777, 0o644);
+    assert_eq!(fs::read(&target2).unwrap(), b"v2-external");
+
+    // 3. Read-only file fails with ReadOnly without modifying sibling mode.
+    let target3 = dir.path().join("spec3.toml");
+    let sibling3 = dir.path().join("sibling3.toml");
+    fs::write(&target3, b"ro").unwrap();
+    fs::set_permissions(&target3, fs::Permissions::from_mode(0o444)).unwrap();
+    fs::hard_link(&target3, &sibling3).unwrap();
+    let found3 = look(&target3, &places, 100).unwrap().policy(Policy::Private);
+    assert!(matches!(save(found3, b"ours", 0o666), Saved::Untouched(Why::ReadOnly)));
+    assert_eq!(fs::metadata(&sibling3).unwrap().permissions().mode() & 0o777, 0o444);
+    fs::set_permissions(&sibling3, fs::Permissions::from_mode(0o600)).unwrap();
+
+    // 4. Fresh private file is created with exact 0o600.
+    let fresh = dir.path().join("fresh.toml");
+    let found_fresh = look(&fresh, &places, 100).unwrap().policy(Policy::Private);
+    assert!(matches!(save(found_fresh, b"fresh", 0o666), Saved::Saved(_)));
+    assert_eq!(fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, 0o600);
+}

@@ -22,7 +22,7 @@ use rustix::{
 };
 
 use crate::{
-    acts::{Bin, Drive, Gate, Id, Kind, Open, SignIn, Thing, Was, Whole, is_own},
+    acts::{Bin, Drive, Gate, Id, Kind, Open, SavePolicy, SignIn, Thing, Was, Whole, is_own},
     credentials::{Credentials, Places},
     git::Git,
     program::{Ran, Run, RunError, SAID, act, begin, on_path, until},
@@ -385,13 +385,13 @@ impl Drive for System {
     fn part(&mut self, file: &OpenFile, from: u64, most: usize) -> Result<Vec<u8>, ReadError> {
         read::part(&file.file, from, most)
     }
-    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize) -> Saved {
+    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize, policy: SavePolicy) -> Saved {
         let is_it = |found: &save::Found| {
             let number = instead_of.and_then(|was| was.is).map(|is| (is.dev, is.ino));
             found.hash() == instead_of.map(|was| was.hash) && (number.is_none() || number == found.stamp().map(|is| (is.dev, is.ino)))
         };
         match save::look(to, &self.credentials, most) {
-            Ok(found) if is_it(&found) => save::save(found.within(within), text, NEW),
+            Ok(found) if is_it(&found) => save::save(found.within(within).policy(policy), text, NEW),
             Ok(_) | Err(ReadError::Changed) => Saved::Untouched(Why::Changed),
             Err(ReadError::TooLarge) => Saved::Untouched(Why::TooLarge),
             Err(ReadError::Io(why)) => Saved::Untouched(Why::Failed(why)),

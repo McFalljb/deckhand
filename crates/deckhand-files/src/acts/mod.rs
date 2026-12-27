@@ -44,6 +44,7 @@ pub use self::{
 pub use crate::{
     credentials::{Id, SignIn},
     read::{Over, ReadError},
+    save::Policy as SavePolicy,
     write::Sync,
 };
 use crate::{save::Saved, tree::is_unfinished, write::is_nonce};
@@ -270,32 +271,23 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         self.drive.read_whole(path, most, over)
     }
     /// [`Drive::save`]. `None`: it is too late for it.
-    pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize) -> Option<Saved> {
-        self.through(|it| Some(it.drive.save(to, text, instead_of, within, most)), || None)
+    pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize, policy: SavePolicy) -> Option<Saved> {
+        self.through(|it| Some(it.drive.save(to, text, instead_of, within, most, policy)), || None)
     }
-    /// Sets exact permissions on `is` at `path` via its open handle, refusing symlinks and races.
+    /// Sets exact permissions on folder `is` at `path` via its open handle, refusing symlinks, non-folders, and races.
     pub fn set_mode(&mut self, path: &Path, is: &Thing, mode: u32) -> Done<()> {
         self.through(
             |it| {
                 let (folder, name) = it.above(path)?;
                 let now = it.look((&folder, name), is)?;
-                match now.kind {
-                    Kind::Folder => {
-                        let open = it.drive.enter(&folder, name)?;
-                        if !is.is_it(&it.drive.about_open(Open::Folder(&open))?) {
-                            return Err(Hitch::Changed.into());
-                        }
-                        it.drive.set_mode(Open::Folder(&open), mode)?;
-                    }
-                    Kind::File => {
-                        let open = it.drive.file(&folder, name)?;
-                        if !is.is_it(&it.drive.about_open(Open::File(&open))?) {
-                            return Err(Hitch::Changed.into());
-                        }
-                        it.drive.set_mode(Open::File(&open), mode)?;
-                    }
-                    _ => return Err(Hitch::Refused.into()),
+                if now.kind != Kind::Folder {
+                    return Err(Hitch::Refused.into());
                 }
+                let open = it.drive.enter(&folder, name)?;
+                if !is.is_it(&it.drive.about_open(Open::Folder(&open))?) {
+                    return Err(Hitch::Changed.into());
+                }
+                it.drive.set_mode(Open::Folder(&open), mode)?;
                 Ok(())
             },
             || Err(Hitch::Stopped.into()),

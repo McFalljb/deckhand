@@ -10,7 +10,7 @@ use std::{
 };
 
 use deckhand_files::{
-    acts::{Errno, Id, Kind, Over, ReadError, SignIn, Sync, Thing, Was, Whole},
+    acts::{Errno, Id, Kind, Over, ReadError, SavePolicy, SignIn, Sync, Thing, Was, Whole},
     credentials::{Credentials, Sees},
     read::Stamp,
     save::{Saved, Why},
@@ -412,7 +412,7 @@ impl Tree {
         let Holds::File(text) = &self.nodes[&node].holds else { panic!("it isn't a file") };
         text
     }
-    pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize) -> Result<Saved, Why> {
+    pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize, policy: SavePolicy) -> Result<Saved, Why> {
         let there = match self.open_file(to, false) {
             Err(ReadError::Missing) => None,
             Err(ReadError::Io(why)) => return Err(Why::Failed(why)),
@@ -436,9 +436,13 @@ impl Tree {
         if within.is_some_and(|within| within != self.nodes[&folder.node].about.id) {
             return Err(Why::Changed);
         }
-        let (name, mode) = there.map_or((to.file_name().unwrap_or_default().into(), 0o666 & !MASK), |node| {
+        let (name, existing_mode) = there.map_or((to.file_name().unwrap_or_default().into(), 0o666 & !MASK), |node| {
             (self.child(folder.node, to.file_name().unwrap_or_default(), false).expect("it is there").0, self.nodes[&node].about.mode)
         });
+        let mode = match policy {
+            SavePolicy::Keep => existing_mode,
+            SavePolicy::Private => 0o600,
+        };
         self.may(folder.node, WRITE | SEARCH).and_then(|()| self.takes(1 + text.len() as u64)).map_err(failed)?;
         if there.is_some() {
             self.drop_name(folder.node, &name);

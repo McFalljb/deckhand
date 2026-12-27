@@ -49,7 +49,7 @@
 use std::{fmt, io, path::Path, sync::Arc};
 
 use deckhand_files::{
-    acts::{self, Acts, Drive, Errno, Gate, Open, ReadError, Was},
+    acts::{self, Acts, Drive, Errno, Gate, Open, ReadError, SavePolicy, Was},
     save::Why,
 };
 pub use deckhand_files::{
@@ -80,6 +80,9 @@ pub trait Files {
     fn save(&mut self, save: &Save) -> Saved;
     /// The same, if this very thing is still there, and not another with the same text.
     fn save_over(&mut self, is: &Thing, save: &Save) -> Saved;
+    /// Like [`Files::save`] / [`Files::save_over`], writing the new or replacement temporary file with exact `0o600`
+    /// permissions without modifying any existing inode.
+    fn save_private(&mut self, is: Option<&Thing>, save: &Save) -> Saved;
     /// What is at a place, and where that really is. Its folders' links are followed. An error if that can't be told.
     fn at(&mut self, place: &Place, last: Last) -> Result<Found, Refusal>;
     /// Whether a place is a sign-in's, a key's or another secret's by its name, whatever is there. [`read`](Files::read) refuses only
@@ -106,7 +109,7 @@ pub trait Files {
     fn make_kept(&mut self, at: &Place, what: &New) -> Result<(Item, Result<(), Hitch>), NotDone>;
     /// Moves it there, where nothing is. Another way to write its own name counts as nothing.
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone>;
-    /// Sets exact permissions on `item` via its open handle, refusing symlinks and races.
+    /// Sets exact permissions on folder `item` via its open handle, refusing symlinks, non-folders, and races.
     fn set_mode(&mut self, item: &Item, mode: u32) -> Result<(), NotDone>;
     /// Copies it there, where nothing is. Of a folder it copies the `entries` that [`Files::list`] said were in it, without what the
     /// domain took out of them, and nothing else. Links stay links. What can't be copied is said, and the rest goes on. A cancel or a
@@ -259,10 +262,13 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
         Ok(Box::new(OpenChat { drive: &mut self.drive, file, at: chat.clone() }))
     }
     fn save(&mut self, save: &Save) -> Saved {
-        saved(self, None, save)
+        saved(self, None, save, SavePolicy::Keep)
     }
     fn save_over(&mut self, is: &Thing, save: &Save) -> Saved {
-        saved(self, Some(is.id), save)
+        saved(self, Some(is.id), save, SavePolicy::Keep)
+    }
+    fn save_private(&mut self, is: Option<&Thing>, save: &Save) -> Saved {
+        saved(self, is.map(|it| it.id), save, SavePolicy::Private)
     }
     fn at(&mut self, at: &Place, last: Last) -> Result<Found, Refusal> {
         let found = Acts::at(self, at.path(), last == Last::Followed).map_err(|why| refusal(at, why))?;
@@ -353,12 +359,12 @@ impl<D: Drive> Chat for OpenChat<'_, D> {
         self.drive.part(&self.file, from, most).map_err(|why| unread(&self.at, &why))
     }
 }
-fn saved<D: Drive, G: Gate>(files: &mut Acts<D, G>, is: Option<Id>, save: &Save) -> Saved {
+fn saved<D: Drive, G: Gate>(files: &mut Acts<D, G>, is: Option<Id>, save: &Save, policy: SavePolicy) -> Saved {
     let instead_of = match &save.instead_of {
         OnDisk::Nothing(_) => None,
         OnDisk::File(file) => Some(Was { hash: file.hash.0, is }),
     };
-    let saved = files.save(save.to.path(), &save.text, instead_of, save.within, DOC_BYTES_MAX as usize);
+    let saved = files.save(save.to.path(), &save.text, instead_of, save.within, DOC_BYTES_MAX as usize, policy);
     saved.unwrap_or_else(|| Saved::Untouched(Why::Failed(io::Error::other("This core of Deckhand is ending."))))
 }
 /// Where something really is, that somebody asked about by this place.

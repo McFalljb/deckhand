@@ -9,13 +9,13 @@ use std::{
 };
 
 use deckhand_files::{
-    acts::{Hitch, Id, Kind},
+    acts::{Hitch, Id, Kind, Thing},
     parsers::toml as toml_parser,
     save::{Saved, Why},
     secrets,
 };
 use deckhand_protocol::{
-    command::files::{DiskHas, OnDisk},
+    command::files::{DiskHas, DiskHasNothing, OnDisk},
     error::{ErrorCode, Refusal},
     id::{PluginId, ServiceId},
     limits::{DOC_BYTES_MAX, SERVICE_TOML_BYTES_MAX},
@@ -29,7 +29,7 @@ use toml_edit::{Item, Value as TomlValue};
 use crate::{
     engine::io::{
         Save,
-        files::{Files, Found, Item as FileItem, Last, New, NewFile, NewFolder, NotDone, folders_above},
+        files::{Files, Found, Item as FileItem, Last, New, NewFolder, NotDone, folders_above},
     },
     launch,
     model::{
@@ -96,6 +96,15 @@ pub enum SpecRead {
     Ok(Arc<str>),
     Missing,
     Refused(Words),
+}
+
+/// Immutable on-disk baseline for `<data>/services/<slug>/service.toml` captured before writing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Image {
+    /// No `service.toml` exists yet.
+    Nothing,
+    /// Existing regular `service.toml` pinned to its exact inode identity and SHA-256 content hash.
+    File { is: Thing, hash: Sha256 },
 }
 
 /// Parses and validates a `service.toml` text: flat keys only, no sections, no NUL bytes, at most 64 KiB.
@@ -188,15 +197,6 @@ pub(crate) fn extract_ports_from_toml(toml: &str) -> Result<Vec<u16>, ()> {
         ports.push(port);
     }
     Ok(ports)
-}
-
-/// Best-effort extraction of top-level `name` from an unread `service.toml` for conflict messages.
-pub(crate) fn extract_name_from_toml(toml: &str) -> Option<Line> {
-    let doc = toml_parser::parse(toml).ok()?;
-    let Item::Value(TomlValue::String(name)) = doc.get("name")? else {
-        return None;
-    };
-    Some(ServiceSpec::label(name.value()))
 }
 
 // ---- slugs, ids and paths
@@ -464,8 +464,47 @@ pub fn read_spec_file(files: &mut dyn Files, data: &Place, slug: &str) -> SpecRe
     SpecRead::Ok(text.into())
 }
 
-/// Writes `<data>/services/<slug>/service.toml` atomically inside `0o700` private directories, refusing symlinks.
-pub fn write_spec_file(files: &mut dyn Files, data: &Place, slug: &str, toml: &[u8]) -> Result<(), Refusal> {
+/// Captures the immutable on-disk baseline for `<data>/services/<slug>/service.toml` without following symlinks.
+pub fn capture_spec_image(files: &mut dyn Files, data: &Place, slug: &str) -> Result<Image, Refusal> {
+    let Some(dir) = service_dir(data, slug) else {
+        return Err(bad("Invalid service slug."));
+    };
+    let root = services_dir(data);
+    match files.at(&root, Last::Itself)? {
+        Found { is: None, .. } => return Ok(Image::Nothing),
+        Found { is: Some(thing), .. } if thing.kind == Kind::Folder => {}
+        Found { is: Some(thing), .. } if thing.kind == Kind::Link => {
+            return Err(Refusal::new(ErrorCode::WrongKind, "services is a symbolic link, not a folder."));
+        }
+        Found { is: Some(_), .. } => return Err(Refusal::new(ErrorCode::WrongKind, "services is not a folder.")),
+    }
+    let dir_real = match files.at(&dir, Last::Itself)? {
+        Found { is: None, .. } => return Ok(Image::Nothing),
+        Found { real, is: Some(thing) } if thing.kind == Kind::Folder => real,
+        Found { is: Some(thing), .. } if thing.kind == Kind::Link => {
+            return Err(Refusal::new(ErrorCode::WrongKind, format!("{slug} is a symbolic link, not a folder.")));
+        }
+        Found { is: Some(_), .. } => return Err(Refusal::new(ErrorCode::WrongKind, format!("{slug} is not a folder."))),
+    };
+    let path = dir_real.inside("service.toml").expect("short file name");
+    match files.at(&path, Last::Itself)? {
+        Found { is: None, .. } => Ok(Image::Nothing),
+        Found { is: Some(thing), .. } if thing.kind == Kind::File => {
+            if files.is_secret(&path) {
+                return Err(Refusal::new(ErrorCode::CredentialsFile, "Refused to write a credential file."));
+            }
+            let current = files.read_to_remember(&path, Some(&dir_real), DOC_BYTES_MAX as usize)?;
+            let hash = Sha256(sha2::Sha256::digest(&current.bytes).into());
+            Ok(Image::File { is: current.is.is, hash })
+        }
+        Found { is: Some(thing), .. } if thing.kind == Kind::Link => Err(Refusal::new(ErrorCode::WrongKind, "service.toml is a symbolic link and cannot be overwritten.")),
+        Found { is: Some(_), .. } => Err(Refusal::new(ErrorCode::WrongKind, "service.toml is not a regular file.")),
+    }
+}
+
+/// Writes `<data>/services/<slug>/service.toml` atomically with `0o600` permissions inside `0o700` private directories,
+/// replacing only the captured `expected` disk image and never chmodding an existing inode or following symlinks.
+pub fn write_spec_file(files: &mut dyn Files, data: &Place, slug: &str, toml: &[u8], expected: &Image) -> Result<(), Refusal> {
     if !slug_ok(slug) {
         return Err(bad("Invalid service slug."));
     }
@@ -480,31 +519,17 @@ pub fn write_spec_file(files: &mut dyn Files, data: &Place, slug: &str, toml: &[
     if files.is_secret(&path) {
         return Err(Refusal::new(ErrorCode::CredentialsFile, "Refused to write a credential file."));
     }
-    match files.at(&path, Last::Itself)? {
-        Found { is: None, .. } => {
-            let new = New::File(NewFile { text: Arc::from(toml), mode: 0o600 });
-            files.make(&path, &new).map(|_| ()).map_err(not_done_refusal)
-        }
-        Found { is: Some(thing), .. } if thing.kind == Kind::File => {
-            // Read the existing file pinned to this real directory so save_over never follows a link or clobbers a race.
-            let current = files.read_to_remember(&path, Some(&dir_real), DOC_BYTES_MAX as usize)?;
-            // Tighten overly permissive owner-writable files to 0o600 before save_over so the replacement is also 0o600.
-            // Owner-read-only files stay untouched so save_over still refuses them as ReadOnly.
-            if current.is.is.mode & 0o777 != 0o600 && current.is.is.mode & 0o200 != 0 {
-                files.set_mode(&current.is, 0o600).map_err(not_done_refusal)?;
-            }
-            let hash = Sha256(sha2::Sha256::digest(&current.bytes).into());
-            let save = Save { to: path, text: Arc::from(toml), instead_of: OnDisk::File(DiskHas { hash }), within: Some(dir_id) };
-            match files.save_over(&current.is.is, &save) {
-                Saved::Saved(_) | Saved::NotKept(..) => Ok(()),
-                Saved::Untouched(Why::Changed) | Saved::KeptBeside(..) => Err(Refusal::new(ErrorCode::Stale, "service.toml changed while saving. Try again.")),
-                Saved::Untouched(Why::Failed(err)) if err.kind() == std::io::ErrorKind::StorageFull => Err(Refusal::new(ErrorCode::DiskFull, "The disk is full.")),
-                Saved::Untouched(Why::ReadOnly) => Err(Refusal::new(ErrorCode::NoAccess, "service.toml is read-only.")),
-                Saved::Untouched(why) => Err(Refusal::new(ErrorCode::NoAccess, format!("service.toml could not be saved: {why:?}."))),
-            }
-        }
-        Found { is: Some(thing), .. } if thing.kind == Kind::Link => Err(Refusal::new(ErrorCode::WrongKind, "service.toml is a symbolic link and cannot be overwritten.")),
-        Found { is: Some(_), .. } => Err(Refusal::new(ErrorCode::WrongKind, "service.toml is not a regular file.")),
+    let (instead_of, over) = match expected {
+        Image::Nothing => (OnDisk::Nothing(DiskHasNothing {}), None),
+        Image::File { is, hash } => (OnDisk::File(DiskHas { hash: *hash }), Some(is)),
+    };
+    let save = Save { to: path, text: Arc::from(toml), instead_of, within: Some(dir_id) };
+    match files.save_private(over, &save) {
+        Saved::Saved(_) | Saved::NotKept(..) => Ok(()),
+        Saved::Untouched(Why::Changed) | Saved::KeptBeside(..) => Err(Refusal::new(ErrorCode::Stale, "service.toml changed while saving. Try again.")),
+        Saved::Untouched(Why::Failed(err)) if err.kind() == std::io::ErrorKind::StorageFull => Err(Refusal::new(ErrorCode::DiskFull, "The disk is full.")),
+        Saved::Untouched(Why::ReadOnly) => Err(Refusal::new(ErrorCode::NoAccess, "service.toml is read-only.")),
+        Saved::Untouched(why) => Err(Refusal::new(ErrorCode::NoAccess, format!("service.toml could not be saved: {why:?}."))),
     }
 }
 

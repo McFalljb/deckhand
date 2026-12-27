@@ -10,18 +10,19 @@ mod approve;
 mod proofs;
 mod spec;
 
+use deckhand_holder_wire::Moment;
 use deckhand_protocol::{command::automation::ServiceRow, id::ServiceId, table::Table, text::Sha256, view::AttentionView};
 
 pub use self::{
     approve::{Approved, Observed, Owner, Record, approve_plugin_service, hash_short, lookup, port_conflict, record_disk_look, reserved_ports, row_for, spec_hash, total_count},
     spec::{
-        CommandLine, ExternalPortOwner, ParsedSpec, PortConflict, SERVICES_MAX, Secrets, SpecRead, from_spec, launch_argv, launch_env, lock_path, log_path, parse, parse_id, plugin_id, port_busy_note,
-        program_candidates, read_spec_file, resolve_cwd, resolve_on_disk, service_dir, services_dir, shell_is_posix, slug_of, slug_ok, spec_path, user_id, write_spec_file,
+        CommandLine, ExternalPortOwner, Image, ParsedSpec, PortConflict, SERVICES_MAX, Secrets, SpecRead, capture_spec_image, from_spec, launch_argv, launch_env, lock_path, log_path, parse, parse_id,
+        plugin_id, port_busy_note, program_candidates, read_spec_file, resolve_cwd, resolve_on_disk, service_dir, services_dir, shell_is_posix, slug_of, slug_ok, spec_path, user_id, write_spec_file,
     },
 };
 
 use crate::{
-    engine::{Cx, command::stubs},
+    engine::{Cx, Now, command::stubs},
     model::{Domain, Model, rows::state},
     views::See,
 };
@@ -36,6 +37,8 @@ state! {
         observed: Live<ServiceId, Observed>,
         /// In-flight `service.save` writes currently touching disk: serializes per-service writes and reserves ports/slots.
         saving: Live<ServiceId, Saving>,
+        /// Abandoned `service.save` reservations waiting for their worker to finish before release.
+        draining: Live<ServiceId, Moment>,
         /// Per-service approval/observation epochs so delayed `service.list` reads cannot overwrite newer state.
         looks: Live<ServiceId, LookEpoch>,
         /// Monotonic sequence counter for `looks` epochs and read ordering within this run of the core.
@@ -54,6 +57,14 @@ pub enum News {
 impl Domain for Services {
     fn start(cx: &mut Cx<'_>) {
         approve::start(cx);
+    }
+
+    fn next(model: &Model, _: Now) -> Option<Moment> {
+        approve::next(model)
+    }
+
+    fn due(cx: &mut Cx<'_>) {
+        approve::due(cx);
     }
 
     fn check(model: &Model) {

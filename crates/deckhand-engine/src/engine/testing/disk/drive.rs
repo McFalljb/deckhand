@@ -8,7 +8,7 @@ use std::{
 };
 
 use deckhand_files::{
-    acts::{Bin, Drive, Errno, Id, Kind, Open, Over, ReadError, SignIn, Sync, Thing, Was, Whole, is_own},
+    acts::{Bin, Drive, Errno, Id, Kind, Open, Over, ReadError, SavePolicy, SignIn, Sync, Thing, Was, Whole, is_own},
     save::{Saved, Why},
 };
 
@@ -300,8 +300,8 @@ impl Drive for Disk {
         let from = text.len().min(from as usize);
         Ok(text[from..text.len().min(from.saturating_add(most))].into())
     }
-    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize) -> Saved {
-        let saved = self.changes().map_err(|why| Why::Failed(why.into())).and_then(|mut tree| tree.save(to, text, instead_of, within, most));
+    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize, policy: SavePolicy) -> Saved {
+        let saved = self.changes().map_err(|why| Why::Failed(why.into())).and_then(|mut tree| tree.save(to, text, instead_of, within, most, policy));
         saved.unwrap_or_else(Saved::Untouched)
     }
     fn bin(&mut self) -> Result<Bin, Errno> {

@@ -40,6 +40,15 @@ struct Version {
     hash: [u8; 32],
 }
 
+/// How [`save`] chooses permissions for the written file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Policy {
+    /// A new file takes the caller's mode (narrowed by umask); replacing an existing file keeps its permissions.
+    Keep,
+    /// Always writes the new or replacement temporary file with exact `0o600`, never modifying the replaced inode.
+    Private,
+}
+
 /// What was at a path when it was read, and the only thing that a save of it replaces.
 #[derive(Debug)]
 pub struct Found {
@@ -49,6 +58,7 @@ pub struct Found {
     most: usize,
     /// The folder that it has to be in.
     within: Option<Id>,
+    policy: Policy,
 }
 
 impl Found {
@@ -56,6 +66,10 @@ impl Found {
     /// then the path leads to another file.
     pub fn within(self, folder: Option<Id>) -> Self {
         Self { within: folder, ..self }
+    }
+    /// Sets the permission policy for the replacement temporary file.
+    pub fn policy(self, policy: Policy) -> Self {
+        Self { policy, ..self }
     }
     /// SHA-256 of the text. `None`: there is no file.
     pub fn hash(&self) -> Option<[u8; 32]> {
@@ -73,7 +87,7 @@ impl Found {
 
 /// Reads the file at `path`, to edit it or to save over it. `path` is where the file is, not a link to it.
 pub fn look(path: &Path, credentials: &Credentials, most: usize) -> Result<Found, ReadError> {
-    let mut found = Found { path: path.into(), version: None, text: Vec::new(), most, within: None };
+    let mut found = Found { path: path.into(), version: None, text: Vec::new(), most, within: None, policy: Policy::Keep };
     let mut file = match open(path, Links::Refuse, Of::Anyone(credentials)) {
         Err(ReadError::Missing) => return Ok(found),
         file => file?,
@@ -173,7 +187,7 @@ fn save_on(disk: &mut impl Disk, found: Found, text: &[u8], mode: u32) -> Saved 
     if found.version.is_some() && target.symlink_metadata().is_ok_and(|file| file.is_file()) && !may_write(target) {
         return Saved::Untouched(Why::ReadOnly);
     }
-    let new_mode = if found.version.is_some() { 0o600 } else { mode };
+    let new_mode = if found.policy == Policy::Private || found.version.is_some() { 0o600 } else { mode };
     let mut temporary = match Temporary::beside(target, new_mode, START, &format!("{MIDDLE}{}{END}", nonce())) {
         Ok(temporary) => temporary,
         Err(error) => return error.into(),
@@ -240,7 +254,9 @@ fn keep_beside(disk: &impl Disk, beside: &Path) -> io::Result<()> {
 
 fn write(disk: &mut impl Disk, file: &mut File, found: &Found, text: &[u8]) -> io::Result<(Version, Kept)> {
     file.write_all(text)?;
-    if let Some(was) = found.version {
+    if found.policy == Policy::Private {
+        rustix::fs::fchmod(&*file, permissions(0o600))?;
+    } else if let Some(was) = found.version {
         let mode = mode_for_group(file, was.gid, was.stamp.mode)?;
         rustix::fs::fchmod(&*file, permissions(mode))?;
     }

@@ -620,3 +620,40 @@ fn a_folder_with_very_many_names_is_listed_as_far_as_was_asked() {
     let names: Vec<_> = listed.entries.iter().map(|entry| entry.way.text().unwrap()).collect();
     assert_eq!((listed.inside, names), (Inside::More, vec!["0000", "0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009"]));
 }
+
+/// `save_private` writes `0o600` without modifying a hard-linked `0o644` sibling, and `set_mode` is folders-only.
+#[test]
+fn private_save_preserves_hard_link_and_set_mode_is_folders_only() {
+    let (disk, folder, steps) = (Disk::default(), Root::new(), Steps::default());
+    let check = |files: &mut dyn Files, root: &Path, hard_link: &dyn Fn(&str, &str), mode_of: &dyn Fn(&str) -> u32| {
+        let dir = Place::new(root.join("w/priv").to_str().unwrap()).unwrap();
+        let file = dir.inside("a").unwrap();
+        let sibling = dir.inside("b").unwrap();
+        let hash = |s: &[u8]| Sha256(sha2::Sha256::digest(s).into());
+
+        let made_dir = files.make(&dir, &New::Folder(NewFolder { mode: 0o755, files: vec![] })).unwrap();
+        files.set_mode(&made_dir, 0o700).unwrap();
+        assert_eq!(mode_of("w/priv") & 0o777, 0o700);
+
+        let made_file = files.make(&file, &New::File(NewFile { text: b"old"[..].into(), mode: 0o644 })).unwrap();
+        hard_link("w/priv/a", "w/priv/b");
+        assert_eq!(mode_of("w/priv/b") & 0o777, 0o644);
+
+        // Regular-file `set_mode` is refused.
+        assert_eq!(files.set_mode(&made_file, 0o600).unwrap_err().why, Hitch::Refused);
+        assert_eq!(mode_of("w/priv/b") & 0o777, 0o644);
+
+        // Private conditional replacement writes `0o600` at `a` while hard-linked `b` keeps `0o644`.
+        let save = Save { to: file.clone(), text: b"new"[..].into(), instead_of: OnDisk::File(DiskHas { hash: hash(b"old") }), within: Some(made_dir.is.id) };
+        assert!(matches!(files.save_private(Some(&made_file.is), &save), Saved::Saved(_) | Saved::NotKept(..)));
+        assert_eq!(mode_of("w/priv/a") & 0o777, 0o600);
+        assert_eq!(mode_of("w/priv/b") & 0o777, 0o644);
+        assert_eq!(files.read(&sibling, 100, Over::Refuse).unwrap().bytes, b"old");
+    };
+
+    let d = disk.clone();
+    check(&mut disk.files(), "/".as_ref(), &|a, b| d.name(format!("/{a}"), format!("/{b}")), &|p| d.about(format!("/{p}")).unwrap().mode);
+    check(&mut real(&folder.1.join("home/ada"), &steps), &folder.1, &|a, b| fs::hard_link(folder.1.join(a), folder.1.join(b)).unwrap(), &|p| {
+        std::os::unix::fs::PermissionsExt::mode(&fs::metadata(folder.1.join(p)).unwrap().permissions())
+    });
+}

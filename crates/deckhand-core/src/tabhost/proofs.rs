@@ -798,6 +798,10 @@ fn no_slash_before_a_host_hides_a_name() {
     }
     for (url, want) in [
         (format!("HTTP:///{NAME}site.example"), "HTTP://site.example"),
+        (format!("ws:///{NAME}site.example/sock"), "ws://site.example/sock"),
+        (format!("wss://\\{NAME}site.example/sock"), "wss://site.example/sock"),
+        (format!("WSS:///{NAME}site.example/sock"), "WSS://site.example/sock"),
+        (format!("ftp:///{NAME}site.example/pub"), "ftp://site.example/pub"),
         (format!("blob:https:///{NAME}site.example/1"), "blob:https://site.example/1"),
         (format!("https://ann@/\\{NAME}site.example/p"), "https://site.example/p"),
         (format!("https://{}site.example/p", "a@/".repeat(20_000)), "https://site.example/p"),
@@ -805,6 +809,8 @@ fn no_slash_before_a_host_hides_a_name() {
     ] {
         assert_eq!((told(&url).as_str(), told(want).as_str()), (want, want));
     }
+    assert_eq!(origin(&format!("wss:///{NAME}site.example/sock")), "wss://site.example");
+    assert_ne!(origin(&format!("wss:///{NAME}site.example/sock")), origin("wss:///other.example/sock"));
     // Neither is it stored, shown, nor said again.
     let mut it = Pages::new();
     let (mut agent, tab) = (it.agent(2), it.opens(2, "https://site.example/"));
@@ -889,11 +895,13 @@ fn an_answer_is_of_the_page_that_was_loaded_for_it() {
     let stays = |_: &mut Pages, _: TabId| {};
     type Before<'a> = &'a dyn Fn(&mut Pages, TabId);
     type Case<'a> = (Before<'a>, fn(TabId) -> Command, &'a [(u32, &'a str)], Value, bool);
-    let cases: [Case; 14] = [
+    let cases: [Case; 16] = [
         (&restored, read, &[(5, HERE)], text_of(HERE), true),
         (&restored, read, &[(5, HERE), (5, HERE)], text_of(HERE), true),
         (&restored, read, &[(5, HERE), (6, HERE)], text_of(HERE), false),
         (&restored, read, &[], text_of(HERE), false),
+        (&let_go, read, &[(1, HERE)], text_of(HERE), true),
+        (&let_go, read, &[(1, HERE), (2, HERE)], text_of(HERE), false),
         (&let_go, read, &[(2, HERE)], text_of(HERE), true),
         (&let_go, read, &[(2, HERE), (3, HERE)], text_of(HERE), false),
         (&restored, click, &[(5, HERE), (6, OTHER)], after(OTHER, true), true),

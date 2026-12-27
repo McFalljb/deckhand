@@ -98,7 +98,9 @@ pub fn report(cx: &mut Cx<'_>, it: PageNews) {
     let had = before.is_some_and(|open| open.page.taken_over == Some(true));
     let handed = if had == (it.page.taken_over == Some(true)) { before.map_or(Count::default(), |open| open.handed) } else { it.number };
     let (mut document, mut documents) = before.map_or((None, 0), |open| (open.document, open.documents));
-    if Open::is_loaded(&it.page) && document != Some(it.document) {
+    if !Open::is_loaded(&it.page) {
+        document = None;
+    } else if document != Some(it.document) {
         (document, documents) = (Some(it.document), documents + 1);
     }
     let (mut page, mut now) = (it.page, known.clone());
@@ -284,7 +286,7 @@ fn nameless(url: &str) -> String {
 fn parts(url: &str) -> Option<(&str, &str)> {
     let has = |at: usize, scheme: &str| url.get(at..at + scheme.len()).is_some_and(|it| it.eq_ignore_ascii_case(scheme));
     let at = if has(0, "blob:") { "blob:".len() } else { 0 };
-    let web = ["http:", "https:"].into_iter().find(|scheme| has(at, scheme));
+    let web = ["http:", "https:", "ws:", "wss:", "ftp:"].into_iter().find(|scheme| has(at, scheme));
     let (scheme, rest) = url.split_at(web.map(|scheme| at + scheme.len()).or_else(|| Some(url.find("://")? + 1))?);
     let to_host = |rest: &str| rest.len() - rest.trim_start_matches(['/', '\\']).len();
     let mut rest = &rest[if web.is_some() { to_host(rest) } else { 2 }..];

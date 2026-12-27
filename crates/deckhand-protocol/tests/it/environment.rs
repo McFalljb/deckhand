@@ -5,23 +5,20 @@ use std::{collections::BTreeSet, fs, path::Path};
 use deckhand_protocol::environment::OURS;
 
 /// Each with the place that sets it, and how.
-const SET: [(&str, &str, &str); 5] = [
+const SET: [(&str, &str, &str); 4] = [
     ("DECKHAND_SOCKET", "crates/deckhand-launch/src/launch/mod.rs", "(environment::SOCKET, "),
     ("DECKHAND_TOKEN", "crates/deckhand-launch/src/launch/mod.rs", "(environment::TOKEN, "),
     ("DECKHAND_STATUSLINE_DEPTH", "crates/deckhand-cli/src/statusline.rs", ".env(DEPTH, "),
     ("DECKHAND_APP", "window/crates/deckhand-app-tab/src/wire.rs", "[(\"DECKHAND_APP\", \"1\")]"),
-    ("DECKHAND_GUI_LAUNCH", "window/crates/deckhand-core-client/src/launch.rs", "insert(\"DECKHAND_GUI_LAUNCH\""),
 ];
 /// Where one is only read.
-const READ: [(&str, &str); 16] = [
+const READ: [(&str, &str); 14] = [
     ("DECKHAND_SOCKET", "crates/deckhand-fake-app/src/engine.rs"),
     ("DECKHAND_TOKEN", "crates/deckhand-fake-app/src/engine.rs"),
     ("DECKHAND_AGY_ACP", "crates/deckhand-cli/src/hooks/mod.rs"),
     ("DECKHAND_COPILOT_SESSION", "crates/deckhand-cli/src/hooks/mod.rs"),
     ("DECKHAND_STATUSLINE_USER", "crates/deckhand-cli/src/statusline.rs"),
     ("PI_KIT_NOTES_DIR", "crates/deckhand-cli/src/hooks/skills.rs"),
-    ("DECKHAND_SOCKET", "window/crates/deckhand-core-client/src/ctl.rs"),
-    ("DECKHAND_TOKEN", "window/crates/deckhand-core-client/src/ctl.rs"),
     ("DECKHAND_SOCKET", "window/crates/deckhand-core-client/src/ctl/v2.rs"),
     ("DECKHAND_TOKEN", "window/crates/deckhand-core-client/src/ctl/v2.rs"),
     ("DECKHAND_GUI_LAUNCH", "window/crates/deckhand-core-client/src/login_env.rs"),

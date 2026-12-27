@@ -1,14 +1,13 @@
 //! The real window under a scene script (`DECKHAND_SCRIPT`, [`crate::autotest`]). Test builds only.
 //!
 //! A step reads what the core knows by then, so the messages it waits for are handed on here, in the
-//! order they came ([`BridgeQueue::try_next`]), and not by the bridge's own task.
+//! order they came ([`DeckhandApp::takes_in`]), and not by the link's own task.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use deckhand_core_client::env::{Env, Hook};
@@ -28,13 +27,13 @@ mod marks;
 mod panes;
 mod web;
 
-use crate::app::{BridgeQueue, DeckhandApp, Links, WINDOW_SIZE};
+use crate::app::{DeckhandApp, WINDOW_SIZE};
 use crate::autotest::{self, Driver, HostStep, Next, NodePoint, ScriptCaller, ScriptHost};
 
 const ID_PREFIX: &str = "autotest:";
 /// How long a step waits for the core's answer (SCRIPT_CORE_WAIT, src/autotest.odin).
 pub const CORE_WAIT: Duration = Duration::from_secs(20);
-/// Between two looks at the bridge's queue.
+/// Between two looks at what the core said.
 const LOOK: Duration = Duration::from_millis(1);
 
 /// `frames off` holds no longer than this: what waits for a frame would wait for ever.
@@ -90,14 +89,14 @@ impl Script {
 }
 
 /// Plays the script the environment names, if it names one.
-pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, links: Links, cx: &mut App) {
+pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, cx: &mut App) {
     let Some(driver) = Driver::from_env(env) else { return };
     deckhand_kit::show_scripts();
     deckhand_shell::observe_named_elements();
     // (the core's own when the scene names none)
     let data_dir = crate::app::user_data_dir().map(|dir| dir.display().to_string()).unwrap_or_default();
     if let Some(app) = app.upgrade() {
-        Desk { cx, window, app, queue: links.borrow().clone(), data_dir: data_dir.clone() }.see(|seen| *seen = Seen { active: true, hidden: false });
+        Desk { cx, window, app, data_dir: data_dir.clone() }.see(|seen| *seen = Seen { active: true, hidden: false });
     }
     // (a small screen cuts a window down as it opens, as that of GitHub's Macs does: scenes are written for this size)
     let _ = window.update(cx, |_, window, _| window.resize(size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)))); // kit-lint-allow: no-raw-size (the window's own size)
@@ -105,10 +104,8 @@ pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, l
     deckhand_surfaces::testing::test_track(true, lag);
     draw_covered(window, app.clone(), cx);
     autotest::spawn(driver, cx, move |driver, cx| {
-        let queue = links.borrow().clone();
-        let next = tick(driver, window, &app, &queue, &data_dir, cx);
+        let next = tick(driver, window, &app, &data_dir, cx);
         if let Next::Quit { status, .. } = next {
-            queue.close();
             #[cfg(target_os = "macos")]
             crate::os::drop_the_clipboard();
             cx.shutdown(); // (GPUI's own quit has no exit status)
@@ -144,12 +141,12 @@ fn draw_covered(window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, cx: &App)
 }
 
 /// One turn of the script. A quit that takes the core along is done with the core when it returns.
-pub fn tick(driver: &mut Driver, window: AnyWindowHandle, app: &WeakEntity<DeckhandApp>, queue: &Arc<BridgeQueue>, data_dir: &str, cx: &mut App) -> Next {
+pub fn tick(driver: &mut Driver, window: AnyWindowHandle, app: &WeakEntity<DeckhandApp>, data_dir: &str, cx: &mut App) -> Next {
     let Some(app) = app.upgrade() else { return Next::End }; // the window closed
     if app.read(cx).is_starting() {
         return Next::Frame;
     }
-    let mut host = Desk { cx, window, app, queue: queue.clone(), data_dir: data_dir.into() };
+    let mut host = Desk { cx, window, app, data_dir: data_dir.into() };
     let next = driver.tick(&mut host);
     if let Next::Quit { keep_core: false, .. } = next {
         host.quit_core();
@@ -161,7 +158,6 @@ struct Desk<'a> {
     cx: &'a mut App,
     window: AnyWindowHandle,
     app: Entity<DeckhandApp>,
-    queue: Arc<BridgeQueue>,
     data_dir: String,
 }
 
@@ -312,11 +308,10 @@ impl Desk<'_> {
             if let Some(found) = self.app.update(self.cx, |app, _| done(app)) {
                 return Some(found);
             }
-            match self.queue.try_next() {
-                Some(event) => self.app.update(self.cx, |app, cx| app.on_bridge(event, cx)),
-                None if self.queue.is_over() || Instant::now() >= deadline => return None,
-                None => std::thread::sleep(LOOK),
+            if !self.app.update(self.cx, |app, cx| app.takes_in(cx)) || Instant::now() >= deadline {
+                return None;
             }
+            std::thread::sleep(LOOK);
         }
     }
 

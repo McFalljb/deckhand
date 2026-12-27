@@ -50,6 +50,7 @@ deckhand-find = { path = "crates/deckhand-find" }
 # of the root workspace, shared with the core
 deckhand-os = { path = "../crates/deckhand-os" }
 deckhand-protocol = { path = "../crates/deckhand-protocol" }
+deckhand-session = { path = "../crates/deckhand-session" }
 deckhand-trust = { path = "../crates/deckhand-trust" }
 ghostty-sys = { path = "../crates/ghostty-sys" }
 
@@ -121,6 +122,9 @@ serde_json.workspace = true
 similar = "2.7" # deckhand-editor's
 
 [target.'cfg(unix)'.dependencies]
+deckhand-os.workspace = true
+deckhand-session.workspace = true
+deckhand-trust.workspace = true
 libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

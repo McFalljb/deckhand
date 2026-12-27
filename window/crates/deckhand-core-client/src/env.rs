@@ -12,12 +12,8 @@ pub enum Hook {
     RuntimeDir,
     Script,
     FirstRun,
-    HolderDirect,
-    CoreHandover,
     AskAnswer,
     PathDirs,
-    TestAsid,
-    SeparateCore,
     Quiet,
     GpuLag,
 }
@@ -29,12 +25,8 @@ impl Hook {
             Hook::RuntimeDir => "DECKHAND_RUNTIME_DIR",
             Hook::Script => "DECKHAND_SCRIPT",
             Hook::FirstRun => "DECKHAND_FIRST_RUN",
-            Hook::HolderDirect => "DECKHAND_HOLDER_DIRECT",
-            Hook::CoreHandover => "DECKHAND_CORE_HANDOVER",
             Hook::AskAnswer => "DECKHAND_ASK_ANSWER",
             Hook::PathDirs => "DECKHAND_PATH_DIRS",
-            Hook::TestAsid => "DECKHAND_TEST_ASID",
-            Hook::SeparateCore => "DECKHAND_SEPARATE_CORE",
             Hook::Quiet => "DECKHAND_QUIET",
             Hook::GpuLag => "DECKHAND_TEST_GPU_LAG_MS",
         }
@@ -100,11 +92,6 @@ pub const HOOK_ENV: &[&str] = &[
 
 /// Development knobs read outside hook_env (env_names.odin's env_desk_owned).
 pub const DEV_KNOBS: &[&str] = &["DECKHAND_CEF_SPARE", "DECKHAND_CEF_NETLOG", "DECKHAND_HOLDER_HOOKS"];
-
-/// What a separate core's environment drops of what it inherits: what says who a program is, under its old name too.
-pub fn env_tab_dropped(k: &str) -> bool {
-    is_ours(k) || k.strip_prefix("PI_DESK_").is_some_and(|name| is_ours(&format!("DECKHAND_{name}")))
-}
 
 /// k is Deckhand's own: never taken from the login shell, and no app's or core program's. The hooks count in a release too, which never reads
 /// them: that loses nothing.
@@ -197,25 +184,11 @@ mod tests {
 
     #[test]
     fn every_hook_this_window_reads_is_registered() {
-        for h in [
-            Hook::DataDir,
-            Hook::RuntimeDir,
-            Hook::Script,
-            Hook::HolderDirect,
-            Hook::CoreHandover,
-            Hook::AskAnswer,
-            Hook::PathDirs,
-            Hook::TestAsid,
-            Hook::SeparateCore,
-            Hook::Quiet,
-            Hook::FirstRun,
-            Hook::GpuLag,
-        ] {
+        for h in [Hook::DataDir, Hook::RuntimeDir, Hook::Script, Hook::AskAnswer, Hook::PathDirs, Hook::Quiet, Hook::FirstRun, Hook::GpuLag] {
             assert!(HOOK_ENV.contains(&h.name()), "{}", h.name());
         }
         assert!(env_desk_owned("DECKHAND_UPDATE_URL") && env_desk_owned("DECKHAND_CEF_SPARE"));
         assert!(["DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "PI_DESK_X", "CLAUDECODE"].iter().all(|name| !env_users(name)) && env_users("CLAUDE_CONFIG_DIR"));
         assert!(!env_desk_owned("DECKHAND_SIGN_IDENTITY"), "the user's own switch");
-        assert!(env_tab_dropped("PI_DESK_GUI_LAUNCH") && !env_tab_dropped("DECKHAND_CEF_SHARED_TEXTURE") && !env_tab_dropped("DECKHAND_DATA_DIR"));
     }
 }

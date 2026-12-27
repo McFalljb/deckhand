@@ -82,6 +82,7 @@ impl PaneSizes {
     /// For a command that starts a program in this pane, or in one that comes with it (`None`): the size to put into it, and what
     /// has to be told **before** it.
     #[must_use = "the first counts as told"]
+    #[cfg_attr(not(test), expect(dead_code, reason = "no command of the window's starts a program over v2 yet (W2-I T4)"))]
     pub fn starts_in(&mut self, pane: Option<PaneId>) -> (Option<Panes>, StartSize) {
         let its = self.now.panes.iter().find(|it| Some(it.pane) == pane);
         let size = its.map_or(StartSize::NotLaidOut, |it| StartSize::Pane(it.grid));

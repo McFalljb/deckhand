@@ -62,8 +62,8 @@ use crate::term_find::TermFind;
 use crate::travel::{Spot, Travel};
 use crate::watch::FileWatch;
 
-// F4 and T4 of the move to v2 take the panes' sizes from it; `Surfaces::term_fit` goes then.
-#[cfg_attr(not(test), expect(dead_code, reason = "nothing in the window speaks v2 yet"))]
+// (T4 of the move to v2 puts what `starts_in` gives into its commands; `Surfaces::term_fit` goes then)
+#[cfg_attr(not(unix), expect(dead_code, reason = "the link is Unix's"))]
 pub mod pane_sizes;
 
 /// The editors' keys. Once, after `gpui_kit::init` and `deckhand_kit::init`.
@@ -1843,6 +1843,12 @@ impl Surfaces {
             WindowOp::CopySelection => Some(WindowReply { ok: self.terminals.get(&request.tab_id)?.update(cx, |t, cx| t.copy(cx)), ..Default::default() }),
             _ => None,
         }
+    }
+
+    /// A terminal's cells on a screen of this scale, and the room around them.
+    #[cfg(unix)]
+    pub fn cells(&self, scale: f32, cx: &App) -> (Metrics, Pixels) {
+        (Metrics::at(&self.terminal.font, cx.text_system(), scale), self.terminal.padding)
     }
 
     /// The grid a tab's terminal starts with: the core asks before its program runs, and so mostly before it says

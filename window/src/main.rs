@@ -137,32 +137,39 @@ fn main() {
             std::process::exit(app::run_check());
         }
         Invocation::Shot(shot) => {
-            let gui = startup_login_env();
-            std::process::exit(app::run_shot(&shot, gui));
+            startup_login_env();
+            #[cfg(unix)]
+            std::process::exit(app::run_shot(&shot, with_login_env(desk)));
+            #[cfg(not(unix))]
+            std::process::exit(app::run_shot(&shot));
         }
         Invocation::App(app_args) => {
-            let gui = startup_login_env();
+            startup_login_env();
             #[cfg(all(target_os = "macos", feature = "test-hooks"))]
             if deckhand_core_client::env::Env::process(TEST_HOOKS).autotest() {
                 os::leave_the_clipboard();
             }
-            app::run_window(app_args, gui);
+            #[cfg(unix)]
+            app::run_window(app_args, with_login_env(desk));
+            #[cfg(not(unix))]
+            app::run_window(app_args);
         }
     }
 }
 
 /// Applies the login shell's environment for GUI launches BEFORE any threads spawn.
-fn startup_login_env() -> bool {
+fn startup_login_env() {
+    // SAFETY: Called on the main thread before GPUI or any worker threads are spawned.
     #[cfg(unix)]
-    {
-        // SAFETY: Called on the main thread before GPUI or any worker threads are spawned.
-        let login = unsafe { deckhand_core_client::login_env_startup(TEST_HOOKS) };
-        login.gui
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
+    unsafe {
+        deckhand_core_client::login_env_startup(TEST_HOOKS)
+    };
+}
+
+/// Its core is started with the environment that this process has by now.
+#[cfg(unix)]
+fn with_login_env(desk: Desk) -> Desk {
+    Desk { programs: programs().unwrap_or(desk.programs), ..desk }
 }
 
 #[cfg(test)]

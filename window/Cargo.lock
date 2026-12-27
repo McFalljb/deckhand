@@ -1664,10 +1664,13 @@ dependencies = [
  "deckhand-editor",
  "deckhand-find",
  "deckhand-kit",
+ "deckhand-os",
  "deckhand-protocol",
+ "deckhand-session",
  "deckhand-shell",
  "deckhand-surfaces",
  "deckhand-terminal",
+ "deckhand-trust",
  "deckhand-wire",
  "gpui-fast-apple",
  "gpui-kit",
@@ -1735,10 +1738,8 @@ dependencies = [
  "deckhand-os",
  "deckhand-protocol",
  "deckhand-trust",
- "deckhand-wire",
  "libc",
  "rustix",
- "serde",
  "serde_json",
  "tempfile",
 ]
@@ -1827,6 +1828,17 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "deckhand-session"
+version = "0.1.0"
+dependencies = [
+ "deckhand-os",
+ "deckhand-protocol",
+ "deckhand-trust",
+ "rustix",
+ "serde",
 ]
 
 [[package]]

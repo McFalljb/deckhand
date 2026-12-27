@@ -44,7 +44,7 @@ impl Desk {
         let at = folders(&Env::fixed(true, &[("HOME", self.at("home").to_str().unwrap())])).unwrap();
         std::fs::create_dir_all(at.data.join("ui/panels")).unwrap();
         std::fs::create_dir_all(&at.run).unwrap();
-        std::fs::write(at.data.join("workspace.json"), "{\"made\":\"up\"}").unwrap();
+        std::fs::write(at.data.join("kept.json"), "{\"made\":\"up\"}").unwrap();
         std::fs::write(at.data.join("ui/panels/own.js"), "mine").unwrap();
         std::fs::write(at.run.join("window.token"), "t").unwrap();
         drop(UnixListener::bind(at.run.join("core.sock")).unwrap());

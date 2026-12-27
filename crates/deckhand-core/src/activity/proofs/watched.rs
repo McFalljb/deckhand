@@ -12,7 +12,6 @@ use deckhand_protocol::{
 };
 
 use super::*;
-use crate::probe::Probe;
 
 /// Agent 1 watches agent 2, or doesn't, and a script waits for it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -117,7 +116,7 @@ impl Watching {
         let mut team = Team::new();
         for n in [1, 2] {
             team.starts(n, New { known: Known { account: other_account(false), ..new(n).known }, ..new(n) });
-            team.desk.does(|cx| testing::may(cx, n, Level::Free, Some(Reach::AllLocal)));
+            team.desk.does(|cx| may(cx, n, Level::Free, Some(Reach::AllLocal)));
             team.reports(n, &[now(false, &[])]);
         }
         let script = team.desk.program(testing::for_script());
@@ -546,7 +545,7 @@ fn a_visible_child_does_not_name_a_hidden_agent_that_stopped_it() {
     team.reports(1, &[now(true, &[])]);
     team.starts(2, New { harness: "claude".parse().unwrap(), ..child_of(1, 2, true) });
     team.starts(3, New { known: Known { account: other_account(true), ..new(3).known }, ..new(3) });
-    team.desk.does(|cx| testing::may(cx, 3, Level::Free, Some(Reach::AllLocal)));
+    team.desk.does(|cx| may(cx, 3, Level::Free, Some(Reach::AllLocal)));
     let parent = Caller::Agent { agent: agent(1), role: AgentRole::TabAgent };
     let see = See { model: team.desk.model(), who: &parent, client: None };
     assert!(is_shown(&see, agent(2)));

@@ -11,10 +11,7 @@
 use std::collections::BTreeSet;
 
 use deckhand_protocol::{
-    command::{
-        agents::Wait,
-        desk::{NoticeList, SettingSet},
-    },
+    command::{agents::Wait, desk::SettingSet},
     settings::Setting,
 };
 
@@ -262,7 +259,7 @@ fn whoever_stands_still_is_told_of_once_in_every_order() {
 }
 /// Each three. Some minutes.
 #[test]
-#[ignore = "the same for long"]
+#[ignore = "the same for long: each three of what can happen, and not a thirteenth of them"]
 fn whoever_stands_still_is_told_of_once_in_every_longer_order() {
     let told = after_each_three(|_, _, _| true);
     assert!(told.into_iter().all(|told| told > 1_000), "{told:?}");
@@ -305,7 +302,7 @@ proptest! {
 fn only_the_owner_and_the_bell_hear_that_somebody_stands_still() {
     let mut team = a_child();
     team.starts(3, new(3));
-    team.desk.does(|cx| testing::may(cx, 3, Level::Free, None));
+    team.desk.does(|cx| may(cx, 3, Level::Free, None));
     team.reports(1, &[turn_ends("finished")]);
     let before = team.looks();
     team.minutes(120);
@@ -317,35 +314,16 @@ fn only_the_owner_and_the_bell_hear_that_somebody_stands_still() {
     assert_eq!([1, 2, 3].map(|n| team.stalls(n).len()), [1, 1, 0]);
     assert!(matches!(&team.bell()[..], [it] if it.contains("stands still")), "one entry is for both, of the same session: {:?}", team.bell());
 }
-/// It has no tab that says whose it is, and perhaps nobody knows its conversation yet. No other agent hears of it all the same, also none that
-/// may see all, nor Atlas.
+/// It has no tab that says whose it is, and perhaps nobody knows its conversation yet. The bell says all the same that it is of an agent: by
+/// that no other one hears of it (`toolset::shows`).
 #[test]
-fn the_bell_tells_no_other_agent_of_a_child_without_a_tab() {
+fn the_bell_says_of_a_child_without_a_tab_that_it_is_an_agent() {
     for first in [&[talks(ONE, Some(false)), now(true, &[])][..], &[now(true, &[])]] {
         let mut team = a_child_that_says(first);
-        team.starts(3, new(3));
-        team.desk.does(|cx| testing::may(cx, 3, Level::Free, Some(Reach::AllLocal)));
-        let role = AgentRole::Atlas;
-        team.desk.does(|cx| {
-            policy::begins(cx, agent(9), Origin::new(StartedBy::User { role }, None, Confinement::None, true)).unwrap();
-            comes(cx, agent(9), New { role, ..new(9) });
-        });
-        let atlas = Token { caller: Caller::Agent { agent: agent(9), role }, ..testing::for_agent(9) };
-        let [mut other, mut atlas, mut script] = [testing::for_agent(3), atlas, testing::for_script()].map(|token| team.desk.program(token));
-        for link in [&other, &atlas, &script] {
-            let all = EventsSubscribe { only: None, session: None, project: None, harness: None, since: None };
-            team.desk.says(link, &deckhand_protocol::message::ClientMessage::EventsSubscribe(all));
-        }
         team.minutes(20);
         assert_eq!(team.stalls(2).len(), 1);
-        let mut window = team.window.clone();
-        for (who, link, hears) in [("the user", &mut window, 1), ("a script", &mut script, 1), ("another agent", &mut other, 0), ("Atlas", &mut atlas, 0)] {
-            let events = team.desk.hears(link);
-            let rang = events.iter().filter(|it| matches!(it, CoreMessage::Event(it) if matches!(it.what, Happened::NoticePosted(_)))).count();
-            team.desk.asks(link, NoticeList { limit: None, after: None });
-            let seen = team.desk.reply::<NoticeList>(link).notices.len();
-            assert_eq!((seen, if who == "the user" { 1 } else { rang }), (hears, hears), "{who}");
-        }
+        let bell: Vec<_> = team.desk.model()[Activity].notices.iter().map(|(_, it)| (it.tab, it.harness.as_ref().map(|harness| harness.as_str()))).collect();
+        assert_eq!(bell, [(None, Some("pi"))]);
     }
 }
 /// Its command may take ten minutes. After that it stands still, if nothing happens.

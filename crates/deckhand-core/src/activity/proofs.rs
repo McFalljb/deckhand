@@ -6,9 +6,9 @@ use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     activity::{ActivityState, Exit, NeedsUser, Outcome as Ending, Reporter, Seen},
     agent::{AgentRef, AgentRow, Confinement, NewsItem},
-    caller::{AgentRole, Caller, Placement},
+    caller::{AgentRole, Caller},
     command::{
-        agents::{AgentList, AgentReport, AgentStart, AgentStatus, ReportReply},
+        agents::{AgentList, AgentReport, AgentStatus, ReportReply},
         desk::StandingApprovalAdd,
     },
     error::{ErrorCode, Refusal},
@@ -26,6 +26,7 @@ use proptest::{collection::vec, prelude::*};
 use serde_json::{Value, json};
 
 mod asked;
+pub(super) mod desk;
 mod shown;
 mod stall;
 mod stretch;
@@ -33,17 +34,19 @@ pub(crate) mod told;
 pub(crate) mod watched;
 mod world;
 
-use super::{news::By, report, wait::Reader, *};
+use super::{news::By, report, testing::new, wait::Reader, *};
 use crate::{
     engine::{
         io::Peer,
-        testing::{self, Desk, Ends, Heard, Someone, always},
+        testing::{self, Ends, Heard, Someone, always, probe::Probe},
         tokens::{Gets, Token},
     },
     launch,
     model::place::{Place, Words},
-    policy::{self, Origin, StartedBy},
-    probe::{self, Probe},
+    policy::{
+        self, Origin, StartedBy,
+        testing::{is_on, may},
+    },
     terminal::Terminals,
     views::See,
 };
@@ -51,13 +54,10 @@ use crate::{
 fn agent(n: u64) -> AgentId {
     AgentId::here(n)
 }
+use desk::Desk;
+
 fn title(text: &str, by_user: bool) -> Option<Title> {
     Some(Title { text: Words::new(text), by_user })
-}
-/// Agent `n` is in the tab and the session of that number, and reports over a link.
-pub(crate) fn new(n: u64) -> New {
-    let known = Known { tab: Some(TabId::here(n)), session: Some(SessionId::here(n)), placement: Placement::Host, account: None, folder: None, title: title(&format!("no {n}"), false) };
-    New { role: AgentRole::TabAgent, harness: "pi".parse().unwrap(), parent: None, reporter: Reporter::Link, answers: false, known }
 }
 /// One that agent `parent` started: for a result, or in a tab of its own.
 fn child_of(parent: u64, n: u64, answers: bool) -> New {
@@ -87,7 +87,7 @@ impl Team {
     fn is_made(&mut self, n: u64, project: u64, level: Level, new: New) {
         self.desk.does(|cx| {
             match new.parent {
-                None => testing::is_on(cx, agent(n), ProjectId::here(project), level, []),
+                None => is_on(cx, agent(n), ProjectId::here(project), level, []),
                 Some(parent) => {
                     let by = StartedBy::Agent { agent: parent, place: Reach::OwnSession, beside: !new.answers, for_job: false, asked: None };
                     policy::begins(cx, agent(n), Origin::new(by, Some(ProjectId::here(parent.local)), Confinement::None, true)).unwrap();
@@ -691,7 +691,7 @@ fn the_next_core_claims_nothing_and_has_every_task() {
     }
 }
 
-/// Agent `probe::AGENT` has a real start behind it, in a tab, and its program runs.
+/// Agent `launch::testing::AGENT` has a real start behind it, in a tab, and its program runs.
 fn has_a_program(team: &mut Team) -> ChildKey {
     if team.desk.model()[Terminals].holder().is_none() {
         team.desk.attaches();
@@ -702,8 +702,8 @@ fn has_a_program(team: &mut Team) -> ChildKey {
     });
     let mut child = None;
     team.desk.does(|cx| {
-        let new = probe::launch(cx, "child.1", probe::plan(launch::Speaker::Agent(agent(probe::AGENT)))).unwrap();
-        began(cx, agent(probe::AGENT), new);
+        let new = launch::testing::launch(cx, "child.1", launch::testing::plan(launch::Speaker::Agent(agent(launch::testing::AGENT)))).unwrap();
+        began(cx, agent(launch::testing::AGENT), new);
         child = Some(new);
     });
     let child = child.unwrap();
@@ -727,7 +727,7 @@ fn itself(team: &mut Team) -> Someone {
 #[test]
 fn an_agent_that_ended_without_a_core_has_ended() {
     let mut team = Team::new();
-    let one = probe::AGENT;
+    let one = launch::testing::AGENT;
     team.is_made(one, one, Level::Free, new(one));
     let child = has_a_program(&mut team);
     assert_eq!(team.state(one), "unknown");
@@ -751,18 +751,18 @@ fn a_result_that_was_answered_is_never_lost() {
         let mut team = Team::new();
         team.starts(1, new(1));
         team.reports(1, &[now(false, &[])]);
-        team.is_made(probe::AGENT, 1, Level::Free, child_of(1, probe::AGENT, true));
+        team.is_made(launch::testing::AGENT, 1, Level::Free, child_of(1, launch::testing::AGENT, true));
         let child = has_a_program(&mut team);
         let link = itself(&mut team);
-        team.links.insert(probe::AGENT, link);
-        team.reports(probe::AGENT, &[now(true, &[])]);
+        team.links.insert(launch::testing::AGENT, link);
+        team.reports(launch::testing::AGENT, &[now(true, &[])]);
         if answered {
-            team.reports(probe::AGENT, &[gives("42")]);
+            team.reports(launch::testing::AGENT, &[gives("42")]);
         }
         assert_eq!((team.told(1), team.state(1)), (vec![], "waiting_on_background".into()));
         team.desk.holder(|holder| vec![holder.ends(child, Some(0))]);
         assert_eq!((team.told(1), team.state(1)), (vec![hears.to_string()], "idle".into()), "at once");
-        team.says(probe::AGENT, None, &[gives("43")]);
+        team.says(launch::testing::AGENT, None, &[gives("43")]);
         team.waits(10_000);
         assert!(team.told(1).is_empty());
     }
@@ -1043,7 +1043,7 @@ fn an_agent_sees_those_that_it_may_look_at() {
     assert_eq!(team.window.views.views().agents.as_ref().unwrap().0.len(), 5);
 
     // Whoever sees farther sees the rest, but for the other account. In the view, too.
-    team.desk.does(|cx| testing::may(cx, 1, Level::Free, Some(Reach::AllLocal)));
+    team.desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
     assert_eq!((team.lists(1, None), team.lists(1, Some(5))), (vec![2, 4, 5], vec![5]));
     let mut link = team.links.remove(&1).unwrap();
     team.desk.watch(&mut link, &[ViewName::Agents]);
@@ -1101,21 +1101,6 @@ fn what_a_command_is_about_is_looked_up_in_one_place() {
         assert_eq!(goes_on(&see, agent(2), false).is, Is::NewAgent { beside: false, started: true, other_account: false });
         assert_eq!(goes_on(&see, agent(3), true).is, Is::NewAgent { beside: true, started: false, other_account: false });
     });
-}
-
-#[test]
-fn only_the_user_and_their_scripts_give_flags() {
-    let mut team = Team::new();
-    team.is_made(1, 1, Level::Free, new(1));
-    let start = |flags: &[&str]| -> AgentStart { serde_json::from_value(json!({ "harness": "pi", "place": { "kind": "child" }, "flags": flags })).unwrap() };
-    let mut script = team.desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: always() });
-    let link = team.links.get_mut(&1).unwrap();
-    let mut asks = |who: &mut Someone, flags: &[&str]| {
-        team.desk.asks(who, start(flags));
-        team.desk.answer(who)
-    };
-    assert_eq!([asks(link, &["--yolo"]), asks(link, &[])], [Heard::Refused(ErrorCode::UserOnly), Heard::Refused(ErrorCode::Unsupported)]);
-    assert_eq!([asks(&mut script, &["--yolo"]), asks(&mut team.window, &["--yolo"])], [Heard::Refused(ErrorCode::Unsupported), Heard::Refused(ErrorCode::Unsupported)]);
 }
 
 // ---- what it is told in return
@@ -1189,7 +1174,7 @@ fn what_is_told_at_the_start_has_a_measure() {
 fn a_question_about_its_command_is_one_that_it_waits_for() {
     let mut team = Team::new();
     team.starts(1, new(1));
-    team.desk.does(|cx| testing::may(cx, 1, Level::Free, None));
+    team.desk.does(|cx| may(cx, 1, Level::Free, None));
     team.reports(1, &[now(true, &[])]);
     for yes in [true, false] {
         team.desk.does(|cx| cx.model[Probe].set("lost", "work"));

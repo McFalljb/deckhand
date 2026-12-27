@@ -1,7 +1,6 @@
 //! Which stretch of an agent's life a word belongs to: which run of its program, and which conversation in it.
 
 use super::*;
-use crate::probe::Probe;
 
 fn hooks(n: u64) -> New {
     New { reporter: Reporter::Hooks, ..new(n) }
@@ -111,7 +110,7 @@ fn only_the_link_that_said_now_last_speaks() {
 fn a_program_whose_place_another_took_says_nothing() {
     for reporter in [Reporter::Link, Reporter::Hooks] {
         let mut team = Team::new();
-        let one = probe::AGENT;
+        let one = launch::testing::AGENT;
         team.is_made(one, one, Level::Free, New { reporter, ..new(one) });
         has_a_program(&mut team);
         let old = itself(&mut team);
@@ -324,8 +323,8 @@ fn a_hidden_agents_confirmation_is_hidden_too() {
     team.starts(1, first);
     team.starts(2, new(2));
     team.desk.does(|cx| {
-        testing::may(cx, 1, Level::Free, None);
-        testing::may(cx, 2, Level::Free, Some(Reach::AllLocal));
+        may(cx, 1, Level::Free, None);
+        may(cx, 2, Level::Free, Some(Reach::AllLocal));
     });
     assert_eq!(team.looks_at(2, "agt_1").unwrap_err().code(), ErrorCode::NotFound);
     team.desk.does(|cx| cx.model[Probe].set("lost", "work"));

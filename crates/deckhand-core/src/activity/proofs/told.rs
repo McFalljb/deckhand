@@ -38,7 +38,6 @@ use deckhand_protocol::{
 
 use super::*;
 use crate::engine::tokens;
-use crate::probe::Probe;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Step {
@@ -625,7 +624,7 @@ fn a_word_of_its_starters_reaches_it_once_in_every_order() {
 }
 /// Some minutes.
 #[test]
-#[ignore = "the same for long"]
+#[ignore = "the same for long: orders of four steps, and not of three"]
 fn each_thing_reaches_an_agent_once_in_every_longer_order() {
     for (hooks, among) in [(false, without_words()), (true, without_words()), (false, ABOUT_WORDS.to_vec()), (true, ABOUT_WORDS.to_vec())] {
         let (states, tried) = in_every_order(hooks, &among, MOST_FOR_LONG);

@@ -20,7 +20,6 @@ use deckhand_protocol::{
 };
 
 use super::*;
-use crate::probe::Probe;
 
 /// Who looks on: an agent that may see all of its own account.
 const READER: u64 = 50;
@@ -341,14 +340,14 @@ impl World {
         team.starts(READER, on(new(READER)));
         team.desk.does(|cx| {
             use crate::engine::Handle;
-            [1, READER].into_iter().for_each(|n| testing::may(cx, n, Level::Free, Some(Reach::AllLocal)));
+            [1, READER].into_iter().for_each(|n| may(cx, n, Level::Free, Some(Reach::AllLocal)));
             cx.model[Probe].set("lost", "work");
             drop(StandingApprovalAdd { project: ProjectId::here(1_u64), text: Line::new("Merge without asking.").unwrap(), which: OrAll::ALL }.run(cx).unwrap());
         });
         let looks = |team: &mut Team, n: u64| {
             let caller = Caller::Agent { agent: agent(n), role: AgentRole::TabAgent };
             let mut link = team.desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: always() });
-            team.desk.watch(&mut link, &[ViewName::Agents, ViewName::Confirmations, ViewName::Notifications]);
+            team.desk.watch(&mut link, &[ViewName::Agents, ViewName::Confirmations]);
             let listen = EventsSubscribe { only: None, session: None, project: None, harness: None, since: None };
             team.desk.says(&link, &deckhand_protocol::message::ClientMessage::EventsSubscribe(listen));
             (n, link)

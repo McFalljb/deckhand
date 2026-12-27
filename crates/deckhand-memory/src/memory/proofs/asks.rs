@@ -1420,6 +1420,27 @@ fn a_queued_export_writes_no_forgotten_note() {
 }
 
 #[test]
+fn a_note_added_during_ask_and_forgotten_while_queued_is_not_exported() {
+    let (mut desk, mut window) = a_desk();
+    desk.does(|cx| {
+        for n in 0..deckhand_engine::limits::workers(crate::engine::io::Pool::Files).0 {
+            crate::probe::begin_to_save(cx, &format!("/w/busy{n}"), "x").unwrap();
+        }
+    });
+    desk.asks(&mut window, MemoryExport { folder: "/w/out".parse().unwrap() });
+    assert!(desk.is_at_work("Asks"));
+    let note = does_at_once(&mut desk, &mut window, MemoryNote { owner: Some(for_all()), ..new(CANARY) }).unwrap().note;
+    while desk.is_at_work("Asks") {
+        desk.works("Asks");
+    }
+    assert!(!desk.is_at_work("Writes"));
+    does_at_once(&mut desk, &mut window, forget(note)).unwrap();
+    rests(&mut desk);
+    assert!(files(&desk).get("/w/out/everyone.md").is_none());
+    assert!(told::<MemoryExport>(&mut desk, &mut window).unwrap().is_err());
+}
+
+#[test]
 fn unreadable_entries_and_summaries_are_not_cached_as_absent() {
     for broken in ["tl_a1.0000000001", "tl_a1.0000000000.2"] {
         let (mut desk, mut window) = a_desk();

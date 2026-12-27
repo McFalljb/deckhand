@@ -52,6 +52,7 @@ impl Question for MemoryExport {
             (name, format!("# {title}\n{}{}", part("Notes", notes), part("Timeline", entries)))
         });
         let folder = Place::new(self.folder.as_str()).map_err(|why| Refusal::new(ErrorCode::BadArguments, why.to_string()))?;
+        let before = before.at(cx.model)?;
         cx.wait(on::work(Writes { folder, files: files.collect() }), Wrote { request: cx.request(), before })
     }
 }

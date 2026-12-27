@@ -101,6 +101,10 @@ impl Before {
     fn now(cx: &Cx<'_>, is_again: bool) -> Result<Self, Refusal> {
         Ok(Self { sees: asked(cx), stands: Arc::new(Stands::now(cx.model)?), is_again })
     }
+    /// Takes today's rows under the same `sees`, for a follow-up step that read live rows.
+    pub fn at(self, model: &Model) -> Result<Self, Refusal> {
+        Ok(Self { stands: Arc::new(Stands::now(model)?), ..self })
+    }
     /// Whether what was found then may still be told.
     pub fn holds(&self, cx: &Cx<'_>) -> Result<bool, Refusal> {
         Ok(asked(cx).covers(&self.sees) && self.stands.is_still(&Stands::now(cx.model)?))

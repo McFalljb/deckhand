@@ -351,7 +351,7 @@ fn graceful_stop_force_kill_precedence_and_stop_all_budget() {
     assert!(!row(&mut desk, &mut window, &id).stopped_by_user, "stop_all must NOT set stopped_by_user");
     desk.later(Duration::from_secs(10));
     pump(&mut desk);
-    assert_eq!(desk.model()[Services].runtime.get(&id).unwrap().machine.status, crate::services::Status::Stopped);
+    assert_eq!(desk.model()[Services].runtime.get(&id).unwrap().machine.status(), crate::services::Status::Stopped);
     assert!(!is_stopping(desk.model()));
     assert!(!desk.model()[Services].services.get(&id).unwrap().stopped_by_user);
     assert_eq!(desk.core.ending(), Some(crate::engine::ends::Ending::StopAll));
@@ -563,10 +563,11 @@ fn core_crash_and_power_cut_between_every_life_phase() {
         pump(&mut desk);
         assert!(desk.model()[Services].lives.get(&id).is_some_and(|l| l.child.is_some() && l.leader.is_none()));
         let child_key = desk.model()[Services].lives.get(&id).unwrap().child.unwrap();
-        // Holder starts the child while core crashes!
+        // Holder starts the child (updating its record to Running) while core crashes before receiving `Runs`!
         desk.holder(|h| {
             let _ = h.reads_all();
             h.begins(child_key);
+            let _ = h.says(child_key);
             vec![]
         });
         desk.restart(end_kind);
@@ -1122,6 +1123,236 @@ fn p1_10_daemonization_requires_owned_group_or_lock_holder_not_unrelated_listene
     let r = row(&mut desk, &mut window, &id);
     assert_eq!(r.status, ServiceStatus::Backoff, "unrelated port listener must NOT falsely mark service daemonized: {r:?}");
     desk.there.0.borrow_mut().services.port_owners.remove(&18795);
+}
+
+// ---- R2 pivot regression tests (RED on c14b6a144, GREEN after bounded pivot)
+
+#[test]
+fn r2_1_replacement_holder_with_unknown_pid_and_closed_fd100_stays_away_never_double_spawns() {
+    let (mut desk, mut window) = a_desk();
+    desk.attaches();
+
+    let id = save(&mut desk, &mut window, DECKHAND_SPEC, None, None).unwrap().service;
+    pump(&mut desk);
+    let key1 = desk.model()[Services].lives.get(&id).unwrap().child.expect("child recorded before Runs");
+    assert!(desk.model()[Services].lives.get(&id).unwrap().leader.is_none());
+
+    // Holder starts child, child closes fd 100 (free lock!), BEFORE `Runs` reaches core -> HOLDER DIES!
+    desk.holder(|h| {
+        let _ = h.reads_all();
+        h.begins(key1);
+        vec![]
+    });
+    desk.there.0.borrow_mut().services.closed_lock_fd.insert(key1);
+    desk.holder_dies();
+    // Replacement holder (different Instance!) attaches on the SAME boot!
+    desk.attaches();
+    pump(&mut desk);
+    desk.later(Duration::from_secs(5));
+    pump(&mut desk);
+
+    assert_eq!(row(&mut desk, &mut window, &id).status, ServiceStatus::Away, "replacement holder cannot prove unknown-PID child dead: must stay Away");
+    assert_eq!(desk.there.0.borrow().holder.ran.iter().filter(|r| r.runs).count(), 1, "original OS process still running as the sole copy");
+    assert!(desk.there.0.borrow().holder.running().is_empty(), "replacement holder must spawn ZERO copies alongside unknown-PID survivor");
+
+    // Even after a core crash & restart on the SAME boot with the replacement holder, MUST STAY Away!
+    desk.restart(Ends::Killed);
+    set_env(&mut desk, &[("HOME", HOME), ("PATH", "/usr/bin:/bin"), ("SHELL", "/bin/zsh")]);
+    desk.attaches();
+    let mut window2 = desk.window();
+    pump(&mut desk);
+    desk.later(Duration::from_secs(5));
+    assert!(pump_and_start_child(&mut desk).is_none(), "must stay Away across core restart on same boot");
+    assert_eq!(row(&mut desk, &mut window2, &id).status, ServiceStatus::Away);
+    assert_eq!(desk.there.0.borrow().holder.ran.iter().filter(|r| r.runs).count(), 1);
+    assert!(desk.there.0.borrow().holder.running().is_empty());
+
+    // Only a different OS boot (PowerCut / reboot) retires old process identity and allows fresh start!
+    desk.restart(Ends::PowerCut);
+    set_env(&mut desk, &[("HOME", HOME), ("PATH", "/usr/bin:/bin"), ("SHELL", "/bin/zsh")]);
+    desk.attaches();
+    let mut window3 = desk.window();
+    let fresh = pump_and_start_child(&mut desk).expect("different boot retires unknown old identity");
+    assert_ne!(fresh, key1);
+    desk.later(Duration::from_secs(3));
+    pump(&mut desk);
+    assert_eq!(row(&mut desk, &mut window3, &id).status, ServiceStatus::Running);
+    assert_eq!(desk.there.0.borrow().holder.running().len(), 1);
+}
+
+#[test]
+fn r2_5_restart_before_runs_never_signals_unidentified_child_or_overlaps_replacement() {
+    let (mut desk, mut window) = a_desk();
+    desk.attaches();
+
+    let id = save(&mut desk, &mut window, NO_PROBE_SPEC, None, None).unwrap().service;
+    // PreSpawnWork commits Submitted (`child = Some(key1), leader = None`) without delivering Runs!
+    send(&mut desk, &mut window, ServiceStart { service: id.clone() }).unwrap();
+    pump(&mut desk);
+    let key1 = desk.model()[Services].lives.get(&id).unwrap().child.expect("child submitted");
+    assert!(desk.model()[Services].lives.get(&id).unwrap().leader.is_none());
+
+    // Restart BEFORE `Runs` arrives: MUST NOT queue SignalWork against an unidentified submitted child!
+    let reply = send_without_pumping(&mut desk, &mut window, ServiceRestart { service: id.clone() }).unwrap();
+    assert_eq!(reply.status, ServiceStatus::Stopping);
+    assert!(!desk.is_at_work("SignalWork"), "must never launch destructive SignalWork against an unidentified Submitted child");
+
+    // Holder reports spawn failed (`Fate::Failed`) -> proven never ran -> cleanly starts replacement gen 2!
+    desk.holder(|h| {
+        let _ = h.reads_all();
+        vec![h.fails(key1, deckhand_holder_wire::record::Step::Program, 2)]
+    });
+    let key2 = pump_and_start_child(&mut desk).expect("proven Failed launch must cleanly start replacement gen 2");
+    assert_ne!(key1, key2);
+    desk.later(Duration::from_secs(3));
+    pump(&mut desk);
+    assert_eq!(row(&mut desk, &mut window, &id).status, ServiceStatus::Running);
+
+    // Part B: On a Running service (known leader), Restart queues ONE serialized SignalWork(Term).
+    // If leader exits BEFORE SignalWork(Term) completes, NO overlapping InspectWork is started and
+    // gen 3 MUST NOT start until SignalWork(Term) finishes!
+    let r2 = send_without_pumping(&mut desk, &mut window, ServiceRestart { service: id.clone() }).unwrap();
+    assert_eq!(r2.status, ServiceStatus::Stopping);
+    assert!(desk.is_at_work("SignalWork"));
+    // Leader exits cleanly while SignalWork(Term) is still active!
+    desk.holder(|h| vec![h.ends(key2, Some(0))]);
+    assert!(!desk.is_at_work("InspectWork"), "must NOT launch overlapping InspectWork while SignalWork is active");
+    assert!(!desk.is_at_work("PreSpawnWork"), "must NOT start replacement gen 3 while gen 2 SignalWork is still executing");
+    // Now finish SignalWork(Term) -> retires gen 2 -> starts gen 3 cleanly!
+    desk.works("SignalWork");
+    let key3 = pump_and_start_child(&mut desk).expect("gen 3 starts cleanly only after gen 2 SignalWork finishes");
+    assert_ne!(key2, key3);
+    assert!(desk.there.0.borrow().holder.running().contains(&key3));
+}
+
+#[test]
+fn r2_6_stop_all_mixed_idle_and_running_enrolls_full_batch_within_12s_budget() {
+    use crate::engine::ends::Ending;
+    use deckhand_protocol::command::desk::Quit;
+
+    let (mut desk, mut window) = a_desk();
+    desk.attaches();
+
+    // Service A sorts FIRST alphabetically and is IDLE (Stopped).
+    let idle_spec = "name = \"Aaa Idle\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n";
+    let _idle_id = save(&mut desk, &mut window, idle_spec, None, None).unwrap().service;
+
+    // Service B sorts SECOND and is RUNNING with an inaccessible external lock holder!
+    let busy_spec = "name = \"Zzz Busy\"\nargv = [\"/bin/cat\"]\nstart = \"deckhand\"\n";
+    let busy_id = save(&mut desk, &mut window, busy_spec, None, None).unwrap().service;
+    let busy_lock = lock_str(&desk, "zzz-busy");
+    let _key = pump_and_start_child(&mut desk).unwrap();
+    desk.later(Duration::from_secs(3));
+    pump(&mut desk);
+    assert_eq!(row(&mut desk, &mut window, &busy_id).status, ServiceStatus::Running);
+    desk.there.0.borrow_mut().services.locks.insert(busy_lock, SyntheticServiceLock { processes: vec![], external_lock_holder: Some("root-backup (pid 99)".into()) });
+
+    // Send real `Quit { stop_sessions: Some(true) }`: idle first service MUST NOT clear StopAll deadline!
+    let req = window.request(Quit { stop_sessions: Some(true), unsaved: None });
+    let qid = req.id;
+    desk.says(&window, &deckhand_protocol::message::ClientMessage::Command(req));
+    pump(&mut desk);
+
+    assert!(desk.core.ending().is_none(), "Quit must wait for busy second service");
+    assert!(is_stopping(desk.model()), "StopAll must keep busy second service enrolled");
+    assert!(desk.model()[Services].stop_all_deadline.get(&()).is_some(), "idle first service must NOT clear StopAll 12s deadline");
+
+    // Advance 10 s (KILL fires) + 2 s (exact 12 s bound — NOT 15 s fallback!).
+    desk.later(Duration::from_secs(10));
+    pump(&mut desk);
+    assert!(desk.core.ending().is_none(), "still within 12s budget at 10s");
+    desk.later(Duration::from_secs(2));
+    pump(&mut desk);
+    assert!(!is_stopping(desk.model()), "StopAll must finish at exact 12s deadline for mixed idle+running batch");
+    assert_eq!(desk.core.ending(), Some(Ending::StopAll), "Quit must complete at 12s, not wait for 15s fallback");
+    super::extract_answer::<Quit>(qid, desk.reads(window.link)).expect("Quit answered").expect("Quit succeeded");
+}
+
+#[test]
+fn r2_8_waiting_manual_start_survives_core_crash_before_holder_attach() {
+    let (mut desk, mut window) = a_desk();
+    // Holder NOT attached yet!
+    let id = save(&mut desk, &mut window, NO_PROBE_SPEC, None, None).unwrap().service;
+    let r = send(&mut desk, &mut window, ServiceStart { service: id.clone() }).unwrap();
+    assert_eq!(r.status, ServiceStatus::Waiting);
+
+    // Core crashes BEFORE holder ever attaches!
+    desk.restart(Ends::Killed);
+    set_env(&mut desk, &[("HOME", HOME), ("PATH", "/usr/bin:/bin"), ("SHELL", "/bin/zsh")]);
+    desk.attaches();
+    let mut window2 = desk.window();
+    let key = pump_and_start_child(&mut desk).expect("accepted Waiting manual start MUST survive core crash and start on attach");
+    assert!(desk.there.0.borrow().holder.running().contains(&key));
+    desk.later(Duration::from_secs(3));
+    pump(&mut desk);
+    assert_eq!(row(&mut desk, &mut window2, &id).status, ServiceStatus::Running);
+}
+
+#[test]
+fn r2_9_programs_queue_full_retains_cleanup_obligation_for_restart_never() {
+    use crate::engine::{
+        Step, Unasked,
+        io::{Effect, Outside, Pool, Work},
+        on,
+    };
+    use deckhand_protocol::command::desk::Done;
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct HoldProg(u32);
+    impl Work for HoldProg {
+        type Made = ();
+        const POOL: Pool = Pool::Programs;
+        const EFFECT: Effect = Effect::Looks;
+        const AT_MOST: Duration = Duration::from_secs(30);
+        fn work(self, _: &mut dyn Outside) -> Result<(), deckhand_protocol::error::Refusal> {
+            Ok(())
+        }
+    }
+    #[derive(Debug, Clone, PartialEq)]
+    struct AfterHoldProg(u32);
+    impl Step for AfterHoldProg {
+        type Came = ();
+        type Reply = Done;
+        fn go_on(self, _: &mut crate::engine::Cx<'_>, _: Result<(), deckhand_protocol::error::Refusal>) -> crate::engine::Outcome<Done> {
+            Ok(Done {}.into())
+        }
+    }
+    impl Unasked for AfterHoldProg {}
+
+    let (mut desk, mut window) = a_desk();
+    desk.attaches();
+
+    let spec = "name = \"OneShot\"\nargv = [\"/bin/cat\"]\nrestart = \"never\"\nstart = \"manual\"\n";
+    let id = save(&mut desk, &mut window, spec, None, None).unwrap().service;
+    let slug = desk.model()[Services].services.get(&id).unwrap().slug.clone();
+    let lock = lock_str(&desk, &slug);
+    let key = start_service_up(&mut desk, &mut window, &id);
+    desk.later(Duration::from_secs(3));
+    pump(&mut desk);
+    let orphan = SyntheticProcess { id: ProcessId { pid: 7201, started: 1 }, group: 7201, holds_lock_fd: true, ignores_term: false, stranger: false, name: "orphan".into() };
+    desk.there.0.borrow_mut().services.locks.insert(lock.clone(), SyntheticServiceLock { processes: vec![orphan], external_lock_holder: None });
+
+    // Fill Pool::Programs completely (4 running + 32 queued = 36) so cleanup receives QueueFull!
+    desk.does(|cx| {
+        for i in 0..36_u32 {
+            cx.begin(on::work(HoldProg(i)), AfterHoldProg(i)).unwrap();
+        }
+    });
+    // Leader exits cleanly with restart=never while Pool::Programs is full!
+    desk.holder(|h| vec![h.ends(key, Some(0))]);
+    // Drain the filler HoldProg jobs.
+    for _ in 0..40 {
+        if desk.is_at_work("HoldProg") {
+            desk.works("HoldProg");
+        } else {
+            break;
+        }
+    }
+    // Advance 1 s and pump: retained cleanup obligation MUST fire, kill the orphan, and clear lock!
+    desk.later(Duration::from_secs(1));
+    pump(&mut desk);
+    assert!(desk.there.0.borrow().services.locks[&lock].processes.is_empty(), "retained cleanup obligation for restart=never MUST kill surviving fd-100 child after QueueFull recovery");
+    assert_eq!(row(&mut desk, &mut window, &id).status, ServiceStatus::Stopped);
 }
 
 fn send_without_pumping<C: deckhand_protocol::command::CommandArgs + Into<deckhand_protocol::command::Command>>(

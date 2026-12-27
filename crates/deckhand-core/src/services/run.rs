@@ -1,6 +1,7 @@
-//! Managed services supervisor: pure state machine, one durable `Life` record per service life,
-//! command handlers (`service.start`, `service.stop`, `service.restart`, `service.delete`),
-//! holder/launch reconciliation, timers, health probes, and `StopAll`.
+//! Managed services supervisor: one durable generation slot (`GenerationSlot`), one durable
+//! desired action (`DesiredAction`), one reconciliation function (`reconcile_attach`), one
+//! retirement gate (`try_retire`), one serialized generation-bound control worker (`AfterControl`),
+//! and one `StopAll` shutdown coordinator.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -58,8 +59,8 @@ const DELETE_DRAIN_AGAIN: Duration = Duration::from_secs(1);
 
 // ---- pure supervisor state machine
 
-/// Supervision status of a single service (maps to `ServiceStatus` in views).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Supervision status of a single service (derived from `GenerationSlot` + `DesiredAction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Stopped,
@@ -127,6 +128,234 @@ impl StopIntent {
             Self::Replace => "Replace",
             Self::Delete => "Delete",
         }
+    }
+}
+
+/// Durable desired lifecycle action stored independently of display status and slot state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesiredAction {
+    #[default]
+    None,
+    Start,
+    Stop,
+    Restart,
+    Recover,
+    Replace,
+    Delete,
+}
+
+impl DesiredAction {
+    pub const fn is_stop_like(self) -> bool {
+        matches!(self, Self::Stop | Self::Restart | Self::Recover | Self::Replace | Self::Delete)
+    }
+
+    pub const fn as_stop_intent(self) -> StopIntent {
+        match self {
+            Self::None | Self::Start => StopIntent::None,
+            Self::Stop => StopIntent::Stop,
+            Self::Restart => StopIntent::Restart,
+            Self::Recover => StopIntent::Recover,
+            Self::Replace => StopIntent::Replace,
+            Self::Delete => StopIntent::Delete,
+        }
+    }
+
+    pub const fn from_stop_intent(intent: StopIntent) -> Self {
+        match intent {
+            StopIntent::None => Self::None,
+            StopIntent::Stop => Self::Stop,
+            StopIntent::Restart => Self::Restart,
+            StopIntent::Recover => Self::Recover,
+            StopIntent::Replace => Self::Replace,
+            StopIntent::Delete => Self::Delete,
+        }
+    }
+}
+
+/// Mutually exclusive lifecycle state of the single active or unresolved service generation.
+/// No new generation may begin until the slot is `Vacant`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GenerationSlot {
+    /// No active or unresolved generation exists.
+    #[default]
+    Vacant,
+    /// Pre-spawn verification (`PreSpawnWork`) is running for `generation`; nothing has been submitted to a holder.
+    Preparing {
+        generation: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approved_hash: Option<Sha256>,
+        #[serde(default)]
+        approved_short: u64,
+    },
+    /// Submitted to `holder` via `launch::start` in `boot`, awaiting `Fate::Ran(pid)` / `Failed` / `Ended`.
+    /// Leader process identity is NOT yet known: destructive OS signals MUST NOT target this slot.
+    Submitted {
+        generation: u64,
+        #[serde(default)]
+        boot: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        holder: Option<Instance>,
+        child: ChildKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approved_hash: Option<Sha256>,
+        #[serde(default)]
+        approved_short: u64,
+    },
+    /// Active running generation with known OS process identity `leader`.
+    Running {
+        generation: u64,
+        #[serde(default)]
+        boot: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        holder: Option<Instance>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        child: Option<ChildKey>,
+        leader: ProcessId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approved_hash: Option<Sha256>,
+        #[serde(default)]
+        approved_short: u64,
+        /// True once startup health/alive window succeeded (`Running` vs `Starting`).
+        #[serde(default)]
+        up: bool,
+        /// True after `UNHEALTHY_AFTER` consecutive health failures (`Unhealthy`).
+        #[serde(default)]
+        unhealthy: bool,
+    },
+    /// Stopping or cleaning up `generation`. Retires to `Vacant` ONLY through the sole retirement gate
+    /// `try_retire` once `(proven_never_ran || proven_gone)` AND no control worker is active.
+    Draining {
+        generation: u64,
+        #[serde(default)]
+        boot: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        holder: Option<Instance>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        child: Option<ChildKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leader: Option<ProcessId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approved_hash: Option<Sha256>,
+        #[serde(default)]
+        approved_short: u64,
+        /// True while the leader itself has not yet exited (`live` in Quint).
+        #[serde(default)]
+        leader_live: bool,
+        /// True while an explicit stop/restart/replace/recover/delete/stop_all is waiting on this drain (`Status::Stopping`).
+        #[serde(default)]
+        stopping: bool,
+        /// Holder/launch proved this generation never executed (`Fate::Failed` / `launch::News::Failed`).
+        #[serde(default)]
+        proven_never_ran: bool,
+        /// OS inspection or signal proved `!may_run()`.
+        #[serde(default)]
+        proven_gone: bool,
+        /// True while a control step is owed (retains cleanup obligation across `QueueFull`, timeout, or `may_run()`).
+        #[serde(default)]
+        control_owed: bool,
+        /// True when leader just exited during `Stopping` and one immediate inspection should run once control is idle.
+        #[serde(default)]
+        needs_inspect: bool,
+        /// True when the next owed destructive signal is `Kill` (after `kill_at`, post-exit cleanup, or dead holder) instead of `Term`.
+        #[serde(default)]
+        want_kill: bool,
+    },
+    /// Ownership cannot be safely resolved: displays `Away` and blocks any replacement spawn until reconciled
+    /// by the original holder, retired by a different OS boot, or (only when `leader.is_some()`) proven dead by OS inspection.
+    Unresolved {
+        generation: u64,
+        #[serde(default)]
+        boot: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        holder: Option<Instance>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        child: Option<ChildKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leader: Option<ProcessId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approved_hash: Option<Sha256>,
+        #[serde(default)]
+        approved_short: u64,
+    },
+}
+
+impl GenerationSlot {
+    pub fn generation(&self) -> Option<u64> {
+        match self {
+            Self::Vacant => None,
+            Self::Preparing { generation, .. } | Self::Submitted { generation, .. } | Self::Running { generation, .. } | Self::Draining { generation, .. } | Self::Unresolved { generation, .. } => {
+                Some(*generation)
+            }
+        }
+    }
+
+    pub fn boot(&self) -> Option<&str> {
+        match self {
+            Self::Vacant | Self::Preparing { .. } => None,
+            Self::Submitted { boot, .. } | Self::Running { boot, .. } | Self::Draining { boot, .. } | Self::Unresolved { boot, .. } => Some(boot.as_str()),
+        }
+    }
+
+    pub fn holder(&self) -> Option<Instance> {
+        match self {
+            Self::Vacant | Self::Preparing { .. } => None,
+            Self::Submitted { holder, .. } | Self::Running { holder, .. } | Self::Draining { holder, .. } | Self::Unresolved { holder, .. } => *holder,
+        }
+    }
+
+    pub fn child(&self) -> Option<ChildKey> {
+        match self {
+            Self::Vacant | Self::Preparing { .. } => None,
+            Self::Submitted { child, .. } => Some(*child),
+            Self::Running { child, .. } | Self::Draining { child, .. } | Self::Unresolved { child, .. } => *child,
+        }
+    }
+
+    pub fn leader(&self) -> Option<ProcessId> {
+        match self {
+            Self::Vacant | Self::Preparing { .. } | Self::Submitted { .. } => None,
+            Self::Running { leader, .. } => Some(*leader),
+            Self::Draining { leader, .. } | Self::Unresolved { leader, .. } => *leader,
+        }
+    }
+
+    pub fn approved_hash(&self) -> Option<&Sha256> {
+        match self {
+            Self::Vacant => None,
+            Self::Preparing { approved_hash, .. }
+            | Self::Submitted { approved_hash, .. }
+            | Self::Running { approved_hash, .. }
+            | Self::Draining { approved_hash, .. }
+            | Self::Unresolved { approved_hash, .. } => approved_hash.as_ref(),
+        }
+    }
+
+    pub fn approved_short(&self) -> u64 {
+        match self {
+            Self::Vacant => 0,
+            Self::Preparing { approved_short, .. }
+            | Self::Submitted { approved_short, .. }
+            | Self::Running { approved_short, .. }
+            | Self::Draining { approved_short, .. }
+            | Self::Unresolved { approved_short, .. } => *approved_short,
+        }
+    }
+
+    /// True while a live generation exists whose leader has not yet exited (`live` in Quint).
+    pub const fn is_live(&self) -> bool {
+        matches!(self, Self::Submitted { .. } | Self::Running { .. } | Self::Unresolved { .. } | Self::Draining { leader_live: true, .. })
+    }
+
+    /// True while a previous generation's leader exited and group/lock cleanup is pending (`prev` in Quint).
+    pub const fn is_prev(&self) -> bool {
+        matches!(self, Self::Draining { leader_live: false, .. })
+    }
+
+    /// True while `PreSpawnWork` is preparing a new generation.
+    pub const fn is_preparing(&self) -> bool {
+        matches!(self, Self::Preparing { .. })
     }
 }
 
@@ -198,13 +427,23 @@ pub struct Facts {
     pub env_ready: bool,
 }
 
-/// Boot reconciliation claim for a previously recorded live instance.
+/// Boot reconciliation claim for a previously recorded live instance (used by Quint ITF replay).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Claim {
     None,
     Claimed,
     Away,
     Dead,
+}
+
+/// Holder attachment fate for one service during unified reconciliation (`reconcile_attach`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachFate {
+    Starting,
+    Ran(ProcessId),
+    Ended(ProcessId),
+    Failed,
+    Missing,
 }
 
 /// Input event to the pure supervisor state machine.
@@ -216,7 +455,7 @@ pub enum Event {
     Delete,
     /// `Quit Deckhand and Stop All Sessions`: stops every service without setting `stopped_by_user`.
     StopAll,
-    /// Hard 12-second `StopAll` budget expired: stop looping `KILL` for inaccessible survivors while keeping durable tracking.
+    /// Hard 12-second `StopAll` budget expired: stop looping `KILL` while retaining unresolved ownership.
     StopAllTimeout,
     /// User/plugin approved a spec with compact digest `hash`.
     Saved {
@@ -226,11 +465,11 @@ pub enum Event {
     FileChanged {
         matches: bool,
     },
-    /// Core boot reconciliation against the holder and `run.lock`.
+    /// Core boot reconciliation against the holder and `run.lock` (Quint ITF seam).
     Boot {
         claim: Claim,
     },
-    /// Pre-spawn + `launch::start` succeeded for `generation` with approved `hash`.
+    /// Pre-spawn + `launch::start` succeeded with a known leader (Quint ITF / unit seam).
     Spawned {
         hash: u64,
         generation: u64,
@@ -250,7 +489,7 @@ pub enum Event {
         port_held: bool,
         generation: u64,
     },
-    /// Previous instance's group and `run.lock` are proven gone for `generation`.
+    /// Previous instance's group and `run.lock` are proven gone for `generation` (sole retirement gate).
     GroupGone {
         generation: u64,
     },
@@ -264,7 +503,7 @@ pub enum Event {
     },
     /// Monotonic timer tick.
     Tick,
-    /// Holder link broke or stopped answering (in doubt: `Away`).
+    /// Holder link broke or stopped answering (in doubt: `Unresolved` / `Away`).
     HolderAway,
     /// Holder died or every process of the away instance is proven gone.
     HolderGone,
@@ -272,7 +511,7 @@ pub enum Event {
     HolderBack,
 }
 
-/// Side effects requested by `Machine::step` for the runtime to perform.
+/// Side effects requested by `Machine` for the runtime to perform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Effects(u8);
 
@@ -299,35 +538,30 @@ impl Effects {
     }
 }
 
-/// Pure, copyable supervisor state machine for one managed service.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Placeholder `ProcessId` used ONLY by the abstract Quint ITF `Event::Spawned` / `Boot` path
+/// where no real OS PID exists. Real runtime launches always go through `submit` -> `leader_known`.
+const ABSTRACT_LEADER: ProcessId = ProcessId { pid: 2, started: 1 };
+
+/// Pure supervisor state machine for one managed service built around ONE mutually exclusive
+/// `GenerationSlot` and ONE durable `DesiredAction`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
-    pub status: Status,
-    pub intent: StopIntent,
+    /// The single mutually exclusive generation slot (`Vacant | Preparing | Submitted | Running | Draining | Unresolved`).
+    pub slot: GenerationSlot,
+    /// The single durable desired action (`None | Start | Stop | Restart | Recover | Replace | Delete`).
+    pub desired: DesiredAction,
     pub why: Why,
     pub stopped_by_user: bool,
     pub changed: bool,
     pub deleted: bool,
-    /// Persists delete intent across `Away` or crash until the instance is proven gone.
-    pub pending_delete: bool,
-    /// Persists an in-progress restart/recover intent across crash or `Away` until reclaimed or superseded.
-    pub pending_restart: bool,
     pub restart: RestartPolicy,
     pub start: StartPolicy,
     pub health: bool,
     pub approved: u64,
-    /// An instance was spawned and its leader is not yet known to have exited.
-    pub live: bool,
-    /// Pre-spawn verification / `launch::start` is in flight for `generation` (never concurrent with `live` or `prev`).
-    pub spawning: bool,
-    /// Approved hash running in the current live instance.
-    pub inst_hash: u64,
-    /// An earlier instance's group or `run.lock` is not yet proven empty: blocks any new spawn.
-    pub prev: bool,
-    /// Monotonic generation incremented on every spawn attempt (rejects stale exits/probes/cleanups).
+    /// Monotonic generation counter incremented on every spawn attempt.
     pub generation: u64,
-    /// Generation of the previous group awaiting `GroupGone`.
-    pub prev_gen: u64,
+    /// When true, replacement starts are suppressed (`StopAll` batch active).
+    pub shutting_down: bool,
     pub backoff_at: Option<u64>,
     pub start_deadline: Option<u64>,
     pub kill_at: Option<u64>,
@@ -347,24 +581,18 @@ pub struct Machine {
 impl Machine {
     pub fn new(approved: u64, restart: RestartPolicy, start: StartPolicy, health: bool) -> Self {
         Self {
-            status: Status::Stopped,
-            intent: StopIntent::None,
+            slot: GenerationSlot::Vacant,
+            desired: DesiredAction::None,
             why: Why::None,
             stopped_by_user: false,
             changed: false,
             deleted: false,
-            pending_delete: false,
-            pending_restart: false,
             restart,
             start,
             health,
             approved,
-            live: false,
-            spawning: false,
-            inst_hash: 0,
-            prev: false,
             generation: 0,
-            prev_gen: 0,
+            shutting_down: false,
             backoff_at: None,
             start_deadline: None,
             kill_at: None,
@@ -382,108 +610,301 @@ impl Machine {
         }
     }
 
+    /// Derived display status from `(slot, desired, backoff_at, why, deleted)`.
+    pub fn status(&self) -> Status {
+        match &self.slot {
+            GenerationSlot::Unresolved { .. } => Status::Away,
+            GenerationSlot::Preparing { .. } => Status::Starting,
+            GenerationSlot::Submitted { .. } => {
+                if self.desired.is_stop_like() {
+                    Status::Stopping
+                } else {
+                    Status::Starting
+                }
+            }
+            GenerationSlot::Running { up, unhealthy, .. } => {
+                if *unhealthy {
+                    Status::Unhealthy
+                } else if *up {
+                    Status::Running
+                } else {
+                    Status::Starting
+                }
+            }
+            GenerationSlot::Draining { stopping, .. } => {
+                if *stopping {
+                    Status::Stopping
+                } else if matches!(self.why, Why::CrashLoop | Why::Daemonized) {
+                    Status::Failed
+                } else if self.backoff_at.is_some() {
+                    Status::Backoff
+                } else {
+                    Status::Stopped
+                }
+            }
+            GenerationSlot::Vacant => {
+                if self.deleted {
+                    Status::Stopped
+                } else if matches!(self.why, Why::CrashLoop | Why::Daemonized) {
+                    Status::Failed
+                } else if self.backoff_at.is_some() {
+                    Status::Backoff
+                } else if matches!(self.desired, DesiredAction::Start | DesiredAction::Restart | DesiredAction::Replace) && !self.stopped_by_user && !self.changed {
+                    Status::Waiting
+                } else {
+                    Status::Stopped
+                }
+            }
+        }
+    }
+
+    /// Derived stop intent when displaying `Status::Stopping`.
+    pub fn stop_intent(&self) -> StopIntent {
+        if self.status() == Status::Stopping { self.desired.as_stop_intent() } else { StopIntent::None }
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.slot.is_live()
+    }
+
+    pub fn is_prev(&self) -> bool {
+        self.slot.is_prev()
+    }
+
+    pub fn is_spawning(&self) -> bool {
+        self.slot.is_preparing()
+    }
+
+    pub fn active_gen(&self) -> u64 {
+        self.slot.generation().unwrap_or(self.generation)
+    }
+
+    /// True while this service has an unresolved shutdown obligation for `StopAll`.
+    pub fn has_shutdown_obligation(&self) -> bool {
+        match &self.slot {
+            GenerationSlot::Submitted { .. } | GenerationSlot::Running { .. } => true,
+            GenerationSlot::Draining { stopping, control_owed, .. } => *stopping || *control_owed,
+            GenerationSlot::Vacant | GenerationSlot::Preparing { .. } | GenerationSlot::Unresolved { .. } => false,
+        }
+    }
+
     /// Pure transition function (plan §3.11). Returns side effects to perform or a typed refusal.
     pub fn step(&mut self, ev: Event, f: Facts) -> Result<Effects, StepRefusal> {
         let now = f.now;
         let mut fx = Effects::NONE;
         match ev {
             Event::Start | Event::Restart => {
-                if self.deleted || self.pending_delete || (self.status == Status::Stopping && self.intent == StopIntent::Delete) {
+                if self.deleted || self.desired == DesiredAction::Delete {
                     return Err(StepRefusal::Deleting);
                 }
-                if self.status == Status::Away {
+                if matches!(self.slot, GenerationSlot::Unresolved { .. }) {
                     return Err(StepRefusal::Away);
                 }
                 if self.changed {
                     return Err(StepRefusal::Changed);
                 }
                 self.stopped_by_user = false;
-                match self.status {
-                    Status::Starting | Status::Running | Status::Unhealthy => {
+                match &self.slot {
+                    GenerationSlot::Preparing { .. } => {
                         if matches!(ev, Event::Restart) {
-                            if self.spawning {
-                                // Restart while pre-spawn is still in flight: bump generation and start fresh.
-                                self.spawning = false;
-                                self.again = true;
-                                self.status = Status::Stopped;
-                                fx = fx.union(self.try_start(f));
-                            } else {
-                                self.again = true;
-                                fx = fx.union(self.stop_begin(StopIntent::Restart, now, Why::None));
+                            self.slot = GenerationSlot::Vacant;
+                            self.again = true;
+                            self.desired = DesiredAction::Restart;
+                            fx = fx.union(self.try_start(f));
+                        }
+                    }
+                    GenerationSlot::Submitted { .. } => {
+                        if matches!(ev, Event::Restart) {
+                            // Never launch destructive signals against an unidentified Submitted child!
+                            // Record desired Restart; when `Runs` or `Failed` arrives, handle it cleanly.
+                            self.again = true;
+                            self.desired = DesiredAction::Restart;
+                            self.start_deadline = None;
+                            self.health_at = None;
+                            self.kill_at = Some(now.saturating_add(STOP_GRACE_MS));
+                        }
+                    }
+                    GenerationSlot::Running { .. } => {
+                        if matches!(ev, Event::Restart) {
+                            self.again = true;
+                            fx = fx.union(self.begin_drain(DesiredAction::Restart, now, Why::None));
+                        }
+                    }
+                    GenerationSlot::Draining { stopping, .. } => {
+                        if *stopping {
+                            if matches!(self.desired, DesiredAction::Stop | DesiredAction::Recover | DesiredAction::None) {
+                                self.desired = if self.slot.approved_short() != 0 && self.slot.approved_short() != self.approved { DesiredAction::Replace } else { DesiredAction::Restart };
                             }
+                        } else {
+                            // Background post-exit cleanup in flight: remember desire to start once Vacant.
+                            if matches!(self.why, Why::CrashLoop | Why::Daemonized) {
+                                self.fails = [0; LOOP_FAILS];
+                                self.fail_count = 0;
+                                self.backoff_n = 0;
+                            }
+                            self.why = Why::None;
+                            self.desired = DesiredAction::Start;
+                            fx = fx.union(self.try_start(f));
                         }
                     }
-                    Status::Stopping => {
-                        if matches!(self.intent, StopIntent::Stop | StopIntent::Recover) {
-                            self.intent = if self.live && self.inst_hash != self.approved { StopIntent::Replace } else { StopIntent::Restart };
-                        }
-                    }
-                    Status::Failed | Status::Stopped | Status::Backoff | Status::Waiting => {
-                        if self.status == Status::Failed {
+                    GenerationSlot::Vacant => {
+                        if matches!(self.why, Why::CrashLoop | Why::Daemonized) {
                             self.fails = [0; LOOP_FAILS];
                             self.fail_count = 0;
                             self.backoff_n = 0;
                         }
                         self.why = Why::None;
+                        self.desired = DesiredAction::Start;
                         fx = fx.union(self.try_start(f));
                     }
-                    Status::Away => unreachable!("checked above"),
+                    GenerationSlot::Unresolved { .. } => unreachable!("checked above"),
                 }
             }
             Event::Stop | Event::StopAll => {
-                self.pending_restart = false;
                 if matches!(ev, Event::Stop) {
                     self.stopped_by_user = true;
                 }
-                if self.spawning {
-                    // Cancel pre-spawn before anything starts by advancing generation.
-                    self.generation = self.generation.wrapping_add(1);
-                    self.spawning = false;
+                if matches!(ev, Event::StopAll) {
+                    self.shutting_down = true;
                 }
-                if self.status == Status::Stopping {
-                    if self.intent != StopIntent::Delete {
-                        self.intent = StopIntent::Stop;
+                if matches!(self.slot, GenerationSlot::Preparing { .. }) {
+                    self.generation = self.generation.wrapping_add(1);
+                    self.slot = GenerationSlot::Vacant;
+                }
+                match &mut self.slot {
+                    GenerationSlot::Vacant => {
+                        self.clear_timers();
+                        if self.desired != DesiredAction::Delete {
+                            self.desired = DesiredAction::None;
+                        }
+                        if matches!(self.why, Why::CrashLoop | Why::Daemonized) {
+                            self.why = Why::None;
+                        }
                     }
-                } else if self.live {
-                    fx = fx.union(self.stop_begin(StopIntent::Stop, now, Why::None));
-                } else {
-                    self.settle(Status::Stopped);
-                    if self.prev {
-                        fx = fx.union(Effects::CLEANUP);
+                    GenerationSlot::Submitted { .. } => {
+                        // Never signal an unidentified Submitted child; wait for Runs or Failed (or StopAllTimeout).
+                        if self.desired != DesiredAction::Delete {
+                            self.desired = DesiredAction::Stop;
+                        }
+                        self.start_deadline = None;
+                        self.health_at = None;
+                        self.backoff_at = None;
+                        self.kill_at = Some(self.kill_at.unwrap_or_else(|| now.saturating_add(STOP_GRACE_MS)));
                     }
+                    GenerationSlot::Running { .. } => {
+                        let next_desired = if self.desired == DesiredAction::Delete { DesiredAction::Delete } else { DesiredAction::Stop };
+                        fx = fx.union(self.begin_drain(next_desired, now, Why::None));
+                    }
+                    GenerationSlot::Draining { stopping, control_owed, want_kill, .. } => {
+                        if self.desired != DesiredAction::Delete {
+                            self.desired = DesiredAction::Stop;
+                        }
+                        self.backoff_at = None;
+                        self.start_deadline = None;
+                        self.health_at = None;
+                        if matches!(self.why, Why::CrashLoop | Why::Daemonized) {
+                            self.why = Why::None;
+                        }
+                        if matches!(ev, Event::StopAll) {
+                            // Enroll into StopAll batch so shutdown waits for cleanup too.
+                            *stopping = true;
+                            *control_owed = true;
+                            self.kill_at = Some(self.kill_at.unwrap_or_else(|| now.saturating_add(STOP_GRACE_MS)));
+                        } else if !*stopping {
+                            *control_owed = true;
+                            *want_kill = true;
+                            fx = fx.union(Effects::CLEANUP);
+                        }
+                    }
+                    GenerationSlot::Unresolved { leader, .. } => {
+                        // Never forget an Unresolved survivor; record Stop desire.
+                        if self.desired != DesiredAction::Delete {
+                            self.desired = DesiredAction::Stop;
+                        }
+                        if leader.is_some() && matches!(ev, Event::Stop | Event::StopAll) {
+                            let next_desired = if self.desired == DesiredAction::Delete { DesiredAction::Delete } else { DesiredAction::Stop };
+                            fx = fx.union(self.begin_drain(next_desired, now, Why::None));
+                        }
+                    }
+                    GenerationSlot::Preparing { .. } => unreachable!("cleared above"),
                 }
             }
             Event::StopAllTimeout => {
-                self.pending_restart = false;
-                if self.status == Status::Stopping {
-                    if self.live {
-                        // Survivor still lives after the 12 s budget: stop looping KILL but keep `live` tracked.
-                        self.settle(Status::Away);
-                    } else {
-                        // Leader gone but lock still held by an inaccessible external holder: keep `prev` tracked.
-                        self.settle(Status::Stopped);
+                self.shutting_down = false;
+                self.clear_timers();
+                match self.slot.clone() {
+                    GenerationSlot::Submitted { generation, boot, holder, child, approved_hash, approved_short } => {
+                        // Keep unidentified Submitted child durably tracked as Unresolved (`Away`).
+                        self.desired = DesiredAction::None;
+                        self.slot = GenerationSlot::Unresolved { generation, boot, holder, child: Some(child), leader: None, approved_hash, approved_short };
                     }
+                    GenerationSlot::Draining { generation, boot, holder, child, leader, approved_hash, approved_short, leader_live, .. } => {
+                        self.desired = DesiredAction::None;
+                        if leader_live {
+                            // Live survivor past 12 s budget: stop looping KILL, keep tracked as `Unresolved` (`Away`).
+                            self.slot = GenerationSlot::Unresolved { generation, boot, holder, child, leader, approved_hash, approved_short };
+                        } else {
+                            // Leader gone, inaccessible lock holder remains: settle display to Stopped while retaining `Draining` lock tracking.
+                            self.slot = GenerationSlot::Draining {
+                                generation,
+                                boot,
+                                holder,
+                                child,
+                                leader,
+                                approved_hash,
+                                approved_short,
+                                leader_live: false,
+                                stopping: false,
+                                proven_never_ran: false,
+                                proven_gone: false,
+                                control_owed: false,
+                                needs_inspect: false,
+                                want_kill: true,
+                            };
+                        }
+                    }
+                    _ => {}
                 }
             }
             Event::Delete => {
-                self.pending_delete = true;
-                self.pending_restart = false;
-                if self.spawning {
+                self.desired = DesiredAction::Delete;
+                if matches!(self.slot, GenerationSlot::Preparing { .. }) {
                     self.generation = self.generation.wrapping_add(1);
-                    self.spawning = false;
+                    self.slot = GenerationSlot::Vacant;
                 }
-                if self.live || self.status == Status::Stopping {
-                    if self.status == Status::Stopping {
-                        self.intent = StopIntent::Delete;
-                    } else {
-                        fx = fx.union(self.stop_begin(StopIntent::Delete, now, Why::None));
+                match &mut self.slot {
+                    GenerationSlot::Vacant => {
+                        self.clear_timers();
+                        self.why = Why::None;
+                        self.deleted = true;
+                        fx = fx.union(Effects::REMOVE);
                     }
-                } else if self.prev {
-                    fx = fx.union(self.stop_begin(StopIntent::Delete, now, Why::None)).union(Effects::CLEANUP);
-                } else {
-                    self.settle(Status::Stopped);
-                    self.deleted = true;
-                    fx = fx.union(Effects::REMOVE);
+                    GenerationSlot::Submitted { .. } => {
+                        self.start_deadline = None;
+                        self.health_at = None;
+                        self.backoff_at = None;
+                        self.kill_at = Some(self.kill_at.unwrap_or_else(|| now.saturating_add(STOP_GRACE_MS)));
+                    }
+                    GenerationSlot::Running { .. } => {
+                        fx = fx.union(self.begin_drain(DesiredAction::Delete, now, Why::None));
+                    }
+                    GenerationSlot::Draining { stopping, control_owed, want_kill, .. } => {
+                        let was_stopping = *stopping;
+                        *stopping = true;
+                        *control_owed = true;
+                        self.backoff_at = None;
+                        self.start_deadline = None;
+                        self.health_at = None;
+                        if self.kill_at.is_none() {
+                            self.kill_at = Some(now.saturating_add(STOP_GRACE_MS));
+                        }
+                        if !was_stopping {
+                            *want_kill = true;
+                            fx = fx.union(Effects::TERM).union(Effects::CLEANUP);
+                        }
+                    }
+                    GenerationSlot::Unresolved { .. } => {}
+                    GenerationSlot::Preparing { .. } => unreachable!("cleared above"),
                 }
             }
             Event::Saved { hash } => {
@@ -492,80 +913,113 @@ impl Machine {
                 self.fails = [0; LOOP_FAILS];
                 self.fail_count = 0;
                 self.backoff_n = 0;
-                if self.status == Status::Failed {
-                    self.settle(Status::Stopped);
+                if matches!(self.why, Why::CrashLoop | Why::Daemonized | Why::Changed) {
+                    self.why = Why::None;
                 }
-                if self.spawning {
-                    // Re-run pre-spawn with the newly approved hash.
-                    self.spawning = false;
-                    self.status = Status::Stopped;
-                    fx = fx.union(self.try_start(f));
-                } else if self.live && self.inst_hash != self.approved {
-                    match self.status {
-                        Status::Stopping => {
-                            if !matches!(self.intent, StopIntent::Stop | StopIntent::Delete) {
-                                self.intent = StopIntent::Replace;
-                            }
-                        }
-                        Status::Away => {}
-                        Status::Stopped | Status::Waiting | Status::Starting | Status::Running | Status::Unhealthy | Status::Backoff | Status::Failed => {
-                            fx = fx.union(self.stop_begin(StopIntent::Replace, now, Why::None));
+                match &self.slot {
+                    GenerationSlot::Preparing { .. } => {
+                        self.slot = GenerationSlot::Vacant;
+                        self.desired = DesiredAction::Replace;
+                        fx = fx.union(self.try_start(f));
+                    }
+                    GenerationSlot::Submitted { approved_short, .. } if *approved_short != hash => {
+                        if !self.stopped_by_user && !matches!(self.desired, DesiredAction::Stop | DesiredAction::Delete) {
+                            self.desired = DesiredAction::Replace;
+                            self.start_deadline = None;
+                            self.health_at = None;
+                            self.kill_at = Some(self.kill_at.unwrap_or_else(|| now.saturating_add(STOP_GRACE_MS)));
                         }
                     }
+                    GenerationSlot::Running { approved_short, .. } if *approved_short != hash => {
+                        fx = fx.union(self.begin_drain(DesiredAction::Replace, now, Why::None));
+                    }
+                    GenerationSlot::Draining { stopping: true, approved_short, .. }
+                        if *approved_short != hash && !self.stopped_by_user && !matches!(self.desired, DesiredAction::Stop | DesiredAction::Delete) =>
+                    {
+                        self.desired = DesiredAction::Replace;
+                    }
+                    _ => {}
                 }
             }
             Event::FileChanged { matches } => {
                 self.changed = !matches;
             }
             Event::Boot { claim } => {
-                let want_start = self.status == Status::Waiting;
-                self.backoff_at = None;
-                self.start_deadline = None;
-                self.kill_at = None;
-                self.health_at = None;
-                self.spawning = false;
-                self.intent = StopIntent::None;
+                // Used by Quint ITF replay and unit tests; real runtime uses `reconcile_attach`.
+                let want_start = self.desired == DesiredAction::Start || matches!(self.desired, DesiredAction::Restart | DesiredAction::Replace);
+                self.clear_timers();
                 self.why = Why::None;
                 self.health_fails = 0;
                 self.fails = [0; LOOP_FAILS];
                 self.fail_count = 0;
                 self.backoff_n = 0;
+                if matches!(self.slot, GenerationSlot::Preparing { .. }) {
+                    self.slot = GenerationSlot::Vacant;
+                }
                 match claim {
                     Claim::Claimed => {
-                        self.live = true;
-                        fx = fx.union(self.back(now));
+                        let generation = self.slot.generation().unwrap_or(self.generation);
+                        let hash = self.slot.approved_short();
+                        let full = self.slot.approved_hash().cloned();
+                        let leader = self.slot.leader().unwrap_or(ABSTRACT_LEADER);
+                        let child = self.slot.child();
+                        let holder = self.slot.holder();
+                        let boot = self.slot.boot().unwrap_or_default().to_owned();
+                        self.slot = GenerationSlot::Running { generation, boot, holder, child, leader, approved_hash: full, approved_short: hash, up: true, unhealthy: false };
+                        fx = fx.union(self.apply_reclaimed_running(now));
                     }
                     Claim::Away => {
-                        self.live = true;
-                        self.status = Status::Away;
+                        let generation = self.slot.generation().unwrap_or(self.generation);
+                        let hash = self.slot.approved_short();
+                        let full = self.slot.approved_hash().cloned();
+                        let leader = self.slot.leader();
+                        let child = self.slot.child();
+                        let holder = self.slot.holder();
+                        let boot = self.slot.boot().unwrap_or_default().to_owned();
+                        self.slot = GenerationSlot::Unresolved { generation, boot, holder, child, leader, approved_hash: full, approved_short: hash };
                     }
                     Claim::Dead => {
-                        self.live = false;
-                        self.prev = true;
-                        self.prev_gen = self.generation;
-                        let resume_start = (want_start || self.pending_restart) && !self.stopped_by_user;
-                        self.pending_restart = false;
-                        if self.pending_delete {
-                            fx = fx.union(self.stop_begin(StopIntent::Delete, now, Why::None)).union(Effects::CLEANUP);
-                        } else if resume_start {
+                        let generation = self.slot.generation().unwrap_or(self.generation);
+                        let hash = self.slot.approved_short();
+                        let full = self.slot.approved_hash().cloned();
+                        let leader = self.slot.leader();
+                        let boot = self.slot.boot().unwrap_or_default().to_owned();
+                        self.slot = GenerationSlot::Draining {
+                            generation,
+                            boot,
+                            holder: None,
+                            child: None,
+                            leader,
+                            approved_hash: full,
+                            approved_short: hash,
+                            leader_live: false,
+                            stopping: false,
+                            proven_never_ran: false,
+                            proven_gone: false,
+                            control_owed: true,
+                            needs_inspect: false,
+                            want_kill: true,
+                        };
+                        if self.desired == DesiredAction::Delete {
+                            fx = fx.union(self.begin_drain(DesiredAction::Delete, now, Why::None)).union(Effects::CLEANUP);
+                        } else if want_start && !self.stopped_by_user {
                             fx = fx.union(self.try_start(f));
                         } else {
                             fx = fx.union(self.policy(f));
                         }
                     }
                     Claim::None => {
-                        self.live = false;
-                        let resume_start = (want_start || self.pending_restart) && !self.stopped_by_user;
-                        self.pending_restart = false;
-                        if self.pending_delete {
-                            if self.prev {
-                                fx = fx.union(self.stop_begin(StopIntent::Delete, now, Why::None)).union(Effects::CLEANUP);
+                        if !matches!(self.slot, GenerationSlot::Draining { .. }) {
+                            self.slot = GenerationSlot::Vacant;
+                        }
+                        if self.desired == DesiredAction::Delete {
+                            if matches!(self.slot, GenerationSlot::Draining { .. }) {
+                                fx = fx.union(self.begin_drain(DesiredAction::Delete, now, Why::None)).union(Effects::CLEANUP);
                             } else {
-                                self.settle(Status::Stopped);
                                 self.deleted = true;
                                 fx = fx.union(Effects::REMOVE);
                             }
-                        } else if resume_start {
+                        } else if want_start && !self.stopped_by_user {
                             fx = fx.union(self.try_start(f));
                         } else {
                             fx = fx.union(self.policy(f));
@@ -574,137 +1028,149 @@ impl Machine {
                 }
             }
             Event::Spawned { hash, generation } => {
-                if !self.spawning || generation != self.generation {
+                // Abstract Quint / unit seam: transitions `Preparing` -> `Running` directly.
+                if !matches!(self.slot, GenerationSlot::Preparing { generation: g, .. } if g == generation) {
                     return Ok(Effects::NONE);
                 }
-                self.pending_restart = false;
-                self.spawning = false;
-                self.live = true;
-                self.inst_hash = hash;
-                if self.again {
-                    self.restarts = self.restarts.saturating_add(1);
-                }
-                self.again = false;
-                self.status = Status::Starting;
-                self.why = Why::None;
-                self.spawned_at = now;
-                self.start_deadline = Some(now.saturating_add(START_TIMEOUT_MS));
-                self.health_at = Some(now.saturating_add(if self.health { PROBE_STARTING_MS } else { ALIVE_MS }));
-                self.backoff_at = None;
-                self.kill_at = None;
-                self.health_fails = 0;
+                let full = self.slot.approved_hash().cloned();
+                self.desired = DesiredAction::None;
+                self.slot = GenerationSlot::Running {
+                    generation,
+                    boot: String::new(),
+                    holder: None,
+                    child: None,
+                    leader: ABSTRACT_LEADER,
+                    approved_hash: full,
+                    approved_short: hash,
+                    up: false,
+                    unhealthy: false,
+                };
+                self.after_spawn_started(now);
             }
             Event::SpawnFailed { matches, generation } => {
-                if (!self.spawning && !self.live) || generation != self.generation {
+                if self.slot.generation() != Some(generation) || !matches!(self.slot, GenerationSlot::Preparing { .. } | GenerationSlot::Submitted { .. }) {
                     return Ok(Effects::NONE);
                 }
-                self.spawning = false;
-                self.live = false;
+                self.slot = GenerationSlot::Vacant;
+                self.clear_timers();
                 if !matches {
                     self.changed = true;
-                    self.settle(Status::Stopped);
+                    self.desired = DesiredAction::None;
                     self.why = Why::Changed;
                 } else {
                     fx = fx.union(self.fail(Why::StartError, now));
                 }
             }
             Event::PortBusy { generation } => {
-                if !self.spawning || generation != self.generation {
+                if !matches!(self.slot, GenerationSlot::Preparing { generation: g, .. } if g == generation) {
                     return Ok(Effects::NONE);
                 }
-                self.spawning = false;
+                self.slot = GenerationSlot::Vacant;
+                self.clear_timers();
                 fx = fx.union(self.fail(Why::PortBusy, now));
             }
             Event::Exited { exit, port_held, generation } => {
-                // Late-seen exit for a stale generation or non-live instance is safely ignored.
-                if !self.live || generation != self.generation {
+                if self.slot.generation() != Some(generation) || !self.slot.is_live() {
                     return Ok(Effects::NONE);
                 }
+                let was_starting = self.status() == Status::Starting;
+                let was_stopping = self.status() == Status::Stopping;
                 self.last_exit = exit;
                 self.exited_at = now;
-                self.live = false;
-                self.prev = true;
-                self.prev_gen = self.generation;
-                if self.status == Status::Stopping {
+                let boot = self.slot.boot().unwrap_or_default().to_owned();
+                let leader = self.slot.leader();
+                let approved_hash = self.slot.approved_hash().cloned();
+                let approved_short = self.slot.approved_short();
+                self.slot = GenerationSlot::Draining {
+                    generation,
+                    boot,
+                    holder: None,
+                    child: None,
+                    leader,
+                    approved_hash,
+                    approved_short,
+                    leader_live: false,
+                    stopping: was_stopping,
+                    proven_never_ran: false,
+                    proven_gone: false,
+                    control_owed: true,
+                    needs_inspect: was_stopping,
+                    want_kill: !was_stopping,
+                };
+                if was_stopping {
                     return Ok(Effects::NONE);
                 }
+                self.start_deadline = None;
+                self.health_at = None;
+                self.kill_at = None;
                 fx = fx.union(Effects::CLEANUP);
                 let clean = exit == Some(Exit::Code(0));
-                if clean && port_held && self.status == Status::Starting && now.saturating_sub(self.spawned_at) < DAEMON_MS {
-                    self.settle(Status::Failed);
+                if clean && port_held && was_starting && now.saturating_sub(self.spawned_at) < DAEMON_MS {
+                    self.desired = DesiredAction::None;
+                    self.backoff_at = None;
                     self.why = Why::Daemonized;
                     fx = fx.union(Effects::BELL);
                 } else if self.restart == RestartPolicy::Never || (clean && self.restart == RestartPolicy::OnFailure) {
-                    self.settle(Status::Stopped);
+                    self.desired = DesiredAction::None;
+                    self.backoff_at = None;
                     self.why = Why::Exited;
                 } else {
                     fx = fx.union(self.fail(Why::Exited, now));
                 }
             }
             Event::GroupGone { generation } => {
-                if !self.prev || generation != self.prev_gen {
+                // Sole retirement gate (abstract seam when control worker is idle).
+                if let GenerationSlot::Draining { generation: g, proven_gone, control_owed, .. } = &mut self.slot
+                    && *g == generation
+                {
+                    *proven_gone = true;
+                    *control_owed = false;
+                } else {
                     return Ok(Effects::NONE);
                 }
-                self.prev = false;
-                if self.status != Status::Stopping || self.live {
-                    return Ok(Effects::NONE);
-                }
-                let intent = self.intent;
-                self.intent = StopIntent::None;
-                self.kill_at = None;
-                match intent {
-                    StopIntent::Stop | StopIntent::None => {
-                        self.settle(Status::Stopped);
-                    }
-                    StopIntent::Delete => {
-                        self.settle(Status::Stopped);
-                        self.deleted = true;
-                        fx = fx.union(Effects::REMOVE);
-                    }
-                    StopIntent::Restart | StopIntent::Replace => {
-                        self.status = Status::Stopped;
-                        fx = fx.union(self.try_start(f));
-                    }
-                    StopIntent::Recover => {
-                        self.status = Status::Stopped;
-                        let why = if self.why != Why::None { self.why } else { Why::Unhealthy };
-                        fx = fx.union(self.fail(why, now));
-                    }
-                }
+                fx = fx.union(self.try_retire(false, f));
             }
             Event::HealthOk { generation } => {
-                if !self.live || generation != self.generation {
+                let GenerationSlot::Running { generation: g, up, unhealthy, .. } = &mut self.slot else {
+                    return Ok(Effects::NONE);
+                };
+                if *g != generation {
                     return Ok(Effects::NONE);
                 }
-                match self.status {
-                    Status::Starting => self.up(now),
-                    Status::Running | Status::Unhealthy => {
-                        self.status = Status::Running;
-                        self.why = Why::None;
-                        self.health_fails = 0;
-                        if now.saturating_sub(self.up_since) >= BACKOFF_RESET_MS {
-                            self.backoff_n = 0;
-                        }
+                if !*up {
+                    *up = true;
+                    *unhealthy = false;
+                    self.why = Why::None;
+                    self.up_since = now;
+                    self.start_deadline = None;
+                    self.health_fails = 0;
+                    self.health_at = Some(now.saturating_add(PROBE_EVERY_MS));
+                } else {
+                    *unhealthy = false;
+                    self.why = Why::None;
+                    self.health_fails = 0;
+                    if now.saturating_sub(self.up_since) >= BACKOFF_RESET_MS {
+                        self.backoff_n = 0;
                     }
-                    _ => {}
                 }
             }
             Event::HealthFail { generation } => {
-                if !self.live || generation != self.generation {
+                let GenerationSlot::Running { generation: g, up, unhealthy, .. } = &mut self.slot else {
+                    return Ok(Effects::NONE);
+                };
+                if *g != generation || !*up {
                     return Ok(Effects::NONE);
                 }
-                if matches!(self.status, Status::Running | Status::Unhealthy) {
-                    self.health_fails = self.health_fails.saturating_add(1);
-                    if self.health_fails >= UNHEALTHY_AFTER && self.status == Status::Running {
-                        self.status = Status::Unhealthy;
-                        self.why = Why::Unhealthy;
-                        if self.restart != RestartPolicy::Never {
-                            fx = fx.union(self.stop_begin(StopIntent::Recover, now, Why::Unhealthy));
-                        }
+                self.health_fails = self.health_fails.saturating_add(1);
+                if self.health_fails >= UNHEALTHY_AFTER && !*unhealthy {
+                    *unhealthy = true;
+                    self.why = Why::Unhealthy;
+                    if self.restart != RestartPolicy::Never {
+                        fx = fx.union(self.begin_drain(DesiredAction::Recover, now, Why::Unhealthy));
                     }
                 }
             }
-            Event::Tick => match self.status {
+            Event::Tick => match self.status() {
                 Status::Backoff => {
                     if self.backoff_at.is_some_and(|at| now >= at) {
                         self.backoff_at = None;
@@ -716,19 +1182,38 @@ impl Machine {
                 }
                 Status::Starting => {
                     if self.start_deadline.is_some_and(|at| now >= at) {
-                        if self.spawning {
-                            self.generation = self.generation.wrapping_add(1);
-                            self.spawning = false;
-                            fx = fx.union(self.fail(Why::StartTimeout, now));
-                        } else {
-                            fx = fx.union(self.stop_begin(StopIntent::Recover, now, Why::StartTimeout));
+                        match &self.slot {
+                            GenerationSlot::Preparing { .. } => {
+                                self.generation = self.generation.wrapping_add(1);
+                                self.slot = GenerationSlot::Vacant;
+                                self.clear_timers();
+                                fx = fx.union(self.fail(Why::StartTimeout, now));
+                            }
+                            GenerationSlot::Submitted { .. } => {
+                                // Start deadline elapsed before holder even delivered PID: record Recover desire, wait for Runs/Failed.
+                                self.desired = DesiredAction::Recover;
+                                self.why = Why::StartTimeout;
+                                self.start_deadline = None;
+                                self.health_at = None;
+                                self.kill_at = Some(now.saturating_add(STOP_GRACE_MS));
+                            }
+                            GenerationSlot::Running { .. } => {
+                                fx = fx.union(self.begin_drain(DesiredAction::Recover, now, Why::StartTimeout));
+                            }
+                            _ => {}
                         }
-                    } else if self.live && self.health_at.is_some_and(|at| now >= at) {
+                    } else if matches!(self.slot, GenerationSlot::Running { .. } | GenerationSlot::Submitted { .. }) && self.health_at.is_some_and(|at| now >= at) {
                         if self.health {
                             fx = fx.union(Effects::PROBE);
                             self.health_at = Some(now.saturating_add(PROBE_STARTING_MS));
-                        } else {
-                            self.up(now);
+                        } else if let GenerationSlot::Running { up, unhealthy, .. } = &mut self.slot {
+                            *up = true;
+                            *unhealthy = false;
+                            self.why = Why::None;
+                            self.up_since = now;
+                            self.start_deadline = None;
+                            self.health_fails = 0;
+                            self.health_at = Some(now.saturating_add(PROBE_EVERY_MS));
                         }
                     }
                 }
@@ -738,107 +1223,719 @@ impl Machine {
                             fx = fx.union(Effects::PROBE);
                         }
                         self.health_at = Some(now.saturating_add(PROBE_EVERY_MS));
-                        if self.status == Status::Running && now.saturating_sub(self.up_since) >= BACKOFF_RESET_MS {
+                        if self.status() == Status::Running && now.saturating_sub(self.up_since) >= BACKOFF_RESET_MS {
                             self.backoff_n = 0;
                         }
                     }
                 }
                 Status::Stopping => {
                     if self.kill_at.is_some_and(|at| now >= at) {
-                        fx = fx.union(Effects::KILL);
                         self.kill_at = Some(now.saturating_add(KILL_AGAIN_MS));
+                        if let GenerationSlot::Draining { control_owed, want_kill, .. } = &mut self.slot {
+                            *control_owed = true;
+                            *want_kill = true;
+                            fx = fx.union(Effects::KILL);
+                        }
                     }
                 }
                 Status::Stopped | Status::Away | Status::Failed => {}
             },
-            Event::HolderAway => {
-                if self.spawning {
+            Event::HolderAway => match self.slot.clone() {
+                GenerationSlot::Preparing { .. } => {
                     self.generation = self.generation.wrapping_add(1);
-                    self.spawning = false;
-                    self.settle(Status::Waiting);
-                } else if matches!(self.status, Status::Starting | Status::Running | Status::Unhealthy) {
-                    self.status = Status::Away;
-                    self.start_deadline = None;
-                    self.health_at = None;
+                    self.slot = GenerationSlot::Vacant;
+                    self.clear_timers();
+                    if !self.stopped_by_user && self.desired != DesiredAction::Delete {
+                        self.desired = DesiredAction::Start;
+                    }
                 }
-            }
-            Event::HolderGone => {
-                if self.spawning {
+                GenerationSlot::Submitted { generation, boot, holder, child, approved_hash, approved_short } => {
+                    self.clear_timers();
+                    self.slot = GenerationSlot::Unresolved { generation, boot, holder, child: Some(child), leader: None, approved_hash, approved_short };
+                }
+                GenerationSlot::Running { generation, boot, holder, child, leader, approved_hash, approved_short, .. } => {
+                    self.clear_timers();
+                    self.slot = GenerationSlot::Unresolved { generation, boot, holder, child, leader: Some(leader), approved_hash, approved_short };
+                }
+                _ => {}
+            },
+            Event::HolderGone => match self.slot.clone() {
+                GenerationSlot::Preparing { .. } => {
                     self.generation = self.generation.wrapping_add(1);
-                    self.spawning = false;
-                    self.settle(Status::Waiting);
-                    return Ok(Effects::NONE);
+                    self.slot = GenerationSlot::Vacant;
+                    self.clear_timers();
+                    if !self.stopped_by_user && self.desired != DesiredAction::Delete {
+                        self.desired = DesiredAction::Start;
+                    }
                 }
-                if !self.live {
-                    return Ok(Effects::NONE);
+                GenerationSlot::Running { generation, boot, leader, approved_hash, approved_short, .. } => {
+                    self.slot = GenerationSlot::Draining {
+                        generation,
+                        boot,
+                        holder: None,
+                        child: None,
+                        leader: Some(leader),
+                        approved_hash,
+                        approved_short,
+                        leader_live: false,
+                        stopping: false,
+                        proven_never_ran: false,
+                        proven_gone: false,
+                        control_owed: true,
+                        needs_inspect: false,
+                        want_kill: true,
+                    };
+                    self.clear_timers();
+                    if self.desired == DesiredAction::Delete {
+                        fx = fx.union(self.begin_drain(DesiredAction::Delete, now, Why::HolderGone)).union(Effects::CLEANUP);
+                    } else {
+                        self.why = Why::HolderGone;
+                        fx = fx.union(Effects::CLEANUP).union(self.policy_again(f));
+                    }
                 }
-                self.live = false;
-                self.prev = true;
-                self.prev_gen = self.generation;
-                if self.status == Status::Stopping {
-                    return Ok(Effects::NONE);
+                GenerationSlot::Unresolved { generation, boot, leader, approved_hash, approved_short, .. } => {
+                    // Only transition when leader is known (or in Quint abstract seam).
+                    let was_stopping = self.desired.is_stop_like() && self.kill_at.is_some();
+                    self.slot = GenerationSlot::Draining {
+                        generation,
+                        boot,
+                        holder: None,
+                        child: None,
+                        leader,
+                        approved_hash,
+                        approved_short,
+                        leader_live: false,
+                        stopping: was_stopping,
+                        proven_never_ran: false,
+                        proven_gone: false,
+                        control_owed: true,
+                        needs_inspect: false,
+                        want_kill: true,
+                    };
+                    if was_stopping {
+                        return Ok(Effects::NONE);
+                    }
+                    self.clear_timers();
+                    if self.desired == DesiredAction::Delete {
+                        fx = fx.union(self.begin_drain(DesiredAction::Delete, now, Why::HolderGone)).union(Effects::CLEANUP);
+                    } else {
+                        self.why = Why::HolderGone;
+                        fx = fx.union(Effects::CLEANUP).union(self.policy_again(f));
+                    }
                 }
-                if self.pending_delete {
-                    fx = fx.union(self.stop_begin(StopIntent::Delete, now, Why::HolderGone)).union(Effects::CLEANUP);
-                    return Ok(fx);
+                GenerationSlot::Draining { leader_live: true, .. } => {
+                    if let GenerationSlot::Draining { leader_live, child, holder, control_owed, want_kill, .. } = &mut self.slot {
+                        *leader_live = false;
+                        *child = None;
+                        *holder = None;
+                        *control_owed = true;
+                        *want_kill = true;
+                    }
                 }
-                self.why = Why::HolderGone;
-                self.status = Status::Stopped;
-                fx = fx.union(Effects::CLEANUP).union(self.policy_again(f));
-            }
+                _ => {}
+            },
             Event::HolderBack => {
-                if self.status == Status::Away {
-                    fx = fx.union(self.back(now));
+                if let GenerationSlot::Unresolved { generation, boot, holder, child, leader, approved_hash, approved_short } = self.slot.clone() {
+                    let leader = leader.unwrap_or(ABSTRACT_LEADER);
+                    self.slot = GenerationSlot::Running { generation, boot, holder, child, leader, approved_hash, approved_short, up: true, unhealthy: false };
+                    fx = fx.union(self.apply_reclaimed_running(now));
                 }
             }
         }
         Ok(fx)
     }
 
-    fn settle(&mut self, status: Status) {
-        self.status = status;
-        self.intent = StopIntent::None;
+    /// Records `launch::start` submission: `Preparing` -> `Submitted` (no PID yet!).
+    pub fn record_submitted(&mut self, generation: u64, boot: String, holder: Option<Instance>, child: ChildKey, approved_hash: Sha256, now: u64) -> bool {
+        if !matches!(self.slot, GenerationSlot::Preparing { generation: g, .. } if g == generation) {
+            return false;
+        }
+        let approved_short = hash_short(&approved_hash);
+        self.desired = DesiredAction::None;
+        self.slot = GenerationSlot::Submitted { generation, boot, holder, child, approved_hash: Some(approved_hash), approved_short };
+        self.after_spawn_started(now);
+        true
+    }
+
+    /// Records `launch::News::Runs` PID delivery for a `Submitted` (or `Unresolved`) child.
+    /// If a stop/restart/replace/delete/recover was requested while `Submitted`, immediately transitions
+    /// to `Draining` with `leader = Some(program)` so `TERM` can now target a verified process!
+    pub fn record_leader_known(&mut self, child: ChildKey, program: ProcessId, now: u64) -> Effects {
+        match self.slot.clone() {
+            GenerationSlot::Submitted { generation, boot, holder, child: c, approved_hash, approved_short } if c == child => {
+                self.slot = GenerationSlot::Running { generation, boot, holder, child: Some(c), leader: program, approved_hash, approved_short, up: false, unhealthy: false };
+                if self.desired.is_stop_like() || self.stopped_by_user || self.shutting_down {
+                    let want = if self.desired.is_stop_like() { self.desired } else { DesiredAction::Stop };
+                    return self.begin_drain(want, now, Why::None);
+                }
+                if approved_short != 0 && approved_short != self.approved {
+                    return self.begin_drain(DesiredAction::Replace, now, Why::None);
+                }
+                Effects::NONE
+            }
+            GenerationSlot::Unresolved { child: Some(c), .. } if c == child => {
+                if let GenerationSlot::Unresolved { leader, .. } = &mut self.slot {
+                    *leader = Some(program);
+                }
+                Effects::NONE
+            }
+            _ => Effects::NONE,
+        }
+    }
+
+    /// Records `launch::News::Failed` (proven never ran!) for a `Submitted` or `Unresolved` child.
+    /// Transitions through `Draining { proven_never_ran: true }` and retires ONLY via `try_retire`!
+    pub fn record_launch_failed(&mut self, child: ChildKey, control_active: bool, f: Facts) -> Effects {
+        let now = f.now;
+        let matches_child = self.slot.child() == Some(child) && matches!(self.slot, GenerationSlot::Submitted { .. } | GenerationSlot::Unresolved { .. });
+        if !matches_child {
+            return Effects::NONE;
+        }
+        let generation = self.slot.generation().unwrap_or(self.generation);
+        let boot = self.slot.boot().unwrap_or_default().to_owned();
+        let approved_hash = self.slot.approved_hash().cloned();
+        let approved_short = self.slot.approved_short();
+        let was_stopping = self.desired.is_stop_like() || self.shutting_down;
+        self.slot = GenerationSlot::Draining {
+            generation,
+            boot,
+            holder: None,
+            child: None,
+            leader: None,
+            approved_hash,
+            approved_short,
+            leader_live: false,
+            stopping: was_stopping,
+            proven_never_ran: true,
+            proven_gone: false,
+            control_owed: false,
+            needs_inspect: false,
+            want_kill: false,
+        };
+        if !was_stopping {
+            self.clear_timers();
+            // Record start failure only if this wasn't an intentional stop/restart/delete.
+            let fx = self.try_retire(control_active, f);
+            if matches!(self.slot, GenerationSlot::Vacant) {
+                return fx.union(self.fail(Why::StartError, now));
+            }
+            return fx;
+        }
+        self.try_retire(control_active, f)
+    }
+
+    /// ONE reconciliation function for first boot attachment, reconnection, and recovery.
+    /// Returns `(effects, release_child_to_let_go)`.
+    pub fn reconcile_attach(&mut self, current_boot: &str, attached_holder: Instance, fate: AttachFate, first_boot: bool, control_active: bool, f: Facts) -> (Effects, Option<ChildKey>) {
+        let now = f.now;
+        let mut release = None;
+
+        // 1. Different OS boot retires any old slot identity immediately while preserving durable desired action!
+        if let Some(slot_boot) = self.slot.boot()
+            && !slot_boot.is_empty()
+            && slot_boot != current_boot
+        {
+            release = self.slot.child();
+            self.slot = GenerationSlot::Vacant;
+            self.clear_timers();
+        }
+
+        match self.slot.clone() {
+            GenerationSlot::Vacant => {
+                if first_boot {
+                    self.clear_timers();
+                    if !matches!(self.why, Why::CrashLoop | Why::Daemonized | Why::Changed) {
+                        self.why = Why::None;
+                    }
+                    self.health_fails = 0;
+                    self.fails = [0; LOOP_FAILS];
+                    self.fail_count = 0;
+                    self.backoff_n = 0;
+                }
+                let fx = self.reconcile_vacant(first_boot, f);
+                (fx, release)
+            }
+            GenerationSlot::Preparing { .. } => {
+                // Pre-spawn in flight on this core; nothing to reconcile against holder.
+                (Effects::NONE, release)
+            }
+            GenerationSlot::Submitted { generation, boot, holder, child, approved_hash, approved_short } => {
+                let same_holder = holder == Some(attached_holder);
+                if same_holder {
+                    match fate {
+                        AttachFate::Starting => (Effects::NONE, release),
+                        AttachFate::Ran(pid) => {
+                            self.slot =
+                                GenerationSlot::Running { generation, boot, holder: Some(attached_holder), child: Some(child), leader: pid, approved_hash, approved_short, up: true, unhealthy: false };
+                            (self.apply_reclaimed_running(now), release)
+                        }
+                        AttachFate::Ended(pid) => {
+                            release = Some(child);
+                            let stopping = self.desired.is_stop_like() || self.shutting_down;
+                            self.slot = GenerationSlot::Draining {
+                                generation,
+                                boot,
+                                holder: None,
+                                child: None,
+                                leader: Some(pid),
+                                approved_hash,
+                                approved_short,
+                                leader_live: false,
+                                stopping,
+                                proven_never_ran: false,
+                                proven_gone: false,
+                                control_owed: true,
+                                needs_inspect: stopping,
+                                want_kill: !stopping,
+                            };
+                            (if stopping { Effects::NONE } else { Effects::CLEANUP }, release)
+                        }
+                        AttachFate::Failed | AttachFate::Missing => {
+                            // Exact same holder reports Failed or never received `child`: proven never ran!
+                            release = Some(child);
+                            let stopping = self.desired.is_stop_like() || self.shutting_down;
+                            self.slot = GenerationSlot::Draining {
+                                generation,
+                                boot,
+                                holder: None,
+                                child: None,
+                                leader: None,
+                                approved_hash,
+                                approved_short,
+                                leader_live: false,
+                                stopping,
+                                proven_never_ran: true,
+                                proven_gone: false,
+                                control_owed: false,
+                                needs_inspect: false,
+                                want_kill: false,
+                            };
+                            let mut fx = self.try_retire(control_active, f);
+                            if matches!(self.slot, GenerationSlot::Vacant) && first_boot && !stopping {
+                                fx = fx.union(self.reconcile_vacant(first_boot, f));
+                            }
+                            (fx, release)
+                        }
+                    }
+                } else {
+                    // REPLACEMENT HOLDER (`attached_holder != slot.holder`) on SAME boot with UNKNOWN PID!
+                    // NEVER discard `child`, NEVER inspect/signal with leader=None, NEVER spawn a second copy!
+                    self.clear_timers();
+                    self.slot = GenerationSlot::Unresolved { generation, boot, holder, child: Some(child), leader: None, approved_hash, approved_short };
+                    (Effects::NONE, None)
+                }
+            }
+            GenerationSlot::Unresolved { generation, boot, holder, child, leader, approved_hash, approved_short } => {
+                let same_holder = holder == Some(attached_holder);
+                if same_holder && let Some(ck) = child {
+                    match fate {
+                        AttachFate::Starting => {
+                            self.slot = GenerationSlot::Submitted { generation, boot, holder: Some(attached_holder), child: ck, approved_hash, approved_short };
+                            if self.desired.is_stop_like() {
+                                self.kill_at = Some(now.saturating_add(STOP_GRACE_MS));
+                            } else {
+                                self.start_deadline = Some(now.saturating_add(START_TIMEOUT_MS));
+                                self.health_at = Some(now.saturating_add(if self.health { PROBE_STARTING_MS } else { ALIVE_MS }));
+                            }
+                            (Effects::NONE, release)
+                        }
+                        AttachFate::Ran(pid) => {
+                            self.slot =
+                                GenerationSlot::Running { generation, boot, holder: Some(attached_holder), child: Some(ck), leader: pid, approved_hash, approved_short, up: true, unhealthy: false };
+                            (self.apply_reclaimed_running(now), release)
+                        }
+                        AttachFate::Ended(pid) => {
+                            release = Some(ck);
+                            let stopping = self.desired.is_stop_like() || self.shutting_down;
+                            self.slot = GenerationSlot::Draining {
+                                generation,
+                                boot,
+                                holder: None,
+                                child: None,
+                                leader: Some(pid),
+                                approved_hash,
+                                approved_short,
+                                leader_live: false,
+                                stopping,
+                                proven_never_ran: false,
+                                proven_gone: false,
+                                control_owed: true,
+                                needs_inspect: stopping,
+                                want_kill: !stopping,
+                            };
+                            (self.after_reconciled_dead_on_holder(first_boot, f), release)
+                        }
+                        AttachFate::Failed => {
+                            release = Some(ck);
+                            let stopping = self.desired.is_stop_like() || self.shutting_down;
+                            self.slot = GenerationSlot::Draining {
+                                generation,
+                                boot,
+                                holder: None,
+                                child: None,
+                                leader: None,
+                                approved_hash,
+                                approved_short,
+                                leader_live: false,
+                                stopping,
+                                proven_never_ran: true,
+                                proven_gone: false,
+                                control_owed: false,
+                                needs_inspect: false,
+                                want_kill: false,
+                            };
+                            let mut fx = self.try_retire(control_active, f);
+                            if matches!(self.slot, GenerationSlot::Vacant) && first_boot && !stopping {
+                                fx = fx.union(self.reconcile_vacant(first_boot, f));
+                            }
+                            (fx, release)
+                        }
+                        AttachFate::Missing => {
+                            release = Some(ck);
+                            if let Some(pid) = leader {
+                                let stopping = self.desired.is_stop_like() || self.shutting_down;
+                                self.slot = GenerationSlot::Draining {
+                                    generation,
+                                    boot,
+                                    holder: None,
+                                    child: None,
+                                    leader: Some(pid),
+                                    approved_hash,
+                                    approved_short,
+                                    leader_live: false,
+                                    stopping,
+                                    proven_never_ran: false,
+                                    proven_gone: false,
+                                    control_owed: true,
+                                    needs_inspect: false,
+                                    want_kill: true,
+                                };
+                                (self.after_reconciled_dead_on_holder(first_boot, f), release)
+                            } else {
+                                // Same holder never spawned `ck`: proven never ran.
+                                let stopping = self.desired.is_stop_like() || self.shutting_down;
+                                self.slot = GenerationSlot::Draining {
+                                    generation,
+                                    boot,
+                                    holder: None,
+                                    child: None,
+                                    leader: None,
+                                    approved_hash,
+                                    approved_short,
+                                    leader_live: false,
+                                    stopping,
+                                    proven_never_ran: true,
+                                    proven_gone: false,
+                                    control_owed: false,
+                                    needs_inspect: false,
+                                    want_kill: false,
+                                };
+                                let mut fx = self.try_retire(control_active, f);
+                                if matches!(self.slot, GenerationSlot::Vacant) && first_boot && !stopping {
+                                    fx = fx.union(self.reconcile_vacant(first_boot, f));
+                                }
+                                (fx, release)
+                            }
+                        }
+                    }
+                } else if let Some(pid) = leader {
+                    // Replacement holder on SAME boot, but we HAVE a verified OS leader PID:
+                    // move to `Draining` to prove `pid` + `run.lock` are gone (and kill survivor) before retiring!
+                    release = child;
+                    let stopping = self.desired.is_stop_like() || self.shutting_down;
+                    self.slot = GenerationSlot::Draining {
+                        generation,
+                        boot,
+                        holder: None,
+                        child: None,
+                        leader: Some(pid),
+                        approved_hash,
+                        approved_short,
+                        leader_live: false,
+                        stopping,
+                        proven_never_ran: false,
+                        proven_gone: false,
+                        control_owed: true,
+                        needs_inspect: false,
+                        want_kill: true,
+                    };
+                    (self.after_reconciled_dead_on_holder(first_boot, f), release)
+                } else {
+                    // Replacement holder on SAME boot and `leader == None`:
+                    // CANNOT prove unknown-PID child dead even if lock is free! Stay durably `Unresolved` (`Away`)!
+                    (Effects::NONE, None)
+                }
+            }
+            GenerationSlot::Running { generation, boot, holder, child, leader, approved_hash, approved_short, .. } => {
+                let same_holder = holder == Some(attached_holder);
+                if same_holder && matches!(fate, AttachFate::Ran(_)) {
+                    (Effects::NONE, release)
+                } else {
+                    release = child;
+                    let stopping = self.desired.is_stop_like() || self.shutting_down;
+                    self.slot = GenerationSlot::Draining {
+                        generation,
+                        boot,
+                        holder: None,
+                        child: None,
+                        leader: Some(leader),
+                        approved_hash,
+                        approved_short,
+                        leader_live: false,
+                        stopping,
+                        proven_never_ran: false,
+                        proven_gone: false,
+                        control_owed: true,
+                        needs_inspect: false,
+                        want_kill: true,
+                    };
+                    (self.after_reconciled_dead_on_holder(first_boot, f), release)
+                }
+            }
+            GenerationSlot::Draining { .. } => {
+                let mut fx = self.try_retire(control_active, f);
+                if let GenerationSlot::Draining { stopping, control_owed, .. } = &mut self.slot {
+                    *control_owed = true;
+                    if self.desired.is_stop_like() || self.shutting_down {
+                        *stopping = true;
+                        self.backoff_at = None;
+                        if self.kill_at.is_none() {
+                            self.kill_at = Some(now.saturating_add(STOP_GRACE_MS));
+                        }
+                    }
+                    fx = fx.union(Effects::CLEANUP);
+                } else if first_boot {
+                    fx = fx.union(self.reconcile_vacant(first_boot, f));
+                }
+                (fx, release)
+            }
+        }
+    }
+
+    /// Records the result of one serialized control worker (`Inspect`, `Term`, `Kill`) for `generation`.
+    /// Updates evidence ONLY; retirement happens exclusively inside `try_retire`.
+    pub fn record_control_result(&mut self, generation: u64, kind: ControlKind, leader_checked: Option<ProcessId>, may_run: bool, control_active: bool, f: Facts) -> (Effects, Option<ChildKey>) {
+        if self.slot.generation() != Some(generation) {
+            return (Effects::NONE, None);
+        }
+        let mut release = None;
+        if may_run {
+            if let GenerationSlot::Draining { control_owed, needs_inspect, .. } = &mut self.slot {
+                *control_owed = true;
+                if kind == ControlKind::Inspect {
+                    *needs_inspect = false;
+                }
+            }
+            return (Effects::NONE, None);
+        }
+        match self.slot.clone() {
+            GenerationSlot::Unresolved { boot, child, leader, approved_hash, approved_short, .. } => {
+                // Only prove an `Unresolved` (`Away`) generation dead when a concrete `leader` PID was checked too!
+                if leader_checked.is_none() || leader.is_none() {
+                    return (Effects::NONE, None);
+                }
+                release = child;
+                self.slot = GenerationSlot::Draining {
+                    generation,
+                    boot,
+                    holder: None,
+                    child: None,
+                    leader: None,
+                    approved_hash,
+                    approved_short,
+                    leader_live: false,
+                    stopping: self.desired.is_stop_like() || self.shutting_down,
+                    proven_never_ran: false,
+                    proven_gone: true,
+                    control_owed: false,
+                    needs_inspect: false,
+                    want_kill: false,
+                };
+                if !self.desired.is_stop_like() && !self.shutting_down {
+                    self.why = Why::HolderGone;
+                }
+                let mut fx = self.try_retire(control_active, f);
+                if matches!(self.slot, GenerationSlot::Vacant) && !self.stopped_by_user && !self.shutting_down && self.desired == DesiredAction::None {
+                    fx = fx.union(self.policy_again(f));
+                }
+                (fx, release)
+            }
+            GenerationSlot::Draining { leader_live, leader, child, .. } => {
+                // If `leader_live` was still true, require a concrete `leader` check before declaring the live leader gone!
+                if leader_live && (leader_checked.is_none() || leader.is_none()) {
+                    return (Effects::NONE, None);
+                }
+                if leader_live {
+                    release = child;
+                    self.last_exit = Some(Exit::Signal(if kind == ControlKind::Kill { 9 } else { 15 }));
+                    self.exited_at = f.now;
+                }
+                if let GenerationSlot::Draining { leader_live: ll, child: c, holder: h, proven_gone, control_owed, needs_inspect, .. } = &mut self.slot {
+                    *ll = false;
+                    *c = None;
+                    *h = None;
+                    *proven_gone = true;
+                    *control_owed = false;
+                    *needs_inspect = false;
+                }
+                let fx = self.try_retire(control_active, f);
+                (fx, release)
+            }
+            _ => (Effects::NONE, None),
+        }
+    }
+
+    /// **SOLE RETIREMENT GATE**: transitions `Draining` -> `Vacant` iff
+    /// `(proven_never_ran || proven_gone)` AND `!control_active` (no queued or executing control worker!).
+    pub fn try_retire(&mut self, control_active: bool, f: Facts) -> Effects {
+        if control_active {
+            return Effects::NONE;
+        }
+        let (stopping, proven) = match &self.slot {
+            GenerationSlot::Draining { stopping, proven_never_ran, proven_gone, .. } => (*stopping, *proven_never_ran || *proven_gone),
+            _ => return Effects::NONE,
+        };
+        if !proven {
+            return Effects::NONE;
+        }
+        self.slot = GenerationSlot::Vacant;
+        self.kill_at = None;
+        if !stopping {
+            // Background post-exit cleanup completed. If `desired == Start` (e.g. user clicked Start while cleaning up), honor it!
+            if matches!(self.desired, DesiredAction::Start | DesiredAction::Restart | DesiredAction::Replace) && !self.shutting_down {
+                return self.try_start(f);
+            }
+            return Effects::NONE;
+        }
+        let desired = self.desired;
+        self.desired = DesiredAction::None;
+        match desired {
+            DesiredAction::Stop | DesiredAction::None => {
+                self.clear_timers();
+                Effects::NONE
+            }
+            DesiredAction::Delete => {
+                self.clear_timers();
+                self.deleted = true;
+                Effects::REMOVE
+            }
+            DesiredAction::Start | DesiredAction::Restart | DesiredAction::Replace => {
+                if self.shutting_down {
+                    self.clear_timers();
+                    return Effects::NONE;
+                }
+                self.desired = desired;
+                self.try_start(f)
+            }
+            DesiredAction::Recover => {
+                if self.shutting_down {
+                    self.clear_timers();
+                    return Effects::NONE;
+                }
+                let why = if self.why != Why::None { self.why } else { Why::Unhealthy };
+                self.fail(why, f.now)
+            }
+        }
+    }
+
+    fn reconcile_vacant(&mut self, first_boot: bool, f: Facts) -> Effects {
+        if self.shutting_down {
+            return Effects::NONE;
+        }
+        if self.desired == DesiredAction::Delete {
+            self.clear_timers();
+            self.deleted = true;
+            return Effects::REMOVE;
+        }
+        if matches!(self.desired, DesiredAction::Start | DesiredAction::Restart | DesiredAction::Replace) && !self.stopped_by_user {
+            return self.try_start(f);
+        }
+        if first_boot {
+            return self.policy(f);
+        }
+        Effects::NONE
+    }
+
+    fn after_reconciled_dead_on_holder(&mut self, first_boot: bool, f: Facts) -> Effects {
+        let now = f.now;
+        self.clear_timers();
+        if self.desired == DesiredAction::Delete {
+            return self.begin_drain(DesiredAction::Delete, now, Why::HolderGone).union(Effects::CLEANUP);
+        }
+        if self.desired.is_stop_like() || self.stopped_by_user || self.shutting_down {
+            if let GenerationSlot::Draining { stopping, .. } = &mut self.slot {
+                if self.desired.is_stop_like() || self.shutting_down {
+                    *stopping = true;
+                    self.kill_at = Some(now.saturating_add(STOP_GRACE_MS));
+                } else {
+                    *stopping = false;
+                }
+            }
+            return Effects::CLEANUP;
+        }
+        if let GenerationSlot::Draining { stopping, .. } = &mut self.slot {
+            *stopping = false;
+        }
+        self.why = Why::HolderGone;
+        if self.desired == DesiredAction::Start {
+            return self.try_start(f).union(Effects::CLEANUP);
+        }
+        if first_boot {
+            return self.policy(f).union(Effects::CLEANUP);
+        }
+        self.policy_again(f).union(Effects::CLEANUP)
+    }
+
+    fn apply_reclaimed_running(&mut self, now: u64) -> Effects {
+        self.why = Why::None;
+        self.up_since = now;
+        self.start_deadline = None;
+        self.backoff_at = None;
+        self.kill_at = None;
+        self.health_fails = 0;
+        self.health_at = Some(now);
+        if self.desired == DesiredAction::Delete {
+            return self.begin_drain(DesiredAction::Delete, now, Why::None);
+        }
+        if self.stopped_by_user || self.shutting_down || self.desired == DesiredAction::Stop {
+            return self.begin_drain(DesiredAction::Stop, now, Why::None);
+        }
+        let running_hash = self.slot.approved_short();
+        if running_hash != 0 && running_hash != self.approved {
+            return self.begin_drain(DesiredAction::Replace, now, Why::None);
+        }
+        if matches!(self.desired, DesiredAction::Restart | DesiredAction::Recover) {
+            let want = self.desired;
+            self.again = true;
+            return self.begin_drain(want, now, Why::None);
+        }
+        self.desired = DesiredAction::None;
+        Effects::NONE
+    }
+
+    fn after_spawn_started(&mut self, now: u64) {
+        if self.again {
+            self.restarts = self.restarts.saturating_add(1);
+        }
+        self.again = false;
+        self.why = Why::None;
+        self.spawned_at = now;
+        self.start_deadline = Some(now.saturating_add(START_TIMEOUT_MS));
+        self.health_at = Some(now.saturating_add(if self.health { PROBE_STARTING_MS } else { ALIVE_MS }));
+        self.backoff_at = None;
+        self.kill_at = None;
+        self.health_fails = 0;
+    }
+
+    fn clear_timers(&mut self) {
         self.backoff_at = None;
         self.start_deadline = None;
         self.kill_at = None;
         self.health_at = None;
     }
 
-    fn up(&mut self, now: u64) {
-        self.status = Status::Running;
-        self.why = Why::None;
-        self.up_since = now;
-        self.start_deadline = None;
-        self.health_fails = 0;
-        self.health_at = Some(now.saturating_add(PROBE_EVERY_MS));
-    }
-
-    fn back(&mut self, now: u64) -> Effects {
-        self.up(now);
-        self.health_at = Some(now);
-        if self.pending_delete {
-            self.pending_restart = false;
-            return self.stop_begin(StopIntent::Delete, now, Why::None);
-        }
-        if self.stopped_by_user {
-            self.pending_restart = false;
-            return self.stop_begin(StopIntent::Stop, now, Why::None);
-        }
-        if self.inst_hash != self.approved {
-            self.pending_restart = false;
-            return self.stop_begin(StopIntent::Replace, now, Why::None);
-        }
-        if self.pending_restart {
-            self.pending_restart = false;
-            self.again = true;
-            return self.stop_begin(StopIntent::Restart, now, Why::None);
-        }
-        Effects::NONE
-    }
-
-    fn stop_begin(&mut self, intent: StopIntent, now: u64, why: Why) -> Effects {
-        self.status = Status::Stopping;
-        self.intent = intent;
+    fn begin_drain(&mut self, desired: DesiredAction, now: u64, why: Why) -> Effects {
+        self.desired = desired;
         if why != Why::None {
             self.why = why;
         }
@@ -846,59 +1943,132 @@ impl Machine {
         self.start_deadline = None;
         self.health_at = None;
         self.kill_at = Some(now.saturating_add(STOP_GRACE_MS));
-        Effects::TERM
+        match self.slot.clone() {
+            GenerationSlot::Running { generation, boot, holder, child, leader, approved_hash, approved_short, .. } => {
+                self.slot = GenerationSlot::Draining {
+                    generation,
+                    boot,
+                    holder,
+                    child,
+                    leader: Some(leader),
+                    approved_hash,
+                    approved_short,
+                    leader_live: true,
+                    stopping: true,
+                    proven_never_ran: false,
+                    proven_gone: false,
+                    control_owed: true,
+                    needs_inspect: false,
+                    want_kill: false,
+                };
+                Effects::TERM
+            }
+            GenerationSlot::Unresolved { generation, boot, holder, child, leader: Some(leader), approved_hash, approved_short } => {
+                self.slot = GenerationSlot::Draining {
+                    generation,
+                    boot,
+                    holder,
+                    child,
+                    leader: Some(leader),
+                    approved_hash,
+                    approved_short,
+                    leader_live: true,
+                    stopping: true,
+                    proven_never_ran: false,
+                    proven_gone: false,
+                    control_owed: true,
+                    needs_inspect: false,
+                    want_kill: false,
+                };
+                Effects::TERM
+            }
+            GenerationSlot::Draining { generation, boot, holder, child, leader, approved_hash, approved_short, leader_live, proven_never_ran, proven_gone, .. } => {
+                self.slot = GenerationSlot::Draining {
+                    generation,
+                    boot,
+                    holder,
+                    child,
+                    leader,
+                    approved_hash,
+                    approved_short,
+                    leader_live,
+                    stopping: true,
+                    proven_never_ran,
+                    proven_gone,
+                    control_owed: true,
+                    needs_inspect: false,
+                    want_kill: !leader_live,
+                };
+                Effects::TERM
+            }
+            _ => Effects::NONE,
+        }
     }
 
     fn policy(&mut self, f: Facts) -> Effects {
-        self.settle(Status::Stopped);
-        if matches!(self.start, StartPolicy::Deckhand | StartPolicy::Login) && !self.stopped_by_user {
+        if matches!(self.start, StartPolicy::Deckhand | StartPolicy::Login) && !self.stopped_by_user && !self.shutting_down {
             return self.try_start(f);
         }
-        if self.prev { Effects::CLEANUP } else { Effects::NONE }
+        if matches!(self.slot, GenerationSlot::Draining { .. }) { Effects::CLEANUP } else { Effects::NONE }
     }
 
     fn policy_again(&mut self, f: Facts) -> Effects {
-        if self.stopped_by_user {
-            self.settle(Status::Stopped);
+        if self.stopped_by_user || self.shutting_down {
             return Effects::NONE;
         }
         self.try_start(f)
     }
 
     fn try_start(&mut self, f: Facts) -> Effects {
-        if self.stopped_by_user || self.deleted || self.pending_delete {
-            self.settle(Status::Stopped);
-            return if self.prev { Effects::CLEANUP } else { Effects::NONE };
+        if self.stopped_by_user || self.deleted || self.desired == DesiredAction::Delete || self.shutting_down {
+            self.backoff_at = None;
+            return if matches!(self.slot, GenerationSlot::Draining { .. }) { Effects::CLEANUP } else { Effects::NONE };
         }
         if self.changed {
-            self.settle(Status::Stopped);
+            self.backoff_at = None;
+            self.desired = DesiredAction::None;
             self.why = Why::Changed;
-            return if self.prev { Effects::CLEANUP } else { Effects::NONE };
+            return if matches!(self.slot, GenerationSlot::Draining { .. }) { Effects::CLEANUP } else { Effects::NONE };
         }
-        if self.live || self.spawning {
-            return Effects::NONE;
-        }
-        if self.prev {
-            self.settle(Status::Backoff);
-            self.backoff_at = Some(f.now.saturating_add(CLEANUP_RETRY_MS));
-            return Effects::CLEANUP;
+        match &mut self.slot {
+            GenerationSlot::Preparing { .. } | GenerationSlot::Submitted { .. } | GenerationSlot::Running { .. } | GenerationSlot::Unresolved { .. } => {
+                return Effects::NONE;
+            }
+            GenerationSlot::Draining { stopping, control_owed, want_kill, .. } => {
+                *control_owed = true;
+                *want_kill = true;
+                if !*stopping {
+                    self.backoff_at = Some(f.now.saturating_add(CLEANUP_RETRY_MS));
+                }
+                return Effects::CLEANUP;
+            }
+            GenerationSlot::Vacant => {}
         }
         if f.holder != HolderState::Attached || !f.env_ready {
-            self.settle(Status::Waiting);
+            // Preserve durable desired Start so core crash while Waiting still starts on attach!
+            if self.desired == DesiredAction::None {
+                self.desired = DesiredAction::Start;
+            }
+            self.backoff_at = None;
+            self.start_deadline = None;
+            self.kill_at = None;
+            self.health_at = None;
             return Effects::NONE;
         }
-        self.settle(Status::Starting);
+        self.clear_timers();
+        self.desired = DesiredAction::None;
         self.generation = self.generation.wrapping_add(1);
-        self.spawning = true;
+        self.slot = GenerationSlot::Preparing { generation: self.generation, approved_hash: None, approved_short: self.approved };
         self.start_deadline = Some(f.now.saturating_add(START_TIMEOUT_MS));
         self.health_at = Some(f.now.saturating_add(if self.health { PROBE_STARTING_MS } else { ALIVE_MS }));
         Effects::SPAWN
     }
 
     fn fail(&mut self, why: Why, now: u64) -> Effects {
-        self.live = false;
-        self.spawning = false;
         self.why = why;
+        self.start_deadline = None;
+        self.kill_at = None;
+        self.health_at = None;
         if (self.fail_count as usize) < LOOP_FAILS {
             self.fails[self.fail_count as usize] = now;
             self.fail_count += 1;
@@ -913,11 +2083,12 @@ impl Machine {
         }
         let recent = (0..self.fail_count as usize).filter(|&i| now.saturating_sub(self.fails[i]) < LOOP_WINDOW_MS).count();
         if recent >= LOOP_FAILS {
-            self.settle(Status::Failed);
+            self.desired = DesiredAction::None;
+            self.backoff_at = None;
             self.why = Why::CrashLoop;
             return Effects::BELL;
         }
-        self.settle(Status::Backoff);
+        self.desired = DesiredAction::None;
         self.backoff_at = Some(now.saturating_add(backoff_ms(self.backoff_n)));
         if self.backoff_n < 32 {
             self.backoff_n += 1;
@@ -928,78 +2099,45 @@ impl Machine {
 
     /// Earliest active timer deadline in milliseconds, if any.
     pub fn next_timer(&self) -> Option<u64> {
-        // `health_at` is only acted on once the child is live (not while `PreSpawnWork` is still spawning).
-        let health = self.live.then_some(self.health_at).flatten();
+        let health = matches!(self.slot, GenerationSlot::Running { .. } | GenerationSlot::Submitted { .. }).then_some(self.health_at).flatten();
         [self.backoff_at, self.start_deadline, self.kill_at, health].into_iter().flatten().min()
     }
 
     /// O(1) invariant checker run automatically after every state transition and in all tests/sweeps.
     pub fn check(&self) -> Result<(), &'static str> {
-        if self.backoff_at.is_some() != (self.status == Status::Backoff) {
+        let st = self.status();
+        if self.backoff_at.is_some() != (st == Status::Backoff) {
             return Err("backoff timer must exist iff status is Backoff");
         }
-        if self.start_deadline.is_some() != (self.status == Status::Starting) {
+        if self.start_deadline.is_some() != (st == Status::Starting) {
             return Err("start_deadline must exist iff status is Starting");
         }
-        if self.kill_at.is_some() != (self.status == Status::Stopping) {
+        if self.kill_at.is_some() != (st == Status::Stopping) {
             return Err("kill_at must exist iff status is Stopping");
         }
-        let has_health_state = matches!(self.status, Status::Starting | Status::Running | Status::Unhealthy);
+        let has_health_state = matches!(st, Status::Starting | Status::Running | Status::Unhealthy);
         if self.health_at.is_some() != has_health_state {
             return Err("health_at must exist iff status is Starting, Running, or Unhealthy");
         }
-        if (self.intent != StopIntent::None) != (self.status == Status::Stopping) {
-            return Err("stop intent must be set iff status is Stopping");
-        }
-        if self.live && self.spawning {
-            return Err("cannot be simultaneously live and spawning");
-        }
         if self.stopped_by_user {
-            if matches!(self.status, Status::Waiting | Status::Backoff | Status::Starting | Status::Running | Status::Unhealthy) {
+            if matches!(st, Status::Waiting | Status::Backoff | Status::Starting | Status::Running | Status::Unhealthy) {
                 return Err("stopped_by_user service cannot run or schedule a start");
             }
-            if self.status == Status::Stopping && matches!(self.intent, StopIntent::Restart | StopIntent::Replace | StopIntent::Recover) {
-                return Err("stopped_by_user service cannot stop with restart/replace/recover intent");
+            if matches!(self.desired, DesiredAction::Start | DesiredAction::Restart | DesiredAction::Recover | DesiredAction::Replace) {
+                return Err("stopped_by_user service cannot hold a start/restart/recover/replace desire");
             }
-            if self.spawning {
-                return Err("stopped_by_user service cannot be spawning");
-            }
-            if self.pending_restart {
-                return Err("stopped_by_user service cannot have pending_restart");
+            if matches!(self.slot, GenerationSlot::Preparing { .. }) {
+                return Err("stopped_by_user service cannot be preparing");
             }
         }
-        match self.status {
-            Status::Starting => {
-                if !self.live && !self.spawning {
-                    return Err("Starting requires either live or spawning");
-                }
-            }
-            Status::Running | Status::Unhealthy | Status::Away => {
-                if !self.live {
-                    return Err("Running, Unhealthy, or Away requires live");
-                }
-            }
-            Status::Stopped | Status::Waiting | Status::Backoff | Status::Failed => {
-                if self.live || self.spawning {
-                    return Err("Stopped, Waiting, Backoff, or Failed cannot have a live or spawning instance");
-                }
-            }
-            Status::Stopping => {}
+        if let GenerationSlot::Running { approved_short, .. } = &self.slot
+            && *approved_short != 0
+            && *approved_short != self.approved
+        {
+            return Err("a Running generation must match the approved hash");
         }
-        if (self.live || self.spawning) && self.prev {
-            return Err("an instance cannot start or live while the previous group is not proven gone");
-        }
-        if self.status == Status::Waiting && self.prev {
-            return Err("Waiting cannot have an uncleaned previous group");
-        }
-        if self.live && self.inst_hash != self.approved {
-            let ok = self.status == Status::Away || (self.status == Status::Stopping && matches!(self.intent, StopIntent::Replace | StopIntent::Delete | StopIntent::Stop));
-            if !ok {
-                return Err("a live instance is running an unapproved hash outside Away/Stopping");
-            }
-        }
-        if self.deleted && (self.status != Status::Stopped || self.live || self.spawning || self.prev) {
-            return Err("deleted while an instance or previous group may still run");
+        if self.deleted && (!matches!(self.slot, GenerationSlot::Vacant) || st != Status::Stopped) {
+            return Err("deleted while a generation slot is still occupied");
         }
         Ok(())
     }
@@ -1019,7 +2157,7 @@ pub enum StartReason {
     Recover,
 }
 
-/// Durable phase persisted across core restarts.
+/// Durable phase persisted across core restarts (kept for schema compatibility).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LifePhase {
@@ -1051,11 +2189,11 @@ impl From<Status> for LifePhase {
     }
 }
 
-/// One durable record per life of a service, written before any child is started and retained until
-/// the instance and any previous group are proven gone.
+/// One durable record per service, storing the single `GenerationSlot` + `DesiredAction`
+/// plus read-only projected compatibility fields (`child`, `holder`, `leader`, `phase`, `intent`, `boot`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Life {
-    /// Monotonic generation for this service (rejects stale exits, probes, and cleanup answers).
+    /// Monotonic generation counter for this service.
     pub generation: u64,
     /// Approved spec hash that authorized this life.
     pub approved_hash: Sha256,
@@ -1064,25 +2202,31 @@ pub struct Life {
     /// Why this life started.
     #[serde(default)]
     pub reason: StartReason,
-    /// Durable supervision phase.
+    /// Single durable generation slot (`Vacant | Submitted | Running | Draining | Unresolved`).
+    #[serde(default)]
+    pub slot: GenerationSlot,
+    /// Single durable desired action (`None | Start | Stop | Restart | Recover | Replace | Delete`).
+    #[serde(default)]
+    pub desired: DesiredAction,
+    /// Projected supervision phase (stored compatibility).
     #[serde(default)]
     pub phase: LifePhase,
-    /// Durable stop/delete/replace intent (survives crash during stop/delete).
+    /// Projected stop/delete/replace intent (stored compatibility).
     #[serde(default)]
     pub intent: StopIntent,
-    /// Holder child key, persisted in the same commit unit as `launch::start`.
+    /// Projected holder child key (stored compatibility).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child: Option<ChildKey>,
-    /// Session holder instance owning `child`.
+    /// Projected session holder instance (stored compatibility).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<Instance>,
-    /// Active leader process identity once `launch::News::Runs` arrives.
+    /// Projected active leader process identity (stored compatibility).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leader: Option<ProcessId>,
-    /// Previous instance's leader identity kept until `prev_pending` is proven cleared.
+    /// Projected previous leader identity while draining (stored compatibility).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prev_leader: Option<ProcessId>,
-    /// True while a previous instance's group or `run.lock` is not yet proven empty.
+    /// Projected draining flag (stored compatibility).
     #[serde(default)]
     pub prev_pending: bool,
     /// Wall clock when this life was spawned.
@@ -1103,7 +2247,7 @@ pub struct Life {
     /// Last process exit code or signal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_exit: Option<Exit>,
-    /// Machine boot identifier when this life started (after reboot, pids belong to others and locks are free).
+    /// Machine boot identifier when this life started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot: Option<String>,
     /// Unknown JSON fields preserved across versions.
@@ -1111,7 +2255,172 @@ pub struct Life {
     pub(crate) extra: BTreeMap<String, Json>,
 }
 
-/// Live per-service runtime state (derived from `Record` + `Life` on boot).
+impl Life {
+    /// Projects durable `Machine` state onto `Life` (one-way projection from the single source of truth).
+    pub(crate) fn from_machine(prev: Option<&Self>, rec: &Record, m: &Machine, meta: (ServiceHealth, StartReason, Status), boot: &str, now_wall: Wall) -> Self {
+        let (health, reason, prev_status) = meta;
+        let durable_slot = match &m.slot {
+            // `Preparing` has not submitted anything to a holder yet; never persist `Preparing` as active.
+            GenerationSlot::Preparing { .. } => GenerationSlot::Vacant,
+            other => other.clone(),
+        };
+        let status = m.status();
+        let spec_hash = durable_slot.approved_hash().copied().or_else(|| prev.map(|p| p.spec_hash)).unwrap_or_else(|| rec.approved.hash());
+        let started_at = match &durable_slot {
+            GenerationSlot::Submitted { .. } if prev.and_then(|p| p.slot.generation()) != durable_slot.generation() => Some(now_wall),
+            _ => prev.and_then(|p| p.started_at),
+        };
+        let up_since = if status == Status::Running && prev_status != Status::Running {
+            Some(now_wall)
+        } else if matches!(status, Status::Stopped | Status::Waiting | Status::Backoff | Status::Failed) {
+            None
+        } else {
+            prev.and_then(|p| p.up_since)
+        };
+        let mut last_outcome = prev.and_then(|p| p.last_outcome.clone());
+        if m.why == Why::CrashLoop || m.why == Why::Daemonized {
+            let msg = m.why.note().map(Line::cleaned);
+            last_outcome = Some(ActivityOutcome::Failed(ActivityFailed { code: ErrorCode::ProgramFailed, message: msg }));
+        } else if m.why == Why::HolderGone {
+            last_outcome = Some(ActivityOutcome::Lost(Lost {}));
+        }
+        let child = durable_slot.child();
+        let holder = durable_slot.holder();
+        let leader = if durable_slot.is_live() { durable_slot.leader() } else { None };
+        let prev_leader = if durable_slot.is_prev() { durable_slot.leader() } else { None };
+        let prev_pending = durable_slot.is_prev();
+        let slot_boot = durable_slot.boot().filter(|b| !b.is_empty()).map(str::to_owned).or_else(|| prev.and_then(|p| p.boot.clone())).or_else(|| Some(boot.to_owned()));
+        Self {
+            generation: m.generation,
+            approved_hash: rec.approved.hash(),
+            spec_hash,
+            reason,
+            slot: durable_slot,
+            desired: m.desired,
+            phase: LifePhase::from(status),
+            intent: m.desired.as_stop_intent(),
+            child,
+            holder,
+            leader,
+            prev_leader,
+            prev_pending,
+            started_at,
+            up_since,
+            health,
+            backoff_n: m.backoff_n,
+            last_outcome,
+            last_exit: m.last_exit.or_else(|| prev.and_then(|p| p.last_exit)),
+            boot: slot_boot,
+            extra: prev.map(|p| p.extra.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// Restores the single durable `(GenerationSlot, DesiredAction)` from `Life` (with legacy field fallback).
+    pub(crate) fn restore_slot_and_desired(&self, stopped_by_user: bool, current_boot: &str) -> (GenerationSlot, DesiredAction) {
+        let mut desired = self.desired;
+        if desired == DesiredAction::None {
+            if self.intent != StopIntent::None {
+                desired = DesiredAction::from_stop_intent(self.intent);
+            } else if self.phase == LifePhase::Waiting && !stopped_by_user {
+                desired = DesiredAction::Start;
+            }
+        }
+        if stopped_by_user && matches!(desired, DesiredAction::Start | DesiredAction::Restart | DesiredAction::Recover | DesiredAction::Replace) {
+            desired = DesiredAction::None;
+        }
+
+        // Prefer the canonical `slot` field; fall back to legacy fields for older persisted rows.
+        let raw_slot = if !matches!(self.slot, GenerationSlot::Vacant) {
+            self.slot.clone()
+        } else {
+            let legacy_boot = self.boot.clone().unwrap_or_default();
+            let short = hash_short(&self.spec_hash);
+            if self.child.is_some() || self.leader.is_some() {
+                GenerationSlot::Unresolved {
+                    generation: self.generation,
+                    boot: legacy_boot,
+                    holder: self.holder,
+                    child: self.child,
+                    leader: self.leader,
+                    approved_hash: Some(self.spec_hash),
+                    approved_short: short,
+                }
+            } else if self.prev_pending {
+                GenerationSlot::Draining {
+                    generation: self.generation,
+                    boot: legacy_boot,
+                    holder: None,
+                    child: None,
+                    leader: self.prev_leader,
+                    approved_hash: Some(self.spec_hash),
+                    approved_short: short,
+                    leader_live: false,
+                    stopping: false,
+                    proven_never_ran: false,
+                    proven_gone: false,
+                    control_owed: true,
+                    needs_inspect: false,
+                    want_kill: true,
+                }
+            } else {
+                GenerationSlot::Vacant
+            }
+        };
+
+        // Different OS boot retires old process identity immediately while preserving durable `desired`!
+        let same_boot = raw_slot.boot().is_some_and(|b| b == current_boot);
+        if !same_boot {
+            return (GenerationSlot::Vacant, desired);
+        }
+
+        // Same boot on core startup: fail closed (`Unresolved` / `Away`) for any active generation until holder attaches!
+        let restored_slot = match raw_slot {
+            GenerationSlot::Vacant | GenerationSlot::Preparing { .. } => GenerationSlot::Vacant,
+            GenerationSlot::Submitted { generation, boot, holder, child, approved_hash, approved_short } => {
+                GenerationSlot::Unresolved { generation, boot, holder, child: Some(child), leader: None, approved_hash, approved_short }
+            }
+            GenerationSlot::Running { generation, boot, holder, child, leader, approved_hash, approved_short, .. } => {
+                GenerationSlot::Unresolved { generation, boot, holder, child, leader: Some(leader), approved_hash, approved_short }
+            }
+            GenerationSlot::Unresolved { generation, boot, holder, child, leader, approved_hash, approved_short } => {
+                GenerationSlot::Unresolved { generation, boot, holder, child, leader, approved_hash, approved_short }
+            }
+            GenerationSlot::Draining { generation, boot, holder, child, leader, approved_hash, approved_short, leader_live, proven_never_ran, proven_gone, .. } => {
+                if leader_live {
+                    GenerationSlot::Unresolved { generation, boot, holder, child, leader, approved_hash, approved_short }
+                } else {
+                    GenerationSlot::Draining {
+                        generation,
+                        boot,
+                        holder: None,
+                        child: None,
+                        leader,
+                        approved_hash,
+                        approved_short,
+                        leader_live: false,
+                        stopping: false,
+                        proven_never_ran,
+                        proven_gone,
+                        control_owed: !(proven_never_ran || proven_gone),
+                        needs_inspect: false,
+                        want_kill: true,
+                    }
+                }
+            }
+        };
+        (restored_slot, desired)
+    }
+}
+
+/// Serialized control operation running inside the single generation-bound control worker slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ControlKind {
+    Inspect,
+    Term,
+    Kill,
+}
+
+/// Live per-service runtime state (restored directly from `Record` + `Life` on boot).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Runtime {
     pub machine: Machine,
@@ -1121,16 +2430,16 @@ pub(crate) struct Runtime {
     pub lock_note: Option<Words>,
     pub every_interface: bool,
     pub probe_in_flight: bool,
-    pub cleanup_in_flight: bool,
-    pub signal_in_flight: bool,
-    /// When `Some`, this service's `service_lives` row was written by a newer core and fails closed.
+    /// Retry deadline (ms) for a deferred/refused/timed-out control obligation (`QueueFull` or busy worker).
+    pub control_retry_at: Option<u64>,
+    /// True when this service's `service_lives` row was written by a newer core and fails closed.
     pub unread_life: bool,
-    /// If `StartPolicy::Manual` or waiting for holder after boot, remembers whether `boot` reconciled it.
+    /// Suppresses immediate `Waiting` spin when holder backpressured `launch::start` until `HolderHasRoom`.
     pub waiting_retry: bool,
 }
 
 impl Runtime {
-    fn from_record(rec: &Record, life: Option<&Life>, changed: bool, current_boot: &str) -> Self {
+    pub(crate) fn from_record(rec: &Record, life: Option<&Life>, changed: bool, current_boot: &str) -> Self {
         let parsed = rec.spec();
         let approved = hash_short(&rec.approved.hash());
         let mut machine = Machine::new(approved, parsed.restart, parsed.start, parsed.health_port.is_some());
@@ -1140,48 +2449,25 @@ impl Runtime {
         let mut reason = StartReason::Policy;
         let mut health = if parsed.health_port.is_some() { ServiceHealth::Unknown } else { ServiceHealth::None };
         if let Some(life) = life {
-            let same_boot = life.boot.as_deref() == Some(current_boot);
             machine.generation = life.generation;
-            machine.prev_gen = life.generation;
-            machine.inst_hash = hash_short(&life.spec_hash);
             machine.last_exit = life.last_exit;
-            machine.pending_delete = life.intent == StopIntent::Delete;
             machine.backoff_n = life.backoff_n;
             reason = life.reason;
-            if same_boot {
-                machine.live = life.child.is_some() || life.leader.is_some();
-                machine.prev = life.prev_pending;
-                machine.pending_restart = !rec.stopped_by_user && matches!(life.intent, StopIntent::Restart | StopIntent::Recover);
-                if machine.live {
-                    // Fail closed until the holder attaches and confirms or proves dead ("in doubt it is away").
-                    machine.status = Status::Away;
-                }
-            }
+            let (slot, desired) = life.restore_slot_and_desired(rec.stopped_by_user, current_boot);
+            machine.slot = slot;
+            machine.desired = desired;
             if parsed.health_port.is_some() {
                 health = life.health;
             }
         }
-        Self {
-            machine,
-            reason,
-            health,
-            note: None,
-            lock_note: None,
-            every_interface: false,
-            probe_in_flight: false,
-            cleanup_in_flight: false,
-            signal_in_flight: false,
-            unread_life: false,
-            waiting_retry: false,
-        }
+        Self { machine, reason, health, note: None, lock_note: None, every_interface: false, probe_in_flight: false, control_retry_at: None, unread_life: false, waiting_retry: false }
     }
 
     fn unread(rec: &Record) -> Self {
         let parsed = rec.spec();
-        let mut machine = Machine::new(hash_short(&rec.approved.hash()), parsed.restart, parsed.start, parsed.health_port.is_some());
-        machine.live = true;
-        machine.inst_hash = machine.approved;
-        machine.status = Status::Away;
+        let approved = hash_short(&rec.approved.hash());
+        let mut machine = Machine::new(approved, parsed.restart, parsed.start, parsed.health_port.is_some());
+        machine.slot = GenerationSlot::Unresolved { generation: 0, boot: String::new(), holder: None, child: None, leader: None, approved_hash: Some(rec.approved.hash()), approved_short: approved };
         Self {
             machine,
             reason: StartReason::Policy,
@@ -1190,8 +2476,7 @@ impl Runtime {
             lock_note: None,
             every_interface: false,
             probe_in_flight: false,
-            cleanup_in_flight: false,
-            signal_in_flight: false,
+            control_retry_at: None,
             unread_life: true,
             waiting_retry: false,
         }
@@ -1227,12 +2512,13 @@ pub(crate) fn row_overlay<'a>(model: &'a Model, id: &ServiceId, rec: &Record, ch
         };
     };
     let m = &rt.machine;
-    let status = m.status.as_wire(changed);
+    let st = m.status();
+    let status = st.as_wire(changed);
     let health = if parsed.health_port.is_some() { rt.health } else { ServiceHealth::None };
-    let since = if matches!(m.status, Status::Running | Status::Unhealthy | Status::Away) { life.and_then(|l| l.up_since) } else { None };
-    let pid = if m.live && !matches!(m.status, Status::Stopped | Status::Waiting | Status::Backoff | Status::Failed) { life.and_then(|l| l.leader.map(|p| p.pid)) } else { None };
+    let since = if matches!(st, Status::Running | Status::Unhealthy | Status::Away) { life.and_then(|l| l.up_since) } else { None };
+    let pid = if m.is_live() && !matches!(st, Status::Stopped | Status::Waiting | Status::Backoff | Status::Failed) { m.slot.leader().map(|p| p.pid) } else { None };
     let note = rt.lock_note.as_ref().or(rt.note.as_ref());
-    let every_interface = (rt.every_interface && matches!(m.status, Status::Running | Status::Unhealthy)).then_some(true);
+    let every_interface = (rt.every_interface && matches!(st, Status::Running | Status::Unhealthy)).then_some(true);
     RowOverlay { status, health, since, pid, last_exit: life.and_then(|l| l.last_outcome.clone()), exit: life.and_then(|l| l.last_exit).or(m.last_exit), note, every_interface }
 }
 
@@ -1261,6 +2547,7 @@ pub(crate) fn next(model: &Model, now: Now) -> Option<Moment> {
     }
     let holder_up = model[Terminals].holder().is_some();
     let env_ready = env_is_ready(model);
+    let shutting_down = model[Services].stop_all_deadline.get(&()).is_some();
     for (_, rt) in model[Services].runtime.iter() {
         if rt.unread_life {
             continue;
@@ -1269,7 +2556,11 @@ pub(crate) fn next(model: &Model, now: Now) -> Option<Moment> {
             let m = ms_to_moment(at);
             earliest = Some(earliest.map_or(m, |cur| cur.min(m)));
         }
-        if rt.machine.status == Status::Waiting && holder_up && env_ready && !rt.waiting_retry {
+        if let Some(at) = rt.control_retry_at {
+            let m = ms_to_moment(at);
+            earliest = Some(earliest.map_or(m, |cur| cur.min(m)));
+        }
+        if !shutting_down && rt.machine.status() == Status::Waiting && holder_up && env_ready && !rt.waiting_retry {
             earliest = Some(earliest.map_or(now.mono, |cur| cur.min(now.mono)));
         }
     }
@@ -1292,7 +2583,7 @@ pub(crate) fn due(cx: &mut Cx<'_>) {
         cx.model[Services].stop_all_deadline.remove(&());
         let ids: Vec<ServiceId> = cx.model[Services].runtime.iter().map(|(id, _)| id.clone()).collect();
         for id in ids {
-            if cx.model[Services].runtime.get(&id).is_some_and(|rt| !rt.unread_life && rt.machine.status == Status::Stopping) {
+            if cx.model[Services].runtime.get(&id).is_some_and(|rt| !rt.unread_life) {
                 let _ = dispatch_event(cx, &id, Event::StopAllTimeout);
             }
         }
@@ -1301,30 +2592,46 @@ pub(crate) fn due(cx: &mut Cx<'_>) {
     let ids: Vec<ServiceId> = cx.model[Services].runtime.iter().map(|(id, _)| id.clone()).collect();
     let holder_up = cx.model[Terminals].holder().is_some();
     let env_ready = env_is_ready(cx.model);
+    let shutting_down = cx.model[Services].stop_all_deadline.get(&()).is_some();
     for id in ids {
-        let Some(rt) = cx.model[Services].runtime.get(&id) else {
+        let Some(rt) = cx.model[Services].runtime.get(&id).cloned() else {
             continue;
         };
         if rt.unread_life {
             continue;
         }
+        // Retry any deferred/refused/timed-out control or retirement obligation (including `restart = "never"`!).
+        if rt.control_retry_at.is_some_and(|at| now >= at) {
+            let mut updated = rt.clone();
+            updated.control_retry_at = None;
+            cx.model[Services].runtime.insert(id.clone(), updated);
+            drive_control_and_retire(cx, &id);
+        }
+        let Some(rt) = cx.model[Services].runtime.get(&id) else {
+            continue;
+        };
         let timer_due = rt.machine.next_timer().is_some_and(|at| now >= at);
-        let wait_ready = rt.machine.status == Status::Waiting && holder_up && env_ready && !rt.waiting_retry;
+        let wait_ready = !shutting_down && rt.machine.status() == Status::Waiting && holder_up && env_ready && !rt.waiting_retry;
         if timer_due || wait_ready {
             let _ = dispatch_event(cx, &id, Event::Tick);
         }
     }
+    check_stop_all_complete(cx);
 }
 
 pub(crate) fn keeps_awake(model: &Model) -> bool {
-    if model[Services].draining.iter().next().is_some() || model[Services].deleting_drain.iter().next().is_some() || model[Services].lives.has_unread() {
+    if model[Services].draining.iter().next().is_some()
+        || model[Services].deleting_drain.iter().next().is_some()
+        || model[Services].stop_all_deadline.get(&()).is_some()
+        || model[Services].lives.has_unread()
+    {
         return true;
     }
     model[Services].runtime.iter().any(|(_, rt)| {
         rt.unread_life
-            || rt.machine.prev
-            || rt.machine.spawning
-            || matches!(rt.machine.status, Status::Waiting | Status::Starting | Status::Running | Status::Unhealthy | Status::Stopping | Status::Backoff | Status::Away)
+            || !matches!(rt.machine.slot, GenerationSlot::Vacant)
+            || rt.control_retry_at.is_some()
+            || matches!(rt.machine.status(), Status::Waiting | Status::Starting | Status::Running | Status::Unhealthy | Status::Stopping | Status::Backoff | Status::Away)
     })
 }
 
@@ -1336,10 +2643,9 @@ pub(crate) fn hear(cx: &mut Cx<'_>, news: &ModelNews) {
             terminal::News::HolderHasRoom => {
                 let ids: Vec<ServiceId> = cx.model[Services].runtime.iter().map(|(id, _)| id.clone()).collect();
                 for id in ids {
-                    if let Some(rt) = cx.model[Services].runtime.get(&id).cloned()
+                    if let Some(mut rt) = cx.model[Services].runtime.get(&id).cloned()
                         && rt.waiting_retry
                     {
-                        let mut rt = rt;
                         rt.waiting_retry = false;
                         cx.model[Services].runtime.insert(id, rt);
                     }
@@ -1369,53 +2675,87 @@ pub(crate) fn check(model: &Model) {
     for (id, rt) in model[Services].runtime.iter() {
         assert!(model[Services].services.get(id).is_some(), "runtime exists for unknown service {id}");
         if rt.unread_life {
-            assert_eq!(rt.machine.status, Status::Away, "unread service_lives row {id} must stay Away");
+            assert_eq!(rt.machine.status(), Status::Away, "unread service_lives row {id} must stay Away");
             continue;
         }
         if let Err(why) = rt.machine.check() {
             panic!("service {id} invariant violated: {why} ({:?})", rt.machine);
         }
         if let Some(life) = model[Services].lives.get(id) {
-            if rt.machine.live {
-                assert!(life.child.is_some() || life.leader.is_some(), "live service {id} must record child or leader in service_lives");
+            if !matches!(rt.machine.slot, GenerationSlot::Preparing { .. }) {
+                let before_boot = !model[Services].booted.get(&()).copied().unwrap_or(false);
+                let startup_unresolved = before_boot
+                    && matches!(rt.machine.slot, GenerationSlot::Unresolved { .. })
+                    && rt.machine.slot.generation() == life.slot.generation()
+                    && rt.machine.slot.child() == life.slot.child()
+                    && rt.machine.slot.leader() == life.slot.leader();
+                let startup_reboot_vacant = before_boot && matches!(rt.machine.slot, GenerationSlot::Vacant) && life.slot.boot() != Some(model.engine.boot());
+                assert!(
+                    startup_unresolved || startup_reboot_vacant || life.slot == rt.machine.slot,
+                    "service {id} durable slot diverged from runtime slot: life={:?} runtime={:?}",
+                    life.slot,
+                    rt.machine.slot
+                );
             }
-            if rt.machine.prev {
-                assert!(life.prev_pending, "service {id} with prev must persist prev_pending in service_lives");
-            }
+            assert_eq!(life.desired, rt.machine.desired, "service {id} durable desired action diverged from runtime");
         }
     }
 }
 
-// ---- public seams for `updates` (`StopAll`) and `plugins`
+// ---- ONE shutdown coordinator (`StopAll`) and plugin seam
 
-/// Stops every managed service with the shared 12-second budget without setting `stopped_by_user`,
-/// so `start = "deckhand"` and `start = "login"` services start again with the next core.
+/// Enrolls EVERY managed service into a single shared 12-second shutdown batch BEFORE evaluating completion,
+/// suppressing replacement starts while the batch is active and preserving `stopped_by_user = false`.
 pub fn stop_all(cx: &mut Cx<'_>) {
-    let deadline = cx.now().mono.after(std::time::Duration::from_millis(STOP_ALL_BUDGET_MS));
+    let deadline = cx.model[Services].stop_all_deadline.get(&()).copied().unwrap_or_else(|| cx.now().mono.after(Duration::from_millis(STOP_ALL_BUDGET_MS)));
     let deadline_ms = now_ms(deadline);
+    cx.model[Services].stop_all_enrolling.insert((), true);
     cx.model[Services].stop_all_deadline.insert((), deadline);
+
     let ids: Vec<ServiceId> = cx.model[Services].services.iter().map(|(id, _)| id.clone()).collect();
     for id in ids {
         ensure_runtime(cx, &id);
         let _ = dispatch_event(cx, &id, Event::StopAll);
-        // Clamp kill_at inside the shared 12-second budget.
+        // Clamp `kill_at` inside the shared 12-second budget.
         if let Some(mut rt) = cx.model[Services].runtime.get(&id).cloned()
             && !rt.unread_life
-            && rt.machine.status == Status::Stopping
             && rt.machine.kill_at.is_some_and(|at| at > deadline_ms)
         {
             rt.machine.kill_at = Some(deadline_ms);
             cx.model[Services].runtime.insert(id, rt);
         }
     }
-    if !is_stopping(cx.model) {
-        cx.model[Services].stop_all_deadline.remove(&());
-    }
+
+    cx.model[Services].stop_all_enrolling.remove(&());
+    check_stop_all_complete(cx);
 }
 
-/// True while any service is still stopping (used by `updates` during `StopAll`).
+/// True while the `StopAll` shutdown batch is still active (or any service is explicitly stopping).
 pub fn is_stopping(model: &Model) -> bool {
-    model[Services].runtime.iter().any(|(_, rt)| !rt.unread_life && rt.machine.status == Status::Stopping)
+    model[Services].stop_all_deadline.get(&()).is_some() || model[Services].runtime.iter().any(|(_, rt)| !rt.unread_life && rt.machine.status() == Status::Stopping)
+}
+
+fn has_shutdown_obligations(cx: &Cx<'_>) -> bool {
+    cx.model[Services].runtime.iter().any(|(id, rt)| !rt.unread_life && (rt.machine.has_shutdown_obligation() || control_busy(cx, id)))
+}
+
+fn check_stop_all_complete(cx: &mut Cx<'_>) {
+    if cx.model[Services].stop_all_enrolling.get(&()).copied().unwrap_or(false) {
+        return;
+    }
+    if cx.model[Services].stop_all_deadline.get(&()).is_some() && !has_shutdown_obligations(cx) {
+        cx.model[Services].stop_all_deadline.remove(&());
+        let ids: Vec<ServiceId> = cx.model[Services].runtime.iter().map(|(id, _)| id.clone()).collect();
+        for id in ids {
+            if let Some(mut rt) = cx.model[Services].runtime.get(&id).cloned()
+                && rt.machine.shutting_down
+            {
+                rt.machine.shutting_down = false;
+                cx.model[Services].runtime.insert(id, rt);
+            }
+        }
+        cx.tell(News::AllStopped);
+    }
 }
 
 /// Stops all services owned by `plugin` (called when a plugin is disabled, quarantined, or reverted).
@@ -1442,6 +2782,8 @@ impl Handle<Services> for ServiceStart {
         ensure_runtime(cx, &self.service);
         set_reason(cx, &self.service, StartReason::Manual);
         dispatch_event(cx, &self.service, Event::Start)?;
+        // Accepted lifecycle intent (including Waiting before holder attach) is durable before acknowledgement.
+        cx.lasts();
         Ok(state_reply(cx.model, &self.service).into())
     }
 }
@@ -1474,6 +2816,7 @@ impl Handle<Services> for ServiceRestart {
         ensure_runtime(cx, &self.service);
         set_reason(cx, &self.service, StartReason::Restart);
         dispatch_event(cx, &self.service, Event::Restart)?;
+        cx.lasts();
         Ok(state_reply(cx.model, &self.service).into())
     }
 }
@@ -1493,14 +2836,13 @@ impl Handle<Services> for ServiceDelete {
         }
         ensure_runtime(cx, &self.service);
         let rt = cx.model[Services].runtime.get(&self.service).expect("just ensured");
-        if rt.machine.status == Status::Away {
+        if rt.machine.status() == Status::Away {
             return Err(Refusal::new(ErrorCode::Busy, format!("Service {}'s session holder isn't answering, so it can't be deleted right now.", self.service)));
         }
-        let need_stop = rt.machine.live || rt.machine.prev || rt.machine.status == Status::Stopping;
-        // Reserve immediately against concurrent `ServiceStart`, `ServiceRestart`, `ServiceSave`, and duplicate deletes,
-        // and always dispatch `Event::Delete` so idle and pre-spawning (`spawning = true`) services are cancelled/fenced.
+        let need_stop = matches!(rt.machine.slot, GenerationSlot::Submitted { .. } | GenerationSlot::Running { .. } | GenerationSlot::Draining { .. });
         cx.model[Services].deleting.insert(self.service.clone(), ());
         dispatch_event(cx, &self.service, Event::Delete)?;
+        cx.lasts();
         if need_stop {
             return cx.wait(on::word(DELETE_STOP_WAIT), AfterDeleteStop { service: self.service });
         }
@@ -1511,7 +2853,7 @@ impl Handle<Services> for ServiceDelete {
 fn start_delete_files(cx: &mut Cx<'_>, service: ServiceId, slug: String) -> Outcome<Done> {
     let data = cx.model.engine.data().clone();
     let lock = spec::lock_path(&data, &slug).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Invalid service slug."))?;
-    let leader = cx.model[Services].lives.get(&service).and_then(|l| l.leader.or(l.prev_leader));
+    let leader = cx.model[Services].runtime.get(&service).and_then(|rt| rt.machine.slot.leader());
     cx.wait(on::work(DeleteFilesWork { data, slug, lock, leader }), AfterDeleteFiles { service })
 }
 
@@ -1519,20 +2861,16 @@ fn release_delete_reservation(cx: &mut Cx<'_>, service: &ServiceId) {
     cx.model[Services].deleting.remove(service);
     cx.model[Services].deleting_drain.remove(service);
     if let Some(mut rt) = cx.model[Services].runtime.get(service).cloned()
-        && !rt.machine.live
-        && !rt.machine.prev
-        && rt.machine.status != Status::Stopping
+        && matches!(rt.machine.slot, GenerationSlot::Vacant)
     {
+        let prev_status = rt.machine.status();
         rt.machine.deleted = false;
-        rt.machine.pending_delete = false;
+        rt.machine.desired = DesiredAction::None;
+        let snapshot = rt.machine.clone();
+        let health = rt.health;
+        let reason = rt.reason;
         cx.model[Services].runtime.insert(service.clone(), rt);
-    }
-    if let Some(mut life) = cx.model[Services].lives.get(service).cloned()
-        && life.intent == StopIntent::Delete
-        && cx.model[Services].runtime.get(service).is_none_or(|rt| !rt.machine.pending_delete)
-    {
-        life.intent = StopIntent::None;
-        cx.model[Services].lives.insert(service.clone(), life);
+        persist_durable(cx, service, &snapshot, health, reason, prev_status);
     }
 }
 
@@ -1574,7 +2912,7 @@ impl Step for AfterDeleteFiles {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<DeleteOutcome, Refusal>) -> Outcome<Done> {
         match came? {
             DeleteOutcome::Removed => {
-                if let Some(child) = cx.model[Services].lives.get(&self.service).and_then(|l| l.child) {
+                if let Some(child) = cx.model[Services].runtime.get(&self.service).and_then(|rt| rt.machine.slot.child()) {
                     launch::let_go(cx, child);
                 }
                 cx.model[Services].deleting.remove(&self.service);
@@ -1588,7 +2926,6 @@ impl Step for AfterDeleteFiles {
                 Ok(Done {}.into())
             }
             DeleteOutcome::Held(holder_note) => {
-                // Keep the record, folder, and lock intact; show who holds the lock on the card.
                 release_delete_reservation(cx, &self.service);
                 if let Some(mut rt) = cx.model[Services].runtime.get(&self.service).cloned() {
                     rt.lock_note = Some(Words::new(&holder_note));
@@ -1600,7 +2937,6 @@ impl Step for AfterDeleteFiles {
     }
 
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
-        // Keep the reservation held while an abandoned `DeleteFilesWork` worker is still running; `due` drains it.
         if cx.is_at_work(|step: &AfterDeleteFiles| step.service == self.service) {
             let at = cx.now().mono.after(DELETE_DRAIN_AGAIN);
             cx.model[Services].deleting_drain.insert(self.service.clone(), at);
@@ -1610,99 +2946,54 @@ impl Step for AfterDeleteFiles {
     }
 }
 
-// ---- event handlers from holder / launch / approve
+// ---- unified holder reconciliation + launch / approve handlers
 
 fn on_holder_attached(cx: &mut Cx<'_>, holder: Instance, children: &[(ChildKey, Kind, ChildRecord)]) {
-    let was_booted = cx.model[Services].booted.get(&()).copied().unwrap_or(false);
+    let first_boot = !cx.model[Services].booted.get(&()).copied().unwrap_or(false);
     cx.model[Services].booted.insert((), true);
     let ids: Vec<ServiceId> = cx.model[Services].services.iter().map(|(id, _)| id.clone()).collect();
     let boot = cx.model.engine.boot().to_owned();
+    let facts = current_facts(cx);
+
     for id in ids {
         ensure_runtime(cx, &id);
-        let Some(rt) = cx.model[Services].runtime.get(&id).cloned() else {
+        let Some(mut rt) = cx.model[Services].runtime.get(&id).cloned() else {
             continue;
         };
         if rt.unread_life {
             continue;
         }
-        let life = cx.model[Services].lives.get(&id).cloned();
-        if !was_booted {
-            let same_boot = life.as_ref().is_some_and(|l| l.boot.as_deref() == Some(boot.as_str()));
-            let claim = match life.as_ref().filter(|_| same_boot) {
-                Some(l) if l.child.is_some() || l.leader.is_some() => {
-                    let matched = l.child.and_then(|ck| children.iter().find(|(k, kind, _)| *k == ck && *kind == Kind::Service));
-                    match matched {
-                        Some((_, _, rec)) if l.holder == Some(holder) && matches!(terminal::fate(rec), Fate::Starting | Fate::Ran(_)) => {
-                            if let Fate::Ran(pid) = terminal::fate(rec)
-                                && let Some(mut updated) = cx.model[Services].lives.get(&id).cloned()
-                            {
-                                updated.leader = Some(pid);
-                                cx.model[Services].lives.insert(id.clone(), updated);
-                            }
-                            Claim::Claimed
-                        }
-                        _ => {
-                            if let Some(old_child) = l.child
-                                && cx.model[Launches].get(old_child).is_some()
-                            {
-                                launch::let_go(cx, old_child);
-                            }
-                            if let Some(mut updated) = cx.model[Services].lives.get(&id).cloned() {
-                                if updated.prev_leader.is_none() {
-                                    updated.prev_leader = updated.leader;
-                                }
-                                updated.child = None;
-                                updated.leader = None;
-                                updated.prev_pending = true;
-                                cx.model[Services].lives.insert(id.clone(), updated);
-                            }
-                            Claim::Dead
-                        }
-                    }
-                }
-                _ => Claim::None,
-            };
-            let _ = dispatch_event(cx, &id, Event::Boot { claim });
-        } else if rt.machine.status == Status::Away {
-            let matched = life.as_ref().and_then(|l| {
-                let ck = l.child?;
-                if l.holder != Some(holder) {
-                    return None;
-                }
-                children.iter().find(|(k, kind, rec)| *k == ck && *kind == Kind::Service && matches!(terminal::fate(rec), Fate::Starting | Fate::Ran(_)))
-            });
-            if let Some((_, _, rec)) = matched {
-                if let Fate::Ran(pid) = terminal::fate(rec)
-                    && let Some(mut updated) = cx.model[Services].lives.get(&id).cloned()
-                {
-                    updated.leader = Some(pid);
-                    cx.model[Services].lives.insert(id.clone(), updated);
-                }
-                let _ = dispatch_event(cx, &id, Event::HolderBack);
-            } else {
-                if let Some(old_child) = life.and_then(|l| l.child)
-                    && cx.model[Launches].get(old_child).is_some()
-                {
-                    launch::let_go(cx, old_child);
-                }
-                if let Some(mut updated) = cx.model[Services].lives.get(&id).cloned() {
-                    if updated.prev_leader.is_none() {
-                        updated.prev_leader = updated.leader;
-                    }
-                    updated.child = None;
-                    updated.leader = None;
-                    updated.prev_pending = true;
-                    cx.model[Services].lives.insert(id.clone(), updated);
-                }
-                let _ = dispatch_event(cx, &id, Event::HolderGone);
+        rt.waiting_retry = false;
+        let fate = match rt.machine.slot.child() {
+            Some(ck) => match children.iter().find(|(k, kind, _)| *k == ck && *kind == Kind::Service) {
+                Some((_, _, rec)) => match terminal::fate(rec) {
+                    Fate::Starting => AttachFate::Starting,
+                    Fate::Ran(pid) => AttachFate::Ran(pid),
+                    Fate::Ended(pid) => AttachFate::Ended(pid),
+                    Fate::Failed { .. } => AttachFate::Failed,
+                },
+                None => AttachFate::Missing,
+            },
+            None => AttachFate::Missing,
+        };
+        let prev_status = rt.machine.status();
+        let busy = control_busy(cx, &id);
+        let (fx, release_child) = rt.machine.reconcile_attach(&boot, holder, fate, first_boot, busy, facts);
+        assert_eq!(rt.machine.check(), Ok(()), "service {id} invariant violated after reconcile_attach");
+        if rt.machine.health {
+            match rt.machine.status() {
+                Status::Running | Status::Stopped | Status::Waiting | Status::Backoff | Status::Failed => rt.health = ServiceHealth::Unknown,
+                _ => {}
             }
-        } else if rt.machine.status == Status::Waiting {
-            let mut rt = rt;
-            rt.waiting_retry = false;
-            cx.model[Services].runtime.insert(id.clone(), rt);
-            let _ = dispatch_event(cx, &id, Event::Tick);
         }
+        if let Some(child) = release_child
+            && cx.model[Launches].get(child).is_some()
+        {
+            launch::let_go(cx, child);
+        }
+        commit_runtime_and_effects(cx, &id, rt, prev_status, fx);
     }
+    check_stop_all_complete(cx);
 }
 
 fn on_holder_gone(cx: &mut Cx<'_>) {
@@ -1710,85 +3001,79 @@ fn on_holder_gone(cx: &mut Cx<'_>) {
     for id in ids {
         if cx.model[Services].runtime.get(&id).is_some_and(|rt| !rt.unread_life) {
             let _ = dispatch_event(cx, &id, Event::HolderAway);
-            if cx.model[Services].runtime.get(&id).is_some_and(|rt| !rt.unread_life && rt.machine.status == Status::Away) {
-                queue_inspect(cx, &id);
+            // Only inspect an `Unresolved` (`Away`) generation when a concrete leader PID is known!
+            if cx.model[Services].runtime.get(&id).is_some_and(|rt| matches!(rt.machine.slot, GenerationSlot::Unresolved { leader: Some(_), .. })) {
+                drive_control_and_retire(cx, &id);
             }
         }
     }
 }
 
 fn on_launch_runs(cx: &mut Cx<'_>, id: &ServiceId, child: ChildKey, program: ProcessId) {
-    let Some(mut life) = cx.model[Services].lives.get(id).cloned() else {
+    let Some(mut rt) = cx.model[Services].runtime.get(id).cloned() else {
         return;
     };
-    if life.child != Some(child) {
+    if rt.unread_life || rt.machine.slot.child() != Some(child) {
         return;
     }
-    life.leader = Some(program);
-    cx.model[Services].lives.insert(id.clone(), life);
-    // If the user asked to stop before `Runs` arrived, send SIGTERM now that we know the leader pid.
-    if let Some(rt) = cx.model[Services].runtime.get(id)
-        && !rt.unread_life
-        && rt.machine.status == Status::Stopping
-        && !rt.signal_in_flight
-    {
-        let generation = rt.machine.generation;
-        queue_signal(cx, id, generation, ServiceSignal::Term, false);
-    }
+    let prev_status = rt.machine.status();
+    let fx = rt.machine.record_leader_known(child, program, now_ms(cx.now().mono));
+    assert_eq!(rt.machine.check(), Ok(()), "service {id} invariant violated after record_leader_known");
+    commit_runtime_and_effects(cx, id, rt, prev_status, fx);
 }
 
 fn on_launch_failed(cx: &mut Cx<'_>, id: &ServiceId, child: ChildKey, why: &Refusal) {
-    let Some(mut life) = cx.model[Services].lives.get(id).cloned() else {
+    let Some(mut rt) = cx.model[Services].runtime.get(id).cloned() else {
         return;
     };
-    if life.child != Some(child) {
+    if rt.unread_life || rt.machine.slot.child() != Some(child) {
         return;
     }
-    let generation = life.generation;
-    life.child = None;
-    life.leader = None;
-    life.last_outcome = Some(ActivityOutcome::Failed(ActivityFailed { code: why.code(), message: Some(Line::cleaned(why.message())) }));
-    cx.model[Services].lives.insert(id.clone(), life);
-    if let Some(mut rt) = cx.model[Services].runtime.get(id).cloned() {
-        rt.note = Some(Words::new(why.message()));
-        let stopping = rt.machine.status == Status::Stopping;
-        cx.model[Services].runtime.insert(id.clone(), rt);
-        if stopping {
-            let _ = dispatch_event(cx, id, Event::Exited { exit: None, port_held: false, generation });
-            let _ = dispatch_event(cx, id, Event::GroupGone { generation });
-        } else {
-            let _ = dispatch_event(cx, id, Event::SpawnFailed { matches: true, generation });
-        }
+    rt.note = Some(Words::new(why.message()));
+    let prev_status = rt.machine.status();
+    let busy = control_busy(cx, id);
+    let facts = current_facts(cx);
+    let fx = rt.machine.record_launch_failed(child, busy, facts);
+    assert_eq!(rt.machine.check(), Ok(()), "service {id} invariant violated after record_launch_failed");
+    commit_runtime_and_effects(cx, id, rt, prev_status, fx);
+    if let Some(mut life) = cx.model[Services].lives.get(id).cloned() {
+        life.last_outcome = Some(ActivityOutcome::Failed(ActivityFailed { code: why.code(), message: Some(Line::cleaned(why.message())) }));
+        cx.model[Services].lives.insert(id.clone(), life);
     }
 }
 
 fn on_launch_over(cx: &mut Cx<'_>, id: &ServiceId, child: ChildKey, exit: Option<Exit>) {
-    let Some(life) = cx.model[Services].lives.get(id).cloned() else {
+    let Some(rt) = cx.model[Services].runtime.get(id).cloned() else {
         return;
     };
-    if life.child != Some(child) {
+    if rt.unread_life || rt.machine.slot.child() != Some(child) {
         return;
     }
-    launch::let_go(cx, child);
-    let generation = life.generation;
+    // `Over(None)` on an unidentified child (`Submitted` or `Unresolved { leader: None }`) does NOT prove death
+    // (e.g. `launch::settle` emits `Over(None)` when a replacement holder attaches without the old holder's child).
+    if exit.is_none() && rt.machine.slot.leader().is_none() {
+        if let GenerationSlot::Submitted { generation, boot, holder, child, approved_hash, approved_short } = rt.machine.slot.clone() {
+            let mut updated = rt;
+            let prev_status = updated.machine.status();
+            updated.machine.clear_timers();
+            updated.machine.slot = GenerationSlot::Unresolved { generation, boot, holder, child: Some(child), leader: None, approved_hash, approved_short };
+            assert_eq!(updated.machine.check(), Ok(()));
+            commit_runtime_and_effects(cx, id, updated, prev_status, Effects::NONE);
+        }
+        return;
+    }
 
-    // Check whether a quick clean exit 0 while Starting may have daemonized with a declared port held.
+    launch::let_go(cx, child);
+    let generation = rt.machine.active_gen();
     let now = now_ms(cx.now().mono);
-    let check_daemon = cx.model[Services].runtime.get(id).is_some_and(|rt| {
-        !rt.unread_life
-            && rt.machine.live
-            && rt.machine.generation == generation
-            && rt.machine.status == Status::Starting
-            && exit == Some(Exit::Code(0))
-            && now.saturating_sub(rt.machine.spawned_at) < DAEMON_MS
-    });
+    let check_daemon = rt.machine.is_live() && rt.machine.status() == Status::Starting && exit == Some(Exit::Code(0)) && now.saturating_sub(rt.machine.spawned_at) < DAEMON_MS;
     if check_daemon
         && let Some(rec) = cx.model[Services].services.get(id)
         && !rec.spec().ports.is_empty()
         && let Some(lock) = spec::lock_path(cx.model.engine.data(), &rec.slug)
     {
         let ports = rec.spec().ports;
-        let leader = life.leader;
+        let leader = rt.machine.slot.leader();
         if cx.begin(on::work(ExitPortCheckWork { lock, leader, ports }), AfterExitPortCheck { service: id.clone(), generation, exit }).is_ok() {
             return;
         }
@@ -1797,21 +3082,16 @@ fn on_launch_over(cx: &mut Cx<'_>, id: &ServiceId, child: ChildKey, exit: Option
 }
 
 fn finish_launch_over(cx: &mut Cx<'_>, id: &ServiceId, generation: u64, exit: Option<Exit>, port_held: bool) {
+    let was_stopping = cx.model[Services].runtime.get(id).is_some_and(|rt| rt.machine.status() == Status::Stopping);
+    let _ = dispatch_event(cx, id, Event::Exited { exit, port_held, generation });
     if let Some(mut life) = cx.model[Services].lives.get(id).cloned()
         && life.generation == generation
     {
-        life.prev_leader = life.leader.or(life.prev_leader);
-        life.child = None;
-        life.leader = None;
-        life.prev_pending = true;
         life.last_exit = exit;
-        life.last_outcome = Some(outcome_of_exit(exit, cx.model[Services].runtime.get(id).is_some_and(|rt| rt.machine.status == Status::Stopping)));
+        life.last_outcome = Some(outcome_of_exit(exit, was_stopping));
         cx.model[Services].lives.insert(id.clone(), life);
     }
-    let _ = dispatch_event(cx, id, Event::Exited { exit, port_held, generation });
-    if cx.model[Services].runtime.get(id).is_some_and(|rt| !rt.unread_life && rt.machine.status == Status::Stopping && !rt.machine.live && rt.machine.prev) {
-        queue_inspect(cx, id);
-    }
+    drive_control_and_retire(cx, id);
 }
 
 fn on_saved(cx: &mut Cx<'_>, id: &ServiceId, hash: Sha256, fresh: bool) {
@@ -1854,7 +3134,7 @@ fn on_file_changed(cx: &mut Cx<'_>, id: &ServiceId, changed: bool) {
     let _ = dispatch_event(cx, id, Event::FileChanged { matches: !changed });
 }
 
-// ---- stepping, syncing durable records, and executing effects
+// ---- stepping, persisting durable state, and driving serialized effects
 
 fn dispatch_event(cx: &mut Cx<'_>, id: &ServiceId, ev: Event) -> Result<(), Refusal> {
     let Some(mut rt) = cx.model[Services].runtime.get(id).cloned() else {
@@ -1863,18 +3143,18 @@ fn dispatch_event(cx: &mut Cx<'_>, id: &ServiceId, ev: Event) -> Result<(), Refu
     if rt.unread_life {
         return Err(Refusal::new(ErrorCode::CoreOutdated, format!("A newer Deckhand wrote service {id}'s runtime state.")));
     }
+    rt.machine.shutting_down = cx.model[Services].stop_all_deadline.get(&()).is_some();
     let facts = current_facts(cx);
-    let prev_status = rt.machine.status;
+    let prev_status = rt.machine.status();
     let fx = rt.machine.step(ev, facts).map_err(|no| no.into_refusal(id))?;
     assert_eq!(rt.machine.check(), Ok(()), "service {id} invariant violated after {ev:?}");
 
-    // Update health indicator and default note from machine transition.
     if rt.machine.health {
         match ev {
             Event::HealthOk { .. } => rt.health = ServiceHealth::Ok,
             Event::HealthFail { .. } => rt.health = ServiceHealth::Failing,
             Event::Spawned { .. } | Event::Boot { .. } | Event::HolderBack => rt.health = ServiceHealth::Unknown,
-            _ if matches!(rt.machine.status, Status::Stopped | Status::Waiting | Status::Backoff | Status::Failed) => {
+            _ if matches!(rt.machine.status(), Status::Stopped | Status::Waiting | Status::Backoff | Status::Failed) => {
                 rt.health = ServiceHealth::Unknown;
             }
             _ => {}
@@ -1882,7 +3162,14 @@ fn dispatch_event(cx: &mut Cx<'_>, id: &ServiceId, ev: Event) -> Result<(), Refu
     } else {
         rt.health = ServiceHealth::None;
     }
-    if rt.machine.status == Status::Running && prev_status != Status::Running {
+
+    commit_runtime_and_effects(cx, id, rt, prev_status, fx);
+    Ok(())
+}
+
+fn commit_runtime_and_effects(cx: &mut Cx<'_>, id: &ServiceId, mut rt: Runtime, prev_status: Status, fx: Effects) {
+    let status = rt.machine.status();
+    if status == Status::Running && prev_status != Status::Running {
         rt.note = None;
         rt.lock_note = None;
     } else if rt.note.is_none()
@@ -1890,32 +3177,24 @@ fn dispatch_event(cx: &mut Cx<'_>, id: &ServiceId, ev: Event) -> Result<(), Refu
     {
         rt.note = Some(Words::new(msg));
     }
-    if !rt.machine.prev {
+    if matches!(rt.machine.slot, GenerationSlot::Vacant) {
         rt.lock_note = None;
+        rt.control_retry_at = None;
     }
 
     let generation = rt.machine.generation;
-    let prev_gen = rt.machine.prev_gen;
-    let machine_snapshot = rt.machine;
+    let machine_snapshot = rt.machine.clone();
     let health_snapshot = rt.health;
     let reason_snapshot = rt.reason;
     cx.model[Services].runtime.insert(id.clone(), rt);
 
-    // Sync durable flags into `Record` and `Life`.
-    sync_durable(cx, id, &machine_snapshot, health_snapshot, reason_snapshot, prev_status);
+    persist_durable(cx, id, &machine_snapshot, health_snapshot, reason_snapshot, prev_status);
 
-    // Execute requested side effects.
-    if fx.contains(Effects::TERM) {
-        queue_signal(cx, id, generation, ServiceSignal::Term, false);
-    }
-    if fx.contains(Effects::KILL) {
-        queue_signal(cx, id, generation, ServiceSignal::Kill, false);
-    }
-    if fx.contains(Effects::CLEANUP) {
-        queue_cleanup(cx, id, prev_gen);
-    }
     if fx.contains(Effects::SPAWN) {
         queue_pre_spawn(cx, id, generation);
+    }
+    if fx.contains(Effects::TERM) || fx.contains(Effects::KILL) || fx.contains(Effects::CLEANUP) {
+        drive_control_and_retire(cx, id);
     }
     if fx.contains(Effects::PROBE) {
         queue_probe(cx, id, generation);
@@ -1926,14 +3205,10 @@ fn dispatch_event(cx: &mut Cx<'_>, id: &ServiceId, ev: Event) -> Result<(), Refu
     if fx.contains(Effects::REMOVE) {
         cx.end(&(), |step: &AfterDeleteStop| step.service == *id);
     }
-    if cx.model[Services].stop_all_deadline.get(&()).is_some() && !is_stopping(cx.model) {
-        cx.model[Services].stop_all_deadline.remove(&());
-        cx.tell(News::AllStopped);
-    }
-    Ok(())
+    check_stop_all_complete(cx);
 }
 
-fn sync_durable(cx: &mut Cx<'_>, id: &ServiceId, m: &Machine, health: ServiceHealth, reason: StartReason, prev_status: Status) {
+fn persist_durable(cx: &mut Cx<'_>, id: &ServiceId, m: &Machine, health: ServiceHealth, reason: StartReason, prev_status: Status) {
     let Some(mut rec) = cx.model[Services].services.get(id).cloned() else {
         return;
     };
@@ -1942,63 +3217,201 @@ fn sync_durable(cx: &mut Cx<'_>, id: &ServiceId, m: &Machine, health: ServiceHea
         rec.restarts = m.restarts;
         cx.model[Services].services.insert(id.clone(), rec.clone());
     }
-    let now_wall = cx.now().wall;
-    let mut life = cx.model[Services].lives.get(id).cloned().unwrap_or_else(|| Life {
-        generation: m.generation,
-        approved_hash: rec.approved.hash(),
-        spec_hash: rec.approved.hash(),
-        reason,
-        phase: LifePhase::from(m.status),
-        intent: m.intent,
-        child: None,
-        holder: None,
-        leader: None,
-        prev_leader: None,
-        prev_pending: m.prev,
-        started_at: None,
-        up_since: None,
-        health,
-        backoff_n: m.backoff_n,
-        last_outcome: None,
-        last_exit: m.last_exit,
-        boot: Some(cx.model.engine.boot().into()),
-        extra: BTreeMap::new(),
-    });
-    life.generation = m.generation;
-    life.approved_hash = rec.approved.hash();
-    life.reason = reason;
-    life.phase = LifePhase::from(m.status);
-    life.intent = if m.pending_delete {
-        StopIntent::Delete
-    } else if m.pending_restart && m.intent == StopIntent::None {
-        StopIntent::Restart
-    } else {
-        m.intent
-    };
-    life.prev_pending = m.prev;
-    if !m.prev {
-        life.prev_leader = None;
-    }
-    if m.status == Status::Running && prev_status != Status::Running {
-        life.up_since = Some(now_wall);
-    } else if matches!(m.status, Status::Stopped | Status::Waiting | Status::Backoff | Status::Failed) {
-        life.up_since = None;
-    }
-    life.health = health;
-    life.backoff_n = m.backoff_n;
-    if let Some(exit) = m.last_exit {
-        life.last_exit = Some(exit);
-    }
-    if m.why == Why::CrashLoop || m.why == Why::Daemonized {
-        let msg = m.why.note().map(Line::cleaned);
-        life.last_outcome = Some(ActivityOutcome::Failed(ActivityFailed { code: ErrorCode::ProgramFailed, message: msg }));
-    } else if m.why == Why::HolderGone {
-        life.last_outcome = Some(ActivityOutcome::Lost(Lost {}));
-    }
+    let boot = cx.model.engine.boot();
+    let prev = cx.model[Services].lives.get(id);
+    let life = Life::from_machine(prev, &rec, m, (health, reason, prev_status), boot, cx.now().wall);
     cx.model[Services].lives.insert(id.clone(), life);
 }
 
-// ---- worker steps
+// ---- ONE serialized generation-bound control worker + sole retirement gate driver
+
+fn control_busy(cx: &Cx<'_>, id: &ServiceId) -> bool {
+    cx.is_at_work(|s: &AfterControl| s.service == *id) || cx.is_queued(|s: &AfterControl| s.service == *id)
+}
+
+/// Drives the single serialized control slot and sole retirement gate (`try_retire`) for `id`.
+/// - Never starts a second overlapping control worker while one is queued OR executing (`cx.is_at_work`!).
+/// - Never signals an unidentified `Submitted` or `Unresolved { leader: None }` child!
+/// - Retains cleanup obligations across `QueueFull` / timeout via `control_retry_at` (even for `restart = "never"`).
+fn drive_control_and_retire(cx: &mut Cx<'_>, id: &ServiceId) {
+    let Some(mut rt) = cx.model[Services].runtime.get(id).cloned() else {
+        return;
+    };
+    if rt.unread_life {
+        return;
+    }
+    let busy = control_busy(cx, id);
+    let now = now_ms(cx.now().mono);
+
+    // 1. First attempt the SOLE retirement gate if `Draining` already has sufficient proof!
+    if matches!(rt.machine.slot, GenerationSlot::Draining { proven_never_ran: true, .. } | GenerationSlot::Draining { proven_gone: true, .. }) {
+        if busy {
+            // An executing/timed-out control worker is still active: keep fence closed and recheck in 1 s!
+            rt.control_retry_at = Some(now.saturating_add(CLEANUP_RETRY_MS));
+            cx.model[Services].runtime.insert(id.clone(), rt);
+            return;
+        }
+        let prev_status = rt.machine.status();
+        rt.machine.shutting_down = cx.model[Services].stop_all_deadline.get(&()).is_some();
+        let fx = rt.machine.try_retire(false, current_facts(cx));
+        assert_eq!(rt.machine.check(), Ok(()), "service {id} invariant violated after try_retire");
+        commit_runtime_and_effects(cx, id, rt, prev_status, fx);
+        return;
+    }
+
+    // 2. Determine whether a single control operation is owed right now.
+    let next_op: Option<(u64, ControlKind, Option<ProcessId>)> = match &rt.machine.slot {
+        GenerationSlot::Unresolved { generation, leader: Some(leader), .. } => Some((*generation, ControlKind::Inspect, Some(*leader))),
+        GenerationSlot::Draining { generation, leader, control_owed: true, needs_inspect, want_kill, leader_live, .. } => {
+            if *leader_live && leader.is_none() {
+                // Never signal a live generation whose leader PID is unknown!
+                None
+            } else if *needs_inspect && !*want_kill {
+                Some((*generation, ControlKind::Inspect, *leader))
+            } else if *want_kill {
+                Some((*generation, ControlKind::Kill, *leader))
+            } else {
+                Some((*generation, ControlKind::Term, *leader))
+            }
+        }
+        _ => None,
+    };
+
+    let Some((generation, kind, leader)) = next_op else {
+        check_stop_all_complete(cx);
+        return;
+    };
+
+    if busy {
+        // Control worker already queued or executing (including timed-out): retain obligation and retry once free.
+        rt.control_retry_at = Some(now.saturating_add(CLEANUP_RETRY_MS));
+        cx.model[Services].runtime.insert(id.clone(), rt);
+        return;
+    }
+
+    let Some(rec) = cx.model[Services].services.get(id) else {
+        return;
+    };
+    let Some(lock) = spec::lock_path(cx.model.engine.data(), &rec.slug) else {
+        return;
+    };
+    let step = AfterControl { service: id.clone(), generation, kind, leader };
+    let began = match kind {
+        ControlKind::Inspect => cx.begin(on::work(InspectWork { lock, leader }), step),
+        ControlKind::Term => cx.begin(on::work(SignalWork { lock, leader, signal: ServiceSignal::Term }), step),
+        ControlKind::Kill => cx.begin(on::work(SignalWork { lock, leader, signal: ServiceSignal::Kill }), step),
+    };
+    if began.is_ok() {
+        // Clear `needs_inspect` once admitted; keep `control_owed` until proof arrives!
+        let mut persist = false;
+        if let GenerationSlot::Draining { needs_inspect, .. } = &mut rt.machine.slot
+            && kind == ControlKind::Inspect
+            && *needs_inspect
+        {
+            *needs_inspect = false;
+            persist = true;
+        }
+        rt.control_retry_at = None;
+        let snapshot = rt.machine.clone();
+        let health = rt.health;
+        let reason = rt.reason;
+        let status = rt.machine.status();
+        cx.model[Services].runtime.insert(id.clone(), rt);
+        if persist {
+            persist_durable(cx, id, &snapshot, health, reason, status);
+        }
+    } else {
+        // `QueueFull`: retain cleanup/control obligation and retry in 1 s (even for `restart = "never"`!).
+        rt.control_retry_at = Some(now.saturating_add(CLEANUP_RETRY_MS));
+        cx.model[Services].runtime.insert(id.clone(), rt);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct AfterControl {
+    service: ServiceId,
+    generation: u64,
+    kind: ControlKind,
+    leader: Option<ProcessId>,
+}
+
+impl Step for AfterControl {
+    type Came = ServiceProcess;
+    type Reply = Done;
+
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<ServiceProcess, Refusal>) -> Outcome<Done> {
+        let Some(mut rt) = cx.model[Services].runtime.get(&self.service).cloned() else {
+            check_stop_all_complete(cx);
+            return Ok(Done {}.into());
+        };
+        if rt.unread_life || rt.machine.slot.generation() != Some(self.generation) {
+            check_stop_all_complete(cx);
+            return Ok(Done {}.into());
+        }
+        let now = now_ms(cx.now().mono);
+        // Remember: if this step timed out at `AT_MOST`, the underlying worker thread may STILL be running
+        // (`cx.is_at_work` is true). NEVER retire or overlap while `control_busy` is true!
+        let busy = control_busy(cx, &self.service);
+        let Ok(proc_state) = came else {
+            rt.control_retry_at = Some(now.saturating_add(CLEANUP_RETRY_MS));
+            cx.model[Services].runtime.insert(self.service, rt);
+            check_stop_all_complete(cx);
+            return Ok(Done {}.into());
+        };
+        if proc_state.may_run() {
+            if let Some(held) = proc_state.held_by {
+                rt.lock_note = Some(Words::new(&held));
+            }
+            let prev_status = rt.machine.status();
+            let (fx, _) = rt.machine.record_control_result(self.generation, self.kind, self.leader, true, busy, current_facts(cx));
+            let immediate_inspect = matches!(rt.machine.slot, GenerationSlot::Draining { needs_inspect: true, .. }) && self.kind == ControlKind::Term;
+            let retry_cleanup = matches!(rt.machine.slot, GenerationSlot::Draining { stopping: false, control_owed: true, .. });
+            if retry_cleanup || busy {
+                rt.control_retry_at = Some(now.saturating_add(CLEANUP_RETRY_MS));
+            }
+            commit_runtime_and_effects(cx, &self.service, rt, prev_status, fx);
+            if immediate_inspect && !busy {
+                drive_control_and_retire(cx, &self.service);
+            }
+            return Ok(Done {}.into());
+        }
+        rt.lock_note = None;
+        let prev_status = rt.machine.status();
+        rt.machine.shutting_down = cx.model[Services].stop_all_deadline.get(&()).is_some();
+        let (fx, release_child) = rt.machine.record_control_result(self.generation, self.kind, self.leader, false, busy, current_facts(cx));
+        assert_eq!(rt.machine.check(), Ok(()), "service {} invariant violated after AfterControl", self.service);
+        if busy && matches!(rt.machine.slot, GenerationSlot::Draining { .. }) {
+            rt.control_retry_at = Some(now.saturating_add(CLEANUP_RETRY_MS));
+        }
+        if let Some(child) = release_child
+            && cx.model[Launches].get(child).is_some()
+        {
+            launch::let_go(cx, child);
+        }
+        commit_runtime_and_effects(cx, &self.service, rt, prev_status, fx);
+        Ok(Done {}.into())
+    }
+}
+
+impl Unasked for AfterControl {
+    /// Admission gate only (`engine/mod.rs:619-630`): drops stale queued control jobs before they start.
+    /// Already-executing workers are fenced by `Cx::is_at_work` in `try_retire` and `drive_control_and_retire`.
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        let Some(rt) = cx.model[Services].runtime.get(&self.service) else {
+            return false;
+        };
+        if rt.unread_life || rt.machine.slot.generation() != Some(self.generation) {
+            return false;
+        }
+        match (&rt.machine.slot, self.kind) {
+            (GenerationSlot::Unresolved { leader: Some(l), .. }, ControlKind::Inspect) => Some(*l) == self.leader,
+            (GenerationSlot::Draining { leader, proven_never_ran: false, proven_gone: false, .. }, _) => *leader == self.leader,
+            _ => false,
+        }
+    }
+}
+
+// ---- pre-spawn, probe, and early-exit port check workers
 
 fn queue_pre_spawn(cx: &mut Cx<'_>, id: &ServiceId, generation: u64) {
     let Some(rec) = cx.model[Services].services.get(id).cloned() else {
@@ -2021,15 +3434,20 @@ fn queue_pre_spawn(cx: &mut Cx<'_>, id: &ServiceId, generation: u64) {
         let _ = dispatch_event(cx, id, Event::SpawnFailed { matches: true, generation });
         return;
     };
+    if let Some(mut rt) = cx.model[Services].runtime.get(id).cloned()
+        && let GenerationSlot::Preparing { approved_hash, .. } = &mut rt.machine.slot
+    {
+        *approved_hash = Some(rec.approved.hash());
+        cx.model[Services].runtime.insert(id.clone(), rt);
+    }
     let work = PreSpawnWork { data, slug: rec.slug, owner: rec.owner, approved_program: rec.approved.program().clone(), approved_hash: rec.approved.hash(), cwd, ports: parsed.ports, lock };
     if cx.begin(on::work(work), AfterPreSpawn { service: id.clone(), generation, expected_hash: rec.approved.hash() }).is_err() {
         // Worker queue refused (`QueueFull`): back off cleanly for 1 s without burning crash-loop budget.
         if let Some(mut rt) = cx.model[Services].runtime.get(id).cloned()
-            && rt.machine.spawning
-            && rt.machine.generation == generation
+            && matches!(rt.machine.slot, GenerationSlot::Preparing { generation: g, .. } if g == generation)
         {
-            rt.machine.spawning = false;
-            rt.machine.settle(Status::Backoff);
+            rt.machine.slot = GenerationSlot::Vacant;
+            rt.machine.clear_timers();
             rt.machine.backoff_at = Some(now_ms(cx.now().mono).saturating_add(CLEANUP_RETRY_MS));
             assert_eq!(rt.machine.check(), Ok(()));
             cx.model[Services].runtime.insert(id.clone(), rt);
@@ -2052,7 +3470,10 @@ impl Step for AfterPreSpawn {
         let Some(rt) = cx.model[Services].runtime.get(&self.service).cloned() else {
             return Ok(Done {}.into());
         };
-        if rt.unread_life || !rt.machine.spawning || rt.machine.generation != self.generation {
+        if rt.unread_life || !matches!(rt.machine.slot, GenerationSlot::Preparing { generation: g, .. } if g == self.generation) {
+            return Ok(Done {}.into());
+        }
+        if cx.model[Services].stop_all_deadline.get(&()).is_some() {
             return Ok(Done {}.into());
         }
         let Some(rec) = cx.model[Services].services.get(&self.service).cloned() else {
@@ -2115,50 +3536,32 @@ impl Step for AfterPreSpawn {
                 };
                 match launch::start(cx, LaunchOwner::Service(self.service.clone()), plan) {
                     Ok(child) => {
-                        // Persist child + holder + spec_hash into `service_lives` in this exact commit unit BEFORE the holder sees Spawn!
+                        // Persist `Submitted` slot (child + holder + boot + approved_hash) in this exact commit unit BEFORE the holder sees Spawn!
                         let holder = cx.model[Terminals].holder();
-                        let now_wall = cx.now().wall;
-                        let mut life = cx.model[Services].lives.get(&self.service).cloned().unwrap_or_else(|| Life {
-                            generation: self.generation,
-                            approved_hash: rec.approved.hash(),
-                            spec_hash: rec.approved.hash(),
-                            reason: rt.reason,
-                            phase: LifePhase::Starting,
-                            intent: StopIntent::None,
-                            child: None,
-                            holder: None,
-                            leader: None,
-                            prev_leader: None,
-                            prev_pending: false,
-                            started_at: None,
-                            up_since: None,
-                            health: rt.health,
-                            backoff_n: rt.machine.backoff_n,
-                            last_outcome: None,
-                            last_exit: None,
-                            boot: Some(cx.model.engine.boot().into()),
-                            extra: BTreeMap::new(),
-                        });
-                        life.generation = self.generation;
-                        life.approved_hash = rec.approved.hash();
-                        life.spec_hash = rec.approved.hash();
-                        life.child = Some(child);
-                        life.holder = holder;
-                        life.leader = None;
-                        life.started_at = Some(now_wall);
-                        life.boot = Some(cx.model.engine.boot().into());
-                        cx.model[Services].lives.insert(self.service.clone(), life);
-                        set_note(cx, &self.service, None);
-                        set_lock_note(cx, &self.service, None);
-                        let _ = dispatch_event(cx, &self.service, Event::Spawned { hash: hash_short(&rec.approved.hash()), generation: self.generation });
+                        let boot = cx.model.engine.boot().to_owned();
+                        let now = now_ms(cx.now().mono);
+                        let mut updated = rt;
+                        let prev_status = updated.machine.status();
+                        updated.note = None;
+                        updated.lock_note = None;
+                        if updated.machine.health {
+                            updated.health = ServiceHealth::Unknown;
+                        }
+                        let ok = updated.machine.record_submitted(self.generation, boot, holder, child, rec.approved.hash(), now);
+                        assert!(ok, "Preparing slot must accept Submitted");
+                        assert_eq!(updated.machine.check(), Ok(()));
+                        commit_runtime_and_effects(cx, &self.service, updated, prev_status, Effects::NONE);
                     }
                     Err(why) if why.code() == ErrorCode::NotNow => {
                         // Holder detached or backpressured between PreSpawn and launch::start: wait cleanly without burning crash-loop budget.
                         if let Some(mut cur) = cx.model[Services].runtime.get(&self.service).cloned() {
-                            cur.machine.spawning = false;
-                            cur.machine.settle(Status::Waiting);
+                            let prev_status = cur.machine.status();
+                            cur.machine.slot = GenerationSlot::Vacant;
+                            cur.machine.clear_timers();
+                            cur.machine.desired = DesiredAction::Start;
                             cur.waiting_retry = true;
-                            cx.model[Services].runtime.insert(self.service.clone(), cur);
+                            assert_eq!(cur.machine.check(), Ok(()));
+                            commit_runtime_and_effects(cx, &self.service, cur, prev_status, Effects::NONE);
                         }
                     }
                     Err(why) => {
@@ -2171,136 +3574,19 @@ impl Step for AfterPreSpawn {
         Ok(Done {}.into())
     }
 }
+
 impl Unasked for AfterPreSpawn {
     fn still(&self, cx: &Cx<'_>) -> bool {
+        if cx.model[Services].stop_all_deadline.get(&()).is_some() {
+            return false;
+        }
         let Some(rt) = cx.model[Services].runtime.get(&self.service) else {
             return false;
         };
         let Some(rec) = cx.model[Services].services.get(&self.service) else {
             return false;
         };
-        !rt.unread_life && rt.machine.spawning && rt.machine.generation == self.generation && rec.approved.hash() == self.expected_hash
-    }
-}
-
-fn queue_signal(cx: &mut Cx<'_>, id: &ServiceId, generation: u64, signal: ServiceSignal, is_cleanup: bool) {
-    let Some(rec) = cx.model[Services].services.get(id) else {
-        return;
-    };
-    let Some(lock) = spec::lock_path(cx.model.engine.data(), &rec.slug) else {
-        return;
-    };
-    if is_cleanup && cx.model[Services].runtime.get(id).is_some_and(|rt| rt.cleanup_in_flight) {
-        return;
-    }
-    let life = cx.model[Services].lives.get(id);
-    let leader = if is_cleanup { life.and_then(|l| l.prev_leader) } else { life.and_then(|l| l.leader.or(l.prev_leader)) };
-    let step = AfterSignal { service: id.clone(), generation, leader, signal, is_cleanup };
-    if cx.begin(on::work(SignalWork { lock, leader, signal }), step).is_ok()
-        && let Some(mut rt) = cx.model[Services].runtime.get(id).cloned()
-    {
-        if is_cleanup {
-            rt.cleanup_in_flight = true;
-        } else {
-            rt.signal_in_flight = true;
-        }
-        cx.model[Services].runtime.insert(id.clone(), rt);
-    }
-}
-
-fn queue_cleanup(cx: &mut Cx<'_>, id: &ServiceId, prev_gen: u64) {
-    queue_signal(cx, id, prev_gen, ServiceSignal::Kill, true);
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct AfterSignal {
-    service: ServiceId,
-    generation: u64,
-    leader: Option<ProcessId>,
-    signal: ServiceSignal,
-    is_cleanup: bool,
-}
-
-impl Step for AfterSignal {
-    type Came = ServiceProcess;
-    type Reply = Done;
-
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<ServiceProcess, Refusal>) -> Outcome<Done> {
-        let Some(mut rt) = cx.model[Services].runtime.get(&self.service).cloned() else {
-            return Ok(Done {}.into());
-        };
-        let still_running = cx.is_at_work(|s: &AfterSignal| s.service == self.service && s.is_cleanup == self.is_cleanup)
-            || cx.is_queued(|s: &AfterSignal| s.service == self.service && s.is_cleanup == self.is_cleanup);
-        if self.is_cleanup {
-            rt.cleanup_in_flight = still_running;
-        } else {
-            rt.signal_in_flight = still_running;
-        }
-        if rt.unread_life {
-            cx.model[Services].runtime.insert(self.service, rt);
-            return Ok(Done {}.into());
-        }
-        let Ok(proc_state) = came else {
-            cx.model[Services].runtime.insert(self.service, rt);
-            return Ok(Done {}.into());
-        };
-        if proc_state.may_run() {
-            if let Some(held) = proc_state.held_by {
-                rt.lock_note = Some(Words::new(&held));
-            }
-            let recheck = rt.machine.status == Status::Stopping && !rt.machine.live && rt.machine.prev && self.signal == ServiceSignal::Term;
-            cx.model[Services].runtime.insert(self.service.clone(), rt);
-            if recheck {
-                queue_inspect(cx, &self.service);
-            }
-            return Ok(Done {}.into());
-        }
-        rt.lock_note = None;
-        let is_live = rt.machine.live;
-        let is_prev = rt.machine.prev;
-        let cur_gen = rt.machine.generation;
-        let prev_gen = rt.machine.prev_gen;
-        cx.model[Services].runtime.insert(self.service.clone(), rt);
-
-        // If signal proved nothing runs and the holder did not report exit (e.g. holder hung/dead), settle live -> exited.
-        // Never settle an unknown-leader live instance (`self.leader.is_none()`): a free lock alone does not prove it dead.
-        if !self.is_cleanup && is_live && self.generation == cur_gen && self.leader.is_some() {
-            let exit = Some(Exit::Signal(if self.signal == ServiceSignal::Kill { 9 } else { 15 }));
-            if let Some(mut life) = cx.model[Services].lives.get(&self.service).cloned() {
-                if let Some(child) = life.child.take() {
-                    launch::let_go(cx, child);
-                }
-                life.leader = None;
-                cx.model[Services].lives.insert(self.service.clone(), life);
-            }
-            let _ = dispatch_event(cx, &self.service, Event::Exited { exit, port_held: false, generation: cur_gen });
-        }
-        let now_prev = cx.model[Services].runtime.get(&self.service).is_some_and(|r| r.machine.prev);
-        let target_prev_gen = cx.model[Services].runtime.get(&self.service).map_or(prev_gen, |r| r.machine.prev_gen);
-        // Bind `GroupGone` strictly to `self.generation == target_prev_gen` so a late signal never clears a newer fence.
-        if (is_prev || now_prev) && self.generation == target_prev_gen {
-            let _ = dispatch_event(cx, &self.service, Event::GroupGone { generation: self.generation });
-        }
-        Ok(Done {}.into())
-    }
-}
-impl Unasked for AfterSignal {
-    fn still(&self, cx: &Cx<'_>) -> bool {
-        let Some(rt) = cx.model[Services].runtime.get(&self.service) else {
-            return false;
-        };
-        if rt.unread_life {
-            return false;
-        }
-        let life = cx.model[Services].lives.get(&self.service);
-        if self.is_cleanup {
-            return rt.machine.prev && rt.machine.prev_gen == self.generation && life.and_then(|l| l.prev_leader) == self.leader;
-        }
-        if rt.machine.status != Status::Stopping {
-            return false;
-        }
-        (rt.machine.live && rt.machine.generation == self.generation && life.and_then(|l| l.leader) == self.leader)
-            || (!rt.machine.live && rt.machine.prev && rt.machine.prev_gen == self.generation && life.and_then(|l| l.prev_leader) == self.leader)
+        !rt.unread_life && matches!(rt.machine.slot, GenerationSlot::Preparing { generation: g, .. } if g == self.generation) && rec.approved.hash() == self.expected_hash
     }
 }
 
@@ -2317,7 +3603,7 @@ fn queue_probe(cx: &mut Cx<'_>, id: &ServiceId, generation: u64) {
     if rt.probe_in_flight {
         return;
     }
-    let timeout = if rt.machine.status == Status::Starting { PROBE_STARTING_TIMEOUT } else { PROBE_RUNNING_TIMEOUT };
+    let timeout = if rt.machine.status() == Status::Starting { PROBE_STARTING_TIMEOUT } else { PROBE_RUNNING_TIMEOUT };
     if cx.begin(on::work(HealthProbeWork { port, timeout }), AfterProbe { service: id.clone(), generation }).is_ok() {
         rt.probe_in_flight = true;
     } else {
@@ -2342,7 +3628,7 @@ impl Step for AfterProbe {
             return Ok(Done {}.into());
         };
         rt.probe_in_flight = false;
-        if rt.unread_life || !rt.machine.live || rt.machine.generation != self.generation {
+        if rt.unread_life || !matches!(rt.machine.slot, GenerationSlot::Running { generation: g, .. } if g == self.generation) {
             cx.model[Services].runtime.insert(self.service, rt);
             return Ok(Done {}.into());
         }
@@ -2374,89 +3660,6 @@ impl Step for AfterExitPortCheck {
     }
 }
 impl Unasked for AfterExitPortCheck {}
-
-/// Inspects a service's lock/leader to discover whether an `Away` or post-exit `Stopping` group is already gone.
-pub(crate) fn queue_inspect(cx: &mut Cx<'_>, id: &ServiceId) {
-    let Some(rec) = cx.model[Services].services.get(id) else {
-        return;
-    };
-    let Some(lock) = spec::lock_path(cx.model.engine.data(), &rec.slug) else {
-        return;
-    };
-    let Some(rt) = cx.model[Services].runtime.get(id) else {
-        return;
-    };
-    let leader = cx.model[Services].lives.get(id).and_then(|l| l.leader.or(l.prev_leader));
-    // An `Away` service whose leader PID was never delivered by `Runs` CANNOT be proved dead from a free lock alone
-    // (the child may have closed fd 100 or not started yet): stay safely `Away` until the holder accounts for it.
-    if rt.machine.status == Status::Away && leader.is_none() {
-        return;
-    }
-    let generation = rt.machine.generation;
-    let _ = cx.begin(on::work(InspectWork { lock, leader }), AfterInspect { service: id.clone(), generation, checked_leader: leader });
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct AfterInspect {
-    service: ServiceId,
-    generation: u64,
-    checked_leader: Option<ProcessId>,
-}
-
-impl Step for AfterInspect {
-    type Came = ServiceProcess;
-    type Reply = Done;
-
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<ServiceProcess, Refusal>) -> Outcome<Done> {
-        let Ok(proc_state) = came else {
-            return Ok(Done {}.into());
-        };
-        let Some(rt) = cx.model[Services].runtime.get(&self.service) else {
-            return Ok(Done {}.into());
-        };
-        if rt.unread_life || rt.machine.generation != self.generation {
-            return Ok(Done {}.into());
-        }
-        // Only act when proven completely gone (`!may_run`); in doubt it stays Away / Stopping!
-        if !proc_state.may_run() {
-            if rt.machine.status == Status::Away {
-                // Only convert `Away -> HolderGone/GroupGone` when a concrete leader PID was verified dead too.
-                if self.checked_leader.is_none() {
-                    return Ok(Done {}.into());
-                }
-                if let Some(mut life) = cx.model[Services].lives.get(&self.service).cloned() {
-                    if let Some(child) = life.child.take() {
-                        launch::let_go(cx, child);
-                    }
-                    life.leader = None;
-                    life.prev_leader = None;
-                    cx.model[Services].lives.insert(self.service.clone(), life);
-                }
-                let _ = dispatch_event(cx, &self.service, Event::HolderGone);
-                let _ = dispatch_event(cx, &self.service, Event::GroupGone { generation: self.generation });
-            } else if rt.machine.status == Status::Stopping && !rt.machine.live && rt.machine.prev {
-                let prev_gen = rt.machine.prev_gen;
-                // Do not open the gate to a replacement generation while a signal worker for `prev_gen` is already executing!
-                if cx.is_at_work(|s: &AfterSignal| s.service == self.service && s.generation == prev_gen) {
-                    return Ok(Done {}.into());
-                }
-                let _ = dispatch_event(cx, &self.service, Event::GroupGone { generation: prev_gen });
-            }
-        }
-        Ok(Done {}.into())
-    }
-}
-impl Unasked for AfterInspect {
-    fn still(&self, cx: &Cx<'_>) -> bool {
-        let Some(rt) = cx.model[Services].runtime.get(&self.service) else {
-            return false;
-        };
-        if rt.unread_life || rt.machine.generation != self.generation {
-            return false;
-        }
-        (rt.machine.status == Status::Away && self.checked_leader.is_some()) || (rt.machine.status == Status::Stopping && !rt.machine.live && rt.machine.prev)
-    }
-}
 
 // ---- helpers
 
@@ -2527,7 +3730,7 @@ fn set_lock_note(cx: &mut Cx<'_>, id: &ServiceId, note: Option<Words>) {
 
 fn state_reply(model: &Model, id: &ServiceId) -> ServiceStateReply {
     let changed = model[Services].observed.get(id).is_some_and(|o| o.changed);
-    let status = model[Services].runtime.get(id).map_or(Status::Stopped, |rt| rt.machine.status).as_wire(changed);
+    let status = model[Services].runtime.get(id).map_or(Status::Stopped, |rt| rt.machine.status()).as_wire(changed);
     ServiceStateReply { service: id.clone(), status }
 }
 

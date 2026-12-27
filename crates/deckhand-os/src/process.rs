@@ -373,16 +373,16 @@ pub fn has_fd_file(process: Pid, fd: i32, dev: u64, ino: u64) -> bool {
     fd_file(process, fd) == Some((dev, ino))
 }
 
-/// Whether `process` currently holds an exclusive `flock` on the exact file `(dev, ino)` at descriptor number `fd`.
-/// Used for service `run.lock` ownership: an unrelated process that merely opened the lock inode at `fd` without
-/// holding its inherited `flock` returns `false`.
-pub fn has_fd_flock(process: Pid, fd: i32, dev: u64, ino: u64) -> bool {
-    fd_has_flock(process, fd, dev, ino)
+/// Whether `process` currently holds an exclusive `flock(LOCK_EX)` on the exact file `(dev, ino)` at `fd`.
+/// Used for service `run.lock` ownership: an unlocked fd opener or a shared (`LOCK_SH`) flock holder on an
+/// `O_RDWR` descriptor returns `false`.
+pub fn has_fd_flock(process: Pid, fd: i32, lock_path: &std::path::Path, dev: u64, ino: u64) -> bool {
+    fd_has_flock(process, fd, lock_path, dev, ino)
 }
 
 /// Sends `signal` to `process` (or its process group when `group` is true) ONLY if the kernel still binds
 /// that exact process identity (`born`), closing the PID-reuse window (`pidfd_send_signal` on Linux,
-/// `proc_signal_with_audittoken` on macOS).
+/// `proc_signal_with_audittoken` on macOS). Never falls back to numeric `kill(-pgid, sig)`.
 pub fn signal_verified(process: Pid, born: u64, signal: i32, group: bool) -> io::Result<()> {
     if process == Pid::INIT || born == 0 {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -391,12 +391,12 @@ pub fn signal_verified(process: Pid, born: u64, signal: i32, group: bool) -> io:
 }
 
 /// Sends `signal` to `process` ONLY if its identity (`born`) matches AND it holds an inherited exclusive `flock`
-/// on `(dev, ino)` at `fd`, bound atomically to the process identity (`pidfd` on Linux, `audit_token_t` on macOS).
-pub fn signal_fd_flock_holder(process: Pid, born: u64, fd: i32, dev: u64, ino: u64, signal: i32) -> io::Result<()> {
+/// on `lock_path` `(dev, ino)` at `fd`, bound atomically to the process identity (`pidfd` on Linux, `audit_token_t` on macOS).
+pub fn signal_fd_flock_holder(process: Pid, born: u64, fd: i32, lock_path: &std::path::Path, dev: u64, ino: u64, signal: i32) -> io::Result<()> {
     if process == Pid::INIT || born == 0 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    send_signal_fd_flock_holder(process, born, fd, dev, ino, signal)
+    send_signal_fd_flock_holder(process, born, fd, lock_path, dev, ino, signal)
 }
 
 /// Local TCP listening `(port, every_interface)` pairs currently held by `process`.
@@ -477,7 +477,7 @@ mod linux {
         false
     }
 
-    pub fn fd_has_flock(process: Pid, fd: i32, dev: u64, ino: u64) -> bool {
+    pub fn fd_has_flock(process: Pid, fd: i32, _lock_path: &std::path::Path, dev: u64, ino: u64) -> bool {
         if fd_file(process, fd) != Some((dev, ino)) {
             return false;
         }
@@ -493,6 +493,31 @@ mod linux {
         if sent == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
     }
 
+    /// Fallback for Linux < 6.9 (where `PIDFD_SIGNAL_PROCESS_GROUP` returns `EINVAL`): signals every
+    /// individually identity-verified group member through its own `pidfd`, then signals the leader via `pidfd`.
+    /// Never uses numeric `kill(-pgid, sig)`.
+    pub(super) fn pidfd_signal_group_individually(leader_pidfd: &OwnedFd, leader: Pid, born: u64, sig: i32) -> io::Result<()> {
+        let leader_raw = leader.as_raw_nonzero().get() as u32;
+        if let Ok(procs) = all() {
+            for p in procs {
+                if p.pid <= 1 || p.pid == leader_raw || p.group != leader_raw || p.born == 0 || p.born < born {
+                    continue;
+                }
+                let Some(mpid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw) else {
+                    continue;
+                };
+                let Ok(mpidfd) = rustix::process::pidfd_open(mpid, rustix::process::PidfdFlags::empty()) else {
+                    continue;
+                };
+                // Re-verify member identity, group membership, and leader identity AFTER opening `mpidfd`.
+                if rustix::process::getpgid(Some(mpid)).ok() == Some(leader) && life(mpid, p.born) == Life::Runs && life(leader, born) == Life::Runs && pidfd_send(leader_pidfd, 0, 0).is_ok() {
+                    let _ = pidfd_send(&mpidfd, sig, 0);
+                }
+            }
+        }
+        pidfd_send(leader_pidfd, sig, 0)
+    }
+
     pub fn send_signal_verified(process: Pid, born: u64, sig: i32, group: bool) -> io::Result<()> {
         let pidfd = rustix::process::pidfd_open(process, rustix::process::PidfdFlags::empty())?;
         // Verify birth time AFTER opening `pidfd` so the kernel handle is guaranteed bound to `(process, born)`.
@@ -504,14 +529,14 @@ mod linux {
         }
         const TO_THE_GROUP: u32 = 1 << 2; // PIDFD_SIGNAL_PROCESS_GROUP (Linux 6.9+)
         match pidfd_send(&pidfd, sig, TO_THE_GROUP) {
-            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => pidfd_send(&pidfd, 0, 0).and_then(|()| signal_group(process, sig)),
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => pidfd_signal_group_individually(&pidfd, process, born, sig),
             res => res,
         }
     }
 
-    pub fn send_signal_fd_flock_holder(process: Pid, born: u64, fd: i32, dev: u64, ino: u64, sig: i32) -> io::Result<()> {
+    pub fn send_signal_fd_flock_holder(process: Pid, born: u64, fd: i32, lock_path: &std::path::Path, dev: u64, ino: u64, sig: i32) -> io::Result<()> {
         let pidfd = rustix::process::pidfd_open(process, rustix::process::PidfdFlags::empty())?;
-        if life(process, born) != Life::Runs || !fd_has_flock(process, fd, dev, ino) || life(process, born) != Life::Runs {
+        if life(process, born) != Life::Runs || !fd_has_flock(process, fd, lock_path, dev, ino) || life(process, born) != Life::Runs {
             return Err(io::Error::from_raw_os_error(libc::ESRCH));
         }
         pidfd_send(&pidfd, sig, 0)
@@ -730,15 +755,47 @@ mod macos {
         Some((dev, ino))
     }
 
-    pub fn fd_has_flock(process: Pid, fd: i32, dev: u64, ino: u64) -> bool {
-        // XNU `bsd/sys/fcntl.h`: `FHASLOCK` (0x4000) is set on the open file description when `flock` is acquired;
-        // `FWRITE` (0x2) confirms write-capable descriptor matching the holder's `O_RDWR` lock open.
+    /// Proves that an EXCLUSIVE `flock(LOCK_EX)` is currently held on `lock_path` matching `(dev, ino)`.
+    /// A shared (`LOCK_SH`) flock allows `NonBlockingLockShared` to succeed and therefore returns `false`.
+    /// Because `LOCK_EX` is mutually exclusive with every other `flock` (`LOCK_SH` or `LOCK_EX`) on `(dev, ino)`,
+    /// when this returns `true`, NO open file description on `(dev, ino)` can simultaneously hold a `LOCK_SH`.
+    fn lock_path_has_exclusive_flock(lock_path: &std::path::Path, dev: u64, ino: u64) -> bool {
+        use rustix::{
+            fs::{FlockOperation, Mode, OFlags, flock, fstat, open},
+            io::Errno,
+        };
+        let Ok(probe) = open(lock_path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty()) else {
+            return false;
+        };
+        let Ok(st) = fstat(&probe) else {
+            return false;
+        };
+        if u64::from(st.st_dev.cast_unsigned()) != dev || st.st_ino != ino {
+            return false;
+        }
+        match flock(&probe, FlockOperation::NonBlockingLockShared) {
+            Err(Errno::WOULDBLOCK) => true,
+            Ok(()) => {
+                let _ = flock(&probe, FlockOperation::Unlock);
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub fn fd_has_flock(process: Pid, fd: i32, lock_path: &std::path::Path, dev: u64, ino: u64) -> bool {
+        // XNU `bsd/sys/fcntl.h`: `FHASLOCK` (0x4000) is set on any flocked open file description (shared OR exclusive).
+        // Bracket the check with `lock_path_has_exclusive_flock` (`LOCK_SH | LOCK_NB -> EWOULDBLOCK`) so a shared
+        // (`LOCK_SH`) flock holder on an `O_RDWR` descriptor NEVER passes as an exclusive lock holder.
         const FHASLOCK: u32 = 0x4000;
         const FWRITE: u32 = 0x2;
+        if !lock_path_has_exclusive_flock(lock_path, dev, ino) {
+            return false;
+        }
         let Some((d, i, openflags)) = fd_vnode(process, fd) else {
             return false;
         };
-        d == dev && i == ino && (openflags & FHASLOCK) != 0 && (openflags & FWRITE) != 0
+        d == dev && i == ino && (openflags & FHASLOCK) != 0 && (openflags & FWRITE) != 0 && lock_path_has_exclusive_flock(lock_path, dev, ino)
     }
 
     fn idversion(process: Pid) -> io::Result<i32> {
@@ -793,9 +850,9 @@ mod macos {
         signal_audittoken(process, ver1, sig)
     }
 
-    pub fn send_signal_fd_flock_holder(process: Pid, born: u64, fd: i32, dev: u64, ino: u64, sig: i32) -> io::Result<()> {
+    pub fn send_signal_fd_flock_holder(process: Pid, born: u64, fd: i32, lock_path: &std::path::Path, dev: u64, ino: u64, sig: i32) -> io::Result<()> {
         let ver1 = idversion(process)?;
-        if life(process, born) != Life::Runs || !fd_has_flock(process, fd, dev, ino) || idversion(process).ok() != Some(ver1) {
+        if life(process, born) != Life::Runs || !fd_has_flock(process, fd, lock_path, dev, ino) || idversion(process).ok() != Some(ver1) {
             return Err(io::Error::from_raw_os_error(libc::ESRCH));
         }
         signal_audittoken(process, ver1, sig)
@@ -976,12 +1033,18 @@ fn has_fd_file_and_flock_distinguish_locked_vs_unlocked_and_verified_signal_guar
     assert!(has_fd_file(me, unlocked_fd, meta.dev(), meta.ino()));
     assert!(!has_fd_file(me, locked_fd, meta.dev(), meta.ino().wrapping_add(1)));
     assert!(!has_fd_file(me, locked_fd + 200, meta.dev(), meta.ino()));
-    assert!(!has_fd_flock(me, locked_fd, meta.dev(), meta.ino()));
-    assert!(!has_fd_flock(me, unlocked_fd, meta.dev(), meta.ino()));
+    assert!(!has_fd_flock(me, locked_fd, file.path(), meta.dev(), meta.ino()));
+    assert!(!has_fd_flock(me, unlocked_fd, file.path(), meta.dev(), meta.ino()));
 
+    // Shared flock (`LOCK_SH`) on an `O_RDWR` descriptor MUST return `false` (not exclusive!).
+    rustix::fs::flock(file.as_file(), rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+    assert!(!has_fd_flock(me, locked_fd, file.path(), meta.dev(), meta.ino()), "LOCK_SH on O_RDWR fd must report has_fd_flock=false");
+    rustix::fs::flock(file.as_file(), rustix::fs::FlockOperation::Unlock).unwrap();
+
+    // Exclusive flock (`LOCK_EX`) returns `true` for the locked fd and `false` for the unlocked fd on the same inode.
     rustix::fs::flock(file.as_file(), rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
-    assert!(has_fd_flock(me, locked_fd, meta.dev(), meta.ino()), "locked fd must report has_fd_flock=true");
-    assert!(!has_fd_flock(me, unlocked_fd, meta.dev(), meta.ino()), "unlocked fd on same inode must report has_fd_flock=false");
+    assert!(has_fd_flock(me, locked_fd, file.path(), meta.dev(), meta.ino()), "locked fd must report has_fd_flock=true");
+    assert!(!has_fd_flock(me, unlocked_fd, file.path(), meta.dev(), meta.ino()), "unlocked fd on same inode must report has_fd_flock=false");
     assert!(process_name(me).is_some());
 
     // tcp_listen_ports finds our own listener on loopback.

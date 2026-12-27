@@ -1,22 +1,104 @@
-//! OS hooks for managed services: run-lock ownership, verified group/lock signaling,
+//! OS hooks and single shared ownership/eligibility policy for managed services:
+//! run-lock occupancy vs positive ownership, verified group/lock signaling,
 //! TCP health probes, and declared-port occupancy checks.
 //!
-//! Ownership verification rechecks every target right before signaling:
-//! - While the recorded leader (`ProcessId { pid, started }`) still lives, its process group is ours.
-//! - While `run.lock` is held (`flock`), any live non-zombie process holding fd `RUN_LOCK_FD` (100)
-//!   on that exact `(dev, ino)` is ours.
-//! - A process with `run.lock` open on any other fd (e.g. a low-fd reader) is never signalled.
+//! Ownership verification separates occupancy (which blocks starting a second copy)
+//! from positive ownership (which authorizes signaling):
+//! - While the recorded leader (`ProcessId { pid, started }`) still lives, its own process and
+//!   verified members of its process group are ours.
+//! - While an EXCLUSIVE `flock(LOCK_EX)` is proven held on `run.lock`, any live non-zombie
+//!   process holding that exclusive flock at `RUN_LOCK_FD` (100) on that exact `(dev, ino)` is ours.
+//! - A shared `flock(LOCK_SH)` holder, low-fd opener, unlocked fd-100 opener, or stranger reusing
+//!   a dead leader's group is NEVER eligible for signaling.
 //! - In doubt (`uncertain == true`), nothing is signalled and no second copy is started.
+
+use super::ProcessId;
 
 /// Inherited file descriptor where the session holder places `run.lock` for service children.
 pub const RUN_LOCK_FD: i32 = 100;
+
+/// Observed occupancy of a service's `run.lock` file: separates occupancy (blocker) from positive ownership.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockOccupancy {
+    /// Lock file does not exist or `LOCK_EX | LOCK_NB` succeeded (free).
+    Free,
+    /// A shared (`LOCK_SH`) flock is held: occupies the lock (`may_run` blocker), NEVER eligible for signaling.
+    Shared,
+    /// An exclusive (`LOCK_EX`) flock is proven held on `(dev, ino)` (`LOCK_SH | LOCK_NB` returned `EWOULDBLOCK`).
+    Exclusive { dev: u64, ino: u64 },
+    /// Lock state could not be determined: fail closed (`may_run` blocker), NEVER eligible for signaling.
+    Uncertain,
+}
+
+impl LockOccupancy {
+    /// True when the lock blocks spawning a replacement instance (either exclusive or shared).
+    pub const fn is_held(self) -> bool {
+        matches!(self, Self::Shared | Self::Exclusive { .. })
+    }
+
+    /// True when the lock state itself could not be verified.
+    pub const fn is_uncertain(self) -> bool {
+        matches!(self, Self::Uncertain)
+    }
+
+    /// Returns `(dev, ino)` ONLY when an exclusive (`LOCK_EX`) flock is proven held.
+    pub const fn exclusive_id(self) -> Option<(u64, u64)> {
+        match self {
+            Self::Exclusive { dev, ino } => Some((dev, ino)),
+            Self::Free | Self::Shared | Self::Uncertain => None,
+        }
+    }
+}
+
+/// Snapshot of one observed process passed into the single shared eligibility predicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObservedProc {
+    pub pid: u32,
+    pub born: u64,
+    pub group: u32,
+    /// True iff this process holds the proven EXCLUSIVE `flock(LOCK_EX)` on `run.lock` at `RUN_LOCK_FD` (100).
+    /// Must be `false` for low-fd readers/lockers, unlocked fd-100 openers, and shared (`LOCK_SH`) holders.
+    pub holds_exclusive_lock_100: bool,
+}
+
+/// Single shared eligibility decision for service signaling used by production (`deckhand-serve`),
+/// simulation (`deckhand-engine::testing`), and proofs (`deckhand-core::services`).
+pub const fn eligible_for_signal(proc: ObservedProc, my_pid: u32, leader: Option<ProcessId>, leader_alive: bool, lock: LockOccupancy) -> bool {
+    if proc.pid <= 1 || proc.pid == my_pid || proc.born == 0 {
+        return false;
+    }
+    if leader_alive
+        && let Some(l) = leader
+        && l.pid > 1
+        && l.started != 0
+        && ((proc.pid == l.pid && proc.born == l.started) || (proc.group == l.pid && proc.pid != l.pid))
+    {
+        return true;
+    }
+    matches!(lock, LockOccupancy::Exclusive { .. }) && proc.holds_exclusive_lock_100
+}
+
+/// Single shared eligibility decision for daemonization port ownership (`service_port_held`):
+/// returns `true` iff `proc` belongs to this service (non-reused leader group or exclusive fd-100 lock holder).
+pub const fn owns_service_port(proc: ObservedProc, my_pid: u32, leader: Option<ProcessId>, leader_reused: bool, lock: LockOccupancy) -> bool {
+    if proc.pid <= 1 || proc.pid == my_pid || proc.born == 0 {
+        return false;
+    }
+    let in_own_group = !leader_reused
+        && match leader {
+            Some(l) if l.pid > 1 && l.started != 0 => (proc.pid == l.pid && proc.born == l.started) || (proc.group == l.pid && proc.born >= l.started),
+            _ => false,
+        };
+    let holds_lock = matches!(lock, LockOccupancy::Exclusive { .. }) && proc.holds_exclusive_lock_100;
+    in_own_group || holds_lock
+}
 
 /// What an inspection or verified signal pass observed for a service instance.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ServiceProcess {
     /// The recorded leader still lives with its exact recorded start time.
     pub leader_alive: bool,
-    /// Some process currently holds `flock(LOCK_EX)` on `run.lock`.
+    /// Some process currently holds `flock` (exclusive or shared) on `run.lock`.
     pub lock_held: bool,
     /// True when the system could not prove the leader and lock are both gone (fail closed).
     pub uncertain: bool,

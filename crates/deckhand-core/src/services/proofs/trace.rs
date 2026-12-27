@@ -110,11 +110,12 @@ fn feed(m: &mut Machine, ev: Event, f: Facts, mutant: Option<Mutant>, depth: u8)
     }
     if fx.contains(Effects::CLEANUP) {
         if matches!(mutant, Some(Mutant::SpawnBesidePrev)) {
-            m.prev = true;
-            m.live = true;
+            // Deliberately drop the Draining fence and start a live generation without proving the old group gone!
+            m.slot = crate::services::GenerationSlot::Vacant;
+            let _ = m.step(Event::Start, f);
             return;
         }
-        feed(m, Event::GroupGone { generation: m.prev_gen }, f, mutant, depth + 1);
+        feed(m, Event::GroupGone { generation: m.active_gen() }, f, mutant, depth + 1);
     }
     if fx.contains(Effects::SPAWN) {
         feed(m, Event::Spawned { hash: APPROVED, generation: m.generation }, f, mutant, depth + 1);
@@ -143,20 +144,20 @@ fn replay_trace(mut states: Vec<ItfStep>, mutant: Option<Mutant>) -> Result<BTre
             "start" => feed(&mut m, Event::Start, f, mutant, 0),
             "stop" => feed(&mut m, Event::Stop, f, mutant, 0),
             "health_ok" => {
-                let generation = m.generation;
+                let generation = m.active_gen();
                 feed(&mut m, Event::HealthOk { generation }, f, mutant, 0);
             }
             "crash" => {
-                let generation = m.generation;
+                let generation = m.active_gen();
                 feed(&mut m, Event::Exited { exit: Some(Exit::Code(1)), port_held: false, generation }, f, mutant, 0);
             }
             "stop_done" => {
-                if m.live {
-                    let generation = m.generation;
+                if m.is_live() {
+                    let generation = m.active_gen();
                     feed(&mut m, Event::Exited { exit: Some(Exit::Signal(15)), port_held: false, generation }, f, mutant, 0);
                 }
-                if m.prev {
-                    let prev_gen = m.prev_gen;
+                if m.is_prev() {
+                    let prev_gen = m.active_gen();
                     feed(&mut m, Event::GroupGone { generation: prev_gen }, f, mutant, 0);
                 }
             }
@@ -185,11 +186,9 @@ fn replay_trace(mut states: Vec<ItfStep>, mutant: Option<Mutant>) -> Result<BTre
                 kept.stopped_by_user = m.stopped_by_user;
                 kept.restarts = m.restarts;
                 kept.last_exit = m.last_exit;
-                kept.live = m.live;
-                kept.inst_hash = m.inst_hash;
-                kept.prev = m.prev;
+                kept.slot = m.slot.clone();
+                kept.desired = m.desired;
                 kept.generation = m.generation;
-                kept.prev_gen = m.prev_gen;
                 m = kept;
                 let claim = match cur.ev.as_str() {
                     "boot_claimed" => Claim::Claimed,
@@ -201,14 +200,15 @@ fn replay_trace(mut states: Vec<ItfStep>, mutant: Option<Mutant>) -> Result<BTre
             }
             "stop_all" => {
                 feed(&mut m, Event::StopAll, f, mutant, 0);
-                if m.live {
-                    let generation = m.generation;
+                if m.is_live() {
+                    let generation = m.active_gen();
                     feed(&mut m, Event::Exited { exit: None, port_held: false, generation }, f, mutant, 0);
                 }
-                if m.prev {
-                    let prev_gen = m.prev_gen;
+                if m.is_prev() {
+                    let prev_gen = m.active_gen();
                     feed(&mut m, Event::GroupGone { generation: prev_gen }, f, mutant, 0);
                 }
+                m.shutting_down = false;
             }
             other => return Err(format!("step {i}: unknown Quint event {other:?}")),
         }
@@ -216,13 +216,20 @@ fn replay_trace(mut states: Vec<ItfStep>, mutant: Option<Mutant>) -> Result<BTre
         if let Err(why) = m.check() {
             return Err(format!("step {i} ({}): Machine::check failed: {why}", cur.ev));
         }
-        let got_status = status_name(m.status);
-        let got_intent = intent_name(m.status, m.intent);
+        let got_status = status_name(m.status());
+        let got_intent = intent_name(m.status(), m.stop_intent());
         let want_intent = if cur.status == "Stopping" { cur.intent.as_str() } else { "None" };
-        if got_status != cur.status || got_intent != want_intent || m.live != cur.live || m.prev != cur.prev || m.stopped_by_user != cur.stopped_by_user {
+        if got_status != cur.status || got_intent != want_intent || m.is_live() != cur.live || m.is_prev() != cur.prev || m.stopped_by_user != cur.stopped_by_user {
             return Err(format!(
                 "step {i} ({}): code has {got_status}/{got_intent} live={} prev={} stopped={}; Quint model has {}/{want_intent} live={} prev={} stopped={}",
-                cur.ev, m.live, m.prev, m.stopped_by_user, cur.status, cur.live, cur.prev, cur.stopped_by_user
+                cur.ev,
+                m.is_live(),
+                m.is_prev(),
+                m.stopped_by_user,
+                cur.status,
+                cur.live,
+                cur.prev,
+                cur.stopped_by_user
             ));
         }
     }

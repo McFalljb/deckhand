@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use deckhand_core::engine::io::{PortBusy, ProcessId, RUN_LOCK_FD, ServiceProcess, ServiceSignal};
+use deckhand_core::engine::io::{LockOccupancy, ObservedProc, PortBusy, ProcessId, RUN_LOCK_FD, ServiceProcess, ServiceSignal, eligible_for_signal, owns_service_port};
 use deckhand_os::process::{self, Life, has_fd_flock, life, process_name, signal_fd_flock_holder, signal_verified, tcp_listen_ports};
 use deckhand_protocol::error::Refusal;
 use rustix::{
@@ -62,25 +62,20 @@ pub fn service_port_held(lock: &Path, leader: Option<ProcessId>, ports: &[u16]) 
         return false;
     }
     let my_pid = std::process::id();
-    let lock_id = match check_lock(lock) {
-        LockState::Held { dev, ino } => Some((dev, ino)),
-        LockState::Free | LockState::Uncertain => None,
-    };
+    let lock_state = check_lock(lock);
+    let lock_id = lock_state.exclusive_id();
     let Ok(all) = process::all() else {
         return false;
     };
     // If a different process has already reused `leader.pid` (different `born`), no group member of `leader` can exist.
     let leader_reused = leader.is_some_and(|l| all.iter().any(|p| p.pid == l.pid && (l.started == 0 || p.born != l.started)));
     for p in all {
-        if p.pid <= 1 || p.pid == my_pid {
-            continue;
-        }
         let Some(pid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw) else {
             continue;
         };
-        let in_own_group = !leader_reused && leader.is_some_and(|l| l.pid > 1 && l.started != 0 && p.group == l.pid && p.born >= l.started);
-        let holds_lock = lock_id.is_some_and(|(dev, ino)| has_fd_flock(pid, RUN_LOCK_FD, dev, ino));
-        if !in_own_group && !holds_lock {
+        let holds_exclusive_lock_100 = lock_id.is_some_and(|(dev, ino)| has_fd_flock(pid, RUN_LOCK_FD, lock, dev, ino));
+        let obs = ObservedProc { pid: p.pid, born: p.born, group: p.group, holds_exclusive_lock_100 };
+        if !owns_service_port(obs, my_pid, leader, leader_reused, lock_state) {
             continue;
         }
         if tcp_listen_ports(pid).iter().any(|(listen_port, _)| ports.contains(listen_port)) {
@@ -90,34 +85,38 @@ pub fn service_port_held(lock: &Path, leader: Option<ProcessId>, ports: &[u16]) 
     false
 }
 
-enum LockState {
-    Free,
-    Held { dev: u64, ino: u64 },
-    Uncertain,
-}
-
-fn check_lock(path: &Path) -> LockState {
+fn check_lock(path: &Path) -> LockOccupancy {
     let fd = match open(path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty()) {
         Ok(fd) => fd,
-        Err(Errno::NOENT) => return LockState::Free,
-        Err(_) => return LockState::Uncertain,
+        Err(Errno::NOENT) => return LockOccupancy::Free,
+        Err(_) => return LockOccupancy::Uncertain,
     };
-    match flock(&fd, FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => {
-            let _ = flock(&fd, FlockOperation::Unlock);
-            LockState::Free
-        }
+    // Probe `LOCK_SH | LOCK_NB` first: fails with `EWOULDBLOCK` iff an EXCLUSIVE (`LOCK_EX`) flock is held.
+    match flock(&fd, FlockOperation::NonBlockingLockShared) {
         Err(Errno::WOULDBLOCK) => match fstat(&fd) {
             Ok(st) => {
                 #[cfg(target_os = "macos")]
                 let dev = u64::from(st.st_dev.cast_unsigned());
                 #[cfg(not(target_os = "macos"))]
                 let dev = st.st_dev;
-                LockState::Held { dev, ino: st.st_ino }
+                LockOccupancy::Exclusive { dev, ino: st.st_ino }
             }
-            Err(_) => LockState::Uncertain,
+            Err(_) => LockOccupancy::Uncertain,
         },
-        Err(_) => LockState::Uncertain,
+        Ok(()) => {
+            // No exclusive flock is held. Release our shared probe and test `LOCK_EX | LOCK_NB`
+            // to distinguish `Free` from a `Shared` (`LOCK_SH`) blocker.
+            let _ = flock(&fd, FlockOperation::Unlock);
+            match flock(&fd, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => {
+                    let _ = flock(&fd, FlockOperation::Unlock);
+                    LockOccupancy::Free
+                }
+                Err(Errno::WOULDBLOCK) => LockOccupancy::Shared,
+                Err(_) => LockOccupancy::Uncertain,
+            }
+        }
+        Err(_) => LockOccupancy::Uncertain,
     }
 }
 
@@ -139,21 +138,19 @@ pub fn inspect(lock: &Path, leader: Option<ProcessId>) -> Result<ServiceProcess,
     let (leader_pid, l_life) = leader_life(leader);
     let leader_alive = l_life == Life::Runs;
     let lock_state = check_lock(lock);
-    let (lock_held, lock_id) = match lock_state {
-        LockState::Free => (false, None),
-        LockState::Held { dev, ino } => (true, Some((dev, ino))),
-        LockState::Uncertain => (false, None),
-    };
-    let uncertain = l_life == Life::Unknown || matches!(lock_state, LockState::Uncertain);
-    let held_by = describe_holder(leader_pid, leader_alive, lock_id, uncertain);
+    let lock_held = lock_state.is_held();
+    let uncertain = l_life == Life::Unknown || lock_state.is_uncertain();
+    let held_by = describe_holder(lock, leader_pid, leader_alive, lock_state, uncertain);
     Ok(ServiceProcess { leader_alive, lock_held, uncertain, signaled: 0, held_by })
 }
 
-/// Rechecks ownership immediately before each identity-bound signal and signals only verified owned targets:
-/// - While `leader` still lives with its exact recorded start time, signals its process group via `signal_verified`.
-/// - While `run.lock` is held, signals live non-zombie processes holding an inherited exclusive `flock` at
-///   `RUN_LOCK_FD` (100) on that exact `(dev, ino)` via `signal_fd_flock_holder`.
-/// - Never signals a low-fd reader, an unlocked fd-100 opener, a stranger reusing a pgid, PID 1, or this process.
+/// Rechecks ownership immediately before each identity-bound signal using the single shared
+/// `eligible_for_signal` predicate:
+/// - While `leader` still lives with its exact recorded start time, signals its verified group via `signal_verified`.
+/// - While an EXCLUSIVE `flock(LOCK_EX)` is proven held on `run.lock`, signals live non-zombie processes holding
+///   that exclusive flock at `RUN_LOCK_FD` (100) via `signal_fd_flock_holder`.
+/// - Never signals a shared (`LOCK_SH`) holder, low-fd reader, unlocked fd-100 opener, stranger reusing a pgid,
+///   PID 1, or this process.
 pub fn signal(lock: &Path, leader: Option<ProcessId>, sig: ServiceSignal) -> Result<ServiceProcess, Refusal> {
     let raw_sig = match sig {
         ServiceSignal::Term => libc::SIGTERM,
@@ -172,27 +169,25 @@ pub fn signal(lock: &Path, leader: Option<ProcessId>, sig: ServiceSignal) -> Res
         signaled += 1;
     }
 
-    if let LockState::Held { dev, ino } = lock_state
+    if let LockOccupancy::Exclusive { dev, ino } = lock_state
         && let Ok(all) = process::all()
     {
         for p in all {
-            if p.pid <= 1 || p.pid == my_pid || p.born == 0 {
-                continue;
-            }
             if leader_alive && leader.is_some_and(|l| p.group == l.pid) {
                 continue;
             }
             let Some(pid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw) else {
                 continue;
             };
-            // Verify inherited exclusive flock at fd 100 on the exact lock `(dev, ino)` before signaling.
-            if !has_fd_flock(pid, RUN_LOCK_FD, dev, ino) {
+            let holds_exclusive_lock_100 = has_fd_flock(pid, RUN_LOCK_FD, lock, dev, ino);
+            let obs = ObservedProc { pid: p.pid, born: p.born, group: p.group, holds_exclusive_lock_100 };
+            if !eligible_for_signal(obs, my_pid, leader, false, lock_state) {
                 continue;
             }
-            if !matches!(check_lock(lock), LockState::Held { dev: d2, ino: i2 } if d2 == dev && i2 == ino) {
+            if check_lock(lock) != (LockOccupancy::Exclusive { dev, ino }) {
                 break;
             }
-            if signal_fd_flock_holder(pid, p.born, RUN_LOCK_FD, dev, ino, raw_sig).is_ok() {
+            if signal_fd_flock_holder(pid, p.born, RUN_LOCK_FD, lock, dev, ino, raw_sig).is_ok() {
                 signaled += 1;
             }
         }
@@ -212,12 +207,12 @@ pub fn signal(lock: &Path, leader: Option<ProcessId>, sig: ServiceSignal) -> Res
     Ok(after)
 }
 
-fn describe_holder(leader_pid: Option<Pid>, leader_alive: bool, lock_id: Option<(u64, u64)>, uncertain: bool) -> Option<String> {
+fn describe_holder(lock: &Path, leader_pid: Option<Pid>, leader_alive: bool, lock_state: LockOccupancy, uncertain: bool) -> Option<String> {
     if leader_alive && let Some(pid) = leader_pid {
         let name = process_name(pid).unwrap_or_else(|| "an unknown program".into());
         return Some(format!("it can't be stopped: held by {name} (pid {})", pid.as_raw_nonzero().get()));
     }
-    if let Some((dev, ino)) = lock_id {
+    if let LockOccupancy::Exclusive { dev, ino } = lock_state {
         let my_pid = std::process::id();
         if let Ok(all) = process::all() {
             for p in &all {
@@ -225,7 +220,7 @@ fn describe_holder(leader_pid: Option<Pid>, leader_alive: bool, lock_id: Option<
                     continue;
                 }
                 if let Some(pid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw)
-                    && has_fd_flock(pid, RUN_LOCK_FD, dev, ino)
+                    && has_fd_flock(pid, RUN_LOCK_FD, lock, dev, ino)
                 {
                     let name = process_name(pid).unwrap_or_else(|| "an unknown program".into());
                     return Some(format!("its run lock can't be freed: held by {name} (pid {})", p.pid));
@@ -233,6 +228,9 @@ fn describe_holder(leader_pid: Option<Pid>, leader_alive: bool, lock_id: Option<
             }
         }
         return Some("its run lock can't be freed: held by a process Deckhand can't see (another user's or external holder)".into());
+    }
+    if matches!(lock_state, LockOccupancy::Shared) {
+        return Some("its run lock is held with a shared lock by another program".into());
     }
     if uncertain {
         return Some("process state could not be verified".into());
@@ -499,5 +497,41 @@ mod tests {
         assert!(service_port_held(&lock_path, None, &[daemon_port]), "fd-100 flock holder listening on port must report owned");
         assert!(!service_port_held(&lock_path, None, &[unrelated_port]), "unrelated listener must remain false even while daemon runs");
         drop(unrelated);
+    }
+
+    #[test]
+    fn r2_3_signal_spares_shared_lock_fd100_holder_on_rw_descriptor() {
+        use std::io::{BufRead, BufReader};
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("run.lock");
+        let lock_str = lock_path.to_str().unwrap().to_owned();
+
+        // Process opens `run.lock` with `O_RDWR`, dups to fd 100, and acquires a SHARED (`LOCK_SH`) flock.
+        // `LOCK_SH` blocks `LOCK_EX` (so `inspect` reports `lock_held = true` / `may_run() = true`),
+        // but it is NOT an exclusive service lock and MUST NEVER be signalled!
+        let shared_script = format!(
+            "import os, fcntl, time, sys\n\
+             fd = os.open({lock_str:?}, os.O_RDWR | os.O_CREAT, 0o600)\n\
+             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)\n\
+             os.dup2(fd, {RUN_LOCK_FD})\n\
+             if fd != {RUN_LOCK_FD}: os.close(fd)\n\
+             sys.stdout.write('ready\\n'); sys.stdout.flush()\n\
+             time.sleep(15)\n"
+        );
+        let mut shared_holder =
+            Guard(Command::new("python3").args(["-c", &shared_script]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
+        {
+            let mut line = String::new();
+            BufReader::new(shared_holder.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "ready");
+        }
+
+        let before = inspect(&lock_path, None).unwrap();
+        assert!(before.lock_held && before.may_run(), "shared lock still occupies run.lock as a blocker: {before:?}");
+
+        let after = signal(&lock_path, None, ServiceSignal::Kill).unwrap();
+        assert_eq!(after.signaled, 0, "shared-lock fd-100 holder MUST NEVER be signalled: {after:?}");
+        assert!(shared_holder.0.try_wait().unwrap().is_none(), "shared-lock fd-100 holder must survive signal");
     }
 }

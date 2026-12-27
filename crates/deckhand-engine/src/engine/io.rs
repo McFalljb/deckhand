@@ -20,7 +20,7 @@ use deckhand_protocol::{
 use serde_json::{Map, Value};
 
 pub use self::programs::{BeganWith, Look, Looked, Run, UsersGit, UsersOwn};
-pub use self::service::{PortBusy, RUN_LOCK_FD, ServiceProcess, ServiceSignal};
+pub use self::service::{LockOccupancy, ObservedProc, PortBusy, RUN_LOCK_FD, ServiceProcess, ServiceSignal, eligible_for_signal, owns_service_port};
 use self::{
     files::Files,
     git::{Git, Ran},

@@ -28,31 +28,12 @@ use super::{
     spec::{self, ExternalPortOwner, SpecRead},
 };
 
+pub use crate::engine::io::{LockOccupancy, ObservedProc, eligible_for_signal, owns_service_port};
+
 /// Pure ownership decision rule (plan §3.11): a process belongs to this service iff
 /// either the verified leader still lives OR the process holds `run.lock` at `RUN_LOCK_FD` (100).
 pub const fn member_ours(leader_alive: bool, holds_lock_at_100: bool) -> bool {
     leader_alive || holds_lock_at_100
-}
-
-/// Pure production signal-target rule: returns `true` iff a live process `(proc_pid, proc_born, proc_group)`
-/// may be signalled for a service whose recorded leader is `leader` (alive iff `leader_alive`) and whose
-/// `run.lock` exclusive `flock` is held by this process at `RUN_LOCK_FD` iff `holds_flock_100`.
-/// Never selects PID 1, a process with unknown birth time, a stranger reusing a dead leader's group,
-/// a low-fd reader, or an unrelated process that opened `run.lock` at fd 100 without holding its flock.
-pub const fn signal_target_ours(proc_pid: u32, proc_born: u64, proc_group: u32, leader: Option<(u32, u64)>, leader_alive: bool, holds_flock_100: bool) -> bool {
-    if proc_pid <= 1 || proc_born == 0 {
-        return false;
-    }
-    if holds_flock_100 {
-        return true;
-    }
-    if !leader_alive {
-        return false;
-    }
-    match leader {
-        Some((lpid, lborn)) if lpid > 1 && lborn != 0 => (proc_pid == lpid && proc_born == lborn) || (proc_group == lpid && proc_pid != lpid),
-        _ => false,
-    }
 }
 
 /// Fail-closed check for whether a previous instance may still be running (no second start, no `GroupGone`).

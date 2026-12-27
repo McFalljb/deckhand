@@ -644,15 +644,45 @@ impl Worker {
     }
 }
 
-fn synthetic_service_port_held(world: &World, lock_path: &str, leader: Option<ProcessId>, ports: &[u16]) -> bool {
+fn synthetic_lock_occupancy(world: &World, lock_path: &str) -> crate::engine::io::LockOccupancy {
+    use crate::engine::io::LockOccupancy;
+    if world.cant_tell || world.services.uncertain.contains(lock_path) {
+        return LockOccupancy::Uncertain;
+    }
     let entry = world.services.locks.get(lock_path);
+    let holder_holds_lock = world
+        .holder
+        .ran
+        .iter()
+        .any(|r| r.runs && !world.services.closed_lock_fd.contains(&r.key) && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path));
+    let fd_holder = entry.is_some_and(|e| e.processes.iter().any(|p| p.holds_lock_fd));
+    let external = entry.is_some_and(|e| e.external_lock_holder.is_some());
+    if holder_holds_lock || fd_holder || external { LockOccupancy::Exclusive { dev: 1, ino: 1 } } else { LockOccupancy::Free }
+}
+
+fn synthetic_service_port_held(world: &World, lock_path: &str, leader: Option<ProcessId>, ports: &[u16]) -> bool {
+    use crate::engine::io::{ObservedProc, owns_service_port};
+    let lock_state = synthetic_lock_occupancy(world, lock_path);
+    let entry = world.services.locks.get(lock_path);
+    let leader_reused = leader.is_some_and(|l| entry.is_some_and(|e| e.processes.iter().any(|p| p.id.pid == l.pid && (l.started == 0 || p.id.started != l.started))));
     for &port in ports {
         let Some(PortBusy::Held { pid: Some(owner_pid), .. }) = world.services.port_owners.get(&port) else {
             continue;
         };
-        let owned_in_entry = entry.is_some_and(|e| e.processes.iter().any(|p| !p.stranger && p.id.pid == *owner_pid && (p.holds_lock_fd || leader.is_some_and(|l| l.pid > 1 && p.group == l.pid))));
-        let owned_in_holder =
-            world.holder.ran.iter().any(|r| r.runs && r.id().pid == *owner_pid && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path));
+        let owned_in_entry = entry.is_some_and(|e| {
+            e.processes.iter().any(|p| {
+                p.id.pid == *owner_pid
+                    && !p.stranger
+                    && owns_service_port(ObservedProc { pid: p.id.pid, born: p.id.started, group: p.group, holds_exclusive_lock_100: p.holds_lock_fd }, 0, leader, leader_reused, lock_state)
+            })
+        });
+        let owned_in_holder = world.holder.ran.iter().any(|r| {
+            let pid = r.id();
+            let holds_lock = !world.services.closed_lock_fd.contains(&r.key) && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path);
+            r.runs
+                && pid.pid == *owner_pid
+                && owns_service_port(ObservedProc { pid: pid.pid, born: pid.started, group: pid.pid, holds_exclusive_lock_100: holds_lock }, 0, leader, leader_reused, lock_state)
+        });
         if owned_in_entry || owned_in_holder {
             return true;
         }
@@ -661,7 +691,8 @@ fn synthetic_service_port_held(world: &World, lock_path: &str, leader: Option<Pr
 }
 
 fn synthetic_service_inspect(world: &World, lock_path: &str, leader: Option<ProcessId>) -> ServiceProcess {
-    if world.cant_tell || world.services.uncertain.contains(lock_path) {
+    let lock_state = synthetic_lock_occupancy(world, lock_path);
+    if lock_state.is_uncertain() {
         return ServiceProcess { leader_alive: false, lock_held: false, uncertain: true, signaled: 0, held_by: Some("process state could not be verified".into()) };
     }
     let entry = world.services.locks.get(lock_path);
@@ -675,7 +706,7 @@ fn synthetic_service_inspect(world: &World, lock_path: &str, leader: Option<Proc
         .any(|r| r.runs && !world.services.closed_lock_fd.contains(&r.key) && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path));
     let fd_holder = entry.and_then(|e| e.processes.iter().find(|p| p.holds_lock_fd));
     let external = entry.and_then(|e| e.external_lock_holder.as_ref());
-    let lock_held = holder_holds_lock || fd_holder.is_some() || external.is_some();
+    let lock_held = lock_state.is_held();
     let held_by = if leader_alive {
         let pid = leader.map_or(0, |l| l.pid);
         let name = entry.and_then(|e| e.processes.iter().find(|p| Some(p.id) == leader).map(|p| p.name.as_str())).unwrap_or("service");
@@ -693,13 +724,16 @@ fn synthetic_service_inspect(world: &World, lock_path: &str, leader: Option<Proc
 }
 
 fn synthetic_service_signal(world: &mut World, lock_path: &str, leader: Option<ProcessId>, signal: ServiceSignal) -> ServiceProcess {
-    if world.cant_tell || world.services.uncertain.contains(lock_path) {
+    use crate::engine::io::{ObservedProc, eligible_for_signal};
+    let lock_state = synthetic_lock_occupancy(world, lock_path);
+    if lock_state.is_uncertain() {
         return ServiceProcess { leader_alive: false, lock_held: false, uncertain: true, signaled: 0, held_by: Some("process state could not be verified".into()) };
     }
     let before = synthetic_service_inspect(world, lock_path, leader);
     let mut signaled = 0;
     if before.leader_alive
         && let Some(l) = leader
+        && eligible_for_signal(ObservedProc { pid: l.pid, born: l.started, group: l.pid, holds_exclusive_lock_100: false }, 0, leader, true, lock_state)
     {
         world.services.signals.push((lock_path.to_owned(), l.pid, signal));
         signaled += 1;
@@ -707,53 +741,41 @@ fn synthetic_service_signal(world: &mut World, lock_path: &str, leader: Option<P
         if !ignores {
             world.holder.is_killed(l);
         }
-        if let Some(entry) = world.services.locks.get_mut(lock_path) {
-            entry.processes.retain(|p| {
-                let in_group = p.group == l.pid || p.id == l;
-                if !in_group {
-                    return true;
-                }
-                assert!(!p.stranger, "stranger process {:?} in reused group {} was signalled", p.id, l.pid);
-                signal == ServiceSignal::Term && p.ignores_term
-            });
+    }
+    if let Some(entry) = world.services.locks.get_mut(lock_path) {
+        let mut to_signal = Vec::new();
+        entry.processes.retain(|p| {
+            let obs = ObservedProc { pid: p.id.pid, born: p.id.started, group: p.group, holds_exclusive_lock_100: p.holds_lock_fd };
+            if !eligible_for_signal(obs, 0, leader, before.leader_alive, lock_state) {
+                return true;
+            }
+            assert!(!p.stranger, "stranger process {:?} was signalled", p.id);
+            to_signal.push(p.id.pid);
+            signal == ServiceSignal::Term && p.ignores_term
+        });
+        for pid in to_signal {
+            world.services.signals.push((lock_path.to_owned(), pid, signal));
+            signaled += 1;
         }
     }
-    if before.lock_held {
-        if let Some(entry) = world.services.locks.get_mut(lock_path) {
-            let mut to_signal = Vec::new();
-            entry.processes.retain(|p| {
-                if !p.holds_lock_fd {
-                    return true;
-                }
-                assert!(!p.stranger, "stranger process {:?} was signalled as lock holder", p.id);
-                to_signal.push(p.id.pid);
-                signal == ServiceSignal::Term && p.ignores_term
-            });
-            for pid in to_signal {
-                world.services.signals.push((lock_path.to_owned(), pid, signal));
-                signaled += 1;
-            }
-        }
-        // Also signal any running holder service child that holds this lock_path (e.g. after core restart with dead holder).
-        let matching_holder: Vec<ProcessId> = world
-            .holder
-            .ran
-            .iter()
-            .filter(|r| {
-                r.runs
-                    && !world.services.closed_lock_fd.contains(&r.key)
-                    && Some(r.id()) != leader
-                    && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path)
-            })
-            .map(|r| r.id())
-            .collect();
-        for pid in matching_holder {
-            world.services.signals.push((lock_path.to_owned(), pid.pid, signal));
-            signaled += 1;
-            let ignores = signal == ServiceSignal::Term && world.services.ignores_term.contains(&pid);
-            if !ignores {
-                world.holder.is_killed(pid);
-            }
+    // Also signal any running holder service child that holds this lock_path (e.g. after core restart with dead holder).
+    let matching_holder: Vec<ProcessId> = world
+        .holder
+        .ran
+        .iter()
+        .filter(|r| {
+            let pid = r.id();
+            let holds_lock = !world.services.closed_lock_fd.contains(&r.key) && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path);
+            r.runs && Some(pid) != leader && eligible_for_signal(ObservedProc { pid: pid.pid, born: pid.started, group: pid.pid, holds_exclusive_lock_100: holds_lock }, 0, leader, false, lock_state)
+        })
+        .map(|r| r.id())
+        .collect();
+    for pid in matching_holder {
+        world.services.signals.push((lock_path.to_owned(), pid.pid, signal));
+        signaled += 1;
+        let ignores = signal == ServiceSignal::Term && world.services.ignores_term.contains(&pid);
+        if !ignores {
+            world.holder.is_killed(pid);
         }
     }
     let mut after = synthetic_service_inspect(world, lock_path, leader);

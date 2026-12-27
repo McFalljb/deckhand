@@ -19,8 +19,11 @@ use deckhand_protocol::{command::automation::ServiceRow, id::ServiceId, table::T
 pub use self::{
     approve::{Approved, Observed, Owner, Record, approve_plugin_service, hash_short, lookup, port_conflict, record_disk_look, reserved_ports, row_for, spec_hash, total_count},
     health::{STOP_ALL_WAIT, backoff_ms},
-    owns::{may_run, member_ours, signal_target_ours},
-    run::{Claim, Effects, Event, Facts, HolderState, Life, LifePhase, Machine, StartReason, Status, StepRefusal, StopIntent, Why, is_stopping, stop_all, stop_plugin_services},
+    owns::{LockOccupancy, ObservedProc, eligible_for_signal, may_run, member_ours, owns_service_port},
+    run::{
+        Claim, DesiredAction, Effects, Event, Facts, GenerationSlot, HolderState, Life, LifePhase, Machine, StartReason, Status, StepRefusal, StopIntent, Why, is_stopping, stop_all,
+        stop_plugin_services,
+    },
     spec::{
         CommandLine, ExternalPortOwner, Image, ParsedSpec, PortConflict, SERVICES_MAX, Secrets, SpecRead, capture_spec_image, from_spec, launch_argv, launch_env, lock_path, log_path, parse, parse_id,
         plugin_id, port_busy_note, program_candidates, read_spec_file, resolve_cwd, resolve_on_disk, service_dir, services_dir, shell_is_posix, slug_of, slug_ok, spec_path, user_id, write_spec_file,
@@ -60,6 +63,8 @@ state! {
         booted: Live<(), bool>,
         /// Shared hard deadline for `stop_all` during graceful core shutdown (12 s budget).
         stop_all_deadline: Live<(), Moment>,
+        /// True while `stop_all` is enrolling the batch; prevents an idle service from clearing the batch early.
+        stop_all_enrolling: Live<(), bool>,
         /// In-flight `service.delete` reservations blocking concurrent starts, saves, and duplicate deletes.
         deleting: Live<ServiceId, ()>,
         /// Abandoned `service.delete` reservations waiting for `DeleteFilesWork` to finish before release.

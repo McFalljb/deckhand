@@ -366,11 +366,7 @@ pub fn check(model: &Model) {
 }
 
 pub(super) fn is_deleting(model: &Model, id: &ServiceId) -> bool {
-    model[Services].deleting.get(id).is_some()
-        || model[Services]
-            .runtime
-            .get(id)
-            .is_some_and(|rt| rt.machine.pending_delete || rt.machine.deleted || (rt.machine.status == super::run::Status::Stopping && rt.machine.intent == super::run::StopIntent::Delete))
+    model[Services].deleting.get(id).is_some() || model[Services].runtime.get(id).is_some_and(|rt| rt.machine.deleted || rt.machine.desired == super::run::DesiredAction::Delete)
 }
 
 fn in_flight_creates(model: &Model) -> usize {

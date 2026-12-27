@@ -100,7 +100,7 @@ export function shownMods(mods, query, filter) {
 export const shortHash = (hash) => (hash ?? "").slice(0, 8);
 
 /** What a new version has to be told apart by. @param {Mod} mod */
-export const versionOf = (mod) => `${mod.plugin} ${mod.package} ${mod.approved ?? ""}`;
+export const versionOf = (mod) => JSON.stringify([mod.plugin, mod.package, mod.approved, mod.state, mod.archived, mod.can_revert]);
 
 // ---- what it may do ----
 

@@ -1,7 +1,11 @@
 // What the panel makes of git's word on a checkout (`window/src/git/`): no elements and nothing asked.
 
-import { ago, isWorking } from "../sidebar/model.js";
+import { ago } from "../../lib/words.js";
 import { withinDir } from "./model.js";
+
+// Goes with the old core when the IDE moves.
+const isWaiting = (s) => !!s.waiting || (s.quick === "waiting" && !s.question);
+const isWorking = (s) => !isWaiting(s) && (!!s.working || s.quick === "running");
 
 /**
  * How a checkout stands, as `look({ type: "git_state" })` has it. `seen` goes back to the window with whatever is

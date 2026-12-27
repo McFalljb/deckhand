@@ -14,8 +14,13 @@ export const REPO = `${ROOT}../../`;
 export const EXAMPLES = `${REPO}examples/mods`;
 export const read = (path: string) => readFileSync(path, "utf8");
 
-/** Of the old core, which the examples are still written for: the arguments each takes. */
-export const COMMANDS = new Map([...read(`${REPO}src/core/command_table.odin`).matchAll(/^\t\{type = "([\w.]+)", (?:args = "([^"]*)", )?.*who = \.\w+[,}]/gm)].map(([, type, args = ""]) => [type, args.split(", ").map((arg) => arg.replace("?", ""))]));
+/** Only the legacy examples need the old command table. Loading the shared UI harness must not read it. */
+let table: Map<string, string[]>;
+const commands = () => table ??= new Map([...read(`${REPO}src/core/command_table.odin`).matchAll(/^\t\{type = "([\w.]+)", (?:args = "([^"]*)", )?.*who = \.\w+[,}]/gm)].map(([, type, args = ""]) => [type, args.split(", ").map((arg) => arg.replace("?", ""))]));
+export const COMMANDS = {
+  get size() { return commands().size; },
+  get(type: string) { return commands().get(type); },
+};
 
 // ---- the window ----
 

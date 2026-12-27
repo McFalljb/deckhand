@@ -3,29 +3,14 @@
 
 export { ago } from "../../lib/words.js";
 
-/**
- * A harness by its name on the wire: its icon, its name and its ink. No agent has the inks of a warning
- * or of a failure, which are for what needs the user.
- * @type {Record<string, [string, string, "accent" | "info" | "success" | "link" | "primary" | "secondary"]>}
- */
-const HARNESSES = {
-  pi: ["pi", "pi", "info"],
-  claude: ["claude", "Claude Code", "accent"],
-  codex: ["codex", "Codex", "success"],
-  agy: ["antigravity", "Antigravity", "link"],
-  copilot: ["copilot", "Copilot", "primary"],
-  files: ["folder", "Files", "secondary"],
-  browser: ["browser", "Browser", "secondary"],
-  terminal: ["terminal", "Terminal", "secondary"],
-};
+export const machineOf = (id) => id.split("@")[1] ?? "";
 
-/** The icon, the name and the ink of what runs in a session, open or saved. */
-export const harness = (session) => HARNESSES[session.harness ?? session.agent] ?? HARNESSES.terminal;
-
-/** The orders the core sorts by (`set_sort`): values, labels. @type {[string[], string[]]} */
+/** @import { SessionRow, ProjectRow, MachineRow, WorktreeRow } from "../../lib/protocol.gen.js" */
+export const pinned = (one) => one.pinned !== undefined;
+export const harness = (one) => one.runs;
+export const titleOf = (one) => one.title || "Untitled session";
+/** @type {[string[], string[]]} */
 export const SORTS = [["recent", "name", "created", "attention"], ["Recent", "Name", "Created", "Needs you"]];
-
-export const titleOf = (session) => session.title || "Untitled session";
 
 /** Whether every word is in one of the texts. */
 export function matches(query, ...texts) {
@@ -36,37 +21,20 @@ export function matches(query, ...texts) {
 
 // ---- open sessions ----
 
-/** `quick` counts some questions as waits; a question alone is none. */
-export const isWaiting = (s) => !!s.waiting || (s.quick === "waiting" && !s.question);
-export const isWorking = (s) => !isWaiting(s) && (!!s.working || s.quick === "running");
-
-/**
- * What a session's pill says, the most urgent first.
- * @returns {["neutral" | "accent" | "success" | "warning" | "danger" | "info", string]}
- */
+export const isWaiting = (s) => s.mark === "waiting";
+export const isWorking = (s) => s.mark === "working";
+export const isAsking = (s, online = true) => online && (isWaiting(s) || s.mark === "question");
+export const isUrgent = (s, online = true) => online && (isWaiting(s) || s.mark === "error");
+export const needsUser = (s, online = true) => isAsking(s, online) || isUrgent(s, online);
+/** @type {Record<import("../../lib/protocol.gen.js").Mark, [import("../modals/parts.js").Tone, string]>} */
+const MARKS = { waiting: ["warning", "Waiting"], error: ["danger", "Error"], question: ["info", "Question"], working: ["success", "Running"], exited: ["neutral", "Exited"], unseen: ["accent", "Unread"], quiet: ["neutral", "Idle"] };
+/** @returns {[import("../modals/parts.js").Tone, string]} */
 export function statusOf(s, online = true) {
   if (!online) return ["neutral", "Offline"];
-  if (isWaiting(s)) return ["warning", "Waiting"];
-  if (s.error) return ["danger", "Error"];
-  if (s.question) return ["info", "Question"];
-  if (isWorking(s)) return ["success", "Running"];
-  if (s.unseen) return ["accent", s.done ? "Finished" : "Unread"];
-  if (s.quick === "exited") return ["neutral", "Exited"];
-  return ["neutral", s.done ? "Done" : "Idle"];
+  if (["quiet", "unseen"].includes(s.mark) && s.agent?.activity.after === "finished") return s.unseen ? ["accent", "Finished"] : ["neutral", "Done"];
+  return MARKS[s.mark === "quiet" && s.unseen ? "unseen" : s.mark];
 }
-
-/** What a row is marked with: only what waits for the user, runs or went wrong. An idle or a finished one says nothing. */
-const MARKED = new Set(["Waiting", "Error", "Question", "Running"]);
-export function markOf(s, online = true) {
-  const status = statusOf(s, online);
-  return MARKED.has(status[1]) ? status : null;
-}
-
-/** A session's number, for the ids of its buttons: each machine counts its own. */
-export const sessionKey = ({ machine, id }) => (machine ? `m${machine}-${id}` : String(id));
-
-/** Whether a row has the `!`: it waits for the user, or asked something. */
-export const isAsking = (s, online = true) => online && (isWaiting(s) || !!s.question);
+export const markOf = (s, online = true) => online && (needsUser(s) || isWorking(s)) ? statusOf(s) : null;
 
 /** The status in a sentence, for the menu of a session. */
 const REASONS = {
@@ -83,45 +51,21 @@ const REASONS = {
 };
 export const reasonOf = (s, online = true) => REASONS[statusOf(s, online)[1]];
 
-/** Whose projects the lists are of: `all`, or a machine's number (0 is this one). */
-const onMachine = (row, machine) => machine === "all" || (row.machine ?? 0) === machine;
-
-/** A project's name, as the core tells two of the same name apart. */
-export const projectName = (project) => project.name || project.display || project.label?.split("/").findLast(Boolean) || "Project";
-
-/**
- * Projects by id, each with its name, whether it is Chats, and its Dry Dock.
- * @param {readonly any[]} [items]
- * @param {readonly any[]} [docks]
- * @returns {Map<number, any>}
- */
-export function placesOf(items = [], docks = []) {
-  const dockOf = new Map(docks.filter((dock) => dock.project > 0).map((dock) => [dock.project, dock]));
-  return new Map(
-    items.map((project) => {
-      const [chats, dock] = [project.group === "chats", dockOf.get(project.id)];
-      return [project.id, { project, chats, dock, name: chats ? "Chats" : (dock?.name ?? projectName(project)) }];
-    }),
-  );
+/** Each project, under its own machine-qualified id. */
+export function placesOf(projects = {}, docks = []) {
+  const byId = new Map(docks.map((dock) => [dock.project, dock]));
+  return new Map(Object.values(projects).map((project) => {
+    const dock = byId.get(project.project);
+    return [project.project, { project, dock, name: dock?.name ?? project.name }];
+  }));
 }
 
-/** Whether a session is shown though it is hidden: it waits for the user, or failed. */
-export const isUrgent = (s, online = true) => online && (isWaiting(s) || !!s.error);
-
-/**
- * The open sessions the filters leave. What was last heard of one that is not `online` is no wait and no work.
- * @param {{ open: readonly any[], places: Map<number, any>, machines: Map<number, any>, enabled: boolean, online: (s: any) => boolean, query: string, running?: boolean, waiting?: boolean, pinned?: boolean, hidden?: boolean }} given
- */
-export function shownSessions({ open, places, machines, enabled, online, query, running, waiting, pinned, hidden }) {
-  return open.filter(
-    (s) =>
-      !s.home &&
-      (enabled || !s.machine) &&
-      (!s.hidden || hidden || isUrgent(s, online(s))) &&
-      (!pinned || s.pinned) &&
-      (!(running || waiting) || (online(s) && ((running && isWorking(s)) || (waiting && isWaiting(s))))) &&
-      matches(query, titleOf(s), places.get(s.project)?.name ?? "Chats", s.cwd, machines.get(s.machine)?.name, harness(s)[1], statusOf(s, online(s))[1]),
-  );
+/** The open sessions the filters leave. Last known activity offline is no wait and no work. */
+export function shownSessions({ open, places, machines, online, query, running, waiting, pinned: only, hidden }) {
+  return open.filter((s) =>
+    (!s.hidden || hidden || isUrgent(s, online(s))) && (!only || pinned(s)) &&
+    (!(running || waiting) || (online(s) && ((running && isWorking(s)) || (waiting && isWaiting(s))))) &&
+    matches(query, titleOf(s), places.get(s.project)?.name ?? "Chats", s.folder, machines.get(machineOf(s.session))?.name, harness(s)[1], statusOf(s, online(s))[1]));
 }
 
 /** What a list can be narrowed to, in the words of its filter. @type {[("attention" | "running" | "waiting" | "pinned"), string][]} */
@@ -135,137 +79,95 @@ export function filterLabel(filter) {
   return on.length > 1 ? `${on[0]} +${on.length - 1}` : (on[0] ?? "");
 }
 
-/** Whether the user is what a session waits for: the first of the core's ranks. */
-export const needsUser = (s, online = true) => online && (s.attention_rank ? s.attention_rank === 1 : isAsking(s) || !!s.error);
-
-/** The sections of a machine, in their order: a key, and its name. */
 export const KINDS = [["sessions", "Sessions"], ["chats", "Chats"], ["docks", "Dry Docks"]];
 
-/** Which of them a session is in. One outside of any project is a chat. */
-function kindOf(s, places) {
-  const place = places.get(s.project);
-  return !place || place.chats ? "chats" : place.dock ? "docks" : "sessions";
-}
-
-/**
- * The open sessions as a tree: this Mac and then each other machine, with its sessions by their kind.
- * @param {{ open: readonly any[], places: Map<number, any>, machines: Map<number, any>, host: string }} given
- * @returns {{ machine: any, prefix: string, kinds: Record<string, any[]> }[]} `prefix`: what the keys of its parts start with, none for this Mac
- */
+/** Each remote id includes its machine. An unowned session with only files isn't a chat. */
 export function machineTree({ open, places, machines, host }) {
-  const all = [{ no: 0, name: host, label: "This Mac", status: "online" }, ...machines.values()];
-  const tree = new Map(all.map((machine) => [machine.no, { machine, prefix: machine.no ? `m${machine.no}-` : "", kinds: { sessions: [], chats: [], docks: [] } }]));
-  for (const s of open) if (!s.home) tree.get(s.machine ?? 0)?.kinds[kindOf(s, places)].push(s);
+  const all = [{ machine: "", name: host, state: "here" }, ...machines.values()];
+  const tree = new Map(all.map((machine) => [machine.machine, { machine, prefix: machine.machine ? `m${machine.machine}-` : "", kinds: { sessions: [], chats: [], docks: [] } }]));
+  for (const s of open) {
+    const kind = !s.project && s.main ? "chats" : places.get(s.project)?.dock || places.get(s.project)?.project.dock ? "docks" : "sessions";
+    tree.get(machineOf(s.session))?.kinds[kind].push(s);
+  }
   return [...tree.values()];
 }
 
-/** By the core's own ranks, which it sends for each order. */
-export const ranked = (sessions, by) => [...sessions].sort((a, b) => (a.sort_order?.[by] ?? a.id) - (b.sort_order?.[by] ?? b.id));
-const byPin = (a, b) => (a.pin_index ?? 0) - (b.pin_index ?? 0);
+const tier = (s, online = true) => !online ? 4 : needsUser(s, online) ? 1 : s.unseen || s.mark === "unseen" ? 2 : isWorking(s) ? 3 : 4;
+const byPin = (a, b) => (a.pinned ?? Infinity) - (b.pinned ?? Infinity);
+/**
+ * Prefer the core's ranks. Search also sees rows its list filters left out.
+ * @param {readonly SessionRow[]} rows
+ * @param {string} by
+ * @param {readonly string[]} [order]
+ * @param {(s: SessionRow) => boolean} [online]
+ */
+export function ranked(rows, by, order = [], online = () => true) {
+  const rank = new Map(order.map((id, i) => [id, i]));
+  const byRank = (s) => rank.get(s.session) ?? Infinity;
+  const recent = (a, b) => (b.used ?? b.created) - (a.used ?? a.created);
+  const sort = { name: (a, b) => titleOf(a).localeCompare(titleOf(b)), created: (a, b) => b.created - a.created, attention: (a, b) => tier(a, online(a)) - tier(b, online(b)) || recent(a, b) }[by] ?? recent;
+  return rows.toSorted((a, b) => byRank(a) - byRank(b) || sort(a, b));
+}
 
-/** What needs the user, as `attention_rank` numbers it from 1. */
+/** What needs the user, in order. */
 const TIERS = [["needs", "Needs you"], ["finished", "Finished"], ["working", "Working"], ["idle", "Idle"]];
-/** @typedef {{ key: string, title: string, rows: any[], project?: any }} Group */
+/** @typedef {{ key: string, title: string, rows: SessionRow[], project?: ProjectRow }} Group */
 
 /**
  * The sessions of one machine in their groups: by what needs the user, or the pinned and then the others, by
  * their project or in one group. `project`: whose heading it is, to act on.
- * @param {readonly any[]} rows
- * @param {{ attention: boolean, sort: string, grouped: boolean, places: Map<number, any>, prefix: string }} how
+ * @param {readonly SessionRow[]} rows
+ * @param {{ attention: boolean, sort: string, grouped: boolean, places: ReturnType<typeof placesOf>, prefix: string, v: import("../../lib/store.js").PanelViews, online?: (s: SessionRow) => boolean }} how
  * @returns {Group[]}
  */
-export function groupsOf(rows, { attention, sort, grouped, places, prefix }) {
+export function groupsOf(rows, { attention, sort, grouped, places, prefix, v, online = () => true }) {
   const some = (groups) => groups.filter((group) => group.rows.length > 0);
   if (attention) {
-    const all = ranked(rows, "attention");
-    return some(TIERS.map(([key, title], i) => ({ key: prefix + key, title, rows: all.filter((s) => (s.attention_rank ?? 4) === i + 1) })));
+    const all = ranked(rows, "attention", v.navigation?.attention, online);
+    return some(TIERS.map(([key, title], i) => ({ key: prefix + key, title, rows: all.filter((s) => tier(s, online(s)) === i + 1) })));
   }
   const groups = new Map();
-  for (const s of ranked(rows.filter((s) => !s.pinned), sort)) {
+  for (const s of ranked(rows.filter((s) => !pinned(s)), sort, v.navigation?.open, online)) {
     const place = places.get(s.project);
     const [key, title, project] = grouped ? [`project-${s.project}`, place?.name ?? "Project", place?.project] : ["active", "Active"];
     if (!groups.has(key)) groups.set(key, { key: prefix + key, title, rows: [], project });
     groups.get(key).rows.push(s);
   }
-  return some([{ key: `${prefix}pinned`, title: "Pinned", rows: rows.filter((s) => s.pinned).sort(byPin) }, ...groups.values()]);
+  return some([{ key: `${prefix}pinned`, title: "Pinned", rows: rows.filter(pinned).sort(byPin) }, ...groups.values()]);
 }
 
 // ---- saved sessions ----
 
-/** What a saved session is resumed and pinned by. */
-export const savedId = (saved) => saved.resume_id ?? saved.id;
-
-/** Saved sessions or chats that match the filters, without sorting (for folded counts). */
-export function matchingSaved(saved, { places, query, pinned, hidden }) {
-  return saved.filter((s) => (hidden || !s.hidden) && (!pinned || s.pinned) && matches(query, titleOf(s), places.get(s.project_id)?.name, harness(s)[1]));
-}
-
-/** Saved sessions or chats that are not open: the pinned first, and then in the order `sort`, else the newest. */
-export function savedSessions(saved, { places, query, pinned, hidden, sort = "recent" }) {
-  const order = {
-    name: (a, b) => titleOf(a).toLowerCase().localeCompare(titleOf(b).toLowerCase()),
-    created: (a, b) => (b.created ?? "").localeCompare(a.created ?? ""),
-  }[sort] ?? ((a, b) => (b.updated_ts ?? 0) - (a.updated_ts ?? 0));
-  return matchingSaved(saved, { places, query, pinned, hidden })
-    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || (a.pinned ? byPin(a, b) : order(a, b)));
+export function savedSessions(saved, { places, query, pinned: only, hidden, sort = "recent" }) {
+  const order = { name: (a, b) => titleOf(a).localeCompare(titleOf(b)), created: (a, b) => (b.created ?? 0) - (a.created ?? 0) }[sort] ?? ((a, b) => b.changed - a.changed);
+  return saved.filter((s) => (hidden || !s.hidden) && (!only || pinned(s)) && matches(query, titleOf(s), places.get(s.project)?.name, harness(s)[1])).sort((a, b) => byPin(a, b) || order(a, b));
 }
 
 // ---- projects ----
 
-/** Whether a project is in the list. Tidying takes one out of it, but not out of a search. */
-function listed(project, searching, hidden) {
-  if (project.group === "chats" || project.kind === "chat") return false;
-  if (hidden) return true;
-  return searching ? !project.hidden : (project.listed ?? !(project.hidden || project.tidied));
-}
+export const projectCount = (places, hidden = false) => [...places.values()].filter(({ project }) => hidden || !(project.hidden || project.temporary)).length;
 
-/** How many listed non-chat projects exist in `places`, without sorting them. */
-export function projectCount(places, hidden = false) {
-  let n = 0;
-  for (const { project, chats } of places.values()) {
-    if (!chats && listed(project, false, hidden)) n++;
-  }
-  return n;
-}
-
-/**
- * The projects, the pinned first, each with its open sessions and what they are up to. While its focus is on
- * the Projects dialog the core sends its own order (`rank`), which knows every saved session; else `sort` is
- * done here, over what the sessions say.
- */
-export function projectRows({ places, open, history, query, machine, hidden, sort }) {
-  const rows = [];
-  const byId = new Map();
-  for (const { project, chats, dock, name } of places.values()) {
-    if (chats || !listed(project, query !== "", hidden) || !onMachine(project, machine) || !matches(query, name, project.label, project.cwd)) continue;
-    const row = { project, dock, name, sessions: [], needs: 0, recent: 0 };
-    rows.push(row);
-    byId.set(project.id, row);
+export function projectRows({ places, open, query, hidden, sort, v, online }) {
+  const rows = new Map();
+  for (const { project, dock, name } of places.values()) {
+    if (!hidden && project.hidden || !matches(query, name, project.folder, project.branch)) continue;
+    rows.set(project.project, { project, dock, name, sessions: [], needs: 0 });
   }
   for (const s of open) {
-    const row = !s.home && byId.get(s.project);
-    if (!row) continue;
+    const row = rows.get(s.project);
+    if (!row || (s.hidden && !hidden && !isUrgent(s, online(s)))) continue;
     row.sessions.push(s);
-    if (s.attention_rank === 1) row.needs++;
-    row.recent = Math.max(row.recent, s.shown_at ?? 0);
+    if (needsUser(s, online(s))) row.needs++;
   }
-  for (const s of history) {
-    const row = byId.get(s.project_id);
-    if (row) row.recent = Math.max(row.recent, s.updated_ts ?? 0);
-  }
-  const rank = (row) => Math.min(5, ...row.sessions.map((s) => s.attention_rank ?? 4));
-  const recent = (a, b) => b.recent - a.recent;
-  const order = {
-    name: (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
-    created: (a, b) => b.project.id - a.project.id,
-    attention: (a, b) => rank(a) - rank(b) || recent(a, b),
-  }[sort] ?? recent;
-  if (rows.some(({ project }) => project.rank > 0)) return rows.sort((a, b) => (a.project.rank || Infinity) - (b.project.rank || Infinity) || recent(a, b));
-  return rows.sort((a, b) => Number(!!b.project.pinned) - Number(!!a.project.pinned) || (a.project.pinned ? byPin(a.project, b.project) : order(a, b)));
+  const rank = new Map((v.navigation?.projects ?? v.workspaces?.order ?? []).map((id, i) => [id, i]));
+  const byRank = (row) => rank.get(row.project.project) ?? Infinity;
+  const recent = (a, b) => (b.project.used ?? 0) - (a.project.used ?? 0);
+  const order = { name: (a, b) => a.name.localeCompare(b.name), created: (a, b) => (b.project.created ?? 0) - (a.project.created ?? 0), attention: (a, b) => b.needs - a.needs || recent(a, b) }[sort] ?? recent;
+  return [...rows.values()].filter((row) => hidden || query || !row.project.temporary || row.sessions.length).sort((a, b) => byPin(a.project, b.project) || byRank(a) - byRank(b) || order(a, b));
 }
 
-/** What a checkout has on. */
-export const branchOf = (checkout) => checkout.branch || (checkout.bare ? "bare" : checkout.head ? `detached ${checkout.head.slice(0, 7)}` : "detached");
+/** @param {WorktreeRow} checkout */
+export const branchOf = ({ git }) => git?.branch ?? (git?.bare ? "bare" : git?.commit ? `detached ${git.commit.slice(0, 7)}` : git ? "detached" : "Checkout");
 
 /** What there is to say of a checkout besides its branch: `3 changed`, `↑2 ↓1`. */
 export function gitNotes(checkout) {
@@ -276,35 +178,15 @@ export function gitNotes(checkout) {
 
 // ---- machines ----
 
-/** What a machine's one button does, by the core's words for it (`machine_action_label`): its command, and its icon. */
+/** A repair replaces a key, so it goes through the same question as Machines. */
 const MACHINE_ACTIONS = {
-  Connect: { type: "machine_connect", icon: "plug" },
-  "Try again": { type: "machine_connect", icon: "refresh-cw" },
-  "Take back": { type: "machine_connect", icon: "undo-2" },
-  "Log in…": { type: "machine_login", icon: "log-in" },
-  "Keep running…": { type: "machine_linger", icon: "play" },
-  "Install…": { type: "machine_install", icon: "download" },
-  Update: { type: "machine_install", icon: "download" },
-  Retry: { type: "machine_install", icon: "refresh-cw" },
-  Cancel: { type: "machine_install", icon: "circle-x" },
+  offline: ["Connect", "plug", "machine.connect"], stale: ["Connect", "plug", "machine.connect"], refused: ["Try again", "refresh-cw", "machine.connect"],
+  needs_login: ["Log in…", "log-in", "machine.repair"], not_installed: ["Install…", "download", "machine.repair"],
+  needs_update: ["Update", "download", "machine.update"], updating: ["Cancel", "circle-x", "machine.update"],
 };
-
-/** @returns {import("deckhand").Command | null} */
-export function machineCommand({ no, action }) {
-  const type = MACHINE_ACTIONS[action]?.type;
-  if (!type) return null;
-  return action === "Cancel" ? { type, no, cancel: true } : { type, no };
-}
-
-/** The icon of that button. */
-export const machineIcon = ({ action }) => MACHINE_ACTIONS[action]?.icon ?? "refresh-cw";
-
-/** The tone of a machine's state. @returns {"success" | "info" | "neutral" | "warning" | "danger"} */
-export function machineTone({ status, action }) {
-  if (action === "Retry") return "danger";
-  if (action === "Cancel") return "info"; // it is being installed or updated
-  return { online: "success", connecting: "info", offline: "neutral", taken: "neutral" }[status] ?? "warning";
-}
+export const machineAction = ({ state }) => MACHINE_ACTIONS[state];
+/** @returns {"success" | "info" | "neutral" | "warning" | "danger"} */
+export const machineTone = ({ state }) => ({ here: "success", online: "success", connecting: "info", reconnecting: "info", updating: "info", offline: "neutral", refused: "danger" })[state] ?? "warning";
 
 /** What is typed to open a machine's page, `3000/docs`: its port and path. `null`: it is none. */
 export function pageOf(typed) {

@@ -3,16 +3,19 @@
 // the menus offer in menus.js, and the dialogs are in dialogs.js.
 
 import { View, div } from "gpui-kit";
-import { Area, Badge, BrandMark, Button, CommandPalette, Divider, DropArea, EmptyState, FormModal, Icon, IconButton, InputState, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, SegmentedControl, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
+import { Area, Badge, BrandMark, Button, CommandPalette, ConfirmModal, Divider, DropArea, EmptyState, FormModal, Icon, IconButton, InputState, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, SegmentedControl, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
 import { run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
-import { browse, count, follow, inner, lookAt, send, short, startIn } from "./act.js";
+import { browse, canSend, count, current, follow, inner, lookAt, send, short } from "./act.js";
 import { Info, Prompt } from "./dialogs.js";
-import { approvalsOf } from "../modals/agents.js";
-import { folderMenu, kindFilter, machineMenu, newFolder, newMenu, newProject, projectMenu, projectsFilter, savedMenu, sessionMenu, sessionsFilter } from "./menus.js";
+import { agentIn, harnessName, iconOf, isAtlas, machineOf, runsIn, shows } from "../modals/parts.js";
+import { repair } from "../overlays/machines.js";
+import { went } from "../overlays/model.js";
+import { isCandidate } from "../mods/model.js";
+import { folderMenu, kindFilter, machineMenu, newFolder, newMenu, newProject, projectMenu, projectsFilter, savedMenu, sessionMenu, sessionsFilter, startIn } from "./menus.js";
 import {
-  FILTERS, KINDS, NO_FILTER, ago, branchOf, filterLabel, gitNotes, groupsOf, harness, isAsking, isNarrowed, isUrgent, isWaiting, machineCommand, machineIcon, machineTone, machineTree, markOf, needsUser,
-  placesOf, projectCount, projectRows, ranked, savedId, savedSessions, sessionKey, shownSessions, statusOf, titleOf,
+  FILTERS, KINDS, NO_FILTER, ago, branchOf, filterLabel, gitNotes, groupsOf, harness, isAsking, isNarrowed, isUrgent, isWaiting, machineAction, pinned, machineTone, machineTree, markOf, needsUser,
+  placesOf, projectCount, projectRows, ranked, savedSessions, shownSessions, statusOf, titleOf,
 } from "./model.js";
 
 /** The core's tabs that are about a project: the projects are what goes with them. */
@@ -22,24 +25,21 @@ const PAGE = 30;
 /** How many saved sessions are under an open project. */
 const FEW = 5;
 
-// what of the core's views is drawn: a change of anything else does not draw this again
-const SESSIONS = ["current", "global_view", "view", "sort", "show_hidden", "only_running", "only_waiting", "only_pinned", "agent_name", "open", "history", "chat_history"];
-const WORKSPACES = ["selected", "machines_enabled", "host", "allowed", "recent_folders", "sort", "items", "can_forget_missing", "machines", "docks"];
-const pick = (slice, fields) => Object.fromEntries(fields.map((field) => [field, slice[field]]));
+const read = shows("sessions", "tabs", "agents", "history", "desk", "navigation", "workspaces", "projects", "start", "tools", "atlas", "actions", "file_tree");
 
-/** The numbers beside the pages, and what is wrong there. @param {any} state */
-function numbersOf({ attention, notifications, jobs, tabs, atlas, services }) {
-  const mods = (atlas.mods?.items ?? []).filter((mod) => !mod.archived);
-  const having = (status) => (services?.items ?? []).filter((one) => one.status === status).length;
+/** @param {import("../../lib/store.js").DeckhandState} state */
+function numbersOf({ views: { attention, notifications, jobs, plugins, atlas, services } }) {
+  const mods = Object.values(plugins ?? {}).map(({ about }) => about).filter((mod) => !mod.archived);
+  const having = (status) => Object.values(services ?? {}).filter((one) => one.status === status).length;
   return {
-    needing: attention?.needing_you ?? 0,
-    inbox: attention?.inbox_pending ?? 0,
-    unread: notifications.unread ?? 0,
-    approvals: approvalsOf({ tabs }),
-    jobs: jobs.items?.length ?? tabs?.job_count ?? 0,
-    jobsUnread: jobs.unread ?? 0,
+    needing: attention?.rows.filter((row) => needsUser(row)).length ?? 0,
+    inbox: attention?.proposals ?? atlas?.proposals.length ?? 0,
+    unread: notifications?.unread ?? 0,
+    approvals: attention?.mail ?? 0,
+    jobs: jobs?.jobs.length ?? 0,
+    jobsUnread: jobs?.unread ?? 0,
     mods: mods.length,
-    modsNeed: mods.filter((mod) => mod.needs_you).length,
+    modsNeed: mods.filter((mod) => isCandidate(mod) || ["changed", "quarantined", "broken"].includes(mod.state)).length,
     running: having("running"),
     failed: having("failed"),
   };
@@ -68,20 +68,21 @@ const toggled = (set, key) => (set.delete(key) ? set : set.add(key));
 
 export default class Sidebar extends View {
   init() {
-    this.sessions = watch((s) => pick(s.sessions, SESSIONS), shallow);
-    this.workspaces = watch((s) => pick(s.workspaces, WORKSPACES), shallow);
-    this.open = watch((s) => s.desk.left_open === true); // as the layout has it: until the core says so there is room for the rail only
-    this.leftTab = watch((s) => s.desk.left_tab);
-    this.homeOpen = watch((s) => s.desk.home_open === true);
-    this.noPi = watch((s) => (s.settings.harnesses ?? []).some((one) => one.id === "pi" && !one.installed)); // Atlas is a pi
-    this.tab = watch((s) => s.ui.sidebar_tab ?? (OF_PROJECTS.has(s.desk.left_tab) ? "projects" : "sessions"));
-    this.core = watch((s) => /** @type {any} */ (s.ui.core)?.detail);
-    this.checkouts = watch((s) => s.files?.worktrees); // of the project on screen, as they change
-    this.linked = watch((s) => /** @type {any} */ (s.settings).machines?.items); // why a machine is not there
+    this.state = watch(read, shallow);
+    this.enabled = watch((s) => s.views.settings?.machines_on === true);
+    this.open = watch((s) => s.views.navigation?.left_open === true);
+    this.leftTab = watch((s) => s.views.desk?.left_tab);
+    this.homeOpen = watch((s) => s.views.desk?.atlas_open === true);
+    this.noPi = watch((s) => s.views.start?.everywhere.some((one) => one.harness === "pi" && one.state === "missing"));
+    this.tab = watch((s) => s.ui.sidebar_tab ?? (OF_PROJECTS.has(s.views.desk?.left_tab) ? "projects" : "sessions"));
+    this.core = watch((s) => /** @type {{detail?: string}} */ (s.ui.core)?.detail);
+    this.selection = 0;
+    this.sure = OverlayState.new("modal");
+    this.pair = null;
     this.numbers = watch(numbersOf, shallow);
 
     // the search modal: one place to search and filter sessions, projects, saved sessions and chats
-    this.text = store.getState().sessions.filter ?? "";
+    this.text = store.getState().views.navigation?.filter?.text ?? "";
     this.echoes = [];
     this.searchModal = OverlayState.new("modal");
     this.searchScope = 0; // index into SEARCH_SCOPES
@@ -89,9 +90,9 @@ export default class Sidebar extends View {
     this.search = InputState.new("Search sessions, projects and chats…", this.text);
     this.search.on("change", (_, cx) => this.searched(cx));
     this.search.on("submit", () => this.openFirst());
-    follow((s) => s.sessions.filter ?? "", (text) => this.filtered(text));
-    follow((s) => s.navigation?.focus_widget === "sidebar_filter", (asked) => asked && this.filterAsked());
-    if (store.getState().navigation?.focus_widget === "sidebar_filter") this.filterAsked(); // it opened the left column
+    follow((s) => s.views.navigation?.filter?.text ?? "", (text) => this.filtered(text));
+    follow((s) => s.views.navigation?.focus === "sidebar_filter", (asked) => asked && this.filterAsked());
+    if (store.getState().views.navigation?.focus === "sidebar_filter") this.filterAsked(); // it opened the left column
 
     this.menu = PaletteState.new();
     /** What the menu on screen offers. @type {ReturnType<typeof import("./menus.js").under>} */
@@ -100,14 +101,29 @@ export default class Sidebar extends View {
     this.info = new Info();
 
     this.folded = new Set(); // machines, sections and groups, by key
+    const folds = (keys) => {
+      for (const key of ["sessions", "chats"]) {
+        if (keys?.includes(key)) this.folded.add(key);
+        else this.folded.delete(key);
+      }
+    };
+    folds(follow((s) => s.views.navigation?.folded, folds).value);
     /** The filters of the sections that the core has none for, once they are set. @type {Record<string, typeof KIND_FILTER>} */
     this.filters = {};
-    this.expanded = new Set(); // projects, by id
+    this.expanded = new Set(); // projects, by id; never a path belonging to another machine
+    const expand = (paths) => {
+      for (const row of Object.values(store.getState().views.projects ?? {})) {
+        if (machineOf(row.project)) continue;
+        if (paths?.includes(row.folder)) this.expanded.add(row.project);
+        else this.expanded.delete(row.project);
+      }
+    };
+    expand(follow((s) => s.views.navigation?.expanded, expand).value);
     this.git = new Map(); // the checkouts of a project that was looked at, by its id
     this.limit = PAGE;
     this.grouped = false; // by project
     this.dense = false;
-    /** What Enter in the search does. @type {((cx?: any) => void) | null} */
+    /** What Enter in the search does. @type {(() => void) | null} */
     this.first = null;
   }
 
@@ -124,8 +140,9 @@ export default class Sidebar extends View {
     this.set(cx, { limit: PAGE });
     if (text === this.text) return;
     this.text = text;
+    if (!canSend("view.filter")) return;
     this.echoes.push(text);
-    send({ type: "set_filter", text });
+    send({ type: "view.filter", text });
   }
 
   /** The core's filter changed: by what was typed here, however late it says so, or by something else. */
@@ -158,50 +175,45 @@ export default class Sidebar extends View {
   forgetSearch() {
     if (this.text === "") return;
     this.text = "";
-    this.echoes.push("");
+    if (canSend("view.filter")) this.echoes.push("");
     this.search.set_value("");
-    send({ type: "set_filter", text: "" });
+    send({ type: "view.filter", text: "" });
   }
 
   /** Filter projects and sessions: opens the unified search modal and gives it focus. */
   filterAsked() {
     // not from within a selector
     Promise.resolve().then(() => {
+      if (store.getState().views.navigation?.focus !== "sidebar_filter") return;
       this.openSearch();
-      send({ type: "set_focus", widget: "" });
+      void send({ type: "view.focus", widget: "" });
     });
   }
 
   /** What the lists are made from, for one draw. */
   read() {
-    const { machines = [], machines_enabled = false, items, docks, allowed = {}, host } = this.workspaces.value;
-    const sessions = this.sessions.value;
-    const known = [...[...this.git.values()].flat(), ...(this.checkouts.value ?? [])]; // the last of a path wins: the live one
-    const linked = new Map((machines_enabled ? machines : []).map((one) => [one.no, one]));
-    const there = (no) => !no || linked.get(no)?.status === "online";
-    const online = (s) => there(s.machine);
+    const v = this.state.value;
+    const { workspaces, navigation, projects } = v;
+    const filter = navigation?.filter;
+    const machines = new Map((this.enabled.value ? workspaces?.machines ?? [] : []).map((one) => [one.machine, one]));
+    const here = (id) => !machineOf(id) || machines.get(machineOf(id))?.state === "online";
+    const seen = (id) => !machineOf(id) || machines.has(machineOf(id));
+    const places = placesOf(Object.values(projects ?? {}).filter((row) => seen(row.project)), workspaces?.docks);
+    const open = Object.values(v.sessions ?? {}).filter((s) => seen(s.session) && !isAtlas(v, s)).map((raw) => {
+      const agent = agentIn(v, raw.main);
+      return { ...raw, raw, agent, tool: agent?.harness, place: projects?.[raw.project], core: machines.get(machineOf(raw.session))?.core, runs: v.tabs?.[raw.main]?.shows.kind === "browser" ? ["browser", "Browser", "secondary"] : runsIn(v, raw) };
+    });
+    const saved = Object.values(v.history ?? {}).filter((s) => seen(s.conversation)).map((raw) => ({ ...raw, raw, place: projects?.[raw.project], tool: raw.harness, core: machines.get(machineOf(raw.conversation))?.core, runs: [iconOf(raw.harness), harnessName(v, raw.harness), "secondary"] }));
+    const known = [...this.git.values()].filter(({ project }) => projects?.[project.project] === project).flatMap(({ rows }) => rows);
+    const reachable = (s) => here(s.session);
     return {
-      sessions,
-      places: placesOf(items, docks),
-      open: sessions.open ?? [],
-      history: sessions.history ?? [],
-      chats: sessions.chat_history ?? [],
-      hidden: sessions.show_hidden === true,
-      running: !!sessions.only_running,
-      waiting: !!sessions.only_waiting,
-      pinned: !!sessions.only_pinned,
-      attention: sessions.view === "attention",
-      query: this.search.value().trim(),
-      enabled: machines_enabled,
-      machines: linked,
-      alone: linked.size === 0,
-      grouped: this.grouped,
-      host: host || "this Mac",
-      branches: new Map(known.map((one) => [one.path, branchOf(one)])),
-      may: (type) => allowed[type] !== false,
-      online,
-      waits: (s) => online(s) && isWaiting(s),
-      reachable: (project) => !project.missing && there(project.machine),
+      v, places, open, history: saved.filter((s) => s.project), chats: saved.filter((s) => !s.project),
+      hidden: !!filter?.show_hidden, running: !!filter?.running, waiting: !!filter?.waiting, pinned: !!filter?.pinned,
+      attention: navigation?.sidebar === "attention", query: this.search.value().trim(),
+      machines, alone: machines.size === 0, grouped: this.grouped, host: workspaces?.here.name || "this Mac",
+      branches: new Map([...known, ...(v.file_tree?.checkouts ?? [])].map((one) => [one.path, branchOf(one)])),
+      may: canSend, online: reachable, waits: (s) => reachable(s) && isWaiting(s),
+      reachable: (p) => !p.missing && here(p.project) && canSend("agent.start") && (machineOf(p.project) ? !!p.launch_revision : canSend("project.select")),
     };
   }
 
@@ -237,17 +249,18 @@ export default class Sidebar extends View {
   }
 
   recentFolders() {
-    return (this.workspaces.value.recent_folders ?? []).filter((folder) => folder.path);
+    return (this.state.value.workspaces?.recent ?? []).filter((row) => !row.missing).map((row) => ({ label: row.name, path: row.folder }));
   }
 
   addProject(cx) {
-    this.ask(cx, newProject(this.recentFolders()));
+    if (canSend("project.add")) this.ask(cx, newProject(this.recentFolders()));
   }
 
   openFolder(cx) {
+    if (!canSend("workspace.open")) return;
     this.ask(cx, {
       title: "Open folder in the IDE", label: "Folder", submit: "Open", folder: true, help: "It is not added to your projects.",
-      offers: this.recentFolders().filter((folder) => !folder.missing), make: (path) => ({ type: "open_workspace", path }),
+      offers: this.recentFolders(), make: (path) => ({ type: "workspace.open", path }),
     });
   }
 
@@ -257,7 +270,7 @@ export default class Sidebar extends View {
   back() {
     setUi({ sidebar_tab: null });
     // it was one of the core's own tabs that asked for the projects
-    if (OF_PROJECTS.has(this.leftTab.value)) void send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
+    if (OF_PROJECTS.has(this.leftTab.value)) void send({ type: "view.left_tab", tab: "sessions", keep_layout: true });
   }
 
   openFirst() {
@@ -272,48 +285,60 @@ export default class Sidebar extends View {
 
   /** The user opened it, so one whose agent has exited starts again. */
   focusSession(s) {
-    const ui = store.getState().ui;
-    const hadPending = ui.jobs_pending === true || ui.mods_pending === true;
-    if (ui.jobs_open || ui.mods_open || ui.atlas_open || hadPending) {
-      setUi({ jobs_open: false, mods_open: false, atlas_open: false, ...(ui.jobs_pending ? { jobs_pending: null } : {}), ...(ui.mods_pending ? { mods_pending: null } : {}) });
+    if (!current(s) || !canSend("session.focus")) return;
+    const { ui } = store.getState();
+    if (ui.jobs_open || ui.mods_open || ui.atlas_open || ui.jobs_pending || ui.mods_pending) {
+      setUi({ jobs_open: false, mods_open: false, atlas_open: false, jobs_pending: null, mods_pending: null });
+      if (ui.jobs_pending || ui.mods_pending) void send({ type: "view.left_tab", tab: "sessions", keep_layout: true });
     }
-    if (hadPending) void send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
-    // `reopen` is the window's own, and so not in the table that the types are made of (Focus_Session, commands.odin)
-    send(/** @type {any} */ ({ type: "focus_session", session: s.id, reopen: true }));
+    const session = s.session;
+    const agent = s.agent;
+    const visit = ++this.selection;
+    void send({ type: "session.focus", session }).then((ended) => {
+      if (visit !== this.selection || !went(ended) || agent?.activity.state !== "exited") return;
+      const { views } = store.getState();
+      if (views.desk?.session === session && agentIn(views, s.main) === agent && views.sessions?.[session]?.main === s.main) void send({ type: "agent.resume", what: { kind: "agent", agent: agent.agent } });
+    });
   }
 
-  /** Takes the filter of the sessions away. */
   showAll() {
-    send({ type: "set_filter", running: false, waiting: false, pinned: false });
-    if (this.sessions.value.view === "attention") send({ type: "set_sidebar_view", view: "projects" });
+    void send({ type: "view.filter", running: false, waiting: false, pinned: false });
+    if (this.state.value.navigation?.sidebar === "attention") void send({ type: "view.sidebar", view: "projects" });
   }
-
 
   selectProject(cx, project) {
-    send({ type: "select_project", project_id: project.id });
+    if (!current(project) || !canSend("project.select")) return;
+    this.selection++;
+    void send({ type: "project.select", project: project.project });
     this.look(cx, project);
   }
 
   expand(cx, project) {
-    toggled(this.expanded, project.id);
-    if (this.expanded.has(project.id)) this.look(cx, project);
+    if (!current(project)) return;
+    toggled(this.expanded, project.project);
+    const expanded = this.expanded.has(project.project);
+    if (!machineOf(project.project)) void send({ type: "view.expand_row", path: project.folder, expanded });
+    if (expanded) this.look(cx, project);
     cx.notify();
   }
 
-  /** Asks for a project's checkouts. */
   look(cx, project) {
-    cx.spawn((cx) =>
-      lookAt(cx, project, (worktrees) => {
-        this.git.set(project.id, worktrees);
+    const scan = { project, rows: this.checkoutsOf(project) };
+    this.git.set(project.project, scan);
+    const wanted = () => this.git.get(project.project) === scan && current(project);
+    cx.spawn(async (cx) => {
+      await lookAt(cx, project, wanted, (rows) => {
+        scan.rows = rows;
         cx.notify();
-      }),
-    );
+      });
+    });
   }
 
-  /** The checkouts of a project: as they are now for the one on screen, else as they were last asked for. */
   checkoutsOf(project) {
-    const live = this.checkouts.value ?? [];
-    return live.some((one) => one.path === project.cwd) ? live : (this.git.get(project.id) ?? []);
+    if (machineOf(project.project)) return [];
+    const live = this.state.value.file_tree?.checkouts ?? [];
+    const scan = this.git.get(project.project);
+    return live.some((one) => one.path === project.folder) ? live : scan?.project === project ? scan.rows : [];
   }
 
   // ---- parts of a list ----
@@ -334,9 +359,9 @@ export default class Sidebar extends View {
 
   fold(cx, key) {
     this.set(cx, { folded: toggled(this.folded, key) });
+    if (key === "sessions" || key === "chats") void send({ type: "view.fold", section: key, folded: this.folded.has(key) });
   }
 
-  /** @returns {any[]} */
   showMore(key, total) {
     if (total <= this.limit) return [];
     return [Button.new(`show-more-${key}`).label(`Show more (${total - this.limit})`).size("sm").variant("ghost").on_click((_, cx) => this.set(cx, { limit: this.limit + PAGE }))];
@@ -350,41 +375,41 @@ export default class Sidebar extends View {
 
   /** `under`: what the section it is in says already. */
   sessionRow(at, s, under = []) {
-    const { sessions, places, machines, branches, may } = at;
-    const key = `session-${sessionKey(s)}`;
-    const [host, place, title, online] = [machines.get(s.machine), places.get(s.project), titleOf(s), at.online(s)];
+    const { v, places, machines, branches, may } = at;
+    const key = `session-${s.session}`;
+    const [host, place, title, online] = [machines.get(machineOf(s.session)), places.get(s.project), titleOf(s), at.online(s)];
     const [icon, runs, ink] = harness(s);
-    const current = s.id === sessions.current && !sessions.global_view;
+    const selected = s.session === v.desk?.session && !v.desk?.atlas_open;
     const [word, mark] = [statusOf(s, online)[1], markOf(s, online)];
-    const branch = branches.get(s.cwd) ?? (s.cwd && s.cwd !== place?.project.cwd ? s.cwd.split("/").findLast(Boolean) : "");
+    const branch = (!machineOf(s.session) ? branches.get(s.folder) : undefined) ?? (s.folder && s.folder !== place?.project.folder ? s.folder.split("/").findLast(Boolean) : "");
     // a state that is no pill is here, but for that nothing goes on
     const state = !mark && !["Idle", "Done"].includes(word) && !(!online && under.includes(host?.name)) && word;
     const about = [host?.name, place?.name ?? "Chats", branch].filter((one) => one && !under.includes(one));
-    const file = { project_id: s.project, pi_session_id: s.pi_session_id };
     const menu = () => sessionMenu(this, at, s);
     const buttons = [
-      ...(s.pi_session_id && s.project && !s.machine && may("session_info")
-        ? [IconButton.new(`info-${key}`, "info", `Session info of ${title}`).size("sm").on_click(inner((cx) => this.showInfo(cx, file)))]
+      ...(s.conversation && may("conversation.info")
+        ? [IconButton.new(`info-${key}`, "info", `Session info of ${title}`).size("sm").on_click(inner((cx) => this.showInfo(cx, s)))]
         : []),
       this.more(key, title, menu),
     ];
     const first = Row.new()
       .spacing("xs")
       .when(isAsking(s, online), (line) => line.child(Icon.new("circle-alert").size("sm").ink("warning")))
-      .child(Text.new(title).weight(current || s.unseen ? "medium" : "normal").flex_1())
+      .child(Text.new(title).weight(selected || s.unseen ? "medium" : "normal").flex_1())
       .when(!!mark, (line) => line.child(StatusPill.new(...mark)))
       .children(this.dense ? buttons : []);
     const second = Row.new()
       .spacing("xxs")
       .child(quiet([state, ...about, s.hidden && "Hidden"].filter(Boolean).join(" · ") || runs).flex_1())
-      .when(s.comments > 0, (line) => line.child(Badge.new(count(s.comments, "comment")).tone("accent")))
-      .when(!!s.pinned, (line) => line.child(Icon.new("star-fill").size("sm").ink("muted")))
+      .when(s.unsent_comments > 0, (line) => line.child(Badge.new(count(s.unsent_comments, "comment")).tone("accent")))
+      .when(pinned(s), (line) => line.child(Icon.new("star-fill").size("sm").ink("muted")))
       .children(buttons);
     const row = Row.new()
       .spacing("sm")
       .inset("sm", "xs")
       .label(`${title}, ${runs}, ${word}`)
-      .selected(current)
+      .selected(selected)
+      .disabled(!online || !may("session.focus"))
       .on_click(() => this.focusSession(s))
       .child(Icon.new(icon).ink(online ? ink : "muted"))
       .child(Stack.new().flex_1().min_w_0().child(first).when(!this.dense, (lines) => lines.child(second)));
@@ -392,25 +417,25 @@ export default class Sidebar extends View {
   }
 
   savedRow(at, s) {
-    const [key, place, title] = [`saved-${s.id}`, at.places.get(s.project_id), titleOf(s)];
+    const [key, place, title] = [`saved-${s.conversation}`, at.places.get(s.project), titleOf(s)];
     const [icon, runs] = harness(s);
     const menu = () => savedMenu(this, at, s);
     const row = Row.new()
       .spacing("sm")
       .inset("sm", "xs")
       .label(`Resume ${title}, ${runs}`)
-      .disabled(!!s.gone)
+      .disabled(!!s.gone || !at.may("session.open") || !current(s))
       .on_click(() => this.resume(s))
       .child(Icon.new(icon).ink("muted"))
       .child(Text.new(title).ink("secondary").flex_1())
-      .when(!!s.pinned, (line) => line.child(Icon.new("star-fill").size("sm").ink("muted")))
-      .child(quiet(s.gone ? "Missing" : [place?.name, ago(s.updated_ts)].filter(Boolean).join(" · ")).max_w("45%").flex_none())
+      .when(pinned(s), (line) => line.child(Icon.new("star-fill").size("sm").ink("muted")))
+      .child(quiet(s.gone ? "Missing" : [place?.name, ago(s.changed / 1000)].filter(Boolean).join(" · ")).max_w("45%").flex_none())
       .child(this.more(key, title, menu));
     return this.withMenu(row, menu);
   }
 
   resume(s) {
-    send({ type: "open_session", project_id: s.project_id, pi_session_id: savedId(s) });
+    if (!s.gone && current(s)) void send({ type: "session.open", conversation: s.conversation, ...(s.project && { project: s.project }) });
   }
 
   /** Rows under a heading. What waits for the user is never folded away. */
@@ -430,7 +455,7 @@ export default class Sidebar extends View {
     // a saved session neither runs nor waits
     if (at.running || at.waiting || at.attention) return [];
     return [["saved", "Saved sessions", at.history], ["chats", "Saved chats", at.chats]]
-      .map(([key, title, all]) => ({ key, title, rows: savedSessions(all, { ...at, sort: at.sessions.sort }) }))
+      .map(([key, title, all]) => ({ key, title, rows: savedSessions(all, { ...at, sort: at.v.navigation?.sort.sessions }) }))
       .filter(({ rows }) => rows.length > 0);
   }
 
@@ -446,7 +471,6 @@ export default class Sidebar extends View {
   /**
    * A section of a machine, while it has any: its heading, with a filter of its own, and what that leaves. The
    * filter of the sessions is the core's, and so the same on every machine. `clear`: takes its own away.
-   * @returns {{ kind: string, title: string, filter: any, rows: any[], waiting: any[], clear: (cx: any) => void, draw: (under?: string[]) => any }[]}
    */
   kind(at, prefix, kind, title, open) {
     const key = prefix + kind;
@@ -454,7 +478,7 @@ export default class Sidebar extends View {
     const filter = core ? at : (this.filters[key] ?? KIND_FILTER);
     if (!open.some((s) => core || filter.hidden || !s.hidden || isUrgent(s, at.online(s)))) return [];
     const fit = shownSessions({ ...at, ...filter, open });
-    const rows = core ? fit : ranked(fit, filter.sort).filter((s) => !filter.attention || needsUser(s, at.online(s)));
+    const rows = core ? fit : ranked(fit, filter.sort, [], at.online).filter((s) => !filter.attention || needsUser(s, at.online(s)));
     const waiting = rows.filter(at.waits);
     const change = (cx, more) => this.set(cx, { filters: { ...this.filters, [key]: { ...(this.filters[key] ?? KIND_FILTER), ...more } } });
     const entries = () => (core ? sessionsFilter(this, this.read()) : kindFilter(title, this.filters[key] ?? KIND_FILTER, change));
@@ -465,8 +489,8 @@ export default class Sidebar extends View {
         : rows.length === 0
           ? [core && at.alone ? this.noSessions(at, true) : Row.new().inset("sm", "xs").child(quiet(isNarrowed(filter) ? `No ${title.toLowerCase()} fit this filter` : "All of them are hidden"))]
           : core
-            ? this.groups(at, groupsOf(rows, { ...at, sort: at.sessions.sort ?? "recent", prefix }), under)
-            : [...rows.filter((s) => s.pinned), ...rows.filter((s) => !s.pinned)].map((s) => this.sessionRow(at, s, [...under, title]));
+            ? this.groups(at, groupsOf(rows, { ...at, sort: at.v.navigation?.sort.sessions ?? "recent", prefix }), under)
+            : [...rows.filter((s) => pinned(s)), ...rows.filter((s) => !pinned(s))].map((s) => this.sessionRow(at, s, [...under, title]));
       const all = !at.alone && inside.length > 0 ? list.child(nest(...inside)) : list.children(inside);
       return kind === "docks" ? Area.new("dock").child(all) : all;
     };
@@ -485,7 +509,7 @@ export default class Sidebar extends View {
     // of a filter only what it leaves: a machine without any says nothing of it
     const shown = isNarrowed(at) ? tree.filter(({ parts }) => parts.some(({ rows }) => rows.length > 0)) : tree;
     const rows = at.alone ? tree[0].parts.map(({ draw }) => draw()) : shown.map((one) => this.machine(at, one));
-    const lost = this.lostFilters(at, tree, at.alone ? tree : shown.filter(({ machine }) => !this.folded.has(`machine-${machine.no}`)));
+    const lost = this.lostFilters(at, tree, at.alone ? tree : shown.filter(({ machine }) => !this.folded.has(`machine-${machine.machine}`)));
     const clear = (cx) => lost.forEach((one) => one.clear(cx));
     const some = tree.some(({ kinds }) => kinds.sessions.length > 0);
     return Stack.new()
@@ -511,7 +535,6 @@ export default class Sidebar extends View {
 
   /**
    * The filters that are on while their buttons are out of sight: `open` are the machines whose sections are drawn.
-   * @returns {{ says: string, clear: (cx: any) => void }[]}
    */
   lostFilters(at, tree, open) {
     const drawn = new Set(open.flatMap(({ parts }) => parts));
@@ -526,11 +549,11 @@ export default class Sidebar extends View {
   }
 
   /** Why there is nothing, and what gets the user on. `some`: there are sessions that are not shown. */
-  noSessions(at, some, clearing = (/** @type {any} */ _) => this.showAll()) {
-    const start = Button.new("empty-new").label("New session").icon("plus").variant("primary").on_click(() => setUi({ new_menu_open: true }));
+  noSessions(at, some, clearing = (_) => this.showAll()) {
+    const start = Button.new("empty-new").label("New session").icon("plus").variant("primary").disabled(!at.may("agent.start")).on_click(() => { if (canSend("agent.start")) setUi({ new_menu_open: true }); });
     const clear = Button.new("empty-clear").label("Clear filters").on_click((_, cx) => clearing(cx));
-    const show = Button.new("empty-hidden").label("Show hidden").on_click(() => void send({ type: "set_filter", show_hidden: true }));
-    if (at.sessions.open === undefined) return this.empty("Waiting for Deckhand", "circle-alert", this.core.value || "The sessions come with its background core.", null);
+    const show = Button.new("empty-hidden").label("Show hidden").disabled(!at.may("view.filter")).on_click(() => void send({ type: "view.filter", show_hidden: true }));
+    if (!at.v.sessions) return this.empty("Waiting for Deckhand", "circle-alert", this.core.value || "The sessions come with its background core.", null);
     if (isNarrowed(at)) return this.empty("No matching sessions", "search", "No open session fits this filter.", clear);
     if (some && !at.hidden) return this.empty("Every session is hidden", "eye-off", "They run on. Show them to get back to them.", show);
     return this.empty("No open sessions", "terminal", "Start an agent in one of your projects.", start);
@@ -538,13 +561,33 @@ export default class Sidebar extends View {
 
   // ---- machines ----
 
+  machineAct(cx, row) {
+    if (!current(row)) return;
+    const type = machineAction(row)?.[2];
+    if (!type || !canSend(type)) return;
+    if (type === "machine.repair") {
+      this.pair = { ...repair(row), row };
+      this.sure.open();
+      cx.notify();
+    } else void send({ type, machine: row.machine, ...(row.state === "updating" && { cancel: true }) });
+  }
+
+  question() {
+    const { pair } = this;
+    return ConfirmModal.new(this.sure, pair?.title ?? "", pair?.message ?? "").danger().confirm_label(pair?.yes ?? "Replace key").on_confirm(() => {
+      if (!pair || this.pair !== pair || !current(pair.row)) return;
+      this.pair = null;
+      void send(pair.command);
+    }).on_close(() => { if (this.pair === pair) this.pair = null; });
+  }
+
   /** A machine: how it is, what gets it on, and what is open there. Folded, what waits for the user stays. */
   machine(at, { machine, parts }) {
-    const { no, name, status } = machine;
+    const { machine: no, name, state: status } = machine;
     const key = `machine-${no}`;
-    const [folded, online, request, label] = [this.folded.has(key), status === "online", machineCommand(machine), machine.label || status];
+    const [folded, online, request, label] = [this.folded.has(key), status === "online" || !no, machineAction(machine), no ? status[0].toUpperCase() + status.slice(1).replaceAll("_", " ") : "This Mac"];
     const n = parts.reduce((sum, { rows }) => sum + rows.length, 0);
-    const why = (this.linked.value ?? []).find((one) => one.no === no)?.why;
+    const why = machine.problem;
     const tone = machineTone(machine);
     const ink = online || tone === "neutral" ? "muted" : tone;
     // in a narrow column the name has the room: the icon and the line below still say how it is
@@ -556,32 +599,32 @@ export default class Sidebar extends View {
       .label(`${name}, ${label}, ${n}`)
       .on_click((_, cx) => this.fold(cx, key))
       .child(Icon.new(folded ? "chevron-right" : "chevron-down").size("sm").ink("muted"))
-      .child(Icon.new(no > 0 ? "server" : "laptop").size("sm").ink(online ? "success" : ink))
+      .child(Icon.new(!!no ? "server" : "laptop").size("sm").ink(online ? "success" : ink))
       .child(Text.new(name).size("sm").weight("semibold").min_w_0())
       .when(n > 0, (row) => row.child(quiet(String(n)).flex_none()))
-      .child(no > 0 && !online ? Tooltip.new([label, why].filter(Boolean).join(": ")).child(state).flex_1().min_w_0() : state)
-      .when(!!request, (row) => row.child(IconButton.new(`act-${key}`, machineIcon(machine), `${name}: ${machine.action}`).size("sm").disabled(!at.may(request.type)).on_click(inner(() => void send(request)))))
-      .when(no > 0, (row) => row.child(this.more(key, name, menu)));
+      .child(!!no && !online ? Tooltip.new([label, why].filter(Boolean).join(": ")).child(state).flex_1().min_w_0() : state)
+      .when(!!request, (row) => row.child(IconButton.new(`act-${key}`, request[1], `${name}: ${request[0]}`).size("sm").disabled(!at.may(request[2])).on_click(inner((cx) => this.machineAct(cx, machine)))))
+      .when(!!no, (row) => row.child(this.more(key, name, menu)));
     const inside = folded ? parts.flatMap(({ waiting }) => waiting.map((s) => this.sessionRow(at, s, [name]))) : [...this.machineNote(at, machine, why, parts.length > 0), ...parts.map(({ draw }) => draw([name]))];
-    return Stack.new().spacing("xxs").child(no > 0 ? this.withMenu(line, menu) : line).when(inside.length > 0, (part) => part.child(nest(...inside)));
+    return Stack.new().spacing("xxs").child(!!no ? this.withMenu(line, menu) : line).when(inside.length > 0, (part) => part.child(nest(...inside)));
   }
 
   /** What there is to say of a machine, and that nothing is open there: a line each. */
   machineNote(at, machine, why, some) {
-    const { no, name, status } = machine;
+    const { machine: no, name, state: status } = machine;
     const bad = ["warning", "danger"].includes(machineTone(machine));
     const said = why ? [Row.new().inset("sm", "xs").child(Text.new(why).size("xs").ink(bad ? "warning" : "muted").wrap().flex_1().min_w_0())] : [];
     // why it is not there says that nothing is open too
     if (some || (why && status !== "online")) return said;
     // one without a project has nothing to start a session in
-    const bare = status === "online" && machine.hub_add_project && ![...at.places.values()].some(({ project, chats }) => !chats && project.machine === no);
+    const bare = status === "online" && no && ![...at.places.values()].some(({ project }) => machineOf(project.project) === no);
     return [
       ...said,
       Row.new()
         .spacing("xs")
         .inset("sm", "xs")
-        .child(quiet(status === "online" ? "Nothing open" : "Not connected yet").flex_1())
-        .when(!!bare, (row) => row.child(IconButton.new(`folder-machine-${no}`, "plus", `Add folder on ${name}…`).size("sm").disabled(!at.may("add_project")).on_click((_, cx) => this.ask(cx, newFolder(machine))))),
+        .child(quiet(!no || status === "online" ? "Nothing open" : "Not connected yet").flex_1())
+        .when(!!bare, (row) => row.child(IconButton.new(`folder-machine-${no}`, "plus", `Add folder on ${name}…`).size("sm").disabled(!at.may("project.add")).on_click((_, cx) => this.ask(cx, newFolder(machine))))),
     ];
   }
 
@@ -590,11 +633,11 @@ export default class Sidebar extends View {
   /** `alone`: without what is under it, as a search has it. */
   projectRow(at, row, alone = false) {
     const { project, dock, name, sessions, needs } = row;
-    const key = `project-${project.id}`;
-    const [checkouts, open, selected] = [this.checkoutsOf(project), !alone && this.expanded.has(project.id), project.id === this.workspaces.value.selected];
+    const key = `project-${project.project}`;
+    const [checkouts, open, selected] = [this.checkoutsOf(project), !alone && this.expanded.has(project.project), project.project === at.v.desk?.project];
     const menu = () => projectMenu(this, at, project, name);
-    const own = checkouts.find((one) => one.path === project.cwd);
-    const about = own ? [branchOf(own), ...gitNotes(own)] : [project.cwd ?? project.label];
+    const own = checkouts.find((one) => one.path === project.folder);
+    const about = own ? [branchOf(own), ...gitNotes({ dirty: own.work?.changed, ...own.work })] : [project.branch, project.folder];
     const first = Row.new()
       .spacing("xs")
       .child(Text.new(name).weight(selected ? "medium" : "normal").flex_1())
@@ -604,23 +647,24 @@ export default class Sidebar extends View {
     const second = Row.new()
       .spacing("xxs")
       .when(!!own, (line) => line.child(Icon.new("worktree").size("sm").ink("muted")))
-      .child(quiet([at.machines.get(project.machine)?.name, ...about].filter(Boolean).join(" · ")).ink(own?.dirty > 0 ? "warning" : "muted").flex_1())
-      .when(!!project.pinned, (line) => line.child(Icon.new("star-fill").size("sm").ink("muted")))
+      .child(quiet([at.machines.get(machineOf(project.project))?.name, ...about].filter(Boolean).join(" · ")).ink(own?.work?.changed > 0 ? "warning" : "muted").flex_1())
+      .when(pinned(project), (line) => line.child(Icon.new("star-fill").size("sm").ink("muted")))
       .when(!!dock, (line) => line.child(IconButton.new(`dock-${key}`, "dry-dock", "Open the Dry Docks").size("sm").on_click(inner(() => setUi({ dry_dock_open: true })))))
-      .child(IconButton.new(`new-${key}`, "plus", `New session in ${name}`).size("sm").disabled(!at.reachable(project)).on_click(inner(() => void startIn(project))))
+      .child(IconButton.new(`new-${key}`, "plus", `New session in ${name}`).size("sm").disabled(!at.reachable(project)).on_click(inner(() => void startIn(this, at, project))))
       .child(this.more(key, name, menu));
     const shown = Row.new()
       .spacing("xs")
       .inset("xs", "xs")
       .label(name)
       .selected(selected)
+      .disabled(!at.may("project.select") || !current(project))
       .on_click((_, cx) => this.selectProject(cx, project))
       .when(!alone, (line) => line.child(IconButton.new(`expand-${key}`, open ? "chevron-down" : "chevron-right", open ? "Fold" : "Show sessions and checkouts").size("sm").on_click(inner((cx) => this.expand(cx, project)))))
       .child(dock ? dockIcon() : Icon.new("folder").ink(selected ? "accent" : "secondary"))
       .child(Stack.new().flex_1().min_w_0().child(first).child(second));
     const line = this.withMenu(shown, menu);
     if (!open) return line;
-    const saved = savedSessions(at.history.filter((s) => s.project_id === project.id), { places: at.places, query: "", pinned: false, hidden: at.hidden }).slice(0, FEW);
+    const saved = savedSessions(at.history.filter((s) => s.project === project.project), { places: at.places, query: "", pinned: false, hidden: at.hidden }).slice(0, FEW);
     const under = [
       ...checkouts.filter((one) => one !== own).map((one) => this.checkoutRow(project, one)),
       ...sessions.map((s) => this.sessionRow(at, s, [name])),
@@ -633,54 +677,60 @@ export default class Sidebar extends View {
 
   /** Another checkout of a project's repository. */
   checkoutRow(project, checkout) {
-    const { path } = checkout;
-    const branch = branchOf(checkout);
-    const usable = !checkout.missing && !checkout.bare;
-    const notes = [checkout.missing && "missing", checkout.locked && "locked", checkout.merged && "merged", checkout.cleanup, ...gitNotes(checkout)].filter(Boolean).join(" · ");
-    const cleanUp = (cx) =>
+    const { path, work, git, can_remove } = checkout;
+    const usable = !git?.missing && !git?.bare && !checkout.removing;
+    const notes = [git?.missing && "missing", git?.locked && "locked", work?.merged && "merged", checkout.not_removed, ...gitNotes({ dirty: work?.changed, ...work })].filter(Boolean).join(" · ");
+    const valid = () => current(project) && this.checkoutsOf(project).includes(checkout);
+    const cleanUp = (cx) => {
+      if (!valid() || !can_remove || !canSend("worktree.remove")) return;
       cx.spawn(async (cx) => {
-        await send({ type: "worktree_cleanup", path });
-        this.look(cx, project);
+        if (went(await send({ type: "worktree.remove", path })) && current(project)) this.look(cx, project);
       });
+    };
+    const start = () => { if (valid() && usable) void send({ type: "worktree.session", project: project.project, path, harness: "pi" }); };
     return Row.new()
       .spacing("sm")
       .inset("sm", "xs")
-      .label(`Browse ${branch}`)
-      .disabled(!usable)
-      .on_click(() => browse(path, project.cwd))
+      .label(`Browse ${branchOf(checkout)}`)
+      .disabled(!usable || !canSend("file_tree.set_root"))
+      .on_click(() => { if (valid() && usable) void browse(project, path); })
       .child(Icon.new("worktree").ink("muted"))
-      .child(Text.new(branch).size("sm").mono().flex_1())
-      .when(notes !== "", (row) => row.child(quiet(notes).ink(checkout.cleanup_error ? "danger" : checkout.dirty > 0 ? "warning" : "muted").flex_none()))
-      .when(!!checkout.cleanable, (row) => row.child(IconButton.new(`clean-${project.id}-${path}`, "delete", "Remove the merged worktree and its branch").size("sm").on_click(inner(cleanUp))))
-      .when(usable, (row) => row.child(IconButton.new(`work-${project.id}-${path}`, "plus", "New pi session here").size("sm").on_click(inner(() => void send({ type: "worktree_session", project_id: project.id, path })))));
+      .child(Text.new(branchOf(checkout)).size("sm").mono().flex_1())
+      .when(notes !== "", (row) => row.child(quiet(notes).ink(checkout.not_removed ? "danger" : work?.changed > 0 ? "warning" : "muted").flex_none()))
+      .when(can_remove, (row) => row.child(IconButton.new(`clean-${project.project}-${path}`, "delete", "Remove the merged worktree and its branch").size("sm").disabled(!canSend("worktree.remove")).on_click(inner(cleanUp))))
+      .when(usable, (row) => row.child(IconButton.new(`work-${project.project}-${path}`, "plus", "New pi session here").size("sm").disabled(!canSend("worktree.session")).on_click(inner(start))));
   }
 
-  /** The folders that were opened in the IDE, and are no projects. @returns {any[]} */
   folders(at) {
-    const folders = this.recentFolders();
+    const folders = at.v.workspaces?.recent ?? [];
     if (folders.length === 0) return [];
     const rows = folders.map((folder) => {
-      const { id, label, path, missing } = folder;
+      const { name: label, folder: path, missing } = folder;
       const menu = () => folderMenu(this, at, folder);
       const row = Row.new()
         .spacing("sm")
         .inset("sm", "xs")
         .label(`Open ${label} in the IDE`)
-        .disabled(!!missing)
-        .on_click(() => void send({ type: "open_workspace", path }))
+        .disabled(!!missing || !canSend("workspace.open"))
+        .on_click(() => { if (!missing && current(folder)) void send({ type: "workspace.open", path }); })
         .child(Icon.new("folder-open").ink("muted"))
         .child(Text.new(label).flex_none())
         .child(quiet(missing ? "Missing" : path).flex_1())
-        .child(this.more(`folder-${id}`, label, menu));
+        .child(this.more(`folder-${path}`, label, menu));
       return this.withMenu(row, menu);
     });
     return [Stack.new().spacing("xxs").child(this.heading("folders", "Folders", folders.length)).children(this.folded.has("folders") ? [] : rows)];
   }
 
   projectList(at) {
-    const { sort, can_forget_missing, items } = this.workspaces.value;
+    const items = at.v.projects;
+    const sort = at.v.navigation?.sort.projects;
+    const missing = Object.values(items ?? {}).filter((row) => row.missing && !machineOf(row.project));
+    const forget = () => {
+      if (missing.length && missing.every(current)) void send({ type: "project.forget_missing", which: { projects: [missing[0].project, ...missing.slice(1).map((row) => row.project)] } });
+    };
     const rows = projectRows({ ...at, machine: "all", sort });
-    const add = (id) => Button.new(id).label("Add project").icon("plus").disabled(!at.may("add_project")).on_click((_, cx) => this.addProject(cx));
+    const add = (id) => Button.new(id).label("Add project").icon("plus").disabled(!at.may("project.add")).on_click((_, cx) => this.addProject(cx));
     const list = Stack.new().spacing("xxs").inset("xs");
     if (rows.length === 0) list.child(this.empty("No projects", "folder", items ? "Add a folder to start agents in it." : this.core.value || "They come with Deckhand's background core.", items && add("empty-add").variant("primary")));
     list
@@ -697,11 +747,11 @@ export default class Sidebar extends View {
           .inset("sm", "none")
           .child(Button.new("back").label("Sessions").icon("chevron-left").size("sm").variant("ghost").on_click(() => this.back()))
           .child(quiet(count(rows.length, "project")).flex_1())
-          .child(this.filterButton("projects", "Projects", at.hidden ? "Hidden too" : "", () => projectsFilter(this.read(), this.workspaces.value.sort ?? "recent")))
-          .child(IconButton.new("rescan", "refresh-cw", "Look for projects again").size("sm").on_click(() => void send({ type: "rescan" })))
+          .child(this.filterButton("projects", "Projects", at.hidden ? "Hidden too" : "", () => projectsFilter(this.read(), at.v.navigation?.sort.projects ?? "recent")))
+          .child(IconButton.new("rescan", "refresh-cw", "Look for projects again").size("sm").disabled(!canSend("project.rescan")).on_click(() => void send({ type: "project.rescan" })))
           .child(add("add-project").size("sm")),
       )
-      .when(!!can_forget_missing, (part) =>
+      .when(missing.length > 0, (part) =>
         part.child(
           Row.new()
             .flex_none()
@@ -709,7 +759,7 @@ export default class Sidebar extends View {
             .inset("sm", "xs")
             .child(Icon.new("triangle-alert").size("sm").ink("warning"))
             .child(Text.new("Some projects' folders are gone").size("sm").ink("secondary").flex_1())
-            .child(Button.new("forget-missing").label("Forget missing").size("sm").on_click(() => void send({ type: "projects_forget_missing" }))),
+            .child(Button.new("forget-missing").label("Forget missing").size("sm").disabled(!canSend("project.forget_missing")).on_click(forget)),
         ),
       )
       .child(ScrollArea.new("projects").child(list));
@@ -722,11 +772,11 @@ export default class Sidebar extends View {
     if (!this.searchModal.is_open()) return FormModal.new(this.searchModal, "Search").frameless();
     const at = { ...all, ...this.searchOnly };
     const scope = this.searchScope;
-    const { sessions, query, attention, running, waiting, pinned, hidden } = at;
+    const { v, query, attention, running, waiting, pinned: onlyPinned, hidden } = at;
     const active = isNarrowed(at) || hidden || query !== "" || scope !== 0;
     const want = (i) => scope === 0 || scope === i;
-    const open = want(1) ? ranked(shownSessions(at), sessions.sort ?? "recent").filter((s) => !attention || needsUser(s, at.online(s))) : [];
-    const projects = want(2) && !running && !waiting && !attention ? projectRows({ ...at, machine: "all", sort: this.workspaces.value.sort }).filter(({ project }) => !pinned || project.pinned) : [];
+    const open = want(1) ? ranked(shownSessions(at), v.navigation?.sort.sessions ?? "recent", v.navigation?.open, at.online).filter((s) => !attention || needsUser(s, at.online(s))) : [];
+    const projects = want(2) && !running && !waiting && !attention ? projectRows({ ...at, machine: "all", sort: at.v.navigation?.sort.projects }).filter(({ project }) => !onlyPinned || pinned(project)) : [];
     const saved = want(3) || want(4)
       ? this.saved(at).filter(({ key }) => (key === "saved" && want(3)) || (key === "chats" && want(4)))
       : [];
@@ -734,7 +784,7 @@ export default class Sidebar extends View {
     this.first = open[0]
       ? () => this.focusSession(open[0])
       : projects[0]
-        ? () => void send({ type: "select_project", project_id: projects[0].project.id })
+        ? () => { if (current(projects[0].project)) void send({ type: "project.select", project: projects[0].project.project }); }
         : resumable ? () => this.resume(resumable) : null;
 
     const chip = ([id, label]) =>
@@ -823,52 +873,54 @@ export default class Sidebar extends View {
   searchOpenRow(at, s, goAndClose) {
     const [icon, runs, ink] = harness(s);
     const place = at.places.get(s.project);
-    const host = at.machines.get(s.machine);
+    const host = at.machines.get(machineOf(s.session));
     const mark = markOf(s, at.online(s));
     const about = [host?.name, place?.name ?? "Chats"].filter(Boolean).join(" · ");
     return Row.new()
       .spacing("sm")
       .inset("sm", "xs")
       .label(`${titleOf(s)}, ${runs}`)
-      .selected(s.id === at.sessions.current && !at.sessions.global_view)
+      .selected(s.session === at.v.desk?.session && !at.v.desk?.atlas_open)
+      .disabled(!at.may("session.focus") || !at.online(s))
       .on_click(goAndClose(() => this.focusSession(s)))
       .child(Icon.new(icon).size("sm").ink(ink))
       .child(Stack.new().flex_1().min_w_0().child(Text.new(titleOf(s)).size("sm").weight("medium")).when(about !== "", (el) => el.child(quiet(about))))
-      .when(Boolean(mark), (row) => row.child(StatusPill.new(/** @type {any} */ (mark)[0], /** @type {any} */ (mark)[1])))
-      .when(s.pinned === true, (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")));
+      .when(Boolean(mark), (row) => row.child(StatusPill.new(...mark)))
+      .when(pinned(s), (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")));
   }
 
   searchProjectRow(at, { project, name, sessions }, goAndClose) {
-    const host = at.machines.get(project.machine);
-    const about = [host?.name, project.cwd, sessions.length > 0 && `${sessions.length} open`].filter(Boolean).join(" · ");
+    const host = at.machines.get(machineOf(project.project));
+    const about = [host?.name, project.folder, sessions.length > 0 && `${sessions.length} open`].filter(Boolean).join(" · ");
     return Row.new()
       .spacing("sm")
       .inset("sm", "xs")
       .label(name)
-      .on_click(goAndClose(() => void send({ type: "select_project", project_id: project.id })))
+      .disabled(!at.may("project.select") || !current(project))
+      .on_click(goAndClose(() => { if (current(project)) void send({ type: "project.select", project: project.project }); }))
       .child(Icon.new(project.missing ? "circle-alert" : "folder").size("sm").ink(project.missing ? "warning" : "accent"))
       .child(Stack.new().flex_1().min_w_0().child(Text.new(name).size("sm").weight("medium")).when(about !== "", (el) => el.child(quiet(about))))
-      .when(project.pinned === true, (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")));
+      .when(pinned(project), (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")));
   }
 
   searchSavedRow(at, key, s, goAndClose) {
     const [icon, runs, ink] = harness(s);
-    const place = at.places.get(s.project_id);
-    const about = [key === "chats" ? "Chat" : place?.name, ago(s.updated_ts)].filter(Boolean).join(" · ");
+    const place = at.places.get(s.project);
+    const about = [key === "chats" ? "Chat" : place?.name, ago(s.changed / 1000)].filter(Boolean).join(" · ");
     return Row.new()
       .spacing("sm")
       .inset("sm", "xs")
       .label(`${titleOf(s)}, ${runs}`)
-      .disabled(s.gone === true)
+      .disabled(s.gone || !at.may("session.open") || !current(s))
       .on_click(goAndClose(() => this.resume(s)))
       .child(Icon.new(icon).size("sm").ink(ink))
       .child(Stack.new().flex_1().min_w_0().child(Text.new(titleOf(s)).size("sm")).when(about !== "", (el) => el.child(quiet(about))))
-      .when(s.pinned === true, (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")));
+      .when(pinned(s), (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")));
   }
 
   header(at) {
     const { inbox, unread, approvals } = this.numbers.value;
-    const agent = at.sessions.agent_name || "Atlas";
+    const agent = at.v.atlas?.name || "Atlas";
     return Stack.new()
       .flex_none()
       .spacing("sm")
@@ -908,17 +960,18 @@ export default class Sidebar extends View {
     const { jobs, jobsUnread, mods, modsNeed, running, failed } = this.numbers.value;
     const left = this.leftTab.value;
     const page = (tab) => () => {
+      if (!canSend("view.left_tab")) return;
       if (tab === "all_jobs") setUi({ jobs_open: true, jobs_pending: true, mods_open: false, atlas_open: false });
-      else if (tab === "mods") setUi({ mods_open: true, mods_pending: true, jobs_open: false, atlas_open: false });
+      else if (tab === "plugins") setUi({ mods_open: true, mods_pending: true, jobs_open: false, atlas_open: false });
       else if (tab === "services") setUi({ jobs_open: false, mods_open: false, atlas_open: false });
-      void send({ type: "set_left_tab", tab, keep_layout: true });
+      void send({ type: "view.left_tab", tab, keep_layout: true });
     };
-    const docks = (this.workspaces.value.docks ?? []).length;
+    const docks = (at.v.workspaces?.docks ?? []).length;
     const projects = projectCount(at.places, at.hidden);
     const machines = at.machines.size;
-    const chats = at.chats.length + at.open.filter((s) => !s.home && !s.machine && at.places.get(s.project)?.chats).length;
+    const chats = at.chats.length + at.open.filter((s) => !s.project && s.main).length;
     /** @typedef {Parameters<ReturnType<typeof Icon.new>["ink"]>[0]} Ink */
-    /** @type {(icon: string, ink: Ink, label: string, n: number, go: (cx: any) => void, more?: { on?: boolean, mark?: false | [Ink, string], fresh?: boolean, end?: any[] }) => any} */
+    /** @type {(icon: string, ink: Ink, label: string, n: number, go: (cx: import("gpui-kit").Context) => void, more?: { on?: boolean, mark?: false | [Ink, string], fresh?: boolean, end?: ReturnType<typeof quiet>[] }) => ReturnType<typeof Row.new>} */
     const item = (icon, ink, label, n, go, { on = false, mark = false, fresh = false, end = [] } = {}) =>
       Row.new()
         .flex_none()
@@ -929,7 +982,7 @@ export default class Sidebar extends View {
         .on_click((_, cx) => go(cx))
         .child(Icon.new(icon).ink(ink))
         .child(Text.new(label).size("sm").flex_1())
-        .when(!!mark, (row) => row.child(Icon.new("circle-alert").size("sm").ink(/** @type {any} */ (mark)[0])))
+        .when(!!mark, (row) => row.child(Icon.new("circle-alert").size("sm").ink(mark ? mark[0] : "muted")))
         .when(n > 0, (row) => row.child(fresh ? Badge.new(short(n)).tone("accent") : quiet(short(n))))
         .children(end);
     return Stack.new()
@@ -941,7 +994,7 @@ export default class Sidebar extends View {
       .child(item("server", "secondary", "Machines", machines, () => setUi({ machines_open: true })))
       .child(item("folder-open", "secondary", "Open in IDE", 0, (cx) => this.openFolder(cx)))
       .child(item("calendar", "warning", "All jobs", jobs, page("all_jobs"), { on: left === "all_jobs", fresh: jobsUnread > 0 }))
-      .child(item("palette", "info", "Mods", mods, page("mods"), { on: left === "mods", mark: modsNeed > 0 && ["warning", modsNeed === 1 ? "1 needs you" : `${modsNeed} need you`] }))
+      .child(item("palette", "info", "Mods", mods, page("plugins"), { on: left === "plugins", mark: modsNeed > 0 && ["warning", modsNeed === 1 ? "1 needs you" : `${modsNeed} need you`] }))
       .child(item("network", "success", "Services", running, page("services"), { on: left === "services", mark: failed > 0 && ["danger", `${failed} failed`] }))
       .child(item("chart-pie", "accent", "Usage", 0, () => run("usage_page")))
       .child(Divider.new())
@@ -951,8 +1004,8 @@ export default class Sidebar extends View {
   /** The column while it is shut. */
   rail(at) {
     const { needing, inbox, unread, approvals } = this.numbers.value;
-    const agent = at.sessions.agent_name || "Atlas";
-    /** @type {(icon: string, label: string, go: (cx: any) => void, ink?: any, on?: boolean) => any} */
+    const agent = at.v.atlas?.name || "Atlas";
+    /** @type {(icon: string, label: string, go: (cx: import("gpui-kit").Context) => void, ink?: Parameters<ReturnType<typeof Icon.new>["ink"]>[0], on?: boolean) => ReturnType<typeof Tooltip.new>} */
     const item = (icon, label, go, ink = "secondary", on = false) =>
       Tooltip.new(label).child(Row.new().justify("center").inset("sm").label(label).selected(on).on_click((_, cx) => go(cx)).child(Icon.new(icon).ink(ink)));
     return Stack.new()
@@ -972,17 +1025,18 @@ export default class Sidebar extends View {
 
   bridge(at) {
     const tab = this.tab.value === "projects" ? "projects" : "sessions";
-    return [this.header(at), tab === "projects" ? this.projectList(at) : this.sessionList(at), Divider.new(), this.nav(at)];
+    return [this.header(at), ...(at.v.offline ? [StatusPill.new("warning", "Not connected: this is how it was.")] : []), tab === "projects" ? this.projectList(at) : this.sessionList(at), Divider.new(), this.nav(at)];
   }
 
   /** Folders of the Finder become projects. Files alone open, as they do anywhere else. */
   async dropped(folders, files) {
-    for (const cwd of folders) await send({ type: "add_project", cwd });
-    if (folders.length === 0) for (const path of files) await send({ type: "open_workspace", path });
+    for (const folder of folders) await send({ type: "project.add", what: { kind: "folder", folder } });
+    if (folders.length === 0) for (const path of files) await send({ type: "workspace.open", path });
   }
 
   render() {
     const found = this.read();
+    const { entries } = this;
     const at = { ...found, query: "" }; // what is typed is for the search alone
     this.first = null;
     return Panel.new()
@@ -994,8 +1048,9 @@ export default class Sidebar extends View {
           .child(Stack.new().size_full().spacing("none").children(this.open.value ? this.bridge(at) : [this.rail(at)])),
       )
       .child(this.searchDialog(found))
-      .child(CommandPalette.new(this.menu).on_run((id, cx) => this.choose(id, cx)))
+      .child(CommandPalette.new(this.menu).on_run((id, cx) => { if (entries === this.entries) this.choose(id, cx); }))
       .child(this.prompt.draw())
-      .child(this.info.draw(at.sessions.agent_name || "Atlas"));
+      .child(this.question())
+      .child(this.info.draw(at.v.atlas?.name || "Atlas"));
   }
 }

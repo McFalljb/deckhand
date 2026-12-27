@@ -6,6 +6,7 @@
 // Not a test file itself.
 
 import type { PluginAdds, PluginRow, Views } from "../../../schema/v2/protocol.gen.js";
+import type { Ended } from "../lib/store.js";
 import { standIn } from "./core";
 import { begin, elements, gesture, invalidate, make, mount, named, notInADraw, settle as turns, State, turn } from "./examples";
 import { COMPONENTS, last, load } from "./load";
@@ -53,7 +54,7 @@ export let sent: any[] = [], toasts: string[] = [];
 /** How many changes of the store drew the page. */
 export let moved = 0;
 /** What the window itself answers when it is to open Deckhand's prompt. */
-export const own: { review: any } = { review: { ok: true } };
+export const own: { review: Ended } = { review: { end: "done" } };
 let has: { [view: string]: any } = {};
 
 const LEFT = { left_open: true, right_open: true, left_width: 280, right_width: 320, drawer_width: 400, drawer_pinned: false, sidebar: "projects", folded: [], sort: {} };
@@ -61,7 +62,8 @@ const SETTINGS = {
   settings: [], policy: { level: "balanced", names: {}, within: [], unread: [] }, accounts: [], choices: [], folders: [], extensions: [], usage_sources: [], web: { on: false, listening: false, browsers: [], listen: { address: "127.0.0.1:7433" } },
   reachable: false, machines_on: true, memory_on: true, memory_days: 90, memory_links: [], plugins_on: true, plugins_paused: false, plugins_hide_rows: false, remote_panels: [], setup_done: true,
 };
-const SEEN = { plugins: seen(...ITEMS), settings: SETTINGS, desk: { atlas_open: false, left_tab: "sessions", session: "ses_7" }, navigation: LEFT };
+export const CAN = ["view.left_tab", "workspace.open", "atlas.overview", "shell.open", "terminal.send_text", "plugin.list", "plugin.check", "plugin.reload", "plugin.open", "plugin.approve", "plugin.disable", "plugin.revert", "plugin.set_enabled", "plugin.pause_all", "plugin.allow_hide_rows", "plugin.action"];
+const SEEN = { actions: { can: CAN }, plugins: seen(...ITEMS), settings: SETTINGS, desk: { atlas_open: false, left_tab: "sessions", session: "ses_7" }, navigation: LEFT };
 
 function asks(request: any) {
   notInADraw(request.type);
@@ -78,7 +80,7 @@ function watch(select: any, equal: any = Object.is) {
   return one;
 }
 export const setUi = (partial: object) => turn.run(undefined, () => on.store.setState((now) => ({ ui: Object.fromEntries(Object.entries({ ...now.ui, ...partial }).filter(([, value]) => value != null)) })));
-export const ui = () => on.store.getState().ui as any;
+export const ui = () => on.store.getState().ui;
 /** What the window runs of the mods, by its own word. */
 export const runsNow = (...items: { id: string; hash: string }[]) => on.store.setState({ mods: { items: items.map((one) => ({ ...one, caps: [] })) } });
 
@@ -107,8 +109,8 @@ export async function settle() {
 /** The page is there, closed, over what is seen at first. */
 export async function start(views: { [view: string]: any } = {}) {
   begin();
-  [sent, toasts, moved, own.review] = [[], [], 0, { ok: true }];
-  has = Object.fromEntries(Object.entries({ ...SEEN, ...views }).filter(([, value]) => value !== undefined).map(([name, value]) => [name, name === "plugins" ? value : { ...(SEEN as any)[name], ...value }]));
+  [sent, toasts, moved, own.review] = [[], [], 0, { end: "done" }];
+  has = Object.fromEntries(Object.entries({ ...SEEN, ...views }).filter(([, value]) => value !== undefined).map(([name, value]) => [name, name === "plugins" ? value : { ...SEEN[name as keyof typeof SEEN], ...value }]));
   on = await standIn({ views: has as Views });
   ({ core, link } = on);
   core.on("atlas.overview", () => ({ proposals: 0, drafts: 0, plugins_waiting: 0, jobs_unread: 0, memory_indexing: false, memory_texts: 0, memory_bytes: 0, asks_again: false, plugins_folder: FOLDER }));

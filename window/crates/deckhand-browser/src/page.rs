@@ -1028,6 +1028,7 @@ impl Page {
             asks_first: Some(true),
         };
         let downloads: Vec<DownloadRow> = step.downloads.of(self.key).filter(|d| !d.dismissed).map(row).chain(b.ask.as_ref().map(asks)).collect();
+        let recording = self.agent.recording();
         let page = BrowserTab {
             url: text::public(&self.url),
             loading: self.loading,
@@ -1046,8 +1047,9 @@ impl Page {
             popups_blocked: (b.popups > 0).then_some(b.popups as u32),
             find: b.find.as_ref().map(|f| PageFind { text: Line::cleaned(&f.text), matches: f.matches.max(0) as u32, active: f.active.max(0) as u32 }),
             devtools: Some(b.devtools),
+            recording: (!recording.is_empty()).then_some(recording),
         };
-        PageNews { tab: self.key.tab, title: self.title.clone(), page }
+        PageNews { tab: self.key.tab, number: Count::default(), document: Count::default().plus(self.documents), title: self.title.clone(), page }
     }
 
     /// The address as people and agents see it: "" for a blank page.

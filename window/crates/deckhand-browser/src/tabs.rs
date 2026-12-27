@@ -152,6 +152,8 @@ pub struct BrowserTabs {
     told_typing: Option<&'static str>,
     /// what this link's core has heard of each page
     told: HashMap<TabId, PageNews>,
+    /// strictly increasing report number across this window's pages
+    next_news: u64,
     writing: Vec<Writing>,
     next_job: u64,
     shots: HashMap<TabId, u64>,
@@ -212,6 +214,7 @@ impl BrowserTabs {
             told_typing: None,
             next_ask: 0,
             told: HashMap::new(),
+            next_news: 1,
             writing: Vec::new(),
             next_job: 0,
             shots: HashMap::new(),
@@ -871,9 +874,14 @@ impl BrowserTabs {
     fn tell_news(&mut self, cx: &App) {
         let (pages, step) = self.split(cx);
         let news: Vec<PageNews> = pages.values().filter(|page| page.heard).map(|page| page.news(&step)).collect();
-        for news in news {
-            if self.told.get(&news.tab) != Some(&news) && self.link.reports(TabNews::Page(news.clone())) {
-                self.told.insert(news.tab, news);
+        for mut news in news {
+            let changed = self.told.get(&news.tab).is_none_or(|was| was.document != news.document || was.title != news.title || was.page != news.page);
+            if changed {
+                news.number = Count::default().plus(self.next_news);
+                if self.link.reports(TabNews::Page(news.clone())) {
+                    self.next_news += 1;
+                    self.told.insert(news.tab, news);
+                }
             }
         }
     }

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { last } from "./load";
 import {
-  addable, cancel, connected, control, core, crumb, cx, detachPanel, discard, draw, everything, faults, goes, hold, isClosed, isOff, job, jobs, Jobs, modal, named, newFromCore, Note, notes, open, panel, press, redraws, refuse, resetRedraws, row, rows, SEEN, sent, settle, setUi, show, steps, store, submit, take, texts, toasts,
+  addable, cancel, connected, control, core, crumb, cx, detachPanel, discard, draw, everything, faults, goes, hold, isClosed, isOff, job, jobs, Jobs, modal, named, newFromCore, Note, notes, open, panel, press, read, redraws, refuse, resetRedraws, ROOT, row, rows, SEEN, sent, settle, setUi, show, steps, store, submit, take, texts, toasts,
 } from "./jobs";
 
 describe("Jobs", () => {
@@ -131,12 +131,20 @@ describe("Jobs", () => {
     await submit();
     expect([form.at, form.custom, named("Input", form.typed.schedule).length]).toEqual(["", true, 1]);
     form.typed.schedule.set_value("manual");
-    // the core counts them as the form does
-    core.on("job.save", () => refuse("too_large", "step 3 (Follow-up): it is too long"));
+    // the core counts them as the form does (real v2 bad_arguments wording from jobs/{edit,note}.rs)
+    core.on("job.save", () => refuse("bad_arguments", "The job can't be saved like this: its step 3 goes on with a Prompt, and there is none above it"));
     form.steps[0].text.set_value("ls -l");
     await submit();
-    expect([form.chosen(), texts().includes("step 3 (Follow-up): it is too long")]).toEqual([2, true]);
-    expect(everything.filter((one) => one.type === "job.save")).toHaveLength(1);
+    expect([form.chosen(), texts().includes("The job can't be saved like this: its step 3 goes on with a Prompt, and there is none above it")]).toEqual([2, true]);
+    // a settings-key refusal routes to Settings (at === "")
+    core.on("job.save", () => refuse("bad_arguments", "The job can't be saved like this: `model`: provider/model, and maybe :thinking after it"));
+    await submit();
+    expect([form.at, texts().includes("The job can't be saved like this: `model`: provider/model, and maybe :thinking after it")]).toEqual(["", true]);
+    // declining confirmation on job.save clears sending and leaves no refusal banner
+    core.on("job.save", () => refuse("declined"));
+    await submit();
+    expect([form.sending, form.refusal]).toEqual([false, ""]);
+    expect(everything.filter((one) => one.type === "job.save")).toHaveLength(3);
   });
 
   test("the keys of the form: the next step, this one elsewhere, and save", async () => {
@@ -333,10 +341,12 @@ describe("Jobs", () => {
 
     // the core has the last word, and nothing is there after it said no
     form.typed.model.set_value("anthropic/opus");
-    wired.refuses.why = "model: not one of yours";
+    wired.refuses.code = "bad_arguments";
+    wired.refuses.why = "The job can't be saved like this: `model`: provider/model, and maybe :thinking after it";
     await modal("FormModal", "on_submit");
-    expect([disk, form.overlay.shown, texts().includes(wired.refuses.why)]).toEqual([{}, true, true]);
+    expect([disk, form.overlay.shown, form.at, texts().includes(wired.refuses.why)]).toEqual([{}, true, "", true]);
     wired.refuses.why = "";
+    wired.refuses.code = "";
     await show({ jobs: { unread: 0 } }); // the store moves while the form is open: the draft stays
     await modal("FormModal", "on_submit");
     const tries = take();
@@ -390,8 +400,17 @@ describe("Jobs", () => {
   });
 
   test("a new note has the keys of the core's own template", () => {
-    // Matches crates/deckhand-core/src/jobs/form.rs `Form::new_note` + `create`
-    const expected = ["type", "project", "date", "status", "summary", "tags", "updated_by", "id", "enabled", "schedule", "folder", "access", "notify"];
+    const formRs = read(`${ROOT}../../crates/deckhand-core/src/jobs/form.rs`);
+    const coreKeys = formRs.match(/const KEYS:\s*&str\s*=\s*"([^"]+)"/)?.[1]?.split(" ");
+    expect(Note.KEYS).toEqual(coreKeys);
+    const headBlock = formRs.match(/pub fn new_note[\s\S]*?format!\("---\\n([\s\S]*?)---\\n"\)/)?.[1] ?? "";
+    const headKeys = headBlock.split("\\n").map((line) => line.match(/^(\w+):/)?.[1]).filter(Boolean);
+    const newNoteFn = formRs.match(/pub fn new_note[\s\S]*?\n    \}/)?.[0] ?? "";
+    const setKeys = [...newNoteFn.matchAll(/,\s*"(\w+)",\s*Some\(/g)].map(([, key]) => key);
+    const createValues = formRs.match(/pub fn create[\s\S]*?let values = \[([\s\S]*?)\];/)?.[1] ?? "";
+    const defaultKeys = [...createValues.matchAll(/\("(\w+)",\s*Some\(/g)].map(([, key]) => key);
+    const expected = [...headKeys, ...setKeys, ...defaultKeys];
+    expect(expected.length).toBeGreaterThan(0);
     const text = Note.newNote("a1b2c3", "A");
     const keys = [...text.split("\n---\n")[0].matchAll(/^(\w+):/gm)].map(([, key]) => key);
     expect(keys).toEqual(expected);
@@ -423,7 +442,7 @@ describe("Jobs", () => {
 
   test("an edit starts from the note, not from what the list shows of it, and writes only what changed", async () => {
     const path = "/Users/me/Deckhand/jobs/a1.md";
-    const text = '---\r\nid: a1 # mine\r\nenabled: true\r\nschedule: "0 7 * * *"\r\ntouches:\r\n  - src\r\nfor_project: ~/work/deckhand\r\n---\r\n# Morning review\r\n\r\n## Prompt\r\nRead the secret list.\r\n\r\n## Recent runs\r\n- r2\r\n';
+    const text = '---\r\nid: a1 # mine\r\nenabled: true\r\nschedule: "0 7 * * *"\r\ntouches: [src]\r\nfor_project: ~/work/deckhand\r\n---\r\n# Morning review\r\n\r\n## Prompt\r\nRead the secret list.\r\n\r\n## Recent runs\r\n- r2\r\n';
     const disk = { [path]: text };
     await jobs({}, {}, () => {
       notes(disk);
@@ -647,7 +666,7 @@ describe("Jobs", () => {
       await submit();
       form.remove(cx, 0);
       form.choose(cx, keys[2]);
-      await answer(0, refuse("too_large", `step ${said} (Prompt): it is too long`));
+      await answer(0, refuse("bad_arguments", `The job can't be saved like this: its step ${said} names itself or a later step in braces, which hasn't run by then`));
       expect([said, keys.indexOf(form.at)]).toEqual([said, there]);
     }
   });
@@ -874,17 +893,15 @@ describe("Jobs", () => {
   test("the core's job_sheet: a new job of whom it says, the edit of one, and the end of either after its own question", async () => {
     const { form } = await editable();
     let n = 0;
-    const sheet = async (ask: any) => (setUi({ job_sheet: { job: "", owner: "", ...ask, n: ++n } }), settle());
-    for (const [owner, has] of [
+    const sheet = async (ask: any) => (setUi({ job_sheet: { ...ask, n: ++n } }), settle());
+    for (const [forProject, expectedOwner] of [
       ["atlas", "atlas"],
       ["~/work/deckhand", "~/work/deckhand"],
       ["none", "none"],
-      [{ kind: "atlas" }, "atlas"],
-      [{ kind: "project", project: "prj_1" }, "~/work/deckhand"],
-      [{ kind: "nobody" }, "none"],
     ] as const) {
-      await sheet({ open: true, owner });
-      expect([form.overlay.shown, form.owner.value()]).toEqual([true, has]);
+      const prefilled = `---\nid: draft1\nschedule: manual\nfor_project: ${forProject}\n---\n# Prefilled job\n\n## Prompt\nCheck status.\n`;
+      await sheet({ open: true, text: prefilled });
+      expect([form.overlay.shown, form.owner.value(), form.name.value(), form.steps[0].text.value()]).toEqual([true, expectedOwner, "Prefilled job", "Check status."]);
       const closed = last(named("FormModal", form.overlay)[0], "on_close");
       await sheet({ open: false });
       expect(form.overlay.shown).toBe(false);
@@ -933,8 +950,9 @@ describe("Jobs", () => {
         return settle();
       },
     ]) {
+      resetRedraws();
       await goes("view.focus", { widget: "jobs:new" });
-      expect(overlay.shown).toBe(true);
+      expect([redraws > 0, overlay.shown, store.getState().views.desk?.left_tab]).toEqual([true, true, "sessions"]);
       sent.length = 0;
       await leave();
       expect([overlay.shown, sent, isClosed()]).toEqual([false, [{ type: "view.focus", widget: "" }], false]);

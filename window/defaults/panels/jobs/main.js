@@ -34,7 +34,7 @@ import { ACTIVITIES, SCOPES, alone, count, duration, firstLine, keyOf, machines,
 /** @typedef {import("./words.js").ListedItem} ListedItem */
 /** @typedef {import("./steps.js").Step} Step */
 /** @typedef {import("gpui-kit").Context | import("gpui-kit").AsyncContext} AnyContext */
-/** @typedef {{ open: boolean, job?: string, owner?: string | JobOwner, n?: number }} JobSheet */
+/** @typedef {{ open: boolean, job?: string, text?: string, n?: number }} JobSheet */
 /** @typedef {{ session?: SessionId, conversation?: ConversationId, project?: ProjectId, folder?: string, title?: string }} RunSession */
 /** @typedef {(JobReportReply & { error?: undefined }) | { error: string, run?: undefined, text?: undefined, truncated?: undefined }} LoadedReport */
 
@@ -98,6 +98,8 @@ export default class Jobs extends View {
     this.runs = []; // of the job `runsFor`, newest first
     this.runsFor = "";
     this.runsAsked = ""; // what was asked for last: an answer to anything before it is old
+    this.runsError = ""; // why the runs of `runsErrorFor` could not be read
+    this.runsErrorFor = "";
     this.runsGen = 0;
     this.more = ""; // the job that all of its runs are wanted of
     /** @type {RunId | ""} */
@@ -142,6 +144,7 @@ export default class Jobs extends View {
     this.sheet = null; // what the core asked of the form, until it is done: `ui.job_sheet`
     this.cancelling = false; // dismissed while an optimistic view.left_tab("all_jobs") is still in flight
     this.dismissedFocus = ""; // stale core focus dismissed locally while offline/disallowed
+    this.dismissedLeft = ""; // stale core left_tab dismissed locally while offline/disallowed
     /** @type {{ focus: string, left: string, home: boolean, atlas: boolean, mods: boolean, session: string } | null} */
     this.was = null; // what `follow` read last
 
@@ -173,7 +176,7 @@ export default class Jobs extends View {
         followKey = next;
         this.follow();
       }
-      return this.visible(s) || this.hasDraftModal() ? read(s) : null;
+      return this.visible(s) || this.hasDraftModal() ? { ...read(s), wantsNew: this.wantsNew } : null;
     }, shallow);
   }
 
@@ -181,8 +184,10 @@ export default class Jobs extends View {
   visible(s) {
     if (this.cancelling) return false;
     const focus = focusOf(s);
+    const left = s.views.desk?.left_tab ?? "";
     const focusOpen = isJobsFocus(focus) && focus !== this.dismissedFocus;
-    return s.ui.jobs_open === true || focusOpen || LEFT.includes(s.views.desk?.left_tab ?? "");
+    const leftOpen = LEFT.includes(left) && left !== this.dismissedLeft;
+    return s.ui.jobs_open === true || focusOpen || leftOpen;
   }
 
   hasDraftModal() {
@@ -214,7 +219,7 @@ export default class Jobs extends View {
       (why, ended) => {
         this.busy.delete(key);
         if (refused) refused(why, ended);
-        else toast(why, ended.end === "unknown" ? "warning" : "danger");
+        else if (why) toast(why, ended.end === "unknown" ? "warning" : "danger");
       },
     );
   }
@@ -247,10 +252,12 @@ export default class Jobs extends View {
     if (state.ui.jobs_open === true) {
       this.cancelling = false;
       this.dismissedFocus = "";
+      this.dismissedLeft = "";
     }
     const focus = focusOf(state);
     if (focus !== this.dismissedFocus) this.dismissedFocus = "";
     const left = state.views.desk?.left_tab ?? "";
+    if (left !== this.dismissedLeft) this.dismissedLeft = "";
     if (LEFT.includes(left) && !this.cancelling && state.ui.jobs_pending === true) {
       Promise.resolve().then(() => setUi({ jobs_pending: null }));
     }
@@ -295,6 +302,8 @@ export default class Jobs extends View {
     if (this.form.editing && !this.form.unsaved()) this.form.stop(); // (a draft is there again when the page is)
     this.form.drop();
     this.runsAsked = ""; // they are read again when it opens
+    this.runsError = "";
+    this.runsErrorFor = "";
     this.runsGen++;
     this.noteAsked = "";
     this.noteGen++;
@@ -314,22 +323,13 @@ export default class Jobs extends View {
     });
   }
 
-  /** Resolves a `job_sheet` owner (either a string or a v2 `JobOwner`) to the form's owner select value. @param {string | JobOwner | undefined} owner */
-  sheetOwner(owner) {
-    if (!owner) return "";
-    if (typeof owner === "string") return owner;
-    if (owner.kind === "atlas" || owner.kind === "chats") return owner.kind;
-    if (owner.kind === "nobody") return "none";
-    return store.getState().views.projects?.[owner.project]?.folder ?? "none";
-  }
-
-  /** The core's `job_sheet`: a new job of `owner`, the edit of `job`, or the end of either. The window saw that it can be. @param {AnyContext} cx @param {JobSheet} sheet */
-  answer(cx, { open, job: id, owner }) {
+  /** The core's `ShowJobForm` (`ui.job_sheet`): a new job (optionally prefilled with `text`), the edit of `job`, or the end of either. @param {AnyContext} cx @param {JobSheet} sheet */
+  answer(cx, { open, job: id, text }) {
     if (!open) return this.form.overlay.is_open() ? this.form.overlay.close() : this.leave(cx, () => {});
     const found = id ? store.getState().views.jobs?.jobs.find((one) => one.job === id && !machineOf(one.job)) : undefined;
     if (id && !found) return;
     this.leave(cx, (cx) => {
-      if (!found) return this.begin(this.sheetOwner(owner));
+      if (!found) return this.begin("", text ?? "");
       this.pick(cx, found.job);
       this.edit(cx, found);
     });
@@ -342,6 +342,8 @@ export default class Jobs extends View {
     const wanted = `${job.job} ${job.last?.run ?? ""} ${job.last?.started ?? ""} ${limit}`;
     if (wanted === this.runsAsked) return;
     this.runsAsked = wanted;
+    this.runsError = "";
+    this.runsErrorFor = "";
     const gen = ++this.runsGen;
     const mine = () => this.runsGen === gen && this.runsAsked === wanted && this.visible(store.getState());
     this.cx.timer.after(0, (cx) => {
@@ -352,18 +354,28 @@ export default class Jobs extends View {
       ask(
         cx,
         { type: "job.runs", job: job.job, limit },
-        (reply) => mine() && this.showRuns(job.job, reply?.runs ?? []),
+        (reply) => {
+          if (!mine()) return;
+          this.runsError = "";
+          this.runsErrorFor = "";
+          this.showRuns(job.job, reply?.runs ?? []);
+        },
         (why, ended) => {
           if (!mine()) return;
           if (ended.end === "not_run" && (ended.why === "offline" || ended.why === "link_lost")) {
             this.runsAsked = "";
             return;
           }
-          if (this.runsFor !== job.job) this.showRuns(job.job, []);
-          toast(`The runs could not be read: ${why}`, "danger");
+          this.runsError = why || "The runs could not be read.";
+          this.runsErrorFor = job.job;
+          if (why) toast(`The runs could not be read: ${why}`, "danger");
         },
       );
     });
+  }
+
+  retryRuns(cx) {
+    this.set(cx, { runsAsked: "", runsError: "", runsErrorFor: "" });
   }
 
   /** The steps of `job`, when there are more than the one the core tells of. What cannot be read or listed is only not shown. @param {JobRow} job */
@@ -427,22 +439,28 @@ export default class Jobs extends View {
   close() {
     const state = store.getState();
     const focus = focusOf(state);
+    const left = state.views.desk?.left_tab ?? "";
     const pending = state.ui.jobs_pending === true;
-    const onJobs = LEFT.includes(state.views.desk?.left_tab ?? "");
+    const onJobs = LEFT.includes(left);
     this.read("");
+    this.runsAsked = "";
+    this.runsError = "";
+    this.runsErrorFor = "";
     this.runsGen++;
+    this.noteAsked = "";
     this.noteGen++;
+    const needFocus = isJobsFocus(focus);
+    const canFocus = needFocus && canSend("view.focus", state);
+    if (needFocus && !canFocus) this.dismissedFocus = focus;
+    const canLeft = (onJobs || pending) && canSend("view.left_tab", state);
+    if (onJobs && !canLeft) this.dismissedLeft = left;
+    if (pending && !onJobs && canLeft) this.cancelling = true;
     setUi({ jobs_open: false, ...(pending ? { jobs_pending: null } : {}) });
-    if (isJobsFocus(focus)) {
-      if (canSend("view.focus", state)) ask(this.cx, { type: "view.focus", widget: "" });
-      else this.dismissedFocus = focus;
+    if (canFocus) ask(this.cx, { type: "view.focus", widget: "" });
+    if (canLeft) {
+      ask(this.cx, { type: "view.left_tab", tab: "sessions", keep_layout: true }, () => (this.cancelling = false), () => (this.cancelling = false));
     }
-    if (onJobs || pending) {
-      if (canSend("view.left_tab", state)) {
-        if (pending && !onJobs) this.cancelling = true;
-        ask(this.cx, { type: "view.left_tab", tab: "sessions", keep_layout: true }, () => (this.cancelling = false), () => (this.cancelling = false));
-      }
-    }
+    this.cx.notify();
   }
 
   /** The core keeps the focus it gave: until it is let go, asking for a new job again changes nothing. */
@@ -476,10 +494,10 @@ export default class Jobs extends View {
     this.leave(cx, () => this.begin());
   }
 
-  begin(owner = "") {
+  begin(owner = "", text = "") {
     const { desk, projects } = store.getState().views;
     const here = desk?.project && !machineOf(desk.project) ? projects?.[desk.project] : undefined;
-    this.form.create(this.projects(), owner || here?.folder);
+    this.form.create(this.projects(), owner || here?.folder, text);
   }
 
   choose(cx, key) {
@@ -487,7 +505,7 @@ export default class Jobs extends View {
   }
 
   pick(cx, key) {
-    Object.assign(this, { chosen: key, tab: 0 });
+    Object.assign(this, { chosen: key, tab: 0, ...(this.runsError ? { runsAsked: "", runsError: "", runsErrorFor: "" } : {}) });
     this.read("");
     cx.notify();
   }
@@ -498,19 +516,29 @@ export default class Jobs extends View {
     return ++this.reading;
   }
 
-  /** Reads what a run said, and marks it read. @param {AnyContext} cx @param {JobRow} job @param {RunId} run */
+  /** Reads what a run said, and marks it read once the report is shown. @param {AnyContext} cx @param {JobRow} job @param {RunId} run */
   open(cx, job, run) {
     const turn = this.read(run, job.job);
     this.tab = 1;
+    const isCurrent = () => turn === this.reading && this.run === run && this.runJob === job.job && this.visible(store.getState());
     const mine = (/** @type {LoadedReport} */ report) => {
-      if (turn === this.reading && this.run === run && this.runJob === job.job) this.report = report;
+      if (isCurrent()) this.report = report;
     };
-    if (canSend("job.report")) {
-      ask(cx, { type: "job.report", job: job.job, run }, (reply) => reply && mine(reply), (error) => mine({ error }));
+    const s = store.getState();
+    if (canSend("job.report", s)) {
+      ask(
+        cx,
+        { type: "job.report", job: job.job, run },
+        (reply, cx) => {
+          if (!reply || !isCurrent()) return;
+          this.report = reply;
+          if (canSend("job.mark_read")) ask(cx, { type: "job.mark_read", which: { job: job.job }, run });
+        },
+        (error) => mine({ error: error || "The report could not be read." }),
+      );
     } else {
-      mine({ error: isOffline(store.getState()) ? "Deckhand is not connected, so nothing was done." : "That cannot be done from here." });
+      mine({ error: isOffline(s) ? "Deckhand is not connected, so nothing was done." : "That cannot be done from here." });
     }
-    if (canSend("job.mark_read")) ask(cx, { type: "job.mark_read", which: { job: job.job }, run });
     cx.notify();
   }
 
@@ -543,7 +571,7 @@ export default class Jobs extends View {
   openNote(cx, item) {
     const onRefused = (why, ended) => {
       if (ended.end === "refused" && ended.refusal.code === "not_found") toast("The notes changed meanwhile. Choose the job again.", "danger");
-      else toast(why, ended.end === "unknown" ? "warning" : "danger");
+      else if (why) toast(why, ended.end === "unknown" ? "warning" : "danger");
     };
     if (item.kind === "broken") {
       this.act(cx, `open-broken:${item.broken.note}`, { type: "file.open", path: item.broken.note }, () => this.close(), onRefused);
@@ -939,7 +967,7 @@ export default class Jobs extends View {
         .when(job.current?.progress, (el) => el.child(Text.new(job.current.progress).ink("accent").wrap()))
         .when(job.paused_why, (el) => el.child(Text.new(job.paused_why).ink("warning").wrap()))
         .children((job.warnings ?? []).map((line) => Text.new(line).ink("warning").wrap()))
-        .child(Tabs.new("job-tabs", TABS).index(this.tab).on_select((tab, cx) => this.set(cx, { tab })))
+        .child(Tabs.new("job-tabs", TABS).index(this.tab).on_select((tab, cx) => this.set(cx, { tab, ...(this.runsError ? { runsAsked: "", runsError: "", runsErrorFor: "" } : {}) })))
         .child(this.tab === 0 ? this.overview(job, v) : this.history(job, v)),
     );
   }
@@ -1041,6 +1069,7 @@ export default class Jobs extends View {
   history(job, v) {
     this.wantRuns(job);
     const loaded = this.runsFor === job.job;
+    const failed = this.runsErrorFor === job.job && this.runsError !== "";
     const going = job.current;
     const canRead = may(v, "job.runs");
     const elapsed = going ? Math.max(0, Math.round((Date.now() - going.started) / 1000)) : 0;
@@ -1053,10 +1082,21 @@ export default class Jobs extends View {
             .child(Text.new(going.output || "No output yet").size("sm").ink("secondary").mono().wrap()),
         ),
       )
-      .child(
-        loaded
-          ? div().h(Math.min(360, 48 + Math.max(1, this.runs.length) * 28)).child(DataTable.new(this.table, `Runs of ${job.name}`).density("compact").on_select((run, cx) => this.open(cx, job, /** @type {RunId} */ (run))))
-          : Text.new(canRead ? "Reading its runs…" : about(v.offline, "Runs cannot be read from here.")).ink("muted"),
+      .when(failed, (el) =>
+        el.child(
+          Row.new()
+            .align("center")
+            .spacing("sm")
+            .child(Text.new(`The runs could not be read: ${this.runsError}`).ink("danger").wrap())
+            .child(Button.new("runs-retry").label("Try again").size("sm").variant("ghost").disabled(!canRead).on_click((_, cx) => this.retryRuns(cx))),
+        ),
+      )
+      .when(loaded || !failed, (el) =>
+        el.child(
+          loaded
+            ? div().h(Math.min(360, 48 + Math.max(1, this.runs.length) * 28)).child(DataTable.new(this.table, `Runs of ${job.name}`).density("compact").on_select((run, cx) => this.open(cx, job, /** @type {RunId} */ (run))))
+            : Text.new(canRead ? "Reading its runs…" : about(v.offline, "Runs cannot be read from here.")).ink("muted"),
+        ),
       )
       .when(loaded && this.more !== job.job && this.runs.length >= RUNS_FIRST && canRead, (el) =>
         el.child(Row.new().child(Button.new("runs-more").label("Load more").size("sm").variant("ghost").on_click((_, cx) => this.set(cx, { more: job.job })))),
@@ -1152,7 +1192,7 @@ export default class Jobs extends View {
           },
           (why, ended) => {
             if (this.reassignGen === gen) this.reassigning = false;
-            toast(why, ended.end === "unknown" ? "warning" : "danger");
+            if (why) toast(why, ended.end === "unknown" ? "warning" : "danger");
           },
         );
       })

@@ -32,7 +32,7 @@ const TYPED = {
   script_timeout: "5m", script_env: "GH_TOKEN", max_sessions: "5", handoff_model: "pi default",
 };
 
-const tell = (why) => toast(why, "danger");
+const tell = (why) => why && toast(why, "danger");
 /** Whether two forms say the same. @param {FormValues} a @param {FormValues} b */
 const same = (a, b) => Object.keys(a).every((key) => (key === "steps" ? sameSteps(a.steps, b.steps) : a[key] === b[key]));
 const options = (state, list) => state.set_options(list.map(([value, label]) => ({ value, label })));
@@ -292,12 +292,15 @@ export class JobForm {
     this.stopped();
   }
 
-  /** `projects`: each one's folder, name and id. `owner`: one of their folders, or of OWNERS. @param {ProjectChoice[]} projects */
-  create(projects, owner = "") {
+  /** `projects`: each one's folder, name and id. `owner`: one of their folders, or of OWNERS. `text`: optional prefilled note from `ShowJobForm`. @param {ProjectChoice[]} projects */
+  create(projects, owner = "", text = "") {
     if (this.is_open()) return;
     this.turn++;
+    const prefilled = text ? readNote(text).form : undefined;
     Object.assign(this, { loading: "", note: null, id: newId(), projects });
-    this.fill({ ...BLANK, for_project: [...OWNERS, ...projects].some(([value]) => value === owner) ? owner : "none" });
+    const base = prefilled ?? BLANK;
+    const chosenOwner = prefilled?.for_project || owner;
+    this.fill({ ...base, for_project: [...OWNERS, ...projects].some(([value]) => value === chosenOwner) ? chosenOwner : prefilled?.for_project || "none" });
     this.overlay.open();
     this.tell();
     this.name.focus();
@@ -374,10 +377,17 @@ export class JobForm {
       this.tell();
       this.refusal = why;
       this.isStale = ended?.end === "refused" && ended.refusal.code === "stale";
-      // the core says which step or setting it means
-      const step = form.steps[Number(/^step (\d+)\b/i.exec(why)?.[1]) - 1];
-      if (step && "key" in step) this.at = this.steps.find(({ key }) => key === step.key)?.key ?? this.at;
-      else if (KEYS.includes(/^(\w+):/.exec(why)?.[1] ?? "")) this.at = "";
+      if (ended?.end === "refused" && ended.refusal.code === "bad_arguments") {
+        // the core says which step or setting it means (`crates/deckhand-core/src/jobs/{edit,note}.rs`)
+        const detail = why.replace(/^The job can't be saved like this:\s*/i, "");
+        const stepNum = /^its step (\d+)\b/i.exec(detail)?.[1];
+        if (stepNum) {
+          const step = form.steps[Number(stepNum) - 1];
+          if (step && "key" in step) this.at = this.steps.find(({ key }) => key === step.key)?.key ?? this.at;
+        } else if (KEYS.includes(/`(\w+)(?:`|:)/.exec(detail)?.[1] ?? "")) {
+          this.at = "";
+        }
+      }
     };
     // the core reads all of a new note before it writes any of it: a job is there as it was asked for, or not at all
     const note = this.note ?? { id: this.id, text: newNote(this.id, form.name), made: true };

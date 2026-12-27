@@ -44,10 +44,9 @@ test("closed, each is an empty box, and asks the core for nothing", async () => 
       [{ left_tab: "sessions" }, { focus: "palette" }],
     ]) {
       await open(Panel, { atlas_tab: "usage" }, { desk, navigation });
-      expect(isClosed()).toBe(true);
+      expect([Panel.name, navigation, isClosed(), everything]).toEqual([Panel.name, navigation, true, []]);
     }
   }
-  expect(everything).toEqual([]);
 });
 
 describe("Jobs", () => {
@@ -207,9 +206,18 @@ describe("Jobs", () => {
     await jobs();
     core.on("job.run", () => refuse("not_now", "jobs are paused"));
     core.on("job.trash", () => refuse("declined"));
+    core.on("job.set_owner", () => refuse("declined"));
     await press("job-run");
     await press("job-delete");
-    expect(toasts).toEqual(["jobs are paused"]);
+    expect([toasts, isOff("job-delete")]).toEqual([["jobs are paused"], false]);
+    // declining Delete clears busy so retrying Delete works
+    sent.length = 0;
+    await press("job-delete");
+    expect([sent, isOff("job-delete"), toasts]).toEqual([[{ type: "job.trash", job: "a1" }], false, ["jobs are paused"]]);
+    // declining Change owner clears reassigning without toasting
+    await press("job-owner");
+    await modal("FormModal", "on_submit");
+    expect([panel.reassigning, panel.reassign.shown, toasts]).toEqual([false, true, ["jobs are paused"]]);
   });
 
   test("runs sort by what they are, not by how it is written", async () => {
@@ -322,7 +330,37 @@ describe("Jobs", () => {
       core.on("job.runs", () => refuse("internal", "the disk is gone"));
     });
     await choose("job-tabs", 1);
-    expect([toasts, panel.table.rows, named("DataTable", panel.table).length]).toEqual([["The runs could not be read: the disk is gone"], [], 1]);
+    expect([toasts, named("DataTable", panel.table).length, texts().includes("The runs could not be read: the disk is gone"), texts().includes("No runs yet"), !!control("runs-retry")]).toEqual([
+      ["The runs could not be read: the disk is gone"],
+      0,
+      true,
+      false,
+      true,
+    ]);
+    // returning to Runs after a failure retries instead of staying stuck on an empty table
+    sent.length = 0;
+    await choose("job-tabs", 0);
+    core.on("job.runs", () => ({ runs: RUNS as any }));
+    await choose("job-tabs", 1);
+    expect([take(), named("DataTable", panel.table).length, panel.table.rows.map((one: any) => one.id)]).toEqual([
+      [{ type: "job.runs", job: "a1", limit: 20 }],
+      1,
+      ["run_2", "run_1"],
+    ]);
+    // pressing Try again also retries directly
+    await jobs({}, {}, () => {
+      core.on("job.runs", () => refuse("internal", "disk busy"));
+    });
+    await choose("job-tabs", 1);
+    expect(named("DataTable", panel.table)).toHaveLength(0);
+    sent.length = 0;
+    core.on("job.runs", () => ({ runs: [RUNS[0]] as any }));
+    await press("runs-retry");
+    expect([take(), named("DataTable", panel.table).length, panel.table.rows.map((one: any) => one.id)]).toEqual([
+      [{ type: "job.runs", job: "a1", limit: 20 }],
+      1,
+      ["run_2"],
+    ]);
   });
 
   test("while it is closed nothing the core says draws it", async () => {
@@ -522,12 +560,54 @@ describe("Jobs", () => {
     await choose("job-tabs", 1);
     expect(sent).toEqual([]);
 
-    // Closing while offline/disallowed still hides a focus-opened page locally without sending forbidden commands
-    await open(Jobs, {}, { navigation: { focus: "jobs" }, actions: { can: [] } });
-    expect(isClosed()).toBe(false);
+    // Closing while offline/disallowed hides both focus-opened AND left_tab-opened Jobs locally without sending forbidden commands
+    for (const [label, views] of [
+      ["focus", { navigation: { focus: "jobs" }, actions: { can: [] } }],
+      ["left_tab all_jobs (offline)", { desk: { left_tab: "all_jobs" } }],
+      ["left_tab jobs (offline)", { desk: { left_tab: "jobs" } }],
+      ["left_tab all_jobs (disallowed)", { desk: { left_tab: "all_jobs" }, actions: { can: [] } }],
+    ] as const) {
+      await open(Jobs, {}, views);
+      if (label.includes("offline")) await connected(false);
+      expect([label, isClosed()]).toEqual([label, false]);
+      sent.length = 0;
+      await press("jobs-close");
+      expect([label, isClosed(), sent, store.getState().ui.jobs_open]).toEqual([label, true, [], false]);
+      // stays dismissed across background view updates while still offline/disallowed
+      await show({ jobs: { unread: 4 } });
+      expect([label, isClosed()]).toEqual([label, true]);
+      // re-opening explicitly clears local dismissal
+      setUi({ jobs_open: true });
+      await settle();
+      expect([label, isClosed()]).toEqual([label, false]);
+    }
+  });
+
+  test("View output does not send job.mark_read when job.report is denied or fails", async () => {
+    // job.mark_read allowed, job.report denied by actions.can
+    await jobs({}, { actions: { can: ["job.mark_read"] } });
     sent.length = 0;
-    await press("jobs-close");
-    expect([isClosed(), sent]).toEqual([true, []]);
+    await press("job-output");
+    expect([sent, texts().includes("That cannot be done from here.")]).toEqual([[], true]);
+
+    // job.report allowed and fails
+    await jobs({}, { actions: { can: ["job.report", "job.mark_read", "job.runs"] } }, () => {
+      core.on("job.report", () => refuse("not_found", "report missing"));
+    });
+    sent.length = 0;
+    await press("job-output");
+    expect([sent.map((one) => one.type), texts().includes("report missing")]).toEqual([["job.report", "job.runs"], true]);
+
+    // job.report succeeds -> job.mark_read is sent after report succeeds
+    await jobs({}, { actions: { can: ["job.report", "job.mark_read", "job.runs"] } }, () => {
+      core.on("job.report", ({ run }) => ({ run: { run: run ?? "run_2", status: "ok", started: NOW, read: false }, text: "All good", truncated: false }));
+    });
+    sent.length = 0;
+    await press("job-output");
+    expect([sent.filter((one) => one.type !== "job.runs"), texts().includes("All good")]).toEqual([
+      [{ type: "job.report", job: "a1", run: "run_2" }, { type: "job.mark_read", which: { job: "a1" }, run: "run_2" }],
+      true,
+    ]);
   });
 
   test("mutating actions deduplicate while in flight and re-enable on completion", async () => {

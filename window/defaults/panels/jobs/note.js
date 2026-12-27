@@ -42,10 +42,10 @@ type: job
 project: atlas
 date: ${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}
 status: active
-summary: ${quote(name.trim())}
 tags: [job]
 updated_by: deckhand
 id: ${quote(id)}
+summary: ${quote(name.trim())}
 enabled: true
 schedule: manual
 folder: ~

@@ -18,29 +18,25 @@ export function canSend(type, s = store.getState()) {
 
 /**
  * Sends a command when allowed and online. `done` hears the reply when `end` is `"ok"` (or `undefined` for `"done"`),
- * with an `AsyncContext` that is valid by then. A refusal or failure is a toast, or goes to `refused`;
- * when the user declines a confirmation prompt, `whyNot` is empty and nothing is toasted.
+ * with an `AsyncContext` that is valid by then. Any refusal or failure always invokes `refused` (so callers can clear
+ * in-flight flags); when the user declines a confirmation prompt, `why` is `""` and the default handler suppresses the toast.
  * @template {CommandName} T
  * @param {AnyContext} cx
  * @param {PanelCommand<T>} request
  * @param {(reply: Reply<T> | undefined, cx: import("gpui-kit").AsyncContext) => void} [done]
  * @param {(why: string, ended: Ended<T>) => void} [refused]
  */
-export function ask(cx, request, done, refused = (why, ended) => toast(why, ended.end === "unknown" ? "warning" : "danger")) {
+export function ask(cx, request, done, refused = (why, ended) => why && toast(why, ended.end === "unknown" ? "warning" : "danger")) {
   const s = store.getState();
   if (!canSend(request.type, s)) {
     const ended = /** @type {Ended<T>} */ ({ end: "not_run", why: isOffline(s) ? "offline" : "not_allowed" });
-    const why = whyNot(ended);
-    if (why) refused(why, ended);
+    refused(whyNot(ended), ended);
     return;
   }
   cx.spawn(async (cx) => {
     const ended = await command(request);
     if (went(ended)) done?.(ended.end === "ok" ? ended.reply : undefined, cx);
-    else {
-      const why = whyNot(ended);
-      if (why) refused(why, ended);
-    }
+    else refused(whyNot(ended), ended);
     cx.notify();
   });
 }

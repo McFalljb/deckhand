@@ -163,6 +163,7 @@ export let toasts: string[] = [];
 export let focused = 0;
 export let redraws = 0;
 export let telling = false;
+let dirty = false;
 
 /** State stub matching the real window: CodeEditorState renders tabs as spaces, DataTableState stores rows/empty, release() marks released. */
 function state(kind: string, args: any[]) {
@@ -192,6 +193,8 @@ function state(kind: string, args: any[]) {
 
 export const cx: any = {
   ...ui,
+  notify: () => (ui.notify(), void (dirty = true)),
+  spawn: (work: (cx: any) => Promise<void>) => void work(cx).catch((error) => failed.push(error)),
   stop_propagation() {},
   focus_handle: () => ({ focus: () => void focused++ }),
 };
@@ -207,7 +210,7 @@ const deckhand = {
   get store() { return rig.store; },
   get command() { return asks; },
   watch(select: any, equality: any = Object.is) {
-    rig.store.subscribeWithSelector(select, () => void redraws++, equality);
+    rig.store.subscribeWithSelector(select, () => ((redraws++), (dirty = true)), equality);
     return rig.deckhand.watch(select, equality);
   },
   run() {},
@@ -264,21 +267,23 @@ async function dueZero() {
 }
 
 export async function settle() {
-  for (let turn = 0; turn < 4; turn++) {
-    if (panel) all(panel.render(cx));
+  for (let turn = 0; turn < 6; turn++) {
+    if (panel && dirty) {
+      dirty = false;
+      all(panel.render(cx));
+    }
     await dueZero();
     await new Promise((done) => setImmediate(done));
     await rig.settle();
+    if (!dirty && timers.every(({ ms }) => ms !== 0)) break;
   }
   if (failed.length > 0) throw failed.shift();
-  if (panel) panel.render(cx);
 }
 
 /** What the core does with navigation/desk commands when asked. */
 const DOES: Record<string, (command: any) => void> = {
   "view.focus": ({ widget }) => {
     put({ navigation: { focus: widget || undefined } });
-    if (widget === "jobs:new") put({ desk: { left_tab: "jobs" } });
     if (widget.split(":")[0] === "atlas") put({ desk: { left_tab: "sessions" } });
   },
   "view.left_tab": ({ tab }) => {
@@ -333,6 +338,7 @@ export async function open(Panel: any = Jobs, uiState: Record<string, any> = {},
   setUi(uiState);
   panel = new Panel();
   panel.init(undefined, cx);
+  dirty = true;
   await settle();
   redraws = 0;
 }

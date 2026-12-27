@@ -607,7 +607,7 @@ mod tests {
             ("show_project_settings", json!({ "type": "view.focus", "widget": "settings:project_files" })),
             ("chat_instructions", json!({ "type": "file.open", "path": Path::new("/chats").join("AGENTS.md"), "session": "ses_1" })),
             ("restart_session_holder", json!({ "type": "holder.restart" })),
-            ("edit_project_settings", json!({ "type": "file.show", "path": "/p/.pi/settings.json" })),
+            ("edit_project_settings", json!({ "type": "file.show", "path": Path::new("/p").join(".pi/settings.json") })),
         ] {
             assert_eq!(json_now(id, &views, &files), Some(command), "{id}");
         }

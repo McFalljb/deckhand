@@ -499,7 +499,10 @@ args! {
     /// What a page, an app or the files of a tab did by themselves. It is somebody else's word: it changes
     /// what is shown of that tab, and nothing else.
     pub struct TabReportMessage { what: TabNews }
-    pub struct PageNews { tab: TabId, title: String, page: BrowserTab }
+    /// `number`: of this report, for every tab of this window together: a later one has a higher one, and the core passes over
+    /// whatever isn't newer than what it has. After each welcome the window says all its open pages again, and may count anew.
+    /// `document`: which one is in the tab. Each that is loaded there has another number, and the same one keeps its own.
+    pub struct PageNews { tab: TabId, number: Count, document: Count, title: String, page: BrowserTab }
     /// `pid`: of the program that the window has started, which alone may use the token of that start. `door`: when it is
     /// ready, and when it moved to another screen. The app's hello is answered once both are known.
     pub struct AppNews { tab: TabId, state: AppState ; message: Line, pid: u32, door: AppDoor }

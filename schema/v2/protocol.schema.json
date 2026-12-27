@@ -47827,10 +47827,17 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "`number`: of this report, for every tab of this window together: a later one has a higher one, and the core passes over\nwhatever isn't newer than what it has. After each welcome the window says all its open pages again, and may count anew.\n`document`: which one is in the tab. Each that is loaded there has another number, and the same one keeps its own.",
           "properties": {
+            "document": {
+              "$ref": "#/$defs/Count"
+            },
             "kind": {
               "const": "page",
               "type": "string"
+            },
+            "number": {
+              "$ref": "#/$defs/Count"
             },
             "page": {
               "$ref": "#/$defs/BrowserTab"
@@ -47845,6 +47852,8 @@
           "required": [
             "kind",
             "tab",
+            "number",
+            "document",
             "title",
             "page"
           ],

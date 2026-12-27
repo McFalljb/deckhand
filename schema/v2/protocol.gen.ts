@@ -2543,7 +2543,12 @@ export type PageLog = "console" | "network";
 export type PageLogReply = { entries: Array<PageLogRow>, next: Count, recording: PageRecording, after?: Count, };
 export type PageLogRow = { seq: Count, level: LogLevel, text: string, source?: string, };
 export type PageNetworkReply = { entries: Array<PageRequestRow>, next: Count, recording: PageRecording, after?: Count, };
-export type PageNews = { tab: TabId, title: string, page: BrowserTab, };
+/**
+ * `number`: of this report, for every tab of this window together: a later one has a higher one, and the core passes over
+ * whatever isn't newer than what it has. After each welcome the window says all its open pages again, and may count anew.
+ * `document`: which one is in the tab. Each that is loaded there has another number, and the same one keeps its own.
+ */
+export type PageNews = { tab: TabId, number: Count, document: Count, title: string, page: BrowserTab, };
 export type PageOption = { "by": "label" } & OptionLabel | { "by": "value" } & OptionValue;
 export type PagePermission = { ask: AskId, what: Array<Line>, origin: Line, };
 /**

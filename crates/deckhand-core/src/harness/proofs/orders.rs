@@ -1,6 +1,6 @@
 //! Two tabs that want one conversation, and everything that can come between, in every order.
 //!
-//! As in `launch/proofs/orders.rs`, whose `search` this is: from each state that was found, every step is tried once, and **what there is
+//! As in `launch/proofs/orders.rs`: from each state that was found, every step is tried once, and **what there is
 //! to judge by comes from the made-up holder and system alone.** They know which programs run, and in which conversation each really is:
 //! as it was started, or where its harness has led it since. So no two write into one, unless the user has agreed to that very program,
 //! or a harness led one to the other by itself. Whoever agrees agrees to nothing else: somebody else's program goes on, and the next one
@@ -15,8 +15,10 @@ use deckhand_holder_wire::record::Step;
 
 use super::*;
 use crate::{
-    engine::testing,
-    launch::proofs::orders::{World, by_place, search},
+    engine::testing::{
+        self,
+        orders::{World, by_place, search},
+    },
     probe::Probe,
 };
 

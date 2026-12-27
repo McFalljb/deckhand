@@ -9,11 +9,7 @@
 //! that can disturb each other there. **Not covered:** more than two tabs or three starts, a service (`proofs`), and steps of two
 //! searches in one order: a full disk while two programs start, say.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    panic::AssertUnwindSafe,
-    sync::Mutex,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use deckhand_protocol::{
     id::RequestId,
@@ -21,7 +17,14 @@ use deckhand_protocol::{
 };
 
 use super::*;
-use crate::{engine::testing::holder::Ran, launch::to_end::Ending, probe::Probe};
+use crate::{
+    engine::testing::{
+        holder::Ran,
+        orders::{World, by_place, search},
+    },
+    launch::to_end::Ending,
+    probe::Probe,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Then {
@@ -428,27 +431,6 @@ impl World for Seen {
         by_place(&state.replace(model.engine.boot(), "now"))
     }
 }
-/// (A token and an epoch of the store are others each time: here each is its place among all of them.)
-pub(crate) fn by_place(state: &str) -> String {
-    let is_token = |word: &str| [16, 64].contains(&word.len()) && word.bytes().all(|it| it.is_ascii_hexdigit());
-    let mut seen: Vec<String> = vec![];
-    let mut named = String::new();
-    for word in state.split_inclusive(|it: char| !it.is_ascii_alphanumeric()) {
-        let (word, end) = word.split_at(word.trim_end_matches(|it: char| !it.is_ascii_alphanumeric()).len());
-        if is_token(word) {
-            let n = seen.iter().position(|it| it == word).unwrap_or(seen.len());
-            if n == seen.len() {
-                seen.push(word.into());
-            }
-            named += &format!("token {n}");
-        } else {
-            named += word;
-        }
-        named += end;
-    }
-    named
-}
-
 struct Search {
     /// Whether a tab stays when its program is over.
     keeps: bool,
@@ -478,58 +460,6 @@ impl Search {
         let came = search(|| Seen::new(self.keeps), self.first, self.steps, self.deep);
         assert_eq!(came, CAN_COME.into_iter().filter(|it| !self.never.contains(it)).collect());
     }
-}
-
-/// Where one thing comes after the other, for `search`.
-pub(crate) trait World {
-    type Then: Copy + std::fmt::Debug + Send + Sync;
-    fn can(&self, then: Self::Then) -> bool;
-    /// `false`: that can't be now, or it was refused.
-    fn does(&mut self, then: Self::Then) -> bool;
-    /// All that has to be so at every moment. `then` came just before.
-    fn holds(&mut self, then: Self::Then);
-    /// The disturbance is over, and everything has to come to its end.
-    fn comes_to_rest(&mut self);
-    /// All that can matter for what comes, with each start by its number.
-    fn state(&self) -> String;
-    /// What came about, in short.
-    fn came(&self) -> &BTreeSet<&'static str>;
-}
-/// From each state that was found, every step is tried once, `deep` of them one after the other. `first`: what has come already. What
-/// came about.
-pub(crate) fn search<W: World>(new: impl Fn() -> W + Sync, first: &[W::Then], steps: &[W::Then], deep: usize) -> BTreeSet<&'static str> {
-    let found: Mutex<(BTreeSet<String>, BTreeSet<&'static str>)> = Mutex::default();
-    // If this order can be and leads to something new, everything has to come to its end from there. And these can be next.
-    let after = |then: &Vec<W::Then>| -> Vec<Vec<W::Then>> {
-        let mut world = new();
-        for it in first.iter().chain(then) {
-            if !world.does(*it) {
-                assert!(!then.is_empty(), "{it:?} can't be at the beginning");
-                found.lock().unwrap().1.extend(world.came());
-                return vec![];
-            }
-            world.holds(*it);
-        }
-        if !found.lock().unwrap().0.insert(world.state()) {
-            return vec![];
-        }
-        let next = steps.iter().filter(|it| world.can(**it)).map(|it| [&then[..], &[*it]].concat()).collect();
-        world.comes_to_rest();
-        found.lock().unwrap().1.extend(world.came());
-        next
-    };
-    let after = |then: &Vec<W::Then>| std::panic::catch_unwind(AssertUnwindSafe(|| after(then))).unwrap_or_else(|_| panic!("in this order: {first:?}, {then:?}"));
-    let mut orders = vec![vec![]];
-    for _ in 0..=deep {
-        let each = orders.len().div_ceil(std::thread::available_parallelism().map_or(1, usize::from)).max(1);
-        orders = std::thread::scope(|scope| {
-            let parts: Vec<_> = orders.chunks(each).map(|part| scope.spawn(move || part.iter().flat_map(after).collect::<Vec<_>>())).collect();
-            parts.into_iter().flat_map(|part| part.join().expect("see above")).collect()
-        });
-    }
-    let (states, came) = found.into_inner().unwrap();
-    println!("{} states", states.len());
-    came
 }
 
 /// One tab, from nothing: whoever goes away, and whatever was on its way then.

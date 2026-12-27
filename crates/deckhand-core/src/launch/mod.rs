@@ -17,7 +17,9 @@
 mod env;
 mod plan;
 #[cfg(test)]
-pub(crate) mod proofs;
+mod proofs;
+#[cfg(any(test, feature = "sim"))]
+pub mod testing;
 mod to_end;
 mod why;
 
@@ -175,12 +177,6 @@ pub const FOR_ENGINE: above::Programs = above::Programs { whose };
 /// Says that it is `launch` that speaks to the holder: nobody else can make one.
 pub struct Sole(());
 impl above::StartsPrograms for Sole {}
-#[cfg(test)]
-impl Sole {
-    pub(crate) fn of_a_test() -> Self {
-        Self(())
-    }
-}
 
 /// A row of a child: there is none, or one that this core can or can't read.
 type Row<'a, T> = Option<Result<&'a T, Unread>>;

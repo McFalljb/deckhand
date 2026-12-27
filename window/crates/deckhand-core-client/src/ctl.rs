@@ -17,6 +17,9 @@ use crate::paths::{CORE_SOCK, folders, runtime_dir_make, window_token_read};
 
 use deckhand_wire::msg::PROTOCOL_VERSION;
 
+mod v2;
+pub use v2::run_v2;
+
 /// The value at a dotted path in a JSON document, as text: strings bare, numbers and bools as
 /// written, "#" = the length of the array or object before it.
 pub fn json_path(text: &str, path: &str) -> String {

@@ -3,6 +3,7 @@
 
 mod r1;
 mod r3;
+mod routing;
 mod two_cores;
 
 use std::collections::VecDeque;

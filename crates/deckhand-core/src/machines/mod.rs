@@ -11,11 +11,16 @@
 //! - R8 (updates): `Record::update`, `UpdateProgress`, `set_update_progress`
 //! - R9 (pages) & R10 (copy): `is_current_gen`, `link_state`, `record_of`
 
+mod alerts;
+mod envelope;
 mod gate;
 mod link;
+mod mirror;
 mod pairing;
+mod pass_on;
 #[cfg(test)]
 mod proofs;
+mod questions;
 mod record;
 mod resume;
 mod shown;
@@ -24,7 +29,6 @@ use std::collections::BTreeSet;
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
-    authority::Target,
     caller::Caller,
     command::{
         Command,
@@ -32,18 +36,20 @@ use deckhand_protocol::{
     },
     error::{ErrorCode, Refusal},
     hello::Hello,
-    id::{ClientId, MachineId, RequestId},
-    json::Typed,
-    message::{AgentRequest, ClientMessage, CoreMessage},
-    policy::Reach,
+    id::{AgentId, AskId, ClientId, ConversationId, MachineId, RequestId},
+    message::{ClientMessage, CoreMessage},
     text::{Line, Text},
     view::{MachineState, ViewRev, Views},
 };
 
 pub use self::{
+    envelope::agent_command,
     gate::{FULL_RETRY_WAIT, GateAction, MIRROR_DELTA_BUDGET_MAX, ViewGate, is_safe_remote_file_arg, sanitize_untrusted, sanitize_untrusted_delta, sanitize_untrusted_views, validate_reply_boundary},
     link::{ConnGen, DueOutcome, IDLE_STALE_AFTER, LinkEffects, LiveLink, MachineJournal, RECONNECT_AFTER, STALE_AFTER, mirror_subscribe, state_for_refusal},
+    mirror::fill,
     pairing::{PENDING_PAIRS_MAX, PairCommit, PairHandle, PairKey, PairOffer, PairSide, PairStage, PendingPair, check_not_self},
+    pass_on::{about, pass_on},
+    questions::in_confirmations,
     record::{
         ADDRESSES_MAX, BACKOFF_MAX, BACKOFF_MIN, Backoff, MACHINES_MAX, MachineCounters, MachineSettings, NAME_BYTES_MAX, PairedHow, PrivateKey, PublicKey, Record, TARGET_BYTES_MAX, UP_RESET,
         UpdateProgress, clean_name, clean_os_arch, clean_target, default_name, is_known_arch, is_known_os, name_key, validate_name, validate_target, waits_for_user,
@@ -57,7 +63,7 @@ pub use self::{
 use crate::{
     engine::{self, Cx, Handle, Now, Outcome, Warning, above, command::stubs},
     model::{Domain, Model, rows::state},
-    sessions,
+    policy, sessions,
 };
 
 /// Concrete link effect queued by domain timers or commands for R2/transport to execute.
@@ -119,6 +125,14 @@ state! {
         pending_effects: Live<MachineId, PendingLinkEffects>,
         /// This machine's own public key (when loaded by the edge/serve; private key stays out of views/store).
         local_key: Live<(), PublicKey>,
+        restore: Kept<(), ConversationId> = "machines_selection",
+        selected: Live<sessions::Viewer, mirror::Selection>,
+        alerts: Live<MachineId,alerts::Alerts>,
+        visited: Kept<(MachineId,AgentId),()> = "machines_visited",
+        visitors: Kept<AgentId,()> = "machines_visitors",
+        forwards: Live<(MachineId,RequestId),pass_on::Forward>,
+        questions: Live<AskId,questions::Question>,
+        fans: Live<RequestId,pass_on::Fan>,
     }
 }
 
@@ -169,6 +183,40 @@ impl Domain for Machines {
         for id in ids {
             let _ = ensure_link(cx, id);
         }
+    }
+
+    fn hear(cx: &mut Cx<'_>, news: &crate::model::News) {
+        if let Some(crate::workspace::News::ChoseProject(client)) = news.of() {
+            mirror::clear(cx, client.map_or(sessions::Viewer::Window, sessions::Viewer::Client));
+        }
+        if let Some(engine::links::News::Came(link)) = news.of() {
+            let from = cx.model.engine.links().find(|(id, _)| *id == link).and_then(|(_, it)| it.caller.clone());
+            if let Some(Caller::UserElsewhere { machine }) = from {
+                let old: Vec<_> = cx.model.engine.links().filter_map(|(id, it)| (*id != *link && it.caller == Some(Caller::UserElsewhere { machine })).then_some(*id)).collect();
+                for id in old {
+                    cx.end_link(id, Refusal::new(ErrorCode::AlreadyExists, "A newer machine link took over."));
+                }
+            }
+        }
+        if let Some(sessions::News::Chose(viewer)) = news.of() {
+            mirror::clear(cx, *viewer);
+        }
+        if let Some(engine::links::News::Left(client)) = news.of() {
+            mirror::clear(cx, sessions::Viewer::Client(*client));
+        }
+        if news.of::<policy::News>().is_some() || matches!(news.of(), Some(crate::activity::News::Gone(_))) {
+            let online: Vec<_> = cx.model[Machines].links.iter().filter_map(|(peer, link)| Some((*peer, link.current_gen()?))).collect();
+            for (peer, generation) in online {
+                if let Some((_, messages)) = cx.model[Machines].pending_effects.change(&peer).and_then(|batch| batch.send.as_mut()) {
+                    messages.retain(|msg| !matches!(msg, ClientMessage::Visitor(_)));
+                }
+                let updates = envelope::updates(cx.model, peer);
+                queue_send(cx, peer, generation, updates);
+            }
+        }
+    }
+    fn keeps_for(&self, client: ClientId) -> bool {
+        self.selected.get(&sessions::Viewer::Client(client)).is_some()
     }
 
     fn next(model: &Model, _: Now) -> Option<Moment> {
@@ -241,6 +289,10 @@ impl Domain for Machines {
             }
         }
         pairing::check(model, &state.pending, &state.records);
+        for (ask, question) in state.questions.iter() {
+            assert!(ask.machine.is_none());
+            assert!(state.forwards.get(&(question.machine, question.request)).is_some_and(|f| f.sent && f.caller.is_user()));
+        }
         for (id, link) in state.links.iter() {
             assert_eq!(link.machine, *id, "live link machine id mismatch");
             assert!(state.records.get(id).is_some(), "live link exists for removed/unpaired machine {id}");
@@ -250,7 +302,8 @@ impl Domain for Machines {
 }
 
 /// What it does for the engine.
-pub const FOR_ENGINE: above::Machines = above::Machines { lets_in, about, pass_on, agent_command };
+pub const FOR_ENGINE: above::Machines =
+    above::Machines { lets_in, warning: pass_on::warning, about, pass_on, agent_command, plugin_command: envelope::plugin_command, visitor: envelope::visitor, answer: questions::answer };
 
 fn not_paired() -> Refusal {
     Refusal::new(ErrorCode::NotAccepting, "This machine isn't paired with that one.")
@@ -272,26 +325,6 @@ pub fn lets_in(model: &Model, machine: MachineId) -> Result<(), Refusal> {
     if model[crate::probe::Probe].key_of(&machine).is_some() {
         return Ok(());
     }
-    Err(not_paired())
-}
-
-/// What a command for another machine is about, as far as it is known here.
-/// This side's gate decides by it before anything is passed on; R5 refines per-command metadata.
-pub fn about(_: &Model, _: MachineId, command: &Command) -> Target {
-    Target::new(Reach::PairedMachines, engine::command::unknown(command.name()))
-}
-
-/// Passes a command on to another machine (R5 wires full command/envelope routing on top of R3's link).
-pub fn pass_on(_cx: &mut Cx<'_>, _: MachineId, _: &Command) -> Outcome<Typed> {
-    #[cfg(any(test, feature = "sim"))]
-    if crate::probe::stands_in(_cx.model) {
-        return engine::stand_in::does(_cx, None);
-    }
-    Err(not_paired())
-}
-
-/// Another machine passes on what one of its agents asks (R5 wires `policy::visits` + envelopes here).
-pub fn agent_command(_: &mut Cx<'_>, _: &Caller, _: &AgentRequest) -> Result<Caller, Refusal> {
     Err(not_paired())
 }
 
@@ -347,14 +380,21 @@ pub fn removal_rev_of(model: &Model, machine: MachineId) -> u64 {
     pairing::removal_rev(&model[Machines].removed, machine)
 }
 
-/// Inspects any pending link effects queued for `machine` (for R2/transport & tests).
+/// Timer diagnostics only. A command may leave only through `take_pending_effects`, which checks its caller.
 pub fn pending_effects_of(model: &Model, machine: MachineId) -> Vec<LinkEffect> {
-    model[Machines].pending_effects.get(&machine).map_or_else(Vec::new, |p| p.to_vec(machine))
+    model[Machines].pending_effects.get(&machine).map_or_else(Vec::new, |p| p.to_vec(machine).into_iter().filter(|it| !matches!(it, LinkEffect::Send { .. })).collect())
 }
 
-/// Drains and returns pending link effects for `machine` (called by R2/transport after acting on them).
+/// Drain just before sending; never send a preview or keep a batch across connection generations.
 pub fn take_pending_effects(cx: &mut Cx<'_>, machine: MachineId) -> Vec<LinkEffect> {
-    cx.model[Machines].pending_effects.remove(&machine).map_or_else(Vec::new, |p| p.to_vec(machine))
+    let Some(mut batch) = cx.model[Machines].pending_effects.remove(&machine) else { return vec![] };
+    if let Some((generation, messages)) = &mut batch.send {
+        if !is_current_gen(cx.model, machine, *generation) {
+            messages.clear();
+        }
+        messages.retain(|msg| pass_on::leaving(cx, machine, msg));
+    }
+    batch.to_vec(machine)
 }
 
 /// Drains and returns all pending link effects across every paired machine.
@@ -711,6 +751,7 @@ pub fn adopt_connection(cx: &mut Cx<'_>, machine: MachineId) -> Result<(ConnGen,
     let setup = cx.model.engine.setup();
     let (local_name, local_version) = (setup.name.clone(), setup.version.clone());
     let now = cx.now().mono;
+    pass_on::cut(cx, machine, false);
     let (conn_gen, hello) = {
         let link = ensure_link(cx, machine);
         link.adopt_connection(self_id, local_name, local_version, now)
@@ -752,9 +793,20 @@ pub fn on_core_message(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, m
     if !cx.model[Machines].links.get(&machine).is_some_and(|l| l.is_current(conn_gen)) {
         return Ok(LinkEffects { ignored: true, ..LinkEffects::default() });
     }
+    let answer = match &msg {
+        CoreMessage::Result(it) => Some(it.id),
+        CoreMessage::Finished(it) => Some(it.id),
+        _ => None,
+    };
+    if answer.is_some_and(|id| cx.model[Machines].forwards.get(&(machine, id)).is_some_and(|f| !f.sent)) {
+        return Err(PeerViolation(Refusal::new(ErrorCode::BadMessage, "That request has not left this machine.")));
+    }
     let now = cx.now();
     let enabled = cx.model[Machines].is_enabled() && cx.model[Machines].records.get(&machine).is_some_and(|r| r.enabled);
-    let effects = cx.model[Machines].links.change(&machine).expect("checked").on_core_message(conn_gen, msg, encoded_bytes, now.mono, now.wall, enabled)?;
+    let mut effects = cx.model[Machines].links.change(&machine).expect("checked").on_core_message(conn_gen, msg, encoded_bytes, now.mono, now.wall, enabled)?;
+    if effects.core_info.is_some() {
+        effects.send.splice(0..0, envelope::updates(cx.model, machine));
+    }
     if let Some(info) = &effects.core_info
         && let Some(rec) = cx.model[Machines].records.change(&machine)
     {
@@ -774,8 +826,11 @@ pub fn on_core_message(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, m
         sync_journal(cx, machine);
     }
     if effects.mirror_updated {
+        mirror::refreshed(cx, machine);
+        alerts::refreshed(cx, machine);
         tell_news(cx, News::MirrorUpdated(machine, conn_gen));
     }
+    pass_on::delivered(cx, machine, conn_gen, &effects);
     Ok(effects)
 }
 
@@ -788,8 +843,11 @@ pub fn on_view_large(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, at:
     let effects = cx.model[Machines].links.change(&machine).expect("checked").on_view_large(conn_gen, at, bytes, now);
     sync_journal(cx, machine);
     if effects.mirror_updated {
+        mirror::refreshed(cx, machine);
+        alerts::refreshed(cx, machine);
         tell_news(cx, News::MirrorUpdated(machine, conn_gen));
     }
+    pass_on::delivered(cx, machine, conn_gen, &effects);
     effects
 }
 
@@ -981,6 +1039,14 @@ impl Handle<Machines> for MachineRemove {
         let prev_gen = cx.model[Machines].links.get(&self.machine).map(LiveLink::last_gen).unwrap_or(0).max(cx.model[Machines].journal.get(&self.machine).map_or(0, |j| j.last_gen));
         cx.model[Machines].journal.insert(self.machine, MachineJournal { last_gen: prev_gen, last_removed_clock: clock, slots: Vec::new() });
 
+        pass_on::cut(cx, self.machine, true);
+        mirror::remove(cx, self.machine);
+        cx.model[Machines].alerts.remove(&self.machine);
+        cx.model[Machines].visited.remove_each(|(machine, _), _| *machine == self.machine);
+        let visitors = cx.model[Machines].visitors.remove_each(|id, _| id.machine == Some(self.machine));
+        for id in visitors {
+            policy::visits(cx, &id, None);
+        }
         // Only remove takes the frozen mirror picture, held results, pending effects, and live link away.
         cx.model[Machines].links.remove(&self.machine);
         cx.model[Machines].pending_effects.remove(&self.machine);
@@ -1043,9 +1109,8 @@ impl Handle<Machines> for MachineConnect {
 }
 
 impl Handle<Machines> for SessionMarkAllRead {
-    /// (Of the sessions here. Those of the other machines R4/R5 adds on top of this front door.)
     fn run(self, cx: &mut Cx<'_>) -> Outcome<CountReply> {
-        Ok(CountReply { count: sessions::sees_all(cx).into(), failures: None }.into())
+        pass_on::mark_all(cx)
     }
 }
 
@@ -1079,6 +1144,7 @@ fn sync_journal(cx: &mut Cx<'_>, machine: MachineId) {
 }
 
 fn publish_disconnect(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, next_state: MachineState) {
+    pass_on::cut(cx, machine, false);
     clear_conn_effects(cx, machine, conn_gen);
     sync_journal(cx, machine);
     tell_news(cx, News::Disconnected(machine, conn_gen, next_state));
@@ -1104,7 +1170,13 @@ fn queue_send(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, messages: 
     }
     let mut eff = cx.model[Machines].pending_effects.get(&machine).cloned().unwrap_or_default();
     match &mut eff.send {
-        Some((existing_gen, existing)) if *existing_gen == conn_gen => existing.extend(messages),
+        Some((existing_gen, existing)) if *existing_gen == conn_gen => {
+            if matches!(messages.first(), Some(ClientMessage::Visitor(_))) {
+                existing.splice(0..0, messages);
+            } else {
+                existing.extend(messages);
+            }
+        }
         slot => *slot = Some((conn_gen, messages)),
     }
     cx.model[Machines].pending_effects.insert(machine, eff);

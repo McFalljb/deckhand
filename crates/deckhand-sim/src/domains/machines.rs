@@ -892,6 +892,26 @@ mod tests {
     use crate::lane::{Dice, Lane};
 
     #[test]
+    fn a_remote_project_is_shown_here_but_never_passed_to_a_third_viewer() {
+        use deckhand_core::views::{See, build};
+        use deckhand_protocol::caller::Caller;
+        let mut run = Run::new(false);
+        let mut m = Machines::default();
+        let mut dice = Dice(42);
+        m.pair(&mut run, &mut dice).unwrap();
+        m.connect(&mut run, &mut dice).unwrap();
+        m.send_command(&mut run, &mut dice).unwrap();
+        m.at_rest(&mut run);
+        let peer = m.peer.as_ref().unwrap();
+        let projects = |who| build(&See { model: run.desk.model(), who, client: None }, &[ViewName::Projects]).projects.unwrap().0;
+        let shown = projects(&Caller::UserHere {});
+        assert!(shown.keys().any(|id| id.machine == Some(peer.id)));
+        assert!(projects(&Caller::UserElsewhere { machine: MachineId([3; 8]) }).keys().all(|id| id.machine.is_none()));
+        assert!(run.desk.there.0.borrow().store.keys().all(|(table, _)| table != "projects"));
+        assert_eq!(peer.stored_project_folders().len(), 1);
+    }
+
+    #[test]
     fn stalled_view_acked_terminal_then_hub_rollback_reconciles_unknown_cleanly() {
         let mut run = Run::new(false);
         let mut m = Machines::default();

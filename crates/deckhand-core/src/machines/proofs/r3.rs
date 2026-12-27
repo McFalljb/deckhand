@@ -44,7 +44,7 @@ fn count(n: u64) -> Count {
     Count::new(n).unwrap()
 }
 
-fn rev(epoch: u64, r: u64) -> ViewRev {
+pub(super) fn rev(epoch: u64, r: u64) -> ViewRev {
     ViewRev { epoch: Serial::new(epoch).unwrap(), rev: count(r) }
 }
 
@@ -56,7 +56,7 @@ fn ok_final() -> Final {
     Final::Ok(WithReply { reply: deckhand_protocol::json::Typed::of(&Done {}) })
 }
 
-fn session_views(machine: Option<MachineId>, id: u64, title: &str) -> Views {
+pub(super) fn session_views(machine: Option<MachineId>, id: u64, title: &str) -> Views {
     let mut sid = SessionId::here(id);
     sid.machine = machine;
     let row = SessionRow {
@@ -102,7 +102,7 @@ fn make_welcome(machine: MachineId, epoch: u64, store_epoch: u64, again: Option<
     }
 }
 
-fn jobs_view_with_last(blocked_folder: Option<HostPath>, opened_folder: Option<HostPath>) -> Views {
+pub(super) fn jobs_view_with_last(blocked_folder: Option<HostPath>, opened_folder: Option<HostPath>) -> Views {
     let run = RunRow {
         run: RunId::named("run-1").unwrap(),
         status: RunStatus::Ok,

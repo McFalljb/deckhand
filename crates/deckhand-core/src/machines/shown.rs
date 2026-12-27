@@ -4,7 +4,6 @@
 //! browsers, other machines, or remote agents (`See::here`).
 
 use deckhand_protocol::{
-    caller::Caller,
     text::{HarnessId, Line},
     view::{MachineRow, MachineStart, MachineState, SettingsView, StartRow, StartState, StartView, WorkspacesView},
 };
@@ -57,11 +56,10 @@ pub fn workspaces(see: &See<'_>) -> Option<WorkspacesView> {
 /// Fills in `StartView.machines` for online paired machines (when `machines_on` is enabled).
 ///
 /// Never exposes a machine's own paired peers to another machine (`Caller::UserElsewhere`), preventing
-/// third-machine transit leaks across mirrored views. Until a machine's mirrored checklist arrives (R4),
-/// offers `pi` as its default fallback (`before/W4-G.md` §1).
+/// third-machine transit leaks across mirrored views. Offer Pi until the first checklist, then only the choices there.
 pub fn in_start(see: &See<'_>, view: &mut StartView) {
     let state = &see.model[Machines];
-    if !state.is_enabled() || matches!(see.who, Caller::UserElsewhere { .. }) {
+    if !state.is_enabled() || !crate::views::may_look(see, deckhand_protocol::policy::Reach::PairedMachines) {
         view.machines = None;
         return;
     }
@@ -71,7 +69,10 @@ pub fn in_start(see: &See<'_>, view: &mut StartView) {
         if !matches!(link.state, MachineState::Online | MachineState::Stale) {
             continue;
         }
-        let rows = link.views().and_then(|v| v.start.as_ref()).filter(|s| !s.everywhere.is_empty()).map_or_else(default_remote_start_rows, |s| s.everywhere.clone());
+        let rows = link.views().and_then(|v| v.start.as_ref()).map_or_else(default_remote_start_rows, |s| s.everywhere.clone());
+        if let Some(start) = link.views().and_then(|v| v.start.as_ref()) {
+            view.projects.extend(start.projects.iter().cloned());
+        }
         machines.push(MachineStart { machine: *id, rows });
     }
     if !machines.is_empty() {

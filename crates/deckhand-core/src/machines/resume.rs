@@ -632,6 +632,9 @@ impl RequestResume {
         }
     }
 
+    pub(super) fn unsent(&mut self, id: RequestId) {
+        self.slots.remove(&id);
+    }
     fn alloc_id(&mut self, epoch: StoreEpoch) -> RequestId {
         let seq = self.next_seq;
         self.next_seq = self.next_seq.checked_add(1).expect("request sequence overflow");

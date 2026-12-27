@@ -641,7 +641,7 @@ fn panels_have_the_actions_by_their_words_and_a_mod_has_none() {
     let source = panel("this.said = JSON.stringify(deckhand.ACTIONS);", "text(`has ${this.said}`)");
     let user = in_slot("mine", "sidebar", &source);
     let mut rig = Rig::new(&in_slot("own", "work", &panel("this.said = [deckhand.ACTIONS.length, JSON.stringify(deckhand.ACTIONS[0])].join();", "div().child(text(this.said)).child(deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' }))")), &user);
-    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    rig.mods(vec![a_mod("tidy", "h", &[("main.js", &source)])]);
     let (pane, own) = (rig.pane("tidy", "main"), rig.tree("own"));
     assert!(pane.contains("has []"), "{pane}");
     assert!(own.contains(&format!("{},", deckhand_kit::ACTIONS.len())) && own.contains("Search or run a command") && own.contains("cmd-k"), "{own}");
@@ -702,7 +702,7 @@ fn a_secret_is_copied_as_the_user_clicks_and_never_by_a_mod() {
     let mut rig = Rig::new(&in_slot("own", "work", &source), &[]);
     assert_eq!(clicked(&mut rig), ["click"], "{}", rig.tree("own"));
     let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
-    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    rig.mods(vec![a_mod("tidy", "h", &[("main.js", &source)])]);
     assert_eq!(clicked(&mut rig), [""; 0]);
     assert!(rig.pane("tidy", "main").contains("a mod may not write the clipboard"), "{}", rig.pane("tidy", "main"));
 }

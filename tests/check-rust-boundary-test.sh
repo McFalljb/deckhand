@@ -207,6 +207,7 @@ tokio: deckhand-policy leads to it
 tokio: deckhand-protocol leads to it
 tokio: deckhand-session leads to it
 tokio: deckhand-settings leads to it
+tokio: deckhand-shown leads to it
 tokio: deckhand-sim leads to it
 tokio: deckhand-terminal leads to it
 tokio: deckhand-workspace leads to it"

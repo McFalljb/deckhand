@@ -609,7 +609,7 @@ pub fn sessions(see: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
         let is_told = |tab: &TabId| agents::may_see(see, *tab);
         let tabs: Vec<_> = sessions.layout(id).ok()?.tabs.iter().map(|it| it.tab).filter(is_told).collect();
         let its = shown::main_agent(see.model, id).filter(|agent| activity::is_shown(see, *agent)).and_then(|agent| harness::started(see.model, agent));
-        let chat = its.and_then(|its| sessions.chats.get(its.conversation.as_ref()?).filter(|it| it.harness == its.harness && it.account == its.account));
+        let chat = its.and_then(|its| sessions.chats.get(its.conversation.as_ref()?).filter(|it| it.harness == its.harness && activity::Account::same(it.account.as_ref(), its.account.as_ref())));
         let works_in = session.works_in();
         let row = SessionRow {
             session: id,

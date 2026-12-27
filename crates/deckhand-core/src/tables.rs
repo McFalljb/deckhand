@@ -63,7 +63,7 @@ domains! {
     services: Services [Workspace Terminals Launches Activity Ledger];
     harness: Harnesses [Settings Policy Terminals Launches Workspace Ledger Activity Usage Memory Library];
     acp: Acp [Terminals Launches Activity Harnesses];
-    claude: Claude [Terminals Activity Usage Memory Harnesses];
+    claude: Claude [Terminals Launches Activity Usage Memory Harnesses];
     agents: Agents [Terminals Activity Usage Memory Harnesses Acp];
     pi: Pi [Policy Launches Workspace Activity Harnesses];
     acp_harness: AcpHarness [Activity Harnesses Acp];
@@ -132,7 +132,7 @@ views! {
     usage Usage: usage::usage;
     settings Settings: settings::settings + policy::in_settings + harness::in_settings + usage::in_settings + memory::in_settings + web::in_settings + jobs::in_settings
         + plugins::in_settings + machines::in_settings;
-    status Status: updates::status + engine::in_status + harness::in_status;
+    status Status: updates::status + engine::in_status + harness::in_status + claude::in_status;
     desk Desk shown: sessions::desk + plugins::in_desk;
     navigation Navigation: sessions::navigation;
     client Client shown: views::client;
@@ -322,7 +322,7 @@ const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[&crate::jobs::InNo
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];
 
 /// Whom Deckhand can start: each adapter of a coding agent's program. They stand above `harness`.
-const ADAPTERS: &[&dyn harness::Harness] = &[&crate::agents::Copilot, &crate::pi::PI];
+const ADAPTERS: &[&dyn harness::Harness] = &[&crate::agents::Copilot, &crate::pi::PI, &crate::claude::Code];
 const ABOVE_HARNESS: harness::AllAbove = harness::AllAbove::new(ADAPTERS);
 #[cfg(test)]
 const TEST_ADAPTERS: &[&dyn harness::Harness] = &[&harness::scripted::NAMES, &harness::scripted::SILENT];

@@ -209,6 +209,22 @@ impl Start {
     }
     /// It may, just now: nobody else writes where it is to. Then its last program ends, or its next one begins.
     fn may(&self, cx: &Cx<'_>, wish: &Wish, saw: &Saw) -> Result<(), Refusal> {
+        if let Talk::GoesOn { conversation, .. } = &wish.talk
+            && let Some(found) = saw.conversation.as_ref().and_then(|it| it.them.first())
+            && let Some(file) = &found.file
+        {
+            let saved = cx.model[Sessions].chats.get(conversation);
+            let matches = |chat: &super::history::Chat| {
+                chat.harness == wish.harness
+                    && (self.new.is_none() && !chat.verified() || chat.file == *file)
+                    && chat.folder == wish.folder
+                    && chat.account.as_ref().is_some_and(|it| it.folder == *saw.looked.home())
+                    && (self.new.is_none() || chat.verified() && !chat.gone)
+            };
+            if found.folder.as_ref() != Some(&wish.folder) || saved.is_some_and(|chat| !matches(chat)) {
+                return Err(Refusal::new(ErrorCode::Gone, "The transcript, its account or its project changed. Refresh history."));
+            }
+        }
         if self.new.is_some()
             && let Talk::GoesOn { conversation, .. } = &wish.talk
         {
@@ -216,7 +232,7 @@ impl Start {
             let changed = chat.folder(cx.model) != &wish.folder || chat.harness != wish.harness || chat.project(cx.model) != wish.project;
             let different =
                 saw.conversation.as_ref().is_some_and(|found| found.them.iter().any(|it| it.conversation != *conversation || it.folder.as_ref().is_some_and(|folder| *folder != wish.folder)));
-            let another_account = chat.account.as_ref().map(|account| account.name.as_str()) != wish.chosen.account.as_ref().map(|name| name.as_str());
+            let another_account = chat.account.as_ref().is_some_and(|account| account.folder != *saw.looked.home()) || chat.account.is_none() && wish.chosen.account.is_some();
             if chat.gone || changed || different || another_account {
                 return Err(Refusal::new(ErrorCode::Stale, "The conversation moved while it was being opened."));
             }

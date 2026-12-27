@@ -1,19 +1,28 @@
 //! Claude Code's hooks and terminal feed Activity. Only what the user sees beside that record lives here.
 
+mod accounts;
 mod cards;
+mod disk;
+mod history;
+mod lists;
+mod mode;
 #[cfg(test)]
 mod proofs;
 mod report;
 mod screen;
+mod start;
 mod tasks;
 
+pub(crate) use history::in_status;
 #[cfg(test)]
 pub(crate) use proofs::StandIn;
 pub(crate) use report::Hooks;
+pub(crate) use start::Code;
 
 use crate::{
     activity,
     engine::{Cx, Now, command::stubs},
+    harness,
     model::{self, Domain, Model, rows::state},
     terminal,
     views::See,
@@ -31,12 +40,22 @@ state! {
         runs: Kept<AgentId, screen::Run> = "claude_runs",
         dismissed: Kept<(), Release> = "claude_version",
         cards: Live<AgentId, cards::Cards>,
+        later: Live<(), Release>,
     }
 }
 #[derive(Debug)]
 pub enum News {}
 impl Domain for Claude {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        match news.of() {
+            Some(harness::News::Accounts(id)) => accounts::changed(cx, id),
+            Some(harness::News::PutOff { harness, offer: deckhand_protocol::command::agents::OfferKind::Version }) if harness.as_str() == "claude" => {
+                if let Some(version) = harness::installed(cx.model, harness).and_then(|it| it.program?.version) {
+                    cx.model[Claude].later.insert((), version);
+                }
+            }
+            _ => {}
+        }
         if let Some(terminal::News::Status(child)) = news.of() {
             screen::changed(cx, *child);
         }
@@ -81,6 +100,8 @@ pub(crate) fn in_tabs(see: &See<'_>, tabs: &mut Table<TabId, TabRow>) {
             tab.banner = screen::banner(see.model, tab.agent);
         }
         cards::show(see, tab);
+        mode::show(see.model, tab);
+        history::show(see.model, tab);
     }
 }
 

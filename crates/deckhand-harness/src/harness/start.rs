@@ -193,6 +193,7 @@ pub struct Program {
 pub struct Saw {
     /// What for: it counts for nothing else.
     pub looked: Looks,
+    pub(super) prepared: Option<super::Prepared>,
     pub program: Sought,
     /// If it is to go on with one, or with a copy.
     pub conversation: Option<Found>,
@@ -226,6 +227,7 @@ pub struct Looks {
     pub(super) home: Place,
     /// What has to be so of the account right then.
     pub(super) sure: Option<Sure>,
+    pub(super) preparation: Option<super::Preparation>,
     pub(super) conversation: Option<ConversationId>,
     pub(super) source: Option<Place>,
     pub(super) folder: Place,
@@ -258,6 +260,7 @@ impl Looks {
             installed: setup.installed.clone(),
             home,
             sure,
+            preparation: adapter.preparation(model, &flags::words(&settled.flags)),
             conversation,
             source,
             folder: wish.folder.clone(),
@@ -266,6 +269,10 @@ impl Looks {
             shell: find::said(model, &wish.harness),
             own,
         })
+    }
+    /// The account folder actually visited by the worker.
+    pub fn home(&self) -> &Place {
+        &self.home
     }
     /// Whether that was for the same account. **Whoever wants one means the folder that it was then:** its name, or what a project chose,
     /// can be another one's a moment later, and nobody goes on with that unless they are asked for it anew.
@@ -297,7 +304,8 @@ impl Work for Looks {
             }
         });
         let works_in = WorksIn::look(outside.files(), &self.folder);
-        Ok(Saw { looked: self, program, conversation, works_in })
+        let prepared = self.preparation.as_ref().map(|it| self.harness.prepare(outside, &self.home, &self.folder, it));
+        Ok(Saw { looked: self, program, conversation, works_in, prepared })
     }
 }
 
@@ -546,12 +554,17 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         is.filter(|_| can == Can::Yes)
     };
     let applied = Applied {
+        permission_mode: saw.prepared.as_ref().and_then(|it| it.permission_mode.clone()),
         model: of(way.can.model, &settled.own.model, &wish.chosen.model, picked.and_then(|it| it.model.as_ref()), &settled.model),
         thinking: of(way.can.thinking, &settled.own.thinking, &wish.chosen.thinking, picked.and_then(|it| it.thinking.as_ref()), &settled.thinking),
         account: settled.account.as_ref().map(|it| it.from),
     };
     let word = |it: &Option<(Line, From)>| it.as_ref().map(|(it, _)| it.clone());
     (now.chosen.model, now.chosen.thinking, now.chosen.flags) = (word(&applied.model), word(&applied.thinking), flags::words(&settled.flags));
+    if let Some(it) = &saw.prepared {
+        now.chosen.flags.clone_from(&it.flags);
+        asked.warnings.extend(it.warnings.iter().cloned());
+    }
     if !matches!(wish.talk, Talk::New) {
         let found = on_disk.expect("a worker has looked for it");
         if found.them.is_empty() {
@@ -587,6 +600,9 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         data: &looks.data,
         installed: looks.installed.as_ref().map(Line::as_str),
     })?;
+    if let Some(it) = &saw.prepared {
+        own.sets.extend(it.sets.clone());
+    }
     if !keeps(own.confinement, confine) || own.shell && !shell {
         return Err(Refusal::new(ErrorCode::CantNarrow, format!("{} can't be kept to less than it has, and this one was to have less.", facts.name)));
     }

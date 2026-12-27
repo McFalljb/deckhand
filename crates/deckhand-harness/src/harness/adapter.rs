@@ -52,6 +52,22 @@ pub trait Harness: Sync {
     fn check_installation(&self, _files: &mut dyn Files, _data: &Place, _installed: Option<&str>) -> Result<(), Refusal> {
         Ok(())
     }
+    /// The flags of earlier runs may not grant permission on this one.
+    fn fresh_permissions(&self) -> bool {
+        false
+    }
+    /// What the worker must know about this launch before it reads any settings.
+    fn preparation(&self, _: &Model, _: &[String]) -> Option<Preparation> {
+        None
+    }
+    /// Per-launch settings, never saved as choices. Runs on the same worker that verifies the account.
+    fn prepare(&self, _: &mut dyn Outside, _: &Place, _: &Place, _: &Preparation) -> Prepared {
+        Prepared::default()
+    }
+    /// Read-only names and switches. Never the configuration of a server.
+    fn lists(&self, _: &mut dyn Outside, _: &Place) -> Result<Lists, Refusal> {
+        Ok(Lists::default())
+    }
     /// `home`: the folder of the account.
     fn find(&self, outside: &mut dyn Outside, home: &Place, which: Which<'_>) -> Found;
     /// Only `tell` calls it, and has asked before whether that can be. What came of it comes. For one that is at work by then, and can
@@ -183,6 +199,37 @@ impl Can {
     }
 }
 
+#[derive(Clone, PartialEq)]
+pub struct Preparation {
+    pub flags: Vec<String>,
+    pub installation: Option<Place>,
+    pub status_line: bool,
+    pub restricted: bool,
+}
+#[derive(Clone, Default, PartialEq)]
+pub struct Prepared {
+    pub flags: Vec<String>,
+    pub sets: BTreeMap<String, Option<String>>,
+    pub warnings: Vec<Line>,
+    pub permission_mode: Option<Line>,
+}
+// Neither flags nor environment values belong in logs.
+impl fmt::Debug for Preparation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Preparation")
+    }
+}
+impl fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Prepared")
+    }
+}
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Lists {
+    pub plugins: BTreeMap<String, bool>,
+    pub servers: BTreeMap<String, Option<String>>,
+}
+
 /// What an adapter goes by: the wish, and what was found and decided about it.
 pub struct Ready<'a> {
     pub model: &'a Model,
@@ -251,11 +298,11 @@ pub struct Found {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Conversation {
     pub conversation: ConversationId,
+    /// The verified transcript, when the harness resumes by path.
+    pub file: Option<Place>,
     /// Where its agent worked.
     pub folder: Option<Place>,
     pub began: Option<Wall>,
-    /// Transcript file on disk, when discovered (`--session <file>`).
-    pub file: Option<Place>,
 }
 
 /// All that a core knows.

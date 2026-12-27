@@ -94,11 +94,17 @@ impl Known {
         }
     }
 }
-/// Two accounts are the same if their folders are, whatever they are called.
+/// An account's identity is its `folder`, whatever it is called (`same`). `PartialEq` compares both fields so cached display names still update.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Account {
     pub name: Line,
     pub folder: Place,
+}
+impl Account {
+    /// Whether two optional accounts name the same folder, regardless of display name.
+    pub fn same(one: Option<&Self>, other: Option<&Self>) -> bool {
+        one.map(|it| &it.folder) == other.map(|it| &it.folder)
+    }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Title {

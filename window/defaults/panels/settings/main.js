@@ -35,7 +35,7 @@ import { web } from "./web.js";
 /** @typedef {ReturnType<typeof viewsOf>} Shown */
 /** What is sent. @typedef {import("../../lib/protocol.gen.js").Command} Command */
 /** @typedef {import("../../lib/store.js").Ended} Ended */
-/** What the core answered: whoever asked knows what it has. @typedef {(data: object, cx: Context) => void} Then */
+/** What the core answered: whoever asked knows what it has. @typedef {(data: object, cx: Context, replies?: object[]) => void} Then */
 /** @typedef {import("gpui-kit").Element} Element */
 /** @typedef {Record<string, string>} Values */
 /** `refused` of a form: what it did about that, in words, or "" for the core's own. */
@@ -654,14 +654,17 @@ export default class Settings extends View {
     if (changes) cx.notify();
     /** @type {Ended} */
     let ended = { end: "done" };
+    /** @type {object[]} */
+    const replies = [];
     for (const request of requests) {
       ended = await ask(request);
+      if (ended.end === "ok") replies.push(ended.reply);
       if (!reads && !looks(request) && went(ended)) this.lastChange = ended.end === "ok" && "change" in ended.reply ? ended.reply.change : "";
       if (!went(ended)) break;
     }
     this.sending -= Number(changes);
     cx.notify();
-    return ended;
+    return Object.assign(ended, { replies });
   }
 
   /**
@@ -835,6 +838,7 @@ export default class Settings extends View {
     if (!form || this.busy || held(this) || this.missing()) return;
     const values = this.values();
     const requests = [form.run(values)].flat();
+    if (!requests.every(({ type }) => able(this, type))) return;
     this.set(cx, { busy: true, problem: "" });
     cx.spawn(async (cx) => {
       const ended = await this.send(cx, requests);
@@ -847,7 +851,7 @@ export default class Settings extends View {
         form.saved?.(values, reply);
         if (same) {
           this.dialog.commit();
-          form.then?.(reply, cx); // (it may open something else, or leave)
+          form.then?.(reply, cx, ended.replies); // (it may open something else, or leave)
         }
         this.refresh();
       } else if (same) {
@@ -894,6 +898,7 @@ export default class Settings extends View {
   overlays() {
     const { form, question } = this;
     const missing = form ? this.missing() : "";
+    const denied = Boolean(form && missing === "" && ![form.run(this.values())].flat().every(({ type }) => able(this, type)));
     const warning = form?.warn?.(this.values()) ?? "";
     return [
       form &&
@@ -901,7 +906,7 @@ export default class Settings extends View {
           .when(Boolean(form.description), (it) => it.description(form.description))
           .width(560)
           .submit_label(form.submit)
-          .submit_disabled(missing !== "" || held(this))
+          .submit_disabled(missing !== "" || denied || held(this))
           .submitting(this.busy)
           .on_submit((cx) => void this.submit(cx))
           .on_close((_, cx) => void this.set(cx, { form: null, problem: "", busy: false, formGen: this.formGen + 1 }))

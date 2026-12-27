@@ -152,42 +152,47 @@ const EXCERPT = 300;
  * @template {{ text?: string }} T
  * @param {Settings} v @param {Context} cx @param {Command} read
  * @param {(reply: object) => T | undefined} find what it is in the answer
- * @param {(now: T) => { title: string, description?: string, warn?: string, fields: Field[], check?: (values: Values) => string }} make
+ * @param {(now: T) => { title: string, description?: string, warn?: string, summary?: (now: T) => string, fields: Field[], check?: (values: Values) => string }} make
  * @param {(now: T, values: Values, changed: (...keys: string[]) => boolean) => Command | false} command
  */
 const editFile = (v, cx, read, find, make, command) =>
   v.load(cx, read, (reply, cx) => {
     let now = find(reply);
     if (!now) return toast("It could not be read: it may be gone", "danger");
-    const { fields: asked, check, ...form } = make(now);
+    const { fields: asked, check, summary, ...form } = make(now);
     const fields = asked.map((one) => ({ ...one, value: one.value ?? "" })); // (a rule that the file does not have is an empty one)
     let was = Object.fromEntries(fields.map(({ key, kind, value }) => [key, kind === "area" ? value : value.trim()]));
-    let [moved, reading] = [false, false];
+    let [moved, reading, stale] = [false, false, false];
     const again = (/** @type {Context} */ cx, /** @type {boolean} */ told) => {
       const { form } = v;
       const over = (/** @type {Context} */ cx, /** @type {T | undefined} */ found, why = "It could not be read: it may be gone.") => {
         if (v.form !== form) return;
         reading = false;
-        if (found) [now, moved] = [found, told];
+        if (found) [now, moved, stale] = [found, told, false];
         v.set(cx, { problem: found ? "" : why });
       };
       reading = true;
       v.load(cx, read, (reply, cx) => over(cx, find(reply)), (ended, cx) => (over(cx, undefined, whyNot(ended) || undefined), true));
     };
+    const shown = () => {
+      const text = summary ? summary(now) : (now.text ?? "");
+      return `${text.slice(0, EXCERPT)}${text.length > EXCERPT ? "…" : ""}`;
+    };
     v.ask(cx, {
       submit: "Save",
       ...form,
       fields,
-      check: (values) => (reading ? "Reading what is there now…" : check?.(values) ?? ""),
-      warn: () => (moved ? `It was changed meanwhile. Saving puts what you changed over what is there now: “${(now.text ?? "").slice(0, EXCERPT)}${now.text?.length > EXCERPT ? "…" : ""}”` : ""),
+      check: (values) => (reading ? "Reading what is there now…" : stale ? "Could not read what is there now: close this, and try again." : (check?.(values) ?? "")),
+      warn: () => (moved ? `It was changed meanwhile. Saving puts what you changed over what is there now: “${shown()}”` : ""),
       run: (values) => command(now, values, (...keys) => keys.some((key) => values[key] !== was[key])) || [],
       saved: (values) => {
-        [was, moved] = [values, false];
+        [was, moved, stale] = [values, false, false];
         const typed = v.values();
         if (Object.keys(values).some((key) => values[key] !== typed[key])) again(v.cx, false); // it stays open, over the file as it was just saved
       },
       refused: (ended, cx) => {
         if (!isStale(ended)) return "";
+        stale = true;
         again(cx, true);
         return "It was changed meanwhile, so nothing was saved. Reading what is there now…";
       },
@@ -282,20 +287,32 @@ const editSkill = (v, cx, { skill }) =>
 
 /** @param {Settings} v @param {Context} cx @param {SkillRow} skill */
 function shareSkill(v, cx, { skill }) {
-  const here = hereOf(v);
+  /** @type {{ id: string, name: string } | undefined} */
+  let here;
   editFile(
     v, cx, { type: "skill.list", edit: skill }, skillIn(skill),
-    ({ scope, other_projects: more = 0 }) => ({
-      title: `Who gets ${skill}`,
-      description: facts(
-        !scope ? "Its rules cannot be read. Saving replaces them all." : "Written in the skill's own file. Where it does not apply, it cannot be turned on.",
-        more > 0 && `It is for ${plural(more, "more project")} that cannot be listed here: saving drops ${more === 1 ? "it" : "them"}.`,
-        named(scope, "models").length > 0 && `Only for ${joined(named(scope, "models"))}: that stays.`,
-      ),
-      fields: [...harnessFields(named(scope, "harnesses")), ...projectFields(v, named(scope, "projects"))],
-      check: ({ access }) => (access === "here" && !isThere(v, here) ? GONE : ""),
-    }),
-    (now, values, changed) => (!now.scope || changed("every", "harnesses", "access", "projects")) && { type: "skill.scope", skill, scope: scopeIn(values, here?.id, named(now.scope, "models")), ...textOf(now) },
+    ({ scope, other_projects: more = 0 }) => {
+      here = hereOf(v);
+      return {
+        title: `Who gets ${skill}`,
+        description: facts(
+          !scope ? "Its rules cannot be read. Saving replaces them all." : "Written in the skill's own file. Where it does not apply, it cannot be turned on.",
+          more > 0 && `It is for ${plural(more, "more project")} that cannot be listed here: saving drops ${more === 1 ? "it" : "them"}.`,
+          named(scope, "models").length > 0 && `Only for ${joined(named(scope, "models"))}: that stays.`,
+        ),
+        summary: ({ scope: now, other_projects: extra = 0 }) =>
+          now ? facts(...reach(v, named(now, "harnesses"), named(now, "projects")), extra > 0 && `${plural(extra, "more project")}`, named(now, "models").length > 0 && `Models: ${joined(named(now, "models"))}`) : "Rules cannot be read",
+        fields: [...harnessFields(named(scope, "harnesses")), ...projectFields(v, named(scope, "projects"), here)],
+        check: ({ access }) => (access === "here" && !isThere(v, here) ? GONE : ""),
+      };
+    },
+    (now, values, changed) => {
+      if (now.scope && !changed("every", "harnesses", "access", "projects")) return false;
+      const projects = !now.scope || changed("access", "projects") ? projectsIn(values, here?.id) : named(now.scope, "projects");
+      const harnesses = !now.scope || changed("every", "harnesses") ? harnessesIn(values) : named(now.scope, "harnesses");
+      const only = Object.entries({ projects, harnesses, models: named(now.scope, "models") }).filter(([, list]) => list.length > 0);
+      return { type: "skill.scope", skill, scope: /** @type {Scope} */ (only.length > 0 ? Object.fromEntries(only) : { all: true }), ...textOf(now) };
+    },
   );
 }
 
@@ -325,35 +342,49 @@ const adoptSkills = (v, cx) =>
   v.load(cx, { type: "skill.adopt", which: { all: true }, scope: { all: true } }, (/** @type {Partial<AdoptReply>} */ { digest, items = [] }, cx) => {
     const [all, left] = [items.filter((one) => !one.skipped && !one.failed), items.filter((one) => one.skipped || one.failed)];
     if (all.length === 0) return toast(left.length > 0 ? `There is none to copy: ${left.map((one) => `${one.name} (${one.failed ?? one.skipped})`).join(", ")}` : "There is none to copy", "warning");
+    const seal = () => JSON.stringify(natives(v, "skill").filter((one) => !one.in_deckhand).map(({ harness, name, path, can_archive }) => [harness, name, path, can_archive]));
+    const seen = seal();
     v.ask(cx, {
       title: "Copy every skill into Deckhand",
       description: facts(plural(all.length, "skill"), all.map(({ name }) => name).join(", "), left.length > 0 && `Not copied: ${left.map((one) => `${one.name} (${one.failed ?? one.skipped})`).join(", ")}`),
       submit: "Copy skills",
       fields: originalField(all.some((one) => one.can_archive), "The originals", "Archive them where possible (recommended)", "Leave them there"),
+      ...barring(() => (settled(v) && seal() === seen ? "" : "They are not as they were shown any more: close this, and look again.")),
       run: ({ original }) => ({ type: "skill.adopt", which: { all: true }, scope: { all: true }, digest, archive_source: original === "archive", links_too: original === "archive" }),
       then: told("skill", "copied"),
       refused: lookAgain,
     });
   });
 
-/** The skills whose files wait for the user. @param {Settings} v */
-const waiting = (v) => (v.views.library?.skills ?? []).filter((skill) => !isArchived(skill) && untrusted(skill));
+/** The skills whose files wait for the user. @param {SkillRow[]} [skills] */
+const waitingIn = (skills = []) => skills.filter((skill) => !isArchived(skill) && untrusted(skill));
+/** @param {Settings} v */
+const waiting = (v) => waitingIn(v.views.library?.skills);
 
-/** Trusts all of them at once: just those that were shown, each with the files it had then. They are read again first. @param {Settings} v @param {Context} cx */
+/** Reports the outcome of one or more `skill.trust` replies. @param {Partial<import("../../lib/protocol.gen.js").SkillsTrusted>} reply @param {Context} _cx @param {Partial<import("../../lib/protocol.gen.js").SkillsTrusted>[]} [replies] */
+const trustResult = (reply, _cx, replies = [reply]) => {
+  const trusted = replies.flatMap((one) => one.trusted ?? []);
+  const failed = replies.flatMap((one) => one.failed ?? []);
+  if (failed.length > 0) return toast(`Not trusted: ${failed.map(({ skill, why }) => `${skill} (${why})`).join(", ")}`, "danger");
+  if (trusted.length > 0) toast(`${plural(trusted.length, "skill")} trusted`, "success");
+};
+
+/** Trusts all of them at once: just those returned by the fresh list, each bound to its file hash. @param {Settings} v @param {Context} cx */
 const trustSkills = (v, cx) =>
-  v.load(cx, { type: "skill.list" }, (_, cx) => {
-    const seal = () => JSON.stringify(waiting(v).map(({ skill, files }) => [skill, files]));
-    const [all, seen] = [waiting(v), seal()];
+  v.load(cx, { type: "skill.list" }, (/** @type {Partial<SkillListReply>} */ { skills = [] }, cx) => {
+    const seal = (/** @type {SkillRow[]} */ list) => JSON.stringify(list.map(({ skill, files: { count, bytes, trusted, changed, hash } }) => [skill, count, bytes, trusted, changed, hash]));
+    const all = waitingIn(skills);
     if (all.length === 0) return toast("There are no files left to trust");
+    if (all.some(({ files }) => !files.hash)) return toast("Some skill files have no checksum yet: look again once they are read.", "warning");
+    const seen = seal(all);
     v.ask(cx, {
       title: "Trust every changed file?",
       description: `${plural(all.length, "skill")} ${all.length === 1 ? "has" : "have"} files that changed since you trusted them: ${joined(all.map(({ skill }) => skill))}. Agents can read and run them after this.`,
       submit: "Trust all",
       fields: [],
-      ...barring(() => (settled(v) && seal() === seen ? "" : "They are not as they were shown any more: close this, and look again.")),
-      run: () => ({ type: "skill.trust", which: { all: true } }),
-      then: (/** @type {Partial<import("../../lib/protocol.gen.js").SkillsTrusted>} */ { trusted = [], failed = [] }) =>
-        failed.length > 0 ? toast(`Not trusted: ${failed.map(({ skill, why }) => `${skill} (${why})`).join(", ")}`, "danger") : toast(`${plural(trusted.length, "skill")} trusted`, "success"),
+      ...barring(() => (settled(v) && seal(waiting(v)) === seen ? "" : "They are not as they were shown any more: close this, and look again.")),
+      run: () => all.map(({ skill, files }) => ({ type: "skill.trust", which: { skill }, files: files.hash })),
+      then: trustResult,
       refused: lookAgain,
     });
   });
@@ -412,7 +443,7 @@ function skillDetails(v, scoped, one, id) {
         act("share", "Who gets it…", "skill.scope", (cx) => shareSkill(v, cx, one)),
         status === "draft" ? send("activate", "Activate", { type: "skill.graduate", ...at }) : ask("archive", "Archive…", `Archive ${skill}?`, "No agent gets it any more. It stays in the list, and you can restore it.", { type: "skill.write", op: "archive", ...at }),
         send("lock", locked ? "Unlock" : "Lock", { type: "skill.write", op: "update", ...at, locked: !locked }, quiet),
-        untrusted(one) && send("trust", "Trust its files", { type: "skill.trust", which: { skill }, ...(files.hash && { files: files.hash }) }),
+        untrusted(one) && button(`${id}-trust`, "Trust its files", (cx) => files.hash && v.do(cx, { type: "skill.trust", which: { skill }, files: files.hash }, trustResult), { disabled: !v.may("skill.trust") || !files.hash }),
         act("verify", "Check it", "skill.verify", (cx) => verify(v, cx, skill, scoped?.id ?? 0), quiet),
         ask("remove", "Remove…", `Remove ${skill}?`, "No agent gets it any more. A copy is kept, to restore it from.", { type: "skill.remove", skill, ...(one.version > 0 && { version: one.version }) }, quiet),
       ];
@@ -610,8 +641,22 @@ const askProfile = (v, cx, template = "blank") => {
   });
 };
 
-/** The head of a profile's file, which has its rules, and the prompt under it. @param {string} text */
-const headOf = (text) => /^---\r?\n[^]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[0] ?? "";
+/** The head of a profile's file, matching `deckhand_files::parsers::frontmatter::split(..., BlankFirst::Rule)`. @param {string} text */
+function headOf(text) {
+  const raw = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  const nl = raw.indexOf("\n");
+  if (nl < 0) return "";
+  if (!/^---[ \t]*\r?$/.test(raw.slice(0, nl))) return "";
+  const rest = raw.slice(nl + 1);
+  if (/^[ \t\r]*$/.test(rest.split("\n", 1)[0])) return "";
+  let at = nl + 1;
+  for (const line of rest.match(/[^\n]*(?:\n|$)/g) ?? []) {
+    if (!line) break;
+    if (/^---[ \t]*\r?\n?$/.test(line)) return text.slice(0, text.length - raw.length + at + line.length);
+    at += line.length;
+  }
+  return "";
+}
 /** The rules that are lists, and by which key each is asked. @type {["fallback_models" | "without_tools" | "skills" | "mcp_servers", string, string, string][]} */
 const LISTS = [
   ["fallback_models", "When that model cannot be had", "Other models to try, in this order, with commas between.", ""],
@@ -628,14 +673,14 @@ const rulesIn = (values, changed, here) => ({
   ...(changed("access", "projects") && { projects: /** @type {ProfileFields["projects"]} */ (orAll("projects", projectsIn(values, here))) }),
 });
 
-/** Changes a profile's file as it is now: its prompt, under the head it has by then, and the rules. @param {Settings} v @param {Context} cx @param {ProfileRow} profile @param {(now: ProfileRow) => { title: string, fields: Field[], check?: (values: Values) => string }} make @param {string} [here] */
+/** Changes a profile's file as it is now: its prompt, under the head it has by then, and the rules. @param {Settings} v @param {Context} cx @param {ProfileRow} profile @param {(now: ProfileRow) => { title: string, fields: Field[], check?: (values: Values) => string }} make @param {() => string | undefined} [here] */
 const changeProfile = (v, cx, profile, make, here) =>
   editFile(
     v, cx, { type: "agent.profile.list", edit: profile.role },
     (/** @type {Partial<AgentProfileListReply>} */ { profiles }) => profiles?.find((one) => one.role === profile.role && projectOf(one) === projectOf(profile) && !one.archived && one.text !== undefined),
     make,
     ({ text, hash }, values, changed) => {
-      const fields = rulesIn(values, changed, here);
+      const fields = rulesIn(values, changed, here?.());
       const some = Object.keys(fields).length > 0;
       return (some || changed("text")) && { type: "agent.profile.set", ...at(profile), ...(changed("text") && { text: headOf(text) + values.text }), ...(some && { fields }), ...(hash && { hash }) };
     },
@@ -643,23 +688,31 @@ const changeProfile = (v, cx, profile, make, here) =>
 
 /** @param {Settings} v @param {Context} cx @param {ProfileRow} profile */
 const editProfile = (v, cx, profile) => {
-  const here = hereOf(v);
-  changeProfile(v, cx, profile, ({ text, fields: now }) => ({
-    title: `Edit ${titleOf(profile)}`,
-    fields: [
-      { key: "description", label: "What it is for", value: now.description, optional: true },
-      { key: "text", label: "Prompt", kind: "area", value: text.slice(headOf(text).length) },
-      { key: "mode", label: "It may", kind: choice, value: now.mode ?? "", options: withOwn([["", "What its agent allows"], ["writer", "Write files"], ["read-only", "Only read"]], now.mode), optional: true },
-      { key: "model", label: "Model", hint: "Empty is the one of the session that starts it.", value: now.model, optional: true },
-      { key: "thinking", label: "Thinking", kind: choice, value: now.thinking ?? "", options: withOwn([["", "The model's own"], ...THINKING.map((level) => [level, titled(level)])], now.thinking), optional: true },
-      { key: "other_provider", label: "Another provider's model", kind: choice, value: now.other_provider ? "yes" : "no", options: [["no", "Only the provider of the session that starts it"], ["yes", "Prefer another provider, for a second opinion"]] },
-      ...harnessFields(named(now.harnesses, "harnesses")),
-      ...(profile.scope.kind === "project" ? [] : projectFields(v, named(now.projects, "projects"))), // one that a project keeps is that project's alone
-      { key: "tools", label: "Tools", hint: "With commas between. Empty is all of them.", value: joined(named(now.tools, "tools")), optional: true },
-      ...LISTS.map(([key, label, hint]) => ({ key, label, hint, value: joined(now[key]), optional: true })),
-    ],
-    check: ({ access }) => (access === "here" && !isThere(v, here) ? GONE : ""),
-  }), here?.id);
+  /** @type {{ id: string, name: string } | undefined} */
+  let here;
+  changeProfile(
+    v, cx, profile,
+    ({ text, fields: now }) => {
+      here = hereOf(v);
+      return {
+        title: `Edit ${titleOf(profile)}`,
+        fields: [
+          { key: "description", label: "What it is for", value: now.description, optional: true },
+          { key: "text", label: "Prompt", kind: "area", value: text.slice(headOf(text).length) },
+          { key: "mode", label: "It may", kind: choice, value: now.mode ?? "", options: withOwn([["", "What its agent allows"], ["writer", "Write files"], ["read-only", "Only read"]], now.mode), optional: true },
+          { key: "model", label: "Model", hint: "Empty is the one of the session that starts it.", value: now.model, optional: true },
+          { key: "thinking", label: "Thinking", kind: choice, value: now.thinking ?? "", options: withOwn([["", "The model's own"], ...THINKING.map((level) => [level, titled(level)])], now.thinking), optional: true },
+          { key: "other_provider", label: "Another provider's model", kind: choice, value: now.other_provider ? "yes" : "no", options: [["no", "Only the provider of the session that starts it"], ["yes", "Prefer another provider, for a second opinion"]] },
+          ...harnessFields(named(now.harnesses, "harnesses")),
+          ...(profile.scope.kind === "project" ? [] : projectFields(v, named(now.projects, "projects"), here)), // one that a project keeps is that project's alone
+          { key: "tools", label: "Tools", hint: "With commas between. Empty is all of them.", value: joined(named(now.tools, "tools")), optional: true },
+          ...LISTS.map(([key, label, hint]) => ({ key, label, hint, value: joined(now[key]), optional: true })),
+        ],
+        check: ({ access }) => (access === "here" && !isThere(v, here) ? GONE : ""),
+      };
+    },
+    () => here?.id,
+  );
 };
 
 /** Changes only a profile's model: one that an agent has, or the one it has now. @param {Settings} v @param {Context} cx @param {ProfileRow} profile */
@@ -683,26 +736,31 @@ const cloneProfile = (v, cx, profile) => {
 
 /** Copies in a harness's own subagent, or all that Deckhand does not have: just those that were shown. @param {Settings} v @param {Context} cx @param {NativeRow} [native] */
 const adoptProfile = (v, cx, native) => {
-  const { field, placed, gone } = placement(v);
-  const missing = () => natives(v, "agent_profile").filter((one) => !one.in_deckhand);
-  const seal = () => JSON.stringify(missing().map(({ harness, name, path }) => [harness, name, path]));
-  const [all, seen, slug] = [missing(), seal(), native ? slugOf(native.path.split("/").pop()) : ""];
-  const isTaken = (/** @type {string} */ role) => Boolean(native) && ((native.in_deckhand && role === slug) || isRole(v, role));
-  const taken = isTaken(slug);
-  v.ask(cx, {
-    title: native ? `Copy ${native.name} into Deckhand` : "Copy every subagent into Deckhand",
-    description: !native ? `${plural(all.length, "subagent")}: ${joined(all.map(({ name }) => name))}. Those Deckhand has already are left out.` : taken ? "Deckhand has one of that name already. Give this one another name to keep both." : "Deckhand manages the copy and shares it with every agent.",
-    submit: "Copy",
-    fields: [
-      ...(native ? [{ key: "role", label: "Name", hint: NAMES, value: taken ? another(slug) : slug }] : []),
-      field,
-      ...(native ? originalField(native.can_archive) : originalField(all.some((one) => one.can_archive), "The originals", "Archive them where possible (recommended)", "Leave them there")),
-    ],
-    ...barring((values) => gone(values) || (native ? misnamed(values.role, isTaken(values.role)) : settled(v) && seal() === seen ? "" : "They are not as they were shown any more: close this, and look again.")),
-    run: ({ role, scope, original }) => ({ type: "agent.profile.adopt", which: native ? { source: native.path } : { all: true }, scope: placed(scope), ...(native && { role }), archive_source: original === "archive" }),
-    then: told("subagent", "copied"),
-    refused: lookAgain,
-  });
+  const open = (/** @type {Context} */ cx) => {
+    const { field, placed, gone } = placement(v);
+    const missing = () => natives(v, "agent_profile").filter((one) => !one.in_deckhand);
+    const seal = () => JSON.stringify(missing().map(({ harness, name, path, can_archive }) => [harness, name, path, can_archive]));
+    const [all, seen, slug] = [missing(), seal(), native ? slugOf(native.path.split("/").pop()) : ""];
+    if (!native && all.length === 0) return toast("There is none to copy", "warning");
+    const isTaken = (/** @type {string} */ role) => Boolean(native) && ((native.in_deckhand && role === slug) || isRole(v, role));
+    const taken = isTaken(slug);
+    v.ask(cx, {
+      title: native ? `Copy ${native.name} into Deckhand` : "Copy every subagent into Deckhand",
+      description: !native ? `${plural(all.length, "subagent")}: ${joined(all.map(({ name }) => name))}. Those Deckhand has already are left out.` : taken ? "Deckhand has one of that name already. Give this one another name to keep both." : "Deckhand manages the copy and shares it with every agent.",
+      submit: "Copy",
+      fields: [
+        ...(native ? [{ key: "role", label: "Name", hint: NAMES, value: taken ? another(slug) : slug }] : []),
+        field,
+        ...(native ? originalField(native.can_archive) : originalField(all.some((one) => one.can_archive), "The originals", "Archive them where possible (recommended)", "Leave them there")),
+      ],
+      ...barring((values) => gone(values) || (native ? misnamed(values.role, isTaken(values.role)) : settled(v) && seal() === seen ? "" : "They are not as they were shown any more: close this, and look again.")),
+      run: ({ role, scope, original }) => ({ type: "agent.profile.adopt", which: native ? { source: native.path } : { all: true }, scope: placed(scope), ...(native && { role }), archive_source: original === "archive" }),
+      then: told("subagent", "copied"),
+      refused: lookAgain,
+    });
+  };
+  if (native) return open(cx);
+  v.load(cx, { type: "agent.profile.list" }, (_, cx) => open(cx));
 };
 
 /** All that is known of a subagent, and all that can be done with it. @param {Settings} v @param {ProfileRow} profile @param {string} id */

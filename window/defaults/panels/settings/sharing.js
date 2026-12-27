@@ -22,10 +22,10 @@ const known = (v, ids) => {
  * The fields that ask it. `ids`: the projects it is for now; none is every project.
  * @param {Settings} v
  * @param {string[]} ids
+ * @param {{ id: string, name: string }} [here]
  * @returns {import("./main.js").Field[]}
  */
-export function projectFields(v, ids = []) {
-  const here = v.scoped ?? v.projectOf(v.planTarget.id);
+export function projectFields(v, ids = [], here = v.scoped ?? v.projectOf(v.planTarget.id)) {
   const only = here && ids.length === 1 && ids[0] === here.id;
   return [
     { key: "access", label: "Projects", kind: "choice", value: ids.length === 0 ? "all" : only ? "here" : "some", options: [["all", "Every project"], ...(here ? [["here", `Only ${here.name}`]] : []), ["some", "Only some…"]] },

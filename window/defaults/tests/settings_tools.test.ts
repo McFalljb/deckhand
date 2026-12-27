@@ -138,7 +138,7 @@ describe("skills", () => {
     expect([blocked(), field("body").value()]).toEqual([false, "Mine"]);
     core.on("skill.list", () => refuse("not_now", "The disk is gone"));
     await fill({});
-    expect([says().includes("The disk is gone"), blocked(), field("body").value()]).toEqual([true, false, "Mine"]);
+    expect([says().includes("The disk is gone"), blocked(), field("body").value()]).toEqual([true, true, "Mine"]);
   });
 
   test("what is typed while it is saved stays, and goes over the file as it was saved", async () => {
@@ -228,11 +228,11 @@ describe("skills", () => {
     await library({ skills: [skill("review", { files: files({ changed: true, hash: H("0") }) })] });
     expect(blocked()).toBe(true);
     view.dialog.close();
-    await settle();
+    await library({ skills: LIBRARY.skills });
     core.on("skill.trust", () => ({ trusted: [], failed: [{ skill: "review", why: "unsafe" }] }));
     await press("skills-trust-all");
     await fill({});
-    expect([changes(), toasts]).toEqual([[{ type: "skill.trust", which: { all: true } }], [["Not trusted: review (unsafe)", "danger"]]]);
+    expect([changes(), toasts]).toEqual([[{ type: "skill.trust", which: { skill: "review" }, files: H("f") }], [["Not trusted: review (unsafe)", "danger"]]]);
     // archived ones, and those with no files, wait for nobody
     await library({ skills: [skill("old", { status: "archived", files: files({ trusted: false }) }), skill("bare", { files: files({ count: 0, trusted: false }) })] });
     expect(ids()).not.toContain("skills-changed");
@@ -727,6 +727,105 @@ describe("the whole page", () => {
   /** Of the library's own icons (`DeckhandAssets::has_icon` has them all) those that Settings uses. */
   const LUCIDE = new Set("arrow-left blocks book-open bot copy network package undo-2 close x".split(" "));
 
+  test("review guards: fresh trust list, single trust failure/hash, late project switch, stale scope, bulk adopt recheck, live permission revoke & BOM head", async () => {
+    // 1. Trust all uses the fresh skill.list reply (including a skill not yet in views) and binds each skill's files hash
+    await open("tools");
+    const extra = skill("extra", { files: files({ trusted: false, hash: H("e") }) });
+    disk = { ...LIBRARY, skills: [disk.skills[0], extra] };
+    await press("skills-trust-all");
+    expect([last(form(), "description").includes("extra"), blocked()]).toEqual([true, true]); // blocked because views haven't caught up to extra yet
+    await library({ skills: [disk.skills[0], extra] });
+    expect(blocked()).toBe(false);
+    await fill({});
+    expect(changes()).toEqual([
+      { type: "skill.trust", which: { skill: "review" }, files: H("f") },
+      { type: "skill.trust", which: { skill: "extra" }, files: H("e") },
+    ]);
+    // Missing files.hash disables single trust and refuses bulk trust
+    await library({ skills: [skill("nohash", { files: files({ trusted: false, hash: undefined }) })] });
+    await more("skill:nohash");
+    expect(off("skill:nohash-trust")).toBe(true);
+    // Single trust reports per-skill failed array
+    await library({ skills: [LIBRARY.skills[0]] });
+    await more("skill:review");
+    core.on("skill.trust", () => ({ trusted: [], failed: [{ skill: "review", why: "changed" }] }));
+    toasts.length = 0;
+    await press("skill:review-trust");
+    expect(toasts).toEqual([["Not trusted: review (changed)", "danger"]]);
+
+    // 2. Late edit read after switching projects sends the displayed project (prj_2), not the old one (prj_1)
+    await begin();
+    await open("tools");
+    await scope("prj_1");
+    await more("skill:review");
+    const reading = later("skill.list", () => ({ skills: [{ ...disk.skills[0], scope: { all: true } }], native: [] }));
+    await press("skill:review-share");
+    await scope("prj_2");
+    await reading.answer();
+    cleared();
+    await fill({ access: "here" });
+    expect(changes()).toEqual([{ type: "skill.scope", skill: "review", scope: { projects: ["prj_2"] }, version: 3, hash: H("a") }]);
+
+    // 3. Stale scope recovery preserves concurrent project restrictions when only harnesses were edited, and shows scope summary
+    await begin();
+    await open("tools");
+    await more("skill:review");
+    disk = { ...LIBRARY, skills: [{ ...disk.skills[0], scope: { all: true } }] };
+    await press("skill:review-share");
+    core.on("skill.scope", stale);
+    disk = { ...LIBRARY, skills: [{ ...disk.skills[0], version: 9, hash: H("9"), scope: { projects: ["prj_2"] } }] };
+    await fill({ every: "some", harnesses: "claude" });
+    expect([says().some((t) => t.includes("Projects: Two")), blocked()]).toEqual([true, false]);
+    core.on("skill.scope", ({ skill }) => ({ skill, version: 10, status: "active", ...change() }) as any);
+    cleared();
+    await fill({});
+    expect(changes()).toEqual([{ type: "skill.scope", skill: "review", scope: { projects: ["prj_2"], harnesses: ["claude"] }, version: 9, hash: H("9") }]);
+
+    // 4. Bulk adoptSkills rechecks loading & membership; bulk adoptProfile reads fresh agent.profile.list & seals can_archive
+    await begin();
+    await open("tools");
+    await press("skills-adopt-all");
+    expect(blocked()).toBe(false);
+    await library({ loading: true });
+    expect(blocked()).toBe(true);
+    await library({ loading: false });
+    expect(blocked()).toBe(false);
+    view.dialog.close();
+    await open("tools/Subagents");
+    core.on("agent.profile.list", () => refuse("not_now", "Subagents offline"));
+    await press("native-adopt-all");
+    expect(view.form).toBeNull();
+    core.on("agent.profile.list", () => ({ profiles: LIBRARY.profiles, native: [], templates: [] }));
+    await press("native-adopt-all");
+    expect(blocked()).toBe(false);
+    await library({ native: LIBRARY.native.map((n) => (n.kind === "agent_profile" ? { ...n, can_archive: !n.can_archive } : n)) });
+    expect(blocked()).toBe(true);
+
+    // 5. Open form blocks submit if actions.can removes the command's permission
+    await begin();
+    await open("tools");
+    await press("skills-trust-all");
+    expect(blocked()).toBe(false);
+    show({ actions: { can: [...LOOKS, ...CAN.filter((c) => c !== "skill.trust")] } });
+    await settle();
+    expect(blocked()).toBe(true);
+    cleared();
+    await fill({});
+    expect(changes()).toEqual([]);
+
+    // 6. Profile editor preserves front-matter with BOM and trailing spaces on opening fence
+    await begin();
+    await open("tools/Subagents");
+    await more("profile:worker");
+    const bomText = "\uFEFF---  \nmode: read-only\ncustom_key: keep-me\n--- \nOld prompt";
+    core.on("agent.profile.list", () => ({ profiles: [{ ...LIBRARY.profiles[0], text: bomText }], native: [], templates: [] }));
+    await press("profile:worker-edit");
+    expect(field("text").value()).toBe("Old prompt");
+    cleared();
+    await fill({ text: "New prompt" });
+    expect(changes()).toEqual([{ type: "agent.profile.set", role: "worker", scope: { kind: "everywhere" }, text: "\uFEFF---  \nmode: read-only\ncustom_key: keep-me\n--- \nNew prompt", hash: H("d") }]);
+  });
+
   /** All that can be pressed in a part sends just these, and each is a command that the core takes. (The setups: settings_library.test.ts.) */
   const presses = async (part: string, sends: string[]) => {
     const [types, seen] = [new Set<string>(), new Set<string>()];
@@ -767,9 +866,12 @@ describe("the whole page", () => {
 test("no file of Settings reads the old core or sends it anything, but for what the window itself does", () => {
   const panel = `${ROOT}panels/settings`;
   const own = ["review_remote_panel", "set_editor"];
+  const never = new Set([...readFileSync(`${ROOT}lib/store.d.ts`, "utf8").match(/export type NeverFromAPanel =([^;]*);/)![1].matchAll(/"([^"]+)"/g)].map(([, name]) => name));
   for (const file of readdirSync(panel).filter((name) => name.endsWith(".js"))) {
     const code = readFileSync(`${panel}/${file}`, "utf8").replace(/\/\*[^]*?\*\/|^\s*\/\/.*$/gm, "");
-    expect([file, [...code.matchAll(/\btype: "(\w+)"/g)].map(([, type]) => type).filter((type) => !own.includes(type) && type !== "wait" && type !== "quit")]).toEqual([file, []]);
+    const types = [...code.matchAll(/\btype:\s*"([\w.]+)"/g)].map(([, type]) => type);
+    expect([file, types.filter((type) => !type.includes(".") && !own.includes(type) && type !== "wait" && type !== "quit")]).toEqual([file, []]);
+    expect([file, types.filter((type) => never.has(type))]).toEqual([file, []]);
     expect([file, code.match(/\bv\.s\b|\bs\.(settings|atlas|sessions|workspaces|navigation|status|tools)\b|can_manage_tools/g)]).toEqual([file, null]);
   }
 });

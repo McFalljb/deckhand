@@ -410,16 +410,35 @@ def _classify_error_kind(text: str, explicit_kind: str | None = None, rpc_code: 
     return None
 
 
-def _event_run_scope(ev: dict[str, Any], inner: dict[str, Any] | None = None, default_run_id: str = "") -> str:
-    """Extract run/session/connection identity from an event so correlation never collides across runs."""
-    for src in (ev, inner):
-        if not isinstance(src, dict):
-            continue
-        for key in _RUN_SCOPE_KEYS:
+_RunScope = tuple[tuple[str, str], ...]
+
+
+def _event_run_scope(
+    ev: dict[str, Any],
+    inner: dict[str, Any] | None = None,
+    default_run_id: str = "",
+) -> _RunScope:
+    """Return a fixed-order tuple of named _RUN_SCOPE_KEYS values merged per field from ev/inner."""
+    merged: list[tuple[str, str]] = []
+    for key in _RUN_SCOPE_KEYS:
+        chosen = ""
+        for src in (ev, inner):
+            if not isinstance(src, dict):
+                continue
             val = src.get(key)
             if isinstance(val, (str, int)) and not isinstance(val, bool) and str(val):
-                return str(val)
-    return default_run_id
+                chosen = str(val)
+                break
+        if chosen:
+            merged.append((key, chosen))
+    if not merged and default_run_id:
+        merged.append(("run_id", default_run_id))
+    return tuple(merged)
+
+
+def _scope_run_id(scope: _RunScope) -> str | None:
+    """Return the primary public run_id label for a scope tuple."""
+    return scope[0][1] if scope else None
 
 
 def correlate_tool_calls(
@@ -437,20 +456,20 @@ def correlate_tool_calls(
     """
     default_scope = str(run_id) if run_id else ""
     expected_ids = set(expected_refusal_ids)
-    calls_order: list[tuple[str, str, int]] = []
-    calls_by_key: dict[tuple[str, str, int], dict[str, Any]] = {}
-    results_by_key: dict[tuple[str, str, int], dict[str, Any]] = {}
-    active_key_by_scope_id: dict[tuple[str, str], tuple[str, str, int]] = {}
+    calls_order: list[tuple[_RunScope, str, int]] = []
+    calls_by_key: dict[tuple[_RunScope, str, int], dict[str, Any]] = {}
+    results_by_key: dict[tuple[_RunScope, str, int], dict[str, Any]] = {}
+    active_key_by_scope_id: dict[tuple[_RunScope, str], tuple[_RunScope, str, int]] = {}
     mcp_orphan_errors: list[dict[str, Any]] = []
 
     def add_call(
-        scope: str,
+        scope: _RunScope,
         call_id: str,
         name: str,
         arguments: Any,
         source: str,
         message_id: str | None = None,
-    ) -> tuple[str, str, int] | None:
+    ) -> tuple[_RunScope, str, int] | None:
         if not call_id:
             return None
         pair = (scope, call_id)
@@ -467,7 +486,7 @@ def correlate_tool_calls(
         calls_order.append(key)
         calls_by_key[key] = {
             "id": call_id,
-            "run_id": scope or None,
+            "run_id": _scope_run_id(scope),
             "name": name,
             "arguments": arguments,
             "source": source,
@@ -476,7 +495,7 @@ def correlate_tool_calls(
         return key
 
     def add_result(
-        scope: str,
+        scope: _RunScope,
         call_id: str,
         *,
         is_error: bool,
@@ -484,7 +503,7 @@ def correlate_tool_calls(
         expected_refusal: bool = False,
         error_kind: str | None = None,
         rpc_code: int | None = None,
-        key: tuple[str, str, int] | None = None,
+        key: tuple[_RunScope, str, int] | None = None,
     ) -> None:
         if not call_id:
             return
@@ -663,6 +682,7 @@ def correlate_tool_calls(
 
     for key in calls_order:
         scope, cid, _seq = key
+        public_run_id = _scope_run_id(scope)
         call = calls_by_key[key]
         res = results_by_key.get(key)
         if res is None:
@@ -677,8 +697,8 @@ def correlate_tool_calls(
                 "missing_result": True,
                 "error_kind": "missing_result",
             }
-            if scope:
-                entry["run_id"] = scope
+            if public_run_id:
+                entry["run_id"] = public_run_id
             correlated.append(entry)
             continue
 
@@ -686,7 +706,7 @@ def correlate_tool_calls(
         is_exp_refusal = (
             res["expected_refusal"]
             or cid in expected_ids
-            or (bool(scope) and f"{scope}:{cid}" in expected_ids)
+            or any(f"{label}:{cid}" in expected_ids for _k, label in scope)
             or (expected_refusal_matcher is not None and bool(expected_refusal_matcher(call, res)))
         )
         ekind = _classify_error_kind(str(res.get("content", "")), res.get("error_kind"), res.get("rpc_code")) if is_err else None
@@ -708,8 +728,8 @@ def correlate_tool_calls(
             "missing_result": False,
             "error_kind": ekind,
         }
-        if scope:
-            entry["run_id"] = scope
+        if public_run_id:
+            entry["run_id"] = public_run_id
         correlated.append(entry)
 
     for orphan in mcp_orphan_errors:
@@ -748,7 +768,7 @@ def extract_usage(
     Missing usage is returned as None (not known), NEVER 0.
     """
     default_scope = str(run_id) if run_id else ""
-    by_msg: dict[tuple[str, str], dict[str, int] | None] = {}
+    by_msg: dict[tuple[_RunScope, str], dict[str, int] | None] = {}
     anon_seq = 0
 
     for ev in events:

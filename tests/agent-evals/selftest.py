@@ -406,6 +406,83 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(ures["errors"]["unexpected"], 1)
         self.assertEqual(ures["errors"]["validation_errors"], 1)
 
+        # Two simultaneous calls sharing session_id and call id="1" but distinct mcp_run_id,
+        # with reversed results (error arrives first): must stay two calls with exact attribution.
+        multi_scope_events = [
+            {
+                "type": "tool_call",
+                "session_id": "sess-1",
+                "mcp_run_id": "mcp-1",
+                "id": "1",
+                "name": "deckhand_read",
+                "arguments": {"path": "a"},
+            },
+            {
+                "type": "tool_call",
+                "session_id": "sess-1",
+                "mcp_run_id": "mcp-2",
+                "id": "1",
+                "name": "deckhand_run",
+                "arguments": {"cmd": "b"},
+            },
+            {
+                "type": "mcp_rpc_error",
+                "session_id": "sess-1",
+                "mcp_run_id": "mcp-2",
+                "id": "1",
+                "tool": "deckhand_run",
+                "code": -32601,
+                "message": "no such tool",
+            },
+            {
+                "type": "mcp_result",
+                "session_id": "sess-1",
+                "mcp_run_id": "mcp-1",
+                "id": "1",
+                "tool": "deckhand_read",
+                "isError": False,
+                "content": "ok",
+            },
+        ]
+        msres = record.correlate_tool_calls(multi_scope_events)
+        self.assertEqual(msres["total_calls"], 2)
+        self.assertEqual(len(msres["calls"]), 2)
+        self.assertEqual(msres["calls"][0]["name"], "deckhand_read")
+        self.assertFalse(msres["calls"][0]["is_error"])
+        self.assertEqual(msres["calls"][1]["name"], "deckhand_run")
+        self.assertTrue(msres["calls"][1]["is_error"])
+        self.assertEqual(msres["calls"][1]["error_kind"], "missing_tool")
+        self.assertEqual(msres["errors"]["unexpected"], 1)
+        self.assertEqual(msres["errors"]["missing_tool_errors"], 1)
+
+        # Two runs sharing session_id and message id="m1" but distinct mcp_run_id must track usage independently,
+        # while a revised snapshot for one mcp_run_id replaces only that run's count.
+        multi_usage_events = [
+            {
+                "type": "assistant",
+                "session_id": "sess-1",
+                "mcp_run_id": "mcp-1",
+                "message": {"id": "m1", "role": "assistant", "usage": {"input_tokens": 10, "output_tokens": 5}},
+            },
+            {
+                "type": "assistant",
+                "session_id": "sess-1",
+                "mcp_run_id": "mcp-2",
+                "message": {"id": "m1", "role": "assistant", "usage": {"input_tokens": 20, "output_tokens": 7}},
+            },
+            {
+                "type": "assistant",
+                "session_id": "sess-1",
+                "mcp_run_id": "mcp-1",
+                "message": {"id": "m1", "role": "assistant", "usage": {"input_tokens": 10, "output_tokens": 9}},
+            },
+        ]
+        mtok, mturns = record.extract_usage(multi_usage_events)
+        self.assertEqual(mturns, 2)
+        self.assertEqual(mtok["input"], 30)
+        self.assertEqual(mtok["output"], 16)
+        self.assertEqual(mtok["total"], 46)
+
         # Two runs sharing message id="m1" in extract_usage must count as 2 turns and sum tokens.
         usage_events = [
             {

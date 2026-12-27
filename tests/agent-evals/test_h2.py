@@ -225,8 +225,8 @@ class BudgetTests(unittest.TestCase):
             "def hold(_tmp):\n"
             "    print('HOLDING', flush=True)\n"
             "    r, _, _ = select.select([sys.stdin], [], [], 1.0)\n"
-            "    if r:\n"
-            "        sys.stdin.readline()\n"
+            "    if not r or sys.stdin.readline().strip() != 'RELEASE':\n"
+            "        raise RuntimeError('worker did not receive RELEASE')\n"
             "try:\n"
             "    r = budget.reserve(bal, month='2026-12', attempt_id=aid, harness='pi', task_id='t1', "
             "worst_case_micro_usd=10000, sync=False, write_hook=hold)\n"
@@ -269,7 +269,11 @@ class BudgetTests(unittest.TestCase):
                         break
                     for key, _mask in events:
                         p_ev = key.data
-                        line = p_ev.stdout.readline().strip()
+                        raw_line = p_ev.stdout.readline()
+                        if not raw_line:
+                            sel.unregister(key.fileobj)
+                            continue
+                        line = raw_line.strip()
                         if line == "HOLDING":
                             for p_all in procs:
                                 assert p_all.stdin is not None
@@ -287,6 +291,8 @@ class BudgetTests(unittest.TestCase):
             finally:
                 sel.close()
 
+            self.assertTrue(released, "timed out waiting for lock winner to synchronize HOLDING/RELEASE")
+
             results = []
             for p in procs:
                 if p.stdin is not None:
@@ -296,7 +302,7 @@ class BudgetTests(unittest.TestCase):
                         except OSError:
                             pass
                     p.stdin = None
-                out, err = p.communicate(timeout=2.0)
+                out, err = p.communicate(timeout=1.0)
                 results.append((p.returncode, out.strip(), err.strip()))
         finally:
             for p in procs:
@@ -392,7 +398,7 @@ class PlaceTests(unittest.TestCase):
         with place.Place() as p:
             installed, digest = p.install_tool("ok", script)
             proc = p.launch([installed])
-            out, _ = proc.communicate(timeout=3.0)
+            out, _ = proc.communicate(timeout=1.0)
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(out.strip(), "ok")
 
@@ -439,7 +445,7 @@ class PlaceTests(unittest.TestCase):
                 "}))\n"
             )
             proc = p.launch([py, "-B", "-c", probe])
-            out, err = proc.communicate(timeout=3.0)
+            out, err = proc.communicate(timeout=1.0)
             self.assertEqual(proc.returncode, 0, err)
             info = json.loads(out)
             self.assertEqual(info["path"], p.bin)
@@ -481,7 +487,7 @@ class PlaceTests(unittest.TestCase):
                 f.write("ok\n")
             os.symlink(target, os.path.join(p.home, "alias.txt"))
             proc = p.launch([py, "-B", "-c", "print('safe')"])
-            out, _ = proc.communicate(timeout=3.0)
+            out, _ = proc.communicate(timeout=1.0)
             self.assertEqual(out.strip(), "safe")
 
     def test_reaps_detached_descendant_by_pid_and_birth(self) -> None:
@@ -601,7 +607,7 @@ class PlaceTests(unittest.TestCase):
                 "print(json.dumps(res))\n"
             )
             proc = p.launch([py, "-B", "-c", probe])
-            out, err = proc.communicate(timeout=3.0)
+            out, err = proc.communicate(timeout=1.0)
             if os.path.exists(escape_write):
                 os.unlink(escape_write)
             self.assertEqual(proc.returncode, 0, f"probe failed: stderr={err!r}")
@@ -611,6 +617,54 @@ class PlaceTests(unittest.TestCase):
             self.assertEqual(info["exec_unapproved"], "denied", f"confinement failed: {info}")
             self.assertEqual(info["exec_dropped_script"], "denied", f"confinement failed: {info}")
             self.assertEqual(info["exec_allowlisted"], "ok-from-tool", f"allowlisted tool failed: {info}")
+
+    def test_refuses_launch_when_other_allowlisted_helper_is_mutated(self) -> None:
+        """Mutating any registered helper MUST refuse launch of unchanged Python before spawning or platform checks."""
+        helper_src = self._make_script("helper.sh", "#!/bin/sh\necho helper-ok\n")
+        py = os.path.realpath(sys.executable)
+        with place.Place() as p:
+            p.allow_executable(py)
+            installed_helper, orig_digest = p.install_tool("helper", helper_src)
+
+            # Mutate ONLY the helper; Python binary itself is untouched.
+            with open(installed_helper, "a", encoding="utf-8") as f:
+                f.write("# mutated\n")
+            self.assertNotEqual(place.sha256_file(installed_helper), orig_digest)
+
+            canary = os.path.join(p.home, "spawned.txt")
+            cmd = [
+                py,
+                "-B",
+                "-c",
+                f"import subprocess; open({canary!r}, 'w').write('ran'); subprocess.run([{installed_helper!r}], check=True)",
+            ]
+            with self.assertRaises(place.Refused) as ctx:
+                p.launch(cmd)
+            msg = str(ctx.exception)
+            self.assertIn("sha256", msg.lower(), f"expected digest-specific Refused, got: {msg!r}")
+            self.assertIn(orig_digest, msg, f"expected original digest in Refused, got: {msg!r}")
+            self.assertEqual(p.children, [], "mutated helper must refuse before spawning any child")
+            self.assertFalse(os.path.exists(canary), "child code must not have executed")
+
+            # Preflight MUST fire BEFORE platform confinement availability checks (nested Seatbelt / Landlock).
+            if place.MAC:
+                orig_check = place._in_outer_macos_sandbox
+                place._in_outer_macos_sandbox = lambda: True  # type: ignore[assignment]
+                try:
+                    with self.assertRaises(place.Refused) as ctx2:
+                        p.launch(cmd)
+                finally:
+                    place._in_outer_macos_sandbox = orig_check  # type: ignore[assignment]
+            else:
+                orig_abi = place._landlock_abi
+                place._landlock_abi = lambda: -1  # type: ignore[assignment]
+                try:
+                    with self.assertRaises(place.Refused) as ctx2:
+                        p.launch(cmd)
+                finally:
+                    place._landlock_abi = orig_abi  # type: ignore[assignment]
+            self.assertIn("sha256", str(ctx2.exception).lower(), f"platform check masked digest refusal: {ctx2.exception!r}")
+            self.assertEqual(p.children, [])
 
     def test_pgid_reuse_never_adopts_or_signals_unrelated_process(self) -> None:
         """After a group leader exits and PGID is reused, unrelated members MUST NOT be adopted or signalled."""
@@ -748,13 +802,13 @@ class CleanTests(unittest.TestCase):
             (_join("AI", "zaSyAbCd", "\\\n", "Ef1234567890XyZ"), ("AI" + "zaSyAbCd", "Ef1234567890XyZ")),
         ]
         for split_key, must_be_gone in cases:
-            text = f"before\n{split_key}\ndone\n"
+            text = f"before\n{split_key}\n\ndone\n"
             cleaned, count = clean.sanitize_text(text)
             self.assertGreaterEqual(count, 1, f"failed to detect split key: {split_key!r}")
             for part in must_be_gone:
                 self.assertNotIn(part, cleaned, f"fragment {part!r} survived split redaction in {cleaned!r}")
             self.assertIn("before\n", cleaned)
-            self.assertIn("\ndone\n", cleaned)
+            self.assertIn("\n\ndone\n", cleaned)
             self.assertEqual(clean.find_secrets(cleaned), [])
 
     def test_redacts_wrapped_contextual_credentials_and_independent_verifier(self) -> None:
@@ -798,13 +852,13 @@ class CleanTests(unittest.TestCase):
             ),
         ]
         for wrapped, must_be_gone in cases:
-            text = f"before\n{wrapped}\ndone\n"
+            text = f"before\n{wrapped}\n\ndone\n"
             cleaned, count = clean.sanitize_text(text)
             self.assertGreaterEqual(count, 1, f"failed to redact wrapped contextual secret: {wrapped!r}")
             for frag in must_be_gone:
                 self.assertNotIn(frag, cleaned, f"fragment {frag!r} leaked from wrapped contextual secret: {cleaned!r}")
             self.assertIn("before\n", cleaned)
-            self.assertIn("\ndone\n", cleaned)
+            self.assertIn("\n\ndone\n", cleaned)
 
         # Independent verifier: a broken sanitizer that only redacts the first line of a wrapped
         # contextual credential (leaving the tail on line 2) MUST be rejected fail-closed!
@@ -824,6 +878,101 @@ class CleanTests(unittest.TestCase):
             clean.verify_clean(_join("sk-", "ant-", "\u200b", "api03-AbCdEf1234567890")),
             [],
         )
+
+    def test_redacts_split_lowercase_mixed_tails_every_break_and_repeated_whitespace(self) -> None:
+        """Contextual and provider secrets split before/after min length with lowercase or mixed-case tails
+        across LF, CRLF, CR, escaped breaks, indentation, repeated whitespace, and invisible controls
+        MUST be completely removed, rejected standalone by verify_clean, and fail-closed on broken first-half redaction.
+        """
+        breaks = (
+            ("lf", "\n"),
+            ("crlf", "\r\n"),
+            ("cr", "\r"),
+            ("esc_lf", "\\\n"),
+            ("esc_crlf", "\\\r\n"),
+            ("esc_cr", "\\\r"),
+            ("indent_lf", "\n   \t"),
+            ("indent_crlf", "  \r\n   "),
+            ("esc_indent", "\\\r\n  "),
+            ("repeated_ws", "   \t   "),
+        )
+        # (label, prefix_before_val, first_half, tail_half)
+        # Includes contextual & provider values split BOTH before and after min match length,
+        # with lowercase-only and mixed-case tails.
+        shapes = (
+            ("ctx_after_min_lower", _join("DECKHAND_", "TOKEN="), "dh_syn", "thetic"),
+            ("ctx_before_min_lower", _join("DECKHAND_", "TOKEN="), "ab", "cdefgh"),
+            ("ctx_after_min_mixed", _join("Auth", "orization: Bear", "er "), "tok_syn", "TheticTail"),
+            ("ctx_before_min_mixed", _join("Auth", "orization: Bear", "er "), "tok", "AbCdEfGh"),
+            ("ctx_header_lower", _join("X-Api-", "Key: "), "xkey_syn", "lowertail"),
+            ("prov_after_min_lower", "", _join("sk-", "ant-", "api03-AbCd1234"), "lowertail"),
+            ("prov_after_min_mixed", "", _join("ghp", "_1234567890AbCd"), "MixedTail"),
+            ("prov_before_min_lower", "", _join("sk-", "an"), "t-api03-lowertail"),
+            ("prov_before_min_mixed", "", _join("ghp", "_ab"), "CdEfGhIjKl"),
+        )
+        for shape_name, anchor, head, tail in shapes:
+            for brk_name, brk in breaks:
+                with self.subTest(shape=shape_name, brk=brk_name):
+                    wrapped = f"{anchor}{head}{brk}{tail}"
+                    text = f"before\n{wrapped}\n\nstatus: done\n"
+
+                    # 1. Complete removal + unambiguous surrounding text preserved.
+                    cleaned, count = clean.sanitize_text(text)
+                    self.assertGreaterEqual(count, 1, f"failed to redact {shape_name}/{brk_name}: {text!r}")
+                    self.assertNotIn(tail, cleaned, f"tail {tail!r} leaked for {shape_name}/{brk_name}: {cleaned!r}")
+                    if len(head) >= 4:
+                        self.assertNotIn(head, cleaned, f"head {head!r} leaked for {shape_name}/{brk_name}: {cleaned!r}")
+                    self.assertIn("before\n", cleaned)
+                    self.assertIn("status: done\n", cleaned)
+                    self.assertEqual(clean.find_secrets(cleaned), [])
+                    self.assertEqual(clean.verify_clean(cleaned, raw_text=text), [])
+
+                    # 2. Standalone verifier rejection (without raw_text).
+                    self.assertNotEqual(
+                        clean.verify_clean(text),
+                        [],
+                        f"standalone verify_clean missed {shape_name}/{brk_name}: {text!r}",
+                    )
+
+                    # 3. Broken first-half sanitizer MUST be refused fail-closed with NO destination file written.
+                    dest = os.path.join(self.tmpdir, f"leak_{shape_name}_{brk_name}.txt")
+                    broken = f"before\n{anchor}[REDACTED]{brk}{tail}\n\nstatus: done\n"
+                    self.assertNotEqual(
+                        clean.verify_clean(broken),
+                        [],
+                        f"standalone verify_clean accepted orphaned tail for {shape_name}/{brk_name}: {broken!r}",
+                    )
+                    with self.assertRaises(clean.SanitizationError):
+                        clean.keep_transcript(text, dest, sanitizer=lambda _s, b=broken: (b, 1))
+                    self.assertFalse(os.path.exists(dest), f"dest file written despite leaked tail: {dest}")
+
+        # Invisible controls (ANSI + zero-width) inside split tokens and adjacent headers preservation.
+        invis_raw = _join("before\n", "DECKHAND_", "TOKEN=", "dh_\u200bsyn", "\x1b[31m\n\x1b[0m", "thetic\n\nstatus: done\n")
+        invis_clean, invis_count = clean.sanitize_text(invis_raw)
+        self.assertGreaterEqual(invis_count, 1)
+        self.assertNotIn("thetic", invis_clean)
+        self.assertEqual(clean.verify_clean(invis_clean, raw_text=invis_raw), [])
+        self.assertNotEqual(clean.verify_clean(invis_raw), [])
+
+        # Adjacent HTTP headers must not swallow the next header name or leak its secret.
+        adj_headers = _join(
+            "Auth", "orization:   Bear", "er   ", "tok_syn", "\r\n  ", "lowertail\n",
+            "X-Api-", "Key: ", "xkey_syn", "\n", "secondtail\n",
+        )
+        adj_clean, adj_count = clean.sanitize_text(adj_headers)
+        self.assertGreaterEqual(adj_count, 2)
+        self.assertNotIn("tok_syn", adj_clean)
+        self.assertNotIn("lowertail", adj_clean)
+        self.assertNotIn("xkey_syn", adj_clean)
+        self.assertNotIn("secondtail", adj_clean)
+        self.assertIn("X-Api-Key:", adj_clean)
+        self.assertEqual(clean.verify_clean(adj_clean, raw_text=adj_headers), [])
+
+        # Wrapped secret inside image filename preserves .png extension while removing tail.
+        wrapped_img = _join("snap_", "eyJ", "hbGciOi", "\n", "JIUzI1NiJ9.", "eyJ", "zdWIiOiIxMjM0In0", ".", "lowertail.png")
+        img_clean, _ = clean.sanitize_text(wrapped_img)
+        self.assertNotIn("lowertail", img_clean)
+        self.assertTrue(img_clean.endswith(".png"), f"image extension lost: {img_clean!r}")
 
     def test_keep_transcript_handles_partial_os_write(self) -> None:
         """Simulated 3-byte partial os.write must still persist the complete sanitized transcript."""

@@ -549,11 +549,22 @@ class Place:
                 raise Refused(f"unsafe PATH entry {seg!r}: escapes outside place {self.world!r}")
 
     def _allowed_exec_paths(self) -> list[str]:
-        """Return canonical executable paths permitted by the kernel confinement profile.
+        """Revalidate every registered (canonical_path, digest) and derive OS-permitted exec paths.
 
-        Includes every allowlisted binary plus only the interpreter/loader required by the OS
-        to execute those exact allowlisted binaries (never general system tools or real agents).
+        Verifies every registered entry against Allowlist.verify before deriving any shebang
+        interpreters, shell variants, or ELF loaders.
         """
+        verified_entries: list[str] = []
+        for registered_canon, registered_digest in self.allowlist.entries().items():
+            verified_canon, verified_digest = self.allowlist.verify(registered_canon)
+            if (verified_canon, verified_digest) != (registered_canon, registered_digest):
+                raise Refused(
+                    f"allowlisted executable {registered_canon!r} verification mismatch "
+                    f"(expected sha256 {registered_digest} at {registered_canon!r}, "
+                    f"got {verified_digest} at {verified_canon!r})"
+                )
+            verified_entries.append(verified_canon)
+
         allowed: list[str] = []
         seen: set[str] = set()
 
@@ -567,7 +578,7 @@ class Place:
                 seen.add(c)
                 allowed.append(c)
 
-        for canon in self.allowlist.entries():
+        for canon in verified_entries:
             add_path(canon)
             # If this allowlisted executable is a #! script, permit its declared interpreter.
             interp = _read_shebang_interpreter(canon)
@@ -591,11 +602,11 @@ class Place:
 
         return allowed
 
-    def sandbox_profile(self) -> str:
+    def sandbox_profile(self, *, allowed_execs: list[str] | None = None) -> str:
         """Return the macOS sandbox-exec profile built on tests/parity/isolation.py + positive exec allowlist."""
         q = lambda p: '"' + p.replace("\\", "\\\\").replace('"', '\\"') + '"'
         agents = "|".join(AGENTS)
-        exec_paths = self._allowed_exec_paths()
+        exec_paths = list(allowed_execs) if allowed_execs is not None else self._allowed_exec_paths()
         allow_lits = " ".join(f"(literal {q(p)})" for p in exec_paths)
         allow_clause = f"(allow process-exec* {allow_lits})\n" if allow_lits else ""
         return (
@@ -631,6 +642,8 @@ class Place:
         work_dir = cwd or self.home
         if not _is_within(work_dir, self.world):
             raise Refused(f"unsafe cwd {work_dir!r}: outside place {self.world!r}")
+        # Preflight-revalidate every registered executable BEFORE platform confinement checks.
+        allowed_execs = self._allowed_exec_paths()
 
         launch_argv = list(argv)
         preexec: Callable[[], None] | None = None
@@ -641,7 +654,7 @@ class Place:
             if _in_outer_macos_sandbox():
                 raise Refused("cannot apply macOS sandbox-exec inside an existing Seatbelt sandbox")
             profile_path = os.path.join(self.world, f".profile-{len(self.children)}.sb")
-            prof_bytes = self.sandbox_profile().encode("utf-8")
+            prof_bytes = self.sandbox_profile(allowed_execs=allowed_execs).encode("utf-8")
             pfd = os.open(profile_path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
             try:
                 _write_all(pfd, prof_bytes)
@@ -649,7 +662,7 @@ class Place:
                 os.close(pfd)
             launch_argv = ["/usr/bin/sandbox-exec", "-f", profile_path, "--", *argv]
         else:
-            preexec = _build_linux_landlock_preexec(self.world, self._allowed_exec_paths())
+            preexec = _build_linux_landlock_preexec(self.world, allowed_execs)
 
         pass_fds = (self._sentinel_fd,) if self._sentinel_fd is not None else ()
         spawn_epoch = int(time.time())

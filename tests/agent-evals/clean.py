@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import re
 import uuid
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, NamedTuple
 
 REDACTED = "[REDACTED]"
 
@@ -32,34 +32,253 @@ def _write_all(fd: int, data: bytes) -> None:
         written += n
 
 
-# High-signal provider/token shapes. Lookbehind (?<![A-Za-z0-9]) matches after _, -, /, ., quotes,
-# whitespace, etc. Unique multi-char prefixes also match directly inside filenames/image names.
-_SHAPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("anthropic", re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}")),
-    ("openai_proj", re.compile(r"sk-proj-[A-Za-z0-9_-]{8,}")),
-    ("openai", re.compile(r"(?<![A-Za-z0-9])sk-(?=[A-Za-z0-9_-]*[0-9A-Z])[A-Za-z0-9_-]{10,}")),
-    ("github_pat", re.compile(r"github_pat_[A-Za-z0-9_]{20,}")),
-    ("github", re.compile(r"gh[pousr]_[A-Za-z0-9_-]{8,}")),
-    ("aws", re.compile(r"(?:AKIA|ASIA)[A-Z0-9]{12,}")),
-    ("google", re.compile(r"AIza[A-Za-z0-9_-]{8,}")),
-    ("slack", re.compile(r"xox[abprs]-[A-Za-z0-9_-]{8,}")),
-    ("stripe", re.compile(r"[rs]k_(?:live|test)_[A-Za-z0-9]{8,}")),
-    ("gitlab", re.compile(r"glpat-[A-Za-z0-9_-]{16,}")),
-    ("huggingface", re.compile(r"(?<![A-Za-z0-9])hf_[A-Za-z0-9]{16,}")),
-    ("npm", re.compile(r"(?<![A-Za-z0-9])npm_[A-Za-z0-9]{16,}")),
-    ("pypi", re.compile(r"pypi-[A-Za-z0-9_-]{16,}")),
-    ("jwt", re.compile(r"eyJ[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]{4,})+")),
+class _Normalized(NamedTuple):
+    """Offset-mapped normalized view of raw text."""
+
+    text: str
+    starts: list[int]
+    ends: list[int]
+
+    def raw_span(self, start: int, end: int) -> tuple[int, int]:
+        if start >= end or not self.text:
+            return 0, 0
+        return self.starts[start], self.ends[end - 1]
+
+
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_INVISIBLE_CHARS = frozenset("\u200b\u200c\u200d\u2060\ufeff\u00ad")
+_IMAGE_EXT_TAIL_RE = re.compile(r"\.(?:png|jpe?g|webp|gif|bmp|tiff?|svg|ico|heic|pdf)$", re.IGNORECASE)
+_SAFE_CONTEXT_VALUES = frozenset({"", REDACTED, REDACTED[:-1], "null", "none", "true", "false", "bearer", "basic", "token"})
+
+# Purely syntactic structural line starts (never case, digit, or word-list heuristics).
+_STRUCTURAL_LINE_START_RE = re.compile(
+    r"(?:"
+    r"\n"
+    r"|[A-Za-z_][A-Za-z0-9_.-]*[ \t]*:[ \t]"
+    r"|[\"'][^\"'\n]+[\"'][ \t]*:"
+    r"|[A-Za-z_][A-Za-z0-9_.-]*=(?!=)\S"
+    r"|[A-Za-z][A-Za-z0-9+.-]*://"
+    r"|--[A-Za-z0-9]"
+    r"|-----(?:BEGIN|END) "
+    r")"
 )
 
-# Multi-line private key PEM blocks (complete or truncated after BEGIN mark).
+
+def _normalize(text: str) -> _Normalized:
+    """Single offset-mapped normalization primitive for both sanitizer and independent verifier.
+
+    - Strips ANSI CSI escapes and invisible/non-whitespace control characters.
+    - Removes escaped line continuations (`\\` + LF/CRLF/CR + optional indentation).
+    - Normalizes LF, CRLF, CR and surrounding indentation/spaces to `\\n` (single break)
+      or `\\n\\n` (blank-line structural separator).
+    - Preserves single ordinary spaces (`" "`) as word boundaries while normalizing repeated
+      horizontal whitespace / tabs (`[ \\t]{2,}` or `\\t`) to `\\t` (soft break).
+    """
+    filtered: list[tuple[str, int]] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\x1b":
+            m = _ANSI_CSI_RE.match(text, i)
+            if m:
+                i = m.end()
+                continue
+        if ch in _INVISIBLE_CHARS or (ord(ch) < 32 and ch not in ("\t", "\n", "\r")) or ord(ch) == 127:
+            i += 1
+            continue
+        filtered.append((ch, i))
+        i += 1
+
+    out_chars: list[str] = []
+    out_starts: list[int] = []
+    out_ends: list[int] = []
+    def emit(c: str, s: int, e: int) -> None:
+        out_chars.append(c)
+        out_starts.append(s)
+        out_ends.append(e)
+
+    m_len = len(filtered)
+    k = 0
+    while k < m_len:
+        ch, orig_pos = filtered[k]
+        # Escaped line break (`\` + LF/CRLF/CR) plus optional continuation indentation.
+        if ch == "\\" and k + 1 < m_len and filtered[k + 1][0] in ("\r", "\n"):
+            k += 1
+            if k + 1 < m_len and filtered[k][0] == "\r" and filtered[k + 1][0] == "\n":
+                k += 2
+            else:
+                k += 1
+            while k < m_len and filtered[k][0] in (" ", "\t"):
+                k += 1
+            continue
+
+        # Whitespace run (spaces, tabs, CR, LF).
+        if ch in (" ", "\t", "\r", "\n"):
+            run_start_orig = orig_pos
+            breaks = 0
+            j = k
+            while j < m_len and filtered[j][0] in (" ", "\t", "\r", "\n"):
+                c = filtered[j][0]
+                if c == "\r":
+                    breaks += 1
+                    j += 2 if (j + 1 < m_len and filtered[j + 1][0] == "\n") else 1
+                elif c == "\n":
+                    breaks += 1
+                    j += 1
+                else:
+                    j += 1
+            run_end_orig = filtered[j - 1][1] + 1
+            if breaks >= 2:
+                emit("\n", run_start_orig, run_end_orig)
+                emit("\n", run_start_orig, run_end_orig)
+            elif breaks == 1:
+                emit("\n", run_start_orig, run_end_orig)
+            elif j - k == 1 and ch == " ":
+                emit(" ", run_start_orig, run_end_orig)
+            else:
+                emit("\t", run_start_orig, run_end_orig)
+            k = j
+            continue
+
+        emit(ch, orig_pos, orig_pos + 1)
+        k += 1
+
+    return _Normalized("".join(out_chars), out_starts, out_ends)
+
+
+def _is_soft_break(norm_text: str, pos: int) -> bool:
+    """True when norm_text[pos] is a token-internal soft break (`\\t` or non-structural `\\n`)."""
+    ch = norm_text[pos]
+    if ch not in ("\n", "\t"):
+        return False
+    nxt = pos + 1
+    if nxt >= len(norm_text):
+        return False
+    return _STRUCTURAL_LINE_START_RE.match(norm_text, nxt) is None
+
+
+def _iter_compacted_chunks(norm: _Normalized) -> Iterable[tuple[str, list[int]]]:
+    """Yield (compacted_text, norm_indices) chunks split on hard boundaries (single space or structural breaks).
+
+    Compacts soft breaks (`\\n` / `\\t`) inside candidate tokens without compacting globally across prose/headers.
+    """
+    s = norm.text
+    n = len(s)
+    chars: list[str] = []
+    idxs: list[int] = []
+    i = 0
+    while i < n:
+        ch = s[i]
+        if ch == " ":
+            if chars:
+                yield "".join(chars), idxs
+                chars = []
+                idxs = []
+            i += 1
+            continue
+        if ch in ("\n", "\t"):
+            if _is_soft_break(s, i):
+                i += 1
+                continue
+            if chars:
+                yield "".join(chars), idxs
+                chars = []
+                idxs = []
+            i += 1
+            continue
+        chars.append(ch)
+        idxs.append(i)
+        i += 1
+    if chars:
+        yield "".join(chars), idxs
+
+
+def _scan_candidate_value(
+    norm_text: str,
+    start: int,
+    char_re: re.Pattern[str],
+    *,
+    stop_char: str | None = None,
+    allow_single_space: bool = False,
+    allow_space_after_semicolon: bool = False,
+) -> tuple[str, int]:
+    """Scan a candidate value from norm_text[start:], compacting soft breaks inside the value."""
+    n = len(norm_text)
+    i = start
+    chars: list[str] = []
+    last_end = start
+    while i < n:
+        ch = norm_text[i]
+        if stop_char is not None and ch == stop_char:
+            break
+        if ch in ("\n", "\t"):
+            if stop_char is not None:
+                # Inside an explicitly delimited value (quotes or URL user:pass@), do not span blank lines.
+                if ch == "\n" and i + 1 < n and norm_text[i + 1] == "\n":
+                    break
+                i += 1
+                continue
+            if _is_soft_break(norm_text, i):
+                nxt = i + 1
+                if nxt < n and char_re.match(norm_text[nxt]):
+                    i = nxt
+                    continue
+            break
+        if ch == " ":
+            if allow_single_space or (allow_space_after_semicolon and chars and chars[-1] == ";"):
+                chars.append(ch)
+                i += 1
+                last_end = i
+                continue
+            break
+        if char_re.match(ch):
+            chars.append(ch)
+            i += 1
+            last_end = i
+            continue
+        break
+    return "".join(chars), last_end
+
+
+def _is_safe_context_value(val: str) -> bool:
+    low = val.lower()
+    return (
+        not val
+        or val == REDACTED
+        or low in _SAFE_CONTEXT_VALUES
+        or val.startswith(REDACTED[:-1])
+    )
+
+
+# High-signal provider/token shapes: (kind, pattern, need_non_alnum_boundary).
+# Unique multi-char prefixes match directly inside filenames/image names; shorter prefixes
+# (`sk-`, `hf_`, `npm_`) verify a non-alphanumeric boundary in the normalized view before compaction.
+_SHAPE_PATTERNS: tuple[tuple[str, re.Pattern[str], bool], ...] = (
+    ("anthropic", re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}"), False),
+    ("openai_proj", re.compile(r"sk-proj-[A-Za-z0-9_-]{8,}"), False),
+    ("openai", re.compile(r"sk-(?=[A-Za-z0-9_-]*[0-9A-Z])[A-Za-z0-9_-]{10,}"), True),
+    ("github_pat", re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), False),
+    ("github", re.compile(r"gh[pousr]_[A-Za-z0-9_-]{8,}"), False),
+    ("aws", re.compile(r"(?:AKIA|ASIA)[A-Z0-9]{12,}"), False),
+    ("google", re.compile(r"AIza[A-Za-z0-9_-]{8,}"), False),
+    ("slack", re.compile(r"xox[abprs]-[A-Za-z0-9_-]{8,}"), False),
+    ("stripe", re.compile(r"[rs]k_(?:live|test)_[A-Za-z0-9]{8,}"), False),
+    ("gitlab", re.compile(r"glpat-[A-Za-z0-9_-]{16,}"), False),
+    ("huggingface", re.compile(r"hf_[A-Za-z0-9]{16,}"), True),
+    ("npm", re.compile(r"npm_[A-Za-z0-9]{16,}"), True),
+    ("pypi", re.compile(r"pypi-[A-Za-z0-9_-]{16,}"), False),
+    ("jwt", re.compile(r"eyJ[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]{4,})+"), False),
+)
+
+# Multi-line private key PEM blocks (complete or truncated after BEGIN mark), matched on normalized text.
 _PEM_COMPLETE_RE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
 )
 _PEM_TRUNCATED_RE = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:\r?\n(?:[A-Za-z0-9+/=]{16,}|(?:Proc-Type|DEK-Info): [^\r\n]+))+"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:\n(?:[A-Za-z0-9+/=]{16,}|(?:Proc-Type|DEK-Info): [^\n]+))+"
 )
 
-# Contextual patterns where the matched secret is in group(1).
 _SECRET_NAME = (
     r"(?:deckhand_(?:control_|claude_|mod_)?token"
     r"|passw(?:or)?d|passphrase|secret|token"
@@ -67,44 +286,27 @@ _SECRET_NAME = (
     r"|credentials?|auth(?:orization)?)"
 )
 
-_CONTEXT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    # Authorization / X-Api-Key / X-Auth-Token headers
-    ("auth_header", re.compile(r"(?i)\b(?:authorization|x-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*))\s*:\s*(?:(?:bearer|basic|token)\s+)?([^\s\"'`,;}{)\]]{6,})")),
-    # Cookie header values
-    ("cookie", re.compile(r"(?i)\bcookie\s*:\s*([^\r\n]{6,})")),
-    # URL user:pass@host
-    ("url_creds", re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/:?#\"'`<>\\,;&]+:([^\s/?#\"'`<>\\,;&]{3,128})@")),
-    # URL query secret params (?token=... / &api_key=...)
-    ("url_query", re.compile(r"(?i)[?&](?:[a-z0-9_.-]*(?:token|key|secret|password|auth)[a-z0-9_.-]*)=([^&#\s\"'<>]{4,})")),
-    # JSON / YAML / env / shell assignments: API_KEY=val, "token": "val"
-    ("kv_quoted", re.compile(rf"(?i)\b{_SECRET_NAME}[\"']?\s*[:=]\s*[\"']([^\"'\r\n]{{4,}})[\"']")),
-    ("kv_bare", re.compile(rf"(?i)\b{_SECRET_NAME}\s*[:=]\s*([^\s\"'`,;}}{{\)\]]{{4,}})")),
-    # CLI flags: --token VAL, --api-key=VAL, curl -u user:pass
-    ("cli_flag", re.compile(rf"(?i)--(?:[a-z0-9]+[-_])*{_SECRET_NAME}(?:=|\s+)([^\s\"'`]{{4,}})")),
-    ("curl_user", re.compile(r"(?i)\b(?:curl|wget)\b[^\r\n;|&]*?(?:-u|--user)(?:=|\s+)[\"']?([A-Za-z0-9_.-]+:[^\s\"']{3,})[\"']?")),
-    # Standalone Bearer / Basic token
-    ("bearer", re.compile(r"(?i)\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})")),
-)
+_BARE_VAL_CHAR_RE = re.compile(r"[^\s\"'`,;}{)\]]")
+_CLI_VAL_CHAR_RE = re.compile(r"[^\s\"'`]")
+_CURL_VAL_CHAR_RE = re.compile(r"[^\s\"']")
+_BEARER_CHAR_RE = re.compile(r"[A-Za-z0-9._~+/=-]")
+_URL_PASS_CHAR_RE = re.compile(r"[^\s/?#\"'`<>\\,;&@]")
+_URL_QUERY_CHAR_RE = re.compile(r"[^&#\s\"'<>]")
+_COOKIE_CHAR_RE = re.compile(r"[^\s\"'`]")
+_ANY_CHAR_RE = re.compile(r".")
 
-# Contextual patterns safe to run on line-unwrapped text (detect credentials split across \n / \r\n / \\\n).
-# Leading word boundaries are checked against the ORIGINAL text (so preceding newlines still act as boundaries).
-_WRAPPED_CONTEXT_PATTERNS: tuple[tuple[str, re.Pattern[str], int, bool], ...] = (
-    ("auth_header", re.compile(r"(?i)(?:authorization|x-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*))\s*:\s*(?:(?:bearer|basic|token)\s+)?([^\s\"'`,;}{)\]]{6,})"), 6, True),
-    ("cookie", re.compile(r"(?i)cookie\s*:\s*([^\s;]+(?:\s*;\s*[^\s;]+)*)"), 6, True),
-    ("url_creds", re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/:?#\"'`<>\\,;&]+:([^\s/?#\"'`<>\\,;&]{3,128})@"), 3, False),
-    ("url_query", re.compile(r"(?i)[?&](?:[a-z0-9_.-]*(?:token|key|secret|password|auth)[a-z0-9_.-]*)=([^&#\s\"'<>]{4,})"), 4, False),
-    ("kv_quoted", re.compile(rf"(?i){_SECRET_NAME}[\"']?\s*[:=]\s*[\"']([^\"']{{4,}})[\"']"), 4, True),
-    ("kv_bare", re.compile(rf"(?i){_SECRET_NAME}\s*[:=]\s*([^\s\"'`,;}}{{\)\]]{{4,}})"), 4, True),
-    ("cli_flag", re.compile(rf"(?i)--(?:[a-z0-9]+[-_])*{_SECRET_NAME}(?:=|\s+)([^\s\"'`]{{4,}})"), 4, False),
-    ("curl_user", re.compile(r"(?i)(?:curl|wget)\b[^\r\n;|&]*?(?:-u|--user)(?:=|\s+)[\"']?([A-Za-z0-9_.-]+:[^\s\"']{3,})[\"']?"), 5, True),
-    ("bearer", re.compile(r"(?i)(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})"), 8, True),
+# Contextual anchor rules: (kind, anchor_re, char_re, min_len).
+_CONTEXT_ANCHORS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], int], ...] = (
+    ("auth_header", re.compile(r"(?i)\b(?:authorization|x-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*))\s*:\s*(?:(?:bearer|basic|token)\s+)?"), _BARE_VAL_CHAR_RE, 6),
+    ("cookie", re.compile(r"(?i)\bcookie\s*:\s*"), _COOKIE_CHAR_RE, 6),
+    ("url_creds", re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/:?#\"'`<>\\,;&]+:"), _URL_PASS_CHAR_RE, 3),
+    ("url_query", re.compile(r"(?i)[?&](?:[a-z0-9_.-]*(?:token|key|secret|password|auth)[a-z0-9_.-]*)="), _URL_QUERY_CHAR_RE, 4),
+    ("kv_quoted", re.compile(rf"(?i)\b{_SECRET_NAME}[\"']?\s*[:=]\s*([\"'])"), _ANY_CHAR_RE, 4),
+    ("kv_bare", re.compile(rf"(?i)\b{_SECRET_NAME}\s*[:=]\s*"), _BARE_VAL_CHAR_RE, 4),
+    ("cli_flag", re.compile(rf"(?i)--(?:[a-z0-9]+[-_])*{_SECRET_NAME}(?:=|\s+)"), _CLI_VAL_CHAR_RE, 4),
+    ("curl_user", re.compile(r"(?i)\b(?:curl|wget)\b[^\n;|&]*?(?:-u|--user)(?:=|\s+)[\"']?"), _CURL_VAL_CHAR_RE, 5),
+    ("bearer", re.compile(r"(?i)\b(?:bearer|basic)\s+"), _BEARER_CHAR_RE, 8),
 )
-
-_IMAGE_EXT_TAIL_RE = re.compile(r"\.(?:png|jpe?g|webp|gif|bmp|tiff?|svg|ico|heic|pdf)$", re.IGNORECASE)
-_PLAIN_WORD_RE = re.compile(r"^[a-z_]{1,12}$")
-_NEW_ENTRY_LINE_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9_.-]*\s*[:=]|https?://|entry\b|before\b|done\b|ordinary\b)")
-_ANSI_AND_INVIS_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|[\u200b\u200c\u200d\ufeff\u00ad]")
-_SAFE_CONTEXT_VALUES = frozenset({"", REDACTED, "null", "none", "true", "false", "bearer", "basic", "token"})
 
 
 def _strip_image_ext(span_text: str) -> int:
@@ -130,102 +332,100 @@ def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
     return merged
 
 
-def _build_unwrapped(text: str) -> tuple[str, list[int]]:
-    """Strip line breaks (\r\n, \n, and backslash line continuations) while mapping each char back to text."""
-    chars: list[str] = []
-    orig_idx: list[int] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        if text[i] == "\\" and i + 1 < n and text[i + 1] in ("\r", "\n"):
-            i += 1
-            if i + 1 < n and text[i] == "\r" and text[i + 1] == "\n":
-                i += 2
+def _scan_contextual_anchors(
+    norm: _Normalized,
+    anchors: tuple[tuple[str, re.Pattern[str], re.Pattern[str], int], ...],
+) -> list[tuple[int, int, str]]:
+    """Match contextual anchors in norm.text and scan/compact each candidate value back to raw spans."""
+    found: list[tuple[int, int, str]] = []
+    nt = norm.text
+    n = len(nt)
+    for kind, anchor_re, char_re, min_len in anchors:
+        for m in anchor_re.finditer(nt):
+            val_start = m.end()
+            if val_start >= n:
+                continue
+            if kind == "kv_quoted":
+                quote = m.group(1)
+                val, val_end = _scan_candidate_value(nt, val_start, char_re, stop_char=quote, allow_single_space=True)
+                if val_end >= n or nt[val_end] != quote:
+                    continue
+            elif kind == "url_creds":
+                val, val_end = _scan_candidate_value(nt, val_start, char_re, stop_char="@")
+                if val_end >= n or nt[val_end] != "@" or len(val) > 128:
+                    continue
+            elif kind == "cookie":
+                val, val_end = _scan_candidate_value(nt, val_start, char_re, allow_space_after_semicolon=True)
             else:
-                i += 1
-            continue
-        if text[i] == "\r" and i + 1 < n and text[i + 1] == "\n":
-            i += 2
-            continue
-        if text[i] == "\n":
-            i += 1
-            continue
-        chars.append(text[i])
-        orig_idx.append(i)
-        i += 1
-    return "".join(chars), orig_idx
+                val, val_end = _scan_candidate_value(nt, val_start, char_re)
 
-
-def _trim_wrapped_span(text: str, start: int, end: int, pattern: re.Pattern[str]) -> tuple[int, int]:
-    """Keep all wrapped key lines, but avoid swallowing an unrelated plain lowercase word on a later line."""
-    raw = text[start:end]
-    if "\n" not in raw:
-        trim = _strip_image_ext(raw)
-        return start, start + trim
-
-    # Split into line segments preserving exact offsets in `text`.
-    parts: list[tuple[int, int, str]] = []
-    pos = start
-    for seg in re.split(r"(\r?\n)", raw):
-        seg_end = pos + len(seg)
-        parts.append((pos, seg_end, seg))
-        pos = seg_end
-
-    # Walk backwards dropping trailing newline + plain lowercase word when prefix already matches pattern.
-    last_idx = len(parts) - 1
-    while last_idx >= 2:
-        seg_s, seg_e, seg_txt = parts[last_idx]
-        if seg_txt in ("\n", "\r\n"):
-            last_idx -= 1
-            continue
-        # Check if what remains on the full line in `text` starts with a plain lowercase word followed by space or EOF.
-        after_end = text[seg_e : seg_e + 1]
-        is_plain = bool(_PLAIN_WORD_RE.match(seg_txt)) and (after_end in ("", " ", "\t", "\r", "\n"))
-        if is_plain:
-            prefix_end = parts[last_idx - 2][1]
-            prefix_unwrapped, _ = _build_unwrapped(text[start:prefix_end])
-            if pattern.fullmatch(prefix_unwrapped):
-                last_idx -= 2
+            if len(val) < min_len or val_end <= val_start:
                 continue
-        break
-
-    final_end = parts[last_idx][1]
-    trim = _strip_image_ext(text[start:final_end])
-    return start, start + trim
-
-
-def _trim_wrapped_context_span(text: str, start: int, end: int, min_len: int, kind: str) -> tuple[int, int]:
-    """Keep wrapped contextual credential lines while avoiding swallowing the next unrelated log line."""
-    raw = text[start:end]
-    if "\n" not in raw or kind in ("kv_quoted", "url_creds"):
-        return start, end
-
-    parts: list[tuple[int, int, str]] = []
-    pos = start
-    for seg in re.split(r"(\r?\n)", raw):
-        seg_end = pos + len(seg)
-        parts.append((pos, seg_end, seg))
-        pos = seg_end
-
-    last_idx = len(parts) - 1
-    while last_idx >= 2:
-        seg_s, seg_e, seg_txt = parts[last_idx]
-        if seg_txt in ("\n", "\r\n"):
-            last_idx -= 1
-            continue
-        after_end = text[seg_e : seg_e + 1]
-        is_plain = bool(_PLAIN_WORD_RE.match(seg_txt)) and (after_end in ("", " ", "\t", "\r", "\n"))
-        is_new_entry = bool(_NEW_ENTRY_LINE_RE.match(seg_txt))
-        if is_plain or is_new_entry:
-            prefix_end = parts[last_idx - 2][1]
-            prefix_unwrapped, _ = _build_unwrapped(text[start:prefix_end])
-            if len(prefix_unwrapped) >= min_len:
-                last_idx -= 2
+            if kind == "curl_user":
+                if ":" not in val:
+                    continue
+                user_part, pass_part = val.split(":", 1)
+                if not user_part or len(pass_part) < 3 or _is_safe_context_value(pass_part):
+                    continue
+            if _is_safe_context_value(val):
                 continue
-        break
 
-    final_end = parts[last_idx][1]
-    return start, final_end
+            raw_s, raw_e = norm.raw_span(val_start, val_end)
+            if raw_e > raw_s:
+                found.append((raw_s, raw_e, kind))
+    return found
+
+
+def _scan_provider_patterns(
+    raw_text: str,
+    norm: _Normalized,
+    patterns: tuple[tuple[str, re.Pattern[str], bool], ...],
+) -> list[tuple[int, int, str]]:
+    """Run provider patterns over token-compacted chunks and map matches back to raw spans."""
+    found: list[tuple[int, int, str]] = []
+    for chunk_text, norm_idxs in _iter_compacted_chunks(norm):
+        for kind, pat, need_boundary in patterns:
+            for m in pat.finditer(chunk_text):
+                n_s = norm_idxs[m.start()]
+                if need_boundary and n_s > 0 and norm.text[n_s - 1].isalnum():
+                    continue
+                raw_s = norm.starts[n_s]
+                raw_e = norm.ends[norm_idxs[m.end() - 1]]
+                trim = _strip_image_ext(raw_text[raw_s:raw_e])
+                if trim > 0:
+                    found.append((raw_s, raw_s + trim, kind))
+    return found
+
+
+def _scan_extra_and_paths(
+    raw_text: str,
+    norm: _Normalized,
+    extra_secrets: Iterable[str],
+    scrub_paths: Iterable[str],
+) -> list[tuple[int, int, str]]:
+    found: list[tuple[int, int, str]] = []
+    extra_pats: list[re.Pattern[str]] = []
+    for sec in extra_secrets:
+        if not isinstance(sec, str) or len(sec) < 4:
+            continue
+        for m in re.finditer(re.escape(sec), raw_text):
+            found.append((m.start(), m.end(), "extra_secret"))
+        sec_norm = re.sub(r"[\n\t]+", "", _normalize(sec).text)
+        if len(sec_norm) >= 4:
+            extra_pats.append(re.compile(re.escape(sec_norm)))
+    if extra_pats:
+        for chunk_text, norm_idxs in _iter_compacted_chunks(norm):
+            for sec_pat in extra_pats:
+                for m in sec_pat.finditer(chunk_text):
+                    raw_s = norm.starts[norm_idxs[m.start()]]
+                    raw_e = norm.ends[norm_idxs[m.end() - 1]]
+                    if raw_e > raw_s:
+                        found.append((raw_s, raw_e, "extra_secret"))
+    for p in scrub_paths:
+        if isinstance(p, str) and len(p) >= 2:
+            for m in re.finditer(re.escape(p), raw_text):
+                found.append((m.start(), m.end(), "local_path"))
+    return found
 
 
 def _collect_secret_spans(
@@ -234,92 +434,19 @@ def _collect_secret_spans(
     extra_secrets: Iterable[str] = (),
     scrub_paths: Iterable[str] = (),
 ) -> list[tuple[int, int, str]]:
-    """Find all (start, end, kind) spans of secrets in text (including newline-split keys)."""
+    """Find all (start, end, kind) spans of secrets in text using the single normalized view."""
+    norm = _normalize(text)
+    if not norm.text:
+        return []
     found: list[tuple[int, int, str]] = []
-
-    # 1. PEM private keys (complete & truncated)
     for pat in (_PEM_COMPLETE_RE, _PEM_TRUNCATED_RE):
-        for m in pat.finditer(text):
-            found.append((m.start(), m.end(), "private_key"))
-
-    # 2. Direct single-line shape matches
-    for kind, pat in _SHAPE_PATTERNS:
-        for m in pat.finditer(text):
-            trim = _strip_image_ext(m.group(0))
-            if trim > 0:
-                found.append((m.start(), m.start() + trim, kind))
-
-    # 3. Contextual patterns (headers, URLs, env/JSON/CLI flags)
-    for kind, pat in _CONTEXT_PATTERNS:
-        for m in pat.finditer(text):
-            val = m.group(1)
-            if val.lower() in _SAFE_CONTEXT_VALUES or val == REDACTED or text[m.start(1) : m.start(1) + len(REDACTED)] == REDACTED:
-                continue
-            found.append((m.start(1), m.end(1), kind))
-
-    # 4. Line-unwrapped pass: catches BOTH provider shapes AND contextual credentials split across \n / \r\n / \\\n
-    unwrapped, orig_idx = _build_unwrapped(text)
-    if unwrapped:
-        for kind, pat in _SHAPE_PATTERNS:
-            for m in pat.finditer(unwrapped):
-                u_s, u_e = m.start(), m.end()
-                orig_s = orig_idx[u_s]
-                orig_e = orig_idx[u_e - 1] + 1
-                if "\n" in text[orig_s:orig_e]:
-                    orig_s, orig_e = _trim_wrapped_span(text, orig_s, orig_e, pat)
-                else:
-                    trim = _strip_image_ext(text[orig_s:orig_e])
-                    orig_e = orig_s + trim
-                if orig_e > orig_s:
-                    found.append((orig_s, orig_e, f"{kind}_split"))
-
-        for kind, pat, min_len, need_word_boundary in _WRAPPED_CONTEXT_PATTERNS:
-            for m in pat.finditer(unwrapped):
-                if need_word_boundary:
-                    kw_orig_s = orig_idx[m.start()]
-                    if kw_orig_s > 0 and (text[kw_orig_s - 1].isalnum() or text[kw_orig_s - 1] == "_"):
-                        continue
-                u_s, u_e = m.start(1), m.end(1)
-                if u_e <= u_s:
-                    continue
-                orig_s = orig_idx[u_s]
-                orig_e = orig_idx[u_e - 1] + 1
-                if "\n" in text[orig_s:orig_e]:
-                    orig_s, orig_e = _trim_wrapped_context_span(text, orig_s, orig_e, min_len, kind)
-                if orig_e <= orig_s:
-                    continue
-                raw_span = text[orig_s:orig_e]
-                if (
-                    raw_span == REDACTED
-                    or raw_span.lower() in _SAFE_CONTEXT_VALUES
-                    or (
-                        text[orig_s : orig_s + len(REDACTED)] == REDACTED
-                        and orig_e <= orig_s + len(REDACTED)
-                    )
-                ):
-                    continue
-                found.append((orig_s, orig_e, f"{kind}_split"))
-
-    # 5. Caller-registered synthetic/known secrets (exact and split across line breaks)
-    for sec in extra_secrets:
-        if not isinstance(sec, str) or len(sec) < 4:
-            continue
-        sec_pat = re.compile(re.escape(sec))
-        for m in sec_pat.finditer(text):
-            found.append((m.start(), m.end(), "extra_secret"))
-        if unwrapped:
-            for m in sec_pat.finditer(unwrapped):
-                orig_s = orig_idx[m.start()]
-                orig_e = orig_idx[m.end() - 1] + 1
-                found.append((orig_s, orig_e, "extra_secret_split"))
-
-    # 6. Optional local path scrubbing (e.g. REAL_HOME)
-    for p in scrub_paths:
-        if not isinstance(p, str) or len(p) < 2:
-            continue
-        for m in re.finditer(re.escape(p), text):
-            found.append((m.start(), m.end(), "local_path"))
-
+        for m in pat.finditer(norm.text):
+            raw_s, raw_e = norm.raw_span(m.start(), m.end())
+            if raw_e > raw_s:
+                found.append((raw_s, raw_e, "private_key"))
+    found.extend(_scan_provider_patterns(text, norm, _SHAPE_PATTERNS))
+    found.extend(_scan_contextual_anchors(norm, _CONTEXT_ANCHORS))
+    found.extend(_scan_extra_and_paths(text, norm, extra_secrets, scrub_paths))
     return found
 
 
@@ -336,56 +463,94 @@ def find_secrets(
     return [{"start": s, "end": e, "kind": k} for s, e, k in spans]
 
 
-# Independent second-line verifier rules (does NOT reuse _collect_secret_spans).
-_INDEP_PROVIDER_RE = re.compile(
-    r"(?:"
-    r"sk-ant-[A-Za-z0-9_-]{8,}"
-    r"|sk-proj-[A-Za-z0-9_-]{8,}"
-    r"|(?<![A-Za-z0-9])sk-(?=[A-Za-z0-9_-]*[0-9A-Z])[A-Za-z0-9_-]{10,}"
-    r"|github_pat_[A-Za-z0-9_]{20,}"
-    r"|gh[pousr]_[A-Za-z0-9_-]{8,}"
-    r"|(?:AKIA|ASIA)[A-Z0-9]{12,}"
-    r"|AIza[A-Za-z0-9_-]{8,}"
-    r"|xox[abprs]-[A-Za-z0-9_-]{8,}"
-    r"|[rs]k_(?:live|test)_[A-Za-z0-9]{8,}"
-    r"|glpat-[A-Za-z0-9_-]{16,}"
-    r"|(?<![A-Za-z0-9])hf_[A-Za-z0-9]{16,}"
-    r"|(?<![A-Za-z0-9])npm_[A-Za-z0-9]{16,}"
-    r"|pypi-[A-Za-z0-9_-]{16,}"
-    r"|eyJ[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]{4,})+"
-    r"|-----BEGIN\s+[A-Z ]*PRIVATE\s+KEY"
-    r")"
+# Independent second-line verifier patterns (never calls _collect_secret_spans or find_secrets).
+_INDEP_PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str], bool], ...] = (
+    ("provider", re.compile(
+        r"(?:"
+        r"sk-ant-[A-Za-z0-9_-]{8,}"
+        r"|sk-proj-[A-Za-z0-9_-]{8,}"
+        r"|github_pat_[A-Za-z0-9_]{20,}"
+        r"|gh[pousr]_[A-Za-z0-9_-]{8,}"
+        r"|(?:AKIA|ASIA)[A-Z0-9]{12,}"
+        r"|AIza[A-Za-z0-9_-]{8,}"
+        r"|xox[abprs]-[A-Za-z0-9_-]{8,}"
+        r"|[rs]k_(?:live|test)_[A-Za-z0-9]{8,}"
+        r"|glpat-[A-Za-z0-9_-]{16,}"
+        r"|pypi-[A-Za-z0-9_-]{16,}"
+        r"|eyJ[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]{4,})+"
+        r")"
+    ), False),
+    ("provider_bounded", re.compile(
+        r"(?:"
+        r"sk-(?=[A-Za-z0-9_-]*[0-9A-Z])[A-Za-z0-9_-]{10,}"
+        r"|hf_[A-Za-z0-9]{16,}"
+        r"|npm_[A-Za-z0-9]{16,}"
+        r")"
+    ), True),
 )
-_INDEP_CONTEXT_RE = re.compile(
-    r"(?i)"
-    r"(?:"
-    r"(?:authorization|x-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*)|cookie)\s*:\s*(?:(?:bearer|basic|token)\s+)?([^\s\"'`,;}{)\]]+)"
-    r"|[a-z][a-z0-9+.-]*://[^\s/:?#\"'`<>\\,;&]+:([^\s/?#\"'`<>\\,;&]{3,128})@"
-    r"|[?&][a-z0-9_.-]*(?:token|key|secret|password|auth)[a-z0-9_.-]*=([^&#\s\"'<>]{4,})"
-    r"|\b(?:deckhand_(?:control_|claude_|mod_)?token|passw(?:or)?d|passphrase|secret|token|(?:api|access|private|secret|stripe|master|encryption|signing)[_-]?key|credentials?)\s*[\"']?\s*[:=]\s*[\"']?([^\s\"'`,;}{)\]]{4,})"
-    r"|\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})"
-    r"|\b(?:curl|wget)\b[^\r\n;|&]*?(?:-u|--user)(?:=|\s+)[\"']?([A-Za-z0-9_.-]+:[^\s\"']{3,})"
-    r")"
+_INDEP_PEM_RE = re.compile(r"-----BEGIN\s+[A-Z ]*PRIVATE\s+KEY")
+_INDEP_CONTEXT_ANCHORS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], int], ...] = (
+    ("auth_header", re.compile(r"(?i)\b(?:authorization|x-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*))\s*:\s*(?:(?:bearer|basic|token)\s+)?"), _BARE_VAL_CHAR_RE, 6),
+    ("cookie", re.compile(r"(?i)\bcookie\s*:\s*"), _COOKIE_CHAR_RE, 6),
+    ("url_creds", re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/:?#\"'`<>\\,;&]+:"), _URL_PASS_CHAR_RE, 3),
+    ("url_query", re.compile(r"(?i)[?&][a-z0-9_.-]*(?:token|key|secret|password|auth)[a-z0-9_.-]*="), _URL_QUERY_CHAR_RE, 4),
+    ("kv_quoted", re.compile(rf"(?i)\b{_SECRET_NAME}\s*[\"']?\s*[:=]\s*([\"'])"), _ANY_CHAR_RE, 4),
+    ("kv_bare", re.compile(rf"(?i)\b{_SECRET_NAME}\s*[:=]\s*"), _BARE_VAL_CHAR_RE, 4),
+    ("cli_flag", re.compile(rf"(?i)--(?:[a-z0-9]+[-_])*{_SECRET_NAME}(?:=|\s+)"), _CLI_VAL_CHAR_RE, 4),
+    ("curl_user", re.compile(r"(?i)\b(?:curl|wget)\b[^\n;|&]*?(?:-u|--user)(?:=|\s+)[\"']?"), _CURL_VAL_CHAR_RE, 5),
+    ("bearer", re.compile(r"(?i)\b(?:bearer|basic)\s+"), _BEARER_CHAR_RE, 8),
 )
-_INDEP_WRAPPED_CONTEXT_RE = re.compile(
-    r"(?i)"
-    r"(?:"
-    r"(?:authorization|x-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*)|cookie)\s*:\s*(?:(?:bearer|basic|token)\s+)?([^\s\"'`,;}{)\]]{6,})"
-    r"|[a-z][a-z0-9+.-]*://[^\s/:?#\"'`<>\\,;&]+:([^\s/?#\"'`<>\\,;&]{3,128})@"
-    r"|[?&][a-z0-9_.-]*(?:token|key|secret|password|auth)[a-z0-9_.-]*=([^&#\s\"'<>]{4,})"
-    r"|(?:deckhand_(?:control_|claude_|mod_)?token|passw(?:or)?d|passphrase|secret|token|(?:api|access|private|secret|stripe|master|encryption|signing)[_-]?key|credentials?)\s*[\"']?\s*[:=]\s*[\"']?([^\s\"'`,;}{)\]]{4,})"
-    r"|(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})"
-    r"|(?:curl|wget)\b[^\r\n;|&]*?(?:-u|--user)(?:=|\s+)[\"']?([A-Za-z0-9_.-]+:[^\s\"']{3,})"
-    r")"
+_FRAGMENT_SPLIT_RE = re.compile(
+    r"(?:\\?(?:\r\n|\r|\n)|[ \t]|\x1b\[[0-9;]*[A-Za-z]|[\u200b\u200c\u200d\u2060\ufeff\u00ad])+"
 )
-_SUSPECT_CONTINUATION_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{6,}$")
 
 
-def _collapse_for_verify(text: str) -> str:
-    """Strip ANSI codes, zero-width chars, backslash-newlines, and line breaks for independent verification."""
-    no_ctrl = _ANSI_AND_INVIS_RE.sub("", text)
-    no_cont = re.sub(r"\\\r?\n", "", no_ctrl)
-    return no_cont.replace("\r", "").replace("\n", "")
+def _indep_find_spans(
+    text: str,
+    *,
+    extra_secrets: Iterable[str] = (),
+    scrub_paths: Iterable[str] = (),
+) -> list[tuple[int, int, str]]:
+    """Independent secret extractor for verify_clean (never delegates to _collect_secret_spans)."""
+    norm = _normalize(text)
+    if not norm.text:
+        return []
+    found: list[tuple[int, int, str]] = [
+        (*norm.raw_span(m.start(), m.end()), "pem") for m in _INDEP_PEM_RE.finditer(norm.text)
+    ]
+    found.extend(_scan_provider_patterns(text, norm, _INDEP_PROVIDER_PATTERNS))
+    found.extend(_scan_contextual_anchors(norm, _INDEP_CONTEXT_ANCHORS))
+    found.extend(_scan_extra_and_paths(text, norm, extra_secrets, scrub_paths))
+    return found
+
+
+def _has_orphaned_tail(cleaned_norm: _Normalized) -> bool:
+    """Detect orphaned continuation tails after [REDACTED] without case, digit, or length exemptions."""
+    nt = cleaned_norm.text
+    n = len(nt)
+    pos = 0
+    while True:
+        idx = nt.find(REDACTED, pos)
+        if idx < 0:
+            return False
+        after = idx + len(REDACTED)
+        pos = after
+        if after >= n:
+            continue
+        ch = nt[after]
+        # Immediately attached token char (e.g. from escaped break `[REDACTED]\\\ntail` or invisible control).
+        if ch.isalnum() or ch in ("_", "-"):
+            return True
+        # Repeated horizontal whitespace / tab followed by non-structural continuation token.
+        if ch == "\t" and _is_soft_break(nt, after):
+            return True
+        # Soft line break followed by a single bare continuation token (any case, length, or charset).
+        if ch == "\n" and _is_soft_break(nt, after):
+            nl = nt.find("\n", after + 1)
+            next_line = nt[after + 1 :] if nl < 0 else nt[after + 1 : nl]
+            if next_line and next_line != REDACTED and " " not in next_line and "\t" not in next_line:
+                return True
+    return False
 
 
 def verify_clean(
@@ -398,94 +563,71 @@ def verify_clean(
     """Independent fail-closed post-sanitization verifier.
 
     Returns a list of violation descriptions (empty iff verified clean).
-    Checks normalized/unwrapped text independently of _collect_secret_spans, flags orphaned
-    token continuations after [REDACTED], and (when raw_text is provided) verifies no wrapped
-    or unwrapped secret fragment from raw_text survived sanitization.
+    Runs independent patterns over the single offset-mapped normalized view, checks orphan tails
+    after [REDACTED] without case/digit exemptions, and (when raw_text is provided) verifies no
+    whole or split secret fragment from raw_text survived across any break or whitespace form.
     """
     if not isinstance(cleaned, str):
         return ["non-string cleaned output"]
 
     violations: list[str] = []
-    collapsed = _collapse_for_verify(cleaned)
+    cleaned_norm = _normalize(cleaned)
+    cleaned_chunks = [chunk for chunk, _idxs in _iter_compacted_chunks(cleaned_norm)]
 
-    # 1. Independent provider / PEM check on collapsed text (catches ANSI / zero-width / newline splits).
-    m_prov = _INDEP_PROVIDER_RE.search(collapsed)
-    if m_prov:
+    # 1. Independent provider / PEM check on normalized view.
+    if _INDEP_PEM_RE.search(cleaned_norm.text) or _scan_provider_patterns(cleaned, cleaned_norm, _INDEP_PROVIDER_PATTERNS):
         violations.append("independent_provider_shape")
 
-    # 2. Independent contextual credential check on raw cleaned text AND collapsed text
-    #    (catches wrapped/ANSI-split contextual credentials even without raw_text).
-    for m in _INDEP_CONTEXT_RE.finditer(cleaned):
-        val = next((g for g in m.groups() if g is not None), "")
-        if (
-            val
-            and val != REDACTED
-            and val.lower() not in _SAFE_CONTEXT_VALUES
-            and not val.startswith(REDACTED[:-1])
-        ):
-            violations.append("independent_context_value")
-            break
-    if "independent_context_value" not in violations:
-        for m in _INDEP_WRAPPED_CONTEXT_RE.finditer(collapsed):
-            val = next((g for g in m.groups() if g is not None), "")
-            if (
-                val
-                and val != REDACTED
-                and val.lower() not in _SAFE_CONTEXT_VALUES
-                and not val.startswith(REDACTED[:-1])
-            ):
-                violations.append("independent_wrapped_context_value")
-                break
+    # 2. Independent contextual credential check on normalized view.
+    if _scan_contextual_anchors(cleaned_norm, _INDEP_CONTEXT_ANCHORS):
+        violations.append("independent_context_value")
 
-    # 3. Check for a redacted contextual line immediately followed by an orphaned token continuation line
-    #    (catches a broken single-line sanitizer leaving the second half of a wrapped secret).
-    lines = cleaned.splitlines()
-    for idx, line in enumerate(lines[:-1]):
-        if REDACTED in line and line.rstrip().endswith(REDACTED):
-            nxt = lines[idx + 1].strip()
-            if (
-                nxt
-                and not _PLAIN_WORD_RE.match(nxt)
-                and not _NEW_ENTRY_LINE_RE.match(nxt)
-                and _SUSPECT_CONTINUATION_RE.match(nxt)
-                and any(ch.isdigit() or ch in "_/+=-" for ch in nxt)
-            ):
-                violations.append("orphaned_wrapped_tail_after_redaction")
-                break
+    # 3. Orphaned tail after [REDACTED] (no case, digit, or length exemptions).
+    if _has_orphaned_tail(cleaned_norm):
+        violations.append("orphaned_wrapped_tail_after_redaction")
 
-    # 4. Extra secrets & scrub paths on both raw and collapsed forms.
+    # 4. Extra secrets & scrub paths on raw, normalized, and compacted views.
     for sec in extra_secrets:
         if isinstance(sec, str) and len(sec) >= 4:
-            if sec in cleaned or sec in collapsed:
+            sec_compact = re.sub(r"[\n\t]+", "", _normalize(sec).text)
+            if (
+                sec in cleaned
+                or (sec_compact and sec_compact in cleaned_norm.text)
+                or (sec_compact and any(sec_compact in ch for ch in cleaned_chunks))
+            ):
                 violations.append("extra_secret_survived")
                 break
     for p in scrub_paths:
         if isinstance(p, str) and len(p) >= 2:
-            if p in cleaned or p in collapsed:
+            if p in cleaned or p in cleaned_norm.text:
                 violations.append("local_path_survived")
                 break
 
-    # 5. Differential leak check against raw_text: no secret extracted from raw_text may survive
-    #    either whole (collapsed) or as a non-trivial continuation line piece.
+    # 5. Independent differential leak check against raw_text (no newline-specific splitting or case/digit exemptions).
     if isinstance(raw_text, str):
-        raw_spans = _collect_secret_spans(raw_text, extra_secrets=extra_secrets, scrub_paths=scrub_paths)
+        raw_spans = _indep_find_spans(raw_text, extra_secrets=extra_secrets, scrub_paths=scrub_paths)
         for s, e, kind in raw_spans:
             secret_raw = raw_text[s:e]
-            secret_flat = _collapse_for_verify(secret_raw)
-            if len(secret_flat) >= 6 and secret_flat != REDACTED and secret_flat in collapsed:
-                violations.append(f"raw_secret_survived:{kind}")
-                break
-            if "\n" in secret_raw:
-                for piece in re.split(r"\r?\n", secret_raw):
-                    piece_s = piece.strip()
-                    if (
-                        len(piece_s) >= 6
-                        and piece_s != REDACTED
-                        and not _PLAIN_WORD_RE.match(piece_s)
-                        and piece_s in cleaned
-                    ):
-                        violations.append(f"wrapped_secret_fragment_survived:{kind}")
-                        break
+            secret_norm = _normalize(secret_raw).text
+            secret_compact = re.sub(r"[\n\t]+", "", secret_norm)
+            if len(secret_compact) >= 4 and not _is_safe_context_value(secret_compact):
+                if secret_compact in cleaned_norm.text or any(secret_compact in ch for ch in cleaned_chunks):
+                    violations.append(f"raw_secret_survived:{kind}")
+                    break
+
+            pieces = [pc for pc in _FRAGMENT_SPLIT_RE.split(secret_raw) if pc]
+            if len(pieces) > 1:
+                for piece in pieces:
+                    if _is_safe_context_value(piece):
+                        continue
+                    if len(piece) >= 4:
+                        if piece in cleaned or piece in cleaned_norm.text:
+                            violations.append(f"wrapped_secret_fragment_survived:{kind}")
+                            break
+                    elif len(piece) >= 2:
+                        if re.search(rf"(?<![A-Za-z0-9]){re.escape(piece)}(?![A-Za-z0-9])", cleaned_norm.text):
+                            violations.append(f"wrapped_secret_fragment_survived:{kind}")
+                            break
             if violations:
                 break
 

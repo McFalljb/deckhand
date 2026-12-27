@@ -3,10 +3,24 @@
 // the agent before Submit.
 
 import { Badge, Card, FormModal, Icon, OverlayState, Row, Section, Stack, Text, TextArea, TextAreaState } from "deckhand-ui";
-import { answerTo, fieldOf, queuedOf } from "./session.js";
+import { answerOf } from "./model.js";
 
-/** What the core takes of an answer's words (`ACTION_ITEM_ANSWER_TEXT_MAX`, src/core/action_items.odin). */
+/** @import { ActionItem, AskOption, Command } from "../../lib/protocol.gen.js" */
+/** @import { Agent } from "./model.js" */
+
+/** What is taken of an answer's words. */
 const BYTES_MAX = 4096;
+
+/** What a question's draft is kept by: another revision of it is another question. @param {Agent} agent @param {ActionItem} item */
+export const fieldOf = (agent, item) => `item-${agent.shows.agent}-${item.asked.item}-${item.rev}`;
+
+/** @param {Agent} agent @param {ActionItem} item @param {Set<number>} chosen @returns {Command} */
+export const answerTo = (agent, item, chosen, text) => ({
+  type: "action_item.answer", agent: agent.shows.agent, item: item.asked.item, rev: item.rev, ...(chosen.size > 0 && { chosen: [...chosen].sort((a, b) => a - b) }), ...(text && { text }),
+});
+
+/** Whether the user may write an answer of their own. @param {ActionItem} item */
+export const writes = ({ asked, free_text }) => free_text || !asked.options?.length;
 
 export class Answer {
   /** In the view's `init`. */
@@ -22,15 +36,16 @@ export class Answer {
     this.field = "";
   }
 
+  /** @param {Agent} agent @param {ActionItem} item */
   open(cx, agent, item) {
     const { view } = this;
     const field = fieldOf(agent, item);
     if (view.writing) view.write(cx); // the short way's field is one of the same draft
     this.field = "";
-    this.text.set_value(view.drafts.get(field) ?? queuedOf(view, agent, item)?.text ?? "");
+    this.text.set_value(view.drafts.get(field) ?? answerOf(item)?.text ?? "");
     this.field = field;
     this.overlay.open();
-    if ((item.options ?? []).length === 0) this.text.focus();
+    if (!item.asked.options?.length) this.text.focus();
     cx.notify();
   }
 
@@ -39,75 +54,64 @@ export class Answer {
     if (this.field !== field) return;
     this.field = ""; // so that emptying it is no draft
     this.text.set_value("");
-    this.view.drafts.delete(field);
     this.overlay.commit();
   }
 
-  /** The question as it is now; undefined once it was answered, asked anew or dropped. */
+  /** The question as it is now; undefined once it was answered, asked anew or dropped. @returns {{ agent: Agent, item: ActionItem } | undefined} */
   asked() {
-    for (const agent of this.view.agents.value ?? []) {
-      for (const item of agent.action_items ?? []) if (fieldOf(agent, item) === this.field) return { agent, item };
-    }
+    for (const agent of this.view.agents()) for (const item of agent.shows.action_items ?? []) if (fieldOf(agent, item) === this.field) return { agent, item };
     return undefined;
-  }
-
-  chosen(agent, item) {
-    return this.view.chosen.get(this.field) ?? new Set(queuedOf(this.view, agent, item)?.selected);
   }
 
   render() {
     const { view } = this;
-    const asked = this.field ? this.asked() : undefined;
-    const modal = FormModal.new(this.overlay, asked?.item.title ?? "This question is gone")
-      .width(640)
-      .submitting(view.sending)
+    const found = this.field ? this.asked() : undefined;
+    const busy = view.sending.has(this.field);
+    const modal = FormModal.new(this.overlay, found?.item.asked.question ?? "This question is gone").width(640).submitting(busy)
       .on_close((_, cx) => {
         this.field = "";
         cx.notify();
       });
-    if (!asked) return modal.submit_label("Submit").submit_disabled(true).child(Text.new("It was answered, asked anew or dropped.").ink("muted").wrap());
+    const written = this.text.value().trim();
+    if (!found) {
+      return modal.submit_label("Submit").submit_disabled(true)
+        .child(Text.new("It was answered, asked anew or dropped.").ink("muted").wrap())
+        .when(this.field !== "" && written !== "", (el) => el.child(Section.new("What you wrote").child(Text.new(written).wrap())));
+    }
 
-    const { agent, item } = asked;
-    const { options = [], mode, context, status } = item;
-    const chosen = this.chosen(agent, item);
-    const words = mode === "open" || item.free_text === true;
-    const text = words ? this.text.value().trim() : "";
+    const { agent, item } = found;
+    const { options = [], several, context, otherwise } = item.asked;
+    const answered = answerOf(item);
+    const chosen = view.chosen.get(this.field) ?? answered?.chosen ?? new Set();
+    const words = writes(item);
+    const text = words ? written : "";
     const long = new TextEncoder().encode(text).length > BYTES_MAX;
-    const ready = !long && (chosen.size > 0 || text !== "") && view.mayAnswer.value;
-    const fallback = [item.fallback, item.default_plan].find((plan) => plan?.trim());
-    return modal
-      .submit_label(status === "open" ? "Submit" : "Update answer")
-      .submit_disabled(!ready)
-      .on_submit((cx) => view.deliver(cx, this.field, answerTo(agent, item, [...chosen].sort((a, b) => a - b), text)))
+    const ready = !long && (chosen.size > 0 || text !== "") && answered?.whole !== false && view.may("action_item.answer");
+    return modal.submit_label(answered ? "Update answer" : "Submit").submit_disabled(!ready || busy)
+      .on_submit((cx) => view.deliver(cx, this.field, answerTo(agent, item, chosen, text)))
       .when(Boolean(context), (el) => el.child(Card.new().child(Text.new(context).ink("secondary").wrap())))
-      .when(options.length > 0, (el) => el.child(Section.new(mode === "multi" ? "Choose one or more" : "Choose one").children(options.map((option, i) => this.option(option, i, chosen, mode === "multi")))))
-      .when(Boolean(fallback), (el) => el.child(Section.new("If you don't answer").child(Text.new(fallback).ink("secondary").wrap())))
-      .when(words, (el) => el.child(Section.new(options.length > 0 ? "Additional note (optional)" : "Your answer").child(TextArea.new(this.text).label("Your answer").height(96).disabled(view.sending))))
-      .child(long ? Text.new(`The answer is longer than ${BYTES_MAX} bytes`).size("sm").ink("danger") : Text.new(agent.state === "working" ? "Queues for the next turn" : "Sends when idle").size("sm").ink("muted"));
+      .when(options.length > 0, (el) => el.child(Section.new(several ? "Choose one or more" : "Choose one").children(options.map((option, i) => this.option(option, i, chosen, several, busy)))))
+      .when(Boolean(otherwise?.trim()), (el) => el.child(Section.new("If you don't answer").child(Text.new(otherwise).ink("secondary").wrap())))
+      .when(words, (el) => el.child(Section.new(options.length > 0 ? "Additional note (optional)" : "Your answer").child(TextArea.new(this.text).label("Your answer").height(96).disabled(busy))))
+      .child(long ? Text.new(`The answer is longer than ${BYTES_MAX} bytes`).size("sm").ink("danger") : Text.new(agent.row?.activity.state === "working" ? "Queues for the next turn" : "Sends when idle").size("sm").ink("muted"));
   }
 
-  /** A choice as a card with its number. */
-  option({ label, description }, i, chosen, many) {
+  /** A choice as a card with its number. @param {AskOption} option */
+  option({ label, about }, i, chosen, several, busy) {
     const on = chosen.has(i);
     const press = (_, cx) => {
-      const next = new Set(many ? chosen : []);
+      if (busy) return;
+      const next = new Set(several ? chosen : []);
       if (on) next.delete(i);
       else next.add(i);
       this.view.chosen.set(this.field, next);
       cx.notify();
     };
-    return Card.new()
-      .inset("none")
+    return Card.new().inset("none")
       .child(
-        Row.new()
-          .label(`${i + 1}. ${label}`)
-          .selected(on)
-          .spacing("sm")
-          .inset("md", "sm")
-          .align("start")
-          .on_click(press)
+        Row.new().label(`${i + 1}. ${label}`).selected(on).spacing("sm").inset("md", "sm").align("start").on_click(press)
           .when(i < 9, (el) => el.child(Badge.new(String(i + 1)).tone(on ? "accent" : "neutral")))
-          .child(Stack.new().flex_1().min_w_0().spacing("xxs").child(Text.new(label).weight("medium").wrap()).when(Boolean(description), (el) => el.child(Text.new(description).size("sm").ink("muted").wrap())))
+          .child(Stack.new().flex_1().min_w_0().spacing("xxs").child(Text.new(label).weight("medium").wrap()).when(Boolean(about), (el) => el.child(Text.new(about).size("sm").ink("muted").wrap())))
           .when(on, (el) => el.child(Icon.new("check").size("sm").ink("accent"))),
       );
   }

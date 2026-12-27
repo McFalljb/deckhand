@@ -1,4 +1,4 @@
-// The agent sidebar, right of the work: what the session's agents ask and run, and the mods' panes.
+// The agent sidebar, right of the work: what the session's agents ask and run, and the plugins' panes.
 // session.js draws it; this has what is watched, what is folded and open, and the one field that is
 // written in at a time. While it is shut, the work has a slim rail in its place (panels/work/rail.js).
 
@@ -6,24 +6,35 @@ import { View, div } from "gpui-kit";
 import { Button, Divider, IconButton, Input, InputState, OverlayState, Panel, Row, ScrollArea, Section, Stack, Text } from "deckhand-ui";
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
+import { went, whyNot } from "../settings/model.js";
 import { Answer } from "./answer.js";
 import { detail } from "./detail.js";
-import { agentsOf, docOf, sessionOf, toolsOf } from "./model.js";
+import { agentRowsOf, agentTabsOf, changesIn, docOf, dockOf, handoffOf, isOffline, isUnread, missingOf, panesOf, sessionOf, waitsFor } from "./model.js";
 import { sessionTab } from "./session.js";
+
+/** @import { Command, PanelActionReply } from "../../lib/protocol.gen.js" */
+/** @import { Ended, PanelCommand } from "../../lib/store.js" */
+/** @import { Agent } from "./model.js" */
+
+const sameRows = (a, b) => a.length === b.length && a.every((one, i) => shallow(one, b[i]));
 
 export default class Inspector extends View {
   init(_, cx) {
     this.cx = cx; // good across an `await`, which a handler's is not
+    this.unread = watch(isUnread);
+    this.offline = watch(isOffline);
+    this.missing = watch(missingOf, shallow);
     this.session = watch(sessionOf, shallow);
-    this.agents = watch(agentsOf, shallow);
+    this.agentTabs = watch(agentTabsOf, shallow);
+    this.rows = watch(agentRowsOf, shallow);
     this.doc = watch(docOf, shallow);
-    this.tools = watch(toolsOf, shallow);
-    /** Whether what an agent's rows offer may be done from here, and its questions answered. */
-    this.mayAct = watch((s) => s.desk.allowed?.["panel.action"] === true);
-    this.mayAnswer = watch((s) => s.desk.allowed?.action_item_answer !== false);
-    /** The answers the agents have yet to receive: `tab:item:rev` to its `selected` and `text`. */
-    this.queued = watch((s) => s.queued_answers);
-    this.mods = watch((s) => s.mods.items);
+    this.tools = watch((s) => (docOf(s) ? s.views.tools : null));
+    this.harnesses = watch((s) => s.views.tools?.harnesses);
+    this.dock = watch(dockOf);
+    this.handoff = watch(handoffOf, sameRows);
+    this.panes = watch(panesOf, sameRows);
+    /** What may be sent from here. */
+    this.can = watch((s) => s.views.actions?.can);
 
     /** Sections that are closed, rows that are open, lists shown whole: by their key. */
     this.toggled = new Set();
@@ -34,33 +45,58 @@ export default class Inspector extends View {
     /**
      * What the field is for: its key, the command of what is written, the text it began with, and
      * whether it is sent without any.
-     * @type {{ key: string; make: (text: string) => import("deckhand").Command; from: string; blank: () => boolean } | null}
+     * @type {{ key: string; make: (text: string) => Command; from: string; blank: () => boolean } | null}
      */
     this.writing = null;
+    /** What was written and not sent, by the key it is for. @type {Map<string, string>} */
     this.drafts = new Map();
-    this.sending = false;
+    /** The keys of what is on its way: nobody changes that meanwhile. */
+    this.sending = new Set();
     this.answer = new Answer(this);
     this.wanted = watch((s) => s.ui.answer_open === true);
     this.details = OverlayState.new("modal");
     /** The worker or the shell whose details are open, by its key. */
     this.inspected = "";
+    /** Whether the times that are shown are looked at again. */
+    this.ticking = false;
+  }
+
+  /** The tabs that have an agent, with it. Of a machine that isn't linked nothing is shown as if it ran. @returns {Agent[]} */
+  agents() {
+    if (this.session.value?.away) return [];
+    return Object.values(this.agentTabs.value).flatMap(({ tab, shows }) => (shows.kind === "agent" ? [{ tab, shows, row: this.rows.value[shows.agent] }] : []));
   }
 
   /** The palette's "Answer open action item": all of the first question that waits. After a draw, which changes nothing. */
   answerFirst() {
     setUi({ answer_open: null });
-    const agent = this.agents.value.find((one) => one.action_items?.some((item) => item.status === "open"));
-    if (!agent || !this.mayAnswer.value) return toast("No question is open here", "info");
-    this.answer.open(this.cx, agent, agent.action_items.find((item) => item.status === "open"));
+    const [first] = this.agents().flatMap((agent) => (agent.shows.action_items ?? []).filter(({ state }) => state.state === "open").map((item) => ({ agent, item })));
+    if (!first || !this.may("action_item.answer")) return toast("No question is open here", "info");
+    this.answer.open(this.cx, first.agent, first.item);
   }
 
   // ---- what its sections share ----
 
-  /** Sends a command and says why it was refused. One to confirm first is asked about by the window. */
-  async send(/** @type {import("deckhand").Command} */ request) {
-    const result = await command(request);
-    if (!result.ok && !result.needs_confirmation) toast(result.error || "Deckhand could not do that", "danger");
-    return result;
+  /** Whether a command can be sent now. @param {Command["type"]} name */
+  may(name) {
+    return !this.offline.value && this.can.value?.includes(name) === true;
+  }
+
+  /** Sends a command and says why it was not done. @param {Command} request @returns {Promise<Ended>} */
+  async send(request) {
+    const ended = this.may(request.type) ? await command(/** @type {PanelCommand} */ (request)) : /** @type {Ended} */ ({ end: "not_run", why: this.offline.value ? "offline" : "not_allowed" });
+    const declined = ended.end === "refused" && ended.refusal.code === "declined";
+    if (!went(ended) && !declined) toast(whyNot(ended) || "Deckhand could not do that", "danger");
+    return ended;
+  }
+
+  /** What a row of an agent's panel does. It can say which tab to show, for who is still at that session. @param {Extract<Command, { type: "panel.action" }>} request */
+  async act(request) {
+    const from = this.session.value?.id;
+    const ended = await this.send(request);
+    const { tab } = /** @type {PanelActionReply} */ (ended.end === "ok" ? ended.reply : {});
+    if (tab && from === this.session.value?.id) await this.send({ type: "tab.focus", tab: tab });
+    return ended;
   }
 
   has(key) {
@@ -79,6 +115,17 @@ export default class Inspector extends View {
     cx.notify();
   }
 
+  /** Draws again when a time that is shown is another. A sidebar that isn't drawn asks for nothing. */
+  times(all) {
+    const ms = changesIn(all);
+    if (this.ticking || ms === Infinity) return;
+    this.ticking = true;
+    this.cx.timer.after(ms, () => {
+      this.ticking = false;
+      this.cx.notify();
+    });
+  }
+
   /** A titled group that folds. `count` is a number, or words that say more. */
   group(key, title, count, children) {
     const closed = this.has(`closed:${key}`);
@@ -92,18 +139,19 @@ export default class Inspector extends View {
 
   /**
    * The button that opens the field for `key`, or the field itself. `make` is the command of its text,
-   * `from` the text it has at first, and `blank` says whether it can be sent without any.
+   * `from` the text it has at first, and `blank` says whether it can be sent without any. `off`: not now, and what was
+   * written stays.
+   * @param {(text: string) => Command} make
    */
-  composer(key, label, make, from = "", blank = () => false) {
+  composer(key, label, make, { off = false, from = "", blank = () => false } = {}) {
+    const busy = this.sending.has(key);
     if (this.writing?.key !== key) {
-      return Button.new(`write-${key}`).label(label).icon("pencil").size("sm").disabled(this.sending).on_click((_, cx) => this.write(cx, { key, make, from, blank }));
+      return Button.new(`write-${key}`).label(label).icon("pencil").size("sm").disabled(off || busy).on_click((_, cx) => this.write(cx, { key, make, from, blank }));
     }
-    return Row.new()
-      .w_full()
-      .spacing("xs")
-      .child(Input.new(this.field).label(label).disabled(this.sending).flex_1().min_w_0())
-      .child(Button.new(`send-${key}`).label("Send").variant("primary").loading(this.sending).on_click((_, cx) => this.submit(cx)))
-      .child(IconButton.new(`cancel-${key}`, "close", "Close").disabled(this.sending).on_click((_, cx) => this.write(cx)));
+    return Row.new().w_full().spacing("xs")
+      .child(Input.new(this.field).label(label).disabled(busy).flex_1().min_w_0())
+      .child(Button.new(`send-${key}`).label("Send").variant("primary").loading(busy).disabled(off).on_click((_, cx) => this.submit(cx)))
+      .child(IconButton.new(`cancel-${key}`, "close", "Close").disabled(busy).on_click((_, cx) => this.write(cx)));
   }
 
   /** Moves the field, or puts it away. What was written elsewhere is there again on the way back. */
@@ -123,34 +171,45 @@ export default class Inspector extends View {
     if (writing && (text !== "" || writing.blank())) this.deliver(cx, writing.key, writing.make(text));
   }
 
-  /** Sends what was chosen or written for `key`. Once it is taken, what was drafted of it is done with. */
+  /**
+   * Sends what was chosen or written for `key`. Once it is taken, what was drafted of that is done with, and nothing else: the
+   * field and the dialog can be at another question by then, and a note that wasn't in sight didn't go. Not taken, all stays.
+   * @param {Command} request
+   */
   deliver(cx, key, request) {
-    if (this.sending) return;
-    this.sending = true;
+    if (this.sending.has(key)) return;
+    this.sending.add(key);
+    const isWritten = this.writing?.key === key || this.answer.field === key;
     cx.notify();
     cx.spawn(async (cx) => {
-      const { ok, data } = await this.send(request);
-      this.sending = false;
-      if (ok) {
+      const ended = await (request.type === "panel.action" ? this.act(request) : this.send(request));
+      this.sending.delete(key);
+      if (went(ended)) {
         this.chosen.delete(key);
+        if (isWritten) this.drafts.delete(key);
         if (this.writing?.key === key) {
-          this.drafts.delete(key);
           this.writing = null;
           this.field.set_value("");
         }
         this.answer.sent(key);
-        toast(data?.waits ? `It is sent later: ${data.waits}` : "Sent", "success");
+        const waits = request.type === "action_item.answer" ? this.waits(request) : "";
+        toast(waits ? `It is sent later: ${waits}` : "Sent", "success");
       }
       cx.notify();
     });
+  }
+
+  /** Why the agent hasn't an answer yet that was taken; "" when it has. The core shows that before it says that it is done. */
+  waits(/** @type {Extract<Command, { type: "action_item.answer" }>} */ { agent, item }) {
+    const shows = this.agents().find((one) => one.shows.agent === agent)?.shows;
+    return shows?.action_items?.some(({ asked, state }) => asked.item === item && state.state === "answered") ? waitsFor(shows) : "";
   }
 
   // ---- the panel ----
 
   /** The way to shut it, as high as the header of the session beside it. */
   header() {
-    return Stack.new()
-      .flex_none()
+    return Stack.new().flex_none()
       .child(Row.new().h(44).inset("sm", "none").child(IconButton.new("inspector-close", "panel-right", "Hide the agent sidebar, ⌥⌘B").variant("ghost").on_click(() => run("toggle_right"))))
       .child(Divider.new());
   }

@@ -364,6 +364,8 @@ describe("the session on screen", () => {
     // whose context nobody knows has none, not one of 0 %
     expect(named("div").map((one) => last(one, "w")).filter((width) => /%$/.test(width))).toEqual(["84%", "98%"]);
     expect(ids().filter((id) => id.startsWith("all-"))).toEqual([]);
+    await pick("Details for Quiet one");
+    expect(facts()).toEqual({});
 
     await start(works([1, 2, 3, 4, 5].map((n) => task(n, n > 3 ? { ended: Date.now(), outcome: { result: "done", warnings: [] } } : {}))));
     expect(said()).not.toContain("Run 4");
@@ -503,8 +505,8 @@ describe("the session on screen", () => {
 
   test("the panes of mods that go beside the work are under it", async () => {
     const pane = (id: string, more: object = {}) => ({ id, title: id, kind: "panel", ...more });
-    const plugin = (id: string, state: string, panes: object[]) => ({ [id]: { about: { plugin: id, name: id, version: "1", state, package: "0".repeat(64), capabilities: [], errors: 0, adds: { actions: [], events: [], panes, link_handlers: [], services: [] } }, shown: { bars: [], styles: [], actions: [] }, data: {} } });
-    await start({ plugins: { ...plugin("clock", "running", [pane("main"), pane("page", { placement: "tab" }), pane("old", { kind: "terminal" })]), ...plugin("off", "disabled", [pane("main")]) } });
+    const installed = (id: string, state: string, panes: object[]) => ({ [id]: { about: { plugin: id, name: id, version: "1", state, package: "0".repeat(64), capabilities: [], errors: 0, adds: { actions: [], events: [], panes, link_handlers: [], services: [] } }, shown: { bars: [], styles: [], actions: [] }, data: {} } });
+    await start({ plugins: { ...installed("clock", "running", [pane("main"), pane("page", { placement: "tab" }), pane("old", { kind: "terminal" })]), ...installed("off", "disabled", [pane("main")]) } });
     expect(named("ModSlot").map((one) => one.args)).toEqual([["mod-clock-main", { mod: "clock", pane: "main" }]]);
   });
 });

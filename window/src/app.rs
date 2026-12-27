@@ -8,7 +8,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -2967,16 +2967,16 @@ fn window_facts(window: &Window, cx: &App) -> WindowFacts {
     }
 }
 
-/// The user's data folder. None: there is none to be found (no home).
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// The user's data folder, once the gate has let this window in (`main`): it isn't looked for again.
+#[cfg(unix)]
+pub(crate) fn know_data_dir(checked: &Path) {
+    DATA_DIR.set(checked.to_owned()).expect("the gate opens once");
+}
+/// None: this window wasn't let in, as no test is.
 pub(crate) fn user_data_dir() -> Option<PathBuf> {
-    #[cfg(unix)]
-    {
-        deckhand_core_client::paths::data_dir(&Env::process(TEST_HOOKS))
-    }
-    #[cfg(not(unix))]
-    {
-        None
-    }
+    DATA_DIR.get().cloned()
 }
 
 /// Runs `deckhand check`: reads every UI file, the app's own and the user's.
@@ -8198,7 +8198,7 @@ mod link_tests {
     #[cfg(unix)]
     #[test]
     fn a_test_is_never_given_this_users_data_folder() {
-        assert!(std::panic::catch_unwind(user_data_dir).is_err());
+        assert_eq!(user_data_dir(), None);
     }
 
     #[test]

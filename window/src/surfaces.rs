@@ -968,13 +968,13 @@ impl SurfacesOptions {
     pub fn of_this_user(display: (u32, f32), pane: (f32, f32)) -> Self {
         let env = Env::process(TEST_HOOKS);
         #[cfg(unix)]
-        let (home, data_dir) = (deckhand_core_client::paths::account_home(), deckhand_core_client::paths::data_dir(&env));
+        let home = deckhand_core_client::paths::account_home();
         #[cfg(not(unix))]
-        let (home, data_dir) = (None::<String>, None);
+        let home = None::<String>;
         let home = PathBuf::from(env.get("HOME").filter(|h| !h.is_empty()).or(home).unwrap_or_default());
         let hook = |name: &str| if TEST_HOOKS { env.get(name).filter(|v| !v.is_empty()) } else { None };
         let test_mode = env.autotest();
-        let data_dir = data_dir.unwrap_or_else(std::env::temp_dir);
+        let data_dir = crate::app::user_data_dir().unwrap_or_else(std::env::temp_dir);
         let shared = env.get("DECKHAND_CEF_SHARED_TEXTURE").or_else(|| env.get("PI_DESK_CEF_SHARED_TEXTURE"));
         let browser = BrowserTabsOptions {
             downloads_dir: if test_mode { data_dir.join("downloads") } else { home.join("Downloads") },

@@ -95,7 +95,7 @@ pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, l
     deckhand_kit::show_scripts();
     deckhand_shell::observe_named_elements();
     // (the core's own when the scene names none)
-    let data_dir = deckhand_core_client::paths::data_dir(env).map(|dir| dir.display().to_string()).unwrap_or_default();
+    let data_dir = crate::app::user_data_dir().map(|dir| dir.display().to_string()).unwrap_or_default();
     if let Some(app) = app.upgrade() {
         Desk { cx, window, app, queue: links.borrow().clone(), data_dir: data_dir.clone() }.see(|seen| *seen = Seen { active: true, hidden: false });
     }

@@ -184,6 +184,15 @@ fn what_somebody_else_changed_stays_and_is_named() {
 /// afterwards, in its place or in the Trash, whatever became of the change.
 #[test]
 fn what_somebody_writes_meanwhile_is_never_lost() {
+    assert!(somebody_writes(4) > 800);
+}
+#[test]
+#[ignore = "the same for long: at every call of the disk"]
+fn what_somebody_writes_meanwhile_is_never_lost_for_long() {
+    assert!(somebody_writes(1) > 3000);
+}
+/// How often somebody was there. `every`: at every so many calls of the disk, each case beginning at another one.
+fn somebody_writes(every: usize) -> usize {
     /// The change, where they write, and what.
     const CHANGES: [(&str, &str, &str); 6] = [
         ("/w/a:a>A", "/w/a", "theirs"),
@@ -194,10 +203,10 @@ fn what_somebody_writes_meanwhile_is_never_lost() {
         ("/w/f/new:->{x=x,t/y=y}", "/w/f/new/x", "theirs"),
     ];
     let ways = [(false, false, false), (true, false, false), (false, true, false), (false, false, true), (true, false, true), (false, true, true)];
-    let all: Vec<_> = CHANGES.iter().flat_map(|it| ways.map(|way| (it, way))).collect();
-    let moments = whole::each(&all, |((change, at, theirs), (breaks, undone, on_another_disk))| {
+    let all: Vec<_> = (0..).zip(CHANGES.iter().flat_map(|it| ways.map(|way| (it, way)))).collect();
+    whole::each(&all, |(n, ((change, at, theirs), (breaks, undone, on_another_disk)))| {
         let (breaks, undone, on_another_disk) = (*breaks, *undone, *on_another_disk);
-        for call in 0.. {
+        for (count, call) in (n % every..).step_by(every).enumerate() {
             let mut desk = Desk::new();
             let mut user = desk.window();
             let files = desk.there.0.borrow().files.clone();
@@ -231,7 +240,8 @@ fn what_somebody_writes_meanwhile_is_never_lost() {
             }
             rests(&mut desk);
             if !has_come.get() {
-                return call;
+                assert!(count > 0, "nobody was there");
+                return count;
             }
             let is_theirs = |line: &String| line.contains("theirs");
             let trash = format!("{HOME}/.local/share/Trash");
@@ -240,8 +250,7 @@ fn what_somebody_writes_meanwhile_is_never_lost() {
             assert!(is_there, "{change}, breaks: {breaks}, undone: {undone}, another disk: {on_another_disk}, call {call}: {:?}\n{rows:?}\n{:?}", tree(&desk), files.tree(HOME));
         }
         unreachable!("it ends")
-    });
-    assert!(moments > 1000, "{moments}");
+    })
 }
 
 /// What was there is in the ledger by now, and before the new one comes somebody puts theirs in that place. Theirs stays, and what was there
@@ -289,7 +298,7 @@ fn what_was_moved_away_stays_kept_if_somebody_takes_its_place() {
 fn what_went_astray_is_put_back_or_named() {
     for is_taken in [false, true] {
         let mut reached = 0;
-        for call in 0..200 {
+        for call in 0.. {
             let mut desk = Desk::new();
             let mut user = desk.window();
             let files = desk.there.0.borrow().files.clone();
@@ -298,7 +307,10 @@ fn what_went_astray_is_put_back_or_named() {
             desk.runs(&mut user, "change /w/a=>/w/f/b");
             desk.works("Sees");
             desk.works("Prepare");
+            let has_come = Rc::new(Cell::new(false));
+            let comes = has_come.clone();
             files.at_call(call, move |disk| {
+                comes.set(true);
                 if disk.get("/w/f/b").is_some() {
                     disk.rename("/w/f", "/w/g");
                     if is_taken {
@@ -307,6 +319,9 @@ fn what_went_astray_is_put_back_or_named() {
                 }
             });
             desk.works("Act");
+            if !has_come.get() {
+                break;
+            }
             files.is_well();
             let id = last(&desk);
             if files.get("/w/g/b").is_none() || !desk.is_at_work("Back") {

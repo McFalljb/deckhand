@@ -658,8 +658,10 @@ pub fn set_policy(cx: &mut Cx<'_>, child: ChildKey, policy: PermissionPolicy) ->
     let mut ch = open_channel(cx.model, child)?;
     ch.policy = policy;
     let now = cx.now().wall;
-    let told = cx.model[Acp].stdin_told.get(&child).copied().unwrap_or(ch.stdin_accepted).max(ch.stdin_accepted);
-    pull_back_unoffered_positive_frames(&mut ch, told, now);
+    if let Some(&told) = cx.model[Acp].stdin_told.get(&child) {
+        let floor = told.max(ch.stdin_accepted);
+        pull_back_unoffered_positive_frames(&mut ch, floor, now);
+    }
     cx.model[Acp].channels.insert(child, ch);
     clear_verified_dispatch(cx, child);
     Ok(())
@@ -1096,17 +1098,21 @@ pub(super) fn start(cx: &mut Cx<'_>) {
             cx.model[Acp].cancel_deadlines.insert(child, now.mono.after(remaining));
         }
 
-        // 2. Pull back ANY unaccepted positive outbox frame (or legacy PermissionApproval/QuestionAnswer frame)
-        //    so restart NEVER reuses unverified/unpersisted disk clearance!
-        let pulled = pull_back_unaccepted_positive_frames(&mut ch, now.wall);
-        if pulled {
-            mutated = true;
+        // 2. Keep persisted outbox frames and byte offsets intact until the holder reattaches and reports
+        //    its true `record.input.accepted` offset in `on_stdio_record`. Pausing stdin prevents any flush
+        //    or offset shift before reconciliation, so already-accepted approvals are never resent and
+        //    subsequent frame offsets stay exact.
+        if !ch.outbox.is_empty() {
+            cx.model[Acp].paused_input.insert(child, ());
         }
 
         // 3. Recover every open server request; legacy unverified bindings (`action_rev == 0`) are NEVER grandfathered!
         let req_ids: Vec<RpcId> = ch.server_requests.keys().cloned().collect();
         for rid in req_ids {
             let Some(req) = ch.server_requests.get(&rid).cloned() else { continue };
+            if matches!(req.phase, ServerRequestPhase::AwaitingAcceptance { .. }) {
+                continue;
+            }
             let ev_legacy = req.tool_call_id.as_ref().is_some_and(|tc| ch.tool_calls.get(&(req.session_id.clone(), tc.clone())).is_some_and(|e| e.action_rev == 0));
 
             if req.is_legacy_unverified() || ev_legacy {
@@ -1137,6 +1143,15 @@ pub(super) fn start(cx: &mut Cx<'_>) {
                     mutated = true;
                 }
                 ServerRequestPhase::AwaitingAcceptance { .. } => {}
+            }
+        }
+
+        // 4. Normalize any remaining legacy `action_rev == 0` tool evidence (loaded without an open request)
+        //    so subsequent ID-only permission requests never enter an endless revision-0 disk-check loop.
+        for ev in ch.tool_calls.values_mut() {
+            if ev.action_rev == 0 {
+                ev.action_rev = 1;
+                mutated = true;
             }
         }
 
@@ -1435,6 +1450,10 @@ pub(super) fn on_holder_gone(cx: &mut Cx<'_>) {
     cx.model[Acp].stdin_told.remove_each(|_, _| true);
     cx.model[Acp].paused_input.remove_each(|_, _| true);
     cx.model[Acp].verified_dispatch.remove_each(|_, _| true);
+    let with_outbox: Vec<ChildKey> = cx.model[Acp].channels.iter().filter(|(_, ch)| ch.is_open() && !ch.outbox.is_empty()).map(|(child, _)| *child).collect();
+    for child in with_outbox {
+        cx.model[Acp].paused_input.insert(child, ());
+    }
 }
 
 pub(super) fn on_holder_has_room(cx: &mut Cx<'_>) {
@@ -1737,6 +1756,11 @@ fn drive_server_request(cx: &mut Cx<'_>, ch: &mut Channel, req_id: &RpcId, event
                 return Ok(DriveResult::Ok);
             }
             let tc_id = req.tool_call_id.clone().unwrap_or_default();
+            if let Some(ev_mut) = ch.tool_calls.get_mut(&(req.session_id.clone(), tc_id.clone()))
+                && ev_mut.action_rev == 0
+            {
+                ev_mut.action_rev = 1;
+            }
             let ev = ch.tool_calls.get(&(req.session_id.clone(), tc_id.clone())).cloned().unwrap_or_else(|| ToolEvidence::new(req.session_id.clone(), tc_id.clone(), 0));
             let active_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
 
@@ -1853,6 +1877,11 @@ fn drive_server_request(cx: &mut Cx<'_>, ch: &mut Channel, req_id: &RpcId, event
                 return Ok(DriveResult::Ok);
             }
             let tc_id = req.tool_call_id.clone().unwrap_or_default();
+            if let Some(ev_mut) = ch.tool_calls.get_mut(&(req.session_id.clone(), tc_id.clone()))
+                && ev_mut.action_rev == 0
+            {
+                ev_mut.action_rev = 1;
+            }
             let ev = ch.tool_calls.get(&(req.session_id.clone(), tc_id.clone())).cloned().unwrap_or_else(|| ToolEvidence::new(req.session_id.clone(), tc_id.clone(), 0));
             match permissions::inspect_evidence(&ev, &ch.policy, ch.session_cwd.as_deref(), home) {
                 InspectionOutcome::Refused { reason } => {
@@ -1912,8 +1941,7 @@ fn drive_server_request(cx: &mut Cx<'_>, ch: &mut Channel, req_id: &RpcId, event
                     if ch.outbox_frame_prefix_confirmed(req_id) || ch.stdin_accepted > frame_offset {
                         return Err(ChannelError::ProtocolViolation { detail: "invalidated partial positive frame after prefix acceptance".into() });
                     }
-                    let told = cx.model[Acp].stdin_told.get(&ch.child).copied().unwrap_or(ch.stdin_accepted);
-                    if told <= frame_offset {
+                    if cx.model[Acp].stdin_told.get(&ch.child).is_some_and(|&told| told <= frame_offset) {
                         ch.remove_unaccepted_server_frame(req_id);
                         drive_server_request(cx, ch, req_id, ServerRequestEvent::Evaluate { force_ask: true }, now, home, fx)
                     } else {
@@ -2267,8 +2295,7 @@ fn drive_server_request(cx: &mut Cx<'_>, ch: &mut Channel, req_id: &RpcId, event
                     if ch.outbox_frame_prefix_confirmed(req_id) || ch.stdin_accepted > frame_offset {
                         return Err(ChannelError::ProtocolViolation { detail: "invalidated partial positive frame after prefix acceptance".into() });
                     }
-                    let told = cx.model[Acp].stdin_told.get(&ch.child).copied().unwrap_or(ch.stdin_accepted);
-                    if told <= frame_offset {
+                    if cx.model[Acp].stdin_told.get(&ch.child).is_some_and(|&told| told <= frame_offset) {
                         ch.remove_unaccepted_server_frame(req_id);
                         set_request_phase(ch, req_id, now, ServerRequestPhase::ReplyDue { reply: cancel_reply });
                     } else if let Some(r) = ch.server_requests.get_mut(req_id)
@@ -2312,14 +2339,24 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
 
                 match permissions::recheck_binding(&binding, ch.child, ch.session_id.as_deref(), active_turn, &ev, &ch.policy, ch.session_cwd.as_deref(), home) {
                     Ok((checked_opt, resolved_paths)) if checked_opt == option_id => {
-                        // Do not enqueue or consume live verification while stdin is paused or holder lacks room:
-                        // keep durable in `ReplyDue` so fresh disk verification runs right before byte 0 becomes eligible!
-                        let can_offer_now = cx.model[Acp].paused_input.get(&ch.child).is_none() && cx.holder_has_room();
+                        let reply = QueuedReply::ApprovePermission { binding, option_id, source, detail };
+                        let frame = permissions::encode_queued_reply(ch.wire, &req_id, &reply);
+                        if frame.len() > ACP_OUTBOX_BYTES_MAX {
+                            clear_verified_dispatch(cx, ch.child);
+                            handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "approval reply exceeds outbox limit");
+                            mutated = true;
+                            continue;
+                        }
+                        // Do not enqueue, schedule, or consume live verification while outbox lacks room,
+                        // stdin is paused, or holder lacks room: keep durable in `ReplyDue` until capacity frees!
+                        let outbox_has_room = ch.outbox_bytes().saturating_add(frame.len()) <= ACP_OUTBOX_BYTES_MAX;
+                        let can_offer_now = outbox_has_room && cx.model[Acp].paused_input.get(&ch.child).is_none() && cx.holder_has_room();
                         if !can_offer_now {
                             clear_verified_dispatch(cx, ch.child);
                             continue;
                         }
                         if !resolved_paths.is_empty() {
+                            let QueuedReply::ApprovePermission { binding, option_id, source, detail } = reply else { unreachable!() };
                             let expected_key = build_verification_key(ch, &req_id, binding.turn, &ev, home, 0);
                             if !take_verified_dispatch(cx, ch.child, &req_id, &expected_key) {
                                 // Must re-verify on disk before offering byte 0!
@@ -2339,10 +2376,12 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                                 mutated = true;
                                 continue;
                             }
-                        }
-                        let reply = QueuedReply::ApprovePermission { binding, option_id, source, detail };
-                        let frame = permissions::encode_queued_reply(ch.wire, &req_id, &reply);
-                        if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
+                            let reply = QueuedReply::ApprovePermission { binding, option_id, source, detail };
+                            if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
+                                set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply, frame_offset, frame_end, invalidated: false });
+                                mutated = true;
+                            }
+                        } else if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
                             set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply, frame_offset, frame_end, invalidated: false });
                             mutated = true;
                         }
@@ -2361,7 +2400,9 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                             decision_recorded: false,
                         };
                         let frame = permissions::encode_queued_reply(ch.wire, &req_id, &neg);
-                        if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
+                        if frame.len() > ACP_OUTBOX_BYTES_MAX {
+                            handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "refusal reply exceeds outbox limit");
+                        } else if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
                             set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply: neg, frame_offset, frame_end, invalidated: false });
                         } else {
                             set_request_phase(ch, &req_id, now, ServerRequestPhase::ReplyDue { reply: neg });
@@ -2377,7 +2418,9 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                             decision_recorded: false,
                         };
                         let frame = permissions::encode_queued_reply(ch.wire, &req_id, &neg);
-                        if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
+                        if frame.len() > ACP_OUTBOX_BYTES_MAX {
+                            handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "cancellation reply exceeds outbox limit");
+                        } else if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
                             set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply: neg, frame_offset, frame_end, invalidated: false });
                         } else {
                             set_request_phase(ch, &req_id, now, ServerRequestPhase::ReplyDue { reply: neg });
@@ -2400,7 +2443,10 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                 if valid {
                     let reply = QueuedReply::AnswerQuestion { option_id, label, action_rev, fingerprint };
                     let frame = permissions::encode_queued_reply(ch.wire, &req_id, &reply);
-                    if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
+                    if frame.len() > ACP_OUTBOX_BYTES_MAX {
+                        handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "question reply exceeds outbox limit");
+                        mutated = true;
+                    } else if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
                         set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply, frame_offset, frame_end, invalidated: false });
                         mutated = true;
                     }
@@ -2413,7 +2459,9 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                         decision_recorded: false,
                     };
                     let frame = permissions::encode_queued_reply(ch.wire, &req_id, &neg);
-                    if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
+                    if frame.len() > ACP_OUTBOX_BYTES_MAX {
+                        handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "question cancellation exceeds outbox limit");
+                    } else if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
                         set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply: neg, frame_offset, frame_end, invalidated: false });
                     } else {
                         set_request_phase(ch, &req_id, now, ServerRequestPhase::ReplyDue { reply: neg });
@@ -2424,7 +2472,10 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
 
             reply @ (QueuedReply::RefuseOrCancelPermission { .. } | QueuedReply::AnswerElicitation { .. }) => {
                 let frame = permissions::encode_queued_reply(ch.wire, &req_id, &reply);
-                if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
+                if frame.len() > ACP_OUTBOX_BYTES_MAX {
+                    handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "response exceeds outbox limit");
+                    mutated = true;
+                } else if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
                     set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply, frame_offset, frame_end, invalidated: false });
                     mutated = true;
                 }
@@ -2432,6 +2483,26 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
         }
     }
     mutated
+}
+
+/// Replaces an encoded `ReplyDue` frame that exceeds the 4 MiB `ACP_OUTBOX_BYTES_MAX` hard cap with a minimal
+/// cancellation frame (or drops + records cancellation if even the minimal cancel frame exceeds 4 MiB).
+fn handle_oversized_reply(ch: &mut Channel, req_id: &RpcId, is_elicitation: bool, now: Wall, detail: &str) {
+    let cancel_reply = if is_elicitation {
+        QueuedReply::AnswerElicitation { answer: ElicitationAnswer::Cancel, verdict: DecisionVerdict::Cancelled, source: DecisionSource::Policy, detail: detail.to_owned(), decision_recorded: false }
+    } else {
+        QueuedReply::RefuseOrCancelPermission { option_id: None, verdict: DecisionVerdict::Cancelled, source: DecisionSource::Policy, detail: detail.to_owned(), decision_recorded: false }
+    };
+    let cancel_frame = permissions::encode_queued_reply(ch.wire, req_id, &cancel_reply);
+    if cancel_frame.len() > ACP_OUTBOX_BYTES_MAX {
+        if let Some(removed) = ch.server_requests.remove(req_id) {
+            ch.record_decision(cancel_reply.to_decision_record(req_id.clone(), removed.session_id, removed.turn, removed.tool_call_id, now));
+        }
+    } else if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(cancel_frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
+        set_request_phase(ch, req_id, now, ServerRequestPhase::AwaitingAcceptance { reply: cancel_reply, frame_offset, frame_end, invalidated: false });
+    } else {
+        set_request_phase(ch, req_id, now, ServerRequestPhase::ReplyDue { reply: cancel_reply });
+    }
 }
 
 /// Pulls back all UNACCEPTED (`!prefix_confirmed`) positive `AwaitingAcceptance` frames (and any legacy guarded

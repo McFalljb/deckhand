@@ -1961,3 +1961,221 @@ pub(crate) fn session_rebind_replaces_model_and_available_commands_without_leaki
     let ch = channel(rig.desk.model(), child).unwrap();
     assert_eq!(ch.session_config.current_model, None, "rebind without model must clear current_model");
 }
+
+#[test]
+pub(crate) fn raw_input_object_update_replaces_snapshot_and_invalidates_a_b_a() {
+    let mut rig = AcpRig::new();
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
+    rig.handshake(child, "s_raw_aba");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, child, "rawInput A->B->A", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    let opts = json!([
+        { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+        { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+    ]);
+
+    // Step A: rawInput = {"mode": "a"}
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 850,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_raw_aba",
+                "toolCall": { "toolCallId": "tc_raw_aba", "kind": "read", "rawInput": { "mode": "a" } },
+                "options": opts
+            }
+        }),
+    );
+    let ask_a1 = rig.only_ask(child);
+    let rev_a1 = channel(rig.desk.model(), child).unwrap().tool_calls.get(&("s_raw_aba".into(), "tc_raw_aba".into())).unwrap().action_rev;
+
+    // Step B: rawInput = {"mode": "a", "extra": true}
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s_raw_aba",
+                "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc_raw_aba", "rawInput": { "mode": "a", "extra": true } }
+            }
+        }),
+    );
+    let ask_b = rig.only_ask(child);
+    let rev_b = channel(rig.desk.model(), child).unwrap().tool_calls.get(&("s_raw_aba".into(), "tc_raw_aba".into())).unwrap().action_rev;
+    assert_ne!(ask_b, ask_a1, "adding extra key must invalidate ask_a1");
+    assert!(rev_b > rev_a1);
+
+    // Step A again: rawInput = {"mode": "a"} (extra key removed!).
+    // Must REPLACE snapshot (NOT retain extra), advance action_rev, and invalidate ask_b!
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s_raw_aba",
+                "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc_raw_aba", "rawInput": { "mode": "a" } }
+            }
+        }),
+    );
+    let ask_a2 = rig.only_ask(child);
+    let ev = channel(rig.desk.model(), child).unwrap().tool_calls.get(&("s_raw_aba".into(), "tc_raw_aba".into())).unwrap();
+    assert_ne!(ask_a2, ask_b, "A -> A+extra -> A must replace rawInput snapshot and invalidate ask_b");
+    assert_ne!(ask_a2, ask_a1);
+    assert!(ev.action_rev > rev_b, "A -> A+extra -> A must advance action_rev (got {} vs {})", ev.action_rev, rev_b);
+    assert_eq!(ev.raw_input, Some(json!({ "mode": "a" })), "removed key must not be retained by deep-merging");
+    assert!(rig.desk.tries(|cx| approve_permission(cx, ask_b)).is_err(), "prior ask_b must be rejected");
+}
+
+#[test]
+pub(crate) fn full_outbox_waits_for_capacity_without_disk_check_spin_and_oversized_reply_cancels_cleanly() {
+    let mut rig = AcpRig::new();
+    {
+        let world = rig.desk.there.0.borrow();
+        world.files.put("/work/bp.txt", "safe");
+    }
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy { mode: PermissionMode::AllowKnown, work_dir: Some("/work".into()), ..Default::default() });
+    rig.handshake(child, "s_bp");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, child, "outbox backpressure", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    let opts = json!([
+        { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+        { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+    ]);
+
+    // 1. Fill ch.outbox right near ACP_OUTBOX_BYTES_MAX WITHOUT pausing stdin or exhausting holder room
+    //    (do NOT call holder.reads_all/reads_input yet, so ch.outbox remains full while paused_input is None).
+    let filler = "z".repeat(crate::limits::ACP_OUTBOX_BYTES_MAX - 64);
+    let _ = rig.desk.tries(|cx| send_custom_request(cx, child, "fill_bp", json!({ "d": filler }))).unwrap();
+    assert!(channel(rig.desk.model(), child).unwrap().outbox_bytes() > crate::limits::ACP_OUTBOX_BYTES_MAX - 128);
+
+    // Deliver a path-bearing AllowKnown permission while outbox has no room for its approval frame.
+    let mut line = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 960,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "s_bp",
+            "toolCall": { "toolCallId": "tc_bp", "kind": "read", "locations": [{ "path": "/work/bp.txt" }] },
+            "options": opts
+        }
+    }))
+    .unwrap();
+    line.push(b'\n');
+    rig.desk.holder(|h| {
+        h.prints(child, &line);
+        h.sends(child)
+    });
+
+    // Complete ONLY the initial evaluation disk check.
+    assert!(rig.desk.is_at_work("CheckPermissionPaths"), "initial disk check must be scheduled");
+    rig.desk.works("CheckPermissionPaths");
+
+    // Because outbox lacks space, core MUST keep id 960 in ReplyDue and MUST NOT spin another CheckPermissionPaths!
+    assert!(!rig.desk.is_at_work("CheckPermissionPaths"), "full outbox must wait for drain rather than spinning repeated disk checks!");
+    assert!(matches!(
+        channel(rig.desk.model(), child).unwrap().server_requests.get(&RpcId::Int(960)).map(|r| &r.phase),
+        Some(ServerRequestPhase::ReplyDue { reply: QueuedReply::ApprovePermission { .. } })
+    ));
+
+    // Now let holder drain the filler frame (freeing outbox capacity) -> fresh disk check runs and delivers allow-once!
+    let mut sent = rig.take_stdin(child);
+    sent.extend(rig.take_stdin(child));
+    assert!(sent.iter().any(|m| m["id"] == 960 && m["result"]["outcome"]["optionId"] == "allow-once"), "approval must drain cleanly once outbox capacity returns: {sent:?}");
+    assert!(channel(rig.desk.model(), child).unwrap().server_requests.is_empty());
+
+    // 2. Oversized positive reply frame exceeding ACP_OUTBOX_BYTES_MAX (4 MiB) can NEVER fit in outbox:
+    //    must cancel cleanly in bounded steps rather than looping disk checks forever!
+    let huge_opt = "a".repeat(crate::limits::ACP_OUTBOX_BYTES_MAX + 128);
+    let mut huge_line = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 961,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "s_bp",
+            "toolCall": { "toolCallId": "tc_huge_opt", "kind": "read", "locations": [{ "path": "/work/bp.txt" }] },
+            "options": [
+                { "optionId": huge_opt, "name": "Huge allow", "kind": "allow_once" },
+                { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+            ]
+        }
+    }))
+    .unwrap();
+    huge_line.push(b'\n');
+    rig.desk.holder(|h| {
+        h.prints(child, &huge_line);
+        let mut frames = h.reads_all();
+        frames.extend(h.sends(child));
+        frames
+    });
+
+    let mut steps = 0;
+    while rig.desk.is_at_work("CheckPermissionPaths") {
+        steps += 1;
+        assert!(steps <= 4, "oversized reply frame spun disk checks endlessly!");
+        rig.desk.works("CheckPermissionPaths");
+    }
+    let sent_huge = rig.take_stdin(child);
+    assert!(sent_huge.iter().any(|m| m["id"] == 961 && m["result"]["outcome"]["outcome"] == "cancelled"), "oversized approval frame must cancel cleanly: {sent_huge:?}");
+    assert!(channel(rig.desk.model(), child).unwrap().server_requests.is_empty());
+}
+
+#[test]
+pub(crate) fn quoted_unsupported_command_options_are_refused_not_treated_as_filenames() {
+    let mut rig = AcpRig::new();
+    {
+        let world = rig.desk.there.0.borrow();
+        world.files.put("/work/a.txt", "safe");
+    }
+    let opts = json!([
+        { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+        { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+    ]);
+
+    for (idx, mode) in [PermissionMode::AllowKnown, PermissionMode::Ask].into_iter().enumerate() {
+        let (_, child) = rig.spawn(idx as u64 + 1, WireMode::JsonRpc2, PermissionPolicy { mode, work_dir: Some("/work".into()), ..Default::default() });
+        let sid = format!("s_qopt_{idx}");
+        rig.handshake(child, &sid);
+        let _ = rig.desk.tries(|cx| send_prompt(cx, child, "quoted options", SendGuard::default())).unwrap();
+        let _ = rig.take_stdin(child);
+
+        let cases = [
+            (1201, r#"cat "--unknown" /work/a.txt"#),
+            (1202, r#"ls "-z" /work/a.txt"#),
+            (1203, r#"head "--unknown" /work/a.txt"#),
+            (1204, r#"grep "-f" /home/ada/.ssh/id_rsa /work/a.txt"#),
+            (1205, r#"rg "--pre=sh" foo /work"#),
+            (1206, r#"cargo test "--config" build.rustc=sh"#),
+            (1207, r#"echo "-e" hi"#),
+        ];
+
+        for (id, cmd) in cases {
+            rig.push_stdout_json(
+                child,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": sid,
+                        "toolCall": { "toolCallId": format!("tc_q_{id}"), "kind": "execute", "rawInput": { "command": cmd } },
+                        "options": opts
+                    }
+                }),
+            );
+        }
+
+        let sent = rig.take_stdin(child);
+        assert_eq!(sent.len(), cases.len(), "every quoted unsupported option must be hard-refused in {mode:?}: {sent:?}");
+        for (pos, (id, cmd)) in cases.iter().enumerate() {
+            assert_eq!(sent[pos]["id"], *id);
+            assert_eq!(sent[pos]["result"]["outcome"]["optionId"], "reject-once", "command `{cmd}` must be refused in {mode:?}");
+        }
+        assert!(channel(rig.desk.model(), child).unwrap().server_requests.is_empty());
+    }
+}

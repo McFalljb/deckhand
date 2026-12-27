@@ -176,17 +176,8 @@ impl ToolEvidence {
 
         if let Some(raw_val) = obj.get("rawInput") {
             self.raw_input_supplied = true;
-            match (self.raw_input.as_mut(), raw_val) {
-                (Some(Value::Object(prev)), Value::Object(next)) => {
-                    for (k, v) in next {
-                        prev.insert(k.clone(), v.clone());
-                    }
-                }
-                (_, other) => {
-                    self.raw_input = Some(other.clone());
-                }
-            }
-            self.raw_input_digest = Some(canonical_value_sha256(self.raw_input.as_ref().unwrap_or(&Value::Null)));
+            self.raw_input = Some(raw_val.clone());
+            self.raw_input_digest = Some(canonical_value_sha256(raw_val));
             if let Some(raw_obj) = raw_val.as_object() {
                 if let Some(cmd) = extract_first_str(raw_obj, COMMAND_FIELDS) {
                     self.command = Some(cmd.to_owned());

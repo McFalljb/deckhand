@@ -1398,10 +1398,10 @@ fn inspect_literal_command(cmd: &str) -> Result<Vec<String>, String> {
     match exe.text.as_str() {
         "echo" => {
             for (i, w) in args.iter().enumerate() {
-                if i == 0 && !w.quoted && w.text == "-n" {
+                if i == 0 && w.text == "-n" {
                     continue;
                 }
-                if !w.quoted && w.text.starts_with('-') {
+                if w.text.starts_with('-') {
                     return Err(format!("unsupported echo option: {}", clean_one_line(&w.text, 40)));
                 }
             }
@@ -1467,11 +1467,11 @@ fn parse_bool_flags_and_paths(args: &[LiteralWord], allowed_short: &str, allowed
     let mut after_sep = false;
     let mut paths = vec![];
     for w in args {
-        if !after_sep && !w.quoted && w.text == "--" {
+        if !after_sep && w.text == "--" {
             after_sep = true;
             continue;
         }
-        if !after_sep && !w.quoted && w.text.starts_with('-') && w.text != "-" {
+        if !after_sep && w.text.starts_with('-') && w.text != "-" {
             if allowed_long.contains(&w.text.as_str()) || is_safe_short_bundle(&w.text, allowed_short) {
                 continue;
             }
@@ -1490,12 +1490,12 @@ fn parse_head_tail(args: &[LiteralWord]) -> Result<Vec<String>, String> {
     let mut i = 0;
     while i < args.len() {
         let w = &args[i];
-        if !after_sep && !w.quoted && w.text == "--" {
+        if !after_sep && w.text == "--" {
             after_sep = true;
             i += 1;
             continue;
         }
-        if !after_sep && !w.quoted && matches!(w.text.as_str(), "-n" | "-c" | "--lines" | "--bytes") {
+        if !after_sep && matches!(w.text.as_str(), "-n" | "-c" | "--lines" | "--bytes") {
             let Some(next) = args.get(i + 1) else {
                 return Err(format!("missing numeric value for {}", w.text));
             };
@@ -1506,7 +1506,7 @@ fn parse_head_tail(args: &[LiteralWord]) -> Result<Vec<String>, String> {
             i += 2;
             continue;
         }
-        if !after_sep && !w.quoted && w.text.starts_with('-') && w.text != "-" {
+        if !after_sep && w.text.starts_with('-') && w.text != "-" {
             return Err(format!("ambiguous or unsupported command option: {}", clean_one_line(&secrets::hidden(&w.text), 60)));
         }
         if w.text != "-" {
@@ -1522,11 +1522,11 @@ fn parse_pattern_then_paths(args: &[LiteralWord], allowed_short: &str, allowed_l
     let mut recursive = !grep_mode;
     let mut positionals = vec![];
     for w in args {
-        if !after_sep && !w.quoted && w.text == "--" {
+        if !after_sep && w.text == "--" {
             after_sep = true;
             continue;
         }
-        if !after_sep && !w.quoted && w.text.starts_with('-') && w.text != "-" {
+        if !after_sep && w.text.starts_with('-') && w.text != "-" {
             if allowed_long.contains(&w.text.as_str()) || is_safe_short_bundle(&w.text, allowed_short) {
                 if grep_mode && (w.text.contains('r') || w.text.contains('R')) {
                     recursive = true;
@@ -1580,7 +1580,7 @@ fn parse_cargo_command(args: &[LiteralWord]) -> Result<Vec<String>, String> {
     let mut i = 1;
     while i < args.len() {
         let w = &args[i];
-        if !w.quoted && w.text == "--manifest-path" {
+        if w.text == "--manifest-path" {
             let Some(p) = args.get(i + 1) else {
                 return Err("missing value for --manifest-path".into());
             };
@@ -1588,11 +1588,11 @@ fn parse_cargo_command(args: &[LiteralWord]) -> Result<Vec<String>, String> {
             i += 2;
             continue;
         }
-        if !w.quoted && SAFE_BOOL_FLAGS.contains(&w.text.as_str()) {
+        if SAFE_BOOL_FLAGS.contains(&w.text.as_str()) {
             i += 1;
             continue;
         }
-        if !w.quoted && SAFE_IDENT_FLAGS.contains(&w.text.as_str()) {
+        if SAFE_IDENT_FLAGS.contains(&w.text.as_str()) {
             let Some(val) = args.get(i + 1) else {
                 return Err(format!("missing value for {}", w.text));
             };
@@ -1602,7 +1602,7 @@ fn parse_cargo_command(args: &[LiteralWord]) -> Result<Vec<String>, String> {
             i += 2;
             continue;
         }
-        if !w.quoted && w.text.starts_with('-') {
+        if w.text.starts_with('-') {
             return Err(format!("unsupported cargo option: {}", clean_one_line(&secrets::hidden(&w.text), 60)));
         }
         // Test filter identifier (reject path-like operands).

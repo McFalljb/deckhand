@@ -748,6 +748,261 @@ pub(crate) fn channel_and_chat_order_use_monotonic_sequence_not_random_child_key
     assert_eq!(channel_of_agent(rig.desk.model(), agent).unwrap().child, child_new_low);
 }
 
+#[test]
+pub(crate) fn restart_reconciles_holder_accepted_approval_before_pulling_back_positive_frames() {
+    let mut rig = AcpRig::new();
+    {
+        let world = rig.desk.there.0.borrow();
+        world.files.put("/work/a.txt", "safe a");
+        world.files.put("/work/b.txt", "safe b");
+    }
+
+    let opts = json!([
+        { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+        { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+    ]);
+
+    // Case 1: Holder accepts the approval frame, then core crashes BEFORE consuming its StdioRecord ack,
+    // while a subsequent frame sits behind it in the persisted outbox.
+    // On restart + reattach, the already-accepted approval MUST NOT be resent AND the subsequent frame's
+    // byte offset MUST NOT be shifted!
+    let (_, c_acc) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy { mode: PermissionMode::Ask, work_dir: Some("/work".into()), ..Default::default() });
+    rig.handshake(c_acc, "s_acc");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, c_acc, "reconcile accepted", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(c_acc);
+
+    rig.push_stdout_json(
+        c_acc,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 501,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_acc",
+                "toolCall": { "toolCallId": "tc_acc", "kind": "read", "locations": [{ "path": "/work/a.txt" }] },
+                "options": opts
+            }
+        }),
+    );
+    let ask_acc = rig.only_ask(c_acc);
+    rig.desk.tries(|cx| approve_permission(cx, ask_acc)).unwrap();
+    rig.drain_path_checks();
+    assert_eq!(channel(rig.desk.model(), c_acc).unwrap().outbox.len(), 1, "approval frame is queued in outbox");
+
+    // Holder reads and accepts ONLY the approval frame (without delivering its StdioRecord ack back to core!).
+    {
+        let mut world = rig.desk.there.0.borrow_mut();
+        let _dropped_ack = world.holder.reads_all();
+        let _dropped_ack2 = world.holder.reads_input(c_acc, 1024 * 1024);
+    }
+    // Enqueue a subsequent frame behind the approval in core's persisted outbox before crashing.
+    let _after_id = rig.desk.tries(|cx| send_custom_request(cx, c_acc, "after_accepted_approval", json!({ "n": 2 }))).unwrap();
+    assert_eq!(channel(rig.desk.model(), c_acc).unwrap().outbox.len(), 2, "both approval and subsequent frame persist in outbox");
+
+    // Crash core before it sees the holder's ack, then restart and reattach!
+    rig.desk.restart(Ends::Killed);
+    rig.desk.attaches();
+    rig.desk.holder(|h| h.reads_all());
+
+    let sent_acc = rig.take_stdin(c_acc);
+    let approvals_501: Vec<&Value> = sent_acc.iter().filter(|m| m["id"] == 501 && m["result"]["outcome"]["optionId"] == "allow-once").collect();
+    assert_eq!(approvals_501.len(), 1, "already-accepted approval MUST NOT be resent after restart: {sent_acc:?}");
+    assert!(sent_acc.iter().any(|m| m["method"] == "after_accepted_approval"), "subsequent frame must reconcile cleanly without shifted offsets: {sent_acc:?}");
+    let ch_acc = channel(rig.desk.model(), c_acc).unwrap();
+    assert!(ch_acc.is_open());
+    assert!(ch_acc.server_requests.is_empty());
+    assert!(ch_acc.decisions.iter().any(|d| d.request_id == RpcId::Int(501) && d.verdict == DecisionVerdict::ApprovedOnce));
+
+    // Case 2: Holder did NOT accept the approval before core crashed.
+    // On restart + reattach, core reconciles accepted offset, pulls back the unaccepted approval,
+    // re-verifies on disk, and sends both frames cleanly!
+    let mut rig2 = AcpRig::new();
+    rig2.desk.there.0.borrow().files.put("/work/b.txt", "safe b");
+    let (_, c_unacc) = rig2.spawn(2, WireMode::JsonRpc2, PermissionPolicy { mode: PermissionMode::Ask, work_dir: Some("/work".into()), ..Default::default() });
+    rig2.handshake(c_unacc, "s_unacc");
+    let _ = rig2.desk.tries(|cx| send_prompt(cx, c_unacc, "reconcile unaccepted", SendGuard::default())).unwrap();
+    let _ = rig2.take_stdin(c_unacc);
+
+    rig2.push_stdout_json(
+        c_unacc,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 502,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_unacc",
+                "toolCall": { "toolCallId": "tc_unacc", "kind": "read", "locations": [{ "path": "/work/b.txt" }] },
+                "options": opts
+            }
+        }),
+    );
+    let ask_unacc = rig2.only_ask(c_unacc);
+    rig2.desk.tries(|cx| approve_permission(cx, ask_unacc)).unwrap();
+    rig2.drain_path_checks();
+    let _after2_id = rig2.desk.tries(|cx| send_custom_request(cx, c_unacc, "after_unaccepted_approval", json!({ "n": 3 }))).unwrap();
+
+    // Crash core WITHOUT holder ever reading the offered frames (holder accepted offset stays before FrameA!).
+    rig2.desk.restart(Ends::Killed);
+    rig2.desk.attaches();
+    rig2.desk.holder(|h| h.reads_all());
+    assert!(rig2.desk.is_at_work("CheckPermissionPaths"), "unaccepted approval after reattach must re-verify on disk before resending");
+
+    let sent_unacc = rig2.take_stdin(c_unacc);
+    assert_eq!(sent_unacc.iter().filter(|m| m["id"] == 502 && m["result"]["outcome"]["optionId"] == "allow-once").count(), 1, "unaccepted approval must resend cleanly once: {sent_unacc:?}");
+    assert!(sent_unacc.iter().any(|m| m["method"] == "after_unaccepted_approval"), "subsequent frame must still arrive cleanly: {sent_unacc:?}");
+    assert!(channel(rig2.desk.model(), c_unacc).unwrap().is_open());
+}
+
+#[test]
+pub(crate) fn legacy_evidence_without_open_request_resolves_id_only_permission_in_bounded_steps() {
+    let mut rig = AcpRig::new();
+    {
+        let world = rig.desk.there.0.borrow();
+        world.files.put("/work/legacy_only.txt", "safe content");
+    }
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy { mode: PermissionMode::AllowKnown, work_dir: Some("/work".into()), ..Default::default() });
+    rig.handshake(child, "sess_legacy_ev");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, child, "legacy ev", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    // Persist legacy path-bearing ToolEvidence (`action_rev == 0`) with NO outstanding server request yet.
+    let legacy_ev: ToolEvidence = serde_json::from_value(json!({
+        "session_id": "sess_legacy_ev",
+        "tool_call_id": "tc_legacy_ev",
+        "title": "Read legacy",
+        "kind": "read",
+        "paths": ["/work/legacy_only.txt"],
+        "paths_complete": true,
+        "has_diff": false,
+        "seq": 1
+    }))
+    .expect("legacy ToolEvidence deserializes");
+    assert_eq!(legacy_ev.action_rev, 0);
+
+    rig.desk.does(|cx| {
+        let mut ch = channel(cx.model, child).unwrap().clone();
+        ch.tool_calls.insert(("sess_legacy_ev".into(), "tc_legacy_ev".into()), legacy_ev);
+        cx.model[Acp].channels.insert(child, ch);
+    });
+
+    // Restart core BEFORE the permission request arrives.
+    rig.desk.restart(Ends::Killed);
+    rig.desk.attaches();
+    rig.desk.holder(|h| h.reads_all());
+
+    // Now send an ID-only permission request referencing the legacy evidence (no auto-drain so we bound steps!).
+    let mut line = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 78,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "sess_legacy_ev",
+            "toolCall": { "toolCallId": "tc_legacy_ev" },
+            "options": [
+                { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+                { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+            ]
+        }
+    }))
+    .unwrap();
+    line.push(b'\n');
+    rig.desk.holder(|h| {
+        h.prints(child, &line);
+        let mut frames = h.reads_all();
+        frames.extend(h.sends(child));
+        frames
+    });
+
+    let mut steps = 0;
+    while rig.desk.is_at_work("CheckPermissionPaths") {
+        steps += 1;
+        assert!(steps <= 4, "legacy action_rev == 0 evidence entered endless disk-check loop!");
+        rig.desk.works("CheckPermissionPaths");
+    }
+    assert!(steps >= 1, "expected at least one disk check");
+
+    let sent = rig.take_stdin(child);
+    assert!(sent.iter().any(|m| m["id"] == 78 && m["result"]["outcome"]["optionId"] == "allow-once"), "id-only permission for legacy evidence must resolve cleanly: {sent:?}");
+    assert!(channel(rig.desk.model(), child).unwrap().server_requests.is_empty());
+}
+
+#[test]
+pub(crate) fn restart_after_secret_introducer_colon_suppresses_space_separated_value() {
+    let mut rig = AcpRig::new();
+    let (agent, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
+    rig.handshake(child, "s_colon");
+    let pid = rig.desk.tries(|cx| send_prompt(cx, child, "show token", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    let mut browser = rig.desk.browser();
+    rig.desk.says(&browser, &ClientMessage::ViewSubscribe(ViewSubscribe { views: vec![Selector::Chat(AgentChat { agent })] }));
+    rig.desk.hears(&mut browser);
+
+    // Stream ends immediately after secret introducer `token:`!
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s_colon", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Header token:" } } }
+        }),
+    );
+
+    // Core crashes and restarts right after `token:`.
+    rig.desk.restart(Ends::Killed);
+    rig.desk.attaches();
+    rig.desk.holder(|h| h.reads_all());
+
+    // Continuation begins with the normal separating space before the secret value!
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s_colon", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": " secret123 next" } } }
+        }),
+    );
+
+    // Check BOTH chat AND turn-result accumulation BEFORE turn end.
+    let ch = channel(rig.desk.model(), child).unwrap();
+    let chat_json = serde_json::to_string(&ch.chat).unwrap();
+    let turn_text = &ch.turn.as_ref().unwrap().last_agent_text;
+    assert!(!chat_json.contains("secret123"), "chat must suppress space-separated secret after restart: {chat_json}");
+    assert!(chat_json.contains("next"), "non-secret text after value must appear in chat: {chat_json}");
+    assert!(!turn_text.contains("secret123"), "turn result must suppress space-separated secret after restart: {turn_text}");
+    assert!(turn_text.contains("next"), "non-secret text after value must appear in turn result: {turn_text}");
+
+    // Also verify multi-chunk separating horizontal whitespace (`password:` -> crash -> `  \t` -> `pw456 done`).
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s_colon", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": " password:" } } }
+        }),
+    );
+    rig.desk.restart(Ends::Killed);
+    rig.desk.attaches();
+    rig.desk.holder(|h| h.reads_all());
+
+    for chunk in ["  \t", "pw456 done"] {
+        rig.push_stdout_json(
+            child,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "sessionId": "s_colon", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": chunk } } }
+            }),
+        );
+    }
+    rig.push_stdout_json(child, &json!({ "jsonrpc": "2.0", "id": pid, "result": { "stopReason": "end_turn" } }));
+
+    let kept = serde_json::to_string(channel(rig.desk.model(), child).unwrap()).unwrap();
+    assert!(!kept.contains("secret123"), "persisted channel must never contain secret123: {kept}");
+    assert!(!kept.contains("pw456"), "persisted channel must never contain pw456: {kept}");
+    assert!(kept.contains("next") && kept.contains("done"), "non-secret text must survive: {kept}");
+}
+
 #[derive(Debug, Clone)]
 enum StepOp {
     ToolUpdate { tc: u8, path_id: u8 },

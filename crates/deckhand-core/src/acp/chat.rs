@@ -36,6 +36,15 @@ pub struct StreamSuppress {
     pub is_thought: bool,
     #[serde(default)]
     pub emitted_marker: bool,
+    /// True when persisting immediately after a secret introducer (`token:`, `password=`, `Bearer`, etc.)
+    /// before any value byte arrived, so post-restart suppression skips leading separating `' '`/`'\t'`
+    /// before detecting the end of the pending secret value.
+    #[serde(default = "default_true")]
+    pub skip_leading_hspace: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// One bounded raw streaming redaction boundary per logical agent/thought stream, kept strictly in `Live` state.
@@ -51,15 +60,54 @@ pub struct StreamRedactor {
     pub suppress_until_boundary: bool,
     /// True if `[REDACTED]` has already been emitted for the current suppressed run.
     pub suppress_emitted: bool,
+    /// True while awaiting the first non-horizontal-whitespace byte of a suppressed value after an introducer.
+    pub suppress_skip_leading_hspace: bool,
 }
 
 impl StreamRedactor {
     pub fn new(is_thought: bool) -> Self {
-        Self { is_thought, raw_context: String::new(), raw_pending: String::new(), suppress_until_boundary: false, suppress_emitted: false }
+        Self { is_thought, raw_context: String::new(), raw_pending: String::new(), suppress_until_boundary: false, suppress_emitted: false, suppress_skip_leading_hspace: false }
     }
 
     pub fn from_suppressed(marker: StreamSuppress) -> Self {
-        Self { is_thought: marker.is_thought, raw_context: String::new(), raw_pending: String::new(), suppress_until_boundary: true, suppress_emitted: marker.emitted_marker }
+        Self {
+            is_thought: marker.is_thought,
+            raw_context: String::new(),
+            raw_pending: String::new(),
+            suppress_until_boundary: true,
+            suppress_emitted: marker.emitted_marker,
+            suppress_skip_leading_hspace: marker.skip_leading_hspace,
+        }
+    }
+
+    fn consume_suppression<'a>(&mut self, mut input: &'a str, published: &mut String) -> &'a str {
+        if self.suppress_skip_leading_hspace {
+            let trimmed = input.trim_start_matches([' ', '\t']);
+            let skipped = input.len() - trimmed.len();
+            if skipped > 0 {
+                published.push_str(&input[..skipped]);
+                input = trimmed;
+            }
+            if input.is_empty() {
+                return "";
+            }
+            self.suppress_skip_leading_hspace = false;
+        }
+        if let Some(boundary) = find_suppression_boundary(input) {
+            if !self.suppress_emitted {
+                published.push_str(REDACTED_WORD);
+                self.suppress_emitted = true;
+            }
+            self.suppress_until_boundary = false;
+            self.suppress_emitted = false;
+            &input[boundary..]
+        } else {
+            if !self.suppress_emitted {
+                published.push_str(REDACTED_WORD);
+                self.suppress_emitted = true;
+            }
+            ""
+        }
     }
 
     /// Feeds raw streamed text into this boundary and returns `(sanitized_output, durable_non_secret_marker)`.
@@ -71,25 +119,6 @@ impl StreamRedactor {
         let mut published = String::new();
         let mut rest = chunk;
 
-        // If continuing after a restart or overflow mid-secret, suppress up to the first safe boundary.
-        if self.suppress_until_boundary {
-            if let Some(boundary) = find_suppression_boundary(rest) {
-                if !self.suppress_emitted {
-                    published.push_str(REDACTED_WORD);
-                    self.suppress_emitted = true;
-                }
-                self.suppress_until_boundary = false;
-                self.suppress_emitted = false;
-                rest = &rest[boundary..];
-            } else {
-                if !self.suppress_emitted {
-                    published.push_str(REDACTED_WORD);
-                    self.suppress_emitted = true;
-                }
-                return (published, self.durable_marker());
-            }
-        }
-
         // Process in bounded slices so huge chunks (e.g. multi-MiB lines) never blow up `raw_pending`.
         let step_cap = STREAM_RAW_PENDING_MAX / 2;
         while !rest.is_empty() {
@@ -98,17 +127,10 @@ impl StreamRedactor {
             rest = &rest[take..];
 
             if self.suppress_until_boundary {
-                if let Some(boundary) = find_suppression_boundary(piece) {
-                    if !self.suppress_emitted {
-                        published.push_str(REDACTED_WORD);
-                        self.suppress_emitted = true;
-                    }
-                    self.suppress_until_boundary = false;
-                    self.suppress_emitted = false;
-                    self.push_piece(&piece[boundary..], &mut published);
-                } else if !self.suppress_emitted {
-                    published.push_str(REDACTED_WORD);
-                    self.suppress_emitted = true;
+                let clean = secrets::plain(piece);
+                let after = self.consume_suppression(&clean, &mut published);
+                if !after.is_empty() {
+                    self.push_piece(after, &mut published);
                 }
                 continue;
             }
@@ -204,12 +226,17 @@ impl StreamRedactor {
         self.raw_pending.clear();
         self.suppress_until_boundary = false;
         self.suppress_emitted = false;
+        self.suppress_skip_leading_hspace = false;
         out
     }
 
     pub fn durable_marker(&self) -> Option<StreamSuppress> {
-        if self.suppress_until_boundary || !self.raw_pending.is_empty() || ends_with_secret_introducer(&self.raw_context) {
-            Some(StreamSuppress { is_thought: self.is_thought, emitted_marker: self.suppress_emitted })
+        if self.suppress_until_boundary {
+            Some(StreamSuppress { is_thought: self.is_thought, emitted_marker: self.suppress_emitted, skip_leading_hspace: self.suppress_skip_leading_hspace })
+        } else if !self.raw_pending.is_empty() {
+            Some(StreamSuppress { is_thought: self.is_thought, emitted_marker: self.suppress_emitted, skip_leading_hspace: false })
+        } else if ends_with_secret_introducer(&self.raw_context) {
+            Some(StreamSuppress { is_thought: self.is_thought, emitted_marker: false, skip_leading_hspace: true })
         } else {
             None
         }

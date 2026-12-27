@@ -346,6 +346,20 @@ pub fn holds(cx: &mut Cx<'_>, all: impl IntoIterator<Item = (Held, Place)>) {
         own.insert(it, ());
     }
 }
+/// Replace only the folders chosen in Setup, leaving the account and access rules in place.
+pub fn holds_folders(cx: &mut Cx<'_>, chosen: impl IntoIterator<Item = (Held, Place)>) {
+    let setup = |kind: &Held| matches!(kind, Held::Main | Held::Chats | Held::Jobs | Held::Atlas);
+    let own = &mut cx.model[Workspace].own;
+    own.remove_each(|(kind, _), ()| setup(kind));
+    for row in chosen {
+        assert!(setup(&row.0));
+        own.insert(row, ());
+    }
+}
+/// Roots which belong to a harness account, never to Setup.
+pub fn account_roots(model: &Model) -> impl Iterator<Item = &Place> {
+    model[Workspace].own.iter().filter_map(|((kind, at), ())| (*kind == Held::Account).then_some(at))
+}
 /// Somebody begins to read all conversations. Only for one who does it unasked: `Above::reads_again` is given one.
 pub fn reads(cx: &Cx<'_>) -> Reading {
     Reading(cx.unit())

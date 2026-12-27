@@ -13,6 +13,7 @@
 
 mod askers;
 mod live;
+pub mod tabs;
 
 use std::mem;
 

@@ -95,11 +95,20 @@ fn is_secret(command: CommandName) -> bool {
 }
 /// Its answer has texts of others. They can be forgotten, or not be for whoever asked any more, before somebody comes back for it.
 fn tells_texts(command: CommandName) -> bool {
-    matches!(command, CommandName::MemoryTimeline | CommandName::MemoryLog | CommandName::MemoryNap)
+    use CommandName::*;
+    matches!(command, MemorySearch | MemoryOpen | MemorySql | ConversationSearch | MemoryTimeline | MemoryLog | MemoryNap | MemoryForget)
+}
+/// It is refused with the text of a note: with what that says by now, or with another one that says the same.
+fn quotes(command: CommandName, why: &Refusal) -> bool {
+    use CommandName::*;
+    matches!(command, MemoryNote | MemoryForget | MemoryPin | MemoryLock | MemoryMove | MemoryUndo) && matches!(why.code(), ErrorCode::Stale | ErrorCode::SimilarExists | ErrorCode::AlreadyExists)
 }
 /// What whoever comes back for this answer is told instead, if they don't get the same again.
 pub(super) fn instead_of(command: CommandName, answer: &Final) -> Option<Final> {
-    (tells_texts(command) && matches!(answer, Final::Ok(_))).then(untold)
+    match answer {
+        Final::Ok(_) => tells_texts(command).then(untold),
+        Final::Refused(WithRefusal { refusal }) => quotes(command, refusal).then(|| refusal.only_code().into()),
+    }
 }
 fn untold() -> Final {
     Refusal::new(ErrorCode::AlreadyDone, "It was done, and its answer isn't kept.").into()
@@ -117,11 +126,12 @@ impl Record {
     /// `whole`: nothing of the answer comes beside it.
     pub fn over(asked: &Asked, answer: &Final, whole: bool) -> Self {
         let command = asked.command.name();
-        let kept = match answer {
-            Final::Ok(WithReply { reply }) => whole && !is_secret(command) && reply.text().len() <= ANSWER_STORED_BYTES_MAX,
-            Final::Refused(_) => true,
+        let end = match answer {
+            Final::Ok(WithReply { reply }) if !whole || is_secret(command) || reply.text().len() > ANSWER_STORED_BYTES_MAX => End::Untold,
+            Final::Ok(_) => End::Over(answer.clone()),
+            Final::Refused(_) => End::Over(instead_of(command, answer).unwrap_or_else(|| answer.clone())),
         };
-        Self { by: asked.caller.clone(), command, end: if kept { End::Over(answer.clone()) } else { End::Untold } }
+        Self { by: asked.caller.clone(), command, end }
     }
     fn began(asked: &Asked) -> Self {
         Self { by: asked.caller.clone(), command: asked.command.name(), end: End::Running }

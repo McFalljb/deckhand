@@ -25,7 +25,7 @@ use crate::{
     command::{
         Command, CommandName, Wire,
         agents::{ActionItem, AskOption, HarnessRow, MailRow, OfferKind, PanelRow},
-        automation::{BrokenNote, JobRow, JobSetLimits, PluginRow, ServiceRow},
+        automation::{BrokenNote, JobRow, JobSetLimits, PluginRow, PromptKind, ServiceRow},
         desk::{DetailPage, FolderKind, LeftTab, ListenAt, NoticeKind, SidebarSection, SidebarView, SortBy, WorktreeRow},
         files::{ChangeRow, CompareWith, DiskState, DockRow, EntryKind, GitState, LineEnd, RecipeRow, SelectedChange},
         library::{ManagedOnly, NativeRow, ProfileRow, ProposalRow, SkillRow, TemplateLink, TemplateRow, ToolRow},
@@ -647,7 +647,7 @@ wire! {
     pub struct AskedByAgent { question: Text, options: Vec<AskOption>, several: bool, free_text: bool }
     /// It stands in the agent's own terminal, and is answered there.
     pub struct AskedInTerminal { question: Line }
-    pub struct AskedByPlugin { plugin: PluginId, question: Line ; placeholder: Line, items: Vec<Line> }
+    pub struct AskedByPlugin { plugin: PluginId, question: Line, wants: PromptKind ; placeholder: Line, items: Vec<Line> }
 
     /// `proposals`: everything that waits in Atlas's inbox: proposals, skills that are drafts or whose files aren't trusted
     /// yet, changes to a harness's own files, and plugins to look through.

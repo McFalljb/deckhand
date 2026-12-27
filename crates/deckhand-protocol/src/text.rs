@@ -59,6 +59,8 @@ macro_rules! texts {
 texts! {
     /// A name, title or label: one line without control or invisible characters.
     Line line "string" "^[^\\x00-\\x1f\\x7f]*$" at most LINE_CHARS_MAX;
+    /// What the user types or picks for a plugin: one line of up to 64 KiB.
+    PromptLine prompt_line "string" "^[^\\x00-\\x1f\\x7f]*$" at most PROMPT_BYTES_MAX;
     /// The same, and it says something: a selector, an app's name. Nothing but spaces is refused.
     SomeLine some_line "string" "^[^\\x00-\\x1f\\x7f]*[^\\x00-\\x1f\\x7f\\s][^\\x00-\\x1f\\x7f]*$" at most LINE_CHARS_MAX;
     /// A heading in a document, by its id: `setup` or `#setup`.
@@ -100,6 +102,16 @@ fn harness(text: &str) -> Result<(), BadText> {
     let plain = text.len() <= 32 && text.starts_with(|c: char| c.is_ascii_lowercase());
     let plain = plain && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
     if plain { Ok(()) } else { Err(BadText("a harness is a short lower-case word, like pi or claude")) }
+}
+
+/// The limit counts UTF-8 bytes, not keystrokes or characters.
+pub const PROMPT_BYTES_MAX: usize = 64 << 10;
+
+fn prompt_line(text: &str) -> Result<(), BadText> {
+    if text.len() > PROMPT_BYTES_MAX || text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+        return Err(BadText("one line of at most 64 KiB, without control characters"));
+    }
+    Ok(())
 }
 
 fn line(text: &str) -> Result<(), BadText> {
@@ -349,6 +361,20 @@ no_ids!(Wall);
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn a_plugin_reply_is_one_line_of_at_most_64_kib() {
+        let fits = |line: &str| {
+            let answer = serde_json::json!({"accepted": true, "value": line});
+            serde_json::from_value::<crate::command::automation::PluginPromptAnswer>(answer).is_ok()
+        };
+        let full = "ä".repeat(32768);
+        assert!(fits(&full));
+        assert!(!fits(&(full + "a")));
+        for bad in ["a\nb", "a\rb", "a\tb", "a\u{2028}b"] {
+            assert!(!fits(bad));
+        }
+    }
 
     #[test]
     fn a_line_is_one_line() {

@@ -20,7 +20,7 @@ use crate::{
     number::{Count, Positive, Serial, TimerMs},
     plugin::{ServiceSpec, StyledKind},
     settings::{CloseConfirm, TabKind},
-    text::{AccountName, AppLine, FileArg, GuestPath, HarnessId, Heading, HostPath, Line, Secret, Sha256, SocketAddress, SomeLine, SomeText, Text, Wall, WebAddress},
+    text::{AccountName, AppLine, FileArg, GuestPath, HarnessId, Heading, HostPath, Line, PromptLine, Secret, Sha256, SocketAddress, SomeLine, SomeText, Text, Wall, WebAddress},
     which::{OrAll, ThesePlaces},
 };
 
@@ -250,6 +250,7 @@ samples! {
     Typed: from => Typed::of(&Json::sample(from));
     Json: from => serde_json::from_str(from.one_of(&[r#"{"b":[1,"ä",null],"a":{"deep":true}}"#, "{}", r#"{"z":0,"b":18446744073709551617}"#])).unwrap();
     Line: from => Line::new(from.word()).unwrap();
+    PromptLine: from => PromptLine::new(from.word()).unwrap();
     AppLine: from => AppLine::new(from.word()).unwrap();
     AccountName: from => AccountName::new(from.word()).unwrap();
     SomeLine: from => SomeLine::new(from.word()).unwrap();

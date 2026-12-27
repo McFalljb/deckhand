@@ -14,7 +14,7 @@ use crate::{
     plugin::{
         LogStream, ManifestAction, ManifestEvent, ManifestLinkHandler, ManifestPane, PluginCall, PluginCapability, PluginStyle, RestartPolicy, ServiceSpec, StartPolicy, StoredValue, StyledKind,
     },
-    text::{FileArg, HostPath, Line, Sha256, Text, Wall},
+    text::{FileArg, HostPath, Line, PromptLine, Sha256, Text, Wall},
     which::{OneJob, OnePlugin, OneSession, OrAll},
 };
 
@@ -240,7 +240,7 @@ args! {
     pub struct RunFailed { during: PluginRun, error: Text }
     /// Without `timeout_ms`: half a minute. The longest is a minute.
     pub struct PluginPrompt { question: Line, kind: PromptKind ; placeholder: Line, items: Vec<Line>, timeout_ms: u32 }
-    pub struct PluginPromptReply { prompt: crate::id::AskId, accepted: bool ; value: Line }
+    pub struct PluginPromptReply { prompt: crate::id::AskId, accepted: bool ; value: PromptLine }
     /// Without `timeout_ms`: ten minutes. The longest is a day.
     pub struct PluginExec { command: ExecCommand ; folder: HostPath, stdin: Text, env: BTreeMap<String, String>, timeout_ms: Count }
     pub struct PluginExecStatus { exec: ExecId }
@@ -344,7 +344,7 @@ wire! {
     pub struct PluginDisableReply { warnings: Vec<Line> }
     pub struct PluginOpenReply { opened: PluginOpened ; tab: TabId, note: Line }
     /// `accepted`: otherwise the user closed it. Whoever couldn't be asked is a refusal: `no_window`, `busy`, `timeout`.
-    pub struct PluginPromptAnswer { accepted: bool ; value: Line }
+    pub struct PluginPromptAnswer { accepted: bool ; value: PromptLine }
     pub struct ExecReply { exec: ExecId, state: ExecState }
     /// `refusal`: why the program couldn't be started.
     pub struct ExecStatusReply {

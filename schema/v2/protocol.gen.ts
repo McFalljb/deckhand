@@ -1153,7 +1153,7 @@ export type AskUser = { question: Text, options?: Array<AskOption>, several?: bo
 export type AskUserReply = { ask: AskId, chosen: Array<Line>, text?: Text, };
 export type Asked = { "kind": "confirm" } & AskedToConfirm | { "kind": "question" } & AskedByAgent | { "kind": "terminal" } & AskedInTerminal | { "kind": "plugin" } & AskedByPlugin;
 export type AskedByAgent = { question: Text, options: Array<AskOption>, several: boolean, free_text: boolean, };
-export type AskedByPlugin = { plugin: PluginId, question: Line, placeholder?: Line, items?: Array<Line>, };
+export type AskedByPlugin = { plugin: PluginId, question: Line, wants: PromptKind, placeholder?: Line, items?: Array<Line>, };
 /**
  * It stands in the agent's own terminal, and is answered there.
  */
@@ -2811,8 +2811,8 @@ export type PluginPrompt = { question: Line, kind: PromptKind, placeholder?: Lin
 /**
  * `accepted`: otherwise the user closed it. Whoever couldn't be asked is a refusal: `no_window`, `busy`, `timeout`.
  */
-export type PluginPromptAnswer = { accepted: boolean, value?: Line, };
-export type PluginPromptReply = { prompt: AskId, accepted: boolean, value?: Line, };
+export type PluginPromptAnswer = { accepted: boolean, value?: PromptLine, };
+export type PluginPromptReply = { prompt: AskId, accepted: boolean, value?: PromptLine, };
 /**
  * Files by their path in the package. It waits for the user's review.
  */
@@ -2986,6 +2986,7 @@ export type ProjectSelect = { project: ProjectId, };
  */
 export type ProjectStart = { project: ProjectId, rows: Array<StartRow>, };
 export type PromptKind = "text" | "confirm" | "choice";
+export type PromptLine = string;
 export type PromptReply = { path: HostPath, change: ChangeId, };
 /**
  * `title`: how the prompt begins, at most 64 bytes and without what is secret in it.

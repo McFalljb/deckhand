@@ -157,6 +157,9 @@ pub trait Table {
     fn load(&mut self, _key: &str, _row: &str) -> bool {
         unreachable!("it isn't in the store")
     }
+    /// Changes it for a test: a row goes. `false`: it has none, and only counts as changed.
+    #[cfg(any(test, feature = "testing"))]
+    fn loses_a_row(&mut self) -> bool;
 }
 
 /// A table in the store: it is there again after a crash.
@@ -258,6 +261,11 @@ impl<K, V> Table for Loose<K, V> {
     }
     /// (It stays: it is what the world did, whether the rest could be stored or not. No refused command gets here.)
     fn undo(&mut self) {}
+    #[cfg(any(test, feature = "testing"))]
+    fn loses_a_row(&mut self) -> bool {
+        self.pop_first();
+        true
+    }
 }
 impl<K, V> Default for Live<K, V> {
     fn default() -> Self {
@@ -297,6 +305,12 @@ macro_rules! the_same_for_both {
         }
         fn take_moved(&self) -> bool {
             self.$rows.checked.replace(self.$rows.generation) != self.$rows.generation
+        }
+        #[cfg(any(test, feature = "testing"))]
+        fn loses_a_row(&mut self) -> bool {
+            let key = self.$rows.rows.keys().next().cloned();
+            self.$rows.generation += u64::from(key.is_none());
+            key.is_some_and(|key| self.$rows.remove(&key).is_some())
         }
     };
 }

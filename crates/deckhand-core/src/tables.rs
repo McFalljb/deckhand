@@ -64,7 +64,7 @@ domains! {
     harness: Harnesses [Settings Policy Terminals Launches Workspace Ledger Activity Usage Memory Library];
     acp: Acp [Terminals Launches Activity Harnesses];
     claude: Claude [Terminals Activity Usage Memory Harnesses];
-    agents: Agents [Terminals Activity Usage Memory Harnesses Acp];
+    agents: Agents [Terminals Launches Activity Usage Memory Harnesses Acp];
     pi: Pi [Terminals Activity Usage Memory Harnesses];
     acp_harness: AcpHarness [Activity Harnesses Acp];
     sessions: Sessions [Settings Policy Workspace Docs Terminals Launches Activity Library Harnesses];
@@ -253,7 +253,7 @@ pub(crate) static WITH_COPILOT: Domains = Domains {
             &RULES_FOR_FILES,
             &ABOVE_AGENTS,
             &ABOVE_USAGE,
-            &harness::AllAbove::new(&[&crate::agents::Copilot, &harness::scripted::NAMES, &harness::scripted::SILENT]),
+            &harness::AllAbove::new(&[&crate::agents::Antigravity, &crate::agents::Copilot, &harness::scripted::NAMES, &harness::scripted::SILENT]),
             &harness::InstallTabs(sessions::install_tab),
         ],
         ..OF_ALL.above
@@ -304,7 +304,7 @@ const ABOVE_LEDGER: ledger::Above =
 /// (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D). Who goes by where in its conversation it is: `mail`. Who
 /// keeps what it asked somebody else: `mail` (W4-E). Who has the tabs: `sessions`.
 const ABOVE_AGENTS: activity::AllAbove =
-    activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[&mail::Questions], &[&sessions::Tabs]).with_hooks(&[&crate::claude::Hooks]).with_asks(&[&crate::acp::Asks]);
+    activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[&mail::Questions], &[&sessions::Tabs]).with_hooks(&[&crate::claude::Hooks, &crate::agents::AuthAtStart]).with_asks(&[&crate::acp::Asks]);
 
 /// How each harness is asked how much of its plan is used: its adapter knows (`claude`, W4-A; `agents`, W4-B). They stand above `usage`,
 /// which says when.
@@ -322,7 +322,7 @@ const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[&crate::jobs::InNo
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];
 
 /// Whom Deckhand can start: each adapter of a coding agent's program. They stand above `harness`.
-const ADAPTERS: &[&dyn harness::Harness] = &[&crate::agents::Copilot];
+const ADAPTERS: &[&dyn harness::Harness] = &[&crate::agents::Antigravity, &crate::agents::Copilot];
 const ABOVE_HARNESS: harness::AllAbove = harness::AllAbove::new(ADAPTERS);
 #[cfg(test)]
 const TEST_ADAPTERS: &[&dyn harness::Harness] = &[&harness::scripted::NAMES, &harness::scripted::SILENT];

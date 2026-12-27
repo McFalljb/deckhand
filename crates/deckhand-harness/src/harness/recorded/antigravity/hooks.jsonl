@@ -1,0 +1,5 @@
+{"facts":[{"fact":"dialog_opened","dialog":"auth","question":"Sign in","waits_for":"sign_in"}]}
+{"facts":[{"fact":"dialog_opened","dialog":"permission","question":"Run this?","waits_for":"permission"}]}
+{"facts":[{"fact":"turn_began"},{"fact":"task_began","task":"worker","kind":"subagent","title":"Review"}]}
+{"facts":[{"fact":"turn_ended","how":"finished"}]}
+{"facts":[{"fact":"tasks","running":[]},{"fact":"turn_ended","how":"finished"}]}

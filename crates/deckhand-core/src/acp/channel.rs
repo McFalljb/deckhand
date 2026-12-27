@@ -214,6 +214,8 @@ impl QueuedFrame {
 /// Stored native-channel record (`Kept<ChildKey, Channel>`): one per holder child.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Channel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity: Option<super::Antigravity>,
     pub child: ChildKey,
     pub agent: AgentId,
     /// Monotonic channel creation order (never rely on random `ChildKey` for chronological precedence).
@@ -326,6 +328,7 @@ impl Channel {
             open_seq,
             wire,
             state: ChannelState::Open,
+            antigravity: None,
             handshake: HandshakeState::Idle,
             session_id: None,
             session_cwd: None,
@@ -715,6 +718,12 @@ pub fn send_session_fork(cx: &mut Cx<'_>, child: ChildKey, session_id: &str, cwd
     send_client_request(cx, child, ClientRequestKind::SessionFork { cwd: cwd.to_owned() }, json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": [] }))
 }
 
+/// Resume and fork mount exactly the same native servers as session/new.
+pub fn continue_session(cx: &mut Cx<'_>, child: ChildKey, session_id: &str, cwd: &str, fork: bool, servers: Value) -> Result<u64, Refusal> {
+    let kind = if fork { ClientRequestKind::SessionFork { cwd: cwd.into() } } else { ClientRequestKind::SessionResume { session_id: session_id.into(), cwd: cwd.into() } };
+    send_client_request(cx, child, kind, json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": servers }))
+}
+
 /// Sends `session/set_mode`.
 pub fn send_set_mode(cx: &mut Cx<'_>, child: ChildKey, mode_id: &str) -> Result<u64, Refusal> {
     let ch = open_channel(cx.model, child)?;
@@ -784,6 +793,9 @@ pub fn send_prompt(cx: &mut Cx<'_>, child: ChildKey, prompt: &str, guard: SendGu
         return Err(Refusal::new(ErrorCode::QueueFull, "The ACP child's write queue is full."));
     }
 
+    if let Some(agy) = &mut ch.antigravity {
+        agy.last_answer = None;
+    }
     ch.last_turn_user_refused = false;
     ch.turn = Some(ActiveTurn {
         seq: turn_seq,
@@ -1048,6 +1060,14 @@ pub(super) fn answer_ask(cx: &mut Cx<'_>, ask: AskId, chosen: Vec<u32>, text: Op
                 Err(_) => Some(answer_elicitation(cx, ask, ElicitationAnswer::Decline)),
             }
         }
+    }
+}
+
+/// An adapter could not confirm this session. No more input may reach it.
+pub fn fail(cx: &mut Cx<'_>, child: ChildKey, error: ChannelError) {
+    if let Ok(ch) = open_channel(cx.model, child) {
+        end_channel_with(cx, ch, Some(error));
+        launch::end(cx, child);
     }
 }
 
@@ -1373,6 +1393,9 @@ pub(super) fn on_stdio_record(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRe
     let mut fx = SideEffects::default();
 
     // 1. Advance durable `stdin_accepted` and complete fully accepted server replies (recording ApprovedOnce ONLY now!).
+    if ch.antigravity.is_some() && ch.outbox.iter().any(|frame| matches!(frame.guard, Some(FrameGuard::Prompt { .. })) && frame.end() <= record.input.accepted) {
+        cx.end_of(&ch.agent, &Ok(()));
+    }
     let completed = ch.drop_accepted_outbox(record.input.accepted);
     for rid in completed {
         if let Some(req) = ch.server_requests.remove(&rid)
@@ -3158,6 +3181,9 @@ fn apply_response(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, outcome: Result<
                 Ok(())
             }
             ClientRequestKind::SessionResume { session_id, cwd } => {
+                if ch.antigravity.is_some() && result.get("sessionId").and_then(Value::as_str) != Some(&session_id) {
+                    return Err(ChannelError::ProtocolViolation { detail: "Antigravity didn't confirm the resumed session id.".into() });
+                }
                 let sid = result.get("sessionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&session_id).to_owned();
                 bind_session(ch, sid, (!cwd.trim().is_empty()).then_some(cwd), &result, fx);
                 Ok(())
@@ -3169,6 +3195,8 @@ fn apply_response(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, outcome: Result<
             ClientRequestKind::SetConfigOption { config_id, value } => {
                 if let Some(opts) = result.get("configOptions").and_then(Value::as_array) {
                     ch.session_config.apply_config_options(opts);
+                } else if ch.antigravity.is_some() {
+                    return Err(ChannelError::ProtocolViolation { detail: "Antigravity didn't confirm the selected model.".into() });
                 } else {
                     ch.session_config.apply_single_config_value(&config_id, &value);
                 }
@@ -3209,6 +3237,10 @@ fn finish_turn(cx: &mut Cx<'_>, ch: &mut Channel, turn_seq: u64, how: TurnEnd, e
     let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
     cancel_all_open_server_requests(cx, ch, now, DecisionSource::TurnEnded, "turn ended", home.as_deref(), fx)?;
     let result_text = active.as_ref().map(|t| t.last_agent_text.trim()).filter(|s| !s.is_empty()).map(permissions::text);
+    if let Some(agy) = &mut ch.antigravity {
+        use sha2::{Digest, Sha256};
+        agy.last_answer = result_text.as_ref().filter(|_| how == TurnEnd::Finished && !ch.last_turn_user_refused).map(|text| Sha256::digest(text.as_str().as_bytes()).into());
+    }
     let message = error_msg.as_deref().map(|m| Line::cleaned(&secrets::hidden(m)));
     if let Some(err) = &error_msg {
         ch.chat.push_note(now, err);

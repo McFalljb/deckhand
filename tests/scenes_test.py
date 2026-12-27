@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """The scene runner with disposable programs only. Run with python3 -B tests/scenes_test.py."""
 import contextlib
+import ctypes
+import errno
 import hashlib
 import io
 import json
@@ -97,6 +99,7 @@ smoke | full | smoke | 1 | tests/scripts/smoke.sh
 BUILD = '''import json, sys
 from pathlib import Path
 assert "build" in sys.argv and "--locked" in sys.argv
+print("devbox: preparing the environment")
 window = "--manifest" not in sys.argv
 for name in (["deckhand"] if window else ["deckhand-core-serve", "deckhand-core", "deckhand-cli", "deckhand-fake-app"]):
     path = Path("window" if window else ".", "target/debug", name).absolute()
@@ -209,6 +212,7 @@ if Path('pid').exists():
 read, write = os.pipe()
 if os.fork() == 0:
     os.setsid()
+    if os.fork(): os._exit(0)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     signal.alarm(4)
     Path('pid').write_text(str(os.getpid()))
@@ -224,6 +228,60 @@ sys.exit(1)'''
         first, second = [json.loads((self.tmp / f'a{x}.launch.json').read_text()) for x in ['', '.retry']]
         self.assertNotEqual(first['home'], second['home'])
         self.assertIn(int((self.tmp / 'pid').read_text()), [p['pid'] for p in first['processes'] if p['birth']])
+
+    if scenes.MAC:
+        def test_scene_can_start_its_own_sandbox(self):
+            cmd = "/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true"
+            self.assertEqual(self.run_scenes(cmd)['a']['result'], 'pass', (self.tmp / 'a.log').read_text())
+
+    def test_recycled_pids_are_not_recorded_or_signalled(self):
+        path = self.tmp / 'launch.json'
+        record = {'processes': [{'pid': os.getpid(), 'birth': 1}]}
+        probes, signals = [], []
+        def pids(kind, uid, buf, size):
+            if probes:
+                buf[0] = os.getpid()
+                return 4
+            buf[:4] = [101, 102, 103, 104]
+            return 16
+        def info(pid, flavor, arg, buf, size):
+            probes.append(pid)
+            if pid == 101:
+                ctypes.set_errno(errno.EPERM)
+                return 0
+            data = (ctypes.c_uint32 * 48)()
+            data[3], data[5], data[25] = pid, os.getuid(), os.getpid()
+            data[30], data[42] = probes.count(pid) if pid == 102 else 1, pid + 1000
+            ctypes.memmove(buf, data, size)
+            return size
+        def send(token, sig):
+            pid = token[5]
+            signals.append((pid, token[7], sig))
+            self.assertIn(pid, [p['pid'] for p in json.loads(path.read_text())['processes']])
+            return errno.EPERM if pid == 103 else 0
+        kernel = SimpleNamespace(proc_listpids=pids, proc_pidinfo=info, proc_signal_with_audittoken=send,
+                                 responsibility_get_pid_responsible_for_pid=lambda pid: os.getpid())
+        with patch.object(scenes, 'MAC', True), patch.object(scenes, 'LIBC', kernel), patch.object(os, 'kill') as kill:
+            scenes.clean(path, record)
+        kill.assert_not_called()
+        self.assertEqual([p['pid'] for p in record['processes'][1:]], [103, 104])
+        self.assertEqual(signals, [(p, p + 1000, signal.SIGKILL) for p in [103, 104]])
+
+    def test_start_exits_before_the_guard_opens_the_gate(self):
+        popen = subprocess.Popen
+        def expired(argv, **kwargs):
+            argv[4] = '0'
+            child = popen(argv, **kwargs)
+            # Leave START waitable: on Linux its birth is still readable but its pipe is shut.
+            if scenes.MAC:
+                self.assertEqual(child.wait(timeout=1), 124)
+            else:
+                self.assertEqual(os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT).si_status, 124)
+            return child
+        record = scenes.prepare({}, 'false', time.monotonic() + 2)
+        with patch.object(subprocess, 'Popen', expired), patch.object(scenes, 'clean'), \
+                patch.object(scenes.io_select, 'select', return_value=([], [], [])):
+            self.assertEqual(scenes.run_child(self.tmp / 'launch.json', record), 124)
 
     def test_a_killed_scene_is_not_retried(self):
         cmd = '''sh -c 'trap "" TERM; echo blocked > "$DECKHAND_SCRIPT_STEP"; exec sleep 4' '''
@@ -326,6 +384,23 @@ raise SystemExit(1)
                             self.assertIn('cleanup refused', res['step'])
                     else:
                         self.assertFalse((self.tmp / 'late.log').exists())
+
+    def test_cleanup_restores_access_without_following_links(self):
+        outside = self.tmp / 'outside'
+        outside.mkdir(mode=0o500)
+        cmd = '''sh -ec 'mkdir -p "$HOME/a/b"; touch "$HOME/a/b/file"; ln -s "$PWD/outside" "$HOME/link";
+            chmod 000 "$HOME/a/b/file" "$HOME/a/b"; chmod 500 "$HOME/a"' '''
+        result = self.run_scenes(cmd)['a']
+        base = Path(json.loads((self.tmp / 'a.launch.json').read_text())['home']).parent
+        try:
+            self.assertEqual(result['result'], 'pass', (self.tmp / 'a.log').read_text())
+            self.assertFalse(base.exists())
+            self.assertEqual(outside.stat().st_mode & 0o777, 0o500)
+        finally:
+            if base.exists():
+                (base / 'home/a').chmod(0o700)
+                (base / 'home/a/b').chmod(0o700)
+                shutil.rmtree(base)
 
     def test_runtime_folders_are_private_short_removed_and_never_inherited(self):
         cmd = '''sh -c 'printf "%s\\n" "$HOME" "$DECKHAND_DATA_DIR" "$DECKHAND_RUNTIME_DIR" "$PATH" > seen; for d in "$HOME" "$DECKHAND_DATA_DIR" "$DECKHAND_RUNTIME_DIR"; do ls -ld "$d"; done' '''

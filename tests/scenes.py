@@ -29,7 +29,6 @@ some scene's areas, in @all or in @unit; every area glob matches a file).
 """
 import argparse
 import ctypes
-import errno
 import fnmatch
 import hashlib
 import json
@@ -41,6 +40,7 @@ import select as io_select
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -251,6 +251,8 @@ def build():
             cargo.extend(["-p", package])
         output = subprocess.run(cargo, cwd=ROOT, stdout=subprocess.PIPE, check=True, text=True).stdout
         for line in output.splitlines():
+            if not line.startswith("{"):
+                continue
             item = json.loads(line)
             if item.get("reason") != "compiler-artifact" or not item.get("executable"):
                 continue
@@ -299,32 +301,47 @@ MAC = sys.platform == "darwin"
 LIBC = ctypes.CDLL(None, use_errno=True)
 
 
+def mac_process(pid):
+    # PROC_PIDT_BSDINFOWITHUNIQID: proc_bsdinfo and proc_uniqidentifierinfo in one snapshot.
+    info = (ctypes.c_uint32 * 48)()
+    size = ctypes.sizeof(info)
+    if LIBC.proc_pidinfo(pid, 18, 0, info, size) != size:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+    if info[3] != pid or info[5] != os.getuid():  # pbi_pid, pbi_uid
+        raise ProcessLookupError(pid)
+    sec, usec = (ctypes.c_uint64 * 2).from_buffer(info, 120)
+    return sec * 1_000_000 + usec, info[25], info[42]  # start, pbi_pgid, p_idversion
+
+
 def birth(pid):
     if MAC:
-        # proc_bsdinfo ends with a timeval (seconds, microseconds).
-        info = (ctypes.c_uint64 * 17)()
-        size = ctypes.sizeof(info)
-        if LIBC.proc_pidinfo(pid, 3, 0, info, size) != size:  # PROC_PIDTBSDINFO
-            err = ctypes.get_errno()
-            if err == errno.ESRCH:
-                raise ProcessLookupError(pid)
-            raise OSError(err, os.strerror(err))
-        return info[-2] * 1_000_000 + info[-1]
+        return mac_process(pid)[0]
     # Linux reports ticks from boot. The command in parentheses can itself contain spaces or ')'.
     return int(Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()[19])
 
 
 def guard_command():
-    argv = [sys.executable, "-I", "-B", os.path.abspath(__file__), "--guard"]
-    if MAC:
-        # A separate sandbox per attempt. Even a recycled pid outside it cannot be signalled.
-        policy = "(version 1)(allow default)(deny signal)(allow signal (target same-sandbox))"
-        argv = ["/usr/bin/sandbox-exec", "-p", policy, *argv]
-    return argv
+    return [sys.executable, "-I", "-B", os.path.abspath(__file__), "--mac-guard" if MAC else "--guard"]
 
 
-def owned():
-    """After the script exits, even children that called setsid belong to this guard."""
+def mac_guard():
+    # Become responsible for this attempt, not part of the launching app. This identity
+    # survives setsid, double fork and exec without putting a sandbox around the scene.
+    attr = ctypes.c_void_p()
+    ref = ctypes.byref(attr)
+    if (LIBC.posix_spawnattr_init(ref) or LIBC.posix_spawnattr_setflags(ref, 0x40)  # POSIX_SPAWN_SETEXEC
+            or LIBC.responsibility_spawnattrs_setdisclaim(ref, 1)):
+        raise RuntimeError("cannot isolate guard")
+    args = [*guard_command()[:-1], "--guard"]
+    argv = (ctypes.c_char_p * (len(args) + 1))(*map(os.fsencode, args))
+    env = (ctypes.c_char_p * (len(os.environb) + 1))(*(k + b"=" + v for k, v in os.environb.items()))
+    err = LIBC.posix_spawn(None, argv[0], None, ref, argv, env)
+    raise OSError(err, os.strerror(err))  # SETEXEC only returns on failure
+
+
+def owned(record):
+    """Return (pid, birth) together. Never infer ownership from a command line."""
     if not MAC:
         # Adopted orphans, not any other process on the machine. Reap before checking for more.
         while True:
@@ -336,7 +353,7 @@ def owned():
         children = Path(f"/proc/self/task/{os.getpid()}/children").read_text().split()
         if not children:
             raise RuntimeError("a child is missing from the process list")
-        return list(map(int, children))
+        return [(pid, birth(pid)) for pid in map(int, children)]  # cannot recycle until waitpid
     pids = (ctypes.c_int * 65536)()
     size = LIBC.proc_listpids(4, os.getuid(), pids, ctypes.sizeof(pids))  # PROC_UID_ONLY
     if not 0 < size < ctypes.sizeof(pids):
@@ -346,32 +363,45 @@ def owned():
         if pid <= 1 or pid == os.getpid():
             continue
         try:
-            os.kill(pid, 0)  # permission check only: the kernel permits only this sandbox's children
-        except (ProcessLookupError, PermissionError):
+            born, group, _ = mac_process(pid)
+            if born >= record["processes"][0]["birth"] and (
+                    group == os.getpid() or LIBC.responsibility_get_pid_responsible_for_pid(pid) == os.getpid()):
+                ours.append((pid, born))
+        except (ProcessLookupError, FileNotFoundError, PermissionError):
             continue
-        try:
-            birth(pid)  # a zombie also passes kill(0), but has no live task
-        except ProcessLookupError:
-            continue
-        ours.append(pid)
     return ours
 
 
 def clean(path, record):
     until = time.monotonic() + 2
     while True:
-        children = owned()
+        children = owned(record)
         if not children:
             return
-        for pid in children:
+        for pid, born in children:
             try:
-                process = {"pid": pid, "birth": birth(pid)}
-                if process not in record["processes"]:
-                    record["processes"].append(process)
-                    save(path, record)
-                if birth(pid) == process["birth"]:
+                if MAC:
+                    current, _, version = mac_process(pid)
+                else:
+                    current = birth(pid)
+            except (ProcessLookupError, FileNotFoundError, PermissionError):
+                continue
+            if current != born:
+                continue
+            process = {"pid": pid, "birth": born}
+            if process not in record["processes"]:
+                record["processes"].append(process)
+                save(path, record)
+            try:
+                if MAC:
+                    # The kernel checks both pid and version at signal delivery, even after a slow save.
+                    token = (ctypes.c_uint32 * 8)(0, 0, 0, 0, 0, pid, 0, version)
+                    err = LIBC.proc_signal_with_audittoken(token, signal.SIGKILL)
+                    if err:
+                        raise OSError(err, os.strerror(err))
+                else:  # adopted child: cannot recycle until we wait
                     os.kill(pid, signal.SIGKILL)
-            except (ProcessLookupError, FileNotFoundError):
+            except (ProcessLookupError, FileNotFoundError, PermissionError):
                 pass
         if time.monotonic() >= until:
             raise TimeoutError("descendants still running")
@@ -393,12 +423,8 @@ os.execvp(sys.argv[2], sys.argv[2:])
 def guard():
     """Own a single attempt independently of the scheduler. EOF means it died, even by SIGKILL."""
     if MAC:
-        try:
-            os.kill(os.getppid(), 0)
-        except PermissionError:
-            pass
-        else:
-            raise RuntimeError("missing signal sandbox")
+        if os.getsid(0) != os.getpid() or LIBC.responsibility_get_pid_responsible_for_pid(os.getpid()) != os.getpid():
+            raise RuntimeError("missing private guard session")
     elif LIBC.prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
         raise OSError("could not adopt descendants")
     path = Path(os.environ["DECKHAND_SCENE_RECORD"])
@@ -422,6 +448,18 @@ def guard():
                 raise ValueError(f"{role} changed since the build")
         return run_child(path, record)
     finally:
+        # A permission test can leave even the top directory unreadable. Repair parents
+        # before listing them, never following links or changing files shared outside.
+        pending = [base]
+        while pending:
+            entry = pending.pop()
+            info = entry.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                if info.st_mode & 0o700 != 0o700:
+                    entry.chmod(0o700)
+                pending.extend(entry.iterdir())
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_mode & 0o600 != 0o600:
+                entry.chmod(0o600)
         shutil.rmtree(base)
 
 
@@ -433,10 +471,15 @@ def run_child(path, record):
         return 124
     child = subprocess.Popen([sys.executable, "-I", "-c", START, str(deadline), *record["argv"]], stdin=subprocess.PIPE)
     try:
-        record["processes"].append({"pid": child.pid, "birth": birth(child.pid)})
-        save(path, record)
-        child.stdin.write(b"!")
-        child.stdin.close()
+        try:
+            with child.stdin:
+                record["processes"].append({"pid": child.pid, "birth": birth(child.pid)})
+                save(path, record)
+                child.stdin.write(b"!")
+        except (ProcessLookupError, BrokenPipeError):
+            if child.wait(timeout=2) in (124, -signal.SIGALRM):
+                return 124
+            raise
         while child.poll() is None:
             left = deadline - time.monotonic()
             if left <= 0 or io_select.select([0], [], [], min(left, 0.02))[0]:
@@ -825,8 +868,10 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--guard"]:
+    if sys.argv[1:] in (["--guard"], ["--mac-guard"]):
         try:
+            if sys.argv[1] == "--mac-guard":
+                mac_guard()
             status = guard()
         except Exception:
             import traceback

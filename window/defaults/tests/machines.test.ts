@@ -135,7 +135,7 @@ describe("the machines", () => {
       focus("settings:machine_add");
       expect([open(), fields().length, page().target.focused]).toEqual([["Machines"], 2, 1]);
       escape();
-      expect([open(), sent]).toEqual([[], [{ type: "set_focus", widget: "" }]]);
+      expect([open(), sent]).toEqual([[], [{ type: "view.focus", widget: "" }]]);
     }
   });
 

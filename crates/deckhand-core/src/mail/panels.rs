@@ -7,7 +7,8 @@
 //!   they are refused with `stale`.
 //! - **A press is one call to that link,** and as long as that lasts its integration can open one file for it (`opens`). Only to that one
 //!   whoever pressed is taken, and never to a file that the agent opens beside it, or later.
-//! - A row that isn't one refuses the whole panel, and the one before stays. A text that is too long to be shown is cut.
+//! - A row that isn't one refuses the whole panel, and the one before stays. So does one that does something and is called nothing: nobody
+//!   would know to what. A text that is too long to be shown is cut.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,6 +25,7 @@ use deckhand_protocol::{
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, TabId},
+    limits::LINE_CHARS_MAX,
     message::{CallWhat, UsePanel},
     number::Count,
     text::{Line, Text},
@@ -65,6 +67,11 @@ fn called(row: &PanelRow) -> &Line {
 fn does(row: &PanelRow) -> (&Line, bool, &[PanelRowAction]) {
     (called(row), row.opens == Some(true), row.actions.as_deref().unwrap_or_default())
 }
+/// It does something, and nobody can say to what.
+fn is_nameless(row: &PanelRow) -> bool {
+    let (called, opens, actions) = does(row);
+    called.as_str().is_empty() && (opens || !actions.is_empty())
+}
 
 // ---- a row, as it is shown
 
@@ -98,9 +105,10 @@ fn checked(mut row: PanelRow) -> Result<PanelRow, Refusal> {
     if row.copy.as_ref().is_some_and(|it| it.as_str().len() > COPY_BYTES_MAX) {
         return bad(&format!("has more to copy than {COPY_BYTES_MAX} bytes."));
     }
-    // (somebody pastes it: nothing else of it changes, not even its spaces)
+    // (somebody pastes it: nothing else of it changes, not even its spaces. What stands for its secrets can be longer than a line may be)
     if let Some(it) = &mut row.copy {
-        *it = Line::of(&cleaned(it.as_str())).expect("it is short").cut(COPY_BYTES_MAX);
+        let all = cleaned(it.as_str());
+        *it = Line::of(&all[..all.floor_char_boundary(LINE_CHARS_MAX)]).expect("it is short").cut(COPY_BYTES_MAX);
     }
     let (chips, actions) = (row.chips.as_ref().map_or(0, Vec::len), row.actions.as_deref().unwrap_or_default());
     if chips > EACH_MAX || actions.len() > EACH_MAX || row.details.as_ref().and_then(|it| it.skills.as_ref()).is_some_and(|it| it.len() > SKILLS_MAX) {
@@ -124,7 +132,11 @@ fn checked(mut row: PanelRow) -> Result<PanelRow, Refusal> {
     }
     cut(&mut row.text, 160);
     for (it, most) in [(&mut row.title, 128), (&mut row.subtitle, 240), (&mut row.badge, 32), (&mut row.cost, 24)] {
-        it.iter_mut().for_each(|it| cut(it, most));
+        // (one that says nothing is as if there were none)
+        *it = it.take().map(|it| line(&it).cut(most)).filter(|it| !it.as_str().is_empty());
+    }
+    if is_nameless(&row) {
+        return refuse(format!("The row `{}` does something, so it needs a `title` or a `text`.", row.id));
     }
     row.actions.iter_mut().flatten().filter_map(|it| it.prompt.as_mut()).for_each(|it| cut(it, 80));
     if let Some(it) = &mut row.details {
@@ -320,6 +332,10 @@ pub(super) fn check(model: &Model) {
         assert!(model.engine.links().any(|(link, _)| *link == panel.link), "the panel {name} of {agent} has nobody who could say what a click does");
         assert!(panel.rev <= last && panel.since.values().all(|since| *since <= panel.rev), "the panel {name} of {agent} is newer than it can be");
         assert!(panel.rows.iter().map(|row| &row.id).collect::<BTreeSet<_>>() == panel.since.keys().collect(), "a row of the panel {name} of {agent} is without its revision");
+        for row in panel.rows.iter() {
+            assert!(row.title.as_ref().is_none_or(|it| !it.as_str().is_empty()) && !is_nameless(row), "a row of the panel {name} of {agent} is called nothing");
+            assert!(row.copy.as_ref().is_none_or(|it| it.as_str().len() <= COPY_BYTES_MAX), "a row of the panel {name} of {agent} has more to copy than may be");
+        }
         let all = rows.entry(agent).or_default();
         // (and one that says how many there are more)
         *all = (all.0 + 1, all.1 + count(&panel.rows));

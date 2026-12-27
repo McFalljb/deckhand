@@ -147,9 +147,13 @@ fn one_that_asks_first_is_judged_again_at_the_yes() {
 fn a_row_without_a_title_is_what_its_text_says() {
     use deckhand_protocol::command::desk::ConfirmAccept;
     let mut team = Team::new();
-    let called = |text: &str| json!([row("r1", json!({ "title": null, "text": text }))]);
-    for (next, goes) in [("Delete the cache", true), ("Delete the backups", false)] {
+    // (also with a title that says nothing. One that nobody can see comes over no wire)
+    assert!(serde_json::from_value::<Command>(json!({ "type": "panel.set", "panel": "subagents", "rows": [row("r1", json!({ "title": "\u{200b}" }))] })).is_err());
+    let titles = [json!(null), json!(""), json!("   ")];
+    for (title, (next, goes)) in titles.iter().flat_map(|title| [("Delete the cache", true), ("Delete the backups", false)].map(|next| (title, next))) {
+        let called = |text: &str| json!([row("r1", json!({ "title": title, "text": text }))]);
         team.sets("subagents", called("Delete the cache")).unwrap();
+        assert_eq!(team.shown().panels.unwrap()[0].rows[0].title, None, "{title}");
         let saw = team.rev();
         let Heard::Asks(ask, words, Some(token)) = team.presses(saw, json!({ "action": "stop" })) else { panic!() };
         assert!(words.contains("“Delete the cache”"), "{words}");
@@ -293,6 +297,9 @@ fn a_row_that_isnt_one_refuses_all_and_a_long_text_is_cut() {
         json!({ "actions": [action("a b", "A")] }),
         json!({ "actions": (0..7).map(|n| action(&n.to_string(), "A")).collect::<Vec<_>>() }),
         json!({ "details": { "skills": vec!["x"; 9] } }),
+        // Whoever presses it, or is asked, wouldn't know of what.
+        json!({ "title": null, "text": " ", "actions": null }),
+        json!({ "title": " ", "text": "", "opens": null }),
     ];
     for more in bad {
         assert_eq!(code(team.sets("subagents", json!([row("r0", json!({})), row("r1", more.clone())]))), ErrorCode::BadArguments, "{more}");
@@ -303,6 +310,9 @@ fn a_row_that_isnt_one_refuses_all_and_a_long_text_is_cut() {
         assert_eq!(code(team.sets("subagents", rows)), ErrorCode::BadArguments);
     }
     assert_eq!((code(team.sets("a b", json!([]))), team.rev()), (ErrorCode::BadArguments, rev), "the one before stays");
+    // (one that does nothing keeps two others apart)
+    team.sets("gaps", json!([{ "id": "gap", "text": "", "title": "", "actions": [] }])).unwrap();
+    team.agent("panel.remove", json!({ "panel": "gaps" })).unwrap();
 
     // What the agent's programs printed has their last lines, and no secrets. Where that is, only this machine is told.
     let output = (0..40).map(|n| format!("line {n}")).chain(["password=hunter2horse".into()]).collect::<Vec<_>>().join("\n");
@@ -314,6 +324,10 @@ fn a_row_that_isnt_one_refuses_all_and_a_long_text_is_cut() {
         let kept = team.shown().panels.unwrap()[1].rows[0].copy.clone().unwrap();
         assert_eq!((kept.as_str() == copy, kept.as_str().contains("hunter2horse")), (is_kept, false), "{kept}");
     }
+    // (what stands for a secret can be longer than that is)
+    team.sets("copies", copied(&format!("auth\":[{}]", "\"1\"".repeat(50)))).unwrap();
+    let kept = team.shown().panels.unwrap()[1].rows[0].copy.clone().unwrap();
+    assert!(kept.as_str().len() <= 160 && kept.as_str().ends_with('…') && !kept.as_str().contains("\"1\""), "{kept}");
     team.agent("panel.remove", json!({ "panel": "copies" })).unwrap();
     let mut browser = team.desk.browser();
     let mut plugin = team.desk.plugin("looks", deckhand_protocol::plugin::PluginCapability::ALL);

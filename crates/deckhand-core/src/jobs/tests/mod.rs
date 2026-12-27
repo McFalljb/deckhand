@@ -6,6 +6,8 @@ mod commands;
 mod corpus;
 mod desk;
 mod due;
+mod exec;
+mod handoff;
 mod judged;
 mod owners;
 mod reading;

@@ -297,8 +297,12 @@ pub fn open_handoff(cx: &mut Cx<'_>, project: Option<ProjectId>, folder: Place, 
     let mut wish = start::plain(launch::Owner::Tab(tab), agent, harness_id, by, (folder, project));
     wish.title = Some(activity::Title { text: clean_title, by_user: false });
     wish.chosen.model = model_name;
+    wish.size = Some(deckhand_holder_wire::launch::Size { columns: 80, rows: 24, width: 0, height: 0 });
     let start = start::Start { tab: Some(tab), agent, no: cx.unit(), by: Caller::Core {}, new: Some(Box::new(wish)), prompt: None, model: None, size: None, anew: false, again: false };
-    start.by_itself(cx)?;
+    if let Err(why) = start.by_itself(cx) {
+        let _ = close_handoff(cx, session);
+        return Err(why);
+    }
     Ok(HandoffSession { session, tab, agent })
 }
 

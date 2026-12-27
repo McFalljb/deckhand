@@ -2,10 +2,10 @@
 
 use deckhand_protocol::{
     caller::{Caller, Placement},
-    command::automation::{BrokenNote, CurrentRun, JobOfProject, JobOwner, JobRow, RunRow},
+    command::automation::{BrokenNote, CurrentRun, HandedOff, JobOfProject, JobOwner, JobRow, OpenedByRun, RunRow, RunStep},
     id::{JobId, RunId},
     number::Count,
-    text::{Line, Wall},
+    text::{Line, Text, Wall},
     view::{AttentionRow, AttentionView, JobsView, Mark, SettingsView},
 };
 
@@ -111,6 +111,7 @@ fn row(see: &See<'_>, places: &Places, id: &JobId, file: &Place, seen: &Seen) ->
     }
     let recent: Vec<_> = job.recent.iter().map(|it| if it.times > 1 { Line::cleaned(&format!("{} ×{}", it.line, it.times)) } else { it.line.clone() }).collect();
     let last = job.last.as_ref().and_then(|id| Some((id, model[Jobs].runs.get(id)?)));
+    let unread_count = model[Jobs].runs.iter().filter(|(_, r)| r.job == *id && matches!(r.phase, Phase::Ended(_)) && !r.read).count() as u32;
     let schedule = told(see, &told_of.schedule);
     JobRow {
         job: id.clone(),
@@ -120,16 +121,15 @@ fn row(see: &See<'_>, places: &Places, id: &JobId, file: &Place, seen: &Seen) ->
         enabled: note.enabled,
         paused: job.paused.is_some(),
         queued: waiting(model, id).is_some(),
-        // (what is unread, and marking it as read, comes with a run's report)
-        unread: Count::from(0),
+        unread: Count::from(unread_count),
         placement: Placement::Host,
         owner: whose.owner,
         owner_name,
         owner_folder: named.and_then(|it| see.host(&it.folder)),
         owner_unknown: whose.unknown.map(|_| true),
         next: job.next.map(|next| next.at),
-        last: last.and_then(|(id, run)| ended(see, id, run)),
-        current: current(model, id).and_then(|(id, run)| runs(id, run)),
+        last: last.and_then(|(id, run)| run_row_with_fallback(see, id, run, &job.last_opened)),
+        current: current(model, id).and_then(|(id, run)| current_row(see, id, run)),
         recent: (!recent.is_empty()).then(|| recent.iter().map(|line| told(see, line)).collect()),
         paused_why: job.paused.map(|pause| told(see, &pause.why)),
         broken: told_of.broken.map(|why| told(see, &why)),
@@ -140,31 +140,77 @@ fn row(see: &See<'_>, places: &Places, id: &JobId, file: &Place, seen: &Seen) ->
         note: (!note.is_broken()).then_some(told_of.note),
     }
 }
-fn runs(id: &RunId, run: &Run) -> Option<CurrentRun> {
+fn current_row(see: &See<'_>, id: &RunId, run: &Run) -> Option<CurrentRun> {
     let Phase::Runs { since } = run.phase else { return None };
-    Some(CurrentRun { run: id.clone(), started: since, turns: 0, scheduled: run.due, progress: None, output: None, agent: None })
+    let progress = run.progress.as_ref().map(|p| told(see, p));
+    let output = run.live_output.as_deref().and_then(|s| Text::new(see.line(&Words::new(s)).as_str()).ok());
+    Some(CurrentRun { run: id.clone(), started: since, turns: run.turns, scheduled: run.due, progress, output, agent: None })
 }
-fn ended(see: &See<'_>, id: &RunId, run: &Run) -> Option<RunRow> {
-    let Phase::Ended(End { at, since, status, why }) = &run.phase else { return None };
+pub(super) fn run_row(see: &See<'_>, id: &RunId, run: &Run) -> Option<RunRow> {
+    let fallback = see.model[Jobs].jobs.get(&run.job).map(|j| j.last_opened.as_slice()).unwrap_or(&[]);
+    run_row_with_fallback(see, id, run, fallback)
+}
+fn run_row_with_fallback(see: &See<'_>, id: &RunId, run: &Run, last_opened: &[state::OpenedRecord]) -> Option<RunRow> {
+    let (status, started, ended_at, end_why) = match &run.phase {
+        Phase::Ended(End { at, since, status, why }) => (*status, *since, Some(*at), why.as_ref()),
+        Phase::Runs { since } => (deckhand_protocol::command::automation::RunStatus::Running, *since, None, None),
+        Phase::Waits => return None,
+    };
     let cost = see.model[Jobs].spending.get(id).and_then(|spent| spent.usd).filter(|usd| *usd > 0.);
+    let headline = end_why.or(run.headline.as_ref()).map(|why| told(see, why));
+    let needs_you = (!run.needs_you.is_empty()).then(|| run.needs_you.iter().map(|line| told(see, line)).collect());
+    let handled = run.handled.then_some(true);
+    let turns = (run.turns > 0).then_some(run.turns);
+    let tokens = (run.tokens > 0).then(|| Count::new(run.tokens).unwrap_or(Count::MAX));
+    let blocked = (!run.blocked.is_empty()).then(|| {
+        run.blocked
+            .iter()
+            .map(|b| deckhand_protocol::command::automation::BlockedAction {
+                tool: told(see, &b.tool),
+                command: Text::new(see.line(&Words::new(b.command.as_str())).as_str()).unwrap_or_else(|_| b.command.clone()),
+                sha256: b.sha256,
+                folder: b.folder.clone().filter(|_| !see.is_elsewhere()),
+            })
+            .collect()
+    });
+    // Preserve previous opened-session links when nothing new opened in this run!
+    let opened_src = if !run.opened.is_empty() { run.opened.as_slice() } else { last_opened };
+    let opened = (!opened_src.is_empty()).then(|| {
+        opened_src.iter().map(|o| OpenedByRun { folder: o.folder.as_ref().and_then(|p| see.host(p)), project: o.project, session: o.session, conversation: o.conversation.clone() }).collect()
+    });
+    let handoff = (!run.handoff.is_empty()).then(|| {
+        run.handoff
+            .iter()
+            .map(|h| HandedOff {
+                key: told(see, &h.key),
+                status: h.status,
+                folder: told(see, &h.folder),
+                reason: h.reason.as_ref().map(|r| told(see, r)),
+                detail: h.detail.as_deref().and_then(|d| Text::new(see.line(&Words::new(d)).as_str()).ok()),
+                session: h.session,
+                conversation: h.conversation.clone(),
+            })
+            .collect()
+    });
+    let steps = (!run.steps.is_empty()).then(|| run.steps.iter().map(|s| RunStep { kind: s.kind, name: Line::cleaned(&s.name), seconds: s.seconds, status: s.status }).collect());
     Some(RunRow {
         run: id.clone(),
-        status: *status,
-        started: *since,
-        read: true,
+        status,
+        started,
+        read: run.read,
         scheduled: run.due,
-        ended: Some(*at),
-        headline: why.as_ref().map(|why| told(see, why)),
-        needs_you: None,
-        handled: None,
+        ended: ended_at,
+        headline,
+        needs_you,
+        handled,
         cost_usd: cost,
-        turns: None,
-        tokens: None,
-        exit: None,
-        blocked: None,
-        opened: None,
-        handoff: None,
-        steps: None,
+        turns,
+        tokens,
+        exit: run.exit,
+        blocked,
+        opened,
+        handoff,
+        steps,
         agent: None,
     })
 }

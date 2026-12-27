@@ -114,7 +114,11 @@ impl Room {
         self.passes(Duration::from_secs(11));
     }
     pub fn works(&mut self) {
-        while let Some(job) = ["Look {", "note "].into_iter().find(|job| self.desk.is_at_work(job)) {
+        while let Some(job) =
+            ["Look {", "note ", "WriteReport", "RemoveRunDirs", "WriteStepOutput", "WriteFallbackOutput", "ReadStepOutput", "WriteItemFile", "PrepareClone", "PublishClone", "CleanupClone"]
+                .into_iter()
+                .find(|job| self.desk.is_at_work(job))
+        {
             self.desk.works(job);
         }
     }

@@ -252,13 +252,13 @@ function panelGroup(view, cx, agent, panel) {
   const isShut = (/** @type {PanelRow} */ row) => folds.has(row.id) && (row.collapsed === true) !== view.has(`fold:${key}:${row.id}`);
   const shut = new Set(panel.rows.filter(isShut).map((row) => row.id));
   const rows = panel.rows.filter((row) => !shut.has(row.group));
-  const draw = (/** @type {PanelRow} */ row) => panelRow(view, cx, agent, panel.panel, row, folds.has(row.id) ? { shut: shut.has(row.id), key: `fold:${key}:${row.id}` } : undefined);
+  const draw = (/** @type {PanelRow} */ row) => panelRow(view, cx, agent, panel, row, folds.has(row.id) ? { shut: shut.has(row.id), key: `fold:${key}:${row.id}` } : undefined);
   return view.group(key, panel.title || panel.panel, panel.rows.filter((row) => !row.heading).length, some(view, key, rows, SHOWN, draw));
 }
 
-/** @param {Agent} agent @param {PanelRow} row @param {{ shut: boolean, key: string } | undefined} fold */
+/** @param {Agent} agent @param {AgentPanel} panel @param {PanelRow} row @param {{ shut: boolean, key: string } | undefined} fold */
 function panelRow(view, cx, agent, panel, row, fold) {
-  const key = `${agent.tab}:${panel}:${row.id}`;
+  const key = `${agent.tab}:${panel.panel}:${row.id}`;
   const facts = factsOf(row);
   const actions = actionsOf(row);
   const opens = !fold && (facts.length > 0 || actions.length > 0 || Boolean(row.copy || row.details?.task || row.details?.output));
@@ -281,9 +281,9 @@ function panelRow(view, cx, agent, panel, row, fold) {
 /** @type {Partial<Record<Tone, "success" | "warning" | "danger">>} */
 const METERS = { success: "success", warning: "warning", danger: "danger" };
 
-/** What a row says and does once it is opened. @param {Agent} agent @param {PanelRow} row @param {ReturnType<typeof actionsOf>} actions */
+/** What a row says and does once it is opened. @param {Agent} agent @param {AgentPanel} panel @param {PanelRow} row @param {ReturnType<typeof actionsOf>} actions */
 function opened(view, agent, panel, key, row, facts, actions) {
-  const act = (action, more = {}) => /** @type {const} */ ({ type: "panel.action", agent: agent.shows.agent, panel, row: row.id, ...(action.id && { action: action.id }), ...more });
+  const act = (action, more = {}) => /** @type {const} */ ({ type: "panel.action", agent: agent.shows.agent, panel: panel.panel, rev: panel.rev, row: row.id, ...(action.id && { action: action.id }), ...more });
   const text = (title, value) => Stack.new().spacing("xxs").child(Text.new(title).size("sm").ink("muted")).child(Text.new(ending(value)).size("sm").mono().wrap());
   const off = !view.may("panel.action");
   const { task, output } = row.details ?? {};

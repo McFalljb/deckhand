@@ -18,7 +18,7 @@ const tab = (id: string, title: string, shows: object) => ({ [id]: { tab: id, se
 const project = (id: string, name: string) => ({ [id]: { project: id, name, folder: `/code/${name}`, repository: true, temporary: false, ...quiet } });
 export const agent = (id: string, more: object = {}) => ({ [id]: { agent: id, harness: "pi", role: "tab_agent", activity: { state: "idle" }, placement: "host", confinement: "none", ...more } });
 export const proposal = (id: string, summary: string, more: object = {}) => ({ proposal: id, kind: "customization", summary, at: NOW, scope: { all: true }, ...more });
-export const skill = (name: string, more: object = {}) => ({ skill: name, description: "", version: 1, status: "active", by_agent: true, locked: false, pinned: false, uses: 0, atlas_may_change: true, scope: { all: true }, files: { count: 0, bytes: 0, trusted: true, changed: false }, ...more });
+export const skill = (name: string, more: object = {}) => ({ skill: name, description: "", version: 1, status: "active", origin: "user", by_agent: true, locked: false, pinned: false, uses: 0, atlas_may_change: true, scope: { all: true }, files: { count: 0, bytes: 0, trusted: true, changed: false }, ...more });
 export const mod = (id: string, state: string, more: object = {}) => ({ [id]: { about: { plugin: id, name: id, version: "1", state, package: "ab".repeat(32), capabilities: [], errors: 0, ...more }, shown: { bars: [], styles: [], actions: [] }, data: {} } });
 export const HASH = "cd".repeat(32);
 
@@ -37,7 +37,7 @@ export const SEEN = {
   attention: { rows: [], proposals: 6, mail: 0 },
   library: {
     skills: [skill("notes", { status: "draft", version: 2, description: "Writes notes" }), skill("bench", { version: 4, path: "/me/skills/bench/SKILL.md", files: { count: 2, bytes: 90, trusted: false, changed: true, hash: HASH } }), skill("old", { status: "archived", files: { count: 1, bytes: 1, trusted: false, changed: false } })],
-    profiles: [], native: [], loading: false,
+    profiles: [], native: [], refreshing: false,
   },
   plugins: { ...mod("tidy", "waiting_for_review", { name: "Tidy", asks_for: ["exec"] }), ...mod("off", "disabled") },
   tools: { place: { default: true }, harnesses: [{ harness: "claude", name: "Claude Code", installed: true, can: {}, isolation: "no", terminals: true }], tools: [], managed_only: { everywhere: false, here: "inherit", on: false }, instruction_files: [], templates: [], links: [] },

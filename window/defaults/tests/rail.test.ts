@@ -9,7 +9,7 @@ const NOTICES = [
 ];
 const asked = (item: string, state: object) => ({ asked: { item, question: "?" }, rev: 1, state, free_text: true });
 const task = (n: number, kind: string, more: object = {}) => ({ task: `task_${n}`, kind, title: `t${n}`, started: 1, ...more });
-const SHOWS = { action_items: [asked("q", { state: "open" }), asked("p", { state: "answered", chosen: [], text: "Yes" })], todos: [{ text: "Write", state: "pending" }, { text: "Read", state: "done" }] };
+const SHOWS = { action_items: [asked("q", { state: "open" }), asked("p", { state: "answered", rev: 1, chosen: [], text: "Yes" })], todos: [{ text: "Write", state: "pending" }, { text: "Read", state: "done" }] };
 const DONE = { result: "done", warnings: [] };
 const TASKS = [task(1, "subagent"), task(2, "subagent", { agent: "agt_91" }), task(3, "subagent", { ended: 2, outcome: DONE }), task(4, "command"), task(5, "command", { ended: 2, exit: { code: 0 } })];
 const SHUT = {

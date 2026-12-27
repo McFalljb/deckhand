@@ -789,7 +789,7 @@ impl Surfaces {
         };
         // (`file.show` has no column)
         let whose = line.zip(number(at.and_then(|at| at.column))).map_or(Whose::Click, |(line, column)| Whose::Place(key, line, column));
-        self.live.to_core.asks(Some(key), whose, FileShow { path, line, anchor, session: self.session_of(key.tab) });
+        self.live.to_core.asks(Some(key), whose, FileShow { path, line, anchor, session: self.session_of(key.tab), press: None });
     }
 
     fn show_link_menu(&mut self, key: Key, link: &LinkTarget, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {

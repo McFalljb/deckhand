@@ -299,9 +299,9 @@ describe("Inbox", () => {
 
   test("not read, not readable, and nothing there are three things", async () => {
     core.on("agent.rule.list", () => refuse("internal"));
-    await open("inbox", { atlas: undefined, library: { loading: true }, plugins: undefined, attention: undefined, settings: undefined });
+    await open("inbox", { atlas: undefined, library: { refreshing: true }, plugins: undefined, attention: undefined, settings: undefined });
     expect([says("Not read yet: proposals, skills, mods."), texts().includes("Nothing waits for you"), control("atlas-restart"), texts().filter((text) => text === "Not read yet").length]).toEqual([true, false, undefined, 2]);
-    const none = { atlas: { proposals: [] }, library: { skills: [], loading: false }, plugins: undefined, attention: { proposals: 0 } };
+    const none = { atlas: { proposals: [] }, library: { skills: [], refreshing: false }, plugins: undefined, attention: { proposals: 0 } };
     await open("inbox", { ...none, atlas: { proposals: [], proposals_problem: "proposals.json is cut off." } });
     expect([texts().includes("The proposals could not be read: proposals.json is cut off."), texts().includes("Nothing waits for you")]).toEqual([true, false]);
     core.on("agent.rule.list", () => refuse("internal", "It broke."));

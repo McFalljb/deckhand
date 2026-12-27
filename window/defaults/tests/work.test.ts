@@ -19,12 +19,12 @@ const on = (id: string, name: string) => box(id).calls.find((call) => call.name 
 /** What of the old core, or of what no panel may send, a script has. */
 function faults(source: string): string[] {
   const code = source.replace(/\/\*[^]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "");
-  const slices = readFileSync(`${ROOT}lib/store.d.ts`, "utf8").match(/export interface ViewSlices \{([^}]*)\}/)![1].match(/\w+(?=:)/g)!;
+  const slices = ["desk", "sessions", "projects", "settings", "navigation", "jobs", "atlas", "notifications", "status", "usage", "tabs", "panes", "agents", "files", "docs", "mods"];
   const types = [...code.matchAll(/\btype:\s*([^,}]*)/g)].flatMap(([, given]) => [...given.matchAll(/"([\w.]+)"/g)].map(([, type]) => type));
   return [
     ...types.filter((type) => !CAN.includes(type)).map((type) => (NEVER.has(type) ? `never from a panel: ${type}` : `no command: ${type}`)),
     ...[...code.matchAll(/["']([a-z]+(?:\.[a-z_]+)+)["']/g)].map(([, name]) => name).filter((name) => NEVER.has(name)).map((name) => `names ${name}`),
-    ...[...code.matchAll(new RegExp(`\\b(?:s|state|getState\\(\\))\\??\\.(${[...slices, "tabs", "panes", "agents", "files", "docs", "mods"].join("|")})\\b`, "g"))].map(([read]) => `reads ${read}`),
+    ...[...code.matchAll(new RegExp(`\\b(?:s|state|getState\\(\\))\\??\\.(${slices.join("|")})\\b`, "g"))].map(([read]) => `reads ${read}`),
     ...[...code.matchAll(/\{([^{}]*)\}\s*=\s*(?:s|state|store\.getState\(\))\s*[;,]/g)].filter(([, names]) => names.split(",").some((name) => !["views", "ui"].includes(name.split(":")[0].trim()))).map(([taken]) => `takes ${taken}`),
     ...[...code.matchAll(/\b(tab_id|created_id|needs_confirmation|comments_ask|pi_session_id|main_tab|current_session)\b/g)].map(([, name]) => `the old core's ${name}`),
   ];

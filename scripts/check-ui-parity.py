@@ -184,12 +184,22 @@ ALLOWED: dict[str, str] = {
     "subagent_profiles_get": "agent.profile.list.",
     "subagents_adopt_all": "agent.profile.adopt, with all of them as which.",
     "app_declared": "app.list.",
+    "claude_held": "agent.held.",
     "claude_reload_later": "agent.reload_later.",
     "claude_restart": "agent.restart, or agent.resume once it ended.",
+    "claude_restart_changed": "agent.restart, with which.kind = changed or all.",
+    "claude_status_dismiss": "agent.dismiss_banner.",
+    "comments_ask_cancel": "The close prompt is the panel's own; canceling closes it without a command.",
+    "notifications_mark_read": "notice.mark_read.",
     "pi_reload": "agent.reload.",
+    "pi_reload_all": "agent.reload, with which.kind = all.",
     "pi_reload_later": "agent.reload_later.",
     "pi_restart": "agent.restart, or agent.resume once it ended.",
+    "pi_restart_updated": "agent.restart, with which.kind = changed.",
+    "set_home": "atlas.show.",
     "set_split": "pane.resize.",
+    "show_file": "file.open.",
+    "show_no_session": "session.show_none.",
 }
 
 

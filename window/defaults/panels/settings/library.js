@@ -178,7 +178,7 @@ function profilesOf(v) {
 /** Why a list of a kind has nothing: it is not known yet, or could not be read. "" when it is known. @param {Settings} v @param {number} kind */
 function unknown(v, kind) {
   const { library } = v.views;
-  if (kind >= MCP_KIND) return !library ? "Not read yet" : library.loading && library.native.length === 0 ? "Reading them…" : "";
+  if (kind >= MCP_KIND) return !library ? "Not read yet" : library.refreshing && library.native.length === 0 ? "Reading them…" : "";
   if (!v.kit) return v.views.offline ? "Not read yet" : "Reading them…";
   return v.kit.error || (v.kit.tools?.length === 0 && v.views.tools?.problem) || "";
 }

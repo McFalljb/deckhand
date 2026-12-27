@@ -106,7 +106,7 @@ const holds = (more: object, id = "tab_1", of = "agt_1") => tab(id, { kind: "age
 const item = ({ asked = {}, ...more }: any = {}) => ({ asked: { item: "q", question: "Which one?", options: [{ label: "A" }, { label: "B" }], ...asked }, rev: 2, state: { state: "open" }, free_text: false, ...more });
 /** What is seen when an agent asks. */
 const asked = (more: object, shows: object = {}) => ({ tabs: holds({ action_items: [item(more)], ...shows }) });
-const waits = (chosen: string[], text: string | undefined, more: any = {}) => asked({ free_text: true, ...more, state: { state: "answered", chosen, ...(text !== undefined && { text }), ...more.state } });
+const waits = (chosen: string[], text: string | undefined, more: any = {}) => asked({ free_text: true, ...more, state: { state: "answered", rev: 1, chosen, ...(text !== undefined && { text }), ...more.state } });
 const answered = { type: "action_item.answer", agent: "agt_1", item: "q", rev: 2 };
 const Q = "agt_1-q-2";
 const checked = (kind: string, how: string) => [0, 1].map((i) => last(control(`${kind}-${Q}-${i}`), how));
@@ -159,7 +159,7 @@ describe("the session on screen", () => {
     expect(checked("answer", "selected")).toEqual([false, true]);
     expect(await write(`write-item-${Q}`, "for now")).toEqual([{ ...answered, chosen: [1], text: "for now" }]);
     // the core says what was chosen by its words, and two can say the same
-    expect(model.answerOf(item({ asked: { options: [{ label: "A" }, { label: "A" }, { label: "B" }] }, state: { state: "answered", chosen: ["A", "B", "A"] } }))).toEqual({ chosen: new Set([0, 2, 1]), text: "", whole: true });
+    expect(model.answerOf(item({ asked: { options: [{ label: "A" }, { label: "A" }, { label: "B" }] }, state: { state: "answered", rev: 1, chosen: ["A", "B", "A"] } }))).toEqual({ chosen: new Set([0, 2, 1]), text: "", whole: true });
   });
 
   test("a choice on a queued answer goes with the note written before", async () => {
@@ -283,7 +283,7 @@ describe("the session on screen", () => {
     expect(toasts).toEqual(["It is sent later: its agent gets it when its turn ends"]);
     expect(said()).toEqual(expect.arrayContaining(["Queued", "Edit answer…", "The agent has not received this answer yet. Answer again to change it."]));
     await start(asked({}, { held_why: "parked" }));
-    core.on("action_item.answer", () => (core.show({ tabs: asked({ state: { state: "answered", chosen: ["A"] } }, { held_why: "parked" }).tabs } as any), {}));
+    core.on("action_item.answer", () => (core.show({ tabs: asked({ state: { state: "answered", rev: 1, chosen: ["A"] } }, { held_why: "parked" }).tabs } as any), {}));
     await press(`answer-${Q}-0`);
     expect(toasts).toEqual(["It is sent later: its quota ran out"]);
     // the core ended in the middle of it
@@ -316,7 +316,7 @@ describe("the session on screen", () => {
       { id: "h", text: "Checks", heading: true, collapsed: true }, { id: "x", text: "Hidden", group: "h" },
       { id: "1", text: "lint", title: "Lint", badge: "red", tone: "danger", progress: 40, cost: "$0.42", copy: "npm run lint", opens: true, chips: [{ label: "fast" }], actions: [{ id: "fix", label: "Fix", asks_first: true }, { id: "tell", label: "Tell", prompt: "What?" }], details: { task: "Lint it", output: "3 errors", exit: { code: 1 }, skills: ["js"], tokens_in: 12_000, tokens_out: 950, context_used: 100_000, context_window: 200_000, worktree: "/w" } },
     ];
-    await start({ tabs: holds({ panels: [{ panel: "checks", title: "Checks", rows }] }) });
+    await start({ tabs: holds({ panels: [{ panel: "checks", rev: 1, title: "Checks", rows }] }) });
     expect(said()).toEqual(expect.arrayContaining(["Checks", "Lint", "red"]));
     expect([said().includes("Hidden"), named("Section").map((one) => last(one, "count"))]).toEqual([false, [2]]);
     await pick("Checks");
@@ -324,7 +324,7 @@ describe("the session on screen", () => {
     await pick("Lint");
     expect(facts()).toEqual({ Details: "fast", Context: "100k of 200k tokens · 50%", Tokens: "12k in · 950 out", Cost: "$0.42", Skills: "js", Folder: "/w", "Exit code": "1" });
     expect(said()).toEqual(expect.arrayContaining(["Lint it", "3 errors", "Fix…"]));
-    const act = { type: "panel.action", agent: "agt_1", panel: "checks", row: "1" };
+    const act = { type: "panel.action", agent: "agt_1", panel: "checks", rev: 1, row: "1" };
     core.on("panel.action", ({ action }) => (action ? {} : { tab: "tab_7" }));
     const id = "row-tab_1:checks:1-";
     expect(await press(`${id}fix`)).toEqual([{ ...act, action: "fix" }]);
@@ -532,7 +532,7 @@ describe("the session on screen", () => {
 const FULL = {
   ...asked({ free_text: true, asked: { several: true } }, {
     action_items: [item({ free_text: true, asked: { several: true } }), item({ asked: { item: "p" } })], todos: [{ text: "a", state: "done" }, { text: "b", state: "pending" }],
-    panels: [{ panel: "todos", title: "Own", rows: [{ id: "1", text: "a", opens: true, copy: "a" }, { id: "2", text: "b", badge: "x", actions: [{ id: "stop", label: "Stop", tone: "danger" }, { id: "say", label: "Say", prompt: "?" }] }] }],
+    panels: [{ panel: "todos", rev: 1, title: "Own", rows: [{ id: "1", text: "a", opens: true, copy: "a" }, { id: "2", text: "b", badge: "x", actions: [{ id: "stop", label: "Stop", tone: "danger" }, { id: "say", label: "Say", prompt: "?" }] }] }],
   }),
   agents: { ...agent("agt_1", { tasks: [1, 2, 3, 4].map((n) => ({ task: `task_${n}`, kind: n === 4 ? "command" : "subagent", title: `T${n}`, started: 1, ...(n === 1 && { agent: "agt_2" }) })) }), ...agent("agt_2", { parent: "agt_1", harness: "pi", tab: "tab_8", activity: { state: "working" } }), ...agent("agt_3", { parent: "agt_1" }) },
 };

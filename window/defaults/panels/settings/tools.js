@@ -61,9 +61,9 @@ function reading(v) {
 }
 
 /** Why it is not known which skills, subagents and servers there are; "" when it is. @param {Settings} v @param {unknown[]} [list] */
-const unread = ({ views: { library } }, list = []) => (!library ? "Not read yet" : library.loading && list.length === 0 ? "Reading them…" : "");
+const unread = ({ views: { library } }, list = []) => (!library ? "Not read yet" : library.refreshing && list.length === 0 ? "Reading them…" : "");
 /** Whether all of them are known, as they are now: nothing is done to all of them before that. @param {Settings} v */
-const settled = ({ views: { library } }) => library?.loading === false;
+const settled = ({ views: { library } }) => library?.refreshing === false;
 
 // ---- finding one ----
 

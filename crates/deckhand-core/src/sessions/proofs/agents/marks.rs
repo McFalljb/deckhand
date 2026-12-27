@@ -425,7 +425,7 @@ fn the_bell_knows_which_conversation_they_see() {
     hand.turn(its.agent, false);
     rings(&mut hand);
     assert_eq!(unread(&mut hand), (1, 1));
-    let conversation = Some(ConversationFact { conversation: other.clone(), file: None, folder: None, resumed: None, permission_mode: None });
+    let conversation = Some(ConversationFact { conversation: other.clone(), file: None, folder: None, resumed: None, permission_mode: None, position: None });
     let child = hand.child(its.agent);
     hand.desk.does(|cx| drop(activity::saw(cx, its.agent, child, deckhand_protocol::activity::Seen { began: None, conversation, facts: vec![] }).unwrap()));
     assert_eq!(unread(&mut hand), (1, 0));

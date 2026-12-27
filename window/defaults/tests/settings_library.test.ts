@@ -50,10 +50,10 @@ const CHOICES = [{ tool: "skill:review", set: "on" }, { tool: "extension:x", set
 const SETUPS = [{ template: "tpl_1", rev: 3, name: "Reviewer", harness: "antigravity", model: "opus", choices: CHOICES }, { template: "tpl_2", rev: 1, name: "Plain", harness: "pi", choices: [] }];
 const LINK = { place: { project: "prj_2" }, template: "tpl_1", applied_rev: 2, applied: ["skill:review"], blocked: ["extension:x"], overridden: [], changes: [{ tool: "extension:x", set: "off", why_not: "policy" }] };
 const TOOLS_VIEW = { place: { project: "prj_1" }, harnesses: [], tools: [], managed_only: { everywhere: false, here: "inherit", on: false }, instruction_files: [{ name: "AGENTS.md", there: true, path: "/code/one/AGENTS.md" }, { name: "CLAUDE.md", there: false, path: "/code/one/CLAUDE.md" }], templates: SETUPS, links: [LINK] };
-const skill = (id: string, more: object = {}) => ({ skill: id, description: `Does ${id}`, version: 3, status: "active", by_agent: false, locked: false, pinned: false, uses: 0, files: { count: 0, bytes: 0, trusted: true, changed: false }, atlas_may_change: false, scope: { all: true }, path: `/s/${id}/SKILL.md`, ...more });
-const profile = (role: string, more: object = {}) => ({ role, scope: { kind: "everywhere" }, builtin: false, customized: false, read_only: false, fields: { description: `Is ${role}` }, tokens: 10, path: `/a/${role}.md`, hash: H("d"), ...more });
+const skill = (id: string, more: object = {}) => ({ skill: id, description: `Does ${id}`, version: 3, status: "active", origin: "user", by_agent: false, locked: false, pinned: false, uses: 0, files: { count: 0, bytes: 0, trusted: true, changed: false }, atlas_may_change: false, scope: { all: true }, path: `/s/${id}/SKILL.md`, ...more });
+const profile = (role: string, more: object = {}) => ({ role, scope: { kind: "everywhere" }, builtin: false, customized: false, read_only: false, fields: { description: `Is ${role}` }, tokens: 10, path: `/a/${role}.md`, hash: H("d"), problems: [], ...more });
 const native = (kind: string, name: string, more: object = {}) => ({ kind, name, harness: "claude", in_deckhand: false, can_archive: false, ...more });
-const LIBRARY = { skills: [skill("review"), skill("draft")], profiles: [profile("worker", { builtin: true, customized: true }), profile("mine", { builtin: true })], native: [native("mcp_server", "docs", { path: "/n/.claude.json" }), native("plugin", "lint", { on: false }), native("plugin", "odd")], loading: false };
+const LIBRARY = { skills: [skill("review"), skill("draft")], profiles: [profile("worker", { builtin: true, customized: true }), profile("mine", { builtin: true })], native: [native("mcp_server", "docs", { path: "/n/.claude.json" }), native("plugin", "lint", { on: false }), native("plugin", "odd")], refreshing: false };
 const CAN = ["agent.extension", "file.create", "library.tool_activate", "library.tool_policy", "library.instructions_set", "library.instructions_adopt", "library.instruction_plan", "library.instruction_apply", "library.template_save", "library.template_apply", "library.template_sync", "library.template_unlink", "library.adoption_restore", "library.adoption_purge", "agent.profile.list", "agent.profile.set", "ledger.undo"];
 /** What anyone may who sees the pages: a command that isn't in `actions` never leaves the window. */
 const LOOKS = ["view.focus", "agent.rule.list", "agent.start", "grant.list", "ledger.list", "file.open", "library.tools", "library.instructions", "library.adoptions"];
@@ -706,7 +706,7 @@ describe("the pages", () => {
     expect([named("EmptyState")[0].args[0], labels().includes("Skills")]).toEqual(["No skills", true]);
     await go("Plugins");
     expect(named("EmptyState")[0].args[0]).toBe("No plugins");
-    show({ library: { ...LIBRARY, native: [], loading: true } });
+    show({ library: { ...LIBRARY, native: [], refreshing: true } });
     await settle();
     expect(last(named("EmptyState")[0], "description")).toBe("Reading them…");
     await setups("prj_1");

@@ -22,7 +22,7 @@ const BOTH: &[&dyn Harness] = &[&NAMES, &SILENT];
 static CAST: Cast = Cast {
     is_on: policy::testing::is_on,
     at_the_end: policy::testing::check_all,
-    ..cast!(Settings, Policy, Terminals, Launches, Activity, Harnesses, Script, Somebody; activity::AllAbove::new(&[], &[], &[]), AllAbove::new(BOTH))
+    ..cast!(Settings, Policy, Terminals, Launches, Activity, Harnesses, Script, Somebody; activity::AllAbove::new(&[], &[], &[], &[]), AllAbove::new(BOTH))
 };
 deckhand_engine::desk!(CAST);
 impl Desk {

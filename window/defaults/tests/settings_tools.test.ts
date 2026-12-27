@@ -9,8 +9,8 @@ const { index, TABS } = model;
 
 const H = (letter: string) => letter.repeat(64);
 const files = (more: object = {}) => ({ count: 1, bytes: 9, trusted: true, changed: false, hash: H("f"), ...more });
-const skill = (id: string, more: object = {}) => ({ skill: id, description: `Does ${id}`, version: 3, status: "active", by_agent: false, locked: false, pinned: false, uses: 0, files: files(), atlas_may_change: false, scope: { all: true }, path: `/s/${id}/SKILL.md`, hash: H("a"), ...more }) as SkillRow;
-const profile = (role: string, more: object = {}) => ({ role, scope: { kind: "everywhere" }, builtin: false, customized: false, read_only: false, fields: { description: `Is ${role}` }, tokens: 10, path: `/a/${role}.md`, hash: H("d"), ...more }) as ProfileRow;
+const skill = (id: string, more: object = {}) => ({ skill: id, description: `Does ${id}`, version: 3, status: "active", origin: "user", by_agent: false, locked: false, pinned: false, uses: 0, files: files(), atlas_may_change: false, scope: { all: true }, path: `/s/${id}/SKILL.md`, hash: H("a"), ...more }) as SkillRow;
+const profile = (role: string, more: object = {}) => ({ role, scope: { kind: "everywhere" }, builtin: false, customized: false, read_only: false, fields: { description: `Is ${role}` }, tokens: 10, path: `/a/${role}.md`, hash: H("d"), problems: [], ...more }) as ProfileRow;
 const native = (kind: string, name: string, more: object = {}) => ({ kind, name, harness: "claude", in_deckhand: false, can_archive: true, path: `/n/${name}.md`, ...more }) as NativeRow;
 const mod = (id: string, state: string, more: object = {}) => ({ [id]: { about: { plugin: id, name: id.toUpperCase(), version: "1", state, package: H("1"), capabilities: ["display"], errors: 0, ...more }, shown: { bars: [], styles: [], actions: [] }, data: {} } });
 const LIBRARY = {
@@ -20,7 +20,7 @@ const LIBRARY = {
     profile("mine", { scope: { kind: "project", project: "prj_1" }, shadowed_by: [{ harness: "pi", wins: true }] }), profile("gone", { archived: 1000 }), profile("fixed", { read_only: true }),
   ],
   native: [native("skill", "own"), native("skill", "review", { in_deckhand: true, links: ["/l/review"] }), native("agent_profile", "Helper Two"), native("agent_profile", "worker", { in_deckhand: true, can_archive: false }), native("mcp_server", "docs", { transport: "stdio" }), native("plugin", "lint", { on: true }), native("plugin", "odd")],
-  loading: false,
+  refreshing: false,
 };
 const PLUGINS = { ...mod("m", "waiting_for_review", { asks_for: ["exec"], can_revert: true }), ...mod("n", "running"), ...mod("o", "disabled"), ...mod("p", "quarantined"), ...mod("q@00000000000000a2", "running"), ...mod("r", "running", { archived: true }) };
 const TOOL = { on: true, managed: true, locked: false, state: "loaded", everywhere: "on", here: "inherit", applies: "live" };
@@ -507,18 +507,18 @@ describe("what is not known, and who may", () => {
     const empty = { skills: [], profiles: [], native: [] };
     for (const [place, none] of [["Skills & prompts", "No skills yet."], ["Subagents", "None yet."], ["MCP servers", "None."], ["Extensions & plugins", "None installed."]]) {
       const at = `tools/${place}`;
-      expect([place, (await says(at, { library: undefined })).includes("Not read yet"), (await says(at, { library: { ...empty, loading: true } })).includes("Reading them…"), await says(at, { library: { ...empty, loading: false } })]).toEqual([place, true, true, place === "MCP servers" ? [none, none] : [none]]);
+      expect([place, (await says(at, { library: undefined })).includes("Not read yet"), (await says(at, { library: { ...empty, refreshing: true } })).includes("Reading them…"), await says(at, { library: { ...empty, refreshing: false } })]).toEqual([place, true, true, place === "MCP servers" ? [none, none] : [none]]);
     }
     expect([await says("tools/Mods", { plugins: undefined }), await says("tools/Mods", { plugins: {} })]).toEqual([["Not read yet"], ["No mods installed."]]);
     for (const place of ["tools/Skills & prompts", "tools/Subagents"]) {
       const shown = async (views: object) => (await begin(views), await open(place), ids().filter((id) => BULK.includes(id) && !off(id)));
-      expect([(await shown({})).length > 0, await shown({ library: undefined }), await shown({ library: { ...LIBRARY, loading: true } })]).toEqual([true, [], []]);
+      expect([(await shown({})).length > 0, await shown({ library: undefined }), await shown({ library: { ...LIBRARY, refreshing: true } })]).toEqual([true, [], []]);
     }
     // what is asked about all goes nowhere when they are read anew under it
     await begin();
     await open("tools");
     await press("skills-trust-all");
-    await library({ loading: true });
+    await library({ refreshing: true });
     expect(blocked()).toBe(true);
   });
 
@@ -793,9 +793,9 @@ describe("the whole page", () => {
     await open("tools");
     await press("skills-adopt-all");
     expect(blocked()).toBe(false);
-    await library({ loading: true });
+    await library({ refreshing: true });
     expect(blocked()).toBe(true);
-    await library({ loading: false });
+    await library({ refreshing: false });
     expect(blocked()).toBe(false);
     view.dialog.close();
     await open("tools/Subagents");

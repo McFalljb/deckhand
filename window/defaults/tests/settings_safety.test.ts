@@ -129,6 +129,16 @@ describe("the presets", () => {
     expect([question()[1], lost()]).toEqual(["Balanced for all agents in One?", "Atlas (Reach: This Mac, Files: Ask, Delete: Allow); Jobs (Free)"]);
     await sure();
     expect(changes()).toEqual([set({ kind: "preset", preset: "balanced" }, { project: "prj_1" })]);
+    // an explicit project override that happens to match the base preset is still reported when choosing another preset
+    await begin(chose({ everywhere: having(preset("balanced"), { kind: "act", role: "atlas", act: "delete", decision: "allow" }), projects: { prj_1: [{ kind: "act", role: "atlas", act: "delete", decision: "ask" }] } }));
+    await ruled("prj_1");
+    await card("Free");
+    expect(lost()).toBe("Atlas (Delete: Ask)");
+    // if policy changes while the confirmation stays open, the loss list reflects current state
+    show(chose({ everywhere: preset("free"), projects: { prj_1: [] } }));
+    await settle();
+    expect(lost()).toBe("none");
+    await no();
   });
 
   test("Custom is what was chosen and no fourth of them, and Sandboxed is nowhere", async () => {
@@ -174,7 +184,7 @@ describe("what is changed", () => {
         ]);
       }
     }
-  }, 5000);
+  });
 
   test("scripts belong to no project, and the token is only copied", async () => {
     await open("safety");
@@ -182,6 +192,13 @@ describe("what is changed", () => {
     await choose("script-act-delete-pick", "Allow");
     await press("control-token-copy");
     expect([changes(), toasts]).toEqual([[set({ kind: "script", act: "delete", decision: "allow" }), { type: "token.copy_control" }], [["Copied", "success"]]]);
+    // copying the control token alone does not wipe an existing undo target
+    core.on("agent.configure", () => (show({ atlas: { last_change: "chg_41" } }), { change: "chg_41" }));
+    view.do(cx, { type: "agent.configure", harness: "pi", set: { kind: "flags" }, place: EVERY });
+    await settle();
+    expect([view.undoable, view.lastChange]).toEqual([true, "chg_41"]);
+    await press("control-token-copy");
+    expect([view.undoable, view.lastChange]).toEqual([true, "chg_41"]);
     await ruled("prj_1");
     expect(ids().filter((id) => /script|token/.test(id))).toEqual([]);
   });
@@ -263,19 +280,31 @@ describe("what is changed", () => {
 
 describe("agent access", () => {
   test("a grant is for the project on screen until another is chosen, and for none when that goes", async () => {
-    show({ sessions: { ses_1: { ...(SEEN.sessions as any).ses_1, project: "prj_2" } } });
+    show({
+      sessions: { ses_1: { ...(SEEN.sessions as any).ses_1, project: "prj_2" } },
+      projects: {
+        prj_1: { ...(SEEN.projects as any).prj_1, name: "Same", folder: "/w/first" },
+        prj_2: { ...(SEEN.projects as any).prj_2, name: "Same", folder: "/w/second" },
+      },
+    });
     await open("safety/Agent access");
     await press("grant-add");
+    expect(view.form.fields.find((one: any) => one.key === "project").options).toEqual([["", "Choose a project…"], ["prj_1", "Same · /w/first"], ["prj_2", "Same · /w/second"]]);
     expect([field("project").value(), view.missing()]).toEqual(["prj_2", "It may change: tick one or more."]); // not the first there is
     field("actions").set_value("skill\nmemory");
+    field("targets").set_value("project:prj_2");
+    expect(view.missing()).toBe("Name at least one item, such as skill:tidy.");
+    field("targets").set_value("tidy");
+    expect(view.missing()).toBe("Each target is kind:name, such as skill:tidy.");
+    field("targets").set_value("skill:tidy, memory:notes");
     show({ projects: { prj_2: undefined } });
     await settle();
     await fill({});
     expect([view.missing(), changes()]).toEqual(["That project is gone: choose another.", []]);
     await fill({ project: "prj_1" });
-    expect(changes()).toEqual([{ type: "grant.create", harness: "pi", profile: "default", actions: ["skill", "memory"], targets: ["project:prj_1"], lasts: "until_revoked" }]);
+    expect(changes()).toEqual([{ type: "grant.create", harness: "pi", profile: "default", actions: ["skill", "memory"], targets: ["project:prj_1", "skill:tidy", "memory:notes"], lasts: "until_revoked" }]);
     expect(view.dialog.is_open()).toBe(false);
-    await does("safety/Agent access", async () => (await press("grant-add"), await fill({ harness: "antigravity", project: "prj_1", actions: "theme", lasts: "once" })), { type: "grant.create", harness: "antigravity", profile: "default", actions: ["theme"], targets: ["project:prj_1"], lasts: "once" });
+    await does("safety/Agent access", async () => (await press("grant-add"), await fill({ harness: "antigravity", project: "prj_1", actions: "theme", targets: "theme:midnight", lasts: "once" })), { type: "grant.create", harness: "antigravity", profile: "default", actions: ["theme"], targets: ["project:prj_1", "theme:midnight"], lasts: "once" });
   });
 
   test("what an agent may change is named, as the core names it", async () => {
@@ -383,13 +412,33 @@ describe("what lifts a refusal", () => {
       [{ kind: "policy", change: { kind: "script", act: "delete", decision: "allow" }, place: EVERY }, "Scripts · Delete: Allow, in every project", set({ kind: "script", act: "delete", decision: "allow" })],
       ...["plugin.set_enabled", "memory.set_enabled", "web.set_access", "machine.set_enabled"].map((command): [SettingRef, string, object] => [{ kind: "switch", command: command as "web.set_access" }, "turn on “", { type: command, on: true }]),
     ];
+    const placeKey = (place: Place) => ("project" in place ? place.project : "*");
+    const satisfied = (ref: SettingRef, policies: Record<string, Policy>, switches: Record<string, boolean>) => {
+      if (ref.kind === "switch") return switches[ref.command] === true;
+      if (ref.kind !== "policy") return false;
+      const p = policies[placeKey(ref.place)];
+      if (!p) return false;
+      const c = ref.change;
+      if (c.kind === "preset") return c.role ? Bun.deepEquals(p.roles[c.role], preset(c.preset).roles[c.role]) : Bun.deepEquals(p, preset(c.preset));
+      if (c.kind === "script") return p.scripts.acts[c.act] === c.decision;
+      if (c.kind === "capability") return p.roles[c.role]?.capabilities[c.capability] === c.decision;
+      if (c.kind === "act") return p.roles[c.role]?.acts[c.act] === c.decision;
+      if (c.kind === "control") return p.roles[c.role]?.control === c.control;
+      if (c.kind === "reach") return p.roles[c.role]?.reach === c.reach;
+      return false;
+    };
+    const initial = () => having(preset("strict"), { kind: "act", role: "tab_agent", act: "delete", decision: "deny" });
     await open("safety/Agent access");
     for (const [ref, words, command] of cases) {
-      let isLifted = false;
-      const lifts = (sent: object) => (Bun.deepEquals(sent, command) && (isLifted = true), {});
-      core.on("policy.set", (args) => lifts({ type: "policy.set", ...args }));
-      if (ref.kind === "switch") core.on(ref.command as "web.set_access", (args) => lifts({ type: ref.command, ...args }));
-      core.on("grant.pause", () => (isLifted ? {} : lifted(ref)));
+      const policies: Record<string, Policy> = { "*": initial(), prj_1: initial(), prj_77: initial() };
+      const switches: Record<string, boolean> = {};
+      core.on("policy.set", ({ change, place }: any) => {
+        const key = placeKey(place);
+        policies[key] = having(policies[key] ?? preset("strict"), change);
+        return {};
+      });
+      if (ref.kind === "switch") core.on(ref.command as "web.set_access", ({ on }: any) => ((switches[ref.command] = Boolean(on)), {}));
+      core.on("grant.pause", () => (satisfied(ref, policies, switches) ? {} : lifted(ref)));
       asked().length = 0;
       view.sent = 0;
       const before = changes().length;
@@ -401,7 +450,7 @@ describe("what lifts a refusal", () => {
       await sure();
       expect(changes().slice(before + 2)).toEqual([command]);
       await press("grant-0-pause");
-      expect([words, view.sure.is_open(), isLifted]).toEqual([words, false, true]);
+      expect([words, view.sure.is_open(), satisfied(ref, policies, switches)]).toEqual([words, false, true]);
       toasts.length = 0;
     }
   });
@@ -453,10 +502,15 @@ describe("the page", () => {
       const said = [...texts(), ...pills(), ...named("SettingRow").flatMap((one) => [one.args[1], last(one, "description")])];
       expect([scene, said.includes("Not read yet"), live().filter((id) => id !== "control-token-copy"), said.filter((text) => /^(None|No agent|No other|Custom)/.test(text ?? "")), lit(), pills().filter((words) => words !== "Not read yet")]).toEqual([scene, true, [], [], [], []]);
     }
-    // read, but not told here
+    // read, but not told here: says "Not available yet", never "Not read yet"
     await begin({ settings: SEEN.settings });
     await open("safety");
-    expect([live().filter((id) => !/token/.test(id)), texts().includes("Not available yet")]).toEqual([[], true]);
+    expect([live().filter((id) => !/token/.test(id)), texts().includes("Not available yet"), hint("atlas-lists"), hint("confirm_policy")]).toEqual([[], true, "Not available yet", "Not available yet"]);
+    // unread without policy still reports "could not be read"
+    await begin({ settings: { ...SEEN.settings, policy: { ...SEEN.settings!.policy, unread: [EVERY] } } });
+    await open("safety");
+    expect(last(named("SettingsGroup", "Jobs")[0], "description")).toContain("unless an agent grant covers it");
+    expect(named("SettingsGroup", "Could not be read").length).toBe(1);
   });
 
   test("while the core is not connected, or has not answered, it shows what holds and nothing can be changed", async () => {
@@ -485,6 +539,25 @@ describe("the page", () => {
     core.finish(core.running("policy.set"), {});
     await settle();
     expect(live().length).toBeGreaterThan(0);
+    // open forms and confirmations do not send after going offline
+    await open("safety/Approvals");
+    await press("approval-add");
+    field("text").set_value("merge");
+    setUi({ core: { state: "offline" } });
+    await settle();
+    expect(last(named("FormModal", view.dialog)[0], "submit_disabled")).toBe(true);
+    view.submit(cx);
+    await settle();
+    expect(changes().length).toBe(0);
+    setUi({ core: { state: "connected" } });
+    await settle();
+    view.dialog.dismiss();
+    await open("safety/Permissions");
+    await card("Free");
+    setUi({ core: { state: "offline" } });
+    await settle();
+    await sure();
+    expect(changes().length).toBe(0);
   });
 
   test("a change that is refused leaves what holds, and a late no leaves what was typed since", async () => {
@@ -566,7 +639,7 @@ describe("the page", () => {
         expect(typeof handlers()[i].does()?.then).toBe("undefined"); // the runtime takes no promise from a callback
         await settle(); // (fails for a command that the protocol doesn't have)
         if (view.sure.is_open()) await sure();
-        if (view.form) await fill(Object.fromEntries(view.form.fields.filter(({ state }: any) => !state.value()).map(({ key, kind }: any) => [key, kind === "many" ? "skill" : key === "role" ? "" : "x"])));
+        if (view.form) await fill(Object.fromEntries(view.form.fields.filter(({ state }: any) => !state.value()).map(({ key, kind }: any) => [key, kind === "many" ? "skill" : key === "targets" ? "skill:x" : key === "role" ? "" : "x"])));
         for (const { type } of changes()) types.add(type);
       }
       await escape();

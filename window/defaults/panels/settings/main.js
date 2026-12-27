@@ -21,7 +21,7 @@ import { harnesses } from "./harnesses.js";
 import { instructions } from "./instructions.js";
 import { gathered, library, libraryRail, locate, projectTools, spread } from "./library.js";
 import {
-  GROUPS, HARNESSES, LIMIT, LIMITS, PAGES, SHOWN, TABS, described, elsewhere, focusOf, focused, index, isOpen, nameOf, placeFor, placeName, placeOf, projectOnScreen, search, targetOf, titled, valueOf, viewsOf, went, whyNot,
+  GROUPS, HARNESSES, LIMIT, LIMITS, PAGES, SHOWN, TABS, described, elsewhere, focusOf, focused, held, index, isOpen, nameOf, placeFor, placeName, placeOf, projectOnScreen, search, targetOf, titled, valueOf, viewsOf, went, whyNot,
 } from "./model.js";
 import { button, sighted } from "./parts.js";
 import { project } from "./project.js";
@@ -40,7 +40,7 @@ import { web } from "./web.js";
 /** @typedef {Record<string, string>} Values */
 /** A field of a form. `folder`: its text is a folder of this Mac, which can be chosen too. Of `many`, several of `options` can be ticked: its value is theirs, a line to each. @typedef {{ key: string, label: string, hint?: string, value?: string, kind?: "text" | "choice" | "area" | "many", options?: string[][], optional?: boolean, folder?: boolean, when?: (values: Values) => boolean }} Field */
 /** @typedef {{ title: string, description?: string, submit: string, fields: Field[], run: (values: Values) => Command | Command[], saved?: (values: Values) => void, check?: (values: Values) => string, warn?: (values: Values) => string, then?: Then }} Form */
-/** @typedef {{ title: string, message: string, label: string, command: Command | Command[], then?: Then }} Question */
+/** @typedef {{ title: string, readonly message: string, label: string, command: Command | Command[], then?: Then }} Question */
 
 /** @type {Record<string, (v: Settings) => unknown[]>} */
 const DRAW = { appearance, layout, sessions, editor, alerts, harnesses, instructions, tools, project, atlas, safety, web };
@@ -110,7 +110,7 @@ const TOOL_ICONS = ["book-open", "network", "blocks", "bot", "package", "copy"];
 /** How long a title may be on the button that leads back to it. */
 const RETURN_MAX = 28;
 /** What only reads or shows something: nothing that Undo would be asked for. (`apply` writes what it planned.) */
-const LOOKS = ["copy_control_token", "file.open", "file.reveal_outside", "instruction_plan", "project.rescan", "rescan", "reveal_in_finder", "setup.open", "skill_verify", "update.check", "workspace.open"];
+const LOOKS = ["file.open", "file.reveal_outside", "instruction_plan", "project.rescan", "rescan", "reveal_in_finder", "setup.open", "skill_verify", "token.copy_control", "update.check", "workspace.open"];
 const looks = (/** @type {{ type: string, apply?: unknown }} */ { type, apply }) => LOOKS.includes(type) && !apply;
 const SECOND = 1000;
 /** Sends one, whichever core it is for. (The types of `command` have the old core's answer for the old one's commands.) @type {(request: Command) => Promise<Ended>} */
@@ -641,9 +641,21 @@ export default class Settings extends View {
   offer(cx, ended) {
     const lift = ended.end === "refused" && ended.refusal.lift;
     if (!lift || this.sure.is_open()) return false;
-    const all = [lift.setting, ...lift.also].map((ref) => lifting(this, ref));
+    const refs = [lift.setting, ...lift.also];
+    const all = refs.map((ref) => lifting(this, ref));
     if (!all.every(({ send }) => send)) return false;
-    this.confirm(cx, { title: "Allow it?", message: [`${whyNot(ended)} It takes: ${all.map(({ said }) => said).join("; ")}.`, ...all.map(({ takes }) => takes)].filter(Boolean).join(" "), label: "Change that", command: all.map(({ send }) => send), then: () => toast("Changed. Try it again.", "success") });
+    const why = whyNot(ended);
+    const self = this;
+    this.confirm(cx, {
+      title: "Allow it?",
+      get message() {
+        const now = refs.map((ref) => lifting(self, ref));
+        return [`${why} It takes: ${now.map(({ said }) => said).join("; ")}.`, ...now.map(({ takes }) => takes)].filter(Boolean).join(" ");
+      },
+      label: "Change that",
+      command: all.map(({ send }) => send),
+      then: () => toast("Changed. Try it again.", "success"),
+    });
     return true;
   }
 
@@ -869,7 +881,7 @@ export default class Settings extends View {
 
   submit(cx) {
     const form = this.form;
-    if (!form || this.busy || this.missing()) return;
+    if (!form || this.busy || held(this) || this.missing()) return;
     const values = this.values();
     const requests = [form.run(values)].flat();
     this.set(cx, { busy: true, problem: "" });
@@ -937,7 +949,7 @@ export default class Settings extends View {
           .when(Boolean(form.description), (it) => it.description(form.description))
           .width(560)
           .submit_label(form.submit)
-          .submit_disabled(missing !== "")
+          .submit_disabled(missing !== "" || held(this))
           .submitting(this.busy)
           .on_submit((cx) => void this.submit(cx))
           .on_close((_, cx) => void this.set(cx, { form: null, problem: "", busy: false, formGen: this.formGen + 1 }))
@@ -949,7 +961,7 @@ export default class Settings extends View {
         ConfirmModal.new(this.sure, question.title, question.message)
           .confirm_label(question.label)
           .danger()
-          .on_confirm((cx) => void this.do(cx, question.command, question.then)),
+          .on_confirm((cx) => void (held(this) || this.do(cx, question.command, question.then))),
     ].filter(Boolean);
   }
 

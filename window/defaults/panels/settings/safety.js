@@ -58,7 +58,7 @@ const REACHES = {
 const ROLES = {
   atlas: ["Atlas", "Deckhand's own agent.", "deckhand", "paired_machines"],
   tab_agent: ["Agents in tabs", "The agents you work with, and those they start.", "own_work", "linked_projects"],
-  job: ["Jobs", "They run with nobody there to answer, so for them Ask is a no.", "workspace", "all_local"],
+  job: ["Jobs", "They run with nobody there to answer: Ask is a no unless an agent grant covers it (and always a no on Strict).", "workspace", "all_local"],
 };
 const ROLE_IDS = /** @type {AgentRole[]} */ (Object.keys(ROLES));
 /** What there is to work in. @type {Record<Capability, [string, string]>} */
@@ -151,20 +151,31 @@ export function named(change) {
   return `${who(change.kind === "script" ? "scripts" : change.role)} · ${wordsOf(change)}`;
 }
 
+/** Whether one explicit project policy change sets this slot. @param {PolicyChange} change @param {ReturnType<typeof choices>[number]} one */
+const touchedBy = (change, one) =>
+  change.kind === "preset" ? !change.role || change.role === one.role :
+  change.kind === "control" || change.kind === "reach" ? change.kind === one.kind && change.role === one.role :
+  change.kind === "capability" ? "capability" in one && change.role === one.role && change.capability === one.capability :
+  change.kind === "act" ? "act" in one && one.kind === "act" && change.role === one.role && change.act === one.act : false;
+
 /** What of the user's own choices is lost with a change: a preset sets anew all that it covers. "" for one that takes nothing else away. @param {Settings} v @param {PolicySet} set */
 export function loses(v, { change, place }) {
   if (change.kind !== "preset" && change.kind !== "follow") return "";
   const at = holds(v, "project" in place ? place.project : "");
-  if (!at.policy || at.unread) return `What you chose before ${at.policy ? "could not be read" : "was not read yet"}, so nobody can say what is lost.`;
+  if (at.unread || !at.policy) return `What you chose before ${at.unread ? "could not be read" : "was not read yet"}, so nobody can say what is lost.`;
   const lost = change.kind === "follow" ? (at.all.set?.projects.find(({ project }) => project === at.project)?.changes ?? []).map(named) : lostTo(at, change);
   return lost.length > 0 ? `These choices of yours are lost: ${lost.join("; ")}.` : "None of your own choices is lost.";
 }
 
 /** The choices that a preset takes away, together for each it is about. A role that has all of another preset is said by that. @param {Here} at @param {import("../../lib/protocol.gen.js").PolicyPreset} preset */
 function lostTo(at, { preset, role }) {
-  const lost = besides(at, at.level, preset).filter((one) => !role || one.role === role);
+  const [own, base, next] = [choices(at.policy), choices(presetOf(at.level)), choices(presetOf(preset))];
+  const every = at.project && at.all.set?.everywhere ? choices(at.all.set.everywhere) : null;
+  const projChanges = at.project ? (at.all.set?.projects.find(({ project }) => project === at.project)?.changes ?? []) : [];
+  const lost = own.filter((one, i) => !(at.project && one.kind === "script") && (!role || one.role === role) && one.value !== next[i].value && (one.value !== base[i].value || (every !== null && one.value !== every[i].value) || projChanges.some((ch) => touchedBy(ch, one))));
   return [...new Set(lost.map(({ role }) => role))].map((role) => {
-    const its = role === "scripts" || at.names[role] === "custom" ? lost.filter((one) => one.role === role).map(wordsOf).join(", ") : titled(at.names[role]);
+    const whole = role !== "scripts" && at.names[role] !== "custom" && at.names[role] !== at.level;
+    const its = whole ? titled(at.names[role]) : lost.filter((one) => one.role === role).map(wordsOf).join(", ");
     return `${who(role)} (${its})`;
   });
 }
@@ -191,7 +202,9 @@ function askPreset(v, cx, at, preset, role) {
   const where = at.project ? ` in ${projectName(v, at.project)}` : "";
   v.confirm(cx, {
     title: `${label} for ${role ? who(role) : at.project ? "all agents" : "all agents and scripts"}${where}?`,
-    message: [means, loses(v, set), !at.project && at.all.within.length > 0 && "Projects with choices of their own keep those."].filter(Boolean).join(" "),
+    get message() {
+      return [means, loses(v, set), !at.project && (v.views.settings?.policy.within.length ?? 0) > 0 && "Projects with choices of their own keep those."].filter(Boolean).join(" ");
+    },
     label: `Choose ${label}`,
     command: { type: "policy.set", ...set },
   });
@@ -234,11 +247,11 @@ function role(v, at, id) {
       `${id}-preset`,
       "Preset",
       "All of what is below, at once.",
-      beside(pill(at.unread ? ["warning", "Could not be read"] : name === "custom" ? ["info", "Custom"] : ["neutral", name ? LEVELS[name][0] : UNREAD]), LEVEL_IDS.map((level) => act(v, `${id}-preset-${level}`, LEVELS[level][0], (cx) => askPreset(v, cx, at, level, id), { ...quiet, disabled: !at.policy }))),
+      beside(pill(at.unread ? ["warning", "Could not be read"] : name === "custom" ? ["info", "Custom"] : ["neutral", name ? LEVELS[name][0] : lacking(v.views.settings, name)]), LEVEL_IDS.map((level) => act(v, `${id}-preset-${level}`, LEVELS[level][0], (cx) => askPreset(v, cx, at, level, id), { ...quiet, disabled: !at.policy }))),
     ),
     spot("policy-reach", row(`${id}-reach`, "Reach", own ? REACHES[own.reach][1] : "", choose(v, `${id}-reach-pick`, labels(REACHES), own?.reach, (reach) => set({ kind: "reach", reach })))),
     spot("policy-control", row(`${id}-control`, "What it may handle", own ? CONTROLS[own.control][1] : "", choose(v, `${id}-control-pick`, labels(CONTROLS), own?.control, (control) => set({ kind: "control", control })))),
-    spot("policy-areas", row(lists, "Areas and changes", own ? `${many("allow")} allowed, ${many("ask")} asked about, ${many("deny")} denied. The strictest that applies counts.` : UNREAD, button(`${lists}-show`, open ? "Hide" : "Show", (cx) => v.unfold(lists, cx), quiet))),
+    spot("policy-areas", row(lists, "Areas and changes", own ? `${many("allow")} allowed, ${many("ask")} asked about, ${many("deny")} denied. The strictest that applies counts.` : lacking(v.views.settings, own), button(`${lists}-show`, open ? "Hide" : "Show", (cx) => v.unfold(lists, cx), quiet))),
     open && [
       wide(note("Areas: what it may work in", "primary")),
       AREA_IDS.map((capability) => row(`${id}-area-${capability}`, ...AREAS[capability], choose(v, `${id}-area-${capability}-pick`, decide, own && (own.capabilities[capability] ?? "deny"), (decision) => set({ kind: "capability", capability, decision })))),
@@ -255,7 +268,7 @@ function scripts(v, at) {
   return group(
     "Scripts",
     "Programs that use deckhand --ctl. They belong to no project.",
-    row("confirm_policy", "Changes by scripts", own ? `${plural(ACT_IDS.filter((id) => own[id] === "ask").length, "kind")} asked about` : UNREAD, button("scripts-show", open ? "Hide" : "Show", (cx) => v.unfold("scripts", cx), quiet)),
+    row("confirm_policy", "Changes by scripts", own ? `${plural(ACT_IDS.filter((id) => own[id] === "ask").length, "kind")} asked about` : lacking(v.views.settings, own), button("scripts-show", open ? "Hide" : "Show", (cx) => v.unfold("scripts", cx), quiet)),
     open && ACT_IDS.map((id) => row(`script-act-${id}`, ACTS[id][0], ACTS[id][1], choose(v, `script-act-${id}-pick`, decide, own && (own[id] ?? "deny"), (decision) => /** @type {Command} */ ({ type: "policy.set", change: { kind: "script", act: id, decision }, place: { default: true } })))),
     row("control_token", "Copy a control token", "It goes to the clipboard and is not shown.", act(v, "control-token-copy", "Copy token", (cx) => send(v, cx, { type: "token.copy_control" }, () => toast("Copied", "success")))),
   );
@@ -265,7 +278,7 @@ function scripts(v, at) {
 const follow = (v, id, project) =>
   act(v, id, "Follow every project", (cx) => {
     const set = /** @type {PolicySet} */ ({ change: { kind: "follow" }, place: { project } });
-    v.confirm(cx, { title: `Have ${projectName(v, project)} follow every project?`, message: loses(v, set), label: "Follow", command: { type: "policy.set", ...set } });
+    v.confirm(cx, { title: `Have ${projectName(v, project)} follow every project?`, get message() { return loses(v, set); }, label: "Follow", command: { type: "policy.set", ...set } });
   }, quiet);
 
 /** Where nobody can read what the user chose: neither a default nor nothing. @param {Settings} v */
@@ -372,7 +385,7 @@ const LASTS = { until_revoked: "Until you revoke it", session: "Until Deckhand's
 const STATES = { active: ["success", "Active"], suspended: ["warning", "Stopped: too many undone"] };
 
 /** The project a form is for: the one on screen unless another is chosen. @param {Settings} v */
-const projectField = (v) => ({ key: "project", label: "Project", kind: /** @type {const} */ ("choice"), value: v.projectOf(v.planTarget.id)?.id ?? "", options: [["", "Choose a project…"], ...v.localProjects().map(({ id, name }) => [id, name])] });
+const projectField = (v) => ({ key: "project", label: "Project", kind: /** @type {const} */ ("choice"), value: v.projectOf(v.planTarget.id)?.id ?? "", options: [["", "Choose a project…"], ...v.localProjects().map(({ id, name, cwd }) => [id, facts(name, cwd)])] });
 /** (It is not replaced by another.) @param {Settings} v @param {string} project */
 const gone = (v, project) => (project && !v.projectOf(project) ? "That project is gone: choose another." : "");
 
@@ -404,20 +417,31 @@ function grantRow(v, { grant, harness, profile, actions, targets, lasts, state, 
   ];
 }
 
+/** Parses comma- or line-separated `kind:name` grant targets. @param {string} raw */
+const parseTargets = (raw) => [...new Set(raw.split(/[,\n]/).map((s) => s.trim()).filter(Boolean))];
+/** Checks that named grant targets are well-formed and include at least one concrete item (not only a project). @param {string} raw */
+function badTargets(raw) {
+  const items = parseTargets(raw);
+  if (items.some((one) => !/^[^:\s]+:.+$/.test(one))) return "Each target is kind:name, such as skill:tidy.";
+  if (!items.some((one) => !one.startsWith("project:"))) return "Name at least one item, such as skill:tidy.";
+  return "";
+}
+
 /** @param {Settings} v @param {Context} cx */
 const askGrant = (v, cx) =>
   v.ask(cx, {
     title: "New grant",
-    description: "The agent can change these in one project without asking. What the permissions deny stays denied.",
+    description: "The agent can change these named items in one project without asking. What the permissions deny stays denied.",
     submit: "Grant",
     fields: [
       { key: "harness", label: "Agent", kind: "choice", value: "pi", options: Object.entries(HARNESSES).map(([id, { name }]) => [id === "agy" ? "antigravity" : id, name]) },
       projectField(v),
       { key: "actions", label: "It may change", kind: "many", options: Object.entries(ACTIONS) },
+      { key: "targets", label: "Named things", hint: "Comma-separated kind:name targets (for example: skill:tidy, theme:midnight). A grant never covers everything." },
       { key: "lasts", label: "How long", kind: "choice", value: "until_revoked", options: Object.entries(LASTS) },
     ],
-    check: ({ project }) => gone(v, project),
-    run: ({ harness, project, actions, lasts }) => /** @type {Command} */ ({ type: "grant.create", harness, profile: "default", actions: /** @type {[GrantAction]} */ (actions.split("\n")), targets: [`project:${project}`], lasts }),
+    check: ({ project, targets }) => gone(v, project) || badTargets(targets),
+    run: ({ harness, project, actions, targets, lasts }) => /** @type {Command} */ ({ type: "grant.create", harness, profile: "default", actions: /** @type {[GrantAction]} */ (actions.split("\n")), targets: /** @type {[string]} */ ([`project:${project}`, ...parseTargets(targets).filter((one) => one !== `project:${project}`)]), lasts }),
   });
 
 /** Says what came of an undo. (Without a reply it was done already.) @param {Partial<UndoReply>} reply */

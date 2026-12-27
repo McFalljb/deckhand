@@ -734,6 +734,29 @@ fn what_was_forgotten_is_found_by_no_way() {
     window = desk.window();
     assert_eq!(ways(&mut desk, &mut window), before);
 }
+/// A copy of the store is put back, and the next change of a note has the number that another one had before. So the index has a text under this number
+/// that nobody wrote, and it takes the note anew all the same.
+#[test]
+fn an_older_store_counts_its_changes_anew() {
+    let (mut desk, mut window) = a_desk();
+    does(&mut desk, &mut window, MemoryNote { owner: Some(of_project(SITE)), ..new("at first") }).unwrap();
+    rests(&mut desk);
+    let copy = desk.there.0.borrow().store.clone();
+    let mut versions = vec![];
+    for text in ["before that", "afterwards"] {
+        desk.there.0.borrow_mut().copy = Some(copy.clone());
+        desk.restart(Ends::PutBack);
+        window = desk.window();
+        let first = named(&desk, "at first");
+        let id = first.note.clone();
+        does(&mut desk, &mut window, MemoryNote { replace: Some(first), ..new(text) }).unwrap();
+        versions.push(rows(&desk).find(|(its, _)| **its == id).unwrap().1.version.to_string());
+        let reply = does(&mut desk, &mut window, search("before afterwards")).unwrap();
+        let other = if text == "afterwards" { "before" } else { "afterwards" };
+        assert_eq!((reply.hits.len(), &*reply.hits[0].snippet, reply.nowhere), (1, text, Some(vec![Line::cleaned(other)])));
+    }
+    assert_eq!(versions[0], versions[1], "the number is the same");
+}
 /// The index is a copy: whoever has it thrown away loses no note, no entry, no summary, nothing that was forgotten, and not whose a chat is.
 #[test]
 fn a_new_index_loses_nothing() {

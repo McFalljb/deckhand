@@ -112,6 +112,8 @@ export async function start(views: { [view: string]: any } = {}, ui: object = {}
   core.on("grant.list", () => ({ grants: [], groups: [] })); // (these two: when Safety opens)
   core.on("ledger.list", () => ({ changes: [] }));
   core.on("library.tools", () => ({ tools: [], managed_only: { everywhere: false, here: "inherit", on: false } }));
+  core.on("library.instructions", () => ({ files: [], native: [] }));
+  core.on("library.adoptions", () => ({ backups: [] }));
   setUi(ui);
   view = new Settings();
   view.init(undefined, cx);

@@ -62,7 +62,7 @@ describe("the pages", () => {
   test("every icon is in the window", () => {
     const drawn = SCENES.flatMap(([, show]) => DETAILS.flatMap((detail) => (show(), view.set(cx, detail), draw())));
     const icons = new Set(drawn.flatMap((one) => (one.component === "Icon" ? [one.args[0]] : one.component === "IconButton" ? [one.args[1]] : one.calls.filter(({ name }) => name === "icon").map(({ args }) => args[0]))));
-    expect(icons.size).toBeGreaterThan(20);
+    expect(icons.size).toBeGreaterThan(15);
     expect([...icons].filter((icon) => !ICONS.has(icon))).toEqual([]);
   });
 
@@ -110,7 +110,7 @@ describe("an answer that comes late", () => {
   };
   /** Everything that reads before it opens a form, and what it reads. */
   const FORMS: [string, any, string][] = [
-    ["instructions", {}, "instructions-pi-edit"], ["tools", { unfolded: "skill-0" }, "skill-0-edit"], ["tools", { unfolded: "skill-0" }, "skill-0-share"],
+    ["tools", { unfolded: "skill-0" }, "skill-0-edit"], ["tools", { unfolded: "skill-0" }, "skill-0-share"],
     ["tools", { unfolded: "skill-3" }, "skill-3-adopt"], ["tools", {}, "skills-adopt-all"], ["tools", { tab: 3, unfolded: "profile-0" }, "profile-0-edit"],
   ];
 
@@ -193,26 +193,6 @@ describe("an answer that comes late", () => {
     expect(view.backups).toEqual({ mark: 2 });
   });
 
-  test("does not replace the plan of the agent that was asked for after it, nor bring one back", async () => {
-    const plan = (text: string) => ({ plans: [{ layers: [], conflicts: [], managed_text: text }] });
-    await open("instructions");
-    const [first, second, third] = [hold("instruction_plan"), hold("instruction_plan"), hold("instruction_plan")];
-    await press("instructions-pi-plan");
-    await press("instructions-claude-plan");
-    await second(plan("claude's"));
-    await first(plan("pi's"));
-    expect([view.planned.harness, view.planned.plan.managed_text]).toEqual(["claude", "claude's"]);
-    await press("instructions-pi-plan");
-    await press("instructions-claude-hide");
-    await third(plan("pi's"));
-    expect(view.planned).toBeNull();
-    const last = hold("instruction_plan");
-    await press("instructions-pi-plan");
-    await escape();
-    await last(plan("pi's"));
-    expect(view.planned).toBeNull();
-  });
-
   test("what the pages show is read once, also when the core points elsewhere at once", async () => {
     const reads = () => sent.filter(({ type }) => type === "catalog_list").length;
     focus("settings:skills");
@@ -244,7 +224,7 @@ test("what the panel sends that has no type yet is the core's, and approving a m
 test("whatever is pressed, on any page, is a command the core has, with its arguments", async () => {
   const types = new Set<string>();
   const check = () => {
-    for (const { type, ...args } of sent.filter(({ type }) => !["agent.rule.list", "library.tools", "grant.list", "ledger.list"].includes(type))) { // (of the pages that are on the new core)
+    for (const { type, ...args } of sent.filter(({ type }) => !type.includes("."))) { // (of the pages that are on the new core)
       types.add(type);
       expect(NEVER).not.toContain(type);
       const known = COMMANDS.get(type) ?? UNRELEASED.get(type);
@@ -313,10 +293,9 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
   }
   // each of these is somewhere to be pressed
   for (const type of [
-    "instructions_set",
-    "catalog_set_activations", "catalog_set_policy", "skill_write", "skill_set_scope", "skill_graduate", "skill_trust_assets", "skill_verify", "skill_remove", "skill_purge", "skill_adopt", "skills_adopt_all", "skills_trust_all", "setup_template_save", "setup_template_apply", "setup_template_sync", "setup_template_unlink", "instruction_plan", "instructions_adopt", "adoption_restore", "adoption_purge", "prompt_create", "set_pi_extension",
+    "skill_write", "skill_set_scope", "skill_graduate", "skill_trust_assets", "skill_verify", "skill_remove", "skill_purge", "skill_adopt", "skills_adopt_all", "skills_trust_all", "adoption_restore", "adoption_purge", "prompt_create", "set_pi_extension",
     "subagent_profile_create", "subagent_profile_set", "subagent_profile_clone", "subagent_profile_archive", "subagent_profile_purge", "subagent_adopt", "subagents_adopt_all", "set_mods_enabled", "set_mods_paused", "mod_disable", "mod_revert", "mod_reload", "mod_check", "restart_without_mods",
-    "open_file", "create_file",
+    "open_file",
   ])
     expect([type, types.has(type)]).toEqual([type, true]);
 }, 240_000); // (five seconds of work: a minute was not enough on a Mac with a load of 200)

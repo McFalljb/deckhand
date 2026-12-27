@@ -28,7 +28,15 @@ fn unreadable() -> Refusal {
     Refusal::new(ErrorCode::NotReadable, "Claude Code's conversation folder couldn't be verified.")
 }
 fn collect(outside: &mut dyn Outside, home: &Place, which: &Which<'_>, into: &mut Vec<Conversation>) -> Result<(), Refusal> {
-    let root = home.inside(Harness::Claude.chats_in()).ok_or_else(unreadable)?;
+    let home = match outside.files().at(home, Last::Followed) {
+        Err(why) if why.code() == ErrorCode::NotFound => return Ok(()),
+        it => it?,
+    };
+    let Some(is) = home.is else { return Ok(()) };
+    if is.kind != Kind::Folder {
+        return Err(unreadable());
+    }
+    let root = home.real.inside(Harness::Claude.chats_in()).ok_or_else(unreadable)?;
     let found = match outside.files().at(&root, Last::Itself) {
         Err(why) if why.code() == ErrorCode::NotFound => return Ok(()),
         it => it?,

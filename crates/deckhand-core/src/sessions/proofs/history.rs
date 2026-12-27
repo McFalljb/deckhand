@@ -501,3 +501,182 @@ fn claude_opens_only_the_listed_account_and_transcript() {
     assert_eq!(hand.asks(resume(None)), Heard::Refused(ErrorCode::NotFound));
     assert!(disk.thing(file).is_some());
 }
+
+#[test]
+fn claude_symlinked_account_discovers_resumes_and_restarts_while_rejecting_linked_transcripts() {
+    use deckhand_protocol::{
+        activity::Seen,
+        agent::{AgentRef, ConversationFact},
+        command::agents::{AgentRestart, AgentSet, OneAgent},
+        text::HostPath,
+    };
+    let mut hand = Hand::new();
+    hand.desk.watch(&mut hand.window, &[ViewName::History, ViewName::Tabs]);
+    let disk = files(&hand.desk);
+    disk.put("/home/ada/bin/claude", "");
+    disk.mode("/home/ada/bin/claude", 0o755);
+    disk.folder("/work/a-b");
+    let real_acct = "/volumes/work/claude";
+    let link_acct = "/home/ada/.claude-work";
+    disk.put(format!("{real_acct}/.credentials.json"), "");
+    disk.link(link_acct, real_acct);
+    let real_file = format!("{real_acct}/projects/-work-a-b/one.jsonl");
+    let text = "{\"type\":\"user\",\"sessionId\":\"one\",\"cwd\":\"/work/a-b\",\"message\":{\"role\":\"user\",\"content\":\"Linked\"}}\n";
+    disk.put(&real_file, text);
+    disk.put("/outside/linked.jsonl", text.replace("one", "linked"));
+    disk.link(format!("{real_acct}/projects/-work-a-b/linked.jsonl"), "/outside/linked.jsonl");
+    hand.desk.does(harness::looks_anew);
+    for job in ["OnDisk {", "Scans(", "Discover(", "ReadChats("] {
+        while hand.desk.is_at_work(job) {
+            hand.desk.works(job);
+        }
+    }
+    looks(&mut hand.desk);
+    hand.desk.hears(&mut hand.window);
+    let hist = &hand.window.views.views().history.as_ref().unwrap().0;
+    assert!(hist.contains_key(&id()), "symlinked account transcript must be discovered");
+    assert!(!hist.contains_key(&ConversationId::named("linked").unwrap()), "symlinked transcript inside projects/ must be rejected");
+    let ask = AgentResume { what: Ended::Conversation(EndedConversation { conversation: id(), session: None, account: Some("Work".parse().unwrap()) }), ..resume(None) };
+    assert_eq!(hand.asks(ask), Heard::Pending);
+    hand.looked();
+    let child = hand.runs();
+    let it = hand.started();
+    let ran = hand.desk.there.0.borrow().holder.launch(child);
+    assert!(ran.argv.windows(2).any(|pair| pair == ["--resume", &real_file]), "{:?}", ran.argv);
+    assert!(ran.env.contains(&format!("CLAUDE_CONFIG_DIR={link_acct}")), "{:?}", ran.env);
+    let restart = |agent| AgentRestart { which: AgentSet::One(OneAgent { agent: AgentRef::Agent(agent) }), losing_work: None };
+    // Restarting the running tab on the symlinked account also succeeds.
+    hand.turn(it.agent, true);
+    hand.turn(it.agent, false);
+    assert_eq!(hand.asks(restart(it.agent)), Heard::Done);
+    hand.looked();
+    hand.ends_as_told();
+    hand.looked();
+    let next = hand.runs();
+    let restarted = hand.desk.there.0.borrow().holder.launch(next);
+    assert!(restarted.argv.windows(2).any(|pair| pair == ["--resume", &real_file]), "{:?}", restarted.argv);
+    // A provisional hook row with a non-canonical path must not block AgentRestart when Code::find verifies the real file.
+    let fresh = hand.starts(AgentStart { harness: "claude".parse().unwrap(), account: Some("Work".parse().unwrap()), ..start(None) });
+    let fresh_child = hand.child(fresh.agent);
+    let fresh_id = harness::started(hand.desk.model(), fresh.agent).unwrap().conversation.clone().unwrap();
+    let real_fresh = format!("{real_acct}/projects/-home-ada-chats/{}.jsonl", fresh_id.local);
+    let link_fresh = format!("{link_acct}/projects/-home-ada-chats/{}.jsonl", fresh_id.local);
+    disk.put(&real_fresh, format!("{{\"type\":\"user\",\"sessionId\":\"{}\",\"cwd\":\"/home/ada/chats\",\"message\":{{\"role\":\"user\",\"content\":\"Fresh\"}}}}\n", fresh_id.local));
+    let fact = ConversationFact { conversation: fresh_id, file: Some(HostPath::new(&link_fresh).unwrap()), folder: None, resumed: None, permission_mode: None, position: None };
+    hand.desk.does(|cx| drop(activity::saw(cx, fresh.agent, fresh_child, Seen { began: None, conversation: Some(fact), facts: vec![] }).unwrap()));
+    hand.turn(fresh.agent, true);
+    hand.turn(fresh.agent, false);
+    assert_eq!(hand.asks(restart(fresh.agent)), Heard::Done);
+    hand.looked();
+    hand.ends_as_told();
+    hand.looked();
+    let restarted_fresh = hand.runs();
+    let ran_fresh = hand.desk.there.0.borrow().holder.launch(restarted_fresh);
+    assert!(ran_fresh.argv.windows(2).any(|pair| pair == ["--resume", &real_fresh]), "{:?}", ran_fresh.argv);
+}
+
+#[test]
+fn claude_account_identity_survives_rename_and_name_swap() {
+    use deckhand_protocol::{activity::Seen, agent::ConversationFact, command::agents::AgentAccountRename};
+    let mut hand = Hand::new();
+    hand.desk.watch(&mut hand.window, &[ViewName::History, ViewName::Tabs, ViewName::Sessions]);
+    let disk = files(&hand.desk);
+    disk.put("/home/ada/bin/claude", "");
+    disk.mode("/home/ada/bin/claude", 0o755);
+    disk.folder("/work/a-b");
+    let work = "/home/ada/.claude-work";
+    let play = "/home/ada/.claude-play";
+    disk.put(format!("{work}/.credentials.json"), "");
+    disk.put(format!("{play}/.credentials.json"), "");
+    let file_one = format!("{work}/projects/-work-a-b/one.jsonl");
+    let file_two = format!("{work}/projects/-work-a-b/two.jsonl");
+    let file_three = format!("{work}/projects/-work-a-b/three.jsonl");
+    let msg = |id: &str, text: &str| format!("{{\"type\":\"user\",\"sessionId\":\"{id}\",\"cwd\":\"/work/a-b\",\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}\n");
+    disk.put(&file_one, msg("one", "First"));
+    disk.put(&file_two, msg("two", "Second"));
+    disk.put(&file_three, msg("three", "Third"));
+    hand.desk.does(harness::looks_anew);
+    let drain = |hand: &mut Hand| {
+        for job in ["OnDisk {", "Scans(", "Discover(", "ReadChats("] {
+            while hand.desk.is_at_work(job) {
+                hand.desk.works(job);
+            }
+        }
+        looks(&mut hand.desk);
+    };
+    drain(&mut hand);
+    let rename_acct = |hand: &mut Hand, from: &str, to: &str| {
+        assert_eq!(hand.asks(AgentAccountRename { harness: "claude".parse().unwrap(), account: from.parse().unwrap(), label: to.parse().unwrap() }), Heard::Done);
+    };
+    let resume_acct =
+        |cid: ConversationId, acct: &str| AgentResume { what: Ended::Conversation(EndedConversation { conversation: cid, session: None, account: Some(acct.parse().unwrap()) }), ..resume(None) };
+
+    // Scenario 2: rename Work -> Client and Play -> Work; resume from history BEFORE async rescan completes.
+    rename_acct(&mut hand, "Work", "Client");
+    rename_acct(&mut hand, "Play", "Work");
+    assert_eq!(row(&mut hand.desk, &mut hand.window).account.as_ref().map(|it| it.as_str()), Some("Client"));
+    assert_eq!(hand.asks(resume_acct(id(), "Work")), Heard::Refused(ErrorCode::NotFound));
+    assert_eq!(hand.asks(resume_acct(id(), "Client")), Heard::Pending);
+    // Complete both LooksIn and Looks while chat.account still caches stale "Work".
+    hand.looked();
+    let child = hand.runs();
+    let it = hand.started();
+    let ran = hand.desk.there.0.borrow().holder.launch(child);
+    assert!(ran.env.contains(&format!("CLAUDE_CONFIG_DIR={work}")), "{:?}", ran.env);
+    // Also exercise OpensChat::go_on when the async rescan finishes while LooksIn is in flight.
+    let three = ConversationId::named("three").unwrap();
+    assert_eq!(hand.asks(resume_acct(three, "Client")), Heard::Pending);
+    for job in ["Discover(", "ReadChats("] {
+        while hand.desk.is_at_work(job) {
+            hand.desk.works(job);
+        }
+    }
+    hand.looked();
+    let three_child = hand.runs();
+    let _ = hand.started();
+    assert!(hand.desk.there.0.borrow().holder.launch(three_child).env.contains(&format!("CLAUDE_CONFIG_DIR={work}")));
+    looks(&mut hand.desk);
+
+    // Scenario 1: exited tab after rename + name swap (Client -> Alpha, Work -> Client).
+    rename_acct(&mut hand, "Client", "Alpha");
+    rename_acct(&mut hand, "Work", "Client");
+    hand.desk.holder(|h| vec![h.ends(child, Some(0))]);
+    assert_eq!(hand.asks(resume_acct(id(), "Client")), Heard::Refused(ErrorCode::NotFound));
+    assert_eq!(hand.asks(resume_acct(id(), "Alpha")), Heard::Pending);
+    hand.looked();
+    let resumed_child = hand.runs();
+    let resumed = hand.started();
+    assert_eq!(resumed.agent, it.agent);
+    let ran = hand.desk.there.0.borrow().holder.launch(resumed_child);
+    assert!(ran.env.contains(&format!("CLAUDE_CONFIG_DIR={work}")), "{:?}", ran.env);
+
+    // Scenario 3: live hook updates and remembered choices after rename + rescan.
+    drain(&mut hand);
+    let live = hand.starts(AgentStart {
+        harness: "claude".parse().unwrap(),
+        account: Some("Alpha".parse().unwrap()),
+        model: Some(Line::cleaned("opus")),
+        flags: Some(vec!["--verbose".into()]),
+        ..start(None)
+    });
+    let live_child = hand.child(live.agent);
+    let live_id = harness::started(hand.desk.model(), live.agent).unwrap().conversation.clone().unwrap();
+    disk.put(
+        format!("{work}/projects/-home-ada-chats/{}.jsonl", live_id.local),
+        format!("{{\"type\":\"user\",\"sessionId\":\"{}\",\"cwd\":\"/home/ada/chats\",\"message\":{{\"role\":\"user\",\"content\":\"Live\"}}}}\n", live_id.local),
+    );
+    rename_acct(&mut hand, "Alpha", "Beta");
+    drain(&mut hand);
+    let remembered = hand.desk.model()[Sessions].chats.get(&live_id).and_then(|c| c.chosen.as_ref()).expect("remembered choices must survive rename");
+    assert_eq!(remembered.model.as_ref().map(|it| it.as_str()), Some("opus"));
+    assert_eq!(remembered.flags, ["--verbose"]);
+    hand.desk.hears(&mut hand.window);
+    assert_eq!(hand.window.views.views().sessions.as_ref().unwrap().0[&live.session.unwrap()].on_disk, Some(true));
+    // A live hook switching to `two` after rename must match by folder and sync the tab title.
+    let two = ConversationId::named("two").unwrap();
+    let fact = ConversationFact { conversation: two, file: None, folder: None, resumed: Some(true), permission_mode: None, position: None };
+    hand.desk.later(std::time::Duration::from_millis(5));
+    hand.desk.does(|cx| drop(activity::saw(cx, live.agent, live_child, Seen { began: None, conversation: Some(fact), facts: vec![] }).unwrap()));
+    hand.desk.hears(&mut hand.window);
+    assert_eq!(hand.window.views.views().tabs.as_ref().unwrap().0[&live.tab.unwrap()].title.as_str(), "Second");
+}

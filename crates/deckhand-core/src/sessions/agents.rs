@@ -343,12 +343,22 @@ struct Old {
     chat: history::Chat,
     at: Where,
 }
+fn current_account_name(model: &Model, harness: &deckhand_protocol::text::HarnessId, account: &activity::Account) -> Result<deckhand_protocol::text::AccountName, Refusal> {
+    let all = harness::accounts(model, harness)?;
+    let one = all.into_iter().find(|it| it.folder == account.folder).ok_or_else(history::missing)?;
+    one.name.as_str().parse().map_err(|_| history::missing())
+}
+fn account_matches(model: &Model, harness: &deckhand_protocol::text::HarnessId, actual: Option<&activity::Account>, asked: &deckhand_protocol::text::AccountName) -> bool {
+    let Some(actual) = actual else { return false };
+    let want = asked.as_str().trim().to_lowercase();
+    harness::accounts(model, harness).ok().and_then(|all| all.into_iter().find(|it| it.name.as_str().trim().to_lowercase() == want)).is_some_and(|it| it.folder == actual.folder)
+}
 impl Old {
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
         harness::warns_of(cx.model, &self.chat.harness, &self.at.open.folder, self.chat.account.as_ref(), &self.id, self.chat.created, cx.caller.is_user())
     }
     fn begin(&self, cx: &mut Cx<'_>, it: &AgentResume) -> Outcome<AgentStarted> {
-        let account = self.chat.account.as_ref().map(|it| it.name.as_str().parse()).transpose().map_err(|_| history::missing())?;
+        let account = self.chat.account.as_ref().map(|it| current_account_name(cx.model, &self.chat.harness, it)).transpose()?;
         let agent = cx.new_id();
         let its = Its { agent, next: None, talked: true, key: None, whose: whose(cx) };
         let title = self.chat.title.words(cx.model, &self.chat);
@@ -382,7 +392,7 @@ impl Step for OpensChat {
         if let Which::Old(old) = which(&self.it, cx)?
             && old.at.open.folder == folder
             && old.chat.harness == self.harness
-            && old.chat.account == self.account
+            && activity::Account::same(old.chat.account.as_ref(), self.account.as_ref())
         {
             return old.begin(cx, &self.it);
         }
@@ -405,7 +415,7 @@ fn which(it: &AgentResume, cx: &Cx<'_>) -> Result<Which, Refusal> {
     let in_tabs = cx.model[Sessions].tabs.iter().filter_map(|(_, tab)| Some(tab.agent.as_ref()?.agent));
     if let Some(agent) = in_tabs.chain(children::all(cx.model)).find(matches) {
         let its = harness::started(cx.model, agent).expect("just found");
-        if !activity::is_shown(&cx.see(), agent) || account.as_ref().is_some_and(|asked| its.account.as_ref().is_none_or(|it| it.name.as_str() != asked.as_str())) {
+        if !activity::is_shown(&cx.see(), agent) || account.as_ref().is_some_and(|asked| !account_matches(cx.model, &its.harness, its.account.as_ref(), asked)) {
             return Err(history::missing());
         }
         return Ok(Which::Agent(agent));
@@ -414,7 +424,8 @@ fn which(it: &AgentResume, cx: &Cx<'_>) -> Result<Which, Refusal> {
     if chat.gone
         || !chat.verified()
         || account.is_none() && chat.needs_account(cx.model)
-        || account.as_ref().is_some_and(|asked| chat.account.as_ref().is_none_or(|it| it.name.as_str() != asked.as_str()))
+        || account.as_ref().is_some_and(|asked| !account_matches(cx.model, &chat.harness, chat.account.as_ref(), asked))
+        || chat.account.as_ref().is_some_and(|acc| harness::accounts(cx.model, &chat.harness).is_ok_and(|all| !all.iter().any(|it| it.folder == acc.folder)))
     {
         return Err(history::missing());
     }

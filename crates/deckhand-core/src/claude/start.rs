@@ -99,7 +99,7 @@ impl Harness for Code {
         let (cli, plugin, managed) = if cfg!(target_os = "macos") {
             ("Deckhand Core.app/Contents/MacOS/deckhand", "Deckhand Core.app/Contents/Resources/integrations/claude-code", "/Library/Application Support/ClaudeCode")
         } else {
-            ("deckhand", "claude-code", "/etc/claude")
+            ("deckhand", "claude-code", "/etc/claude-code")
         };
         let at = |name| options.installation.as_ref()?.inside(name);
         let plugin = at(plugin).filter(|dir| dir.inside(".claude-plugin/plugin.json").and_then(|file| files.at(&file, Last::Itself).ok()?.is).is_some_and(|it| it.kind == Kind::File));

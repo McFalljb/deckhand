@@ -187,7 +187,7 @@ impl Hand {
         self.desk.does(|cx| drop(activity::saw(cx, agent, its.child, seen).unwrap()));
     }
     /// The program that was told to end does.
-    fn ends_as_told(&mut self) {
+    pub(super) fn ends_as_told(&mut self) {
         self.desk.later(Duration::ZERO);
         self.desk.works("End(");
         self.desk.holder(|holder| holder.over().into_iter().map(|child| holder.says(child)).collect());
@@ -283,6 +283,9 @@ impl Hand {
         }
         while self.desk.is_at_work("Scans(") {
             self.desk.works("Scans(");
+        }
+        while self.desk.is_at_work("Discover(") {
+            self.desk.works("Discover(");
         }
     }
     fn has_silent(&mut self) {

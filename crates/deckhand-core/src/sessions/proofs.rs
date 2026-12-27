@@ -113,8 +113,9 @@ fn running_install() -> (Desk, Someone, AgentInstall, TabId, SessionId, ChildKey
         launch::users_environment(cx, [("PATH".into(), "/home/ada/bin".into())].into());
         harness::looks_anew(cx);
     });
-    desk.works("OnDisk");
-    desk.works("OnDisk");
+    while desk.is_at_work("OnDisk") {
+        desk.works("OnDisk");
+    }
     desk.hears(&mut user);
     let row = &user.views.views().start.as_ref().unwrap().everywhere[0];
     let offer = row.install.clone().unwrap();

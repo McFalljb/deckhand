@@ -583,7 +583,7 @@ fn only_the_launch_changes_and_the_users_agents_and_status_line_win() {
     let (cli, plugin, managed) = if cfg!(target_os = "macos") {
         ("/app/Deckhand Core.app/Contents/MacOS/deckhand", "/app/Deckhand Core.app/Contents/Resources/integrations/claude-code", "/Library/Application Support/ClaudeCode/managed-settings.json")
     } else {
-        ("/app/deckhand", "/app/claude-code", "/etc/claude/managed-settings.json")
+        ("/app/deckhand", "/app/claude-code", "/etc/claude-code/managed-settings.json")
     };
     disk.put(cli, "");
     disk.mode(cli, 0o755);
@@ -661,6 +661,19 @@ fn claude_lookup_rechecks_identity_and_refuses_ambiguous_or_linked_files() {
     disk.rename("/acct/projects", "/elsewhere");
     disk.link("/acct/projects", "/elsewhere");
     assert!(find().them.is_empty());
+
+    // A symlinked account folder resolves to its canonical projects path, while linked transcripts inside stay rejected.
+    let real_file = "/volumes/work/claude/projects/-work-a-b/one.jsonl";
+    disk.put(real_file, text);
+    disk.link("/acct-work", "/volumes/work/claude");
+    let linked_home = Place::new("/acct-work").unwrap();
+    let find_linked = || super::Code.find(&mut a_worker(disk.files()), &linked_home, harness::Which::One(&id));
+    let ok = find_linked();
+    assert_eq!(ok.whole, Ok(()));
+    assert_eq!(ok.them[0].file, Place::new(real_file).ok());
+    disk.delete(real_file);
+    disk.link(real_file, "/outside");
+    assert!(find_linked().them.is_empty());
 }
 
 #[test]

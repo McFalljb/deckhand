@@ -127,7 +127,7 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &crate::model::News) {
     }
     let id = &fact.conversation;
     let old = match cx.model[Sessions].chats.find(id) {
-        Some(Ok(chat)) if chat.harness == its.harness && chat.account == its.account => Some(chat),
+        Some(Ok(chat)) if chat.harness == its.harness && Account::same(chat.account.as_ref(), its.account.as_ref()) => Some(chat),
         Some(_) => return, // Not ours to change, or stored by a newer core.
         None => None,
     };
@@ -229,6 +229,14 @@ impl Chat {
         let folder = self.folder(see.model);
         let listed = sidebar::Listed::Conversation(id.clone());
         let pinned = see.model[Sessions].pinned.get(&sidebar::PinnedOf::Sessions).and_then(|items| items.iter().position(|it| *it == listed)).map(|n| n as u32);
+        let account = self.account.as_ref().and_then(|it| {
+            harness::accounts(see.model, &self.harness)
+                .ok()
+                .and_then(|all| all.into_iter().find(|one| one.folder == it.folder))
+                .map(|one| one.name)
+                .or_else(|| Some(it.name.clone()))
+                .and_then(|name| name.as_str().parse().ok())
+        });
         ConversationRow {
             conversation: id.clone(),
             harness: self.harness.clone(),
@@ -240,7 +248,7 @@ impl Chat {
             created: self.created,
             project: self.project(see.model),
             folder: see.file_of(folder),
-            account: self.account.as_ref().and_then(|it| it.name.as_str().parse().ok()),
+            account,
             model: self.model.as_ref().map(|it| see.line(it)),
         }
     }
@@ -306,12 +314,13 @@ impl ConversationsIn {
             return Ok(());
         }
         let invalid = || Refusal::new(ErrorCode::NotReadable, "A conversation folder could not be read in full.");
-        if let Some(account) = &self.account
-            && found.real.folder() != Some(files.at(&account.folder, Last::Followed)?.real)
-        {
-            return Err(invalid());
+        if let Some(account) = &self.account {
+            let home = files.at(&account.folder, Last::Followed)?;
+            if !home.is.is_some_and(|it| it.kind == Kind::Folder) || found.real != home.real.inside(self.format.chats_in()).ok_or_else(invalid)? {
+                return Err(invalid());
+            }
         }
-        if (self.format == Harness::Claude && found.real != self.folder) || !found.is.is_some_and(|it| it.kind == Kind::Folder) {
+        if !found.is.is_some_and(|it| it.kind == Kind::Folder) {
             return Err(invalid());
         }
         self.folder = found.real;
@@ -379,7 +388,11 @@ impl Next {
         let batch = self.files[self.at..end]
             .iter()
             .map(|it| {
-                let old = self.prior.get(&it.file).and_then(|id| cx.model[Sessions].chats.get(id)).filter(|chat| chat.harness == it.of.harness && chat.account == it.of.account);
+                let old = self
+                    .prior
+                    .get(&it.file)
+                    .and_then(|id| cx.model[Sessions].chats.get(id))
+                    .filter(|chat| chat.harness == it.of.harness && Account::same(chat.account.as_ref(), it.of.account.as_ref()));
                 (it.clone(), old.and_then(|it| it.cursor.clone()))
             })
             .collect();
@@ -541,7 +554,7 @@ fn accept(cx: &mut Cx<'_>, reading: Reading, id: ConversationId, mut chat: Chat)
         && let Some((_, agent)) = live(cx.model, &id)
         && let Some(its) = harness::started(cx.model, agent)
         && its.harness == chat.harness
-        && its.account == chat.account
+        && Account::same(its.account.as_ref(), chat.account.as_ref())
         && its.folder == chat.folder
     {
         chat.chosen = harness::remembered(cx.model, its);

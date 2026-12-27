@@ -420,6 +420,24 @@ mod tests {
 
     use super::*;
 
+    /// No script of the window's is told what answers a question. Whoever hands replies on takes it out of these (`End::json` in
+    /// window/crates/deckhand-shell/src/trust.rs), or lets no script send them.
+    #[test]
+    fn only_these_replies_have_what_answers_a_question() {
+        struct Find(Vec<CommandName>);
+        impl EachCommand for Find {
+            fn visit<C: CommandArgs>(&mut self) {
+                let schema = serde_json::to_value(schemars::schema_for!(C::Reply)).unwrap();
+                if schema.to_string().contains("AcceptToken") {
+                    self.0.push(C::NAME);
+                }
+            }
+        }
+        let mut found = Find(vec![]);
+        each_command(&mut found);
+        assert_eq!(found.0, [CommandName::RequestOutcome, CommandName::StateGet]);
+    }
+
     /// A new command whose reply names something beside it has to stand here. Else its text would pass by.
     #[test]
     fn every_reply_that_names_a_text_is_known() {

@@ -80,8 +80,8 @@ pub struct Shown {
     live: Live,
     steps: u64,
     owes: Owes,
-    /// All views came whole since the last step.
-    whole: bool,
+    /// Whose views came whole since the last step.
+    whole: Option<CoreIs>,
     recovery: Recovery,
 }
 
@@ -102,9 +102,11 @@ impl Shown {
         &self.live
     }
 
-    /// The views moved: by this, or `None`, they came whole. Nothing is worked out yet.
-    pub fn came(&mut self, moved: Option<Box<ViewsDelta>>) {
-        self.whole |= moved.is_none();
+    /// The views of `core` moved: by this, or `None`, they came whole. Nothing is worked out yet.
+    pub fn came(&mut self, core: CoreIs, moved: Option<Box<ViewsDelta>>) {
+        if moved.is_none() {
+            self.whole = Some(core);
+        }
         self.owes = match (mem::take(&mut self.owes), moved) {
             (Owes::Nothing, Some(moved)) => Owes::One(moved),
             _ => Owes::Compare,
@@ -114,10 +116,10 @@ impl Shown {
     /// What has to be done now that `core` shows `now`. `None`: nothing is different, or nobody knows yet what this core shows.
     pub fn step(&mut self, core: CoreIs, now: &Views) -> Option<Step> {
         let anew = self.core != Some(core);
-        if anew && !self.whole {
+        if anew && self.whole != Some(core) {
             return None;
         }
-        self.whole = false;
+        self.whole = None;
         let owes = mem::take(&mut self.owes);
         // (which views there are is settled for each link: with others, an entry is no longer the same thing)
         let moved = if anew || self.views().there() != now.there() {

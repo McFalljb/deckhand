@@ -70,12 +70,29 @@ struct Wanted {
 
 /// The folders of the accounts that the user added, of Claude, Codex and Antigravity, and whether each was taken from the list
 /// since: its sign-in can still be there.
-static ACCOUNTS: Mutex<Accounts> = Mutex::new([Vec::new(), Vec::new(), Vec::new()]);
 type Accounts = [Vec<(PathBuf, bool)>; 3];
+const NO_ACCOUNTS: Accounts = [Vec::new(), Vec::new(), Vec::new()];
+#[cfg(not(test))]
+static ACCOUNTS: Mutex<Accounts> = Mutex::new(NO_ACCOUNTS);
+// (each test has a thread and a user of its own)
+#[cfg(test)]
+thread_local!(static ACCOUNTS: Mutex<Accounts> = const { Mutex::new(NO_ACCOUNTS) });
+
+fn accounts<T>(of: impl FnOnce(&mut Accounts) -> T) -> T {
+    let of = |accounts: &Mutex<Accounts>| of(&mut accounts.lock().unwrap_or_else(|broken| broken.into_inner()));
+    #[cfg(test)]
+    {
+        ACCOUNTS.with(of)
+    }
+    #[cfg(not(test))]
+    {
+        of(&ACCOUNTS)
+    }
+}
 
 /// These are the user's accounts now.
 pub fn know_accounts(rows: &[AccountRow]) {
-    listed(&mut ACCOUNTS.lock().unwrap_or_else(|broken| broken.into_inner()), rows);
+    accounts(|known| listed(known, rows));
 }
 
 fn listed(known: &mut Accounts, rows: &[AccountRow]) {
@@ -89,14 +106,24 @@ fn listed(known: &mut Accounts, rows: &[AccountRow]) {
     }
 }
 
+/// Antigravity's accounts and those that were, by the list that Deckhand and Pi share (`deckhand_files::accounts`). The core's views
+/// don't have the second ones, and a window that has just started has seen neither.
+fn antigravity_accounts(data: &Path) -> Vec<(PathBuf, bool)> {
+    let list: Value = std::fs::read(data.join("antigravity/accounts.json")).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    let rows = |name: &str| list[name].as_array().into_iter().flatten();
+    let of = |folder: &Value, removed| folder.as_str().map(|folder| (folder.into(), removed));
+    rows("accounts").filter_map(|account| of(&account["dir"], false)).chain(rows("removedDirs").filter_map(|folder| of(folder, true))).collect()
+}
+
 /// What is never shown. It is made anew each time: an account may have come since.
 pub fn guard() -> Guard {
     // (a test has no user, and does not look at this one's files)
     let (env, data) = if cfg!(test) { (Env::fixed(true, &[("HOME", "/nobody")]), "/nobody/data".into()) } else { (Env::process(TEST_HOOKS), user_data_dir().unwrap_or_default()) };
-    guard_of(&env, data, ACCOUNTS.lock().unwrap_or_else(|broken| broken.into_inner()).clone())
+    guard_of(&env, data, accounts(|known| known.clone()))
 }
 
-fn guard_of(env: &Env, data: PathBuf, [claude_accounts, codex_accounts, antigravity_accounts]: Accounts) -> Guard {
+fn guard_of(env: &Env, data: PathBuf, [claude_accounts, codex_accounts, mut antigravity_accounts]: Accounts) -> Guard {
+    antigravity_accounts.extend(self::antigravity_accounts(&data));
     Guard::new(&Places {
         home: env.get("HOME"),
         pi: env.get("PI_CODING_AGENT_DIR"),
@@ -347,6 +374,34 @@ mod tests {
         // the folder's part of a match is not the name's
         assert_eq!(found("src/ma")[0]["at"], json!([[0, 2]]));
         assert!(found("zzz").is_empty());
+    }
+
+    // Deckhand has just started, and no view has come: an account that was taken from the list long ago is in the list's file alone.
+    #[cfg(unix)] // (elsewhere the guard hides every file)
+    #[test]
+    fn a_former_accounts_sign_in_is_withheld_from_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (data, project) = (root.join("data"), root.join("project"));
+        for dir in [&project, &data.join("antigravity")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let other_name = |folder: &str| {
+            let sign_in = root.join(folder).join("antigravity-acp/acp_token.json");
+            std::fs::create_dir_all(sign_in.parent().unwrap()).unwrap();
+            std::fs::write(&sign_in, "made up").unwrap();
+            std::fs::hard_link(sign_in, project.join(format!("{folder}.txt"))).unwrap();
+            project.join(format!("{folder}.txt"))
+        };
+        let (removed, listed, nobodys) = (other_name("removed"), other_name("listed"), other_name("nobodys"));
+        let list = json!({ "accounts": [{ "name": "work", "dir": root.join("listed") }, { "name": "default" }], "removedDirs": [root.join("removed"), 3] });
+        let withheld = || {
+            let guard = guard_of(&Env::fixed(false, &[("HOME", root.join("me").to_str().unwrap())]), data.clone(), Accounts::default());
+            [&removed, &listed, &nobodys].map(|file| guard.withholds(file))
+        };
+        assert_eq!(withheld(), [false; 3], "there is no list");
+        std::fs::write(data.join("antigravity/accounts.json"), list.to_string()).unwrap();
+        assert_eq!(withheld(), [true, true, false]);
     }
 
     // Everything the core keeps from being read, told as the window is told of it: by the environment and by its views.

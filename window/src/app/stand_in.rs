@@ -1,6 +1,7 @@
 //! The core's end of a window's link, for tests: the test plays it, message by message.
 
 use std::io::{ErrorKind, Read as _, Write as _};
+use std::net::Shutdown;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 
@@ -18,8 +19,10 @@ use super::tests::{draw, open_app_from};
 use super::*;
 use crate::{Desk, program};
 
-/// What is still to come after this never comes.
+/// What is still to come after this never comes. (Programs start meanwhile.)
 pub const SOON: Duration = Duration::from_secs(20);
+/// The same of what the window itself says next.
+const AT_ONCE: Duration = Duration::from_secs(3);
 
 /// A window whose core's program is a script that writes down what it is asked, and whose core the test plays.
 pub struct Window {
@@ -131,8 +134,7 @@ impl Window {
         let mut peer = self.peer();
         let mut said = vec![self.hears(&mut peer).unwrap()];
         assert_eq!((&said[0]["type"], &said[0]["client"]["token"]), (&json!("hello"), &json!("a".repeat(64))), "{said:?}");
-        let core = json!({ "machine": "0123456789abcdef", "name": "x", "epoch": "1", "os": "x", "arch": "x", "managed": false, "version": "2.0.0" });
-        peer.says(json!({ "type": "welcome", "protocol": 2, "core": core, "store_epoch": "0000000000000001", "caller": { "kind": "user_here" }, "commands": [] }));
+        peer.says(welcome(1));
         while said.last().unwrap()["type"] != "view.subscribe" {
             said.push(self.hears(&mut peer).unwrap());
         }
@@ -148,10 +150,19 @@ impl Window {
         self.cx.update_window(self.handle, |_, window, cx| gpui_kit::component::WindowExt::notifications(window, cx).len()).unwrap()
     }
 }
+fn welcome(store: u64) -> Value {
+    let core = json!({ "machine": "0123456789abcdef", "name": "x", "epoch": "1", "os": "x", "arch": "x", "managed": false, "version": "2.0.0" });
+    json!({ "type": "welcome", "protocol": 2, "core": core, "store_epoch": format!("{store:016x}"), "caller": { "kind": "user_here" }, "commands": [] })
+}
 impl Peer {
     pub fn says(&mut self, message: Value) {
+        self.says_at_once(&[message]);
+    }
+    /// The window has all of them, or none yet.
+    fn says_at_once(&mut self, messages: &[Value]) {
         let mut bytes = vec![];
-        Frame::Message(message.to_string().as_bytes()).write(&mut bytes);
+        messages.iter().for_each(|message| Frame::Message(message.to_string().as_bytes()).write(&mut bytes));
+        assert!(messages.len() == 1 || bytes.len() < 8192, "it goes in one piece: {}", bytes.len());
         self.link.write_all(&bytes).unwrap();
     }
     pub fn refuses(&mut self, code: &str) {
@@ -165,12 +176,12 @@ pub struct Core {
     rev: u64,
     serial: u64,
     calls: u64,
-    _listener: UnixListener,
+    listener: UnixListener,
     _place: tempfile::TempDir,
 }
 impl Core {
     pub fn new(peer: Peer, listener: UnixListener, place: tempfile::TempDir) -> Self {
-        Self { peer, rev: 1, serial: 0, calls: 0, _listener: listener, _place: place }
+        Self { peer, rev: 1, serial: 0, calls: 0, listener, _place: place }
     }
     /// It shows these views, and no others.
     pub fn shows(&mut self, views: &Value) {
@@ -181,6 +192,39 @@ impl Core {
     /// The end of this request.
     pub fn ends(&mut self, asked: &Value, answer: Value) {
         self.answers(asked, json!({ "state": "final", "answer": answer }));
+    }
+    /// The view of the sessions moves, and `asked` ends: this for each of them, and all at once.
+    pub fn moves_and_ends(&mut self, all: impl Iterator<Item = (Value, Value, Value)>) {
+        let mut messages = vec![];
+        for (sessions, asked, reply) in all {
+            (self.rev, self.serial) = (self.rev + 1, self.serial + 1);
+            let at = json!({ "epoch": "1", "rev": self.rev });
+            messages.push(json!({ "type": "view.delta", "after": self.rev - 1, "at": at, "moved": { "sessions": sessions } }));
+            messages.push(json!({ "type": "result", "id": asked["id"], "serial": self.serial, "needs": at, "result": { "state": "final", "answer": { "end": "ok", "reply": reply } } }));
+        }
+        self.peer.says_at_once(&messages);
+    }
+    /// The link is cut, and the window has dialled again. It says hello.
+    pub fn is_cut(&mut self, cx: &mut HeadlessAppContext) {
+        self.peer.link.shutdown(Shutdown::Both).unwrap();
+        let until = Instant::now() + AT_ONCE;
+        let link = loop {
+            cx.run_until_parked();
+            if let Ok((link, _)) = self.listener.accept() {
+                break link;
+            }
+            assert!(Instant::now() < until, "it never dialled again");
+            std::thread::yield_now();
+        };
+        link.set_nonblocking(true).unwrap();
+        self.peer = Peer { link, came: vec![] };
+        assert_eq!(self.next(cx)["type"], "hello");
+    }
+    /// A core with this store takes the link, and shows these views.
+    pub fn welcomes(&mut self, store: u64, views: &Value) {
+        self.peer.says(welcome(store));
+        (self.rev, self.serial) = (0, 0);
+        self.shows(views);
     }
     pub fn answers(&mut self, asked: &Value, result: Value) {
         self.serial += 1;
@@ -194,18 +238,24 @@ impl Core {
         self.calls += 1;
         self.peer.says(json!({ "type": "call", "call": self.calls, "what": { "do": "copy_text", "text": "x" } }));
         let mut said = vec![];
-        let until = Instant::now() + SOON;
+        loop {
+            let message = self.next(cx);
+            if message["type"] == "answer" && message["call"] == self.calls {
+                return said;
+            }
+            if message["type"] != "received" {
+                said.push(message);
+            }
+        }
+    }
+    fn next(&mut self, cx: &mut HeadlessAppContext) -> Value {
+        let until = Instant::now() + AT_ONCE;
         loop {
             cx.run_until_parked();
-            while let Some(message) = self.peer.has() {
-                if message["type"] == "answer" && message["call"] == self.calls {
-                    return said;
-                }
-                if message["type"] != "received" {
-                    said.push(message);
-                }
+            if let Some(message) = self.peer.has() {
+                return message;
             }
-            assert!(Instant::now() < until, "it never answered");
+            assert!(Instant::now() < until, "it says nothing");
             std::thread::yield_now();
         }
     }

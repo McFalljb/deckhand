@@ -120,7 +120,8 @@ impl Window {
             if let News::Views(seen) = news {
                 self.screen.came += 1;
                 self.screen.whole |= matches!(seen, Seen::All);
-                self.screen.shown.came(if let Seen::Moved(moved) = seen { Some(moved) } else { None });
+                let core = CoreIs::from(self.session.welcome().expect("whoever sent them was welcomed"));
+                self.screen.shown.came(core, if let Seen::Moved(moved) = seen { Some(moved) } else { None });
             } else {
                 self.screen.steps(&self.session);
                 self.news.push(news);

@@ -97,8 +97,10 @@ pub(crate) struct Link {
 
 struct Waiting {
     result: async_channel::Sender<String>,
-    /// The command's `type`, and when it was sent, until the core's first answer.
-    sent: Option<(String, Instant)>,
+    /// Its `type`.
+    command: String,
+    /// When it was sent, until the core's first answer.
+    sent: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -136,7 +138,7 @@ impl Link {
 
     /// The core answered: for a command that takes its time, before its result.
     pub fn answered(&self, id: u64) {
-        let sent = self.waiting.borrow_mut().get_mut(&id).and_then(|waiting| waiting.sent.take());
+        let sent = self.waiting.borrow_mut().get_mut(&id).and_then(|waiting| Some((waiting.command.clone(), waiting.sent.take()?)));
         if let Some((kind, at)) = sent {
             self.took(Timing::Command, &kind, at.elapsed());
         }
@@ -145,7 +147,7 @@ impl Link {
     /// Its one end.
     pub fn ended(&self, id: u64, end: &End) {
         if let Some(waiting) = self.waiting.borrow_mut().remove(&id) {
-            waiting.result.try_send(end.json().to_string()).ok();
+            waiting.result.try_send(end.json(&waiting.command).to_string()).ok();
         }
     }
 
@@ -153,7 +155,7 @@ impl Link {
     fn asks(self: &Rc<Self>, request: Result<trust::Request, No>) -> Result<impl Future<Output = HostResult> + Send + use<>, HostError> {
         let (sent, end) = match request {
             Ok(request) => (Some(self.send(request)?), None),
-            Err(No::Ends(end)) => (None, Some(end.json().to_string())),
+            Err(No::Ends(end)) => (None, Some(end.json("").to_string())), // (it has no reply)
             Err(No::Throws(why)) => return Err(HostError::new(why)),
         };
         Ok(async move {
@@ -168,10 +170,10 @@ impl Link {
     fn send(self: &Rc<Self>, request: trust::Request) -> Result<impl Future<Output = HostResult> + Send + use<>, HostError> {
         let id = self.next.replace(self.next.get() + 1);
         let link = self.clone();
-        let sent = Some((request.name().to_string(), Instant::now()));
+        let (command, sent) = (request.name().to_owned(), Some(Instant::now()));
         later(move |cx| link.api.send(id, request, cx))?;
         let (result, receiver) = async_channel::bounded(1);
-        self.waiting.borrow_mut().insert(id, Waiting { result, sent });
+        self.waiting.borrow_mut().insert(id, Waiting { result, command, sent });
         Ok(async move { receiver.recv().await.map(HostValue::Str).map_err(|_| HostError::new("the window closed")) })
     }
 

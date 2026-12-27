@@ -14,7 +14,7 @@ mod undo;
 use std::{cell::RefCell, fs, path::Path, rc::Rc, sync::Arc, task::Poll};
 
 use deckhand_kit::ActionSpec;
-use deckhand_protocol::{error::ErrorCode, error::Refusal, hello::Welcome, view::Views};
+use deckhand_protocol::{command::desk::StateGetReply, error::ErrorCode, error::Refusal, hello::Welcome, view::Views};
 use deckhand_shown::CoreIs;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, HeadlessAppContext, IntoElement as _, NoopTextSystem, ParentElement as _, Styled as _, Window, WindowBounds,
@@ -286,7 +286,7 @@ fn core() -> CoreIs {
 
 fn whole(shell: &mut Shell, views: Value, cx: &mut Context<Shell>) {
     EPOCH.set(EPOCH.get() + 1);
-    shell.came(None);
+    shell.came(core(), None);
     assert!(shell.step(core(), &views_of(views), cx).is_some_and(|step| step.anew));
 }
 
@@ -298,9 +298,9 @@ fn shows(shell: &mut Shell, views: Value, cx: &mut Context<Shell>) {
     // (a view that wasn't there comes with a new subscription, and then all of them are whole)
     if before.there() == now.there() {
         let Some(moved) = before.diff(&now) else { return };
-        shell.came(Some(moved.into()));
+        shell.came(core(), Some(moved.into()));
     } else {
-        shell.came(None);
+        shell.came(core(), None);
     }
     shell.step(core(), &now, cx);
     shell.shown().check(&now).unwrap();
@@ -404,7 +404,7 @@ fn an_end_comes_after_the_views_it_speaks_of() {
 #[test]
 fn no_script_has_a_token_or_answers_for_the_user() {
     let main = panel(
-        "this.all = watch((s) => s); this.said = []; for (const type of ['confirm.accept', 'confirm.cancel', 'ask.answer', 'browser.answer_permission']) void command({ type, ask: 'ask_1', token: 'x' }).then((it) => { this.said.push(`${it.end} ${it.why}`); cx.notify(); });",
+        "this.all = watch((s) => s); this.said = []; void command({ type: 'state.get' }).then((it) => { this.said.push(JSON.stringify(it)); cx.notify(); }); for (const type of ['confirm.accept', 'confirm.cancel', 'ask.answer', 'browser.answer_permission']) void command({ type, ask: 'ask_1', token: 'x' }).then((it) => { this.said.push(`${it.end} ${it.why}`); cx.notify(); });",
         "ui.Panel.new().child(text(this.said.join())).child(text(JSON.stringify(this.all.value)))",
     );
     let token = "ab".repeat(32);
@@ -414,8 +414,20 @@ fn no_script_has_a_token_or_answers_for_the_user() {
     rig.delta(2, json!({ "confirmations": ask("two") }));
     rig.delta(3, json!({ "jobs": { "unread": 4 }, "confirmations": ask("three") }));
     rig.mods(vec![a_mod("tidy", "h", &[("main.js", &panel("this.all = watch((s) => s);", "text(JSON.stringify(this.all.value))"))])]);
-    assert_eq!(rig.sent(), Vec::<Value>::new());
+    // the core tells the window, which asks for a panel, of the questions that wait: they stay here
+    let state = json!({ "projects": [], "sessions": [session(3, "Fix login")], "tabs": [], "agents": [], "asks": [ask("four")["ask_1"]], "machines": [], "after": "x" });
+    drop(serde_json::from_value::<StateGetReply>(state.clone()).expect("it is such a reply"));
+    assert_eq!(rig.sent(), [json!({ "type": "state.get" }), json!({ "type": "state.get" })]);
+    let ids: Vec<u64> = rig.host.sent.borrow().iter().map(|(id, _)| *id).collect();
+    for id in ids {
+        let end = deckhand_session::End::Done { reply: serde_json::from_value(state.clone()).unwrap(), texts: vec![] };
+        rig.update(|shell, _, _| {
+            shell.answered(id);
+            shell.ended(id, end);
+        });
+    }
     for tree in [rig.tree("own"), rig.tree("mine")] {
+        assert!(tree.contains("Fix login") && !tree.contains("four"), "{tree}");
         assert_eq!(tree.matches("not_run not_allowed").count(), 4, "{tree}");
         assert!(tree.contains(r#"\"unread\":4"#) && !tree.contains(&token) && !tree.contains("confirmations"), "{tree}");
     }

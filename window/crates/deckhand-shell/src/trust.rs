@@ -158,20 +158,28 @@ impl From<Refusal> for End {
     }
 }
 impl End {
-    pub fn json(&self) -> Value {
+    /// `command`: the one that ended so, by its `type`. **What the user is asked, and the token of it, is for the window's own prompts
+    /// alone** (as in `views::message`), and the reply to `state.get` has these rows, too.
+    pub fn json(&self, command: &str) -> Value {
         use deckhand_session::{End as E, WhyNot};
         let not_run = |why: &str| json!({ "end": "not_run", "why": why });
         match self {
             Self::Ok(reply) => json!({ "end": "ok", "reply": reply }),
             Self::NotAllowed => not_run("not_allowed"),
-            Self::Of(E::Done { reply, .. }) => json!({ "end": "ok", "reply": reply }),
+            Self::Of(E::Done { reply, .. }) => {
+                let mut end = json!({ "end": "ok", "reply": reply });
+                if command == CommandName::StateGet.as_str() {
+                    end["reply"]["asks"] = json!([]);
+                }
+                end
+            }
             Self::Of(E::AlreadyDone) => json!({ "end": "done" }),
             Self::Of(E::Refused(refusal)) => json!({ "end": "refused", "refusal": refusal }),
             Self::Of(E::NotRun(WhyNot::Offline)) => not_run("offline"),
             Self::Of(E::NotRun(WhyNot::TooLarge)) => not_run("too_large"),
             Self::Of(E::NotRun(WhyNot::LinkLost)) => not_run("link_lost"),
             // (the window's own bound on what waits: a panel hears it as the core would say it)
-            Self::Of(E::NotRun(WhyNot::TooMany)) => Self::from(Refusal::new(ErrorCode::QueueFull, "Too much waits for an answer already.")).json(),
+            Self::Of(E::NotRun(WhyNot::TooMany)) => Self::from(Refusal::new(ErrorCode::QueueFull, "Too much waits for an answer already.")).json(command),
             Self::Of(E::Unknown(Some(refusal))) => json!({ "end": "unknown", "refusal": refusal }),
             Self::Of(E::Unknown(None)) => json!({ "end": "unknown" }),
         }
@@ -276,7 +284,7 @@ mod tests {
                 (json!({"type": "session.close", "session": 3}), "bad_arguments"),
             ] {
                 let Err(No::Ends(end)) = sends(&trust, &wrong, true) else { panic!("{wrong}") };
-                assert_eq!((&end.json()["end"], &end.json()["refusal"]["code"]), (&json!("refused"), &json!(code)), "{wrong}");
+                assert_eq!((&end.json("")["end"], &end.json("")["refusal"]["code"]), (&json!("refused"), &json!(code)), "{wrong}");
             }
             assert!(gate(&trust, Call::Action { mod_id: Some("tidy"), package: None, action_id: "x" }, true).is_err());
             assert_eq!(gate_run(&trust, "palette").unwrap().id, "palette");
@@ -296,7 +304,7 @@ mod tests {
                 assert_eq!(end, Err(No::Ends(End::NotAllowed)), "{name}");
             }
         }
-        assert_eq!(End::NotAllowed.json(), json!({ "end": "not_run", "why": "not_allowed" }));
+        assert_eq!(End::NotAllowed.json(""), json!({ "end": "not_run", "why": "not_allowed" }));
         // (it is Setup's alone, as the user presses there)
         let install = json!({ "type": "agent.install", "harness": "claude" });
         for (trust, by_hand, may) in [(Trust::Bundled, true, true), (Trust::Bundled, false, false), (Trust::User, true, false)] {
@@ -320,7 +328,7 @@ mod tests {
             (E::Unknown(Some(refusal())), json!({ "end": "unknown", "refusal": { "code": "busy", "message": "It is." } })),
         ];
         for (end, said) in ends {
-            assert_eq!(End::from(end).json(), said);
+            assert_eq!(End::from(end).json("session.close"), said);
         }
     }
 }

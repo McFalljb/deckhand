@@ -12,7 +12,7 @@
 //! let shell = Shell::open(options, Rc::new(host), window, cx)?;
 //! let layer = cx.new(|cx| ProtectedHostLayer::new(shell.clone(), window, cx));
 //! // for each time the core's views moved, and then for each time the window has a moment
-//! shell.update(cx, |shell, _| shell.came(moved));
+//! shell.update(cx, |shell, _| shell.came(core, moved));
 //! let step = shell.update(cx, |shell, cx| shell.step(core, session.views(), cx));
 //! ```
 //!

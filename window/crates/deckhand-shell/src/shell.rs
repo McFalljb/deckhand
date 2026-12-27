@@ -236,9 +236,9 @@ impl Shell {
 
     // ---- what the core says ----
 
-    /// The core's views moved: by this, or `None`, they came whole. Nothing is done for it before the next [`Self::step`].
-    pub fn came(&mut self, moved: Option<Box<ViewsDelta>>) {
-        self.shown.came(moved);
+    /// The views of `core` moved: by this, or `None`, they came whole. Nothing is done for it before the next [`Self::step`].
+    pub fn came(&mut self, core: CoreIs, moved: Option<Box<ViewsDelta>>) {
+        self.shown.came(core, moved);
     }
 
     /// The window shows what `core` shows `now`, whatever came since the last time. The scripts are told once for all steps of

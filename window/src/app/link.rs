@@ -2,8 +2,8 @@
 //! does ([`crate::Desk`]); then the [`Session`] dials, and comes back by itself after a loss.
 //!
 //! What the core says goes to whoever shows it, in its order: an end comes after the step ([`Shell::step`]) that shows what it
-//! speaks of. The tabs' screens aren't moved to it yet: they show nothing of the core's, and what is asked of them is refused with
-//! [`NOT_YET`].
+//! speaks of. For all that is here at once there is one step, however often the views moved in between. The tabs' screens aren't
+//! moved to it yet: they show nothing of the core's, and what is asked of them is refused with [`NOT_YET`].
 
 use deckhand_os::places::{self, Choice as ChosenCores};
 use deckhand_protocol::command::agents::Tone as Said;
@@ -125,17 +125,33 @@ impl DeckhandApp {
 
     /// Takes in what there is, without waiting.
     pub(super) fn takes_news(&mut self, cx: &mut Context<Self>) {
+        let mut heard = vec![];
         for _ in 0..NEWS_AT_ONCE {
-            let Some(news) = self.core.as_mut().and_then(|core| core.session.news()) else { return self.shows(cx) };
-            if let News::Views(seen) = news {
-                self.snapshot.fulls += u64::from(matches!(seen, Seen::All));
-                let moved = if let Seen::Moved(moved) = seen { Some(moved) } else { None };
-                self.shell.update(cx, |shell, _| shell.came(moved));
-                continue;
-            }
-            self.shows(cx); // (what comes now speaks of it)
+            let Some(core) = &mut self.core else { return };
+            let Some(news) = core.session.news() else { return self.tells(heard, cx) };
             match news {
-                News::Link(is) => self.link_is(is, cx),
+                News::Views(seen) => {
+                    self.snapshot.fulls += u64::from(matches!(seen, Seen::All));
+                    let its = CoreIs::from(core.session.welcome().expect("whoever sent them was welcomed"));
+                    let moved = if let Seen::Moved(moved) = seen { Some(moved) } else { None };
+                    self.shell.update(cx, |shell, _| shell.came(its, moved));
+                }
+                // (what was said before was said on the link before, or by a core that is gone now)
+                News::Link(is) => {
+                    self.tells(std::mem::take(&mut heard), cx);
+                    self.link_is(is, cx);
+                }
+                news => heard.push(news),
+            }
+        }
+        self.tells(heard, cx);
+        self.core.iter().for_each(|core| _ = core.wake.try_send(()));
+    }
+    /// First the views as they are now, which show at least what each of these speaks of.
+    fn tells(&mut self, heard: Vec<News>, cx: &mut Context<Self>) {
+        self.shows(cx);
+        for news in heard {
+            match news {
                 News::Says(CoreMessage::Toast(it)) => {
                     let tone = match it.tone {
                         Said::Danger => Tone::Danger,
@@ -155,11 +171,10 @@ impl DeckhandApp {
                 News::Asks { id, ask } => self.is_asked(id, ask, cx),
                 News::Ended { id, end } => self.has_ended(id, end, cx),
                 // of what this window hasn't asked for
-                News::Views(_) | News::Terminal(..) | News::Doc(_) | News::Says(_) => {}
+                News::Terminal(..) | News::Doc(_) | News::Says(_) => {}
+                News::Views(_) | News::Link(_) => unreachable!("they are taken in at once"),
             }
         }
-        self.shows(cx);
-        self.core.iter().for_each(|core| _ = core.wake.try_send(()));
     }
 
     fn link_is(&mut self, is: LinkIs, cx: &mut Context<Self>) {
@@ -174,6 +189,7 @@ impl DeckhandApp {
                 self.offered_previous = false;
                 self.machine.core.clone_from(&info.core_id);
                 self.set_connection(ConnectionState::Connected(info), cx);
+                self.dress(cx); // (without a link nothing waits for the user, and the views can be the same ones as before)
                 self.launch_goes_on(cx);
             }
             LinkIs::Lost(why) => self.on_reconnecting(why, cx),

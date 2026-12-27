@@ -197,7 +197,10 @@ fn json_of(id: &str, now: Now) -> Option<Value> {
     match id {
         "new_shell_tab" => Some(json!({ "type": "shell.open", "session": session()? })),
         "new_claude_tab" | "new_codex_tab" | "new_agy_tab" | "new_copilot_tab" => {
-            let harness = id.trim_start_matches("new_").trim_end_matches("_tab");
+            let harness = match id {
+                "new_agy_tab" => "antigravity",
+                _ => id.trim_start_matches("new_").trim_end_matches("_tab"),
+            };
             Some(json!({ "type": "agent.start", "harness": harness, "place": { "kind": "tab", "session": session()? } }))
         }
         "new_browser_tab" => Some(json!({ "type": "browser.open", "url": "about:blank", "session": session()? })),
@@ -566,7 +569,12 @@ mod tests {
         let views = desk(json!({ "kind": "shell", "state": "running" }));
         let files = ProjectFiles { root: Some("/p".into()), there: [true, false] };
         let set = |name: &str, value: Value| json!({ "type": "setting.set", "setting": { "name": name, "value": value } });
+        let agent = |harness: &str| json!({ "type": "agent.start", "harness": harness, "place": { "kind": "tab", "session": "ses_1" } });
         for (id, command) in [
+            ("new_claude_tab", agent("claude")),
+            ("new_codex_tab", agent("codex")),
+            ("new_agy_tab", agent("antigravity")),
+            ("new_copilot_tab", agent("copilot")),
             ("next_tab", json!({ "type": "tab.focus", "tab": "tab_3" })),
             ("tab_1", json!({ "type": "tab.focus", "tab": "tab_1" })),
             ("next_session", json!({ "type": "session.focus", "session": "ses_2" })),

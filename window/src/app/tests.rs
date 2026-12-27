@@ -50,7 +50,7 @@ fn shows(cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>, views: Value) 
         view.update(cx, |v, cx| {
             let views: Views = serde_json::from_value(views).unwrap();
             let step = v.shell.update(cx, |shell, cx| {
-                shell.came(None);
+                shell.came(CoreIs::nobodys(), None);
                 shell.step(CoreIs::nobodys(), &views, cx)
             });
             step.iter().for_each(|step| v.steps(step, cx));
@@ -481,18 +481,28 @@ fn a_question_does_not_end_a_panels_command() {
     assert!(desk.cx.read_entity(&desk.view, |v, cx| v.askers.is_empty() && !v.shell.read(cx).state().to_string().contains(&"f".repeat(32))));
 }
 
-// What wasn't sent did nothing; of what was sent nobody knows. The panel hears which, and the core never hears what no panel may send.
+// What wasn't sent did nothing; of what was sent only a core can tell what became of it, and perhaps none can. The panel hears which,
+// and the core never hears what no panel may send.
 #[test]
 fn a_lost_link_ends_what_waits_and_nothing_a_panel_may_not_send_goes_out() {
     let mut desk = Desk::drawn(json!([]), &asking(json!({ "type": "project.rescan" })));
     desk.settle();
     click(&mut desk.cx, desk.handle, middle());
-    assert!(desk.hears().iter().any(|m| m["command"]["type"] == "project.rescan"));
-    desk.cx.update(|cx| desk.view.update(cx, |v, _| v.core.as_mut().unwrap().session = deckhand_session::Session::new(super::link::door(&Window::with(open_app(Launch::None), "").1), || ())));
-    click(&mut desk.cx, desk.handle, middle());
-    desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.takes_news(cx)));
+    let asked = desk.hears().into_iter().find(|m| m["command"]["type"] == "project.rescan").expect("the panel's command");
+    desk.core.is_cut(&mut desk.cx);
     draw(&mut desk.cx, desk.handle);
-    assert_eq!(desk.ui("ended"), json!([{ "end": "not_run", "why": "offline" }]));
+    assert_eq!(desk.ui("ended"), Value::Null, "the next core may know");
+    click(&mut desk.cx, desk.handle, middle());
+    draw(&mut desk.cx, desk.handle);
+    let offline = json!({ "end": "not_run", "why": "offline" });
+    assert_eq!(desk.ui("ended"), json!([offline]));
+    desk.core.welcomes(2, &desk.shown);
+    let about = desk.hears().into_iter().find(|m| m["type"] == "command").expect("it is asked");
+    assert_eq!(about["command"], json!({ "type": "request.outcome", "request": asked["id"] }));
+    desk.core.ends(&about, json!({ "end": "ok", "reply": { "state": "unknown" } }));
+    assert!(desk.settle().is_empty(), "and nothing is sent again");
+    assert_eq!(desk.ui("ended"), json!([offline, { "end": "unknown" }]));
+    assert!(desk.cx.read_entity(&desk.view, |v, _| v.asked.is_empty() && v.askers.is_empty()));
 
     let mut desk = Desk::drawn(json!([]), &asking(json!({ "type": "confirm.accept", "ask": "ask_1", "token": "f".repeat(32) })));
     desk.settle();
@@ -500,6 +510,31 @@ fn a_lost_link_ends_what_waits_and_nothing_a_panel_may_not_send_goes_out() {
     assert!(desk.hears().iter().all(|m| m["type"] != "command"));
     draw(&mut desk.cx, desk.handle);
     assert_eq!(desk.ui("ended"), json!([{ "end": "not_run", "why": "not_allowed" }]));
+}
+
+// However often the views moved, and whatever else was said in between: one change of the panels' store, and then each end.
+#[test]
+fn what_comes_at_once_changes_the_panels_store_once() {
+    const TIMES: usize = 10;
+    let user = Desk::fixture("{}", "div()");
+    let counts = "deckhand.store.subscribe((now, was) => { if (now.views !== was.views) deckhand.setUi({ changes: (now.ui.changes ?? 0) + 1 }); });";
+    let command = "deckhand.command({ type: 'project.rescan' }).then((it) => { const { ui, views } = deckhand.store.getState(); deckhand.setUi({ ended: [...(ui.ended ?? []), [it.reply.n, views.sessions.ses_1.title]] }); })";
+    fixture_view(user.path(), "panes", "work", counts, &format!("div().id('all').size_full().on_click(() => {{ for (let i = 0; i < {TIMES}; i++) void {command}; }})"));
+    let mut desk = Desk::open(json!([]), defaults_with(|_| false).path(), user, WINDOW_MIN);
+    desk.settle();
+    click(&mut desk.cx, desk.handle, middle());
+    let asked: Vec<Value> = desk.hears().into_iter().filter(|m| m["type"] == "command").collect();
+    assert_eq!(asked.len(), TIMES);
+    let before = desk.ui("changes").as_u64().expect("it counts");
+    let all = asked.into_iter().enumerate().map(|(n, asked)| (json!({ "ses_1": session("ses_1", json!({ "title": n.to_string() })) }), asked, json!({ "n": n })));
+    desk.core.moves_and_ends(all);
+    desk.hears();
+    draw(&mut desk.cx, desk.handle);
+    // (whose promise goes on first is the test's scheduler's to choose)
+    let mut ended = desk.ui("ended").as_array().unwrap().clone();
+    ended.sort_by_key(|one| one[0].as_u64());
+    assert_eq!(ended, (0..TIMES).map(|n| json!([n, (TIMES - 1).to_string()])).collect::<Vec<_>>());
+    assert_eq!(desk.ui("changes").as_u64().unwrap() - before, 1);
 }
 
 // An action is no way around what a script may not send. The user's own menus and keys run them all.
@@ -565,9 +600,12 @@ fn the_dock_says_how_many_sessions_need_the_user() {
     assert!(badges(machines("online")).is_empty(), "the same");
     assert_eq!(badges(on(false)), ["badge 0"]);
     assert_eq!(badges(on(true)), ["badge 4"]);
-    // without its core the window doesn't know of any
-    desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+    // without its core the window doesn't know of any, and with it, of the same ones
+    desk.core.is_cut(&mut desk.cx);
     assert_eq!(desk.did("badge"), ["badge 0"]);
+    desk.core.welcomes(1, &desk.shown);
+    desk.hears();
+    assert_eq!(desk.did("badge"), ["badge 4"]);
 }
 
 #[test]
@@ -639,6 +677,25 @@ fn the_core_hears_how_large_each_pane_is_that_is_drawn() {
     desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.set_ui("two", false.into(), cx)));
     assert_eq!(sizes(&mut desk), Some(vec![both[0].clone()]), "what isn't drawn any more has none");
     assert_eq!(sizes(&mut desk), None, "and it is said once");
+}
+
+// A panel names a tab's place by the tab: with another one in the same pane the new place is drawn first, and then the old one goes.
+#[test]
+fn a_pane_keeps_its_room_when_another_tab_is_in_it() {
+    let place = "div().size_full().child(deckhand.Surface.new(this.tab.value, { kind: 'terminal', pane: 'pane_1' }))";
+    let user = Desk::fixture("{}", "div()");
+    fixture_view(user.path(), "panes", "work", "this.tab = deckhand.watch((s) => s.ui.tab ?? 'one');", place);
+    let mut desk = Desk::open(json!([[7, "shell_tab", {}]]), defaults_with(|_| false).path(), user, WINDOW_MIN);
+    let room = |desk: &Desk| desk.cx.read_entity(&desk.view, |v, _| v.places.as_ref().unwrap().room_of("pane_1".parse().unwrap()));
+    let whole = room(&desk);
+    assert!(whole.is_some());
+    desk.told.clear();
+    for tab in ["two", "one"] {
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.set_ui("tab", tab.into(), cx)));
+        desk.settle();
+        assert_eq!(room(&desk), whole, "{tab}");
+    }
+    assert!(desk.told.iter().all(|m| m["type"] != "panes"), "the core hears of no other size: {:?}", desk.told);
 }
 
 // The menus are made without asking the disk, and hear of the files once somebody else did.
@@ -751,9 +808,9 @@ fn the_session_dir_starts_is_the_installed_harnesses() {
         assert_eq!(command["place"], json!({ "kind": "session", "project": "prj_3" }));
         Some(command["harness"].as_str().unwrap().to_owned())
     };
-    let ready = |ids: &[&'static str]| starts(false, &["agy", "claude", "codex", "copilot", "pi"].map(|id| (id, if ids.contains(&id) { "ready" } else { "missing" }))).unwrap();
+    let ready = |ids: &[&'static str]| starts(false, &["antigravity", "claude", "codex", "copilot", "pi"].map(|id| (id, if ids.contains(&id) { "ready" } else { "missing" }))).unwrap();
     assert_eq!(
-        [ready(&["pi", "claude", "codex"]), ready(&["copilot", "codex", "claude"]), ready(&["copilot", "codex"]), ready(&["copilot"]), ready(&["agy"])],
+        [ready(&["pi", "claude", "codex"]), ready(&["copilot", "codex", "claude"]), ready(&["copilot", "codex"]), ready(&["copilot"]), ready(&["antigravity"])],
         ["pi", "claude", "codex", "copilot", "pi"]
     );
     assert_eq!(starts(false, &[]), None, "not gathered yet");
@@ -805,6 +862,36 @@ fn the_dir_argument_adds_its_project_then_starts_a_session() {
     assert_eq!(desk.cx.read_entity(&desk.view, |v, _| v.launch.clone()), Launch::None);
 }
 
+// The number of a project is one store's own: another store can have it for something else. So the folder is asked for anew.
+#[test]
+fn the_dir_arguments_session_starts_in_no_other_stores_project() {
+    let session = |project: &str| json!({ "type": "agent.start", "harness": "claude", "place": { "kind": "session", "project": project } });
+    let start = json!({ "everywhere": [{ "harness": "claude", "name": "x", "state": "ready", "accounts": [], "skips_permissions": false }], "projects": [] });
+    // the link is cut while it isn't known yet what is installed, or before the answer could be told
+    for is_told in [true, false] {
+        let mut desk = Desk::new(json!([]));
+        desk.cx.update(|cx| {
+            desk.view.update(cx, |v, cx| {
+                v.launch = launch_at("/p", false);
+                v.launch_goes_on(cx);
+            })
+        });
+        let adds = |desk: &mut Desk| desk.hears().into_iter().find(|m| m["type"] == "command").unwrap();
+        let asked = adds(&mut desk);
+        let answer = |project: &str| json!({ "state": "final", "answer": { "end": "ok", "reply": { "project": project } } });
+        let needs = if is_told { 1 } else { 99 };
+        desk.core.says(json!({ "type": "result", "id": asked["id"], "serial": 1, "needs": { "epoch": "1", "rev": needs }, "result": answer("prj_9") }));
+        assert!(desk.settle().is_empty());
+        desk.core.is_cut(&mut desk.cx);
+        desk.shown["start"] = start.clone();
+        desk.core.welcomes(2, &desk.shown);
+        let again = adds(&mut desk);
+        assert_eq!(again["command"], asked["command"], "{is_told}");
+        desk.core.answers(&again, answer("prj_4"));
+        assert_eq!(desk.settle(), [session("prj_4")], "{is_told}");
+    }
+}
+
 // ---- what would be lost ----
 
 // Whoever ends the core, by whichever way. (The panel's word is `job_form`.)
@@ -849,6 +936,13 @@ fn a_job_that_is_written_is_not_lost_to_a_quit() {
     update(&mut desk);
     answer(&mut desk.cx, desk.handle, &desk.view, Choice::Cancel);
     assert!(desk.settle().is_empty() && desk.cx.read_entity(&desk.view, |v, _| v.ending.is_none()));
+    update(&mut desk);
+    answer(&mut desk.cx, desk.handle, &desk.view, Choice::Approve);
+    let asked = desk.hears().into_iter().find(|m| m["type"] == "command").unwrap();
+    assert!(asked["command"]["type"] == "update.install" && given_up(&desk));
+    desk.core.ends(&asked, json!({ "end": "refused", "refusal": { "code": "not_now", "message": "No." } }));
+    desk.settle();
+    assert!(!given_up(&desk), "a panel's came to nothing, too");
     update(&mut desk);
     answer(&mut desk.cx, desk.handle, &desk.view, Choice::Approve);
     assert_eq!(desk.settle(), [json!({ "type": "update.install" })]);
@@ -1002,12 +1096,8 @@ fn an_accounts_folder_is_guarded_once_the_core_names_it() {
     let (mut cx, _, view) = open_app(Launch::None);
     let mut its = settings(json!([]));
     its["accounts"] = json!([{ "harness": "codex", "account": "work", "is_default": false, "can_remove": true, "folder": dir }]);
-    // (they are the whole process's, and each other test's core here says that there are none)
-    assert!((0..50).any(|n| {
-        its["memory_days"] = json!(n);
-        shows(&mut cx, &view, json!({ "settings": its }));
-        crate::look::guard().withholds(&sessions)
-    }));
+    shows(&mut cx, &view, json!({ "settings": its }));
+    assert!(crate::look::guard().withholds(&sessions));
 }
 
 // The look a shot is asked for goes over the core's, and every panel is told.

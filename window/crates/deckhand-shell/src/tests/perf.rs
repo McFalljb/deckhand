@@ -142,7 +142,7 @@ fn change(rig: &mut Rig, tick: usize) -> Frame {
         .update_window(rig.window, |_, window, cx| {
             shell.update(cx, |shell, cx| {
                 let before = shell.script_time();
-                shell.came(shell.views().diff(&now).map(Box::new));
+                shell.came(core(), shell.views().diff(&now).map(Box::new));
                 shell.step(core(), &now, cx);
                 shell.flush(window, cx);
                 (started.elapsed(), before)

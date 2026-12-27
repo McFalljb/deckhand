@@ -4,7 +4,7 @@
 use deckhand_protocol::command::CommandName;
 use deckhand_protocol::command::desk::ConfirmCancel;
 use deckhand_protocol::error::{ErrorCode, Refusal};
-use deckhand_protocol::id::{AskId, RequestId};
+use deckhand_protocol::id::{AskId, RequestId, StoreEpoch};
 use deckhand_session::{End, WhyNot};
 
 use super::*;
@@ -14,8 +14,6 @@ use super::*;
 pub(crate) enum After {
     /// Only that it wasn't done is said.
     Nothing,
-    /// It ends the core, and the user gave the job up that is written.
-    GivenUp,
     /// It is shown already ([`optimistic_open`]): if it isn't done, it is closed again.
     Opened([&'static str; 2]),
     /// The project of the folder that Deckhand was started with.
@@ -30,6 +28,10 @@ pub(crate) enum After {
 pub(super) struct Asked {
     pub after: After,
     pub name: CommandName,
+    /// It ends the core, and the user gave the job up that is written.
+    given_up: bool,
+    /// Whose ids are in its reply. `None`: it wasn't sent.
+    store: Option<StoreEpoch>,
     at: Instant,
     /// The core answered, though its end may still come.
     answered: bool,
@@ -55,8 +57,10 @@ impl DeckhandApp {
     }
 
     pub(super) fn asks(&mut self, command: Command, by: deckhand_shell::Origin, after: After, cx: &mut Context<Self>) {
-        let asked = Asked { after, name: command.name(), at: Instant::now(), answered: false };
+        let given_up = ends_core(&command) && self.job_form(cx).given_up;
+        let mut asked = Asked { after, name: command.name(), given_up, store: None, at: Instant::now(), answered: false };
         let Some(id) = self.sends(command) else { return self.is_over(asked, End::NotRun(WhyNot::Offline), cx) };
+        asked.store = Some(id.epoch);
         self.askers.asks(id, by);
         self.asked.insert(id, asked);
         self.follow_deciding(cx);
@@ -96,27 +100,29 @@ impl DeckhandApp {
             eprintln!("deckhand: {} {}", asked.name.as_str(), said(&end).unwrap_or_else(|| "ok".into()));
         }
         let why = said(&end);
+        if asked.given_up && why.is_some() {
+            self.draft_counts(cx);
+        }
         match asked.after {
             After::Script(request) => return self.ends(request, end, cx),
             #[cfg(all(feature = "test-hooks", unix))]
-            After::Scene(id) => return self.script.heard(id, deckhand_shell::End::from(end).json()),
-            After::Launch { dir, claude } => return self.launch_added(dir, claude, &end, cx),
+            After::Scene(id) => return self.script.heard(id, deckhand_shell::End::from(end).json(asked.name.as_str())),
+            After::Launch { dir, claude } => return self.launch_added(dir, claude, asked.store, &end, cx),
             After::Opened(flags) if why.is_some() => {
                 let closed = flags.map(|flag| (flag.to_owned(), Value::Null)).into_iter().collect();
                 self.shell.update(cx, |shell, cx| shell.set_ui(closed, cx));
             }
-            After::GivenUp if why.is_some() => self.draft_counts(cx),
-            After::Nothing | After::Opened(_) | After::GivenUp => {}
+            After::Nothing | After::Opened(_) => {}
         }
         if let Some(why) = why {
             self.toast(Tone::Danger, why, cx);
         }
     }
 
-    fn launch_added(&mut self, dir: String, claude: bool, end: &End, cx: &mut Context<Self>) {
+    fn launch_added(&mut self, dir: String, claude: bool, store: Option<StoreEpoch>, end: &End, cx: &mut Context<Self>) {
         let project = if let End::Done { reply, .. } = end { serde_json::to_value(reply).ok().and_then(|it| it["project"].as_str()?.parse().ok()) } else { None };
-        self.launch = match (project, end) {
-            (Some(project), _) => Launch::Start { project, claude },
+        self.launch = match (project.zip(store), end) {
+            (Some((project, store)), _) => Launch::Start { dir, store, project, claude },
             // (once there is a link again: the project is found if it was added)
             (None, End::NotRun(WhyNot::Offline | WhyNot::LinkLost) | End::Unknown(None)) => Launch::Add { dir, claude },
             // nothing starts, and never a session in whichever project was chosen before
@@ -135,12 +141,18 @@ impl DeckhandApp {
         if !self.is_live() {
             return;
         }
+        let now = self.shell.read(cx).shown().core().map(|core| core.store);
         match std::mem::take(&mut self.launch) {
             Launch::None => {}
+            // (another store has that number for something else)
+            Launch::Start { dir, store, claude, .. } if Some(store) != now => {
+                self.launch = Launch::Add { dir, claude };
+                self.launch_goes_on(cx);
+            }
             Launch::Add { dir, claude } => self.command(commands::command(json!({ "type": "project.add", "what": { "kind": "folder", "folder": dir } })), After::Launch { dir, claude }, cx),
-            Launch::Start { project, claude } => match launch_command(project, claude, self.shell.read(cx).views().start.as_ref()) {
+            Launch::Start { dir, store, project, claude } => match launch_command(project, claude, self.shell.read(cx).views().start.as_ref()) {
                 Some(command) => self.command(command, After::Nothing, cx),
-                None => self.launch = Launch::Start { project, claude },
+                None => self.launch = Launch::Start { dir, store, project, claude },
             },
         }
     }

@@ -60,8 +60,16 @@ fn does() -> impl Strategy<Value = Does> {
 
 #[test]
 fn whoever_follows_the_steps_has_what_the_core_shows() {
+    plays(32);
+}
+#[test]
+#[ignore = "the same for long: many more histories"]
+fn whoever_follows_many_more_steps_does_too() {
+    plays(4096);
+}
+fn plays(cases: u32) {
     let (parts, wholes, nothings, many) = (Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(0));
-    TestRunner::default()
+    TestRunner::new(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(cases) })
         .run(&proptest::collection::vec(does(), 1..40), |history| {
             let (mut shown, mut follows, mut live) = (Shown::default(), Replica::default(), Live::default());
             let (mut sessions, mut focus, mut epoch, mut store) = (std::collections::BTreeMap::new(), 0, 1, 1);
@@ -87,10 +95,10 @@ fn whoever_follows_the_steps_has_what_the_core_shows() {
                 }));
                 let moved = if now.there() == next.there() { now.diff(&next) } else { None };
                 if whole || now.there() != next.there() {
-                    shown.came(None);
+                    shown.came(core(epoch, store), None);
                     came += 1;
                 } else if let Some(moved) = moved {
-                    shown.came(Some(moved.into()));
+                    shown.came(core(epoch, store), Some(moved.into()));
                     came += 1;
                 }
                 now = next;
@@ -135,17 +143,17 @@ fn whoever_follows_the_steps_has_what_the_core_shows() {
 fn what_moves_ten_times_between_two_looks_is_one_step() {
     let of = |title: u8| views(json!({ "sessions": serde_json::Map::from_iter([session(1, title)]), "docs": {} }));
     let mut shown = Shown::default();
-    shown.came(None);
+    shown.came(core(1, 1), None);
     assert!(shown.step(core(1, 1), &of(0)).is_some_and(|step| step.anew && step.moved == Moved::Whole));
     for title in 0..10 {
-        shown.came(of(title).diff(&of(title + 1)).map(Box::new));
+        shown.came(core(1, 1), of(title).diff(&of(title + 1)).map(Box::new));
     }
     let step = shown.step(core(1, 1), &of(10)).unwrap();
     assert_eq!(step, Step { anew: false, moved: Moved::Part(of(0).diff(&of(10)).unwrap().into()), came: Live::default(), gone: Live::default() });
     assert_eq!(shown.step(core(1, 1), &of(10)), None);
     // (there and back again is nothing)
-    shown.came(of(10).diff(&of(3)).map(Box::new));
-    shown.came(of(3).diff(&of(10)).map(Box::new));
+    shown.came(core(1, 1), of(10).diff(&of(3)).map(Box::new));
+    shown.came(core(1, 1), of(3).diff(&of(10)).map(Box::new));
     assert_eq!(shown.step(core(1, 1), &of(10)), None);
 }
 
@@ -154,11 +162,14 @@ fn what_moves_ten_times_between_two_looks_is_one_step() {
 fn another_core_shows_nothing_until_its_own_views_are_here() {
     let of = |title| views(json!({ "sessions": serde_json::Map::from_iter([session(1, title)]) }));
     let mut shown = Shown::default();
-    shown.came(None);
+    shown.came(core(1, 1), None);
     let first = shown.step(core(1, 1), &of(1)).unwrap();
-    shown.came(of(1).diff(&of(2)).map(Box::new));
+    shown.came(core(1, 1), of(1).diff(&of(2)).map(Box::new));
     assert_eq!((shown.step(core(2, 1), &of(2)), shown.core()), (None, Some(core(1, 1))));
-    shown.came(None);
+    // (all of the one before, too, if they came just then)
+    shown.came(core(1, 1), None);
+    assert_eq!((shown.step(core(2, 1), &of(2)), shown.core()), (None, Some(core(1, 1))));
+    shown.came(core(2, 1), None);
     let step = shown.step(core(2, 1), &of(2)).unwrap();
     assert!(step.anew && step.gone == first.came && step.came == first.came, "the same id, and not the same session: {step:?}");
 }
@@ -167,9 +178,9 @@ fn another_core_shows_nothing_until_its_own_views_are_here() {
 fn a_view_that_is_missing_is_not_one_that_is_empty() {
     let mut shown = Shown::default();
     assert!(!shown.has_views() && shown.views().there().is_empty());
-    shown.came(None);
+    shown.came(core(1, 1), None);
     shown.step(core(1, 1), &views(json!({ "docs": {} })));
-    shown.came(None);
+    shown.came(core(1, 1), None);
     let step = shown.step(core(1, 1), &views(json!({ "docs": {}, "sessions": {} }))).unwrap();
     assert_eq!((step.anew, step.moved, shown.views().there()), (false, Moved::Whole, vec![ViewName::Sessions, ViewName::Docs]));
 }
@@ -178,7 +189,7 @@ fn a_view_that_is_missing_is_not_one_that_is_empty() {
 fn later_holds_until_there_are_more() {
     let mut shown = Shown::default();
     let there = |shown: &mut Shown, epoch, count| {
-        shown.came(None);
+        shown.came(core(epoch, 1), None);
         shown.step(core(epoch, 1), &views(json!({ "recoverable": recoverable(count) })));
         shown.offers_recovery()
     };

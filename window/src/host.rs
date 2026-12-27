@@ -14,7 +14,7 @@ use deckhand_protocol::error::{ErrorCode, Refusal};
 use deckhand_protocol::id::PaneId;
 use deckhand_shell::{Chosen, Copied, End, Finds, HostApi, Origin, Request, SAVE_AND_RENAME, SET_EDITOR, SurfaceHost, SurfaceKind, SurfaceMount};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, AnyView, App, Bounds, Context, Entity, PathPromptOptions, Pixels, SharedString, Size, WeakEntity, Window, anchored, canvas, deferred, div, px};
+use gpui_kit::{AnyElement, AnyView, App, Bounds, Context, Entity, EntityId, PathPromptOptions, Pixels, SharedString, Size, WeakEntity, Window, anchored, canvas, deferred, div, px};
 use serde_json::{Value, json};
 
 use crate::app::{After, DeckhandApp, NOT_YET};
@@ -178,7 +178,7 @@ impl SurfaceHost for Host {
                 place.is_of(None, cx);
             })
             .detach();
-            Place { places, wants, shown: 0, pane: None }
+            Place { id: cx.entity_id(), places, wants, shown: 0, pane: None }
         });
         let pane = req.props["pane"].as_str().and_then(|pane| pane.parse().ok());
         // (it is drawn right after this)
@@ -205,8 +205,9 @@ pub struct Places {
     shown: RefCell<BTreeMap<u64, usize>>,
     /// where they were last drawn
     at: RefCell<BTreeMap<u64, Bounds<Pixels>>>,
-    /// Where each pane was last drawn, while it is in some place: whatever it shows
-    panes: RefCell<BTreeMap<PaneId, Bounds<Pixels>>>,
+    /// The panes, each with the place that it is drawn in and where that was last: whatever it shows. For a moment one can be in two
+    /// places, when another tab came into it. The place that came last is where it is.
+    panes: RefCell<Vec<(PaneId, EntityId, Bounds<Pixels>)>>,
     window_visible: Cell<bool>,
 }
 
@@ -226,7 +227,7 @@ impl Places {
 
     /// The room that this very pane was drawn in.
     pub fn room_of(&self, pane: PaneId) -> Option<Size<Pixels>> {
-        self.panes.borrow().get(&pane).map(|at| at.size)
+        self.panes.borrow().iter().rfind(|(of, ..)| *of == pane).map(|(.., at)| at.size)
     }
 
     /// The panes stand in another way: each says anew where it is drawn, also one that is where it was.
@@ -235,10 +236,18 @@ impl Places {
         self.surfaces.update(cx, |_, cx| cx.notify());
     }
 
-    fn pane_drawn(&self, pane: PaneId, bounds: Bounds<Pixels>, cx: &mut App) {
-        if self.panes.borrow_mut().insert(pane, bounds) != Some(bounds) {
-            self.tell(cx);
+    fn pane_drawn(&self, pane: PaneId, place: EntityId, bounds: Bounds<Pixels>, cx: &mut App) {
+        let mut panes = self.panes.borrow_mut();
+        let its = panes.iter_mut().find(|(of, by, _)| (*of, *by) == (pane, place));
+        if its.as_ref().is_some_and(|(.., at)| *at == bounds) {
+            return;
         }
+        match its {
+            Some((.., at)) => *at = bounds,
+            None => panes.push((pane, place, bounds)),
+        }
+        drop(panes);
+        self.tell(cx);
     }
 
     fn drawn(&self, tab: u64, bounds: Bounds<Pixels>, cx: &mut App) {
@@ -302,6 +311,7 @@ struct Wants {
 
 /// One place of a panel's, while the panel draws it.
 struct Place {
+    id: EntityId,
     places: Rc<Places>,
     wants: Wants,
     /// 0: none
@@ -315,7 +325,7 @@ impl Place {
     fn is_of(&mut self, pane: Option<PaneId>, cx: &mut App) {
         let was = std::mem::replace(&mut self.pane, pane);
         if let Some(gone) = was.filter(|was| Some(*was) != pane) {
-            self.places.panes.borrow_mut().remove(&gone);
+            self.places.panes.borrow_mut().retain(|(of, by, _)| (*of, *by) != (gone, self.id));
             self.places.tell(cx);
         }
     }
@@ -341,8 +351,8 @@ impl Render for Place {
         self.show(if view.is_some() { tab } else { 0 }, cx);
         // (also of a pane whose tab isn't drawn: its size is that of what starts there)
         let measured = self.pane.map(|pane| {
-            let places = self.places.clone();
-            canvas(move |bounds, _, cx| places.pane_drawn(pane, bounds, cx), |_, _, _, _| {}).absolute().inset_0().size_full()
+            let (places, id) = (self.places.clone(), self.id);
+            canvas(move |bounds, _, cx| places.pane_drawn(pane, id, bounds, cx), |_, _, _, _| {}).absolute().inset_0().size_full()
         });
         let Some(view) = view else {
             let why = if tab == 0 { "No tab is open here" } else { "This tab cannot be shown here" };

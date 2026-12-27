@@ -21,7 +21,7 @@ use deckhand_editor::settings::EditorSettings;
 use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, ThemeRegistry, Toast, Tone};
 use deckhand_protocol::command::{Command, CommandName};
 use deckhand_protocol::error::ErrorCode;
-use deckhand_protocol::id::{ProjectId, RequestId, SessionId};
+use deckhand_protocol::id::{ProjectId, RequestId, SessionId, StoreEpoch};
 use deckhand_protocol::settings::{Appearance as Look, Setting};
 use deckhand_protocol::view::{MachineState, Mark, StartState, StartView, Views, ViewsDelta};
 use deckhand_shell::{DeckhandAssets, Origin, Shell, ShellEvent, ShellOptions, Watch};
@@ -147,8 +147,8 @@ enum Launch {
     None,
     /// for the next link that comes up
     Add { dir: String, claude: bool },
-    /// the project is there: its session starts once the core knows which harnesses are installed
-    Start { project: ProjectId, claude: bool },
+    /// the project of `dir` is there, in this store of a core's: its session starts once that knows which harnesses are installed
+    Start { dir: String, store: StoreEpoch, project: ProjectId, claude: bool },
 }
 
 impl Launch {
@@ -1345,7 +1345,7 @@ impl DeckhandApp {
                 let Some((command, after, by)) = self.ending.take() else { return };
                 if yes {
                     self.change_job_form(|was| format!("{}{GIVEN_UP}", was.trim_end_matches(GIVEN_UP)), cx);
-                    self.asks(command, by, if after == After::Nothing { After::GivenUp } else { after }, cx);
+                    self.asks(command, by, after, cx);
                 } else {
                     self.goes_on(after, cx);
                 }
@@ -2045,7 +2045,7 @@ impl DeckhandApp {
             settings.settings.0.retain(|one| !matches!(one, Setting::Theme(_) | Setting::Appearance(_)));
             settings.settings.0.extend(look);
             let core = shell.shown().core().unwrap_or_else(CoreIs::nobodys);
-            shell.came(None);
+            shell.came(core, None);
             shell.step(core, &views, cx);
         });
     }

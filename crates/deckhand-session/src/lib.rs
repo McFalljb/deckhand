@@ -23,7 +23,8 @@
 //! It has one owner, on one thread, and nothing here ever waits for the socket. When `wake` was called, the owner takes
 //! [`Session::news`] until there is none. **What it doesn't take isn't read
 //! from the socket either,** so nothing piles up. Each piece of news is dealt with before the next one is taken: at that moment
-//! [`Session::views`] shows exactly what there was when it came, and a terminal's bytes count as read.
+//! [`Session::views`] shows exactly what there was when it came, and a terminal's bytes count as read. (Whoever shows many changes of
+//! the views as one keeps the questions and the ends until then: the views show no less by that time.)
 //!
 //! # What it promises
 //! It holds the client's side of the promises at the head of `deckhand_protocol::message`.

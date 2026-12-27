@@ -40,9 +40,13 @@ impl TermFind {
     /// Takes the keyboard. One selected line is what is looked for.
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.terminal.read(cx).selection_text();
+        self.show_with_selection(selected.as_str(), window, cx);
+    }
+
+    fn show_with_selection(&mut self, selected: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.field.update(cx, |field, cx| {
             if !selected.is_empty() && !selected.contains('\n') {
-                field.set_value(selected, window, cx);
+                field.set_value(selected.to_owned(), window, cx);
             }
             field.focus(window, cx);
             field.select_all(window, cx);
@@ -155,7 +159,15 @@ mod tests {
             terminal.update(cx, |t, cx| {
                 t.set_visible(true, cx);
                 t.hears(InTerminal::On { is_new: true, takes: true, grid }, cx);
-                t.hears(InTerminal::Picture { grid, format: SnapshotFormat::Vt, bytes: b"Alpha beta\r\nalpha BETA\r\n".to_vec() }, cx);
+                // Six lines in a 4-row grid push the first "Alpha" into scrollback, giving 3 matches across scrollback + screen.
+                t.hears(
+                    InTerminal::Picture {
+                        grid,
+                        format: SnapshotFormat::Vt,
+                        bytes: b"Alpha scroll\r\nfiller 1\r\nfiller 2\r\nAlpha beta\r\nalpha BETA\r\n".to_vec(),
+                    },
+                    cx,
+                );
             });
         });
 
@@ -171,25 +183,36 @@ mod tests {
         };
         let count = |cx: &mut VisualTestContext| cx.update(|_, cx| find.update(cx, |f, cx| f.count(cx)));
 
-        // show focuses the field and searches; empty query shows nothing
+        // show focuses the field and searches; single-line selection prefills, multi-line selection does not
         cx.update(|window, cx| find.update(cx, |f, cx| f.show(window, cx)));
         cx.run_until_parked();
         assert_eq!(count(&mut cx), "");
-        set_query(&mut cx, "alpha");
-        assert_eq!(count(&mut cx), "2 of 2");
-        cx.update(|window, cx| {
+        cx.update(|window, cx| find.update(cx, |f, cx| f.show_with_selection("alpha", window, cx)));
+        cx.run_until_parked();
+        assert_eq!(count(&mut cx), "3 of 3");
+        // Multi-line selection must not replace the existing single-line query.
+        cx.update(|window, cx| find.update(cx, |f, cx| f.show_with_selection("line1\nline2", window, cx)));
+        cx.run_until_parked();
+        assert_eq!(count(&mut cx), "3 of 3");
+        // With 3 matches, Shift+Enter steps backward (3 -> 2 -> 1 into scrollback) and Enter steps forward (1 -> 2).
+        cx.update(|_, cx| {
             let field = find.read(cx).field.clone();
             field.update(cx, |_, cx| cx.emit(InputEvent::PressEnter { secondary: false, shift: true }));
-            let _ = window;
         });
         cx.run_until_parked();
-        assert_eq!(count(&mut cx), "1 of 2");
+        assert_eq!(count(&mut cx), "2 of 3");
+        cx.update(|_, cx| {
+            let field = find.read(cx).field.clone();
+            field.update(cx, |_, cx| cx.emit(InputEvent::PressEnter { secondary: false, shift: true }));
+        });
+        cx.run_until_parked();
+        assert_eq!(count(&mut cx), "1 of 3");
         cx.update(|_, cx| {
             let field = find.read(cx).field.clone();
             field.update(cx, |_, cx| cx.emit(InputEvent::PressEnter { secondary: false, shift: false }));
         });
         cx.run_until_parked();
-        assert_eq!(count(&mut cx), "2 of 2");
+        assert_eq!(count(&mut cx), "2 of 3");
 
         // case-sensitive narrows to exact case; unmatched shows "No matches"
         cx.update(|_, cx| {

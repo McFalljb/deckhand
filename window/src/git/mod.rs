@@ -688,13 +688,14 @@ pub mod tests {
         std::fs::write(&file, "ONE\ntwo\n").unwrap();
         let root = repo.path("");
         let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-one\n+ONE\n two\n";
-        let hard = repo.path("hard.txt");
-        std::fs::hard_link(&file, &hard).unwrap();
-        let mut names = vec![file.clone(), hard];
+        let mut names = vec![file.clone()];
         #[cfg(unix)]
         {
+            let hard = repo.path("hard.txt");
+            std::fs::hard_link(&file, &hard).unwrap();
             let sym = repo.path("sym.txt");
             std::os::unix::fs::symlink(&file, &sym).unwrap();
+            names.push(hard);
             names.push(sym);
         }
         for name in names {

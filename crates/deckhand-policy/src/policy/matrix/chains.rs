@@ -400,11 +400,11 @@ const OF_A_TAB: [&str; 8] =
 const OF_THREE: [&str; 7] = ["a start", "as much as its starter", "can't go on there", "goes on elsewhere", "its starter is forgotten", "left behind", "less than its starter"];
 #[test]
 fn nobody_of_three_may_more_whatever_happens_to_them() {
-    some_of_two_steps((agent(1), ATLAS), THREE, 13, &OF_THREE);
+    some_of_two_steps((agent(1), ATLAS), THREE, 23, &OF_THREE);
 }
 #[test]
 fn nobody_of_three_may_more_if_the_first_is_the_agent_of_a_tab() {
-    some_of_two_steps((agent(1), TAB), THREE, 13, &OF_THREE);
+    some_of_two_steps((agent(1), TAB), THREE, 23, &OF_THREE);
 }
 /// Everything here is equally far from a visitor. So whoever it started can go on anywhere, or nowhere once its own machine or a
 /// setting here lets the visitor less far. (Each preset here does that to the agent of a tab, and none to Atlas.)

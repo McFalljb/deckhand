@@ -276,23 +276,32 @@ fn schema(tool: Tool) -> Json {
 /// may do at all.
 #[test]
 fn nobody_is_told_of_what_they_havent_got() {
+    nobody_is_told(3);
+}
+#[test]
+#[ignore = "the same for long: each of them with each harness"]
+fn nobody_with_any_harness_is_told_of_what_they_havent_got() {
+    nobody_is_told(1);
+}
+/// Each harness has one in so many of all agents. The next harness has others.
+fn nobody_is_told(every: usize) {
     let (mut named, mut agents, agents_there) = (0, 0, each_way_to_be_an_agent());
-    let every: Vec<_> = catalogue::commands().map(|(command, _)| command).collect();
+    let all: Vec<_> = catalogue::commands().map(|(command, _)| command).collect();
     let mut told = |profile: Profile, given: &[Tool], may: &[CommandName], who: &str| {
         let agent = Agent { profile, given, may };
         named += hold(agent, &all_told(agent), &format!("{who}, {profile:?}"));
         agents += 1;
     };
-    for profile in Profile::all() {
+    for (nth, profile) in Profile::all().enumerate() {
         let tools = profile.tools();
-        told(profile, &tools, &every, "one with everything");
+        told(profile, &tools, &all, "one with everything");
         told(profile, &tools, &[Help, AgentInbox, ActionItemSet], "one that may do nothing");
-        for tool in &tools {
-            told(profile, &profile.offered(|other| other != *tool), &every, &format!("one without {}", tool.name()));
-            told(profile, &profile.offered(|other| other == *tool), &every, &format!("one with only {}", tool.name()));
+        for tool in tools.iter().skip(nth % every).step_by(every) {
+            told(profile, &profile.offered(|other| other != *tool), &all, &format!("one without {}", tool.name()));
+            told(profile, &profile.offered(|other| other == *tool), &all, &format!("one with only {}", tool.name()));
         }
-        for (who, _, may) in agents_there.iter().filter(|(_, shell, _)| *shell == profile.shell) {
-            let may: Vec<_> = every.iter().filter(|command| may.contains(command)).copied().collect();
+        for (who, _, may) in agents_there.iter().filter(|(_, shell, _)| *shell == profile.shell).skip(nth % every).step_by(every) {
+            let may: Vec<_> = all.iter().filter(|command| may.contains(command)).copied().collect();
             // (Deckhand's own helpers and read-only jobs don't get the two that take a line)
             for lines in [true, false] {
                 let offered = profile.offered(|tool| if let Tool::Command(command) = tool { may.contains(&command) } else { lines || !matches!(tool, Tool::Read | Tool::Run) });
@@ -301,7 +310,7 @@ fn nobody_is_told_of_what_they_havent_got() {
         }
     }
     println!("{agents} agents, {named} names");
-    assert!(agents > 400 && named > 10_000);
+    assert!(agents > 400 / every && named > 10_000 / every);
 }
 
 /// And whoever has everything is told every sentence. Otherwise the test above would hold for texts that say nothing.

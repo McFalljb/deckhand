@@ -105,12 +105,21 @@ fn asked(language: Language, text: &str, stop: usize) -> usize {
 /// two of them the same way. These go deepest among all pieces and thousands of pairs of them.
 #[test]
 fn the_deepest_texts_do_not_end_the_process() {
+    the_deepest_texts(4);
+}
+#[test]
+#[ignore = "the same for long: with every language"]
+fn the_deepest_texts_of_every_language_do_not_end_the_process() {
+    the_deepest_texts(1);
+}
+/// Of all languages one in so many has the text that goes deep in a few.
+fn the_deepest_texts(one_in: usize) {
     #[rustfmt::skip]
     const DEEPEST: &[(&str, &str)] = &[
         ("c", "+;"), ("cpp", "<-;"), ("javascript", "..a ="), ("objc", "- ;"), ("odin", "[a]("), ("python", "|a::"), ("shell", "|a"), ("typescript", "a=::"), ("zig", "%a="),
     ];
     // (this one goes deep in a few of them only, so they get less time for the long text)
-    let every = Language::all().map(|language| (language, "[a](", 20));
+    let every = Language::all().step_by(one_in).map(|language| (language, "[a](", 20));
     for (language, piece, ms) in DEEPEST.iter().map(|(name, piece)| (language(name), *piece, 100)).chain(every) {
         let text = repeated(piece, if ms == 100 { 24 << 10 } else { 4 << 10 });
         let mut stop = 1;

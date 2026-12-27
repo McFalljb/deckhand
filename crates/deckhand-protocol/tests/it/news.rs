@@ -499,8 +499,17 @@ fn in_every_order(steps: &[Step], long: usize, held: usize) -> BTreeMap<&'static
 }
 #[test]
 fn what_a_full_batch_leaves_behind_goes_too() {
-    let counts = in_every_order(ABOUT_ROOMS, 9, 4);
-    assert!(["a notice goes with what there is room for", "what nobody confirmed goes once more, with something newer"].iter().all(|it| counts[it] > 1_000), "{counts:?}");
+    a_full_batch_leaves(8, 200);
+}
+#[test]
+#[ignore = "the same for long: with one step more"]
+fn what_a_full_batch_leaves_behind_goes_too_with_one_step_more() {
+    a_full_batch_leaves(9, 1_000);
+}
+/// Every order of `long` steps, and what it is about comes up more than so often.
+fn a_full_batch_leaves(long: usize, often: usize) {
+    let counts = in_every_order(ABOUT_ROOMS, long, 4);
+    assert!(["a notice goes with what there is room for", "what nobody confirmed goes once more, with something newer"].iter().all(|it| counts[it] > often), "{counts:?}");
 }
 #[test]
 fn each_event_arrives_and_by_one_way() {

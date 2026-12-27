@@ -15,7 +15,7 @@ use crate::{
     caller::AgentRole,
     command::{
         Command, CommandArgs, CommandName, EachCommand, Replied,
-        agents::{AgentSend, ImageData},
+        agents::{AgentSend, CommentAdd, ImageData},
         each_command,
         files::unsaved,
         library::SkillWrite,
@@ -423,7 +423,8 @@ fn what_is_taken_can_be_passed_on(many: u64) {
     let client = schema.whole["client"].clone();
     let mut tried = BTreeSet::new();
     // (what is said about a plugin's page is only in a few of all comments)
-    let (commands, replies) = each(4 * many);
+    let (mut commands, replies) = each(many);
+    commands.extend(made::<CommentAdd>(40).map(Command::from));
     let asked = commands.clone().into_iter().map(|command| ClientMessage::Command(Request { id: sample_of(1), command }));
     schema.at_every_place(&client, asked.chain(made(400 * many)).map(|message| write(&message)), &mut |within, with| {
         if within == "AppErrorDetail" {

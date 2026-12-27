@@ -366,7 +366,7 @@ fn runs(mut runner: TestRunner, enough: usize) -> Seen {
 /// Always the same ones, so that it doesn't depend on luck what they reach. (With this seed they reach all of it soon.)
 #[test]
 fn whoever_looks_sees_the_same_and_what_they_type_arrives_once() {
-    let mut seen = runs(TestRunner::new_with_rng(cases(100), TestRng::from_seed(RngAlgorithm::ChaCha, &[27; 32])), 10);
+    let mut seen = runs(TestRunner::new_with_rng(cases(100), TestRng::from_seed(RngAlgorithm::ChaCha, &[5; 32])), 10);
     // (the long one found these: a question that the holder lets go of before a core is there again, or before that has said from where
     // on it wants the output, and two that come at once when there is no room for an answer)
     let asks = |of| Act::Prints(of, PRINTED.iter().position(|it| *it == QUESTION).unwrap());

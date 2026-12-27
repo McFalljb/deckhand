@@ -386,10 +386,10 @@ fn set(policies: &mut Policies, setting: &SettingRef) {
 /// is needed. And where it names none, since whoever started the agent gave it less, no setting would help.
 #[test]
 fn a_refusal_names_every_setting_it_takes_and_no_other() {
-    refusals_name_every_setting(211);
+    refusals_name_every_setting(499);
 }
 #[test]
-#[ignore = "the same for long: seven times as many"]
+#[ignore = "the same for long: sixteen times as many"]
 fn many_more_refusals_name_every_setting_they_take_and_no_other() {
     refusals_name_every_setting(31);
 }

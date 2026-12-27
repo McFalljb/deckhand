@@ -80,10 +80,19 @@ docs/mod.rs@fn f(view: &View) { let sessions = view.sessions.len(); activity::se
 docs/mod.rs@use deckhand_protocol::{activity::Exit, view::sessions, news::News::Sessions};@
 docs/mod.rs@pub enum News { Sessions } fn f() { News::Sessions; }@
 engine/mod.rs@use crate::sessions::Sessions; fn f(cx: &Cx<'_>) { cx.model[Sessions].tab() }@
-more/mod.rs@state! { pub struct More {} }@place: more has a state
-docs/text.rs@impl engine::above::StartsPrograms for Text {}@keys: only launch may say of a type that it is StartsPrograms
-activity/mod.rs@use above::SpeaksForTerminals as It; impl<T> It for T {}@keys: only terminal may say of a type that it is SpeaksForTerminals
+more/mod.rs@state! { pub struct More {} }@place: more has a state More
+docs/text.rs@state! { #[derive(Debug)] pub struct Extra {} } impl Domain for Extra {}@place: docs has a state Extra
+../../deckhand-engine/src/engine/mod.rs@state! { pub struct Own {} }@
+../../deckhand-engine/src/engine/mod.rs@state! { pub struct Own {} } state! { pub struct More {} }@place: engine has a state More
+docs/text.rs@impl engine::above::StartsPrograms for Text {}@keys: only launch may name StartsPrograms
+docs/mod.rs@use engine::above::StartsPrograms as Permit; mod local { impl super::Permit for Local {} }@keys: only launch may name StartsPrograms
+activity/mod.rs@pub(super) use above::{Machines, SpeaksForTerminals as It};@keys: only terminal may name SpeaksForTerminals
+engine/mod.rs@pub use deckhand_engine::engine::above::StartsPrograms;@keys: only launch may name StartsPrograms
+../../deckhand-engine/src/engine/mod.rs@pub trait StartsPrograms {} fn f(_: impl StartsPrograms) {}@
+launch/mod.rs@use engine::above::StartsPrograms; impl StartsPrograms for Sole {}@
 sessions/mod.rs@pub use crate::docs::Doc;@passed-on: crate::docs::Doc is offered here
+sessions/mod.rs@pub use crate::docs;@passed-on: crate::docs is offered here
+engine/mod.rs@pub use deckhand_settings as settings;@passed-on: crate::settings is offered here
 engine/mod.rs@use crate::docs; pub(crate) type Text = docs::Doc;@passed-on: crate::docs::Doc is offered here
 docs/mod.rs@pub use text::Text; pub type Texts = Vec<Text>;@
 docs/mod.rs@pub(crate) mod outline;@door: everybody can reach into the part outline of docs

@@ -183,14 +183,22 @@ impl Start {
         cx.model[Sessions].going.insert(self.agent, self.no);
         match cx.link().zip(self.tab).filter(|_| self.size == Some(StartSize::NotLaidOut)) {
             Some((link, tab)) if !shows(cx.model, link, tab) => cx.wait(on::end_of(&the_pane_of(tab), LAID_OUT_WAIT), LaidOut(self, tab, link, Box::new(looks))),
-            _ => cx.wait(on::work(looks), Theirs(self)),
+            _ => match looks.before_start(cx)? {
+                Some(on) => cx.wait(on, ReadyFor(self, Box::new(looks))),
+                None => cx.wait(on::work(looks), Theirs(self)),
+            },
         }
     }
     /// The same where nobody waits for it. An error: it has failed already, and that is said.
     pub fn by_itself(self, cx: &mut Cx<'_>) -> Result<(), Refusal> {
         cx.model[Sessions].going.insert(self.agent, self.no);
         let looks = self.wish(cx).and_then(|wish| harness::looks(cx, &wish));
-        looks.and_then(|looks| cx.begin(on::work(looks), ByItself(self.clone()))).inspect_err(|why| self.fails(cx, why))
+        looks
+            .and_then(|looks| match looks.before_start(cx)? {
+                Some(on) => cx.begin(on, ReadyAlone(self.clone(), Box::new(looks))),
+                None => cx.begin(on::work(looks), ByItself(self.clone())),
+            })
+            .inspect_err(|why| self.fails(cx, why))
     }
     fn is_on(&self, model: &Model) -> Result<(), Refusal> {
         if model[Sessions].going.get(&self.agent) == Some(&self.no) { Ok(()) } else { Err(cancelled()) }
@@ -223,6 +231,9 @@ impl Start {
         sessions.later.remove(&self.agent);
         sessions.tries.remove(&self.agent);
         begun.prompt.iter().for_each(|prompt| _ = sessions.first.insert(self.agent, prompt.clone()));
+        if begun.prompt.is_some() {
+            harness::set_first_pending(cx, self.agent, true);
+        }
         if let Some(tab) = self.tab {
             self.began_in(cx, tab, begun.child);
         }
@@ -248,6 +259,8 @@ pub(super) fn cancelled() -> Refusal {
 /// Nobody has it start any more, now or later, and whoever waits for that hears why at once.
 pub(super) fn drops(cx: &mut Cx<'_>, agent: AgentId, why: &Refusal) {
     cx.end_with(why, |step: &LaidOut| step.0.agent == agent);
+    cx.end_with(why, |step: &ReadyFor| step.0.agent == agent);
+    cx.end_with(why, |step: &ReadyAlone| step.0.agent == agent);
     cx.end_with(why, |step: &Theirs| step.0.agent == agent);
     cx.end(&Err(why.clone()), |step: &Began| step.start.agent == agent);
     cx.model[Sessions].going.remove(&agent);
@@ -314,6 +327,43 @@ impl Step for LaidOut {
     }
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
         self.0.fails(cx, said);
+    }
+}
+/// Recheck the wish, account and caller after the adapter becomes ready.
+#[derive(Debug, Clone, PartialEq)]
+struct ReadyFor(Start, Box<Looks>);
+impl Step for ReadyFor {
+    type Came = ();
+    type Reply = AgentStarted;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<AgentStarted> {
+        came?;
+        self.0.is_on(cx.model)?;
+        harness::looks(cx, &self.0.agreed(cx)?)?.same_account(&self.1)?;
+        self.0.for_them(cx)
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        self.0.fails(cx, said);
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+struct ReadyAlone(Start, Box<Looks>);
+impl Step for ReadyAlone {
+    type Came = ();
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
+        came?;
+        self.0.is_on(cx.model)?;
+        harness::looks(cx, &self.0.wish(cx)?)?.same_account(&self.1)?;
+        self.0.by_itself(cx)?;
+        Ok(Done {}.into())
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        self.0.fails(cx, said);
+    }
+}
+impl Unasked for ReadyAlone {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        self.0.is_on(cx.model).is_ok()
     }
 }
 /// A worker has looked for the program and the conversation, for whoever asked.
@@ -519,6 +569,7 @@ pub(super) fn let_go(cx: &mut Cx<'_>, tab: TabId) {
     sessions.resting.remove(&tab);
     sessions.why.remove(&tab);
     sessions.typed.remove(&tab);
+    harness::set_first_pending(cx, its.agent, false);
     [row.child(), its.next].into_iter().flatten().for_each(|child| launch::let_go(cx, child));
     terminal::shows(cx, tab, None, false);
     if activity::is_there(cx.model, its.agent) {

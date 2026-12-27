@@ -51,7 +51,7 @@ use deckhand_protocol::{
 
 pub use agents::{
     Account, Known, New, Title, address, again, answered, asked, asks_there, began, comes, does, does_behind, ended, forgotten, interrupt_link, is_at, is_ending, is_linked, is_there, known, link,
-    mute, never_ran, prompted, stops, taken_over, warned, was_read,
+    mute, never_ran, prompt_failed, prompted, stops, taken_over, warned, was_read,
 };
 pub use asks::{AskHandler, in_confirmations};
 pub use news::{Voice, bind_sender, can_tell, has_unread_news, held_up, is_held, revoke, says, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};

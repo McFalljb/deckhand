@@ -140,6 +140,8 @@ pub struct Setup {
     /// The folder that it was installed in, `<version>-<hash>`. Each program that it starts says so (`Launch::label`): that
     /// version isn't removed as long as one of them runs.
     pub installed: Option<Line>,
+    /// Bundled integrations root for bare/dev builds (beside the binary or app Resources).
+    pub integrations: Option<Place>,
     /// The version that was chosen last and didn't work here, for which this one serves again.
     pub failed_version: Option<Line>,
     /// This one is on trial. What runs is kept until it has worked, whatever the user has set: it can crash.

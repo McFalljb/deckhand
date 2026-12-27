@@ -591,6 +591,7 @@ pub(super) fn in_settings(see: &See<'_>, view: &mut SettingsView) {
     view.choices = choices.collect();
     view.choices_problem = model[Harnesses].choices.has_unread().then(|| Line::cleaned("A newer Deckhand wrote some of them, and this one can't read those."));
     view.accounts = accounts::rows(see);
+    view.extensions = adapter::all(model).iter().flat_map(|it| it.extensions(model)).collect();
 }
 pub(super) fn in_start(see: &See<'_>) -> Option<StartView> {
     let model = see.model;

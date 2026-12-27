@@ -23,6 +23,7 @@ use deckhand_protocol::{
     id::{AgentId, ConversationId},
     text::{HarnessId, Line, Text, Wall},
     version::Release,
+    view::ExtensionRow,
 };
 
 use super::{Accounts, Applied, Flags, Has, Installs, Models, Program, Tools, Wish};
@@ -37,6 +38,10 @@ use crate::{
 
 pub trait Harness: Sync {
     fn facts(&self) -> &'static Facts;
+    /// Wait for any adapter data that must be loaded before looking for the program.
+    fn before_start(&self, _cx: &Cx<'_>) -> Result<Option<On<()>>, Refusal> {
+        Ok(None)
+    }
     /// All that is this harness's own of a start. The program, its folder and its token aren't: `start` adds them.
     fn plan(&self, ready: &Ready<'_>) -> Result<Own, Refusal>;
     /// Which tools and models it has, for what profiles say of them. (Until its adapter says that, nobody can tell.)
@@ -52,11 +57,25 @@ pub trait Harness: Sync {
     /// Only `tell` calls it, and has asked before whether that can be. What came of it comes. For one that is at work by then, and can
     /// only do it later, that is `not_now`: every other refusal lasts.
     fn act(&self, cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal>;
+    /// Delivers an agent's held startup prompt (`sessions.first`) ahead of any later parked prompt.
+    fn first_prompt(&self, cx: &mut Cx<'_>, agent: AgentId, text: Text) -> Result<On<()>, Refusal> {
+        self.act(cx, agent, Do::Prompt(text))
+    }
     /// Whether an agent of its harness needs this, and whether only a new start helps it. **A stand-in:** whoever sees that files or
     /// versions change says it.
     #[allow(unused_variables, reason = "the names say what each is given")]
     fn needs(&self, model: &Model, agent: AgentId, offer: OfferKind) -> Option<bool> {
         None
+    }
+    /// Optional Deckhand extensions this harness offers, in manifest order, for `SettingsView`.
+    #[allow(unused_variables, reason = "the names say what each is given")]
+    fn extensions(&self, model: &Model) -> Vec<ExtensionRow> {
+        vec![]
+    }
+    /// Turns one optional Deckhand extension on or off (`agent.extension`).
+    #[allow(unused_variables, reason = "the names say what each is given")]
+    fn set_extension(&self, cx: &mut Cx<'_>, extension: &Line, on: bool) -> Result<(), Refusal> {
+        Err(Refusal::new(ErrorCode::Unsupported, format!("{} has no optional Deckhand extensions.", self.facts().name)))
     }
 }
 /// (There is one of each harness.)
@@ -166,6 +185,7 @@ impl Can {
 
 /// What an adapter goes by: the wish, and what was found and decided about it.
 pub struct Ready<'a> {
+    pub model: &'a Model,
     /// With the model, how much it thinks and the flags that all of that comes to.
     pub wish: &'a Wish,
     /// Who said the first two of these. **What is `From::Before` nobody has said now:** an agent that goes on can have another model by then
@@ -178,6 +198,8 @@ pub struct Ready<'a> {
     pub account: Option<&'a Account>,
     /// What it is given with the start. (One that it takes only later isn't here.)
     pub prompt: Option<&'a Text>,
+    /// The discovered transcript file on disk when resuming an existing conversation (`Talk::GoesOn`).
+    pub conversation_file: Option<&'a Place>,
     /// It is to be kept from this, and is to have no shell if that says so. If the harness can't, the adapter needn't say it: what it
     /// says in `Own` is compared.
     pub confine: Confinement,
@@ -232,6 +254,8 @@ pub struct Conversation {
     /// Where its agent worked.
     pub folder: Option<Place>,
     pub began: Option<Wall>,
+    /// Transcript file on disk, when discovered (`--session <file>`).
+    pub file: Option<Place>,
 }
 
 /// All that a core knows.

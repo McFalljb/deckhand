@@ -29,8 +29,9 @@ use deckhand_protocol::{
     activity::Reporter,
     agent::Confinement,
     command::desk::NoticeKind,
-    error::Refusal,
+    error::{ErrorCode, Refusal},
     id::{AgentId, ConversationId, StoreEpoch},
+    number::{Count, Positive},
     text::{HarnessId, Wall},
 };
 use serde::{Deserialize, Serialize};
@@ -236,14 +237,67 @@ pub fn can(model: &Model, agent: AgentId, what: &Do) -> Can {
 /// Has an agent do this: `cx.wait(harness::tell(cx, agent, what)?, …)`. What it can't is refused, and then nothing has left.
 pub fn tell(cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal> {
     can(cx.model, agent, &what).or_refused()?;
-    let harness = started(cx.model, agent).expect("it can do something").harness.clone();
+    let its = started(cx.model, agent).expect("it can do something");
+    let (harness, terminal, version) = (its.harness.clone(), its.terminal, its.program.version);
     let is_prompt = matches!(what, Do::Prompt(_));
-    let on = adapter::of(cx.model, &harness)?.act(cx, agent, what)?;
-    // (one that is typed counts once the holder has its Enter: `composer`)
-    if is_prompt && composer::types_for(cx.model, agent).is_none() {
+    let adapter = adapter::of(cx.model, &harness)?;
+    let is_link = start::way(adapter.facts(), terminal, version).is_some_and(|way| way.reporter == Reporter::Link);
+    let on = adapter.act(cx, agent, what)?;
+    // (one that is typed counts once the holder has its Enter: `composer`;
+    //  one over a link reports its own turn start and prompt outcome)
+    if is_prompt && !is_link && composer::types_for(cx.model, agent).is_none() {
         activity::prompted(cx, agent);
     }
     Ok(on)
+}
+/// The last GivePrompt number issued here. A retry keeps the original number.
+pub fn last_delivery(model: &Model, agent: AgentId) -> Count {
+    model[Harnesses].deliveries.get(&agent).copied().unwrap_or_default()
+}
+
+/// Reserve a number in the unit that commits the prompt, before it can leave.
+pub fn next_delivery(cx: &mut Cx<'_>, agent: AgentId) -> Result<Positive, Refusal> {
+    if !activity::is_there(cx.model, agent) {
+        return Err(activity::no_such_agent());
+    }
+    if matches!(cx.model[Harnesses].deliveries.find(&agent), Some(Err(_))) {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "This Deckhand cannot read the last prompt number."));
+    }
+    let next = u32::try_from(last_delivery(cx.model, agent).get())
+        .ok()
+        .and_then(|n| n.checked_add(1))
+        .and_then(Positive::new)
+        .ok_or_else(|| Refusal::new(ErrorCode::NotNow, "No more prompt numbers are available."))?;
+    cx.model[Harnesses].deliveries.insert(agent, next.get().into());
+    cx.lasts();
+    Ok(next)
+}
+
+/// Delivers an agent's held startup prompt (`sessions.first`) ahead of any later parked prompt.
+pub fn tell_first(cx: &mut Cx<'_>, agent: AgentId, text: deckhand_protocol::text::Text) -> Result<On<()>, Refusal> {
+    let what = Do::Prompt(text.clone());
+    can(cx.model, agent, &what).or_refused()?;
+    let its = started(cx.model, agent).expect("it can do something");
+    let (harness, terminal, version) = (its.harness.clone(), its.terminal, its.program.version);
+    let adapter = adapter::of(cx.model, &harness)?;
+    let is_link = start::way(adapter.facts(), terminal, version).is_some_and(|way| way.reporter == Reporter::Link);
+    let on = adapter.first_prompt(cx, agent, text)?;
+    if !is_link && composer::types_for(cx.model, agent).is_none() {
+        activity::prompted(cx, agent);
+    }
+    Ok(on)
+}
+/// Whether `agent` still has an undelivered startup prompt waiting in `sessions.first`.
+pub fn first_pending(model: &Model, agent: AgentId) -> bool {
+    model[Harnesses].first_pending.get(&agent).is_some()
+}
+/// Marks whether `agent` currently has an undelivered startup prompt in `sessions.first`.
+pub fn set_first_pending(cx: &mut Cx<'_>, agent: AgentId, pending: bool) {
+    if pending {
+        cx.model[Harnesses].first_pending.insert(agent, ());
+    } else {
+        cx.model[Harnesses].first_pending.remove(&agent);
+    }
 }
 
 // ---- what becomes of a row
@@ -290,9 +344,15 @@ pub(super) fn sweeps(cx: &mut Cx<'_>, gone: &[ChildKey]) {
     cx.model[Harnesses].started.change_each(|_, row| row.begins = row.begins.take().filter(|its| !gone.contains(&its.child)));
     let model = &*cx.model;
     let gone: Vec<_> = model[Harnesses].started.iter().filter(|(agent, row)| !is_needed(model, **agent, row)).map(|(agent, _)| *agent).collect();
-    gone.iter().for_each(|agent| drop(cx.model[Harnesses].started.remove(agent)));
+    gone.iter().for_each(|agent| {
+        let _ = cx.model[Harnesses].started.remove(agent);
+        let _ = cx.model[Harnesses].first_pending.remove(agent);
+    });
 }
 pub(super) fn check(model: &Model) {
+    for (agent, count) in model[Harnesses].deliveries.iter() {
+        assert!(activity::is_there(model, *agent) && count.get() > 0, "invalid delivery counter for {agent}");
+    }
     for (agent, row) in model[Harnesses].started.iter() {
         assert!(is_needed(model, *agent, row), "{agent} is forgotten and has ended, and what it was started with is still there");
         let is_over = |its: &Started| launch::may_run(model, its.child) == MayRun::No;

@@ -140,8 +140,8 @@ state! {
         looks: Live<Option<DeviceId>, tree::Looks>,
         /// Seen: what is in each folder that is open in a tree that somebody shows, as it is written there.
         listings: Live<Place, Arc<listing::Listing>>,
-        /// Told: the folders of the files that are open as documents.
-        followed: Live<(), BTreeSet<Place>>,
+        /// Told: folders watched on behalf of domains (such as open documents or bundled integrations).
+        followed: Live<&'static str, BTreeSet<Place>>,
         /// Those of them where somebody looks just now.
         sent: Live<Place, tree::Sent>,
         /// What each of them filters their tree by, or searches for in it, and what was found.
@@ -430,10 +430,18 @@ fn changed_in(cx: &mut Cx<'_>, folders: &BTreeSet<Place>) {
 }
 /// The folders of all files that are open as documents, in place of those before: `News::OnDisk` tells of them, too.
 pub fn follows(cx: &mut Cx<'_>, folders: BTreeSet<Place>) {
-    if cx.model[Workspace].followed.get(&()).map_or(folders.is_empty(), |before| *before == folders) {
+    watch_for(cx, "docs", folders);
+}
+/// Folders watched on behalf of `owner`, in place of those before: `News::OnDisk` tells of them, too.
+pub fn watch_for(cx: &mut Cx<'_>, owner: &'static str, folders: BTreeSet<Place>) {
+    if cx.model[Workspace].followed.get(&owner).map_or(folders.is_empty(), |before| *before == folders) {
         return;
     }
-    cx.model[Workspace].followed.insert((), folders);
+    if folders.is_empty() {
+        cx.model[Workspace].followed.remove(&owner);
+    } else {
+        cx.model[Workspace].followed.insert(owner, folders);
+    }
     cx.watches(watched(cx.model));
 }
 /// The folders of which somebody has to hear when something changes right in them.

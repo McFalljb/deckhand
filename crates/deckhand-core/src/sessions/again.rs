@@ -148,10 +148,12 @@ fn comes(cx: &mut Cx<'_>, agent: AgentId) -> Came {
     sessions.tries.remove(&agent);
     let row = sessions.later.get(&agent).cloned();
     if let Some(prompt) = sessions.first.get(&agent).filter(|_| !row.as_ref().is_some_and(|row| row.begun || row.loses)).cloned() {
-        if tells(cx, agent, Do::Prompt(prompt), None).is_err() {
+        let sent = harness::tell_first(cx, agent, prompt).and_then(|on| cx.begin(on, Told { agent, reloads: None }));
+        if sent.is_err() {
             return Ok(not_now(cx, agent));
         }
         cx.model[Sessions].first.remove(&agent);
+        harness::set_first_pending(cx, agent, false);
         return Ok(false);
     }
     let row = row.expect("something waits for it");
@@ -224,6 +226,10 @@ pub(super) fn begins(cx: &mut Cx<'_>) {
         cx.model[Sessions].later.remove(&agent);
         didnt(cx, agent, RELOAD, &Refusal::new(ErrorCode::Interrupted, "Deckhand ended in between, so nobody can tell whether it did."));
     }
+    let firsts: Vec<_> = cx.model[Sessions].first.iter().map(|(agent, _)| *agent).collect();
+    for agent in firsts {
+        harness::set_first_pending(cx, agent, true);
+    }
     sweeps(cx);
 }
 /// Nothing waits for an agent that has ended, but its next program. (One that was just being looked for comes all the same.)
@@ -252,7 +258,10 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
     match news.of() {
         Some(activity::News::Changed { agent, .. }) => _ = cx.model[Sessions].tries.remove(agent),
         // (what it was to do was for the conversation before)
-        Some(activity::News::Apart(agent)) => _ = cx.model[Sessions].first.remove(agent),
+        Some(activity::News::Apart(agent)) => {
+            cx.model[Sessions].first.remove(agent);
+            harness::set_first_pending(cx, *agent, false);
+        }
         _ => {}
     }
 }

@@ -65,7 +65,7 @@ domains! {
     acp: Acp [Terminals Launches Activity Harnesses];
     claude: Claude [Terminals Activity Usage Memory Harnesses];
     agents: Agents [Terminals Activity Usage Memory Harnesses Acp];
-    pi: Pi [Terminals Activity Usage Memory Harnesses];
+    pi: Pi [Policy Launches Workspace Activity Harnesses];
     acp_harness: AcpHarness [Activity Harnesses Acp];
     sessions: Sessions [Settings Policy Workspace Docs Terminals Launches Activity Library Harnesses];
     mail: Mail [Policy Activity Harnesses Sessions];
@@ -322,7 +322,7 @@ const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[&crate::jobs::InNo
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];
 
 /// Whom Deckhand can start: each adapter of a coding agent's program. They stand above `harness`.
-const ADAPTERS: &[&dyn harness::Harness] = &[&crate::agents::Copilot];
+const ADAPTERS: &[&dyn harness::Harness] = &[&crate::agents::Copilot, &crate::pi::PI];
 const ABOVE_HARNESS: harness::AllAbove = harness::AllAbove::new(ADAPTERS);
 #[cfg(test)]
 const TEST_ADAPTERS: &[&dyn harness::Harness] = &[&harness::scripted::NAMES, &harness::scripted::SILENT];

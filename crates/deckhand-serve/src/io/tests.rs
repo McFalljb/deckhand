@@ -91,6 +91,7 @@ fn a_core_starts_from_what_the_one_before_it_stored() {
             holder_needs: HOLDER_NEEDS,
             began_with: BeganWith::default(),
             installed: None,
+            integrations: None,
             failed_version: None,
             is_tried: false,
             gives_way: false,

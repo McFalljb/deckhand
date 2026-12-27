@@ -59,7 +59,7 @@ use super::{
 use crate::{
     activity::{self, Known, Title},
     engine::{
-        Cx, Warning,
+        Cx, On, Warning,
         io::{
             Effect, Outside, Pool, Work,
             files::{Id, Kind, Last},
@@ -238,6 +238,9 @@ pub struct Looks {
     pub(super) own: Option<(ChildKey, Option<ConversationId>)>,
 }
 impl Looks {
+    pub fn before_start(&self, cx: &Cx<'_>) -> Result<Option<On<()>>, Refusal> {
+        self.harness.before_start(cx)
+    }
     fn of(model: &Model, wish: &Wish, Asked { adapter, settled, .. }: &Asked) -> Result<Self, Refusal> {
         let account = settled.account.as_ref();
         let home = account.map(|it| &it.account).map(|it| it.folder.clone()).or_else(|| model.engine.home()?.inside(adapter.facts().home));
@@ -394,7 +397,9 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
         composer::is_new(cx, agent, child, &its.harness);
     }
     let runs = started::started(cx.model, agent).cloned();
+    let version = its.program.version;
     cx.model[Harnesses].started.insert(agent, Row { runs, begins: Some(its) });
+    cx.tell(super::News::Starting { agent, child, version });
     Ok(Begun { child, warnings, prompt: wish.prompt.clone().filter(|_| !is_given) })
 }
 /// **Ends the agent's program so that it can start again like this,** and only if it could: everything is asked that `start` asks.
@@ -565,13 +570,16 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         (confine, shell) = (confine.max(before.confinement).min(Confinement::ReadOnly), shell && before.shell);
     }
     let wish = &now;
+    let conversation_file = on_disk.and_then(|found| found.them.first()?.file.as_ref());
     let mut own = adapter.plan(&Ready {
+        model: see.model,
         wish,
         applied: &applied,
         way,
         program,
         account: asked.settled.account.as_ref().map(|it| &it.account),
         prompt,
+        conversation_file,
         confine,
         shell,
         tools: wish.picked.as_ref().map(|it| &it.tools),

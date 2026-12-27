@@ -60,6 +60,7 @@ lanes! {
     activity: Activity;
     ledger: Changes;
     machines: Machines;
+    pi: Pi;
 }
 /// These are in the runs of every lane.
 pub const ALWAYS: &[&str] = &["faults", "people"];

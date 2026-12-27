@@ -24,6 +24,8 @@ export interface Pi extends Does {
 	now(): readonly [Now, ...Fact[]];
 	/** Brings this to the model in a message of its own, which begins a turn if none runs. `shows` says what then stands in it. */
 	notice?(news: Way): void;
+	/** A `notice` while a turn runs goes into that turn, and not behind it. */
+	readonly steers?: true;
 	/** Prompts can have pictures. */
 	readonly takesImages?: true;
 	/** The link is up, or gone, or the core offers something else. */
@@ -220,7 +222,7 @@ export class Agent {
 	registered(version: string, tools: readonly Tool[], registry: Registry): void {
 		const { pi } = Object.assign(this.loaded!, { tools, registry }), isFirst = !this.integration;
 		const names = tools.map(({ name }) => name), isOurs = (name: string) => registry.isOurs(name);
-		const can: { [A in IntegrationAbility]: unknown } = { prompt: pi.prompt, notices: pi.notice, reload: pi.reload, rename: pi.set_title, panels: pi.panel, images: pi.takesImages, interrupt: pi.interrupt };
+		const can: { [A in IntegrationAbility]: unknown } = { prompt: pi.prompt, notices: pi.notice, steer: pi.notice && pi.steers, reload: pi.reload, rename: pi.set_title, panels: pi.panel, images: pi.takesImages, interrupt: pi.interrupt };
 		const abilities = (Object.keys(can) as IntegrationAbility[]).filter((ability) => can[ability]);
 		this.integration = { harness: "pi", version, tools: names.filter(isOurs), failed: names.filter((name) => !isOurs(name)), abilities };
 		isFirst ? this.link.start() : this.saysAnew();

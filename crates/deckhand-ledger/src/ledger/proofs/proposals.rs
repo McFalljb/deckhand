@@ -41,7 +41,7 @@ use crate::{
     },
     ledger::{
         Change, Image, Ledger, News as LedgerNews, Part, ProposalDecision, Proposed, change, chosen, in_attention, proposals,
-        propose::{self, is_pinned},
+        propose::{self, review},
         proposed_by,
         testing::says,
     },
@@ -533,7 +533,7 @@ fn what_was_proposed_is_done_to_the_byte_or_refused_with_conflict() {
         }
     });
 
-    // Every CommandName with `proposes(name)` is explicitly classified as either pinnable (with a pinned sample accepted by `is_pinned`)
+    // Every CommandName with `proposes(name)` is explicitly classified as either pinnable (accepted by `review`)
     // or unpinnable-without-digest (`AgentProfileAdopt`, `AgentProfileClone`, `AgentProfilePurge`, which carry no source/target hash).
     let digest = Sha256([7; 32]);
     let pinned_samples: Vec<Command> = vec![
@@ -597,16 +597,16 @@ fn what_was_proposed_is_done_to_the_byte_or_refused_with_conflict() {
     let mut covered: BTreeSet<CommandName> = pinned_samples
         .iter()
         .map(|cmd| {
-            assert!(is_pinned(cmd), "pinned sample rejected: {:?}", cmd.name());
+            assert!(review(cmd).is_ok(), "pinned sample rejected by review: {:?}", cmd.name());
             cmd.name()
         })
         .collect();
     for cmd in &unpinnable_samples {
-        assert!(!is_pinned(cmd), "unpinnable command without digest must be rejected: {:?}", cmd.name());
+        assert!(review(cmd).is_err(), "unpinnable command without digest must be rejected by review: {:?}", cmd.name());
         assert!(covered.insert(cmd.name()), "duplicate classification: {:?}", cmd.name());
     }
     let expected: BTreeSet<CommandName> = CommandName::ALL.iter().copied().filter(|name| proposes(*name)).collect();
-    assert_eq!(covered, expected, "every proposing command must be classified by is_pinned");
+    assert_eq!(covered, expected, "every proposing command must be classified by review");
 }
 
 // ---- scope replacement, user warning, busy, dual attribution, news
@@ -1100,10 +1100,13 @@ fn unpinned_profile_adopt_clone_and_native_remove_are_refused() {
         LibraryPromptCreate { harness: "pi".parse().unwrap(), name: Line::new("p").unwrap(), scope: ProfileScope::Everywhere(ProfileEverywhere {}), from: Some(Line::new("other").unwrap()) }.into(),
         LibraryTemplateSave { name: Line::new("t").unwrap(), harness: "pi".parse().unwrap(), template: Some("tpl_1".parse().unwrap()), model: None, choices: None, created_from: None }.into(),
         LibraryAdoptionRestore { backup: "adopt_1".parse().unwrap(), remove_copy: None, overwrite: Some(true) }.into(),
+        LibraryAdoptionRestore { backup: "adopt_1".parse().unwrap(), remove_copy: Some(true), overwrite: Some(false) }.into(),
+        LibraryAdoptionRestore { backup: "adopt_1".parse().unwrap(), remove_copy: Some(true), overwrite: None }.into(),
+        LibraryAdoptionRestore { backup: "adopt_1".parse().unwrap(), remove_copy: Some(true), overwrite: Some(true) }.into(),
     ];
     b.desk.does(|cx| {
         for cmd in &cases {
-            assert!(!is_pinned(cmd), "unpinned command must not be accepted by is_pinned: {:?}", cmd.name());
+            assert!(review(cmd).is_err(), "unpinned command must not be accepted by review: {:?}", cmd.name());
             let err = propose::propose(
                 cx,
                 Proposed {
@@ -1170,6 +1173,178 @@ fn displayed_scope_is_bound_to_executable_command_at_stage_and_load() {
     let err = b.ask_user(ProposalApprove { proposal: "prop_mismatch".parse().unwrap(), scope: None }).unwrap_err();
     assert_eq!(err, ErrorCode::CoreOutdated, "approving mismatched stored card must never dispatch `all`");
     assert_eq!(text(&b.desk, "/w/tidy"), "-", "file must remain untouched");
+
+    // 3. Supplied preview contradicting executable payload must be refused at staging.
+    b.desk.does(|cx| {
+        let mismatch_cases: Vec<(Command, OrAll<ToolScope>, &str)> = vec![
+            (write_cmd("tidy", "->actual").into(), OrAll::ALL, "->claimed"),
+            (
+                LibraryInstructionsSet {
+                    harness: deckhand_protocol::command::library::InstructionTarget::Everyone(deckhand_protocol::command::library::ForEveryHarness {}),
+                    text: Some(Text::new("actual instructions").unwrap()),
+                    mode: None,
+                    hash: Some(Sha256([1; 32])),
+                }
+                .into(),
+                OrAll::ALL,
+                "claimed instructions",
+            ),
+            (
+                AgentProfileSet {
+                    role: Line::new("r").unwrap(),
+                    scope: ProfileScope::Everywhere(ProfileEverywhere {}),
+                    text: Some(Text::new("actual profile").unwrap()),
+                    fields: None,
+                    reset: None,
+                    hash: Some(Sha256([2; 32])),
+                }
+                .into(),
+                OrAll::ALL,
+                "claimed profile",
+            ),
+            (
+                AgentProfileCreate {
+                    role: Line::new("r").unwrap(),
+                    scope: ProfileScope::Everywhere(ProfileEverywhere {}),
+                    template: None,
+                    fields: Some(ProfileFields { harnesses: Some(OrAll::This(TheseHarnesses { harnesses: NonEmpty::new(vec!["pi".parse().unwrap()]).unwrap() })), ..Default::default() }),
+                    body: Some(Text::new("actual body").unwrap()),
+                }
+                .into(),
+                OrAll::ALL,
+                "claimed body",
+            ),
+        ];
+        for (cmd, scope, bad_preview) in mismatch_cases {
+            let err = propose::propose(
+                cx,
+                Proposed {
+                    kind: Line::new("library").unwrap(),
+                    summary: Words::new("mismatch"),
+                    why: None,
+                    preview: Some(Words::new(bad_preview)),
+                    target: None,
+                    scope,
+                    command: cmd.clone(),
+                    signature: None,
+                    similar_to: None,
+                    room: None,
+                    locked: false,
+                    conversation: None,
+                    plugin: None,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code(), ErrorCode::BadArguments, "mismatched preview must be refused for {:?}", cmd.name());
+        }
+    });
+
+    // 4. Stored row whose SkillWrite.body was tampered from `->reviewed` to `->different` while keeping `preview: "->reviewed"`
+    // must fail deserialization into `Kept::unread`, stay invisible, and refuse approval with CoreOutdated.
+    let tampered_body_row = r#"{"kind":"skill","signature":"0000000000000000000000000000000000000000000000000000000000000000","scope_key":"all","summary":"Update tidy","preview":"->reviewed","scope":{"all":true},"command":{"type":"skill.write","skill":"tidy","op":"update","version":1,"scope":{"all":true},"body":"->different"},"proposed_by":{"caller":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"at":0},"sessions":1}"#;
+    b.desk.there.0.borrow_mut().store.insert(("proposals".into(), serde_json::to_string(&"prop_tamper_body").unwrap()), tampered_body_row.into());
+    b.restarts(Ends::Killed);
+
+    let see_here = See { model: b.desk.model(), who: &Caller::UserHere {}, client: None };
+    let (rows, problem) = proposals(&see_here);
+    assert!(rows.is_empty(), "body-tampered stored card must be unreadable/invisible: {rows:?}");
+    assert!(problem.is_some(), "proposals_problem must warn about unreadable body-tampered card");
+    let err = b.ask_user(ProposalApprove { proposal: "prop_tamper_body".parse().unwrap(), scope: None }).unwrap_err();
+    assert_eq!(err, ErrorCode::CoreOutdated, "approving body-tampered card must refuse with CoreOutdated");
+    assert_eq!(text(&b.desk, "/w/tidy"), "-", "file must remain untouched");
+}
+
+#[test]
+fn tool_activate_scope_and_preview_are_bound_to_all_choices() {
+    use deckhand_protocol::command::library::Inherited;
+    let mut b = Bench::new();
+    let choice = |tool: &str, set: Inherited, place: ToolPlace| PlacedChoice { tool: Line::new(tool).unwrap(), set, place };
+    let stage = |cx: &mut Cx<'_>, choices: Vec<PlacedChoice>, scope: OrAll<ToolScope>, preview: Option<&str>| {
+        propose::propose(
+            cx,
+            Proposed {
+                kind: Line::new("tools").unwrap(),
+                summary: Words::new("Activate tools"),
+                why: None,
+                preview: preview.map(Words::new),
+                target: None,
+                scope,
+                command: LibraryToolActivate { choices: NonEmpty::new(choices).unwrap() }.into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )
+    };
+
+    b.desk.does(|cx| {
+        // Project mismatch: choice targets prj_2 while card displays prj_1 -> refused.
+        let err = stage(cx, vec![choice("bash", Inherited::On, ToolPlace::Project(ProjectId::here(2)))], scope_projects(&[1]), None).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::BadArguments, "prj_2 choice must not stage under prj_1 scope");
+
+        // Default target under project-only scope -> refused.
+        let err = stage(cx, vec![choice("bash", Inherited::On, ToolPlace::Default(Yes))], scope_projects(&[1]), None).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::BadArguments, "default choice must not stage under prj_1 scope");
+
+        // Chats target under project-only scope -> refused.
+        let err = stage(cx, vec![choice("bash", Inherited::Off, ToolPlace::Chats(Yes))], scope_projects(&[1]), None).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::BadArguments, "chats choice must not stage under prj_1 scope");
+
+        // Mixed [prj_1, default] under project-only scope -> refused.
+        let err =
+            stage(cx, vec![choice("bash", Inherited::On, ToolPlace::Project(ProjectId::here(1))), choice("search", Inherited::Off, ToolPlace::Default(Yes))], scope_projects(&[1]), None).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::BadArguments, "mixed project+default choices must require broad scope");
+
+        // Partial project set: choices target [prj_1, prj_2], card only displays [prj_1] -> refused.
+        let err = stage(
+            cx,
+            vec![choice("bash", Inherited::On, ToolPlace::Project(ProjectId::here(1))), choice("search", Inherited::Off, ToolPlace::Project(ProjectId::here(2)))],
+            scope_projects(&[1]),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::BadArguments, "partial project scope must be refused");
+
+        // Complete project set [prj_2, prj_1] -> accepted and derives deterministic per-choice preview.
+        let id_proj = stage(
+            cx,
+            vec![choice("bash", Inherited::On, ToolPlace::Project(ProjectId::here(1))), choice("search", Inherited::Off, ToolPlace::Project(ProjectId::here(2)))],
+            scope_projects(&[2, 1]),
+            None,
+        )
+        .unwrap();
+        let card = cx.model[Ledger].proposals.get(&id_proj).unwrap();
+        let preview = card.preview.as_ref().expect("derived preview").told();
+        assert!(preview.contains("prj_1") && preview.contains("bash") && preview.contains("prj_2") && preview.contains("search"), "preview must name every choice: {preview}");
+
+        // Mixed [prj_1, default, chats] under broad OrAll::ALL -> accepted with explicit per-choice preview.
+        let id_mixed = stage(
+            cx,
+            vec![
+                choice("bash", Inherited::On, ToolPlace::Project(ProjectId::here(1))),
+                choice("search", Inherited::Off, ToolPlace::Default(Yes)),
+                choice("web", Inherited::Inherit, ToolPlace::Chats(Yes)),
+            ],
+            OrAll::ALL,
+            None,
+        )
+        .unwrap();
+        let mixed_preview = cx.model[Ledger].proposals.get(&id_mixed).unwrap().preview.as_ref().expect("derived preview").told().to_string();
+        assert!(mixed_preview.contains("prj_1") && mixed_preview.contains("default") && mixed_preview.contains("chats"), "mixed preview must list every choice place explicitly: {mixed_preview}");
+
+        // Wrong supplied preview for LibraryToolActivate -> refused.
+        let err = stage(cx, vec![choice("bash", Inherited::On, ToolPlace::Default(Yes))], OrAll::ALL, Some("wrong preview")).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::BadArguments, "wrong supplied preview for tool activate must be refused");
+    });
+
+    // Stored tampered LibraryToolActivate displaying prj_1 while targeting default must fail load into unread.
+    let tampered_activate = r#"{"kind":"tools","signature":"0000000000000000000000000000000000000000000000000000000000000000","scope_key":"{\"projects\":[\"prj_1\"]}","summary":"only prj_1","preview":"default: bash=on","scope":{"projects":["prj_1"]},"command":{"type":"library.tool_activate","choices":[{"tool":"bash","set":"on","place":{"default":true}}]},"proposed_by":{"caller":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"at":0},"sessions":1}"#;
+    b.desk.there.0.borrow_mut().store.insert(("proposals".into(), serde_json::to_string(&"prop_bad_act").unwrap()), tampered_activate.into());
+    b.restarts(Ends::Killed);
+    assert_eq!(b.ask_user(ProposalApprove { proposal: "prop_bad_act".parse().unwrap(), scope: None }).unwrap_err(), ErrorCode::CoreOutdated);
 }
 
 #[test]
@@ -1235,6 +1410,47 @@ fn canonical_scope_normalizes_harness_aliases_models_and_folders() {
     let mut cmd_home2 = write_cmd("homeskill", "->a");
     cmd_home2.scope = Some(scope_f("~/foo/./bar"));
     assert_eq!(b.propose_skill(cmd_home2).unwrap(), p_h1, "equivalent home folder paths must deduplicate");
+
+    // 4. Home-relative `~/work` equals `<home>/work` (`/home/ada/work`) for deduplication and remembered dismissals.
+    let mut cmd_tilde = write_cmd("homealias", "->a");
+    cmd_tilde.scope = Some(scope_f("~/work"));
+    let p_tilde = b.propose_skill(cmd_tilde).unwrap();
+    let mut cmd_abs = write_cmd("homealias", "->a");
+    cmd_abs.scope = Some(scope_f("/home/ada/work"));
+    assert_eq!(b.propose_skill(cmd_abs.clone()).unwrap(), p_tilde, "~/work and /home/ada/work must deduplicate");
+    b.ask_user(ProposalDismiss { proposal: p_tilde, remember: Some(true), reason: None }).unwrap();
+    assert_eq!(b.propose_skill(cmd_abs), Err(ErrorCode::Declined), "dismissal on ~/work must block /home/ada/work");
+
+    // 5. Legacy persisted dismissal with home-relative scope_key `{"folders":["~/legacy"]}` still blocks `/home/ada/legacy` and `~/legacy`.
+    let legacy_cmd = {
+        let mut c = write_cmd("legacyskill", "->a");
+        c.scope = Some(scope_f("/home/ada/legacy"));
+        c
+    };
+    let legacy_prop = b.propose_skill(legacy_cmd.clone()).unwrap();
+    let legacy_rej = b.ask_user(ProposalDismiss { proposal: legacy_prop, remember: Some(true), reason: None }).unwrap().rejection.unwrap();
+    // Overwrite stored rejection's scope_key with legacy `~/legacy` spelling and restart.
+    let rej_key = ("rejections".into(), serde_json::to_string(&legacy_rej).unwrap());
+    let old_json = b.desk.there.0.borrow().store.get(&rej_key).unwrap().clone();
+    let legacy_json = old_json.replace("/home/ada/legacy", "~/legacy");
+    assert!(legacy_json.contains("~/legacy"), "expected legacy scope_key rewrite: {legacy_json}");
+    b.desk.there.0.borrow_mut().store.insert(rej_key, legacy_json);
+    b.restarts(Ends::Killed);
+    assert_eq!(b.propose_skill(legacy_cmd), Err(ErrorCode::Declined), "legacy ~/legacy dismissal must block /home/ada/legacy");
+    let mut legacy_tilde_cmd = write_cmd("legacyskill", "->a");
+    legacy_tilde_cmd.scope = Some(scope_f("~/legacy"));
+    assert_eq!(b.propose_skill(legacy_tilde_cmd), Err(ErrorCode::Declined), "legacy ~/legacy dismissal must block ~/legacy");
+
+    // 6. Unresolved relative `./~/work` must be refused and NEVER rewritten into `~/work` or `/home/ada/work`.
+    let mut cmd_rel = write_cmd("relskill", "->a");
+    cmd_rel.scope = Some(scope_f("./~/work"));
+    assert_eq!(b.propose_skill(cmd_rel), Err(ErrorCode::BadArguments), "./~/work without a base must be refused, never turned into ~/work");
+
+    // Approval scope override also resolves via Cx::place (refuses `./~/work`, resolves `~/override` -> `/home/ada/override`).
+    let prop_ov = b.propose_skill(write_cmd("ovskill", "noop")).unwrap();
+    assert_eq!(b.ask_user(ProposalApprove { proposal: prop_ov.clone(), scope: Some(scope_f("./~/work")) }).unwrap_err(), ErrorCode::BadArguments);
+    b.ask_user(ProposalApprove { proposal: prop_ov, scope: Some(scope_f("~/override")) }).unwrap();
+    assert_eq!(b.desk.model()[MockLib].ran_scope.get(&()).unwrap().as_str(), r#"{"folders":["/home/ada/override"]}"#);
 }
 
 #[test]
@@ -1271,20 +1487,23 @@ fn recording_conflict_on_full_inbox_respects_byte_bound() {
             }
             res.unwrap();
         }
-        // Top off remaining space to within ~8 bytes of PROPOSALS_BYTES_MAX using a precisely sized filler card.
-        let used: usize = cx.model[Ledger].proposals.iter().map(|(_, p)| p.byte_len()).sum();
-        let remaining = crate::limits::PROPOSALS_BYTES_MAX.saturating_sub(used);
-        if remaining > 512 {
-            // Binary search body length so total_bytes lands within 8 bytes of PROPOSALS_BYTES_MAX.
+        // Top off remaining space to within ~8 bytes of PROPOSALS_BYTES_MAX using precisely sized filler cards.
+        for j in 0..10 {
+            let used: usize = cx.model[Ledger].proposals.iter().map(|(_, p)| p.byte_len()).sum();
+            let remaining = crate::limits::PROPOSALS_BYTES_MAX.saturating_sub(used);
+            if remaining < 16 {
+                break;
+            }
+            // Binary search body length so total_bytes lands within a few bytes of PROPOSALS_BYTES_MAX.
             let mut lo = 0usize;
-            let mut hi = remaining;
+            let mut hi = remaining.min(PROPOSAL_COMMAND_BYTES_MAX - 1024);
             let mut best = None;
             while lo <= hi {
                 let mid = (lo + hi) / 2;
-                let cmd = write_cmd("exactfill", &format!("->{}", "z".repeat(mid)));
+                let cmd = write_cmd(&format!("exactfill{j}"), &format!("->{}", "z".repeat(mid)));
                 let probe_prop = Proposed {
                     kind: Line::new("skill").unwrap(),
-                    summary: Words::new("exactfill"),
+                    summary: Words::new(&format!("exactfill{j}")),
                     why: None,
                     preview: None,
                     target: None,
@@ -1297,7 +1516,6 @@ fn recording_conflict_on_full_inbox_respects_byte_bound() {
                     conversation: None,
                     plugin: None,
                 };
-                // Compute trial size by inserting/removing only on the final choice; here just estimate or try directly.
                 match propose::propose(cx, probe_prop) {
                     Ok(id) => {
                         let now_used: usize = cx.model[Ledger].proposals.iter().map(|(_, p)| p.byte_len()).sum();
@@ -1315,12 +1533,12 @@ fn recording_conflict_on_full_inbox_respects_byte_bound() {
                 }
             }
             if let Some((mid, _)) = best {
-                let cmd = write_cmd("exactfill", &format!("->{}", "z".repeat(mid)));
+                let cmd = write_cmd(&format!("exactfill{j}"), &format!("->{}", "z".repeat(mid)));
                 propose::propose(
                     cx,
                     Proposed {
                         kind: Line::new("skill").unwrap(),
-                        summary: Words::new("exactfill"),
+                        summary: Words::new(&format!("exactfill{j}")),
                         why: None,
                         preview: None,
                         target: None,
@@ -1335,6 +1553,8 @@ fn recording_conflict_on_full_inbox_respects_byte_bound() {
                     },
                 )
                 .unwrap();
+            } else {
+                break;
             }
         }
     });
@@ -1348,23 +1568,24 @@ fn recording_conflict_on_full_inbox_respects_byte_bound() {
     assert!(total <= crate::limits::PROPOSALS_BYTES_MAX, "total_bytes {total} exceeded limit");
     assert!(ledger(&b.desk).proposals.get(&stale_prop).is_some(), "stale card stays waiting");
 
-    // Also verify truncation: leave ~32 bytes of headroom (less than the full refusal message) and approve again;
-    // `conflict` must be recorded truncated with `…` while remaining <= PROPOSALS_BYTES_MAX.
+    // Also verify truncation: leave ~32 bytes of headroom (16 bytes from body + 16 bytes from derived preview, less than
+    // the full refusal message) and approve again; `conflict` must be recorded truncated with `…` while remaining <= PROPOSALS_BYTES_MAX.
     b.desk.does(|cx| {
-        let exact = cx.model[Ledger].proposals.iter().find(|(_, p)| p.summary.told() == "exactfill").map(|(id, p)| (id.clone(), p.clone()));
+        let exact = cx.model[Ledger].proposals.iter().find(|(_, p)| p.summary.told().starts_with("exactfill")).map(|(id, p)| (id.clone(), p.clone()));
         if let Some((id, card)) = exact
             && let Command::SkillWrite(sw) = &card.command.0
             && let Some(body) = sw.body.as_ref()
-            && body.as_str().len() > 36
+            && body.as_str().len() > 20
         {
-            let shorter = &body.as_str()[..body.as_str().len() - 32];
+            let name = card.summary.told().to_string();
+            let shorter = &body.as_str()[..body.as_str().len() - 16];
             cx.model[Ledger].proposals.remove(&id);
-            let cmd = write_cmd("exactfill", shorter);
+            let cmd = write_cmd(&name, shorter);
             propose::propose(
                 cx,
                 Proposed {
                     kind: Line::new("skill").unwrap(),
-                    summary: Words::new("exactfill"),
+                    summary: Words::new(&name),
                     why: None,
                     preview: None,
                     target: None,
@@ -1400,28 +1621,183 @@ fn scope_rendering_handles_at_folder_without_panic_and_redacts_models() {
         projects: None,
         folders: NonEmpty::new(vec![FileArg::new("/home/ada/projects/@team").unwrap(), FileArg::new("~/work/@team").unwrap()]),
         harnesses: None,
-        models: NonEmpty::new(vec![Line::new(secret1).unwrap(), Line::new(secret2).unwrap(), Line::new("/home/ada/secret/model.gguf").unwrap(), Line::new(r"C:\Users\ada\secret\model").unwrap()]),
+        models: NonEmpty::new(vec![
+            Line::new(secret1).unwrap(),
+            Line::new(secret2).unwrap(),
+            Line::new("gpt-5.4").unwrap(),
+            Line::new("/Users/ada/My Very Private/team/model.gguf").unwrap(),
+            Line::new(r"C:\Users\ada\My Very Private\team\model.gguf").unwrap(),
+        ]),
     }));
     let _prop = b.propose_skill(cmd).unwrap();
 
-    // Remote browser listing must NOT panic on `@team` folders and must redact both secrets and host paths in `models` & `folders`.
+    // Remote browser listing must NOT panic on `@team` folders and must redact secrets and multi-word Unix/Windows paths
+    // on the TYPED model values (not JSON-escaped strings!).
     let remote = Caller::UserInBrowser { device: "dev_1".parse().unwrap() };
     let see_remote = See { model: b.desk.model(), who: &remote, client: None };
     let (rows_remote, _) = proposals(&see_remote);
     assert_eq!(rows_remote.len(), 1);
-    let remote_json = serde_json::to_string(&rows_remote[0].scope).unwrap();
-    assert!(!remote_json.contains("/home/ada"), "remote scope leaked host path: {remote_json}");
-    assert!(!remote_json.contains("~/work"), "remote scope leaked home path: {remote_json}");
-    assert!(!remote_json.contains(r"Users\ada"), "remote scope leaked windows path: {remote_json}");
-    assert!(!remote_json.contains(secret1), "remote scope leaked secret1: {remote_json}");
-    assert!(!remote_json.contains(secret2), "remote scope leaked secret2: {remote_json}");
+    let OrAll::This(remote_scope) = &rows_remote[0].scope else { panic!("expected ToolScope") };
+    for folder in remote_scope.folders.as_ref().unwrap().as_slice() {
+        assert!(!folder.as_str().contains("/home/ada"), "remote folder leaked host path: {folder}");
+        assert!(!folder.as_str().contains("~/work"), "remote folder leaked home path: {folder}");
+    }
+    let remote_models = remote_scope.models.as_ref().unwrap().as_slice();
+    assert!(remote_models.iter().any(|m| m.as_str() == "gpt-5.4"), "plain model should remain visible: {remote_models:?}");
+    for m in remote_models {
+        let s = m.as_str();
+        assert!(!s.contains("Users"), "remote model leaked path user component: {s:?}");
+        assert!(!s.contains("ada"), "remote model leaked username: {s:?}");
+        assert!(!s.contains("My Very Private"), "remote model leaked multi-word path component: {s:?}");
+        assert!(!s.contains("team"), "remote model leaked path dir: {s:?}");
+        assert!(!s.contains("model.gguf"), "remote model leaked filename from path: {s:?}");
+        assert!(!s.contains('/'), "remote model leaked unix separator: {s:?}");
+        assert!(!s.contains('\\'), "remote model leaked windows separator: {s:?}");
+        assert!(!s.contains(secret1), "remote model leaked secret1: {s:?}");
+        assert!(!s.contains(secret2), "remote model leaked secret2: {s:?}");
+    }
 
-    // Local window listing must ALSO scrub secrets from `models`.
+    // Local window listing must ALSO scrub secrets from typed `models` while preserving plain model names.
     let see_here = See { model: b.desk.model(), who: &Caller::UserHere {}, client: None };
     let (rows_here, _) = proposals(&see_here);
-    let here_json = serde_json::to_string(&rows_here[0].scope).unwrap();
-    assert!(!here_json.contains(secret1), "local scope leaked secret1: {here_json}");
-    assert!(!here_json.contains(secret2), "local scope leaked secret2: {here_json}");
+    let OrAll::This(here_scope) = &rows_here[0].scope else { panic!("expected ToolScope") };
+    let here_models = here_scope.models.as_ref().unwrap().as_slice();
+    assert!(here_models.iter().any(|m| m.as_str() == "gpt-5.4"), "local plain model missing: {here_models:?}");
+    for m in here_models {
+        let s = m.as_str();
+        assert!(!s.contains(secret1), "local model leaked secret1: {s:?}");
+        assert!(!s.contains(secret2), "local model leaked secret2: {s:?}");
+    }
+}
+
+#[test]
+fn full_inbox_refuses_new_distinct_session_with_no_room_and_retries_after_free() {
+    let mut b = Bench::new();
+    let target_cmd = write_cmd("target_card", "->a");
+    let target_prop = b.propose_skill(target_cmd.clone()).unwrap();
+    assert_eq!(b.list_proposals()[0].sessions, Some(1));
+
+    // Fill Inbox up to within < 8 bytes of PROPOSALS_BYTES_MAX (less than one session ID needs).
+    let mut filler_id = None;
+    let big_chunk = format!("->{}", "y".repeat(24 << 10));
+    b.desk.does(|cx| {
+        for i in 0..PROPOSALS_MAX {
+            let cmd = write_cmd(&format!("fpad{i}"), &big_chunk);
+            match propose::propose(
+                cx,
+                Proposed {
+                    kind: Line::new("skill").unwrap(),
+                    summary: Words::new(&format!("fpad{i}")),
+                    why: None,
+                    preview: None,
+                    target: None,
+                    scope: OrAll::ALL,
+                    command: cmd.into(),
+                    signature: None,
+                    similar_to: None,
+                    room: None,
+                    locked: false,
+                    conversation: None,
+                    plugin: None,
+                },
+            ) {
+                Ok(id) => {
+                    if filler_id.is_none() {
+                        filler_id = Some(id);
+                    }
+                }
+                Err(e) if e.code() == ErrorCode::NoRoom => break,
+                Err(other) => panic!("unexpected {other:?}"),
+            }
+        }
+        // Top off remaining space with smaller cards until < 10 bytes remain.
+        for j in 0..10 {
+            let used: usize = cx.model[Ledger].proposals.iter().map(|(_, p)| p.byte_len()).sum();
+            let remaining = crate::limits::PROPOSALS_BYTES_MAX.saturating_sub(used);
+            if remaining < 10 {
+                break;
+            }
+            let mut lo = 0usize;
+            let mut hi = remaining.min(PROPOSAL_COMMAND_BYTES_MAX - 1024);
+            let mut best = None;
+            while lo <= hi {
+                let mid = (lo + hi) / 2;
+                let cmd = write_cmd(&format!("exact{j}"), &format!("->{}", "z".repeat(mid)));
+                let trial = Proposed {
+                    kind: Line::new("skill").unwrap(),
+                    summary: Words::new(&format!("exact{j}")),
+                    why: None,
+                    preview: None,
+                    target: None,
+                    scope: OrAll::ALL,
+                    command: cmd.into(),
+                    signature: None,
+                    similar_to: None,
+                    room: None,
+                    locked: false,
+                    conversation: None,
+                    plugin: None,
+                };
+                match propose::propose(cx, trial) {
+                    Ok(id) => {
+                        cx.model[Ledger].proposals.remove(&id);
+                        best = Some(mid);
+                        lo = mid + 1;
+                    }
+                    Err(e) if e.code() == ErrorCode::NoRoom => {
+                        if mid == 0 {
+                            break;
+                        }
+                        hi = mid - 1;
+                    }
+                    Err(other) => panic!("unexpected {other:?}"),
+                }
+            }
+            let Some(mid) = best else { break };
+            let cmd = write_cmd(&format!("exact{j}"), &format!("->{}", "z".repeat(mid)));
+            propose::propose(
+                cx,
+                Proposed {
+                    kind: Line::new("skill").unwrap(),
+                    summary: Words::new(&format!("exact{j}")),
+                    why: None,
+                    preview: None,
+                    target: None,
+                    scope: OrAll::ALL,
+                    command: cmd.into(),
+                    signature: None,
+                    similar_to: None,
+                    room: None,
+                    locked: false,
+                    conversation: None,
+                    plugin: None,
+                },
+            )
+            .unwrap();
+        }
+    });
+
+    let remaining = crate::limits::PROPOSALS_BYTES_MAX.saturating_sub(ledger(&b.desk).proposals.iter().map(|(_, p)| p.byte_len()).sum::<usize>());
+    assert!(remaining < 10, "expected < 10 bytes free, got {remaining}");
+
+    // Repeat submission from already-recorded session 1 STILL succeeds cleanly without changing count!
+    assert_eq!(b.propose_skill(target_cmd.clone()), Ok(target_prop.clone()));
+    assert_eq!(ledger(&b.desk).proposals.get(&target_prop).unwrap().sessions, 1);
+
+    // New distinct session 2 cannot fit within PROPOSALS_BYTES_MAX -> MUST return NoRoom without mutating state!
+    let mut agent2 = Bench::agent_in(&mut b.desk, 2, Some(2));
+    b.desk.asks(&mut agent2, target_cmd.clone());
+    assert_eq!(answered(&mut b.desk, &mut agent2), Some(Err(ErrorCode::NoRoom)), "distinct session overflow must fail closed with NoRoom");
+    assert_eq!(ledger(&b.desk).proposals.get(&target_prop).unwrap().sessions, 1, "count must remain unchanged on NoRoom");
+    assert!(!ledger(&b.desk).proposals.get(&target_prop).unwrap().seen_sessions.contains(&SessionId::here(2)), "seen_sessions must remain unchanged on NoRoom");
+    is_well(&b.desk);
+
+    // After freeing space by dismissing one filler card, session 2 succeeds and count increments to 2.
+    b.ask_user(ProposalDismiss { proposal: filler_id.unwrap(), remember: Some(false), reason: None }).unwrap();
+    b.desk.asks(&mut agent2, target_cmd);
+    let reply = answered(&mut b.desk, &mut agent2).unwrap().unwrap().read::<SkillWrite>().unwrap();
+    assert_eq!(reply.proposal, Some(target_prop.clone()));
+    assert_eq!(ledger(&b.desk).proposals.get(&target_prop).unwrap().sessions, 2, "count must increment after space frees");
 }
 
 #[test]

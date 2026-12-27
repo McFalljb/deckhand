@@ -12,7 +12,7 @@ use deckhand_protocol::{
     caller::Caller,
     command::{
         Command, CommandName,
-        library::{InstructionTarget, ProfileScope, ProposalApprove, ProposalDismiss, ProposalList, ProposalReply, ProposalRow, ProposalsReply, SkillOp, ToolScope},
+        library::{Inherited, InstructionTarget, ProfileScope, ProposalApprove, ProposalDismiss, ProposalList, ProposalReply, ProposalRow, ProposalsReply, SkillOp, ToolScope},
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, ChangeId, ConversationId, PluginId, ProjectId, ProposalId, RejectionId, SessionId, machine_of},
@@ -21,7 +21,7 @@ use deckhand_protocol::{
     text::{FileArg, FileKind, HarnessId, Line, Sha256, Text, Wall},
     version::OrNew,
     view::AttentionView,
-    which::{OrAll, TemplatePlace},
+    which::{OrAll, TemplatePlace, ToolPlace},
 };
 use serde::{Deserialize, Serialize};
 
@@ -104,15 +104,7 @@ pub(super) struct LibraryCommand(pub Command);
 impl<'de> Deserialize<'de> for LibraryCommand {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let command = Command::deserialize(deserializer)?;
-        if !proposes(command.name()) {
-            return Err(serde::de::Error::custom("stored proposal command is not a library proposal"));
-        }
-        if !is_pinned(&command) {
-            return Err(serde::de::Error::custom("stored proposal command is not pinned"));
-        }
-        if has_remote_machine(&command) {
-            return Err(serde::de::Error::custom("stored proposal command names another machine"));
-        }
+        review(&command).map_err(serde::de::Error::custom)?;
         Ok(Self(command))
     }
 }
@@ -198,18 +190,9 @@ impl TryFrom<RawProposal> for Proposal {
         if matches!(raw.proposed_by.caller, Caller::Agent { agent, .. } if agent.machine.is_some()) {
             return Err("stored proposal was proposed by a visiting remote agent".into());
         }
-        let expected_scope = canonical_scope(raw.scope.clone()).map_err(|e| e.message().to_string())?;
-        if raw.scope != expected_scope {
-            return Err("stored proposal scope is not canonical".into());
-        }
+        validate_reviewed(&raw.scope, raw.preview.as_ref(), &raw.command.0)?;
         if raw.scope_key != canonical_scope_key(&raw.scope) {
             return Err("stored proposal scope_key does not match scope".into());
-        }
-        if let Some(cmd_scope) = command_scope(&raw.command.0) {
-            let cmd_scope = canonical_scope(cmd_scope).map_err(|e| e.message().to_string())?;
-            if raw.scope != cmd_scope {
-                return Err("stored proposal scope does not match executable command scope".into());
-            }
         }
         if raw.sessions == 0 {
             return Err("stored proposal has zero sessions".into());
@@ -267,28 +250,29 @@ pub fn propose(cx: &mut Cx<'_>, what: Proposed) -> Result<ProposalId, Refusal> {
     if matches!(cx.caller, Caller::Agent { agent, .. } if agent.machine.is_some()) {
         return Err(Refusal::new(ErrorCode::BadArguments, "Only an agent on this machine can stage a proposal."));
     }
-    let scope = canonical_scope(what.scope)?;
+    let scope = canonicalize_scope(cx, what.scope)?;
     let mut command = what.command;
-    canonicalize_command(&mut command)?;
-    if !is_pinned(&command) {
-        return Err(Refusal::new(ErrorCode::BadArguments, "A proposal has to name the exact revision, hash, or digest it was made from."));
-    }
-    if has_remote_machine(&command) {
-        return Err(Refusal::new(ErrorCode::BadArguments, "A proposal can only change items on this machine."));
-    }
-    if let Some(cmd_scope) = command_scope(&command) {
-        let cmd_scope = canonical_scope(cmd_scope)?;
-        if scope != cmd_scope {
-            return Err(Refusal::new(ErrorCode::BadArguments, "The proposal's displayed scope must match its command's scope."));
+    canonicalize_command(cx, &mut command)?;
+    let reviewed = review(&command).map_err(|msg| Refusal::new(ErrorCode::BadArguments, msg))?;
+    let supplied_preview = what.preview.map(clean_preview);
+    let preview = match (&reviewed.preview, supplied_preview) {
+        (ExpectedPreview::Derived(expected), Some(supplied)) => {
+            if expected.as_ref() != Some(&supplied) {
+                return Err(Refusal::new(ErrorCode::BadArguments, "The proposal's preview must match its executable command."));
+            }
+            expected.clone()
         }
-    }
+        (ExpectedPreview::Derived(expected), None) => expected.clone(),
+        (ExpectedPreview::Optional, supplied) => supplied,
+    };
+    validate_reviewed(&scope, preview.as_ref(), &command).map_err(|msg| Refusal::new(ErrorCode::BadArguments, msg))?;
     if json_bytes(&command) > PROPOSAL_COMMAND_BYTES_MAX {
         return Err(Refusal::new(ErrorCode::TooLarge, "This proposed command is too large for the Inbox."));
     }
 
     let scope_key = canonical_scope_key(&scope);
     let signature = what.signature.unwrap_or_else(|| command_signature(&command));
-    rejected::check_allowed(cx.model, &signature, &what.kind, &scope_key)?;
+    rejected::check_allowed(cx, &signature, &what.kind, &scope_key)?;
 
     let (_, session) = cx.at();
     // Deduplicate by `(signature, kind, scope_key)`.
@@ -302,17 +286,17 @@ pub fn propose(cx: &mut Cx<'_>, what: Proposed) -> Result<ProposalId, Refusal> {
                 updated.sessions = updated.sessions.saturating_add(1);
                 updated.bytes.clear();
                 let after_bytes = updated.byte_len();
-                if current_total.saturating_sub(before_bytes).saturating_add(after_bytes) <= PROPOSALS_BYTES_MAX {
-                    cx.model[Ledger].proposals.insert(existing.clone(), updated);
-                    cx.lasts();
+                if current_total.saturating_sub(before_bytes).saturating_add(after_bytes) > PROPOSALS_BYTES_MAX {
+                    return Err(Refusal::new(ErrorCode::NoRoom, "The Inbox is full. Approve or dismiss waiting proposals first."));
                 }
+                cx.model[Ledger].proposals.insert(existing.clone(), updated);
+                cx.lasts();
             }
         }
         return Ok(existing);
     }
 
     let clean_line = |words: Words| Words::new(Line::cleaned(&hidden(words.told())).as_str());
-    let clean_preview = |words: Words| Words::new(clean_text(&hidden(words.told())).as_str());
     let seen_sessions = session.into_iter().collect();
     let entry = Proposal {
         kind: what.kind,
@@ -320,7 +304,7 @@ pub fn propose(cx: &mut Cx<'_>, what: Proposed) -> Result<ProposalId, Refusal> {
         scope_key,
         summary: clean_line(what.summary),
         why: what.why.map(clean_line),
-        preview: what.preview.map(clean_preview),
+        preview,
         target: what.target.map(clean_line),
         scope,
         command: LibraryCommand(command),
@@ -413,12 +397,17 @@ fn sanitize_scope(see: &See<'_>, scope: &OrAll<ToolScope>) -> OrAll<ToolScope> {
                 ts.folders.clone()
             };
             let models = ts.models.as_ref().map(|models| {
-                let mapped: Vec<Line> = models.as_slice().iter().map(|m| see.line(&Words::new(&hidden(m.as_str())))).collect();
+                let mapped: Vec<Line> = models.as_slice().iter().map(|m| sanitize_model(see, m)).collect();
                 NonEmpty::new(mapped).expect("still non-empty")
             });
             OrAll::This(ToolScope { projects: ts.projects.clone(), folders, harnesses: ts.harnesses.clone(), models })
         }
     }
+}
+
+fn sanitize_model(see: &See<'_>, model: &Line) -> Line {
+    let scrubbed = hidden(model.as_str());
+    if see.is_elsewhere() && (scrubbed.contains('/') || scrubbed.contains('\\')) { Line::cleaned(concat!("[REDA", "CTED]")) } else { Line::cleaned(&scrubbed) }
 }
 
 fn sanitize_folder(see: &See<'_>, arg: &FileArg) -> FileArg {
@@ -461,7 +450,7 @@ impl Handle<Ledger> for ProposalApprove {
         let mut command = card.command.0;
         let command_name = command.name();
         if let Some(scope) = self.scope {
-            replace_scope(&mut command, scope)?;
+            replace_scope(cx, &mut command, scope)?;
         }
         cx.wait(on::command(command), Approving { proposal: self.proposal, proposed_by: card.proposed_by, command: command_name })
     }
@@ -568,58 +557,198 @@ fn is_conflict(code: ErrorCode) -> bool {
     matches!(code, ErrorCode::Stale | ErrorCode::Conflict | ErrorCode::AlreadyExists | ErrorCode::NotFound | ErrorCode::Locked)
 }
 
-/// Whether every "as it is by then" in `command` is pinned down: revision, hash, digest of files, or concrete inline payload.
-/// Commands that read mutable source bytes without carrying a digest (`AgentProfileAdopt`, `AgentProfileClone`, `AgentProfilePurge`,
-/// native `SkillRemove`, template-backed `AgentProfileCreate`, `from`-backed `LibraryPromptCreate`, existing-template `LibraryTemplateSave`,
-/// and `overwrite: true` `LibraryAdoptionRestore`) are refused.
-pub(super) fn is_pinned(command: &Command) -> bool {
-    match command {
-        Command::SkillWrite(it) => match it.op {
-            SkillOp::Add => it.scope.is_some(),
-            SkillOp::Update | SkillOp::Archive | SkillOp::Unarchive => it.version.is_some() || it.hash.is_some(),
-        },
-        Command::SkillScope(it) => it.version.is_some() || it.hash.is_some(),
-        Command::SkillTrust(it) => it.files.is_some(),
-        Command::SkillAdopt(it) => it.digest.is_some() && it.except.as_ref().is_none_or(|list| list.windows(2).all(|w| w[0] < w[1])),
-        Command::SkillGraduate(it) => it.version.is_some() || it.hash.is_some(),
-        Command::SkillRemove(it) => it.version.is_some() && it.native.is_none(),
-        Command::SkillPurge(it) => it.version.is_some(),
-        Command::AgentProfileSet(it) => it.hash.is_some(),
-        Command::AgentProfileCreate(it) => it.template.is_none(),
-        Command::AgentProfileRemove(it) => it.hash.is_some(),
-        Command::AgentProfileArchive(it) => it.hash.is_some(),
-        Command::LibraryInstructionsSet(it) => it.hash.is_some(),
-        Command::LibraryInstructionsAdopt(it) => it.digest.is_some(),
-        Command::LibraryToolActivate(_) => true,
-        Command::LibraryPromptCreate(it) => it.from.is_none(),
-        Command::LibraryTemplateSave(it) => it.template.is_none(),
-        Command::LibraryTemplateUnlink(_) => true,
-        Command::LibraryAdoptionRestore(it) => it.overwrite != Some(true),
-        Command::LibraryAdoptionPurge(_) => true,
-        _ => false,
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum ExpectedPreview {
+    /// Preview derived deterministically from the executable command's inline payload or choices;
+    /// the stored preview must match this exact value.
+    Derived(Option<Words>),
+    /// Command carries no inline payload to derive a preview from; caller may supply a cleaned preview.
+    Optional,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Reviewed {
+    pub scope: Option<OrAll<ToolScope>>,
+    pub preview: ExpectedPreview,
+}
+
+impl Reviewed {
+    fn unscoped() -> Self {
+        Self { scope: None, preview: ExpectedPreview::Optional }
+    }
+    fn scoped(scope: OrAll<ToolScope>) -> Self {
+        Self { scope: Some(scope), preview: ExpectedPreview::Optional }
     }
 }
 
-/// The scope carried directly by `command`, if any. When present, the card's displayed `scope` is bound to match it.
-fn command_scope(command: &Command) -> Option<OrAll<ToolScope>> {
-    match command {
-        Command::SkillWrite(it) => it.scope.clone(),
-        Command::SkillScope(it) => it.scope.clone(),
-        Command::SkillAdopt(it) => Some(it.scope.clone()),
-        Command::AgentProfileSet(it) => Some(profile_tool_scope(&it.scope)),
-        Command::AgentProfileCreate(it) => Some(profile_tool_scope(&it.scope)),
-        Command::AgentProfileRemove(it) => Some(profile_tool_scope(&it.scope)),
-        Command::AgentProfileArchive(it) => Some(profile_tool_scope(&it.scope)),
-        Command::LibraryPromptCreate(it) => Some(profile_tool_scope(&it.scope)),
-        Command::LibraryInstructionsSet(it) => Some(instruction_tool_scope(&it.harness)),
-        Command::LibraryInstructionsAdopt(it) => Some(instruction_tool_scope(&it.harness)),
-        Command::LibraryTemplateSave(it) => Some(harness_tool_scope(it.harness.clone())),
-        Command::LibraryTemplateUnlink(it) => match &it.place {
-            TemplatePlace::Project(project) => Some(project_tool_scope(*project)),
-            TemplatePlace::Chats(_) => None,
-        },
-        _ => None,
+/// Single fail-closed authority over an executable proposal `Command`:
+/// checks that it is a local, proposable library command whose every mutable source and destructive effect is pinned,
+/// and derives the required displayed `scope` and expected `preview` directly from the canonical executable command.
+pub(super) fn review(command: &Command) -> Result<Reviewed, &'static str> {
+    if !proposes(command.name()) {
+        return Err("stored proposal command is not a library proposal");
     }
+    if has_remote_machine(command) {
+        return Err("a proposal can only change items on this machine");
+    }
+    match command {
+        Command::SkillWrite(it) => {
+            let pinned = match it.op {
+                SkillOp::Add => it.scope.is_some(),
+                SkillOp::Update | SkillOp::Archive | SkillOp::Unarchive => it.version.is_some() || it.hash.is_some(),
+            };
+            if !pinned {
+                return Err("skill.write proposal must pin scope (on add) or version/hash");
+            }
+            Ok(Reviewed { scope: it.scope.clone(), preview: ExpectedPreview::Derived(it.body.as_ref().map(|b| clean_preview_str(b.as_str()))) })
+        }
+        Command::SkillScope(it) => {
+            if it.version.is_none() && it.hash.is_none() {
+                return Err("skill.scope proposal must pin version or hash");
+            }
+            Ok(Reviewed { scope: it.scope.clone(), preview: ExpectedPreview::Optional })
+        }
+        Command::SkillTrust(it) => {
+            if it.files.is_none() {
+                return Err("skill.trust proposal must pin files digest");
+            }
+            Ok(Reviewed::unscoped())
+        }
+        Command::SkillAdopt(it) => {
+            if it.digest.is_none() || !it.except.as_ref().is_none_or(|list| is_strictly_sorted(list)) {
+                return Err("skill.adopt proposal must pin digest and sorted except list");
+            }
+            Ok(Reviewed::scoped(it.scope.clone()))
+        }
+        Command::SkillGraduate(it) => {
+            if it.version.is_none() && it.hash.is_none() {
+                return Err("skill.graduate proposal must pin version or hash");
+            }
+            Ok(Reviewed::unscoped())
+        }
+        Command::SkillRemove(it) => {
+            if it.version.is_none() || it.native.is_some() {
+                return Err("skill.remove proposal must pin version and cannot target unpinned native files");
+            }
+            Ok(Reviewed::unscoped())
+        }
+        Command::SkillPurge(it) => {
+            if it.version.is_none() {
+                return Err("skill.purge proposal must pin version");
+            }
+            Ok(Reviewed::unscoped())
+        }
+        Command::AgentProfileSet(it) => {
+            if it.hash.is_none() {
+                return Err("agent_profile.set proposal must pin hash");
+            }
+            Ok(Reviewed { scope: Some(profile_tool_scope(&it.scope)), preview: ExpectedPreview::Derived(it.text.as_ref().map(|t| clean_preview_str(t.as_str()))) })
+        }
+        Command::AgentProfileCreate(it) => {
+            if it.template.is_some() {
+                return Err("template-backed agent_profile.create cannot be proposed without a digest");
+            }
+            Ok(Reviewed { scope: Some(profile_tool_scope(&it.scope)), preview: ExpectedPreview::Derived(it.body.as_ref().map(|b| clean_preview_str(b.as_str()))) })
+        }
+        Command::AgentProfileRemove(it) => {
+            if it.hash.is_none() {
+                return Err("agent_profile.remove proposal must pin hash");
+            }
+            Ok(Reviewed::scoped(profile_tool_scope(&it.scope)))
+        }
+        Command::AgentProfileArchive(it) => {
+            if it.hash.is_none() {
+                return Err("agent_profile.archive proposal must pin hash");
+            }
+            Ok(Reviewed::scoped(profile_tool_scope(&it.scope)))
+        }
+        Command::LibraryInstructionsSet(it) => {
+            if it.hash.is_none() {
+                return Err("library.instructions_set proposal must pin hash");
+            }
+            Ok(Reviewed { scope: Some(instruction_tool_scope(&it.harness)), preview: ExpectedPreview::Derived(it.text.as_ref().map(|t| clean_preview_str(t.as_str()))) })
+        }
+        Command::LibraryInstructionsAdopt(it) => {
+            if it.digest.is_none() {
+                return Err("library.instructions_adopt proposal must pin digest");
+            }
+            Ok(Reviewed::scoped(instruction_tool_scope(&it.harness)))
+        }
+        Command::LibraryToolActivate(it) => {
+            let mut projects = BTreeSet::new();
+            let mut broad = false;
+            let mut lines = Vec::with_capacity(it.choices.as_slice().len());
+            for choice in it.choices.as_slice() {
+                let place = match &choice.place {
+                    ToolPlace::Default(_) => {
+                        broad = true;
+                        "default".to_string()
+                    }
+                    ToolPlace::Chats(_) => {
+                        broad = true;
+                        "chats".to_string()
+                    }
+                    ToolPlace::Project(project) => {
+                        projects.insert(*project);
+                        project.to_string()
+                    }
+                };
+                let set = match choice.set {
+                    Inherited::On => "on",
+                    Inherited::Off => "off",
+                    Inherited::Inherit => "inherit",
+                };
+                lines.push(format!("{place}: {}={set}", choice.tool.as_str()));
+            }
+            let scope = if broad { OrAll::ALL } else { OrAll::This(ToolScope { projects: NonEmpty::new(projects.into_iter().collect()), folders: None, harnesses: None, models: None }) };
+            Ok(Reviewed { scope: Some(scope), preview: ExpectedPreview::Derived(Some(clean_preview_str(&lines.join("\n")))) })
+        }
+        Command::LibraryPromptCreate(it) => {
+            if it.from.is_some() {
+                return Err("source-backed library.prompt_create cannot be proposed without a digest");
+            }
+            Ok(Reviewed::scoped(profile_tool_scope(&it.scope)))
+        }
+        Command::LibraryTemplateSave(it) => {
+            if it.template.is_some() {
+                return Err("template-backed library.template_save cannot be proposed without a digest");
+            }
+            Ok(Reviewed::scoped(harness_tool_scope(it.harness.clone())))
+        }
+        Command::LibraryTemplateUnlink(it) => {
+            let scope = match &it.place {
+                TemplatePlace::Project(project) => project_tool_scope(*project),
+                TemplatePlace::Chats(_) => OrAll::ALL,
+            };
+            Ok(Reviewed::scoped(scope))
+        }
+        Command::LibraryAdoptionRestore(it) => {
+            if it.overwrite == Some(true) || it.remove_copy == Some(true) {
+                return Err("library.adoption_restore with overwrite or remove_copy cannot be proposed without a digest");
+            }
+            Ok(Reviewed::unscoped())
+        }
+        Command::LibraryAdoptionPurge(_) => Ok(Reviewed::unscoped()),
+        _ => Err("a proposal has to name the exact revision, hash, or digest it was made from"),
+    }
+}
+
+/// Shared review validation used identically at staging, deserialization (`TryFrom<RawProposal>`), and `check()`.
+fn validate_reviewed(scope: &OrAll<ToolScope>, preview: Option<&Words>, command: &Command) -> Result<Reviewed, String> {
+    let reviewed = review(command)?;
+    validate_canonical_scope(scope)?;
+    if let Some(req_scope) = &reviewed.scope {
+        validate_canonical_scope(req_scope)?;
+        if scope != req_scope {
+            return Err("proposal scope does not match executable command scope".into());
+        }
+    }
+    if let ExpectedPreview::Derived(expected) = &reviewed.preview
+        && preview != expected.as_ref()
+    {
+        return Err("proposal preview does not match executable command payload".into());
+    }
+    Ok(reviewed)
 }
 
 fn profile_tool_scope(scope: &ProfileScope) -> OrAll<ToolScope> {
@@ -641,27 +770,27 @@ fn project_tool_scope(project: ProjectId) -> OrAll<ToolScope> {
 }
 
 fn harness_tool_scope(harness: HarnessId) -> OrAll<ToolScope> {
-    OrAll::This(ToolScope { projects: None, folders: None, harnesses: NonEmpty::new(vec![normalize_harness(harness)]), models: None })
+    OrAll::This(ToolScope { projects: None, folders: None, harnesses: NonEmpty::new(vec![harness]), models: None })
 }
 
 fn has_remote_machine(command: &Command) -> bool {
     !matches!(machine_of(&mut command.clone()), Ok(None))
 }
 
-fn canonicalize_command(command: &mut Command) -> Result<(), Refusal> {
+fn canonicalize_command(cx: &Cx<'_>, command: &mut Command) -> Result<(), Refusal> {
     match command {
         Command::SkillWrite(it) => {
             if let Some(scope) = it.scope.take() {
-                it.scope = Some(canonical_scope(scope)?);
+                it.scope = Some(canonicalize_scope(cx, scope)?);
             }
         }
         Command::SkillScope(it) => {
             if let Some(scope) = it.scope.take() {
-                it.scope = Some(canonical_scope(scope)?);
+                it.scope = Some(canonicalize_scope(cx, scope)?);
             }
         }
         Command::SkillAdopt(it) => {
-            it.scope = canonical_scope(it.scope.clone())?;
+            it.scope = canonicalize_scope(cx, it.scope.clone())?;
             if let Some(except) = it.except.as_mut() {
                 except.sort();
                 except.dedup();
@@ -702,8 +831,8 @@ fn canonicalize_command(command: &mut Command) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn replace_scope(command: &mut Command, scope: OrAll<ToolScope>) -> Result<(), Refusal> {
-    let scope = canonical_scope(scope)?;
+fn replace_scope(cx: &Cx<'_>, command: &mut Command, scope: OrAll<ToolScope>) -> Result<(), Refusal> {
+    let scope = canonicalize_scope(cx, scope)?;
     match command {
         Command::SkillWrite(it) => {
             it.scope = Some(scope);
@@ -721,7 +850,9 @@ fn replace_scope(command: &mut Command, scope: OrAll<ToolScope>) -> Result<(), R
     }
 }
 
-fn canonical_scope(scope: OrAll<ToolScope>) -> Result<OrAll<ToolScope>, Refusal> {
+/// Resolves folders once through `Cx::place` into canonical `Place` paths (refusing unresolved relatives without a base),
+/// normalizes harness aliases, rejects remote project IDs, and sorts/dedups every list.
+fn canonicalize_scope(cx: &Cx<'_>, scope: OrAll<ToolScope>) -> Result<OrAll<ToolScope>, Refusal> {
     match scope {
         OrAll::All(all) => Ok(OrAll::All(all)),
         OrAll::This(ts) => {
@@ -730,14 +861,58 @@ fn canonical_scope(scope: OrAll<ToolScope>) -> Result<OrAll<ToolScope>, Refusal>
             {
                 return Err(Refusal::new(ErrorCode::BadArguments, "A proposal scope can only name projects on this machine."));
             }
-            let folders = ts.folders.map(|items| {
-                let mapped: Vec<FileArg> = items.as_slice().iter().cloned().map(normalize_folder).collect();
-                sort_dedup(NonEmpty::new(mapped).expect("still non-empty"))
-            });
+            let folders = match ts.folders {
+                None => None,
+                Some(items) => {
+                    let mut mapped = Vec::with_capacity(items.as_slice().len());
+                    for arg in items.as_slice() {
+                        let place = cx.place(arg, None).map_err(|_| Refusal::new(ErrorCode::BadArguments, format!("Folder {arg} cannot be resolved without a base folder.")))?;
+                        mapped.push(FileArg::from(place.told()));
+                    }
+                    Some(sort_dedup(NonEmpty::new(mapped).expect("still non-empty")))
+                }
+            };
             let harnesses = ts.harnesses.map(normalize_harnesses);
             Ok(OrAll::This(ToolScope { projects: ts.projects.map(sort_dedup), folders, harnesses, models: ts.models.map(sort_dedup) }))
         }
     }
+}
+
+/// Validates that a stored `scope` is already in canonical form without consulting ambient home.
+fn validate_canonical_scope(scope: &OrAll<ToolScope>) -> Result<(), String> {
+    let OrAll::This(ts) = scope else { return Ok(()) };
+    if let Some(projects) = &ts.projects {
+        if projects.as_slice().iter().any(|p| p.machine.is_some()) {
+            return Err("proposal scope names another machine".into());
+        }
+        if !is_strictly_sorted(projects.as_slice()) {
+            return Err("proposal scope projects are not canonical".into());
+        }
+    }
+    if let Some(folders) = &ts.folders
+        && (!folders.as_slice().iter().all(is_canonical_folder) || !is_strictly_sorted(folders.as_slice()))
+    {
+        return Err("proposal scope folders are not canonical".into());
+    }
+    if let Some(harnesses) = &ts.harnesses
+        && (harnesses.as_slice().iter().any(|h| h.as_str() == "agy") || !is_strictly_sorted(harnesses.as_slice()))
+    {
+        return Err("proposal scope harnesses are not canonical".into());
+    }
+    if let Some(models) = &ts.models
+        && !is_strictly_sorted(models.as_slice())
+    {
+        return Err("proposal scope models are not canonical".into());
+    }
+    Ok(())
+}
+
+fn is_canonical_folder(arg: &FileArg) -> bool {
+    matches!(arg.kind(), FileKind::Whole(path) if Place::new(path).is_ok_and(|place| place.told().as_str() == path))
+}
+
+fn is_strictly_sorted<T: Ord>(items: &[T]) -> bool {
+    items.windows(2).all(|w| w[0] < w[1])
 }
 
 fn normalize_harnesses(items: NonEmpty<HarnessId>) -> NonEmpty<HarnessId> {
@@ -748,46 +923,6 @@ fn normalize_harnesses(items: NonEmpty<HarnessId>) -> NonEmpty<HarnessId> {
 /// Normalizes harness aliases (`agy` -> `antigravity`, matching `library/head.rs` & `library/scope.rs`).
 fn normalize_harness(harness: HarnessId) -> HarnessId {
     if harness.as_str() == "agy" { HarnessId::new("antigravity").expect("known harness") } else { harness }
-}
-
-/// Lexically normalizes folder paths so equivalent spellings (`/w/a//b/` vs `/w/a/./x/../b`, `~/a//b/` vs `~/a/./b`) match.
-fn normalize_folder(arg: FileArg) -> FileArg {
-    match arg.kind() {
-        FileKind::Whole(path) => Place::new(path).map_or(arg, |place| place.told().into()),
-        FileKind::Home(inside) => {
-            let norm = normalize_rel(inside);
-            let s = if norm.is_empty() { "~/".into() } else { format!("~/{norm}") };
-            FileArg::new(s).unwrap_or(arg)
-        }
-        FileKind::Relative(rel) => {
-            let norm = normalize_rel(rel);
-            if norm.is_empty() { arg } else { FileArg::new(norm).unwrap_or(arg) }
-        }
-        FileKind::Handle { checkout, inside } => {
-            let norm = normalize_rel(inside);
-            let hex: String = checkout.iter().map(|b| format!("{b:02x}")).collect();
-            let s = if norm.is_empty() { format!("@{hex}") } else { format!("@{hex}/{norm}") };
-            FileArg::new(s).unwrap_or(arg)
-        }
-    }
-}
-
-fn normalize_rel(path: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                if parts.last().is_some_and(|last| *last != "..") {
-                    parts.pop();
-                } else {
-                    parts.push("..");
-                }
-            }
-            other => parts.push(other),
-        }
-    }
-    parts.join("/")
 }
 
 /// A model without its provider and how hard it thinks: `us.openai.gpt-5.4:high` is `gpt-5.4` (matches `library/scope.rs::plain`).
@@ -814,33 +949,23 @@ fn sort_dedup<T: Ord>(items: NonEmpty<T>) -> NonEmpty<T> {
     NonEmpty::new(vec).expect("still non-empty")
 }
 
+#[derive(Serialize, Deserialize)]
+struct ScopeKey {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    projects: Option<Vec<ProjectId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folders: Option<Vec<FileArg>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    harnesses: Option<Vec<HarnessId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    models: Option<Vec<String>>,
+}
+
+/// Stable deduplication / dismissal key for an already-canonical `scope`.
 fn canonical_scope_key(scope: &OrAll<ToolScope>) -> String {
     match scope {
         OrAll::All(_) => "all".into(),
         OrAll::This(ts) => {
-            #[derive(Serialize)]
-            struct Key<'a> {
-                #[serde(skip_serializing_if = "Option::is_none")]
-                projects: Option<&'a [ProjectId]>,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                folders: Option<Vec<FileArg>>,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                harnesses: Option<Vec<HarnessId>>,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                models: Option<Vec<String>>,
-            }
-            let folders = ts.folders.as_ref().map(|items| {
-                let mut v: Vec<FileArg> = items.as_slice().iter().cloned().map(normalize_folder).collect();
-                v.sort();
-                v.dedup();
-                v
-            });
-            let harnesses = ts.harnesses.as_ref().map(|items| {
-                let mut v: Vec<HarnessId> = items.as_slice().iter().cloned().map(normalize_harness).collect();
-                v.sort();
-                v.dedup();
-                v
-            });
             let models = ts.models.as_ref().map(|items| {
                 let mut v: Vec<String> = items
                     .as_slice()
@@ -854,9 +979,41 @@ fn canonical_scope_key(scope: &OrAll<ToolScope>) -> String {
                 v.dedup();
                 v
             });
-            serde_json::to_string(&Key { projects: ts.projects.as_ref().map(NonEmpty::as_slice), folders, harnesses, models }).expect("ToolScope key serializes")
+            let key = ScopeKey {
+                projects: ts.projects.as_ref().map(|p| p.as_slice().to_vec()),
+                folders: ts.folders.as_ref().map(|f| f.as_slice().to_vec()),
+                harnesses: ts.harnesses.as_ref().map(|h| h.as_slice().to_vec()),
+                models,
+            };
+            serde_json::to_string(&key).expect("ToolScope key serializes")
         }
     }
+}
+
+/// Context-aware comparison so legacy persisted dismissal keys containing `~` / `~/...` still match resolved `Place` keys.
+pub(super) fn legacy_scope_key_matches(cx: &Cx<'_>, stored: &str, current: &str) -> bool {
+    if !stored.contains('~') {
+        return false;
+    }
+    let Ok(mut key) = serde_json::from_str::<ScopeKey>(stored) else { return false };
+    let Some(folders) = key.folders.as_mut() else { return false };
+    let mut resolved = Vec::with_capacity(folders.len());
+    for arg in folders.iter() {
+        let Ok(place) = cx.place(arg, None) else { return false };
+        resolved.push(FileArg::from(place.told()));
+    }
+    resolved.sort();
+    resolved.dedup();
+    *folders = resolved;
+    serde_json::to_string(&key).is_ok_and(|canonical| canonical == current)
+}
+
+fn clean_preview(words: Words) -> Words {
+    clean_preview_str(words.told())
+}
+
+fn clean_preview_str(raw: &str) -> Words {
+    Words::new(clean_text(&hidden(raw)).as_str())
 }
 
 /// Stable hash of the pinned command without its scope, so the same change across different scopes shares a signature
@@ -895,18 +1052,12 @@ pub(super) fn check(model: &Model) {
     assert!(ledger.proposals.len() <= PROPOSALS_MAX, "more proposals than are kept");
     assert!(total_bytes(model) <= PROPOSALS_BYTES_MAX, "proposals exceed byte limit");
     for (id, card) in ledger.proposals.iter() {
-        assert!(proposes(card.command.0.name()), "{id} holds a command that cannot be proposed");
-        assert!(is_pinned(&card.command.0), "{id} holds an unpinned command");
-        assert!(!has_remote_machine(&card.command.0), "{id} names another machine");
+        validate_reviewed(&card.scope, card.preview.as_ref(), &card.command.0).unwrap_or_else(|e| panic!("{id}: {e}"));
         assert!(!matches!(card.proposed_by.caller, Caller::Agent { agent, .. } if agent.machine.is_some()), "{id} proposed by visiting remote agent");
         assert!(json_bytes(&card.command.0) <= PROPOSAL_COMMAND_BYTES_MAX, "{id} command exceeds byte limit");
         assert!(card.sessions >= 1, "{id} has zero sessions");
         assert!(card.seen_sessions.len() <= card.sessions as usize, "{id} has more seen_sessions than sessions");
-        assert_eq!(canonical_scope(card.scope.clone()).ok().as_ref(), Some(&card.scope), "{id} scope is not canonical");
         assert_eq!(card.scope_key, canonical_scope_key(&card.scope), "{id} scope_key drifted");
-        if let Some(cmd_scope) = command_scope(&card.command.0) {
-            assert_eq!(canonical_scope(cmd_scope).ok().as_ref(), Some(&card.scope), "{id} displayed scope drifted from command scope");
-        }
     }
     for (proposal, change) in ledger.approved.iter() {
         assert!(ledger.proposals.get(proposal).is_none(), "{proposal} was approved but its card is still waiting");

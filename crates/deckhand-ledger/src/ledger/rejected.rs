@@ -88,9 +88,9 @@ pub(super) fn total_bytes(model: &Model) -> usize {
 }
 
 /// Refuses if the user turned this down, or if unreadable dismissals from a newer core prevent checking safely.
-pub(super) fn check_allowed(model: &Model, signature: &Sha256, kind: &Line, scope_key: &str) -> Result<(), Refusal> {
-    let ledger = &model[Ledger];
-    if ledger.rejections.iter().any(|(_, row)| row.signature == *signature && row.kind == *kind && (row.scope_key == scope_key || row.scope_key == "all")) {
+pub(super) fn check_allowed(cx: &Cx<'_>, signature: &Sha256, kind: &Line, scope_key: &str) -> Result<(), Refusal> {
+    let ledger = &cx.model[Ledger];
+    if ledger.rejections.iter().any(|(_, row)| row.signature == *signature && row.kind == *kind && matches_scope_key(cx, &row.scope_key, scope_key)) {
         return Err(Refusal::new(ErrorCode::Declined, "The user turned this down."));
     }
     if ledger.rejections.has_unread() {
@@ -99,16 +99,28 @@ pub(super) fn check_allowed(model: &Model, signature: &Sha256, kind: &Line, scop
     Ok(())
 }
 
+fn matches_scope_key(cx: &Cx<'_>, stored: &str, current: &str) -> bool {
+    stored == "all" || stored == current || super::propose::legacy_scope_key_matches(cx, stored, current)
+}
+
 /// Records a dismissal in the same unit as removing the proposal card, evicting the oldest entries if over bounds.
 pub(super) fn record(cx: &mut Cx<'_>, proposal: &Proposal, reason: Option<&Line>) -> RejectionId {
     let target = proposal.target.clone().unwrap_or_else(|| proposal.summary.clone());
     let reason = reason.map(|line| Words::new(Line::cleaned(&hidden(line.as_str())).as_str()));
     let at = cx.now().wall;
-    // Deduplicate on exact `(signature, kind, scope_key)`.
-    let existing =
-        cx.model[Ledger].rejections.iter().find(|(_, row)| row.signature == proposal.signature && row.kind == proposal.kind && row.scope_key == proposal.scope_key).map(|(id, _)| id.clone());
+    // Deduplicate on `(signature, kind, scope_key)` (including legacy home-relative keys).
+    let existing = cx.model[Ledger]
+        .rejections
+        .iter()
+        .find(|(_, row)| {
+            row.signature == proposal.signature
+                && row.kind == proposal.kind
+                && (row.scope_key == proposal.scope_key || super::propose::legacy_scope_key_matches(cx, &row.scope_key, &proposal.scope_key))
+        })
+        .map(|(id, _)| id.clone());
     if let Some(existing) = existing {
         let row = cx.model[Ledger].rejections.change(&existing).expect("just found");
+        row.scope_key = proposal.scope_key.clone();
         row.target = target;
         row.summary = proposal.summary.clone();
         row.reason = reason;

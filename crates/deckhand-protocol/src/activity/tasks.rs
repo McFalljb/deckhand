@@ -160,7 +160,12 @@ impl Tasks {
             task.began = Some(at.clock);
             // A background snapshot can overtake a native start. Once known, the native
             // agent is in front of the turn and only its own end can finish it.
-            if native_subagents && says.kind == TaskKind::Subagent && task.is_open() && !before_full && task.ended.is_none_or(|end| end.clock < at.clock) {
+            if native_subagents
+                && says.kind == TaskKind::Subagent
+                && task.row.as_ref().is_some_and(|row| row.ended.is_none() && row.kind == TaskKind::Subagent)
+                && !before_full
+                && task.ended.is_none_or(|end| end.clock < at.clock)
+            {
                 task.listed = None;
             }
             task.row.iter_mut().filter(|row| row.ended.is_none()).for_each(|row| row.started = at.wall);

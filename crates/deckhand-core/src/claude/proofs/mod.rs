@@ -497,3 +497,76 @@ fn a_new_conversation_drops_the_private_lists_but_compaction_keeps_them() {
     assert!(it.shown().todos.is_none() && it.shown().panels.is_none());
     assert!(matches!(it.state(), State::Unknown(_)));
 }
+
+#[test]
+fn overdue_contradictions_stay_unknown_across_screen_changes_and_preserve_deadlines() {
+    // 1. Escape (`Idle` without `Stop`) -> 20 s -> `Working` stays `Unknown`.
+    let mut it = Tab::new();
+    it.begin();
+    it.prints("\x1b]7501;state=working\x07");
+    it.prints("\x1b]7501;state=idle\x07");
+    it.desk.later(Duration::from_secs(20));
+    let State::Unknown(first) = it.state() else { panic!("expected Unknown") };
+    it.prints("\x1b]7501;state=working\x07");
+    assert_eq!(it.state(), State::Unknown(first));
+
+    // 2. Sustained `Stop` contradiction -> 20 s -> `clear` -> `working` stays `Unknown` and keeps the `Stop` barrier.
+    let mut it = Tab::new();
+    it.begin();
+    it.prints("\x1b]7501;state=working\x07");
+    it.stop();
+    it.desk.later(Duration::from_secs(20));
+    let State::Unknown(first) = it.state() else { panic!("expected Unknown") };
+    it.prints("\x1b]7501;state=clear\x07");
+    it.prints("\x1b]7501;state=working\x07");
+    assert_eq!(it.state(), State::Unknown(first.clone()));
+    it.late(20_005, json!([{"fact":"turn_began","prompt":"Old"}]));
+    assert_eq!(it.state(), State::Unknown(first));
+
+    // 3. `Idle` -> `blocked` -> `Idle` keeps the original deadline and never resets overdue `Unknown`.
+    let mut it = Tab::new();
+    it.begin();
+    it.prints("\x1b]7501;state=working\x07");
+    it.prints("\x1b]7501;state=idle\x07");
+    it.desk.later(Duration::from_secs(12));
+    it.prints("\x1b]7501;state=blocked\x07");
+    it.prints("\x1b]7501;state=idle\x07");
+    it.desk.later(Duration::from_secs(8));
+    let State::Unknown(first) = it.state() else { panic!("deadline should not extend") };
+    it.prints("\x1b]7501;state=clear\x07");
+    it.prints("\x1b]7501;state=idle\x07");
+    assert_eq!(it.state(), State::Unknown(first));
+}
+
+#[test]
+fn a_mismatched_delayed_subagent_start_never_breaks_command_task_invariants() {
+    let mut it = Tab::new();
+    it.begin();
+    it.desk.later(Duration::from_millis(10));
+    it.says(json!([{"fact":"tasks","background":true,"running":[{"task":"a","kind":"command","title":"Build"}]}]));
+    it.late(5, json!([{"fact":"task_began","task":"a","kind":"subagent","title":"Explore"}]));
+    let record = activity::record(it.desk.model(), it.agent).unwrap();
+    assert_eq!(record.check(), Ok(()));
+}
+
+#[test]
+fn answered_dialogs_reject_replays_and_startup_answers_never_fabricate_a_turn() {
+    let mut it = Tab::new();
+    it.begin();
+    it.dialog();
+    assert!(matches!(it.state(), State::NeedsUser(_)));
+    it.prints("\x1b]7501;state=working\x07");
+    assert!(matches!(it.state(), State::Working(_)));
+    it.late(2, json!([{"fact":"dialog_opened","dialog":"permission_prompt","question":"May I?","waits_for":"permission"}]));
+    assert!(matches!(it.state(), State::Working(_)));
+
+    // Answering a startup terminal dialog before any hook must not fabricate a running turn.
+    let mut it = Tab::new();
+    it.prints("\x1b]7501;state=blocked\x07");
+    assert!(matches!(it.state(), State::NeedsUser(_)));
+    it.prints("\x1b]7501;state=working\x07");
+    it.prints("\x1b]7501;state=idle\x07");
+    it.says(json!([{"fact":"turn_ended"}]));
+    assert!(!it.row().unseen);
+    assert!(it.window.views.views().notifications.as_ref().unwrap().rows.is_empty());
+}

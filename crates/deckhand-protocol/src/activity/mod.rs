@@ -861,23 +861,41 @@ impl Activity {
                 // A permission notification has no matching hook when answered. Close it without
                 // stamping the turn with the screen's clock: a real hook can be in flight.
                 if answered {
-                    self.kept.dialogs.retain(|dialog| dialog.open.is_none());
-                    self.kept.turn.is = Turn::Runs;
+                    for dialog in &mut self.kept.dialogs {
+                        dialog.open = None;
+                        dialog.asked = None;
+                    }
+                    if self.silent.is_none() {
+                        self.kept.turn.is = Turn::Runs;
+                    }
                 } else if !self.in_turn() {
                     self.silent = Some(at.wall);
                 }
-                if was != Some(Screen::Behind) {
-                    self.crossing = None;
+                if was != Some(Screen::Behind)
+                    && let Some(Crossing { since, stop }) = self.crossing.take()
+                    && at.wall.ms().saturating_sub(since.ms()) >= TURN_WAIT_MS
+                {
+                    if let Some((hook, ..)) = stop {
+                        self.kept.turn.at = self.kept.turn.at.max(hook.clock);
+                    }
+                    self.silent.get_or_insert(since);
                 }
             }
             Screen::Idle => {
-                if let Some(Crossing { since, stop: Some((hook, end, listed)) }) = self.crossing.take() {
-                    if at.wall.ms().saturating_sub(since.ms()) < TURN_WAIT_MS {
-                        return self.finish(hook, end, listed);
+                if let Some(Crossing { since, stop }) = self.crossing.take() {
+                    let overdue = at.wall.ms().saturating_sub(since.ms()) >= TURN_WAIT_MS;
+                    if let Some((hook, end, listed)) = stop {
+                        if !overdue {
+                            return self.finish(hook, end, listed);
+                        }
+                        // After a sustained contradiction only a fresh hook can settle the turn.
+                        self.kept.turn.at = self.kept.turn.at.max(hook.clock);
+                        self.silent.get_or_insert(since);
+                    } else if overdue {
+                        self.silent.get_or_insert(since);
+                    } else if self.in_turn() {
+                        self.crossing = Some(Crossing { since, stop: None });
                     }
-                    // After a sustained contradiction only a fresh hook can settle the turn.
-                    self.kept.turn.at = hook.clock;
-                    self.silent = Some(since);
                 } else if self.in_turn() {
                     self.crossing = Some(Crossing { since: at.wall, stop: None });
                 }

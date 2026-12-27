@@ -182,10 +182,10 @@ def on_v1(root, commands):
 
 
 def old_panels(root):
-    """(the panels' test files that play v1's core, the panels they are of): tests/ui-kit-baseline.json lists who does."""
+    """(the panels' test files that play v1's core, the panels they are of): tests/ui-kit-baseline.json lists who does, or they read its source."""
     own = set(json.loads((root / "tests/ui-kit-baseline.json").read_text())["own_core"])
     texts = {f.name: f.read_text() for f in (root / "window/defaults/tests").glob("*.ts")}
-    old = {name for name, text in texts.items() if name in own or own & {f"{m}.ts" for m in re.findall(r'from "\./(\w+)"', text)}}
+    old = {name for name, text in texts.items() if name in own or '.odin"' in text or own & {f"{m}.ts" for m in re.findall(r'from "\./(\w+)"', text)}}
     return old, {panel for name in old for panel in re.findall(r"panels/(\w+)", texts[name])}
 
 
@@ -199,7 +199,8 @@ def rust_test(row, ran):
 
 
 def close(root, files):
-    p, ran, old_rust = parity.Parity(root), parity.results(files), on_v1(root, {r["id"][8:] for r in p.rows if re.match(r"command:\w*_\w*$", r["id"])})  # (v2's have a point)
+    p, ran = parity.Parity(root), parity.results(files)
+    old_rust = on_v1(root, {r["id"][8:] for r in p.rows if re.match(r"command:\w*_\w*$", r["id"])})  # (v2's have a point)
     items, (old, of_old), has = {i["id"]: i for i in p.items}, old_panels(root), parity.written(root)
     red = {id_ for _, id_, _ in lost(p, read(root), root)}
     closed, left = collections.Counter(), collections.Counter()

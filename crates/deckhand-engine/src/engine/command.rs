@@ -168,6 +168,7 @@ pub use commands;
 /// Without one, `scripts/check-rust-domains.py` wants each of them used.
 #[macro_export]
 macro_rules! stubs {
+    () => {};
     ($of:ident; $( $module:ident: $($command:ident)*; )*) => { $crate::engine::command::stubs! { @each $of; $( $( $module $command )* )* } };
     (@each $of:ident; $( $module:ident $command:ident )*) => { $(
         impl $crate::engine::Handle<$of> for deckhand_protocol::command::$module::$command {
@@ -181,6 +182,8 @@ macro_rules! stubs {
     )* };
 }
 pub use stubs;
+#[cfg(test)]
+stubs! {} // (one that has none of its own left, and another lane still builds a part)
 /// What a command is about when nobody here knows more of it: whatever asks for the most.
 pub const fn unknown(command: CommandName) -> Is {
     match row(command).about {

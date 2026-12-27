@@ -1664,6 +1664,7 @@ dependencies = [
  "deckhand-editor",
  "deckhand-find",
  "deckhand-kit",
+ "deckhand-protocol",
  "deckhand-shell",
  "deckhand-surfaces",
  "deckhand-terminal",
@@ -1733,6 +1734,7 @@ version = "0.1.0"
 dependencies = [
  "deckhand-os",
  "deckhand-protocol",
+ "deckhand-trust",
  "deckhand-wire",
  "libc",
  "rustix",

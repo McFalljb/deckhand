@@ -62,6 +62,10 @@ use crate::term_find::TermFind;
 use crate::travel::{Spot, Travel};
 use crate::watch::FileWatch;
 
+// F4 and T4 of the move to v2 take the panes' sizes from it; `Surfaces::term_fit` goes then.
+#[cfg_attr(not(test), expect(dead_code, reason = "nothing in the window speaks v2 yet"))]
+pub mod pane_sizes;
+
 /// The editors' keys. Once, after `gpui_kit::init` and `deckhand_kit::init`.
 pub fn init(cx: &mut App) {
     deckhand_editor::init(cx);

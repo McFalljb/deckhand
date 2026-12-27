@@ -116,11 +116,11 @@ fn a_start_gets_what_was_chosen_for_it_and_nothing_that_is_only_the_users() {
     };
     assert_eq!(all(&mut desk), ["", "", "", ""]);
     chooses(&mut desk, &mut window, EVERYWHERE, model("large"));
-    chooses(&mut desk, &mut window, EVERYWHERE, flags("--theme dark --unknown x"));
-    assert_eq!(all(&mut desk), ["--model large --theme dark --unknown x", "", "", ""]);
+    chooses(&mut desk, &mut window, EVERYWHERE, flags("--fast --theme dark --unknown x"));
+    assert_eq!(all(&mut desk), ["--model large --fast --theme dark --unknown x", "", "", ""], "not even a safe one");
     // (each kind by itself)
     chooses(&mut desk, &mut window, here(), model("small"));
-    assert_eq!(all(&mut desk), ["--model small --theme dark --unknown x", "--model small", "--model small", "--model small"]);
+    assert_eq!(all(&mut desk), ["--model small --fast --theme dark --unknown x", "--model small", "--model small", "--model small"]);
     chooses(&mut desk, &mut window, here(), flags("--fast --theme light --ask-nothing"));
     assert_eq!(all(&mut desk), ["--model small --fast --theme light --ask-nothing", "--model small --fast", "--model small --fast", "--model small --fast"]);
     // None at all is a choice, too.
@@ -402,6 +402,11 @@ fn a_change_goes_back_field_by_field_and_never_over_a_later_one() {
     chooses(&mut desk, &mut window, EVERYWHERE, model("large"));
     let all = does(&mut desk, &mut window, AgentConfigureReset { change: None }).unwrap().change;
     assert_eq!((its(&desk), choice(&desk, &user, None).unwrap().model), (None, Some(line("large"))));
+    // (the ledger knows of no later change of all: that one of them was changed only this row says)
+    let later = chooses(&mut desk, &mut window, here(), model("large"));
+    assert_eq!(code(&undoes(&mut desk, &mut window, all)), Some(ErrorCode::Stale));
+    assert_eq!(its(&desk), Some((Some("large".into()), None)));
+    undoes(&mut desk, &mut window, later).unwrap();
     undoes(&mut desk, &mut window, all).unwrap();
     assert_eq!(its(&desk), Some((Some("small".into()), None)));
     // Whoever isn't the user undoes none of it.

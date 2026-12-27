@@ -310,7 +310,7 @@ fn pictures(text: &[u8], every: usize, start: usize) -> usize {
     let mut vt = new();
     let lose = text.iter().enumerate().filter(|(at, byte)| {
         let _ = vt.feed(&[**byte], Read::First, now());
-        if (at + start) % every != 0 {
+        if !(at + start).is_multiple_of(every) {
             return false;
         }
         let copy = copy(vt.terminal());

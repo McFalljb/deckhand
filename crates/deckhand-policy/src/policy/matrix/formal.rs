@@ -150,8 +150,8 @@ fn each_limit(ordinary: bool) -> usize {
     for (name, limit) in caps["limits"].as_object().expect("by their names") {
         let every = match all(&caps[name]).len() {
             ..10 => 1,
-            ..20 => 5,
-            ..100 => 17,
+            10..20 => 5,
+            20..100 => 17,
             _ => 47,
         };
         let is_looked_at = |(n, _): &(usize, &Value)| n.is_multiple_of(every) == ordinary;

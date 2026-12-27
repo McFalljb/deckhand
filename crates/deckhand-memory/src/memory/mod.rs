@@ -13,8 +13,8 @@
 //!   is asked with `finds`.
 //! - **Notes** are rows, and the store is all the truth there is. `notes` has all that somebody sees; what isn't in it is forgotten, or was never
 //!   said. An index follows by each one's `version`. What each pinned one takes at a start is `takes_at_start`, and `owner_told` says whose a note is.
-//! - **Whoever writes something else down for later agents** asks first: whether its text may be there at all (`a_text`), whether it says
-//!   something that was forgotten (`may_be_saved`), and whether agents may write any more today (`is_within_the_day`). `News::Forgotten` comes with
+//! - **Whoever writes something else down for later agents** asks first: whether its text may be there at all (`a_text`; of a
+//!   whole file, `is_harmless`), whether it says something that was forgotten (`may_be_saved`), and whether agents may write any more today (`is_within_the_day`). `News::Forgotten` comes with
 //!   each forgetting, and `is_forgotten_by` says whether a text says that.
 //! - **Whoever brings notes in** says first what was forgotten (`brings_forgotten`), and then brings each note with its id (`brings_note`).
 
@@ -61,7 +61,7 @@ pub use index::{LINE_MAX, chats_are_in, finds, has_more, indexed, searched};
 pub use links::in_projects;
 use links::{Link, Pair};
 pub use note::{Author, From, Note, Replaced, Source, brings_note, is_within_the_day, notes, takes_at_start, told as owner_told};
-pub use scan::a_text;
+pub use scan::{a_text, is_harmless};
 
 state! {
     pub struct Memory {

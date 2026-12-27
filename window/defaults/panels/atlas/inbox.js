@@ -39,6 +39,7 @@ export class Inbox {
     this.inspected = ""; // the skill whose files are, as they were then
     this.ignored = new Set(); // such files, until Atlas is closed
     this.undo = ""; // the change of the last approval
+    this.approvedGen = 0; // monotonic id so an older approval reply never overwrites a newer Undo target
   }
 
   hidden() {
@@ -73,8 +74,9 @@ export class Inbox {
   answer(cx, { proposal }, answer) {
     const scope = this.scopes[this.scope]?.[1];
     if (answer !== "approve") return this.atlas.send(cx, { type: "proposal.dismiss", proposal, ...(answer === "dismiss" && { remember: true }) }, proposal);
+    const approved = ++this.approvedGen;
     this.atlas.send(cx, { type: "proposal.approve", proposal, ...(scope && { scope }) }, proposal, ({ change, warning }) => {
-      this.undo = change ?? "";
+      if (approved === this.approvedGen) this.undo = change ?? "";
       if (warning) toast(warning, "warning");
     });
   }
@@ -167,7 +169,7 @@ export class Inbox {
   }
 
   link(id, label, widget) {
-    return press(id, label, () => this.atlas.leave({ type: "view.focus", widget })).variant("ghost");
+    return press(id, label, () => this.atlas.leave({ type: "view.focus", widget })).variant("ghost").disabled(!this.atlas.can("view.focus"));
   }
 
   card(title, detail, actions) {
@@ -260,7 +262,17 @@ export class Inbox {
                   .spacing("sm")
                   .flex_wrap()
                   .child((agent ? this.atlas.act("atlas-restart", `Restart ${name}`, { type: "agent.restart", which: { kind: "one", agent } }).icon("rotate-cw") : this.atlas.act("atlas-start", `Start ${name}`, { type: "atlas.start" }).icon("play")).size("sm"))
-                  .when(agent, (el) => el.child(this.atlas.act("atlas-model", "Change model…", { type: "atlas.pick_model" }, () => this.atlas.chat()).size("sm").variant("ghost"))),
+                  .when(agent, (el) =>
+                    el.child(
+                      press("atlas-model", "Change model…", (cx) => {
+                        const { turn } = this.atlas;
+                        this.atlas.send(cx, { type: "atlas.pick_model" }, "atlas-model", () => void (turn === this.atlas.turn && this.atlas.chat()));
+                      })
+                        .size("sm")
+                        .variant("ghost")
+                        .disabled(this.atlas.sending.has("atlas-model") || !this.atlas.can("atlas.pick_model")),
+                    ),
+                  ),
               ),
             ),
         )

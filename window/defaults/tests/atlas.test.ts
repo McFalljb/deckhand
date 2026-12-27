@@ -515,4 +515,69 @@ describe("Activity & Audit", () => {
     await decide(false);
     expect(page()).toBe("inbox");
   });
+
+  test("navigation invalidates the view, gates offline and disallowed actions, guards late replies, and reflects both log sources", async () => {
+    // 1. Back and offline tab switches notify the view and dismiss stale offline focus locally without sending
+    const { notified: getNotified } = await import("./atlas_core");
+    await start({}, { navigation: { focus: "atlas:inbox" } });
+    setUi({ core: { state: "offline" } });
+    await settle();
+    sent.length = 0;
+    const beforeSwitch = (await import("./atlas_core")).notified;
+    await go("log");
+    expect([page(), (await import("./atlas_core")).notified > beforeSwitch, sent]).toEqual(["log", true, []]);
+    expect(isOff("log-tools")).toBe(true);
+    const beforeBack = (await import("./atlas_core")).notified;
+    await press("atlas-back");
+    expect([isClosed(), (await import("./atlas_core")).notified > beforeBack, sent]).toEqual([true, true, []]);
+
+    // 2. Links, Chat, and list reads respect actions.can
+    await open("inbox", { actions: { can: ["proposal.dismiss"] } });
+    expect([isOff("proposal-link-prop_1"), isOff("atlas-safety")]).toEqual([true, true]);
+    sent.length = 0;
+    await go("log");
+    expect(sent).toEqual([]);
+    await go("chat");
+    expect(sent).toEqual([]);
+
+    // 3. Delayed model-picker reply doesn't yank user from Log to Chat; older approval doesn't overwrite newer Undo
+    await open("inbox");
+    core.on("atlas.pick_model", () => LATER);
+    await press("atlas-model");
+    await go("log");
+    core.finish(core.running("atlas.pick_model"), {});
+    await settle();
+    expect(page()).toBe("log");
+
+    await go("inbox");
+    core.on("proposal.approve", () => LATER);
+    await press("proposal-read-prop_1");
+    await press("proposal-approve-prop_1");
+    await press("proposal-read-prop_2");
+    await press("proposal-approve-prop_2");
+    const [firstApprove, secondApprove] = core.runningAll("proposal.approve");
+    put({ atlas: { last_change: "chg_22" } });
+    core.finish(secondApprove, { proposal: "prop_2", change: "chg_22" });
+    await settle();
+    core.finish(firstApprove, { proposal: "prop_1", change: "chg_21" });
+    await settle();
+    expect(panel.pages.inbox.undo).toBe("chg_22");
+    expect(control("inbox-undo")).toBeDefined();
+
+    // 4. Log empty state reflects unread/failed adoptions and unreadable ledger reply
+    const empty = () => last(named("ListDetailShell")[0], "empty_list");
+    await start();
+    core.on("ledger.list", () => ({ changes: [] }));
+    core.on("library.adoptions", () => LATER);
+    setUi({ atlas_open: true, atlas_tab: "log" });
+    await settle();
+    expect(empty()).toBe("Not read yet");
+    core.finish(core.running("library.adoptions"), refuse("internal", "Adoptions unreadable."));
+    await settle();
+    expect([empty(), texts().includes("Adoptions unreadable.")]).toEqual(["Could not be read", true]);
+    core.on("library.adoptions", () => ({ backups: [] }));
+    core.on("ledger.list", () => ({ changes: [], unreadable: "Ledger file torn." }));
+    await show({ atlas: { last_change: "chg_30" } });
+    expect([empty(), texts().includes("Ledger file torn.")]).toEqual(["Could not be read", true]);
+  });
 });

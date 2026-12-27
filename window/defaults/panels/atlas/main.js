@@ -71,6 +71,7 @@ export default class Atlas extends View {
     /** @type {Partial<ReturnType<typeof placeOf>>} */
     this.was = {}; // what `follow` read last
     this.claimed = []; // the focuses this page asked for itself, until the core tells of them
+    this.dismissedFocus = ""; // stale core focus dismissed locally while offline/disallowed
     this.news = ""; // what the page that is shown has read
     /** @type {{ rules?: Got<"agent.rule.list">, changes?: Got<"ledger.list">, adoptions?: Got<"library.adoptions">, rejected?: Got<"proposal.rejected"> }} */
     this.got = {};
@@ -105,28 +106,30 @@ export default class Atlas extends View {
     const { was } = this;
     const now = (this.was = placeOf(state));
 
+    if (now.focus !== this.dismissedFocus) this.dismissedFocus = "";
+    const wants = now.focus === this.dismissedFocus ? "" : now.wants;
     if (now.home && now.front !== was.front) {
       if (now.front) return this.pick(now.front);
-      if (was.home && (now.asked || now.wants)) return this.chat(false); // from a page's tab to another of Atlas's own
+      if (was.home && (now.asked || wants)) return this.chat(false); // from a page's tab to another of Atlas's own
     }
     // Atlas's session, whatever page was over the work: the tab in front there (⌘J has the chat's own come there), or the chat for one that is a page
-    if (now.home && was.home === false && !now.wants && (now.asked || now.front)) return this.chat(now.front !== "");
+    if (now.home && was.home === false && !wants && (now.asked || now.front)) return this.chat(now.front !== "");
 
     const mine = now.focus === was.focus ? -1 : this.claimed.lastIndexOf(now.focus);
     if (mine >= 0) this.claimed.splice(0, mine + 1);
-    else if (now.wants && now.wants !== was.wants) this.tab = now.wants;
+    else if (wants && wants !== was.wants) this.tab = wants;
     if (IDS.includes(now.tab) && (now.tab !== was.tab || (now.asked && !was.asked))) this.tab = now.tab;
 
     // the core went on to Jobs, Services, Mods, or a session that is not Atlas's, which are under this page
     const isHome = now.home || now.session === state.views.atlas?.session;
     const moved = was.left !== undefined;
     const otherTab = moved && ((now.left !== was.left && [...PAGES, "plugins"].includes(now.left)) || (now.focus !== was.focus && now.focus === "services") || (now.mods && !was.mods));
-    const otherSession = moved && now.session !== was.session && now.session !== "" && !isHome && !now.wants;
+    const otherSession = moved && now.session !== was.session && now.session !== "" && !isHome && !wants;
     // ⌘J, or the Deck view, with a page of its bar over it: no other session may say so
-    const leftHome = was.home && !now.home && was.asked && !now.wants;
+    const leftHome = was.home && !now.home && was.asked && !wants;
     if (otherTab || otherSession || leftHome) return this.away();
     if (now.focus === CHAT && was.focus !== CHAT) return this.chat();
-    this.show(now.asked || now.wants ? this.tab : "");
+    this.show(now.asked || wants ? this.tab : "");
   }
 
   show(tab) {
@@ -138,10 +141,11 @@ export default class Atlas extends View {
       if (before) this.pages[before].hidden();
       if (tab) {
         // Jobs or Services is not left open under this: it would come back when this closes, and the core would take asking for it as nothing new
-        if (!before && PAGES.includes(store.getState().views.desk?.left_tab)) this.point({ type: "view.left_tab", tab: "sessions", keep_layout: true });
+        if (!before && PAGES.includes(store.getState().views.desk?.left_tab)) void this.point({ type: "view.left_tab", tab: "sessions", keep_layout: true });
         // a field or a prompt that has the core's focus keeps it
         if (before || !focusOf(store.getState())) this.claim(TABS.find(([id]) => id === tab)[2]);
       }
+      this.cx.notify();
     }
     const news = this.on && `${this.on} ${newsOf(store.getState())}`;
     if (news && news !== this.news && !isOffline(store.getState())) this.pages[this.on].read?.(this.cx);
@@ -155,9 +159,9 @@ export default class Atlas extends View {
     void this.point({ type: "view.focus", widget }).then((done) => void (done || (this.claimed = [])));
   }
 
-  /** Tells the core what is in front here. Without a link nobody asked for more than the page, which is there: nothing is said. @param {import("../../lib/store.js").PanelCommand} request */
+  /** Tells the core what is in front here. Without a link or permission nothing is sent. @param {import("../../lib/store.js").PanelCommand} request */
   async point(request) {
-    return !isOffline(store.getState()) && went(await send(request));
+    return may(read(store.getState()), request.type) && went(await send(request));
   }
 
   /** What was asked for meanwhile can show: a form of a page closed, or a page. */
@@ -174,6 +178,7 @@ export default class Atlas extends View {
   /** @param {string} id one of `IDS` of the bar */
   pick(id) {
     if (id === "chat") return this.chat();
+    this.dismissedFocus = "";
     this.tab = id;
     setUi({ atlas_open: true, atlas_tab: id });
     this.follow();
@@ -187,9 +192,11 @@ export default class Atlas extends View {
     setUi({ atlas_open: false });
     if (wanted(state) || focus === CHAT || (this.claimed.length > 0 && !["jobs", "services"].includes(focus.split(":")[0]))) {
       this.claimed = [];
+      if (!may(read(state), "view.focus") && wanted(state)) this.dismissedFocus = focus;
       void this.point({ type: "view.focus", widget: "" });
     }
-    if (home && isHome) void send({ type: "atlas.show", open: false });
+    if (home && isHome) void this.point({ type: "atlas.show", open: false });
+    this.show("");
   }
 
   /** Closes it for something else, and leaves Home as it is. */
@@ -198,24 +205,26 @@ export default class Atlas extends View {
     this.settled(this.cx);
   }
 
-  /** Goes on to something else: a session, Settings, a page of the browser. */
+  /** Goes on to something else: a session, Settings, a page of the browser. @param {import("../../lib/store.js").PanelCommand} request */
   leave(request) {
+    if (!may(read(store.getState()), request.type)) return;
     this.away();
     void send(request);
   }
 
   /** Atlas's chat: Home's session, in the work area. `front`: the chat's own tab too, not the one that is there. */
   chat(front = true) {
+    const state = store.getState();
+    const cur = read(state);
     const before = this.on;
     this.close(false);
     this.settled(this.cx);
     const { turn } = this;
     // (the page comes back if there is no chat, unless the user went on meanwhile)
-    void send({ type: "atlas.show", open: true }).then((ended) => void (!went(ended) && before && turn === this.turn && this.pick(before)));
-    const state = store.getState();
+    if (may(cur, "atlas.show")) void send({ type: "atlas.show", open: true }).then((ended) => void (!went(ended) && before && turn === this.turn && this.pick(before)));
     const { tab } = state.views.atlas ?? {};
     const active = activeOf(state);
-    if (front && tab && active && active !== tab) void send({ type: "tab.focus", tab });
+    if (front && tab && active && active !== tab && may(cur, "tab.focus")) void send({ type: "tab.focus", tab });
   }
 
   // ---- what its pages send and read ----
@@ -245,6 +254,7 @@ export default class Atlas extends View {
 
   /** Reads a list into `got`. Only the answer to the last question counts, and one that can't be read leaves the one before. @param {Context} cx @param {keyof Atlas["got"]} what @param {import("../../lib/store.js").PanelCommand} request @param {(reply: object, before?: object) => object} join */
   read(cx, what, request, join = (reply) => reply) {
+    if (!may(read(store.getState()), request.type)) return;
     const [before, asked] = [this.got[what], (this.reads += 1)];
     Object.assign(this.got, { [what]: { ...before, asked } });
     cx.spawn(async (cx) => {

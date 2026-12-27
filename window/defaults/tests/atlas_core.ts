@@ -64,12 +64,14 @@ export let ran: string[] = [];
 export let focused = 0;
 /** How often a change drew it again. */
 export let redrawn = 0;
+/** How often `cx.notify()` invalidated the view. */
+export let notified = 0;
 /** What only reads: the pages do that by themselves. */
 export const READS = ["agent.rule.list", "ledger.list", "library.adoptions", "proposal.rejected"];
 /** What was sent since the last look, without what is read and the page's own claims of the focus. */
 export const take = () => sent.splice(0).filter(({ type }) => type !== "view.focus" && !READS.includes(type));
 
-export const cx: any = { ...ui, stop_propagation() {}, focus_handle: () => ({ focus: () => void focused++ }) };
+export const cx: any = { ...ui, notify() { notified++; ui.notify?.(); }, stop_propagation() {}, focus_handle: () => ({ focus: () => void focused++ }) };
 export const setUi = (partial: object) => rig.store.setState((now) => ({ ui: { ...now.ui, ...partial } }));
 const asks = (request: any) => (sent.push(request), rig.deckhand.command(request));
 // (loaded once: which core it is on is looked up at each use)
@@ -142,6 +144,7 @@ export async function start(ui: object = {}, views: Seen = {}) {
   panel.init(undefined, cx);
   await settle();
   redrawn = 0;
+  notified = 0;
 }
 /** One of its pages, as the user has it open. */
 export const open = (atlas_tab: string, views: Seen = {}) => start({ atlas_open: true, atlas_tab }, views);

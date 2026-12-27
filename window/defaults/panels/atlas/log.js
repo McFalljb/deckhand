@@ -77,9 +77,10 @@ export class Log {
     const { changes, adoptions, rejected } = this.atlas.got;
     const list = entries(this.atlas.got, { dismissed: this.dismissed, kind: KINDS[this.kind], query: this.search.value() });
     const chosen = list.find((one) => one.key === this.chosen) ?? list[0];
-    const shown = this.dismissed ? rejected : changes;
     const problems = [...new Set((this.dismissed ? [rejected?.problem] : [changes?.problem, changes?.reply?.unreadable, adoptions?.problem]).filter(Boolean))];
-    const empty = !shown?.reply ? (shown?.problem ? "Could not be read" : "Not read yet") : this.dismissed ? (this.search.value() ? "No proposal matches" : "Nothing was dismissed") : this.kind || this.search.value() ? "No change matches" : "No changes yet";
+    const unreadable = this.dismissed ? Boolean(rejected?.problem) : Boolean(changes?.problem || changes?.reply?.unreadable || adoptions?.problem);
+    const unread = this.dismissed ? !rejected?.reply : !changes?.reply || !adoptions?.reply;
+    const empty = unreadable ? "Could not be read" : unread ? "Not read yet" : this.dismissed ? (this.search.value() ? "No proposal matches" : "Nothing was dismissed") : this.kind || this.search.value() ? "No change matches" : "No changes yet";
     const { after } = changes?.reply ?? {};
     const shell = ListDetailShell.new("atlas-log", this.dismissed ? "Dismissed" : "Changes", this.search)
       .count(list.length)
@@ -91,7 +92,7 @@ export class Log {
           .tooltip("Whether every file is as this log says")
           .disabled(this.atlas.sending.has("log-check") || !this.atlas.can("ledger.check")),
       )
-      .action(press("log-tools", "Compare tools", () => this.atlas.leave({ type: "view.left_tab", tab: "inventory", keep_layout: true })).size("sm").variant("ghost").tooltip("Which tools each project has"))
+      .action(press("log-tools", "Compare tools", () => this.atlas.leave({ type: "view.left_tab", tab: "inventory", keep_layout: true })).size("sm").variant("ghost").tooltip("Which tools each project has").disabled(!this.atlas.can("view.left_tab")))
       .when(!this.dismissed, (el) => el.filter(SegmentedControl.new("log-kind", KINDS.map(sentence)).index(this.kind).on_select((kind, cx) => ((this.kind = kind), cx.notify()))))
       .filter(
         press("log-dismissed", rejected?.reply ? `Dismissed · ${rejected.reply.rejected.length}` : "Dismissed", (cx) => ((this.dismissed = !this.dismissed), cx.notify()))

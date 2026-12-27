@@ -270,7 +270,7 @@ jobs:
     if: needs.paths.outputs.rust == 'true'
     name: rust (build)
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 10 # (8 without a kept build)
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -293,8 +293,8 @@ jobs:
     if: needs.paths.outputs.rust == 'true'
     strategy:
       fail-fast: false
-      # how many machines: as many as it takes for one minute of tests
-      matrix: { part: [1, 2, 3, 4, 5, 6] }
+      # how many machines: only this line says it. (With all tests at a second or two, three are enough)
+      matrix: { part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }
     name: rust (tests ${{ matrix.part }} of ${{ strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 7
@@ -338,7 +338,7 @@ jobs:
     if: needs.paths.outputs.rust == 'true'
     name: rust (macos-15)
     runs-on: macos-15
-    timeout-minutes: ${{ inputs.mac_all && 45 || 20 }}
+    timeout-minutes: ${{ inputs.mac_all && 45 || 15 }} # (5 to 11 today: its tests start programs, and wait)
     env:
       CARGO_TERM_COLOR: always
       MACOSX_DEPLOYMENT_TARGET: "14.0"

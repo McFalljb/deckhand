@@ -22,12 +22,12 @@
  *   --junit FILE     Write JUnit XML results under testsuite `formal-quint`.
  */
 
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { stripVTControlCharacters } from 'node:util';
 
 import {
   replayHolderHandoverTraces,
@@ -36,11 +36,14 @@ import {
   replayServiceSupervisorTraces,
 } from './itf_replay.mjs';
 
-const execFileAsync = promisify(execFile);
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FORMAL_ROOT = path.resolve(THIS_DIR, '..');
 const QUINT_BIN = path.join(FORMAL_ROOT, 'node_modules', '.bin', 'quint');
 const TRACES_DIR = path.join(FORMAL_ROOT, 'traces');
+const MAX_QUINT_BUFFER = 8 * 1024 * 1024;
+const QUINT_TIMEOUT_MS = 30_000;
+const activeChildren = new Set();
+let shuttingDown = false;
 
 const QUINT_SPECS = [
   {
@@ -175,23 +178,158 @@ const QUINT_MUTANTS = [
   },
 ];
 
-async function runQuint(args) {
-  try {
-    const { stdout, stderr } = await execFileAsync(QUINT_BIN, args, {
-      cwd: FORMAL_ROOT,
-      maxBuffer: 8 * 1024 * 1024,
-      timeout: 30_000,
-    });
-    return { ok: true, stdout, stderr };
-  } catch (err) {
-    return {
-      ok: false,
-      code: err.code,
-      stdout: err.stdout ?? '',
-      stderr: err.stderr ?? '',
-      message: err.message,
-    };
+function killChild(child, signal = 'SIGTERM') {
+  if (!child.pid) return;
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch (err) {
+      if (err.code === 'ESRCH') return;
+    }
   }
+  try {
+    child.kill(signal);
+  } catch (err) {
+    if (err.code !== 'ESRCH') throw err;
+  }
+}
+
+async function terminateActiveChildren(graceMs = 1500) {
+  const children = [...activeChildren];
+  if (children.length === 0) return;
+  const exited = children.map(
+    (child) =>
+      new Promise((resolve) => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          activeChildren.delete(child);
+          resolve();
+          return;
+        }
+        const done = () => {
+          activeChildren.delete(child);
+          resolve();
+        };
+        child.once('exit', done);
+        child.once('close', done);
+        child.once('error', done);
+      }),
+  );
+  for (const child of children) {
+    killChild(child, 'SIGTERM');
+  }
+  let timer;
+  const timedOut = await Promise.race([
+    Promise.all(exited).then(() => false),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(true), graceMs);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (timedOut) {
+    for (const child of [...activeChildren]) {
+      killChild(child, 'SIGKILL');
+    }
+    let killTimer;
+    await Promise.race([
+      Promise.all(exited),
+      new Promise((resolve) => {
+        killTimer = setTimeout(resolve, 500);
+      }),
+    ]);
+    clearTimeout(killTimer);
+  }
+}
+
+function runQuint(args) {
+  if (shuttingDown) {
+    return Promise.resolve({
+      ok: false,
+      code: null,
+      stdout: '',
+      stderr: '',
+      message: 'Aborted: shutting down',
+    });
+  }
+  return new Promise((resolve) => {
+    const child = spawn(QUINT_BIN, args, {
+      cwd: FORMAL_ROOT,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    });
+    activeChildren.add(child);
+
+    let stdout = '';
+    let stderr = '';
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    let abortedReason = null;
+
+    const untrack = () => {
+      activeChildren.delete(child);
+    };
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      untrack();
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      abortedReason = `quint timed out after ${QUINT_TIMEOUT_MS}ms`;
+      killChild(child, 'SIGTERM');
+      const forceTimer = setTimeout(() => killChild(child, 'SIGKILL'), 500);
+      forceTimer.unref?.();
+    }, QUINT_TIMEOUT_MS);
+
+    child.stdout.on('data', (chunk) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes <= MAX_QUINT_BUFFER) {
+        stdout += chunk.toString('utf8');
+      } else if (!abortedReason) {
+        abortedReason = `quint stdout exceeded maxBuffer (${MAX_QUINT_BUFFER} bytes)`;
+        killChild(child, 'SIGTERM');
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      stderrBytes += chunk.length;
+      if (stderrBytes <= MAX_QUINT_BUFFER) {
+        stderr += chunk.toString('utf8');
+      } else if (!abortedReason) {
+        abortedReason = `quint stderr exceeded maxBuffer (${MAX_QUINT_BUFFER} bytes)`;
+        killChild(child, 'SIGTERM');
+      }
+    });
+
+    child.once('exit', untrack);
+    child.once('error', (err) => {
+      finish({
+        ok: false,
+        code: err.code ?? null,
+        stdout,
+        stderr,
+        message: err.message,
+      });
+    });
+
+    child.once('close', (code, signal) => {
+      if (code === 0 && !signal && !abortedReason) {
+        finish({ ok: true, stdout, stderr });
+      } else {
+        finish({
+          ok: false,
+          code: code ?? signal,
+          stdout,
+          stderr,
+          message: abortedReason ?? (signal ? `quint killed by signal ${signal}` : `quint exited with code ${code}`),
+        });
+      }
+    });
+  });
 }
 
 // Canonicalize a Quint ITF JSON file for deterministic checked-in storage & parity comparison:
@@ -331,19 +469,22 @@ async function runQuintMutant(mut, tmpDir) {
   ]);
 
   const combined = `${res.stdout}\n${res.stderr}`;
-  if (res.ok || !combined.includes('[violation]')) {
+  const plainCombined = stripVTControlCharacters(combined);
+  if (res.ok || !plainCombined.includes('[violation]')) {
     throw new Error(
       `NEGATIVE-CONTROL MUTANT ESCAPED [${mut.name}]: expected Quint invariant violation, got ok=${res.ok}\n${combined}`,
     );
   }
   if (mut.assertCounterexample) {
-    mut.assertCounterexample(combined);
+    mut.assertCounterexample(plainCombined);
   }
   return mut.name;
 }
 
-const xmlEscape = (value) =>
-  String(value).replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
+export const xmlEscape = (value) =>
+  stripVTControlCharacters(String(value))
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\uFFFE\uFFFF]/g, '')
+    .replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
 
 function writeJunit(filePath, cases) {
   fs.mkdirSync(path.dirname(path.resolve(filePath)), { recursive: true });
@@ -368,8 +509,13 @@ async function main() {
 
   const cleanup = () => fs.rmSync(tmpDir, { recursive: true, force: true });
   const onSignal = (sig) => {
-    cleanup();
-    process.exit(sig === 'SIGINT' ? 130 : 143);
+    if (shuttingDown) return;
+    shuttingDown = true;
+    terminateActiveChildren()
+      .finally(() => {
+        cleanup();
+        process.exit(sig === 'SIGINT' ? 130 : 143);
+      });
   };
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
@@ -381,6 +527,7 @@ async function main() {
     const specSettled = await Promise.allSettled(
       QUINT_SPECS.map((s) => runQuintSpec(s, { updateTraces, tmpDir })),
     );
+    if (shuttingDown) return;
     const quintResults = [];
     for (let i = 0; i < QUINT_SPECS.length; i += 1) {
       const spec = QUINT_SPECS[i];
@@ -408,6 +555,7 @@ async function main() {
 
     const mutantStart = performance.now();
     const mutantSettled = await Promise.allSettled(QUINT_MUTANTS.map((m) => runQuintMutant(m, tmpDir)));
+    if (shuttingDown) return;
     const mutantMs = Math.round(performance.now() - mutantStart);
     const caughtMutants = [];
     for (let i = 0; i < QUINT_MUTANTS.length; i += 1) {
@@ -448,13 +596,26 @@ async function main() {
   } finally {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
-    cleanup();
+    if (!shuttingDown) {
+      await terminateActiveChildren();
+      cleanup();
+    }
   }
 }
 
-main()
-  .then(() => process.exit(0))
-  .catch((err) => {
-    console.error(`[formal] FAIL: ${err.message}`);
-    process.exit(1);
-  });
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+
+if (isDirectRun) {
+  main()
+    .then(() => {
+      if (!shuttingDown) process.exit(0);
+    })
+    .catch((err) => {
+      if (!shuttingDown) {
+        console.error(`[formal] FAIL: ${err.message}`);
+        process.exit(1);
+      }
+    });
+}

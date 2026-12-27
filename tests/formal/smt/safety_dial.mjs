@@ -52,6 +52,7 @@ export async function safetyDial(table = load('safety_dial')) {
   await p.never('a preset for all of them leaves nothing as it was', any, role.eq(everybody), Or(...WHOSE.map((whose) => Not(chosen(before, preset, role)[whose].eq(preset)))));
 
   await grants(p, table);
+  await pluginSwitches(p, table);
   return p.done;
 }
 
@@ -127,4 +128,83 @@ async function grants(p, table) {
   await p.sometimes('a grant answers a question, on Balanced', world, set.level.eq(on('level', 'balanced')), asked, by_grant(''));
   await p.sometimes('and for a job, that nobody could be asked for', world, set.role.eq(on('role', 'job')), without.eq(hears('refuse')), by_grant(''));
   await p.sometimes('and until the end for the request that used it up', world, facts.state.eq(is('state', 'used')), by_grant(''));
+}
+
+/** Master-off and emergency pause dominate every safety-dial preset for plugin execution and auto-approval (crates/deckhand-core/src/plugins/{mod,versions,brakes}.rs). */
+async function pluginSwitches(p, table) {
+  const { And, Or, Not, Bool, Implies } = p;
+  const on = p.on(table.scales);
+  const some = p.some(table.scales);
+
+  const [deskLevel, deskLevelBounds] = some('level', 'plugin_desk_level');
+  const [agentLevel, agentLevelBounds] = some('level', 'plugin_agent_level');
+  const [dial1, dial1Bounds] = some('level', 'plugin_dial_1');
+  const [dial2, dial2Bounds] = some('level', 'plugin_dial_2');
+  const masterOn = Bool.const('plugin_master_on');
+  const paused = Bool.const('plugin_paused');
+  const eligible = Bool.const('plugin_eligible');
+  const verified = Bool.const('plugin_verified');
+  const byAgent = Bool.const('plugin_by_agent');
+  const noHold = Bool.const('plugin_no_hold');
+  const hasRoom = Bool.const('plugin_has_room');
+  const roEligible = Bool.const('plugin_ro_eligible');
+  const hasExecOrService = Bool.const('plugin_has_exec_or_service');
+
+  // Read-only auto-eligible capabilities ({Display, ReadState, Focus}) are disjoint from {Exec, Service}.
+  const domain = And(
+    deskLevelBounds,
+    agentLevelBounds,
+    dial1Bounds,
+    dial2Bounds,
+    Implies(roEligible, Not(hasExecOrService)),
+  );
+
+  // `plugins::current` (crates/deckhand-core/src/plugins/mod.rs): runs only when master is on and not paused.
+  const runs = (off = '') => And(
+    off === 'master_off' ? Bool.val(true) : masterOn,
+    off === 'paused' ? Bool.val(true) : Not(paused),
+    eligible,
+    verified,
+  );
+
+  // `brakes::admits` (crates/deckhand-core/src/plugins/brakes.rs):
+  // Strict => false; Balanced => read-only capabilities with no additions; Free => no Exec or Service capability.
+  const admits = (level, off = '') => Or(
+    And(level.eq(on('level', 'balanced')), roEligible),
+    And(level.eq(on('level', 'free')), off === 'exec' ? Bool.val(true) : Not(hasExecOrService)),
+  );
+
+  // `versions::accepts` (crates/deckhand-core/src/plugins/versions.rs):
+  // requires masterOn && !paused && agent && noHold && admits(agentLevel) && admits(deskLevel) && room.
+  const autoApproves = (off = '') => And(
+    off === 'master_off' ? Bool.val(true) : masterOn,
+    off === 'paused' ? Bool.val(true) : Not(paused),
+    byAgent,
+    noHold,
+    hasRoom,
+    admits(deskLevel, off),
+    admits(agentLevel, off),
+  );
+
+  // Master-off and emergency pause dominate every safety-dial preset (Strict, Balanced, Free).
+  await p.never('master off or paused stops plugin execution on every preset', domain, Or(Not(masterOn), paused), runs());
+  await p.caught('master off stops plugin execution, without checking master_on', domain, Not(masterOn), runs('master_off'));
+  await p.caught('paused stops plugin execution, without checking paused', domain, paused, runs('paused'));
+
+  await p.never('master off or paused blocks plugin auto-approval on every preset', domain, Or(Not(masterOn), paused), autoApproves());
+  await p.caught('master off blocks plugin auto-approval, without checking master_on', domain, Not(masterOn), autoApproves('master_off'));
+  await p.caught('paused blocks plugin auto-approval, without checking paused', domain, paused, autoApproves('paused'));
+
+  // Exec/Service plugins never auto-approve on any preset (even Free), and Strict never auto-approves.
+  await p.never('exec or service plugin never auto-approves on any preset', domain, hasExecOrService, autoApproves());
+  await p.caught('exec or service plugin never auto-approves, without the exec guard', domain, hasExecOrService, autoApproves('exec'));
+  await p.never('strict never auto-approves a plugin', domain, Or(deskLevel.eq(on('level', 'strict')), agentLevel.eq(on('level', 'strict'))), autoApproves());
+
+  // Safety-dial monotonicity for plugin auto-approval admission: dial1 <= dial2 => (admits(dial1) => admits(dial2)).
+  await p.never('a looser preset never auto-approves fewer plugins than a stricter one', domain, dial1.le(dial2), admits(dial1), Not(admits(dial2)));
+
+  // Positive reachability witnesses so none of the safety theorems pass vacuously.
+  await p.sometimes('an eligible verified plugin runs when plugins are on and not paused', domain, runs());
+  await p.sometimes('a read-only agent plugin auto-approves on Balanced when plugins are on and not paused', domain, deskLevel.eq(on('level', 'balanced')), agentLevel.eq(on('level', 'balanced')), autoApproves());
+  await p.sometimes('a non-exec agent plugin auto-approves on Free when plugins are on and not paused', domain, deskLevel.eq(on('level', 'free')), agentLevel.eq(on('level', 'free')), Not(roEligible), autoApproves());
 }

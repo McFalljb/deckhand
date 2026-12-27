@@ -100,7 +100,8 @@ fn accepts(cx: &Cx<'_>, id: &PluginId, row: &Record) -> bool {
         return false;
     };
     let allows = |level| brakes::admits(level, row.approved.as_ref().map(|a| &a.version), version);
-    !cx.model[Plugins].settings().paused && row.agent && row.hold.is_none() && level.is_some_and(allows) && allows(cx.model[Policy].everywhere().level) && brakes::room(cx.model, id)
+    let switches = cx.model[Plugins].settings();
+    switches.on && !switches.paused && row.agent && row.hold.is_none() && level.is_some_and(allows) && allows(cx.model[Policy].everywhere().level) && brakes::room(cx.model, id)
 }
 
 impl Handle<Plugins> for PluginApprove {

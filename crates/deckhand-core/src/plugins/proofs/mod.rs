@@ -575,6 +575,29 @@ fn paused_and_corrupt_block_agent_auto_approval() {
 }
 
 #[test]
+fn master_off_blocks_agent_auto_approval() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let mut agent = desk.agent(1, Level::Free);
+    level(&mut desk, &mut user, Level::Free);
+    assert!(!ask(&mut desk, &mut user, PluginList {}).unwrap().enabled);
+    let proposed = ask(&mut desk, &mut agent, propose(A)).unwrap();
+    assert_eq!((proposed.state, proposed.current), (PluginState::WaitingForReview, None));
+    assert!(current(desk.model(), &id()).is_none());
+    // Turning plugin support on later must not approve or run the waiting proposal without review.
+    ask(&mut desk, &mut user, PluginSetEnabled { on: true }).unwrap();
+    let row = ask(&mut desk, &mut user, PluginList {}).unwrap().plugins.remove(0);
+    assert_eq!((row.state, row.approved), (PluginState::WaitingForReview, None));
+    assert!(current(desk.model(), &id()).is_none());
+    // Turning plugin support back off also blocks auto-approval of a fresh proposal.
+    ask(&mut desk, &mut user, PluginSetEnabled { on: false }).unwrap();
+    let other = PluginId::named("second").unwrap();
+    let second = ask(&mut desk, &mut agent, PluginPropose { plugin: other.clone(), ..propose(&A.replace("sample", "second")) }).unwrap();
+    assert_eq!((second.state, second.current), (PluginState::WaitingForReview, None));
+    assert!(current(desk.model(), &other).is_none());
+}
+
+#[test]
 fn executable_file_seals_owner_only_and_hashes_any_exec_bit() {
     let (mut desk, mut user, _) = running();
     let (fs, root) = disk(&desk);

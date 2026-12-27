@@ -1894,7 +1894,8 @@ name = "deckhand-terminal"
 version = "0.1.0"
 dependencies = [
  "deckhand-kit",
- "deckhand-wire",
+ "deckhand-protocol",
+ "deckhand-session",
  "ghostty-sys",
  "gpui-fast-apple",
  "gpui-kit",

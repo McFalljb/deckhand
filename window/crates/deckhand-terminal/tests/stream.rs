@@ -1,19 +1,19 @@
-//! The window's copy of a terminal against the core's: a core is played here with its real rules
-//! (src/core/term_stream.odin), and after any mix of output, resizes, snapshots and slow windows both
-//! terminals are the same.
+//! The window's copy of a terminal against the core's: after any mix of output, sizes, pictures, lost links and slow windows both
+//! terminals are the same. (What the core sends when, and how the session goes on with it, is theirs to prove.)
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use deckhand_terminal::snapshot::{self, GHOSTSNP, SnapshotMeta, VT};
+use deckhand_protocol::error::{ErrorCode, Refusal};
+use deckhand_protocol::frame::{Grid, SnapshotFormat};
+use deckhand_protocol::id::TabId;
+use deckhand_session::InTerminal;
+use deckhand_terminal::snapshot;
 use deckhand_terminal::stream::CREDIT;
 use deckhand_terminal::{Outgoing, StreamState, TermPalette, TermStream};
-use deckhand_wire::{Frame, Kind};
 use ghostty_sys::{Point, PointSpace, Terminal};
-use serde_json::{Value, json};
 
 const DATA_MAX: usize = 64 * 1024;
-const BEHIND_MAX: usize = 4 * 1024 * 1024;
 
 /// A small deterministic generator (xorshift).
 struct Rng(u64);
@@ -89,187 +89,103 @@ fn core_terminal(cols: u16, rows: u16) -> Terminal {
     t
 }
 
-/// The core's side of one stream.
+fn grid(cols: u16, rows: u16) -> Grid {
+    Grid { cols, rows, width: cols * 8, height: rows * 16 }
+}
+
+/// The core's terminal, and what the session says of it.
 struct Core {
     t: Terminal,
-    offset: u64,
-    channel: u32,
-    pending: VecDeque<u8>,
-    /// DATA bytes sent on this channel, and those the window gave credit for
-    sent: u64,
-    credited: u64,
-    /// stream offset of the first pending byte
-    from: u64,
-    /// resizes not sent yet, with their offsets
-    resizes: VecDeque<(u64, u16, u16)>,
-    wire: VecDeque<(u32, Kind, Vec<u8>)>,
+    attached: bool,
+    /// not heard yet
+    said: VecDeque<InTerminal>,
     snapshots: usize,
-    most_in_flight: u64,
-    input: Vec<u8>,
-    delivered: u64,
+    typed: Vec<u8>,
 }
 
 impl Core {
     fn new(cols: u16, rows: u16) -> Self {
-        Self {
-            t: core_terminal(cols, rows),
-            offset: 0,
-            channel: 0,
-            pending: VecDeque::new(),
-            sent: 0,
-            credited: 0,
-            from: 0,
-            resizes: VecDeque::new(),
-            wire: VecDeque::new(),
-            snapshots: 0,
-            most_in_flight: 0,
-            input: Vec::new(),
-            delivered: 0,
-        }
+        Self { t: core_terminal(cols, rows), attached: false, said: VecDeque::new(), snapshots: 0, typed: Vec::new() }
     }
 
-    fn snapshot(&mut self) {
-        let meta = SnapshotMeta { format: GHOSTSNP.into(), offset: self.offset, cols: self.t.cols().into(), rows: self.t.rows().into(), ..Default::default() };
-        self.wire.push_back((self.channel, Kind::Snapshot, snapshot::pack(&meta, &self.t.snapshot().unwrap())));
+    fn picture(&mut self) -> InTerminal {
         self.snapshots += 1;
-        self.pending.clear();
-        self.resizes.clear();
-        self.from = self.offset;
+        InTerminal::Picture { grid: grid(self.t.cols(), self.t.rows()), format: SnapshotFormat::Ghostty, bytes: self.t.snapshot().unwrap() }
     }
 
     fn output(&mut self, bytes: &[u8]) {
         self.t.write(bytes);
-        self.offset += bytes.len() as u64;
-        if self.channel != 0 {
-            self.pending.extend(bytes);
-            if self.pending.len() > BEHIND_MAX {
-                self.snapshot();
-            }
-            self.flush();
+        if self.attached {
+            self.said.extend(bytes.chunks(DATA_MAX).map(|part| InTerminal::Bytes(part.into())));
         }
     }
 
     fn resize(&mut self, cols: u16, rows: u16) {
         self.t.resize(cols, rows, 8, 16).unwrap();
-        self.resizes.push_back((self.offset, cols, rows));
-        self.flush();
-    }
-
-    fn flush(&mut self) {
-        while self.channel != 0 {
-            if let Some((offset, cols, rows)) = self.resizes.front().copied().filter(|r| r.0 == self.from) {
-                let m = json!({"offset": offset, "cols": cols, "rows": rows, "xpixel": u32::from(cols) * 8, "ypixel": u32::from(rows) * 16});
-                self.wire.push_back((self.channel, Kind::Resize, m.to_string().into_bytes()));
-                self.resizes.pop_front();
-                continue;
-            }
-            let room = CREDIT as u64 - (self.sent - self.credited);
-            let until = self.resizes.front().map_or(u64::MAX, |r| r.0 - self.from);
-            let n = (self.pending.len() as u64).min(room).min(until).min(DATA_MAX as u64) as usize;
-            if n == 0 {
-                break;
-            }
-            self.wire.push_back((self.channel, Kind::Data, self.pending.drain(..n).collect()));
-            self.from += n as u64;
-            self.sent += n as u64;
-            self.most_in_flight = self.most_in_flight.max(self.sent - self.credited);
+        if self.attached {
+            self.said.push_back(InTerminal::Size(grid(cols, rows)));
         }
     }
 
-    /// Something the window sent. Some: a JSON answer.
-    fn receive(&mut self, o: Outgoing) -> Option<String> {
-        if o.channel != 0 {
-            if o.channel != self.channel {
-                return None; // a stream that ended
+    fn on(&self, is_new: bool) -> InTerminal {
+        InTerminal::On { is_new, takes: true, grid: grid(self.t.cols(), self.t.rows()) }
+    }
+
+    fn is_told(&mut self, w: &mut TermStream) {
+        for out in w.take_outgoing() {
+            match out {
+                Outgoing::Attach => {
+                    assert!(!self.attached, "it was given back before");
+                    self.attached = true;
+                    self.said = [self.on(true)].into();
+                    let picture = self.picture();
+                    self.said.push_back(picture);
+                }
+                Outgoing::Detach => {
+                    assert!(self.attached, "given back once");
+                    self.attached = false;
+                    self.said.clear();
+                }
+                Outgoing::Types { bytes, .. } => self.typed.extend(bytes),
+                Outgoing::Focus(_) | Outgoing::Fits(_) => {}
             }
-            match o.kind {
-                Kind::Credit => self.credited += u64::from(u32::from_le_bytes(o.payload.try_into().unwrap())),
-                Kind::Data => self.input.extend(o.payload),
-                _ => {}
-            }
-            assert!(self.credited <= self.sent, "credit for bytes that were never sent");
-            self.flush();
-            return None;
-        }
-        let m: Value = serde_json::from_slice(&o.payload).unwrap();
-        match m["type"].as_str().unwrap() {
-            "term.attach" => {
-                static CHANNELS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-                self.channel = CHANNELS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                (self.sent, self.credited) = (0, 0);
-                self.snapshot();
-                Some(json!({"type": "term.attached", "id": m["id"], "tab_id": m["tab_id"], "channel": self.channel, "offset": self.offset}).to_string())
-            }
-            "term.detach" => {
-                self.channel = 0;
-                self.pending.clear();
-                self.resizes.clear();
-                None
-            }
-            _ => None,
+            w.check();
         }
     }
 
-    /// One frame over the wire to the window.
-    fn deliver(&mut self, w: &mut TermStream) -> bool {
-        let Some((channel, kind, payload)) = self.wire.pop_front() else { return false };
-        if w.on_frame(&Frame { channel, kind: kind as u8, payload: &payload }, Instant::now()) && kind == Kind::Data {
-            self.delivered += payload.len() as u64;
-        }
+    /// The next thing the session says.
+    fn tells(&mut self, w: &mut TermStream) -> bool {
+        let Some(what) = self.said.pop_front() else { return false };
+        w.hears(what, Instant::now());
         w.check();
         assert!(w.unread() <= CREDIT, "the window holds {} bytes", w.unread());
         true
     }
 }
 
-/// Carries what the window sends to the core, and its answers back.
-fn exchange(w: &mut TermStream, core: &mut Core) {
-    for o in w.take_outgoing() {
-        if let Some(answer) = core.receive(o) {
-            assert!(w.on_json(&answer));
-        }
-        w.check();
-    }
-}
-
-/// Runs both sides until nothing moves. Panics if that takes forever.
+/// Runs both sides until nothing moves.
 fn settle(w: &mut TermStream, core: &mut Core) {
-    for _ in 0..100_000 {
+    loop {
         w.tick(Instant::now());
-        exchange(w, core);
-        let moved = core.deliver(w);
+        core.is_told(w);
+        let moved = core.tells(w);
         w.pump(Duration::ZERO, Instant::now());
         w.check();
-        exchange(w, core);
-        if !moved && core.wire.is_empty() && core.pending.is_empty() && !w.has_work() {
+        if !moved && core.said.is_empty() && !w.has_work() {
             return;
         }
     }
-    panic!("deadlock: {} pending, {} unread", core.pending.len(), w.unread());
 }
 
-/// The JSON messages of a type among what the window sends.
-fn messages(sent: &[Outgoing], kind: &str) -> Vec<Value> {
-    sent.iter().filter(|o| o.channel == 0).map(|o| serde_json::from_slice::<Value>(&o.payload).unwrap()).filter(|m| m["type"] == kind).collect()
-}
-
-/// The id of the one attach sent.
-fn attach_id(sent: &[Outgoing]) -> String {
-    let asked = messages(sent, "term.attach");
-    assert_eq!(asked.len(), 1);
-    asked[0]["id"].as_str().unwrap().into()
-}
-
-/// The channels given back.
-fn detached(sent: &[Outgoing]) -> Vec<u64> {
-    messages(sent, "term.detach").iter().map(|m| m["channel"].as_u64().unwrap()).collect()
+fn stream() -> TermStream {
+    TermStream::new(TabId::here(7), palette())
 }
 
 fn attached(core: &mut Core) -> TermStream {
-    let mut w = TermStream::new(7, palette());
+    let mut w = stream();
     w.attach();
     settle(&mut w, core);
-    assert_eq!((w.state(), w.offset()), (StreamState::Live, core.offset));
+    assert_eq!(w.state(), StreamState::Live);
     w
 }
 
@@ -372,10 +288,10 @@ fn corpus() -> Vec<(&'static str, u16, u16, Vec<Event>)> {
 }
 
 /// Attached at a random byte of a random event, in the middle of an escape as likely as not, then fed
-/// the rest in random pieces with resizes at their offsets: the window's copy is the core's terminal.
+/// the rest in random pieces with sizes among them, over links that are lost: the window's copy is the core's terminal.
 #[test]
 fn a_copy_attached_anywhere_stays_equal() {
-    let mut inside = 0;
+    let (mut inside, mut lost) = (0, 0);
     for (name, cols, rows, events) in corpus() {
         for seed in 1..=8u64 {
             let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
@@ -405,19 +321,30 @@ fn a_copy_attached_anywhere_stays_equal() {
                     if let Some(w) = &mut w
                         && rng.below(3) == 0
                     {
-                        core.deliver(w);
+                        core.tells(w);
                         w.pump(Duration::ZERO, Instant::now());
-                        exchange(w, &mut core);
+                        core.is_told(w);
+                    }
+                    if let Some(w) = &mut w
+                        && rng.below(16) == 0
+                    {
+                        // (what it was told before is here, and the rest comes on the next one)
+                        w.link_lost();
+                        w.check();
+                        assert!(!w.takes_input());
+                        w.hears(core.on(false), Instant::now());
+                        assert_eq!(w.state(), StreamState::Live, "nothing is asked for anew");
+                        lost += 1;
                     }
                 }
             }
             let mut w = w.unwrap_or_else(|| attached(&mut core));
             settle(&mut w, &mut core);
-            assert_eq!((w.state(), w.offset(), core.snapshots), (StreamState::Live, core.offset, 1), "{name} seed {seed}");
+            assert_eq!((w.state(), core.snapshots), (StreamState::Live, 1), "{name} seed {seed}");
             assert_same(&mut core.t, w.terminal_mut().unwrap(), &format!("{name} seed {seed}"));
         }
     }
-    assert!(inside > 3, "only {inside} snapshots were taken inside a sequence");
+    assert!(inside > 3 && lost > 10, "only {inside} snapshots were taken inside a sequence, and {lost} links lost");
 }
 
 /// Snapshots an older library wrote decode to what the same programs show here.
@@ -435,9 +362,11 @@ fn fixtures_match_a_live_terminal() {
                 Event::Resize(cols, rows) => live.resize(*cols, *rows, 8, 16).unwrap(),
             }
         }
-        let (mut t, meta) = snapshot::restore(&blob).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // (what these files begin with: how long what they say of themselves is, and that)
+        let (n, rest) = blob.split_first_chunk::<4>().unwrap();
+        let body = rest[u32::from_le_bytes(*n) as usize..].to_vec();
+        let mut t = snapshot::restore(grid(live.cols(), live.rows()), SnapshotFormat::Ghostty, body).unwrap_or_else(|e| panic!("{name}: {e}"));
         while t.restore_history().unwrap() {}
-        assert_eq!((meta.format.as_str(), meta.inexact), (GHOSTSNP, false));
         assert_same(&mut live, &mut t, name);
         checked += 1;
     }
@@ -449,41 +378,39 @@ fn bad_snapshots_are_asked_for_again() {
     let good = {
         let mut core = Core::new(20, 5);
         core.output(b"text");
-        core.snapshot();
-        core.wire.pop_front().unwrap().2
+        core.t.snapshot().unwrap()
     };
-    let meta = |cols: i64, format: &str| SnapshotMeta { format: format.into(), cols, rows: 5, ..Default::default() };
-    let body = &good[4 + u32::from_le_bytes(*good.first_chunk().unwrap()) as usize..];
-    let bad: Vec<Vec<u8>> = vec![
-        vec![],
-        good[..good.len() / 2].to_vec(),
-        snapshot::pack(&meta(21, GHOSTSNP), body), // not the size it says
-        snapshot::pack(&meta(5000, VT), b"x"),
-        snapshot::pack(&meta(20, "ghostsnp/9"), body),
-        [&[4, 0, 0, 0][..], b"[20]"].concat(),
-        [&u32::MAX.to_le_bytes()[..], b"{}"].concat(),
-    ];
-    for (i, blob) in bad.iter().enumerate() {
-        let mut core = Core::new(20, 5);
-        core.output(b"text");
-        let mut w = TermStream::new(7, palette());
-        w.attach();
-        exchange(&mut w, &mut core);
-        core.wire.front_mut().unwrap().2 = blob.clone();
-        core.output(b" more");
-        settle(&mut w, &mut core);
-        assert_eq!(w.state(), StreamState::Stale, "blob {i}");
-        assert!(w.terminal().is_none());
-        // not again at once: the core encodes each one anew
-        let due = w.tick(Instant::now()).expect("waits");
-        assert_eq!(core.snapshots, 1);
-        assert_eq!(w.tick(due), None);
-        settle(&mut w, &mut core);
-        assert_eq!((w.state(), core.snapshots), (StreamState::Live, 2));
-        assert_same(&mut core.t, w.terminal_mut().unwrap(), "after a bad snapshot");
+    let bad = [(20, vec![]), (20, good[..good.len() / 2].to_vec()), (21, good)]; // (the last: not the size it says)
+    for (i, (cols, bytes)) in bad.into_iter().enumerate() {
+        for link_goes in [false, true] {
+            let mut core = Core::new(20, 5);
+            core.output(b"text");
+            let mut w = stream();
+            w.attach();
+            core.is_told(&mut w);
+            core.said[1] = InTerminal::Picture { grid: grid(cols, 5), format: SnapshotFormat::Ghostty, bytes: bytes.clone() };
+            core.output(b" more");
+            settle(&mut w, &mut core);
+            assert_eq!(w.state(), StreamState::Stale, "picture {i}");
+            assert!(w.terminal().is_none());
+            if link_goes {
+                // the session thinks it goes on from there
+                w.link_lost();
+                w.hears(core.on(false), Instant::now());
+                w.check();
+                assert_eq!(w.state(), StreamState::Stale);
+            }
+            // not again at once: the core encodes each one anew
+            let due = w.tick(Instant::now()).expect("waits");
+            assert_eq!(core.snapshots, 1);
+            assert_eq!(w.tick(due), None);
+            settle(&mut w, &mut core);
+            assert_eq!((w.state(), core.snapshots), (StreamState::Live, 2));
+            assert_same(&mut core.t, w.terminal_mut().unwrap(), "after a bad snapshot");
+        }
     }
-    // the replay another machine's core sends
-    let (t, _) = snapshot::restore(&snapshot::pack(&meta(20, VT), b"\x1b[1mhi")).unwrap();
+    // what another machine's core sends
+    let t = snapshot::restore(grid(20, 5), SnapshotFormat::Vt, b"\x1b[1mhi".to_vec()).unwrap();
     assert!(t.plain_text().unwrap().starts_with(b"hi"));
 }
 
@@ -499,119 +426,93 @@ fn flood(bytes: usize) -> Vec<u8> {
     out
 }
 
-/// 12 MiB at once to a window that keeps up only as its frames allow: what is in flight never passes
-/// the credit, resizes land at their byte, every byte arrives, and the copy ends equal.
+/// 6 MiB at once to a window that keeps up only as its frames allow: what it holds never passes the credit, every byte arrives,
+/// sizes come at their byte, and the copy ends equal.
 #[test]
 fn a_burst_is_paced_by_credit() {
     let mut core = Core::new(120, 40);
     let mut w = attached(&mut core);
-    let bytes = flood(12 << 20);
     let mut rng = Rng(99);
-    let (mut most_unread, mut resizes) = (0, 0);
-    for (i, part) in bytes.chunks(200_000).enumerate() {
+    let mut most_unread = 0;
+    for (i, part) in flood(6 << 20).chunks(200_000).enumerate() {
         core.output(part);
         if i % 9 == 4 {
             core.resize(60 + (i as u16 * 7) % 100, 20 + i as u16 % 30);
-            resizes += 1;
         }
         // the window draws a few frames, not enough to catch up
         for _ in 0..rng.below(4) {
-            while rng.below(5) != 0 && core.deliver(&mut w) {}
+            while rng.below(5) != 0 && core.tells(&mut w) {}
             most_unread = most_unread.max(w.unread());
             w.pump(Duration::from_micros(200), Instant::now());
             w.check();
-            exchange(&mut w, &mut core);
-        }
-        // a real core would give up on us here; ours waits, to prove that every byte arrives
-        let mut tries = 0;
-        while core.pending.len() > BEHIND_MAX - 200_000 {
-            tries += 1;
-            assert!(tries < 10_000, "deadlock: {} pending, {} unread", core.pending.len(), w.unread());
-            core.deliver(&mut w);
-            w.pump(Duration::ZERO, Instant::now());
-            exchange(&mut w, &mut core);
         }
     }
     settle(&mut w, &mut core);
-    assert_eq!(core.snapshots, 1, "nothing was skipped by a snapshot");
-    assert_eq!((core.delivered, w.offset()), (bytes.len() as u64, bytes.len() as u64));
-    assert_eq!(core.credited, core.sent, "all credit came back");
-    assert!(core.most_in_flight == CREDIT as u64 && most_unread > CREDIT / 2, "the credit was used: {} {most_unread}", core.most_in_flight);
-    assert!(resizes >= 5);
+    assert_eq!(core.snapshots, 1, "nothing was skipped");
+    assert!(most_unread > CREDIT / 2, "it had to wait: {most_unread}");
     assert_same(&mut core.t, w.terminal_mut().unwrap(), "burst");
 }
 
-/// A window that stops reading stops the core at the credit; past 4 MiB behind it gets a snapshot,
-/// which stands for everything it missed.
+/// A picture stands for everything before it, also for what a window that stalled never read.
 #[test]
 fn a_window_that_stalls_gets_a_snapshot() {
     let mut core = Core::new(100, 30);
     let mut w = attached(&mut core);
-    let bytes = flood(9 << 20);
-    for part in bytes.chunks(100_000) {
-        core.output(part);
-        while core.deliver(&mut w) {} // arrives, but nothing is drawn: no pump
-        exchange(&mut w, &mut core);
-    }
-    assert!(core.snapshots > 1);
-    assert_eq!(core.most_in_flight, CREDIT as u64);
+    core.output(&flood(200_000));
+    core.resize(90, 20);
+    while core.tells(&mut w) {} // it comes, but nothing is drawn: no pump
+    assert!(w.unread() >= 200_000);
+    core.said.clear();
+    core.output(&flood(3 << 20));
+    core.said.clear(); // (too much: the core sends none of it)
+    let picture = core.picture();
+    core.said.push_back(picture);
+    core.tells(&mut w);
+    assert_eq!(w.unread(), 0);
+    core.output(b"after");
+    let shown = w.generation();
     settle(&mut w, &mut core);
-    assert!(core.delivered < bytes.len() as u64 / 2, "the snapshot saved most of it");
-    assert_eq!((w.offset(), core.credited), (core.offset, core.sent));
+    assert_eq!(w.state(), StreamState::Live);
+    assert!(w.generation() > shown);
     assert_same(&mut core.t, w.terminal_mut().unwrap(), "after a stall");
 }
 
-/// A sender that ignores the credit can't fill the window's memory.
+/// However much comes before anything is drawn, the window's memory doesn't fill.
 #[test]
 fn more_than_the_credit_is_taken_at_once() {
     let mut core = Core::new(80, 24);
     let mut w = attached(&mut core);
-    let channel = core.channel;
-    let bytes = flood(2 << 20);
-    for part in bytes.chunks(DATA_MAX) {
-        assert!(w.on_frame(&Frame { channel, kind: Kind::Data as u8, payload: part }, Instant::now()));
-        w.check();
-        assert!(w.unread() <= CREDIT);
-    }
-    w.pump(Duration::MAX, Instant::now());
-    assert_eq!(w.offset(), bytes.len() as u64);
+    core.output(&flood(2 << 20));
+    while core.tells(&mut w) {} // (it looks at what waits)
+    settle(&mut w, &mut core);
+    assert_same(&mut core.t, w.terminal_mut().unwrap(), "at once");
 }
 
 #[test]
 fn close_shows_the_last_output() {
     let mut core = Core::new(80, 24);
     let mut w = attached(&mut core);
-    let channel = core.channel;
     core.output(&flood(100_000));
     core.output(b"last words");
-    while core.deliver(&mut w) {}
-    assert!(w.on_frame(&Frame { channel, kind: Kind::Close as u8, payload: &[] }, Instant::now()));
-    w.check();
-    assert_eq!((w.state(), w.channel(), w.unread()), (StreamState::Closed, 0, 0));
+    core.said.push_back(InTerminal::Gone(Refusal::new(ErrorCode::Gone, "Its program is over.")));
+    while core.tells(&mut w) {}
+    assert_eq!((w.state(), w.gone().map(Refusal::message), w.unread()), (StreamState::Closed, Some("Its program is over."), 0));
     assert_same(&mut core.t, w.terminal_mut().unwrap(), "closed");
-    // nothing goes to a terminal that is gone
-    w.take_outgoing();
-    w.input(b"x");
+    // nothing goes to a terminal that is gone, and nothing late comes from it
+    w.input(false, b"x".to_vec());
     w.focus(true);
+    w.fits(grid(90, 20));
+    w.detach();
     assert_eq!(w.take_outgoing(), []);
-    assert!(!w.on_frame(&Frame { channel, kind: Kind::Data as u8, payload: b"late" }, Instant::now()));
-}
-
-/// A resize that is not where the copy is means bytes were lost: the copy starts over.
-#[test]
-fn a_resize_at_another_offset_attaches_again() {
-    let mut core = Core::new(80, 24);
-    let mut w = attached(&mut core);
-    let channel = core.channel;
-    let resize = json!({"offset": 5, "cols": 70, "rows": 20, "xpixel": 560, "ypixel": 320}).to_string();
-    w.on_frame(&Frame { channel, kind: Kind::Resize as u8, payload: resize.as_bytes() }, Instant::now());
-    w.pump(Duration::MAX, Instant::now());
-    assert_eq!((w.state(), w.terminal().unwrap().cols()), (StreamState::Stale, 80));
-    core.output(b"after");
+    w.hears(core.on(false), Instant::now());
+    w.hears(InTerminal::Bytes(b"late".to_vec()), Instant::now());
+    w.check();
+    assert!(w.state() == StreamState::Closed && !w.has_work());
+    // something runs there again
+    core.attached = false;
+    w.attach();
     settle(&mut w, &mut core);
-    assert_eq!((w.state(), core.snapshots), (StreamState::Live, 2));
-    assert_ne!(w.channel(), channel);
-    assert_same(&mut core.t, w.terminal_mut().unwrap(), "attached again");
+    assert_eq!((w.state(), w.gone()), (StreamState::Live, None));
 }
 
 /// A resize while the snapshot's scrollback is still being restored: all of it wraps to the new width.
@@ -619,12 +520,12 @@ fn a_resize_at_another_offset_attaches_again() {
 fn a_resize_waits_for_the_scrollback() {
     let mut core = Core::new(100, 30);
     core.output(&flood(180_000));
-    let mut w = TermStream::new(7, palette());
+    let mut w = stream();
     w.attach();
-    exchange(&mut w, &mut core);
+    core.is_told(&mut w);
     core.resize(41, 20);
     core.output(b"after");
-    while core.deliver(&mut w) {}
+    while core.tells(&mut w) {}
     w.pump(Duration::ZERO, Instant::now()); // the snapshot
     assert!(w.terminal().unwrap().restoring());
     w.pump(Duration::ZERO, Instant::now()); // the resize
@@ -637,153 +538,83 @@ fn a_resize_waits_for_the_scrollback() {
 fn what_the_window_sends() {
     let mut core = Core::new(80, 24);
     let mut w = attached(&mut core);
-    let channel = w.channel();
-    w.request_size(100, 30, (8.0, 17.0));
-    w.request_size(100, 30, (8.0, 17.0));
+    for _ in 0..2 {
+        w.fits(grid(100, 30));
+        w.focus(true);
+    }
+    w.input(false, b"ls".to_vec());
+    w.input(true, b"\x1b[<35;1;1M".to_vec());
+    w.input(false, vec![]);
+    let typed = |by_itself, bytes: &[u8]| Outgoing::Types { by_itself, bytes: bytes.into() };
     let sent = w.take_outgoing();
-    assert_eq!(sent.len(), 1, "asked for once");
-    let m: Value = serde_json::from_slice(&sent[0].payload).unwrap();
-    assert_eq!((&m["type"], &m["tab_id"], &m["cols"], &m["rows"], &m["cell_w"], &m["cell_h"]), (&json!("term.resize"), &json!(7), &json!(100), &json!(30), &json!(8.0), &json!(17.0)));
-    w.focus(true);
-    w.input(&vec![b'x'; 150_000]);
-    let sent = w.take_outgoing();
-    assert_eq!(
-        sent.iter().map(|o| (o.channel, o.kind, o.payload.len())).collect::<Vec<_>>(),
-        [(channel, Kind::Focus, 1), (channel, Kind::Data, 65536), (channel, Kind::Data, 65536), (channel, Kind::Data, 150_000 - 131_072)]
-    );
-    // the core scrolls the copy down when it types for the user
+    assert_eq!(sent, [Outgoing::Fits(grid(100, 30)), Outgoing::Focus(true), typed(false, b"ls"), typed(true, b"\x1b[<35;1;1M")], "once each");
+    // whoever scrolled back goes down where the core typed something, and not before what came until then
     core.output(&flood(20_000));
     settle(&mut w, &mut core);
     w.terminal_mut().unwrap().scroll_to_top();
-    assert!(w.on_json(&json!({"type": "term.scroll", "channel": channel}).to_string()));
+    core.output(b"until then");
+    core.said.push_back(InTerminal::GoDown);
+    while core.tells(&mut w) {}
+    assert!(!w.terminal().unwrap().scrollbar().at_bottom());
+    assert!(w.pump(Duration::MAX, Instant::now()).went_down);
     assert!(w.terminal().unwrap().scrollbar().at_bottom());
-    assert!(!w.on_json(&json!({"type": "term.scroll", "channel": channel + 1}).to_string()));
-    // the connection goes: input for it is dropped, and a new one attaches afresh
-    w.input(b"lost");
-    w.disconnected();
-    assert_eq!(w.take_outgoing(), []);
-    assert_eq!(w.state(), StreamState::Detached);
+    // the link goes: input is dropped, and the session still knows the rest
+    w.link_lost();
+    w.input(false, b"lost".to_vec());
+    w.focus(true);
+    w.fits(grid(100, 30));
+    assert_eq!((w.take_outgoing(), w.state()), (vec![], StreamState::Attaching));
+    // the next link's core takes nothing there
+    w.hears(InTerminal::On { is_new: false, takes: false, grid: grid(80, 24) }, Instant::now());
+    w.input(false, b"refused".to_vec());
+    assert_eq!((w.take_outgoing(), w.state()), (vec![], StreamState::Live));
+    // whoever attaches anew is somebody the session has not heard of
+    w.detach();
     w.attach();
-    settle(&mut w, &mut core);
-    assert_eq!(w.state(), StreamState::Live);
-    assert_eq!(core.input, b"");
-    // refused: the core has no such terminal
-    let mut w = TermStream::new(8, palette());
-    w.attach();
-    let id = attach_id(&w.take_outgoing());
-    assert!(!w.on_json(&json!({"type": "term.attached", "id": id, "tab_id": 9, "channel": 3}).to_string()));
-    assert!(w.on_json(&json!({"type": "term.attached", "id": id, "tab_id": 8, "error": "no_terminal"}).to_string()));
-    assert_eq!(w.state(), StreamState::Closed);
+    w.focus(true);
+    w.fits(grid(100, 30));
+    assert_eq!(w.take_outgoing(), [Outgoing::Detach, Outgoing::Attach, Outgoing::Focus(true), Outgoing::Fits(grid(100, 30))]);
 }
 
-// ---- 3. attaching and detaching while the core answers ----
-
-/// Every order of attaching, detaching and the core's late answers, a few steps deep: whatever channel
-/// the core opened is either the stream's or was given back, once, and only the newest attach's is the
-/// stream's.
-#[test]
-fn no_channel_is_left_open() {
-    let (mut late, mut raced, mut refused) = (0, 0, 0);
-    const STEPS: u32 = 8;
-    for script in 0..4u32.pow(STEPS) {
-        let mut w = TermStream::new(7, palette());
-        // attaches the core has not answered, the channels it opened and has not closed, the newest attach
-        let (mut asked, mut open, mut newest) = (VecDeque::new(), Vec::new(), String::new());
-        for step in 0..STEPS {
-            let answered = match script / 4u32.pow(step) % 4 {
-                0 => {
-                    w.attach();
-                    None
-                }
-                1 => {
-                    w.detach();
-                    None
-                }
-                // the core's next answer, and one that says no
-                n => asked.pop_front().map(|id: String| (id, n == 3)),
-            };
-            if let Some((id, refuse)) = answered {
-                let waiting = w.state() == StreamState::Attaching && w.channel() == 0;
-                let answer = if refuse {
-                    json!({"type": "term.attached", "id": id, "tab_id": 7, "error": "no such terminal"})
-                } else {
-                    json!({"type": "term.attached", "id": id, "tab_id": 7, "channel": step + 1})
-                };
-                assert!(w.on_json(&answer.to_string()));
-                if !refuse {
-                    open.push(u64::from(step + 1));
-                }
-                assert_eq!(w.channel() == step + 1, !refuse && waiting && id == newest, "{script}: step {step}");
-                late += u32::from(!waiting);
-                raced += u32::from(waiting && id != newest);
-                refused += u32::from(w.state() == StreamState::Closed);
-            }
-            w.check();
-            let sent = w.take_outgoing();
-            for m in messages(&sent, "term.attach") {
-                newest = m["id"].as_str().unwrap().into();
-                assert!(!asked.contains(&newest));
-                asked.push_back(newest.clone());
-            }
-            for channel in detached(&sent) {
-                let i = open.iter().position(|c| *c == channel).expect("given back once");
-                open.remove(i);
-            }
-            assert!(open.iter().all(|c| *c == u64::from(w.channel())), "{script}: {open:?} open, {} read", w.channel());
-        }
-    }
-    assert!(late > 100 && raced > 100 && refused > 100, "{late} {raced} {refused}");
-}
-
-/// A pane that went before the core answered leaves its answer to the tab's next one.
-#[test]
-fn a_new_stream_gives_back_what_the_last_one_asked_for() {
-    let mut first = TermStream::new(7, palette());
-    first.attach();
-    let old = attach_id(&first.take_outgoing());
-    drop(first);
-    let mut w = TermStream::new(7, palette());
-    w.attach();
-    let new = attach_id(&w.take_outgoing());
-    assert_ne!(old, new);
-    assert!(w.on_json(&json!({"type": "term.attached", "id": old, "tab_id": 7, "channel": 4}).to_string()));
-    assert_eq!((w.channel(), detached(&w.take_outgoing())), (0, vec![4]));
-    assert!(w.on_json(&json!({"type": "term.attached", "id": new, "tab_id": 7, "channel": 5}).to_string()));
-    assert_eq!((w.channel(), w.take_outgoing()), (5, vec![]));
-}
-
-/// Input is encoded for the modes the copy has: between a new channel and its snapshot those are of the
+/// Input is encoded for the modes the copy has: until the picture of what runs there now those are of the
 /// terminal before, so there is none.
 #[test]
 fn input_waits_for_the_snapshot_of_its_channel() {
     let mut core = Core::new(80, 24);
     let mut w = attached(&mut core);
-    w.input(b"a");
-    w.detach();
-    assert!(!w.takes_input());
-    w.attach();
-    exchange(&mut w, &mut core);
-    assert!(w.channel() != 0 && w.terminal().is_some());
-    assert!(!w.takes_input());
-    w.input(b"b");
-    w.focus(true); // the core's to encode
-    assert_eq!(w.take_outgoing().iter().map(|o| o.kind).collect::<Vec<_>>(), [Kind::Focus]);
-    settle(&mut w, &mut core);
-    assert!(w.takes_input());
-    w.input(b"c");
-    exchange(&mut w, &mut core);
-    assert_eq!(core.input, b"ac");
+    w.input(false, b"a".to_vec());
+    // another program, with and without asking for it
+    for asks in [true, false] {
+        if asks {
+            w.detach();
+            assert!(!w.takes_input());
+            w.attach();
+        } else {
+            w.link_lost();
+            core.said = [core.on(true)].into();
+            let picture = core.picture();
+            core.said.push_back(picture);
+        }
+        core.is_told(&mut w);
+        core.tells(&mut w);
+        assert!(w.terminal().is_some() && !w.takes_input());
+        w.input(false, b"b".to_vec());
+        settle(&mut w, &mut core);
+        assert!(w.takes_input());
+        w.input(false, b"c".to_vec());
+    }
+    core.is_told(&mut w);
+    assert_eq!(core.typed, b"acc");
 }
 
 /// A bad snapshot is asked for again a second later on the caller's clock, whatever the machine's says.
 #[test]
 fn the_clock_is_the_callers() {
     for now in [Instant::now() + Duration::from_secs(3600), Instant::now()] {
-        let mut w = TermStream::new(7, palette());
+        let mut w = stream();
         w.attach();
-        let id = attach_id(&w.take_outgoing());
-        w.on_json(&json!({"type": "term.attached", "id": id, "tab_id": 7, "channel": 3}).to_string());
-        w.on_frame(&Frame { channel: 3, kind: Kind::Snapshot as u8, payload: b"bad" }, now);
+        w.hears(Core::new(80, 24).on(true), now);
+        w.hears(InTerminal::Picture { grid: grid(80, 24), format: SnapshotFormat::Ghostty, bytes: b"bad".to_vec() }, now);
         w.pump(Duration::ZERO, now);
         let due = now + Duration::from_secs(1);
         assert_eq!((w.state(), w.tick(now)), (StreamState::Stale, Some(due)));

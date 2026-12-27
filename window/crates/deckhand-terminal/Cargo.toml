@@ -9,7 +9,8 @@ publish.workspace = true
 
 [dependencies]
 deckhand-kit.workspace = true
-deckhand-wire.workspace = true
+deckhand-protocol.workspace = true
+deckhand-session.workspace = true
 ghostty-sys.workspace = true
 gpui-kit.workspace = true
 image.workspace = true

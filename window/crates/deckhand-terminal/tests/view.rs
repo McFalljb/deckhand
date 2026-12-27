@@ -9,13 +9,16 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use deckhand_protocol::error::{ErrorCode, Refusal};
+use deckhand_protocol::frame::{Grid, SnapshotFormat};
+use deckhand_protocol::id::TabId;
+use deckhand_session::InTerminal;
 use deckhand_terminal::grid::Metrics;
 use deckhand_terminal::links::LinkTarget;
 use deckhand_terminal::search::Query;
-use deckhand_terminal::snapshot::{self, GHOSTSNP, SnapshotMeta};
+use deckhand_terminal::snapshot;
 use deckhand_terminal::view::HIDDEN_DETACH;
 use deckhand_terminal::{Outgoing, StreamState, TermFont, TermPalette, TerminalEvent, TerminalOptions, TerminalView};
-use deckhand_wire::{Frame, Kind};
 use ghostty_sys::{Rgb, Terminal};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -52,7 +55,7 @@ impl Desk {
         let metrics = cx.update_window(probe.into(), |_, window, _| Metrics::of(&font, window)).unwrap();
         let pane = size(metrics.cell_w * f32::from(cols) + px(2.0 * PAD), metrics.cell_h * f32::from(rows) + px(2.0 * PAD));
         let (out, options) = (sent.clone(), TerminalOptions { font, padding: px(PAD), ..TerminalOptions::default() });
-        let window = cx.open_window(pane, |window, cx| cx.new(|cx| TerminalView::new(7, options, move |o| out.borrow_mut().push(o), window, cx).unwrap())).unwrap();
+        let window = cx.open_window(pane, |window, cx| cx.new(|cx| TerminalView::new(TabId::here(7), options, move |o| out.borrow_mut().push(o), window, cx).unwrap())).unwrap();
         let view = cx.update(|cx| window.entity(cx).unwrap());
         let seen = events.clone();
         cx.update(|cx| cx.subscribe(&view, move |_, e: &TerminalEvent, _| seen.borrow_mut().push(e.clone())).detach());
@@ -63,7 +66,7 @@ impl Desk {
             window.focus(&focus, cx);
             v.set_visible(true, cx);
         });
-        desk.answer();
+        desk.is_on();
         desk.snapshot(cols, rows, bytes);
         desk.draw();
         desk.sent.borrow_mut().clear();
@@ -85,39 +88,30 @@ impl Desk {
         self.cx.run_until_parked();
     }
 
-    fn frame(&mut self, kind: Kind, payload: &[u8]) {
-        self.with(|v, _, cx| assert!(v.on_frame(&Frame { channel: 3, kind: kind as u8, payload }, cx)));
+    fn hears(&mut self, what: InTerminal) {
+        self.with(|v, _, cx| v.hears(what, cx));
     }
 
-    /// JSON messages of a type sent and not looked at yet, oldest first.
-    fn messages(&self, kind: &str) -> Vec<serde_json::Value> {
-        let sent = self.sent.borrow();
-        let json = sent.iter().filter(|o| o.channel == 0).map(|o| serde_json::from_slice::<serde_json::Value>(&o.payload).unwrap());
-        json.filter(|m| m["type"] == kind).collect()
+    /// What was asked for is there, and its picture isn't yet.
+    fn is_on(&mut self) {
+        assert!(self.sent.borrow().contains(&Outgoing::Attach));
+        self.hears(InTerminal::On { is_new: true, takes: true, grid: grid(20, 4) });
     }
 
-    /// Answers the last attach with a channel.
-    fn answer(&mut self) {
-        let id = self.messages("term.attach").pop().expect("asked")["id"].clone();
-        let answer = serde_json::json!({"type": "term.attached", "id": id, "tab_id": 7, "channel": 3}).to_string();
-        self.with(|v, _, cx| assert!(v.on_json(&answer, cx)));
-    }
-
-    /// The snapshot of a terminal that shows `bytes`.
+    /// The picture of a terminal that shows `bytes`.
     fn snapshot(&mut self, cols: u16, rows: u16, bytes: &[u8]) {
-        self.frame(Kind::Snapshot, &snapshot_of(cols, rows, bytes));
+        self.hears(snapshot_of(cols, rows, bytes));
     }
 
     fn output(&mut self, bytes: &str) {
-        self.frame(Kind::Data, bytes.as_bytes());
+        self.hears(InTerminal::Bytes(bytes.into()));
         self.draw();
-        self.sent.borrow_mut().retain(|o| o.kind != Kind::Credit);
     }
 
     /// What the program was sent since the last look.
     fn typed(&mut self) -> String {
         let sent = std::mem::take(&mut *self.sent.borrow_mut());
-        String::from_utf8(sent.into_iter().filter(|o| o.channel == 3 && o.kind == Kind::Data).flat_map(|o| o.payload).collect()).unwrap()
+        String::from_utf8(sent.into_iter().flat_map(|o| if let Outgoing::Types { bytes, .. } = o { bytes } else { vec![] }).collect()).unwrap()
     }
 
     fn event(&mut self, e: PlatformInput) {
@@ -173,14 +167,17 @@ impl Desk {
     }
 }
 
-fn snapshot_of(cols: u16, rows: u16, bytes: &[u8]) -> Vec<u8> {
+fn grid(cols: u16, rows: u16) -> Grid {
+    Grid { cols, rows, width: cols * 16, height: rows * 32 }
+}
+
+fn snapshot_of(cols: u16, rows: u16, bytes: &[u8]) -> InTerminal {
     let mut t = Terminal::new(cols, rows).unwrap();
     snapshot::limits(&mut t);
     t.set_dec_mode(2027, true);
     t.resize(cols, rows, 16, 32).unwrap();
     t.write(bytes);
-    let meta = SnapshotMeta { format: GHOSTSNP.into(), cols: cols.into(), rows: rows.into(), ..Default::default() };
-    snapshot::pack(&meta, &t.snapshot().unwrap())
+    InTerminal::Picture { grid: grid(cols, rows), format: SnapshotFormat::Ghostty, bytes: t.snapshot().unwrap() }
 }
 
 struct Picture {
@@ -544,36 +541,65 @@ fn clipboard() {
     assert_eq!(d.typed(), "\x1b[200~two\nlines [201~\x1b[201~\r");
 }
 
-/// What puts text in a program's prompt is told apart from what sends it, gives it up or only looks: the
-/// core holds its own messages to an agent while the user writes one.
+/// What the user types is told apart from what the terminal says by itself: only the first says that the user is there.
 #[test]
 fn writing_is_said() {
     let mut d = Desk::new(20, 4, b"\x1b[?1000h\x1b[?1006hhello world");
-    let events = d.events.clone();
-    let said = move || events.take().iter().filter(|e| matches!(e, TerminalEvent::Typed)).count();
-    said();
+    let said = |d: &mut Desk| d.sent.borrow_mut().drain(..).filter_map(|o| if let Outgoing::Types { by_itself, .. } = o { Some(by_itself) } else { None }).collect::<Vec<_>>();
     d.cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("from elsewhere".into())));
-    for keys in ["a>a", "space> ", "ctrl-w", "backspace", "left", "cmd-backspace", "cmd-v"] {
+    for keys in ["a>a", "space> ", "ctrl-w", "backspace", "left", "cmd-backspace", "cmd-v", "enter", "escape"] {
         d.key(keys);
-        assert!(!d.typed().is_empty(), "{keys}");
-        assert_eq!(said(), 1, "{keys}");
+        assert_eq!(said(&mut d), [false], "{keys}");
     }
     d.with(|v, window, cx| v.replace_text_in_range(None, "日本", window, cx));
-    assert_eq!((d.typed().as_str(), said()), ("日本", 1), "what an input method commits");
-    for keys in ["enter", "shift-enter", "escape"] {
-        d.key(keys);
-        assert!(!d.typed().is_empty(), "{keys}");
-        assert_eq!(said(), 0, "{keys}");
-    }
+    assert_eq!(said(&mut d), [false], "what an input method commits");
     d.down(MouseButton::Left, (1.0, 0.0), Modifiers::none(), 1);
     d.up(MouseButton::Left, (1.0, 0.0), Modifiers::none());
-    assert!(!d.typed().is_empty(), "the program hears the mouse");
+    d.wheel(1.0);
+    assert_eq!(said(&mut d), [true; 3], "the program hears the mouse");
+    d.output("\x1b[?1000l\x1b[?1049h");
+    d.wheel(1.0);
+    assert_eq!(said(&mut d), [true], "a wheel that turns into arrow keys");
     d.with(|v, window, cx| v.replace_and_mark_text_in_range(None, "に", None, window, cx));
     d.with(|v, _, cx| v.set_visible(false, cx));
     d.cx.advance_clock(HIDDEN_DETACH);
     d.cx.run_until_parked();
     d.with(|v, _, cx| v.paste_text("lost", false, cx));
-    assert_eq!((d.typed().as_str(), said()), ("", 0), "nothing got there");
+    assert!(said(&mut d).is_empty(), "nothing got there");
+}
+
+/// Typed text that never got to the program is told, and a link that is lost loses nothing of what is shown.
+#[test]
+fn a_lost_link_leaves_the_picture_and_says_what_was_lost() {
+    let mut d = Desk::new(20, 4, b"$ ");
+    d.output("before");
+    d.events.borrow_mut().clear();
+    d.with(|v, _, cx| v.link_lost(cx));
+    d.key("a>a");
+    assert_eq!(d.typed(), "");
+    d.hears(InTerminal::NotTyped { bytes: 3, is_refused: false });
+    d.hears(InTerminal::On { is_new: false, takes: true, grid: grid(20, 4) });
+    d.output(" after");
+    d.key("a>a");
+    assert_eq!(d.typed(), "a");
+    assert!(d.with(|v, _, _| v.terminal().unwrap().plain_text().unwrap().starts_with(b"$ before after")));
+    use TerminalEvent::{NotTyped, StateChanged};
+    assert_eq!(*d.events.borrow(), [StateChanged(StreamState::Attaching), NotTyped { bytes: 3, is_refused: false }, StateChanged(StreamState::Live)]);
+
+    // its program ends, and another one starts: looked for at once, or, off screen, when it is seen
+    for seen in [true, false] {
+        d.hears(InTerminal::Gone(Refusal::new(ErrorCode::Gone, "It is over.")));
+        if !seen {
+            d.with(|v, _, cx| v.set_visible(false, cx));
+        }
+        d.sent.borrow_mut().clear();
+        d.with(|v, _, cx| v.attach_again(cx));
+        assert_eq!(d.sent.borrow().contains(&Outgoing::Attach), seen);
+        d.with(|v, _, cx| v.set_visible(true, cx));
+        d.is_on();
+        d.snapshot(20, 4, b"new");
+        assert_eq!(d.with(|v, _, _| v.state()), StreamState::Live);
+    }
 }
 
 /// An input method's composition is drawn, not sent; what it commits is.
@@ -639,16 +665,16 @@ fn a_paste_waits_for_the_new_copy() {
     d.cx.advance_clock(HIDDEN_DETACH);
     d.cx.run_until_parked();
     d.with(|v, _, cx| v.set_visible(true, cx));
-    d.answer();
+    d.is_on();
     d.draw();
-    assert_eq!(d.with(|v, _, _| (v.state(), v.channel(), v.terminal().is_some())), (StreamState::Attaching, 3, true));
+    assert_eq!(d.with(|v, _, _| (v.state(), v.terminal().is_some())), (StreamState::Attaching, true));
     let text = "rm -rf x\nls";
     d.with(|v, _, cx| v.paste_text(text, false, cx));
     d.key("a>a");
     assert_eq!(d.typed(), "", "not encoded for the terminal before");
-    let payload = snapshot_of(20, 4, b"\x1b[?2004h$ ");
+    let picture = snapshot_of(20, 4, b"\x1b[?2004h$ ");
     d.with(|v, _, cx| {
-        assert!(v.on_frame(&Frame { channel: 3, kind: Kind::Snapshot as u8, payload: &payload }, cx));
+        v.hears(picture, cx);
         v.paste_text(text, false, cx); // before anything is drawn
     });
     assert_eq!(d.typed(), "\x1b[200~rm -rf x\nls\x1b[201~");
@@ -661,20 +687,16 @@ fn a_dropped_view_detaches() {
     let sent = d.sent.clone();
     let other = d.cx.update_window(d.window.into(), |_, window, cx| {
         cx.new(|cx| {
-            let mut v = TerminalView::new(8, TerminalOptions::default(), move |o| sent.borrow_mut().push(o), window, cx).unwrap();
+            let mut v = TerminalView::new(TabId::here(8), TerminalOptions::default(), move |o| sent.borrow_mut().push(o), window, cx).unwrap();
             v.set_visible(true, cx);
             v
         })
     });
     let other = other.unwrap();
-    let id = d.messages("term.attach").pop().unwrap()["id"].clone();
-    let answer = serde_json::json!({"type": "term.attached", "id": id, "tab_id": 8, "channel": 5}).to_string();
-    d.cx.update(|cx| other.update(cx, |v, cx| assert!(v.on_json(&answer, cx))));
-    assert!(d.messages("term.detach").is_empty());
+    assert_eq!(d.sent.borrow_mut().drain(..).collect::<Vec<_>>(), [Outgoing::Attach]);
     drop(other);
     d.with(|_, _, _| {}); // the app lets go of it after an update
-    let detached = d.messages("term.detach");
-    assert_eq!(detached.iter().map(|m| m["channel"].as_u64()).collect::<Vec<_>>(), [Some(5)]);
+    assert_eq!(*d.sent.borrow(), [Outgoing::Detach]);
 }
 
 #[test]
@@ -805,8 +827,8 @@ fn a_drag_ends_with_the_focus() {
         {
             // before the core hears of the focus, which it tells the program
             let sent = d.sent.borrow();
-            let place = |kind| sent.iter().position(|o| o.kind == kind);
-            assert!(place(Kind::Focus).is_none_or(|focus| place(Kind::Data).unwrap() < focus));
+            let released = sent.iter().position(|o| matches!(o, Outgoing::Types { .. })).unwrap();
+            assert!(sent.iter().position(|o| *o == Outgoing::Focus(false)).is_none_or(|focus| released < focus));
         }
         assert_eq!(d.typed(), "\x1b[<0;5;1m", "where it was last");
         // back, with the button up or still down: no drag
@@ -940,7 +962,7 @@ fn files_are_looked_for_in_the_background() {
     // the next cell of the same, and output elsewhere: known
     let e = hover(&d, 2.0);
     assert_eq!(now(&mut d, vec![e]), Some(file.clone()));
-    d.with(|v, _, cx| assert!(v.on_frame(&Frame { channel: 3, kind: Kind::Data as u8, payload: b"\r\nmore" }, cx)));
+    d.hears(InTerminal::Bytes(b"\r\nmore".to_vec()));
     assert_eq!(now(&mut d, vec![]), Some(file.clone()));
     let e = click(&d, MouseButton::Left, cmd, 2.0);
     now(&mut d, e);
@@ -1085,11 +1107,7 @@ fn a_copy_shines_unless_motion_is_reduced() {
 #[test]
 fn the_grid_follows_the_pane() {
     let mut d = Desk::new(40, 10, b"");
-    let sizes = |d: &mut Desk| -> Vec<(u64, u64)> {
-        let asked = d.messages("term.resize");
-        d.sent.borrow_mut().clear();
-        asked.iter().map(|m| (m["cols"].as_u64().unwrap(), m["rows"].as_u64().unwrap())).collect()
-    };
+    let sizes = |d: &mut Desk| -> Vec<(u16, u16)> { d.sent.borrow_mut().drain(..).filter_map(|o| if let Outgoing::Fits(grid) = o { Some((grid.cols, grid.rows)) } else { None }).collect() };
     let bigger = |d: &mut Desk, points: f32| {
         let font = TermFont { family: "Menlo".into(), fallbacks: vec![], size: px(points), ..TermFont::default() };
         d.with(|v, _, cx| v.set_font(font, cx));
@@ -1157,7 +1175,7 @@ fn scrolling_output_stays_within_a_frame() {
             let took =
                 d.cx.update_window(d.window.into(), |_, window, cx| {
                     let (start, cpu) = (Instant::now(), time_budget::ran());
-                    view.update(cx, |v, cx| v.on_frame(&Frame { channel: 3, kind: Kind::Data as u8, payload: bytes.as_bytes() }, cx));
+                    view.update(cx, |v, cx| v.hears(InTerminal::Bytes(bytes.into_bytes()), cx));
                     window.draw(cx).clear(cx);
                     (time_budget::ran() - cpu, start.elapsed())
                 })
@@ -1165,12 +1183,12 @@ fn scrolling_output_stays_within_a_frame() {
             d.cx.run_until_parked();
             // what the terminal left for the next frame, as it does when this one took long (on a busy machine):
             // drawn before there is more, or lines go by that nobody sees
-            let read = |d: &Desk| d.sent.borrow().iter().filter(|o| o.kind == Kind::Credit).map(|o| u32::from_le_bytes(o.payload[..].try_into().unwrap())).sum::<u32>();
-            while read(&d) < bytes.len() as u32 {
-                let before = read(&d);
+            let unread = |d: &mut Desk| d.with(|v, _, _| v.stream().unread());
+            while unread(&mut d) > 0 {
+                let before = unread(&mut d);
                 d.with(|_, _, cx| cx.notify()); // (the next frame's)
                 d.draw();
-                assert!(read(&d) > before, "a frame reads some of it");
+                assert!(unread(&mut d) < before, "a frame reads some of it");
             }
             d.sent.borrow_mut().clear();
             let shaped = d.with(|v, _, _| v.stats().prepared) - shaped;

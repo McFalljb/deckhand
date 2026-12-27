@@ -1206,7 +1206,6 @@ answer.same = "gone: it told whether to send the list again, which nobody asks n
 answer."entries.ignored" = "entries.git"
 [delete_path]
 args.path = "paths"
-args.undoable = "gone: whatever goes to the Trash can be put back: each has its `trash` id"
 answer.restore_ids = "trashed.trash"
 answer.restore = "trashed"
 answer."restore.id" = "trashed.trash"

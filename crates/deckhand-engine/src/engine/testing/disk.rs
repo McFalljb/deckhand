@@ -181,6 +181,10 @@ impl Disk {
     pub fn passes_files(&self, does: bool) {
         self.tree.borrow_mut().passes_files = does;
     }
+    /// Whether unlisted agent folders are told by their files, as on this machine.
+    pub fn marks_folders(&self, does: bool) {
+        self.tree.borrow_mut().marks_folders = does;
+    }
     /// What is trashed goes by the system, and not into a folder as on Linux. `says`: whether it tells where it put something.
     pub fn has_the_systems_trash(&self, says: bool) {
         self.tree.borrow_mut().trash = Trashes::Systems { says };

@@ -13,7 +13,6 @@
 //! - A disk of a Mac takes only names that are text.
 //! - A Mac's `realpath` goes through a file: `file/.` is the file, though nobody can open it so. A link like that beside an agent's
 //!   sign-in counts as one there, which is only stricter. The made-up disk is told to do the same, and by itself does as Linux.
-//! - An account of an agent's that nobody listed is told by the files in it on this machine alone.
 //! - Room, other disks and what a power cut leaves: this shows nothing of them. Those are the made-up disk's word, and
 //!   [`super::harms`] has the first two.
 
@@ -220,6 +219,7 @@ fn history(all: &History, reached: &mut Reached) -> Result<(), TestCaseError> {
     }
     disk.locked(locked(root));
     disk.passes_files(cfg!(target_vendor = "apple"));
+    disk.marks_folders(true);
     let steps = Steps::default();
     let (on_disk, on_system) = (|| Box::new(disk.files()) as Box<dyn Files>, || Box::new(real(&root.join("home/ada"), &steps)) as Box<dyn Files>);
     let (mut made, mut system) = (Side::new("/".as_ref(), &on_disk), Side::new(root, &on_system));

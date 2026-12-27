@@ -323,15 +323,25 @@ impl Credentials {
     /// Whether `path`, as it is written, is an agent's or Deckhand's sign-in, or private to an agent. A path
     /// that isn't absolute is.
     pub fn is_credential(&self, path: &Path) -> bool {
-        self.is_one(path, false)
+        self.is_one(None, path, false)
     }
 
     /// The same of something that is known to be a file.
     pub fn is_credential_file(&self, path: &Path) -> bool {
-        self.is_one(path, true)
+        self.is_one(None, path, true)
     }
 
-    fn is_one(&self, path: &Path, is_file: bool) -> bool {
+    /// The same on a disk that somebody made up, checking unlisted agent folders there as well.
+    pub fn is_credential_on(&self, disk: &dyn Sees, path: &Path) -> bool {
+        self.is_one(Some(disk), path, false)
+    }
+
+    /// The same of something that is known to be a file, on a disk that somebody made up.
+    pub fn is_credential_file_on(&self, disk: &dyn Sees, path: &Path) -> bool {
+        self.is_one(Some(disk), path, true)
+    }
+
+    fn is_one(&self, disk: Option<&dyn Sees>, path: &Path, is_file: bool) -> bool {
         let path = clean(path);
         if !path.is_absolute() {
             return true;
@@ -343,7 +353,7 @@ impl Credentials {
         }
         self.secrets.iter().any(|secret| is_in_or_at(&whole, secret))
             || self.homes.iter().any(|home| under(&whole, &home.dir).is_some_and(|rel| !home.agent.shows(rel, is_file)))
-            || self.is_in_marked_folder(&path, &whole, is_file)
+            || self.is_in_marked_folder(disk, &path, &whole, is_file)
     }
 
     /// Whether `folder` is the user's home folder or above it: far more than a project is there.
@@ -370,7 +380,7 @@ impl Credentials {
     pub fn refuses(&self, path: &Path) -> bool {
         let about = path.metadata().ok();
         let is_file = about.as_ref().is_some_and(Metadata::is_file);
-        self.is_one(path, is_file) || path.canonicalize().is_ok_and(|real| self.is_one(&real, is_file)) || about.is_some_and(|file| self.is_sign_in(Id::from(&file)))
+        self.is_one(None, path, is_file) || path.canonicalize().is_ok_and(|real| self.is_one(None, &real, is_file)) || about.is_some_and(|file| self.is_sign_in(Id::from(&file)))
     }
 
     /// Whether `path` is a key, a keychain or in a folder of secrets under the home folder. For what shows a
@@ -408,6 +418,10 @@ impl Credentials {
     pub fn class(&self, path: &Path) -> SignIn {
         if self.is_credential(path) { SignIn::Is } else { self.class_of_no_sign_in(path) }
     }
+    /// The same on a disk that somebody made up.
+    pub fn class_on(&self, disk: &dyn Sees, path: &Path) -> SignIn {
+        if self.is_credential_on(disk, path) { SignIn::Is } else { self.class_of_no_sign_in(path) }
+    }
     pub fn class_of_no_sign_in(&self, path: &Path) -> SignIn {
         match () {
             () if self.is_private(path) => SignIn::Private,
@@ -417,21 +431,24 @@ impl Credentials {
     }
 
     /// An account that nobody listed is told by its files: a copy of an agent's folder in a backup.
-    fn is_in_marked_folder(&self, path: &Path, whole: &str, is_file: bool) -> bool {
+    fn is_in_marked_folder(&self, disk: Option<&dyn Sees>, path: &Path, whole: &str, is_file: bool) -> bool {
         for dir in path.ancestors().skip(1) {
             let at = lower(dir);
             if is_at_or_above(&at, &self.user) {
                 return false;
             }
             // `~/.claude.json` is in a home folder, and that is no account
-            if !is_a_home(dir) && self.marks(dir).iter().any(|agent| under(whole, &at).is_some_and(|rel| !agent.shows(rel, is_file))) {
+            if !is_a_home(dir) && self.marks(disk, dir).iter().any(|agent| under(whole, &at).is_some_and(|rel| !agent.shows(rel, is_file))) {
                 return true;
             }
         }
         false
     }
 
-    fn marks(&self, dir: &Path) -> Arc<[Agent]> {
+    fn marks(&self, disk: Option<&dyn Sees>, dir: &Path) -> Arc<[Agent]> {
+        let Some(disk) = disk.or_else(|| self.is_here.then_some(&ThisMachine as &dyn Sees)) else {
+            return Arc::from([]);
+        };
         // (a panic elsewhere can't leave the map half written)
         let kept = || self.marks.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(known) = kept().get(dir) {
@@ -440,7 +457,7 @@ impl Credentials {
         // (one that is known has rules of its own: Pi's has an `auth.json` and `sessions`, too. Those are for the one that Pi uses)
         let at = lower(dir);
         let is_known = || self.homes.iter().any(|home| home.dir == at) && !self.left_by_pi.contains(&at);
-        let is_one = |agent: &Agent| self.is_here && agent.is_told_by(&ThisMachine, dir) && !(*agent == Agent::Codex && is_known());
+        let is_one = |agent: &Agent| agent.is_told_by(disk, dir) && !(*agent == Agent::Codex && is_known());
         let found: Arc<[Agent]> = [Agent::Claude, Agent::Codex, Agent::Antigravity].into_iter().filter(is_one).collect();
         let mut kept = kept();
         if kept.len() < MARKS_KEPT {

@@ -35,6 +35,8 @@ pub(super) struct Tree {
     pub locked: Locked,
     /// `realpath` goes on from what is no folder, as a Mac's does: `file/.` is the file. (Nobody can open it by that name.)
     pub passes_files: bool,
+    /// Whether unlisted agent folders are told by their files, as on this machine (`same.rs`).
+    pub marks_folders: bool,
     pub trash: Trashes,
     /// Files with another text, and folders with other names, than the disk was given.
     pub unsynced: BTreeSet<u64>,
@@ -96,6 +98,7 @@ impl Tree {
             respells: true,
             locked: Locked::default(),
             passes_files: false,
+            marks_folders: false,
             trash: Trashes::Folder,
             unsynced: BTreeSet::new(),
             syncs: vec![],
@@ -207,7 +210,13 @@ impl Tree {
         let about = &self.nodes[&node].about;
         // (of a link, what it leads to)
         let is_file = about.kind == Kind::File || about.link.is_some() && self.file(path).is_some();
-        let is_ones = |path: &Path| if is_file { self.credentials.is_credential_file(path) } else { self.credentials.is_credential(path) };
+        let credentials = self.credentials.clone();
+        let is_ones = |path: &Path| match (self.marks_folders, is_file) {
+            (true, true) => credentials.is_credential_file_on(self, path),
+            (true, false) => credentials.is_credential_on(self, path),
+            (false, true) => credentials.is_credential_file(path),
+            (false, false) => credentials.is_credential(path),
+        };
         let is_one = |path: &Path, node| is_ones(path) || self.is_sign_in(node);
         let is_ones_name = || self.real(path).is_some_and(|real| is_ones(&real));
         let leads = || about.link.is_some() && (is_ones_name() || self.walk(path, true, false).is_ok_and(|(_, node)| self.is_sign_in(node)));
@@ -354,11 +363,13 @@ impl Tree {
         node == folder || matches!(&self.nodes[&folder].holds, Holds::Folder { names, .. } if names.values().any(|inner| self.is_in(node, *inner)))
     }
     pub fn open_file(&self, path: &Path, follows: bool) -> Result<(PathBuf, u64), ReadError> {
-        if self.credentials.is_credential_file(path) {
+        let credentials = self.credentials.clone();
+        let is_one = |path: &Path| if self.marks_folders { credentials.is_credential_file_on(self, path) } else { credentials.is_credential_file(path) };
+        if is_one(path) {
             return Err(ReadError::Credential);
         }
         let (real, node) = self.open_any(path, follows)?;
-        if self.credentials.is_credential_file(&real) { Err(ReadError::Credential) } else { Ok((real, node)) }
+        if is_one(&real) { Err(ReadError::Credential) } else { Ok((real, node)) }
     }
     pub fn open_chat(&self, path: &Path, root: &Path) -> Result<(PathBuf, u64), ReadError> {
         let (real, node) = self.open_any(path, false)?;

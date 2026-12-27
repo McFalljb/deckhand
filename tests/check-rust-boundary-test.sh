@@ -52,7 +52,7 @@ refuses() { # WHAT, what is said of it, as `rule: the first words`, or nothing
 small_core
 refuses "nothing wrong" ""
 while IFS=@ read -r file code said; do
-  small_core; mkdir -p "$core/${file%/*}"; echo "$code" >> "$core/$file"
+  small_core; mkdir -p "$core/${file%/*}"; echo "${code//\\n/$'\n'}" >> "$core/$file"
   refuses "$code in $file" "$said"
 done <<'ROWS'
 docs/mod.rs@fn f(cx: &mut Cx<'_>) { crate::sessions::close(cx) }@domains: docs uses sessions
@@ -94,6 +94,8 @@ docs/text.rs@impl engine::Handle<Docs> for desk::TabClose {}@handlers: TabClose 
 docs/text.rs@use desk::TabClose as It; impl Handle<Docs> for It {}@handlers: TabClose is handled here
 engine/mod.rs@stubs! { Own; files: DocSave; }@handlers: DocSave is handled here
 docs/text.rs@impl Handle<Docs> for DocSave {} impl Unasked for TabClose {}@
+../../deckhand-settings/src/limits.rs@deckhand_engine::limits! {\n    /// Of these.\n    RULES_MAX: usize = 2, Wire Refuse;\n}@limits: no test is named for RULES_MAX
+engine/../limits.rs@limits! {\n    A_MAX: usize = 2, Wire Refuse;\n}\nconst _: fn(Which) -> fn() = |of| match of { W::A_MAX => full };@
 docs/text.rs@use deckhand_files::{system::git as it, save::Saved};@files: deckhand_files::system::git may reach files or programs
 docs/text.rs@use deckhand_files::program::{Ran, act};@files: deckhand_files::program::act may reach files or programs
 docs/text.rs@use deckhand_files::save::{self, Why}; fn f() { save::save(it); save::save(it) }@files: deckhand_files::save::save may reach files or programs

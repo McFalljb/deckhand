@@ -5,6 +5,7 @@
 
 #[cfg(test)]
 mod engine;
+mod limits;
 mod settings;
 
 #[cfg(not(test))]
@@ -12,5 +13,5 @@ use deckhand_engine::engine;
 #[cfg(test)]
 use deckhand_engine::engine::testing::probe;
 #[allow(unused_imports, reason = "the same paths as in every package of the core")]
-use deckhand_engine::{limits, model, views};
+use deckhand_engine::{model, views};
 pub use settings::*;

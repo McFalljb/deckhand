@@ -394,11 +394,10 @@ fn whether_the_system_is_light_now_goes_before_what_a_later_version_wrote() {
 
 /// Whoever adds a limit names the test that shows what happens when it is full, each package its own.
 /// (`scripts/check-rust-domains.py` wants every one of them named.)
-const _: fn(crate::limits::Which) -> Option<fn()> = |of| {
+const _: fn(crate::limits::Which) -> fn() = |of| {
     use crate::limits::Which as W;
-    Some(match of {
+    match of {
         W::CLOSE_RULES_MAX => only_so_many_harnesses_have_a_rule_of_their_own,
         W::CONTROL_TOKENS_MAX => control::only_so_many_control_tokens_are_good_at_once,
-        _ => return None,
-    })
+    }
 };

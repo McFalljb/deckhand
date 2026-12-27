@@ -249,16 +249,16 @@ def check_keys(source):
 
 
 def check_limits():
-    file = CRATES / "deckhand-engine/src/limits.rs"
-    if not file.exists():  # (a tree of the test's)
-        return
-    listed = re.search(r"^limits! \{(.*?)^\}", file.read_text(encoding="utf-8"), re.S | re.M)[1]
-    names = re.findall(r"^\s*([A-Z][A-Z0-9_]*):", listed, re.M)
-    assert len(names) > 50, "the list in limits.rs isn't written as this reads it"
-    shown = {name for root in (*SPLIT, CORE) for it in root.rglob("*.rs") for name in re.findall(r"\bW::([A-Z][A-Z0-9_]*)", it.read_text(encoding="utf-8"))}
-    for name in names:
-        if name not in shown:
-            fail("limits", file, f"no test is named for `{name}`", "Write one that shows it full, and name it as `W::...` in the proofs of its package.")
+    for root in (*SPLIT, CORE):
+        if not (file := root / "limits.rs").exists():
+            continue
+        listed = re.search(r"^(?:\w+::)?limits! \{(.*?)^\}", file.read_text(encoding="utf-8"), re.S | re.M)
+        names = re.findall(r"^\s*([A-Z][A-Z0-9_]*):", listed[1], re.M) if listed else []
+        assert names, f"the list in {file} isn't written as this reads it"
+        shown = {name for it in root.rglob("*.rs") for name in re.findall(r"\bW::([A-Z][A-Z0-9_]*)", it.read_text(encoding="utf-8"))}
+        for name in names:
+            if name not in shown:
+                fail("limits", file, f"no test is named for `{name}`", "Write one that shows it full, and name it as `W::...` in the proofs of its package.")
 
 
 def is_pure(path):

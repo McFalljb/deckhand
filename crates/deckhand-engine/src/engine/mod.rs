@@ -226,17 +226,21 @@ impl Core {
     pub fn start(io: Box<dyn Io>, setup: Setup, domains: &'static Domains) -> Result<Self, String> {
         let (mut core, may_lack) = Self::open(io, setup, domains)?;
         core.first_units(may_lack).map_err(|Broken| "a part of Deckhand can't start from what is in its store")?;
-        // Whoever asked before can come back to hear what became of it. If that is too much, the first go: those of which nobody
-        // can tell anyway, and then as they were sent. (In which order they were answered, the store doesn't know.)
-        let until = core.io.now().mono.after(CLIENT_WAIT);
-        let mut before: Vec<_> = core.model.engine.requests.iter().collect();
-        before.sort_by_key(|(_, record)| !record.nobody_can_tell());
-        for (id, record) in before {
-            core.clients.0.entry(id.client).or_insert_with(|| Client::from_before(record.by.clone(), id.epoch, until)).keep_from_before(*id);
-        }
-        core.forget_too_many().and_then(|()| core.let_go_of_too_many()).expect("its rows are its own");
+        core.restore_clients();
         core.look_whether_it_rests();
         Ok(core)
+    }
+
+    fn restore_clients(&mut self) {
+        // Whoever asked before can come back to hear what became of it. If that is too much, the first go: those of which nobody
+        // can tell anyway, and then as they were sent. (In which order they were answered, the store doesn't know.)
+        let until = self.io.now().mono.after(CLIENT_WAIT);
+        let mut before: Vec<_> = self.model.engine.requests.iter().collect();
+        before.sort_by_key(|(_, record)| !record.nobody_can_tell());
+        for (id, record) in before {
+            self.clients.0.entry(id.client).or_insert_with(|| Client::from_before(record.by.clone(), id.epoch, until)).keep_from_before(*id);
+        }
+        self.forget_too_many().and_then(|()| self.let_go_of_too_many()).expect("its rows are its own");
     }
 
     /// Opens a store without starting domains, watchers or workers: for an offline import that drives domain entry points through [`Core::try_unit`].
@@ -244,6 +248,7 @@ impl Core {
         let (mut core, may_lack) = Self::open(io, setup, domains)?;
         core.news(None, |cx| begin_run(cx, may_lack)).map_err(|Broken| "the store could not be opened")?;
         (core.life, core.events) = (Life::of(core.io.random()), Events::of(core.run()));
+        core.restore_clients();
         Ok(core)
     }
 

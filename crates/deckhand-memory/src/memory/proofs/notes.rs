@@ -685,3 +685,26 @@ fn bulk_brings_ten_thousand_notes_with_checks() {
     assert_eq!(added, 10_000);
     assert_eq!(desk.model()[Memory].notes.len(), 10_000);
 }
+
+#[test]
+fn forgetting_an_original_requires_rights_to_every_changed_copy() {
+    for moved in [false, true] {
+        let (mut desk, mut window) = a_desk();
+        let mut agent = an_agent_there(&mut desk);
+        let original = does(&mut desk, &mut agent, new("The original.")).unwrap().note;
+        let owner = row(&desk, &original.note).owner;
+        desk.tries(|cx| brings_note(cx, &original.note, a_note(owner, "Another version."))).unwrap();
+        let copy = named(&desk, "Another version.");
+        if moved {
+            does(&mut desk, &mut window, MemoryMove { note: copy, owner: of_project(OTHER) }).unwrap();
+        } else {
+            does(&mut desk, &mut window, MemoryLock { note: copy, locked: true }).unwrap();
+        }
+        let before = texts(&desk);
+        assert!(does(&mut desk, &mut agent, forget(original.clone())).is_err());
+        assert_eq!(texts(&desk), before);
+        assert_eq!(forgotten(desk.model()).unwrap().count(), 0);
+        does(&mut desk, &mut window, forget(original)).unwrap();
+        assert!(texts(&desk).is_empty());
+    }
+}

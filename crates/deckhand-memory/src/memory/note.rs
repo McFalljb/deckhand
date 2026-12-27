@@ -27,7 +27,7 @@ use sha2::Digest;
 use super::{
     Act, Chat, Memory, Owner, Row, Sees, SignIn, Those, What, Whose, asked,
     close::Runs,
-    forget::{Prints, changed_note_id, folded, forgets, may_be_saved},
+    forget::{Prints, changed_note_id, folded, forgets, is_derived_from, may_be_saved},
     own_project,
     scan::{a_text, an_error},
     timeline, unasked,
@@ -592,10 +592,27 @@ impl Handle<Memory> for MemoryNote {
         answers(cx, action, &id, note)
     }
 }
+// A copy can have been locked, moved, or changed again. Check the whole cascade before writing anything.
+fn may_forget_copies(model: &Model, sees: &Sees, id: &NoteId) -> Result<(), Refusal> {
+    let mut pending = vec![id];
+    let mut checked = BTreeSet::from([id]);
+    while let Some(parent) = pending.pop() {
+        for (child, note) in model[Memory].notes.iter() {
+            if is_derived_from(child, parent) && checked.insert(child) {
+                if !note.may(sees, Act::See) {
+                    return Err(Refusal::new(ErrorCode::UserOnly, "Only the user can forget this note and all its copies."));
+                }
+                note.may_change(sees)?;
+                pending.push(child);
+            }
+        }
+    }
+    Ok(())
+}
 impl Handle<Memory> for MemoryForget {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about::<Self>(cx, Is::Shared, |sees| match &self.what {
-            NoteOrEntry::Note(note) => find(cx.model, sees, note).map(drop),
+            NoteOrEntry::Note(note) => find(cx.model, sees, note).and_then(|_| may_forget_copies(cx.model, sees, &note.note)),
             NoteOrEntry::Entry(entry) => timeline::forget::finds(cx, sees, entry).map(drop),
         })
     }
@@ -607,6 +624,7 @@ impl Handle<Memory> for MemoryForget {
         is_within_the_day(cx)?;
         let (sees, id) = (asked(cx), seen.note.clone());
         let note = find(cx.model, &sees, &seen)?.clone();
+        may_forget_copies(cx.model, &sees, &id)?;
         // (they stay: nobody has said that these are to be forgotten, too)
         let reaches = |its: &Owner| its.is_for(&note.owner) || note.owner.is_for(its);
         let same = notes(cx.model, &sees)?.filter(|(its, it)| **its != id && reaches(&it.owner) && folded(&it.text) == folded(&note.text));
@@ -693,7 +711,11 @@ fn replaced<'a>(id: ChangeId, cx: &'a Cx<'_>, sees: &Sees) -> Result<&'a Replace
     if ends().next().is_none() {
         return Err(Refusal::new(ErrorCode::Gone, "This note isn't there any more, so nothing was undone. If another one says the same, have that forgotten."));
     }
-    ends().try_for_each(|note| note.may_change(sees)).map(|()| it)
+    ends().try_for_each(|note| note.may_change(sees))?;
+    if it.was_forgotten {
+        may_forget_copies(cx.model, sees, &it.note)?;
+    }
+    Ok(it)
 }
 /// The ledger has this done, for whoever undoes a change of a note there.
 impl Handle<Memory> for MemoryUndo {

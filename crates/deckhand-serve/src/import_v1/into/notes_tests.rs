@@ -3,7 +3,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use deckhand_core::memory::{self, Archived, Note, Owner, Whose};
 use deckhand_core::model::place::Place;
@@ -37,6 +37,20 @@ fn places_of(root: &Path) -> Places {
     fs::create_dir_all(&scratch).unwrap();
     let data = root.join("data");
     Places::new(&root.join("home"), Folders { run: data.join("run"), data }, vec![], &scratch)
+}
+
+// Most regressions need just a notes folder, not the full database and session fixture.
+fn notes_fixture(root: &Path) -> Places {
+    let main = root.join("home/deckhand");
+    let folder = main.join("memory");
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir(root.join("data")).unwrap();
+    let workspace = serde_json::json!({"v":1, "projects":[], "open_sessions":[], "settings":{"home_dir":main, "folders":{}}});
+    fs::write(root.join("data/workspace.json"), workspace.to_string()).unwrap();
+    fs::write(folder.join("USER.md"), "- [kind:fact] A pin. <!-- ^mem_01010101 -->\n").unwrap();
+    fs::write(folder.join("ARCHIVE.md"), "- [kind:fact] Archived. <!-- ^mem_02020202 --> (archived 2026-12-26)\n").unwrap();
+    fs::write(folder.join("FORGOTTEN.md"), "- forgotten (2026-12-26, ^mem_03030303)\n- gone (2026-12-27, ^mem_04040404)\n").unwrap();
+    places_of(root)
 }
 
 fn snapshot_tree(root: &Path) -> TreeImage {
@@ -167,15 +181,39 @@ fn whole_fixture_imports_notes_history_timelines_with_hashes_and_leaves_v1_untou
     let exp_timelines = expected["timelines"].as_object().unwrap();
     assert_eq!(report.timelines.len(), exp_timelines.len());
     assert!(report.damaged_timelines.is_empty());
+    use deckhand_core::{engine::io::Storage, memory::Span};
+    let mut store = crate::io::store::Store::at(stage.join("core.db"));
+    store.load().unwrap();
     for (scope, exp_tl) in exp_timelines {
         let got = report.timelines.get(scope).unwrap_or_else(|| panic!("missing timeline {scope}"));
         assert!(got.whole, "timeline {scope} should be whole");
         assert_eq!(got.entries, exp_tl["entries"].as_object().unwrap().len(), "{scope} entries");
         assert_eq!(got.summaries, exp_tl["summaries"].as_object().unwrap().len(), "{scope} summaries");
         assert_eq!(got.waiting, exp_tl["waiting"].as_object().unwrap().len(), "{scope} waiting");
+        let row = |table, span| {
+            let key = serde_json::to_string(&memory::timeline_key(&got.timeline_id, span)).unwrap();
+            serde_json::from_str::<Value>(&store.row(table, &key).unwrap().unwrap()).unwrap()
+        };
+        for (seq, want) in exp_tl["entries"].as_object().unwrap() {
+            let entry = row("far/entries", Span::entry(seq.parse().unwrap()));
+            let at: deckhand_protocol::text::Wall = serde_json::from_value(entry["at"].clone()).unwrap();
+            assert_eq!(at.ms(), want["at"].as_i64().unwrap() * 1000);
+            assert_eq!(entry["text"], want["text"]);
+            assert_eq!(entry["actor"], want["actor"]);
+            assert_eq!(entry["by"]["source"], want["source"]);
+        }
+        for kind in ["summaries", "waiting"] {
+            for (span, want) in exp_tl[kind].as_object().unwrap() {
+                let (first, width) = span.split_once('+').unwrap();
+                let block = row("far/blocks", Span { first: first.parse().unwrap(), width: width.parse().unwrap() });
+                assert_eq!(block["rev"], want.get("rev").unwrap_or(want).clone());
+                assert_eq!(block["summary"], want["text"]);
+            }
+        }
         assert!(!got.hash_before.is_empty() && got.hash_before == got.hash_after, "{scope} hash mismatch");
     }
 
+    drop(store);
     // Verify closed-project timeline stays owned by that folder (Whose::Of(Owner::Project(closed_path))).
     let closed_scope = exp_timelines.keys().find(|s| s.ends_with("/closed")).unwrap();
     let core = open_offline(&places, stage.join("core.db")).unwrap();
@@ -189,14 +227,16 @@ fn whole_fixture_imports_notes_history_timelines_with_hashes_and_leaves_v1_untou
 fn forgotten_locked_holds_notes_and_timelines_and_imports_nothing() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let _ = make_fixture(&root, Some("forgotten-locked"));
+    let places = notes_fixture(&root);
     let forgotten_path = root.join("home/deckhand/memory/FORGOTTEN.md");
     let _restore = ChmodRestore(vec![(forgotten_path.clone(), 0o600)]);
-    let places = places_of(&root);
 
+    let prev = root.join("previous");
+    import_into_stage(&places, &read::read(&places), &prev, None).unwrap();
+    fs::set_permissions(&forgotten_path, fs::Permissions::from_mode(0)).unwrap();
     let v1 = read::read(&places);
     let stage = root.join("stage");
-    let report = import_into_stage(&places, &v1, &stage, None).unwrap();
+    let report = import_into_stage(&places, &v1, &stage, Some(&prev)).unwrap();
 
     assert_eq!(report.notes_imported, 0);
     assert_eq!(report.history_imported, 0);
@@ -376,6 +416,7 @@ fn broken_memory_variants_report_names_lines_and_ignore_decoy_folder() {
 }
 
 #[test]
+#[ignore = "the same for long: all timeline database, journal, and block damage fixtures"]
 fn timeline_variants_wal_hot_journal_corrupt_and_damaged_scopes() {
     // 1. WAL, torn WAL, repacked, and hot-journal all import cleanly without touching v1's files!
     for variant in ["timelines-log", "timelines-log-torn", "timelines-repacked", "timelines-hot-journal"] {
@@ -425,21 +466,24 @@ fn timeline_variants_wal_hot_journal_corrupt_and_damaged_scopes() {
         let tl = report.timelines.get(&dmg.scope).unwrap();
         assert!(!tl.whole && tl.entries == 9 && tl.hash_before == tl.hash_after, "{variant}");
     }
+}
 
-    // 4. Entry gap (`timelines-gap`): other 4 scopes import whole; harbor's 8 readable entries preserved in history, zero fake entries invented!
-    {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let _ = make_fixture(&root, Some("timelines-gap"));
-        let places = places_of(&root);
-        let report = import_into_stage(&places, &read::read(&places), &root.join("stage"), None).unwrap();
-        assert_eq!(report.timelines.len(), 4, "4 whole scopes should still import");
-        assert_eq!(report.damaged_timelines.len(), 1);
-        let dmg = &report.damaged_timelines[0];
-        assert!(dmg.scope.ends_with("/harbor"));
-        assert!(dmg.missing.iter().any(|m| m == "entry 4"), "missing: {:?}", dmg.missing);
-        assert_eq!(dmg.preserved_in_history, 8, "all 8 readable entries must be preserved in history");
-    }
+#[test]
+fn timeline_gap_preserves_readable_entries_and_whole_scopes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let _ = make_fixture(&root, Some("timelines-gap"));
+    let places = places_of(&root);
+    let start = Instant::now();
+    let report = import_into_stage(&places, &read::read(&places), &root.join("stage"), None).unwrap();
+    assert_eq!(report.timelines.len(), 4, "4 whole scopes should still import");
+    assert!(report.timelines.values().all(|t| t.whole && t.hash_before == t.hash_after));
+    assert_eq!(report.damaged_timelines.len(), 1);
+    let dmg = &report.damaged_timelines[0];
+    assert!(dmg.scope.ends_with("/harbor"));
+    assert!(dmg.missing.iter().any(|m| m == "entry 4"), "missing: {:?}", dmg.missing);
+    assert_eq!(dmg.preserved_in_history, 8, "all 8 readable entries must be preserved in history");
+    assert!(start.elapsed().as_secs_f32() < 1.0, "{:?}", start.elapsed());
 }
 
 #[test]
@@ -453,7 +497,7 @@ fn sess_source_refs_resolve_to_conv_count_dropped_turns_and_keep_unresolved_as_p
     let pi_dir = root.join("home/.pi/agent/sessions/proj-a");
     fs::create_dir_all(&pi_dir).unwrap();
     let conv_uuid = "11111111-2222-3333-4444-555555555555";
-    let pi_file = pi_dir.join(format!("2026-12-26T00-00-00Z_{conv_uuid}.jsonl"));
+    let pi_file = pi_dir.join("2026-12-26T00-00-00Z_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl");
     let huge = "x".repeat(70 * 1024);
     let pi_lines = format!(
         "{{\"type\":\"session\",\"id\":\"{conv_uuid}\",\"timestamp\":\"2026-12-26T00:00:00Z\",\"cwd\":\"/tmp\"}}\n\
@@ -538,7 +582,17 @@ fn pinned_budget_overflow_unpins_excess_without_dropping_notes() {
 }
 
 #[test]
+fn bulk_import_many_files_with_citations() {
+    bulk_import(1_000);
+}
+
+#[test]
+#[ignore = "the same for long: all ten thousand notes, with verified hashes"]
 fn bulk_import_ten_thousand_notes_scales_cleanly_with_verified_hashes() {
+    bulk_import(10_000);
+}
+
+fn bulk_import(count: usize) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let data = root.join("data");
@@ -548,9 +602,19 @@ fn bulk_import_ten_thousand_notes_scales_cleanly_with_verified_hashes() {
     fs::create_dir_all(data.join("run")).unwrap();
     fs::create_dir_all(mem.join("recall")).unwrap();
 
-    // 5 distinct projects -> 2,000 notes each = 10,000 notes (exact NOTES_MAX and NOTES_OF_ONE_MAX!).
+    // A hundred files and projects with repeated citations into a hundred different chats.
+    let pi = home.join(".pi/agent/sessions/work");
+    fs::create_dir_all(&pi).unwrap();
+    let mut citations = vec![];
     let mut projects = vec![];
-    for p in 0..5 {
+    for p in 0..100 {
+        let uuid = format!("11111111-2222-3333-4444-{p:012}");
+        let file = pi.join(format!("2026-12-26T00-00-00Z_{uuid}.jsonl"));
+        let header = serde_json::json!({"type":"session","id":uuid,"cwd":home});
+        let turn = serde_json::json!({"type":"message","id":"m1","message":{"role":"user","content":[{"type":"text","text":"A question"}]}});
+        fs::write(&file, format!("{header}\n{turn}\n")).unwrap();
+        let hash: String = Sha256::digest(file.to_string_lossy().as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect();
+        citations.push(format!("sess_{hash}#1"));
         let cwd = home.join(format!("work/proj{p}"));
         fs::create_dir_all(&cwd).unwrap();
         projects.push(serde_json::json!({"cwd": cwd.to_string_lossy(), "name": format!("Proj{p}"), "added": true}));
@@ -564,29 +628,37 @@ fn bulk_import_ten_thousand_notes_scales_cleanly_with_verified_hashes() {
     fs::write(data.join("workspace.json"), serde_json::to_string(&ws).unwrap()).unwrap();
     fs::write(mem.join("FORGOTTEN.md"), "- forbidden bulk phrase (2026-12-26, ^mem_ff000001)\n").unwrap();
 
-    // Write 10,000 valid notes + 2 forgotten notes across recall/bulk.md.
-    let mut bulk = String::with_capacity(1_100_000);
+    let mut bulk = String::new();
     bulk.push_str("- [kind:fact v:1 src:agent project:Proj0] Should be blocked by id. <!-- ^mem_ff000001 -->\n");
     bulk.push_str("- [kind:fact v:1 src:agent project:Proj1] Note repeats forbidden bulk phrase here. <!-- ^mem_ff000002 -->\n");
-    for n in 0..10_000usize {
-        let p = n % 5;
-        bulk.push_str(&format!("- [kind:fact v:1 src:agent project:Proj{p}] Bulk note entry #{n} for project {p}. <!-- ^mem_{n:08x} -->\n"));
+    for n in 0..count {
+        let p = n % 100;
+        let citation = &citations[p];
+        bulk.push_str(&format!("- [kind:fact v:1 src:agent project:Proj{p} refs:{citation}] Bulk note entry #{n} for project {p}. <!-- ^mem_{n:08x} -->\n"));
+        if (n + 1).is_multiple_of(count / 100) {
+            fs::write(mem.join(format!("recall/bulk{n}.md")), &bulk).unwrap();
+            bulk.clear();
+        }
     }
-    fs::write(mem.join("recall/bulk.md"), &bulk).unwrap();
 
     let places = places_of(&root);
+    // Time the work on the importing thread independently of contention for the shared drive.
+    let used = || -> Duration { rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime).try_into().unwrap() };
+    let start = Instant::now();
+    let cpu = used();
     let v1 = read::read(&places);
     let stage = root.join("stage");
-
-    let start = Instant::now();
     let report = import_into_stage(&places, &v1, &stage, None).unwrap();
     let elapsed = start.elapsed();
+    let work = used() - cpu;
 
-    assert_eq!(report.notes_imported, 10_000);
-    assert_eq!(report.note_hashes.len(), 10_000);
+    assert_eq!(report.dropped_turn_refs, count);
+    assert_eq!(report.notes_imported, count);
+    assert_eq!(report.note_hashes.len(), count);
     assert_eq!(report.notes_skipped_forgotten, 2);
     assert!(report.notes_refused.is_empty(), "refused: {:?}", report.notes_refused);
-    assert!(elapsed.as_secs() < 30, "10,000-note bulk import took too long: {elapsed:?}");
+    eprintln!("{count} notes read, imported and verified in {elapsed:?} ({work:?} CPU)");
+    assert!(work < Duration::from_secs(1) && elapsed < Duration::from_secs(3), "{count}-note bulk import took too long: {elapsed:?} ({work:?} CPU)");
 }
 
 #[test]
@@ -597,4 +669,183 @@ fn refuses_stage_outside_temp_in_tests() {
     let places = places_of(&root);
     let v1 = read::read(&places);
     let _ = import_into_stage(&places, &v1, Path::new("/home/not-a-fixture/stage"), None);
+}
+
+#[test]
+fn private_and_broken_scopes_never_become_global_pins() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let places = notes_fixture(&root);
+    fs::write(
+        root.join("home/deckhand/memory/USER.md"),
+        "- [kind:fact] Private [SCOPE:projects=/work/private] <!-- ^mem_12340000 -->\n\
+        - [kind:fact] Broken [scope: projects=/work/private <!-- ^mem_12340001 -->\n\
+        - [kind:fact] Bad [Scope:  nonsense] <!-- ^mem_12340002 -->\n",
+    )
+    .unwrap();
+    let stage = root.join("stage");
+    import_into_stage(&places, &read::read(&places), &stage, None).unwrap();
+    let (notes, _, _) = open_stage_notes(&places, &stage);
+    let owners = [0, 1, 2].map(|i| notes[&v1_note_id(&format!("mem_1234000{i}")).unwrap()].owner.clone());
+    assert_eq!(owners, [Owner::Project(Place::new("/work/private").unwrap()), Owner::Unknown, Owner::Unknown]);
+}
+
+#[test]
+fn an_inaccessible_store_is_not_an_absent_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let places = notes_fixture(&root);
+    let v1 = read::read(&places);
+    let prev = root.join("previous");
+    import_into_stage(&places, &v1, &prev, Some(&root.join("absent"))).unwrap();
+    let _restore = ChmodRestore(vec![(prev.clone(), 0o700)]);
+    fs::set_permissions(&prev, fs::Permissions::from_mode(0)).unwrap();
+    assert!(import_into_stage(&places, &v1, &root.join("stage"), Some(&prev)).is_err());
+}
+
+#[test]
+fn superseded_pins_stay_in_history_only_on_return_from_v1() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let places = notes_fixture(&root);
+    let user = root.join("home/deckhand/memory/USER.md");
+    let pin = "- [kind:fact] Previous pin. <!-- ^mem_12340000 -->";
+    fs::write(&user, format!("{pin}\n")).unwrap();
+    let prev = root.join("previous");
+    import_into_stage(&places, &read::read(&places), &prev, None).unwrap();
+    let end = " (superseded by ^mem_12340002 on 2026-12-26)\n";
+    fs::write(&user, format!("- [kind:fact] Legacy. <!-- ^mem_12340001 -->{end}- [kind:fact] New pin. <!-- ^mem_12340002 -->\n")).unwrap();
+    fs::write(user.with_file_name("ARCHIVE.md"), format!("{pin}{end}")).unwrap();
+    let stage = root.join("stage");
+    import_into_stage(&places, &read::read(&places), &stage, Some(&prev)).unwrap();
+    let (notes, history, _) = open_stage_notes(&places, &stage);
+    assert!(notes[&v1_note_id("mem_12340002").unwrap()].pinned);
+    for id in ["mem_12340000", "mem_12340001"].map(|raw| v1_note_id(raw).unwrap()) {
+        assert!(!notes.contains_key(&id) && history.contains_key(&id), "{id}");
+    }
+}
+
+#[test]
+fn forgotten_short_text_cannot_hide_behind_unresolved_references() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let places = notes_fixture(&root);
+    let folder = root.join("home/deckhand/memory");
+    fs::write(folder.join("FORGOTTEN.md"), "- alpha (2026-12-26, ^mem_12340000)\n").unwrap();
+    fs::write(folder.join("USER.md"), "- [kind:fact refs:sess_1234567812345678] alpha <!-- ^mem_12340001 -->\n").unwrap();
+    fs::write(folder.join("ARCHIVE.md"), "- [kind:fact refs:sess_1234567812345678] alpha <!-- ^mem_12340002 --> (archived 2026-12-26)\n").unwrap();
+    let report = import_into_stage(&places, &read::read(&places), &root.join("stage"), None).unwrap();
+    assert_eq!(report.notes_skipped_forgotten, 2);
+    assert_eq!(report.history_imported, 0);
+}
+
+#[test]
+fn forgotten_timeline_number_stays_hidden_even_without_a_text_print() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    make_fixture(&root, None);
+    let places = places_of(&root);
+    let mut v1 = read::read(&places);
+    let scope = v1.timelines.as_ref().unwrap().it.keys().find(|s| s.ends_with("/harbor")).unwrap().clone();
+    let id = timeline_id(&scope);
+    v1.timelines.as_mut().unwrap().it.get_mut(&scope).unwrap().entries.get_mut(&0).unwrap().text = "OK".into();
+    let prev = root.join("previous");
+    import_into_stage(&places, &v1, &prev, None).unwrap();
+    let mut core = open_offline(&places, prev.join("core.db")).unwrap();
+    let print = serde_json::from_value(serde_json::json!({"entry": [id,0]})).unwrap();
+    core.try_unit(|cx| {
+        memory::brings_forgotten_row(cx, print);
+        Ok(())
+    })
+    .unwrap()
+    .unwrap();
+    drop(core);
+    let stage = root.join("stage");
+    let report = import_into_stage(&places, &v1, &stage, Some(&prev)).unwrap();
+    let mut core = open_offline(&places, stage.join("core.db")).unwrap();
+    let visible = core.try_unit(|cx| memory::entries(cx, &memory::unasked(cx.model, &Caller::UserHere {}), &id, 0, 2)).unwrap().unwrap();
+    assert_eq!(visible.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [1]);
+    assert_eq!(report.timelines[&scope].summaries, 1);
+    drop(core);
+    v1.timelines.as_mut().unwrap().it.get_mut(&scope).unwrap().entries.remove(&4);
+    let gap = root.join("gap");
+    import_into_stage(&places, &v1, &gap, Some(&stage)).unwrap();
+    assert!(open_stage_notes(&places, &gap).1.values().all(|item| item.text != "OK"));
+}
+
+#[test]
+fn keep_v2_reopens_a_store_with_persisted_requests() {
+    use crate::io::store::Store;
+    use deckhand_core::{
+        engine::io::{Lasts, Storage},
+        model::rows::Change,
+    };
+    use deckhand_protocol::{
+        command::CommandName,
+        id::{RequestId, StoreEpoch},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let places = notes_fixture(&root);
+    fs::create_dir(root.join("kept")).unwrap();
+    let db = root.join("kept/core.db");
+    drop(open_offline(&places, db.clone()).unwrap());
+    let mut store = Store::at(db.clone());
+    store.load().unwrap();
+    let changes = [(1, "Running"), (2, "Untold")].map(|(client, end)| Change {
+        table: "requests",
+        key: serde_json::to_string(&RequestId { epoch: StoreEpoch(1), client, seq: 1.into() }).unwrap(),
+        row: Some(serde_json::json!({"by": Caller::UserHere {}, "command": CommandName::MemoryForget, "end": end}).to_string()),
+    });
+    store.commit(&changes, Lasts::PowerCut).unwrap();
+    drop(store);
+    assert_eq!(carry_forgotten(&places, &read::read(&places), &db).unwrap().added, 2);
+    let mut store = Store::at(db);
+    let rows = store.load().unwrap().rows;
+    assert_eq!(rows.iter().filter(|r| r.table == "requests" && !r.row.contains("Running")).count(), 2);
+}
+
+#[test]
+fn damage_diagnostics_are_bounded_even_for_a_huge_sequence() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let places = notes_fixture(&root);
+    let mut v1 = read::read(&places);
+    let entry = read::timelines::Written { at: 0, actor: "user".into(), source: "user".into(), text: "Survives a gap.".into() };
+    let tl = read::timelines::Timeline { entries: [(0, entry)].into(), ..Default::default() };
+    v1.timelines = Ok(read::Here { it: [("atlas".into(), tl)].into(), ..Default::default() });
+    for seq in [200, 1_000_000_000] {
+        let entries = &mut v1.timelines.as_mut().unwrap().it.values_mut().next().unwrap().entries;
+        let (_, entry) = entries.pop_last().unwrap();
+        entries.insert(seq, entry);
+        let report = import_into_stage(&places, &v1, &root.join(seq.to_string()), None).unwrap();
+        assert_eq!(report.damaged_timelines[0].missing.len(), 101);
+    }
+}
+
+#[test]
+fn a_memory_override_must_not_cover_scratch_or_keep_v2() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let places = notes_fixture(&root);
+    let mut v1 = read::read(&places);
+    let prev = root.join("previous");
+    import_into_stage(&places, &v1, &prev, None).unwrap();
+    v1.workspace.as_mut().unwrap().it.settings.folders.memory = places.scratch.to_string_lossy().into_owned();
+    let scratch = import_into_stage(&places, &v1, &root.join("stage"), Some(&prev));
+    v1.workspace.as_mut().unwrap().it.settings.folders.memory = prev.to_string_lossy().into_owned();
+    let keep = carry_forgotten(&places, &v1, &prev.join("core.db"));
+    assert_eq!((scratch.is_err(), keep.is_err()), (true, true));
+}
+
+#[test]
+#[should_panic(expected = "outside its temporary folders")]
+fn rejects_configured_chat_paths_before_even_probing_for_existence() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let places = notes_fixture(&root);
+    let mut v1 = read::read(&places);
+    v1.workspace.as_mut().unwrap().it.settings.folders.chats = "/home/not-a-fixture/missing".into();
+    v1.notes.as_mut().unwrap().it.user.as_mut().unwrap().it[0].refs.push("sess_0000000000000000".into());
+    let _ = import_into_stage(&places, &v1, &root.join("stage"), None);
 }

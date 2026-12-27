@@ -115,7 +115,8 @@ pub(super) fn is_derived_from(child: &NoteId, parent: &NoteId) -> bool {
 }
 
 /// Indexed forgotten fingerprints and note ids for bulk imports without rescanning the whole table per note.
-pub(super) struct Prints {
+pub struct Prints {
+    entries: BTreeMap<TimelineId, BTreeMap<u32, BTreeSet<ChangeId>>>,
     notes: BTreeSet<NoteId>,
     derived_bases: BTreeSet<(Option<MachineId>, String)>,
     global: BTreeMap<usize, BTreeMap<u64, Vec<Print>>>,
@@ -124,8 +125,11 @@ pub(super) struct Prints {
 }
 impl Prints {
     pub(super) fn of(memory: &Memory) -> Self {
-        let mut out = Self { notes: BTreeSet::new(), derived_bases: BTreeSet::new(), global: BTreeMap::new(), scoped: vec![], for_owner: BTreeMap::new() };
-        for (_, row) in memory.forgotten.iter() {
+        let mut out = Self { entries: BTreeMap::new(), notes: BTreeSet::new(), derived_bases: BTreeSet::new(), global: BTreeMap::new(), scoped: vec![], for_owner: BTreeMap::new() };
+        for (change, row) in memory.forgotten.iter() {
+            if let Some((id, number)) = &row.entry {
+                out.entries.entry(id.clone()).or_default().entry(*number).or_default().insert(*change);
+            }
             if let Some(note) = &row.note {
                 out.derived_bases.insert((note.machine, truncated_base(note).into()));
                 out.notes.insert(note.clone());
@@ -142,7 +146,27 @@ impl Prints {
     pub(super) fn has_note(&self, note: &NoteId) -> bool {
         self.notes.contains(note) || split_derived(note).is_some_and(|base| self.derived_bases.contains(&(note.machine, base.into())))
     }
-    pub(super) fn matches_text(&mut self, owner: &Owner, text: &str) -> bool {
+    pub fn has_entry(&self, id: &TimelineId, number: u32) -> bool {
+        self.entries.get(id).is_some_and(|entries| entries.contains_key(&number))
+    }
+    /// Imported changes have no undo here. Keep the number, not the words or any summary made from them.
+    pub fn redact(&self, id: &TimelineId, entries: &mut [timeline::Entry], blocks: &mut BTreeMap<timeline::Span, timeline::Block>) {
+        let Some(gone) = self.entries.get(id) else { return };
+        let length = entries.len() as u32;
+        for (&number, changes) in gone.range(..length) {
+            let entry = &mut entries[number as usize];
+            entry.text.clear();
+            entry.gone_by.extend(changes);
+            for span in timeline::Span::entry(number).above(length) {
+                if let Some(block) = blocks.get_mut(&span)
+                    && block.summary.take().is_some()
+                {
+                    block.rev = block.rev.saturating_add(1);
+                }
+            }
+        }
+    }
+    pub fn matches_text(&mut self, owner: &Owner, text: &str) -> bool {
         let bytes = folded(text).into_bytes();
         if says_in_index(&bytes, &self.global) {
             return true;
@@ -199,6 +223,10 @@ pub(super) fn says_one_of(text: &str, prints: impl Iterator<Item = Print>) -> bo
     })
 }
 impl Forgotten {
+    /// Snapshot after all fingerprints have been brought in, before translating any text.
+    pub fn index(model: &Model) -> Result<Prints, Refusal> {
+        Ok(Prints::of(model[Memory].is_readable()?))
+    }
     /// For whom it was forgotten, and for whoever gets theirs or gives them their own.
     pub(super) fn counts_for(&self, whose: &Whose) -> bool {
         self.owner.as_ref().is_none_or(|its| counts_for_owner(its, whose))

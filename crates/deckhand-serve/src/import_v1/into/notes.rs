@@ -12,7 +12,7 @@
 //! - Checks destination privacy against every resolved v1 search root before writing.
 //! - Verifies v1 completeness before & after and per-scope content SHA-256 hashes before & after commit.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ use deckhand_core::memory::{self, Archived, Author, Block, Brought, Entry, Forgo
 use deckhand_core::model::place::Place;
 use deckhand_files::acts::Drive;
 use deckhand_files::read::{Links, Of, open};
-use deckhand_files::transcript::{Harness, Helper, Unpacker};
+use deckhand_files::transcript::{Harness, Unpacker};
 use deckhand_files::write;
 use deckhand_holder_wire::Moment;
 use deckhand_os::machine;
@@ -143,14 +143,19 @@ pub fn import_into_stage(places: &Places, v1: &V1, stage: &Path, previous_v2: Op
     let mut report = NotesImportReport::default();
 
     // Read previous v2 store from a private scratch copy so `previous_v2` is never touched.
-    let prev = match previous_v2 {
-        Some(dir) if dir.join("core.db").exists() => read_previous_v2(places, dir)?,
+    let mut prev = match previous_v2 {
+        Some(dir) if present(&dir.join("core.db"))? => {
+            check_private(places, v1, &[&places.scratch])?;
+            read_previous_v2(places, dir)?
+        }
         _ => PreviousV2::default(),
     };
 
     // Determine whether FORGOTTEN.md is readable and intact BEFORE importing any note, history, or timeline.
     let (notes_allowed, timelines_allowed, v1_forgotten) = check_forgotten_gate(v1, &mut report);
 
+    let need_chats = notes_allowed && v1.notes.as_ref().is_ok_and(|found| all_notes(&found.it).any(has_refs));
+    let chat_index = if need_chats { ChatIndex::discover(places, v1) } else { ChatIndex::default() };
     let stage_db = stage.join("core.db");
     let mut core = open_offline(places, stage_db.clone())?;
 
@@ -165,6 +170,10 @@ pub fn import_into_stage(places: &Places, v1: &V1, stage: &Path, previous_v2: Op
             }
             report.forgotten_from_v2 = prev.forgotten.len();
 
+            // An unreadable list could name anything, including a note saved on an earlier visit.
+            if !timelines_allowed {
+                return Ok(());
+            }
             if notes_allowed {
                 for entry in &v1_forgotten {
                     let note_id = entry.id.as_deref().and_then(v1_note_id);
@@ -175,7 +184,11 @@ pub fn import_into_stage(places: &Places, v1: &V1, stage: &Path, previous_v2: Op
 
             // 2. Restore previous v2 active notes & history (filtered by the combined forgotten table).
             if !prev.notes.is_empty() {
-                let outcomes = memory::brings_notes(cx, prev.notes.clone())?;
+                if let Ok(found) = &v1.notes {
+                    let retired: BTreeSet<_> = all_notes(&found.it).filter(|n| is_superseded(&n.end)).filter_map(|n| v1_note_id(&n.id)).collect();
+                    prev.notes.retain(|(id, _)| !retired.contains(id));
+                }
+                let outcomes = memory::brings_notes(cx, prev.notes)?;
                 for outcome in outcomes {
                     if let Err(why) = outcome
                         && why.code() == ErrorCode::Forgotten
@@ -185,18 +198,16 @@ pub fn import_into_stage(places: &Places, v1: &V1, stage: &Path, previous_v2: Op
                 }
             }
             if !prev.history.is_empty() {
-                let _ = memory::brings_history(cx, prev.history.clone())?;
+                let _ = memory::brings_history(cx, prev.history)?;
             }
 
             // 3. Bring v1 USER.md (pinned), recall/*.md, and ARCHIVE.md + superseded notes.
             if notes_allowed && let Ok(found_notes) = &v1.notes {
-                import_v1_notes(cx, places, v1, &found_notes.it, &mut report)?;
+                import_v1_notes(cx, &chat_index, v1, &found_notes.it, &mut report)?;
             }
 
             // 4. Bring v1 memory-timelines.db scopes.
-            if timelines_allowed {
-                import_v1_timelines(cx, v1, &mut report)?;
-            }
+            import_v1_timelines(cx, v1, &mut report)?;
 
             Ok(())
         })
@@ -251,6 +262,7 @@ pub fn carry_forgotten(places: &Places, v1: &V1, v2_store: &Path) -> io::Result<
         return Ok(out);
     }
 
+    check_private(places, v1, &[v2_store, v2_store.parent().ok_or_else(|| io::Error::other("no store folder"))?])?;
     let mut core = open_offline(places, v2_store.to_path_buf())?;
     let before = memory::forgotten(core.model()).map_err(|why| io::Error::other(why.to_string()))?.count();
     let unit = core
@@ -279,6 +291,15 @@ struct PreviousV2 {
     history: Vec<(NoteId, Archived)>,
 }
 
+fn present(path: &Path) -> io::Result<bool> {
+    safe(path);
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
 fn read_previous_v2(places: &Places, prev_dir: &Path) -> io::Result<PreviousV2> {
     let mut nonce_bytes = [0u8; 8];
     machine::random(&mut nonce_bytes);
@@ -289,7 +310,7 @@ fn read_previous_v2(places: &Places, prev_dir: &Path) -> io::Result<PreviousV2> 
     let cleanup = ScrubDir { places: places.clone(), dir_name, nonce, copy_dir: copy_dir.clone() };
     for suffix in ["core.db", "core.db-wal", "core.db-shm", "core.db-journal"] {
         let src = prev_dir.join(suffix);
-        if src.exists() {
+        if suffix == "core.db" || present(&src)? {
             let bytes = open(&src, Links::Refuse, Of::Deckhand).and_then(|mut f| f.read_unchanged(1 << 30)).map_err(|e| io::Error::other(format!("cannot read {}: {e}", src.display())))?;
             write::own(&copy_dir.join(suffix), &bytes).map_err(|e| io::Error::other(format!("cannot copy {}: {e}", src.display())))?;
         }
@@ -371,12 +392,22 @@ struct PreparedNote {
     note: Note,
 }
 
-fn import_v1_notes(cx: &mut deckhand_core::engine::Cx<'_>, places: &Places, v1: &V1, notes: &V1Notes, report: &mut NotesImportReport) -> Result<(), Refusal> {
-    let projects = project_names(v1);
-    let need_chats = any_note_has_refs(notes);
-    let chat_index = if need_chats { ChatIndex::discover(places, v1) } else { ChatIndex::default() };
+fn import_v1_notes(cx: &mut deckhand_core::engine::Cx<'_>, chat_index: &ChatIndex, v1: &V1, notes: &V1Notes, report: &mut NotesImportReport) -> Result<(), Refusal> {
+    let projects = project_tags(v1);
+    let mut prints = Forgotten::index(cx.model)?;
 
     let mut superseded: Vec<(NoteId, Archived)> = vec![];
+    let mut batch = vec![];
+    // Check the original text before reference conversion; memory also checks the translated text.
+    let mut blocked = |file: &str, note: &V1Note, report: &mut NotesImportReport| {
+        if !has_refs(note) {
+            return false;
+        }
+        let owner = if file == "ARCHIVE.md" || is_superseded(&note.end) { Owner::Everyone } else { resolve_owner(file, note, &projects) };
+        let skip = prints.matches_text(&owner, &note.text);
+        report.notes_skipped_forgotten += usize::from(skip);
+        skip
+    };
 
     // 1. USER.md (pinned = true).
     match &notes.user {
@@ -387,13 +418,18 @@ fn import_v1_notes(cx: &mut deckhand_core::engine::Cx<'_>, places: &Places, v1: 
         }
         Ok(found) => {
             record_lost_lines(&notes.folder, "USER.md", &found.lost, report);
-            let mut batch = Vec::with_capacity(found.it.len());
             for v1_note in &found.it {
-                if let Some(prep) = prepare_active_note("USER.md", v1_note, true, &projects, &chat_index, report) {
+                if blocked("USER.md", v1_note, report) {
+                    continue;
+                }
+                if is_superseded(&v1_note.end) {
+                    if let Some(arch) = prepare_archived_note(v1_note, &projects, chat_index, report) {
+                        superseded.push(arch);
+                    }
+                } else if let Some(prep) = prepare_active_note("USER.md", v1_note, true, &projects, chat_index, report) {
                     batch.push(prep);
                 }
             }
-            bring_active_batch(cx, batch, true, report)?;
         }
     }
 
@@ -415,22 +451,25 @@ fn import_v1_notes(cx: &mut deckhand_core::engine::Cx<'_>, places: &Places, v1: 
                     }
                     Ok(file_found) => {
                         record_lost_lines(&notes.folder, &rel, &file_found.lost, report);
-                        let mut batch = Vec::with_capacity(file_found.it.len());
                         for v1_note in &file_found.it {
+                            if blocked(&rel, v1_note, report) {
+                                continue;
+                            }
                             if is_superseded(&v1_note.end) {
-                                if let Some(arch) = prepare_archived_note(v1_note, &projects, &chat_index, report) {
+                                if let Some(arch) = prepare_archived_note(v1_note, &projects, chat_index, report) {
                                     superseded.push(arch);
                                 }
-                            } else if let Some(prep) = prepare_active_note(&rel, v1_note, false, &projects, &chat_index, report) {
+                            } else if let Some(prep) = prepare_active_note(&rel, v1_note, false, &projects, chat_index, report) {
                                 batch.push(prep);
                             }
                         }
-                        bring_active_batch(cx, batch, false, report)?;
                     }
                 }
             }
         }
     }
+
+    bring_active_batch(cx, batch, true, report)?;
 
     // 3. ARCHIVE.md + superseded notes -> notes_history (visible ONLY to user here & Atlas).
     let mut history_batch = superseded;
@@ -447,7 +486,10 @@ fn import_v1_notes(cx: &mut deckhand_core::engine::Cx<'_>, places: &Places, v1: 
         Ok(found) => {
             record_lost_lines(&notes.folder, "ARCHIVE.md", &found.lost, report);
             for v1_note in &found.it {
-                if let Some((mut id, item)) = prepare_archived_note(v1_note, &projects, &chat_index, report) {
+                if blocked("ARCHIVE.md", v1_note, report) {
+                    continue;
+                }
+                if let Some((mut id, item)) = prepare_archived_note(v1_note, &projects, chat_index, report) {
                     if let Some(prev_text) = seen_history_ids.get(&id) {
                         if prev_text == &item.text {
                             continue;
@@ -507,7 +549,7 @@ fn bring_active_batch(cx: &mut deckhand_core::engine::Cx<'_>, batch: Vec<Prepare
     Ok(())
 }
 
-fn prepare_active_note(file: &str, v1_note: &V1Note, pinned: bool, projects: &BTreeMap<String, String>, chat_index: &ChatIndex, report: &mut NotesImportReport) -> Option<PreparedNote> {
+fn prepare_active_note(file: &str, v1_note: &V1Note, pinned: bool, projects: &ProjectTags, chat_index: &ChatIndex, report: &mut NotesImportReport) -> Option<PreparedNote> {
     let Some(id) = v1_note_id(&v1_note.id) else {
         report.notes_refused.push(RefusedNote {
             file: file.into(),
@@ -535,7 +577,7 @@ fn prepare_active_note(file: &str, v1_note: &V1Note, pinned: bool, projects: &BT
     Some(PreparedNote { file: file.into(), line: v1_note.line, v1_id: v1_note.id.clone(), id, note })
 }
 
-fn prepare_archived_note(v1_note: &V1Note, projects: &BTreeMap<String, String>, chat_index: &ChatIndex, report: &mut NotesImportReport) -> Option<(NoteId, Archived)> {
+fn prepare_archived_note(v1_note: &V1Note, projects: &ProjectTags, chat_index: &ChatIndex, report: &mut NotesImportReport) -> Option<(NoteId, Archived)> {
     let id = v1_note_id(&v1_note.id)?;
     let owner = resolve_owner("ARCHIVE.md", v1_note, projects);
     let (text, chats) = resolve_note_refs(&v1_note.id, &v1_note.text, &v1_note.refs, &owner, chat_index, report);
@@ -608,85 +650,65 @@ pub(crate) fn sanitize_project_tag(name: &str) -> String {
     name.chars().filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-')).take(48).collect()
 }
 
-fn project_names(v1: &V1) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
+// A tag shared by two projects is ambiguous, not the first project found.
+type ProjectTags = HashMap<String, Option<String>>;
+
+fn project_tags(v1: &V1) -> ProjectTags {
+    let mut out = ProjectTags::new();
     let Ok(ws) = &v1.workspace else { return out };
     for project in &ws.it.projects {
         if project.cwd.is_empty() {
             continue;
         }
-        let name = if project.name.is_empty() { Path::new(&project.cwd).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string() } else { project.name.clone() };
-        out.insert(project.cwd.clone(), name);
+        let name = if project.name.is_empty() { Path::new(&project.cwd).file_name().and_then(|n| n.to_str()).unwrap_or("") } else { &project.name };
+        let matched = out.entry(sanitize_project_tag(name)).or_insert_with(|| Some(project.cwd.clone()));
+        if matched.as_ref() != Some(&project.cwd) {
+            *matched = None;
+        }
     }
     out
 }
 
-/// §3.16 F + Decided #11:
-/// - Parses `[scope: ...]` if present (only `projects`, `harnesses`, `models`; harnesses must be known v1 harnesses).
-/// - Matches `project:` tag against all registered projects using `sanitize_project_tag` (two projects matching -> ambiguous -> `Owner::Unknown`).
-/// - Intersects `[scope: projects=...]` and `project:`; requires every constraining set to have size 1 and their intersection to have size 1.
-/// - With no project constraints: `USER.md` -> `Owner::Everyone`; `recall/*.md` / `ARCHIVE.md` -> `Owner::Unknown`.
-fn resolve_owner(file: &str, note: &V1Note, projects: &BTreeMap<String, String>) -> Owner {
+/// A malformed scope or any disagreement between constraints belongs only to the user and Atlas.
+fn resolve_owner(file: &str, note: &V1Note, projects: &ProjectTags) -> Owner {
     const KNOWN_HARNESSES: &[&str] = &["pi", "claude", "codex", "agy", "copilot"];
-    let mut constraints: Vec<BTreeSet<String>> = vec![];
-
-    if let Some(scope_inner) = extract_scope(&note.text) {
-        let mut axes: BTreeMap<&str, &str> = BTreeMap::new();
-        for part in scope_inner.split(';') {
-            let trimmed = part.trim();
-            if trimmed.is_empty() {
+    const PREFIX: &[u8] = b"[scope:";
+    let mut project = None;
+    if let Some(start) = note.text.as_bytes().windows(PREFIX.len()).position(|w| w.eq_ignore_ascii_case(PREFIX)) {
+        let Some((scope, _)) = note.text[start + PREFIX.len()..].split_once(']') else { return Owner::Unknown };
+        let mut axes = BTreeSet::new();
+        for part in scope.split(';') {
+            let Some((k, v)) = part.split_once('=') else { return Owner::Unknown };
+            let axis = match k.trim().to_ascii_lowercase().as_str() {
+                "project" | "projects" => "projects",
+                "harness" | "harnesses" => "harnesses",
+                "model" | "models" => "models",
+                _ => return Owner::Unknown,
+            };
+            if !axes.insert(axis) {
                 return Owner::Unknown;
             }
-            let Some((k, v)) = trimmed.split_once('=') else {
-                return Owner::Unknown;
-            };
-            let (k, v) = (k.trim(), v.trim());
-            if !matches!(k, "projects" | "harnesses" | "models") || v.is_empty() || axes.insert(k, v).is_some() {
-                return Owner::Unknown;
+            for value in v.split(',').map(str::trim) {
+                if value.is_empty() || axis == "harnesses" && !KNOWN_HARNESSES.contains(&value) {
+                    return Owner::Unknown;
+                }
+                if axis == "projects" && project.replace(value).is_some_and(|old| old != value) {
+                    return Owner::Unknown;
+                }
             }
         }
-        if let Some(harnesses) = axes.get("harnesses")
-            && harnesses.split(',').any(|h| !KNOWN_HARNESSES.contains(&h.trim()))
-        {
+    }
+    if !note.project.is_empty() {
+        let Some(Some(cwd)) = projects.get(&note.project) else { return Owner::Unknown };
+        if project.replace(cwd).is_some_and(|old| old != cwd) {
             return Owner::Unknown;
         }
-        if let Some(projs) = axes.get("projects") {
-            let set: BTreeSet<String> = projs.split(',').map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string).collect();
-            if set.is_empty() {
-                return Owner::Unknown;
-            }
-            constraints.push(set);
-        }
     }
-
-    if !note.project.is_empty() {
-        let matched: BTreeSet<String> = projects.iter().filter(|(_, name)| sanitize_project_tag(name) == note.project).map(|(cwd, _)| cwd.clone()).collect();
-        constraints.push(matched);
+    match project {
+        Some(path) => Place::new(path).map(Owner::Project).unwrap_or(Owner::Unknown),
+        None if file == "USER.md" => Owner::Everyone,
+        None => Owner::Unknown,
     }
-
-    if constraints.is_empty() {
-        return if file == "USER.md" { Owner::Everyone } else { Owner::Unknown };
-    }
-
-    if constraints.iter().any(|set| set.len() != 1) {
-        return Owner::Unknown;
-    }
-    let mut both = constraints[0].clone();
-    for next in &constraints[1..] {
-        both = both.intersection(next).cloned().collect();
-    }
-    if both.len() != 1 {
-        return Owner::Unknown;
-    }
-    let only = both.into_iter().next().expect("length 1");
-    Place::new(&only).map(Owner::Project).unwrap_or(Owner::Unknown)
-}
-
-fn extract_scope(text: &str) -> Option<&str> {
-    let start = text.find("[scope: ")?;
-    let rest = &text[start + "[scope: ".len()..];
-    let end = rest.find(']')?;
-    Some(&rest[..end])
 }
 
 // ---- v1 `sess_...#N` transcript ref resolution (NO-V1.md row 2)
@@ -694,7 +716,8 @@ fn extract_scope(text: &str) -> Option<&str> {
 #[derive(Default)]
 struct ChatIndex {
     chats: Vec<Chat>,
-    meta: BTreeMap<String, (Harness, Option<Helper>)>,
+    turns: HashMap<String, Vec<u32>>,
+    names: HashMap<String, usize>,
 }
 
 impl ChatIndex {
@@ -725,25 +748,22 @@ impl ChatIndex {
         if let Ok(ws) = &v1.workspace {
             if !ws.it.settings.folders.chats.is_empty() {
                 let p = PathBuf::from(&ws.it.settings.folders.chats);
-                if p.exists() {
-                    index.scan_root(&p, Harness::Pi);
-                }
+                index.scan_root(&p, Harness::Pi);
             }
             if !ws.it.settings.home_dir.is_empty() {
                 let atlas_sessions = PathBuf::from(&ws.it.settings.home_dir).join("atlas/sessions");
-                if atlas_sessions.exists() {
-                    index.scan_root(&atlas_sessions, Harness::Pi);
-                }
+                index.scan_root(&atlas_sessions, Harness::Pi);
             }
         }
+        index.names = chats::index(&index.chats);
         index
     }
 
     fn scan_root(&mut self, root: &Path, harness: Harness) {
+        safe(root);
         if !root.is_dir() {
             return;
         }
-        safe(root);
         self.walk(root, root, harness, 0);
     }
 
@@ -768,11 +788,15 @@ impl ChatIndex {
                 }
             } else if meta.is_file()
                 && let Some(named) = harness.chat_at(rel_str)
-                && let Ok(conversation) = ConversationId::named(&named.conversation)
             {
                 let full = path.to_string_lossy().into_owned();
-                if !self.meta.contains_key(&full) {
-                    self.meta.insert(full.clone(), (harness, named.helper));
+                if self.turns.contains_key(&full) {
+                    continue;
+                }
+                let Some(raw) = read_transcript_bytes(&path) else { continue };
+                let (header, turns) = chats::read(harness, named.helper.as_ref(), raw.split(|b| *b == b'\n'));
+                if let Ok(conversation) = ConversationId::named(header.as_deref().unwrap_or(&named.conversation)) {
+                    self.turns.insert(full.clone(), turns);
                     self.chats.push(Chat { path: full, conversation });
                 }
             }
@@ -780,12 +804,7 @@ impl ChatIndex {
     }
 
     fn resolve(&self, source: &str) -> Option<MemoryRef> {
-        chats::meant(source, &self.chats, |chat| {
-            let (harness, helper) = self.meta.get(&chat.path)?;
-            let raw = read_transcript_bytes(Path::new(&chat.path))?;
-            let lines = raw.split(|b| *b == b'\n');
-            Some(chats::turns(*harness, helper.as_ref(), lines))
-        })
+        chats::resolve(source, &self.chats, &self.names, |chat| self.turns.get(&chat.path))
     }
 }
 
@@ -819,22 +838,13 @@ fn read_transcript_bytes(path: &Path) -> Option<Vec<u8>> {
     }
 }
 
-fn any_note_has_refs(notes: &V1Notes) -> bool {
-    let has_in = |list: &[V1Note]| list.iter().any(|n| !n.refs.is_empty() || n.text.contains("sess_"));
-    if notes.user.as_ref().is_ok_and(|f| has_in(&f.it)) {
-        return true;
-    }
-    if notes.archive.as_ref().is_ok_and(|f| has_in(&f.it)) {
-        return true;
-    }
-    if let Ok(recall) = &notes.recall {
-        for entry in &recall.it {
-            if entry.holds.as_ref().is_ok_and(|f| has_in(&f.it)) {
-                return true;
-            }
-        }
-    }
-    false
+fn all_notes(notes: &V1Notes) -> impl Iterator<Item = &V1Note> {
+    let recall = notes.recall.iter().flat_map(|r| &r.it).flat_map(|file| file.holds.iter());
+    notes.user.iter().chain(recall).chain(notes.archive.iter()).flat_map(|f| &f.it)
+}
+
+fn has_refs(note: &V1Note) -> bool {
+    !note.refs.is_empty() || note.text.contains("sess_")
 }
 
 /// Converts v1 `sess_...` refs (both in `refs:` metadata and inline in text) into v2 `conv_...`.
@@ -947,6 +957,7 @@ fn import_v1_timelines(cx: &mut deckhand_core::engine::Cx<'_>, v1: &V1, report: 
         return Ok(());
     }
 
+    let prints = Forgotten::index(cx.model)?;
     for (scope, v1_timeline) in &found.it {
         let check = check_v1_timeline(v1_timeline);
         let id = timeline_id(scope);
@@ -964,7 +975,7 @@ fn import_v1_timelines(cx: &mut deckhand_core::engine::Cx<'_>, v1: &V1, report: 
                 Whose::Of(o) => o.clone(),
             };
             for (seq, written) in &v1_timeline.entries {
-                if *seq < 0 {
+                if *seq < 0 || u32::try_from(*seq).is_ok_and(|n| prints.has_entry(&id, n)) {
                     continue;
                 }
                 let note_id = NoteId::named(&format!("tlgap_{scope_hex}_{seq}")).expect("valid history id");
@@ -974,7 +985,7 @@ fn import_v1_timelines(cx: &mut deckhand_core::engine::Cx<'_>, v1: &V1, report: 
                         owner: hist_owner.clone(),
                         text: written.text.clone(),
                         at: Wall::at(written.at.saturating_mul(1_000)),
-                        by: timeline_author(&written.actor, &written.source),
+                        by: timeline_author(&written.source),
                         error: None,
                         chats: vec![],
                         why: Some(format!("timeline gap in {scope} (seq {seq})")),
@@ -994,10 +1005,12 @@ fn import_v1_timelines(cx: &mut deckhand_core::engine::Cx<'_>, v1: &V1, report: 
         }
 
         let len = v1_timeline.entries.len() as u32;
-        let entries: Vec<Entry> = (0..len)
+        let mut entries: Vec<Entry> = (0..len)
             .map(|seq| {
                 let w = &v1_timeline.entries[&i64::from(seq)];
-                Entry::new(Wall::at(w.at.saturating_mul(1_000)), timeline_author(&w.actor, &w.source), None, w.text.clone())
+                let mut entry = Entry::new(Wall::at(w.at.saturating_mul(1_000)), timeline_author(&w.source), None, w.text.clone());
+                entry.actor = Some(w.actor.clone());
+                entry
             })
             .collect();
 
@@ -1020,6 +1033,7 @@ fn import_v1_timelines(cx: &mut deckhand_core::engine::Cx<'_>, v1: &V1, report: 
             blocks.insert(span, block);
         }
 
+        prints.redact(&id, &mut entries, &mut blocks);
         let summaries = blocks.values().filter(|b| b.summary.is_some()).count();
         let waiting = blocks.len() - summaries;
         let hash_before = hash_timeline(&entries, &blocks);
@@ -1049,24 +1063,28 @@ fn check_v1_timeline(tl: &V1Timeline) -> TimelineCheck {
         has_entry_gap = true;
         missing.push("negative number".into());
     }
-    for seq in 0..total {
-        if !tl.entries.contains_key(&seq) {
-            has_entry_gap = true;
-            missing.push(format!("entry {seq}"));
-        }
-    }
-    let mut width = 2_i64;
-    while width <= total {
-        let mut first = 0_i64;
-        while first <= total - width {
-            if !tl.blocks.contains_key(&(first, width)) {
+    // A single corrupt sequence can be near i64::MAX. Stop as soon as the report is full.
+    const LIMIT: usize = 101;
+    let widths = (0..63).map(|power| 1_i64 << power).take_while(|width| *width <= total);
+    for width in widths {
+        for first in (0..=total - width).step_by(width as usize) {
+            if width == 1 {
+                if !tl.entries.contains_key(&first) {
+                    has_entry_gap = true;
+                    missing.push(format!("entry {first}"));
+                }
+            } else if !tl.blocks.contains_key(&(first, width)) {
                 missing.push(format!("{first}+{width}"));
             }
-            first += width;
+            if missing.len() == LIMIT {
+                return TimelineCheck { has_entry_gap, missing };
+            }
         }
-        width = width.saturating_mul(2);
     }
     for (&(first, width), block) in &tl.blocks {
+        if missing.len() == LIMIT {
+            break;
+        }
         let half = width / 2;
         let waits = |lo: i64| tl.blocks.get(&(lo, half)).is_some_and(|b| b.summary.is_none());
         if width < 2 || width.count_ones() != 1 || first % width != 0 || first < 0 || first > total - width {
@@ -1095,17 +1113,14 @@ fn timeline_owner(scope: &str) -> Whose {
     Place::new(scope).map(|place| Whose::Of(Owner::Project(place))).unwrap_or(Whose::Of(Owner::Unknown))
 }
 
-fn timeline_author(actor: &str, source: &str) -> Author {
-    let src = if actor == "user" || source == "user" {
-        Source::User
-    } else if actor == "atlas" || source == "atlas" {
-        Source::Atlas
-    } else if actor.starts_with("job:") || source == "job" {
-        Source::Job
-    } else {
-        Source::Agent
+fn timeline_author(source: &str) -> Author {
+    let source = match source {
+        "user" => Source::User,
+        "atlas" => Source::Atlas,
+        "job" => Source::Job,
+        _ => Source::Agent,
     };
-    Author { source: src, agent: None, harness: None }
+    Author { source, agent: None, harness: None }
 }
 
 // ---- post-commit on-disk verification & content hashing
@@ -1258,7 +1273,7 @@ pub fn hash_timeline(entries: &[Entry], blocks: &BTreeMap<Span, Block>) -> Strin
     for (seq, entry) in entries.iter().enumerate() {
         h.update((seq as u64).to_le_bytes());
         h.update(entry.at.ms().to_le_bytes());
-        h.update(serde_json::to_vec(&entry.by).expect("author json"));
+        h.update(serde_json::to_vec(&(&entry.by, &entry.actor)).expect("author json"));
         h.update([0]);
         h.update(entry.text.as_bytes());
         h.update([0]);

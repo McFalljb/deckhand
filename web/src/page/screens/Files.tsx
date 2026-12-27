@@ -59,6 +59,7 @@ export function Files() {
   useEffect(() => {
     setSelected([]);
     setPreview(null);
+    setSearchedOnce(false);
   }, [root]);
 
   if (preview && ft) {
@@ -160,7 +161,7 @@ export function Files() {
           </div>
 
           {shownMode === "find" ? (
-            <FindFile root={ft.root} session={session} mayRead={mayRead} onPreview={setPreview} onOpen={openFile} />
+            <FindFile key={ft.root} root={ft.root} session={session} mayRead={mayRead} onPreview={setPreview} onOpen={openFile} />
           ) : shownMode === "search" ? (
             <SearchInFiles
               root={ft.root}
@@ -199,7 +200,7 @@ export function Files() {
                 </form>
               ) : null}
 
-              <FileActionBar root={ft.root} tree={ft.tree} session={session} selected={effective} onSelect={setSelected} />
+              <FileActionBar key={ft.root} root={ft.root} tree={ft.tree} session={session} selected={effective} onSelect={setSelected} />
 
               <div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
                 {ft.tree.problem ? <Empty>{ft.tree.problem}</Empty> : null}
@@ -332,18 +333,29 @@ function FindFile(props: {
   const page = usePage(), { core } = page, mayOpen = useMayEver(core, "file.open");
   const [query, setQuery] = useState("");
   const [state, setState] = useState<{ readonly loading: boolean; readonly reply: FileFindReply | null; readonly error: string | null }>({ loading: false, reply: null, error: null });
-  const runNo = useRef(0), timer = useRef<number>();
+  const runNo = useRef(0), timer = useRef<number>(), rootRef = useRef(props.root);
+  rootRef.current = props.root;
 
-  useEffect(() => () => void window.clearTimeout(timer.current), []);
+  useEffect(() => {
+    runNo.current++;
+    window.clearTimeout(timer.current);
+    setState({ loading: false, reply: null, error: null });
+    return () => {
+      runNo.current++;
+      window.clearTimeout(timer.current);
+    };
+  }, [props.root]);
 
   const search = async (q: string, openBest: boolean, tries = FIND_TRIES, id = ++runNo.current) => {
     window.clearTimeout(timer.current);
+    const searchRoot = props.root;
     const trimmed = q.trim();
     if (!trimmed) return setState({ loading: false, reply: null, error: null });
     setState((cur) => ({ ...cur, loading: true, error: null }));
-    const ended = await core.run("file.find", { query: trimmed, root: props.root });
-    if (runNo.current !== id) return;
+    const ended = await core.run("file.find", { query: trimmed, root: searchRoot });
+    if (runNo.current !== id || rootRef.current !== searchRoot) return;
     if (ended.end !== "ok") return setState({ loading: false, reply: null, error: words(ended) ?? "Couldn't search files." });
+    if (ended.reply.root !== searchRoot) return;
     setState({ loading: ended.reply.loading, reply: ended.reply, error: null });
     if (ended.reply.loading && tries > 0) {
       timer.current = window.setTimeout(() => void search(trimmed, openBest, tries - 1, id), FIND_POLL_MS);

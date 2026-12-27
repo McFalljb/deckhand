@@ -1,7 +1,7 @@
 // File actions (create, rename, cut/copy/paste, duplicate, Trash, Undo Trash, local path copy)
 // and recoverable unsaved documents (`views.recoverable` + `doc.recover`).
 
-import { useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { Core } from "../../net/core.ts";
 import { textOf } from "../../net/frames.ts";
@@ -17,26 +17,36 @@ import { named, words } from "../words.ts";
 import { ago, Press } from "./look.tsx";
 
 export interface FileClipboard {
+  readonly id: number;
   readonly mode: "cut" | "copy";
   readonly root: FileArg;
   readonly paths: readonly FileArg[];
 }
-export interface FileWorkState {
-  readonly clipboard: FileClipboard | null;
-  readonly lastTrashed: { readonly root: FileArg; readonly items: readonly TrashedFile[] } | null;
+export interface TrashBatch {
+  readonly id: number;
+  readonly root: FileArg;
+  readonly items: readonly TrashedFile[];
 }
-const EMPTY_WORK: FileWorkState = { clipboard: null, lastTrashed: null };
+export interface FileWorkState {
+  readonly gen: number;
+  readonly nextId: number;
+  readonly clipboard: FileClipboard | null;
+  readonly lastTrashed: TrashBatch | null;
+}
+const INITIAL_WORK: FileWorkState = { gen: 0, nextId: 1, clipboard: null, lastTrashed: null };
 const workStores = new WeakMap<Core, StoreApi<FileWorkState>>();
 
 /** Per-core file clipboard and last trashed batch; resets on pairing end or store epoch change. */
 export function fileWorkOf(core: Core): StoreApi<FileWorkState> {
   let store = workStores.get(core);
   if (store) return store;
-  store = createStore<FileWorkState>(() => EMPTY_WORK);
+  store = createStore<FileWorkState>(() => INITIAL_WORK);
   core.shown.subscribe(({ welcome, link }, before) => {
     const pairingEnded = (!welcome && before.welcome) || (link.is === "unpaired" && before.link.is !== "unpaired");
     const storeChanged = welcome && before.welcome && welcome.store_epoch !== before.welcome.store_epoch;
-    if (pairingEnded || storeChanged) store!.setState(EMPTY_WORK, true);
+    if (pairingEnded || storeChanged) {
+      store!.setState((s) => ({ gen: s.gen + 1, nextId: s.nextId, clipboard: null, lastTrashed: null }), true);
+    }
   });
   workStores.set(core, store);
   return store;
@@ -81,6 +91,14 @@ export function FileActionBar(props: {
   const { clipboard, lastTrashed } = useStore(work, (s) => s);
   const [prompt, setPrompt] = useState<PromptMode | null>(null);
   const [nameInput, setNameInput] = useState("");
+  const rootRef = useRef(props.root);
+  const deadRef = useRef(false);
+  rootRef.current = props.root;
+  useEffect(() => {
+    setPrompt(null);
+    setNameInput("");
+  }, [props.root]);
+  useEffect(() => () => void (deadRef.current = true), []);
 
   const mayCreate = useMayEver(core, "file.create");
   const mayMkdir = useMayEver(core, "file.create_folder");
@@ -98,22 +116,32 @@ export function FileActionBar(props: {
   const openPrompt = (mode: PromptMode, initial = "") => (setPrompt(mode), setNameInput(initial));
   const submitPrompt = async () => {
     if (!prompt) return;
+    const submittedRoot = props.root;
+    const submittedPrompt = prompt;
+    const { gen } = work.getState();
     const trimmed = nameInput.trim();
     if (!isSafeName(trimmed)) return page.says("Enter a valid file or folder name without slashes.", true);
-    const target = joinPath(prompt.dir, trimmed);
-    if (prompt.kind === "new-file") {
+    const target = joinPath(submittedPrompt.dir, trimmed);
+    if (submittedPrompt.kind === "new-file") {
       const ended = await page.run("file.create", { path: target });
-      if (ended.end === "ok") {
+      if (ended.end === "ok" && !deadRef.current && rootRef.current === submittedRoot && work.getState().gen === gen) {
         setPrompt(null);
         setNameInput("");
         if (core.can("file.open")) void page.run("file.open", { path: ended.reply.path, ...(props.session ? { session: props.session } : {}) });
       }
-    } else if (prompt.kind === "new-folder") {
+    } else if (submittedPrompt.kind === "new-folder") {
       const ended = await page.run("file.create_folder", { path: target });
-      if (ended.end === "ok") (setPrompt(null), setNameInput(""));
-    } else if (prompt.kind === "rename") {
-      const ended = await page.run("file.move", { from: prompt.from, to: target });
-      if (ended.end === "ok") (setPrompt(null), setNameInput(""), props.onSelect([]));
+      if (ended.end === "ok" && !deadRef.current && rootRef.current === submittedRoot && work.getState().gen === gen) {
+        setPrompt(null);
+        setNameInput("");
+      }
+    } else if (submittedPrompt.kind === "rename") {
+      const ended = await page.run("file.move", { from: submittedPrompt.from, to: target });
+      if (ended.end === "ok" && !deadRef.current && rootRef.current === submittedRoot && work.getState().gen === gen) {
+        setPrompt(null);
+        setNameInput("");
+        props.onSelect([]);
+      }
     }
   };
 
@@ -123,44 +151,66 @@ export function FileActionBar(props: {
       page.says(clipboard.mode === "cut" ? "Cut and paste stay within one checkout. Switch back to that checkout to paste." : "Copying across checkouts stays at your Mac.", true);
       return;
     }
+    const { gen } = work.getState();
+    const activeClip = clipboard;
+    const pasteRoot = props.root;
+    const pasteDir = targetDir;
     const failed: string[] = [];
     const remaining: FileArg[] = [];
     let okCount = 0;
-    for (const src of clipboard.paths) {
-      const dest = joinPath(targetDir, baseOf(src));
-      if (clipboard.mode === "cut") {
+    for (const src of activeClip.paths) {
+      if (work.getState().gen !== gen) return;
+      const dest = joinPath(pasteDir, baseOf(src));
+      if (activeClip.mode === "cut") {
         const ended = await page.run("file.move", { from: src, to: dest });
+        if (work.getState().gen !== gen) return;
         if (ended.end === "ok") okCount++;
-        else (failed.push(`${relOf(props.root, src)}: ${words(ended) ?? "failed"}`), remaining.push(src));
+        else (failed.push(`${relOf(pasteRoot, src)}: ${words(ended) ?? "failed"}`), remaining.push(src));
       } else {
         const ended = await page.run("file.copy", { from: src, to: dest });
+        if (work.getState().gen !== gen) return;
         if (ended.end === "ok") {
           okCount += ended.reply.copied;
-          for (const p of [...ended.reply.failed, ...ended.reply.skipped]) failed.push(`${relOf(props.root, p.path)}: ${p.why}`);
+          for (const p of [...ended.reply.failed, ...ended.reply.skipped]) failed.push(`${relOf(pasteRoot, p.path)}: ${p.why}`);
         } else {
-          failed.push(`${relOf(props.root, src)}: ${words(ended) ?? "failed"}`);
+          failed.push(`${relOf(pasteRoot, src)}: ${words(ended) ?? "failed"}`);
         }
       }
     }
-    if (clipboard.mode === "cut") work.setState({ clipboard: remaining.length ? { ...clipboard, paths: remaining } : null });
+    if (work.getState().gen !== gen) return;
+    if (activeClip.mode === "cut") {
+      work.setState((s) => {
+        if (s.gen !== gen || s.clipboard?.id !== activeClip.id) return s;
+        return {
+          ...s,
+          nextId: s.nextId + 1,
+          clipboard: remaining.length ? { ...activeClip, id: s.nextId, paths: remaining } : null,
+        };
+      });
+    }
     if (failed.length && okCount > 0) page.says(`Pasted ${okCount}, couldn't paste: ${failed.join("; ")}`, true);
     else if (failed.length) page.says(`Couldn't paste: ${failed.join("; ")}`, true);
-    else if (okCount > 0) page.says(`${clipboard.mode === "cut" ? "Moved" : "Copied"} ${okCount} ${okCount === 1 ? "item" : "items"}.`);
+    else if (okCount > 0) page.says(`${activeClip.mode === "cut" ? "Moved" : "Copied"} ${okCount} ${okCount === 1 ? "item" : "items"}.`);
   };
 
   const doDuplicate = async () => {
     if (!chosen.length) return;
+    const { gen } = work.getState();
+    const dupRoot = props.root;
     const failed: string[] = [];
     let okCount = 0;
     for (const src of chosen) {
+      if (work.getState().gen !== gen) return;
       const ended = await page.run("file.copy", { from: src, to: src, unique: true });
+      if (work.getState().gen !== gen) return;
       if (ended.end === "ok") {
         okCount += ended.reply.copied;
-        for (const p of [...ended.reply.failed, ...ended.reply.skipped]) failed.push(`${relOf(props.root, p.path)}: ${p.why}`);
+        for (const p of [...ended.reply.failed, ...ended.reply.skipped]) failed.push(`${relOf(dupRoot, p.path)}: ${p.why}`);
       } else {
-        failed.push(`${relOf(props.root, src)}: ${words(ended) ?? "failed"}`);
+        failed.push(`${relOf(dupRoot, src)}: ${words(ended) ?? "failed"}`);
       }
     }
+    if (work.getState().gen !== gen) return;
     if (failed.length && okCount > 0) page.says(`Duplicated ${okCount}, couldn't duplicate: ${failed.join("; ")}`, true);
     else if (failed.length) page.says(`Couldn't duplicate: ${failed.join("; ")}`, true);
     else if (okCount > 0) page.says(`Duplicated ${okCount} ${okCount === 1 ? "item" : "items"}.`);
@@ -168,33 +218,49 @@ export function FileActionBar(props: {
 
   const doTrash = async () => {
     if (!chosen.length) return;
+    const { gen } = work.getState();
+    const trashRoot = props.root;
     const paths = [...chosen];
     const ended = await page.run("file.trash", { paths });
-    if (ended.end !== "ok") return;
+    if (work.getState().gen !== gen || ended.end !== "ok") return;
     const { trashed, failed } = ended.reply;
     if (trashed.length) {
-      work.setState({ lastTrashed: { root: props.root, items: trashed } });
-      const gone = new Set(trashed.map((it) => it.path));
-      props.onSelect(paths.filter((p) => !gone.has(p)));
+      work.setState((s) => (s.gen !== gen ? s : { ...s, nextId: s.nextId + 1, lastTrashed: { id: s.nextId, root: trashRoot, items: trashed } }));
+      if (!deadRef.current && rootRef.current === trashRoot) {
+        const gone = new Set(trashed.map((it) => it.path));
+        props.onSelect(paths.filter((p) => !gone.has(p)));
+      }
     }
-    if (failed.length && trashed.length) page.says(`Trashed ${trashed.length}, couldn't trash: ${failed.map((f) => `${relOf(props.root, f.path)} (${f.why})`).join(", ")}`, true);
-    else if (failed.length) page.says(`Couldn't trash: ${failed.map((f) => `${relOf(props.root, f.path)} (${f.why})`).join(", ")}`, true);
+    if (failed.length && trashed.length) page.says(`Trashed ${trashed.length}, couldn't trash: ${failed.map((f) => `${relOf(trashRoot, f.path)} (${f.why})`).join(", ")}`, true);
+    else if (failed.length) page.says(`Couldn't trash: ${failed.map((f) => `${relOf(trashRoot, f.path)} (${f.why})`).join(", ")}`, true);
     else if (trashed.length) page.says(`Trashed ${trashed.length} ${trashed.length === 1 ? "item" : "items"}.`);
   };
 
   const doUndoTrash = async () => {
     if (!lastTrashed?.items.length) return;
-    const items = [...lastTrashed.items];
+    const { gen } = work.getState();
+    const activeBatch = lastTrashed;
+    const items = [...activeBatch.items];
     const failed: { readonly item: TrashedFile; readonly why: string }[] = [];
     let okCount = 0;
     for (const item of items) {
+      if (work.getState().gen !== gen) return;
       const ended = await page.run("file.restore", { trash: item.trash });
+      if (work.getState().gen !== gen) return;
       if (ended.end === "ok") okCount++;
       else failed.push({ item, why: words(ended) ?? "couldn't restore" });
     }
-    work.setState({ lastTrashed: failed.length ? { root: lastTrashed.root, items: failed.map((f) => f.item) } : null });
-    if (failed.length && okCount > 0) page.says(`Restored ${okCount}, couldn't restore: ${failed.map((f) => `${relOf(lastTrashed.root, f.item.path)} (${f.why})`).join(", ")}`, true);
-    else if (failed.length) page.says(`Couldn't restore: ${failed.map((f) => `${relOf(lastTrashed.root, f.item.path)} (${f.why})`).join(", ")}`, true);
+    if (work.getState().gen !== gen) return;
+    work.setState((s) => {
+      if (s.gen !== gen || s.lastTrashed?.id !== activeBatch.id) return s;
+      return {
+        ...s,
+        nextId: s.nextId + 1,
+        lastTrashed: failed.length ? { id: s.nextId, root: activeBatch.root, items: failed.map((f) => f.item) } : null,
+      };
+    });
+    if (failed.length && okCount > 0) page.says(`Restored ${okCount}, couldn't restore: ${failed.map((f) => `${relOf(activeBatch.root, f.item.path)} (${f.why})`).join(", ")}`, true);
+    else if (failed.length) page.says(`Couldn't restore: ${failed.map((f) => `${relOf(activeBatch.root, f.item.path)} (${f.why})`).join(", ")}`, true);
     else if (okCount > 0) page.says(`Restored ${okCount} ${okCount === 1 ? "item" : "items"}.`);
   };
 
@@ -214,9 +280,9 @@ export function FileActionBar(props: {
         {mayMkdir ? <Button key={keyOf(["run", "file.create_folder", { path: targetDir }])} icon="folder" onClick={() => openPrompt({ kind: "new-folder", dir: targetDir })}>New folder</Button> : null}
         {complete ? <Button key={JSON.stringify(["select-all", props.root, selectAllPaths])} onClick={() => props.onSelect(selectAllPaths)}>Select all</Button> : null}
         {chosen.length ? <Button key={JSON.stringify(["clear-sel", chosen])} onClick={() => props.onSelect([])}>Clear ({chosen.length})</Button> : null}
-        {canPaste ? <Press key={JSON.stringify(["paste", clipboard.mode, clipboard.root, targetDir, clipboard.paths])} command={clipboard.mode === "cut" ? "file.move" : "file.copy"} does={doPaste}>Paste ({clipboard.paths.length})</Press> : null}
+        {canPaste ? <Press key={JSON.stringify(["paste", clipboard.id, clipboard.mode, clipboard.root, targetDir, clipboard.paths])} command={clipboard.mode === "cut" ? "file.move" : "file.copy"} does={doPaste}>Paste ({clipboard.paths.length})</Press> : null}
         {lastTrashed?.items.length && mayRestore ? (
-          <Press key={JSON.stringify(["undo-trash", lastTrashed.items.map((it) => it.trash)])} command="file.restore" does={doUndoTrash}>Undo Trash ({lastTrashed.items.length})</Press>
+          <Press key={JSON.stringify(["undo-trash", lastTrashed.id, lastTrashed.items.map((it) => it.trash)])} command="file.restore" does={doUndoTrash}>Undo Trash ({lastTrashed.items.length})</Press>
         ) : null}
       </div>
 
@@ -225,8 +291,8 @@ export function FileActionBar(props: {
           {chosen.length === 1 && mayMove ? (
             <Button key={keyOf(["run", "file.move", { from: chosen[0], to: chosen[0] }])} onClick={() => openPrompt({ kind: "rename", from: chosen[0], dir: parentOf(chosen[0], props.root) }, baseOf(chosen[0]))}>Rename</Button>
           ) : null}
-          {mayMove ? <Button key={JSON.stringify(["cut", props.root, chosen])} onClick={() => (work.setState({ clipboard: { mode: "cut", root: props.root, paths: [...chosen] } }), page.says(`Cut ${chosen.length} ${chosen.length === 1 ? "item" : "items"}.`))}>Cut</Button> : null}
-          {mayCopy ? <Button key={JSON.stringify(["copy", props.root, chosen])} onClick={() => (work.setState({ clipboard: { mode: "copy", root: props.root, paths: [...chosen] } }), page.says(`Copied ${chosen.length} ${chosen.length === 1 ? "item" : "items"}.`))}>Copy</Button> : null}
+          {mayMove ? <Button key={JSON.stringify(["cut", props.root, chosen])} onClick={() => (work.setState((s) => ({ ...s, nextId: s.nextId + 1, clipboard: { id: s.nextId, mode: "cut", root: props.root, paths: [...chosen] } })), page.says(`Cut ${chosen.length} ${chosen.length === 1 ? "item" : "items"}.`))}>Cut</Button> : null}
+          {mayCopy ? <Button key={JSON.stringify(["copy", props.root, chosen])} onClick={() => (work.setState((s) => ({ ...s, nextId: s.nextId + 1, clipboard: { id: s.nextId, mode: "copy", root: props.root, paths: [...chosen] } })), page.says(`Copied ${chosen.length} ${chosen.length === 1 ? "item" : "items"}.`))}>Copy</Button> : null}
           {mayCopy ? <Press key={keyOf(["run", "file.copy", { from: chosen[0], to: chosen[0], unique: true }]) + JSON.stringify(chosen)} command="file.copy" does={doDuplicate}>Duplicate</Press> : null}
           <Button key={JSON.stringify(["copy-path", chosen])} onClick={() => copyPaths(false)}>Copy path</Button>
           <Button key={JSON.stringify(["copy-rel", props.root, chosen])} onClick={() => copyPaths(true)}>Copy relative path</Button>

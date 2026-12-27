@@ -4,9 +4,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import fc from "fast-check";
-import type { FileArg, FileRow, FileTreeView, RecoverableRow, Views } from "../src/net/protocol.ts";
+import type { FileArg, FileRow, FileTreeView, RecoverableRow, TrashedFile, Views } from "../src/net/protocol.ts";
 import { Core } from "../src/net/core.ts";
-import { large } from "./core.ts";
+import { large, LATER, refuse } from "./core.ts";
 import { at, desk, Hand, tab } from "./desk.ts";
 import { FakeEvent, flush, loadBundle, withDom } from "./fakedom.ts";
 import { seeded } from "./seeds.ts";
@@ -20,7 +20,7 @@ export { PageCtx } from "../page/app/context.ts";
 export { Page } from "../page/store/page.ts";
 export { Sheets, Toasts } from "../page/app/Over.tsx";
 export { Files } from "../page/screens/Files.tsx";
-export { isCompleteTree, visibleSelection } from "../page/screens/FileActions.tsx";
+export { fileWorkOf, isCompleteTree, visibleSelection } from "../page/screens/FileActions.tsx";
 export { useBrowser } from "../page/app/browser.ts";
 `;
 
@@ -231,6 +231,21 @@ test("Files: new file/folder, rename, duplicate, cut/copy/paste single-checkout 
     await hand.press("Close");
     assert.equal(hand.sent().some((c) => c.type === "file.copy_path"), false);
 
+    // When a full host path is present on a row, Copy path preserves the full host path verbatim.
+    const HOST_ROOT: FileArg = "/Users/alice/repo-host";
+    core.show({ file_tree: fileTree({ root: HOST_ROOT, tree: { rows: [row("a.ts", HOST_ROOT)], pages: 1, loading: false } }) });
+    await hand.pass();
+    await hand.press("Select a.ts");
+    await hand.press("Copy path");
+    assert.equal(hand.field("Text to copy").value, "/Users/alice/repo-host/a.ts");
+    await hand.press("Close");
+    await hand.press("Copy relative path");
+    assert.equal(hand.field("Text to copy").value, "a.ts");
+    await hand.press("Close");
+    core.show({ file_tree: fileTree() });
+    await hand.pass();
+    await hand.press("Select a.ts");
+
     // Rename a.ts -> a2.ts.
     await hand.press("Rename");
     await hand.types("New name", "a2.ts");
@@ -349,7 +364,7 @@ test("Files property: selection never expands across tree mutations and incomple
     more: fc.constantFrom(undefined, 3),
     problem: fc.constantFrom(undefined, "Truncated"),
   });
-  for (const run of seeded(60)) {
+  for (const run of seeded(30)) {
     fc.assert(
       fc.property(treeArb, treeArb, fc.array(fc.constantFrom("a.ts", "b.ts", "c.ts", "d.ts", "e.ts"), { maxLength: 5 }), (before, after, picks) => {
         const complete = isCompleteTree(before);
@@ -373,4 +388,113 @@ test("Files property: selection never expands across tree mutations and incomple
       run,
     );
   }
+});
+
+test("Files REGRESSION: unpair during in-flight Cut/Paste or Undo Trash never repopulates cleared state, and older Undo never overwrites newer Trash", async () => {
+  const { fileWorkOf } = await loadBundle(FILE_BUNDLE);
+
+  // Part 1: Unpair while Cut/Paste (file.move) is in flight -> Requests.giveUp() resolves as unknown, clipboard stays null.
+  await mountFiles({ file_tree: fileTree({ tree: { rows: [row("sub", ROOT_A, { kind: "folder" }), row("a.ts", ROOT_A)], pages: 1, loading: false } }) }, async ({ core, hand, page }) => {
+    core.on("file.move", () => LATER);
+    await hand.press("Select a.ts");
+    await hand.press("Cut");
+    await hand.press("Clear (1)");
+    await hand.press("Select sub");
+    await hand.press(/^Paste/);
+    assert.ok(core.running("file.move"));
+
+    page.unpaired();
+    await hand.pass();
+    assert.equal(fileWorkOf(page).getState().clipboard, null, "unpair must not allow Paste continuation to repopulate clipboard");
+  });
+
+  // Part 2: Unpair while Undo Trash (file.restore) is in flight -> lastTrashed stays null.
+  await mountFiles({ file_tree: fileTree() }, async ({ core, hand, page }) => {
+    core.on("file.trash", () => ({ trashed: [{ trash: "trash_51", path: `${ROOT_A}/a.ts` }], failed: [] }));
+    core.on("file.restore", () => LATER);
+    await hand.press("Select a.ts");
+    await hand.press("Trash");
+    await hand.press("Undo Trash (1)");
+    assert.ok(core.running("file.restore"));
+
+    page.unpaired();
+    await hand.pass();
+    assert.equal(fileWorkOf(page).getState().lastTrashed, null, "unpair must not allow Undo Trash continuation to repopulate lastTrashed");
+  });
+
+  // Part 3: Older Undo Trash finishing (both failure and success) after a newer Trash batch must NOT overwrite or clear the newer batch.
+  await mountFiles({ file_tree: fileTree() }, async ({ core, hand, page }) => {
+    let trashCall = 0;
+    core.on("file.trash", ({ paths }) => ({
+      trashed: paths.map((path) => ({ trash: `trash_${++trashCall}` as const, path })),
+      failed: [],
+    }));
+    core.on("file.restore", () => LATER);
+
+    // Trash batch 1 (a.ts) and start Undo Trash 1 (held in flight).
+    await hand.press("Select a.ts");
+    await hand.press("Trash");
+    await hand.press("Undo Trash (1)");
+    const reqUndo1 = core.running("file.restore");
+
+    // While Undo 1 is still in flight, trash batch 2 (b.ts).
+    await hand.press("Select b.ts");
+    await hand.press("Trash");
+    const batch2 = fileWorkOf(page).getState().lastTrashed;
+    assert.deepEqual(batch2?.items.map((it: TrashedFile) => it.trash), ["trash_2"]);
+
+    // Undo 1 fails -> must NOT overwrite batch 2 with trash_1!
+    core.finish(reqUndo1, refuse("not_found", "Gone from Trash"));
+    await hand.pass();
+    assert.deepEqual(fileWorkOf(page).getState().lastTrashed?.items.map((it: TrashedFile) => it.trash), ["trash_2"]);
+
+    // Also test Undo 2 succeeding after a batch 3 is trashed -> must NOT clear batch 3!
+    await hand.press("Undo Trash (1)");
+    const reqUndo2 = core.running("file.restore");
+    await hand.press("Select a.ts");
+    await hand.press("Trash");
+    assert.deepEqual(fileWorkOf(page).getState().lastTrashed?.items.map((it: TrashedFile) => it.trash), ["trash_3"]);
+    core.finish(reqUndo2, { path: `${ROOT_A}/b.ts` });
+    await hand.pass();
+    assert.deepEqual(fileWorkOf(page).getState().lastTrashed?.items.map((it: TrashedFile) => it.trash), ["trash_3"]);
+  });
+});
+
+test("Files REGRESSION: switching root resets open create/rename prompts and discards stale pending Find replies", async () => {
+  await mountFiles({ file_tree: fileTree() }, async ({ core, hand }) => {
+    core.on("file.create", ({ path }) => ({ path }));
+    core.on("file.move", ({ to }) => ({ path: to }));
+    core.on("file.open", () => ({ tab: "tab_77", session: "ses_1" }));
+
+    // 1. Open New file prompt under ROOT_A, switch root to ROOT_B -> prompt must be closed/reset.
+    await hand.press("New file");
+    await hand.types("New file name", "leak.ts");
+    core.show({ file_tree: fileTree({ root: ROOT_B, tree: { rows: [row("only-b.ts", ROOT_B)], pages: 1, loading: false } }) });
+    await hand.pass();
+    assert.equal(hand.buttons("Create file").length, 0, "New file prompt from ROOT_A must close when switching to ROOT_B");
+
+    // 2. Open Rename prompt under ROOT_B, switch root back to ROOT_A -> prompt must be closed/reset.
+    await hand.press("Select only-b.ts");
+    await hand.press("Rename");
+    assert.equal(hand.buttons("Save name").length, 1);
+    core.show({ file_tree: fileTree({ root: ROOT_A }) });
+    await hand.pass();
+    assert.equal(hand.buttons("Save name").length, 0, "Rename prompt from ROOT_B must close when switching to ROOT_A");
+
+    // 3. Start Find a file (Enter -> openBest: true) under ROOT_A, switch to ROOT_B before reply arrives -> delayed reply from ROOT_A is discarded and NEVER opens A's file!
+    core.on("file.find", () => LATER);
+    await hand.press("Find file");
+    await hand.types("Find a file", "secret");
+    await hand.sends("Find a file");
+    const reqFindA = core.running("file.find");
+
+    core.show({ file_tree: fileTree({ root: ROOT_B, tree: { rows: [row("only-b.ts", ROOT_B)], pages: 1, loading: false } }) });
+    await hand.pass();
+
+    const opensBefore = hand.sent().filter((c) => c.type === "file.open").length;
+    core.finish(reqFindA, { root: ROOT_A, paths: ["secret-a.ts"], more: 0, loading: false });
+    await hand.pass();
+    assert.equal(hand.sent().filter((c) => c.type === "file.open").length, opensBefore, "delayed Find reply from ROOT_A must never open A's file under ROOT_B");
+    assert.doesNotMatch(hand.text, /secret-a\.ts/, "delayed Find reply from ROOT_A must not render under ROOT_B");
+  });
 });

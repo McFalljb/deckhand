@@ -1,5 +1,6 @@
 // The open session: its tabs, and the one on the screen as what it is.
 
+import { useState } from "preact/hooks";
 import type { TabId, TabRow, TabShows } from "../../net/protocol.ts";
 import { Icon, type IconName } from "../../app/icons.tsx";
 import { Button, cx, Empty, Row, TAP } from "../../ui/kit.tsx";
@@ -9,6 +10,7 @@ import { agentOf, canClose, hasUnsaved, isClosable, leader, machineName, tabsOf 
 import { useMayEver } from "../use.ts";
 import { Changes } from "./Changes.tsx";
 import { Dot, MarkBadge, May, nameOf, Press, tabName, wordOf } from "./look.tsx";
+import { ReviewQueue, reviewWorkOf, setReviewedRoot } from "./Review.tsx";
 
 const ICONS: { readonly [K in TabShows["kind"]]: IconName } = { shell: "terminal", agent: "now", doc: "file", changes: "changes", browser: "now", app: "now", atlas: "atlas" };
 const TabMark = ({ row }: { row: TabRow }) => (row.mark === "quiet" ? <Icon name={ICONS[row.shows.kind]} size={16} class="text-muted" /> : <Dot mark={row.mark} />);
@@ -73,15 +75,32 @@ function OpenChanges({ isSmall }: { isSmall?: boolean }) {
       icon="changes"
       {...(isSmall ? { intent: "ghost", label: "Changes" } : { children: "Changes" })}
       does={async () => {
+        const reqGen = reviewWorkOf(page.core).getState().gen;
+        const reqLink = page.core.shown.getState().link.no;
         const ended = await page.run("changes.open", { session });
-        if (ended.end === "ok" && page.core.can("tab.focus")) page.toSession(ended.reply.session, ended.reply.tab);
+        if (ended.end === "ok") {
+          const shows = page.core.shown.getState().views.tabs?.[ended.reply.tab]?.shows;
+          if (shows?.kind === "changes") setReviewedRoot(page.core, shows.root, reqGen, reqLink);
+          if (page.core.can("tab.focus")) page.toSession(ended.reply.session, ended.reply.tab);
+        }
       }}
     />
   );
 }
 export function More() {
-  const page = usePage();
-  return <Button intent="ghost" icon="more" label="Session actions" onClick={() => page.opens("session")} />;
+  const page = usePage(), place = usePlace();
+  const unsentComments = useViews((views) => views.sessions?.[place?.session!]?.unsent_comments ?? 0);
+  return (
+    <span class="relative flex">
+      <Button
+        intent="ghost"
+        icon="more"
+        label={unsentComments > 0 ? `Session actions, ${unsentComments} pending ${unsentComments === 1 ? "comment" : "comments"}` : "Session actions"}
+        onClick={() => page.opens("session")}
+      />
+      {unsentComments > 0 ? <span class="pointer-events-none absolute right-2 top-2 size-2 rounded-full bg-warning" role="img" aria-label="Pending comments" /> : null}
+    </span>
+  );
 }
 
 /** The same as a list, for a phone. */
@@ -110,12 +129,24 @@ function TabLine({ row, isOn }: { row: TabRow; isOn: boolean }) {
 export function SessionActions() {
   const page = usePage(), place = usePlace(), row = useViews((views) => views.sessions?.[place?.session!]), { agent, isOff } = useViews((views) => leader(views, row));
   const mayBeClosed = useViews((views) => row !== undefined && canClose(views, row));
+  const mayListComments = useMayEver(page.core, "comment.list");
+  const [showQueue, setShowQueue] = useState(false);
   if (!row) return <Empty>No session is open.</Empty>;
   const { session } = row, isPinned = row.pinned !== undefined;
+  const queueTab = place?.tab ?? row.active ?? row.tabs[0];
   const does = (what: (page: Page) => Promise<unknown>) => () => (page.opens(null), void what(page));
   return (
     <div key={`${session} ${agent} ${isPinned}`} class="flex flex-col">
       <p class="flex items-center gap-2 px-3 pb-2 text-md text-secondary"><span class="min-w-0 truncate">{row.title}</span><MarkBadge mark={row.mark} /></p>
+      {mayListComments ? (
+        <Row
+          title={row.unsent_comments > 0 ? `Review Queue (${row.unsent_comments})` : "Review Queue"}
+          sub={showQueue ? "Hide unsent comments" : "Review or send queued comments"}
+          on={showQueue}
+          onClick={() => setShowQueue(!showQueue)}
+        />
+      ) : null}
+      {showQueue && mayListComments && queueTab ? <div class="px-2 pb-2"><ReviewQueue session={session} tab={queueTab} refreshKey={0} /></div> : null}
       <May command="session.pin"><Row title={isPinned ? "Unpin" : "Pin"} onClick={does(() => page.run("session.pin", { what: { kind: "session", session }, pinned: !isPinned }))} /></May>
       <May command="session.mark_unread"><Row title="Mark as not seen" onClick={does(() => page.run("session.mark_unread", { session, unread: true }))} /></May>
       {agent && isOff ? <May command="agent.resume"><Row title="Start its agent again" sub="It goes on with the conversation" onClick={does(() => page.resumesAgent(agent))} /></May> : null}

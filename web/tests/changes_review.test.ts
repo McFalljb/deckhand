@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ChangeRow, CommentRow, FileArg, FileTreeView, TabId, Views } from "../src/net/protocol.ts";
+import type { ChangeRow, CommentRow, FileArg, FileTreeView, SessionId, TabId, Views } from "../src/net/protocol.ts";
 import { Core } from "../src/net/core.ts";
 import { large, LATER, refuse } from "./core.ts";
 import { at, desk, Hand } from "./desk.ts";
@@ -16,8 +16,9 @@ const ROOT_B: FileArg = `@${"1".repeat(32)}/repo-b`;
 const CHANGES_BUNDLE = `
 export { PageCtx } from "../page/app/context.ts";
 export { Page } from "../page/store/page.ts";
-export { Toasts } from "../page/app/Over.tsx";
+export { Drawers, Toasts } from "../page/app/Over.tsx";
 export { Changes } from "../page/screens/Changes.tsx";
+export { More } from "../page/screens/Session.tsx";
 export { useBrowser } from "../page/app/browser.ts";
 `;
 
@@ -60,11 +61,18 @@ const fileTree = (more: Partial<FileTreeView> = {}): FileTreeView => ({
 });
 
 async function mountChanges(
-  opts: { views?: Views; tab?: TabId; root?: FileArg },
-  run: (ctx: { core: TerminalsCore; hand: Hand; page: Core; switchTab: (tab: TabId, root: FileArg) => Promise<void> }) => Promise<void>,
+  opts: { views?: Views; tab?: TabId; root?: FileArg; session?: SessionId; isPhone?: boolean },
+  run: (ctx: {
+    core: TerminalsCore;
+    hand: Hand;
+    page: Core;
+    switchTab: (tab: TabId, root: FileArg, session?: SessionId) => Promise<void>;
+  }) => Promise<void>,
 ): Promise<void> {
   const b = await loadBundle(CHANGES_BUNDLE);
-  const core = new TerminalsCore({ views: { ...desk(), ...at("ses_1", opts.tab ?? "tab_13"), ...opts.views } });
+  const startTab = opts.tab ?? "tab_13";
+  const startSession = opts.session ?? "ses_1";
+  const core = new TerminalsCore({ views: { ...desk(), ...at(startSession, startTab), ...opts.views } });
   const browser = core.browser();
   const page = new Core(browser);
   const parts = { Terminal: () => null, Document: () => null, gridOf: () => null, fontSize: () => 13, setFontSize: () => {} };
@@ -76,7 +84,7 @@ async function mountChanges(
     Object.assign(win, {
       location: { hash: "", pathname: "/", search: "" },
       history: { replaceState: () => {} },
-      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      matchMedia: (q: string) => ({ matches: Boolean(opts.isPhone && q.includes("max-width")), addEventListener() {}, removeEventListener() {} }),
       addEventListener: (t: string, fn: () => void) => (listeners.get(t) ?? listeners.set(t, new Set()).get(t)!).add(fn),
       removeEventListener: (t: string, fn: () => void) => listeners.get(t)?.delete(fn),
       send: (t: string, e?: FakeEvent) => listeners.get(t)?.forEach((fn) => fn(e)),
@@ -84,12 +92,17 @@ async function mountChanges(
       clearTimeout: (id: number) => { timers.get(id)?.(); timers.delete(id); },
     });
     const uiPage = new b.Page(page, parts);
-    let curTab = opts.tab ?? "tab_13";
+    let curTab = startTab;
     let curRoot = opts.root ?? ROOT_A;
+    let curSession = startSession;
     const renderNow = () => {
       const Host = () => {
         b.useBrowser(uiPage);
-        return b.h(b.PageCtx.Provider, { value: uiPage }, b.h("div", null, b.h(b.Changes, { tab: curTab, root: curRoot, session: "ses_1" }), b.h(b.Toasts, null)));
+        return b.h(
+          b.PageCtx.Provider,
+          { value: uiPage },
+          b.h("div", null, opts.isPhone ? b.h(b.More, null) : null, b.h(b.Changes, { tab: curTab, root: curRoot, session: curSession }), b.h(b.Drawers, null), b.h(b.Toasts, null)),
+        );
       };
       b.render(b.h(Host, null), root as unknown as Element);
     };
@@ -98,9 +111,10 @@ async function mountChanges(
     await flush();
     page.start();
     await hand.pass();
-    const switchTab = async (nextTab: TabId, nextRoot: FileArg) => {
+    const switchTab = async (nextTab: TabId, nextRoot: FileArg, nextSession = curSession) => {
       curTab = nextTab;
       curRoot = nextRoot;
+      curSession = nextSession;
       renderNow();
       await hand.pass();
     };
@@ -163,6 +177,19 @@ test("Changes: staged/unstaged/committed lists, j/k navigation, partly staged di
     await hand.press(/^Stage hunk/);
     assert.deepEqual(hand.last(), { type: "changes.stage", tab: "tab_13", file: { path: "partly.ts", state: "modified" }, hunk: "@@ -1,2 +1,2 @@" });
 
+    // Open file passes the first-hunk line to file.open.
+    const HUNK_DIFF = "diff --git a/partly.ts b/partly.ts\n--- a/partly.ts\n+++ b/partly.ts\n@@ -12,3 +14,3 @@\n ctx\n-old\n+new\n";
+    core.show({
+      file_tree: fileTree({
+        selected: { file: { path: "partly.ts", state: "modified" }, scope: "uncommitted", staged: false },
+        diff: { text: HUNK_DIFF, loading: false },
+      }),
+    });
+    await hand.pass();
+    core.on("file.open", () => ({ tab: "tab_88", session: "ses_1" }));
+    await hand.press("Open file");
+    assert.deepEqual(hand.last(), { type: "file.open", path: `${ROOT_A}/partly.ts`, session: "ses_1", line: 15 });
+
     // k navigates up from partly.ts (unstaged) -> partly.ts (staged) -> staged.ts.
     container.dispatchEvent(new FakeEvent("keydown", { key: "k", bubbles: true }));
     await hand.pass();
@@ -202,7 +229,9 @@ test("Changes: only an untracked uncommitted unstaged file may show disk text in
 
 test("Changes PROOF: switching checkout while a commit is in flight keeps answer and message on the first checkout", async () => {
   await mountChanges({ views: { file_tree: fileTree() } }, async ({ core, hand, page, switchTab }) => {
-    core.on("changes.list", () => ({ root: ROOT_B, loading: false, files: [change("b_only.ts", { staged: "all" })], truncated: false, branch: "feature" }));
+    core.on("changes.list", ({ tab }) => tab === "tab_19"
+      ? { root: ROOT_B, loading: false, files: [change("b_only.ts", { staged: "all" })], truncated: false, branch: "feature" }
+      : { root: ROOT_A, loading: false, files: fileTree().changes, truncated: false, branch: "main" });
     core.on("changes.open", () => ({ tab: "tab_19", session: "ses_1" }));
     core.on("changes.commit", () => LATER);
 
@@ -358,4 +387,299 @@ test("Changes & Review Queue: line comment waits on diff reload until re-tapped,
       assert.match(hand.text, /No unsent comments\./);
     },
   );
+});
+
+test("Changes REGRESSION: returning to checkout A after reviewing B never displays B's files/diff or stages B's file under A, and B's fetched list refreshes on stage/unstage/commit", async () => {
+  // Scenario A: Core's file_tree.root stays ROOT_A while core's reviewed checkout (`chosen`) moved to ROOT_B.
+  await mountChanges({ views: { file_tree: fileTree({ changes: [change("a_only.ts", { staged: "none" })] }) } }, async ({ core, hand, switchTab }) => {
+    core.on("changes.open", () => ({ tab: "tab_19", session: "ses_1" }));
+    core.on("changes.list", ({ tab }) => tab === "tab_13"
+      ? { root: ROOT_A, loading: false, files: [change("a_only.ts", { staged: "none" })], truncated: false, branch: "main" }
+      : { root: ROOT_B, loading: false, files: [change("b_only.ts", { staged: "none" }), change("shared.ts", { staged: "none" })], truncated: false, branch: "feature" });
+
+    // Switch to checkout B via changes.open; core updates file_tree.changes/selected/diff to B while file_tree.root stays ROOT_A.
+    await hand.press("feature");
+    core.show({
+      file_tree: fileTree({
+        root: ROOT_A,
+        changes: [change("b_only.ts", { staged: "none" }), change("shared.ts", { staged: "none" })],
+        selected: { file: { path: "shared.ts", state: "modified" }, scope: "uncommitted", staged: false },
+        diff: { text: "diff --git a/shared.ts b/shared.ts\n--- a/shared.ts\n+++ b/shared.ts\n@@ -1,1 +1,1 @@\n-old\n+FROM_CHECKOUT_B\n", loading: false },
+      }),
+    });
+    await switchTab("tab_19", ROOT_B);
+    assert.match(hand.text, /b_only\.ts/);
+
+    // Return to checkout A's tab via tab switch (core's chosen is STILL ROOT_B, so file_tree still carries B's files/diff while file_tree.root === ROOT_A!).
+    await switchTab("tab_13", ROOT_A);
+    assert.match(hand.text, /a_only\.ts/);
+    assert.doesNotMatch(hand.text, /b_only\.ts/, "returning to A must never show B's files");
+    assert.doesNotMatch(hand.text, /shared\.ts/, "returning to A must never offer staging B's same-named file under A");
+    assert.equal(hand.buttons("Stage shared.ts").length, 0);
+
+    // Selecting a_only.ts on A runs changes.select; once core updates file_tree to A, A's diff renders.
+    core.on("changes.select", () => {
+      core.show({
+        file_tree: fileTree({
+          root: ROOT_A,
+          changes: [change("a_only.ts", { staged: "none" })],
+          selected: { file: { path: "a_only.ts", state: "modified" }, scope: "uncommitted", staged: false },
+          diff: { text: "diff --git a/a_only.ts b/a_only.ts\n--- a/a_only.ts\n+++ b/a_only.ts\n@@ -1,1 +1,1 @@\n-old\n+FROM_CHECKOUT_A\n", loading: false },
+        }),
+      });
+      return {};
+    });
+    await hand.press(/^a_only\.ts/);
+    assert.match(hand.text, /FROM_CHECKOUT_A/);
+    assert.doesNotMatch(hand.text, /FROM_CHECKOUT_B/);
+  });
+
+  // Scenario B: Checkout B mounted directly while file_tree.root === ROOT_A fetches via changes.list and MUST refresh after stage, unstage, and commit.
+  await mountChanges({ tab: "tab_19", root: ROOT_B, views: { file_tree: fileTree({ root: ROOT_B }) } }, async ({ core, hand }) => {
+    let stageState: "none" | "all" | "committed" = "none";
+    let listCalls = 0;
+    core.on("changes.list", () => {
+      listCalls++;
+      return {
+        root: ROOT_B,
+        loading: false,
+        files: stageState === "committed" ? [] : [change("b_file.ts", { staged: stageState })],
+        truncated: false,
+        branch: "feature",
+      };
+    });
+    core.on("changes.stage", () => ((stageState = "all"), {}));
+    core.on("changes.unstage", () => ((stageState = "none"), {}));
+    core.on("changes.commit", () => ((stageState = "committed"), {}));
+
+    // Switch file_tree.root to ROOT_A so tab_19 (ROOT_B) must fetch via changes.list.
+    core.show({ file_tree: fileTree({ root: ROOT_A }) });
+    await hand.pass();
+    assert.ok(listCalls >= 1);
+    assert.equal(hand.buttons("Stage b_file.ts").length, 1);
+
+    // Stage -> refreshes B's fetched list to Staged!
+    const beforeStage = listCalls;
+    await hand.press("Stage b_file.ts");
+    assert.ok(listCalls > beforeStage, "staging on fetched checkout must re-run changes.list");
+    assert.equal(hand.buttons("Unstage b_file.ts").length, 1);
+
+    // Unstage -> refreshes B's fetched list back to Unstaged!
+    const beforeUnstage = listCalls;
+    await hand.press("Unstage b_file.ts");
+    assert.ok(listCalls > beforeUnstage, "unstaging on fetched checkout must re-run changes.list");
+    assert.equal(hand.buttons("Stage b_file.ts").length, 1);
+
+    // Re-stage then commit -> refreshes B's fetched list to empty!
+    await hand.press("Stage b_file.ts");
+    const beforeCommit = listCalls;
+    await hand.types("Commit message", "ship B");
+    await hand.press("Commit");
+    assert.ok(listCalls > beforeCommit, "committing on fetched checkout must re-run changes.list");
+    assert.match(hand.text, /No changes\./);
+  });
+});
+
+test("Changes REGRESSION: replacing a diff between pointerdown and click invalidates interactive line and hunk buttons", async () => {
+  await mountChanges(
+    {
+      views: {
+        file_tree: fileTree({
+          selected: { file: { path: "unstaged.ts", state: "modified" }, scope: "uncommitted", staged: false },
+          diff: { text: DIFF_ONE, loading: false },
+        }),
+      },
+    },
+    async ({ core, hand }) => {
+      await hand.press(/^unstaged\.ts/);
+      const lineBefore = hand.button("Comment on new line 2");
+      const hunkBefore = hand.button(/^Stage hunk/);
+
+      // Replace diff with DIFFERENT content at the EXACT SAME hunk header ("@@ -1,2 +1,2 @@") and line index!
+      core.show({
+        file_tree: fileTree({
+          selected: { file: { path: "unstaged.ts", state: "modified" }, scope: "uncommitted", staged: false },
+          diff: { text: DIFF_TWO, loading: false },
+        }),
+      });
+      await hand.pass();
+
+      const lineAfter = hand.button("Comment on new line 2");
+      const hunkAfter = hand.button(/^Stage hunk/);
+      assert.notEqual(lineAfter, lineBefore, "diff revision change must mount a fresh line button");
+      assert.notEqual(hunkAfter, hunkBefore, "diff revision change must mount a fresh hunk action button");
+
+      // Stale tap (pointerdown on old button, click on new button) must be blocked by followKeys!
+      const sentBefore = hand.sent().length;
+      hand.puts(hunkBefore, hunkAfter);
+      await hand.pass();
+      assert.equal(hand.sent().length, sentBefore, "stale hunk tap must send nothing");
+
+      hand.puts(lineBefore, lineAfter);
+      await hand.pass();
+      assert.equal(hand.buttons("Add comment").length, 0, "stale line tap must not open a comment composer");
+    },
+  );
+});
+
+test("Review REGRESSION: retapping a line or refreshing the diff during in-flight comment.add never wedges the composer read-only", async () => {
+  await mountChanges(
+    {
+      views: {
+        file_tree: fileTree({
+          selected: { file: { path: "unstaged.ts", state: "modified" }, scope: "uncommitted", staged: false },
+          diff: { text: DIFF_ONE, loading: false },
+        }),
+      },
+    },
+    async ({ core, hand }) => {
+      core.on("comment.add", () => LATER);
+      await hand.press(/^unstaged\.ts/);
+      await hand.press("Comment on new line 2");
+      await hand.types("Line comment", "Check null case");
+      await hand.press("Add comment");
+      const req1 = core.running("comment.add");
+      assert.equal(hand.field("Line comment").readOnly, true);
+
+      // 1. Retap another line while comment.add is in flight, then fail comment.add -> composer must unlock (readOnly = false)!
+      await hand.press("Comment on new line 1");
+      core.finish(req1, refuse("internal", "Temporary error"));
+      await hand.pass();
+      assert.equal(hand.field("Line comment").readOnly, false, "composer must not stay permanently read-only after retap + failure");
+      assert.equal(hand.button("Add comment").disabled, false);
+
+      // 2. Start comment.add again, refresh the diff while it is in flight, then fail -> composer unlocks with Diff reloaded warning!
+      await hand.press("Add comment");
+      const req2 = core.running("comment.add");
+      core.show({
+        file_tree: fileTree({
+          selected: { file: { path: "unstaged.ts", state: "modified" }, scope: "uncommitted", staged: false },
+          diff: { text: DIFF_TWO, loading: false },
+        }),
+      });
+      await hand.pass();
+      core.finish(req2, refuse("internal", "Failed during refresh"));
+      await hand.pass();
+      assert.equal(hand.field("Line comment").readOnly, false, "composer must unlock after diff refresh + failure");
+      assert.match(hand.text, /Diff reloaded — tap a line/);
+
+      // 3. Re-tap line, start comment.add, refresh diff while in flight, then SUCCEED -> draft clears cleanly!
+      await hand.press("Comment on new line 2");
+      await hand.press("Add comment");
+      const req3 = core.running("comment.add");
+      core.show({
+        file_tree: fileTree({
+          selected: { file: { path: "unstaged.ts", state: "modified" }, scope: "uncommitted", staged: false },
+          diff: { text: DIFF_ONE, loading: false },
+        }),
+      });
+      await hand.pass();
+      core.finish(req3, { comment: "com_99" });
+      await hand.pass();
+      assert.equal(hand.buttons("Add comment").length, 0, "successful comment.add during diff refresh must clear the draft");
+    },
+  );
+});
+
+test("Review REGRESSION: two sessions reviewing the same checkout/file do not share line-comment drafts", async () => {
+  await mountChanges(
+    {
+      tab: "tab_13",
+      root: ROOT_A,
+      session: "ses_1",
+      views: {
+        file_tree: fileTree({
+          selected: { file: { path: "unstaged.ts", state: "modified" }, scope: "uncommitted", staged: false },
+          diff: { text: DIFF_ONE, loading: false },
+        }),
+      },
+    },
+    async ({ core, hand, switchTab }) => {
+      core.on("comment.add", () => ({ comment: "com_1" }));
+
+      // Session 1 (tab_13) taps line 2 and types a draft.
+      await hand.press(/^unstaged\.ts/);
+      await hand.press("Comment on new line 2");
+      await hand.types("Line comment", "Session 1 note");
+
+      // Switch to Session 2 (tab_23) reviewing the exact same checkout, file, and diff text.
+      await switchTab("tab_23", ROOT_A, "ses_2");
+      await hand.press(/^unstaged\.ts/);
+      assert.equal(hand.buttons("Add comment").length, 0, "Session 2 must NOT inherit Session 1's draft");
+
+      // Session 2 writes its own comment and submits -> must carry tab_23 + ses_2 (never tab_13)!
+      await hand.press("Comment on new line 2");
+      await hand.types("Line comment", "Session 2 note");
+      await hand.press("Add comment");
+      assert.deepEqual(hand.last(), {
+        type: "comment.add",
+        on: { kind: "code", tab: "tab_23", path: "unstaged.ts", line: 2, hunk: "@@ -1,2 +1,2 @@" },
+        text: "Session 2 note",
+        session: "ses_2",
+      });
+
+      // Returning to Session 1 still preserves Session 1's own untouched draft!
+      await switchTab("tab_13", ROOT_A, "ses_1");
+      await hand.press(/^unstaged\.ts/);
+      assert.equal(hand.field("Line comment").value, "Session 1 note");
+    },
+  );
+});
+
+test("ReviewQueue REGRESSION: shortened comments are delete-only and never offer Edit", async () => {
+  await mountChanges({ views: { file_tree: fileTree() } }, async ({ core, hand }) => {
+    core.on("comment.list", () => ({
+      comments: [
+        { comment: "com_1", number: 1, source: "code", session: "ses_1", what: "Code", text: "See …/secret.ts", resolved: false, has_crop: false, tab: "tab_13", path: "a.ts", line: 1, shortened: true },
+        { comment: "com_2", number: 2, source: "code", session: "ses_1", what: "Code", text: "Normal comment", resolved: false, has_crop: false, tab: "tab_13", path: "a.ts", line: 2 },
+      ],
+    }));
+
+    await hand.press("Review Queue");
+    assert.match(hand.text, /See …\/secret\.ts/);
+    assert.match(hand.text, /Normal comment/);
+    // Only the non-shortened comment offers Edit; both offer Delete.
+    assert.equal(hand.buttons("Edit").length, 1, "shortened comment must not offer Edit");
+    assert.equal(hand.buttons("Delete").length, 2, "both shortened and normal comments must offer Delete");
+    await hand.press("Edit");
+    assert.equal(hand.field("Edit comment #2").value, "Normal comment");
+  });
+});
+
+test("Phone Actions: pending-comment dot reflects unsent_comments and opens Review Queue", async () => {
+  const comments: CommentRow[] = [
+    { comment: "com_1", number: 1, source: "code", session: "ses_1", what: "Code comment", text: "Phone queued comment", resolved: false, has_crop: false, tab: "tab_13", path: "unstaged.ts", line: 2 },
+  ];
+  await mountChanges({ isPhone: true, views: { file_tree: fileTree() } }, async ({ core, hand }) => {
+    core.on("comment.list", () => ({ comments: [...comments] }));
+    core.on("comment.send", () => ((comments.length = 0), {}));
+
+    // With unsent_comments = 0, no pending-comments indicator dot on Actions.
+    assert.equal(hand.root.find((el) => el.getAttribute("aria-label") === "Pending comments"), null);
+
+    // When unsent_comments > 0, Actions shows the pending-comment dot and accessible count.
+    core.show({
+      sessions: {
+        ...desk().sessions,
+        ses_1: { ...desk().sessions!.ses_1!, unsent_comments: 1 },
+      },
+    });
+    await hand.pass();
+    assert.ok(hand.root.find((el) => el.getAttribute("aria-label") === "Pending comments"), "dot must mark pending comments on phone Actions");
+    await hand.press(/^Session actions, 1 pending comment$/);
+    await hand.press(/^Review Queue \(1\)/);
+    assert.match(hand.text, /Phone queued comment/);
+
+    // Sending from Review Queue inside phone Actions clears pending comments.
+    await hand.press("Send tab comments");
+    assert.deepEqual(hand.sent().filter((c) => c.type === "comment.send"), [{ type: "comment.send", session: "ses_1", which: { tab: "tab_13" } }]);
+    core.show({
+      sessions: {
+        ...desk().sessions,
+        ses_1: { ...desk().sessions!.ses_1!, unsent_comments: 0 },
+      },
+    });
+    await hand.pass();
+    assert.equal(hand.root.find((el) => el.getAttribute("aria-label") === "Pending comments"), null);
+  });
 });

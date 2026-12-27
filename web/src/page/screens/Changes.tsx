@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from "preact/hooks";
 import type { Core } from "../../net/core.ts";
 import type { ChangeRow, ChangesListReply, FileArg, GitState, SelectedChange, SessionId, TabId } from "../../net/protocol.ts";
 import { Badge, Button, Chip, cx, Empty, FIELD, Row, Section, type Tone } from "../../ui/kit.tsx";
-import { DiffView, type LinePick } from "../../views/Diff.tsx";
+import { DiffView, firstHunkLine, type LinePick } from "../../views/Diff.tsx";
 import { usePage, useShown, useUi, useViews } from "../app/context.ts";
 import { says } from "../doc/document.ts";
 import { Documents } from "../doc/documents.ts";
@@ -16,7 +16,7 @@ import { useCan, useMayEver, useStore } from "../use.ts";
 import { named, words } from "../words.ts";
 import { joinPath } from "./FileActions.tsx";
 import { Press } from "./look.tsx";
-import { commentDraftKey, LineCommentBox, pickDiffLine, ReviewQueue, reviewWorkOf, setCommitDraft, type CommitDraft } from "./Review.tsx";
+import { commentDraftKey, LineCommentBox, pickDiffLine, ReviewQueue, reviewWorkOf, setCommitDraft, setReviewedRoot, type CommitDraft } from "./Review.tsx";
 
 const STATUS: { readonly [G in GitState]: readonly [string, Tone] } = {
   clean: ["Clean", "plain"],
@@ -60,20 +60,32 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
   const mayListComments = useMayEver(core, "comment.list");
   const canListChanges = useCan(core, "changes.list");
 
-  const useView = ft !== undefined && ft.root === props.root;
-  const [fetched, setFetched] = useState<{ readonly loading: boolean; readonly reply: ChangesListReply | null; readonly error: string | null }>({ loading: false, reply: null, error: null });
+  const reviewedRoot = useStore(reviewWorkOf(core), (s) => s.reviewedRoot);
+  // Core's `file_tree` changes/selected/diff belong to the client's reviewed checkout (`chosen`) when one is set,
+  // independent of `file_tree.root`; only before any `changes.open`/`changes.select` does core fall back to `file_tree.root`.
+  const useView = ft !== undefined && (reviewedRoot !== null ? reviewedRoot === props.root : ft.root === props.root);
+  const [listTick, setListTick] = useState(0);
+  const [fetched, setFetched] = useState<{ readonly tab: TabId; readonly root: FileArg; readonly loading: boolean; readonly reply: ChangesListReply | null; readonly error: string | null }>({
+    tab: props.tab,
+    root: props.root,
+    loading: false,
+    reply: null,
+    error: null,
+  });
 
-  // When this Changes tab is for a different checkout than Files' `file_tree.root`, read via `changes.list`.
+  // When core's `file_tree` is supplying another checkout's changes, read this tab's own checkout via `changes.list`.
   useEffect(() => {
     if (useView || !canListChanges) return;
     let dead = false;
     let timer: number | undefined;
     const poll = async (tries: number) => {
-      setFetched((cur) => ({ ...cur, loading: true, error: null }));
+      setFetched((cur) => (cur.tab === props.tab && cur.root === props.root
+        ? { ...cur, loading: true, error: null }
+        : { tab: props.tab, root: props.root, loading: true, reply: null, error: null }));
       const ended = await core.run("changes.list", { tab: props.tab });
       if (dead) return;
-      if (ended.end !== "ok") return setFetched({ loading: false, reply: null, error: words(ended) ?? "Couldn't read changes." });
-      setFetched({ loading: ended.reply.loading, reply: ended.reply, error: null });
+      if (ended.end !== "ok") return setFetched({ tab: props.tab, root: props.root, loading: false, reply: null, error: words(ended) ?? "Couldn't read changes." });
+      setFetched({ tab: props.tab, root: props.root, loading: ended.reply.loading, reply: ended.reply, error: null });
       if (ended.reply.loading && tries > 0) timer = window.setTimeout(() => void poll(tries - 1), LIST_POLL_MS);
     };
     void poll(LIST_TRIES);
@@ -81,13 +93,22 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
       dead = true;
       window.clearTimeout(timer);
     };
-  }, [core, props.tab, props.root, useView, canListChanges, linkNo]);
+  }, [core, props.tab, props.root, useView, canListChanges, linkNo, listTick]);
 
-  const files = useView ? ft.changes : (fetched.reply?.files ?? []);
-  const loading = useView ? ft.loading : fetched.loading;
-  const problem = useView ? ft.problem : (fetched.error ?? fetched.reply?.problem);
+  const validFetched = fetched.tab === props.tab && fetched.root === props.root ? fetched : null;
+  const fetchedReply = validFetched?.reply && validFetched.reply.root === props.root ? validFetched.reply : null;
+  const hasData = useView ? true : fetchedReply !== null;
+  const files = useView ? ft.changes : (fetchedReply?.files ?? []);
+  const loading = useView ? ft.loading : (validFetched?.loading ?? false);
+  const problem = useView ? ft.problem : (validFetched?.error ?? fetchedReply?.problem);
   const checkouts = ft?.checkouts ?? [];
-  const branch = (useView ? checkouts.find((c) => c.path === props.root)?.git?.branch : fetched.reply?.branch) ?? checkouts.find((c) => c.path === props.root)?.git?.branch;
+  const branch = (useView ? checkouts.find((c) => c.path === props.root)?.git?.branch : fetchedReply?.branch) ?? checkouts.find((c) => c.path === props.root)?.git?.branch;
+  const refreshList = () => setListTick((n) => n + 1);
+  const runMutation = async <T extends { readonly end: string }>(work: () => Promise<T>): Promise<T> => {
+    const ended = await work();
+    if (ended.end === "ok" || ended.end === "done" || ended.end === "unknown") refreshList();
+    return ended;
+  };
 
   const stagedEntries = useMemo<ChangeEntry[]>(() => files.filter((r) => r.scope === "uncommitted" && (r.staged === "all" || r.staged === "partly")).map((row) => ({ row, staged: true })), [files]);
   const unstagedEntries = useMemo<ChangeEntry[]>(() => files.filter((r) => r.scope === "uncommitted" && (r.staged === "none" || r.staged === "partly")).map((row) => ({ row, staged: false })), [files]);
@@ -109,7 +130,12 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
     setPickedKey(entryKey(entry));
     if (core.can("changes.select")) {
       const change: SelectedChange = { file: entry.row.file, scope: entry.row.scope, staged: entry.staged };
-      void page.run("changes.select", { tab: props.tab, change });
+      const targetRoot = props.root;
+      const reqGen = reviewWorkOf(core).getState().gen;
+      const reqLink = core.shown.getState().link.no;
+      void page.run("changes.select", { tab: props.tab, change }).then((ended) => {
+        if (ended.end === "ok") setReviewedRoot(core, targetRoot, reqGen, reqLink);
+      });
     }
   };
 
@@ -127,8 +153,14 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
   };
 
   const switchCheckout = async (path: FileArg) => {
+    const reqGen = reviewWorkOf(core).getState().gen;
+    const reqLink = core.shown.getState().link.no;
     const ended = await page.run("changes.open", { session: props.session, path });
-    if (ended.end === "ok" && core.can("tab.focus")) page.toSession(ended.reply.session, ended.reply.tab);
+    if (ended.end === "ok") {
+      const shows = core.shown.getState().views.tabs?.[ended.reply.tab]?.shows;
+      setReviewedRoot(core, shows?.kind === "changes" ? shows.root : path, reqGen, reqLink);
+      if (core.can("tab.focus")) page.toSession(ended.reply.session, ended.reply.tab);
+    }
   };
 
   const renderSection = (title: string, entries: readonly ChangeEntry[]) => {
@@ -158,7 +190,7 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
                   command="changes.stage"
                   intent="ghost"
                   label={`Stage ${row.file.path}`}
-                  does={() => page.run("changes.stage", { tab: props.tab, file: row.file })}
+                  does={() => runMutation(() => page.run("changes.stage", { tab: props.tab, file: row.file }))}
                 >
                   Stage
                 </Press>
@@ -169,7 +201,7 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
                   command="changes.unstage"
                   intent="ghost"
                   label={`Unstage ${row.file.path}`}
-                  does={() => page.run("changes.unstage", { tab: props.tab, file: row.file })}
+                  does={() => runMutation(() => page.run("changes.unstage", { tab: props.tab, file: row.file }))}
                 >
                   Unstage
                 </Press>
@@ -188,14 +220,15 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
       root={props.root}
       session={props.session}
       entry={picked}
-      selected={ft?.selected}
-      diff={ft?.diff}
+      selected={useView ? ft?.selected : undefined}
+      diff={useView ? ft?.diff : undefined}
       mayStage={mayStage}
       mayUnstage={mayUnstage}
       mayOpenFile={mayOpenFile}
       mayComment={mayComment}
       onSwitchSide={(staged) => selectEntry({ row: picked.row, staged })}
       onBack={() => setPickedKey("")}
+      onMutated={refreshList}
       onCommentAdded={() => setReviewRefresh((n) => n + 1)}
     />
   ) : null;
@@ -235,16 +268,16 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
           </div>
         ) : null}
 
-        {mayCommit ? <CommitForm tab={props.tab} root={props.root} hasStaged={stagedEntries.length > 0} /> : null}
+        {mayCommit ? <CommitForm tab={props.tab} root={props.root} hasStaged={stagedEntries.length > 0} onCommitted={refreshList} /> : null}
 
         {showQueue && mayListComments ? <ReviewQueue session={props.session} tab={props.tab} refreshKey={reviewRefresh} /> : null}
 
         {problem ? <Empty>{problem}</Empty> : null}
-        {!ft && !fetched.reply && !problem ? <Empty>{loading ? "Reading the changes…" : "Nothing is known of the changes yet."}</Empty> : null}
+        {!hasData && !problem ? <Empty>{loading ? "Reading the changes…" : "Nothing is known of the changes yet."}</Empty> : null}
         {renderSection("Staged", stagedEntries)}
         {renderSection("Unstaged", unstagedEntries)}
         {renderSection("Committed on this branch", committedEntries)}
-        {(ft || fetched.reply) && !files.length && !problem ? <Empty>{loading ? "Reading the changes…" : "No changes."}</Empty> : null}
+        {hasData && !files.length && !problem ? <Empty>{loading ? "Reading the changes…" : "No changes."}</Empty> : null}
       </div>
       {detail}
     </div>
@@ -252,7 +285,7 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
 }
 
 /** Commit form bound to one checkout root so switching checkouts while a commit is in flight never crosses messages or answers. */
-function CommitForm(props: { readonly tab: TabId; readonly root: FileArg; readonly hasStaged: boolean }) {
+function CommitForm(props: { readonly tab: TabId; readonly root: FileArg; readonly hasStaged: boolean; readonly onCommitted: () => void }) {
   const page = usePage(), { core } = page;
   const kept = useStore(reviewWorkOf(core), (s) => s.commits.get(props.root));
   const draft: CommitDraft = kept ?? { root: props.root, text: "", isSending: false, error: null };
@@ -262,16 +295,20 @@ function CommitForm(props: { readonly tab: TabId; readonly root: FileArg; readon
     if (!trimmed || draft.isSending) return;
     const submittedRoot = props.root;
     const submittedTab = props.tab;
+    const reqGen = reviewWorkOf(core).getState().gen;
     const sending: CommitDraft = { root: submittedRoot, text: draft.text, isSending: true, error: null };
     setCommitDraft(core, submittedRoot, sending);
     const ended = await core.run("changes.commit", { tab: submittedTab, message: trimmed });
+    if (reviewWorkOf(core).getState().gen !== reqGen) return;
     const current = reviewWorkOf(core).getState().commits.get(submittedRoot);
     if (ended.end === "ok") {
       if (current === sending) setCommitDraft(core, submittedRoot, null);
+      props.onCommitted();
       page.says(`Committed in ${named(submittedRoot)}.`);
     } else {
       const msg = words(ended) ?? "Commit failed.";
       if (current === sending) setCommitDraft(core, submittedRoot, { ...sending, isSending: false, error: msg });
+      if (ended.end === "done" || ended.end === "unknown") props.onCommitted();
       page.says(`Commit in ${named(submittedRoot)} failed: ${msg}`, true);
     }
   };
@@ -315,6 +352,7 @@ function ChangeDetail(props: {
   readonly mayComment: boolean;
   readonly onSwitchSide: (staged: boolean) => void;
   readonly onBack: () => void;
+  readonly onMutated: () => void;
   readonly onCommentAdded: () => void;
 }) {
   const page = usePage(), { core } = page, { row, staged } = props.entry;
@@ -323,37 +361,45 @@ function ChangeDetail(props: {
   const isUntrackedOnly = row.file.state === "untracked" && row.staged === "none" && row.scope === "uncommitted";
   const isSelected = sameSelected(props.selected, props.entry);
   const filePath = joinPath(props.root, row.file.path);
+  const openLine = isSelected && props.diff && !props.diff.loading ? firstHunkLine(props.diff.text) : undefined;
+  const openArgs = { path: filePath, session: props.session, ...(openLine ? { line: openLine } : {}) };
 
-  const commentKey = commentDraftKey(props.root, row.file.path);
+  const commentKey = commentDraftKey(props.session, props.tab, props.root, row.file.path);
   const pickedLine = useStore(reviewWorkOf(core), (s) => {
     const t = s.comments.get(commentKey)?.target;
     return t && t.diffText === (props.diff?.text ?? "") ? { side: t.side, line: t.line } : null;
   });
 
   const onLine = props.mayComment && isSelected && props.diff
-    ? (pick: LinePick) => pickDiffLine(core, props.root, props.tab, row.file.path, props.diff!.text, pick)
+    ? (pick: LinePick) => pickDiffLine(core, props.session, props.root, props.tab, row.file.path, props.diff!.text, pick)
     : undefined;
 
+  const runMut = async <T extends { readonly end: string }>(work: () => Promise<T>): Promise<T> => {
+    const ended = await work();
+    if (ended.end === "ok" || ended.end === "done" || ended.end === "unknown") props.onMutated();
+    return ended;
+  };
+
   const hunkAction = row.scope === "uncommitted" && !staged && props.mayStage
-    ? (hunk: string) => (
+    ? (hunk: string, rev: number) => (
       <Press
-        key={keyOf(["run", "changes.stage", { tab: props.tab, file: row.file, hunk }])}
+        key={`${rev}:${keyOf(["run", "changes.stage", { tab: props.tab, file: row.file, hunk }])}`}
         command="changes.stage"
         intent="ghost"
         label={`Stage hunk ${hunk}`}
-        does={() => page.run("changes.stage", { tab: props.tab, file: row.file, hunk })}
+        does={() => runMut(() => page.run("changes.stage", { tab: props.tab, file: row.file, hunk }))}
       >
         Stage hunk
       </Press>
     )
     : row.scope === "uncommitted" && staged && props.mayUnstage
-      ? (hunk: string) => (
+      ? (hunk: string, rev: number) => (
         <Press
-          key={keyOf(["run", "changes.unstage", { tab: props.tab, file: row.file, hunk }])}
+          key={`${rev}:${keyOf(["run", "changes.unstage", { tab: props.tab, file: row.file, hunk }])}`}
           command="changes.unstage"
           intent="ghost"
           label={`Unstage hunk ${hunk}`}
-          does={() => page.run("changes.unstage", { tab: props.tab, file: row.file, hunk })}
+          does={() => runMut(() => page.run("changes.unstage", { tab: props.tab, file: row.file, hunk }))}
         >
           Unstage hunk
         </Press>
@@ -372,16 +418,16 @@ function ChangeDetail(props: {
           </div>
         ) : null}
         {row.scope === "uncommitted" && !staged && props.mayStage ? (
-          <Press key={keyOf(["run", "changes.stage", { tab: props.tab, file: row.file }])} command="changes.stage" does={() => page.run("changes.stage", { tab: props.tab, file: row.file })}>Stage</Press>
+          <Press key={keyOf(["run", "changes.stage", { tab: props.tab, file: row.file }])} command="changes.stage" does={() => runMut(() => page.run("changes.stage", { tab: props.tab, file: row.file }))}>Stage</Press>
         ) : null}
         {row.scope === "uncommitted" && staged && props.mayUnstage ? (
-          <Press key={keyOf(["run", "changes.unstage", { tab: props.tab, file: row.file }])} command="changes.unstage" does={() => page.run("changes.unstage", { tab: props.tab, file: row.file })}>Unstage</Press>
+          <Press key={keyOf(["run", "changes.unstage", { tab: props.tab, file: row.file }])} command="changes.unstage" does={() => runMut(() => page.run("changes.unstage", { tab: props.tab, file: row.file }))}>Unstage</Press>
         ) : null}
         {!isDeleted && props.mayOpenFile ? (
           <Press
-            key={keyOf(["run", "file.open", { path: filePath, session: props.session }])}
+            key={keyOf(["run", "file.open", openArgs])}
             command="file.open"
-            does={() => page.run("file.open", { path: filePath, session: props.session })}
+            does={() => page.run("file.open", openArgs)}
           >
             Open file
           </Press>

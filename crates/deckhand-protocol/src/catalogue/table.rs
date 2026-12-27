@@ -772,8 +772,8 @@ pub(super) const fn of(command: CommandName) -> Offer {
             on("locked", "keep agents from changing it", "it stays as it is"),
             must("evidence", Long, "what showed that it is needed").may("the user sees none"),
             WHY,
-            VERSION.may("say the {--hash}: `update` and `archive` need one of the two"),
-            HASH.may("say the {--version}: `update` and `archive` need one of the two"),
+            VERSION.may("say the {--hash}: `update`, `archive` and `unarchive` need one of the two"),
+            HASH.may("say the {--version}: `update`, `archive` and `unarchive` need one of the two"),
         ] "add deploy --description 'Put the site online' --body 'Run `make deploy`.' --projects prj_2").or(LIBRARY),
         SkillLint => gets!(Reads [TEXT.about("the whole text of a SKILL.md").whole()] "-"),
         SkillGraduate => gets!(Changes [

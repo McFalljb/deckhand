@@ -251,6 +251,43 @@ impl<'a> Head<'a> {
         }
         out + block.fence + block.body
     }
+    /// The whole file with this body in place of what came after the head, which stays byte for byte.
+    pub fn with_body(&self, body: &str) -> String {
+        let Some(block) = &self.block else { return body.into() };
+        let end = if block.before.ends_with("\r\n") { "\r\n" } else { "\n" };
+        let body = body.trim();
+        let header_len = self.raw.len() - block.body.len();
+        let mut out = String::from(&self.raw[..header_len]);
+        if !out.ends_with('\n') {
+            out.push_str(end);
+        }
+        if !body.is_empty() {
+            out.push_str(end);
+            out.push_str(body);
+            out.push_str(end);
+        }
+        out
+    }
+    /// The whole file without fields that begin with `prefix` and aren't among `known`.
+    pub fn without_prefix(&self, prefix: &str, known: &[Field]) -> String {
+        let Some(block) = &self.block else { return self.raw.into() };
+        let drop: Vec<_> = block.entries.iter().filter(|entry| entry.key.starts_with(prefix) && !known.iter().any(|field| field.is(&entry.key))).collect();
+        if drop.is_empty() {
+            return self.raw.into();
+        }
+        let mut out = String::from(block.before);
+        let mut at = 0;
+        while at < block.lines.len() {
+            let Some(entry) = drop.iter().find(|entry| entry.lines.start == at) else {
+                out.push_str(block.lines[at]);
+                at += 1;
+                continue;
+            };
+            block.comments_in(entry).for_each(|at| out.push_str(block.lines[at].trim_start_matches([' ', '\t'])));
+            at = entry.lines.end;
+        }
+        out + block.fence + block.body
+    }
 }
 
 impl<'a> Block<'a> {

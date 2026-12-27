@@ -117,7 +117,7 @@ pub fn look(files: &mut dyn Files, place: &Place, last: Last) -> Result<Seen, Re
             (Image::of_text(&text), Some(text))
         }
         Kind::Link => (Image::Link(leads(&is)), None),
-        Kind::Folder => (Image::Folder(folder(files, &at)?), None),
+        Kind::Folder => folder(files, &at, None)?,
         Kind::Other => return Err(Refusal::new(ErrorCode::NotReadable, format!("{} is neither a file nor a folder.", at.name()))),
     };
     Ok(Seen { at, is: Some(is), image, text })
@@ -128,7 +128,17 @@ pub(super) fn read(files: &mut dyn Files, at: &Place, most: usize) -> Result<Vec
 fn leads(is: &Thing) -> Sha256 {
     hash(is.link.as_ref().map_or(&[], |to| to.as_encoded_bytes()))
 }
-fn folder(files: &mut dyn Files, at: &Place) -> Result<Sha256, Refusal> {
+/// Fingerprint a real folder and return the exact bytes hashed for a required regular file in it.
+/// A caller deciding whether to remove the folder must not base that decision on a separate read.
+pub fn look_folder_with_file(files: &mut dyn Files, at: &Place, name: &str, most: usize) -> Result<(Image, Vec<u8>), Refusal> {
+    if files.is_secret(at) {
+        return Err(secret(at));
+    }
+    let (image, text) = folder(files, at, Some((name, most)))?;
+    let text = text.ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no regular {name} in {}.", at.name())))?;
+    Ok((image, text))
+}
+fn folder(files: &mut dyn Files, at: &Place, capture: Option<(&str, usize)>) -> Result<(Image, Option<Vec<u8>>), Refusal> {
     let list = files.list(at, &Reach { entries: FOLDER_ENTRIES_MAX, depth: FOLDER_DEPTH_MAX, enters: &|_| true })?;
     let too_much = || Refusal::new(ErrorCode::TooLarge, format!("There is more in {} than Deckhand can keep.", at.name()));
     let unread = || Refusal::new(ErrorCode::NotReadable, format!("Something in {} can't be read.", at.name()));
@@ -137,10 +147,20 @@ fn folder(files: &mut dyn Files, at: &Place) -> Result<Sha256, Refusal> {
         Inside::More | Inside::Passed => Err(too_much()),
         Inside::Unreadable => Err(unread()),
     };
+    if capture.is_some() && list.item.at != *at {
+        return Err(Refusal::new(ErrorCode::Stale, format!("{} changed while being read.", at.name())));
+    }
     whole(list.inside)?;
+    let mut captured = None;
     let (mut all, mut bytes) = (BTreeMap::new(), 0);
     for entry in list.entries {
         entry.inside.map_or(Ok(()), whole)?;
+        let selected = capture.filter(|(name, _)| entry.way.text() == Some(*name));
+        if let Some((name, _)) = selected
+            && entry.is.kind != Kind::File
+        {
+            return Err(Refusal::new(ErrorCode::NotReadable, format!("{name} isn't a regular file.")));
+        }
         let held = match entry.is.kind {
             Kind::Folder => Held::Folder,
             Kind::Link => Held::Link(leads(&entry.is)),
@@ -149,18 +169,25 @@ fn folder(files: &mut dyn Files, at: &Place) -> Result<Sha256, Refusal> {
                 if bytes > FOLDER_BYTES_MAX {
                     return Err(too_much());
                 }
-                let at = entry.way.from(at).ok_or_else(unread)?;
-                if files.is_secret(&at) {
-                    return Err(secret(&at));
+                let file = entry.way.from(at).ok_or_else(unread)?;
+                if files.is_secret(&file) {
+                    return Err(secret(&file));
                 }
-                let text = read(files, &at, HASHED_FILE_BYTES_MAX)?;
-                Held::File { runs: runs(entry.is.mode), hash: hash(&text) }
+                let hash = if let Some((_, most)) = selected {
+                    let text = files.read_to_remember(&file, Some(at), most.min(HASHED_FILE_BYTES_MAX))?.bytes;
+                    let hash = hash(&text);
+                    captured = Some(text);
+                    hash
+                } else {
+                    hash(&read(files, &file, HASHED_FILE_BYTES_MAX)?)
+                };
+                Held::File { runs: runs(entry.is.mode), hash }
             }
             Kind::Other => return Err(unread()),
         };
         all.insert(entry.way, held);
     }
-    Ok(digest(&all))
+    Ok((Image::Folder(digest(&all)), captured))
 }
 
 #[cfg(test)]

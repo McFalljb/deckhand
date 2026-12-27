@@ -273,5 +273,6 @@ const ADAPTERS: &[&dyn harness::Harness] = &[
     &harness::scripted::NAMES,
     #[cfg(test)]
     &harness::scripted::SILENT,
+    &crate::agents::Copilot,
 ];
 const ABOVE_HARNESS: harness::AllAbove = harness::AllAbove::new(ADAPTERS);

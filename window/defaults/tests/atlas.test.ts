@@ -1,72 +1,86 @@
-// Atlas's pages, and which page is over which. (What draws them: jobs.ts.)
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { add, answers, Atlas, atlas, begin, cancel, choose, command, control, CORE, cx, desk, draw, end, everything, focused, go, isClosed, job, jobs, Jobs, modal, named, notes, NOW, open, page, panel, press, read, rig, row, rows, sameIdTwice, sameStateTwice, sent, services, Services, settle, setUi, slice, state, store, TABS, take, texts, toasts, VIEWS } from "./jobs";
-import { last } from "./load";
-beforeEach(begin);
-afterEach(end);
+// Atlas's pages, and which page is over which. (What draws them: atlas_core.ts. The memory page: memory.test.ts.)
+import { describe, expect, test } from "bun:test";
+import { last, STATES } from "./load";
+import {
+  change, CHANGES, choose, control, controls, core, decide, draw, focused, front, go, goes, HASH, isClosed, isOff, key, LATER, named, NOW, open, page, panel, press, proposal, put, ran, READS, redrawn, refuse, row, rows, says, SEEN, sent, settle, setUi, show, skill, start, store, take, TABS, texts, toasts,
+} from "./atlas_core";
 
-// ---- Atlas ----
+const asked = () => store.getState().ui.atlas_open;
+const OFF = { core: { state: "reconnecting" } }, ON = { core: { state: "connected" } };
 
 describe("Atlas opens and closes", () => {
   test("for each that asks for one of its pages, on that page", async () => {
-    const asks: [any, any, any, string][] = [
-      [{ atlas_open: true }, {}, {}, "inbox"],
-      [{ atlas_open: true, atlas_tab: "log" }, {}, {}, "log"],
-      [{ atlas_open: true, atlas_tab: "no such tab" }, {}, {}, "inbox"],
-      [{}, { focus_widget: "atlas" }, {}, "inbox"],
-      [{}, { focus_widget: "atlas", focus_target: "inbox" }, {}, "inbox"],
-      [{}, { focus_widget: "atlas", focus_target: "memory" }, {}, "memory"],
-      [{}, { focus_widget: "atlas", focus_target: "log" }, {}, "log"],
+    const asks: [object, string | undefined, string][] = [
+      [{ atlas_open: true }, undefined, "inbox"], [{ atlas_open: true, atlas_tab: "log" }, undefined, "log"], [{ atlas_open: true, atlas_tab: "no such tab" }, undefined, "inbox"],
+      [{}, "atlas", "inbox"], [{}, "atlas:inbox", "inbox"], [{}, "atlas:memory", "memory"], [{}, "atlas:log", "log"],
     ];
-    for (const [ui, navigation, atlas, shown] of asks) {
-      await open(Atlas, ui, { navigation, atlas: { ...VIEWS().atlas, ...atlas } });
-      expect([ui, navigation, page()]).toEqual([ui, navigation, shown]);
+    for (const [ui, focus, shown] of asks) {
+      await start(ui, { navigation: { focus } });
+      expect([ui, focus, page()]).toEqual([ui, focus, shown]);
       await press("atlas-back");
-      // the core does as it was told
-      slice("navigation", { focus_widget: "", focus_target: undefined, left_tab: "sessions" });
-      slice("atlas", { open: false });
-      await settle();
-      expect(page()).toBe("");
+      expect([page(), asked(), store.getState().views.navigation?.focus]).toEqual(["", false, undefined]);
     }
+  });
+
+  test("what is under the page hears nothing of the mouse; its bar has the way to look at the window's parts", async () => {
+    await open("inbox");
+    let kept = 0;
+    const heard = draw()[0].calls.filter(({ name }) => /^on_(mouse|scroll)/.test(name));
+    for (const { args } of heard) args.at(-1)({}, { stop_propagation: () => void kept++ });
+    expect([heard.map(({ name, args }) => (args.length > 1 ? `${name} ${args[0]}` : name)), kept]).toEqual([["on_mouse_down left", "on_mouse_down right", "on_scroll_wheel"], 3]);
+    await press("atlas-inspect-ui");
+    expect(ran).toEqual(["inspect_ui"]);
   });
 
   test("Services, Fleet and Usage are not its pages: it does not open for them", async () => {
     expect(TABS.map(([, name]: string[]) => name)).toEqual(["Inbox", "Memory", "Activity & Audit"]);
-    for (const navigation of [{ focus_widget: "fleet" }, { focus_widget: "usage" }, { focus_widget: "services" }, { left_tab: "services" }]) {
-      await open(Atlas, {}, { navigation });
-      expect([navigation, isClosed(), everything]).toEqual([navigation, true, []]);
+    for (const views of [{ navigation: { focus: "fleet" } }, { navigation: { focus: "usage" } }, { navigation: { focus: "services" } }, { desk: { left_tab: "services" } }]) {
+      await start({}, views);
+      expect([views, isClosed(), sent]).toEqual([views, true, []]);
     }
     // nor does it go for a window over it, where it is open
-    for (const focus_widget of ["fleet", "usage"]) {
-      await open(Atlas, { atlas_open: true, atlas_tab: "log" }, { navigation: {} });
-      everything.length = 0;
-      slice("navigation", { focus_widget });
-      await settle();
-      expect([focus_widget, page(), everything]).toEqual([focus_widget, "log", []]);
+    for (const focus of ["fleet", "usage"]) {
+      await open("log");
+      sent.length = 0;
+      await goes("view.focus", { widget: focus });
+      expect([focus, page(), sent]).toEqual([focus, "log", []]);
     }
+  });
+
+  test("closed, it is an empty box: nothing the core says draws it, and it asks for nothing", async () => {
+    await start();
+    await show({ atlas: { unread: 7, last_change: "chg_40" }, attention: { proposals: 9 }, library: { skills: [] }, desk: { session: "ses_2" } });
+    expect([isClosed(), redrawn, sent]).toEqual([true, 0, []]);
+    // and open, what moves all the time does not either
+    await open("inbox");
+    redrawnFrom();
+    await show({ agents: { agt_1: { ...SEEN.agents.agt_1, activity: { state: "working" } } }, projects: { prj_1: { ...(SEEN.projects as any).prj_1, mark: "working" } } });
+    expect(redrawnFrom()).toBe(0);
   });
 
   test("closing takes back only what is there to take back", async () => {
-    await open(Atlas, { atlas_open: true }, { navigation: { focus_widget: "palette" } });
+    await start({ atlas_open: true }, { navigation: { focus: "palette" } });
+    sent.length = 0;
     await press("atlas-back");
-    expect(everything).toEqual([]);
-    await open(Atlas, {}, { navigation: { focus_widget: "atlas", focus_target: "inbox" }, atlas: { ...VIEWS().atlas, open: true } });
+    expect(sent).toEqual([]);
+    await start({}, { navigation: { focus: "atlas:inbox" }, desk: { atlas_open: true } });
+    sent.length = 0;
     await press("atlas-back");
-    expect(everything).toEqual([{ type: "set_focus", widget: "" }, { type: "set_home", open: false }]);
+    expect(sent).toEqual([{ type: "view.focus", widget: "" }, { type: "atlas.show", open: false }]);
   });
 
   test("the last that asked chooses the page, and the core's focus follows it", async () => {
-    const told = async (focus_target: string) => (slice("navigation", { focus_widget: "atlas", focus_target }), settle());
-    await open(Atlas, {}, { navigation: { focus_widget: "atlas", focus_target: "inbox" } });
+    await start({}, { navigation: { focus: "atlas:inbox" } });
+    const claims = () => sent.splice(0).filter(({ type }) => type === "view.focus").map(({ widget }) => widget);
+    core.on("view.focus", () => ({})); // (the core tells of it only later)
     await go("memory");
-    expect([page(), sent.splice(0)]).toEqual(["memory", [{ type: "set_focus", widget: "atlas:memory" }]]);
+    expect([page(), claims()]).toEqual(["memory", ["atlas:memory"]]);
     await go("log");
-    await told("memory"); // its own, told late
+    await goes("view.focus", { widget: "atlas:memory" }); // its own, told late
     expect(page()).toBe("log");
-    await told("log");
-    expect([page(), sent.splice(0)]).toEqual(["log", [{ type: "set_focus", widget: "atlas:log" }]]);
-    await told("inbox"); // the user's, from the menu
+    await goes("view.focus", { widget: "atlas:log" });
+    expect([page(), claims()]).toEqual(["log", ["atlas:log"]]);
+    await goes("view.focus", { widget: "atlas:inbox" }); // the user's, from the menu
     expect(page()).toBe("inbox");
     setUi({ atlas_tab: "memory" });
     await settle();
@@ -74,412 +88,431 @@ describe("Atlas opens and closes", () => {
   });
 
   test("the keyboard that is another's is not taken", async () => {
-    await open(Atlas, { atlas_open: true }, { navigation: { focus_widget: "palette" } });
-    expect(everything).toEqual([]);
+    await start({ atlas_open: true }, { navigation: { focus: "palette" } });
+    expect([page(), sent.filter(({ type }) => type === "view.focus")]).toEqual(["inbox", []]);
   });
 
   test("Home is its chat, whatever page was there before; a page shows when it is asked for", async () => {
-    await open(Atlas, {}, { atlas: { ...VIEWS().atlas, open: true } });
-    expect([page(), everything]).toEqual(["", []]); // ⌘J: nothing takes the keyboard from its terminal
+    await start({}, { desk: { atlas_open: true } });
+    expect([page(), sent]).toEqual(["", []]); // ⌘J: nothing takes the keyboard from its terminal
     setUi({ atlas_open: true });
     await settle();
     expect(page()).toBe("inbox");
     await go("chat");
-    expect(everything.at(-1)).toEqual({ type: "set_home", open: true });
-    slice("navigation", { focus_widget: "" });
-    await settle();
-    expect([page(), store.getState().atlas.open]).toEqual(["", true]);
-    for (const [atlas_open, shown] of [[true, "inbox"], [false, ""]]) {
-      setUi({ atlas_open });
-      await settle();
-      expect(page()).toBe(shown);
-    }
-    slice("atlas", { open: false });
+    expect([page(), sent.at(-1), store.getState().views.desk?.atlas_open]).toEqual(["", { type: "atlas.show", open: true }, true]);
+    await goes("atlas.show", { open: false });
     setUi({ atlas_open: true, atlas_tab: "memory" });
     await settle();
     expect(page()).toBe("memory");
-    slice("atlas", { open: true }); // ⌘J, over a page that is there without Home
-    slice("navigation", { focus_widget: "" });
-    await settle();
-    expect([page(), store.getState().ui.atlas_open]).toEqual(["", false]);
+    await goes("atlas.show", { open: true }); // ⌘J, over a page that is there without Home
+    expect([page(), asked()]).toEqual(["", false]);
   });
 
   test("the tab the core keeps for a page is that page, and its chat is there without it", async () => {
-    // home_ensure_pinned_tabs, src/core/home.odin: the names are the core's
-    const CORE_HOME = read(`${CORE}home.odin`);
-    for (const [, name] of TABS) expect(CORE_HOME).toContain(`return "${name}"`);
-    const front = async (active_tab: number) => {
-      slice("sessions", { open: [{ id: 4, title: "Fix the sidebar" }, { id: 9, home: true, active_tab }] });
-      await settle();
-    };
-    const tabs = { items: [{ id: 91, session: 9, kind: "pi", title: "Atlas" }, ...TABS.map(([, title]: string[], i: number) => ({ id: 92 + i, session: 9, kind: "atlas_view", title })), { id: 99, session: 9, kind: "shell", title: "zsh" }] };
-    await open(Atlas, {}, { tabs, atlas: { ...VIEWS().atlas, open: true }, sessions: { ...VIEWS().sessions, current: 9 } });
-    await front(91);
+    const focuses = () => sent.splice(0).filter(({ type }) => type === "tab.focus").map(({ tab }) => tab);
+    await start({}, { desk: { atlas_open: true } });
     for (const [i, [id]] of TABS.entries()) {
-      await front(92 + i); // ⌘2, or the next tab
+      await front(`tab_${91 + i}`); // ⌘2, or the next tab
       expect(page()).toBe(id);
     }
-    everything.length = 0;
-    await front(99);
-    expect([page(), everything.filter((one) => one.type === "focus_tab")]).toEqual(["", []]);
+    sent.length = 0;
+    await front("tab_99");
+    expect([page(), focuses()]).toEqual(["", []]);
     // a page over that shell, and Chat is the chat, not the shell under the page
     setUi({ atlas_open: true, atlas_tab: "log" });
     await settle();
     expect(page()).toBe("log");
     await go("chat");
-    expect([page(), everything.filter((one) => one.type === "focus_tab")]).toEqual(["", [{ type: "focus_tab", tab_id: 91 }]]);
-    // back to the chat from such a tab: the core would show nothing of its own
-    await front(93);
-    everything.length = 0;
-    await go("chat");
-    expect(everything).toContainEqual({ type: "focus_tab", tab_id: 91 });
-    await front(91);
-    expect(page()).toBe("");
-    // a notification's way to a tab that is not a page, also the one that was left in front, and with a page over the
-    // work: that tab. (⌘J and the Atlas button ask for the chat's own: `Does::AtlasChat`.)
-    for (const [left, atlas_open] of [[99, false], [99, true], [91, true]] as const) {
+    expect([page(), focuses()]).toEqual(["", ["tab_90"]]);
+    // a notification's way to a tab that is not a page, also the one that was left in front, and with a page over the work: that tab
+    for (const [left, atlas_open] of [["tab_99", false], ["tab_99", true], ["tab_90", true]] as const) {
+      await goes("atlas.show", { open: false });
       await front(left);
-      slice("atlas", { open: false });
       setUi({ atlas_open });
       await settle();
-      everything.length = 0;
-      slice("atlas", { open: true });
-      await front(99);
-      expect([left, page(), everything.filter((one) => one.type === "focus_tab")]).toEqual([left, "", []]);
+      sent.length = 0;
+      put({ desk: { atlas_open: true }, navigation: { focus: undefined } });
+      await front("tab_99");
+      expect([left, page(), focuses()]).toEqual([left, "", []]);
     }
     // away with a page in front, and ⌘J: the chat; to a page's tab from elsewhere: that page
-    await front(92);
-    slice("atlas", { open: false });
-    await settle();
-    everything.length = 0;
-    slice("atlas", { open: true });
-    await settle();
-    expect([page(), everything.at(-1)]).toEqual(["", { type: "focus_tab", tab_id: 91 }]);
-    await front(91);
-    slice("atlas", { open: false });
-    await settle();
-    slice("atlas", { open: true });
-    await front(93);
+    await front("tab_92");
+    await goes("atlas.show", { open: false });
+    sent.length = 0;
+    await goes("atlas.show", { open: true });
+    expect([page(), focuses()]).toEqual(["", ["tab_90"]]);
+    await goes("atlas.show", { open: false });
+    put({ desk: { atlas_open: true } });
+    await front("tab_92");
     expect(page()).toBe("memory");
   });
 
   test("the core's way to the chat never shows the page, before Home is there or after", async () => {
-    await open(Atlas, {}, { navigation: { focus_widget: "atlas", focus_target: "chat" } });
-    expect([page(), everything]).toEqual(["", [{ type: "set_focus", widget: "" }, { type: "set_home", open: true }]]);
-    slice("atlas", { open: true });
-    await settle();
-    slice("navigation", { focus_widget: "", focus_target: undefined });
-    await settle();
-    expect(page()).toBe("");
+    await start({}, { navigation: { focus: "atlas:chat" } });
+    expect([page(), sent, store.getState().views.desk?.atlas_open]).toEqual(["", [{ type: "view.focus", widget: "" }, { type: "atlas.show", open: true }], true]);
   });
 
   test("⌘J is the chat each time, and goes back; its bar and the core have ways from a page to it", async () => {
-    const ways: [string, (core: any) => any][] = [["its bar", () => go("chat")], ["the core's way", (core) => core({ type: "set_focus", widget: "atlas:chat" })]];
-    for (const [way, chat] of ways) {
-      const core = desk();
-      const there = () => [page(), store.getState().atlas.open, store.getState().navigation.focus_widget];
-      await open(Atlas);
+    for (const [way, chat] of [["its bar", () => go("chat")], ["the core's way", () => goes("view.focus", { widget: "atlas:chat" })]] as const) {
+      const there = () => [page(), store.getState().views.desk?.atlas_open, store.getState().views.navigation?.focus];
+      await start();
       for (let i = 0; i < 2; i++) {
-        await core({ type: "set_home", open: true });
-        expect([way, there()]).toEqual([way, ["", true, ""]]);
+        await goes("atlas.show", { open: true });
+        expect([way, there()]).toEqual([way, ["", true, undefined]]);
         setUi({ atlas_open: true });
         await settle();
-        expect([way, there()]).toEqual([way, ["inbox", true, "atlas"]]);
-        await chat(core);
-        expect([way, there()]).toEqual([way, ["", true, ""]]);
-        await core({ type: "set_home", open: false });
-        expect([way, there()]).toEqual([way, ["", false, ""]]);
+        expect([way, there()]).toEqual([way, ["inbox", true, "atlas:inbox"]]);
+        await chat();
+        expect([way, there()]).toEqual([way, ["", true, undefined]]);
+        await goes("atlas.show", { open: false });
+        expect([way, there()]).toEqual([way, ["", false, undefined]]);
       }
     }
   });
 
   test("a page opened from its bar goes with Home, also when no session comes after it", async () => {
-    for (const current of [0, 9]) {
-      await open(Atlas, {}, { atlas: { ...VIEWS().atlas, open: true }, sessions: { current: 9, open: [{ id: 9, home: true }] } });
+    for (const session of [undefined, "ses_9"]) {
+      await start({}, { desk: { atlas_open: true, session: "ses_9" } });
       setUi({ atlas_open: true, atlas_tab: "memory" });
       await settle();
-      expect([page(), store.getState().ui.atlas_open]).toEqual(["memory", true]);
-      slice("atlas", { open: false });
-      slice("sessions", { current });
-      slice("navigation", { focus_widget: "", focus_target: undefined });
-      await settle();
-      expect([current, page(), store.getState().ui.atlas_open]).toEqual([current, "", false]);
-      slice("atlas", { open: true });
-      await settle();
+      expect([page(), asked()]).toEqual(["memory", true]);
+      await show({ desk: { atlas_open: false, session }, navigation: { focus: undefined } });
+      expect([session, page(), asked()]).toEqual([session, "", false]);
+      await goes("atlas.show", { open: true });
       expect(page()).toBe("");
     }
   });
 
   test("a chat that does not start is said, and the page is not lost", async () => {
-    rig.answers = { set_home: new Error("no pi") };
-    await open(Atlas, { atlas_open: true, atlas_tab: "memory" });
+    await open("memory");
+    core.on("atlas.show", () => refuse("not_installed", "There is no pi."));
     await go("chat");
-    expect([page(), toasts]).toEqual(["memory", ["no pi"]]);
+    expect([page(), toasts]).toEqual(["memory", ["There is no pi."]]);
+    // unless the user went on before that was known
+    core.on("atlas.show", () => LATER);
+    await go("chat");
+    await goes("view.left_tab", { tab: "all_jobs" });
+    setUi({ atlas_open: true, atlas_tab: "log" });
+    await settle();
+    core.finish(core.running("atlas.show"), refuse("not_installed", "There is no pi."));
+    await settle();
+    expect([page(), toasts.length]).toEqual(["log", 2]);
   });
 
   test("no state and no id is in two places on any page, through every switch", async () => {
-    await atlas("inbox");
+    await open("inbox");
     for (const id of ["inbox", "memory", "log", "memory", "inbox", "log", "inbox", "log"]) {
       await go(id);
-      expect([id, page(), sameStateTwice(), sameIdTwice()]).toEqual([id, id, [], []]);
+      const states = draw().flatMap((one) => [one.args, ...one.calls.map((call) => call.args)].flat()).filter((value) => STATES.includes(value?.kind));
+      const ids = controls().map((one) => one.args[0]);
+      expect([id, page(), states.length - new Set(states).size, ids.length - new Set(ids).size]).toEqual([id, id, 0, 0]);
     }
     expect(texts()).toContain("Two copies of the notes");
-    await services();
-    expect([sameStateTwice(), sameIdTwice()]).toEqual([[], []]);
   });
 
   test("whatever is pressed on any page is a command the core has", async () => {
-    rig.answers = { memory_timeline: { scopes: [{ scope: "atlas", project_id: 0, pending_count: 1, label: "Atlas" }, { scope: "/gone", project_id: 0, pending_count: 2, label: "gone" }], total_pending: 3 }, memory_search: { total: 0, hits: [] } };
-    for (const show of [...TABS.map(([id]: string[]) => () => atlas(id)), () => services()]) {
-      await show();
-      const ids = draw().filter((one) => ["Button", "IconButton"].includes(one.component)).map((one) => one.args[0]);
-      expect(ids.length).toBeGreaterThan(2);
-      for (const button of ids) {
-        await show();
-        if (last(control(button), "disabled") !== true) await press(button);
-        for (const one of named("ConfirmModal")) if (one.args[0].shown) await modal("ConfirmModal", "on_confirm");
+    const [all, pressed] = [new Set<string>(), new Set<string>()];
+    for (const [tab, prepare] of [["inbox", null], ["inbox", "proposal-read-prop_1"], ["inbox", "files-trust-bench"], ["log", null], ["log", "log-dismissed"]] as const) {
+      const again = async () => (await open(tab), prepare && (await press(prepare)));
+      await again();
+      for (const [id, label] of controls().filter((one) => /Button$/.test(one.component)).map((one) => [one.args[0], last(one, "label")]).filter((one) => !pressed.has(one.join()))) {
+        pressed.add([id, label].join());
+        await again();
+        if (isOff(id)) continue;
+        await press(id); // (`settle` fails for one that the protocol does not have)
+        if (named("ConfirmModal").some((one) => one.args[0].is_open())) await decide(true);
+        for (const { type } of sent) all.add(type);
       }
     }
-    expect(new Set(everything.map((one) => one.type)).size).toBeGreaterThan(15);
+    expect([...all].sort()).toEqual([
+      ...["agent.restart", "agent.rule.approve", "agent.rule.list", "agent.rule.reject", "atlas.pick_model", "atlas.show", "ledger.check", "ledger.list", "ledger.undo", "library.adoptions"],
+      ...["plugin.disable", "proposal.approve", "proposal.dismiss", "proposal.rejected", "proposal.restore", "skill.graduate", "skill.trust", "skill.write", "view.focus", "view.left_tab"],
+    ]);
+  });
+
+  test("without a link the pages stay as they were, say so, and send nothing", async () => {
+    await start({ ...OFF, atlas_open: true });
+    expect([page(), says("Not connected"), isOff("draft-use-notes"), isOff("mod-off-tidy"), isOff("proposal-dismiss-prop_1"), isOff("atlas-restart"), says("Not read yet: setup rules.")]).toEqual(["inbox", true, true, true, true, true, true]);
+    await press("proposal-read-prop_1");
+    await key("a");
+    await go("log");
+    expect([page(), sent, toasts, isOff("log-check")]).toEqual(["log", [], [], true]);
+    expect(named("ListDetailShell").map((one) => last(one, "empty_list"))).toEqual(["Not read yet"]);
+    // it is back: what was not read is
+    setUi(ON);
+    await settle();
+    expect([says("Not connected"), rows().length]).toEqual([false, 4]);
   });
 });
 
-describe("Jobs, Services and Atlas over the same window", () => {
-  /** All of them, as they are in the window: Atlas above Services above Jobs. */
-  async function pages(ui: any = {}) {
-    const core = desk();
-    await open(Jobs, ui);
-    const jobs = panel;
-    await add(Services);
-    const under = panel;
-    await add(Atlas);
-    const atlas = panel;
-    /** What is on screen, the one on top last. */
-    const seen = () => {
-      const shown = [[jobs, "jobs"], [under, "services"]].filter(([one]) => ((rig.panel = one), !isClosed())).map(([, name]) => name);
-      rig.panel = atlas;
-      return [...shown, ...(isClosed() ? [] : [page()])].join(" under ");
-    };
-    /** The form that the core's way to a new job opened. */
-    const leave = async () => {
-      rig.panel = jobs;
-      if (jobs.form.overlay.shown) await cancel(jobs.form.overlay);
-      rig.panel = atlas;
-    };
-    return { core, seen, leave };
-  }
-  const JOBS = { type: "set_left_tab", tab: "all_jobs", keep_layout: true };
-  const SERVICES = { type: "set_left_tab", tab: "services", keep_layout: true };
+let seen = 0;
+/** How often it was drawn since this was asked last. */
+const redrawnFrom = () => ((n) => ((seen = redrawn), n))(redrawn - seen);
 
-  test("from every page of Atlas, the core's way to Jobs or Services shows that, and closing it shows none", async () => {
+describe("Atlas over Jobs and Services", () => {
+  test("from every page, the core's way to Jobs, Services, Mods or a new job closes it", async () => {
     for (const [id] of TABS) {
-      for (const [way, there] of [[JOBS, "jobs"], [{ type: "set_left_tab", tab: "jobs" }, "jobs"], [{ type: "set_focus", widget: "jobs:new" }, "jobs"], [SERVICES, "services"]] as const) {
-        const { core, seen, leave } = await pages({ atlas_open: true });
-        await go(id);
-        expect([id, seen()]).toEqual([id, id]);
-        await core(way);
-        expect([id, way, seen(), store.getState().ui.atlas_open]).toEqual([id, way, there, false]);
-        await leave();
-        await core({ type: "set_left_tab", tab: "sessions" });
-        expect([id, way, seen()]).toEqual([id, way, ""]);
+      for (const [type, args] of [["view.left_tab", { tab: "all_jobs" }], ["view.left_tab", { tab: "jobs" }], ["view.left_tab", { tab: "services" }], ["view.left_tab", { tab: "plugins" }], ["view.focus", { widget: "services" }]] as const) {
+        await open(id);
+        expect(page()).toBe(id);
+        take();
+        await goes(type, args);
+        expect([id, args, page(), asked(), take()]).toEqual([id, args, "", false, []]); // and it takes nothing back from them
       }
     }
   });
 
-  test("a page over Jobs or Services does not leave that under it", async () => {
-    const asks: [string, (core: any) => any][] = [
-      ["memory", (core) => core({ type: "set_focus", widget: "atlas:memory" })],
-      ["", (core) => core({ type: "set_home", open: true })],
-      // the keyboard is the palette's, and Atlas does not take it
-      ["inbox", async (core) => (await core({ type: "set_focus", widget: "palette" }), setUi({ atlas_open: true, atlas_tab: "inbox" }), settle())],
-      ["log", async () => (setUi({ atlas_open: true, atlas_tab: "log" }), settle())],
-    ];
-    for (const [id, ask] of asks) {
-      for (const [ui, way, there] of [[{ jobs_open: true }, JOBS, "jobs"], [{}, JOBS, "jobs"], [{}, SERVICES, "services"]] as const) {
-        const { core, seen } = await pages(ui);
-        if (!("jobs_open" in ui)) await core(way);
-        expect(seen()).toBe(there);
-        await ask(core);
-        expect([id, ui, seen(), !!store.getState().ui.jobs_open]).toEqual([id, ui, id, false]);
-        // the same way back works again: the core has something to change
-        await core(way);
-        expect([id, ui, seen()]).toEqual([id, ui, there]);
-      }
-    }
-    for (const ui of [{ jobs_open: true }, {}]) {
-      const { core, seen } = await pages(ui);
-      if (!ui.jobs_open) await core(JOBS);
-      await core(SERVICES);
-      expect([ui, seen()]).toEqual([ui, "services"]);
-      await core(JOBS);
-      expect([ui, seen()]).toEqual([ui, "jobs"]);
+  test("a page over Jobs or Services does not leave that under it, and neither does its chat", async () => {
+    for (const left_tab of ["jobs", "all_jobs", "services"]) {
+      await start({}, { desk: { left_tab }, navigation: { focus: "palette" } });
+      setUi({ atlas_open: true });
+      await settle();
+      expect([page(), store.getState().views.desk?.left_tab, take()]).toEqual(["inbox", "sessions", [{ type: "view.left_tab", tab: "sessions", keep_layout: true }]]);
     }
   });
 
   test("a focus the core gave to a new job is not taken back by a page that had asked for its own", async () => {
-    answers.set_focus = () => new Promise(() => {}); // Atlas's claim is on its way
-    await atlas("memory");
-    slice("navigation", { focus_widget: "jobs", focus_target: "new", left_tab: "jobs" });
+    await start();
+    core.on("view.focus", () => LATER); // Atlas's claim is on its way
+    setUi({ atlas_open: true, atlas_tab: "memory" });
     await settle();
-    expect([isClosed(), everything]).toEqual([true, [{ type: "set_focus", widget: "atlas:memory" }]]);
-  });
-
-  test("Fleet and Usage are over Jobs, which stays as it is", async () => {
-    for (const widget of ["fleet", "usage"]) {
-      const { core, seen } = await pages({ jobs_open: true });
-      await core({ type: "set_focus", widget });
-      expect([widget, seen(), store.getState().ui.jobs_open]).toEqual([widget, "jobs", true]);
-    }
-  });
-
-  test("a panel's way to Jobs, then Atlas's chat: neither is over its terminal", async () => {
-    for (const home of [false, true]) {
-      const { core, seen } = await pages({ atlas_open: true });
-      if (home) await go("chat");
-      setUi({ atlas_open: true });
-      await settle();
-      await press("atlas-back");
-      setUi({ jobs_open: true });
-      await settle();
-      expect([seen(), store.getState().ui.jobs_open]).toEqual(["jobs", true]);
-      await core({ type: "set_focus", widget: "atlas:chat" });
-      expect([seen(), store.getState().atlas.open, store.getState().ui.jobs_open, store.getState().ui.atlas_open]).toEqual(["", true, false, false]);
-      await core(JOBS);
-      expect(seen()).toBe("jobs");
-      await core({ type: "set_focus", widget: "atlas:chat" });
-      expect(seen()).toBe("");
-    }
+    await show({ navigation: { focus: "jobs:new" }, desk: { left_tab: "jobs" } });
+    expect([isClosed(), sent.map(({ widget }) => widget)]).toEqual([true, ["atlas:memory"]]);
   });
 });
 
 describe("Inbox", () => {
   test("Atlas's status and safety, and each thing that waits", async () => {
-    await atlas("inbox");
-    expect(texts()).toEqual(expect.arrayContaining(["Its chat is open", "opus", "Balanced", "Run the linter", "notes", "bench", "Tidy", "codex · install"]));
-    expect(texts()).not.toContain("native");
+    await open("inbox");
+    expect(texts()).toEqual(expect.arrayContaining(["Its chat is open", "opus", "Balanced", "Run the linter", "notes", "bench", "Tidy", "Claude Code · install", "Minimum version: 1.2", "Fix the sidebar", "website, Claude Code · AGENTS.md", "It says to use spaces now."]));
+    expect([says("Claude Code · plugin"), texts().includes("old"), texts().includes("off")]).toEqual([false, false, false]);
     expect(control("atlas-tabs").args[2]).toEqual([0, 6, 0, 0]);
-    await press("atlas-restart");
-    await press("inbox-undo");
-    await press("draft-use-notes");
-    await press("draft-archive-notes");
-    await press("mod-off-tidy");
-    await press("rule-use-o1");
-    await press("rule-remove-o1");
+    for (const id of ["atlas-restart", "draft-use-notes", "draft-archive-notes", "mod-off-tidy", "rule-use-rule_1", "rule-remove-rule_1"]) await press(id);
     expect(take()).toEqual([
-      { type: "restart_session", session: 9, tab_id: 91 }, { type: "ledger_undo", change_id: 12 }, { type: "skill_graduate", name: "notes", expected_version: 2 }, { type: "skill_write", op: "archive", name: "notes", expected_version: 2 },
-      { type: "mod_disable", id: "tidy" }, { type: "harness_overlay_approve", overlay_id: "o1" }, { type: "harness_overlay_remove", overlay_id: "o1" },
+      { type: "agent.restart", which: { kind: "one", agent: "agt_9" } }, { type: "skill.graduate", skill: "notes", version: 2 }, { type: "skill.write", op: "archive", skill: "notes", version: 2 },
+      { type: "plugin.disable", which: { plugin: "tidy" } }, { type: "agent.rule.approve", rule: "rule_1" }, { type: "agent.rule.reject", rule: "rule_1" },
     ]);
-    slice("atlas", { inbox: { items: [] }, mods: {}, undo: {} });
-    slice("settings", { skills: [], harness_overlays: [] });
-    expect(texts()).toContain("Nothing waits for you");
+    await show({ atlas: { agent: undefined, tab: undefined } });
+    await press("atlas-start");
+    expect([take(), texts().includes("Not started")]).toEqual([[{ type: "atlas.start" }], true]);
+  });
+
+  test("not read, not readable, and nothing there are three things", async () => {
+    core.on("agent.rule.list", () => refuse("internal"));
+    await open("inbox", { atlas: undefined, library: { loading: true }, plugins: undefined, attention: undefined, settings: undefined });
+    expect([says("Not read yet: proposals, skills, mods."), texts().includes("Nothing waits for you"), control("atlas-restart"), texts().filter((text) => text === "Not read yet").length]).toEqual([true, false, undefined, 2]);
+    const none = { atlas: { proposals: [] }, library: { skills: [], loading: false }, plugins: undefined, attention: { proposals: 0 } };
+    await open("inbox", { ...none, atlas: { proposals: [], proposals_problem: "proposals.json is cut off." } });
+    expect([texts().includes("The proposals could not be read: proposals.json is cut off."), texts().includes("Nothing waits for you")]).toEqual([true, false]);
+    core.on("agent.rule.list", () => refuse("internal", "It broke."));
+    await show({ atlas: { proposals_problem: undefined }, plugins: {}, attention: { proposals: 1 } });
+    expect([texts().includes("The setup rules could not be read: It broke."), texts().includes("Claude Code · install")]).toEqual([true, true]); // the last ones stay
+    core.on("agent.rule.list", () => ({ rules: [] }));
+    await show({ attention: { proposals: 0 } });
+    expect([texts().includes("Nothing waits for you"), says("could not be read")]).toEqual([true, false]);
   });
 
   test("a, d and x answer the proposal that is read, and only that one", async () => {
-    await atlas("inbox");
-    const key = async (keystroke: string) => {
-      last(draw().find((one) => last(one, "on_key_down"))!, "on_key_down")({ keystroke }, cx);
-      await settle();
-    };
+    await open("inbox");
     for (const one of ["a", "d", "x"]) await key(one);
     expect(take()).toEqual([]);
-    await press("proposal-read-p1");
-    expect([focused, texts().includes("+ lint")]).toEqual([1, true]);
-    slice("atlas", { unread: 3 }); // a refresh leaves it open
+    await press("proposal-read-prop_1");
+    expect([focused, texts().includes("+ lint"), texts().includes("Seen in 3 sessions"), texts().includes("Like: Use tabs"), texts().includes("Runs library.instructions_set")]).toEqual([1, true, true, true, true]);
+    await show({ atlas: { unread: 3 } }); // a refresh leaves it open
     expect(texts()).toContain("+ lint");
     for (const one of ["a", "d", "x", "cmd-a", "z"]) await key(one);
-    expect(take()).toEqual([{ type: "proposal_approve", id: "p1" }, { type: "proposal_dismiss", id: "p1", remember: true }, { type: "proposal_dismiss", id: "p1" }]);
-    slice("atlas", { inbox: { items: [{ id: "p2", kind: "customization", summary: "Use tabs" }] } });
+    expect(take()).toEqual([{ type: "proposal.approve", proposal: "prop_1" }, { type: "proposal.dismiss", proposal: "prop_1", remember: true }, { type: "proposal.dismiss", proposal: "prop_1" }]);
+    await show({ atlas: { proposals: [proposal("prop_2", "Use tabs")] } });
+    await key("a");
+    expect(take()).toEqual([]);
+  });
+
+  test("one can be approved for another scope than it was proposed with; its harnesses stay", async () => {
+    await open("inbox");
+    await press("proposal-read-prop_1");
+    const id = "proposal-scope-prop_1";
+    expect(control(id).args[1]).toEqual(["As proposed", "Every project", "Only deckhand"]);
+    for (const at of [1, 2]) (await choose(id, at), await press("proposal-approve-prop_1"));
+    expect(take()).toEqual([{ type: "proposal.approve", proposal: "prop_1", scope: { harnesses: ["claude"] } }, { type: "proposal.approve", proposal: "prop_1", scope: { harnesses: ["claude"], projects: ["prj_1"] } }]);
+    await show({ desk: { session: "ses_2" } }); // what it says is what is sent, wherever the user is by then
+    await press("proposal-approve-prop_1");
+    expect(take()).toEqual([{ type: "proposal.approve", proposal: "prop_1", scope: { harnesses: ["claude"], projects: ["prj_1"] } }]);
+    // another one starts as it was proposed
+    await choose(id, 1);
+    await press("proposal-read-prop_2");
+    expect(control("proposal-scope-prop_2").args[1]).toEqual(["As proposed", "Only website"]);
+    await press("proposal-approve-prop_2");
+    expect(take()).toEqual([{ type: "proposal.approve", proposal: "prop_2" }]);
+  });
+
+  test("an answer is sent once, a refusal leaves the card, and the last approval can be taken back", async () => {
+    await open("inbox");
+    await press("proposal-read-prop_1");
+    core.on("proposal.approve", () => LATER);
+    await key("a");
+    await key("a");
+    await key("d");
+    expect([take(), isOff("proposal-approve-prop_1"), isOff("proposal-dismiss-prop_1"), isOff("proposal-dismiss-prop_2")]).toEqual([[{ type: "proposal.approve", proposal: "prop_1" }], true, true, false]);
+    core.finish(core.running("proposal.approve"), refuse("stale", "AGENTS.md changed since."));
+    await settle();
+    expect([toasts, isOff("proposal-approve-prop_1"), control("inbox-undo")]).toEqual([["AGENTS.md changed since."], false, undefined]);
+    core.on("proposal.approve", ({ proposal }) => (put({ atlas: { last_change: "chg_13" } }), { proposal, change: "chg_13", warning: "Codex reads it at its next start." }));
+    await key("a");
+    expect(toasts.at(-1)).toBe("Codex reads it at its next start.");
+    core.on("ledger.undo", () => ({ undone: [], skipped: [], conflict: { target: "AGENTS.md", why: "You edited it.", before: HASH, by_agent: HASH, now: HASH } }));
+    take();
+    await press("inbox-undo");
+    expect([take(), toasts.at(-1)]).toEqual([[{ type: "ledger.undo", what: { kind: "change", change: "chg_13" } }], "AGENTS.md was changed since, so nothing was undone. You edited it."]);
+    await show({ atlas: { last_change: "chg_14" } }); // it is no longer the last one
+    expect(control("inbox-undo")).toBeUndefined();
+  });
+
+  test("only what this window may send can be pressed", async () => {
+    await open("inbox", { actions: { can: ["proposal.dismiss", "skill.write", "view.focus", ...READS] } });
+    await press("proposal-read-prop_1");
+    expect(["proposal-approve-prop_1", "proposal-dismiss-prop_1", "draft-use-notes", "draft-archive-notes", "mod-off-tidy", "atlas-restart"].map(isOff)).toEqual([true, false, true, false, true, true]);
     await key("a");
     expect(take()).toEqual([]);
   });
 
   test("a skill's files are looked at before they are trusted, or left for later", async () => {
-    await atlas("inbox");
+    await open("inbox");
     await press("files-trust-bench");
-    expect(take()).toEqual([]);
-    expect(texts().some((text) => text.includes("skills/bench/SKILL.md"))).toBe(true);
+    expect([take(), says("/me/skills/bench/SKILL.md")]).toEqual([[], true]);
+    // others came since: they were not looked at
+    const files = (hash: string) => ({ library: { skills: [skill("bench", { version: 4, files: { count: 3, bytes: 99, trusted: false, changed: true, hash } })] } });
+    await show(files("ef".repeat(32)));
+    expect(says("Check the files beside")).toBe(false);
     await press("files-trust-bench");
-    expect(take()).toEqual([{ type: "skill_trust_assets", name: "bench" }]);
+    core.on("skill.trust", () => ({ trusted: [], failed: [{ skill: "bench", why: "run.sh changed just now." }] }));
+    await press("files-trust-bench");
+    expect([take(), toasts]).toEqual([[{ type: "skill.trust", which: { skill: "bench" }, files: "ef".repeat(32) }], ["run.sh changed just now."]]);
     await press("files-later-bench");
-    expect(texts()).not.toContain("bench");
+    expect([texts().includes("bench"), control("atlas-tabs").args[2]]).toEqual([false, [0, 5, 0, 0]]);
+    await show(files(HASH)); // those were left, not these
+    expect(texts()).toContain("bench");
   });
 
   test("a link to Settings closes the page", async () => {
-    await atlas("inbox");
-    await press("proposal-link-p1");
-    expect([isClosed(), everything.at(-1)]).toEqual([true, { type: "set_focus", widget: "settings:safety" }]);
+    await open("inbox");
+    await press("proposal-link-prop_1");
+    expect([isClosed(), sent.at(-1)]).toEqual([true, { type: "view.focus", widget: "settings:safety" }]);
   });
 });
 
 describe("Activity & Audit", () => {
   test("newest first, filtered by kind and words, with who did it", async () => {
-    await atlas("log");
-    expect(rows()).toEqual(["Added the lint rule", "Small commits", "Adopted bench"]);
-    expect(texts()).toEqual(expect.arrayContaining(["atlas", "user", "claude", "2025-12-20 · 03:06 UTC"]));
-    await choose("log-kind", 3);
-    expect(rows()).toEqual(["Small commits"]);
+    await open("log");
+    expect(rows()).toEqual(["Added the lint rule", "Small commits", "Give claude", "Adopted bench"]);
+    expect(texts()).toEqual(expect.arrayContaining(["atlas", "user", "claude", "unknown", "Undone", "2025-12-20 · 03:06 UTC"]));
+    for (const [kind, found] of [[3, "Small commits"], [5, "Give claude"], [2, "Adopted bench"]] as const) {
+      await choose("log-kind", kind);
+      expect(rows()).toEqual([found]);
+    }
     await choose("log-kind", 0);
     panel.pages.log.search.set_value("agents.md");
     expect(rows()).toEqual(["Added the lint rule"]);
     panel.pages.log.search.set_value("");
     await press("log-dismissed");
     expect(rows()).toEqual(["Use spaces"]);
+    take();
+    await press("log-allow");
+    expect(take()).toEqual([{ type: "proposal.restore", rejection: "rej_1" }]);
   });
 
   test("undo one, undo since after a question, restore, and check the files", async () => {
-    rig.answers = { ledger_check: { checked: 4, out_of_band: [{ id: "tidy", missing: true }] }, ledger_undo: { undone: 2, skipped: [] } };
-    await atlas("log");
+    await open("log");
+    core.on("ledger.undo", () => ({ undone: ["chg_12", "chg_11"], skipped: ["claude's own"] }));
+    core.on("ledger.check", () => ({ checked: 4, changed_outside: [{ path: "tidy", kind: "plugin", expected: HASH }], unreadable: ["notes"] }));
     await press("log-undo");
     await press("log-since");
-    expect(take()).toEqual([{ type: "ledger_undo", change_id: 12 }]);
-    await modal("ConfirmModal", "on_confirm");
-    expect([take(), toasts]).toEqual([[{ type: "ledger_undo", since_ts: NOW }], ["2 changes undone."]]);
+    expect(take()).toEqual([{ type: "ledger.undo", what: { kind: "change", change: "chg_12" } }]);
+    await decide(false);
+    expect(take()).toEqual([]);
+    await press("log-since");
+    await decide(true);
+    expect([take(), toasts]).toEqual([[{ type: "ledger.undo", what: { kind: "since", since: NOW } }], ["2 changes undone, 1 left as they are."]]);
     await row("Small commits");
-    expect(control("log-undo")).toBeUndefined();
+    expect([control("log-undo"), texts().includes("This change cannot be undone by itself.")]).toEqual([undefined, true]);
     await row("Adopted bench");
     await press("log-restore");
     await press("log-check");
-    expect(texts()).toContain("Changed outside Deckhand: tidy (missing)");
+    expect(texts()).toEqual(expect.arrayContaining(["Changed outside Deckhand: tidy (missing)", "Could not be read: notes"]));
     await press("log-verdict");
-    expect(take()).toEqual([{ type: "adoption_restore", id: "ad1" }, { type: "ledger_check" }]);
+    expect([take(), says("Changed outside Deckhand")]).toEqual([[{ type: "library.adoption_restore", backup: "adopt_1" }, { type: "ledger.check" }], false]);
+  });
+
+  test("it is read again when something changed, as far back as it was, and only the last answer counts", async () => {
+    await start({ atlas_open: true, atlas_tab: "log" });
+    const lists = () => sent.splice(0).filter(({ type }) => type === "ledger.list");
+    expect(lists()).toEqual([{ type: "ledger.list", limit: 100 }]);
+    core.on("ledger.list", ({ after }) => ({ changes: after ? [change(1, { summary: "Older" })] : CHANGES, ...(!after && { after: "chg_10" }) }) as any);
+    await show({ atlas: { last_change: "chg_13" } });
+    await press("log-older");
+    expect([rows().at(-2), rows().at(-1), control("log-older"), lists()]).toEqual(["Adopted bench", "Older", undefined, [{ type: "ledger.list", limit: 100 }, { type: "ledger.list", after: "chg_10", limit: 100 }]]);
+    core.on("ledger.list", () => LATER);
+    await show({ atlas: { last_change: "chg_14" } });
+    await show({ atlas: { last_change: "chg_15" } });
+    const [first, second] = core.runningAll("ledger.list");
+    core.finish(second, { changes: [change(12, { summary: "The new one" })] } as any);
+    core.finish(first, { changes: [change(12, { summary: "The old one" })] } as any);
+    await settle();
+    expect(rows()).toEqual(["The new one", "Adopted bench"]);
+    // one that fails leaves what was read, and says so
+    core.on("ledger.list", () => refuse("internal", "The disk is slow."));
+    await show({ atlas: { last_change: "chg_16" } });
+    expect([rows()[0], texts().includes("The disk is slow.")]).toEqual(["The new one", true]);
+  });
+
+  test("not read, not readable, and none are three things; a check belongs to the visit that asked for it", async () => {
+    const empty = () => last(named("ListDetailShell")[0], "empty_list");
+    await start();
+    core.on("ledger.list", () => LATER);
+    core.on("library.adoptions", () => ({ backups: [] }));
+    core.on("ledger.check", () => LATER);
+    setUi({ atlas_open: true, atlas_tab: "log" });
+    await settle();
+    expect(empty()).toBe("Not read yet");
+    core.finish(core.running("ledger.list"), refuse("internal", "It broke."));
+    await settle();
+    expect([empty(), texts().includes("It broke.")]).toEqual(["Could not be read", true]);
+    core.on("ledger.list", () => ({ changes: [] }));
+    await show({ atlas: { last_change: "chg_20" } });
+    expect([empty(), texts().includes("It broke.")]).toEqual(["No changes yet", false]);
+    await press("log-check");
+    expect(isOff("log-check")).toBe(true);
+    await go("inbox");
+    await go("log");
+    core.finish(core.running("ledger.check"), { checked: 4, changed_outside: [] });
+    await settle();
+    expect([says("4 files checked"), isOff("log-check")]).toEqual([false, false]);
   });
 
   test("Atlas leaves when switching to Mods or focusing a non-Home session, without undoing Mods or breaking Home", async () => {
     // A page stays when Home becomes the session under it
-    await open(Atlas, { atlas_open: true }, { atlas: { ...VIEWS().atlas, open: true }, sessions: { current: 1, open: [{ id: 1 }, { id: 9, home: true }] } });
-    slice("sessions", { current: 9, open: [{ id: 1 }, { id: 9, home: true }] });
-    await settle();
-    expect(panel.on).toBe("inbox");
-
-    // Switching to Mods must NOT send set_left_tab("sessions") behind Mods
-    await atlas("memory");
+    await start({ atlas_open: true }, { desk: { atlas_open: true } });
+    await show({ desk: { session: "ses_9" } });
+    expect(page()).toBe("inbox");
+    // Mods are not sent away from under it
+    await open("memory");
     take();
     setUi({ mods_open: true });
     await settle();
-    expect(take().filter((c) => c.type === "set_left_tab")).toEqual([]);
-    expect(store.getState().ui.atlas_open).toBe(false);
-
-    // Focusing a regular session leaves Atlas
-    await atlas("memory");
-    expect(store.getState().ui.atlas_open).toBe(true);
-    slice("sessions", { current: 42, open: [{ id: 42 }] });
-    await settle();
-    expect(store.getState().ui.atlas_open).toBe(false);
+    expect([take(), asked()]).toEqual([[], false]);
+    // a regular session leaves it, and one that is first told of does not
+    await open("memory", { desk: undefined });
+    await show({ desk: SEEN.desk });
+    expect(page()).toBe("memory");
+    await goes("session.focus", { session: "ses_2" });
+    expect([page(), asked()]).toEqual(["", false]);
   });
 
-  test("early Close on optimistic Jobs cancels set_left_tab and ignores intermediate all_jobs echo", async () => {
-    let finishCancel!: (v: any) => void;
-    answers.set_left_tab = () => new Promise((r) => (finishCancel = r));
-    await open(Jobs, { jobs_open: true, jobs_pending: true }, { navigation: { left_tab: "sessions" } });
-    expect(isClosed()).toBe(false);
-    await press("jobs-close");
-    expect(take()).toEqual([{ type: "set_left_tab", tab: "sessions", keep_layout: true }]);
-    // Core echoes the original optimistic all_jobs before our cancel runs
-    slice("navigation", { left_tab: "all_jobs" });
-    expect(isClosed()).toBe(true);
-    slice("navigation", { left_tab: "sessions" });
-    finishCancel({ ok: true });
-    await settle();
-    expect(isClosed()).toBe(true);
+  test("an open question about undoing keeps the page until it is answered", async () => {
+    await open("log");
+    await press("log-since");
+    await goes("view.focus", { widget: "atlas:inbox" });
+    expect(page()).toBe("log");
+    await decide(false);
+    expect(page()).toBe("inbox");
   });
 });

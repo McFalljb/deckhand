@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, last, ROOT } from "./load";
-import { answers, Atlas, atlas, begin, cancel, choose, type Command, command, control, cx, draw, end, everything, hold, isClosed, job, jobs, Jobs, modal, named, notes, NOW, offers, open, page, panel, panels, press, read, redraws, rig, row, rows, running, sameIdTwice, sameStateTwice, sent, services, Services, settle, setUi, slice, sorted, state, TABLE, take, texts, toasts, UNTYPED, VIEWS, wrong } from "./jobs";
+import { add, answers, Atlas, atlas, begin, cancel, choose, type Command, command, control, cx, desk, draw, end, everything, hold, isClosed, job, jobs, Jobs, modal, named, notes, NOW, offers, open, page, panel, panels, press, read, redraws, rig, row, rows, running, sameIdTwice, sameStateTwice, sent, services, Services, settle, setUi, slice, sorted, store, TABLE, take, texts, toasts, UNTYPED, VIEWS, wrong } from "./jobs";
 beforeEach(begin);
 afterEach(end);
 
@@ -385,5 +385,63 @@ describe("Jobs", () => {
     await press("jobs-setup");
     panel.create(cx); // from the palette
     expect([take(), panel.form.overlay.is_open()]).toEqual([[{ type: "setup_sheet", open: true }, { type: "setup_sheet", open: true }], false]);
+  });
+});
+
+/** The part of Jobs and Services. That of Atlas, which is on the new core, is in atlas.test.ts. */
+describe("Jobs, Services and Atlas over the same window", () => {
+  /** Both, as they are in the window: Services above Jobs. */
+  async function pages(ui: any = {}) {
+    const core = desk();
+    await open(Jobs, ui);
+    await add(Services);
+    /** What is on screen, the one on top last. */
+    const seen = () => ["jobs", "services"].filter((_, i) => ((rig.panel = panels[i]), !isClosed())).join(" under ");
+    return { core, seen };
+  }
+  const JOBS = { type: "set_left_tab", tab: "all_jobs", keep_layout: true };
+  const SERVICES = { type: "set_left_tab", tab: "services", keep_layout: true };
+  const SESSIONS = { type: "set_left_tab", tab: "sessions", keep_layout: true };
+
+  test("one takes the place of the other, and neither is left under a page of Atlas", async () => {
+    for (const [ui, way, there] of [[{ jobs_open: true }, SERVICES, "jobs"], [{}, JOBS, "jobs"], [{}, SERVICES, "services"]] as const) {
+      const { core, seen } = await pages(ui);
+      if (!("jobs_open" in ui)) await core(way);
+      expect(seen()).toBe(there);
+      setUi({ atlas_open: true });
+      await core(SESSIONS); // what Atlas sends as it opens
+      expect([ui, seen(), !!store.getState().ui.jobs_open]).toEqual([ui, "", false]);
+      setUi({ atlas_open: false });
+      await core(way);
+      await core(way === JOBS ? SERVICES : JOBS);
+      expect(seen()).toBe(way === JOBS ? "services" : "jobs");
+    }
+  });
+
+  test("Fleet and Usage are over Jobs, which stays as it is; Atlas's chat is not over it", async () => {
+    for (const widget of ["fleet", "usage"]) {
+      const { core, seen } = await pages({ jobs_open: true });
+      await core({ type: "set_focus", widget });
+      expect([widget, seen(), store.getState().ui.jobs_open]).toEqual([widget, "jobs", true]);
+    }
+    const { core, seen } = await pages({ jobs_open: true });
+    await core({ type: "set_focus", widget: "atlas:chat" });
+    expect([seen(), store.getState().ui.jobs_open]).toEqual(["", false]);
+  });
+
+  test("early Close on optimistic Jobs cancels set_left_tab and ignores intermediate all_jobs echo", async () => {
+    let finishCancel!: (v: any) => void;
+    answers.set_left_tab = () => new Promise((r) => (finishCancel = r));
+    await open(Jobs, { jobs_open: true, jobs_pending: true }, { navigation: { left_tab: "sessions" } });
+    expect(isClosed()).toBe(false);
+    await press("jobs-close");
+    expect(take()).toEqual([SESSIONS]);
+    // Core echoes the original optimistic all_jobs before our cancel runs
+    slice("navigation", { left_tab: "all_jobs" });
+    expect(isClosed()).toBe(true);
+    slice("navigation", { left_tab: "sessions" });
+    finishCancel({ ok: true });
+    await settle();
+    expect(isClosed()).toBe(true);
   });
 });

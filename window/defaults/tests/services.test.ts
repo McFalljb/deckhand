@@ -1,6 +1,6 @@
 // The Services page. (What draws them: jobs.ts.)
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { answers, Atlas, atlas, begin, cancel, control, copied, cx, end, everything, hold, isClosed, modal, named, offers, open, page, panel, press, redraws, rig, row, rows, running, sent, services, Services, settle, setUi, slice, state, store, take, texts, timers } from "./jobs";
+import { answers, Atlas, atlas, begin, cancel, control, copied, cx, draw, end, everything, hold, isClosed, modal, named, offers, open, page, panel, press, redraws, rig, row, rows, running, sameIdTwice, sameStateTwice, sent, services, Services, settle, setUi, slice, state, store, take, texts, timers } from "./jobs";
 import { last, made } from "./load";
 beforeEach(begin);
 afterEach(end);
@@ -179,4 +179,20 @@ describe("Services", () => {
     await press("services-keep");
     expect(take()).toEqual([{ type: "set_keep_sessions", on: true }]);
   });
+});
+
+test("whatever is pressed on Services or Atlas's memory is a command the old core has, and no id is there twice", async () => {
+  rig.answers = { memory_timeline: { scopes: [{ scope: "atlas", project_id: 0, pending_count: 1, label: "Atlas" }, { scope: "/gone", project_id: 0, pending_count: 2, label: "gone" }], total_pending: 3 }, memory_search: { total: 0, hits: [] } };
+  for (const show of [() => atlas("memory"), () => services()]) {
+    await show();
+    expect([sameStateTwice(), sameIdTwice()]).toEqual([[], []]);
+    const ids = draw().filter((one) => ["Button", "IconButton"].includes(one.component)).map((one) => one.args[0]);
+    expect(ids.length).toBeGreaterThan(2);
+    for (const button of ids) {
+      await show();
+      if (last(control(button), "disabled") !== true) await press(button);
+      for (const one of named("ConfirmModal")) if (one.args[0].shown) await modal("ConfirmModal", "on_confirm");
+    }
+  }
+  expect(new Set(everything.map((one) => one.type)).size).toBeGreaterThan(5);
 });

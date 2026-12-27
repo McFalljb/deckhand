@@ -1,6 +1,5 @@
 {
   "any": {
-    "atlas/ask.js": 1, "atlas/main.js": 1, "atlas/words.js": 1,
     "ide/checkouts.js": 3, "ide/explorer.js": 9, "ide/git.js": 10, "ide/git_model.js": 1, "ide/history.js": 2, "ide/main.js": 4, "ide/model.js": 5, "ide/open.js": 3, "ide/ops.js": 4, "ide/outline.js": 3, "ide/search.js": 2, "ide/tree.js": 1,
     "jobs/ask.js": 1, "jobs/editor.js": 5, "jobs/form.js": 3, "jobs/main.js": 3, "jobs/note.js": 5,
     "mods/main.js": 3,

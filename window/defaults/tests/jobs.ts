@@ -99,6 +99,7 @@ export let focused = 0;
 
 /** `answers[type]`: the data of its answer, a function of the command, or an Error that refuses it. */
 export async function command(request: Command) {
+  if (request.type.includes(".")) return { end: "done" }; // Atlas is on the new core (atlas_core.ts): here it only shows its memory
   sent.push(request);
   let data = answers[request.type];
   if (typeof data === "function") data = data(request);

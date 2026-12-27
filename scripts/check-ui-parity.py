@@ -99,8 +99,13 @@ ALLOWED: dict[str, str] = {
     # v2's command does it, from the same place in Settings
     "add_antigravity_account": "agent.account.add.",
     "add_claude_account": "agent.account.add.",
+    "harness_overlay_approve": "agent.rule.approve.",
+    "harness_overlay_remove": "agent.rule.reject, and agent.rule.remove.",
     "harness_overlay_set": "agent.rule.set.",
     "install_agy": "agent.install.",
+    "ledger_check": "ledger.check.",
+    "proposal_approve": "proposal.approve.",
+    "proposal_dismiss": "proposal.dismiss.",
     "remove_antigravity_account": "agent.account.remove.",
     "remove_claude_account": "agent.account.remove.",
     "rename_antigravity_account": "agent.account.rename.",

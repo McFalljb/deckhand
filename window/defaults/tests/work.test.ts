@@ -801,7 +801,7 @@ describe("Atlas's chat", () => {
     sessions: { home: 7, open: [{ ...SESSION, agent: "pi", harness: "", home: true, active_tab: active }] },
     tabs: { main_tab: 70, items: [tab(70, "pi", "Atlas", { pinned: true }), ...VIEWS, ...more] },
     panes: { sessions: [{ ...ONE, active, panes: [{ id: 1, active }], ide: undefined }] },
-    atlas: { name: "Atlas", inbox: { items: [{ id: "p1", kind: "customization" }, { id: "p2", kind: "customization" }] } },
+    atlas: { name: "Atlas" }, views: { attention: { rows: [], proposals: 2, mail: 0 } },
   });
   const bar = () => named("HeaderTabs", "atlas-tabs")[0];
   const go = async (page: string) => (last(bar(), "on_select")(bar().args[1].indexOf(page), cx), settle());

@@ -14,6 +14,7 @@ anything that was built. A folder looks new if something in it came or went (bui
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -42,8 +43,8 @@ def look_old(was):
 
 
 def bash(script, *args):
-    """(bash's own paths and tar also on Windows)"""
-    return subprocess.run(["bash", "-c", f"set -euo pipefail; {script}", "kept", *args]).returncode == 0
+    """(bash's own paths and tar also on Windows, whose own `bash` is another thing: hence `which`)"""
+    return subprocess.run([shutil.which("bash"), "-c", f"set -euo pipefail; {script}", "kept", *args]).returncode == 0
 
 
 def pack(name, folders):

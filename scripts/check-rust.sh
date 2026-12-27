@@ -8,7 +8,7 @@
 #
 # On GitHub one machine builds the tests and others run them (.github/workflows/ci.yml, rust-tests):
 #
-#   … pack, long-pack   builds what `test` and `long` run, and packs it into target/tests.tar.zst. Not what `refused` runs
+#   … pack, long-pack   builds what `test` and `long` run, and packs it into target/tests.tar.zst. (Without `refused`)
 #   … refused           the tests that call cargo: what mustn't compile
 #   … mac               the tests of what is made for the system (MAC below). With BUILD_ONLY=1 it only builds them
 #
@@ -30,8 +30,8 @@ is() { # WANT COMMAND...: its first line starts with WANT
 }
 tool() { is "$1 $(sed -n "s/^ *\"$1@\([^\"]*\)\".*/\1/p" devbox.json)" cargo "${1#cargo-}" --version; }
 
-# The tests that call cargo themselves, in a build folder of their own
-REFUSED='package(deckhand-not-allowed) | binary_id(deckhand-protocol::not_allowed)'
+# The tests that call cargo themselves, in a build folder of their own. What mustn't compile is the same on every system
+REFUSED='test(=mistakes_that_dont_compile)'
 # The packages that have code of their own for macOS, or whose tests start programs, use sockets, terminals or folders there. The others
 # say the same on every system, and Linux says it.
 MAC='os trust files holder-wire holder release terminal client session cli plugin-host fake-app serve'
@@ -56,10 +56,10 @@ for step in "${@:-fmt clippy test shipped deny cli links boundary}"; do
       pack)
         tool cargo-nextest
         build_all
-        cargo nextest archive --locked --workspace --all-features --archive-file target/tests.tar.zst -E "not ($REFUSED)" ;;
+        cargo nextest archive --locked --workspace --all-features --archive-file target/tests.tar.zst ;;
       refused)
         tool cargo-nextest
-        cargo nextest run --locked --all-features -p deckhand-not-allowed -p deckhand-protocol --test it --test not_allowed -E "$REFUSED" ;;
+        cargo nextest run --locked --all-features -p deckhand-not-allowed -p deckhand-protocol -p deckhand-trust --test it --test not_allowed --test after_fork -E "$REFUSED" ;;
       mac)
         tool cargo-nextest
         # (the programs that some of them start: see build_all)
@@ -68,7 +68,7 @@ for step in "${@:-fmt clippy test shipped deny cli links boundary}"; do
         # shellcheck disable=SC2086
         cargo build --locked --all-targets $packages
         # shellcheck disable=SC2086
-        [ -n "${BUILD_ONLY:-}" ] || cargo nextest run --locked $packages -E 'not package(deckhand-sim)' ;;
+        [ -n "${BUILD_ONLY:-}" ] || cargo nextest run --locked $packages -E "not (package(deckhand-sim) | $REFUSED)" ;;
       long | long-pack) # `#[ignore = "the same for long: …"]`, and what the lifecycle's own list calls so. Optimised, with the assertions
         tool cargo-nextest
         { read -r packages; read -r others; } < <(python3 -I scripts/check-rust-lessons.py --long) || true

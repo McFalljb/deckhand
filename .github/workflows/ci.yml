@@ -299,6 +299,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       PART: ${{ matrix.part }}/${{ strategy.job-total }}
+      NEXTEST_TEST_THREADS: "8" # (four processors: most tests wait for a program)
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -312,7 +313,7 @@ jobs:
       # (some tests see to it that what they start isn't older than its sources)
       - run: python3 -I .github/scripts/kept.py old
       - name: Tests
-        run: cargo-nextest nextest run --archive-file target/tests.tar.zst --extract-to . --extract-overwrite --partition "slice:$PART"
+        run: cargo-nextest nextest run --archive-file target/tests.tar.zst --extract-to . --extract-overwrite --partition "slice:$PART" -E 'not test(=mistakes_that_dont_compile)'
       # Installed by itself, and then started by the runner's own systemd: the program that was built with the tests
       - name: The core as a systemd user unit
         if: matrix.part == 1
@@ -329,6 +330,32 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
+  # TRIAL: how long it takes to build and to run with other settings
+  trial:
+    needs: paths
+    strategy:
+      fail-fast: false
+      matrix: { how: [base, ltooff, opt0, files1] }
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
+        with: { odin: "false", cef: "false", crates: "true" }
+      - env: { HOW: "${{ matrix.how }}" }
+        run: |
+          opts=(); [ $HOW = base ] || export CARGO_PROFILE_DEV_LTO=off
+          case $HOW in opt0|files1) for c in core engine settings policy terminal launch workspace; do opts+=(--config "profile.dev.package.deckhand-$c.opt-level=0"); done ;; esac
+          [ $HOW != files1 ] || opts+=(--config "profile.dev.package.deckhand-files.opt-level=1")
+          TIMEFORMAT="TRIAL $HOW wall %R user %U sys %S"
+          time cargo build -q --locked --workspace --all-features --all-targets "${opts[@]}"
+          touch crates/*/src/lib.rs
+          time cargo build -q --locked --workspace --all-features --all-targets "${opts[@]}" --timings
+          time cargo nextest run --locked --all-features --workspace "${opts[@]}" -E 'not (test(=mistakes_that_dont_compile) | binary_id(deckhand-serve::lifecycle))' | grep -v PASS || true
+      - uses: actions/upload-artifact@v4
+        with: { name: "trial-${{ matrix.how }}", path: "target/cargo-timings/*.html", retention-days: 1 }
+
   # On the Mac only what is made for the system (scripts/check-rust.sh, MAC); all of it with mac_all
   rust-mac:
     needs: paths
@@ -339,6 +366,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       MACOSX_DEPLOYMENT_TARGET: "14.0"
+      NEXTEST_TEST_THREADS: "6" # (three processors)
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -867,7 +895,7 @@ jobs:
         run: .github/scripts/ci-lanes.sh
       - uses: ./.github/actions/setup
         if: steps.lanes.outputs.native == 'true'
-        with: { cef: "${{ github.event_name != 'pull_request' || steps.lanes.outputs.cef }}", web: "true", rust: "true" }
+        with: { cef: "${{ github.event_name != 'pull_request' || steps.lanes.outputs.cef }}", web: "true", rust: "true", kept: scenes }
       # what Odin compiled, for a commit that changes none of it: build.sh goes by the contents of all that a
       # program is made of (scripts/odin_build.py) and builds it again whatever this key says
       - name: Cache the core, the CLI, the mod host and the stand-in

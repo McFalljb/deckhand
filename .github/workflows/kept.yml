@@ -30,8 +30,9 @@ jobs:
           - { name: linux, os: ubuntu-latest, folders: target, run: scripts/check-rust.sh links }
           - { name: web, os: ubuntu-latest, folders: target, run: cargo build --locked -p deckhand-sim && cargo build --locked -p deckhand-client --example deckhand-bridge }
           - { name: mac, os: macos-15, folders: target, run: BUILD_ONLY=1 scripts/check-rust.sh mac }
-          - { name: window-macOS-0, os: macos-15, folders: window/target target, run: python3 tests/window.py --part 1/2 }
+          - { name: window-macOS-0, os: macos-15, folders: window/target, run: python3 tests/window.py --part 1/2 }
           - { name: window-macOS-1, os: macos-15, folders: window/target target, run: python3 tests/window.py --part 2/2 }
+          - { name: scenes, os: macos-15, folders: window/target, run: unset DECKHAND_NO_CEF; scripts/fetch-cef.sh && python3 scripts/window_cargo.py build }
           - { name: window-Linux-2, os: ubuntu-latest, folders: window/target, run: "cd window && cargo test --locked --no-run -p 'deckhand*'" }
           - { name: window-Windows-3, os: windows-latest, folders: window/target target, run: "(cd window && cargo test --locked --no-run -p 'deckhand*') && .github/scripts/shared-crates.sh --no-run" }
     name: kept (${{ matrix.name }})
@@ -50,9 +51,9 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           odin: "false"
-          cef: "false"
-          rust: ${{ startsWith(matrix.name, 'window') }}
-          crates: ${{ !startsWith(matrix.name, 'window') }}
+          cef: ${{ matrix.name == 'scenes' }}
+          rust: ${{ contains(matrix.folders, 'window') }}
+          crates: ${{ !contains(matrix.folders, 'window') }}
           kept: none
       - name: Build
         run: ${{ matrix.run }}

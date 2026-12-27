@@ -163,13 +163,23 @@ fn detached_history_is_not_lost_and_only_cleanup_takes_a_merged_branch() {
 }
 #[test]
 fn git_mounts_are_recorded_and_undo_removes_only_a_branch_it_made() {
-    for method in [Clone, Worktree] {
+    for (method, existing) in [(Clone, false), (Worktree, false), (Worktree, true)] {
         let mut it = repo();
         let mut who = it.desk.window();
         it.desk.watch(&mut who, &[ViewName::Confirmations]);
         let mut spec = resource("git", method, it.at("w/site").told().as_str());
         if method == Worktree {
             spec.branch = Some(Line::cleaned("made"));
+            if existing {
+                it.git("w/site", &["branch", "made"]);
+            }
+        } else {
+            // A submodule with no repository: a recursive clone would fail.
+            it.put(".gitmodules", "[submodule \"dep\"]\npath = dep\nurl = ../absent\n");
+            let head = it.git("w/site", &["rev-parse", "HEAD"]);
+            it.git("w/site", &["add", ".gitmodules"]);
+            it.git("w/site", &["update-index", "--add", "--cacheinfo", &format!("160000,{},dep", head.trim())]);
+            it.git("w/site", &["commit", "-qm", "submodule"]);
         }
         let other = it.at("w/other");
         std::fs::create_dir(other.path()).unwrap();
@@ -187,7 +197,7 @@ fn git_mounts_are_recorded_and_undo_removes_only_a_branch_it_made() {
         assert!(end::<DockCreate>(&mut it.desk, &mut who).is_err());
         assert!(list(&mut it.desk, &mut who).is_empty());
         assert!(!root.path().exists());
-        assert!(it.git("w/site", &["branch", "--list", "made"]).trim().is_empty());
+        assert_eq!(it.git("w/site", &["branch", "--list", "made"]).contains("made"), existing);
     }
 }
 
@@ -309,4 +319,29 @@ fn the_shared_deadline_keeps_time_for_undo() {
     assert!(end::<DockCreate>(&mut desk, &mut who).is_err());
     assert!(list(&mut desk, &mut who).is_empty());
     assert_eq!(disk.get("/w/site/a").unwrap(), b"mine");
+}
+
+#[test]
+fn a_failed_receipt_commit_never_authorizes_removing_an_unknown_item() {
+    let (mut desk, mut who, disk) = here();
+    disk.put("/w/site/a", "original");
+    desk.asks(&mut who, create(vec![resource("one", Copy, "/w/site")]));
+    desk.works("Resolve");
+    desk.works("Mount");
+    let world = desk.there.clone();
+    disk.meanwhile(0, move |_| world.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "No room for the receipt.")));
+    desk.works("Mount");
+    desk.there.0.borrow_mut().trouble = None;
+    desk.restart(Ends::Killed);
+    let mut who = desk.window();
+    let row = list(&mut desk, &mut who).remove(0);
+    assert!(row.unfinished.is_some());
+    let file = format!("{}/one/a", row.folder.as_ref().unwrap());
+    assert_eq!(disk.get(&file).unwrap(), b"original");
+    disk.put(&file, "mine");
+    desk.asks(&mut who, remove(&row, "one"));
+    yes(&mut desk, &mut who);
+    assert_eq!(end::<DockRemoveResource>(&mut desk, &mut who).unwrap_err(), ErrorCode::Interrupted);
+    assert_eq!(disk.get(&file).unwrap(), b"mine");
+    assert!(list(&mut desk, &mut who)[0].unfinished.is_some());
 }

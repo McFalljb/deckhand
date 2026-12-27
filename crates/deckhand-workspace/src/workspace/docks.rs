@@ -421,7 +421,10 @@ impl Step for Building {
         }
         if self.open {
             let what = NewProject::Dock(DockProject { dock: self.id });
-            return cx.wait(on::command(ProjectAdd { what }.into()), Opened(done));
+            match cx.wait(on::command(ProjectAdd { what }.into()), Opened(done.clone())) {
+                Ok(wait) => return Ok(wait),
+                Err(_) => done.tools_problem = Some(Line::cleaned("The dock is ready. Open its project separately.")),
+            }
         }
         Ok(done.into())
     }
@@ -501,6 +504,19 @@ impl Sweep {
             return Err(place::stale());
         }
         if found.is.is_none() {
+            // A failed `branch -d` must not disappear from the account on a retry just because the checkout is gone.
+            if !matches!(dock.phase, Phase::Removing(_))
+                && spec.method == Worktree
+                && let Some(branch) = &spec.branch
+                && dock.made.get(i).is_none_or(|it| it.branch.is_some())
+            {
+                let git = &*outside.git(self.git.as_ref().ok_or_else(place::missing)?, UNDO);
+                let at = Place::new(spec.source.as_str()).map_err(|_| place::missing())?;
+                let repo = worktrees::repository(outside.files(), git, &at)?;
+                if worktrees::revision(git, &repo, &format!("refs/heads/{branch}"))?.is_some() {
+                    return Err(Refusal::new(ErrorCode::Interrupted, format!("The checkout is gone. Check branch {branch} before retrying.")));
+                }
+            }
             return Ok(());
         }
         let made = dock.made.get(i).ok_or_else(place::stale)?;
@@ -553,7 +569,15 @@ struct Removed {
     id: DockId,
     failure: Option<Refusal>,
 }
-impl Unasked for Removed {}
+impl Unasked for Removed {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        cx.model[Workspace].docks.get(&self.id).is_some_and(|dock| dock.targets().all(|i| place::free(cx, &dock.at(i)).is_ok()))
+    }
+    fn is_for(&self) -> Option<on::EndOf> {
+        // Rollback belongs to the dock. A user's removal still belongs to the original request.
+        self.failure.is_none().then(|| on::EndOf::of::<DockReply>(&self.id))
+    }
+}
 impl Step for Removed {
     type Came = Vec<String>;
     type Reply = Done;

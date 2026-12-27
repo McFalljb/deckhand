@@ -175,6 +175,7 @@ pub fn busy(cx: &Cx<'_>, at: &Place) -> bool {
     cx.waiting::<Checkout>().any(acts) || cx.is_at_work(acts) || docks::busy(cx, at)
 }
 fn act(cx: &mut Cx<'_>, at: &Place, add: Option<(Place, Option<Line>)>, cleanup: bool) -> Outcome<Done> {
+    super::reach(cx.model, cx.caller, at, super::For::List)?;
     let one = super::one_checkout(cx.model, at).ok_or_else(place::missing)?;
     if changes::is_acting(cx, at) {
         return Err(Refusal::new(ErrorCode::Busy, "Git is working in this checkout."));

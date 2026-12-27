@@ -336,3 +336,17 @@ proptest::proptest! {
         assert_eq!(got.copied.get(),made);
     }
 }
+
+#[test]
+fn case_only_rename_and_copy_limits_are_decided_before_writing() {
+    let (mut desk, mut who, disk) = here();
+    disk.ignores_case(true);
+    disk.put("/w/site/readme.md", "text");
+    run(&mut desk, &mut who, FileMove { from: arg("/w/site/readme.md"), to: arg("/w/site/README.md") }).unwrap();
+    assert_eq!(disk.itself("/w/site/readme.md").unwrap().file_name().unwrap(), "README.md");
+    disk.put(format!("/w/site/deep/{}a", "d/".repeat(25)), "text");
+    let copy = FileCopy { from: arg("/w/site/deep"), to: arg("/w/site/new"), unique: None };
+    assert_eq!(run(&mut desk, &mut who, copy.clone()).unwrap_err(), ErrorCode::TooLarge);
+    assert!(disk.thing("/w/site/new").is_none());
+    assert_eq!(run(&mut desk, &mut who, FileCopy { to: arg("/w/site/deep/child"), ..copy }).unwrap_err(), ErrorCode::BadArguments);
+}

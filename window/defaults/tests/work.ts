@@ -5,11 +5,12 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { unmoved } from "./unmoved";
 
 export const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
-export const { createDeckhandStore } = lib;
+export const { createDeckhandStore } = unmoved(lib);
 export const PANEL = `${ROOT}panels/work`;
-export const HOST = readFileSync(`${ROOT}types/deckhand.d.ts`, "utf8");
+export const HOST = readFileSync(`${ROOT}types/deckhand.d.ts`, "utf8") + readFileSync(`${ROOT}tests/unmoved_types.d.ts`, "utf8");
 
 /** A handler, which may not give a promise back: the runtime says that the panel failed. */
 export const answered = (name: string, handler: any) => (...given: any[]) => {

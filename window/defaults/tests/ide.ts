@@ -5,11 +5,12 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { unmoved } from "./unmoved";
 
 export const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
-export const { applyViewDelta, applyViewFull, store } = lib;
+export const { applyViewDelta, applyViewFull, store } = unmoved(lib);
 export const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
-export const DECKHAND = read("types/deckhand.d.ts");
+export const DECKHAND = read("types/deckhand.d.ts") + read("tests/unmoved_types.d.ts");
 export const PROTOCOL = read("../../docs/PROTOCOL.md");
 export const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/explorer.js", "ide/ops.js", "ide/checkouts.js", "ide/git.js", "ide/git_model.js", "ide/history.js", "ide/search.js", "ide/outline.js", "ide/open.js", "overlays/main.js", "overlays/find.js", "overlays/model.js", "overlays/recent.js"];
 

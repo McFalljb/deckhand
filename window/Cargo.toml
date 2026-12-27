@@ -51,6 +51,7 @@ deckhand-find = { path = "crates/deckhand-find" }
 deckhand-os = { path = "../crates/deckhand-os" }
 deckhand-protocol = { path = "../crates/deckhand-protocol" }
 deckhand-session = { path = "../crates/deckhand-session" }
+deckhand-shown = { path = "../crates/deckhand-shown" }
 deckhand-trust = { path = "../crates/deckhand-trust" }
 ghostty-sys = { path = "../crates/ghostty-sys" }
 

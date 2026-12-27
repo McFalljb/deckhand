@@ -33,6 +33,7 @@ deckhand-protocol = { path = "crates/deckhand-protocol" }
 deckhand-release = { path = "crates/deckhand-release" }
 deckhand-session = { path = "crates/deckhand-session" }
 deckhand-settings = { path = "crates/deckhand-settings" }
+deckhand-shown = { path = "crates/deckhand-shown" }
 deckhand-syntax = { path = "crates/deckhand-syntax" }
 deckhand-terminal = { path = "crates/deckhand-terminal" }
 deckhand-trust = { path = "crates/deckhand-trust" }

@@ -6,6 +6,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { unmoved } from "./unmoved";
 
 export const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 export const CORE = `${ROOT}../../src/core/`;
@@ -15,7 +16,7 @@ export const read = (path: string) => readFileSync(path, "utf8");
 
 export type Args = Map<string, boolean>; // each argument, and whether it must be there
 export const TYPED = new Map<string, Args>(
-  [...read(`${ROOT}types/deckhand.d.ts`).matchAll(/^ {4}"(\w+)": \{(.*)\};$/gm)].map(([, type, args]) => [type, new Map([...args.matchAll(/"(\w+)"(\??): unknown/g)].map(([, name, optional]) => [name, !optional]))]),
+  [...read(`${ROOT}tests/unmoved_types.d.ts`).matchAll(/^ {4}"(\w+)": \{(.*)\};$/gm)].map(([, type, args]) => [type, new Map([...args.matchAll(/"(\w+)"(\??): unknown/g)].map(([, name, optional]) => [name, !optional]))]),
 );
 export const TABLE = new Map<string, Args>(
   [...read(`${CORE}command_table.odin`).matchAll(/\{type = "(\w+)"(?:, args = "([^"]*)")?/g)].map(([, type, args = ""]) => [type, new Map(args.split(", ").filter(Boolean).map((name) => [name.replace("?", ""), !name.endsWith("?")]))]),
@@ -84,7 +85,7 @@ export function state(kind: string, args: any[]) {
   return self;
 }
 
-export const store: any = lib.createDeckhandStore();
+export const store: any = unmoved(lib).createDeckhandStore();
 export let sent: Command[] = [];
 export let toasts: string[] = [];
 export let copied = "";

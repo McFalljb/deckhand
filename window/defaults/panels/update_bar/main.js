@@ -22,12 +22,12 @@ LINK.disconnected = LINK.offline;
 export default class UpdateBar extends View {
   init() {
     this.core = watch((s) => s.ui.core, shallow);
-    this.holderLost = watch((s) => s.desk.holder_lost === true);
-    this.offer = watch((s) => s.settings.updates, shallow);
+    this.holderLost = watch((s) => s.desk?.holder_lost === true);
+    this.offer = watch((s) => s.settings?.updates, shallow);
     this.warnings = watch(
       (s) => ({
-        harnesses: s.settings.project_harnesses_invalid ? "Project harness settings can't be read" : "",
-        notes: s.atlas.notes_warning ?? "",
+        harnesses: s.settings?.project_harnesses_invalid ? "Project harness settings can't be read" : "",
+        notes: s.atlas?.notes_warning ?? "",
       }),
       shallow,
     );

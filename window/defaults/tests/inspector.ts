@@ -9,7 +9,7 @@ import { all, COMPONENTS, type Drawn, last, load, ROOT } from "./load";
 export const REPO = `${ROOT}../../`;
 export const PANELS = ["inspector", "update_bar", "status_bar"];
 export const read = (path: string) => readFileSync(path, "utf8");
-export const API = read(`${ROOT}types/deckhand.d.ts`);
+export const API = read(`${ROOT}types/deckhand.d.ts`) + read(`${ROOT}tests/unmoved_types.d.ts`);
 
 /**
  * The icons of the library's that the panels use, each one of `default-icons.txt` of gpui-kit-assets:

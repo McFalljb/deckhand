@@ -42,7 +42,7 @@ fn a_broken_panel_keeps_the_last_good_one_and_says_why_beside_it() {
 
 #[test]
 fn a_panel_that_breaks_later_says_so_and_keeps_what_it_drew() {
-    let main = panel("this.n = watch((s) => s.jobs.unread);", "(() => { if (this.n.value > 1) throw new Error('two is too many'); return text('fine') })()");
+    let main = panel("this.n = watch((s) => s.views.jobs?.unread);", "(() => { if (this.n.value > 1) throw new Error('two is too many'); return text('fine') })()");
     let mut rig = Rig::new(&[], &in_slot("mine", "work", &main));
     rig.full(json!({ "jobs": { "unread": 1 } }));
     assert_eq!(rig.user_file("panels/mine.error"), None);
@@ -69,7 +69,7 @@ fn what_the_jobs_panel_said_of_its_form_goes_with_it() {
 
 #[test]
 fn a_reloaded_panel_has_the_state_of_the_core_at_its_first_draw() {
-    let show = |label: &str| panel("this.n = watch((s) => s.jobs.unread ?? 'none');", &format!("text(`{label} ${{this.n.value}} renders ${{renders}}`)"));
+    let show = |label: &str| panel("this.n = watch((s) => s.views.jobs?.unread ?? 'none');", &format!("text(`{label} ${{this.n.value}} renders ${{renders}}`)"));
     let mut rig = Rig::new(&[], &[]);
     rig.full(json!({ "jobs": { "unread": 7 } }));
     let files = in_slot("mine", "work", &show("one"));
@@ -117,7 +117,7 @@ fn layout_keys_and_themes_keep_their_last_good_version() {
     assert_eq!((rig.user_file("keys.error"), rig.user_file("layouts/main.error"), rig.problems()), (None, None, json!({})));
 
     let theme = fs::read_to_string(format!("{DEFAULTS}/themes/warm.json")).unwrap().replacen("\"warm\"", "\"mine\"", 1);
-    rig.full(json!({ "settings": { "theme": "mine", "appearance": "light" } }));
+    rig.full(json!({ "settings": look("mine", "light") }));
     let shown = |rig: &mut Rig| rig.update(|_, _, cx| (cx.kit().theme.name.to_string(), cx.kit().theme.label.to_string()));
     assert_ne!(shown(&mut rig).0, "mine");
     rig.edit(&[("themes/mine.json", &theme)]);
@@ -131,7 +131,7 @@ fn layout_keys_and_themes_keep_their_last_good_version() {
 
 #[test]
 fn the_windows_own_files_reload_too_where_they_are_developed() {
-    let user = in_slot("mine", "work", &panel("this.n = watch((s) => s.jobs.unread);", "text(`mine ${this.n.value}`)"));
+    let user = in_slot("mine", "work", &panel("this.n = watch((s) => s.views.jobs?.unread);", "text(`mine ${this.n.value}`)"));
     let mut rig = Rig::watching(&own_panel(), &user, Watch::Everything);
     rig.full(json!({ "jobs": { "unread": 3 } }));
     let edit = |rig: &mut Rig, path: &str, source: &str| {
@@ -371,7 +371,7 @@ fn the_way_out_does_not_need_the_files_that_are_being_edited() {
 fn a_shipped_panels_store_is_the_windows() {
     let main = format!(
         "import {{ store as same }} from \"../../lib/store.js\";\n{}",
-        panel("same.subscribe(() => cx.notify); this.n = watch((s) => s.jobs.unread);", "text(`${same === deckhand.store} ${same.getState().jobs.unread} ${this.n.value}`)")
+        panel("same.subscribe(() => cx.notify); this.n = watch((s) => s.views.jobs?.unread);", "text(`${same === deckhand.store} ${same.getState().views.jobs?.unread} ${this.n.value}`)")
     );
     let mut rig = Rig::new(&in_slot("own", "work", &main), &[]);
     rig.full(json!({ "jobs": { "unread": 3 } }));
@@ -405,10 +405,10 @@ fn one_batch_changes_lib_and_takes_a_panel_away() {
 
 #[test]
 fn a_replaced_panel_hears_of_nothing() {
-    let throws = "this.n = watch((s) => { if (s.jobs.unread > 1) throw new Error('the old one'); return s.jobs.unread; });";
+    let throws = "this.n = watch((s) => { if (s.views.jobs?.unread > 1) throw new Error('the old one'); return s.views.jobs?.unread; });";
     let main = in_slot("mine", "work", &panel(throws, "text(`one ${this.n.value}`)"));
     let failures = |rig: &Rig| rig.events.borrow().iter().filter(|event| matches!(event, ShellEvent::ScriptFailed(_))).count();
-    for (what, next, gone) in [("replaced", panel("this.n = watch((s) => s.jobs.unread);", "text(`two ${this.n.value}`)"), "two 5"), ("taken away", String::new(), "failed: no such panel")] {
+    for (what, next, gone) in [("replaced", panel("this.n = watch((s) => s.views.jobs?.unread);", "text(`two ${this.n.value}`)"), "two 5"), ("taken away", String::new(), "failed: no such panel")] {
         let mut rig = Rig::new(&[], &main);
         rig.full(json!({ "jobs": { "unread": 1 } }));
         rig.edit(&[("panels/mine/main.js", &next)]);
@@ -428,7 +428,7 @@ fn a_replaced_panel_hears_of_nothing() {
         rig.update(|shell, window, cx| {
             let old = shell.panel_view("mine").unwrap();
             shell.reload(window, cx);
-            shell.view_message(false, &json!({ "rev": 2, "views": { "jobs": { "unread": 5 } } }).to_string(), cx).unwrap();
+            shows(shell, json!({ "jobs": { "unread": 5 } }), cx);
             shell.flush(window, cx);
             drop(old);
         });
@@ -445,7 +445,7 @@ fn a_replaced_panel_hears_of_nothing() {
         write(rig.user.path(), &[("panels/work/main.js", &bad)]);
         rig.update(|shell, window, cx| {
             shell.reload(window, cx);
-            shell.view_message(false, &json!({ "rev": 2, "views": { "jobs": { "unread": 5 } } }).to_string(), cx).unwrap();
+            shows(shell, json!({ "jobs": { "unread": 5 } }), cx);
             shell.flush(window, cx);
         });
         assert!(rig.user_file("panels/work.error").unwrap().contains("early"));
@@ -460,15 +460,15 @@ fn a_selector_that_fails_is_its_own_panels_problem() {
     for (fails, why) in [("throw new Error('on purpose')", "on purpose"), ("while (true) {}", "was stopped"), ("throw { toString() { throw 1; } }", "cannot be shown")] {
         for user in [true, false] {
             let bad = panel(
-                &format!("this.n = watch((s) => {{ if (s.jobs.unread === 2) {{ {fails}; }} return s.jobs.unread; }}); this.m = watch((s) => s.jobs.more);"),
+                &format!("this.n = watch((s) => {{ if (s.views.jobs?.unread === 2) {{ {fails}; }} return s.views.jobs?.unread; }}); this.m = watch((s) => (s.views.jobs?.unread ?? 0) * 1);"),
                 "text(`bad ${this.n.value} ${this.m.value}`)",
             );
-            let good = panel("this.n = watch((s) => s.jobs.unread);", "text(`good ${this.n.value}`)");
+            let good = panel("this.n = watch((s) => s.views.jobs?.unread);", "text(`good ${this.n.value}`)");
             // one before it and one after it
             let files = [in_slot("a", "work", &good), in_slot("b", "work", &bad), in_slot("c", "work", &good)].concat();
             let mut rig = if user { Rig::new(&[], &files) } else { Rig::new(&files, &[]) };
-            rig.full(json!({ "jobs": { "unread": 1, "more": 1 } }));
-            rig.delta(2, json!({ "jobs": { "unread": 2, "more": 2 } }));
+            rig.full(json!({ "jobs": { "unread": 1 } }));
+            rig.delta(2, json!({ "jobs": { "unread": 2 } }));
             for name in ["a", "c"] {
                 assert!(rig.tree(name).contains("good 2"), "{fails}: {name}: {}", rig.tree(name));
             }
@@ -480,7 +480,7 @@ fn a_selector_that_fails_is_its_own_panels_problem() {
             if user {
                 assert!(rig.user_file("panels/b.error").unwrap().contains(why));
             }
-            rig.delta(3, json!({ "jobs": { "unread": 3, "more": 3 } }));
+            rig.delta(3, json!({ "jobs": { "unread": 3 } }));
             assert!(rig.tree("a").contains("good 3") && rig.tree("c").contains("good 3") && rig.tree("b").contains("bad 1 3"), "{}", rig.tree("b"));
         }
     }
@@ -490,19 +490,20 @@ fn a_selector_that_fails_is_its_own_panels_problem() {
 #[test]
 fn a_view_in_a_panel_fails_as_the_panel() {
     PANELS_LOOP.set(true);
-    let throws = "if (s.jobs.unread === 2) { throw new Error('on purpose'); }";
-    let loops = "if (s.jobs.unread === 2) { while (true) {} }";
+    let throws = "if (s.views.jobs?.unread === 2) { throw new Error('on purpose'); }";
+    let loops = "if (s.views.jobs?.unread === 2) { while (true) {} }";
     for (what, selector, render, why) in [
         ("its selector throws", throws, "", "on purpose"),
         ("its selector is stopped", loops, "", "was stopped"),
         ("it throws as it is drawn", "", "if (this.n.value === 2) throw new Error('on purpose');", "on purpose"),
     ] {
-        let kid =
-            format!("class Kid extends View {{ init() {{ this.n = watch((s) => {{ {selector} return s.jobs.unread; }}); }} render() {{ {render} return div().child(`kid ${{this.n.value}}`); }} }}");
+        let kid = format!(
+            "class Kid extends View {{ init() {{ this.n = watch((s) => {{ {selector} return s.views.jobs?.unread; }}); }} render() {{ {render} return div().child(`kid ${{this.n.value}}`); }} }}"
+        );
         // the view that fails is in one that is in the panel
         let nest = "class Nest extends View { init(_, cx) { this.kid = cx.new(Kid); } render() { return div().child(this.kid); } }";
         let mine = format!("{}\n{kid}\n{nest}", panel("this.nest = cx.new(Nest);", "div().child(this.nest)"));
-        let good = panel("this.n = watch((s) => s.jobs.unread);", "text(`good ${this.n.value}`)");
+        let good = panel("this.n = watch((s) => s.views.jobs?.unread);", "text(`good ${this.n.value}`)");
         let names = |rig: &Rig| {
             let events = rig.events.borrow();
             let failures = events.iter().filter_map(|event| if let ShellEvent::ScriptFailed(failure) = event { Some(failure) } else { None });
@@ -510,7 +511,7 @@ fn a_view_in_a_panel_fails_as_the_panel() {
         };
         let mut rig = Rig::new(&in_slot("own", "work", &mine), &[in_slot("mine", "work", &mine), in_slot("other", "work", &good)].concat());
         rig.full(json!({ "jobs": { "unread": 1 } }));
-        rig.mods(json!([a_mod("tidy", "h", &[("main.js", &mine)])]));
+        rig.mods(vec![a_mod("tidy", "h", &[("main.js", &mine)])]);
         assert_eq!(rig.problems(), json!({}), "{what}");
         rig.delta(2, json!({ "jobs": { "unread": 2 } }));
         // a pane is drawn only where a panel shows it
@@ -538,8 +539,8 @@ fn what_a_selector_throws_is_said_short() {
     for throws in
         ["throw 'long '.repeat(9 << 18)", "throw new Error('long '.repeat(9 << 18))", "throw 'long ' + '\\u{1f600}'.repeat(4000)", "throw 'long \\ud83d'", "throw { toString() { while (true) {} } }"]
     {
-        let bad = panel(&format!("this.n = watch((s) => {{ if (s.jobs.unread === 2) {{ {throws}; }} return s.jobs.unread; }});"), "text(`bad ${this.n.value}`)");
-        let good = panel("this.n = watch((s) => s.jobs.unread);", "text(`good ${this.n.value}`)");
+        let bad = panel(&format!("this.n = watch((s) => {{ if (s.views.jobs?.unread === 2) {{ {throws}; }} return s.views.jobs?.unread; }});"), "text(`bad ${this.n.value}`)");
+        let good = panel("this.n = watch((s) => s.views.jobs?.unread);", "text(`good ${this.n.value}`)");
         let mut rig = Rig::new(&[], &[in_slot("a", "work", &good), in_slot("b", "work", &bad), in_slot("c", "work", &good)].concat());
         rig.full(json!({ "jobs": { "unread": 1 } }));
         for unread in [2, 3] {
@@ -594,9 +595,9 @@ fn the_guides_examples_work() {
     let [keys, layout, manifest] = &json[..] else { panic!("{json:?}") };
     let files = [("keys.json", keys), ("layouts/main.json", layout), ("panels/list/panel.json", manifest), ("panels/list/main.js", &js[0])].map(|(name, text)| (name.to_string(), text.clone()));
     let mut rig = Rig::new(&own_panel(), &files);
-    rig.full(json!({ "desk": { "right_open": true }, "sessions": { "current": 1, "open": [] } }));
+    rig.full(json!({ "navigation": { "right_open": true }, "desk": { "session": "ses_1" }, "sessions": {} }));
     assert!(rig.tree("list").contains("EmptyState"), "{}", rig.tree("list"));
-    rig.delta(2, json!({ "sessions": { "current": 1, "open": [{ "id": 1, "title": "One", "status": "idle" }] } }));
+    rig.delta(2, json!({ "sessions": { "ses_1": session(1, "One") } }));
     assert!(rig.tree("list").contains("StatusPill"), "{}", rig.tree("list"));
     assert_eq!(rig.problems(), json!({}));
 }

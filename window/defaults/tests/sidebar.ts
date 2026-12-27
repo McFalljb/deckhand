@@ -6,13 +6,14 @@
 import { test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { unmoved } from "./unmoved";
 
 export const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
-export const { applyViewDelta, applyViewFull, createDeckhandStore, store } = lib;
+export const { applyViewDelta, applyViewFull, createDeckhandStore, store } = unmoved(lib);
 export const LANE = ["sidebar", "dry_dock", "status_bar"];
 export const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 export const UI = read("types/deckhand-ui.d.ts");
-export const API = read("types/deckhand.d.ts");
+export const API = read("types/deckhand.d.ts") + read("tests/unmoved_types.d.ts");
 
 /** What the types say a component does not have. The last three they allow, and the runtime does not. */
 export const REFUSED = new Map([...UI.matchAll(/export type (\w+)Element = [^\n]*\{\n([\s\S]*?)\n  \};?/g)].map(([, name, body]) => [name, new Set([...body.matchAll(/^    (\w+)\(unavailable: never\)/gm)].map(([, method]) => method))]));

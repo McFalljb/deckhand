@@ -9,7 +9,7 @@ beforeEach(begin);
 describe("the files", () => {
   test("each manifest is of a slot the layout has", () => {
     const manifests = LANE.map((name) => JSON.parse(read(`panels/${name}/panel.json`)));
-    expect(manifests).toEqual([{ slot: "sidebar", order: 0 }, { slot: "overlays", order: 20 }, { slot: "status_bar", order: 0 }]);
+    expect(manifests).toEqual([{ slot: "sidebar", order: 0, not_yet: true }, { slot: "overlays", order: 20, not_yet: true }, { slot: "status_bar", order: 0 }]);
     const layout = JSON.parse(read("layouts/main.json"));
     const placed = JSON.stringify([layout.root, layout.layers]);
     for (const { slot } of manifests) expect([slot, layout.slots.includes(slot) && placed.includes(`"slot":"${slot}"`)]).toEqual([slot, true]);

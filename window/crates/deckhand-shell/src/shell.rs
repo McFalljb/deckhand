@@ -10,14 +10,24 @@ use std::{
 };
 
 use deckhand_kit::{DeckhandTheme, KitThemeExt as _, Overlays, TextSize, ThemeAppearance, ThemeRegistry, apply_theme};
-use deckhand_wire::ViewStore;
+use deckhand_protocol::{
+    command::{
+        Command,
+        desk::{LeftTab, ViewLayout},
+    },
+    plugin::{PaneKind, PluginBundle},
+    settings::{self, Appearance, Setting},
+    text::Sha256,
+    view::{NavigationView, Views, ViewsDelta},
+};
+use deckhand_shown::{CoreIs, Moved, Shown, Step};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, ExternalPaths, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_shell::{ScriptView, anyhow};
 use serde_json::{Map, Value, json};
-use sha2::{Digest as _, Sha256};
+use sha2::Digest as _;
 
 use crate::{
     components::{self, OpenSelects, WindowOverlays},
@@ -28,8 +38,8 @@ use crate::{
     provider::{Failure, Link, Pane, Provider, Sources, own_sources},
     surface::{HostApi, Marked},
     telemetry::{TimedPanel, Timing},
-    trust::{Origin, Request, Trust},
-    views::{self, BundledOnly, ViewMessage},
+    trust::{End, Origin, Request, Trust},
+    views,
 };
 
 /// The least the column that grows is drawn at: the others get narrower first.
@@ -88,21 +98,31 @@ struct Panel {
 }
 
 struct Mod {
-    /// Of its approved version, as the core has it.
-    hash: String,
+    package: Sha256,
     /// `None`: it failed, or was stopped too often.
     provider: Option<Provider>,
 }
 
-/// Views a script has not been told of yet.
+/// A mod that runs, with the code of each of its files, in their order.
+#[derive(Clone, Debug)]
+pub struct ModCode {
+    pub bundle: PluginBundle,
+    pub code: Vec<String>,
+}
+
+/// What the scripts have not been told of yet.
 #[derive(Default)]
 struct Pending {
-    full: bool,
-    changed: BTreeSet<String>,
-    mods: Option<Value>,
-    /// What reading the views took.
+    steps: Vec<Rc<Step>>,
+    mods: Option<Vec<ModCode>>,
+    /// They speak of what the steps show.
+    ended: Vec<(u64, End)>,
+    /// What working the steps out took.
     took: Duration,
 }
+
+/// What a panel shows that isn't on the core's views yet (`not_yet` in its `panel.json`).
+const NOT_YET: &str = "This part of Deckhand can't talk to the new background core yet.";
 
 /// The field of the column whose edge the pointer drags.
 struct ColumnDrag(String);
@@ -123,9 +143,7 @@ pub struct Shell {
     dragged: Option<Dragged>,
     link: Rc<Link>,
     overlays: Entity<Overlays>,
-    views: ViewStore,
-    bundled_only: BundledOnly,
-    has_views: bool,
+    shown: Shown,
     /// The store's `mods` slice.
     mods_slice: Value,
     pending: Option<Pending>,
@@ -187,9 +205,7 @@ impl Shell {
                 dragged: None,
                 link,
                 overlays,
-                views: ViewStore::new(),
-                bundled_only: BundledOnly::default(),
-                has_views: false,
+                shown: Shown::default(),
                 mods_slice: json!({ "items": [] }),
                 pending: None,
                 defaults,
@@ -220,41 +236,52 @@ impl Shell {
 
     // ---- what the core says ----
 
-    /// The core's `view.full` or `view.delta`, as it came. The window's own Rust reads the result from
-    /// [`Self::views`]. Panels are told once for all messages of one turn. The selectors that changed.
-    pub fn view_message(&mut self, full: bool, text: &str, cx: &mut Context<Self>) -> Result<BTreeSet<String>, String> {
+    /// The core's views moved: by this, or `None`, they came whole. Nothing is done for it before the next [`Self::step`].
+    pub fn came(&mut self, moved: Option<Box<ViewsDelta>>) {
+        self.shown.came(moved);
+    }
+
+    /// The window shows what `core` shows `now`, whatever came since the last time. The scripts are told once for all steps of
+    /// one turn. What is different, for the window's own part of it; `None`: nothing.
+    pub fn step(&mut self, core: CoreIs, now: &Views, cx: &mut Context<Self>) -> Option<Rc<Step>> {
         let started = Instant::now();
-        let message: ViewMessage = serde_json::from_str(text).map_err(|error| error.to_string())?;
-        if full {
-            self.bundled_only = BundledOnly::new(message.bundled_only);
-            self.has_views = true;
-        }
-        let changed = self.views.apply(full, message.rev, &message.views);
+        let step = Rc::new(self.shown.step(core, now)?);
         self.pend(cx, |pending| {
-            pending.full |= full;
-            pending.changed.extend(changed.iter().cloned());
+            pending.steps.push(step.clone());
             pending.took += started.elapsed();
         });
-        Ok(changed)
+        Some(step)
     }
 
-    /// Everything the core shows this window.
-    pub fn views(&self) -> &ViewStore {
-        &self.views
+    /// What the window shows of the core.
+    pub fn shown(&self) -> &Shown {
+        &self.shown
     }
 
-    /// The core's `mods.ui_bundle`: the bytes of the mods that run now. No mod's script comes from
-    /// anywhere else.
-    pub fn mods_ui_bundle(&mut self, body: Value, cx: &mut Context<Self>) {
-        self.pend(cx, |pending| pending.mods = Some(body));
+    pub fn shown_mut(&mut self) -> &mut Shown {
+        &mut self.shown
     }
 
-    /// A command's result, for the script that sent it ([`HostApi::send`]).
-    pub fn reply(&self, id: u64, result: &str) {
-        self.link.reply(id, result);
+    /// Everything the core shows this window, as of the last step.
+    pub fn views(&self) -> &Views {
+        self.shown.views()
     }
 
-    /// The core answered the command that [`HostApi::send`] had as `id`, though its result may come later.
+    /// The mods that run now, as the core approved them. No mod's script comes from anywhere else.
+    pub fn run_mods(&mut self, mods: Vec<ModCode>, cx: &mut Context<Self>) {
+        self.pend(cx, |pending| pending.mods = Some(mods));
+    }
+
+    /// The one end of what [`HostApi::send`] had as `id`. The script hears of it once it has been told of every step before.
+    pub fn ended(&mut self, id: u64, end: impl Into<End>) {
+        let end = end.into();
+        match &mut self.pending {
+            Some(pending) => pending.ended.push((id, end)),
+            None => self.link.ended(id, &end),
+        }
+    }
+
+    /// The core answered the command that [`HostApi::send`] had as `id`, though its end may come later: the user is asked first.
     pub fn answered(&self, id: u64) {
         self.link.answered(id);
     }
@@ -267,11 +294,6 @@ impl Shell {
     /// How long the window took lately: `PerfSnapshot` in `deckhand.d.ts`.
     pub fn perf_snapshot(&self) -> Value {
         self.link.telemetry.borrow().snapshot()
-    }
-
-    /// The core is gone: what waits for a result gets none.
-    pub fn link_lost(&self) {
-        self.link.lost();
     }
 
     fn pend(&mut self, cx: &mut Context<Self>, note: impl FnOnce(&mut Pending)) {
@@ -295,31 +317,39 @@ impl Shell {
     /// Tells every context what changed, and none of them what is not for it.
     pub(crate) fn flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pending) = self.pending.take() else { return };
-        if pending.full || !pending.changed.is_empty() {
+        if !pending.steps.is_empty() {
             let started = Instant::now();
-            let changed = (!pending.full).then_some(&pending.changed);
-            let function = if pending.full { "full" } else { "delta" };
-            if let Some(text) = views::message(&self.views, changed, &Trust::Bundled, &self.bundled_only) {
-                for provider in std::iter::once(&self.bundled).chain(&self.local) {
-                    provider.call(function, &text, window, cx);
-                }
+            // (all there is says everything that the steps beside it do)
+            let whole = pending.steps.iter().find(|step| step.moved == Moved::Whole);
+            for step in whole.map_or(&pending.steps[..], std::slice::from_ref) {
+                self.tell(&step.moved, window, cx);
             }
-            // the same for each of them, and long
-            let mut redacted = None;
-            for provider in self.mods.values().filter_map(|one| one.provider.as_ref()) {
-                let text = redacted.get_or_insert_with(|| views::message(&self.views, changed, &provider.trust, &self.bundled_only));
-                if let Some(text) = text {
-                    provider.call(function, text, window, cx);
-                }
-            }
-            if pending.full || pending.changed.contains("settings") {
+            if pending.steps.iter().any(|step| if let Moved::Part(moved) = &step.moved { moved.settings.is_some() } else { true }) {
                 self.follow_theme(window, cx);
             }
             self.follow_layout(cx);
             self.link.took(Timing::Frame, "views", pending.took + started.elapsed());
         }
-        if let Some(bundle) = pending.mods {
-            self.run_mods(&bundle, window, cx);
+        if let Some(mods) = pending.mods {
+            self.runs(&mods, window, cx);
+        }
+        pending.ended.iter().for_each(|(id, end)| self.link.ended(*id, end));
+    }
+
+    fn tell(&self, moved: &Moved, window: &mut Window, cx: &mut Context<Self>) {
+        let function = if *moved == Moved::Whole { "whole" } else { "moved" };
+        if let Some(text) = views::message(self.views(), moved, &Trust::Bundled) {
+            for provider in std::iter::once(&self.bundled).chain(&self.local) {
+                provider.call(function, &text, window, cx);
+            }
+        }
+        // the same for each of them, and long
+        let mut redacted = None;
+        for provider in self.mods.values().filter_map(|one| one.provider.as_ref()) {
+            let text = redacted.get_or_insert_with(|| views::message(self.views(), moved, &provider.trust));
+            if let Some(text) = text {
+                provider.call(function, text, window, cx);
+            }
         }
     }
 
@@ -345,10 +375,10 @@ impl Shell {
 
     /// Everything a new context has missed.
     fn catch_up(&self, provider: &Provider, window: &mut Window, cx: &mut App) {
-        if self.has_views
-            && let Some(text) = views::message(&self.views, None, &provider.trust, &self.bundled_only)
+        if self.shown.has_views()
+            && let Some(text) = views::message(self.views(), &Moved::Whole, &provider.trust)
         {
-            provider.call("full", &text, window, cx);
+            provider.call("whole", &text, window, cx);
         }
         if !provider.trust.is_mod() {
             provider.call("mods", &self.mods_slice.to_string(), window, cx);
@@ -359,19 +389,34 @@ impl Shell {
 
     /// The look the settings name, in the appearance they or the system ask for and the user's sizes.
     fn follow_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(settings) = self.views.get("settings") else { return };
-        let appearance = match settings.value["appearance"].as_str() {
-            Some("light") => ThemeAppearance::Light,
-            Some("dark") => ThemeAppearance::Dark,
-            _ => match window.appearance() {
+        let Some(settings) = &self.views().settings else { return };
+        let (mut name, mut wanted, mut sizes, mut still) = (deckhand_kit::DEFAULT_THEME, Appearance::System, (TextSize::default(), 0.), false);
+        for setting in &settings.settings.0 {
+            match setting {
+                Setting::Theme(theme) => name = theme.as_str(),
+                Setting::Appearance(appearance) => wanted = *appearance,
+                Setting::TextSize(size) => {
+                    sizes.0 = match size {
+                        settings::TextSize::Small => TextSize::Small,
+                        settings::TextSize::Medium => TextSize::Medium,
+                        settings::TextSize::Default => TextSize::Default,
+                        settings::TextSize::Large => TextSize::Large,
+                    }
+                }
+                Setting::TerminalTextSize(points) => sizes.1 = f32::from(*points),
+                Setting::ReduceMotion(on) => still = *on,
+                _ => {}
+            }
+        }
+        let appearance = match wanted {
+            Appearance::Light => ThemeAppearance::Light,
+            Appearance::Dark => ThemeAppearance::Dark,
+            Appearance::System => match window.appearance() {
                 gpui_kit::WindowAppearance::Light | gpui_kit::WindowAppearance::VibrantLight => ThemeAppearance::Light,
                 _ => ThemeAppearance::Dark,
             },
         };
-        let sizes = (settings.value["text_size"].as_str().map_or_else(TextSize::default, TextSize::from_name), settings.value["term_text_pt"].as_f64().unwrap_or(0.) as f32);
-        let still = settings.value["reduce_motion"] == true;
         deckhand_kit::set_preferences(|p| ((p.text_size, p.code_size), p.reduce_motion) = (sizes, still), cx);
-        let name = settings.value["theme"].as_str().unwrap_or(deckhand_kit::DEFAULT_THEME);
         let wanted = cx.global::<ThemeRegistry>().get(name).cloned();
         let now = cx.kit();
         if wanted.is_some_and(|wanted| !Arc::ptr_eq(&wanted, &now.theme)) || now.appearance != appearance {
@@ -416,16 +461,25 @@ impl Shell {
         self.link.ui.borrow().get(field).cloned()
     }
 
-    /// A field by its path: `ui.…` is the window's own, any other a view's.
+    /// A field by its path: `ui.…` is the window's own, any other one of [`layout::FIELDS`].
     fn look(&self, path: &str) -> Option<Value> {
-        let (view, field) = path.split_once('.')?;
         if path == INSPECTOR_SHOWN {
             return Some(self.inspector_shown().into());
         }
-        if view == "ui" {
+        if let Some(field) = path.strip_prefix("ui.") {
             return self.ui(field);
         }
-        self.views.get(view)?.value.get(field).cloned()
+        let views = self.views();
+        let navigation = |of: fn(&NavigationView) -> Value| views.navigation.as_ref().map(of);
+        match path {
+            "navigation.left_open" => navigation(|it| it.left_open.into()),
+            "navigation.right_open" => navigation(|it| it.right_open.into()),
+            "navigation.left_width" => navigation(|it| it.left_width.into()),
+            "navigation.right_width" => navigation(|it| it.right_width.into()),
+            "navigation.drawer_width" => navigation(|it| it.drawer_width.into()),
+            "desk.atlas_open" => views.desk.as_ref().map(|it| it.atlas_open.into()),
+            _ => None,
+        }
     }
 
     // ---- files ----
@@ -646,6 +700,14 @@ impl Shell {
             match layout::panels(&shipped).get(name.as_str()) {
                 Some(manifest) => {
                     let manifest = manifest.ok_or("it has no panel.json".to_string()).and_then(|source| Manifest::parse(source));
+                    if let Ok(manifest) = &manifest
+                        && manifest.not_yet
+                    {
+                        // (of those that lie over others or beside them one says so)
+                        let says = ["sidebar", "work", "ide", "inspector"].contains(&name.as_str());
+                        self.replace_panel(name, says.then(|| (manifest.clone(), Origin::Bundled, Err(NOT_YET.into()))), window, cx);
+                        continue;
+                    }
                     let view = self.bundled.mount(&shipped, &entry, &json!({ "panel": name }), window, cx).map_err(|error| format!("{error:#}"));
                     let problem = format!("defaults/{entry}");
                     match (&manifest, &view) {
@@ -712,24 +774,26 @@ impl Shell {
 
     // ---- mods ----
 
-    fn run_mods(&mut self, bundle: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        self.mods_slice = views::mods_slice(bundle);
+    fn runs(&mut self, mods: &[ModCode], window: &mut Window, cx: &mut Context<Self>) {
+        self.mods_slice = views::mods_slice(mods.iter().map(|one| &one.bundle));
         let slice = self.mods_slice.to_string();
         for provider in std::iter::once(&self.bundled).chain(&self.local) {
             provider.call("mods", &slice, window, cx);
         }
-        let running: BTreeMap<&str, &Value> = bundle["mods"].as_array().into_iter().flatten().filter_map(|one| Some((one["id"].as_str()?, one))).collect();
-        let gone: Vec<String> = self.mods.iter().filter(|(id, one)| running.get(id.as_str()).is_none_or(|now| now["hash"] != one.hash.as_str())).map(|(id, _)| id.clone()).collect();
+        let running: BTreeMap<String, &ModCode> = mods.iter().map(|one| (one.bundle.plugin.to_string(), one)).collect();
+        let gone: Vec<String> = self.mods.iter().filter(|(id, one)| running.get(*id).is_none_or(|now| now.bundle.package != one.package)).map(|(id, _)| id.clone()).collect();
         for id in gone {
             self.mods.remove(&id);
+            self.link.packages.borrow_mut().remove(&id);
             self.link.panes.borrow_mut().retain(|(own, _), _| *own != id);
             self.problems.remove(&format!("mod:{id}"));
         }
         for (id, one) in running {
-            if !self.mods.contains_key(id) {
-                let provider = self.run_mod(id, one, window, cx);
+            if !self.mods.contains_key(&id) {
+                self.link.packages.borrow_mut().insert(id.clone(), one.bundle.package);
+                let provider = self.run_mod(&id, one, window, cx);
                 self.replaced |= provider.is_some();
-                self.mods.insert(id.into(), Mod { hash: one["hash"].as_str().unwrap_or_default().into(), provider });
+                self.mods.insert(id, Mod { package: one.bundle.package, provider });
             }
         }
         self.count_generation();
@@ -738,9 +802,8 @@ impl Shell {
     }
 
     /// Mounts the panes of `one` that are scripts, from the bytes the core sent and no others.
-    fn run_mod(&mut self, id: &str, one: &Value, window: &mut Window, cx: &mut Context<Self>) -> Option<Provider> {
-        let panes: Vec<(&str, &str)> =
-            one["contributes"]["panes"].as_array().into_iter().flatten().filter(|pane| pane["kind"] == "gpui").filter_map(|pane| Some((pane["id"].as_str()?, pane["entry"].as_str()?))).collect();
+    fn run_mod(&mut self, id: &str, one: &ModCode, window: &mut Window, cx: &mut Context<Self>) -> Option<Provider> {
+        let panes: Vec<(&str, &str)> = script_panes(&one.bundle).collect();
         if panes.is_empty() {
             return None;
         }
@@ -860,40 +923,43 @@ impl Shell {
         self.look(path) == Some(Value::Bool(true))
     }
 
-    fn text(&self, path: &str) -> String {
-        self.look(path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+    /// What the user is at, as the panels name it: `jobs:new`, `atlas:chat`.
+    fn focus(&self) -> &str {
+        self.views().navigation.as_ref().and_then(|it| it.focus.as_ref()).map_or("", |focus| focus.as_str())
+    }
+
+    fn left_tab(&self) -> Option<LeftTab> {
+        self.views().desk.as_ref().map(|desk| desk.left_tab)
     }
 
     /// Whether a page (Jobs, Mods, Atlas, Services) is over the work: what opens each, as their `isOpen` in
     /// `window/defaults/panels` have it. Atlas's chat is no page: it is Home's tab, on screen while Home is.
     pub fn canvas_page_open(&self) -> bool {
-        let (widget, target) = (self.text("navigation.focus_widget"), self.text("navigation.focus_target"));
-        let chat = widget == "atlas:chat" || widget == "atlas" && target == "chat";
-        !chat && ["jobs", "services", "atlas"].iter().any(|page| widget.starts_with(page))
+        let focus = self.focus();
+        focus != "atlas:chat" && ["jobs", "services", "atlas"].iter().any(|page| focus.starts_with(page))
             || ["ui.jobs_open", "ui.mods_open", "ui.atlas_open"].into_iter().any(|path| self.is_on(path))
-            || ["jobs", "all_jobs", "services", "mods"].contains(&self.text("navigation.left_tab").as_str())
+            || matches!(self.left_tab(), Some(LeftTab::Jobs | LeftTab::AllJobs | LeftTab::Services | LeftTab::Plugins))
     }
 
     /// Whether something of the panels' own is over the tabs: a page, or Settings, Fleet or Usage.
     pub fn page_open(&self) -> bool {
-        let widget = self.text("navigation.focus_widget");
-        self.canvas_page_open() || self.is_on("ui.settings_open") || ["settings", "fleet", "usage"].iter().any(|page| widget.starts_with(page))
+        self.canvas_page_open() || self.is_on("ui.settings_open") || ["settings", "fleet", "usage"].iter().any(|page| self.focus().starts_with(page))
     }
 
     /// The menu item for what the window shows now, as View › Mode has them: a page, the project's files
     /// beside the tabs, or the tabs alone. "" for what is none of those (Atlas and Services).
     pub fn mode(&self) -> &'static str {
-        let (left, widget) = (self.text("navigation.left_tab"), self.text("navigation.focus_widget"));
-        if self.is_on("ui.settings_open") || widget.starts_with("settings") {
+        let (left, focus) = (self.left_tab(), self.focus());
+        if self.is_on("ui.settings_open") || focus.starts_with("settings") {
             "settings_tab"
         } else if let Some((_, item)) = [
             // what was just asked for, what the core says, and what a button opened: a page that goes takes its
             // `ui` flag along a moment later
             (self.is_on("ui.jobs_pending"), "show_jobs"),
             (self.is_on("ui.mods_pending"), "show_mods"),
-            (["jobs", "all_jobs"].contains(&left.as_str()), "show_jobs"),
-            (left == "mods", "show_mods"),
-            (widget.starts_with("jobs") || self.is_on("ui.jobs_open"), "show_jobs"),
+            (matches!(left, Some(LeftTab::Jobs | LeftTab::AllJobs)), "show_jobs"),
+            (left == Some(LeftTab::Plugins), "show_mods"),
+            (focus.starts_with("jobs") || self.is_on("ui.jobs_open"), "show_jobs"),
             (self.is_on("ui.mods_open"), "show_mods"),
         ]
         .into_iter()
@@ -911,16 +977,12 @@ impl Shell {
 
     /// Whether the Usage dialog is open (`askers`, window/defaults/panels/modals/main.js).
     pub fn usage_open(&self) -> bool {
-        self.is_on("ui.usage_open") || self.text("navigation.focus_widget") == "usage"
+        self.is_on("ui.usage_open") || self.focus() == "usage"
     }
 
     /// Whether the user wants the inspector, and there is a thing on screen to inspect.
     fn inspector_shown(&self) -> bool {
-        self.is_on("desk.right_open")
-            && !self.canvas_page_open()
-            && (self.look("sessions.current").and_then(|id| id.as_u64()).is_some_and(|id| id > 0)
-                || ["desk.workspace", "files.workspace"].into_iter().any(|path| !self.text(path).is_empty())
-                || self.is_on("atlas.open"))
+        self.is_on("navigation.right_open") && !self.canvas_page_open() && self.views().desk.as_ref().is_some_and(|desk| desk.session.is_some() || desk.project.is_some() || desk.atlas_open)
     }
 
     /// Whether a panel's dropdown is open. Its list is over the window, and none of [`Self::overlays`].
@@ -945,7 +1007,7 @@ impl Shell {
         // (HEADER and STRIP in window/defaults/panels/work/main.js, WIDTH in its rail.js, and a line beside each)
         const OVER: f32 = 44.0 + 36.0;
         const RAIL: f32 = 48.0 + 1.0;
-        let beside = match self.is_on("desk.right_open") {
+        let beside = match self.is_on("navigation.right_open") {
             false => RAIL,
             true if self.inspector_shown() => 0.0,
             true => self.layout.width_of("inspector", &|path| self.look(path)).map_or(0.0, |width| width + 1.0),
@@ -957,7 +1019,7 @@ impl Shell {
     /// What is on screen, for tests and `deckhand shot`'s log.
     pub fn state(&self) -> Value {
         let panels = self.panels.iter().map(|(name, panel)| (name.clone(), json!({ "slot": panel.manifest.slot, "user": panel.origin == Origin::UserOverride, "error": panel.view.as_ref().err() })));
-        let mods = self.mods.iter().map(|(id, one)| (id.clone(), json!({ "hash": one.hash, "running": one.provider.is_some() })));
+        let mods = self.mods.iter().map(|(id, one)| (id.clone(), json!({ "hash": one.package, "running": one.provider.is_some() })));
         json!({ "layout": self.layout.name, "panels": Map::from_iter(panels), "mods": Map::from_iter(mods), "problems": self.problems, "ui": &*self.link.ui.borrow() })
     }
 
@@ -1043,9 +1105,13 @@ impl Shell {
         self.dragged.as_mut().expect("it was there").was = was;
         match from.split_once('.') {
             Some(("ui", field)) => self.set_ui(Map::from_iter([(field.into(), width.into())]), cx),
-            // (nobody waits for its result: no script's request is 0)
-            Some((_, field)) => self.api.clone().send(0, Request::Ui { origin: Origin::Bundled, command: json!({ "type": "set_layout", field: width }) }, cx),
-            None => {}
+            _ => {
+                let of = |field| (from == field).then_some(width as u32);
+                let layout =
+                    ViewLayout { left_width: of("navigation.left_width"), right_width: of("navigation.right_width"), left_open: None, right_open: None, drawer_width: None, drawer_pinned: None };
+                // (nobody waits for its end: no script's request is 0)
+                self.api.clone().send(0, Request::Command { origin: Origin::Bundled, command: Box::new(Command::from(layout)) }, cx);
+            }
         }
     }
 
@@ -1107,11 +1173,7 @@ impl Shell {
             Pane::View(view) => Some((view.entity_id(), PanelMeta::new(&Origin::Mod(id.clone()), entry(id, pane).as_deref().unwrap_or("ui/main.js")))),
             Pane::Failed(_) => None,
         });
-        let list = |view: &str, list: &str| self.views.get(view).map(|view| rows(&view.value, list)).unwrap_or_default();
-        let active = self.look("status.active_tab").and_then(|tab| tab.as_u64()).unwrap_or(0);
-        let of_session = list("sessions", "open").iter().filter_map(|one| Some((one["id"].as_u64()?, one["active_tab"].as_u64()?))).collect();
-        let tabs = TabNames::new(active, &list("tabs", "items"), of_session);
-        recorder.note(panels.chain(panes), tabs);
+        recorder.note(panels.chain(panes), TabNames::of(self.views()));
     }
 
     /// `work`, whose size the core has to know: it splits no pane that has no room for two.
@@ -1136,6 +1198,7 @@ impl Shell {
                     false => timed.clone().into_any_element(),
                 }
             }
+            (None, Err(why)) if why == NOT_YET => components::problem("Not available yet", why.clone()),
             (None, view) => components::problem(format!("The panel {name} could not start"), view.as_ref().err().cloned().unwrap_or_default()),
         };
         let drawn = if name == "work" { self.measured(drawn) } else { drawn };
@@ -1174,9 +1237,9 @@ enum Side {
     Right,
 }
 
-/// Whether a column's width can be set where it is read: by `set_layout`, or in the window's own state.
+/// Whether a column's width can be set where it is read: by `view.layout`, or in the window's own state.
 fn resizes(from: &str) -> bool {
-    from.starts_with("ui.") || matches!(from, "desk.left_width" | "desk.right_width")
+    from.starts_with("ui.") || matches!(from, "navigation.left_width" | "navigation.right_width")
 }
 
 pub(crate) fn key_sources(files: &Sources) -> impl Iterator<Item = &str> {
@@ -1200,18 +1263,24 @@ fn mod_entry(entry: &str) -> Result<&str, String> {
     entry.strip_prefix("ui/").filter(|path| path.ends_with(".js") && is_path(path)).ok_or_else(|| format!("its entry {entry:?} is not a .js file in the mod's ui/"))
 }
 
-/// The scripts of a mod in `mods.ui_bundle`, each checked against the hash that came with it.
-fn mod_sources(one: &Value) -> Result<Sources, String> {
-    let files = one["files"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let scripts = files.iter().filter(|file| file["path"].as_str().is_some_and(|path| path.ends_with(".js")));
+/// The panes of a mod that are scripts: the id and the entry of each.
+fn script_panes(bundle: &PluginBundle) -> impl Iterator<Item = (&str, &str)> {
+    let panes = bundle.manifest.panes.iter().flatten().filter(|pane| pane.kind == PaneKind::Panel);
+    panes.filter_map(|pane| Some((pane.id.as_str(), pane.entry.as_ref()?.as_str())))
+}
+
+/// The scripts of a mod, each checked against the hash that the core approved.
+fn mod_sources(one: &ModCode) -> Result<Sources, String> {
+    let files = one.bundle.files.iter().zip(one.code.iter().map(Some).chain(std::iter::repeat(None)));
+    let scripts = files.filter(|(file, _)| file.path.ends_with(".js"));
     scripts
-        .map(|file| {
-            let (path, source, hash) = (file["path"].as_str().unwrap_or_default(), file["source"].as_str().unwrap_or_default(), file["sha256"].as_str().unwrap_or_default());
-            let own: String = Sha256::digest(source).iter().map(|byte| format!("{byte:02x}")).collect();
+        .map(|(file, source)| {
+            let path = &file.path;
             if !is_path(path) {
                 return Err(format!("{path:?} is not a path in the mod's ui/"));
             }
-            if own == hash { Ok((path.to_string(), source.to_string())) } else { Err(format!("{path} is not the file that was approved")) }
+            let source = source.ok_or_else(|| format!("{path} did not come"))?;
+            if sha2::Sha256::digest(source)[..] == file.code.hash.0 { Ok((path.clone(), source.clone())) } else { Err(format!("{path} is not the file that was approved")) }
         })
         .collect()
 }

@@ -9,7 +9,7 @@ import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./l
 export const PANEL = `${ROOT}panels/settings`;
 export const FILES = readdirSync(PANEL).filter((name) => name.endsWith(".js"));
 export const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
-export const API = read("types/deckhand.d.ts");
+export const API = read("types/deckhand.d.ts") + read("tests/unmoved_types.d.ts");
 /** Of each command its arguments, and whether each is needed. */
 export const COMMANDS = new Map([...API.matchAll(/^    "(\w+)": \{(.*)\};$/gm)].map(([, name, args]) => [name, new Map([...args.matchAll(/"(\w+)"(\??):/g)].map(([, arg, optional]) => [arg, !optional]))]));
 export const ACTIONS = new Set([...API.matchAll(/^    \| "(\w+)"/gm)].map(([, id]) => id));

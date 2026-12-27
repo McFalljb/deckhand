@@ -8,7 +8,7 @@ beforeEach(begin);
 
 describe("the panel's files", () => {
   test("the manifest puts it over the window", () => {
-    expect(JSON.parse(readFileSync(`${PANEL}/panel.json`, "utf8"))).toEqual({ slot: "overlays", order: 30 });
+    expect(JSON.parse(readFileSync(`${PANEL}/panel.json`, "utf8"))).toEqual({ slot: "overlays", order: 30, not_yet: true });
     expect(JSON.stringify(JSON.parse(read("layouts/main.json")).layers)).toContain('"overlays"');
   });
 

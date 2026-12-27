@@ -1,5 +1,6 @@
 //! Losses, restarts, late answers and a window that doesn't look, in random orders, against the real engine. **Each request ends
-//! once, or is told as unknown, none is done twice, and once the link is live the copy is the core's.** The judge goes by the
+//! once, or is told as unknown, none is done twice, and once the link is live the copy is the core's.** The window goes by the steps of
+//! `deckhand-shown` alone meanwhile (`rig::Screen`), and has what the core shows after each. The judge goes by the
 //! engine's own list of what was done.
 
 use std::{
@@ -266,8 +267,11 @@ fn plays(steps: &[Step], large_view: u32) -> Result<Vec<&'static str>, String> {
         .enumerate()
         .map(|(at, it)| judge(it, stage.window.end_of(it.id).unwrap(), stage.restarts).map_err(|why| format!("command {}: {why}", at + 1)))
         .collect::<Result<Vec<_>, _>>()?;
-    if stage.links > 1 {
-        seen.push("a lost link");
+    let screen = &stage.window.screen;
+    for (was, what) in [(stage.links > 1, "a lost link"), (screen.cores > 1, "another core"), (screen.at_once > 1, "many views in one step")] {
+        if was {
+            seen.push(what);
+        }
     }
     // Another window is told everything whole.
     let copy = stage.window.session.views().cloned();
@@ -288,7 +292,7 @@ fn plays(steps: &[Step], large_view: u32) -> Result<Vec<&'static str>, String> {
 
 #[test]
 fn each_ends_once_nothing_is_done_twice_and_the_copy_is_the_cores() {
-    each_ends_once(25, &["done", "a lost link"]);
+    each_ends_once(25, &["done", "a lost link", "another core", "many views in one step"]);
 }
 #[test]
 #[ignore = "the same for long: eight times as many histories"]

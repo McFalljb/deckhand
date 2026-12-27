@@ -853,6 +853,7 @@ version = "0.1.0"
 dependencies = [
  "deckhand-os",
  "deckhand-protocol",
+ "deckhand-shown",
  "deckhand-trust",
  "proptest",
  "rustix",

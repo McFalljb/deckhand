@@ -6,6 +6,7 @@
 //!    different from the step before, however often it moved in between.
 //! 2. **Of another core nothing counts.** One that was started anew, or of another machine or store, can use an id again for
 //!    something else. So then everything there was is gone, and everything there is came, also under the same id ([`Step::anew`]).
+//!    Until its own views are here, which is after its welcome, those that there are aren't its.
 //! 3. **That something is gone is no leave to throw away what the user typed.** [`Step::gone`] says what isn't there any more, and
 //!    never what to do with a text.
 //! 4. An answer is handed out after the step for the revision that it needs: whoever takes the news makes the step first.
@@ -79,6 +80,8 @@ pub struct Shown {
     live: Live,
     steps: u64,
     owes: Owes,
+    /// All views came whole since the last step.
+    whole: bool,
     recovery: Recovery,
 }
 
@@ -101,16 +104,21 @@ impl Shown {
 
     /// The views moved: by this, or `None`, they came whole. Nothing is worked out yet.
     pub fn came(&mut self, moved: Option<Box<ViewsDelta>>) {
+        self.whole |= moved.is_none();
         self.owes = match (mem::take(&mut self.owes), moved) {
             (Owes::Nothing, Some(moved)) => Owes::One(moved),
             _ => Owes::Compare,
         };
     }
 
-    /// What has to be done now that `core` shows `now`. `None`: nothing is different.
+    /// What has to be done now that `core` shows `now`. `None`: nothing is different, or nobody knows yet what this core shows.
     pub fn step(&mut self, core: CoreIs, now: &Views) -> Option<Step> {
-        let owes = mem::take(&mut self.owes);
         let anew = self.core != Some(core);
+        if anew && !self.whole {
+            return None;
+        }
+        self.whole = false;
+        let owes = mem::take(&mut self.owes);
         // (which views there are is settled for each link: with others, an entry is no longer the same thing)
         let moved = if anew || self.views().there() != now.there() {
             Moved::Whole

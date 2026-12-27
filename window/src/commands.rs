@@ -8,7 +8,7 @@ use deckhand_protocol::error::ErrorCode;
 use deckhand_protocol::id::{MachineId, PaneId, SessionId, SplitId, TabId};
 use deckhand_protocol::settings::{NoticeSound, NotificationSettings, NotifyBy, NotifyWhen, Setting, TabKind};
 use deckhand_protocol::text::Wall;
-use deckhand_protocol::view::{DocView, MachineRow, PaneLayout, PaneLeaf, PaneNode, SessionRow, SettingsView, SidebarFilter, TabRow, TabShows, Views};
+use deckhand_protocol::view::{DocView, HolderState, MachineRow, PaneLayout, PaneLeaf, PaneNode, SessionRow, SettingsView, SidebarFilter, TabRow, TabShows, Views};
 use deckhand_terminal::TermFont;
 use serde_json::{Value, json};
 
@@ -238,6 +238,8 @@ fn json_of(id: &str, now: Now) -> Option<Value> {
         "atlas_tab_jobs" => Some(json!({ "type": "view.left_tab", "tab": "all_jobs", "keep_layout": true })),
         "toggle_left" => Some(json!({ "type": "view.layout", "left_open": !navigation?.left_open })),
         "toggle_right" => Some(json!({ "type": "view.layout", "right_open": !navigation?.right_open })),
+        // (a lost one is the update bar's to bring back, and one of another build is Deckhand's own question)
+        "restart_session_holder" => now.views.status.as_ref().filter(|status| status.holder == HolderState::Connected).map(|_| json!({ "type": "holder.restart" })),
         "toggle_agent" => Some(json!({ "type": "atlas.show", "open": !now.views.desk.as_ref()?.atlas_open })),
         "attention_view" => {
             let (at, desk) = (navigation?, now.views.desk.as_ref()?);
@@ -539,6 +541,7 @@ mod tests {
             ] } } },
             "atlas": { "name": "Atlas", "open": false, "mark": "quiet", "unread": 0, "proposals": [], "memory_indexing": false, "session": "ses_4" },
             "file_tree": null,
+            "status": { "version": "1", "holder": "connected", "offers": [], "update": { "state": "up_to_date", "checks": true, "later": false, "signed": true } },
             "settings": {
                 "settings": [
                     on("terminal_text_size", 14.into()), on("keep_sessions", true.into()), on("tidy_projects", true.into()), on("dim_panes", false.into()), on("reduce_motion", false.into()),
@@ -595,6 +598,7 @@ mod tests {
             ("show_tool_library", json!({ "type": "view.focus", "widget": "settings_tools" })),
             ("show_project_settings", json!({ "type": "view.focus", "widget": "settings:project_files" })),
             ("chat_instructions", json!({ "type": "file.open", "path": "/chats/AGENTS.md", "session": "ses_1" })),
+            ("restart_session_holder", json!({ "type": "holder.restart" })),
             ("edit_project_settings", json!({ "type": "file.show", "path": "/p/.pi/settings.json" })),
         ] {
             assert_eq!(json_now(id, &views, &files), Some(command), "{id}");
@@ -606,8 +610,12 @@ mod tests {
         for id in ["close_tab", "next_tab", "new_shell_tab", "text_bigger", "zoom_pane", "toggle_left", "edit_project_settings"] {
             assert_eq!(json_now(id, &nothing, &files), None, "{id}: before the core said anything");
         }
-        // the first tab of a session closes with that
         let mut views = views;
+        for holder in [HolderState::Lost, HolderState::FromAnotherBuild, HolderState::Connecting] {
+            views.status.as_mut().unwrap().holder = holder;
+            assert_eq!(json_now("restart_session_holder", &views, &files), None, "{holder:?}");
+        }
+        // the first tab of a session closes with that
         views.desk.as_mut().unwrap().tab = Some("tab_9".parse().unwrap());
         assert_eq!(json_now("close_tab", &views, &files), None);
     }

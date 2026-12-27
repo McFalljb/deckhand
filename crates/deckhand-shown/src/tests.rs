@@ -149,6 +149,20 @@ fn what_moves_ten_times_between_two_looks_is_one_step() {
     assert_eq!(shown.step(core(1, 1), &of(10)), None);
 }
 
+// A core is welcomed before its views come, and until then the session has those of the one before.
+#[test]
+fn another_core_shows_nothing_until_its_own_views_are_here() {
+    let of = |title| views(json!({ "sessions": serde_json::Map::from_iter([session(1, title)]) }));
+    let mut shown = Shown::default();
+    shown.came(None);
+    let first = shown.step(core(1, 1), &of(1)).unwrap();
+    shown.came(of(1).diff(&of(2)).map(Box::new));
+    assert_eq!((shown.step(core(2, 1), &of(2)), shown.core()), (None, Some(core(1, 1))));
+    shown.came(None);
+    let step = shown.step(core(2, 1), &of(2)).unwrap();
+    assert!(step.anew && step.gone == first.came && step.came == first.came, "the same id, and not the same session: {step:?}");
+}
+
 #[test]
 fn a_view_that_is_missing_is_not_one_that_is_empty() {
     let mut shown = Shown::default();

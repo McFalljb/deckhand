@@ -246,7 +246,15 @@ impl World {
 
 #[test]
 fn whatever_happens_each_sees_in_the_end_what_is_there_for_them() {
-    let mut runner = TestRunner::new(ProptestConfig { cases: 300, failure_persistence: None, ..ProptestConfig::default() });
+    in_the_end(40);
+}
+#[test]
+#[ignore = "the same for long: many more of them"]
+fn whatever_happens_each_sees_in_the_end_what_is_there_for_long() {
+    in_the_end(1_500);
+}
+fn in_the_end(cases: u32) {
+    let mut runner = TestRunner::new(ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() });
     runner
         .run(&vec(vec(a_step(), 1..25), 1..4), |parts| {
             let mut world = World::new();

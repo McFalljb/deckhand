@@ -386,6 +386,15 @@ fn set(policies: &mut Policies, setting: &SettingRef) {
 /// is needed. And where it names none, since whoever started the agent gave it less, no setting would help.
 #[test]
 fn a_refusal_names_every_setting_it_takes_and_no_other() {
+    refusals_name_every_setting(211);
+}
+#[test]
+#[ignore = "the same for long: seven times as many"]
+fn many_more_refusals_name_every_setting_they_take_and_no_other() {
+    refusals_name_every_setting(31);
+}
+/// One in so `many` of all agents with all settings.
+fn refusals_name_every_setting(many: usize) {
     let places = [Reach::OwnSession, Reach::LinkedProjects, Reach::PairedMachines];
     let mut all = mixed(300);
     for level in Level::ALL {
@@ -412,10 +421,10 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
         for target in targets(command, &places).into_iter().filter(|target| !fixed(&target.is)) {
             for (n, (who, make)) in agents.iter().enumerate() {
                 let helps = LazyCell::new(|| most[n].iter().find(|most| !matches!(decide(asker(most), command, &target), Verdict::Refuse(_))));
-                // (every thirty-first: which ones changes from one command and agent to the next)
+                // (one in so many: which ones changes from one command and agent to the next)
                 let before = turn;
                 turn += all.len();
-                for at in (30 - before % 31..all.len()).step_by(31) {
+                for at in (many - 1 - before % many..all.len()).step_by(many) {
                     let (turn, stands) = (before + at + 1, &made[n][at]);
                     let Verdict::Refuse(refusal) = decide(asker(stands), command, &target) else { continue };
                     if refusal.code() == ErrorCode::GivenLess {
@@ -456,8 +465,8 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
         }
     }
     println!("{turn} standings, {lifted} lifted by so many settings: {sizes:?}; {in_a_project} in a project, {in_both} in both, {placed_again} placed again, {stranded} stranded");
-    assert!(lifted > 10_000 && sizes.len() >= 4, "{lifted}: {sizes:?}");
-    assert!(in_a_project > 1_000 && in_both > 100 && placed_again > 0 && stranded > 1_000, "{in_a_project} {in_both} {placed_again} {stranded}");
+    assert!(lifted > 300_000 / many && sizes.len() >= 4, "{lifted}: {sizes:?}");
+    assert!(in_a_project > 30_000 / many && in_both > 3_000 / many && placed_again > 0 && stranded > 30_000 / many, "{in_a_project} {in_both} {placed_again} {stranded}");
     // (whoever Atlas or another machine sends may in no case go on to a third one)
     assert!(given_less.len() > 14 && !given_less.iter().any(|who| AgentRole::ALL.iter().any(|role| **who == format!("{role:?}"))), "{given_less:?}");
 }
@@ -469,6 +478,15 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
 /// that, for only then is it known what holds there. That is the one time when somebody hears of something new.
 #[test]
 fn whoever_does_what_refusals_say_gets_there() {
+    whoever_does_what_they_say(11);
+}
+#[test]
+#[ignore = "the same for long: all of them"]
+fn everybody_who_does_what_refusals_say_gets_there() {
+    whoever_does_what_they_say(1);
+}
+/// One in so `many` of all agents with everything that they can ask for.
+fn whoever_does_what_they_say(many: usize) {
     // (2 alone: whoever is there was started from 1, where something that can be read is in the way, too)
     let unread = [vec![None], vec![Some(1)], vec![Some(2)], vec![None, Some(1)], vec![Some(1), Some(2)], vec![None, Some(1), Some(2)]];
     let all = mixed(300).into_iter().enumerate().map(|(n, mut policies)| {
@@ -490,6 +508,9 @@ fn whoever_does_what_refusals_say_gets_there() {
         for target in targets(command, &[Reach::OwnSession, Reach::LinkedProjects, Reach::PairedMachines]) {
             for ((who, make), most) in agents.iter().zip(&most) {
                 turn += 1;
+                if turn % many != 0 {
+                    continue;
+                }
                 // (which ones changes from one time to the next that the same settings are there)
                 let [off, lost] = [1, 2].map(|bit| (turn / all.len()) & bit > 0);
                 let mut policies = all[turn % all.len()].clone();
@@ -540,8 +561,8 @@ fn whoever_does_what_refusals_say_gets_there() {
             }
         }
     }
-    assert!([0, 1, 2, 3].iter().all(|steps| took[steps] > 300), "{took:?}");
-    assert!(met.len() == 8 && met.values().all(|times| *times > 300), "{met:?}");
+    assert!([0, 1, 2, 3].iter().all(|steps| took[steps] > 300 / many), "{took:?}");
+    assert!(met.len() == 8 && met.values().all(|times| *times > 300 / many), "{met:?}");
 }
 
 /// The two that made it wrong: another preset gives every role its own reach again, and what a project set itself is

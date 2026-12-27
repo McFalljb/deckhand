@@ -386,28 +386,34 @@ fn run(acts: &[Act], seen: &mut Seen) {
         }
     }
 }
-/// `seed`: always the same ones, so that it doesn't depend on luck what they reach.
-fn runs(seed: u8, cases: u32) {
+fn runs(rng: TestRng, cases: u32) -> Seen {
     let seen = std::cell::RefCell::new(Seen::new());
     let config = ProptestConfig { failure_persistence: None, max_shrink_iters: 4000, ..ProptestConfig::with_cases(cases) };
-    TestRunner::new_with_rng(config, TestRng::from_seed(RngAlgorithm::ChaCha, &[seed; 32]))
+    TestRunner::new_with_rng(config, rng)
         .run(&prop::collection::vec(act(), 1..100), |acts| {
             run(&acts, &mut seen.borrow_mut());
             Ok(())
         })
         .unwrap_or_else(|why| panic!("{why}"));
-    let seen = seen.into_inner();
-    println!("seed {seed}, {cases} cases: {seen:?}");
+    seen.into_inner()
+}
+/// Always the same ones, so that it doesn't depend on luck what they reach. (With this seed they reach all of it soon.)
+#[test]
+fn whatever_is_lost_a_terminal_shows_what_was_heard_and_answers_once() {
+    let seen = runs(TestRng::from_seed(RngAlgorithm::ChaCha, &[17; 32]), 16);
     for what in HAS_TO_HAPPEN {
         assert!(seen.contains_key(what), "never: {what}. {seen:?}");
     }
 }
 #[test]
-fn whatever_is_lost_a_terminal_shows_what_was_heard_and_answers_once() {
-    runs(0, 60);
-}
-#[test]
-#[ignore = "the same for long: with four other seeds and twenty times as many cases each"]
+#[ignore = "the same for long: other ones each time, a minute"]
 fn whatever_is_lost_with_other_seeds() {
-    (1..=4).for_each(|seed| runs(seed, 1200));
+    let began = std::time::Instant::now();
+    let (mut count, mut seen) = (0, Seen::new());
+    while began.elapsed().as_secs() < 55 {
+        let more = runs(TestRunner::default().new_rng(), 50);
+        more.into_iter().for_each(|(what, times)| *seen.entry(what).or_default() += times);
+        count += 50;
+    }
+    println!("{count} of them: {seen:?}");
 }

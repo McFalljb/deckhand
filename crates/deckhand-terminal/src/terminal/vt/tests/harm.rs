@@ -592,26 +592,29 @@ fn one_that_came_back_gets_smaller_like_the_other() {
 #[test]
 fn whatever_is_printed_it_holds() {
     let corpus = corpus();
-    let met = harm(1, 4_000, 1, &corpus);
+    let met = harm(1, 1_500, 1, &corpus);
     assert!([met.pictures, met.in_a_sequence, met.with_images, met.with_marks, met.alternate, met.columns_of_its_own, met.answers].iter().all(|it| *it > 0), "{met:?}");
     assert!(met.refused == 0 && met.largest < 300 << 20, "{met:?}");
 }
-/// `HARM_SEED=7` runs others, `HARM_SEQUENCES=1000` fewer. `cargo test --release -p deckhand-core --lib -- --ignored --nocapture whatever_is_printed_it_holds_for_long`
+/// Others each time. `HARM_SEED=7` begins with those of seed 7. `cargo test --release -p deckhand-core --lib -- --ignored --nocapture whatever_is_printed_it_holds_for_long`
 #[test]
-#[ignore = "the same for long: ten million sequences, some minutes in a release build"]
+#[ignore = "the same for long: a minute"]
 fn whatever_is_printed_it_holds_for_long() {
     const THREADS: usize = 6;
     let corpus = corpus();
-    let number = |name: &str, or: usize| std::env::var(name).map_or(or, |it| it.parse().unwrap());
-    let (seed, many) = (number("HARM_SEED", 100) as u64, number("HARM_SEQUENCES", 10_000_000));
+    let seed = std::env::var("HARM_SEED").map_or_else(|_| super::anywhere() as u64, |it| it.parse().unwrap());
+    let began = std::time::Instant::now();
     let all: Vec<_> = std::thread::scope(|threads| {
         let each: Vec<_> = (0..THREADS as u64)
             .map(|thread| {
                 let corpus = &corpus;
-                threads.spawn(move || harm(seed + thread, many / THREADS, 16, corpus))
+                threads.spawn(move || {
+                    let seeds = (seed + thread..).step_by(THREADS).take_while(|_| began.elapsed().as_secs() < 55);
+                    seeds.inspect(|seed| println!("seed {seed}")).map(|seed| harm(seed, 20_000, 16, corpus)).collect::<Vec<_>>()
+                })
             })
             .collect();
-        each.into_iter().map(|it| it.join().unwrap()).collect()
+        each.into_iter().flat_map(|it| it.join().unwrap()).collect()
     });
     all.iter().for_each(|met| println!("{met:?}"));
     assert!(all.iter().all(|met| met.largest < 2 << 30));

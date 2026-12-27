@@ -201,13 +201,15 @@ fn a_command_that_can_start_a_program_is_marked() {
 fn a_next_step_is_one_its_reader_can_take() {
     let (mut named, mut asked) = (0, 0);
     let all: Vec<_> = commands().map(|(command, _)| command).collect();
-    // All that its harness can have, nothing at all, and all but one. Each of them may use everything, or nothing that a step names.
-    let lists = |profile: Profile| {
+    // All that its harness can have, nothing at all, and all but one: with each code some of these, others with the next. Each of them
+    // may use everything, or nothing that a step names.
+    let lists = |nth: usize, profile: Profile| {
         let given = profile.tools();
-        let but_one = given.iter().map(|without| profile.offered(|tool| tool != *without)).collect::<Vec<_>>();
+        let but_one = given.iter().skip(nth % 7).step_by(7).map(|without| profile.offered(|tool| tool != *without)).collect::<Vec<_>>();
         [given, vec![]].into_iter().chain(but_one).flat_map(|given| [(given.clone(), true), (given, false)])
     };
-    for (code, profile, (given, may)) in ErrorCode::ALL.iter().flat_map(|code| Profile::all().flat_map(move |profile| lists(profile).map(move |given| (*code, profile, given)))) {
+    for (code, profile, (given, may)) in ErrorCode::ALL.iter().enumerate().flat_map(|(nth, code)| Profile::all().flat_map(move |profile| lists(nth, profile).map(move |given| (*code, profile, given))))
+    {
         let step = code.next_step();
         let may: Vec<_> = all.iter().filter(|command| may || !step.commands().contains(command)).copied().collect();
         let text = Agent { profile, given: &given, may: &may }.next_step(code);

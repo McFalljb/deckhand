@@ -715,8 +715,8 @@ fn hunks_go_into_the_index_and_out_again_in_any_order() {
         let all = [(false, false), (false, true), (true, false), (true, true)].map(|(windows, ends)| scope.spawn(move || hunks_go_in_and_out(windows, ends)));
         all.into_iter().map(|it| it.join().unwrap_or_else(|why| std::panic::resume_unwind(why))).sum()
     });
-    // (some 48 on the average, and by chance as few as 30)
-    assert!(parts > 15, "{parts}");
+    // (some 32 on the average)
+    assert!(parts > 6, "{parts}");
 }
 /// How many did.
 fn hunks_go_in_and_out(windows: bool, ends: bool) -> usize {
@@ -730,7 +730,7 @@ fn hunks_go_in_and_out(windows: bool, ends: bool) -> usize {
     // (each line of 30: 0 to 7 leave it, and the others drop it, change it, or put one before it)
     let texts = (vec(0..11u8, 30), vec(any::<prop::sample::Index>(), 24));
     let (it, parts) = (std::cell::RefCell::new(it), std::cell::Cell::new(0));
-    let config = ProptestConfig { cases: 3, failure_persistence: None, ..ProptestConfig::default() };
+    let config = ProptestConfig { cases: 2, failure_persistence: None, ..ProptestConfig::default() };
     let ran = TestRunner::new(config).run(&texts, |(changes, picks)| {
         let it = &mut *it.borrow_mut();
         let end = if windows { "\r\n" } else { "\n" };

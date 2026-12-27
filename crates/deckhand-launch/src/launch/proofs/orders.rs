@@ -431,12 +431,13 @@ impl World for Seen {
         by_place(&state.replace(model.engine.boot(), "now"))
     }
 }
+/// From each of these on, so many steps deep.
+type Begun = (&'static [Then], usize);
 struct Search {
     /// Whether a tab stays when its program is over.
     keeps: bool,
-    first: &'static [Then],
+    from: &'static [Begun],
     steps: &'static [Then],
-    deep: usize,
     /// What can't come about with these. All else has to.
     never: &'static [&'static str],
 }
@@ -457,7 +458,7 @@ const CAN_COME: [&str; 11] = [
 const REPLACED: &str = "a new one is over, and the old one stays";
 impl Search {
     fn runs(&self) {
-        let came = search(|| Seen::new(self.keeps), self.first, self.steps, self.deep);
+        let came: BTreeSet<_> = self.from.iter().flat_map(|(first, deep)| search(|| Seen::new(self.keeps), first, self.steps, *deep)).collect();
         assert_eq!(came, CAN_COME.into_iter().filter(|it| !self.never.contains(it)).collect());
     }
 }
@@ -465,44 +466,58 @@ impl Search {
 /// One tab, from nothing: whoever goes away, and whatever was on its way then.
 #[test]
 fn whoever_goes_away_no_program_runs_twice_or_without_an_owner() {
-    whoever_goes_away(4, &["whoever waits hears that the disk is full", REPLACED]);
+    whoever_goes_away(&[(&[], 3), (&[Starts(1), Reads, Begins(0)], 3)], &["whoever waits hears that the disk is full", REPLACED]);
 }
 #[test]
-#[ignore = "the same for long: with one step more"]
+#[ignore = "the same for long: with two steps more"]
 fn whoever_goes_away_with_one_step_more_too() {
-    whoever_goes_away(5, &["whoever waits hears that the disk is full", REPLACED]);
+    whoever_goes_away(&[(&[], 5), (&[Starts(1), Reads, Begins(0)], 5)], &["whoever waits hears that the disk is full", REPLACED]);
 }
-fn whoever_goes_away(deep: usize, never: &'static [&'static str]) {
+fn whoever_goes_away(from: &'static [Begun], never: &'static [&'static str]) {
     let steps = &[Starts(1), Closes(1), Reads, Begins(0), Fails(0), IsOver(0), IsSeen(0), LinkGoes(0), LinkGoes(1), LinkComes, HolderDies, CoreDies(false), CoreDies(true), PowerGoes, TimeGoes, Works];
-    for first in [&[][..], &[Starts(1), Reads, Begins(0)]] {
-        Search { keeps: false, first, steps, deep, never }.runs();
-    }
+    Search { keeps: false, from, steps, never }.runs();
 }
 /// Two programs are on their way. Either can begin, be heard of and end first, and either can be given up first.
 #[test]
 fn whichever_of_two_programs_comes_first_each_owner_hears_of_its_own() {
+    whichever_comes_first(&[(&[Starts(1), Starts(2)], 4)]);
+}
+#[test]
+#[ignore = "the same for long: with two steps more"]
+fn whichever_of_two_programs_comes_first_with_two_steps_more_too() {
+    whichever_comes_first(&[(&[Starts(1), Starts(2)], 6)]);
+}
+fn whichever_comes_first(from: &'static [Begun]) {
     let steps = &[Reads, Begins(0), Begins(1), Fails(0), Fails(1), IsOver(0), IsOver(1), IsSeen(0), IsSeen(1), Closes(1), TimeGoes, LinkGoes(0), LinkComes];
     let never = &["nobody knows how it went", "whoever waits hears that it is over", "whoever waits hears that the disk is full", REPLACED];
-    Search { keeps: false, first: &[Starts(1), Starts(2)], steps, deep: 6, never }.runs();
+    Search { keeps: false, from, steps, never }.runs();
 }
 /// A tab keeps its old screen until the new program runs: it has two of them for that long.
 #[test]
 fn a_tab_that_is_started_again_has_its_old_program_until_the_new_one_runs() {
+    a_tab_is_started_again(&[(&[Starts(1), Reads, Begins(0), IsSeen(0)], 4)]);
+}
+#[test]
+#[ignore = "the same for long: with one step more"]
+fn a_tab_that_is_started_again_with_one_step_more_too() {
+    a_tab_is_started_again(&[(&[Starts(1), Reads, Begins(0), IsSeen(0)], 5)]);
+}
+fn a_tab_is_started_again(from: &'static [Begun]) {
     let steps = &[Again, Closes(1), Reads, Begins(1), Fails(1), IsOver(0), IsOver(1), IsSeen(0), IsSeen(1), LinkGoes(1), LinkComes, HolderDies, CoreDies(false), PowerGoes, TimeGoes, Works];
     let never = &["whoever waits hears that the disk is full"];
-    Search { keeps: true, first: &[Starts(1), Reads, Begins(0), IsSeen(0)], steps, deep: 5, never }.runs();
+    Search { keeps: true, from, steps, never }.runs();
 }
 /// The disk is full, the holder has no room, and the agent may nothing any more.
 #[test]
 fn whatever_is_refused_meanwhile_every_start_has_its_end() {
-    whatever_is_refused_meanwhile(5, &["nobody knows how it went", "whoever waits hears that it is over", REPLACED]);
+    whatever_is_refused_meanwhile(&[(&[], 3), (&[Starts(1), Reads], 3)], &["nobody knows how it went", "whoever waits hears that it is over", REPLACED]);
 }
 #[test]
 #[ignore = "the same for long: with one step more"]
 fn whatever_is_refused_meanwhile_with_one_step_more_too() {
-    whatever_is_refused_meanwhile(6, &["nobody knows how it went", REPLACED]);
+    whatever_is_refused_meanwhile(&[(&[], 6)], &["nobody knows how it went", REPLACED]);
 }
-fn whatever_is_refused_meanwhile(deep: usize, never: &'static [&'static str]) {
+fn whatever_is_refused_meanwhile(from: &'static [Begun], never: &'static [&'static str]) {
     let steps = &[Starts(1), Closes(1), Reads, TurnsAway, Begins(0), Fails(0), IsOver(0), IsSeen(0), LinkGoes(0), LinkComes, CoreDies(true), DiskFull, TimeGoes, Works, Rights];
-    Search { keeps: false, first: &[], steps, deep, never }.runs();
+    Search { keeps: false, from, steps, never }.runs();
 }

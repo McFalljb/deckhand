@@ -75,15 +75,13 @@ fn a_slow_reader_gets_one_whole_view_and_every_answer() {
     let mut desk = Desk::new();
     let (mut window, mut other) = (desk.window(), desk.another_user());
     desk.does(|cx| (0..200).for_each(|n| probe::rings(cx, &format!("{n} {}", "x".repeat(400)))));
-    let (mut said, mut sent) = (0, 0);
-    while sent < 2 * crate::limits::OUTBOX_VIEW_BYTES_MAX {
+    let mut said = 0;
+    while !desk.core.shown[&window.link].waits() || said % 20 != 0 {
         said += 1;
         desk.runs(&mut window, &format!("bell {said}"));
         desk.hears(&mut other);
-        // (of a longer text the bell keeps the first 200 bytes)
-        sent += 200 * 200;
     }
-    assert!(desk.core.shown[&window.link].waits() && !desk.core.shown[&other.link].waits());
+    assert!(!desk.core.shown[&other.link].waits());
     // It asks for them again while it has no room.
     let trail = desk.there.0.borrow().trail.len();
     desk.subscribes(&window, &[ViewName::Notifications]);

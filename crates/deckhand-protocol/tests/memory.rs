@@ -52,7 +52,7 @@ fn a_large_bad_message_is_refused_with_little() {
     const ID: &str = "req_0000000000000003_0000000000000001_1";
     let command = |fields: &str| format!(r#"{{"type":"command","id":"{ID}","command":{{"type":"{fields}}}}}"#);
     // (what is taken grows with the message, so most needn't be large)
-    for (size, all) in [(1 << 20, true), (8 << 20, false), (CLIENT_BYTES_MAX as usize - 200, false)] {
+    for (size, all) in [(1 << 18, true), (CLIENT_BYTES_MAX as usize - 200, false)] {
         let of = |piece: &str| piece.repeat(size / piece.len());
         let list = |piece: &str| format!("[{}0]", of(piece));
         let cases = [

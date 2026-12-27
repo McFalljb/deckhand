@@ -571,11 +571,22 @@ fn all_reached(reached: &Reached, wanted: impl IntoIterator<Item = String>) {
     assert!(missing.is_empty(), "{missing:?} never happened: {reached:#?}");
 }
 
-/// So many histories on each thread. `None`: eight times as many as `PROPTEST_CASES` says, or there are fewer than on every day. It prints its seed: with that as `PROPTEST_RNG_SEED`
-/// they are the same ones again.
-fn random(is_made_up: bool, histories_each: Option<u32>, one: impl Fn(&History, &mut Reached) -> Result<(), TestCaseError> + Sync) -> Reached {
+/// So many histories on each thread, and as many again for as long as something of what is `wanted` hasn't happened. `None`: others
+/// for a minute.
+fn random(is_made_up: bool, histories: Option<u32>, wanted: &[String], one: impl Fn(&History, &mut Reached) -> Result<(), TestCaseError> + Sync) -> Reached {
+    let (began, mut reached) = (std::time::Instant::now(), Reached::new());
+    for turn in 1.. {
+        some(is_made_up, histories.unwrap_or(500), &one).into_iter().for_each(|(what, times)| *reached.entry(what).or_default() += times);
+        let is_enough = if histories.is_some() { turn == 20 || wanted.iter().all(|what| reached.contains_key(what)) } else { began.elapsed().as_secs() >= 50 };
+        if is_enough {
+            break;
+        }
+    }
+    reached
+}
+/// It prints its seed: with that as `PROPTEST_RNG_SEED` they are the same ones again.
+fn some(is_made_up: bool, cases: u32, one: impl Fn(&History, &mut Reached) -> Result<(), TestCaseError> + Sync) -> Reached {
     let config = ProptestConfig { failure_persistence: None, max_shrink_time: 40_000, ..ProptestConfig::default() };
-    let cases = histories_each.unwrap_or(config.cases * 8);
     let seed = if let RngSeed::Fixed(seed) = config.rng_seed { seed } else { RandomState::new().hash_one(()) };
     println!("PROPTEST_RNG_SEED={seed}, {THREADS} times {cases} histories");
     on_threads(|thread| {

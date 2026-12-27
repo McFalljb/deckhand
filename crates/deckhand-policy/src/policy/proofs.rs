@@ -139,6 +139,15 @@ fn a_choice_of_a_newer_deckhand_counts_as_a_no() {
 /// there has more than what asks before everything, and nothing is written over it. One choice there opens one thing.
 #[test]
 fn what_cant_be_read_never_allows_more() {
+    what_cant_be_read(3, [100, 0]);
+}
+#[test]
+#[ignore = "the same for long: with one step more"]
+fn what_cant_be_read_never_allows_more_after_one_step_more() {
+    what_cant_be_read(4, [1_000, 10]);
+}
+/// `least`: how often somebody was held back, and how often a choice gave back what was gone.
+fn what_cant_be_read(steps: usize, least: [usize; 2]) {
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum It {
         /// A newer core had the store meanwhile.
@@ -151,7 +160,7 @@ fn what_cant_be_read_never_allows_more() {
     let places = [None, Some(1)];
     let all: Vec<_> = places.iter().flat_map(|at| [Unreadable(*at), Chooses(*at)]).chain([Starts]).collect();
     let mut orders: Vec<Vec<It>> = vec![vec![]];
-    for _ in 0..4 {
+    for _ in 0..steps {
         let more = |order: &Vec<It>| all.iter().filter(|it| order.last() != Some(it)).map(|it| [&order[..], &[*it]].concat()).collect::<Vec<_>>();
         orders = orders.iter().flat_map(more).collect();
     }
@@ -228,7 +237,7 @@ fn what_cant_be_read_never_allows_more() {
             }
         }
     }
-    assert!(was_closed > 1000 && was_opened > 10, "{was_closed} {was_opened}");
+    assert!(was_closed > least[0] && was_opened > least[1], "{was_closed} {was_opened}");
 }
 
 /// Whoever does what a refusal says gets there, also where something can't be read. That is named first, each place for itself, and
@@ -410,7 +419,8 @@ fn a_row_for_nobody_knows_where_closes_everywhere() {
 mod whose_child_an_agent_is_is_kept {
     use super::*;
 
-    fn each(third: usize) {
+    /// Every so-manieth order, from the `first` on.
+    fn each(first: usize, every: usize) {
         #[derive(Debug, Clone, Copy, PartialEq)]
         enum It {
             AStartsB,
@@ -470,7 +480,7 @@ mod whose_child_an_agent_is_is_kept {
         }
         assert!(orders.len() > 500, "{}", orders.len());
         let (mut orphans, mut too_far, mut went_on) = (0, 0, 0);
-        for (nth, order) in orders.into_iter().enumerate().skip(third).step_by(3) {
+        for (nth, order) in orders.into_iter().enumerate().skip(first).step_by(every) {
             let mut desk = Desk::new();
             let mut origins = origins.clone();
             let mut set = Policies::new(Rules::preset(Level::NEW));
@@ -535,20 +545,25 @@ mod whose_child_an_agent_is_is_kept {
             there.iter().for_each(|n| desk.does(|cx| forgotten(cx, &agent(*n))));
             assert!(!desk.there.0.borrow().store.keys().any(|(table, _)| table == "agent_origins"), "{order:?}");
         }
-        assert!(orphans > 500 && too_far > 100 && went_on > 100, "{orphans} {too_far} {went_on}");
+        assert!(orphans > 1_500 / every && too_far > 300 / every && went_on > 150 / every, "{orphans} {too_far} {went_on}");
     }
 
     #[test]
     fn a() {
-        each(0);
+        each(0, 15);
     }
     #[test]
     fn b() {
-        each(1);
+        each(1, 15);
     }
     #[test]
     fn c() {
-        each(2);
+        each(2, 15);
+    }
+    #[test]
+    #[ignore = "the same for long: every order"]
+    fn all() {
+        each(0, 1);
     }
 }
 

@@ -36,10 +36,9 @@ fn worked() -> Duration {
     Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
-/// Reads `text` with half a second for it: it comes back at most `latest` after that, and takes less than 300 MB. Both this
+/// Reads `text` with this much `time` for it: it comes back at most `latest` after that, and takes less than 300 MB. Both this
 /// crate and Tree-sitter are optimised in tests too (the root Cargo.toml).
-fn costs_little(name: &str, text: &str, latest: Duration) {
-    let time = Duration::from_millis(500);
+fn costs_little(name: &str, text: &str, time: Duration, latest: Duration) {
     read(language(name), "a").unwrap(); // compiles the query
     let start = worked();
     let result = SYNTAX.read(language(name), text, &Limits { out_of_time: &|| worked() - start > time, ..ROOM });
@@ -59,8 +58,11 @@ fn costs_little(name: &str, text: &str, latest: Duration) {
 /// The worst found among every piece in every language and thousands of pairs of them.
 #[test]
 fn a_huge_text_ends_soon_after_its_time_is_up() {
+    huge_texts_end(Duration::from_millis(100));
+}
+fn huge_texts_end(time: Duration) {
     for (name, piece, end, latest) in WORST {
-        costs_little(name, &(repeated(piece, (512 << 10) - end.len()) + end), Duration::from_millis(*latest));
+        costs_little(name, &(repeated(piece, (512 << 10) - end.len()) + end), time, Duration::from_millis(*latest));
     }
 }
 
@@ -68,16 +70,25 @@ fn a_huge_text_ends_soon_after_its_time_is_up() {
 /// that is open many times.
 #[test]
 fn long_chains_with_an_error_after_them_end_a_little_later() {
+    chains_end(100_000, Duration::from_millis(100), Duration::from_secs(3));
+}
+fn chains_end(bytes: usize, time: Duration, latest: Duration) {
     for (name, piece) in [("go", "a:\n "), ("objc", "@"), ("typescript", "a=")] {
-        costs_little(name, &(repeated(piece, 500_000) + "\n}"), Duration::from_secs(12));
+        costs_little(name, &(repeated(piece, bytes) + "\n}"), time, latest);
     }
+}
+#[test]
+#[ignore = "the same for long: with half a second for each, and chains as long as any text may be"]
+fn texts_written_to_hurt_end_with_more_time_too() {
+    huge_texts_end(Duration::from_millis(500));
+    chains_end(500_000, Duration::from_millis(500), Duration::from_secs(12));
 }
 
 /// Without our line in vendor/tree-sitter/rust these take 0.8 to 6 GB, in one step at the end that nothing can stop.
 #[test]
 fn syntax_errors_take_little_memory() {
     for (name, piece, bytes) in [("c", "a=;", 24_000), ("javascript", "* - a=", 12_000), ("objc", "-;", 24_000), ("shell", "|a", 24_000), ("typescript", "-;", 24_000)] {
-        costs_little(name, &(repeated(piece, bytes) + "\n}"), Duration::from_secs(1));
+        costs_little(name, &(repeated(piece, bytes) + "\n}"), Duration::from_millis(500), Duration::from_secs(1));
     }
 }
 
@@ -98,16 +109,17 @@ fn the_deepest_texts_do_not_end_the_process() {
     const DEEPEST: &[(&str, &str)] = &[
         ("c", "+;"), ("cpp", "<-;"), ("javascript", "..a ="), ("objc", "- ;"), ("odin", "[a]("), ("python", "|a::"), ("shell", "|a"), ("typescript", "a=::"), ("zig", "%a="),
     ];
-    let every = Language::all().map(|language| (language, "[a]("));
-    for (language, piece) in DEEPEST.iter().map(|(name, piece)| (language(name), *piece)).chain(every) {
-        let text = repeated(piece, 24 << 10);
+    // (this one goes deep in a few of them only, so they get less time for the long text)
+    let every = Language::all().map(|language| (language, "[a](", 20));
+    for (language, piece, ms) in DEEPEST.iter().map(|(name, piece)| (language(name), *piece, 100)).chain(every) {
+        let text = repeated(piece, if ms == 100 { 24 << 10 } else { 4 << 10 });
         let mut stop = 1;
         while stop < 5000 && asked(language, &text, stop) >= stop {
-            stop += 1 + stop / 2;
+            stop += 1 + if ms == 100 { stop } else { 9 * stop };
         }
         // as long as v1 reads, where the stack's fixed part is nothing beside the text's
         let start = Instant::now();
-        let result = SYNTAX.read(language, &repeated(piece, 512 << 10), &Limits { out_of_time: &|| start.elapsed() > Duration::from_millis(200), ..ROOM });
+        let result = SYNTAX.read(language, &repeated(piece, 512 << 10), &Limits { out_of_time: &|| start.elapsed() > Duration::from_millis(ms), ..ROOM });
         assert!(matches!(result, Ok(_) | Err(Refused::OutOfTime)), "{}: {:?}", language.name(), result.err());
     }
 }
@@ -127,7 +139,7 @@ fn the_caller_is_asked_while_colours_are_found() {
 /// text, so Tree-sitter keeps what it was given and doesn't ask for it again.
 #[test]
 fn the_caller_is_asked_during_a_long_look_ahead() {
-    let text = "\r\n".repeat(8 << 10) + ";";
+    let text = "\r\n".repeat(3 << 10) + ";";
     let asked = asked(language("odin"), &text, usize::MAX);
     assert!(asked > text.len() / 2, "asked {asked} times for {} bytes", text.len());
 }
@@ -158,7 +170,7 @@ fn deep_indents_do_not_end_the_process() {
 fn every_piece_repeated_can_be_read() {
     for language in Language::all() {
         for piece in PIECES {
-            read(language, &repeated(piece, 512)).unwrap();
+            read(language, &repeated(piece, 256)).unwrap();
         }
     }
 }

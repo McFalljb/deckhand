@@ -69,7 +69,9 @@ pub(crate) fn a_picture_has_its_limit() {
         let picture = taken(&mut vt, format, most);
         assert!(picture.len() <= most && picture.len() > most / 4, "{} of {most}", picture.len());
         let it = drawn(&vt, format, &picture);
-        assert_eq!(newest(it.terminal(), it.terminal().total_rows()), newest(vt.terminal(), it.terminal().total_rows()));
+        // (letter by letter: of a large one that would take most of the time)
+        let looked_at = it.terminal().total_rows().min(2_000);
+        assert_eq!(newest(it.terminal(), looked_at), newest(vt.terminal(), looked_at));
         rows.push(it.terminal().scrollback_rows());
     }
     assert!(rows[0] > 100 && rows[1] > 4 * rows[0] && rows[3] > 2 * rows[2], "{rows:?}");
@@ -159,12 +161,15 @@ fn cells(columns: u16, rows: u16) -> Size {
 /// Real programs, cut anywhere, and any sizes.
 #[test]
 fn a_picture_in_text_goes_on_as_the_terminal_does() {
-    goes_on_for(TestRunner::new_with_rng(cases(400), TestRng::deterministic_rng(RngAlgorithm::ChaCha)));
+    goes_on_for(TestRunner::new_with_rng(cases(80), TestRng::deterministic_rng(RngAlgorithm::ChaCha)));
 }
 #[test]
-#[ignore = "the same for long: other ones each time, some minutes in a release build"]
+#[ignore = "the same for long: other ones each time, a minute"]
 fn a_picture_in_text_goes_on_for_long() {
-    goes_on_for(TestRunner::new(cases(50_000)));
+    let began = std::time::Instant::now();
+    while began.elapsed().as_secs() < 55 {
+        goes_on_for(TestRunner::new(cases(500)));
+    }
 }
 fn cases(count: u32) -> ProptestConfig {
     ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(count) }

@@ -3,7 +3,11 @@
 //!
 //! An address and a title are the page's own words, so here they lose what they may not have before anybody is told them.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::{
+    collections::BTreeMap,
+    net::{Ipv4Addr, Ipv6Addr},
+    ops::Bound,
+};
 
 use deckhand_protocol::{
     caller::Caller,
@@ -60,6 +64,9 @@ impl Page {
         }
     }
 }
+/// How many recent report numbers are kept in order before folding older ones into `floor`.
+const SEEN_MAX: usize = 256;
+
 /// What the window has said of it last. Its address stands in `Page`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Open {
@@ -68,22 +75,62 @@ pub struct Open {
     pub(super) number: Count,
     /// The last report by which the user had the page and hadn't before, or the other way round.
     pub(super) handed: Count,
-    /// The last one that was there, if any was yet.
-    document: Option<Count>,
-    /// How many have been there, with that one.
-    documents: u64,
+    /// The newest report already folded out of `seen`, and its loaded document (if any).
+    floor: Option<(Count, Option<Count>)>,
+    /// How many document/unload transitions were already folded into `floor`.
+    folded: u64,
+    /// The last three folded report numbers where the loaded document or unload state changed.
+    last_changes: [Option<Count>; 3],
+    /// Recent reports by their number: `Some(document)` when loaded, `None` when unloaded or waiting.
+    seen: BTreeMap<Count, Option<Count>>,
     pub page: BrowserTab,
 }
 impl Open {
     fn is_loaded(page: &BrowserTab) -> bool {
         !matches!(page.page, PageState::Unloaded | PageState::Waiting)
     }
-    pub fn documents(&self) -> u64 {
-        self.documents
+    /// The current report number and loaded document, if any.
+    pub fn at(&self) -> (Count, Option<Count>) {
+        (self.number, self.loaded())
     }
-    /// Which one somebody means who asks now: the one that is there, or else the next, which is loaded for them.
-    pub fn meant(open: Option<&Self>) -> u64 {
-        open.map_or(1, |open| if Self::is_loaded(&open.page) { open.documents } else { open.documents + 1 })
+    /// The currently loaded document, or `None` while unloaded or waiting.
+    pub fn loaded(&self) -> Option<Count> {
+        self.seen.get(&self.number).copied().flatten()
+    }
+    /// How many transitions between loaded documents and unloaded states happened after `since`.
+    pub fn changes_since(&self, since: Option<(Count, Option<Count>)>) -> u64 {
+        let (mut prev, mut count, start) = match since {
+            None => (self.floor.map(|(_, state)| state).unwrap_or(None), self.folded, Bound::Unbounded),
+            Some((at, state)) => match self.floor {
+                Some((floor, floor_state)) if floor >= at => {
+                    let after = self.last_changes.into_iter().filter(|n| n.is_some_and(|n| n > at)).count() as u64;
+                    (floor_state, after, Bound::Unbounded)
+                }
+                _ => (state, 0, Bound::Excluded(at)),
+            },
+        };
+        for (_, &state) in self.seen.range((start, Bound::Unbounded)) {
+            if state != prev {
+                count += 1;
+                prev = state;
+            }
+        }
+        count
+    }
+    fn record(&mut self, number: Count, state: Option<Count>) {
+        if self.floor.is_some_and(|(floor, _)| number <= floor) {
+            return;
+        }
+        self.seen.entry(number).or_insert(state);
+        while self.seen.len() > SEEN_MAX {
+            let Some((oldest, next)) = self.seen.pop_first() else { break };
+            let prev = self.floor.map(|(_, state)| state).unwrap_or(None);
+            if next != prev {
+                self.folded += 1;
+                self.last_changes = [self.last_changes[1], self.last_changes[2], Some(oldest)];
+            }
+            self.floor = Some((oldest, next));
+        }
     }
 }
 /// The window says how a page is. Of two reports the one with the higher number counts, whichever came last.
@@ -91,18 +138,22 @@ pub fn report(cx: &mut Cx<'_>, it: PageNews) {
     let Some(link) = cx.model.engine.window() else { return };
     let its = &mut cx.model[TabHost];
     let Some(known) = its.pages.get(&it.tab) else { return };
-    let before = its.open.get(&it.tab);
-    if before.is_some_and(|open| it.number <= open.number) {
+    let doc_state = Open::is_loaded(&it.page).then_some(it.document);
+    if let Some(before) = its.open.get(&it.tab)
+        && it.number <= before.number
+    {
+        if before.floor.is_none_or(|(floor, _)| it.number > floor)
+            && !before.seen.contains_key(&it.number)
+            && let Some(open) = its.open.change(&it.tab)
+        {
+            open.record(it.number, doc_state);
+        }
         return;
     }
+    let before = its.open.get(&it.tab);
     let had = before.is_some_and(|open| open.page.taken_over == Some(true));
     let handed = if had == (it.page.taken_over == Some(true)) { before.map_or(Count::default(), |open| open.handed) } else { it.number };
-    let (mut document, mut documents) = before.map_or((None, 0), |open| (open.document, open.documents));
-    if !Open::is_loaded(&it.page) {
-        document = None;
-    } else if document != Some(it.document) {
-        (document, documents) = (Some(it.document), documents + 1);
-    }
+    let (floor, folded, last_changes, seen) = before.map_or((None, 0, [None; 3], BTreeMap::new()), |open| (open.floor, open.folded, open.last_changes, open.seen.clone()));
     let (mut page, mut now) = (it.page, known.clone());
     // (one that isn't loaded can have no address to say, and is still at the one that it had)
     if !page.url.is_empty() {
@@ -113,7 +164,9 @@ pub fn report(cx: &mut Cx<'_>, it: PageNews) {
     if now != *known {
         its.pages.insert(it.tab, now);
     }
-    its.open.insert(it.tab, Open { link, number: it.number, handed, document, documents, page });
+    let mut open = Open { link, number: it.number, handed, floor, folded, last_changes, seen, page };
+    open.record(it.number, doc_state);
+    its.open.insert(it.tab, open);
 }
 
 /// What each browser tab shows, for whoever looks.
@@ -201,7 +254,13 @@ pub fn check(model: &Model) {
         assert!(model[Sessions].tab(*tab).map_or(true, |row| row.kind == Kind::Browser), "{tab} has a page, and isn't for one");
     }
     assert!(its.open.iter().all(|(_, open)| Some(open.link) == model.engine.window()), "a page is open in a window that is gone");
-    assert!(its.open.iter().all(|(tab, open)| its.pages.get(tab).is_some() && open.page.url.is_empty()), "a page is open in no tab");
+    for (tab, open) in its.open.iter() {
+        assert!(its.pages.get(tab).is_some() && open.page.url.is_empty(), "a page is open in no tab");
+        assert!(open.seen.len() <= SEEN_MAX, "too many remembered reports for {tab}");
+        assert_eq!(open.seen.last_key_value().map(|(n, _)| *n), Some(open.number), "latest report missing for {tab}");
+        assert_eq!(open.loaded().is_some(), Open::is_loaded(&open.page), "loaded state disagrees for {tab}");
+        assert!(open.floor.is_none_or(|(f, _)| open.seen.first_key_value().is_some_and(|(first, _)| f < *first)), "floor out of order for {tab}");
+    }
 }
 
 // ---- addresses
@@ -266,28 +325,34 @@ fn scheme_for(text: &str) -> Option<&'static str> {
 /// An address as anybody may be told it, and as it is stored: without a name and a password, and without what can't be seen. Its query stays,
 /// or the page couldn't come back. One that is too long comes down to whose it is.
 pub fn told(url: &str) -> String {
-    let url = nameless(&url.chars().filter(|c| !unseen(*c)).collect::<String>());
+    let cleaned: String = url.chars().filter(|c| !unseen(*c)).collect();
+    let url = nameless(cleaned.trim_matches(is_leading));
     let fits = |url: &String| url.len() <= URL_BYTES_MAX;
     if fits(&url) { url } else { Some(origin(&url)).filter(fits).unwrap_or_else(|| BLANK.into()) }
 }
 /// Whose page it is: two of one origin may read each other. All files are one.
 pub fn origin(url: &str) -> String {
+    let url = url.trim_start_matches(is_leading);
     let whose = match parts(url) {
-        Some((scheme, rest)) => [scheme, "//", &rest[..host_end(rest)]].concat(),
+        Some((blob, scheme, rest)) => [if blob { "blob:" } else { "" }, scheme, "//", &rest[..host_end(rest)]].concat(),
         None => url[..url.find(':').map_or(url.len(), |at| at + 1)].into(),
     };
     whose.to_lowercase()
 }
 fn nameless(url: &str) -> String {
-    parts(url).map_or_else(|| url.into(), |(scheme, rest)| [scheme, "//", rest].concat())
+    parts(url).map_or_else(|| url.into(), |(blob, scheme, rest)| [if blob { "blob:" } else { "" }, scheme, "//", rest].concat())
+}
+fn is_leading(c: char) -> bool {
+    c.is_ascii_whitespace() || unseen(c)
 }
 /// What stands before the slashes (`https:`), and all from the host on, without a name before it. For a page on the web a browser takes
 /// any number of slashes there, also none, and `\` for one: whatever it takes for a host is one here, too.
-fn parts(url: &str) -> Option<(&str, &str)> {
-    let has = |at: usize, scheme: &str| url.get(at..at + scheme.len()).is_some_and(|it| it.eq_ignore_ascii_case(scheme));
-    let at = if has(0, "blob:") { "blob:".len() } else { 0 };
-    let web = ["http:", "https:", "ws:", "wss:", "ftp:"].into_iter().find(|scheme| has(at, scheme));
-    let (scheme, rest) = url.split_at(web.map(|scheme| at + scheme.len()).or_else(|| Some(url.find("://")? + 1))?);
+fn parts(url: &str) -> Option<(bool, &str, &str)> {
+    let url = url.trim_start_matches(is_leading);
+    let has = |text: &str, scheme: &str| text.get(..scheme.len()).is_some_and(|it| it.eq_ignore_ascii_case(scheme));
+    let (blob, url) = if has(url, "blob:") { (true, url["blob:".len()..].trim_start_matches(is_leading)) } else { (false, url) };
+    let web = ["http:", "https:", "ws:", "wss:", "ftp:"].into_iter().find(|scheme| has(url, scheme));
+    let (scheme, rest) = url.split_at(web.map(str::len).or_else(|| Some(url.find("://")? + 1))?);
     let to_host = |rest: &str| rest.len() - rest.trim_start_matches(['/', '\\']).len();
     let mut rest = &rest[if web.is_some() { to_host(rest) } else { 2 }..];
     // (behind a name there can be more slashes, and then another one)
@@ -295,12 +360,13 @@ fn parts(url: &str) -> Option<(&str, &str)> {
         rest = &rest[name + 1..];
         rest = &rest[if web.is_some() { to_host(rest) } else { 0 }..];
     }
-    Some((scheme, rest))
+    Some((blob, scheme, rest))
 }
 /// Where a host ends that something begins with, with the port behind it.
 fn host_end(rest: &str) -> usize {
     rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())
 }
 pub fn is_file(url: &str) -> bool {
+    let url = url.trim_start_matches(is_leading);
     url.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
 }

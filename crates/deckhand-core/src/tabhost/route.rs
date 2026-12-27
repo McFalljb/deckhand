@@ -14,6 +14,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{PaneId, SessionId, TabId},
     message::PopupNews,
+    number::Count,
     policy::Reach,
     text::WebAddress,
     view::PageAsks,
@@ -126,8 +127,8 @@ impl<C: OfPage<Reply: 'static>> Step for Answers<C> {
 pub struct Asked {
     tab: TabId,
     does: Does,
-    /// Which of all that were ever in this tab. If none was there, it is the next, which the window loads for this.
-    document: u64,
+    /// The window's last report when asked, and its loaded document if one was there.
+    since: Option<(Count, Option<Count>)>,
     origin: String,
 }
 impl Asked {
@@ -145,18 +146,20 @@ impl Asked {
         if waits && !cx.caller.is_user() {
             return Err(Refusal::new(ErrorCode::Busy, "The page waits for the user to answer it."));
         }
-        Ok(Self { tab, does, document: Open::meant(its.open.get(&tab)), origin: pages::origin(its.page(tab)?.address.told()) })
+        Ok(Self { tab, does, since: its.open.get(&tab).map(Open::at), origin: pages::origin(its.page(tab)?.address.told()) })
     }
     pub fn counts(&self, cx: &Cx<'_>, at: Option<(&str, bool)>) -> Result<(), Refusal> {
         is_for_them(cx, self.tab, self.does)?;
         let its = &cx.model[TabHost];
-        let (document, origin) = (its.open.get(&self.tab).map(Open::documents), pages::origin(its.page(self.tab)?.address.told()));
-        let is_there = document == Some(self.document) && origin == self.origin;
+        let origin = pages::origin(its.page(self.tab)?.address.told());
+        let expected = u64::from(!self.since.is_some_and(|(_, doc)| doc.is_some()));
+        let changes = its.open.get(&self.tab).filter(|open| open.loaded().is_some()).map(|open| open.changes_since(self.since));
+        let is_there = changes == Some(expected) && origin == self.origin;
         let is_same = match at {
             None => is_there,
             Some((url, false)) => is_there && pages::origin(url) == self.origin,
             // It has led to the next one. That may be there by now, and none that came after it.
-            Some((url, true)) => is_there || document == Some(self.document + 1) && origin == pages::origin(url),
+            Some((url, true)) => is_there || changes == Some(expected + 1) && origin == pages::origin(url),
         };
         match self.does {
             Does::Waits | Does::Turns => Ok(()),

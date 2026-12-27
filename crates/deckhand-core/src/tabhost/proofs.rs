@@ -798,6 +798,10 @@ fn no_slash_before_a_host_hides_a_name() {
     }
     for (url, want) in [
         (format!("HTTP:///{NAME}site.example"), "HTTP://site.example"),
+        (format!(" https:///{NAME}site.example/p"), "https://site.example/p"),
+        (format!("\t\n\x01 https:///{NAME}site.example/p"), "https://site.example/p"),
+        (format!(" ws:///{NAME}site.example/sock"), "ws://site.example/sock"),
+        (format!(" blob: https:///{NAME}site.example/1"), "blob:https://site.example/1"),
         (format!("ws:///{NAME}site.example/sock"), "ws://site.example/sock"),
         (format!("wss://\\{NAME}site.example/sock"), "wss://site.example/sock"),
         (format!("WSS:///{NAME}site.example/sock"), "WSS://site.example/sock"),
@@ -811,14 +815,18 @@ fn no_slash_before_a_host_hides_a_name() {
     }
     assert_eq!(origin(&format!("wss:///{NAME}site.example/sock")), "wss://site.example");
     assert_ne!(origin(&format!("wss:///{NAME}site.example/sock")), origin("wss:///other.example/sock"));
+    assert_eq!(origin(&format!(" https:///{NAME}site.example/p")), "https://site.example");
+    assert_eq!(origin(&format!("\t\x01 https:///{NAME}site.example/p")), "https://site.example");
     // Neither is it stored, shown, nor said again.
     let mut it = Pages::new();
     let (mut agent, tab) = (it.agent(2), it.opens(2, "https://site.example/"));
     let secret = format!("https:///{NAME}site.example/p?q=1");
     assert_eq!(it.asks(&mut agent, BrowserOpen { url: at(&secret), session: None }), Err(BadArguments));
-    it.says(tab, 1, "", page(&secret, json!({ "popup": { "ask": "ask_1", "url": secret } })));
-    let page = it.row(tab).1;
-    assert_eq!((page.url.as_str(), page.popup.unwrap().url.as_str()), ("https://site.example/p?q=1", "https://site.example/p?q=1"));
+    for reported in [&secret, &format!(" https:///{NAME}site.example/p?q=1")] {
+        it.says(tab, 1, "", page(reported, json!({ "popup": { "ask": "ask_1", "url": reported } })));
+        let page = it.row(tab).1;
+        assert_eq!((page.url.as_str(), page.popup.unwrap().url.as_str()), ("https://site.example/p?q=1", "https://site.example/p?q=1"), "{reported}");
+    }
     let call = it.asks(&mut agent, read(tab)).unwrap();
     it.answers(call, text_of(&secret));
     let said = format!("{:?}{:?}", it.desk.hears(&mut agent), it.desk.there.0.borrow().store);
@@ -925,6 +933,62 @@ fn an_answer_is_of_the_page_that_was_loaded_for_it() {
     }
 }
 
+/// An older report that arrives late still shows an earlier document was there, and an unloaded page finishes nothing.
+#[test]
+fn out_of_order_reports_and_unloads_never_match_a_stale_answer() {
+    const HERE: &str = "https://site.example/a";
+    const OTHER: &str = "https://other.example/a";
+    let restored = |it: &mut Pages| {
+        let tab = it.opens(2, HERE);
+        it.desk.restart(Ends::Killed);
+        it.window = it.desk.window();
+        it.looks();
+        tab
+    };
+    // Restored tab: document 2's report arrives before document 1's -> delayed document-1 read is refused.
+    type OrderedCase<'a> = (fn(TabId) -> Command, &'a [(u32, u32, &'a str)], Value, bool);
+    let cases: [OrderedCase; 4] = [
+        (read, &[(2, 2, HERE), (1, 1, HERE)], text_of(HERE), false),
+        (read, &[(2, 5, HERE), (1, 5, HERE)], text_of(HERE), true),
+        (click, &[(2, 2, OTHER), (1, 1, HERE), (1, 1, HERE)], after(OTHER, true), true),
+        (click, &[(3, 3, OTHER), (1, 1, HERE), (2, 2, HERE)], after(OTHER, true), false),
+    ];
+    for (n, (command, reports, reply, counts)) in cases.into_iter().enumerate() {
+        let mut it = Pages::new();
+        let tab = restored(&mut it);
+        let mut agent = it.agent(2);
+        let call = it.asks(&mut agent, command(tab)).unwrap();
+        for &(number, document, url) in reports {
+            it.says_as(number, tab, document, "", page_at(url));
+        }
+        it.answers(call, reply);
+        assert_eq!(it.desk.answer(&mut agent), finished(if counts { Heard::Done } else { Heard::Refused(PageChanged) }), "out-of-order case {n}");
+    }
+    // A late report from before the command was asked does not invalidate a read of the already-loaded document.
+    {
+        let mut it = Pages::new();
+        let tab = restored(&mut it);
+        it.says_as(2, tab, 2, "", page_at(HERE));
+        let mut agent = it.agent(2);
+        let call = it.asks(&mut agent, read(tab)).unwrap();
+        it.says_as(1, tab, 1, "", page_at(HERE));
+        it.answers(call, text_of(HERE));
+        assert_eq!(it.desk.answer(&mut agent), finished(Heard::Done));
+    }
+    // Unloaded while in-flight: neither read nor click may succeed while unloaded, nor after reloading.
+    for (command, reply, reload) in [(read as fn(TabId) -> Command, text_of(HERE), false), (read, text_of(HERE), true), (click, after(HERE, true), false), (click, after(OTHER, true), true)] {
+        let mut it = Pages::new();
+        let (mut agent, tab) = (it.agent(2), it.opens(2, HERE));
+        let call = it.asks(&mut agent, command(tab)).unwrap();
+        it.says(tab, 1, "", page(HERE, json!({ "page": "unloaded" })));
+        if reload {
+            it.says(tab, 1, "", page_at(HERE));
+        }
+        it.answers(call, reply);
+        assert_eq!(it.desk.answer(&mut agent), finished(Heard::Refused(PageChanged)), "unload reload={reload}");
+    }
+}
+
 /// (what the user does, what the window says before it answers that, and whether they have the page then)
 #[test]
 fn what_the_window_says_later_of_who_has_the_page_holds() {
@@ -957,19 +1021,21 @@ fn a_blocked_page_opens_only_from_the_one_that_asked_for_it() {
     const FILE: &str = "file:///w/index.html";
     const SITE: &str = "https://site.example/";
     for (opener, opens, then, comes) in [
-        (FILE, "file:///w/a.html", Some((1, FILE)), true),
-        (FILE, "file:///w/a.html", Some((2, SITE)), false),
-        (FILE, "file:///w/a.html", Some((2, FILE)), false),
+        (FILE, "file:///w/a.html", Some((1, FILE, "open")), true),
+        (FILE, "file:///w/a.html", Some((2, SITE, "open")), false),
+        (FILE, "file:///w/a.html", Some((2, FILE, "open")), false),
+        (FILE, "file:///w/a.html", Some((1, FILE, "unloaded")), false),
         (SITE, "https://popup.example/", None, true),
-        (SITE, "https://popup.example/", Some((2, "https://other.example/")), false),
+        (SITE, "https://popup.example/", Some((2, "https://other.example/", "open")), false),
+        (SITE, "https://popup.example/", Some((1, SITE, "unloaded")), false),
     ] {
         let mut it = Pages::new();
         let tab = it.opens(1, opener);
         it.says(tab, 1, "", page(opener, json!({ "popup": { "ask": "ask_1", "url": opens } })));
         let said = it.users(BrowserAnswerPopup { tab, ask: "ask_1".parse().unwrap(), open: true });
         let [Heard::Pending, Heard::Called(call)] = said[..] else { panic!("{said:?}") };
-        if let Some((document, url)) = then {
-            it.says(tab, document, "", page_at(url));
+        if let Some((document, url, state)) = then {
+            it.says(tab, document, "", page(url, json!({ "page": state })));
         }
         it.answers(call, json!({}));
         let end = finished(if comes { Heard::Done } else { Heard::Refused(Gone) });
@@ -983,14 +1049,14 @@ fn a_log_is_told_without_names_and_folders() {
     let mut it = Pages::new();
     let tab = it.opens(1, "https://site.example/");
     let row = |source: &str| json!({ "seq": 1, "level": "info", "text": "said", "source": source });
-    let sources = [&format!("https://{NAME}site.example/app.js?v=1"), "file:///home/ada/secret-place/app.js", ""].map(row);
+    let sources = [&format!("https://{NAME}site.example/app.js?v=1"), "file:///home/ada/secret-place/app.js", "file://localhost/Users/ada/private/app.js", ""].map(row);
     let reply = json!({ "entries": sources, "next": 2, "recording": { "on": true, "began_now": false, "seconds": 300 } });
-    for (mut who, file) in [(it.agent(1), "file:///home/ada/secret-place/app.js"), (it.desk.browser(), "file:app.js")] {
+    for (mut who, file, host_file) in [(it.agent(1), "file:///home/ada/secret-place/app.js", "file://localhost/Users/ada/private/app.js"), (it.desk.browser(), "file:app.js", "file:app.js")] {
         let call = it.asks(&mut who, BrowserConsole { tab, after: None, limit: None }).unwrap();
         it.answers(call, reply.clone());
         let CoreMessage::Finished(end) = it.desk.hears(&mut who).remove(0) else { panic!() };
         let told: Vec<_> = end.answer.read::<BrowserConsole>().unwrap().entries.into_iter().map(|row| row.source.unwrap()).collect();
-        assert_eq!(told, ["https://site.example/app.js?v=1", file, ""]);
+        assert_eq!(told, ["https://site.example/app.js?v=1", file, host_file, ""]);
     }
 }
 

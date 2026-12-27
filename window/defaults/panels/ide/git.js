@@ -6,9 +6,9 @@
 // one checkout as it was then, and does nothing in another, or once that is different (`seen`).
 
 import { Button, CommandPalette, ConfirmModal, Divider, FormModal, IconButton, Input, InputState, OverlayState, PaletteState, Row, ScrollArea, Select, SelectState, Stack, Text } from "deckhand-ui";
-import { git, look, run, setUi, toast } from "deckhand";
-import { store } from "../../lib/store.js";
-import { titleOf } from "../sidebar/model.js";
+import { git, look, run, setUi, store, toast } from "deckhand";
+import { isOffline } from "../settings/model.js";
+import { can } from "./send.js";
 import { offer } from "./checkouts.js";
 import { WAYS, agentsIn, counted, distance, fileWords, headOf, waysOf } from "./git_model.js";
 import { baseName, sessionHere } from "./model.js";
@@ -33,7 +33,7 @@ const DOES = {
 const DONE = { fetch: "Fetched", pull: "Pulled", push: "Pushed" };
 
 export class Git {
-  /** In the view's `init`. @param {any} cx one that is good across an `await` @param {{ send: (request: any) => Promise<any>, root: () => string, moved: () => void }} ide `moved`: the checkout is on another commit or branch */
+  /** In the view's `init`. @param {import("gpui-kit").AsyncContext} cx one that is good across an `await` @param {{ send: typeof import("./send.js").send, root: () => string, moved: () => void }} ide `moved`: the checkout is on another commit or branch */
   constructor(cx, ide) {
     this.cx = cx;
     this.ide = ide;
@@ -46,14 +46,14 @@ export class Git {
     this.refusals = new Map();
     this.menu = PaletteState.new("Fetch, pull or push");
     this.goners = PaletteState.new("Delete a merged branch");
-    /** @type {any[]} */
+    /** @type {import("./checkouts.js").Item[]} */
     this.items = [];
-    /** @type {any[]} */
+    /** @type {import("./checkouts.js").Item[]} */
     this.gone = [];
     /** What the user is asked before it is done: `{ request, state, title, message, label }`. */
     this.asked = null;
     this.asking = OverlayState.new("modal");
-    /** Why something was not done, and the way on. @type {any} */
+    /** Why something was not done, and the way on. @type {{ title: string, kind: string, why: string, said?: string, files?: string[], state: import("./git_model.js").GitState } | null} */
     this.trouble = null;
     this.telling = OverlayState.new("modal");
 
@@ -111,7 +111,7 @@ export class Git {
     [this.asked, this.trouble, this.making, this.checking, this.items, this.gone] = [null, null, null, null, [], []];
   }
 
-  /** (A copy of this panel in the user's own folder may be of a window that has none of it.) @param {any} request */
+  /** (A copy of this panel in the user's own folder may be of a window that has none of it.) @param {Parameters<typeof look>[0]} request */
   look(request) {
     try {
       return look(request);
@@ -146,7 +146,7 @@ export class Git {
   atWork(root) {
     const agents = agentsIn(store.getState(), root);
     if (agents.length === 0) return "";
-    const names = agents.slice(0, 3).map((one) => `“${titleOf(one)}”`).join(", ");
+    const names = agents.slice(0, 3).map((one) => `“${one.title}”`).join(", ");
     return `${names}${agents.length > 3 ? ` and ${agents.length - 3} more` : ""} ${agents.length === 1 ? "is" : "are"} working in this checkout.`;
   }
 
@@ -169,6 +169,7 @@ export class Git {
 
   go(request, state) {
     const { root } = state;
+    if (isOffline(store.getState())) return void toast("Deckhand is not connected", "warning");
     if (!this.isHere(root)) return void toast(`This was about ${baseName(root)}, which is not on screen any more: nothing was done`, "info");
     if (this.running.has(root)) return void toast("Git is still at work here", "info");
     const [on] = DOES[request.do];
@@ -177,7 +178,7 @@ export class Git {
     try {
       own = git(request);
     } catch (error) {
-      return void toast(String(/** @type {any} */ (error)?.message ?? error), "danger");
+      return void toast(String(error instanceof Error ? error.message : error), "danger");
     }
     this.running.set(root, doing);
     this.cx.notify();
@@ -260,7 +261,7 @@ export class Git {
       ...(none ? [{ id: "none", label: none, section, disabled: true, on() {}, ...(state.remotes.length === 0 && { detail: "Add one in a terminal: git remote add origin <address>" }) }] : []),
       ...(state.doing ? [this.abortItem(state, section)] : []),
       ...ways,
-      { id: "terminal", label: "Open a terminal", detail: "For anything else", section, disabled: !sessionHere(store.getState()), on: () => this.terminal(state.root) },
+      { id: "terminal", label: "Open a terminal", detail: "For anything else", section, disabled: !can("shell.open") || !sessionHere(store.getState()), on: () => this.terminal(state.root) },
     ];
     offer(this.menu, this.items);
   }
@@ -278,8 +279,8 @@ export class Git {
   }
 
   terminal(cwd) {
-    const { desk } = store.getState();
-    void this.ide.send({ type: "new_shell_tab", session: desk.current_session, cwd });
+    const state = store.getState();
+    if (sessionHere(state)) void this.ide.send({ type: "shell.open", session: state.views.desk.session, folder: cwd });
   }
 
   // ---- branches ----
@@ -342,7 +343,7 @@ export class Git {
 
   // ---- drawing ----
 
-  /** Beside the branch: how far it is from the other side, and the next step. @returns {any[]} */
+  /** Beside the branch: how far it is from the other side, and the next step. @returns {import("gpui-kit").Element[]} */
   bar() {
     const { state } = this;
     if (!state) return [];
@@ -354,6 +355,7 @@ export class Git {
         ...(doing.net ? [IconButton.new("git-stop", "close", `Stop ${doing.on.toLowerCase()}`).size("sm").variant("ghost").on_click(() => void git({ do: "stop", root: state.root }))] : []),
       ];
     }
+    if (isOffline(store.getState())) return [];
     const [next] = this.waysOf(state);
     const far = distance(state, next?.way);
     const more = IconButton.new("git-more", "ellipsis", "Fetch, pull or push").size("sm").variant("ghost").on_click(() => this.openMenu());
@@ -371,7 +373,7 @@ export class Git {
     return Button.new("git-next").label(next.count > 0 ? `${label} ${next.count}` : label).icon(icon).tooltip(next.tip).size("sm").variant("secondary").on_click(go);
   }
 
-  /** Under the title while git is in the middle of something. @returns {any[]} */
+  /** Under the title while git is in the middle of something. @returns {import("gpui-kit").Element[]} */
   notice() {
     const { state } = this;
     if (!state?.doing) return [];

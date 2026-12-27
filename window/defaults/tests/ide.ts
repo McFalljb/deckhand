@@ -2,45 +2,15 @@
 // what it is told. Every command they send is held to the core's own list as it is sent. The real runtime
 // loads them in `cargo test -p deckhand-shell -- check` and `deckhand check`.
 
-import { expect, test } from "bun:test";
+import { standIn, LATER } from "./core";
+import type { CommandName, Views, ChangeRow, WorktreeRow, SessionRow, TabRow } from "../../../schema/v2/protocol.gen.js";
 import { readdirSync, readFileSync } from "node:fs";
 import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
-import { unmoved } from "./unmoved";
-
-export const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
-export const { applyViewDelta, applyViewFull, store } = unmoved(lib);
+let connection = await standIn();
+export let { store, core } = connection;
 export const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
-export const DECKHAND = read("types/deckhand.d.ts") + read("tests/unmoved_types.d.ts");
-export const PROTOCOL = read("../../docs/PROTOCOL.md");
-export const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/explorer.js", "ide/ops.js", "ide/checkouts.js", "ide/git.js", "ide/git_model.js", "ide/history.js", "ide/search.js", "ide/outline.js", "ide/open.js"];
-
-// ---- the core's commands ----
-
-export const COMMANDS = new Map(
-  [...DECKHAND.matchAll(/^    "([\w.]+)": \{(.*)\};$/gm)].map(([, type, fields]) => [type, [...fields.matchAll(/"(\w+)"(\??):/g)].map(([, name, optional]) => ({ name, optional: optional === "?" }))]),
-);
-/** What the core has beyond the released schema the types are made from; docs/PROTOCOL.md has to say so. */
-export const SINCE: Record<string, string[]> = {
-  changes_stage: ["status"],
-  changes_unstage: ["status"],
-  changes_discard: ["status"],
-  new_claude_session: ["harness"],
-};
-
-/** The window's own (provider.rs), which are no commands of the core's. */
-export const OWN: Record<string, string[]> = { save_and_rename: ["from", "to"], harness_install: ["item", "command"] };
-
-export function assertCommand({ type, ...args }: any) {
-  if (OWN[type]) return expect(Object.keys(args)).toEqual(OWN[type]);
-  const known = COMMANDS.get(type);
-  if (!known && !SINCE[type]) throw new Error(`the core has no command ${type}`);
-  const fields = [...(known ?? []).map((one) => one.name), ...(SINCE[type] ?? [])];
-  for (const [name, value] of Object.entries(args)) {
-    if (!fields.includes(name)) throw new Error(`${type} takes no ${name}`);
-    if (value === undefined || Number.isNaN(value)) throw new Error(`${type} was sent ${name}: ${value}`);
-  }
-  for (const { name, optional } of known ?? []) if (!optional && !(name in args)) throw new Error(`${type} needs ${name}`);
-}
+export const SCRIPTS = readdirSync(`${ROOT}panels/ide`).filter((name) => name.endsWith(".js")).map((name) => `ide/${name}`);
+export const COMMANDS = [...read("../../schema/v2/protocol.gen.ts").matchAll(/^  "([\w.]+)": \{ arguments:/gm)].map(([, name]) => name);
 
 // ---- the window ----
 
@@ -82,7 +52,7 @@ export let layers: any[] = [];
 export function state(kind: string, args: any[]) {
   const heard: Record<string, ((event: any, cx: any) => void)[]> = {};
   const self: any = {
-    kind, args, shown: false, dirty: false, items: [] as any[], options: [] as any[], focused: 0, on_close: undefined,
+    kind, args, shown: false, dirty: false, items: [], options: [], focused: 0, on_close: undefined,
     current: kind === "SelectState" ? null : (args[1] ?? ""),
     value: () => self.current,
     set_value(value: string) {
@@ -185,6 +155,7 @@ export const stopClock = () => void (Date.now = () => now);
 export const goOnClock = () => void (Date.now = clock);
 /** Lets the time go by: what is due in it runs then. */
 export async function pass(ms: number) {
+  await settle();
   for (const until = now + ms; ; ) {
     const [next] = [...timers].filter((run) => dues.get(run)! <= until).sort((a, b) => dues.get(a)! - dues.get(b)!);
     now = next ? Math.max(now, dues.get(next)!) : until;
@@ -235,31 +206,6 @@ export const toasts: any[][] = [];
 export let answers: Record<string, (request: any) => any> = {};
 export const setUi = (partial: any) => store.setState((s: any) => ({ ui: Object.fromEntries(Object.entries({ ...s.ui, ...partial }).filter(([, value]) => value != null)) }));
 
-/** Every `watch()` of the view on test. As the window's, each keeps its value and hears of every change, on screen or not. */
-export let watching: { select: (state: any) => any; equality: (a: any, b: any) => boolean; value: any }[] = [];
-export let redraws = 0;
-export let telling = false;
-store.subscribe((state) => {
-  // the watches after it would hear of the changes in the wrong order
-  if (telling) throw new Error("the store is changed from within a watch");
-  telling = true;
-  try {
-    for (const one of watching) {
-      const next = one.select(state);
-      if (one.equality(one.value, next)) continue;
-      one.value = next;
-      redraws++;
-    }
-  } finally {
-    telling = false;
-  }
-});
-export function watch(select: any, equality = Object.is) {
-  const one = { select, equality, value: select(store.getState()) };
-  watching.push(one);
-  return { get value() { return one.value; } };
-}
-
 /** What the Mac's folder chooser is answered with. */
 export let chosen: string | null = null;
 /** The files on the clipboard. */
@@ -291,7 +237,7 @@ export function follow(all: Look[], request: any) {
 export let replaces: Look[] = [];
 export const WINDOW = {
   replace: (request: any) => follow(replaces, request),
-  store,
+  get store() { return store; },
   copyFiles: (paths: string[]) => void (board = [...paths]),
   copiedFiles: async () => board,
   fileStamps: async (paths: string[]) => paths.map((path) => stamps(path)),
@@ -300,18 +246,14 @@ export const WINDOW = {
   git: (request: any) => follow(gits, request),
   pickFolder: async () => chosen,
   Surface: { new: (...args: any[]) => element("Surface", args) },
-  watch,
+  get watch() { return connection.deckhand.watch; },
   run: (id: string) => void ran.push(id),
   toast: (...args: any[]) => void toasts.push(args),
-  async command(request: any) {
-    assertCommand(request);
-    sent.push(request);
-    return answers[request.type]?.(request) ?? { ok: true };
-  },
+  get command() { return dispatch; },
 };
 
 export const [{ default: Ide }, { changeGroups, folderOf, repoRoot, uncommitted }, { Ops }, { pathsToType }] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: WINDOW, "../../lib/store.js": lib },
+  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: WINDOW },
   "panels/ide/main.js", "panels/ide/model.js", "panels/ide/ops.js", "lib/paths.js",
 );
 
@@ -324,7 +266,8 @@ export const row = (label: string) => named("Row").find((one) => last(one, "labe
 export const titles = () => named("EmptyState").map((one) => one.args[0]);
 /** Lets everything that was sent be answered, and what follows from it be drawn. */
 export async function settle() {
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 3; i++) {
+    await connection.settle();
     view.render(cx);
     await new Promise((done) => setImmediate(done));
   }
@@ -344,57 +287,73 @@ export function mountedOnce() {
 // ---- a desk ----
 
 export const REPO = "/work/deckhand";
-export const PROJECT = { id: 1, display: "deckhand", machine: 0, missing: false, hidden: false, group: "projects", cwd: REPO };
-export const HARNESSES = [
-  { id: "pi", name: "pi", installed: true, pending: false, state: "ok", version: "1.2.0" },
-  { id: "claude", name: "Claude Code", installed: true, pending: false, state: "too_old", version: "2.0" },
-  { id: "codex", name: "Codex", installed: false, pending: false, state: "missing", version: "" },
-  { id: "agy", name: "Antigravity", installed: true, pending: false, state: "ok", version: "1.5.25" },
-  { id: "copilot", name: "Copilot", installed: false, pending: true, state: "unchecked", version: "" },
+const mark = { mark: "quiet", unseen: false, missing: false, hidden: false } as const;
+export const PROJECT = { project: "prj_1", name: "deckhand", folder: REPO, branch: "main", repository: true, temporary: false, ...mark } as const;
+export const SESSIONS: SessionRow[] = [
+  { session: "ses_7", project: "prj_1", title: "Port the renderer", used: 9, main: "tab_70", active: "tab_70", tabs: ["tab_70", "tab_30", "tab_41", "tab_42"], placement: "host", created: 1, unsent_comments: 0, ...mark },
+  { session: "ses_8", project: "prj_1", title: "Fix the handshake", used: 5, main: "tab_80", active: "tab_80", tabs: ["tab_80"], placement: "host", created: 2, unsent_comments: 0, ...mark },
+  { session: "ses_2", title: "Atlas", used: 99, active: "tab_20", tabs: ["tab_20"], placement: "host", created: 3, unsent_comments: 0, ...mark },
 ];
-export const SESSIONS = [
-  { id: 7, project: 1, title: "Port the renderer", agent: "pi", home: false, shown_at: 9, active_tab: 70, pi_session_id: "pi-7" },
-  { id: 8, project: 1, title: "Fix the handshake", agent: "claude", harness: "codex", home: false, shown_at: 5, active_tab: 80, pi_session_id: "cl-8" },
-  { id: 2, project: 0, title: "Atlas", agent: "pi", home: true, shown_at: 99, active_tab: 20 },
-];
-export const VISIBLE = [
-  { path: REPO, rel: "", name: "deckhand", dir: true, expanded: true },
-  { path: `${REPO}/src`, rel: "src", name: "src", dir: true, expanded: false },
-  { path: `${REPO}/README.md`, rel: "README.md", name: "README.md" },
-  { path: `${REPO}/out.log`, rel: "out.log", name: "out.log", ignored: true },
-];
-export const CHANGED = [
-  { path: "src/a.rs", status: "M", scope: "uncommitted", staged: true, unstaged: true, binary: false, additions: 3, deletions: 1 },
-  { path: "src/gone.rs", status: "D", scope: "uncommitted", staged: false, unstaged: true, binary: false, additions: 0, deletions: 8 },
-  { path: "new.md", status: "untracked", scope: "uncommitted", staged: false, unstaged: true, untracked: true, binary: false, additions: 9, deletions: 0 },
-  { path: "old.rs", status: "A", scope: "committed", staged: false, unstaged: false, binary: false, additions: 1, deletions: 0 },
-];
-export const FILES = {
-  filter: "", hide_ignored: false, root: REPO, page: 0, pages: 1, visible: VISIBLE, entries: [], search_results: [],
-  worktrees: [{ path: REPO, branch: "main", current: true }],
-  changes: { repos: [{ tab_id: 30, root: REPO }], selected: 30, root: REPO, loading: false, error: "", files: CHANGED },
-};
+export const sessions = (rows: SessionRow[]) => Object.fromEntries(rows.map((row) => [row.session, row]));
+export const tree = (path: string, branch = "main", git = {}, more = {}): WorktreeRow => ({ path, main: path === REPO, can_remove: false, git: { branch, bare: false, detached: false, locked: false, missing: false, forgettable: false, ...git }, ...more });
+export const change = (path: string, state: ChangeRow["file"]["state"] = "modified", more: Partial<ChangeRow> = {}): ChangeRow => ({ file: { path, state }, scope: "uncommitted", staged: "none", binary: false, credential: false, ...more });
+export const CHANGED = [change("src/a.rs", "modified", { staged: "partly", added: 3, removed: 1 }), change("src/gone.rs", "deleted", { added: 0, removed: 8 }), change("new.md", "untracked", { added: 9, removed: 0 }), change("old.rs", "added", { scope: "committed", added: 1, removed: 0 })];
+export const FILES = { filter: "", hide_ignored: false, root: REPO, page: 0, tree: { rows: [], pages: 1, loading: false }, expanded: [], outline: [], checkouts: [tree(REPO)], changes: CHANGED, loading: false };
+const tab = (tab: TabRow["tab"], shows: TabRow["shows"]): TabRow => ({ tab, session: "ses_7", title: tab, mark: "quiet", unseen: false, placement: "host", preview: false, pinned: false, shows });
+export const changesTab = (root: string) => tab("tab_30", { kind: "changes", root });
 export const VIEWS = {
-  workspaces: { selected: 1, items: [PROJECT], recent_folders: [] },
-  sessions: { current: 7, open: SESSIONS },
-  desk: { left_tab: "files", session_project: 1, current_session: 7 },
-  navigation: { focus_widget: "" },
-  settings: { last_harness: "claude", harnesses: HARNESSES },
-  files: FILES,
-  docs: { items: [{ tab: 41, kind: "editor", name: "lib.rs", dirty: true }, { tab: 30, kind: "changes", name: "" }] },
+  projects: { prj_1: PROJECT }, sessions: sessions(SESSIONS),
+  desk: { left_tab: "files", project: "prj_1", session: "ses_7", tab: "tab_30", atlas_open: false },
+  tabs: { tab_30: changesTab(REPO), tab_70: tab("tab_70", { kind: "agent", agent: "agt_1" }), tab_41: tab("tab_41", { kind: "doc", path: `${REPO}/src/deep/b.rs`, view: "editor" }), tab_42: tab("tab_42", { kind: "doc", path: `${REPO}/a.md`, view: "page" }) },
+  atlas: { name: "Atlas", session: "ses_2", open: false, mark: "quiet", unread: 0, proposals: [], memory_indexing: false },
+  start: { everywhere: [{ harness: "pi", name: "pi", state: "ready" }, { harness: "claude", name: "Claude Code", state: "ready" }, { harness: "codex", name: "Codex", state: "missing" }], projects: [] },
+  file_tree: FILES, actions: { can: COMMANDS },
+} satisfies Views;
+export const NOTHING = { projects: {}, file_tree: null, tabs: {}, desk: { left_tab: "files", atlas_open: false }, sessions: {} } satisfies Views;
+export const panes = (ids: number[][], focused = 1) => {
+  const files = { focused: `pane_${focused}`, nodes: ids.map((tabs, i) => ({ kind: "pane", pane: `pane_${i + 1}`, tabs: tabs.map((n) => `tab_${n}`) })) };
+  return { ses_7: { main: { focused: "pane_9", nodes: [{ kind: "pane", pane: "pane_9", tabs: ["tab_70"] }] }, files } };
 };
-export const NOTHING = { workspaces: { items: [], recent_folders: [] }, files: { worktrees: [], changes: { repos: [], selected: 0, files: [] } }, desk: { left_tab: "files" }, sessions: { open: [] } };
 
-export let rev = 1;
-export const show = (views: any) => applyViewDelta({ type: "view.delta", rev: ++rev, views } as any);
-export const start = (View: any, ui: any = {}, views: any = VIEWS) => {
-  [watching, layers, ticks] = [[], [], []];
-  store.setState({ rev: null, ui: {} } as any);
-  if (views) applyViewFull({ type: "view.full", rev: ++rev, views } as any);
+// A delayed test reply holds the engine request; even these pass through schema validation.
+const defaults: typeof answers = {
+  "file.list": ({ path }) => ({ path, git_pending: false, entries: [] }),
+  "file.open": () => ({ tab: "tab_41", session: "ses_7" }), "changes.open": () => ({ tab: "tab_31", session: "ses_7" }), "changes.diff_file": () => ({ tab: "tab_32", session: "ses_7" }),
+  "changes.list": ({ path }) => ({ root: path, files: [], truncated: false, loading: false }),
+  "file.create_folder": ({ path }) => ({ path }), "file.create": ({ path }) => ({ path }),
+  "shell.open": () => ({ tab: "tab_99", session: "ses_7" }), "worktree.session": () => ({ session: "ses_99" }), "pane.split": () => ({ pane: "pane_3" }),
+};
+const dispatch = (request: Parameters<typeof connection.deckhand.command>[0] | { type: "save_and_rename"; from: string; to: string }) => {
+  sent.push(request);
+  if (request.type === "save_and_rename") return Promise.resolve(answers.save_and_rename(request));
+  return connection.deckhand.command(request);
+};
+export const show = (views: Views) => core.show(views);
+export const start = async (View: typeof Ide, ui = {}, views: Views = VIEWS) => {
+  [layers, ticks] = [[], []];
+  connection = await standIn({ views });
+  ({ store, core } = connection);
+  const here = core;
+  for (const type of COMMANDS as CommandName[]) here.on(type, (args) => {
+    const reply = (answers[type] ?? defaults[type])?.(args) ?? {};
+    if (!(reply instanceof Promise)) return reply;
+    const previous = here.runningAll(type);
+    queueMicrotask(() => {
+      const id = here.runningAll(type).find((id) => !previous.includes(id))!;
+      void reply.then((said) => here.finish(id, said));
+    });
+    return LATER;
+  });
   setUi(ui);
   view = new View();
   view.init(undefined, cx);
 };
+
+// For tests driving Ops directly, let the engine clock run to the end of each command.
+export async function done<T>(pending: Promise<T>) {
+  await connection.settle();
+  return pending;
+}
 
 export const begin = () => {
   sent.length = ran.length = toasts.length = 0;
@@ -421,6 +380,5 @@ export const rig = {
   set keyboard(value: typeof keyboard) { keyboard = value; },
   set notified(value: typeof notified) { notified = value; },
   set now(value: typeof now) { now = value; },
-  set redraws(value: typeof redraws) { redraws = value; },
   set stamps(value: typeof stamps) { stamps = value; },
 };

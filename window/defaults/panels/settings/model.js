@@ -2,6 +2,9 @@
 // people read. The values are the core's (`Settings` and `SettingsView` of the protocol). What a setting is called and where
 // it is stands here, once.
 
+/** @param {import("../../lib/store.js").DeckhandState} state */
+export const isOffline = ({ ui }) => (/** @type {{ state: string } | undefined} */ (ui?.core)?.state ?? "connected") !== "connected";
+
 /** @typedef {import("../../lib/protocol.gen.js").SettingsView} SettingsView */
 /** @typedef {import("../../lib/store.js").PanelViews} Views */
 
@@ -389,15 +392,18 @@ export const targetOf = (s) => (focused(s) ? WIDGETS[widgetOf(s)] || focusOf(s).
 /**
  * What Settings shows of the core's. `offline`: these are the last ones, and nothing can be sent. (Before the window has
  * said how its link is, there are no views either.)
- * @param {{ ui?: { readonly [field: string]: unknown }, views: Views }} s
+ * @param {import("../../lib/store.js").DeckhandState} s
  */
-export const viewsOf = ({ ui, views: { settings, status, jobs, atlas, navigation, desk, tools, projects, start, usage, workspaces, plugins, library, actions, docs } }) => ({ offline: (/** @type {{ state: string } | undefined} */ (ui?.core)?.state ?? "connected") !== "connected", settings, status, jobs, atlas, navigation, desk, tools, projects, start, usage, workspaces, plugins, library, actions, docs });
+export const viewsOf = (s) => {
+  const { settings, status, jobs, atlas, navigation, desk, tools, projects, start, usage, workspaces, plugins, library, actions, docs } = s.views;
+  return { offline: isOffline(s), settings, status, jobs, atlas, navigation, desk, tools, projects, start, usage, workspaces, plugins, library, actions, docs };
+};
 
 /** Whether nothing may be changed now: there is no link, or a change is under way and what is shown may be from before it. @param {{ views: { offline?: boolean }, sending: number }} v */
 export const held = (v) => v.views.offline === true || v.sending > 0;
 
 /** Whether this may be sent now: nothing is held, and the core takes it from this window. @param {{ views: { offline?: boolean, actions?: Views["actions"] }, sending: number }} v @param {string} type */
-export const able = (v, type) => !held(v) && (v.views.actions?.can.includes(type) ?? true);
+export const able = (v, type) => !held(v) && v.views.actions?.can.includes(type) === true;
 
 /** Why nothing can be changed, in words; "" when it can. @param {{ views: Partial<ReturnType<typeof viewsOf>> }} v @param {import("../../lib/protocol.gen.js").CommandName} type */
 export function barred({ views: { offline, actions } }, type, what = "Tools") {

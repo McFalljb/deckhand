@@ -413,7 +413,7 @@ function toolPage(v, kind, entry) {
       .variant("ghost")
       .disabled(held(v) || !command)
       .when(why !== "", (it) => it.tooltip(why))
-      .on_click((_, cx) => void v.sweep(cx, () => everywhere(v, row.tool, set).command));
+      .on_click((_, cx) => void v.sweep(cx, row.tool, () => everywhere(v, row.tool, set).command));
   };
   return detail(
     bar(v, { icon: KINDS[kind][2], title: entry.name, about: entry.about }, IconButton.new("tool-more", "ellipsis", "Edit, and why it is on or off").selected(v.unfolded === "about").on_click((_, cx) => void v.unfold("about", cx))),
@@ -497,7 +497,7 @@ function placeCards(v, place, kind, list, can) {
 /** Whether agents leave out what they find by themselves, here or by default. (The core has none for Chats: they go by the default.) @param {Settings} v @param {Place} place */
 function policy(v, { id }) {
   const now = v.kit?.managed_only;
-  if (!now) return null;
+  if (!now) return v.sought === "tools-policy" ? spot("tools-policy", note("Only what Deckhand assigns · Not read yet")) : null;
   const place = toPlace(id);
   const can = v.may("library.tool_policy");
   const set = (/** @type {Context} */ cx, /** @type {Inherited} */ managed_only) => "chats" in place || (can && v.do(cx, { type: "library.tool_policy", managed_only, place }));

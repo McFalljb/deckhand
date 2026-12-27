@@ -1,5 +1,6 @@
 // Settings: the harnesses, a project, Atlas and its jobs. (What draws them: settings_core.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
+import type { AgentRuleListReply, ToolsReply } from "../../../schema/v2/protocol.gen.js";
 import { all, type Drawn, last, STATES } from "./load";
 import { changes as asked, copied, core, cx, draw, escape, field, fill, focus, focuses, LATER, model, named, open, own, press, ran, refuse, SEEN, sent, settle, setUi, show, start, store, sure, SWITCHES, toasts, view } from "./settings_core";
 const { index, placeFor, readLimit, TABS } = model;
@@ -22,19 +23,19 @@ let rules: object[] = [];
 async function begin(views: object = {}, more: object[] = [RULE]) {
   rules = more;
   await start({ start: START, settings: SETTINGS, tools: TOOLS, usage: { rows: [{ harness: "claude", state: { kind: "read" }, refreshing: false, limit_reached: false, plan: "Max" }], roles: [] }, ...views });
-  core.on("agent.rule.list", () => ({ rules }) as any);
+  core.on("agent.rule.list", () => ({ rules }) as AgentRuleListReply);
   core.on("agent.rule.set", () => ({ rule: "rule_2", pending: false }));
   core.on("agent.start", () => ({ agent: "agt_1" }));
   core.on("agent.account.add", () => ({ account: "X" }));
   core.on("agent.restart", () => ({ now: [], once_idle: [], cant: [] }));
   core.on("agent.configure_reset", () => ({ change: "chg_2" }));
   core.on("file.open", () => ({ tab: "tab_1", session: "ses_1" }));
-  core.on("library.tools", () => ({ tools: ["on", "inherit"].map((here, i) => ({ tool: `t${i}`, name: "t", kind: "skills", on: true, managed: true, locked: false, state: "loaded", everywhere: "on", here, applies: "live" })), managed_only: TOOLS.managed_only }) as any);
+  core.on("library.tools", () => ({ tools: ["on", "inherit"].map((here, i) => ({ tool: `t${i}`, name: "t", kind: "skills", on: true, managed: true, locked: false, state: "loaded", everywhere: "on", here, applies: "live" })), managed_only: TOOLS.managed_only }) as ToolsReply);
 }
 beforeEach(() => begin());
 
 /** What was sent, but for what the pages read. */
-const changes = () => asked().filter(({ type }) => !["library.tools", "agent.rule.list", "catalog_list"].includes(type));
+const changes = () => asked().filter(({ type }) => !["library.tools", "agent.rule.list"].includes(type));
 /** The settings, with these choices of the harnesses. */
 const choosing = (...choices: object[]) => show({ settings: { choices } });
 const configure = (harness: string, set: object, place: object = { default: true }) => ({ type: "agent.configure", harness, set, place });
@@ -331,7 +332,7 @@ describe("what is changed", () => {
     await open("project");
     expect(ids().filter((id) => id.startsWith("project-start-"))).toEqual(["claude", "pi", "codex", "agy"].map((id) => `project-start-${id}-go`));
     // and it goes with the session
-    show({ sessions: { ses_1: { ...(SEEN.sessions as any).ses_1, project: "prj_2" } } });
+    show({ sessions: { ses_1: { ...SEEN.sessions!.ses_1, project: "prj_2" } } });
     await settle();
     expect(sent.at(-1)).toEqual({ type: "library.tools", place: { project: "prj_2" } });
     show({ desk: { session: undefined, project: undefined } });
@@ -414,7 +415,7 @@ describe("what is worked out", () => {
     ] as const) {
       show({ start: { everywhere: [ready("claude", row)] } });
       await open("harnesses/claude");
-      expect([pills()[1], steps()]).toEqual([state, left as any]);
+      expect([pills()[1], steps()]).toEqual([state, left]);
     }
     show({ start: START, settings: { accounts: [{ ...accounts("claude")[0], signed_in: false }] } });
     await open("harnesses/claude");

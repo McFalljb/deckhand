@@ -3,7 +3,7 @@
 // of other machines may draw their panels here.
 
 import { command, toast } from "deckhand";
-import { able, facts, lacking, when } from "./model.js";
+import { able, facts, lacking, went, when, whyNot } from "./model.js";
 import { beside, button, group, pill, row, said } from "./parts.js";
 
 /** @typedef {import("./main.js").default} Settings */
@@ -69,11 +69,12 @@ function review(v, cx, { machine, plugin, package: hash }) {
   if (!able(v, "plugin.revoke_remote_panel")) return;
   v.sending += 1;
   cx.notify();
-  const asked = command(/** @type {import("deckhand").Command} */ (/** @type {unknown} */ ({ type: "review_remote_panel", machine, plugin, package: hash })));
+  const prompt = /** @type {(request: Panel & { type: "review_remote_panel" }) => Promise<import("../../lib/store.js").Ended>} */ (/** @type {unknown} */ (command));
+  const asked = prompt({ type: "review_remote_panel", machine, plugin, package: hash });
   cx.spawn(async (cx) => {
     const ended = await asked;
     v.sending -= 1;
-    if (!ended.ok) toast(ended.error || "Deckhand could not ask that", "danger");
+    if (!went(ended)) toast(whyNot(ended) || "Deckhand could not ask that", ended.end === "unknown" ? "warning" : "danger");
     cx.notify();
   });
 }

@@ -1,7 +1,7 @@
 // Settings: the Tool Library, the instructions and the project setups. (What draws them: settings_core.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import type { Inherited, InstructionRow, PlacedChoice, ToolPlace, ToolRule } from "../../../schema/v2/protocol.gen.js";
+import type { AdoptReply, AdoptionsReply, AgentProfileListReply, InstructionPlanReply, TemplateReply, ToolsReply, Inherited, InstructionRow, PlacedChoice, ToolPlace, ToolRule } from "../../../schema/v2/protocol.gen.js";
 import { all, type Drawn, last, ROOT, STATES } from "./load";
 import { changes as asked, copied, core, cx, draw, escape, field, fill, focus, LATER, model, named, old, open, press, refuse, SEEN, sent, settle, setUi, show, start, sure, toasts, view } from "./settings_core";
 const { TABS, index } = model;
@@ -21,7 +21,7 @@ const TOOLS = (): Tool[] => [
 ];
 let tools: Tool[], unread: string[], managed: Record<string, Inherited>, changed: number, files: InstructionRow[], backups: object[], profiles: object[];
 const there = ({ on, why = "global", at = {} }: Tool, id: string): There => (id === "default" ? { on, why } : at[id] ?? { on, why });
-const everywhere = () => ["default", "chats", ...Object.keys((core as any).shown?.projects ?? {}), ...places];
+const everywhere = () => ["default", "chats", ...places];
 let places: string[];
 /** What the core says of its tools in a place, and with `compare` in every one but those that it can't read. */
 const read = ({ place: at = place("default"), compare }: { place?: ToolPlace; compare?: boolean }) => ({
@@ -31,8 +31,8 @@ const read = ({ place: at = place("default"), compare }: { place?: ToolPlace; co
   }),
   managed_only: { everywhere: managed.default === "on", here: managed[key(at)] ?? "inherit", on: (managed[key(at)] ?? managed.default) === "on" },
   ...(compare && { compare: tools.flatMap((one) => everywhere().filter((id) => !unread.includes(id)).map((id) => ({ tool: one.tool, place: place(id), ...there(one, id) }))) }),
-}) as any;
-const change = () => ((changed += 1), show({ atlas: { last_change: `chg_${changed}` } }), { change: `chg_${changed}` }) as any;
+}) as ToolsReply;
+const change = (): { change: `chg_${number}` } => ((changed += 1), show({ atlas: { last_change: `chg_${changed}` } }), { change: `chg_${changed}` });
 function activate(choices: readonly PlacedChoice[]) {
   for (const { tool, set, place } of choices) {
     const [one, id] = [tools.find((it) => it.tool === tool)!, key(place)];
@@ -67,19 +67,19 @@ async function begin(views: object = {}) {
   core.on("library.tools", read);
   core.on("library.tool_activate", ({ choices }) => (activate(choices), change()));
   core.on("library.tool_policy", ({ managed_only, place }) => ((managed[key(place)] = managed_only), change()));
-  core.on("agent.profile.list", () => ({ profiles, native: [], templates: [] }) as any);
+  core.on("agent.profile.list", () => ({ profiles, native: [], templates: [] }) as AgentProfileListReply);
   core.on("agent.profile.set", ({ role }) => ({ role, path: `/a/${role}.md`, ...change() }));
   core.on("library.instructions", () => ({ files, native: [] }));
   core.on("library.instructions_set", () => ({ path: "/d/x.md", bytes: 1, ...change() }));
-  core.on("library.instruction_plan", ({ harness }) => ({ plans: [{ ...PLAN, harness }] }) as any);
-  core.on("library.instruction_apply", ({ which }) => ({ plans: [{ ...PLAN, ...which, up_to_date: true }] }) as any);
-  core.on("library.instructions_adopt", ({ digest }) => ({ items: [FOUND], digest: H("e"), done: Boolean(digest) }) as any);
-  core.on("library.adoptions", () => ({ backups }) as any);
-  core.on("library.template_save", ({ template = "tpl_9" }) => ({ template, rev: 4 }) as any);
-  core.on("library.template_apply", ({ template }) => ({ template, rev: 3, links: [{ ...LINK, place: { project: "prj_1" } }] }) as any);
-  core.on("library.template_sync", ({ template }) => ({ template, rev: 3, links: [LINK] }) as any);
+  core.on("library.instruction_plan", ({ harness }) => ({ plans: [{ ...PLAN, harness }] }) as InstructionPlanReply);
+  core.on("library.instruction_apply", ({ which }) => ({ plans: [{ ...PLAN, ...which, up_to_date: true }] }) as InstructionPlanReply);
+  core.on("library.instructions_adopt", ({ digest }) => ({ items: [FOUND], digest: H("e"), done: Boolean(digest) }) as AdoptReply);
+  core.on("library.adoptions", () => ({ backups }) as AdoptionsReply);
+  core.on("library.template_save", ({ template = "tpl_9" }) => ({ template, rev: 4 }));
+  core.on("library.template_apply", ({ template }) => ({ template, rev: 3, links: [{ ...LINK, place: { project: "prj_1" } }] }) as TemplateReply);
+  core.on("library.template_sync", ({ template }) => ({ template, rev: 3, links: [LINK] }) as TemplateReply);
   core.on("library.template_unlink", change);
-  core.on("ledger.undo", ({ what }) => ({ undone: ["change" in what ? what.change : "chg_1"], skipped: [] }) as any);
+  core.on("ledger.undo", ({ what }) => ({ undone: ["change" in what ? what.change : "chg_1"], skipped: [] }));
   core.on("file.open", () => ({ tab: "tab_1", session: "ses_1" }));
   core.on("file.create", ({ path }) => ({ path }));
 }
@@ -200,6 +200,37 @@ describe("who has what", () => {
     core.finish(core.running("library.tools"), read({ compare: true }));
     await settle();
     expect(changes()).toEqual([]);
+  });
+
+  test("a hidden project arriving during the comparison invalidates the press", async () => {
+    await review();
+    core.on("library.tools", () => LATER);
+    await press("everywhere-off");
+    const first = core.running("library.tools");
+    show({ projects: { prj_6: { ...SEEN.projects!.prj_1, project: "prj_6", name: "Six", hidden: true } } });
+    await settle();
+    places.push("prj_6");
+    const next = core.runningAll("library.tools").find((id) => id !== first)!;
+    core.finish(next, read({ compare: true }));
+    await settle();
+    core.finish(first, read({ compare: true }));
+    await settle();
+    expect(changes()).toEqual([]);
+    expect(toasts.at(-1)?.[0]).toContain("Six");
+    core.on("library.tools", read);
+    await press("everywhere-off");
+    expect(changes()).toEqual([set(["default", "skill:review", "off"])]);
+  });
+
+  test("a changed source with the same bulk command still needs another press", async () => {
+    await review();
+    tools[1].at!.chats = { on: false, why: "template" };
+    await press("everywhere-off");
+    expect(changes()).toEqual([]);
+    expect(texts()).toContain("From its setup");
+    expect(toasts.at(-1)?.[0]).toContain("Chats");
+    await press("everywhere-off");
+    expect(changes()).toEqual([set(["default", "skill:review", "off"])]);
   });
 
   test("while one change is under way there is no other, and a refusal leaves the switch as it was", async () => {
@@ -485,12 +516,12 @@ describe("the instructions", () => {
     expect(pills()).toContain("Changed since written");
     await press("instructions-agy-write");
     expect([toasts, pills().includes("Written")]).toEqual([[["Written", "success"]], true]);
-    core.on("library.instruction_apply", () => ({ plans: [{ ...PLAN, ...about, failed: "read-only disk" }] }) as any);
+    core.on("library.instruction_apply", () => ({ plans: [{ ...PLAN, ...about, failed: "read-only disk" }] }) as InstructionPlanReply);
     await press("instructions-agy-write");
     core.on("library.instruction_apply", () => ({ plans: [] }));
     await press("instructions-agy-write");
     await press("instructions-agy-plan");
-    core.on("ledger.undo", () => ({ undone: [], skipped: ["chg_77"] }) as any);
+    core.on("ledger.undo", () => ({ undone: [], skipped: ["chg_77"] }));
     await press("instructions-agy-undo");
     expect(toasts.slice(1)).toEqual([["read-only disk", "danger"], ["The file could not be written", "danger"], ["Nothing was undone: it was changed again since.", "warning"]]);
     const [plan, write] = [{ type: "library.instruction_plan", ...about, project: "prj_1" }, { type: "library.instruction_apply", which: about, place: { project: "prj_1" } }];
@@ -510,18 +541,18 @@ describe("the instructions", () => {
     await press("instructions-pi-plan");
     await press("instructions-claude-plan");
     const [first, second] = core.runningAll("library.instruction_plan");
-    core.finish(second, { plans: [PLAN] } as any);
-    core.finish(first, { plans: [{ ...PLAN, harness: "pi" }] } as any);
+    core.finish(second, { plans: [PLAN] } as InstructionPlanReply);
+    core.finish(first, { plans: [{ ...PLAN, harness: "pi" }] } as InstructionPlanReply);
     await settle();
     expect(view.planned.harness).toBe("claude");
     const stale = ["instructions-claude-write", "instructions-native-0-global"].map((id) => last(one(id), "on_click"));
     for (const leave of [() => press("instructions-claude-hide"), () => onScreen("prj_2"), escape]) {
       await press("instructions-pi-plan");
       await leave();
-      core.finish(core.running("library.instruction_plan"), { plans: [{ ...PLAN, harness: "pi" }] } as any);
+      core.finish(core.running("library.instruction_plan"), { plans: [{ ...PLAN, harness: "pi" }] } as InstructionPlanReply);
       await settle();
       expect(view.planned).toBeNull();
-      if (leave !== escape) (await onScreen("prj_1"), await press("instructions-claude-plan"), core.finish(core.running("library.instruction_plan"), { plans: [PLAN] } as any), await settle());
+      if (leave !== escape) (await onScreen("prj_1"), await press("instructions-claude-plan"), core.finish(core.running("library.instruction_plan"), { plans: [PLAN] } as InstructionPlanReply), await settle());
     }
     // nor is anything written or copied from it once another project is on screen (before click, during preview, or on submit)
     await open("instructions");
@@ -532,18 +563,18 @@ describe("the instructions", () => {
     expect([changes(), toasts]).toEqual([[], Array(2).fill(["Another project is on screen now: look at what its agents get first", "warning"])]);
     // in-flight adopt preview dropped if project switches before reply
     await onScreen("prj_1");
-    core.on("library.instruction_plan", ({ harness }) => ({ plans: [{ ...PLAN, harness }] }) as any);
+    core.on("library.instruction_plan", ({ harness }) => ({ plans: [{ ...PLAN, harness }] }) as InstructionPlanReply);
     await press("instructions-claude-plan");
     core.on("library.instructions_adopt", () => LATER);
     await press("instructions-native-0-global");
     await onScreen("prj_2");
-    core.finish(core.running("library.instructions_adopt"), { items: [FOUND], digest: H("e"), done: false } as any);
+    core.finish(core.running("library.instructions_adopt"), { items: [FOUND], digest: H("e"), done: false } as AdoptReply);
     await settle();
     expect(view.dialog.is_open()).toBe(false);
     // open adopt modal refuses to send if project switches before submit
     await onScreen("prj_1");
     await press("instructions-claude-plan");
-    core.on("library.instructions_adopt", ({ digest }) => ({ items: [FOUND], digest: H("e"), done: Boolean(digest) }) as any);
+    core.on("library.instructions_adopt", ({ digest }) => ({ items: [FOUND], digest: H("e"), done: Boolean(digest) }) as AdoptReply);
     await press("instructions-native-0-global");
     expect(view.dialog.is_open()).toBe(true);
     sent.length = 0;
@@ -566,7 +597,7 @@ describe("the instructions", () => {
     const [everyone, claude] = [{ kind: "everyone" }, { kind: "harness", harness: "claude" }];
     expect(changes().filter(({ type }) => type === "library.instructions_adopt")).toEqual([adopt(everyone), adopt(everyone, { digest: H("e"), archive_source: false, links_too: false }), adopt(claude), adopt(claude, { mode: "replace", digest: H("e"), archive_source: true, links_too: true })]);
     expect(changes().at(-1).type).toBe("library.instruction_plan"); // read again
-    core.on("library.instructions_adopt", () => ({ items: [{ ...FOUND, skipped: "It is a link" }], digest: H("e"), done: false }) as any);
+    core.on("library.instructions_adopt", () => ({ items: [{ ...FOUND, skipped: "It is a link" }], digest: H("e"), done: false }) as AdoptReply);
     await press("instructions-native-0-own");
     expect([view.dialog.is_open(), toasts]).toEqual([false, [["It is a link", "warning"]]]);
     // the originals: a skill's isn't here, nor one that is back already

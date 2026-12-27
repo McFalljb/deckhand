@@ -2,10 +2,10 @@
 // done to files is in ops.js, what there is to show in tree.js.
 
 import { Button, ConfirmModal, ContextMenu, EmptyState, FormModal, IconButton, Input, InputState, MenuState, OverlayState, Row, SearchInput, Stack, Text, TreeList, TreeRow, TreeState } from "deckhand-ui";
-import { copiedFiles, copyFiles, setUi, toast } from "deckhand";
-import { store } from "../../lib/store.js";
+import { copiedFiles, copyFiles, setUi, store, toast } from "deckhand";
 import { pathsToType } from "../../lib/paths.js";
-import { isAgent, sessionOf } from "./old_work.js";
+import { went } from "../settings/model.js";
+import { can } from "./send.js";
 import { baseName, fileIcon, fileTab, folderOf, pathProblem, sessionHere, sessionOn, statusByPath, statusMark, withinDir } from "./model.js";
 import { openFile } from "./open.js";
 import { Ops, freeName, placeProblem, placesIn, sameName } from "./ops.js";
@@ -25,21 +25,23 @@ const TOGETHER_MAX = 500;
 /** What the window or its menus would have otherwise. */
 const KEYS = ["cmd-n", "cmd-backspace", "cmd-enter", "cmd-d", "alt-cmd-c", "shift-alt-cmd-c", "cmd-up", "cmd-down"];
 
-/** @typedef {{ id: string, label: string, icon?: string, shortcut?: string, checked?: boolean, disabled?: boolean, danger?: boolean, separated?: boolean, on: (cx: any) => void }} Item */
+/** @typedef {{ id: string, label: string, icon?: string, shortcut?: string, checked?: boolean, disabled?: boolean, danger?: boolean, separated?: boolean, on: (cx: import("gpui-kit").Context) => void }} Item */
 
 /** The agent of the session on screen, if it can be typed to. */
-function agentHere(state) {
-  const tab = (state.tabs?.items ?? []).find((one) => one.id === state.tabs?.main_tab);
-  return sessionHere(state) && isAgent(tab) && tab.status !== "exited" ? tab : null;
+function agentHere(/** @type {import("../../lib/store.js").DeckhandState} */ state) {
+  const { sessions, tabs, agents } = state.views;
+  const tab = tabs?.[sessions?.[sessionOn(state)]?.main];
+  return sessionHere(state) && tab?.shows.kind === "agent" && tab.mark !== "exited" && agents?.[tab.shows.agent]?.activity.state !== "exited" ? tab : null;
 }
 
 const plural = (count, one) => (count === 1 ? one : `${count} items`);
 
+/** @typedef {import("../../lib/store.js").Ended<"file.move">} Move */
 export class Explorer {
   /**
    * In the view's `init`.
-   * @param {any} cx one that is good across an `await`
-   * @param {{ send: (request: any) => Promise<any>, root: () => string, repo: () => string, changed: () => any[], ask: () => void }} ide
+   * @param {import("gpui-kit").AsyncContext} cx one that is good across an `await`
+   * @param {{ send: typeof import("./send.js").send, root: () => string, repo: () => string, changed: () => import("../../lib/protocol.gen.js").ChangeRow[], ask: () => void }} ide
    */
   constructor(cx, ide) {
     this.cx = cx;
@@ -72,7 +74,7 @@ export class Explorer {
     /** What was cut, while the clipboard has it. @type {string[]} */
     this.cut = [];
 
-    /** The new file, folder or name being written, in its row: `{ op, base, from, sending, error }`. @type {any} */
+    /** The new file, folder or name being written, in its row: `{ op, base, from, sending, error }`. @type {{ op: string, base: string, from: string, sending: boolean, error: string } | null} */
     this.naming = null;
     this.name = InputState.new("Name");
     this.name.on("change", (_, cx) => {
@@ -86,7 +88,7 @@ export class Explorer {
     /** Names that are taken where files go: the user says what then. */
     this.asking = OverlayState.new("modal");
     this.clash = null;
-    /** Files with unsaved text that are to go elsewhere: `{ files, renames, go, answer }`. @type {any} */
+    /** Files with unsaved text that are to go elsewhere: `{ files, renames, go, answer }`. @type {{ files: string[], renames: boolean, go: () => Promise<Move>, answer: (ended: Promise<Move> | null) => void } | null} */
     this.unsaved = null;
     this.saving = OverlayState.new("modal");
   }
@@ -304,10 +306,9 @@ export class Explorer {
     if (file.dir) return this.unfold(file, !file.expanded);
     // the core has a tab only once its file is read: before that, the second of two clicks would open it again
     if (keep) await this.looking;
-    const own = this.ide.send({ type: "open_file", path: file.path, ...(!keep && { preview: true }) });
+    const own = this.ide.send({ type: "file.open", path: file.path, ...(!keep && { preview: true }) });
     if (!keep) this.looking = own;
-    const { ok } = await own;
-    if (ok && keep) this.list.leave();
+    if (went(await own) && keep) this.list.leave();
   }
 
   /** A folder that stays shut says why. */
@@ -318,11 +319,11 @@ export class Explorer {
 
   /** In the pane beside, or in a new one. */
   async openSide(path) {
-    if ((await openFile(this.ide.send, { path }, true)).ok) this.list.leave();
+    if (went(await openFile(this.ide.send, { path }, true))) this.list.leave();
   }
 
   async openAll(paths) {
-    for (const path of paths) if (!(await this.ide.send({ type: "open_file", path })).ok) return;
+    for (const path of paths) if (!went(await this.ide.send({ type: "file.open", path }))) return;
     this.list.leave();
   }
 
@@ -338,8 +339,9 @@ export class Explorer {
   }
 
   async compare(path) {
-    const { ok, created_id } = await this.ide.send({ type: "open_file", path, preview: true });
-    if (ok) await this.ide.send({ type: "diff_file", tab_id: created_id, against: "head" });
+    if (!can("changes.diff_file")) return;
+    const opened = await this.ide.send({ type: "file.open", path, preview: true });
+    if (opened.end === "ok") await this.ide.send({ type: "changes.diff_file", tab: opened.reply.tab, with: "head" });
   }
 
   /** Marks a file and has it in view, whatever folders it is in. `quiet`: it was not asked for just now. */
@@ -360,11 +362,10 @@ export class Explorer {
 
   /** The file in front. The store has no path of it, so the core is asked. */
   async revealActive(quiet = false) {
-    const tab_id = fileTab(store.getState())?.id;
-    if (!tab_id) return;
+    const file = fileTab(store.getState());
+    if (!file) return;
     if (this.root !== this.ide.root()) await this.refresh();
-    const { ok, data } = await this.ide.send({ type: "editor_state", tab_id });
-    if (ok && data?.path && tab_id === fileTab(store.getState())?.id) await this.reveal(data.path, quiet);
+    if (file.tab === fileTab(store.getState())?.tab) await this.reveal(file.path, quiet);
   }
 
   /** What the window's own actions ask (`ui.explorer_ask`). */
@@ -380,6 +381,7 @@ export class Explorer {
   // ---- names ----
 
   async startNew(op, base = this.folder()) {
+    if (!can(op === "folder" ? "file.create_folder" : "file.create")) return;
     if (this.filter.value()) {
       this.filter.set_value(""); // its row is in the tree
       await this.refresh();
@@ -389,7 +391,7 @@ export class Explorer {
   }
 
   rename(path = this.cursor) {
-    if (this.at(path) >= 0) this.startNaming({ op: "rename", base: folderOf(path), from: path });
+    if (can("file.move") && this.at(path) >= 0) this.startNaming({ op: "rename", base: folderOf(path), from: path });
   }
 
   startNaming({ op, base, from }) {
@@ -510,9 +512,14 @@ export class Explorer {
       toast(problem, "warning");
       return [];
     }
-    const { ok, data } = await this.ide.send({ type: "list_dir", path: folder, ignored: true });
-    if (!ok) return [];
-    const names = (data?.entries ?? []).map((one) => one.name);
+    if (!can(copy ? "file.copy" : "file.move")) return [];
+    const ended = await this.ide.send({ type: "file.list", path: folder, ignored: true });
+    if (ended.end !== "ok" || this.root !== root) return [];
+    if (ended.reply.problem || ended.reply.more) {
+      toast(ended.reply.problem || "Not all names could be read", "warning");
+      return [];
+    }
+    const names = ended.reply.entries.map((one) => one.name);
     const places = placesIn(paths, folder, names, copy);
     const clashes = places.filter((one) => one.clash);
     const answer = clashes.length > 0 ? await this.askClash(clashes, places.length, folder) : "keep";
@@ -562,7 +569,7 @@ export class Explorer {
     cx.notify();
   }
 
-  /** Asks whether they are saved first. @param {string[]} files @param {boolean} renames @param {() => Promise<any>} go runs in the press that says so: the window takes it from no other @returns {Promise<any>} */
+  /** Asks whether they are saved first. @param {string[]} files @param {boolean} renames @param {() => Promise<Move>} go runs in the press that says so: the window takes it from no other @returns {Promise<Move>} */
   askSave(files, renames, go) {
     this.unsaved?.answer(null);
     return new Promise((answer) => {
@@ -584,9 +591,9 @@ export class Explorer {
   async addToPrompt(paths) {
     const state = store.getState();
     const agent = agentHere(state);
-    const text = pathsToType(paths, { agent: true, cwd: sessionOf(state)?.cwd });
+    const text = pathsToType(paths, { agent: true, cwd: state.views.sessions?.[sessionOn(state)]?.folder });
     if (!text) return toast("A name has a character that cannot be typed", "warning");
-    if (agent && (await this.ide.send({ type: "send_text", tab_id: agent.id, text, generated: true })).ok) toast("Added to the prompt", "success");
+    if (agent && went(await this.ide.send({ type: "terminal.send_text", tab: agent.tab, text, generated: true }))) toast("Added to the prompt", "success");
   }
 
   async showMenu(path, x, y) {
@@ -619,31 +626,31 @@ export class Explorer {
         ? dir
           ? []
           : [
-              { id: "open", label: "Open", shortcut: "enter", icon: "file", on: () => void this.open(file, true) },
-              { id: "open-side", label: "Open to the side", shortcut: "cmd-enter", icon: "split-h", on: () => void this.openSide(path) },
-              { id: "compare", label: "Compare with HEAD", icon: "replace", disabled: !status || ["untracked", "A"].includes(status), on: () => void this.compare(path) },
+              { id: "open", label: "Open", shortcut: "enter", icon: "file", disabled: !can("file.open"), on: () => void this.open(file, true) },
+              { id: "open-side", label: "Open to the side", shortcut: "cmd-enter", icon: "split-h", disabled: !can("file.open"), on: () => void this.openSide(path) },
+              { id: "compare", label: "Compare with HEAD", icon: "replace", disabled: !can("file.open") || !can("changes.diff_file") || !status || ["untracked", "added"].includes(status), on: () => void this.compare(path) },
             ]
-        : [{ id: "open", label: `Open ${files.length} ${files.length === 1 ? "file" : "files"}`, icon: "file", disabled: files.length === 0, on: () => void this.openAll(files) }]),
+        : [{ id: "open", label: `Open ${files.length} ${files.length === 1 ? "file" : "files"}`, icon: "file", disabled: !can("file.open") || files.length === 0, on: () => void this.openAll(files) }]),
       ...this.newItems(folder, !(one && dir)),
       { id: "cut", label: "Cut", shortcut: "cmd-x", separated: true, on: () => this.copy(true) },
       { id: "copy", label: "Copy", shortcut: "cmd-c", icon: "copy", on: () => this.copy(false) },
-      { id: "paste", label: "Paste", shortcut: "cmd-v", disabled: !pasting, on: () => void this.paste(folder) },
-      { id: "duplicate", label: "Duplicate", shortcut: "cmd-d", on: () => void this.duplicate() },
+      { id: "paste", label: "Paste", shortcut: "cmd-v", disabled: !pasting || !can("file.list") || !can(this.cut.length ? "file.move" : "file.copy"), on: () => void this.paste(folder) },
+      { id: "duplicate", label: "Duplicate", shortcut: "cmd-d", disabled: !can("file.copy"), on: () => void this.duplicate() },
       { id: "copy-path", label: one ? "Copy path" : "Copy paths", shortcut: "alt-cmd-c", separated: true, on: (cx) => this.copyPaths(cx, false) },
       { id: "copy-relative", label: one ? "Copy relative path" : "Copy relative paths", shortcut: "shift-alt-cmd-c", on: (cx) => this.copyPaths(cx, true) },
-      { id: "reveal", label: "Reveal in Finder", icon: "external-link", disabled: !one, on: () => void send({ type: "reveal_in_finder", path }) },
-      { id: "prompt", label: "Add to the prompt", icon: "bot", disabled: !agentHere(store.getState()), on: () => void this.addToPrompt(paths) },
-      { id: "rename", label: "Rename", shortcut: "f2", icon: "pencil", disabled: !one, separated: true, on: () => this.rename(path) },
-      { id: "trash", label: one ? "Move to Trash" : `Move ${paths.length} items to Trash`, shortcut: "cmd-backspace", icon: "delete", danger: true, on: () => void this.trash() },
+      { id: "reveal", label: "Reveal in Finder", icon: "external-link", disabled: !one || !can("file.reveal_outside"), on: () => void send({ type: "file.reveal_outside", path }) },
+      { id: "prompt", label: "Add to the prompt", icon: "bot", disabled: !can("terminal.send_text") || !agentHere(store.getState()), on: () => void this.addToPrompt(paths) },
+      { id: "rename", label: "Rename", shortcut: "f2", icon: "pencil", disabled: !one || !can("file.move"), separated: true, on: () => this.rename(path) },
+      { id: "trash", label: one ? "Move to Trash" : `Move ${paths.length} items to Trash`, shortcut: "cmd-backspace", icon: "delete", danger: true, disabled: !can("file.trash"), on: () => void this.trash() },
     ];
   }
 
   /** @returns {Item[]} */
   newItems(folder, separated) {
     return [
-      { id: "new-file", label: "New file", shortcut: "cmd-n", icon: "file-plus", separated, on: () => void this.startNew("file", folder) },
-      { id: "new-folder", label: "New folder", icon: "folder-plus", on: () => void this.startNew("folder", folder) },
-      { id: "terminal", label: "Open terminal here", icon: "terminal", disabled: !sessionHere(store.getState()), on: () => void this.ide.send({ type: "new_shell_tab", session: sessionOn(store.getState()), cwd: folder }) },
+      { id: "new-file", label: "New file", shortcut: "cmd-n", icon: "file-plus", disabled: !can("file.create"), separated, on: () => void this.startNew("file", folder) },
+      { id: "new-folder", label: "New folder", icon: "folder-plus", disabled: !can("file.create_folder"), on: () => void this.startNew("folder", folder) },
+      { id: "terminal", label: "Open terminal here", icon: "terminal", disabled: !can("shell.open") || !sessionHere(store.getState()), on: () => void this.ide.send({ type: "shell.open", session: sessionOn(store.getState()), folder }) },
     ];
   }
 
@@ -652,18 +659,18 @@ export class Explorer {
     const { root } = this;
     return [
       ...this.newItems(root, false),
-      { id: "paste", label: "Paste", shortcut: "cmd-v", disabled: !pasting, separated: true, on: () => void this.paste(root) },
-      { id: "reveal", label: "Reveal in Finder", icon: "external-link", on: () => void this.ide.send({ type: "reveal_in_finder", path: root }) },
+      { id: "paste", label: "Paste", shortcut: "cmd-v", disabled: !pasting || !can("file.list") || !can(this.cut.length ? "file.move" : "file.copy"), separated: true, on: () => void this.paste(root) },
+      { id: "reveal", label: "Reveal in Finder", icon: "external-link", disabled: !can("file.reveal_outside"), on: () => void this.ide.send({ type: "file.reveal_outside", path: root }) },
     ];
   }
 
   /** Behind the `⋯` over the tree: how it is shown, and what was done last. */
   viewItems() {
     const state = store.getState();
-    const hidden = state.files?.hide_ignored === true;
+    const hidden = state.views.file_tree?.hide_ignored === true;
     const [undo, redo] = [this.ops.next(this.root, "undo"), this.ops.next(this.root, "redo")];
     return [
-      { id: "ignored", label: "Show ignored files", checked: !hidden, on: () => void this.showIgnored(hidden) },
+      { id: "ignored", label: "Show ignored files", checked: !hidden, disabled: !can("file_tree.hide_ignored"), on: () => void this.showIgnored(hidden) },
       { id: "follow", label: "Follow the open file", checked: state.ui.ide_follow === true, on: () => setUi({ ide_follow: state.ui.ide_follow === true ? null : true }) },
       { id: "reveal-active", label: "Show the open file", disabled: !fileTab(state), on: () => void this.revealActive() },
       { id: "undo", label: undo ? `Undo: ${undo}` : "Undo", shortcut: "cmd-z", disabled: !undo, separated: true, on: () => void this.undo("undo") },
@@ -680,7 +687,7 @@ export class Explorer {
   }
 
   async showIgnored(on) {
-    if ((await this.ide.send({ type: "set_files_hide_ignored", hide: !on })).ok) await this.refresh();
+    if (went(await this.ide.send({ type: "file_tree.hide_ignored", hide: !on }))) await this.refresh();
   }
 
   // ---- drawing ----
@@ -744,8 +751,8 @@ export class Explorer {
     if (loading) return EmptyState.new("Reading the files…").icon("folder");
     if (error) return EmptyState.new("The files could not be read").icon("folder").description(error);
     if (this.tree.query) return EmptyState.new(`No file matches “${this.tree.query}”`).icon("search");
-    const hidden = store.getState().files?.hide_ignored === true;
-    return EmptyState.new("No files here").icon("folder").description(hidden ? "Ignored files are hidden." : "").action(Button.new("files-first").label("New file").on_click(() => void this.startNew("file", this.root)));
+    const hidden = store.getState().views.file_tree?.hide_ignored === true;
+    return EmptyState.new("No files here").icon("folder").description(hidden ? "Ignored files are hidden." : "").action(Button.new("files-first").label("New file").disabled(!can("file.create")).on_click(() => void this.startNew("file", this.root)));
   }
 
   toolbar() {
@@ -767,8 +774,8 @@ export class Explorer {
           .flex_1()
           .min_w_0(),
       )
-      .child(small("files-new-file", "file-plus", "New file (⌘N in the list)", () => void this.startNew("file")))
-      .child(small("files-new-folder", "folder-plus", "New folder", () => void this.startNew("folder")))
+      .child(small("files-new-file", "file-plus", "New file (⌘N in the list)", () => void this.startNew("file")).disabled(!can("file.create")))
+      .child(small("files-new-folder", "folder-plus", "New folder", () => void this.startNew("folder")).disabled(!can("file.create_folder")))
       .child(small("files-collapse", "chevrons-down-up", "Collapse all folders", () => this.tree.collapse()))
       .child(small("files-more", "ellipsis", "View and undo", (_, cx) => this.showViewMenu(cx)));
   }

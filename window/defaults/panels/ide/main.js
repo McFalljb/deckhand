@@ -7,15 +7,16 @@ import { View, div } from "gpui-kit";
 import {
   Badge, Button, Divider, EmptyState, IconButton, Panel, Row, ScrollArea, Section, Stack, Tabs, Text, TextArea, TextAreaState,
 } from "deckhand-ui";
-import { command, setUi, toast, watch } from "deckhand";
-import { shallow, store } from "../../lib/store.js";
-import { treeOf } from "./old_work.js";
+import { setUi, store, toast, watch } from "deckhand";
+import { shallow } from "../../lib/store.js";
+import { isOffline, went, whyNot } from "../settings/model.js";
+import { ask, can, send } from "./send.js";
 import { Checkouts } from "./checkouts.js";
 import { Explorer } from "./explorer.js";
 import { Git } from "./git.js";
 import { headOf } from "./git_model.js";
 import { History } from "./history.js";
-import { TABS, baseName, changeGroups, changeRows, checkout, committed, fileTab, fileToOpen, findChange, repoRoot, sessionFor, sessionHere, sessionOn, stagedWithAll, statusBadge, uncommitted } from "./model.js";
+import { TABS, baseName, changeGroups, changeRows, changesFront, changesTabs, checkout, frontOf, committed, fileTab, fileToOpen, findChange, repoRoot, sessionFor, sessionHere, sessionOn, stagedWithAll, statusBadge, uncommitted } from "./model.js";
 import { Outline } from "./outline.js";
 import { Search } from "./search.js";
 
@@ -32,19 +33,6 @@ const COMMITTED_MAX = 300;
 /** No change was chosen: the arrow keys start at the top. */
 const NONE_CHOSEN = Object.freeze({ path: "", scope: "uncommitted", staged: false, index: 0 });
 
-/**
- * Sends a command and says why when the core refuses it. What the core wants confirmed it asks itself.
- * The types are of the last released commands; docs/PROTOCOL.md has those since (`changes_select`).
- * A handler that calls this answers nothing (`void`): the window refuses a promise from one.
- * @param {{ type: string; [argument: string]: unknown }} request
- */
-async function send(request) {
-  const result = /** @type {any} */ (await command(/** @type {any} */ (request)));
-  // (`unsaved`: the Explorer asks what then)
-  if (!result.ok && !result.needs_confirmation && (!result.unsaved || request.type !== "rename_path")) toast(result.error || "The core refused it", "danger");
-  return result;
-}
-
 const UNREAD = Object.freeze({ files: [], loading: true, error: "" });
 
 const muted = (text) => Text.new(text).size("sm").ink("muted");
@@ -55,17 +43,21 @@ export default class Ide extends View {
     this.cx = cx; // good across an `await`, which a handler's is not
     this.at = watch(checkout, shallow);
     this.tab = watch((s) => Math.max(0, TABS.indexOf(String(s.ui.ide_tab))));
-    this.files = watch((s) => s.files);
+    this.files = watch((s) => s.views.file_tree);
+    this.repos = watch(changesTabs, (a, b) => a.length === b.length && a.every((row, i) => shallow(row, b[i])));
+    this.selected = watch(changesFront);
+    this.offline = watch(isOffline);
+    this.can = watch((s) => s.views.actions?.can);
     this.branch = new Git(cx, { send, root: () => this.at.value.root, moved: () => this.moved() });
     this.checkouts = new Checkouts(send, this.branch);
     this.explorer = new Explorer(cx, { send, root: () => this.at.value.root, repo: () => this.repo(), changed: () => this.said().files, ask: () => void this.ask() });
     // the file in front, while the Explorer follows it, and what the window's own actions ask of it
-    this.front = watch((s) => (s.ui.ide_open === true && s.ui.ide_follow === true ? (fileTab(s)?.id ?? 0) : 0));
+    this.front = watch((s) => (s.ui.ide_open === true && s.ui.ide_follow === true ? fileTab(s)?.tab : undefined));
     this.wish = watch((s) => JSON.stringify(s.ui.explorer_ask ?? "")); // (its text: `ui` is another object after every change)
     this.gitWish = watch((s) => JSON.stringify(s.ui.ide_git_ask ?? ""));
     // Moves when the drawer opens and when its search is asked for again. The openings are counted here:
     // while it is closed nothing of it is drawn, so no draw sees that it was.
-    let [open, times, shown, session, where, over] = [false, 0, "", sessionOn(store.getState()), "", 0];
+    let [open, times, shown, session, where, over] = [false, 0, "", sessionOn(store.getState()), "", undefined];
     this.called = watch((s) => {
       const { ide_open, ide_root, ide_tab, ide_note, ide_commit } = s.ui;
       const { root } = checkout(s);
@@ -82,7 +74,7 @@ export default class Ide extends View {
       if (ide_root && (ide_open !== true || (moved && !this.opening))) this.letGo(ide_root, moved);
       if (ide_note && (ide_open !== true || ide_tab !== "changes" || moved || root !== where)) this.unsay("ide_note", ide_note);
       // a commit's diff is over the tabs until the user goes to one
-      const front = treeOf(s)?.active || s.desk?.active_tab || 0;
+      const front = frontOf(s);
       if (ide_commit && (ide_open !== true || ide_tab !== "history" || moved || root !== where || front !== over)) this.unsay("ide_commit", ide_commit);
       over = front;
       if (root !== where) [this.choosing, this.chosen, where] = [null, NONE_CHOSEN, root];
@@ -91,7 +83,7 @@ export default class Ide extends View {
       return `${times} ${s.ui.ide_search_focus ?? 0} ${s.ui.ide_replace_focus ?? 0}`;
     });
 
-    /** What `changes_list` last said of `this.at`: shown while the core does not stream it. `top`: where its paths start. */
+    /** What `changes.list` last said of `this.at`: shown while the core does not stream it. `top`: where its paths start. */
     this.listed = { root: "", top: "", files: [], error: "", loading: false };
     this.asking = false;
     this.busy = ""; // the change git works on: "stage src/a.rs", "all unstaged", "commit"
@@ -107,14 +99,14 @@ export default class Ide extends View {
     this.choosing = null;
     /** The one chosen last, and its place in the list: the arrow keys go on from it. */
     this.chosen = NONE_CHOSEN;
-    /** The Changes tab that is being opened, `{ root, tab_id }`: all who need it wait for the one. */
+    /** The Changes tab that is being opened, `{ root, tab }`: all who need it wait for the one. */
     this.opening = null;
     this.message = TextAreaState.new("Commit message");
     this.message.on("change", (_, cx) => cx.notify());
 
     this.outline = new Outline(cx, send);
     // the file it is of, while it can be seen
-    this.outlined = watch((s) => (s.ui.ide_open === true && !["changes", "history", "search"].includes(String(s.ui.ide_tab)) ? (fileTab(s)?.id ?? 0) : 0));
+    this.outlined = watch((s) => (s.ui.ide_open === true && !["changes", "history", "search"].includes(String(s.ui.ide_tab)) ? fileTab(s)?.tab : undefined));
     this.folded = watch((s) => s.ui.ide_outline_folded === true);
 
     this.commits = new History(cx, () => this.at.value.root);
@@ -129,16 +121,16 @@ export default class Ide extends View {
     });
     // A Changes tab with nothing chosen in it says to choose a file, and those are here: they are shown when
     // one comes in front, whoever opened it, once it was read. What the user goes to then stays.
-    let [front, came, reads, beside] = [store.getState().files?.changes?.selected ?? 0, false, false, store.getState().ui.ide_tab];
-    watch(({ files, ui }) => {
-      const { selected = 0, loading, files: changed = [] } = files?.changes ?? {};
-      // (the Explorer comes by itself, with the drawer)
+    let [front, came, reads, beside] = [changesFront(store.getState()), false, false, store.getState().ui.ide_tab];
+    watch((s) => {
+      const { ui, views: { file_tree: files } } = s;
+      const selected = changesFront(s);
       if (ui.ide_tab !== beside && ["history", "search"].includes(String((beside = ui.ide_tab)))) came = false;
-      if (selected !== front) [front, came, reads] = [selected, selected !== 0, false];
-      reads ||= loading === true;
-      if (!came || ui.ide_open !== true || loading || (changed.length === 0 && !reads)) return;
+      if (selected !== front) [front, came, reads] = [selected, Boolean(selected), false];
+      reads ||= files?.loading === true;
+      if (!came || ui.ide_open !== true || !files || files.loading || (!files.changes.length && !reads)) return;
       came = false;
-      if (changed.length > 0 && ui.ide_tab !== "changes" && !changed.some((file) => file.selected)) Promise.resolve().then(() => setUi({ ide_tab: "changes" }));
+      if (files.changes.length && ui.ide_tab !== "changes" && !files.selected) Promise.resolve().then(() => setUi({ ide_tab: "changes" }));
     });
     // `undo_replace` works from anywhere too, and what it did is looked at here
     let replaced = store.getState().ui.ide_replaced;
@@ -217,6 +209,7 @@ export default class Ide extends View {
   /** Has what is shown read, while the drawer is open. `files`: its files too, and `branch`: how that stands. */
   async ask(files = true, branch = files) {
     const { ide_open, ide_tab } = store.getState().ui;
+    if (this.offline.value || !this.can.value) return;
     if (branch && ide_open) void this.branch.refresh();
     const tree = files && ide_open && !["changes", "history", "search"].includes(String(ide_tab));
     await Promise.all([tree && this.explorer.refresh(), this.askChanges()]);
@@ -227,14 +220,15 @@ export default class Ide extends View {
     const { root } = this.at.value;
     const { ide_open, ide_tab } = store.getState().ui;
     // (Search and History need no more than the count in the tab's name)
-    if (this.asking || !ide_open || !root || (["history", "search"].includes(String(ide_tab)) && this.listed.root === root) || this.streamed()) return;
+    if (!can("changes.list") || this.asking || !ide_open || !root || (["history", "search"].includes(String(ide_tab)) && this.listed.root === root) || this.streamed()) return;
     this.asking = true;
     // (a folder that is no repository is refused: that is not worth a message every time)
-    const { ok, data, error = "" } = await command({ type: "changes_list", path: root });
+    const ended = await ask({ type: "changes.list", path: root });
+    const data = ended.end === "ok" ? ended.reply : undefined;
     this.asking = false;
     if (this.at.value.root !== root) return void this.askChanges(); // that was of the checkout before
-    const changed = ok ? data.files ?? [] : [];
-    const listed = { root, top: ok ? data.root ?? "" : "", files: ok && data.loading && changed.length === 0 ? this.of(root) : changed, error: ok ? data.error ?? "" : error, loading: ok && data.loading === true };
+    const changed = data?.files ?? [];
+    const listed = { root, top: data?.root ?? "", files: data?.loading && changed.length === 0 ? this.of(root) : changed, error: data ? data.problem ?? "" : whyNot(ended) || "No list received", loading: data?.loading === true };
     if (JSON.stringify(listed) !== JSON.stringify(this.listed)) {
       this.listed = listed;
       this.cx.notify();
@@ -249,13 +243,14 @@ export default class Ide extends View {
 
   /** The git checkout `this.at` is in, which may be a folder above it. */
   repo() {
-    return repoRoot(this.at.value.root, this.files.value);
+    return repoRoot(this.at.value.root, this.files.value, this.repos.value);
   }
 
   /** The changes the core streams: those of the Changes tab in front, when it is this checkout's. */
   streamed() {
-    const changes = this.files.value?.changes;
-    return changes?.selected && changes.root && changes.root === this.repo() ? changes : null;
+    const files = this.files.value;
+    const tab = this.repos.value.find((one) => one.tab === this.selected.value);
+    return files && tab && tab.root === this.repo() ? { files: files.changes, loading: files.loading, error: files.problem } : null;
   }
 
   /** Git's word on this checkout, as far as there is one. */
@@ -276,32 +271,33 @@ export default class Ide extends View {
 
   /** This checkout's Changes tab, which every change is made through. `front`: it has to be the tab on screen. */
   async changesTab(front, path = "") {
-    const { repos = [], selected } = this.files.value?.changes ?? {};
-    const open = repos.find((repo) => repo.root === this.repo())?.tab_id;
-    if (open && (!front || open === selected)) return open;
+    const top = this.repo();
+    const open = this.repos.value.find((repo) => repo.root === top && (!front || repo.tab === this.selected.value));
+    if (open) return open.tab;
+    if (!can("changes.open")) return;
     const { root } = this.at.value;
     if (this.opening?.root !== root) {
-      const opening = { root, tab_id: Promise.resolve(0) };
+      const opening = { root, tab: Promise.resolve(undefined) };
       this.opening = opening; // before anything is sent: what the core does of it is told at once
-      opening.tab_id = this.openChanges(root, path);
-      void opening.tab_id.finally(() => {
+      opening.tab = this.openChanges(root, path);
+      void opening.tab.finally(() => {
         if (this.opening === opening) this.opening = null;
       });
     }
-    return this.opening.tab_id;
+    return this.opening.tab;
   }
 
-  /** In the session on screen; without one of this Mac's there, in one that is for the folder. 0: it could not be. */
+  /** In the session on screen; without one of this Mac's there, in one that is for the folder. */
   async openChanges(root, path) {
     const state = store.getState();
     if (state.ui.ide_note) setUi({ ide_note: null });
-    const session = sessionHere(state) ? 0 : sessionFor(state, root);
+    const session = sessionHere(state) ? undefined : sessionFor(state, root);
     const alone = !session && !sessionHere(state);
-    if (alone && !(await this.makeSession(root, path))) return 0;
-    if (this.at.value.root !== root) return 0;
-    const { ok, created_id } = await send({ type: "changes_open", ...(session && { session }), path: root });
+    if (alone && !(await this.makeSession(root, path))) return undefined;
+    if (this.at.value.root !== root) return undefined;
+    const ended = await send({ type: "changes.open", ...(session && { session }), path: root });
     if (alone && this.choosing) this.keys.focus(); // the file took the keyboard
-    return ok ? created_id : 0;
+    return ended.end === "ok" && this.at.value.root === root ? ended.reply.tab : undefined;
   }
 
   /**
@@ -312,7 +308,7 @@ export default class Ide extends View {
   async makeSession(root, path) {
     const { listed } = this;
     const file = fileToOpen(this.changes().files, path, root, listed.root === root ? listed.top : "");
-    if (file && (await send({ type: "open_file", path: file })).ok) return true;
+    if (file && went(await send({ type: "file.open", path: file }))) return true;
     const { ide_open, ide_tab } = store.getState().ui;
     if (ide_open && ide_tab === "changes" && this.at.value.root === root) {
       setUi({ ide_note: { title: `${baseName(root)} has no session yet`, text: "Changes are shown in a session. Open one of the folder's files in the Explorer, or start a session there." } });
@@ -320,19 +316,21 @@ export default class Ide extends View {
     return false;
   }
 
-  /** Shows a change in the big area, and leaves the keyboard in the list. Of several asked for at once the last is shown. */
+  /** Shows a change in the big area, and leaves the keyboard in the list. Of several asked for at once the last is shown.
+   * @param {ReturnType<typeof changeRows>[number]} row */
   async select({ file, staged, index }) {
+    if (!can("changes.select")) return;
     const { path, scope, status } = file;
     const mine = { path, scope, staged };
     this.choosing = mine;
     this.chosen = { ...mine, index };
     this.keys.focus();
     this.cx.notify();
-    const tab_id = await this.changesTab(true, path);
+    const tab = await this.changesTab(true, path);
     if (this.choosing !== mine) return;
-    const taken = tab_id && (await send({ type: "changes_select", tab_id, path, scope, status, staged })).ok;
+    const taken = tab && went(await send({ type: "changes.select", tab, change: { file: { path, state: status }, scope, staged } }));
     if (this.choosing !== mine) return;
-    this.choosing = taken ? { ...mine, before: this.files.value?.changes } : null;
+    this.choosing = taken ? { ...mine, before: this.files.value } : null;
     this.cx.notify();
   }
 
@@ -352,8 +350,8 @@ export default class Ide extends View {
 
   /** The row of the change chosen last here, else of the one the core shows. */
   current(rows) {
-    const shown = this.chosen.path === "" ? rows.find((row) => row.file.selected) : undefined;
-    return findChange(rows, shown ? { path: shown.file.path, scope: shown.file.scope, staged: shown.file.showing_staged === true } : this.chosen);
+    const shown = !this.chosen.path && this.streamed() && this.files.value.selected;
+    return findChange(rows, shown ? { ...shown, path: shown.file.path } : this.chosen);
   }
 
   /** Shows the change `by` places from it. */
@@ -375,7 +373,7 @@ export default class Ide extends View {
     const { path, status } = at.file;
     const { root } = this.at.value;
     const verb = at.staged ? "unstage" : "stage";
-    const done = await this.git(`${verb} ${at.group}:${status}:${path}`, { type: `changes_${verb}`, path, status });
+    const done = await this.git(`${verb} ${at.group}:${status}:${path}`, { type: `changes.${verb}`, file: { path, state: status } });
     // (unless another was chosen meanwhile, or another checkout)
     if (done && near && this.at.value.root === root && ["", path].includes(this.chosen.path)) void this.select(near);
   }
@@ -384,18 +382,21 @@ export default class Ide extends View {
   async all({ id, files }) {
     if (this.run) this.run.stop = true;
     if (this.busy) return;
-    const type = id === "staged" ? "changes_unstage" : "changes_stage";
+    const type = id === "staged" ? "changes.unstage" : "changes.stage";
+    if (!can(type)) return;
+    const root = this.at.value.root;
     const taken = files.filter((file) => id === "staged" || stagedWithAll(file));
     const left = files.filter((file) => !taken.includes(file)).map((file) => baseName(file.path));
     const run = { done: 0, of: taken.length, stop: false };
     [this.busy, this.run] = [`all ${id}`, run];
     this.cx.notify();
-    const tab_id = await this.changesTab(false);
+    const tab = await this.changesTab(false);
     const refused = [];
-    for (const { path, status } of tab_id ? taken : []) {
-      if (run.stop) break;
-      const { ok, error } = await command(/** @type {any} */ ({ type, tab_id, path, status }));
-      if (!ok) refused.push(`${baseName(path)}: ${error || "the core refused it"}`);
+    for (const { path, status } of tab ? taken : []) {
+      if (run.stop || root !== this.at.value.root || !can(type)) break;
+      const ended = await ask({ type, tab, file: { path, state: status } });
+      if (!went(ended)) refused.push(`${baseName(path)}: ${whyNot(ended) || "declined"}`);
+      if (ended.end === "unknown") break;
       run.done++;
       this.cx.notify();
     }
@@ -406,13 +407,15 @@ export default class Ide extends View {
     this.ask();
   }
 
-  /** Has git do one thing at a time; the answer comes when it is done. Whether it was. */
+  /** Has git do one thing at a time; the answer comes when it is done. Whether it was.
+   * @param {{ type: "changes.stage" | "changes.unstage" | "changes.discard", file: import("../../lib/protocol.gen.js").ChangedFile } | { type: "changes.commit", message: string }} request */
   async git(what, request) {
-    if (this.busy) return false;
+    if (this.busy || !can(request.type)) return false;
+    const root = this.at.value.root;
     this.busy = what;
     this.cx.notify();
-    const tab_id = await this.changesTab(false, request.path);
-    const done = tab_id ? (await send({ ...request, tab_id })).ok : false;
+    const tab = await this.changesTab(false, "file" in request ? request.file.path : "");
+    const done = tab && root === this.at.value.root ? went(await send({ ...request, tab })) : false;
     this.busy = "";
     this.cx.notify();
     this.ask();
@@ -421,13 +424,14 @@ export default class Ide extends View {
 
   /** Whether there is something to commit, and a message for it. */
   ready() {
-    return this.busy === "" && this.message.value().trim() !== "" && this.changes().files.some((file) => file.staged);
+    return can("changes.commit") && this.busy === "" && this.message.value().trim() !== "" && this.changes().files.some((file) => file.staged);
   }
 
   /** A hook may refuse it: the message goes only when it is in. */
   async commit() {
     if (!this.ready()) return;
-    if (await this.git("commit", { type: "changes_commit", message: this.message.value().trim() })) this.message.set_value("");
+    const text = this.message.value();
+    if (await this.git("commit", { type: "changes.commit", message: text.trim() }) && this.message.value() === text) this.message.set_value("");
   }
 
   // ---- changes ----
@@ -441,11 +445,11 @@ export default class Ide extends View {
       IconButton.new(`${id}:${key}`, icon, `${label} ${path}`)
         .size("sm")
         .variant("ghost")
-        .disabled(this.busy !== "")
+        .disabled(this.busy !== "" || !can(request.type))
         .loading(this.busy === `${what} ${key}`)
         .on_click((_, cx) => {
           cx.stop_propagation(); // the row under it shows the diff
-          void this.git(`${what} ${key}`, { ...request, path, status });
+          void this.git(`${what} ${key}`, { ...request, file: { path, state: status } });
         });
     const [name, ...folders] = path.replace(/\/$/, "").split("/").reverse();
     return Row.new()
@@ -468,9 +472,9 @@ export default class Ide extends View {
       )
       .when(file.added > 0 && !file.binary, (row) => row.child(Text.new(`+${file.added}`).size("xs").ink("success").mono()))
       .when(file.removed > 0 && !file.binary, (row) => row.child(Text.new(`-${file.removed}`).size("xs").ink("danger").mono()))
-      .when(group === "staged", (row) => row.child(act("unstage", "minus", "Unstage", "unstage", { type: "changes_unstage" })))
+      .when(group === "staged", (row) => row.child(act("unstage", "minus", "Unstage", "unstage", { type: "changes.unstage" })))
       .when(group === "unstaged" || group === "untracked", (row) =>
-        row.child(act("revert", "undo-2", "Revert", "revert", { type: "changes_discard" })).child(act("stage", "plus", "Stage", "stage", { type: "changes_stage" })),
+        row.child(act("revert", "undo-2", "Revert", "revert", { type: "changes.discard" })).child(act("stage", "plus", "Stage", "stage", { type: "changes.stage" })),
       );
   }
 
@@ -479,12 +483,12 @@ export default class Ide extends View {
     const section = Section.new(title).count(files.length);
     const act = (icon, tip) => IconButton.new(`all:${id}`, icon, tip).size("sm").variant("ghost").on_click(() => void this.all({ id, files }));
     if (this.run && this.busy === `all ${id}`) return section.action(act("close", `Stop: ${this.run.done} of ${this.run.of} done`));
-    return section.action(act(id === "staged" ? "minus" : "plus", id === "staged" ? "Unstage all" : `Stage all ${title.toLowerCase()}`).disabled(this.busy !== ""));
+    return section.action(act(id === "staged" ? "minus" : "plus", id === "staged" ? "Unstage all" : `Stage all ${title.toLowerCase()}`).disabled(this.busy !== "" || !can(id === "staged" ? "changes.unstage" : "changes.stage")));
   }
 
   /** The files of the branch's own commits, folded until they are asked for. */
   commitsTitle(files) {
-    const base = this.files.value?.worktree_default_branch || "the default branch";
+    const base = this.files.value?.default_branch || "the default branch";
     const tip = `${this.history ? "Hide" : "Show"} what this branch changed since ${base}`;
     return Section.new("Committed")
       .count(files.length)
@@ -496,14 +500,14 @@ export default class Ide extends View {
       );
   }
 
-  /** The changes under the titles of their groups, with the one that is in the big area marked. @returns {any} */
+  /** The changes under the titles of their groups, with the one that is in the big area marked. @returns {import("gpui-kit").Element} */
   changeList(files, committed) {
     const listed = this.listedChanges();
     const rows = changeRows(listed);
-    const shown = listed.find((file) => file.selected);
+    const shown = this.streamed() && this.files.value.selected;
     const { choosing } = this;
-    const coming = choosing && (!("before" in choosing) || choosing.before === this.files.value?.changes) ? choosing : null;
-    const chosen = findChange(rows, coming ?? (shown && { path: shown.path, scope: shown.scope, staged: shown.showing_staged === true }));
+    const coming = choosing && (!("before" in choosing) || choosing.before === this.files.value) ? choosing : null;
+    const chosen = findChange(rows, coming ?? (shown && { ...shown, path: shown.file.path }));
     const drawn = [];
     let reveal = -1;
     const title = (section) => drawn.push(Stack.new().inset("sm", "none").child(section));
@@ -637,7 +641,8 @@ export default class Ide extends View {
     const branch = this.branch.state && this.branch.of === root ? headOf(this.branch.state) : this.at.value.branch;
     const tab = this.tab.value;
     const count = this.changes().files.length;
-    this.follow();
+    if (!this.offline.value && this.can.value) this.follow();
+    else this.seen = undefined;
     const none = EmptyState.new("No project is open")
       .icon("folder")
       .description("Its files, changes and search are here.")
@@ -663,13 +668,14 @@ export default class Ide extends View {
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .child(Button.new("ide-checkout").label(branch).icon("worktree").tooltip("Branches, other checkouts, and what to do in this one").size("sm").variant("ghost").on_click(() => void this.checkouts.open(root, name))),
+                .child(Button.new("ide-checkout").label(branch).icon("worktree").disabled(this.offline.value).tooltip("Branches, other checkouts, and what to do in this one").size("sm").variant("ghost").on_click(() => void this.checkouts.open(root, name))),
             )
             .children(this.branch.bar()),
         ),
       )
       .child(Stack.new().flex_none().inset("md", "none").child(Tabs.new("ide-tabs", ["Explorer", count > 0 ? `Changes ${count}` : "Changes", "History", "Search"]).index(tab).on_select((index) => setUi({ ide_tab: TABS[index] }))))
       .child(Divider.new())
+      .when(this.offline.value, (panel) => panel.child(note("Not connected: this is how it was.")))
       .children(root ? this.branch.notice() : [])
       .children(root ? [() => [...this.explorer.render(), ...this.outline.render(this.folded.value)], () => this.changed(), () => this.committedThere(), () => this.search.render()][tab]() : [none])
       .children(this.checkouts.render())

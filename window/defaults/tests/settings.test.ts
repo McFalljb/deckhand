@@ -18,7 +18,7 @@ beforeEach(() => start());
 
 describe("the panel's files", () => {
   test("the manifest puts it over the window", () => {
-    expect(JSON.parse(readFileSync(`${PANEL}/panel.json`, "utf8"))).toEqual({ slot: "overlays", order: 30, not_yet: true });
+    expect(JSON.parse(readFileSync(`${PANEL}/panel.json`, "utf8"))).toEqual({ slot: "overlays", order: 30 });
     expect(JSON.stringify(JSON.parse(read("layouts/main.json")).layers)).toContain('"overlays"');
   });
 
@@ -447,6 +447,16 @@ describe("the switches", () => {
     await settle();
     expect([hint("pi_ext_shell").split(" · ")[0], hint("codex_full_access").split(" · ")[0], disabled("codex_full_access")]).toEqual(["Not available yet", "Could not be read", true]);
     expect([lacking(undefined, []), lacking({}, [], "torn"), lacking({}, undefined), lacking({}, []), lacking({}, [1]), lacking({}, false)]).toEqual(["Not read yet", "Could not be read", "Not available yet", "None", "", ""]);
+  });
+
+  test("a stale press cannot send after the command is withdrawn", async () => {
+    await open("web");
+    show({ actions: { can: ["view.focus"] } });
+    await settle();
+    expect(disabled("web_access")).toBe(true);
+    view.do(cx, { type: "web.set_access", on: false });
+    await settle();
+    expect(changes()).toEqual([]);
   });
 
   test("while the core is not connected they show what it last had and cannot be pressed, until it is back", async () => {

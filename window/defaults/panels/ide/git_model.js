@@ -1,6 +1,6 @@
 // What the panel makes of git's word on a checkout (`window/src/git/`): no elements and nothing asked.
 
-import { ago, isWorking } from "../sidebar/model.js";
+import { ago } from "../../lib/words.js";
 import { withinDir } from "./model.js";
 
 /**
@@ -74,12 +74,15 @@ export function branchesOf(/** @type {Branch[]} */ branches) {
   };
 }
 
-/** The agents at work in a checkout, whose files are about to be others. @param {any} state */
-export function agentsIn({ sessions = {}, files = {} }, root) {
-  const trees = [root, ...(files.worktrees ?? []).map((one) => one.path)];
+/** The agents at work in a checkout, whose files are about to be others. @param {import("../../lib/store.js").DeckhandState} state */
+export function agentsIn({ views: { sessions, file_tree, agents } }, root) {
+  const trees = [root, ...(file_tree?.checkouts ?? []).map((one) => one.path)];
   // (one checkout may be inside another: the deepest is meant)
   const treeOf = (cwd) => trees.filter((tree) => withinDir(cwd, tree)).reduce((best, one) => (one.length > best.length ? one : best), "");
-  return (sessions.open ?? []).filter((one) => !one.machine && one.cwd && isWorking(one) && treeOf(one.cwd) === root);
+  return Object.values(sessions ?? {}).filter((one) => {
+    if (one.session.includes("@") || !one.folder || treeOf(one.folder) !== root) return false;
+    return one.mark === "working" || Object.values(agents ?? {}).some((agent) => agent.session === one.session && agent.activity.state === "working");
+  });
 }
 
 /** The first of them, and how many more there are. */

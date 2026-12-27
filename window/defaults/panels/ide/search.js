@@ -3,8 +3,8 @@
 // (`replace`, `window/src/replace.rs`): here is only which of the places are left out.
 
 import { Button, EmptyState, IconButton, Input, InputState, RowList, RowListState, SearchInput, Stack, Row, Switch, Text } from "deckhand-ui";
-import { look, replace, run, setUi, toast } from "deckhand";
-import { store } from "../../lib/store.js";
+import { look, replace, run, setUi, store, toast } from "deckhand";
+import { isOffline } from "../settings/model.js";
 import { baseName, fileIcon, folderOf } from "./model.js";
 import { openFile } from "./open.js";
 
@@ -27,7 +27,7 @@ const BUTTONS = [
 ];
 
 export class Search {
-  /** @param {any} cx one that is good across an `await` @param {() => string} rootOf the folder to look in */
+  /** @param {import("gpui-kit").AsyncContext} cx one that is good across an `await` @param {() => string} rootOf the folder to look in */
   constructor(cx, send, rootOf) {
     this.cx = cx;
     this.send = send;
@@ -49,7 +49,7 @@ export class Search {
     /** Why the last replace left a file as it is. @type {Map<string, string>} */
     this.left = new Map();
     this.running = null; // `{ done, of }`, in files
-    this.canUndo = /** @type {any} */ (store.getState().ui.ide_replaced)?.can_undo === true;
+    this.canUndo = /** @type {{ can_undo?: boolean }} */ (store.getState().ui.ide_replaced)?.can_undo === true;
     /** What was looked for before, the last one first. @type {string[]} */
     this.past = [];
     this.asked = ""; // the request of the answer that is shown, or on its way
@@ -175,7 +175,7 @@ export class Search {
     const hit = this.hits.get(id);
     if (hit) {
       this.remember();
-      void openFile(this.send, { path: hit.path, line: hit.line, col: hit.column, ...(!aside && { preview: true }) }, aside);
+      void openFile(this.send, { path: hit.path, line: hit.line, column: hit.column, ...(!aside && { preview: true }) }, aside);
     } else if (past) this.call(this.past[Number(past)]);
   }
 
@@ -240,7 +240,7 @@ export class Search {
 
   /** Whether what is shown is all there is, and can be replaced now. */
   ready() {
-    return this.on.replace && this.plan > 0 && !this.stale && !this.running && this.todo().places > 0;
+    return !isOffline(store.getState()) && this.on.replace && this.plan > 0 && !this.stale && !this.running && this.todo().places > 0;
   }
 
   /** Replaces what is shown but for what is left out, or `only` one place or file. In the handler of a press: the window takes it from nothing else. */
@@ -327,7 +327,7 @@ export class Search {
       .child(all)
       .when(running !== null, (row) => row.child(Button.new("search-stop").label("Stop").size("sm").on_click(() => void replace({ stop: true }))))
       .child(Row.new().flex_1())
-      .when(this.canUndo && !running, (row) => row.child(IconButton.new("search-undo", "undo-2", "Undo the last replace").size("sm").variant("ghost").on_click(() => run("undo_replace"))));
+      .when(this.canUndo && !running && !isOffline(store.getState()), (row) => row.child(IconButton.new("search-undo", "undo-2", "Undo the last replace").size("sm").variant("ghost").on_click(() => run("undo_replace"))));
   }
 
   render() {

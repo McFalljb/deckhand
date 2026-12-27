@@ -48,16 +48,15 @@ use super::{
     Harnesses, Picked,
     adapter::{self, Can, Facts, Found, Harness, Own, Ready, Way, Which},
     composer,
+    find::{self, Places, Shell},
+    node,
     started::{self, Doubt, Others, Row, Started},
 };
 use crate::{
     activity::{self, Account, Known, Title},
     engine::{
         Cx, Warning,
-        io::{
-            Effect, Outside, Pool, Work,
-            files::{Files, Id, Kind, Last},
-        },
+        io::{Effect, Outside, Pool, Work, files::Id},
     },
     launch::{self, Env, For, LaunchPlan, Launches, Owner, Speaker, Speaks, Spec, not_now},
     model::{Model, place::Place, rows::Unread},
@@ -200,8 +199,9 @@ pub struct Looks {
     pub(super) folder: Place,
     /// As in the wish. If it has talked since, this was looked for as something else.
     pub(super) or_new: bool,
-    /// The folders on the user's `PATH`.
-    pub(super) path: Vec<Place>,
+    pub(super) places: Places,
+    /// What the login shell has said of its program. **It isn't compared:** `plan` goes by the disk, whatever the shell says meanwhile.
+    pub(super) shell: Shell,
     /// The agent's own last program, and the conversation that it was in.
     pub(super) own: Option<(ChildKey, Option<ConversationId>)>,
 }
@@ -209,12 +209,11 @@ impl Looks {
     fn of(model: &Model, wish: &Wish, Asked { adapter, account, .. }: &Asked) -> Result<Self, Refusal> {
         let home = account.as_ref().map(|it| it.folder.clone()).or_else(|| model.engine.home()?.inside(adapter.facts().home));
         let home = home.ok_or_else(|| not_now("Deckhand doesn't know your home folder."))?;
-        let path = launch::users_have(model, "PATH").ok_or_else(|| not_now("Deckhand doesn't know the environment of your shell yet."))?;
-        let path = path.split(':').filter_map(|folder| Place::new(folder).ok()).collect();
+        let places = Places::of(model, adapter.facts())?;
         let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
         let own = model[Harnesses].started.get(&wish.agent).and_then(Row::last).map(|its| (its.child, its.conversation.clone()));
         let or_new = matches!(wish.talk, Talk::GoesOn { or_new: true, .. });
-        Ok(Self { harness: *adapter, home, conversation, folder: wish.folder.clone(), or_new, path, own })
+        Ok(Self { harness: *adapter, home, conversation, folder: wish.folder.clone(), or_new, places, shell: find::said(model, &wish.harness), own })
     }
 }
 impl Work for Looks {
@@ -223,31 +222,12 @@ impl Work for Looks {
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = Duration::from_secs(20);
     fn work(self, outside: &mut dyn Outside) -> Result<Saw, Refusal> {
-        let program = find_program(outside.files(), &self.path, self.harness.facts());
+        let program = find::now(outside.files(), &self.places, self.harness.facts(), &self.shell);
         let conversation = self.conversation.as_ref().map(|it| self.harness.find(outside, &self.home, Which::One(it)));
         let works_in = WorksIn::look(outside.files(), &self.folder);
         Ok(Saw { looked: self, program, conversation, works_in })
     }
 }
-/// The first on the user's `PATH`, as in their shell. (H2 looks where version managers keep it, too, and finds out which release it is.)
-fn find_program(files: &mut dyn Files, path: &[Place], facts: &Facts) -> Sought {
-    let mut trouble = None;
-    for at in path.iter().filter_map(|folder| folder.inside(facts.program)) {
-        match files.at(&at, Last::Followed) {
-            Ok(found) => {
-                if let Some(it) = found.is.filter(|it| it.kind == Kind::File && it.mode & 0o111 != 0) {
-                    return Sought::There(Program { at, is: it.id, version: None });
-                }
-            }
-            // (something else is where a folder should be)
-            Err(why) if matches!(why.code(), ErrorCode::NotFound | ErrorCode::WrongKind) => {}
-            Err(why) => trouble = Some(why),
-        }
-    }
-    let unsure = |why: Refusal| Sought::Unsure(not_now(&format!("Deckhand couldn't look everywhere for {}. {}", facts.name, why.message())));
-    trouble.map_or(Sought::NotThere, unsure)
-}
-
 // ---- what whoever starts one calls
 
 /// Refuses what can be known already.
@@ -404,7 +384,7 @@ fn account(wish: &Wish) -> Result<Option<Account>, Refusal> {
     let none = |name: &AccountName| Refusal::new(ErrorCode::NotFound, format!("There is no account {name} of {}.", wish.harness));
     wish.chosen.account.as_ref().map_or(Ok(None), |name| Err(none(name)))
 }
-fn ways(facts: &Facts, terminal: bool) -> impl Iterator<Item = &'static Way> + use<> {
+pub(super) fn ways(facts: &Facts, terminal: bool) -> impl Iterator<Item = &'static Way> + use<> {
     facts.ways.iter().filter(move |way| way.terminal == terminal)
 }
 /// The way in which this release runs. One that nobody could tell counts as a new one.
@@ -438,7 +418,7 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
     let on_disk = saw.conversation.as_ref();
     let began = on_disk.and_then(|found| found.them.first()?.began);
     let mut asked = asks(see, wish, began)?;
-    if Looks::of(see.model, wish, &asked)? != saw.looked {
+    if (Looks { shell: saw.looked.shell.clone(), ..Looks::of(see.model, wish, &asked)? }) != saw.looked {
         return Err(Refusal::new(ErrorCode::Stale, "Meanwhile it is to start with something else than what was looked for."));
     }
     let (adapter, facts) = (asked.adapter, asked.adapter.facts());
@@ -502,13 +482,17 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
     }
     let speaks = Speaks { speaker: Speaker::Agent(wish.agent), tab: wish.tab(), session: wish.session };
     let is_for = if may.role == AgentRole::Job { For::Nobody { path: None, passes: vec![] } } else { For::User };
+    // (an adapter that says a `PATH` has a reason)
+    if let (false, Some(path)) = (own.sets.contains_key("PATH"), launch::users_have(see.model, "PATH").and_then(|path| node::first_on(path, &program.at))) {
+        own.sets.insert("PATH".into(), Some(path));
+    }
     let env = Env { is_for, sets: std::mem::take(&mut own.sets) };
     let spec = Spec { program: program.at.clone(), args: std::mem::take(&mut own.args), folder: wish.folder.clone(), env };
     let plan = LaunchPlan { spec, role: wish.size.map_or(Role::Stdio, Role::Terminal), placement: wish.placement, speaks: Some(speaks) };
     own.conversation = wish.goes_on().map(|(conversation, _)| conversation.clone()).or(own.conversation);
     Ok(Planned { plan, way, program: program.clone(), own, asked })
 }
-fn said(Release { major, minor, patch }: Release) -> String {
+pub(super) fn said(Release { major, minor, patch }: Release) -> String {
     format!("{major}.{minor}.{patch}")
 }
 /// Whether a program that is confined like `is` can do no more than one that was to be confined like `to`. If nobody knows what

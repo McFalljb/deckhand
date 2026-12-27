@@ -5,14 +5,14 @@ use deckhand_protocol::{
     caller::Caller,
     command::{
         desk::{Done, TabReply},
-        files::{ChangesCommit, ChangesDiscard, ChangesList, ChangesListReply, ChangesOpen, ChangesSelect, ChangesStage, ChangesUnstage},
+        files::{ChangesCommit, ChangesDiffFile, ChangesDiscard, ChangesList, ChangesListReply, ChangesOpen, ChangesSelect, ChangesStage, ChangesUnstage, CompareWith},
     },
     error::{ErrorCode, Refusal},
     id::{SessionId, TabId},
     policy::Reach,
 };
 
-use super::Viewer;
+use super::{Viewer, files, navigate};
 use crate::{
     engine::{Cx, Handle, Outcome, Step, Warning, on},
     model::place::{Place, Words},
@@ -20,7 +20,7 @@ use crate::{
     workspace::{self, Does, Finds, For, InCheckout, IsIn},
 };
 
-const THING: Is = Is::Thing { started: false, taken_over: false };
+pub(super) const THING: Is = Is::Thing { started: false, taken_over: false };
 
 fn checkout_of(cx: &Cx<'_>, tab: TabId) -> Result<InCheckout, Refusal> {
     let kind = cx.model[Sessions].tab(tab)?.kind;
@@ -68,18 +68,25 @@ impl Handle<Viewer> for ChangesOpen {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<TabReply> {
         let (session, place) = to_open(cx, &self)?;
         let bounds = workspace::bounds(cx.model, cx.caller, &place, For::List)?;
-        cx.wait(on::work(Finds(bounds)), Opens { session })
+        cx.wait(on::work(Finds(bounds)), Opens { session, editor: None })
     }
 }
 #[derive(Debug, Clone, PartialEq)]
 struct Opens {
     session: SessionId,
+    editor: Option<TabId>,
 }
 impl Step for Opens {
     type Came = IsIn;
     type Reply = TabReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<IsIn, Refusal>) -> Outcome<TabReply> {
         let (IsIn { checkout, file }, session) = (came?, self.session);
+        if let Some(tab) = self.editor {
+            let (_, source) = navigate::page(cx, tab)?;
+            if file.is_none() || checkout.top.way_to(&source.file) != file.as_deref() {
+                return Err(Refusal::new(ErrorCode::Stale, "The document no longer names the same file."));
+            }
+        }
         let is_one = |tab: &TabId| cx.model[Sessions].tab(*tab).is_ok_and(|it| it.session == session);
         let open = cx.model[Viewer].changes.iter().find(|(tab, it)| it.top == checkout.top && is_one(tab)).map(|(tab, _)| *tab);
         // (what an agent opens leaves the user where they are)
@@ -88,12 +95,22 @@ impl Step for Opens {
         if open.is_none() {
             let is_own = workspace::worked_in(cx.model, session).is_some_and(|folder| checkout.top.way_to(folder).is_some());
             let title = if is_own { Words::new("Changes") } else { Words::new(&format!("Changes · {}", checkout.folder.name())) };
-            let front = if is_shown { Front::Shown } else { Front::Behind };
+            let front = if !is_shown {
+                Front::Behind
+            } else if self.editor.is_some() {
+                Front::Keys
+            } else {
+                Front::Shown
+            };
             let row = Tab { session, title, child: None, kind: Kind::Changes, stays: false, agent: None };
             sessions::change(cx, session, Change::New { tab, row, to: To::Side(Side::Files), front, preview: false })?;
             cx.model[Viewer].changes.insert(tab, checkout.clone());
         } else if is_shown {
-            sessions::change(cx, session, Change::Show { tab, keys: false })?;
+            sessions::change(cx, session, Change::Show { tab, keys: self.editor.is_some() })?;
+        }
+        if self.editor.is_some() && is_shown {
+            let side = if cx.model[Sessions].session(session)?.is_atlas() { Side::Main } else { Side::Files };
+            sessions::goes_to(cx, session, Some(side));
         }
         workspace::looks_at_changes(cx, &checkout, file);
         Ok(TabReply { tab, session }.into())
@@ -163,4 +180,20 @@ users! {
     ChangesStage: |cx, of, it| workspace::stage(cx, of, &it.file, it.hunk.as_ref(), Does::Stage);
     ChangesUnstage: |cx, of, it| workspace::stage(cx, of, &it.file, it.hunk.as_ref(), Does::Unstage);
     ChangesCommit: |cx, of, it| workspace::commit(cx, of, it.message.as_str());
+}
+
+/// Head uses the checkout's own selection (including the staged side). The other comparisons belong to the document.
+impl Handle<Viewer> for ChangesDiffFile {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        navigate::about(cx, self.tab, deckhand_protocol::view::DocView::Editor)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<TabReply> {
+        if self.with != CompareWith::Head {
+            return files::compare(cx, self.tab, self.with);
+        }
+        let (session, page) = navigate::page(cx, self.tab)?;
+        workspace::reach(cx.model, cx.caller, &page.file, For::List)?;
+        let bounds = workspace::bounds(cx.model, cx.caller, &page.file, For::Read)?;
+        cx.wait(on::work(Finds(bounds)), Opens { session, editor: Some(self.tab) })
+    }
 }

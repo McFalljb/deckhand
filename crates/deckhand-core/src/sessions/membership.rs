@@ -211,8 +211,12 @@ pub fn change(cx: &mut Cx<'_>, session: SessionId, mut change: Change) -> Result
     if let Change::New { tab, row, .. } = &change {
         tabs.known.insert(*tab, row.what());
     }
+    let sessions_files_only = sessions.session(session)?.files_only;
     let room = terminal::room_for(&cx.see());
     let now = was.after(&tabs, &change, by, room.as_ref(), cx)?;
+    if sessions_files_only && now.layout.panes_of(Side::Main).any(|pane| now.layout.strip(pane).next().is_some()) {
+        return Err(Refusal::new(ErrorCode::WrongKind, "A Files session only has panes for files."));
+    }
     if let Err(why) = now.check(&tabs) {
         panic!("{change:?} leaves {session} wrong: {why}\n{was:?}\n{now:?}");
     }

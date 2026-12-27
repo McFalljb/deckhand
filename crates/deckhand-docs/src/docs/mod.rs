@@ -236,6 +236,10 @@ impl Docs {
     fn doc(&self, id: DocId) -> Result<&Doc, Refusal> {
         self.open.get(&id).ok_or_else(|| Refusal::new(ErrorCode::NotFound, "This document isn't open. Open it with `attach`."))
     }
+    /// The document that a tab shows, once a client has opened its text.
+    pub fn in_tab(&self, tab: TabId) -> Option<DocId> {
+        self.at(self.shown.get(&tab)?)
+    }
     fn at(&self, place: &Place) -> Option<DocId> {
         self.open.iter().find(|(_, doc)| doc.place == *place).map(|(id, _)| *id)
     }

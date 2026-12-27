@@ -69,7 +69,7 @@ domains! {
     acp_harness: AcpHarness [Activity Harnesses Acp];
     sessions: Sessions [Settings Policy Workspace Docs Terminals Launches Activity Library Harnesses];
     mail: Mail [Workspace Activity Harnesses Sessions];
-    viewer: Viewer [Workspace Docs Sessions];
+    viewer: Viewer [Workspace Docs Sessions Mail];
     tabhost: TabHost [Workspace Terminals Activity Sessions];
     comments: Comments [Activity Harnesses Sessions];
     web: Web [Docs Activity Sessions TabHost];
@@ -110,7 +110,7 @@ views! {
     // puts the first agent into a view writes it here. Still to come are `chat`, `jobs` and `atlas`, and what names those tabs.
     projects Projects: workspace::projects + sessions::in_projects + memory::in_projects;
     sessions Sessions shown: sessions::sessions + comments::in_sessions;
-    tabs Tabs shown: sessions::tabs + mail::in_tabs + tabhost::in_tabs;
+    tabs Tabs shown: sessions::tabs + mail::in_tabs + viewer::in_tabs + tabhost::in_tabs;
     panes Panes shown: sessions::panes;
     agents Agents shown: activity::agents;
     history History: sessions::history;

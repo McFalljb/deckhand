@@ -149,7 +149,7 @@ pub(super) fn atlas(model: &Model) -> Option<SessionId> {
 ///
 /// **Only the user's own hand takes them away from Atlas, or from a page that covers all.** Whatever else would is behind it: Back leads
 /// there then.
-pub(super) fn goes_to(cx: &mut Cx<'_>, session: SessionId, side: Option<Side>) {
+pub(crate) fn goes_to(cx: &mut Cx<'_>, session: SessionId, side: Option<Side>) {
     let (viewer, by_user, now) = (Viewer::of(&cx.see()), cx.caller.is_user(), cx.now().wall);
     let was = at(cx.model, viewer).into_owned();
     let (to_atlas, from_atlas) = (is_atlas(cx.model, session), has_atlas(cx.model, &was));

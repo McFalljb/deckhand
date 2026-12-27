@@ -122,6 +122,7 @@
 @unit | | | | window/defaults/lib/* window/defaults/tests/* window/defaults/types/*
 @unit | | | | window/defaults/panels/dry_dock/* window/defaults/panels/inspector/* window/defaults/panels/kit_gallery/* window/defaults/panels/modals/* window/defaults/panels/status_bar/* window/defaults/panels/update_bar/*
 @unit | | | | window/.gitignore window/rustfmt.toml window/src/metal_tests.rs
+@unit | | | | integrations/test/*
 
 # scene             | tier     | tags                  | secs | areas | command
 action-items        | full     | test-data             |   18 | src/core/action_items.odin integrations/pi/extensions/action-items/* integrations/pi/lib/action-items.ts tests/scripts/action-items.* tests/scripts/fake-bridge-action-items.py 

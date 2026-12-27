@@ -441,7 +441,8 @@ fn only_the_user_has_to_do_with_grants() {
     let id = room.grants(GrantLasts::UntilRevoked, &["skill:tidy", "project:prj_1"]);
     let others = [room.desk.agent(3, Level::Free), room.desk.program(for_script()), room.desk.plugin("clock", &[]), room.desk.pairs(crate::engine::testing::a_machine()).unwrap()];
     for mut who in others {
-        let all: [Command; 6] = [
+        let all: [Command; 7] = [
+            GrantUndoGroup { group: "chg_1".parse().unwrap() }.into(),
             grant("default", &["skill:tidy", "project:prj_3"], GrantLasts::Once).into(),
             GrantResume { grant: id.clone() }.into(),
             GrantPause { grant: id.clone() }.into(),
@@ -657,6 +658,74 @@ fn one_for_a_session_ends_with_the_core() {
     let states = [&ids[0], &ids[1], &ids[2], &paused].map(|id| room.grant(id).state);
     assert_eq!(states, [GrantState::Expired, GrantState::Paused, GrantState::Active, GrantState::Expired]);
     assert_eq!(room.tries(GrantResume { grant: paused }), Err(ErrorCode::AlreadyDone));
+}
+
+/// Each short life of a grant, with what the user hears and whether it answers, held to the rules in five lines: what is over stays so, one
+/// for a session ends with the core and one for one time with its change, and the user holds it and lets it go on.
+#[test]
+fn every_short_life_of_a_grant_is_as_the_rules_say() {
+    every_life(2);
+}
+#[test]
+#[ignore = "the same for long: lives of four steps, a minute"]
+fn every_longer_life_of_a_grant_is_as_the_rules_say() {
+    every_life(4);
+}
+fn every_life(steps: u32) {
+    #[derive(Debug, Clone, Copy)]
+    enum Does {
+        Pauses,
+        Resumes,
+        Revokes,
+        Narrows,
+        Writes,
+        Restarts,
+    }
+    const ALL: [Does; 6] = [Does::Pauses, Does::Resumes, Does::Revokes, Does::Narrows, Does::Writes, Does::Restarts];
+    let mut seen = BTreeMap::<String, u32>::new();
+    for lasts in [GrantLasts::Once, GrantLasts::Session, GrantLasts::UntilRevoked] {
+        for n in 0..ALL.len().pow(steps) {
+            let life: Vec<_> = (0..steps).map(|step| ALL[n / ALL.len().pow(step) % ALL.len()]).collect();
+            let (mut room, mut is) = (Room::new(), GrantState::Active);
+            let id = room.grants(lasts, &["skill:tidy", "skill:other", "project:prj_1"]);
+            for does in &life {
+                let is_over = matches!(is, GrantState::Used | GrantState::Expired | GrantState::Revoked);
+                let grant = id.clone();
+                let done = match does {
+                    Does::Pauses => room.tries(GrantPause { grant }),
+                    Does::Resumes => room.tries(GrantResume { grant }),
+                    Does::Revokes => room.tries(GrantRevoke { grant }),
+                    Does::Narrows => room.tries(GrantNarrow { grant, actions: None, targets: NonEmpty::new(vec![Line::new("skill:tidy").unwrap(), Line::new("project:prj_1").unwrap()]) }),
+                    Does::Writes => {
+                        assert_eq!(room.writes(skill("tidy", "choose")), if is == GrantState::Active { End::Done } else { End::Asked }, "{lasts:?} {life:?}");
+                        if (is, lasts) == (GrantState::Active, GrantLasts::Once) {
+                            is = GrantState::Used;
+                        }
+                        continue;
+                    }
+                    Does::Restarts => {
+                        room.restarts(Ends::Killed);
+                        if lasts == GrantLasts::Session && !is_over {
+                            is = GrantState::Expired;
+                        }
+                        continue;
+                    }
+                };
+                assert_eq!(done.map(drop), if is_over { Err(ErrorCode::AlreadyDone) } else { Ok(()) }, "{lasts:?} {life:?}");
+                if !is_over {
+                    match does {
+                        Does::Pauses => is = GrantState::Paused,
+                        Does::Resumes => is = GrantState::Active,
+                        Does::Revokes => is = GrantState::Revoked,
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(room.grant(&id).state, is, "{lasts:?} {life:?}");
+            *seen.entry(format!("{is:?}")).or_default() += 1;
+        }
+    }
+    assert_eq!(seen.len(), 5, "{seen:?}");
 }
 
 // ---- less of it

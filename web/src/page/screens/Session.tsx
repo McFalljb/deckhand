@@ -1,5 +1,6 @@
 // The open session: its tabs, and the one on the screen as what it is.
 
+import { useState } from "preact/hooks";
 import type { TabId, TabRow, TabShows } from "../../net/protocol.ts";
 import { Icon, type IconName } from "../../app/icons.tsx";
 import { Button, cx, Empty, Row, TAP } from "../../ui/kit.tsx";
@@ -8,6 +9,7 @@ import { isCovered, type Page } from "../store/page.ts";
 import { agentOf, canClose, hasUnsaved, isClosable, leader, machineName, tabsOf } from "../store/select.ts";
 import { useMayEver } from "../use.ts";
 import { Dot, MarkBadge, May, nameOf, Press, tabName, wordOf } from "./look.tsx";
+import { SessionInfo } from "./SessionInfo.tsx";
 
 const ICONS: { readonly [K in TabShows["kind"]]: IconName } = { shell: "terminal", agent: "now", doc: "file", changes: "changes", browser: "now", app: "now", atlas: "atlas" };
 const TabMark = ({ row }: { row: TabRow }) => (row.mark === "quiet" ? <Icon name={ICONS[row.shows.kind]} size={16} class="text-muted" /> : <Dot mark={row.mark} />);
@@ -87,14 +89,18 @@ function TabLine({ row, isOn }: { row: TabRow; isOn: boolean }) {
 export function SessionActions() {
   const page = usePage(), place = usePlace(), row = useViews((views) => views.sessions?.[place?.session!]), { agent, isOff } = useViews((views) => leader(views, row));
   const mayBeClosed = useViews((views) => row !== undefined && canClose(views, row));
+  const [showInfo, setShowInfo] = useState(false);
   if (!row) return <Empty>No session is open.</Empty>;
+  if (showInfo && row.conversation) return <SessionInfo conversation={row.conversation} onBack={() => setShowInfo(false)} />;
   const { session } = row, isPinned = row.pinned !== undefined;
   const does = (what: (page: Page) => Promise<unknown>) => () => (page.opens(null), void what(page));
   return (
     <div key={`${session} ${agent} ${isPinned}`} class="flex flex-col">
       <p class="flex items-center gap-2 px-3 pb-2 text-md text-secondary"><span class="min-w-0 truncate">{row.title}</span><MarkBadge mark={row.mark} /></p>
+      {row.conversation ? <May command="conversation.info"><Row title="Session info" onClick={() => setShowInfo(true)} /></May> : null}
       <May command="session.pin"><Row title={isPinned ? "Unpin" : "Pin"} onClick={does(() => page.run("session.pin", { what: { kind: "session", session }, pinned: !isPinned }))} /></May>
       <May command="session.mark_unread"><Row title="Mark as not seen" onClick={does(() => page.run("session.mark_unread", { session, unread: true }))} /></May>
+      {mayBeClosed ? <May command="session.hide"><Row title="Hide session" onClick={does(() => page.run("session.hide", { what: { kind: "session", session }, hidden: true }))} /></May> : null}
       {agent && isOff ? <May command="agent.resume"><Row title="Start its agent again" sub="It goes on with the conversation" onClick={does(() => page.resumesAgent(agent))} /></May> : null}
       {agent && !isOff ? <May command="agent.restart"><Row title="Restart its agent" sub="The conversation is kept" onClick={does(() => page.restarts(agent))} /></May> : null}
       {mayBeClosed ? <May command="session.close"><Row title={<span class="text-danger">Close session</span>} sub="Stops its tabs. The conversation stays in Earlier" onClick={does(() => page.closes({ session }))} /></May> : null}

@@ -12,7 +12,7 @@ use std::{
     os::{
         fd::{AsFd, AsRawFd},
         unix::{
-            fs::FileExt,
+            fs::{FileExt, MetadataExt},
             process::{CommandExt, ExitStatusExt},
         },
     },
@@ -29,7 +29,7 @@ use deckhand_holder_wire::{
     ChildKey,
     attach::Attached,
     frame::Frame,
-    launch::{Confinement, Launch, Role},
+    launch::{Confinement, Launch, Role, Size},
     message::{Leave, ToCore, ToHolder},
     record::Process,
 };
@@ -47,6 +47,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_test_that_is_killed_leaves_nothing", a_test_that_is_killed_leaves_nothing),
     ("a_store_that_was_put_back_says_of_nothing_that_it_never_ran", a_store_that_was_put_back_says_of_nothing_that_it_never_ran),
     ("no_core_comes_back_after_a_clean_end_and_one_does_after_each_kill", no_core_comes_back_after_a_clean_end_and_one_does_after_each_kill),
+    ("what_a_terminal_shows_is_kept_at_the_end_of_a_core", what_a_terminal_shows_is_kept_at_the_end_of_a_core),
     ("a_holder_that_hangs_isnt_an_empty_one", a_holder_that_hangs_isnt_an_empty_one),
     ("a_holder_that_is_gone_is_replaced", a_holder_that_is_gone_is_replaced),
     ("a_core_that_stood_still_finds_its_holder_again", a_core_that_stood_still_finds_its_holder_again),
@@ -255,8 +256,11 @@ impl<'a> Played<'a> {
     }
     /// And waits until it runs.
     fn starts(&mut self, child: u64, script: &str) {
+        self.starts_as(child, script, Role::Stdio);
+    }
+    fn starts_as(&mut self, child: u64, script: &str, role: Role) {
         let argv = ["/bin/sh", "-c", script, &format!("child {child}"), self.rig.root.path().to_str().unwrap()].map(String::from).into();
-        let launch = Launch { argv, env: vec!["PATH=/usr/bin:/bin".into()], cwd: "/".into(), label: String::new(), role: Role::Stdio, confinement: Confinement };
+        let launch = Launch { argv, env: vec!["PATH=/usr/bin:/bin".into()], cwd: "/".into(), label: String::new(), role, confinement: Confinement };
         self.says(&ToHolder::Spawn { key: key(child), launch });
         self.until(|said| matches!(said, ToCore::Child { key: its, record, .. } if its == key(child) && record.process != Process::Starting).then_some(()));
     }
@@ -610,6 +614,37 @@ fn clean_ends_and_kills(rig: &Rig, has_child: bool) {
     // (one with nothing to do ends after ten seconds, and a slow machine takes those)
     let holders = rig.running("hold");
     assert!(rig.running("serve").is_empty() && (holders == [holder] || holders.is_empty() && !has_child), "{holders:?}");
+}
+
+/// With a real drive, terminal and holder. The first picture comes since its program has printed much, and so soon after it no other does but
+/// at the end. The next core reads that back.
+fn what_a_terminal_shows_is_kept_at_the_end_of_a_core() {
+    let rig = with_a_holder();
+    let mut played = Played::new(&rig);
+    played.writes_down(1);
+    let much = format!("seq 100000 199999; until [ -e \"$1/go\" ]; do sleep 0.02; done; seq 200000 299999; : > \"$1/done\"; {LONG}");
+    played.starts_as(1, &much, Role::Terminal(Size { columns: 80, rows: 24, width: 0, height: 0 }));
+    played.leaves(Leave::Stay);
+    let folder = places::run_v2(&rig.run).join("screens");
+    let is = || fs::metadata(folder.join("1")).ok();
+    let core = Core::settled(&rig);
+    rig.wait_until("the first picture", || is().is_some());
+    let first = is().unwrap();
+    fs::write(rig.root.path().join("go"), "").unwrap();
+    rig.wait_until("the holder has the rest", || rig.root.path().join("done").exists());
+    std::thread::sleep(Duration::from_millis(400)); // (and the core, too)
+    let before = is().unwrap().ino();
+    assert!(core.told_to_end().success());
+    let last = is().unwrap();
+    assert!(last.ino() != before && first.mode() & 0o777 == 0o600 && last.mode() & 0o777 == 0o600);
+    assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o700);
+
+    // (it is set aside for that, and gets its name back only if it was good)
+    let core = Core::settled(&rig);
+    rig.wait_until("it is read back", || is().is_some_and(|it| it.ino() == last.ino() && (it.ctime(), it.ctime_nsec()) != (last.ctime(), last.ctime_nsec())));
+    assert!(core.told_to_end().success());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    assert!(!rig.log("core.log").contains("can't be kept"), "{}", rig.log("core.log"));
 }
 
 // ---- a holder that hangs, or is gone

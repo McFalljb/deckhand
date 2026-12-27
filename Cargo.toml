@@ -154,6 +154,6 @@ overflow-checks = true
 # The long tests (scripts/check-rust.sh long): the same, but built faster
 [profile.long]
 inherits = "sim"
-opt-level = 2
+opt-level = 1
 codegen-units = 256
 lto = "off"

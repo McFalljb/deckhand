@@ -28,6 +28,7 @@ jobs:
         # the same commands, features and variables as the job in ci.yml that begins from it, or cargo builds it all again
         include:
           - { name: linux, os: ubuntu-latest, folders: target, run: scripts/check-rust.sh links }
+          - { name: long, os: ubuntu-latest, folders: target, run: scripts/check-rust.sh long-pack && rm target/tests.tar.zst }
           - { name: refused, os: ubuntu-latest, folders: target, run: scripts/check-rust.sh refused }
           - { name: web, os: ubuntu-latest, folders: target, run: cargo build --locked -p deckhand-sim && cargo build --locked -p deckhand-client --example deckhand-bridge }
           - { name: mac, os: macos-15, folders: target, run: BUILD_ONLY=1 scripts/check-rust.sh mac }

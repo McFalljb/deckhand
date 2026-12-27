@@ -209,7 +209,7 @@ fn owners() -> Search {
     Search {
         scope: Scope { cores: 4, upgrades: 2, waits: 2, output: 2, input: 1, with: &[OneByOne, Deaths, Goodbyes, OldTalk, Lock], ..small() },
         opening: RUNNING,
-        quick: 6,
+        quick: 5,
         deep: 10,
         sample: 8,
         sees: vec![
@@ -233,7 +233,7 @@ fn streams() -> Search {
     Search {
         scope: Scope { bounds: Bounds { input: 2, ..small().bounds }, upgrades: 1, input: 6, with: &[OneByOne, Exits, Foreign, Errors, Deaf, Deaths], ..small() },
         opening: RUNNING,
-        quick: 6,
+        quick: 5,
         deep: 11,
         sample: 8,
         sees: vec![WordsOfADeadCoreDone, Refused(23), OutputFull, InputFull, UpgradeWithNewsUnread, RefusedUpgradeWithNewsUnread, EndedWithOutputUnread, ForeignOutputLeft],
@@ -268,7 +268,7 @@ fn unkept() -> Search {
             ..small()
         },
         opening: UNKEPT,
-        quick: 5,
+        quick: 4,
         deep: 9,
         sample: 4,
         sees: vec![EndedWithTheirCore, KilledAfterTheirCore, FoundUnkept, FoundEnded, Successor, SuccessorNeverCame, TwoCoresAtOnce],

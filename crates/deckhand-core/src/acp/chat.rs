@@ -127,8 +127,7 @@ impl StreamRedactor {
             rest = &rest[take..];
 
             if self.suppress_until_boundary {
-                let clean = secrets::plain(piece);
-                let after = self.consume_suppression(&clean, &mut published);
+                let after = self.consume_suppression(piece, &mut published);
                 if !after.is_empty() {
                     self.push_piece(after, &mut published);
                 }

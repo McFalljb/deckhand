@@ -1075,14 +1075,34 @@ pub(crate) fn restart_after_authorization_header_suppresses_bearer_value_to_eol(
             "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "rer demoValue555555555\nnext3" } } }
         }),
     );
+    // Case 4: CR-delimited continuation (`Authorization:` -> crash -> ` Bearer demoValue111222333\rnext4`).
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "\nAuthorization:" } } }
+        }),
+    );
+    rig.desk.restart(Ends::Killed);
+    rig.desk.attaches();
+    rig.desk.holder(|h| h.reads_all());
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": " Bearer demoValue111222333\rnext4" } } }
+        }),
+    );
     rig.push_stdout_json(child, &json!({ "jsonrpc": "2.0", "id": pid, "result": { "stopReason": "end_turn" } }));
 
     let ch = channel(rig.desk.model(), child).unwrap();
     let kept = serde_json::to_string(ch).unwrap();
-    for secret in ["demoValue123456789", "demoValue987654321", "demoValue555555555"] {
+    for secret in ["demoValue123456789", "demoValue987654321", "demoValue555555555", "demoValue111222333"] {
         assert!(!kept.contains(secret), "multi-token auth secret {secret} leaked after restart: {kept}");
     }
-    for ok in ["next1", "next2", "next3"] {
+    for ok in ["next1", "next2", "next3", "next4"] {
         assert!(kept.contains(ok), "post-newline non-secret text {ok} must survive: {kept}");
     }
 }
@@ -1212,6 +1232,7 @@ pub(crate) fn oversized_rpc_id_reply_closes_channel_instead_of_hanging_peer() {
     );
     assert!(ch.server_requests.is_empty());
     assert!(ch.decisions.iter().any(|d| d.request_id == RpcId::Str(huge_id.clone()) && d.verdict == DecisionVerdict::Cancelled));
+    assert!(launch::is_ending(rig.desk.model(), child), "child process must be ended on unsendable oversized cancel");
 }
 
 #[derive(Debug, Clone)]

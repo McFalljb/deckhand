@@ -3,14 +3,14 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { all, type Drawn, last } from "./load";
-import { ACTIONS, at, begin, changes, command, COMMANDS, CORE, cx, DETAILS, does, draw, escape, field, FILES, focus, focuses, harness, harnessState, hold, ICONS, ids, index, layers, mounted, MOVED, named, open, PANEL, placeFor, press, ran, read, readLimit, redrawn, REGISTRY, REPLIES, rig, SCENES, scope, sent, Settings, settings, settle, setUi, shell, start, state, steps, sure, tool, update, view } from "./settings";
+import { ACTIONS, at, begin, changes, command, COMMANDS, CORE, cx, DETAILS, does, draw, escape, field, FILES, focus, focuses, hold, ICONS, ids, index, layers, mounted, MOVED, named, open, PANEL, placeFor, press, ran, read, redrawn, REGISTRY, REPLIES, rig, SCENES, scope, sent, Settings, settings, settle, setUi, shell, start, state, sure, tool, update, view } from "./settings";
 beforeEach(begin);
 
 describe("open and closed", () => {
   test("what is read when it opens is drawn when it comes, though a selector asked for it", async () => {
     view.page = "tools";
     setUi({ settings_open: true });
-    expect(sent.map(({ type }) => type)).toEqual(["set_focus", "catalog_list", "adoption_list"]);
+    expect(sent.map(({ type }) => type)).toEqual(["set_focus", "catalog_list", "adoption_list", "agent.rule.list"]);
     [rig.redrawn, rig.notified] = [0, 0];
     await settle();
     expect(redrawn).toBeGreaterThan(0); // `cx.notify()` would draw nothing here
@@ -54,7 +54,7 @@ describe("the pages", () => {
       for (const one of index().filter(({ id, place }: any) => id && !MOVED.includes(place.split(".")[0]))) {
         view.go(cx, one);
         await settle();
-        const absent = name === "nothing yet" && (one.place.startsWith("harnesses.") || one.place === "project" || one.id === "confirm_close" || one.id === "confirm_policy");
+        const absent = name === "nothing yet" && (one.id === "confirm_close" || one.id === "confirm_policy");
         if (!absent) expect([name, one.id, marked().length]).toEqual([name, one.id, 1]);
       }
     }
@@ -92,14 +92,14 @@ describe("the pages", () => {
     }
     // there and back again: the same states, not new ones
     const states = () => mounted(draw());
-    at("atlas", "Jobs")();
+    at("tools")();
     const first = states();
-    at("appearance")();
+    at("web")();
     expect(states().length).not.toBe(first.length);
-    at("atlas", "Jobs")();
+    at("tools")();
     expect(states().every((one, i) => one === first[i])).toBe(true);
-    view.set(cx, { page: "harnesses", harness: "agy", unfolded: "" });
-    await press("agy-account-add");
+    at("tools")();
+    await press("skill-add");
     check("a form over a page");
   });
 });
@@ -249,8 +249,6 @@ describe("an answer that comes late", () => {
 const NEVER = [...read("../src/host.rs").match(/if matches!\(\s*kind,([^)]+)\)/s)![1].matchAll(/"(\w+)"/g)].map(([, type]) => type);
 /** Commands of the core that `schema/released-v1.json` has not yet: out of here, and of the panel's cast, when it does. */
 const UNRELEASED = new Map<string, Map<string, boolean>>();
-/** Arguments the core takes and its list of commands leaves out (`command_harness` in `src/core/harness.odin`). */
-const UNLISTED: Record<string, string[]> = { new_claude_session: ["harness"] };
 
 test("what the panel sends that has no type yet is the core's, and approving a mod is not in it", () => {
   expect(NEVER).toEqual(expect.arrayContaining(["mod_approve", "mod_propose"]));
@@ -259,19 +257,17 @@ test("what the panel sends that has no type yet is the core's, and approving a m
     expect(read("../../src/core/command_table.odin")).toContain(`{type = "${type}", args = "${[...args.keys()].join(", ")}"`);
     expect([type, COMMANDS.has(type)]).toEqual([type, false]);
   }
-  expect(read("../../src/core/harness.odin")).toMatch(/case New_Claude_Session: +return c\.harness, true/);
-  for (const [type, args] of Object.entries(UNLISTED)) for (const arg of args) expect([type, arg, COMMANDS.get(type)!.has(arg)]).toEqual([type, arg, false]); // or it goes from here
 });
 
 test("whatever is pressed, on any page, is a command the core has, with its arguments", async () => {
   const types = new Set<string>();
   const check = () => {
-    for (const { type, ...args } of sent) {
+    for (const { type, ...args } of sent.filter(({ type }) => !["agent.rule.list", "library.tools"].includes(type))) { // (of the pages that are on the new core)
       types.add(type);
       expect(NEVER).not.toContain(type);
       const known = COMMANDS.get(type) ?? UNRELEASED.get(type);
       expect([type, Boolean(known)]).toEqual([type, true]);
-      expect([type, Object.keys(args).filter((arg) => !known!.has(arg) && !UNLISTED[type]?.includes(arg)), [...known!].filter(([arg, needed]) => needed && args[arg] === undefined).map(([arg]) => arg)]).toEqual([type, [], []]);
+      expect([type, Object.keys(args).filter((arg) => !known!.has(arg)), [...known!].filter(([arg, needed]) => needed && args[arg] === undefined).map(([arg]) => arg)]).toEqual([type, [], []]);
       expect([type, "confirm" in args, "confirm_token" in args]).toEqual([type, false, false]); // the window's own to send
     }
     for (const id of ran) expect([id, ACTIONS.has(id)]).toEqual([id, true]);
@@ -336,32 +332,12 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
   }
   // each of these is somewhere to be pressed
   for (const type of [
-    "set_pi_path", "set_harness_model", "set_harness_flags", "set_claude_default_flags", "set_claude_usage", "set_project_harness", "reset_project_harnesses", "add_claude_account", "rename_claude_account", "set_claude_account_default", "remove_claude_account",
-    "add_antigravity_account", "rename_antigravity_account", "set_antigravity_account_default", "remove_antigravity_account", "install_agy", "harness_overlay_set", "harness_overlay_approve", "harness_overlay_remove", "instructions_set", "set_agent_name", "set_agent_model",
+    "instructions_set",
     "catalog_set_activations", "catalog_set_policy", "skill_write", "skill_set_scope", "skill_graduate", "skill_trust_assets", "skill_verify", "skill_remove", "skill_purge", "skill_adopt", "skills_adopt_all", "skills_trust_all", "setup_template_save", "setup_template_apply", "setup_template_sync", "setup_template_unlink", "instruction_plan", "instructions_adopt", "adoption_restore", "adoption_purge", "prompt_create", "set_pi_extension",
     "subagent_profile_create", "subagent_profile_set", "subagent_profile_clone", "subagent_profile_archive", "subagent_profile_purge", "subagent_adopt", "subagents_adopt_all", "set_mods_enabled", "set_mods_paused", "mod_disable", "mod_revert", "mod_reload", "mod_check", "restart_without_mods",
-    "set_permission_level", "set_safety_dial", "set_confirm_policy", "set_close_confirm", "set_job_limits", "jobs_pause", "set_memory_fts_retention", "set_project_memory_link", "set_atlas_learns", "grant_create", "grant_narrow", "grant_pause", "grant_resume", "grant_revoke", "grant_undo_group", "ledger_undo", "copy_control_token",
+    "set_permission_level", "set_safety_dial", "set_confirm_policy", "set_close_confirm", "grant_create", "grant_narrow", "grant_pause", "grant_resume", "grant_revoke", "grant_undo_group", "ledger_undo", "copy_control_token",
     "set_web_access", "set_web_listen", "web_pair", "web_revoke", "set_remote_machines", "set_machines_reachable",
-    "new_claude_session", "new_chat", "open_file", "create_file", "reveal_in_finder",
+    "open_file", "create_file",
   ])
     expect([type, types.has(type)]).toEqual([type, true]);
 }, 240_000); // (five seconds of work: a minute was not enough on a Mac with a load of 200)
-
-describe("what is worked out", () => {
-  test("a harness's state and its steps", () => {
-    const of = (more: any) => harnessState(harness("pi", more))[1];
-    expect([of({}), of({ pending: true, installed: false }), of({ installed: false, state: "missing" }), of({ state: "too_old" }), of({ signed_out: true }), of({ state: "error" })]).toEqual(["Installed", "Checking…", "Not installed", "Update needed", "Signed out", "Not loaded"]);
-    const done = (more: any) => steps("claude", harness("claude", more)).map((step: any) => step.done);
-    expect([done({}), done({ installed: false }), done({ signed_out: true }), done({ update_available: true })]).toEqual([[true, true, true], [false, false, false], [true, true, false], [true, false, true]]);
-    const update = (more: any) => steps("pi", harness("pi", { update_available: true, ...more }))[1];
-    expect(update({ update_command: "nix profile upgrade pi", update_note: "Installed with nix: update it there" })).toMatchObject({ command: "nix profile upgrade pi", text: "Update it: this version is too old for Deckhand · Installed with nix: update it there" });
-    // a released core says neither: as it was
-    expect(update({})).toEqual({ id: "version", done: false, text: "Update it: this version is too old for Deckhand", command: steps("pi", harness("pi", { installed: false }))[0].command });
-  });
-
-  test("a limit is a number the core takes", () => {
-    expect(readLimit("max_cost", "0.5")).toEqual([0.5, ""]);
-    expect(readLimit("stall", " 1 ")).toEqual([1, ""]);
-    for (const [id, text] of [["stall", "0"], ["max_turns", "1.5"], ["day", "-1"], ["day", ""], ["day", "x"], ["day", "Infinity"], ["max_turns", "1e10"]]) expect([id, text, readLimit(id, text)[0]]).toEqual([id, text, null]);
-  });
-});

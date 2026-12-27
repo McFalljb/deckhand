@@ -315,28 +315,14 @@ export const HARNESSES = {
 
 export const harnessName = (id) => HARNESSES[id]?.name ?? id;
 
-/** How to install each harness by hand (`src/core/harness_manifest.odin`), and what comes after. */
-export const INSTALL = {
-  pi: ["curl --proto '=https' --proto-redir '=https' -fsSL https://pi.dev/install.sh | sh", "Sign in with /login in a pi tab."],
-  claude: ["curl --proto '=https' --proto-redir '=https' -fsSL https://claude.ai/install.sh | bash", "Sign in with /login in a Claude Code tab."],
-  codex: ["npm install -g @openai/codex@latest", "Sign in on Codex's own screen, in its first tab."],
-  agy: ["", "Sign in from a pi tab with /antigravity login."],
-  copilot: ["brew install --cask copilot-cli", "Copilot signs in itself, in its first tab."],
+/** How the user signs in to each, which only they can do. */
+export const SIGN_IN = {
+  pi: "Sign in with /login in a pi tab.",
+  claude: "Sign in with /login in a Claude Code tab.",
+  codex: "Sign in on Codex's own screen, in its first tab.",
+  agy: "Sign in from a pi tab with /antigravity login.",
+  copilot: "Copilot signs in itself, in its first tab.",
 };
-
-/**
- * A harness's state as a pill: its tone and words.
- * @returns {["neutral" | "success" | "warning" | "danger" | "info", string]}
- */
-export function harnessState(h) {
-  if (h.pending) return ["info", "Checking…"];
-  if (h.state === "error" || h.state === "not_loaded") return ["danger", "Not loaded"];
-  if (h.state === "missing" || h.installed === false) return ["neutral", "Not installed"];
-  if (h.state === "too_old" || h.update_available) return ["warning", "Update needed"];
-  if (h.signed_out) return ["warning", "Signed out"];
-  if (h.state === "unchecked") return ["neutral", "Not checked"];
-  return ["success", "Installed"];
-}
 
 export const CALLERS = { control: "Atlas", script: "Scripts", panel: "Project tabs" };
 export const CLASSES = {
@@ -364,6 +350,9 @@ export const LIMITS = {
   stall: ["Stall stop", "Seconds without output", 1, false],
   fail_pause: ["Failure stop", "Failed runs before a job pauses", 1, false],
 };
+
+/** Which part of the core's limits each of them is. @type {Record<string, keyof import("../../lib/protocol.gen.js").JobSetLimits>} */
+export const LIMIT = { max_cost: "run_usd", timeout: "run_seconds", max_turns: "run_turns", day: "day_usd", week: "week_usd", month: "month_usd", concurrency: "at_once", loop_calls: "same_call", stall: "silent_seconds", fail_pause: "failures" };
 
 /** The number a limit is set to, or why it cannot be: `[number, ""]` or `[null, reason]`. */
 export function readLimit(id, text) {
@@ -409,7 +398,10 @@ export const targetOf = (s) => (focused(s) ? WIDGETS[widgetOf(s)] || focusOf(s).
  * said how its link is, there are no views either.)
  * @param {{ ui?: { readonly [field: string]: unknown }, views: Views }} s
  */
-export const viewsOf = ({ ui, views: { settings, status, jobs, atlas, navigation, desk, tools, projects } }) => ({ offline: (/** @type {{ state: string } | undefined} */ (ui?.core)?.state ?? "connected") !== "connected", settings, status, jobs, atlas, navigation, desk, tools, projects });
+export const viewsOf = ({ ui, views: { settings, status, jobs, atlas, navigation, desk, tools, projects, start, usage } }) => ({ offline: (/** @type {{ state: string } | undefined} */ (ui?.core)?.state ?? "connected") !== "connected", settings, status, jobs, atlas, navigation, desk, tools, projects, start, usage });
+
+/** Whether nothing may be changed now: there is no link, or a change is under way and what is shown may be from before it. @param {{ views: { offline?: boolean }, sending: number }} v */
+export const held = (v) => v.views.offline === true || v.sending > 0;
 
 /** The project of the session on screen; without one, the one that is chosen. @param {{ views: Views }} s */
 export const projectOnScreen = ({ views: { desk, sessions } }) => (desk?.session ? sessions?.[desk.session]?.project : desk?.project);
@@ -438,22 +430,8 @@ export function elsewhere(was, now, asked) {
   return moved || Boolean(was.tab && now.tab && now.tab !== was.tab) || (now.home && !was.home) || (now.palette && !was.palette);
 }
 
-/** Why a harness's field has the value it has (`Ui_Cp_Harness_Project` in `src/core/ui_control_plane.odin`). */
-export const SOURCE = { project: "This project", global: "Global default", last_used: "Last used", harness: "Harness" };
-
 /** What the harness itself calls how much it thinks. */
 export const effortOf = (harness) => ({ codex: "Reasoning effort", agy: "Effort", copilot: "Effort" })[harness] ?? "Thinking";
-
-/**
- * The model or the thinking every project starts with. The core shows it only where a project follows it;
- * `null` when each has its own, so that nothing can be said of it.
- */
-export function globalChoice(h, field) {
-  const rows = h?.projects ?? [];
-  const follows = rows.find((project) => project[`${field}_source`] === "global");
-  if (follows) return follows[field] ?? "";
-  return rows.some((project) => project[`${field}_source`] !== "project") ? "" : null;
-}
 
 /** The name a project goes by. */
 export const nameOf = (project) => project?.label || project?.display || project?.name || "";

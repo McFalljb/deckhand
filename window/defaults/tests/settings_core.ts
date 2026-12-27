@@ -105,6 +105,8 @@ export async function start(views: { [view: string]: any } = {}, ui: object = {}
   ({ core, store } = rig);
   core.on("view.focus", ({ widget }) => (shown.navigation && focus(widget), {}));
   core.on("agent.configure", () => ({ change: "chg_1" }));
+  core.on("agent.rule.list", () => ({ rules: [] })); // (read when it opens, to say how many wait)
+  core.on("library.tools", () => ({ tools: [], managed_only: { everywhere: false, here: "inherit", on: false } }));
   setUi(ui);
   view = new Settings();
   view.init(undefined, cx);

@@ -21,7 +21,7 @@ import { harnesses } from "./harnesses.js";
 import { instructions } from "./instructions.js";
 import { gathered, library, libraryRail, locate, projectTools, spread } from "./library.js";
 import {
-  GROUPS, HARNESSES, LIMITS, PAGES, SHOWN, TABS, described, elsewhere, focusOf, focused, index, isOpen, nameOf, placeFor, placeName, placeOf, projectOnScreen, search, targetOf, titled, valueOf, viewsOf, went, whyNot,
+  GROUPS, HARNESSES, LIMIT, LIMITS, PAGES, SHOWN, TABS, described, elsewhere, focusOf, focused, index, isOpen, nameOf, placeFor, placeName, placeOf, projectOnScreen, search, targetOf, titled, valueOf, viewsOf, went, whyNot,
 } from "./model.js";
 import { button, sighted } from "./parts.js";
 import { project } from "./project.js";
@@ -71,9 +71,6 @@ const RETENTION = [30, 90, 365, 0];
 
 /** `[value, label]` rows, with the value that is set when they do not have it. */
 const withValue = (options, value, label = titled) => (value === "" || options.some(([own]) => own === value) ? options : [...options, [value, label(value)]]);
-
-/** Which part of the core's limits each of `LIMITS` is. @type {Record<string, keyof import("../../lib/protocol.gen.js").JobSetLimits>} */
-const LIMIT = { max_cost: "run_usd", timeout: "run_seconds", max_turns: "run_turns", day: "day_usd", week: "week_usd", month: "month_usd", concurrency: "at_once", loop_calls: "same_call", stall: "silent_seconds", fail_pause: "failures" };
 
 const noticeOf = ({ settings }, kind) => valueOf(settings, "notifications")?.[kind];
 const daysOf = ({ settings }) => String(settings?.memory_days ?? "");
@@ -205,8 +202,10 @@ export default class Settings extends View {
     /** The code shown to pair a browser, `{ code, address, ends, known }`, or `{ over }`: why it is gone. */
     this.pairing = null;
     this.clock = undefined; // counts it down
-    /** The old core's own state, for where accounts are. */
-    this.core = null;
+    /** The rules for the harnesses' setup, as last read. @type {(Partial<import("../../lib/protocol.gen.js").AgentRuleListReply> & { error?: string }) | null} */
+    this.rules = null;
+    /** The tools of the project that Project Settings shows, as last read. @type {(Partial<import("../../lib/protocol.gen.js").ToolsReply> & { project: string, error?: string }) | null} */
+    this.projectTools = null;
     this.formerHome = ""; // the main folder before the one chosen here
     this.finder = InputState.new("Find a tool");
     this.finder.on("change", (_, cx) => this.sift(cx));
@@ -722,7 +721,7 @@ export default class Settings extends View {
     if (!this.shell.is_open()) return;
     const { page, project } = this;
     let tools;
-    if (page === "tools" || page === "library" || this.ofProject) {
+    if (["tools", "library", "project_tools"].includes(page)) {
       this.fresh = false;
       tools = this.read({ type: "catalog_list", project_id: project, ...(page === "library" && { compare: true }) }, (catalog) => {
         this.listed = { project, catalog, ...gathered(catalog) };
@@ -733,7 +732,8 @@ export default class Settings extends View {
     }
     if (page === "tools" && this.manages) this.read({ type: "adoption_list" }, (backups) => (this.backups = backups));
     if (page === "safety") this.read({ type: "grant_list" }, (access) => (this.access = access));
-    if (page === "harnesses") this.read({ type: "get_state" }, (state) => (this.core = state));
+    if (page === "project" && this.projectOf(project)) this.read({ type: "library.tools", place: { project } }, (tools) => (this.projectTools = { ...tools, project }));
+    if (page === "harnesses" || !this.rules) this.read({ type: "agent.rule.list" }, (rules) => (this.rules = rules)); // (the list of pages says how many wait)
     if (page === "layout") this.perf = measured();
     return tools;
   }
@@ -1002,7 +1002,7 @@ export default class Settings extends View {
 
   /** How many things on a page wait for the user. */
   waiting(page) {
-    if (page === "harnesses") return (this.s.harness_overlays ?? []).filter(({ status }) => status === "pending").length;
+    if (page === "harnesses") return (this.rules?.rules ?? []).filter(({ pending }) => pending).length;
     const { update } = this.views.status ?? {};
     return page === "alerts" && ["available", "ready"].includes(update?.state) && !update.later ? 1 : 0;
   }

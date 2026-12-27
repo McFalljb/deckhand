@@ -60,10 +60,10 @@ const VIEWS: Record<string, [string[], (...slices: any[]) => any]> = {
       extensions: ["guardrails", "shell", "agents", "model-rules", "memory", "action-items"].map((extension) => ({ harness: "pi", extension, on: value(`pi_ext_${extension.replaceAll("-", "_")}`) })),
       usage_sources: [{ harness: "claude", status_line: value("claude_usage_statusline"), background: value("claude_usage_background") }],
       web: { on: s.web?.enabled, listening: s.web?.listening, browsers: (s.web?.devices ?? []).map(({ id, name }: any) => ({ device: id, name })), listen: s.web_listen && { address: s.web_listen } },
-      reachable: s.machines?.reachable, machines_on: s.machines?.enabled, memory_on: s.safety?.atlas_learns, memory_days: s.memory_fts_retention, plugins_on: s.safety?.mods_enabled, plugins_hide_rows: value("mod_allow_hide_rows"), job_pi: s.pi_path, folders: [],
+      reachable: s.machines?.reachable, machines_on: s.machines?.enabled, memory_on: s.safety?.atlas_learns, memory_days: s.memory_fts_retention, plugins_on: s.safety?.mods_enabled, plugins_hide_rows: value("mod_allow_hide_rows"), job_pi: s.pi_path, folders: [], accounts: [], memory_links: [],
     };
   }],
-  status: [["settings"], (s) => ({ update: { state: s.updates?.offered ? "available" : "up_to_date", checks: s.updates && !s.updates.checks_off, later: false } })],
+  status: [["settings"], (s) => ({ update: { state: s.updates?.offered ? "available" : "up_to_date", checks: s.updates && !s.updates.checks_off, later: false }, offers: [] })],
   jobs: [["settings"], (s) => {
     const { max_cost: run_usd, timeout: run_seconds, max_turns: run_turns, day: day_usd, week: week_usd, month: month_usd, concurrency: at_once, loop_calls: same_call, stall: silent_seconds, fail_pause: failures } = s.job_limits ?? {};
     return { paused: s.items?.find((one: any) => one.id === "jobs_paused")?.value, limits: { run_usd, run_seconds, run_turns, day_usd, week_usd, month_usd, at_once, same_call, silent_seconds, failures } };
@@ -98,6 +98,7 @@ const OLD: Record<string, (command: any) => any> = {
   "agent.configure": ({ harness, set }) => ({ type: "set_claude_default_flags", harness, skip_permissions: set.on }),
   "usage.set_sources": ({ status_line: statusline, background }) => ({ type: "set_claude_usage", ...(statusline === undefined ? { background } : { statusline }) }),
   "plugin.set_enabled": on("set_mods_enabled"), "plugin.allow_hide_rows": on("set_mod_allow_hide_rows"), "memory.set_enabled": on("set_atlas_learns"), "job.pause": () => ({ type: "jobs_pause" }), "job.resume": () => ({ type: "jobs_resume" }),
+  "memory.set_retention": ({ days }) => ({ type: "set_memory_fts_retention", days }), "job.set_limits": ({ run_usd: max_cost }) => ({ type: "set_job_limits", max_cost }), // (settings_safety.test.ts has a look at Atlas's page, too)
   "machine.set_enabled": on("set_remote_machines"), "machine.set_reachable": on("set_machines_reachable"), "web.set_access": on("set_web_access"), "update.set_check": on("set_update_check"),
 };
 /** An answer of the old core, as the frame is told of one. (An editor's own command still looks at `ok`.) */
@@ -170,9 +171,9 @@ export const WINDOW: Record<string, any> = {
   },
 };
 
-export const [{ default: Settings }, { PAGES, TABS, MORE, harnessState, index, placeFor, readLimit, search, stepText, LIMITS }, { WIDTHS }, { EDITOR_KEYS, SHORTCUTS }, { KINDS }, { profileChange }, { steps }] = await load(
+export const [{ default: Settings }, { PAGES, TABS, MORE, index, placeFor, readLimit, search, stepText, LIMITS }, { WIDTHS }, { EDITOR_KEYS, SHORTCUTS }, { KINDS }, { profileChange }] = await load(
   WINDOW,
-  "panels/settings/main.js", "panels/settings/model.js", "panels/modals/chrome.js", "panels/settings/shortcuts.js", "panels/settings/library.js", "panels/settings/tools.js", "panels/settings/harnesses.js",
+  "panels/settings/main.js", "panels/settings/model.js", "panels/modals/chrome.js", "panels/settings/shortcuts.js", "panels/settings/library.js", "panels/settings/tools.js",
 );
 // The setup checklist is the overlays panel's: it reads the store by itself, and neither ⌘P nor ⌃Tab has a part in this.
 export const [{ default: Overlays }] = await load(
@@ -184,22 +185,14 @@ export const [{ default: Overlays }] = await load(
 
 export const CLASSES = ["library_write", "settings_write", "fs_write", "session_restart", "delete", "tab_close", "app_quit", "open_link", "panel_action"];
 export const harness = (id: string, more: any = {}) => ({ id, name: id, installed: true, pending: false, state: "ok", version: "1.2.3", signed_out: false, update_available: false, flag_count: 0, instruction_mode: "inherit", projects: [], accounts: [], ...more });
-export const inProject = (project_id: number, name: string, more: any = {}) => ({ project_id, name, account: "", account_source: "global", model: "", model_source: "harness", thinking: "", thinking_source: "harness", flags: "", flags_source: "harness", flag_count: 0, ...more });
-export const accounts = (name: string) => [{ id: name, name, is_default: true, can_remove: false }, { id: `${name}-work`, name: "Work", is_default: false, can_remove: true, method: "Google account", sign_in: "signed_in", models: 3 }];
 export const settings = {
   theme: "standard", appearance: "dark", text_size: "default", term_text_pt: 14, reduce_motion: false, dim_panes_off: false, can_manage_tools: true, subagent_project: "/code/one",
-  last_harness: "claude", project_harnesses_invalid: true, agent_name: "Atlas", pi_path: "", web_listen: "", memory_fts_retention: 90,
+  agent_name: "Atlas", pi_path: "", web_listen: "", memory_fts_retention: 90,
   items: REGISTRY.map(({ id, label, kind }) => ({ id, label, hint: "", keywords: "", badge: "", ...(kind === "Switch" && { value: true }) })),
   looks: ["study06", "graphite", "warm", "ghostty", "standard", "deckhand"].map((id) => ({ id, name: id })),
   undo: { change_id: 41, area: "tools" },
-  memory_projects: [{ id: 2, label: "Two", linked: false }],
   choices: { sound: ["none", "tink"], models: [{ id: "a/model", thinking: true }] },
-  harnesses: [
-    harness("pi", { flag_count: 2, projects: [inProject(1, "One", { model: "a/model", model_source: "project" }), inProject(2, "Two", { model: "b/model", model_source: "global", thinking: "high", thinking_source: "global" })] }),
-    harness("claude", { update_available: true, state: "too_old", update_command: "claude update", chosen: "claude", projects: [inProject(1, "One", { account: "Work", account_source: "project" }), inProject(2, "Two", { account: "claude", account_source: "last_used" })] }), harness("codex", { signed_out: true, projects: [inProject(1, "One")] }), harness("agy", { installed: false, state: "missing", version: "" }), harness("copilot", { pending: true }),
-  ],
-  claude_accounts: accounts("claude"), codex_accounts: accounts("codex"), agy_accounts: accounts("agy"),
-  harness_overlays: [{ id: "o1", harness: "pi", scope: "mod", row_id: "pi-subagents", status: "pending", content: { min_version: "1.0.0", install_cmd: "pi install x", update_cmd: "" } }, { id: "o2", harness: "claude", scope: "user", row_id: "claude", status: "active", content: { min_version: "2.0.0" } }],
+  harnesses: [harness("pi"), harness("claude", { update_available: true, state: "too_old", update_command: "claude update" }), harness("codex", { signed_out: true }), harness("agy", { installed: false, state: "missing", version: "" }), harness("copilot", { pending: true })],
   plugins: [{ harness: "claude", account: "", name: "review", enabled: true }],
   mcp_servers: [{ harness: "claude", account: "", name: "docs", transport: "stdio", origin: "user" }],
   skills: [
@@ -237,10 +230,6 @@ export const COMPARED = (tools: any[]) => ({
 });
 export const REPLIES = {
   atlas_overview: { paths: { mods_dir: "/home/me/.local/share/deckhand/mods" } },
-  get_state: {
-    settings: { folders: { jobs: { path: "/home/me/Deckhand/jobs", custom: false }, memory: { path: "/notes", custom: true }, atlas: { path: "/home/me/Deckhand/atlas", custom: false }, chats: { path: "/chats", custom: true } } },
-    claude_accounts: [{ label: "claude", dir: "/home/me/.claude", default: true }, { label: "claude-work", dir: "/home/me/.claude-work" }], codex_accounts: [{ label: "codex-work", dir: "/home/me/.codex-work" }], antigravity_accounts: [{ name: "agy-work", label: "Work", dir: "/home/me/.agy-work" }],
-  },
   catalog_list: { managed_only_default: false, managed_only_here: "on", managed_only_effective: false, tools: [tool("skill:review", "skills"), tool("skill:draft", "skills", "lock"), tool("subagent:worker", "subagents"), tool("profile:project:mine", "subagents"), tool("prompt:pi:go", "prompts"), tool("extension:x", "extensions"), tool("extension:model-rules", "extensions", "workspace")] },
   set_pi_extension: {},
   adoption_list: { adoptions: [{ id: "b1", kind: "skill_removed", source_path: "/s/lost", restored: false }] },
@@ -352,14 +341,14 @@ export async function sure() {
   await settle();
 }
 /** What was sent, but for what the page reads for itself and where it has the core look. */
-export const changes = () => sent.filter(({ type }) => !["catalog_list", "adoption_list", "grant_list", "get_state", "set_focus"].includes(type));
+export const changes = () => sent.filter(({ type }) => !["catalog_list", "adoption_list", "grant_list", "get_state", "agent.rule.list", "library.tools", "set_focus"].includes(type));
 export const focuses = () => sent.filter(({ type }) => type === "set_focus").map(({ widget }) => widget);
 /** The user closes it: Escape, Cancel or a click outside. */
 export const shell = () => named("FormModal", view.shell);
 export const escape = async () => (view.shell.close(), await settle());
 
-/** The pages that are on the new core: settings_pages.test.ts has them. */
-export const MOVED = ["appearance", "layout", "sessions", "editor", "alerts"];
+/** The pages that are on the new core: settings_pages.test.ts and settings_harnesses.test.ts have them. */
+export const MOVED = ["appearance", "layout", "sessions", "editor", "alerts", "harnesses", "project", "atlas"];
 /** The others and their tabs: how each is reached. */
 export const SCENES: [string, () => void][] = PAGES.filter(([page]: string[]) => !MOVED.includes(page)).flatMap(([page]: string[]) =>
   page === "project_tools" ? KINDS.map(([, name]: string[], tab: number) => [`${page}: ${name}`, () => void view.set(cx, { page, tab })]) :
@@ -367,12 +356,12 @@ export const SCENES: [string, () => void][] = PAGES.filter(([page]: string[]) =>
     ...KINDS.map(([, name]: string[], kind: number) => [`library: ${name}`, () => void view.set(cx, { page, by: "tool", kind, chosen: "" })]),
     ...[0, 2, CHATS].map((placed) => [`library: place ${placed}`, () => void view.set(cx, { page, by: "place", kind: 0, placed })]),
   ] :
-  page === "harnesses" ? [...settings.harnesses.map(({ id }) => id), "rules"].map((harness) => [`harnesses: ${harness}`, () => void view.set(cx, { page, harness })]) : (TABS[page] ?? [""]).map((name: string, tab: number) => [name ? `${page}: ${name}` : page, () => void view.set(cx, { page, tab })]),
+  (TABS[page] ?? [""]).map((name: string, tab: number) => [name ? `${page}: ${name}` : page, () => void view.set(cx, { page, tab })]),
 );
 /** Goes to a page, and its tab by name. */
-export const at = (page: string, tab?: string) => () => view.set(cx, { page, ...(page === "harnesses" ? { harness: tab ?? "" } : { tab: tab ? TABS[page].indexOf(tab) : 0 }) });
+export const at = (page: string, tab?: string) => () => view.set(cx, { page, tab: tab ? TABS[page].indexOf(tab) : 0 });
 /** What can be unfolded or shown on top of a page. */
-export const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), ...["claude", "codex", "agy"].map((id) => ({ unfolded: `${id}-account-1` })), { unfolded: "pi-projects" }, { unfolded: "removed" }, { unfolded: "about" }, { unfolded: "tool-0" }, { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"] }, pairing: { code: "ABC-123", address: "http://mac:7433", ends: Date.now() + 1e9, known: ["d1"] }, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
+export const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), { unfolded: "removed" }, { unfolded: "about" }, { unfolded: "tool-0" }, { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"] }, pairing: { code: "ABC-123", address: "http://mac:7433", ends: Date.now() + 1e9, known: ["d1"] }, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
 
 export async function start(core: any = CORE) {
   fresh();

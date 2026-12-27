@@ -312,6 +312,21 @@ fn recorded_server_survives_a_kill_at_every_boundary_and_delivers_one_result() {
     }
 }
 #[test]
+fn exit_after_reattachment_and_broken_input_needs_no_more_output() {
+    let (mut desk, child, agent, _) = native();
+    for line in lines(&desk, agent).into_iter().take(5) {
+        push(&mut desk, child, &line);
+        input(&mut desk, child);
+    }
+    desk.restart(Ends::Killed);
+    desk.attaches();
+    desk.holder(|h| vec![h.reads_no_more(child)]);
+    assert!(matches!(acp::channel(desk.model(), child).unwrap().error(), Some(ChannelError::ProcessEnded { .. })));
+    desk.holder(|h| vec![h.ends(child, Some(1))]);
+    desk.later(Duration::from_secs(6));
+    assert!(matches!(activity::does(desk.model(), agent).unwrap().0, ActivityState::Exited(_)));
+}
+#[test]
 fn wrong_home_sign_out_model_swap_and_bad_order_fail_closed() {
     for (at, line) in [
         (0, json!({"id":1,"result":{"codexHome":"/another"}})),

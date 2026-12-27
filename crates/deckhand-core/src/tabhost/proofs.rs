@@ -975,6 +975,19 @@ fn out_of_order_reports_and_unloads_never_match_a_stale_answer() {
         it.answers(call, text_of(HERE));
         assert_eq!(it.desk.answer(&mut agent), finished(Heard::Done));
     }
+    // Beyond SEEN_MAX: reports 2..=258 fold 2 into `floor`, then late report 1 for doc 1 must still refuse doc 1's stale read.
+    {
+        let mut it = Pages::new();
+        let tab = restored(&mut it);
+        let mut agent = it.agent(2);
+        let call = it.asks(&mut agent, read(tab)).unwrap();
+        for number in 2..=258 {
+            it.says_as(number, tab, 2, "", page_at(HERE));
+        }
+        it.says_as(1, tab, 1, "", page_at(HERE));
+        it.answers(call, text_of(HERE));
+        assert_eq!(it.desk.answer(&mut agent), finished(Heard::Refused(PageChanged)));
+    }
     // Unloaded while in-flight: neither read nor click may succeed while unloaded, nor after reloading.
     for (command, reply, reload) in [(read as fn(TabId) -> Command, text_of(HERE), false), (read, text_of(HERE), true), (click, after(HERE, true), false), (click, after(OTHER, true), true)] {
         let mut it = Pages::new();

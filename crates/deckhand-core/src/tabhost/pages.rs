@@ -118,7 +118,13 @@ impl Open {
         count
     }
     fn record(&mut self, number: Count, state: Option<Count>) {
-        if self.floor.is_some_and(|(floor, _)| number <= floor) {
+        if let Some((floor, floor_state)) = self.floor
+            && number <= floor
+        {
+            if number < floor || state != floor_state {
+                self.folded = self.folded.saturating_add(1);
+                self.last_changes = [self.last_changes[1], self.last_changes[2], Some(floor)];
+            }
             return;
         }
         self.seen.entry(number).or_insert(state);
@@ -142,8 +148,8 @@ pub fn report(cx: &mut Cx<'_>, it: PageNews) {
     if let Some(before) = its.open.get(&it.tab)
         && it.number <= before.number
     {
-        if before.floor.is_none_or(|(floor, _)| it.number > floor)
-            && !before.seen.contains_key(&it.number)
+        let below_floor = before.floor.is_some_and(|(floor, floor_state)| it.number < floor || (it.number == floor && doc_state != floor_state));
+        if (below_floor || (before.floor.is_none_or(|(floor, _)| it.number > floor) && !before.seen.contains_key(&it.number)))
             && let Some(open) = its.open.change(&it.tab)
         {
             open.record(it.number, doc_state);

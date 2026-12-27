@@ -4,9 +4,9 @@
 //! each. (The left column has another order, on purpose: `sidebar`.)
 
 use deckhand_protocol::{
+    authority::{Is, Target},
     command::desk::{NeedingYouReply, SessionNextNeedingYou},
     error::Refusal,
-    authority::{Is, Target},
     id::{SessionId, TabId},
     policy::Reach,
     text::Wall,
@@ -163,10 +163,10 @@ pub fn attention(see: &See<'_>) -> Option<AttentionView> {
 }
 
 impl Handle<Sessions> for SessionNextNeedingYou {
-    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        shown::not_an_agents(cx).map(|()| Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false }))
+    fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
+        Ok(Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false }))
     }
-    /// (If nothing needs them, the answer is empty.)
+    /// (If nothing needs them, the answer is empty. An agent is refused one whose tab isn't in front there: `change`.)
     fn run(self, cx: &mut Cx<'_>) -> Outcome<NeedingYouReply> {
         let mut all = all(&cx.see());
         // (nobody but the user is led to Atlas)

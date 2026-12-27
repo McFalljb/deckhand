@@ -13,7 +13,7 @@ use deckhand_protocol::{
     authority::Target,
     caller::Caller,
     command::desk::{Done, LeftTab, SessionFocus, SessionShowNone, ViewLeftTab},
-    error::{ErrorCode, Refusal},
+    error::Refusal,
     id::{ClientId, SessionId, TabId},
     message::{Happened, SessionFocused},
     text::Wall,
@@ -156,6 +156,9 @@ fn comes_to(cx: &mut Cx<'_>, viewer: Viewer, was: &At, now: At) {
     looks(cx, viewer);
 }
 
+pub(super) fn page(cx: &Cx<'_>) -> LeftTab {
+    at(cx.model, Viewer::of(&cx.see())).page
+}
 /// Whoever does this has another page beside their session now.
 pub(super) fn turns_to(cx: &mut Cx<'_>, page: LeftTab) {
     let viewer = Viewer::of(&cx.see());
@@ -166,7 +169,6 @@ pub(super) fn turns_to(cx: &mut Cx<'_>, page: LeftTab) {
 /// Atlas's session comes before whoever does this, or they go back to where they were: to the same session and the same side of it, or to
 /// the Deck if that is closed by now. **Atlas isn't started by it, and nobody else's place or keyboard changes.**
 pub fn shows_atlas(cx: &mut Cx<'_>, open: bool) -> Result<(), Refusal> {
-    not_an_agents(cx)?;
     if open {
         let atlas = atlas(cx.model).ok_or_else(|| not_now("Atlas has no session yet."))?;
         goes_to(cx, atlas, None);
@@ -354,15 +356,9 @@ pub(super) fn check(model: &Model) {
 
 // ---- the commands, and what a client is shown
 
-/// **An agent never takes the user's place.**
-pub(super) fn not_an_agents(cx: &Cx<'_>) -> Result<(), Refusal> {
-    let is_agent = matches!(cx.caller, Caller::Agent { .. } | Caller::Sandboxed { .. });
-    if is_agent { Err(Refusal::new(ErrorCode::UserOnly, "Only the user, and what they run, changes which session they have before them.")) } else { Ok(()) }
-}
 impl Handle<Sessions> for SessionFocus {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        let target = panes::about(cx, self.session)?;
-        not_an_agents(cx).map(|()| target)
+        panes::about(cx, self.session)
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         cx.model[Sessions].session(self.session)?;
@@ -382,9 +378,6 @@ impl Handle<Sessions> for SessionShowNone {
     }
 }
 impl Handle<Sessions> for ViewLeftTab {
-    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        not_an_agents(cx).map(|()| Target::ITSELF)
-    }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         // (a page that covers all covers Atlas, too: whoever goes there leaves it, and it goes on)
         if covers_all(self.tab) && cx.caller.is_user() {

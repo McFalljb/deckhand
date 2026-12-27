@@ -77,7 +77,7 @@ impl Hand {
         self.says(agent, json!([{ "fact": "turn_ended", "how": "finished", "result": result }]));
     }
     /// What this agent is told now. It is told once.
-    fn news(&mut self, agent: AgentId) -> Vec<NewsItem> {
+    pub(super) fn news(&mut self, agent: AgentId) -> Vec<NewsItem> {
         let mut all = vec![];
         self.desk.does(|cx| {
             let news = activity::takes(cx, agent);

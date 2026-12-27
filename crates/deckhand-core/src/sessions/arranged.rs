@@ -10,8 +10,9 @@ use std::{
 
 use deckhand_protocol::{
     authority::{Is, Target},
-    caller::Caller,
-    command::desk::{DetailPage, Done, LeftTab, SidebarSection, SidebarView, SortBy, ViewExpandRow, ViewFilter, ViewFocus, ViewFold, ViewLayout, ViewPageDetail, ViewPanel, ViewPanelCollapse, ViewSidebar, ViewSort},
+    command::desk::{
+        DetailPage, Done, LeftTab, SidebarSection, SidebarView, SortBy, ViewExpandRow, ViewFilter, ViewFocus, ViewFold, ViewLayout, ViewPageDetail, ViewPanel, ViewPanelCollapse, ViewSidebar, ViewSort,
+    },
     error::{ErrorCode, Refusal},
     id::{ClientId, PluginId, ServiceId},
     policy::Reach,
@@ -238,12 +239,13 @@ impl Handle<Sessions> for ViewFocus {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let now = cx.model[Sessions].arranged_now.get(&Viewer::of(&cx.see()));
         let is_typing = now.and_then(|now| now.focus.as_ref()).is_some_and(|focus| focus.as_str() == ATLAS_PROMPT);
-        let is_agent = matches!(cx.caller, Caller::Agent { .. } | Caller::Sandboxed { .. });
-        Ok(Target::new(Reach::AllLocal, Is::Setting { guarded: is_agent || is_typing || !FOR_EVERYBODY.contains(&self.widget.as_str()), window: false }))
+        Ok(Target::new(Reach::AllLocal, Is::Setting { guarded: is_typing || !FOR_EVERYBODY.contains(&self.widget.as_str()), window: false }))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let widget = self.widget.as_str();
         let page = match widget {
+            // (the project's settings have a tree, too)
+            _ if widget.starts_with("files") && shown::page(cx) != LeftTab::Sessions => Some(shown::page(cx)),
             _ if widget.starts_with("files") => Some(LeftTab::Files),
             "sidebar_filter" | "rename_project" | "rename_session" => Some(LeftTab::Sessions),
             _ => None,

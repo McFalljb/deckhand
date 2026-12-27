@@ -1,6 +1,7 @@
 //! Agents in tabs, as the user, a script and another agent start, end and start them again. The programs are the made-up holder's.
 
 pub(crate) mod children;
+mod marks;
 
 use std::time::Duration;
 

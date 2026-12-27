@@ -112,9 +112,9 @@ fn sight(cx: &Cx<'_>, session: SessionId) -> Result<Sight, Refusal> {
 fn looks_at(cx: &Cx<'_>) -> Option<SessionId> {
     shown::at(cx.model, Viewer::of(&cx.see())).session.filter(|session| agents::may_see_session(&cx.see(), *session))
 }
-/// This client shows that session from now on, on the side where the keyboard is. An agent brings nobody anywhere.
+/// This client shows that session from now on, on the side where the keyboard is. An agent that arranges tabs brings nobody there.
 fn looks_there(cx: &mut Cx<'_>, session: SessionId) -> Result<(), Refusal> {
-    if shown::not_an_agents(cx).is_ok() {
+    if !matches!(cx.caller, Caller::Agent { .. } | Caller::Sandboxed { .. }) {
         let side = layout(cx, session)?.side_of(sight(cx, session)?.keyboard());
         shown::goes_to(cx, session, side);
     }

@@ -3,6 +3,8 @@
 pub(crate) mod agents;
 mod every;
 mod hands;
+mod orders;
+mod places;
 mod rooms;
 mod stored;
 

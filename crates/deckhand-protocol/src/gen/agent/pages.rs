@@ -59,7 +59,7 @@ const ALWAYS: &str = "<!-- always -->\n";
 /// Every page that is a file, by its path in `agent/`, as the harness's plugin has it below its own folder.
 pub(super) fn files() -> Files {
     let mut files = Files::new();
-    for harness in Harness::ALL.iter().copied().filter(|harness| *harness != Harness::Other) {
+    for harness in Harness::ALL.iter().copied() {
         let mut add = |path: String, text: String| assert!(files.insert(format!("{}/{path}", harness.name()), text).is_none(), "{path} is made twice");
         for skill in SKILLS.iter().filter(|skill| skill.of == For::Everybody || harness == Harness::Pi) {
             add(format!("skills/{}/SKILL.md", skill.name), whole(harness, skill));

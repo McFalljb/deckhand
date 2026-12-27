@@ -369,7 +369,8 @@ pub(super) fn is_atlas(model: &Model, tab: TabId) -> bool {
 /// What an agent does that ends with its program. The user agrees to that for this very program.
 pub(super) fn loses(cx: &Cx<'_>, agent: AgentId) -> Option<Warning> {
     let model = &*cx.model;
-    let words = match activity::does_behind(model, agent, cx.now().wall)? {
+    let state = activity::does_behind(model, agent, cx.now().wall)?;
+    let words = match &state {
         ActivityState::Working(_) => "is at work, and that ends.",
         ActivityState::NeedsUser(_) => "waits for your answer, and that ends.",
         ActivityState::WaitingOnBackground(_) => "still has something running in the background, and that ends.",
@@ -378,6 +379,16 @@ pub(super) fn loses(cx: &Cx<'_>, agent: AgentId) -> Option<Warning> {
     };
     let child = harness::started(model, agent).map(|its| its.child.get());
     let title = tab_of(model, agent).and_then(|tab| Some(model[Sessions].tab(tab).ok()?.title.told().into())).unwrap_or_else(|| agent.to_string());
+    if let ActivityState::WaitingOnBackground(bg) = state
+        && let Some(record) = activity::record(model, agent).filter(|it| it.harness().as_str() == "claude")
+    {
+        // The user agrees to this work, not the next batch in the same program. Titles never contain a command.
+        let tasks = record.tasks().filter(|task| task.ended.is_none() && task.kind.holds());
+        let titles: Vec<_> = tasks.take(8).map(|task| task.title.clone().cut(80).to_string()).collect();
+        let more = bg.what.as_slice().len() - titles.len();
+        let rest = if more == 0 { String::new() } else { format!(" and {more} more") };
+        return Some(Warning::new(&(agent, child, bg.what), format!("{title} {words} {}{rest}", titles.join(", "))));
+    }
     Some(Warning::new(&(agent, child), format!("{title} {words}")))
 }
 /// As with `tab.close`: whoever runs in a session leaves what stands beside them there to the user, and Atlas everybody does. `is_own`:

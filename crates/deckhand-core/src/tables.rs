@@ -110,7 +110,7 @@ views! {
     // puts the first agent into a view writes it here. Still to come are `chat`, `jobs` and `atlas`, and what names those tabs.
     projects Projects: workspace::projects + sessions::in_projects + memory::in_projects;
     sessions Sessions shown: sessions::sessions + comments::in_sessions;
-    tabs Tabs shown: sessions::tabs + mail::in_tabs + tabhost::in_tabs;
+    tabs Tabs shown: sessions::tabs + mail::in_tabs + claude::in_tabs + tabhost::in_tabs;
     panes Panes shown: sessions::panes;
     agents Agents shown: activity::agents;
     history History: sessions::history;
@@ -171,8 +171,9 @@ commands! {
         LibraryAdoptionPurge;
     services: ServiceList ServiceLogs ServiceStart ServiceStop ServiceRestart ServiceSave ServiceDelete;
     harness: AgentInstall AgentConfigure AgentConfigureReset AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
-        AgentRuleRemove AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault AgentReloadLater AgentDismissBanner SetupOpen
+        AgentRuleRemove AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault AgentReloadLater SetupOpen
         SetupRefreshShellEnv FolderSet;
+    claude: AgentDismissBanner;
     sessions: SessionOpen SessionFocus SessionShowNone SessionNextNeedingYou SessionClose SessionHide SessionPin SessionMarkUnread ConversationInfo
         ConversationRename ConversationReceiveCopy ShellOpen TabClose TabFocus TabKeep TabMove PaneSplit PaneClose PaneFocus PaneResize PaneEqualize PaneZoom
         ViewFocus ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab ViewPageDetail AgentStart AgentResume AgentStop
@@ -248,7 +249,7 @@ const ABOVE_LEDGER: ledger::Above =
 /// Whoever stands above `activity`. What an agent is told at its start: first the instructions of a harness that reads them from no file
 /// (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D). Who goes by where in its conversation it is: `mail`. Who
 /// keeps what it asked somebody else: `mail` (W4-E). Who has the tabs: `sessions`.
-const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[], &[&sessions::Tabs]);
+const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[], &[&sessions::Tabs]).with_hooks(&[&crate::claude::Hooks]);
 
 /// Whoever has rules for what a file may say, and stands above `docs`. Each is asked before a document is saved.
 const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[]);
@@ -258,6 +259,8 @@ pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];
 
 /// Whom Deckhand can start: each adapter of a coding agent's program. They stand above `harness`.
 const ADAPTERS: &[&dyn harness::Harness] = &[
+    #[cfg(test)]
+    &crate::claude::StandIn,
     #[cfg(test)]
     &harness::scripted::NAMES,
     #[cfg(test)]

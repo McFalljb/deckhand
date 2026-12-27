@@ -28,12 +28,13 @@ KEYS = "window/defaults/keys*.json"
 PALETTE, MACHINES = "window/defaults/panels/overlays/model.js", "window/defaults/panels/overlays/machines.js"
 PALETTE_TABLE = "## All palette actions"
 # The core still has these, and the window has no place for them: the guide does not promise them.
-# (the last two are the page's own bar's, by the user's press alone: `host::refusal` in window/src/host.rs)
+# (`browser_*` are the page's own bar's, by the user's press alone: `host::refusal` in window/src/host.rs)
 NO_PLACE = {
     "new_session_flags", "new_claude_tab_flags", "new_codex_tab_flags", "new_agy_tab_flags", "new_copilot_tab_flags",
     "confirm_pending", "cancel_pending", "settings_refresh", "atlas_inbox_approve", "atlas_inbox_dismiss",
     "atlas_inbox_dismiss_once", "detach_window", "attach_window",
     "browser_open_popup", "browser_downloads",
+    "take_back",
 }
 
 # Commands of these callers need no docs: queries, a tab's own bridge, Deckhand itself... The rest do.
@@ -134,15 +135,19 @@ def read_commands(text: str) -> list[tuple[str, str]]:
     raise Unreadable(f"{COMMANDS}: COMMAND_SPECS has no end")
 
 
-def read_palette(text: str, machines: str) -> list[tuple[str, str]]:
-    """(id, words) of ⌘K's own rows, and the words before a machine's name."""
+def read_palette(text: str, machines: str, labels: dict[str, str]) -> list[str]:
+    """The names of ⌘K's own rows, which are ACTIONS' but for the few in OWN, and the words before a machine's name."""
     block = re.search(r"^export const COMMANDS = \{\n(.*?)^\};", text, re.S | re.M)
-    rows = re.findall(rf'^    \["(\w+)", {RUST_STR}', block.group(1), re.M) if block else []
+    rows = re.findall(rf"\b(\w+): {RUST_STR}", block.group(1)) if block else []
+    own = re.search(r"^const OWN = \{(.*)\};$", text, re.M)
+    names = labels | dict(re.findall(rf"(\w+): {RUST_STR}", own.group(1)) if own else [])
+    if lost := [row for row, _ in rows if row not in names]:
+        raise Unreadable(f"{PALETTE}: {lost[0]} is neither in ACTIONS nor in OWN")
     back = re.search(r"^const BACK = \{(.*)\};$", machines, re.M)
     words = re.findall(r': "([^"]+)"', back.group(1)) + re.findall(r'\["\w+", "([^"]+)", \{', machines) if back else []
     if len(rows) < MIN_ACTIONS or len(words) < 4:
         raise Unreadable(f"{PALETTE}, {MACHINES}: only {len(rows)} rows and {len(words)} of a machine read")
-    return rows + [("", one) for one in words]
+    return [names[row] for row, _ in rows] + words
 
 
 def read_palette_table(guide: str, known: set[str]) -> list[str]:
@@ -228,12 +233,7 @@ def check(root: pathlib.Path) -> tuple[list[str], str]:
     if not any(a["id"] == "open_folder" and a["label"] in FOLDER_LABELS for a in actions):
         gaps.append(f"{ACTIONS}: open_folder is not one of the documented folder actions")
 
-    palette = read_palette((root / PALETTE).read_text(), (root / MACHINES).read_text())
-    labels = {a["id"]: a["label"] for a in actions}
-    for own, words in palette:
-        if words != labels.get(own, words):
-            gaps.append(f"{PALETTE}: {own} is {words!r}, and {labels[own]!r} in ACTIONS")
-    offered = {words for _, words in palette}
+    offered = set(read_palette((root / PALETTE).read_text(), (root / MACHINES).read_text(), {a["id"]: a["label"] for a in actions}))
     promised = set(read_palette_table(guide, offered))
     gaps += [f"{GUIDE}'s palette table has {name!r}, and ⌘K does not" for name in sorted(promised - offered)]
     gaps += [f"{GUIDE}'s palette table does not have ⌘K's {name!r}" for name in sorted(offered - promised)]
@@ -340,9 +340,10 @@ const MENUS: &[(&str, &[Item])] = &[
         ("an undocumented shortcut", insert(ACTIONS, table, row % ("Usage", "ctrl-alt-shift-cmd-y", "Usage")), "list shortcut ⌃⌥⇧⌘Y"),
         ("an action without its section", insert(ACTIONS, table, row % ("Usage", "", "Planted section")), "no heading 'Planted section'"),
         ("a folder action not in the guide", replace(GUIDE, "**Recent folders**", "Recent folders"), "folder action 'Recent folders'"),
-        ("⌘O under another name", replace(ACTIONS, '"open_folder", "Open in IDE…"', '"open_folders", "Open in IDE…"'), "open_folder is not"),
-        ("a palette row the guide lacks", insert(PALETTE, "  Navigation: [\n", '    ["planted", "Planted row", "", ""],\n'), "does not have ⌘K's 'Planted row'"),
-        ("a palette row by another name", replace(ACTIONS, '"usage_page", "Usage"', '"usage_page", "Fleet"'), "usage_page is 'Usage'"),
+        ("⌘O under another name", both(replace(ACTIONS, '"open_folder", "Open in IDE…"', '"open_folders", "Open in IDE…"'), replace(PALETTE, 'open_folder: "', 'open_folders: "')), "open_folder is not"),
+        ("a palette row the guide lacks", both(insert(PALETTE, "  Navigation: {\n", '    planted: "",\n'), insert(PALETTE, "const OWN = { ", 'planted: "Planted row", ')), "does not have ⌘K's 'Planted row'"),
+        ("an action the palette's table lacks", insert(PALETTE, "  Navigation: {\n", '    separate_core: "",\n'), "does not have ⌘K's 'Run sessions in a background core'"),
+        ("a palette row without words", insert(PALETTE, "  Navigation: {\n", '    planted: "",\n'), Unreadable),
         ("a promised action ⌘K lacks", replace(GUIDE, "| Refresh usage |", "| Refresh usage, Planted name |"), "has 'Planted name', and ⌘K does not"),
         ("a machine's row the guide lacks", replace(MACHINES, '"Remove machine"', '"Fleet"'), "'Remove machine', and ⌘K does not"),
         ("a palette of another shape", replace(PALETTE, "export const COMMANDS", "export const ROWS"), Unreadable),

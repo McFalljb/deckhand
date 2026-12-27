@@ -103,6 +103,9 @@ export function run(id) {
   host.run(String(id));
 }
 
+/** What `run` takes. A mod's is empty. */
+export const ACTIONS = Object.freeze(JSON.parse(host.actions()).map(Object.freeze));
+
 /** Changes the window's own `ui` slice, for every panel. */
 export function setUi(partial) {
   mergeUi(partial);

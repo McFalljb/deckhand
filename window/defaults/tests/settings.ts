@@ -215,12 +215,6 @@ export const [{ default: Settings }, { PAGES, TABS, MORE, RETIRED, harnessState,
   WINDOW,
   "panels/settings/main.js", "panels/settings/model.js", "panels/modals/chrome.js", "panels/settings/shortcuts.js", "panels/settings/library.js", "panels/settings/tools.js", "panels/settings/harnesses.js",
 );
-// The setup checklist is the overlays panel's: it reads the store by itself, and neither ⌘P nor ⌃Tab has a part in this.
-export const [{ default: Overlays }] = await load(
-  { ...WINDOW, "../../lib/store.js": { shallow: Object.is, store: { getState: () => now } }, "./find.js": { Find: class { state = { is_open: () => false }; } }, "./recent.js": { switcherOf: () => null, switcher: () => null } },
-  "panels/overlays/main.js",
-);
-
 // ---- what the core shows ----
 
 export const CLASSES = ["library_write", "settings_write", "fs_write", "session_restart", "delete", "tab_close", "app_quit", "open_link", "panel_action"];

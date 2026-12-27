@@ -7,50 +7,48 @@ import {
 } from "deckhand-ui";
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
+import { harnessIcon } from "../../lib/words.js";
 import { browseButton, chooseFolder } from "../modals/folder.js";
+import { send as sendOld } from "../sidebar/act.js";
 import { Prompt } from "../sidebar/dialogs.js";
-import { newChat, newSession } from "../sidebar/menus.js";
 import { Find } from "./find.js";
 import { machineRows } from "./machines.js";
-import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isTab, jump, launch, nameOf, opensFor, paletteItems, projectsOf } from "./model.js";
+import {
+  BROWSE, CHATS, OPENS, TABS, canTell, defaultHarness, folderItems, hostSession, installed, isOffline, isTab, jump, launch, machineOf, opensFor, paletteItems, projectsOf, recentFolders, startsIn, versionsOf, went, whyNot,
+} from "./model.js";
 import { switcher, switcherOf } from "./recent.js";
-import { agents, mainFolder } from "./setup.js";
+import { agents, isWhole, mainFolder, runOf } from "./setup.js";
 
-/** A session's name, as the core takes it. */
+/** @typedef {import("../../lib/store.js").DeckhandState} State */
+/** @typedef {import("../../lib/protocol.gen.js").StartRow} StartRow */
+/** @typedef {import("../../lib/protocol.gen.js").TabId} TabId */
+/** @typedef {import("../../lib/protocol.gen.js").AgentInstall} AgentInstall */
+
+/** How long a session's name may be. */
 const TITLE_MAX = 80;
+const OFFLINE = "Deckhand is not connected. What you typed stays here.";
 
 /**
- * Sends a command and says why when the core refuses it. What the core wants confirmed it asks itself.
- * The types are of the last released commands: `new_claude_session` has had its `harness` since.
+ * Sends a command, and says why it wasn't done. What the user has to agree to first Deckhand asks itself.
  * A handler that calls this answers nothing (`void`): the window refuses a promise from one.
- * @param {{ type: string; [argument: string]: unknown }} request
+ * @template {import("../../lib/store.js").PanelCommandName} T
+ * @param {import("../../lib/store.js").PanelCommand<T>} request
  */
 async function send(request) {
-  const result = await command(/** @type {any} */ (request));
-  if (!result.ok && !result.needs_confirmation) toast(result.error || "The core refused it", "danger");
-  return result;
+  const ended = await command(request);
+  const why = whyNot(ended);
+  if (why) toast(why, ended.end === "refused" ? "danger" : "warning");
+  return ended;
 }
 
 /** The items of a list are made anew every time: the same words are the same list. */
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 /** Whether `ui` wants a layer open. The window sets `welcome_open` when the core opens "Set up Deckhand…", as it does on the first run. */
-const wants = (state, name) => state.ui[name === "welcome" ? "welcome_open" : name] === true;
+const wants = (/** @type {State} */ state, /** @type {string} */ name) => state.ui[name === "welcome" ? "welcome_open" : name] === true;
 
 /** Whether the window opened it at once, and the core was asked and has not answered yet. */
 const isPending = (name) => store.getState().ui[`${name}_pending`] === true;
-
-/** The settings while nothing that shows them is open: always this one, so no change of them draws. */
-const NO_SETTINGS = Object.freeze({ harnesses: undefined, last_harness: undefined, home: undefined });
-
-/** How long the core is given, each time it is asked anew, to have looked for the agents. */
-const PLAN_WAITS = [0, 150, 500, 1000, 2000];
-
-const NO_PLAN = Object.freeze([]);
-const NO_RUN = Object.freeze({ term_id: 0, item: "", status: "" });
-
-/** The main folder, as the core's registry of settings has it. */
-const homeOf = (settings) => settings.items?.find((one) => one.id === "main_folder")?.value || "";
 
 /** @param {string} text @param {"muted" | "warning"} ink */
 const hint = (text, ink = "muted") => Text.new(text).size("sm").ink(ink).wrap();
@@ -63,7 +61,8 @@ export default class Overlays extends View {
     this.find = new Find(send);
     this.asking = new Prompt(); // what a machine's row asks for
     this.sure = OverlayState.new("modal");
-    this.question = null; // what `sure` asks: the title, the words, the yes, and its command
+    /** What `sure` asks, and what is done at the yes. @type {{ title: string, message: string, yes: string, act: () => void } | null} */
+    this.question = null;
     // each by the field of `ui` that opens it
     this.layers = {
       palette_open: PaletteState.new(),
@@ -72,6 +71,7 @@ export default class Overlays extends View {
       new_menu_open: OverlayState.new("modal"),
       welcome: OverlayState.new("modal"),
     };
+    /** @type {Record<string, boolean>} */
     this.shown = {}; // those this has opened and not seen closed
     this.seen = { left: undefined, explorer: false, ide: false }; // at the last sync()
     this.asked = false; // for the core's Files tab, which is not on yet
@@ -90,26 +90,35 @@ export default class Overlays extends View {
     // before the core said that it is there, which it may still say)
     this.asks = this.leaving = "";
     let had = "";
-    this.focus = watch((s) => {
-      const now = opensFor(s.navigation.focus_widget, s.navigation.focus_target) || (s.navigation.focus_widget === "project_search" ? "project_search" : "");
+    this.focus = watch(({ views: { navigation } }) => {
+      const now = opensFor(navigation?.focus) || (navigation?.focus === "project_search" ? "project_search" : "");
       if (now !== had) this.asks = had = now;
       return now;
     });
-    this.leftTab = watch((s) => s.desk.left_tab);
+    this.leftTab = watch((s) => s.views.desk?.left_tab);
     this.explorer = watch((s) => s.ui.ide_open === true && (s.ui.ide_tab ?? "explorer") === "explorer");
     this.ideOpen = watch((s) => s.ui.ide_open === true);
 
+    this.offline = watch((s) => Object.keys(this.layers).some((name) => wants(s, name)) && isOffline(s.ui));
+
     // a new session
-    this.on = 0; // the project the form was opened on: it stays among the choices
-    this.projects = watch((s) => (s.ui.new_menu_open ? projectsOf(s.workspaces, this.on || s.workspaces.selected).map((one) => ({ value: String(one.id), label: one.cwd ? `${one.display ?? one.label} · ${one.cwd}` : one.display ?? one.label })) : null), same);
-    this.settings = watch((s) => (wants(s, "new_menu_open") || wants(s, "welcome") ? { harnesses: s.settings.harnesses, last_harness: s.settings.last_harness, home: homeOf(s.settings) } : NO_SETTINGS), shallow);
-    this.sessions = watch((s) => (wants(s, "new_menu_open") ? s.sessions.open : null)); // request() looks for one to open a tab in
-    /** The install that Setup shows. */
-    this.run = watch((s) => /** @type {any} */ (s.ui.harness_run) ?? NO_RUN, shallow);
-    /** What the core would run to install or update each agent; read again when what is known of them changes. In `ui`,
-     * for it comes after a draw: what runs then can be nobody's, and `notify` draws nothing. */
-    this.plan = watch((s) => /** @type {any} */ (s.ui.setup_plan) ?? NO_PLAN);
-    this.recent = watch((s) => (wants(s, "welcome") ? s.workspaces.recent_folders : null));
+    this.on = ""; // the project the form was opened on: it stays among the choices
+    this.visit = 0; // counts how often the form was open: an answer is for the one that asked
+    this.projects = watch(({ ui, views }) => {
+      if (!ui.new_menu_open) return null;
+      const chats = views.settings?.folders.find((one) => one.folder === "chats")?.path;
+      return [
+        ...projectsOf(views, this.on || views.desk?.project).map(({ project, name, folder }) => ({ value: /** @type {string} */ (project), label: `${name} · ${folder}` })),
+        { value: CHATS, label: ["Chats", chats].filter(Boolean).join(" · ") },
+      ];
+    }, same);
+    this.starts = watch((s) => (wants(s, "new_menu_open") || wants(s, "welcome") ? s.views.start : null));
+    this.versions = watch((s) => (wants(s, "new_menu_open") || wants(s, "welcome") ? versionsOf(s.views) : null), same);
+    this.sessions = watch((s) => (wants(s, "new_menu_open") ? s.views.sessions : null)); // request() looks for one to open a tab in
+    /** The install that Setup shows, and the main folder that was chosen. */
+    this.run = watch((s) => (wants(s, "welcome") ? runOf(s) : null), shallow);
+    this.home = watch((s) => (wants(s, "welcome") ? s.views.settings?.folders.find((one) => one.folder === "main")?.path ?? "" : ""));
+    this.recent = watch((s) => (wants(s, "welcome") ? recentFolders(s.views) : null), same);
     this.project = SelectState.new([]);
     this.harness = ""; // "": the default
     this.folder = InputState.new("~/code/project");
@@ -119,13 +128,10 @@ export default class Overlays extends View {
     for (const state of [this.folder, this.title, this.prompt, this.address]) state.on("change", (_, cx) => this.edited(cx));
     this.elsewhere = ""; // why the form is not on the project that is selected
     this.sending = false;
-    /** The sessions that started and are still to be told their name, and pi its prompt: `{ session, harness, title, prompt }`. */
-    this.starting = [];
-    this.unfollow = undefined; // ends the wait for them
 
     this.welcomeFolder = InputState.new("~/code/project");
     this.welcomeFolder.on("change", (_, cx) => cx.notify());
-    this.mainFolder = InputState.new("~/Deckhand");
+    this.mainFolder = InputState.new("/Users/you/Deckhand");
     this.mainFolder.on("change", (_, cx) => cx.notify());
     this.offeredFolder = { path: "", why: "" }; // what the core found to be the main folder
   }
@@ -148,7 +154,7 @@ export default class Overlays extends View {
     // The Explorer drawer lists files on its own so opening it never pulls Work off the session's
     // panes. When a shortcut or menu turns the core's Files tab on, show the Explorer; closing the
     // drawer while Files is active returns to sessions.
-    if (!ide && left === "files" && was.ide) send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
+    if (!ide && left === "files" && was.ide) void send({ type: "view.left_tab", tab: "sessions", keep_layout: true });
     else if (!ide && left === "files" && was.left !== "files") setUi(OPENS.show_files); // (the keyboard is the file's that was opened)
 
     for (const [name, state] of Object.entries(this.layers)) {
@@ -179,14 +185,13 @@ export default class Overlays extends View {
         if (text) setUi({ quick_open_text: null });
       }
     }
-    void this.readPlan();
   }
 
   /** Opens a part of the window. The project's files and its search take the keyboard every time they are asked for, open or not: `ide_search_focus` counts. */
   show(id) {
     const again = id === "search_project" ? { ide_search_focus: Number(store.getState().ui.ide_search_focus ?? 0) + 1 } : id === "show_files" ? { explorer_ask: { what: "focus" } } : {};
     setUi({ ...OPENS[id], ...again });
-    if (id === "answer_action_item" && !store.getState().desk.right_open) void send({ type: "set_layout", right_open: true }); // the Inspector has it
+    if (id === "answer_action_item" && !store.getState().views.navigation?.right_open) void send({ type: "view.layout", right_open: true }); // the Inspector has it
   }
 
   /** What a layer has to choose from, when that is not what it has. */
@@ -196,16 +201,17 @@ export default class Overlays extends View {
     const opening = !this.offered[name];
     this.offered[name] = items;
     if (name !== "new_menu_open") return state.set_items(items);
-    // the form opens on the project the sidebar is on; what is picked in it stays while it is open
-    const { workspaces, navigation } = store.getState();
-    const [on, chats] = [workspaces.items?.find((one) => one.id === workspaces.selected), workspaces.items?.find((one) => one.group === "chats" && !one.machine)];
-    const chat = navigation.focus_target === "new_chat";
-    if (opening) this.elsewhere = !chat && on?.machine ? `“${nameOf(on)}” is on another machine, and this starts on this Mac. The + beside it in the Bridge starts a session there.` : "";
-    if (opening) this.on = workspaces.selected;
-    const chosen = opening ? String(chat && chats ? chats.id : workspaces.selected) : this.project.value();
+    // the form opens on the project the sidebar is on, with the agent that would start there; both stay while it is open
+    const { views } = store.getState();
+    const on = views.projects?.[views.desk?.project];
+    const chat = views.navigation?.focus === "picker:new_chat";
+    if (opening) this.elsewhere = !chat && on && machineOf(on.project) ? `“${on.name}” is on another machine, and this starts on this Mac. The + beside it in the Bridge starts a session there.` : "";
+    if (opening) this.on = views.desk?.project ?? "";
+    const chosen = opening ? (chat ? CHATS : this.on) : this.project.value();
     this.project.set_options(items);
     const value = items.some((one) => one.value === chosen) ? chosen : items[0]?.value;
     if (value) this.project.set_value(value);
+    if (opening) this.harness = this.ready();
   }
 
   /** A layer is gone: so is its field, and the core's focus on it. Resolves when the core knows. */
@@ -213,7 +219,7 @@ export default class Overlays extends View {
     this.shown[name] = false;
     delete this.offered[name];
     if (name === "quick_open") this.find.close();
-    if (name === "new_menu_open") this.on = 0;
+    if (name === "new_menu_open") [this.on, this.visit] = ["", this.visit + 1];
     const pending = isPending(name);
     setUi({ [name === "welcome" ? "welcome_open" : name]: null, ...(pending && { [`${name}_pending`]: null }) });
     if (name === "welcome") return this.setupClosed();
@@ -223,41 +229,44 @@ export default class Overlays extends View {
   /** Gives the core's focus back, unless something else has it by now. `pending`: the core was asked for it, and has not said so yet. */
   async release(name, pending = false) {
     if (pending) this.leaving = name;
-    if (pending || this.focus.value === name) await send({ type: "set_focus", widget: "" });
+    if (pending || this.focus.value === name) await send({ type: "view.focus", widget: "" });
     if (pending) this.leaving = "";
   }
 
   /** Runs what was chosen, once the palette's focus is given back: an action may take it again. */
   async choose(name, id, aside = false) {
-    const front = store.getState().status.active_tab;
+    const front = store.getState().views.desk?.tab;
     const go = name === "quick_open" && this.find.chosen(id, aside);
     // (the window's BY_HAND: the press's own to ask for, before anything is waited for)
-    const at_once = ["undo_replace", "take_back", "restart_session_holder"].includes(id);
+    const at_once = ["undo_replace", "restart_session_holder"].includes(id);
     if (at_once) run(id);
     await this.closed(name);
     if (go) return void (await go());
-    if (id === "new_chat") return newChat();
-    if (id === "new_session") return newSession();
+    if (id === "new_chat") return this.newChat();
+    if (id === "new_session") return this.newSession();
     if (id === "jobs_stop_all" || id === "claude_held_drop") return this.askFirst(id, front);
     const machine = machineRows(store.getState()).find((one) => one.id === id)?.does;
     if (machine?.ask) return this.asking.open(this.cx, machine.ask);
-    const to = machine?.command ?? jump(id);
+    if (machine?.command) return void sendOld(machine.command); // (until S7: machines.js is on the old core)
+    const to = jump(id);
     if (to) await send(to);
     else if (Object.hasOwn(OPENS, id)) this.show(id);
     else if (!at_once) run(/** @type {import("deckhand").ActionId} */ (id));
   }
 
-  /** Asks before what cannot be taken back, in words that hold for whatever is there at the yes. `front`: the tab it was chosen on. */
+  /** Asks before what cannot be taken back. `front`: the tab it was chosen on. @param {string} id @param {TabId | undefined} front */
   askFirst(id, front) {
-    const { jobs, tabs } = store.getState();
+    const { jobs, tabs } = store.getState().views;
     if (id === "jobs_stop_all") {
-      if (jobs.items?.some((job) => job.running) === false) return toast("No job runs", "info");
-      this.question = { title: "Stop all running jobs?", message: "Every job that runs now will be stopped, whatever it is at.", yes: "Stop jobs", request: { type: "job_stop" } };
+      if (jobs && !jobs.jobs.some((job) => job.current)) return toast("No job runs", "info");
+      this.question = { title: "Stop all running jobs?", message: "Every job that runs now will be stopped, whatever it is at.", yes: "Stop jobs", act: () => void send({ type: "job.stop", which: { all: true } }) };
     } else {
-      const tab = tabs.items?.find((one) => one.id === front);
-      if (tab?.kind !== "claude") return toast("“Claude: drop the waiting messages” cannot be done here now", "info");
-      if (!tab.machine && tab.held_texts?.count === 0) return toast("No message waits for Claude", "info"); // (another machine's count is always 0)
-      this.question = { title: "Drop the waiting messages?", message: "Every message that waits for Claude in this tab will be dropped, and not sent.", yes: "Drop messages", request: { type: "claude_held", tab_id: front, op: "drop" } };
+      const shows = tabs?.[front]?.shows;
+      if (shows?.kind !== "agent") return toast("“Claude: drop the waiting messages” cannot be done here now", "info");
+      const { agent, held, held_revision: revision } = shows;
+      if (!held?.length || revision === undefined) return toast("No message waits for Claude", "info");
+      // (of the list as it is now: with another message in it by the yes, the core drops none)
+      this.question = { title: "Drop the waiting messages?", message: "Every message that waits for Claude in this tab will be dropped, and not sent.", yes: "Drop messages", act: () => void send({ type: "agent.held", agent, action: "drop_all", revision }) };
     }
     this.sure.open();
   }
@@ -274,7 +283,7 @@ export default class Overlays extends View {
 
   /** The core remembers the folder, and says where it belongs. */
   async browse(path) {
-    if ((await send({ type: "open_workspace", path })).ok) setUi({ ...OPENS.show_files, ide_root: null });
+    if (went(await send({ type: "workspace.open", path }))) setUi({ ...OPENS.show_files, ide_root: null });
   }
 
   // ---- a new session ----
@@ -288,100 +297,132 @@ export default class Overlays extends View {
     return [this.folder, this.title, this.prompt, this.address].some((state) => state.value().trim() !== "");
   }
 
+  /** Where it would start: a project's id, or `CHATS`. */
+  place() {
+    return this.project.value() ?? "";
+  }
+
+  rows() {
+    return startsIn(store.getState().views, this.place());
+  }
+
+  /** The agent that would start there by itself; "" while none is ready. */
+  ready() {
+    const rows = this.rows();
+    const harness = defaultHarness(rows, store.getState().views.start?.last);
+    return rows.some((one) => one.harness === harness && one.state === "ready") ? harness : "";
+  }
+
   picked() {
-    return this.harness || defaultHarness(this.settings.value);
+    const rows = this.rows();
+    return isTab(this.harness) || rows.some((one) => one.harness === this.harness) ? this.harness : defaultHarness(rows, store.getState().views.start?.last);
   }
 
+  /** What starts it, `null` while it can't: with the account and the model that are on screen. */
   request() {
-    return launch(store.getState(), Number(this.project.value()), this.picked(), this.address.value().trim());
+    const [harness, place, { views }] = [this.picked(), this.place(), store.getState()];
+    if (!place || this.offline.value) return null;
+    if (isTab(harness)) {
+      const session = hostSession(views, place);
+      if (!session) return null;
+      return harness === "shell" ? { type: /** @type {const} */ ("shell.open"), session } : { type: /** @type {const} */ ("browser.open"), session, url: this.address.value().trim() || "about:blank" };
+    }
+    const row = this.rows().find((one) => one.harness === harness);
+    if (row?.state !== "ready") return null;
+    const [title, prompt] = canTell(harness) ? [this.title.value().trim().slice(0, TITLE_MAX), this.prompt.value().trim()] : [];
+    return launch(views, place, row, { ...(title && { title }), ...(prompt && { prompt }) });
   }
 
-  /** Adds a folder as a project; whether it is one now. */
+  /** Adds a folder as a project; its id, once it is one. @param {string} path */
   async add(path) {
-    const { ok, created_id } = await send({ type: "add_project", cwd: path });
-    return ok ? created_id : 0;
+    const ended = await send({ type: "project.add", what: { kind: "folder", folder: path } });
+    return ended.end === "ok" ? ended.reply.project : "";
   }
 
   async addFolder() {
-    const id = await this.add(this.folder.value().trim());
-    if (!id) return;
-    this.folder.set_value("");
+    const [path, { visit }] = [this.folder.value().trim(), this];
+    const id = await this.add(path);
+    if (!id || visit !== this.visit) return;
+    if (this.folder.value().trim() === path) this.folder.set_value("");
     this.offer("new_menu_open", this.layers.new_menu_open);
-    this.project.set_value(String(id));
+    this.project.set_value(id);
     this.cx.notify();
   }
 
   async start() {
     const request = this.request();
     if (!request || this.sending) return;
-    const [harness, title, prompt] = [this.picked(), this.title.value().trim().slice(0, TITLE_MAX), this.prompt.value().trim()];
+    const { visit } = this;
     this.sending = true;
     this.cx.notify();
-    const { ok, created_id } = await send(request);
+    const ended = await send(request);
     this.sending = false;
     this.cx.notify();
-    if (!ok) return;
-    this.layers.new_menu_open.commit();
-    if (isTab(harness)) send({ type: "focus_session", session: request.session });
-    else if (canTell(harness)) {
-      const pi = harness === "pi";
-      if (title || (pi && prompt)) this.starting.push({ session: created_id, harness, title, prompt: pi ? prompt : "" });
-      this.introduce();
-      // of another agent the core holds a prompt until it can take it
-      const tab_id = this.open(created_id)?.active_tab;
-      if (!pi && prompt && tab_id) await send({ type: "claude_prompt", tab_id, text: prompt });
-    }
+    if (!went(ended)) return;
+    if (visit === this.visit) this.layers.new_menu_open.commit();
+    if ("session" in request) void send({ type: "session.focus", session: request.session });
+    else this.warn(ended);
   }
 
-  open(id) {
-    return (store.getState().sessions.open ?? []).find((one) => one.id === id);
+  /** What an agent that started could not have as it was asked for. @param {import("../../lib/store.js").Ended} ended */
+  warn(ended) {
+    if (ended.end === "ok" && "warnings" in ended.reply) for (const one of ended.reply.warnings ?? []) toast(one, "warning");
   }
 
-  /**
-   * Tells each session that can hear it by now its name, and pi its prompt: before that nothing reaches it.
-   * While one cannot, this follows the sessions by itself: a `watch` would draw the view at each change.
-   */
-  introduce() {
-    for (const one of this.starting.splice(0)) {
-      const session = this.open(one.session);
-      if (!session) continue; // closed again
-      if (!canName(one.harness, session)) this.starting.push(one);
-      else {
-        const id = session.pi_session_id;
-        if (one.title) send(one.harness === "pi" ? { type: "pi_rename", pi_session_id: id, name: one.title } : { type: "claude_rename", claude_session_id: id, title: one.title });
-        if (one.prompt) send({ type: "pi_prompt", tab_id: session.active_tab, text: one.prompt });
-      }
-    }
-    if (this.starting.length > 0) this.unfollow ??= store.subscribeWithSelector((s) => s.sessions.open, () => this.introduce());
-    else {
-      this.unfollow?.();
-      this.unfollow = undefined;
-    }
+  /** Starts the agent that was used last, or the first that is ready, without the form. @param {string} place */
+  async startIn(place) {
+    const { views } = store.getState();
+    const rows = startsIn(views, place);
+    const row = rows.find((one) => one.harness === defaultHarness(rows, views.start?.last));
+    if (row?.state !== "ready") return toast(place === CHATS ? "No agent is installed for a chat" : "No agent is ready to start there", "danger");
+    this.warn(await send(launch(views, place, row)));
   }
 
-  harnessRow([id, name, icon]) {
+  newChat() {
+    return this.startIn(CHATS);
+  }
+
+  /** On the project that is selected: with the form, or on the project's own machine. */
+  newSession() {
+    const { desk } = store.getState().views;
+    if (desk?.project && machineOf(desk.project)) return this.startIn(desk.project);
+    setUi({ new_menu_open: true });
+  }
+
+  /** @param {string} id @param {string} name @param {StartRow} [row] an agent's; without one it is a tab */
+  harnessRow(id, name, row) {
     const picked = this.picked() === id;
-    const [tone, word] = isTab(id) ? /** @type {const} */ (["success", "Built in"]) : installed((this.settings.value.harnesses ?? []).find((one) => one.id === id));
+    const [tone, word] = row ? installed(row, this.versions.value?.[id]) : /** @type {const} */ (["success", "Built in"]);
+    const how = [row?.account, row?.model].filter(Boolean).join(" · ");
     return Row.new()
       .spacing("sm")
       .inset("sm", "xs")
       .label(name)
       .selected(picked)
-      .disabled(word === "Missing")
+      .disabled(row?.state === "missing")
       .on_click((_, cx) => {
         this.harness = id;
         cx.notify();
       })
-      .child(Icon.new(icon).ink(picked ? "accent" : "secondary"))
+      .child(Icon.new(id === "browser" ? "browser" : harnessIcon(id)).ink(picked ? "accent" : "secondary"))
       .child(Text.new(name).flex_1())
+      .when(how !== "", (it) => it.child(Text.new(how).size("sm").ink("muted").truncate()))
       .child(StatusPill.new(tone, word));
   }
 
-  newSession() {
+  form() {
     const harness = this.picked();
-    const [, name] = HARNESSES.find(([id]) => id === harness);
+    const rows = this.rows();
+    const row = rows.find((one) => one.harness === harness);
+    const name = TABS.find(([id]) => id === harness)?.[1] ?? row?.name ?? "an agent";
     const request = this.request();
-    const why = !this.project.value() ? "Add a folder first: a session works in a project." : isTab(harness) ? "It opens in a session of the project, and none is open. Start one with an agent first." : `${name} is not installed.`;
+    const why = this.offline.value
+      ? OFFLINE
+      : !this.place() ? "Add a folder first: a session works in a project."
+      : isTab(harness) ? "It opens in a session of the project, and none is open. Start one with an agent first."
+      : !row || row.state === "looking" ? `Deckhand still looks for ${name}.`
+      : row.state === "too_old" ? `${name} is too old for Deckhand. “Set up Deckhand…” updates it.`
+      : `${name} is not installed.`;
     const add = Row.new()
       .spacing("sm")
       .child(Input.new(this.folder).label("Folder to add").flex_1().min_w_0())
@@ -392,7 +433,7 @@ export default class Overlays extends View {
           void this.addFolder();
         }),
       )
-      .child(Button.new("new-add").label("Add folder").icon("plus").disabled(this.folder.value().trim() === "").on_click(() => void this.addFolder()));
+      .child(Button.new("new-add").label("Add folder").icon("plus").disabled(this.offline.value || this.folder.value().trim() === "").on_click(() => void this.addFolder()));
     return FormModal.new(this.layers.new_menu_open, "New session")
       .description("An agent, a shell or a browser in one of your projects.")
       .width(560)
@@ -407,7 +448,7 @@ export default class Overlays extends View {
         cx.notify();
       })
       .child(field("Project", Select.new(this.project).label("Project").placeholder("No project yet").on_change((_, cx) => cx.notify()), add))
-      .child(field("Start with", Stack.new().spacing("xxs").children(HARNESSES.map((one) => this.harnessRow(one)))))
+      .child(field("Start with", Stack.new().spacing("xxs").children([...rows.map((row) => this.harnessRow(row.harness, row.name, row)), ...TABS.map(([id, name]) => this.harnessRow(id, name))])))
       .when(this.elsewhere !== "", (form) => form.child(hint(this.elsewhere, "warning")))
       .when(!request, (form) => form.child(hint(why, "warning")))
       .when(harness === "browser", (form) => form.child(field("Address", Input.new(this.address).label("Address"), hint("Empty: a blank tab."))))
@@ -416,60 +457,38 @@ export default class Overlays extends View {
 
   // ---- the first run, and the setup checklist ----
 
-  send(request) {
-    return send(request);
-  }
-
-  /** Has the core look for the agents again: it does for a focus on its setup, which closing this gives back. */
+  /** Has the core look for the agents again. */
   async checkAgain() {
-    await Promise.all([send({ type: "rescan" }), send({ type: "set_focus", widget: "setup" })]);
-    void this.readPlan(true);
+    await Promise.all([send({ type: "project.rescan" }), send({ type: "setup.open", open: true })]);
   }
 
   /** Whether an install or an update runs there: Setup stays until it ended. */
   installs() {
-    return this.run.value.status === "running";
+    return this.run.value?.status === "running";
   }
 
   /** Told, the core opens it by itself no more, and what was typed in it goes. It refuses, and says why, while an install runs there: then it stays. */
   async setupClosed() {
-    const { ok } = await send({ type: "setup_sheet", open: false });
-    if (ok) for (const folder of [this.welcomeFolder, this.mainFolder]) folder.set_value("");
-    else if (this.installs()) setUi({ welcome_open: true });
+    const ended = await send({ type: "setup.open", open: false });
+    if (went(ended)) for (const folder of [this.welcomeFolder, this.mainFolder]) folder.set_value("");
+    else if (runOf(store.getState())?.status === "running" || (ended.end === "refused" && ["busy", "still_running", "not_now"].includes(ended.refusal.code))) setUi({ welcome_open: true });
   }
 
   /**
-   * What the core would run for the agents, while Setup is there. It may take a press only as it happens, so it
-   * is known before one. The core looks for them once Setup is open, and has none until then: it is asked a few times.
+   * Has the core install or update an agent by the command that the user was shown, or closes what that said (setup.js).
+   * @param {Omit<AgentInstall, "command"> & { command?: string }} asked
    */
-  async readPlan(again = false) {
-    const now = this.shown.welcome ? [this.settings.value, this.run.value] : null;
-    if (!again && same(now, this.planned)) return;
-    this.planned = now;
-    if (!now) return setUi({ setup_plan: null });
-    for (const wait of PLAN_WAITS) {
-      if (wait > 0) await new Promise((done) => this.cx.timer.after(wait, done));
-      if (this.planned !== now) return;
-      const { data } = await command({ type: "get_state" });
-      if (this.planned !== now) return;
-      const plan = data?.focus?.agents ?? [];
-      if (plan.length === 0) continue;
-      setUi({ setup_plan: plan });
-      // (one that it still looks for has no command yet, whatever the settings say of it by now)
-      if (!plan.some((it) => it.state === "unchecked")) return;
-    }
-  }
-
-  /** Has the core install or update an agent, or close what that said (setup.js). Refused, its list is another by now. */
   async install(asked) {
-    const { ok } = await command(/** @type {any} */ ({ type: "harness_install", ...asked }));
-    if (!ok) void this.readPlan(true);
+    const ended = await send({ type: "agent.install", ...asked });
+    if (!went(ended)) return;
+    const tab = ended.end === "ok" ? ended.reply.tab : undefined;
+    setUi({ setup_run: asked.action !== "dismiss" && tab ? { harness: asked.harness, tab } : null });
   }
 
   /** Keeps jobs, memory, Atlas and chats in a folder, which is made if it is not there. Whether it could. */
   async useMainFolder(path) {
-    const { ok } = await send({ type: "set_home_dir", path, create: true });
-    if (ok) this.mainFolder.set_value("");
+    const ok = went(await send({ type: "folder.set", folder: "main", path, create: true }));
+    if (ok && this.mainFolder.value().trim() === path) this.mainFolder.set_value("");
     return ok;
   }
 
@@ -488,7 +507,7 @@ export default class Overlays extends View {
 
   /** Opens a folder without making it a project. */
   async look(path) {
-    if ((await send({ type: "open_workspace", path })).ok) this.leaveSetup();
+    if (went(await send({ type: "workspace.open", path }))) this.leaveSetup();
   }
 
   /** It is done with, unless an install runs in it. */
@@ -499,11 +518,12 @@ export default class Overlays extends View {
   welcome() {
     const path = this.welcomeFolder.value().trim();
     const home = this.mainFolder.value().trim();
-    const recent = (this.recent.value ?? []).filter((one) => one.path && !one.missing).slice(0, 5);
+    const offline = this.offline.value;
+    const recent = (this.recent.value ?? []).slice(0, 5);
     return FormModal.new(this.layers.welcome, "Set up Deckhand")
       .width(640)
       .submit_label(path ? "Add project" : home ? "Use folder" : "Add project")
-      .submit_disabled(path === "" && home === "")
+      .submit_disabled(offline || (path === "" && home === "") || !isWhole(home))
       .on_submit(() => void this.finish(home, path))
       .held(this.installs())
       .on_close((_, cx) => {
@@ -517,6 +537,7 @@ export default class Overlays extends View {
           .child(BrandMark.new().size("xl"))
           .child(Text.new("See which agents are here, choose where Deckhand keeps its files, and add a folder you work in.").ink("secondary").wrap().flex_1().min_w_0()),
       )
+      .when(offline, (form) => form.child(hint(OFFLINE, "warning")))
       .child(agents(this))
       .child(Divider.new())
       .child(mainFolder(this))
@@ -529,7 +550,7 @@ export default class Overlays extends View {
             .child(Input.new(this.welcomeFolder).label("Folder").flex_1().min_w_0())
             .child(browseButton("welcome-browse", (path) => this.welcomeFolder.set_value(path)))
             .child(
-              Button.new("welcome-open").label("Open folder").icon("folder-open").disabled(path === "").on_click(() => void this.look(path)),
+              Button.new("welcome-open").label("Open folder").icon("folder-open").disabled(offline || path === "").on_click(() => void this.look(path)),
             ),
           hint("Add project keeps it in the sidebar. Open folder only looks at its files."),
         ),
@@ -543,11 +564,12 @@ export default class Overlays extends View {
                 Row.new()
                   .spacing("sm")
                   .inset("sm", "xs")
-                  .label(`Add ${one.label}`)
-                  .on_click(() => void this.addFirst(one.path))
+                  .label(`Add ${one.name}`)
+                  .disabled(offline)
+                  .on_click(() => void this.addFirst(one.folder))
                   .child(Icon.new("folder").size("sm").ink("muted"))
-                  .child(Text.new(one.label).flex_none())
-                  .child(Text.new(one.path).size("sm").ink("muted").flex_1().min_w_0().truncate()),
+                  .child(Text.new(one.name).flex_none())
+                  .child(Text.new(one.folder).size("sm").ink("muted").flex_1().min_w_0().truncate()),
               ),
             ),
         ),
@@ -560,7 +582,7 @@ export default class Overlays extends View {
     // each is nothing at all while it is closed, and so is what holds them
     const all = Stack.new()
       .absolute()
-      .child(this.newSession())
+      .child(this.form())
       .child(this.welcome())
       .child(CommandPalette.new(palette_open).on_run((id) => void this.choose("palette_open", id)))
       .child(
@@ -572,8 +594,8 @@ export default class Overlays extends View {
       .child(CommandPalette.new(folder_open).on_run((id, cx) => this.chooseToBrowse(id, cx)))
       .child(this.asking.draw());
     if (this.question) {
-      const { title, message, yes, request } = this.question;
-      all.child(ConfirmModal.new(this.sure, title, message).confirm_label(yes).danger().on_confirm(() => void send(request)));
+      const { title, message, yes, act } = this.question;
+      all.child(ConfirmModal.new(this.sure, title, message).confirm_label(yes).danger().on_confirm(act));
     }
     return this.switcher.value ? all.child(switcher(this.switcher.value)) : all;
   }

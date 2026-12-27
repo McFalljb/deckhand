@@ -160,12 +160,13 @@ def lex_js(text):
 # the name of a part of the state ("pi_reload" is one too), and keeps nothing.
 COMMAND_AT = re.compile(r"""(?:\btype\s*:(?:[^,{};]*(?:[?:]|\|\|))?\s*\(?|\b(?:send|does)\()\s*$""")  # { type: "x" }, { type: a ? "x" : "y" }, and the helpers that take the type first
 ACTION_AT = re.compile(r"\b(?:run\((?:[^,()]*[?:])?|setting\(v,)\s*$")  # a setting's switch does what the action of its name did
-ROW_AT, LABEL = re.compile(r"\[\s*$"), re.compile(r'\s*,\s*"(\d+)"')  # ["rescan", "Rescan sessions", ...]: a row of the palette
+ROW_AT, LABEL = re.compile(r"\[\s*$"), re.compile(r'\s*,\s*"(\d+)"')  # ["rescan", "Rescan sessions", ...]: a row of a list
+PALETTE, PALETTE_ROW = re.compile(r"\bconst COMMANDS = \{.*?\n\};", re.S), re.compile(r'\b(\w+)\s*:\s*"\d+"')  # rescan: "more words": a row of the palette
 
 
 def js_names(code, strings):
     """(the commands that are sent, the actions that are run)."""
-    commands, actions = set(), set()
+    commands, actions = set(), {name for table in PALETTE.findall(code) for name in PALETTE_ROW.findall(table)}
     for m in re.finditer(r'"(\d+)"', code):
         name, before = strings[int(m.group(1))], code[max(0, m.start() - 200) : m.start()]
         label = LABEL.match(code, m.end())

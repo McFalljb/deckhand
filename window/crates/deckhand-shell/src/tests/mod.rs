@@ -516,6 +516,18 @@ fn a_mod_does_not_hear_how_long_the_window_takes() {
 }
 
 #[test]
+fn panels_have_the_actions_by_their_words_and_a_mod_has_none() {
+    let source = panel("this.said = JSON.stringify(deckhand.ACTIONS);", "text(`has ${this.said}`)");
+    let user = in_slot("mine", "sidebar", &source);
+    let mut rig = Rig::new(&in_slot("own", "work", &panel("this.said = [deckhand.ACTIONS.length, JSON.stringify(deckhand.ACTIONS[0])].join();", "div().child(text(this.said)).child(deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' }))")), &user);
+    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    let (pane, own) = (rig.pane("tidy", "main"), rig.tree("own"));
+    assert!(pane.contains("has []"), "{pane}");
+    assert!(own.contains(&format!("{},", deckhand_kit::ACTIONS.len())) && own.contains("Search or run a command") && own.contains("cmd-k"), "{own}");
+    assert!(rig.tree("mine").contains("Search or run a command"), "the user's own may take the shipped palette's place");
+}
+
+#[test]
 fn a_folder_is_chosen_as_the_user_clicks_one_at_a_time() {
     let init = "this.said = []; this.ask = async (when) => { try { this.said.push(`${when} ${await deckhand.pickFolder()}`); } catch (e) { this.said.push(`${when} refused`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));";
     let body = "div().id('all').size_full().on_click(() => { this.ask('click'); this.ask('again'); Promise.resolve().then(() => this.ask('later')); }).child(text(this.said.join()))";
@@ -791,7 +803,7 @@ fn a_closed_shell_leaves_nothing_behind() {
 /// The shipped panel, with the modules it takes from others.
 fn shipped_overlays() -> Vec<(String, String)> {
     let mut files = vec![("panels/overlays/panel.json".into(), fs::read_to_string(format!("{DEFAULTS}/panels/overlays/panel.json")).unwrap())];
-    for panel in ["overlays", "work", "modals", "ide", "sidebar"] {
+    for panel in ["overlays", "work", "modals", "ide", "sidebar", "settings"] {
         for file in fs::read_dir(format!("{DEFAULTS}/panels/{panel}")).unwrap() {
             let path = file.unwrap().path();
             if path.extension().is_some_and(|kind| kind == "js") && (panel == "overlays" || !path.ends_with("main.js")) {
@@ -805,27 +817,17 @@ fn shipped_overlays() -> Vec<(String, String)> {
 // What the core says just after a draw runs what the panel left for then, and that is nobody's: no `notify` there draws.
 #[test]
 fn setup_offers_an_install_whatever_the_core_says_as_it_opens() {
-    let mut rig = Rig::new(&shipped_overlays(), &[]);
-    let claude = json!({ "id": "claude", "name": "Claude Code", "state": "missing", "installed": false });
-    rig.full(json!({ "settings": { "harnesses": [claude] }, "workspaces": {}, "sessions": {}, "navigation": {} }));
+    // (until the window is on the new core, whose views this puts in)
+    let then = "store.setState((s) => ({ views: { ...s.views, start: { everywhere: [{ harness: 'claude', name: 'Claude Code', state: 'missing', install: { command: 'install-claude', update: false, runs_here: true } }], projects: [] } } }));";
+    let mut rig = Rig::new(&[shipped_overlays(), in_slot("own", "work", &after_a_draw(then)).to_vec()].concat(), &[]);
+    rig.full(json!({ "jobs": { "unread": 0 } }));
     assert_eq!(rig.problems(), json!({}));
-    let shell = rig.shell.clone();
-    let open = |shell: &mut Shell, cx: &mut Context<Shell>| shell.set_ui(Map::from_iter([("welcome_open".to_string(), true.into())]), cx);
-    rig.cx.update_window(rig.window, |_, _, cx| shell.update(cx, open)).unwrap();
-    let delta = json!({ "v": 1, "type": "view.delta", "rev": 2, "views": { "jobs": { "unread": 1 } } }).to_string();
-    rig.cx
-        .update_window(rig.window, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            shell.update(cx, |shell, cx| shell.view_message(false, &delta, cx)).unwrap();
-        })
-        .unwrap();
-    rig.settle();
-    let (asked, request) = rig.host.sent.borrow_mut().pop().expect("the panel asks what the core would run");
-    assert_eq!(request.command()["type"], "get_state");
-    let plan = json!({ "id": "claude", "state": "missing", "action": "install", "command": "install-claude", "runnable": true });
-    rig.update(|shell, _, _| shell.reply(asked, &json!({ "ok": true, "data": { "focus": { "agents": [plan] } } }).to_string()));
+    rig.update(|shell, _, cx| shell.set_ui(Map::from_iter([("welcome_open".to_string(), true.into())]), cx));
+    let install = "Button :label(registered) :size(registered) :loading(";
+    assert!(!rig.tree("overlays").contains(install), "{}", rig.tree("overlays"));
+    drawn_as_the_core_speaks(&mut rig);
     let tree = rig.tree("overlays");
-    assert!(tree.contains("Button :label(registered) :size(registered) :loading("), "Install, which alone can be busy: {tree}");
+    assert!(tree.contains(install), "Install, which alone can be busy: {tree}");
 }
 
 /// What `views` drew, and then the core says something before what they left for after the draw has run.

@@ -1,6 +1,17 @@
-// What the overlays offer, worked out from the core's views: no elements and no commands.
+// What the overlays offer, worked out from what the core shows: no elements and no commands of their own.
 
-/** What an item does besides the window's own actions: a change of `ui`. */
+import { ACTIONS } from "deckhand";
+import { EDITOR_KEYS } from "../settings/shortcuts.js";
+
+/** @typedef {import("deckhand").ActionId} ActionId */
+/** @typedef {import("../../lib/store.js").DeckhandState} State */
+/** @typedef {import("../../lib/store.js").PanelViews} Views */
+/** @typedef {import("../../lib/protocol.gen.js").StartRow} StartRow */
+/** @typedef {import("../../lib/protocol.gen.js").ProjectRow} ProjectRow */
+/** @typedef {import("../../lib/protocol.gen.js").SessionRow} SessionRow */
+/** An entry of a palette. @typedef {{ id: string, label: string, section: string, detail?: string, shortcut?: string, disabled?: boolean, always?: boolean, at?: number[] }} Item */
+
+/** What an item does besides the window's own actions: a change of `ui`. @type {Record<string, { [field: string]: unknown }>} */
 export const OPENS = {
   open_file: { quick_open: true },
   open_folder: { folder_open: true },
@@ -15,357 +26,190 @@ export const OPENS = {
   kit_gallery: { kit_gallery: true },
 };
 
-/** The palette by section: an action or a key of `OPENS`, its words, more words, its shortcut in `keys.json`. */
+/** Those of `OPENS` that are no action of the window's, so they have their words here. */
+const OWN = { handoff: "Hand off session…", message_agent: "Message an agent…", ide_close: "Close the IDE", ide_changes: "Review changes" };
+
+/**
+ * The palette by section: an action or one of `OWN`, and more words for it. What it is called and its key are the
+ * window's (`ACTIONS`). scripts/check-docs-coverage.py reads this.
+ * @type {Record<string, { [id in ActionId | keyof typeof OWN]?: string }>}
+ */
 export const COMMANDS = {
-  Navigation: [
-    ["next_needing_you", "Next needing you", "The next session that waits for you", "alt-cmd-a"],
-    ["prev_needing_you", "Previous needing you", "", "alt-shift-cmd-a"],
-    ["next_session", "Next session", "", "alt-cmd-down"],
-    ["prev_session", "Previous session", "", "alt-cmd-up"],
-    ["deck_view", "Toggle Deck view", "Every open session at once", "shift-cmd-\\"],
-    ["recent_session", "Recent session", "The last one you looked at", "alt-cmd-`"],
-    ["least_recent_session", "Least recent session", "", "alt-shift-cmd-`"],
-    ["session_1", "Go to open session 1", "", "alt-cmd-1"],
-    ["session_2", "Go to open session 2", "", "alt-cmd-2"],
-    ["session_3", "Go to open session 3", "", "alt-cmd-3"],
-    ["session_4", "Go to open session 4", "", "alt-cmd-4"],
-    ["session_5", "Go to open session 5", "", "alt-cmd-5"],
-    ["session_6", "Go to open session 6", "", "alt-cmd-6"],
-    ["attention_view", "Toggle Attention view", "Sessions by what needs you, or all", "alt-cmd-."],
-    ["show_sessions", "Sessions and projects", "", ""],
-    ["filter", "Filter projects and sessions", "", "alt-shift-cmd-f"],
-    ["clear_filter", "Clear filter", "", ""],
-    ["quick_running", "Filter: running", "", ""],
-    ["quick_waiting", "Filter: waiting for you", "", ""],
-    ["quick_pinned", "Filter: pinned", "", ""],
-    ["show_hidden", "Show hidden projects and sessions", "", ""],
-    ["toggle_agent", "Toggle Atlas", "", "cmd-j"],
-    ["ask_agent", "Ask Atlas…", "", ""],
-    ["atlas_tab_chat", "Atlas: Chat", "", ""],
-    ["atlas_tab_inbox", "Atlas: Inbox", "", ""],
-    ["atlas_tab_memory", "Atlas: Memory", "", ""],
-    ["atlas_tab_history_safety", "Atlas: Activity & Audit", "", ""],
-    ["atlas_tab_skills_rules", "Atlas: Instructions & Skills", "", ""],
-    ["atlas_tab_mods", "Atlas: Mods", "", ""],
-    ["atlas_tab_jobs", "Atlas: Jobs", "Every project's", ""],
-    ["agent_model", "Atlas's model…", "", ""],
-    ["agent_prompt", "Atlas: edit prompt", "ATLAS.md", ""],
-    ["show_projects", "Projects", "Every folder your agents worked in", ""],
-    ["show_chats", "Chats", "Agents outside of your projects", ""],
-    ["show_fleet", "Fleet", "Every open session, and what needs you", ""],
-    ["show_jobs", "Show jobs", "", ""],
-    ["job_new", "New job", "", ""],
-    ["jobs_pause_all", "Pause all jobs", "", ""],
-    ["jobs_resume_all", "Resume all jobs", "", ""],
-    ["jobs_stop_all", "Stop all running jobs", "", ""],
-    ["show_mods", "Show mods", "", ""],
-    ["usage_page", "Usage", "Plan limits, tokens and cost", ""],
-    ["refresh_usage", "Refresh usage", "", ""],
-    ["notifications", "Notifications", "", ""],
-    ["notifications_read", "Notifications: mark all read", "", ""],
-    ["notifications_clear", "Notifications: clear", "", ""],
-    ["new_dry_dock", "New Dry Dock…", "Work across several projects", ""],
-    ["machines_settings", "Machines settings…", "Other computers you work on from here", ""],
-    ["machine_add", "Add a machine…", "user@host, or a name from ~/.ssh/config", ""],
-  ],
-  Sessions: [
-    ["new_menu", "New…", "Pick a project and a harness", "cmd-n"],
-    ["new_chat", "New chat", "Outside your projects", ""],
-    ["new_session", "New session", "On the project that is selected", "shift-cmd-n"],
-    ["add_project", "Add project…", "", ""],
-    ["restart_session", "Restart session", "", ""],
-    ["close_session", "Close session", "", ""],
-    ["handoff", "Hand off session…", "Go on in another session", ""],
-    ["message_agent", "Message an agent…", "Write to it without opening its tab", ""],
-    ["answer_action_item", "Answer open action item", "The first question of the session on screen", ""],
-    ["claude_held_send", "Claude: send the waiting message now", "", ""],
-    ["claude_held_drop", "Claude: drop the waiting messages", "", ""],
-    ["mark_unread", "Mark as unread", "", "shift-cmd-u"],
-    ["mark_all_read", "Mark all sessions as read", "", "alt-shift-cmd-u"],
-    ["pin_session", "Pin session", "", ""],
-    ["unpin_session", "Unpin session", "", ""],
-    ["hide_session", "Hide session", "", ""],
-    ["pin_project", "Pin project", "The one that is selected", ""],
-    ["unpin_project", "Unpin project", "", ""],
-    ["hide_project", "Hide project", "", ""],
-    ["sort_sessions", "Sort sessions (next order)", "", ""],
-    ["sort_projects", "Sort projects (next order)", "", ""],
-    ["sort_chats", "Sort chats (next order)", "", ""],
-    ["reload_all_pi", "Reload all pi tabs", "Busy ones once they are idle", ""],
-    ["restart_updated_pi", "Restart pi tabs on the new pi", "", ""],
-    ["restart_changed_claude", "Restart Claude tabs for changed settings", "", ""],
-    ["restart_updated_claude", "Restart Claude tabs on the new Claude Code", "", ""],
-    ["restart_all_claude", "Restart all Claude tabs", "", ""],
-  ],
-  Tabs: [
-    ["new_shell_tab", "New shell tab", "In the session on screen", "cmd-t"],
-    ["new_claude_tab", "New Claude tab", "In the session on screen", "alt-cmd-t"],
-    ["new_codex_tab", "New Codex tab", "In the session on screen", ""],
-    ["new_agy_tab", "New Antigravity tab", "In the session on screen", ""],
-    ["new_copilot_tab", "New Copilot tab", "In the session on screen", ""],
-    ["new_browser_tab", "New browser tab", "In the session on screen", ""],
-    ["close_tab", "Close tab", "", "cmd-w"],
-    ["next_tab", "Next tab", "", "shift-cmd-]"],
-    ["prev_tab", "Previous tab", "", "shift-cmd-["],
-    ["recent_tab", "Last used tab", "Hold ⌃ to go further back", "ctrl-tab"],
-    ["reopen_closed_tab", "Reopen closed tab", "", "shift-cmd-t"],
-    ["term_find", "Find in terminal", "", ""],
-    ["term_prev_prompt", "Previous prompt", "In the terminal on screen", "shift-cmd-up"],
-    ["term_next_prompt", "Next prompt", "", "shift-cmd-down"],
-    ["browser_back", "Browser: back", "", ""],
-    ["browser_forward", "Browser: forward", "", ""],
-    ["browser_reload", "Browser: reload page", "", ""],
-    ["browser_find", "Browser: find in page", "", ""],
-    ["browser_zoom_in", "Browser: zoom in", "", ""],
-    ["browser_zoom_out", "Browser: zoom out", "", ""],
-    ["browser_zoom_reset", "Browser: actual size", "", ""],
-    ["browser_devtools", "Browser: DevTools", "", ""],
-    ["browser_external", "Browser: open in default browser", "", ""],
-    ["browser_agent_takeover", "Browser: take over from the agent", "", ""],
-    ["browser_agent_handback", "Browser: hand back to the agent", "", ""],
-    ["browser_agent_stop", "Browser: stop the agent", "", ""],
-    ["app_inspect", "Inspect app boxes", "", ""],
-  ],
-  "IDE and files": [
-    ["open_file", "Open file…", "By its name, with a line of it; or a session or a project", "cmd-p"],
-    ["goto_symbol", "Go to symbol…", "In the file on screen", "shift-cmd-o"],
-    ["go_back", "Go back", "To where you were in the files", "ctrl--"],
-    ["go_forward", "Go forward", "", "ctrl-shift--"],
-    ["open_folder", "Open in IDE…", "A project, or any folder of this Mac", "cmd-o"],
-    ["show_files", "Files", "The project's file tree", "shift-cmd-e"],
-    ["search_project", "Search in project…", "Text in the project's files", "shift-cmd-f"],
-    ["search_next", "Next search result", "", "f4"],
-    ["search_prev", "Previous search result", "", "shift-f4"],
-    ["replace_project", "Replace in project…", "", "shift-cmd-h"],
-    ["undo_replace", "Undo replace in project", "Puts back what the last one replaced", ""],
-    ["files_reveal_active", "Reveal active file in Files", "", ""],
-    ["files_collapse_all", "Collapse all folders", "", ""],
-    ["files_refresh", "Refresh files", "", ""],
-    ["files_toggle_ignored", "Hide ignored files", "On or off", ""],
-    ["reveal_file", "Reveal in Finder", "The file on screen, or the project's folder", ""],
-    ["markdown_preview", "Markdown preview", "Or back to its source", "shift-cmd-v"],
-    ["markdown_edit", "Open in editor", "The Markdown on screen", ""],
-    ["save_file", "Save", "", "cmd-s"],
-    ["save_all", "Save all", "", "alt-cmd-s"],
-    ["recovered_files", "Show recovered files", "Unsaved text from before Deckhand stopped", ""],
-    ["goto_line", "Go to line…", "", "cmd-l"],
-    ["ide_close", "Close the IDE", "", ""],
-  ],
-  // of the file on screen; the keys are the editor's own, with the caret in it
-  Editor: [
-    ["find_in_file", "Find in file", "", "cmd-f"],
-    ["find_replace", "Find and replace…", "", "alt-cmd-f"],
-    ["find_next", "Find next", "", "cmd-g"],
-    ["find_prev", "Find previous", "", "shift-cmd-g"],
-    ["select_next_occurrence", "Select next occurrence", "", "cmd-d"],
-    ["select_all_occurrences", "Select all occurrences", "", "shift-cmd-l"],
-    ["add_cursor_above", "Add cursor above", "", "alt-cmd-up"],
-    ["add_cursor_below", "Add cursor below", "", "alt-cmd-down"],
-    ["toggle_wrap", "Toggle soft wrap", "Long lines go on in the next row", "alt-z"],
-    ["toggle_whitespace", "Show or hide whitespace", "Spaces and tabs as marks", ""],
-    ["toggle_comment", "Toggle comment", "", "cmd-/"],
-    ["toggle_block_comment", "Toggle block comment", "", "alt-cmd-/"],
-    ["move_line_up", "Move line up", "", "alt-up"],
-    ["move_line_down", "Move line down", "", "alt-down"],
-    ["duplicate_line_up", "Duplicate line up", "", "alt-shift-up"],
-    ["duplicate_line_down", "Duplicate line down", "", "alt-shift-down"],
-    ["delete_line", "Delete line", "", "shift-cmd-k"],
-    ["join_lines", "Join lines", "The next line goes on in this one", "ctrl-j"],
-    ["indent_lines", "Indent", "", "cmd-]"],
-    ["outdent_lines", "Outdent", "", "cmd-["],
-    ["expand_selection", "Expand selection", "To the word, the brackets, the statement round it", "ctrl-shift-cmd-right"],
-    ["shrink_selection", "Shrink selection", "", "ctrl-shift-cmd-left"],
-    ["goto_bracket", "Go to matching bracket", "", "shift-cmd-\\"],
-    ["fold", "Fold", "", "alt-cmd-["],
-    ["unfold", "Unfold", "", "alt-cmd-]"],
-    ["fold_all", "Fold all", "", ""],
-    ["unfold_all", "Unfold all", "", ""],
-  ],
-  "Git and changes": [
-    ["ide_changes", "Review changes", "Stage, revert and commit", ""],
-    ["changes_open", "Show changes", "In a tab of the session", ""],
-    ["git_branches", "Switch branch…", "Or make a new one, or go to another checkout", ""],
-    ["git_sync", "Fetch, pull or push…", "", ""],
-    ["git_history", "Show history", "The commits of the branch", ""],
-    ["file_history", "Show the history of this file", "", ""],
-    ["toggle_blame", "Blame the line at the cursor", "Who wrote it, when and why", ""],
-    ["toggle_blame_all", "Blame every line", "", ""],
-    ["show_commit", "Show the commit of this line", "", ""],
-    ["diff_head", "Diff with HEAD", "The file on screen", ""],
-    ["next_change", "Next change", "In the editor or the diff on screen", "alt-f5"],
-    ["prev_change", "Previous change", "", "alt-shift-f5"],
-    ["revert_change", "Revert change at cursor", "", ""],
-    ["stage_change", "Stage or unstage change at cursor", "", ""],
-  ],
-  Layout: [
-    ["toggle_left", "Toggle left column", "", "cmd-b"],
-    ["toggle_right", "Toggle right panels", "", "alt-cmd-b"],
-    ["split_right", "Split pane right", "", "cmd-d"],
-    ["split_down", "Split pane down", "", "shift-cmd-d"],
-    ["zoom_pane", "Zoom pane", "", "shift-cmd-enter"],
-    ["equalize_panes", "Even out panes", "", ""],
-    ["close_pane", "Close pane (its tabs stay)", "", "shift-cmd-w"],
-    ["focus_pane_left", "Focus pane left", "", "ctrl-cmd-left"],
-    ["focus_pane_right", "Focus pane right", "", "ctrl-cmd-right"],
-    ["focus_pane_up", "Focus pane up", "", "ctrl-cmd-up"],
-    ["focus_pane_down", "Focus pane down", "", "ctrl-cmd-down"],
-    ["move_tab_left", "Move tab to the pane left", "", "ctrl-shift-cmd-left"],
-    ["move_tab_right", "Move tab to the pane right", "", "ctrl-shift-cmd-right"],
-    ["move_tab_up", "Move tab to the pane above", "", "ctrl-shift-cmd-up"],
-    ["move_tab_down", "Move tab to the pane below", "", "ctrl-shift-cmd-down"],
-  ],
-  Themes: [
-    ["look_deckhand", "Look: Deckhand Signature", "", ""],
-    ["look_standard", "Look: Standard", "", ""],
-    ["look_ghostty", "Look: Ghostty", "", ""],
-    ["look_warm", "Look: Warm", "", ""],
-    ["appearance_system", "Appearance: System", "", ""],
-    ["appearance_light", "Appearance: Light", "", ""],
-    ["appearance_dark", "Appearance: Dark", "", ""],
-    ["text_bigger", "Bigger text", "", "cmd-+"],
-    ["text_smaller", "Smaller text", "", "cmd--"],
-    ["text_reset", "Actual text size", "", "cmd-0"],
-    ["text_small", "Text size: Small", "Of the window around the text", ""],
-    ["text_medium", "Text size: Medium", "Of the window around the text", ""],
-    ["text_default", "Text size: Default", "Of the window around the text", ""],
-    ["text_large", "Text size: Large", "Of the window around the text", ""],
-  ],
-  Settings: [
-    ["settings", "Settings…", "", "cmd-,"],
-    ["setup", "Set up Deckhand…", "", ""],
-    ["show_project_settings", "Project settings", "", ""],
-    ["show_tools", "Project tools", "", ""],
-    ["show_tool_library", "Tool library", "Every tool, and where each is on", ""],
-    ["shortcuts", "Keyboard shortcuts", "", "cmd-/"],
-    ["reduce_motion", "Reduce motion", "On or off", ""],
-    ["dim_panes", "Dim inactive panes", "On or off", ""],
-    ["home_dir", "Main folder…", "", ""],
-    ["chats_dir", "Chats folder…", "", ""],
-    ["chats_dir_default", "Chats folder: back to the default", "", ""],
-    ["chat_instructions", "Edit chat instructions", "The Chats folder's AGENTS.md", ""],
-    ["claude_account_add", "Add Claude account…", "", ""],
-    ["codex_account_add", "Add Codex account…", "", ""],
-    ["claude_default_flags", "Default Claude Code flags…", "", ""],
-    ["codex_default_flags", "Default Codex flags…", "", ""],
-    ["agy_default_flags", "Default Antigravity flags…", "", ""],
-    ["copilot_default_flags", "Default Copilot flags…", "", ""],
-    ["pi_default_flags", "Default pi flags…", "", ""],
-    ["claude_skip_permissions", "Skip permissions in new tabs", "On or off", ""],
-    ["codex_full_access", "Full access in new Codex tabs", "On or off", ""],
-    ["claude_usage_statusline", "Show Claude usage (wraps your status line)", "On or off", ""],
-    ["claude_usage_background", "Check Claude usage in the background (starts claude briefly)", "On or off", ""],
-    ["tidy_projects", "Tidy project list", "On or off", ""],
-    ["keep_sessions", "Keep sessions running when Deckhand quits", "On or off", ""],
-    ["remote_machines", "Machines over SSH", "On or off", ""],
-    ["agent_notify", "Atlas's notifications", "On or off", ""],
-    ["bell_dock", "Badge the Dock icon", "On or off", ""],
-    ["bell_waiting", "Needs you: bell", "On or off", ""],
-    ["bell_finished", "Finished: bell", "On or off", ""],
-    ["bell_errors", "Errors: bell", "On or off", ""],
-    ["bell_jobs", "Jobs: bell", "On or off", ""],
-    ["bell_os_waiting", "Needs you: macOS notification", "The next choice", ""],
-    ["bell_os_finished", "Finished: macOS notification", "The next choice", ""],
-    ["bell_os_errors", "Errors: macOS notification", "The next choice", ""],
-    ["bell_os_jobs", "Jobs: macOS notification", "The next choice", ""],
-    ["bell_sound_waiting", "Needs you: sound", "The next one", ""],
-    ["bell_sound_finished", "Finished: sound", "The next one", ""],
-    ["bell_sound_errors", "Errors: sound", "The next one", ""],
-    ["bell_sound_jobs", "Jobs: sound", "The next one", ""],
-    ["edit_pi_settings", "Edit pi settings (settings.json)", "", ""],
-    ["edit_pi_models", "Edit pi models (models.json)", "", ""],
-    ["edit_pi_agents_md", "Edit global AGENTS.md", "", ""],
-    ["edit_project_settings", "Edit project pi settings (.pi/settings.json)", "", ""],
-    ["edit_claude_settings", "Edit Claude settings (settings.json)", "", ""],
-    ["edit_claude_md", "Edit global CLAUDE.md", "", ""],
-    ["edit_claude_project_settings", "Edit project Claude settings", "", ""],
-    ["update_checks", "Check for updates automatically", "On or off", ""],
-    ["check_updates", "Check for Updates…", "", ""],
-    ["update_install", "Restart to update Deckhand", "", ""],
-    ["refresh_shell_env", "Refresh shell environment", "Asks your login shell again, for new tabs", ""],
-    ["user_guide", "Deckhand user guide", "", ""],
-    ["copy_control_token", "Copy a control token", "For deckhand --ctl", ""],
-    ["quit", "Quit Deckhand", "Sessions keep running", "cmd-q"],
-    ["quit_stop_sessions", "Quit Deckhand and Stop All Sessions…", "", ""],
-  ],
-  Developer: [
-    ["edit_ui", "Edit UI…", "Every component a panel can use", ""],
-    ["rescan", "Rescan sessions", "", ""],
-    ["restart_without_mods", "Restart without mods", "", ""],
-    ["use_previous_core", "Use previous core", "The background core from before the last update", ""],
-    ["restart_session_holder", "Restart session holder", "As you built it; every session keeps running", ""],
-    ["take_back", "Take back the view", "", ""],
-  ],
+  Navigation: {
+    next_needing_you: "The next session that waits for you", prev_needing_you: "", next_session: "", prev_session: "", deck_view: "Every open session at once",
+    recent_session: "The last one you looked at", least_recent_session: "", session_1: "", session_2: "", session_3: "", session_4: "", session_5: "", session_6: "",
+    attention_view: "Sessions by what needs you, or all", show_sessions: "", filter: "", clear_filter: "", quick_running: "", quick_waiting: "", quick_pinned: "",
+    show_hidden: "", toggle_agent: "", ask_agent: "", atlas_tab_chat: "", atlas_tab_inbox: "", atlas_tab_memory: "", atlas_tab_history_safety: "",
+    atlas_tab_skills_rules: "", atlas_tab_mods: "", atlas_tab_jobs: "Every project's", agent_model: "", agent_prompt: "ATLAS.md",
+    show_projects: "Every folder your agents worked in", show_chats: "Agents outside of your projects", show_fleet: "Every open session, and what needs you",
+    show_jobs: "", job_new: "", jobs_pause_all: "", jobs_resume_all: "", jobs_stop_all: "", show_mods: "", usage_page: "Plan limits, tokens and cost", refresh_usage: "",
+    notifications: "", notifications_read: "", notifications_clear: "", new_dry_dock: "Work across several projects",
+    machines_settings: "Other computers you work on from here", machine_add: "user@host, or a name from ~/.ssh/config",
+  },
+  Sessions: {
+    new_menu: "Pick a project and a harness", new_chat: "Outside your projects", new_session: "On the project that is selected", add_project: "", restart_session: "",
+    close_session: "", handoff: "Go on in another session", message_agent: "Write to it without opening its tab",
+    answer_action_item: "The first question of the session on screen", claude_held_send: "", claude_held_drop: "", mark_unread: "", mark_all_read: "", pin_session: "",
+    unpin_session: "", hide_session: "", pin_project: "The one that is selected", unpin_project: "", hide_project: "", sort_sessions: "", sort_projects: "",
+    sort_chats: "", reload_all_pi: "Busy ones once they are idle", restart_updated_pi: "", restart_changed_claude: "", restart_updated_claude: "", restart_all_claude: "",
+  },
+  Tabs: {
+    new_shell_tab: "In the session on screen", new_claude_tab: "In the session on screen", new_codex_tab: "In the session on screen",
+    new_agy_tab: "In the session on screen", new_copilot_tab: "In the session on screen", new_browser_tab: "In the session on screen", close_tab: "", next_tab: "",
+    prev_tab: "", recent_tab: "Hold ⌃ to go further back", reopen_closed_tab: "", term_find: "", term_prev_prompt: "In the terminal on screen", term_next_prompt: "",
+    browser_back: "", browser_forward: "", browser_reload: "", browser_find: "", browser_zoom_in: "", browser_zoom_out: "", browser_zoom_reset: "", browser_devtools: "",
+    browser_external: "", browser_agent_takeover: "", browser_agent_handback: "", browser_agent_stop: "", app_inspect: "",
+  },
+  "IDE and files": {
+    open_file: "By its name, with a line of it; or a session or a project", goto_symbol: "In the file on screen", go_back: "To where you were in the files",
+    go_forward: "", open_folder: "A project, or any folder of this Mac", show_files: "The project's file tree", search_project: "Text in the project's files",
+    search_next: "", search_prev: "", replace_project: "", undo_replace: "Puts back what the last one replaced", files_reveal_active: "", files_collapse_all: "",
+    files_refresh: "", files_toggle_ignored: "On or off", reveal_file: "The file on screen, or the project's folder", markdown_preview: "Or back to its source",
+    markdown_edit: "The Markdown on screen", save_file: "", save_all: "", recovered_files: "Unsaved text from before Deckhand stopped", goto_line: "", ide_close: "",
+  },
+  // of the file on screen; most of the keys are the editor's own, with the caret in it
+  Editor: {
+    find_in_file: "", find_replace: "", find_next: "", find_prev: "", select_next_occurrence: "", select_all_occurrences: "", add_cursor_above: "", add_cursor_below: "",
+    toggle_wrap: "Long lines go on in the next row", toggle_whitespace: "Spaces and tabs as marks", toggle_comment: "", toggle_block_comment: "", move_line_up: "",
+    move_line_down: "", duplicate_line_up: "", duplicate_line_down: "", delete_line: "", join_lines: "The next line goes on in this one", indent_lines: "",
+    outdent_lines: "", expand_selection: "To the word, the brackets, the statement round it", shrink_selection: "", goto_bracket: "", fold: "", unfold: "", fold_all: "",
+    unfold_all: "",
+  },
+  "Git and changes": {
+    ide_changes: "Stage, revert and commit", changes_open: "In a tab of the session", git_branches: "Or make a new one, or go to another checkout", git_sync: "",
+    git_history: "The commits of the branch", file_history: "", toggle_blame: "Who wrote it, when and why", toggle_blame_all: "", show_commit: "",
+    diff_head: "The file on screen", next_change: "In the editor or the diff on screen", prev_change: "", revert_change: "", stage_change: "",
+  },
+  Layout: {
+    toggle_left: "", toggle_right: "", split_right: "", split_down: "", zoom_pane: "", equalize_panes: "", close_pane: "", focus_pane_left: "", focus_pane_right: "",
+    focus_pane_up: "", focus_pane_down: "", move_tab_left: "", move_tab_right: "", move_tab_up: "", move_tab_down: "",
+  },
+  Themes: {
+    look_deckhand: "", look_standard: "", look_ghostty: "", look_warm: "", appearance_system: "", appearance_light: "", appearance_dark: "", text_bigger: "",
+    text_smaller: "", text_reset: "", text_small: "Of the window around the text", text_medium: "Of the window around the text",
+    text_default: "Of the window around the text", text_large: "Of the window around the text",
+  },
+  Settings: {
+    settings: "", setup: "", show_project_settings: "", show_tools: "", show_tool_library: "Every tool, and where each is on", shortcuts: "", reduce_motion: "On or off",
+    dim_panes: "On or off", home_dir: "", chats_dir: "", chats_dir_default: "", chat_instructions: "The Chats folder's AGENTS.md", claude_account_add: "",
+    codex_account_add: "", claude_default_flags: "", codex_default_flags: "", agy_default_flags: "", copilot_default_flags: "", pi_default_flags: "",
+    claude_skip_permissions: "On or off", codex_full_access: "On or off", claude_usage_statusline: "On or off", claude_usage_background: "On or off",
+    tidy_projects: "On or off", keep_sessions: "On or off", remote_machines: "On or off", agent_notify: "On or off", bell_dock: "On or off", bell_waiting: "On or off",
+    bell_finished: "On or off", bell_errors: "On or off", bell_jobs: "On or off", bell_os_waiting: "The next choice", bell_os_finished: "The next choice",
+    bell_os_errors: "The next choice", bell_os_jobs: "The next choice", bell_sound_waiting: "The next one", bell_sound_finished: "The next one",
+    bell_sound_errors: "The next one", bell_sound_jobs: "The next one", edit_pi_settings: "", edit_pi_models: "", edit_pi_agents_md: "", edit_project_settings: "",
+    edit_claude_settings: "", edit_claude_md: "", edit_claude_project_settings: "", update_checks: "On or off", check_updates: "", update_install: "",
+    refresh_shell_env: "Asks your login shell again, for new tabs", user_guide: "", copy_control_token: "For deckhand --ctl", quit: "Sessions keep running",
+    quit_stop_sessions: "",
+  },
+  Developer: {
+    edit_ui: "Every component a panel can use", rescan: "", restart_without_mods: "", use_previous_core: "The background core from before the last update",
+    restart_session_holder: "As you built it; every session keeps running",
+  },
 };
 
-/** What is in the palette only while it can be done. */
+/** What is in the palette only while it can be done. @type {Record<string, (ui: { readonly [field: string]: unknown }) => boolean>} */
 const ONLY_WHEN = {
-  use_previous_core: (ui) => ui.core?.state === "connected",
+  use_previous_core: (ui) => /** @type {{ state: string } | undefined} */ (ui.core)?.state === "connected",
   restart_session_holder: (ui) => ui.holder_restart === true,
-  take_back: (ui) => ui.core?.state === "viewed_elsewhere",
 };
 
+/** Of each entry that isn't one of `OWN`, its words and its key. */
+const WORDS = new Map(ACTIONS.map(({ id, label, shortcut }) => [/** @type {string} */ (id), { label, shortcut }]));
+const KEYS = new Map(EDITOR_KEYS.map(([id, , shortcut]) => [id, shortcut]));
+
+/** @returns {Item} */
 const item = (id, label, section, detail = "", shortcut = "") => ({ id, label, section, ...(detail && { detail }), ...(shortcut && { shortcut }) });
 
-const NAMES = { pi: "pi", claude: "Claude Code", codex: "Codex", copilot: "Copilot", agy: "Antigravity" };
+/** Without a word of the link there is one: the window says it when that changes. @param {State["ui"]} ui */
+export const isOffline = (ui) => (/** @type {{ state: string } | undefined} */ (ui.core)?.state ?? "connected") !== "connected";
+/** An id of another machine's says which: `prj_3@00000000000000a2`. @param {string} id */
+export const machineOf = (id) => id.split("@")[1] ?? "";
 
-export const projectsOf = (workspaces, on = 0) => (workspaces.items ?? []).filter((one) => one.machine === 0 && !one.missing && (!one.hidden || one.id === on));
-export const nameOf = (project) => project?.display || project?.name || project?.label || "";
-
-/** The open sessions, the last shown first; not Atlas's own. */
-export function sessionItems({ sessions, workspaces }) {
-  const names = new Map((workspaces.items ?? []).map((project) => [project.id, nameOf(project)]));
-  return (sessions.open ?? [])
-    .filter((one) => !one.home && one.id !== sessions.current)
-    .toSorted((a, b) => (b.shown_at ?? 0) - (a.shown_at ?? 0))
-    .map((one) => item(`session:${one.id}`, one.title || "Untitled session", "Open sessions", [names.get(one.project), NAMES[one.harness ?? one.agent]].filter(Boolean).join(" · ")));
+/** This Mac's projects, in the user's order. A hidden one only while it is `on`. @param {Views} views @returns {ProjectRow[]} */
+export function projectsOf({ projects = {}, workspaces }, on = "") {
+  const place = new Map((workspaces?.order ?? []).map((id, i) => [id, i]));
+  return Object.values(projects)
+    .filter(({ project, missing, hidden }) => !machineOf(project) && !missing && (!hidden || project === on))
+    .toSorted((a, b) => (place.get(a.project) ?? Infinity) - (place.get(b.project) ?? Infinity) || a.name.localeCompare(b.name));
 }
 
-/** Everything the palette runs. ⌘P's row is there whatever is typed: it has the projects and the files. */
-export const paletteItems = (state) => [
+/** The sessions with an agent, the last used first; neither Atlas's own nor one with files alone. @param {Views} views @returns {SessionRow[]} */
+const sessionsOf = ({ sessions = {}, atlas }) => Object.values(sessions).filter(({ session, main }) => main && session !== atlas?.session).toSorted((a, b) => (b.used ?? 0) - (a.used ?? 0));
+
+/** What runs in a session, by its name. @param {Views} views @param {SessionRow} session */
+function harnessIn({ tabs, agents, start }, { main }) {
+  const shows = tabs?.[main]?.shows;
+  const harness = shows?.kind === "agent" ? agents?.[shows.agent]?.harness : undefined;
+  return start?.everywhere.find((one) => one.harness === harness)?.name ?? harness;
+}
+
+/** The open sessions but the one on screen. @param {Views} views */
+export const sessionItems = (views) =>
+  sessionsOf(views)
+    .filter(({ session }) => session !== views.desk?.session)
+    .map((one) => item(`session:${one.session}`, one.title || "Untitled session", "Open sessions", [views.projects?.[one.project]?.name, harnessIn(views, one)].filter(Boolean).join(" · ")));
+
+/** Everything the palette runs. ⌘P's row is there whatever is typed: it has the projects and the files. @param {Pick<State, "ui" | "views">} state @returns {Item[]} */
+export const paletteItems = ({ ui, views }) => [
   ...Object.entries(COMMANDS).flatMap(([section, rows]) =>
-    rows.filter(([id]) => ONLY_WHEN[id]?.(state.ui) ?? true).map(([id, label, detail, shortcut]) => ({ ...item(id, label, section, detail, shortcut), ...(id === "open_file" && { always: true }) })),
+    Object.entries(rows).filter(([id]) => ONLY_WHEN[id]?.(ui) ?? true).map(([id, detail]) => {
+      const { label, shortcut } = WORDS.get(id) ?? { label: OWN[id], shortcut: "" };
+      return { ...item(id, label, section, detail, shortcut || KEYS.get(/** @type {ActionId} */ (id))), ...(id === "open_file" && { always: true }) };
+    }),
   ),
-  ...sessionItems(state),
+  ...reached(ui, sessionItems(views)),
 ];
 
-const projectItems = ({ workspaces }) => projectsOf(workspaces).map((one) => item(`project:${one.id}`, nameOf(one), "Projects", one.cwd));
+/** While there is no link they are the last ones, and nothing to choose. @param {State["ui"]} ui @param {Item[]} items */
+const reached = (ui, items) => (isOffline(ui) ? items.map((one) => ({ ...one, disabled: true })) : items);
 
-/** What ⌘P lists for `text`: the files that were found, best first, then sessions and projects. For nothing typed, the files the user was in last come first. */
-export function foundItems(state, text, files, why = "") {
-  const others = [...sessionItems(state), ...projectItems(state)];
+/**
+ * What ⌘P lists for `text`: the files that were found, best first, then sessions and projects. For nothing typed, the files the user was in last come first.
+ * @param {Pick<State, "ui" | "views">} state @param {string} text @returns {Item[]}
+ */
+export function foundItems({ ui, views }, text, files, why = "") {
+  const others = reached(ui, [...sessionItems(views), ...projectsOf(views).map((one) => item(`project:${one.project}`, one.name, "Projects", one.folder))]);
   const row = ({ path, name, folder, at, recent }) => ({ ...item(`file:${path}`, name, recent ? "Recent files" : "Files", folder), ...(text && { at: at.flat() }) });
   if (why) return [{ ...item("none", why, "Files"), ...(text && { at: [] }), disabled: true }, ...others];
   if (text) return [...files.map(row), ...others];
   return [...files.filter((one) => one.recent).map(row), ...others, ...files.filter((one) => !one.recent).map(row)];
 }
 
-/** For `:120` alone: the line in the file on screen, whose tab this is. */
-export function lineItems(tab, { line, col }) {
-  return [{ ...item("line:", `Go to line ${line}${col ? `, column ${col}` : ""}`, "Line", tab ? tab.title : "No file is on screen"), at: [], disabled: !tab }];
+/** The tab with the file on screen, if there is one with lines. @param {Views} views */
+export function fileTab({ desk, tabs }) {
+  const tab = tabs?.[desk?.tab];
+  return tab?.shows.kind === "doc" && (tab.shows.view === "editor" || tab.shows.view === "page") ? { tab: tab.tab, title: tab.title, page: tab.shows.view === "page" } : undefined;
 }
+
+/** For `:120` alone: the line in the file on screen, whose tab this is. @param {ReturnType<typeof fileTab>} tab @returns {Item[]} */
+export const lineItems = (tab, { line, col }) => [{ ...item("line:", `Go to line ${line}${col ? `, column ${col}` : ""}`, "Line", tab ? tab.title : "No file is on screen"), at: [], disabled: !tab }];
 
 /** The symbols of the file on screen, in its order. */
 export const symbolItems = (symbols) => symbols.map(({ name, kind, line, detail }, i) => item(`symbol:${i}`, name, "Symbols", [kind, detail, `line ${line}`].filter(Boolean).join(" · ")));
 
-/** What "Open in IDE…" opens: the projects, the folders opened lately, and any other. */
-export function folderItems({ workspaces }) {
-  const projects = projectsOf(workspaces).filter((one) => one.cwd);
-  const known = new Set(projects.map((one) => one.cwd));
-  return [
-    ...projects.map((one) => item(`browse:${one.cwd}`, nameOf(one), "Projects", one.cwd)),
-    ...(workspaces.recent_folders ?? []).filter((one) => one.path && !one.missing && !known.has(one.path)).map((one) => item(`folder:${one.path}`, one.label, "Recent folders", one.path)),
-    { ...item(BROWSE, "Browse…", "Another folder", "Choose it in the Mac's own window"), always: true },
-  ];
-}
-
 /** The row that opens the Mac's own chooser. */
 export const BROWSE = "browse";
 
-/** What choosing a session or a project asks the core for; `null`: it is an action's or `OPENS`'. */
+/** What "Open in IDE…" opens: the projects, the folders opened lately, and any other. @param {Pick<State, "ui" | "views">} state @returns {Item[]} */
+export function folderItems({ ui, views }) {
+  const projects = projectsOf(views);
+  const known = new Set(projects.map((one) => one.folder));
+  return [
+    ...projects.map((one) => item(`browse:${one.folder}`, one.name, "Projects", one.folder)),
+    ...reached(ui, recentFolders(views).filter((one) => !known.has(one.folder)).map((one) => item(`folder:${one.folder}`, one.name, "Recent folders", one.folder))),
+    { ...item(BROWSE, "Browse…", "Another folder", "Choose it in the Mac's own window"), always: true, ...(isOffline(ui) && { disabled: true }) },
+  ];
+}
+
+/** The folders opened last that are still there. @param {Views} views */
+export const recentFolders = ({ workspaces }) => (workspaces?.recent ?? []).filter((one) => !one.missing);
+
+/** What choosing a session or a project asks the core for; `null`: it is an action's or `OPENS`'. @param {string} id */
 export function jump(id) {
   const [, kind, target] = /^(session|project):(.*)$/s.exec(id) ?? [];
-  if (kind === "session") return { type: "focus_session", session: Number(target) };
-  if (kind === "project") return { type: "select_project", project_id: Number(target) };
+  if (kind === "session") return { type: /** @type {const} */ ("session.focus"), session: /** @type {SessionRow["session"]} */ (target) };
+  if (kind === "project") return { type: /** @type {const} */ ("project.select"), project: /** @type {ProjectRow["project"]} */ (target) };
   return null;
 }
 
@@ -375,8 +219,9 @@ export function findPlan(typed) {
   return { text: text.trim(), line: Number(line ?? 0), col: Number(col ?? 0) };
 }
 
-/** What the core's focus, moved by a shortcut or a menu, opens here. */
-export function opensFor(widget, target = "") {
+/** What the core's focus, moved by a shortcut or a menu, opens here: `picker:new_session`. */
+export function opensFor(focus = "") {
+  const [widget, target = ""] = focus.split(":");
   if (widget === "palette") return { "": "palette_open", open_file: "quick_open" }[target] ?? "";
   if (widget === "picker" && target === "open_folder") return "folder_open";
   if (widget === "picker" && ["", "new", "choose", "new_session", "new_chat", "add_project"].includes(target)) return "new_menu_open";
@@ -385,81 +230,65 @@ export function opensFor(widget, target = "") {
 
 // ---- a new session ----
 
-/** What a session can start with: its id, its name, its icon. @type {[string, string, string][]} */
-export const HARNESSES = [
-  ["pi", "pi", "pi"],
-  ["claude", "Claude Code", "claude"],
-  ["codex", "Codex", "codex"],
-  ["agy", "Antigravity", "antigravity"],
-  ["copilot", "Copilot", "copilot"],
-  ["shell", "Shell", "terminal"],
-  ["browser", "Browser", "browser"],
-];
+/** Outside of the projects, where one is chosen. */
+export const CHATS = "chats";
 
-/** Those that open a tab in a session there is already: the core starts no session of its own for them. */
-export const isTab = (harness) => harness === "shell" || harness === "browser";
+/** What the form starts besides agents: a tab in a session there is already. */
+export const TABS = [["shell", "Shell"], ["browser", "Browser"]];
+export const isTab = (id) => TABS.some(([own]) => own === id);
+/** Whether it can be given a title and a prompt: Deckhand types nothing into Antigravity. */
+export const canTell = (id) => !isTab(id) && id !== "antigravity";
 
-/** Whether it can be given a title and a prompt: Deckhand types nothing into Antigravity (`AGY_NO_TYPING` in `src/core/agy.odin`). */
-export const canTell = (harness) => !isTab(harness) && harness !== "agy";
-
-/** Whether a harness is on this Mac, as a pill says it. @returns {["success" | "warning" | "danger" | "info", string]} */
-export function installed(harness) {
-  if (!harness || harness.pending) return ["info", "Checking"];
-  if (!harness.installed) return ["danger", "Missing"];
-  if (harness.state === "too_old") return ["warning", "Update needed"];
-  return ["success", harness.version ? `Installed ${harness.version}` : "Installed"];
+/** What can be started in a place, as the core has it for that one. @param {Views} views @param {string} place a project, or `CHATS` @returns {readonly StartRow[]} */
+export function startsIn({ start }, place) {
+  const machine = machineOf(place);
+  return start?.projects.find((one) => one.project === place)?.rows ?? (machine ? start?.machines?.find((one) => one.machine === machine)?.rows : start?.everywhere) ?? [];
 }
 
-/** How each agent is installed by hand (`src/core/harness_manifest.odin`). Google's agy the core installs itself. */
-const INSTALL = {
-  pi: "curl --proto '=https' --proto-redir '=https' -fsSL https://pi.dev/install.sh | sh",
-  claude: "curl --proto '=https' --proto-redir '=https' -fsSL https://claude.ai/install.sh | bash",
-  codex: "npm install -g @openai/codex@latest",
-  copilot: "brew install --cask copilot-cli",
+/** The one a new session starts with unless another is picked: the last one, or the first that is ready. @param {readonly StartRow[]} rows */
+export const defaultHarness = (rows, last = "") => (rows.find((one) => one.harness === last && one.state === "ready") ?? rows.find((one) => one.state === "ready") ?? rows[0])?.harness ?? "";
+
+/**
+ * The command that starts an agent, with the account and the model that its row says and the user was shown.
+ * @param {Views} views @param {string} place @param {StartRow} row
+ */
+export const launch = ({ projects }, place, { harness, account, model }, more = {}) => ({
+  type: /** @type {const} */ ("agent.start"),
+  harness,
+  place: { kind: /** @type {const} */ ("session"), ...(place !== CHATS && { project: /** @type {ProjectRow["project"]} */ (place) }) },
+  ...(account && { account }),
+  ...(model && { model }),
+  ...(projects?.[place]?.launch_revision && { launch_revision: projects[place].launch_revision }),
+  ...more,
+});
+
+/** The session of a place that a shell or a browser opens in: the last used. @param {Views} views @param {string} place */
+export const hostSession = (views, place) => sessionsOf(views).find((one) => (one.project ?? CHATS) === place && !one.missing && !machineOf(one.session))?.session;
+
+/** How an agent is on this Mac, as a pill says it. @param {StartRow} row @returns {["success" | "warning" | "danger" | "info", string]} */
+export function installed({ state }, version = "") {
+  if (state === "looking") return ["info", "Checking"];
+  if (state === "missing") return ["danger", "Missing"];
+  if (state === "too_old") return ["warning", "Update needed"];
+  return ["success", version ? `Installed ${version}` : "Installed"];
+}
+/** The version of each that is known. @param {Views} views @returns {Record<string, string>} */
+export const versionsOf = ({ tools }) => Object.fromEntries((tools?.harnesses ?? []).map(({ harness, version }) => [harness, version]));
+
+// ---- how a command ended ----
+
+const NOT_RUN = {
+  offline: "Deckhand is not connected, so nothing was done.",
+  link_lost: "The connection was lost before it was done.",
+  changed: "It changed meanwhile, so nothing was done. Look again.",
+  too_large: "That is too large to send.",
+  not_allowed: "That cannot be done from here.",
 };
-const SIGN_IN = { pi: "Sign in with /login in a pi tab.", claude: "Sign in with /login in a Claude Code tab.", codex: "Sign in on its own screen, in its first tab.", agy: "Sign in from a pi tab with /antigravity login." };
-
-/**
- * What an agent still needs, and what does it: a command to copy, or the core's own install. Nothing for one
- * that is ready or still looked for. One that is too old is updated the way it was installed, where the core says
- * how (`update_command`, `update_note`): another way makes a second copy. A released core may say neither.
- * @returns {{ text: string, command?: string, installs?: boolean } | null}
- */
-export function needOf({ id, installed: here, pending, state, signed_out, update_command: command, update_note: note }) {
-  if (pending) return null;
-  if (!here) return id === "agy" ? { text: "Downloaded from Google and checked. You are asked first.", installs: true } : { text: "Run this in a terminal.", command: INSTALL[id] };
-  if (state === "too_old") return id === "agy" ? { text: "This version is too old for Deckhand.", installs: true } : { text: `This version is too old for Deckhand.${note ? ` ${note}.` : ""}`, command: command ?? (note ? undefined : INSTALL[id]) };
-  return signed_out ? { text: SIGN_IN[id] ?? "Sign in in its first tab." } : null;
+/** Whether it was done. @param {import("../../lib/store.js").Ended} ended */
+export const went = ({ end }) => end === "ok" || end === "done";
+/** Why it wasn't, for the user to read: "" when they said no themselves. @param {import("../../lib/store.js").Ended} ended */
+export function whyNot(ended) {
+  if (ended.end === "refused") return ended.refusal.code === "declined" ? "" : ended.refusal.message;
+  if (ended.end === "not_run") return NOT_RUN[ended.why];
+  return ended.end === "unknown" ? "It may have been done or not: look before you do it again." : "";
 }
-
-/** The one a new session starts with unless another is picked: the last one, or the first that is there. */
-export function defaultHarness({ harnesses, last_harness }) {
-  const there = (harnesses ?? []).filter((one) => one.installed).map((one) => one.id);
-  if (there.includes(last_harness) && HARNESSES.some(([id]) => id === last_harness)) return last_harness;
-  return HARNESSES.find(([id]) => there.includes(id))?.[0] ?? "pi";
-}
-
-/** The project's session a shell or a browser opens in: the last shown. */
-export const hostSession = ({ sessions }, project) =>
-  (sessions.open ?? []).filter((one) => one.project === project && !one.home && !one.missing).toSorted((a, b) => (b.shown_at ?? 0) - (a.shown_at ?? 0))[0]?.id;
-
-/** The command that starts it; `null` while it cannot. */
-export function launch(state, project, harness, address) {
-  if (!project) return null;
-  if (isTab(harness)) {
-    const session = hostSession(state, project);
-    if (!session) return null;
-    return harness === "shell" ? { type: "new_shell_tab", session } : { type: "browser_open", session, url: address };
-  }
-  const found = (state.settings.harnesses ?? []).find((one) => one.id === harness);
-  if (found && !found.installed) return null;
-  if (harness === "pi") return { type: "new_chat", project_id: project };
-  return { type: "new_claude_session", project_id: project, ...(harness !== "claude" && { harness }) };
-}
-
-/**
- * Whether the core can name a started session by now. pi has to be up. Another agent's conversation has
- * to be in the core's history, which its hooks bring it to together with its id; Copilot's id is there
- * before that, so `transcript`, which only one in the history has, says it.
- */
-export const canName = (harness, session) => (harness === "pi" ? session.pi_rename === true : Boolean(session.pi_session_id) && (harness !== "copilot" || session.transcript !== undefined));

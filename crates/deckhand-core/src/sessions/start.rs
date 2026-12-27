@@ -35,7 +35,7 @@ use super::{
     Change, Closes, Sessions, Side, Viewer,
     again::{self, Later},
     agents::{self, is_atlas, its, tab_of},
-    change, checkout, children,
+    change, checkout, children, shown,
 };
 use crate::{
     activity,
@@ -504,9 +504,9 @@ pub(super) fn begins(cx: &mut Cx<'_>) {
         }
     }
 }
-/// Somebody sees this session as it is now. **Only the user's look has an agent go on, never an agent's,** and never Atlas's own.
-pub(super) fn seen(cx: &mut Cx<'_>, session: SessionId) {
-    for tab in in_view(cx, session) {
+/// The user sees what they have before them as it is now. **Only their look has an agent go on, never an agent's,** and never Atlas's own.
+pub(super) fn seen(cx: &mut Cx<'_>, viewer: Viewer) {
+    for tab in shown::in_view(cx.model, viewer).map_or(vec![], |(_, tabs)| tabs) {
         cx.model[Sessions].resting.change(&tab).into_iter().for_each(|looked| *looked = true);
     }
 }

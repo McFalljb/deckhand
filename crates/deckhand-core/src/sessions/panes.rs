@@ -19,7 +19,7 @@ use deckhand_protocol::{
 use super::{
     Change, Front, Layout, Sessions, Side, Sight, To, Viewer, agents, change,
     membership::{no_such, not_now},
-    no_session, project_of,
+    no_session, project_of, shown,
 };
 use crate::{
     engine::{Cx, Handle, Outcome, command::not_built},
@@ -56,7 +56,7 @@ fn shown_to<'a>(see: &See<'a>, session: SessionId) -> Option<(Cow<'a, Layout>, S
 // ---- whose it is, and what is meant
 
 /// Atlas's own tabs only the user arranges.
-fn about(cx: &Cx<'_>, session: SessionId) -> Result<Target, Refusal> {
+pub(super) fn about(cx: &Cx<'_>, session: SessionId) -> Result<Target, Refusal> {
     if !agents::may_see_session(&cx.see(), session) {
         return Err(no_session(session));
     }
@@ -108,12 +108,18 @@ fn layout<'a>(cx: &'a Cx<'_>, session: SessionId) -> Result<Cow<'a, Layout>, Ref
 fn sight(cx: &Cx<'_>, session: SessionId) -> Result<Sight, Refusal> {
     cx.model[Sessions].sight(session, Viewer::of(&cx.see()))
 }
-/// The session that this client shows. **A stand-in:** S4 keeps that for each of them.
-fn looks_at(_: &Cx<'_>) -> Option<SessionId> {
-    None
+/// The session that this client shows.
+fn looks_at(cx: &Cx<'_>) -> Option<SessionId> {
+    shown::at(cx.model, Viewer::of(&cx.see())).session.filter(|session| agents::may_see_session(&cx.see(), *session))
 }
-/// This client shows that session from now on. **A stand-in** for S4's, too.
-fn looks_there(_: &mut Cx<'_>, _: SessionId) {}
+/// This client shows that session from now on, on the side where the keyboard is. An agent that arranges tabs brings nobody there.
+fn looks_there(cx: &mut Cx<'_>, session: SessionId) -> Result<(), Refusal> {
+    if !matches!(cx.caller, Caller::Agent { .. } | Caller::Sandboxed { .. }) {
+        let side = layout(cx, session)?.side_of(sight(cx, session)?.keyboard());
+        shown::goes_to(cx, session, side);
+    }
+    Ok(())
+}
 
 /// How far to the front something comes that is moved. `keys`: whether it is to have the keyboard, if somebody says. Only the user's
 /// own hand, or their script, brings it there: an agent leaves them where they are, and a plugin that may move a tab may not have the
@@ -143,7 +149,7 @@ impl Handle<Sessions> for TabFocus {
         let keys = !matches!(cx.caller, Caller::Agent { .. } | Caller::Sandboxed { .. });
         change(cx, session, Change::Show { tab: self.tab, keys })?;
         if keys {
-            looks_there(cx, session);
+            looks_there(cx, session)?;
         }
         Ok(Done {}.into())
     }
@@ -200,7 +206,7 @@ impl Handle<Sessions> for PaneSplit {
         };
         change(cx, session, Change::Move { tab, to, front })?;
         if front == Front::Keys {
-            looks_there(cx, session);
+            looks_there(cx, session)?;
         }
         let pane = layout(cx, session)?.pane_of(tab).expect("it was just put there");
         Ok(PaneReply { pane, tab: Some(tab) }.into())
@@ -231,7 +237,7 @@ impl Handle<Sessions> for PaneFocus {
             _ => return Err(Refusal::new(ErrorCode::BadArguments, "Say either which pane, or which way.")),
         };
         change(cx, session, Change::Focus(to))?;
-        looks_there(cx, session);
+        looks_there(cx, session)?;
         Ok(Done {}.into())
     }
 }
@@ -271,7 +277,7 @@ impl Handle<Sessions> for PaneZoom {
         let on = self.zoom.unwrap_or(!covers);
         change(cx, session, Change::Zoom { pane, on })?;
         if on {
-            looks_there(cx, session);
+            looks_there(cx, session)?;
         }
         Ok(Done {}.into())
     }

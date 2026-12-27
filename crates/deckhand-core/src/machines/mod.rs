@@ -3,7 +3,10 @@
 use deckhand_protocol::{
     authority::Target,
     caller::Caller,
-    command::Command,
+    command::{
+        Command,
+        desk::{CountReply, SessionMarkAllRead},
+    },
     error::{ErrorCode, Refusal},
     id::MachineId,
     json::Typed,
@@ -13,8 +16,9 @@ use deckhand_protocol::{
 };
 
 use crate::{
-    engine::{self, Cx, Outcome, above, command::stubs},
+    engine::{self, Cx, Handle, Outcome, above, command::stubs},
     model::{Domain, Model, rows::state},
+    sessions,
     views::See,
 };
 
@@ -64,8 +68,15 @@ pub fn workspaces(_: &See<'_>) -> Option<WorkspacesView> {
 pub fn in_start(_: &See<'_>, _: &mut StartView) {}
 pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
 
+impl Handle<Machines> for SessionMarkAllRead {
+    /// (Of the sessions here. Those of the other machines W4-G adds: this is here since it asks them, too.)
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<CountReply> {
+        Ok(CountReply { count: sessions::sees_all(cx).into() }.into())
+    }
+}
+
 stubs! {
     Machines;
     desk: MachineSetEnabled MachineSetReachable MachinePair MachineUpdate MachineRepair MachineRemove MachineRename MachineConnect MachineOpenPage
-        SessionMarkAllRead ConversationResumeCopy;
+        ConversationResumeCopy;
 }

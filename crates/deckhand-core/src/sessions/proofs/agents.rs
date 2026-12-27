@@ -1,6 +1,7 @@
 //! Agents in tabs, as the user, a script and another agent start, end and start them again. The programs are the made-up holder's.
 
 pub(crate) mod children;
+mod marks;
 
 use std::time::Duration;
 
@@ -81,8 +82,12 @@ impl Hand {
         self.knows();
         self.window = looks(&mut self.desk);
     }
-    /// The machine starts anew. (What was stored last has to last, too: whatever acts sees to that.)
+    /// The machine starts anew, while the user looks at a session without any tabs. (What was stored last has to last, too: whatever acts sees to that.)
     fn reboots(&mut self) {
+        self.desk.does_as(&self.window, |cx| {
+            let empty = begin(cx, false);
+            shown::goes_to(cx, empty, None);
+        });
         self.desk.runs(&mut self.window, "act build");
         self.again(Ends::PowerCut);
     }

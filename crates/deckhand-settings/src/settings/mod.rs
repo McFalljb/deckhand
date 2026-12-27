@@ -70,6 +70,8 @@ pub enum News {
     Set(SettingName),
     /// So are the `colours`, by a setting or since the system went light or dark.
     Colours,
+    /// The user is at this client now, with their keyboard, or isn't any more.
+    Front { link: LinkId, front: bool },
 }
 impl Domain for Settings {
     const FOR_ENGINE: ForEngine = ForEngine::Keeping(FOR_ENGINE);
@@ -278,7 +280,8 @@ pub fn system_is(cx: &mut Cx<'_>, light: bool) {
     }
 }
 /// What only a client knows of itself.
-fn facts(cx: &mut Cx<'_>, _: LinkId, it: Facts) {
+fn facts(cx: &mut Cx<'_>, link: LinkId, it: Facts) {
+    cx.tell(News::Front { link, front: it.focused && !it.hidden });
     // (a terminal has the same colours for all who look. So one of them says what the system is: this machine's own window)
     if let Some(light) = it.light.filter(|_| *cx.caller == Caller::UserHere {}) {
         system_is(cx, light);

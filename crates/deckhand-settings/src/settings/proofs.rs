@@ -44,7 +44,11 @@ fn shown(desk: &mut Desk, who: &mut Someone) -> Vec<Setting> {
     who.views.views().settings.as_ref().unwrap().settings.0.clone()
 }
 /// What the domains that listen heard since this was last asked.
+/// Of the settings. (Whoever tells how light the system is says each time whether they are in front, too: `fronts`.)
 fn news(desk: &mut Desk) -> Vec<String> {
+    all_news(desk).into_iter().filter(|news| !news.starts_with("Front")).collect()
+}
+fn all_news(desk: &mut Desk) -> Vec<String> {
     let heard = desk.model()[Probe].live("settings").unwrap_or_default().lines().filter(|line| !line.is_empty()).map(String::from).collect();
     desk.does(|cx| cx.model[Probe].set_live("settings", ""));
     heard
@@ -352,6 +356,18 @@ fn what_a_later_version_set_stays_until_the_user_decides_anew() {
     assert_eq!(is_there(&desk), [false, false, false, true, true, false, true]);
     desk.restart(Ends::Killed);
     assert_eq!((desk.model()[Settings].colours(), desk.model()[Settings].asks_to_close(TabKind::Shell, None)), (("deckhand", false), CloseRule::Always));
+}
+
+/// Whoever says that they are in front is, as long as they aren't hidden, and each speaks only for their own client.
+#[test]
+fn everybody_above_hears_which_client_is_in_front() {
+    let (mut desk, window) = a_desk();
+    let browser = desk.browser();
+    for (who, focused, hidden, front) in [(&window, true, false, true), (&browser, true, true, false), (&browser, true, false, true), (&window, false, false, false)] {
+        all_news(&mut desk);
+        desk.says(who, &ClientMessage::Facts(Facts { focused, hidden, usage_visible: None, light: None, scale: None, fps: None }));
+        assert_eq!(all_news(&mut desk), [format!("Front {{ link: {:?}, front: {front} }}", who.link)]);
+    }
 }
 
 /// v1's `appearance_resolution`. One of all who look says what the system is, since a terminal has the same colours for each of them:

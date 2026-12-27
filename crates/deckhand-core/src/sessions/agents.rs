@@ -11,7 +11,7 @@ use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     activity::ActivityState,
     agent::AgentRef,
-    authority::{Is, Target},
+    authority::{Is, Target, Verdict, decide},
     caller::{AgentRole, Caller, Placement},
     command::{
         CommandName,
@@ -43,6 +43,7 @@ use crate::{
             files::{self as file, SignIn},
         },
         on,
+        tokens::Given,
     },
     harness::{self, Chosen, Wish},
     launch::{self, Owner},
@@ -85,11 +86,20 @@ pub(super) fn its_of(model: &Model, agent: AgentId) -> Option<&Its> {
 }
 /// Whether somebody is told of this tab. One that is starting `activity` doesn't know yet, so other agents aren't told of it.
 pub(super) fn may_see(see: &See<'_>, tab: TabId) -> bool {
-    see.model[Sessions].tabs.get(&tab).and_then(|tab| tab.agent.as_ref()).is_none_or(|its| activity::is_shown(see, its.agent))
+    let Some(row) = see.model[Sessions].tabs.get(&tab) else { return true };
+    row.agent.as_ref().map_or_else(|| !is_atlas(see.model, tab) || may_see_atlas(see), |its| activity::is_shown(see, its.agent))
 }
 /// A session is there for whoever may see one of its tabs, if it has any.
 pub(super) fn may_see_session(see: &See<'_>, session: SessionId) -> bool {
-    see.model[Sessions].layout(session).is_ok_and(|layout| layout.tabs.is_empty() || layout.tabs.iter().any(|it| may_see(see, it.tab)))
+    let sessions = &see.model[Sessions];
+    let is_there = || !sessions.session(session).is_ok_and(|session| session.is_atlas()) || may_see_atlas(see);
+    sessions.layout(session).is_ok_and(|layout| if layout.tabs.is_empty() { is_there() } else { layout.tabs.iter().any(|it| may_see(see, it.tab)) })
+}
+/// Atlas is there for those who may write to it, as `activity` has it of its agent: also while it has none.
+fn may_see_atlas(see: &See<'_>) -> bool {
+    let is_another = matches!(see.who, Caller::Agent { role, .. } if *role != AgentRole::Atlas);
+    let atlas = Target::new(Reach::AllLocal, Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: true });
+    !is_another || !matches!(decide(see.who.asker(&Given(see.model)), CommandName::AgentSend, &atlas), Verdict::Refuse(_))
 }
 /// The tab that somebody names.
 pub(super) fn tab<'a>(cx: &'a Cx<'_>, tab: TabId) -> Result<&'a Tab, Refusal> {
@@ -164,6 +174,9 @@ impl Where {
         let tab = cx.new_id();
         let row = Tab { session, title, child: None, kind: Kind::Agent, stays: self.session.is_none(), agent: Some(its) };
         change(cx, session, Change::New { tab, row, to: To::Side(Side::Main), front, preview: false })?;
+        if front == Front::Keys {
+            super::shown::goes_to(cx, session, Some(Side::Main));
+        }
         Ok(tab)
     }
 }

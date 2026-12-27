@@ -107,10 +107,9 @@ views! {
     //
     // **`shown` stands at each that names an agent, or a tab that one is in:** whoever makes it asks `activity::is_shown` of every one.
     // `Shown::check` holds that, after each turn of every test, and that one without this word names none to anybody. So whoever
-    // puts the first agent into a view writes it here. Still to come are `chat`, `attention`, `jobs` and `atlas`,
-    // and what names those tabs.
+    // puts the first agent into a view writes it here. Still to come are `chat`, `jobs` and `atlas`, and what names those tabs.
     projects Projects: workspace::projects + sessions::in_projects + memory::in_projects;
-    sessions Sessions: sessions::sessions + comments::in_sessions;
+    sessions Sessions shown: sessions::sessions + comments::in_sessions;
     tabs Tabs shown: sessions::tabs + mail::in_tabs + tabhost::in_tabs;
     panes Panes shown: sessions::panes;
     agents Agents shown: activity::agents;
@@ -120,7 +119,7 @@ views! {
     chat Chat: acp::chat;
     start Start: harness::in_start + machines::in_start;
     confirmations Confirmations shown: engine::questions + activity::in_confirmations + plugins::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
-    attention Attention: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
+    attention Attention shown: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
     notifications Notifications shown: toolset::bell;
     workspaces Workspaces: machines::workspaces + workspace::in_workspaces;
     file_tree FileTree: workspace::file_tree + workspace::changes_in_file_tree;
@@ -134,7 +133,7 @@ views! {
     settings Settings: settings::settings + policy::in_settings + harness::in_settings + usage::in_settings + memory::in_settings + web::in_settings + jobs::in_settings
         + plugins::in_settings + machines::in_settings;
     status Status: updates::status + engine::in_status + harness::in_status;
-    desk Desk: sessions::desk;
+    desk Desk shown: sessions::desk;
     navigation Navigation: sessions::navigation;
     client Client shown: views::client;
     actions Actions: views::actions;
@@ -249,7 +248,7 @@ const ABOVE_LEDGER: ledger::Above =
 /// Whoever stands above `activity`. What an agent is told at its start: first the instructions of a harness that reads them from no file
 /// (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D). Who goes by where in its conversation it is: `mail`. Who
 /// keeps what it asked somebody else: `mail` (W4-E). Who has the tabs: `sessions`.
-const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[], &[]);
+const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[], &[&sessions::Tabs]);
 
 /// Whoever has rules for what a file may say, and stands above `docs`. Each is asked before a document is saved.
 const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[]);

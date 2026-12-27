@@ -6,6 +6,7 @@ pub mod commands;
 pub mod disk;
 pub mod holder;
 pub mod inside;
+pub mod orders;
 pub mod probe;
 
 use std::{

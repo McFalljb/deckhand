@@ -529,6 +529,7 @@ dependencies = [
  "deckhand-engine",
  "deckhand-files",
  "deckhand-holder-wire",
+ "deckhand-launch",
  "deckhand-policy",
  "deckhand-protocol",
  "deckhand-release",
@@ -617,6 +618,21 @@ version = "0.1.0"
 dependencies = [
  "deckhand-os",
  "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "deckhand-launch"
+version = "0.1.0"
+dependencies = [
+ "deckhand-engine",
+ "deckhand-files",
+ "deckhand-holder-wire",
+ "deckhand-policy",
+ "deckhand-protocol",
+ "deckhand-settings",
+ "deckhand-terminal",
  "serde",
  "serde_json",
 ]

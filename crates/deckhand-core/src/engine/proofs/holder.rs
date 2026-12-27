@@ -15,11 +15,15 @@ use crate::{
 };
 use testing::holder::Asked;
 
+/// In place of `launch`.
+struct Sole;
+impl above::StartsPrograms for Sole {}
+
 fn key(n: u64) -> ChildKey {
     ChildKey::new(n).unwrap()
 }
 fn starts(desk: &mut Desk, n: u64) {
-    desk.does(|cx| cx.start_child(launch::Sole::of_a_test(), key(n), a_shell()).unwrap());
+    desk.does(|cx| cx.start_child(Sole, key(n), a_shell()).unwrap());
 }
 fn a_shell() -> Launch {
     let size = Size { columns: 80, rows: 24, width: 0, height: 0 };
@@ -36,8 +40,8 @@ fn what_the_holder_is_told_comes_after_the_commit_and_in_its_order() {
     desk.attaches();
     desk.does(|cx| {
         cx.model[Probe].set("a", "1");
-        cx.start_child(launch::Sole::of_a_test(), key(1), a_shell()).unwrap();
-        cx.release_child(launch::Sole::of_a_test(), key(2));
+        cx.start_child(Sole, key(1), a_shell()).unwrap();
+        cx.release_child(Sole, key(2));
     });
     let trail = desk.there.0.borrow().trail.clone();
     assert_eq!(trail[trail.len() - 3..], ["commit PowerCut", "holder", "holder"], "it acts, so the drive has it first");
@@ -122,7 +126,7 @@ fn a_start_waits_for_a_store_that_the_drive_has() {
     let mut window = desk.window();
     desk.attaches();
     desk.there.0.borrow_mut().trouble = Some(full());
-    desk.happens(|cx| cx.start_child(launch::Sole::of_a_test(), key(1), a_shell()).unwrap());
+    desk.happens(|cx| cx.start_child(Sole, key(1), a_shell()).unwrap());
     desk.there.0.borrow_mut().trouble = None;
     desk.runs(&mut window, "set a 1");
     assert_eq!((desk.answer(&mut window), desk.there.0.borrow().holder.on_its_way()), (Done, vec![]));
@@ -146,7 +150,7 @@ fn what_does_something_waits_for_the_store_and_what_follows_it_too() {
         desk.happens(|cx| {
             cx.model[Probe].set("a", "1");
             resize(cx, 1);
-            cx.release_child(launch::Sole::of_a_test(), key(1));
+            cx.release_child(Sole, key(1));
             resize(cx, 1);
             resize(cx, 2);
         });

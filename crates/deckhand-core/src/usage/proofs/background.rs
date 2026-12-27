@@ -289,3 +289,224 @@ fn elsewhere_nobody_is_told_what_a_program_here_said() {
     let problem = view.rows[0].problem.as_ref().expect("that there is one is said").to_string();
     assert!(!problem.contains("secret plans"), "{problem}");
 }
+
+/// An unreadable stored row in `usage_accounts` or `usage_sources` never deadlocks polling or rolls back hooks.
+#[test]
+fn an_unreadable_stored_row_never_blocks_the_rest_or_hooks() {
+    // Unreadable `usage_accounts` row for claude, healthy codex.
+    let mut world = World::shown(&["claude", "codex"]);
+    world.prints("claude", &claude(&json!({ "five_hour": { "utilization": 40.0 } })));
+    world.prints("codex", &codex("codex", "a", json!({ "primary": limit(5.0, 3600, 300) })));
+    world.later(Duration::ZERO);
+    world.answers("claude");
+    world.answers("codex");
+
+    // Replace claude's row with a future schema and add an unreadable key.
+    let claude_key = serde_json::to_string(&account("claude").of).unwrap();
+    {
+        let mut store = world.desk.there.0.borrow_mut();
+        store.store.insert(("usage_accounts".into(), claude_key), r#"{"is":{"kind":"from_the_future"}}"#.into());
+        store.store.insert(("usage_accounts".into(), r#""not_a_signin""#.into()), "{}".into());
+    }
+    world.restarts(&["claude", "codex"]);
+    world.shows(false, true);
+
+    // Healthy codex still polls without deadlocking on unreadable claude.
+    world.prints("codex", &codex("codex", "a", json!({ "primary": limit(12.0, 3600, 300) })));
+    world.later(5 * MINUTE);
+    world.answers("codex");
+    assert_eq!(world.limits("codex"), ["5h 12"]);
+
+    // `usage.refresh` skips unreadable claude and finishes with codex.
+    world.refreshes();
+    world.later(Duration::ZERO);
+    world.answers("codex");
+    let rows = world.has_refreshed();
+    assert!(rows.iter().any(|row| row.account.as_ref().is_some_and(|it| it.as_str() == "codex") && !row.refreshing));
+
+    // A status-line hook batch for unreadable claude commits without rolling back other facts.
+    world.runs(1, "claude");
+    world.is_later();
+    world.desk.does(|cx| {
+        let began = Serial::new(cx.now().mono.0);
+        let facts = vec![
+            serde_json::from_value(json!({ "fact": "turn_began" })).unwrap(),
+            serde_json::from_value(json!({ "fact": "usage", "five_hour": { "percent": 50.0, "resets": NOON + 3_600_000 } })).unwrap(),
+        ];
+        activity::saw(cx, AgentId::here(1), ChildKey::new(1).unwrap(), Seen { began, conversation: None, facts }).unwrap();
+    });
+    assert!(matches!(activity::does(world.desk.model(), AgentId::here(1)), Some((deckhand_protocol::activity::ActivityState::Working(_), _))));
+
+    // When only the unreadable account remains, `usage.refresh` refuses instead of hanging.
+    world.has(&["claude"]);
+    world.refreshes();
+    assert!(matches!(world.desk.answer(&mut world.window), Heard::Refused(why) if why == ErrorCode::NotNow));
+
+    // Unreadable `usage_accounts` row for codex also commits `quota_exhausted` batches cleanly.
+    let codex_key = serde_json::to_string(&account("codex").of).unwrap();
+    world.desk.there.0.borrow_mut().store.insert(("usage_accounts".into(), codex_key), r#"{"is":{"kind":"from_the_future"}}"#.into());
+    world.restarts(&["codex"]);
+    world.runs(2, "codex");
+    world.is_later();
+    world.desk.does(|cx| {
+        let began = Serial::new(cx.now().mono.0);
+        let facts = vec![serde_json::from_value(json!({ "fact": "turn_began" })).unwrap(), serde_json::from_value(json!({ "fact": "quota_exhausted", "resets": NOON + 1_800_000 })).unwrap()];
+        activity::saw(cx, AgentId::here(2), ChildKey::new(2).unwrap(), Seen { began, conversation: None, facts }).unwrap();
+    });
+    assert!(matches!(activity::does(world.desk.model(), AgentId::here(2)), Some((deckhand_protocol::activity::ActivityState::Parked(_), _))));
+
+    // Unreadable `usage_sources` row for claude leaves codex working and can be replaced by the user.
+    let mut world = World::shown(&["claude", "codex"]);
+    world.desk.there.0.borrow_mut().store.insert(("usage_sources".into(), r#""claude""#.into()), r#"{"status_line":"future"}"#.into());
+    world.restarts(&["claude", "codex"]);
+    world.shows(false, true);
+    world.prints("codex", &codex("codex", "a", json!({ "primary": limit(15.0, 3600, 300) })));
+    world.later(Duration::ZERO);
+    world.answers("codex");
+    assert_eq!(world.limits("codex"), ["5h 15"]);
+    assert_eq!(world.sets("claude", Some(true), Some(true)), Heard::Done);
+}
+
+/// `usage.refresh` ends immediately when remaining wanted targets are removed or disabled before `when::due` starts them.
+#[test]
+fn a_read_by_hand_ends_at_once_when_its_targets_go_before_they_begin() {
+    // Removed via `accounts_are` before `when::due` runs (Claude and Pi).
+    for accounts in [&["claude"][..], &["pi"][..]] {
+        let mut world = World::new(accounts);
+        world.refreshes();
+        world.has(&[]);
+        assert!(world.has_refreshed().is_empty(), "{accounts:?}");
+    }
+
+    // Disabled via `usage.set_sources` before `when::due` runs.
+    let mut world = World::new(&["claude"]);
+    let mut browser = world.desk.browser();
+    world.desk.asks(&mut browser, UsageRefresh {});
+    assert_eq!(world.sets("claude", None, Some(false)), Heard::Done);
+    match &mut world.desk.hears(&mut browser)[..] {
+        [CoreMessage::Result(_), CoreMessage::Finished(done)] => {
+            let items = done.answer.clone().read::<UsageRefresh>().unwrap().items;
+            assert_eq!(items.len(), 1);
+            assert!(!items[0].refreshing);
+        }
+        other => panic!("expected immediate finish: {other:?}"),
+    }
+
+    // Disabled between account 1 finishing and `when::due` starting account 2.
+    let mut world = World::new(&["claude", "codex"]);
+    world.prints("claude", &claude(&json!({ "five_hour": { "utilization": 40.0 } })));
+    let mut browser = world.desk.browser();
+    world.desk.asks(&mut browser, UsageRefresh {});
+    world.later(Duration::ZERO);
+    world.desk.works("Asks(claude)");
+    assert_eq!(world.sets("codex", None, Some(false)), Heard::Done);
+    match &mut world.desk.hears(&mut browser)[..] {
+        [CoreMessage::Result(_), CoreMessage::Finished(done)] => {
+            let items = done.answer.clone().read::<UsageRefresh>().unwrap().items;
+            assert_eq!(items.len(), 1);
+        }
+        other => panic!("expected immediate finish after disabling remaining account: {other:?}"),
+    }
+}
+
+/// Merged Codex rows take `problem` from the home whose read won, not the first home.
+#[test]
+fn a_merged_account_shows_the_winning_homes_problem() {
+    let error = |home: &str, message: &str| vec![codex(home, "a", json!({}))[0].clone(), json!({ "id": 2, "error": { "message": message } })];
+
+    // Direction 1: first home failed older, second home succeeded newer -> no stale error.
+    let mut world = World::shown(&["codex", "codex-work"]);
+    world.reads("codex", &codex("codex", "account-7f3", json!({ "primary": limit(5.0, 9 * 3600, 300) })));
+    world.later(Duration::from_secs(1));
+    world.reads("codex-work", &codex("codex-work", "account-7f3", json!({ "primary": limit(9.0, 9 * 3600, 300) })));
+    // Trigger a failing poll only on `codex` (older read); `codex-work` remains the winning read.
+    world.runs(1, "codex");
+    world.hears(1, json!({ "fact": "turn_began" }));
+    world.hears(1, json!({ "fact": "turn_ended", "how": "finished" }));
+    world.prints("codex", &error("codex", "timeout"));
+    world.later(MINUTE);
+    world.answers("codex");
+    let row = world.row("codex");
+    assert_eq!(world.limits("codex"), ["5h 9"]);
+    assert_eq!(row.problem, None, "winning home has no error");
+
+    // Direction 2: second home has the newer read and then fails while first home has no error -> second home's error is shown.
+    let mut world = World::shown(&["codex", "codex-work"]);
+    world.reads("codex", &codex("codex", "account-7f3", json!({ "primary": limit(5.0, 9 * 3600, 300) })));
+    world.later(Duration::from_secs(1));
+    world.reads("codex-work", &codex("codex-work", "account-7f3", json!({ "primary": limit(9.0, 9 * 3600, 300) })));
+    world.runs(2, "codex-work");
+    world.hears(2, json!({ "fact": "turn_began" }));
+    world.hears(2, json!({ "fact": "turn_ended", "how": "finished" }));
+    world.prints("codex-work", &error("codex-work", "503"));
+    world.later(MINUTE);
+    world.answers("codex-work");
+    assert_eq!(world.row("codex").problem, Some(line("503")));
+}
+
+/// Elsewhere callers never receive raw host paths in Claude/Codex `view.usage` or `usage.refresh` replies.
+#[test]
+fn elsewhere_claude_and_codex_rows_hide_host_paths() {
+    let mut world = World::new(&[]);
+    let codex_account = Account { name: Some(AccountName::new("/Users/ada/secret/codex").unwrap()), ..account("codex") };
+    let claude_account = Account { name: Some(AccountName::new("/Users/ada/secret/claude").unwrap()), ..account("claude") };
+    world.desk.does(|cx| accounts_are(cx, vec![codex_account, claude_account]));
+    let codex_reply = vec![
+        json!({ "id": 1, "result": { "codexHome": "/home/ada/.codex" } }),
+        json!({
+            "id": 2,
+            "result": {
+                "accountId": "acct-1",
+                "rateLimits": {
+                    "planType": "plan at /Users/ada/plans/pro",
+                    "credits": { "balance": "file /Users/ada/credits.txt" },
+                    "primary": limit(10.0, 3600, 300)
+                },
+                "rateLimitsByLimitId": {
+                    "extra": {
+                        "limitName": "model /Users/ada/models/o3",
+                        "primary": limit(20.0, 3600, 300)
+                    }
+                }
+            }
+        }),
+    ];
+    let claude_reply = vec![
+        control("deckhand-usage-1", &json!({ "account": { "subscriptionType": "/Users/ada/claude-plan" } })),
+        control(
+            "deckhand-usage-2",
+            &json!({
+                "subscription_type": "/Users/ada/claude-plan",
+                "rate_limits_available": true,
+                "rate_limits": {
+                    "five_hour": { "utilization": 30.0 },
+                    "model_scoped": [{ "display_name": "model /Users/ada/claude-model", "utilization": 40.0 }]
+                }
+            }),
+        ),
+    ];
+    world.prints("codex", &codex_reply);
+    world.prints("claude", &claude_reply);
+
+    // Check `usage.refresh` reply to a browser caller.
+    let mut browser = world.desk.browser();
+    world.desk.asks(&mut browser, UsageRefresh {});
+    world.later(Duration::ZERO);
+    world.answers("codex");
+    world.answers("claude");
+    let items = match &mut world.desk.hears(&mut browser)[..] {
+        [CoreMessage::Result(_), CoreMessage::Finished(done)] => done.answer.clone().read::<UsageRefresh>().unwrap().items,
+        other => panic!("{other:?}"),
+    };
+    let refresh_json = serde_json::to_string(&items).unwrap();
+    assert!(!refresh_json.contains("/Users/ada"), "usage.refresh leaked host path: {refresh_json}");
+
+    // Check `view.usage` to a browser caller.
+    let view = seen_by(&mut world.desk, &mut browser);
+    let view_json = serde_json::to_string(&view).unwrap();
+    assert!(!view_json.contains("/Users/ada"), "view.usage leaked host path: {view_json}");
+
+    // Local caller still sees full text.
+    let local_json = serde_json::to_string(&world.view()).unwrap();
+    assert!(local_json.contains("/Users/ada/secret/codex"));
+}

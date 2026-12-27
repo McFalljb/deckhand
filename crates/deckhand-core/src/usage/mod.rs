@@ -181,7 +181,9 @@ impl Domain for Usage {
             known.read = known.read.min(now);
             known.named = known.named.map(|at| at.min(now));
             known.is_live &= !off.contains(&of.harness);
+            known.reached = known.reached.filter(|until| *until > now);
         });
+        cx.model[Usage].known.remove_each(|_, known| matches!(known.is, UsageState::NotRead(_)) && known.reached.is_none());
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         if let Some(settings::News::Window { link, hidden, shows_usage }) = news.of() {
@@ -223,6 +225,7 @@ impl Domain for Usage {
         if let Some(reading) = its.reading.get(&()).filter(|it| !it.is_void) {
             assert!(its.tries.get(&reading.of).is_some(), "the answer would be of an account that is gone");
             assert!(sources(model, &reading.of.harness).background, "a source is read that the user switched off");
+            assert!(!is_unread(its, &reading.of), "an unreadable account is read");
         }
         assert!(its.known.iter().all(|(of, known)| !known.is_live || sources(model, &of.harness).status_line), "live numbers from a status line that is off");
         for provider in its.local.get(&()).iter().flat_map(|it| &it.sums.providers) {
@@ -260,6 +263,14 @@ pub fn accounts_are(cx: &mut Cx<'_>, mut accounts: Vec<Account>) {
     local.is_at(folders);
     its.local.insert((), local);
     its.accounts.insert((), Arc::new(accounts));
+    when::is_through(cx);
+}
+fn is_unread(its: &Usage, of: &SignIn) -> bool {
+    matches!(its.known.find(of), Some(Err(_)))
+}
+fn expire_reached(its: &mut Usage, now: Wall) {
+    its.known.change_each(|_, known| known.reached = known.reached.filter(|until| *until > now));
+    its.known.remove_each(|_, known| matches!(known.is, UsageState::NotRead(_)) && known.reached.is_none());
 }
 /// The one that an agent runs with, if that has limits.
 fn account_of(model: &Model, agent: AgentId) -> Option<Account> {
@@ -274,6 +285,9 @@ fn account_of(model: &Model, agent: AgentId) -> Option<Account> {
 
 fn says(cx: &mut Cx<'_>, agent: AgentId, fact: &UsageFact) {
     let Some(account) = account_of(cx.model, agent).filter(|it| sources(cx.model, &it.of.harness).status_line) else { return };
+    if is_unread(&cx.model[Usage], &account.of) {
+        return;
+    }
     // (each redraw says the same once more: that makes it no newer, or an idle tab would keep the background check away for ever)
     if cx.model[Usage].said.get(&agent) == Some(fact) {
         return;
@@ -290,9 +304,27 @@ fn says(cx: &mut Cx<'_>, agent: AgentId, fact: &UsageFact) {
 fn is_spent(cx: &mut Cx<'_>, agent: AgentId, resets: Option<Wall>) {
     let Some(account) = account_of(cx.model, agent).filter(|it| !ways(&it.of.harness).status_line) else { return };
     let now = cx.now().wall;
+    let until = limits::spent_until(resets, now);
     let its = &mut cx.model[Usage];
-    if let Some(known) = its.known.change(&account.of).filter(|it| matches!(it.is, UsageState::Read(_))) {
-        known.reached = known.reached.max(Some(limits::spent_until(resets, now)));
+    let hash = match its.known.find(&account.of) {
+        Some(Err(_)) => return,
+        None => {
+            its.known.insert(account.of.clone(), Known::spent(account.home, now, until));
+            return;
+        }
+        Some(Ok(known)) if !matches!(known.is, UsageState::Read(_) | UsageState::NotRead(_)) => return,
+        Some(Ok(known)) => known.account.clone(),
+    };
+    let targets: Vec<_> = its
+        .known
+        .iter()
+        .filter(|(of, known)| (*of == &account.of || hash.is_some() && of.harness == account.of.harness && known.account == hash) && matches!(known.is, UsageState::Read(_) | UsageState::NotRead(_)))
+        .map(|(of, _)| of.clone())
+        .collect();
+    for of in targets {
+        if let Some(known) = its.known.change(&of) {
+            known.reached = known.reached.max(Some(until));
+        }
     }
 }
 /// A turn has used something. Whoever tells no status line is asked soon, also if it failed.
@@ -306,6 +338,9 @@ fn turns(cx: &mut Cx<'_>, agent: AgentId, from: &ActivityState, to: &ActivitySta
 }
 /// What a harness answered when it was asked, or why it didn't. Then what was known stays.
 fn answered(cx: &mut Cx<'_>, reading: &Reading, came: Result<Answer, Refusal>) {
+    if is_unread(&cx.model[Usage], &reading.of) {
+        return;
+    }
     let now = cx.now().wall;
     let account = came.as_ref().ok().and_then(|answer| answer.account.as_ref()).and_then(|id| hashed(cx, id));
     let its = &mut cx.model[Usage];
@@ -348,7 +383,7 @@ fn problem(why: &Refusal) -> Words {
 pub fn is_limit_reached(model: &Model, now: Now, of: &SignIn) -> Option<Wall> {
     let its = &model[Usage];
     let known = its.known.get(of)?;
-    let newest = homes_of(its, known, &of.harness).into_iter().max_by_key(|known| known.read).unwrap_or(known);
+    let newest = homes_of(its, known, &of.harness).into_iter().map(|(_, known)| known).max_by_key(|known| known.read).unwrap_or(known);
     newest.reached.filter(|until| *until > now.wall)
 }
 /// Whether a new tab's status line is to be Deckhand's ([`footer_at_start`]). What a tab is told that has it already doesn't change.
@@ -356,9 +391,9 @@ pub fn has_status_line(model: &Model, harness: &HarnessId) -> bool {
     sources(model, harness).status_line
 }
 /// All that is known of the same account: a second folder can be signed in to it.
-fn homes_of<'a>(its: &'a Usage, known: &'a Known, harness: &HarnessId) -> Vec<&'a Known> {
+fn homes_of<'a>(its: &'a Usage, known: &'a Known, harness: &HarnessId) -> Vec<(&'a SignIn, &'a Known)> {
     let is_same = |other: &Known| known.account.is_some() && other.account == known.account;
-    its.known.iter().filter(|(of, other)| of.harness == *harness && is_same(other)).map(|(_, other)| other).collect()
+    its.known.iter().filter(|(of, other)| of.harness == *harness && is_same(other)).collect()
 }
 
 pub fn usage(see: &See<'_>) -> Option<UsageView> {
@@ -387,14 +422,16 @@ fn rows(see: &See<'_>) -> Vec<UsageRow> {
             }
             merged.push(hash);
         }
-        let same = |of: &SignIn| *of == account.of || homes.len() > 1 && its.known.get(of).is_some_and(|other| homes.iter().any(|it| std::ptr::eq(*it, other)));
-        rows.push(row(see, account, homes.iter().copied().max_by_key(|it| it.read).or(known), &same));
+        let same = |of: &SignIn| *of == account.of || homes.iter().any(|(other, _)| *other == of);
+        let (winner, newest) = homes.iter().copied().max_by_key(|(_, it)| it.read).map_or((&account.of, known), |(of, it)| (of, Some(it)));
+        rows.push(row(see, account, winner, newest, &same));
     }
     rows.extend(local_rows(see));
-    rows
+    // (any account, plan, credit, model or limit name can carry a path on this machine)
+    see.all(rows)
 }
-/// `same`: those that this row is of, too.
-fn row(see: &See<'_>, account: &Account, known: Option<&Known>, same: &dyn Fn(&SignIn) -> bool) -> UsageRow {
+/// `same`: those that this row is of, too. `winner`: the home whose read supplied `known`.
+fn row(see: &See<'_>, account: &Account, winner: &SignIn, known: Option<&Known>, same: &dyn Fn(&SignIn) -> bool) -> UsageRow {
     let its = &see.model[Usage];
     let reads = |of: &SignIn| its.reading.get(&()).is_some_and(|it| it.of == *of && !it.is_void);
     let refreshing = its.tries.iter().any(|(of, tries)| same(of) && (tries.is_wanted || reads(of)));
@@ -404,7 +441,7 @@ fn row(see: &See<'_>, account: &Account, known: Option<&Known>, same: &dyn Fn(&S
         state: known.map_or(UsageState::NotRead(NothingMore {}), |it| it.is.clone()),
         refreshing,
         limit_reached: known.is_some_and(|it| it.reached.is_some()),
-        at: known.map(|it| it.read),
+        at: known.filter(|it| !matches!(it.is, UsageState::NotRead(_))).map(|it| it.read),
         account: account.name.clone(),
         provider: None,
         plan: known.and_then(|it| it.plan.clone()),
@@ -415,7 +452,7 @@ fn row(see: &See<'_>, account: &Account, known: Option<&Known>, same: &dyn Fn(&S
         month: None,
         models: None,
         context: None,
-        problem: its.tries.get(&account.of).and_then(|it| shown(see, it.problem.as_ref()?)),
+        problem: its.tries.get(winner).and_then(|it| shown(see, it.problem.as_ref()?)),
     }
 }
 /// Elsewhere it is only said that there is one: it is whatever a program printed on this machine.
@@ -446,8 +483,7 @@ fn local_rows(see: &See<'_>) -> Vec<UsageRow> {
             problem: local.problem.as_ref().and_then(|why| shown(see, why)),
         }
     };
-    // (a chat can name any model, a path to one among them)
-    see.all(local.sums.providers.iter().map(row).collect())
+    local.sums.providers.iter().map(row).collect()
 }
 pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
     let row = |harness: &str| {
@@ -517,6 +553,7 @@ impl Handle<Usage> for UsageSetSources {
         if !set.status_line {
             its.known.change_each(|of, known| known.is_live &= of.harness != harness);
         }
+        when::is_through(cx);
         Ok(Done {}.into())
     }
 }

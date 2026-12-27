@@ -145,3 +145,54 @@ fn an_agent_that_was_refused_says_it_for_its_account() {
     world.later(30 * MINUTE);
     assert!(!world.is_reached("codex"));
 }
+
+/// `Fact::QuotaExhausted` is recorded even when Usage was never polled (or background polling is off).
+#[test]
+fn an_agent_that_was_refused_is_recorded_even_before_any_read() {
+    let mut world = World::new(&["codex"]);
+    world.runs(1, "codex");
+    world.hears(1, json!({ "fact": "quota_exhausted", "resets": NOON + 1_800_000 }));
+    assert!(world.is_reached("codex"));
+    let row = world.row("codex");
+    assert_eq!((row.state, row.at, row.limit_reached), (UsageState::NotRead(deckhand_protocol::view::NothingMore {}), None, true));
+
+    // Persists across restart before reset, and clears when it expires.
+    world.restarts(&["codex"]);
+    assert!(world.is_reached("codex") && world.row("codex").limit_reached);
+    world.later(30 * MINUTE);
+    assert!(!world.is_reached("codex") && !world.row("codex").limit_reached);
+}
+
+/// `Fact::QuotaExhausted` on an older home of a merged Codex account is not masked by another home's newer read.
+#[test]
+fn a_refusal_on_an_older_home_of_a_merged_account_still_reaches_both() {
+    let mut world = World::shown(&["codex", "codex-work"]);
+    world.reads("codex", &codex("codex", "account-7f3", json!({ "primary": limit(5.0, 9 * 3600, 300) })));
+    world.later(Duration::from_secs(1));
+    world.reads("codex-work", &codex("codex-work", "account-7f3", json!({ "primary": limit(9.0, 9 * 3600, 300) })));
+    world.shows(true, false);
+
+    // Agent runs on the older-read home (`codex`) and hits quota exhaustion.
+    world.runs(1, "codex");
+    world.hears(1, json!({ "fact": "quota_exhausted", "resets": NOON + 1_800_000 }));
+    assert!(world.is_reached("codex"));
+    assert!(world.is_reached("codex-work"));
+    assert!(world.row("codex").limit_reached);
+
+    world.later(30 * MINUTE);
+    assert!(!world.is_reached("codex") && !world.is_reached("codex-work") && !world.row("codex").limit_reached);
+}
+
+/// An already-expired `known.reached` is cleared at `Usage::start` before the first deadline runs.
+#[test]
+fn a_reached_limit_that_expired_while_stopped_is_clear_at_start() {
+    let mut world = World::shown(&["codex"]);
+    world.reads("codex", &codex("codex", "a", json!({ "primary": limit(100.0, 600, 300), "rateLimitReachedType": "primary" })));
+    assert!(world.is_reached("codex") && world.row("codex").limit_reached);
+
+    // Advance wall clock past reset and restart without running `Event::Deadline`.
+    world.desk.there.0.borrow_mut().wall += 20 * 60_000;
+    world.restarts(&["codex"]);
+    assert!(!world.is_reached("codex"));
+    assert!(!world.row("codex").limit_reached);
+}

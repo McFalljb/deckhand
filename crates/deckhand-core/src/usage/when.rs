@@ -17,6 +17,7 @@ use deckhand_protocol::{
     command::desk::Done,
     error::{ErrorCode, Refusal},
     text::Wall,
+    view::UsageState,
 };
 
 use super::{
@@ -52,7 +53,8 @@ pub struct Tries {
 impl Tries {
     /// What was read before this core counts, with its age.
     pub fn new(known: Option<&Known>, now: Now) -> Self {
-        Self { next: known.map_or(now.mono, |it| aged(it.read, now)), last: None, is_wanted: false, problem: None }
+        let read = known.filter(|it| !matches!(it.is, UsageState::NotRead(_))).map(|it| it.read);
+        Self { next: read.map_or(now.mono, |at| aged(at, now)), last: None, is_wanted: false, problem: None }
     }
     pub fn turn_ended(&mut self, now: Moment) {
         let soon = now.after(AFTER_A_TURN);
@@ -124,7 +126,7 @@ fn at(model: &Model, now: Now, account: &Account) -> Option<Moment> {
     is_seen(its, |window| window.usage).then(|| live.map_or(tries.next, |live| tries.next.max(live)))
 }
 pub fn can_be_read(model: &Model, account: &Account) -> bool {
-    sources(model, &account.of.harness).background && reader(model, &account.of.harness).is_some()
+    sources(model, &account.of.harness).background && reader(model, &account.of.harness).is_some() && !super::is_unread(&model[Usage], &account.of)
 }
 fn pi_at(its: &Usage, now: Now) -> Option<Moment> {
     let local = its.local.get(&()).filter(|it| !it.folders.is_empty())?;
@@ -144,7 +146,7 @@ pub fn next(model: &Model, now: Now) -> Option<Moment> {
 }
 pub fn due(cx: &mut Cx<'_>) {
     let now = cx.now();
-    cx.model[Usage].known.change_each(|_, known| known.reached = known.reached.filter(|until| *until > now.wall));
+    super::expire_reached(&mut cx.model[Usage], now.wall);
     let accounts = cx.model[Usage].accounts.get(&()).cloned().unwrap_or_default();
     for account in accounts.iter() {
         if cx.model[Usage].reading.is_empty() && at(cx.model, now, account).is_some_and(|at| at <= now.mono) {
@@ -174,7 +176,7 @@ pub fn has_all(model: &Model) -> bool {
     let local = its.local.get(&()).is_some_and(|it| it.is_wanted || it.is_read());
     its.reading.is_empty() && !local && its.tries.iter().all(|(_, it)| !it.is_wanted)
 }
-fn is_through(cx: &mut Cx<'_>) {
+pub(super) fn is_through(cx: &mut Cx<'_>) {
     if has_all(cx.model) {
         cx.end_of::<AllRead>(&"usage", &Ok(AllRead));
     }

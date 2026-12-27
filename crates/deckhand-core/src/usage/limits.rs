@@ -134,7 +134,7 @@ impl Live {
 pub struct Known {
     /// The folder that it was read in. Another one there is another account.
     pub home: Place,
-    /// Never `NotRead`: then there is no row.
+    /// `NotRead` only while `reached` is remembered from a refused agent.
     pub is: UsageState,
     /// When all here was said but the named limits.
     pub read: Wall,
@@ -195,6 +195,21 @@ impl Known {
         let read = UsageState::Read(deckhand_protocol::view::NothingMore {});
         Self { home, is: read, read: now, is_live: true, limits, named, reached, plan, credits: live.spend.or(credits), account }
     }
+    /// Only that a running agent was refused for its quota: nothing else has been read yet.
+    pub fn spent(home: Place, now: Wall, until: Wall) -> Self {
+        Self {
+            home,
+            is: UsageState::NotRead(deckhand_protocol::view::NothingMore {}),
+            read: now,
+            is_live: false,
+            limits: vec![],
+            named: None,
+            reached: Some(until),
+            plan: None,
+            credits: None,
+            account: None,
+        }
+    }
     /// Its limits, as a client is told them. It knows only one time for all of them: so one that has begun anew between its own and that
     /// one says no share here.
     pub fn shown(&self) -> Vec<UsageLimit> {
@@ -206,11 +221,12 @@ impl Known {
         self.limits.iter().map(shown).collect()
     }
     pub fn check(&self) {
-        assert!(!matches!(self.is, UsageState::NotRead(_)), "a row is there once somebody has read it");
+        assert!(!matches!(self.is, UsageState::NotRead(_)) || self.reached.is_some(), "a NotRead row exists only to remember a reached limit");
         assert!(self.limits.len() <= LIMITS_MAX, "{} limits of one account", self.limits.len());
         assert!(self.limits.is_sorted_by_key(|limit| limit.name.is_some()), "those of the whole account come first");
         assert!(self.limits.iter().all(|limit| limit.percent.is_none_or(|it| (0.0..=100.0).contains(&it))), "a share is 0 to 100: {:?}", self.limits);
-        assert!(matches!(self.is, UsageState::Read(_)) || self.limits.is_empty() && self.reached.is_none(), "limits of an account without a plan");
+        assert!(matches!(self.is, UsageState::Read(_)) || self.limits.is_empty(), "limits of an account without a plan");
+        assert!(matches!(self.is, UsageState::Read(_) | UsageState::NotRead(_)) || self.reached.is_none(), "reached limit of an account without a plan");
         assert_eq!(self.named.is_some(), self.limits.iter().any(|limit| limit.name.is_some()), "the named ones have a time of their own");
         assert!(self.account.as_ref().is_none_or(|hash| !hash.is_empty()), "no hash is none");
     }

@@ -476,6 +476,12 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
         let (what, with) = this.trim().split_once(' ').unwrap_or((this.trim(), ""));
         let two = || with.split_once(' ').unwrap_or((with, ""));
         match what {
+            "confirm" => {
+                let now = cx.model[Probe].row(with).unwrap_or_default();
+                if let Some(asks) = cx.confirm(Warning::new(&now, format!("Remove {now}?")))? {
+                    return Ok(asks);
+                }
+            }
             "set" => drop(cx.model[Probe].rows.insert(two().0.into(), two().1.into())),
             "unset" => drop(cx.model[Probe].rows.remove(&with.into())),
             "live" => drop(cx.model[Probe].live.insert(two().0.into(), two().1.into())),

@@ -288,3 +288,30 @@ fn whoever_is_told_that_they_may_decline_gets_past_the_gate() {
     );
     assert!(each.iter().all(|times| *times > 10), "{each:?}");
 }
+
+/// Only the work that looked is repeated. Another identity under the same name asks anew.
+#[test]
+fn a_question_after_a_look_is_about_what_was_found() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.does(|cx| cx.model[Probe].set("file", "one"));
+    desk.runs(&mut window, "look path; confirm file; set moved yes");
+    assert_eq!(desk.answer(&mut window), Pending);
+    for (before, after) in [("one", "two"), ("two", "two")] {
+        desk.works("path");
+        assert_eq!(row(&desk, "moved"), None);
+        desk.hears(&mut window);
+        let questions = &window.views.views().confirmations.as_ref().unwrap().0;
+        assert_eq!(questions.len(), 1);
+        let (&ask, question) = questions.iter().next().unwrap();
+        let deckhand_protocol::view::Asked::Confirm(question) = &question.asked else { panic!() };
+        assert!(question.summary.as_str().contains(before));
+        let yes = ConfirmAccept { ask, token: question.token.clone().unwrap() };
+        desk.does(|cx| cx.model[Probe].set("file", after));
+        desk.asks(&mut window, yes);
+        assert_eq!(desk.answer(&mut window), Done);
+    }
+    desk.works("path");
+    assert_eq!(desk.answer(&mut window), finished(Done));
+    assert_eq!(row(&desk, "moved").as_deref(), Some("yes"));
+}

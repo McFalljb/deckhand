@@ -12,7 +12,7 @@ use deckhand_protocol::{
 
 use super::{
     Cx,
-    command::{AnyCommand, Elsewhere, stays_here},
+    command::{Answer, AnyCommand, Elsewhere, Later, Told, Warning, stays_here},
     life::Task,
     tokens::Given,
 };
@@ -64,11 +64,27 @@ impl<'a> Cx<'a> {
         let request = self.life.request(self.asked.expect("a request").id);
         if request.part.is_some() {
             // What it is a part of has to be right still, too.
-            agreed(self.may_do(&request.whole)?)?;
+            agreed(self.may_do(&request.whole, None)?)?;
         }
-        self.may_do(request.task())
+        self.may_do(request.task(), None)
     }
-    fn may_do(&mut self, task: &'a Task) -> Result<Option<(Seen, String)>, Refusal> {
+    /// A policy question was already answered: a later look must also bind that yes to what it found.
+    pub fn was_asked(&self) -> bool {
+        self.asked.is_some_and(|it| self.life.request(it.id).task().agreed.is_some())
+    }
+    /// After looking, before doing anything: return this answer if the user has yet to agree to what was found.
+    /// A yes starts the command again, so it looks again. Never replay an act, even if the user would agree.
+    pub fn confirm<R>(&mut self, warning: Warning) -> Result<Option<Answer<R>>, Refusal> {
+        self.wanted()?;
+        let request = self.life.request(self.asked.expect("a request").id);
+        if request.acted() || self.turn.did() {
+            return Err(Refusal::new(ErrorCode::Interrupted, "Work has already begun. It cannot be repeated for confirmation."));
+        }
+        let Some((seen, words)) = self.may_do(request.task(), Some(warning))? else { return Ok(None) };
+        let Told::Asks(ask) = self.ask(seen, words)? else { unreachable!() };
+        Ok(Some(Answer::Later(Later(Some(ask)))))
+    }
+    fn may_do(&mut self, task: &'a Task, found: Option<Warning>) -> Result<Option<(Seen, String)>, Refusal> {
         let asked = &task.asked;
         self.asked = Some(asked);
         // (whoever only hung up has theirs still)
@@ -80,7 +96,7 @@ impl<'a> Cx<'a> {
         let whose = Whose::of(&asked.command, self.model.domains().commands)?;
         let command = whose.it();
         let about = command.about(self)?;
-        let warning = command.warns(self);
+        let warning = Warning::all(command.warns(self).into_iter().chain(found));
         let verdict = decide_losing(asked.caller.asker(&Given(self.model)), asked.command.name(), &about, warning.as_ref().map(|warning| &*warning.words));
         self.granted = verdict == Verdict::Granted;
         let asks = match verdict {

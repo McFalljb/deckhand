@@ -22,7 +22,7 @@ pub enum Answer<R> {
     /// It waits for something, and its next step answers. Only `Cx` makes one.
     Later(Later),
 }
-pub struct Later(pub(super) ());
+pub struct Later(pub(super) Option<AskId>);
 
 impl<R> From<R> for Answer<R> {
     fn from(reply: R) -> Self {
@@ -143,7 +143,7 @@ impl<C: Handle<Of>, Of> AnyCommand for By<'_, C, Of> {
 pub fn told<R: Wire>(answer: Answer<R>) -> Told {
     match answer {
         Answer::Now(reply) => Told::Reply(Final::Ok(WithReply { reply: Typed::of(&reply) })),
-        Answer::Later(_) => Told::Later,
+        Answer::Later(Later(ask)) => ask.map_or(Told::Later, Told::Asks),
     }
 }
 

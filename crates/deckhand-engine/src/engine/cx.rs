@@ -518,7 +518,7 @@ impl Cx<'_> {
     /// The request goes on with `step` once `on` came. It is the last thing a handler does: `return cx.wait(…)`.
     pub fn wait<S: Step>(&mut self, on: On<S::Came>, step: S) -> Outcome<S::Reply> {
         self.goes_on_after(on.what, on.at_most, Rc::new(step))?;
-        Ok(Answer::Later(Later(())))
+        Ok(Answer::Later(Later(None)))
     }
     // (Each of these that is generic is a thin shell over one that isn't: only the shell is compiled in every package that uses it.)
     fn goes_on_after(&mut self, what: What, at_most: Duration, step: Rc<dyn AnyStep>) -> Result<(), Refusal> {

@@ -675,9 +675,11 @@ export interface AntigravityOptions {
 	onOpened?: () => void;
 	/** Told agy's reported version (`initialize`'s `agentInfo.version`) whenever a session opens. */
 	onVersion?: (version: string) => void;
-	/** Optional deferred (`exposure: "deferred"`) pi tools from `pi.getAllTools()` when the hidden proxy tool is active. */
+	/** Optional deferred (`exposure: "deferred"`) pi tools from `pi.getAllTools()`. */
 	getExtraPiTools?: () => { deferred: PiToolDef[] };
-	/** Hidden pi proxy tool name (`antigravity_deferred_tool`) used to execute deferred tools via `ctx.executeTool()`. */
+	/** Direct executor for `exposure: "deferred"` pi tools (invokes `ctx.executeTool()` without registering any extra Pi tool). */
+	executeDeferredTool?: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<McpCallResult>;
+	/** Optional fallback proxy tool name for tests that simulate deferred calls via a parked pi `toolUse` leg. */
 	deferredProxyTool?: string;
 	/** Max ms to wait at a turn boundary for `agy` to re-fetch `tools/list` after `notifications/tools/list_changed` (default 1500). */
 	listChangedWaitMs?: number;
@@ -703,11 +705,17 @@ interface ParkedCall {
 interface ActiveTurn {
 	/** The currently open pi Answer stream, or undefined while parked waiting for pi to run bridged tool(s). */
 	answer: Answer | undefined;
+	/** Turn-scoped AbortSignal aborted on turn abort or turn finally (read dynamically by session-lived MCP callbacks). */
+	signal: AbortSignal;
+	/** Clears this turn's pending post-tool mid-turn compaction settle timer. */
+	clearMidTurnSettle(): void;
 	/** AbortSignal for the currently open pi leg. */
 	legSignal?: AbortSignal;
 	legAbortListener?: () => void;
 	/** Parked MCP tools/call promises awaiting pi toolResult delivery, keyed by toolCallId. */
 	parked: Map<string, ParkedCall>;
+	/** In-flight direct deferred tool executions (aborted on turn abort/end; blocks mid-turn and end-of-turn compaction). */
+	deferredInFlight: Set<AbortController>;
 	/** MCP calls waiting to be flushed into a pi `toolUse` turn. */
 	queued: ParkedCall[];
 	flushTimer?: NodeJS.Timeout;
@@ -753,6 +761,8 @@ interface SessionState {
 	denyFile?: DenyListFile;
 	/** Whether the live `st.agy` session was opened with `st.bridge` mounted in `mcpServers`. */
 	bridgeMounted?: boolean;
+	/** Whether the current live `agy` launch installed the managed `deckhand-first` PreToolUse hook. */
+	deckhandFirstHook?: boolean;
 	/** Names of currently active pi tools bridged directly as native pi toolCalls. */
 	activeTools?: Set<string>;
 	/** Names of currently bridged `exposure: "deferred"` pi tools routed via `deferredProxyTool`. */
@@ -952,7 +962,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		const extra = o.getExtraPiTools?.();
 		const deferredList: PiToolDef[] = [];
 		const seenDeferred = new Set<string>();
-		if (o.deferredProxyTool) {
+		if (o.executeDeferredTool || o.deferredProxyTool) {
 			for (const t of extra?.deferred ?? []) {
 				if (typeof t?.name === "string" && t.name && !EXCLUDED_TOOLS.has(t.name) && !activeMap.has(t.name) && !seenDeferred.has(t.name)) {
 					seenDeferred.add(t.name);
@@ -968,6 +978,226 @@ export function createAntigravity(o: AntigravityOptions) {
 			deferredNames: new Set(deferredList.map((t) => t.name)),
 		};
 	};
+
+	interface BridgeSnapshot {
+		tools: PiToolDef[];
+		activeTools: Set<string>;
+		deferredTools: Set<string>;
+		rawActiveTools: Set<string>;
+		rawDeferredTools: Set<string>;
+		planDeferredTools: ReadonlySet<string> | undefined;
+		instructionsFor: (deckhandFirstHook: boolean, omittedOverride?: readonly string[]) => string | undefined;
+	}
+
+	/**
+	 * Builds one immutable bridge snapshot per accepted leg so wire tools, routing name sets,
+	 * and MCP initialize / session systemPrompt instructions all derive from the exact same plan.
+	 */
+	const buildBridgeSnapshot = (
+		context: any,
+		nativePluginSkills: ReadonlySet<string> | undefined,
+		isChild: boolean,
+		noDelegation: boolean,
+		subagentMcpServers: readonly string[] | undefined,
+	): BridgeSnapshot => {
+		const collected = collectBridgedTools(context);
+		const tools = isChild
+			? filterToolsForSubagentMcp(collected.bridgedTools, subagentMcpServers)
+			: collected.bridgedTools;
+		const allowedNames = new Set(tools.map((t) => t.name));
+		const rawActiveTools = new Set([...collected.activeNames].filter((n) => allowedNames.has(n)));
+		const rawDeferredTools = new Set([...collected.deferredNames].filter((n) => allowedNames.has(n)));
+		const planDeferredTools = rawDeferredTools.size > 0 ? rawDeferredTools : undefined;
+		const plan = planBridgeTools(tools, { deferredTools: planDeferredTools });
+		const directNames = new Set(plan.direct.map((t) => t.name));
+		const activeTools = new Set([...rawActiveTools].filter((n) => directNames.has(n)));
+		const deferredTools = new Set([...rawDeferredTools].filter((n) => directNames.has(n)));
+		const omittedTools = tools.length > 0 ? plan.omitted.map((t) => t.name) : undefined;
+		const instructionsFor = (deckhandFirstHook: boolean, omittedOverride?: readonly string[]) =>
+			extractPiSystemPrompt(
+				context,
+				tools,
+				nativePluginSkills,
+				omittedOverride ?? omittedTools,
+				deckhandFirstHook,
+				noDelegation,
+				isChild,
+				subagentMcpServers,
+			);
+		return { tools, activeTools, deferredTools, rawActiveTools, rawDeferredTools, planDeferredTools, instructionsFor };
+	};
+
+	const syncBridgeMetadata = (
+		st: SessionState,
+		snapshot: BridgeSnapshot,
+		deckhandFirstHook = st.deckhandFirstHook === true,
+	): string | undefined => {
+		const bridge = st.bridge;
+		if (!bridge) {
+			st.activeTools = snapshot.activeTools;
+			st.deferredTools = snapshot.deferredTools;
+			return snapshot.instructionsFor(deckhandFirstHook);
+		}
+		const omitted = snapshot.tools.length > 0 ? bridge.omittedTools() : [];
+		const instructions = snapshot.instructionsFor(deckhandFirstHook, omitted);
+		bridge.setInstructions(instructions);
+		st.activeTools = new Set([...snapshot.rawActiveTools].filter((n) => bridge.hasTool(n)));
+		st.deferredTools = new Set([...snapshot.rawDeferredTools].filter((n) => bridge.hasTool(n)));
+		return instructions;
+	};
+
+	const applySnapshotToExistingBridge = (
+		st: SessionState,
+		snapshot: BridgeSnapshot,
+		deckhandFirstHook = st.deckhandFirstHook === true,
+	): boolean => {
+		const changed = st.bridge ? st.bridge.setTools(snapshot.tools, { deferredTools: snapshot.planDeferredTools }) : false;
+		syncBridgeMetadata(st, snapshot, deckhandFirstHook);
+		if (st.bridge) {
+			if (changed) {
+				st.staleToolsWarned = false;
+				st.bridgeRemountTried = false;
+			} else if (!st.bridge.isStale()) {
+				st.bridgeRemountTried = false;
+			}
+		}
+		return changed;
+	};
+
+	const createBridgeToolHandler = (st: SessionState) => (name: string, args: Record<string, unknown>): Promise<McpCallResult> => {
+		const turn = st.activeTurn;
+		if (!turn || turn.aborted || turn.compacting) return Promise.resolve({ content: [{ type: "text", text: "No active pi turn" }], isError: true });
+		if (turn.midTurnCancelling) return Promise.resolve({ content: [{ type: "text", text: "Antigravity turn cancelled for auto-compaction" }], isError: true });
+		const id = `agy_mcp_${++st.toolCallSeq}`;
+		if (st.activeTools?.has(name)) {
+			return new Promise<McpCallResult>((resolve) => turn.enqueue({ id, name, args, resolve }));
+		}
+		if (st.deferredTools?.has(name)) {
+			if (o.executeDeferredTool) {
+				const activeSignal = turn.signal;
+				if (activeSignal.aborted) {
+					return Promise.resolve({ content: [{ type: "text", text: "No active pi turn" }], isError: true });
+				}
+				const ac = new AbortController();
+				const onTurnAbort = () => ac.abort();
+				activeSignal.addEventListener("abort", onTurnAbort, { once: true });
+				turn.deferredInFlight.add(ac);
+				turn.clearMidTurnSettle();
+				return Promise.resolve()
+					.then(() => o.executeDeferredTool!(name, args, ac.signal))
+					.catch((e) => ({
+						content: [{ type: "text" as const, text: `Error running ${name}: ${(e as Error)?.message ?? e}` }],
+						isError: true,
+					}))
+					.finally(() => {
+						activeSignal.removeEventListener("abort", onTurnAbort);
+						turn.deferredInFlight.delete(ac);
+					});
+			}
+			if (o.deferredProxyTool) {
+				return new Promise<McpCallResult>((resolve) =>
+					turn.enqueue({ id, name: o.deferredProxyTool!, args: { name, arguments: args }, resolve }),
+				);
+			}
+		}
+		return Promise.resolve({ content: [{ type: "text", text: `Pi tool "${name}" is not currently callable` }], isError: true });
+	};
+
+	/**
+	 * Applies a leg's `BridgeSnapshot` through one path across initial turns, subsequent turns,
+	 * empty tool lists, and parked-turn resumption. Refresh waiting is exclusive to ordinary turn
+	 * boundaries (`waitForRefresh: true`); parked resumption applies synchronously without blocking.
+	 */
+	function syncBridge(st: SessionState, snapshot: BridgeSnapshot, opts: { waitForRefresh: false }): { status: "ok"; warnStaleTools: false };
+	function syncBridge(
+		st: SessionState,
+		snapshot: BridgeSnapshot,
+		opts: {
+			waitForRefresh: true;
+			planMode: Exclude<TurnPlan, { error: string }>["mode"];
+			noDelegation: boolean;
+			activeTurn: ActiveTurn;
+			signal?: AbortSignal;
+		},
+	): Promise<{ status: "ok"; warnStaleTools: boolean } | { status: "aborted" } | { status: "error"; message: string }>;
+	function syncBridge(
+		st: SessionState,
+		snapshot: BridgeSnapshot,
+		opts:
+			| { waitForRefresh: false }
+			| {
+					waitForRefresh: true;
+					planMode: Exclude<TurnPlan, { error: string }>["mode"];
+					noDelegation: boolean;
+					activeTurn: ActiveTurn;
+					signal?: AbortSignal;
+			  },
+	):
+		| { status: "ok"; warnStaleTools: false }
+		| Promise<{ status: "ok"; warnStaleTools: boolean } | { status: "aborted" } | { status: "error"; message: string }> {
+		if (!opts.waitForRefresh) {
+			applySnapshotToExistingBridge(st, snapshot);
+			return { status: "ok", warnStaleTools: false };
+		}
+		return (async () => {
+			if (!st.bridge && snapshot.tools.length > 0) {
+				let createdBridge: PiToolBridge;
+				try {
+					createdBridge = await (o.createBridge ?? createPiToolBridge)(
+						snapshot.tools,
+						createBridgeToolHandler(st),
+						{
+							instructions: snapshot.instructionsFor(st.deckhandFirstHook === true),
+							deferredTools: snapshot.planDeferredTools,
+							noDelegate: opts.noDelegation,
+							denyFile: st.denyFile,
+							writeDenyFile: o.writeDenyFile,
+						},
+					);
+				} catch (e) {
+					if (st.closed || opts.activeTurn.aborted || opts.signal?.aborted) return { status: "aborted" as const };
+					return { status: "error" as const, message: explain((e as Error).message) };
+				}
+				if (st.closed || opts.activeTurn.aborted || opts.signal?.aborted) {
+					await createdBridge.close().catch(() => {});
+					return { status: "aborted" as const };
+				}
+				st.bridge = createdBridge;
+				syncBridgeMetadata(st, snapshot);
+				return { status: "ok" as const, warnStaleTools: false };
+			}
+			const changed = applySnapshotToExistingBridge(st, snapshot);
+			let warnStaleTools = false;
+			if (st.bridge && (changed || (st.bridge.isStale() && !st.staleToolsWarned)) && st.agy?.conn.alive && st.bridgeMounted) {
+				// Wait briefly at a turn boundary so agy's McpManager.handleToolListChanged finishes
+				// tools/list before session/prompt arrives (returns immediately if no client is connected).
+				// Abortable via signal; skips re-waiting once this agy has already been warned as
+				// non-refreshing until tools change again.
+				await st.bridge.waitForRefresh(o.listChangedWaitMs ?? 1500, opts.signal);
+				if (st.closed || opts.activeTurn.aborted || opts.signal?.aborted) return { status: "aborted" as const };
+				if (st.bridge.isStale()) {
+					// Fallback: if this agy did not re-list tools (or its MCP client disconnected / never
+					// listed), re-mount via session/resume ONCE when resume is advertised and owned by this
+					// session. Guarded by bridgeRemountTried to prevent reconnect loops.
+					const canResume =
+						opts.planMode === "continue" &&
+						!!st.acpSessionId &&
+						st.agy.initialize?.agentCapabilities?.sessionCapabilities?.resume != null &&
+						(!ledger || ledger.free(st.acpSessionId, st));
+					if (canResume && !st.bridgeRemountTried) {
+						st.bridgeRemountTried = true;
+						st.bridgeMounted = false;
+					} else if (!st.staleToolsWarned) {
+						st.staleToolsWarned = true;
+						warnStaleTools = true;
+					}
+				} else {
+					st.bridgeRemountTried = false;
+				}
+			}
+			return { status: "ok" as const, warnStaleTools };
+		})();
+	}
 
 	const resetSectionHashesOnCompact = (st: SessionState, agySessionId: string) => {
 		if (ledger) {
@@ -1246,7 +1476,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		st: SessionState,
 		plan: Exclude<TurnPlan, { error: string }>,
 		apiKey: string | undefined,
-		buildSystemPrompt?: (deckhandFirstHook: boolean) => string | undefined,
+		bridgeSnapshot?: BridgeSnapshot,
 		autoCompactThreshold?: number,
 	): Promise<{ agy: AgySession; lost: boolean; systemPrompt?: string }> {
 		if (disposed || st.closed) throw new SessionClosedError();
@@ -1272,8 +1502,8 @@ export function createAntigravity(o: AntigravityOptions) {
 		const denyListPath = st.bridge?.denyListPath ?? st.denyFile?.path;
 		const launchOpts = denyListPath || targetCompact !== undefined ? { ...(denyListPath ? { denyListPath } : {}), ...(targetCompact !== undefined ? { autoCompactThreshold: targetCompact } : {}) } : undefined;
 		const how = o.launch?.(apiKey, launchOpts) ?? {}; // before the claim: a launch that throws (a folder gone) holds nothing
-		const systemPrompt = buildSystemPrompt?.(how.deckhandFirstHook === true);
-		if (buildSystemPrompt) st.bridge?.setInstructions(systemPrompt);
+		st.deckhandFirstHook = how.deckhandFirstHook === true;
+		const systemPrompt = bridgeSnapshot ? syncBridgeMetadata(st, bridgeSnapshot, st.deckhandFirstHook) : undefined;
 		const wantedResume = resumeId;
 		const wantedFork = forkId;
 		if (resumeId && ledger && !ledger.claim(resumeId, st)) {
@@ -1601,44 +1831,18 @@ export function createAntigravity(o: AntigravityOptions) {
 		const subagentMcpServers = isChild
 			? resolveSubagentMcpServers(context, { cwd: o.cwd(), projectTrusted: o.projectTrusted?.() ?? false })
 			: undefined;
-		const collected = collectBridgedTools(context);
-		const bridgedTools = isChild
-			? filterToolsForSubagentMcp(collected.bridgedTools, subagentMcpServers)
-			: collected.bridgedTools;
-		const allowedToolNames = new Set(bridgedTools.map((t) => t.name));
-		const activeNames = new Set([...collected.activeNames].filter((n) => allowedToolNames.has(n)));
-		const deferredNames = new Set([...collected.deferredNames].filter((n) => allowedToolNames.has(n)));
-		const hasGateway = bridgedTools.length > 0 && planBridgeTools(bridgedTools, { deferredTools: deferredNames }).gateway !== undefined;
-		const buildSystemPrompt = (deckhandFirstHook: boolean) =>
-			extractPiSystemPrompt(
-				context,
-				bridgedTools,
-				nativePluginSkills,
-				hasGateway,
-				deckhandFirstHook,
-				noDelegation,
-				isChild,
-				subagentMcpServers,
-			);
-		const rawSectionMap = extractPiSystemPromptSectionMap(context, nativePluginSkills);
-		const curSections: Record<string, string> = {};
-		const curHashes: SectionHashes = {};
-		for (const [name, text] of rawSectionMap) {
-			const stable = stripVolatileLoadedMemory(name, text).trim();
-			if (!stable) continue;
-			curSections[name] = stable;
-			curHashes[name] = sha256Hex(stable);
-		}
-		st.activeTools = activeNames;
-		st.deferredTools = deferredNames;
 
 		// If a prior turn is parked waiting for pi to execute bridged MCP tool(s):
 		if (st.activeTurn && !st.activeTurn.answer) {
 			const { results, steerText, noteText } = extractTrailingToolResults(messages);
 			const matched = results.filter((r) => st!.activeTurn!.parked.has(r.toolCallId));
 			if (matched.length > 0) {
-				// Non-blocking: emit notifications/tools/list_changed without holding back the parked tool result.
-				if (st.bridge) st.bridge.setTools(bridgedTools, { deferredTools: deferredNames });
+				if (!st.activeTurn.aborted && !st.closed) {
+					// Non-blocking: apply the leg's bridge snapshot (tools, routing names, and instructions)
+					// and emit notifications/tools/list_changed without holding back the parked tool result.
+					const parkedSnapshot = buildBridgeSnapshot(context, nativePluginSkills, isChild, noDelegation, subagentMcpServers);
+					syncBridge(st, parkedSnapshot, { waitForRefresh: false });
+				}
 				answer.msg.timestamp = nextTimestamp(st, answer.msg.timestamp);
 				if (st.acpSessionId) answer.msg.responseId = st.acpSessionId;
 				st.activeTurn.resume(answer, signal, matched, steerText, noteText);
@@ -1682,6 +1886,16 @@ export function createAntigravity(o: AntigravityOptions) {
 			recordAnswer(answer, false);
 			return answer.finish("error", plan.error);
 		}
+		const bridgeSnapshot = buildBridgeSnapshot(context, nativePluginSkills, isChild, noDelegation, subagentMcpServers);
+		const rawSectionMap = extractPiSystemPromptSectionMap(context, nativePluginSkills);
+		const curSections: Record<string, string> = {};
+		const curHashes: SectionHashes = {};
+		for (const [name, text] of rawSectionMap) {
+			const stable = stripVolatileLoadedMemory(name, text).trim();
+			if (!stable) continue;
+			curSections[name] = stable;
+			curHashes[name] = sha256Hex(stable);
+		}
 		st.busy = true;
 		clearIdleClose(st);
 		let busyLedgerId: string | undefined;
@@ -1713,7 +1927,10 @@ export function createAntigravity(o: AntigravityOptions) {
 
 		const activeTurn: ActiveTurn = {
 			answer,
+			signal: turnSignal,
+			clearMidTurnSettle,
 			parked: new Map(),
+			deferredInFlight: new Set(),
 			queued: [],
 			aborted: false,
 			midTurnCancelling: false,
@@ -1736,6 +1953,8 @@ export function createAntigravity(o: AntigravityOptions) {
 				}
 				detachLegSignal();
 				turnAc.abort();
+				for (const ac of activeTurn.deferredInFlight) ac.abort();
+				activeTurn.deferredInFlight.clear();
 				for (const c of activeTurn.parked.values()) c.resolve({ content: [{ type: "text", text: reason }], isError: true });
 				activeTurn.parked.clear();
 				activeTurn.queued.length = 0;
@@ -1829,79 +2048,17 @@ export function createAntigravity(o: AntigravityOptions) {
 		attachLegSignal(signal);
 
 		try {
-			// Create or update the local pi-tool MCP bridge when pi has non-built-in extension tools
-			let warnStaleTools = false;
-			if (bridgedTools.length > 0) {
-				if (!st.bridge) {
-					let createdBridge: PiToolBridge;
-					try {
-						createdBridge = await (o.createBridge ?? createPiToolBridge)(
-							bridgedTools,
-							(name, args) => {
-								const turn = st!.activeTurn;
-								if (!turn || turn.aborted || turn.compacting) return Promise.resolve({ content: [{ type: "text", text: "No active pi turn" }], isError: true });
-								if (turn.midTurnCancelling) return Promise.resolve({ content: [{ type: "text", text: "Antigravity turn cancelled for auto-compaction" }], isError: true });
-								const id = `agy_mcp_${++st!.toolCallSeq}`;
-								if (st!.activeTools?.has(name)) {
-									return new Promise<McpCallResult>((resolve) => turn.enqueue({ id, name, args, resolve }));
-								}
-								if (st!.deferredTools?.has(name) && o.deferredProxyTool) {
-									return new Promise<McpCallResult>((resolve) =>
-										turn.enqueue({ id, name: o.deferredProxyTool!, args: { name, arguments: args }, resolve }),
-									);
-								}
-								return Promise.resolve({ content: [{ type: "text", text: `Pi tool "${name}" is not currently callable` }], isError: true });
-							},
-							{ instructions: buildSystemPrompt(false), deferredTools: deferredNames, noDelegate: noDelegation, denyFile: st.denyFile, writeDenyFile: o.writeDenyFile },
-						);
-					} catch (e) {
-						if (st.closed || activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
-						return finishCurrent("error", explain((e as Error).message), false);
-					}
-					if (st.closed || activeTurn.aborted || signal?.aborted) {
-						await createdBridge.close().catch(() => {});
-						return finishCurrent("aborted", "Request was aborted", false);
-					}
-					st.bridge = createdBridge;
-				} else {
-					const changed = st.bridge.setTools(bridgedTools, { deferredTools: deferredNames });
-					if (changed) {
-						st.staleToolsWarned = false;
-						st.bridgeRemountTried = false;
-					} else if (!st.bridge.isStale()) {
-						st.bridgeRemountTried = false;
-					}
-					if ((changed || (st.bridge.isStale() && !st.staleToolsWarned)) && st.agy?.conn.alive && st.bridgeMounted) {
-						// Wait briefly at a turn boundary so agy's McpManager.handleToolListChanged finishes
-						// tools/list before session/prompt arrives (returns immediately if no client is connected).
-						// Abortable via signal; skips re-waiting once this agy has already been warned as
-						// non-refreshing until tools change again.
-						await st.bridge.waitForRefresh(o.listChangedWaitMs ?? 1500, signal);
-						if (st.closed || activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
-						if (st.bridge.isStale()) {
-							// Fallback: if this agy did not re-list tools (or its MCP client disconnected / never
-							// listed), re-mount via session/resume ONCE when resume is advertised and owned by this
-							// session. Guarded by bridgeRemountTried to prevent reconnect loops.
-							const canResume =
-								plan.mode === "continue" &&
-								!!st.acpSessionId &&
-								st.agy.initialize?.agentCapabilities?.sessionCapabilities?.resume != null &&
-								(!ledger || ledger.free(st.acpSessionId, st));
-							if (canResume && !st.bridgeRemountTried) {
-								st.bridgeRemountTried = true;
-								st.bridgeMounted = false;
-							} else if (!st.staleToolsWarned) {
-								st.staleToolsWarned = true;
-								warnStaleTools = true;
-							}
-						} else {
-							st.bridgeRemountTried = false;
-						}
-					}
-				}
-			} else if (st.bridge) {
-				st.bridge.setTools([], { deferredTools: undefined });
-			}
+			// Apply this accepted leg's bridge snapshot through one syncBridge operation
+			const sync = await syncBridge(st, bridgeSnapshot, {
+				waitForRefresh: true,
+				planMode: plan.mode,
+				noDelegation,
+				activeTurn,
+				signal,
+			});
+			if (sync.status === "aborted") return finishCurrent("aborted", "Request was aborted", false);
+			if (sync.status === "error") return finishCurrent("error", sync.message, false);
+			const warnStaleTools = sync.warnStaleTools;
 
 			let agy: AgySession;
 			let gotLost = false;
@@ -1909,7 +2066,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			try {
 				const sameModel = st.agy?.currentModel === model.id;
 				const desiredCompact = desiredAutoCompactThreshold(model.id, sameModel ? st.agy?.contextSize : undefined, model.contextWindow);
-				const got = await ensureSession(st, plan, typeof options.apiKey === "string" ? options.apiKey : undefined, buildSystemPrompt, desiredCompact);
+				const got = await ensureSession(st, plan, typeof options.apiKey === "string" ? options.apiKey : undefined, bridgeSnapshot, desiredCompact);
 				agy = got.agy;
 				gotLost = got.lost;
 				sessionSystemPrompt = got.systemPrompt;
@@ -2034,7 +2191,7 @@ export function createAntigravity(o: AntigravityOptions) {
 				if (!legActive || midTurnCompactRequested || !toolFinishedSinceStep) return false;
 				if (midTurnCompacts >= MID_TURN_COMPACTS_MAX) return false;
 				if (titles.size > 0 || pendingApprovals > 0) return false;
-				if (activeTurn.parked.size > 0 || activeTurn.queued.length > 0 || !activeTurn.answer) return false;
+				if (activeTurn.parked.size > 0 || activeTurn.queued.length > 0 || activeTurn.deferredInFlight.size > 0 || !activeTurn.answer) return false;
 				if (refused || question) return false;
 				if (activeTurn.aborted || activeTurn.legSignal?.aborted || st!.closed || activeTurn.compacting) return false;
 				if (!sawTurnUsage) return false;
@@ -2309,7 +2466,7 @@ export function createAntigravity(o: AntigravityOptions) {
 				// Mid-turn auto-compaction: we cancelled cleanly at a post-tool boundary because context
 				// crossed the configured threshold; run /compact and continue the task on the next leg.
 				if (midTurnCompactRequested && response?.stopReason === "cancelled" && !refused && !activeTurn.aborted && !activeTurn.legSignal?.aborted && !st.closed) {
-					if (activeTurn.parked.size > 0 || activeTurn.queued.length > 0 || !activeTurn.answer) {
+					if (activeTurn.parked.size > 0 || activeTurn.queued.length > 0 || activeTurn.deferredInFlight.size > 0 || !activeTurn.answer) {
 						// A bridged MCP call raced and parked/detached pi's Answer leg before cancel settled:
 						// never run /compact or send a continuation on a detached answer.
 						return finishCurrent("error", "Antigravity cancelled the turn", false, turnUsage());
@@ -2381,7 +2538,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			if (reason === "end_turn") {
 				try {
 					const used = agy.contextUsed;
-					if (endedTurn && !waiting && !st.closed && !activeTurn.aborted && !activeTurn.legSignal?.aborted && activeTurn.answer && !activeTurn.parked.size && sawTurnUsage && used !== undefined) {
+					if (endedTurn && !waiting && !st.closed && !activeTurn.aborted && !activeTurn.legSignal?.aborted && activeTurn.answer && !activeTurn.parked.size && !activeTurn.deferredInFlight.size && sawTurnUsage && used !== undefined) {
 						const threshold = o.compactionThreshold?.(model.id, effectiveContextWindow(model.id, agy.contextSize, model.contextWindow));
 						if (threshold !== undefined && used <= threshold) st.compactHighWater = undefined;
 						if (threshold !== undefined && used > threshold && canAutoCompactViaSlash(st, agy, threshold) && (st.compactHighWater === undefined || used >= st.compactHighWater + COMPACT_RETRY_GROWTH)) {
@@ -2420,6 +2577,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			if (reason === "cancelled") return finishCurrent("error", "Antigravity cancelled the turn", false, u);
 			return finishCurrent("error", `Antigravity ended the turn (${clip1(reason ?? "no stop reason", 40)})`, false, u);
 		} finally {
+			clearMidTurnSettle();
 			if (activeTurn.flushTimer) {
 				clearTimeout(activeTurn.flushTimer);
 				activeTurn.flushTimer = undefined;
@@ -2429,7 +2587,9 @@ export function createAntigravity(o: AntigravityOptions) {
 			activeTurn.queued.length = 0;
 			if (activeTurn.answer) recordAnswer(activeTurn.answer, false);
 			if (busyLedgerId) ledger?.setBusy(busyLedgerId, st, false);
-			turnAc.abort(); // a dialog still open for this turn closes with it
+			turnAc.abort(); // a dialog or deferred tool still open for this turn closes with it
+			for (const ac of activeTurn.deferredInFlight) ac.abort();
+			activeTurn.deferredInFlight.clear();
 			detachLegSignal();
 			st.sink = undefined;
 			if (st.activeTurn === activeTurn) st.activeTurn = undefined;

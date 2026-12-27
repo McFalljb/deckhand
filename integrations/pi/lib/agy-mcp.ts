@@ -24,71 +24,54 @@ import { isTodoRestatementText } from "./rows.ts";
 
 export const BRIDGE_MCP_SERVER = "deckhand-pi";
 
-/** Gateway tool served by the bridge itself when bridged tools exceed `BRIDGE_EAGER_BUDGET_BYTES`. */
-export const BRIDGE_GATEWAY_TOOL = "deckhand_tool";
-
 /**
- * Conservative byte budget for eagerly declared `deckhand-pi` tool schemas (measured in the same
- * `{"name","description","parameters"}` JSON shape agy stores on disk). agy 1.5.18 enforces a
+ * Conservative byte budget for directly declared `deckhand-pi` tool schemas (measured in the same
+ * `{"name","description","parameters"}` JSON shape agy stores on disk). agy 1.5.18+ enforces a
  * shared session budget (~51-60 KB) by packing smallest schemas first and silently dropping the
- * rest; staying under 32 KB keeps all direct tools and the gateway safely declared.
+ * rest; staying under 32 KB keeps declared tools within budget, and any tool that still does not
+ * fit is explicitly named in the MCP `initialize` handshake (never packed behind a gateway or
+ * dropped silently).
  */
 export const BRIDGE_EAGER_BUDGET_BYTES = 32_000;
 
 /**
- * Ordered priority list of core Deckhand/pi tools declared directly before non-priority tools.
- * Highest priority first; any priority tool that does not fit is skipped while later ones are still tried.
+ * Ordered priority list of Deckhand v2 native tools (and common Pi tools) declared directly first
+ * before remaining third-party extension tools. Highest priority first; any priority tool that does
+ * not fit is skipped while later ones are still tried.
  */
 export const BRIDGE_PRIORITY_TOOLS: readonly string[] = [
+	"agent_start",
+	"agent_stop",
+	"agent_send",
+	"agent_reply",
+	"agent_status",
+	"wait",
+	"ask_user",
+	"browser_screenshot",
+	"app_screenshot",
+	"bg_shell",
+	"bg_control",
+	"deckhand_read",
+	"deckhand_run",
 	"subagent",
 	"todo",
-	"ask_user",
-	"action_item",
-	"bash_bg",
-	"monitor",
-	"subagent_wait",
-	"shell_list",
-	"shell_stop",
-	"wake_later",
-	"desk_show",
-	"subagent_reply",
-	"contact_supervisor",
-	"peer",
-	"pi_tab_open",
-	"pi_tab_status",
-	"pi_tab_send",
-	"pi_tab_close",
-	"subagent_status",
-	"subagent_resume",
-	"subagent_steer",
-	"subagent_stop",
-	"subagent_workflow",
-	"subagent_agents",
 	"mcp",
-	"memory_search",
 	"web_search",
 	"fetch_content",
 	"intercom",
-	"memory_note",
-	"remember",
-	"bg_wait",
-	"subagent_supervisor",
 ];
 
-/** Maximum UTF-8 bytes for the comma-separated tool-name list in `deckhand_tool`'s description. */
-export const BRIDGE_GATEWAY_NAMES_MAX_BYTES = 4_000;
+const OMITTED_TOOLS_PREFIX = "Omitted tools (did not fit within the MCP schema budget): ";
+const OMITTED_TOOLS_LINE_RE = /(?:^|\n+)Omitted tools \(did not fit within the MCP schema budget\):[^\n]*/g;
 
-/** Maximum UTF-8 bytes for the comma-separated tool-name list in `[Deckhand pi session]` instructions. */
+/** Maximum UTF-8 bytes for the comma-separated declared tool-name list in `[Deckhand pi session]` instructions. */
 export const BRIDGE_INSTRUCTIONS_NAMES_MAX_BYTES = 4_000;
-
-/** Hidden internal proxy tool used to invoke pi's `exposure: "deferred"` tools via `ctx.executeTool()`. */
-export const DEFERRED_PROXY_TOOL = "antigravity_deferred_tool";
 
 /** Pi's built-in file/shell tools that agy already provides natively (avoid exposing duplicates). */
 export const PI_BUILTIN_TOOLS = new Set(["read", "write", "edit", "bash", "grep", "find", "ls"]);
 
-/** Tools excluded from the bridge: pi's built-ins, `antigravity` itself, our internal deferred proxy, and our bridge gateway name. */
-export const EXCLUDED_TOOLS = new Set([...PI_BUILTIN_TOOLS, "antigravity", DEFERRED_PROXY_TOOL, BRIDGE_GATEWAY_TOOL]);
+/** Tools excluded from the bridge: pi's built-ins and `antigravity` itself (no recursion). */
+export const EXCLUDED_TOOLS = new Set([...PI_BUILTIN_TOOLS, "antigravity"]);
 
 /** Environment variable carrying the per-session deny-list file path to agy's `deckhand-first` PreToolUse hook. */
 export const DECKHAND_AGY_FIRST_ENV = "DECKHAND_AGY_FIRST";
@@ -100,10 +83,12 @@ export const DECKHAND_FIRST_HOOK_NAME = "deckhand-first";
 export const NO_DELEGATE_PREFIX = "nodelegate:";
 
 export interface AgyBuiltinReplacement {
-	/** agy built-in tool name blocked while `replacement` is callable through the bridge. */
+	/** agy built-in tool name blocked while any replacement tool is callable through the bridge. */
 	readonly builtin: string;
-	/** Deckhand/pi tool name that replaces `builtin`. */
+	/** Primary Deckhand/pi tool name that replaces `builtin`. */
 	readonly replacement: string;
+	/** Additional Deckhand/pi tool names that also replace `builtin`. */
+	readonly altReplacements?: readonly string[];
 	/** Deny reason returned to the model by the PreToolUse hook when replaced by a Deckhand tool. */
 	readonly reason: string;
 	/** Deny reason returned when delegation is forbidden in this session and no Deckhand replacement is reachable. */
@@ -111,7 +96,7 @@ export interface AgyBuiltinReplacement {
 }
 
 const SUBAGENT_DENY_REASON =
-	"Deckhand: use the Deckhand subagent tool instead (mcp_deckhand-pi_subagent, or call subagent through deckhand_tool if not declared directly; agents such as deckhand.worker and deckhand.reviewer) so the run is tracked in Deckhand's Subagents panel.";
+	"Deckhand: use the Deckhand subagent tool on mcp_deckhand-pi (agent_start or subagent) instead so the run is tracked in Deckhand's Subagents panel.";
 
 export const NO_DELEGATE_DENY_REASON =
 	"Deckhand: this session may not start subagents (it is read-only or is itself a subagent). Do the work in this session, or report to the supervisor.";
@@ -121,14 +106,13 @@ export const NO_DELEGATE_DENY_WRITE_ERROR =
 
 /**
  * agy built-in tools blocked by the `deckhand-first` PreToolUse hook while their Deckhand
- * replacement is callable and reachable by a connected agy MCP client (direct or via
- * `deckhand_tool`), or unconditionally via `nodelegate:<tool>` in read-only and pi-subagents child
- * sessions.
+ * replacement is callable and reachable by a connected agy MCP client, or unconditionally via
+ * `nodelegate:<tool>` in read-only and child sessions.
  */
 export const AGY_DECKHAND_FIRST_RULES: readonly AgyBuiltinReplacement[] = [
-	{ builtin: "invoke_subagent", replacement: "subagent", reason: SUBAGENT_DENY_REASON, noDelegateReason: NO_DELEGATE_DENY_REASON },
-	{ builtin: "define_subagent", replacement: "subagent", reason: SUBAGENT_DENY_REASON, noDelegateReason: NO_DELEGATE_DENY_REASON },
-	{ builtin: "swarm", replacement: "subagent", reason: SUBAGENT_DENY_REASON, noDelegateReason: NO_DELEGATE_DENY_REASON },
+	{ builtin: "invoke_subagent", replacement: "agent_start", altReplacements: ["subagent"], reason: SUBAGENT_DENY_REASON, noDelegateReason: NO_DELEGATE_DENY_REASON },
+	{ builtin: "define_subagent", replacement: "agent_start", altReplacements: ["subagent"], reason: SUBAGENT_DENY_REASON, noDelegateReason: NO_DELEGATE_DENY_REASON },
+	{ builtin: "swarm", replacement: "agent_start", altReplacements: ["subagent"], reason: SUBAGENT_DENY_REASON, noDelegateReason: NO_DELEGATE_DENY_REASON },
 ];
 
 /**
@@ -138,7 +122,8 @@ export const AGY_DECKHAND_FIRST_RULES: readonly AgyBuiltinReplacement[] = [
 export function deniedAgyBuiltins(hasTool: (name: string) => boolean, opts?: { noDelegate?: boolean }): string[] {
 	const out: string[] = [];
 	for (const rule of AGY_DECKHAND_FIRST_RULES) {
-		if (hasTool(rule.replacement)) out.push(rule.builtin);
+		const replaced = hasTool(rule.replacement) || (rule.altReplacements?.some((alt) => hasTool(alt)) ?? false);
+		if (replaced) out.push(rule.builtin);
 		else if (opts?.noDelegate && rule.noDelegateReason) out.push(`${NO_DELEGATE_PREFIX}${rule.builtin}`);
 	}
 	return out;
@@ -363,8 +348,10 @@ export interface PiToolBridge {
 	waitForRefresh(timeoutMs?: number, signal?: AbortSignal): Promise<boolean>;
 	/** Closes any currently connected client sockets (used when tearing down an old agy session before remounting). */
 	disconnectClients(): void;
-	/** Whether `name` is currently exposed by this bridge. */
+	/** Whether `name` is currently exposed directly by this bridge. */
 	hasTool(name: string): boolean;
+	/** Tool names omitted because they did not fit within the MCP schema budget. */
+	omittedTools(): readonly string[];
 	/** Closes the TCP server and removes the temporary 0600 config file and 0700 folder. */
 	close(): Promise<void>;
 	/** Synchronous cleanup of the temp config dir (process exit). */
@@ -772,15 +759,14 @@ export function filterToolsForSubagentMcp(
  * instructions, and custom extension sections) plus guidance about the bridged `deckhand-pi` MCP
  * tools. Returns undefined when there is nothing to add.
  *
- * When `hasGateway` is omitted, it is inferred by planning `bridgedTools`. The gateway sentence is
- * included only when a gateway is planned, using conditional wording ("If deckhand_tool is
- * declared...") so it stays accurate even if mid-session tool updates later flip the plan.
+ * Any tools that did not fit within the MCP schema budget are explicitly named in the instructions
+ * so third-party tools are never dropped silently.
  */
 export function extractPiSystemPrompt(
 	context: any,
 	bridgedTools: readonly PiToolDef[],
 	nativePluginSkills?: ReadonlySet<string>,
-	hasGateway?: boolean,
+	omittedTools?: readonly string[],
 	deckhandFirstHook?: boolean,
 	noDelegation?: boolean,
 	isSubagentChild?: boolean,
@@ -790,7 +776,7 @@ export function extractPiSystemPrompt(
 	const core = extractPiSystemPromptSections(context, nativePluginSkills);
 	if (core) out.push(core);
 
-	const effectiveTools = bridgedTools.filter((t) => t?.name && t.name !== BRIDGE_GATEWAY_TOOL);
+	const effectiveTools = bridgedTools.filter((t) => Boolean(t?.name));
 	const header = isSubagentChild ? "[Deckhand pi subagent]" : "[Deckhand pi session]";
 	const intro = isSubagentChild
 		? "You are running as a Deckhand pi subagent."
@@ -804,25 +790,32 @@ export function extractPiSystemPrompt(
 			? " External MCP servers are disabled for this subagent role; do not call external MCP tools."
 			: ` Allowed external MCP servers for this subagent: ${subagentMcpServers.join(", ")}. Do not use other external MCP servers.`;
 	if (effectiveTools.length > 0) {
-		const toolSet = new Set(effectiveTools.map((t) => t.name));
-		const gatewayActive = hasGateway ?? planBridgeTools(effectiveTools).gateway !== undefined;
+		const omitted = omittedTools ?? planBridgeTools(effectiveTools).omitted.map((t) => t.name);
+		const omittedSet = new Set(omitted);
+		const declaredTools = effectiveTools.filter((t) => !omittedSet.has(t.name));
+		const toolSet = new Set(declaredTools.map((t) => t.name));
 		const sortedNames = [...toolSet].sort(cmpName);
 		const names = formatBoundedToolNameList(
 			sortedNames,
 			sortedNames.length,
 			BRIDGE_INSTRUCTIONS_NAMES_MAX_BYTES,
-			(omitted) =>
-				gatewayActive
-					? `...and ${omitted} more; use ${BRIDGE_GATEWAY_TOOL} with action "search"`
-					: `...and ${omitted} more`,
+			(more) => `...and ${more} more`,
 		);
 		const hints: string[] = [];
-		if (!isSubagentChild && (toolSet.has("bash_bg") || toolSet.has("monitor") || toolSet.has("wake_later"))) {
+		if (!isSubagentChild && (toolSet.has("bg_shell") || toolSet.has("bg_control"))) {
+			hints.push(
+				"For long commands (>a few seconds: servers, watchers, builds, test suites) or timers, prefer bg_shell / bg_control (and wait) over built-in background run_command or schedule.",
+			);
+		} else if (!isSubagentChild && (toolSet.has("bash_bg") || toolSet.has("monitor") || toolSet.has("wake_later"))) {
 			hints.push(
 				"For long commands (>a few seconds: servers, watchers, builds, test suites) or timers, prefer bash_bg / monitor / wake_later over built-in background run_command or schedule (run quick searches/listings synchronously): built-in background tasks block the pi turn, while bash_bg releases it and shows in Shells.",
 			);
 		}
-		if (!isSubagentChild && (toolSet.has("subagent") || toolSet.has("subagents_enable"))) {
+		if (!isSubagentChild && toolSet.has("agent_start")) {
+			hints.push(
+				"For delegation, spawning peer tabs/sessions, or messaging agents, prefer Deckhand's agent_start / agent_send / agent_reply / agent_status / agent_stop / wait tools over built-in invoke_subagent.",
+			);
+		} else if (!isSubagentChild && (toolSet.has("subagent") || toolSet.has("subagents_enable"))) {
 			const enableHint =
 				!toolSet.has("subagent") && toolSet.has("subagents_enable")
 					? "; call subagents_enable({}) first only if subagent is not yet listed"
@@ -846,15 +839,17 @@ export function extractPiSystemPrompt(
 				"For non-blocking questions, choices, or clarifications while you still have independent work to do, file a right-sidebar action item with action_item (answers arrive automatically when your turn ends or when idle — never poll list); keep ask_user for blocking questions where you cannot proceed.",
 			);
 		}
-		if (toolSet.has("todo") || toolSet.has("browser_tabs") || toolSet.has("desk_show") || toolSet.has("web_search")) {
+		if (toolSet.has("todo") || toolSet.has("browser_screenshot") || toolSet.has("app_screenshot") || toolSet.has("browser_tabs") || toolSet.has("desk_show") || toolSet.has("web_search")) {
 			hints.push(
-				"Prefer Deckhand/pi MCP tools (browser_*, desk_show, app_*, todo, ask_user, web_search/fetch_content) over overlapping built-in equivalents so panels, browser tabs, and policies stay integrated with Deckhand.",
+				"Prefer Deckhand/pi MCP tools (browser_screenshot, app_screenshot, ask_user, todo, web_search/fetch_content, and the `deckhand` CLI) over overlapping built-in equivalents so panels, browser tabs, and policies stay integrated with Deckhand.",
 			);
 		}
-		const gatewayNote = gatewayActive
-			? ` If ${BRIDGE_GATEWAY_TOOL} is declared, tools not declared directly are reached through it (call describe to inspect a tool's schema, then call to run it); they are just as much Deckhand tools as the directly declared ones.`
-			: "";
-		const showDeckhandFirstNote = deckhandFirstHook && (!noDelegation || toolSet.has("subagent"));
+		const omittedNote =
+			omitted.length > 0
+				? `\n${OMITTED_TOOLS_PREFIX}${[...omitted].sort(cmpName).join(", ")}.`
+				: "";
+		const hasSubagentReplacement = toolSet.has("agent_start") || toolSet.has("subagent");
+		const showDeckhandFirstNote = deckhandFirstHook && (!noDelegation || hasSubagentReplacement);
 		const showNoDelegationNote = deckhandFirstHook && noDelegation;
 		const deckhandFirstNote =
 			(showDeckhandFirstNote
@@ -863,8 +858,11 @@ export function extractPiSystemPrompt(
 			(showNoDelegationNote
 				? " Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session."
 				: "");
+		const exposedSummary = names
+			? `The "${BRIDGE_MCP_SERVER}" MCP server exposes ${sessionLabel} live Deckhand and pi extension tools (${names}). Always prefer these Deckhand/pi MCP tools over overlapping built-in tools.`
+			: `The "${BRIDGE_MCP_SERVER}" MCP server has no directly declared tools within the MCP schema budget.`;
 		out.push(
-			`${header}\n${intro} The "${BRIDGE_MCP_SERVER}" MCP server exposes ${sessionLabel} live Deckhand and pi extension tools (${names}). Always prefer these Deckhand/pi MCP tools over overlapping built-in tools.${gatewayNote}${deckhandFirstNote}${mcpScopeNote}${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
+			`${header}\n${intro} ${exposedSummary}${deckhandFirstNote}${mcpScopeNote}${omittedNote}${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
 		);
 	} else if ((deckhandFirstHook && noDelegation) || mcpScopeNote) {
 		const noDel =
@@ -1006,7 +1004,7 @@ export function isBridgeMcpCall(tc: any, bridge: { server: string; hasTool: (nam
 	return undefined;
 }
 
-// ---- budget-aware tool planning & gateway ----
+// ---- budget-aware direct tool planning (no gateway) ----
 
 export interface WireToolDef {
 	name: string;
@@ -1015,49 +1013,17 @@ export interface WireToolDef {
 }
 
 export interface BridgeToolPlan {
-	/** Tools declared directly on MCP `tools/list` (excluding the gateway tool). */
+	/** Tools declared directly on MCP `tools/list`. */
 	direct: WireToolDef[];
-	/** Tools reachable through `deckhand_tool` (sorted by name). */
-	gatewayOnly: WireToolDef[];
-	/** The `deckhand_tool` gateway definition when `gatewayOnly.length > 0`, else undefined. */
-	gateway?: WireToolDef;
-	/** Exact MCP `tools/list` wire definitions (`direct`, plus `gateway` when present). */
+	/** Tools that did not fit within `budgetBytes` (sorted by name; named in the handshake). */
+	omitted: WireToolDef[];
+	/** Exact MCP `tools/list` wire definitions (identical to `direct`; no gateway tool). */
 	wireTools: WireToolDef[];
-	/** Sum of `measureWireToolBytes` across `wireTools` (including `gateway` when present). */
+	/** Sum of `measureWireToolBytes` across `wireTools`. */
 	directBytes: number;
 	/** Sum of `measureWireToolBytes` across all input tools before budgeting. */
 	totalInputBytes: number;
 }
-
-const MAX_GATEWAY_SEARCH_RESULTS = 20;
-
-/** Top-level keys a gateway `call` may carry (`toolSummary` is injected by agy). `query` belongs to `search` only. */
-const GATEWAY_CALL_KEYS = new Set(["action", "name", "arguments", "toolSummary"]);
-
-const GATEWAY_PARAMETERS: Record<string, unknown> = {
-	type: "object",
-	properties: {
-		action: {
-			type: "string",
-			enum: ["search", "describe", "call"],
-			description: "search: find tools by keyword; describe: get full parameter schema; call: execute a tool",
-		},
-		query: {
-			type: "string",
-			description: "Search text (for action: search)",
-		},
-		name: {
-			type: "string",
-			description: "Tool name (for action: describe or call)",
-		},
-		arguments: {
-			type: "object",
-			additionalProperties: true,
-			description: "Tool arguments object (for action: call)",
-		},
-	},
-	required: ["action"],
-};
 
 const cmpName = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -1122,40 +1088,17 @@ function formatBoundedToolNameList(
 	return included.length > 0 ? `${included.join(", ")}, ${suffix}` : suffix;
 }
 
-function buildGatewayWireTool(gatewayOnlyNames: Iterable<string>, totalCount: number): WireToolDef {
-	const nameList = formatBoundedToolNameList(
-		gatewayOnlyNames,
-		totalCount,
-		BRIDGE_GATEWAY_NAMES_MAX_BYTES,
-		(omitted) => `...and ${omitted} more; use action "search"`,
-	);
-	return {
-		name: BRIDGE_GATEWAY_TOOL,
-		description:
-			`Gateway to additional real Deckhand/pi tools in this session that are callable only through this tool. ` +
-			`Use action "describe" with name to inspect a tool's schema (or "search" with query to find tools), ` +
-			`then "call" with name and arguments to run it. ` +
-			`Available tools: ${nameList}`,
-		inputSchema: GATEWAY_PARAMETERS,
-	};
-}
-
-function* keysWithout(keys: Iterable<string>, exclude: string): Generator<string> {
-	for (const k of keys) {
-		if (k !== exclude) yield k;
-	}
-}
-
 /**
  * Deterministically plans which bridged tools are declared directly on MCP `tools/list` within
- * `budgetBytes` and which remain reachable through the `deckhand_tool` gateway.
+ * `budgetBytes` and which tools did not fit (`omitted`, named in the MCP `initialize` handshake).
  *
  * - When all tools (active + deferred) fit within `budgetBytes`, every tool is declared directly
- *   (sorted by name) and no gateway tool is added.
- * - Otherwise, room is reserved for `deckhand_tool`, priority tools are taken in `priorityTools`
- *   order while they fit regardless of exposure (skipping any that do not fit and still trying
- *   later ones), and remaining space is filled with active (non-deferred) non-priority tools
- *   smallest-first (ties broken by name). All other deferred tools stay gateway-only.
+ *   (sorted by name) and `omitted` is empty.
+ * - Otherwise, priority tools are taken in `priorityTools` order while they fit regardless of
+ *   exposure (skipping any that do not fit and still trying later ones), remaining space is filled
+ *   smallest-first from active non-priority tools (ties by name), then smallest-first from deferred
+ *   non-priority tools (ties by name). Any remaining tools are placed in `omitted` (sorted by name)
+ *   so they are explicitly reported in the handshake and never dropped silently.
  */
 export function planBridgeTools(
 	tools: readonly PiToolDef[],
@@ -1167,7 +1110,7 @@ export function planBridgeTools(
 
 	const byName = new Map<string, { wire: WireToolDef; bytes: number }>();
 	for (const t of tools) {
-		if (!t?.name || t.name === BRIDGE_GATEWAY_TOOL) continue;
+		if (!t?.name) continue;
 		const wire = toWireTool(t);
 		byName.set(wire.name, { wire, bytes: measureWireToolBytes(wire) });
 	}
@@ -1178,8 +1121,7 @@ export function planBridgeTools(
 		const direct = entries.map((e) => e.wire);
 		return {
 			direct,
-			gatewayOnly: [],
-			gateway: undefined,
+			omitted: [],
 			wireTools: direct,
 			directBytes: totalInputBytes,
 			totalInputBytes,
@@ -1188,18 +1130,15 @@ export function planBridgeTools(
 
 	const remaining = new Map(entries.map((e) => [e.wire.name, e]));
 	const direct: WireToolDef[] = [];
-	let directBytesOnly = 0;
-	const minGatewayBytes = measureWireToolBytes(buildGatewayWireTool([], 0));
+	let directBytes = 0;
 
 	const tryTake = (name: string): boolean => {
 		const entry = remaining.get(name);
 		if (!entry) return false;
-		if (directBytesOnly + entry.bytes + minGatewayBytes > budgetBytes) return false;
-		const gwBytes = measureWireToolBytes(buildGatewayWireTool(keysWithout(remaining.keys(), name), remaining.size - 1));
-		if (directBytesOnly + entry.bytes + gwBytes <= budgetBytes) {
+		if (directBytes + entry.bytes <= budgetBytes) {
 			remaining.delete(name);
 			direct.push(entry.wire);
-			directBytesOnly += entry.bytes;
+			directBytes += entry.bytes;
 			return true;
 		}
 		return false;
@@ -1214,30 +1153,27 @@ export function planBridgeTools(
 		.filter((e) => !prioritySet.has(e.wire.name) && !deferredTools?.has(e.wire.name))
 		.sort((a, b) => a.bytes - b.bytes || cmpName(a.wire.name, b.wire.name));
 	for (const entry of nonPriorityActive) {
-		if (directBytesOnly + entry.bytes + minGatewayBytes > budgetBytes) break;
+		if (directBytes + entry.bytes > budgetBytes) break;
 		tryTake(entry.wire.name);
 	}
 
-	const gatewayOnly = [...remaining.values()].map((e) => e.wire);
-	const gateway = buildGatewayWireTool(remaining.keys(), remaining.size);
-	const gatewayBytes = measureWireToolBytes(gateway);
+	const nonPriorityDeferred = [...remaining.values()]
+		.filter((e) => !prioritySet.has(e.wire.name) && deferredTools?.has(e.wire.name))
+		.sort((a, b) => a.bytes - b.bytes || cmpName(a.wire.name, b.wire.name));
+	for (const entry of nonPriorityDeferred) {
+		if (directBytes + entry.bytes > budgetBytes) break;
+		tryTake(entry.wire.name);
+	}
+
+	const omitted = [...remaining.values()].map((e) => e.wire).sort((a, b) => cmpName(a.name, b.name));
 
 	return {
 		direct,
-		gatewayOnly,
-		gateway,
-		wireTools: [...direct, gateway],
-		directBytes: directBytesOnly + gatewayBytes,
+		omitted,
+		wireTools: direct,
+		directBytes,
 		totalInputBytes,
 	};
-}
-
-function summarizeDescription(desc: string, maxLen = 160): string {
-	const clean = desc.replace(/\s+/g, " ").trim();
-	if (!clean) return "(no description)";
-	const sentenceEnd = /[.!?](?:\s|$)/.exec(clean);
-	if (sentenceEnd && sentenceEnd.index + 1 <= maxLen) return clean.slice(0, sentenceEnd.index + 1);
-	return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
 }
 
 function editDistance(a: string, b: string): number {
@@ -1332,13 +1268,11 @@ export async function createPiToolBridge(
 		planBridgeTools(list, { budgetBytes: opts.budgetBytes, priorityTools: opts.priorityTools, deferredTools });
 	let plan = planWith(initialTools);
 	let directByName = new Map<string, WireToolDef>();
-	let gatewayOnlyByName = new Map<string, WireToolDef>();
-	let allByName = new Map<string, WireToolDef>();
+	let omittedByName = new Map<string, WireToolDef>();
 	const applyPlan = (nextPlan: BridgeToolPlan) => {
 		plan = nextPlan;
 		directByName = new Map(plan.direct.map((t) => [t.name, t]));
-		gatewayOnlyByName = new Map(plan.gatewayOnly.map((t) => [t.name, t]));
-		allByName = new Map([...directByName, ...gatewayOnlyByName]);
+		omittedByName = new Map(plan.omitted.map((t) => [t.name, t]));
 	};
 	applyPlan(plan);
 	let toolKey = JSON.stringify(plan.wireTools);
@@ -1347,8 +1281,16 @@ export async function createPiToolBridge(
 	const token = crypto.randomBytes(24).toString("hex");
 	const sockets = new Set<net.Socket>();
 	/** Authenticated client sockets mapped to the last `tools/list` snapshot served on that socket. */
-	const authed = new Map<net.Socket, { version: number; directTools: ReadonlySet<string>; hasGateway: boolean }>();
+	const authed = new Map<net.Socket, { version: number; directTools: ReadonlySet<string> }>();
 	let syncDenyList = () => {};
+
+	const handshakeInstructions = (): string | undefined => {
+		const omittedNames = [...omittedByName.keys()].sort(cmpName);
+		const stripped = currentInstructions ? currentInstructions.replace(OMITTED_TOOLS_LINE_RE, "").trim() : "";
+		if (omittedNames.length === 0) return stripped || undefined;
+		const note = `${OMITTED_TOOLS_PREFIX}${omittedNames.join(", ")}.`;
+		return stripped ? `${stripped}\n\n${note}` : note;
+	};
 
 	const maxListedVersion = (): number => {
 		let max = 0;
@@ -1387,133 +1329,13 @@ export async function createPiToolBridge(
 		}
 	};
 
-	const handleGatewayCall = async (args: Record<string, unknown>): Promise<McpCallResult> => {
-		const action = typeof args.action === "string" ? args.action.trim() : "";
-		const allCallableNames = [...allByName.keys()].sort(cmpName);
-
-		if (action === "search") {
-			const rawQuery = typeof args.query === "string" ? args.query.trim() : "";
-			const q = rawQuery.toLowerCase();
-			const terms = q ? q.split(/\s+/).filter(Boolean) : [];
-			const searchPool = plan.gatewayOnly.length > 0 ? plan.gatewayOnly : plan.direct;
-			const nameMatches: WireToolDef[] = [];
-			const descMatches: WireToolDef[] = [];
-			for (const t of searchPool) {
-				if (terms.length === 0) {
-					nameMatches.push(t);
-					continue;
-				}
-				const nl = t.name.toLowerCase();
-				const haystack = `${nl}\n${t.description.toLowerCase()}`;
-				if (!terms.every((term) => haystack.includes(term))) continue;
-				if (terms.every((term) => nl.includes(term))) nameMatches.push(t);
-				else descMatches.push(t);
-			}
-			const matches = [...nameMatches, ...descMatches];
-			if (matches.length === 0) {
-				const close = findCloseToolMatches(rawQuery, searchPool.map((t) => t.name));
-				const hint = close.length ? ` Close matches: ${close.join(", ")}.` : "";
-				return { content: [{ type: "text", text: `No gateway tools matched "${rawQuery}".${hint}` }] };
-			}
-			const shown = matches.slice(0, MAX_GATEWAY_SEARCH_RESULTS);
-			const lines = shown.map((t) => `- ${t.name}: ${summarizeDescription(t.description)}`);
-			if (matches.length > shown.length) {
-				lines.push(`... and ${matches.length - shown.length} more match(es); refine your query.`);
-			}
-			return { content: [{ type: "text", text: lines.join("\n") }] };
-		}
-
-		if (action === "describe") {
-			const target = typeof args.name === "string" ? args.name.trim() : "";
-			if (!target) {
-				return { content: [{ type: "text", text: 'Missing required parameter "name" for action "describe".' }], isError: true };
-			}
-			const gw = gatewayOnlyByName.get(target);
-			if (gw) {
-				return {
-					content: [
-						{
-							type: "text",
-							text: JSON.stringify({ name: gw.name, description: gw.description, parameters: gw.inputSchema }, null, 2),
-						},
-					],
-				};
-			}
-			const direct = directByName.get(target);
-			if (direct) {
-				return {
-					content: [
-						{
-							type: "text",
-							text: `Tool "${direct.name}" is declared directly as mcp_${serverName}_${direct.name}.\n\n${JSON.stringify({ name: direct.name, description: direct.description, parameters: direct.inputSchema }, null, 2)}`,
-						},
-					],
-				};
-			}
-			return { content: [{ type: "text", text: formatUnknownToolError(target, allCallableNames) }], isError: true };
-		}
-
-		if (action === "call") {
-			const target = typeof args.name === "string" ? args.name.trim() : "";
-			if (!target) {
-				return { content: [{ type: "text", text: 'Missing required parameter "name" for action "call".' }], isError: true };
-			}
-			if (target === BRIDGE_GATEWAY_TOOL || !allByName.has(target)) {
-				return { content: [{ type: "text", text: formatUnknownToolError(target, allCallableNames) }], isError: true };
-			}
-			const strayKeys = Object.keys(args).filter((k) => !GATEWAY_CALL_KEYS.has(k)).sort(cmpName);
-			const expectedShape = `{"action":"call","name":"${target}","arguments":{...}}`;
-			// A tool parameter placed beside `arguments` would be dropped silently: refuse instead, whatever `arguments` holds.
-			if (strayKeys.length > 0) {
-				return {
-					content: [{ type: "text", text: `Unexpected top-level keys (${strayKeys.join(", ")}) in ${BRIDGE_GATEWAY_TOOL} call for "${target}". Pass tool parameters inside "arguments": ${expectedShape}.` }],
-					isError: true,
-				};
-			}
-			const rawArgs = args.arguments;
-			let toolArgs: Record<string, unknown>;
-			if (isRecord(rawArgs)) {
-				toolArgs = rawArgs;
-			} else if (typeof rawArgs === "string") {
-				let parsed: unknown;
-				try {
-					parsed = JSON.parse(rawArgs);
-				} catch {
-					return {
-						content: [{ type: "text", text: `Invalid "arguments" string for "${target}" (must parse to a JSON object). Expected ${expectedShape}.` }],
-						isError: true,
-					};
-				}
-				if (!isRecord(parsed)) {
-					return {
-						content: [{ type: "text", text: `Invalid "arguments" for "${target}" (parsed JSON must be an object). Expected ${expectedShape}.` }],
-						isError: true,
-					};
-				}
-				toolArgs = parsed;
-			} else if (rawArgs === undefined) {
-				toolArgs = {};
-			} else {
-				return {
-					content: [{ type: "text", text: `Invalid "arguments" for "${target}" (must be an object). Expected ${expectedShape}.` }],
-					isError: true,
-				};
-			}
-			return invokeTool(target, toolArgs);
-		}
-
-		return {
-			content: [{ type: "text", text: `Invalid ${BRIDGE_GATEWAY_TOOL} action "${action}". Expected "search", "describe", or "call".` }],
-			isError: true,
-		};
-	};
-
 	const handleJsonRpc = async (sock: net.Socket, msg: any) => {
 		const id = msg?.id;
 		const method = msg?.method;
 		if (typeof method !== "string") return;
 		if (method === "notifications/initialized" || method === "notifications/cancelled") return;
 		if (method === "initialize") {
+			const instructions = handshakeInstructions();
 			return send(sock, {
 				jsonrpc: "2.0",
 				id,
@@ -1521,7 +1343,7 @@ export async function createPiToolBridge(
 					protocolVersion: typeof msg?.params?.protocolVersion === "string" ? msg.params.protocolVersion : "2024-11-05",
 					capabilities: { tools: { listChanged: true } },
 					serverInfo: { name: serverName, version: "0.1.0" },
-					...(currentInstructions ? { instructions: currentInstructions } : {}),
+					...(instructions ? { instructions } : {}),
 				},
 			});
 		}
@@ -1534,7 +1356,6 @@ export async function createPiToolBridge(
 				authed.set(sock, {
 					version: Math.max(prev.version, ver),
 					directTools: new Set(directByName.keys()),
-					hasGateway: plan.gateway !== undefined,
 				});
 				syncDenyList();
 				if (ver > prev.version) notifyListWaiters();
@@ -1544,15 +1365,14 @@ export async function createPiToolBridge(
 		if (method === "tools/call") {
 			const name = String(msg?.params?.name ?? "");
 			const args = isRecord(msg?.params?.arguments) ? msg.params.arguments : {};
-			if (name === BRIDGE_GATEWAY_TOOL && allByName.size > 0) {
-				const res = await handleGatewayCall(args);
-				return send(sock, { jsonrpc: "2.0", id, result: res });
-			}
-			if (!allByName.has(name)) {
+			if (!directByName.has(name)) {
+				const text = omittedByName.has(name)
+					? `Tool "${name}" was omitted from ${serverName} because it did not fit within the MCP schema budget.`
+					: formatUnknownToolError(name, [...directByName.keys()].sort(cmpName));
 				return send(sock, {
 					jsonrpc: "2.0",
 					id,
-					result: { content: [{ type: "text", text: `Unknown pi tool: ${name}` }], isError: true },
+					result: { content: [{ type: "text", text }], isError: true },
 				});
 			}
 			const res = await invokeTool(name, args);
@@ -1584,7 +1404,7 @@ export async function createPiToolBridge(
 				if (!isAuthed) {
 					if (parsed?.auth === token) {
 						isAuthed = true;
-						authed.set(sock, { version: 0, directTools: new Set(), hasGateway: false });
+						authed.set(sock, { version: 0, directTools: new Set() });
 					} else {
 						sock.destroy();
 						return;
@@ -1617,11 +1437,11 @@ export async function createPiToolBridge(
 	const cfgPath = path.join(dir, "mcp.json");
 	fs.writeFileSync(cfgPath, `${JSON.stringify({ port, token })}\n`, { mode: 0o600 });
 
-	const hasTool = (name: string) => allByName.has(name) || (allByName.size > 0 && name === BRIDGE_GATEWAY_TOOL);
+	const hasTool = (name: string) => directByName.has(name);
 	const isReplacementReachable = (name: string): boolean => {
-		if (!allByName.has(name)) return false;
+		if (!directByName.has(name)) return false;
 		for (const view of authed.values()) {
-			if (view.version > 0 && (view.hasGateway || view.directTools.has(name))) return true;
+			if (view.version > 0 && view.directTools.has(name)) return true;
 		}
 		return false;
 	};
@@ -1729,6 +1549,9 @@ export async function createPiToolBridge(
 			}
 		},
 		hasTool,
+		omittedTools() {
+			return [...omittedByName.keys()].sort(cmpName);
+		},
 		async close() {
 			for (const w of [...listWaiters]) {
 				clearTimeout(w.timer);

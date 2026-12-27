@@ -920,59 +920,47 @@ skill_allows :: proc(cmd: string) -> bool {
 
 // Opening, restarting and closing app tabs go through Claude Code's own permission mode (Deckhand
 // asks nothing: docs/ENGINE-BRIDGE.md, trust model), so the skill never pre-approves them; the
-// other verbs stay pre-approved.
+// other v2 verbs stay pre-approved, and legacy `pi-desk` alias rules are gone in v2.
 @(test)
 skill_leaves_app_open_to_claude :: proc(t: ^testing.T) {
-	// both names: deckhand, and pi-desk (its old name, an alias) with exactly the same rules
-	for name in ([]string{"deckhand", "pi-desk"}) {
-		for sub in ([]string{"search *", "sessions *", "open *", "read-session *", "describe"}) {
-			entry := fmt.tprintf("Bash(%s memory %s)", name, sub)
-			testing.expectf(t, strings.contains(SKILL_MD, entry), "missing %s", entry)
-		}
-		for sub in ([]string{"*)", "query"}) {
-			entry := fmt.tprintf("Bash(%s memory %s", name, sub)
-			testing.expectf(t, !strings.contains(SKILL_MD, entry), "overbroad %s", entry)
-		}
-		for v in ([]string{"app open fake", "app restart 9", "app close 9", "app open", "app  open fake", "app"}) {
-			cmd := fmt.tprintf("%s %s", name, v)
-			testing.expectf(t, !skill_allows(cmd), "pre-approved: %s", cmd)
-		}
-		for v in ([]string{"--skill", "tabs", "state", "comments", "app list-declared", "app call 9 tab.describe", "app screenshot 9", "app input 9 []", "app events 9 log", "screenshot 3", "read 3", "open https://x", "click 3 e1", "wait 3 --idle", "show README.md", "show /abs/notes.txt --line 4"}) {
-			cmd := fmt.tprintf("%s %s", name, v)
-			testing.expectf(t, skill_allows(cmd), "not pre-approved: %s", cmd)
-		}
+	for sub in ([]string{"search *", "open *", "timeline *"}) {
+		entry := fmt.tprintf("Bash(deckhand memory %s)", sub)
+		testing.expectf(t, strings.contains(SKILL_MD, entry), "missing %s", entry)
 	}
-	n_new, n_old := 0, 0
+	for sub in ([]string{"*)", "sql", "query"}) {
+		entry := fmt.tprintf("Bash(deckhand memory %s", sub)
+		testing.expectf(t, !strings.contains(SKILL_MD, entry), "overbroad %s", entry)
+	}
+	for v in ([]string{"app open fake", "app restart 9", "app close 9", "app open", "app  open fake", "app"}) {
+		cmd := fmt.tprintf("deckhand %s", v)
+		testing.expectf(t, !skill_allows(cmd), "pre-approved: %s", cmd)
+	}
+	for v in ([]string{"help", "help file", "state", "comment list", "app list", "app call 9 tab.describe", "app screenshot 9", "app input 9 []", "app events 9 log", "app inspect 9", "browser screenshot 3", "browser read 3", "browser open https://x", "browser click 3 e1", "browser wait 3 --idle", "file show README.md", "file show /abs/notes.txt --line 4", "wait 3"}) {
+		cmd := fmt.tprintf("deckhand %s", v)
+		testing.expectf(t, skill_allows(cmd), "not pre-approved: %s", cmd)
+	}
+	n_rules := 0
 	for p in skill_allowed() {
-		name := strings.has_prefix(p, "deckhand ") ? "deckhand" : "pi-desk"
-		if name == "deckhand" do n_new += 1
-		else do n_old += 1
-		testing.expectf(t, strings.has_prefix(p, fmt.tprintf("%s ", name)) && p != fmt.tprintf("%s *", name) && !strings.has_prefix(p, fmt.tprintf("%s app *", name)), "too wide: %s", p)
-		// the other name has the same rule
-		other := name == "deckhand" ? strings.concatenate({"pi-desk", p[len("deckhand"):]}, context.temp_allocator) : strings.concatenate({"deckhand", p[len("pi-desk"):]}, context.temp_allocator)
-		found := false
-		for q in skill_allowed() do if q == other do found = true
-		testing.expectf(t, found, "%s has no twin %s", p, other)
-	}
-	testing.expect(t, n_new > 0 && n_new == n_old, "as many deckhand rules as pi-desk ones")
-	// Claude Code matches rules by exact text: only the lower-case names are pre-approved (macOS runs
-	// `Deckhand click` too: the skill approves no other case form)
-	for cmd in ([]string{"Deckhand tabs", "DECKHAND read 3", "Pi-Desk state", "PI-DESK click 3 e1", "Deckhand app open fake"}) {
-		testing.expectf(t, !skill_allows(cmd), "pre-approved in another case: %s", cmd)
-	}
-	for p in skill_allowed() {
+		n_rules += 1
+		testing.expectf(t, strings.has_prefix(p, "deckhand ") && p != "deckhand *" && !strings.has_prefix(p, "deckhand app *"), "too wide or wrong prefix: %s", p)
 		word := p[:strings.index_byte(p, ' ')]
-		testing.expectf(t, word == "deckhand" || word == "pi-desk", "a rule's command word is exactly deckhand or pi-desk: %s", p)
+		testing.expectf(t, word == "deckhand", "v2 skill rules use only deckhand (no pi-desk alias): %s", p)
+	}
+	testing.expect(t, n_rules > 0, "skill has pre-approved deckhand rules")
+	// Claude Code matches rules by exact text: only lower-case `deckhand` is pre-approved (no other case, no legacy pi-desk)
+	for cmd in ([]string{"Deckhand state", "DECKHAND browser read 3", "pi-desk state", "Pi-Desk state", "PI-DESK browser click 3 e1", "Deckhand app open fake"}) {
+		testing.expectf(t, !skill_allows(cmd), "pre-approved unexpectedly: %s", cmd)
 	}
 }
 
-// Showing the user a file: the skill says how (never a local web server or a file: URL) and the
-// manual documents `deckhand show`.
+// Showing the user a file: the v2 skill points to `deckhand help file` + `file show *` (never a
+// local web server or a file: URL) and the manual documents `deckhand show`.
 @(test)
 skill_and_manual_say_show :: proc(t: ^testing.T) {
 	skill := SKILL_MD
 	body := skill[strings.index(skill[3:], "\n---") + 3:]
-	testing.expectf(t, strings.contains(body, "deckhand show") && strings.contains(body, "web server") && strings.contains(body, "file:"), "the skill's line: %s", body)
+	testing.expectf(t, strings.contains(body, "deckhand help file") && strings.contains(body, "web server") && strings.contains(body, "file:"), "the skill's line: %s", body)
+	testing.expect(t, skill_allows("deckhand file show README.md"), "v2 skill pre-approves file show")
 	testing.expect(t, strings.contains(MANUAL, "## Showing the user a file"), "a manual section")
 	testing.expect(t, strings.contains(MANUAL, "deckhand show PATH"), "its usage")
 	testing.expect(t, strings.contains(USAGE, "show PATH"), "in --help")
@@ -2132,8 +2120,8 @@ hook_plugin_registration :: proc(t: ^testing.T) {
 	for tc in ([]Case{
 		{"StopFailure", "", "stop-failure", false, 10}, {"PostModelSwitch", "", "model", true, 10},
 		{"PostToolUse", "Skill|Read", "skill-use", true, 10}, {"PostToolUse", "Bash", "bash-bg", true, 10},
+		{"PreToolUse", "Agent|Task", "agent-launch", true, 10},
 		{"PreToolUse", "*", "agent-tool", true, 10},
-		{"PostToolUseFailure", "Bash", "tool-error-recall", false, 5},
 	}) {
 		found := 0
 		for entry in get_arr(hooks_map, tc.event) {
@@ -2141,7 +2129,7 @@ hook_plugin_registration :: proc(t: ^testing.T) {
 			for h in get_arr(group, "hooks") {
 				hook, _ := h.(json.Object)
 				cmd := get_text(hook, "command")
-				if tc.event == "PostToolUse" do testing.expect(t, !strings.contains(cmd, "hook tool-error-recall"))
+				testing.expect(t, !strings.contains(cmd, "hook tool-error-recall"), "removed v1 tool-error-recall must stay absent")
 				if cmd != fmt.aprintf(`"${{CLAUDE_PLUGIN_ROOT}}"/bin/deckhand hook %s`, tc.name) do continue
 				found += 1
 				testing.expect_value(t, get_text(group, "matcher"), tc.matcher)
@@ -2152,6 +2140,7 @@ hook_plugin_registration :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, found == 1, "%s: %d registrations", tc.name, found)
 	}
+	testing.expect(t, len(get_arr(hooks_map, "PostToolUseFailure")) == 0, "PostToolUseFailure (tool-error-recall) removed in v2")
 }
 
 @(test)

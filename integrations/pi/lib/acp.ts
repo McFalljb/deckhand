@@ -79,7 +79,7 @@ export function findAgy(env: NodeJS.ProcessEnv = process.env, configured?: strin
 
 /** The environment agy runs with: pi's, without Deckhand's own variables. */
 export function agyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv { // env-read-ok: agy's environment is pi's, DECKHAND_* taken out
-	return Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith("DECKHAND_")));
+	return Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith("DECKHAND_") && !k.startsWith("PI_DESK_")));
 }
 
 /** Variables that pick agy's credential or profile, or change how it starts: never passed through (t3code removedEnvironmentKeys). */

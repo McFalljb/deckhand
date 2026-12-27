@@ -373,7 +373,7 @@ test("bounded-exhaustive pure contracts: versions, findAgy, initializeParams, an
 	assert.equal(findAgy({ PATH: binDir }, fakeIde), fakeIde);
 	assert.equal(findAgy({ PATH: binDir }, "relative/agy"), undefined, "relative path refused");
 	assert.equal(findAgy({ PATH: otherBin, DECKHAND_AGY_PATH: FAKE_AGY }), fakeAgy, "no env var picks binary");
-	assert.deepEqual(Object.keys(agyEnv({ DECKHAND_TOKEN: "t", DECKHAND_SOCKET: "s", HOME: "/h" })), ["HOME"]);
+	assert.deepEqual(Object.keys(agyEnv({ DECKHAND_TOKEN: "t", DECKHAND_SOCKET: "s", PI_DESK_CLI: "/old", HOME: "/h" })), ["HOME"]);
 	W.hit("findAgy");
 
 	// 1c. initializeParams & answerAgentRequest
@@ -928,6 +928,9 @@ test("extension without/with agy: /antigravity path/login/logout/remove/status, 
 	assert.equal(readlinkSync(path.join(lp, "GEMINI.md")), path.join(uGem, "GEMINI.md"));
 	assert.throws(() => lstatSync(path.join(lp, "AGENTS.md")));
 	assert.equal(dataRoot({ HOME: "/h" }, "darwin"), "/h/Library/Application Support/Deckhand/antigravity");
+	const legacyHome = makeDir("legacy-pidesk-home-");
+	mkdirSync(path.join(legacyHome, "Library", "Application Support", "pi-desk", "antigravity"), { recursive: true });
+	assert.equal(dataRoot({ HOME: legacyHome }, "darwin"), path.join(legacyHome, "Library", "Application Support", "Deckhand", "antigravity"));
 	assert.equal(dataRoot({ HOME: "/h" }, "linux"), "/h/.local/share/deckhand/antigravity");
 	assert.equal(dataRoot({ HOME: "/h", XDG_DATA_HOME: "/x" }, "linux"), "/h/.local/share/deckhand/antigravity");
 	assert.equal(dataRoot({ HOME: "/h", DECKHAND_ANTIGRAVITY_DIR: "/x/ag" }, "darwin"), "/h/Library/Application Support/Deckhand/antigravity");

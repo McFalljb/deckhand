@@ -1,7 +1,7 @@
 {
   "name": "deckhand",
   "version": "0.1.0",
-  "description": "Use Deckhand from a Deckhand Claude tab: its browser tabs, app tabs and the user's pending comments, through the deckhand command (no MCP server).",
+  "description": "Use Deckhand from a Deckhand Claude tab: CLI commands, deferred MCP tools (agents, waits, user questions, screenshots), and hooks.",
   "author": {
     "name": "Deckhand"
   },

@@ -16,8 +16,8 @@
 //   key in the shell never bills instead of the subscription. An API-key account's key comes from
 //   pi's own credential store (`/login antigravity-<name>`, a masked prompt; pi keeps it in
 //   auth.json, 0600, as every pi API key) and reaches agy only in its process environment.
-// - Where: <Deckhand's data dir>/antigravity (macOS `~/Library/Application Support/Deckhand`, or
-//   the older `pi-desk` when only that exists; Linux `~/.local/share/deckhand`, as the core).
+// - Where: <Deckhand's data dir>/antigravity (macOS `~/Library/Application Support/Deckhand`;
+//   Linux `~/.local/share/deckhand`, as the core).
 //   accounts.json there (0600) holds names, methods, GCP project/location, labels, approvals
 //   (`/antigravity approvals`: allow, the default, or ask), the folders of accounts used in
 //   place, agy's path when the user set one (`/antigravity path`) and the default account, never
@@ -95,9 +95,7 @@ export const usesBrowser = (a: Account) => a.method === "oauth-personal" || a.me
 export function dataRoot(env: NodeJS.ProcessEnv = process.env, platform = process.platform): string { // env-read-ok: dataRoot reads HOME only
 	const home = env.HOME || os.homedir(); // dataRoot(env) for tests; os.homedir() reads HOME too
 	if (platform === "darwin") {
-		const support = path.join(home, "Library", "Application Support");
-		const dh = path.join(support, "Deckhand"), old = path.join(support, "pi-desk");
-		return path.join(!fs.existsSync(dh) && fs.existsSync(old) ? old : dh, "antigravity");
+		return path.join(home, "Library", "Application Support", "Deckhand", "antigravity");
 	}
 	// as the core's data dir (src/core/platform.odin data_dir_under): never XDG_DATA_HOME
 	return path.join(home, ".local", "share", "deckhand", "antigravity");

@@ -3,7 +3,8 @@
 import { useEffect, useState } from "preact/hooks";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { Core } from "../../net/core.ts";
-import type { CommentRow, FileArg, SessionId, TabId } from "../../net/protocol.ts";
+import type { CommentRow, FileArg, RequestId, SessionId, TabId } from "../../net/protocol.ts";
+import type { Open } from "../../net/requests.ts";
 import { Badge, Button, Card, Empty, FIELD, Section } from "../../ui/kit.tsx";
 import type { DiffSide, LinePick } from "../../views/Diff.tsx";
 import { usePage, useShown } from "../app/context.ts";
@@ -27,6 +28,7 @@ export interface LineTarget {
   readonly side: DiffSide;
   readonly line: number;
   readonly hunk?: string;
+  readonly diffRev: number;
   readonly diffText: string;
 }
 
@@ -37,68 +39,67 @@ export interface CommentDraft {
   readonly path: string;
   readonly text: string;
   readonly target: LineTarget | null;
-  readonly waitingForLine: boolean;
   readonly sendingToken: number | null;
 }
 
 export interface ReviewWorkState {
   readonly gen: number;
-  readonly reviewedRoot: FileArg | null;
+  readonly openEpoch: number;
+  readonly openChanges: boolean;
   readonly commits: ReadonlyMap<FileArg, CommitDraft>;
   readonly comments: ReadonlyMap<string, CommentDraft>;
 }
 
-const emptyReview = (gen: number): ReviewWorkState => ({ gen, reviewedRoot: null, commits: new Map(), comments: new Map() });
+const emptyReview = (gen: number, openEpoch = 0): ReviewWorkState => ({
+  gen,
+  openEpoch,
+  openChanges: false,
+  commits: new Map(),
+  comments: new Map(),
+});
 const reviewStores = new WeakMap<Core, StoreApi<ReviewWorkState>>();
 let nextCommentToken = 1;
 
 export const commentDraftKey = (session: SessionId, tab: TabId, root: FileArg, path: string): string =>
   `${session}\0${tab}\0${root}\0${path}`;
 
-const hasChangesTabFor = (tabs: Readonly<Record<string, { readonly shows: { readonly kind: string; readonly root?: FileArg } } | undefined>> | undefined, root: FileArg): boolean =>
-  Object.values(tabs ?? {}).some((t) => t?.shows.kind === "changes" && t.shows.root === root);
+const openChangesIds = (open: ReadonlyMap<RequestId, Open>): string =>
+  [...open.values()].filter((it) => it.command === "changes.open").map((it) => it.id).sort().join(",");
 
-/** Per-core store for commit drafts (keyed by checkout root), reviewed Changes root, and session-scoped line-comment drafts. */
+/** Per-core store for commit drafts (keyed by checkout root), checkout-open transitions, and session-scoped line-comment drafts. */
 export function reviewWorkOf(core: Core): StoreApi<ReviewWorkState> {
   let store = reviewStores.get(core);
   if (store) return store;
-  store = createStore<ReviewWorkState>(() => emptyReview(0));
+  const initialOpen = openChangesIds(core.shown.getState().open);
+  store = createStore<ReviewWorkState>(() => ({ ...emptyReview(0), openChanges: initialOpen.length > 0 }));
   core.holdsUnsent(() => {
     const { commits, comments } = store!.getState();
     return [...commits.values()].some((d) => d.isSending || d.text.trim().length > 0) ||
       [...comments.values()].some((d) => d.sendingToken !== null || d.text.trim().length > 0);
   });
-  core.shown.subscribe(({ welcome, link, views }, before) => {
+  core.shown.subscribe(({ welcome, link, open }, before) => {
     const pairingEnded = (!welcome && before.welcome) || (link.is === "unpaired" && before.link.is !== "unpaired");
-    if (pairingEnded) return store!.setState((s) => emptyReview(s.gen + 1), true);
+    if (pairingEnded) return store!.setState((s) => emptyReview(s.gen + 1, s.openEpoch + 1), true);
+    const openIds = openChangesIds(open);
     const storeChanged = welcome && before.welcome && welcome.store_epoch !== before.welcome.store_epoch;
     if (storeChanged) {
-      const { gen, commits, comments } = store!.getState();
+      const { gen, openEpoch, commits, comments } = store!.getState();
       const nextCommits = new Map([...commits].map(([k, v]) => [k, { ...v, isSending: false }]));
       const nextComments = new Map([...comments].map(([k, v]) => [k, { ...v, sendingToken: null }]));
-      return store!.setState({ gen: gen + 1, reviewedRoot: null, commits: nextCommits, comments: nextComments }, true);
+      return store!.setState({
+        gen: gen + 1,
+        openEpoch: openEpoch + 1,
+        openChanges: openIds.length > 0,
+        commits: nextCommits,
+        comments: nextComments,
+      }, true);
     }
-    const { reviewedRoot } = store!.getState();
-    if (link.no !== before.link.no && reviewedRoot !== null) {
-      store!.setState({ reviewedRoot: null });
-      return;
-    }
-    if (reviewedRoot !== null && hasChangesTabFor(before.views.tabs, reviewedRoot) && !hasChangesTabFor(views.tabs, reviewedRoot)) {
-      store!.setState({ reviewedRoot: null });
+    if (openIds !== openChangesIds(before.open)) {
+      store!.setState((s) => ({ openEpoch: s.openEpoch + 1, openChanges: openIds.length > 0 }));
     }
   });
   reviewStores.set(core, store);
   return store;
-}
-
-/** Records which checkout root core's `file_tree` changes/selected/diff is currently supplying on this link. */
-export function setReviewedRoot(core: Core, root: FileArg | null, reqGen?: number, reqLink?: number): void {
-  const store = reviewWorkOf(core);
-  const shown = core.shown.getState();
-  if (reqGen !== undefined && store.getState().gen !== reqGen) return;
-  if (reqLink !== undefined && shown.link.no !== reqLink) return;
-  if (root !== null && (shown.welcome === null || shown.link.is === "unpaired")) return;
-  if (store.getState().reviewedRoot !== root) store.setState({ reviewedRoot: root });
 }
 
 export function setCommitDraft(core: Core, root: FileArg, draft: CommitDraft | null): void {
@@ -118,11 +119,11 @@ export function setCommentDraft(core: Core, key: string, draft: CommentDraft | n
 }
 
 /** Attaches a tapped diff line to the comment draft for `(session, tab, root, path)`. Ignored while a comment is being sent. */
-export function pickDiffLine(core: Core, session: SessionId, root: FileArg, tab: TabId, path: string, diffText: string, pick: LinePick): void {
+export function pickDiffLine(core: Core, session: SessionId, root: FileArg, tab: TabId, path: string, diffRev: number, diffText: string, pick: LinePick): void {
   const key = commentDraftKey(session, tab, root, path);
   const prev = reviewWorkOf(core).getState().comments.get(key);
   if (prev?.sendingToken != null) return;
-  const target: LineTarget = { session, root, tab, path, side: pick.side, line: pick.line, hunk: pick.hunk, diffText };
+  const target: LineTarget = { session, root, tab, path, side: pick.side, line: pick.line, hunk: pick.hunk, diffRev, diffText };
   setCommentDraft(core, key, {
     session,
     tab,
@@ -130,17 +131,17 @@ export function pickDiffLine(core: Core, session: SessionId, root: FileArg, tab:
     path,
     text: prev?.text ?? "",
     target,
-    waitingForLine: false,
     sendingToken: null,
   });
 }
 
-/** Line comment composer bound to `(session, tab, root, path, side, line, diffText)`. If the diff reloads, the draft waits until the user taps a line again. */
+/** Line comment composer bound to `(session, tab, root, path, diffRev, diffText)`. Target validity is derived from the current diff revision. */
 export function LineCommentBox(props: {
   readonly root: FileArg;
   readonly tab: TabId;
   readonly session: SessionId;
   readonly path: string;
+  readonly diffRev: number;
   readonly diffText: string;
   readonly onAdded: () => void;
 }) {
@@ -148,16 +149,6 @@ export function LineCommentBox(props: {
   const mayAdd = useMayEver(core, "comment.add");
   const key = commentDraftKey(props.session, props.tab, props.root, props.path);
   const draft = useStore(reviewWorkOf(core), (s) => s.comments.get(key));
-
-  // If the diff reloaded under an active line selection, preserve typed text (and any in-flight send token) and wait for a fresh line tap.
-  useEffect(() => {
-    if (!draft?.target || draft.target.diffText === props.diffText) return;
-    if (draft.text.trim() || draft.sendingToken !== null) {
-      setCommentDraft(core, key, { ...draft, target: null, waitingForLine: true });
-    } else {
-      setCommentDraft(core, key, null);
-    }
-  }, [core, key, draft, props.diffText]);
 
   if (!mayAdd || !draft) return null;
 
@@ -167,11 +158,13 @@ export function LineCommentBox(props: {
       draft.target.tab === props.tab &&
       draft.target.root === props.root &&
       draft.target.path === props.path &&
+      draft.target.diffRev === props.diffRev &&
       draft.target.diffText === props.diffText
     ? draft.target
     : null;
-  const waiting = draft.waitingForLine || (draft.target !== null && target === null);
   const trimmed = draft.text.trim();
+  if (!target && !trimmed && !isSending) return null;
+  const waiting = !target;
 
   const submit = async () => {
     if (!target || !trimmed || isSending) return;

@@ -68,7 +68,7 @@ export function Files() {
         <div class="flex flex-wrap items-center gap-1 border-b border-subtle px-1 pb-2">
           <Button intent="ghost" icon="back" label="Back to files" onClick={() => setPreview(null)} />
           <span class="min-w-0 flex-1 truncate text-md font-semibold">{relOf(ft.root, preview)}</span>
-          <Button key={JSON.stringify(["copy-preview", preview])} onClick={() => page.asks({ is: "copy", text: named(preview) })}>Copy path</Button>
+          <Button key={JSON.stringify(["copy-preview-rel", ft.root, preview])} onClick={() => page.asks({ is: "copy", text: relOf(ft.root, preview) })}>Copy relative path</Button>
           {mayOpen ? (
             <Press
               key={keyOf(["run", "file.open", { path: preview, ...(session ? { session } : {}) }])}

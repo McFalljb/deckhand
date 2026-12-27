@@ -221,27 +221,51 @@ test("Files: new file/folder, rename, duplicate, cut/copy/paste single-checkout 
     await hand.press("Create folder");
     assert.deepEqual(hand.last(), { type: "file.create_folder", path: `${ROOT_A}/sub` });
 
-    // Select a.ts -> Copy relative path and Copy path use this device's Copy sheet, NEVER file.copy_path.
+    // Select a.ts -> Copy relative path uses this device's Copy sheet, NEVER offers "Copy path" or sends file.copy_path.
     await hand.press("Select a.ts");
+    assert.equal(hand.buttons("Copy path").length, 0, "browser must not label a stripped handle as a full host path");
     await hand.press("Copy relative path");
     assert.equal(hand.field("Text to copy").value, "a.ts");
-    await hand.press("Close");
-    await hand.press("Copy path");
-    assert.equal(hand.field("Text to copy").value, "repo-a/a.ts");
     await hand.press("Close");
     assert.equal(hand.sent().some((c) => c.type === "file.copy_path"), false);
 
-    // When a full host path is present on a row, Copy path preserves the full host path verbatim.
-    const HOST_ROOT: FileArg = "/Users/alice/repo-host";
-    core.show({ file_tree: fileTree({ root: HOST_ROOT, tree: { rows: [row("a.ts", HOST_ROOT)], pages: 1, loading: false } }) });
+    // Handle-only bare checkout root (`@` + 32 hex digits) with nested & multiple file handles and preview action.
+    const BARE_ROOT: FileArg = `@${"2".repeat(32)}`;
+    const nestedApp = row("app.ts", `${BARE_ROOT}/src`, { depth: 1 });
+    const nestedUtil = row("util.ts", `${BARE_ROOT}/src/nested`, { depth: 2 });
+    core.show({
+      file_tree: fileTree({
+        root: BARE_ROOT,
+        tree: { rows: [nestedApp, nestedUtil], pages: 1, loading: false },
+      }),
+    });
     await hand.pass();
-    await hand.press("Select a.ts");
-    await hand.press("Copy path");
-    assert.equal(hand.field("Text to copy").value, "/Users/alice/repo-host/a.ts");
-    await hand.press("Close");
+    await hand.press("Select app.ts");
+    assert.equal(hand.buttons("Copy path").length, 0, "bare handle checkout must not offer Copy path");
     await hand.press("Copy relative path");
-    assert.equal(hand.field("Text to copy").value, "a.ts");
+    assert.equal(hand.field("Text to copy").value, "src/app.ts");
+    assert.doesNotMatch(hand.field("Text to copy").value, /@[0-9a-f]{32}/, "must never expose opaque handles");
     await hand.press("Close");
+
+    await hand.press("Select util.ts");
+    await hand.press("Copy relative path");
+    assert.equal(hand.field("Text to copy").value, "src/app.ts\nsrc/nested/util.ts");
+    assert.doesNotMatch(hand.field("Text to copy").value, /@[0-9a-f]{32}/);
+    await hand.press("Close");
+
+    // Preview action also offers Copy relative path (never Copy path or file.copy_path).
+    core.on("doc.open", () => ({ doc: "doc_55", rev: 1, line_end: "lf", readonly: false, serial: "1", oldest_base: 0, saved: 1, text: large("export const x = 1;\n") }));
+    core.on("doc.close", () => ({ closed: true }));
+    await hand.press("util.ts");
+    await hand.pass(50);
+    assert.equal(hand.buttons("Copy path").length, 0, "preview must not offer Copy path");
+    await hand.press("Copy relative path");
+    assert.equal(hand.field("Text to copy").value, "src/nested/util.ts");
+    assert.doesNotMatch(hand.field("Text to copy").value, /@[0-9a-f]{32}/);
+    await hand.press("Close");
+    await hand.press("Back to files");
+    assert.equal(hand.sent().some((c) => c.type === "file.copy_path"), false);
+
     core.show({ file_tree: fileTree() });
     await hand.pass();
     await hand.press("Select a.ts");
@@ -496,5 +520,52 @@ test("Files REGRESSION: switching root resets open create/rename prompts and dis
     await hand.pass();
     assert.equal(hand.sent().filter((c) => c.type === "file.open").length, opensBefore, "delayed Find reply from ROOT_A must never open A's file under ROOT_B");
     assert.doesNotMatch(hand.text, /secret-a\.ts/, "delayed Find reply from ROOT_A must not render under ROOT_B");
+  });
+});
+
+test("Files ACCEPTANCE: recovery comparison preserves expanded context across unrelated view updates and resets when comparison is replaced", async () => {
+  const middle = Array.from({ length: 10 }, (_, i) => `common line ${i + 1}`).join("\n");
+  const diskV1 = `first-disk\n${middle}\nlast-disk\n`;
+  const recV1 = `first-rec\n${middle}\nlast-rec\n`;
+  const diskV2 = `second-disk\n${middle}\nend-disk\n`;
+  const recV2 = `second-rec\n${middle}\nend-rec\n`;
+  let useSecond = false;
+  const rec: { [k: string]: RecoverableRow } = {
+    copy_1: { path: `${ROOT_A}/notes.md`, rev: 4, at: 1000, bytes: 240, diverged: true, missing: false, drawn: false },
+  };
+  await mountFiles({ file_tree: fileTree(), recoverable: rec }, async ({ core, hand }) => {
+    core.on("doc.recover", ({ action }) =>
+      action === "compare"
+        ? { text: large(useSecond ? recV2 : recV1), disk: large(useSecond ? diskV2 : diskV1), diverged: true }
+        : { doc: "doc_9" });
+
+    // 1. Open comparison -> unchanged middle lines are folded behind "Show N unchanged lines".
+    await hand.press("Compare");
+    assert.equal(hand.buttons(/^Show \d+ unchanged lines$/).length, 1);
+    assert.doesNotMatch(hand.text, /common line 5/);
+
+    // 2. Expand unchanged context -> hidden middle line becomes visible.
+    await hand.press(/^Show \d+ unchanged lines$/);
+    assert.match(hand.text, /common line 5/);
+    assert.equal(hand.buttons(/^Show \d+ unchanged lines$/).length, 0);
+
+    // 3. Publish an unrelated view update -> expanded unchanged lines MUST remain expanded!
+    core.show({
+      sessions: {
+        ...desk().sessions,
+        ses_1: { ...desk().sessions!.ses_1!, unsent_comments: 3 },
+      },
+      recoverable: { copy_1: { ...rec.copy_1 } },
+    });
+    await hand.pass();
+    assert.match(hand.text, /common line 5/, "unrelated view update must not collapse expanded recovery context");
+    assert.equal(hand.buttons(/^Show \d+ unchanged lines$/).length, 0);
+
+    // 4. Replace comparison with new texts -> fresh collapsed context!
+    useSecond = true;
+    await hand.press("Compare");
+    assert.match(hand.text, /second-rec/);
+    assert.equal(hand.buttons(/^Show \d+ unchanged lines$/).length, 1, "replaced comparison must start with fresh collapsed context");
+    assert.doesNotMatch(hand.text, /common line 5/);
   });
 });

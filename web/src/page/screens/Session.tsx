@@ -10,7 +10,7 @@ import { agentOf, canClose, hasUnsaved, isClosable, leader, machineName, tabsOf 
 import { useMayEver } from "../use.ts";
 import { Changes } from "./Changes.tsx";
 import { Dot, MarkBadge, May, nameOf, Press, tabName, wordOf } from "./look.tsx";
-import { ReviewQueue, reviewWorkOf, setReviewedRoot } from "./Review.tsx";
+import { ReviewQueue } from "./Review.tsx";
 
 const ICONS: { readonly [K in TabShows["kind"]]: IconName } = { shell: "terminal", agent: "now", doc: "file", changes: "changes", browser: "now", app: "now", atlas: "atlas" };
 const TabMark = ({ row }: { row: TabRow }) => (row.mark === "quiet" ? <Icon name={ICONS[row.shows.kind]} size={16} class="text-muted" /> : <Dot mark={row.mark} />);
@@ -75,14 +75,8 @@ function OpenChanges({ isSmall }: { isSmall?: boolean }) {
       icon="changes"
       {...(isSmall ? { intent: "ghost", label: "Changes" } : { children: "Changes" })}
       does={async () => {
-        const reqGen = reviewWorkOf(page.core).getState().gen;
-        const reqLink = page.core.shown.getState().link.no;
         const ended = await page.run("changes.open", { session });
-        if (ended.end === "ok") {
-          const shows = page.core.shown.getState().views.tabs?.[ended.reply.tab]?.shows;
-          if (shows?.kind === "changes") setReviewedRoot(page.core, shows.root, reqGen, reqLink);
-          if (page.core.can("tab.focus")) page.toSession(ended.reply.session, ended.reply.tab);
-        }
+        if (ended.end === "ok" && page.core.can("tab.focus")) page.toSession(ended.reply.session, ended.reply.tab);
       }}
     />
   );

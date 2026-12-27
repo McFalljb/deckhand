@@ -7,7 +7,8 @@ import type { ChangeRow, CommentRow, FileArg, FileTreeView, SessionId, TabId, Vi
 import { Core } from "../src/net/core.ts";
 import { large, LATER, refuse } from "./core.ts";
 import { at, desk, Hand } from "./desk.ts";
-import { FakeEvent, flush, loadBundle, withDom } from "./fakedom.ts";
+import { FakeEvent, flush, loadBundle, withDom, type Bundle } from "./fakedom.ts";
+import type { Browser } from "./browser.ts";
 import { TerminalsCore } from "./terminals.ts";
 
 const ROOT_A: FileArg = `@${"0".repeat(32)}/repo-a`;
@@ -61,9 +62,11 @@ const fileTree = (more: Partial<FileTreeView> = {}): FileTreeView => ({
 });
 
 async function mountChanges(
-  opts: { views?: Views; tab?: TabId; root?: FileArg; session?: SessionId; isPhone?: boolean },
+  opts: { views?: Views; tab?: TabId; root?: FileArg; session?: SessionId; isPhone?: boolean; init?: (core: TerminalsCore) => void },
   run: (ctx: {
     core: TerminalsCore;
+    browser: Browser;
+    bundle: Bundle;
     hand: Hand;
     page: Core;
     switchTab: (tab: TabId, root: FileArg, session?: SessionId) => Promise<void>;
@@ -73,6 +76,17 @@ async function mountChanges(
   const startTab = opts.tab ?? "tab_13";
   const startSession = opts.session ?? "ses_1";
   const core = new TerminalsCore({ views: { ...desk(), ...at(startSession, startTab), ...opts.views } });
+  let curTab = startTab;
+  let curRoot = opts.root ?? ROOT_A;
+  let curSession = startSession;
+  core.on("changes.list", ({ tab }) => ({
+    root: tab === curTab ? curRoot : ROOT_A,
+    loading: false,
+    files: opts.views?.file_tree?.changes ?? [],
+    truncated: false,
+    branch: curRoot === ROOT_A ? "main" : "feature",
+  }));
+  opts.init?.(core);
   const browser = core.browser();
   const page = new Core(browser);
   const parts = { Terminal: () => null, Document: () => null, gridOf: () => null, fontSize: () => 13, setFontSize: () => {} };
@@ -92,9 +106,6 @@ async function mountChanges(
       clearTimeout: (id: number) => { timers.get(id)?.(); timers.delete(id); },
     });
     const uiPage = new b.Page(page, parts);
-    let curTab = startTab;
-    let curRoot = opts.root ?? ROOT_A;
-    let curSession = startSession;
     const renderNow = () => {
       const Host = () => {
         b.useBrowser(uiPage);
@@ -118,7 +129,7 @@ async function mountChanges(
       renderNow();
       await hand.pass();
     };
-    await run({ core, hand, page, switchTab });
+    await run({ core, browser, bundle: b, hand, page, switchTab });
     b.render(null, root as unknown as Element);
     uiPage.dispose();
     await flush();
@@ -162,7 +173,7 @@ test("Changes: staged/unstaged/committed lists, j/k navigation, partly staged di
     await hand.pass();
     assert.match(hand.text, /TWO/);
     await hand.press(/^Unstage hunk/);
-    assert.deepEqual(hand.last(), { type: "changes.unstage", tab: "tab_13", file: { path: "partly.ts", state: "modified" }, hunk: "@@ -1,2 +1,2 @@" });
+    assert.deepEqual(hand.sent().filter((c) => c.type === "changes.unstage").at(-1), { type: "changes.unstage", tab: "tab_13", file: { path: "partly.ts", state: "modified" }, hunk: "@@ -1,2 +1,2 @@" });
 
     await hand.press("Unstaged");
     assert.deepEqual(hand.last(), { type: "changes.select", tab: "tab_13", change: { file: { path: "partly.ts", state: "modified" }, scope: "uncommitted", staged: false } });
@@ -175,7 +186,7 @@ test("Changes: staged/unstaged/committed lists, j/k navigation, partly staged di
     await hand.pass();
     assert.match(hand.text, /THREE/);
     await hand.press(/^Stage hunk/);
-    assert.deepEqual(hand.last(), { type: "changes.stage", tab: "tab_13", file: { path: "partly.ts", state: "modified" }, hunk: "@@ -1,2 +1,2 @@" });
+    assert.deepEqual(hand.sent().filter((c) => c.type === "changes.stage").at(-1), { type: "changes.stage", tab: "tab_13", file: { path: "partly.ts", state: "modified" }, hunk: "@@ -1,2 +1,2 @@" });
 
     // Open file passes the first-hunk line to file.open.
     const HUNK_DIFF = "diff --git a/partly.ts b/partly.ts\n--- a/partly.ts\n+++ b/partly.ts\n@@ -12,3 +14,3 @@\n ctx\n-old\n+new\n";
@@ -435,49 +446,55 @@ test("Changes REGRESSION: returning to checkout A after reviewing B never displa
   });
 
   // Scenario B: Checkout B mounted directly while file_tree.root === ROOT_A fetches via changes.list and MUST refresh after stage, unstage, and commit.
-  await mountChanges({ tab: "tab_19", root: ROOT_B, views: { file_tree: fileTree({ root: ROOT_B }) } }, async ({ core, hand }) => {
-    let stageState: "none" | "all" | "committed" = "none";
-    let listCalls = 0;
-    core.on("changes.list", () => {
-      listCalls++;
-      return {
-        root: ROOT_B,
-        loading: false,
-        files: stageState === "committed" ? [] : [change("b_file.ts", { staged: stageState })],
-        truncated: false,
-        branch: "feature",
-      };
-    });
-    core.on("changes.stage", () => ((stageState = "all"), {}));
-    core.on("changes.unstage", () => ((stageState = "none"), {}));
-    core.on("changes.commit", () => ((stageState = "committed"), {}));
+  let stageState: "none" | "all" | "committed" = "none";
+  let listCalls = 0;
+  await mountChanges(
+    {
+      tab: "tab_19",
+      root: ROOT_B,
+      views: { file_tree: fileTree({ root: ROOT_A }) },
+      init: (core) => {
+        core.on("changes.list", () => {
+          listCalls++;
+          return {
+            root: ROOT_B,
+            loading: false,
+            files: stageState === "committed" ? [] : [change("b_file.ts", { staged: stageState })],
+            truncated: false,
+            branch: "feature",
+          };
+        });
+      },
+    },
+    async ({ core, hand }) => {
+      core.on("changes.stage", () => ((stageState = "all"), {}));
+      core.on("changes.unstage", () => ((stageState = "none"), {}));
+      core.on("changes.commit", () => ((stageState = "committed"), {}));
 
-    // Switch file_tree.root to ROOT_A so tab_19 (ROOT_B) must fetch via changes.list.
-    core.show({ file_tree: fileTree({ root: ROOT_A }) });
-    await hand.pass();
-    assert.ok(listCalls >= 1);
-    assert.equal(hand.buttons("Stage b_file.ts").length, 1);
+      assert.ok(listCalls >= 1);
+      assert.equal(hand.buttons("Stage b_file.ts").length, 1);
 
-    // Stage -> refreshes B's fetched list to Staged!
-    const beforeStage = listCalls;
-    await hand.press("Stage b_file.ts");
-    assert.ok(listCalls > beforeStage, "staging on fetched checkout must re-run changes.list");
-    assert.equal(hand.buttons("Unstage b_file.ts").length, 1);
+      // Stage -> refreshes B's fetched list to Staged!
+      const beforeStage = listCalls;
+      await hand.press("Stage b_file.ts");
+      assert.ok(listCalls > beforeStage, "staging on fetched checkout must re-run changes.list");
+      assert.equal(hand.buttons("Unstage b_file.ts").length, 1);
 
-    // Unstage -> refreshes B's fetched list back to Unstaged!
-    const beforeUnstage = listCalls;
-    await hand.press("Unstage b_file.ts");
-    assert.ok(listCalls > beforeUnstage, "unstaging on fetched checkout must re-run changes.list");
-    assert.equal(hand.buttons("Stage b_file.ts").length, 1);
+      // Unstage -> refreshes B's fetched list back to Unstaged!
+      const beforeUnstage = listCalls;
+      await hand.press("Unstage b_file.ts");
+      assert.ok(listCalls > beforeUnstage, "unstaging on fetched checkout must re-run changes.list");
+      assert.equal(hand.buttons("Stage b_file.ts").length, 1);
 
-    // Re-stage then commit -> refreshes B's fetched list to empty!
-    await hand.press("Stage b_file.ts");
-    const beforeCommit = listCalls;
-    await hand.types("Commit message", "ship B");
-    await hand.press("Commit");
-    assert.ok(listCalls > beforeCommit, "committing on fetched checkout must re-run changes.list");
-    assert.match(hand.text, /No changes\./);
-  });
+      // Re-stage then commit -> refreshes B's fetched list to empty!
+      await hand.press("Stage b_file.ts");
+      const beforeCommit = listCalls;
+      await hand.types("Commit message", "ship B");
+      await hand.press("Commit");
+      assert.ok(listCalls > beforeCommit, "committing on fetched checkout must re-run changes.list");
+      assert.match(hand.text, /No changes\./);
+    },
+  );
 });
 
 test("Changes REGRESSION: replacing a diff between pointerdown and click invalidates interactive line and hunk buttons", async () => {
@@ -681,5 +698,246 @@ test("Phone Actions: pending-comment dot reflects unsent_comments and opens Revi
     });
     await hand.pass();
     assert.equal(hand.root.find((el) => el.getAttribute("aria-label") === "Pending comments"), null);
+  });
+});
+
+test("Changes ACCEPTANCE: lost changes.open replays after reconnect, returning to A never lets B's same-named rows/diff drive A, and notifications refresh without unrelated refetches", async () => {
+  const DIFF_A = "diff --git a/shared.ts b/shared.ts\n--- a/shared.ts\n+++ b/shared.ts\n@@ -1,1 +1,1 @@\n-old\n+FROM_CHECKOUT_A\n";
+  const DIFF_B = "diff --git a/shared.ts b/shared.ts\n--- a/shared.ts\n+++ b/shared.ts\n@@ -1,1 +1,1 @@\n-old\n+FROM_CHECKOUT_B\n";
+  const rowsA = [change("a_only.ts", { staged: "none" }), change("shared.ts", { staged: "none" })];
+  const rowsB = [change("b_only.ts", { staged: "none" }), change("shared.ts", { staged: "none" })];
+  let listCalls = 0;
+  let aRowsNow = [...rowsA];
+  await mountChanges(
+    {
+      views: { file_tree: fileTree({ root: ROOT_A, changes: rowsA }) },
+      init: (core) => {
+        core.on("changes.list", ({ tab }) => {
+          listCalls++;
+          return tab === "tab_19"
+            ? { root: ROOT_B, loading: false, files: rowsB, truncated: false, branch: "feature" }
+            : { root: ROOT_A, loading: false, files: aRowsNow, truncated: false, branch: "main" };
+        });
+      },
+    },
+    async ({ core, browser, hand, switchTab }) => {
+      let openRuns = 0;
+      core.on("changes.open", () => {
+        openRuns++;
+        // Core sets client's reviewed checkout (`chosen`) to B while file_tree.root stays ROOT_A.
+        core.show({
+          file_tree: fileTree({
+            root: ROOT_A,
+            changes: rowsB,
+            selected: { file: { path: "shared.ts", state: "modified" }, scope: "uncommitted", staged: false },
+            diff: { text: DIFF_B, loading: false },
+          }),
+        });
+        return { tab: "tab_19", session: "ses_1" };
+      });
+
+      // 1. Trigger B's changes.open and cut the link BEFORE receipt.
+      hand.button("feature").click();
+      browser.cut();
+      assert.equal(openRuns, 0, "changes.open must be lost before reaching core");
+
+      // 2. Reconnect -> core answers not_run to request.outcome -> Requests replays changes.open and succeeds!
+      await hand.pass(1100);
+      assert.equal(openRuns, 1, "lost changes.open must replay after reconnect");
+      assert.ok(core.heard.some((m) => m.type === "command" && m.command.type === "request.outcome"));
+
+      // 3. View B's tab, then return to A's tab while core's file_tree still carries B's rows & shared.ts diff (and file_tree.root === ROOT_A!).
+      await switchTab("tab_19", ROOT_B);
+      assert.match(hand.text, /b_only\.ts/);
+
+      await switchTab("tab_13", ROOT_A);
+      assert.match(hand.text, /a_only\.ts/);
+      assert.doesNotMatch(hand.text, /b_only\.ts/, "returning to A after replayed open must never show B's rows");
+      assert.doesNotMatch(hand.text, /FROM_CHECKOUT_B/, "returning to A must never show B's diff");
+
+      // 4. Selecting shared.ts on A must NOT consume B's same-named file_tree.selected/diff before A's changes.select confirms!
+      core.on("changes.select", () => LATER);
+      await hand.press(/^shared\.ts/);
+      const selReq = core.running("changes.select");
+      assert.doesNotMatch(hand.text, /FROM_CHECKOUT_B/, "unconfirmed selection on A must never show B's same-named diff");
+      assert.equal(hand.buttons(/^Stage hunk/).length, 0, "unconfirmed selection must not offer B's hunk actions");
+
+      // 5. Confirm A's selection with A's diff -> ONLY A's verified diff renders and drives A's actions.
+      core.show({
+        file_tree: fileTree({
+          root: ROOT_A,
+          changes: rowsA,
+          selected: { file: { path: "shared.ts", state: "modified" }, scope: "uncommitted", staged: false },
+          diff: { text: DIFF_A, loading: false },
+        }),
+      });
+      core.finish(selReq, {});
+      await hand.pass();
+      assert.match(hand.text, /FROM_CHECKOUT_A/);
+      assert.doesNotMatch(hand.text, /FROM_CHECKOUT_B/);
+
+      // 6. An outstanding checkout open invalidates confirmation and does not race a new selection.
+      core.on("changes.open", () => LATER);
+      await hand.press("feature");
+      const openReq = core.running("changes.open");
+      assert.doesNotMatch(hand.text, /FROM_CHECKOUT_A/, "starting checkout open must invalidate confirmed diff");
+      const selectsBefore = hand.sent().filter((c) => c.type === "changes.select").length;
+      await hand.press(/^a_only\.ts/);
+      assert.equal(hand.sent().filter((c) => c.type === "changes.select").length, selectsBefore, "outstanding changes.open must not race a new changes.select");
+      core.finish(openReq, { tab: "tab_19", session: "ses_1" });
+      await hand.pass();
+
+      // 7. Unrelated view update does NOT refetch changes.list; a changes notification DOES refresh it.
+      const callsBeforeUnrelated = listCalls;
+      core.show({ sessions: { ...desk().sessions, ses_1: { ...desk().sessions!.ses_1!, unsent_comments: 2 } } });
+      await hand.pass();
+      assert.equal(listCalls, callsBeforeUnrelated, "unrelated view updates must not refetch changes.list");
+
+      aRowsNow = [change("a_only.ts", { staged: "all" }), change("shared.ts", { staged: "none" })];
+      core.show({ file_tree: fileTree({ root: ROOT_A, changes: aRowsNow }) });
+      await hand.pass();
+      assert.ok(listCalls > callsBeforeUnrelated, "changes notification must trigger changes.list refresh");
+      assert.equal(hand.buttons("Unstage a_only.ts").length, 1);
+    },
+  );
+});
+
+test("Review ACCEPTANCE: diff refresh + comment.add completion before passive effects flush never wedges read-only, and A -> B -> A never reattaches", async () => {
+  await mountChanges(
+    {
+      views: {
+        file_tree: fileTree({
+          selected: { file: { path: "unstaged.ts", state: "modified" }, scope: "uncommitted", staged: false },
+          diff: { text: DIFF_ONE, loading: false },
+        }),
+      },
+    },
+    async ({ core, bundle, hand }) => {
+      core.on("comment.add", () => LATER);
+      await hand.press(/^unstaged\.ts/);
+      await hand.press("Comment on new line 2");
+      await hand.types("Line comment", "Edge case note");
+      await hand.press("Add comment");
+      const req1 = core.running("comment.add");
+      assert.equal(hand.field("Line comment").readOnly, true);
+
+      // Pause Preact's passive effect queue (simulating browser frame timing before passive effects flush).
+      const savedRaf = bundle.options.requestAnimationFrame;
+      const queuedEffects: Array<() => void> = [];
+      bundle.options.requestAnimationFrame = (cb: () => void) => { queuedEffects.push(cb); };
+      const flushEffects = () => {
+        while (queuedEffects.length) queuedEffects.shift()!();
+      };
+      try {
+        // 1. Diff refreshes to DIFF_TWO during pending comment.add, then comment.add FAILS before passive effects flush.
+        core.show({
+          file_tree: fileTree({
+            selected: { file: { path: "unstaged.ts", state: "modified" }, scope: "uncommitted", staged: false },
+            diff: { text: DIFF_TWO, loading: false },
+          }),
+        });
+        await hand.pass();
+        core.finish(req1, refuse("internal", "Failed before effect"));
+        await hand.pass();
+        flushEffects();
+        await hand.pass();
+
+        assert.equal(hand.field("Line comment").readOnly, false, "refusal before passive effects must preserve editable text (never stuck read-only)");
+        assert.equal(hand.field("Line comment").value, "Edge case note");
+        assert.match(hand.text, /Diff reloaded — tap a line/);
+        assert.equal(hand.button("Add comment").disabled, true);
+
+        // 2. Diff switches back to DIFF_ONE (A -> B -> A) -> invalidated target must NOT silently reattach!
+        core.show({
+          file_tree: fileTree({
+            selected: { file: { path: "unstaged.ts", state: "modified" }, scope: "uncommitted", staged: false },
+            diff: { text: DIFF_ONE, loading: false },
+          }),
+        });
+        await hand.pass();
+        flushEffects();
+        await hand.pass();
+
+        assert.match(hand.text, /Diff reloaded — tap a line/, "A -> B -> A must not silently reattach an invalidated target");
+        assert.equal(hand.button("Add comment").disabled, true, "Add comment must remain disabled until user retaps");
+
+        // 3. Retap on DIFF_ONE, submit comment.add, refresh to DIFF_TWO, then SUCCEED before passive effects flush -> draft removed cleanly!
+        await hand.press("Comment on new line 2");
+        assert.equal(hand.button("Add comment").disabled, false);
+        await hand.press("Add comment");
+        const req2 = core.running("comment.add");
+
+        core.show({
+          file_tree: fileTree({
+            selected: { file: { path: "unstaged.ts", state: "modified" }, scope: "uncommitted", staged: false },
+            diff: { text: DIFF_TWO, loading: false },
+          }),
+        });
+        await hand.pass();
+        core.finish(req2, { comment: "com_100" });
+        await hand.pass();
+        flushEffects();
+        await hand.pass();
+
+        assert.equal(hand.buttons("Add comment").length, 0, "success before passive effects must cleanly remove draft");
+      } finally {
+        bundle.options.requestAnimationFrame = savedRaf;
+        flushEffects();
+      }
+    },
+  );
+});
+
+test("Changes ACCEPTANCE: Open file is disabled before selection confirmation and during diff loading, then opens first changed line once ready", async () => {
+  const HUNK_DIFF = "diff --git a/unstaged.ts b/unstaged.ts\n--- a/unstaged.ts\n+++ b/unstaged.ts\n@@ -12,3 +14,3 @@\n ctx\n-old\n+new\n";
+  await mountChanges({ views: { file_tree: fileTree() } }, async ({ core, hand }) => {
+    core.on("changes.select", () => LATER);
+    core.on("file.open", () => ({ tab: "tab_88", session: "ses_1" }));
+
+    // 1. Select unstaged.ts -> before selection confirmation, Open file is disabled and sends zero file.open.
+    await hand.press(/^unstaged\.ts/);
+    const selReq = core.running("changes.select");
+    assert.equal(hand.button("Open file").disabled, true, "Open file must be disabled before selection confirmation");
+    await hand.press("Open file");
+    assert.equal(hand.sent().filter((c) => c.type === "file.open").length, 0, "must send zero file.open before confirmation");
+
+    // 2. Selection confirms with diff still loading -> Open file stays disabled and sends zero file.open.
+    core.show({
+      file_tree: fileTree({
+        selected: { file: { path: "unstaged.ts", state: "modified" }, scope: "uncommitted", staged: false },
+        diff: { text: "", loading: true },
+      }),
+    });
+    core.finish(selReq, {});
+    await hand.pass();
+    assert.equal(hand.button("Open file").disabled, true, "Open file must be disabled while diff is loading");
+    await hand.press("Open file");
+    assert.equal(hand.sent().filter((c) => c.type === "file.open").length, 0, "must send zero file.open while loading");
+
+    // 3. Diff completes -> Open file enables and sends exactly one file.open with the first changed line (15).
+    core.show({
+      file_tree: fileTree({
+        selected: { file: { path: "unstaged.ts", state: "modified" }, scope: "uncommitted", staged: false },
+        diff: { text: HUNK_DIFF, loading: false },
+      }),
+    });
+    await hand.pass();
+    assert.equal(hand.button("Open file").disabled, false);
+    await hand.press("Open file");
+    assert.deepEqual(hand.sent().filter((c) => c.type === "file.open"), [
+      { type: "file.open", path: `${ROOT_A}/unstaged.ts`, session: "ses_1", line: 15 },
+    ]);
+
+    // 4. Legitimate terminal no-hunk diff (e.g. mode-only / empty diff, loading: false) still enables Open file without line.
+    core.show({
+      file_tree: fileTree({
+        selected: { file: { path: "unstaged.ts", state: "modified" }, scope: "uncommitted", staged: false },
+        diff: { text: "", loading: false },
+      }),
+    });
+    await hand.pass();
+    assert.equal(hand.button("Open file").disabled, false);
+    await hand.press("Open file");
+    assert.deepEqual(hand.last(), { type: "file.open", path: `${ROOT_A}/unstaged.ts`, session: "ses_1" });
   });
 });

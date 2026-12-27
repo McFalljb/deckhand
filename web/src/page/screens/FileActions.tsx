@@ -7,10 +7,9 @@ import type { Core } from "../../net/core.ts";
 import { textOf } from "../../net/frames.ts";
 import type { FileArg, FileRow, FileRows, RecoverableRow, SessionId, TrashedFile } from "../../net/protocol.ts";
 import { Badge, Button, Card, FIELD, Section } from "../../ui/kit.tsx";
-import { DiffView } from "../../views/Diff.tsx";
 import { usePage, useViews } from "../app/context.ts";
-import { lineDifference } from "../doc/difference.ts";
-import { shown, taken } from "../doc/text.ts";
+import { TwoTexts } from "../doc/Disk.tsx";
+import { taken } from "../doc/text.ts";
 import { keyOf } from "../store/page.ts";
 import { useMayEver, useStore } from "../use.ts";
 import { named, words } from "../words.ts";
@@ -60,8 +59,11 @@ export const parentOf = (path: FileArg, root: FileArg): FileArg => {
   return cut > root.length ? path.slice(0, cut) : root;
 };
 export const relOf = (root: FileArg, path: FileArg): string => {
+  if (path === root) return ".";
   const prefix = `${root.replace(/\/+$/, "")}/`;
-  return path.startsWith(prefix) ? path.slice(prefix.length) : named(path);
+  if (path.startsWith(prefix)) return path.slice(prefix.length);
+  const stripped = named(path).replace(/^@[0-9a-f]{32}$/, "");
+  return stripped || ".";
 };
 export const isSafeName = (name: string): boolean => {
   const t = name.trim();
@@ -264,9 +266,9 @@ export function FileActionBar(props: {
     else if (okCount > 0) page.says(`Restored ${okCount} ${okCount === 1 ? "item" : "items"}.`);
   };
 
-  const copyPaths = (relative: boolean) => {
+  const copyRelativePaths = () => {
     if (!chosen.length) return;
-    const text = chosen.map((p) => (relative ? relOf(props.root, p) : named(p))).join("\n");
+    const text = chosen.map((p) => relOf(props.root, p)).join("\n");
     page.asks({ is: "copy", text });
   };
 
@@ -294,8 +296,7 @@ export function FileActionBar(props: {
           {mayMove ? <Button key={JSON.stringify(["cut", props.root, chosen])} onClick={() => (work.setState((s) => ({ ...s, nextId: s.nextId + 1, clipboard: { id: s.nextId, mode: "cut", root: props.root, paths: [...chosen] } })), page.says(`Cut ${chosen.length} ${chosen.length === 1 ? "item" : "items"}.`))}>Cut</Button> : null}
           {mayCopy ? <Button key={JSON.stringify(["copy", props.root, chosen])} onClick={() => (work.setState((s) => ({ ...s, nextId: s.nextId + 1, clipboard: { id: s.nextId, mode: "copy", root: props.root, paths: [...chosen] } })), page.says(`Copied ${chosen.length} ${chosen.length === 1 ? "item" : "items"}.`))}>Copy</Button> : null}
           {mayCopy ? <Press key={keyOf(["run", "file.copy", { from: chosen[0], to: chosen[0], unique: true }]) + JSON.stringify(chosen)} command="file.copy" does={doDuplicate}>Duplicate</Press> : null}
-          <Button key={JSON.stringify(["copy-path", chosen])} onClick={() => copyPaths(false)}>Copy path</Button>
-          <Button key={JSON.stringify(["copy-rel", props.root, chosen])} onClick={() => copyPaths(true)}>Copy relative path</Button>
+          <Button key={JSON.stringify(["copy-rel", props.root, chosen])} onClick={copyRelativePaths}>Copy relative path</Button>
           {mayTrash ? <Press key={keyOf(["run", "file.trash", { paths: chosen }])} command="file.trash" intent="danger" does={doTrash}>Trash</Press> : null}
         </div>
       ) : null}
@@ -375,7 +376,7 @@ export function Recoverable() {
                   <span class="text-sm text-secondary">Disk (−) and recovery copy (+)</span>
                   <Button onClick={() => setCompared(null)}>Close compare</Button>
                 </div>
-                <DiffView files={[{ path: named(row.path), lines: lineDifference(shown(compared.disk), shown(compared.text)).lines }]} />
+                <TwoTexts one={compared.disk} two={compared.text} path={row.path} />
               </div>
             ) : null}
           </Card>

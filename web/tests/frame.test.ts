@@ -284,6 +284,10 @@ test("a terminal's link, text to copy and text to select stand in a sheet; what 
 const FC_ROOT = `@${"0".repeat(32)}/w`;
 const FC_ROOT_B = `@${"1".repeat(32)}/w2`;
 const FC_DIFF = "diff --git a/u.ts b/u.ts\n--- a/u.ts\n+++ b/u.ts\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n";
+const FC_CHANGES = [
+  { file: { path: "s.ts", state: "modified" as const }, scope: "uncommitted" as const, staged: "all" as const, binary: false, credential: false, added: 1, removed: 0 },
+  { file: { path: "u.ts", state: "modified" as const }, scope: "uncommitted" as const, staged: "none" as const, binary: false, credential: false, added: 1, removed: 1 },
+];
 const fcTree = (more: object = {}): Views => ({
   file_tree: {
     root: FC_ROOT,
@@ -303,10 +307,7 @@ const fcTree = (more: object = {}): Views => ({
       pages: 2,
       loading: false,
     },
-    changes: [
-      { file: { path: "s.ts", state: "modified" }, scope: "uncommitted", staged: "all", binary: false, credential: false, added: 1, removed: 0 },
-      { file: { path: "u.ts", state: "modified" }, scope: "uncommitted", staged: "none", binary: false, credential: false, added: 1, removed: 1 },
-    ],
+    changes: FC_CHANGES,
     loading: false,
     outline: [],
     selected: { file: { path: "u.ts", state: "modified" }, scope: "uncommitted", staged: false },
@@ -317,7 +318,7 @@ const fcTree = (more: object = {}): Views => ({
 });
 const fcHandlers = (core: OnScreen["core"]) => {
   core.on("changes.open", () => ({ tab: "tab_13", session: "ses_1" }));
-  core.on("changes.list", () => ({ root: FC_ROOT, loading: false, files: [], truncated: false }));
+  core.on("changes.list", () => ({ root: FC_ROOT, loading: false, files: FC_CHANGES, truncated: false, branch: "main" }));
   core.on("file.find", ({ root }) => ({ root: root ?? FC_ROOT, paths: ["a.ts"], more: 0, loading: false }));
   core.on("file.create", ({ path }) => ({ path }));
   core.on("file.create_folder", ({ path }) => ({ path }));

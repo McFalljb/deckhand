@@ -2,7 +2,7 @@
 // stage/unstage, per-checkout commit drafts, checkout switching, line comments, and Review Queue.
 // `changes.discard` is intentionally not built for browsers.
 
-import { useEffect, useLayoutEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Core } from "../../net/core.ts";
 import type { ChangeRow, ChangesListReply, FileArg, GitState, SelectedChange, SessionId, TabId } from "../../net/protocol.ts";
 import { Badge, Button, Chip, cx, Empty, FIELD, Row, Section, type Tone } from "../../ui/kit.tsx";
@@ -16,7 +16,7 @@ import { useCan, useMayEver, useStore } from "../use.ts";
 import { named, words } from "../words.ts";
 import { joinPath } from "./FileActions.tsx";
 import { Press } from "./look.tsx";
-import { commentDraftKey, LineCommentBox, pickDiffLine, ReviewQueue, reviewWorkOf, setCommitDraft, setReviewedRoot, type CommitDraft } from "./Review.tsx";
+import { commentDraftKey, LineCommentBox, pickDiffLine, ReviewQueue, reviewWorkOf, setCommitDraft, type CommitDraft } from "./Review.tsx";
 
 const STATUS: { readonly [G in GitState]: readonly [string, Tone] } = {
   clean: ["Clean", "plain"],
@@ -42,11 +42,25 @@ const countOf = (n: number | undefined, sign: string) => (n && n > 0 ? `${sign}$
 
 const LIST_TRIES = 10;
 const LIST_POLL_MS = 400;
+let nextDiffRev = 1;
+
+type SelectionStatus = "requesting" | "confirmed" | "failed" | "none";
+interface LocalSelection {
+  readonly seq: number;
+  readonly tab: TabId;
+  readonly root: FileArg;
+  readonly key: string;
+  readonly link: number;
+  readonly openEpoch: number;
+  readonly status: SelectionStatus;
+}
 
 export function Changes(props: { readonly tab: TabId; readonly root: FileArg; readonly session: SessionId }) {
   const page = usePage(), { core } = page;
   const isPhone = useUi((s) => s.isPhone);
-  const linkNo = useShown((s) => s.link.no);
+  const link = useShown((s) => s.link);
+  const linkNo = link.no;
+  const isLive = link.is === "live";
   const ft = useViews((views) => views.file_tree);
   const unsentComments = useViews((views) => views.sessions?.[props.session]?.unsent_comments ?? 0);
 
@@ -60,10 +74,14 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
   const mayListComments = useMayEver(core, "comment.list");
   const canListChanges = useCan(core, "changes.list");
 
-  const reviewedRoot = useStore(reviewWorkOf(core), (s) => s.reviewedRoot);
-  // Core's `file_tree` changes/selected/diff belong to the client's reviewed checkout (`chosen`) when one is set,
-  // independent of `file_tree.root`; only before any `changes.open`/`changes.select` does core fall back to `file_tree.root`.
-  const useView = ft !== undefined && (reviewedRoot !== null ? reviewedRoot === props.root : ft.root === props.root);
+  const openEpoch = useStore(reviewWorkOf(core), (s) => s.openEpoch);
+  const openChanges = useStore(reviewWorkOf(core), (s) => s.openChanges);
+
+  // Changes-only view signal: refreshes `changes.list` when core publishes updated changes, without refetching on unrelated view updates.
+  const changesSignal = useMemo(
+    () => (ft ? JSON.stringify([ft.changes, ft.loading, ft.problem, ft.default_branch]) : ""),
+    [ft],
+  );
   const [listTick, setListTick] = useState(0);
   const [fetched, setFetched] = useState<{ readonly tab: TabId; readonly root: FileArg; readonly loading: boolean; readonly reply: ChangesListReply | null; readonly error: string | null }>({
     tab: props.tab,
@@ -73,18 +91,24 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
     error: null,
   });
 
-  // When core's `file_tree` is supplying another checkout's changes, read this tab's own checkout via `changes.list`.
+  // Authoritative actionable rows for EVERY checkout come from `changes.list({ tab })`, verified against the mounted tab/root.
   useEffect(() => {
-    if (useView || !canListChanges) return;
+    if (!canListChanges) return;
     let dead = false;
     let timer: number | undefined;
     const poll = async (tries: number) => {
       setFetched((cur) => (cur.tab === props.tab && cur.root === props.root
         ? { ...cur, loading: true, error: null }
         : { tab: props.tab, root: props.root, loading: true, reply: null, error: null }));
-      const ended = await core.run("changes.list", { tab: props.tab });
+      const ended = await core.run("changes.list", { tab: props.tab }, { link: linkNo });
       if (dead) return;
-      if (ended.end !== "ok") return setFetched({ tab: props.tab, root: props.root, loading: false, reply: null, error: words(ended) ?? "Couldn't read changes." });
+      if (ended.end !== "ok") {
+        if (ended.end === "not_run" && (ended.why === "link_lost" || ended.why === "offline")) return;
+        return setFetched({ tab: props.tab, root: props.root, loading: false, reply: null, error: words(ended) ?? "Couldn't read changes." });
+      }
+      if (ended.reply.root !== props.root) {
+        return setFetched({ tab: props.tab, root: props.root, loading: false, reply: null, error: null });
+      }
       setFetched({ tab: props.tab, root: props.root, loading: ended.reply.loading, reply: ended.reply, error: null });
       if (ended.reply.loading && tries > 0) timer = window.setTimeout(() => void poll(tries - 1), LIST_POLL_MS);
     };
@@ -93,16 +117,16 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
       dead = true;
       window.clearTimeout(timer);
     };
-  }, [core, props.tab, props.root, useView, canListChanges, linkNo, listTick]);
+  }, [core, props.tab, props.root, canListChanges, linkNo, listTick, changesSignal]);
 
   const validFetched = fetched.tab === props.tab && fetched.root === props.root ? fetched : null;
   const fetchedReply = validFetched?.reply && validFetched.reply.root === props.root ? validFetched.reply : null;
-  const hasData = useView ? true : fetchedReply !== null;
-  const files = useView ? ft.changes : (fetchedReply?.files ?? []);
-  const loading = useView ? ft.loading : (validFetched?.loading ?? false);
-  const problem = useView ? ft.problem : (validFetched?.error ?? fetchedReply?.problem);
+  const hasData = fetchedReply !== null;
+  const files = fetchedReply?.files ?? [];
+  const loading = validFetched?.loading ?? false;
+  const problem = validFetched?.error ?? fetchedReply?.problem;
   const checkouts = ft?.checkouts ?? [];
-  const branch = (useView ? checkouts.find((c) => c.path === props.root)?.git?.branch : fetchedReply?.branch) ?? checkouts.find((c) => c.path === props.root)?.git?.branch;
+  const branch = fetchedReply?.branch ?? checkouts.find((c) => c.path === props.root)?.git?.branch;
   const refreshList = () => setListTick((n) => n + 1);
   const runMutation = async <T extends { readonly end: string }>(work: () => Promise<T>): Promise<T> => {
     const ended = await work();
@@ -115,28 +139,70 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
   const committedEntries = useMemo<ChangeEntry[]>(() => files.filter((r) => r.scope === "committed").map((row) => ({ row, staged: false })), [files]);
   const allEntries = useMemo(() => [...stagedEntries, ...unstagedEntries, ...committedEntries], [stagedEntries, unstagedEntries, committedEntries]);
 
-  const [pickedKey, setPickedKey] = useState("");
+  const [selection, setSelection] = useState<LocalSelection | null>(null);
   const [showQueue, setShowQueue] = useState(false);
   const [reviewRefresh, setReviewRefresh] = useState(0);
+  const selectSeqRef = useRef(0);
+  const placeRef = useRef({ tab: props.tab, root: props.root });
+  placeRef.current = { tab: props.tab, root: props.root };
 
   useEffect(() => {
-    setPickedKey("");
+    selectSeqRef.current++;
+    setSelection(null);
     setShowQueue(false);
   }, [props.tab, props.root]);
 
+  const activeSelection = selection && selection.tab === props.tab && selection.root === props.root ? selection : null;
+  const pickedKey = activeSelection?.key ?? "";
   const picked = allEntries.find((e) => entryKey(e) === pickedKey) ?? null;
 
+  const isCurrentSelection = activeSelection !== null
+    && isLive
+    && activeSelection.link === linkNo
+    && activeSelection.openEpoch === openEpoch
+    && !openChanges;
+  const detailStatus: SelectionStatus | "stale" = !activeSelection
+    ? "none"
+    : !isCurrentSelection
+      ? (activeSelection.status === "none" ? "none" : "stale")
+      : activeSelection.status;
+  const selectionConfirmed = detailStatus === "confirmed";
+
   const selectEntry = (entry: ChangeEntry) => {
-    setPickedKey(entryKey(entry));
-    if (core.can("changes.select")) {
-      const change: SelectedChange = { file: entry.row.file, scope: entry.row.scope, staged: entry.staged };
-      const targetRoot = props.root;
-      const reqGen = reviewWorkOf(core).getState().gen;
-      const reqLink = core.shown.getState().link.no;
-      void page.run("changes.select", { tab: props.tab, change }).then((ended) => {
-        if (ended.end === "ok") setReviewedRoot(core, targetRoot, reqGen, reqLink);
-      });
+    const reviewState = reviewWorkOf(core).getState();
+    // Prevent an outstanding checkout open from racing a new selection.
+    if (reviewState.openChanges) return;
+    const key = entryKey(entry);
+    const seq = ++selectSeqRef.current;
+    const reqTab = props.tab;
+    const reqRoot = props.root;
+    const reqLink = core.shown.getState().link.no;
+    const reqOpenEpoch = reviewState.openEpoch;
+    if (!core.can("changes.select")) {
+      setSelection({ seq, tab: reqTab, root: reqRoot, key, link: reqLink, openEpoch: reqOpenEpoch, status: "none" });
+      return;
     }
+    setSelection({ seq, tab: reqTab, root: reqRoot, key, link: reqLink, openEpoch: reqOpenEpoch, status: "requesting" });
+    const change: SelectedChange = { file: entry.row.file, scope: entry.row.scope, staged: entry.staged };
+    void core.run("changes.select", { tab: reqTab, change }, { link: reqLink }).then((ended) => {
+      if (selectSeqRef.current !== seq) return;
+      if (placeRef.current.tab !== reqTab || placeRef.current.root !== reqRoot) return;
+      const nowShown = core.shown.getState();
+      const nowReview = reviewWorkOf(core).getState();
+      const stillValid = nowShown.link.is === "live"
+        && nowShown.link.no === reqLink
+        && nowReview.openEpoch === reqOpenEpoch
+        && !nowReview.openChanges;
+      if (ended.end === "ok" && stillValid) {
+        setSelection((cur) => (cur?.seq === seq ? { ...cur, status: "confirmed" } : cur));
+      } else {
+        if (ended.end === "refused" || ended.end === "unknown") {
+          const msg = words(ended);
+          if (msg) page.says(msg, true);
+        }
+        setSelection((cur) => (cur?.seq === seq ? { ...cur, status: "failed" } : cur));
+      }
+    });
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -153,14 +219,10 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
   };
 
   const switchCheckout = async (path: FileArg) => {
-    const reqGen = reviewWorkOf(core).getState().gen;
-    const reqLink = core.shown.getState().link.no;
+    selectSeqRef.current++;
+    setSelection(null);
     const ended = await page.run("changes.open", { session: props.session, path });
-    if (ended.end === "ok") {
-      const shows = core.shown.getState().views.tabs?.[ended.reply.tab]?.shows;
-      setReviewedRoot(core, shows?.kind === "changes" ? shows.root : path, reqGen, reqLink);
-      if (core.can("tab.focus")) page.toSession(ended.reply.session, ended.reply.tab);
-    }
+    if (ended.end === "ok" && core.can("tab.focus")) page.toSession(ended.reply.session, ended.reply.tab);
   };
 
   const renderSection = (title: string, entries: readonly ChangeEntry[]) => {
@@ -220,14 +282,15 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
       root={props.root}
       session={props.session}
       entry={picked}
-      selected={useView ? ft?.selected : undefined}
-      diff={useView ? ft?.diff : undefined}
+      selectionStatus={detailStatus}
+      selected={selectionConfirmed ? ft?.selected : undefined}
+      diff={selectionConfirmed ? ft?.diff : undefined}
       mayStage={mayStage}
       mayUnstage={mayUnstage}
       mayOpenFile={mayOpenFile}
       mayComment={mayComment}
       onSwitchSide={(staged) => selectEntry({ row: picked.row, staged })}
-      onBack={() => setPickedKey("")}
+      onBack={() => { selectSeqRef.current++; setSelection(null); }}
       onMutated={refreshList}
       onCommentAdded={() => setReviewRefresh((n) => n + 1)}
     />
@@ -344,6 +407,7 @@ function ChangeDetail(props: {
   readonly root: FileArg;
   readonly session: SessionId;
   readonly entry: ChangeEntry;
+  readonly selectionStatus: SelectionStatus | "stale";
   readonly selected: SelectedChange | undefined;
   readonly diff: { readonly text: string; readonly loading: boolean; readonly note?: string } | undefined;
   readonly mayStage: boolean;
@@ -359,19 +423,36 @@ function ChangeDetail(props: {
   const isDeleted = row.file.state === "deleted";
   // Only an untracked file may show its disk text in place of a missing diff (never staged, added, modified, or committed).
   const isUntrackedOnly = row.file.state === "untracked" && row.staged === "none" && row.scope === "uncommitted";
-  const isSelected = sameSelected(props.selected, props.entry);
+  const isSelectableText = !row.binary && !row.credential && !isDeleted && !isUntrackedOnly;
+  const isSelected = props.selectionStatus === "confirmed" && sameSelected(props.selected, props.entry);
+  const isDiffPending = isSelectableText && (
+    props.selectionStatus === "requesting" || props.selectionStatus === "stale" || (isSelected && Boolean(props.diff?.loading))
+  );
+  // Single ready diff derived from confirmed selection, matching entry/side, and completed loading.
+  const readyDiff = !isDeleted && !row.binary && !row.credential && isSelected && props.diff && !props.diff.loading
+    ? props.diff
+    : null;
+
+  const diffRevRef = useRef<{ readonly ready: boolean; readonly text: string; readonly rev: number }>({ ready: false, text: "", rev: 0 });
+  if (!readyDiff) {
+    if (diffRevRef.current.ready) diffRevRef.current = { ready: false, text: "", rev: diffRevRef.current.rev };
+  } else if (!diffRevRef.current.ready || diffRevRef.current.text !== readyDiff.text) {
+    diffRevRef.current = { ready: true, text: readyDiff.text, rev: nextDiffRev++ };
+  }
+  const diffRev = diffRevRef.current.rev;
+
   const filePath = joinPath(props.root, row.file.path);
-  const openLine = isSelected && props.diff && !props.diff.loading ? firstHunkLine(props.diff.text) : undefined;
-  const openArgs = { path: filePath, session: props.session, ...(openLine ? { line: openLine } : {}) };
+  const openLine = readyDiff ? firstHunkLine(readyDiff.text) : undefined;
+  const openArgs = isDiffPending ? null : { path: filePath, session: props.session, ...(openLine ? { line: openLine } : {}) };
 
   const commentKey = commentDraftKey(props.session, props.tab, props.root, row.file.path);
   const pickedLine = useStore(reviewWorkOf(core), (s) => {
     const t = s.comments.get(commentKey)?.target;
-    return t && t.diffText === (props.diff?.text ?? "") ? { side: t.side, line: t.line } : null;
+    return readyDiff && t && t.diffRev === diffRev && t.diffText === readyDiff.text ? { side: t.side, line: t.line } : null;
   });
 
-  const onLine = props.mayComment && isSelected && props.diff
-    ? (pick: LinePick) => pickDiffLine(core, props.session, props.root, props.tab, row.file.path, props.diff!.text, pick)
+  const onLine = props.mayComment && readyDiff
+    ? (pick: LinePick) => pickDiffLine(core, props.session, props.root, props.tab, row.file.path, diffRev, readyDiff.text, pick)
     : undefined;
 
   const runMut = async <T extends { readonly end: string }>(work: () => Promise<T>): Promise<T> => {
@@ -425,9 +506,10 @@ function ChangeDetail(props: {
         ) : null}
         {!isDeleted && props.mayOpenFile ? (
           <Press
-            key={keyOf(["run", "file.open", openArgs])}
+            key={openArgs ? keyOf(["run", "file.open", openArgs]) : "file.open:pending"}
             command="file.open"
-            does={() => page.run("file.open", openArgs)}
+            disabled={!openArgs}
+            does={async () => { if (openArgs) await page.run("file.open", openArgs); }}
           >
             Open file
           </Press>
@@ -435,16 +517,16 @@ function ChangeDetail(props: {
       </div>
 
       <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2">
-        {isSelected && props.diff && !props.diff.loading ? (
-          <LineCommentBox root={props.root} tab={props.tab} session={props.session} path={row.file.path} diffText={props.diff.text} onAdded={props.onCommentAdded} />
+        {readyDiff ? (
+          <LineCommentBox root={props.root} tab={props.tab} session={props.session} path={row.file.path} diffRev={diffRev} diffText={readyDiff.text} onAdded={props.onCommentAdded} />
         ) : null}
         {row.binary ? <Empty>A binary file: there is no text to compare.</Empty>
           : row.credential ? <Empty>Credential file: hidden in a browser.</Empty>
-          : isSelected && props.diff?.loading ? <Empty>Reading the diff…</Empty>
-          : isSelected && props.diff !== undefined ? (
+          : isDiffPending ? <Empty>{props.selectionStatus === "stale" ? "Select this file again to load its diff." : "Reading the diff…"}</Empty>
+          : readyDiff ? (
             <>
-              {props.diff.note ? <Empty>{props.diff.note}</Empty> : null}
-              <DiffView text={props.diff.text} onLine={onLine} picked={pickedLine} hunkAction={hunkAction} />
+              {readyDiff.note ? <Empty>{readyDiff.note}</Empty> : null}
+              <DiffView text={readyDiff.text} revision={`${diffRev}`} onLine={onLine} picked={pickedLine} hunkAction={hunkAction} />
             </>
           )
           : isUntrackedOnly ? <UntrackedDiff core={core} path={filePath} name={row.file.path} />

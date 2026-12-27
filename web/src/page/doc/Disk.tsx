@@ -89,7 +89,7 @@ function Beside({ file, other, children }: { file: Document; other: Other; child
     </>
   );
 }
-function TwoTexts({ one, two, path }: { one: string; two: string; path: string }) {
+export function TwoTexts({ one, two, path }: { one: string; two: string; path: string }) {
   const { lines, isCut } = useMemo(() => lineDifference(shown(one), shown(two)), [one, two]), files = useMemo(() => [{ path: named(path), lines }], [path, lines]);
   return (
     <>

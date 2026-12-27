@@ -200,6 +200,16 @@ ALLOWED: dict[str, str] = {
     "set_split": "pane.resize.",
     "show_file": "file.open.",
     "show_no_session": "session.show_none.",
+    "job_delete": "job.trash.",
+    "job_open": "job.open.",
+    "job_owner_reassign": "job.set_owner.",
+    "job_run_now": "job.run.",
+    "job_runs": "job.runs.",
+    "job_set_enabled": "job.set_enabled.",
+    "job_stop": "job.stop.",
+    "jobs_pause": "job.pause.",
+    "jobs_resume": "job.resume.",
+    "setup_sheet": "setup.open.",
 }
 
 

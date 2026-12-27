@@ -3,8 +3,11 @@
 
 import { div } from "gpui-kit";
 import { Button, CodeEditor, Divider, Icon, IconButton, Input, Row, ScrollArea, Select, SettingRow, SettingsGroup, Stack, Switch, Text } from "deckhand-ui";
+import { store } from "deckhand";
 import { frame, railNote, railTitle } from "../modals/chrome.js";
 import { browseButton } from "../modals/folder.js";
+import { isOffline } from "../modals/parts.js";
+import { canSend } from "./ask.js";
 import { formErrors } from "./note.js";
 import { STEPS_MAX, TITLES, addable, fills, movable } from "./steps.js";
 import { firstLine } from "./words.js";
@@ -12,6 +15,9 @@ import { firstLine } from "./words.js";
 /** @typedef {import("./form.js").JobForm} JobForm */
 /** @typedef {import("./form.js").Slot} Slot */
 /** @typedef {import("./steps.js").Kind} Kind */
+/** @typedef {import("./note.js").FormErrors} FormErrors */
+/** @typedef {import("gpui-kit").Context | import("gpui-kit").AsyncContext} AnyContext */
+/** @typedef {import("gpui-kit").Element} Element */
 
 export const STEP_ICONS = /** @type {Record<Kind, string>} */ ({ script: "terminal", prompt: "message-square", "follow-up": "corner-down-right", handoff: "share-2" });
 /** What each kind does, for who adds one. @type {[Kind, string][]} */
@@ -25,7 +31,7 @@ const [RAIL, FIELD, SHORT] = [248, 264, 120];
 
 const press = (id, icon, label, act) => IconButton.new(id, icon, label).on_click((_, cx) => void act(cx));
 
-/** What is wrong with a step that can be said already: that it is empty only once it was to be saved. */
+/** What is wrong with a step that can be said already: that it is empty only once it was to be saved. @param {JobForm} form @param {FormErrors} errors @param {number} at */
 const wrongs = (form, errors, at) => (errors.steps || []).filter((one) => one.at === at && (form.tried || (one.part === "name" ? form.steps[at]?.name.value() : form.steps[at]?.text.value().trim())));
 
 // ---- the list ----
@@ -43,7 +49,7 @@ const entry = (/** @type {{ id: string, icon: string, label: string, about: stri
     .child(Stack.new().flex_1().min_w_0().child(Text.new(label).weight(selected ? "medium" : "normal")).child(Text.new(about).size("xs").ink("muted")))
     .when(wrong, (row) => row.child(Icon.new("circle-alert").size("sm").ink("danger")));
 
-function rail(/** @type {JobForm} */ form, errors) {
+function rail(/** @type {JobForm} */ form, /** @type {FormErrors} */ errors) {
   const kinds = addable(form.steps);
   const settings = Object.keys(errors).some((key) => !["name", "steps"].includes(key));
   const { removed } = form;
@@ -100,7 +106,7 @@ function rail(/** @type {JobForm} */ form, errors) {
 
 // ---- a step ----
 
-function step(/** @type {JobForm} */ form, errors, at) {
+function step(/** @type {JobForm} */ form, /** @type {FormErrors} */ errors, /** @type {number} */ at) {
   const { kind, name, text } = form.steps[at];
   const wrong = wrongs(form, errors, at);
   const says = fills(form.steps.map((one) => ({ ...one, name: one.name.value(), text: "" })), at);
@@ -127,9 +133,9 @@ function step(/** @type {JobForm} */ form, errors, at) {
 
 // ---- the settings ----
 
-function settings(/** @type {JobForm} */ form, errors) {
+function settings(/** @type {JobForm} */ form, /** @type {FormErrors} */ errors) {
   const { typed } = form;
-  const say = (row, key) => (form.tried && errors[key] ? row.error(errors[key]) : row);
+  const say = (row, key) => (form.tried && typeof errors[key] === "string" ? row.error(errors[key]) : row);
   const row = (key, label, control, about = "") => say(SettingRow.new(`job-set-${key}`, label, control).when(about, (el) => el.description(about)), key);
   const input = (key, label, width = FIELD) => Input.new(typed[key]).label(label).invalid(form.tried && !!errors[key]).w(width);
   const field = (key, label, about = "", width = FIELD) => row(key, label, input(key, label, width), about);
@@ -178,7 +184,11 @@ function settings(/** @type {JobForm} */ form, errors) {
 // ---- all of it ----
 
 /** `title`: what the page around it does not say. */
-function editor(/** @type {JobForm} */ form, /** @type {{ title?: string, save: string, cancel: (cx: any) => void, more?: any[] }} */ { title = "", save, cancel, more = [] }) {
+function editor(/** @type {JobForm} */ form, /** @type {{ title?: string, save: string, cancel: (cx: AnyContext) => void, more?: Element[] }} */ { title = "", save, cancel, more = [] }) {
+  const s = store.getState();
+  const offline = isOffline(s);
+  const canSave = canSend("job.save", s);
+  const canReload = canSend("job.list", s);
   const errors = formErrors(form.values());
   const at = form.chosen();
   const nameless = form.tried && errors.name;
@@ -195,10 +205,11 @@ function editor(/** @type {JobForm} */ form, /** @type {{ title?: string, save: 
           .inset("lg", "sm")
           .children(title ? [Text.new(title).size("lg").weight("semibold").flex_none()] : [])
           .child(div().flex_1().min_w_0().child(Input.new(form.name).label("Name").invalid(!!nameless)))
-          .children([form.stale() ? Button.new("job-form-reload").label("Load the note again").on_click((_, cx) => form.reload(cx)) : null, ...more].filter(Boolean))
+          .children([form.stale() ? Button.new("job-form-reload").label("Load the note again").disabled(form.sending || !canReload).on_click((_, cx) => form.reload(cx)) : null, ...more].filter(Boolean))
           .child(Button.new("job-form-cancel").label("Cancel").on_click((_, cx) => void cancel(cx)))
-          .child(Button.new("job-form-save").label(save).tooltip("⌘↩").variant("primary").loading(form.sending).on_click((_, cx) => form.submit(cx))),
+          .child(Button.new("job-form-save").label(save).tooltip("⌘↩").variant("primary").loading(form.sending).disabled(!canSave).on_click((_, cx) => form.submit(cx))),
       )
+      .when(offline, (el) => el.child(Row.new().flex_none().inset("lg", "xs").child(Text.new("Not connected: your draft stays here.").size("sm").ink("warning").wrap())))
       .when(form.refusal || nameless, (el) => el.child(Row.new().flex_none().inset("lg", "xs").child(Text.new(form.refusal || errors.name).size("sm").ink("danger").wrap())))
       .child(Divider.new())
       .child(
@@ -213,7 +224,7 @@ function editor(/** @type {JobForm} */ form, /** @type {{ title?: string, save: 
   );
 }
 
-/** The dialog of a new job. @param {(cx: any) => void} closed */
+/** The dialog of a new job. @param {(cx: AnyContext) => void} closed */
 export const dialog = (/** @type {JobForm} */ form, closed) => {
   const name = form.note ? "Edit job" : "New job";
   return frame(form.overlay, name, "settings")
@@ -223,5 +234,5 @@ export const dialog = (/** @type {JobForm} */ form, closed) => {
 };
 
 /** The job that is edited, in the room of the page. */
-export const inline = (/** @type {JobForm} */ form, /** @type {(cx: any) => void} */ cancel, /** @type {(cx: any) => void} */ asNote) =>
-  editor(form, { save: "Save", cancel, more: [press("job-form-note", "file-text", "Edit as note", asNote)] });
+export const inline = (/** @type {JobForm} */ form, /** @type {(cx: AnyContext) => void} */ cancel, /** @type {(cx: AnyContext) => void} */ asNote) =>
+  editor(form, { save: "Save", cancel, more: [press("job-form-note", "file-text", "Edit as note", asNote).disabled(!canSend("job.open"))] });

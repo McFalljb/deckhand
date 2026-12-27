@@ -36,8 +36,8 @@ printf 'export const send = { type: "goto" };\n' > "$tmp/ui/extra/main.js"
 drops "an action in a folder without a panel.json was accepted" goto
 
 fresh  # a panel that is no longer one takes its actions along
-rm "$tmp/ui/jobs/panel.json"
-drops "a panel without its panel.json was accepted" job_run_now
+rm "$tmp/ui/sidebar/panel.json"
+drops "a panel without its panel.json was accepted" machine_remove
 
 fresh; drop_send  # moved into a file a panel imports: it is kept
 printf 'export const send = { type: "goto" };\n' > "$tmp/ui/ide/more.js"

@@ -3,17 +3,28 @@
 
 import { CodeEditorState, InputState, OverlayState, SelectState } from "deckhand-ui";
 import { setUi, store, toast } from "deckhand";
-import { ask } from "./ask.js";
+import { isOffline } from "../modals/parts.js";
+import { whyNot } from "../settings/model.js";
+import { ask, canSend } from "./ask.js";
 import { dialog, inline } from "./editor.js";
 import { BLANK, KEYS, formErrors, newId, newNote, newStep, noteHash, readNote, sameSteps, writeNote } from "./note.js";
 import { movable, moved, nameless, placeOf } from "./steps.js";
+
+/** @typedef {import("gpui-kit").Context | import("gpui-kit").AsyncContext} AnyContext */
+/** @typedef {import("../../lib/protocol.gen.js").JobRow} JobRow */
+/** @typedef {import("./note.js").FormValues} FormValues */
+/** @typedef {import("./note.js").FormErrors} FormErrors */
+/** @typedef {import("./steps.js").Kind} Kind */
+/** @typedef {import("./steps.js").Step} Step */
+/** @typedef {[string, string, string]} ProjectChoice */
+/** @typedef {{ id: string, path?: string, text: string, hash?: string, made?: boolean }} OpenedNote */
+/** @typedef {import("../../lib/store.js").Ended} Ended */
 
 const TIMES = [["manual", "Only when I run it"], ["0 * * * *", "Every hour"], ["every 2h", "Every 2 hours"], ["0 7 * * *", "Every day at 07:00"], ["0 7 * * 1-5", "Weekdays at 07:00"], ["", "Another schedule"]];
 const OWNERS = [["none", "Standalone"], ["atlas", "Atlas"], ["chats", "Chats"]];
 const ACCESS = [["read", "Read only"], ["full", "Full"]];
 const NOTIFY = [["always", "Always"], ["attention", "Needs attention"], ["never", "Never"]];
-const STALE = "the note changed on disk";
-/** What each step's empty editor asks for. @type {Record<import("./steps.js").Kind, string>} */
+/** What each step's empty editor asks for. @type {Record<Kind, string>} */
 const ASKS = { script: "gh pr list --json number,title", prompt: "What should pi do, and what should it report?", "follow-up": "What should pi do next?", handoff: "What should each session do with its item?" };
 /** The settings that are typed, and what an empty one shows. */
 const TYPED = {
@@ -21,21 +32,21 @@ const TYPED = {
   script_timeout: "5m", script_env: "GH_TOKEN", max_sessions: "5", handoff_model: "pi default",
 };
 
-const tell = (why) => toast(why, "danger");
-/** Whether two forms say the same. */
+const tell = (why) => why && toast(why, "danger");
+/** Whether two forms say the same. @param {FormValues} a @param {FormValues} b */
 const same = (a, b) => Object.keys(a).every((key) => (key === "steps" ? sameSteps(a.steps, b.steps) : a[key] === b[key]));
 const options = (state, list) => state.set_options(list.map(([value, label]) => ({ value, label })));
 
 /**
  * A step in the form. `given`: the name it got here, for its place; `shown`: what its editor made of `was`.
- * @typedef {{ key: string, kind: import("./steps.js").Kind, from: number, was: string, given: string, shown: string, name: import("deckhand-ui").InputState, text: import("deckhand-ui").CodeEditorState }} Slot
+ * @typedef {{ key: string, kind: Kind, from: number, was: string, given: string, shown: string, name: import("deckhand-ui").InputState, text: import("deckhand-ui").CodeEditorState }} Slot
  */
 
 export class JobForm {
   /**
    * @param {import("gpui-kit").Context} cx
-   * @param {(id: string, cx: import("gpui-kit").Context) => void} saved
-   * @param {(cx: import("gpui-kit").Context) => void} closed  the dialog of a new job
+   * @param {(id: string, cx: AnyContext) => void} saved
+   * @param {(cx: AnyContext) => void} closed  the dialog of a new job
    * @param {() => void} stopped  the edit in place
    */
   constructor(cx, saved, closed, stopped) {
@@ -44,18 +55,23 @@ export class JobForm {
     this.closed = closed;
     this.stopped = stopped;
     this.turn = 0; // of what was begun last: an answer to anything before it is of a draft that is gone
+    this.loading = ""; // job id whose note is being read to open the editor
     this.overlay = OverlayState.new("modal"); // of a new job
-    this.editing = ""; // the job whose note is edited in place, as the list keys it
+    this.editing = ""; // the job whose note is edited in place, by its JobId
     // {id, path, text, hash} of the job that is edited, `made` when this form made it. `text` is what the form
     // was filled with, and every save is written from it: a step is of the same section of it for as long as the
-    // form is open, also when a save went without it. `hash` is of what its file has now.
+    // form is open, also when a save went without it. `hash` is the SHA-256 of what its file has now.
+    /** @type {OpenedNote | null} */
     this.note = null;
     this.id = ""; // what a new job will have, the same at every try: the core writes no second note with it
+    /** @type {ProjectChoice[]} */
     this.projects = [];
-    this.first = /** @type {Record<string, any>} */ ({ ...BLANK });
+    /** @type {FormValues} */
+    this.first = { ...BLANK };
     this.enabled = "true";
     this.tried = false;
     this.sending = false;
+    this.isStale = false;
     this.refusal = "";
 
     /** The steps as they are now, from top to bottom, each with fields of its own. @type {Slot[]} */
@@ -88,11 +104,11 @@ export class JobForm {
     Promise.resolve().then(() => (store.getState().ui.job_form ?? "") !== this.told && setUi({ job_form: this.told || null }));
   }
 
-  /** @returns {Record<string, any>} */
+  /** @returns {FormValues} */
   values() {
     const steps = this.steps.map(({ key, kind, from, was, name, text, shown }) => ({ key, kind, from, was, name: name.value(), text: text.value() === shown ? was : text.value() }));
     const typed = Object.fromEntries(Object.entries(this.typed).map(([key, state]) => [key, state.value()]));
-    return { ...typed, name: this.name.value(), steps, enabled: this.enabled, for_project: this.owner.value() ?? "", access: this.access.value() ?? "", notify: this.notify.value() ?? "" };
+    return /** @type {FormValues} */ (/** @type {unknown} */ ({ ...typed, name: this.name.value(), steps, enabled: this.enabled, for_project: this.owner.value() ?? "", access: this.access.value() ?? "", notify: this.notify.value() ?? "" }));
   }
 
   dirty() {
@@ -110,10 +126,10 @@ export class JobForm {
     cx.notify();
   }
 
-  /** Puts `form` in the fields: what it holds is then nothing to lose. */
+  /** Puts `form` in the fields: what it holds is then nothing to lose. @param {FormValues} form */
   fill(form) {
     this.clear();
-    Object.assign(this, { first: form, enabled: form.enabled, tried: false, sending: false, refusal: "", custom: !TIMES.some(([value]) => value && value === form.schedule) });
+    Object.assign(this, { first: form, enabled: form.enabled, tried: false, sending: false, isStale: false, refusal: "", custom: !TIMES.some(([value]) => value && value === form.schedule) });
     this.steps = form.steps.map((step) => this.slot(step));
     this.at = this.steps[0]?.key ?? "";
     this.adding = this.steps.length === 0;
@@ -127,14 +143,14 @@ export class JobForm {
     offer(this.notify, NOTIFY, form.notify);
     this.time.set_value(this.custom ? "" : form.schedule);
     this.name.set_value(form.name);
-    for (const [key, state] of Object.entries(this.typed)) state.set_value(form[key]);
+    for (const [key, state] of Object.entries(this.typed)) state.set_value(String(form[key]));
     this.overlay.set_dirty(false);
     this.tell();
   }
 
   // ---- its steps ----
 
-  /** @param {import("./steps.js").Step} step @returns {Slot} */
+  /** @param {Step} step @returns {Slot} */
   slot({ kind, name, text, from, was }) {
     const one = { key: `step-${++this.made}`, kind, from, was, given: "", name: InputState.new("Name (optional)", name), text: CodeEditorState.new(kind === "script" ? "bash" : "markdown", ASKS[kind], text), shown: "" };
     // what the editor makes of a text nobody touched is no change of it
@@ -184,7 +200,7 @@ export class JobForm {
     this.choose(cx, step.key);
   }
 
-  /** @param {import("./steps.js").Kind} kind */
+  /** @param {Kind} kind */
   add(cx, kind) {
     this.insert(cx, this.slot(newStep(kind)), placeOf(this.steps, kind));
   }
@@ -224,7 +240,7 @@ export class JobForm {
     else if (at + by < this.steps.length) this.choose(cx, this.steps[at + by]?.key ?? "");
   }
 
-  /** Shows what is wrong first, the keyboard where it is put right. */
+  /** Shows what is wrong first, the keyboard where it is put right. @param {AnyContext} cx @param {FormErrors} errors */
   showWrong(cx, errors) {
     if (errors.name) this.name.focus();
     else if (errors.steps) {
@@ -240,10 +256,17 @@ export class JobForm {
     cx.notify();
   }
 
-  /** Sends a command for what was begun last. Once something else is, or the form is closed, nobody hears its answer. */
+  /**
+   * Sends a command for what was begun last. Once something else is, or the form is closed, nobody hears its answer.
+   * @template {import("../../lib/store.js").PanelCommandName} T
+   * @param {AnyContext} cx
+   * @param {import("../../lib/store.js").PanelCommand<T>} request
+   * @param {(reply: import("../../lib/protocol.gen.js").Commands[T]["reply"] | undefined, cx: import("gpui-kit").AsyncContext) => void} done
+   * @param {(why: string, ended: import("../../lib/store.js").Ended<T>) => void} [refused]
+   */
   ask(cx, request, done, refused = tell) {
     const { turn } = this;
-    ask(cx, request, (data, cx) => void (turn === this.turn && done(data, cx)), (why) => void (turn === this.turn && refused(why)));
+    ask(cx, request, (data, cx) => void (turn === this.turn && done(data, cx)), (why, ended) => void (turn === this.turn && refused(why, ended)));
   }
 
   /** Whether it is on screen, or keeps a draft for when its page is again. */
@@ -253,72 +276,82 @@ export class JobForm {
 
   /** Forgets a form that was asked for and is not there yet. */
   drop() {
-    if (!this.is_open()) this.turn++;
+    if (!this.is_open()) {
+      this.turn++;
+      this.loading = "";
+    }
   }
 
   /** Ends the edit in place, with what was typed: whoever calls this asked first. */
   stop() {
     if (this.overlay.is_open()) return;
     this.turn++;
-    Object.assign(this, { editing: "", note: null, sending: false });
+    Object.assign(this, { editing: "", loading: "", note: null, sending: false, isStale: false });
     this.clear();
     this.tell();
     this.stopped();
   }
 
-  /** `projects`: each one's folder, name and id. `owner`: one of their folders, or of OWNERS. */
-  create(projects, owner = "") {
+  /** `projects`: each one's folder, name and id. `owner`: one of their folders, or of OWNERS. `text`: optional prefilled note from `ShowJobForm`. @param {ProjectChoice[]} projects */
+  create(projects, owner = "", text = "") {
     if (this.is_open()) return;
     this.turn++;
-    Object.assign(this, { note: null, id: newId(), projects });
-    this.fill({ ...BLANK, for_project: [...OWNERS, ...projects].some(([value]) => value === owner) ? owner : "none" });
+    const prefilled = text ? readNote(text).form : undefined;
+    Object.assign(this, { loading: "", note: null, id: newId(), projects });
+    const base = prefilled ?? BLANK;
+    const chosenOwner = prefilled?.for_project || owner;
+    this.fill({ ...base, for_project: [...OWNERS, ...projects].some(([value]) => value === chosenOwner) ? chosenOwner : prefilled?.for_project || "none" });
     this.overlay.open();
     this.tell();
     this.name.focus();
   }
 
-  /** Opens the note of a job of this Mac as it is on disk now, never what the list shows of it, at one of its steps. */
+  /** Opens the note of a job of this Mac as it is on disk now, never what the list shows of it, at one of its steps. @param {AnyContext} cx @param {JobRow} job @param {ProjectChoice[]} projects */
   edit(cx, job, projects, step = 0) {
-    if (this.sending || this.is_open()) return;
+    if (this.sending || this.is_open() || this.loading === job.job) return;
+    if (!canSend("job.list") || !canSend("job.save")) return;
     this.turn++;
-    this.ask(cx, { type: "job_list" }, ({ jobs = [] }, cx) => {
-      const found = jobs.find((one) => one.id === job.id);
-      if (!found?.path) return tell("The job’s note is not there any more.");
-      this.read(
-        cx,
-        { id: job.id, path: found.path },
-        (note, form, cx) => {
-          const own = projects.find(([, , id]) => id === job.owner_project);
-          this.note = note;
-          this.projects = projects.map((one) => (one === own && form.for_project ? [form.for_project, own[1]] : one));
-          this.fill(form);
-          this.editing = `0:${job.id}`;
-          this.tell();
-          this.choose(cx, (this.steps[step] ?? this.steps[0])?.key ?? ""); // the button that was pressed is gone
-          this.adding = this.steps.length === 0;
-        },
-        tell,
-      );
-    });
+    this.loading = job.job;
+    this.read(
+      cx,
+      job.job,
+      (note, form, cx) => {
+        this.loading = "";
+        const projectId = job.owner?.kind === "project" ? job.owner.project : job.project;
+        const own = projects.find(([, , id]) => id === projectId);
+        this.note = note;
+        this.projects = projects.map((one) => (one === own && form.for_project ? [form.for_project, own[1], own[2]] : one));
+        this.fill(form);
+        this.editing = job.job;
+        this.tell();
+        this.choose(cx, (this.steps[step] ?? this.steps[0])?.key ?? ""); // the button that was pressed is gone
+        this.adding = this.steps.length === 0;
+      },
+      (why) => {
+        this.loading = "";
+        tell(why);
+      },
+    );
   }
 
-  /** `done` hears a note as its file is now, and its form. */
-  read(cx, { id, path }, done, refused) {
-    const open = (cx, then) =>
-      this.ask(cx, { type: "doc_open", path }, (doc, cx) => (doc.dirty ? refused("The note has unsaved changes in an editor tab. Save or close it first.") : then(doc, cx)), refused);
-    // the core answers with the text it read when the note was first opened, until it is told to look again
-    open(cx, ({ doc_id }, cx) =>
-      this.ask(
-        cx,
-        { type: "doc_reload", doc_id },
-        (_, cx) =>
-          open(cx, ({ text }, cx) => {
-            const { form, error } = readNote(text);
-            if (error) return refused(error);
-            done({ id, path, text, hash: noteHash(text) }, form, cx);
-          }),
-        refused,
-      ),
+  /** `done` hears a note as its file is now, and its form. @param {AnyContext} cx @param {string} id @param {(note: OpenedNote, form: FormValues, cx: import("gpui-kit").AsyncContext) => void} done @param {(why: string, ended?: Ended) => void} refused */
+  read(cx, id, done, refused) {
+    this.ask(
+      cx,
+      { type: "job.list", job: id },
+      (reply, cx) => {
+        const found = reply?.jobs.find((one) => one.job === id);
+        const raw = reply?.note;
+        if (!raw) return refused(found ? "The note cannot be read from here." : "The job’s note is not there any more.");
+        const path = found?.path;
+        if (path && Object.values(store.getState().views.docs ?? {}).some((doc) => doc.path === path && doc.saved !== doc.rev)) {
+          return refused("The note has unsaved changes in an editor tab. Save or close it first.");
+        }
+        const { form, error } = readNote(raw.text);
+        if (error || !form) return refused(error || "The note cannot be read.");
+        done({ id, path, text: raw.text, hash: raw.hash }, form, cx);
+      },
+      refused,
     );
   }
 
@@ -327,67 +360,83 @@ export class JobForm {
     const form = this.values();
     this.tried = true;
     this.refusal = "";
+    this.isStale = false;
     const errors = formErrors(form);
     if (Object.keys(errors).length > 0) return this.showWrong(cx, errors);
+    const s = store.getState();
+    if (!canSend("job.save", s)) {
+      this.refusal = whyNot({ end: "not_run", why: isOffline(s) ? "offline" : "not_allowed" });
+      cx.notify();
+      return;
+    }
     this.turn++;
     this.sending = true;
     this.tell();
-    const refused = (why) => {
+    const refused = (/** @type {string} */ why, /** @type {Ended | undefined} */ ended) => {
       this.sending = false;
       this.tell();
       this.refusal = why;
-      // the core says which step or setting it means
-      const step = form.steps[Number(/^step (\d+)\b/i.exec(why)?.[1]) - 1];
-      if (step) this.at = this.steps.find(({ key }) => key === step.key)?.key ?? this.at;
-      else if (KEYS.includes(/^(\w+):/.exec(why)?.[1] ?? "")) this.at = "";
+      this.isStale = ended?.end === "refused" && ended.refusal.code === "stale";
+      if (ended?.end === "refused" && ended.refusal.code === "bad_arguments") {
+        // the core says which step or setting it means (`crates/deckhand-core/src/jobs/{edit,note}.rs`)
+        const detail = why.replace(/^The job can't be saved like this:\s*/i, "");
+        const stepNum = /^its step (\d+)\b/i.exec(detail)?.[1];
+        if (stepNum) {
+          const step = form.steps[Number(stepNum) - 1];
+          if (step && "key" in step) this.at = this.steps.find(({ key }) => key === step.key)?.key ?? this.at;
+        } else if (KEYS.includes(/`(\w+)(?:`|:)/.exec(detail)?.[1] ?? "")) {
+          this.at = "";
+        }
+      }
     };
     // the core reads all of a new note before it writes any of it: a job is there as it was asked for, or not at all
     const note = this.note ?? { id: this.id, text: newNote(this.id, form.name), made: true };
     // a new job's empty folder is its owner's for as long as its form is open, also once its note is there
-    if (note.made) this.runsIn(cx, form, (folder, cx) => this.save(cx, note, form, refused, folder), refused);
-    else this.save(cx, note, form, refused);
+    if (note.made) {
+      const folder = this.runsIn(form);
+      if (!folder) {
+        refused("Its owner has no folder yet. Say where it runs, under Settings.", undefined);
+        cx.notify();
+        return;
+      }
+      this.save(cx, note, form, refused, folder);
+    } else this.save(cx, note, form, refused);
     cx.notify();
   }
 
-  /** Where a new job runs: the folder it was given, else its owner's. */
-  runsIn(cx, /** @type {Record<string, any>} */ { folder, for_project: owner }, done, refused) {
-    if (folder.trim() || !["atlas", "chats"].includes(owner)) return done(folder.trim() || (owner === "none" ? "~" : owner), cx);
-    this.ask(
-      cx,
-      { type: "get_state" },
-      ({ settings }, cx) => {
-        const path = settings?.folders?.[owner]?.path;
-        if (path) done(path, cx);
-        else refused("Its owner has no folder yet. Say where it runs, under Settings.");
-      },
-      refused,
-    );
+  /** Where a new job runs: the folder it was given, else its owner's, or "" when that owner has none yet. @param {FormValues} form */
+  runsIn({ folder, for_project: owner }) {
+    if (folder.trim()) return folder.trim();
+    if (owner === "none") return "~";
+    if (owner === "atlas" || owner === "chats") return store.getState().views.settings?.folders.find((one) => one.folder === owner)?.path ?? "";
+    return owner;
   }
 
-  /** Writes `form` into the note, with the folder it runs in; a note without a path is a new one. */
-  save(cx, /** @type {{ id: string, text: string, path?: string, hash?: string, made?: boolean }} */ { id, path, text: base, hash, made }, form, refused, folder = form.folder) {
+  /** Writes `form` into the note, with the folder it runs in; a note without a hash is a new one. @param {AnyContext} cx @param {OpenedNote} note @param {FormValues} form @param {(why: string, ended?: Ended) => void} refused */
+  save(cx, { id, path, text: base, hash, made }, form, refused, folder = form.folder) {
     const text = writeNote(base, { ...form, folder });
     const written = noteHash(text);
-    const done = (path, cx) => {
+    const done = (savedId, savedPath, cx) => {
       this.sending = false;
+      this.isStale = false;
       if (same(this.values(), form)) {
         this.overlay.set_dirty(false);
         if (this.editing) this.stop();
         else this.overlay.commit(); // (its fields go when it has closed)
       } else {
         // it was changed meanwhile, or a field cleared: that stays, as a change of what was saved
-        Object.assign(this, { note: { id, path, text: base, hash: written, made }, first: form });
+        Object.assign(this, { note: { id: savedId, path: savedPath, text: base, hash: written, made }, first: form });
         this.changed(cx);
       }
-      this.saved(id, cx);
+      this.saved(savedId, cx);
     };
-    if (path && written === hash) return done(path, cx);
-    this.ask(cx, { type: "job_save", text, ...(path && { path, based_on: hash }) }, (said, cx) => done(path ?? said.path, cx), refused);
+    if (hash && written === hash) return done(id, path, cx);
+    this.ask(cx, { type: "job.save", text, ...(hash && { job: id, hash }) }, (said, cx) => done(said?.job ?? id, said?.path ?? path, cx), refused);
   }
 
   /** Whether the note changed under what was typed: loading it again is the only way on then. */
   stale() {
-    return !!this.note && this.refusal.includes(STALE);
+    return !!this.note && this.isStale;
   }
 
   /** When it runs, in a few words. */
@@ -408,8 +457,10 @@ export class JobForm {
   render() {
     return dialog(this, (cx) => {
       this.turn++;
+      this.loading = "";
       this.note = null;
       this.sending = false;
+      this.isStale = false;
       this.clear();
       this.tell();
       this.closed(cx);
@@ -417,18 +468,19 @@ export class JobForm {
     });
   }
 
-  /** The job that is edited, in the room of its page. */
+  /** The job that is edited, in the room of its page. @param {(cx: AnyContext) => void} cancel @param {(cx: AnyContext) => void} asNote */
   inline(cancel, asNote) {
     return inline(this, cancel, asNote);
   }
 
   /** The note as it is now, in place of what was typed: the only way on when it changed. */
   reload(cx) {
+    if (this.sending || !this.note || !canSend("job.list")) return;
     this.turn++;
     const typed = this.values();
     this.read(
       cx,
-      this.note,
+      this.note.id,
       (note, form) => {
         if (!same(this.values(), typed)) return; // what was typed since is not what was given up
         this.note = note;

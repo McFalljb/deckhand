@@ -1,6 +1,6 @@
 // The steps of a job's note as the form reads, checks and writes them, over made-up lists. The core has
-// the last word: what is expected here is held against it by src/core/jobs_form_js_test.odin, which reads
-// tests/job-notes/cases.json. After a change of the rules, write that file again:
+// the last word: what is expected here is held against it by crates/deckhand-core/src/jobs/tests/corpus.rs,
+// which reads tests/job-notes/cases.json. After a change of the rules, write that file again:
 //   JOB_NOTES_WRITE=1 bun test window/defaults/tests/jobs_steps.test.ts
 
 import { describe, expect, test } from "bun:test";
@@ -173,7 +173,7 @@ describe("the steps of a job's note", () => {
     expect(saved).toBeGreaterThan(500);
   });
 
-  // ---- jobs_form_steps_test.odin ----
+  // ---- Rust core form step contract (crates/deckhand-core/src/jobs/form.rs) ----
 
   test("an old note stays as it is written, unless its list grows or a step is named", () => {
     const below = `${FRONT}## Prompt\nFix {script_output}.\n\n${SCRIPT}${RECENT}`;

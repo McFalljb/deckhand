@@ -8,24 +8,53 @@ import {
   Stack, StatusPill, Switch, TableState, Tabs, Text, WorkspacePage,
 } from "deckhand-ui";
 import { setUi, store, toast, watch } from "deckhand";
-import { ask, unlisted } from "./ask.js";
+import { shallow } from "../../lib/store.js";
+import { about, isOffline, machineOf, may, shows } from "../modals/parts.js";
+import { ask, canSend } from "./ask.js";
 import { STEP_ICONS } from "./editor.js";
 import { JobForm } from "./form.js";
 import { readNote } from "./note.js";
 import { TITLES } from "./steps.js";
-import { ACTIVITIES, SCOPES, alone, count, duration, firstLine, keyOf, machines, moment, needsYou, owner, plural, result, schedule, sentence, status, unnamed } from "./words.js";
+import { ACTIVITIES, SCOPES, alone, count, duration, firstLine, keyOf, machines, moment, nameOf, needsYou, owner, plural, result, schedule, sentence, status, unnamed } from "./words.js";
+
+/** @typedef {import("../../lib/store.js").DeckhandState} State */
+/** @typedef {import("../../lib/store.js").PanelCommandName} PanelCommandName */
+/** @template {PanelCommandName} [T=PanelCommandName] @typedef {import("../../lib/store.js").PanelCommand<T>} PanelCommand */
+/** @typedef {import("../../lib/protocol.gen.js").JobRow} JobRow */
+/** @typedef {import("../../lib/protocol.gen.js").JobOwner} JobOwner */
+/** @typedef {import("../../lib/protocol.gen.js").JobsView} JobsView */
+/** @typedef {import("../../lib/protocol.gen.js").RunRow} RunRow */
+/** @typedef {import("../../lib/protocol.gen.js").RunId} RunId */
+/** @typedef {import("../../lib/protocol.gen.js").ProjectId} ProjectId */
+/** @typedef {import("../../lib/protocol.gen.js").SessionId} SessionId */
+/** @typedef {import("../../lib/protocol.gen.js").ConversationId} ConversationId */
+/** @typedef {import("../../lib/protocol.gen.js").RunStep} RunStep */
+/** @typedef {import("../../lib/protocol.gen.js").JobReportReply} JobReportReply */
+/** @typedef {import("../../lib/protocol.gen.js").Exit} Exit */
+/** @typedef {import("./words.js").ListedItem} ListedItem */
+/** @typedef {import("./steps.js").Step} Step */
+/** @typedef {import("gpui-kit").Context | import("gpui-kit").AsyncContext} AnyContext */
+/** @typedef {{ open: boolean, job?: string, text?: string, n?: number }} JobSheet */
+/** @typedef {{ session?: SessionId, conversation?: ConversationId, project?: ProjectId, folder?: string, title?: string }} RunSession */
+/** @typedef {(JobReportReply & { error?: undefined }) | { error: string, run?: undefined, text?: undefined, truncated?: undefined }} LoadedReport */
 
 const TABS = ["Overview", "Runs"];
 /** How many of the last runs are asked for, and how many once more of them are wanted. */
 const [RUNS_FIRST, RUNS_MOST] = [20, 50];
 const PAUSING = "No new run starts, and no later step of a run that goes on.";
-const EMPTY = /** @type {Record<string, any>} */ (Object.freeze({}));
 
 const LEFT = ["jobs", "all_jobs"];
 /** The core's focuses that Atlas answers, its chat too. */
 const ATLAS = ["atlas", "services"];
 
-export const isOpen = (s) => s.ui.jobs_open === true || s.navigation.focus_widget === "jobs" || LEFT.includes(s.navigation.left_tab);
+const read = shows("jobs", "workspaces", "projects", "sessions", "settings", "actions", "desk");
+/** @typedef {ReturnType<typeof read>} Read */
+
+const focusOf = (/** @type {State} */ { views }) => views.navigation?.focus ?? "";
+const isJobsFocus = (/** @type {string} */ focus) => focus === "jobs" || focus.startsWith("jobs:");
+
+/** @param {State} s */
+export const isOpen = (s) => s.ui.jobs_open === true || (!s.ui.jobs_dismissed && (isJobsFocus(focusOf(s)) || LEFT.includes(s.views.desk?.left_tab ?? "")));
 
 /** What is under the page hears nothing of the mouse. */
 const page = (content) => {
@@ -33,52 +62,66 @@ const page = (content) => {
   return div().size_full().on_mouse_down("left", keep).on_mouse_down("right", keep).on_scroll_wheel(keep).child(content);
 };
 
-/** The sessions a run opened or handed its items to, each once. */
+/** The sessions a run opened or handed its items to, each once. @param {RunRow} run @returns {RunSession[]} */
 export function sessionsOf(run) {
-  const found = [...(run.meta?.opened ?? []).filter((one) => one.kind === "session"), ...(run.meta?.handoff ?? []).map((one) => ({ ...one, id: one.session, cwd: one.folder, title: one.key }))];
-  return found.filter((one, i) => (one.id || one.pi_session_id) && found.findIndex((other) => (one.id ? other.id === one.id : other.pi_session_id === one.pi_session_id)) === i);
+  /** @type {RunSession[]} */
+  const found = [
+    ...(run.opened ?? []).map((one) => ({ session: one.session, conversation: one.conversation, project: one.project, folder: one.folder })),
+    ...(run.handoff ?? []).map((one) => ({ session: one.session, conversation: one.conversation, folder: one.folder, title: one.key })),
+  ];
+  return found.filter((one, i) => (one.session || one.conversation) && found.findIndex((other) => (one.session ? other.session === one.session : other.conversation === one.conversation)) === i);
+}
+
+/** Formats a protocol `Exit` for display and numeric sorting. @param {Exit | undefined} exit */
+function exitCell(exit) {
+  if (!exit) return { text: "–", sort: -1 };
+  if ("code" in exit) return { text: String(exit.code), sort: exit.code };
+  return { text: `sig ${exit.signal}`, sort: 128 + exit.signal };
 }
 
 export default class Jobs extends View {
   init(_, cx) {
     this.cx = cx;
-    // it is always there: closed, nothing of the store draws it
-    const shown = (read) => (s) => (isOpen(s) ? read(s) : null);
-    this.shown = watch((s) => isOpen(s) && (s.navigation.left_tab || "jobs")); // (drawn again for another one: `follow` chose whose jobs)
-    this.jobs = watch(shown((s) => s.jobs));
-    this.workspaces = watch(shown((s) => s.workspaces));
-    this.sessions = watch(shown((s) => s.sessions.open));
-
-    this.mainless = watch(shown((s) => s.settings.items?.find((one) => one.id === "main_folder")?.value === ""));
-
     this.search = InputState.new("Search jobs, owners, folders");
     this.search.on("change", (_, cx) => cx.notify());
     this.given = ""; // the scope it opened with, which the user may have changed
     this.scope = SelectState.new(SCOPES.map(([id]) => id), SCOPES.map(([, label]) => label), "all");
     this.activity = 0;
+    /** @type {Set<string>} */
     this.folded = new Set();
     this.chosen = "";
     this.tab = 0;
 
     this.table = TableState.new(["When", "Result", "Duration", "Turns", "Tokens", "Cost", "Exit", "Summary"], [112, 104, 84, 60, 72, 68, 52, 300], ["Duration", "Turns", "Tokens", "Cost", "Exit"]);
     this.table.set_empty("No runs yet");
+    /** @type {RunRow[]} */
     this.runs = []; // of the job `runsFor`, newest first
     this.runsFor = "";
     this.runsAsked = ""; // what was asked for last: an answer to anything before it is old
+    this.runsError = ""; // why the runs of `runsErrorFor` could not be read
+    this.runsErrorFor = "";
+    this.runsGen = 0;
     this.more = ""; // the job that all of its runs are wanted of
+    /** @type {RunId | ""} */
     this.run = ""; // the one that is read, of the job `runJob`
     this.runJob = "";
+    /** @type {LoadedReport | null} */
     this.report = null;
     this.reading = 0; // of the runs that were opened, the last one
 
+    /** @type {Step[] | null} */
     this.note = null; // the steps of the job `noteOf`, as its note has them
     this.noteOf = "";
     this.noteAsked = "";
+    this.noteGen = 0;
     this.saves = 0; // how often a job was: its steps can be others then
+
+    /** In-flight mutating command keys, for double-click dedup. @type {Set<string>} */
+    this.busy = new Set();
 
     this.form = new JobForm(
       cx,
-      (id, cx) => (this.saves++, this.pick(cx, `0:${id}`)),
+      (id, cx) => (this.saves++, this.pick(cx, id)),
       (cx) => this.letGo(cx),
       () => {
         this.leaving = null;
@@ -86,34 +129,74 @@ export default class Jobs extends View {
       },
     );
     this.discard = OverlayState.new("modal");
+    /** @type {((cx: AnyContext) => void) | null} */
     this.leaving = null; // what waits for the answer to it
     this.reassign = OverlayState.new("modal");
     this.newOwner = SelectState.new(["none"], ["Standalone"], "none");
+    /** @type {JobRow | null} */
     this.reassigned = null;
+    this.reassigning = false;
+    this.reassignGen = 0;
 
     this.asked = false;
     this.wantsNew = false;
-    this.sheet = /** @type {any} */ (null); // what the core asked of the form, until it is done: `ui.job_sheet`
-    this.cancelling = false; // dismissed while an optimistic set_left_tab("all_jobs") is still in flight
+    /** @type {JobSheet | null} */
+    this.sheet = null; // what the core asked of the form, until it is done: `ui.job_sheet`
+    this.cancelling = false; // dismissed while an optimistic view.left_tab("all_jobs") is still in flight
+    this.dismissedFocus = ""; // stale core focus dismissed locally while offline/disallowed
+    this.dismissedLeft = ""; // stale core left_tab dismissed locally while offline/disallowed
+    /** @type {{ focus: string, left: string, home: boolean, atlas: boolean, mods: boolean, session: string } | null} */
     this.was = null; // what `follow` read last
-    const followOf = ({ navigation: at, atlas, ui, sessions }) => [at.focus_widget, at.focus_target, at.left_tab, atlas.open, ui.atlas_open, ui.jobs_open, ui.mods_open, sessions.current ?? 0].join(" ");
+
+    const followOf = (/** @type {State} */ s) => [
+      focusOf(s),
+      s.views.desk?.left_tab ?? "",
+      s.views.desk?.atlas_open === true,
+      s.views.desk?.project ?? "",
+      s.views.desk?.session ?? "",
+      s.ui.atlas_open === true,
+      s.ui.jobs_open === true,
+      s.ui.mods_open === true,
+    ].join(" ");
     let followKey = followOf(store.getState());
     this.follow();
-    const asked = (s) => /** @type {any} */ (s.ui.job_sheet);
+
+    const asked = (/** @type {State} */ s) => /** @type {JobSheet | undefined} */ (s.ui.job_sheet);
     let sheet = asked(store.getState())?.n; // (one from before a reload was answered)
     watch((s) => {
       const wanted = asked(s);
       if (wanted && wanted.n !== sheet) this.sheet = wanted;
       return (sheet = wanted?.n);
     });
-    watch((s) => {
+
+    // it is always there: closed, nothing of the store draws it
+    this.state = watch((s) => {
       const next = followOf(s);
       if (next !== followKey) {
         followKey = next;
         this.follow();
       }
-      return isOpen(s) && !this.cancelling ? (this.wantsNew ? "new" : "open") : "";
-    });
+      return this.visible(s) || this.hasDraftModal() ? { ...read(s), wantsNew: this.wantsNew } : null;
+    }, shallow);
+  }
+
+  /** Whether this panel is open and not locally dismissed/cancelling. @param {State} s */
+  visible(s) {
+    if (this.cancelling) return false;
+    const focus = focusOf(s);
+    const left = s.views.desk?.left_tab ?? "";
+    const focusOpen = isJobsFocus(focus) && focus !== this.dismissedFocus;
+    const leftOpen = LEFT.includes(left) && left !== this.dismissedLeft;
+    return s.ui.jobs_open === true || focusOpen || leftOpen;
+  }
+
+  hasDraftModal() {
+    return this.form.overlay.is_open() || this.reassign.is_open() || this.discard.is_open();
+  }
+
+  /** @returns {Read} */
+  views() {
+    return this.state.value ?? read(store.getState());
   }
 
   set(cx, fields) {
@@ -121,72 +204,117 @@ export default class Jobs extends View {
     cx.notify();
   }
 
+  /** Sends a mutating command once at a time for `key`, gated on online + authority. @template {PanelCommandName} T @param {AnyContext} cx @param {string} key @param {import("../../lib/store.js").PanelCommand<T>} request @param {(reply: import("../../lib/protocol.gen.js").Commands[T]["reply"] | undefined, cx: import("gpui-kit").AsyncContext) => void} [done] @param {(why: string, ended: import("../../lib/store.js").Ended<T>) => void} [refused] */
+  act(cx, key, request, done, refused) {
+    if (this.busy.has(key) || !canSend(request.type)) return;
+    this.busy.add(key);
+    cx.notify();
+    ask(
+      cx,
+      request,
+      (reply, cx) => {
+        this.busy.delete(key);
+        done?.(reply, cx);
+      },
+      (why, ended) => {
+        this.busy.delete(key);
+        if (refused) refused(why, ended);
+        else if (why) toast(why, ended.end === "unknown" ? "warning" : "danger");
+      },
+    );
+  }
+
   // ---- what is shown ----
 
   wanted() {
-    return { query: this.search.value(), scope: this.scope.value() ?? "all", activity: ACTIVITIES[this.activity], project: store.getState().status.session_project };
+    return { query: this.search.value(), scope: this.scope.value() ?? "all", activity: ACTIVITIES[this.activity], project: store.getState().views.desk?.project ?? "" };
   }
 
-  listed() {
-    return machines(store.getState().jobs, store.getState().workspaces, this.wanted());
+  listed(v = this.views()) {
+    return machines(v.jobs, v.workspaces, v.projects, this.wanted());
   }
 
-  /** The chosen job while the filters leave it, else the first of the list. */
+  /** The chosen item while the filters leave it, else the first of the list. */
   current(listed = this.listed()) {
-    const jobs = listed.flatMap((one) => one.jobs);
-    return jobs.find((job) => keyOf(job) === this.chosen) ?? jobs[0];
+    const items = listed.flatMap((one) => one.jobs);
+    return items.find((item) => keyOf(item) === this.chosen) ?? items[0];
   }
 
-  /** This Mac's projects, as the forms offer them: folder, name, id. */
+  /** This Mac's projects, as the forms offer them: folder, name, id. @returns {[string, string, string][]} */
   projects() {
-    const local = (store.getState().workspaces.items ?? []).filter((one) => !one.machine && one.group !== "chats" && one.listed !== false && one.cwd);
-    return local.map((one) => [one.cwd, one.display || one.label || one.name || one.cwd, one.id]);
+    const local = Object.values(store.getState().views.projects ?? {}).filter((one) => !machineOf(one.project) && !one.hidden && one.folder);
+    return local.map((one) => [one.folder, one.name || one.folder, one.project]);
   }
 
   /** Where the window went, and whether the core wants a new job. It hears of that in the middle of a change of the store: what it wants done waits for its end. */
   follow() {
     const state = store.getState();
-    if (state.ui.jobs_open === true) this.cancelling = false;
-    const { focus_widget: widget, focus_target: target, left_tab: left } = state.navigation;
+    if (state.ui.jobs_open === true) {
+      this.cancelling = false;
+      this.dismissedFocus = "";
+      this.dismissedLeft = "";
+    }
+    const focus = focusOf(state);
+    if (focus !== this.dismissedFocus) this.dismissedFocus = "";
+    const left = state.views.desk?.left_tab ?? "";
+    if (left !== this.dismissedLeft) this.dismissedLeft = "";
+    if (this.visible(state)) {
+      this.dismissedFocus = "";
+      this.dismissedLeft = "";
+    }
+    if (!this.dismissedFocus && !this.dismissedLeft && state.ui.jobs_dismissed === true) {
+      Promise.resolve().then(() => setUi({ jobs_dismissed: false }));
+    }
     if (LEFT.includes(left) && !this.cancelling && state.ui.jobs_pending === true) {
       Promise.resolve().then(() => setUi({ jobs_pending: null }));
     }
     const { was } = this;
     const now = {
-      focus: `${widget}:${target ?? ""}`,
+      focus,
       left,
-      home: state.atlas.open === true,
+      home: state.views.desk?.atlas_open === true,
       atlas: state.ui.atlas_open === true,
       mods: state.ui.mods_open === true,
-      session: state.sessions.current ?? 0,
+      session: state.views.desk?.session ?? "",
     };
     this.was = now;
     // the project's own Jobs start with its jobs, All jobs with everyone's (a new job asked for says neither). The
     // chats' are not a project's, and what another machine has is not known here.
-    if (left !== was?.left && widget !== "jobs" && LEFT.includes(left)) {
-      const here = left === "jobs" && state.workspaces.items?.find((one) => one.id === state.status.session_project && !one.machine);
-      const own = here ? (here.group === "chats" ? "chats" : "project") : "";
+    if (left !== was?.left && !isJobsFocus(focus) && LEFT.includes(left)) {
+      const desk = state.views.desk;
+      const projectId = desk?.project;
+      const sessionId = desk?.session;
+      const localProject = left === "jobs" && projectId && !machineOf(projectId) ? state.views.projects?.[projectId] : undefined;
+      const localSession = left === "jobs" && !projectId && sessionId && !machineOf(sessionId) ? state.views.sessions?.[sessionId] : undefined;
+      const isChat = !!localSession && !localSession.project && sessionId !== state.views.atlas?.session;
+      const own = localProject ? "project" : isChat ? "chats" : "";
       if (own || this.scope.value() === this.given) this.scope.set_value(own || "all");
       this.given = own;
     }
     // Atlas, Mods, another left tab, or a session was asked for after this page was: this one is not to come back over it
+    const focusRoot = focus.split(":")[0];
     const away =
       was &&
-      ((now.focus !== was.focus && ATLAS.includes(widget)) ||
+      ((now.focus !== was.focus && ATLAS.includes(focusRoot)) ||
         (left !== was.left && !LEFT.includes(left)) ||
         (now.home && !was.home) ||
         (now.atlas && !was.atlas) ||
         (now.mods && !was.mods) ||
-        (now.session !== was.session && now.session > 0));
+        (now.session !== was.session && now.session !== ""));
     if (away && state.ui.jobs_open === true) Promise.resolve().then(() => setUi({ jobs_open: false }));
-    const asked = widget === "jobs" && target === "new";
+    const asked = focus === "jobs:new" && focus !== this.dismissedFocus;
     this.wantsNew = asked && (this.wantsNew || !this.asked);
     this.asked = asked;
-    if (isOpen(state)) return;
+    if (this.visible(state)) return;
     if (this.form.editing && !this.form.unsaved()) this.form.stop(); // (a draft is there again when the page is)
     this.form.drop();
     this.runsAsked = ""; // they are read again when it opens
+    this.runsError = "";
+    this.runsErrorFor = "";
+    this.runsGen++;
     this.noteAsked = "";
+    this.noteGen++;
+    this.read("");
   }
 
   /**
@@ -197,88 +325,116 @@ export default class Jobs extends View {
     if (!this.wantsNew) return;
     this.wantsNew = false;
     this.cx.timer.after(0, (cx) => {
-      if (!isOpen(store.getState())) return;
+      if (!this.visible(store.getState())) return;
       this.create(cx);
     });
   }
 
-  /** The core's `job_sheet`: a new job of `owner`, the edit of `job`, or the end of either. The window saw that it can be. */
-  answer(cx, { open, job: id, owner }) {
+  /** The core's `ShowJobForm` (`ui.job_sheet`): a new job (optionally prefilled with `text`), the edit of `job`, or the end of either. @param {AnyContext} cx @param {JobSheet} sheet */
+  answer(cx, { open, job: id, text }) {
     if (!open) return this.form.overlay.is_open() ? this.form.overlay.close() : this.leave(cx, () => {});
-    const job = id && store.getState().jobs.items?.find((one) => one.id === id); // (a broken note has none)
-    if (id && !job) return;
+    const found = id ? store.getState().views.jobs?.jobs.find((one) => one.job === id && !machineOf(one.job)) : undefined;
+    if (id && !found) return;
     this.leave(cx, (cx) => {
-      if (!job) return this.begin(owner);
-      this.pick(cx, keyOf(job));
-      this.edit(cx, job);
+      if (!found) return this.begin("", text ?? "");
+      this.pick(cx, found.job);
+      this.edit(cx, found);
     });
   }
 
-  /** The runs of `job`, while they are what is drawn. */
+  /** The runs of `job`, while they are what is drawn. @param {JobRow} job */
   wantRuns(job) {
-    const limit = this.more === job.id ? RUNS_MOST : RUNS_FIRST;
-    const wanted = `${job.id} ${job.last_run ?? ""} ${job.last_at ?? ""} ${limit}`;
+    if (!canSend("job.runs")) return;
+    const limit = this.more === job.job ? RUNS_MOST : RUNS_FIRST;
+    const wanted = `${job.job} ${job.last?.run ?? ""} ${job.last?.started ?? ""} ${limit}`;
     if (wanted === this.runsAsked) return;
     this.runsAsked = wanted;
-    const mine = () => this.runsAsked === wanted;
+    this.runsError = "";
+    this.runsErrorFor = "";
+    const gen = ++this.runsGen;
+    const mine = () => this.runsGen === gen && this.runsAsked === wanted && this.visible(store.getState());
     this.cx.timer.after(0, (cx) => {
-      if (!mine()) return;
+      if (!mine() || !canSend("job.runs")) {
+        if (this.runsGen === gen && this.runsAsked === wanted) this.runsAsked = "";
+        return;
+      }
       ask(
         cx,
-        { type: "job_runs", job: job.id, limit },
-        ({ runs = [] }) => mine() && this.showRuns(job.id, runs),
-        (why) => {
+        { type: "job.runs", job: job.job, limit },
+        (reply) => {
           if (!mine()) return;
-          if (this.runsFor !== job.id) this.showRuns(job.id, []);
-          toast(`The runs could not be read: ${why}`, "danger");
+          this.runsError = "";
+          this.runsErrorFor = "";
+          this.showRuns(job.job, reply?.runs ?? []);
+        },
+        (why, ended) => {
+          if (!mine()) return;
+          if (ended.end === "not_run" && (ended.why === "offline" || ended.why === "link_lost")) {
+            this.runsAsked = "";
+            return;
+          }
+          this.runsError = why || "The runs could not be read.";
+          this.runsErrorFor = job.job;
+          if (why) toast(`The runs could not be read: ${why}`, "danger");
         },
       );
     });
   }
 
-  /** The steps of `job`, when there are more than the one the core tells of. What cannot be read or listed is only not shown. */
+  retryRuns(cx) {
+    this.set(cx, { runsAsked: "", runsError: "", runsErrorFor: "" });
+  }
+
+  /** The steps of `job`, when there are more than the one the core tells of. What cannot be read or listed is only not shown. @param {JobRow} job */
   wantSteps(job) {
-    const wanted = [job.id, job.steps, job.prompt, job.last_run, this.saves].join(" ");
+    if (!canSend("job.list")) return;
+    const wanted = [job.job, job.note?.steps ?? 0, job.note?.prompt ?? "", job.last?.run ?? "", this.saves].join(" ");
     if (wanted === this.noteAsked) return;
     this.noteAsked = wanted;
-    const mine = () => this.noteAsked === wanted;
-    const done = (text) => void (mine() && Object.assign(this, { note: readNote(text ?? "").form?.steps ?? null, noteOf: job.id }));
-    const no = () => done("");
+    const gen = ++this.noteGen;
+    const mine = () => this.noteGen === gen && this.noteAsked === wanted && this.visible(store.getState());
+    const done = (text) => void (mine() && Object.assign(this, { note: readNote(text ?? "").form?.steps ?? null, noteOf: job.job }));
     this.cx.timer.after(0, (cx) => {
-      if (!mine()) return;
+      if (!mine() || !canSend("job.list")) {
+        if (this.noteGen === gen && this.noteAsked === wanted) this.noteAsked = "";
+        return;
+      }
       ask(
         cx,
-        { type: "job_list" },
-        ({ jobs = [] }, cx) => {
-          const path = jobs.find((one) => one.id === job.id)?.path;
-          if (!path) return done("");
-          // what it was opened with can be old by now: the file is what will run
-          if (mine()) ask(cx, { type: "doc_open", path }, ({ doc_id }, cx) => mine() && ask(cx, { type: "doc_compare", doc_id, against: "disk" }, ({ text }) => done(text), no), no);
+        { type: "job.list", job: job.job },
+        (reply) => done(reply?.note?.text ?? ""),
+        (_, ended) => {
+          if (!mine()) return;
+          if (ended.end === "not_run" && (ended.why === "offline" || ended.why === "link_lost")) {
+            this.noteAsked = "";
+            return;
+          }
+          done("");
         },
-        no,
       );
     });
   }
 
+  /** @param {string} id @param {RunRow[]} runs */
   showRuns(id, runs) {
     this.runs = runs;
     this.runsFor = id;
     this.table.set_rows(
-      runs.map(({ run, meta = EMPTY }) => {
-        const took = Math.max(0, (meta.ended ?? 0) - (meta.started ?? 0));
-        const at = meta.started || meta.scheduled_at || 0;
+      runs.map((row) => {
+        const took = row.ended ? Math.max(0, Math.round((row.ended - row.started) / 1000)) : 0;
+        const at = row.started || row.scheduled || 0;
         const number = (value, text) => ({ text: value ? text(value) : "–", sort: value ?? 0 });
         return {
-          id: run,
+          id: row.run,
           cells: [
-            { text: at ? moment(at) : run, sort: at },
-            result(meta.status, meta.headline)[1],
+            { text: at ? moment(at) : row.run, sort: at },
+            result(row.status, row.headline)[1],
             { text: duration(took), sort: took },
-            number(meta.turns, String),
-            number(meta.tokens, count),
-            number(meta.cost, (cost) => `$${cost.toFixed(2)}`),
-            { text: String(meta.exit ?? "–"), sort: meta.exit ?? -1 },
-            meta.headline ?? "",
+            number(row.turns, String),
+            number(row.tokens, count),
+            number(row.cost_usd, (cost) => `$${cost.toFixed(2)}`),
+            exitCell(row.exit),
+            row.headline ?? "",
           ],
         };
       }),
@@ -289,21 +445,36 @@ export default class Jobs extends View {
 
   close() {
     const state = store.getState();
-    const { navigation } = state;
+    const focus = focusOf(state);
+    const left = state.views.desk?.left_tab ?? "";
     const pending = state.ui.jobs_pending === true;
-    const onJobs = LEFT.includes(navigation.left_tab);
-    setUi({ jobs_open: false, ...(pending ? { jobs_pending: null } : {}) });
-    if (navigation.focus_widget === "jobs") ask(this.cx, { type: "set_focus", widget: "" });
-    if (onJobs || pending) {
-      if (pending && !onJobs) this.cancelling = true;
-      ask(this.cx, { type: "set_left_tab", tab: "sessions", keep_layout: true }, () => (this.cancelling = false), () => (this.cancelling = false));
+    const onJobs = LEFT.includes(left);
+    this.read("");
+    this.runsAsked = "";
+    this.runsError = "";
+    this.runsErrorFor = "";
+    this.runsGen++;
+    this.noteAsked = "";
+    this.noteGen++;
+    const needFocus = isJobsFocus(focus);
+    const canFocus = needFocus && canSend("view.focus", state);
+    if (needFocus && !canFocus) this.dismissedFocus = focus;
+    const canLeft = (onJobs || pending) && canSend("view.left_tab", state);
+    if (onJobs && !canLeft) this.dismissedLeft = left;
+    if (pending && !onJobs && canLeft) this.cancelling = true;
+    const dismissed = !!(this.dismissedFocus || this.dismissedLeft);
+    setUi({ jobs_open: false, jobs_dismissed: dismissed, ...(pending ? { jobs_pending: null } : {}) });
+    if (canFocus) ask(this.cx, { type: "view.focus", widget: "" });
+    if (canLeft) {
+      ask(this.cx, { type: "view.left_tab", tab: "sessions", keep_layout: true }, () => (this.cancelling = false), () => (this.cancelling = false));
     }
+    this.cx.notify();
   }
 
   /** The core keeps the focus it gave: until it is let go, asking for a new job again changes nothing. */
   letGo(cx) {
-    const { focus_widget: widget, focus_target: target } = store.getState().navigation;
-    if (widget === "jobs" && target === "new") ask(cx, { type: "set_focus", widget: "" });
+    const s = store.getState();
+    if (focusOf(s) === "jobs:new" && canSend("view.focus", s)) ask(cx, { type: "view.focus", widget: "" });
   }
 
   /** Does `go`, which ends the edit of a job: with a draft in it or a save on its way, once the user gave that up. */
@@ -318,20 +489,23 @@ export default class Jobs extends View {
     cx.notify();
   }
 
-  /** Whether no job can be kept. A released core does not say it: then by the main folder. */
-  homeless() {
-    return this.jobs.value?.no_folder ?? this.mainless.value;
+  /** Whether no job can be kept. */
+  homeless(v = this.views()) {
+    if (v.jobs?.no_folder !== undefined) return v.jobs.no_folder;
+    if (!v.settings) return false;
+    return !v.settings.folders.some((one) => one.folder === "main" || one.folder === "jobs");
   }
 
   create(cx) {
-    if (this.homeless()) return ask(cx, { type: "setup_sheet", open: true }); // it could not be kept
+    if (this.homeless()) return this.act(cx, "setup", { type: "setup.open", open: true }); // it could not be kept
+    if (!canSend("job.save")) return;
     this.leave(cx, () => this.begin());
   }
 
-  begin(owner = "") {
-    const { workspaces, status: desk } = store.getState();
-    const here = (workspaces.items ?? []).find((one) => one.id === desk.session_project);
-    this.form.create(this.projects(), owner || here?.cwd);
+  begin(owner = "", text = "") {
+    const { desk, projects } = store.getState().views;
+    const here = desk?.project && !machineOf(desk.project) ? projects?.[desk.project] : undefined;
+    this.form.create(this.projects(), owner || here?.folder, text);
   }
 
   choose(cx, key) {
@@ -339,60 +513,92 @@ export default class Jobs extends View {
   }
 
   pick(cx, key) {
-    Object.assign(this, { chosen: key, tab: 0 });
+    Object.assign(this, { chosen: key, tab: 0, ...(this.runsError ? { runsAsked: "", runsError: "", runsErrorFor: "" } : {}) });
     this.read("");
     cx.notify();
   }
 
-  /** Shows `run` of the job `id`, "" for none of them. Another job can have a run of the same name: what this gives back is which reading it is. */
+  /** Shows `run` of the job `id`, "" for none of them. Another job can have a run of the same name: what this gives back is which reading it is. @param {RunId | ""} run */
   read(run, id = "") {
     Object.assign(this, { run, runJob: id, report: null });
     return ++this.reading;
   }
 
-  /** Reads what a run said, and marks it read. */
+  /** Reads what a run said, and marks it read once the report is shown. @param {AnyContext} cx @param {JobRow} job @param {RunId} run */
   open(cx, job, run) {
-    const turn = this.read(run, job.id);
+    const turn = this.read(run, job.job);
     this.tab = 1;
-    const mine = (report) => turn === this.reading && (this.report = report);
-    ask(cx, unlisted({ type: "job_run_report", job: job.id, run }), mine, (error) => mine({ error }));
-    ask(cx, { type: "job_mark_read", job: job.id, run });
+    const isCurrent = () => turn === this.reading && this.run === run && this.runJob === job.job && this.tab === 1 && this.visible(store.getState());
+    const mine = (/** @type {LoadedReport} */ report) => {
+      if (isCurrent()) this.report = report;
+    };
+    const s = store.getState();
+    if (canSend("job.report", s)) {
+      ask(
+        cx,
+        { type: "job.report", job: job.job, run },
+        (reply, cx) => {
+          if (!reply || !isCurrent()) return;
+          this.report = reply;
+          if (canSend("job.mark_read")) ask(cx, { type: "job.mark_read", which: { job: job.job }, run });
+        },
+        (error) => mine({ error: error || "The report could not be read." }),
+      );
+    } else {
+      mine({ error: isOffline(s) ? "Deckhand is not connected, so nothing was done." : "That cannot be done from here." });
+    }
     cx.notify();
   }
 
+  /** @param {AnyContext} cx @param {JobRow} job @param {RunId} [run] */
   followUp(cx, job, run) {
-    ask(cx, unlisted({ type: "job_follow_up", job: job.id, ...(run ? { run } : {}) }), (_, cx) => {
+    this.act(cx, `follow-up:${job.job}:${run ?? ""}`, { type: "job.follow_up", job: job.job, ...(run ? { run } : {}) }, (_, cx) => {
       this.close();
-      ask(cx, { type: "set_focus", widget: "atlas:chat" }); // the core wrote it into Atlas's chat, not on its page
+      if (canSend("view.focus")) ask(cx, { type: "view.focus", widget: "atlas:chat" }); // the core wrote it into Atlas's chat, not on its page
     });
   }
 
   /**
    * Where a run's session is now: open, in the history of a project, or nowhere.
-   * @returns {import("deckhand").Command | null}
+   * @param {RunSession} one
+   * @returns {PanelCommand<"session.focus"> | PanelCommand<"session.open"> | null}
    */
-  way({ id, pi_session_id, cwd }) {
-    const open = (this.sessions.value ?? []).find((one) => (id && one.id === id) || (pi_session_id && one.pi_session_id === pi_session_id));
-    if (open) return { type: "focus_session", session: open.id };
-    const project = this.projects().find(([folder]) => folder === cwd);
-    return pi_session_id && project ? { type: "open_session", project_id: project[2], pi_session_id } : null;
+  way({ session, conversation, project, folder }) {
+    const sessions = this.views().sessions ?? {};
+    if (session && sessions[session]) return { type: "session.focus", session };
+    if (conversation) {
+      const open = Object.values(sessions).find((one) => one.conversation === conversation);
+      if (open) return { type: "session.focus", session: open.session };
+      const resolved = project || /** @type {ProjectId | undefined} */ (this.projects().find(([cwd]) => cwd === folder)?.[2]);
+      return { type: "session.open", conversation, ...(resolved ? { project: resolved } : {}) };
+    }
+    return null;
   }
 
-  /** Opens a note that no id leads to: the one at the same place of the core's list, which has the paths. */
-  openNote(cx, job) {
-    ask(cx, { type: "job_list" }, ({ jobs = [] }, cx) => {
-      const twins = jobs.filter((one) => one.id === job.id);
-      const found = twins.length === job.twins ? twins[job.nth] : null;
-      if (!found?.path || found.name !== job.name) return toast("The notes changed meanwhile. Choose the job again.", "danger");
-      ask(cx, { type: "open_file", path: found.path }, () => this.close());
-    });
+  /** Opens the note of a broken item (a `BrokenNote` without an id, or a broken `JobRow`). @param {AnyContext} cx @param {ListedItem} item */
+  openNote(cx, item) {
+    const onRefused = (why, ended) => {
+      if (ended.end === "refused" && ended.refusal.code === "not_found") toast("The notes changed meanwhile. Choose the job again.", "danger");
+      else if (why) toast(why, ended.end === "unknown" ? "warning" : "danger");
+    };
+    if (item.kind === "broken") {
+      this.act(cx, `open-broken:${item.broken.note}`, { type: "file.open", path: item.broken.note }, () => this.close(), onRefused);
+      return;
+    }
+    const { job } = item;
+    if (job.path) this.act(cx, `open-broken:${job.job}`, { type: "file.open", path: job.path }, () => this.close(), onRefused);
+    else this.act(cx, `open-broken:${job.job}`, { type: "job.open", job: job.job, what: "note" }, () => this.close(), onRefused);
   }
 
+  /** @param {AnyContext} cx @param {JobRow} job */
   askOwner(cx, job) {
-    const owners = [["none", "Standalone"], ["atlas", "Atlas"], ["chats", "Chats"], ...this.projects().map(([, name, id]) => [String(id), name])];
+    const owners = [["none", "Standalone"], ["atlas", "Atlas"], ["chats", "Chats"], ...this.projects().map(([, name, id]) => [id, name])];
     this.newOwner.set_options(owners.map(([value, label]) => ({ value, label })));
-    this.newOwner.set_value(job.owner_kind === "project" ? String(job.owner_project) : ["atlas", "chats"].includes(job.owner_kind) ? job.owner_kind : "none");
-    this.reassigned = { ...job }; // of this question alone: the answer to an earlier one does not close it
+    const current = job.owner?.kind === "project" ? job.owner.project : job.owner?.kind === "atlas" || job.owner?.kind === "chats" ? job.owner.kind : "none";
+    this.newOwner.set_value(current);
+    this.reassigned = job; // of this question alone: the answer to an earlier one does not close it
+    this.reassignGen++;
+    this.reassigning = false;
     this.reassign.open();
     cx.notify();
   }
@@ -405,14 +611,16 @@ export default class Jobs extends View {
       this.sheet = null;
       this.cx.timer.after(0, (cx) => this.answer(cx, sheet)); // (as in `arrive`; a draft may wait with the page closed)
     }
-    if (!this.shown.value || this.cancelling) {
+    const s = store.getState();
+    if (!this.visible(s)) {
       // a form that is open holds a draft: it is finished first, over whatever came in the page's place
-      const drafts = this.form.overlay.is_open() || this.reassign.is_open() || this.discard.is_open();
-      return drafts ? div().child(this.form.render()).child(this.ownerForm()).child(this.question()) : div().hidden();
+      return this.hasDraftModal() ? div().child(this.form.render()).child(this.ownerForm(this.views())).child(this.question()) : div().hidden();
     }
     this.arrive();
-    const jobs = this.jobs.value;
-    const all = [...(jobs.items ?? []), ...(jobs.remote ?? [])];
+    const v = this.views();
+    const jobs = v.jobs;
+    const allCount = (jobs?.jobs.length ?? 0) + (jobs?.broken.length ?? 0);
+    const hasRunningLocal = jobs?.jobs.some((job) => !machineOf(job.job) && !!job.current) ?? false;
     return page(
       Stack.new()
         .size_full()
@@ -421,35 +629,82 @@ export default class Jobs extends View {
           (this.form.editing
             ? WorkspacePage.new("jobs-page", ["Jobs", "Edit job"]).on_crumb((at, cx) => at === 0 && this.leave(cx, () => {}))
             : WorkspacePage.new("jobs-page", ["Jobs"])
-                .status(this.summary(jobs))
-                .when(jobs.items?.some((job) => job.running), (el) => el.action(Button.new("jobs-stop").label("Stop all runs").icon("square").variant("ghost").on_click((_, cx) => ask(cx, { type: "job_stop" }))))
-                .action(
-                  jobs.paused
-                    ? Button.new("jobs-resume").label("Resume all").icon("play").on_click((_, cx) => ask(cx, { type: "jobs_resume" }))
-                    : Button.new("jobs-pause").label("Pause all").icon("pause").tooltip(PAUSING).variant("ghost").on_click((_, cx) => ask(cx, { type: "jobs_pause" })),
+                .when(!!jobs, (el) => el.status(this.summary(jobs)))
+                .when(hasRunningLocal, (el) =>
+                  el.action(
+                    Button.new("jobs-stop")
+                      .label("Stop all runs")
+                      .icon("square")
+                      .variant("ghost")
+                      .disabled(!may(v, "job.stop") || this.busy.has("all:stop"))
+                      .on_click((_, cx) => this.act(cx, "all:stop", { type: "job.stop", which: { all: true } })),
+                  ),
                 )
-                .when(!this.homeless(), (el) => el.action(Button.new("jobs-new").label("New job").icon("plus").variant("primary").on_click((_, cx) => this.create(cx))))
+                .when(!!jobs, (el) =>
+                  el.action(
+                    jobs.paused
+                      ? Button.new("jobs-resume")
+                          .label("Resume all")
+                          .icon("play")
+                          .disabled(!may(v, "job.resume") || this.busy.has("all:resume"))
+                          .on_click((_, cx) => this.act(cx, "all:resume", { type: "job.resume", which: { all: true } }))
+                      : Button.new("jobs-pause")
+                          .label("Pause all")
+                          .icon("pause")
+                          .tooltip(PAUSING)
+                          .variant("ghost")
+                          .disabled(!may(v, "job.pause") || this.busy.has("all:pause"))
+                          .on_click((_, cx) => this.act(cx, "all:pause", { type: "job.pause", which: { all: true } })),
+                  ),
+                )
+                .when(!!jobs && !this.homeless(v), (el) =>
+                  el.action(Button.new("jobs-new").label("New job").icon("plus").variant("primary").disabled(!may(v, "job.save")).on_click((_, cx) => this.create(cx))),
+                )
           )
             .action(IconButton.new("jobs-close", "close", "Close Jobs").on_click((_, cx) => this.leave(cx, () => this.close())))
-            .child(this.form.editing ? this.editor(this.form.editing) : all.length === 0 ? this.first() : this.list()),
+            .child(
+              Stack.new()
+                .size_full()
+                .spacing("none")
+                .when(v.offline && !this.form.editing && allCount > 0, (el) => el.child(Row.new().inset("lg", "sm").child(Text.new(about(true, "")).size("sm").ink("warning").wrap())))
+                .child(
+                  Stack.new()
+                    .flex_1()
+                    .min_h_0()
+                    .child(this.form.editing ? this.editor(this.form.editing) : !jobs ? this.unread(v) : allCount === 0 ? this.first(v) : this.list(v)),
+                ),
+            ),
         )
         .when(this.form.overlay.is_open(), (el) => el.child(this.form.render()))
-        .when(this.reassign.is_open(), (el) => el.child(this.ownerForm()))
+        .when(this.reassign.is_open(), (el) => el.child(this.ownerForm(v)))
         .when(this.discard.is_open(), (el) => el.child(this.question())),
     );
   }
 
+  /** @param {JobsView} jobs */
   summary(jobs) {
+    const otherMachines = jobs.jobs.filter((one) => machineOf(one.job) !== "").length;
     return Row.new()
       .align("center")
       .spacing("sm")
       .when(jobs.unread, (el) => el.child(Badge.new(`${jobs.unread} unread`).tone("accent")))
       .child(jobs.paused ? StatusPill.new("warning", "All jobs paused") : StatusPill.new("success", "Schedules on"))
       .when(jobs.limit_reached, (el) => el.child(StatusPill.new("danger", "Spending limit reached")))
-      .when(jobs.other_machines, (el) => el.child(Text.new(`${jobs.other_machines} on other machines`).size("sm").ink("muted")));
+      .when(otherMachines > 0, (el) => el.child(Text.new(`${otherMachines} on other machines`).size("sm").ink("muted")));
   }
 
-  first() {
+  /** @param {Read} v */
+  unread(v) {
+    return Stack.new()
+      .size_full()
+      .align("center")
+      .justify("center")
+      .inset("xl")
+      .child(EmptyState.new("Not read yet").icon("calendar").description(about(v.offline, "They are listed here as soon as Deckhand has them.")));
+  }
+
+  /** @param {Read} v */
+  first(v) {
     const how = (icon, title, text) => Card.new().flex_1().min_w_0().spacing("xs").child(Row.new().spacing("sm").child(Icon.new(icon).ink("muted")).child(Text.new(title).weight("medium"))).child(Text.new(text).size("sm").ink("muted").wrap());
     return Stack.new()
       .size_full()
@@ -461,15 +716,15 @@ export default class Jobs extends View {
         div()
           .h(200)
           .child(
-            this.homeless()
+            this.homeless(v)
               ? EmptyState.new("Jobs need a main folder")
                   .icon("folder")
                   .description("Each job is a note in it. Set up Deckhand to choose the folder.")
-                  .action(Button.new("jobs-setup").label("Set up Deckhand…").variant("primary").on_click((_, cx) => this.create(cx)))
+                  .action(Button.new("jobs-setup").label("Set up Deckhand…").variant("primary").disabled(!may(v, "setup.open") || this.busy.has("setup")).on_click((_, cx) => this.create(cx)))
               : EmptyState.new("No jobs yet")
                   .icon("calendar")
                   .description("A job runs pi on a prompt, on a schedule or when you run it, in its owner’s folder on this Mac.")
-                  .action(Button.new("jobs-first").label("New job").variant("primary").on_click((_, cx) => this.create(cx))),
+                  .action(Button.new("jobs-first").label("New job").variant("primary").disabled(!may(v, "job.save")).on_click((_, cx) => this.create(cx))),
           ),
       )
       .child(
@@ -484,23 +739,24 @@ export default class Jobs extends View {
       );
   }
 
-  list() {
-    const listed = this.listed();
+  /** @param {Read} v */
+  list(v) {
+    const listed = this.listed(v);
     const shown = listed.flatMap((one) => one.jobs);
     const current = this.current(listed);
     const filtered = this.search.value() !== "" || this.scope.value() !== "all" || this.activity > 0;
     const several = listed.length > 1;
-    const rows = listed.flatMap((machine) => {
-      const folded = several && this.folded.has(machine.no);
+    const rows = listed.flatMap((group) => {
+      const folded = several && this.folded.has(group.machine);
       const head = Row.new()
         .spacing("xs")
         .inset("sm", "xs")
-        .label(`${folded ? "Show" : "Hide"} the jobs on ${machine.name}`)
-        .on_click((_, cx) => (this.folded.has(machine.no) ? this.folded.delete(machine.no) : this.folded.add(machine.no), cx.notify()))
+        .label(`${folded ? "Show" : "Hide"} the jobs on ${group.name}`)
+        .on_click((_, cx) => (this.folded.has(group.machine) ? this.folded.delete(group.machine) : this.folded.add(group.machine), cx.notify()))
         .child(Icon.new(folded ? "chevron-right" : "chevron-down").size("sm").ink("muted"))
-        .child(Text.new(machine.name).size("sm").weight("medium").ink("secondary").flex_1())
-        .child(Text.new(String(machine.jobs.length)).size("sm").ink("muted"));
-      return [...(several ? [head] : []), ...(folded ? [] : machine.jobs.map((job) => this.row(job, keyOf(job) === keyOf(current))))];
+        .child(Text.new(group.name).size("sm").weight("medium").ink("secondary").flex_1())
+        .child(Text.new(String(group.jobs.length)).size("sm").ink("muted"));
+      return [...(several ? [head] : []), ...(folded ? [] : group.jobs.map((item) => this.row(item, keyOf(item) === (current ? keyOf(current) : ""))))];
     });
     return rows.reduce(
       (shell, row) => shell.row(row),
@@ -512,13 +768,15 @@ export default class Jobs extends View {
         .when(filtered, (el) => el.filter(Button.new("jobs-clear").label("Clear filters").size("sm").variant("ghost").on_click((_, cx) => this.clear(cx))))
         .empty_list("No jobs match", "Clear the filters to see every job.")
         .empty_detail("No job selected", "Choose one to see its runs.")
-        .when(current, (el) => el.detail(current.machine ? this.remote(current, listed) : unnamed(current) ? this.broken(current) : this.detail(current))),
+        .when(current, (el) =>
+          el.detail(current.machine ? this.remote(current, listed) : unnamed(current) ? this.broken(current, v) : this.detail(/** @type {import("./words.js").ListedJob} */ (current).job, v)),
+        ),
     );
   }
 
   /** The form of the job that is edited: it has the room of the page, whatever the filters leave. */
-  editor(key) {
-    const asNote = (cx) => ask(cx, { type: "job_open", job: key.slice(2), what: "note" }, () => this.close());
+  editor(jobId) {
+    const asNote = (cx) => this.act(cx, `open-note:${jobId}`, { type: "job.open", job: jobId, what: "note" }, () => this.close());
     return this.form.inline((cx) => this.leave(cx, () => {}), (cx) => this.leave(cx, asNote));
   }
 
@@ -551,37 +809,46 @@ export default class Jobs extends View {
     cx.notify();
   }
 
-  row(job, selected) {
-    const [tone, word] = status(job);
+  /** @param {ListedItem} item @param {boolean} selected */
+  row(item, selected) {
+    const [tone, word] = status(item);
+    const title = nameOf(item);
+    const subtitle =
+      item.kind === "broken"
+        ? item.broken.note
+        : [item.job.paused ? "Paused" : item.job.enabled ? item.job.schedule_words || item.job.schedule : "Off", owner(item.job)].filter(Boolean).join(" · ");
+    const unread = item.kind === "job" ? item.job.unread : 0;
     return Row.new()
       .spacing("sm")
       .inset("sm")
-      .label(`${job.name}, ${word}`)
+      .label(`${title}, ${word}`)
       .selected(selected)
-      .on_click((_, cx) => this.choose(cx, keyOf(job)))
+      .on_click((_, cx) => this.choose(cx, keyOf(item)))
       .child(
         Stack.new()
           .spacing("xxs")
           .flex_1()
           .min_w_0()
-          .child(Text.new(job.name).weight("medium"))
-          .child(Text.new([job.paused ? "Paused" : job.enabled ? job.schedule_text || job.schedule : "Off", owner(job)].filter(Boolean).join(" · ")).size("sm").ink("muted")),
+          .child(Text.new(title).weight("medium"))
+          .child(Text.new(subtitle).size("sm").ink("muted")),
       )
-      .when(job.unread, (el) => el.child(Badge.new(String(job.unread)).tone("accent")))
+      .when(unread > 0, (el) => el.child(Badge.new(String(unread)).tone("accent")))
       .child(StatusPill.new(tone, word));
   }
 
-  /** The user's part of a job's last run. */
+  /** The user's part of a job's last run. @param {JobRow} job */
   needs(job, ...actions) {
-    const lines = (job.needs_you ?? []).length > 0 ? job.needs_you : [job.last_headline].filter(Boolean);
+    const lines = (job.last?.needs_you ?? []).length > 0 ? job.last.needs_you : [job.last?.headline].filter(Boolean);
     return Card.new()
       .child(Row.new().child(StatusPill.new("warning", "Needs you")))
       .children(lines.map((line) => Text.new(`• ${line}`).wrap()))
       .when(actions.length > 0, (el) => el.child(Row.new().spacing("sm").children(actions)));
   }
 
-  heading(job, ...actions) {
-    const about = [job.schedule_text || job.schedule, owner(job), job.folder].filter(Boolean).join(" · ");
+  /** @param {ListedItem} item */
+  heading(item, ...actions) {
+    const title = nameOf(item);
+    const aboutText = item.kind === "broken" ? item.broken.note : [item.job.schedule_words || item.job.schedule, owner(item.job), item.job.folder].filter(Boolean).join(" · ");
     return Row.new()
       .align("center")
       .justify("between")
@@ -591,104 +858,151 @@ export default class Jobs extends View {
         Stack.new()
           .spacing("xxs")
           .min_w_0()
-          .child(Row.new().spacing("sm").child(Text.new(job.name).size("lg").weight("semibold").min_w_0()).child(StatusPill.new(...status(job))).when(job.paused, (el) => el.child(StatusPill.new(...schedule(job)))))
-          .child(Text.new(about).size("sm").ink("muted")),
+          .child(
+            Row.new()
+              .spacing("sm")
+              .child(Text.new(title).size("lg").weight("semibold").min_w_0())
+              .child(StatusPill.new(...status(item)))
+              .when(item.kind === "job" && item.job.paused, (el) => el.child(StatusPill.new(...schedule(/** @type {import("./words.js").ListedJob} */ (item).job)))),
+          )
+          .child(Text.new(aboutText).size("sm").ink("muted")),
       )
       .child(Row.new().spacing("xs").flex_none().children(actions));
   }
 
-  /** A job of another machine: its id says nothing here, so there is nothing to press. */
-  remote(job, listed) {
+  /** A job of another machine: its id says nothing here, so there is nothing to press. @param {ListedItem} item @param {{ machine: string, name: string }[]} listed */
+  remote(item, listed) {
+    const job = /** @type {import("./words.js").ListedJob} */ (item).job;
+    const machineName = listed.find((one) => one.machine === item.machine)?.name ?? item.machine;
     return ScrollArea.new("jobs-remote").child(
       Stack.new()
         .spacing("lg")
         .inset("lg")
-        .child(this.heading(job))
-        .child(Text.new(`On ${listed.find((one) => one.no === job.machine).name}. Change it there: this Mac only shows it.`).ink("muted").wrap())
+        .child(this.heading(item))
+        .child(Text.new(`On ${machineName}. Change it there: this Mac only shows it.`).ink("muted").wrap())
         .when(needsYou(job), (el) => el.child(this.needs(job)))
-        .child(Card.new().child(KeyValueRow.new("Last run", job.last_headline || sentence(job.last_status) || "Not run yet"))),
+        .child(Card.new().child(KeyValueRow.new("Last run", job.last?.headline || sentence(job.last?.status) || "Not run yet"))),
     );
   }
 
-  /** A job that a command would miss, or take another one for: there is only its note to open, and its run to stop when its id is its own. */
-  broken(job) {
+  /** A job that a command would miss, or take another one for: there is only its note to open, and its run to stop when its id is its own. @param {ListedItem} item @param {Read} v */
+  broken(item, v) {
+    const isRunningJob = item.kind === "job" && !!item.job.current && alone(item);
+    const canFix = item.kind === "broken" || !!item.job.path ? may(v, "file.open") : may(v, "job.open");
+    const fixKey = item.kind === "broken" ? `open-broken:${item.broken.note}` : `open-broken:${item.job.job}`;
     const bar = [
-      ...(job.running && alone(job) ? [this.stopRun(job)] : []),
-      Button.new("job-fix").label("Open its note").icon("file-text").variant("primary").on_click((_, cx) => this.openNote(cx, job)),
+      ...(isRunningJob ? [this.stopRun(/** @type {import("./words.js").ListedJob} */ (item).job, v)] : []),
+      Button.new("job-fix").label("Open its note").icon("file-text").variant("primary").disabled(!canFix || this.busy.has(fixKey)).on_click((_, cx) => this.openNote(cx, item)),
     ];
+    const error = item.kind === "broken" ? item.broken.why : item.job.broken;
     return ScrollArea.new("jobs-broken").child(
       Stack.new()
         .spacing("lg")
         .inset("lg")
-        .child(this.heading(job, ...bar))
-        .child(Text.new(unnamed(job)).ink("warning").wrap())
-        .when(job.error, (el) => el.child(Text.new(job.error).ink("danger").wrap())),
+        .child(this.heading(item, ...bar))
+        .child(Text.new(unnamed(item)).ink("warning").wrap())
+        .when(error, (el) => el.child(Text.new(error).ink("danger").wrap())),
     );
   }
 
-  stopRun(job) {
-    return Button.new("job-stop").label("Stop run").icon("square").variant("danger").on_click((_, cx) => ask(cx, { type: "job_stop", job: job.id }));
+  /** @param {JobRow} job @param {Read} v */
+  stopRun(job, v) {
+    const key = `job:${job.job}:stop`;
+    return Button.new("job-stop")
+      .label("Stop run")
+      .icon("square")
+      .variant("danger")
+      .disabled(!may(v, "job.stop") || this.busy.has(key))
+      .on_click((_, cx) => this.act(cx, key, { type: "job.stop", which: { job: job.job } }));
   }
 
+  /** @param {AnyContext} cx @param {JobRow} job */
   edit(cx, job, step = 0) {
     this.form.edit(cx, job, this.projects(), step);
   }
 
-  detail(job) {
-    const press = (id, icon, label, request) => IconButton.new(id, icon, label).on_click((_, cx) => ask(cx, request));
-    const paused = this.jobs.value.paused === true;
+  /** @param {JobRow} job @param {Read} v */
+  detail(job, v) {
+    const press = (id, icon, label, key, /** @type {PanelCommand} */ request) =>
+      IconButton.new(id, icon, label).disabled(!may(v, request.type) || this.busy.has(key)).on_click((_, cx) => this.act(cx, key, request));
+    const paused = v.jobs?.paused === true;
+    const running = !!job.current;
+    const item = /** @type {import("./words.js").ListedJob} */ ({ kind: "job", job, machine: "" });
     const bar = [
-      job.running
-        ? this.stopRun(job)
+      running
+        ? this.stopRun(job, v)
         : Button.new("job-run")
             .label("Run now")
             .icon("play")
             .variant("primary")
-            .disabled(paused)
+            .disabled(paused || !may(v, "job.run") || this.busy.has(`job:${job.job}:run`))
             .tooltip(paused ? "All jobs are paused. Resume them first." : "Run it at once")
-            .on_click((_, cx) => ask(cx, { type: "job_run_now", job: job.id })),
-      Button.new("job-edit").label("Edit").icon("pencil").on_click((_, cx) => this.edit(cx, job)),
-      job.paused ? press("job-resume", "play", "Resume this job", { type: "jobs_resume", job: job.id }) : press("job-pause", "pause", `Pause this job. ${PAUSING}`, { type: "jobs_pause", job: job.id }),
-      IconButton.new("job-note", "file-text", "Edit as note").on_click((_, cx) => ask(cx, { type: "job_open", job: job.id, what: "note" }, () => this.close())),
-      IconButton.new("job-owner", "folder-input", "Change owner").on_click((_, cx) => this.askOwner(cx, job)),
+            .on_click((_, cx) => this.act(cx, `job:${job.job}:run`, { type: "job.run", job: job.job })),
+      Button.new("job-edit").label("Edit").icon("pencil").disabled(!may(v, "job.list") || !may(v, "job.save")).on_click((_, cx) => this.edit(cx, job)),
+      job.paused
+        ? press("job-resume", "play", "Resume this job", `job:${job.job}:resume`, { type: "job.resume", which: { job: job.job } })
+        : press("job-pause", "pause", `Pause this job. ${PAUSING}`, `job:${job.job}:pause`, { type: "job.pause", which: { job: job.job } }),
+      IconButton.new("job-note", "file-text", "Edit as note")
+        .disabled(!may(v, "job.open") || this.busy.has(`job:${job.job}:note`))
+        .on_click((_, cx) => this.act(cx, `job:${job.job}:note`, { type: "job.open", job: job.job, what: "note" }, () => this.close())),
+      IconButton.new("job-owner", "folder-input", "Change owner").disabled(!may(v, "job.set_owner")).on_click((_, cx) => this.askOwner(cx, job)),
       // the core asks first, and the window shows its question
-      press("job-delete", "trash", job.running ? "Stop the run before deleting this job" : "Delete: its note goes to the Trash", { type: "job_delete", job: job.id }).disabled(!!job.running),
+      press("job-delete", "trash", running ? "Stop the run before deleting this job" : "Delete: its note goes to the Trash", `job:${job.job}:trash`, { type: "job.trash", job: job.job }).disabled(running || !may(v, "job.trash") || this.busy.has(`job:${job.job}:trash`)),
     ];
-    return ScrollArea.new(`jobs-detail-${job.id}`).child(
+    return ScrollArea.new(`jobs-detail-${job.job}`).child(
       Stack.new()
         .spacing("lg")
         .inset("lg")
-        .child(this.heading(job, ...bar))
+        .child(this.heading(item, ...bar))
         .when(needsYou(job), (el) =>
           el.child(
             this.needs(
               job,
-              Button.new("job-ask").label("Ask Atlas").variant("primary").on_click((_, cx) => this.followUp(cx, job)),
-              ...(job.last_run ? [Button.new("job-output").label("View output").on_click((_, cx) => this.open(cx, job, job.last_run))] : []),
-              Button.new("job-handled").label("Mark handled").variant("ghost").on_click((_, cx) => ask(cx, unlisted({ type: "job_mark_read", job: job.id, dismiss: true }))),
+              Button.new("job-ask")
+                .label("Ask Atlas")
+                .variant("primary")
+                .disabled(!may(v, "job.follow_up") || this.busy.has(`follow-up:${job.job}:`))
+                .on_click((_, cx) => this.followUp(cx, job)),
+              ...(job.last?.run ? [Button.new("job-output").label("View output").on_click((_, cx) => this.open(cx, job, job.last.run))] : []),
+              Button.new("job-handled")
+                .label("Mark handled")
+                .variant("ghost")
+                .disabled(!may(v, "job.mark_read") || this.busy.has(`job:${job.job}:handled`))
+                .on_click((_, cx) => this.act(cx, `job:${job.job}:handled`, { type: "job.mark_read", which: { job: job.job }, handled: true })),
             ),
           ),
         )
-        .when(job.progress, (el) => el.child(Text.new(job.progress).ink("accent").wrap()))
+        .when(job.current?.progress, (el) => el.child(Text.new(job.current.progress).ink("accent").wrap()))
         .when(job.paused_why, (el) => el.child(Text.new(job.paused_why).ink("warning").wrap()))
         .children((job.warnings ?? []).map((line) => Text.new(line).ink("warning").wrap()))
-        .child(Tabs.new("job-tabs", TABS).index(this.tab).on_select((tab, cx) => this.set(cx, { tab })))
-        .child(this.tab === 0 ? this.overview(job) : this.history(job)),
+        .child(
+          Tabs.new("job-tabs", TABS)
+            .index(this.tab)
+            .on_select((tab, cx) => {
+              if (tab !== 1 && this.run && !this.report) this.read("");
+              this.set(cx, { tab, ...(this.runsError ? { runsAsked: "", runsError: "", runsErrorFor: "" } : {}) });
+            }),
+        )
+        .child(this.tab === 0 ? this.overview(job, v) : this.history(job, v)),
     );
   }
 
-  overview(job) {
-    const { paused, limits } = this.jobs.value;
-    const next = paused ? "All jobs are paused" : job.paused ? "Paused" : !job.enabled ? "Only when you run it" : job.next_text || "Only when you run it";
+  /** @param {JobRow} job @param {Read} v */
+  overview(job, v) {
+    const paused = v.jobs?.paused === true;
+    const limits = v.jobs?.limits;
+    const note = job.note;
+    const next = paused ? "All jobs are paused" : job.paused ? "Paused" : !job.enabled ? "Only when you run it" : job.next ? moment(job.next) : "Only when you run it";
     const part = (title, ...what) => Stack.new().spacing("xxs").child(Text.new(title).size("sm").ink("muted")).children(what);
     const took = (seconds) => (seconds ? duration(seconds).replace(/ 00[sm]$/, "") : "No limit");
     const facts = [
-      ["Access", { read: "Read only", full: "Full" }[job.access] ?? job.access],
-      ["Notify", { attention: "Needs attention", always: "Always", never: "Never" }[job.notify] ?? job.notify],
-      ["Model", job.steps ? job.model || "pi default" : ""],
-      ["Max turns", String(job.max_turns || limits?.max_turns || "No limit")],
-      ["Timeout", took(job.timeout || limits?.timeout)],
+      ["Access", { read: "Read only", workspace: "Workspace", full: "Full" }[note?.access] ?? note?.access],
+      ["Notify", { attention: "Needs attention", always: "Always", never: "Never" }[note?.notify] ?? note?.notify],
+      ["Model", note?.steps ? note.model || "pi default" : ""],
+      ["Max turns", String(note?.run_turns || limits?.run_turns || "No limit")],
+      ["Timeout", took(note?.run_seconds || limits?.run_seconds)],
     ];
+    const enabledKey = `job:${job.job}:enabled`;
     return Stack.new()
       .spacing("lg")
       .child(
@@ -697,35 +1011,50 @@ export default class Jobs extends View {
             .align("start")
             .spacing("lg")
             .child(
-              part("Next run", Text.new(next).weight("medium"), Row.new().inset("none", "xs").child(Switch.new("job-enabled").label("On its schedule").checked(!!job.enabled).on_change((on, cx) => ask(cx, { type: "job_set_enabled", job: job.id, on }))))
+              part(
+                "Next run",
+                Text.new(next).weight("medium"),
+                Row.new()
+                  .inset("none", "xs")
+                  .child(
+                    Switch.new("job-enabled")
+                      .label("On its schedule")
+                      .checked(!!job.enabled)
+                      .disabled(!may(v, "job.set_enabled") || this.busy.has(enabledKey))
+                      .on_change((on, cx) => this.act(cx, enabledKey, { type: "job.set_enabled", job: job.job, on })),
+                  ),
+              )
                 .flex_1()
                 .min_w_0(),
             )
             .child(
               part(
                 "Last run",
-                Text.new(job.last_at ? moment(job.last_at) : "Not run yet").weight("medium"),
-                ...(job.last_headline ? [Text.new(job.last_headline).size("sm").ink("secondary").wrap()] : []),
-                ...(job.last_run ? [Row.new().inset("none", "xs").child(Button.new("job-last").label("View output").size("sm").on_click((_, cx) => this.open(cx, job, job.last_run)))] : []),
+                Text.new(job.last?.started ? moment(job.last.started) : "Not run yet").weight("medium"),
+                ...(job.last?.headline ? [Text.new(job.last.headline).size("sm").ink("secondary").wrap()] : []),
+                ...(job.last?.run ? [Row.new().inset("none", "xs").child(Button.new("job-last").label("View output").size("sm").on_click((_, cx) => this.open(cx, job, job.last.run)))] : []),
               )
                 .flex_1()
                 .min_w_0(),
             ),
         ),
       )
-      .child(this.steps(job))
+      .child(this.steps(job, v))
       .child(Card.new().child(Row.new().align("start").spacing("xl").flex_wrap().children(facts.filter(([, value]) => value).map(([name, value]) => part(name, Text.new(value))))));
   }
 
-  /** What it does, from the first step to the last. One is pressed to edit it. */
-  steps(job) {
-    if (job.steps > 1) this.wantSteps(job);
-    const waits = job.steps > 1 && this.noteOf !== job.id;
-    const read = job.steps > 1 && !waits ? this.note : null;
+  /** What it does, from the first step to the last. One is pressed to edit it. @param {JobRow} job @param {Read} v */
+  steps(job, v) {
+    const stepCount = job.note?.steps ?? 0;
+    const canRead = may(v, "job.list");
+    if (stepCount > 1 && canRead) this.wantSteps(job);
+    const waits = stepCount > 1 && canRead && this.noteOf !== job.job;
+    const loaded = stepCount > 1 && !waits && this.noteOf === job.job ? this.note : null;
     // where they cannot be read or listed there is what the core says of its first prompt
-    const steps = waits ? [] : read ?? (job.prompt ? [{ kind: "prompt", name: "", text: job.prompt }] : []);
+    const steps = waits ? [] : loaded ?? (job.note?.prompt ? [{ kind: /** @type {const} */ ("prompt"), name: "", text: job.note.prompt }] : []);
+    const canEdit = may(v, "job.list") && may(v, "job.save");
     return Section.new("Steps")
-      .count(job.steps || steps.length)
+      .count(stepCount || steps.length)
       .children(
         steps.map(({ kind, name, text }, i) =>
           Row.new()
@@ -734,7 +1063,8 @@ export default class Jobs extends View {
             .spacing("sm")
             .inset("sm")
             .label(`Edit step ${i + 1}: ${name || TITLES[kind]}`)
-            .on_click((_, cx) => this.edit(cx, job, read ? i : 0))
+            .disabled(!canEdit)
+            .on_click((_, cx) => this.edit(cx, job, loaded ? i : 0))
             .child(Text.new(String(i + 1)).ink("muted").mono())
             .child(
               Stack.new()
@@ -742,44 +1072,62 @@ export default class Jobs extends View {
                 .min_w_0()
                 .spacing("xxs")
                 .child(Row.new().spacing("sm").child(Icon.new(STEP_ICONS[kind]).ink("muted")).child(Text.new(name ? `${TITLES[kind]} · ${name}` : TITLES[kind]).weight("medium")))
-                .child(Text.new(read ? firstLine(text, kind === "script") || "Empty" : text).size("sm").ink("secondary").mono(kind === "script").wrap(!read)),
+                .child(Text.new(loaded ? firstLine(text, kind === "script") || "Empty" : text).size("sm").ink("secondary").mono(kind === "script").wrap(!loaded)),
             ),
         ),
       )
       .when(waits, (el) => el.child(Text.new("Reading them…").size("sm").ink("muted")))
-      .when(job.steps > 1 && !waits && !read, (el) => el.child(Text.new(`It has ${job.steps} steps. This is its first prompt.`).size("sm").ink("muted")));
+      .when(stepCount > 1 && !waits && !loaded, (el) => el.child(Text.new(`It has ${stepCount} steps. This is its first prompt.`).size("sm").ink("muted")));
   }
 
-  history(job) {
+  /** @param {JobRow} job @param {Read} v */
+  history(job, v) {
     this.wantRuns(job);
-    const read = this.runsFor === job.id;
-    const going = job.running && (this.jobs.value.runs ?? []).find((run) => run.job_id === job.id);
+    const loaded = this.runsFor === job.job;
+    const failed = this.runsErrorFor === job.job && this.runsError !== "";
+    const going = job.current;
+    const canRead = may(v, "job.runs");
+    const elapsed = going ? Math.max(0, Math.round((Date.now() - going.started) / 1000)) : 0;
     return Stack.new()
       .spacing("lg")
       .when(going, (el) =>
         el.child(
           Card.new()
-            .child(Row.new().spacing("sm").child(StatusPill.new("accent", "Running now")).child(Text.new(`${duration(going.duration)} · ${plural(going.turns ?? 0, "turn")}`).size("sm").ink("muted")))
-            .child(Text.new(going.log_tail || "No output yet").size("sm").ink("secondary").mono().wrap()),
+            .child(Row.new().spacing("sm").child(StatusPill.new("accent", "Running now")).child(Text.new(`${duration(elapsed)} · ${plural(going.turns ?? 0, "turn")}`).size("sm").ink("muted")))
+            .child(Text.new(going.output || "No output yet").size("sm").ink("secondary").mono().wrap()),
         ),
       )
-      .child(
-        read
-          ? div().h(Math.min(360, 48 + Math.max(1, this.runs.length) * 28)).child(DataTable.new(this.table, `Runs of ${job.name}`).density("compact").on_select((run, cx) => this.open(cx, job, run)))
-          : Text.new("Reading its runs…").ink("muted"),
+      .when(failed, (el) =>
+        el.child(
+          Row.new()
+            .align("center")
+            .spacing("sm")
+            .child(Text.new(`The runs could not be read: ${this.runsError}`).ink("danger").wrap())
+            .child(Button.new("runs-retry").label("Try again").size("sm").variant("ghost").disabled(!canRead).on_click((_, cx) => this.retryRuns(cx))),
+        ),
       )
-      .when(read && this.more !== job.id && this.runs.length >= RUNS_FIRST, (el) =>
-        el.child(Row.new().child(Button.new("runs-more").label("Load more").size("sm").variant("ghost").on_click((_, cx) => this.set(cx, { more: job.id })))),
+      .when(loaded || !failed, (el) =>
+        el.child(
+          loaded
+            ? div().h(Math.min(360, 48 + Math.max(1, this.runs.length) * 28)).child(DataTable.new(this.table, `Runs of ${job.name}`).density("compact").on_select((run, cx) => this.open(cx, job, /** @type {RunId} */ (run))))
+            : Text.new(canRead ? "Reading its runs…" : about(v.offline, "Runs cannot be read from here.")).ink("muted"),
+        ),
       )
-      .when(this.run && this.runJob === job.id, (el) => el.child(this.output(job)));
+      .when(loaded && this.more !== job.job && this.runs.length >= RUNS_FIRST && canRead, (el) =>
+        el.child(Row.new().child(Button.new("runs-more").label("Load more").size("sm").variant("ghost").on_click((_, cx) => this.set(cx, { more: job.job })))),
+      )
+      .when(this.run && this.runJob === job.job, (el) => el.child(this.output(job, v)));
   }
 
-  /** What the chosen run said, and the ways on from it. */
-  output(job) {
+  /** What the chosen run said, and the ways on from it. @param {JobRow} job @param {Read} v */
+  output(job, v) {
     const report = this.report;
-    const run = (this.runsFor === job.id ? this.runs : []).find((one) => one.run === this.run) ?? { run: this.run };
-    const sessions = sessionsOf(run);
-    const files = (what) => (_, cx) => ask(cx, { type: "job_open", job: job.id, what }, () => what === "report" && this.close());
+    const run = (this.runsFor === job.job ? this.runs : []).find((one) => one.run === this.run) ?? report?.run;
+    const runId = /** @type {RunId} */ (run?.run ?? this.run);
+    const sessions = run ? sessionsOf(run) : [];
+    const files = (/** @type {"report" | "run_folder"} */ what) => (_, cx) =>
+      this.act(cx, `job:${job.job}:${what}`, { type: "job.open", job: job.job, what }, () => what === "report" && this.close());
+    const reportRun = report && !report.error ? report.run : undefined;
     return Card.new()
       .child(
         Row.new()
@@ -788,9 +1136,9 @@ export default class Jobs extends View {
           .child(
             Row.new()
               .spacing("sm")
-              .child(Text.new(run.run).size("sm").mono())
-              .when(report?.status, (el) => el.child(StatusPill.new(...result(report.status, report.headline))))
-              .when(report?.turns, (el) => el.child(Text.new(`${plural(report.turns, "turn")} · $${(report.cost ?? 0).toFixed(2)}`).size("sm").ink("muted"))),
+              .child(Text.new(runId).size("sm").mono())
+              .when(reportRun?.status, (el) => el.child(StatusPill.new(...result(reportRun.status, reportRun.headline))))
+              .when(reportRun?.turns, (el) => el.child(Text.new(`${plural(reportRun.turns, "turn")} · $${(reportRun.cost_usd ?? 0).toFixed(2)}`).size("sm").ink("muted"))),
           )
           .child(IconButton.new("run-close", "close", "Hide output").on_click((_, cx) => (this.read(""), cx.notify()))),
       )
@@ -802,37 +1150,73 @@ export default class Jobs extends View {
             sessions.map((one, i) => {
               const way = this.way(one);
               const button = Button.new(`run-session-${i}`).label(sessions.length > 1 ? `Go to session ${one.title || i + 1}` : "Go to its session").icon("arrow-right");
-              return way ? button.on_click((_, cx) => ask(cx, way, () => this.close())) : button.disabled(true).tooltip("That session is not in Deckhand any more.");
+              return way
+                ? button.disabled(!may(v, way.type)).on_click((_, cx) => this.act(cx, `run-session:${runId}:${i}`, way, () => this.close()))
+                : button.disabled(true).tooltip("That session is not in Deckhand any more.");
             }),
           )
-          .child(Button.new("run-ask").label("Ask Atlas").on_click((_, cx) => this.followUp(cx, job, run.run)))
+          .child(
+            Button.new("run-ask")
+              .label("Ask Atlas")
+              .disabled(!may(v, "job.follow_up") || this.busy.has(`follow-up:${job.job}:${runId}`))
+              .on_click((_, cx) => this.followUp(cx, job, runId)),
+          )
           // the core opens the files of the last run only
-          .when(run.run === job.last_run, (el) =>
-            el.child(Button.new("run-report").label("Open report").variant("ghost").on_click(files("report"))).child(Button.new("run-folder").label("Show in Finder").variant("ghost").on_click(files("run_folder"))),
+          .when(runId === job.last?.run, (el) =>
+            el
+              .child(Button.new("run-report").label("Open report").variant("ghost").disabled(!may(v, "job.open") || this.busy.has(`job:${job.job}:report`)).on_click(files("report")))
+              .child(Button.new("run-folder").label("Show in Finder").variant("ghost").disabled(!may(v, "job.open") || this.busy.has(`job:${job.job}:run_folder`)).on_click(files("run_folder"))),
           ),
       )
-      .when(run.meta?.steps?.length > 1, (el) => el.child(Row.new().spacing("md").flex_wrap().children(run.meta.steps.map((step, i) => this.went(step, i)))))
+      .when((run?.steps?.length ?? 0) > 1, (el) => el.child(Row.new().spacing("md").flex_wrap().children(run.steps.map((step, i) => this.went(step, i)))))
       .child(Divider.new())
-      .child(report ? Text.new(report.error || report.summary || "This run left no output.").ink(report.error ? "danger" : "primary").wrap() : Text.new("Loading its output…").ink("muted"))
+      .child(report ? Text.new(report.error || report.text || "This run left no output.").ink(report.error ? "danger" : "primary").wrap() : Text.new("Loading its output…").ink("muted"))
       .when(report?.truncated, (el) => el.child(Text.new("This is the start of a longer report.").size("sm").ink("muted")));
   }
 
-  /** How a step of a run ended, and what it took. */
+  /** How a step of a run ended, and what it took. @param {RunStep} step @param {number} i */
   went({ kind, name, status, seconds }, i) {
-    const [tone, word] = status === "not run" ? /** @type {const} */ (["neutral", "Not run"]) : result(status);
-    return Row.new().spacing("xs").child(Text.new(`${i + 1} ${name || TITLES[kind] || kind}`).size("sm")).child(StatusPill.new(tone, word)).when(seconds > 0, (el) => el.child(Text.new(duration(seconds)).size("sm").ink("muted")));
+    const [tone, word] = status === undefined ? /** @type {const} */ (["neutral", "Not run"]) : result(status);
+    const title = TITLES[kind === "follow_up" ? "follow-up" : kind] || kind;
+    return Row.new().spacing("xs").child(Text.new(`${i + 1} ${name || title}`).size("sm")).child(StatusPill.new(tone, word)).when(seconds > 0, (el) => el.child(Text.new(duration(seconds)).size("sm").ink("muted")));
   }
 
-  ownerForm() {
+  /** @param {Read} v */
+  ownerForm(v) {
     const job = this.reassigned;
     return FormModal.new(this.reassign, "Change owner")
       .description(job ? `Who “${job.name}” belongs to. Its folder and its runs stay where they are.` : "")
       .submit_label("Change owner")
+      .submitting(this.reassigning)
+      .submit_disabled(this.reassigning || !may(v, "job.set_owner"))
       .on_submit((cx) => {
+        if (!job || this.reassigning || !canSend("job.set_owner")) return;
         const to = this.newOwner.value() ?? "none";
-        ask(cx, { type: "job_owner_reassign", job: job.id, ...(/^\d+$/.test(to) ? { project_id: Number(to) } : { owner: to }) }, () => this.reassigned === job && this.reassign.commit());
+        /** @type {JobOwner} */
+        const owner = to === "atlas" ? { kind: "atlas" } : to === "chats" ? { kind: "chats" } : to === "none" ? { kind: "nobody" } : { kind: "project", project: /** @type {ProjectId} */ (to) };
+        this.reassigning = true;
+        const gen = this.reassignGen;
+        cx.notify();
+        ask(
+          cx,
+          { type: "job.set_owner", job: job.job, owner },
+          () => {
+            if (this.reassignGen !== gen) return;
+            this.reassigning = false;
+            this.reassign.commit();
+          },
+          (why, ended) => {
+            if (this.reassignGen === gen) this.reassigning = false;
+            if (why) toast(why, ended.end === "unknown" ? "warning" : "danger");
+          },
+        );
       })
-      .on_close((_, cx) => cx.notify())
+      .on_close((_, cx) => {
+        this.reassigned = null;
+        this.reassignGen++;
+        this.reassigning = false;
+        cx.notify();
+      })
       .child(Select.new(this.newOwner).label("Owner"));
   }
 }

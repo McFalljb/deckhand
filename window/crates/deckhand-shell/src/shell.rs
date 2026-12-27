@@ -936,9 +936,12 @@ impl Shell {
     /// `window/defaults/panels` have it. Atlas's chat is no page: it is Home's tab, on screen while Home is.
     pub fn canvas_page_open(&self) -> bool {
         let focus = self.focus();
-        focus != "atlas:chat" && ["jobs", "services", "atlas"].iter().any(|page| focus.starts_with(page))
+        let jobs_dismissed = self.is_on("ui.jobs_dismissed");
+        (!jobs_dismissed && focus.starts_with("jobs"))
+            || (focus != "atlas:chat" && ["services", "atlas"].iter().any(|page| focus.starts_with(page)))
             || ["ui.jobs_open", "ui.mods_open", "ui.atlas_open"].into_iter().any(|path| self.is_on(path))
-            || matches!(self.left_tab(), Some(LeftTab::Jobs | LeftTab::AllJobs | LeftTab::Services | LeftTab::Plugins))
+            || matches!(self.left_tab(), Some(LeftTab::Services | LeftTab::Plugins))
+            || (!jobs_dismissed && matches!(self.left_tab(), Some(LeftTab::Jobs | LeftTab::AllJobs)))
     }
 
     /// Whether something of the panels' own is over the tabs: a page, or Settings, Fleet or Usage.
@@ -950,6 +953,7 @@ impl Shell {
     /// beside the tabs, or the tabs alone. "" for what is none of those (Atlas and Services).
     pub fn mode(&self) -> &'static str {
         let (left, focus) = (self.left_tab(), self.focus());
+        let jobs_dismissed = self.is_on("ui.jobs_dismissed");
         if self.is_on("ui.settings_open") || focus.starts_with("settings") {
             "settings_tab"
         } else if let Some((_, item)) = [
@@ -957,9 +961,9 @@ impl Shell {
             // `ui` flag along a moment later
             (self.is_on("ui.jobs_pending"), "show_jobs"),
             (self.is_on("ui.mods_pending"), "show_mods"),
-            (matches!(left, Some(LeftTab::Jobs | LeftTab::AllJobs)), "show_jobs"),
+            (!jobs_dismissed && matches!(left, Some(LeftTab::Jobs | LeftTab::AllJobs)), "show_jobs"),
             (left == Some(LeftTab::Plugins), "show_mods"),
-            (focus.starts_with("jobs") || self.is_on("ui.jobs_open"), "show_jobs"),
+            ((!jobs_dismissed && focus.starts_with("jobs")) || self.is_on("ui.jobs_open"), "show_jobs"),
             (self.is_on("ui.mods_open"), "show_mods"),
         ]
         .into_iter()

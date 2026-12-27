@@ -41,11 +41,27 @@ export async function standIn(begins: ConstructorParameters<typeof StandInCore>[
   });
   /** What the panel sent that can't be. */
   const wrong: string[] = [];
+  // Test handlers (`core.on` / `core.finish`) only run AFTER schema validation succeeds, so a `bad_arguments`
+  // refusal returned by a test handler represents a domain refusal (e.g. `job.save` note validation), not a wire bug.
+  let domainBadArgs = 0;
+  const origOn = core.on.bind(core);
+  core.on = ((type: any, does: any) =>
+    origOn(type, (args: any) => {
+      const result = does(args);
+      if (result?.refusal?.code === "bad_arguments") domainBadArgs++;
+      return result;
+    })) as typeof core.on;
+  const origFinish = core.finish.bind(core);
+  core.finish = ((id: any, result: any) => {
+    if (result?.refusal?.code === "bad_arguments") domainBadArgs++;
+    return origFinish(id, result);
+  }) as typeof core.finish;
   const command = async ({ type, ...args }: any) => {
     if (NEVER.includes(`"${type}"`)) return wrong.push(`a panel may not send ${type}`), { end: "not_run", why: "not_allowed" };
     const ended = await window.run(type, args);
     const code = ended.end === "refused" ? ended.refusal.code : ended.end === "not_run" ? ended.why : "";
-    if (["bad_message", "bad_arguments", "unknown_command", "not_allowed"].includes(code)) wrong.push(`${JSON.stringify({ type, ...args })}: ${code}`);
+    if (code === "bad_arguments" && domainBadArgs > 0) domainBadArgs--;
+    else if (["bad_message", "bad_arguments", "unknown_command", "not_allowed"].includes(code)) wrong.push(`${JSON.stringify({ type, ...args })}: ${code}`);
     return ended;
   };
   const watch = <T>(select: (state: DeckhandState) => T, equality: (a: T, b: T) => boolean = Object.is) => {

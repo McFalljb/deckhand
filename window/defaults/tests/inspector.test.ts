@@ -37,7 +37,7 @@ describe("the panels' files", () => {
     const sources = PANELS.flatMap((name) => scripts(name).map((file) => read(`panels/${name}/${file}`))).join("\n");
     const api = read("types/deckhand.d.ts");
     const declared = api + read("../../schema/v2/protocol.gen.ts");
-    const types = new Set([...sources.matchAll(/type: "([\w.]+)"|does\("(\w+)"/g)].map((found) => found[1] ?? found[2]));
+    const types = new Set([...sources.matchAll(/type: "([\w.]+)"|does\("([\w.]+)"/g)].map((found) => found[1] ?? found[2]));
     expect(types.size).toBeGreaterThan(5);
     expect([...types].filter((type) => !declared.includes(`"${type}": {`))).toEqual([]);
     const actions = [...sources.matchAll(/\brun\("(\w+)"\)/g)].map(([, id]) => id);

@@ -397,7 +397,7 @@ export class Memory {
       act("lock", locked ? "Unlock" : "Lock", { type: "memory.lock", note, locked: !locked }, (reply, cx) => this.changed(cx, reply, locked ? "Unlocked." : "Locked.", { locked: !locked })).icon(locked ? "lock-open" : "lock").tooltip("No agent changes or removes a locked note"),
       Select.new(this.to).label("Move to").on_change((_, cx) => cx.notify()),
       press("note-move", "Move", move).disabled(isGone || !to || to === now || this.atlas.sending.has(`move-${id}`) || !this.atlas.can("memory.move")),
-      act("forget", "Forget", { type: "memory.forget", note }, (reply) => this.forgotten(id, reply)).variant("ghost"),
+      act("forget", "Forget", { type: "memory.forget", what: note }, (reply) => this.forgotten(id, reply)).variant("ghost"),
     ).flex_wrap();
   }
 

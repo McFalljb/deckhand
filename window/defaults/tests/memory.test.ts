@@ -59,9 +59,9 @@ describe("Memory", () => {
     await press("note-pin");
     await press("note-lock"); // each says the note as it is by then
     expect([take(), last(control("note-pin"), "label"), last(control("note-lock"), "label"), texts().includes("Pinned"), texts().includes("Locked")]).toEqual([[{ type: "memory.pin", note, pinned: true }, { type: "memory.lock", note: "note_b#00000006", locked: true }], "Unpin", "Unlock", true, true]);
-    core.on("memory.forget", ({ note }) => ({ note: "note_b", change: "chg_92", still_in: ["conv_7"], also: ["note_c#00000001", "note_d#00000001"] }));
+    core.on("memory.forget", () => ({ note: "note_b", change: "chg_92", still_in: ["conv_7"], also: ["note_c#00000001", "note_d#00000001"] }));
     await press("note-forget");
-    expect([take(), toasts, says("What stays: 1 chat where it was said, 2 other notes that say the same."), !!control("memory-learns")]).toEqual([[{ type: "memory.forget", note: "note_b#00000007" }], ["Forgotten. The Audit Log can undo it."], true, true]);
+    expect([take(), toasts, says("What stays: 1 chat where it was said, 2 other notes that say the same."), !!control("memory-learns")]).toEqual([[{ type: "memory.forget", what: "note_b#00000007" }], ["Forgotten. The Audit Log can undo it."], true, true]);
     core.on("ledger.undo", () => ({ undone: [], skipped: [], conflict: { target: "note_b", before: HASH, by_agent: HASH, now: HASH, why: "Atlas wrote it." } }));
     await press("memory-undo");
     expect([take(), toasts.at(-1), control("memory-undo")]).toEqual([[{ type: "ledger.undo", what: { kind: "change", change: "chg_92" } }], "note_b was changed since, so nothing was undone. Atlas wrote it.", undefined]);
@@ -455,7 +455,7 @@ describe("Memory", () => {
     await press("note-forget");
     twice({}, cx);
     await settle();
-    expect([take(), isOff("note-forget")]).toEqual([[{ type: "memory.forget", note: "note_a#00000001" }], true]);
+    expect([take(), isOff("note-forget")]).toEqual([[{ type: "memory.forget", what: "note_a#00000001" }], true]);
     // another note is chosen by the time it is answered: that one stays on screen; and refused, it is there as before
     await row("Wants clang");
     expect(isOff("note-forget")).toBe(false);

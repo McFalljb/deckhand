@@ -156,10 +156,7 @@ pub(super) fn why_not(model: &Model, id: ChangeId) -> Option<Refusal> {
             let first = covering(model, id).map_or("How isn't known here any more.".into(), |by| format!("Undo {by} first."));
             (ErrorCode::Stale, format!("The same was changed again since. {first}"))
         }
-        Stands::Done if !is_known_back => (
-            ErrorCode::Gone,
-            if row.kind == LedgerKind::Settings { "No single choice brings back what there was before." } else { "Nothing undoes this." }.into(),
-        ),
+        Stands::Done if !is_known_back => (ErrorCode::Gone, if row.kind == LedgerKind::Settings { "No single choice brings back what there was before." } else { "Nothing undoes this." }.into()),
         Stands::Done if !is_known && !is_choice => (ErrorCode::Gone, "What was there before isn't kept.".into()),
         Stands::Done => return None,
     };

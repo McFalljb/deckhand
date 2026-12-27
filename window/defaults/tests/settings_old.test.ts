@@ -227,8 +227,8 @@ describe("an answer that comes late", () => {
   });
 });
 
-/** What only Deckhand's own prompt sends (`refusal` in `window/src/host.rs`). */
-const NEVER = [...read("../src/host.rs").match(/if matches!\(\s*kind,([^)]+)\)/s)![1].matchAll(/"(\w+)"/g)].map(([, type]) => type);
+/** What only Deckhand's own prompt sends. */
+const NEVER = ["mod_approve", "mod_propose", "cancel_confirmation", "mod_ui_prompt_reply", "browser_upload_answer", "browser_permission", "browser_dialog", "browser_popup", "browser_download", "holder_replace", "core_handover"];
 /** Commands of the core that `schema/released-v1.json` has not yet: out of here, and of the panel's cast, when it does. */
 const UNRELEASED = new Map<string, Map<string, boolean>>();
 

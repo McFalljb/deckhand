@@ -457,66 +457,71 @@ pub fn write_job_file(f: &mut dyn Files, path: Place, bytes: Vec<u8>) -> Result<
     }
 }
 
-/// Exclusive git clone into a private sibling directory, published atomically via `move_to`.
-/// Cleans up ONLY its own private sibling temp directory on error or cancellation.
+/// Record ownership before starting git: its cancellation also cancels its filesystem gate.
 #[derive(Debug, Clone, PartialEq)]
-struct CloneRepo {
-    run: RunId,
-    item_idx: usize,
+struct PrepareClone {
     dest: Place,
     private_sibling: Place,
-    clone_url: String,
+}
+enum CloneProgress {
+    Prepared(files::Item),
+    Ready(Place),
+}
+impl Work for PrepareClone {
+    type Made = CloneProgress;
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Writes;
+    const AT_MOST: Duration = Duration::from_secs(30);
+    fn work(self, outside: &mut dyn Outside) -> Result<Self::Made, Refusal> {
+        let f = outside.files();
+        if let Some(existing) = f.at(&self.dest, Last::Itself)?.is {
+            if existing.kind == Kind::Folder {
+                return Ok(CloneProgress::Ready(self.dest));
+            }
+            return Err(Refusal::new(ErrorCode::WrongKind, "Handoff target path already exists and is not a folder."));
+        }
+        files::folders_above(f, &self.private_sibling).1.map_err(|why| files::not_made("clone parent", &why))?;
+        let owned = f.make(&self.private_sibling, &New::Folder(NewFolder { mode: 0o700, files: vec![] })).map_err(|why| files::not_made("clone", &why))?;
+        Ok(CloneProgress::Prepared(owned))
+    }
+}
+
+/// Exclusive git clone into a private sibling, published atomically via `move_to`.
+#[derive(Debug, Clone, PartialEq)]
+struct CloneRepo {
+    dest: Place,
+    owned: files::Item,
     git_run: Option<ProgramRun>,
 }
 impl Work for CloneRepo {
-    type Made = Place;
+    type Made = CloneProgress;
     const POOL: Pool = Pool::Git;
     const EFFECT: Effect = Effect::Acts;
     const AT_MOST: Duration = CLONE_TIMEOUT;
-    fn work(self, outside: &mut dyn Outside) -> Result<Place, Refusal> {
-        // Check if destination already exists BEFORE cloning.
-        if let Some(existing) = outside.files().at(&self.dest, Last::Itself)?.is {
-            if existing.kind == Kind::Folder {
-                return Ok(self.dest);
-            }
-            return Err(Refusal::new(ErrorCode::WrongKind, "Handoff target path already exists and is not a folder."));
+    fn work(self, outside: &mut dyn Outside) -> Result<Self::Made, Refusal> {
+        let found = outside.files().at(&self.owned.at, Last::Itself)?;
+        if found.real != self.owned.at || !found.is.is_some_and(|t| t.id == self.owned.is.id && t.kind == Kind::Folder && !t.is_mount) {
+            return Err(Refusal::new(ErrorCode::Stale, "The private clone folder was changed."));
         }
         if outside.cancelled() {
             return Err(Refusal::new(ErrorCode::Cancelled, "Clone was cancelled."));
         }
-        files::folders_above(outside.files(), &self.private_sibling).1.map_err(|why| Refusal::new(ErrorCode::NoAccess, format!("could not create parent folder: {:?}", why.why)))?;
-        let Some(git_run) = self.git_run else {
-            return Err(Refusal::new(ErrorCode::NotNow, "Git environment is not ready for cloning."));
-        };
-        let owned = outside.files().make(&self.private_sibling, &New::Folder(NewFolder { mode: 0o700, files: vec![] })).map_err(|why| files::not_made("clone", &why))?;
-        let ran = outside.run(&git_run);
-        let clone_ok = match ran {
-            Ok(ans) if ans.end == deckhand_files::program::End::Code(0) => Ok(()),
+        let git_run = self.git_run.ok_or_else(|| Refusal::new(ErrorCode::NotNow, "Git environment is not ready for cloning."))?;
+        match outside.run(&git_run) {
+            Ok(ans) if ans.end == deckhand_files::program::End::Code(0) => {}
             Ok(ans) => {
                 let err_txt = String::from_utf8_lossy(&ans.said);
-                Err(Refusal::new(ErrorCode::NotNow, format!("git clone failed: {}", err_txt.trim())))
+                return Err(Refusal::new(ErrorCode::NotNow, format!("git clone failed: {}", err_txt.trim())));
             }
-            Err(why) => Err(Refusal::new(ErrorCode::NotNow, format!("git clone error: {}", why.message()))),
-        };
-        if let Err(why) = clone_ok {
-            let _ = remove_owned(outside.files(), &self.private_sibling, owned.is.id);
-            return Err(why);
+            Err(why) => return Err(Refusal::new(ErrorCode::NotNow, format!("git clone error: {}", why.message()))),
         }
         if outside.cancelled() {
-            let _ = remove_owned(outside.files(), &self.private_sibling, owned.is.id);
             return Err(Refusal::new(ErrorCode::Cancelled, "Clone was cancelled before publication."));
         }
-        // Exclusive publication: `move_to` fails if destination appeared in the meantime (even an empty dir!).
-        match outside.files().move_to(&owned, &self.dest) {
-            Ok(_) => Ok(self.dest),
-            Err(other) if other.why == files::Hitch::Taken => {
-                let _ = remove_owned(outside.files(), &self.private_sibling, owned.is.id);
-                Err(Refusal::new(ErrorCode::AlreadyExists, "Destination appeared before clone publication."))
-            }
-            Err(other) => {
-                let _ = remove_owned(outside.files(), &self.private_sibling, owned.is.id);
-                Err(Refusal::new(ErrorCode::NoAccess, format!("Clone publication failed: {:?}", other.why)))
-            }
+        match outside.files().move_to(&self.owned, &self.dest) {
+            Ok(_) => Ok(CloneProgress::Ready(self.dest)),
+            Err(other) if other.why == files::Hitch::Taken => Err(Refusal::new(ErrorCode::AlreadyExists, "Destination appeared before clone publication.")),
+            Err(other) => Err(Refusal::new(ErrorCode::NoAccess, format!("Clone publication failed: {:?}", other.why))),
         }
     }
 }
@@ -538,27 +543,46 @@ pub(super) fn remove_owned(f: &mut dyn Files, dir: &Place, id: files::Id) -> Res
 
 #[derive(Debug, Clone, PartialEq)]
 struct ClonedRepo {
+    job: JobId,
     run: RunId,
     item_idx: usize,
+    private_sibling: Place,
 }
+
+pub(super) fn cloning(cx: &Cx<'_>, path: &Place) -> bool {
+    cx.is_at_work::<ClonedRepo>(|s| s.private_sibling == *path) || cx.is_queued::<ClonedRepo>(|s| s.private_sibling == *path)
+}
+
 impl Unasked for ClonedRepo {}
 impl EngineStep for ClonedRepo {
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        super::report::remove_pending(cx, &self.job);
         super::run::worker_failed(cx, &self.run, said);
     }
-    type Came = Place;
+    type Came = CloneProgress;
     type Reply = deckhand_protocol::command::desk::Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<Place, Refusal>) -> Outcome<Self::Reply> {
-        let Some(run_snap) = cx.model[Jobs].runs.get(&self.run).cloned() else {
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Self::Reply> {
+        // Stop may already have ended the run. Its private folder is still ours to remove.
+        if let Some(job) = cx.model[Jobs].jobs.change(&self.job) {
+            match &came {
+                Ok(CloneProgress::Prepared(owned)) => {
+                    assert!(job.removing_clones.insert(owned.at.clone(), owned.is.id).is_none());
+                }
+                Ok(CloneProgress::Ready(_)) => {
+                    job.removing_clones.remove(&self.private_sibling);
+                }
+                Err(_) => {}
+            }
+        }
+        let Some(run_snap) = cx.model[Jobs].runs.get(&self.run).filter(|run| run.runs()).cloned() else {
+            super::report::remove_pending(cx, &self.job);
             return Ok(deckhand_protocol::command::desk::Done {}.into());
         };
-        if !run_snap.runs() {
-            return Ok(deckhand_protocol::command::desk::Done {}.into());
-        }
         let secrets = cx.model[Jobs].live_steps.get(&self.run).map_or_else(Secrets::default, |live| live.secrets.clone());
 
-        // Recheck run gate BEFORE opening anything after a clone!
+        // Recheck the run gate before starting git or opening a session.
         if let Err((status, why)) = admit::may_go_on(cx.model, &self.run) {
+            super::report::remove_pending(cx, &self.job);
             cleanup_provisional(cx, &self.run);
             admit::ends(cx, &self.run, status, why);
             return Ok(deckhand_protocol::command::desk::Done {}.into());
@@ -567,7 +591,21 @@ impl EngineStep for ClonedRepo {
             live.clone_deadline = None;
         }
         match came {
-            Ok(folder) => {
+            Ok(CloneProgress::Prepared(owned)) => {
+                let item = &run_snap.handoff[self.item_idx];
+                let dest = item.real_folder.clone().expect("clone destination");
+                let parent = dest.folder().expect("clone parent");
+                let git_run = build_clone_run(cx, &parent, item.clone_url.as_ref().expect("clone URL"), &owned.at);
+                let deadline = cx.now().mono.after(CLONE_TIMEOUT);
+                if let Some(live) = cx.model[Jobs].live_steps.change(&self.run) {
+                    live.clone_deadline = Some(deadline);
+                }
+                if let Err(why) = cx.begin(on::work(CloneRepo { dest, owned, git_run }), self.clone()) {
+                    self.given_up(cx, GivenUp::Refused, &why);
+                }
+                return Ok(deckhand_protocol::command::desk::Done {}.into());
+            }
+            Ok(CloneProgress::Ready(folder)) => {
                 if let Some(run) = cx.model[Jobs].runs.change(&self.run)
                     && let Some(item) = run.handoff.get_mut(self.item_idx)
                 {
@@ -578,6 +616,7 @@ impl EngineStep for ClonedRepo {
                 open_one_session(cx, &self.run, self.item_idx);
             }
             Err(why) => {
+                super::report::remove_pending(cx, &self.job);
                 let reason = secrets.line(why.message());
                 let folded_to_release = cx.model[Jobs].runs.change(&self.run).and_then(|run| {
                     run.clone_failures = run.clone_failures.saturating_add(1);
@@ -636,7 +675,7 @@ pub fn advance(cx: &mut Cx<'_>, run_id: &RunId) {
             release_reservation(cx, &run.job, &item.folded_key, run_id);
             continue;
         }
-        if let Some(clone_url) = item.clone_url.clone() {
+        if item.clone_url.is_some() {
             let clone_failures = cx.model[Jobs].runs.get(run_id).map_or(0, |r| r.clone_failures);
             if clone_failures >= CLONE_FAILURES_MAX {
                 let folded = item.folded_key.clone();
@@ -666,18 +705,13 @@ pub fn advance(cx: &mut Cx<'_>, run_id: &RunId) {
             };
             let sibling_name = format!(".dh-clone-{}", cx.nonce());
             let private_sibling = parent.inside(&sibling_name).expect("valid sibling");
-            let git_run = build_clone_run(cx, &parent, &clone_url, &private_sibling);
             if let Some(r) = cx.model[Jobs].runs.change(run_id)
                 && let Some(it) = r.handoff.get_mut(idx)
             {
                 it.clone_tmp = Some(private_sibling.clone());
             }
-            let clone_deadline = cx.now().mono.after(CLONE_TIMEOUT);
-            if let Some(live) = cx.model[Jobs].live_steps.change(run_id) {
-                live.clone_deadline = Some(clone_deadline);
-            }
-            let work = CloneRepo { run: run_id.clone(), item_idx: idx, dest, private_sibling, clone_url, git_run };
-            if let Err(why) = cx.begin(on::work(work), ClonedRepo { run: run_id.clone(), item_idx: idx }) {
+            let work = PrepareClone { dest, private_sibling: private_sibling.clone() };
+            if let Err(why) = cx.begin(on::work(work), ClonedRepo { job: run.job.clone(), run: run_id.clone(), item_idx: idx, private_sibling }) {
                 super::run::worker_failed(cx, run_id, &why);
             }
             return;

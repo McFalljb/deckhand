@@ -93,6 +93,9 @@ pub struct Job {
     /// Pruned rows leave only the identity of directories still to be removed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub removing: BTreeMap<RunId, Id>,
+    /// Private siblings owned until git publishes them or a fresh worker removes them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub removing_clones: BTreeMap<Place, Id>,
 }
 /// A project or session opened by a run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

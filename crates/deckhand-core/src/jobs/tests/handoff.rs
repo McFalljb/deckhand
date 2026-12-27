@@ -358,14 +358,13 @@ fn handoff_exclusive_clone_publication_and_separate_failure_budget() {
     let s1 = spawn_and_start(&mut room);
     let payload = serde_json::json!([{ "key": "c1", "folder": "/w/cloned-target", "clone_url": "https://example.com/repo.git" }]).to_string();
     send_stdout(&mut room, s1, payload.as_bytes());
-    // End the script child and step only through `WriteItemFiles` so `CloneRepo` is queued with its exact `clone_tmp`!
+    // Stop after WriteItemFiles to get the exact private sibling chosen for this clone.
     room.desk.holder(|h| {
         let mut frames = vec![h.ends(s1, Some(0))];
         frames.extend(h.reads_all());
         frames
     });
     room.passes(Duration::ZERO);
-    // `WriteItemFiles` ran inside `room.passes(Duration::ZERO)`, queuing `CloneRepo` with `item.clone_tmp` set!
     let sibling_path = room.desk.model()[Jobs].runs.get(&r1).unwrap().handoff[0].clone_tmp.as_ref().expect("clone_tmp must be staged as a private sibling").path().to_string_lossy().into_owned();
     assert_ne!(sibling_path, "/w/cloned-target");
     assert!(sibling_path.contains(".dh-clone-"), "sibling: {sibling_path}");
@@ -610,7 +609,7 @@ fn documented_items_are_validated_and_rendered_as_files() {
 
 #[test]
 fn clone_failure_leaves_session_budget_and_stop_cancels_git() {
-    for cause in ["git", "collision", "stop"] {
+    for cause in ["git", "collision", "stop", "restart", "cancelled", "before_publish"] {
         let mut room = with_handoff_env();
         room.has("budget", "---\nid: budget\nenabled: true\nschedule: manual\nfolder: /w/site\nmax_sessions: 1\n---\n## Script\n```sh\nscan\n```\n## Handoff\nFix {key}\n");
         room.passes(LOOK);
@@ -620,21 +619,42 @@ fn clone_failure_leaves_session_budget_and_stop_cancels_git() {
         room.desk.holder(|h| vec![h.ends(child, Some(0))]);
         room.passes(Duration::ZERO);
         let tmp = room.desk.model()[Jobs].runs.get(&rid).unwrap().handoff[0].clone_tmp.clone().unwrap();
-        if cause == "stop" {
+        if matches!(cause, "stop" | "restart") {
+            room.desk.works("PrepareClone");
+            room.passes(LOOK);
+            assert!(room.desk.is_at_work("CloneRepo"));
+            assert!(files(&room.desk).about(tmp.path()).is_some());
             room.asks(JobStop { which: OrAll::This(OneJob { job: id("budget") }) }).unwrap();
             assert!(!room.desk.there.0.borrow().cancelled.is_empty());
             assert!(room.desk.model()[Jobs].runs.get(&rid).unwrap().handoff[0].clone_tmp.is_none());
+            if cause == "restart" {
+                room.desk.restart(crate::engine::testing::Ends::Killed); // Git never replies.
+                room.knows();
+                room.passes(LOOK);
+            }
+            drain_all_work(&mut room);
+            assert!(files(&room.desk).about(tmp.path()).is_none());
         } else {
             if cause == "collision" {
                 files(&room.desk).put(tmp.path().join("unrelated"), b"mine");
             } else {
-                room.desk.there.0.borrow().answers.to::<deckhand_files::program::Ran>(&format!("/w: git clone -- https://example.com/a {}", tmp.path().display()), || {
-                    Ok(deckhand_files::program::Ran { end: deckhand_files::program::End::Code(1), said: vec![], cut: false })
+                let disk = files(&room.desk);
+                let sibling = tmp.clone();
+                room.desk.there.0.borrow().answers.to::<deckhand_files::program::Ran>(&format!("/w: git clone -- https://example.com/a {}", tmp.path().display()), move || {
+                    assert!(disk.about(sibling.path()).is_some());
+                    disk.put(sibling.path().join("README"), b"partial checkout");
+                    if matches!(cause, "cancelled" | "before_publish") {
+                        disk.steps().is_cancelled(true); // Git and the worker's Files share this gate.
+                    }
+                    let code = if cause == "before_publish" { 0 } else { 1 };
+                    Ok(deckhand_files::program::Ran { end: deckhand_files::program::End::Code(code), said: vec![], cut: false })
                 });
             }
             drain_all_work(&mut room);
             let run = room.desk.model()[Jobs].runs.get(&rid).unwrap();
             assert!(room.desk.there.0.borrow().answers.all_given());
+            assert!(files(&room.desk).about("/w/missing").is_none());
+            assert_eq!(files(&room.desk).about(tmp.path()).is_some(), cause == "collision", "{cause}");
             assert_eq!(files(&room.desk).get(tmp.path().join("unrelated")).is_some(), cause == "collision");
             assert_eq!(run.clone_failures, 1);
             assert!(run.handoff[1].session.is_some());

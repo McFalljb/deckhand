@@ -267,19 +267,23 @@ impl Work for WriteReport {
     fn work(self, outside: &mut dyn Outside) -> Result<Id, Refusal> {
         let f = outside.files();
         let dir = self.summary_path.folder().expect("run directory");
-        let id = if let Some(id) = self.directory {
-            let found = f.at(&dir, Last::Itself)?;
-            if found.real != dir || !found.is.is_some_and(|t| t.kind == Kind::Folder && t.id == id) {
-                return Err(Refusal::new(deckhand_protocol::error::ErrorCode::Stale, "The run directory was changed"));
-            }
-            id
-        } else {
+        let mut expected = self.directory;
+        if expected.is_none() {
             files::folders_above(f, &dir).1.map_err(|e| files::not_made("run", &e))?;
-            f.make(&dir, &New::Folder(NewFolder { mode: 0o700, files: vec![] })).map_err(|e| files::not_made("run", &e))?.is.id
+            match f.make(&dir, &New::Folder(NewFolder { mode: 0o700, files: vec![] })) {
+                Ok(made) => expected = Some(made.is.id),
+                // An earlier attempt may have made this run's directory but failed to write its files.
+                Err(e) if e.why == files::Hitch::Taken => {}
+                Err(e) => return Err(files::not_made("run", &e)),
+            }
+        }
+        let found = f.at(&dir, Last::Itself)?;
+        let Some(folder) = found.is.filter(|t| found.real == dir && t.kind == Kind::Folder && !t.is_mount && expected.is_none_or(|id| t.id == id)) else {
+            return Err(Refusal::new(deckhand_protocol::error::ErrorCode::Stale, "The run directory was changed"));
         };
         handoff::write_job_file(f, self.summary_path, self.summary.into_bytes())?;
         handoff::write_job_file(f, self.meta_path, self.meta.into_bytes())?;
-        Ok(id)
+        Ok(folder.id)
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -377,21 +381,31 @@ pub fn prune_retention(cx: &mut Cx<'_>, job_id: &JobId) {
     remove_pending(cx, job_id);
 }
 
-fn remove_pending(cx: &mut Cx<'_>, job_id: &JobId) {
+pub(super) fn remove_pending(cx: &mut Cx<'_>, job_id: &JobId) {
     if cx.is_queued::<RemovedRunDirs>(|s| s.0 == *job_id) || cx.is_at_work::<RemovedRunDirs>(|s| s.0 == *job_id) {
         return;
     }
     let Some(job) = cx.model[Jobs].jobs.get(job_id) else { return };
-    let dirs: Vec<_> = job.removing.iter().map(|(id, owned)| (id.clone(), state::run_dir(cx.model, job_id, id), *owned)).collect();
+    let mut dirs: Vec<_> = job.removing.iter().map(|(id, owned)| (Removed::Run(id.clone()), state::run_dir(cx.model, job_id, id), *owned)).collect();
+    for (path, owned) in &job.removing_clones {
+        if !handoff::cloning(cx, path) {
+            dirs.push((Removed::Clone(path.clone()), path.clone(), *owned));
+        }
+    }
     if !dirs.is_empty() {
         // Not admitted or abandoned? The identity is still owed and the next scan retries it.
         let _ = cx.begin(on::work(RemoveRunDirs(dirs)), RemovedRunDirs(job_id.clone()));
     }
 }
 #[derive(Debug, Clone, PartialEq)]
-struct RemoveRunDirs(Vec<(RunId, Place, Id)>);
+enum Removed {
+    Run(RunId),
+    Clone(Place),
+}
+#[derive(Debug, Clone, PartialEq)]
+struct RemoveRunDirs(Vec<(Removed, Place, Id)>);
 impl Work for RemoveRunDirs {
-    type Made = Vec<RunId>;
+    type Made = Vec<Removed>;
     const POOL: Pool = Pool::Files;
     const EFFECT: Effect = Effect::Writes;
     const AT_MOST: Duration = Duration::from_secs(30);
@@ -403,12 +417,15 @@ impl Work for RemoveRunDirs {
 struct RemovedRunDirs(JobId);
 impl Unasked for RemovedRunDirs {}
 impl Step for RemovedRunDirs {
-    type Came = Vec<RunId>;
+    type Came = Vec<Removed>;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
         if let Some(job) = cx.model[Jobs].jobs.change(&self.0) {
-            for id in came? {
-                job.removing.remove(&id);
+            for removed in came? {
+                match removed {
+                    Removed::Run(id) => job.removing.remove(&id),
+                    Removed::Clone(path) => job.removing_clones.remove(&path),
+                };
             }
         }
         Ok(Done {}.into())

@@ -331,22 +331,22 @@
     {
       "bytes": "cb00000011050000000000000001000000000000007b226c6162656c223a2261222c2270726f63657373223a227374617274696e67222c22696e707574223a7b227374617465223a226f70656e222c226163636570746564223a302c227772697474656e223a307d2c226f75747075745f62617365223a302c226167655f6d73223a313030302c2273697a65223a7b22636f6c756d6e73223a38302c22726f7773223a32342c227769647468223a3634302c22686569676874223a3338347d2c2261646f70746564223a747275657d",
       "from": "holder",
-      "says": "Child { key: ChildKey(5), kind: Terminal, record: ChildRecord { label: \"a\", process: Starting, program: None, input: Input { state: Open, accepted: 0, written: 0 }, output_base: 0, told: 0, age_ms: 1000, size: Some(Size { columns: 80, rows: 24, width: 640, height: 384 }), adopted: true } }"
+      "says": "Child { key: ChildKey(5), kind: Terminal, record: ChildRecord { label: \"a\", process: Starting, program: None, input: Input { state: Open, accepted: 0, written: 0 }, output_base: 0, told: 0, errors_end: 0, age_ms: 1000, size: Some(Size { columns: 80, rows: 24, width: 640, height: 384 }), adopted: true } }"
     },
     {
       "bytes": "1101000011050000000000000001000000000000007b226c6162656c223a2261222c2270726f63657373223a2272756e6e696e67222c2270726f6772616d223a7b22706964223a37372c22626f726e223a31322c2266696c65223a7b22646576696365223a322c22696e6f6465223a33347d7d2c22696e707574223a7b227374617465223a226f70656e222c226163636570746564223a392c227772697474656e223a347d2c226f75747075745f62617365223a332c22746f6c64223a372c226167655f6d73223a313030302c2273697a65223a7b22636f6c756d6e73223a38302c22726f7773223a32342c227769647468223a3634302c22686569676874223a3338347d2c2261646f70746564223a747275657d",
       "from": "holder",
-      "says": "Child { key: ChildKey(5), kind: Terminal, record: ChildRecord { label: \"a\", process: Running, program: Some(Program { pid: 77, born: 12, file: Some(File { device: 2, inode: 34 }) }), input: Input { state: Open, accepted: 9, written: 4 }, output_base: 3, told: 7, age_ms: 1000, size: Some(Size { columns: 80, rows: 24, width: 640, height: 384 }), adopted: true } }"
+      "says": "Child { key: ChildKey(5), kind: Terminal, record: ChildRecord { label: \"a\", process: Running, program: Some(Program { pid: 77, born: 12, file: Some(File { device: 2, inode: 34 }) }), input: Input { state: Open, accepted: 9, written: 4 }, output_base: 3, told: 7, errors_end: 0, age_ms: 1000, size: Some(Size { columns: 80, rows: 24, width: 640, height: 384 }), adopted: true } }"
     },
     {
       "bytes": "b100000011050000000000000002000000000000007b226c6162656c223a2261222c2270726f63657373223a7b226661696c6564223a7b2273746570223a2270726f6772616d222c226572726e6f223a327d7d2c22696e707574223a7b227374617465223a2262726f6b656e222c226163636570746564223a302c227772697474656e223a307d2c226f75747075745f62617365223a302c226167655f6d73223a313030302c2261646f70746564223a747275657d",
       "from": "holder",
-      "says": "Child { key: ChildKey(5), kind: Service, record: ChildRecord { label: \"a\", process: Failed { step: Program, errno: 2 }, program: None, input: Input { state: Broken, accepted: 0, written: 0 }, output_base: 0, told: 0, age_ms: 1000, size: None, adopted: true } }"
+      "says": "Child { key: ChildKey(5), kind: Service, record: ChildRecord { label: \"a\", process: Failed { step: Program, errno: 2 }, program: None, input: Input { state: Broken, accepted: 0, written: 0 }, output_base: 0, told: 0, errors_end: 0, age_ms: 1000, size: None, adopted: true } }"
     },
     {
       "bytes": "f100000011050000000000000003000000000000007b226c6162656c223a2261222c2270726f63657373223a7b22656e646564223a7b22636f6465223a312c226f75745f656e64223a387d7d2c2270726f6772616d223a7b22706964223a37372c22626f726e223a31322c2266696c65223a7b22646576696365223a322c22696e6f6465223a33347d7d2c22696e707574223a7b227374617465223a2262726f6b656e222c226163636570746564223a392c227772697474656e223a347d2c226f75747075745f62617365223a332c22746f6c64223a372c226167655f6d73223a313030302c2261646f70746564223a747275657d",
       "from": "holder",
-      "says": "Child { key: ChildKey(5), kind: Stdio, record: ChildRecord { label: \"a\", process: Ended { code: Some(1), signal: None, out_end: 8 }, program: Some(Program { pid: 77, born: 12, file: Some(File { device: 2, inode: 34 }) }), input: Input { state: Broken, accepted: 9, written: 4 }, output_base: 3, told: 7, age_ms: 1000, size: None, adopted: true } }"
+      "says": "Child { key: ChildKey(5), kind: Stdio, record: ChildRecord { label: \"a\", process: Ended { code: Some(1), signal: None, out_end: 8 }, program: Some(Program { pid: 77, born: 12, file: Some(File { device: 2, inode: 34 }) }), input: Input { state: Broken, accepted: 9, written: 4 }, output_base: 3, told: 7, errors_end: 0, age_ms: 1000, size: None, adopted: true } }"
     },
     {
       "bytes": "110000001200000000000000000000000000000000",

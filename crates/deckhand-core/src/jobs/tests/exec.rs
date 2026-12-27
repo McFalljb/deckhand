@@ -690,6 +690,64 @@ fn exit_waits_for_both_streams() {
 }
 
 #[test]
+fn report_reuses_its_directory_after_running_out_of_space_before_step_zero() {
+    let mut room = Room::new(); // No holder yet, so PrepareStep has not created the run directory.
+    let job = room.job("early", "manual", "");
+    room.passes(LOOK);
+    let rid = room.runs_now("early").unwrap().run.unwrap();
+    let dir = state::run_dir(room.desk.model(), &job, &rid);
+    let disk = files(&room.desk);
+    disk.folder(dir.folder().unwrap().path());
+    disk.has_room(Some(16)); // Enough for the directory, but not summary.md.
+    room.ends("early", RunStatus::Failed);
+    let owned = disk.about(dir.path()).unwrap().id;
+    let run = room.desk.model()[Jobs].runs.get(&rid).unwrap();
+    assert!(run.directory.is_none() && run.owes.contains(&Owed::Report));
+    assert!(disk.get(dir.path().join("summary.md")).is_none());
+
+    disk.has_room(None);
+    let saved = dir.folder().unwrap().inside("saved").unwrap();
+    disk.rename(&dir, &saved);
+    disk.link(&dir, &saved);
+    room.passes(Duration::from_secs(20));
+    assert!(disk.get(saved.path().join("summary.md")).is_none());
+    disk.mount(&dir);
+    room.passes(Duration::from_secs(20));
+    assert!(disk.get(dir.path().join("summary.md")).is_none());
+    disk.rename(&saved, &dir);
+    room.passes(Duration::from_secs(20));
+    let run = room.desk.model()[Jobs].runs.get(&rid).unwrap();
+    assert_eq!(run.directory, Some(owned));
+    assert!(!run.owes.contains(&Owed::Report));
+    for file in ["summary.md", "meta.json"] {
+        assert!(!disk.get(dir.path().join(file)).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_redacted_suffix_is_not_replayed_after_restart() {
+    let mut room = with_holder();
+    room.has("overlap", "---\nid: overlap\nenabled: true\nschedule: manual\nfolder: /w/site\nscript_env: [TOK]\n---\n## Script\n```sh\nscan\n```\n");
+    let env = |cx: &mut crate::engine::Cx<'_>| crate::launch::users_environment(cx, [("PATH".into(), "/bin".into()), ("TOK".into(), "tok_tok".into())].into());
+    room.desk.does(env);
+    room.passes(LOOK);
+    let rid = room.runs_now("overlap").unwrap().run.unwrap();
+    let (child, _) = spawn_and_start(&mut room);
+    send_stdout(&mut room, child, b"tok_tok");
+    room.desk.holder(|h| h.reads_all());
+    room.desk.restart(Ends::Killed);
+    room.desk.attaches();
+    room.window = room.desk.window();
+    room.knows();
+    room.desk.does(env);
+    room.desk.holder(|h| h.reads_all());
+    send_stdout(&mut room, child, b" done\n");
+    exit_child(&mut room, child, Some(0));
+    let text = room.desk.model()[Jobs].runs.get(&rid).unwrap().report_text.as_ref().unwrap();
+    assert!(text.contains(concat!("[REDA", "CTED] done")), "{text}");
+}
+
+#[test]
 fn uncommitted_bytes_stay_with_holder_and_restart_continues_script() {
     let mut room = with_holder();
     room.has("resume", "---\nid: resume\nenabled: true\nschedule: manual\nfolder: /w/site\n---\n## Script\n```sh\nscan\n```\n");

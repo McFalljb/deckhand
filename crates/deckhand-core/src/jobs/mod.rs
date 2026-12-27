@@ -173,9 +173,13 @@ impl Secrets {
         let text = String::from_utf8_lossy(&bytes[..valid]);
         let suffix = self.0.iter().filter_map(|value| value.char_indices().rev().map(|(n, _)| n).find(|&n| text.ends_with(&value[..n]))).max().unwrap_or(0);
         // Redact complete values first, including one that overlaps a possible suffix.
-        let clean = self.hide(&text);
-        let safe = if suffix > 0 && clean.ends_with(&text[text.len() - suffix..]) { &clean[..clean.len() - suffix] } else { &clean };
-        (safe.to_owned(), bytes.len() - valid + suffix)
+        let mut clean = self.hide(&text);
+        let mut held = bytes.len() - valid;
+        if suffix > 0 && clean.ends_with(&text[text.len() - suffix..]) {
+            clean.truncate(clean.len() - suffix);
+            held += suffix;
+        }
+        (clean, held)
     }
     fn clean_json(&self, value: &mut serde_json::Value) {
         use serde_json::Value;

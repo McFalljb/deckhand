@@ -5,6 +5,15 @@
 use std::ops::Range;
 
 use deckhand_kit::{Button, ButtonVariant, IconButton, IconName, Input, KitThemeExt as _, Tone, read};
+use deckhand_protocol::command::Command;
+use deckhand_protocol::command::pages::{
+    BrowserAnswerDialog, BrowserAnswerPermission, BrowserAnswerPopup, BrowserAnswerUpload, BrowserBack, BrowserDevtools, BrowserDownload, BrowserEdit, BrowserFind, BrowserFindClose, BrowserForward,
+    BrowserNavigate, BrowserOpen, BrowserOpenOutside, BrowserReload, BrowserStop, BrowserStopAgent, BrowserTakeOver, BrowserZoom, DownloadAction, EditAction, Point as PagePoint, ZoomStep,
+};
+use deckhand_protocol::id::AskId;
+use deckhand_protocol::text::{Line, Text, WebAddress};
+use deckhand_protocol::view::PageAsks;
+use deckhand_shown::tabs::Key;
 use deckhand_surfaces::{SurfaceFit, SurfaceLayout};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
@@ -15,9 +24,8 @@ use gpui_kit::{
     KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NoAction, Pixels, Point, ScrollDelta,
     ScrollEvent, SharedString, Subscription, UTF16Selection, Window, anchored, canvas, deferred, div, point, px,
 };
-use serde_json::{Value, json};
 
-use crate::page::{MenuAsk, NOT_BUILT_IN, Page};
+use crate::page::{MenuAsk, NOT_BUILT_IN, Page, download_id};
 use crate::polish::{Download, DownloadState, dialog_text, permission_phrase, zoom_factor, zoom_percent};
 use crate::step::Step;
 use crate::tabs::{BrowserTabs, BrowserTabsEvent};
@@ -54,7 +62,7 @@ struct Fields {
 }
 
 pub struct BrowserView {
-    tab_id: u64,
+    key: Key,
     tabs: Entity<BrowserTabs>,
     focus: FocusHandle,
     fields: Option<Fields>,
@@ -82,9 +90,9 @@ impl Focusable for BrowserView {
 }
 
 impl BrowserView {
-    pub(crate) fn new(tab_id: u64, tabs: Entity<BrowserTabs>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(key: Key, tabs: Entity<BrowserTabs>, cx: &mut Context<Self>) -> Self {
         Self {
-            tab_id,
+            key,
             tabs,
             focus: cx.focus_handle(),
             fields: None,
@@ -101,36 +109,39 @@ impl BrowserView {
         }
     }
 
-    pub fn tab_id(&self) -> u64 {
-        self.tab_id
+    pub fn key(&self) -> Key {
+        self.key
+    }
+
+    fn page<'a>(&self, cx: &'a App) -> Option<&'a Page> {
+        self.tabs.read(cx).page(self.key)
     }
 
     /// Runs on the tab's page, without a turn: pointer moves come often and leave nothing to do.
     fn with<R>(&self, cx: &mut App, f: impl FnOnce(&mut Page, &mut Step) -> R) -> Option<R> {
-        let tab_id = self.tab_id;
-        self.tabs.update(cx, |tabs, cx| tabs.with(tab_id, cx, f))
+        let key = self.key;
+        self.tabs.update(cx, |tabs, cx| tabs.with(key, cx, f))
     }
 
     fn act<R>(&self, cx: &mut App, f: impl FnOnce(&mut Page, &mut Step) -> R) -> Option<R> {
-        let tab_id = self.tab_id;
+        let key = self.key;
         self.tabs.update(cx, |tabs, cx| {
-            let r = tabs.with(tab_id, cx, f);
+            let r = tabs.with(key, cx, f);
             tabs.turn(cx);
             r
         })
     }
 
     /// A command of the user's about this tab.
-    fn command(&self, name: &str, mut fields: Value, cx: &mut App) {
-        (fields["type"], fields["tab_id"]) = (name.into(), self.tab_id.into());
-        self.tabs.update(cx, |tabs, _| tabs.user_command(fields));
+    fn command(&self, command: impl Into<Command>, cx: &mut App) {
+        self.tabs.update(cx, |tabs, _| tabs.user_command(command.into()));
     }
 
     /// A button of a bar: a click right after the bars changed is not meant for it.
-    fn bar_command(&self, name: &'static str, fields: Value, cx: &mut App) {
+    fn bar_command(&self, command: Command, cx: &mut App) {
         let now = cx.background_executor().now();
-        if self.tabs.read(cx).page(self.tab_id).is_some_and(|p| p.bars_take_clicks(now)) {
-            self.command(name, fields, cx);
+        if self.page(cx).is_some_and(|p| p.bars_take_clicks(now)) {
+            self.command(command, cx);
         }
     }
 
@@ -168,12 +179,12 @@ impl BrowserView {
                 }
             }),
         ];
-        // (the names are the core's: FOCUS_WIDGETS, src/core/commands.odin)
+        // (so they are called in `view.focus`)
         let _keys = [(&address, "browser_url"), (&find, "browser_find"), (&prompt, "browser_prompt"), (&comment, "comment_new")].map(|(field, widget)| {
             cx.subscribe(field, move |view, _, event: &InputEvent, cx| {
-                let (tab_id, has) = (view.tab_id, matches!(event, InputEvent::Focus));
+                let (key, has) = (view.key, matches!(event, InputEvent::Focus));
                 if has || matches!(event, InputEvent::Blur) {
-                    view.tabs.update(cx, |tabs, _| tabs.typing(tab_id, widget, has));
+                    view.tabs.update(cx, |tabs, _| tabs.typing(key, widget, has));
                 }
             })
         });
@@ -185,7 +196,7 @@ impl BrowserView {
         let Some(fields) = &self.fields else { return };
         let (address, find, prompt, comment) = (fields.address.clone(), fields.find.clone(), fields.prompt.clone(), fields.comment.clone());
         let (shown, find_text, dialog, picked, focus_address, keys_here) = {
-            let Some(page) = self.tabs.read(cx).page(self.tab_id) else { return };
+            let Some(page) = self.page(cx) else { return };
             let dialog = page.bars.dialog.as_ref().filter(|d| d.kind == PROMPT);
             (
                 page.shown_address(),
@@ -245,7 +256,7 @@ impl BrowserView {
 
     pub fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.fields(window, cx);
-        if self.tabs.read(cx).page(self.tab_id).is_some_and(|p| !p.overlay.on)
+        if self.page(cx).is_some_and(|p| !p.overlay.on)
             && let Some(fields) = &self.fields
         {
             fields.address.update(cx, |f, cx| {
@@ -258,10 +269,10 @@ impl BrowserView {
     fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(fields) = &self.fields else { return };
         let typed = fields.address.read(cx).value().to_string();
-        match text::normalize(&typed) {
+        match text::normalize(&typed).and_then(|_| WebAddress::new(typed.trim()).map_err(|why| why.to_string())) {
             Err(why) => self.address_error = why,
-            Ok(_) => {
-                self.command("browser_navigate", json!({ "url": typed }), cx);
+            Ok(url) => {
+                self.command(BrowserNavigate { tab: self.key.tab, url }, cx);
                 window.focus(&self.focus, cx);
             }
         }
@@ -270,11 +281,11 @@ impl BrowserView {
 
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.fields(window, cx);
-        let open = self.tabs.read(cx).page(self.tab_id).map(|p| (p.browser.is_some(), p.bars.find.is_some()));
+        let open = self.page(cx).map(|p| (p.browser.is_some(), p.bars.find.is_some()));
         match open {
             Some((true, false)) => {
                 window.focus(&self.focus, cx); // (the bar takes the keyboard from the page when it comes)
-                self.command("browser_find", json!({ "text": "" }), cx);
+                self.find("", false, cx);
             }
             Some((true, true)) => {
                 if let Some(fields) = &self.fields {
@@ -288,6 +299,10 @@ impl BrowserView {
         }
     }
 
+    fn find(&self, text: &str, back: bool, cx: &mut App) {
+        self.command(BrowserFind { tab: self.key.tab, text: Line::cleaned(text), back: Some(back) }, cx);
+    }
+
     fn find_text(&self, cx: &App) -> String {
         self.fields.as_ref().map(|f| f.find.read(cx).value().to_string()).unwrap_or_default()
     }
@@ -297,14 +312,14 @@ impl BrowserView {
         let text = self.find_text(cx);
         if self.find_shown && self.find_asked != text {
             self.find_asked.clone_from(&text);
-            self.command("browser_find", json!({ "text": text }), cx);
+            self.find(&text, false, cx);
         }
     }
 
     pub fn find_step(&mut self, back: bool, cx: &mut Context<Self>) {
         let text = self.find_text(cx);
         if self.find_shown && !text.is_empty() {
-            self.command("browser_find", json!({ "text": text, "back": back }), cx);
+            self.find(&text, back, cx);
         }
     }
 
@@ -315,7 +330,9 @@ impl BrowserView {
 
     fn answer_dialog(&mut self, ok: bool, cx: &mut Context<Self>) {
         let answer = if ok && self.prompt_shown.is_some() { self.fields.as_ref().map(|f| f.prompt.read(cx).value().to_string()) } else { None };
-        self.bar_command("browser_dialog", json!({ "ok": ok, "text": answer.unwrap_or_default() }), cx);
+        let Some(ask) = self.page(cx).and_then(|page| page.bars.dialog.as_ref()).map(|dialog| dialog.ask) else { return };
+        let text = answer.and_then(|text| Text::new(text).ok());
+        self.bar_command(BrowserAnswerDialog { tab: self.key.tab, ask, accept: ok, text }.into(), cx);
     }
 
     fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -323,14 +340,14 @@ impl BrowserView {
         if text.trim().is_empty() {
             return;
         }
-        let tab_id = self.tab_id;
-        self.tabs.update(cx, |tabs, cx| tabs.add_comment(tab_id, &text, cx));
+        let key = self.key;
+        self.tabs.update(cx, |tabs, cx| tabs.add_comment(key, &text, cx));
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
     fn drop_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.act(cx, |page, _| page.overlay.drop_draft());
+        self.act(cx, |page, _| page.overlay.draft = None);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -351,7 +368,7 @@ impl BrowserView {
         let on = |field: &Entity<InputState>| field.focus_handle(cx).is_focused(window);
         let (find, prompt, comment) = (on(&fields.find), on(&fields.prompt), on(&fields.comment));
         if find {
-            self.command("browser_find_close", json!({}), cx);
+            self.command(BrowserFindClose { tab: self.key.tab }, cx);
         } else if prompt {
             self.answer_dialog(false, cx);
         } else if comment {
@@ -377,14 +394,14 @@ impl BrowserView {
         if !m.platform || m.control || m.alt {
             return false;
         }
-        let zoom = |view: &Self, way: &str, cx: &mut Context<Self>| view.command("browser_zoom", json!({ "step": way }), cx);
+        let zoom = |view: &Self, step, cx: &mut Context<Self>| view.command(BrowserZoom { tab: view.key.tab, step }, cx);
         match (key.key.as_str(), m.shift) {
             ("l", false) => self.focus_address(window, cx),
             ("f", false) => self.open_find(window, cx),
             ("g", back) if self.find_shown => self.find_step(back, cx),
-            ("=" | "+", _) => zoom(self, "in", cx),
-            ("-", false) => zoom(self, "out", cx),
-            ("0", false) => zoom(self, "reset", cx),
+            ("=" | "+", _) => zoom(self, ZoomStep::In, cx),
+            ("-", false) => zoom(self, ZoomStep::Out, cx),
+            ("0", false) => zoom(self, ZoomStep::Reset, cx),
             ("." | ">", true) => self.toggle_annotate(window, cx),
             _ => return false,
         }
@@ -393,7 +410,7 @@ impl BrowserView {
 
     fn page_key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let (key, m) = (&e.keystroke, e.keystroke.modifiers);
-        if self.tabs.read(cx).page(self.tab_id).is_some_and(|p| p.overlay.on) {
+        if self.page(cx).is_some_and(|p| p.overlay.on) {
             // the page gets no keys while commenting
             if !m.platform {
                 if key.key == "escape" {
@@ -425,7 +442,7 @@ impl BrowserView {
 
     /// The pointer in the page's logical px.
     fn at(&self, position: Point<Pixels>, cx: &App) -> Option<(f32, f32)> {
-        Some(self.tabs.read(cx).page(self.tab_id)?.layout?.local(position))
+        Some(self.page(cx)?.layout?.local(position))
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -557,7 +574,8 @@ impl BrowserView {
 
     fn menu_does(&mut self, what: Does, window: &mut Window, cx: &mut Context<Self>) {
         match what {
-            Does::Command(name, fields) => self.command(name, fields, cx),
+            Does::Command(command) => self.command(*command, cx),
+            Does::ShowDownloads => self.tabs.update(cx, |tabs, cx| tabs.show_downloads(cx)),
             Does::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Does::Find => cx.defer_in(window, |view, window, cx| view.open_find(window, cx)),
         }
@@ -565,15 +583,16 @@ impl BrowserView {
 
     /// ⋯
     fn more(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = self.tabs.read(cx).page(self.tab_id) else { return };
-        let command = |label: &str, name, fields| Item::Do(label.into(), Does::Command(name, fields));
+        let Some(page) = self.page(cx) else { return };
+        let tab = self.key.tab;
+        let zoom = |label, step| command(label, BrowserZoom { tab, step });
         let mut items = vec![
             Item::Do("Find in page".into(), Does::Find),
             Item::Separator,
             Item::Note(format!("Zoom: {}", zoom_percent(page.bars.zoom)).into()),
-            command("Zoom in", "browser_zoom", json!({ "step": "in" })),
-            command("Zoom out", "browser_zoom", json!({ "step": "out" })),
-            command("Actual size", "browser_zoom", json!({ "step": "reset" })),
+            zoom("Zoom in", ZoomStep::In),
+            zoom("Zoom out", ZoomStep::Out),
+            zoom("Actual size", ZoomStep::Reset),
             Item::Separator,
         ];
         let address = page.shown_address();
@@ -581,17 +600,17 @@ impl BrowserView {
             items.push(Item::Do("Copy URL".into(), Does::Copy(address.clone())));
         }
         if text::external_ok(&address) {
-            items.push(command("Open in default browser", "browser_external", json!({})));
+            items.push(command("Open in default browser", BrowserOpenOutside { tab }));
         }
         let open = page.bars.devtools;
         items.push(Item::Separator);
-        items.push(command(if open { "Close DevTools" } else { "DevTools" }, "browser_devtools", json!({ "close": open })));
-        items.push(command("Show downloads folder", "browser_download", json!({ "download_id": 0, "op": "reveal" })));
+        items.push(command(if open { "Close DevTools" } else { "DevTools" }, BrowserDevtools { tab, at: None, close: Some(open) }));
+        items.push(Item::Do("Show downloads folder".into(), Does::ShowDownloads));
         self.open_menu(at, items, window, cx);
     }
 
     fn page_menu(&mut self, ask: MenuAsk, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = self.tabs.read(cx).page(self.tab_id) else { return };
+        let Some(page) = self.page(cx) else { return };
         let Some(layout) = page.layout else { return };
         let at = point(px(layout.x as f32 / layout.scale + ask.at.0 as f32), px(layout.y as f32 / layout.scale + ask.at.1 as f32));
         let items = page_menu_items(&ask, page);
@@ -601,7 +620,9 @@ impl BrowserView {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Does {
-    Command(&'static str, Value),
+    Command(Box<Command>),
+    /// (which nobody but this window has to know of)
+    ShowDownloads,
     Copy(String),
     Find,
 }
@@ -613,37 +634,45 @@ enum Item {
     Do(SharedString, Does),
 }
 
+fn command(label: &'static str, command: impl Into<Command>) -> Item {
+    Item::Do(label.into(), Does::Command(Box::new(command.into())))
+}
+
 fn page_menu_items(ask: &MenuAsk, page: &Page) -> Vec<Item> {
-    let command = |label: &str, name, fields| Item::Do(label.into(), Does::Command(name, fields));
+    let tab = page.key.tab;
     let mut items = Vec::new();
     if page.can_back {
-        items.push(command("Back", "browser_back", json!({})));
+        items.push(command("Back", BrowserBack { tab }));
     }
     if page.can_forward {
-        items.push(command("Forward", "browser_forward", json!({})));
+        items.push(command("Forward", BrowserForward { tab }));
     }
-    items.push(command("Reload", "browser_reload", json!({})));
+    items.push(command("Reload", BrowserReload { tab }));
     items.push(Item::Separator);
     if !ask.link.is_empty() {
-        if text::normalize(&ask.link).is_ok() && text::file_link_ok(&page.url, &ask.link) {
-            items.push(command("Open link in new tab", "browser_open", json!({ "session": page.session, "url": ask.link })));
+        if text::normalize(&ask.link).is_ok()
+            && text::file_link_ok(&page.url, &ask.link)
+            && let Ok(url) = WebAddress::new(&*ask.link)
+        {
+            items.push(command("Open link in new tab", BrowserOpen { url, session: Some(page.is.session) }));
         }
         items.push(Item::Do("Copy link".into(), Does::Copy(ask.link.clone())));
         items.push(Item::Separator);
     }
     let editable = ask.flags & MENU_EDITABLE != 0;
     let edits = [
-        ("Cut", "cut", editable && ask.edit & CAN_CUT != 0),
-        ("Copy", "copy", ask.flags & MENU_SELECTION != 0 || editable && ask.edit & CAN_COPY != 0),
-        ("Paste", "paste", editable && ask.edit & CAN_PASTE != 0),
-        ("Select all", "select_all", editable),
+        ("Cut", EditAction::Cut, editable && ask.edit & CAN_CUT != 0),
+        ("Copy", EditAction::Copy, ask.flags & MENU_SELECTION != 0 || editable && ask.edit & CAN_COPY != 0),
+        ("Paste", EditAction::Paste, editable && ask.edit & CAN_PASTE != 0),
+        ("Select all", EditAction::SelectAll, editable),
     ];
     let before = items.len();
-    items.extend(edits.into_iter().filter(|(.., shows)| *shows).map(|(label, op, _)| command(label, "browser_edit", json!({ "op": op }))));
+    items.extend(edits.into_iter().filter(|(.., shows)| *shows).map(|(label, action, _)| command(label, BrowserEdit { tab, action })));
     if items.len() > before {
         items.push(Item::Separator);
     }
-    items.push(command("Inspect", "browser_devtools", json!({ "x": ask.at.0, "y": ask.at.1 })));
+    let at = PagePoint { x: ask.at.0.max(0).into(), y: ask.at.1.max(0).into() };
+    items.push(command("Inspect", BrowserDevtools { tab, at: Some(at), close: None }));
     items
 }
 
@@ -736,8 +765,9 @@ impl BrowserView {
 
     /// Who wants to send files, and where to: the whole origin, on as many lines as it takes, over the
     /// buttons. However narrow the pane, no Allow shows without what it allows.
-    fn upload_ask(&self, who: &str, count: &str, to: &str, cx: &Context<Self>) -> gpui_kit::Stateful<Div> {
+    fn upload_ask(&self, ask: AskId, who: &str, count: &str, to: &str, cx: &Context<Self>) -> gpui_kit::Stateful<Div> {
         let to = text::spelled_out(&origin(to));
+        let answer = |allow| BrowserAnswerUpload { tab: self.key.tab, ask, allow };
         let spacing = cx.kit().spacing();
         self.row("browser-upload", cx)
             .h_auto()
@@ -762,8 +792,8 @@ impl BrowserView {
                     .flex()
                     .flex_none()
                     .gap(px(spacing.sm))
-                    .child(self.does("browser-upload-block", "Block", "browser_upload_answer", json!({ "allow": false }), cx))
-                    .child(self.does("browser-upload-allow", "Allow", "browser_upload_answer", json!({ "allow": true }), cx).primary()),
+                    .child(self.does("browser-upload-block", "Block", answer(false), cx))
+                    .child(self.does("browser-upload-allow", "Allow", answer(true), cx).primary()),
             )
     }
 
@@ -791,27 +821,29 @@ impl BrowserView {
             .children(files.into_iter().map(row))
     }
 
-    fn does(&self, id: &'static str, label: &'static str, name: &'static str, fields: Value, cx: &Context<Self>) -> Button {
-        Button::new(id).label(label).on_click(cx.listener(move |view, _, _, cx| view.bar_command(name, fields.clone(), cx)))
+    fn does(&self, id: &'static str, label: &'static str, command: impl Into<Command>, cx: &Context<Self>) -> Button {
+        let command = command.into();
+        Button::new(id).label(label).on_click(cx.listener(move |view, _, _, cx| view.bar_command(command.clone(), cx)))
     }
 
     fn toolbar(&self, page: &Page, cx: &Context<Self>) -> AnyElement {
-        let plain = |id: &'static str, icon, label: &'static str, name: &'static str, on: bool, cx: &Context<Self>| {
-            IconButton::new(id, icon, label).disabled(!on).on_click(cx.listener(move |view, _, _, cx| view.command(name, json!({}), cx)))
+        let tab = self.key.tab;
+        let plain = |id: &'static str, icon, label: &'static str, command: Command, on: bool, cx: &Context<Self>| {
+            IconButton::new(id, icon, label).disabled(!on).on_click(cx.listener(move |view, _, _, cx| view.command(command.clone(), cx)))
         };
         let commenting = page.overlay.on;
         let mut bar = self
             .row("browser-bar", cx)
-            .child(plain("browser-back", IconName::ChevronLeft, "Back", "browser_back", page.can_back, cx))
-            .child(plain("browser-forward", IconName::ChevronRight, "Forward", "browser_forward", page.can_forward, cx))
+            .child(plain("browser-back", IconName::ChevronLeft, "Back", BrowserBack { tab }.into(), page.can_back, cx))
+            .child(plain("browser-forward", IconName::ChevronRight, "Forward", BrowserForward { tab }.into(), page.can_forward, cx))
             .child(if page.loading {
-                plain("browser-stop", IconName::Close, "Stop", "browser_stop", true, cx)
+                plain("browser-stop", IconName::Close, "Stop", BrowserStop { tab }.into(), true, cx)
             } else {
-                plain("browser-reload", IconName::RotateCw, "Reload", "browser_reload", page.message != NOT_BUILT_IN, cx)
+                plain("browser-reload", IconName::RotateCw, "Reload", BrowserReload { tab }.into(), page.message != NOT_BUILT_IN, cx)
             });
         let palette = cx.kit().palette().clone();
-        if !page.opened_by.is_empty() {
-            bar = bar.child(div().flex_none().text_color(palette.text.secondary.hsla()).child(read(format!("Opened by mod {}", one_line(&page.opened_by)))));
+        if !page.is.opened_by.is_empty() {
+            bar = bar.child(div().flex_none().text_color(palette.text.secondary.hsla()).child(read(format!("Opened by the plugin {}", one_line(&page.is.opened_by)))));
         }
         // (the bar keeps its height: the page is not resized when the mode changes)
         bar = if commenting {
@@ -829,16 +861,16 @@ impl BrowserView {
             let toggle = Button::new("browser-agent-control").label(if taken { "Hand back" } else { "Take over" }).on_click(cx.listener(move |view, _, _, cx| {
                 // both sit in one place: a double click must not hand back what it just took
                 let now = cx.background_executor().now();
-                let ready = view.tabs.read(cx).page(view.tab_id).is_some_and(|p| p.agent.control_changed.is_none_or(|at| now >= at + crate::page::BARS_GUARD));
+                let ready = view.page(cx).is_some_and(|p| p.agent.control_changed.is_none_or(|at| now >= at + crate::page::BARS_GUARD));
                 if ready {
-                    view.command("browser_agent_take_over", json!({ "on": !taken }), cx);
+                    view.command(BrowserTakeOver { tab, on: !taken }, cx);
                 }
             }));
             bar = bar
                 .child(Self::dot(if taken { Tone::Warning } else { Tone::Accent }, cx))
                 .child(div().min_w_0().max_w(px(260.0)).truncate().child(read(words)))
                 .child(toggle)
-                .child(Button::new("browser-agent-stop").label("Stop").on_click(cx.listener(|view, _, _, cx| view.command("browser_agent_stop", json!({}), cx))));
+                .child(Button::new("browser-agent-stop").label("Stop").on_click(cx.listener(move |view, _, _, cx| view.command(BrowserStopAgent { tab }, cx))));
         }
         if page.message.is_empty() {
             bar = bar.child(
@@ -853,7 +885,7 @@ impl BrowserView {
                 Button::new("browser-zoom")
                     .label(zoom_percent(page.bars.zoom))
                     .tooltip("Actual size")
-                    .on_click(cx.listener(|view, _, _, cx| view.command("browser_zoom", json!({ "step": "reset" }), cx))),
+                    .on_click(cx.listener(move |view, _, _, cx| view.command(BrowserZoom { tab, step: ZoomStep::Reset }, cx))),
             );
         }
         bar.child(IconButton::new("browser-more", IconName::Ellipsis, "More").on_click(cx.listener(|view, e: &gpui_kit::ClickEvent, window, cx| view.more(e.position(), window, cx))))
@@ -863,10 +895,12 @@ impl BrowserView {
     /// The bars under the toolbar: what the page or an agent asks, and what became of it.
     fn bars(&self, page: &Page, cx: &Context<Self>) -> Vec<AnyElement> {
         let mut bars = Vec::new();
-        let b = &page.bars;
+        let (b, tab) = (&page.bars, self.key.tab);
         if b.crashed.is_some() {
-            bars.push(self.bar("browser-crash", Tone::Danger, "This page crashed", cx).child(self.does("browser-crash-reload", "Reload", "browser_reload", json!({}), cx).primary()));
+            bars.push(self.bar("browser-crash", Tone::Danger, "This page crashed", cx).child(self.does("browser-crash-reload", "Reload", BrowserReload { tab }, cx).primary()));
         }
+        // (one question at a time: only that one can be answered)
+        let asks = page.asks();
         if let Some(d) = &b.dialog {
             let leave = d.kind > PROMPT;
             let field = self.fields.as_ref().filter(|_| d.kind == PROMPT).map(|f| div().flex_none().w(px(240.0)).child(Input::new(&f.prompt).accessibility_label("Answer")));
@@ -884,46 +918,49 @@ impl BrowserView {
                     .child(answer("browser-dialog-ok", yes, true, cx).primary()),
             );
         }
-        if let Some((bits, from)) = &b.permission {
+        if let (Some(p), Some(PageAsks::Permission(_))) = (&b.permission, &asks) {
+            let answer = |allow| BrowserAnswerPermission { tab, ask: p.ask, allow };
             bars.push(
-                self.wants("browser-permission", from, format!("wants to {}", permission_phrase(*bits)), cx)
-                    .child(self.does("browser-permission-block", "Block", "browser_permission", json!({ "allow": false }), cx))
-                    .child(self.does("browser-permission-allow", "Allow", "browser_permission", json!({ "allow": true }), cx).primary()),
+                self.wants("browser-permission", &p.origin, format!("wants to {}", permission_phrase(p.bits)), cx)
+                    .child(self.does("browser-permission-block", "Block", answer(false), cx))
+                    .child(self.does("browser-permission-allow", "Allow", answer(true), cx).primary()),
             );
         }
+        let download = |id: u32, action| BrowserDownload { download: download_id(id), action };
         if let Some((id, name)) = &b.ask {
             bars.push(
                 self.wants("browser-download-ask", &page.url, format!("wants to download {}", one_line(name)), cx)
-                    .child(self.does("browser-download-block", "Block", "browser_download", json!({ "download_id": id, "op": "block" }), cx))
-                    .child(self.does("browser-download-allow", "Allow", "browser_download", json!({ "download_id": id, "op": "allow" }), cx).primary()),
+                    .child(self.does("browser-download-block", "Block", download(*id, DownloadAction::Refuse), cx))
+                    .child(self.does("browser-download-allow", "Allow", download(*id, DownloadAction::Accept), cx).primary()),
             );
         }
         let tabs = self.tabs.read(cx);
-        if let Some((who, files, to)) = page.upload_words() {
+        if let (Some((who, files, to)), Some(PageAsks::Upload(upload))) = (page.upload_words(), &asks) {
             let count = if files.len() == 1 { "this file".into() } else { format!("these {} files", files.len()) };
-            bars.push(self.upload_ask(&who, &count, &to, cx));
+            bars.push(self.upload_ask(upload.ask, &who, &count, &to, cx));
             bars.push(self.upload_files(files, cx));
         }
-        if !b.blocked.is_empty() {
+        if let Some((ask, url)) = &b.blocked {
+            let answer = |open| BrowserAnswerPopup { tab, ask: *ask, open };
             let what = if b.popups > 1 { format!("{} popups blocked", b.popups) } else { "Popup blocked".into() };
             bars.push(
-                self.bar("browser-popup", Tone::Neutral, format!("{what}: {}", one_line(&text::public(&b.blocked))), cx)
-                    .child(self.does("browser-popup-close", "Dismiss", "browser_popup", json!({ "open": false }), cx))
-                    .child(self.does("browser-popup-open", "Open", "browser_popup", json!({ "open": true }), cx).primary()),
+                self.bar("browser-popup", Tone::Neutral, format!("{what}: {}", one_line(&text::public(url))), cx)
+                    .child(self.does("browser-popup-close", "Dismiss", answer(false), cx))
+                    .child(self.does("browser-popup-open", "Open", answer(true), cx).primary()),
             );
         }
-        let download = tabs.downloads().bar(self.tab_id).map(|d| (d.id, d.state, d.open_refusal().is_none(), download_words(d, &d.path.parent().map(|p| tabs.places().shown(p)).unwrap_or_default())));
-        if let Some((id, state, opens, (tone, words))) = download {
-            let does = |button: &'static str, label, op, cx: &Context<Self>| self.does(button, label, "browser_download", json!({ "download_id": id, "op": op }), cx);
+        let newest = tabs.downloads().bar(self.key).map(|d| (d.id, d.state, d.open_refusal().is_none(), download_words(d, &d.path.parent().map(|p| tabs.places().shown(p)).unwrap_or_default())));
+        if let Some((id, state, opens, (tone, words))) = newest {
+            let does = |button: &'static str, label, action, cx: &Context<Self>| self.does(button, label, download(id, action), cx);
             let mut bar = self.bar("browser-download", tone, words, cx);
             if state == DownloadState::Going {
-                bar = bar.child(does("browser-download-cancel", "Cancel", "cancel", cx));
+                bar = bar.child(does("browser-download-cancel", "Cancel", DownloadAction::Cancel, cx));
             }
             if state == DownloadState::Done {
-                let reveal = does("browser-download-reveal", "Show in Finder", "reveal", cx);
-                bar = if opens { bar.child(reveal).child(does("browser-download-open", "Open", "open", cx).primary()) } else { bar.child(reveal.primary()) };
+                let reveal = does("browser-download-reveal", "Show in Finder", DownloadAction::Reveal, cx);
+                bar = if opens { bar.child(reveal).child(does("browser-download-open", "Open", DownloadAction::Open, cx).primary()) } else { bar.child(reveal.primary()) };
             }
-            bars.push(bar.child(does("browser-download-close", "Dismiss", "dismiss", cx)));
+            bars.push(bar.child(does("browser-download-close", "Dismiss", DownloadAction::Clear, cx)));
         }
         if let (Some(find), Some(fields)) = (&b.find, &self.fields) {
             let count = match find.matches {
@@ -938,7 +975,7 @@ impl BrowserView {
                     .child(div().flex_1().min_w_0().truncate().text_color(cx.kit().palette().text.muted.hsla()).child(read(count)))
                     .child(step("browser-find-previous", IconName::ChevronUp, "Previous match", true, cx))
                     .child(step("browser-find-next", IconName::ChevronDown, "Next match", false, cx))
-                    .child(IconButton::new("browser-find-close", IconName::Close, "Close").on_click(cx.listener(|view, _, _, cx| view.command("browser_find_close", json!({}), cx)))),
+                    .child(IconButton::new("browser-find-close", IconName::Close, "Close").on_click(cx.listener(move |view, _, _, cx| view.command(BrowserFindClose { tab }, cx)))),
             );
         }
         if let (Some(draft), Some(fields)) = (&page.overlay.draft, &self.fields) {
@@ -983,9 +1020,9 @@ impl BrowserView {
             .when(missing && !address.is_empty(), |n| n.child(div().max_w_full().truncate().child(read(address))))
             .when(!under.is_empty(), |n| n.child(div().text_center().child(read(under))));
         let button = if missing {
-            external.then(|| self.does("browser-notice-external", "Open in default browser", "browser_external", json!({}), cx))
+            external.then(|| self.does("browser-notice-external", "Open in default browser", BrowserOpenOutside { tab: self.key.tab }, cx))
         } else {
-            (!page.waiting).then(|| self.does("browser-notice-reload", "Reload", "browser_reload", json!({}), cx))
+            (!page.waiting).then(|| self.does("browser-notice-reload", "Reload", BrowserReload { tab: self.key.tab }, cx))
         };
         Some(notice.children(button).into_any_element())
     }
@@ -994,7 +1031,7 @@ impl BrowserView {
     /// tooltip.
     fn over(&self, page: &Page, cx: &Context<Self>) -> Vec<AnyElement> {
         let tabs = self.tabs.read(cx);
-        let drawn = page.drawn(tabs.session(page.session).map_or(&[], |s| &s.comments));
+        let drawn = page.drawn(tabs.numbers(page.is.session));
         let kit = cx.kit();
         let (palette, typography, spacing, radius) = (kit.palette().clone(), kit.typography(), kit.spacing(), kit.radius_sm());
         let accent = palette.accent.primary.hsla();
@@ -1005,9 +1042,9 @@ impl BrowserView {
         over.extend(drawn.picked.map(|b| boxed(b, 2.0, 0.18).into_any_element()));
         for m in drawn.markers {
             over.extend(m.outline.map(|b| boxed(b, 1.0, 0.0).into_any_element()));
-            let (tab_id, comment_id) = (self.tab_id, m.comment_id);
+            let (tab, comment) = (self.key.tab, m.comment);
             let badge = label(m.badge.0.min(width - 24.0).max(0.0), m.badge.1.min(height - 20.0).max(0.0))
-                .id(("browser-marker", comment_id))
+                .id(("browser-marker", comment.local.get()))
                 .occlude()
                 .cursor_pointer()
                 .bg(accent)
@@ -1015,7 +1052,7 @@ impl BrowserView {
                 .font_weight(gpui_kit::FontWeight::BOLD)
                 .child(read(m.label))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |view, _, _, cx| view.tabs.update(cx, |_, cx| cx.emit(BrowserTabsEvent::EditComment { tab_id, comment_id }))));
+                .on_click(cx.listener(move |view, _, _, cx| view.tabs.update(cx, |_, cx| cx.emit(BrowserTabsEvent::EditComment { tab, comment }))));
             over.push(badge.into_any_element());
         }
         over.extend(drawn.drag.map(|b| boxed(b, 1.0, 0.15).into_any_element()));
@@ -1069,7 +1106,7 @@ impl Render for BrowserView {
             }
         });
         let root = div().size_full().relative().flex().flex_col().bg(cx.kit().palette().bg.base.hsla()).text_color(cx.kit().palette().text.primary.hsla());
-        let Some(page) = self.tabs.read(cx).page(self.tab_id) else { return root };
+        let Some(page) = self.page(cx) else { return root };
         let visible = page.visible;
         let surface = page.slot.as_ref().filter(|_| visible && page.browser.is_some()).map(|slot| slot.element().fit(SurfaceFit::Native).absolute().inset_0());
         let pointer = if page.overlay.on { CursorStyle::Crosshair } else { cursor(page.bars.cursor) };
@@ -1108,7 +1145,7 @@ impl Render for BrowserView {
             .children(bars)
             .child(
                 div()
-                    .id(("browser-page", self.tab_id))
+                    .id(("browser-page", self.key.tab.local.get()))
                     .key_context(PAGE_CONTEXT)
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(|view, e: &KeyDownEvent, _, cx| view.page_key_down(e, cx)))
@@ -1220,7 +1257,7 @@ impl EntityInputHandler for BrowserView {
     /// The candidates' window goes where the user last pointed: the page does not say where its
     /// caret is.
     fn bounds_for_range(&mut self, _: Range<usize>, bounds: Bounds<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
-        let at = self.tabs.read(cx).page(self.tab_id)?.pointer;
+        let at = self.page(cx)?.pointer;
         Some(Bounds { origin: bounds.origin + point(px(at.0 as f32), px(at.1 as f32)), size: gpui_kit::size(px(1.0), px(18.0)) })
     }
 

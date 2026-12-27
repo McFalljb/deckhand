@@ -99,11 +99,7 @@ impl AppTabs {
             async {}
         })
         .detach();
-        Self {
-            shared: Rc::new(Shared { link: Box::new(link), options: RefCell::new(options), shots_running: Cell::new(0) }),
-            tabs: BTreeMap::new(),
-            closing: BTreeMap::new(),
-        }
+        Self { shared: Rc::new(Shared { link: Box::new(link), options: RefCell::new(options), shots_running: Cell::new(0) }), tabs: BTreeMap::new(), closing: BTreeMap::new() }
     }
 
     pub fn view(&self, tab: TabId) -> Option<&Entity<AppTabView>> {

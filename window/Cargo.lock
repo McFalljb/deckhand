@@ -1718,14 +1718,15 @@ name = "deckhand-browser"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "base64 0.23.1",
  "cc",
  "deckhand-kit",
+ "deckhand-protocol",
+ "deckhand-shown",
  "deckhand-surfaces",
- "deckhand-wire",
  "gpui-fast-apple",
  "gpui-kit",
  "image",
- "libc",
  "objc2 0.6.5",
  "objc2-io-surface",
  "objc2-metal 0.3.2",

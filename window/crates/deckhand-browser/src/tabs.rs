@@ -1,45 +1,55 @@
-//! Every browser tab of the window: the core's messages in, the commands' answers out, which tab
-//! has a page, and what the engine reports.
+//! Every browser tab of the window: which there are, what the core asks of them, which tab has a page, and what the engine reports.
+//!
+//! A page stays when the link to the core is lost, and is told of again on the next one ([`BrowserTabs::tell_again`]).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use deckhand_protocol::command::Command;
+use deckhand_protocol::command::agents::{CommentAdd, CommentList, CommentListReply, CommentOn, CommentOnTab, CommentReply, ImageData};
+use deckhand_protocol::command::desk::{Done, TabReply};
+use deckhand_protocol::command::pages::{BrowserDownload, BrowserOpen, BrowserScreenshot, DownloadAction, Rect as Part, ScreenshotReply};
+use deckhand_protocol::error::{ErrorCode, Refusal};
+use deckhand_protocol::id::{CommentId, PaneId, SessionId, TabId};
+use deckhand_protocol::json::Typed;
+use deckhand_protocol::message::{Final, PageNews, PopupNews, TabCall, TabNews};
+use deckhand_protocol::number::Count;
+use deckhand_protocol::text::{FileArg, Line, Text, WebAddress};
+use deckhand_shown::tabs::{BLANK, Key};
 use deckhand_surfaces::{FrameRing, Polled, SurfaceError, SurfaceSlot};
-use deckhand_wire::CoreMsg;
-use deckhand_wire::commands::{CommentSource, WindowCommand};
-use deckhand_wire::facts::TabFacts;
-use deckhand_wire::msg::{TabHostCaller, out};
-use deckhand_wire::request::WindowOp;
-use deckhand_wire::result::CommandResult;
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
-use serde_json::{Value, json};
 
-use crate::act::Act;
-use crate::agent::{Doing, Picture, is_agent, shots_busy};
-use crate::command::{Command, done, refused};
+use crate::agent::{Doing, Picture, shots_busy};
 use crate::engine::{BrowserId, Engine, NO_BROWSER, NoEngine, Report, StartOptions, built_in};
 use crate::files::Places;
-use crate::overlay::Marker;
-use crate::page::{NO_CHANNEL, NOT_BUILT_IN, NOT_OPENED, NOT_STARTED, Page, WAITS};
+use crate::overlay::{Marker, Numbers};
+use crate::page::{Answer, NO_CHANNEL, NOT_BUILT_IN, NOT_OPENED, NOT_STARTED, Page, WAITS, channel};
 use crate::plan::{self, RING_SETTLE};
-use crate::records::SessionRecord;
+use crate::records::{By, PageIs, Who};
 use crate::shot;
 use crate::step::{Downloads, Effect, Step};
-use crate::text::{self, BLANK};
+use crate::text;
 use crate::view::BrowserView;
 
-const ID: &str = "browser:";
 /// Screenshots being written at once, each with a copy of its frame.
 const SHOTS_IN_FLIGHT: usize = 4;
+/// So long a popup's browser waits for the tab that the core makes for it.
+const POPUP_WAIT: Duration = Duration::from_secs(10);
 
-/// The way to the core. Called while the tabs are being updated: queue, do not call back.
-pub trait BrowserLink {
-    /// A channel-0 message (`deckhand_wire::msg::out`), in order.
-    fn send(&self, message: String);
+/// The way to the core. All of it is called while the tabs are being updated: nothing here calls back.
+pub trait PageLink {
+    /// What a page is like now, or that it opened another one. `false`: there is no core to tell.
+    fn reports(&self, news: TabNews) -> bool;
+    /// What came of a [`BrowserTabs::call`], once.
+    fn answers(&self, call: u64, answer: Final);
+    /// The user's own command. How it ended comes with the same number ([`BrowserTabs::ended`]).
+    fn asks(&self, ask: u64, command: Command);
+    /// The field that has the keyboard, as `view.focus` names it, or none of a page's any more.
+    fn types(&self, widget: Option<&'static str>);
 }
 
 #[derive(Clone, Debug, Default)]
@@ -62,7 +72,7 @@ pub enum BrowserTabsEvent {
     /// Told to the user.
     Toast(String),
     /// A marker was clicked: its comment is edited in the session's list.
-    EditComment { tab_id: u64, comment_id: u64 },
+    EditComment { tab: TabId, comment: CommentId },
     /// For the user's default browser.
     OpenUrl(String),
     /// A download, for its own app.
@@ -71,77 +81,80 @@ pub enum BrowserTabsEvent {
     Reveal(PathBuf),
 }
 
-/// What a message to the core was for, until its answer.
+/// What the core was asked for, until it is over.
 enum Asked {
     /// a command of the user's: only its failure is told
     Command,
-    Popup(Popup),
     Comment {
-        tab_id: u64,
+        tab: Key,
         marker: Marker,
-        crop: Option<PathBuf>,
     },
+    /// the comments of a session that nobody has sent yet
+    Comments(SessionId),
 }
 
-/// A popup whose tab the core has not made yet: its browser runs already.
+/// A page that another one opened: its browser runs already, and the core has yet to make its tab. That is the next one to come in the
+/// session with this address.
 struct Popup {
     browser: BrowserId,
     channel: u64,
     slot: Option<SurfaceSlot>,
     watch: Option<Task<()>>,
     url: String,
+    session: SessionId,
     /// the tab that opened it, and the agent's action that did
-    opener: u64,
+    opener: Key,
     act: Option<u64>,
     /// what it reported meanwhile
     reports: Vec<Report>,
+    until: Instant,
+}
+
+/// The comments of a session, for the markers on its pages.
+#[derive(Default)]
+struct Comments {
+    unsent: u32,
+    /// they are others than when they were asked for
+    stale: bool,
+    numbers: Numbers,
 }
 
 /// A screenshot being written. It has its place among [`SHOTS_IN_FLIGHT`] until its worker is done,
 /// called off or not.
 struct Writing {
     job: u64,
-    request_id: u64,
-    tab_id: u64,
-    /// the link it was asked on ([`BrowserTabs::epoch`])
-    epoch: u64,
-    /// its request ended some other way: no file stays, and nobody is answered
+    call: u64,
+    tab: TabId,
+    /// its call ended some other way: no file stays, and nobody is answered
     called_off: Arc<AtomicBool>,
 }
 
 pub struct BrowserTabs {
-    link: Box<dyn BrowserLink>,
+    link: Box<dyn PageLink>,
     options: BrowserTabsOptions,
     places: Places,
     engine: Rc<dyn Engine>,
     started: Option<bool>,
-    pages: BTreeMap<u64, Page>,
-    views: HashMap<u64, Entity<BrowserView>>,
-    watches: HashMap<u64, Task<()>>,
-    sessions: Vec<SessionRecord>,
-    /// what the user calls Deckhand's own agent
-    agent_name: Rc<str>,
+    pages: BTreeMap<TabId, Page>,
+    views: HashMap<TabId, Entity<BrowserView>>,
+    watches: HashMap<TabId, Task<()>>,
+    popups: Vec<Popup>,
+    comments: BTreeMap<SessionId, Comments>,
     downloads: Downloads,
     /// another layer of Deckhand's is over the panes
     covered: bool,
     effects: Vec<Effect>,
-    asked: HashMap<String, Asked>,
+    asked: HashMap<u64, Asked>,
+    next_ask: u64,
     /// the tab whose field has the keyboard, and what the core calls it
-    typing: Option<(u64, &'static str)>,
+    typing: Option<(Key, &'static str)>,
     /// the one the core was told of: none of a tab the user does not see
     told_typing: Option<&'static str>,
-    next_id: u64,
-    facts: HashMap<u64, TabFacts>,
-    /// there is a core to ask
-    linked: bool,
-    /// counts the links: another core knows nothing of an older one's requests
-    epoch: u64,
-    /// the session the user is in (0: none)
-    current: u64,
+    /// what this link's core has heard of each page
+    told: HashMap<TabId, PageNews>,
     writing: Vec<Writing>,
     next_job: u64,
-    shots: HashMap<u64, u64>,
-    crops: u64,
+    shots: HashMap<TabId, u64>,
     /// the nearest deadline, and its timer
     next: Option<Instant>,
     armed: Option<(Instant, Task<()>)>,
@@ -151,13 +164,13 @@ pub struct BrowserTabs {
 impl EventEmitter<BrowserTabsEvent> for BrowserTabs {}
 
 impl BrowserTabs {
-    pub fn new(link: impl BrowserLink + 'static, options: BrowserTabsOptions, cx: &mut Context<Self>) -> Self {
+    pub fn new(link: impl PageLink + 'static, options: BrowserTabsOptions, cx: &mut Context<Self>) -> Self {
         let (engine, reports) = if options.off { (Rc::new(NoEngine) as Rc<dyn Engine>, async_channel::unbounded().1) } else { built_in() };
         Self::with_engine(link, options, engine, reports, cx)
     }
 
     pub(crate) fn with_engine(
-        link: impl BrowserLink + 'static,
+        link: impl PageLink + 'static,
         options: BrowserTabsOptions,
         engine: Rc<dyn Engine>,
         reports: async_channel::Receiver<(BrowserId, Report)>,
@@ -189,23 +202,19 @@ impl BrowserTabs {
             pages: BTreeMap::new(),
             views: HashMap::new(),
             watches: HashMap::new(),
-            sessions: Vec::new(),
-            agent_name: "Atlas".into(),
+            popups: Vec::new(),
+            comments: BTreeMap::new(),
             downloads: Downloads::default(),
             covered: false,
             effects: Vec::new(),
             asked: HashMap::new(),
             typing: None,
             told_typing: None,
-            next_id: 0,
-            facts: HashMap::new(),
-            linked: true,
-            epoch: 0,
-            current: 0,
+            next_ask: 0,
+            told: HashMap::new(),
             writing: Vec::new(),
             next_job: 0,
             shots: HashMap::new(),
-            crops: 0,
             next: None,
             armed: None,
             _reports,
@@ -217,16 +226,22 @@ impl BrowserTabs {
         self.engine.available()
     }
 
-    pub fn view(&self, tab_id: u64) -> Option<&Entity<BrowserView>> {
-        self.views.get(&tab_id)
+    pub fn view(&self, tab: TabId) -> Option<&Entity<BrowserView>> {
+        self.views.get(&tab)
     }
 
-    pub fn tab_ids(&self) -> impl Iterator<Item = u64> + '_ {
+    pub fn tab_ids(&self) -> impl Iterator<Item = TabId> + '_ {
         self.pages.keys().copied()
     }
 
-    pub(crate) fn page(&self, tab_id: u64) -> Option<&Page> {
-        self.pages.get(&tab_id)
+    /// `None` too if another tab has its id now.
+    pub(crate) fn page(&self, key: Key) -> Option<&Page> {
+        self.pages.get(&key.tab).filter(|page| page.key == key)
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn page_of(&self, tab: TabId) -> Option<&Page> {
+        self.pages.get(&tab)
     }
 
     #[cfg(feature = "test-hooks")]
@@ -258,100 +273,66 @@ impl BrowserTabs {
         &self.downloads
     }
 
-    pub(crate) fn session(&self, id: u64) -> Option<&SessionRecord> {
-        self.sessions.iter().find(|s| s.id == id)
-    }
-
-    /// Whether an agent uses a tab of the session, or did a moment ago, that is not on screen: its
-    /// words for the sidebar ("pi is using a page").
-    pub fn background_agent(&self, session: u64) -> Option<String> {
-        let used = self.pages.values().filter(|p| p.session == session && !p.visible && p.agent_acts());
-        used.max_by_key(|p| p.acted).map(|p| format!("{} is using a page", p.agent.who()))
+    /// The user's number of each comment on the pages of a session.
+    pub(crate) fn numbers(&self, session: SessionId) -> &Numbers {
+        static NONE: Numbers = Numbers::new();
+        self.comments.get(&session).map_or(&NONE, |comments| &comments.numbers)
     }
 
     // ---- the tabs ----
 
-    /// The core's record of the sessions, whenever it changed. Tabs new to the window are restored:
-    /// their pages load when they are first shown. Tabs that left the record close.
-    pub fn set_sessions(&mut self, sessions: Vec<SessionRecord>, cx: &mut Context<Self>) {
-        if self.sessions == sessions {
-            return;
+    /// A tab that the core has. Its page loads at this address when the tab is first shown, or when an agent needs it. If a page of
+    /// the session has opened it, it runs already.
+    pub fn comes(&mut self, key: Key, url: &str, is: PageIs, cx: &mut Context<Self>) {
+        debug_assert!(!self.pages.contains_key(&key.tab), "the one before it was closed");
+        let popup = self.popups.iter().position(|p| p.session == is.session && text::public(&p.url) == url);
+        let (tabs, now) = (cx.entity(), cx.background_executor().now());
+        self.views.insert(key.tab, cx.new(|cx| BrowserView::new(key, tabs, cx)));
+        let mut page = Page::new(key, is, url.into(), now);
+        page.lazy = true;
+        if !self.engine.available() {
+            page.message = NOT_BUILT_IN.into();
         }
-        let listed = |sessions: &[SessionRecord]| sessions.iter().flat_map(|s| s.tabs.iter().map(|t| t.tab_id)).collect::<HashSet<u64>>();
-        let (before, now) = (listed(&self.sessions), listed(&sessions));
-        self.sessions = sessions;
-        for tab_id in before.difference(&now) {
-            self.close(*tab_id, cx);
+        self.pages.insert(key.tab, page);
+        if let Some(popup) = popup {
+            self.adopt(key.tab, popup, cx);
         }
-        let records: Vec<_> = self.sessions.iter().flat_map(|s| s.tabs.iter().map(|t| (s.id, t.clone()))).collect();
-        for (session, tab) in records {
-            self.restore(tab.tab_id, session, &tab.url, cx);
-            if let Some(page) = self.pages.get_mut(&tab.tab_id) {
-                (page.session, page.opened_by) = (session, tab.opened_by);
-                if page.title.is_empty() {
-                    page.title = tab.title;
-                }
-            }
-        }
-        for page in self.pages.values_mut() {
-            let comments = self.sessions.iter().find(|s| s.id == page.session).map_or(&[][..], |s| &s.comments);
-            page.overlay.keep_markers(comments);
-        }
+        cx.notify();
         self.turn(cx);
     }
 
-    /// The session the user is in (0: none), whatever its tab on screen shows.
-    pub fn set_current_session(&mut self, session: u64) {
-        self.current = session;
+    /// What its row says of it now.
+    pub fn is(&mut self, key: Key, is: PageIs, cx: &mut Context<Self>) {
+        let Some(page) = self.pages.get_mut(&key.tab).filter(|page| page.key == key && page.is != is) else { return };
+        if page.title.is_empty() {
+            page.title.clone_from(&is.title);
+        }
+        page.is = is;
+        self.turn(cx);
     }
 
-    /// The user's name for Deckhand's own agent (settings.agent_name).
-    pub fn set_agent_name(&mut self, name: &str, cx: &mut Context<Self>) {
-        if *self.agent_name != *name && !name.is_empty() {
-            self.agent_name = name.into();
-            self.pages.values_mut().for_each(|p| p.agent.name = self.agent_name.clone());
+    /// So many comments of the session wait to be sent.
+    pub fn unsent(&mut self, session: SessionId, count: u32, cx: &mut Context<Self>) {
+        let comments = self.comments.entry(session).or_default();
+        if std::mem::replace(&mut comments.unsent, count) != count {
+            comments.stale = true;
             self.turn(cx);
         }
     }
 
-    /// A tab the core has: its page opens when it is first shown.
-    pub fn restore(&mut self, tab_id: u64, session: u64, url: &str, cx: &mut Context<Self>) {
-        if tab_id != 0 && !self.pages.contains_key(&tab_id) {
-            let url = if url.is_empty() { BLANK } else { url };
-            self.add(tab_id, session, url.into(), cx).lazy = true;
+    pub fn close(&mut self, key: Key, cx: &mut Context<Self>) {
+        if self.page(key).is_none() {
+            return;
         }
-    }
-
-    fn add(&mut self, tab_id: u64, session: u64, url: String, cx: &mut Context<Self>) -> &mut Page {
-        let tabs = cx.entity();
-        self.views.insert(tab_id, cx.new(|cx| BrowserView::new(tab_id, tabs, cx)));
-        let mut page = Page::new(tab_id, session, url, cx.background_executor().now());
-        if !self.engine.available() {
-            page.message = NOT_BUILT_IN.into();
-        }
-        page.agent.name = self.agent_name.clone();
-        // it may be the tab of a popup whose browser runs already
-        page.held_back = self.popups().next().is_some();
-        cx.notify();
-        self.pages.entry(tab_id).insert_entry(page).into_mut()
-    }
-
-    fn popups(&self) -> impl Iterator<Item = &Popup> {
-        self.asked.values().filter_map(|a| if let Asked::Popup(p) = a { Some(p) } else { None })
-    }
-
-    pub fn close(&mut self, tab_id: u64, cx: &mut Context<Self>) {
-        let Some(mut page) = self.pages.remove(&tab_id) else { return };
+        let Some(mut page) = self.pages.remove(&key.tab) else { return };
         let (_, mut step) = self.split(cx);
         page.close(&mut step);
-        self.watches.remove(&tab_id);
-        self.shots.remove(&tab_id);
-        self.typing.take_if(|(tab, _)| *tab == tab_id);
+        self.watches.remove(&key.tab);
+        self.shots.remove(&key.tab);
+        self.told.remove(&key.tab);
+        self.typing.take_if(|(tab, _)| *tab == key);
         self.tell_typing();
-        if self.facts.remove(&tab_id).is_some() {
-            self.link.send(out::tab_facts(tab_id, None));
-        }
-        if let Some(view) = self.views.remove(&tab_id) {
+        if let Some(view) = self.views.remove(&key.tab) {
             App::notify(cx, view.entity_id());
         }
         cx.notify();
@@ -362,27 +343,27 @@ impl BrowserTabs {
     pub fn shutdown(&mut self) {
         self.call_off(|_| true);
         for page in self.pages.values_mut() {
-            page.overlay.drop_draft();
             (page.browser, page.slot) = (None, None);
         }
         self.pages.clear();
+        self.popups.clear();
         if self.started == Some(true) {
             self.engine.shutdown();
         }
         self.started = Some(false);
     }
 
-    pub fn set_visible(&mut self, tab_id: u64, visible: bool, cx: &mut Context<Self>) {
-        let Some(page) = self.pages.get_mut(&tab_id).filter(|p| p.visible != visible) else { return };
+    pub fn set_visible(&mut self, key: Key, visible: bool, cx: &mut Context<Self>) {
+        let Some(page) = self.pages.get_mut(&key.tab).filter(|p| p.key == key && p.visible != visible) else { return };
         page.visible = visible;
         if !visible {
             (page.keys_here, page.menu, page.menu_open) = (false, None, false);
             page.comment_move_away();
-            if let Some(view) = self.views.get(&tab_id) {
+            if let Some(view) = self.views.get(&key.tab) {
                 view.update(cx, |view, _| view.drop_menu());
             }
         }
-        if let Some(view) = self.views.get(&tab_id) {
+        if let Some(view) = self.views.get(&key.tab) {
             App::notify(cx, view.entity_id());
         }
         self.tell_typing();
@@ -397,256 +378,113 @@ impl BrowserTabs {
         }
     }
 
-    /// The core is gone. Nobody waits for what agents had running.
-    pub fn link_lost(&mut self, cx: &mut Context<Self>) {
-        let (pages, mut step) = self.split(cx);
-        for page in pages.values_mut() {
-            page.end_agents(&mut step, "no_window", "the window lost its core");
+    /// The link is lost. Nobody waits any more for what the core had this page do.
+    pub fn work_ends(&mut self, key: Key, cx: &mut Context<Self>) {
+        if self.page(key).is_none() {
+            return;
         }
-        self.new_link(false);
-        self.effects.retain(|e| !matches!(e, Effect::Finish { .. } | Effect::Shot { .. } | Effect::CallOffShots { .. }));
+        let before = self.effects.len();
+        let (pages, mut step) = self.split(cx);
+        if let Some(page) = pages.get_mut(&key.tab) {
+            page.end_agents(&mut step, ErrorCode::NoWindow, "The window has lost its core.");
+        }
+        let ended = self.effects.split_off(before);
+        self.effects.extend(ended.into_iter().filter(|e| !matches!(e, Effect::Finish { .. } | Effect::CallOffShots { .. })));
+        self.call_off(|w| w.tab == key.tab);
         self.turn(cx);
     }
 
-    /// What waits for the last link's core waits for nothing.
-    fn new_link(&mut self, linked: bool) {
-        self.linked = linked;
-        self.epoch += 1;
-        self.call_off(|_| true);
-        for (_, asked) in std::mem::take(&mut self.asked) {
-            self.unanswered(asked);
+    /// The core has heard nothing of this page on this link.
+    pub fn tell_again(&mut self, key: Key, cx: &mut Context<Self>) {
+        if self.page(key).is_none() {
+            return;
         }
-        self.pages.values_mut().for_each(|p| p.held_back = false);
-    }
-
-    /// The window has a core (again): it hears every tab's facts and page.
-    pub fn link_up(&mut self, cx: &mut Context<Self>) {
-        self.new_link(true);
-        self.facts.clear();
-        self.told_typing = None;
-        self.tell_typing();
-        let (pages, mut step) = self.split(cx);
-        pages.values().filter(|p| p.browser.is_some()).for_each(|p| p.report_all(&mut step));
+        self.told.remove(&key.tab);
+        if self.typing.is_some_and(|(tab, _)| tab == key) {
+            self.told_typing = None;
+            self.tell_typing();
+        }
         self.turn(cx);
     }
 
-    fn unanswered(&mut self, asked: Asked) {
-        match asked {
-            Asked::Command => {}
-            Asked::Popup(p) => {
-                self.engine.set_ring(p.channel, None);
-                self.engine.close(p.browser);
-            }
-            Asked::Comment { crop, .. } => remove(crop),
+    // ---- what the core asks for ----
+
+    /// It gets one answer, by this number. `who`: whoever asks, as the user knows them.
+    pub fn call(&mut self, call: u64, asked: &TabCall, who: Who, cx: &mut Context<Self>) {
+        match self.does(call, asked, &By::new(asked.by.clone(), who), cx) {
+            Ok(None) => {}
+            // (its answer first: what it set off follows)
+            Ok(Some(answer)) => self.link.answers(call, answer),
+            Err(why) => self.link.answers(call, why.into()),
         }
+        self.turn(cx);
     }
 
-    // ---- the core's messages ----
-
-    /// A message from the core. False: not the browser's.
-    pub fn message(&mut self, message: &CoreMsg, cx: &mut Context<Self>) -> bool {
-        match message {
-            CoreMsg::Result { id, result, .. } | CoreMsg::Finished { id, result, .. } if id.starts_with(ID) => {
-                if !result.pending
-                    && let Some(asked) = self.asked.remove(id)
-                {
-                    self.answered(asked, result, cx);
-                }
-                true
-            }
-            CoreMsg::WindowRequest { request, .. } if request.op == WindowOp::ViewOpen && request.kind.get("browser_tab").is_some() => {
-                self.restore(request.tab_id, 0, request.kind["browser_tab"]["url"].as_str().unwrap_or_default(), cx);
-                true
-            }
-            CoreMsg::WindowRequest { request, .. } if request.op == WindowOp::ViewDrop && self.pages.contains_key(&request.tab_id) => {
-                self.close(request.tab_id, cx);
-                true
-            }
-            CoreMsg::TabHostCall { id, request_id, tab_id, caller, command } => {
-                let answer = match Command::parse(command) {
-                    None => return false,
-                    Some(Ok(Command::RequestCancel { request_id, closed })) => {
-                        if !self.cancel(request_id, closed, cx) {
-                            return false; // another surface's
-                        }
-                        crate::page::Answer::from(CommandResult::ok()).changed()
-                    }
-                    Some(Ok(command)) => self.command(command, *tab_id, caller, *request_id, cx),
-                    Some(Err(why)) => CommandResult::fail(why).into(),
-                };
-                // (its answer first: what it set off follows)
-                self.link.send(out::tab_host_finished(id, &answer.result, answer.changed, answer.private, answer.wait_ms));
-                self.turn(cx);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn cancel(&mut self, request_id: u64, closed: bool, cx: &mut Context<Self>) -> bool {
-        let why = if closed { "the requester's connection closed" } else { "cancelled by the requester" };
-        if !self.call_off(|w| w.request_id == request_id).is_empty() {
-            self.effects.push(Effect::Finish { request_id, result: refused("cancelled", why), private: false });
-            return true;
-        }
+    fn does(&mut self, call: u64, asked: &TabCall, by: &By, cx: &mut Context<Self>) -> Answer {
         let (pages, mut step) = self.split(cx);
-        pages.values_mut().any(|p| p.cancel(request_id, why, &mut step))
-    }
-
-    fn command(&mut self, command: Command, new_tab: u64, caller: &TabHostCaller, request_id: u64, cx: &mut Context<Self>) -> crate::page::Answer {
-        match command {
-            Command::BrowserOpen { session, url } => self.open(new_tab, session, &url, caller, cx).into(),
-            Command::BrowserTabs { session } => self.list(caller, session).into(),
-            Command::BrowserComments { tab_id, session } => self.comments(caller, tab_id, session).into(),
-            Command::BrowserDownload { download_id, op } => self.download(download_id, &op, cx),
-            command => {
-                let tab_id = command.tab_id();
-                let (pages, mut step) = self.split(cx);
-                match pages.get_mut(&tab_id) {
-                    Some(page) => page.command(command, caller, request_id, &mut step),
-                    None => CommandResult::fail("no such tab").into(),
-                }
-            }
+        let page = pages.get_mut(&asked.tab).ok_or_else(|| Refusal::new(ErrorCode::Gone, "This browser tab isn't there any more."))?;
+        match &asked.command {
+            Command::BrowserOpen(it) => Self::open(page, &it.url, by, &step),
+            Command::BrowserDownload(it) => self.download(it, cx),
+            command => page.command(command, by, call, &mut step),
         }
     }
 
-    fn open(&mut self, tab_id: u64, session: u64, url: &str, caller: &TabHostCaller, cx: &mut Context<Self>) -> CommandResult {
-        if tab_id == 0 {
-            return CommandResult::fail("no tab for the page");
+    /// The tab was made for this. It can be on the screen, and load, before it is said.
+    fn open(page: &mut Page, url: &WebAddress, by: &By, step: &Step) -> Answer {
+        let url = text::normalize(url.as_str()).map_err(|why| Refusal::new(ErrorCode::BadArguments, why))?;
+        page.focus_address = url == BLANK && !by.is_agent();
+        if page.browser.is_none() {
+            (page.url, page.lazy) = (url, false);
         }
-        let blank = url.is_empty();
-        let address = match text::normalize(url) {
-            _ if blank => BLANK.into(),
-            Ok(address) => address,
-            Err(why) => return CommandResult::fail(why),
-        };
-        if self.pages.contains_key(&tab_id) {
-            return CommandResult::fail("the tab is open already");
+        if by.is_agent() {
+            page.navigate_asked = Some(step.now); // its blank first document is no load
+            page.agent.touch(by, Doing::Driving, step.now);
         }
-        let now = cx.background_executor().now();
-        let page = self.add(tab_id, session, address, cx);
-        page.focus_address = blank;
-        if is_agent(caller) {
-            page.navigate_asked = Some(now); // its blank first document is no load
-            page.agent.touch(caller, Doing::Driving, now);
-        }
-        CommandResult { created_id: tab_id, ..CommandResult::ok() }
+        Ok(Some(Final::ok::<BrowserOpen>(&TabReply { tab: page.key.tab, session: page.is.session })))
     }
 
-    fn list(&self, caller: &TabHostCaller, session: u64) -> CommandResult {
-        let own = self.session_of(caller);
-        let want = match own {
-            Err(refusal) => return refusal,
-            Ok(Some(own)) if session != 0 && session != own.id => return CommandResult::fail("a pi tab sees only its own session's browser tabs"),
-            Ok(Some(own)) => own.id,
-            Ok(None) => session,
-        };
-        if want != 0 && self.session(want).is_none() {
-            return CommandResult::fail("no such session");
-        }
-        let tabs: Vec<Value> = self
-            .sessions
-            .iter()
-            .filter(|s| want == 0 || s.id == want)
-            .flat_map(|s| s.tabs.iter().map(move |t| (s, t)))
-            .map(|(s, t)| {
-                let page = self.pages.get(&t.tab_id);
-                let mut row = json!({
-                    "tab_id": t.tab_id, "session": s.id, "title": t.title, "url": t.url,
-                    "loading": page.is_some_and(|p| p.loading), "page": page.map_or("closed", Page::state), "on_screen": page.is_some_and(|p| p.visible),
-                    "comments": s.comments.iter().filter(|c| c.tab_id == t.tab_id).count(),
-                });
-                if let Some(recording) = page.map(|p| p.agent.recording()).filter(|r| !r.is_empty()) {
-                    row["recording"] = recording.into();
-                }
-                row
-            })
-            .collect();
-        done(json!({ "tabs": tabs }))
-    }
-
-    /// A pi tab's own session; None: a caller that has none.
-    fn session_of(&self, caller: &TabHostCaller) -> Result<Option<&SessionRecord>, CommandResult> {
-        if caller.kind != "panel" {
-            return Ok(None);
-        }
-        self.sessions.iter().find(|s| s.panes.contains_key(&caller.tab_id)).map(Some).ok_or_else(|| CommandResult::fail("the calling pi tab has no session"))
-    }
-
-    fn comments(&self, caller: &TabHostCaller, tab_id: u64, session: u64) -> CommandResult {
-        let own = match self.session_of(caller) {
-            Err(refusal) => return refusal,
-            Ok(own) => own,
-        };
-        let asked = if tab_id != 0 {
-            let of_tab = self.sessions.iter().find(|s| s.panes.contains_key(&tab_id));
-            if of_tab.is_none() {
-                return CommandResult::fail("no such tab");
-            }
-            of_tab
-        } else if session != 0 {
-            self.session(session)
-        } else {
-            // the user's own call: the session they are in
-            own.or_else(|| self.session(self.current).filter(|_| !is_agent(caller)))
-        };
-        if own.is_some() && asked.map(|s| s.id) != own.map(|s| s.id) {
-            return CommandResult::fail("a pi tab sees only its own session's comments");
-        }
-        let Some(s) = asked else { return CommandResult::fail(if session != 0 { "no such session" } else { "session or tab_id is needed" }) };
-        let comments: Vec<Value> = s
-            .comments
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| tab_id == 0 || c.tab_id == tab_id)
-            .map(|(i, c)| json!({ "comment_id": c.id, "n": i + 1, "source": c.source, "tab_id": c.tab_id, "what": c.what, "text": c.text, "has_crop": c.has_crop }))
-            .collect();
-        done(json!({ "session": s.id, "comments": comments }))
-    }
-
-    fn download(&mut self, id: u64, op: &str, cx: &mut Context<Self>) -> crate::page::Answer {
-        let fail = |why: &str| crate::page::Answer::from(CommandResult::fail(why));
-        if matches!(op, "allow" | "block") {
+    fn download(&mut self, it: &BrowserDownload, cx: &mut Context<Self>) -> Answer {
+        let no = |code, why: &str| Err(Refusal::new(code, why));
+        if matches!(it.action, DownloadAction::Accept | DownloadAction::Refuse) {
             let (pages, mut step) = self.split(cx);
-            let answer = pages.values_mut().find_map(|p| p.answer_download(id, op == "allow", &mut step));
-            return answer.map_or_else(|| fail("no download is waiting for an answer"), |r| crate::page::Answer::from(r).changed());
-        }
-        if id == 0 && op == "reveal" {
-            let _ = std::fs::create_dir_all(&self.options.downloads_dir);
-            self.effects.push(Effect::Reveal(self.options.downloads_dir.clone()));
-            return CommandResult::ok().into();
+            let answer = pages.values_mut().find_map(|p| p.answer_download(it.download, it.action == DownloadAction::Accept, &mut step));
+            return answer.unwrap_or_else(|| no(ErrorCode::Gone, "This download doesn't wait for an answer any more."));
         }
         let engine = self.engine.clone();
-        let Some(d) = self.downloads.find(id) else { return fail("no such download") };
-        match op {
-            "open" => match d.open_refusal() {
-                Some(why) => return fail(&why),
-                None if !d.path.exists() => return fail("the file could not be opened"),
+        let Some(d) = self.downloads.find(it.download) else { return no(ErrorCode::Gone, "This download isn't there any more.") };
+        match it.action {
+            DownloadAction::Open => match d.open_refusal() {
+                Some(why) => return no(ErrorCode::NotNow, &why),
+                None if !d.path.exists() => return no(ErrorCode::Gone, "The file is gone."),
                 None => self.effects.push(Effect::OpenFile(d.path.clone())),
             },
-            "reveal" if !d.path.exists() => return fail("the file is gone"),
-            "reveal" => self.effects.push(Effect::Reveal(d.path.clone())),
-            "cancel" if d.state != crate::polish::DownloadState::Going => return fail("the download is not running"),
-            "cancel" => engine.download_cancel(d.id),
-            "dismiss" => {
-                d.dismissed = true;
-                return crate::page::Answer::from(CommandResult::ok()).changed();
-            }
-            _ => return fail("unknown command"),
+            DownloadAction::Reveal if !d.path.exists() => return no(ErrorCode::Gone, "The file is gone."),
+            DownloadAction::Reveal => self.effects.push(Effect::Reveal(d.path.clone())),
+            DownloadAction::Cancel if d.state != crate::polish::DownloadState::Going => return no(ErrorCode::AlreadyDone, "This download is over."),
+            DownloadAction::Cancel => engine.download_cancel(d.id),
+            DownloadAction::Clear | DownloadAction::Accept | DownloadAction::Refuse => d.dismissed = true,
         }
-        CommandResult::ok().into()
+        Ok(Some(Final::ok::<BrowserDownload>(&Done {})))
+    }
+
+    /// The folder where downloads go.
+    pub(crate) fn show_downloads(&mut self, cx: &mut Context<Self>) {
+        let _ = std::fs::create_dir_all(&self.options.downloads_dir);
+        cx.emit(BrowserTabsEvent::Reveal(self.options.downloads_dir.clone()));
     }
 
     // ---- what the window asks of the core ----
 
-    fn id(&mut self) -> String {
-        self.next_id += 1;
-        format!("{ID}{}", self.next_id)
+    fn ask(&mut self, asked: Asked, command: Command) {
+        self.next_ask += 1;
+        self.asked.insert(self.next_ask, asked);
+        self.link.asks(self.next_ask, command);
     }
 
     /// A field of the tab's has the keyboard, or no more: that may be said after another one has it.
-    pub(crate) fn typing(&mut self, tab_id: u64, widget: &'static str, has: bool) {
-        let field = (tab_id, widget);
+    pub(crate) fn typing(&mut self, key: Key, widget: &'static str, has: bool) {
+        let field = (key, widget);
         if has {
             self.typing = Some(field);
         } else {
@@ -657,110 +495,122 @@ impl BrowserTabs {
 
     /// No field is blurred by a window that goes out of sight (nothing is drawn there), so what is seen counts too.
     fn tell_typing(&mut self) {
-        let seen = |tab: &u64| !self.covered && self.pages.get(tab).is_some_and(|page| page.visible);
+        let seen = |tab: &Key| !self.covered && self.page(*tab).is_some_and(|page| page.visible);
         let now = self.typing.filter(|(tab, _)| seen(tab)).map(|(_, widget)| widget);
-        let command = match (now, std::mem::replace(&mut self.told_typing, now)) {
-            (now, was) if now == was => return,
-            (Some(now), _) => WindowCommand::FocusTake { widget: now.into() },
-            (None, was) => WindowCommand::FocusRelease { widget: was.unwrap_or_default().into() },
-        };
-        self.link.send(out::window_command("", &command, true));
+        if std::mem::replace(&mut self.told_typing, now) != now {
+            self.link.types(now);
+        }
     }
 
     /// A command of the user's, through the core, whose record it may change.
-    pub(crate) fn user_command(&mut self, command: Value) {
-        let id = self.id();
-        self.link.send(out::command(&id, &command.to_string(), false, ""));
-        self.asked.insert(id, Asked::Command);
+    pub(crate) fn user_command(&mut self, command: Command) {
+        self.ask(Asked::Command, command);
     }
 
     /// The comment bar's Add.
-    pub(crate) fn add_comment(&mut self, tab_id: u64, text: &str, cx: &mut Context<Self>) {
-        let text = text.trim();
-        let Some(draft) = self.pages.get_mut(&tab_id).filter(|_| !text.is_empty()).and_then(|p| p.overlay.draft.take()) else { return };
-        let crop = draft.crop.as_ref().map(|c| c.to_string_lossy().into_owned()).unwrap_or_default();
-        let command =
-            WindowCommand::CommentAdd { source: CommentSource::Browser, tab_id, what: draft.pick.what(), text: text.into(), crop, file: String::new(), line: 0, end_line: 0, hunk: String::new() };
-        let id = self.id();
-        self.link.send(out::window_command(&id, &command, true));
-        self.asked.insert(id, Asked::Comment { tab_id, marker: draft.pick.marker(), crop: draft.crop });
+    pub(crate) fn add_comment(&mut self, key: Key, text: &str, cx: &mut Context<Self>) {
+        let Some(page) = self.pages.get_mut(&key.tab).filter(|page| page.key == key && page.overlay.draft.is_some()) else { return };
+        let Some(text) = Some(text.trim()).filter(|text| !text.is_empty()) else { return };
+        let text = match Text::new(text) {
+            Ok(text) => text,
+            Err(why) => return cx.emit(BrowserTabsEvent::Toast(why.to_string())), // (it can still be made shorter)
+        };
+        let Some(draft) = page.overlay.draft.take() else { return };
+        let crop = draft.crop.map(|data| ImageData { mime: Line::cleaned("image/png"), data });
+        let on = CommentOn::Tab(CommentOnTab { tab: key.tab, what: Line::cleaned(&draft.pick.what()), crop });
+        self.ask(Asked::Comment { tab: key, marker: draft.pick.marker() }, CommentAdd { on, text, session: None }.into());
         self.turn(cx);
     }
 
-    fn answered(&mut self, asked: Asked, result: &CommandResult, cx: &mut Context<Self>) {
-        match asked {
-            Asked::Command if !result.ok && result.needs_confirmation.is_none() => self.effects.push(Effect::Toast(result.error.clone())),
-            Asked::Command => {}
-            Asked::Comment { tab_id, marker, .. } if result.ok && result.created_id != 0 => {
-                if let Some(page) = self.pages.get_mut(&tab_id) {
-                    page.overlay.mark(result.created_id, marker);
+    /// A session's comments are asked for when they are others, as long as one of its pages has a marker.
+    fn ask_comments(&mut self) {
+        let marked = |session: &SessionId| self.pages.values().any(|p| p.is.session == *session && p.overlay.has_markers());
+        let ask: Vec<SessionId> = self.comments.iter().filter(|(session, it)| it.stale && marked(session)).map(|(session, _)| *session).collect();
+        for session in ask {
+            if let Some(comments) = self.comments.get_mut(&session) {
+                comments.stale = false;
+            }
+            self.ask(Asked::Comments(session), CommentList { session: Some(session), tab: None }.into());
+        }
+    }
+
+    /// How a command of [`PageLink::asks`] ended: with this reply, if it still has one. `Err`: why it wasn't done.
+    pub fn ended(&mut self, ask: u64, end: Result<Option<Typed>, String>, cx: &mut Context<Self>) {
+        match (self.asked.remove(&ask), end) {
+            (None, _) | (Some(Asked::Command), Ok(_)) | (Some(Asked::Comments(_)), Err(_)) => {}
+            (Some(Asked::Command | Asked::Comment { .. }), Err(why)) => self.effects.push(Effect::Toast(why)),
+            (Some(Asked::Comment { tab, marker }), Ok(reply)) => {
+                let made = reply.and_then(|reply| reply.read::<CommentReply>().ok());
+                if let Some((page, made)) = self.pages.get_mut(&tab.tab).filter(|page| page.key == tab).zip(made) {
+                    page.overlay.mark(made.comment, marker);
+                    self.comments.entry(page.is.session).or_default().stale = true;
                 }
             }
-            Asked::Comment { crop, .. } => {
-                remove(crop);
-                if !result.ok {
-                    self.effects.push(Effect::Toast(result.error.clone()));
-                }
-            }
-            Asked::Popup(popup) => {
-                if result.ok && result.created_id != 0 {
-                    self.adopt(result.created_id, popup, cx);
-                } else {
-                    eprintln!("[browser] popup refused: {}", if result.error.is_empty() { "no tab" } else { &result.error });
-                    self.unanswered(Asked::Popup(popup));
-                }
-                if self.popups().next().is_none() {
-                    self.pages.values_mut().for_each(|p| p.held_back = false);
+            (Some(Asked::Comments(session)), Ok(reply)) => {
+                if let Some(list) = reply.and_then(|reply| reply.read::<CommentListReply>().ok()) {
+                    let numbers: Numbers = list.comments.iter().filter(|c| !c.resolved).map(|c| (c.comment, c.number)).collect();
+                    self.pages.values_mut().filter(|p| p.is.session == session).for_each(|p| p.overlay.keep_markers(&numbers));
+                    self.comments.entry(session).or_default().numbers = numbers;
                 }
             }
         }
         self.turn(cx);
     }
+
+    // ---- pages that a page opens ----
 
     /// The core made the popup's tab: it has its browser already.
-    fn adopt(&mut self, tab_id: u64, popup: Popup, cx: &mut Context<Self>) {
-        let session = self.pages.get(&popup.opener).map_or(0, |p| p.session);
-        self.restore(tab_id, session, &popup.url, cx);
+    fn adopt(&mut self, tab: TabId, popup: usize, cx: &mut Context<Self>) {
+        let popup = self.popups.remove(popup);
         let (pages, mut step) = self.split(cx);
-        if let Some(act) = pages.get_mut(&popup.opener).and_then(|p| p.acts.iter_mut().find(|a| Some(a.id) == popup.act)) {
-            act.popup = Some(tab_id);
+        let opener = pages.get_mut(&popup.opener.tab).filter(|p| p.key == popup.opener);
+        if let Some(act) = opener.and_then(|p| p.acts.iter_mut().find(|a| Some(a.id) == popup.act)) {
+            act.popup = Some(tab);
         }
-        let Some(page) = pages.get_mut(&tab_id).filter(|p| p.browser.is_none()) else {
-            return self.unanswered(Asked::Popup(popup));
-        };
-        if page.session == 0 {
-            page.session = session;
-        }
+        let Some(page) = pages.get_mut(&tab) else { return };
         (page.channel, page.slot) = (popup.channel, popup.slot);
+        page.url = popup.url;
         page.adopt(popup.browser, step.now);
         for report in popup.reports {
             page.reported(report, &mut step);
         }
-        self.watches.extend(popup.watch.map(|watch| (tab_id, watch)));
+        self.watches.extend(popup.watch.map(|watch| (tab, watch)));
     }
 
     fn popup(&mut self, opener: BrowserId, browser: BrowserId, channel: u64, url: String, background: bool, cx: &mut Context<Self>) {
-        if !self.linked {
-            eprintln!("[browser] popup refused: there is no core to make its tab ({})", text::redacted(&url));
-            self.effects.push(Effect::Toast("A popup could not open: Deckhand is not connected to its core".into()));
-            return self.engine.close(browser);
-        }
-        let ring = self.ring(channel, cx);
-        let page = self.pages.values().find(|p| p.browser == Some(opener));
-        let (Some(page), Ok((slot, watch))) = (page, ring) else {
-            eprintln!("[browser] popup refused: its tab is gone, or no frame channel is left ({})", text::redacted(&url));
-            return self.engine.close(browser);
+        let refused = |why: &str| {
+            eprintln!("[browser] popup refused: {why} ({})", text::redacted(&url));
+            self.engine.close(browser);
         };
-        self.engine.set_ring(channel, slot.clone());
-        self.engine.invalidate(browser);
+        let ring = self.ring(channel, cx);
+        let Some(page) = self.pages.values().find(|p| p.browser == Some(opener)) else { return refused("its tab is gone") };
+        let Ok((slot, watch)) = ring else { return refused("no frame channel is left") };
         // an agent's opens behind, in the agent's own pane: an agent never changes what the user sees
         let act = page.acts.front();
-        let pane = act.filter(|a| a.caller.kind == "panel").and_then(|a| self.session(page.session)?.panes.get(&a.caller.tab_id)).copied().unwrap_or(0);
-        let (opener, act) = (page.tab_id, act.map(|a: &Act| a.id));
-        let event = json!({ "browser_popup_open": { "opener": opener, "url": url, "background": background || act.is_some(), "pane": pane } });
-        let id = self.id();
-        self.link.send(out::tab_host_event(&id, &event.to_string(), true));
-        self.asked.insert(id, Asked::Popup(Popup { browser, channel, slot, watch, url, opener, act, reports: Vec::new() }));
+        let pane: Option<PaneId> = act.and_then(|act| act.by.who.pane);
+        let news = PopupNews { opener: page.key.tab, url: text::public(&url), background: Some(background || act.is_some()), pane };
+        if !self.link.reports(TabNews::Popup(news)) {
+            refused("there is no core to make its tab");
+            return self.effects.push(Effect::Toast("A popup could not open: Deckhand is not connected to its core".into()));
+        }
+        let (session, opener, act) = (page.is.session, page.key, act.map(|act| act.id));
+        self.engine.set_ring(channel, slot.clone());
+        self.engine.invalidate(browser);
+        let until = cx.background_executor().now() + POPUP_WAIT;
+        self.popups.push(Popup { browser, channel, slot, watch, url, session, opener, act, reports: Vec::new(), until });
+    }
+
+    /// Those for which no tab came.
+    fn drop_popups(&mut self, cx: &App) {
+        let now = cx.background_executor().now();
+        for popup in self.popups.extract_if(.., |popup| popup.until <= now) {
+            eprintln!("[browser] popup refused: no tab was made for it");
+            self.engine.set_ring(popup.channel, None);
+            self.engine.close(popup.browser);
+        }
+        if let Some(until) = self.popups.iter().map(|popup| popup.until).min() {
+            self.split(cx).1.due(until);
+        }
     }
 
     // ---- the engine ----
@@ -774,14 +624,10 @@ impl BrowserTabs {
                 continue;
             }
             if let Report::Download { id, state, received, total, path, quarantined } = report {
-                turn |= self.downloads.update(id, state, received, total, &path, quarantined).is_some();
+                turn |= self.downloads.update(id, state, received, total, &path, quarantined);
                 continue;
             }
-            let of_popup = self.asked.values_mut().find_map(|a| match a {
-                Asked::Popup(p) if p.browser == id => Some(p),
-                _ => None,
-            });
-            if let Some(popup) = of_popup {
+            if let Some(popup) = self.popups.iter_mut().find(|p| p.browser == id) {
                 popup.reports.push(report);
                 continue;
             }
@@ -817,7 +663,7 @@ impl BrowserTabs {
         }
         let Some(slot) = &page.slot else { return };
         if page.visible {
-            if let Some(view) = self.views.get(&page.tab_id) {
+            if let Some(view) = self.views.get(&page.key.tab) {
                 App::notify(cx, view.entity_id());
             }
         } else if page.agent.awaits_frame() {
@@ -833,7 +679,7 @@ impl BrowserTabs {
     /// Which tabs have a page: opened, unloaded, or told to wait. True: one opened.
     fn plan(&mut self, cx: &mut Context<Self>) -> bool {
         let (pages, step) = self.split(cx);
-        let (ids, infos): (Vec<u64>, Vec<_>) = pages.values().filter_map(|p| Some((p.tab_id, p.info(&step)?))).unzip();
+        let (ids, infos): (Vec<TabId>, Vec<_>) = pages.values().filter_map(|p| Some((p.key.tab, p.info(&step)?))).unzip();
         if !infos.iter().any(|i| i.wants) || !self.engine.available() {
             return false;
         }
@@ -869,7 +715,7 @@ impl BrowserTabs {
         for i in plan.unload {
             let (pages, mut step) = self.split(cx);
             if let Some(page) = pages.get_mut(&ids[i]) {
-                eprintln!("[browser] tab {} unloaded (its page loads again when shown)", page.tab_id);
+                eprintln!("[browser] {} unloaded (its page loads again when shown)", page.key.tab);
                 page.unload(&mut step);
             }
             self.watches.remove(&ids[i]);
@@ -886,19 +732,20 @@ impl BrowserTabs {
         opens
     }
 
-    fn load(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+    fn load(&mut self, tab: TabId, cx: &mut Context<Self>) {
         // its own channel from now on, also if it came as a popup
-        let ring = self.ring(tab_id, cx);
+        let channel = channel(tab);
+        let ring = self.ring(channel, cx);
         let (pages, mut step) = self.split(cx);
-        let Some(page) = pages.get_mut(&tab_id) else { return };
+        let Some(page) = pages.get_mut(&tab) else { return };
         let Ok((slot, watch)) = ring else {
             (page.waiting, page.message) = (false, NO_CHANNEL.into());
             return;
         };
-        (page.channel, page.slot) = (tab_id, slot.clone());
-        step.engine.set_ring(tab_id, slot);
+        (page.channel, page.slot) = (channel, slot.clone());
+        step.engine.set_ring(channel, slot);
         if page.open(&mut step).is_none() {
-            step.engine.set_ring(tab_id, None);
+            step.engine.set_ring(channel, None);
             page.slot = None;
             // no place yet (one is still closing): it waits, and is looked at again; else it failed
             page.waiting = step.engine.free(false) == 0;
@@ -909,14 +756,14 @@ impl BrowserTabs {
             return;
         }
         match watch {
-            Some(watch) => drop(self.watches.insert(tab_id, watch)),
-            None => drop(self.watches.remove(&tab_id)),
+            Some(watch) => drop(self.watches.insert(tab, watch)),
+            None => drop(self.watches.remove(&tab)),
         }
     }
 
     // ---- a turn ----
 
-    fn split<'a>(&'a mut self, cx: &App) -> (&'a mut BTreeMap<u64, Page>, Step<'a>) {
+    fn split<'a>(&'a mut self, cx: &App) -> (&'a mut BTreeMap<TabId, Page>, Step<'a>) {
         let step = Step {
             engine: &*self.engine,
             now: cx.background_executor().now(),
@@ -925,7 +772,6 @@ impl BrowserTabs {
             downloads: &mut self.downloads,
             places: &self.places,
             downloads_dir: &self.options.downloads_dir,
-            sessions: &self.sessions,
             covered: self.covered,
             pictures: SHOTS_IN_FLIGHT.saturating_sub(self.writing.len() + self.pages.values().map(|p| p.agent.pictures()).sum::<usize>()),
         };
@@ -933,9 +779,9 @@ impl BrowserTabs {
     }
 
     /// Runs `f` on a tab's page. The caller takes a [`Self::turn`] after anything that may need one.
-    pub(crate) fn with<R>(&mut self, tab_id: u64, cx: &App, f: impl FnOnce(&mut Page, &mut Step) -> R) -> Option<R> {
+    pub(crate) fn with<R>(&mut self, key: Key, cx: &App, f: impl FnOnce(&mut Page, &mut Step) -> R) -> Option<R> {
         let (pages, mut step) = self.split(cx);
-        pages.get_mut(&tab_id).map(|page| f(page, &mut step))
+        pages.get_mut(&key.tab).filter(|page| page.key == key).map(|page| f(page, &mut step))
     }
 
     /// Every deadline that passed, everything that changed. Nothing polls: this runs when
@@ -951,12 +797,14 @@ impl BrowserTabs {
         if self.plan(cx) {
             self.step_pages(cx); // the pages that just opened
         }
+        self.drop_popups(cx);
         for effect in std::mem::take(&mut self.effects) {
             self.carry_out(effect, cx);
         }
-        self.send_facts(cx);
-        for (tab_id, view) in &self.views {
-            if self.pages.get(tab_id).is_some_and(|p| p.visible) {
+        self.tell_news(cx);
+        self.ask_comments();
+        for (tab, view) in &self.views {
+            if self.pages.get(tab).is_some_and(|p| p.visible) {
                 App::notify(cx, view.entity_id());
             }
         }
@@ -993,82 +841,85 @@ impl BrowserTabs {
 
     fn carry_out(&mut self, effect: Effect, cx: &mut Context<Self>) {
         match effect {
-            Effect::Report(command) => self.link.send(out::tab_host_event("", &command.to_string(), true)),
-            Effect::Finish { request_id, result, private } => self.finish(request_id, &result, private),
-            Effect::Shot { request_id, tab_id, picture } => self.write_shot(request_id, tab_id, picture, cx),
-            Effect::CallOffShots { tab_id, result } => {
-                for request_id in self.call_off(|w| w.tab_id == tab_id) {
-                    self.finish(request_id, &result, false);
+            Effect::Finish { call, answer } => self.link.answers(call, answer),
+            Effect::Shot { call, tab, picture } => self.write_shot(call, tab, picture, cx),
+            Effect::CallOffShots { tab, why } => {
+                for call in self.call_off(|w| w.tab == tab) {
+                    self.link.answers(call, why.clone().into());
                 }
             }
             Effect::Toast(text) => cx.emit(BrowserTabsEvent::Toast(text)),
             Effect::OpenUrl(url) => cx.emit(BrowserTabsEvent::OpenUrl(url)),
             Effect::OpenFile(path) => cx.emit(BrowserTabsEvent::OpenFile(path)),
             Effect::Reveal(path) => cx.emit(BrowserTabsEvent::Reveal(path)),
-            Effect::Draft(tab_id) => self.crop(tab_id),
+            Effect::Draft(tab) => self.crop(tab),
         }
     }
 
-    fn finish(&self, request_id: u64, result: &CommandResult, private: bool) {
-        if request_id != 0 {
-            self.link.send(out::tab_host_done(request_id, result, private));
-        }
-    }
-
-    fn send_facts(&mut self, cx: &App) {
+    /// What is another than the core heard last.
+    fn tell_news(&mut self, cx: &App) {
         let (pages, step) = self.split(cx);
-        let facts: Vec<(u64, TabFacts)> = pages.values().map(|p| (p.tab_id, TabFacts { browser: Some(p.facts(&step)), page: p.state().into(), ..TabFacts::default() })).collect();
-        for (tab_id, facts) in facts {
-            if self.facts.get(&tab_id) != Some(&facts) {
-                self.link.send(out::tab_facts(tab_id, Some(&facts)));
-                self.facts.insert(tab_id, facts);
+        let news: Vec<PageNews> = pages.values().map(|page| page.news(&step)).collect();
+        for news in news {
+            if self.told.get(&news.tab) != Some(&news) && self.link.reports(TabNews::Page(news.clone())) {
+                self.told.insert(news.tab, news);
             }
         }
     }
 
     // ---- pictures ----
 
-    fn write_shot(&mut self, request_id: u64, tab_id: u64, picture: Picture, cx: &mut Context<Self>) {
+    fn write_shot(&mut self, call: u64, tab: TabId, picture: Picture, cx: &mut Context<Self>) {
         if self.writing.len() >= SHOTS_IN_FLIGHT {
-            return self.finish(request_id, &shots_busy(), false);
+            return self.link.answers(call, shots_busy().into());
         }
-        let n = self.shots.entry(tab_id).or_default();
+        let n = self.shots.entry(tab).or_default();
         *n += 1;
         self.next_job += 1;
-        let Picture { pixels, area: [x, y, w, h], scale, on_screen } = picture;
+        let Picture { pixels, area, scale, on_screen } = picture;
+        let [.., w, h] = area;
         let (n, job, dir, called_off) = (*n, self.next_job, shot::shots_dir(&self.options.data_dir), Arc::new(AtomicBool::new(false)));
-        self.writing.push(Writing { job, request_id, tab_id, epoch: self.epoch, called_off: called_off.clone() });
+        self.writing.push(Writing { job, call, tab, called_off: called_off.clone() });
         debug_assert!(self.writing.len() <= SHOTS_IN_FLIGHT);
-        let written = cx.background_spawn(async move { shot::write_shot(&dir, tab_id, n, pixels, (w, h), &called_off) });
+        let written = cx.background_spawn(async move { shot::write_shot(&dir, tab, n, pixels, (w, h), &called_off) });
         cx.spawn(async move |tabs, cx| {
             let written = written.await;
             let answered = tabs.update(cx, |tabs, _| {
                 let done_with = tabs.writing.extract_if(.., |w| w.job == job).next()?;
-                if done_with.called_off.load(Ordering::SeqCst) || done_with.epoch != tabs.epoch {
+                if done_with.called_off.load(Ordering::SeqCst) {
                     return None;
                 }
-                let result = match &written {
-                    Ok(Some((path, bytes))) => done(json!({
-                        "path": path.to_string_lossy(), "w": w, "h": h, "bytes": bytes, "scale": scale, "rect": { "x": x, "y": y, "w": w, "h": h }, "on_screen": on_screen,
-                    })),
-                    Ok(None) => return None,
-                    Err(e) => refused("write_failed", format!("the screenshot could not be written: {e}")),
+                let not_written = |e: &std::io::Error| {
+                    let code = if e.kind() == std::io::ErrorKind::StorageFull { ErrorCode::DiskFull } else { ErrorCode::NoAccess };
+                    Refusal::new(code, format!("The screenshot could not be written: {e}"))
                 };
-                tabs.finish(request_id, &result, false);
+                let answer = match &written {
+                    Ok(Some((path, bytes))) => match path.to_str().and_then(|path| FileArg::new(path).ok()) {
+                        Some(path) => {
+                            let [x, y, width, height] = area.map(|px| f64::from(px) / f64::from(scale));
+                            let (rect, bytes) = (Part { x, y, w: width, h: height }, Count::default().plus(*bytes as u64));
+                            Final::ok::<BrowserScreenshot>(&ScreenshotReply { path, width: w, height: h, bytes, scale: scale.into(), rect, on_screen })
+                        }
+                        None => not_written(&std::io::Error::other("its path isn't a text")).into(),
+                    },
+                    Ok(None) => return None,
+                    Err(e) => not_written(e).into(),
+                };
+                tabs.link.answers(call, answer);
                 Some(())
             });
             if !matches!(answered, Ok(Some(())))
                 && let Ok(Some((path, _))) = written
             {
-                remove(Some(path)); // nobody reads it
+                let _ = std::fs::remove_file(path); // nobody reads it
             }
         })
         .detach();
     }
 
-    /// These screenshots are not to be. The requests nobody has ended yet.
+    /// These screenshots are not to be. The calls nobody has answered yet.
     fn call_off(&self, which: impl Fn(&Writing) -> bool) -> Vec<u64> {
-        self.writing.iter().filter(|w| which(w) && !w.called_off.swap(true, Ordering::SeqCst)).map(|w| w.request_id).collect()
+        self.writing.iter().filter(|w| which(w) && !w.called_off.swap(true, Ordering::SeqCst)).map(|w| w.call).collect()
     }
 
     /// Screenshots whose worker is not done.
@@ -1078,23 +929,16 @@ impl BrowserTabs {
     }
 
     /// The picture of what was picked, from the frame on screen at the click.
-    fn crop(&mut self, tab_id: u64) {
-        let Some(page) = self.pages.get_mut(&tab_id) else { return };
+    fn crop(&mut self, tab: TabId) {
+        let Some(page) = self.pages.get_mut(&tab) else { return };
         let (scale, zoom) = (page.view.1, page.zoom());
         let (Some(draft), Some(slot)) = (&mut page.overlay.draft, &page.slot) else { return };
         let ring = slot.ring();
         let area = ring.newest().and_then(|f| shot::frame_rect(Some(shot::with_margin(draft.pick.at.map(|v| v * zoom))), scale, (f.width, f.height)));
         let Some((pixels, [.., w, h])) = area.and_then(|area| Some((ring.read(area)?, area))) else { return };
-        self.crops += 1;
-        match shot::write_crop(&shot::crops_dir(&self.options.data_dir), self.crops, pixels, (w, h)) {
-            Ok(path) => draft.crop = Some(path),
-            Err(e) => eprintln!("[browser] a comment's picture could not be written: {e}"),
+        match shot::crop(pixels, (w, h)) {
+            Ok(picture) => draft.crop = Some(picture),
+            Err(e) => eprintln!("[browser] a comment's picture could not be made: {e}"),
         }
-    }
-}
-
-fn remove(file: Option<PathBuf>) {
-    if let Some(file) = file {
-        let _ = std::fs::remove_file(file);
     }
 }

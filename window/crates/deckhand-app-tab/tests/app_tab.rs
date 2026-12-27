@@ -19,6 +19,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, mpsc};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use deckhand_app_tab::{AppLink, AppTabEvent, AppTabView, AppTabs, AppTabsOptions, Launch};
 use deckhand_protocol::bridge;
 use deckhand_protocol::caller::Caller;
@@ -39,7 +40,6 @@ use gpui_kit::{
     MouseMoveEvent, MouseUpEvent, PlatformInput, Point, ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, div, point, px, size,
 };
 use gpui_platform_apple::deckhand_metal::{metal_handles, take_bgra_surface_iosurface_id};
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use image::RgbaImage;
 use serde_json::{Value, json};
 use sha2::Digest as _;
@@ -956,9 +956,7 @@ fn a_crash_shows_the_bar_and_restart_runs_it_again() {
 fn exit_75_restarts_three_times() {
     let mut desk = Desk::open();
     desk.start_hidden(&["--exit", "75"]);
-    desk.until("it to stay down", |desk| {
-        desk.reported.last() == Some(&AppState::Exited) && desk.log().matches("exit 75: restarting").count() == 3 && !desk.read(|v| v.pid().is_some())
-    });
+    desk.until("it to stay down", |desk| desk.reported.last() == Some(&AppState::Exited) && desk.log().matches("exit 75: restarting").count() == 3 && !desk.read(|v| v.pid().is_some()));
     assert_eq!(desk.log().matches("exited (code 75)").count(), 4);
     assert_eq!((desk.starts, desk.read(|v| v.exit_code())), (4, 75));
     desk.close();

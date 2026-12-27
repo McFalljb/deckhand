@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use deckhand_kit::{Button, Input, KitThemeExt as _, Tone};
 use deckhand_protocol::bridge::Message;
+use deckhand_protocol::command::Command;
 use deckhand_protocol::command::agents::{CommentAdd, CommentOn, CommentOnTab, ImageData};
 use deckhand_protocol::command::pages::{AppCall, AppCallReply, AppInspect, AppRestart, AppScreenshot, AppScreenshotReply, Rect as Part, ScreenshotReply};
-use deckhand_protocol::command::Command;
 use deckhand_protocol::error::{ErrorCode, Refusal};
 use deckhand_protocol::json::Json;
 use deckhand_protocol::message::{AppDoor, AppNews, Final, ToApp};
@@ -1346,14 +1346,10 @@ impl AppTabView {
             .when_some(text.clone(), |bar, text| bar.child(div().flex_none().size(px(8.0)).rounded_full().bg(dot.hsla())).child(div().min_w_0().truncate().child(text)))
             .child(div().flex_1())
             .when(inspect, |bar| bar.child(div().flex_none().text_color(palette.text.muted.hsla()).child(format!("{} boxes", self.boxes.len()))))
-            .when(inspect, |bar| {
-                bar.child(Button::new("app-inspect").label("Stop inspecting").on_click(cx.listener(move |view, _, _, _| view.command(AppInspect { tab, on: false }))))
-            })
+            .when(inspect, |bar| bar.child(Button::new("app-inspect").label("Stop inspecting").on_click(cx.listener(move |view, _, _, _| view.command(AppInspect { tab, on: false })))))
             .when(self.status == AppState::NotResponding, |bar| bar.child(Button::new("app-wait").label("Wait").on_click(cx.listener(|tab, _, _, cx| tab.wait(cx)))))
             .when(text.is_some(), |bar| bar.child(Button::new("app-log").label("Log").on_click(cx.listener(|tab, _, _, cx| cx.emit(AppTabEvent::OpenLog(tab.log_path()))))))
-            .when(restart, |bar| {
-                bar.child(Button::new("app-restart").label("Restart").primary().on_click(cx.listener(move |view, _, _, _| view.command(AppRestart { tab }))))
-            });
+            .when(restart, |bar| bar.child(Button::new("app-restart").label("Restart").primary().on_click(cx.listener(move |view, _, _, _| view.command(AppRestart { tab })))));
         Some(bar)
     }
 

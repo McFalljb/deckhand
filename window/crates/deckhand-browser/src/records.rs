@@ -1,34 +1,53 @@
-//! What the core's State says of the sessions, as far as the browser needs it.
+//! What a page can't know itself: what its row says of the tab, and who asks for something.
 
-use std::collections::BTreeMap;
+use deckhand_protocol::caller::Caller;
+use deckhand_protocol::id::{AgentId, PaneId, SessionId};
 
-/// A session the core has open: its browser tabs, and all its pending comments in their order.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SessionRecord {
-    pub id: u64,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageIs {
+    pub session: SessionId,
     pub title: String,
-    pub tabs: Vec<TabRecord>,
-    /// every tab of the session, of any kind, and the pane it is in: callers are found by their tab
-    pub panes: BTreeMap<u64, u64>,
-    pub comments: Vec<CommentRecord>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TabRecord {
-    pub tab_id: u64,
-    pub title: String,
-    pub url: String,
-    /// a mod's card opened it: its name ("" = no)
+    /// the plugin that opened it ("" = none)
     pub opened_by: String,
 }
 
+/// Whoever asks for something, as the user knows them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CommentRecord {
-    pub id: u64,
-    pub tab_id: u64,
-    /// its CommentSource's wire name
-    pub source: String,
-    pub what: String,
-    pub text: String,
-    pub has_crop: bool,
+pub struct Who {
+    pub name: String,
+    /// the title of its session
+    pub session: Option<String>,
+    /// where its own tab is: a page that it opens comes there
+    pub pane: Option<PaneId>,
+}
+
+#[derive(Clone, Debug)]
+pub struct By {
+    pub caller: Caller,
+    pub who: Who,
+}
+
+impl By {
+    pub fn new(caller: Caller, who: Who) -> Self {
+        Self { caller, who }
+    }
+
+    /// Not the user, nor a program of theirs.
+    pub fn is_agent(&self) -> bool {
+        matches!(self.caller, Caller::Agent { .. } | Caller::Sandboxed { .. } | Caller::Plugin { .. })
+    }
+
+    pub fn agent(&self) -> Option<AgentId> {
+        if let Caller::Agent { agent, .. } = self.caller { Some(agent) } else { None }
+    }
+
+    pub fn name(&self) -> &str {
+        if self.who.name.is_empty() { "An agent" } else { &self.who.name }
+    }
+}
+
+impl Default for By {
+    fn default() -> Self {
+        Self::new(Caller::UserHere {}, Who::default())
+    }
 }

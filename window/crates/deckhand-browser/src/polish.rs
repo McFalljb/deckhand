@@ -6,6 +6,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use deckhand_protocol::command::pages::ZoomStep;
+use deckhand_protocol::view::DialogKind;
+
 use crate::text::{one_line, origin};
 
 // ---- zoom (Chromium's level: factor = 1.2^level) ----
@@ -16,13 +19,13 @@ pub fn zoom_factor(level: f64) -> f64 {
     1.2f64.powf(level)
 }
 
-/// The level one step in or out ("in", "out", "reset"); at the end of the list it stays.
-pub fn zoom_next(level: f64, step: &str) -> f64 {
+/// The level one step in or out; at the end of the list it stays.
+pub fn zoom_next(level: f64, step: ZoomStep) -> f64 {
     let f = zoom_factor(level);
     let next = match step {
-        "in" => FACTORS.iter().find(|z| **z > f + 0.001),
-        "out" => FACTORS.iter().rev().find(|z| **z < f - 0.001),
-        _ => return 0.0,
+        ZoomStep::In => FACTORS.iter().find(|z| **z > f + 0.001),
+        ZoomStep::Out => FACTORS.iter().rev().find(|z| **z < f - 0.001),
+        ZoomStep::Reset => return 0.0,
     };
     next.map_or(level, |z| z.ln() / 1.2f64.ln())
 }
@@ -107,17 +110,6 @@ pub enum DownloadState {
     Failed,
 }
 
-impl DownloadState {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Going => "going",
-            Self::Done => "done",
-            Self::Cancelled => "cancelled",
-            Self::Failed => "failed",
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Download {
     pub id: u32,
@@ -143,23 +135,24 @@ impl Download {
     /// Why the bar's Open must not open it.
     pub fn open_refusal(&self) -> Option<String> {
         if self.state != DownloadState::Done {
-            return Some("the download has not finished".into());
+            return Some("The download hasn't finished yet.".into());
         }
         if !self.quarantined {
-            return Some("the file is not marked as downloaded (macOS would not check it before it runs): use Show in Finder".into());
+            return Some("The file isn't marked as downloaded, so macOS wouldn't check it before it runs. Show it in the Finder instead.".into());
         }
         // files that run a command or open an address when opened
         const RUNS: [&str; 9] = ["command", "fileloc", "inetloc", "webloc", "terminal", "tool", "workflow", "action", "mobileconfig"];
         let ext = self.path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-        RUNS.contains(&ext.as_str()).then(|| format!("Deckhand does not open .{ext} files: use Show in Finder"))
+        RUNS.contains(&ext.as_str()).then(|| format!("Deckhand doesn't open .{ext} files. Show it in the Finder instead."))
     }
 }
 
 // ---- words ----
 
-pub const DIALOG_NAMES: [&str; 5] = ["alert", "confirm", "prompt", "beforeunload", "beforeunload"];
+/// By the engine's number. The last is asked before the page loads again.
+pub const DIALOGS: [DialogKind; 5] = [DialogKind::Alert, DialogKind::Confirm, DialogKind::Prompt, DialogKind::BeforeUnload, DialogKind::BeforeUnload];
 
-/// A JS dialog bar's text: who asks and what. `kind` indexes [`DIALOG_NAMES`].
+/// A JS dialog bar's text: who asks and what. `kind` indexes [`DIALOGS`].
 pub fn dialog_text(kind: usize, message: &str, from: &str, page: &str) -> String {
     match kind {
         3 => return "Leave this page? Changes you made may not be saved.".into(),
@@ -175,9 +168,9 @@ pub fn dialog_text(kind: usize, message: &str, from: &str, page: &str) -> String
 const PERMISSIONS: [(u32, &str, &str); 4] =
     [(1 << 15, "notifications", "show notifications"), (1 << 8, "location", "know your location"), (1 << 2, "camera", "camera"), (1 << 12, "microphone", "microphone")];
 
-/// "camera,microphone": cef_permission_request_types_t's bits, as the core has them.
-pub fn permission_names(bits: u32) -> String {
-    PERMISSIONS.iter().filter(|(bit, ..)| bits & bit != 0).map(|(_, name, _)| *name).collect::<Vec<_>>().join(",")
+/// "camera", "microphone": cef_permission_request_types_t's bits, as the core has them.
+pub fn permission_names(bits: u32) -> Vec<&'static str> {
+    PERMISSIONS.iter().filter(|(bit, ..)| bits & bit != 0).map(|(_, name, _)| *name).collect()
 }
 
 /// "show notifications", "use your camera and microphone".
@@ -198,17 +191,17 @@ mod tests {
     fn zoom_steps_go_out_and_back() {
         let mut level = 0.0;
         for want in ["110%", "125%", "150%"] {
-            level = zoom_next(level, "in");
+            level = zoom_next(level, ZoomStep::In);
             assert_eq!(zoom_percent(level), want);
         }
         for _ in 0..40 {
-            level = zoom_next(level, "in");
+            level = zoom_next(level, ZoomStep::In);
         }
         assert_eq!(zoom_percent(level), "500%");
         for _ in 0..40 {
-            level = zoom_next(level, "out");
+            level = zoom_next(level, ZoomStep::Out);
         }
-        assert_eq!((zoom_percent(level).as_str(), zoom_next(level, "reset")), ("25%", 0.0));
+        assert_eq!((zoom_percent(level).as_str(), zoom_next(level, ZoomStep::Reset)), ("25%", 0.0));
     }
 
     #[test]
@@ -271,7 +264,7 @@ mod tests {
     fn bars_say_who_asks() {
         assert_eq!(dialog_text(0, "hi\nthere", "https://a.b/", "https://a.b/x"), "https://a.b says: hi there");
         assert_eq!(dialog_text(1, "ok?", "https://ad.c", "https://a.b"), "https://ad.c (embedded frame) says: ok?");
-        assert_eq!((permission_names(1 << 2 | 1 << 12).as_str(), permission_phrase(1 << 2 | 1 << 12).as_str()), ("camera,microphone", "use your camera and microphone"));
+        assert_eq!((permission_names(1 << 2 | 1 << 12), permission_phrase(1 << 2 | 1 << 12).as_str()), (vec!["camera", "microphone"], "use your camera and microphone"));
         assert_eq!(permission_phrase(1 << 15 | 1 << 8), "show notifications and know your location");
     }
 }

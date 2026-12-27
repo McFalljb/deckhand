@@ -1,7 +1,7 @@
 //! Addresses, selectors and page-written text (src/core/commands.odin's browser_url_normalize,
 //! src/core/browser_wire.odin, src/browser_agent.odin's masks and agent_selector_ok). All pure.
 
-pub const BLANK: &str = "about:blank";
+pub use deckhand_shown::tabs::BLANK;
 
 /// Control characters and line or paragraph separators.
 fn breaks_line(c: char) -> bool {

@@ -7,15 +7,14 @@
 //! it is capped, put on one line and quoted before an agent reads it as a comment's label.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use deckhand_protocol::id::CommentId;
 use serde_json::{Value, json};
 
 use crate::agent::ACT_JS;
 use crate::page::{Call, Page};
 use crate::polish::zoom_factor;
-use crate::records::CommentRecord;
 use crate::step::{Effect, Step};
 use crate::text::{cut, document, one_line};
 
@@ -27,10 +26,13 @@ const DRAG_MIN: f32 = 4.0;
 /// A hover question with no answer is asked again after this.
 const HOVER_RETRY: Duration = Duration::from_millis(500);
 const INSTALL_RETRY: Duration = Duration::from_millis(200);
-const WHAT_MAX: usize = 600;
+/// (a label is one line, of at most 512)
+const WHAT_MAX: usize = 500;
 
 /// x, y, width, height
 pub type Box4 = [f32; 4];
+/// The comments of a session that nobody has sent yet, and the number by which the user knows each.
+pub type Numbers = BTreeMap<CommentId, u32>;
 
 /// What a click or a drag picked, as the page describes it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -56,8 +58,8 @@ pub struct Pick {
 #[derive(Debug, PartialEq)]
 pub struct Draft {
     pub pick: Pick,
-    /// the picture of it, taken at the pick
-    pub crop: Option<PathBuf>,
+    /// the picture of it, taken at the pick: a PNG in base64
+    pub crop: Option<String>,
 }
 
 /// A pending comment's place on its page.
@@ -101,7 +103,7 @@ pub struct Overlay {
     /// the marker list the page has
     tracked: String,
     pub draft: Option<Draft>,
-    markers: BTreeMap<u64, Marker>,
+    markers: BTreeMap<CommentId, Marker>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,30 +113,16 @@ pub enum Where {
     Below,
     Left,
     Right,
-    NotFound,
-    OtherPage,
 }
 
 impl Where {
-    fn name(self) -> &'static str {
-        match self {
-            Self::On => "on",
-            Self::Above => "above",
-            Self::Below => "below",
-            Self::Left => "left",
-            Self::Right => "right",
-            Self::NotFound => "not_found",
-            Self::OtherPage => "other_page",
-        }
-    }
-
     pub fn arrow(self) -> &'static str {
         match self {
             Self::Above => "↑ ",
             Self::Below => "↓ ",
             Self::Left => "← ",
             Self::Right => "→ ",
-            _ => "",
+            Self::On => "",
         }
     }
 }
@@ -151,7 +139,7 @@ pub struct Drawn {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawnMarker {
-    pub comment_id: u64,
+    pub comment: CommentId,
     pub label: String,
     /// its outline, while it is in view
     pub outline: Option<Box4>,
@@ -263,23 +251,18 @@ impl Overlay {
         self.forget_document();
     }
 
-    /// The comment that was being written is not.
-    pub fn drop_draft(&mut self) {
-        if let Some(Draft { crop: Some(crop), .. }) = self.draft.take() {
-            let _ = std::fs::remove_file(crop); // nothing else has it
-        }
-    }
-
-    pub fn mark(&mut self, comment_id: u64, marker: Marker) {
-        self.markers.insert(comment_id, marker);
+    pub fn mark(&mut self, comment: CommentId, marker: Marker) {
+        self.markers.insert(comment, marker);
         self.find_areas();
     }
 
     /// A comment that was sent, deleted or cleared takes its marker with it.
-    pub fn keep_markers(&mut self, comments: &[CommentRecord]) -> bool {
-        let before = self.markers.len();
-        self.markers.retain(|id, _| comments.iter().any(|c| c.id == *id));
-        self.markers.len() != before
+    pub fn keep_markers(&mut self, comments: &Numbers) {
+        self.markers.retain(|id, _| comments.contains_key(id));
+    }
+
+    pub fn has_markers(&self) -> bool {
+        !self.markers.is_empty()
     }
 
     /// Areas show on the document they were made on.
@@ -293,7 +276,7 @@ impl Overlay {
     /// The elements the page should follow.
     fn track_list(&self) -> Value {
         let here = document(&self.url);
-        self.markers.iter().filter(|(_, m)| !m.area && m.url == here).map(|(id, m)| json!({ "id": id, "k": "e", "seq": m.seq, "sel": m.selector })).collect()
+        self.markers.iter().filter(|(_, m)| !m.area && m.url == here).map(|(id, m)| json!({ "id": id.local.get(), "k": "e", "seq": m.seq, "sel": m.selector })).collect()
     }
 
     /// One message of the overlay's. Some: a comment starts.
@@ -344,7 +327,7 @@ impl Overlay {
             }
             "layout" => {
                 for entry in m["m"].as_array().into_iter().flatten().filter_map(Value::as_array) {
-                    let Some(marker) = entry.first().and_then(Value::as_u64).and_then(|id| self.markers.get_mut(&id)) else { continue };
+                    let Some(marker) = entry.first().and_then(Value::as_u64).filter(|id| *id > 0).and_then(|id| self.markers.get_mut(&CommentId::here(id))) else { continue };
                     let at = rect(&Value::Array(entry[1..].to_vec()));
                     marker.found = at.is_some();
                     marker.place = at.unwrap_or(marker.place);
@@ -440,9 +423,8 @@ impl Page {
         #[cfg(feature = "test-hooks")]
         self.counts.said(&message["t"]);
         if let Some(pick) = self.overlay.message(world, &message) {
-            self.overlay.drop_draft();
             self.overlay.draft = Some(Draft { pick, crop: None });
-            step.effects.push(Effect::Draft(self.tab_id));
+            step.effects.push(Effect::Draft(self.key.tab));
         }
         if self.overlay.hover_asked.is_none() && self.overlay.hover_again {
             self.ask_hover(step);
@@ -532,44 +514,24 @@ impl Page {
         self.evaluate(step, world, &code, true, Call::Nobody);
     }
 
-    // ---- what is drawn, and State ----
+    // ---- what is drawn ----
 
-    pub fn drawn(&self, comments: &[CommentRecord]) -> Drawn {
+    pub fn drawn(&self, comments: &Numbers) -> Drawn {
         let (o, zoom) = (&self.overlay, self.zoom());
         let view = |r: Box4| r.map(|v| v * zoom);
         let on_page = |r: Box4| view([r[0] - o.scroll.0, r[1] - o.scroll.1, r[2], r[3]]);
         let picked = o.draft.as_ref().filter(|d| document(&d.pick.url) == document(&o.url)).map(|d| on_page(d.pick.document_box()));
         let markers = comments
             .iter()
-            .enumerate()
-            .filter_map(|(i, c)| {
-                let m = o.markers.get(&c.id).filter(|m| m.found)?;
+            .filter_map(|(id, number)| {
+                let m = o.markers.get(id).filter(|m| m.found)?;
                 let (at, badge) = place(m.place, o.scroll, o.view);
-                Some(DrawnMarker { comment_id: c.id, label: format!("{}{}", at.arrow(), i + 1), outline: (at == Where::On).then(|| on_page(m.place)), badge: (badge.0 * zoom, badge.1 * zoom) })
+                Some(DrawnMarker { comment: *id, label: format!("{}{number}", at.arrow()), outline: (at == Where::On).then(|| on_page(m.place)), badge: (badge.0 * zoom, badge.1 * zoom) })
             })
             .collect();
         let drag = o.press.zip(o.pointer).filter(|_| o.dragging).map(|(a, b)| view([a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs()]));
         let hover = o.hover.clone().filter(|_| o.on && o.press.is_none()).map(|(r, label)| (view(r), label));
         Drawn { picked, markers, drag, hover }
-    }
-
-    pub fn overlay_facts(&self, f: &mut Value, comments: &[CommentRecord]) {
-        let (o, zoom) = (&self.overlay, self.zoom());
-        (f["annot"], f["comment_mode"], f["annot_ready"], f["doc_url"]) = (json!(true), json!(o.on), json!(o.world.is_some()), json!(o.url));
-        f["markers"] = comments
-            .iter()
-            .enumerate()
-            .filter_map(|(i, c)| {
-                let m = o.markers.get(&c.id)?;
-                let (mut at, badge) = place(m.place, o.scroll, o.view);
-                if !m.found {
-                    at = if o.world.is_some() && m.url == document(&o.url) { Where::NotFound } else { Where::OtherPage };
-                }
-                let [x, y, w, h] = m.place.map(|v| v.round() as i64);
-                let badge = format!("{},{}", (badge.0 * zoom).round() as i64, (badge.1 * zoom).round() as i64);
-                Some(json!({ "comment_id": c.id, "n": i + 1, "area": m.area, "selector": m.selector, "url": m.url, "box": format!("{x},{y} {w}x{h}"), "where_": at.name(), "badge": badge }))
-            })
-            .collect();
     }
 }
 
@@ -617,16 +579,17 @@ mod tests {
     #[test]
     fn only_the_latest_document_and_the_question_that_is_out_count() {
         let mut o = Overlay { on: true, pointer: Some((1.0, 1.0)), ..Overlay::default() };
-        o.mark(7, Marker { area: true, seq: 0, selector: String::new(), url: "https://a.b/x".into(), place: [0.0; 4], found: false });
-        o.mark(8, Marker { area: false, seq: 3, selector: "p".into(), url: "https://a.b/x".into(), place: [0.0; 4], found: false });
+        let [seven, eight] = [7, 8].map(CommentId::here);
+        o.mark(seven, Marker { area: true, seq: 0, selector: String::new(), url: "https://a.b/x".into(), place: [0.0; 4], found: false });
+        o.mark(eight, Marker { area: false, seq: 3, selector: "p".into(), url: "https://a.b/x".into(), place: [0.0; 4], found: false });
         assert!(o.message(1, &json!({"t": "layout", "sx": 5, "m": []})).is_none());
         assert_eq!(o.scroll.0, 0.0, "no hello yet");
         o.message(1, &json!({"t": "hello", "url": "https://a.b/x#frag", "vw": 100, "vh": 50}));
-        assert!(o.markers[&7].found && !o.markers[&8].found);
+        assert!(o.markers[&seven].found && !o.markers[&eight].found);
         o.message(1, &json!({"t": "layout", "m": [[8, 1, 2, 3, 4], [99, 1, 1, 1, 1]]}));
-        assert_eq!((o.markers[&8].place, o.markers[&8].found), ([1.0, 2.0, 3.0, 4.0], true));
+        assert_eq!((o.markers[&eight].place, o.markers[&eight].found), ([1.0, 2.0, 3.0, 4.0], true));
         o.message(1, &json!({"t": "layout", "m": [[8]]}));
-        assert!(!o.markers[&8].found);
+        assert!(!o.markers[&eight].found);
 
         o.hover_asked = Some((4, Instant::now()));
         o.message(1, &json!({"t": "hover", "seq": 3, "r": [0, 0, 1, 1]}));
@@ -642,6 +605,7 @@ mod tests {
         o.message(2, &json!({"t": "hello", "url": "https://a.b/other"}));
         assert!(o.markers.values().all(|m| !m.found) && o.hover.is_none());
         assert_eq!(o.track_list(), json!([]));
-        assert!(o.keep_markers(&[CommentRecord { id: 7, ..CommentRecord::default() }]) && o.markers.len() == 1);
+        o.keep_markers(&Numbers::from([(seven, 1)]));
+        assert!(o.markers.keys().eq([&seven]));
     }
 }

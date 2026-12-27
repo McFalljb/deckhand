@@ -10,6 +10,7 @@ pub const RING_SETTLE: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug)]
 pub struct PageInfo {
+    /// by its number
     pub session: u64,
     /// it has a browser, or one on its way
     pub live: bool,

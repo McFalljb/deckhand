@@ -5,21 +5,29 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
+use deckhand_protocol::command::Command;
+use deckhand_protocol::command::desk::Done;
+use deckhand_protocol::command::pages::{BrowserAnswerPopup, BrowserNavigate, EditAction, PageState, PopupReply};
+use deckhand_protocol::error::{ErrorCode, Refusal};
+use deckhand_protocol::id::{AskId, DownloadId, TabId};
+use deckhand_protocol::message::{Final, PageNews};
+use deckhand_protocol::number::Count;
+use deckhand_protocol::text::{HostPath, Line, Text};
+use deckhand_protocol::view::{BlockedPopup, BrowserTab, DownloadRow, PageAsks, PageDialog, PageFind, PagePermission};
+use deckhand_shown::tabs::{BLANK, Key};
 use deckhand_surfaces::{SurfaceLayout, SurfaceSlot};
-use deckhand_wire::msg::TabHostCaller;
-use deckhand_wire::result::CommandResult;
 use gpui_kit::{Keystroke, Modifiers};
 use serde_json::{Value, json};
 
 use crate::act::Act;
 use crate::agent::Agent;
-use crate::command::{Command, refused};
 use crate::engine::{BrowserId, Report};
 use crate::overlay::Overlay;
 use crate::plan::{PageInfo, RING_SETTLE, ring_due, ring_size};
-use crate::polish::{self, DIALOG_NAMES, Decision, DownloadState};
+use crate::polish::{self, DIALOGS, Decision, DownloadState};
+use crate::records::{By, PageIs};
 use crate::step::{Effect, Step, remove_empty};
-use crate::text::{self, BLANK};
+use crate::text;
 use crate::{agent, keys};
 
 pub const NOT_BUILT_IN: &str = "Browser not built in (a build without CEF)";
@@ -28,7 +36,7 @@ pub const NOT_STARTED: &str = "The browser could not start (see the log)";
 pub const NO_CHANNEL: &str = "The browser has no frame channel left (too many tabs)";
 pub const NOT_OPENED: &str = "The browser could not open this page";
 pub const CLOSED_ITSELF: &str = "The page closed itself";
-const NOT_LOADED: &str = "the page is not loaded";
+const NOT_LOADED: &str = "The page isn't loaded.";
 
 /// Bars that changed, or came on screen, this lately take no click: a page cannot put one under a
 /// click meant for something else.
@@ -43,6 +51,7 @@ const STOP: i32 = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dialog {
+    pub ask: AskId,
     pub kind: usize,
     pub message: String,
     pub default_text: String,
@@ -68,20 +77,39 @@ pub struct MenuAsk {
     pub at: (i32, i32),
 }
 
+/// Permission bits, and who asks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Permission {
+    pub ask: AskId,
+    pub bits: u32,
+    pub origin: String,
+}
+
+/// A question gets an id of its own, that nobody can guess: an answer never goes to one that came later.
+pub fn new_ask() -> AskId {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let n = std::hash::RandomState::new().build_hasher().finish(); // (made of the system's random bytes)
+    AskId::here(n % 999_999_999_999_999_999 + 1)
+}
+
+/// The engine counts them, from 1.
+pub fn download_id(id: u32) -> DownloadId {
+    DownloadId::here(u64::from(id.max(1)))
+}
+
 /// What the page shows above itself, and how it is shown.
 #[derive(Default)]
 pub struct Bars {
     /// frames painted when its renderer died: a newer one is a live page again
     pub crashed: Option<u64>,
     pub dialog: Option<Dialog>,
-    /// permission bits, and who asks
-    pub permission: Option<(u32, String)>,
+    pub permission: Option<Permission>,
     pub find: Option<Find>,
     /// a download that waits for the user, and its name
     pub ask: Option<(u32, String)>,
     ask_said: bool,
-    /// the refused popup the core has too
-    pub blocked: String,
+    /// the refused popup the core has too: its question, and its address
+    pub blocked: Option<(AskId, String)>,
     pub popups: usize,
     popup_url: String,
     popup_told: Option<Instant>,
@@ -104,46 +132,28 @@ struct Held {
     modifiers: Modifiers,
 }
 
-pub struct Answer {
-    pub result: CommandResult,
-    /// the window's own state moved
-    pub changed: bool,
-    pub private: bool,
-    pub wait_ms: u64,
-}
+/// What the core asked for is done, or (`None`) its answer comes later.
+pub type Answer = Result<Option<Final>, Refusal>;
 
-impl Answer {
-    pub fn changed(mut self) -> Self {
-        self.changed = true;
-        self
-    }
-}
-
-impl From<CommandResult> for Answer {
-    fn from(result: CommandResult) -> Self {
-        Self { result, changed: false, private: false, wait_ms: 0 }
-    }
+fn done() -> Answer {
+    Ok(Some(Final::ok::<BrowserNavigate>(&Done {}))) // (the one word of all that have nothing to say)
 }
 
 pub struct Page {
-    pub tab_id: u64,
-    pub session: u64,
+    pub key: Key,
+    pub is: PageIs,
     pub title: String,
     /// with its credentials: only for the engine
     pub url: String,
     pub loading: bool,
     pub can_back: bool,
     pub can_forward: bool,
-    pub opened_by: String,
     /// shown instead of the page ("" = none)
     pub message: String,
     /// restored or unloaded: its page opens when it is shown
     pub lazy: bool,
     /// no browser was free
     pub waiting: bool,
-    closed_by_page: bool,
-    /// a popup's tab may be the one a browser waits for: it opens none until that is known
-    pub held_back: bool,
 
     pub browser: Option<BrowserId>,
     pub channel: u64,
@@ -213,23 +223,20 @@ pub enum Call {
 }
 
 impl Page {
-    pub fn new(tab_id: u64, session: u64, url: String, now: Instant) -> Self {
+    pub fn new(key: Key, is: PageIs, url: String, now: Instant) -> Self {
         Self {
-            tab_id,
-            session,
-            title: String::new(),
+            key,
+            title: is.title.clone(),
+            is,
             url,
             loading: false,
             can_back: false,
             can_forward: false,
-            opened_by: String::new(),
             message: String::new(),
             lazy: false,
             waiting: false,
-            closed_by_page: false,
-            held_back: false,
             browser: None,
-            channel: tab_id,
+            channel: channel(key.tab),
             slot: None,
             shown: now,
             visible: false,
@@ -268,14 +275,14 @@ impl Page {
         }
     }
 
-    /// Tab_Facts.page
-    pub fn state(&self) -> &'static str {
+    pub fn state(&self) -> PageState {
         match () {
-            () if self.browser.is_some() => "open",
-            () if self.waiting => "waiting",
-            () if self.lazy => "unloaded",
-            () if !self.message.is_empty() => "closed",
-            () => "opening",
+            () if self.bars.crashed.is_some() => PageState::Crashed,
+            () if self.browser.is_some() => PageState::Open,
+            () if self.waiting => PageState::Waiting,
+            () if self.lazy => PageState::Unloaded,
+            () if !self.message.is_empty() => PageState::Closed,
+            () => PageState::Opening,
         }
     }
 
@@ -287,35 +294,13 @@ impl Page {
     pub fn info(&self, step: &Step) -> Option<PageInfo> {
         let live = self.browser.is_some();
         // (on screen, its page is made as large as its pane)
-        let wants = !live && !(self.visible && self.laid_out().is_none()) && !self.lazy && !self.held_back && (self.message.is_empty() || self.waiting);
-        (live || wants).then(|| PageInfo { session: self.session, live, wants, visible: self.visible, pinned: live && self.ready(step).is_none(), shown: self.shown })
+        let wants = !live && !(self.visible && self.laid_out().is_none()) && !self.lazy && (self.message.is_empty() || self.waiting);
+        (live || wants).then(|| PageInfo { session: self.is.session.local.get(), live, wants, visible: self.visible, pinned: live && self.ready(step).is_none(), shown: self.shown })
     }
 
     fn laid_out(&self) -> Option<((i32, i32), f32)> {
         let l = self.layout.filter(|l| l.width > 0 && l.height > 0)?;
         Some((((l.width as f32 / l.scale) as i32, (l.height as f32 / l.scale) as i32), l.scale))
-    }
-
-    // ---- what the core's record hears ----
-
-    fn report(&self, step: &mut Step, mut fields: Value, what: &[&str]) {
-        fields["tab_id"] = self.tab_id.into();
-        fields["what"] = json!(what);
-        step.effects.push(Effect::Report(json!({ "browser_update": fields })));
-    }
-
-    fn report_nav(&self, step: &mut Step) {
-        self.report(step, json!({ "loading": self.loading, "can_back": self.can_back, "can_forward": self.can_forward }), &["nav"]);
-    }
-
-    /// A new core hears where the page is.
-    pub fn report_all(&self, step: &mut Step) {
-        self.report_address(step);
-        self.report_nav(step);
-    }
-
-    fn report_address(&self, step: &mut Step) {
-        self.report(step, json!({ "url": self.url, "title": self.title }), &["url"]);
     }
 
     // ---- its browser ----
@@ -334,7 +319,7 @@ impl Page {
     /// The browser is this tab's from now on (a popup's comes with one).
     pub fn adopt(&mut self, id: BrowserId, now: Instant) {
         self.browser = Some(id);
-        (self.waiting, self.lazy, self.closed_by_page) = (false, false, false);
+        (self.waiting, self.lazy) = (false, false);
         self.message.clear();
         (self.painted, self.paint) = (0, (0, 0));
         (self.hidden, self.focused) = (false, false);
@@ -363,7 +348,6 @@ impl Page {
         if self.browser.is_some() {
             self.close_browser(step);
             self.lazy = true;
-            self.report_nav(step);
         }
     }
 
@@ -380,8 +364,8 @@ impl Page {
 
     /// The tab closed: everyone who waited hears it.
     pub fn close(&mut self, step: &mut Step) {
-        self.end_agents(step, "tab_gone", "the tab closed");
-        self.overlay.drop_draft();
+        self.end_agents(step, ErrorCode::Gone, "The tab was closed.");
+        self.overlay.draft = None;
         self.close_browser(step);
     }
 
@@ -390,7 +374,6 @@ impl Page {
         if self.browser.is_some() || self.waiting || self.message.is_empty() || self.message == NOT_BUILT_IN {
             return false;
         }
-        self.closed_by_page = false;
         self.message.clear();
         true
     }
@@ -418,26 +401,15 @@ impl Page {
                 return resized || back || self.painted == 1;
             }
             Report::RingLater { size, .. } => self.paint_size(size, step.now),
-            Report::Title(title) => {
-                self.title = title;
-                self.report(step, json!({ "title": self.title }), &["title"]);
-            }
-            Report::Address(url) => {
-                self.url = url;
-                self.report_address(step);
-            }
-            Report::Nav { loading, can_back, can_forward } => {
-                (self.loading, self.can_back, self.can_forward) = (loading, can_back, can_forward);
-                self.report_nav(step);
-            }
+            Report::Title(title) => self.title = title,
+            Report::Address(url) => self.url = url,
+            Report::Nav { loading, can_back, can_forward } => (self.loading, self.can_back, self.can_forward) = (loading, can_back, can_forward),
             Report::Closed => {
                 self.browser = None;
                 step.engine.set_ring(self.channel, None);
                 self.slot = None;
                 self.browser_gone(step);
-                self.closed_by_page = true;
                 self.message = CLOSED_ITSELF.into();
-                self.report_nav(step);
             }
             Report::PopupBlocked(url) => {
                 self.bars.popups += 1;
@@ -464,7 +436,7 @@ impl Page {
                 }
             }
             Report::Dialog { kind, message, default_text, origin } => {
-                self.bars.dialog = Some(Dialog { kind: kind.min(DIALOG_NAMES.len() - 1), message: text::cut(&message, 2000).into(), default_text, origin });
+                self.bars.dialog = Some(Dialog { ask: new_ask(), kind: kind.min(DIALOGS.len() - 1), message: text::cut(&message, 2000).into(), default_text, origin });
             }
             Report::DialogGone => self.bars.dialog = None,
             Report::Find { count, active, last } => {
@@ -481,9 +453,9 @@ impl Page {
                 }
             }
             Report::DownloadAsks { id, suggested } => self.download_asks(id, &suggested, step),
-            Report::Permission(bits, origin) => self.bars.permission = (bits != 0).then_some((bits, origin)),
+            Report::Permission(bits, origin) => self.bars.permission = (bits != 0).then(|| Permission { ask: new_ask(), bits, origin }),
             Report::Crashed(status) => {
-                eprintln!("[browser] tab {}: the page's renderer died (status {status})", self.tab_id);
+                eprintln!("[browser] {}: the page's renderer died (status {status})", self.key.tab);
                 self.bars.crashed = Some(self.painted);
                 self.bars.tooltip.clear();
                 if let Some(find) = &mut self.bars.find {
@@ -627,9 +599,8 @@ impl Page {
     fn step_bars(&mut self, step: &mut Step) {
         if self.bars.popup_due && self.bars.popup_told.is_none_or(|at| step.since(at, POPUP_EVERY)) {
             (self.bars.popup_due, self.bars.popup_told) = (false, Some(step.now));
-            self.bars.blocked.clone_from(&self.bars.popup_url);
-            eprintln!("[browser] popup without a user gesture refused: {} ({} blocked)", text::redacted(&self.bars.blocked), self.bars.popups);
-            self.report(step, json!({ "blocked": self.bars.blocked }), &["blocked"]);
+            self.bars.blocked = Some((new_ask(), self.bars.popup_url.clone()));
+            eprintln!("[browser] popup without a user gesture refused: {} ({} blocked)", text::redacted(&self.bars.popup_url), self.bars.popups);
         }
         if let Some(id) = self.ready(step).filter(|_| self.visible) {
             // Chromium keeps zoom per site: another tab, or a navigation, changes it
@@ -651,8 +622,8 @@ impl Page {
     }
 
     fn bars_signature(&self, step: &Step) -> String {
-        let (b, download) = (&self.bars, step.downloads.bar(self.tab_id).map(|d| (d.id, d.state)));
-        format!("{:?} {:?} {:?} {:?} {} {:?} {download:?} {:?}", b.crashed, b.dialog, b.permission, b.ask, b.find.is_some(), b.blocked, self.upload_asking().map(|a| a.request_id))
+        let (b, download) = (&self.bars, step.downloads.bar(self.key).map(|d| (d.id, d.state)));
+        format!("{:?} {:?} {:?} {:?} {} {:?} {download:?} {:?}", b.crashed, b.dialog, b.permission, b.ask, b.find.is_some(), b.blocked, self.upload_asking().map(|a| a.id))
     }
 
     /// Whether a click on the tab's bars counts now.
@@ -663,10 +634,10 @@ impl Page {
     fn download_asks(&mut self, id: u32, suggested: &str, step: &mut Step) {
         let Some(browser) = self.browser else { return };
         let name = polish::safe_name(suggested);
-        match polish::download_decision(&mut self.input_at, self.bars.ask.is_some(), step.downloads.going(self.tab_id), step.now) {
+        match polish::download_decision(&mut self.input_at, self.bars.ask.is_some(), step.downloads.going(self.key), step.now) {
             Decision::Refuse => {
                 if !std::mem::replace(&mut self.bars.ask_said, true) {
-                    eprintln!("[browser] tab {}: download refused ({name}): another one is waiting for an answer", self.tab_id);
+                    eprintln!("[browser] {}: download refused ({name}): another one is waiting for an answer", self.key.tab);
                 }
                 step.engine.download_answer(browser, id, None);
             }
@@ -683,174 +654,177 @@ impl Page {
     }
 
     fn download_go(&mut self, id: u32, name: &str, step: &mut Step) -> Result<(), String> {
-        let browser = self.browser.ok_or(NOT_LOADED)?;
+        let Some(browser) = self.browser else { return Err(NOT_LOADED.into()) };
         let path = match polish::reserve(step.downloads_dir, name) {
             Ok(path) => path,
             Err(e) => {
                 step.engine.download_answer(browser, id, None);
-                return Err(format!("no free name for {name:?} in the downloads folder ({e})"));
+                return Err(format!("No place was found for {name:?} in the downloads folder: {e}"));
             }
         };
-        step.downloads.add(self.tab_id, id, path.clone());
+        step.downloads.add(self.key, id, path.clone());
         if !step.engine.download_answer(browser, id, Some(&path)) {
             remove_empty(&path);
-            if let Some(d) = step.downloads.find(id.into()) {
+            if let Some(d) = step.downloads.find(download_id(id)) {
                 d.state = DownloadState::Failed;
             }
-            return Err("the download is gone".into());
+            return Err("The download is gone.".into());
         }
         Ok(())
     }
 
-    /// The bar's answer to a download that asks. None: that one does not ask here.
-    pub fn answer_download(&mut self, id: u64, allow: bool, step: &mut Step) -> Option<CommandResult> {
-        let (ask, name) = self.bars.ask.take_if(|(ask, _)| u64::from(*ask) == id)?;
-        let Some(browser) = self.browser else { return Some(CommandResult::fail(NOT_LOADED)) };
+    /// The answer to a download that asks. `None`: that one doesn't ask here.
+    pub fn answer_download(&mut self, id: DownloadId, allow: bool, step: &mut Step) -> Option<Answer> {
+        let (ask, name) = self.bars.ask.take_if(|(ask, _)| download_id(*ask) == id)?;
+        let Some(browser) = self.browser else { return Some(Err(Refusal::new(ErrorCode::NoPage, NOT_LOADED))) };
         if !allow {
             step.engine.download_answer(browser, ask, None);
-            return Some(CommandResult::ok());
+            return Some(done());
         }
-        Some(self.download_go(ask, &name, step).map_or_else(CommandResult::fail, |()| CommandResult::ok()))
+        Some(self.download_go(ask, &name, step).map_err(|why| Refusal::new(ErrorCode::NoAccess, why)).and_then(|()| done()))
     }
 
     // ---- commands ----
 
-    /// One of the tab's commands (the core checked its caller, tab and address).
-    pub fn command(&mut self, command: Command, caller: &TabHostCaller, request_id: u64, step: &mut Step) -> Answer {
-        let nav = matches!(command, Command::BrowserNavigate { .. } | Command::BrowserBack { .. } | Command::BrowserForward { .. } | Command::BrowserReload { .. });
-        if (nav || matches!(command, Command::BrowserStop { .. }))
-            && let Some(refusal) = self.agent.refusal(caller)
-        {
-            return refusal.into();
+    /// Something the core wants of the tab. (It has checked who may.)
+    pub fn command(&mut self, command: &Command, by: &By, call: u64, step: &mut Step) -> Answer {
+        let nav = matches!(command, Command::BrowserNavigate(_) | Command::BrowserBack(_) | Command::BrowserForward(_) | Command::BrowserReload(_));
+        if nav || matches!(command, Command::BrowserStop(_)) {
+            self.agent.may(by)?;
         }
-        let answer = self.run(command, caller, request_id, step);
-        if nav && answer.result.ok {
+        let answer = self.run(command, by, call, step)?;
+        if nav {
             self.navigate_asked = Some(step.now);
-            self.agent.touch(caller, agent::Doing::Driving, step.now);
+            self.agent.touch(by, agent::Doing::Driving, step.now);
         }
-        answer
+        Ok(answer)
     }
 
-    fn run(&mut self, command: Command, caller: &TabHostCaller, request_id: u64, step: &mut Step) -> Answer {
-        let fail = |why: &str| Answer::from(CommandResult::fail(why));
-        let ok = || Answer::from(CommandResult::ok());
+    fn run(&mut self, command: &Command, by: &By, call: u64, step: &mut Step) -> Answer {
+        let no = |code, why: &str| Err(Refusal::new(code, why));
+        let over = || Err(Refusal::new(ErrorCode::Gone, "The page doesn't ask that any more."));
         match command {
             // ---- what needs no page ----
-            Command::BrowserNavigate { url, .. } => match text::normalize(&url) {
-                Ok(url) => {
-                    self.bars.blocked.clear();
-                    self.go(url, step);
-                    ok().changed()
-                }
-                Err(why) => fail(&why),
-            },
-            Command::BrowserReload { .. } => {
+            Command::BrowserNavigate(it) => {
+                let url = text::normalize(it.url.as_str()).map_err(|why| Refusal::new(ErrorCode::BadArguments, why))?;
+                self.bars.blocked = None;
+                self.go(url, step);
+                done()
+            }
+            Command::BrowserReload(_) => {
                 if let Some(id) = self.browser {
                     step.engine.history(id, RELOAD);
-                    ok()
-                } else if self.reopen() {
-                    ok().changed()
-                } else {
-                    fail(NOT_LOADED)
+                } else if !self.reopen() {
+                    return no(ErrorCode::NoPage, NOT_LOADED);
                 }
+                done()
             }
-            Command::BrowserFindClose { .. } => {
+            Command::BrowserFindClose(_) => {
                 if let Some(id) = self.browser {
                     step.engine.find(id, "", true, false);
                 }
                 self.bars.find = None;
-                ok().changed()
+                done()
             }
-            Command::BrowserPopup { .. } => {
-                self.bars.blocked.clear();
+            // (a tab for it is the core's to make)
+            Command::BrowserAnswerPopup(it) => {
+                if self.bars.blocked.take_if(|(ask, _)| *ask == it.ask).is_none() {
+                    return over();
+                }
                 (self.bars.popups, self.bars.popup_due) = (0, false);
-                ok().changed()
+                Ok(Some(Final::ok::<BrowserAnswerPopup>(&PopupReply { tab: None })))
             }
-            Command::BrowserExternal { .. } => {
+            Command::BrowserOpenOutside(_) => {
                 let url = text::public(&self.url);
                 if !text::external_ok(&url) {
-                    return fail("only web addresses (http, https) open in the default browser");
+                    return no(ErrorCode::NotNow, "Only web addresses, http and https, open in the default browser.");
                 }
                 step.effects.push(Effect::OpenUrl(url));
-                ok()
+                done()
             }
-            Command::BrowserAgentStop { .. } => {
+            Command::BrowserStopAgent(_) => {
                 self.stop_agents(step);
-                ok().changed()
+                done()
             }
-            Command::BrowserAgentTakeOver { on, .. } => {
-                self.take_over(on, step);
-                ok().changed()
+            Command::BrowserTakeOver(it) => {
+                self.take_over(it.on, step);
+                done()
             }
-            Command::BrowserUploadAnswer { allow, .. } => self.answer_upload(allow, step),
-            Command::BrowserRead { .. } | Command::BrowserPageWait { .. } | Command::BrowserScreenshot { .. } | Command::BrowserConsole { .. } | Command::BrowserNetwork { .. } => {
-                self.agent_command(command, caller, request_id, step)
+            Command::BrowserAnswerUpload(it) => {
+                if !self.answer_upload(it.ask, it.allow, step) {
+                    return over();
+                }
+                done()
             }
-            Command::BrowserClick { .. }
-            | Command::BrowserHover { .. }
-            | Command::BrowserScroll { .. }
-            | Command::BrowserType { .. }
-            | Command::BrowserPress { .. }
-            | Command::BrowserSelect { .. }
-            | Command::BrowserUpload { .. } => self.act_command(command, caller, request_id, step),
+            Command::BrowserRead(_) | Command::BrowserWait(_) | Command::BrowserScreenshot(_) | Command::BrowserConsole(_) | Command::BrowserNetwork(_) => self.agent_command(command, by, call, step),
+            Command::BrowserClick(_)
+            | Command::BrowserHover(_)
+            | Command::BrowserScroll(_)
+            | Command::BrowserType(_)
+            | Command::BrowserPress(_)
+            | Command::BrowserSelect(_)
+            | Command::BrowserUpload(_) => self.act_command(command, by, call, step),
             // ---- what is asked of its browser ----
             command => {
-                let Some(id) = self.browser else { return fail(NOT_LOADED) };
+                let Some(id) = self.browser else { return no(ErrorCode::NoPage, NOT_LOADED) };
                 match command {
-                    Command::BrowserBack { .. } => step.engine.history(id, 0),
-                    Command::BrowserForward { .. } => step.engine.history(id, 1),
-                    Command::BrowserStop { .. } => step.engine.history(id, STOP),
-                    Command::BrowserZoom { step: way, .. } => {
-                        self.bars.zoom = polish::zoom_next(step.engine.zoom(id), &way);
+                    Command::BrowserBack(_) => step.engine.history(id, 0),
+                    Command::BrowserForward(_) => step.engine.history(id, 1),
+                    Command::BrowserStop(_) => step.engine.history(id, STOP),
+                    Command::BrowserZoom(it) => {
+                        self.bars.zoom = polish::zoom_next(step.engine.zoom(id), it.step);
                         step.engine.set_zoom(id, self.bars.zoom);
-                        return ok().changed();
                     }
-                    Command::BrowserFind { text, back, .. } => {
+                    Command::BrowserFind(it) => {
+                        let (text, forward) = (it.text.as_str(), it.back != Some(true));
                         let again = !text.is_empty() && self.bars.find.as_ref().is_some_and(|f| f.text == text);
                         if text.is_empty() {
                             step.engine.find(id, "", true, false);
                         } else {
                             // a new text's first request only marks; once it has, the next selects a match (`Report::Find`)
-                            step.engine.find(id, &text, !back, again);
+                            step.engine.find(id, text, forward, again);
                         }
-                        let marking = (!again && !text.is_empty()).then_some(!back);
+                        let marking = (!again && !text.is_empty()).then_some(forward);
                         let kept = self.bars.find.take().filter(|_| again).unwrap_or_default();
-                        self.bars.find = Some(Find { text, marking, ..kept });
-                        return ok().changed();
+                        self.bars.find = Some(Find { text: text.into(), marking, ..kept });
                     }
-                    Command::BrowserDialog { ok: yes, text, .. } => {
-                        if self.bars.dialog.is_none() || !step.engine.dialog_answer(id, yes, &text) {
-                            return fail("no dialog is open");
+                    Command::BrowserAnswerDialog(it) => {
+                        let text = it.text.as_ref().map_or("", Text::as_str);
+                        if self.bars.dialog.as_ref().is_none_or(|d| d.ask != it.ask) || !step.engine.dialog_answer(id, it.accept, text) {
+                            return over();
                         }
                         self.bars.dialog = None;
-                        return ok().changed();
                     }
-                    Command::BrowserPermission { allow, .. } => {
-                        if self.bars.permission.is_none() || !step.engine.permission_answer(id, allow) {
-                            return fail("nothing is asked");
+                    Command::BrowserAnswerPermission(it) => {
+                        if self.bars.permission.as_ref().is_none_or(|p| p.ask != it.ask) || !step.engine.permission_answer(id, it.allow) {
+                            return over();
                         }
                         self.bars.permission = None;
-                        return ok().changed();
                     }
-                    Command::BrowserEdit { op, .. } => {
-                        let Some(op) = ["undo", "redo", "cut", "copy", "paste", "select_all"].iter().position(|o| *o == op) else { return fail("unknown command") };
-                        step.engine.edit(id, op as i32);
-                    }
-                    Command::BrowserDevtools { close: true, .. } => {
+                    Command::BrowserEdit(it) => step.engine.edit(
+                        id,
+                        match it.action {
+                            EditAction::Undo => 0,
+                            EditAction::Redo => 1,
+                            EditAction::Cut => 2,
+                            EditAction::Copy => 3,
+                            EditAction::Paste => 4,
+                            EditAction::SelectAll => 5,
+                        },
+                    ),
+                    Command::BrowserDevtools(it) if it.close == Some(true) => {
                         step.engine.devtools_close(id);
                         self.bars.devtools = false;
-                        return ok().changed();
                     }
-                    Command::BrowserDevtools { x, y, .. } => {
-                        if !step.engine.devtools_show(id, (x >= 0 && y >= 0).then_some((x, y))) {
-                            return fail("DevTools could not open");
+                    Command::BrowserDevtools(it) => {
+                        if !step.engine.devtools_show(id, it.at.as_ref().map(|at| (at.x as i32, at.y as i32))) {
+                            return no(ErrorCode::PageError, "The developer tools could not open.");
                         }
                         self.bars.devtools = true;
-                        return ok().changed();
                     }
-                    _ => return refused("unknown_command", "unknown command").into(),
+                    other => return Err(Refusal::new(ErrorCode::WrongKind, format!("{} is nothing that a browser tab does.", other.name().as_str()))),
                 }
-                ok()
+                done()
             }
         }
     }
@@ -864,7 +838,7 @@ impl Page {
     /// The user's own click or key: an agent that acts here stops until Hand back.
     fn user_input(&mut self, step: &mut Step) {
         if self.acts.front().is_some_and(|act| !act.asks_user()) {
-            eprintln!("[browser] tab {}: the user's click or key while an agent acted: agents paused until Hand back", self.tab_id);
+            eprintln!("[browser] {}: the user's click or key while an agent acted: agents paused until Hand back", self.key.tab);
             self.take_over(true, step);
         }
     }
@@ -1006,39 +980,82 @@ impl Page {
         self.held.modifiers = Modifiers::default();
     }
 
-    // ---- State ----
+    // ---- what the core hears of it ----
 
-    pub fn facts(&self, step: &Step) -> Value {
+    /// The one question that is on the page's bars. The next one comes after its answer.
+    pub fn asks(&self) -> Option<PageAsks> {
         let b = &self.bars;
-        let mut f = json!({ "zoom": polish::zoom_factor(b.zoom), "crashed": b.crashed.is_some(), "devtools": b.devtools, "extras": true, "popups_blocked": b.popups });
-        self.overlay_facts(&mut f, step.comments(self.session));
         if let Some(d) = &b.dialog {
-            f["dialog"] = json!({ "kind": DIALOG_NAMES[d.kind], "message": d.message, "origin": d.origin });
+            return Some(PageAsks::Dialog(PageDialog { ask: d.ask, kind: DIALOGS[d.kind], message: Text::new(&*d.message).expect("it was cut to 2,000 bytes"), origin: Line::cleaned(&d.origin) }));
         }
-        if let Some((bits, origin)) = &b.permission {
-            f["permission"] = json!({ "what": polish::permission_names(*bits), "origin": origin });
+        if let Some(upload) = self.upload_asks() {
+            return Some(PageAsks::Upload(upload));
         }
-        if let Some((id, name)) = &b.ask {
-            f["download_ask"] = json!({ "id": id, "name": name });
-        }
-        if let Some(find) = &b.find {
-            f["find"] = json!({ "text": find.text, "matches": find.matches, "active": find.active });
-        }
-        let download = |d: &polish::Download| json!({ "id": d.id, "name": d.name(), "path": d.path.to_string_lossy(), "state": d.state.name(), "received": d.received, "total": d.total, "dismissed": d.dismissed, "quarantined": d.quarantined });
-        f["downloads"] = step.downloads.of(self.tab_id).map(download).collect();
-        if let Some(strip) = self.agent_facts() {
-            f["agent"] = strip;
-        }
-        if let Some(files) = self.upload_facts() {
-            f["upload_ask"] = files;
-        }
-        f
+        let p = b.permission.as_ref()?;
+        let what = polish::permission_names(p.bits).into_iter().map(Line::cleaned).collect();
+        Some(PageAsks::Permission(PagePermission { ask: p.ask, what, origin: Line::cleaned(&p.origin) }))
+    }
+
+    /// All there is to tell of it. No address has the user's name and password in it.
+    pub fn news(&self, step: &Step) -> PageNews {
+        let b = &self.bars;
+        let count = |n: i64| Count::default().plus(n.max(0) as u64);
+        let row = |d: &polish::Download| DownloadRow {
+            download: download_id(d.id),
+            name: Line::cleaned(&d.name()),
+            received: count(d.received),
+            done: d.state == DownloadState::Done,
+            path: d.path.to_str().and_then(|path| HostPath::new(path).ok()),
+            total: (d.total > 0).then(|| count(d.total)),
+            failed: match d.state {
+                DownloadState::Cancelled => Some(Line::cleaned("It was cancelled.")),
+                DownloadState::Failed => Some(Line::cleaned("It failed.")),
+                DownloadState::Going | DownloadState::Done => None,
+            },
+            asks_first: None,
+        };
+        let asks = |(id, name): &(u32, String)| DownloadRow {
+            download: download_id(*id),
+            name: Line::cleaned(name),
+            received: Count::default(),
+            done: false,
+            path: None,
+            total: None,
+            failed: None,
+            asks_first: Some(true),
+        };
+        let downloads: Vec<DownloadRow> = step.downloads.of(self.key).filter(|d| !d.dismissed).map(row).chain(b.ask.as_ref().map(asks)).collect();
+        let page = BrowserTab {
+            url: text::public(&self.url),
+            loading: self.loading,
+            page: self.state(),
+            private_page: false,
+            per_cent_zoom: (polish::zoom_factor(b.zoom) * 100.0).round() as u16,
+            error: (!self.message.is_empty()).then(|| Line::cleaned(&self.message)),
+            can_go_back: Some(self.can_back),
+            can_go_forward: Some(self.can_forward),
+            downloads: (!downloads.is_empty()).then_some(downloads),
+            agent: self.strip_shows().then(|| self.agent.by.agent()).flatten(),
+            doing: self.agent_doing().map(Line::cleaned),
+            taken_over: Some(self.agent.user_control),
+            asks: self.asks(),
+            popup: b.blocked.as_ref().map(|(ask, url)| BlockedPopup { ask: *ask, url: text::public(url) }),
+            popups_blocked: (b.popups > 0).then_some(b.popups as u32),
+            find: b.find.as_ref().map(|f| PageFind { text: Line::cleaned(&f.text), matches: f.matches.max(0) as u32, active: f.active.max(0) as u32 }),
+            devtools: Some(b.devtools),
+        };
+        PageNews { tab: self.key.tab, title: self.title.clone(), page }
     }
 
     /// The address as people and agents see it: "" for a blank page.
     pub fn shown_address(&self) -> String {
         if self.url == BLANK { String::new() } else { text::public(&self.url) }
     }
+}
+
+/// The number of the frame channel that a tab's own browser has.
+pub fn channel(tab: TabId) -> u64 {
+    tab.local.get()
 }
 
 /// A DevTools error's own words.

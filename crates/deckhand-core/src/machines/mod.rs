@@ -19,6 +19,7 @@ mod proofs;
 mod record;
 mod resume;
 mod shown;
+mod terminals;
 
 use std::collections::BTreeSet;
 
@@ -53,6 +54,7 @@ pub use self::{
         ProgressOutcome, ReleasedResult, RequestResume, ResumeBatch, SavedSlot, Slot, SlotState, TERMINAL_CREDIT_MAX, TerminalOutcome, sanitize_final,
     },
     shown::{in_settings, in_start, workspaces},
+    terminals::{TerminalChange, TerminalCredit, TerminalInput, TerminalOutput, TerminalReceipt, TerminalStream, close_terminal, open_terminal},
 };
 use crate::{
     engine::{self, Cx, Handle, Now, Outcome, Warning, above, command::stubs},

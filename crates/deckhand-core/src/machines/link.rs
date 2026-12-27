@@ -170,6 +170,7 @@ pub struct LinkEffects {
     pub mirror_updated: bool,
     /// Updated validated `(os, arch, version, managed, runs_without_login)` learned from `Welcome`.
     pub core_info: Option<CoreInfo>,
+    pub terminal: Option<super::TerminalChange>,
     /// Set when an inbound `Refused` cleanly disconnected `active_gen` so the domain emits `News::Disconnected` once.
     pub disconnected: Option<(ConnGen, MachineState)>,
 }
@@ -200,6 +201,7 @@ pub struct LiveLink {
     pub subscribed_views: bool,
     pub resume: RequestResume,
     pub gate: ViewGate,
+    pub(super) terminals: super::terminals::RemoteTerminals,
 }
 
 impl LiveLink {
@@ -227,6 +229,7 @@ impl LiveLink {
             subscribed_views: false,
             resume,
             gate,
+            terminals: Default::default(),
         }
     }
 
@@ -262,6 +265,7 @@ impl LiveLink {
     pub fn adopt_connection(&mut self, local_machine: MachineId, local_name: Line, local_version: Option<Line>, now: Moment) -> (ConnGen, Hello) {
         if let Some(old_gen) = self.active_gen {
             self.resume.on_disconnect(old_gen);
+            self.terminals.disconnect();
         }
         let new_gen = ConnGen(self.last_gen.checked_add(1).expect("connection generation overflow"));
         self.last_gen = new_gen.0;
@@ -326,6 +330,15 @@ impl LiveLink {
                 // Subscribe to the mirror view first so the first whole view unlocks any held terminals.
                 effects.send.push(mirror_subscribe());
                 effects.send.extend(probes);
+                self.terminals.resume(&mut effects.send);
+            }
+            CoreMessage::TerminalAttached(msg) => {
+                effects.terminal = self.terminals.attached(self.machine, conn_gen, msg, now);
+                effects.ignored = effects.terminal.is_none();
+            }
+            CoreMessage::TerminalGone(msg) => {
+                effects.terminal = self.terminals.gone(self.machine, msg);
+                effects.ignored = effects.terminal.is_none();
             }
             CoreMessage::ViewFull(full) => {
                 let action = self.gate.take_full(conn_gen, full, encoded_bytes, now);
@@ -381,6 +394,7 @@ impl LiveLink {
         self.active_gen = None;
         self.resume.on_disconnect(conn_gen);
         self.gate.on_disconnect();
+        self.terminals.disconnect();
         self.subscribed_views = false;
         self.state = next_state;
         self.since = Some(wall);
@@ -502,6 +516,7 @@ impl LiveLink {
         }
         self.resume.check();
         self.gate.check();
+        self.terminals.check(self.active_gen);
     }
 
     fn heartbeat_deadline(&self) -> Option<Moment> {

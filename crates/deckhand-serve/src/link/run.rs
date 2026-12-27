@@ -133,6 +133,9 @@ fn keeps_screens(core: &mut Core, links: &Links, around: &mut Around) -> Result<
     while let Some(until) = core.keeps_screens() {
         links.have_parted();
         wait(links, around.holder.as_ref(), Some(if has_more { Duration::ZERO } else { until.since((around.now)()) }))?;
+        if (around.now)() >= until {
+            break;
+        }
         links.hear(false);
         while links.next().is_some() {}
         around.holder.iter().for_each(|holder| holder.hear(true));

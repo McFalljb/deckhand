@@ -315,13 +315,21 @@ fn a_lost_link_holds_up_nobody_whose_picture_is_whole() {
 /// A core that ends as it should has died over nothing: whatever it was reading back, the next one finds.
 #[test]
 fn an_orderly_end_puts_back_what_was_set_aside() {
-    for (is_done, is_linked) in [(false, true), (true, true), (false, false), (true, false)] {
+    for (phase, is_linked) in [(0, true), (1, true), (2, true), (0, false), (1, false), (2, false)] {
         let mut stage = some(2);
+        if phase == 2 {
+            // Extra output after snapshot so Terminal 1 is mid-replay (read < told) when the core ends.
+            stage.prints(1, b"more after snapshot\r\n");
+        }
         waits(&stage, true);
         new_core(&mut stage);
         step(&mut stage);
-        if is_done {
+        if phase >= 1 {
             stage.desk.works("AtDrive(");
+        }
+        if phase == 2 {
+            // Place the snapshot while still waiting for holder output (read < told).
+            stage.desk.later(Duration::from_millis(1));
         }
         if !is_linked {
             stage.desk.cuts(0);
@@ -330,10 +338,10 @@ fn an_orderly_end_puts_back_what_was_set_aside() {
         while stage.desk.core.keeps_screens().is_some() {
             stage.desk.works("AtDrive(");
         }
-        assert!([1, 2].iter().all(|n| file(&stage, *n, "").is_some() && file(&stage, *n, ".tried").is_none()));
+        assert!([1, 2].iter().all(|n| file(&stage, *n, "").is_some() && file(&stage, *n, ".tried").is_none()), "{phase}, {is_linked}");
         waits(&stage, false);
         begins_again(&mut stage);
-        assert!(!is_lost(&stage, 1) && !is_lost(&stage, 2));
+        assert!(!is_lost(&stage, 1) && !is_lost(&stage, 2), "{phase}, {is_linked}");
     }
 }
 /// What stands between the picture and the holder's end is said, in its place. Files of others go, and one that can't be read is as good as

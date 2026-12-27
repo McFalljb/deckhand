@@ -334,8 +334,8 @@ impl fmt::Debug for Does {
     }
 }
 
-/// Whoever begins it has seen that nothing is there.
-pub(super) fn begin(cx: &mut Cx<'_>, litter: Vec<ChildKey>, settles: Option<(ChildKey, bool)>, does: Does) {
+/// Whoever begins it has seen that nothing is there. Returns `true` if queued on a worker.
+pub(super) fn begin(cx: &mut Cx<'_>, litter: Vec<ChildKey>, settles: Option<(ChildKey, bool)>, does: Does) -> bool {
     let did = match &does {
         Does::Nothing => Did::Nothing,
         Does::Sweeps(_) => Did::Swept,
@@ -345,8 +345,10 @@ pub(super) fn begin(cx: &mut Cx<'_>, litter: Vec<ChildKey>, settles: Option<(Chi
     let matters = settles.is_some() || matches!(does, Does::Keep(_) | Does::ReadBack { .. });
     assert!(cx.model[Terminals].at_drive.insert((), matters).is_none(), "one after the other");
     if let Err(why) = cx.begin(on::work(AtDrive { folder: folder(cx.model), litter, settles, does }), did.clone()) {
-        let _ = did.go_on(cx, Err(why));
+        did.apply(cx, Err(why));
+        return false;
     }
+    true
 }
 #[derive(Debug, Clone, PartialEq)]
 enum Did {
@@ -360,10 +362,8 @@ impl Unasked for Did {
         true
     }
 }
-impl Step for Did {
-    type Came = Made;
-    type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<Made, Refusal>) -> Outcome<Done> {
+impl Did {
+    fn apply(self, cx: &mut Cx<'_>, came: Result<Made, Refusal>) {
         cx.model[Terminals].at_drive.remove(&());
         match (self, came) {
             (Self::Nothing, _) => {}
@@ -388,6 +388,13 @@ impl Step for Did {
                 }
             }
         }
+    }
+}
+impl Step for Did {
+    type Came = Made;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Made, Refusal>) -> Outcome<Done> {
+        self.apply(cx, came);
         adopt::begins_next(cx);
         Ok(Done {}.into())
     }

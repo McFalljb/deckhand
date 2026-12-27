@@ -89,7 +89,7 @@ impl Terminals {
         assert!(self.returns.iter().all(|(key, _)| self.children.get(key).is_none() && self.starts.get(key).is_none()), "one is there, or comes back");
         assert!(self.arrived.is_empty() || self.at_drive.is_empty(), "one after the other");
         let is_told_of = |key: &ChildKey| self.tried.get(&()).is_some_and(|(tried, _)| tried == key);
-        assert!(self.children.iter().all(|(key, _)| !self.is_coming_back(*key) || is_told_of(key)), "it is read again, and the drive doesn't say so");
+        assert!(!self.leaves_by.is_empty() || self.children.iter().all(|(key, _)| !self.is_coming_back(*key) || is_told_of(key)), "it is read again, and the drive doesn't say so");
     }
 }
 
@@ -136,12 +136,14 @@ pub(super) fn begins_next(cx: &mut Cx<'_>) {
         None => Does::Nothing,
     };
     let litter: Vec<_> = its.litter.iter().map(|(key, ())| *key).collect();
-    its.litter.remove_each(|_, ()| true);
-    its.tried.remove(&());
-    if sweeps {
-        its.sweeps.remove(&());
+    if checkpoint::begin(cx, litter, settles, does) {
+        let its = &mut cx.model[Terminals];
+        its.litter.remove_each(|_, ()| true);
+        its.tried.remove(&());
+        if sweeps {
+            its.sweeps.remove(&());
+        }
     }
-    checkpoint::begin(cx, litter, settles, does);
 }
 pub(super) fn comes(cx: &mut Cx<'_>, child: ChildKey, made: Made) {
     cx.model[Terminals].arrived.insert((), Arrived(child, Rc::new(RefCell::new(Some(made)))));

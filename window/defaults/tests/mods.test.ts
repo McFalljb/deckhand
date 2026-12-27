@@ -1,74 +1,88 @@
-// The Mods page. (What draws them: mods.ts.)
-import { beforeEach, describe, expect, test } from "bun:test";
+// The Mods page. (What draws it, and the core it is on: mods.ts.)
+import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, last, ROOT } from "./load";
-import { ADDS, answers, asked, BAD, begin, button, change, choose, COMMANDS, confirm, copied, cx, draw, files, focused, FOLDER, GIT, HASH, ITEMS, manifest, mod, model, Mods, named, NEW, of, OFF, open, press, read, REPO, rig, row, rows, said, sent, settle, shown, start, State, toasts, UPDATE, view, views, watchers, worker } from "./mods";
-beforeEach(begin);
+import { ADDS, BAD, button, changes, choose, confirm, copied, core, cx, draw, focused, FOLDER, GIT, HASH, ITEMS, LATER, link, mod, model, moved, named, NEW, NOTHING, of, OFF, OLD, open, own, press, read, refuse, REPO, rig, row, rows, runsNow, said, seen, sent, settle, setUi, show, shown, start, State, toasts, ui, UPDATE, view } from "./mods";
+
+const pages = () => named("WorkspacePage").length;
+const selected = () => named("Row").filter((one) => last(one, "selected") === true).map((one) => last(one, "label"));
+const offline = (state = "offline") => setUi({ core: { state } });
 
 describe("the files", () => {
-  test("the core's table was read whole", () => {
-    expect(COMMANDS.size).toBe([...read(`${REPO}src/core/command_table.odin`).matchAll(/^\t\{type = "/gm)].length);
-  });
-
   test("the page is over the work area, between Jobs and Atlas, and leaves the sidebar beside it", () => {
     expect(JSON.parse(read(`${ROOT}panels/mods/panel.json`))).toEqual({ slot: "work", order: 45 });
     expect(read(`${ROOT}layouts/main.json`)).toContain('"slot": "work"');
   });
 
-  for (const file of readdirSync(`${ROOT}panels/mods`).filter((one) => one.endsWith(".js"))) {
-    test(`${file} keeps to the kit, and names no approval`, () => {
+  test("each keeps to the kit, and names no approval", () => {
+    for (const file of readdirSync(`${ROOT}panels/mods`).filter((one) => one.endsWith(".js"))) {
       const source = read(`${ROOT}panels/mods/${file}`);
       expect(lint(source, file)).toEqual([]);
-      expect(source).not.toMatch(/kit-lint-allow|["'`]mod_(approve|propose)/);
-    });
-  }
+      expect(source).not.toMatch(/kit-lint-allow|plugin\.(approve|propose|prompt_reply)|confirm\.|["'`]mod_/);
+    }
+  });
 
   test("what a capability allows is said in the words of the window's own prompt", () => {
     const prompt = [...read(`${REPO}window/src/protected.rs`).matchAll(/^        "(\w+)" => \("([^"]+)", (true|false)\),$/gm)];
     expect(prompt).toHaveLength(9);
-    for (const [, name, text, warns] of prompt) expect([name, ...model.capability(name)]).toEqual([name, text, warns === "true"]);
+    for (const [, name, text, warns] of prompt) expect([name, ...model.capability(name === "harness_overlay" ? "harness_rules" : name)]).toEqual([name, text, warns === "true"]);
+    const names = read(`${REPO}schema/v2/protocol.gen.ts`).match(/export type PluginCapability = ([^;]+);/)![1].match(/\w+/g)!;
+    expect(names.filter((name) => model.capability(name)[0].startsWith("This window does not know"))).toEqual([]);
+    expect(model.capability("time_travel")).toEqual(["This window does not know what this allows", true]);
   });
 });
 
 describe("closed", () => {
-  test("it draws nothing, asks for nothing, and no change draws it", () => {
-    start(Mods);
+  test("it draws nothing, asks for nothing, and no change draws it", async () => {
+    await start();
     const drawn = draw();
     expect(drawn.map((one) => one.component)).toEqual(["div"]);
     expect(drawn[0].calls.map((call) => call.name)).toEqual(["hidden"]); // so the work area under it has the mouse
-    const before = watchers.map((one) => one.value);
-
-    const moved = change({
-      mods: { items: [] }, atlas: { mods: { paused: true, items: [mod("other", "Other")] }, pending: 4 }, sessions: { current: 9, open: [{ id: 9 }] }, workspaces: { items: [{ id: 1 }] },
-      navigation: { page_detail: { page: "mods", id: "other" } }, ui: { palette_open: true },
-    });
-    expect(moved).toBe(0);
-    watchers.forEach((one, i) => expect(one.select(views)).toBe(before[i]));
-    expect(sent).toEqual([]);
-    expect(view.question.is_open()).toBe(false);
+    const before = moved;
+    show({ plugins: seen(mod("other", "Other")), settings: { plugins_paused: true }, desk: { session: "ses_9" }, navigation: { page: "plugins", plugin: "other" } });
+    runsNow();
+    setUi({ palette_open: true });
+    offline();
+    await settle();
+    expect([moved - before, sent, view.question.is_open()]).toEqual([0, [], false]);
   });
 });
 
 describe("opening and closing", () => {
   test("a panel opens it, and closing gives back that alone", async () => {
-    start(Mods);
-    expect(change({ ui: { mods_open: true } })).toBeGreaterThan(0);
+    await start();
+    setUi({ mods_open: true });
     await settle();
-    expect(sent.map((one) => one.type)).toEqual(["mod_list", "atlas_overview"]);
+    expect([pages(), sent]).toEqual([1, [{ type: "atlas.overview" }]]); // the mods are seen already
     press("mods-close");
-    expect(views.ui.mods_open).toBe(false);
-    expect(of("set_left_tab")).toEqual([]);
-    expect(named("WorkspacePage")).toEqual([]);
+    await settle();
+    expect([ui().mods_open, of("view.left_tab"), pages()]).toEqual([false, [], 0]);
   });
 
   test("the core's left column opens it, and closing gives both back", async () => {
-    await open({ ui: {}, navigation: { left_tab: "mods" } });
-    expect(named("WorkspacePage")).toHaveLength(1);
-    change({ ui: { mods_open: true } });
+    await open({ desk: { left_tab: "plugins" } });
+    expect(pages()).toBe(1);
+    setUi({ mods_open: true });
     press("mods-close");
-    expect(views.ui.mods_open).toBe(false);
-    expect(of("set_left_tab")).toEqual([{ type: "set_left_tab", tab: "sessions", keep_layout: true }]);
+    await settle();
+    expect([ui().mods_open, of("view.left_tab"), pages()]).toEqual([false, [{ type: "view.left_tab", tab: "sessions", keep_layout: true }], 0]);
+  });
+
+  test("one that is closed before the core has opened it stays closed", async () => {
+    await start();
+    setUi({ mods_open: true, mods_pending: true }); // the sidebar's press, whose command is under way
+    await settle();
+    core.on("view.left_tab", () => LATER);
+    press("mods-close");
+    show({ desk: { left_tab: "plugins" } });
+    await settle();
+    expect([pages(), ui().mods_pending]).toEqual([0, undefined]);
+    show({ desk: { left_tab: "sessions" } });
+    core.finish(core.running("view.left_tab"), {});
+    await settle();
+    setUi({ mods_open: true });
+    expect(pages()).toBe(1);
   });
 
   test("a question does not outlive the page", async () => {
@@ -78,7 +92,7 @@ describe("opening and closing", () => {
     expect(view.question.is_open()).toBe(true);
     const over = new State("OverlayState", []); // another panel's
     over.open();
-    change({ ui: { mods_open: false } });
+    setUi({ mods_open: false });
     expect([view.question.is_open(), over.is_open()]).toEqual([false, true]);
     expect(draw()).toHaveLength(1);
   });
@@ -92,29 +106,31 @@ describe("the list", () => {
   });
 
   test("what needs you comes first, by name, and what was used stays where it is until the page closes", async () => {
-    const needing = (...ids: string[]) => ({ atlas: { mods: { enabled: true, items: ITEMS.map((one) => ({ ...one, needs_you: ids.includes(one.id) })) } } });
-    await open(needing("up", "new", "zold"));
-    const first = ["New Thing", "Updated", "Bad One", "Git Tools", "Off One", "Old One"]; // an archived one waits for nothing
+    await open();
+    const first = ["Bad One", "New Thing", "Updated", "Git Tools", "Off One", "Old One"]; // an archived one waits for nothing
     expect(rows()).toEqual(first);
     press("mod-review"); // of the first one, which nobody chose
-    change(needing("up", "off"));
-    expect([rows(), named("Row").filter((one) => last(one, "selected")).map((one) => last(one, "label"))]).toEqual([first, ["New Thing, Pending approval"]]);
-    change({ ui: { mods_open: false } });
+    show({ plugins: seen(GIT, mod("new", "New Thing"), UPDATE, { ...OFF, package: HASH("x") }, { ...BAD, state: "running" }, OLD, mod("added", "Added")) });
     await settle();
-    change({ ui: { mods_open: true } });
-    await settle();
-    expect(rows()).toEqual(["Off One", "Updated", "Bad One", "Git Tools", "New Thing", "Old One"]);
+    expect([rows(), selected()]).toEqual([[...first, "Added"], ["Bad One, Running"]]);
+    setUi({ mods_open: false });
+    setUi({ mods_open: true });
+    expect(rows()).toEqual(["Off One", "Updated", "Added", "Bad One", "Git Tools", "New Thing", "Old One"]);
   });
 
   test("each filter leaves its own, and every mod is under one of them", async () => {
-    await open();
-    const under = (filter: string) => (view.filter.set_value(filter), rows());
-    expect(under("all")).toEqual(["Bad One", "Git Tools", "New Thing", "Off One", "Old One", "Updated"]);
-    expect(under("running")).toEqual(["Git Tools"]);
-    expect(under("pending")).toEqual(["New Thing", "Updated"]);
-    expect(under("disabled")).toEqual(["Off One"]);
-    expect(under("quarantined")).toEqual(["Bad One"]);
-    expect(under("archived")).toEqual(["Old One"]);
+    const more = [mod("drift", "Drifted", { state: "changed" }), mod("err", "Erring", { state: "broken" }), mod("still", "Still", { state: "approved" }), mod("halt", "Halted", { state: "paused" })];
+    await open({ plugins: seen(...ITEMS, ...more) });
+    const under = (filter: string) => (view.filter.set_value(filter), rows().sort());
+    const each = {
+      running: ["Drifted", "Git Tools"], pending: ["New Thing", "Updated"], disabled: ["Erring", "Halted", "Off One", "Still"], quarantined: ["Bad One"], archived: ["Old One"],
+    };
+    for (const [filter, names] of Object.entries(each)) expect([filter, under(filter)]).toEqual([filter, names]);
+    expect(under("all")).toEqual(Object.values(each).flat().sort());
+    const word = (name: string) => last(row(name), "label").split(", ")[1];
+    expect(rows().sort().map((name) => [name, word(name)])).toEqual([
+      ["Bad One", "Quarantined"], ["Drifted", "Changed on disk"], ["Erring", "Error"], ["Git Tools", "Running"], ["Halted", "Paused"], ["New Thing", "Pending approval"], ["Off One", "Disabled"], ["Old One", "Archived"], ["Still", "Off in plugin.toml"], ["Updated", "Update pending"],
+    ]);
   });
 
   test("a search is by name, id, words and capabilities; with nothing left it says so and can be cleared", async () => {
@@ -131,31 +147,76 @@ describe("the list", () => {
   test("a row has its version, hash, state, capabilities and strikes", async () => {
     await open();
     const words = (name: string) => all({ drawn: row(name) }).filter((one) => ["Text", "Badge", "StatusPill"].includes(one.component)).map((one) => one.args.at(-1));
-    expect(words("Git Tools")).toEqual(["Git Tools", "Running", "git · v1.2.0 · gggggggg", "display", "exec"]);
-    expect(words("Bad One")).toEqual(["Bad One", "Quarantined", "bad · v1.2.0 · bbbbbbbb", "display", "3 of 3 strikes"]);
+    expect(words("Git Tools")).toEqual(["Git Tools", "Running", `git · v1.2.0 · ${GIT.package.slice(0, 8)}`, "display", "exec"]);
+    expect(words("Bad One")).toEqual(["Bad One", "Quarantined", `bad · v1.2.0 · ${BAD.package.slice(0, 8)}`, "display", "3 of 3 strikes"]);
   });
 
   test("without mods it says where they go and where to start from", async () => {
-    await open({ atlas: { mods: { enabled: true, items: [] } }, mods: { items: [] } });
+    await open({ plugins: {} });
     expect(named("EmptyState")[0].args[0]).toBe("No mods installed");
-    expect(said()).toContain(FOLDER);
-    expect(said()).toContain("examples/mods");
+    for (const text of [FOLDER, "examples/plugins"]) expect(said()).toContain(text);
+    press("mods-first");
+    expect(changes()).toEqual([{ type: "plugin.reload", which: { all: true } }]);
   });
 
-  test("before the core has its list, what runs is there already; without either it is reading", async () => {
-    await open({ atlas: { mods: undefined } });
-    expect(rows()).toEqual(["git"]);
-    change({ mods: { items: [] } });
+  test("not read yet, not to be read and none are three things", async () => {
+    await start({ plugins: undefined });
+    core.on("plugin.list", () => LATER);
+    setUi({ mods_open: true });
+    await settle();
+    const says = () => [named("EmptyState")[0].args[0], last(named("EmptyState")[0], "description")];
+    expect(says()).toEqual(["Reading the mods…", undefined]);
+    core.finish(core.running("plugin.list"), refuse("not_readable", "The folder can't be read."));
+    await settle();
+    expect(says()).toEqual(["The mods could not be read", "The folder can't be read."]);
+    core.on("plugin.list", () => (show({ plugins: {} }), { plugins: [], enabled: true, paused: false }));
+    press("mods-again");
+    await settle();
+    expect(says()[0]).toBe("No mods installed");
+  });
+
+  test("without a connection it shows what it knew and offers nothing to press, and asks again when it is back", async () => {
+    await open();
+    choose("Git Tools");
+    offline();
+    expect(said()).toContain("Deckhand is not connected. This is how the mods were.");
+    const pressable = draw().filter((one) => ["Button", "IconButton"].includes(one.component) && !last(one, "disabled")).map((one) => one.args[0]);
+    expect(pressable).toEqual(["mods-close", "mod-copy-path"]);
+    expect(rows()).toHaveLength(6);
+    const asked = of("atlas.overview").length;
+    offline("connected");
+    await settle();
+    expect([of("atlas.overview").length - asked, last(button("mod-reload"), "disabled")]).toEqual([1, false]);
+
+    await start({ plugins: undefined });
+    offline();
+    setUi({ mods_open: true });
+    await settle();
+    expect([named("EmptyState")[0].args[0], sent]).toEqual(["Not read yet", []]);
+
+    core.on("plugin.list", () => LATER);
+    offline("connected");
+    await settle();
+    expect([named("EmptyState")[0].args[0], of("plugin.list").length]).toEqual(["Reading the mods…", 1]);
+    core.finish(core.running("plugin.list"), refuse("not_readable", "The folder can't be read."));
+    await settle();
+    expect(named("EmptyState")[0].args[0]).toBe("The mods could not be read");
+
+    press("mods-again");
     expect(named("EmptyState")[0].args[0]).toBe("Reading the mods…");
+    await settle();
+    expect(of("plugin.list").length).toBe(2);
   });
 
   test("mods that are off or paused are said to be, with the way back", async () => {
-    await open({ atlas: { mods: { enabled: true, paused: true, items: [{ ...GIT, status: "disabled" }] } } });
-    expect(said()).toContain("Paused");
+    await open({ settings: { plugins_paused: true }, plugins: seen({ ...GIT, state: "paused" }) });
+    expect(said()).toContain("Mods are paused");
     press("mods-resume");
-    change({ atlas: { mods: { enabled: false, paused: false, items: [{ ...GIT, status: "disabled" }] } } });
+    show({ settings: { plugins_on: false }, plugins: seen({ ...GIT, state: "approved" }) });
+    await settle();
+    expect([said().includes("Mods are off: none of them runs."), said().includes("Mods are paused"), last(row("Git Tools"), "label")]).toEqual([true, false, "Git Tools, Mods are off"]);
     press("mods-enable");
-    expect(sent.slice(-2)).toEqual([{ type: "set_mods_paused", paused: false }, { type: "set_mods_enabled", on: true }]);
+    expect(changes()).toEqual([{ type: "plugin.pause_all", paused: false }, { type: "plugin.set_enabled", on: true }]);
   });
 
   test("no two controls share an id, and no state is in two places", async () => {
@@ -176,17 +237,17 @@ describe("a mod", () => {
   test("says what it is and what it may do, and warns of what reaches further", async () => {
     await open();
     choose("Git Tools");
-    for (const text of ["Git Tools for everyone", GIT.hash, `${FOLDER}/git`, "0 of 3", "2 times, last 2h ago", "Can run any command on this Mac"]) expect(said()).toContain(text);
+    for (const text of ["Git Tools for everyone", GIT.package, `${FOLDER}/git`, "0 of 3", "2 times, last 2h ago", "Can run any command on this Mac"]) expect(said()).toContain(text);
     const warned = named("Text").filter((one) => last(one, "ink") === "warning").map((one) => one.args[0]);
     expect(warned).toEqual(["Can run any command on this Mac"]);
     press("mod-copy-path");
-    expect(copied).toEqual([`${FOLDER}/git`]);
+    expect([copied, toasts]).toEqual([[`${FOLDER}/git`], ["Path copied"]]);
   });
 
   test("a quarantined one has its error and what brings it back", async () => {
     await open();
     choose("Bad One");
-    for (const text of ["failed 3 times in a row", BAD.last_error, "There is no reset", "Review & enable opens its prompt"]) expect(said()).toContain(text);
+    for (const text of ["failed 3 times in a row", BAD.last_error!, "There is no reset", "Review & enable opens its prompt"]) expect(said()).toContain(text);
     expect(button("mod-disable")).toBeUndefined();
     expect(button("mod-reload")).toBeDefined();
   });
@@ -199,13 +260,14 @@ describe("a mod", () => {
   });
 
   test("Deckhand's own prompt is a click away for each that it can ask about, and the click approves nothing", async () => {
-    const HELD_NEW = mod("held", "Held New", { status: "disabled", hold: "disabled", approved_hash: "" });
-    const HELD_UPDATE = mod("late", "Held Update", { ...UPDATE, id: "late", name: "Held Update", hold: "blamed" });
-    await open({ atlas: { mods: { enabled: true, items: [...ITEMS, HELD_NEW, HELD_UPDATE] } } });
-    for (const [{ id, name }, label] of [[OFF, "Review & enable…"], [BAD, "Review & enable…"], [HELD_NEW, "Review & enable…"], [HELD_UPDATE, "Review & enable…"], [NEW, "Review in Deckhand…"], [UPDATE, "Review in Deckhand…"]] as const) {
+    const HELD_NEW = mod("held", "Held New", { state: "disabled", approved: undefined, asks_for: [] });
+    const HELD_UPDATE = mod("late", "Held Update", { state: "quarantined", package: HASH("w"), asks_for: ["exec"] });
+    const PAUSED = mod("wait", "Paused New", { state: "paused", package: HASH("q"), asks_for: ["exec"] });
+    await open({ plugins: seen(...ITEMS, HELD_NEW, HELD_UPDATE, PAUSED) });
+    for (const [{ plugin: id, name }, label] of [[OFF, "Review & enable…"], [BAD, "Review & enable…"], [HELD_NEW, "Review & enable…"], [HELD_UPDATE, "Review & enable…"], [PAUSED, "Review in Deckhand…"], [NEW, "Review in Deckhand…"], [UPDATE, "Review in Deckhand…"]] as const) {
       choose(name);
       expect([name, last(button("mod-review"), "label")]).toEqual([name, label]);
-      rig.sent = [];
+      sent.length = 0;
       press("mod-review");
       expect(sent).toEqual([{ type: "review_mod", id }]); // already, with nothing awaited: later the window refuses it
       expect(last(button("mod-review"), "loading")).toBe(true);
@@ -214,18 +276,18 @@ describe("a mod", () => {
     }
   });
 
-  test("there is nothing to review of one that runs, is archived, or has no version to ask about", async () => {
-    const EMPTY = mod("empty", "Empty One", { status: "disabled", hold: "disabled", hash: "", approved_hash: "" });
-    await open({ atlas: { mods: { enabled: true, items: [...ITEMS, EMPTY] } } });
-    for (const name of ["Git Tools", "Old One", "Empty One"]) {
+  test("there is nothing to review of one that runs, is archived, or only changed on disk", async () => {
+    await open({ plugins: seen(...ITEMS, mod("drift", "Drifted", { state: "changed", package: HASH("x") })) });
+    for (const name of ["Git Tools", "Old One", "Drifted"]) {
       choose(name);
       expect([name, button("mod-review")]).toEqual([name, undefined]);
     }
+    expect(said()).toContain("Its files are not the ones you approved");
   });
 
   test("a review that the window refuses is said", async () => {
-    answers.review_mod = () => ({ ok: false, error: "there is no mod off" });
     await open();
+    own.review = { ok: false, error: "there is no mod off" };
     choose("Off One");
     press("mod-review");
     await settle();
@@ -233,8 +295,7 @@ describe("a mod", () => {
   });
 
   test("one that is off is not pending when a new version comes: nothing asks about it", async () => {
-    await open({ atlas: { mods: { enabled: true, items: [{ ...UPDATE, hold: "disabled" }] } }, mods: { items: [] } });
-    expect(rows()).toEqual(["Updated"]);
+    await open({ plugins: seen({ ...UPDATE, state: "disabled" }) });
     expect(last(row("Updated"), "label")).toBe("Updated, Disabled");
     expect(said()).toContain("so Deckhand does not ask about this version");
     view.filter.set_value("pending");
@@ -244,88 +305,172 @@ describe("a mod", () => {
   test("a waiting one says what it asks for, what it would add, and where the answer is given", async () => {
     await open();
     choose("New Thing");
-    for (const text of ["in its own prompt", "Never approved", "Can open web pages", "This window does not know what this allows", "It would add", "Fetch it all", "lazygit --path 'it'\\''s here'"]) expect(said()).toContain(text);
-    expect(button("action-fetch")).toBeUndefined();
-    expect(button("launch-tui")).toBeUndefined();
+    for (const text of ["in its own prompt", "Never approved", "Can open web pages", "Can keep a program running", "It would add", "Fetch it all", "lazygit --path 'it'\\''s here'", "Watcher"]) expect(said()).toContain(text);
+    expect(["action-fetch", "launch-tui"].map(button)).toEqual([undefined, undefined]);
     choose("Updated");
     expect(said()).toContain("the version you approved goes on running");
     expect(named("StatusPill").filter((one) => one.args[1] === "New")).toHaveLength(1); // send_text; it has display already
     expect(button("mod-reject")).toBeUndefined();
   });
 
+  test("an edit changes nothing of what runs until it is approved", async () => {
+    const edited = { ...GIT, state: "waiting_for_review", package: HASH("x"), asks_for: ["file_write"], would_add: { ...NOTHING, actions: [{ id: "wipe", title: "Wipe it" }] } } as const;
+    await open({ plugins: seen(edited as any) });
+    const under = (title: string) => all({ drawn: named("Section").find((one) => one.args[0] === title)! }).filter((one) => one.component === "Badge").map((one) => one.args[0]);
+    expect([under("What it may do"), under("It asks for")]).toEqual([["display", "exec"], ["file_write"]]);
+    expect([button("action-fetch"), button("action-wipe")].map(Boolean)).toEqual([true, false]);
+    press("action-fetch");
+    expect(of("plugin.action")[0].package).toBe(GIT.approved);
+    show({ plugins: seen({ ...edited, state: "running", approved: HASH("x"), asks_for: undefined, would_add: undefined, capabilities: ["file_write"], adds: edited.would_add, actions: [] } as any) });
+    await settle();
+    expect([under("What it may do"), button("action-fetch"), !!button("action-wipe"), said().includes("Waiting for your approval")]).toEqual([["file_write"], undefined, true, false]);
+  });
+
   test("the core's own choice of a mod is followed, and the user's after it", async () => {
-    await open({ navigation: { page_detail: { page: "mods", id: "off" } } });
-    const selected = () => named("Row").filter((one) => last(one, "selected") === true).map((one) => last(one, "label"));
+    await open({ navigation: { page: "plugins", plugin: "off" } });
     expect(selected()).toEqual(["Off One, Disabled"]);
     choose("Bad One");
     expect(selected()).toEqual(["Bad One, Quarantined"]);
-    change({ navigation: { page_detail: { page: "mods", id: "git" } } });
+    show({ navigation: { page: "plugins", plugin: "git" } });
+    await settle();
     expect(selected()).toEqual(["Git Tools, Running"]);
+  });
+
+  test("one of another machine says so, and is offered only what can be done from here", async () => {
+    const at = "00000000000000a2", far = { ...GIT, plugin: `git@${at}` };
+    const machine = (id: string, name: string) => ({ machine: id, name, state: "online", os: "Linux", arch: "arm64" });
+    await open({ plugins: seen(far), workspaces: { here: { ...machine("00000000000000a1", "Mac"), state: "here" }, machines: [machine(at, "Tower")], order: [], recent: [], docks: [], recipes: [] } });
+    for (const text of ["· Tower", "On Tower", "Can run any command on Tower"]) expect(said()).toContain(text);
+    expect([button("mod-reload"), button("mod-copy-path"), last(button("launch-tui"), "disabled")]).toEqual([undefined, undefined, true]);
+    press("action-fetch");
+    expect(of("plugin.action")).toEqual([{ type: "plugin.action", plugin: far.plugin, package: GIT.approved, action: "fetch" }]);
+    show({ desk: { session: `ses_7@${at}` } });
+    await settle();
+    expect(last(button("launch-tui"), "disabled")).toBe(false);
   });
 });
 
 describe("what can be done", () => {
   test("disabling, reverting and rejecting ask first; a refusal is said", async () => {
     await open();
-    for (const [name, id, request] of [["Git Tools", "mod-disable", { type: "mod_disable", id: "git" }], ["Git Tools", "mod-revert", { type: "mod_revert", id: "git" }], ["New Thing", "mod-reject", { type: "mod_disable", id: "new" }]] as const) {
+    for (const [name, id, request] of [
+      ["Git Tools", "mod-disable", { type: "plugin.disable", which: { plugin: "git" } }], ["Git Tools", "mod-revert", { type: "plugin.revert", plugin: "git", restore_data: false }],
+      ["Git Tools", "mod-revert-data", { type: "plugin.revert", plugin: "git", restore_data: true }], ["New Thing", "mod-reject", { type: "plugin.disable", which: { plugin: "new" } }],
+    ] as const) {
       choose(name);
-      rig.sent = [];
+      sent.length = 0;
       press(id);
       expect(view.question.is_open()).toBe(true);
       expect(named("ConfirmModal")[0].args[1]).toContain(name);
       expect(sent).toEqual([]);
-      answers[request.type] = () => ({ ok: false, error: "no mod directory to record" });
+      core.on(request.type, () => refuse("not_now", "It can't be put away."));
       confirm();
       await settle();
       expect(sent).toEqual([request]);
-      expect(toasts.at(-1)).toBe("no mod directory to record");
+      expect(toasts.at(-1)).toBe("It can't be put away.");
     }
+  });
+
+  test("a refusal goes by its code: what the user declined themselves is not said, whatever its words", async () => {
+    await open();
+    choose("Git Tools");
+    for (const [code, words] of [["declined", "Something went wrong."], ["busy", "You declined."]] as const) {
+      core.on("plugin.reload", () => refuse(code, words));
+      press("mod-reload");
+      await settle();
+    }
+    expect(toasts).toEqual(["You declined."]);
   });
 
   test("a yes is for the version it was asked of", async () => {
     await open();
     choose("Git Tools");
     press("mod-disable");
-    change({ atlas: { mods: { enabled: true, items: [{ ...GIT, hash: HASH("x") }] } } });
+    show({ plugins: seen({ ...GIT, package: HASH("x") }) });
+    await settle();
     confirm();
-    expect(of("mod_disable")).toEqual([]);
+    expect(of("plugin.disable")).toEqual([]);
     expect(toasts.at(-1)).toContain("changed meanwhile");
   });
 
   test("reload, refresh and the folder are commands of the core's", async () => {
-    await open();
+    await open({ desk: { left_tab: "plugins" } });
     choose("Git Tools");
-    rig.sent = [];
     for (const id of ["mod-reload", "mods-refresh", "mods-reload", "mods-folder"]) {
       press(id);
       await settle();
     }
-    expect(sent.filter((one) => !["mod_list", "atlas_overview"].includes(one.type))).toEqual([{ type: "mod_reload", id: "git" }, { type: "mod_check" }, { type: "mod_reload" }, { type: "open_workspace", path: FOLDER }]);
-    expect(of("mod_list")).toHaveLength(3); // each may have changed what the mods add
-    expect(views.ui.mods_open).toBe(false);
+    expect(changes()).toEqual([{ type: "plugin.reload", which: { plugin: "git" } }, { type: "plugin.check" }, { type: "plugin.reload", which: { all: true } }, { type: "workspace.open", path: FOLDER }, { type: "view.left_tab", tab: "sessions", keep_layout: true }]);
+    expect([pages(), ui().ide_open, ui().ide_tab]).toEqual([0, true, "explorer"]);
   });
 
   test("a card that does more than open its details has that as a button", async () => {
-    await open({ atlas: { mods: { enabled: true, items: [{ ...GIT, open: "action:fetch", open_label: "Runs its action: Fetch it all" }, OFF] } } });
+    await open({ plugins: seen({ ...GIT, open: "action:fetch" }, { ...OFF, open: "action:fetch" }, mod("plain", "Plain", { open: "details" })) });
+    choose("Git Tools");
+    expect(last(button("mod-open"), "tooltip")).toBe("Runs its action: Fetch it all");
+    core.on("plugin.open", () => ({ opened: "details", note: "It has not said what that does." }));
     press("mod-open");
-    expect(of("mod_open")).toEqual([{ type: "mod_open", mod_id: "git" }]);
-    choose("Off One");
-    expect(button("mod-open")).toBeUndefined();
+    await settle();
+    expect([changes(), toasts, pages()]).toEqual([[{ type: "plugin.open", plugin: "git" }], ["It has not said what that does."], 1]);
+    core.on("plugin.open", () => ({ opened: "page", tab: "tab_9" }));
+    press("mod-open");
+    await settle();
+    expect(pages()).toBe(0); // the page of its own is under this one
+    setUi({ mods_open: true });
+    for (const name of ["Off One", "Plain"]) {
+      choose(name);
+      expect([name, button("mod-open")]).toEqual([name, undefined]);
+    }
   });
 
   test("a button waits for its answer before it is pressed again", async () => {
     await open();
     choose("Git Tools");
-    let answer: any;
-    answers.mod_reload = () => new Promise((done) => (answer = done));
-    press("mod-reload");
-    press("mod-reload");
-    expect(of("mod_reload")).toHaveLength(1);
-    expect(last(button("mod-reload"), "loading")).toBe(true);
-    answer({ ok: true, data: { warning: "May not stay disabled after restart." } });
+    core.on("plugin.disable", () => LATER);
+    const loading = () => last(button("mod-disable"), "loading");
+    press("mod-disable");
+    confirm();
+    confirm();
     await settle();
-    expect(last(button("mod-reload"), "loading")).toBe(false);
-    expect(toasts.at(-1)).toBe("May not stay disabled after restart.");
+    expect([of("plugin.disable").length, loading()]).toEqual([1, true]);
+    core.finish(core.running("plugin.disable"), { warnings: ["May not stay disabled after restart."] });
+    await settle();
+    expect([loading(), toasts]).toEqual([false, ["May not stay disabled after restart."]]);
+  });
+
+  test("a command that nobody can tell about is said to be that, and is not sent again", async () => {
+    await open();
+    choose("Git Tools");
+    core.on("plugin.reload", () => LATER);
+    press("mod-reload");
+    await settle();
+    core.restart({ store: false });
+    link.cut();
+    await core.clock.pass(5000);
+    await settle();
+    expect([of("plugin.reload").length, last(button("mod-reload"), "loading"), toasts]).toEqual([1, false, ["It may have been done or not: look before you do it again."]]);
+  });
+
+  test("every button there is sends what the protocol has, and says nothing of its own that failed", async () => {
+    const pressed = new Set<string>();
+    const everything = [...ITEMS, { ...GIT, plugin: "opens", name: "Opens", open: "url:http://127.0.0.1:8787/" }];
+    for (const views of [{ plugins: seen(...everything) }, { plugins: seen(GIT), settings: { plugins_on: false } }, { plugins: seen(GIT), settings: { plugins_paused: true } }, { plugins: {} }]) {
+      await open(views);
+      for (const name of rows().length > 0 ? rows() : [""]) {
+        const ids = () => (setUi({ mods_open: true }), name && choose(name), draw().filter((one) => ["Button", "IconButton"].includes(one.component) && !last(one, "disabled")).map((one) => one.args[0]));
+        for (const id of ids()) {
+          ids();
+          press(id);
+          if (view.question.is_open()) (view.question.close(), confirm());
+          await settle(); // (the engine refuses a command that can't be, and that fails here)
+        }
+      }
+      expect(toasts.filter((text) => !/^(Asked|Press Return|Path copied)/.test(text))).toEqual([]);
+      for (const { type } of sent) pressed.add(type);
+    }
+    expect([...pressed].sort()).toEqual([
+      "atlas.overview", "plugin.action", "plugin.check", "plugin.disable", "plugin.open", "plugin.pause_all", "plugin.reload", "plugin.revert", "plugin.set_enabled", "review_mod", "shell.open", "terminal.send_text", "workspace.open",
+    ]);
   });
 });
 
@@ -335,16 +480,21 @@ describe("what a mod adds", () => {
     choose("Git Tools");
     press("action-fetch");
     press("action-extra");
-    expect(of("mod.action")).toEqual([{ type: "mod.action", mod_id: "git", action_id: "fetch" }, { type: "mod.action", mod_id: "git", action_id: "extra" }]);
+    await settle();
+    const run = { type: "plugin.action", plugin: "git", package: GIT.approved };
+    expect(changes()).toEqual([{ ...run, action: "fetch" }, { ...run, action: "extra" }]);
+    expect(toasts).toEqual(["Asked Git Tools: Fetch it all", "Asked Git Tools: Extra one"]);
   });
 
   test("its pane is live while it runs as approved", async () => {
     await open();
     choose("Git Tools");
     expect(named("ModSlot").map((one) => one.args)).toEqual([["mods-git-main", { mod: "git", pane: "main" }]]);
-    change({ mods: { items: [] } });
-    expect(named("ModSlot")).toEqual([]);
-    expect(said()).toContain("It is shown while the mod runs.");
+    for (const running of [[{ id: "git", hash: HASH("x") }], []]) {
+      runsNow(...running);
+      expect(named("ModSlot")).toEqual([]);
+      expect(said()).toContain("It is shown while the mod runs.");
+    }
   });
 
   test("a command pane is typed into a new shell, each word quoted, and the user presses Return", async () => {
@@ -353,54 +503,71 @@ describe("what a mod adds", () => {
     press("launch-tui");
     press("launch-tui");
     await settle();
-    expect(sent.slice(-2)).toEqual([{ type: "new_shell_tab", session: 7, cwd: "/w/app" }, { type: "send_text", tab_id: 41, text: "lazygit --path 'it'\\''s here'" }]);
-    expect(of("send_text")[0].text).not.toContain("\n");
-    expect(views.ui.mods_open).toBe(false);
+    expect(changes()).toEqual([{ type: "shell.open", session: "ses_7", folder: "/w/app" }, { type: "terminal.send_text", tab: "tab_41", text: "lazygit --path 'it'\\''s here'" }]); // and no `submit`
+    expect(ui().mods_open).toBe(false);
     expect(toasts.at(-1)).toContain("Press Return");
   });
 
   test("a word of a manifest stays one word of the shell", () => {
     for (const word of ["a b", "$(id)", "`id`", "a;b", "A=1", "~", "*", "it's", '"', "\\", ""]) {
-      const { stdout } = Bun.spawnSync(["/bin/sh", "-c", `printf '<%s>' ${model.commandLine({ command: word, args: [word] })}`]);
+      const { stdout } = Bun.spawnSync(["/bin/sh", "-c", `printf '<%s>' ${model.commandLine({ argv: [word, word] })}`]);
       expect(stdout.toString()).toBe(`<${word}><${word}>`);
     }
   });
 
-  test("nothing runs without a session, or of a mod that does not run", async () => {
-    await open({ sessions: { current: 0 } });
-    choose("Git Tools");
-    expect(last(button("launch-tui"), "disabled")).toBe(true);
-    change({ sessions: { current: 7 }, atlas: { mods: { enabled: true, items: [{ ...GIT, hold: "disabled", status: "disabled" }] } } });
-    expect(["action-fetch", "launch-tui"].map((id) => last(button(id), "disabled"))).toEqual([true, true]);
+  test("a word that a terminal would take for a key, as Return is one, is never typed", async () => {
+    for (const key of ["\n", "\r", "\x03", "\x1b", "\x7f", "\x9b"]) expect(model.commandLine({ argv: ["echo", `a${key}b`] })).toBe("");
+    const pane = (id: string, argv?: string[]) => ({ id, title: id, kind: "terminal", argv }) as const;
+    await open({ plugins: seen({ ...GIT, adds: { ...ADDS, panes: [pane("keys", ["echo", "\x03rm x\n"]), pane("none")] } }) });
+    expect(["launch-keys", "launch-none"].map((id) => last(button(id), "disabled"))).toEqual([true, true]);
+    for (const text of ["Its command has a character that a terminal takes for a key", "It names no command"]) expect(said()).toContain(text);
   });
 
-  test("its links and events are listed", async () => {
+  test("nothing runs without a session, or of a mod that does not run", async () => {
+    await open({ desk: { session: undefined } });
+    choose("Git Tools");
+    expect(last(button("launch-tui"), "disabled")).toBe(true);
+    for (const state of ["disabled", "quarantined", "broken", "paused", "approved"] as const) {
+      show({ desk: { session: "ses_7" }, plugins: seen({ ...GIT, state }) });
+      await settle();
+      expect([state, ...["action-fetch", "launch-tui"].map((id) => last(button(id), "disabled"))]).toEqual([state, true, true]);
+    }
+  });
+
+  test("its links, events and services are listed", async () => {
     await open();
     choose("Git Tools");
-    for (const text of ["[0-9a-f]{40}", "Opens its pane tui", "/pull/", "Runs its action fetch", "tab.*"]) expect(said()).toContain(text);
+    for (const text of ["[0-9a-f]{40}", "Opens its pane tui", "/pull/", "Runs its action fetch", "tab.*", "Watcher"]) expect(said()).toContain(text);
+  });
+
+  test("nothing, and what the core did not say, are two things", async () => {
+    await open({ plugins: seen(mod("a", "Adds nothing"), mod("b", "Unknown", { adds: undefined })) });
+    choose("Adds nothing");
+    expect(said()).toContain("Nothing that its plugin.toml or its worker names.");
+    choose("Unknown");
+    expect(said()).toContain("Deckhand did not say.");
   });
 });
 
 describe("the keyboard", () => {
   const key = (keystroke: string) => draw().flatMap((one) => one.calls).filter((call) => call.name === "on_key_down").forEach((call) => call.args[0]({ keystroke }, cx));
 
-  for (const [who, slices] of [["the core", { navigation: { left_tab: "mods" } }], ["a panel", { ui: { mods_open: true } }]] as const) {
-    test(`goes to the search when ${who} opens the page, and once`, async () => {
-      start(Mods);
-      await settle();
-      expect(focused).toBeUndefined();
-      change(slices);
+  test("goes to the search when the core or a panel opens the page, and once", async () => {
+    for (const [who, opens] of [["the core", () => show({ desk: { left_tab: "plugins" } })], ["a panel", () => setUi({ mods_open: true })]] as const) {
+      await start();
+      expect([who, focused]).toEqual([who, undefined]);
+      opens();
       await settle();
       expect(focused).toBe(view.search);
       rig.focused = "a filter";
-      change({ atlas: { mods: { enabled: true, items: [{ ...GIT, hash: HASH("x") }] } } });
+      show({ plugins: seen({ ...GIT, package: HASH("x") }) });
       await settle();
       expect(focused).toBe("a filter");
-    });
-  }
+    }
+  });
 
   test("goes to the page itself while there is no search, which is where its keys are heard", async () => {
-    await open({ atlas: { mods: { enabled: true, items: [] } }, mods: { items: [] } });
+    await open({ plugins: {} });
     expect(focused).toBe(view.keys);
     const [heard] = draw().filter((one) => one.calls.some((call) => call.name === "on_key_down"));
     expect(all({ drawn: heard }).filter((one) => last(one, "track_focus") === view.keys)).toHaveLength(1);
@@ -408,173 +575,161 @@ describe("the keyboard", () => {
 
   test("goes to it again the next time, and not to one that was closed at once", async () => {
     await open();
-    change({ ui: { mods_open: false } });
+    setUi({ mods_open: false });
     rig.focused = "the terminal";
-    change({ ui: { mods_open: true } });
-    change({ ui: { mods_open: false } });
+    setUi({ mods_open: true });
+    draw();
+    setUi({ mods_open: false });
     await settle();
     expect(focused).toBe("the terminal");
-    change({ ui: { mods_open: true } });
+    setUi({ mods_open: true });
     await settle();
     expect(focused).toBe(view.search);
   });
 
   test("Escape closes the page whoever opened it, but not under a question", async () => {
-    await open({ navigation: { left_tab: "mods" } });
+    await open({ desk: { left_tab: "plugins" } });
+    setUi({ mods_open: true });
     choose("Git Tools");
     press("mod-disable");
     key("escape");
-    expect(views.ui.mods_open).toBe(true);
+    expect(ui().mods_open).toBe(true);
     view.question.close();
     key("a");
-    expect(views.ui.mods_open).toBe(true);
+    expect(ui().mods_open).toBe(true);
     key("escape");
-    expect(views.ui.mods_open).toBe(false);
-    expect(of("set_left_tab")).toEqual([{ type: "set_left_tab", tab: "sessions", keep_layout: true }]);
+    await settle();
+    expect([ui().mods_open, of("view.left_tab").length, pages()]).toEqual([false, 1, 0]);
   });
 });
 
 describe("the window goes on to something else", () => {
   /** What each does to the store. */
-  const ELSEWHERE: Record<string, any> = {
-    "Show Jobs": { navigation: { left_tab: "jobs" } },
-    "All Jobs": { navigation: { left_tab: "all_jobs" } },
-    Services: { navigation: { left_tab: "services" } },
-    "Toggle Atlas": { atlas: { open: true } },
-    "a page of Atlas's": { navigation: { focus_widget: "atlas", focus_target: "inbox" } },
-    "a new job": { navigation: { focus_widget: "jobs", focus_target: "new" } },
-    "a part of Settings": { navigation: { focus_widget: "settings_tools" } },
-    "Settings, by a panel": { ui: { settings_open: true } },
-    "Jobs, by a panel": { ui: { jobs_open: true } },
-    "Atlas, by a panel": { ui: { atlas_open: true } },
+  const ELSEWHERE: Record<string, () => void> = {
+    "Show Jobs": () => show({ desk: { left_tab: "jobs" } }),
+    "All Jobs": () => show({ desk: { left_tab: "all_jobs" } }),
+    Services: () => show({ desk: { left_tab: "services" } }),
+    "Toggle Atlas": () => show({ desk: { atlas_open: true } }),
+    "a page of Atlas's": () => show({ navigation: { focus: "atlas:inbox" } }),
+    "a new job": () => show({ navigation: { focus: "jobs:new" } }),
+    "a part of Settings": () => show({ navigation: { focus: "settings_tools" } }),
+    "Settings, by a panel": () => setUi({ settings_open: true }),
+    "Jobs, by a panel": () => setUi({ jobs_open: true }),
+    "Atlas, by a panel": () => setUi({ atlas_open: true }),
   };
-  for (const [name, slices] of Object.entries(ELSEWHERE)) {
-    test(`${name} closes a page that a panel opened, and its question`, async () => {
+  test("another page closes one that a panel opened, and its question", async () => {
+    for (const [name, goes] of Object.entries(ELSEWHERE)) {
       await open();
       choose("Git Tools");
       press("mod-disable");
       const over = new State("OverlayState", []); // what was opened there
       over.open();
-      change(slices);
-      expect([view.question.is_open(), over.is_open()]).toEqual([false, true]);
+      goes();
       await settle();
-      expect(views.ui.mods_open).toBe(false);
+      expect([name, view.question.is_open(), over.is_open()]).toEqual([name, false, true]);
+      expect(ui().mods_open).toBe(false);
       expect(shown).toHaveLength(1);
       // and it can be opened over that again
-      change({ ui: { mods_open: true } });
+      setUi({ mods_open: true });
       await settle();
-      expect(named("WorkspacePage")).toHaveLength(1);
-      expect(views.ui.mods_open).toBe(true);
-    });
-  }
+      expect([pages(), ui().mods_open]).toEqual([1, true]);
+    }
+  });
 
   test("the core's own column going back to the sessions closes it too", async () => {
-    await open({ navigation: { left_tab: "mods" } });
-    change({ navigation: { left_tab: "sessions" } });
+    await open({ desk: { left_tab: "plugins" } });
+    show({ desk: { left_tab: "sessions" } });
     await settle();
-    expect(named("WorkspacePage")).toEqual([]);
+    expect(pages()).toBe(0);
   });
 
   test("a page that the core opened stays the core's, without its question", async () => {
-    await open({ ui: {}, navigation: { left_tab: "mods" } });
+    await open({ desk: { left_tab: "plugins" } });
     choose("Git Tools");
     press("mod-disable");
-    change({ atlas: { open: true } });
+    show({ desk: { atlas_open: true } });
     await settle();
-    expect(view.question.is_open()).toBe(false);
-    expect(of("set_left_tab")).toEqual([]);
+    expect([view.question.is_open(), of("view.left_tab")]).toEqual([false, []]);
   });
 
   test("what is no other page leaves it open", async () => {
-    await open({ atlas: { open: true }, ui: { mods_open: true, jobs_open: true } });
+    await start({ desk: { atlas_open: true } });
+    setUi({ jobs_open: true });
+    setUi({ mods_open: true });
     choose("Git Tools");
     press("mod-disable");
-    for (const slices of [{ navigation: { left_tab: "mods" } }, { navigation: { focus_widget: "palette" } }, { atlas: { open: false } }, { ui: { jobs_open: false } }, { sessions: { current: 9 } }]) change(slices);
-    await settle();
-    expect([views.ui.mods_open, view.question.is_open()]).toEqual([true, true]);
+    for (const goes of [() => show({ desk: { left_tab: "plugins" } }), () => show({ navigation: { focus: "palette" } }), () => show({ desk: { atlas_open: false } }), () => setUi({ jobs_open: false }), () => show({ desk: { session: "ses_9" } })]) {
+      goes();
+      await settle();
+      expect([ui().mods_open, view.question.is_open()]).toEqual([true, true]);
+    }
   });
 });
 
 describe("answers that come late", () => {
+  const overview = (plugins_folder: string) => ({ proposals: 0, drafts: 0, plugins_waiting: 0, jobs_unread: 0, memory_indexing: false, memory_texts: 0, memory_bytes: 0, asks_again: false, plugins_folder });
+
   test("draw the page they are for, though a hook of the store opened it", async () => {
-    const waiting: any = {};
-    for (const type of ["mod_list", "atlas_overview"]) answers[type] = () => new Promise((done) => (waiting[type] = done));
-    start(Mods);
-    await settle();
-    change({ navigation: { left_tab: "mods" } });
+    await start({ plugins: undefined });
+    for (const type of ["plugin.list", "atlas.overview"] as const) core.on(type, () => LATER);
+    show({ desk: { left_tab: "plugins" } });
     await settle();
     const has = (id: string) => shown.some((one) => one.args[0] === id);
     expect([has("mods-page"), has("mods-folder")]).toEqual([true, false]);
-    waiting.mod_list({ ok: false, error: "it is busy" });
-    waiting.atlas_overview({ ok: true, data: { paths: { mods_dir: FOLDER } } });
+    core.finish(core.running("plugin.list"), refuse("busy", "It is busy."));
+    core.finish(core.running("atlas.overview"), overview(FOLDER));
     await settle(); // and nothing here draws it, nor does the store change
-    expect(has("mods-folder")).toBe(true);
-    expect(shown.some((one) => one.args[1] === "Could not read the mods: it is busy")).toBe(true);
+    expect([has("mods-folder"), has("The mods could not be read")]).toEqual([true, true]);
   });
 
-  /** `mod_list` is answered by hand, in any order. */
-  const byHand = () => {
-    const waiting: ((mods: any[]) => Promise<void>)[] = [];
-    answers.mod_list = () => new Promise((done) => waiting.push((mods) => (done({ ok: true, data: { mods } }), settle())));
-    return waiting;
-  };
-  const adds = (label: string) => [{ ...GIT, contributes: { ...ADDS, actions: [{ id: "fetch", label }] } }];
-
-  test("an older list never takes the place of a newer one", async () => {
-    const waiting = byHand();
-    await open({ mods: { items: [] } });
-    choose("Git Tools");
-    view.read();
-    await waiting[1](adds("Newer"));
-    await waiting[0](adds("Older"));
-    expect(said()).toContain("Newer");
-    expect(said()).not.toContain("Older");
+  test("an older answer never takes the place of a newer one, nor one of an earlier visit", async () => {
+    await start();
+    core.on("atlas.overview", () => LATER);
+    const visit = async (opened: boolean) => (setUi({ mods_open: opened }), await settle());
+    await visit(true);
+    await visit(false);
+    await visit(true);
+    offline();
+    offline("connected"); // read again, on the same visit
+    await settle();
+    const [earlier, older, newer] = core.runningAll("atlas.overview");
+    core.finish(earlier, overview("/earlier"));
+    await settle();
+    expect(button("mods-folder")).toBeUndefined();
+    core.finish(newer, overview("/newer"));
+    core.finish(older, overview("/older"));
+    await settle();
+    expect(said()).toContain("/newer/");
+    expect(said()).not.toContain("/older/");
   });
 
-  test("one of an earlier visit is dropped", async () => {
-    const waiting = byHand();
-    await open({ mods: { items: [] } });
-    change({ ui: { mods_open: false } });
-    change({ ui: { mods_open: true } });
-    await settle();
-    expect(waiting).toHaveLength(2);
-    await waiting[0](adds("older"));
-    expect(view.adds).toBeNull();
-    change({ ui: { mods_open: false } });
-    await waiting[1](adds("older")); // while it is closed
-    expect(view.adds).toBeNull();
-    change({ ui: { mods_open: true } });
-    await settle();
-    await waiting[2](adds("newer"));
+  test("one of an earlier visit does not close the page, nor take its keyboard", async () => {
+    await open();
     choose("Git Tools");
-    expect(said()).toContain("newer");
-  });
-
-  test("what was said of another version is not shown for this one", async () => {
-    const waiting = byHand();
-    await open({ mods: { items: [] } });
-    choose("Git Tools");
-    await waiting[0](adds("of the old version"));
-    change({ atlas: { mods: { enabled: true, items: [{ ...GIT, hash: HASH("x"), approved_hash: HASH("x") }] } } });
-    expect(said()).not.toContain("of the old version");
+    core.on("workspace.open", () => LATER);
+    press("mods-folder");
     await settle();
-    expect(waiting).toHaveLength(2); // the new version was asked about
-    await waiting[1]([{ ...GIT, hash: HASH("x"), approved_hash: HASH("x"), contributes: { ...ADDS, actions: [{ id: "fetch", label: "of the new version" }] } }]);
-    expect(said()).toContain("of the new version");
+    setUi({ mods_open: false });
+    setUi({ mods_open: true });
+    await settle();
+    rig.focused = "a filter";
+    core.finish(core.running("workspace.open"), { session: "ses_8" });
+    await settle();
+    expect([pages(), ui().ide_open, focused]).toEqual([1, undefined, "a filter"]);
   });
 
   test("a shell that opened after the page was closed and opened again gets its command, and leaves the page", async () => {
     await open();
     choose("Git Tools");
-    let opened: any;
-    answers.new_shell_tab = () => new Promise((done) => (opened = done));
+    core.on("shell.open", () => LATER);
     press("launch-tui");
     choose("Bad One");
-    change({ ui: { mods_open: false } });
-    change({ ui: { mods_open: true } });
-    opened({ ok: true, created_id: 41 });
     await settle();
-    expect(of("send_text")).toHaveLength(1);
-    expect(views.ui.mods_open).toBe(true);
+    setUi({ mods_open: false });
+    setUi({ mods_open: true });
+    core.finish(core.running("shell.open"), { tab: "tab_41", session: "ses_7" });
+    await settle();
+    expect(of("terminal.send_text")).toHaveLength(1);
+    expect(ui().mods_open).toBe(true);
   });
 });

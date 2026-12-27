@@ -62,7 +62,9 @@ fn it_goes_on_and_is_told_the_answer_when_its_turn_is_over() {
     assert_eq!(asks(&mut team, "database", "Which one?"), rev);
     team.agent("action_item.set", other).unwrap();
     assert!(rev_of(&mut team, "database") > rev);
-    assert_eq!(code(team.user("action_item.answer", answer("database", rev, json!({ "text": "Late", "changes": 2 })))), ErrorCode::Stale);
+    for late in [json!({ "text": "Late", "changes": 2 }), json!({ "text": "Late" })] {
+        assert_eq!(code(team.user("action_item.answer", answer("database", rev, late))), ErrorCode::Stale, "it was for the old one");
+    }
     team.agent("action_item.withdraw", json!({ "item": "database" })).unwrap();
     let rev = rev_of(&mut team, "database");
     assert_eq!((seen(&team.shown()), code(team.user("action_item.answer", answer("database", rev, json!({ "text": "Late" }))))), (vec![], ErrorCode::Stale));

@@ -1,0 +1,734 @@
+//! Service approval, persisted `Kept` records, `service.save` and `service.list` handlers, and the `services` view.
+//!
+//! Approval binds the exact bytes of `service.toml` together with the resolved executable path (`program`).
+//! Unreadable or tampered rows stay in `Kept`'s `unread` set and fail closed without crashing `check()`.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
+
+use deckhand_protocol::{
+    authority::{Is, Target, Verdict, decide},
+    caller::{Caller, Placement},
+    command::{
+        CommandName,
+        automation::{ServiceHealth, ServiceList, ServiceListReply, ServiceReply, ServiceRow, ServiceSave, ServiceStatus, ServiceText},
+        library::LedgerKind,
+    },
+    error::{ErrorCode, Refusal},
+    id::{PluginId, ServiceId},
+    policy::Reach,
+    table::Table,
+    text::{Line, Sha256, Text, Wall},
+    view::{AttentionRow, AttentionView, Mark},
+};
+use serde::{Deserialize, Serialize};
+use sha2::Digest as _;
+
+use crate::{
+    engine::{
+        Cx, Outcome, Step,
+        command::Handle,
+        io::{Effect, Outside, Pool, Work, files::Last},
+        on,
+        tokens::Given,
+    },
+    launch, ledger,
+    model::{
+        Model,
+        place::{Place, Words},
+        rows::Unread,
+    },
+    views::See,
+};
+
+use super::{
+    News, Services,
+    spec::{self, CommandLine, ParsedSpec, PortConflict, SERVICES_MAX, Secrets, SpecRead},
+};
+
+/// Who owns a service. Leaves room for future project-owned services without breaking stored rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Owner {
+    User,
+    Plugin { plugin: PluginId },
+}
+
+/// The approved spec text pinned together with its resolved executable path and SHA-256 digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "StoredApproved", into = "StoredApproved")]
+pub struct Approved {
+    toml: Arc<str>,
+    program: Place,
+    hash: Sha256,
+    approved_at: Wall,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredApproved {
+    toml: String,
+    program: Place,
+    hash: Sha256,
+    approved_at: Wall,
+}
+
+impl From<Approved> for StoredApproved {
+    fn from(it: Approved) -> Self {
+        Self { toml: it.toml.to_string(), program: it.program, hash: it.hash, approved_at: it.approved_at }
+    }
+}
+
+impl TryFrom<StoredApproved> for Approved {
+    type Error = &'static str;
+    fn try_from(stored: StoredApproved) -> Result<Self, Self::Error> {
+        // Reject tampered hashes or specs written by a newer core so `Kept` keeps them unread and fails closed.
+        if spec_hash(&stored.toml, &stored.program) != stored.hash {
+            return Err("service approval hash does not match its spec and resolved program");
+        }
+        spec::parse(&stored.toml).map_err(|_| "service spec cannot be parsed by this version of Deckhand")?;
+        Ok(Self { toml: Arc::from(stored.toml), program: stored.program, hash: stored.hash, approved_at: stored.approved_at })
+    }
+}
+
+impl Approved {
+    pub fn new(toml: Arc<str>, program: Place, approved_at: Wall) -> Result<Self, Refusal> {
+        spec::parse(&toml)?;
+        let hash = spec_hash(&toml, &program);
+        Ok(Self { toml, program, hash, approved_at })
+    }
+
+    pub fn toml(&self) -> &str {
+        &self.toml
+    }
+
+    pub fn program(&self) -> &Place {
+        &self.program
+    }
+
+    pub fn hash(&self) -> Sha256 {
+        self.hash
+    }
+
+    pub fn approved_at(&self) -> Wall {
+        self.approved_at
+    }
+
+    /// True iff `disk_toml` hashed with this approval's pinned program equals the approved digest.
+    pub fn matches_disk(&self, disk_toml: &str) -> bool {
+        spec_hash(disk_toml, &self.program) == self.hash
+    }
+}
+
+/// One durable service record in `Kept<ServiceId, Record>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "StoredRecord", into = "StoredRecord")]
+pub struct Record {
+    pub owner: Owner,
+    pub slug: String,
+    pub approved: Approved,
+    pub placement: Placement,
+    pub stopped_by_user: bool,
+    pub restarts: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredRecord {
+    owner: Owner,
+    slug: String,
+    approved: Approved,
+    #[serde(default = "default_placement")]
+    placement: Placement,
+    #[serde(default)]
+    stopped_by_user: bool,
+    #[serde(default)]
+    restarts: u32,
+}
+
+fn default_placement() -> Placement {
+    Placement::Host
+}
+
+impl From<Record> for StoredRecord {
+    fn from(it: Record) -> Self {
+        Self { owner: it.owner, slug: it.slug, approved: it.approved, placement: it.placement, stopped_by_user: it.stopped_by_user, restarts: it.restarts }
+    }
+}
+
+impl TryFrom<StoredRecord> for Record {
+    type Error = &'static str;
+    fn try_from(stored: StoredRecord) -> Result<Self, Self::Error> {
+        if !spec::slug_ok(&stored.slug) {
+            return Err("invalid service slug");
+        }
+        if matches!(&stored.owner, Owner::Plugin { plugin } if plugin.machine.is_some()) {
+            return Err("plugin owner must be local");
+        }
+        Ok(Self { owner: stored.owner, slug: stored.slug, approved: stored.approved, placement: stored.placement, stopped_by_user: stored.stopped_by_user, restarts: stored.restarts })
+    }
+}
+
+impl Record {
+    /// Parses the approved spec. Guaranteed valid by `Approved`'s constructor and deserialize check.
+    pub fn spec(&self) -> ParsedSpec {
+        spec::parse(self.approved.toml()).expect("approved spec is always valid")
+    }
+
+    /// Canonical `ServiceId` derived from `owner` and `slug`.
+    pub fn service_id(&self) -> ServiceId {
+        match &self.owner {
+            Owner::User => spec::user_id(&self.slug).expect("valid user slug"),
+            Owner::Plugin { plugin } => spec::plugin_id(plugin, &self.slug).expect("valid plugin slug"),
+        }
+    }
+}
+
+/// Live disk observation for a user service's `service.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Observed {
+    pub changed: bool,
+    pub file: Option<Arc<str>>,
+    pub note: Option<Words>,
+}
+
+/// Domain-separated, length-prefixed SHA-256 over the exact spec text and resolved executable path.
+///
+/// Format: `"deckhand-service-v1\0" || len(toml) || ":" || toml || "\0argv0\0" || program`.
+pub fn spec_hash(toml: &str, program: &Place) -> Sha256 {
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"deckhand-service-v1\0");
+    hasher.update(toml.len().to_string().as_bytes());
+    hasher.update(b":");
+    hasher.update(toml.as_bytes());
+    hasher.update(b"\0argv0\0");
+    hasher.update(program.told().as_str().as_bytes());
+    Sha256(hasher.finalize().into())
+}
+
+/// First 8 bytes of a `Sha256` as a big-endian `u64` (for S2's compact supervisor state machine).
+pub fn hash_short(hash: &Sha256) -> u64 {
+    u64::from_be_bytes(hash.0[..8].try_into().expect("32 bytes"))
+}
+
+// ---- invariants and queries
+
+/// Checks every readable service's invariants without crashing when `Kept` holds unread rows from a newer core.
+pub fn check(model: &Model) {
+    let services = &model[Services].services;
+    assert!(services.len() <= SERVICES_MAX, "more readable services than SERVICES_MAX");
+    let mut seen_ports: BTreeMap<u16, ServiceId> = BTreeMap::new();
+    for (id, rec) in services.iter() {
+        assert_eq!(rec.service_id(), *id, "service key {id} does not match owner/slug");
+        assert!(spec::slug_ok(&rec.slug), "service {id} has an invalid slug");
+        assert_eq!(spec_hash(rec.approved.toml(), rec.approved.program()), rec.approved.hash(), "service {id} approved hash mismatch");
+        let parsed = spec::parse(rec.approved.toml()).expect("approved spec must parse");
+        for port in parsed.ports {
+            if let Some(other) = seen_ports.insert(port, id.clone()) {
+                panic!("port {port} is declared by both {other} and {id}");
+            }
+        }
+    }
+    for (id, _) in model[Services].observed.iter() {
+        assert!(services.get(id).is_some(), "observed state for unknown service {id}");
+    }
+}
+
+/// Total services known in the store, including unread rows from a newer core.
+pub fn total_count(model: &Model) -> usize {
+    let services = &model[Services].services;
+    services.len() + services.unread().count() + usize::from(services.has_unread_key())
+}
+
+/// Looks up a service by id, distinguishing missing (`Ok(None)`) from unreadable (`Err(CoreOutdated)`).
+pub fn lookup<'a>(model: &'a Model, id: &ServiceId) -> Result<Option<&'a Record>, Refusal> {
+    match model[Services].services.find(id) {
+        None => Ok(None),
+        Some(Ok(rec)) => Ok(Some(rec)),
+        Some(Err(Unread)) => Err(core_outdated(id)),
+    }
+}
+
+/// Checks whether any other saved service (stopped included) already declares any port in `ports`.
+pub fn port_conflict(model: &Model, exclude: Option<&ServiceId>, ports: &[u16]) -> Option<PortConflict> {
+    if ports.is_empty() {
+        return None;
+    }
+    let others: Vec<(ServiceId, Line, Vec<u16>)> = model[Services]
+        .services
+        .iter()
+        .filter(|(id, _)| exclude != Some(*id))
+        .map(|(id, rec)| {
+            let parsed = rec.spec();
+            let secrets = Secrets::from_pass_env(model, &parsed.pass_env);
+            (id.clone(), secrets.line(parsed.name.as_str()), parsed.ports)
+        })
+        .collect();
+    spec::port_conflict(ports, others.iter().map(|(id, name, p)| (id.clone(), name.clone(), p.as_slice())))
+}
+
+/// All ports currently reserved across all readable saved services (stopped included).
+pub fn reserved_ports(model: &Model) -> BTreeMap<u16, ServiceId> {
+    let mut out = BTreeMap::new();
+    for (id, rec) in model[Services].services.iter() {
+        for port in rec.spec().ports {
+            out.insert(port, id.clone());
+        }
+    }
+    out
+}
+
+/// Updates live disk observation for a user service after a worker reads its `service.toml`.
+pub fn record_disk_look(cx: &mut Cx<'_>, id: &ServiceId, read: SpecRead) {
+    let Some(rec) = cx.model[Services].services.get(id) else {
+        return;
+    };
+    let was_changed = cx.model[Services].observed.get(id).is_some_and(|obs| obs.changed);
+    let next = match read {
+        SpecRead::Ok(text) if rec.approved.matches_disk(&text) => None,
+        SpecRead::Ok(text) => Some(Observed { changed: true, file: Some(text), note: None }),
+        SpecRead::Missing => Some(Observed { changed: true, file: None, note: Some(Words::new("service.toml is missing.")) }),
+        SpecRead::Refused(why) => Some(Observed { changed: true, file: None, note: Some(why) }),
+    };
+    let is_changed = next.is_some();
+    match next {
+        Some(obs) => {
+            cx.model[Services].observed.insert(id.clone(), obs);
+        }
+        None => {
+            cx.model[Services].observed.remove(id);
+        }
+    }
+    if was_changed != is_changed {
+        cx.tell(News::Changed { service: id.clone(), changed: is_changed });
+    }
+}
+
+/// Seam for W4-I (`plugins`) to approve/update a plugin-owned service with exact bytes and resolved program.
+pub fn approve_plugin_service(cx: &mut Cx<'_>, plugin: PluginId, slug: &str, toml: Arc<str>, program: Place) -> Result<ServiceId, Refusal> {
+    let id = spec::plugin_id(&plugin, slug).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Invalid plugin service slug."))?;
+    let parsed = spec::parse(&toml)?;
+    let existing = lookup(cx.model, &id)?;
+    if existing.is_none() && total_count(cx.model) >= SERVICES_MAX {
+        return Err(Refusal::new(ErrorCode::NoRoom, format!("At most {SERVICES_MAX} services.")));
+    }
+    if let Some(conflict) = port_conflict(cx.model, Some(&id), &parsed.ports) {
+        return Err(port_conflict_refusal(&conflict));
+    }
+    let approved = Approved::new(toml, program, cx.now().wall)?;
+    let fresh = existing.is_none();
+    let (stopped_by_user, restarts) = existing.map_or((false, 0), |rec| (rec.stopped_by_user, rec.restarts));
+    let record = Record { owner: Owner::Plugin { plugin }, slug: slug.to_owned(), approved, placement: Placement::Host, stopped_by_user, restarts };
+    let hash = record.approved.hash();
+    cx.model[Services].services.insert(id.clone(), record);
+    cx.model[Services].observed.remove(&id);
+    cx.tell(News::Saved { service: id.clone(), hash, fresh });
+    Ok(id)
+}
+
+// ---- view and rows
+
+/// Builds the `services` view table for callers permitted to list services.
+pub fn view(see: &See<'_>) -> Option<Table<ServiceId, ServiceRow>> {
+    if !can_see_services(see) {
+        return None;
+    }
+    let rows = see.model[Services].services.iter().map(|(id, rec)| (id.clone(), row_for(see, id, rec))).collect();
+    Some(Table(rows))
+}
+
+/// Adds changed services needing user review to the attention view.
+pub fn in_attention(see: &See<'_>, into: &mut AttentionView) {
+    if !can_see_services(see) {
+        return;
+    }
+    for (id, rec) in see.model[Services].services.iter() {
+        let Some(obs) = see.model[Services].observed.get(id).filter(|obs| obs.changed) else {
+            continue;
+        };
+        let parsed = rec.spec();
+        let secrets = Secrets::from_pass_env(see.model, &parsed.pass_env);
+        let name = secrets.line(parsed.name.as_str());
+        let title = match &obs.note {
+            Some(note) => see.line(&Words::new(&secrets.hide(&format!("{}: {}", name.as_str(), note.told())))),
+            None => Line::cleaned(&format!("{}: changed, review before starting", name.as_str())),
+        };
+        into.rows.push(AttentionRow { mark: Mark::Question, unseen: true, title, at: rec.approved.approved_at(), ask: None, session: None, tab: None, job: None, service: Some(id.clone()) });
+    }
+}
+
+fn can_see_services(see: &See<'_>) -> bool {
+    decide(see.who.asker(&Given(see.model)), CommandName::ServiceList, &Target::new(Reach::AllLocal, Is::Deckhand)) == Verdict::Allow
+}
+
+pub fn row_for(see: &See<'_>, id: &ServiceId, rec: &Record) -> ServiceRow {
+    let parsed = rec.spec();
+    let secrets = Secrets::from_pass_env(see.model, &parsed.pass_env);
+    let obs = see.model[Services].observed.get(id);
+    let changed = obs.is_some_and(|it| it.changed);
+    let status = if changed { ServiceStatus::WaitingForReview } else { ServiceStatus::Stopped };
+    let health = if parsed.health_port.is_some() { ServiceHealth::Unknown } else { ServiceHealth::None };
+    let name = secrets.line(parsed.name.as_str());
+    let description = parsed.description.as_ref().map(|d| see.line(&Words::new(&secrets.hide(d.as_str()))));
+    let note = obs.and_then(|it| it.note.as_ref()).map(|words| see.line(&Words::new(&secrets.hide(words.told())))).or_else(|| changed.then(|| Line::cleaned("changed: review")));
+    let ports = (!parsed.ports.is_empty()).then_some(parsed.ports);
+    let plugin = match &rec.owner {
+        Owner::Plugin { plugin } => Some(plugin.clone()),
+        Owner::User => None,
+    };
+    ServiceRow {
+        service: id.clone(),
+        name,
+        status,
+        health,
+        restarts: rec.restarts,
+        stopped_by_user: rec.stopped_by_user,
+        changed,
+        start: parsed.start,
+        restart: parsed.restart,
+        hash: rec.approved.hash(),
+        placement: rec.placement,
+        description,
+        ports,
+        since: None,
+        pid: None,
+        last_exit: None,
+        exit: None,
+        note,
+        open: parsed.open,
+        plugin,
+        every_interface: None,
+    }
+}
+
+fn text_for(see: &See<'_>, rec: &Record, obs: Option<&Observed>) -> Option<ServiceText> {
+    // Browsers can never save a service spec, so they do not receive `ServiceText`.
+    if matches!(see.who, Caller::UserInBrowser { .. }) {
+        return None;
+    }
+    let approved = Text::new(rec.approved.toml()).ok()?;
+    let file = obs.filter(|it| it.changed).and_then(|it| it.file.as_deref()).and_then(|s| Text::new(s).ok());
+    Some(ServiceText { approved, program: see.host(rec.approved.program()), file })
+}
+
+// ---- service.list
+
+impl Handle<Services> for ServiceList {
+    fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
+        Ok(Target::new(Reach::AllLocal, Is::Deckhand))
+    }
+
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<ServiceListReply> {
+        let Some(id) = self.service else {
+            let see = cx.see();
+            let services = cx.model[Services].services.iter().map(|(id, rec)| row_for(&see, id, rec)).collect();
+            return Ok(ServiceListReply { services, text: None }.into());
+        };
+        let rec = lookup(cx.model, &id)?.ok_or_else(|| not_found(&id))?;
+        match &rec.owner {
+            Owner::User => {
+                let work = ReadSpecWork { data: cx.model.engine.data().clone(), slug: rec.slug.clone() };
+                cx.wait(on::work(work), AfterListRead { service: id })
+            }
+            Owner::Plugin { .. } => {
+                let see = cx.see();
+                let obs = cx.model[Services].observed.get(&id);
+                let row = row_for(&see, &id, rec);
+                let text = text_for(&see, rec, obs);
+                Ok(ServiceListReply { services: vec![row], text }.into())
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct ReadSpecWork {
+    data: Place,
+    slug: String,
+}
+
+impl Work for ReadSpecWork {
+    type Made = SpecRead;
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Looks;
+    const AT_MOST: Duration = Duration::from_secs(10);
+
+    fn work(self, outside: &mut dyn Outside) -> Result<SpecRead, Refusal> {
+        Ok(spec::read_spec_file(outside.files(), &self.data, &self.slug))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct AfterListRead {
+    service: ServiceId,
+}
+
+impl Step for AfterListRead {
+    type Came = SpecRead;
+    type Reply = ServiceListReply;
+
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<SpecRead, Refusal>) -> Outcome<ServiceListReply> {
+        let read = came?;
+        if lookup(cx.model, &self.service)?.is_none() {
+            return Err(not_found(&self.service));
+        }
+        record_disk_look(cx, &self.service, read);
+        let rec = lookup(cx.model, &self.service)?.ok_or_else(|| not_found(&self.service))?;
+        let see = cx.see();
+        let obs = cx.model[Services].observed.get(&self.service);
+        let row = row_for(&see, &self.service, rec);
+        let text = text_for(&see, rec, obs);
+        Ok(ServiceListReply { services: vec![row], text }.into())
+    }
+}
+
+// ---- service.save
+
+impl Handle<Services> for ServiceSave {
+    fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
+        Ok(Target::new(Reach::AllLocal, Is::Deckhand))
+    }
+
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<ServiceReply> {
+        let parsed = spec::parse(self.toml.as_str())?;
+        let target_slug = validate_save_target(cx.model, self.service.as_ref(), self.hash, &parsed)?;
+        let home = cx.model.engine.home().ok_or_else(|| Refusal::new(ErrorCode::NotNow, "Deckhand doesn't know your home folder yet."))?;
+        spec::resolve_cwd(home, home, parsed.cwd.as_deref())?;
+        let candidates = spec::program_candidates(&parsed.command, launch::users_have(cx.model, "PATH"), launch::users_have(cx.model, "SHELL"))?;
+        let taken_slugs = if target_slug.is_none() { known_user_slugs(cx.model) } else { BTreeSet::new() };
+        let base_slug = spec::slug_of(parsed.name.as_str());
+        let missing_msg = missing_program_message(&parsed.command);
+        let work = ResolveForSave { data: cx.model.engine.data().clone(), candidates, existing_slug: target_slug, base_slug, taken_slugs, missing_msg };
+        cx.wait(on::work(work), AfterResolve { toml: Arc::from(self.toml.as_str()), service: self.service, expected_hash: self.hash })
+    }
+}
+
+fn validate_save_target(model: &Model, service: Option<&ServiceId>, expected_hash: Option<Sha256>, parsed: &ParsedSpec) -> Result<Option<String>, Refusal> {
+    if service.is_none() && expected_hash.is_some() {
+        return Err(Refusal::new(ErrorCode::BadArguments, "A new service cannot specify `hash`."));
+    }
+    let slug = match service {
+        Some(id) => {
+            let rec = lookup(model, id)?.ok_or_else(|| not_found(id))?;
+            if !matches!(rec.owner, Owner::User) {
+                return Err(Refusal::new(ErrorCode::WrongKind, format!("Service {id} belongs to a plugin and is approved with its plugin.")));
+            }
+            if let Some(hash) = expected_hash
+                && rec.approved.hash() != hash
+            {
+                return Err(Refusal::new(ErrorCode::Stale, format!("Service {id} changed since you opened it.")));
+            }
+            Some(rec.slug.clone())
+        }
+        None => {
+            if total_count(model) >= SERVICES_MAX {
+                return Err(Refusal::new(ErrorCode::NoRoom, format!("At most {SERVICES_MAX} services.")));
+            }
+            None
+        }
+    };
+    if let Some(conflict) = port_conflict(model, service, &parsed.ports) {
+        return Err(port_conflict_refusal(&conflict));
+    }
+    Ok(slug)
+}
+
+fn known_user_slugs(model: &Model) -> BTreeSet<String> {
+    let services = &model[Services].services;
+    let readable = services.iter().filter(|&(_, rec)| matches!(rec.owner, Owner::User)).map(|(_, rec)| rec.slug.clone());
+    let unread = services.unread().filter_map(|id| id.local.as_str().strip_prefix("u/").map(str::to_owned));
+    readable.chain(unread).collect()
+}
+
+fn missing_program_message(command: &CommandLine) -> String {
+    match command {
+        CommandLine::Cmd(_) => "The login shell was not found.".into(),
+        CommandLine::Argv(argv) => {
+            // Only the program name (or path basename) is mentioned, never arguments that could hold secrets.
+            let prog = argv.first().map(String::as_str).unwrap_or_default();
+            format!("{} was not found on PATH.", Line::cleaned(prog).as_str())
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct ResolveForSave {
+    data: Place,
+    candidates: Vec<Place>,
+    existing_slug: Option<String>,
+    base_slug: String,
+    taken_slugs: BTreeSet<String>,
+    missing_msg: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedForSave {
+    program: Place,
+    slug: String,
+}
+
+impl Work for ResolveForSave {
+    type Made = ResolvedForSave;
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Looks;
+    const AT_MOST: Duration = Duration::from_secs(10);
+
+    fn work(self, outside: &mut dyn Outside) -> Result<ResolvedForSave, Refusal> {
+        let files = outside.files();
+        let Some(program) = spec::resolve_on_disk(files, &self.candidates)? else {
+            return Err(Refusal::new(ErrorCode::NotFound, self.missing_msg));
+        };
+        let slug = match self.existing_slug {
+            Some(slug) => slug,
+            None => pick_free_slug(files, &self.data, &self.base_slug, &self.taken_slugs)?,
+        };
+        Ok(ResolvedForSave { program, slug })
+    }
+}
+
+fn pick_free_slug(files: &mut dyn crate::engine::io::files::Files, data: &Place, base: &str, taken: &BTreeSet<String>) -> Result<String, Refusal> {
+    let mut candidate = base.to_owned();
+    for suffix in 1_u32..=1000 {
+        if suffix > 1 {
+            candidate = format!("{base}-{suffix}");
+        }
+        if !spec::slug_ok(&candidate) || taken.contains(&candidate) {
+            continue;
+        }
+        let Some(dir) = spec::service_dir(data, &candidate) else {
+            continue;
+        };
+        match files.at(&dir, Last::Itself) {
+            Ok(found) if found.is.is_none() => return Ok(candidate),
+            Ok(_) => continue,
+            Err(why) if why.code() == ErrorCode::NotFound => return Ok(candidate),
+            Err(why) => return Err(why),
+        }
+    }
+    Err(Refusal::new(ErrorCode::NoRoom, "Could not pick a free folder name for this service."))
+}
+
+#[derive(Clone, PartialEq)]
+struct AfterResolve {
+    toml: Arc<str>,
+    service: Option<ServiceId>,
+    expected_hash: Option<Sha256>,
+}
+
+impl std::fmt::Debug for AfterResolve {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AfterResolve({:?})", self.service)
+    }
+}
+
+impl Step for AfterResolve {
+    type Came = ResolvedForSave;
+    type Reply = ServiceReply;
+
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<ResolvedForSave, Refusal>) -> Outcome<ServiceReply> {
+        let ResolvedForSave { program, slug } = came?;
+        let parsed = spec::parse(&self.toml)?;
+        validate_save_target(cx.model, self.service.as_ref(), self.expected_hash, &parsed)?;
+        let id = match &self.service {
+            Some(id) => id.clone(),
+            None => {
+                let id = spec::user_id(&slug).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Invalid service slug."))?;
+                if cx.model[Services].services.find(&id).is_some() {
+                    return Err(Refusal::new(ErrorCode::Stale, "Another service took that name while saving. Try again."));
+                }
+                id
+            }
+        };
+        let work = WriteSpecWork { data: cx.model.engine.data().clone(), slug: slug.clone(), toml: self.toml.clone(), fresh: self.service.is_none() };
+        cx.wait(on::work(work), AfterWrite { id, slug, toml: self.toml, program, fresh: self.service.is_none(), expected_hash: self.expected_hash })
+    }
+}
+
+#[derive(PartialEq)]
+struct WriteSpecWork {
+    data: Place,
+    slug: String,
+    toml: Arc<str>,
+    fresh: bool,
+}
+
+impl std::fmt::Debug for WriteSpecWork {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WriteSpecWork({})", self.slug)
+    }
+}
+
+impl Work for WriteSpecWork {
+    type Made = ();
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Writes;
+    const AT_MOST: Duration = Duration::from_secs(30);
+
+    fn work(self, outside: &mut dyn Outside) -> Result<(), Refusal> {
+        let files = outside.files();
+        if self.fresh
+            && let Some(path) = spec::spec_path(&self.data, &self.slug)
+            && matches!(files.at(&path, Last::Itself), Ok(found) if found.is.is_some())
+        {
+            return Err(Refusal::new(ErrorCode::Stale, "A service.toml already exists at that folder. Try again."));
+        }
+        spec::write_spec_file(files, &self.data, &self.slug, self.toml.as_bytes())
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct AfterWrite {
+    id: ServiceId,
+    slug: String,
+    toml: Arc<str>,
+    program: Place,
+    fresh: bool,
+    expected_hash: Option<Sha256>,
+}
+
+impl std::fmt::Debug for AfterWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AfterWrite({})", self.id)
+    }
+}
+
+impl Step for AfterWrite {
+    type Came = ();
+    type Reply = ServiceReply;
+
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<ServiceReply> {
+        came?;
+        let parsed = spec::parse(&self.toml)?;
+        let service_arg = (!self.fresh).then_some(&self.id);
+        validate_save_target(cx.model, service_arg, self.expected_hash, &parsed)?;
+        if self.fresh && cx.model[Services].services.find(&self.id).is_some() {
+            return Err(Refusal::new(ErrorCode::Stale, "Another service took that name while saving. Try again."));
+        }
+        let approved = Approved::new(self.toml, self.program, cx.now().wall)?;
+        let (stopped_by_user, restarts) = cx.model[Services].services.get(&self.id).map_or((false, 0), |rec| (rec.stopped_by_user, rec.restarts));
+        let record = Record { owner: Owner::User, slug: self.slug, approved, placement: Placement::Host, stopped_by_user, restarts };
+        let hash = record.approved.hash();
+        let program = cx.see().host(record.approved.program());
+        cx.model[Services].services.insert(self.id.clone(), record);
+        cx.model[Services].observed.remove(&self.id);
+        let action = if self.fresh { "created" } else { "saved" };
+        ledger::chosen_for_good(cx, LedgerKind::Settings, Line::cleaned(action), Line::cleaned(&format!("service {}", self.id)));
+        cx.tell(News::Saved { service: self.id.clone(), hash, fresh: self.fresh });
+        Ok(ServiceReply { service: self.id, hash, program, note: None }.into())
+    }
+}
+
+// ---- refusals
+
+fn not_found(id: &ServiceId) -> Refusal {
+    Refusal::new(ErrorCode::NotFound, format!("There is no service {id}."))
+}
+
+fn core_outdated(id: &ServiceId) -> Refusal {
+    Refusal::new(ErrorCode::CoreOutdated, format!("A newer Deckhand wrote service {id}, and this one can't read it."))
+}
+
+fn port_conflict_refusal(conflict: &PortConflict) -> Refusal {
+    Refusal::new(ErrorCode::AlreadyExists, format!("Port {} is already declared by {} ({}). Two services never declare the same port.", conflict.port, conflict.owner_name.as_str(), conflict.owner))
+}

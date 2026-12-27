@@ -1252,9 +1252,20 @@ fn a_browser_asks_at_the_window() {
 fn from_here_to_another_machine() {
     let there = |is| Target::new(Reach::PairedMachines, is);
     assert_eq!(decide(Asker::UserHere, ServiceLogs, &there(Is::Deckhand)), Verdict::Allow);
+    assert_eq!(decide(Asker::UserHere, ServiceLogs, &Target::new(Reach::AllLocal, Is::Deckhand)), Verdict::Allow);
+    assert_eq!(decide(Asker::UserElsewhere, ServiceLogs, &Target::new(Reach::AllLocal, Is::Deckhand)), Verdict::Allow);
     assert_ne!(decide(Asker::UserInBrowser, ServiceLogs, &there(Is::Deckhand)), Verdict::Allow);
+    assert_ne!(decide(Asker::UserInBrowser, ServiceLogs, &Target::new(Reach::AllLocal, Is::Deckhand)), Verdict::Allow);
+    let scripts = all_allowed(Level::Free);
+    for asker in [Asker::Script(&scripts), Asker::Plugin(PluginCapability::ALL)] {
+        assert_eq!(code(&decide(asker, ServiceLogs, &Target::new(Reach::AllLocal, Is::Deckhand))), Some(ErrorCode::UserOnly), "D10: {asker:?}");
+    }
     assert_ne!(decide(Asker::UserHere, PolicySet, &there(Is::Deckhand)), Verdict::Allow);
     let atlas = everything(AgentRole::Atlas, Level::Free);
+    assert_eq!(code(&ask(&atlas, ServiceLogs, Target::new(Reach::AllLocal, Is::Deckhand))), Some(ErrorCode::UserOnly), "D10: Atlas cannot read raw service logs");
+    for role in AgentRole::ALL {
+        assert_eq!(code(&ask(&everything(*role, Level::Free), ServiceLogs, Target::new(Reach::AllLocal, Is::Deckhand))), Some(ErrorCode::UserOnly), "D10: {role:?}");
+    }
     for command in [ServiceStart, ServiceList, AtlasSetModel, MemoryRebuild] {
         assert_eq!(matches!(ask(&atlas, command, there(Is::Deckhand)), Verdict::Refuse(_)), command != MemoryRebuild, "{command}");
     }

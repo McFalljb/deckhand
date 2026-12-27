@@ -263,6 +263,7 @@ export const period = (tokens: number, cost: number, turns: number) => ({ tokens
 export const periods = (n: number) => ({ today: period(n, n / 1000, 2), week: period(n * 3, n / 100, 9), month: period(n * 9, n / 10, 30) });
 export const VIEWS = () => ({
   rev: 1,
+  views: {},
   ui: {},
   navigation: { focus_widget: "", left_tab: "sessions" },
   status: { session_project: 1 },
@@ -375,8 +376,7 @@ export function desk() {
   const told = (command: any) => {
     does[command.type](command);
     const [focus_widget, focus_target] = at.focus.split(":");
-    // (the Services page is on the new core's views already: it sees the same moves there)
-    store.setState({ views: { services: {}, desk: { left_tab: at.left }, navigation: { focus: at.focus } }, navigation: { focus_widget, focus_target, left_tab: at.left }, atlas: { ...store.getState().atlas, open: at.home } });
+    store.setState({ navigation: { focus_widget, focus_target, left_tab: at.left }, atlas: { ...store.getState().atlas, open: at.home } });
     return {};
   };
   for (const type of Object.keys(does)) answers[type] = async (command: any) => (await null, told(command));

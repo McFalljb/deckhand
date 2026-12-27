@@ -58,7 +58,7 @@ impl See<'_> {
     }
     /// A path that the reader can send back: a handle for whoever isn't here (`Cx::place` takes both).
     pub fn file(&self, place: &Place) -> FileArg {
-        self.file_of(place).unwrap_or_else(|| FileArg::new(name(place)).expect("a name"))
+        self.file_of(place).or_else(|| FileArg::new(name(place)).ok()).or_else(|| FileArg::new(format!("./{}", name(place))).ok()).unwrap_or_else(|| FileArg::new("/").expect("root"))
     }
     /// The same, if there is one: a handle can be longer than the path that it stands for, and then than any may be.
     pub fn file_of(&self, place: &Place) -> Option<FileArg> {

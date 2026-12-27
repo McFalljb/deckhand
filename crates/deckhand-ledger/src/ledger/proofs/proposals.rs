@@ -65,6 +65,10 @@ state! {
     pub struct MockLib {
         /// Last scope actually received by `SkillWrite::run` (proves `ProposalApprove.scope` replaces it).
         ran_scope: Live<(), String>,
+        /// Last pinned hash received by `SkillWrite::run` or `LibraryInstructionsSet::run`.
+        ran_hash: Live<(), Option<Sha256>>,
+        /// Current instructions text in `MockLib`: `LibraryInstructionsSet::run` guards overwrites ONLY via `self.hash`.
+        instructions: Live<(), String>,
         /// Recorded `News::Decided` summaries for assertions.
         decided: Live<u64, String>,
     }
@@ -129,6 +133,7 @@ impl Handle<MockLib> for SkillWrite {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<SkillReply> {
         let scope_str = serde_json::to_string(&self.scope).unwrap();
         cx.model[MockLib].ran_scope.insert((), scope_str);
+        cx.model[MockLib].ran_hash.insert((), self.hash);
         let body = self.body.as_ref().map_or("noop", |b| b.as_str());
         if body == "noop" {
             return Ok(SkillReply { skill: self.skill, version: 1, status: SkillStatus::Active, change: None, proposal: None }.into());
@@ -176,6 +181,12 @@ impl Handle<MockLib> for LibraryInstructionsSet {
         Ok(Target::new(Reach::OwnSession, Is::LibraryItem { granted: false }))
     }
     fn propose(self, cx: &mut Cx<'_>) -> Outcome<deckhand_protocol::command::library::InstructionReply> {
+        let scope = match &self.harness {
+            deckhand_protocol::command::library::InstructionTarget::Everyone(_) => OrAll::ALL,
+            deckhand_protocol::command::library::InstructionTarget::Harness(h) => {
+                OrAll::This(ToolScope { projects: None, folders: None, harnesses: NonEmpty::new(vec![h.harness.clone()]), models: None })
+            }
+        };
         let proposal = propose::propose(
             cx,
             Proposed {
@@ -184,7 +195,7 @@ impl Handle<MockLib> for LibraryInstructionsSet {
                 why: None,
                 preview: self.text.as_ref().map(|t| Words::new(t.as_str())),
                 target: Some(Words::new("instructions.md")),
-                scope: OrAll::ALL,
+                scope,
                 command: self.into(),
                 signature: None,
                 similar_to: None,
@@ -205,7 +216,19 @@ impl Handle<MockLib> for LibraryInstructionsSet {
         }
         .into())
     }
-    fn run(self, _: &mut Cx<'_>) -> Outcome<deckhand_protocol::command::library::InstructionReply> {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<deckhand_protocol::command::library::InstructionReply> {
+        cx.model[MockLib].ran_hash.insert((), self.hash);
+        let current = cx.model[MockLib].instructions.get(&()).map_or("", String::as_str);
+        let actual_hash = crate::ledger::image::hash(current.as_bytes());
+        // Guards stale overwrites strictly from `self.hash` (if `self.hash` were dropped, this would overwrite!).
+        if let Some(expected) = self.hash
+            && expected != actual_hash
+        {
+            return Err(Refusal::new(ErrorCode::Stale, "Instructions changed since this proposal was made."));
+        }
+        if let Some(text) = &self.text {
+            cx.model[MockLib].instructions.insert((), text.as_str().to_string());
+        }
         Ok(deckhand_protocol::command::library::InstructionReply {
             path: "/w/instructions.md".parse().unwrap(),
             bytes: 0.into(),
@@ -286,73 +309,87 @@ fn scope_projects(ids: &[u64]) -> OrAll<ToolScope> {
 
 #[test]
 fn approval_is_card_or_change_across_every_kill_point() {
-    // Steps: 0 = before Prepare finishes, 1 = after Prepare (before Act 0), 2 = after Act 0 (part 1 written, before Act 1),
-    // 3 = after Act 1 (is_over committed Done + card removal in same unit).
+    // 1. Exhaustive kill sweep via `World::lives`: kills the core after EVERY leaving act/commit,
+    // including RIGHT BETWEEN `change::is_over` and `Approving::go_on` inside the same turn!
+    // Moving card removal out of `change::is_over` / `change::chooses` into a parent continuation FAILS this sweep.
     for how in [Ends::Killed, Ends::PowerCut] {
-        for stop_at in 0..=3 {
-            let mut b = Bench::new();
+        for is_choice in [false, true] {
+            let mut saw_card = false;
+            let mut saw_change = false;
+            for after in 0.. {
+                let mut b = Bench::new();
+                let prop = if is_choice {
+                    b.propose_skill(write_cmd("tidy", "choose")).unwrap()
+                } else {
+                    puts(&b.desk, "/w/tidy", "old");
+                    puts(&b.desk, "/w/tidy.b", "old");
+                    let mut cmd = write_cmd("tidy", "old>new");
+                    cmd.description = Some(Line::new("two files").unwrap());
+                    b.propose_skill(cmd).unwrap()
+                };
+                b.desk.there.0.borrow_mut().lives = Some(after);
+                b.desk.asks(&mut b.user, ProposalApprove { proposal: prop.clone(), scope: None });
+                rests(&mut b.desk);
+                let is_dead = b.desk.there.0.borrow().is_dead;
+                b.restarts(how);
+                is_at_rest(&b.desk);
+
+                let has_card = ledger(&b.desk).proposals.get(&prop).is_some();
+                let done_changes: Vec<_> = changes(&b.desk).into_iter().filter(|(_, r)| r.kind == LedgerKind::Skill).collect();
+                let has_change = !done_changes.is_empty();
+                // Invariant: card OR change, never both, never neither!
+                assert_ne!(has_card, has_change, "{how:?} is_choice={is_choice} lives={after}: card={has_card} change={has_change}");
+                if has_card {
+                    saw_card = true;
+                    if !is_choice {
+                        assert_eq!((text(&b.desk, "/w/tidy"), text(&b.desk, "/w/tidy.b")), ("old".into(), "old".into()), "unfinished change rolled back");
+                    }
+                } else {
+                    saw_change = true;
+                    if !is_choice {
+                        assert_eq!((text(&b.desk, "/w/tidy"), text(&b.desk, "/w/tidy.b")), ("new".into(), "new".into()));
+                    }
+                    let (cid, row) = &done_changes[0];
+                    assert_eq!(row.by, Some(Caller::UserHere {}));
+                    assert_eq!(proposed_by(b.desk.model(), *cid).unwrap().caller, Caller::Agent { agent: AgentId::here(1), role: AgentRole::TabAgent });
+                }
+                if !is_dead {
+                    assert!(after > 0, "must have crossed at least one leaving commit");
+                    break;
+                }
+            }
+            assert!(saw_card && saw_change, "{how:?} is_choice={is_choice}: must observe both pre-commit (card) and post-commit (change) outcomes");
+        }
+    }
+
+    // 2. Commit-by-commit store snapshot check: NO intermediate commit snapshot during file OR choice approval
+    // may ever contain both the `Done` change row and the waiting proposal card (nor neither).
+    for is_choice in [false, true] {
+        let mut b = Bench::new();
+        let prop = if is_choice {
+            b.propose_skill(write_cmd("tidy", "choose")).unwrap()
+        } else {
             puts(&b.desk, "/w/tidy", "old");
             puts(&b.desk, "/w/tidy.b", "old");
             let mut cmd = write_cmd("tidy", "old>new");
             cmd.description = Some(Line::new("two files").unwrap());
-            let prop = b.propose_skill(cmd).unwrap();
-            assert_eq!(b.list_proposals().len(), 1);
-
-            b.desk.asks(&mut b.user, ProposalApprove { proposal: prop.clone(), scope: None });
-            match stop_at {
-                0 => {
-                    assert!(b.desk.is_at_work("Prepare"));
-                }
-                1 => {
-                    b.desk.works("Prepare");
-                    assert!(b.desk.is_at_work("Act("));
-                }
-                2 => {
-                    b.desk.works("Prepare");
-                    b.desk.works("Act(");
-                    // File 1 already changed on disk, file 2 not yet: must still have card, then roll back on restart!
-                    assert_eq!(text(&b.desk, "/w/tidy"), "new");
-                    assert!(b.desk.is_at_work("Act("));
-                    assert_eq!(ledger(&b.desk).proposals.len(), 1, "card stays until whole change is done");
-                }
-                3 => {
-                    b.desk.works("Prepare");
-                    b.desk.works("Act(");
-                    b.desk.works("Act(");
-                    assert_eq!(ledger(&b.desk).proposals.len(), 0, "card removed in the very unit change finished");
-                }
-                _ => unreachable!(),
-            }
-
-            b.restarts(how);
-            is_at_rest(&b.desk);
-
-            let has_card = ledger(&b.desk).proposals.get(&prop).is_some();
-            let done_changes: Vec<_> = changes(&b.desk).into_iter().filter(|(_, r)| r.kind == LedgerKind::Skill).collect();
-            let has_change = !done_changes.is_empty();
-            // Invariant: card OR change, never both, never neither!
-            assert_ne!(has_card, has_change, "{how:?} stop_at={stop_at}: card={has_card} change={has_change}");
-            if stop_at < 3 {
-                assert!(has_card, "{how:?} stop_at={stop_at} must keep card");
-                assert_eq!((text(&b.desk, "/w/tidy"), text(&b.desk, "/w/tidy.b")), ("old".into(), "old".into()), "unfinished change rolled back");
-            } else {
-                assert!(has_change, "{how:?} stop_at=3 must keep change");
-                assert_eq!((text(&b.desk, "/w/tidy"), text(&b.desk, "/w/tidy.b")), ("new".into(), "new".into()));
-                let (cid, row) = &done_changes[0];
-                assert_eq!(row.by, Some(Caller::UserHere {}));
-                assert_eq!(proposed_by(b.desk.model(), *cid).unwrap().caller, Caller::Agent { agent: AgentId::here(1), role: AgentRole::TabAgent });
+            b.propose_skill(cmd).unwrap()
+        };
+        b.desk.there.0.borrow_mut().snapshots = Some(vec![]);
+        let reply = b.ask_user(ProposalApprove { proposal: prop.clone(), scope: None }).unwrap();
+        let cid = reply.change.expect("change id");
+        let snapshots = b.desk.there.0.borrow_mut().snapshots.take().unwrap();
+        assert!(!snapshots.is_empty(), "must have recorded commits");
+        let prop_key = ("proposals".into(), serde_json::to_string(&prop).unwrap());
+        let change_key = ("changes".into(), serde_json::to_string(&cid).unwrap());
+        for (idx, snap) in snapshots.iter().enumerate() {
+            let has_card = snap.contains_key(&prop_key);
+            let change_is_done = snap.get(&change_key).is_some_and(|json| json.contains(r#""stands":"done""#));
+            assert!(!(has_card && change_is_done), "is_choice={is_choice} snapshot {idx}: both card and Done change committed separately!");
+            if !has_card {
+                assert!(change_is_done, "is_choice={is_choice} snapshot {idx}: card removed before change was Done!");
             }
         }
-
-        // Choice approval (single-unit commit): power cut immediately after still keeps change and drops card atomically.
-        let mut b = Bench::new();
-        let prop = b.propose_skill(write_cmd("tidy", "choose")).unwrap();
-        let reply = b.ask_user(ProposalApprove { proposal: prop.clone(), scope: None }).unwrap();
-        let cid = reply.change.expect("choice change id");
-        b.restarts(how);
-        assert!(ledger(&b.desk).proposals.get(&prop).is_none(), "choice card gone after {how:?}");
-        assert!(ledger(&b.desk).changes.get(&cid).is_some(), "choice change kept after {how:?}");
-        assert_eq!(proposed_by(b.desk.model(), cid).unwrap().caller, Caller::Agent { agent: AgentId::here(1), role: AgentRole::TabAgent });
     }
 }
 
@@ -360,6 +397,39 @@ fn approval_is_card_or_change_across_every_kill_point() {
 
 #[test]
 fn what_was_proposed_is_done_to_the_byte_or_refused_with_conflict() {
+    // 1. Handler whose ONLY staleness guard is the command's pinned `hash` (`LibraryInstructionsSet`):
+    // dropping `command.hash` during staging/storage/replay would silently overwrite edited content and FAIL this test!
+    {
+        let mut b = Bench::new();
+        b.desk.does(|cx| _ = cx.model[MockLib].instructions.insert((), "v1".into()));
+        let expected_hash = crate::ledger::image::hash(b"v1");
+        let inst_cmd = LibraryInstructionsSet {
+            harness: deckhand_protocol::command::library::InstructionTarget::Everyone(deckhand_protocol::command::library::ForEveryHarness {}),
+            text: Some(Text::new("v2").unwrap()),
+            mode: None,
+            hash: Some(expected_hash),
+        };
+        b.desk.asks(&mut b.agent, inst_cmd);
+        let inst_prop = answered(&mut b.desk, &mut b.agent).unwrap().unwrap().read::<LibraryInstructionsSet>().unwrap().proposal.unwrap();
+
+        // Someone edits instructions before approval: approval MUST check the pinned hash from the command and refuse with Stale.
+        b.desk.does(|cx| _ = cx.model[MockLib].instructions.insert((), "v1-edited-by-user".into()));
+        let err = b.ask_user(ProposalApprove { proposal: inst_prop.clone(), scope: None }).unwrap_err();
+        assert_eq!(err, ErrorCode::Stale, "pinned hash in stored command must catch concurrent edit");
+        assert_eq!(b.desk.model()[MockLib].instructions.get(&()).map(String::as_str), Some("v1-edited-by-user"), "edited content untouched");
+        let listed = b.list_proposals();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].conflict.is_some(), "card must record conflict");
+
+        // Once content matches the pinned hash again, approval writes the exact proposed bytes and clears the card.
+        b.desk.does(|cx| _ = cx.model[MockLib].instructions.insert((), "v1".into()));
+        b.ask_user(ProposalApprove { proposal: inst_prop, scope: None }).unwrap();
+        assert_eq!(b.desk.model()[MockLib].ran_hash.get(&()), Some(&Some(expected_hash)), "stored command hash must be preserved verbatim");
+        assert_eq!(b.desk.model()[MockLib].instructions.get(&()).map(String::as_str), Some("v2"));
+        assert!(b.list_proposals().is_empty());
+    }
+
+    // 2. File-backed `SkillWrite` with L1 exact-byte check + pinned hash preserved to `run`.
     let mut b = Bench::new();
     puts(&b.desk, "/w/tidy", "v1");
     let expected_hash = Image::of_new(&New::File(NewFile { text: b"v1".as_slice().into(), mode: 0o644 })).hash();
@@ -371,6 +441,7 @@ fn what_was_proposed_is_done_to_the_byte_or_refused_with_conflict() {
     puts(&b.desk, "/w/tidy", "v1-edited-by-user");
     let err = b.ask_user(ProposalApprove { proposal: prop.clone(), scope: None }).unwrap_err();
     assert_eq!(err, ErrorCode::Stale);
+    assert_eq!(b.desk.model()[MockLib].ran_hash.get(&()), Some(&Some(expected_hash)), "SkillWrite must receive the pinned hash");
     assert_eq!(text(&b.desk, "/w/tidy"), "v1-edited-by-user", "file untouched on mismatch");
     // Card remains and records why in `conflict`.
     let listed = b.list_proposals();
@@ -462,7 +533,8 @@ fn what_was_proposed_is_done_to_the_byte_or_refused_with_conflict() {
         }
     });
 
-    // Every CommandName with `proposes(name)` has a pinned variant accepted by `is_pinned`.
+    // Every CommandName with `proposes(name)` is explicitly classified as either pinnable (with a pinned sample accepted by `is_pinned`)
+    // or unpinnable-without-digest (`AgentProfileAdopt`, `AgentProfileClone`, `AgentProfilePurge`, which carry no source/target hash).
     let digest = Sha256([7; 32]);
     let pinned_samples: Vec<Command> = vec![
         write_cmd("s", "a>b").into(),
@@ -482,18 +554,8 @@ fn what_was_proposed_is_done_to_the_byte_or_refused_with_conflict() {
             body: None,
         }
         .into(),
-        AgentProfileClone {
-            from: Line::new("a").unwrap(),
-            from_scope: ProfileScope::Everywhere(ProfileEverywhere {}),
-            role: Line::new("b").unwrap(),
-            scope: ProfileScope::Everywhere(ProfileEverywhere {}),
-        }
-        .into(),
         AgentProfileRemove { role: Line::new("r").unwrap(), scope: ProfileScope::Everywhere(ProfileEverywhere {}), hash: Some(digest) }.into(),
         AgentProfileArchive { role: Line::new("r").unwrap(), scope: ProfileScope::Everywhere(ProfileEverywhere {}), archived: true, hash: Some(digest) }.into(),
-        AgentProfilePurge { role: Line::new("r").unwrap(), scope: ProfileScope::Everywhere(ProfileEverywhere {}) }.into(),
-        AgentProfileAdopt { which: OrAll::This(FromSource { source: FileArg::new("/w/a.md").unwrap() }), scope: ProfileScope::Everywhere(ProfileEverywhere {}), role: None, archive_source: None }
-            .into(),
         LibraryInstructionsSet {
             harness: deckhand_protocol::command::library::InstructionTarget::Everyone(deckhand_protocol::command::library::ForEveryHarness {}),
             text: None,
@@ -520,15 +582,31 @@ fn what_was_proposed_is_done_to_the_byte_or_refused_with_conflict() {
         LibraryAdoptionRestore { backup: "adopt_1".parse().unwrap(), remove_copy: None, overwrite: None }.into(),
         LibraryAdoptionPurge { backup: "adopt_1".parse().unwrap() }.into(),
     ];
-    let covered: BTreeSet<CommandName> = pinned_samples
+    let unpinnable_samples: Vec<Command> = vec![
+        AgentProfileClone {
+            from: Line::new("a").unwrap(),
+            from_scope: ProfileScope::Everywhere(ProfileEverywhere {}),
+            role: Line::new("b").unwrap(),
+            scope: ProfileScope::Everywhere(ProfileEverywhere {}),
+        }
+        .into(),
+        AgentProfilePurge { role: Line::new("r").unwrap(), scope: ProfileScope::Everywhere(ProfileEverywhere {}) }.into(),
+        AgentProfileAdopt { which: OrAll::This(FromSource { source: FileArg::new("/w/a.md").unwrap() }), scope: ProfileScope::Everywhere(ProfileEverywhere {}), role: None, archive_source: None }
+            .into(),
+    ];
+    let mut covered: BTreeSet<CommandName> = pinned_samples
         .iter()
         .map(|cmd| {
             assert!(is_pinned(cmd), "pinned sample rejected: {:?}", cmd.name());
             cmd.name()
         })
         .collect();
+    for cmd in &unpinnable_samples {
+        assert!(!is_pinned(cmd), "unpinnable command without digest must be rejected: {:?}", cmd.name());
+        assert!(covered.insert(cmd.name()), "duplicate classification: {:?}", cmd.name());
+    }
     let expected: BTreeSet<CommandName> = CommandName::ALL.iter().copied().filter(|name| proposes(*name)).collect();
-    assert_eq!(covered, expected, "every proposing command must be covered by is_pinned");
+    assert_eq!(covered, expected, "every proposing command must be classified by is_pinned");
 }
 
 // ---- scope replacement, user warning, busy, dual attribution, news
@@ -613,7 +691,7 @@ fn approval_replaces_scope_warns_user_keeps_busy_and_emits_news() {
         harness: deckhand_protocol::command::library::InstructionTarget::Everyone(deckhand_protocol::command::library::ForEveryHarness {}),
         text: Some(Text::new("be nice").unwrap()),
         mode: None,
-        hash: Some(Sha256([1; 32])),
+        hash: Some(crate::ledger::image::hash(b"")),
     };
     b.desk.asks(&mut b.agent, inst_cmd);
     let inst_prop = answered(&mut b.desk, &mut b.agent).unwrap().unwrap().read::<LibraryInstructionsSet>().unwrap().proposal.unwrap();
@@ -991,4 +1069,382 @@ fn unread_rows_stay_inert_and_views_redact_secrets_and_paths() {
     let _ = RejectionId::named("x");
     let _ = Heard::Done;
     let _ = (ForOneHarness { harness: "pi".parse().unwrap() },);
+}
+
+// ---- R1 review regression tests (Findings 1, 2, 3, 5, 6, 7, 8)
+
+#[test]
+fn unpinned_profile_adopt_clone_and_native_remove_are_refused() {
+    let mut b = Bench::new();
+    let cases: Vec<Command> = vec![
+        AgentProfileAdopt { which: OrAll::This(FromSource { source: FileArg::new("/w/a.md").unwrap() }), scope: ProfileScope::Everywhere(ProfileEverywhere {}), role: None, archive_source: None }
+            .into(),
+        AgentProfileClone {
+            from: Line::new("a").unwrap(),
+            from_scope: ProfileScope::Everywhere(ProfileEverywhere {}),
+            role: Line::new("b").unwrap(),
+            scope: ProfileScope::Everywhere(ProfileEverywhere {}),
+        }
+        .into(),
+        AgentProfilePurge { role: Line::new("r").unwrap(), scope: ProfileScope::Everywhere(ProfileEverywhere {}) }.into(),
+        SkillRemove { skill: "s".parse().unwrap(), native: Some(FileArg::new("/w/native.md").unwrap()), version: None, links_too: None }.into(),
+        SkillRemove { skill: "s".parse().unwrap(), native: Some(FileArg::new("/w/native.md").unwrap()), version: Positive::new(1), links_too: None }.into(),
+        AgentProfileCreate {
+            role: Line::new("r").unwrap(),
+            scope: ProfileScope::Everywhere(ProfileEverywhere {}),
+            template: Some(Line::new("reviewer").unwrap()),
+            fields: Some(ProfileFields { harnesses: Some(OrAll::This(TheseHarnesses { harnesses: NonEmpty::new(vec!["pi".parse().unwrap()]).unwrap() })), ..Default::default() }),
+            body: None,
+        }
+        .into(),
+        LibraryPromptCreate { harness: "pi".parse().unwrap(), name: Line::new("p").unwrap(), scope: ProfileScope::Everywhere(ProfileEverywhere {}), from: Some(Line::new("other").unwrap()) }.into(),
+        LibraryTemplateSave { name: Line::new("t").unwrap(), harness: "pi".parse().unwrap(), template: Some("tpl_1".parse().unwrap()), model: None, choices: None, created_from: None }.into(),
+        LibraryAdoptionRestore { backup: "adopt_1".parse().unwrap(), remove_copy: None, overwrite: Some(true) }.into(),
+    ];
+    b.desk.does(|cx| {
+        for cmd in &cases {
+            assert!(!is_pinned(cmd), "unpinned command must not be accepted by is_pinned: {:?}", cmd.name());
+            let err = propose::propose(
+                cx,
+                Proposed {
+                    kind: Line::new("library").unwrap(),
+                    summary: Words::new("unpinned"),
+                    why: None,
+                    preview: None,
+                    target: None,
+                    scope: OrAll::ALL,
+                    command: cmd.clone(),
+                    signature: None,
+                    similar_to: None,
+                    room: None,
+                    locked: false,
+                    conversation: None,
+                    plugin: None,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code(), ErrorCode::BadArguments, "unpinned must be refused at propose: {:?}", cmd.name());
+        }
+    });
+}
+
+#[test]
+fn displayed_scope_is_bound_to_executable_command_at_stage_and_load() {
+    let mut b = Bench::new();
+    // 1. Staging a card displaying project 1 while its executable SkillWrite specifies `all` must be refused.
+    b.desk.does(|cx| {
+        let mut cmd = write_cmd("tidy", "->new");
+        cmd.scope = Some(OrAll::ALL);
+        let err = propose::propose(
+            cx,
+            Proposed {
+                kind: Line::new("skill").unwrap(),
+                summary: Words::new("scoped to project 1"),
+                why: None,
+                preview: None,
+                target: None,
+                scope: scope_projects(&[1]),
+                command: cmd.into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::BadArguments, "mismatched displayed scope vs command scope must be refused");
+    });
+
+    // 2. Stored card displaying project 1 (with matching scope_key) while its valid SkillWrite command specifies `all`
+    // must fail deserialization into `Kept::unread`, stay invisible, and refuse approval with CoreOutdated.
+    let tampered_row = r#"{"kind":"skill","signature":"0000000000000000000000000000000000000000000000000000000000000000","scope_key":"{\"projects\":[\"prj_1\"]}","summary":"only prj_1","scope":{"projects":["prj_1"]},"command":{"type":"skill.write","skill":"tidy","op":"update","version":1,"scope":{"all":true},"body":"->all"},"proposed_by":{"caller":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"at":0},"sessions":1}"#;
+    b.desk.there.0.borrow_mut().store.insert(("proposals".into(), serde_json::to_string(&"prop_mismatch").unwrap()), tampered_row.into());
+    b.restarts(Ends::Killed);
+
+    let see_here = See { model: b.desk.model(), who: &Caller::UserHere {}, client: None };
+    let (rows, problem) = proposals(&see_here);
+    assert!(rows.is_empty(), "mismatched stored card must be unreadable/invisible: {rows:?}");
+    assert!(problem.is_some(), "proposals_problem must warn about unreadable mismatched card");
+    let err = b.ask_user(ProposalApprove { proposal: "prop_mismatch".parse().unwrap(), scope: None }).unwrap_err();
+    assert_eq!(err, ErrorCode::CoreOutdated, "approving mismatched stored card must never dispatch `all`");
+    assert_eq!(text(&b.desk, "/w/tidy"), "-", "file must remain untouched");
+}
+
+#[test]
+fn unreadable_remembered_dismissal_fails_closed_on_restage() {
+    let mut b = Bench::new();
+    let prop = b.propose_skill(write_cmd("tidy", "->a")).unwrap();
+    let rep = b.ask_user(ProposalDismiss { proposal: prop, remember: Some(true), reason: None }).unwrap();
+    let rej_id = rep.rejection.expect("rejection recorded");
+
+    // Simulate downgrade: the rejection row written by a newer core cannot be deserialized by this core.
+    b.desk.there.0.borrow_mut().store.insert(("rejections".into(), serde_json::to_string(&rej_id).unwrap()), r#"{"future_v2":true}"#.into());
+    b.restarts(Ends::Killed);
+
+    // Retrying the dismissed proposal must fail closed with CoreOutdated, never silently re-admit it.
+    let err = b.propose_skill(write_cmd("tidy", "->a")).unwrap_err();
+    assert_eq!(err, ErrorCode::CoreOutdated, "unreadable dismissal must fail closed on restage");
+    assert!(b.list_proposals().is_empty(), "proposal must not be re-admitted");
+    assert!(b.desk.there.0.borrow().store.contains_key(&("rejections".into(), serde_json::to_string(&rej_id).unwrap())), "unreadable rejection preserved");
+}
+
+#[test]
+fn canonical_scope_normalizes_harness_aliases_models_and_folders() {
+    let mut b = Bench::new();
+
+    // 1. Harness alias: `agy` <-> `antigravity`
+    let scope_h = |h: &str| OrAll::This(ToolScope { projects: None, folders: None, harnesses: NonEmpty::new(vec![h.parse().unwrap()]), models: None });
+    let mut cmd_agy = write_cmd("hskill", "->a");
+    cmd_agy.scope = Some(scope_h("agy"));
+    let p_agy = b.propose_skill(cmd_agy.clone()).unwrap();
+    let mut cmd_antigrav = write_cmd("hskill", "->a");
+    cmd_antigrav.scope = Some(scope_h("antigravity"));
+    assert_eq!(b.propose_skill(cmd_antigrav.clone()).unwrap(), p_agy, "agy and antigravity must deduplicate");
+    b.ask_user(ProposalDismiss { proposal: p_agy, remember: Some(true), reason: None }).unwrap();
+    assert_eq!(b.propose_skill(cmd_antigrav), Err(ErrorCode::Declined), "dismissal on agy must block antigravity");
+
+    // 2. Model spellings: `openai/GPT-5.4:high` <-> `us.openai.gpt-5.4:low` <-> `gpt-5.4`
+    let scope_m = |m: &str| OrAll::This(ToolScope { projects: None, folders: None, harnesses: None, models: NonEmpty::new(vec![Line::new(m).unwrap()]) });
+    let mut cmd_m1 = write_cmd("mskill", "->a");
+    cmd_m1.scope = Some(scope_m("openai/GPT-5.4:high"));
+    let p_m1 = b.propose_skill(cmd_m1).unwrap();
+    let mut cmd_m2 = write_cmd("mskill", "->a");
+    cmd_m2.scope = Some(scope_m("us.openai.gpt-5.4:low"));
+    assert_eq!(b.propose_skill(cmd_m2.clone()).unwrap(), p_m1, "equivalent model spellings must deduplicate");
+    b.ask_user(ProposalDismiss { proposal: p_m1, remember: Some(true), reason: None }).unwrap();
+    let mut cmd_m3 = write_cmd("mskill", "->a");
+    cmd_m3.scope = Some(scope_m("gpt-5.4"));
+    assert_eq!(b.propose_skill(cmd_m3), Err(ErrorCode::Declined), "dismissal on provider/model:effort must block plain model");
+
+    // 3. Normalized folder paths: `/w/foo//bar/` <-> `/w/foo/./baz/../bar` and `~/foo//bar/` <-> `~/foo/./bar`
+    let scope_f = |f: &str| OrAll::This(ToolScope { projects: None, folders: NonEmpty::new(vec![FileArg::new(f).unwrap()]), harnesses: None, models: None });
+    let mut cmd_f1 = write_cmd("fskill", "->a");
+    cmd_f1.scope = Some(scope_f("/w/foo//bar/"));
+    let p_f1 = b.propose_skill(cmd_f1).unwrap();
+    let mut cmd_f2 = write_cmd("fskill", "->a");
+    cmd_f2.scope = Some(scope_f("/w/foo/./baz/../bar"));
+    assert_eq!(b.propose_skill(cmd_f2.clone()).unwrap(), p_f1, "equivalent folder paths must deduplicate");
+    b.ask_user(ProposalDismiss { proposal: p_f1, remember: Some(true), reason: None }).unwrap();
+    assert_eq!(b.propose_skill(cmd_f2), Err(ErrorCode::Declined), "dismissal on unnormalized folder must block normalized path");
+
+    let mut cmd_home1 = write_cmd("homeskill", "->a");
+    cmd_home1.scope = Some(scope_f("~/foo//bar/"));
+    let p_h1 = b.propose_skill(cmd_home1).unwrap();
+    let mut cmd_home2 = write_cmd("homeskill", "->a");
+    cmd_home2.scope = Some(scope_f("~/foo/./bar"));
+    assert_eq!(b.propose_skill(cmd_home2).unwrap(), p_h1, "equivalent home folder paths must deduplicate");
+}
+
+#[test]
+fn recording_conflict_on_full_inbox_respects_byte_bound() {
+    let mut b = Bench::new();
+    puts(&b.desk, "/w/stale", "v1");
+    let stale_prop = b.propose_skill(write_cmd("stale", "v1>v2")).unwrap();
+
+    // Fill Inbox right up to just below PROPOSALS_BYTES_MAX (2 MiB).
+    let big_chunk = format!("->{}", "y".repeat(48 << 10));
+    b.desk.does(|cx| {
+        for i in 0..PROPOSALS_MAX {
+            let cmd = write_cmd(&format!("pad{i}"), &big_chunk);
+            let res = propose::propose(
+                cx,
+                Proposed {
+                    kind: Line::new("skill").unwrap(),
+                    summary: Words::new(&format!("pad{i}")),
+                    why: None,
+                    preview: None,
+                    target: None,
+                    scope: OrAll::ALL,
+                    command: cmd.into(),
+                    signature: None,
+                    similar_to: None,
+                    room: None,
+                    locked: false,
+                    conversation: None,
+                    plugin: None,
+                },
+            );
+            if matches!(res, Err(ref e) if e.code() == ErrorCode::NoRoom) {
+                break;
+            }
+            res.unwrap();
+        }
+        // Top off remaining space to within ~8 bytes of PROPOSALS_BYTES_MAX using a precisely sized filler card.
+        let used: usize = cx.model[Ledger].proposals.iter().map(|(_, p)| p.byte_len()).sum();
+        let remaining = crate::limits::PROPOSALS_BYTES_MAX.saturating_sub(used);
+        if remaining > 512 {
+            // Binary search body length so total_bytes lands within 8 bytes of PROPOSALS_BYTES_MAX.
+            let mut lo = 0usize;
+            let mut hi = remaining;
+            let mut best = None;
+            while lo <= hi {
+                let mid = (lo + hi) / 2;
+                let cmd = write_cmd("exactfill", &format!("->{}", "z".repeat(mid)));
+                let probe_prop = Proposed {
+                    kind: Line::new("skill").unwrap(),
+                    summary: Words::new("exactfill"),
+                    why: None,
+                    preview: None,
+                    target: None,
+                    scope: OrAll::ALL,
+                    command: cmd.into(),
+                    signature: None,
+                    similar_to: None,
+                    room: None,
+                    locked: false,
+                    conversation: None,
+                    plugin: None,
+                };
+                // Compute trial size by inserting/removing only on the final choice; here just estimate or try directly.
+                match propose::propose(cx, probe_prop) {
+                    Ok(id) => {
+                        let now_used: usize = cx.model[Ledger].proposals.iter().map(|(_, p)| p.byte_len()).sum();
+                        cx.model[Ledger].proposals.remove(&id);
+                        best = Some((mid, now_used));
+                        lo = mid + 1;
+                    }
+                    Err(e) if e.code() == ErrorCode::NoRoom => {
+                        if mid == 0 {
+                            break;
+                        }
+                        hi = mid - 1;
+                    }
+                    Err(other) => panic!("unexpected {other:?}"),
+                }
+            }
+            if let Some((mid, _)) = best {
+                let cmd = write_cmd("exactfill", &format!("->{}", "z".repeat(mid)));
+                propose::propose(
+                    cx,
+                    Proposed {
+                        kind: Line::new("skill").unwrap(),
+                        summary: Words::new("exactfill"),
+                        why: None,
+                        preview: None,
+                        target: None,
+                        scope: OrAll::ALL,
+                        command: cmd.into(),
+                        signature: None,
+                        similar_to: None,
+                        room: None,
+                        locked: false,
+                        conversation: None,
+                        plugin: None,
+                    },
+                )
+                .unwrap();
+            }
+        }
+    });
+
+    // Mutate file on disk so approving `stale_prop` fails with Stale and triggers `given_up` conflict recording.
+    puts(&b.desk, "/w/stale", "edited-on-disk");
+    let err = b.ask_user(ProposalApprove { proposal: stale_prop.clone(), scope: None }).unwrap_err();
+    assert_eq!(err, ErrorCode::Stale);
+    is_well(&b.desk);
+    let total: usize = ledger(&b.desk).proposals.iter().map(|(_, p)| p.byte_len()).sum();
+    assert!(total <= crate::limits::PROPOSALS_BYTES_MAX, "total_bytes {total} exceeded limit");
+    assert!(ledger(&b.desk).proposals.get(&stale_prop).is_some(), "stale card stays waiting");
+
+    // Also verify truncation: leave ~32 bytes of headroom (less than the full refusal message) and approve again;
+    // `conflict` must be recorded truncated with `…` while remaining <= PROPOSALS_BYTES_MAX.
+    b.desk.does(|cx| {
+        let exact = cx.model[Ledger].proposals.iter().find(|(_, p)| p.summary.told() == "exactfill").map(|(id, p)| (id.clone(), p.clone()));
+        if let Some((id, card)) = exact
+            && let Command::SkillWrite(sw) = &card.command.0
+            && let Some(body) = sw.body.as_ref()
+            && body.as_str().len() > 36
+        {
+            let shorter = &body.as_str()[..body.as_str().len() - 32];
+            cx.model[Ledger].proposals.remove(&id);
+            let cmd = write_cmd("exactfill", shorter);
+            propose::propose(
+                cx,
+                Proposed {
+                    kind: Line::new("skill").unwrap(),
+                    summary: Words::new("exactfill"),
+                    why: None,
+                    preview: None,
+                    target: None,
+                    scope: OrAll::ALL,
+                    command: cmd.into(),
+                    signature: None,
+                    similar_to: None,
+                    room: None,
+                    locked: false,
+                    conversation: None,
+                    plugin: None,
+                },
+            )
+            .unwrap();
+        }
+    });
+    let err2 = b.ask_user(ProposalApprove { proposal: stale_prop.clone(), scope: None }).unwrap_err();
+    assert_eq!(err2, ErrorCode::Stale);
+    is_well(&b.desk);
+    let total2: usize = ledger(&b.desk).proposals.iter().map(|(_, p)| p.byte_len()).sum();
+    assert!(total2 <= crate::limits::PROPOSALS_BYTES_MAX, "total_bytes {total2} exceeded limit after truncated conflict");
+    let conflict = ledger(&b.desk).proposals.get(&stale_prop).unwrap().conflict.as_ref().expect("truncated conflict should fit in 32 bytes");
+    assert!(conflict.told().ends_with('…'), "expected truncated conflict ending with ellipsis, got {:?}", conflict.told());
+}
+
+#[test]
+fn scope_rendering_handles_at_folder_without_panic_and_redacts_models() {
+    let mut b = Bench::new();
+    let secret1 = concat!("sk-", "ant-", "api03-1234567890abcdef1234567890abcdef");
+    let secret2 = concat!("AKIA", "IOSFODNN7EXAMPLE");
+    let mut cmd = write_cmd("atscope", "->a");
+    cmd.scope = Some(OrAll::This(ToolScope {
+        projects: None,
+        folders: NonEmpty::new(vec![FileArg::new("/home/ada/projects/@team").unwrap(), FileArg::new("~/work/@team").unwrap()]),
+        harnesses: None,
+        models: NonEmpty::new(vec![Line::new(secret1).unwrap(), Line::new(secret2).unwrap(), Line::new("/home/ada/secret/model.gguf").unwrap(), Line::new(r"C:\Users\ada\secret\model").unwrap()]),
+    }));
+    let _prop = b.propose_skill(cmd).unwrap();
+
+    // Remote browser listing must NOT panic on `@team` folders and must redact both secrets and host paths in `models` & `folders`.
+    let remote = Caller::UserInBrowser { device: "dev_1".parse().unwrap() };
+    let see_remote = See { model: b.desk.model(), who: &remote, client: None };
+    let (rows_remote, _) = proposals(&see_remote);
+    assert_eq!(rows_remote.len(), 1);
+    let remote_json = serde_json::to_string(&rows_remote[0].scope).unwrap();
+    assert!(!remote_json.contains("/home/ada"), "remote scope leaked host path: {remote_json}");
+    assert!(!remote_json.contains("~/work"), "remote scope leaked home path: {remote_json}");
+    assert!(!remote_json.contains(r"Users\ada"), "remote scope leaked windows path: {remote_json}");
+    assert!(!remote_json.contains(secret1), "remote scope leaked secret1: {remote_json}");
+    assert!(!remote_json.contains(secret2), "remote scope leaked secret2: {remote_json}");
+
+    // Local window listing must ALSO scrub secrets from `models`.
+    let see_here = See { model: b.desk.model(), who: &Caller::UserHere {}, client: None };
+    let (rows_here, _) = proposals(&see_here);
+    let here_json = serde_json::to_string(&rows_here[0].scope).unwrap();
+    assert!(!here_json.contains(secret1), "local scope leaked secret1: {here_json}");
+    assert!(!here_json.contains(secret2), "local scope leaked secret2: {here_json}");
+}
+
+#[test]
+fn distinct_session_counting_deduplicates_past_64_sessions() {
+    let mut b = Bench::new();
+    let cmd = write_cmd("many_sessions", "->a");
+    let first_id = b.propose_skill(cmd.clone()).unwrap();
+
+    // Sessions 2..=70 each submit the same proposal once.
+    for s in 2..=70u64 {
+        let mut agent = Bench::agent_in(&mut b.desk, s, Some(s));
+        b.desk.asks(&mut agent, cmd.clone());
+        let id = answered(&mut b.desk, &mut agent).unwrap().unwrap().read::<SkillWrite>().unwrap().proposal.unwrap();
+        assert_eq!(id, first_id);
+    }
+    assert_eq!(b.list_proposals()[0].sessions, Some(70));
+
+    // Sessions 65 and 70 submit the same proposal AGAIN (twice each): must NOT double-count!
+    for s in [65u64, 65, 70, 70] {
+        let mut agent = Bench::agent_in(&mut b.desk, s, Some(s));
+        b.desk.asks(&mut agent, cmd.clone());
+        let id = answered(&mut b.desk, &mut agent).unwrap().unwrap().read::<SkillWrite>().unwrap().proposal.unwrap();
+        assert_eq!(id, first_id);
+    }
+    assert_eq!(b.list_proposals()[0].sessions, Some(70), "session 65 and 70 must not be double-counted");
 }

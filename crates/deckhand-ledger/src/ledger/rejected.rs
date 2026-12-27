@@ -87,9 +87,16 @@ pub(super) fn total_bytes(model: &Model) -> usize {
     model[Ledger].rejections.iter().map(|(_, row)| row.byte_len()).sum()
 }
 
-/// Whether the user has turned down this exact proposal (or the same change across `"all"` scopes).
-pub(super) fn is_rejected(model: &Model, signature: &Sha256, kind: &Line, scope_key: &str) -> Option<RejectionId> {
-    model[Ledger].rejections.iter().find(|(_, row)| row.signature == *signature && row.kind == *kind && (row.scope_key == scope_key || row.scope_key == "all")).map(|(id, _)| id.clone())
+/// Refuses if the user turned this down, or if unreadable dismissals from a newer core prevent checking safely.
+pub(super) fn check_allowed(model: &Model, signature: &Sha256, kind: &Line, scope_key: &str) -> Result<(), Refusal> {
+    let ledger = &model[Ledger];
+    if ledger.rejections.iter().any(|(_, row)| row.signature == *signature && row.kind == *kind && (row.scope_key == scope_key || row.scope_key == "all")) {
+        return Err(Refusal::new(ErrorCode::Declined, "The user turned this down."));
+    }
+    if ledger.rejections.has_unread() {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand wrote some remembered dismissals that this one can't read, so new proposals can't be admitted here."));
+    }
+    Ok(())
 }
 
 /// Records a dismissal in the same unit as removing the proposal card, evicting the oldest entries if over bounds.

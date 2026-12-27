@@ -99,9 +99,15 @@ impl<'a> Cx<'a> {
             Verdict::Ask => true,
             Verdict::Allow | Verdict::Granted => false,
         };
-        // For an agent, an `Ask` about a local `LibraryItem` becomes a proposal (except `skill.verify`).
+        // For a local agent, an `Ask` about a local `LibraryItem` becomes a proposal (except `skill.verify`).
+        // Visiting remote agents (`agent.machine.is_some()`) never route into local proposals.
         // Even if `warns` is present, nobody is asked twice: the user sees any warning on approval.
-        if asks && matches!(asked.caller, Caller::Agent { .. }) && matches!(whose, Whose::Ours(_)) && proposes(asked.command.name()) && matches!(about.is, Is::LibraryItem { .. }) {
+        if asks
+            && matches!(asked.caller, Caller::Agent { agent, .. } if agent.machine.is_none())
+            && matches!(whose, Whose::Ours(_))
+            && proposes(asked.command.name())
+            && matches!(about.is, Is::LibraryItem { .. })
+        {
             return Ok(May::Propose);
         }
         // (Also if it isn't what they agreed to any more. Sent anew it would be done without a question, so none is asked here.)

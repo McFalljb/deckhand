@@ -26,7 +26,7 @@ import { allOver, isEmpty, newDrafts } from "./drafts.ts";
 import { CHATS, type Picked, type Space } from "./select.ts";
 
 export type PageName = "now" | "spaces" | "atlas" | "jobs";
-export type Drawer = "sessions" | "tabs" | "notices" | "session" | "new" | "settings";
+export type Drawer = "sessions" | "tabs" | "notices" | "session" | "new" | "settings" | "files";
 /** What stands over all else and wants an answer. `link`, `copy` and `select`: of a terminal. */
 export type Sheet = { readonly is: "closing"; readonly asks: Asks } | { readonly is: "link"; readonly url: string } | { readonly is: "copy"; readonly text: string } | { readonly is: "select"; readonly text: string };
 /** What is on the screen: a session with one of its tabs, or a page. */

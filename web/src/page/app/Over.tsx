@@ -4,6 +4,7 @@ import type { JSX } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import type { DocRow, TabId } from "../../net/protocol.ts";
 import { Button, cx, Empty, FIELD, Sheet as Panel, TAP } from "../../ui/kit.tsx";
+import { Files } from "../screens/Files.tsx";
 import { SessionLine } from "../screens/look.tsx";
 import { NewButton, NewSession } from "../screens/NewSession.tsx";
 import { Notices } from "../screens/Notices.tsx";
@@ -29,7 +30,7 @@ function Sessions() {
   );
 }
 const DRAWERS: { readonly [D in Drawer]: readonly [string, () => JSX.Element | null] } = {
-  sessions: ["Sessions", Sessions], tabs: ["Tabs", TabList], notices: ["Notifications", Notices], session: ["Session", SessionActions], new: ["New session", NewSession], settings: ["Settings", Settings],
+  sessions: ["Sessions", Sessions], tabs: ["Tabs", TabList], notices: ["Notifications", Notices], session: ["Session", SessionActions], new: ["New session", NewSession], settings: ["Settings", Settings], files: ["Files", Files],
 };
 export function Drawers() {
   const page = usePage(), drawer = useUi((it) => it.drawer), isPhone = useUi((it) => it.isPhone);

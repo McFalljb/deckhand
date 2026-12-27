@@ -281,6 +281,63 @@ test("a terminal's link, text to copy and text to select stand in a sheet; what 
 
 // ---- every screen
 
+const FC_ROOT = `@${"0".repeat(32)}/w`;
+const FC_ROOT_B = `@${"1".repeat(32)}/w2`;
+const FC_DIFF = "diff --git a/u.ts b/u.ts\n--- a/u.ts\n+++ b/u.ts\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n";
+const fcTree = (more: object = {}): Views => ({
+  file_tree: {
+    root: FC_ROOT,
+    checkouts: [
+      { path: FC_ROOT, main: true, can_remove: false, git: { bare: false, detached: false, locked: false, missing: false, forgettable: false, branch: "main" } },
+      { path: FC_ROOT_B, main: false, can_remove: true, git: { bare: false, detached: false, locked: false, missing: false, forgettable: false, branch: "feat" } },
+    ],
+    expanded: [`${FC_ROOT}/src`],
+    hide_ignored: true,
+    filter: "",
+    page: 0,
+    tree: {
+      rows: [
+        { name: "src", kind: "folder", depth: 0, expanded: true, path: `${FC_ROOT}/src` },
+        { name: "a.ts", kind: "file", depth: 1, expanded: false, path: `${FC_ROOT}/a.ts` },
+      ],
+      pages: 2,
+      loading: false,
+    },
+    changes: [
+      { file: { path: "s.ts", state: "modified" }, scope: "uncommitted", staged: "all", binary: false, credential: false, added: 1, removed: 0 },
+      { file: { path: "u.ts", state: "modified" }, scope: "uncommitted", staged: "none", binary: false, credential: false, added: 1, removed: 1 },
+    ],
+    loading: false,
+    outline: [],
+    selected: { file: { path: "u.ts", state: "modified" }, scope: "uncommitted", staged: false },
+    diff: { text: FC_DIFF, loading: false },
+    ...more,
+  },
+  recoverable: { copy_1: { path: `${FC_ROOT}/draft.md`, rev: 2, at: 1, bytes: 42, diverged: false, missing: false, drawn: false } },
+});
+const fcHandlers = (core: OnScreen["core"]) => {
+  core.on("changes.open", () => ({ tab: "tab_13", session: "ses_1" }));
+  core.on("changes.list", () => ({ root: FC_ROOT, loading: false, files: [], truncated: false }));
+  core.on("file.find", ({ root }) => ({ root: root ?? FC_ROOT, paths: ["a.ts"], more: 0, loading: false }));
+  core.on("file.create", ({ path }) => ({ path }));
+  core.on("file.create_folder", ({ path }) => ({ path }));
+  core.on("file.move", ({ to }) => ({ path: to }));
+  core.on("file.copy", ({ to }) => ({ path: to, copied: 1, skipped: [], failed: [] }));
+  core.on("file.trash", ({ paths }) => ({ trashed: paths.map((path, i) => ({ trash: `trash_${i + 1}`, path })), failed: [] }));
+  core.on("file.restore", () => ({ path: `${FC_ROOT}/a.ts` }));
+  core.on("file.open", () => ({ tab: "tab_12", session: "ses_1" }));
+  core.on("doc.open", () => ({ doc: "doc_2", rev: 1, line_end: "lf", readonly: false, serial: "1", oldest_base: 0, saved: 1, text: large("hello\n") }));
+  core.on("doc.close", () => ({ closed: true }));
+  core.on("doc.recover", ({ action }) => (action === "compare" ? { text: large("a\n"), disk: large("b\n"), diverged: true } : { doc: "doc_1" }));
+  core.on("comment.list", () => ({
+    comments: [
+      { comment: "com_1", number: 1, source: "code", session: "ses_1", what: "Code", text: "Fix this", resolved: false, has_crop: false, tab: "tab_13", path: "u.ts", line: 2 },
+      { comment: "com_2", number: 2, source: "code", session: "ses_1", what: "Code", text: "Check that", resolved: false, has_crop: false, tab: "tab_13", path: "u.ts", line: 1 },
+    ],
+  }));
+  core.on("comment.add", () => ({ comment: "com_2" }));
+};
+const openFiles = async ({ hand, core, ui }: OnScreen) => (await hand.press(/^Session 1/), core.show({ ...at("ses_1", "tab_12"), ...fcTree() }), await hand.pass(), ui().opens("files"), await hand.pass());
 const drawer = (name: string | RegExp) => async (it: OnScreen) => (await it.hand.press(/^Session 1/), await it.hand.press(name));
 const EVERY: { readonly [name: string]: (it: OnScreen) => Promise<unknown> } = {
   now: async () => {}, spaces: ({ hand }) => hand.press("Spaces"),
@@ -310,6 +367,15 @@ const EVERY: { readonly [name: string]: (it: OnScreen) => Promise<unknown> } = {
   "what was changed": async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Log")),
   settings: ({ hand }) => hand.press("Settings"),
   "an action": async ({ hand, core }) => (core.show({ tabs: { ...desk().tabs, tab_10: tab("tab_10", "ses_1", agentIn(1, { panels: [{ panel: "p", title: "P", rev: 7, rows: [{ id: "r", text: "R", actions: [{ id: "a", label: "Act" }] }] }] })) } }), await hand.press(/^Session 1/)),
+  files: openFiles,
+  "files new file": async (it) => (await openFiles(it), await it.hand.press("New file")),
+  "files new folder": async (it) => (await openFiles(it), await it.hand.press("New folder")),
+  "files selected": async (it) => (await openFiles(it), await it.hand.press("Select a.ts"), await it.hand.press("Trash"), await it.hand.press("Select a.ts"), await it.hand.press("Rename")),
+  "files find": async (it) => (await openFiles(it), await it.hand.press("Find file")),
+  "files search": async (it) => (await openFiles(it), await it.hand.press("Find in files")),
+  changes: async ({ hand, core }) => (core.show({ ...at("ses_1", "tab_13"), ...fcTree() }), await hand.pass()),
+  "changes diff": async ({ hand, core }) => (core.show({ ...at("ses_1", "tab_13"), ...fcTree() }), await hand.pass(), await hand.press(/^u\.ts/), await hand.press("Comment on new line 2")),
+  "changes review": async ({ hand, core }) => (core.show({ ...at("ses_1", "tab_13"), ...fcTree() }), await hand.pass(), await hand.press("Review Queue"), await hand.press("Edit")),
 };
 /** Every command that a browser may send: where it is sent from the page, or what has it. */
 const HERE: { readonly [where: string]: readonly CommandName[] } = {
@@ -317,20 +383,20 @@ const HERE: { readonly [where: string]: readonly CommandName[] } = {
   sessions: ["agent.restart", "agent.resume", "session.close", "session.mark_unread", "session.pin", "shell.open", "tab.close"], spaces: ["machine.connect", "project.select", "session.open"], notices: ["notice.clear", "notice.mark_read"],
   palette: ["session.next_needing_you"], "a new session": ["agent.start"], settings: ["setting.set", "usage.refresh"], Atlas: ["atlas.start", "ledger.list", "ledger.undo", "memory.search"],
   jobs: ["job.follow_up", "job.mark_read", "job.pause", "job.report", "job.resume", "job.run", "job.set_enabled", "job.stop"],
+  files: ["file.find", "file.search", "file.create", "file.create_folder", "file.move", "file.copy", "file.trash", "file.restore", "file.open", "file_tree.expand", "file_tree.collapse_all", "file_tree.reveal", "file_tree.set_root", "file_tree.filter", "file_tree.hide_ignored", "file_tree.page", "doc.open", "doc.recover"],
+  changes: ["changes.open", "changes.list", "changes.select", "changes.stage", "changes.unstage", "changes.commit", "comment.list", "comment.add", "comment.edit", "comment.delete", "comment.resolve", "comment.clear", "comment.send"],
 };
 const SENDS = Object.values(HERE).flat();
 const NOT_HERE: { readonly [what: string]: string } = {
-  "the documents": "doc.close doc.compare doc.edit doc.image doc.keep doc.open doc.redo doc.reload doc.save doc.undo",
+  "the documents": "doc.close doc.compare doc.edit doc.image doc.keep doc.redo doc.reload doc.save doc.undo changes.diff_file",
   "the link": "request.outcome",
-  "the views say it": "state.get help wait notice.list agent.list agent.held agent.capabilities agent.rule.list doc.state changes.list comment.list file.list dock.list job.list browser.tabs app.list proposal.list proposal.rejected grant.list service.list plugin.list",
-  "the page does it itself": "terminal.copy_selection terminal.open_link terminal.send_text view.focus view.layout view.panel view.panel_collapse view.sidebar view.fold view.expand_row view.sort view.filter view.left_tab view.page_detail doc.goto doc.wrap doc.scroll doc.open_markdown doc.view_source doc.follow_link",
-  "only the machine shows it": "tab.keep tab.move pane.split pane.close pane.focus pane.resize pane.equalize pane.zoom atlas.show atlas.pick_model atlas.set_model atlas.set_name atlas.overview setup.open quit update.check update.skip update.later update.download browser.open browser.navigate browser.back browser.forward browser.reload browser.stop browser.read browser.screenshot browser.wait browser.console browser.network browser.click browser.hover browser.type browser.press browser.scroll browser.select browser.upload browser.zoom browser.find browser.find_close browser.edit browser.devtools browser.stop_agent app.open app.restart app.input app.events app.call app.screenshot app.inspect grant.create grant.pause grant.resume grant.revoke grant.narrow grant.undo_group",
-  "agents and scripts": "memory.sql ledger.check skill.list skill.lint skill.record_use agent.profile.list library.instruction_plan library.tools library.template_apply library.template_sync library.adoptions",
-  "nobody yet": "request.cancel doc.recover agent.stop agent.dismiss_banner",
+  "the views say it": "state.get help wait notice.list agent.list agent.held agent.capabilities agent.rule.list doc.state file.list dock.list job.list browser.tabs app.list proposal.list proposal.rejected grant.list service.list plugin.list",
+  "the page does it itself": "terminal.copy_selection terminal.open_link terminal.send_text view.focus view.layout view.panel view.panel_collapse view.sidebar view.fold view.expand_row view.sort view.filter view.left_tab view.page_detail doc.goto doc.wrap doc.scroll doc.open_markdown doc.view_source doc.follow_link file.copy_path comment.keep",
+  "only the machine shows it": "tab.keep tab.move pane.split pane.close pane.focus pane.resize pane.equalize pane.zoom atlas.show atlas.pick_model atlas.set_model atlas.set_name atlas.overview setup.open quit update.check update.skip update.later update.download browser.open browser.navigate browser.back browser.forward browser.reload browser.stop browser.read browser.screenshot browser.wait browser.console browser.network browser.click browser.hover browser.type browser.press browser.scroll browser.select browser.upload browser.zoom browser.find browser.find_close browser.edit browser.devtools browser.stop_agent app.open app.restart app.input app.events app.call app.screenshot app.inspect grant.create grant.pause grant.resume grant.revoke grant.narrow grant.undo_group changes.discard",
+  "agents and scripts": "memory.sql ledger.check skill.list skill.lint skill.record_use agent.profile.list library.instruction_plan library.tools library.template_apply library.template_sync library.adoptions file.show",
+  "nobody yet": "request.cancel agent.stop agent.dismiss_banner",
   "W5-C S": "agent.status",
   "W5-C P": "service.start service.stop service.restart plugin.check plugin.propose plugin.disable plugin.revert plugin.open plugin.pause_all plugin.action",
-  "W5-C F": "file.find file.search file.create file.create_folder file.move file.copy file.trash file.restore file.copy_path file.open file.show file_tree.expand file_tree.collapse_all file_tree.reveal file_tree.set_root file_tree.filter file_tree.hide_ignored file_tree.page",
-  "W5-C C": "changes.open changes.select changes.stage changes.unstage changes.discard changes.commit changes.diff_file comment.add comment.edit comment.delete comment.resolve comment.clear comment.send comment.keep",
   "W5-C L": "project.add project.rename project.forget_missing worktree.list worktree.remove worktree.session session.hide session.mark_all_read conversation.search conversation.info conversation.rename atlas.draft",
   "W5-C X": "project.rescan setup.refresh_shell_env agent.reload agent.reload_later agent.account.remove agent.account.rename library.instructions memory.open memory.note memory.rebuild skill.write job.runs job.create job.trash job.set_owner job.open job.set_limits",
 };
@@ -344,6 +410,7 @@ test("every control on every screen has a name and is at least 44 x 44 px, and s
   for (const isPhone of [true, false]) {
     for (const [name, goes] of Object.entries(EVERY)) {
       await onScreen({ isPhone }, async (it) => {
+        fcHandlers(it.core);
         await goes(it);
         for (const control of it.hand.root.findAll((it) => ["button", "input", "textarea", "a"].includes(it.localName))) {
           const all = control.className.split(/\s+/), what = `${name}, ${isPhone ? "phone" : "wide"}: <${control.localName}> ${it.hand.nameOf(control)}`;
@@ -361,6 +428,7 @@ test("every control on every screen has a name and is at least 44 x 44 px, and s
 /** One of the screens, with something in each field. */
 const visits = (name: string, isPhone: boolean, views: Views, run: (it: OnScreen) => Promise<void>) =>
   onScreen({ isPhone, views }, async (it) => {
+    fcHandlers(it.core);
     await EVERY[name](it);
     for (const field of it.hand.root.findAll((it) => it.localName === "input" && it.getAttribute("role") !== "combobox")) field.typeIn("words");
     await it.hand.pass();

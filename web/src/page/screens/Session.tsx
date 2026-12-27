@@ -4,9 +4,10 @@ import type { TabId, TabRow, TabShows } from "../../net/protocol.ts";
 import { Icon, type IconName } from "../../app/icons.tsx";
 import { Button, cx, Empty, Row, TAP } from "../../ui/kit.tsx";
 import { useGoes, useHost, usePage, usePlace, useUi, useViews } from "../app/context.ts";
-import { isCovered, type Page } from "../store/page.ts";
+import { isCovered, keyOf, type Page } from "../store/page.ts";
 import { agentOf, canClose, hasUnsaved, isClosable, leader, machineName, tabsOf } from "../store/select.ts";
 import { useMayEver } from "../use.ts";
+import { Changes } from "./Changes.tsx";
 import { Dot, MarkBadge, May, nameOf, Press, tabName, wordOf } from "./look.tsx";
 
 const ICONS: { readonly [K in TabShows["kind"]]: IconName } = { shell: "terminal", agent: "now", doc: "file", changes: "changes", browser: "now", app: "now", atlas: "atlas" };
@@ -26,6 +27,8 @@ export function TabStrip() {
   return (
     <div class="flex shrink-0 items-center gap-1 border-b border-default bg-panel px-1">
       <div class="flex min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]" role="tablist" aria-label="Tabs">{tabs.map((it) => <Tab key={it.tab} row={it} isOn={it.tab === place?.tab} />)}</div>
+      <OpenFiles isSmall />
+      <OpenChanges isSmall />
       <NewShell isSmall />
       <More />
     </div>
@@ -56,6 +59,26 @@ function NewShell({ isSmall }: { isSmall?: boolean }) {
   const page = usePage(), session = usePlace()?.session;
   return session ? <Press key={session} command="shell.open" icon="terminal" {...(isSmall ? { intent: "ghost", label: "New shell" } : { children: "New shell" })} does={() => page.newShell(session)} /> : null;
 }
+function OpenFiles({ isSmall }: { isSmall?: boolean }) {
+  const page = usePage();
+  return <Button key={keyOf(["opens", "files"])} icon="folder" {...(isSmall ? { intent: "ghost", label: "Files" } : { children: "Files" })} onClick={() => page.opens("files")} />;
+}
+function OpenChanges({ isSmall }: { isSmall?: boolean }) {
+  const page = usePage(), session = usePlace()?.session;
+  if (!session) return null;
+  return (
+    <Press
+      key={keyOf(["run", "changes.open", { session }])}
+      command="changes.open"
+      icon="changes"
+      {...(isSmall ? { intent: "ghost", label: "Changes" } : { children: "Changes" })}
+      does={async () => {
+        const ended = await page.run("changes.open", { session });
+        if (ended.end === "ok" && page.core.can("tab.focus")) page.toSession(ended.reply.session, ended.reply.tab);
+      }}
+    />
+  );
+}
 export function More() {
   const page = usePage();
   return <Button intent="ghost" icon="more" label="Session actions" onClick={() => page.opens("session")} />;
@@ -67,7 +90,7 @@ export function TabList() {
   return (
     <>
       <div class="flex flex-col">{tabs.map((it) => <TabLine key={it.tab} row={it} isOn={it.tab === place?.tab} />)}</div>
-      <div class="flex flex-wrap gap-2 px-3"><NewShell /></div>
+      <div class="flex flex-wrap gap-2 px-3"><OpenFiles /><OpenChanges /><NewShell /></div>
     </>
   );
 }
@@ -123,6 +146,8 @@ function Shown({ row }: { row: TabRow }) {
       );
     case "doc":
       return <parts.Document key={tab} core={core} tab={tab} doc={shows.doc} isPhone={isPhone} />;
+    case "changes":
+      return <Changes key={tab} tab={tab} root={shows.root} session={row.session} />;
     default:
       return <Elsewhere tab={tab} what={shows.kind} />;
   }
@@ -143,8 +168,8 @@ function NotRunning({ row }: { row: TabRow }) {
     </div>
   );
 }
-function Elsewhere({ tab, what }: { tab: TabId; what: "browser" | "app" | "changes" | "atlas" }) {
-  const name = { browser: "This browser tab", app: "This app", changes: "This list of changes", atlas: "This page of Atlas" }[what], here = useHost(), host = useViews((views) => machineName(views, tab)) || here;
+function Elsewhere({ tab, what }: { tab: TabId; what: "browser" | "app" | "atlas" }) {
+  const name = { browser: "This browser tab", app: "This app", atlas: "This page of Atlas" }[what], here = useHost(), host = useViews((views) => machineName(views, tab)) || here;
   return (
     <div class="grid min-h-0 flex-1 place-items-center p-6">
       <div class="flex max-w-sm flex-col gap-1 text-center" role="note">

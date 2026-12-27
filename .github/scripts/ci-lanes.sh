@@ -3,11 +3,13 @@
 # web, pi, cef, formal, rust, rules), written to $GITHUB_OUTPUT. Pushes and manual runs get every lane (pi=false: the pi job
 # runs on native). Run by the `paths` job and, so that they need not wait for it, by the long macOS
 # and Linux jobs themselves as their first step after the checkout (fetch-depth 2 on a pull request).
-# RUST_ONLY=true (a manual run with rust_only): only rust, rules and formal.
-# Env: GITHUB_EVENT_NAME, RUST_ONLY, BASE (the pull request's base sha), RUNNER_TEMP, GITHUB_OUTPUT.
+# RUST_ONLY=true (a manual run with rust_only): only rust, rules and formal. NOTHING=true: none.
+# Env: GITHUB_EVENT_NAME, RUST_ONLY, NOTHING, BASE (the pull request's base sha), RUNNER_TEMP, GITHUB_OUTPUT.
 set -euo pipefail
 native=true core=true window=true crates=true web=true pi=false cef=true formal=true rust=true rules=true
-if [[ "${RUST_ONLY:-}" == true ]]; then
+if [[ "${NOTHING:-}" == true ]]; then
+  native=false core=false window=false crates=false web=false cef=false formal=false rust=false rules=false
+elif [[ "${RUST_ONLY:-}" == true ]]; then
   native=false core=false window=false crates=false web=false cef=false
 elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
   native=false core=false window=false crates=false web=false pi=false cef=false formal=false rust=false rules=false

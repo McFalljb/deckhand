@@ -18,8 +18,11 @@ inputs:
     description: install the Rust release window/rust-toolchain.toml pins and restore cargo's caches (jobs that build the window)
     default: "false"
   crates:
-    description: install the Rust release rust-toolchain.toml pins, cargo-nextest and cargo-deny (Linux), and restore the root workspace's caches
+    description: "'true': install the Rust release rust-toolchain.toml pins, cargo-nextest and cargo-deny (Linux). 'run': only cargo-nextest, to run tests that another job built"
     default: "false"
+  kept:
+    description: the trunk's build to begin from (kept.yml, .github/scripts/kept.py). In place of GitHub's cache, which one branch can't read of another
+    default: ""
 outputs:
   cargo-cached:
     description: "'true' when cargo's cache was there (with rust): nothing is saved at the job's end"
@@ -110,7 +113,7 @@ runs:
         sudo apt-get install -yq --no-install-recommends libasound2-dev libfontconfig-dev libwayland-dev \
           libx11-xcb-dev libxkbcommon-x11-dev libxcb1-dev libssl-dev pkg-config
     - name: Cache cargo's downloads and the window's dependencies
-      if: inputs.rust == 'true'
+      if: inputs.rust == 'true' && inputs.kept == ''
       id: cargo
       uses: actions/cache@v4
       with:
@@ -146,18 +149,23 @@ runs:
     # and Tree-sitter's grammars, and all that uses them, again each time. The cache's key has their
     # contents, so they may look old (a folder too: a build script names the grammars' folders).
     - name: The vendored crates are as old as the cache
-      if: inputs.rust == 'true'
+      if: inputs.rust == 'true' && inputs.kept == ''
       shell: bash
       run: find window/vendor window/crates/deckhand-shell/vendor window/crates/*/build.rs crates/ghostty-sys/build.rs vendor/tree-sitter/grammars vendor/tree-sitter/rust -exec touch -t 202001010000 {} +
 
     # The root workspace (crates/). cargo-nextest and cargo-deny are the releases devbox.json names, by
     # checksum: scripts/check-rust.sh refuses to run any other. cargo-deny looks at every target from one system.
-    - name: Rust (rust-toolchain.toml), cargo-nextest and cargo-deny
+    - name: Rust (rust-toolchain.toml)
       if: inputs.crates == 'true'
       shell: bash
       run: |
         rustup toolchain install && rustc --version
         printf 'CARGO_PROFILE_DEV_DEBUG=0\nCARGO_INCREMENTAL=0\n' >> "$GITHUB_ENV"
+    - name: cargo-nextest and cargo-deny
+      if: inputs.crates != 'false'
+      shell: bash
+      env: { CRATES: "${{ inputs.crates }}" }
+      run: |
         mkdir -p "$RUNNER_TEMP/rust-tools"
         echo "$RUNNER_TEMP/rust-tools" >> "$GITHUB_PATH"
         get() { # SHA256 URL PROGRAM: its archive's, put where PATH looks
@@ -171,19 +179,16 @@ runs:
           get 39785160b3c2f6ed9a765049cf4fa79f3b39aa02eb7598a5a0e2a1a0b9ffb9a8 "$nextest-universal-apple-darwin.tar.gz" cargo-nextest
         else
           get 682c21b777c333e96fd532e114d3a5a894e0729ab88d94c0a9f20f8419695428 "$nextest-x86_64-unknown-linux-gnu.tar.gz" cargo-nextest
-          get 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz cargo-deny
+          if [ "$CRATES" = true ]; then
+            get 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz cargo-deny
+          fi
         fi
-    # (target/* and not target: only then does cache leave a folder in it out. The test results must be this run's)
-    - name: Cache cargo's downloads and the root workspace's build
-      if: inputs.crates == 'true'
-      uses: actions/cache@v4
-      with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          target/*
-          !target/nextest
-        key: crates-v2-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
+    # (after the checkout, whose files it makes look old where the trunk's build had the same)
+    - name: What is built of the trunk
+      if: inputs.kept != ''
+      shell: bash
+      env: { GH_TOKEN: "${{ github.token }}", KEPT: "${{ inputs.kept }}" }
+      run: python3 -I .github/scripts/kept.py get "$KEPT"
 
     - name: Cache CEF
       if: inputs.cef == 'true'

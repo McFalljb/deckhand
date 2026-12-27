@@ -9,11 +9,11 @@ use deckhand_holder_wire::{
 use deckhand_protocol::{
     caller::Placement,
     command::pages::BrowserOpen,
-    error::ErrorCode,
+    error::{ErrorCode, Refusal},
     frame::{Frame, Grid, SnapshotFormat},
     hello::write_hello,
     id::{SessionId, TabId},
-    message::{ClientMessage, CoreMessage, FromCore, PictureFormat, TerminalAttached, TerminalTo, read_core, write},
+    message::{ClientMessage, CoreMessage, FromCore, PictureFormat, TerminalAttached, TerminalGone, TerminalTo, read_core, write},
     text::WebAddress,
     view::MachineState,
 };
@@ -285,6 +285,36 @@ fn discarded_bytes_are_credited_once_to_their_attachment_and_gaps_resume_at_the_
     let retry = w.a.tries(|cx| Ok(through.discarded(cx))).unwrap().unwrap();
     assert_eq!(retry.have.unwrap().offset.get(), 14);
     assert_eq!(draw(&mut w, through), 0);
+}
+
+#[test]
+fn terminal_gone_only_retires_the_addressed_viewer_once() {
+    let mut w = pair();
+    shell(&mut w, 1);
+    shell(&mut w, 2);
+    let other = attach(&mut w, 2);
+    let live = attach(&mut w, 1);
+    let tab = live.tab();
+    let gone = |w: &mut TwoCores, to| {
+        let msg = CoreMessage::TerminalGone(TerminalGone { tab: TabId::here(1), to, refusal: Refusal::new(ErrorCode::NotFound, "private peer detail") });
+        w.a.tries(|cx| on_core_message(cx, w.id_b, w.a_to_b_gen.unwrap(), msg, 200).map_err(|why| why.0)).unwrap()
+    };
+    assert!(gone(&mut w, TerminalTo::Channel(other.channel())).ignored);
+    assert!(live.is_current(w.a.model()));
+    let retires_once = |w: &mut TwoCores, to: TerminalTo| {
+        let effect = gone(w, to.clone());
+        let Some(TerminalChange::Gone { tab: ended, why }) = effect.terminal else { panic!() };
+        assert_eq!(ended, tab);
+        assert_eq!(why.code(), ErrorCode::Gone);
+        assert!(!why.message().contains("private peer detail"));
+        assert!(gone(w, to).ignored);
+        assert!(other.is_current(w.a.model()));
+    };
+    retires_once(&mut w, TerminalTo::Channel(live.channel()));
+    assert!(!live.is_current(w.a.model()));
+    let ask = w.a.tries(|cx| open_terminal(cx, tab)).unwrap();
+    assert!(gone(&mut w, TerminalTo::Channel(live.channel())).ignored);
+    retires_once(&mut w, TerminalTo::Attach(ask.attach));
 }
 
 #[test]

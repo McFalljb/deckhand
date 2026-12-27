@@ -24,7 +24,7 @@ pub(super) const STRIP: f64 = 36.0;
 
 pub(super) struct Core {
     desk: Arc<Desk>,
-    /// The tabs speak with it by themselves. Nobody keeps it borrowed while a tab, or the shell, does something.
+    /// The tabs speak with it by themselves. Nobody keeps it borrowed while a tab does something.
     pub(super) session: Rc<RefCell<Session>>,
     pub(super) sizes: PaneSizes,
     /// What it was told of this window.

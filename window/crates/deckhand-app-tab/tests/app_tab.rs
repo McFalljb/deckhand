@@ -86,6 +86,7 @@ impl Render for Shell {
 }
 
 /// What the window says, in its order.
+#[allow(clippy::large_enum_variant, reason = "a few of a test's")]
 enum Said {
     Starts,
     Line(ToApp),

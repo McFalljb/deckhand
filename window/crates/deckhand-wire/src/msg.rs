@@ -52,18 +52,13 @@ pub enum CoreMsg {
         request: Box<WindowRequest>,
     },
     DocPatch(DocPatch),
-    /// a browser, app, Markdown or editor command for the window's part; command: {"<type>":{…}}
+    /// a Markdown or editor command for the window's part; command: {"<type>":{…}}
     TabHostCall {
         id: String,
         request_id: u64,
         tab_id: u64,
         caller: TabHostCaller,
         command: serde_json::Value,
-    },
-    /// term.attached, term.scroll: the terminal streams take the text
-    Term {
-        kind: String,
-        text: String,
     },
     /// a newer core's message, or one only a hub or a browser gets
     Unknown {
@@ -133,7 +128,6 @@ impl CoreMsg {
                 let caller = m.caller.ok_or_else(|| "tab_host.call: no caller".to_string())?;
                 CoreMsg::TabHostCall { id: m.id, request_id: u64::try_from(m.request_id).unwrap_or(0), tab_id: u64::try_from(m.tab_id).unwrap_or(0), caller, command: m.command }
             }
-            "term.attached" | "term.scroll" => CoreMsg::Term { kind: env.kind, text: text.to_string() },
             _ => CoreMsg::Unknown { kind: env.kind },
         })
     }
@@ -192,16 +186,6 @@ pub mod out {
     pub fn tab_host_finished(id: &str, r: &CommandResult, changed: bool, private: bool, wait_ms: u64) -> String {
         format!(r#"{{"v":{V},"type":"finished","id":{},"changed":{changed},"private":{private},"wait_ms":{wait_ms},"result":{}}}"#, q(id), serde_json::to_string(r).expect("result encodes"))
     }
-
-    /// The end of a request the window answered pending.
-    pub fn tab_host_done(request_id: u64, r: &CommandResult, private: bool) -> String {
-        format!(r#"{{"v":{V},"type":"finished","request_id":{request_id},"private":{private},"result":{}}}"#, serde_json::to_string(r).expect("result encodes"))
-    }
-
-    /// A report from a page, an app or a window worker (one of TAB_HOST_COMMANDS: `{"<type>":{…}}`).
-    pub fn tab_host_event(id: &str, command_json: &str, now: bool) -> String {
-        format!(r#"{{"v":{V},"type":"tab_host.event","id":{}{},"command":{command_json}}}"#, q(id), if now { r#","now":true"# } else { "" })
-    }
 }
 
 #[cfg(test)]
@@ -222,17 +206,15 @@ mod tests {
         assert_eq!((c["id"].as_str(), c["now"].as_bool(), c["menu"].as_str()), (Some("7"), Some(true), Some("File › Open")));
         assert_eq!(c["command"]["type"], "get_state");
         assert!(val(&out::command("", "{}", false, "")).get("now").is_none());
-        let w = val(&out::window_command("8", &WindowCommand::FocusTake { widget: "w".into() }, true));
+        let w = val(&out::window_command("8", &WindowCommand::DocReload { doc_id: 7, confirm: String::new() }, true));
         assert_eq!(w["type"], "window.command");
-        assert_eq!(w["command"]["focus_take"]["widget"], "w");
-        let f = val(&out::facts(&WindowFacts { exe: "/x".into(), ..Default::default() }));
-        assert_eq!(f["facts"]["exe"], "/x");
+        assert_eq!(w["command"]["doc_reload"]["doc_id"], 7);
+        let f = val(&out::facts(&WindowFacts { unsaved: vec!["/x".into()] }));
+        assert_eq!(f["facts"]["unsaved"][0], "/x");
         assert_eq!(val(&out::tab_facts(4, None))["facts"], serde_json::Value::Null);
         assert_eq!(val(&out::tab_facts(4, Some(&TabFacts { dirty: true, ..Default::default() })))["facts"]["dirty"], true);
         let fin = val(&out::tab_host_finished("h7", &CommandResult::ok(), true, false, 0));
         assert_eq!((fin["type"].as_str(), fin["changed"].as_bool(), fin["result"]["ok"].as_bool()), (Some("finished"), Some(true), Some(true)));
-        assert_eq!(val(&out::tab_host_done(9, &CommandResult::fail("x"), true))["request_id"], 9);
-        assert_eq!(val(&out::tab_host_event("e1", r#"{"browser_title":{"tab_id":1}}"#, false))["command"]["browser_title"]["tab_id"], 1);
     }
 
     #[test]
@@ -246,8 +228,8 @@ mod tests {
         }
         assert_eq!(CoreMsg::parse(r#"{"type":"result","id":"7"}"#).unwrap_err(), "result: missing result");
         assert!(matches!(CoreMsg::parse(r#"{"type":"finished","request_id":12,"result":{"ok":false}}"#).unwrap(), CoreMsg::Finished { request_id: 12, .. }));
-        match CoreMsg::parse(r#"{"type":"window.request","id":"q1","request":{"op":"term_fit","tab_id":5}}"#).unwrap() {
-            CoreMsg::WindowRequest { id, request } => assert_eq!((id.as_str(), request.op, request.tab_id), ("q1", WindowOp::TermFit, 5)),
+        match CoreMsg::parse(r#"{"type":"window.request","id":"q1","request":{"op":"view_goto","tab_id":5}}"#).unwrap() {
+            CoreMsg::WindowRequest { id, request } => assert_eq!((id.as_str(), request.op, request.tab_id), ("q1", WindowOp::ViewGoto, 5)),
             m => panic!("{m:?}"),
         }
         assert!(matches!(CoreMsg::parse(r#"{"type":"doc.patch","doc_id":1,"rev":2,"ops":[]}"#).unwrap(), CoreMsg::DocPatch(_)));
@@ -260,7 +242,6 @@ mod tests {
             m => panic!("{m:?}"),
         }
         assert!(CoreMsg::parse(r#"{"type":"tab_host.call","id":"h"}"#).is_err());
-        assert!(matches!(CoreMsg::parse(r#"{"type":"term.attached","channel":3}"#).unwrap(), CoreMsg::Term { .. }));
         assert!(matches!(CoreMsg::parse(r#"{"type":"hub.taken","by":"x"}"#).unwrap(), CoreMsg::Unknown { .. }));
         assert!(CoreMsg::parse("[1]").is_err());
         assert!(CoreMsg::parse("{nope").is_err());

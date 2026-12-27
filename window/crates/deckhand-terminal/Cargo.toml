@@ -14,8 +14,6 @@ deckhand-session.workspace = true
 ghostty-sys.workspace = true
 gpui-kit.workspace = true
 image.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 # the find bar's regex mode (already in the lock through gpui)
 regex = "1"
 

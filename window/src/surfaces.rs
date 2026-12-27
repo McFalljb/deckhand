@@ -1442,7 +1442,7 @@ impl Surfaces {
             }
             FileView::Image(_) | FileView::Compare(..) => return,
         };
-        let facts = TabFacts { dirty: doc.read(cx).sync().dirty(), md, ..Default::default() };
+        let facts = TabFacts { dirty: doc.read(cx).sync().dirty(), md };
         if file.told.as_ref() == Some(&facts) || !self.link.send(&out::tab_facts(tab_id, Some(&facts))) {
             return;
         }

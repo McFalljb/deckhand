@@ -80,6 +80,8 @@ state! {
 type Standing = Result<AgentRights, Stranded>;
 #[derive(Debug)]
 pub enum News {
+    /// Effective rights changed without a settings edit (a move, a new confinement or project links).
+    Rights,
     /// The user chose something else for agents or scripts. It holds from now on. `before`: what held at that place until then.
     Set { set: PolicySet, before: Box<Rules>, back: Back },
 }
@@ -297,6 +299,7 @@ pub fn near(cx: &mut Cx<'_>, all: BTreeMap<(ProjectId, ProjectId), Reach>) {
         policy.near.insert(pair, at);
     }
     policy.work_out();
+    cx.tell(News::Rights);
 }
 /// All that `near` said.
 pub fn all_near(model: &Model) -> impl Iterator<Item = (&(ProjectId, ProjectId), &Reach)> {
@@ -325,7 +328,9 @@ pub fn origin<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a Origin> {
 pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Refusal> {
     let expected = cfg!(debug_assertions).then(|| would(cx.model, &agent, &origin).ok());
     let policy = &mut cx.model[Policy];
-    let goes = policy.origins.get(&agent).is_some_and(|before| before.project != origin.project);
+    let before = policy.origins.get(&agent);
+    let resumes = before.is_some();
+    let goes = before.is_some_and(|before| before.project != origin.project);
     let origin = policy.row_of(&agent, &origin)?;
     let is_visitor = matches!(origin.by, StartedBy::Elsewhere(_));
     if goes {
@@ -337,6 +342,9 @@ pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Ref
     }
     policy.origins.insert(agent, origin);
     policy.work_out();
+    if resumes && !is_visitor {
+        cx.tell(News::Rights);
+    }
     let has = stands(cx.model, &agent);
     debug_assert!(expected.is_none_or(|expected| expected.as_ref() == has.ok()), "{agent} was to have other rights than it has");
     has.map(drop).or_else(|why| if is_visitor { Ok(()) } else { Err(why.map_or_else(given_less, Stranded::why)) })
@@ -360,10 +368,10 @@ fn given_less() -> Refusal {
 /// While the other machine can't be reached, its last word goes on counting for those that the agent started here (the user here can
 /// take it away at any time by their own settings). Whoever has the link says this with each new one *before* it passes anything on,
 /// and whenever something changed at home.
-pub fn visits(cx: &mut Cx<'_>, agent: &AgentId, rights: AgentRights) {
+pub fn visits(cx: &mut Cx<'_>, agent: &AgentId, rights: impl Into<Option<AgentRights>>) {
     let policy = &mut cx.model[Policy];
     if let Some(StartedBy::Elsewhere(at_home)) = policy.origins.change(agent).map(|origin| &mut origin.by) {
-        at_home.rights = Some(Box::new(rights));
+        at_home.rights = rights.into().map(Box::new);
         policy.work_out();
     }
 }
@@ -374,6 +382,7 @@ pub fn forgotten(cx: &mut Cx<'_>, agent: &AgentId) {
     if let Some(origin) = policy.origins.change(agent) {
         origin.forgotten = true;
         policy.work_out();
+        cx.tell(News::Rights);
     }
 }
 /// What the user approves of, for an agent of this role in this project: to be told to it when it starts, and after each

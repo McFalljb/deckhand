@@ -1403,7 +1403,7 @@ export type ClientId = string;
 /**
  * What a client sends once its hello was accepted.
  */
-export type ClientMessage = { "type": "command" } & Request | { "type": "agent_command" } & AgentRequest | { "type": "view.subscribe" } & ViewSubscribe | { "type": "view.unsubscribe" } & ViewUnsubscribe | { "type": "events.subscribe" } & EventsSubscribe | { "type": "events.unsubscribe" } & EventsUnsubscribe | { "type": "panes" } & Panes | { "type": "facts" } & Facts | { "type": "terminal.attach" } & TerminalAttach | { "type": "terminal.detach" } & TerminalDetach | { "type": "received" } & Received | { "type": "news.seen" } & NewsSeen | { "type": "tab.report" } & TabReportMessage | { "type": "app.starts" } & AppStarts | { "type": "app.line" } & ToApp | { "type": "answer" } & Answer | { "type": "ping" } & Ping;
+export type ClientMessage = { "type": "command" } & Request | { "type": "agent_command" } & AgentRequest | { "type": "visitor" } & Visitor | { "type": "plugin_command" } & PluginRequest | { "type": "view.subscribe" } & ViewSubscribe | { "type": "view.unsubscribe" } & ViewUnsubscribe | { "type": "events.subscribe" } & EventsSubscribe | { "type": "events.unsubscribe" } & EventsUnsubscribe | { "type": "panes" } & Panes | { "type": "facts" } & Facts | { "type": "terminal.attach" } & TerminalAttach | { "type": "terminal.detach" } & TerminalDetach | { "type": "received" } & Received | { "type": "news.seen" } & NewsSeen | { "type": "tab.report" } & TabReportMessage | { "type": "app.starts" } & AppStarts | { "type": "app.line" } & ToApp | { "type": "answer" } & Answer | { "type": "ping" } & Ping;
 /**
  * Which run of the client this link is of. `received`: the serial up to which it has every answer, 0 at first.
  */
@@ -1554,7 +1554,7 @@ export type CoreInfo = { machine: MachineId, name: Line, epoch: Serial, os: Line
  */
 export type CoreMessage = { "type": "welcome" } & Welcome | { "type": "refused" } & Refused | { "type": "result" } & ResultMessage | { "type": "finished" } & Finished | { "type": "view.full" } & ViewFull | { "type": "view.delta" } & ViewDelta | { "type": "view.large" } & ViewLarge | { "type": "doc.patch" } & DocPatch | { "type": "doc.anew" } & DocAnew | { "type": "doc.syntax" } & DocSyntax | { "type": "terminal.attached" } & TerminalAttached | { "type": "terminal.gone" } & TerminalGone | { "type": "event" } & Event | { "type": "missed" } & Missed | { "type": "news" } & NewsMessage | { "type": "app.env" } & AppEnv | { "type": "app.said" } & FromApp | { "type": "app.link" } & AppLink | { "type": "plugin.bundles" } & PluginBundles | { "type": "call" } & Call | { "type": "toast" } & Toast | { "type": "pong" } & Pong;
 export type Count = number;
-export type CountReply = { count: Count, };
+export type CountReply = { count: Count, failures?: Array<Line>, };
 /**
  * `progress`: the step it is at. `output`: the end of what it said, or of its error; at most 600 bytes, without
  * secrets. `agent`: as in `RunRow`.
@@ -2884,6 +2884,10 @@ export type PluginReply = { plugin: PluginId, package: Sha256, state: PluginStat
  * of the first one after a load or a failure, and not of each.
  */
 export type PluginReport = { ended: PluginRunEnd, plugin?: PluginId, };
+/**
+ * Only a named action of the exact approved package travels as a plugin.
+ */
+export type PluginRequest = { id: RequestId, call: PluginCall, };
 export type PluginRevert = { plugin: PluginId, restore_data?: boolean, };
 /**
  * `went_back`: the version before is there again, and waits to be approved. Without one the plugin was only
@@ -4147,6 +4151,10 @@ client?: ClientView,
  *What this client may do now.
  */
 actions?: ActionsView, };
+/**
+ * Latest home policy for an agent that has visited this peer. No rights means withdrawal.
+ */
+export type Visitor = { agent: AgentId, rights?: AgentRights, };
 /**
  * Ends when something in `any` did, and gives everything that finished since the caller's last wait.
  * `seen`: the last news the caller was shown. One that it was never given is refused (`bad_arguments`). Another `wait`

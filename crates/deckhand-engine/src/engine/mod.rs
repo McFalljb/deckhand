@@ -58,7 +58,7 @@ pub use command::{Handle, Outcome, Warning};
 pub use cx::{Cx, GivenUp, Step, Unasked, UnitNo};
 pub use io::{Event, Io, LinkId, Now};
 pub use on::On;
-pub use requests::{in_status, questions};
+pub use requests::{in_status, questions, tokens_match};
 
 /// An ordinary call that a worker completed. No arguments or answers enter usage accounting.
 pub struct PluginCommand(pub deckhand_protocol::command::CommandName);
@@ -519,6 +519,26 @@ impl Core {
                     return self.end_link(link, not_this_run());
                 }
                 self.command(Asked::new(&self.model, id, caller, of.token, command, self.unit))
+            }
+            M::Visitor(it) => {
+                let mut result = Ok(());
+                self.news(None, |cx| result = (cx.model.above().machines.visitor)(cx, &caller, it))?;
+                match result {
+                    Ok(()) => Ok(()),
+                    Err(why) => self.end_link(link, why),
+                }
+            }
+            M::PluginCommand(it) => {
+                if self.client_of(link) != Some(it.id.client) {
+                    return self.end_link(link, not_this_run());
+                }
+                match (self.model.above().machines.plugin_command)(&self.model, &caller, &it) {
+                    Ok(plugin) => self.command(Asked::new(&self.model, it.id, plugin, None, it.call.into(), self.unit)),
+                    Err(refusal) => {
+                        self.ends_at_once(it.id, &caller, refusal.into());
+                        Ok(())
+                    }
+                }
             }
             M::AgentCommand(it) => {
                 if self.client_of(link) != Some(it.id.client) {

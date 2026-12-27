@@ -242,6 +242,8 @@ struct Shown {
 
 #[derive(Debug)]
 pub enum News {
+    /// A user chose a project on this machine. None is this machine's own window.
+    ChoseProject(Option<deckhand_protocol::id::ClientId>),
     /// Files, documents and tabs follow this move in the same unit.
     Moved { from: Place, to: Place },
     /// It is on the list now, by hand or because somebody talked there.

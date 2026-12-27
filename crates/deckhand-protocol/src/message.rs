@@ -155,6 +155,11 @@ args! {
     /// machine worked them out. The other applies its own rules on top.
     pub struct AgentRequest { id: RequestId, agent: AgentId, rights: AgentRights, command: Command }
 
+    /// Latest home policy for an agent that has visited this peer. No rights means withdrawal.
+    pub struct Visitor { agent: AgentId ; rights: AgentRights }
+    /// Only a named action of the exact approved package travels as a plugin.
+    pub struct PluginRequest { id: RequestId, call: crate::plugin::PluginCall }
+
     /// Again, or for other views: everything comes whole once more.
     pub struct ViewSubscribe { views: Vec<Selector> }
     pub struct ViewUnsubscribe {}
@@ -219,6 +224,8 @@ union! {
     pub enum ClientMessage {
         Command(Request) = "command",
         AgentCommand(AgentRequest) = "agent_command",
+        Visitor(Visitor) = "visitor",
+        PluginCommand(PluginRequest) = "plugin_command",
         ViewSubscribe(ViewSubscribe) = "view.subscribe",
         ViewUnsubscribe(ViewUnsubscribe) = "view.unsubscribe",
         EventsSubscribe(EventsSubscribe) = "events.subscribe",

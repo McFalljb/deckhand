@@ -655,6 +655,10 @@ fn check_recoverable_row(row: &RecoverableRow) -> Result<(), Refusal> {
 }
 
 fn check_start_view(machine: MachineId, start: &StartView) -> Result<(), Refusal> {
+    let mut rows = start.everywhere.iter().chain(start.projects.iter().flat_map(|project| &project.rows)).chain(start.machines.iter().flatten().flat_map(|machine| &machine.rows));
+    if start.installer.is_some() || rows.any(|row| row.install.as_ref().is_some_and(|offer| offer.copy.is_some())) {
+        return Err(bad_path());
+    }
     if let Some(machines) = &start.machines {
         for m in machines {
             if m.machine != machine {
@@ -774,6 +778,11 @@ fn validate_views_boundary(machine: MachineId, views: &Views) -> Result<(), Refu
             check_session_row(row)?;
         }
     }
+    if let Some(agents) = &views.agents {
+        for row in agents.0.values() {
+            check_agent_row(row)?;
+        }
+    }
     if let Some(history) = &views.history {
         for row in history.0.values() {
             check_conversation_row(row)?;
@@ -830,6 +839,9 @@ fn validate_delta_boundary(machine: MachineId, delta: &ViewsDelta) -> Result<(),
     }
     if let Some(sessions) = &delta.sessions {
         check_table_delta(sessions, check_session_row)?;
+    }
+    if let Some(agents) = &delta.agents {
+        check_table_delta(agents, check_agent_row)?;
     }
     if let Some(history) = &delta.history {
         check_table_delta(history, check_conversation_row)?;

@@ -438,3 +438,29 @@ fn nor_does_it_when_the_run_has_the_same_number() {
     desk.answers(&window, old, done());
     assert_eq!((desk.heard(&mut window), row(&desk, "b")), (vec![], None));
 }
+
+#[test]
+fn only_the_original_machine_can_resume_a_plugin_action_run() {
+    use deckhand_protocol::{id::MachineId, plugin::PluginCall};
+    let mut desk = Desk::new();
+    let mut hub = desk.pairs(a_machine()).unwrap();
+    let mut other = desk.pairs(the_machine(MachineId([8; 8]))).unwrap();
+    let id = RequestId { epoch: hub.epoch, client: hub.run, seq: 1.into() };
+    // Stand in for an approved plugin handler after the machine envelope was opened.
+    let call = PluginCall { plugin: "notes".parse().unwrap(), package: Sha256([5; 32]), action: Line::new("show").unwrap(), args: None, session: None };
+    let plugin = Caller::Plugin { plugin: call.plugin.clone() };
+    let asked = requests::Asked::new(desk.model(), id, plugin, None, call.into(), UnitNo::default());
+    desk.core.life.let_in(asked.clone());
+    desk.core
+        .unit(Some(id), |cx| {
+            cx.model[Probe].set("action", "done");
+            Ok(Told::Reply(done()))
+        })
+        .unwrap();
+    desk.restart(Ends::Killed);
+    assert!(desk.model().engine.requests.get(&id).is_some());
+    other.run = hub.run;
+    assert_eq!(desk.tries_to_come_back(&mut other).unwrap_err().code(), ErrorCode::AlreadyExists);
+    desk.comes_back(&mut hub);
+    assert!(matches!(desk.core.known(&asked), Known::Over(answer) if !matches!(&answer, Final::Refused(no) if no.refusal.code() == ErrorCode::RequestReused)));
+}

@@ -82,12 +82,382 @@ const _: () = {
     }
 };
 
-/// What names another machine's things is done there (`above::Machines::pass_on`), but for these: they are about what is shown at
-/// this one, or copied and opened here, or go from this one to the other. Each looks itself whether what it names fits
-/// together. (W4-G completes the list.)
-pub const fn stays_here(command: CommandName) -> bool {
+/// Decision for an explicit remote target. An omitted target never means a paired machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remote {
+    Here,
+    Pass,
+    Refuse,
+}
+
+pub const fn remote(command: CommandName) -> Remote {
     use CommandName::*;
-    matches!(command, ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink | ConversationResumeCopy)
+    match command {
+        ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink | ConversationResumeCopy | PluginApproveRemotePanel => Remote::Here,
+        ConfirmAccept
+        | ConfirmCancel
+        | RequestCancel
+        | RequestOutcome
+        | SettingSet
+        | TokenCopyControl
+        | PolicySet
+        | StandingApprovalAdd
+        | StandingApprovalRevoke
+        | HolderReplace
+        | HolderRecover
+        | HolderRestart
+        | WorkspaceOpen
+        | WorkspaceForget
+        | FolderSet
+        | ProjectForgetMissing
+        | ProjectRescan
+        | ConversationReceiveCopy
+        | SessionShowNone
+        | SessionNextNeedingYou
+        | SessionMarkAllRead
+        | AgentReport
+        | AskUser
+        | FileRevealOutside
+        | FileCopyPath
+        | DockList
+        | DockAddResource
+        | DockRemoveResource
+        | DockRecipeSave
+        | DockRecipeDelete
+        | GrantCreate
+        | GrantPause
+        | GrantResume
+        | GrantRevoke
+        | GrantNarrow
+        | GrantUndoGroup
+        | WebSetAccess
+        | WebSetListen
+        | WebPair
+        | WebDevices
+        | WebRevoke
+        | AtlasShow
+        | AtlasStart
+        | AtlasPickModel
+        | AtlasSetModel
+        | AtlasSetName
+        | AtlasDraft
+        | PluginRevokeRemotePanel
+        | PluginRegisterAction
+        | PluginReport
+        | PluginExec
+        | PluginExecStatus
+        | PluginExecCancel
+        | PluginBarSet
+        | PluginBarRemove
+        | PluginStyleSet
+        | PluginStyleClear
+        | PluginPrompt
+        | PluginPromptReply
+        | PluginStore
+        | PluginReload
+        | PluginSetEnabled
+        | PluginPauseAll
+        | PluginAllowHideRows
+        | UpdateCheck
+        | UpdateSkip
+        | UpdateLater
+        | UpdateDownload
+        | UpdateInstall
+        | UpdateSetCheck
+        | Quit
+        | MachineSetEnabled
+        | MachineSetReachable
+        | MachinePair
+        | MachineUpdate
+        | MachineRepair
+        | MachineRemove
+        | MachineRename
+        | MachineConnect
+        | MachineOpenPage
+        | NoticePost => Remote::Refuse,
+        ProjectAdd
+        | ProjectRename
+        | WorktreeList
+        | FileList
+        | FileFind
+        | FileSearch
+        | FileCreate
+        | FileCreateFolder
+        | FileMove
+        | FileCopy
+        | FileTrash
+        | FileRestore
+        | FileTreeExpand
+        | FileTreeCollapseAll
+        | FileTreeSetRoot
+        | FileTreeFilter
+        | FileTreeHideIgnored
+        | FileTreePage
+        | LedgerList
+        | LedgerCheck
+        | LedgerRecord
+        | LedgerUndo
+        | ProposalList
+        | ProposalApprove
+        | ProposalDismiss
+        | ProposalRejected
+        | ProposalRestore
+        | GrantList
+        | DocOpen
+        | DocEdit
+        | DocSave
+        | DocReload
+        | DocKeep
+        | DocCompare
+        | DocUndo
+        | DocRedo
+        | DocClose
+        | DocRecover
+        | DocImage
+        | DocState
+        | AgentStatus
+        | AgentList
+        | AgentWatch
+        | AgentUnwatch
+        | AskAnswer
+        | Wait
+        | UsageRefresh
+        | UsageSetSources
+        | MemorySearch
+        | MemoryOpen
+        | MemoryNote
+        | MemoryLog
+        | MemoryTimeline
+        | MemoryNap
+        | MemoryForget
+        | MemoryForgetBlock
+        | MemoryPin
+        | MemoryLock
+        | MemoryMove
+        | MemoryUndo
+        | MemorySql
+        | MemoryExport
+        | MemoryRebuild
+        | MemorySetEnabled
+        | MemorySetRetention
+        | MemoryLinkProjects
+        | ConversationSearch
+        | SkillList
+        | SkillWrite
+        | SkillLint
+        | SkillGraduate
+        | SkillScope
+        | SkillTrust
+        | SkillVerify
+        | SkillRemove
+        | SkillPurge
+        | SkillRecordUse
+        | SkillAdopt
+        | AgentProfileList
+        | AgentProfileSet
+        | AgentProfileCreate
+        | AgentProfileClone
+        | AgentProfileRemove
+        | AgentProfileArchive
+        | AgentProfilePurge
+        | AgentProfileAdopt
+        | LibraryInstructions
+        | LibraryInstructionsSet
+        | LibraryInstructionsAdopt
+        | LibraryInstructionPlan
+        | LibraryInstructionApply
+        | LibraryTools
+        | LibraryToolActivate
+        | LibraryToolPolicy
+        | LibraryPromptCreate
+        | LibraryTemplateSave
+        | LibraryTemplateApply
+        | LibraryTemplateSync
+        | LibraryTemplateUnlink
+        | LibraryAdoptions
+        | LibraryAdoptionRestore
+        | LibraryAdoptionPurge
+        | ServiceList
+        | ServiceLogs
+        | ServiceStart
+        | ServiceStop
+        | ServiceRestart
+        | ServiceSave
+        | ServiceDelete
+        | AgentInstall
+        | AgentConfigure
+        | AgentConfigureReset
+        | AgentExtension
+        | AgentCapabilities
+        | AgentRuleList
+        | AgentRuleSet
+        | AgentRuleApprove
+        | AgentRuleReject
+        | AgentRuleRemove
+        | AgentAccountAdd
+        | AgentAccountRemove
+        | AgentAccountRename
+        | AgentAccountSetDefault
+        | AgentReloadLater
+        | SetupOpen
+        | SetupRefreshShellEnv
+        | AgentDismissBanner
+        | SessionOpen
+        | SessionClose
+        | SessionHide
+        | SessionPin
+        | SessionMarkUnread
+        | ConversationInfo
+        | ConversationRename
+        | ShellOpen
+        | TabClose
+        | TabFocus
+        | TabKeep
+        | TabMove
+        | PaneSplit
+        | PaneClose
+        | PaneFocus
+        | PaneResize
+        | PaneEqualize
+        | PaneZoom
+        | ViewFocus
+        | ViewLayout
+        | ViewPanel
+        | ViewPanelCollapse
+        | ViewSidebar
+        | ViewFold
+        | ViewSort
+        | ViewFilter
+        | ViewLeftTab
+        | ViewPageDetail
+        | AgentStart
+        | AgentResume
+        | AgentStop
+        | AgentRestart
+        | AgentReload
+        | WorktreeRemove
+        | WorktreeSession
+        | ViewExpandRow
+        | TerminalSendText
+        | DockCreate
+        | AgentSend
+        | AgentReply
+        | AgentInbox
+        | AgentMailApprove
+        | AgentMailCancel
+        | AgentMailDrop
+        | AgentMute
+        | AgentHeld
+        | ActionItemSet
+        | ActionItemWithdraw
+        | ActionItemList
+        | ActionItemAnswer
+        | PanelSet
+        | PanelRemove
+        | PanelAction
+        | FileOpen
+        | FileShow
+        | ChangesOpen
+        | DocOpenMarkdown
+        | DocFollowLink
+        | ChangesList
+        | ChangesSelect
+        | ChangesStage
+        | ChangesUnstage
+        | ChangesDiscard
+        | ChangesCommit
+        | ChangesDiffFile
+        | FileTreeReveal
+        | DocGoto
+        | DocWrap
+        | DocViewSource
+        | DocScroll
+        | BrowserOpen
+        | BrowserNavigate
+        | BrowserBack
+        | BrowserForward
+        | BrowserReload
+        | BrowserStop
+        | BrowserTabs
+        | BrowserRead
+        | BrowserScreenshot
+        | BrowserWait
+        | BrowserConsole
+        | BrowserNetwork
+        | BrowserClick
+        | BrowserHover
+        | BrowserType
+        | BrowserPress
+        | BrowserScroll
+        | BrowserSelect
+        | BrowserUpload
+        | BrowserZoom
+        | BrowserFind
+        | BrowserFindClose
+        | BrowserEdit
+        | BrowserDevtools
+        | BrowserOpenOutside
+        | BrowserDownload
+        | BrowserAnswerDialog
+        | BrowserAnswerPermission
+        | BrowserAnswerPopup
+        | BrowserAnswerUpload
+        | BrowserStopAgent
+        | BrowserTakeOver
+        | AppOpen
+        | AppList
+        | AppRestart
+        | AppInput
+        | AppEvents
+        | AppCall
+        | AppScreenshot
+        | AppInspect
+        | CommentAdd
+        | CommentEdit
+        | CommentDelete
+        | CommentResolve
+        | CommentClear
+        | CommentSend
+        | CommentKeep
+        | CommentList
+        | CommentTake
+        | JobList
+        | JobRuns
+        | JobReport
+        | JobFollowUp
+        | JobRun
+        | JobStop
+        | JobPause
+        | JobResume
+        | JobSave
+        | JobCreate
+        | JobMarkRead
+        | JobSetEnabled
+        | JobTrash
+        | JobSetOwner
+        | JobOpen
+        | JobSetPiPath
+        | JobSetLimits
+        | ViewJobForm
+        | PluginList
+        | PluginCheck
+        | PluginPropose
+        | PluginApprove
+        | PluginDisable
+        | PluginRevert
+        | PluginOpen
+        | PluginAction
+        | StateGet
+        | Help
+        | NoticeList
+        | NoticeMarkRead
+        | NoticeClear
+        | AtlasOverview => Remote::Pass,
+    }
+}
+
+pub const fn stays_here(command: CommandName) -> bool {
+    matches!(remote(command), Remote::Here)
 }
 
 /// Whether an agent's `Ask` about this command becomes a proposal instead of a question.
@@ -251,8 +621,8 @@ impl AnyCommand for Elsewhere {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         Ok((cx.model.above().machines.about)(cx.model, self.machine, &self.command))
     }
-    fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
-        None
+    fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
+        (cx.model.above().machines.warning)(cx.model, self.machine, &self.command)
     }
     fn asks(&self, _: &Cx<'_>) -> String {
         self.command.name().about().into()

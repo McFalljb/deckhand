@@ -7044,6 +7044,56 @@
         },
         {
           "additionalProperties": false,
+          "description": "Latest home policy for an agent that has visited this peer. No rights means withdrawal.",
+          "properties": {
+            "agent": {
+              "$ref": "#/$defs/AgentId"
+            },
+            "rights": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AgentRights"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "visitor",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "agent"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Only a named action of the exact approved package travels as a plugin.",
+          "properties": {
+            "call": {
+              "$ref": "#/$defs/PluginCall"
+            },
+            "id": {
+              "$ref": "#/$defs/RequestId"
+            },
+            "type": {
+              "const": "plugin_command",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "call"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Again, or for other views: everything comes whole once more.",
           "properties": {
             "type": {
@@ -21236,6 +21286,15 @@
       "properties": {
         "count": {
           "$ref": "#/$defs/Count"
+        },
+        "failures": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [

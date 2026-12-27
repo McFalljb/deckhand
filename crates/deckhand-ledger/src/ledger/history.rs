@@ -16,7 +16,7 @@ use crate::{
 };
 
 pub(super) fn hears(cx: &mut Cx<'_>, news: &policy::News) {
-    let policy::News::Set { set, before, back } = news;
+    let policy::News::Set { set, before, back } = news else { return };
     // (what the core sets up by itself nobody has chosen)
     if *back == Back::AsItWas || !cx.caller.is_user() {
         return;

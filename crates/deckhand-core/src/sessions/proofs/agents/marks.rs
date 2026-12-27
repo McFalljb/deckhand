@@ -104,7 +104,7 @@ impl Hand {
     fn marks_all(&mut self) -> u64 {
         self.notices();
         self.desk.asks(&mut self.window, SessionMarkAllRead {});
-        let CountReply { count } = self.desk.reply::<SessionMarkAllRead>(&mut self.window);
+        let CountReply { count, .. } = self.desk.reply::<SessionMarkAllRead>(&mut self.window);
         count.get()
     }
     /// One who hears each `tab.changed`.

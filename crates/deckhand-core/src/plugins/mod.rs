@@ -106,7 +106,7 @@ impl Domain for Plugins {
         } else if let Some(ledger::News::Undone { change, .. }) = news.of::<ledger::News>() {
             versions::undone(cx, *change);
             brakes::apply(cx);
-        } else if news.of::<policy::News>().is_some() {
+        } else if matches!(news.of(), Some(policy::News::Set { .. })) {
             brakes::apply(cx);
         }
     }

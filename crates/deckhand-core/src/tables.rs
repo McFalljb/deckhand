@@ -77,7 +77,7 @@ domains! {
     jobs: Jobs [Settings Policy Workspace Docs Terminals Launches Activity Ledger Harnesses Sessions Viewer Atlas];
     plugins: Plugins [Settings Policy Launches Ledger Services Activity Harnesses Sessions TabHost Jobs];
     updates: Updates [Settings Terminals Launches Docs Activity Services Sessions Jobs];
-    machines: Machines [Settings Terminals Activity Harnesses Sessions TabHost Services Plugins Updates];
+    machines: Machines [Workspace Policy Settings Terminals Activity Harnesses Sessions TabHost Services Plugins Updates];
     toolset: Toolset [Policy Activity Memory Library Harnesses Atlas Jobs Plugins];
     #[cfg(any(test, feature = "sim"))]
     script: Probe [];
@@ -96,6 +96,7 @@ macro_rules! views {
             } )* }
             #[cfg(any(test, feature = "sim"))]
             crate::probe::comes_or_goes(view, see, into);
+            machines::fill(view,see,into);
         }
         fn names_agents(view: ViewName) -> bool {
             match view { $( $( ViewName::$view => stringify!($shown) == "shown", )? )* _ => false }
@@ -118,7 +119,7 @@ views! {
     recoverable Recoverable: docs::recoverable;
     chat Chat shown: acp::chat;
     start Start: harness::in_start + machines::in_start;
-    confirmations Confirmations shown: engine::questions + activity::in_confirmations + acp::in_confirmations + plugins::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
+    confirmations Confirmations shown: engine::questions + activity::in_confirmations + acp::in_confirmations + plugins::in_confirmations + machines::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
     attention Attention shown: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
     notifications Notifications shown: toolset::bell;
     workspaces Workspaces: machines::workspaces + workspace::in_workspaces;
@@ -328,3 +329,19 @@ const ABOVE_HARNESS: harness::AllAbove = harness::AllAbove::new(ADAPTERS);
 const TEST_ADAPTERS: &[&dyn harness::Harness] = &[&harness::scripted::NAMES, &harness::scripted::SILENT];
 #[cfg(test)]
 const TEST_HARNESS: harness::AllAbove = harness::AllAbove::new(TEST_ADAPTERS);
+
+/// Dispatch by structured target, never by spelling or an implicit current item.
+#[test]
+fn remote_target_exceptions_are_closed() {
+    use crate::engine::command::{Remote, remote, stays_here};
+    use deckhand_protocol::command::CommandName::{self, *};
+    for &name in CommandName::ALL {
+        assert_eq!(stays_here(name), matches!(name, ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink | ConversationResumeCopy));
+    }
+    for name in [SessionOpen, SessionMarkUnread, TabClose, PaneSplit, AgentStart, AgentResume, AgentSend, ProjectAdd, ServiceSave, ServiceLogs, PluginApprove, PluginAction] {
+        assert_eq!(remote(name), Remote::Pass);
+    }
+    for name in [ConfirmAccept, ConfirmCancel, ProjectForgetMissing, SessionMarkAllRead, MachinePair, MachineRemove, MachineOpenPage, MachineUpdate] {
+        assert_eq!(remote(name), Remote::Refuse);
+    }
+}

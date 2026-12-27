@@ -167,6 +167,7 @@ state! {
 }
 #[derive(Debug, Clone)]
 pub enum News {
+    Chose(Viewer),
     TabClosed(TabId),
     Saw(TabId),
     SawAll,

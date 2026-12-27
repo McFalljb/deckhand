@@ -172,6 +172,9 @@ pub(crate) fn goes_to(cx: &mut Cx<'_>, session: SessionId, side: Option<Side>) {
 }
 /// The place is another one now, and all that follows from that.
 fn comes_to(cx: &mut Cx<'_>, viewer: Viewer, was: &At, now: At) {
+    if cx.caller.is_user() {
+        cx.tell(super::News::Chose(viewer));
+    }
     let session = now.session;
     if !has_atlas(cx.model, &now) || covers_all(now.page) {
         arranged::leaves_atlas(cx, viewer);

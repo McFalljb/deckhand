@@ -426,7 +426,10 @@ fn an_agents_command_is_never_read_as_the_users() {
     let rights = rights_of("tab_agent", "workspace");
     let read = |message: Value| read_client(&write(&message));
     assert!(matches!(read(json!({ "type": "agent_command", "id": id, "agent": "agt_1", "rights": rights, "command": command })), Ok(ClientMessage::AgentCommand(_))));
+    assert!(read(json!({ "type": "visitor", "agent": "agt_1", "rights": rights })).is_ok());
+    assert!(read(json!({ "type": "plugin_command", "id": id, "call": { "plugin": "sample", "package": "a".repeat(64), "action": "show" } })).is_ok());
     for (what, message) in [
+        ("plugin without a package", json!({ "type": "plugin_command", "id": id, "call": { "plugin": "sample", "action": "show" } })),
         ("rights on the user's own", json!({ "type": "command", "id": id, "rights": rights, "command": command })),
         ("no rights", json!({ "type": "agent_command", "id": id, "agent": "agt_1", "command": command })),
         ("rights nobody knows", json!({ "type": "agent_command", "id": id, "agent": "agt_1", "rights": rights_of("user", "workspace"), "command": command })),

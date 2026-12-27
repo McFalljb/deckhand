@@ -76,11 +76,11 @@ for step in "${@:-fmt clippy test shipped deny cli links boundary}"; do
         # (what some of them start, too: see build_all)
         packages="--all-features $packages -p deckhand-holder -p deckhand-sim -p deckhand-client"
         # shellcheck disable=SC2086
-        cargo build --locked --profile sim --all-targets $packages
+        cargo build --locked --profile long --all-targets $packages
         # shellcheck disable=SC2086
         case "$step" in
-          long) cargo nextest run --locked --cargo-profile sim --profile long $packages --run-ignored only -E "not ($others)" ;;
-          *) cargo nextest archive --locked --cargo-profile sim --profile long $packages --archive-file target/tests.tar.zst ;;
+          long) cargo nextest run --locked --cargo-profile long --profile long $packages --run-ignored only -E "not ($others)" ;;
+          *) cargo nextest archive --locked --cargo-profile long --profile long $packages --archive-file target/tests.tar.zst ;;
         esac ;;
       shipped) # `clippy` and `test` have every feature on, so the made-up world of the tests too (`sim`, `testing`). This is the
         # only step that builds the core as it is released, without it

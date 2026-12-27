@@ -99,28 +99,14 @@ ignore_without_reason = "deny"
 undocumented_unsafe_blocks = "deny"
 
 # Enough for a backtrace's lines, not for a debugger's variables: a smaller `target` in every worktree.
+# The core's packages aren't optimised: with opt-level 1 GitHub's Linux built our crates in 251 s instead of 101, and saved a fifth
+# of the tests' time, which is spread over several machines.
 [profile.dev]
 debug = "line-tables-only"
 
 # Tree-sitter with one line of ours: vendor/tree-sitter/VERSIONS says which, and when it can go.
 [patch.crates-io]
 tree-sitter = { path = "vendor/tree-sitter/rust" }
-
-# The core's tests go through very many orders of events: so they take 41% less of a computer's time, and building it takes no more.
-[profile.dev.package.deckhand-core]
-opt-level = 1
-[profile.dev.package.deckhand-engine]
-opt-level = 1
-[profile.dev.package.deckhand-settings]
-opt-level = 1
-[profile.dev.package.deckhand-policy]
-opt-level = 1
-[profile.dev.package.deckhand-terminal]
-opt-level = 1
-[profile.dev.package.deckhand-launch]
-opt-level = 1
-[profile.dev.package.deckhand-workspace]
-opt-level = 1
 
 # Its tests say how long a text written to hurt may take, which says something only for optimised C and Rust.
 [profile.dev.package.deckhand-syntax]
@@ -164,3 +150,10 @@ panic = "abort"
 inherits = "release"
 debug-assertions = true
 overflow-checks = true
+
+# The long tests (scripts/check-rust.sh long): the same, but built faster
+[profile.long]
+inherits = "sim"
+opt-level = 2
+codegen-units = 256
+lto = "off"

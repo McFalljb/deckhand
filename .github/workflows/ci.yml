@@ -251,7 +251,7 @@ jobs:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
-        with: { odin: "false", cef: "false", crates: "true" }
+        with: { odin: "false", cef: "false", crates: "true", kept: "${{ matrix.steps == 'refused' && 'refused' || '' }}" }
       - run: scripts/check-rust.sh ${{ matrix.steps }}
       - uses: actions/upload-artifact@v4
         if: always() && matrix.steps == 'refused'
@@ -299,7 +299,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       PART: ${{ matrix.part }}/${{ strategy.job-total }}
-      NEXTEST_TEST_THREADS: "8" # (four processors: most tests wait for a program)
+      NEXTEST_TEST_THREADS: "8" # (four processors: .config/nextest.toml, profile.ci)
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -313,7 +313,7 @@ jobs:
       # (some tests see to it that what they start isn't older than its sources)
       - run: python3 -I .github/scripts/kept.py old
       - name: Tests
-        run: cargo-nextest nextest run --archive-file target/tests.tar.zst --extract-to . --extract-overwrite --partition "slice:$PART" -E 'not test(=mistakes_that_dont_compile)'
+        run: cargo-nextest nextest run --profile ci --archive-file target/tests.tar.zst --extract-to . --extract-overwrite --partition "slice:$PART" -E 'not test(=mistakes_that_dont_compile)'
       # Installed by itself, and then started by the runner's own systemd: the program that was built with the tests
       - name: The core as a systemd user unit
         if: matrix.part == 1
@@ -326,35 +326,9 @@ jobs:
         continue-on-error: true
         with:
           name: rust-junit-linux-${{ matrix.part }}
-          path: target/nextest/default/junit.xml
+          path: target/nextest/ci/junit.xml
           retention-days: 30
           if-no-files-found: ignore
-
-  # TRIAL: how long it takes to build and to run with other settings
-  trial:
-    needs: paths
-    strategy:
-      fail-fast: false
-      matrix: { how: [base, ltooff, opt0, files1] }
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      - uses: ./.github/actions/setup
-        with: { odin: "false", cef: "false", crates: "true" }
-      - env: { HOW: "${{ matrix.how }}" }
-        run: |
-          opts=(); [ $HOW = base ] || export CARGO_PROFILE_DEV_LTO=off
-          case $HOW in opt0|files1) for c in core engine settings policy terminal launch workspace; do opts+=(--config "profile.dev.package.deckhand-$c.opt-level=0"); done ;; esac
-          [ $HOW != files1 ] || opts+=(--config "profile.dev.package.deckhand-files.opt-level=1")
-          TIMEFORMAT="TRIAL $HOW wall %R user %U sys %S"
-          time cargo build -q --locked --workspace --all-features --all-targets "${opts[@]}"
-          touch crates/*/src/lib.rs
-          time cargo build -q --locked --workspace --all-features --all-targets "${opts[@]}" --timings
-          time cargo nextest run --locked --all-features --workspace "${opts[@]}" -E 'not (test(=mistakes_that_dont_compile) | binary_id(deckhand-serve::lifecycle))' | grep -v PASS || true
-      - uses: actions/upload-artifact@v4
-        with: { name: "trial-${{ matrix.how }}", path: "target/cargo-timings/*.html", retention-days: 1 }
 
   # On the Mac only what is made for the system (scripts/check-rust.sh, MAC); all of it with mac_all
   rust-mac:
@@ -375,12 +349,13 @@ jobs:
       - name: Bun
         run: npm install -g --no-audit --no-fund "bun@$BUN_VERSION"
       - run: scripts/check-rust.sh ${{ inputs.mac_all && 'test links' || 'mac' }}
+        env: { NEXTEST_PROFILE: ci }
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true
         with:
           name: rust-junit-macos-15
-          path: target/nextest/default/junit.xml
+          path: target/nextest/ci/junit.xml
           retention-days: 30
           if-no-files-found: ignore
 

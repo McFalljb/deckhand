@@ -29,16 +29,26 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 [profile.default.junit]
 path = "junit.xml" # target/nextest/default/junit.xml
 
+# GitHub's machines (.github/workflows/ci.yml) run twice as many tests at a time as they have processors: most of those that start
+# programs only wait for them. The others have a processor to themselves
+[profile.ci]
+[[profile.ci.overrides]]
+filter = 'binary(=logic) | not (package(deckhand-serve) | package(deckhand-holder) | package(deckhand-cli) | package(deckhand-client) | package(deckhand-session) | package(deckhand-plugin-host) | package(deckhand-fake-app))'
+threads-required = 2
+
+[profile.ci.junit]
+path = "junit.xml" # target/nextest/ci/junit.xml
+
 # the long ones (scripts/check-rust.sh long), optimised: five minutes at most
 [profile.long]
 slow-timeout = { period = "60s", terminate-after = 5 }
 archive.include = [
-    { path = "sim/deckhand-core", relative-to = "target" },
-    { path = "sim/deckhand-core.d", relative-to = "target" },
-    { path = "sim/deckhand-sim", relative-to = "target" },
-    { path = "sim/deckhand-sim.d", relative-to = "target" },
-    { path = "sim/examples/deckhand-bridge", relative-to = "target" },
-    { path = "sim/examples/deckhand-bridge.d", relative-to = "target" },
+    { path = "long/deckhand-core", relative-to = "target" },
+    { path = "long/deckhand-core.d", relative-to = "target" },
+    { path = "long/deckhand-sim", relative-to = "target" },
+    { path = "long/deckhand-sim.d", relative-to = "target" },
+    { path = "long/examples/deckhand-bridge", relative-to = "target" },
+    { path = "long/examples/deckhand-bridge.d", relative-to = "target" },
 ]
 # it tries again who is late, and says so
 [[profile.long.overrides]]

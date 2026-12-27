@@ -110,7 +110,8 @@ impl PendingPair {
 }
 
 /// First message of the two-sided pairing exchange (from initiator to responder).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PairOffer {
     pub initiator_attempt: u64,
     pub initiator_machine: MachineId,
@@ -125,7 +126,8 @@ pub struct PairOffer {
 }
 
 /// Responder's signed-in-SSH reply after recording the pending exchange by both identities.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PairCommit {
     pub initiator_attempt: u64,
     pub responder_attempt: u64,

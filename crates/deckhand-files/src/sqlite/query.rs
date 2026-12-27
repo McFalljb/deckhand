@@ -8,7 +8,7 @@ use rusqlite::{
     Connection, ErrorCode, OpenFlags,
     hooks::{AuthAction, AuthContext, Authorization},
     limits::Limit,
-    types::{Value, ValueRef},
+    types::ValueRef,
 };
 use std::{
     fmt,
@@ -17,6 +17,8 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+
+pub use rusqlite::types::Value;
 
 /// The functions that a query may use. They only compute, and in a time that follows the length of their text.
 /// So `LIKE` and `GLOB` aren't there: a pattern can take them ages in one step, where nothing can stop them.

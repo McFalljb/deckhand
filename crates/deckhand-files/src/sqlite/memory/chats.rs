@@ -88,6 +88,8 @@ pub struct Chat {
     /// `None`: it doesn't say so far. It counts only as long as the store doesn't know it: what is there stays, also if the folder is
     /// gone.
     pub owner: Option<Owner>,
+    /// The real folder that it was begun in.
+    pub folder: Option<String>,
     pub title: Option<Clean>,
     pub model: Clean,
     pub role: Clean,
@@ -129,6 +131,8 @@ impl Index {
         let named = named.iter().map(|it| vec![it.sign_in.harness.name(), it.sign_in.account(), &it.folder]).collect::<Vec<_>>();
         let sql = "DELETE FROM root WHERE NOT EXISTS (SELECT 1 FROM json_each(?1) AS it WHERE (value ->> 0, value ->> 1, value ->> 2) = (harness, account, folder))";
         self.index.execute(sql, [serde_json::Value::from(named).to_string()])?;
+        // (the looks of this round say again which these are)
+        self.index.execute("DELETE FROM unread", [])?;
         let since = self.since(keeps)?;
         if self.is_mostly_to_go(since)? {
             self.begin_again()?;
@@ -170,7 +174,15 @@ impl Index {
         }
         let sql = format!("SELECT id, disk, file, size, modified, NOT is_end OR (NOT has_text AND {IS_WANTED}), tag FROM reading WHERE path = ? AND ifnull(root, 0) = ?");
         let known = self.index.prepare_cached(&sql)?.query_row(params![since, file.path, root], |row| Ok((row.get(0)?, stamp(row, 1)?, row.get(5)?, row.get(6)?))).optional()?;
-        let Some((id, stamp, is_behind, tag)) = known else { return Ok((None, true)) };
+        let Some((id, stamp, is_behind, tag)) = known else {
+            // (a helper isn't on the list by itself)
+            if file.parent.is_none() {
+                let sql = "INSERT OR REPLACE INTO unread VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+                let Stamp { disk, file: inode, size, written } = file.stamp;
+                self.index.prepare_cached(sql)?.execute(params![root, file.path, file.conversation, disk as i64, inode as i64, size as i64, written])?;
+            }
+            return Ok((None, true));
+        };
         Ok((Some(id), stamp != file.stamp || is_behind || !self.is_known(tag)?))
     }
     fn is_known(&self, tag: Option<Tag>) -> Result<bool, Error> {
@@ -252,6 +264,7 @@ impl Index {
 fn take(store: &mut Connection, change: &Connection, step: &Step, since: i64) -> Result<bool, Error> {
     let Step { root, file, begins, is_end, chat, pieces, .. } = step;
     let chat = chat.as_ref().filter(|it| is_key(&it.conversation));
+    change.prepare_cached("DELETE FROM unread WHERE root = ?1 AND path = ?2")?.execute(params![root, file.path])?;
     let is_wanted = file.parent.is_none() && chat.is_some_and(|it| it.ended >= since);
     if *begins {
         change.prepare_cached("DELETE FROM reading WHERE path = ?1 AND ifnull(root, 0) = ?2")?.execute(params![file.path, root])?;
@@ -281,13 +294,14 @@ fn writes(change: &Connection, id: i64, step: &Step, chat: Option<(&Chat, Tag)>,
     if let Some((chat, tag)) = chat {
         its.extend([Value::Blob(tag.into()), text(&chat.conversation), chat.title.as_deref().map(text).into(), text(&chat.model), text(&chat.role)]);
         its.extend([chat.started.into(), chat.ended.into(), i64::from(chat.turns).into()]);
-        its.extend(numbers(&chat.work).map(Value::from));
+        its.extend(values(&chat.work));
+        its.push(chat.folder.as_deref().filter(|folder| is_key(folder)).map(text).into());
     } else {
-        its.resize(its.len() + 16, Value::Null);
+        its.resize(its.len() + 25, Value::Null);
     }
     its.push(id.into());
     let sql = format!(
-        "UPDATE reading SET (disk, file, size, modified, at, ends, is_end, has_text, pieces, reader, tag, conversation, title, model, role, started, ended, turns, {WORK}) =
+        "UPDATE reading SET (disk, file, size, modified, at, ends, is_end, has_text, pieces, reader, tag, conversation, title, model, role, started, ended, turns, {WORK}, folder) =
          ({}?) WHERE id = ?",
         "?, ".repeat(its.len() - 2)
     );
@@ -350,7 +364,7 @@ fn tag_of(store: &mut Connection, sign_in: &SignIn, chat: &Chat) -> Result<Tag, 
     Ok(tag)
 }
 /// An owner's number in the store, which knows them from now on.
-fn owner_in(store: &Connection, owner: &Owner) -> Result<i64, Error> {
+pub(super) fn owner_in(store: &Connection, owner: &Owner) -> Result<i64, Error> {
     let its = owner.parts();
     store.prepare_cached("INSERT INTO owner (kind, path) SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM owner WHERE kind = ?1 AND path IS ?2)")?.execute(its)?;
     Ok(store.prepare_cached("SELECT id FROM owner WHERE kind = ?1 AND path IS ?2")?.query_row(its, |row| row.get(0))?)
@@ -359,7 +373,8 @@ fn owner_in(store: &Connection, owner: &Owner) -> Result<i64, Error> {
 // ---- rows
 
 /// The columns of a `chat` with its [`Work`]. **Only who sees its calls may have any of them.**
-pub(super) const WORK: &str = "calls, failed_calls, failed_in_a_row, interrupted, tokens_in, tokens_out, tokens_from_cache, cost";
+pub(super) const WORK: &str = "calls, failed_calls, failed_in_a_row, interrupted, tokens_in, tokens_out, tokens_from_cache, cost,
+  same_in_a_row, worked_later, asked_again, compacted, waits, waited, outcome, end_error";
 pub(super) fn work(row: &Row<'_>, at: usize) -> rusqlite::Result<Work> {
     let number = |n| row.get::<_, Option<i64>>(at + n).map(|n| n.map(|n| n as u64));
     Ok(Work {
@@ -371,11 +386,41 @@ pub(super) fn work(row: &Row<'_>, at: usize) -> rusqlite::Result<Work> {
         tokens_out: number(5)?,
         tokens_from_cache: number(6)?,
         cost: number(7)?,
+        same_in_a_row: number(8)?,
+        worked_later: number(9)?,
+        asked_again: number(10)?,
+        compacted: number(11)?,
+        waits: number(12)?,
+        waited: number(13)?,
+        outcome: row.get::<_, Option<String>>(at + 14)?.map(Clean::from),
+        end_error: row.get::<_, Option<String>>(at + 15)?.map(Clean::from),
     })
 }
-fn numbers(work: &Work) -> [Option<i64>; 8] {
-    let Work { calls, failed_calls, failed_in_a_row, interrupted, tokens_in, tokens_out, tokens_from_cache, cost } = *work;
-    [calls, failed_calls, failed_in_a_row, interrupted, tokens_in, tokens_out, tokens_from_cache, cost].map(|n| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX)))
+/// As [`work`] reads it.
+pub(super) fn values(work: &Work) -> [Value; 16] {
+    let Work {
+        calls,
+        failed_calls,
+        failed_in_a_row,
+        interrupted,
+        tokens_in,
+        tokens_out,
+        tokens_from_cache,
+        cost,
+        same_in_a_row,
+        worked_later,
+        asked_again,
+        compacted,
+        waits,
+        waited,
+        outcome,
+        end_error,
+    } = work;
+    let number = |n: &Option<u64>| Value::from(n.map(|n| i64::try_from(n).unwrap_or(i64::MAX)));
+    let [a, b, c, d, e, f, g, h] = [calls, failed_calls, failed_in_a_row, interrupted, tokens_in, tokens_out, tokens_from_cache, cost].map(number);
+    let [i, j, k, l, m, n] = [same_in_a_row, worked_later, asked_again, compacted, waits, waited].map(number);
+    let [o, p] = [outcome, end_error].map(|text| Value::from(text.as_ref().map(ToString::to_string)));
+    [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p]
 }
 
 /// The columns that [`file`] reads, of a `reading` with its `root`.
@@ -407,7 +452,9 @@ impl Index {
             ("a text is there and goes", "SELECT 1 FROM gone JOIN reading ON reading.id = gone.reading WHERE has_text".into()),
             (
                 "a piece is of another kind than its reading",
-                format!("SELECT 1 FROM piece JOIN reading ON reading.id = {reading} WHERE ({what} < 2) <> (root IS NOT NULL) OR ({what} < 2) <> (turn IS NOT NULL)"),
+                format!(
+                    "SELECT 1 FROM piece JOIN reading ON reading.id = {reading} WHERE ({what} < 2) <> (root IS NOT NULL) OR ({what} < 2) <> (turn IS NOT NULL) OR ({what} = 4) <> (timeline IS NOT NULL)"
+                ),
             ),
             (
                 "a piece is missing",
@@ -429,10 +476,4 @@ impl Index {
         self.index.execute("INSERT INTO words (words, rank) VALUES ('integrity-check', 1)", [])?;
         Ok(())
     }
-}
-
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct ChatRef {
-    pub harness: Harness,
-    pub conversation: String,
 }

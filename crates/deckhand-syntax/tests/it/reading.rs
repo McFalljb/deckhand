@@ -1,11 +1,9 @@
 //! What a caller can rely on, beside v1's results (v1.rs) and texts written to hurt (hostile.rs).
 
-mod common;
-
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use common::{ROOM, SYNTAX, read, samples};
+use crate::common::{ROOM, SYNTAX, read, samples};
 use deckhand_syntax::{Code, Language, Limits, Refused, Token};
 
 fn language(name: &str) -> Language {

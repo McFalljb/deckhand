@@ -173,6 +173,8 @@ pub struct World {
     pub cancelled: BTreeSet<Slot>,
     /// What `Watch::watches` was told last.
     pub watched: BTreeSet<Place>,
+    /// What `Process::guards` was told last.
+    pub guarded: Vec<Guarded>,
     /// The programs that are there, beside those that the holder ran.
     pub runs: BTreeSet<ProcessId>,
     /// What a worker finds that looks at all of them.
@@ -395,6 +397,11 @@ impl Process for There {
         let mut world = self.0.borrow_mut();
         world.adds(format_args!("cancel {slot:?}"), &[]);
         world.cancelled.insert(slot);
+    }
+    fn guards(&mut self, all: Vec<Guarded>) {
+        let mut world = self.0.borrow_mut();
+        world.trail.push("guards".into());
+        world.guarded = all;
     }
     fn runs(&self, process: ProcessId) -> bool {
         let world = self.0.borrow();
@@ -793,7 +800,7 @@ impl Desk {
             world.effect = None;
             let all: Vec<_> = (1..=self.links).map(LinkId).collect();
             world.dropped.extend(all);
-            (world.jobs, world.cancelled, world.watched, world.links) = Default::default();
+            (world.jobs, world.cancelled, world.watched, world.guarded, world.links) = Default::default();
             world.was_killed = true;
             (world.lives, world.is_dead) = (None, false);
             world.marked = world.revision;

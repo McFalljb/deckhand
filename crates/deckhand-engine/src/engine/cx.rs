@@ -36,7 +36,7 @@ use super::{
     events::About,
     gate::Seen,
     hex,
-    io::{Effect, Io, LinkId, Now, Pool, ProcessId},
+    io::{Effect, Guarded, Io, LinkId, Now, Pool, ProcessId},
     life::Life,
     links, next_channel,
     on::{EndOf, On, To, What},
@@ -207,6 +207,8 @@ pub(super) struct Turn {
     pub to_holder: Vec<ForHolder>,
     /// See `Cx::watches`.
     pub watches: Option<BTreeSet<Place>>,
+    /// Before anything that this unit begins. See `Cx::guards`.
+    pub guards: Option<Vec<Guarded>>,
     /// After the answer.
     pub streams: Vec<(Option<LinkId>, Channel, Arc<[u8]>)>,
     /// Which links end, and why.
@@ -232,6 +234,7 @@ impl Turn {
         self.all_begun().next().is_some()
             || self.ends.is_some()
             || self.watches.is_some()
+            || self.guards.is_some()
             || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.to_clients.is_empty() && self.streams.is_empty() && self.ended.is_empty())
     }
     /// The most that anything does which leaves, and so how well this unit has to be stored.
@@ -419,6 +422,10 @@ impl Cx<'_> {
     /// From now on somebody wants to hear when something changes in these folders, and in no others. Only `workspace` calls this.
     pub fn watches(&mut self, folders: BTreeSet<Place>) {
         self.turn.watches = Some(folders);
+    }
+    /// See [`Process::guards`](super::io::Process::guards). Only `harness` calls this.
+    pub fn guards(&mut self, all: Vec<Guarded>) {
+        self.turn.guards = Some(all);
     }
     /// To the session holder, once this unit is stored. What came of it is news. An error: it doesn't fit into a frame. Only
     /// `terminal` can call this, and only for what neither starts a child nor lets it go.

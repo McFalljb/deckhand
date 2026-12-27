@@ -124,6 +124,7 @@ impl Domain for Harnesses {
         let gone: Vec<_> = begins.filter(|child| launch::may_run(cx.model, *child) == launch::MayRun::No).collect();
         // (a loss is told with the name of its harness)
         composer::start(cx);
+        accounts::tells(cx);
         started::sweeps(cx, &gone);
         login::start(cx);
     }

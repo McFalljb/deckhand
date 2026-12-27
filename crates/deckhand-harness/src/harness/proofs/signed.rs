@@ -276,6 +276,37 @@ fn an_account_that_somebody_has_chosen_stays_and_no_undo_brings_one_back() {
     assert_eq!(picks(&mut desk, &by_hand(3)).unwrap().0, "/home/ada/.scripted-work");
 }
 
+/// Agents that were started before go on, and what they ask for is done by the first jobs of a core that knows no shell yet.
+#[test]
+fn a_new_core_guards_every_account_before_its_first_job() {
+    let (mut desk, mut window) = a_project();
+    has_accounts(&mut desk, &["work", "old"]);
+    files(&desk).folder("/w/other");
+    adds(&mut desk, &mut window, "scripted", Some("/w/other"), None, None).unwrap();
+    assert_eq!(removes(&mut desk, &mut window, "scripted", "Old"), None);
+    let guarded = |desk: &Desk| {
+        let all = desk.there.0.borrow().guarded.clone();
+        let all = all.iter().filter(|it| it.harness.as_str() == "scripted").map(|it| (String::from(it.folder.clone()), it.removed));
+        all.collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let all = [("/home/ada/.scripted", false), ("/home/ada/.scripted-old", true), ("/home/ada/.scripted-work", false), ("/w/other", false)];
+    assert_eq!(guarded(&desk), all.map(|(at, removed)| (at.to_string(), removed)).into());
+    // One that a newer Deckhand has written is one all the same.
+    desk.there.0.borrow_mut().store.insert(("harness_accounts".into(), r#"["scripted","/w/newer"]"#.into()), r#"{"is":"more"}"#.into());
+    let before = desk.there.0.borrow().trail.len();
+    desk.restart(Ends::Killed);
+    let trail = desk.there.0.borrow().trail[before..].to_vec();
+    let first = |what: &str| trail.iter().position(|it| it.starts_with(what)).unwrap_or_else(|| panic!("no {what}: {trail:?}"));
+    assert!(first("guards") < first("start "), "{trail:?}");
+    // (a folder that only a look finds is one from then on)
+    let known = guarded(&desk);
+    assert_eq!([known.get("/home/ada/.scripted-old"), known.get("/w/other"), known.get("/w/newer")], [Some(&true), Some(&false), Some(&false)]);
+    desk.attaches();
+    knows(&mut desk);
+    login::goes_on(&mut desk);
+    assert_eq!(guarded(&desk).get("/home/ada/.scripted-work"), Some(&false));
+}
+
 /// All in an account's folder is guarded, so nothing of the user's may be in one.
 #[test]
 fn a_folder_with_something_else_in_it_is_no_account() {

@@ -13,7 +13,7 @@ use deckhand_protocol::{
     error::Refusal,
     frame::{Channel, Frame, Grid},
     id::{DeviceId, MachineId, RequestId, StoreEpoch},
-    text::Wall,
+    text::{HarnessId, Wall},
     version::Release,
 };
 use serde_json::{Map, Value};
@@ -47,6 +47,15 @@ pub struct Lives {
     pub group: u32,
     /// The computing time that it has used. `None`: that can't be told.
     pub cpu: Option<Duration>,
+}
+
+/// A folder with a harness's sign-in, chats and settings in it, beside the one that it has by itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Guarded {
+    pub harness: HarnessId,
+    pub folder: Place,
+    /// It is no account any more. It is still guarded while it holds the harness's files.
+    pub removed: bool,
 }
 
 /// What a program's signature says of it.
@@ -301,6 +310,9 @@ pub trait Process {
     fn start(&mut self, slot: Slot, job: Box<dyn Job>);
     /// Its end still comes, and says what became of it.
     fn cancel(&mut self, slot: Slot);
+    /// These accounts' folders, and no others: no job that starts from now on reads a sign-in or a chat in one as a file. What is said
+    /// while a core starts comes before its first job.
+    fn guards(&mut self, all: Vec<Guarded>);
     /// Whether it still runs, and is the same one. When in doubt, no.
     fn runs(&self, process: ProcessId) -> bool;
     /// For the session holder, after each commit and before anything that follows from it leaves.

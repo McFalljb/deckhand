@@ -16,7 +16,7 @@ use std::{
 };
 
 use deckhand_core::{
-    engine::io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, Mark, MessageBus, Now, Process, ProcessId, Sent, Slot, Storage, Watch},
+    engine::io::{Chance, Clock, Found, Guarded, Holder, Job, Lasts, LinkId, Log, Mark, MessageBus, Now, Process, ProcessId, Sent, Slot, Storage, Watch},
     model::{place::Place, rows::Change},
 };
 use deckhand_holder_wire::Moment;
@@ -78,6 +78,9 @@ impl<B, H: HolderLink> Process for World<B, H> {
     }
     fn cancel(&mut self, slot: Slot) {
         self.workers.cancel(slot);
+    }
+    fn guards(&mut self, all: Vec<Guarded>) {
+        self.workers.guards(all);
     }
     fn runs(&self, process: ProcessId) -> bool {
         // (one whose beginning isn't known could be any later one)

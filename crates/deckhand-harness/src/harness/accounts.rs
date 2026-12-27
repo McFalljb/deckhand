@@ -17,7 +17,10 @@
 //! rule that the extension has, and every other one keeps its sign-in in its folder. Deckhand never reads that entry. No folder is ever
 //! deleted; one that was taken off the list stays in it as such, so that it is still guarded, also by a window that starts anew.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use deckhand_protocol::{
     command::{
@@ -42,7 +45,7 @@ use crate::{
     engine::{
         Cx, Handle, Outcome, Step, Unasked,
         io::{
-            Effect, Outside, Pool, Work,
+            Effect, Guarded, Outside, Pool, Work,
             files::{Files, Inside, Kind, Last, Over, Reach},
         },
         on,
@@ -233,6 +236,8 @@ fn folders(files: &mut dyn Files, folder: &Place, begins: &str) -> Result<Vec<Pl
 
 /// **All accounts are looked for once more,** and what is new is in Antigravity's list then. Until that is seen the last answer stays.
 pub(super) fn anew(cx: &mut Cx<'_>) {
+    // (the shell can have another folder by now)
+    tells(cx);
     for harness in adapter::all(cx.model).iter().filter(|it| it.facts().accounts.is_some()) {
         if let Ok(place) = Where::of(cx.model, *harness) {
             _ = cx.begin(on::work(Scans(place.clone())), Scanned(place));
@@ -288,20 +293,34 @@ fn is_known(cx: &mut Cx<'_>, of: &Where, known: Known) {
     cx.model[Harnesses].seen.insert(adapter::id(of.harness), known);
     tells(cx);
 }
-/// Nothing in an account's folder is a project. (The one that the user's own shell has is as they made it.) `holds` takes all such folders
-/// at once: whoever knows more of them says them here.
-fn tells(cx: &mut Cx<'_>) {
-    let mut held = vec![];
-    for harness in adapter::all(cx.model) {
-        let (Ok(place), id) = (Where::of(cx.model, *harness), adapter::id(*harness)) else { continue };
-        let Some(known) = cx.model[Harnesses].seen.get(&id) else { continue };
-        let removed = if let Some(Ok(list)) = &known.list { list.removed.clone() } else { vec![] };
-        let rows = cx.model[Harnesses].accounts.iter().filter(|((its, _), row)| *its == id && row.removed).map(|((_, folder), _)| folder.clone());
-        let ones = all(cx.model, *harness).unwrap_or_default().into_iter().flat_map(|it| [it.folder, it.real]);
-        held.extend(ones.chain(rows).chain(removed).filter(|it| *it != place.default && *it != place.home).map(|it| (Held::Account, it)));
+/// **Nobody reads an account's folder as files, and nothing in it is a project.** (The one that the user's own shell has can be one: it is
+/// as they made it.) What the user added and removed is in the store, so a core says it before its first job. `holds` and `guards` take all
+/// such folders at once: whoever knows more of them says them here.
+pub(super) fn tells(cx: &mut Cx<'_>) {
+    let mut all: BTreeMap<(HarnessId, Place), bool> = BTreeMap::new();
+    let mut own = BTreeSet::new();
+    let rows = &cx.model[Harnesses].accounts;
+    // (what a newer Deckhand has written of one says at least that it is one)
+    all.extend(rows.unread().map(|key| (key, false)));
+    all.extend(rows.iter().map(|(key, row)| (key.clone(), row.removed)));
+    for harness in adapter::all(cx.model).iter().filter(|it| it.facts().accounts.is_some()) {
+        let id = adapter::id(*harness);
+        if let Some(Known { list, folders }) = cx.model[Harnesses].seen.get(&id) {
+            let removed = list.iter().flatten().flat_map(|list| &list.removed);
+            all.extend(removed.map(|it| ((id.clone(), it.clone()), true)));
+            for it in folders.iter().flat_map(|it| [&it.folder, &it.real]) {
+                all.entry((id.clone(), it.clone())).or_insert(false);
+            }
+        }
+        if let Ok(place) = Where::of(cx.model, *harness) {
+            all.extend([&place.default, &place.home].map(|it| ((id.clone(), it.clone()), false)));
+            own.extend([place.default, place.home]);
+        }
     }
-    held.extend(workspace::chats(cx.model).map(|chats| (Held::Chats, chats.clone())));
+    let held = all.keys().map(|(_, folder)| folder).filter(|it| !own.contains(*it)).map(|it| (Held::Account, it.clone()));
+    let held: Vec<_> = held.chain(workspace::chats(cx.model).map(|chats| (Held::Chats, chats.clone()))).collect();
     workspace::holds(cx, held);
+    cx.guards(all.into_iter().map(|((harness, folder), removed)| Guarded { harness, folder, removed }).collect());
 }
 
 // ---- Antigravity's list

@@ -286,6 +286,39 @@ fn changes_nothing(files: &mut dyn Files, there: &Place) -> Vec<Option<Hitch>> {
     ]
 }
 
+/// Codex's own folder is known by its name, and an account's is only said.
+#[test]
+fn an_accounts_folder_is_guarded_from_the_next_job_on_also_once_it_is_removed() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let (workers, wakes) = workers(&home);
+    let chat = "sessions/2026/chat.jsonl";
+    for folder in ["work", "old", "empty"] {
+        fs::create_dir_all(home.join(folder).join("sessions/2026")).unwrap();
+        for name in ["auth.json", chat, "AGENTS.md"] {
+            fs::write(home.join(folder).join(name), "text").unwrap();
+        }
+    }
+    // (nothing of Codex's is in it any more)
+    fs::remove_dir_all(home.join("empty/sessions")).unwrap();
+    fs::rename(home.join("empty/auth.json"), home.join("empty/mine.json")).unwrap();
+    let reads = |way: &str| {
+        let at = Place::new(home.join(way).to_str().unwrap()).unwrap();
+        does(&workers, &wakes, move |outside| outside.files().read(&at, 9, Over::Refuse).map(drop).map_err(|why| why.code()))
+    };
+    let secret = Err(ErrorCode::CredentialsFile);
+    let guarded = |folder: &str, removed| Guarded { harness: "codex".parse().unwrap(), folder: Place::new(home.join(folder).to_str().unwrap()).unwrap(), removed };
+    assert_eq!(reads("work/auth.json"), Ok(()), "nobody has said that it is one");
+    workers.guards(vec![guarded("work", false), guarded("old", true), guarded("empty", true)]);
+    for folder in ["work", "old"] {
+        assert_eq!([reads(&format!("{folder}/auth.json")), reads(&format!("{folder}/{chat}")), reads(&format!("{folder}/AGENTS.md"))], [secret, secret, Ok(())], "{folder}");
+    }
+    assert_eq!(reads("empty/mine.json"), Ok(()));
+    // (all at once, in place of those before; and a harness that nobody knows is no mistake)
+    workers.guards(vec![guarded("old", true), Guarded { harness: "another".parse().unwrap(), ..guarded("work", false) }]);
+    assert_eq!([reads("work/auth.json"), reads("old/auth.json")], [Ok(()), secret]);
+}
+
 /// Another core has the files then.
 #[test]
 fn nothing_is_written_once_the_core_has_ended() {

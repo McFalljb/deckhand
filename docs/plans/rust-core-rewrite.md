@@ -412,6 +412,10 @@ owns Core and the terminal emulators               quinn: other machines    UDP
 2. Over that same SSH session it runs `deckhand-core-serve pair-hub`. The two sides swap Ed25519 public keys, machine ids, protocol versions, ports and candidate addresses. The user's trusted SSH host key vouches for the exchange.
 3. Before SSH closes, the hub tests a direct connection. If none works, it says so and suggests Tailscale or opening the port (D2). There is no SSH fallback.
 
+**If the receiver cannot verify the SSH login**, Pair and Repair may instead ask the user in the receiving Mac's own trusted window. The helper must still pass the local peer checks, and the receiver must already allow connections. The prompt identifies the requesting hub and its key, and says that the SSH login could not be verified. Only `Caller::UserHere` on the receiver can approve. Without that window, including on a headless receiver, refuse the unverified attempt.
+
+A yes covers one live exchange only: both machine IDs and public keys, the operation, the attempt and the removal revision. Check it before accepting the offer and again at final confirmation. A timeout, disconnect, cancellation, removal, disabled pairing, restart or changed identity invalidates it. Never persist or reuse that yes. It does not grant first-install eligibility or enable reachability. The usual atomic confirmation still commits the pair.
+
 SSH then runs only when the user clicks **Repair**. The commands are `machine.pair`, `machine.update` (the archive over QUIC, below) and `machine.repair` (over SSH). When `ssh` wants a password, a host key or a second factor, pairing or repairing opens a shell tab on this Mac where the user logs in, as v1's `machine_login` does.
 
 **Updates travel over QUIC as the release's own signed archive, the same way for every system.** `scripts/release.sh` signs `deckhand-core-<version>-linux-x86_64.tar.gz` today but has no Mac equivalent, only the whole app. v2 adds `deckhand-core-<version>-macos-<arch>.tar.gz`, holding `Deckhand Core.app`, with its own `.sig`.

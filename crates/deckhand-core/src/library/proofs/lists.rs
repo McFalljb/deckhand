@@ -417,6 +417,7 @@ fn a_role_that_only_reads_starts_like_that() {
             title: None,
             talk: Talk::New,
             anew: false,
+            use_default_for_now: false,
             chosen: Chosen { profile: Some(role.clone()), ..Chosen::default() },
             picked: None,
             prompt: None,

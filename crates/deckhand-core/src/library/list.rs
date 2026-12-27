@@ -14,8 +14,8 @@ use deckhand_protocol::{
     command::{
         CommandArgs,
         library::{
-            AgentProfileList, AgentProfileListReply, NativeKind, NativeRow, ProfileEverywhere, ProfileInProject, ProfileRow, ProfileScope, Shadow, SkillFiles, SkillList, SkillListReply, SkillOrigin,
-            SkillRow, SkillStatus,
+            AgentProfileList, AgentProfileListReply, NativeKind, NativeRow, ProfileEverywhere, ProfileInProject, ProfileRow, ProfileScope, Shadow, SkillList, SkillListReply, SkillOrigin, SkillRow,
+            SkillStatus,
         },
     },
     error::{ErrorCode, Refusal},

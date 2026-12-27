@@ -209,6 +209,9 @@ ALLOWED: dict[str, str] = {
     "job_stop": "job.stop.",
     "jobs_pause": "job.pause.",
     "jobs_resume": "job.resume.",
+    "mod_approve": "plugin.approve.",
+    "mod_disable": "plugin.disable.",
+    "mod_revert": "plugin.revert.",
     "setup_sheet": "setup.open.",
 }
 

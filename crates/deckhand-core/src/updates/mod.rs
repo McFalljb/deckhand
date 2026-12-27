@@ -168,7 +168,7 @@ impl Domain for Updates {
         cx.model[Updates].chores.insert((), Moment(0));
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        if let Some(docs::News::Saved { doc, rev }) = news.of() {
+        if let Some(docs::News::Saved { doc, rev, .. }) = news.of() {
             quit::text_saved(cx, *doc, rev.clone().map(drop));
         }
         match news.of() {

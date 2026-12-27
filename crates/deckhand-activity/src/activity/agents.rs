@@ -30,7 +30,7 @@ use deckhand_files::secrets;
 use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::{self, ActivityState, Came, Exit, Failed, Kept, NeedsUser, NewIds, Odd, Outcome, Report, Reporter},
-    agent::{AgentNews, Fact, IntegrationAbility, MatchedNews, NewsItem, TaskKind, TaskNews, TaskRow, TurnEnd, WatchNews, Watched, WatchedFor},
+    agent::{AgentNews, Fact, IntegrationAbility, MatchedNews, NewsItem, Sender, TaskKind, TaskNews, TaskRow, TurnEnd, WatchNews, Watched, WatchedFor},
     caller::{AgentRole, Caller, Placement},
     command::agents::TaskNamed,
     error::{ErrorCode, Refusal},
@@ -529,6 +529,17 @@ pub fn is_ending(model: &Model, agent: AgentId) -> bool {
 /// Whether there is a record of it, also one that this core can't read.
 pub fn is_there(model: &Model, agent: AgentId) -> bool {
     model[Activity].agents.get(&agent).is_some() || model[Activity].agents.unread().any(|it| it == agent)
+}
+/// Both ends of a message are named as they were at admission, not by looking up a tab when it arrives.
+pub fn address(model: &Model, agent: AgentId) -> Option<(Sender, Option<Place>)> {
+    let its = &model[Activity];
+    let row = its.agents.get(&agent)?;
+    let a = &its.doing.get(&agent)?.activity;
+    if !matches!(row.program, Some(Program::Runs(_))) || a.answers() && a.has_result() && !a.in_turn() {
+        return None;
+    }
+    let folder = a.folder().and_then(|it| Place::new(it.as_str()).ok()).or_else(|| row.known.folder.clone());
+    Some((Sender { agent, harness: a.harness().clone(), title: its.title(agent), tab: row.known.tab, conversation: a.conversation().cloned() }, folder))
 }
 /// Whether its integration has a link now, and has said over it how everything is.
 pub fn is_linked(model: &Model, agent: AgentId) -> bool {

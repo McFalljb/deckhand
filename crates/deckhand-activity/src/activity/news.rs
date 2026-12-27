@@ -31,7 +31,7 @@ use deckhand_protocol::{
     catalogue::ANSWER_BYTES,
     command::CommandName,
     error::{ErrorCode, Refusal},
-    id::{AgentId, TaskId},
+    id::{AgentId, ConversationId, MailId, TaskId},
     limits::MATCHED_MAX,
     message::{CoreMessage, NewsMessage, NewsSeen},
     news::{Is, NeverGiven, Piece, Pieces, Queue, WAITING_MAX, wakes},
@@ -152,6 +152,19 @@ pub fn held_up(model: &Model, agent: AgentId, which: impl Fn(&NewsItem) -> bool)
 pub fn is_held(model: &Model, agent: AgentId, which: impl Fn(&NewsItem) -> bool) -> bool {
     model[Activity].news_of(agent).any(|piece| piece.is != Is::Shown && which(&piece.news.news))
 }
+/// Fill in the sender's first conversation on the same piece. Never change what may already have been seen.
+pub fn bind_sender(cx: &mut Cx<'_>, agent: AgentId, mail: MailId, conversation: &ConversationId) {
+    let its = &mut cx.model[Activity];
+    let seq = its.news_of(agent).find_map(|piece| {
+        let waiting = piece.is == Is::Waits && !piece.was_given;
+        (waiting && matches!(&piece.news.news, NewsItem::Mail(m) if m.mail == mail && m.from.conversation.is_none())).then_some(piece.news.seq)
+    });
+    if let Some(seq) = seq
+        && let NewsItem::Mail(m) = &mut its.news.change(&(agent, seq)).expect("just seen").news.news
+    {
+        m.from.conversation = Some(conversation.clone());
+    }
+}
 /// It isn't to be told any more. Whether nobody has been given it: then nobody ever will be. Else it counts as told.
 pub fn withdraw(cx: &mut Cx<'_>, agent: AgentId, which: impl Fn(&NewsItem) -> bool) -> bool {
     let was_there = changes(cx, agent, |queue, its| queue.withdraw(its, which)).flatten().is_some();
@@ -242,9 +255,17 @@ pub(super) fn is_shown(cx: &mut Cx<'_>, agent: AgentId, by: By, upto: Count) -> 
         cx.model[Activity].news_of(agent).filter(|piece| piece.is != Is::Shown).filter_map(|piece| if let NewsItem::Item(it) = &piece.news.news { Some(it.item.rev) } else { None }).collect();
     was_held.sort_unstable();
     was_held.dedup();
+    let mail: Vec<_> = cx.model[Activity]
+        .news_of(agent)
+        .filter(|piece| piece.is == Is::Given && piece.news.seq <= upto)
+        .filter_map(|piece| if let NewsItem::Mail(it) = &piece.news.news { Some(it.mail) } else { None })
+        .collect();
     changes(cx, agent, |queue, its| queue.seen(its, &by, upto)).unwrap_or(Err(NeverGiven))?;
     let shown = was_held.into_iter().filter(|rev| !is_held(cx.model, agent, |news| matches!(news, NewsItem::Item(it) if it.item.rev == *rev))).collect();
     // (nobody looks whether it is done now: the turn that begins with that can be said to begin only after this)
+    if !mail.is_empty() {
+        cx.tell(Tells::MailShown(agent, mail));
+    }
     cx.tell(Tells::Shown(agent, shown));
     Ok(())
 }

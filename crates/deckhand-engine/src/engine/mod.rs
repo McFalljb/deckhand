@@ -945,28 +945,29 @@ impl Core {
         self.io.end_link(link, last);
     }
     fn answer(&mut self, request: &Living, answer: Final) {
-        let Asked { id, caller, .. } = &request.whole.asked;
-        if request.told {
-            self.numbered(*id, caller, |serial, needs| CoreMessage::Finished(Finished { id: *id, serial, needs, answer }));
-        } else {
-            self.say(*id, caller, |_| Said::Final(Finally { answer }));
-        }
+        let Asked { id, caller, command, .. } = &request.whole.asked;
+        let (id, instead) = (*id, requests::instead_of(command.name(), &answer));
+        let message = |serial, needs, answer| {
+            if request.told { CoreMessage::Finished(Finished { id, serial, needs, answer }) } else { CoreMessage::Result(ResultMessage { id, serial, needs, result: Said::Final(Finally { answer }) }) }
+        };
+        self.numbered(id, caller, |serial, needs| (message(serial, needs, answer), instead.map(|instead| message(serial, needs, instead))));
     }
     fn say(&mut self, id: RequestId, caller: &Caller, result: impl FnOnce(&See<'_>) -> Said) {
         let result = result(&See { model: &self.model, who: caller, client: Some(ClientId(id.client)) });
-        self.numbered(id, caller, |serial, needs| CoreMessage::Result(ResultMessage { id, serial, needs, result }));
+        self.numbered(id, caller, |serial, needs| (CoreMessage::Result(ResultMessage { id, serial, needs, result }), None));
     }
-    /// Sends an answer, and keeps it until the client says that it has it. `needs`: the view that shows what it speaks of.
-    /// While a client has no views, that is the next one it gets.
-    fn numbered(&mut self, id: RequestId, caller: &Caller, message: impl FnOnce(Count, ViewRev) -> CoreMessage) {
+    /// Sends an answer, and keeps it, or what is said instead of it, until the client says that it has it. `needs`: the view that shows
+    /// what it speaks of. While a client has no views, that is the next one it gets.
+    fn numbered(&mut self, id: RequestId, caller: &Caller, message: impl FnOnce(Count, ViewRev) -> (CoreMessage, Option<CoreMessage>)) {
         let link = self.model.engine.link_of(id.client);
         let shown = link.and_then(|link| self.shown.get(&link)).map(Shown::rev);
         let run = self.run();
         let Some(client) = self.clients.0.get_mut(&id.client) else { return };
         let needs = ViewRev { epoch: run, rev: shown.unwrap_or_else(|| crate::views::next(self.last_rev)) };
-        let message = message(client.next(), needs);
-        let message = write(&See { model: &self.model, who: caller, client: Some(ClientId(id.client)) }.message(message));
-        client.keep(id, &message);
+        let (message, instead) = message(client.next(), needs);
+        let see = See { model: &self.model, who: caller, client: Some(ClientId(id.client)) };
+        let (message, instead) = (write(&see.message(message)), instead.map(|instead| write(&see.message(instead))));
+        client.keep(id, instead.as_ref().unwrap_or(&message));
         if let Some(link) = link {
             self.send_bytes(link, message);
         }

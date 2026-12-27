@@ -150,9 +150,12 @@ pub struct Sees {
     /// Whose notes they may change, and whether also those that are locked.
     pub changes: Those<Owner>,
     pub changes_locked: bool,
-    /// Which timelines, and to which of them they add.
+    /// Which timelines they read, with all in them; to which of them they add, and which they sum up; and in which they have something
+    /// forgotten or summed up anew. Each is a right of its own: on Strict Atlas has only the last one.
     pub timelines: Those<Whose>,
     pub logs: Those<Whose>,
+    pub naps: Those<Whose>,
+    pub curates: Those<Whose>,
 }
 
 /// How something gets to somebody: `memory::{asked, unasked, at_start}`.
@@ -190,7 +193,8 @@ pub struct At {
 impl Sees {
     fn everything() -> Self {
         let (notes, skills, speech, calls, changes) = (Those::All, Those::All, Those::All, Those::All, Those::All);
-        Self { notes, skills, nobodys: true, speech, calls, sign_ins: Those::All, own: None, changes, changes_locked: true, timelines: Those::All, logs: Those::All }
+        let (timelines, logs, naps, curates) = (Those::All, Those::All, Those::All, Those::All);
+        Self { notes, skills, nobodys: true, speech, calls, sign_ins: Those::All, own: None, changes, changes_locked: true, timelines, logs, naps, curates }
     }
     /// What isn't a chat, and is for everyone.
     fn for_everyone() -> Self {
@@ -211,6 +215,8 @@ impl Sees {
             changes_locked: false,
             timelines: Those::none(),
             logs: Those::none(),
+            naps: Those::none(),
+            curates: Those::none(),
         }
     }
 
@@ -229,7 +235,8 @@ impl Sees {
             // Of chats they have what was said, with the accounts that the user has chosen, as in v1. What is locked was locked at this
             // machine's window, and timelines are read there, too.
             (Caller::UserInBrowser { .. } | Caller::UserElsewhere { .. }, _) => {
-                Self { nobodys: false, calls: Those::none(), sign_ins: Those::These(who.chosen.clone()), changes_locked: false, timelines: Those::none(), logs: Those::none(), ..Self::everything() }
+                let Self { calls, timelines, logs, naps, curates, .. } = Self::nothing();
+                Self { nobodys: false, calls, sign_ins: Those::These(who.chosen.clone()), changes_locked: false, timelines, logs, naps, curates, ..Self::everything() }
             }
             (Caller::Agent { agent, .. }, Asker::Agent(rights)) if agent.machine.is_none() => Self::of_agent(who, rights),
             // (an agent of another machine is a guest, whatever it is at home)
@@ -240,8 +247,10 @@ impl Sees {
         if ![CommandName::MemoryNote, CommandName::MemoryForget].into_iter().any(|command| offers(who.asker, command)) {
             sees.changes = Those::none();
         }
-        if !offers(who.asker, CommandName::MemoryLog) {
-            sees.logs = Those::none();
+        for (command, its) in [(CommandName::MemoryLog, &mut sees.logs), (CommandName::MemoryNap, &mut sees.naps), (CommandName::MemoryForget, &mut sees.curates)] {
+            if !offers(who.asker, command) {
+                *its = Those::none();
+            }
         }
         sees.check();
         sees
@@ -276,6 +285,8 @@ impl Sees {
             changes: Those::These(own),
             changes_locked: false,
             timelines: Those::These(linked.into_iter().map(Whose::Of).chain(logs.clone()).collect()),
+            naps: Those::These(logs.clone()),
+            curates: Those::These(logs.clone()),
             logs: Those::These(logs),
         }
     }
@@ -296,14 +307,6 @@ impl Sees {
         }
     }
 
-    /// The same about a timeline, with all in it: to read it, or to add to it, sum it up and have something in it forgotten.
-    pub fn may_timeline(&self, act: Act, whose: &Whose) -> bool {
-        match act {
-            Act::See => self.timelines.has(whose),
-            Act::Change => self.logs.has(whose),
-        }
-    }
-
     /// Whether this is all that `before` was. If not, whatever was found with that isn't shown.
     pub fn covers(&self, before: &Self) -> bool {
         let owners = [(&self.notes, &before.notes), (&self.skills, &before.skills), (&self.speech, &before.speech), (&self.calls, &before.calls), (&self.changes, &before.changes)];
@@ -312,6 +315,8 @@ impl Sees {
             && self.sign_ins.covers(&before.sign_ins)
             && self.timelines.covers(&before.timelines)
             && self.logs.covers(&before.logs)
+            && self.naps.covers(&before.naps)
+            && self.curates.covers(&before.curates)
             && (before.own.is_none() || self.own == before.own || every_chat)
             && (self.nobodys || !before.nobodys)
             && (self.changes_locked || !before.changes_locked)
@@ -320,7 +325,7 @@ impl Sees {
     fn check(&self) {
         assert!(self.speech.covers(&self.calls), "somebody sees the calls of a chat, and not what was said");
         assert!(self.notes.covers(&self.changes), "somebody changes notes that they don't see");
-        assert!(self.timelines.covers(&self.logs), "somebody adds to a timeline that they don't see");
+        assert!([&self.logs, &self.naps, &self.curates].iter().all(|its| self.timelines.covers(its)), "somebody changes a timeline that they don't see");
         for owners in [&self.notes, &self.skills, &self.speech, &self.calls, &self.changes] {
             assert!(*owners == Those::All || !owners.has(&Owner::Unknown), "only who sees everything sees what is nobody's");
         }

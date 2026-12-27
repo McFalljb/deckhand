@@ -142,8 +142,8 @@ pub struct World {
     /// What the holder says of the store when a core begins.
     pub marked_before: Marked,
     pub unreadable: bool,
-    /// A row that is asked for alone can't be read: a page of the file is broken.
-    pub is_broken: bool,
+    /// A row that is asked for alone and whose key begins with this can't be read: a page of the file is broken.
+    pub broken: Option<&'static str>,
     pub revision: u64,
     /// The last commit that the holder was told of.
     marked: u64,
@@ -264,7 +264,7 @@ impl Storage for There {
     }
     fn row(&self, table: &str, key: &str) -> Result<Option<String>, Refusal> {
         let world = self.0.borrow();
-        if world.is_broken {
+        if world.broken.is_some_and(|broken| key.trim_start_matches('"').starts_with(broken)) {
             return Err(Refusal::new(ErrorCode::NoAccess, "Deckhand's store can't be read."));
         }
         Ok(world.store.get(&(table.into(), key.into())).cloned())

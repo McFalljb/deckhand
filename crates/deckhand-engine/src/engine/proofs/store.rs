@@ -211,8 +211,8 @@ fn a_far_row_that_cant_be_read_is_said_to_be_that() {
     assert!(desk.there.0.borrow().notes.is_empty(), "the start doesn't look");
     let reads = |desk: &mut Desk, key: &str| desk.tries(|cx| Probe::read_far(cx, key)).map_err(|why| why.code());
     assert_eq!([reads(&mut desk, "a"), reads(&mut desk, "b"), reads(&mut desk, "c")], [Ok(Some("1".into())), Err(ErrorCode::CoreOutdated), Ok(None)]);
-    desk.there.0.borrow_mut().is_broken = true;
+    desk.there.0.borrow_mut().broken = Some("");
     assert_eq!([reads(&mut desk, "a"), reads(&mut desk, "c")], [Err(ErrorCode::NoAccess), Err(ErrorCode::NoAccess)]);
-    desk.there.0.borrow_mut().is_broken = false;
+    desk.there.0.borrow_mut().broken = None;
     assert_eq!(reads(&mut desk, "a"), Ok(Some("1".into())));
 }

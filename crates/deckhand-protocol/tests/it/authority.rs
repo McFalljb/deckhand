@@ -916,6 +916,19 @@ fn a_link_is_for_reading() {
         }
     }
 }
+/// §3.16 G, whatever is set besides: with all of Deckhand to look after, too, and where notes are allowed on Strict.
+#[test]
+fn only_atlas_opens_a_block_and_on_strict_no_agent_sums_one_up() {
+    for (level, role) in Level::ALL.iter().flat_map(|level| AgentRole::ALL.iter().map(move |role| (*level, *role))) {
+        let agent = started(&same_everywhere(level, Decision::Allow, Decision::Allow, Control::Deckhand, Reach::AllLocal), role);
+        for at in [Reach::OwnSession, Reach::SameProject, Reach::AllLocal] {
+            let [block, nap, log] = [MemoryForgetBlock, MemoryNap, MemoryLog].map(|command| code(&ask(&agent, command, Target::new(at, Is::Shared))));
+            assert_eq!(block, (role != AgentRole::Atlas).then_some(ErrorCode::UserOnly), "{level:?} {role:?}");
+            assert_eq!((nap, log), ((level == Level::Strict).then_some(ErrorCode::NotPermitted), None), "{level:?} {role:?}");
+        }
+        assert_eq!((offers(Asker::Agent(&agent), MemoryForgetBlock), offers(Asker::Agent(&agent), MemoryNap)), (role == AgentRole::Atlas, level != Level::Strict));
+    }
+}
 fn rights_on(level: Level, role: AgentRole) -> AgentRights {
     started(&Policy::preset(level), role)
 }

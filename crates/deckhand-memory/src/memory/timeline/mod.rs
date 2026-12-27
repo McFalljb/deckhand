@@ -27,7 +27,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Act, Memory, Sees, Those, Whose,
+    Memory, Sees, Those, Whose,
     forget::Print,
     note::{Author, From, rev_of},
 };
@@ -46,6 +46,9 @@ pub struct Timeline {
     /// So many of them were brought in as they were.
     #[serde(default)]
     brought: u32,
+    /// So many of the others are agents'.
+    #[serde(default)]
+    agents: u32,
     /// When the last entry came, in the store's own order. Of two that are one project's the newer one goes on, whatever is forgotten in the other.
     pub last: ChangeId,
     #[serde(default)]
@@ -66,6 +69,9 @@ pub struct Entry {
     pub chat: Option<From>,
     /// On one line, and `scan` has let it in.
     pub text: String,
+    /// So many entries of agents there were with it, without those that were brought in: so the one that many back is found in few reads.
+    #[serde(default)]
+    agents: u32,
     /// It was forgotten by these changes, and nobody is told its text as long as there is one.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     gone_by: BTreeSet<ChangeId>,
@@ -80,7 +86,7 @@ pub struct Block {
 }
 impl Entry {
     pub fn new(at: Wall, by: Author, chat: Option<From>, text: String) -> Self {
-        Self { at, by, chat, text, gone_by: BTreeSet::new() }
+        Self { at, by, chat, text, agents: 0, gone_by: BTreeSet::new() }
     }
 }
 
@@ -97,12 +103,13 @@ fn read_block(cx: &Cx<'_>, id: &TimelineId, waits: &Waits, it: Span) -> Result<B
     let block: Block = cx.read(&cx.model[Memory].blocks, &key(id, it))?.unwrap_or_default();
     if waits.has(it) == block.summary.is_none() { Ok(block) } else { Err(lost(format!("the summary of {}-{} of {id}", it.first, it.last()))) }
 }
-/// These blocks and all above them are summed up anew: none keeps its summary, and none that is on its way is taken. Says how many.
+/// These blocks and all above them are summed up anew: none keeps its summary, and none that is on its way is taken. Says how many. **All are read
+/// before the first is written:** a look goes on after one that can't be read, and then nothing here may have changed.
 fn opens(cx: &mut Cx<'_>, id: &TimelineId, it: &mut Timeline, spans: impl IntoIterator<Item = Span>) -> Result<u32, Refusal> {
     let all: BTreeSet<_> = spans.into_iter().flat_map(|span| [span].into_iter().filter(|it| it.width > 1).chain(span.above(it.length))).collect();
-    for span in &all {
-        let rev = read_block(cx, id, &it.waits, *span)?.rev + 1;
-        cx.model[Memory].blocks.insert(key(id, *span), Block { rev, summary: None });
+    let revs = all.iter().map(|span| Ok(read_block(cx, id, &it.waits, *span)?.rev)).collect::<Result<Vec<_>, Refusal>>()?;
+    for (span, rev) in all.iter().zip(revs) {
+        cx.model[Memory].blocks.insert(key(id, *span), Block { rev: rev + 1, summary: None });
         it.waits.add(*span);
     }
     Ok(all.len() as u32)
@@ -155,13 +162,13 @@ impl<'a, 'c> Open<'a, 'c> {
     }
     /// The same with its halves, for whoever may do it.
     fn task(&self, sees: &Sees) -> Result<Option<NapTask>, Refusal> {
-        let Some((it, block)) = self.next()?.filter(|_| sees.may_timeline(Act::Change, &self.it.owner)) else { return Ok(None) };
+        let Some((it, block)) = self.next()?.filter(|_| sees.naps.has(&self.it.owner)) else { return Ok(None) };
         Ok(Some(NapTask { block, halves: self.halves(it)? }))
     }
 }
 impl Timeline {
     fn new(cx: &mut Cx<'_>, owner: Whose) -> Self {
-        Self { owner, length: 0, brought: 0, last: cx.new_id(), waits: Waits::default(), holds: BTreeSet::new(), looks: BTreeMap::new() }
+        Self { owner, length: 0, brought: 0, agents: 0, last: cx.new_id(), waits: Waits::default(), holds: BTreeSet::new(), looks: BTreeMap::new() }
     }
 }
 
@@ -169,20 +176,20 @@ impl Timeline {
 
 /// All that somebody sees.
 pub fn timelines<'a>(model: &'a Model, sees: &'a Sees) -> Result<impl Iterator<Item = (&'a TimelineId, &'a Timeline)>, Refusal> {
-    Ok(model[Memory].is_readable()?.timelines.iter().filter(|(_, it)| sees.may_timeline(Act::See, &it.owner)))
+    Ok(model[Memory].is_readable()?.timelines.iter().filter(|(_, it)| sees.timelines.has(&it.owner)))
 }
 /// One of them, by its name.
 fn find<'a>(model: &'a Model, sees: &Sees, id: &TimelineId) -> Result<&'a Timeline, Refusal> {
     match model[Memory].is_readable()?.timelines.find(id) {
-        Some(Ok(it)) if sees.may_timeline(Act::See, &it.owner) => Ok(it),
+        Some(Ok(it)) if sees.timelines.has(&it.owner) => Ok(it),
         Some(Err(_)) if sees.timelines == Those::All => Err(Refusal::new(ErrorCode::CoreOutdated, format!("A newer Deckhand wrote {id}, and this one can't read it. It stays as it is."))),
         _ => Err(Refusal::new(ErrorCode::NotFound, format!("There is no {id}."))),
     }
 }
-/// The same to change it.
-fn find_mine<'a>(model: &'a Model, sees: &Sees, id: &TimelineId) -> Result<&'a Timeline, Refusal> {
+/// The same to change it. `mine`: those of what somebody `sees` in which they may do this.
+fn find_mine<'a>(model: &'a Model, sees: &Sees, mine: &Those<Whose>, id: &TimelineId) -> Result<&'a Timeline, Refusal> {
     let it = find(model, sees, id)?;
-    if sees.may_timeline(Act::Change, &it.owner) { Ok(it) } else { Err(Refusal::new(ErrorCode::UserOnly, "This timeline isn't your project's, so you can only read it.")) }
+    if mine.has(&it.owner) { Ok(it) } else { Err(Refusal::new(ErrorCode::UserOnly, "This timeline isn't your project's, so you can only read it.")) }
 }
 /// Its entries from this one on, so many at most, without those that were forgotten.
 pub fn entries(cx: &Cx<'_>, sees: &Sees, of: &TimelineId, from: u32, most: u32) -> Result<Vec<(u32, Entry)>, Refusal> {
@@ -228,6 +235,6 @@ fn is_full() -> Refusal {
 pub(super) fn check(model: &Model) {
     for (id, it) in model[Memory].timelines.iter() {
         it.waits.check(it.length);
-        assert!(it.length <= ENTRIES_MAX && it.brought <= it.length, "{id} has {} entries", it.length);
+        assert!(it.length <= ENTRIES_MAX && it.brought <= it.length && it.agents <= it.length - it.brought, "{id} has {} entries", it.length);
     }
 }

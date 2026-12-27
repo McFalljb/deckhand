@@ -54,15 +54,17 @@ pub struct Went {
     is_back: bool,
 }
 /// How far somebody has looked. A core that starts begins anew: to look twice changes nothing.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Looking {
     until: Moment,
     /// Which timeline, from which entry on, and what for.
     at: At,
+    /// Those in which something couldn't be read, and until when each waits. The others go on meanwhile.
+    later: BTreeMap<TimelineId, Moment>,
 }
 type At = Option<(TimelineId, u32, BTreeMap<ChangeId, Look>)>;
 /// So many entries at a time: some milliseconds, and then everybody else is served.
-const ENTRIES: u32 = 200;
+const ENTRIES: u32 = if cfg!(test) { 8 } else { 200 };
 /// With so many texts to compare with. With more of them there are fewer entries.
 const TEXTS: u32 = 20;
 const APART: Duration = Duration::from_millis(20);
@@ -76,7 +78,7 @@ impl Timeline {
         takes.filter_map(|(change, _)| Some((*change, model[Memory].forgotten.get(change)?.text?)))
     }
     /// Entries still go or come back.
-    pub(super) fn is_changing(&self) -> bool {
+    pub(in crate::memory) fn is_changing(&self) -> bool {
         self.looks.values().any(|look| *look != Look::Clears)
     }
     fn looks_for(&mut self, change: ChangeId, it: &Forgotten) {
@@ -136,7 +138,7 @@ pub(in crate::memory) fn go_along(memory: &mut Memory, went: &[(Place, Place)]) 
 
 /// The entry that somebody has seen, to have it forgotten.
 pub(in crate::memory) fn finds<'a>(cx: &'a Cx<'_>, sees: &Sees, seen: &EntryRef) -> Result<(&'a Timeline, super::Entry), Refusal> {
-    let it = find_mine(cx.model, sees, &seen.timeline)?;
+    let it = find_mine(cx.model, sees, &sees.curates, &seen.timeline)?;
     let none = || Refusal::new(ErrorCode::NotFound, format!("There is no entry {}, or its text was forgotten already.", seen.number));
     let entry = if seen.number < it.length { read_entry(cx, &seen.timeline, seen.number)? } else { return Err(none()) };
     if super::Open::new(cx, &seen.timeline, it).is_hidden(&entry) {
@@ -145,13 +147,15 @@ pub(in crate::memory) fn finds<'a>(cx: &'a Cx<'_>, sees: &Sees, seen: &EntryRef)
     if rev_of(&entry) != seen.rev {
         return Err(Refusal::new(ErrorCode::Stale, "This entry isn't what it was. Read the timeline again."));
     }
-    // (to forget the text forgets the note, too, and nobody has said that)
-    if let Whose::Of(owner) = &it.owner
-        && let Some((id, note)) = cx.model[Memory].notes.iter().find(|(_, note)| note.owner == *owner && folded(&note.text) == folded(&entry.text))
-    {
-        return Err(Refusal::new(ErrorCode::NotNow, format!("The note {} says just this. Have that forgotten, and the entry goes with it.", note.name(id))));
-    }
+    no_note_says(cx, &it.owner, &entry)?;
     Ok((it, entry))
+}
+/// To forget the text forgets the note, too, and nobody has said that.
+fn no_note_says(cx: &Cx<'_>, whose: &Whose, entry: &super::Entry) -> Result<(), Refusal> {
+    let Whose::Of(owner) = whose else { return Ok(()) };
+    let text = folded(&entry.text);
+    let Some((id, note)) = cx.model[Memory].notes.iter().find(|(_, note)| note.owner == *owner && folded(&note.text) == text) else { return Ok(()) };
+    Err(Refusal::new(ErrorCode::NotNow, format!("The note {} says just this. Have that forgotten, and the entry goes with it.", note.name(id))))
 }
 pub(in crate::memory) fn forgets_entry(cx: &mut Cx<'_>, seen: &EntryRef) -> Outcome<ForgetReply> {
     is_within_the_day(cx)?;
@@ -201,8 +205,10 @@ pub(in crate::memory) fn may_go_back(cx: &Cx<'_>, sees: &Sees, change: ChangeId)
     let may = || {
         cx.model[Memory].is_readable()?;
         ledger::can_go_back(cx.model, cx.caller, change)?;
-        find_mine(cx.model, sees, &went.timeline).map_err(|_| ledger::unknown(change))?;
-        is_theirs_to_undo(cx, change)
+        let it = find_mine(cx.model, sees, &sees.curates, &went.timeline).map_err(|_| ledger::unknown(change))?;
+        is_theirs_to_undo(cx, change)?;
+        // (a note can say it since it came back)
+        if went.is_back { no_note_says(cx, &it.owner, &read_entry(cx, &went.timeline, went.number)?) } else { Ok(()) }
     };
     Some(may())
 }
@@ -247,7 +253,7 @@ impl Handle<Memory> for MemoryForgetBlock {
     }
 }
 fn as_seen<'a>(cx: &'a Cx<'_>, sees: &Sees, seen: &BlockRef) -> Result<(&'a Timeline, Span), Refusal> {
-    let it = find_mine(cx.model, sees, &seen.timeline)?;
+    let it = find_mine(cx.model, sees, &sees.curates, &seen.timeline)?;
     let span = span_of(seen, it)?;
     let rev = read_block(cx, &seen.timeline, &it.waits, span)?.rev;
     if rev == seen.rev { Ok((it, span)) } else { Err(Refusal::new(ErrorCode::Stale, format!("This block has changed since. Its revision is {rev} now."))) }
@@ -256,24 +262,29 @@ fn as_seen<'a>(cx: &'a Cx<'_>, sees: &Sees, seen: &BlockRef) -> Result<(&'a Time
 // ---- one look after the other
 
 pub(in crate::memory) fn next(memory: &Memory, now: Now) -> Option<Moment> {
-    let is_any = memory.timelines.iter().any(|(_, it)| !it.looks.is_empty());
-    is_any.then(|| memory.looking.get(&()).map_or(now.mono, |looking| looking.until))
+    let looking = memory.looking.get(&());
+    let until = looking.map_or(now.mono, |looking| looking.until);
+    let each = memory.timelines.iter().filter(|(_, it)| !it.looks.is_empty());
+    each.map(|(id, _)| looking.and_then(|looking| looking.later.get(id)).map_or(until, |later| until.max(*later))).min()
 }
 pub(in crate::memory) fn due(cx: &mut Cx<'_>) {
     let now = cx.now();
     if next(&cx.model[Memory], now).is_none_or(|until| until > now.mono) {
         return;
     }
-    let at = cx.model[Memory].looking.get(&()).and_then(|looking| looking.at.clone()).or_else(|| {
-        let (id, it) = cx.model[Memory].timelines.iter().find(|(_, it)| !it.looks.is_empty())?;
+    let Looking { at, mut later, .. } = cx.model[Memory].looking.get(&()).cloned().unwrap_or_default();
+    later.retain(|_, until| *until > now.mono);
+    let at = at.or_else(|| {
+        let (id, it) = cx.model[Memory].timelines.iter().find(|(id, it)| !it.looks.is_empty() && !later.contains_key(id))?;
         Some((id.clone(), 0, it.looks.clone()))
     });
-    // (what can't be read isn't told either, so nothing of it gets out meanwhile)
-    let looking = match at.map(|(id, from, looks)| step(cx, id, from, looks)) {
-        Some(Ok(at)) => Looking { until: now.mono.after(APART), at },
-        _ => Looking { until: now.mono.after(LATER), at: None },
-    };
-    cx.model[Memory].looking.insert((), looking);
+    let Some((id, from, looks)) = at else { return };
+    let at = step(cx, id.clone(), from, looks).unwrap_or_else(|_| {
+        // (what can't be read isn't told either, so nothing of it gets out meanwhile)
+        later.insert(id, now.mono.after(LATER));
+        None
+    });
+    cx.model[Memory].looking.insert((), Looking { until: now.mono.after(APART), at, later });
 }
 /// Looks at the next entries of this timeline. **All is read before the first is written,** so one that can't be read changes nothing.
 fn step(cx: &mut Cx<'_>, id: TimelineId, from: u32, looks: BTreeMap<ChangeId, Look>) -> Result<At, Refusal> {

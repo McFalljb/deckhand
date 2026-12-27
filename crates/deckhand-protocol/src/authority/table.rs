@@ -35,7 +35,20 @@ const THROUGH_A_MACHINE: Users = Users { here: false, browser: InBrowser::Never,
 pub(super) const NOBODY: Users = Users { here: false, browser: InBrowser::Never, elsewhere: false };
 
 const fn row(users: Users, about: About, agents: Agents) -> Row {
-    Row { users, trust_root: false, about, agents, act: None, effect: Effect::None, asks: Asks::ByAct, scripts: false, as_in_do: false, plugins: Plugins::Never }
+    Row {
+        users,
+        trust_root: false,
+        about,
+        agents,
+        act: None,
+        effect: Effect::None,
+        asks: Asks::ByAct,
+        atlas_only: false,
+        not_on_strict: false,
+        scripts: false,
+        as_in_do: false,
+        plugins: Plugins::Never,
+    }
 }
 const fn trust_root(users: Users) -> Row {
     Row { trust_root: true, ..row(users, About::Deckhand, Agents::Never) }
@@ -103,6 +116,12 @@ impl Row {
     }
     const fn asks(self, asks: Asks) -> Self {
         Self { asks, ..self }
+    }
+    const fn atlas_only(self) -> Self {
+        Self { atlas_only: true, ..self }
+    }
+    const fn not_on_strict(self) -> Self {
+        Self { not_on_strict: true, ..self }
     }
     /// What the agent started itself is its own work.
     const fn or_what_it_started(self) -> Self {
@@ -297,9 +316,10 @@ pub const fn of(command: CommandName) -> Row {
         MemoryNote => own(Memory, NewNote).act(WriteNote).no_scripts(),
         MemoryForget => own(Memory, Shared).act(CurateNotes).no_scripts().users(HERE),
         // (at this machine: §3.16 C gives a browser no timelines, as in v1)
-        MemoryLog | MemoryNap => own(Memory, Shared).act(WriteNote).no_scripts().users(HERE),
+        MemoryLog => own(Memory, Shared).act(WriteNote).no_scripts().users(HERE),
+        MemoryNap => own(Memory, Shared).act(WriteNote).not_on_strict().no_scripts().users(HERE),
         MemoryTimeline => own(Memory, Shared).no_scripts().users(HERE),
-        MemoryForgetBlock => deckhand(HERE, Memory, Shared).act(CurateNotes),
+        MemoryForgetBlock => deckhand(HERE, Memory, Shared).act(CurateNotes).atlas_only(),
         MemoryPin => own(Memory, Shared).act(CurateNotes).asks(Asks::UnlessFree).no_scripts().users(HERE),
         MemoryUndo => own(Memory, Shared).act(CurateNotes).no_scripts().users(HERE),
         MemoryLock | MemorySetEnabled => user(HERE),

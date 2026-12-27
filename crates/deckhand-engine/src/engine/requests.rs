@@ -89,9 +89,20 @@ pub(super) enum End {
     Untold,
 }
 
-/// Its answer goes to whoever asked, and is written down nowhere. (Those about a timeline have texts of others, which can be forgotten.)
+/// Its answer goes to whoever asked, and is written down nowhere.
 fn is_secret(command: CommandName) -> bool {
-    matches!(command, CommandName::WebPair | CommandName::MemoryLog | CommandName::MemoryNap)
+    command == CommandName::WebPair || tells_texts(command)
+}
+/// Its answer has texts of others. They can be forgotten, or not be for whoever asked any more, before somebody comes back for it.
+fn tells_texts(command: CommandName) -> bool {
+    matches!(command, CommandName::MemoryTimeline | CommandName::MemoryLog | CommandName::MemoryNap)
+}
+/// What whoever comes back for this answer is told instead, if they don't get the same again.
+pub(super) fn instead_of(command: CommandName, answer: &Final) -> Option<Final> {
+    (tells_texts(command) && matches!(answer, Final::Ok(_))).then(untold)
+}
+fn untold() -> Final {
+    Refusal::new(ErrorCode::AlreadyDone, "It was done, and its answer isn't kept.").into()
 }
 /// What nobody can tell any more. Not a timeout, which says that nothing came of it.
 pub(super) fn nobody_knows(why: &str) -> Refusal {
@@ -146,7 +157,7 @@ impl Record {
         match &self.end {
             End::Running => nobody_knows("It was begun, and nobody can tell how far it was.").into(),
             End::Over(answer) => answer.clone(),
-            End::Untold => Refusal::new(ErrorCode::AlreadyDone, "It was done, and its answer isn't kept.").into(),
+            End::Untold => untold(),
         }
     }
 }

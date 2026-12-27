@@ -1408,6 +1408,14 @@ An earlier agent may have done it already. So look first, when you meet an error
 - One fact, whole in itself: what was decided and why, a trap and its way out, how the user wants something.
 - Not what the code or its docs say already, not how far you are, no guess and no secret.
 - If you are shown a similar note, correct that one: `deckhand memory note 'The tests need Postgres 17. Start it with make db.' --replace note_k3x9#9f3c01aa`.
+
+## When a piece of work is done
+
+    deckhand memory log 'Moved the login to OAuth. The old one had no refresh.'
+
+- One line in your project's timeline: what happened and why, not how. No secret.
+- To see what happened before you came: `deckhand memory timeline`. Older things are summed up, and a block's id shows its two halves.
+- If the answer has a block that waits, sum it up from its two halves: `deckhand memory nap tl_k3x9.1232-1235#2 'The login moved to OAuth, and its tests with it.'`.
 ```
 
 ### deckhand memory search

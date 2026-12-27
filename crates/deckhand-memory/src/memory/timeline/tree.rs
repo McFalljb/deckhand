@@ -101,7 +101,7 @@ impl Waits {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::{collections::BTreeSet, ops::Range};
 
     use proptest::prelude::*;
 
@@ -149,10 +149,19 @@ mod tests {
         }
     }
 
-    proptest! {
-        /// Against a plain set. One is taken only if it could be summed up, and what is opened opens all above.
-        #[test]
-        fn the_waiting_ranges_are_the_blocks_without_a_summary(length in 0..70_u32, steps in prop::collection::vec((any::<bool>(), any::<prop::sample::Index>()), 0..80)) {
+    #[test]
+    fn the_waiting_ranges_are_the_blocks_without_a_summary() {
+        in_ranges_of(32, 0..34, 0..24);
+    }
+    #[test]
+    #[ignore = "the same for long: more cases, of longer timelines and with more steps"]
+    fn the_waiting_ranges_for_long() {
+        in_ranges_of(256, 0..70, 0..80);
+    }
+    /// Against a plain set. One is taken only if it could be summed up, and what is opened opens all above.
+    fn in_ranges_of(cases: u32, lengths: Range<u32>, steps: Range<usize>) {
+        let steps = prop::collection::vec((any::<bool>(), any::<prop::sample::Index>()), steps);
+        proptest!(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(cases) }, |(length in lengths, steps in steps)| {
             let all: Vec<_> = blocks(length).into_iter().collect();
             let (mut waits, mut set) = (Waits::default(), BTreeSet::new());
             for n in 0..length {
@@ -176,6 +185,6 @@ mod tests {
                 prop_assert!(all.iter().all(|it| waits.has(*it) == set.contains(it)));
                 prop_assert_eq!((waits.first(), waits.count() as usize), (set.first().copied(), set.len()));
             }
-        }
+        });
     }
 }

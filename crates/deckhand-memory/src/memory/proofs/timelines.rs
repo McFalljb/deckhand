@@ -5,6 +5,7 @@ use deckhand_protocol::{
         ForgetReply, LineKind, LogReply, MemoryForget, MemoryForgetBlock, MemoryLog, MemoryNap, MemoryNote, MemoryTimeline, MemoryUndo, NapReply, NapTask, TimelineLine, TimelineReply,
     },
     memory::{BlockRef, EntryRef, NoteOrEntry, NoteRev},
+    message::{CoreMessage, Final, Finally, ResultMessage, Said},
     policy::Act as May,
     text::Line,
 };
@@ -145,7 +146,8 @@ fn a_timeline_is_summed_up_as_it_grows() {
     assert_eq!(does(&mut desk, &mut window, log_in(SITE, "9.")).unwrap().entry.number, 8, "the user's goes on with it");
 }
 
-/// The next task has texts in it, and the engine keeps answers to say them again: not these.
+/// These answers have texts in them, and the engine keeps answers to say them again: not these. Neither in the store, whether the user was asked or not,
+/// nor for whoever lost their link before the answer came.
 #[test]
 fn a_kept_answer_never_says_a_text_again() {
     let (mut desk, mut window) = a_desk();
@@ -155,8 +157,50 @@ fn a_kept_answer_never_says_a_text_again() {
     }
     let then = does(&mut desk, &mut window, nap(&next.unwrap().block, "Somebody is away.")).unwrap().nap.unwrap();
     assert!(told_as(&then.halves).contains(&FACT.into()));
-    let there: BTreeSet<_> = desk.there.0.borrow().store.iter().filter(|(_, row)| format!("{row:?}").contains("Ada")).map(|(key, _)| key.0.to_string()).collect();
-    assert_eq!(there, ["far/entries".to_string()].into());
+    let kept_in = |desk: &Desk| desk.there.0.borrow().store.iter().filter(|(_, row)| row.contains("Ada")).map(|(key, _)| key.0.clone()).collect::<BTreeSet<_>>();
+    assert_eq!(kept_in(&desk), ["far/entries".to_string()].into());
+
+    // The user is asked, and so whoever asks again hears the same.
+    let mut agent = an_agent_there(&mut desk);
+    let entry = does(&mut desk, &mut window, log_in(SITE, FACT)).unwrap().entry;
+    let asks = |desk: &mut Desk, decision| {
+        let change = PolicyChange::Capability(PolicyCapability { role: AgentRole::TabAgent, capability: Capability::Memory, decision });
+        desk.does(|cx| drop(PolicySet { change, place: which::Place::Default(which::Yes) }.run(cx).unwrap()));
+    };
+    asks(&mut desk, Decision::Ask);
+    desk.asks(&mut agent, whole());
+    says(&mut desk, &mut window, true);
+    assert_eq!(told_as(&told::<MemoryTimeline>(&mut desk, &mut agent).unwrap().unwrap().lines), [FACT]);
+    assert_eq!(kept_in(&desk), ["far/entries".to_string()].into());
+    asks(&mut desk, Decision::Allow);
+
+    // Nobody got these answers, and meanwhile the entry is forgotten, or the link between the projects goes.
+    let block = does(&mut desk, &mut agent, log("Two.")).unwrap().nap.unwrap().block;
+    does(&mut desk, &mut agent, log(FACT)).unwrap();
+    does(&mut desk, &mut window, log_in(SHOP, "Ada works in the shop.")).unwrap();
+    let mut lost = |desk: &mut Desk, commands: Vec<Command>, meanwhile: &mut dyn FnMut(&mut Desk)| {
+        let asked = commands.len();
+        commands.into_iter().for_each(|command| _ = desk.asks(&mut agent, command));
+        desk.leaves(&agent);
+        meanwhile(desk);
+        desk.comes_back(&mut agent);
+        let heard = desk.hears(&mut agent);
+        assert!(heard.len() == asked && !format!("{heard:?}").contains("Ada"), "{heard:?}");
+        assert!(
+            heard
+                .iter()
+                .all(|it| matches!(it, CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer: Final::Refused(why) }), .. }) if why.refusal.code() == ErrorCode::AlreadyDone)),
+            "{heard:?}"
+        );
+    };
+    lost(&mut desk, vec![whole().into(), log(&format!("Four: {FACT}")).into(), nap(&block, "Somebody is away.").into()], &mut |desk| {
+        does(desk, &mut window, forget_entry(&entry)).unwrap();
+    });
+    lost(&mut desk, vec![of(SHOP).into()], &mut |desk| {
+        let mut window = desk.window();
+        assert_eq!(links(desk, &mut window, SITE, SHOP, false), Done);
+    });
+    assert_eq!(code(does(&mut desk, &mut agent, of(SHOP))), ErrorCode::UserOnly);
 }
 #[test]
 fn what_is_no_line_is_refused() {
@@ -198,9 +242,12 @@ pub fn agents_add_so_many_entries_a_day() {
             }
             does(&mut desk, &mut agent, log(&format!("{n}."))).unwrap();
         }
-        let why = does(&mut desk, &mut agent, log("Too many.")).unwrap_err();
-        assert!(why.code() == ErrorCode::RateLimited && why.message().contains(&most.to_string()), "{why}");
-        does(&mut desk, &mut window, log_in(SITE, "The user may.")).unwrap();
+        // (and however much the user says after that)
+        for more in [0, most + 1] {
+            (0..more).for_each(|_| drop(does(&mut desk, &mut window, log_in(SITE, "The user may.")).unwrap()));
+            let why = does(&mut desk, &mut agent, log("Too many.")).unwrap_err();
+            assert!(why.code() == ErrorCode::RateLimited && why.message().contains(&most.to_string()), "{why}");
+        }
         desk.later(Duration::from_secs(86_401));
         does(&mut desk, &mut agent, log("Tomorrow.")).unwrap();
     }
@@ -284,6 +331,36 @@ fn whoever_only_reads_a_timeline_changes_nothing_of_it() {
     assert!(atlas_may[..6].iter().all(Result::is_ok) && atlas_may[6] == Err(ErrorCode::Stale), "{atlas_may:?}: its entry was forgotten just now");
     assert!(does(&mut desk, &mut window, MemorySetEnabled { on: false }).is_ok());
     assert!(does(&mut desk, &mut atlas, whole()).is_err() && does(&mut desk, &mut window, whole()).is_ok());
+}
+
+/// On Strict no agent adds to a timeline or sums one up, and is asked to do neither. Atlas can still have something forgotten there, once the user
+/// says yes.
+#[test]
+fn atlas_on_strict_asks_before_it_curates_and_sums_nothing_up() {
+    let (mut desk, mut window) = a_desk();
+    let entry = does(&mut desk, &mut window, log_in(SITE, "One.")).unwrap().entry;
+    let block = does(&mut desk, &mut window, log_in(SITE, "Two.")).unwrap().nap.unwrap().block;
+    let mut atlas = agent_on(&mut desk, 9, AgentRole::Atlas, None, Level::Strict);
+    let is_offered_none = |desk: &mut Desk, atlas: &mut Someone| {
+        let waiting = reads(desk, atlas, MemoryTimeline { pending: Some(true), ..whole() }).waiting.unwrap();
+        waiting.is_empty() && reads(desk, atlas, of(SITE)).nap.is_none()
+    };
+    assert!(is_offered_none(&mut desk, &mut atlas));
+    assert_eq!([code(does(&mut desk, &mut atlas, log_in(SITE, "No."))), code(does(&mut desk, &mut atlas, nap(&block, "No.")))], [ErrorCode::NotPermitted; 2]);
+    desk.asks(&mut atlas, MemoryForgetBlock { block: block.clone() });
+    says(&mut desk, &mut window, true);
+    assert_eq!(told::<MemoryForgetBlock>(&mut desk, &mut atlas).unwrap().unwrap().block.rev, block.rev + 1);
+    desk.asks(&mut atlas, forget_entry(&entry));
+    says(&mut desk, &mut window, true);
+    let change = told::<MemoryForget>(&mut desk, &mut atlas).unwrap().unwrap().change;
+    assert_eq!(told_as(&reads(&mut desk, &mut atlas, of(SITE)).lines), ["-", "Two."]);
+    assert_eq!(code(does(&mut desk, &mut atlas, MemoryUndo { change })), ErrorCode::UserOnly, "it hears of the change, and that is the user's to undo");
+    looked_through(&mut desk);
+
+    let may = PolicyChange::Act(PolicyAct { role: AgentRole::Atlas, act: May::WriteNote, decision: Decision::Allow });
+    desk.does(|cx| drop(PolicySet { change: may, place: which::Place::Default(which::Yes) }.run(cx).unwrap()));
+    assert!(does(&mut desk, &mut atlas, log_in(SITE, "Three.")).unwrap().nap.is_none() && is_offered_none(&mut desk, &mut atlas));
+    assert_eq!(code(does(&mut desk, &mut atlas, nap(&BlockRef::new(block.timeline.clone(), 0, 2, 2).unwrap(), "No."))), ErrorCode::NotPermitted);
 }
 
 // ---- forgotten
@@ -414,6 +491,56 @@ fn what_was_undone_comes_back_and_is_summed_up_anew() {
     assert_eq!(lines(&mut desk, &mut window).0, ["-", "-"]);
 }
 
+/// An entry is forgotten and comes back, and then somebody saves a note that says just that. To forget the entry again would forget the note, too, and
+/// nobody has said that.
+#[test]
+fn an_entry_that_came_back_isnt_forgotten_again_under_a_note() {
+    let (mut desk, mut window) = a_desk();
+    let entry = does(&mut desk, &mut window, log_in(SITE, FACT)).unwrap().entry;
+    let gone = does(&mut desk, &mut window, forget_entry(&entry)).unwrap().change;
+    undoes(&mut desk, &mut window, one(gone)).unwrap();
+    let undo = last_change(&mut desk, &mut window);
+    let note = does(&mut desk, &mut window, MemoryNote { owner: Some(of_project(SITE)), ..new(FACT) }).unwrap().note;
+    let why = does(&mut desk, &mut window, MemoryUndo { change: undo }).unwrap_err();
+    assert!(why.code() == ErrorCode::NotNow && why.message().contains(&note.to_string()), "{why}");
+    assert_eq!(undoes(&mut desk, &mut window, one(undo)).unwrap_err(), ErrorCode::NotNow);
+    looked_through(&mut desk);
+    assert_eq!((texts(&desk), told_as(&reads(&mut desk, &mut window, of(SITE)).lines)), (vec![FACT.to_string()], vec![FACT.to_string()]));
+    // (once the note says something else it can go again)
+    does(&mut desk, &mut window, MemoryNote { replace: Some(note), ..new("Something else.") }).unwrap();
+    undoes(&mut desk, &mut window, one(undo)).unwrap();
+    assert_eq!(told_as(&reads(&mut desk, &mut window, of(SITE)).lines), ["-"]);
+}
+
+/// A block of the first one can't be read, and only after others above the entry were. Nothing of it changes, so it is told again as soon as that is over,
+/// and the second one doesn't wait for it.
+#[test]
+fn one_that_cant_be_read_stays_as_it_is_and_holds_up_no_other() {
+    let (mut desk, mut window) = a_desk();
+    let mut entries: Vec<_> = (0..16).map(|n| format!("Entry {n}")).collect();
+    entries[0] = FACT.into();
+    for (id, whose) in [("tl_a1", site()), ("tl_b1", Whose::Of(Owner::Project(place("/w/mono/shop"))))] {
+        brought(&mut desk, id, whose, &entries).unwrap();
+    }
+    desk.there.0.borrow_mut().broken = Some("tl_a1.0000000000.16");
+    desk.does(|cx| brings_forgotten(cx, FACT, None));
+    let looks = |desk: &Desk| {
+        let model = desk.model();
+        ["tl_a1", "tl_b1"].map(|id| model[Memory].timelines.get(&id.parse().unwrap()).unwrap().is_changing())
+    };
+    desk.later(Duration::from_secs(1));
+    assert_eq!(looks(&desk), [true, false]);
+    let id: TimelineId = "tl_a1".parse().unwrap();
+    assert!(all_blocks(8).into_iter().all(|it| stored(&mut desk, &id, it).rev == 3), "nothing of it was written");
+    assert_eq!(reads(&mut desk, &mut window, of(SHOP)).nap.unwrap().block.to_string(), "tl_b1.0-1#4");
+
+    desk.there.0.borrow_mut().broken = None;
+    assert_eq!(told_as(&reads(&mut desk, &mut window, halves(&BlockRef::new(id, 0, 2, 0).unwrap())).lines), ["-", "Entry 1"]);
+    desk.later(Duration::from_secs(16 * 60));
+    assert_eq!(looks(&desk), [false; 2]);
+    assert_eq!(reads(&mut desk, &mut window, of(SITE)).nap.unwrap().block.to_string(), "tl_a1.0-1#4");
+}
+
 /// The block and all above it wait again under new names, no entry changes, and the ledger names it without a way back.
 #[test]
 fn a_block_is_summed_up_anew_when_somebody_says_so() {
@@ -521,55 +648,63 @@ fn a_number_is_given_once() {
     }
     desk.there.0.borrow_mut().trouble = None;
     // A page of the store is broken: nothing is told as if it weren't there, nor decided by that.
-    desk.there.0.borrow_mut().is_broken = true;
+    desk.there.0.borrow_mut().broken = Some("");
     assert_eq!([code(does(&mut desk, &mut window, whole())), code(does(&mut desk, &mut window, forget_entry(&entry)))], [ErrorCode::NoAccess; 2]);
-    desk.there.0.borrow_mut().is_broken = false;
+    desk.there.0.borrow_mut().broken = None;
     assert_eq!(told_as(&reads(&mut desk, &mut window, whole()).lines), ["One."]);
 }
 
 /// In whatever order: against a list that says of each entry which forgettings hold it, and of each summary which entries it was made of. **A summary that was
-/// made of an entry that is forgotten now is told nowhere, from the first moment.** One that was made without an entry goes once that is back.
+/// made of an entry that is forgotten now is told nowhere, from the first moment.** One that was made without an entry goes once that is back. Each of
+/// these things comes while entries are still looked through for the one before, too.
 #[test]
 fn in_whatever_order_it_is_what_a_plain_list_says() {
-    (0..6).for_each(|seed| in_some_order(seed, 40));
+    let came = (0..8).map(|seed| in_some_order(seed, 40)).fold([0; 4], |all, one| std::array::from_fn(|n| all[n] + one[n]));
+    assert!(came.iter().all(|times| *times > 2), "late naps, forgettings, opened blocks and undos during a look: {came:?}");
 }
 #[test]
 #[ignore = "the same for long: more orders, and longer ones"]
 fn in_whatever_order_for_long() {
-    (100..500).for_each(|seed| in_some_order(seed, 120));
+    (100..500).for_each(|seed| _ = in_some_order(seed, 120));
 }
 #[derive(Default)]
 struct Plain {
     entries: Vec<(&'static str, BTreeSet<ChangeId>)>,
     /// What each says that is good now, by its block.
     summaries: BTreeMap<Span, String>,
-    /// Made of something that was forgotten since.
-    dead: BTreeSet<String>,
+    /// Of each that was ever made, but for those of blocks that somebody opened: its block, and which entries of it were forgotten then.
+    made: BTreeMap<String, (Span, Vec<bool>)>,
     /// How often each was opened. (Its revision can be higher: one forgetting that takes two entries can open it twice.)
     opened: BTreeMap<Span, u32>,
     /// What can be undone, the last one at the end, and what it forgot.
     forgot: Vec<(ChangeId, &'static str)>,
+    /// How often something came during a look. What is undone before anybody has come to an entry has opened nothing there. So from then until all is
+    /// looked through, the list doesn't know which summaries stay, only which may.
+    mixed: usize,
+    is_mixed: bool,
 }
 /// Two of them are within others.
 const TEXTS: [&str; 5] = [FACT, "Told Ben: Ada is on leave until May.", "Moved the login.", "Nothing new.", "Moved the login. Tests are green."];
 impl Plain {
-    /// Says which summaries go.
-    fn opens(&mut self, spans: impl IntoIterator<Item = Span>) -> Vec<String> {
-        let mut gone = vec![];
+    fn above(&self, spans: impl IntoIterator<Item = Span>) -> BTreeSet<Span> {
         let length = self.entries.len() as u32;
-        let all: BTreeSet<_> = spans.into_iter().flat_map(|it| [it].into_iter().filter(|it| it.width > 1).chain(it.above(length))).collect();
-        for it in all {
+        spans.into_iter().flat_map(|it| [it].into_iter().filter(|it| it.width > 1).chain(it.above(length))).collect()
+    }
+    fn opens(&mut self, spans: impl IntoIterator<Item = Span>) {
+        for it in self.above(spans) {
             *self.opened.entry(it).or_default() += 1;
-            gone.extend(self.summaries.remove(&it));
+            self.summaries.remove(&it);
         }
-        gone
+    }
+    fn mixes(&mut self, is_looked_for: bool) {
+        self.mixed += usize::from(is_looked_for);
+        self.is_mixed |= is_looked_for;
     }
     fn forgets(&mut self, change: ChangeId, text: &'static str) {
         let hit: Vec<_> = (0..self.entries.len()).filter(|n| self.entries[*n].0.contains(text)).collect();
         let newly = hit.iter().filter(|n| self.entries[**n].1.is_empty()).map(|n| Span::entry(*n as u32)).collect::<Vec<_>>();
         hit.iter().for_each(|n| _ = self.entries[*n].1.insert(change));
-        let gone = self.opens(newly);
-        self.dead.extend(gone);
+        self.opens(newly);
         self.forgot.push((change, text));
     }
     fn undoes(&mut self) {
@@ -581,6 +716,28 @@ impl Plain {
             }
         }
         self.opens(back);
+    }
+    /// Which entries of it are forgotten.
+    fn forgotten(&self, it: Span) -> Vec<bool> {
+        self.entries[it.first as usize..=it.last() as usize].iter().map(|(_, held)| !held.is_empty()).collect()
+    }
+    fn sums_up(&mut self, it: Span, summary: String) {
+        self.made.insert(summary.clone(), (it, self.forgotten(it)));
+        self.summaries.insert(it, summary);
+    }
+    /// Whether it was made of something that is forgotten now, or of a block that was opened since.
+    fn is_dead(&self, summary: &str) -> bool {
+        self.made.get(summary).is_none_or(|(it, were)| were.iter().zip(self.forgotten(*it)).any(|(was, is)| !was && is))
+    }
+    /// All is looked through. Whichever summaries stayed were made of just the entries that are told now.
+    fn settles(&mut self, there: impl Fn(Span) -> Option<String>, at: &str) {
+        if !std::mem::take(&mut self.is_mixed) {
+            return;
+        }
+        self.summaries = all_blocks(self.entries.len() as u32).into_iter().filter_map(|it| Some((it, there(it)?))).collect();
+        for (it, summary) in &self.summaries {
+            assert_eq!(self.made.get(summary), Some(&(*it, self.forgotten(*it))), "{at}: {summary}");
+        }
     }
     fn next(&self) -> Option<Span> {
         all_blocks(self.entries.len() as u32).into_iter().find(|it| !self.summaries.contains_key(it))
@@ -595,16 +752,34 @@ impl Plain {
         }
     }
 }
-fn in_some_order(seed: u64, steps: usize) {
+/// A task that somebody got, and how it was then.
+struct Late {
+    block: BlockRef,
+    opened: Option<u32>,
+    forgotten: Vec<bool>,
+    mixed: usize,
+}
+/// How many late naps, forgettings, opened blocks and undos came while entries were still looked through.
+fn in_some_order(seed: u64, steps: usize) -> [usize; 4] {
     let (mut desk, mut window) = a_desk();
-    let (mut dice, mut plain, mut sums, mut stale) = (Dice(seed), Plain::default(), 0, None::<(BlockRef, Option<u32>)>);
+    let (mut dice, mut plain, mut sums, mut late, mut came) = (Dice(seed), Plain::default(), 0, None::<Late>, [0; 4]);
     let mut id = None;
-    // (so that there is something to sum up from the start)
+    // (every other one is long enough from the start that a look takes some steps)
+    if seed % 2 == 1 {
+        let all: Vec<_> = (0..20).map(|_| dice.of(&TEXTS)).collect();
+        // (whoever brings one in sees to it that it outlasts a power cut)
+        brings_and(&mut desk, "tl_a1", site(), &all.iter().map(|text| text.to_string()).collect::<Vec<_>>(), |cx| cx.lasts()).unwrap();
+        plain.entries = all.into_iter().map(|text| (text, BTreeSet::new())).collect();
+        all_blocks(20).into_iter().for_each(|it| plain.sums_up(it, format!("Sum of {}-{}", it.first, it.last())));
+        id = Some("tl_a1".parse().unwrap());
+    }
     for step in 0..steps {
         let at = format!("seed {seed}, step {step}");
         let is_looked_for = is_looking(&desk);
         let count = plain.entries.len();
-        match dice.below(if count < 4 { 1 } else { 12 }) {
+        // (so that there is something to sum up from the start, and a late nap more often comes during a look than by chance)
+        let comes_late = is_looked_for && late.is_some() && dice.is(2);
+        match if comes_late { 6 } else { dice.below(if count < 4 { 1 } else { 13 }) } {
             0..=2 => {
                 let text = dice.of(&TEXTS);
                 match does(&mut desk, &mut window, log_in(SITE, text)) {
@@ -618,50 +793,57 @@ fn in_some_order(seed: u64, steps: usize) {
             }
             3..=5 => {
                 let next = reads(&mut desk, &mut window, of(SITE)).nap;
-                // (the look can end just before that)
                 let is = next.as_ref().map(|it| Span { first: it.block.first(), width: it.block.width() });
-                let should = plain.next();
-                assert!(is == should || is_looked_for && is.is_none(), "{at}: {is:?} is next, and not {should:?}");
-                let Some(NapTask { block, .. }) = next else { continue };
+                let should = plain.next().filter(|_| !is_looked_for);
+                assert_eq!(is, should, "{at}");
+                let Some((NapTask { block, .. }, it)) = next.zip(is) else { continue };
                 if dice.is(1) {
-                    stale = Some((block, is.and_then(|it| plain.opened.get(&it).copied())));
+                    late = Some(Late { block, opened: plain.opened.get(&it).copied(), forgotten: plain.forgotten(it), mixed: plain.mixed });
                     continue;
                 }
                 sums += 1;
                 does(&mut desk, &mut window, nap(&block, &format!("Sum {sums}."))).unwrap();
-                plain.summaries.insert(is.unwrap(), format!("Sum {sums}."));
+                plain.sums_up(it, format!("Sum {sums}."));
             }
             // One that was on its way.
             6 => {
-                let Some((block, opened)) = stale.take() else { continue };
+                let Some(Late { block, opened, forgotten, mixed }) = late.take() else { continue };
                 let it = Span { first: block.first(), width: block.width() };
-                looked_through(&mut desk);
+                came[0] += usize::from(is_looked_for);
                 // (a power cut can have taken the summary of a half)
                 let is_ready = it.halves().iter().all(|half| half.width == 1 || plain.summaries.contains_key(half));
-                let is_good = is_ready && !plain.summaries.contains_key(&it) && plain.opened.get(&it).copied() == opened;
+                let may_be = !is_looked_for && is_ready && !plain.summaries.contains_key(&it) && plain.forgotten(it) == forgotten;
+                let is_good = may_be && plain.opened.get(&it).copied() == opened;
                 sums += 1;
-                assert_eq!(does(&mut desk, &mut window, nap(&block, &format!("Sum {sums}."))).is_ok(), is_good, "{at}: {block}");
-                if is_good {
-                    plain.summaries.insert(it, format!("Sum {sums}."));
+                let is_taken = does(&mut desk, &mut window, nap(&block, &format!("Sum {sums}."))).is_ok();
+                assert!(is_taken == is_good || mixed != plain.mixed && may_be, "{at}: {block}, {is_taken}");
+                if is_taken {
+                    plain.sums_up(it, format!("Sum {sums}."));
                 }
             }
             7 => {
                 let lines = reads(&mut desk, &mut window, of(SITE)).lines;
                 let entry = lines.iter().rev().filter(|line| line.kind == LineKind::Entry).find_map(|line| line.entry.clone().filter(|_| dice.is(2)));
                 let Some(entry) = entry else { continue };
-                looked_through(&mut desk);
-                let change = does(&mut desk, &mut window, forget_entry(&entry)).unwrap().change;
+                // (one that an undo brings back is told only once somebody has come to it)
+                came[1] += usize::from(is_looked_for);
+                plain.mixes(is_looked_for);
+                let change = does(&mut desk, &mut window, forget_entry(&entry)).unwrap_or_else(|why| panic!("{at}: {why}")).change;
                 plain.forgets(change, plain.entries[entry.number as usize].0);
             }
             8 => {
                 let block = dice.of(&all_blocks(count as u32).into_iter().collect::<Vec<_>>());
-                looked_through(&mut desk);
+                came[2] += usize::from(is_looked_for);
+                plain.mixes(is_looked_for);
                 let named = named_now(&mut desk, id.as_ref().unwrap(), block);
                 does(&mut desk, &mut window, MemoryForgetBlock { block: named }).unwrap_or_else(|why| panic!("{at}: {why}"));
                 plain.opens([block]);
+                let all = plain.above([block]);
+                plain.made.retain(|_, (it, _)| !all.contains(it));
             }
             9 if !plain.forgot.is_empty() => {
-                looked_through(&mut desk);
+                came[3] += usize::from(is_looked_for);
+                plain.mixes(is_looked_for);
                 undoes(&mut desk, &mut window, one(plain.forgot.last().unwrap().0)).unwrap_or_else(|why| panic!("{at}: {why}"));
                 plain.undoes();
             }
@@ -675,10 +857,15 @@ fn in_some_order(seed: u64, steps: usize) {
                 // (a summary needn't last: then its block waits as before, or has an older one that a look takes away again)
                 plain.summaries.retain(|it, summary| stored(&mut desk, id.as_ref().unwrap(), *it).summary.as_ref() == Some(summary));
             }
-            _ => _ = looked_through(&mut desk),
+            11 => _ = looked_through(&mut desk),
+            _ => desk.later(Duration::from_millis(25)),
         }
         // Whatever is told: nothing forgotten, no summary of it, and as soon as all is looked through just what the list says.
         let is_looked_for = is_looking(&desk);
+        if !is_looked_for {
+            let there = std::cell::RefCell::new(&mut desk);
+            plain.settles(|it| stored(&mut there.borrow_mut(), id.as_ref().unwrap(), it).summary, &at);
+        }
         let length = plain.entries.len() as u32;
         let mut spans: Vec<_> = timeline::tree::cover(length).collect();
         spans.reverse();
@@ -694,8 +881,9 @@ fn in_some_order(seed: u64, steps: usize) {
         assert_eq!(lines.len(), spans.len(), "{at}");
         for (line, it) in lines.iter().zip(&spans) {
             let is = plain.line(*it);
-            let is_right = if is_looked_for { !plain.forgot.iter().any(|(_, text)| line.contains(text)) && line.strip_prefix("S ").is_none_or(|sum| !plain.dead.contains(sum)) } else { *line == is };
+            let is_right = if is_looked_for { !plain.forgot.iter().any(|(_, text)| line.contains(text)) && line.strip_prefix("S ").is_none_or(|sum| !plain.is_dead(sum)) } else { *line == is };
             assert!(is_right, "{at}: {it:?} is told as {line:?}, and is {is:?}");
         }
     }
+    came
 }

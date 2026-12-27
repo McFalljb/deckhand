@@ -51,8 +51,9 @@ fn whose(cx: &Cx<'_>, sees: &Sees, act: Act, project: Option<ProjectId>) -> Resu
         }
         (None, _) => Ok(Whose::Atlas),
     };
+    let mine = if act == Act::See { &sees.timelines } else { &sees.logs };
     match of {
-        Ok(of) if sees.may_timeline(act, &of) => Ok(of),
+        Ok(of) if mine.has(&of) => Ok(of),
         Err(why) if project.is_none() || sees.timelines == Those::All => Err(why),
         _ if act == Act::See => Err(Refusal::new(ErrorCode::UserOnly, "You can only read the timelines of your own project and of those that the user linked to it.")),
         _ => Err(Refusal::new(ErrorCode::UserOnly, "You can only add to your own project's timeline.")),
@@ -72,21 +73,14 @@ fn of<'a>(model: &'a Model, whose: &Whose) -> Result<Vec<(&'a TimelineId, &'a Ti
 fn is_within_the_day(cx: &Cx<'_>, id: &TimelineId, it: &Timeline) -> Result<(), Refusal> {
     let Some(level) = level_of(cx) else { return Ok(()) };
     let most = if level == Level::Strict { ENTRIES_A_DAY_STRICT } else { ENTRIES_A_DAY };
-    let since = Wall::at(cx.now().wall.ms() - 86_400_000);
-    // (one read, as a rule: the entry so many back is from yesterday)
-    let Some(far) = it.length.checked_sub(most).filter(|far| *far >= it.brought) else { return Ok(()) };
-    let mut agents = 0;
-    if read_entry(cx, id, far)?.at >= since {
-        // (the user's between them make it longer, and there is an end to that)
-        for number in (it.brought.max(it.length.saturating_sub(2 * most))..it.length).rev() {
-            let entry = read_entry(cx, id, number)?;
-            if entry.at < since {
-                break;
-            }
-            agents += u32::from(entry.by.source != Source::User);
-        }
+    let Some(before) = it.agents.checked_sub(most) else { return Ok(()) };
+    // (theirs that is so many back, wherever the user's are between them: it is the first one with more than those before it)
+    let (mut from, mut to) = (it.brought, it.length - 1);
+    while from < to {
+        let middle = from.midpoint(to);
+        if read_entry(cx, id, middle)?.agents > before { to = middle } else { from = middle + 1 }
     }
-    if agents < most {
+    if read_entry(cx, id, from)?.at < Wall::at(cx.now().wall.ms() - 86_400_000) {
         return Ok(());
     }
     Err(Refusal::new(ErrorCode::RateLimited, format!("Agents have added {most} entries to this timeline within a day, which is the most that they may.")))
@@ -107,7 +101,8 @@ impl Handle<Memory> for MemoryLog {
         }
         is_within_the_day(cx, &id, &it)?;
         let (by, mut chats) = by_whom(cx, None);
-        let (number, entry) = (it.length, Entry::new(cx.now().wall, by, chats.pop(), text));
+        it.agents += u32::from(by.source != Source::User);
+        let (number, entry) = (it.length, Entry { agents: it.agents, ..Entry::new(cx.now().wall, by, chats.pop(), text) });
         (it.length, it.last) = (number + 1, cx.new_id());
         Span::entry(number).above(it.length).for_each(|block| it.waits.add(block));
         let memory = &mut cx.model[Memory];
@@ -122,7 +117,7 @@ impl Handle<Memory> for MemoryLog {
 
 /// The block to sum up, as somebody has seen it, if that can be done now.
 fn waiting<'a>(cx: &'a Cx<'_>, sees: &Sees, seen: &BlockRef) -> Result<(&'a Timeline, Span, Block), Refusal> {
-    let it = find_mine(cx.model, sees, &seen.timeline)?;
+    let it = find_mine(cx.model, sees, &sees.naps, &seen.timeline)?;
     let (span, open) = (span_of(seen, it)?, Open::new(cx, &seen.timeline, it));
     if it.is_changing() {
         return Err(Refusal::new(
@@ -166,7 +161,7 @@ pub struct Cover {
 }
 /// Theirs that goes on, in lines that take so many bytes in all, with their names. The newest line is there in any case.
 pub fn cover(cx: &Cx<'_>, sees: &Sees, whose: &Whose, bytes: usize) -> Result<Option<Cover>, Refusal> {
-    if !sees.may_timeline(Act::See, whose) {
+    if !sees.timelines.has(whose) {
         return Ok(None);
     }
     let its = of(cx.model, whose)?;
@@ -201,7 +196,7 @@ impl Handle<Memory> for MemoryTimeline {
         let (sees, none) = (asked(cx), TimelineReply { lines: vec![], timeline: None, owner: None, nap: None, older: None, waiting: None });
         let owner = |it: &Timeline| if let Whose::Of(owner) = &it.owner { Some(told(&cx.see(), owner)) } else { None };
         if self.pending == Some(true) {
-            let all = super::timelines(cx.model, &sees)?.filter(|(_, it)| it.waits.count() > 0 && sees.may_timeline(Act::Change, &it.owner));
+            let all = super::timelines(cx.model, &sees)?.filter(|(_, it)| it.waits.count() > 0 && sees.naps.has(&it.owner));
             let waiting = all.enumerate().map(|(n, (id, it))| {
                 let nap = if n < TASKS { Open::new(cx, id, it).task(&sees)? } else { None };
                 Ok(TimelineWaiting { timeline: id.clone(), blocks: it.waits.count(), owner: owner(it), nap })

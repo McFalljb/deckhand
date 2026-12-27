@@ -39,6 +39,22 @@ pub trait Harness: Sync {
     fn facts(&self) -> &'static Facts;
     /// All that is this harness's own of a start. The program, its folder and its token aren't: `start` adds them.
     fn plan(&self, ready: &Ready<'_>) -> Result<Own, Refusal>;
+    /// A release with only a plain terminal gets no token, integration or automated typing. Say why at start.
+    fn plain_terminal(&self, _way: &Way) -> Option<&'static str> {
+        None
+    }
+    /// Some programs must resume in the very folder in which they started.
+    fn check_resume(&self, _folder: &Place, _chat: &Conversation) -> Result<(), Refusal> {
+        Ok(())
+    }
+    /// Reserve any native channel in the launch unit, before output can arrive.
+    fn open(&self, _cx: &mut Cx<'_>, _agent: AgentId, _it: &super::Started) -> Result<(), Refusal> {
+        Ok(())
+    }
+    /// A native handshake can hold the first prompt even after the program starts.
+    fn ready(&self, _model: &Model, _agent: AgentId, _what: &Do) -> Can {
+        Can::Yes
+    }
     /// Which tools and models it has, for what profiles say of them. (Until its adapter says that, nobody can tell.)
     fn has(&self) -> Has<'static> {
         Has { words: &[], tools: None, models: Models::Any }

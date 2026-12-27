@@ -43,9 +43,9 @@ pub(super) fn takes_effect(cx: &mut Cx<'_>, id: ChangeId) {
     let changes = &mut cx.model[Ledger].changes;
     let Some(of) = changes.get(&id).expect("it is done").undoes else { return sets_right(cx) };
     // (what an undo of an undo left is what the first of the two had undone: whoever undoes that is back before it, however long the chain is.
-    // If one of them is forgotten, nobody knows how far back that is, and it lies over all)
+    // If one of them is forgotten, nobody knows how far back that is, and it lies over all. So of a chain only every other one has it)
     let first = |undo: &Row| undo.undoes.map_or(Some(of), |it| changes.get(&it)?.as_before);
-    let before = changes.get(&of).filter(|of| of.as_before.is_none()).and_then(first);
+    let before = changes.get(&of).and_then(first);
     changes.change(&id).expect("just found").as_before = before;
     is_undone(cx, of, Some(id));
 }

@@ -102,13 +102,13 @@ pub(super) struct Screen {
     decides: Option<size::Decides>,
     /// Its program was told so, if it asked.
     has_keyboard: bool,
-    /// How often the terminal couldn't answer, since the program doesn't read.
-    unanswered: u64,
+    /// How many bytes of the terminal's answers there was no room for, since the program doesn't read.
+    unanswered: usize,
 }
 impl Screen {
     /// What the terminal itself says to its program.
     fn answers(&mut self, bytes: &[u8]) {
-        self.unanswered += u64::from(!self.typing.puts(bytes));
+        self.unanswered += if self.typing.puts(bytes) { 0 } else { bytes.len() };
     }
 }
 #[derive(Debug, Clone)]

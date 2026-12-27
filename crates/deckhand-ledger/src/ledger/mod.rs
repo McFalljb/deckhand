@@ -57,7 +57,7 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use change::{Change, Part, change, chosen, is_open};
+pub use change::{Change, Part, change, chosen, chosen_for_good, is_open};
 pub use image::{Image, Seen, look};
 pub use undo::{undo, unknown};
 
@@ -245,8 +245,9 @@ enum Piece {
     /// Nothing on the disk: something in the store.
     Choice {
         what: Line,
-        /// It sets that back, by the rights of whoever undoes it.
-        back: Box<Command>,
+        /// It sets that back, by the rights of whoever undoes it. `None`: nothing does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        back: Option<Box<Command>>,
     },
 }
 /// How one thing came to be in the place of another, and so what is kept of the first.

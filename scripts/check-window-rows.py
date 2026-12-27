@@ -42,7 +42,7 @@ KINDS = ["window_action", "window_own_action", "menu_item", "shortcut", "window_
 # of these a row says only that something is there: its words, its place, its key
 CLOSES = {"menu_item", "shortcut", "notice", "confirm", "settings_page", "panel", "slot", "look"}
 # What v2 calls the commands of v1's window whose own rows name none (all others do, by `v2` or `into`)
-NAMED = {"claude_status_dismiss": "agent.dismiss_banner", "memory_forget_block": "memory.forget", "memory_timeline": "memory.search"}
+NAMED = {"claude_status_dismiss": "agent.dismiss_banner", "memory_forget_block": "memory.forget_block", "memory_timeline": "memory.timeline"}
 
 
 class Window(v1.Inventory):

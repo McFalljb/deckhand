@@ -296,6 +296,10 @@ pub const fn of(command: CommandName) -> Row {
         MemorySearch | MemoryOpen => own(Memory, Shared).plugin(ReadState),
         MemoryNote => own(Memory, NewNote).act(WriteNote).no_scripts(),
         MemoryForget => own(Memory, Shared).act(CurateNotes).no_scripts().users(HERE),
+        // (at this machine: §3.16 C gives a browser no timelines, as in v1)
+        MemoryLog | MemoryNap => own(Memory, Shared).act(WriteNote).no_scripts().users(HERE),
+        MemoryTimeline => own(Memory, Shared).no_scripts().users(HERE),
+        MemoryForgetBlock => deckhand(HERE, Memory, Shared).act(CurateNotes),
         MemoryPin => own(Memory, Shared).act(CurateNotes).asks(Asks::UnlessFree).no_scripts().users(HERE),
         MemoryUndo => own(Memory, Shared).act(CurateNotes).no_scripts().users(HERE),
         MemoryLock | MemorySetEnabled => user(HERE),

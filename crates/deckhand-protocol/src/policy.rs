@@ -120,7 +120,7 @@ sentences! {
         WriteFiles "Create, move or copy files outside its own project.",
         OpenLink "Open a link from a document in a browser.",
         WriteLibrary "Change skills, agent profiles, tools, templates or jobs. This can be undone.",
-        WriteNote "Save a note for later agents, or replace one.",
+        WriteNote "Save a note for later agents, replace one, or add to a timeline.",
         CurateNotes "Pin, move or forget notes.",
         WriteSkill "Write a skill.",
         Customise "Change the instructions every agent gets, or where a skill is offered.",

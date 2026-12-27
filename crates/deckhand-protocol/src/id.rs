@@ -292,6 +292,8 @@ kinds! {
     RunId = Run "run_" "a run" Name;
     /// A note in memory. What changes one names its revision, too: `memory::NoteRef`.
     NoteId = Note "note_" "a note" Name;
+    /// What happened in a project, or with Atlas, entry by entry: `memory::{EntryRef, BlockRef}`.
+    TimelineId = Timeline "tl_" "a timeline" Name;
     GrantId = Grant "grant_" "a grant" Name;
     ProposalId = Proposal "prop_" "a proposal" Name;
     /// A proposal the user turned down for good.

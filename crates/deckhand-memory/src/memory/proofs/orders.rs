@@ -100,7 +100,7 @@ type Says = (Option<NoteId>, Option<ChangeId>);
 /// What it was told in the end. `None`: nothing.
 fn hears(desk: &mut Desk, who: &mut Someone, command: CommandName) -> Option<Result<Says, ErrorCode>> {
     let answer = match command {
-        CommandName::MemoryForget => told::<MemoryForget>(desk, who)?.map(|it| (Some(it.note), Some(it.change))),
+        CommandName::MemoryForget => told::<MemoryForget>(desk, who)?.map(|it| (it.note, Some(it.change))),
         CommandName::MemoryUndo => told::<MemoryUndo>(desk, who)?.map(|_| (None, None)),
         CommandName::LedgerUndo => told::<LedgerUndo>(desk, who)?.map(|_| (None, None)),
         // (the others all say the same)
@@ -149,7 +149,7 @@ fn in_some_order(seed: u64, seen: &mut Seen) {
                 0 | 1 => {
                     after.all.remove(&id);
                     after.forgotten.push((old.owner, old.text.to_lowercase(), true));
-                    ("forget", MemoryForget { note }.into(), if who == 1 { Some(None) } else { not_theirs })
+                    ("forget", forget(note).into(), if who == 1 { Some(None) } else { not_theirs })
                 }
                 2 | 3 => {
                     its.text = text.into();
@@ -282,7 +282,7 @@ fn in_some_order(seed: u64, seen: &mut Seen) {
         assert_eq!(now, judge.all, "{at}: {what}, {trouble}, {answer:?}");
         for (n, whose) in owners().iter().enumerate() {
             for text in TEXTS {
-                assert_eq!(may_be_saved(desk.model(), whose, text).is_err(), judge.is_kept_out(n, text), "{at}: {text} for {whose:?}");
+                assert_eq!(may_be_saved(desk.model(), &Whose::Of(whose.clone()), text).is_err(), judge.is_kept_out(n, text), "{at}: {text} for {whose:?}");
             }
         }
         // (a note's version is the newest change of it)

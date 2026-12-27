@@ -314,6 +314,7 @@ const NEVER: &[Rule] = &[
     (UserOnly, "§3.16 C, §3.14: what is remembered, and what every agent is told, is changed by this machine's own agents", |it| {
         it.is_far() && matches!(it.row().act, Some(Act::WriteNote | Act::CurateNotes | Act::Customise))
     }),
+    (UserOnly, "§3.16 C: nobody reads a timeline from another machine, its user neither", |it| it.is_far() && it.command == CommandName::MemoryTimeline),
     (UserOnly, "§3.13: who looks after Deckhand itself does so on their own machine", |it| it.is_far() && matches!(it.row().agents, Agents::May { control: Control::Deckhand, .. })),
     (UserOnly, "§3.7: what reaches the user when they don't look, and what counts everywhere, only they set", |it| {
         matches!(it.is, Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } | Is::HarnessSetting { guarded: true, .. })

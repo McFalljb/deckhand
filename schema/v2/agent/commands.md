@@ -1471,14 +1471,72 @@ Example:
 ### deckhand memory forget
 
 ```text
-deckhand memory forget <note>
+deckhand memory forget <what>
 
-Remove a note for good.
+Remove a note, or an entry of a timeline, for good.
 
-  <note>  A note's whole id as it was printed, like `note_k3x9#9f3c01aa`. Needed.
+  <what>  The whole id as it was printed: a note's, like `note_k3x9#9f3c01aa`, or a timeline entry's, like `tl_k3x9.1234#9f3c01aa`. Needed.
 
 Example:
   deckhand memory forget note_k3x9#9f3c01aa
+```
+
+### deckhand memory log
+
+```text
+deckhand memory log <text> [FLAGS]
+
+Add a line to the project's timeline: what happened.
+If the answer has a block that waits, you can sum it up with `deckhand memory nap`.
+
+  <text>          What happened, in one line of at most 280 bytes. `-` reads it from the input. Needed.
+  --project TEXT  A project's id, like `prj_2`. Without it: your own project.
+
+Example:
+  deckhand memory log 'Moved the login to OAuth, since the old one had no refresh.'
+```
+
+### deckhand memory timeline
+
+```text
+deckhand memory timeline [<block>] [FLAGS]
+
+Read a timeline: what happened, with older things summed up.
+
+  <block>            A block's whole id, to read its two halves. Without it: the whole timeline.
+  --timeline TEXT    That very one, like `tl_k3x9`. Without it: your own project's.
+  --project TEXT     A project's id, like `prj_2`. Without it: your own project.
+  --pending[=false]  Only what waits for a summary, in each timeline that you may write to. Without it: the timeline.
+
+Example:
+  deckhand memory timeline tl_k3x9.1232-1235#2
+```
+
+### deckhand memory nap
+
+```text
+deckhand memory nap <block> <summary>
+
+Sum up a block of a timeline in one line.
+
+  <block>    A block's whole id as it was printed, like `tl_k3x9.1232-1235#2`. Needed.
+  <summary>  What happened in both halves, in one line of at most 280 bytes. `-` reads it from the input. Needed.
+
+Example:
+  deckhand memory nap tl_k3x9.1232-1235#2 'The login moved to OAuth, and its tests with it.'
+```
+
+### deckhand memory forget-block
+
+```text
+deckhand memory forget-block <block>
+
+Have a block of a timeline summed up anew.
+
+  <block>  A block's whole id as it was printed, like `tl_k3x9.1232-1235#2`. Needed.
+
+Example:
+  deckhand memory forget-block tl_k3x9.1232-1235#2
 ```
 
 ### deckhand memory pin

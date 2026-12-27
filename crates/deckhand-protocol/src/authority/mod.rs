@@ -190,6 +190,7 @@ impl Row {
         // (what somebody asked for themselves they take back wherever the user may)
         matches!(self.agents, Agents::Itself if !self.users.elsewhere)
             || matches!(self.agents, Agents::May { control: Control::Deckhand, .. } | Agents::May { capability: Capability::Services, .. })
+            || matches!(self.agents, Agents::May { capability: Capability::Memory, .. } if !self.users.elsewhere)
             || matches!(self.act, Some(Act::WriteNote | Act::CurateNotes | Act::Customise))
             || self.as_in_do
     }

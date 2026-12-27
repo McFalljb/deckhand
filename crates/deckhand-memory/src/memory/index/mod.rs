@@ -155,7 +155,7 @@ pub fn go_along(cx: &mut Cx<'_>, went: &[(Place, Place)]) {
 }
 /// What somebody sees, as the index takes it: of chats only those that aren't too old by now are searched.
 pub fn finds(model: &Model, now: Now, sees: &Sees) -> db::Sees {
-    let Sees { notes, skills, nobodys, speech, calls, sign_ins, own, changes: _, changes_locked: _ } = sees;
+    let Sees { notes, skills, nobodys, speech, calls, sign_ins, own, changes: _, changes_locked: _, timelines: _, logs: _ } = sees;
     let owners = |those| all_of(those, |owner| Some(in_index(owner)));
     db::Sees {
         notes: owners(notes),

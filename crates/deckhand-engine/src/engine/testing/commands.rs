@@ -27,6 +27,7 @@ fn each(of: &str) -> BTreeMap<CommandName, Command> {
         for (_, field, value) in MORE.iter().filter(|(of, ..)| of == name) {
             it[*field] = serde_json::from_str(value).expect("JSON");
         }
+        it.as_object_mut().expect("a command").retain(|_, value| !value.is_null());
         serde_json::from_value::<Command>(it.clone()).map(|command| (*name, command)).map_err(|why| format!("{name}: {why} in {it}"))
     };
     let (all, not): (Vec<_>, Vec<_>) = CommandName::ALL.iter().map(made).partition(Result::is_ok);
@@ -34,7 +35,7 @@ fn each(of: &str) -> BTreeMap<CommandName, Command> {
     assert!(not.is_empty(), "these have no case in the matrix. Say in `MORE` what they need:\n{}", not.join("\n"));
     all.into_iter().flatten().collect()
 }
-/// What a command needs that the schema can't say.
+/// What a command needs that the schema can't say. `null`: that it can't be there with the rest.
 const MORE: &[(CommandName, &str, &str)] = &[
     (CommandName::SkillWrite, "scope", r#"{"all":true}"#),
     (CommandName::SkillScope, "scope", r#"{"all":true}"#),
@@ -43,6 +44,8 @@ const MORE: &[(CommandName, &str, &str)] = &[
     (CommandName::PluginStyleClear, "which", r#"{"all":true}"#),
     (CommandName::SkillGraduate, "version", "1"),
     (CommandName::PluginPropose, "files", r#"{"plugin.toml":"x"}"#),
+    (CommandName::MemoryTimeline, "timeline", "null"),
+    (CommandName::MemoryTimeline, "project", "null"),
     (CommandName::BrowserScroll, "dy", "1"),
     (CommandName::AppInput, "events", r#"[{"event":"key"}]"#),
 ];
@@ -71,8 +74,8 @@ fn a(schema: &Value, all: &Value, of: &str) -> Value {
         }
         Some("string") => {
             let pattern = schema["pattern"].as_str().unwrap_or("");
-            // (for a note it doesn't say that it can be another machine's)
-            (if pattern.contains('@') { text(pattern) + of } else { text(pattern).replace("note_x", &format!("note_x{of}")) }).into()
+            // (for a note and a timeline it doesn't say that they can be another machine's)
+            (if pattern.contains('@') { text(pattern) + of } else { text(pattern).replace("_x", &format!("_x{of}")) }).into()
         }
         Some("integer" | "number") => json!(1),
         Some("boolean") => json!(true),
@@ -87,7 +90,8 @@ fn text(pattern: &str) -> String {
         it if it.starts_with("req_") => format!("req_{0}_{0}_1", "1".repeat(16)),
         it if it.starts_with("((agt|tab)") => "agt_1".into(),
         it if it.starts_with("(note|") => "note_x".into(),
-        it if it.starts_with("note_[^#]") => "note_x#11111111".into(),
+        it if it.starts_with("note_[^#]") || it.starts_with("(note_[^#]") => "note_x#11111111".into(),
+        "tl_[^#]+[.][0-9]+-[0-9]+#[0-9]+$" => "tl_x.0-1#1".into(),
         it if it.starts_with("/") => "/x".into(),
         it if it.contains(":[0-9]") => "127.0.0.1:7433".into(),
         it if it.starts_with("(0|") => "1".into(),

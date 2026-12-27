@@ -121,6 +121,10 @@ const NOTES: &[ErrorCode] = {
     use ErrorCode::*;
     &[HoldsSecret, HostileText, Forgotten, SimilarExists, NoRoom, Locked]
 };
+const TIMELINES: &[ErrorCode] = {
+    use ErrorCode::*;
+    &[HoldsSecret, HostileText, Forgotten, NoRoom, NotNow]
+};
 const LIBRARY: &[ErrorCode] = {
     use ErrorCode::*;
     &[AlreadyExists, HoldsSecret, HostileText, NoRoom, Locked, NoAccess, DiskFull]
@@ -729,7 +733,18 @@ pub(super) const fn of(command: CommandName) -> Offer {
             OWNER_PROJECT.may("your own project"),
             OWNER_FOLDER.may("your own project"),
         ] "'The tests need Postgres 16: start it with `make db`.'").or(NOTES),
-        MemoryForget => gets!(Changes [NOTE] "note_k3x9#9f3c01aa").or(NOTES),
+        MemoryForget => gets!(Changes [must("what", Text, "the whole id as it was printed: a note's, like `note_k3x9#9f3c01aa`, or a timeline entry's, like `tl_k3x9.1234#9f3c01aa`")] "note_k3x9#9f3c01aa").or(NOTES),
+        MemoryLog => gets!(Changes [TEXT.about("what happened, in one line of at most 280 bytes"), PROJECT.may("your own project")] "'Moved the login to OAuth, since the old one had no refresh.'")
+            .or(TIMELINES)
+            .know(&["If the answer has a block that waits, you can sum it up with {memory.nap}."]),
+        MemoryTimeline => gets!(Reads [
+            BLOCK.about("a block's whole id, to read its two halves").may("the whole timeline").placed(),
+            must("timeline", Text, "that very one, like `tl_k3x9`").may("your own project's"),
+            PROJECT.may("your own project"),
+            on("pending", "only what waits for a summary, in each timeline that you may write to", "the timeline"),
+        ] "tl_k3x9.1232-1235#2").long(),
+        MemoryNap => gets!(Changes [BLOCK, must("summary", Long, "what happened in both halves, in one line of at most 280 bytes")] "tl_k3x9.1232-1235#2 'The login moved to OAuth, and its tests with it.'").or(TIMELINES),
+        MemoryForgetBlock => gets!(Changes [BLOCK] "tl_k3x9.1232-1235#2"),
         MemoryPin => gets!(Changes [NOTE, say("pinned", "whether it is read at every start")] "note_k3x9#9f3c01aa --pinned").or(NOTES),
         MemoryMove => gets!(Changes [NOTE, OWNER.one_of(OWNERS), OWNER_PROJECT.one_of(OWNERS), OWNER_FOLDER.one_of(OWNERS)] "note_k3x9#9f3c01aa --owner everyone").or(NOTES),
         MemorySql => gets!(Reads [must("query", Long, "one SELECT").may("the tables and their columns").placed(), limit("50")] "").waits(60).or(&[E::Busy]),

@@ -89,9 +89,9 @@ pub(super) enum End {
     Untold,
 }
 
-/// Its answer goes to whoever asked, and is written down nowhere.
+/// Its answer goes to whoever asked, and is written down nowhere. (Those about a timeline have texts of others, which can be forgotten.)
 fn is_secret(command: CommandName) -> bool {
-    command == CommandName::WebPair
+    matches!(command, CommandName::WebPair | CommandName::MemoryLog | CommandName::MemoryNap)
 }
 /// What nobody can tell any more. Not a timeout, which says that nothing came of it.
 pub(super) fn nobody_knows(why: &str) -> Refusal {

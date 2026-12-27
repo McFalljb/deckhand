@@ -132,7 +132,7 @@ holds | everyone | terminal_link markdown_link | only http, https and mailto | t
 
 # ---- memory
 # (memory_write and remember: what every agent has read to it at its start. The rest could be written on Strict, too)
-refuses | others browser elsewhere | memory_note | memory=strict | memory_tree.odin:205
+refuses | others browser elsewhere | memory_note memory_nap | memory=strict | memory_tree.odin:205
 refuses | others browser elsewhere | memory_write remember | memory=strict | memory_write.odin:1380
 holds | others browser elsewhere | memory_search memory_sessions memory_open memory_read_session | what a tool printed only for the user, Atlas and the project's own agents; other accounts only for the user and Atlas | memory_read_session.odin:1194, memory_index.odin:4290 | W3-D
 holds | others browser elsewhere | memory_write memory_note remember | none that says it is the user's; from outside text only on Free; so many a day | memory_write.odin:1287, memory_write.odin:1356, memory_tree.odin:205 | W3-D

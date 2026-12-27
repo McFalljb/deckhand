@@ -4,6 +4,7 @@
 mod edges;
 mod notes;
 mod orders;
+mod timelines;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -210,6 +211,12 @@ fn things() -> Vec<Thing> {
     all
 }
 
+/// Of every project, and Atlas's. (That one of nobody's isn't Atlas's is said by `*` alone having it.)
+fn timelines() -> Vec<(String, Whose)> {
+    let all = owners().into_iter().filter(|(_, owner)| matches!(owner, Owner::Project(_) | Owner::Unknown)).map(|(name, owner)| (name, Whose::Of(owner)));
+    all.chain([("Atlas", Whose::Atlas)]).map(|(name, whose)| (format!("timeline: {name}"), whose)).collect()
+}
+
 /// What somebody may, in the plan's words: names of owners and sign-ins, or `*` for all there are.
 #[derive(Clone, Copy, Default)]
 struct May {
@@ -221,11 +228,16 @@ struct May {
     own_chat: bool,
     changes: &'static str,
     changes_locked: &'static str,
+    timelines: &'static str,
+    logs: &'static str,
 }
 impl May {
     /// By the names alone, and by nothing that the code has.
     fn says(&self, act: Act, name: &str) -> bool {
         let has = |list: &str, it: &str| list == "*" || list.split(", ").any(|one| one == it);
+        if let Some(whose) = name.strip_prefix("timeline: ") {
+            return has(if act == Act::See { self.timelines } else { self.logs }, whose);
+        }
         let Some((what, owner)) = name.split_once(": ") else {
             let (is_own, whose) = (name.ends_with("in own chat"), if name.starts_with("speech") { self.speech } else { self.calls });
             // (whoever sees everything sees nobody's chats, too)
@@ -245,7 +257,9 @@ impl May {
     }
     /// Each cell that is wrong, by its name.
     fn wrong(&self, sees: &Sees) -> Vec<String> {
-        let cells = things().into_iter().flat_map(|thing| [Act::See, Act::Change].map(|act| (act, sees.may(act, &thing.row()), self.says(act, &thing.name), thing.name.clone())));
+        let acts = [Act::See, Act::Change];
+        let cells = things().into_iter().flat_map(|thing| acts.map(|act| (act, sees.may(act, &thing.row()), self.says(act, &thing.name), thing.name.clone())));
+        let cells = cells.chain(timelines().into_iter().flat_map(|(name, whose)| acts.map(|act| (act, sees.may_timeline(act, &whose), self.says(act, &name), name.clone()))));
         cells.filter(|(_, is, should, _)| is != should).map(|(act, is, _, name)| format!("{act:?} {name}: {is}")).collect()
     }
 }
@@ -261,26 +275,30 @@ const IN_A_PROJECT: May = May {
     own_chat: true,
     changes: "its project",
     changes_locked: "",
+    timelines: "its project, a linked one",
+    logs: "its project",
 };
 /// `SameProject` "leaves linked projects out", and so does the start-up text.
-const WITHOUT_LINKS: May = May { notes: "everyone, a folder around it, the folder above, its project", speech: "its project", ..IN_A_PROJECT };
+const WITHOUT_LINKS: May = May { notes: "everyone, a folder around it, the folder above, its project", speech: "its project", timelines: "its project", ..IN_A_PROJECT };
 /// "Everything on this machine", and it changes "everything that isn't locked".
-const ATLAS: May = May { notes: "*", skills: "*", speech: "*", calls: "*", with: "*", own_chat: true, changes: "*", changes_locked: "" };
+const ATLAS: May = May { notes: "*", skills: "*", speech: "*", calls: "*", with: "*", own_chat: true, changes: "*", changes_locked: "", timelines: "*", logs: "*" };
 /// "Everything", and it changes "everything, locks included".
 const USER: May = May { changes_locked: "*", ..ATLAS };
 /// "What is said in chats of the accounts that the user has chosen, and nothing of tools; notes and skills of which somebody knows whose
 /// they are." The same of what they change, but for what is locked.
-const ELSEWHERE: May = May { notes: KNOWN, skills: KNOWN, speech: "*", calls: "", with: "claude, codex, pi", own_chat: false, changes: KNOWN, changes_locked: "" };
+const ELSEWHERE: May = May { notes: KNOWN, skills: KNOWN, speech: "*", calls: "", with: "claude, codex, pi", own_chat: false, changes: KNOWN, changes_locked: "", ..NOTHING };
 const KNOWN: &str =
     "everyone, a folder around it, the folder above, another folder, the worktree's folder, its project, the whole repository, the worktree itself, a linked one, one linked to that, another project";
-const NOTHING: May = May { notes: "", skills: "", speech: "", calls: "", with: "", own_chat: false, changes: "", changes_locked: "" };
+const NOTHING: May = May { notes: "", skills: "", speech: "", calls: "", with: "", own_chat: false, changes: "", changes_locked: "", timelines: "", logs: "" };
 /// "Nothing, unless the matrix gives it memory, and then notes for everyone", and "whoever sees notes for everyone sees skills for
 /// everyone, too". The same for a job without a project.
 const OUTSIDE: May = May { notes: "everyone", skills: "everyone", ..NOTHING };
 /// The chat that it is in is in no project, either.
 const AGENT_NOWHERE: May = May { own_chat: true, ..OUTSIDE };
+/// "Each project has one, and so has Atlas": also where Atlas doesn't see all there is.
+const ATLAS_NEAR: May = May { timelines: "Atlas", logs: "Atlas", ..AGENT_NOWHERE };
 /// It is in a project and may change nothing.
-const READS: May = May { changes: "", ..IN_A_PROJECT };
+const READS: May = May { changes: "", logs: "", ..IN_A_PROJECT };
 
 struct Case {
     name: &'static str,
@@ -337,14 +355,14 @@ fn cases() -> Vec<Case> {
     let mut agent = |name, role, at: Option<u64>, confinement, set: Vec<PolicyChange>, [asked, unasked, at_start]: [May; 3]| {
         all.push(Case { name, set, who: Box::new(move |cx| begins(cx, me(), role, at, confinement)), asked, unasked, at_start });
     };
-    let (free, in_site, only_reads) = (Confinement::None, Some(SITE), [READS, READS, May { changes: "", ..WITHOUT_LINKS }]);
+    let (free, in_site, only_reads) = (Confinement::None, Some(SITE), [READS, READS, May { changes: "", logs: "", ..WITHOUT_LINKS }]);
     let near = [IN_A_PROJECT, IN_A_PROJECT, WITHOUT_LINKS];
     agent("an agent in a project", TabAgent, in_site, free, vec![], near);
     agent("an agent in a worktree of it", TabAgent, Some(SITE_FIX), free, vec![], near);
     agent("a sandboxed agent", TabAgent, in_site, Confinement::Sandboxed, vec![], near);
     agent("an agent that only reads", TabAgent, in_site, Confinement::ReadOnly, vec![], only_reads);
     agent("an agent in no project", TabAgent, None, free, vec![], [AGENT_NOWHERE; 3]);
-    agent("Atlas", Atlas, None, free, vec![], [ATLAS, ATLAS, AGENT_NOWHERE]);
+    agent("Atlas", Atlas, None, free, vec![], [ATLAS, ATLAS, ATLAS_NEAR]);
     agent("a job in a project", Job, in_site, free, vec![], near);
     agent("a job in a worktree of it", Job, Some(SITE_FIX), free, vec![], near);
     agent("a job in no project", Job, None, free, vec![], [OUTSIDE; 3]);
@@ -357,15 +375,16 @@ fn cases() -> Vec<Case> {
     agent("Atlas that asks first", Atlas, None, free, vec![memory(Atlas, Decision::Ask)], [ATLAS, NOTHING, NOTHING]);
     agent("a job that would have to ask", Job, in_site, free, vec![memory(Job, Decision::Ask)], [NOTHING; 3]);
     agent("an agent on Strict", TabAgent, in_site, free, strict(), only_reads);
-    // (it may forget and move notes once the user says yes: §3.13)
-    agent("Atlas on Strict", Atlas, None, free, strict(), [ATLAS, ATLAS, AGENT_NOWHERE]);
+    // (it may forget and move notes once the user says yes: §3.13. That adds nothing to a timeline)
+    let reads = |may| May { logs: "", ..may };
+    agent("Atlas on Strict", Atlas, None, free, strict(), [reads(ATLAS), reads(ATLAS), reads(ATLAS_NEAR)]);
     // The reach, and what somebody may handle
     agent("an agent that gets to its session", TabAgent, in_site, free, vec![reach(TabAgent, Reach::OwnSession)], [AGENT_NOWHERE; 3]);
     agent("an agent that gets to its project", TabAgent, in_site, free, vec![reach(TabAgent, Reach::SameProject)], [WITHOUT_LINKS; 3]);
     agent("an agent that gets everywhere", TabAgent, in_site, free, vec![reach(TabAgent, Reach::PairedMachines)], near);
-    agent("Atlas that gets to linked projects", Atlas, None, free, vec![reach(Atlas, Reach::LinkedProjects)], [AGENT_NOWHERE; 3]);
+    agent("Atlas that gets to linked projects", Atlas, None, free, vec![reach(Atlas, Reach::LinkedProjects)], [ATLAS_NEAR; 3]);
     let control = PolicyChange::Control(deckhand_protocol::policy::PolicyControl { role: Atlas, control: Control::Workspace });
-    agent("Atlas that doesn't look after Deckhand", Atlas, None, free, vec![control], [AGENT_NOWHERE; 3]);
+    agent("Atlas that doesn't look after Deckhand", Atlas, None, free, vec![control], [ATLAS_NEAR; 3]);
 
     // One of another machine is a guest, whatever it is at home, where everything is allowed but for this. Here it has to get to all of
     // this machine, and nobody can be asked on its behalf if nobody asked.
@@ -692,8 +711,12 @@ fn less_is_never_more(rounds: usize) {
             happened[usize::from(some == all)] += 1;
             happened[2 + act as usize] += usize::from(!all.is_empty());
         }
+        for (name, whose) in timelines() {
+            assert!([Act::See, Act::Change].iter().all(|act| all.may_timeline(*act, &whose) || !some.may_timeline(*act, &whose)), "round {round}: with less it has more of {name}");
+        }
         assert!(all.covers(&some), "round {round}: what is less isn't covered\n{agent:?}\n{less:?}");
-        let is_gone = [Act::See, Act::Change].iter().any(|act| may(&some, *act) != may(&all, *act));
+        let is_gone =
+            [Act::See, Act::Change].iter().any(|act| may(&some, *act) != may(&all, *act) || timelines().iter().any(|(_, whose)| some.may_timeline(*act, whose) != all.may_timeline(*act, whose)));
         assert!(!is_gone || !some.covers(&all), "round {round}: something is gone, and nobody says so");
 
         if round % 64 == 0 {
@@ -1183,5 +1206,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::NOTES_MAX | W::NOTES_OF_ONE_MAX => notes::there_are_so_many_notes_at_most,
         W::PINNED_CHARS_MAX => notes::all_pinned_notes_of_an_agent_fit_at_its_start,
         W::NOTES_A_DAY_STRICT | W::NOTES_A_DAY_BALANCED => notes::agents_change_notes_so_many_times_a_day,
+        W::ENTRIES_MAX => timelines::a_timeline_takes_so_many_entries,
+        W::ENTRIES_A_DAY_STRICT | W::ENTRIES_A_DAY => timelines::agents_add_so_many_entries_a_day,
     }
 };

@@ -713,8 +713,16 @@ commands! {
     "memory.open" MemoryOpen -> MemoryOpenReply;
     #[doc = "Save a note for later agents, or replace one."]
     "memory.note" MemoryNote -> NoteReply;
-    #[doc = "Remove a note for good."]
+    #[doc = "Remove a note, or an entry of a timeline, for good."]
     "memory.forget" MemoryForget -> ForgetReply;
+    #[doc = "Add a line to the project's timeline: what happened."]
+    "memory.log" MemoryLog -> LogReply;
+    #[doc = "Read a timeline: what happened, with older things summed up."]
+    "memory.timeline" MemoryTimeline -> TimelineReply;
+    #[doc = "Sum up a block of a timeline in one line."]
+    "memory.nap" MemoryNap -> NapReply;
+    #[doc = "Have a block of a timeline summed up anew."]
+    "memory.forget_block" MemoryForgetBlock -> ForgetBlockReply;
     #[doc = "Have a note read at every start, or not any more."]
     "memory.pin" MemoryPin -> NoteReply;
     #[doc = "Keep agents from changing a note, or allow it again."]

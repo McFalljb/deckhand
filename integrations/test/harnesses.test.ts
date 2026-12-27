@@ -82,7 +82,7 @@ test("claude-code wrapper: no bin/pi-desk, no PI_DESK_CLI fallback, v2 DECKHAND_
 	}
 });
 
-test("claude-code hooks.json: preserves overlapping PreToolUse matchers, drops Bash error recall, async hooks emit no stdout", () => {
+test("claude-code hooks.json: exact event-to-command wiring, overlapping PreToolUse matchers, drops Bash error recall, async hooks emit no stdout", () => {
 	const hooksPath = path.join(CLAUDE_DIR, "hooks/hooks.json");
 	const doc = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
 	const hooks = doc.hooks as Record<string, Array<{ matcher?: string; hooks: Array<{ type: string; command: string; async?: boolean; timeout?: number }> }>>;
@@ -91,67 +91,78 @@ test("claude-code hooks.json: preserves overlapping PreToolUse matchers, drops B
 	assert.equal(hooks.PostToolUseFailure, undefined, "PostToolUseFailure (tool-error-recall) must be removed");
 	assert.doesNotMatch(JSON.stringify(doc), /tool-error-recall/);
 
-	// Both intentional overlapping PreToolUse matchers preserved
-	assert.ok(Array.isArray(hooks.PreToolUse), "PreToolUse must exist");
-	const preByMatcher = new Map(hooks.PreToolUse.map((e) => [e.matcher, e.hooks[0]]));
-	assert.equal(preByMatcher.size, 2, "must have both overlapping PreToolUse matchers");
-	const agentLaunch = preByMatcher.get("Agent|Task");
-	const agentTool = preByMatcher.get("*");
-	assert.ok(agentLaunch, "PreToolUse Agent|Task matcher must be preserved");
-	assert.ok(agentTool, "PreToolUse * matcher must be preserved");
-	assert.match(agentLaunch.command, /hook agent-launch$/);
-	assert.match(agentTool.command, /hook agent-tool$/);
-	assert.equal(agentLaunch.async, true);
-	assert.equal(agentTool.async, true);
+	// Exhaustive 1-to-1 event + matcher -> hook subcommand, async, and timeout contract.
+	// Swapping any two commands (e.g. Stop <-> Notification) or changing a matcher fails immediately.
+	const expectedHooks: Array<{ event: string; matcher: string; subcommand: string; async: boolean; timeout: number }> = [
+		{ event: "SessionStart", matcher: "", subcommand: "session-start", async: false, timeout: 10 },
+		{ event: "UserPromptSubmit", matcher: "", subcommand: "prompt-submit", async: false, timeout: 20 },
+		{ event: "Stop", matcher: "", subcommand: "stop", async: false, timeout: 10 },
+		{ event: "StopFailure", matcher: "", subcommand: "stop-failure", async: false, timeout: 10 },
+		{ event: "PostModelSwitch", matcher: "", subcommand: "model", async: true, timeout: 10 },
+		{ event: "Notification", matcher: "", subcommand: "notification", async: false, timeout: 10 },
+		{ event: "PostToolUse", matcher: "TodoWrite", subcommand: "todos", async: true, timeout: 10 },
+		{ event: "PostToolUse", matcher: "TaskUpdate", subcommand: "task-update", async: true, timeout: 10 },
+		{ event: "PostToolUse", matcher: "Bash", subcommand: "bash-bg", async: true, timeout: 10 },
+		{ event: "PostToolUse", matcher: "Skill|Read", subcommand: "skill-use", async: true, timeout: 10 },
+		{ event: "TaskCreated", matcher: "", subcommand: "task-created", async: true, timeout: 10 },
+		{ event: "TaskCompleted", matcher: "", subcommand: "task-completed", async: true, timeout: 10 },
+		{ event: "PreToolUse", matcher: "Agent|Task", subcommand: "agent-launch", async: true, timeout: 10 },
+		{ event: "PreToolUse", matcher: "*", subcommand: "agent-tool", async: true, timeout: 10 },
+		{ event: "SubagentStart", matcher: "", subcommand: "subagent-start", async: true, timeout: 10 },
+		{ event: "SubagentStop", matcher: "", subcommand: "subagent-stop", async: true, timeout: 10 },
+	];
 
-	// Sync vs async classification
-	for (const syncEvent of ["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "Notification"]) {
-		assert.ok(hooks[syncEvent]?.length, `${syncEvent} hook must exist`);
-		for (const group of hooks[syncEvent]) {
-			for (const h of group.hooks) {
-				assert.notEqual(h.async, true, `${syncEvent} must be synchronous`);
-			}
-		}
-	}
-	for (const asyncEvent of ["PostModelSwitch", "PostToolUse", "TaskCreated", "TaskCompleted", "PreToolUse", "SubagentStart", "SubagentStop"]) {
-		assert.ok(hooks[asyncEvent]?.length, `${asyncEvent} hook must exist`);
-		for (const group of hooks[asyncEvent]) {
-			for (const h of group.hooks) {
-				assert.equal(h.async, true, `${asyncEvent} must be async`);
-			}
-		}
-	}
+	const expectedEvents = [...new Set(expectedHooks.map((e) => e.event))].sort();
+	assert.deepEqual(Object.keys(hooks).sort(), expectedEvents, "hooks.json event keys must match exact expected set");
 
-	// Execute every async hook command (with silent stub CLI and outside Deckhand):
-	// no stdout may ever leak into Claude's next prompt.
+	const actualEntries = Object.entries(hooks).flatMap(([event, groups]) =>
+		groups.flatMap((g) =>
+			g.hooks.map((h) => ({
+				event,
+				matcher: g.matcher ?? "",
+				type: h.type,
+				command: h.command,
+				async: h.async === true,
+				timeout: h.timeout,
+			})),
+		),
+	);
+	assert.equal(actualEntries.length, expectedHooks.length, `expected exactly ${expectedHooks.length} hook entries`);
+
 	const tmp = makeTmpDir("dh-claude-hooks-");
 	try {
-		const callsLog = path.join(tmp, "hook-calls.log");
-		const stub = makeStubCli(tmp, `cat >/dev/null; printf '%s\\n' "$*" >> '${callsLog}'`);
-		const asyncHooks = Object.entries(hooks).flatMap(([ev, groups]) =>
-			groups.flatMap((g) => g.hooks.filter((h) => h.async === true).map((h) => ({ ev, cmd: h.command }))),
-		);
-		assert.ok(asyncHooks.length >= 10, `expected >=10 async hooks, got ${asyncHooks.length}`);
-		for (const { ev, cmd } of asyncHooks) {
-			const withCli = spawnSync("/bin/sh", ["-c", cmd], {
+		for (const exp of expectedHooks) {
+			const matches = actualEntries.filter((a) => a.event === exp.event && a.matcher === exp.matcher);
+			assert.equal(matches.length, 1, `expected exactly 1 hook for ${exp.event}[${exp.matcher}]`);
+			const got = matches[0];
+			assert.equal(got.type, "command");
+			assert.equal(got.command, `"$\{CLAUDE_PLUGIN_ROOT}"/bin/deckhand hook ${exp.subcommand}`, `${exp.event}[${exp.matcher}] command mismatch`);
+			assert.equal(got.async, exp.async, `${exp.event}[${exp.matcher}] async mismatch`);
+			assert.equal(got.timeout, exp.timeout, `${exp.event}[${exp.matcher}] timeout mismatch`);
+
+			// Execute the real manifest command and verify the exact hook subcommand invoked
+			const callLog = path.join(tmp, `call-${exp.event}-${exp.subcommand}.log`);
+			const stub = makeStubCli(tmp, `cat >/dev/null; printf '%s\\n' "$*" > '${callLog}'`, `stub-${exp.subcommand}`);
+			const withCli = spawnSync("/bin/sh", ["-c", got.command], {
 				input: JSON.stringify({ session_id: "s1", tool_name: "Agent" }),
 				env: cleanEnv({ CLAUDE_PLUGIN_ROOT: CLAUDE_DIR, DECKHAND_CLI: stub }),
 				encoding: "utf8",
 			});
-			assert.equal(withCli.status, 0, `${ev} with CLI must exit 0`);
-			assert.equal(withCli.stdout, "", `${ev} async hook must never write stdout`);
+			assert.equal(withCli.status, 0, `${exp.event}[${exp.matcher}] with CLI must exit 0`);
+			assert.equal(fs.readFileSync(callLog, "utf8").trim(), `hook ${exp.subcommand}`, `${exp.event}[${exp.matcher}] executed wrong hook subcommand`);
+			if (exp.async) {
+				assert.equal(withCli.stdout, "", `${exp.event}[${exp.matcher}] async hook must never write stdout`);
+			}
 
-			const outside = spawnSync("/bin/sh", ["-c", cmd], {
+			const outside = spawnSync("/bin/sh", ["-c", got.command], {
 				input: "{}",
 				env: cleanEnv({ CLAUDE_PLUGIN_ROOT: CLAUDE_DIR }),
 				encoding: "utf8",
 			});
-			assert.equal(outside.status, 0, `${ev} outside Deckhand must exit 0`);
-			assert.equal(outside.stdout, "", `${ev} outside Deckhand must never write stdout`);
+			assert.equal(outside.status, 0, `${exp.event}[${exp.matcher}] outside Deckhand must exit 0`);
+			assert.equal(outside.stdout, "", `${exp.event}[${exp.matcher}] outside Deckhand must never write stdout`);
+			assert.equal(outside.stderr, "", `${exp.event}[${exp.matcher}] outside Deckhand must never write stderr`);
 		}
-		const recorded = fs.readFileSync(callsLog, "utf8").trim().split("\n");
-		assert.ok(recorded.includes("hook agent-launch"));
-		assert.ok(recorded.includes("hook agent-tool"));
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
@@ -209,7 +220,7 @@ test("claude-code .mcp.json: declares deferred MCP server matching v2 claude pro
 
 // ---- Cut 11: Copilot, Codex & standalone agy hook contracts ----
 
-test("copilot plugin & hooks.json: sessionStart outputs top-level additionalContext or {}, other hooks stay silent", () => {
+test("copilot plugin & hooks.json: exact event-to-command wiring, sessionStart outputs top-level additionalContext or {}, other hooks stay silent", () => {
 	const plugin = JSON.parse(fs.readFileSync(path.join(COPILOT_DIR, "plugin.json"), "utf8"));
 	assert.equal(plugin.name, "deckhand");
 	assert.equal(plugin.hooks, "hooks/hooks.json");
@@ -217,6 +228,15 @@ test("copilot plugin & hooks.json: sessionStart outputs top-level additionalCont
 	const hooksDoc = JSON.parse(fs.readFileSync(path.join(COPILOT_DIR, "hooks/hooks.json"), "utf8"));
 	assert.equal(hooksDoc.version, 1);
 	const hooks = hooksDoc.hooks as Record<string, Array<{ type: string; bash: string; timeoutSec?: number }>>;
+
+	const expectedCopilot: Record<string, string> = {
+		sessionStart: "copilot-session-start",
+		userPromptSubmitted: "copilot-prompt-submit",
+		agentStop: "copilot-stop",
+		notification: "copilot-notification",
+	};
+	assert.deepEqual(Object.keys(hooks).sort(), Object.keys(expectedCopilot).sort(), "copilot hooks.json event keys must match exact expected set");
+
 	const startCmd = hooks.sessionStart?.[0]?.bash;
 	assert.ok(startCmd, "copilot sessionStart hook must exist");
 
@@ -224,6 +244,30 @@ test("copilot plugin & hooks.json: sessionStart outputs top-level additionalCont
 	try {
 		const nonExec = path.join(tmp, "not-exec");
 		fs.writeFileSync(nonExec, "#!/bin/sh\necho bad\n", { mode: 0o644 });
+
+		// Verify exact 1-to-1 event -> hook subcommand execution for every Copilot hook
+		// (swapping agentStop and notification fails immediately)
+		for (const [ev, sub] of Object.entries(expectedCopilot)) {
+			assert.equal(hooks[ev]?.length, 1, `copilot ${ev} must have exactly 1 hook entry`);
+			const entry = hooks[ev][0];
+			assert.equal(entry.type, "command");
+			assert.equal(entry.timeoutSec, 10);
+			const callLog = path.join(tmp, `copilot-${ev}.log`);
+			const recordingCli = makeStubCli(
+				tmp,
+				`cat >/dev/null; printf '%s\\n' "$*" > '${callLog}'${ev === "sessionStart" ? "; printf '{}'" : ""}`,
+				`stub-${ev}`,
+			);
+			const r = spawnSync("/bin/sh", ["-c", entry.bash], {
+				input: "{}",
+				env: cleanEnv({ DECKHAND_CLI: recordingCli }),
+				encoding: "utf8",
+			});
+			assert.equal(r.status, 0, `copilot ${ev} must exit 0`);
+			assert.equal(fs.readFileSync(callLog, "utf8").trim(), `hook ${sub}`, `copilot ${ev} invoked wrong hook subcommand`);
+			assert.equal(r.stdout, ev === "sessionStart" ? "{}" : "", `copilot ${ev} stdout mismatch`);
+			assert.equal(r.stderr, "", `copilot ${ev} stderr must be empty`);
+		}
 
 		// 1. Without DECKHAND_CLI -> exact {} and exit 0
 		const rNoCli = spawnSync("/bin/sh", ["-c", startCmd], { input: "{}", env: cleanEnv(), encoding: "utf8" });
@@ -259,12 +303,10 @@ test("copilot plugin & hooks.json: sessionStart outputs top-level additionalCont
 		assert.equal(rCrash.status, 0);
 		assert.equal(rCrash.stdout, "{}");
 
-		// 6. Other Copilot hooks exit 0 silently with and without DECKHAND_CLI
-		const silentCli = makeStubCli(tmp, `cat >/dev/null`, "stub-silent");
+		// 6. Other Copilot hooks exit 0 silently without DECKHAND_CLI or with non-exec DECKHAND_CLI
 		for (const ev of ["userPromptSubmitted", "agentStop", "notification"]) {
-			const cmd = hooks[ev]?.[0]?.bash;
-			assert.ok(cmd, `copilot ${ev} hook must exist`);
-			for (const env of [cleanEnv(), cleanEnv({ DECKHAND_CLI: nonExec }), cleanEnv({ DECKHAND_CLI: silentCli })]) {
+			const cmd = hooks[ev][0].bash;
+			for (const env of [cleanEnv(), cleanEnv({ DECKHAND_CLI: nonExec })]) {
 				const r = spawnSync("/bin/sh", ["-c", cmd], { input: "{}", env, encoding: "utf8" });
 				assert.equal(r.status, 0, `${ev} must exit 0`);
 				assert.equal(r.stdout, "", `${ev} must stay silent`);
@@ -276,41 +318,115 @@ test("copilot plugin & hooks.json: sessionStart outputs top-level additionalCont
 	}
 });
 
-test("codex & standalone agy v2 profiles and hook decision / Pi-hosted suppression contracts", () => {
-	// Verify all v2 MCP profiles (codex, codex-no-shell, copilot, copilot-no-shell, antigravity, antigravity-no-shell) stay within <=12 tools and <=16 KB
+test("codex & standalone agy v2 profiles, skills, and real production hook manifests / Pi-hosted suppression", () => {
+	// 1. Verify all v2 MCP profiles stay within 9..12 tools and <= 16 KB, and all v2 skills exist cleanly without pi-desk
 	for (const profile of ["codex", "codex-no-shell", "copilot", "copilot-no-shell", "antigravity", "antigravity-no-shell"]) {
 		const doc = JSON.parse(fs.readFileSync(path.join(SCHEMA_AGENT_DIR, `mcp/${profile}.json`), "utf8"));
 		assert.ok(Array.isArray(doc.tools) && doc.tools.length >= 9 && doc.tools.length <= 12, `${profile} must have 9..12 tools, got ${doc.tools?.length}`);
 		assert.ok(Buffer.byteLength(JSON.stringify(doc.tools), "utf8") <= 16_384, `${profile} must stay <= 16 KB`);
 	}
+	for (const harness of ["claude", "codex", "copilot", "antigravity"]) {
+		const skill = fs.readFileSync(path.join(SCHEMA_AGENT_DIR, `${harness}/skills/deckhand/SKILL.md`), "utf8");
+		assert.match(skill, /deckhand help/);
+		assert.doesNotMatch(skill, /pi-desk|PI_DESK/);
+	}
 
-	// Codex Stop / Permission hook decision contract:
-	// Non-empty JSON stdout on Stop/PermissionRequest is parsed by Codex as a hook decision,
-	// whereas silent reporting hooks emit empty stdout so they never block or alter decisions.
-	const parseCodexHookDecision = (stdout: string): { kind: "silent" } | { kind: "decision"; decision: string; reason?: string } => {
-		const trimmed = stdout.trim();
-		if (!trimmed) return { kind: "silent" };
-		const parsed = JSON.parse(trimmed);
-		assert.equal(typeof parsed.decision, "string");
-		return { kind: "decision", decision: parsed.decision, ...(typeof parsed.reason === "string" ? { reason: parsed.reason } : {}) };
-	};
-	assert.deepEqual(parseCodexHookDecision(""), { kind: "silent" });
-	assert.deepEqual(parseCodexHookDecision('{"decision":"block","reason":"tests still running"}'), {
-		kind: "decision",
-		decision: "block",
-		reason: "tests still running",
-	});
+	// 2. Real v2 Rust CLI hook table (crates/deckhand-cli/src/hooks/mod.rs):
+	//    Verify Codex hooks (silent Stop/Permission so they never emit blocking decision JSON)
+	//    and standalone Antigravity hooks (explicit JSON fallbacks + DECKHAND_AGY_ACP=1 suppression).
+	const rustHooksMod = fs.readFileSync(path.join(REPO_ROOT, "crates/deckhand-cli/src/hooks/mod.rs"), "utf8");
+	assert.match(rustHooksMod, /codex\("codex-session-start",\s*"",\s*Way::StartUntitled\)/);
+	assert.match(rustHooksMod, /codex\("codex-prompt-submit",\s*"",\s*Way::Prompt\s*\{/);
+	assert.match(rustHooksMod, /codex\("codex-permission",\s*"",\s*Way::Silent\)/);
+	assert.match(rustHooksMod, /codex\("codex-stop",\s*"",\s*Way::Silent\)/);
+	assert.match(rustHooksMod, /agy\("agy-session-start",\s*TELLS,\s*"\{\}",\s*Way::StartStep\)/);
+	assert.match(rustHooksMod, /agy\("agy-post-tool-use",\s*REPORTS,\s*"\{\}",\s*Way::Silent\)/);
+	assert.match(rustHooksMod, /agy\("agy-subagent-pre",\s*REPORTS,\s*r#"\{"decision":"allow"\}"#,\s*Way::Silent\)/);
+	assert.match(rustHooksMod, /agy\("agy-subagent-post",\s*REPORTS,\s*"\{\}",\s*Way::Silent\)/);
+	assert.match(rustHooksMod, /agy\("agy-stop",\s*REPORTS,\s*"\{\}",\s*Way::Silent\)/);
+	assert.match(rustHooksMod, /self\.word\.starts_with\("agy-"\)\s*&&\s*env::var_os\("DECKHAND_AGY_ACP"\)/);
 
-	// Standalone agy PreToolUse contract + Pi-hosted suppression (DECKHAND_AGY_ACP=1):
-	// When Pi-hosted, agy's PreToolUse hook MUST still answer explicitly with {"decision":"allow"} or
-	// {"decision":"deny","reason":...} (NEVER {}, which agy interprets as an empty-reason deny).
-	const tmp = makeTmpDir("dh-agy-pre-");
+	// 3. Real Codex launch hook table (src/core/codex.odin): exact 1-to-1 event -> hook subcommand mapping
+	const codexOdinPath = path.join(REPO_ROOT, "src/core/codex.odin");
+	if (fs.existsSync(codexOdinPath)) {
+		const codexOdin = fs.readFileSync(codexOdinPath, "utf8");
+		const expectedCodexMappings = [
+			["SessionStart", "session_start", "codex-session-start"],
+			["UserPromptSubmit", "user_prompt_submit", "codex-prompt-submit"],
+			["PermissionRequest", "permission_request", "codex-permission"],
+			["Stop", "stop", "codex-stop"],
+		];
+		for (const [ev, key, sub] of expectedCodexMappings) {
+			assert.match(
+				codexOdin,
+				new RegExp(`\\{"${ev}",\\s*"${key}",\\s*"${sub}"\\}`),
+				`codex.odin missing exact mapping ${ev} -> ${sub}`,
+			);
+		}
+	}
+
+	// 4. Real standalone Antigravity hooks manifest (AGY_GLOBAL_HOOKS_JSON in src/core/skills.odin):
+	//    Execute every real shell command under normal env, DECKHAND_AGY_ACP=1, and outside Deckhand.
+	const skillsOdinPath = path.join(REPO_ROOT, "src/core/skills.odin");
+	const tmp = makeTmpDir("dh-agy-hooks-");
 	try {
+		if (fs.existsSync(skillsOdinPath)) {
+			const skillsOdin = fs.readFileSync(skillsOdinPath, "utf8");
+			const m = /AGY_GLOBAL_HOOKS_JSON\s*::\s*`([^`]+)`/.exec(skillsOdin);
+			assert.ok(m, "AGY_GLOBAL_HOOKS_JSON must exist in src/core/skills.odin");
+			const agyHooks = JSON.parse(m[1]);
+			const cases: Array<{ label: string; cmd: string; subcommand: string; fallback: unknown }> = [
+				{ label: "memory.SessionStart", cmd: agyHooks["deckhand-memory"].SessionStart[0].command, subcommand: "agy-session-start", fallback: {} },
+				{ label: "memory.PostToolUse", cmd: agyHooks["deckhand-memory"].PostToolUse[0].hooks[0].command, subcommand: "agy-post-tool-use", fallback: {} },
+				{ label: "subagents.PreToolUse", cmd: agyHooks["deckhand-subagents"].PreToolUse[0].hooks[0].command, subcommand: "agy-subagent-pre", fallback: { decision: "allow" } },
+				{ label: "subagents.PostToolUse", cmd: agyHooks["deckhand-subagents"].PostToolUse[0].hooks[0].command, subcommand: "agy-subagent-post", fallback: {} },
+				{ label: "subagents.Stop", cmd: agyHooks["deckhand-subagents"].Stop[0].command, subcommand: "agy-stop", fallback: {} },
+			];
+			assert.equal(agyHooks["deckhand-memory"].PostToolUse[0].matcher, "read_file|view_file");
+			assert.equal(agyHooks["deckhand-subagents"].PreToolUse[0].matcher, "invoke_subagent|run_workflow");
+			assert.equal(agyHooks["deckhand-subagents"].PostToolUse[0].matcher, "invoke_subagent|manage_subagents|run_workflow");
+
+			for (const c of cases) {
+				const logFile = path.join(tmp, `${c.subcommand}.log`);
+				const stub = makeStubCli(tmp, `cat >/dev/null; printf '%s\\n' "$*" > '${logFile}'; printf '%s' '${JSON.stringify(c.fallback)}'`, `stub-${c.subcommand}`);
+
+				// Standalone (DECKHAND_CLI set, DECKHAND_AGY_ACP unset) -> invokes exact hook subcommand
+				const rNorm = spawnSync("/bin/sh", ["-c", c.cmd], {
+					input: "{}",
+					env: cleanEnv({ DECKHAND_CLI: stub }),
+					encoding: "utf8",
+				});
+				assert.equal(rNorm.status, 0, `${c.label} standalone must exit 0`);
+				assert.equal(fs.readFileSync(logFile, "utf8").trim(), `hook ${c.subcommand}`, `${c.label} invoked wrong hook subcommand`);
+
+				// Pi-hosted (DECKHAND_AGY_ACP=1) -> suppresses CLI call completely and emits exact JSON fallback
+				fs.rmSync(logFile, { force: true });
+				const rAcp = spawnSync("/bin/sh", ["-c", c.cmd], {
+					input: "{}",
+					env: cleanEnv({ DECKHAND_CLI: stub, DECKHAND_AGY_ACP: "1" }),
+					encoding: "utf8",
+				});
+				assert.equal(rAcp.status, 0, `${c.label} under DECKHAND_AGY_ACP=1 must exit 0`);
+				assert.equal(fs.existsSync(logFile), false, `${c.label} must NOT invoke DECKHAND_CLI when DECKHAND_AGY_ACP=1`);
+				assert.deepEqual(JSON.parse(rAcp.stdout), c.fallback, `${c.label} under DECKHAND_AGY_ACP=1 must emit exact fallback JSON`);
+
+				// Outside Deckhand (DECKHAND_CLI unset) -> emits exact JSON fallback and exits 0
+				const rOut = spawnSync("/bin/sh", ["-c", c.cmd], {
+					input: "{}",
+					env: cleanEnv(),
+					encoding: "utf8",
+				});
+				assert.equal(rOut.status, 0, `${c.label} outside Deckhand must exit 0`);
+				assert.deepEqual(JSON.parse(rOut.stdout), c.fallback, `${c.label} outside Deckhand must emit exact fallback JSON`);
+			}
+		}
+
+		// 5. Pi-hosted agy `deckhand-first` PreToolUse hook contract under DECKHAND_AGY_ACP=1:
+		//    Must answer explicitly with {"decision":"allow"} or {"decision":"deny","reason":...} (NEVER {}).
 		const denyFile = path.join(tmp, "deny-tools");
 		const rule = AGY_DECKHAND_FIRST_RULES.find((r) => r.builtin === "invoke_subagent")!;
 		const cmd = buildDeckhandFirstHookCommand(rule);
 
-		// Empty deny file + DECKHAND_AGY_ACP=1 + PATH="" -> explicit {"decision":"allow"}, exit 0
 		fs.writeFileSync(denyFile, "", { mode: 0o600 });
 		const rAllow = spawnSync("/bin/sh", ["-c", cmd], {
 			input: JSON.stringify({ toolCall: { name: "invoke_subagent" } }),
@@ -320,7 +436,6 @@ test("codex & standalone agy v2 profiles and hook decision / Pi-hosted suppressi
 		assert.equal(rAllow.status, 0);
 		assert.deepEqual(JSON.parse(rAllow.stdout.trim()), { decision: "allow" });
 
-		// nodelegate entry + DECKHAND_AGY_ACP=1 -> explicit {"decision":"deny", reason}
 		fs.writeFileSync(denyFile, `${NO_DELEGATE_PREFIX}invoke_subagent\n`, { mode: 0o600 });
 		const rDeny = spawnSync("/bin/sh", ["-c", cmd], {
 			input: JSON.stringify({ toolCall: { name: "invoke_subagent" } }),

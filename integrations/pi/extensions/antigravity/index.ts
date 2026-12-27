@@ -81,7 +81,7 @@ import {
 	keychainHolder,
 } from "../../lib/agy-accounts.ts";
 import { agyLogin } from "../../lib/agy-login.ts";
-import { EXCLUDED_TOOLS, type McpCallResult, type PiToolDef, toolResultToMcpContent } from "../../lib/agy-mcp.ts";
+import { EXCLUDED_TOOLS, type McpCallResult, PI_BUILTIN_TOOLS, type PiToolDef, toolResultToMcpContent } from "../../lib/agy-mcp.ts";
 import { compactionNotice, createAntigravity, modelList, type Registry } from "../../lib/antigravity.ts";
 import { AGY_COMPACTED_EVENT, deckhandEnv } from "../../lib/protocol.ts";
 
@@ -137,6 +137,46 @@ function readCompactionSettings(file: string): CompactionSettings | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+function globToRegExp(pattern: string): RegExp {
+	const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+	return new RegExp(`^${escaped}$`);
+}
+
+/**
+ * Parses Pi CLI tool-restriction flags (`--no-tools`, `--tools`, `--exclude-tools`) from `argv`.
+ * Matches Pi's CLI semantics: the last `--tools` wins; `--exclude-tools` entries accumulate.
+ */
+function parsePiToolRestrictions(argv: readonly string[]): {
+	noTools: boolean;
+	allowlist: Set<string> | undefined;
+	excludeRes: RegExp[];
+} {
+	let noTools = false;
+	let allowlist: Set<string> | undefined;
+	const excludeRes: RegExp[] = [];
+	const parseCsv = (raw: string) =>
+		raw
+			.split(",")
+			.map((s) => s.trim())
+			.filter(Boolean);
+	for (let i = 0; i < argv.length; i++) {
+		const a = argv[i];
+		if (a === "--") break;
+		if (a === "--no-tools") {
+			noTools = true;
+		} else if (a === "--tools" && i + 1 < argv.length) {
+			allowlist = new Set(parseCsv(argv[++i]));
+		} else if (a.startsWith("--tools=")) {
+			allowlist = new Set(parseCsv(a.slice("--tools=".length)));
+		} else if (a === "--exclude-tools" && i + 1 < argv.length) {
+			for (const pat of parseCsv(argv[++i])) excludeRes.push(globToRegExp(pat));
+		} else if (a.startsWith("--exclude-tools=")) {
+			for (const pat of parseCsv(a.slice("--exclude-tools=".length))) excludeRes.push(globToRegExp(pat));
+		}
+	}
+	return { noTools, allowlist, excludeRes };
 }
 
 export default function antigravity(pi: ExtensionAPI) {
@@ -248,20 +288,27 @@ export default function antigravity(pi: ExtensionAPI) {
 		return Number.isSafeInteger(reserve) && reserve >= 0 ? window - reserve : undefined;
 	};
 
+	/** Registers the `antigravity` tool once: agy found, not a pi-subagents child, an account signed in, the name free. */
+	let toolOn = false;
+
 	/**
 	 * Collects pi's `exposure: "deferred"` tools (e.g. third-party deferred tools such as `intercom`)
-	 * when pi exposes `ctx.executeTool()` — without registering any extra hidden Deckhand tool and
+	 * when pi exposes `ctx.executeTool()` and the session does not have a restricted tool allowlist
+	 * (`--tools read,grep,find,ls`, `PI_KIT_READONLY=1`, `--no-tools`, `--exclude-tools`, or a
+	 * restricted `getActiveTools()` set) — without registering any extra hidden Deckhand tool and
 	 * without exposing hidden `exposure: "direct"` or `exposure: "codemode"` declarations.
 	 */
-	const readExtraPiTools = (): { deferred: PiToolDef[] } => {
-		if (stopped || noToolsSession()) return { deferred: [] };
+	const collectAllowedDeferredTools = (): PiToolDef[] => {
+		if (stopped || noToolsSession() || readonlySession()) return [];
 		const getAll = (pi as any).getAllTools;
-		if (typeof getAll !== "function" || typeof (uiCtx as any)?.executeTool !== "function") return { deferred: [] };
+		if (typeof getAll !== "function" || typeof (uiCtx as any)?.executeTool !== "function") return [];
+		const restrictions = parsePiToolRestrictions(process.argv);
+		if (restrictions.noTools) return [];
 		let all: any[] = [];
 		try {
 			all = getAll.call(pi) ?? [];
 		} catch {
-			return { deferred: [] };
+			return [];
 		}
 		const getActive = (pi as any).getActiveTools;
 		let activeSet = new Set<string>();
@@ -270,26 +317,42 @@ export default function antigravity(pi: ExtensionAPI) {
 				activeSet = new Set<string>(getActive.call(pi) ?? []);
 			} catch {}
 			// Respect empty active tool sets (e.g. explicit --tools "" or all tools disabled).
-			if (activeSet.size === 0) return { deferred: [] };
+			if (activeSet.size === 0) return [];
+			// Respect restricted built-in-only allowlists (e.g. --tools read,grep,find,ls):
+			// never expose inactive deferred extensions when no non-built-in tool is active.
+			let hasNonBuiltinActive = false;
+			for (const n of activeSet) {
+				if (!PI_BUILTIN_TOOLS.has(n)) {
+					hasNonBuiltinActive = true;
+					break;
+				}
+			}
+			if (!hasNonBuiltinActive) return [];
+			// Respect runtime/CLI allowlists that excluded the registered `antigravity` extension tool.
+			if (all.some((t) => t?.name === DELEGATE_TOOL) && !activeSet.has(DELEGATE_TOOL)) return [];
 		}
 		const deferred: PiToolDef[] = [];
 		for (const t of all) {
 			const name = typeof t?.name === "string" ? t.name : "";
 			if (!name || EXCLUDED_TOOLS.has(name) || activeSet.has(name)) continue;
 			if (t.exposure !== "deferred") continue;
+			if (restrictions.allowlist !== undefined && !restrictions.allowlist.has(name)) continue;
+			if (restrictions.excludeRes.some((re) => re.test(name))) continue;
 			deferred.push({
 				name,
 				...(typeof t.description === "string" ? { description: t.description } : {}),
 				...(t.parameters && typeof t.parameters === "object" ? { parameters: t.parameters } : {}),
 			});
 		}
-		return { deferred };
+		return deferred;
 	};
+
+	const readExtraPiTools = (): { deferred: PiToolDef[] } => ({ deferred: collectAllowedDeferredTools() });
 
 	/**
 	 * Executes a bridged `exposure: "deferred"` pi tool directly through `uiCtx.executeTool()`
 	 * without registering a 13th Deckhand tool in pi. Only allowed while an Antigravity provider is
-	 * active, and strictly restricted to tools with `exposure === "deferred"` outside `EXCLUDED_TOOLS`.
+	 * active, and strictly restricted to tools permitted by `collectAllowedDeferredTools()`.
 	 */
 	const executeDeferredTool = async (
 		target: string,
@@ -306,16 +369,8 @@ export default function antigravity(pi: ExtensionAPI) {
 		if (!target || EXCLUDED_TOOLS.has(target)) {
 			return { content: [{ type: "text", text: `Deferred tool "${target}" is not allowed` }], isError: true };
 		}
-		const all: any[] = (() => {
-			try {
-				return (pi as any).getAllTools?.() ?? [];
-			} catch {
-				return [];
-			}
-		})();
-		const found = all.find((t) => t?.name === target && t?.exposure === "deferred");
-		if (!found) {
-			return { content: [{ type: "text", text: `No deferred pi tool named "${target}"` }], isError: true };
+		if (!collectAllowedDeferredTools().some((t) => t.name === target)) {
+			return { content: [{ type: "text", text: `Deferred tool "${target}" is not available under the current tool allowlist` }], isError: true };
 		}
 		const outcome = await execTool.call(uiCtx, target, args ?? {}, { signal });
 		const res = outcome?.result;
@@ -647,8 +702,6 @@ export default function antigravity(pi: ExtensionAPI) {
 		return out;
 	};
 
-	/** Registers the `antigravity` tool once: agy found, not a pi-subagents child, an account signed in, the name free. */
-	let toolOn = false;
 	const offerTool = async (ctx: ExtensionContext) => {
 		if (toolOn || !agyPath || isSubagentChild() || loadedTools(pi as any, [DELEGATE_TOOL]).size) return;
 		const accounts = await signedIn(ctx);

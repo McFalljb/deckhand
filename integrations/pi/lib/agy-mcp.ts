@@ -61,7 +61,10 @@ export const BRIDGE_PRIORITY_TOOLS: readonly string[] = [
 	"intercom",
 ];
 
-/** Maximum UTF-8 bytes for the comma-separated tool-name list in `[Deckhand pi session]` instructions. */
+const OMITTED_TOOLS_PREFIX = "Omitted tools (did not fit within the MCP schema budget): ";
+const OMITTED_TOOLS_LINE_RE = /(?:^|\n+)Omitted tools \(did not fit within the MCP schema budget\):[^\n]*/g;
+
+/** Maximum UTF-8 bytes for the comma-separated declared tool-name list in `[Deckhand pi session]` instructions. */
 export const BRIDGE_INSTRUCTIONS_NAMES_MAX_BYTES = 4_000;
 
 /** Pi's built-in file/shell tools that agy already provides natively (avoid exposing duplicates). */
@@ -843,12 +846,7 @@ export function extractPiSystemPrompt(
 		}
 		const omittedNote =
 			omitted.length > 0
-				? ` Omitted tools (did not fit within the MCP schema budget): ${formatBoundedToolNameList(
-						[...omitted].sort(cmpName),
-						omitted.length,
-						BRIDGE_INSTRUCTIONS_NAMES_MAX_BYTES,
-						(more) => `...and ${more} more`,
-					)}.`
+				? `\n${OMITTED_TOOLS_PREFIX}${[...omitted].sort(cmpName).join(", ")}.`
 				: "";
 		const hasSubagentReplacement = toolSet.has("agent_start") || toolSet.has("subagent");
 		const showDeckhandFirstNote = deckhandFirstHook && (!noDelegation || hasSubagentReplacement);
@@ -864,7 +862,7 @@ export function extractPiSystemPrompt(
 			? `The "${BRIDGE_MCP_SERVER}" MCP server exposes ${sessionLabel} live Deckhand and pi extension tools (${names}). Always prefer these Deckhand/pi MCP tools over overlapping built-in tools.`
 			: `The "${BRIDGE_MCP_SERVER}" MCP server has no directly declared tools within the MCP schema budget.`;
 		out.push(
-			`${header}\n${intro} ${exposedSummary}${omittedNote}${deckhandFirstNote}${mcpScopeNote}${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
+			`${header}\n${intro} ${exposedSummary}${deckhandFirstNote}${mcpScopeNote}${omittedNote}${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
 		);
 	} else if ((deckhandFirstHook && noDelegation) || mcpScopeNote) {
 		const noDel =
@@ -1288,17 +1286,10 @@ export async function createPiToolBridge(
 
 	const handshakeInstructions = (): string | undefined => {
 		const omittedNames = [...omittedByName.keys()].sort(cmpName);
-		if (omittedNames.length === 0) return currentInstructions;
-		const missingFromInstructions = omittedNames.filter((n) => !currentInstructions?.includes(n));
-		if (missingFromInstructions.length === 0) return currentInstructions;
-		const list = formatBoundedToolNameList(
-			omittedNames,
-			omittedNames.length,
-			BRIDGE_INSTRUCTIONS_NAMES_MAX_BYTES,
-			(more) => `...and ${more} more`,
-		);
-		const note = `Omitted tools (did not fit within the MCP schema budget): ${list}.`;
-		return currentInstructions ? `${currentInstructions}\n\n${note}` : note;
+		const stripped = currentInstructions ? currentInstructions.replace(OMITTED_TOOLS_LINE_RE, "").trim() : "";
+		if (omittedNames.length === 0) return stripped || undefined;
+		const note = `${OMITTED_TOOLS_PREFIX}${omittedNames.join(", ")}.`;
+		return stripped ? `${stripped}\n\n${note}` : note;
 	};
 
 	const maxListedVersion = (): number => {

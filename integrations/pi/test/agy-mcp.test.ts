@@ -696,15 +696,16 @@ test("planner direct-only invariants (no gateway): small all-direct, 88-tool & 3
 	assert.deepEqual(pV2.omitted.map((t) => t.name), ["overflow_a", "overflow_b"]);
 	W.hit("v2_priority_guard");
 
-	// 3d. 3000 tools stay strictly within budget with bounded instruction name lists and zero gateway
+	// 3d. 3000 tools stay strictly within wire budget, zero gateway, and every omitted tool is named (never dropped silently)
 	const huge = Array.from({ length: 3000 }, (_, i) => syntheticTool(`t_${String(i).padStart(4, "0")}`, 500));
 	const pHuge = planBridgeTools(huge);
 	assertBridgePlanInvariants(pHuge, huge, { expectOmitted: true });
 	const hugePrompt = extractPiSystemPrompt({}, huge, undefined, pHuge.omitted.map((t) => t.name))!;
 	assert.doesNotMatch(hugePrompt, /deckhand_tool/);
-	assert.ok(hugePrompt.length < 10_000, `instructions tool-name list must stay bounded (got ${hugePrompt.length})`);
 	assert.match(hugePrompt, /Omitted tools/);
-	assert.match(hugePrompt, /and \d+ more/);
+	assert.doesNotMatch(hugePrompt, /Omitted tools[^\n]*and \d+ more/, "omitted tool names must never be truncated");
+	assert.ok(hugePrompt.includes(pHuge.omitted[0].name));
+	assert.ok(hugePrompt.includes(pHuge.omitted.at(-1)!.name));
 	W.hit("huge_3000");
 
 	// 3e. Active non-priority tools fill before deferred non-priority tools when over budget; deferred priority tools stay direct
@@ -750,8 +751,8 @@ test("direct MCP bridge protocol: initialize names omitted tools, no deckhand_to
 			assert.equal(listedNames.includes("deckhand_tool"), false, "deckhand_tool gateway must never be advertised");
 			const omitted = bridge.omittedTools();
 			assert.ok(omitted.length > 0, "88-tool fixture must have omitted tools under 32 KB budget");
-			for (const name of omitted.slice(0, 5)) {
-				assert.match(init.result.instructions ?? "", new RegExp(name), `omitted tool ${name} must be named in MCP initialize handshake`);
+			for (const name of omitted) {
+				assert.match(init.result.instructions ?? "", new RegExp(`\\b${name}\\b`), `omitted tool ${name} must be named in MCP initialize handshake`);
 				assert.equal(bridge.hasTool(name), false);
 			}
 			W.hit("handshake_names_omitted");
@@ -789,9 +790,114 @@ test("direct MCP bridge protocol: initialize names omitted tools, no deckhand_to
 	W.assertAll(["handshake_names_omitted", "direct_calls_and_images", "omitted_and_gateway_refused", "shrink_clears_omitted"]);
 });
 
-test("agy-mcp-stdio.mjs bounds both directions when either reader stops (stdout close/EPIPE and paused bridge socket)", async () => {
+test("MCP initialize handshake names every omitted tool without truncation (150 tools / 126 omitted) and refreshes on omitted-only setTools", async () => {
+	// 150 realistic MCP tools (~1,330B each -> 24 fit under 32 KB budget, 126 omitted, >5.5 KB of names)
+	const tools150: PiToolDef[] = Array.from({ length: 150 }, (_, i) =>
+		syntheticTool(`mcp__thirdparty_server__workspace_tool_${String(i).padStart(3, "0")}`, 1_330),
+	);
+	const plan150 = planBridgeTools(tools150);
+	assert.equal(plan150.direct.length, 24, `expected 24 direct tools, got ${plan150.direct.length}`);
+	assert.equal(plan150.omitted.length, 126, `expected 126 omitted tools, got ${plan150.omitted.length}`);
+
+	const initialInstructions = extractPiSystemPrompt({}, tools150, undefined, plan150.omitted.map((t) => t.name));
+	const bridge = await createPiToolBridge(tools150, async () => ({ content: [{ type: "text", text: "ok" }] }), {
+		instructions: initialInstructions,
+	});
+	try {
+		const client = await connectBridgeClient(bridge);
+		try {
+			const init1 = await client.send("initialize", { protocolVersion: "2024-11-05" });
+			const instr1: string = init1.result.instructions ?? "";
+			const missing1 = plan150.omitted.map((t) => t.name).filter((n) => !instr1.includes(n));
+			assert.deepEqual(missing1, [], `every one of the 126 omitted tools must be named in handshake (missing ${missing1.length})`);
+			assert.equal((instr1.match(/Omitted tools \(did not fit within the MCP schema budget\):/g) ?? []).length, 1, "must not duplicate Omitted tools note");
+
+			// Dynamic update changing ONLY the omitted-tool list (direct 24 tools unchanged)
+			const directTools = tools150.filter((t) => plan150.direct.some((d) => d.name === t.name));
+			const keptOmitted = tools150
+				.filter((t) => plan150.omitted.some((o) => o.name === t.name))
+				.slice(0, -2);
+			const removedOmitted = plan150.omitted.slice(-2).map((t) => t.name);
+			const addedOmitted = [
+				syntheticTool("mcp__thirdparty_server__workspace_tool_new_alpha", 1_330),
+				syntheticTool("mcp__thirdparty_server__workspace_tool_new_beta.v2", 1_330),
+			];
+			bridge.setTools([...directTools, ...keptOmitted, ...addedOmitted]);
+			const init2 = await client.send("initialize", { protocolVersion: "2024-11-05" });
+			const instr2: string = init2.result.instructions ?? "";
+			for (const added of addedOmitted) {
+				assert.ok(instr2.includes(added.name), `newly omitted tool ${added.name} must appear in refreshed handshake`);
+			}
+			for (const removed of removedOmitted) {
+				assert.equal(instr2.includes(removed), false, `removed omitted tool ${removed} must not remain stale in refreshed handshake`);
+			}
+			assert.equal((instr2.match(/Omitted tools \(did not fit within the MCP schema budget\):/g) ?? []).length, 1);
+
+			// Clearing all omitted tools strips the Omitted tools note cleanly
+			bridge.setTools(directTools);
+			const init3 = await client.send("initialize", { protocolVersion: "2024-11-05" });
+			const instr3: string = init3.result.instructions ?? "";
+			assert.doesNotMatch(instr3, /Omitted tools \(did not fit within the MCP schema budget\):/);
+		} finally {
+			await client.close();
+		}
+	} finally {
+		await bridge.close();
+	}
+});
+
+test("agy-mcp-stdio.mjs bounds both directions with real pause/drain backpressure and clean EPIPE teardown", async () => {
 	const W = createWitnesses();
 	const cfgDir = makeDir("shim-bounds-");
+	const shimPath = path.resolve(import.meta.dirname, "../lib/agy-mcp-stdio.mjs");
+
+	const withTimeout = async <T>(p: Promise<T>, ms: number, msg: string): Promise<T> => {
+		let timer: NodeJS.Timeout | undefined;
+		try {
+			return await Promise.race([
+				p,
+				new Promise<never>((_, rej) => {
+					timer = setTimeout(() => rej(new Error(msg)), ms);
+				}),
+			]);
+		} finally {
+			if (timer) clearTimeout(timer);
+		}
+	};
+
+	// Pumps `chunk` asynchronously (honoring `drain`) up to `maxBytes`.
+	// Returns `{ stalled: true }` only when the peer truly stops draining for `stallMs`
+	// (a synchronous pipe-fill without shim `pause()` would drain immediately into the shim's buffer).
+	const pumpUntilStalled = async (
+		writable: NodeJS.WritableStream,
+		chunk: Buffer,
+		maxBytes: number,
+		stallMs = 150,
+	): Promise<{ stalled: boolean; sentBytes: number }> => {
+		let sentBytes = 0;
+		while (sentBytes < maxBytes) {
+			sentBytes += chunk.length;
+			if (writable.write(chunk)) continue;
+			const drained = await new Promise<boolean>((resolve) => {
+				let done = false;
+				const onDrain = () => {
+					if (done) return;
+					done = true;
+					clearTimeout(timer);
+					resolve(true);
+				};
+				const timer = setTimeout(() => {
+					if (done) return;
+					done = true;
+					writable.off("drain", onDrain);
+					resolve(false);
+				}, stallMs);
+				writable.once("drain", onDrain);
+			});
+			if (!drained) return { stalled: true, sentBytes };
+		}
+		return { stalled: false, sentBytes };
+	};
 
 	// 1. Reader on stdout stops/closes (EPIPE) -> shim tears down TCP socket cleanly and exits 0 without crashing
 	let serverSockClosed!: () => void;
@@ -814,7 +920,10 @@ test("agy-mcp-stdio.mjs bounds both directions when either reader stops (stdout 
 			}
 		});
 		sock.on("close", () => {
-			if (floodTimer) clearInterval(floodTimer);
+			if (floodTimer) {
+				clearInterval(floodTimer);
+				floodTimer = undefined;
+			}
 			serverSockClosed();
 		});
 	});
@@ -822,7 +931,6 @@ test("agy-mcp-stdio.mjs bounds both directions when either reader stops (stdout 
 	const port1 = (srv1.address() as net.AddressInfo).port;
 	const cfg1 = path.join(cfgDir, "mcp1.json");
 	writeFileSync(cfg1, JSON.stringify({ port: port1, token: "tok1" }), { mode: 0o600 });
-	const shimPath = path.resolve(import.meta.dirname, "../lib/agy-mcp-stdio.mjs");
 	let child1: ReturnType<typeof spawn> | undefined;
 	try {
 		child1 = spawn(process.execPath, [shimPath, cfg1], { stdio: ["pipe", "pipe", "pipe"] });
@@ -830,15 +938,18 @@ test("agy-mcp-stdio.mjs bounds both directions when either reader stops (stdout 
 		const exit1 = new Promise<number | null>((resolve) => child.once("exit", (c) => resolve(c)));
 		let stderr = "";
 		child.stderr.on("data", (d) => (stderr += d.toString("utf8")));
-		// Wait for first bytes on stdout, then close stdout reader immediately to trigger EPIPE
-		await new Promise<void>((resolve) => {
-			child.stdout.once("data", () => {
-				child.stdout.destroy();
-				resolve();
-			});
-		});
-		const code = await exit1;
-		await Promise.race([sockClosedPromise, new Promise((_, rej) => setTimeout(() => rej(new Error("bridge socket did not close after stdout reader stopped")), 3000))]);
+		await withTimeout(
+			new Promise<void>((resolve) => {
+				child.stdout.once("data", () => {
+					child.stdout.destroy();
+					resolve();
+				});
+			}),
+			1000,
+			"shim never emitted first stdout chunk",
+		);
+		const code = await withTimeout(exit1, 1000, "shim did not exit after stdout close");
+		await withTimeout(sockClosedPromise, 1000, "bridge socket did not close after stdout reader stopped");
 		assert.equal(code, 0, `shim must exit 0 cleanly on stdout close, got ${code}, stderr=${stderr}`);
 		assert.equal(stderr, "", "shim must not emit uncaught EPIPE error");
 		W.hit("stdout_reader_stopped");
@@ -849,26 +960,32 @@ test("agy-mcp-stdio.mjs bounds both directions when either reader stops (stdout 
 		await new Promise<void>((r) => srv1.close(() => r()));
 	}
 
-	// 2. Bridge socket stops reading -> shim backpressures stdin without unbounded growth, then resumes and delivers cleanly
+	// 2. Bridge socket pauses reading -> shim pauses stdin (bounded buffering), then resumes on drain and delivers post-resume marker
 	let pausedSock: net.Socket | undefined;
 	let receivedBytes = 0;
+	let sawPostResumeMarker2 = false;
 	let authed2 = false;
+	const marker2 = `${JSON.stringify({ jsonrpc: "2.0", method: "post_resume_stdin" })}\n`;
 	const srv2 = net.createServer((sock) => {
 		pausedSock = sock;
 		sock.on("error", () => {});
 		let header = "";
+		let tail = "";
 		sock.on("data", (chunk) => {
 			if (!authed2) {
 				header += chunk.toString("utf8");
 				const nl = header.indexOf("\n");
 				if (nl >= 0) {
 					authed2 = true;
-					receivedBytes += Buffer.byteLength(header.slice(nl + 1));
-					// Pause socket reading to simulate stalled bridge reader
+					const rest = header.slice(nl + 1);
+					receivedBytes += Buffer.byteLength(rest);
+					tail = rest.slice(-256);
 					sock.pause();
 				}
 			} else {
 				receivedBytes += chunk.length;
+				tail = (tail + chunk.toString("utf8")).slice(-256);
+				if (tail.includes("post_resume_stdin")) sawPostResumeMarker2 = true;
 			}
 		});
 	});
@@ -881,34 +998,89 @@ test("agy-mcp-stdio.mjs bounds both directions when either reader stops (stdout 
 		child2 = spawn(process.execPath, [shimPath, cfg2], { stdio: ["pipe", "pipe", "pipe"] });
 		const child = child2;
 		const exit2 = new Promise<number | null>((resolve) => child.once("exit", (c) => resolve(c)));
-		await waitUntil(() => authed2);
-		// Flood stdin while bridge socket is paused: child.stdin.write must eventually apply backpressure (return false)
-		const chunk = `${JSON.stringify({ jsonrpc: "2.0", method: "ping", pad: "y".repeat(32_768) })}\n`;
-		let sentBytes = 0;
-		let hitBackpressure = false;
-		for (let i = 0; i < 400; i++) {
-			sentBytes += Buffer.byteLength(chunk);
-			if (!child.stdin.write(chunk)) {
-				hitBackpressure = true;
-				break;
-			}
-		}
-		assert.equal(hitBackpressure, true, "stdin -> bridge direction must propagate backpressure when bridge reader pauses");
-		// Resume bridge socket and verify all written bytes drain cleanly and shim exits 0 on stdin end
+		let stderr2 = "";
+		child.stderr.on("data", (d) => (stderr2 += d.toString("utf8")));
+		await waitUntil(() => authed2, 1000);
+		const chunk = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", method: "ping", pad: "y".repeat(65_536) })}\n`);
+		const { stalled, sentBytes } = await pumpUntilStalled(child.stdin, chunk, 8 * 1024 * 1024, 150);
+		assert.equal(stalled, true, `stdin -> bridge must genuinely stall under backpressure when bridge pauses (sent ${sentBytes}B)`);
+		assert.ok(sentBytes < 8 * 1024 * 1024, `shim must bound buffered bytes well below 8 MiB, got ${sentBytes}`);
+		assert.equal(child.exitCode, null, `shim must stay alive while paused (stderr=${stderr2})`);
+		// Resume bridge socket, write a post-resume marker, and verify full delivery + clean exit
 		pausedSock!.resume();
-		child.stdin.end();
-		await waitUntil(() => receivedBytes === sentBytes, 5000);
+		const totalExpected = sentBytes + Buffer.byteLength(marker2);
+		child.stdin.end(marker2);
+		await waitUntil(() => receivedBytes === totalExpected && sawPostResumeMarker2, 1500);
 		pausedSock!.end();
-		const code = await exit2;
-		assert.equal(code, 0);
-		W.hit("bridge_reader_paused_and_resumed");
+		const code = await withTimeout(exit2, 1000, "shim did not exit after stdin drain");
+		assert.equal(code, 0, `expected exit 0, got ${code}, stderr=${stderr2}`);
+		assert.equal(stderr2, "");
+		W.hit("stdin_to_bridge_backpressure");
 	} finally {
 		if (child2 && child2.exitCode === null) child2.kill();
 		pausedSock?.destroy();
 		await new Promise<void>((r) => srv2.close(() => r()));
 	}
 
-	W.assertAll(["stdout_reader_stopped", "bridge_reader_paused_and_resumed"]);
+	// 3. Stdout reader pauses (not EPIPE!) -> shim pauses TCP socket (bounded buffering), then resumes on drain and delivers post-resume marker
+	let srv3Sock: net.Socket | undefined;
+	let authed3 = false;
+	const srv3 = net.createServer((sock) => {
+		srv3Sock = sock;
+		sock.on("error", () => {});
+		let buf = "";
+		sock.on("data", (chunk) => {
+			if (!authed3) {
+				buf += chunk.toString("utf8");
+				if (buf.includes("\n")) authed3 = true;
+			}
+		});
+	});
+	await new Promise<void>((r) => srv3.listen(0, "127.0.0.1", () => r()));
+	const port3 = (srv3.address() as net.AddressInfo).port;
+	const cfg3 = path.join(cfgDir, "mcp3.json");
+	writeFileSync(cfg3, JSON.stringify({ port: port3, token: "tok3" }), { mode: 0o600 });
+	let child3: ReturnType<typeof spawn> | undefined;
+	try {
+		child3 = spawn(process.execPath, [shimPath, cfg3], { stdio: ["pipe", "pipe", "pipe"] });
+		const child = child3;
+		const exit3 = new Promise<number | null>((resolve) => child.once("exit", (c) => resolve(c)));
+		let stderr3 = "";
+		child.stderr.on("data", (d) => (stderr3 += d.toString("utf8")));
+		let parentReceivedBytes = 0;
+		let sawPostResumeMarker3 = false;
+		let tail3 = "";
+		// Pause parent stdout reader BEFORE server floods so child's stdout pipe fills and triggers sock.pause()
+		child.stdout.pause();
+		child.stdout.on("data", (chunk: Buffer) => {
+			parentReceivedBytes += chunk.length;
+			tail3 = (tail3 + chunk.toString("utf8")).slice(-256);
+			if (tail3.includes("post_resume_stdout")) sawPostResumeMarker3 = true;
+		});
+		child.stdout.pause();
+		await waitUntil(() => authed3, 1000);
+		const outChunk = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { pad: "z".repeat(65_536) } })}\n`);
+		const { stalled, sentBytes } = await pumpUntilStalled(srv3Sock!, outChunk, 8 * 1024 * 1024, 150);
+		assert.equal(stalled, true, `bridge -> stdout must genuinely stall under backpressure when stdout reader pauses (sent ${sentBytes}B)`);
+		assert.ok(sentBytes < 8 * 1024 * 1024, `shim must bound stdout buffering well below 8 MiB, got ${sentBytes}`);
+		assert.equal(child.exitCode, null, `shim must stay alive while stdout reader is paused (stderr=${stderr3})`);
+		// Resume parent stdout reader, send post-resume marker, and verify complete delivery + clean exit
+		const marker3 = `${JSON.stringify({ jsonrpc: "2.0", id: 2, result: { marker: "post_resume_stdout" } })}\n`;
+		const totalExpected = sentBytes + Buffer.byteLength(marker3);
+		child.stdout.resume();
+		srv3Sock!.end(marker3);
+		await waitUntil(() => parentReceivedBytes === totalExpected && sawPostResumeMarker3, 1500);
+		const code = await withTimeout(exit3, 1000, "shim did not exit after stdout drain");
+		assert.equal(code, 0, `expected exit 0, got ${code}, stderr=${stderr3}`);
+		assert.equal(stderr3, "");
+		W.hit("bridge_to_stdout_backpressure");
+	} finally {
+		if (child3 && child3.exitCode === null) child3.kill();
+		srv3Sock?.destroy();
+		await new Promise<void>((r) => srv3.close(() => r()));
+	}
+
+	W.assertAll(["stdout_reader_stopped", "stdin_to_bridge_backpressure", "bridge_to_stdout_backpressure"]);
 });
 
 // ============================================================================
@@ -1402,6 +1574,107 @@ test("deferred tools (direct execution without 13th tool), hiddenDeclarations, a
 		},
 	);
 
+	// 6b-3. Restricted Pi tool allowlists (--tools read,grep,find,ls / PI_KIT_READONLY=1 / restricted setActiveTools / --exclude-tools)
+	//       must NOT expose inactive deferred extensions or pass them to ctx.executeTool
+	const roExecLog: string[] = [];
+	await withAntigravityExt(
+		{
+			activeTools: () => ["read", "grep", "find", "ls"],
+			allTools: () => [
+				{ name: "read", exposure: "direct", description: "Read" },
+				{ name: "grep", exposure: "direct", description: "Grep" },
+				{ name: "find", exposure: "direct", description: "Find" },
+				{ name: "ls", exposure: "direct", description: "Ls" },
+				{ name: "intercom", exposure: "deferred", description: "Intercom" },
+			],
+			executeTool: async (name) => {
+				roExecLog.push(name);
+				return { result: { content: [{ type: "text", text: "should-not-run" }], details: {} }, isError: false };
+			},
+		},
+		async ({ provider, readLog }) => {
+			// Nonempty built-in-only allowlist (e.g. --tools read,grep,find,ls) must not bridge deferred intercom
+			const t1 = await drive(provider.streamSimple(MODEL, { messages: [userMsg('mcp-call: intercom {"msg":"nope"}')] }, { sessionId: "ext-ro-allowlist" }));
+			assert.equal(t1.msg.stopReason, "stop", t1.msg.errorMessage);
+			assert.equal(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER), undefined, "built-in-only allowlist must not bridge inactive deferred tools");
+			assert.deepEqual(roExecLog, [], "restricted allowlist must never invoke ctx.executeTool for deferred tools");
+		},
+	);
+
+	// PI_KIT_READONLY=1 must not bridge deferred tools even when another non-builtin tool is active
+	await withAntigravityExt(
+		{
+			env: { PI_KIT_READONLY: "1" },
+			activeTools: () => ["read", "codemode"],
+			allTools: () => [
+				{ name: "codemode", exposure: "direct", description: "Codemode" },
+				{ name: "intercom", exposure: "deferred", description: "Intercom" },
+			],
+			executeTool: async (name) => {
+				roExecLog.push(name);
+				return { result: { content: [{ type: "text", text: "should-not-run" }], details: {} }, isError: false };
+			},
+		},
+		async ({ provider, readLog }) => {
+			const sysCm = { role: "system", content: "", toolsAdded: [{ name: "codemode", description: "Codemode", parameters: { type: "object", properties: {} } }] };
+			const t = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg("hi")] }, { sessionId: "ext-ro-env" }));
+			assert.equal(t.msg.stopReason, "stop", t.msg.errorMessage);
+			assert.deepEqual(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER)?.tools, ["codemode"]);
+			assert.deepEqual(roExecLog, []);
+		},
+	);
+
+	// Restricted setActiveTools dropping our own registered `antigravity` tool must not bridge inactive deferred tools
+	await withAntigravityExt(
+		{
+			activeTools: () => ["read", "codemode"],
+			allTools: () => [
+				{ name: "antigravity", exposure: "direct", description: "Delegate" },
+				{ name: "codemode", exposure: "direct", description: "Codemode" },
+				{ name: "intercom", exposure: "deferred", description: "Intercom" },
+			],
+			executeTool: async (name) => {
+				roExecLog.push(name);
+				return { result: { content: [{ type: "text", text: "should-not-run" }], details: {} }, isError: false };
+			},
+		},
+		async ({ provider, readLog }) => {
+			const sysCm = { role: "system", content: "", toolsAdded: [{ name: "codemode", description: "Codemode", parameters: { type: "object", properties: {} } }] };
+			const t = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg("hi")] }, { sessionId: "ext-restricted-active" }));
+			assert.equal(t.msg.stopReason, "stop", t.msg.errorMessage);
+			assert.deepEqual(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER)?.tools, ["codemode"]);
+			assert.deepEqual(roExecLog, []);
+		},
+	);
+
+	// CLI --tools allowlist (nonempty with an extension tool) must exclude unlisted deferred tools
+	const savedArgv = [...process.argv];
+	try {
+		process.argv = [...savedArgv, "--tools", "read,codemode"];
+		await withAntigravityExt(
+			{
+				activeTools: () => ["read", "codemode"],
+				allTools: () => [
+					{ name: "codemode", exposure: "direct", description: "Codemode" },
+					{ name: "intercom", exposure: "deferred", description: "Intercom" },
+				],
+				executeTool: async (name) => {
+					roExecLog.push(name);
+					return { result: { content: [{ type: "text", text: "should-not-run" }], details: {} }, isError: false };
+				},
+			},
+			async ({ provider, readLog }) => {
+				const sysCm = { role: "system", content: "", toolsAdded: [{ name: "codemode", description: "Codemode", parameters: { type: "object", properties: {} } }] };
+				const t = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg("hi")] }, { sessionId: "ext-cli-tools-flag" }));
+				assert.equal(t.msg.stopReason, "stop", t.msg.errorMessage);
+				assert.deepEqual(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER)?.tools, ["codemode"]);
+				assert.deepEqual(roExecLog, []);
+			},
+		);
+	} finally {
+		process.argv = savedArgv;
+	}
+
 	// 6c. Abortable waitForRefresh with live authenticated client that never re-lists
 	const br = await createPiToolBridge([{ name: "desk_show", description: "Show" }], async () => ({ content: [] }));
 	try {
@@ -1472,6 +1745,132 @@ test("deferred tools (direct execution without 13th tool), hiddenDeclarations, a
 		assert.equal(deferredSignalAborted, true, "aborting turn must abort in-flight direct deferred tool signal");
 	} finally {
 		await rDefAbort.ag.closeAll();
+	}
+
+	// 6d-3. Multi-turn regression: turn 2 ACP disconnect while a deferred call is pending must abort turn 2's signal
+	//       (the session-lived MCP callback must read the current turn's signal, never close over turn 1's aborted signal)
+	let spawnedAgy: ReturnType<typeof spawn> | undefined;
+	let turn2DeferredSignal: AbortSignal | undefined;
+	let turn2DeferredAborted = false;
+	let turn2DeferredSettled!: () => void;
+	const turn2DeferredDone = new Promise<void>((r) => (turn2DeferredSettled = r));
+	const rMultiTurnDef = rig(
+		{},
+		{
+			spawnImpl: ((cmd: string, args: string[], opts: any) => {
+				spawnedAgy = spawn(cmd, args, opts);
+				return spawnedAgy;
+			}) as any,
+			getExtraPiTools: () => ({ deferred: [{ name: "slow_def", description: "Slow deferred" }] }),
+			executeDeferredTool: async (_name, args, signal) => {
+				if (args.turn === 1) return { content: [{ type: "text", text: "turn1-ok" }] };
+				turn2DeferredSignal = signal;
+				return await new Promise((resolve) => {
+					const onAbort = () => {
+						turn2DeferredAborted = true;
+						turn2DeferredSettled();
+						resolve({ content: [{ type: "text", text: "turn2-aborted" }], isError: true });
+					};
+					if (signal.aborted) onAbort();
+					else {
+						signal.addEventListener("abort", onAbort, { once: true });
+						// Simulate abrupt ACP disconnect on turn 2 while the deferred tool is pending
+						queueMicrotask(() => spawnedAgy?.kill("SIGKILL"));
+					}
+				});
+			},
+		},
+	);
+	try {
+		const m1 = [userMsg('mcp-call: slow_def {"turn":1}')];
+		const t1 = await drive(rMultiTurnDef.ag.provider.streamSimple(MODEL, { messages: m1 }, { sessionId: "multi-turn-def" }));
+		assert.equal(t1.msg.stopReason, "stop", t1.msg.errorMessage);
+		assert.equal(textOf(t1.msg), "mcp-results: slow_def:turn1-ok");
+
+		const t2 = await drive(
+			rMultiTurnDef.ag.provider.streamSimple(MODEL, { messages: [...m1, t1.msg, userMsg('mcp-call: slow_def {"turn":2}')] }, { sessionId: "multi-turn-def" }),
+		);
+		assert.equal(t2.msg.stopReason, "error");
+		let abortWaitTimer: NodeJS.Timeout | undefined;
+		try {
+			await Promise.race([
+				turn2DeferredDone,
+				new Promise<void>((_, rej) => {
+					abortWaitTimer = setTimeout(() => rej(new Error("turn 2 deferred tool AbortSignal was never aborted on ACP disconnect")), 1000);
+				}),
+			]);
+		} finally {
+			if (abortWaitTimer) clearTimeout(abortWaitTimer);
+		}
+		assert.equal(turn2DeferredSignal?.aborted, true, "turn 2 deferred tool signal must abort when turn 2 disconnects");
+		assert.equal(turn2DeferredAborted, true);
+	} finally {
+		await rMultiTurnDef.ag.closeAll();
+	}
+
+	// 6d-4. End-of-turn compaction must NOT run while a direct deferred tool is still in flight
+	let capturedBridgeForCompact: Awaited<ReturnType<typeof createPiToolBridge>> | undefined;
+	let eotDeferredStarted!: () => void;
+	const eotDeferredStartedP = new Promise<void>((r) => (eotDeferredStarted = r));
+	let eotDeferredSignal: AbortSignal | undefined;
+	const rEotCompact = rig(
+		{},
+		{
+			compactionThreshold: () => 300_000,
+			createBridge: async (tools, cb, opts) => {
+				capturedBridgeForCompact = await createPiToolBridge(tools, cb, opts);
+				return capturedBridgeForCompact;
+			},
+			getExtraPiTools: () => ({ deferred: [{ name: "slow_def", description: "Slow deferred" }] }),
+			executeDeferredTool: async (_name, _args, signal) => {
+				eotDeferredSignal = signal;
+				eotDeferredStarted();
+				return await new Promise((resolve) => {
+					const done = () => resolve({ content: [{ type: "text", text: "stopped" }], isError: true });
+					if (signal.aborted) done();
+					else signal.addEventListener("abort", done, { once: true });
+				});
+			},
+		},
+	);
+	try {
+		// Turn 1 opens the session & bridge cleanly
+		const m1 = [userMsg("hello")];
+		const t1 = await drive(rEotCompact.ag.provider.streamSimple(MODEL, { messages: m1 }, { sessionId: "eot-def-compact" }));
+		assert.equal(t1.msg.stopReason, "stop", t1.msg.errorMessage);
+		assert.ok(capturedBridgeForCompact);
+
+		// Connect a side client and launch an in-flight deferred tool during turn 2 (which crosses compaction threshold on end_turn)
+		const sideClient = await connectBridgeClient(capturedBridgeForCompact);
+		try {
+			await sideClient.send("tools/list");
+			let inflightCall: Promise<any> | undefined;
+			const t2 = await drive(
+				rEotCompact.ag.provider.streamSimple(
+					MODEL,
+					{ messages: [...m1, t1.msg, userMsg("occupancy:410000")] },
+					{
+						sessionId: "eot-def-compact",
+						onPayload: () => {
+							if (!inflightCall) inflightCall = sideClient.send("tools/call", { name: "slow_def", arguments: {} }).catch(() => {});
+						},
+					},
+				),
+			);
+			await eotDeferredStartedP;
+			assert.equal(t2.msg.stopReason, "stop", t2.msg.errorMessage);
+			// End-of-turn /compact must NOT have been sent while slow_def was in flight
+			const compactPrompts = rEotCompact
+				.read()
+				.filter((m) => m.method === "session/prompt" && m.params?.prompt?.some((b: any) => b.text === "/compact"));
+			assert.equal(compactPrompts.length, 0, "end-of-turn compaction must skip when a deferred tool is in flight");
+			assert.equal(eotDeferredSignal?.aborted, true, "turn finally must abort the lingering turn 2 deferred tool");
+			await inflightCall;
+		} finally {
+			await sideClient.close();
+		}
+	} finally {
+		await rEotCompact.ag.closeAll();
 	}
 
 	// 6e. Aborted system-section update does not advance lastSectionHashes

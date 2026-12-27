@@ -705,12 +705,16 @@ interface ParkedCall {
 interface ActiveTurn {
 	/** The currently open pi Answer stream, or undefined while parked waiting for pi to run bridged tool(s). */
 	answer: Answer | undefined;
+	/** Turn-scoped AbortSignal aborted on turn abort or turn finally (read dynamically by session-lived MCP callbacks). */
+	signal: AbortSignal;
+	/** Clears this turn's pending post-tool mid-turn compaction settle timer. */
+	clearMidTurnSettle(): void;
 	/** AbortSignal for the currently open pi leg. */
 	legSignal?: AbortSignal;
 	legAbortListener?: () => void;
 	/** Parked MCP tools/call promises awaiting pi toolResult delivery, keyed by toolCallId. */
 	parked: Map<string, ParkedCall>;
-	/** In-flight direct deferred tool executions (aborted on turn abort; blocks mid-turn compaction). */
+	/** In-flight direct deferred tool executions (aborted on turn abort/end; blocks mid-turn and end-of-turn compaction). */
 	deferredInFlight: Set<AbortController>;
 	/** MCP calls waiting to be flushed into a pi `toolUse` turn. */
 	queued: ParkedCall[];
@@ -757,6 +761,8 @@ interface SessionState {
 	denyFile?: DenyListFile;
 	/** Whether the live `st.agy` session was opened with `st.bridge` mounted in `mcpServers`. */
 	bridgeMounted?: boolean;
+	/** Whether the current live `agy` launch installed the managed `deckhand-first` PreToolUse hook. */
+	deckhandFirstHook?: boolean;
 	/** Names of currently active pi tools bridged directly as native pi toolCalls. */
 	activeTools?: Set<string>;
 	/** Names of currently bridged `exposure: "deferred"` pi tools routed via `deferredProxyTool`. */
@@ -1276,7 +1282,8 @@ export function createAntigravity(o: AntigravityOptions) {
 		const denyListPath = st.bridge?.denyListPath ?? st.denyFile?.path;
 		const launchOpts = denyListPath || targetCompact !== undefined ? { ...(denyListPath ? { denyListPath } : {}), ...(targetCompact !== undefined ? { autoCompactThreshold: targetCompact } : {}) } : undefined;
 		const how = o.launch?.(apiKey, launchOpts) ?? {}; // before the claim: a launch that throws (a folder gone) holds nothing
-		const systemPrompt = buildSystemPrompt?.(how.deckhandFirstHook === true);
+		st.deckhandFirstHook = how.deckhandFirstHook === true;
+		const systemPrompt = buildSystemPrompt?.(st.deckhandFirstHook);
 		if (buildSystemPrompt) st.bridge?.setInstructions(systemPrompt);
 		const wantedResume = resumeId;
 		const wantedFork = forkId;
@@ -1717,6 +1724,8 @@ export function createAntigravity(o: AntigravityOptions) {
 
 		const activeTurn: ActiveTurn = {
 			answer,
+			signal: turnSignal,
+			clearMidTurnSettle,
 			parked: new Map(),
 			deferredInFlight: new Set(),
 			queued: [],
@@ -1854,11 +1863,15 @@ export function createAntigravity(o: AntigravityOptions) {
 								}
 								if (st!.deferredTools?.has(name)) {
 									if (o.executeDeferredTool) {
+										const activeSignal = turn.signal;
+										if (activeSignal.aborted) {
+											return Promise.resolve({ content: [{ type: "text", text: "No active pi turn" }], isError: true });
+										}
 										const ac = new AbortController();
 										const onTurnAbort = () => ac.abort();
-										turnSignal.addEventListener("abort", onTurnAbort, { once: true });
+										activeSignal.addEventListener("abort", onTurnAbort, { once: true });
 										turn.deferredInFlight.add(ac);
-										clearMidTurnSettle();
+										turn.clearMidTurnSettle();
 										return Promise.resolve()
 											.then(() => o.executeDeferredTool!(name, args, ac.signal))
 											.catch((e) => ({
@@ -1866,7 +1879,7 @@ export function createAntigravity(o: AntigravityOptions) {
 												isError: true,
 											}))
 											.finally(() => {
-												turnSignal.removeEventListener("abort", onTurnAbort);
+												activeSignal.removeEventListener("abort", onTurnAbort);
 												turn.deferredInFlight.delete(ac);
 											});
 									}
@@ -1890,6 +1903,7 @@ export function createAntigravity(o: AntigravityOptions) {
 					}
 					st.bridge = createdBridge;
 				} else {
+					st.bridge.setInstructions(buildSystemPrompt(st.deckhandFirstHook === true));
 					const changed = st.bridge.setTools(bridgedTools, { deferredTools: deferredNames });
 					if (changed) {
 						st.staleToolsWarned = false;
@@ -1926,6 +1940,7 @@ export function createAntigravity(o: AntigravityOptions) {
 					}
 				}
 			} else if (st.bridge) {
+				st.bridge.setInstructions(buildSystemPrompt(st.deckhandFirstHook === true));
 				st.bridge.setTools([], { deferredTools: undefined });
 			}
 
@@ -2407,7 +2422,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			if (reason === "end_turn") {
 				try {
 					const used = agy.contextUsed;
-					if (endedTurn && !waiting && !st.closed && !activeTurn.aborted && !activeTurn.legSignal?.aborted && activeTurn.answer && !activeTurn.parked.size && sawTurnUsage && used !== undefined) {
+					if (endedTurn && !waiting && !st.closed && !activeTurn.aborted && !activeTurn.legSignal?.aborted && activeTurn.answer && !activeTurn.parked.size && !activeTurn.deferredInFlight.size && sawTurnUsage && used !== undefined) {
 						const threshold = o.compactionThreshold?.(model.id, effectiveContextWindow(model.id, agy.contextSize, model.contextWindow));
 						if (threshold !== undefined && used <= threshold) st.compactHighWater = undefined;
 						if (threshold !== undefined && used > threshold && canAutoCompactViaSlash(st, agy, threshold) && (st.compactHighWater === undefined || used >= st.compactHighWater + COMPACT_RETRY_GROWTH)) {
@@ -2446,6 +2461,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			if (reason === "cancelled") return finishCurrent("error", "Antigravity cancelled the turn", false, u);
 			return finishCurrent("error", `Antigravity ended the turn (${clip1(reason ?? "no stop reason", 40)})`, false, u);
 		} finally {
+			clearMidTurnSettle();
 			if (activeTurn.flushTimer) {
 				clearTimeout(activeTurn.flushTimer);
 				activeTurn.flushTimer = undefined;
@@ -2455,7 +2471,9 @@ export function createAntigravity(o: AntigravityOptions) {
 			activeTurn.queued.length = 0;
 			if (activeTurn.answer) recordAnswer(activeTurn.answer, false);
 			if (busyLedgerId) ledger?.setBusy(busyLedgerId, st, false);
-			turnAc.abort(); // a dialog still open for this turn closes with it
+			turnAc.abort(); // a dialog or deferred tool still open for this turn closes with it
+			for (const ac of activeTurn.deferredInFlight) ac.abort();
+			activeTurn.deferredInFlight.clear();
 			detachLegSignal();
 			st.sink = undefined;
 			if (st.activeTurn === activeTurn) st.activeTurn = undefined;

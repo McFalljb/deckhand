@@ -50,8 +50,8 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 
 **2026-12-27, integration 16 in progress.** The last green feature branch is `c783310b9` (join 15, CI run 52178988368). It has 5,004 closed parity rows and 6,323 open. Joins 12–15 include the session viewer, Atlas, ACP and Copilot, the plugin workers, jobs, and the web and window changes. The first-parent merge commits name the individual branches. Do not use the earlier piece counts below to schedule work.
 
-- Staged on `rust/join-16`, not yet through its integration gate: the scene runner (W5-F K1), stand-in evaluations (W5-H H1–2), Pi (W4-E P1–2), Claude startup and history (W4-A C2–3), transport and remote terminals (W4-G R2 and R6).
-- Still separate: remote views and commands (R4–5), SSH setup (R7), memory import (W5-A I6), services (W4-F S2), custom ACP agents (W4-K G4), adoption and verification (W4-C C3 and C8), Codex (W4-B X2), and session and shell commands (W3-B S2b and S7). Wire the transport into production startup when joining R7. W5-E E3 needs the real shell path through the core; keep the existing Linux smoke test while the Odin job calls it.
+- Staged on `rust/join-16`, not yet through its integration gate: the scene runner (W5-F K1), stand-in evaluations (W5-H H1–2), Pi (W4-E P1–2), Claude startup and history (W4-A C2–3), transport, remote views, commands and terminals (W4-G R2 and R4–6), memory import (W5-A I6), and generated agent instructions (W4-K G4).
+- Still separate: SSH setup (R7), services (W4-F S2), library adoption, verification and per-session delivery (W4-C C3, C7 and C8), Codex (W4-B X2), and session and shell commands (W3-B S2b and S7). Wire the transport into production startup when joining R7. W5-E E3 needs the real shell path through the core; keep the existing Linux smoke test while the Odin job calls it.
 - The v1 fixture check uses the `v0.32.3` source tree. `--no-v1` checks the synthetic files against source, not the behavior of a running v1.
 
 ## Earlier checkpoints

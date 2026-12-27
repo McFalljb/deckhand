@@ -338,7 +338,7 @@ fn remote_target_exceptions_are_closed() {
     for &name in CommandName::ALL {
         assert_eq!(stays_here(name), matches!(name, ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink | ConversationResumeCopy));
     }
-    for name in [SessionOpen, SessionMarkUnread, TabClose, PaneSplit, AgentStart, AgentResume, AgentSend, ProjectAdd, ServiceSave, ServiceLogs, PluginApprove, PluginAction] {
+    for name in [SessionOpen, SessionMarkUnread, TabClose, PaneSplit, AgentStart, AgentResume, AgentSend, AgentInterrupt, ProjectAdd, ServiceSave, ServiceLogs, PluginApprove, PluginAction] {
         assert_eq!(remote(name), Remote::Pass);
     }
     for name in [ConfirmAccept, ConfirmCancel, ProjectForgetMissing, SessionMarkAllRead, MachinePair, MachineRemove, MachineOpenPage, MachineUpdate] {

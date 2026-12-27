@@ -332,6 +332,7 @@ pub const fn remote(command: CommandName) -> Remote {
         | ViewPageDetail
         | AgentStart
         | AgentResume
+        | AgentInterrupt
         | AgentStop
         | AgentRestart
         | AgentReload

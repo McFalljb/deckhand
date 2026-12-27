@@ -3,12 +3,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, last, ROOT } from "./load";
-import { add, answers, Atlas, atlas, begin, cancel, choose, type Command, command, control, cx, desk, draw, end, everything, hold, isClosed, job, jobs, Jobs, modal, named, notes, NOW, offers, open, page, panel, panels, press, read, redraws, rig, row, rows, running, sameIdTwice, sameStateTwice, sent, services, Services, settle, setUi, slice, sorted, store, TABLE, take, texts, toasts, UNTYPED, VIEWS, wrong } from "./jobs";
+import { answers, Atlas, atlas, begin, cancel, choose, type Command, command, control, cx, desk, draw, end, everything, hold, isClosed, job, jobs, Jobs, modal, named, notes, NOW, open, page, panel, press, read, redraws, rig, row, rows, running, sameIdTwice, sameStateTwice, sent, settle, setUi, slice, sorted, store, TABLE, take, texts, toasts, UNTYPED, VIEWS, wrong } from "./jobs";
 beforeEach(begin);
 afterEach(end);
 
 describe("the panels' files", () => {
-  for (const [name, order] of [["jobs", 40], ["services", 47], ["atlas", 50]] as const) {
+  for (const [name, order] of [["jobs", 40], ["atlas", 50]] as const) {
     test(`${name}: over the work area, beside the sidebar, and the kit's rules with no exception`, () => {
       const dir = `${ROOT}panels/${name}`;
       expect(JSON.parse(read(`${dir}/panel.json`))).toEqual({ slot: "work", order });
@@ -31,7 +31,7 @@ describe("the panels' files", () => {
 });
 
 test("closed, each is an empty box, and asks the core for nothing", async () => {
-  for (const Panel of [Jobs, Services, Atlas]) {
+  for (const Panel of [Jobs, Atlas]) {
     for (const navigation of [{}, { focus_widget: "settings", left_tab: "sessions" }, { focus_widget: "palette" }]) {
       await open(Panel, { atlas_tab: "usage" }, { navigation });
       expect(isClosed()).toBe(true);
@@ -388,15 +388,12 @@ describe("Jobs", () => {
   });
 });
 
-/** The part of Jobs and Services. That of Atlas, which is on the new core, is in atlas.test.ts. */
+/** The part of Jobs. Atlas and Services are on the new core (atlas.test.ts, services.test.ts). */
 describe("Jobs, Services and Atlas over the same window", () => {
-  /** Both, as they are in the window: Services above Jobs. */
   async function pages(ui: any = {}) {
     const core = desk();
     await open(Jobs, ui);
-    await add(Services);
-    /** What is on screen, the one on top last. */
-    const seen = () => ["jobs", "services"].filter((_, i) => ((rig.panel = panels[i]), !isClosed())).join(" under ");
+    const seen = () => (isClosed() ? "" : "jobs");
     return { core, seen };
   }
   const JOBS = { type: "set_left_tab", tab: "all_jobs", keep_layout: true };
@@ -404,7 +401,7 @@ describe("Jobs, Services and Atlas over the same window", () => {
   const SESSIONS = { type: "set_left_tab", tab: "sessions", keep_layout: true };
 
   test("one takes the place of the other, and neither is left under a page of Atlas", async () => {
-    for (const [ui, way, there] of [[{ jobs_open: true }, SERVICES, "jobs"], [{}, JOBS, "jobs"], [{}, SERVICES, "services"]] as const) {
+    for (const [ui, way, there] of [[{ jobs_open: true }, SERVICES, "jobs"], [{}, JOBS, "jobs"], [{}, SERVICES, ""]] as const) {
       const { core, seen } = await pages(ui);
       if (!("jobs_open" in ui)) await core(way);
       expect(seen()).toBe(there);
@@ -414,7 +411,7 @@ describe("Jobs, Services and Atlas over the same window", () => {
       setUi({ atlas_open: false });
       await core(way);
       await core(way === JOBS ? SERVICES : JOBS);
-      expect(seen()).toBe(way === JOBS ? "services" : "jobs");
+      expect(seen()).toBe(way === JOBS ? "" : "jobs");
     }
   });
 

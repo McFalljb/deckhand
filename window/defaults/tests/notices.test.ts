@@ -74,7 +74,7 @@ describe("the notices", () => {
         for (const [kind, more, words] of kinds) {
           await both([offer(kind, more)], [need(kind)], [need(kind, { restart: true })]);
           const key = `codex-${kind}`, which = { kind: "changed", harness: "codex", offer: kind };
-          expect([kind, says(words), label(`${key}-reload`), label(`${key}-restart`)]).toEqual([kind, true, "Reload 1", "Restart 1"]);
+          expect([kind, says(words), label(`${key}-reload`), label(`${key}-restart`)]).toEqual([kind, true, "Reload 1", "Restart 2"]);
           for (const what of ["reload", "restart", "later"]) await press(`${key}-${what}`);
           expect(took()).toEqual([{ type: "agent.reload", which }, { type: "agent.restart", which }, { type: "agent.reload_later", harness: "codex", offer: kind }]);
           // put off, or needed by nobody, it is not there
@@ -180,8 +180,41 @@ describe("the notices", () => {
     });
 
     test("one that was clicked before the panel was there is opened", async () => {
-      await start({}, { comment_ask: { tab: "tab_70", comment: "com_6", n: 1 } });
-      expect([took(), inUi()]).toEqual([[{ type: "tab.focus", tab: "tab_70" }], {}]);
+      await start({ sessions: { ...SEEN.sessions, ses_7: { ...SEEN.sessions.ses_7, unsent_comments: 3 } } }, { comment_ask: { tab: "tab_70", comment: "com_6", n: 1 } }, () => {
+        core.on("comment.list", () => ({ comments: ROWS }));
+      });
+      expect([took(), has("comment-save"), text().value(), inUi()]).toEqual([[{ type: "tab.focus", tab: "tab_70" }], true, "Rename it", {}]);
+    });
+
+    test("follow-up reads respect comment.list, active session, stale clicks, and unread tabs", async () => {
+      // Unread tabs with a session-level comment (no tab) plus a tab comment must not crash render
+      await start({ tabs: undefined, sessions: { ...SEEN.sessions, ses_7: { ...SEEN.sessions.ses_7, unsent_comments: 2 } } }, {}, () => {
+        core.on("comment.list", () => ({ comments: [ROWS[0], ROWS[1]] }));
+      });
+      expect([says("2 comments not sent yet"), has("comments-send-tab")]).toEqual([true, false]);
+
+      // Late delete from session A must not re-read and blank session B's comments
+      await start({ sessions: { ...SEEN.sessions, ses_7: { ...SEEN.sessions.ses_7, unsent_comments: 2 }, ses_8: session(8, "Other", ["tab_90"], { unsent_comments: 1 }) } }, {}, () => {
+        core.on("comment.list", ({ session: s }) => ({ comments: s === "ses_7" ? ROWS : [comment(9, "B note", { session: "ses_8", source: "window" })] }));
+      });
+      await press("comments-show");
+      core.on("comment.delete", () => LATER);
+      start_("comment-delete-com_5");
+      await settle();
+      const [del] = core.runningAll("comment.delete");
+      await show({ desk: { ...SEEN.desk, session: "ses_8", tab: "tab_90" } });
+      expect(says("B note")).toBe(true);
+      core.finish(del, {});
+      await settle();
+      expect(says("B note")).toBe(true);
+
+      // Follow-up read after delete/edit is skipped when comment.list is not allowed
+      await show({ desk: SEEN.desk });
+      await show({ actions: { can: SEEN.actions.can.filter((c) => c !== "comment.list") } });
+      core.on("comment.delete", () => ({}));
+      const before = sent.length;
+      await press("comment-delete-com_5");
+      expect(sent.slice(before).some((c) => c.type === "comment.list")).toBe(false);
     });
 
     test("of two clicks the last one counts, whichever is answered first", async () => {

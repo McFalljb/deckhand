@@ -9,17 +9,17 @@ describe("the project's apps", () => {
   const TITLE = "New app tab";
   const rows = () => all({ drawn: form(TITLE) }).filter((one) => one.component === "Row").map((one) => last(one, "label"));
   const app = (name: string, ...argv: string[]) => ({ name, argv, folder: "/w/deckhand" });
-  const APPS = [app("board", "bun", "board.ts"), app("docs", "docs"), app("board", "rm", "board.ts")];
+  const APPS = [app("board", "bun", "board.ts"), { name: "docs", argv: ["docs"], folder: "/w/parent" }, app("board", "rm", "board.ts")];
   const has = (apps: any[]) => core.on("app.list", () => ({ session: "ses_7", apps }) as any);
   const opens = (more: object) => ({ type: "app.open", session: "ses_7", app: more });
 
   test("are read when asked for; the first that fits opens in the session they were read for", async () => {
     has(APPS);
     await pick("new-tab-pane_1", "app");
-    // of two with one name only the first is offered: the core opens that one for either
-    expect([work.adding.appForm.is_open(), rows()]).toEqual([true, ["board, bun board.ts", "docs, docs"]]);
+    // of two with one name only the first is offered: the core opens that one for either; folder shows where it runs
+    expect([work.adding.appForm.is_open(), rows()]).toEqual([true, ["board, bun board.ts · /w/deckhand", "docs, docs · /w/parent"]]);
     work.adding.app.set_value("DO");
-    expect([rows(), last(form(TITLE), "submit_label")]).toEqual([["docs, docs", "Run as a command, DO"], "Open docs"]);
+    expect([rows(), last(form(TITLE), "submit_label")]).toEqual([["docs, docs · /w/parent", "Run as a command, DO"], "Open docs"]);
     await show({ desk: { ...SEEN.desk, session: "ses_8", tab: "tab_90" } });
     await submit(TITLE);
     expect([took(), work.adding.appForm.is_open()]).toEqual([[{ type: "app.list", session: "ses_7" }, opens({ kind: "listed", name: "docs" })], false]);
@@ -50,7 +50,7 @@ describe("the project's apps", () => {
     expect(rows()).toEqual([]);
     core.finish(second, { session: "ses_7", apps: APPS.slice(1, 2) } as any);
     await settle();
-    expect(rows()).toEqual(["docs, docs"]);
+    expect(rows()).toEqual(["docs, docs · /w/parent"]);
     // nor does one that opened late close the form that is open now
     core.on("app.open", () => LATER);
     await submit(TITLE);

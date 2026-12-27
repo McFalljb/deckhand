@@ -178,7 +178,7 @@ export async function settle() {
   work.render(cx);
 }
 /** A new window on a core with these views. `undefined`: one that isn't read yet. */
-export async function start(views: { [view: string]: any } = {}, ui: object = {}) {
+export async function start(views: { [view: string]: any } = {}, ui: object = {}, setup?: () => void) {
   fresh();
   [sent, ran, toasted] = [[], [], []];
   const seen = Object.fromEntries(Object.entries({ ...SEEN, ...views }).filter(([, view]) => view !== undefined));
@@ -194,6 +194,7 @@ export async function start(views: { [view: string]: any } = {}, ui: object = {}
   core.on("changes.list", () => ({ root: "/w/deckhand", loading: false, files: [], truncated: false }));
   core.on("comment.list", () => ({ comments: [] }));
   core.on("app.list", () => ({ session: "ses_7", apps: [] }));
+  setup?.();
   setUi(ui);
   work = new Work();
   work.init(undefined, cx);

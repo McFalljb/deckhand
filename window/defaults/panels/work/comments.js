@@ -41,6 +41,7 @@ export class Comments {
 
   /** @param {SessionId} session */
   async read(session) {
+    if (!may("comment.list")) return;
     const turn = ++this.reads;
     const ended = await command({ type: "comment.list", session });
     // (what can't be read is still counted, and asked for again with `Show`)
@@ -54,7 +55,7 @@ export class Comments {
     const all = session.unsent;
     if (all === 0) return [];
     const rows = this.of === session.id ? this.rows : [];
-    const own = rows.filter((one) => one.tab === tab?.id && !one.resolved).length;
+    const own = tab ? rows.filter((one) => one.tab === tab.id && !one.resolved).length : 0;
     return [
       line(`${plural(all, "comment")} not sent yet`)
         .child(
@@ -104,14 +105,14 @@ export class Comments {
   }
 
   async delete(session, id) {
-    if (went(await send({ type: "comment.delete", comment: id }))) await this.read(session);
+    if (went(await send({ type: "comment.delete", comment: id })) && sessionOf(store.getState())?.id === session) await this.read(session);
   }
 
   /** Opens the comment whose marker was clicked, once its tab is in front. */
   async asked(cx) {
     const ask = /** @type {{ tab: TabId, comment: CommentId, n: number }} */ (store.getState().ui.comment_ask);
     const isLast = () => /** @type {{ n?: number } | undefined} */ (store.getState().ui.comment_ask)?.n === ask.n;
-    if (!went(await send({ type: "tab.focus", tab: ask.tab }, isLast))) return;
+    if (!went(await send({ type: "tab.focus", tab: ask.tab }, isLast)) || !isLast()) return;
     const session = store.getState().views.tabs?.[ask.tab]?.session;
     if (session) await this.read(session);
     if (!isLast()) return;
@@ -140,7 +141,7 @@ export class Comments {
     cx.spawn(async (cx) => {
       if (!went(await send({ type: "comment.edit", comment: id, text }))) return;
       if (editGen === this.editGen && this.text.value().trim() === text) this.edit(cx, "");
-      await this.read(session);
+      if (sessionOf(store.getState())?.id === session) await this.read(session);
     });
   }
 }

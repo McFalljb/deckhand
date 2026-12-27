@@ -113,7 +113,7 @@ export class Notices {
         )
         .child(act(`${key}-later`, "Later", { type: "agent.reload_later", harness, offer }).variant("ghost").tooltip("Hide this until the next change"))
         .when(reload > 0, (row) => row.child(act(`${key}-reload`, `Reload ${reload}`, { type: "agent.reload", which })))
-        .when(restart > 0, (row) => row.child(act(`${key}-restart`, `Restart ${restart}`, { type: "agent.restart", which }).tooltip(RESUMES))),
+        .when(restart > 0, (row) => row.child(act(`${key}-restart`, `Restart ${reload + restart}`, { type: "agent.restart", which }).tooltip(RESUMES))),
       ...(open ? [Stack.new().inset("sm", "none").children([...(restart > 0 ? [RESUMES] : []), ...details.split("\n")].map((text) => note(text)))] : []),
     ];
   }

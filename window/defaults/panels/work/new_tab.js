@@ -133,7 +133,7 @@ export class NewTab {
       .on_submit(() => (first ? listed(first.name) : typed()))
       .on_close(() => void this.gen++)
       .child(Input.new(this.app).label("App or command"))
-      .child(found.length > 0 ? ScrollArea.new("apps").max_h(280).child(Stack.new().children(found.map(({ name, argv }) => row(name, argv.join(" "), () => listed(name))))) : Text.new(none).size("sm").ink("muted").wrap())
+      .child(found.length > 0 ? ScrollArea.new("apps").max_h(280).child(Stack.new().children(found.map(({ name, argv, folder }) => row(name, folder ? `${argv.join(" ")} · ${folder}` : argv.join(" "), () => listed(name))))) : Text.new(none).size("sm").ink("muted").wrap())
       // Enter opens the app: to run the words instead is said
       .when(first !== undefined && text !== "", (modal) => modal.child(row("Run as a command", text, typed)));
   }

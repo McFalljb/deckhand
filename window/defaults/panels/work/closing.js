@@ -30,6 +30,7 @@ export class Closing {
     this.form = OverlayState.new("modal");
     /** @type {Asks | null} */
     this.asks = null;
+    this.gen = 0; // which close is the last
     // one that was closed elsewhere, or by itself: its question goes with it
     follow((s) => this.asks !== null && !isThere(s, this.asks.what), (gone) => gone && this.form.dismiss());
     // A key or a menu of the window's closed something, and the core refused that for what would be lost: `{ tab }` or
@@ -48,7 +49,9 @@ export class Closing {
 
   /** @param {Closes} what @param {Decided} [decided] */
   async close(what, decided = {}) {
-    const ended = await send(request(what, decided));
+    const turn = ++this.gen;
+    const ended = await send(request(what, decided), () => turn === this.gen);
+    if (turn !== this.gen) return ended;
     const code = ended.end === "refused" ? ended.refusal.code : "";
     const docs = code === "unsaved_changes" ? unsavedIn(store.getState(), what) : undefined;
     if (code === "unsent_comments" || docs?.length > 0) {

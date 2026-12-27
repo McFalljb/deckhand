@@ -981,8 +981,27 @@ describe("closing", () => {
     expect([took(), isOpen(), inUi()]).toEqual([[CLOSE], true, {}]);
     await submit(SEND);
     expect(took()).toEqual([{ ...CLOSE, comments: "send" }]);
-    await start({}, { close_ask: { session: "ses_7", n: 1 } });
-    expect([took(), isOpen()]).toEqual([[{ type: "session.close", session: "ses_7" }], false]);
+    await start({}, { close_ask: { session: "ses_7", n: 1 } }, () => {
+      core.on("session.close", ({ comments }) => (comments ? {} : refuse("unsent_comments")));
+    });
+    expect([took(), isOpen()]).toEqual([[{ type: "session.close", session: "ses_7" }], true]);
+  });
+
+  test("an earlier close refusal does not overwrite a newer close dialog", async () => {
+    core.on("tab.close", () => LATER);
+    void work.closing.close({ tab: "tab_71" });
+    void work.closing.close({ tab: "tab_80" });
+    await settle();
+    const [first, second] = core.runningAll("tab.close");
+    core.finish(second, refuse("unsent_comments"));
+    await settle();
+    core.finish(first, refuse("unsent_comments"));
+    await settle();
+    expect(isOpen()).toBe(true);
+    took();
+    core.on("tab.close", () => ({}));
+    await press("close-drop");
+    expect(took()).toEqual([{ type: "tab.close", tab: "tab_80", comments: "drop" }]);
   });
 });
 

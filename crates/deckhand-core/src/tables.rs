@@ -68,7 +68,7 @@ domains! {
     pi: Pi [Terminals Activity Usage Memory Harnesses];
     acp_harness: AcpHarness [Activity Harnesses Acp];
     sessions: Sessions [Settings Policy Workspace Docs Terminals Launches Activity Library Harnesses];
-    mail: Mail [Workspace Activity Harnesses Sessions];
+    mail: Mail [Policy Activity Harnesses Sessions];
     viewer: Viewer [Workspace Docs Sessions];
     tabhost: TabHost [Workspace Terminals Activity Sessions];
     comments: Comments [Docs Activity Harnesses Sessions TabHost];
@@ -248,7 +248,7 @@ const ABOVE_LEDGER: ledger::Above =
 /// Whoever stands above `activity`. What an agent is told at its start: first the instructions of a harness that reads them from no file
 /// (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D). Who goes by where in its conversation it is: `mail`. Who
 /// keeps what it asked somebody else: `mail` (W4-E). Who has the tabs: `sessions`.
-const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[], &[&sessions::Tabs]);
+const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[&mail::Questions], &[&sessions::Tabs]);
 
 /// Whoever has rules for what a file may say, and stands above `docs`. Each is asked before a document is saved.
 const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[]);

@@ -1,37 +1,48 @@
 //! Mail between agents of every harness, and what an agent asks its user for. What an agent is told of it goes to its news in
 //! `activity`, where `wait` finds it.
 //!
+//! The gate proposes `agent.send` with `propose_send`. `Questions` answers `wait` from the same record as `agent.inbox`.
 //! **What others use:** `opens`, for whoever shows a file. A row of an agent's panel can open one, and whoever pressed that row is taken
 //! to it (`panels`). What an agent leaves for its user to answer is in `items`.
 
+mod admit;
+mod ends;
+mod inbox;
 mod items;
+mod message;
 mod panels;
 #[cfg(test)]
 pub(crate) mod proofs;
 
 use deckhand_files::secrets;
+use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     agent::AgentRef,
     caller::Caller,
     error::{ErrorCode, Refusal},
-    id::{AgentId, TabId},
+    id::{AgentId, MailId, TabId},
     number::Count,
     table::Table,
-    text::{Line, unseen},
+    text::{Line, Wall, unseen},
     view::{AttentionView, TabRow, TabShows},
 };
 
+pub use admit::propose_send;
+pub use ends::Questions;
 pub use panels::opens;
 
 use crate::{
     activity,
-    engine::{Cx, Now, command::stubs, links},
+    engine::{Cx, Now, links},
+    harness,
     model::{self, Domain, Model, rows::state},
     views::See,
 };
 
 state! {
     pub struct Mail {
+        messages: Kept<MailId, message::Message> = "mail",
+        rates: Kept<AgentId, (Wall, u64)> = "mail_rates",
         /// What agents ask, by the revision of the question.
         items: Kept<(AgentId, Count), items::Item> = "action_items",
         /// What there is to know of whoever asks.
@@ -46,7 +57,22 @@ state! {
 #[derive(Debug)]
 pub enum News {}
 impl Domain for Mail {
+    fn start(cx: &mut Cx<'_>) {
+        ends::start(cx);
+    }
+    fn next(model: &Model, now: Now) -> Option<Moment> {
+        ends::next(model, now)
+    }
+    fn due(cx: &mut Cx<'_>) {
+        ends::expire(cx);
+    }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        if let Some(harness::News::Composed { held, .. }) = news.of() {
+            ends::composed(cx, *held);
+        }
+        if let Some(it) = news.of() {
+            ends::hear(cx, it);
+        }
         if let Some(activity::News::Gone(agent)) = news.of() {
             items::forgotten(cx, *agent);
             panels::go(cx, |whose, _| whose == *agent);
@@ -59,6 +85,7 @@ impl Domain for Mail {
         }
     }
     fn check(model: &Model) {
+        ends::check(model);
         items::check(model);
         panels::check(model);
     }
@@ -68,7 +95,12 @@ impl Domain for Mail {
 pub struct WhereItAsked;
 impl activity::Follows for WhereItAsked {
     fn is_at(&self, cx: &mut Cx<'_>, agent: AgentId, position: Option<&Line>) {
-        if let Some(position) = position { items::is_at(cx, agent, position) } else { items::ends(cx, agent) }
+        if let Some(position) = position {
+            items::is_at(cx, agent, position)
+        } else {
+            items::ends(cx, agent);
+            ends::left(cx, agent);
+        }
     }
 }
 
@@ -76,12 +108,17 @@ impl activity::Follows for WhereItAsked {
 pub fn in_tabs(see: &See<'_>, tabs: &mut Table<TabId, TabRow>) {
     for row in tabs.0.values_mut() {
         if let TabShows::Agent(it) = &mut row.shows {
+            it.waiting_mail = inbox::waiting(see, it.agent);
             it.panels = Some(panels::shown(see, it.agent)).filter(|all| !all.is_empty());
             it.action_items = Some(items::shown(see, it.agent)).filter(|all| !all.is_empty());
         }
     }
 }
-pub fn in_attention(_: &See<'_>, _: &mut AttentionView) {}
+pub fn in_attention(see: &See<'_>, into: &mut AttentionView) {
+    if see.who.is_user() {
+        into.mail = see.model[Mail].messages.iter().filter(|(_, m)| m.state == deckhand_protocol::command::agents::MailState::AwaitingApproval).count() as u32;
+    }
+}
 
 // ---- what both parts need
 
@@ -115,9 +152,4 @@ fn is_name(name: &Line, most: usize, signs: &str) -> bool {
 }
 fn refuse<T>(why: impl Into<String>) -> Result<T, Refusal> {
     Err(Refusal::new(ErrorCode::BadArguments, why))
-}
-
-stubs! {
-    Mail;
-    agents: AgentSend AgentReply AgentInbox AgentMailApprove AgentMailCancel AgentMailDrop AgentMute AgentHeld;
 }

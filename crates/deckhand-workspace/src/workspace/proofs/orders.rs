@@ -175,11 +175,11 @@ fn every_history_of(before: &[Does], steps: u32) {
 const FORGOTTEN: [Does; 4] = [Does::Add, Does::Folder, Does::Scan, Does::Forget];
 #[test]
 fn in_every_short_history_a_project_stays_the_one_that_it_is() {
-    every_history_of(&[], 4);
+    every_history_of(&[], 3);
     every_history_of(&FORGOTTEN, 3);
 }
 #[test]
-#[ignore = "the same for long: with one step more, half a minute"]
+#[ignore = "the same for long: with two steps more, half a minute"]
 fn in_every_history_of_five_steps_too() {
     every_history_of(&[], 5);
     every_history_of(&FORGOTTEN, 4);

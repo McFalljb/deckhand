@@ -539,9 +539,18 @@ fn as_v1_nests(rows: &[(&str, bool, bool)], home: &str) -> Vec<String> {
 /// Seven folders, each of them no project, one that is plain or at the top, and shown or hidden.
 #[test]
 fn however_projects_lie_they_are_nested_as_v1_does_it() {
+    projects_lie(7);
+}
+#[test]
+#[ignore = "the same for long: all of them"]
+fn however_any_projects_lie_they_are_nested_as_v1_does_it() {
+    projects_lie(1);
+}
+/// One in so many of all ways.
+fn projects_lie(every: usize) {
     const ALL: [&str; 7] = ["/u", "/u/h/a", "/u/h/f", "/u/h/a/b", "/u/h/a/c", "/u/h/a/c/d", "/u/h/a/c/e"];
     let (mut in_a_group, mut of_a_project) = (0, 0);
-    for n in 0..5_usize.pow(ALL.len() as u32) {
+    for n in (0..5_usize.pow(ALL.len() as u32)).step_by(every) {
         let is = |(place, folder): (usize, &&'static str)| match n / 5_usize.pow(place as u32) % 5 {
             0 => None,
             is => Some((*folder, is > 2, is % 2 == 1)),

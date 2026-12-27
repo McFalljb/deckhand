@@ -12,21 +12,33 @@ use deckhand_protocol::{
     view::ViewName,
 };
 
-/// What is in `schema/v2`.
+/// What is committed in this folder. The first test below holds it to what the types make, which takes seconds: so all the others read
+/// it from here.
+pub fn committed(folder: &str) -> Files {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(folder);
+    let (mut files, mut left) = (Files::new(), vec![folder.clone()]);
+    while let Some(inside) = left.pop() {
+        for path in fs::read_dir(inside).unwrap().map(|entry| entry.unwrap().path()) {
+            if path.is_dir() {
+                left.push(path);
+            } else {
+                let name = path.strip_prefix(&folder).unwrap().to_str().unwrap().to_string();
+                files.insert(name, fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    files
+}
 fn files() -> Files {
-    make().unwrap().into_iter().find(|(folder, _)| *folder == FOLDER).unwrap().1
+    committed(FOLDER)
 }
 
+/// (So they are the same bytes every time, too: another run made those that are committed.)
 #[test]
 fn the_committed_files_are_up_to_date() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let found: Vec<_> = make().unwrap().iter().flat_map(|(folder, files)| stale(&root.join(folder), files).unwrap()).collect();
     assert_eq!(found, Vec::<PathBuf>::new(), "run: cargo run -p deckhand-protocol --features export --bin deckhand-gen");
-}
-
-#[test]
-fn the_same_bytes_every_time() {
-    assert_eq!(make().unwrap(), make().unwrap());
 }
 
 /// The core reads only the line of the one command that somebody asks about.
@@ -174,7 +186,7 @@ fn all_are_written_or_none() {
 /// What Z3 proves of an app that is started again is held to the program where it matters: without a shell, and confined.
 #[test]
 fn the_model_is_held_to_each_answer_about_an_app_that_runs_again() {
-    let smt = make().unwrap().into_iter().find(|(folder, _)| *folder == deckhand_protocol::r#gen::smt::FOLDER).unwrap().1;
+    let smt = committed(deckhand_protocol::r#gen::smt::FOLDER);
     let table: serde_json::Value = serde_json::from_str(&smt["authority.json"]).unwrap();
     let there = |confinement: &str, shell: bool, listed: bool| {
         let to = serde_json::json!(["tab_agent", "free", "deckhand", "all_local", "allow", "allow", confinement, "own_session", "allow"]);

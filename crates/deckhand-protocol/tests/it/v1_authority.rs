@@ -67,13 +67,34 @@ fn every_difference_from_v1_is_named() {
     type Asked = (&'static str, Who1, CommandName);
     let mut found: BTreeMap<Asked, BTreeSet<(Reach, &'static str)>> = BTreeMap::new();
     let usual = Settings::level(Level::Balanced);
+    let mut looked_at = BTreeSet::new();
     for settings in all_settings() {
         let policy = settings.policy();
         let agents = [AgentRole::Atlas, AgentRole::TabAgent, AgentRole::Job].map(|role| rights(&policy, role));
+        let less = match settings.level {
+            _ if settings == usual => "less",
+            Level::Strict if settings == Settings::level(Level::Strict) => "less on Strict",
+            Level::Free if settings == Settings::level(Level::Free) => "less on Free",
+            _ => "",
+        };
+        // Most settings change something for one of them. Whoever has now and had in v1 just what they have with other settings, too,
+        // isn't looked at again: all that the two sides go by is in here.
+        let is_new = |who: &Who1| {
+            let (has, had) = match who {
+                Here | Browser | Elsewhere | Content | Plugin => (String::new(), None),
+                Atlas | AtlasAway => (format!("{:?}", agents[0]), Some(Who::Control)),
+                Tab => (format!("{:?}", agents[1]), Some(Who::Panel)),
+                Job => (format!("{:?}", agents[2]), Some(Who::Control)),
+                Script => (format!("{policy:?}"), Some(Who::Script)),
+            };
+            let had = had.map(|who| settings.confirm[who as usize]);
+            looked_at.insert(format!("{who:?} {has} {had:?} {:?} {less}", [settings.level, settings.mods, settings.atlas_memory, settings.atlas_skills]))
+        };
+        let everybody: Vec<Who1> = EVERYBODY.into_iter().filter(is_new).collect();
         for command in CommandName::ALL {
             let olds = v1.of.get(command).map_or(&[][..], Vec::as_slice);
             for (at, is) in Reach::ALL.iter().flat_map(|at| all_facts(*command).into_iter().map(move |is| (*at, is))) {
-                for who in EVERYBODY {
+                for who in everybody.iter().copied() {
                     let target = target(who, *command, at, is);
                     let now = now(&asks(who, &policy, &agents, *command, &target));
                     let (mut most, mut least) = (Decision::Deny, Decision::Allow);
@@ -81,12 +102,6 @@ fn every_difference_from_v1_is_named() {
                         let then = before(&v1, old, who, &target, &settings);
                         (most, least) = (most.max(then), least.min(then));
                     }
-                    let less = match settings.level {
-                        _ if settings == usual => "less",
-                        Level::Strict if settings == Settings::level(Level::Strict) => "less on Strict",
-                        Level::Free if settings == Settings::level(Level::Free) => "less on Free",
-                        _ => "",
-                    };
                     // (each of v1's commands for it counts: it can be less than one of them and more than another, and that is
                     // two differences)
                     let words = [

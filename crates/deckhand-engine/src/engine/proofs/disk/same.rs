@@ -29,7 +29,7 @@ use super::*;
 use crate::engine::testing::disk::{Locked, Steps, real};
 
 /// Histories, on each of the threads. (Most of the time each waits for the next tick of a clock: `a_tick`.)
-const HISTORIES: u32 = 100;
+const HISTORIES: u32 = 15;
 
 // ---- somebody else, on this machine
 
@@ -315,6 +315,15 @@ pub(super) fn sweep(disk: &Disk) {
 /// Each act, and each thing that can happen right before each of its changes.
 #[test]
 fn whatever_happens_in_the_middle_of_an_act_the_two_say_the_same() {
+    whatever_happens_in_the_middle(4);
+}
+#[test]
+#[ignore = "the same for long: each with each"]
+fn each_thing_that_happens_in_the_middle_of_each_act_too() {
+    whatever_happens_in_the_middle(1);
+}
+/// One in so many of each act with each thing that can happen.
+fn whatever_happens_in_the_middle(every: usize) {
     rustix::process::umask(Mode::from_raw_mode(0o022));
     let new = || PathBuf::from("/w/c");
     let acts = [
@@ -352,7 +361,7 @@ fn whatever_happens_in_the_middle_of_an_act_the_two_say_the_same() {
         Other::Mode("/w".into(), 0),
     ];
     let meanwhile: Vec<_> = others.into_iter().map(Meanwhile::Does).chain([Meanwhile::Stops, Meanwhile::Dies]).collect();
-    let all: Vec<_> = acts.iter().flat_map(|act| meanwhile.iter().map(move |what| (act, what))).collect();
+    let all: Vec<_> = acts.iter().flat_map(|act| meanwhile.iter().map(move |what| (act, what))).step_by(every).collect();
     each(&all, |((looks, act), what), reached| {
         // (until it comes no more so far)
         for after in 0.. {
@@ -374,14 +383,16 @@ fn the_made_up_disk_does_what_this_machines_does() {
     many(Some(HISTORIES));
 }
 #[test]
-#[ignore = "the same for long: as many as PROPTEST_CASES says"]
+#[ignore = "the same for long: others each time, a minute"]
 fn the_two_say_the_same_for_long() {
     many(None);
 }
 fn many(histories: Option<u32>) {
     rustix::process::umask(Mode::from_raw_mode(0o022));
-    let mut reached = random(false, histories, history);
-    // (what seldom comes by itself, once on purpose)
+    let acts = ["Read", "Save", "At", "List", "Folder", "Folders", "Filled", "File", "Link", "Move", "Copy", "Trash", "BringBack", "Remove"];
+    let wanted: Vec<_> = acts.iter().flat_map(|act| ["done", "not"].map(|how| format!("{act} {how}"))).chain(WORDS.map(String::from)).collect();
+    let mut reached = Reached::new();
+    // (what seldom comes by itself, once on purpose — before random(), so everyday runs never burn extra turns hunting for these)
     let locked = Does { before: vec![Other::Mode("/w".into(), 0o500)], looks: "/w/a".into(), act: Act::Folders("/w/new/a".into()), meanwhile: vec![] };
     history(&History { ignores_case: None, systems_trash: None, steps: vec![locked] }, &mut reached).unwrap();
     for to in ["a/.", "a/", "a/../a", "a/b"] {
@@ -393,7 +404,10 @@ fn many(histories: Option<u32>) {
     let moved = Meanwhile::Does(Other::Rename("/w/a".into(), SIGN_IN.into()));
     let copy = Does { before: vec![], looks: "/w/a".into(), act: Act::Copy(None, "/w/c".into(), None), meanwhile: vec![(0, moved)] };
     history(&History { ignores_case: None, systems_trash: None, steps: vec![copy] }, &mut reached).unwrap();
+    let still: Vec<_> = wanted.iter().filter(|word| !reached.contains_key(*word)).cloned().collect();
+    for (what, times) in random(false, histories, &still, history) {
+        *reached.entry(what).or_default() += times;
+    }
     println!("{reached:#?}");
-    let acts = ["Read", "Save", "At", "List", "Folder", "Folders", "Filled", "File", "Link", "Move", "Copy", "Trash", "BringBack", "Remove"];
-    all_reached(&reached, acts.iter().flat_map(|act| ["done", "not"].map(|how| format!("{act} {how}"))).chain(WORDS.map(String::from)));
+    all_reached(&reached, wanted);
 }

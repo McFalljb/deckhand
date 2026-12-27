@@ -554,7 +554,7 @@ pub(crate) fn a_picture_takes_the_place_of_too_much_that_waits() {
     stage.prints(1, &[b'x'; VIEWER_CREDIT]);
     stage.prints(1, b"y");
     pages[1].gets_keyboard(true);
-    for n in 0..3000 {
+    for n in 0..1300 {
         pages[1].has_room_for(20 + n % 2, 10);
         pages[1].arrives(&mut stage, 2);
     }

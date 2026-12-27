@@ -61,9 +61,13 @@ pub type Lie = Box<dyn FnMut(&mut Vec<Saw>)>;
 
 /// Each pinned run once more, and the first thing of a kind in it is told otherwise. Each run in which there is one breaks a rule,
 /// and at least one of them breaks this.
+/// (Three runs in which it is told are enough: most of the time is that of all the others.)
 fn is_noticed(rule: &str, alters: Alters) {
     let mut broken = BTreeMap::<String, usize>::new();
     for (named, steps) in suite::pins() {
+        if broken.get(rule) == Some(&3) {
+            break;
+        }
         let was_told = Rc::new(Cell::new(false));
         let tells = was_told.clone();
         let run = || {

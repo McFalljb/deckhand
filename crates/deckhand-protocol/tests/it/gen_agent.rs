@@ -31,7 +31,6 @@ use deckhand_protocol::{
             texts::{About, Kind, of_text},
             tools::with_all,
         },
-        make,
     },
     json::Json,
     policy::{AgentRights, Control},
@@ -215,6 +214,12 @@ fn only_what_reads_says_so() {
 fn each_agent() -> Vec<(String, bool, AgentRights)> {
     readers::all().into_iter().map(|one| (one.who, one.shell, one.rights)).collect()
 }
+/// And what each may do. Whoever may do the same is told the same, so of those there is one.
+fn each_way_to_be_an_agent() -> Vec<(String, bool, BTreeSet<CommandName>)> {
+    let mut seen = BTreeSet::new();
+    let ways = each_agent().into_iter().map(|(who, shell, rights)| (who, shell, CommandName::ALL.iter().copied().filter(|command| offers(Asker::Agent(&rights), *command)).collect::<BTreeSet<_>>()));
+    ways.filter(|(_, shell, may)| seen.insert((*shell, may.clone()))).collect()
+}
 
 /// Every name in what an agent is told is one of a tool that it has or of a command that it may use, spelled as its
 /// harness has it, and nothing is left of a reference. How many there are.
@@ -222,11 +227,12 @@ fn hold(agent: Agent<'_>, texts: &[String], who: &str) -> usize {
     let mut named = 0;
     let shown: BTreeSet<_> = agent.given.iter().map(|tool| agent.profile.shows(*tool).split('`').nth(1).unwrap().to_string()).collect();
     let prefix = agent.profile.harness.prefix().unwrap_or("");
+    let tools: BTreeSet<_> = Tool::all().into_iter().flat_map(|tool| [tool.name(), format!("{prefix}{}", tool.name())]).collect();
     for text in texts {
         assert!(!["{agent", "{--", "{deckhand", "{wait"].iter().any(|reference| text.contains(reference)), "{text}");
         for word in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
             // (`wait` is a word like any other, but between backticks)
-            let is_tool = word.starts_with("mcp__") || word.contains('_') && Tool::all().iter().any(|tool| word == tool.name() || word == format!("{prefix}{}", tool.name()));
+            let is_tool = word.starts_with("mcp__") || word.contains('_') && tools.contains(word);
             assert!(!is_tool || shown.contains(word), "{who} has no {word}: {text}");
             named += usize::from(is_tool);
         }
@@ -270,23 +276,32 @@ fn schema(tool: Tool) -> Json {
 /// may do at all.
 #[test]
 fn nobody_is_told_of_what_they_havent_got() {
-    let (mut named, mut agents, agents_there) = (0, 0, each_agent());
-    let every: Vec<_> = catalogue::commands().map(|(command, _)| command).collect();
+    nobody_is_told(3);
+}
+#[test]
+#[ignore = "the same for long: each of them with each harness"]
+fn nobody_with_any_harness_is_told_of_what_they_havent_got() {
+    nobody_is_told(1);
+}
+/// Each harness has one in so many of all agents. The next harness has others.
+fn nobody_is_told(every: usize) {
+    let (mut named, mut agents, agents_there) = (0, 0, each_way_to_be_an_agent());
+    let all: Vec<_> = catalogue::commands().map(|(command, _)| command).collect();
     let mut told = |profile: Profile, given: &[Tool], may: &[CommandName], who: &str| {
         let agent = Agent { profile, given, may };
         named += hold(agent, &all_told(agent), &format!("{who}, {profile:?}"));
         agents += 1;
     };
-    for profile in Profile::all() {
+    for (nth, profile) in Profile::all().enumerate() {
         let tools = profile.tools();
-        told(profile, &tools, &every, "one with everything");
+        told(profile, &tools, &all, "one with everything");
         told(profile, &tools, &[Help, AgentInbox, ActionItemSet], "one that may do nothing");
-        for tool in &tools {
-            told(profile, &profile.offered(|other| other != *tool), &every, &format!("one without {}", tool.name()));
-            told(profile, &profile.offered(|other| other == *tool), &every, &format!("one with only {}", tool.name()));
+        for tool in tools.iter().skip(nth % every).step_by(every) {
+            told(profile, &profile.offered(|other| other != *tool), &all, &format!("one without {}", tool.name()));
+            told(profile, &profile.offered(|other| other == *tool), &all, &format!("one with only {}", tool.name()));
         }
-        for (who, _, rights) in agents_there.iter().filter(|(_, shell, _)| *shell == profile.shell) {
-            let may: Vec<_> = every.iter().filter(|command| offers(Asker::Agent(rights), **command)).copied().collect();
+        for (who, _, may) in agents_there.iter().filter(|(_, shell, _)| *shell == profile.shell).skip(nth % every).step_by(every) {
+            let may: Vec<_> = all.iter().filter(|command| may.contains(command)).copied().collect();
             // (Deckhand's own helpers and read-only jobs don't get the two that take a line)
             for lines in [true, false] {
                 let offered = profile.offered(|tool| if let Tool::Command(command) = tool { may.contains(&command) } else { lines || !matches!(tool, Tool::Read | Tool::Run) });
@@ -295,7 +310,7 @@ fn nobody_is_told_of_what_they_havent_got() {
         }
     }
     println!("{agents} agents, {named} names");
-    assert!(agents > 400 && named > 10_000);
+    assert!(agents > 400 / every && named > 10_000 / every);
 }
 
 /// And whoever has everything is told every sentence. Otherwise the test above would hold for texts that say nothing.
@@ -482,12 +497,14 @@ fn a_page_of_the_help_has_what_it_takes() {
 /// told something of it.
 #[test]
 fn a_groups_line_is_narrowed_too() {
-    let (mut lines, mut promised) = (0, vec![]);
-    for (who, _, rights) in each_agent() {
-        let may = |named: Named| if let Named::Command(command) = named { offers(Asker::Agent(&rights), command) } else { true };
+    let (mut lines, mut promised, mut groups) = (0, vec![], BTreeMap::new());
+    for (who, _, may) in each_way_to_be_an_agent() {
+        let may = |named: Named| if let Named::Command(command) = named { may.contains(&command) } else { true };
         for line in list(may).lines().filter(|line| line.starts_with("  ") && !line.starts_with("  deckhand ")) {
             let (group, about) = line.trim().split_once("  ").unwrap_or_else(|| panic!("{who}: nothing is said of {line}"));
-            let own = |word: &str| in_group(group).find(|named| named.words().split(' ').nth(1) == Some(word));
+            let named = || in_group(group).filter_map(|named| Some((named.words().split(' ').nth(1)?.to_string(), named))).collect::<Vec<_>>();
+            let of_group = groups.entry(group.to_string()).or_insert_with(named);
+            let own = |word: &str| of_group.iter().find(|(own, _)| own == word).map(|(_, named)| *named);
             for word in about.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
                 promised.extend(own(word).filter(|named| !may(*named)).map(|named| format!("{who}: {} in: {}", named.words(), line.trim())));
             }
@@ -551,8 +568,7 @@ fn the_help_lists_what_the_caller_may_use() {
 
 /// Everything that is made for agents, by its path in `agent/`.
 fn made() -> Files {
-    let all = make().unwrap().into_iter().find(|(folder, _)| *folder == FOLDER).unwrap().1;
-    all.into_keys().filter_map(|name| name.strip_prefix("agent/").map(|name| (name.to_string(), agents_file(name)))).collect()
+    crate::generated::committed(&format!("{FOLDER}/agent"))
 }
 /// Every page that a harness gets, and what holds in each role of Pi's.
 fn pages() -> Files {
@@ -647,8 +663,8 @@ fn a_guide_tells_each_reader_what_they_may_use() {
         told(&every.iter().copied().filter(|other| other != command).collect::<Vec<_>>(), &format!("one without {command}"));
         told(&[*command], &format!("one with only {command}"));
     }
-    for (who, _, rights) in each_agent() {
-        told(&every.iter().copied().filter(|command| offers(Asker::Agent(&rights), *command)).collect::<Vec<_>>(), &who);
+    for (who, _, may) in each_way_to_be_an_agent() {
+        told(&every.iter().copied().filter(|command| may.contains(command)).collect::<Vec<_>>(), &who);
     }
     println!("shown {shown_to} times, not shown {hidden_from} times");
     assert!(shown_to > 400 && hidden_from > 150);
@@ -659,9 +675,9 @@ fn a_guide_tells_each_reader_what_they_may_use() {
 #[test]
 fn no_guide_hides_what_its_reader_may_use() {
     let (mut told, mut hidden) = (0, BTreeSet::new());
-    for (who, _, rights) in each_agent() {
+    for (who, _, may) in each_way_to_be_an_agent() {
         for (group, whole) in GUIDES {
-            let may = |named: Named| if let Named::Command(command) = named { offers(Asker::Agent(&rights), command) } else { true };
+            let may = |named: Named| if let Named::Command(command) = named { may.contains(&command) } else { true };
             let guide = guide(group, may).unwrap_or_default();
             // (whoever can't ask an agent something has no question to take back)
             let for_them = |own: &Named| may(*own) && (*own != Named::Command(AgentMailCancel) || may(Named::Command(AgentSend)));

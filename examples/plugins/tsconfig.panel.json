@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.worker.json",
+  "compilerOptions": { "noImplicitAny": false },
+  "include": [
+    "../../schema/v2/deckhand.d.ts",
+    "../../window/defaults/types/gpui-kit.d.ts",
+    "../../window/defaults/types/deckhand-ui.d.ts",
+    "*/ui/**/*.js"
+  ]
+}

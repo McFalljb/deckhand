@@ -207,3 +207,24 @@ pub(super) fn parse(id: &PluginId, text: &str) -> Result<Manifest, Refusal> {
     }
     Ok(Manifest { spec, agent, enabled, promise })
 }
+
+#[test]
+fn example_manifests_match_their_folders_and_declare_their_panels() {
+    use std::{fs, path::Path};
+
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins");
+    for entry in fs::read_dir(examples).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.is_dir() {
+            continue;
+        }
+        let id = path.file_name().unwrap().to_str().unwrap().parse().unwrap();
+        let text = fs::read_to_string(path.join("plugin.toml")).unwrap();
+        let manifest = parse(&id, &text).unwrap_or_else(|why| panic!("{id}: {why:?}"));
+        for pane in manifest.spec.panes.iter().flatten() {
+            if let Some(entry) = &pane.entry {
+                assert!(path.join(entry.as_str()).is_file(), "{id}: missing {}", entry.as_str());
+            }
+        }
+    }
+}

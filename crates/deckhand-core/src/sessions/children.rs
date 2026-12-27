@@ -19,27 +19,25 @@
 use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::ActivityState,
-    agent::NewsItem,
-    caller::Caller,
+    caller::{AgentRole, Caller},
     error::{ErrorCode, Refusal},
     id::{AgentId, SessionId},
     policy::Reach,
-    text::{Line, Text, Wall},
+    text::{Line, Text},
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use super::{
-    agents::{Its, Where, ends, tab_of},
+    agents::{self, Its, Where, ends, tab_of},
     membership::not_now,
-    results,
-    start::{Start, asks_for, drops, fell, is_starting},
+    start::{Start, asks_for, drops, is_starting, is_wanted},
 };
 use crate::{
     activity,
     engine::{Cx, Warning},
     harness::{self, Wish},
-    launch::{self, How, MayRun, Owner},
+    launch::{self, MayRun, Owner},
     limits::CHILDREN_MAX,
     model::{self, Model},
     policy,
@@ -64,40 +62,44 @@ pub struct Child {
     /// So long it may be at work, in milliseconds. `None`: as the setting says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     at_most: Option<u64>,
-    /// So long it has been at work in this run, but for what is counted since `since`.
+    /// So long it has been at work in this run, but for what is counted since `since`: this moment of that start of the machine.
     #[serde(default)]
     spent: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    since: Option<Wall>,
-    /// This run was ended, whether its program has heard that yet or not.
-    #[serde(default)]
-    pub(super) stops: bool,
+    since: Option<(String, Moment)>,
 }
 
+/// What is known of it. `None`: it is no such agent, or this core can't read it. **That one is an agent's all the same** (`has_child`): whoever
+/// only wants to know which there are asks `all`, and whatever its row would allow it hasn't.
 fn row(model: &Model, agent: AgentId) -> Option<&Child> {
     model.sessions.children.get(&agent)
 }
+pub(super) fn all(model: &Model) -> impl Iterator<Item = AgentId> {
+    model.sessions.children.iter().map(|(agent, _)| *agent).chain(model.sessions.children.unread())
+}
 /// Whoever started it. (`activity` knows of it only once it was started.)
-fn starter(model: &Model, agent: AgentId) -> Option<AgentId> {
-    let its = &row(model, agent)?.its;
-    if activity::does(model, agent).is_some() { activity::starter(model, agent) } else { its.whose }
+pub(super) fn starter(model: &Model, agent: AgentId) -> Option<AgentId> {
+    if activity::does(model, agent).is_none() {
+        return row(model, agent)?.its.whose;
+    }
+    activity::starter(model, agent).filter(|_| model.sessions.has_child(agent))
 }
 /// The agent at the top, which is nobody's child. (Whoever starts one was there before it, so this ends.)
 fn first_starter(model: &Model, agent: AgentId) -> AgentId {
     starter(model, agent).map_or(agent, |starter| first_starter(model, starter))
 }
 /// There can be a program of it, now or in a moment.
-fn runs(model: &Model, agent: AgentId) -> bool {
+pub(super) fn runs(model: &Model, agent: AgentId) -> bool {
     is_starting(model, agent) || programs(model, agent).next().is_some()
 }
 pub(super) fn programs(model: &Model, agent: AgentId) -> impl Iterator<Item = ChildKey> {
     let its = [harness::started(model, agent).map(|its| its.child), harness::begins(model, agent)];
     its.into_iter().flatten().filter(|child| launch::may_run(model, *child) != MayRun::No)
 }
-/// Those of this agent that run, or are about to.
+/// Those of this agent that run, or are about to, and all that those have started: also if one in between has ended.
 pub(super) fn of(model: &Model, agent: AgentId) -> Vec<AgentId> {
-    let all = model.sessions.children.iter().map(|(child, _)| *child);
-    all.filter(|child| starter(model, *child) == Some(agent) && runs(model, *child)).collect()
+    let is_below = |child: AgentId| std::iter::successors(starter(model, child), |it| starter(model, *it)).any(|it| it == agent);
+    all(model).filter(|child| is_below(*child) && runs(model, *child)).collect()
 }
 /// What ends with an agent, for whoever is about to end it for good.
 pub(super) fn end_with(model: &Model, agent: AgentId) -> Option<Warning> {
@@ -130,8 +132,8 @@ pub(super) fn beside(cx: &Cx<'_>, starter: Option<AgentId>) -> Result<Where, Ref
 }
 /// Whether whoever asks may have agents start at all.
 pub(super) fn may_start(cx: &Cx<'_>, who: Option<AgentId>) -> Result<(), Refusal> {
-    match who.and_then(|who| row(cx.model, who)) {
-        Some(its) if !its.may_start_agents => Err(Refusal::new(
+    match who.filter(|who| cx.model.sessions.has_child(*who)) {
+        Some(who) if row(cx.model, who).is_none_or(|its| !its.may_start_agents) => Err(Refusal::new(
             ErrorCode::GivenLess,
             "An agent that another one started for a result starts none itself, unless its profile says so. Do it yourself, or say in your result what is left.",
         )),
@@ -140,30 +142,46 @@ pub(super) fn may_start(cx: &Cx<'_>, who: Option<AgentId>) -> Result<(), Refusal
 }
 /// Its row, **before anybody else knows of it.**
 pub(super) fn comes(cx: &mut Cx<'_>, its: Its, prompt: Text, model: Option<Line>) {
-    let (agent, may_start_agents, at_most, spent, since, stops) = (its.agent, false, None, 0, None, false);
-    cx.model.sessions.children.insert(agent, Child { its, prompt, model, may_start_agents, at_most, spent, since, stops });
+    let (agent, may_start_agents, at_most, spent, since) = (its.agent, false, None, 0, None);
+    cx.model.sessions.children.insert(agent, Child { its, prompt, model, may_start_agents, at_most, spent, since });
+}
+/// **Whoever started it handles it, and the user:** no other agent, none that works beside it, and not itself. What Atlas may, and a program
+/// of the user's, `authority` says. (Of one in a tab this says nothing.)
+pub(super) fn is_theirs(cx: &Cx<'_>, agent: AgentId) -> Result<(), Refusal> {
+    match cx.caller {
+        Caller::Agent { agent: own, role } if *role != AgentRole::Atlas && cx.model.sessions.has_child(agent) => {
+            if *own == agent {
+                return Err(not_now("This is you yourself."));
+            }
+            let is_its = starter(cx.model, agent) == Some(*own);
+            if is_its { Ok(()) } else { Err(Refusal::new(ErrorCode::UserOnly, "It works for another agent. Only that one handles it, and the user.")) }
+        }
+        _ => Ok(()),
+    }
 }
 /// Whether it is there for somebody, and there is room for it beside those that work for the same first starter. It has its place itself, if it is there already.
-pub(super) fn has_room(model: &Model, agent: AgentId) -> Result<(), Refusal> {
-    if row(model, agent).is_none() {
+pub(super) fn has_room(cx: &Cx<'_>, agent: AgentId) -> Result<(), Refusal> {
+    let model = &*cx.model;
+    if !model.sessions.has_child(agent) {
         return Ok(());
+    }
+    if row(model, agent).is_none() {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what this agent is for, and this one can't read it."));
     }
     if activity::does(model, agent).is_some() && starter(model, agent).is_none() {
         return Err(Refusal::new(ErrorCode::Gone, "Whoever started it isn't there any more, so it doesn't go on. Start another one."));
     }
     let first = first_starter(model, agent);
-    let others: Vec<_> = at_work(model, first).filter(|it| *it != agent).map(|it| it.to_string()).collect();
+    let others: Vec<_> = at_work(model, first).filter(|it| *it != agent).collect();
     if others.len() < CHILDREN_MAX {
         return Ok(());
     }
-    Err(Refusal::new(
-        ErrorCode::QueueFull,
-        format!("{} agents work here already, and more can't at once: {}. Wait until one has ended, or end one with `agent.stop`.", others.len(), others.join(", ")),
-    ))
+    let shown: Vec<_> = others.iter().filter(|it| activity::is_shown(&cx.see(), **it)).map(|it| it.to_string()).collect();
+    let named = if shown.is_empty() { String::new() } else { format!(": {}", shown.join(", ")) };
+    Err(Refusal::new(ErrorCode::QueueFull, format!("{} agents work here already, and more can't at once{named}. Wait until one has ended, or end one of yours with `agent.stop`.", others.len())))
 }
 fn at_work(model: &Model, first: AgentId) -> impl Iterator<Item = AgentId> {
-    let all = model.sessions.children.iter().map(|(child, _)| *child);
-    all.filter(move |child| first_starter(model, *child) == first && runs(model, *child))
+    all(model).filter(move |child| first_starter(model, *child) == first && runs(model, *child))
 }
 /// What it is told, and with which model, now that it goes on: it does nothing without a prompt, and ends with the turn. `anew`: it has nothing yet that it
 /// could go on with, or isn't to.
@@ -174,17 +192,16 @@ pub(super) fn is_told(model: &Model, start: &Start, anew: bool) -> Option<(Text,
 }
 /// The holder is told to start it. This is a new run, and its time begins anew.
 pub(super) fn began(cx: &mut Cx<'_>, wish: &Wish) {
-    if row(cx.model, wish.agent).is_none() {
-        return;
-    }
-    results::sweeps(cx);
     let picked = wish.picked.as_ref();
-    let sessions = &mut cx.model.sessions;
-    sessions.works.remove(&wish.agent);
-    if let Some(its) = sessions.children.change(&wish.agent) {
-        its.may_start_agents = picked.is_some_and(|it| it.may_start_agents);
-        its.at_most = picked.and_then(|it| it.at_most).map(in_ms);
-        (its.spent, its.since, its.stops) = (0, None, false);
+    let Some(its) = cx.model.sessions.children.change(&wish.agent) else { return };
+    its.may_start_agents = picked.is_some_and(|it| it.may_start_agents);
+    its.at_most = picked.and_then(|it| it.at_most).map(in_ms);
+    (its.spent, its.since) = (0, None);
+    // (`anew` is as it was at first, whatever whoever started it runs on by then)
+    its.model = its.model.take().or_else(|| picked.and_then(|it| it.model.clone()));
+    counts(cx, wish.agent);
+    if wish.anew {
+        end_nobodys(cx);
     }
 }
 fn in_ms(time: Duration) -> u64 {
@@ -195,7 +212,7 @@ fn in_ms(time: Duration) -> u64 {
 
 /// A start came to nothing. One that never ran is nobody's any more, and its key is free again.
 pub(super) fn came_to_nothing(cx: &mut Cx<'_>, agent: AgentId) {
-    if row(cx.model, agent).is_some() && harness::started(cx.model, agent).is_none() {
+    if cx.model.sessions.has_child(agent) && harness::started(cx.model, agent).is_none() {
         if activity::is_there(cx.model, agent) {
             activity::forgotten(cx, agent);
         }
@@ -203,80 +220,76 @@ pub(super) fn came_to_nothing(cx: &mut Cx<'_>, agent: AgentId) {
     }
 }
 fn goes(cx: &mut Cx<'_>, agent: AgentId) {
-    let sessions = &mut cx.model.sessions;
-    if sessions.children.remove(&agent).is_some() {
-        sessions.works.remove(&agent);
+    if cx.model.sessions.has_child(agent) {
+        let sessions = &mut cx.model.sessions;
+        sessions.children.remove(&agent);
+        sessions.children.let_go_of(|it| it == Some(&agent));
         sessions.first.remove(&agent);
         sessions.tries.remove(&agent);
         // (somebody may just be having it go on)
         drops(cx, agent, &Refusal::new(ErrorCode::Gone, FOR_NOBODY));
     }
 }
-/// What was to be its program never ran. **Its starter hears that once:** as the answer to its own request, if that still waits, and else as
-/// `activity` has just said it.
+/// **What comes of a run of it, by its launch.** Its starter hears each once.
+///
+/// | What is known | Its starter hears | Its row, its name, its place among the sixteen and its checkout |
+/// |---|---|---|
+/// | it surely never ran, and its starter waits for that | the refusal, and nothing else | if nothing else of it ever ran, they are free |
+/// | the same, and nobody waits, or somebody else does | that it failed | it is there, and its name and its place are free |
+/// | it is over | how it ended, once `activity` has all that it gave | it is there and can go on, and its place is free |
+/// | nobody can tell | that nobody can tell | all of that stays, until somebody can (`launch::may_run`) |
+///
+/// The last two are the same here: whoever waits for the start has it, and hears of the end as of any other. What it printed goes with the end that
+/// was said (`lets_go`).
 fn never_ran(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, why: &Refusal) {
     let starter = starter(cx.model, agent);
-    let is_answer = asks_for(cx, child).is_some_and(|by| matches!(by, Caller::Agent { agent, .. } if Some(agent) == starter));
-    if cx.model.launch.get(child).is_some() {
-        launch::let_go(cx, child);
-    }
+    let is_answer = starter.is_some() && asks_for(cx, child).is_some_and(|by| matches!(by, Caller::Agent { agent, .. } if Some(agent) == starter));
+    activity::never_ran(cx, agent, child, why, !is_answer);
     drops(cx, agent, why);
-    if let Some(starter) = starter.filter(|_| is_answer) {
-        activity::withdraw(cx, starter, |news| matches!(news, NewsItem::Agent(it) if it.agent == agent));
-        fell(cx, agent, why);
+    if is_answer {
+        came_to_nothing(cx, agent);
     }
 }
-/// Its program is over, and it was said how it ended: nobody needs any more what it printed. (One that is there for nobody `activity`
-/// has forgotten by then.)
-fn lets_go(cx: &mut Cx<'_>, agent: AgentId) {
-    let is_over = activity::does(cx.model, agent).is_none_or(|(is, _)| matches!(is, ActivityState::Exited(_)));
-    // (while that is being written down it still counts as one that may run)
-    let has_ended = |child: &ChildKey| cx.model.launch.get(*child).is_some_and(|start| matches!(start.how, How::Over(_)));
-    let child = harness::started(cx.model, agent).map(|its| its.child).filter(|child| is_over && has_ended(child));
-    child.into_iter().for_each(|child| launch::let_go(cx, child));
+/// Nobody needs any more what these printed: they are over, and that was said, or nobody is there to whom it would be.
+fn lets_go(cx: &mut Cx<'_>) {
+    let all: Vec<_> = launch::agents_over(cx.model).filter(|(child, agent)| !activity::is_at(cx.model, *agent, *child)).map(|(child, _)| child).collect();
+    all.into_iter().for_each(|child| launch::let_go(cx, child));
 }
 
-/// `lets_go` as soon as its program is over, if it had given its result: one that is there for nobody is forgotten in the same unit, and
-/// then only this news still says which program it had.
-fn is_over(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey) {
-    let is_told = activity::does(cx.model, agent).is_none_or(|(is, _)| matches!(is, ActivityState::Exited(_)));
-    if is_told && cx.model.launch.get(child).is_some() {
-        launch::let_go(cx, child);
-    }
+/// It is about to run, or runs and nobody has ended it.
+fn goes_on(model: &Model, agent: AgentId) -> bool {
+    is_wanted(model, agent) || programs(model, agent).any(|child| !launch::is_ending(model, child))
 }
-
-/// It runs and hasn't been told to end, and whoever started it is gone for good.
+/// Those that go on, and whoever started them is gone for good.
 fn nobodys(model: &Model) -> impl Iterator<Item = AgentId> {
-    let all = model.sessions.children.iter().filter(|(_, its)| !its.stops).map(|(child, _)| *child);
-    all.filter(|child| activity::does(model, *child).is_some() && starter(model, *child).is_none() && runs(model, *child))
+    all(model).filter(|child| activity::does(model, *child).is_some() && starter(model, *child).is_none() && goes_on(model, *child))
 }
 /// Since when it is counted that it is at work. (While it waits for somebody, or for its quota, it isn't.)
 fn is_at_work(model: &Model, agent: AgentId) -> bool {
     let is = activity::does(model, agent).map(|(is, _)| is);
     is.is_some_and(|is| !matches!(is, ActivityState::NotStarted(_) | ActivityState::NeedsUser(_) | ActivityState::Parked(_) | ActivityState::Exited(_)))
 }
+/// **By the clock of the machine, which nobody sets and which stands still while it sleeps.** So the next core goes on with it. Of one that was
+/// at work when the machine itself ended nobody knows for how long.
 fn counts(cx: &mut Cx<'_>, agent: AgentId) {
-    let (now, is_at_work) = (cx.now(), is_at_work(cx.model, agent));
-    let sessions = &mut cx.model.sessions;
-    let since = sessions.works.get(&agent).copied();
-    if since.is_some() == is_at_work {
-        return;
+    let (now, is_at_work) = (cx.now().mono, is_at_work(cx.model, agent));
+    let boot = cx.model.engine.boot();
+    let Some(since) = row(cx.model, agent).map(|its| its.since.clone()) else { return };
+    let is_counted = since.as_ref().is_some_and(|since| since.0 == boot);
+    if is_counted != is_at_work || since.is_some() != is_at_work {
+        let new = is_at_work.then(|| (boot.to_string(), now));
+        let its = cx.model.sessions.children.change(&agent).expect("just seen");
+        its.spent = its.spent.saturating_add(since.filter(|_| is_counted).map_or(0, |(_, since)| in_ms(now.since(since))));
+        its.since = new;
     }
-    let Some(its) = sessions.children.change(&agent) else { return };
-    if let Some(since) = since {
-        (its.spent, its.since) = (its.spent.saturating_add(in_ms(now.mono.since(since))), None);
-        sessions.works.remove(&agent);
-    } else {
-        its.since = Some(now.wall);
-        sessions.works.insert(agent, now.mono);
-    }
+}
+fn at_most(model: &Model, its: &Child) -> Duration {
+    its.at_most.map_or_else(|| model.settings.subagents_work(), Duration::from_millis)
 }
 /// When its time is over, of each that is at work and that nobody has ended.
 fn times(model: &Model) -> impl Iterator<Item = (AgentId, Moment)> {
-    let usual = in_ms(model.settings.subagents_work());
-    let left = move |its: &Child| Duration::from_millis(its.at_most.unwrap_or(usual).saturating_sub(its.spent));
-    let all = model.sessions.works.iter().filter_map(|(agent, since)| Some((*agent, *since, row(model, *agent)?)));
-    all.filter(|(_, _, its)| !its.stops).map(move |(agent, since, its)| (agent, since.after(left(its))))
+    let all = model.sessions.children.iter().filter(|(agent, _)| goes_on(model, **agent));
+    all.filter_map(|(agent, its)| Some((*agent, its.since.as_ref()?.1.after(at_most(model, its).saturating_sub(Duration::from_millis(its.spent))))))
 }
 pub(super) fn next(model: &Model) -> Option<Moment> {
     times(model).map(|(_, at)| at).min()
@@ -285,10 +298,8 @@ pub(super) fn due(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
     let late: Vec<_> = times(cx.model).filter(|(_, at)| *at <= now).map(|(agent, _)| agent).collect();
     for agent in late {
-        let most = Duration::from_millis(row(cx.model, agent).and_then(|its| its.at_most).unwrap_or_else(|| in_ms(cx.model.settings.subagents_work())));
-        let minutes = most.as_secs().div_ceil(60);
-        let most = if minutes.is_multiple_of(60) { format!("{} h", minutes / 60) } else { format!("{minutes} min") };
-        ends(cx, agent, &Caller::Core {}, Some(&format!("Its time was over: {most} at work. It goes on with `agent.resume`.")));
+        let minutes = row(cx.model, agent).map_or(0, |its| at_most(cx.model, its).as_secs().div_ceil(60));
+        ends(cx, agent, &Caller::Core {}, Some(&format!("Its time was over: {minutes} min at work. It goes on with `agent.resume`.")));
     }
 }
 fn end_nobodys(cx: &mut Cx<'_>) {
@@ -299,64 +310,42 @@ fn end_nobodys(cx: &mut Cx<'_>) {
 pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
     match news {
         model::News::Launches(launch::News::Failed { child, owner: Owner::Agent(agent), why }) => never_ran(cx, *agent, *child, why),
-        model::News::Launches(launch::News::Over { child, owner: Owner::Agent(agent), .. }) if row(cx.model, *agent).is_some() && !harness::has_run(cx.model, *agent, *child) => {
-            never_ran(cx, *agent, *child, &Refusal::new(ErrorCode::ProgramFailed, "It ended before it ran."));
-        }
-        model::News::Launches(launch::News::Over { child, owner: Owner::Agent(agent), .. }) if row(cx.model, *agent).is_some() => is_over(cx, *agent, *child),
-        model::News::Activity(activity::News::Changed { agent, .. }) if row(cx.model, *agent).is_some() => {
+        model::News::Launches(launch::News::Over { owner: Owner::Agent(_), .. }) => lets_go(cx),
+        model::News::Activity(activity::News::Changed { agent, .. }) => {
             counts(cx, *agent);
-            // (all that have ended: once the first of several is forgotten, `harness` knows none of their programs any more)
-            let all: Vec<_> = cx.model.sessions.children.iter().map(|(agent, _)| *agent).collect();
-            all.into_iter().for_each(|agent| lets_go(cx, agent));
+            lets_go(cx);
         }
-        model::News::Activity(activity::News::Saw { agent, .. }) => results::comes(cx, *agent),
         model::News::Activity(activity::News::Apart(agent)) => {
             // (one that is still being looked for was for the conversation before, too)
             let waits: Vec<_> = cx.model.sessions.children.iter().filter(|(child, its)| its.its.whose == Some(*agent) && !activity::is_there(cx.model, **child)).map(|(child, _)| *child).collect();
             waits.into_iter().for_each(|child| _ = ends(cx, child, &Caller::Core {}, Some(FOR_NOBODY)));
+            agents::looks_no_more(cx, *agent);
             end_nobodys(cx);
         }
         model::News::Activity(activity::News::Gone(agent)) => {
-            if row(cx.model, *agent).is_some() {
-                results::goes(cx, *agent);
-            }
             goes(cx, *agent);
             end_nobodys(cx);
+            lets_go(cx);
         }
         _ => {}
     }
 }
 /// What the core before had. One that it never got to start goes: whoever asked for it has heard that.
 pub(super) fn begins(cx: &mut Cx<'_>) {
-    let now = cx.now().wall;
-    let all: Vec<_> = cx.model.sessions.children.iter().map(|(agent, its)| (*agent, its.since)).collect();
-    for (agent, since) in all {
-        if !activity::is_there(cx.model, agent) {
-            goes(cx, agent);
-            continue;
-        }
-        if let Some(since) = since {
-            let its = cx.model.sessions.children.change(&agent).expect("just seen");
-            let gone_by = u64::try_from(now.ms().saturating_sub(since.ms())).unwrap_or_default();
-            (its.spent, its.since) = (its.spent.saturating_add(gone_by), None);
-        }
-        counts(cx, agent);
-        lets_go(cx, agent);
-        results::comes(cx, agent);
+    let all: Vec<_> = cx.model.sessions.children.iter().map(|(agent, _)| *agent).collect();
+    for agent in all {
+        if activity::is_there(cx.model, agent) { counts(cx, agent) } else { goes(cx, agent) }
     }
+    lets_go(cx);
 }
 pub(super) fn check(model: &Model) {
     let mut firsts = std::collections::BTreeMap::<AgentId, usize>::new();
     for (agent, its) in model.sessions.children.iter() {
         assert!(tab_of(model, *agent).is_none() && its.its.agent == *agent, "{agent} is in a tab, and works for another one, too");
         assert!(activity::is_there(model, *agent) || is_starting(model, *agent), "nobody knows {agent}, and nobody starts it");
-        assert_eq!(model.sessions.works.get(agent).is_some(), is_at_work(model, *agent), "the time of {agent} is counted wrongly");
-        assert_eq!(its.since.is_some(), is_at_work(model, *agent), "the next core would count the time of {agent} wrongly");
-        if runs(model, *agent) {
-            *firsts.entry(first_starter(model, *agent)).or_default() += 1;
-        }
+        assert_eq!(its.since.is_some(), is_at_work(model, *agent), "the time of {agent} is counted wrongly");
     }
+    all(model).filter(|agent| runs(model, *agent)).for_each(|agent| *firsts.entry(first_starter(model, agent)).or_default() += 1);
     assert!(firsts.values().all(|many| *many <= CHILDREN_MAX), "too many work at once: {firsts:?}");
     assert_eq!(nobodys(model).collect::<Vec<_>>(), [], "these run on for nobody");
-    assert!(model.sessions.works.iter().all(|(agent, _)| row(model, *agent).is_some()), "the time of nobody is counted");
 }

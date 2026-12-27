@@ -35,6 +35,10 @@ pub(super) fn shortened(all: &str, chars: usize, more: &str) -> Text {
     let text = if first.len() == all.len() { all.into() } else { format!("{first}…\n(This is only the beginning: {more}.)") };
     Text::new(text).expect("it is hardly longer than what it was made of, and that was one")
 }
+/// The same in so many bytes.
+pub(super) fn begins_in(all: &str, bytes: usize, more: &str) -> Text {
+    shortened(all, count(all.chars(), bytes - 200), more)
+}
 /// How it begins and how it ends, if it is longer than that, and that something is left out.
 pub(super) fn both_ends(text: &str, most: usize) -> Text {
     let is_whole = count(text.chars(), most) == text.chars().count();

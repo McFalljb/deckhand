@@ -30,7 +30,6 @@ mod close;
 mod membership;
 mod panes;
 mod repair;
-mod results;
 mod sight;
 mod start;
 mod tree;
@@ -40,7 +39,6 @@ pub(crate) mod proofs;
 
 pub use again::Later;
 pub use agents::Its;
-pub use children::Child;
 pub use close::{Closes, InTabs};
 pub use membership::{Change, Front, Layout, Side, To, begin, change};
 pub use panes::panes;
@@ -100,11 +98,7 @@ state! {
         /// What an agent is to do first, and couldn't be given with its start.
         first: Kept<AgentId, Text> = "agents_first",
         /// Those that an agent started for a result.
-        children: Kept<AgentId, Child> = "agent_children",
-        /// Since when each of them is at work, if it is.
-        works: Live<AgentId, Moment>,
-        /// This core has looked for results that nobody has any more.
-        swept: Live<(), ()>,
+        children: Kept<AgentId, children::Child> = "agent_children",
     }
 }
 #[derive(Debug, Clone)]
@@ -193,9 +187,9 @@ impl Sessions {
     pub fn tab(&self, tab: TabId) -> Result<&Tab, Refusal> {
         self.tabs.get(&tab).filter(|tab| self.sessions.get(&tab.session).is_some()).ok_or_else(|| no_tab(tab))
     }
-    /// Whether this agent works for the one that started it.
+    /// Whether this agent works for the one that started it, also if this core can't read what is known of that.
     pub fn has_child(&self, agent: AgentId) -> bool {
-        self.children.get(&agent).is_some()
+        self.children.find(&agent).is_some()
     }
     /// The session that has this pane.
     pub fn with_pane(&self, pane: PaneId) -> Result<SessionId, Refusal> {

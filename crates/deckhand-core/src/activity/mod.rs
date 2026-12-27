@@ -23,13 +23,13 @@
 
 mod agents;
 mod asks;
-mod children;
 mod fits;
 mod news;
 mod notices;
 #[cfg(test)]
 pub(crate) mod proofs;
 mod report;
+mod results;
 mod shown;
 mod wait;
 mod watch;
@@ -44,7 +44,7 @@ use deckhand_protocol::{
 };
 
 pub use agents::{
-    Account, Known, New, Title, again, answered, asked, began, comes, does, does_behind, ended, forgotten, is_linked, is_there, known, mute, prompted, stops, taken_over, warned, was_read,
+    Account, Known, New, Title, again, answered, asked, began, comes, does, does_behind, ended, forgotten, is_at, is_linked, is_there, known, mute, never_ran, prompted, stops, taken_over, warned, was_read,
 };
 pub use asks::in_confirmations;
 pub use news::{Voice, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
@@ -52,11 +52,9 @@ pub use news::{Voice, seen as news_seen, takes, tell, was_shown, wasnt_shown, wi
 pub(crate) use notices::proofs::the_bell_holds_so_many_and_takes_one_post_in_so_long;
 pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
 pub use report::{AtItsStart, flags_are_the_users, saw};
-pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, is_tab_shown, no_such_agent, target};
+pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, is_tab_shown, is_taken_over, no_such_agent, runs_on, starter, target};
 pub use wait::{Answer, Answered};
 pub use watch::{Tab, Tabs, tab_changed, tab_went};
-
-pub use children::{again_anew, is_taken_over, long_result, runs_on, starter, stops_since};
 
 use crate::{
     engine::{Cx, Now, command::stubs, links},
@@ -76,6 +74,8 @@ state! {
         children: Live<AgentId, std::collections::BTreeSet<AgentId>>,
         /// What it was started for, once it is there.
         results: Kept<AgentId, agents::Said> = "agent_results",
+        /// Who has files of results.
+        files: Kept<AgentId, ()> = "agent_files",
         /// What each agent is to be told, by its number, and how far that is. The last that it was shown stay for a while.
         news: Kept<(AgentId, Count), Piece> = "agent_news",
         told: Kept<AgentId, news::Numbers> = "agent_told",
@@ -116,6 +116,7 @@ pub enum News {
 impl Domain for Activity {
     fn start(cx: &mut Cx<'_>) {
         agents::start(cx);
+        results::start(cx);
         news::start(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {

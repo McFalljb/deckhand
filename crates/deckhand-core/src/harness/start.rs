@@ -294,7 +294,7 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
     activity::known(cx, agent, |its| title = title.take().or(its.title.clone()));
     let known = Known { tab: wish.tab(), session: wish.session, placement: wish.placement, account: account.clone(), folder: Some(wish.folder.clone()), title, result_file: None };
     if activity::does(cx.model, agent).is_some() {
-        if wish.anew { activity::again_anew(cx, agent, known) } else { activity::again(cx, agent, known) }
+        activity::again(cx, agent, known, wish.anew);
     } else {
         let role = policy::rights_of(cx.model, &agent).expect("they have just begun").role;
         let parent = if let StartedBy::Agent { agent, .. } = wish.by { Some(agent) } else { None };
@@ -334,7 +334,7 @@ pub fn restarts(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Option<ChildK
     let Planned { plan, asked, .. } = plan(&cx.see(), wish, saw, &fresh)?;
     launch::could(cx, plan)?;
     if let Some(child) = asked.others.own {
-        activity::stops(cx, wish.agent, cx.caller.clone());
+        activity::stops(cx, wish.agent, cx.caller.clone(), None);
         launch::end(cx, child);
     }
     Ok(asked.others.own)

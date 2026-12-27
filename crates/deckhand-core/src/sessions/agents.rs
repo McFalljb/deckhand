@@ -105,7 +105,8 @@ pub(super) fn tab_of(model: &Model, agent: AgentId) -> Option<TabId> {
 }
 /// It is started here, and nowhere else.
 pub(super) fn is_ours(model: &Model, agent: AgentId) -> Result<(), Refusal> {
-    its_of(model, agent).map(drop).ok_or_else(|| Refusal::new(ErrorCode::Unsupported, "It isn't in a tab, so whoever started it has to do that."))
+    let is_ours = tab_of(model, agent).is_some() || model.sessions.has_child(agent);
+    if is_ours { Ok(()) } else { Err(Refusal::new(ErrorCode::Unsupported, "Nobody started it here, so it is only shown.")) }
 }
 
 // ---- the commands
@@ -184,20 +185,21 @@ fn whereto(it: &AgentStart, cx: &Cx<'_>) -> Result<Where, Refusal> {
     };
     at?.within(cx, it.folder.as_ref())
 }
-fn whose(cx: &Cx<'_>) -> Option<AgentId> {
+pub(super) fn whose(cx: &Cx<'_>) -> Option<AgentId> {
     if let Caller::Agent { agent, .. } = cx.caller { Some(*agent) } else { None }
 }
 /// The one that whoever asks calls so, if they are shown it. (One that they have just had start is theirs before anybody is.) One that works
-/// for them is it also once it has ended, as long as it could go on.
+/// for them is it also once it has ended, as long as it could go on. (One of the conversation before isn't theirs any more.)
 fn there(it: &AgentStart, cx: &Cx<'_>) -> Option<AgentStarted> {
     let sessions = &cx.model.sessions;
     let is_theirs = |its: &&Its| {
         let is_shown = || activity::is_shown(&cx.see(), its.agent) || !activity::is_there(cx.model, its.agent);
         it.key.is_some() && its.key == it.key && its.whose == whose(cx) && is_shown()
     };
+    let works_for_them = |its: &&Its| whose(cx).is_some() && children::starter(cx.model, its.agent) == whose(cx);
     let runs = |its: &&Its| is_at_it(cx.model, its.agent).is_err();
-    let children = || sessions.children.iter().map(|(_, child)| &child.its).filter(is_theirs);
-    let found = sessions.tabs.iter().filter_map(|(_, tab)| tab.agent.as_ref()).filter(is_theirs).chain(children()).find(runs);
+    let children = || sessions.children.iter().map(|(_, child)| &child.its).filter(is_theirs).filter(works_for_them);
+    let found = sessions.tabs.iter().filter_map(|(_, tab)| tab.agent.as_ref()).filter(is_theirs).find(runs).or_else(|| children().find(|its| children::runs(cx.model, its.agent)));
     let ended = || children().find(|its| harness::started(cx.model, its.agent).is_some());
     Some(is_there(cx, found.or_else(ended)?.agent, found.is_some()))
 }
@@ -226,12 +228,16 @@ impl Work for LooksIn {
 }
 /// It works where the name really leads, and that is what is written down: whoever has it go on doesn't follow the name again.
 #[derive(Debug, Clone, PartialEq)]
-struct InFolder(AgentStart);
+struct InFolder {
+    it: AgentStart,
+    /// For whom it is to work.
+    works_for: Option<AgentId>,
+}
 impl Step for InFolder {
     type Came = Place;
     type Reply = AgentStarted;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Place, Refusal>) -> Outcome<AgentStarted> {
-        let (Self(it), folder) = (self, came?);
+        let (Self { it, .. }, folder) = (self, came?);
         if let Some(it) = there(&it, cx) {
             return Ok(it.into());
         }
@@ -240,6 +246,10 @@ impl Step for InFolder {
         at.open.folder = folder;
         begins(it, at, cx)
     }
+}
+/// Another conversation runs in this one: whom it wanted for the one before nobody looks for any more.
+pub(super) fn looks_no_more(cx: &mut Cx<'_>, starter: AgentId) {
+    cx.end_with(&cancelled(), |step: &InFolder| step.works_for == Some(starter));
 }
 /// Its tab, if it is to have one, and its program.
 fn begins(it: AgentStart, at: Where, cx: &mut Cx<'_>) -> Outcome<AgentStarted> {
@@ -284,7 +294,8 @@ impl Handle for AgentStart {
         let at = whereto(&self, cx)?;
         let Some(folder) = &at.named else { return begins(self, at, cx) };
         let within = workspace::bounds(cx.model, cx.caller, folder, For::List)?;
-        cx.wait(on::work(LooksIn { within, is_here: matches!(cx.caller, Caller::UserHere {}) }), InFolder(self))
+        let works_for = whose(cx).filter(|_| !at.beside);
+        cx.wait(on::work(LooksIn { within, is_here: matches!(cx.caller, Caller::UserHere {}) }), InFolder { it: self, works_for })
     }
 }
 
@@ -298,11 +309,11 @@ fn which(it: &AgentResume, cx: &Cx<'_>) -> Result<AgentId, Refusal> {
     let is_in_it = |agent: &AgentId| harness::started(cx.model, *agent).is_some_and(|its| its.conversation.as_ref() == Some(&it.conversation)) && activity::is_shown(&cx.see(), *agent);
     let in_tabs = cx.model.sessions.tabs.iter().filter_map(|(_, tab)| Some(tab.agent.as_ref()?.agent));
     let none = || Refusal::new(ErrorCode::Unsupported, "No agent here has this conversation, and this Deckhand can't look for it on the disk yet.");
-    in_tabs.chain(cx.model.sessions.children.iter().map(|(agent, _)| *agent)).find(is_in_it).ok_or_else(none)
+    in_tabs.chain(children::all(cx.model)).find(is_in_it).ok_or_else(none)
 }
 fn start_of(it: &AgentResume, cx: &Cx<'_>) -> Result<Start, Refusal> {
     let (agent, anew) = (which(it, cx)?, it.anew == Some(true));
-    if anew && cx.model.sessions.children.get(&agent).is_none() {
+    if anew && !cx.model.sessions.has_child(agent) {
         return Err(Refusal::new(ErrorCode::Unsupported, "Only an agent that another one started for a result begins anew. Start another one."));
     }
     Ok(Start { prompt: it.prompt.clone(), model: it.model.clone(), size: it.size, anew, ..Start::on(cx, agent) })
@@ -313,11 +324,14 @@ impl Handle for AgentResume {
         if tab_of(cx.model, agent).is_some_and(|tab| is_atlas(cx.model, tab)) && !cx.caller.is_user() {
             return Err(Refusal::new(ErrorCode::UserOnly, "Only the user has Atlas go on."));
         }
-        if self.prompt.is_some() {
+        children::is_theirs(cx, agent)?;
+        // (one that works for a result is told to go on, also if nobody says with which words)
+        let tells = self.prompt.is_some() || cx.model.sessions.has_child(agent);
+        if tells {
             may_tell(cx.model, cx.caller, agent)?;
         }
         // (it opens no tab)
-        Ok(Target { harmless: self.prompt.is_none(), ..activity::goes_on(&cx.see(), agent, false) })
+        Ok(Target { harmless: !tells, ..activity::goes_on(&cx.see(), agent, false) })
     }
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
         harness::warns(cx.model, &start_of(self, cx).ok()?.wish(cx).ok()?)
@@ -354,9 +368,11 @@ pub(super) fn loses(cx: &Cx<'_>, agent: AgentId) -> Option<Warning> {
     Some(Warning::new(&(agent, child), format!("{title} {words}")))
 }
 /// As with `tab.close`: whoever runs in a session leaves what stands beside them there to the user, and Atlas everybody does. `is_own`:
-/// they started it.
-pub(super) fn is_theirs_to_end(cx: &Cx<'_>, tab: Option<TabId>, is_own: bool) -> Result<(), Refusal> {
+/// they started it. (One without a tab is its starter's: `children::is_theirs`.)
+pub(super) fn is_theirs_to_end(cx: &Cx<'_>, agent: AgentId, is_own: bool) -> Result<(), Refusal> {
+    let tab = tab_of(cx.model, agent);
     cx.not_itself(tab, None)?;
+    children::is_theirs(cx, agent)?;
     let is_beside = tab.and_then(|tab| Some(cx.model.sessions.tab(tab).ok()?.session)).is_some_and(|session| own_session(cx) == Some(session));
     if !cx.caller.is_user() && (is_beside && !is_own || tab.is_some_and(|tab| is_atlas(cx.model, tab))) {
         return Err(Refusal::new(ErrorCode::UserOnly, "Only the user does that with this one."));
@@ -370,7 +386,7 @@ impl Handle for AgentStop {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let agent = find(cx, self.agent)?;
         let target = activity::target(&cx.see(), agent);
-        is_theirs_to_end(cx, tab_of(cx.model, agent), is_own(&target)).map(|()| target)
+        is_theirs_to_end(cx, agent, is_own(&target)).map(|()| target)
     }
     /// (Whoever started it knows what they end.)
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
@@ -387,26 +403,23 @@ impl Handle for AgentStop {
         if ends(cx, agent, &by, None) { Ok(Done {}.into()) } else { Err(Refusal::new(ErrorCode::AlreadyDone, "It has ended already.")) }
     }
 }
-/// **Ends an agent, and all that it started for a result with it,** whether they run or are about to. `why`: if it isn't just that `by` wanted
-/// it. Whether there was anything to end.
+/// **Ends an agent, and all that works for it,** whether they run or are about to. `why`: if it isn't just that `by` wanted it. Whether there was
+/// anything to end.
 pub(super) fn ends(cx: &mut Cx<'_>, agent: AgentId, by: &Caller, why: Option<&str>) -> bool {
-    let (was_starting, own) = (is_starting(cx.model, agent), children::of(cx.model, agent));
-    drops(cx, agent, &cancelled());
-    cx.model.sessions.first.remove(&agent);
-    let all: Vec<_> = children::programs(cx.model, agent).collect();
-    if let Some(its) = cx.model.sessions.children.change(&agent).filter(|_| !all.is_empty()) {
-        its.stops = true;
+    let below = children::of(cx.model, agent).into_iter().map(|child| (child, Some(children::STARTER_STOPPED)));
+    let all: Vec<_> = [(agent, why)].into_iter().chain(below).collect();
+    let is_there = children::runs(cx.model, agent) || all.len() > 1;
+    for (agent, why) in all {
+        let (was_starting, programs): (_, Vec<_>) = (is_starting(cx.model, agent), children::programs(cx.model, agent).collect());
+        drops(cx, agent, &cancelled());
+        cx.model.sessions.first.remove(&agent);
+        if !programs.is_empty() {
+            activity::stops(cx, agent, by.clone(), why.map(Line::cleaned));
+        } else if was_starting {
+            fell(cx, agent, &cancelled());
+        }
+        programs.into_iter().for_each(|child| launch::end(cx, child));
     }
-    match why {
-        Some(why) => activity::stops_since(cx, agent, by.clone(), Line::cleaned(why)),
-        None => activity::stops(cx, agent, by.clone()),
-    }
-    let is_there = was_starting || !all.is_empty() || !own.is_empty();
-    if all.is_empty() && was_starting {
-        fell(cx, agent, &cancelled());
-    }
-    all.into_iter().for_each(|child| launch::end(cx, child));
-    own.into_iter().for_each(|child| _ = ends(cx, child, by, Some(children::STARTER_STOPPED)));
     is_there
 }
 

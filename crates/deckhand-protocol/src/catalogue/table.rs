@@ -387,7 +387,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         // Agents
         AgentStart => gets!(Changes [
             HARNESS,
-            may("prompt", Long, "what it is to do, with all it has to know", "it waits for a message").placed(),
+            may("prompt", Long, "what it is to do, with all it has to know. A `child` has to have one", "one in a tab waits for a message").placed(),
             must("place", Text, "`child`: yours, beside your work. `tab`: a tab of its own. `session`: a session of its own").into("place.kind").usually("child"),
             may("reason", Line, "why the user should see a tab", "a `tab` is refused").into("place.reason").with(&[("place", "tab")]),
             SESSION.about("the session it opens in").into("place.session").may("your own session").with(&[("place", "tab")]),

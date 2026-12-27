@@ -108,7 +108,7 @@ fn nobody_gets_more_of_an_agent_than_they_may_see() {
             team.ends(3, Some(Exit::Code(1)));
             // 8 is of the first account, and 4 ends it.
             team.starts(8, on(child_of(4, 8, false), "work"));
-            team.desk.does(|cx| stops(cx, agent(8), Caller::Agent { agent: agent(4), role: AgentRole::TabAgent }));
+            team.desk.does(|cx| stops(cx, agent(8), Caller::Agent { agent: agent(4), role: AgentRole::TabAgent }, None));
             team.ends(8, Some(Exit::Signal(15)));
         },
         &|team| {

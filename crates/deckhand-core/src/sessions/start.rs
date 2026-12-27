@@ -84,30 +84,9 @@ impl fmt::Debug for Start {
 
 /// A wish for an agent that says nothing more. Its place and its size `Start::wish` adds.
 pub(super) fn plain(owner: Owner, agent: AgentId, harness: HarnessId, by: StartedBy, (folder, project): (Place, Option<ProjectId>)) -> Wish {
-    let (session, title, prompt, size, warned, tools) = Default::default();
-    let (placement, chosen, picked) = (Placement::Host, Chosen::default(), None);
-    Wish {
-        agent,
-        owner,
-        session,
-        harness,
-        by,
-        by_hand: false,
-        gives_flags: false,
-        unwatched: false,
-        warned,
-        project,
-        folder,
-        placement,
-        title,
-        talk: Talk::New,
-        anew: false,
-        chosen,
-        picked,
-        prompt,
-        tools,
-        size,
-    }
+    let (session, title, chosen, picked, prompt, size, warned, tools, by_hand, gives_flags, unwatched, anew) = Default::default();
+    let (placement, talk) = (Placement::Host, Talk::New);
+    Wish { agent, owner, session, harness, by, by_hand, gives_flags, unwatched, warned, project, folder, placement, title, talk, anew, chosen, picked, prompt, tools, size }
 }
 /// **A prompt for an agent that goes on is a message to it,** from everybody but the user. So whatever refuses that refuses this: that
 /// the user muted it, that it is Atlas on Strict, or that a plugin wasn't approved for it. (What the user is asked, the row of
@@ -166,7 +145,7 @@ impl Start {
     }
     /// The request waits until it runs. Its program is looked for, if nothing speaks against it already.
     pub fn for_them(self, cx: &mut Cx<'_>) -> Outcome<AgentStarted> {
-        children::has_room(cx.model, self.agent)?;
+        children::has_room(cx, self.agent)?;
         let looks = harness::looks(cx, &self.agreed(cx)?)?;
         cx.model.sessions.going.insert(self.agent, self.no);
         match cx.link().zip(self.tab).filter(|_| self.size == Some(StartSize::NotLaidOut)) {
@@ -256,9 +235,11 @@ pub(super) fn fell(cx: &mut Cx<'_>, agent: AgentId, why: &Refusal) {
 }
 /// From the first moment of its tab until its program runs, and from the end of its last one until the next.
 pub(super) fn is_starting(model: &Model, agent: AgentId) -> bool {
-    let sessions = &model.sessions;
-    let begins = harness::begins(model, agent).is_some_and(|child| launch::may_run(model, child) == MayRun::Yes);
-    begins || sessions.going.get(&agent).is_some() || sessions.later.get(&agent).is_some_and(Later::is_between)
+    is_wanted(model, agent) || harness::begins(model, agent).is_some_and(|child| launch::may_run(model, child) == MayRun::Yes)
+}
+/// The same, and no holder was told to start it yet.
+pub(super) fn is_wanted(model: &Model, agent: AgentId) -> bool {
+    model.sessions.going.get(&agent).is_some() || model.sessions.later.get(&agent).is_some_and(Later::is_between)
 }
 /// Its program can run, or is on its way.
 pub(super) fn is_at_it(model: &Model, agent: AgentId) -> Result<(), Refusal> {
@@ -399,6 +380,8 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
                 runs(cx, *tab, *child);
             }
         }
+        // (it may have run, or run still. Whoever started it hears that as an end: `children`)
+        model::News::Launches(launch::News::Over { child, owner: Owner::Agent(_), .. }) => cx.end(&Ok(()), |step: &Began| step.child == *child),
         model::News::Launches(launch::News::Failed { child, owner: Owner::Tab(tab), why }) => never_ran(cx, *tab, *child, why),
         model::News::Launches(launch::News::Over { child, owner: Owner::Tab(tab), exit }) => {
             if its(cx.model, *tab).is_some_and(|its| !harness::has_run(cx.model, its.agent, *child)) {

@@ -113,6 +113,8 @@ limits! {
     CHILDREN_MAX: usize = 16, Workers Refuse;
     /// Agents that ended and have no tab, for each agent that started some: it can go on with those.
     ENDED_AGENTS_KEPT_MAX: usize = 32, Wire DropOldest;
+    /// What `agent.status` gives of a result, in bytes. All of a longer one is in the file that it names.
+    RESULT_BYTES_MAX: usize = 256 << 10, Wire DropOldest;
     /// Documents that are saved and that nobody has open any more, with their history, in bytes. They are kept for a client that
     /// can still come back. One with text that isn't saved is never touched, and doesn't count.
     DOCS_LEFT_BYTES_MAX: usize = 64 << 20, Wire DropOldest;

@@ -266,7 +266,7 @@ impl Activity {
         let key = ChildKey::new(2 + dice.below(1_000)).expect("a key");
         run.does(|cx| {
             activity::ended(cx, agent());
-            activity::again(cx, agent(), known());
+            activity::again(cx, agent(), known(), false);
             activity::began(cx, agent(), key);
         });
         Some(())

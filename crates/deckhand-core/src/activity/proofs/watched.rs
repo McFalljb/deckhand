@@ -550,7 +550,7 @@ fn a_visible_child_does_not_name_a_hidden_agent_that_stopped_it() {
     let see = See { model: team.desk.model(), who: &parent, client: None };
     assert!(is_shown(&see, agent(2)));
     assert!(!is_shown(&see, agent(3)));
-    team.desk.does(|cx| stops(cx, agent(2), Caller::Agent { agent: agent(3), role: AgentRole::TabAgent }));
+    team.desk.does(|cx| stops(cx, agent(2), Caller::Agent { agent: agent(3), role: AgentRole::TabAgent }, None));
     team.ends(2, Some(Exit::Signal(15)));
     let reply = team.asks(1, wait(json!([]))).unwrap();
     let encoded = serde_json::to_string(&reply).unwrap();

@@ -139,7 +139,7 @@ impl Team {
     fn goes_on(&mut self, n: u64) {
         self.desk.does(|cx| {
             let known = cx.model.activity.agents.get(&agent(n)).unwrap().known.clone();
-            again(cx, agent(n), known);
+            again(cx, agent(n), known, false);
         });
     }
     /// Whoever reads what `child` prints says what it saw there.
@@ -638,11 +638,11 @@ fn how_a_program_ended_is_known_and_who_ended_it() {
     }
     team.ends(1, None);
     team.ends(2, Some(Exit::Code(3)));
-    team.desk.does(|cx| stops(cx, agent(3), user()));
+    team.desk.does(|cx| stops(cx, agent(3), user(), None));
     assert_eq!(team.state(3), "working", "it hasn't ended yet");
     team.ends(3, Some(Exit::Signal(15)));
     team.desk.does(|cx| {
-        stops(cx, agent(4), user());
+        stops(cx, agent(4), user(), None);
         ended(cx, agent(4));
     });
     let why = Refusal::new(ErrorCode::NotInstalled, "There is no pi in /home/ada/bin.");

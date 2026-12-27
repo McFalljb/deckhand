@@ -29,7 +29,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    agents::{self, is_ours, is_theirs_to_end, its_of, tab_of},
+    agents::{self, is_ours, is_theirs_to_end, its_of},
     start::{Start, can_start, cancelled, drops, is_starting},
 };
 use crate::{
@@ -229,7 +229,7 @@ pub(super) fn begins(cx: &mut Cx<'_>) {
 }
 /// Nothing waits for an agent that has ended, but its next program. (One that was just being looked for comes all the same.)
 fn sweeps(cx: &mut Cx<'_>) {
-    let over = |(agent, row): (&AgentId, &Later)| (its_of(cx.model, *agent).is_none() || !row.is_between() && !still_runs(cx.model, *agent)).then_some(*agent);
+    let over = |(agent, row): (&AgentId, &Later)| (is_ours(cx.model, *agent).is_err() || !row.is_between() && !still_runs(cx.model, *agent)).then_some(*agent);
     let all: Vec<_> = cx.model.sessions.later.iter().filter_map(over).collect();
     for agent in all {
         let sessions = &mut cx.model.sessions;
@@ -265,7 +265,7 @@ fn meant(cx: &Cx<'_>, which: &AgentSet) -> Result<Vec<AgentId>, Refusal> {
         AgentSet::One(it) => {
             let agent = agents::find(cx, it.agent)?;
             is_ours(cx.model, agent)?;
-            is_theirs_to_end(cx, tab_of(cx.model, agent), false)?;
+            is_theirs_to_end(cx, agent, false)?;
             runs(cx.model, agent)?;
             return Ok(vec![agent]);
         }
@@ -277,8 +277,8 @@ fn meant(cx: &Cx<'_>, which: &AgentSet) -> Result<Vec<AgentId>, Refusal> {
         let needs = offer.is_none_or(|offer| harness::needs(cx.model, agent, offer).is_some());
         is_its && needs && runs(cx.model, agent).is_ok() && activity::is_shown(&cx.see(), agent)
     };
-    let agents = cx.model.sessions.tabs.iter().filter_map(|(tab, row)| Some((*tab, row.agent.as_ref()?.agent)));
-    let all: Vec<_> = agents.filter(|(tab, agent)| is_theirs_to_end(cx, Some(*tab), false).is_ok() && is_meant(*agent)).map(|(_, agent)| agent).collect();
+    let agents = cx.model.sessions.tabs.iter().filter_map(|(_, row)| Some(row.agent.as_ref()?.agent));
+    let all: Vec<_> = agents.filter(|agent| is_theirs_to_end(cx, *agent, false).is_ok() && is_meant(*agent)).collect();
     if all.is_empty() { Err(Refusal::new(ErrorCode::NotFound, format!("No agent of {harness} {does}."))) } else { Ok(all) }
 }
 fn runs(model: &Model, agent: AgentId) -> Result<(), Refusal> {

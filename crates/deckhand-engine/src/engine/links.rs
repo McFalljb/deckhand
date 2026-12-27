@@ -267,12 +267,25 @@ pub(super) fn no_window() -> Refusal {
     Refusal::new(ErrorCode::NoWindow, "Deckhand's window isn't open.")
 }
 
-/// Whether what an earlier run of the core did for `by` is this caller's: a machine speaks for its agents.
+/// Whether what an earlier run of the core did for `by` is this caller's: a machine speaks for its agents and plugin calls.
 fn is_theirs(caller: &Caller, by: &Caller) -> bool {
-    caller == by || matches!((caller, by), (Caller::UserElsewhere { machine }, Caller::Agent { agent, .. }) if agent.machine == Some(*machine))
+    match (caller, by) {
+        (Caller::UserElsewhere { machine }, Caller::Agent { agent, .. }) => agent.machine == Some(*machine),
+        (Caller::UserElsewhere { machine }, Caller::Plugin { plugin }) => plugin.machine == Some(*machine),
+        _ => caller == by,
+    }
 }
 
 impl Core {
+    /// The plugin executes here, but its request belongs to the authenticated machine's run.
+    pub(super) fn scope_plugin(&self, client: u64, by: &mut Caller) {
+        if let Caller::Plugin { plugin } = by
+            && let Some(Caller::UserElsewhere { machine }) = self.clients.0.get(&client).map(|it| &it.of.caller)
+        {
+            plugin.machine = Some(*machine);
+        }
+    }
+
     pub(super) fn opened(&mut self, link: LinkId, peer: Peer) -> Ran {
         if self.model.engine.links.len() >= LINKS_MAX {
             self.cut(link, Refusal::new(ErrorCode::TooManyLinks, "Too many clients are connected to Deckhand."));

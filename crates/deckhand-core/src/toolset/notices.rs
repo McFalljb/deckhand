@@ -41,6 +41,10 @@ const AT_ONCE: usize = 20;
 pub fn shows<'a>(see: See<'a>, own: Option<SessionId>, about: Reach) -> impl Fn(&NoticeRow) -> bool + 'a {
     let near = Near::new(see, own);
     move |it| {
+        // A ring names its machine in the caller, not in any of the row's scoped ids.
+        if matches!(it.by, Some(Caller::UserElsewhere { .. })) && !may_look(&see, Reach::PairedMachines) {
+            return false;
+        }
         let is_there = |agent| !matches!(policy::stands(see.model, agent), Err(None));
         let is_listed = |project: ProjectId| is_on_another_machine(project) || near.projects().0.contains_key(&project);
         let is_near = || {

@@ -192,6 +192,7 @@ impl Domain for Machines {
         if let Some(engine::links::News::Came(link)) = news.of() {
             let from = cx.model.engine.links().find(|(id, _)| *id == link).and_then(|(_, it)| it.caller.clone());
             if let Some(Caller::UserElsewhere { machine }) = from {
+                envelope::withdraw(cx, machine);
                 let old: Vec<_> = cx.model.engine.links().filter_map(|(id, it)| (*id != *link && it.caller == Some(Caller::UserElsewhere { machine })).then_some(*id)).collect();
                 for id in old {
                     cx.end_link(id, Refusal::new(ErrorCode::AlreadyExists, "A newer machine link took over."));
@@ -205,7 +206,12 @@ impl Domain for Machines {
             mirror::clear(cx, sessions::Viewer::Client(*client));
         }
         if news.of::<policy::News>().is_some() || matches!(news.of(), Some(crate::activity::News::Gone(_))) {
-            let online: Vec<_> = cx.model[Machines].links.iter().filter_map(|(peer, link)| Some((*peer, link.current_gen()?))).collect();
+            let online: Vec<_> = cx.model[Machines]
+                .links
+                .iter()
+                .filter(|(_, link)| matches!(link.state, MachineState::Online | MachineState::Stale))
+                .filter_map(|(peer, link)| Some((*peer, link.current_gen()?)))
+                .collect();
             for (peer, generation) in online {
                 if let Some((_, messages)) = cx.model[Machines].pending_effects.change(&peer).and_then(|batch| batch.send.as_mut()) {
                     messages.retain(|msg| !matches!(msg, ClientMessage::Visitor(_)));
@@ -393,6 +399,7 @@ pub fn take_pending_effects(cx: &mut Cx<'_>, machine: MachineId) -> Vec<LinkEffe
             messages.clear();
         }
         messages.retain(|msg| pass_on::leaving(cx, machine, msg));
+        envelope::prune(cx, machine, messages);
     }
     batch.to_vec(machine)
 }
@@ -805,7 +812,9 @@ pub fn on_core_message(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, m
     let enabled = cx.model[Machines].is_enabled() && cx.model[Machines].records.get(&machine).is_some_and(|r| r.enabled);
     let mut effects = cx.model[Machines].links.change(&machine).expect("checked").on_core_message(conn_gen, msg, encoded_bytes, now.mono, now.wall, enabled)?;
     if effects.core_info.is_some() {
-        effects.send.splice(0..0, envelope::updates(cx.model, machine));
+        let updates = envelope::updates(cx.model, machine);
+        envelope::prune(cx, machine, &updates);
+        effects.send.splice(0..0, updates);
     }
     if let Some(info) = &effects.core_info
         && let Some(rec) = cx.model[Machines].records.change(&machine)
@@ -1043,10 +1052,7 @@ impl Handle<Machines> for MachineRemove {
         mirror::remove(cx, self.machine);
         cx.model[Machines].alerts.remove(&self.machine);
         cx.model[Machines].visited.remove_each(|(machine, _), _| *machine == self.machine);
-        let visitors = cx.model[Machines].visitors.remove_each(|id, _| id.machine == Some(self.machine));
-        for id in visitors {
-            policy::visits(cx, &id, None);
-        }
+        envelope::withdraw(cx, self.machine);
         // Only remove takes the frozen mirror picture, held results, pending effects, and live link away.
         cx.model[Machines].links.remove(&self.machine);
         cx.model[Machines].pending_effects.remove(&self.machine);

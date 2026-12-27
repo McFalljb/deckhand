@@ -4,6 +4,7 @@
 //! browsers, other machines, or remote agents (`See::here`).
 
 use deckhand_protocol::{
+    caller::Caller,
     text::{HarnessId, Line},
     view::{MachineRow, MachineStart, MachineState, SettingsView, StartRow, StartState, StartView, WorkspacesView},
 };
@@ -20,6 +21,9 @@ use crate::views::See;
 /// `workspace::in_workspaces` fills in `recent` (and docks/recipes) afterwards.
 pub fn workspaces(see: &See<'_>) -> Option<WorkspacesView> {
     let here = local_row(see);
+    if matches!(see.who, Caller::UserElsewhere { .. }) {
+        return Some(WorkspacesView { here, machines: vec![], order: vec![], recent: vec![], docks: vec![], recipes: vec![] });
+    }
     let state = &see.model[Machines];
     let enabled = state.is_enabled();
 

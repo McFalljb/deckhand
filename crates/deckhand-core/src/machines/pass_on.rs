@@ -75,7 +75,7 @@ pub(super) fn warning(model: &Model, machine: MachineId, command: &Command) -> O
 
 pub fn about(_: &Model, _: MachineId, command: &Command) -> Target {
     let is = match command {
-        Command::AgentStart(start) => Is::NewAgent { beside: matches!(start.place, deckhand_protocol::command::agents::AgentPlace::Tab(_)), started: false, other_account: false },
+        Command::AgentStart(start) => Is::NewAgent { beside: !matches!(start.place, deckhand_protocol::command::agents::AgentPlace::Child(_)), started: false, other_account: false },
         Command::ProjectAdd(_) | Command::ProjectSelect(_) | Command::SessionFocus(_) => Is::Thing { started: false, taken_over: false },
         _ => engine::command::unknown(command.name()),
     };

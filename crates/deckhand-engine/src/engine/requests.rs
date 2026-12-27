@@ -243,9 +243,13 @@ impl Core {
     pub(super) fn known(&self, asked: &Asked) -> Known {
         let own = &self.model.engine;
         let (live, record) = (self.life.get(asked.id).map(|it| &it.whole.asked), own.requests.get(&asked.id));
+        let mut by = asked.caller.clone();
+        if live.is_none() && record.is_some() {
+            self.scope_plugin(asked.id.client, &mut by);
+        }
         let first = live.map(|it| (&it.caller, it.command.name())).or_else(|| record.map(|record| (&record.by, record.command)));
         match first {
-            Some(first) if first != (&asked.caller, asked.command.name()) => Known::Over(Refusal::new(ErrorCode::RequestReused, "Another request had this id.").into()),
+            Some(first) if first != (&by, asked.command.name()) => Known::Over(Refusal::new(ErrorCode::RequestReused, "Another request had this id.").into()),
             Some(_) => record.filter(|_| live.is_none()).map_or(Known::Waits, |record| Known::Over(record.told_to(&self.model, &asked.caller).again())),
             None if own.never_ran(asked.id) => Known::Not,
             None => Known::Over(nobody_knows("It was sent before, and nobody can tell whether it was done.").into()),
@@ -264,7 +268,8 @@ impl Core {
             let is_known = request.part.is_some() && (matches!(answer, Final::Ok(_)) || self.model.engine.requests.get(&id).is_some());
             (!is_known).then(|| (id, Record::over(&request.whole.asked, answer, true)))
         });
-        for (id, record) in own.into_iter().chain(others).collect::<Vec<_>>() {
+        for (id, mut record) in own.into_iter().chain(others).collect::<Vec<_>>() {
+            self.scope_plugin(id.client, &mut record.by);
             self.model.engine.write_down(id, record, self.clients.0.contains_key(&id.client));
         }
     }

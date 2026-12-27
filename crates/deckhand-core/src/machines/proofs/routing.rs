@@ -227,6 +227,9 @@ fn visitor_is_scoped_and_home_withdrawal_precedes_the_next_command() {
     c.cut_a_to_b();
     c.a.may(7, Level::Free, Some(Reach::PairedMachines));
     let remote = c.a.tries(|cx| super::super::adopt_connection(cx, c.id_b)).unwrap();
+    c.a_to_b_gen = Some(remote.0);
+    c.a.may(7, Level::Balanced, Some(Reach::PairedMachines));
+    assert!(take(&mut c).is_empty(), "no visitor before Welcome");
     let link = c.b.connects(&crate::engine::io::Peer::Machine { machine: c.id_a });
     c.b.turn(Event::Said { link, bytes: deckhand_protocol::hello::write_hello(&remote.1) });
     let welcome = c.b.reads(link).remove(0);
@@ -308,4 +311,270 @@ fn an_unapproved_plugin_action_is_never_a_user_command() {
     c.b.turn(Event::Said { link: c.b_link_for_a.unwrap(), bytes: write(&ClientMessage::PluginCommand(it.clone())) });
     c.pump_b_to_a();
     assert!(matches!(c.a.answer(&mut c.win_a),Heard::Finished(it) if matches!(*it,Heard::Refused(_))));
+}
+
+#[test]
+fn only_local_readers_with_paired_reach_see_or_hear_a_remote_ring() {
+    use crate::{
+        activity::{self, Notice},
+        engine::testing::the_machine,
+    };
+    use deckhand_protocol::{
+        caller::Caller,
+        command::desk::{NoticeKind, NoticeList},
+        id::MachineId,
+        message::{EventsSubscribe, Happened},
+    };
+    let mut c = visitors();
+    let (peer, hello) = the_machine(c.id_a);
+    let mut peer = c.b.opens(peer, hello).unwrap();
+    c.a.may(7, Level::Free, Some(Reach::PairedMachines));
+    let mut token = crate::engine::testing::for_agent(7);
+    let guest = AgentId::on(c.id_a, 7);
+    let mut rights = policy::rights_of(c.a.model(), &AgentId::here(7)).unwrap().clone();
+    rights.bounds = rights.all();
+    rights.set.clear();
+    c.b.does(|cx| {
+        policy::begins(cx, guest, policy::Origin::new(policy::StartedBy::Elsewhere(Default::default()), None, deckhand_protocol::agent::Confinement::None, false)).unwrap();
+        policy::visits(cx, &guest, rights);
+        activity::clear(cx, |_| true);
+    });
+    token.caller = Caller::Agent { agent: guest, role: deckhand_protocol::caller::AgentRole::TabAgent };
+    let mut visiting = c.b.program(token);
+    let mut local = c.b.agent(8, Level::Free);
+    c.b.may(8, Level::Free, Some(Reach::AllLocal));
+    let mut allowed = c.b.agent(9, Level::Free);
+    c.b.may(9, Level::Free, Some(Reach::PairedMachines));
+    for who in [&mut peer, &mut local, &mut visiting, &mut allowed] {
+        c.b.watch(who, &[ViewName::Notifications]);
+        c.b.says(who, &ClientMessage::EventsSubscribe(EventsSubscribe { only: None, session: None, project: None, harness: None, since: None }));
+    }
+    c.b.does(|cx| {
+        activity::ring(cx, Notice { by: Some(Caller::UserElsewhere { machine: MachineId([3; 8]) }), ..Notice::new(NoticeKind::Finished, "remote") });
+        // Attributed notices are normally silent. Exercise the event filter with the very same row.
+        let row = activity::bell(&cx.see()).next().unwrap();
+        cx.rang(row);
+    });
+    for (who, expected) in [(&mut peer, 0), (&mut local, 0), (&mut visiting, 0), (&mut allowed, 1)] {
+        let events = c.b.hears(who).into_iter().filter(|m| matches!(m, CoreMessage::Event(e) if matches!(e.what, Happened::NoticePosted(_)))).count();
+        c.b.asks(who, NoticeList { after: None, limit: None });
+        let reply = c.b.reply::<NoticeList>(who);
+        let view = who.views.views().notifications.as_ref().unwrap();
+        assert_eq!((events, reply.notices.len(), view.rows.len()), (expected, expected, expected), "{:?}", who.welcome.caller);
+        assert_eq!((&view.rows, view.unread), (&reply.notices, reply.unread));
+    }
+}
+
+#[test]
+fn peer_sees_only_the_host_in_workspaces() {
+    use crate::engine::testing::the_machine;
+    let mut c = TwoCores::new();
+    c.pair_both_and_reach();
+    let (peer, hello) = the_machine(c.id_a);
+    let mut peer = c.b.opens(peer, hello).unwrap();
+    for (who, count) in [(&mut c.win_b, 1), (&mut peer, 0)] {
+        c.b.watch(who, &[ViewName::Workspaces]);
+        let ws = who.views.views().workspaces.as_ref().unwrap();
+        assert_eq!((ws.here.machine, ws.machines.len()), (c.id_b, count));
+    }
+}
+
+#[test]
+fn remote_panel_approval_belongs_to_the_local_window() {
+    use crate::engine::command::{Remote, remote};
+    use deckhand_protocol::{command::automation::PluginApproveRemotePanel, error::ErrorCode, id::PluginId, text::Sha256};
+    let mut c = connected();
+    let mut plugin = PluginId::named("example").unwrap();
+    plugin.machine = Some(c.id_b);
+    c.a.asks(&mut c.win_a, PluginApproveRemotePanel { machine: c.id_b, plugin, package: Sha256([1; 32]) });
+    // The local plugin handler is not built yet. It must be reached rather than refusing at the forwarding gate.
+    assert_eq!(c.a.answer(&mut c.win_a), Heard::Refused(ErrorCode::Unsupported));
+    assert_eq!(remote(CommandName::PluginApproveRemotePanel), Remote::Here);
+    assert!(take(&mut c).is_empty());
+}
+
+#[test]
+fn a_remote_session_or_tab_but_not_a_child_counts_as_beside() {
+    let c = connected();
+    for (kind, beside) in [("session", true), ("tab", true), ("child", false)] {
+        let command = serde_json::from_value(serde_json::json!({"type":"agent.start","harness":"pi","place":{"kind":kind}})).unwrap();
+        assert_eq!(super::super::about(c.a.model(), c.id_b, &command).is, Is::NewAgent { beside, started: false, other_account: false });
+    }
+}
+
+fn visitors() -> TwoCores {
+    use crate::engine::Handle;
+    use deckhand_protocol::{
+        command::desk::PolicySet,
+        which::{Place, Yes},
+    };
+    let mut c = connected();
+    c.b.does(|cx| {
+        for change in crate::probe::bounds(Some(Reach::AllLocal)) {
+            drop(PolicySet { place: Place::Default(Yes), change }.run(cx).unwrap());
+        }
+    });
+    c
+}
+
+fn visit(c: &mut TwoCores, n: u64) {
+    let mut agent = c.a.program(crate::engine::testing::for_agent(n));
+    c.a.asks(&mut agent, SessionMarkUnread { session: SessionId::on(c.id_b, 1), tab: None, unread: true });
+    assert_eq!(c.a.answer(&mut agent), Heard::Pending);
+    for msg in take(c) {
+        c.b.turn(Event::Said { link: c.b_link_for_a.unwrap(), bytes: write(&msg) });
+    }
+    c.pump_b_to_a();
+    assert!(policy::rights_of(c.b.model(), &AgentId::on(c.id_a, n)).is_some());
+}
+
+fn child(parent: AgentId, project: u64) -> policy::Origin {
+    let by = policy::StartedBy::Agent { agent: parent, place: Reach::AllLocal, beside: false, for_job: false, asked: None };
+    policy::Origin::new(by, Some(deckhand_protocol::id::ProjectId::here(project)), deckhand_protocol::agent::Confinement::None, true)
+}
+
+#[test]
+fn removal_after_repair_still_revokes_the_visitor_and_its_child() {
+    use deckhand_protocol::command::desk::MachineRemove;
+    let mut c = visitors();
+    c.a.may(7, Level::Free, Some(Reach::PairedMachines));
+    let parent = AgentId::on(c.id_a, 7);
+    let kid = AgentId::here(8);
+    for round in 0..2 {
+        if round == 1 {
+            c.pair_both();
+            c.connect_a_to_b();
+        }
+        visit(&mut c, 7);
+        if round == 0 {
+            c.b.tries(|cx| policy::begins(cx, kid, child(parent, 8))).unwrap();
+        }
+        assert!(policy::rights_of(c.b.model(), &kid).is_some());
+        c.cut_a_to_b();
+        c.a.asks(&mut c.win_a, MachineRemove { machine: c.id_b });
+        super::confirm_ok(&mut c.a, &mut c.win_a);
+        c.b.asks(&mut c.win_b, MachineRemove { machine: c.id_a });
+        super::confirm_ok(&mut c.b, &mut c.win_b);
+        assert!([parent, kid].iter().all(|id| policy::rights_of(c.b.model(), id).is_none()), "removal {round}");
+    }
+}
+
+#[test]
+fn forgotten_visitors_release_both_slots_even_if_the_withdrawal_is_lost() {
+    for lost in [false, true] {
+        let mut c = visitors();
+        for n in [7, 8] {
+            c.a.may(n, Level::Free, Some(Reach::PairedMachines));
+            visit(&mut c, n);
+        }
+        c.a.does(|cx| policy::forgotten(cx, &AgentId::here(7)));
+        let messages = take(&mut c);
+        assert!(messages.iter().any(|msg| matches!(msg,ClientMessage::Visitor(v) if v.agent == AgentId::here(7) && v.rights.is_none())));
+        if lost {
+            c.cut_a_to_b();
+            c.connect_a_to_b();
+        } else {
+            for msg in messages {
+                c.b.turn(Event::Said { link: c.b_link_for_a.unwrap(), bytes: write(&msg) });
+            }
+        }
+        assert!(policy::rights_of(c.b.model(), &AgentId::on(c.id_a, 7)).is_none());
+        assert!(policy::rights_of(c.b.model(), &AgentId::on(c.id_a, 8)).is_some());
+        for (desk, table) in [(&c.a, "machines_visited"), (&c.b, "machines_visitors")] {
+            assert_eq!(desk.there.0.borrow().store.keys().filter(|(t, _)| t == table).count(), 1, "{table}");
+        }
+    }
+}
+
+#[test]
+fn resuming_confined_and_unlinking_projects_refresh_visitors_without_a_policy_edit() {
+    use deckhand_protocol::{agent::Confinement, id::ProjectId};
+    let mut c = visitors();
+    c.a.may(7, Level::Free, Some(Reach::PairedMachines));
+    // The child's project allows reaching paired machines as well.
+    c.a.may(9, Level::Free, Some(Reach::PairedMachines));
+    let parent = AgentId::here(7);
+    let kid = AgentId::here(8);
+    c.a.does(|cx| policy::near(cx, [((ProjectId::here(7), ProjectId::here(9)), Reach::LinkedProjects)].into()));
+    c.a.tries(|cx| policy::begins(cx, kid, child(parent, 9))).unwrap();
+    visit(&mut c, 8);
+    let mut resumed = child(parent, 9);
+    resumed.confinement = Confinement::ReadOnly;
+    c.a.tries(|cx| policy::begins(cx, kid, resumed)).unwrap();
+    assert!(matches!(&take(&mut c)[..], [ClientMessage::Visitor(it)] if it.agent == kid && it.rights.as_ref().unwrap().bounds.confinement == Confinement::ReadOnly));
+    c.a.may(7, Level::Free, Some(Reach::LinkedProjects));
+    assert!(matches!(&take(&mut c)[..], [ClientMessage::Visitor(it)] if it.rights.is_some()));
+    c.a.does(|cx| policy::near(cx, Default::default()));
+    assert!(matches!(&take(&mut c)[..], [ClientMessage::Visitor(it)] if it.agent == kid && it.rights.is_none()));
+}
+
+#[test]
+fn visiting_agent_confirmation_is_refused_at_both_ends() {
+    use deckhand_protocol::{
+        agent::Confinement,
+        caller::{AgentRole, Caller},
+        error::ErrorCode,
+    };
+    for remote in [true, false] {
+        let mut c = visitors();
+        let role = AgentRole::Atlas;
+        let id = AgentId::here(7);
+        let mut token = crate::engine::testing::for_agent(7);
+        token.caller = Caller::Agent { agent: id, role };
+        c.a.tries(|cx| policy::begins(cx, id, policy::Origin::new(policy::StartedBy::User { role, asked: None }, None, Confinement::None, true))).unwrap();
+        let mut agent = c.a.program(token);
+        let Command::TerminalSendText(mut command) = crate::probe::a_script("set work gone") else { panic!() };
+        command.tab.machine = Some(c.id_b);
+        c.a.asks(&mut agent, command);
+        assert_eq!(c.a.answer(&mut agent), Heard::Pending);
+        let ClientMessage::AgentCommand(sent) = take(&mut c).pop().unwrap() else { panic!() };
+        if remote {
+            // Atlas would need the local user's yes before this loss.
+            c.b.does(|cx| cx.model[crate::probe::Probe].set("lost", "work"));
+            c.b.turn(Event::Said { link: c.b_link_for_a.unwrap(), bytes: write(&ClientMessage::AgentCommand(sent)) });
+            assert!(c.b.question(&mut c.win_b).is_none());
+            c.pump_b_to_a();
+            assert!(matches!(&c.delivered_on_a[..], [it] if matches!(&it.answer, deckhand_protocol::message::Final::Refused(no) if no.refusal.code() == ErrorCode::UserOnly)));
+        } else {
+            let ask = NeedsConfirmation { ask: AskId::here(77), summary: Text::new("Confirm?").unwrap(), may_cancel: true, token: None, detail: None };
+            let msg = CoreMessage::Result(ResultMessage { id: sent.id, serial: 1.into(), needs: rev(c.b.model().engine.run().get(), 1), result: Said::NeedsConfirmation(ask) });
+            c.a.tries(|cx| on_core_message(cx, c.id_b, c.a_to_b_gen.unwrap(), msg, 256).map_err(|e| e.0)).unwrap();
+        }
+        c.a.hears(&mut c.win_a);
+        assert!(c.win_a.views.views().confirmations.as_ref().unwrap().0.is_empty());
+        assert_eq!(c.a.answer(&mut agent), Heard::Finished(Box::new(Heard::Refused(ErrorCode::UserOnly))));
+    }
+}
+
+#[test]
+fn mark_all_read_adds_peer_counts_after_clamping_each_one() {
+    use crate::machines::{Machines, PublicKey, Record, adopt_connection, take_all_pending_effects};
+    use deckhand_protocol::{
+        command::desk::CountReply,
+        id::MachineId,
+        message::{Final, Finally},
+    };
+    let mut c = connected();
+    let third = MachineId([3; 8]);
+    let peer = super::super::record_of(c.a.model(), c.id_b).unwrap().clone();
+    c.a.does(|cx| {
+        cx.model[Machines].records.insert(third, Record { machine: third, name: line("Other"), public_key: PublicKey([3; 32]), ..peer });
+    });
+    let generation = c.a.tries(|cx| adopt_connection(cx, third)).unwrap().0;
+    for msg in [CoreMessage::Welcome(super::r3::make_welcome(third, 1, 3, None)), CoreMessage::ViewFull(ViewFull { at: rev(1, 1), views: Views::default() })] {
+        c.a.tries(|cx| on_core_message(cx, third, generation, msg, 256).map_err(|e| e.0)).unwrap();
+    }
+    c.a.asks(&mut c.win_a, SessionMarkAllRead {});
+    assert_eq!(c.a.answer(&mut c.win_a), Heard::Pending);
+    for effect in c.a.tries(|cx| Ok(take_all_pending_effects(cx))).unwrap() {
+        let LinkEffect::Send { machine, conn_gen, messages } = effect else { continue };
+        let [ClientMessage::Command(it)] = &messages[..] else { panic!() };
+        let (epoch, count) = if machine == third { (1, 1u32 << 21) } else { (c.b.model().engine.run().get(), 7) };
+        let answer = Final::ok::<SessionMarkAllRead>(&CountReply { count: count.into(), failures: None });
+        let msg = CoreMessage::Result(ResultMessage { id: it.id, serial: 1.into(), needs: rev(epoch, 1), result: Said::Final(Finally { answer }) });
+        c.a.tries(|cx| on_core_message(cx, machine, conn_gen, msg, 256).map_err(|e| e.0)).unwrap();
+    }
+    let [CoreMessage::Finished(done)] = &c.a.hears(&mut c.win_a)[..] else { panic!("one total") };
+    let total = done.answer.clone().read::<SessionMarkAllRead>().unwrap();
+    assert_eq!((total.count.get(), total.failures), ((1 << 20) + 7, None));
 }

@@ -82,7 +82,7 @@ pub(super) fn session_views(machine: Option<MachineId>, id: u64, title: &str) ->
     Views { sessions: Some(Table(BTreeMap::from([(sid, row)]))), ..Views::default() }
 }
 
-fn make_welcome(machine: MachineId, epoch: u64, store_epoch: u64, again: Option<Again>) -> Welcome {
+pub(super) fn make_welcome(machine: MachineId, epoch: u64, store_epoch: u64, again: Option<Again>) -> Welcome {
     Welcome {
         protocol: PROTOCOL.speaks,
         core: CoreInfo {
@@ -1202,4 +1202,36 @@ fn r3_polish_probe_uncertain_is_noop_during_advertised_replay() {
     assert_eq!(batch.reconciled[0].0, req_id);
     assert!(resume.slots().is_empty());
     resume.check();
+}
+
+#[test]
+fn local_agent_and_installer_fields_never_enter_the_mirror() {
+    use serde_json::json;
+    let peer = MachineId([9; 8]);
+    let gen1 = ConnGen::FIRST;
+    let clean: Views = serde_json::from_value(json!({"agents":{},"start":{"everywhere":[],"projects":[]}})).unwrap();
+    let row = json!({"harness":"pi","name":"Pi","state":"ready","install":{"item":"tool","target":"tool","command":"install","runs_here":false,"update":false,"copy":"/work/tool"}});
+    let mut agent = clean.clone();
+    agent.agents = Some(
+        serde_json::from_value(json!({"agt_1":{"agent":"agt_1","run":1,"harness":"pi","role":"tab_agent","activity":{"state":"idle"},"placement":"host","confinement":"none","folder":"/work/agent"}}))
+            .unwrap(),
+    );
+    let mut bad = vec![agent];
+    for start in [
+        json!({"everywhere":[row],"projects":[]}),
+        json!({"everywhere":[],"projects":[{"project":ProjectId::here(1),"rows":[row]}]}),
+        json!({"everywhere":[],"projects":[],"machines":[{"machine":peer,"rows":[row]}]}),
+        json!({"everywhere":[],"projects":[],"installer":{"harness":"pi","tab":"tab_1"}}),
+    ] {
+        bad.push(Views { start: Some(serde_json::from_value(start).unwrap()), ..clean.clone() });
+    }
+    for views in bad {
+        let mut gate = ViewGate::new(peer, gen1);
+        assert_eq!(gate.take_full(gen1, ViewFull { at: rev(1, 1), views: clean.clone() }, 128, Moment(0)), GateAction::Applied { whole: true });
+        let delta = ViewDelta { after: count(1), at: rev(1, 2), moved: clean.diff(&views).unwrap() };
+        assert_eq!(gate.take_delta(gen1, delta, 512), GateAction::RequestFull);
+        assert_eq!(gate.take_large(gen1, rev(1, 3), &serde_json::to_vec(&views).unwrap(), Moment(0)), GateAction::Skip);
+        assert_eq!(gate.take_full(gen1, ViewFull { at: rev(1, 4), views }, 512, Moment(0)), GateAction::Skip);
+        assert_eq!(gate.views(), Some(&clean));
+    }
 }

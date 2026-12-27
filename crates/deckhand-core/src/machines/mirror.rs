@@ -121,15 +121,9 @@ pub fn fill(view: ViewName, see: &See<'_>, into: &mut Views) {
         return;
     }
     if matches!(see.who, Caller::UserElsewhere { .. }) {
-        // A peer gets answers to its own commands, never a feed of our questions or other machines' rings.
+        // A peer gets answers to its own commands, never a feed of our questions.
         if view == ViewName::Confirmations {
             into.confirmations = None;
-        }
-        if view == ViewName::Notifications
-            && let Some(bell) = &mut into.notifications
-        {
-            bell.rows.retain(|row| !matches!(row.by, Some(Caller::UserElsewhere { .. })));
-            bell.unread = (bell.rows.iter().filter(|row| !row.read).count() as u32).into();
         }
         return;
     }

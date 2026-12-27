@@ -93,7 +93,7 @@ pub enum Remote {
 pub const fn remote(command: CommandName) -> Remote {
     use CommandName::*;
     match command {
-        ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink | ConversationResumeCopy => Remote::Here,
+        ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink | ConversationResumeCopy | PluginApproveRemotePanel => Remote::Here,
         ConfirmAccept
         | ConfirmCancel
         | RequestCancel
@@ -141,7 +141,6 @@ pub const fn remote(command: CommandName) -> Remote {
         | AtlasSetModel
         | AtlasSetName
         | AtlasDraft
-        | PluginApproveRemotePanel
         | PluginRevokeRemotePanel
         | PluginRegisterAction
         | PluginReport

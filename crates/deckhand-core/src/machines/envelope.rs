@@ -35,6 +35,39 @@ pub(super) fn updates(model: &Model, machine: MachineId) -> Vec<ClientMessage> {
     model[Machines].visited.iter().filter(|((peer, _), _)| *peer == machine).map(|((_, agent), _)| ClientMessage::Visitor(Visitor { agent: *agent, rights: rights(model, agent) })).collect()
 }
 
+/// Keep withdrawals through queue coalescing, until the batch leaves.
+pub(super) fn prune(cx: &mut Cx<'_>, machine: MachineId, messages: &[ClientMessage]) {
+    for msg in messages {
+        if let ClientMessage::Visitor(it) = msg
+            && it.rights.is_none()
+        {
+            cx.model[Machines].visited.remove(&(machine, it.agent));
+        }
+    }
+}
+
+/// A withdrawal may have been lost on the previous link. Only the fresh snapshot restores a grant.
+pub(super) fn withdraw(cx: &mut Cx<'_>, machine: MachineId) {
+    for id in cx.model[Machines].visitors.remove_each(|id, _| id.machine == Some(machine)) {
+        policy::visits(cx, &id, None);
+    }
+}
+
+fn admit(cx: &mut Cx<'_>, agent: AgentId, rights: AgentRights) -> Result<(), Refusal> {
+    let visitors = &mut cx.model[Machines].visitors;
+    if visitors.get(&agent).is_none() {
+        if visitors.iter().filter(|(id, _)| id.machine == agent.machine).count() >= IN_FLIGHT_MAX {
+            return Err(Refusal::new(ErrorCode::QueueFull, "Too many visiting agents."));
+        }
+        if policy::origin(cx.model, &agent).is_none() {
+            policy::begins(cx, agent, Origin::new(StartedBy::Elsewhere(Default::default()), None, Confinement::None, false))?;
+        }
+        cx.model[Machines].visitors.insert(agent, ());
+    }
+    policy::visits(cx, &agent, rights);
+    Ok(())
+}
+
 pub(super) fn visitor(cx: &mut Cx<'_>, from: &Caller, it: Visitor) -> Result<(), Refusal> {
     let machine = home(from)?;
     if it.agent.machine.is_some() || it.rights.as_ref().is_some_and(|r| !r.set.is_empty()) {
@@ -42,8 +75,13 @@ pub(super) fn visitor(cx: &mut Cx<'_>, from: &Caller, it: Visitor) -> Result<(),
     }
     let agent = AgentId::on(machine, it.agent.local);
     // A refresh never creates an origin. Only a real command can do that.
-    if policy::origin(cx.model, &agent).is_some() {
-        policy::visits(cx, &agent, it.rights);
+    if let Some(rights) = it.rights {
+        if policy::origin(cx.model, &agent).is_some() {
+            admit(cx, agent, rights)?;
+        }
+    } else {
+        cx.model[Machines].visitors.remove(&agent);
+        policy::visits(cx, &agent, None);
     }
     Ok(())
 }
@@ -59,14 +97,7 @@ pub fn agent_command(cx: &mut Cx<'_>, from: &Caller, it: &AgentRequest) -> Resul
         return Err(denied());
     }
     let agent = AgentId::on(machine, it.agent.local);
-    if policy::origin(cx.model, &agent).is_none() {
-        if cx.model[Machines].visitors.iter().filter(|(id, _)| id.machine == Some(machine)).count() >= IN_FLIGHT_MAX {
-            return Err(Refusal::new(ErrorCode::QueueFull, "Too many visiting agents."));
-        }
-        policy::begins(cx, agent, Origin::new(StartedBy::Elsewhere(Default::default()), None, Confinement::None, false))?;
-        cx.model[Machines].visitors.insert(agent, ());
-    }
-    policy::visits(cx, &agent, it.rights.clone());
+    admit(cx, agent, it.rights.clone())?;
     Ok(Caller::Agent { agent, role: it.rights.role })
 }
 

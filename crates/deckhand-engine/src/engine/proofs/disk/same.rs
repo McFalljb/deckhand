@@ -391,8 +391,8 @@ fn many(histories: Option<u32>) {
     rustix::process::umask(Mode::from_raw_mode(0o022));
     let acts = ["Read", "Save", "At", "List", "Folder", "Folders", "Filled", "File", "Link", "Move", "Copy", "Trash", "BringBack", "Remove"];
     let wanted: Vec<_> = acts.iter().flat_map(|act| ["done", "not"].map(|how| format!("{act} {how}"))).chain(WORDS.map(String::from)).collect();
-    let mut reached = random(false, histories, &wanted, history);
-    // (what seldom comes by itself, once on purpose)
+    let mut reached = Reached::new();
+    // (what seldom comes by itself, once on purpose — before random(), so everyday runs never burn extra turns hunting for these)
     let locked = Does { before: vec![Other::Mode("/w".into(), 0o500)], looks: "/w/a".into(), act: Act::Folders("/w/new/a".into()), meanwhile: vec![] };
     history(&History { ignores_case: None, systems_trash: None, steps: vec![locked] }, &mut reached).unwrap();
     for to in ["a/.", "a/", "a/../a", "a/b"] {
@@ -404,6 +404,10 @@ fn many(histories: Option<u32>) {
     let moved = Meanwhile::Does(Other::Rename("/w/a".into(), SIGN_IN.into()));
     let copy = Does { before: vec![], looks: "/w/a".into(), act: Act::Copy(None, "/w/c".into(), None), meanwhile: vec![(0, moved)] };
     history(&History { ignores_case: None, systems_trash: None, steps: vec![copy] }, &mut reached).unwrap();
+    let still: Vec<_> = wanted.iter().filter(|word| !reached.contains_key(*word)).cloned().collect();
+    for (what, times) in random(false, histories, &still, history) {
+        *reached.entry(what).or_default() += times;
+    }
     println!("{reached:#?}");
     all_reached(&reached, wanted);
 }

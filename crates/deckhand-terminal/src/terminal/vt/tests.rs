@@ -58,6 +58,21 @@ pub(in crate::terminal) fn newest(it: &Terminal, count: usize) -> String {
 pub(in crate::terminal) fn shown(it: &Terminal, count: usize) -> String {
     all(it, count, false)
 }
+/// `count` rows starting at `first` from the top of scrollback (exact).
+pub(in crate::terminal) fn slice(it: &Terminal, first: usize, count: usize) -> String {
+    let mut out = String::new();
+    let end = (first + count).min(it.total_rows());
+    for y in first..end {
+        for x in 0..it.cols() {
+            let cell = it.cell(PointSpace::Screen, ghostty_sys::Point::new(x, y as u32)).unwrap();
+            if x == 0 {
+                write!(out, "\n{} {}: ", y - first, cell.row_prompt()).unwrap();
+            }
+            cell.push_grapheme(&mut out);
+        }
+    }
+    out
+}
 fn all(it: &Terminal, count: usize, exact: bool) -> String {
     let mut all = String::new();
     let modes =
@@ -296,7 +311,7 @@ fn a_text_cut_at_every_byte_is_the_same() {
                 let long = text.len().min(64 << 10);
                 // (a prime, so that they lie everywhere, and each comes once)
                 let cuts = (0..long).map(|n| (start + n * 65_537) % long);
-                cuts.take_while(|_| began.elapsed().as_secs() < 55).for_each(|cut| assert_cut(name, &text, &uncut, &[cut], None));
+                cuts.enumerate().take_while(|(n, _)| *n == 0 || began.elapsed().as_secs() < 55).for_each(|(_, cut)| assert_cut(name, &text, &uncut, &[cut], None));
             });
         }
     });

@@ -383,9 +383,12 @@ fn whoever_looks_sees_the_same_for_long() {
     const CASES: u32 = 20;
     let began = std::time::Instant::now();
     let (mut count, mut seen) = (0, Seen::new());
-    while began.elapsed().as_secs() < 55 {
+    loop {
         runs(TestRunner::new(cases(CASES)), usize::MAX).into_iter().for_each(|(what, times)| *seen.entry(what).or_default() += times);
         count += CASES;
+        if began.elapsed().as_secs() >= 55 {
+            break;
+        }
     }
     println!("{count} of them: {seen:?}");
 }

@@ -15,7 +15,7 @@ use crate::{
         marks::Marks,
         vt::{
             Read,
-            tests::{assert_lines, corpus, newest, shown},
+            tests::{assert_lines, corpus, newest, shown, slice},
         },
     },
 };
@@ -69,9 +69,12 @@ pub(crate) fn a_picture_has_its_limit() {
         let picture = taken(&mut vt, format, most);
         assert!(picture.len() <= most && picture.len() > most / 4, "{} of {most}", picture.len());
         let it = drawn(&vt, format, &picture);
-        // (letter by letter: of a large one that would take most of the time)
-        let looked_at = it.terminal().total_rows().min(500);
+        // (letter by letter: of a large one that would take most of the time; also check the oldest kept rows at the cut)
+        let kept = it.terminal().total_rows();
+        let looked_at = kept.min(500);
         assert_eq!(newest(it.terminal(), looked_at), newest(vt.terminal(), looked_at));
+        let cut = kept.min(20);
+        assert_eq!(slice(it.terminal(), 0, cut), slice(vt.terminal(), vt.terminal().total_rows() - kept, cut));
         rows.push(it.terminal().scrollback_rows());
     }
     assert!(rows[0] > 100 && rows[1] > 4 * rows[0] && rows[3] > 2 * rows[2], "{rows:?}");
@@ -167,8 +170,11 @@ fn a_picture_in_text_goes_on_as_the_terminal_does() {
 #[ignore = "the same for long: other ones each time, a minute"]
 fn a_picture_in_text_goes_on_for_long() {
     let began = std::time::Instant::now();
-    while began.elapsed().as_secs() < 55 {
+    loop {
         goes_on_for(TestRunner::new(cases(500)));
+        if began.elapsed().as_secs() >= 55 {
+            break;
+        }
     }
 }
 fn cases(count: u32) -> ProptestConfig {

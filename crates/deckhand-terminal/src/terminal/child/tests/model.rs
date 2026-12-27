@@ -410,10 +410,13 @@ fn whatever_is_lost_a_terminal_shows_what_was_heard_and_answers_once() {
 fn whatever_is_lost_with_other_seeds() {
     let began = std::time::Instant::now();
     let (mut count, mut seen) = (0, Seen::new());
-    while began.elapsed().as_secs() < 55 {
+    loop {
         let more = runs(TestRunner::default().new_rng(), 50);
         more.into_iter().for_each(|(what, times)| *seen.entry(what).or_default() += times);
         count += 50;
+        if began.elapsed().as_secs() >= 55 {
+            break;
+        }
     }
     println!("{count} of them: {seen:?}");
 }

@@ -26,7 +26,7 @@ use std::{
 use deckhand_core::{
     engine::{
         Setup,
-        io::{Chance, Clock, Event, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch},
+        io::{Chance, Clock, Event, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch, Where},
         tokens::{self, Gets, Good, Token},
     },
     model::{place::Place, rows::Change},
@@ -69,6 +69,10 @@ static BEGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
 /// of its own.)
 static AHEAD: AtomicU64 = AtomicU64::new(0);
 static A_LOOK: AtomicU64 = AtomicU64::new(0);
+/// The drive never finishes what it reads back. From the first such job on workers have news without an end.
+static HANGS: AtomicBool = AtomicBool::new(false);
+static IS_AT_IT: AtomicBool = AtomicBool::new(false);
+static NEWS: AtomicU64 = AtomicU64::new(0);
 fn mono() -> Moment {
     Moment(BEGIN.elapsed().as_nanos() as u64).after(Duration::from_millis(AHEAD.fetch_add(A_LOOK.load(Ordering::SeqCst), Ordering::SeqCst)))
 }
@@ -152,6 +156,9 @@ impl Holder for World {
 }
 impl Process for World {
     fn start(&mut self, slot: Slot, job: Box<dyn Job>) {
+        if HANGS.load(Ordering::SeqCst) && format!("{job:?}").starts_with("AtDrive(ReadBack") {
+            return IS_AT_IT.store(true, Ordering::SeqCst);
+        }
         // (the screens that a core before this one has kept)
         if format!("{job:?}").starts_with("AtDrive(") {
             self.refused.send(slot).unwrap();
@@ -252,7 +259,14 @@ impl Home {
             let text = |text: &str| Line::new(text).unwrap();
             let (refused, slots) = mpsc::channel();
             let no = || Err(Refusal::new(ErrorCode::Internal, "There is no drive here."));
-            let (ended, lasts) = (Box::new(move || slots.try_recv().ok().map(|slot| Event::Done { slot, made: no() })), self.lasts.clone());
+            let ended = Box::new(move || {
+                if IS_AT_IT.load(Ordering::SeqCst) {
+                    assert!(NEWS.fetch_add(1, Ordering::SeqCst) < 100_000, "it hears of them for ever");
+                    return Some(Event::OnDisk(Where::Anywhere));
+                }
+                slots.try_recv().ok().map(|slot| Event::Done { slot, made: no() })
+            });
+            let lasts = self.lasts.clone();
             let holder = self.holder.clone().map(|looks| holder::Link::new(looks, links, None));
             Ok(Parts {
                 io: Box::new(World { links: links.clone(), holder: holder.clone(), rows: self.rows.clone(), revision: 0, notes: self.notes.clone(), refused }),
@@ -1155,22 +1169,12 @@ fn a_round_hears_the_holder_for_its_time_and_reads_on_when_that_is_done() {
     rustix::net::sockopt::set_socket_send_buffer_size(&there, 64 << 10).unwrap();
     let (unread, here, mut there) = (here.try_clone().unwrap(), Mutex::new(Some(here)), File::from(there));
     home.holder = Some(Arc::new(move |_, _| Ok(here.lock().unwrap().take().map(|link| There { link, who: ProcessId { pid: 1, started: 1 }, child: None }))));
-    let (mut list, mut out, mut more) = (vec![], vec![], vec![]);
-    ToCore::Welcome { wire: 1, instance: Instance([1; 16]), mark: b"" }.put(&mut list).unwrap();
-    ToCore::Holder(HolderRecord { pid: 1, revision: 1, after: After::Nothing, upgrade_failed: None, keeps_sessions: true }).put(&mut list).unwrap();
+    let (list, mut out, mut more) = (a_list(&home, ALL), vec![], vec![]);
     for n in 1..=ALL {
-        let runs = json!({ "Runs": { "pid": 1000, "started": n } });
-        let start = json!({ "owner": { "Tab": format!("tab_{n}") }, "how": runs, "holder": Instance([1; 16]), "boot": "one", "token": null });
-        let child = ("probe".into(), format!("\"child.{n}\"")); // (who has it, in a build with that part)
-        home.rows.lock().unwrap().extend([(("starts".into(), serde_json::to_string(&key(n)).unwrap()), start.to_string()), (child, format!("\"{n}\""))]);
-        let record = json!({ "label": "", "process": "running", "program": { "pid": 1000, "born": n }, "input": { "state": "open", "accepted": 0, "written": 0 },
-            "output_base": 0, "age_ms": 0, "size": { "columns": 80, "rows": 24, "width": 0, "height": 0 } });
-        ToCore::Child { key: key(n), kind: deckhand_holder_wire::launch::Kind::Terminal, record: serde_json::from_value(record).unwrap() }.put(&mut list).unwrap();
         let bytes = format!("\x1b[?3001$p{}\x1b[?3002$p", "x".repeat(300));
         ToCore::Output { key: key(n), piece: Piece { offset: 0, bytes: bytes.as_bytes() } }.put(&mut out).unwrap();
         ToCore::Output { key: key(n), piece: Piece { offset: bytes.len() as u64, bytes: b"more" } }.put(&mut more).unwrap();
     }
-    ToCore::Listed.put(&mut list).unwrap();
     there.write_all(&list).unwrap();
 
     // Each round begins with this: the holder does what it can do just then. It says nothing before it was asked for all of them.
@@ -1206,6 +1210,40 @@ fn a_round_hears_the_holder_for_its_time_and_reads_on_when_that_is_done() {
     };
     let round = std::cell::RefCell::new(round);
     assert_eq!(home.lives(|_| {}, Box::new(move || (round.borrow_mut())())), Ok(End::Over));
+}
+
+/// At its end a core waits 2 s for the pictures of its terminals. Whatever else goes on beside that makes it no longer.
+#[test]
+fn news_without_an_end_make_the_end_of_a_core_no_longer() {
+    let mut home = Home::new();
+    let (here, there) = sock::pair().unwrap();
+    let (here, mut there) = (Mutex::new(Some(here)), File::from(there));
+    home.holder = Some(Arc::new(move |_, _| Ok(here.lock().unwrap().take().map(|link| There { link, who: ProcessId { pid: 1, started: 1 }, child: None }))));
+    let list = a_list(&home, 1);
+    there.write_all(&list).unwrap();
+    HANGS.store(true, Ordering::SeqCst);
+    A_LOOK.store(1, Ordering::SeqCst);
+    assert_eq!(home.lives(|_| {}, Box::new(|| IS_AT_IT.load(Ordering::SeqCst))), Ok(End::Over));
+    let heard = NEWS.load(Ordering::SeqCst);
+    assert!((100..=2_000 + 64).contains(&heard), "{heard} times 1 ms, and one round before that");
+}
+/// What a holder says first: it runs so many programs in terminals, and this core knows them.
+fn a_list(home: &Home, count: u64) -> Vec<u8> {
+    let mut list = vec![];
+    ToCore::Welcome { wire: 1, instance: Instance([1; 16]), mark: b"" }.put(&mut list).unwrap();
+    ToCore::Holder(HolderRecord { pid: 1, revision: 1, after: After::Nothing, upgrade_failed: None, keeps_sessions: true }).put(&mut list).unwrap();
+    for n in 1..=count {
+        let key = ChildKey::new(n).unwrap();
+        let runs = json!({ "Runs": { "pid": 1000, "started": n } });
+        let start = json!({ "owner": { "Tab": format!("tab_{n}") }, "how": runs, "holder": Instance([1; 16]), "boot": "one", "token": null });
+        let child = ("probe".into(), format!("\"child.{n}\"")); // (who has it, in a build with that part)
+        home.rows.lock().unwrap().extend([(("starts".into(), serde_json::to_string(&key).unwrap()), start.to_string()), (child, format!("\"{n}\""))]);
+        let record = json!({ "label": "", "process": "running", "program": { "pid": 1000, "born": n }, "input": { "state": "open", "accepted": 0, "written": 0 },
+            "output_base": 0, "age_ms": 0, "size": { "columns": 80, "rows": 24, "width": 0, "height": 0 } });
+        ToCore::Child { key, kind: deckhand_holder_wire::launch::Kind::Terminal, record: serde_json::from_value(record).unwrap() }.put(&mut list).unwrap();
+    }
+    ToCore::Listed.put(&mut list).unwrap();
+    list
 }
 
 // ---- its folder

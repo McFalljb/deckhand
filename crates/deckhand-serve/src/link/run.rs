@@ -126,15 +126,19 @@ pub fn part(links: &Links, holder: Option<&holder::Link>, until: Instant) -> Res
 }
 
 /// What terminals show is kept for the next core, in a time of its own (`limits::SCREENS_WAIT`). Meanwhile everybody reads their last words.
+/// Before each thing that is heard the core looks whether that time is over: whatever goes on ending makes it no longer.
 fn keeps_screens(core: &mut Core, links: &Links, around: &mut Around) -> Result<(), String> {
     links.part();
+    let mut has_more = false;
     while let Some(until) = core.keeps_screens() {
         links.have_parted();
-        wait(links, around.holder.as_ref(), Some(until.since((around.now)())))?;
+        wait(links, around.holder.as_ref(), Some(if has_more { Duration::ZERO } else { until.since((around.now)()) }))?;
         links.hear(false);
         while links.next().is_some() {}
         around.holder.iter().for_each(|holder| holder.hear(true));
-        while let Some(event) = (around.ended)() {
+        let event = (around.ended)();
+        has_more = event.is_some();
+        if let Some(event) = event {
             core.turn(event).map_err(|Broken| "a part of Deckhand broke off at its end".to_string())?;
         }
     }

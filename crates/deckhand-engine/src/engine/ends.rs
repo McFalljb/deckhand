@@ -136,9 +136,10 @@ impl Core {
             // (an error of this one's own: then the window only finds nobody here any more)
             let _ = self.news(None, |cx| _ = cx.begin(on::call(None, what), Closes));
         }
+        self.life.ends();
     }
     /// After [`Self::end`], if programs go on: what their terminals show is kept, and the next core shows it again. `Some`: ask again
-    /// once a job has ended, or then at the latest. (Nothing else is begun any more.)
+    /// once a job has ended, or then at the latest. Nothing else is begun any more, and nothing is stored: the holder has had its goodbye.
     pub fn keeps_screens(&mut self) -> Option<Moment> {
         let goes_on = self.ending == Some(Ending::Successor) || self.ending != Some(Ending::StopAll) && self.keeps_sessions();
         let mut until = None;

@@ -145,7 +145,7 @@ impl Run<'_> {
         for of in 0..2 {
             let key = self.key(of);
             // (nothing of it is there yet, so it begins with what this list says)
-            if self.stage.desk.model()[Terminals].is_coming_back(key) {
+            if self.stage.desk.model()[Terminals].returns.get(&key).is_some() {
                 self.programs[of].heard = None;
             }
             let Some((.., record)) = it.children.iter().find(|(child, ..)| *child == key).filter(|_| !self.programs[of].is_closed) else {
@@ -242,7 +242,7 @@ impl Run<'_> {
             program.was_over = is_over;
             if let Some(heard) = &program.heard
                 && nothing_waits
-                && !terminals.is_coming_back(key)
+                && terminals.returns.get(&key).is_none()
             {
                 let [core, model] = [&self.stage.screen(n).vt, &heard.vt].map(|vt| emulator::newest(vt.terminal(), 20));
                 emulator::assert_lines(&core, &model, "what it shows");

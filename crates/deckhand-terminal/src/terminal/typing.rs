@@ -81,7 +81,7 @@ pub struct Typing {
     /// All from `accepted` on.
     waits: VecDeque<u8>,
     /// It can be told more: there is a link, and it hasn't refused anything since its last word on this child.
-    listens: bool,
+    pub(super) listens: bool,
     reads: Reads,
     typists: BTreeMap<String, Typist>,
     gone: u64,

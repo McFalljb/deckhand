@@ -134,7 +134,7 @@ impl Terminals {
     /// and was told that it can't, or may no more.
     fn is_behind_its_tab(&self, viewer: &Viewer) -> bool {
         let is_told = |shown: &Shown| Some(shown.child) == viewer.child() && viewer.of.as_ref().is_some_and(|told| if told.takes { self.may_touch(viewer) } else { !self.takes_from(viewer) });
-        self.shown.get(&viewer.tab).is_none_or(|shown| !is_told(shown) && self.screen(shown.child).is_some())
+        self.shown.get(&viewer.tab).is_none_or(|shown| !is_told(shown) && self.screen(shown.child).is_some() && !self.is_coming_back(shown.child))
     }
     /// What there is for it at this moment, if its link has room.
     fn owes(&self, viewer: &Viewer, now: Moment) -> Option<Owed> {

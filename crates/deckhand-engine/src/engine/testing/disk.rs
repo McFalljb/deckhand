@@ -29,6 +29,7 @@ use self::{
 };
 use super::HOME;
 use crate::engine::io::files::Files;
+use deckhand_protocol::text::Wall;
 
 /// What a system does with a folder that its owner can't write to.
 #[derive(Clone, Copy, Default)]
@@ -104,7 +105,7 @@ impl Disk {
         // (a core can be killed right before it)
         self.steps.through(&mut || _ = self.steps.goes_on());
         let tree = &mut *self.tree.borrow_mut();
-        tree.takes(bytes.len() as u64)?;
+        tree.takes(bytes.len() as u64 + 1)?;
         tree.make_folders(path.parent().expect("in a folder"))?;
         tree.drop_at(path);
         let node = tree.new_at(path, Holds::File(vec![]), 0o600, None);
@@ -253,10 +254,12 @@ impl Disk {
         self.tree.borrow().all()
     }
 
-    /// How it is while a job is done.
-    pub(super) fn works(&self, is_cancelled: bool, is_full: bool) {
+    /// How it is while a job is done, and what time it is then at least.
+    pub(super) fn works(&self, is_cancelled: bool, is_full: bool, at: Wall) {
         self.steps.is_cancelled(is_cancelled);
-        self.tree.borrow_mut().is_full = is_full;
+        let tree = &mut *self.tree.borrow_mut();
+        tree.is_full = is_full;
+        tree.now = tree.now.max(at.ms() * 1_000_000);
     }
     /// Where the sign-ins are is looked up once for each job (here only if anything was changed: it takes long). What the one before
     /// knew.

@@ -82,14 +82,16 @@ impl Vt {
     /// and size don't belong together. (80 and 132 columns can be the program's own doing, and leave the pixels as they were:
     /// see `resize`.) The program isn't told of colours that are others by now: `wear` says what it is to hear.
     pub fn of(picture: Vec<u8>, size: Size, marks: Marks, look: &Look) -> Result<Self, Error> {
-        if !size.fits() {
+        let is_its_own = |rows, columns| rows == size.rows && [size.columns, 80, 132].contains(&columns);
+        if !size.fits() || !says_its_size(&picture).is_some_and(|(columns, rows)| is_its_own(rows, columns)) {
             return Err(Error::InvalidValue);
         }
+        #[cfg(test)]
+        RESTORED.set(RESTORED.get() + 1);
         let mut terminal = Terminal::restore(picture, CONTINUATION_MAX)?;
         // (first there is only the screen. What has scrolled away and the images come one by one)
         while terminal.restore_history()? {}
-        let is_its_own = terminal.rows() == size.rows && [size.columns, 80, 132].contains(&terminal.cols()) && terminal.pixel_size() == whole(size);
-        if is_its_own { Ok(Self::with(terminal, size, marks, look)) } else { Err(Error::InvalidValue) }
+        if is_its_own(terminal.rows(), terminal.cols()) && terminal.pixel_size() == whole(size) { Ok(Self::with(terminal, size, marks, look)) } else { Err(Error::InvalidValue) }
     }
     fn with(mut terminal: Terminal, size: Size, marks: Marks, look: &Look) -> Self {
         terminal.set_scrollback_max(SCROLLBACK_MAX);
@@ -208,6 +210,14 @@ impl Vt {
     }
 }
 
+#[cfg(test)]
+thread_local!(pub(super) static RESTORED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }); // (how often the library was given one)
+/// The columns and rows that a picture says it has, before the library makes room for so many. They are the first that its first record has,
+/// number 1 (`ghostty/vt/snapshot.h`): behind the ten bytes that every picture begins with, and ten of the record's own.
+pub(super) fn says_its_size(picture: &[u8]) -> Option<(u16, u16)> {
+    let number = |at: usize| Some(u16::from_le_bytes([*picture.get(at)?, *picture.get(at + 1)?]));
+    (picture.starts_with(b"GHOSTSNP") && number(10)? == 1).then_some((number(20)?, number(22)?))
+}
 /// How large a cell is, in whole pixels, and 0 where nobody knows.
 fn cell(size: Size) -> [u32; 2] {
     [size.width / size.columns, size.height / size.rows].map(u32::from)

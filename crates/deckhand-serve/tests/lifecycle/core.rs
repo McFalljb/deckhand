@@ -616,13 +616,15 @@ fn clean_ends_and_kills(rig: &Rig, has_child: bool) {
     assert!(rig.running("serve").is_empty() && (holders == [holder] || holders.is_empty() && !has_child), "{holders:?}");
 }
 
-/// With a real drive, terminal and holder. The first picture comes since its program has printed much, and so soon after it no other does but
-/// at the end. The next core reads that back.
+/// With a real drive, terminal and holder. The first picture comes since its program has printed much. At its end a core leaves none that lacks
+/// so much: there is another one by then, whether that was due before or is made just then. The next core reads that back.
 fn what_a_terminal_shows_is_kept_at_the_end_of_a_core() {
     let rig = with_a_holder();
     let mut played = Played::new(&rig);
     played.writes_down(1);
-    let much = format!("seq 100000 199999; until [ -e \"$1/go\" ]; do sleep 0.02; done; seq 200000 299999; : > \"$1/done\"; {LONG}");
+    // (where its cursor is, a terminal says once it has read everything before that)
+    let has_read = r#"stty -icanon -echo; printf '\033[6n'; dd bs=1 count=1 of=/dev/null 2>/dev/null"#;
+    let much = format!("seq 100000 199999; until [ -e \"$1/go\" ]; do sleep 0.02; done; seq 200000 299999; {has_read}; : > \"$1/done\"; {LONG}");
     played.starts_as(1, &much, Role::Terminal(Size { columns: 80, rows: 24, width: 0, height: 0 }));
     played.leaves(Leave::Stay);
     let folder = places::run_v2(&rig.run).join("screens");
@@ -631,12 +633,12 @@ fn what_a_terminal_shows_is_kept_at_the_end_of_a_core() {
     rig.wait_until("the first picture", || is().is_some());
     let first = is().unwrap();
     fs::write(rig.root.path().join("go"), "").unwrap();
-    rig.wait_until("the holder has the rest", || rig.root.path().join("done").exists());
-    std::thread::sleep(Duration::from_millis(400)); // (and the core, too)
-    let before = is().unwrap().ino();
+    rig.wait_until("the core has read the rest", || rig.root.path().join("done").exists());
     assert!(core.told_to_end().success());
     let last = is().unwrap();
-    assert!(last.ino() != before && first.mode() & 0o777 == 0o600 && last.mode() & 0o777 == 0o600);
+    // (the one after the next can have the number of this one again)
+    let made = |it: &fs::Metadata| (it.ino(), it.mtime(), it.mtime_nsec());
+    assert!(made(&last) != made(&first) && first.mode() & 0o777 == 0o600 && last.mode() & 0o777 == 0o600);
     assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o700);
 
     // (it is set aside for that, and gets its name back only if it was good)

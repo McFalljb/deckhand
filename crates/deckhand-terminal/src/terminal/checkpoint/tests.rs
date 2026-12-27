@@ -5,11 +5,16 @@ use deckhand_protocol::{settings::Setting, text::Wall};
 
 use super::*;
 use crate::{
-    engine::{Handle, ends::Ending, io::Event},
+    engine::{
+        Handle,
+        ends::Ending,
+        io::{Event, Pool, Where},
+    },
+    probe,
     terminal::{
         child::tests::{begins_again, rows, takes, turn, waits},
         viewers::tests::{Page, SIZE, Stage, TAB},
-        vt::{CONTINUATION_MAX, Read, tests as emulator},
+        vt::{self, CONTINUATION_MAX, Read, tests as emulator},
     },
 };
 
@@ -190,14 +195,23 @@ pub(crate) fn what_isnt_a_whole_picture_of_this_terminal_isnt_read() {
         ("a field that nobody knows", marks(|it| it["more"] = 1.into())),
     ] {
         let all = [json.to_string().as_bytes(), b"\n", &picture].concat();
-        assert!(reads(&zstd::bulk::compress(&all, LEVEL).unwrap()).is_none(), "{what}");
+        assert!(reads(&squeeze(&all)).is_none(), "{what}");
     }
     for (what, line) in [("no head", "[1]".into()), ("no line", String::new()), ("too deep", "[".repeat(100_000)), ("no text", "\"".into())] {
         let all = [line.as_bytes(), b"\n", &picture].concat();
-        assert!(reads(&zstd::bulk::compress(&all, LEVEL).unwrap()).is_none(), "{what}");
+        assert!(reads(&squeeze(&all)).is_none(), "{what}");
     }
+    // One frame with a checksum, and nothing else.
+    let line = serde_json::to_vec(&head).unwrap();
+    let all = [&line, &b"\n"[..], &picture].concat();
+    assert!(reads(&squeeze(&all)).is_some(), "so it isn't the way they were made");
+    assert!(reads(&zstd::bulk::compress(&all, LEVEL).unwrap()).is_none(), "no checksum");
     assert!(reads(&[&good[..], &[1, 2, 3]].concat()).is_none() && reads(b"").is_none(), "something behind it, or nothing at all");
-    assert!(reads(&zstd::bulk::compress(&[&serde_json::to_vec(&head).unwrap(), &b"\n"[..], &picture].concat(), LEVEL).unwrap()).is_some(), "so it isn't the way they were made");
+    assert!(reads(&[squeeze(&all[..100]), squeeze(&all[100..])].concat()).is_none(), "two frames");
+    assert!(reads(&[&good[..], &squeeze(b"")].concat()).is_none(), "one more that is empty");
+    // Each part has a limit of its own. (What JSON lets stand before a value makes it long, and changes nothing.)
+    let long = |bytes: usize| [vec![b' '; bytes - 1 - line.len()], line.clone(), b"\n".to_vec(), picture.clone()].concat();
+    assert!(reads(&squeeze(&long(HEAD_BYTES_MAX))).is_some() && reads(&squeeze(&long(HEAD_BYTES_MAX + 1))).is_none(), "a long head");
     for at in (0..good.len()).step_by(7).chain([good.len() - 1]) {
         let mut other = good.clone();
         other[at] ^= 0x10;
@@ -207,6 +221,40 @@ pub(crate) fn what_isnt_a_whole_picture_of_this_terminal_isnt_read() {
         assert!(reads(&other).is_none_or(is_same), "changed at {at}");
     }
     assert!(reads(&pack(&head, &vec![0; SCREEN_BYTES_MAX + HEAD_BYTES_MAX])).is_none(), "too large");
+}
+/// What a picture says of its size is looked at before the library makes room for that, and its history is never read. Its own checksums are
+/// right here: it is one of another terminal.
+#[test]
+fn a_picture_with_another_grid_is_never_given_to_the_library() {
+    let picture = |columns, rows| {
+        let size = Size { columns, rows, width: 0, height: 0 };
+        let mut vt = Vt::new(size, &Look::of("deckhand", false)).unwrap();
+        let _ = vt.feed("a line\r\n".repeat(200).as_bytes(), Read::First, Wall::at(5));
+        (size, vt.terminal().snapshot().unwrap())
+    };
+    let head = |size| Head { size, marks: Marks::default(), ..a_head(&a_terminal()) };
+    for (columns, rows) in [(40, 12), (1, 1), (100, 50), (400, 200)] {
+        let (size, its) = picture(columns, rows);
+        assert_eq!(vt::says_its_size(&its), Some((columns, rows)));
+        assert!(reads(&pack(&head(size), &its)).is_some());
+        for other in [Size { columns: columns + 1, ..size }, Size { rows: rows + 1, ..size }] {
+            let before = vt::RESTORED.get();
+            assert!(reads(&pack(&head(other), &its)).is_none());
+            assert_eq!(vt::RESTORED.get(), before, "{columns} x {rows}: the library has read it");
+        }
+    }
+    // (one byte too many, and it isn't even looked at)
+    let (size, mut its) = picture(40, 12);
+    for (bytes, is_given) in [(SCREEN_BYTES_MAX, 1), (SCREEN_BYTES_MAX + 1, 0)] {
+        let (before, long) = (vt::RESTORED.get(), [&its[..], &vec![0; bytes - its.len()]].concat());
+        assert!(reads(&pack(&head(size), &long)).is_none());
+        assert_eq!(vt::RESTORED.get() - before, is_given, "{bytes}");
+    }
+    // (it says that it has as many as there can be, and nobody believes it)
+    its[20..24].fill(0xff);
+    let before = vt::RESTORED.get();
+    assert!(reads(&pack(&head(size), &its)).is_none() && reads(&pack(&head(size), &its[..22])).is_none() && reads(&pack(&head(size), b"")).is_none());
+    assert_eq!(vt::RESTORED.get(), before);
 }
 /// A picture as version 1 of the format has it. **If this fails, whoever updates loses the screens of all that runs:** Ghostty's library or
 /// [`Head`] has changed. Then `FORMAT` goes up, and a new one stands beside this.
@@ -275,4 +323,40 @@ pub(crate) fn at_an_orderly_end_what_is_missing_is_kept_in_two_seconds() {
     stage.desk.does(|cx| _ = SettingSet { setting: Setting::KeepSessions(false) }.run(cx).unwrap());
     assert_eq!(ends(&mut stage, Ending::Quit, 0), keys(&stage, &[]));
     stage.desk.turn(Event::Deadline);
+}
+/// Other work is in every place, and more waits. Of all that only the pictures are begun once the core has had its last turn, and nothing is
+/// stored any more, whatever ends or changes: the holder has had its goodbye.
+#[test]
+fn after_the_last_turn_only_pictures_are_begun() {
+    let mut stage = Stage::new();
+    stage.starts(2, SIZE);
+    stage.desk.there.0.borrow_mut().screens_wait = true;
+    let places = deckhand_engine::limits::workers(Pool::Files).0;
+    stage.desk.does(|cx| {
+        (0..places + 3).for_each(|n| probe::begin_to_look(cx, &format!("busy{n}."), &format!("set done{n} 1; begin more{n}")).unwrap());
+    });
+    for n in 1..=2 {
+        stage.prints(n, b"a screen");
+        is_due(&mut stage, n);
+    }
+    stage.desk.core.end(Ending::Quit);
+    let before = stage.desk.there.0.borrow().trail.len();
+    assert!(stage.desk.core.keeps_screens().is_some() && !stage.desk.is_at_work("AtDrive("), "there is no place");
+    for n in 0..places {
+        stage.desk.works(&format!("busy{n}."));
+        stage.desk.turn(Event::OnDisk(Where::Anywhere));
+        stage.desk.turn(Event::Deadline);
+        assert!(stage.desk.core.keeps_screens().is_some());
+        // (one after the other)
+        assert!(stage.desk.is_at_work("AtDrive(") && stage.desk.there.0.borrow().jobs.len() == places - n);
+    }
+    while stage.desk.core.keeps_screens().is_some() {
+        stage.desk.works("AtDrive(");
+    }
+    let there = stage.desk.there.0.borrow();
+    let left: Vec<_> = there.trail[before..].iter().filter(|it| !it.starts_with("start AtDrive(")).collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(there.trail.len() - before, 2);
+    drop(there);
+    assert!([1, 2].iter().all(|n| file(&stage, *n, "").is_some()));
 }

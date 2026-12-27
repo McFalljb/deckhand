@@ -924,11 +924,12 @@ impl Desk {
             let (job, cancelled) = (world.jobs.remove(&slot).expect("it runs"), world.cancelled.remove(&slot));
             (job, cancelled && !through, world.files.clone(), world.machine.clone(), world.trouble.is_some())
         };
-        disk.works(cancelled, is_full);
+        let at = Clock::now(&self.there).wall;
+        disk.works(cancelled, is_full, at);
         let (is_real, steps) = (machine.is_some(), machine.as_ref().map_or_else(|| disk.steps().clone(), |it| it.1.clone()));
         let files = machine.map(|(root, steps)| Box::new(disk::real(&root.join(&HOME[1..]), &steps)) as Box<dyn files::Files>);
         let made = disk::until_killed(|| job.run(&mut Worker { pool: slot.pool, there: self.there.clone(), steps, disk: disk.clone(), files, index: None, is_real }));
-        disk.works(false, false);
+        disk.works(false, false, at);
         let Some(made) = made else {
             let loses_power = self.there.0.borrow().loses_power;
             self.restart(if loses_power { Ends::PowerCut } else { Ends::Killed });
@@ -946,7 +947,11 @@ impl Desk {
     // ---- the session holder
     /// The core gets a link to it, and hears what it has.
     pub fn attaches(&mut self) {
-        let attached = self.there.0.borrow_mut().holder.attaches();
+        let attached = {
+            let world = &mut *self.there.0.borrow_mut();
+            world.holder.now = world.now;
+            world.holder.attaches()
+        };
         self.turn(Event::Holder(FromHolder::Attached(attached)));
     }
     /// The link goes, and so many of the frames on it still arrive.
@@ -962,7 +967,8 @@ impl Desk {
     /// The holder does something, and the core hears each of its frames if there is a link. (Else the next list says it.)
     pub fn holder(&mut self, does: impl FnOnce(&mut holder::Scripted) -> Vec<Vec<u8>>) {
         let (said, linked) = {
-            let holder = &mut self.there.0.borrow_mut().holder;
+            let World { holder, now, .. } = &mut *self.there.0.borrow_mut();
+            holder.now = *now;
             (does(holder), holder.linked)
         };
         said.into_iter().filter(|_| linked).for_each(|frame| self.turn(Event::Holder(FromHolder::Said(frame))));

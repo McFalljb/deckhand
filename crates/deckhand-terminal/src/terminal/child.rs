@@ -75,13 +75,13 @@ impl Terminals {
         self.screen(child).expect("whoever asks has looked").tail.end().offset
     }
     /// So far that has come.
-    fn has(&self, child: ChildKey) -> u64 {
+    pub(super) fn has(&self, child: ChildKey) -> u64 {
         self.read(child) + self.waits.get(&child).map_or(0, VecDeque::len) as u64
     }
     /// Some of its output isn't read here yet, of what a core before this one was sent or of what has come: so what its terminal says of its
     /// program is old.
     pub(super) fn is_behind(&self, child: ChildKey) -> bool {
-        self.waits.contains_key(&child) || self.children.get(&child).is_some_and(|it| self.read(child) < it.told)
+        self.waits.contains_key(&child) || self.is_coming_back(child)
     }
     /// Those that aren't there any more, and whose memory goes in the next turn.
     pub(super) fn let_go(&self) -> impl Iterator<Item = ChildKey> {

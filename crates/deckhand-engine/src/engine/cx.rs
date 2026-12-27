@@ -90,6 +90,10 @@ pub trait Unasked: Step {
     fn is_for(&self) -> Option<EndOf> {
         None
     }
+    /// It is begun and heard also once its core has ended ([`Core::end`](super::Core::end)), and nothing else is then. So it stores nothing.
+    fn is_for_the_end(&self) -> bool {
+        false
+    }
 }
 
 pub(super) type Came = Result<Box<dyn Any>, Refusal>;
@@ -101,6 +105,9 @@ pub(super) trait AnyStep: Debug {
     }
     fn is_for(&self) -> Option<EndOf> {
         None
+    }
+    fn is_for_the_end(&self) -> bool {
+        false
     }
     fn as_any(&self) -> &dyn Any;
     fn is(&self, other: &dyn AnyStep) -> bool;
@@ -140,6 +147,9 @@ impl<S: Unasked> AnyStep for Nobodys<S> {
     }
     fn is_for(&self) -> Option<EndOf> {
         self.0.is_for()
+    }
+    fn is_for_the_end(&self) -> bool {
+        self.0.is_for_the_end()
     }
     fn as_any(&self) -> &dyn Any {
         &self.0

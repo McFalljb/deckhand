@@ -192,6 +192,10 @@ impl Domain for Probe {
 pub fn begin(cx: &mut Cx<'_>, job: &str, then: &str) -> Result<(), Refusal> {
     cx.begin(on::work(Acts(job.into())), Rest::<String>(then.into(), PhantomData))
 }
+/// The same for one that only looks, among those that have to do with files.
+pub fn begin_to_look(cx: &mut Cx<'_>, job: &str, then: &str) -> Result<(), Refusal> {
+    cx.begin(on::work(Looks(job.into())), Rest::<String>(then.into(), PhantomData))
+}
 /// The same for a new file.
 pub fn begin_to_save(cx: &mut Cx<'_>, to: &str, text: &str) -> Result<(), Refusal> {
     cx.begin(on::work(a_new_file(to, text)), Rest::<Saved>(String::new(), PhantomData))

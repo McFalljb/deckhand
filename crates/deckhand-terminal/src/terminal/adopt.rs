@@ -2,14 +2,18 @@
 //! the output since.
 //!
 //! **One after the other, beside the loop:** first those that somebody has in front of them, and then as they last printed. Until its turn
-//! has come one stands in `returns` and not in `children`: nobody asks for its output, whoever looks at its tab waits, and
-//! [`Terminals::is_coming_back`] says why. It isn't empty.
+//! has come one stands in `returns` and not in `children`: nobody asks for its output. Also after that whoever looks at its tab waits until
+//! all is read that a core before this one was sent, and [`Terminals::is_coming_back`] says why. It isn't empty.
+//!
+//! **Without a link to the holder** only those come back whose picture has all of that. One that lacks some goes back to the others that wait,
+//! its file gets its own name again, and it begins anew with the next link: nothing of it is read meanwhile, so no core can die over it.
 //!
 //! **No core dies twice over the same bytes.** Before a terminal is read back its file gets the name `<key>.tried`, or an empty one is
 //! made, and it gets its own name again once all is read that a core before this one was sent. So whoever finds a `.tried` knows that a core
-//! died over it: that terminal begins empty behind all of that, with the line that says how much is missing, and its next picture takes the
-//! place of both. The next one is begun only after that, so a core that dies of something else costs one terminal its old screen, and no
-//! other.
+//! died over it. Where neither can be done (a full disk, a folder that can't be written to) a core that dies would leave no word, so there
+//! nothing is read again either. Such a terminal begins empty behind all of that, with the line that says how much is missing, and its next
+//! picture takes the place of both. The next one is begun only after that, so a core that dies of something else costs one terminal its old
+//! screen, and no other.
 
 use std::{cell::RefCell, cmp::Reverse, collections::BTreeMap, rc::Rc};
 
@@ -20,7 +24,6 @@ use super::{
     checkpoint::{self, Back, Does, Kept, Made},
     child::{self, Child},
     look::Look,
-    typing,
     vt::{Read, Vt},
 };
 use crate::engine::Cx;
@@ -31,8 +34,11 @@ pub(super) struct Returns {
     /// As the holder said it last.
     pub record: ChildRecord,
     holder: Instance,
-    /// When its picture was written, in nanoseconds since 1970: about when it last printed much.
+    /// The latest that is known of its output, in nanoseconds since 1970: its picture was written then, or it was only started. (The holder
+    /// doesn't say when one last printed. So one that is old, has printed little since its picture, and did that just now, comes too late.)
     last: i64,
+    /// Its picture lacks some of what a core was sent, or there is none, and only the holder has that.
+    needs_link: bool,
 }
 struct Job {
     settles: Option<(ChildKey, bool)>,
@@ -69,9 +75,10 @@ impl Terminals {
         if settles.is_some_and(|(child, _)| !leaves && !has_read_all(child)) {
             return None;
         }
-        let sweeps = !leaves && self.holder().is_some_and(|holder| self.swept.get(&()) != Some(&holder));
-        let first = |(key, it): &(&ChildKey, &Returns)| (!self.is_looked_at(**key), Reverse(it.last), it.record.age_ms, **key);
-        let next = self.returns.iter().filter(|_| !leaves && !sweeps).min_by_key(first).map(|(key, _)| *key);
+        let is_linked = self.holder().is_some();
+        let sweeps = !leaves && is_linked && !self.sweeps.is_empty();
+        let first = |(key, it): &(&ChildKey, &Returns)| (!self.is_looked_at(**key), Reverse(it.last), **key);
+        let next = self.returns.iter().filter(|(_, it)| !leaves && !sweeps && (is_linked || !it.needs_link)).min_by_key(first).map(|(key, _)| *key);
         (settles.is_some() || next.is_some() || sweeps || !self.litter.is_empty()).then_some(Job { settles, next, sweeps })
     }
     /// Whether the next turn has something to do for this.
@@ -81,14 +88,29 @@ impl Terminals {
     pub(super) fn check_returns(&self) {
         assert!(self.returns.iter().all(|(key, _)| self.children.get(key).is_none() && self.starts.get(key).is_none()), "one is there, or comes back");
         assert!(self.arrived.is_empty() || self.at_drive.is_empty(), "one after the other");
+        let is_told_of = |key: &ChildKey| self.tried.get(&()).is_some_and(|(tried, _)| tried == key);
+        assert!(self.children.iter().all(|(key, _)| !self.is_coming_back(*key) || is_told_of(key)), "it is read again, and the drive doesn't say so");
     }
 }
 
 /// A core before this one had its terminal, and this one hasn't.
 pub(super) fn listed(cx: &mut Cx<'_>, key: ChildKey, record: &ChildRecord) {
     let holder = cx.model[Terminals].holder().expect("it is on its list");
-    let last = cx.model[Terminals].returns.get(&key).map_or(i64::MIN, |it| it.last);
-    cx.model[Terminals].returns.insert(key, Returns { record: record.clone(), holder, last });
+    let started = cx.now().wall.ms().saturating_sub_unsigned(record.age_ms).saturating_mul(1_000_000);
+    let last = cx.model[Terminals].returns.get(&key).map_or(started, |it| it.last.max(started));
+    cx.model[Terminals].returns.insert(key, Returns { record: record.clone(), holder, last, needs_link: false });
+}
+/// The link to the holder goes. One that still lacks what only the holder has begins anew with the next one.
+pub(super) fn loses_its_link(cx: &mut Cx<'_>) {
+    let its = &mut cx.model[Terminals];
+    let (Some(holder), Some((key, _))) = (its.holder(), its.tried.get(&()).copied()) else { return };
+    // (what has come and waits is still read)
+    let Some(record) = its.children.get(&key).filter(|it| its.has(key) < it.told()).map(|it| it.record.clone()) else { return };
+    its.children.remove(&key);
+    its.typed.remove(&key);
+    its.screens.remove(&key);
+    its.waits.remove(&key);
+    its.returns.insert(key, Returns { record, holder, last: i64::MIN, needs_link: true });
 }
 /// Its file goes, if it can have one.
 pub(super) fn is_let_go(terminals: &mut Terminals, key: ChildKey) {
@@ -97,12 +119,9 @@ pub(super) fn is_let_go(terminals: &mut Terminals, key: ChildKey) {
     }
 }
 pub(super) fn swept(cx: &mut Cx<'_>, left: BTreeMap<ChildKey, i64>) {
-    if let Some(holder) = cx.model[Terminals].holder() {
-        cx.model[Terminals].swept.insert((), holder);
-    }
     for (key, written) in left {
         if let Some(it) = cx.model[Terminals].returns.change(&key) {
-            it.last = written;
+            it.last = it.last.max(written);
         }
     }
 }
@@ -119,6 +138,9 @@ pub(super) fn begins_next(cx: &mut Cx<'_>) {
     let litter: Vec<_> = its.litter.iter().map(|(key, ())| *key).collect();
     its.litter.remove_each(|_, ()| true);
     its.tried.remove(&());
+    if sweeps {
+        its.sweeps.remove(&());
+    }
     checkpoint::begin(cx, litter, settles, does);
 }
 pub(super) fn comes(cx: &mut Cx<'_>, child: ChildKey, made: Made) {
@@ -142,31 +164,37 @@ pub(super) fn places(cx: &mut Cx<'_>) {
     let Some(Arrived(key, made)) = cx.model[Terminals].arrived.remove(&()) else { return };
     let made = made.take().expect("only this takes it");
     is_set_aside(cx, key, &made);
-    let is_tried = matches!(made, Made::Tried);
+    let not_again = matches!(made, Made::NotAgain);
     let back = if let Made::Back(back) = made { back } else { None };
+    let is_linked = cx.model[Terminals].holder().is_some();
     // (else its tab was closed meanwhile)
-    let Some(Returns { record, .. }) = cx.model[Terminals].returns.remove(&key) else { return };
+    let Some(it) = cx.model[Terminals].returns.change(&key) else { return };
+    // (what a core has died over isn't read again)
+    let rest = if not_again { it.record.output_base.max(it.record.told) } else { it.record.output_base };
+    if !is_linked && back.as_ref().map_or(0, |back| back.offset).max(rest) < it.record.told {
+        it.needs_link = true;
+        return;
+    }
+    let Returns { record, .. } = cx.model[Terminals].returns.remove(&key).expect("just there");
     let (size, look) = (record.size.expect("a terminal has one"), Look::now(cx.model));
     let new = || Back { vt: Vt::new(size, &look).expect("there is memory for an empty terminal"), offset: 0, has_last_line: false };
     let Back { mut vt, offset, has_last_line } = back.map_or_else(new, |back| *back);
-    let kept = Kept { offset, has_file: true, is_due: is_tried, ..Kept::nothing(vt.size()) };
+    let kept = Kept { offset, has_file: true, is_due: not_again, ..Kept::nothing(vt.size()) };
     if vt.size() != size {
         // (its program was told of it. For want of memory it stays as it was, and the program is told that: `size::stands`)
         let _ = vt.resize(size, Read::Again);
     }
     let says = vt.wear(&look);
     super::begins(cx, key, vt, offset, &record, None);
-    // (what a core has died over isn't read again)
-    let rest = if is_tried { record.output_base.max(record.told) } else { record.output_base };
     cx.model[Terminals].children.insert(key, Child::back(&record, rest, has_last_line, kept));
     cx.model[Terminals].screen_mut(key).expect("just there").answers(says);
-    if cx.model[Terminals].holder().is_none() {
+    child::asks_for_the_rest(cx, key);
+    if is_linked {
+        super::size::stands(cx, key, record.size);
+        super::input_stands(cx, key, &record);
+    } else {
         super::stops_listening(cx, key);
     }
-    typing::send(cx, key);
-    child::asks_for_the_rest(cx, key);
-    super::size::stands(cx, key, record.size);
-    super::input_stands(cx, key, &record);
     super::tell_end(cx, key, &record);
 }
 

@@ -2,13 +2,19 @@
 
 use std::{path::Path, time::Duration};
 
-use deckhand_protocol::{command::desk::SettingSet, settings::Setting, text::Line};
+use deckhand_protocol::{
+    command::desk::SettingSet,
+    error::{ErrorCode, Refusal},
+    settings::Setting,
+    text::Line,
+};
 
 use super::*;
 use crate::{
     engine::{
         Handle,
         ends::Ending,
+        io::Event,
         testing::{Desk, Ends, HOME},
     },
     terminal::{
@@ -109,7 +115,7 @@ fn a_core_that_dies_over_the_output_since_then_costs_it_as_well() {
             stage.desk.works("AtDrive(");
             stage.desk.later(Duration::ZERO);
         }
-        assert!(!stage.desk.model()[Terminals].is_coming_back(stage.key(1)) && is_at(&stage).is_empty());
+        assert!(stage.desk.model()[Terminals].returns.is_empty() && is_at(&stage).is_empty());
         if has_read {
             stage.desk.holder(|holder| holder.reads_all());
             step(&mut stage);
@@ -118,6 +124,71 @@ fn a_core_that_dies_over_the_output_since_then_costs_it_as_well() {
         begins_again(&mut stage);
         assert_eq!(is_lost(&stage, 1), !has_read);
     }
+}
+/// A core that dies while it reads one back has to leave word of it. Where it can't, nothing of what was there is read, with a picture or
+/// without: not even once. What comes after that is shown, and kept.
+#[test]
+fn what_the_next_core_couldnt_be_told_of_isnt_read_again() {
+    for (what, has_picture) in [("a full disk", false), ("a folder that nobody may write to", true), ("no worker", false), ("no worker", true)] {
+        let mut stage = if has_picture { some(1) } else { Stage::new() };
+        if !has_picture {
+            stage.prints(1, b"screen 1\r\n");
+        }
+        let disk = stage.desk.there.0.borrow().files.clone();
+        disk.folder(FOLDER);
+        match what {
+            "a full disk" => disk.has_room(Some(0)),
+            "no worker" => waits(&stage, true),
+            _ => disk.mode(FOLDER, 0o500),
+        }
+        new_core(&mut stage);
+        if what == "no worker" {
+            step(&mut stage);
+            assert!(reads_back(&stage).is_some());
+            let slot = *stage.desk.there.0.borrow().jobs.iter().find(|(_, job)| format!("{job:?}").starts_with("AtDrive(")).unwrap().0;
+            stage.desk.there.0.borrow_mut().jobs.remove(&slot);
+            stage.desk.turn(Event::Done { slot, made: Err(Refusal::new(ErrorCode::Timeout, "Nobody had time.")) });
+            waits(&stage, false);
+        }
+        all_come_back(&mut stage);
+        assert!(is_lost(&stage, 1), "{what}, {has_picture}");
+        assert_eq!(stage.desk.there.0.borrow().notes.iter().filter(|line| line.contains("isn't read back")).count(), 1, "{what}");
+        disk.has_room(None);
+        disk.mode(FOLDER, 0o700);
+        stage.prints(1, b"goes on");
+        keeps(&mut stage, 1);
+        begins_again(&mut stage);
+        assert!(is_lost(&stage, 1) && rows(&stage.screen(1).vt).last().unwrap().ends_with("goes on"), "{what}, {has_picture}");
+    }
+}
+/// A folder on the way there can be a link: `/tmp` on a Mac, or the user's own `~/.local/state`. All that is done with the files works there.
+#[test]
+fn a_link_on_the_way_to_the_files_changes_nothing() {
+    let mut stage = Stage::new();
+    let disk = stage.desk.there.0.borrow().files.clone();
+    if disk.thing("/run/deckhand").is_some() {
+        disk.delete("/run/deckhand");
+    }
+    disk.folder("/elsewhere/deckhand");
+    disk.link("/run/deckhand", "/elsewhere/deckhand");
+    stage.starts(2, SIZE);
+    for n in 1..=2 {
+        stage.prints(n, format!("screen {n}\r\n").as_bytes());
+        keeps(&mut stage, n);
+    }
+    disk.put(format!("{FOLDER}/99"), "?");
+    {
+        // (so nobody but its picture has it)
+        let (children, holder) = ([1, 2].map(|n| stage.key(n)), &mut stage.desk.there.0.borrow_mut().holder);
+        holder.output_held = Some(0);
+        children.iter().for_each(|child| holder.prints(*child, b""));
+    }
+    begins_again(&mut stage);
+    assert!((1..=2).all(|n| !is_lost(&stage, n) && file(&stage, n, "").is_some() && file(&stage, n, ".tried").is_none()));
+    assert_eq!(disk.tree(FOLDER).len(), 2, "what is nobody's went");
+    stage.closes(1);
+    stage.desk.later(Duration::ZERO);
+    assert_eq!(disk.tree(FOLDER).len(), 1, "and so did that of a tab that closed");
 }
 /// Wherever a core is killed before a change at the drive, the next one finds the picture, or the one before.
 #[test]
@@ -178,16 +249,82 @@ fn whoever_is_looked_at_comes_back_first() {
     assert!(!is_coming_back(&stage, 1));
     emulator::assert_lines(&emulator::screen(stage.screen(1).vt.terminal()), &before, "as before");
 }
+/// Whoever has printed little has no picture, and all that it shows comes from the holder. Until that is there, whoever looks is shown nothing:
+/// neither an empty terminal nor half of one.
+#[test]
+fn nobody_is_shown_a_terminal_before_all_is_read_that_was_there() {
+    for has_picture in [false, true] {
+        let mut stage = if has_picture { some(1) } else { Stage::new() };
+        stage.prints(1, b"and more");
+        let before = emulator::screen(stage.screen(1).vt.terminal());
+        stage.desk.restart(Ends::Killed);
+        stage.desk.attaches();
+        stage.shows(TAB, Some(1), false);
+        let mut page = Page::window(&mut stage, TAB);
+        page.attaches();
+        // (what is asked of the holder isn't read yet)
+        page.settles(&mut stage);
+        stage.desk.later(Duration::from_secs(1));
+        page.settles(&mut stage);
+        assert!(stage.desk.model()[Terminals].returns.is_empty() && stage.desk.model()[Terminals].is_coming_back(stage.key(1)));
+        assert!(page.channel.is_none() && page.vt.is_none() && page.heard.is_empty(), "{has_picture}: {:?}", page.heard);
+        stage.desk.holder(|holder| holder.reads_all());
+        page.settles(&mut stage);
+        assert_same(&stage.screen(1).vt, &page, "it is there");
+        assert_eq!(page.pictures, 1);
+        emulator::assert_lines(&emulator::screen(stage.screen(1).vt.terminal()), &before, "as before");
+    }
+}
+/// The link goes while one waits for what only the holder has. All others come back without it, if their pictures have everything, and that
+/// one does with the next link.
+#[test]
+fn a_lost_link_holds_up_nobody_whose_picture_is_whole() {
+    // (where the first one is then: at the drive, back from there, or waiting for the holder)
+    for steps in 0..3 {
+        let mut stage = some(3);
+        stage.prints(1, b"and more");
+        waits(&stage, true);
+        stage.desk.restart(Ends::Killed);
+        stage.shows(TAB, Some(1), false);
+        let mut page = Page::window(&mut stage, TAB);
+        page.attaches();
+        page.settles(&mut stage);
+        stage.desk.attaches();
+        step(&mut stage);
+        assert_eq!(reads_back(&stage), Some(stage.key(1).get()), "it is looked at");
+        if steps > 0 {
+            stage.desk.works("AtDrive(");
+        }
+        if steps > 1 {
+            stage.desk.later(Duration::ZERO);
+        }
+        stage.desk.cuts(0);
+        all_come_back(&mut stage);
+        let is_there = |stage: &Stage, n| !stage.desk.model()[Terminals].is_coming_back(stage.key(n));
+        assert_eq!([1, 2, 3].map(|n| is_there(&stage, n)), [false, true, true], "{steps}");
+        assert!(!is_lost(&stage, 2) && !is_lost(&stage, 3));
+        assert!(file(&stage, 1, "").is_some() && file(&stage, 1, ".tried").is_none(), "nobody dies over it meanwhile");
+        // (nobody can type into those either, and the holder's own words of them are old)
+        assert!([2, 3].iter().all(|n| !stage.screen(*n).typing.listens));
+        stage.desk.attaches();
+        stage.desk.holder(|holder| holder.reads_all());
+        assert!((1..=3).all(|n| is_there(&stage, n) && !is_lost(&stage, n) && stage.screen(n).typing.listens), "{steps}");
+        assert_eq!(rows(&stage.screen(1).vt), ["screen 1", "and more"]);
+    }
+}
 /// A core that ends as it should has died over nothing: whatever it was reading back, the next one finds.
 #[test]
 fn an_orderly_end_puts_back_what_was_set_aside() {
-    for is_done in [false, true] {
+    for (is_done, is_linked) in [(false, true), (true, true), (false, false), (true, false)] {
         let mut stage = some(2);
         waits(&stage, true);
         new_core(&mut stage);
         step(&mut stage);
         if is_done {
             stage.desk.works("AtDrive(");
+        }
+        if !is_linked {
+            stage.desk.cuts(0);
         }
         stage.desk.core.end(Ending::Quit);
         while stage.desk.core.keeps_screens().is_some() {
@@ -222,6 +359,36 @@ fn what_is_missing_and_what_isnt_ours() {
         assert_eq!(rows(&stage.screen(1).vt).iter().skip_while(|row| row.is_empty()).cloned().collect::<Vec<_>>(), all);
         assert_eq!(disk.tree(FOLDER).len(), usize::from(!is_broken), "{:?}", disk.tree(FOLDER));
     }
+}
+/// What couldn't be removed goes with the next link, also if that is to the same holder.
+#[test]
+fn what_isnt_ours_goes_with_each_link() {
+    let mut stage = some(1);
+    let disk = stage.desk.there.0.borrow().files.clone();
+    for name in ["98", "99"] {
+        disk.put(format!("{FOLDER}/{name}"), "?");
+        stage.desk.cuts(0);
+        stage.desk.attaches();
+        stage.desk.later(Duration::ZERO);
+        assert_eq!(disk.tree(FOLDER).len(), 1, "{:?}", disk.tree(FOLDER));
+    }
+}
+/// One that has only just begun and has no picture yet has printed later than those with an older one.
+#[test]
+fn whoever_only_just_began_comes_back_before_older_pictures() {
+    let mut stage = some(2);
+    stage.desk.later(Duration::from_secs(60));
+    stage.starts(3, SIZE);
+    stage.shows(3, Some(3), false);
+    stage.prints(3, b"screen 3\r\n");
+    waits(&stage, true);
+    new_core(&mut stage);
+    let mut order = vec![];
+    while !is_at(&stage).is_empty() {
+        order.extend(reads_back(&stage));
+        step(&mut stage);
+    }
+    assert_eq!(order, [3, 2, 1].map(|n| stage.key(n).get()));
 }
 /// The size and the colours are those of now, and its program is told of each once. How it ended stands there once, too.
 #[test]

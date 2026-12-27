@@ -121,6 +121,8 @@ pub struct Places {
     pub config: Option<PathBuf>,
     /// Deckhand's data folder.
     pub data: PathBuf,
+    /// Its runtime folder, wherever that was said to be.
+    pub run: Option<PathBuf>,
     pub accounts: Vec<Account>,
 }
 
@@ -163,6 +165,8 @@ pub struct Credentials {
     user: Vec<String>,
     /// Deckhand's data folder, the same.
     data: Vec<String>,
+    /// What its terminals show, the same: `terminal::checkpoint`.
+    screens: Vec<String>,
     homes: Vec<Home>,
     /// Refused whole, with what is in them.
     secrets: Vec<String>,
@@ -235,7 +239,16 @@ impl Credentials {
         // one that is the home folder, or above it, would hide everything. Pi's rules hide only secrets there
         let homes = homes.filter(|home| home.agent == Agent::Pi || !is_at_or_above(&home.dir, &user)).collect();
         let ids = sign_ins.iter().filter_map(|file| disk.file(file)).collect();
-        Self { homes, secrets: hidden.iter().filter(|path| path.is_absolute()).flat_map(|path| both(path)).collect(), ids, user, data: both(&places.data), marks: Mutex::default(), is_here: false }
+        Self {
+            homes,
+            secrets: hidden.iter().filter(|path| path.is_absolute()).flat_map(|path| both(path)).collect(),
+            ids,
+            user,
+            data: both(&places.data),
+            screens: places.run.iter().flat_map(|run| both(&run.join("v2/screens"))).collect(),
+            marks: Mutex::default(),
+            is_here: false,
+        }
     }
 
     /// Whether `path`, as it is written, is an agent's or Deckhand's sign-in, or private to an agent. A path
@@ -284,7 +297,8 @@ impl Credentials {
             || SECRET_DOTFILES.contains(&name)
             || is_key(name)
             || whole.contains("/library/keychains/")
-            // (what terminals show: `terminal::checkpoint`. The run folder isn't in the data folder on every system)
+            || self.screens.iter().any(|screens| is_in_or_at(&whole, screens))
+            // (and those of another Deckhand of this user's, whose runtime folder has the usual name)
             || format!("{whole}/").contains("/run/v2/screens/")
             || self.user.iter().filter_map(|home| under(&whole, home)).any(|rel| SECRET_PLACES.iter().any(|place| is_in_or_at(rel, place)))
     }

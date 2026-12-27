@@ -81,8 +81,8 @@ state! {
         at_drive: Live<(), bool>,
         /// Whose files are to go.
         litter: Live<ChildKey, ()>,
-        /// Those of others than this holder's children are gone.
-        swept: Live<(), Instance>,
+        /// The holder has said what it has, and the files of all others aren't gone yet.
+        sweeps: Live<(), ()>,
         /// The next picture for the drive isn't taken before that, nor in the first turn after a key. The last one failed.
         kept_from: Live<(), Moment>,
         has_key: Live<(), ()>,
@@ -253,12 +253,15 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
         }
         tell_end(cx, *key, record);
     }
+    cx.model[Terminals].sweeps.insert((), ());
     adopt::begins_next(cx);
 }
 pub fn holder_gone(cx: &mut Cx<'_>) {
+    adopt::loses_its_link(cx);
     cx.model[Terminals].holder.remove(&());
     cx.model[Terminals].all().into_iter().for_each(|child| stops_listening(cx, child));
     cx.tell(News::HolderGone);
+    adopt::begins_next(cx);
 }
 pub fn holder_has_room(cx: &mut Cx<'_>) {
     cx.model[Terminals].all().into_iter().for_each(|child| typing::send(cx, child));
@@ -413,7 +416,7 @@ impl Terminals {
     }
     /// Its program runs, and what it showed isn't here yet. Whoever draws its tab says so.
     pub fn is_coming_back(&self, child: ChildKey) -> bool {
-        self.returns.get(&child).is_some()
+        self.returns.get(&child).is_some() || self.children.get(&child).is_some_and(|it| self.read(child) < it.told())
     }
     /// When `goes_on` has something to do.
     pub fn work_at(&self) -> Option<Moment> {

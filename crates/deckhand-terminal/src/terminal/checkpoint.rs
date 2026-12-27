@@ -23,7 +23,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
 };
 use serde::{Deserialize, Serialize};
-use zstd::zstd_safe::CParameter;
+use zstd::zstd_safe::{self, CParameter, FrameHeaderStatus};
 
 use super::{Terminals, adopt, look::Look, marks::Marks, vt::Vt};
 use crate::{
@@ -120,13 +120,14 @@ pub fn keeps_screens(cx: &mut Cx<'_>) -> Option<Moment> {
     let by = cx.model[Terminals].leaves_by.get(&()).copied().unwrap_or(now.after(SCREENS_WAIT));
     cx.model[Terminals].leaves_by.insert((), by);
     loop {
-        if now.after(cx.took()) >= by || cx.model[Terminals].holder().is_none() {
+        if now.after(cx.took()) >= by {
             return None;
         }
         adopt::ends(cx);
         let its = &cx.model[Terminals];
-        // (each once: what fails now fails again)
-        let left = its.children.iter().filter(|(key, child)| child.kept.from != NEVER && (child.kept.is_due || its.unkept(**key) >= SCREEN_DUE));
+        // (without a link nobody knows whose picture it would be. Each once: what fails now fails again)
+        let all = its.children.iter().filter(|_| its.holder().is_some());
+        let left = all.filter(|(key, child)| child.kept.from != NEVER && (child.kept.is_due || its.unkept(**key) >= SCREEN_DUE));
         let next = left.map(|(key, _)| *key).min_by_key(|key| (!its.is_looked_at(*key), Reverse(its.unkept(*key))));
         if let Some(matters) = its.at_drive.get(&()) {
             return (*matters || next.is_some()).then_some(by);
@@ -190,8 +191,8 @@ pub(super) enum Made {
     Swept(BTreeMap<ChildKey, i64>),
     /// `None`: there is no picture that is any good.
     Back(Option<Box<Back>>),
-    /// A core before this one has died over it.
-    Tried,
+    /// Nothing that a core before this one had is read again: one has died over it.
+    NotAgain,
 }
 pub(super) struct Back {
     pub vt: Vt,
@@ -204,19 +205,21 @@ impl Work for AtDrive {
     const EFFECT: Effect = Effect::Writes;
     const AT_MOST: Duration = Duration::from_secs(30);
     fn work(self, outside: &mut dyn Outside) -> Result<Made, Refusal> {
-        let at = |child: ChildKey, end: &str| self.folder.inside(&format!("{}{end}", child.get())).expect("a name");
+        // (`puts_own` follows a link on the way there, and all else refuses one)
+        let folder = outside.files().at(&self.folder, Last::Itself)?.real;
+        let at = |child: ChildKey, end: &str| folder.inside(&format!("{}{end}", child.get())).expect("a name");
         for child in self.litter {
             ["", TRIED].iter().for_each(|end| removes(outside.files(), &at(child, end)));
         }
         if let Some((child, is_good)) = self.settles {
-            let tried = item(outside.files(), &at(child, TRIED)).filter(|_| is_good);
+            let tried = item(outside.files(), &at(child, TRIED)).ok().flatten().filter(|_| is_good);
             if tried.is_none_or(|tried| outside.files().move_to(&tried, &at(child, "")).is_err()) {
                 removes(outside.files(), &at(child, TRIED));
             }
         }
         match self.does {
             Does::Nothing => Ok(Made::Nothing),
-            Does::Sweeps(but) => sweeps(outside.files(), &self.folder, &but).map(Made::Swept),
+            Does::Sweeps(but) => sweeps(outside.files(), &folder, &but).map(Made::Swept),
             Does::Keep(it) => {
                 let (head, picture) = *it;
                 let packed = pack(&head, &picture);
@@ -230,32 +233,32 @@ impl Work for AtDrive {
             }
             Does::ReadBack { child, holder, told, look } => {
                 let (own, tried) = (at(child, ""), at(child, TRIED));
-                let there = item(outside.files(), &own);
-                if item(outside.files(), &tried).is_some() {
+                // (each error here means that the next core wouldn't know if this one died: so then nothing is read)
+                let there = item(outside.files(), &own)?;
+                if item(outside.files(), &tried)?.is_some() {
                     if there.is_none() {
-                        return Ok(Made::Tried);
+                        return Ok(Made::NotAgain);
                     }
                     // (the picture was made after that, and nothing before it is read again)
                     removes(outside.files(), &tried);
                 }
                 let Some(there) = there else {
-                    // (on a full disk it is read back all the same)
-                    let _ = outside.puts_own(&tried, b"");
+                    outside.puts_own(&tried, b"")?;
                     return Ok(Made::Back(None));
                 };
                 outside.files().move_to(&there, &tried).map_err(|_| Refusal::new(ErrorCode::NotReadable, "The picture of a terminal can't be set aside."))?;
-                let packed = outside.files().read(&tried, SCREEN_BYTES_MAX, deckhand_files::acts::Over::Refuse)?.bytes;
-                Ok(Made::Back(read(&packed, holder, child, told, &look).map(Box::new)))
+                let packed = outside.files().read(&tried, SCREEN_BYTES_MAX + HEAD_BYTES_MAX, deckhand_files::acts::Over::Refuse).ok();
+                Ok(Made::Back(packed.and_then(|packed| read(&packed.bytes, holder, child, told, &look)).map(Box::new)))
             }
         }
     }
 }
-fn item(files: &mut dyn Files, at: &Place) -> Option<Item> {
-    Some(Item { at: at.clone(), is: files.at(at, Last::Itself).ok()?.is? })
+fn item(files: &mut dyn Files, at: &Place) -> Result<Option<Item>, Refusal> {
+    Ok(files.at(at, Last::Itself)?.is.map(|is| Item { at: at.clone(), is }))
 }
-/// (What can't be removed goes with the next holder's list.)
+/// (What can't be removed goes with the holder's next list.)
 fn removes(files: &mut dyn Files, at: &Place) {
-    if let Some(item) = item(files, at) {
+    if let Ok(Some(item)) = item(files, at) {
         let _ = files.remove(&Listed::only(item));
     }
 }
@@ -284,20 +287,33 @@ pub(super) fn pack(head: &Head, picture: &[u8]) -> Vec<u8> {
     let mut all = serde_json::to_vec(head).expect("a line");
     all.push(b'\n');
     all.extend_from_slice(picture);
+    squeeze(&all)
+}
+fn squeeze(all: &[u8]) -> Vec<u8> {
     let mut packer = zstd::bulk::Compressor::new(LEVEL).expect("there is memory for it");
     packer.set_parameter(CParameter::ChecksumFlag(true)).expect("the library knows it");
-    packer.compress(&all).expect("there is memory for it")
+    packer.compress(all).expect("there is memory for it")
 }
-/// `None`: it is of another holder or child, of a format that nobody here knows, or changed, or cut, or can't be.
+/// `None`: it isn't one frame with its checksum, and nothing else, or is larger than one can be.
+fn unsqueeze(packed: &[u8]) -> Option<Vec<u8>> {
+    let FrameHeaderStatus::Complete(frame) = zstd_safe::get_frame_header(packed).ok()? else { return None };
+    let is_whole = frame.checksumFlag != 0 && zstd_safe::find_frame_compressed_size(packed) == Ok(packed.len());
+    is_whole.then(|| zstd::bulk::decompress(packed, HEAD_BYTES_MAX + SCREEN_BYTES_MAX).ok())?
+}
+/// `None`: it is of another holder or child, of a format that nobody here knows, or changed, or cut, or can't be. How large each part of it
+/// is counts before that part is read.
 pub(super) fn read(packed: &[u8], holder: Instance, child: ChildKey, told: u64, look: &Look) -> Option<Back> {
-    let mut all = zstd::bulk::decompress(packed, SCREEN_BYTES_MAX + HEAD_BYTES_MAX).ok()?;
-    let picture = all.split_off(all.iter().position(|byte| *byte == b'\n')? + 1);
+    let mut all = unsqueeze(packed)?;
+    let picture = all.split_off(all.iter().take(HEAD_BYTES_MAX).position(|byte| *byte == b'\n')? + 1);
+    if picture.len() > SCREEN_BYTES_MAX {
+        return None;
+    }
     let head: Head = serde_json::from_slice(&all).ok()?;
     let is_it = (head.format, head.holder, head.child) == (FORMAT, holder, child) && head.offset <= told && head.marks.holds();
     let Head { offset, size, has_last_line, marks, .. } = head;
     is_it.then(|| Vt::of(picture, size, marks, look).ok()).flatten().map(|vt| Back { vt, offset, has_last_line })
 }
-/// 256 marks with four texts each, of which JSON writes a byte as six at most.
+/// The line, with its end: 256 marks with four texts each, of which JSON writes a byte as six at most.
 const HEAD_BYTES_MAX: usize = 1 << 20;
 
 /// (Without what was on the screen: this ends in logs.)
@@ -339,7 +355,11 @@ enum Did {
     Kept(ChildKey, u64, Size),
     ReadBack(ChildKey),
 }
-impl Unasked for Did {}
+impl Unasked for Did {
+    fn is_for_the_end(&self) -> bool {
+        true
+    }
+}
 impl Step for Did {
     type Came = Made;
     type Reply = Done;
@@ -348,7 +368,14 @@ impl Step for Did {
         match (self, came) {
             (Self::Nothing, _) => {}
             (Self::Swept, came) => adopt::swept(cx, if let Ok(Made::Swept(left)) = came { left } else { BTreeMap::new() }),
-            (Self::ReadBack(child), came) => adopt::comes(cx, child, came.unwrap_or(Made::Back(None))),
+            (Self::ReadBack(child), came) => {
+                let not_again = |why: Refusal| {
+                    cx.note(&format!("a terminal isn't read back, since a core that dies over it couldn't be told: {}", why.code()));
+                    Made::NotAgain
+                };
+                let made = came.unwrap_or_else(not_again);
+                adopt::comes(cx, child, made);
+            }
             (Self::Kept(child, offset, size), Ok(_)) => {
                 cx.model[Terminals].cant_keep.remove(&());
                 if let Some(child) = cx.model[Terminals].children.change(&child) {

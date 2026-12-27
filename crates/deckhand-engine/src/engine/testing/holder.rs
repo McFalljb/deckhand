@@ -30,6 +30,8 @@ pub enum Asked {
 #[derive(Debug)]
 struct Child {
     launch: Launch,
+    /// When it was asked to start it.
+    since: u64,
     /// What it says of it.
     record: ChildRecord,
     /// How it is.
@@ -44,12 +46,12 @@ struct Child {
     sent: Option<u64>,
 }
 impl Child {
-    fn new(launch: Launch) -> Self {
+    fn new(launch: Launch, since: u64) -> Self {
         let size = if let Role::Terminal(size) = launch.role { Some(size) } else { None };
         let state = if launch.kind() == Kind::Service { InputState::Broken } else { InputState::Open };
         let input = Input { state, accepted: 0, written: 0 };
         let record = ChildRecord { label: launch.label.clone(), process: Process::Starting, program: None, input, output_base: 0, told: 0, age_ms: 0, size, adopted: false };
-        Self { launch, record, is: Process::Starting, typed: vec![], sizes: vec![], printed: vec![], sent: None }
+        Self { launch, since, record, is: Process::Starting, typed: vec![], sizes: vec![], printed: vec![], sent: None }
     }
     /// The oldest goes that there is no room for. What the core there wasn't sent stays: the program would wait.
     fn keeps(&mut self, most: usize) {
@@ -79,6 +81,8 @@ impl Ran {
 pub struct Scripted {
     instance: u8,
     pub linked: bool,
+    /// The time of the world, in ms.
+    pub now: u64,
     /// A test says so: there is a link, and no room on it.
     pub full: bool,
     /// How much input it keeps for a program that doesn't read, if it isn't as much as we know of.
@@ -104,6 +108,7 @@ impl Default for Scripted {
         Self {
             instance: 1,
             linked: false,
+            now: 0,
             full: false,
             input_held: None,
             output_held: None,
@@ -164,7 +169,8 @@ impl Scripted {
         assert!(!self.linked, "the older link ends first");
         (self.linked, self.keeps) = (true, vec![]);
         let holder = HolderRecord { pid: 2, revision: 1, after: After::Nothing, upgrade_failed: None, keeps_sessions: true };
-        let children = self.children.iter().map(|(key, child)| (*key, child.launch.kind(), child.record.clone())).collect();
+        let record = |child: &Child| ChildRecord { age_ms: self.now.saturating_sub(child.since), ..child.record.clone() };
+        let children = self.children.iter().map(|(key, child)| (*key, child.launch.kind(), record(child))).collect();
         Attached { wire: WIRE.newest, instance: self.instance(), mark: vec![], holder, children, lock: false }
     }
     pub fn instance(&self) -> Instance {
@@ -207,7 +213,8 @@ impl Scripted {
                 self.asked.push(Asked::Spawn(key));
                 // (the key of one that is there starts nothing)
                 // (and the core there is sent what it prints from the first byte on)
-                self.children.entry(key).or_insert_with(|| Child { sent: Some(0), ..Child::new(launch) });
+                let now = self.now;
+                self.children.entry(key).or_insert_with(|| Child { sent: Some(0), ..Child::new(launch, now) });
                 vec![self.says(key)]
             }
             ToHolder::Release { key } => {

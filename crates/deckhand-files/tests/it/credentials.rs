@@ -335,6 +335,14 @@ fn keys_and_the_home_folders_secrets_are_told_by_their_place_and_name() {
         assert_eq!(credentials.is_secret_place(&world.home.join(name)), want, "{name}");
     }
     assert!(credentials.is_secret_place(Path::new("/Users/alice/Library/Keychains/login.db")));
+    // `serve --run`: it can have any name, and be a link.
+    let runtime = world.home.with_file_name("runtime");
+    fs::create_dir_all(runtime.join("v2/screens")).unwrap();
+    symlink(&runtime, world.home.join("link")).unwrap();
+    let credentials = Credentials::new(&Places { run: Some(world.home.join("link")), ..world.places() });
+    for (name, want) in [("v2/screens", true), ("v2/screens/12", true), ("v2/screens/12.tried", true), ("v2/core.log", false), ("v2/screens-of-mine", false)] {
+        assert_eq!([&runtime, &world.home.join("link")].map(|run| credentials.is_secret_place(&run.join(name))), [want; 2], "{name}");
+    }
 }
 
 #[test]

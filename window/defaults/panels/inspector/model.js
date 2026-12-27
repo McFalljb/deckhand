@@ -182,7 +182,7 @@ export function elapsedOf({ started, ended } = {}, now = Date.now()) {
   const minutes = Math.floor(ms / MINUTE);
   return minutes < 1 ? `${Math.floor(ms / 1000)}s` : minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
-/** When what `elapsedOf` says of any that runs is another: in so many ms, 0 for never. @param {{ started?: number, ended?: number }[]} all */
+/** When what `elapsedOf` says of any that runs is another: in so many ms, `Infinity` for never. @param {{ started?: number, ended?: number }[]} all */
 export function changesIn(all, now = Date.now()) {
   const running = all.filter((one) => one?.started !== undefined && one.ended === undefined).map(({ started }) => Math.max(0, now - started));
   return Math.min(...running.map((ms) => (ms < MINUTE ? 1000 - (ms % 1000) : MINUTE - (ms % MINUTE))), Infinity);

@@ -125,13 +125,19 @@ impl Cron {
     fn words(&self) -> Option<String> {
         const NAMES: [&str; 7] = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
         let one = |set: u64| (set.count_ones() == 1).then_some(set.trailing_zeros());
-        let minute = one(self.minutes)?;
-        let is_daily = self.any_day && self.any_weekday;
+        let is_daily = self.any_day && self.weekdays == 0x7f;
         if self.months != 0x1ffe {
             return None;
         }
-        if is_daily && self.hours == 0xff_ffff {
-            return Some(if minute == 0 { "Every hour".into() } else { format!("Every hour at :{minute:02}") });
+        // (each so many of them, from 0 on and as often in every hour or day)
+        let each = |set: u64, of: u32| (1..of).find(|n| of.is_multiple_of(*n) && set == (0..of).step_by(*n as usize).fold(0, |all, it| all | 1 << it));
+        let many = |n: u32, unit: &str| if n == 1 { format!("Every {unit}") } else { format!("Every {n} {unit}s") };
+        if let (true, Some(1), Some(minutes)) = (is_daily, each(self.hours, 24), each(self.minutes, 60)) {
+            return Some(many(minutes, "minute"));
+        }
+        let minute = one(self.minutes)?;
+        if let (true, Some(hours)) = (is_daily, each(self.hours, 24)) {
+            return Some(many(hours, "hour") + &if minute == 0 { String::new() } else { format!(" at :{minute:02}") });
         }
         let hour = one(self.hours)?;
         let days = match self.weekdays {
@@ -141,7 +147,11 @@ impl Cron {
             0b011_1110 => "Weekdays".into(),
             0b100_0001 => "Weekends".into(),
             // (from Monday on)
-            some => (1..=7).map(|day| day % 7).filter(|day| has(some, *day)).map(|day| NAMES[day as usize]).collect::<Vec<_>>().join(", "),
+            some => {
+                let days: Vec<_> = (1..=7).map(|day| day % 7).filter(|day| has(some, *day)).map(|day| NAMES[day as usize]).collect();
+                let (last, others) = days.split_last()?;
+                if others.is_empty() { (*last).into() } else { format!("{} and {last}", others.join(", ")) }
+            }
         };
         Some(format!("{days} at {hour}:{minute:02}"))
     }

@@ -23,6 +23,7 @@ use super::{
 };
 use crate::{engine::testing::Ends, workspace::testing::files};
 
+const LOOK: Duration = Duration::from_secs(11);
 fn march(day: i8, hour: i8, minute: i8) -> DateTime {
     date(2026, 3, day).at(hour, minute, 0, 0)
 }
@@ -126,6 +127,25 @@ fn it_may_start_late_by_half_of_the_time_to_the_next() {
         room.passes(Duration::from_secs(20));
         assert_eq!(!room.running().is_empty(), runs, "{late} minutes late");
     }
+}
+
+/// It showed another year when the machine started. By a little it is set back all the time, and nothing comes twice by that.
+#[test]
+fn a_clock_that_was_wrong_holds_no_job_up() {
+    let mut room = Room::new();
+    room.is(date(2030, 1, 7).at(9, 0, 0, 0));
+    room.job("daily", "0 10 * * *", "");
+    room.job("often", "every 30m", "");
+    room.passes(LOOK);
+    room.is(march(2, 9, 59));
+    room.passes(MINUTE);
+    assert_eq!(room.running(), ["daily"]);
+    room.ends("daily", RunStatus::Ok);
+    room.is(march(2, 9, 59));
+    room.passes(2 * MINUTE);
+    assert_eq!((room.running(), room.ended("daily").len()), (vec![], 1));
+    room.passes(30 * MINUTE);
+    assert_eq!(room.running(), ["often"]);
 }
 
 /// Deckhand wasn't there, or the machine slept.

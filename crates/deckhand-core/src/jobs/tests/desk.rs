@@ -178,7 +178,8 @@ impl Room {
     pub fn asked<C: CommandArgs + Into<Command>>(&mut self, who: &mut Someone, command: C) -> Result<C::Reply, Refusal> {
         self.desk.asks(who, command);
         self.passes(Duration::ZERO);
-        answer::<C>(self.desk.hears(who)).expect("an answer")
+        let said = self.desk.hears(who);
+        answer::<C>(said.clone()).unwrap_or_else(|| panic!("no answer: {said:?}"))
     }
     /// The same for one that isn't about jobs: all workers go on.
     pub fn asked_of_all<C: CommandArgs + Into<Command>>(&mut self, who: &mut Someone, command: C) -> Result<C::Reply, Refusal> {

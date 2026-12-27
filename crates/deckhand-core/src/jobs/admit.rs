@@ -27,6 +27,8 @@ use crate::{
 
 /// So long a job waits for the environment of the user's shell after the start.
 const ENVIRONMENT_WAIT: Duration = Duration::from_secs(10);
+/// Clocks are set back a little all the time, and then no time comes twice. By more than this it was wrong before.
+const SET_BACK_MAX: Duration = Duration::from_secs(86_400);
 /// Beyond every period: which day it is depends on where one is.
 const SPENDING_KEPT: i64 = 2 * 86_400_000;
 
@@ -88,9 +90,10 @@ fn times(cx: &mut Cx<'_>, zone: &TimeZone, id: &JobId) {
     let Ok(job) = cx.model[Jobs].jobs.find(id).transpose() else { return };
     let job = job.cloned().unwrap_or_default();
     let schedule = seen(cx.model, id).filter(|(_, seen)| seen.note.enabled && !seen.note.is_broken()).and_then(|(_, seen)| Some((seen.note.schedule.as_ref()?, seen.note.when())));
+    let now = cx.now().wall;
     let next = schedule.and_then(|(schedule, of)| {
-        let stays = job.next.clone().filter(|next| next.of == of && schedule.has(zone, next.at));
-        let anew = || schedule.next(zone, cx.now().wall, job.ended).filter(|_| !is_used_up(&job, schedule)).map(|at| Next { at, of });
+        let stays = job.next.clone().filter(|next| next.of == of && clock::between(now, next.from) <= SET_BACK_MAX && schedule.has(zone, next.at));
+        let anew = || schedule.next(zone, now, job.ended).filter(|_| !is_used_up(&job, schedule)).map(|at| Next { at, of, from: now });
         stays.or_else(anew)
     });
     if next != job.next {
@@ -112,7 +115,7 @@ fn uses_up(cx: &mut Cx<'_>, zone: &TimeZone, id: &JobId) {
     cx.lasts();
     let job = cx.model[Jobs].jobs.change(id).expect("what is due has a row");
     // (`every`: from the end of the run, once that is known)
-    job.next = schedule.next(zone, now, Some(now)).map(|at| Next { at, of });
+    job.next = schedule.next(zone, now, Some(now)).map(|at| Next { at, of, from: now });
     if let Schedule::At(minute) = schedule {
         (job.used, job.next) = (Some(minute.to_string()), None);
         turns_off(cx);

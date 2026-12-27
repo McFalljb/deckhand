@@ -52,6 +52,8 @@ pub struct Job {
 pub struct Next {
     pub at: Wall,
     pub of: Sha256,
+    /// When that was worked out. A clock that is far behind it now was wrong then, and so is this.
+    pub from: Wall,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pause {

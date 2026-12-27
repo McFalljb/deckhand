@@ -154,14 +154,20 @@ fn a_schedule_as_one_reads_it() {
         ("0 9 * * *", "Every day at 9:00"),
         ("5 9 * * 1-5", "Weekdays at 9:05"),
         ("0 9 * * 6,7", "Weekends at 9:00"),
-        ("0 9 * * 0,3", "Wednesdays, Sundays at 9:00"),
+        ("0 9 * * 0,3", "Wednesdays and Sundays at 9:00"),
+        ("30 8 * * 1,3,5", "Mondays, Wednesdays and Fridays at 8:30"),
+        ("0 9 * * 0-7", "Every day at 9:00"),
+        ("* * * * *", "Every minute"),
+        ("*/5 * * * *", "Every 5 minutes"),
+        ("0 */6 * * *", "Every 6 hours"),
+        ("5 */6 * * *", "Every 6 hours at :05"),
         ("0 * * * *", "Every hour"),
         ("7 * * * *", "Every hour at :07"),
         ("0 9 1 * *", "On day 1 of each month at 9:00"),
     ] {
         assert_eq!(schedule(text).words().as_deref(), Some(words), "{text}");
     }
-    for text in ["*/5 * * * *", "0 9 1 * 1", "0 9 * 2 *", "0 9,17 * * *", "0 9 1,15 * *"] {
+    for text in ["*/7 * * * *", "*/15 9 * * *", "0 */5 * * *", "0 9 1 * 1", "0 9 * 2 *", "0 9,17 * * *", "0 9 1,15 * *"] {
         assert_eq!(schedule(text).words(), None, "{text}");
     }
 }

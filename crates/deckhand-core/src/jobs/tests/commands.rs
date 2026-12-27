@@ -3,15 +3,16 @@
 use std::time::Duration;
 
 use deckhand_protocol::{
+    agent::Confinement,
     caller::{AgentRole, Caller},
     command::{
         Command, CommandArgs,
-        automation::{JobCreate, JobList, JobOfProject, JobOwner, JobPause, JobSave, JobSetEnabled, JobSetLimits, JobSetOwner, JobSetPiPath, JobTrash},
+        automation::{JobCreate, JobList, JobOfProject, JobOwner, JobPause, JobRun, JobSave, JobSetEnabled, JobSetLimits, JobSetOwner, JobSetPiPath, JobTrash},
         desk::{ConfirmAccept, ConfirmCancel, Done, ViewJobForm},
         files::{DocAtPath, DocChange, DocEdit, DocOpen, DocSave, DocTarget},
     },
     error::{ErrorCode, Refusal},
-    id::AgentId,
+    id::{AgentId, ProjectId},
     message::{CallWhat, CoreMessage},
     number::Count,
     policy::{Act, Control, Decision, Level, PolicyAct, PolicyChange, PolicyControl, Reach},
@@ -33,6 +34,7 @@ use super::{
 };
 use crate::{
     engine::testing::{Ends, Someone, for_agent, is_on, probe::bounds},
+    policy::{Origin, StartedBy, begins, origin},
     views::See,
     workspace::testing::{files, projects},
 };
@@ -229,6 +231,46 @@ fn who_is_shown_what_of_a_note() {
 }
 
 #[test]
+fn notes_are_the_first_files_of_their_folder() {
+    let mut room = Room::new();
+    let disk = files(&room.desk);
+    disk.folder(format!("{NOTES}/a.md"));
+    for name in [".b.md", "c.txt", "sub/d.md"] {
+        disk.put(format!("{NOTES}/{name}"), on("other", "manual", ""));
+    }
+    for n in 0..201 {
+        room.job(&format!("n{n:03}"), "manual", "");
+    }
+    room.passes(LOOK);
+    let jobs = room.list().jobs;
+    let names: Vec<_> = jobs.iter().map(|row| row.job.to_string()).collect();
+    assert_eq!((names.len(), &*names[0], &*names[199]), (200, "n000", "n199"));
+}
+
+/// One that may only read, or only in its folder. A job isn't held by that, so it writes none and starts none.
+#[test]
+fn a_confined_agent_neither_writes_nor_runs_one() {
+    for confinement in [Confinement::ReadOnly, Confinement::Sandboxed] {
+        let mut room = Room::new();
+        room.has("it", off(&script("it")));
+        _ = agent_of(&mut room, 1, Level::Free);
+        let mut agent = room.desk.program(for_agent(2));
+        room.desk.does(|cx| {
+            let user = StartedBy::User { role: AgentRole::TabAgent, asked: None };
+            let project = origin(cx.model, &AgentId::here(1)).unwrap().project;
+            begins(cx, AgentId::here(2), Origin::new(user, project, confinement, false)).unwrap();
+        });
+        room.passes(LOOK);
+        let text = room.says("it");
+        let wish = JobCreate { name: None, schedule: None, prompt: Some(Text::new("x").unwrap()), folder: None, owner: None };
+        assert!(room.asked(&mut agent, wish).is_err());
+        assert!(room.asked(&mut agent, JobSetEnabled { job: id("it"), on: true }).is_err());
+        assert!(room.asked(&mut agent, JobRun { job: id("it") }).is_err());
+        assert!(room.says("it") == text && room.list().jobs.len() == 1 && room.runs().is_empty(), "{confinement:?}");
+    }
+}
+
+#[test]
 fn an_agent_makes_a_job() {
     let mut room = Room::new();
     let mut agent = agent_of(&mut room, 1, Level::Balanced);
@@ -248,6 +290,9 @@ fn an_agent_makes_a_job() {
     // A time that isn't one is no job.
     assert_eq!(code(room.asked(&mut agent, JobCreate { schedule: Some(Line::new("at 2026-03-29 02:30").unwrap()), ..wish.clone() })).unwrap_err(), ErrorCode::BadArguments);
     assert_eq!(room.list().jobs.len(), 2);
+    // Nor is one for a project that there isn't.
+    let owner = Some(JobOwner::Project(JobOfProject { project: ProjectId::here(99) }));
+    assert_eq!(code(room.asked(&mut agent, JobCreate { owner, ..wish.clone() })).unwrap_err(), ErrorCode::NotFound);
     // Without a folder there is nowhere to put it.
     let mut room = Room::without_notes();
     assert_eq!(code(room.asks(wish)).unwrap_err(), ErrorCode::NotNow);

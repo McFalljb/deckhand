@@ -1,6 +1,6 @@
 // The steps of a job's note: `## Script`, `## Prompt`, `## Follow-up` and `## Handoff`, each with a name
-// or none. They run from top to bottom. The core has the last word (src/core/jobs_form.odin and
-// jobs_note.odin): what is here finds, checks and writes them as it does.
+// or none. They run from top to bottom. The core has the last word (crates/deckhand-core/src/jobs/form.rs
+// and note.rs): what is here finds, checks and writes them as it does.
 
 /** @typedef {"script" | "prompt" | "follow-up" | "handoff"} Kind */
 /** `from`: which step of its note it is, from 1; 0 for a new one. `was`: the text it began with. @typedef {{ kind: Kind, name: string, text: string, from: number, was: string }} Step */

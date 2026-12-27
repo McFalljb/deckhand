@@ -160,7 +160,8 @@ pub fn asks(cx: &mut Cx<'_>, tab: TabId, open: bool) {
     shown::settle(cx);
 }
 /// What is only finished and not seen is seen, in all sessions here: nothing that waits for the user, that has failed or that asked
-/// something. In how many sessions there was any.
+/// something. In how many sessions there was any. (Atlas's own conversation counts by its tab, like any. If W4-H keeps `AtlasView.unread` apart
+/// from that, it has to end here, and be counted.)
 pub fn sees_all(cx: &mut Cx<'_>) -> u32 {
     let sessions = &cx.model[Sessions];
     let all: Vec<_> = sessions.dots.iter().filter(|(_, dot)| dot.mark == Mark::Unseen).filter_map(|(tab, _)| Some((*tab, sessions.tabs.get(tab)?.session))).collect();

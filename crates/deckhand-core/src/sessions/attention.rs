@@ -13,7 +13,7 @@ use deckhand_protocol::{
     view::{AttentionRow, AttentionView, Mark},
 };
 
-use super::{Change, Sessions, Side, Viewer, agents, change, mark, membership::Layout, shown, sidebar};
+use super::{Change, Kind, Sessions, Side, Viewer, agents, change, mark, membership::Layout, shown, sidebar};
 use crate::{
     engine::{Cx, Handle, Outcome},
     model::Model,
@@ -75,6 +75,11 @@ impl One {
     fn oldest(&self, need: Need) -> Option<&OneTab> {
         self.with(need).min_by_key(|tab| unknown_last(tab.since))
     }
+    /// The one that its row in `list` is about, and that it stands there by. (What works is one group there, whether it asks something or not.)
+    fn of_row(&self, need: Need) -> Option<&OneTab> {
+        let asks = self.oldest(Need::Asks).filter(|_| need == Need::Works);
+        self.oldest(need).into_iter().chain(asks).min_by_key(|tab| unknown_last(tab.since))
+    }
 }
 fn unknown_last(since: Option<Wall>) -> (bool, Option<Wall>) {
     (since.is_none(), since)
@@ -115,15 +120,10 @@ pub(super) fn next(all: &[One], here: Option<SessionId>, back: bool) -> Option<(
 /// All open sessions: those that need the user in that order, those that work, and then the others, the last visited first. Atlas is
 /// there only while something in it needs them or works. `deck`: without those that nobody reaches now. Else they are there, as idle.
 pub(super) fn list(all: &[One], deck: bool) -> Vec<(&One, Option<Need>)> {
-    // (what works is one group here, whether it asks something or not)
     let need = |it: &One| it.need().map(|need| if need == Need::Asks { Need::Works } else { need });
-    let since = |it: &One| match need(it)? {
-        Need::Works => it.oldest(Need::Works).into_iter().chain(it.oldest(Need::Asks)).filter_map(|tab| tab.since).min(),
-        need => it.oldest(need)?.since,
-    };
     let mut rows: Vec<_> = all.iter().filter(|it| !(deck && it.offline || it.atlas && it.need().is_none())).map(|it| (it, need(it))).collect();
     rows.sort_by_key(|(it, need)| match need {
-        Some(_) => (false, *need, unknown_last(since(it)), None),
+        Some(of) => (false, *need, unknown_last(it.of_row(*of).and_then(|tab| tab.since)), None),
         None => (true, None, (false, None), Some(std::cmp::Reverse(it.visited))),
     });
     rows
@@ -137,7 +137,8 @@ pub(super) fn all(see: &See<'_>) -> Vec<One> {
     let (viewer, at) = (Viewer::of(see), shown::at(see.model, Viewer::of(see)));
     let ids = sessions.sessions.iter().filter(|(id, _)| agents::may_see_session(see, **id) && !sidebar::is_only_a_folder(see.model, **id));
     let one = |(id, session): (&SessionId, &super::Session)| {
-        let is_its_own = |tab: TabId| session.is_atlas() && sessions.tabs.get(&tab).is_some_and(|tab| tab.stays);
+        // (its other pages stay there, too)
+        let is_its_own = |tab: TabId| session.is_atlas() && sessions.tabs.get(&tab).is_some_and(|tab| tab.stays && tab.kind != Kind::Atlas);
         let tabs = sessions.layout(*id).ok()?.tabs.iter().map(|it| it.tab).filter(|tab| agents::may_see(see, *tab) && !is_its_own(*tab)).collect::<Vec<_>>();
         let tabs = tabs.into_iter().filter_map(|tab| tab_of(see.model, tab)).collect();
         Some(One { session: *id, tabs, keyboard: sessions.sight(*id, viewer).ok()?.in_front(), offline: false, atlas: session.is_atlas(), visited: at.visited(*id) })
@@ -153,7 +154,7 @@ pub fn attention(see: &See<'_>) -> Option<AttentionView> {
     let (all, sessions, at) = (all(see), &see.model[Sessions], shown::at(see.model, Viewer::of(see)));
     let row = |(it, need): (&One, Option<Need>)| {
         // (one that works may have the keyboard's tab at something else)
-        let tab = need.and_then(|need| it.oldest(need).or_else(|| it.oldest(Need::Asks)));
+        let tab = need.and_then(|need| it.of_row(need));
         let (mark, unseen) = tab.map_or_else(|| mark::of_session(see, it.session), |tab| (sessions.dots.get(&tab.tab).expect("just seen").mark, sessions.unseen.get(&tab.tab).is_some()));
         let created = || sessions.session(it.session).ok()?.created;
         let at = tab.and_then(|tab| tab.since).or_else(|| at.used(it.session)).or_else(created).unwrap_or(Wall::at(0));

@@ -98,7 +98,7 @@ impl Sight {
             self.focus(pane);
         }
     }
-    fn focus(&mut self, pane: PaneId) {
+    pub(super) fn focus(&mut self, pane: PaneId) {
         let at = self.panes.iter().position(|it| it.pane == pane).expect("whoever asks has looked");
         let it = self.panes.remove(at);
         self.panes.push(it);

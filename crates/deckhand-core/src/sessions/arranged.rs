@@ -14,14 +14,14 @@ use deckhand_protocol::{
         DetailPage, Done, LeftTab, SidebarSection, SidebarView, SortBy, ViewExpandRow, ViewFilter, ViewFocus, ViewFold, ViewLayout, ViewPageDetail, ViewPanel, ViewPanelCollapse, ViewSidebar, ViewSort,
     },
     error::{ErrorCode, Refusal},
-    id::{ClientId, PluginId, ServiceId},
+    id::{PluginId, ServiceId},
     policy::Reach,
     text::Line,
     view::{NavigationView, SidebarFilter},
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Sessions, Viewer, shown, sidebar};
+use super::{Sessions, Viewer, membership::not_now, shown, sidebar};
 use crate::{
     engine::{Cx, Handle, Outcome},
     model::{Model, place::Place},
@@ -76,8 +76,8 @@ fn no_filter() -> SidebarFilter {
 
 fn of(model: &Model, viewer: Viewer) -> Cow<'_, Arranged> {
     let sessions = &model[Sessions];
-    let own = if let Viewer::Client(client) = viewer { sessions.arranged.get(&client) } else { None };
-    own.or_else(|| sessions.window_arranged.get(&())).map_or_else(|| Cow::Owned(Arranged::default()), Cow::Borrowed)
+    let found = sessions.arranged.get(&viewer).or_else(|| sessions.window_arranged.get(&())).or_else(|| sessions.arranged.get(&Viewer::Window));
+    found.map_or_else(|| Cow::Owned(Arranged::default()), Cow::Borrowed)
 }
 pub(super) fn filter(model: &Model, viewer: Viewer) -> SidebarFilter {
     model[Sessions].arranged_now.get(&viewer).and_then(|now| now.filter.clone()).unwrap_or_else(no_filter)
@@ -91,16 +91,17 @@ pub(super) fn changes(cx: &mut Cx<'_>, change: impl FnOnce(&mut Arranged)) {
     let was = of(cx.model, viewer).into_owned();
     let mut now = was.clone();
     change(&mut now);
-    let sessions = &mut cx.model[Sessions];
-    match viewer {
-        _ if now == was => {}
-        Viewer::Client(client) => _ = sessions.arranged.insert(client, now),
-        Viewer::Window => _ = sessions.window_arranged.insert((), now),
+    if now == was {
+        return;
     }
-}
-pub(super) fn keeps_for(sessions: &Sessions, client: ClientId) -> bool {
-    let has_own = |own: &Arranged| *own != sessions.window_arranged.get(&()).cloned().unwrap_or_default();
-    sessions.arranged.get(&client).is_some_and(has_own) || sessions.arranged_now.get(&Viewer::Client(client)).is_some()
+    let by_user = cx.caller.is_user();
+    let sessions = &mut cx.model[Sessions];
+    if viewer == Viewer::Window && shown::may_store(&mut sessions.window_arranged, by_user) {
+        sessions.arranged.remove(&viewer);
+        sessions.window_arranged.insert((), now);
+    } else {
+        sessions.arranged.insert(viewer, now);
+    }
 }
 fn changes_now(cx: &mut Cx<'_>, change: impl FnOnce(&mut Now)) {
     let viewer = Viewer::of(&cx.see());
@@ -113,22 +114,12 @@ fn changes_now(cx: &mut Cx<'_>, change: impl FnOnce(&mut Now)) {
 }
 /// Another client comes for the first time.
 pub(super) fn comes(cx: &mut Cx<'_>, viewer: Viewer) {
-    if let Viewer::Client(client) = viewer {
-        let window = of(cx.model, Viewer::Window).into_owned();
-        cx.model[Sessions].arranged.insert(client, window);
-    }
+    let window = of(cx.model, Viewer::Window).into_owned();
+    cx.model[Sessions].arranged.insert(viewer, window);
 }
 pub(super) fn left(cx: &mut Cx<'_>, viewer: Viewer) {
-    if let Viewer::Client(client) = viewer {
-        cx.model[Sessions].arranged.remove(&client);
-    }
+    cx.model[Sessions].arranged.remove(&viewer);
     cx.model[Sessions].arranged_now.remove(&viewer);
-}
-pub(super) fn begins(cx: &mut Cx<'_>) {
-    // (one that a newer core wrote: the window looks as at first)
-    if cx.model[Sessions].window_arranged.has_unread() {
-        cx.model[Sessions].window_arranged.let_go_of(|_| true);
-    }
 }
 
 /// Puts it into a list, or takes it out.
@@ -226,36 +217,69 @@ impl Handle<Sessions> for ViewFilter {
 }
 impl Handle<Sessions> for ViewPageDetail {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        changes_now(cx, |it| (it.page, it.plugin, it.service) = (Some(self.page), self.plugin, self.service));
+        // (without either there is no detail, and the page is as it is by itself)
+        let page = (self.plugin.is_some() || self.service.is_some()).then_some(self.page);
+        changes_now(cx, |it| (it.page, it.plugin, it.service) = (page, self.plugin, self.service));
         done()
     }
 }
 
 /// The parts that only show something, or take a name for a file. All others take the user's keys, so only their own hand opens them.
 const FOR_EVERYBODY: &[&str] = &["", "files", "files_filter", "sidebar_filter", "changes_message", "editor_find", "term_find"];
-/// Atlas's own prompt. Whoever has the keyboard there keeps it.
+/// Atlas's own prompt. Whoever has the keyboard there keeps it, as long as they are at Atlas.
 const ATLAS_PROMPT: &str = "agent_input";
+/// These take the room of all tabs, as some pages of the left column do (`shown::covers_all`), and as the window draws them
+/// (`Shell::page_open`). Behind a `:` stands which part of one. All others are a field, or a sheet over what is still there.
+fn covers_all(widget: &str) -> bool {
+    let page = widget.split(':').next().unwrap_or_default();
+    page.starts_with("settings") || ["atlas", "fleet", "jobs", "services", "usage"].contains(&page) && widget != "atlas:chat"
+}
+fn focus(model: &Model, viewer: Viewer) -> &str {
+    model[Sessions].arranged_now.get(&viewer).and_then(|now| now.focus.as_ref()).map_or("", Line::as_str)
+}
+/// Somebody sees none of their tabs, since such a part is over them.
+pub(super) fn is_covered(model: &Model, viewer: Viewer) -> bool {
+    covers_all(focus(model, viewer))
+}
+pub(super) fn is_at_the_prompt(model: &Model, viewer: Viewer) -> bool {
+    focus(model, viewer) == ATLAS_PROMPT
+}
+/// They are at Atlas no more.
+pub(super) fn leaves_the_prompt(cx: &mut Cx<'_>, viewer: Viewer) {
+    if is_at_the_prompt(cx.model, viewer) {
+        cx.model[Sessions].arranged_now.change(&viewer).expect("its focus is there").focus = None;
+    }
+}
+/// The page on which this part is, if that has to show for it.
+fn page_of(cx: &Cx<'_>, widget: &str) -> Option<LeftTab> {
+    match widget {
+        // (the project's settings have a tree, too)
+        _ if widget.starts_with("files") && shown::page(cx) != LeftTab::Sessions => Some(shown::page(cx)),
+        _ if widget.starts_with("files") => Some(LeftTab::Files),
+        "sidebar_filter" | "rename_project" | "rename_session" => Some(LeftTab::Sessions),
+        _ => None,
+    }
+}
 impl Handle<Sessions> for ViewFocus {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        let now = cx.model[Sessions].arranged_now.get(&Viewer::of(&cx.see()));
-        let is_typing = now.and_then(|now| now.focus.as_ref()).is_some_and(|focus| focus.as_str() == ATLAS_PROMPT);
-        Ok(Target::new(Reach::AllLocal, Is::Setting { guarded: is_typing || !FOR_EVERYBODY.contains(&self.widget.as_str()), window: false }))
+        let (viewer, widget) = (Viewer::of(&cx.see()), self.widget.as_str());
+        let takes_away = is_at_the_prompt(cx.model, viewer) || is_covered(cx.model, viewer) || page_of(cx, widget).is_some_and(|page| shown::takes_away(cx, page));
+        Ok(Target::new(Reach::AllLocal, Is::Setting { guarded: takes_away || !FOR_EVERYBODY.contains(&widget), window: false }))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let widget = self.widget.as_str();
-        let page = match widget {
-            // (the project's settings have a tree, too)
-            _ if widget.starts_with("files") && shown::page(cx) != LeftTab::Sessions => Some(shown::page(cx)),
-            _ if widget.starts_with("files") => Some(LeftTab::Files),
-            "sidebar_filter" | "rename_project" | "rename_session" => Some(LeftTab::Sessions),
-            _ => None,
-        };
-        // (its field must show)
+        if self.widget.as_str() == ATLAS_PROMPT && !shown::is_at_atlas(cx) {
+            return Err(not_now("Atlas isn't open."));
+        }
+        let (viewer, page) = (Viewer::of(&cx.see()), page_of(cx, self.widget.as_str()));
+        let was_covered = is_covered(cx.model, viewer);
+        changes_now(cx, |it| it.focus = Some(self.widget).filter(|widget| !widget.as_str().is_empty()));
         if let Some(page) = page {
+            // (its field must show)
             changes(cx, |it| it.left_open = true);
             shown::turns_to(cx, page);
+        } else if was_covered != is_covered(cx.model, viewer) {
+            shown::looks(cx, viewer);
         }
-        changes_now(cx, |it| it.focus = Some(self.widget).filter(|widget| !widget.as_str().is_empty()));
         done()
     }
 }

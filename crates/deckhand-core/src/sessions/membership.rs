@@ -226,6 +226,8 @@ pub fn change(cx: &mut Cx<'_>, session: SessionId, mut change: Change) -> Result
     cx.model[Sessions].writes(session, (!is_over).then_some(now));
     if is_over {
         shown::closed(cx, session);
+    } else {
+        shown::follows(cx, session);
     }
     if cx.caller.is_user() {
         start::seen(cx, by.viewer());
@@ -567,7 +569,7 @@ impl Sessions {
         viewers.into_iter().map(|viewer| (viewer, self.sight(session, viewer).expect("the session was looked up"))).collect()
     }
     /// `now`: nothing, if the session is over.
-    fn writes(&mut self, session: SessionId, now: Option<Whole>) {
+    pub(super) fn writes(&mut self, session: SessionId, now: Option<Whole>) {
         let Some(Whole { layout, sights }) = now else {
             self.sessions.remove(&session);
             self.covers.remove(&session);

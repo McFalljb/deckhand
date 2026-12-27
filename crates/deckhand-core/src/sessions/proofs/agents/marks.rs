@@ -7,8 +7,8 @@ use deckhand_protocol::{
     command::{
         agents::AgentWatch,
         desk::{
-            AtlasShow, CountReply, NoticeKind, NoticeList, PaneContent, PaneSplit, PinProject, PinSession, Pinnable, ProjectSelect, SessionFocus, SessionHide, SessionMarkAllRead,
-            SessionNextNeedingYou, SessionShowNone, ViewFilter,
+            AtlasShow, CountReply, NoticeKind, NoticeList, PaneContent, PaneSplit, PinConversation, PinProject, PinSession, Pinnable, ProjectSelect, SessionFocus, SessionHide, SessionMarkAllRead,
+            SessionNextNeedingYou, SessionPin, SessionShowNone, ViewFilter, ViewFocus,
         },
     },
     id::{AskId, TaskId},
@@ -235,6 +235,27 @@ fn an_open_question_is_a_dot_once_nothing_works() {
     assert!(hand.desk.model()[Sessions].asking.is_empty());
 }
 
+/// What works is one group on the Deck, whether it asks something or not. The row names the tab that its place goes by: the one that has
+/// worked for longest.
+#[test]
+fn the_deck_names_the_tab_that_has_worked_for_longest() {
+    for first_asks in [true, false] {
+        let mut hand = Hand::new();
+        hand.watches_all();
+        let first = hand.starts(start(None));
+        let second = hand.starts(start(first.session));
+        hand.turn(first.agent, true);
+        hand.desk.later(Duration::from_secs(20));
+        hand.turn(second.agent, true);
+        let asks = if first_asks { &first } else { &second };
+        let tab = asks.tab.unwrap();
+        hand.desk.does(|cx| super::super::super::asks(cx, tab, true));
+        let since = hand.desk.model()[Sessions].dots.get(&first.tab.unwrap()).unwrap().since.unwrap();
+        let rows: Vec<_> = hand.attention().rows.iter().map(|row| (row.tab, row.at)).collect();
+        assert_eq!(rows, [(first.tab, since)], "the first one asks: {first_asks}");
+    }
+}
+
 /// Only what is finished and unseen, and each session once.
 #[test]
 fn mark_all_ends_only_what_is_unseen_and_counts_sessions() {
@@ -381,6 +402,105 @@ fn the_bell_knows_what_they_see() {
     assert_eq!(unread(&mut hand), [one.tab]);
     assert_eq!(hand.asks(focus(one.session.unwrap())), Done);
     assert_eq!(unread(&mut hand), []);
+}
+
+/// Another conversation goes on in the tab that they have before them: what the bell has of that one is read, and it rings for it no more.
+#[test]
+fn the_bell_knows_which_conversation_they_see() {
+    let mut hand = Hand::new();
+    hand.watches_all();
+    let its = hand.starts(start(None));
+    hand.is_in_front(true);
+    let other: ConversationId = "conv_b".parse().unwrap();
+    let rings = |hand: &mut Hand| {
+        let notice = Notice { conversation: Some(other.clone()), session: Some(SessionId::here(99)), harness: Some("scripted".parse().unwrap()), ..Notice::new(NoticeKind::Agent, "Done") };
+        hand.desk.does(|cx| activity::ring(cx, notice));
+    };
+    let unread = |hand: &mut Hand| {
+        hand.desk.asks(&mut hand.window, NoticeList { after: None, limit: None });
+        let all = hand.desk.reply::<NoticeList>(&mut hand.window).notices;
+        (all.len(), all.iter().filter(|row| !row.read).count())
+    };
+    hand.turn(its.agent, true);
+    hand.turn(its.agent, false);
+    rings(&mut hand);
+    assert_eq!(unread(&mut hand), (1, 1));
+    let conversation = Some(ConversationFact { conversation: other.clone(), file: None, folder: None, resumed: None, permission_mode: None });
+    let child = hand.child(its.agent);
+    hand.desk.does(|cx| drop(activity::saw(cx, its.agent, child, deckhand_protocol::activity::Seen { began: None, conversation, facts: vec![] }).unwrap()));
+    assert_eq!(unread(&mut hand), (1, 0));
+    rings(&mut hand);
+    assert_eq!(unread(&mut hand), (1, 0));
+}
+
+/// While Settings is open nobody sees the agent behind it: what that has done is unseen, and the bell has it.
+#[test]
+fn nothing_is_seen_behind_settings() {
+    let mut hand = Hand::new();
+    hand.watches_all();
+    hand.is_in_front(true);
+    let its = hand.starts(start(None));
+    let tab = its.tab.unwrap();
+    let to = |widget: &str| ViewFocus { widget: Line::cleaned(widget) };
+    assert_eq!(hand.asks(to("settings_page")), Done);
+    hand.ends_with(its.agent, "finished");
+    let notice = Notice { tab: its.tab, session: its.session, harness: Some("scripted".parse().unwrap()), ..Notice::new(NoticeKind::Agent, "Done") };
+    hand.desk.does(|cx| activity::ring(cx, notice));
+    let unread = |hand: &mut Hand| {
+        hand.desk.asks(&mut hand.window, NoticeList { after: None, limit: None });
+        hand.desk.reply::<NoticeList>(&mut hand.window).notices.iter().filter(|row| !row.read).count()
+    };
+    assert_eq!((hand.mark(tab), unread(&mut hand)), ((Mark::Unseen, true), 1));
+    assert_eq!(hand.asks(to("")), Done);
+    assert_eq!((hand.mark(tab), unread(&mut hand)), ((Mark::Quiet, false), 0));
+}
+
+/// Somebody can pin or hide a session before its agent has said which conversation it is in. It is the same one afterwards, whichever of its
+/// two names they use, and is on each list once.
+#[test]
+fn a_session_and_its_conversation_are_one_on_the_lists() {
+    let mut hand = Hand::new();
+    hand.watches_all();
+    assert_eq!(hand.asks(start(None)), Pending);
+    let session = hand.session().unwrap();
+    let by_session = || Pinnable::Session(PinSession { session });
+    let pins = |what, pinned, index| SessionPin { what, pinned, index };
+    let hides = |what, hidden| SessionHide { what, hidden };
+    let lists = |hand: &Hand| {
+        let sessions = &hand.desk.model()[Sessions];
+        (sessions.pinned.get(&sidebar::PinnedOf::Sessions).map_or(0, Vec::len), sessions.hidden.len())
+    };
+    assert_eq!([hand.asks(pins(by_session(), true, None)), hand.asks(hides(by_session(), true))], [Done, Done]);
+    // (as they were put there, for each of the ways below)
+    let before = {
+        let sessions = &hand.desk.model()[Sessions];
+        let hidden: Vec<_> = sessions.hidden.iter().map(|(it, ())| it.clone()).collect();
+        (sessions.pinned.get(&sidebar::PinnedOf::Sessions).unwrap().clone(), hidden)
+    };
+    assert!(before.0 == [sidebar::Listed::Session(session)] && before.1 == before.0, "nobody knows its conversation yet: {before:?}");
+    hand.looked();
+    hand.runs();
+    let conversation = hand.started().conversation.unwrap();
+    let by_conversation = || Pinnable::Conversation(PinConversation { conversation: conversation.clone() });
+    let again = |hand: &mut Hand| {
+        hand.desk.does(|cx| {
+            let sessions = &mut cx.model[Sessions];
+            sessions.pinned.insert(sidebar::PinnedOf::Sessions, before.0.clone());
+            sessions.hidden.remove_each(|_, ()| true);
+            before.1.iter().for_each(|it| _ = sessions.hidden.insert(it.clone(), ()));
+        });
+        assert_eq!(lists(hand), (1, 1));
+    };
+    let is_there = |hand: &Hand| (sidebar::pinned(hand.desk.model(), session), sidebar::is_hidden(hand.desk.model(), session));
+    let ways = [("session", by_session()), ("conversation", by_conversation())].into_iter().flat_map(|it| [true, false].map(|on| (it.clone(), on)));
+    let came = ways.map(|((name, what), on)| {
+        again(&mut hand);
+        assert_eq!([hand.asks(pins(what.clone(), on, None)), hand.asks(hides(what, on))], [Done, Done]);
+        (name, on, lists(&hand), is_there(&hand))
+    });
+    let (on, off) = (((1, 1), (Some(0), true)), ((0, 0), (None, false)));
+    let should = [("session", true, on), ("session", false, off), ("conversation", true, on), ("conversation", false, off)];
+    assert_eq!(came.collect::<Vec<_>>(), should.map(|(name, is_on, (lists, there))| (name, is_on, lists, there)));
 }
 
 /// Somebody can watch a tab in which no agent is: they hear that it closes.

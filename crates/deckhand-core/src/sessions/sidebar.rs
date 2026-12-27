@@ -347,6 +347,15 @@ fn meant(cx: &Cx<'_>, what: &Pinnable, is_new: bool) -> Result<Listed, Refusal> 
         }
     }
 }
+/// Whatever of a list is the same thing: **a session and the conversation in it are one,** whichever of the two somebody names, and whichever was put
+/// there. Before its agent has said which conversation that is, there is only the session.
+fn is_same<'a>(model: &'a Model, what: &'a Listed, named: &Pinnable) -> impl Fn(&Listed) -> bool + use<'a> {
+    let sessions: Vec<_> = match named {
+        Pinnable::Session(it) => vec![it.session],
+        _ => model[Sessions].sessions.iter().map(|(session, _)| *session).filter(|session| is_it(model, *session, what)).collect(),
+    };
+    move |it| it == what || sessions.iter().any(|session| is_it(model, *session, it))
+}
 fn about(cx: &Cx<'_>, what: &Pinnable) -> Result<Target, Refusal> {
     match what {
         Pinnable::Session(it) => panes::about(cx, it.session),
@@ -360,11 +369,13 @@ impl Handle<Sessions> for SessionPin {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let what = meant(cx, &self.what, self.pinned)?;
         let of = if what.is_project() { PinnedOf::Projects } else { PinnedOf::Sessions };
-        let session = if let Pinnable::Session(it) = &self.what { Some(it.session) } else { None };
         let mut all = cx.model[Sessions].pinned.get(&of).cloned().unwrap_or_default();
-        let is_same = |it: &Listed| *it == what || session.is_some_and(|session| is_it(cx.model, session, it));
-        let was = all.iter().position(is_same);
-        all.retain(|it| !is_same(it));
+        let was = {
+            let is_same = is_same(cx.model, &what, &self.what);
+            let was = all.iter().position(&is_same);
+            all.retain(|it| !is_same(it));
+            was
+        };
         if self.pinned {
             if all.len() >= LISTED_MAX {
                 all.remove(0);
@@ -390,13 +401,12 @@ impl Handle<Sessions> for SessionHide {
             workspace::hide(cx, project, self.hidden)?;
             return Ok(Done {}.into());
         }
+        let is_same = is_same(cx.model, &what, &self.what);
+        let gone: Vec<_> = cx.model[Sessions].hidden.iter().map(|(it, ())| it).filter(|it| is_same(it) && !(self.hidden && **it == what)).cloned().collect();
+        drop(is_same);
         let hidden = &mut cx.model[Sessions].hidden;
-        if !self.hidden {
-            if let Pinnable::Session(it) = &self.what {
-                hidden.remove(&Listed::Session(it.session));
-            }
-            hidden.remove(&what);
-        } else if hidden.get(&what).is_none() {
+        gone.iter().for_each(|it| _ = hidden.remove(it));
+        if self.hidden && hidden.get(&what).is_none() {
             let oldest = hidden.iter().next().map(|(it, ())| it.clone()).filter(|_| hidden.len() >= LISTED_MAX);
             oldest.iter().for_each(|it| _ = hidden.remove(it));
             hidden.insert(what, ());

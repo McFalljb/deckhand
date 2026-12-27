@@ -7,8 +7,8 @@ use deckhand_protocol::{
         Command,
         desk::{
             AtlasShow, DetailPage, LeftTab, PaneContent, PaneFocus, PaneSplit, PaneZoom, PinProject, PinSession, Pinnable, SessionFocus, SessionHide, SessionMarkAllRead, SessionMarkUnread,
-            SessionNextNeedingYou, SessionPin, SessionShowNone, SidebarSection, SidebarView, SortBy, TabFocus, ViewExpandRow, ViewFilter, ViewFocus, ViewFold, ViewLayout, ViewLeftTab, ViewPageDetail,
-            ViewPanel, ViewPanelCollapse, ViewSidebar, ViewSort,
+            SessionNextNeedingYou, SessionPin, SessionShowNone, SidebarSection, SidebarView, SortBy, TabFocus, TabMove, ViewExpandRow, ViewFilter, ViewFocus, ViewFold, ViewLayout, ViewLeftTab,
+            ViewPageDetail, ViewPanel, ViewPanelCollapse, ViewSidebar, ViewSort,
         },
     },
     message::{ClientMessage, CoreMessage, EventsSubscribe, Facts, Happened},
@@ -16,6 +16,8 @@ use deckhand_protocol::{
     text::FileArg,
     view::{DeskView, NavigationView, Views},
 };
+
+use serde_json::{Value, json};
 
 use super::*;
 use crate::{
@@ -168,10 +170,7 @@ fn a_script_and_an_agent_bring_only_the_window_somewhere() {
     assert_eq!((user.here(), user.at(&mut phone)), ((Some(2), None, Page), (Some(1), None, Page)));
     user.desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
     let (mut agent, mut other) = (user.desk.program(for_agent(1)), user.desk.agent(2, Level::Free));
-    let says = |user: &mut User, who: &mut Someone, command: Command| {
-        user.desk.asks(who, command);
-        user.desk.answer(who)
-    };
+    let says = |user: &mut User, who: &mut Someone, command: Command| tells(user, who, command);
     assert!(matches!(says(&mut user, &mut other, focus(one).into()), Refused(_)));
     assert_eq!((says(&mut user, &mut agent, focus(one).into()), user.here()), (Done, (Some(1), None, Page)));
     assert_eq!(says(&mut user, &mut agent, SessionShowNone {}.into()), Refused(ErrorCode::UserOnly));
@@ -197,6 +196,73 @@ fn a_tab_or_a_pane_brings_its_session() {
         user.says(command);
         assert_eq!((user.here().0, user.shows().desk.unwrap().tab), (Some(1), Some(should)));
     }
+}
+
+/// Also if it was where the window is when its link broke: that one has gone on since.
+#[test]
+fn a_client_that_was_where_the_window_is_finds_that_again() {
+    let mut user = User::new();
+    let two = user.all[1];
+    let mut phone = user.browser();
+    let width = |user: &mut User, phone: &mut Someone| shown_to(&mut user.desk, phone).navigation.unwrap().left_width;
+    user.desk.is_needed();
+    let its_own = ((Some(1), None, Page), 300);
+    for (late, should) in [(Duration::from_secs(60), its_own), (crate::limits::CLIENT_WAIT + Duration::from_secs(1), ((Some(2), None, Page), 222))] {
+        assert_eq!((user.at(&mut phone), width(&mut user, &mut phone)), its_own);
+        user.desk.leaves(&phone);
+        user.says(focus(two));
+        user.says(layout(Some(222), None));
+        user.desk.later(late);
+        user.desk.comes_back(&mut phone);
+        user.desk.watch(&mut phone, &ALL);
+        assert_eq!((user.at(&mut phone), width(&mut user, &mut phone)), should, "after {late:?}");
+        user.says(focus(user.all[0]));
+        user.says(layout(Some(300), None));
+    }
+}
+
+/// A session has its tabs beside its files. Whichever of the two somebody turns to, the keyboard is there, and so is whatever goes by it.
+#[test]
+fn the_keyboard_is_on_the_side_that_they_see() {
+    let mut user = User::new();
+    let [one, two, _] = user.all;
+    user.desk.does(|cx| [6, 7].into_iter().for_each(|id| opens_one(cx, one, id, a_tab(one, Kind::Doc, false), Front::Shown)));
+    let keys = |user: &mut User| {
+        let views = user.shows();
+        let tab = views.desk.unwrap().tab.unwrap();
+        assert_eq!(views.sessions.unwrap().0[&one].active, Some(tab));
+        assert!(shown::in_view(user.desk.model(), Viewer::Window).unwrap().1.contains(&tab), "{tab} isn't what they see");
+        (user.here().2, tab.local.get())
+    };
+    assert_eq!(keys(&mut user), (Page, 3));
+    user.says(page(Files));
+    assert_eq!(keys(&mut user), (Files, 7));
+    user.says(SessionMarkUnread { session: one, unread: true, tab: None });
+    assert_eq!(user.unseen(), [7]);
+    // (a page that is only beside them leaves them where they are)
+    user.says(page(LeftTab::Tools));
+    assert_eq!(keys(&mut user), (LeftTab::Tools, 7));
+    user.says(page(Page));
+    assert_eq!(keys(&mut user), (Page, 3));
+    user.says(page(Files));
+    user.says(focus(one));
+    assert_eq!(keys(&mut user), (Page, 3), "a session that they choose is shown with its tabs");
+    // To Atlas and back, to another one, and with the next core.
+    user.says(page(Files));
+    user.says(atlas(true));
+    user.says(atlas(false));
+    assert_eq!(keys(&mut user), (Files, 7));
+    user.desk.restart(Ends::Killed);
+    user.opens_the_window();
+    assert_eq!(keys(&mut user), (Files, 7));
+    let mut script = user.desk.program(for_script());
+    user.does(&mut script, focus(two));
+    user.does(&mut script, focus(one));
+    assert_eq!(keys(&mut user), (Files, 7));
+    // A file that goes to the other side takes them along, if they have it before them.
+    let pane = pane_of(&user.desk, 3);
+    user.says(TabMove { tab: tab(7), pane, index: None });
+    assert_eq!(keys(&mut user), (Page, 7));
 }
 
 /// `session.focused` is about this machine's window, once for each change.
@@ -272,6 +338,69 @@ fn nobody_else_takes_them_away_from_atlas() {
     user.says(atlas(false));
     assert_eq!(user.here(), (None, None, Page));
 }
+fn tells(user: &mut User, who: &mut Someone, command: impl Into<Command>) -> Heard {
+    user.desk.asks(who, command);
+    user.desk.answer(who)
+}
+const USER_ONLY: Heard = Refused(ErrorCode::UserOnly);
+#[test]
+fn nobody_else_covers_atlas() {
+    let mut user = User::new();
+    let mut script = user.desk.program(for_script());
+    user.says(atlas(true));
+    assert_eq!((tells(&mut user, &mut script, page(LeftTab::Docks)), user.here()), (USER_ONLY, (Some(0), Some(1), Page)));
+    assert_eq!((tells(&mut user, &mut script, page(LeftTab::Tools)), user.here()), (Done, (Some(0), Some(1), LeftTab::Tools)), "this is only beside it");
+}
+/// Neither off one of the column's nor off one that has the keyboard. (To bring one that covers all before a session anybody may.)
+#[test]
+fn nobody_else_takes_them_off_a_page_that_covers_all() {
+    let mut user = User::new();
+    let mut script = user.desk.program(for_script());
+    for command in [to("sidebar_filter").into(), Command::from(page(Page)), page(Files).into(), page(LeftTab::Plugins).into()] {
+        let text = format!("{command:?}");
+        user.says(page(Page));
+        user.does(&mut script, page(LeftTab::Docks));
+        assert_eq!((tells(&mut user, &mut script, command), user.here()), (USER_ONLY, (Some(1), None, LeftTab::Docks)), "{text}");
+    }
+    user.does(&mut script, to("files_filter"));
+    assert_eq!(user.here(), (Some(1), None, LeftTab::Docks), "it is there as well");
+    user.says(page(Page));
+    user.says(to("settings_page"));
+    for widget in ["", "files_filter", "sidebar_filter"] {
+        assert_eq!((tells(&mut user, &mut script, to(widget)), user.navigation().focus), (USER_ONLY, Some(Line::cleaned("settings_page"))), "{widget}");
+    }
+    user.says(to("sidebar_filter"));
+    user.does(&mut script, to(""));
+}
+
+#[test]
+fn atlass_prompt_isnt_there_without_atlas() {
+    let mut user = User::new();
+    assert_eq!((user.hears(to("agent_input")), user.navigation().focus), (Refused(ErrorCode::NotNow), None));
+}
+/// Whichever way they leave Atlas, its prompt has the keyboard no more, and nobody is kept from what they may do otherwise.
+#[test]
+fn whoever_leaves_atlas_leaves_its_prompt() {
+    let mut user = User::new();
+    let two = user.all[1];
+    let mut script = user.desk.program(for_script());
+    for leaves in [Command::from(atlas(false)), focus(two).into(), SessionShowNone {}.into(), page(LeftTab::Docks).into(), TabFocus { tab: tab(4) }.into()] {
+        let text = format!("{leaves:?}");
+        user.says(atlas(true));
+        user.says(to("agent_input"));
+        user.says(page(LeftTab::Tools));
+        assert_eq!(user.navigation().focus, Some(Line::cleaned("agent_input")), "a page beside it takes nobody away");
+        user.says(leaves);
+        assert_eq!(user.navigation().focus, None, "{text}");
+        user.does(&mut script, to("files_filter"));
+        user.says(to("palette"));
+        user.says(atlas(true));
+        user.says(atlas(false));
+        assert_eq!(user.navigation().focus, Some(Line::cleaned("palette")), "what is nothing of Atlas's stays");
+        user.says(to(""));
+    }
+}
+
 fn closes(user: &mut User, session: SessionId, only: u64) {
     user.desk.does(|cx| change(cx, session, Change::Close(Closes { tabs: vec![tab(only)], session: Some(session), comments: None, after: cx.unit() })).unwrap());
 }
@@ -316,6 +445,77 @@ fn a_new_core_has_the_window_where_it_was() {
     // From the Deck it comes to the session that was there before, as v1.
     user.says(SessionShowNone {});
     assert_eq!(again(&mut user), (Some(1), None, Files));
+}
+
+fn stored(user: &User, table: &str) -> Value {
+    serde_json::from_str(&user.desk.there.0.borrow().store[&(table.to_string(), "null".to_string())]).unwrap()
+}
+fn stores(user: &User, table: &str, row: &Value) {
+    user.desk.there.0.borrow_mut().store.insert((table.into(), "null".into()), row.to_string());
+}
+
+/// An older core can't show what a newer one wrote there. It begins anew, and that stays for the newer one, whatever goes on here, until the
+/// user goes somewhere themselves, or arranges something.
+#[test]
+fn what_a_newer_core_wrote_of_the_window_goes_only_when_the_user_decides_anew() {
+    let mut user = User::new();
+    let [one, two, three] = user.all;
+    user.says(layout(Some(222), None));
+    user.says(ViewSort { section: SidebarSection::Projects, by: SortBy::Name });
+    let (mut place, mut arranged) = (stored(&user, "window_place"), stored(&user, "window_arranged"));
+    place["page"] = json!("hologram");
+    arranged["sort"]["projects"] = json!("moon");
+    stores(&user, "window_place", &place);
+    stores(&user, "window_arranged", &arranged);
+    let are_there = |user: &User| [stored(user, "window_place") == place, stored(user, "window_arranged") == arranged];
+    for _ in 0..2 {
+        user.desk.restart(Ends::Killed);
+        user.opens_the_window();
+        assert_eq!((user.here(), user.navigation().left_width), ((None, None, Page), 300));
+        let mut script = user.desk.program(for_script());
+        user.does(&mut script, focus(two));
+        user.does(&mut script, layout(Some(250), None));
+        assert_eq!((user.here(), user.navigation().left_width), ((Some(2), None, Page), 250));
+        let mut phone = user.browser();
+        assert_eq!(user.at(&mut phone), (Some(2), None, Page));
+        user.does(&mut phone, focus(three));
+        user.does(&mut phone, layout(Some(270), None));
+        assert_eq!(are_there(&user), [true, true]);
+    }
+    user.says(focus(one));
+    assert_eq!((are_there(&user), user.here()), ([false, true], (Some(1), None, Page)));
+    user.says(layout(Some(280), None));
+    assert_eq!((are_there(&user), user.navigation().left_width), ([false, false], 280));
+    user.desk.restart(Ends::Killed);
+    user.opens_the_window();
+    assert_eq!((user.here(), user.navigation().left_width), ((Some(1), None, Page), 280));
+}
+
+/// Whatever is stored of the window's place, a core starts, and `check` finds it right.
+#[test]
+fn a_place_that_cant_be_is_put_right() {
+    let mut user = User::new();
+    let ([one, two, _], atlas) = (user.all, user.atlas);
+    let visits = |all: &[SessionId]| all.iter().map(|it| json!([it, 1_700_000_000_000_u64])).collect::<Vec<_>>();
+    let cases = [
+        // (as `stored/window_place.jsonl` has it: there the second is Atlas's, and here it isn't)
+        ("back from no Atlas", json!({ "session": two, "back": { "session": one, "files": true }, "page": "sessions", "visits": visits(&[one, two]) }), (Some(2), None, Page)),
+        ("back to Atlas", json!({ "session": atlas, "back": { "session": atlas }, "visits": visits(&[atlas]) }), (Some(0), None, Page)),
+        ("from the Deck to Atlas", json!({ "back": { "session": atlas }, "visits": visits(&[atlas]) }), (None, None, Page)),
+        ("another was last", json!({ "session": one, "visits": visits(&[one, two]) }), (Some(1), None, Page)),
+        ("it never was there", json!({ "session": one, "page": "files" }), (Some(1), None, Files)),
+        ("it is gone", json!({ "session": SessionId::here(99), "back": { "session": one }, "visits": visits(&[two, SessionId::here(99)]) }), (Some(1), None, Page)),
+        ("right", json!({ "session": atlas, "back": { "session": one, "files": true }, "visits": visits(&[one, atlas]) }), (Some(0), Some(1), Page)),
+    ];
+    for (what, row, should) in cases {
+        stores(&user, "window_place", &row);
+        user.desk.restart(Ends::Killed);
+        user.opens_the_window();
+        assert_eq!(user.here(), should, "{what}");
+        let now = stored(&user, "window_place");
+        user.desk.restart(Ends::Killed);
+        assert_eq!(stored(&user, "window_place"), now, "{what}: once more");
+    }
 }
 
 /// #635: switching, Atlas, the Deck and the column are done in the very unit, and ask nothing of a disk or of git.
@@ -393,6 +593,39 @@ fn seen_is_what_somebody_in_front_has_before_them() {
     assert_eq!(user.unseen(), everything);
 }
 
+/// From Atlas they come to a page that covers all, and Back's session is behind that: nobody has seen it on the way.
+#[test]
+fn what_a_page_covers_from_the_first_isnt_seen() {
+    let mut user = User::new();
+    user.is_in_front(None, true, false);
+    for covers in [LeftTab::Docks, LeftTab::Inventory, LeftTab::AllJobs, LeftTab::Plugins, LeftTab::Services] {
+        user.says(atlas(true));
+        user.marks_all();
+        user.says(page(covers));
+        assert_eq!((user.here(), user.unseen()), ((Some(1), None, covers), vec![1, 2, 3, 4, 5, 9]));
+        user.says(page(Page));
+        assert_eq!(user.unseen(), [1, 2, 4, 5, 9]);
+    }
+}
+
+/// Settings and the like take the room of all tabs, too, though they are no page of the column. A field or a sheet doesn't.
+#[test]
+fn a_page_with_the_keyboard_covers_what_is_behind_it() {
+    let mut user = User::new();
+    user.is_in_front(None, true, false);
+    let pages = ["settings", "settings_page", "settings:machines", "fleet", "usage", "jobs:new", "services", "atlas:inbox"];
+    let others = ["palette", "sidebar_filter", "browser_url", "job_sheet", "atlas:chat"];
+    for (widget, covers) in pages.map(|it| (it, true)).into_iter().chain(others.map(|it| (it, false))) {
+        user.marks_all();
+        user.says(to(widget));
+        assert_eq!(shown::in_view(user.desk.model(), Viewer::Window).is_none(), covers, "{widget}");
+        // (what was before them all the time, and is marked there, stays so)
+        user.marks_all();
+        user.says(to(""));
+        assert_eq!(!user.unseen().contains(&3), covers, "{widget}");
+    }
+}
+
 /// A tab that comes before them is seen, whichever way it comes. One that they mark as unread there stays so until they come to it anew.
 #[test]
 fn what_comes_before_them_is_seen_and_what_they_mark_there_stays() {
@@ -446,7 +679,24 @@ fn atlass_other_tabs_need_the_user_as_any_do() {
     assert_eq!((user.desk.reply::<SessionMarkAllRead>(&mut user.window).count.get(), user.unseen()), (4, vec![]));
 }
 
+/// Only Atlas's own conversation is left out. Its other pages stay there as well, and need the user all the same.
+#[test]
+fn a_page_that_stays_at_atlas_needs_the_user_too() {
+    let mut user = User::new();
+    let atlas = user.atlas;
+    user.desk.does(|cx| opens_one(cx, atlas, 10, a_tab(atlas, Kind::Atlas, true), Front::Behind));
+    for (marked, needs) in [(9, None), (10, Some(tab(10)))] {
+        user.says(SessionMarkUnread { session: atlas, unread: true, tab: Some(tab(marked)) });
+        user.desk.asks(&mut user.window, SessionNextNeedingYou { back: None });
+        assert_eq!(user.desk.reply::<SessionNextNeedingYou>(&mut user.window).tab, needs);
+    }
+}
+
 // ---- how each has arranged their window
+
+fn to(widget: &str) -> ViewFocus {
+    ViewFocus { widget: Line::cleaned(widget) }
+}
 
 fn layout(left_width: Option<u32>, right_open: Option<bool>) -> ViewLayout {
     ViewLayout { left_width, right_open, left_open: None, right_width: None, drawer_width: None, drawer_pinned: None }
@@ -482,7 +732,7 @@ fn each_arranges_their_own_window() {
         ViewFold { section: SidebarSection::Open, folded: false }.into(),
         ViewSort { section: SidebarSection::Projects, by: SortBy::Name }.into(),
         ViewExpandRow { path: FileArg::new("/w/site").unwrap(), expanded: true }.into(),
-        ViewPageDetail { page: DetailPage::Plugins, plugin: None, service: None }.into(),
+        ViewPageDetail { page: DetailPage::Plugins, plugin: Some("tidy".parse().unwrap()), service: None }.into(),
         ViewFilter { text: Some(Line::cleaned("web")), running: Some(true), waiting: None, pinned: None, show_hidden: None }.into(),
         ViewFilter { text: None, running: None, waiting: None, pinned: Some(true), show_hidden: None }.into(),
         ViewFocus { widget: Line::cleaned("palette") }.into(),
@@ -493,7 +743,10 @@ fn each_arranges_their_own_window() {
     assert_eq!((now.panels, now.collapsed_panels, now.sidebar, now.folded), (Some(vec![usage.clone(), todos.clone()]), Some(vec![todos.clone()]), SidebarView::Attention, vec![SidebarSection::Chats]));
     assert_eq!((now.sort[&SidebarSection::Projects], now.expanded, now.page), (SortBy::Name, Some(vec![FileArg::new("/w/site").unwrap()]), Some(DetailPage::Plugins)));
     assert_eq!(now.filter, Some(deckhand_protocol::view::SidebarFilter { text: Line::cleaned("web"), running: true, waiting: false, pinned: true, show_hidden: false }), "each part by itself");
-    assert_eq!(now.focus, Some(Line::cleaned("palette")));
+    assert_eq!((now.focus, now.plugin), (Some(Line::cleaned("palette")), Some("tidy".parse().unwrap())));
+    user.says(ViewPageDetail { page: DetailPage::Plugins, plugin: None, service: None });
+    let cleared = user.navigation();
+    assert_eq!((cleared.page, cleared.plugin, cleared.service), (None, None, None), "without either there is no detail");
     assert_eq!(shown_to(&mut user.desk, &mut phone).navigation.unwrap(), before);
     assert_eq!(user.hears(ViewPanel { panel: Line::cleaned(""), open: true }), Refused(ErrorCode::BadArguments));
     user.says(ViewPanel { panel: usage, open: false });
@@ -511,7 +764,6 @@ fn each_arranges_their_own_window() {
 fn a_script_opens_nothing_that_takes_the_users_keys() {
     let mut user = User::new();
     let mut script = user.desk.program(for_script());
-    let to = |widget: &str| ViewFocus { widget: Line::cleaned(widget) };
     for (widget, may) in [("palette", false), ("settings", false), ("setup", false), ("rename_session", false), ("sidebar_filter", true), ("files_filter", true), ("", true)] {
         user.says(ViewLayout { left_open: Some(false), ..layout(None, None) });
         user.desk.asks(&mut script, to(widget));
@@ -521,9 +773,10 @@ fn a_script_opens_nothing_that_takes_the_users_keys() {
             assert_eq!(user.here().2, Files);
         }
     }
+    user.says(atlas(true));
     user.says(to("agent_input"));
     user.desk.asks(&mut script, to("files_filter"));
-    assert_ne!(user.desk.answer(&mut script), Done, "whoever writes to Atlas goes on doing so");
+    assert_eq!(user.desk.answer(&mut script), Refused(ErrorCode::UserOnly), "whoever writes to Atlas goes on doing so");
 }
 
 // ---- pinned, and hidden

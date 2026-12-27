@@ -118,7 +118,10 @@ state! {
         children: Kept<AgentId, children::Child> = "agent_children",
         /// Where the window here is, and where each other client is: `shown`.
         window_place: Kept<(), shown::At> = "window_place",
-        places: Live<ClientId, shown::At>,
+        /// (The window has one here only while the stored one can't be read, and isn't to be lost: `shown::may_store`.)
+        places: Live<Viewer, shown::At>,
+        /// Those that were shown any view, so that they find their place again when they come back.
+        looked: Live<ClientId, ()>,
         /// Those at which the user is now.
         front: Live<LinkId, ()>,
         /// What the bell was told that they see.
@@ -134,7 +137,7 @@ state! {
         hidden: Kept<sidebar::Listed, ()> = "sidebar_hidden",
         /// How the window here is arranged, and how each other client's is: `arranged`.
         window_arranged: Kept<(), arranged::Arranged> = "window_arranged",
-        arranged: Live<ClientId, arranged::Arranged>,
+        arranged: Live<Viewer, arranged::Arranged>,
         arranged_now: Live<Viewer, arranged::Now>,
     }
 }
@@ -295,7 +298,6 @@ pub const FOR_ENGINE: above::Tabs = above::Tabs { session_of: |model, tab| Some(
 impl Domain for Sessions {
     fn start(cx: &mut Cx<'_>) {
         repair::repair(cx);
-        arranged::begins(cx);
         shown::begins(cx);
         mark::begins(cx);
         start::begins(cx);
@@ -322,8 +324,10 @@ impl Domain for Sessions {
         mark::check(model);
         sidebar::check(model);
     }
+    /// Whoever was shown anything finds their place again, and how their window was arranged. Also if both are as the window's are: that one
+    /// goes on, and theirs doesn't. (Who only asked something, and ends, has nothing here.)
     fn keeps_for(&self, client: ClientId) -> bool {
-        shown::keeps_for(self, client) || arranged::keeps_for(self, client)
+        self.looked.get(&client).is_some()
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         shown::hear(cx, news);
@@ -346,7 +350,11 @@ impl Domain for Sessions {
         if let Some(workspace::News::Gone(project)) = news.of() {
             sidebar::went(cx, *project);
         }
-        let is_about_an_agent = !matches!(news.of(), None | Some(activity::News::Saw { .. }));
+        // (most of what is seen of an agent changes nothing of this. Its conversation does, if that is another one)
+        let is_about_an_agent = match news.of() {
+            Some(activity::News::Saw { agent, seen }) => seen.conversation.is_some() && agents::tab_of(cx.model, *agent).is_some_and(|tab| shown::is_seen(cx.model, tab)),
+            it => it.is_some(),
+        };
         let is_about_a_program = news.of::<launch::News>().is_some() || matches!(news.of(), Some(terminal::News::Exited { .. }));
         let is_about_a_client = news.of::<links::News>().is_some() || matches!(news.of(), Some(settings::News::Front { .. }));
         if is_about_an_agent || is_about_a_program || is_about_a_client {

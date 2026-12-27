@@ -1099,3 +1099,5 @@ fn what_is_read_after_a_yes_is_written_down_nowhere() {
         assert!(store.contains(&request.to_string()) && !store.contains("what-it-says"), "{store}");
     }
 }
+
+mod apps;

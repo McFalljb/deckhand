@@ -153,10 +153,16 @@ impl Tasks {
     }
 
     /// It began then. If it is over by now, by its end or by a list that was made since, it is never shown.
-    pub fn begins(&mut self, at: At, says: &TaskBeganFact, ids: &mut impl NewIds) {
+    pub fn begins(&mut self, at: At, says: &TaskBeganFact, native_subagents: bool, ids: &mut impl NewIds) {
+        let before_full = self.full.is_some_and(|list| list.clock > at.clock);
         let task = self.named(&says.task);
         if task.began < Some(at.clock) {
             task.began = Some(at.clock);
+            // A background snapshot can overtake a native start. Once known, the native
+            // agent is in front of the turn and only its own end can finish it.
+            if native_subagents && says.kind == TaskKind::Subagent && task.is_open() && !before_full && task.ended.is_none_or(|end| end.clock < at.clock) {
+                task.listed = None;
+            }
             task.row.iter_mut().filter(|row| row.ended.is_none()).for_each(|row| row.started = at.wall);
         }
         self.shows(at, says, ids);

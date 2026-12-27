@@ -163,6 +163,20 @@ fn stopped(outcome: &Outcome) -> Option<(Caller, Option<String>)> {
 // ---- a start, and what comes of it
 
 #[test]
+fn restarting_claude_with_only_a_child_has_no_trailing_task_count() {
+    let mut hand = Hand::new();
+    hand.allows(Level::Free);
+    let parent = hand.starts(AgentStart { harness: serde_json::from_value(json!("claude")).unwrap(), ..start(None) });
+    hand.turn(parent.agent, true);
+    let mut who = hand.of(parent.agent, parent.session, parent.tab);
+    hand.started_by(&mut who, child());
+    hand.turn(parent.agent, false);
+    assert!(matches!(activity::does(hand.desk.model(), parent.agent), Some((ActivityState::WaitingOnBackground(_), _))));
+    let Asks(_, words, _) = hand.asks(restart(parent.agent)) else { panic!("restart should warn") };
+    assert!(words.contains("still has something running in the background") && !words.contains("and 1 more"), "{words}");
+}
+
+#[test]
 fn it_works_beside_its_starter_and_its_end_is_told_once() {
     let (mut hand, mut a) = family();
     let session = hand.desk.model()[Sessions].tab(a.tab).unwrap().session;

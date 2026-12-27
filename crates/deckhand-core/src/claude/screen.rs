@@ -93,15 +93,11 @@ pub(super) fn banner(model: &Model, agent: AgentId) -> Option<Banner> {
     let revision = Serial::new(it.child.get() >> 1);
     let show = |kind, text: &str| Some(Banner { kind, text: Line::cleaned(text), until: None, revision });
     let hooks = model[Claude].runs.get(&agent).filter(|run| run.child == it.child).map(|run| run.hooks);
-    match hooks {
-        Some(Hooks::Dismissed) => return None,
-        Some(Hooks::Silent) => {
-            return show(
-                BannerKind::Silent,
-                "Claude Code's hooks aren't running. Answer any startup dialog first, then check disableAllHooks, --settings and managed allowManagedHooksOnly. New conversations can't resume; comments, held messages and panels won't work.",
-            );
-        }
-        _ => {}
+    if hooks == Some(Hooks::Silent) {
+        return show(
+            BannerKind::Silent,
+            "Claude Code's hooks aren't running. Answer any startup dialog first, then check disableAllHooks, --settings and managed allowManagedHooksOnly. New conversations can't resume; comments, held messages and panels won't work.",
+        );
     }
     let version = it.program.version.filter(|v| *v < OSC && model[Claude].dismissed.get(&()) != Some(v))?;
     let Release { major, minor, patch } = version;

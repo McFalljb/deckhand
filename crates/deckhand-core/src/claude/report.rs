@@ -7,7 +7,7 @@
 //! | Dialog | Needs a user; clears an answer's question. Working on screen after it means it was answered |
 //! | Stop, also /loop or a background wake | Replace the previous answer's mark, even without a submission |
 //! | StopFailure | End with an error |
-//! | Either end against working or blocked OSC | Unknown. No end, bell or automatic input |
+//! | Stop and OSC idle, in either order | Wait for both before reporting an end. A lasting disagreement means Unknown |
 //! | idle_prompt | No turn runs; keep how the last one ended |
 //! | Compaction, model, usage or a list | No word about the turn |
 

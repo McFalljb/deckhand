@@ -161,6 +161,7 @@ fn a_working_terminal_disagrees_with_stop_and_idle_alone_never_types() {
     it.desk.asks(&mut waiter, wait);
     assert_eq!(it.desk.answer(&mut waiter), Heard::Pending);
     it.stop();
+    it.desk.later(Duration::from_secs(20));
     assert!(matches!(it.state(), State::Unknown(_)));
     assert!(!it.row().unseen);
     it.desk.later(Duration::ZERO);
@@ -174,7 +175,93 @@ fn a_working_terminal_disagrees_with_stop_and_idle_alone_never_types() {
     it.begin();
     it.prints("\x1b]7501;state=working\x07");
     it.prints("\x1b]7501;state=idle\x07");
+    it.desk.later(Duration::from_secs(20));
     assert!(matches!(it.state(), State::Unknown(_)), "Escape without a Stop");
+}
+
+#[test]
+fn a_turn_finishes_once_in_either_order_of_stop_and_idle() {
+    for idle_first in [false, true] {
+        for (how, bell) in [(TurnEnd::Finished, NoticeKind::Finished), (TurnEnd::Question, NoticeKind::Waiting), (TurnEnd::Failed, NoticeKind::Error)] {
+            let mut it = Tab::new();
+            it.begin();
+            it.prints("\x1b]7501;state=working\x07");
+            let idle = |it: &mut Tab| it.prints("\x1b]7501;state=idle\x07");
+            let stop = |it: &mut Tab| it.says(json!([{"fact":"turn_ended","how":how}]));
+            if idle_first {
+                idle(&mut it)
+            } else {
+                stop(&mut it)
+            }
+            it.desk.later(Duration::from_millis(50));
+            assert!(matches!(it.state(), State::Working(_)));
+            assert!(!it.row().unseen && it.window.views.views().notifications.as_ref().unwrap().rows.is_empty());
+            if idle_first {
+                stop(&mut it)
+            } else {
+                idle(&mut it)
+            }
+            assert!(matches!(it.state(), State::Idle(end) if end.after == Some(how)));
+            assert!(it.row().unseen);
+            let notices = &it.window.views.views().notifications.as_ref().unwrap().rows;
+            assert_eq!(notices.len(), 1);
+            assert_eq!(notices[0].kind, bell);
+        }
+    }
+}
+
+#[test]
+fn neither_a_late_dialog_nor_an_idle_prompt_loses_a_pending_stop() {
+    let mut it = Tab::new();
+    it.begin();
+    it.prints("\x1b]7501;state=working\x07");
+    it.says(json!([{"fact":"turn_ended","how":"question"}]));
+    it.late(2, json!([{"fact":"dialog_opened","dialog":"permission_prompt","question":"May I?"}]));
+    assert!(matches!(it.state(), State::Working(_)));
+    it.says(json!([{"fact":"turn_ended"}]));
+    it.prints("\x1b]7501;state=idle\x07");
+    assert_eq!(it.row().mark, Mark::Question);
+}
+
+#[test]
+fn a_terminal_dialog_lasts_only_while_blocked_even_before_the_first_hook() {
+    for next in ["idle", "clear"] {
+        for known in [true, false] {
+            let mut it = Tab::new();
+            if known {
+                it.stop();
+            }
+            it.prints("\x1b]7501;state=blocked\x07");
+            assert_eq!(it.row().mark, Mark::Waiting);
+            assert!(matches!(it.state(), State::NeedsUser(_)) && activity::asks_there(it.desk.model(), it.agent));
+            it.prints(&format!("\x1b]7501;state={next}\x07"));
+            assert!(!activity::asks_there(it.desk.model(), it.agent));
+            assert!(matches!((known, it.state()), (true, State::Idle(_)) | (false, State::Unknown(_))));
+        }
+    }
+}
+
+#[test]
+fn a_working_screen_does_not_overtake_a_hook_in_flight() {
+    let mut it = Tab::new();
+    it.begin();
+    it.dialog();
+    it.desk.later(Duration::from_millis(10));
+    it.prints("\x1b]7501;state=working\x07");
+    assert!(matches!(it.state(), State::Working(_)));
+    it.prints("\x1b]7501;state=idle\x07");
+    it.late(5, json!([{"fact":"turn_ended","how":"failed"}]));
+    assert_eq!(it.row().mark, Mark::Error);
+}
+
+#[test]
+fn a_dialog_tied_with_the_last_turn_is_not_hidden() {
+    let mut it = Tab::new();
+    it.stop();
+    it.prints("\x1b]7501;state=working\x07");
+    assert!(matches!(it.state(), State::Unknown(_)));
+    it.late(1, json!([{"fact":"dialog_opened","dialog":"permission_prompt","question":"May I?"}]));
+    assert_eq!(it.row().mark, Mark::Waiting);
 }
 
 #[test]
@@ -225,7 +312,7 @@ fn silence_begins_at_a_prompt_and_dismissals_name_their_banner_and_run() {
     let stale = Banner { revision: Some(Serial::random(silent.revision.unwrap().get() + 1)), ..silent.clone() };
     assert_eq!(it.dismiss(&stale), Heard::Refused(ErrorCode::Stale));
     assert_eq!(it.dismiss(&silent), Heard::Done);
-    assert!(it.shown().banner.is_none());
+    assert_eq!(it.shown().banner.as_ref(), Some(&old));
     it.begin();
     assert_eq!(it.dismiss(&old), Heard::Done);
     it.desk.restart(Ends::Killed);
@@ -233,6 +320,35 @@ fn silence_begins_at_a_prompt_and_dismissals_name_their_banner_and_run() {
     it.window = it.desk.window();
     it.desk.watch(&mut it.window, &[ViewName::Tabs]);
     assert!(it.shown().banner.is_none());
+}
+
+#[test]
+fn the_version_hint_can_be_dismissed_immediately_after_the_hooks_hint() {
+    let mut it = Tab::at("2.1.294");
+    let old = it.shown().banner.unwrap();
+    it.prints("\x1b]7501;state=idle\x07");
+    it.desk.later(Duration::from_secs(20));
+    let silent = it.shown().banner.unwrap();
+    assert_eq!(silent.kind, BannerKind::Silent);
+    assert_eq!(it.dismiss(&silent), Heard::Done);
+    assert_eq!(it.dismiss(&old), Heard::Done);
+    assert!(it.shown().banner.is_none());
+}
+
+#[test]
+fn a_snapshot_that_overtook_a_native_start_cannot_end_it() {
+    let mut it = Tab::new();
+    it.begin();
+    let listed = json!([{"fact":"tasks","running":[{"task":"a","kind":"subagent","title":"Explore"}]},{"fact":"turn_ended","how":"finished"}]);
+    it.says(listed.clone());
+    let first = it.state();
+    assert!(matches!(first, State::WaitingOnBackground(_)));
+    it.late(2, json!([{"fact":"task_began","task":"a","kind":"subagent","title":"Explore"}]));
+    it.says(listed);
+    it.says(json!([{"fact":"tasks","running":[]}]));
+    assert_eq!(it.state(), first);
+    it.says(json!([{"fact":"task_ended","task":"a"}]));
+    assert!(matches!(it.state(), State::Idle(_)));
 }
 
 #[test]
@@ -322,6 +438,19 @@ fn task_tools_are_shared_todos_and_a_subagent_owns_its_tools_and_list() {
     it.says(json!([{"fact":"task_ended","task":"a"}]));
     let done = it.panels();
     assert!(done.contains("Todos 1/2") && done.contains("2 steps") && !done.contains("Search"));
+}
+
+#[test]
+fn deleting_tasks_makes_room_for_new_todos() {
+    let mut it = Tab::new();
+    for id in 1..=101 {
+        let todo = id.to_string();
+        it.says(json!([{"fact":"todo","todo":todo,"text":"Old"},{"fact":"todo","todo":todo,"removed":true}]));
+    }
+    it.late(102, json!([{"fact":"todo","todo":"1","text":"Gone"}]));
+    it.late(3, json!([{"fact":"todo","todo":"101","text":"Gone"}]));
+    it.says(json!([{"fact":"todo","todo":"102","text":"New"}]));
+    assert_eq!(serde_json::to_value(it.shown().todos).unwrap(), json!([{"text":"New","state":"pending"}]));
 }
 
 #[test]

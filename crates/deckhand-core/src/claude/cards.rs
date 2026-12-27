@@ -3,7 +3,7 @@
 use super::Claude;
 use crate::{activity, engine::Cx, views::See};
 use deckhand_protocol::{
-    activity::{Activity, Seen},
+    activity::{Activity, HOOK_MAX_MS, Seen},
     agent::{Fact, TaskBeganFact, TaskKind, TaskRow, Todo, TodoFact, TodoState},
     command::agents::{PanelChip, PanelRow, Tone},
     id::{AgentId, TaskId},
@@ -21,6 +21,8 @@ pub(super) struct Cards {
     main: Vec<Todo>,
     list_at: u64,
     tasks: Vec<Item>,
+    /// When space runs out, keep the newest discarded deletion as a barrier to late creations.
+    forgotten_at: u64,
     details: BTreeMap<TaskId, Details>,
     cleared: BTreeSet<TaskId>,
     submitted: u64,
@@ -30,7 +32,7 @@ pub(super) struct Cards {
 struct Item {
     id: Line,
     at: u64,
-    // Keep a deletion in its place: a late creation must not put the item back.
+    // Until no hook can still recreate it, or another task needs the space.
     todo: Option<Todo>,
 }
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -53,6 +55,7 @@ pub(super) fn heard(cx: &mut Cx<'_>, agent: AgentId, seen: &Seen) {
     let Some(record) = activity::record(cx.model, agent) else { return };
     let now = cx.now().mono.0;
     let at = seen.began.map_or(now, |it| it.get().min(now));
+    cards.tasks.retain(|item| item.todo.is_some() || now.saturating_sub(item.at) <= HOOK_MAX_MS * 1_000_000);
     cards.details.retain(|id, _| record.tasks().any(|task| task.task == *id));
     for (i, fact) in seen.facts.iter().enumerate() {
         cards.saw(record, at + i as u64, fact);
@@ -78,7 +81,7 @@ impl Cards {
                 } else if at > self.list_at {
                     self.list_at = at;
                     self.main = list.todos.iter().take(TODOS).cloned().collect();
-                    self.tasks.retain(|item| item.at > at || item.todo.is_none());
+                    self.tasks.retain(|item| item.at > at);
                 }
             }
             Fact::Todo(update) if at >= self.list_at => self.update(at, update),
@@ -107,17 +110,22 @@ impl Cards {
         }
     }
     fn update(&mut self, at: u64, it: &TodoFact) {
-        let full = self.tasks.len() >= TODOS;
-        let item = match self.tasks.iter_mut().find(|item| item.id == it.todo) {
-            Some(item) => item,
-            None if full => return,
+        let item = match self.tasks.iter().position(|item| item.id == it.todo) {
+            Some(i) => &mut self.tasks[i],
+            None if at <= self.forgotten_at => return,
             None => {
+                if self.tasks.len() >= TODOS {
+                    let oldest = self.tasks.iter().enumerate().filter(|(_, item)| item.todo.is_none()).min_by_key(|(_, item)| item.at);
+                    let Some((i, _)) = oldest else { return };
+                    self.forgotten_at = self.forgotten_at.max(self.tasks.remove(i).at);
+                }
                 let todo = Todo { text: Line::cleaned(""), doing: None, state: TodoState::Pending };
                 self.tasks.push(Item { id: it.todo.clone(), at: 0, todo: Some(todo) });
                 self.tasks.last_mut().expect("just added")
             }
         };
         if it.removed == Some(true) {
+            item.at = item.at.max(at);
             item.todo = None;
         }
         let Some(todo) = &mut item.todo else { return };

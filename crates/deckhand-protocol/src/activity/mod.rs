@@ -380,12 +380,23 @@ pub struct Activity {
     /// Nobody has said anything that counts since then.
     silent: Option<Wall>,
     screen: Option<Screen>,
+    /// The screen and the turn hook can arrive in either order. Neither alone confirms an end.
+    crossing: Option<Crossing>,
+    /// A question seen only on the screen ends with that screen, never stored as a hook's dialog.
+    terminal: Option<(NeedsUser, Line, Wall)>,
     /// What Deckhand itself asks the user for it, each since then. That ends with the core that asked.
     asks: Vec<(u64, NeedsUser)>,
     /// (Some harnesses say these with each line they draw. So when that was isn't stored.)
     folder_at: u64,
     model_at: u64,
     context: Newest<Option<ContextUse>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Crossing {
+    since: Wall,
+    /// None if the screen was idle first. Otherwise keep the hook's own time and whether it included a list.
+    stop: Option<(At, TurnEndedFact, bool)>,
 }
 
 /// **All of it that outlives the core:** who it is, and what nobody would say again. It is stored whenever it is another one than
@@ -564,7 +575,7 @@ impl Activity {
             never_ran: None,
             tasks: Tasks::default(),
         };
-        Self { kept, clock: 0, silent: None, screen: None, asks: vec![], folder_at: 0, model_at: 0, context: Newest::default() }
+        Self { kept, clock: 0, silent: None, screen: None, crossing: None, terminal: None, asks: vec![], folder_at: 0, model_at: 0, context: Newest::default() }
     }
     /// To be stored beside what else is known of the agent, whenever it is another one than before.
     pub fn kept(&self) -> &Kept {
@@ -672,15 +683,18 @@ impl Activity {
             Run::Over(exit) => return ActivityState::Exited(Exited { outcome: self.outcome(exit) }),
             Run::Now => {}
         }
-        let begins = self.begins().map(|since| (since, (0..TURN_WAIT_MS).contains(&now.ms().saturating_sub(since.ms()))));
-        let overdue = begins.filter(|(_, soon)| !soon && self.kept.who.reporter == Reporter::Hooks).map(|(since, _)| since);
+        if let Some((ask, ..)) = &self.terminal {
+            return ActivityState::NeedsUser(ask.clone());
+        }
+        let waiting = self.waiting_since().map(|since| (since, (0..TURN_WAIT_MS).contains(&now.ms().saturating_sub(since.ms()))));
+        let overdue = waiting.filter(|(_, soon)| !soon && (self.crossing.is_some() || self.kept.who.reporter == Reporter::Hooks)).map(|(since, _)| since);
         if let Some(since) = self.silent.or(overdue) {
             return ActivityState::Unknown(Unknown { since });
         }
         if let Some((_, first)) = self.questions().min_by_key(|(since, _)| *since) {
             return ActivityState::NeedsUser(first.clone());
         }
-        if self.in_turn() || begins.is_some_and(|(_, soon)| soon) {
+        if self.in_turn() || waiting.is_some_and(|(_, soon)| soon) {
             return ActivityState::Working(Working {});
         }
         NonEmpty::new(self.held().chain(children.iter().copied()).collect())
@@ -688,11 +702,11 @@ impl Activity {
     }
     /// When to look again if nothing is reported until then: only time changes what it does then.
     pub fn changes_at(&self) -> Option<Wall> {
-        self.begins().filter(|_| self.kept.run == Run::Now).map(|since| Wall::at(since.ms() + TURN_WAIT_MS))
+        self.waiting_since().filter(|_| self.kept.run == Run::Now).map(|since| Wall::at(since.ms().saturating_add(TURN_WAIT_MS)))
     }
-    /// It has a prompt since then, and its turn hasn't begun.
-    fn begins(&self) -> Option<Wall> {
-        self.kept.prompted.filter(|_| !self.in_turn()).map(|at| at.wall)
+    /// Waiting for the other half of an end, or for a turn to begin after a prompt.
+    fn waiting_since(&self) -> Option<Wall> {
+        self.crossing.as_ref().map(|it| it.since).or_else(|| self.kept.prompted.filter(|_| !self.in_turn()).map(|at| at.wall))
     }
     /// What the user is asked, by Deckhand and by its harness, each since when.
     fn questions(&self) -> impl Iterator<Item = (u64, &NeedsUser)> {
@@ -701,7 +715,8 @@ impl Activity {
     }
     /// The questions of its harness that stand in its own terminal, each since when.
     pub fn dialogs(&self) -> impl Iterator<Item = (AskId, &Line, Wall)> {
-        self.kept.dialogs.iter().filter_map(|dialog| dialog.open.as_ref().zip(dialog.asked.as_ref()).map(|(open, (question, since))| (open.ask, question, *since)))
+        let hooks = self.kept.dialogs.iter().filter_map(|dialog| dialog.open.as_ref().zip(dialog.asked.as_ref()).map(|(open, (question, since))| (open.ask, question, *since)));
+        hooks.chain(self.terminal.iter().map(|(ask, question, since)| (ask.ask, question, *since)))
     }
     /// What its harness runs that it will be woken by.
     pub fn held(&self) -> impl Iterator<Item = TaskId> {
@@ -739,11 +754,8 @@ impl Activity {
         let ago = (now.clock.get().saturating_sub(clock) / 1_000_000) as i64;
         let at = At { clock, wall: Wall::at(now.wall.ms().saturating_sub(ago)), hook: began.is_some() };
         let came = match report {
-            Report::Saw(seen) => self.saw(at, seen, ids),
-            Report::Screen(screen) if self.kept.run == Run::Now => {
-                self.on_screen(at, screen, ids);
-                Ok(vec![])
-            }
+            Report::Saw(seen) => self.saw(at, now.wall, seen, ids),
+            Report::Screen(screen) if self.kept.run == Run::Now => Ok(self.on_screen(at, screen, ids)),
             report => self.take(at, report),
         };
         self.clock = self.clock.max(clock);
@@ -760,6 +772,12 @@ impl Activity {
         }
         if (0..open.len()).any(|i| open[..i].contains(&open[i])) {
             return Err("the same question is asked twice");
+        }
+        if self.terminal.is_some() && self.screen != Some(Screen::Waiting) {
+            return Err("a terminal question outlived its screen");
+        }
+        if self.pending_end().is_some_and(|at| at <= self.kept.turn.at) {
+            return Err("an older end still awaits the screen");
         }
         if self.kept.dialogs.len() > WAITING_MAX {
             return Err("it grew too large");
@@ -821,34 +839,68 @@ impl Activity {
     /// its model, its quota, what it has to do without, and what Deckhand itself asks the user for it.
     fn anew(&mut self, since: u64) {
         self.kept.turn.anew(since);
+        self.crossing = None;
         self.kept.prompted = self.kept.prompted.filter(|prompt| prompt.clock >= since);
         self.kept.dialogs.retain(|dialog| dialog.said >= since);
         self.context.anew(since);
         self.kept.result = self.kept.result.filter(|result| *result >= since);
         self.kept.tasks.anew(since);
     }
-    fn on_screen(&mut self, at: At, screen: Screen, ids: &mut impl NewIds) {
+    fn on_screen(&mut self, at: At, screen: Screen, ids: &mut impl NewIds) -> Vec<Came> {
         let was = self.screen.replace(screen);
         if was == Some(screen) {
-            return;
+            return vec![];
         }
+        let answered = self.terminal.take().is_some() || self.dialogs().next().is_some();
         match screen {
             Screen::Waiting if self.dialogs().next().is_none() => {
-                let dialog = DialogOpenedFact { dialog: Line::cleaned("terminal"), question: Line::cleaned("It needs your answer in its terminal."), waits_for: None };
-                self.dialog(at, &dialog.dialog, Some(&dialog), ids);
+                let ask = NeedsUser { ask: ids.ask(&Line::cleaned("terminal")), waits_for: None };
+                self.terminal = Some((ask, Line::cleaned("It needs your answer in its terminal."), at.wall));
             }
-            // A permission notification has no matching hook when the user answers it.
-            Screen::Working if self.dialogs().next().is_some() => {
-                self.turns(at, Turn::Runs);
+            Screen::Working => {
+                // A permission notification has no matching hook when answered. Close it without
+                // stamping the turn with the screen's clock: a real hook can be in flight.
+                if answered {
+                    self.kept.dialogs.retain(|dialog| dialog.open.is_none());
+                    self.kept.turn.is = Turn::Runs;
+                } else if !self.in_turn() {
+                    self.silent = Some(at.wall);
+                }
+                if was != Some(Screen::Behind) {
+                    self.crossing = None;
+                }
             }
-            // No hook says how it ended (for example, Escape), or it went on after a Stop.
-            Screen::Idle if was == Some(Screen::Working) && self.in_turn() => self.silent = Some(at.wall),
-            Screen::Working if !self.in_turn() => self.silent = Some(at.wall),
+            Screen::Idle => {
+                if let Some(Crossing { since, stop: Some((hook, end, listed)) }) = self.crossing.take() {
+                    if at.wall.ms().saturating_sub(since.ms()) < TURN_WAIT_MS {
+                        return self.finish(hook, end, listed);
+                    }
+                    // After a sustained contradiction only a fresh hook can settle the turn.
+                    self.kept.turn.at = hook.clock;
+                    self.silent = Some(since);
+                } else if self.in_turn() {
+                    self.crossing = Some(Crossing { since: at.wall, stop: None });
+                }
+            }
             _ => {}
         }
+        vec![]
+    }
+    /// A pending Stop already orders hooks, even though it cannot yet end the turn.
+    fn pending_end(&self) -> Option<u64> {
+        self.crossing.as_ref()?.stop.as_ref().map(|(at, ..)| at.clock)
+    }
+    fn finish(&mut self, at: At, end: TurnEndedFact, listed: bool) -> Vec<Came> {
+        self.silent = None;
+        let mut came = vec![];
+        if !listed && matches!(end.how, Some(TurnEnd::Question | TurnEnd::Finished)) {
+            came.extend(told(self.kept.tasks.unconfirmed(at)));
+        }
+        came.extend(self.turn_ended(at, end));
+        came
     }
     /// All that one report says, each thing of a moment of its own: so what stands in it later is newer, also if it comes again.
-    fn saw(&mut self, at: At, seen: Seen, ids: &mut impl NewIds) -> Result<Vec<Came>, Odd> {
+    fn saw(&mut self, at: At, now: Wall, seen: Seen, ids: &mut impl NewIds) -> Result<Vec<Came>, Odd> {
         match self.kept.run {
             Run::NotYet => return Err(Odd::NotStarted),
             Run::Over(..) => return Err(Odd::Over),
@@ -874,22 +926,24 @@ impl Activity {
             let at = At { clock: at.clock + i, ..at };
             self.clock = self.clock.max(at.clock);
             if let Some(screen) = self.screen
-                && at.clock > self.kept.turn.at
+                && matches!(fact, Fact::TurnBegan(_) | Fact::TurnEnded(_))
             {
-                if let Fact::TurnEnded(end) = &fact {
+                let pending = self.pending_end();
+                if at.clock <= pending.unwrap_or(self.kept.turn.at) {
+                    continue;
+                }
+                if let Fact::TurnEnded(end) = fact {
                     if matches!(screen, Screen::Working | Screen::Waiting | Screen::Behind) {
-                        // Record the ordering barrier, not an end. Only fresh hook evidence can lift the doubt.
-                        self.kept.turn.at = at.clock;
-                        self.silent = Some(at.wall);
-                        continue;
+                        // An idle_prompt has no answer of its own. Don't let it replace the Stop.
+                        if pending.is_none() || end.how.is_some() || end.result.is_some() {
+                            self.crossing = Some(Crossing { since: now, stop: Some((at, end, has_list)) });
+                        }
+                    } else {
+                        came.extend(self.finish(at, end, has_list));
                     }
-                    if !has_list && matches!(end.how, Some(TurnEnd::Question | TurnEnd::Finished)) {
-                        came.extend(told(self.kept.tasks.unconfirmed(at)));
-                    }
+                    continue;
                 }
-                if matches!(fact, Fact::TurnBegan(_) | Fact::TurnEnded(_) | Fact::DialogOpened(_)) {
-                    self.silent = None;
-                }
+                self.silent = None;
             }
             came.extend(self.learns(at, fact, ids));
         }
@@ -902,7 +956,7 @@ impl Activity {
             Fact::TurnBegan(turn) => return self.turn_began(at, turn.prompt).into_iter().collect(),
             Fact::TurnEnded(turn) => return self.turn_ended(at, turn).into_iter().collect(),
             Fact::SubagentAsked(fact) => self.kept.tasks.asked(at, fact),
-            Fact::TaskBegan(task) => self.kept.tasks.begins(at, &task, ids),
+            Fact::TaskBegan(task) => self.kept.tasks.begins(at, &task, self.screen.is_some(), ids),
             Fact::TaskOutput(output) => {
                 let lines = output.matched.filter(|lines| !lines.is_empty());
                 let task = self.kept.tasks.output(at, &output.task, lines.is_some());
@@ -973,6 +1027,7 @@ impl Activity {
     fn turns(&mut self, at: At, turn: Turn) -> bool {
         let is_last = self.kept.turn.hears(at.clock, turn);
         if is_last {
+            self.crossing = None;
             self.kept.prompted = self.kept.prompted.filter(|prompt| prompt.clock > at.clock);
             self.kept.dialogs.retain(|dialog| dialog.said > at.clock);
         }
@@ -984,11 +1039,16 @@ impl Activity {
     fn dialog(&mut self, at: At, name: &Line, opens: Option<&DialogOpenedFact>, ids: &mut impl NewIds) {
         let there = self.kept.dialogs.iter().position(|dialog| dialog.name == *name);
         let before = there.map(|there| &self.kept.dialogs[there]);
-        if at.clock < self.kept.turn.at || before.is_some_and(|before| at.clock <= before.said) {
+        if at.clock < self.pending_end().unwrap_or(self.kept.turn.at) || before.is_some_and(|before| at.clock <= before.said) {
             return;
         }
-        if opens.is_some() && self.screen.is_some() && matches!(self.kept.turn.is, Turn::Over(_)) {
-            self.kept.turn.is = Turn::Over(None);
+        if opens.is_some() && self.screen.is_some() {
+            self.terminal = None;
+            self.silent = None;
+            self.crossing = None;
+            if !self.in_turn() {
+                self.kept.turn.is = Turn::Over(None);
+            }
         }
         let was_open = before.filter(|before| before.open.is_some());
         let ask = was_open.and_then(|before| before.open.as_ref()).map(|open| open.ask);

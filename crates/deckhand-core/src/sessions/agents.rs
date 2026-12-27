@@ -385,9 +385,16 @@ pub(super) fn loses(cx: &Cx<'_>, agent: AgentId) -> Option<Warning> {
         // The user agrees to this work, not the next batch in the same program. Titles never contain a command.
         let tasks = record.tasks().filter(|task| task.ended.is_none() && task.kind.holds());
         let titles: Vec<_> = tasks.take(8).map(|task| task.title.clone().cut(80).to_string()).collect();
-        let more = bg.what.as_slice().len() - titles.len();
-        let rest = if more == 0 { String::new() } else { format!(" and {more} more") };
-        return Some(Warning::new(&(agent, child, bg.what), format!("{title} {words} {}{rest}", titles.join(", "))));
+        let mut warning = format!("{title} {words}");
+        if !titles.is_empty() {
+            warning.push(' ');
+            warning.push_str(&titles.join(", "));
+            let more = bg.what.as_slice().len() - titles.len();
+            if more > 0 {
+                warning.push_str(&format!(" and {more} more"));
+            }
+        }
+        return Some(Warning::new(&(agent, child, bg.what), warning));
     }
     Some(Warning::new(&(agent, child), format!("{title} {words}")))
 }

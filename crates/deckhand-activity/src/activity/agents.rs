@@ -572,16 +572,17 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, mut report: Report) -> Resu
     };
     let now = both_clocks(cx.now());
     let mut ids = Ids { cx, tasks: vec![] };
+    let mut all = vec![];
     let seen = if let Report::Saw(seen) = &mut report {
         let child = ids.cx.model[Activity].agents.get(&agent).and_then(Agent::child).ok_or(Odd::Over)?;
         if let Some(screen) = super::above(ids.cx.model).hooks.iter().find_map(|it| it.prepare(ids.cx.model, child, &mut doing.activity, seen)) {
-            doing.activity.report(now, Report::Screen(screen), &mut ids)?;
+            all = doing.activity.report(now, Report::Screen(screen), &mut ids)?;
         }
         Some(seen.clone())
     } else {
         None
     };
-    let all = doing.activity.report(now, report, &mut ids)?;
+    all.extend(doing.activity.report(now, report, &mut ids)?);
     let tasks = ids.tasks;
     for came in all {
         match came {
@@ -940,7 +941,7 @@ pub(super) fn check(model: &Model) {
         let doing = its.doing.get(agent).expect("just seen");
         assert_eq!(doing.activity.check(), Ok(()), "{agent}");
         assert_eq!(&row.kept, doing.activity.kept(), "the row of {agent} is old");
-        // (a prompt whose turn hasn't begun is all that time alone changes)
+        // (time can run out for a prompt or for the two reports of a turn ending)
         let times = doing.activity.changes_at().map_or([doing.since; 2], |at| [Wall::at(at.ms() - 1), at]);
         assert!(times.into_iter().any(|at| its.state(*agent, at).as_ref() == Some(&doing.is)), "{agent} does something else than {:?}, and nobody was told", doing.is);
         assert_eq!(row.program.is_some(), doing.runs(), "{agent} is {:?}, and its program is {:?}", doing.is, row.program);

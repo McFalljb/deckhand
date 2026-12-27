@@ -507,7 +507,7 @@ fn seen(window: &str, other: &str) -> (String, String) {
     (window.into(), other.into())
 }
 
-/// It begins as what the window shows, from the first thing that is done there, and lasts as long as they can come back.
+/// It begins as what the window shows when it comes, and lasts as long as they can come back.
 #[test]
 fn a_browser_has_its_own_place_and_leaves_the_windows_alone() {
     let mut hand = Hand::two();
@@ -515,9 +515,8 @@ fn a_browser_has_its_own_place_and_leaves_the_windows_alone() {
     let mut browser = hand.browser();
     let now = "across(500 [1 2*] @[3 4* 5])";
     assert_eq!(hand.both(&mut browser), seen(now, now));
-    // until it does something there it is shown what the window shows
     hand.says(to(one), Done, "across(500 @[1 2*] [3 4* 5])");
-    assert_eq!(hand.both(&mut browser).1, "across(500 @[1 2*] [3 4* 5])");
+    assert_eq!(hand.both(&mut browser).1, now, "it stays where it is");
     assert_eq!(hand.does(&mut browser, covers(three, None)), Done);
     assert_eq!(hand.both(&mut browser), seen("across(500 @[1 2*] [3 4* 5])", "across(500 [1 2*] @![3 4* 5])"));
     // where the tabs are and how the panes share their room is everybody's. What covers there still does
@@ -572,17 +571,15 @@ fn each_goes_by_the_room_that_they_have_themselves() {
     hand.says(splits, Done, "across(500 [1*] @[2*])");
 }
 
-/// S4 says when somebody comes to a session. From then on the window can go elsewhere without them.
+/// Somebody comes to what the window shows. From then on it can go elsewhere without them.
 #[test]
 fn who_comes_to_a_session_has_their_own_place_there() {
     let mut hand = Hand::two();
     let mut browser = hand.browser();
-    let (session, viewer) = (hand.session, Viewer::Client(ClientId(browser.run)));
-    hand.desk.does(|cx| [viewer, Viewer::Window].into_iter().for_each(|viewer| cx.model[Sessions].has_own_place(session, viewer).unwrap()));
-    // (another page of the same browser is somebody else)
-    let mut page = hand.browser();
     let now = "across(500 @[1* 2] [3 4* 5])";
     hand.says(shows(1), Done, now);
+    // (another page of the same browser is somebody else)
+    let mut page = hand.browser();
     assert_eq!(hand.both(&mut browser), seen(now, "across(500 [1 2*] @[3 4* 5])"));
     assert_eq!(hand.both(&mut page).1, now);
 }

@@ -17,8 +17,8 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Closes, Kind, News, Session, Sessions, Tab,
-    sight::{Covers, Shown, Sight, Viewer, shown},
+    Closes, Kind, News, Session, Sessions, Tab, mark, shown, sidebar,
+    sight::{self, Covers, Shown, Sight, Viewer},
     start,
     tree::Tree,
 };
@@ -186,7 +186,8 @@ impl Tabs {
 
 /// A new session without any tabs.
 pub fn begin(cx: &mut Cx<'_>, atlas: bool) -> SessionId {
-    let (id, session) = (cx.new_id(), Session::empty(atlas, cx.pane()));
+    let (id, created) = (cx.new_id(), Some(cx.now().wall));
+    let session = Session { created, ..Session::empty(atlas, cx.pane()) };
     cx.model[Sessions].sessions.insert(id, session);
     id
 }
@@ -223,7 +224,14 @@ pub fn change(cx: &mut Cx<'_>, session: SessionId, mut change: Change) -> Result
     }
     let is_over = matches!(&change, Change::Close(closes) if closes.session.is_some());
     cx.model[Sessions].writes(session, (!is_over).then_some(now));
-    is_seen_now(cx, session);
+    if is_over {
+        shown::closed(cx, session);
+    }
+    if cx.caller.is_user() {
+        start::seen(cx, by.viewer());
+    }
+    // (every change of what somebody sees ends here, in its own unit)
+    shown::settle(cx);
     Ok(())
 }
 
@@ -281,17 +289,13 @@ impl Whole {
     }
 }
 
-/// Every change of what somebody sees ends here, in its own unit. **A stand-in:** S4 tells `Activity` which tabs are visible,
-/// and sends `tab.changed` for each whose `mark` has moved by that.
-fn is_seen_now(cx: &mut Cx<'_>, session: SessionId) {
-    start::seen(cx, session);
-}
-
 /// Those that have something in these tabs hear of it, and then the tabs are gone.
 fn let_go(cx: &mut Cx<'_>, closes: &Closes) {
     IN_TABS.iter().for_each(|it| it.let_go(cx, closes));
+    closes.session.iter().for_each(|session| sidebar::closes(cx, *session));
     for tab in &closes.tabs {
         docs::let_go(cx, *tab);
+        mark::let_go(cx, *tab);
         start::let_go(cx, *tab);
         cx.model[Sessions].tabs.remove(tab);
         cx.model[Sessions].exits.remove(tab);
@@ -581,7 +585,7 @@ impl Sessions {
                     }
                     // (a pane with tabs that this core can't read is there for one that can, and shows one of those that it has)
                     let hidden = row.shown.iter().filter(|it| layout.side_of(it.pane).is_some() && !sight.panes.iter().any(|other| other.pane == it.pane));
-                    let shown: Vec<_> = hidden.chain(&sight.panes).map(|it| Shown { tab: shown(&row.layout, &layout, it), ..*it }).collect();
+                    let shown: Vec<_> = hidden.chain(&sight.panes).map(|it| Shown { tab: sight::shown(&row.layout, &layout, it), ..*it }).collect();
                     let row = self.sessions.change(&session).expect("it was just there");
                     (row.layout, row.shown) = (layout.clone(), shown);
                     if sight.covers == Covers::default() {

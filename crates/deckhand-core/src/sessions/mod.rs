@@ -12,6 +12,12 @@
 //!   and which tabs can be seen (`Sight::visible`). `Viewer::of` says who looks. `size_of` says how large a terminal is in a pane.
 //! - Who has something in a tab hears before it goes (`InTabs`), and `News::TabClosed` says that it has gone.
 //!
+//! - `asks` is for whoever keeps what an agent asks its user beside its work: the tab has its mark by it. `sees_all` ends all that is unseen,
+//!   and `shows_atlas` brings Atlas before one client, or brings that one back.
+//!
+//! **Where each client is** stands in `shown`, and how its window is arranged in `arranged`. `mark` has the one function that says which dot a tab
+//! has. What needs the user is in the order of `attention`, and the left column in that of `sidebar`: these are two, on purpose.
+//!
 //! **An agent in a tab** is started, goes on and ends with its commands (`agents`), and starts again or reloads (`again`). Whoever writes
 //! into a conversation, `harness` decides. `start` has what a start is, and `opens_again` is for whoever opens a session once more.
 //!
@@ -24,12 +30,17 @@
 
 mod again;
 mod agents;
+mod arranged;
+mod attention;
 mod checkout;
 mod children;
 mod close;
+mod mark;
 mod membership;
 mod panes;
 mod repair;
+mod shown;
+mod sidebar;
 mod sight;
 mod start;
 mod tree;
@@ -39,9 +50,14 @@ pub(crate) mod proofs;
 
 pub use again::Later;
 pub use agents::Its;
+pub use arranged::navigation;
+pub use attention::attention;
 pub use close::{Closes, InTabs};
+pub use mark::{Tabs, asks, sees_all};
 pub use membership::{Change, Front, Layout, Side, To, begin, change};
 pub use panes::panes;
+pub use shown::{desk, shows_atlas};
+pub use sidebar::in_projects;
 pub use sight::{Sight, Viewer};
 pub use start::opens_again;
 
@@ -54,8 +70,8 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, ClientId, ConversationId, PaneId, ProjectId, SessionId, TabId},
     table::Table,
-    text::Text,
-    view::{AttentionView, ConversationRow, DeskView, Mark, NavigationView, ProjectRow, SessionRow, ShellState, ShellTab, TabRow, TabShows},
+    text::{Text, Wall},
+    view::{ConversationRow, Mark, SessionRow, ShellState, ShellTab, TabRow, TabShows},
 };
 use serde::{Deserialize, Serialize};
 
@@ -65,10 +81,11 @@ use self::{
     tree::Tree,
 };
 use crate::{
-    docs,
-    engine::{Cx, Now, UnitNo, above, command::stubs, links},
+    activity, docs,
+    engine::{Cx, LinkId, Now, UnitNo, above, command::stubs, links},
+    harness, launch,
     model::{self, Domain, Model, place::Words, rows::state},
-    terminal,
+    settings, terminal,
     views::See,
     workspace::{self, OpenIn},
 };
@@ -99,6 +116,26 @@ state! {
         first: Kept<AgentId, Text> = "agents_first",
         /// Those that an agent started for a result.
         children: Kept<AgentId, children::Child> = "agent_children",
+        /// Where the window here is, and where each other client is: `shown`.
+        window_place: Kept<(), shown::At> = "window_place",
+        places: Live<ClientId, shown::At>,
+        /// Those at which the user is now.
+        front: Live<LinkId, ()>,
+        /// What the bell was told that they see.
+        seen: Live<(), Vec<activity::InFront>>,
+        /// Each tab's, as everybody was told it: `mark`.
+        dots: Live<TabId, mark::Dot>,
+        unseen: Live<TabId, ()>,
+        /// Something is open there that its agent asked beside its work.
+        asking: Live<TabId, ()>,
+        /// What `workspace` was told of each project.
+        used: Live<ProjectId, workspace::Used>,
+        pinned: Kept<sidebar::PinnedOf, Vec<sidebar::Listed>> = "sidebar_pinned",
+        hidden: Kept<sidebar::Listed, ()> = "sidebar_hidden",
+        /// How the window here is arranged, and how each other client's is: `arranged`.
+        window_arranged: Kept<(), arranged::Arranged> = "window_arranged",
+        arranged: Live<ClientId, arranged::Arranged>,
+        arranged_now: Live<Viewer, arranged::Now>,
     }
 }
 #[derive(Debug, Clone)]
@@ -117,6 +154,8 @@ pub struct Session {
     /// It is there only for an agent that is yet to run: if none ever does, it goes with the last of their tabs.
     #[serde(default)]
     unkept: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created: Option<Wall>,
     layout: Layout,
     /// What the window here shows of it: the pane that was used last comes last.
     #[serde(default)]
@@ -124,7 +163,7 @@ pub struct Session {
 }
 impl Session {
     fn empty(atlas: bool, pane: PaneId) -> Self {
-        Self { atlas, works_in: None, unkept: false, layout: Layout::empty(pane), shown: vec![Shown { pane, tab: None }] }
+        Self { atlas, works_in: None, unkept: false, created: None, layout: Layout::empty(pane), shown: vec![Shown { pane, tab: None }] }
     }
     pub fn is_atlas(&self) -> bool {
         self.atlas
@@ -213,8 +252,8 @@ impl Sessions {
         }
         Ok(sight)
     }
-    /// From now on whoever looks at this session has their own place there: S4 says so when somebody comes to it.
-    pub fn has_own_place(&mut self, session: SessionId, viewer: Viewer) -> Result<(), Refusal> {
+    /// From now on whoever looks at this session has their own place there: `shown` says so when somebody comes to it.
+    fn has_own_place(&mut self, session: SessionId, viewer: Viewer) -> Result<(), Refusal> {
         let sight = self.sight(session, viewer)?;
         if let Viewer::Client(client) = viewer {
             self.sights.insert((session, client), sight);
@@ -256,9 +295,13 @@ pub const FOR_ENGINE: above::Tabs = above::Tabs { session_of: |model, tab| Some(
 impl Domain for Sessions {
     fn start(cx: &mut Cx<'_>) {
         repair::repair(cx);
+        arranged::begins(cx);
+        shown::begins(cx);
+        mark::begins(cx);
         start::begins(cx);
         children::begins(cx);
         again::begins(cx);
+        shown::settle(cx);
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         let rested = start::rested(model).next().map(|_| now.mono);
@@ -275,11 +318,16 @@ impl Domain for Sessions {
         agents::check(model);
         children::check(model);
         checkout::check(model);
+        shown::check(model);
+        mark::check(model);
+        sidebar::check(model);
     }
     fn keeps_for(&self, client: ClientId) -> bool {
-        self.sights.iter().any(|((_, of), _)| *of == client)
+        shown::keeps_for(self, client) || arranged::keeps_for(self, client)
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        shown::hear(cx, news);
+        mark::hear(cx, news);
         start::hear(cx, news);
         children::hear(cx, news);
         again::hear(cx, news);
@@ -294,6 +342,15 @@ impl Domain for Sessions {
         }
         if let Some(docs::News::Saved { doc, rev }) = news.of() {
             close::text_saved(cx, *doc, rev.clone().map(drop));
+        }
+        if let Some(workspace::News::Gone(project)) = news.of() {
+            sidebar::went(cx, *project);
+        }
+        let is_about_an_agent = !matches!(news.of(), None | Some(activity::News::Saw { .. }));
+        let is_about_a_program = news.of::<launch::News>().is_some() || matches!(news.of(), Some(terminal::News::Exited { .. }));
+        let is_about_a_client = news.of::<links::News>().is_some() || matches!(news.of(), Some(settings::News::Front { .. }));
+        if is_about_an_agent || is_about_a_program || is_about_a_client {
+            shown::settle(cx);
         }
     }
 }
@@ -321,8 +378,8 @@ pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
             tab: id,
             session: tab.session,
             title: see.line(&tab.title),
-            mark: Mark::Quiet,
-            unseen: false,
+            mark: sessions.dots.get(&id).map_or(Mark::Quiet, |dot| dot.mark),
+            unseen: sessions.unseen.get(&id).is_some(),
             placement: Placement::Host,
             preview: session.layout.member(id).is_some_and(|member| member.preview),
             pinned: session.is_atlas() && tab.stays,
@@ -336,30 +393,57 @@ pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
     Table(sessions.tabs.iter().filter(|(id, _)| agents::may_see(see, **id)).filter_map(|(id, tab)| Some((*id, row(*id, tab, sessions.sessions.get(&tab.session)?)))).collect())
 }
 
-pub fn sessions(_: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
-    None
+/// What a session is called: like the tab that stays, or the first one there. Without any it is its folder's.
+fn title(model: &Model, session: SessionId) -> Words {
+    let sessions = &model[Sessions];
+    let Some(row) = sessions.sessions.get(&session) else { return Words::new("") };
+    if row.is_atlas() {
+        return Words::new("Atlas");
+    }
+    let tabs = || row.layout.tabs.iter().filter_map(|it| sessions.tabs.get(&it.tab));
+    let folder = || row.works_in.as_ref().map_or("New session", |it| it.folder.name());
+    tabs().find(|tab| tab.stays).or_else(|| tabs().next()).map_or_else(|| Words::new(folder()), |tab| tab.title.clone())
+}
+/// All that are open, Atlas's with them. In which order the left column has them stands in `view.navigation`.
+pub fn sessions(see: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
+    let (viewer, sessions, at) = (Viewer::of(see), &see.model[Sessions], shown::at(see.model, Viewer::of(see)));
+    let row = |id: SessionId, session: &Session| {
+        let (mark, unseen) = mark::of_session(see, id);
+        let is_told = |tab: &TabId| agents::may_see(see, *tab);
+        let tabs: Vec<_> = sessions.layout(id).ok()?.tabs.iter().map(|it| it.tab).filter(is_told).collect();
+        let its = shown::main_agent(see.model, id).filter(|agent| activity::is_shown(see, *agent)).and_then(|agent| harness::started(see.model, agent));
+        let works_in = session.works_in();
+        let row = SessionRow {
+            session: id,
+            title: see.line(&title(see.model, id)),
+            mark,
+            unseen,
+            placement: Placement::Host,
+            missing: false,
+            hidden: sidebar::is_hidden(see.model, id),
+            main: tabs.iter().copied().find(|tab| sessions.tabs.get(tab).is_some_and(|tab| tab.stays)),
+            active: sessions.sight(id, viewer).ok()?.in_front().filter(is_told),
+            tabs,
+            created: session.created.unwrap_or(Wall::at(0)),
+            unsent_comments: 0,
+            pinned: sidebar::pinned(see.model, id),
+            project: works_in.and_then(|it| it.project),
+            conversation: its.and_then(|its| its.conversation.clone()),
+            on_disk: None,
+            folder: works_in.and_then(|it| see.file_of(&it.folder)),
+            used: at.used(id),
+        };
+        Some((id, row))
+    };
+    Some(Table(sessions.sessions.iter().filter(|(id, _)| agents::may_see_session(see, **id)).filter_map(|(id, session)| row(*id, session)).collect()))
 }
 pub fn history(_: &See<'_>) -> Option<Table<ConversationId, ConversationRow>> {
     None
 }
-pub fn attention(_: &See<'_>) -> Option<AttentionView> {
-    None
-}
-pub fn desk(_: &See<'_>) -> Option<DeskView> {
-    None
-}
-pub fn navigation(_: &See<'_>) -> Option<NavigationView> {
-    None
-}
-
-/// How its sessions are, and whether it is pinned or hidden.
-pub fn in_projects(_: &See<'_>, _: &mut Table<ProjectId, ProjectRow>) {}
 
 stubs! {
     Sessions;
-    desk: SessionOpen SessionFocus SessionShowNone SessionNextNeedingYou SessionClose SessionHide SessionPin SessionMarkUnread ConversationInfo
-        ConversationRename ConversationReceiveCopy ShellOpen ViewFocus ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab
-        ViewPageDetail ProjectForgetMissing WorktreeRemove
-        WorktreeSession ViewExpandRow TerminalSendText TerminalCopySelection;
+    desk: SessionOpen SessionClose ConversationInfo ConversationRename ConversationReceiveCopy ShellOpen ProjectForgetMissing WorktreeRemove WorktreeSession
+        TerminalSendText TerminalCopySelection;
     files: DockCreate;
 }

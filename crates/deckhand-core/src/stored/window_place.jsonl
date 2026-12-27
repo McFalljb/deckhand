@@ -1,0 +1,3 @@
+[null,{"session":"ses_1","page":"files","visits":[["ses_2",1700000000000],["ses_1",1700000001000]]}]
+[null,{"session":"ses_2","back":{"session":"ses_1","files":true},"page":"sessions","visits":[["ses_1",1700000000000],["ses_2",1700000001000]]}]
+[null,{}]

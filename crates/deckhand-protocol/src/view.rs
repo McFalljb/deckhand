@@ -828,7 +828,7 @@ wire! {
     /// `drawer`: Atlas's.
     pub struct NavigationView {
         left_open: bool, right_open: bool, left_width: u32, right_width: u32, drawer_width: u32, drawer_pinned: bool, sidebar: SidebarView, folded: Vec<SidebarSection>, sort: BTreeMap<SidebarSection, SortBy>
-        ; focus: Line, filter: SidebarFilter, panels: Vec<Line>, collapsed_panels: Vec<Line>, expanded: Vec<FileArg>, page: DetailPage, plugin: PluginId, service: ServiceId
+        ; focus: Line, filter: SidebarFilter, panels: Vec<Line>, collapsed_panels: Vec<Line>, expanded: Vec<FileArg>, page: DetailPage, plugin: PluginId, service: ServiceId, open: Vec<SessionId>, projects: Vec<ProjectId>, attention: Vec<SessionId>, waiting_filtered: u32
     }
     pub struct SidebarFilter { text: Line, running: bool, waiting: bool, pinned: bool, show_hidden: bool }
     pub struct ClientView { caller: Caller }

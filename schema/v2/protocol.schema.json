@@ -30599,6 +30599,15 @@
     "NavigationView": {
       "description": "`drawer`: Atlas's.",
       "properties": {
+        "attention": {
+          "items": {
+            "$ref": "#/$defs/SessionId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "collapsed_panels": {
           "items": {
             "$ref": "#/$defs/Line"
@@ -30659,6 +30668,15 @@
           "minimum": 0,
           "type": "integer"
         },
+        "open": {
+          "items": {
+            "$ref": "#/$defs/SessionId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "page": {
           "anyOf": [
             {
@@ -30686,6 +30704,15 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/ProjectId"
+          },
+          "type": [
+            "array",
+            "null"
           ]
         },
         "right_open": {
@@ -30729,6 +30756,14 @@
             }
           },
           "type": "object"
+        },
+        "waiting_filtered": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [

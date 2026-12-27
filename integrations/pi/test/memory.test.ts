@@ -1201,7 +1201,8 @@ test("memory extension: detached DECKHAND_WORKER_BRIEF_FILE lifecycle (0600, ado
 		fs.symlinkSync(secretTarget, symBrief);
 		const bigBrief = TMP.file("brief-big.md");
 		fs.writeFileSync(bigBrief, "x".repeat(5000));
-		for (const badPath of [symBrief, bigBrief]) {
+		fs.chmodSync(secretTarget, 0o644);
+		for (const badPath of [symBrief, bigBrief, secretTarget]) {
 			await mountMemory({ PI_KIT_NOTES_DIR: root, DECKHAND_WORKER_BRIEF_FILE: badPath, ...SUBAGENT_CHILD }, {}, async ({ pi }) => {
 				const [res] = await pi.fire("before_agent_start", { systemPrompt: "CHILD_BAD" });
 				assert.equal(res, undefined, `must refuse ${path.basename(badPath)}`);

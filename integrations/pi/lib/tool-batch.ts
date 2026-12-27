@@ -251,6 +251,14 @@ export function registerToolBatch(pi: ExtensionAPI, opts: { reread?: Reread } = 
 	pi.on("session_start", () => pruneBriefs());
 
 	pi.on("tool_call", (event, ctx) => {
+		if (event.toolName === "agent_start") {
+			const { folder, place } = event.input as { folder?: string; place?: string };
+			if (folder && (!place || place === "child")) {
+				const abs = path.resolve(ctx.cwd, folder);
+				if (!fs.existsSync(abs) && creators(event.toolCallId, mentions(folder, abs)).length) return { block: true, reason: `Folder ${abs} doesn't exist yet. Retry after the sibling command finishes.` };
+			}
+			return undefined;
+		}
 		if (event.toolName !== "subagent") return undefined;
 		const input = event.input as any;
 		for (const { given, abs } of localCwds(input, ctx.cwd)) {

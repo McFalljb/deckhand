@@ -458,7 +458,7 @@ test("profiles: frontmatter parsing, customization, sanitization/safety, cross-p
 		const notesDir = path.join(tmp, "notes");
 		putFile(path.join(notesDir, "instructions/agents/researcher.md"), [
 			"---", "name: researcher", "description: Custom Zig and Odin RFC researcher", "mode: writer",
-			"model: claude-bridge/claude-sonnet-4-6", "thinking: medium", "tools: [read, search, edit, web]",
+			"model: claude-bridge/claude-sonnet-4-6", "thinking: medium", "tools: [read, search, edit, web, mcp]",
 			"excludeTools: [write]", "mcpServers: [blender]", "async: false", "timeoutMs: 45000", "---",
 			"You are my custom external researcher focused on Zig and Odin RFCs.", "", "- Always cite exact commit SHAs.", "",
 		].join("\n"));

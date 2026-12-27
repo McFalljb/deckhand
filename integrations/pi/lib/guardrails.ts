@@ -404,7 +404,7 @@ export function describeRules(files: string[], rules: Rule[], warnings: string[]
 
 // The kit's background shell tools (extensions/shell). They gate their own commands with
 // checkCommand; here they are blocked outright in read-only sessions and get bash-level redaction.
-const SHELL_TOOLS = new Set(["bash_bg", "monitor", "shell_stop", "shell_list", "wake_later"]);
+const SHELL_TOOLS = new Set(["bash_bg", "monitor", "shell_stop", "shell_list", "wake_later", "bg_shell", "bg_control"]);
 
 /** The marker redact() puts in place of a secret ("[REDACTED]", "[REDACTED JWT]", …). */
 const MARKER = /\[REDACTED(?: [A-Z ]+)?\]/;
@@ -507,11 +507,14 @@ function scratchPrefix(dir: string): string {
 	return `export DECKHAND_SCRATCH=${q}; [ ! -d ${q} ] || export TMPDIR=${q}; `;
 }
 
-export function guardrails(readonly: boolean, opts?: { forceReadOnly?: boolean }): (pi: ExtensionAPI) => void {
-	return (pi) => register(pi, readonly, opts?.forceReadOnly === true);
+type GuardOptions = { forceReadOnly?: boolean; current?: () => boolean; builtin?: () => boolean };
+export function guardrails(readonly: boolean, opts: GuardOptions = {}): (pi: ExtensionAPI) => void {
+	return (pi) => register(pi, readonly, opts);
 }
 
-function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): void {
+function register(pi: ExtensionAPI, readonly: boolean, { forceReadOnly, current, builtin: wrappedBuiltin }: GuardOptions): void {
+	let retired = false;
+	pi.on("session_shutdown", () => { retired = true; });
 	// First, so a read it runs again is redacted by the tool_result hook below.
 	registerToolBatch(pi);
 	// Why this copy stepped back ("" = it acts). Another guardrails extension's hooks would run next
@@ -529,13 +532,10 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 	const confinedTo = (ctx: ExtensionContext): ((command: string) => string) | undefined => {
 		if (!readonly) return undefined;
 		const real = scratch && realScratch(scratch);
+		let builtin = false;
+		try { builtin = wrappedBuiltin?.() || pi.getAllTools().find((t) => t.name === "bash")?.sourceInfo?.source === "builtin"; } catch {}
 		if (!confineAsked) {
 			confineAsked = true;
-			// pi's own bash runs on this machine; another extension's may not
-			let builtin = false;
-			try {
-				builtin = pi.getAllTools().find((t) => t.name === "bash")?.sourceInfo?.source === "builtin";
-			} catch {}
 			confine = real && builtin ? confinement(real) : undefined;
 			if (!confine) {
 				const note = "Deckhand guardrails: this read-only session's commands can't be confined by the operating system here; they are checked by their text instead, which is best effort.";
@@ -544,7 +544,7 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 			}
 		}
 		const how = confine;
-		return how && real ? (command) => how(command, real) : undefined;
+		return how && real && builtin ? (command) => how(command, real) : undefined;
 	};
 	pi.events.on(CAPS_CLAIM, (c) => {
 		const claim = parseClaim(c);
@@ -592,13 +592,19 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 		const ours = event.toolName === "bash" && (stands || forceReadOnly);
 		const dir = ours ? scratch : undefined;
 		const confined = ours ? confinedTo(ctx) : undefined; // only with a dir
+		const input = event.input as { command?: unknown };
+		const command = input?.command, session = ctx.sessionManager?.getSessionId?.();
+		const real = confined && dir ? realScratch(dir) : undefined;
+		const wrapped = confined?.(String(command ?? ""));
 		const blocked = await gate(event, ctx, stands, confined !== undefined);
+		const lostWrapper = confined && dir && (!real || real !== realScratch(dir) || (current && (dir !== scratch || !confinedTo(ctx))));
+		if (retired || current?.() === false || session !== ctx.sessionManager?.getSessionId?.() || event.input !== input || input?.command !== command || lostWrapper) {
+			return { block: true, reason: "The command or its session changed while it was being checked. Try again." };
+		}
 		if (!blocked && dir) {
-			const input = event.input as { command?: unknown };
-			const command = String(input.command ?? "");
 			if (confined) confinedCalls.add(event.toolCallId);
 			// npm (npx) can't run without a cache it may write
-			input.command = scratchPrefix(dir) + (confined ? `export npm_config_cache="$DECKHAND_SCRATCH/.npm"; ${confined(command)}` : command); // pi runs this copy; the transcript keeps the agent's
+			input.command = scratchPrefix(dir) + (confined ? `export npm_config_cache="$DECKHAND_SCRATCH/.npm"; ${wrapped}` : String(command ?? "")); // pi runs this copy; the transcript keeps the agent's
 		}
 		return blocked;
 	});

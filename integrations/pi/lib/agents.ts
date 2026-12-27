@@ -1775,7 +1775,7 @@ export function agentProfilesSignature(notesDir?: string, cwd?: string, projectT
 // Read the launch snapshot after protocol.ts has taken the environment into
 // memory. A standalone pi has no Deckhand assignment filter. ["*"] means
 // core could not read the catalog; even resources discovered on reload stay off.
-function launchOmissions(): Set<string> {
+export function launchOmissions(): Set<string> {
 	try {
 		const ids: unknown = JSON.parse(deckhandEnv("DECKHAND_TOOLS_OFF") || "[]");
 		return new Set(Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : []);
@@ -1788,7 +1788,7 @@ function launchOmissions(): Set<string> {
 
 // Only core may grant managed mounts. In particular, never reconstruct a
 // capability from a socket, a default data directory or a mutable Notes path.
-function managedSkillDirs(dataDir?: string): string[] {
+export function managedSkillDirs(dataDir?: string): string[] {
 	if (dataDir?.trim()) return ["pi", "pi-explicit"].map((d) => path.join(dataDir, "harness-skills", d));
 	try {
 		const dirs: unknown = JSON.parse(deckhandEnv("DECKHAND_PI_SKILL_DIRS") || "[]");
@@ -1919,6 +1919,8 @@ function compileAgentDef(params: {
 	const tools: string[] = [];
 	const pushTool = (t: string) => {
 		if (!t || excludedSet.has(t) || tools.includes(t)) return;
+		// A generic dispatcher would undo the allowlist, even if explicitly listed in tools.
+		if (t === "mcp" && fm.mcpServers && !fm.mcpServers.includes("*")) return;
 		tools.push(t);
 	};
 

@@ -1,5 +1,6 @@
 //! The dock itself is the write-ahead record. A name without a receipt is a possibility, never permission to remove it.
 
+use super::copy::digest;
 use super::{
     Workspace, changes, copy, git, place, project_at, recipes,
     worktrees::{self, BUDGET, UNDO},
@@ -10,7 +11,7 @@ use crate::{
         io::{
             Effect, Outside, Pool, Work,
             files::{self, Files, Id, Inside, Item, Kind, Last, Listed, New, NewFolder},
-            git::{AFTER, CloneAs},
+            git::{AFTER, CloneAs, Git, Repository},
         },
         on,
     },
@@ -36,7 +37,6 @@ use deckhand_protocol::{
     text::{Line, Wall},
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65,7 +65,10 @@ struct Receipt {
     branch: Option<String>,
 }
 impl Dock {
-    fn check(&self) {
+    pub fn identity(&self) -> Option<Id> {
+        self.root.filter(|_| self.phase == Phase::Done)
+    }
+    pub fn check(&self) {
         assert!(self.made.len() <= self.resources.len() && self.resources.len() <= 32);
         if self.phase == Phase::Done {
             assert!(self.root.is_some() && self.made.len() == self.resources.len());
@@ -129,6 +132,7 @@ fn occupied() -> Refusal {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Begin {
+    deadline: Moment,
     id: DockId,
     dock: Dock,
     recipe: Option<RecipeRow>,
@@ -147,7 +151,7 @@ pub fn make_dock(cx: &mut Cx<'_>, create: DockCreate) -> Outcome<DockReply> {
     let id = (1..=257).filter_map(|n| DockId::named(&recipes::slug(&name, "dock", n)).ok()).find(|id| it.docks.find(id).is_none()).ok_or_else(place::taken)?;
     let folder = cx.model.engine.data().inside(&format!("docks/{}", id.local)).ok_or_else(place::missing)?;
     let dock = Dock { name, recipe: create.recipe, created: cx.now().wall, folder, root: None, resources, made: vec![], phase: Phase::Making, problem: None };
-    begin(cx, Begin { id, dock, recipe, open: create.open == Some(true) })
+    begin(cx, Begin { deadline: cx.now().mono.after(BUDGET), id, dock, recipe, open: create.open == Some(true) })
 }
 impl Handle<Workspace> for DockAddResource {
     fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
@@ -158,16 +162,17 @@ impl Handle<Workspace> for DockAddResource {
         dock.resources.push(self.resource);
         recipes::validate(&mut dock.resources)?;
         dock.phase = Phase::Adding;
-        begin(cx, Begin { id: self.dock, dock, recipe: None, open: false })
+        begin(cx, Begin { deadline: cx.now().mono.after(BUDGET), id: self.dock, dock, recipe: None, open: false })
     }
 }
 fn begin(cx: &mut Cx<'_>, start: Begin) -> Outcome<DockReply> {
     let dock = &start.dock;
-    let job = Resolve { data: cx.model.engine.data().clone(), folder: dock.folder.clone(), root: dock.root, specs: dock.resources[dock.made.len()..].to_vec() };
+    let job = Resolve { git: launch::git(cx).ok(), data: cx.model.engine.data().clone(), folder: dock.folder.clone(), root: dock.root, specs: dock.resources[dock.made.len()..].to_vec() };
     cx.wait(on::work(job), start)
 }
 #[derive(Debug, Clone, PartialEq)]
 struct Resolve {
+    git: Option<UsersGit>,
     data: Place,
     folder: Place,
     root: Option<Id>,
@@ -177,34 +182,56 @@ struct Resolve {
 struct Source {
     item: Item,
     tree: Option<[u8; 32]>,
+    repo: Option<Tip>,
 }
-fn digest(list: &Listed) -> [u8; 32] {
-    Sha256::digest(serde_json::to_vec(list).expect("a file list")).into()
+#[derive(Debug, Clone, PartialEq, Serialize)]
+struct Tip {
+    common: Id,
+    head: Option<String>,
+    branch: Option<String>,
+}
+fn tip(files: &mut dyn Files, git: &dyn Git, repo: &Repository, spec: &DockResource) -> Result<Tip, Refusal> {
+    let common = Place::new(repo.common_dir().to_str().ok_or_else(place::missing)?).map_err(|_| place::missing())?;
+    let common = item(files, &common, Last::Itself)?.is.id;
+    let head = worktrees::revision(git, repo, "HEAD")?;
+    let branch = if let Some(name) = &spec.branch { worktrees::revision(git, repo, &format!("refs/heads/{name}"))? } else { None };
+    Ok(Tip { common, head, branch })
 }
 fn item(files: &mut dyn Files, at: &Place, last: Last) -> Result<Item, Refusal> {
     let found = files.at(at, last)?;
     Ok(Item { at: found.real, is: found.is.ok_or_else(place::missing)? })
 }
 impl Work for Resolve {
-    type Made = Vec<Source>;
+    type Made = (place::Spot, Vec<Source>);
     const POOL: Pool = Pool::Files;
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = BUDGET;
-    fn work(self, outside: &mut dyn Outside) -> Result<Vec<Source>, Refusal> {
+    fn work(self, outside: &mut dyn Outside) -> Result<Self::Made, Refusal> {
+        let git = self.git.map(|env| outside.git(&env, BUDGET - UNDO));
         let files = outside.files();
         let found = files.at(&self.folder, Last::Itself)?;
-        if found.real != self.folder || found.is.map(|it| it.id) != self.root {
+        if found.real != self.folder || found.is.as_ref().map(|it| it.id) != self.root {
             return Err(place::taken());
         }
-        self.specs
+        let target = place::Spot::above(files, self.folder, found.is)?;
+        let sources = self
+            .specs
             .into_iter()
             .map(|spec| {
                 let at = Place::new(spec.source.as_str()).map_err(|_| place::missing())?;
                 let mut source = item(files, &at, Last::Followed)?;
-                if matches!(spec.method, Worktree | Clone) {
+                if source.at.path().iter().any(|part| part.eq_ignore_ascii_case(".git")) || source.is.sign_in != files::SignIn::No {
+                    return Err(place::secret());
+                }
+                let repo = if matches!(spec.method, Worktree | Clone) {
                     let (top, _) = git::belongs(files, &source.at)?.ok_or_else(|| recipes::bad("A worktree or clone needs a repository."))?;
                     source = item(files, &top, Last::Itself)?;
-                }
+                    let git = git.as_deref().ok_or_else(|| recipes::bad("Git isn't ready."))?;
+                    let repo = worktrees::repository(files, git, &top)?;
+                    Some(tip(files, git, &repo, &spec)?)
+                } else {
+                    None
+                };
                 let at = &source.at;
                 if self.data.way_to(at).is_some() || at.way_to(&self.data).is_some() || at.path().iter().any(|part| part.eq_ignore_ascii_case(".git")) || source.is.sign_in != files::SignIn::No {
                     return Err(place::secret());
@@ -213,16 +240,17 @@ impl Work for Resolve {
                     return Err(recipes::bad("This resource needs a folder."));
                 }
                 let tree = if spec.method == Copy { Some(digest(&copy::list(files, source.clone(), true, true)?.0)) } else { None };
-                Ok(Source { item: source, tree })
+                Ok(Source { item: source, tree, repo })
             })
-            .collect()
+            .collect::<Result<_, Refusal>>()?;
+        Ok((target, sources))
     }
 }
 impl Step for Begin {
-    type Came = Vec<Source>;
+    type Came = <Resolve as Work>::Made;
     type Reply = DockReply;
     fn go_on(mut self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<DockReply> {
-        let sources = came?;
+        let (target, sources) = came?;
         let dock = &mut self.dock;
         let it = &cx.model[Workspace];
         if let Some(recipe) = &self.recipe
@@ -251,12 +279,12 @@ impl Step for Begin {
             }
         }
         if !warnings.is_empty() || cx.was_asked() {
-            let what = (&self.id, &dock.folder, dock.root, &dock.name, &dock.resources, &sources, &self.recipe);
+            let what = (&self.id, &target, &dock.name, &dock.resources, &sources, &self.recipe);
             if let Some(ask) = cx.confirm(Warning::new(&what, format!("{}: {}", dock.name, warnings.join(" "))))? {
                 return Ok(ask);
             }
         }
-        let step = Building { id: self.id.clone(), sources, deadline: cx.now().mono.after(BUDGET), open: self.open, recipe: self.recipe };
+        let step = Building { id: self.id.clone(), target, sources, deadline: self.deadline, open: self.open, recipe: self.recipe };
         cx.model[Workspace].docks.insert(self.id, self.dock);
         step.next(cx)
     }
@@ -264,6 +292,7 @@ impl Step for Begin {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Building {
+    target: place::Spot,
     id: DockId,
     sources: Vec<Source>,
     deadline: Moment,
@@ -281,15 +310,16 @@ impl Building {
             let i = dock.made.len();
             let spec = dock.resources[i].clone();
             let source = self.sources[self.sources.len() - (dock.resources.len() - i)].clone();
-            Mount { at: dock.at(i), resource: Some((root, spec, source)), git: launch::git(cx).ok(), within: within - UNDO }
+            Mount { at: dock.at(i), target: None, resource: Some((root, spec, source)), git: launch::git(cx).ok(), within: within - UNDO }
         } else {
-            Mount { at: dock.folder.clone(), resource: None, git: None, within: within - UNDO }
+            Mount { at: dock.folder.clone(), target: Some(self.target.clone()), resource: None, git: None, within: within - UNDO }
         };
         cx.wait(on::work(job), self)
     }
 }
 #[derive(Debug, Clone, PartialEq)]
 struct Mount {
+    target: Option<place::Spot>,
     at: Place,
     resource: Option<(Id, DockResource, Source)>,
     git: Option<UsersGit>,
@@ -319,7 +349,9 @@ impl Work for Mount {
         let failed = |not| files::not_made(at.name(), &not);
         let Some((root, spec, source)) = self.resource else {
             let files = outside.files();
-            files::folders_above(files, at).1.map_err(failed)?;
+            let target = self.target.expect("a new dock");
+            target.verify(files)?;
+            target.parents(files)?;
             let made = files.make(at, &New::Folder(NewFolder { mode: 0o700, files: vec![] })).map_err(failed)?;
             return Ok((Receipt { id: made.is.id, tree: [0; 32], branch: None }, true));
         };
@@ -343,6 +375,9 @@ impl Work for Mount {
             Clone | Worktree => {
                 let git = &*outside.git(&self.git.ok_or_else(|| recipes::bad("Git isn't ready."))?, self.within);
                 let repo = worktrees::repository(outside.files(), git, &source.item.at)?;
+                if Some(tip(outside.files(), git, &repo, &spec)?) != source.repo {
+                    return Err(place::stale());
+                }
                 if spec.method == Clone {
                     let clone = git.clone_to(&repo, at, &CloneAs { branch: spec.branch.map(Line::into_string), at: None, borrows: false })?;
                     (clone.is.ok_or_else(place::stale)?, None, clone.is_done())
@@ -477,7 +512,7 @@ impl Sweep {
             let undo = !matches!(dock.phase, Phase::Removing(_));
             let branch = spec.branch.as_ref().zip(made.branch.as_ref()).filter(|_| undo).map(|(name, tip)| (name.as_str(), tip.as_str()));
             let git = &*outside.git(self.git.as_ref().ok_or_else(place::missing)?, if undo { UNDO } else { BUDGET });
-            worktrees::remove(outside.files(), git, &at, made.id, false, branch)
+            worktrees::remove(outside.files(), git, &at, made.id, false, branch, None)
         } else {
             outside.files().remove(&list).map_err(|not| files::not_made(at.name(), &not))
         }

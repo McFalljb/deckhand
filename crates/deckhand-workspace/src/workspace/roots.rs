@@ -185,6 +185,10 @@ impl Workspace {
         let own = |of: Held, is| self.own.iter().filter(move |((it, _), ())| *it == of).map(move |((_, folder), ())| root(folder, None, is));
         all.extend(own(Held::Main, MAIN).chain(own(Held::Atlas, ATLAS)).chain(own(Held::Prompts, PROMPTS)).chain(own(Held::Shown, SHOWN)));
         all.extend([Held::Account, Held::Chats, Held::Jobs].into_iter().flat_map(|of| own(of, ITSELF)));
+        // fs_model:430: a dock can outlive its project. Only its root, and only to show it in the file manager.
+        if what == For::Reveal && matches!(who, Caller::UserHere {}) {
+            all.extend(self.docks.iter().filter_map(|(_, it)| it.identity().map(|_| root(&it.folder, None, ITSELF))));
+        }
         all.retain(|root| root.is & places != 0);
         all
     }
@@ -300,6 +304,7 @@ pub struct Bounds {
     roots: Vec<Root>,
     everywhere: bool,
     here: bool,
+    dock: Option<crate::engine::io::files::Id>,
     /// The project of an agent, which has to ask for more.
     own: Option<ProjectId>,
     at: Reach,
@@ -308,7 +313,8 @@ pub struct Bounds {
 pub fn bounds(model: &Model, who: &Caller, place: &Place, what: For) -> Result<Bounds, Refusal> {
     let at = reach(model, who, place, what)?.at;
     let roots = model[Workspace].roots(model.engine.homes(), who, what);
-    Ok(Bounds { place: place.clone(), what, roots, everywhere: places(who, what) & ELSE != 0, here: is_here(who), own: own_project(model, who), at })
+    let dock = if what == For::Reveal { model[Workspace].docks.iter().find(|(_, it)| it.folder == *place).and_then(|(_, it)| it.identity()) } else { None };
+    Ok(Bounds { dock, place: place.clone(), what, roots, everywhere: places(who, what) & ELSE != 0, here: is_here(who), own: own_project(model, who), at })
 }
 impl Bounds {
     /// For [`tells`].
@@ -330,6 +336,11 @@ impl Bounds {
     }
     /// The same as `look` for what was just opened there. Something else can have been put in its place since.
     pub fn judge(&self, files: &mut dyn Files, found: &Found) -> Result<(), Refusal> {
+        if let Some(id) = self.dock
+            && (self.place != found.real || found.is.as_ref().is_none_or(|it| it.id != id))
+        {
+            return Err(outside());
+        }
         let real = self.root_at(files, found).unwrap_or(&found.real);
         let root = judge(&self.roots, self.everywhere, self.here, real, self.what)?;
         // fs_copy:134 (nothing is taken from outside through a project's link)

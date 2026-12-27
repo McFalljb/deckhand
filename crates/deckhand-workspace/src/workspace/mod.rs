@@ -599,6 +599,10 @@ impl Workspace {
     }
 
     fn check(&self) {
+        assert!(self.trashed.len() <= crate::limits::RESTORE_MAX);
+        for (_, dock) in self.docks.iter() {
+            dock.check();
+        }
         let mut folders = BTreeSet::new();
         for (id, project) in self.projects.iter() {
             assert!(folders.insert(&project.folder), "{id} has the folder of another one");

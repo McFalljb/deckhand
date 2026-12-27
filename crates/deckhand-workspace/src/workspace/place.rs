@@ -90,6 +90,9 @@ impl Spot {
             let item = Item { at: real, is: is.clone().ok_or_else(missing)? };
             real = files.spelled(&item)?;
         }
+        Self::above(files, real, is)
+    }
+    pub fn above(files: &mut dyn Files, real: Place, is: Option<Thing>) -> Result<Self, Refusal> {
         let mut parent = real.folder().ok_or_else(missing)?;
         loop {
             let found = files.at(&parent, Last::Itself)?;
@@ -104,6 +107,21 @@ impl Spot {
             }
             parent = parent.folder().ok_or_else(missing)?;
         }
+    }
+    /// Never follow a link installed where a missing folder was. Each `make` walks the original, real name.
+    pub fn parents(&self, files: &mut dyn Files) -> Result<usize, Refusal> {
+        let mut missing = vec![];
+        let mut above = self.at.folder().ok_or_else(stale)?;
+        while above != self.parent {
+            missing.push(above.clone());
+            above = above.folder().ok_or_else(stale)?;
+        }
+        for (count, at) in missing.iter().rev().enumerate() {
+            if let Err(not) = files.make(at, &New::Folder(NewFolder { mode: 0o777, files: vec![] })) {
+                return Err(why(at, count, &not));
+            }
+        }
+        Ok(missing.len())
     }
     pub fn item(&self) -> Item {
         Item { at: self.at.clone(), is: self.is.clone().expect("a source") }
@@ -185,19 +203,21 @@ impl Work for Put {
         }
         self.to.verify(files)?;
         let at = &self.to.at;
-        let (made, ready) = files::folders_above(files, at);
-        let result = ready.and_then(|()| match self.from {
+        let made = self.to.parents(files)?;
+        let result = match self.from {
             Some(from) => files.move_to(&from.item(), at),
             None if self.folder => files.make(at, &New::Folder(NewFolder { mode: 0o777, files: vec![] })),
             None => files.make(at, &New::File(NewFile { mode: 0o666, text: Default::default() })),
-        });
-        result.map(drop).map_err(|not| {
-            if made.is_empty() && not.left.is_none() {
-                return files::not_made(at.name(), &not);
-            }
-            Refusal::new(ErrorCode::Interrupted, format!("Made {} parent folders. {}", made.len(), files::not_made(at.name(), &not).message()))
-        })
+        };
+        result.map(drop).map_err(|not| why(at, made, &not))
     }
+}
+fn why(at: &Place, made: usize, not: &files::NotDone) -> Refusal {
+    let failed = files::not_made(at.name(), not);
+    if made == 0 && not.left.is_none() {
+        return failed;
+    }
+    Refusal::new(ErrorCode::Interrupted, format!("Made {made} parent folders. {}", failed.message()))
 }
 impl Step for Put {
     type Came = ();

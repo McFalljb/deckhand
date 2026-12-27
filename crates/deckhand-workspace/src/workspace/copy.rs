@@ -24,6 +24,12 @@ use deckhand_protocol::{
 };
 use std::{sync::Arc, time::Duration};
 
+/// Large trees are compared by a digest of the exact list, including names, identities and file stamps. Only workers build it.
+pub fn digest(list: &Listed) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(serde_json::to_vec(list).expect("a file list")).into()
+}
+
 const ENTRIES: usize = 20_000;
 fn large() -> Refusal {
     Refusal::new(ErrorCode::TooLarge, "One copy may have 20,000 items, 24 levels of folders and 2 GiB of files.")
@@ -125,7 +131,7 @@ impl Handle<Workspace> for FileCopy {
     }
 }
 impl Work for InspectCopy {
-    type Made = (Copy, Vec<PathProblem>);
+    type Made = (Copy, [u8; 32], Vec<PathProblem>);
     const POOL: Pool = Pool::Copies;
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = Duration::from_secs(60);
@@ -146,7 +152,8 @@ impl Work for InspectCopy {
             return Err(Refusal::new(ErrorCode::BadArguments, "A folder cannot be copied into itself."));
         }
         let (list, skipped) = list(files, from.item(), self.from.is_here(), self.outside)?;
-        Ok((Copy { from, to, list: list.into() }, skipped))
+        let tree = digest(&list);
+        Ok((Copy { from, to, list: list.into() }, tree, skipped))
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -155,11 +162,11 @@ impl Step for Planned {
     type Came = <InspectCopy as Work>::Made;
     type Reply = FileCopyReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<FileCopyReply> {
-        let (plan, skipped) = came?;
+        let (plan, tree, skipped) = came?;
         place::check(cx, &plan.from.at, For::TakeIn)?;
         place::check(cx, &plan.to.at, For::Change)?;
         if cx.was_asked()
-            && let Some(ask) = cx.confirm(Warning::new(&(&*plan.list, &plan.to), format!("Copy {} to {}?", cx.see().named(&plan.from.at), cx.see().named(&plan.to.at))))?
+            && let Some(ask) = cx.confirm(Warning::new(&(&plan.from, tree, &plan.to), format!("Copy {} to {}?", cx.see().named(&plan.from.at), cx.see().named(&plan.to.at))))?
         {
             return Ok(ask);
         }

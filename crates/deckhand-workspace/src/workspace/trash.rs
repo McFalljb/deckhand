@@ -99,7 +99,15 @@ impl Step for Checked {
         if !can_undo || cx.was_asked() {
             let mut names = all.iter().collect::<Vec<_>>();
             names.sort_by_key(|it| it.item().is.kind != Kind::Folder);
-            let few = names.iter().take(5).map(|it| format!("{:?}", cx.see().named(&it.at))).collect::<Vec<_>>().join(", ");
+            let label = |it: &&Spot| {
+                let name = if names.len() == 1 { cx.see().named(&it.at) } else { it.at.name().to_owned() };
+                let shown = Line::cleaned(&name).into_string();
+                let cut = shown.floor_char_boundary(shown.len().min(24));
+                let more = if cut < shown.len() { "…" } else { "" };
+                let folder = if it.item().is.kind == Kind::Folder { "/" } else { "" };
+                format!("{:?}{more}{folder}", &shown[..cut])
+            };
+            let few = names.iter().take(5).map(label).collect::<Vec<_>>().join(", ");
             let more = if names.len() > 5 { format!(" and {} more", names.len() - 5) } else { String::new() };
             let words = format!("Move {} to the Trash: {few}{more}? Undo may be unavailable.", names.len());
             if let Some(ask) = cx.confirm(Warning::new(&all, words))? {

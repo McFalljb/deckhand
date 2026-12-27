@@ -39,6 +39,7 @@ deckhand_engine::desk!(CAST);
 struct Somebody;
 thread_local! {
     pub static READS: Cell<Option<&'static str>> = const { Cell::new(None) };
+    pub static RUNNING: Cell<Option<&'static str>> = const {Cell::new(None)};
     pub static UNSAVED: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 impl workspace::Above for Somebody {
@@ -46,6 +47,9 @@ impl workspace::Above for Somebody {
         let Some(folder) = READS.get() else { return false };
         workspace::seen_all(cx, reading, vec![seen_at(folder, 5)], Ok(())).unwrap();
         true
+    }
+    fn running_in(&self, _: &crate::model::Model, folder: &Place) -> bool {
+        RUNNING.get().is_some_and(|path| folder.way_to(&super::place(path)).is_some())
     }
     fn unsaved_in(&self, cx: &Cx<'_>, folder: &Place) -> Option<Warning> {
         let text = super::place(UNSAVED.get()?);

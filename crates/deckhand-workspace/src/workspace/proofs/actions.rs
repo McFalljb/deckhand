@@ -94,11 +94,15 @@ fn consent_is_for_the_very_item_not_just_its_name() {
 #[test]
 pub(super) fn only_the_last_two_hundred_items_of_this_run_come_back() {
     let (mut desk, mut who, disk) = here();
+    let names = (0..201).map(|n| n.to_string()).collect::<Vec<_>>();
     let mut ids = vec![];
-    for i in 0..201 {
-        let path = format!("/w/site/{i}");
-        disk.put(&path, "a");
-        ids.push(run(&mut desk, &mut who, trash(&[&i.to_string()])).unwrap().trashed[0].trash.unwrap());
+    for group in names.chunks(200) {
+        for name in group {
+            disk.put(format!("/w/site/{name}"), "a");
+        }
+        let command = trash(&group.iter().map(String::as_str).collect::<Vec<_>>());
+        let moved = run(&mut desk, &mut who, command).unwrap();
+        ids.extend(moved.trashed.into_iter().map(|it| it.trash.unwrap()));
     }
     let restore = |i: usize| FileRestore { trash: ids[i] };
     assert!(run(&mut desk, &mut who, restore(0)).is_err());
@@ -275,4 +279,60 @@ fn a_batch_never_acts_on_its_first_name_until_the_last_one_is_checked() {
     assert!(words.len() < 310 && words.contains("495 more"));
     desk.asks(&mut who, deckhand_protocol::command::desk::ConfirmCancel { ask });
     assert!(names.iter().all(|path| disk.thing(path).is_some()));
+}
+
+#[test]
+fn a_running_tab_and_a_late_collision_leave_the_originals_alone() {
+    let (mut desk, mut who, disk) = here();
+    disk.put("/w/site/runs/nested/file", "ours");
+    let at = arg("/w/site/runs");
+    let mv = FileMove { from: at, to: arg("/w/site/other") };
+    world::RUNNING.set(Some("/w/site/runs/nested"));
+    assert_eq!(run(&mut desk, &mut who, mv.clone()).unwrap_err(), ErrorCode::Busy);
+    assert_eq!(run(&mut desk, &mut who, trash(&["runs"])).unwrap_err(), ErrorCode::Busy);
+    world::RUNNING.set(None);
+    desk.asks(&mut who, mv);
+    desk.works("Inspect");
+    disk.put("/w/site/other", "another");
+    assert!(end::<FileMove>(&mut desk, &mut who).is_err());
+    assert_eq!(disk.get("/w/site/other").unwrap(), b"another");
+    assert_eq!(disk.get("/w/site/runs/nested/file").unwrap(), b"ours");
+}
+
+#[test]
+fn trash_reserves_a_new_name_and_never_overwrites_somebody_elses_note() {
+    let (mut desk, mut who, disk) = here();
+    let info = format!("{HOME}/.local/share/Trash/info/a.trashinfo");
+    disk.put(&info, "mine");
+    disk.put("/w/site/a", "yours");
+    let receipt = run(&mut desk, &mut who, trash(&["a"])).unwrap();
+    let note = format!("{HOME}/.local/share/Trash/info/a.2.trashinfo");
+    assert!(disk.get(&note).is_some());
+    run(&mut desk, &mut who, FileRestore { trash: receipt.trashed[0].trash.unwrap() }).unwrap();
+    assert!(disk.get(&note).is_none());
+    assert_eq!(disk.get(&info).unwrap(), b"mine");
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
+    #[test]
+    fn copies_across_a_full_disk_match_their_receipts(sizes in proptest::collection::vec(1usize..32,1..8),room in 1u64..100,case in proptest::bool::ANY) {
+        let (mut desk,mut who,disk)=here();
+        disk.ignores_case(case);
+        for (i,n) in sizes.iter().enumerate(){disk.put(format!("/w/site/src/{i}"),vec![b'x';*n]);}
+        disk.name("/w/site/src/0","/w/site/src/also");
+        disk.link("/w/site/src/link","/elsewhere");
+        disk.put("/w/site/src/locked/text","private");disk.mode("/w/site/src/locked",0);
+        disk.has_room(Some(room));
+        let got=run(&mut desk,&mut who,FileCopy{from:arg("/w/site/src"),to:arg("/w/site/dst"),unique:None}).unwrap();
+        let mut made=1;
+        for name in (0..sizes.len()).map(|n|n.to_string()).chain(["also".into(),"link".into(),"locked".into()]){
+            let to=format!("/w/site/dst/{name}");
+            let from=format!("/w/site/src/{name}");
+            assert!(disk.thing(&from).is_some());
+            if disk.thing(&to).is_some(){made+=1;assert_eq!(disk.get(&to),disk.get(&from));}
+            else {assert!(got.failed.iter().any(|it|it.path.as_str()==name));}
+        }
+        assert_eq!(got.copied.get(),made);
+    }
 }

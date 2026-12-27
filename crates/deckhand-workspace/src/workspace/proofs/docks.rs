@@ -114,6 +114,14 @@ fn repo() -> Machine {
         it.commits("base");
     })
 }
+fn take(it: &mut Machine, command: WorktreeRemove) -> Result<(), ErrorCode> {
+    let mut who = it.desk.window();
+    it.desk.watch(&mut who, &[ViewName::Confirmations]);
+    it.desk.asks(&mut who, command);
+    it.works();
+    yes(&mut it.desk, &mut who);
+    end::<WorktreeRemove>(&mut it.desk, &mut who).map(drop)
+}
 #[test]
 fn removal_never_forces_a_dirty_or_exclusive_checkout_and_cleanup_needs_a_merge() {
     let mut it = repo();
@@ -124,12 +132,12 @@ fn removal_never_forces_a_dirty_or_exclusive_checkout_and_cleanup_needs_a_merge(
     let (normal, clean) = (remove(false), remove(true));
     let path = it.root.join("w/new/a");
     std::fs::write(&path, "mine").unwrap();
-    assert_eq!(it.does(normal.clone()).unwrap_err().code(), ErrorCode::NotNow);
+    assert_eq!(take(&mut it, normal.clone()).unwrap_err(), ErrorCode::NotNow);
     assert_eq!(std::fs::read(&path).unwrap(), b"mine");
     it.git("w/new", &["commit", "-qam", "unmerged"]);
-    assert!(it.does(clean).unwrap_err().message().contains("not merged"));
+    assert_eq!(take(&mut it, clean).unwrap_err(), ErrorCode::NotNow);
     assert!(path.exists());
-    it.does(normal).unwrap();
+    take(&mut it, normal).unwrap();
     assert!(!path.exists());
     assert!(it.git("w/site", &["branch", "--list", "new"]).contains("new"));
 }
@@ -145,12 +153,12 @@ fn detached_history_is_not_lost_and_only_cleanup_takes_a_merged_branch() {
     std::fs::write(&path, "exclusive").unwrap();
     it.git("w/detached", &["commit", "-qam", "exclusive"]);
     let normal = WorktreeRemove { path: it.at("w/detached").told().into(), unsaved: None };
-    let why = it.does(normal.clone()).unwrap_err();
-    assert!(why.message().contains("no branch"), "{why:?}");
+    assert_eq!(take(&mut it, normal.clone()).unwrap_err(), ErrorCode::NotNow);
     assert_eq!(std::fs::read(&path).unwrap(), b"exclusive");
     it.git("w/detached", &["tag", "kept"]);
-    it.does(normal).unwrap();
-    it.does(WorktreeRemove { path: it.at("w/merged").told().into(), unsaved: Some(vec![]) }).unwrap();
+    take(&mut it, normal).unwrap();
+    let command = WorktreeRemove { path: it.at("w/merged").told().into(), unsaved: Some(vec![]) };
+    take(&mut it, command).unwrap();
     assert!(it.git("w/site", &["branch", "--list", "merged"]).trim().is_empty());
 }
 #[test]
@@ -250,4 +258,55 @@ fn every_kind_of_mount_is_named_across_failure_and_restart() {
         assert!(!at.path().exists());
         assert_eq!(std::fs::read(source.inside("a").unwrap().path()).unwrap(), b"text");
     }
+}
+
+#[test]
+fn checkout_consent_is_not_transferable_to_another_branch() {
+    let mut it = repo();
+    it.git("w/site", &["worktree", "add", "-qb", "before", "../new"]);
+    it.desk.later(Duration::from_secs(3));
+    it.does(WorktreeList { path: Some(it.at("w/site").told().into()) }).unwrap();
+    let mut who = it.desk.window();
+    let command = WorktreeRemove { path: it.at("w/new").told().into(), unsaved: Some(vec![]) };
+    it.desk.asks(&mut who, command);
+    it.works();
+    it.git("w/new", &["checkout", "-qb", "after"]);
+    assert!(yes(&mut it.desk, &mut who).contains("before"));
+    it.works();
+    assert!(it.root.join("w/new").exists());
+    assert!(yes(&mut it.desk, &mut who).contains("after"));
+    end::<WorktreeRemove>(&mut it.desk, &mut who).unwrap();
+    assert!(it.git("w/site", &["branch", "--list", "before"]).contains("before"));
+}
+
+#[test]
+fn reveal_is_only_for_the_exact_dock_and_the_list_hides_paths_elsewhere() {
+    use crate::workspace::{For, bounds};
+    let (mut desk, mut who, disk) = here();
+    disk.put("/w/site/a", "mine");
+    let done = run(&mut desk, &mut who, create(vec![resource("one", Copy, "/w/site")])).unwrap();
+    let root = place(done.folder.unwrap().as_str());
+    let look = |at: &Place| bounds(desk.model(), &Caller::UserHere {}, at, For::Reveal)?.look(&mut disk.files());
+    assert!(look(&root).is_ok());
+    assert!(look(&root.inside("one").unwrap()).is_err());
+    disk.rename(root.path(), "/away");
+    disk.link(root.path(), "/w/site");
+    assert!(look(&root).is_err());
+    let mut browser = desk.browser();
+    let row = list(&mut desk, &mut browser).remove(0);
+    assert!(row.folder.is_none() && row.resources[0].at.is_none());
+    assert!(!row.resources[0].resource.source.as_str().starts_with('/'));
+}
+#[test]
+fn the_shared_deadline_keeps_time_for_undo() {
+    let (mut desk, mut who, disk) = here();
+    disk.put("/w/site/a", "mine");
+    desk.asks(&mut who, create(vec![resource("one", Copy, "/w/site"), resource("two", Copy, "/w/site")]));
+    desk.works("Resolve");
+    desk.works("Mount");
+    desk.later(Duration::from_secs(111));
+    desk.works("Mount");
+    assert!(end::<DockCreate>(&mut desk, &mut who).is_err());
+    assert!(list(&mut desk, &mut who).is_empty());
+    assert_eq!(disk.get("/w/site/a").unwrap(), b"mine");
 }

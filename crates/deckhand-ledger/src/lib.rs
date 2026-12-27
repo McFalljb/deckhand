@@ -14,4 +14,5 @@ use deckhand_engine::engine;
 #[cfg(test)]
 use deckhand_engine::engine::testing::probe;
 use deckhand_engine::{model, views};
+use deckhand_policy as policy;
 pub use ledger::*;

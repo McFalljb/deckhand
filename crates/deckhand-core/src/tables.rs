@@ -12,7 +12,7 @@ use crate::{
         above::Above,
         command::{AnyCommand, by},
     },
-    harness, launch, machines,
+    harness, launch, ledger, machines,
     model::{Domains, Part},
     policy, sessions, settings, tabhost, terminal, toolset,
     views::See,
@@ -223,7 +223,7 @@ pub(crate) const OF_ALL: Domains = Domains {
         browsers: web::FOR_ENGINE,
         machines: machines::FOR_ENGINE,
         bell: toolset::FOR_ENGINE,
-        others: &[&ABOVE_FOLDERS, &RULES_FOR_FILES, &ABOVE_AGENTS, &ABOVE_HARNESS],
+        others: &[&ABOVE_FOLDERS, &ABOVE_LEDGER, &RULES_FOR_FILES, &ABOVE_AGENTS, &ABOVE_HARNESS],
     },
 };
 
@@ -232,6 +232,7 @@ pub(crate) const OF_ALL: Domains = Domains {
 fn each_who_looks_up_is_given_its_table() {
     let model = crate::model::Model::new(&ALL);
     let _: &workspace::AllAbove = model.given();
+    let _: &ledger::Above = model.given();
     let _: &docs::AllRules = model.given();
     let _: &activity::AllAbove = model.given();
     let _: &harness::AllAbove = model.given();
@@ -239,6 +240,11 @@ fn each_who_looks_up_is_given_its_table() {
 
 /// Whoever stands above `workspace` and knows something of its folders: what is kept for a project, and which conversations there are.
 const ABOVE_FOLDERS: workspace::AllAbove = workspace::AllAbove::new(&[&docs::InFolders]);
+
+/// Whoever stands above `ledger`, for the user's grants. Whose an agent is, `activity` knows. The user's accounts will be `harness`' (H3), and
+/// when a browser was paired `web` knows (W4-G). Until then there is no account to name, and no browser gives an agent more.
+const ABOVE_LEDGER: ledger::Above =
+    ledger::Above { whose: |model, agent| activity::account_of(model, *agent).map(|(harness, account)| (harness.clone(), account.cloned())), account: |_, _, _| None, paired: |_, _| None };
 
 /// Whoever stands above `activity`. What an agent is told at its start: first the instructions of a harness that reads them from no file
 /// (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D). Who keeps what it asked somebody else: `mail` (W4-E). Who has

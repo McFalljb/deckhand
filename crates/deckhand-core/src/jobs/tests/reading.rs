@@ -249,6 +249,8 @@ fn a_value_in_a_token_doesnt_break_its_shape() {
     assert_eq!(secrets.hide(&format!("{token}-prod.")), format!("{word}."));
     // One that begins before a token or ends after it is hidden with it.
     assert_eq!(Secrets::new([&*format!("x {}", &token[..9]), "cdef y"]).hide(&format!("a x {token} y b")), format!("a {word} b"));
+    // A token immediately following a known literal is hidden too once the literal becomes a word boundary.
+    assert_eq!(secrets.hide(concat!("prodgh", "p_abcdefghij")), format!("{word}{word}"));
     assert_eq!(secrets.hide("é-é-é-é é-é"), format!("{word} é-é"), "each place where it begins");
 }
 

@@ -54,7 +54,9 @@ pub fn hidden(text: &str) -> Cow<'_, str> {
 pub fn hidden_with_parts(text: &str, parts: impl IntoIterator<Item = Range<usize>>) -> String {
     let mut all = found(text);
     all.extend(parts.into_iter().map(|at| Found { at, kind: Kind::Plain }));
-    replaced(text, 0, &merged(text, all))
+    let first = replaced(text, 0, &merged(text, all));
+    let more = found(&first);
+    if more.is_empty() { first } else { replaced(&first, 0, &more) }
 }
 
 /// [`hidden`], and mail addresses, too: for what Deckhand keeps of somebody's chats and notes, or gives a model of them. As in v1,

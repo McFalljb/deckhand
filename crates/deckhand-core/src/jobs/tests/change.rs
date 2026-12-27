@@ -201,6 +201,10 @@ fn no_step_hides_the_end_of_a_line() {
     assert_eq!(form.write(&had).unwrap(), had);
     form.values.insert("notify", text("never"));
     assert_eq!(form.write(&had).unwrap(), had.replace("---\n##", "notify: never\n---\n##"));
+    // Cloned duplicate steps with the same `from` do not inherit the unchanged-step exemption.
+    let mut dup = Form::read(&had).unwrap();
+    dup.steps.push(dup.steps[0].clone());
+    assert!(dup.write(&had).is_err());
 }
 
 #[test]

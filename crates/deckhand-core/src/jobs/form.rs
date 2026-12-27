@@ -84,7 +84,8 @@ impl Form {
         }
         // (whoever takes a lone `\r` for the end of a line, as the window does, could read a step after it. One that the note has stays)
         let lines = |text: &str| text.trim().split('\n').map(|line| line.trim_end_matches('\r')).collect::<Vec<_>>().join("\n");
-        let stays = |step: &Listed| was.iter().any(|was| (was.from, was.kind, was.text.trim()) == (step.from, step.kind, step.text.trim()));
+        let mut seen = std::collections::BTreeSet::new();
+        let mut stays = |step: &Listed| step.from.is_some_and(|at| seen.insert(at)) && was.iter().any(|was| (was.from, was.kind, was.text.trim()) == (step.from, step.kind, step.text.trim()));
         if self.steps.iter().any(|step| !stays(step) && lines(&step.text).contains('\r')) {
             return Err("a step has a carriage return within a line: end its lines with a line feed".into());
         }

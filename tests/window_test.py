@@ -30,7 +30,7 @@ GIT = '#!/bin/sh\ncase "$*" in *HEAD^2*) exit 1 ;; diff*) exec cat "$CHANGED" ;;
 BUN = """<testsuites name="bun test"><testsuite name="tests/ide.test.ts" file="tests/ide.test.ts">
 <testcase name="alone" classname="" file="tests/ide.test.ts"/>
 <testsuite name="Git" file="tests/ide.test.ts" line="3"><testsuite name="a"><testcase name="&quot;b&quot; &amp; c" classname="a"/></testsuite>
-<testcase name="fails"><failure type="AssertionError"/></testcase><testcase name="later"><skipped/></testcase></testsuite></testsuite></testsuites>
+<testcase name="fails"><failure type="AssertionError"/></testcase><testcase name="later"><skipped/></testcase><testcase name="later"/></testsuite></testsuite></testsuites>
 """
 
 
@@ -178,8 +178,9 @@ class Window(unittest.TestCase):
 
     def test_the_results_say_what_passed_as_the_parity_list_names_it(self):
         done = self.run_with({
-            "one": "echo 'test a::b ... ok'; echo 'test c - should panic ... ok'; echo 'test d ... FAILED'; echo 'test e ... ignored, needs: x'; echo 'test f ... noise'; echo ok; exit 101",
+            "one": "echo 'test a::b ... ok'; echo 'test c - should panic ... ok'; echo 'test d ... FAILED'; echo 'test e ... ignored, needs: x'; echo 'test f ... noise'; echo ok; echo 'test g ... ok: a line of its own'; echo FAILED; exit 101",
             "two": "echo 'test a::b ... ok'",
+            "twice": "echo 'test h ... ok'; echo 'test h ... ignored'; echo 'test i ... ignored'; echo 'test i ... ok'",
             "three": "echo 'test cut::off ... ok'; exit 134"})
         self.assertEqual(done.ran, {"v2:deckhand-kit::one::a::b": True, "v2:deckhand-kit::one::c": True, "v2:deckhand-kit::one::d": False, "v2:deckhand-kit::two::a::b": True, "v2:deckhand-kit::three::cut::off": False})
 

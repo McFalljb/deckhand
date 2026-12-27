@@ -10,10 +10,13 @@ panels, themes, layout and files. Gone or reworded is red, with the row's id. No
                                           the same name, off v1's core, and the lists where being there is all a row says
   check-window-rows.py --self-test        take one of each away and see that its row, and no other, is named
 
-What moved to another file is not lost. Whoever drops or rewords something on purpose says so in its row of
+What moved to another file is not lost; a notice or a question only within its panel or its crate. Whoever drops or rewords something on purpose says so in its row of
 docs/plans/rust-core-parity.toml: closed by a test of its own (`progress`, `test`), or `changed by plan`. Then it is
 not looked at here. An item of a group gets a row of its own for that. A row that this check closed is looked at for good.
-It shows that something is there, never that it works.
+It shows that something is there, never that it works. For rows that are still open it looks less closely, and whoever closes
+such a row has it look closer: it doesn't see code and words inside a template's ${…}, a label without a small letter ("OK"), a
+notice whose words are made elsewhere, another command that v2 has merged into the same one, nor a pill or a file's name that
+is still said elsewhere; and it leaves out a row whose note begins with "without".
 """
 import argparse
 import collections
@@ -48,10 +51,16 @@ class Window(v1.Inventory):
     def files(self, *globs, tests=False):
         return super().files(*(g for g in globs if g.startswith("window/")), tests=tests)
 
+    def one(self, path):
+        return super().one(path) if (self.root / path).is_file() else sys.exit(f"check-window-rows: {path} is gone: v1's lists stand in it. Say in read() where they are now")
+
+    def read(self, path):  # (without it, all that stood in it is gone)
+        return super().read(path) if (self.root / path).is_file() else ""
+
 
 def read(root):
     inv = Window(root)
-    v1.OWN_ACTIONS = tuple(dict.fromkeys([*v1.OWN_ACTIONS, *(src.path for src in inv.files("window/src/**/*.rs"))]))  # (an action may move to a file of its own)
+    v1.OWN_ACTIONS = tuple(src.path for src in inv.files("window/src/**/*.rs"))  # (an action may move to a file of its own)
     v1.window_program(inv)
     v1.window_panels(inv)
     for look in [*inv.root.glob("window/defaults/themes/*.json"), *inv.root.glob("window/defaults/layouts/*.json")]:
@@ -78,8 +87,8 @@ def words(text):
 
 
 def folder(item):
-    """A panel's; else the first three names of where it is."""
-    return "/".join(item["where"].split("/")[:4 if item["where"].startswith("window/defaults/panels/") else 3])
+    """The panel's, or the crate's."""
+    return re.match(r"window/(?:defaults/panels/[^/]+|src|[^/]+/[^/:]+)", item["where"])[0]
 
 
 def says(item, names):
@@ -96,21 +105,38 @@ def says(item, names):
     if kind == "control" or kind == "window_key" and ".js:" in item["where"]:
         return kind, folder(item), name
     if kind == "menu_item":
-        return kind, *v1.strings(text)
-    if kind in ("notice", "confirm") and name == "call":  # its words are made elsewhere, or in the middle of the code
-        return (kind, *words(text)) if words(text) else None
-    return kind, name if kind in ("panel", "slot", "look", "shortcut", "settings_page") else "", plain(text)
+        return kind, item["menu"], text
+    if kind == "shortcut":
+        return kind, item["id"], text
+    if kind in ("notice", "confirm"):
+        if name == "call":  # its words are made elsewhere, or in the middle of the code
+            return (kind, folder(item), *words(text)) if words(text) else None
+        return kind, folder(item), plain(text)
+    return kind, name if kind in ("panel", "slot", "look", "settings_page") else "", plain(text)
+
+
+def in_menus(items):
+    """Each menu item with the menu it stands under: the last title above it, a line with nothing but that."""
+    menu = ""
+    for item in sorted((i for i in items if i["kind"] == "menu_item"), key=lambda i: int(i["where"].rpartition(":")[2])):
+        menu = item["text"] if item["text"].startswith('"') else menu
+        item["menu"] = menu
 
 
 def lost(p, items, root):
     """[(kind, id, what became of it)] of what isn't there any more."""
     names = {r["id"][8:]: next((c for c in re.split(r",\s*", f"{r.get('v2', '')}, {r.get('into', '')}") if "." in c and " " not in c), r["id"][8:]) for r in p.rows if r["id"].startswith("command:")} | NAMED
+    in_menus(p.items)
+    in_menus(items)
     owners, now, there = p.owners(), {i["id"]: i for i in items}, collections.Counter(says(i, names) for i in items)
     asked = collections.defaultdict(list)
     for item in p.items:
-        if item["kind"] in KINDS and item["where"].startswith("window/") and looked_at(owners[item["id"]]) and (said := says(item, names)):
-            asked[said].append(item)
-    shown = functools.cache(lambda path: plain("\n".join(f.read_text() for f in sorted((root / path).rglob("*.js")))))
+        if item["kind"] in KINDS and item["where"].startswith("window/") and (said := says(item, names)):
+            if looked_at(owners[item["id"]]):
+                asked[said].append(item)
+            elif item["id"] in now and says(now[item["id"]], names) == said:
+                there[said] -= 1  # it stands for itself, not for another that is gone
+    shown = functools.cache(lambda path: plain("\n".join(v1.mask(f.read_text(), "js")[2] for f in sorted((root / path).rglob("*.js")))))
     out = []
     for said, these in asked.items():
         if short := len(these) - there[said]:
@@ -252,7 +278,7 @@ def close(root, files):
 
 # ---- does it see what is taken away? ------------------------------------------------------------------------
 
-ACTIONS, WORK, MODEL, FORM = "window/crates/deckhand-kit/src/actions.rs", "window/defaults/panels/work/notices.js", "window/defaults/panels/settings/model.js", "window/defaults/panels/services/main.js"
+ACTIONS, MODEL, FORM, MENUS = "window/crates/deckhand-kit/src/actions.rs", "window/defaults/panels/settings/model.js", "window/defaults/panels/services/main.js", "window/src/menubar.rs"
 TAKEN = [  # (what, [(file, its text, what stands there then)], the rows that are named, and no others)
     ("an action, a notice and a setting", [
         (ACTIONS, r'(?m)^    a\("add_cursor_above".*\n', ""),
@@ -260,10 +286,20 @@ TAKEN = [  # (what, [(file, its text, what stands there then)], the rows that ar
         (MODEL, r'(?m)^.*"tab_size", "editor", "Tab size".*\n', "")],
      ["window_action:add_cursor_above", "notice:window/defaults/panels/atlas/log.js:Log:*", "settings_page:editor/tab_size"]),
     ("a shortcut that is another", [("window/defaults/keys.json", r'"attention_view": "[^"]*"', '"attention_view": "alt-9"')], ["shortcut:keys:attention_view"]),
-    ("a menu's word", [("window/src/menubar.rs", "About Deckhand", "About")], ["menu_item:about-about-deckhand"]),
+    ("a menu's word", [(MENUS, "About Deckhand", "About")], ["menu_item:about-about-deckhand"]),
     ("a button's word", [(FORM, '"Delete service"', '"Delete"')], ["confirm:*:delete-service", "control:window/defaults/panels/services/main.js:*"]),
     ("a panel", [("window/defaults/panels/jobs/panel.json", r'"order": 40', '"order": 41')], ["panel:jobs"]),
     ("a notice that moved to another file", [("window/defaults/panels/atlas/log.js", r"(?s)\A(.*)\Z", ""), ("window/defaults/panels/atlas/diary.js", r"(?s)\A.*\Z", None)], []),
+    ("a shortcut that only macOS keeps", [("window/defaults/keys.json", r'"attention_view": "[^"]*",', ""), ("window/defaults/keys-macos.json", r"\A\Z", '{"attention_view": "alt-cmd-."}')], ["shortcut:keys:attention_view"]),
+    ("a menu item in another menu", [(MENUS, r'Run\("find_prev"\),\n', ""), (MENUS, r'(?=Run\("deck_view"\),)', 'Run("find_prev"),\n')], ["menu_item:find-prev"]),
+    ("a menu item that does something else", [(MENUS, r"Box::new\(About\)", "Box::new(Quit)")], ["menu_item:about-about-deckhand"]),
+    ("a question that another part of the window asks", [("window/crates/deckhand-kit/src/shells/form.rs", "What you changed here has not been saved", "Not saved"),
+        ("window/defaults/panels/work/main.js", r"\Z", 'confirm("What you changed here has not been saved.");\n')], ["confirm:window/crates/deckhand-kit/src/shells/form.rs:*"]),
+    ("a notice whose words only a row with a test of its own still says", [
+        (parity.ROWS, r'(?<=KitGallery:would-run-commands-find-one-one-id-id-label", status = "kept", )', 'progress = "done", test = "v2:own", '),
+        ("window/defaults/panels/kit_gallery/main.js", r'Would run “\$\{id\}”', "Ran it")], ["notice:*:KitGallery:would-run-id"]),
+    ("a button's word that only a comment has", [(FORM, '"Close Services"', '"Bye" /* Close Services */')], ["control:*services-close"]),
+    ("a file that is gone", [("window/defaults/layouts/main.json", r"(?s)\A.*\Z", "")], ["look:layouts/main", *["slot:*"] * 8]),
 ]
 
 
@@ -279,7 +315,7 @@ def self_test():
             for path, old, new in changes:
                 text = (root / path).read_text() if (root / path).exists() else ""
                 now, n = re.subn(old, lambda _: before if new is None else new, text, count=1)
-                (root / path).write_text(now)
+                (root / path).write_text(now) if now else (root / path).unlink()
                 before = text
                 assert n == 1 and now != text, f"{what}: {path} has nothing like that to take away"
             with contextlib.redirect_stdout(io.StringIO()):

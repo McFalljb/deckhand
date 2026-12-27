@@ -177,15 +177,18 @@ def fake_app(said=None):
 
 def ends(name, said, ok):
     """[(suite, test, how it ended)] from what a test program printed. One whose line another output broke isn't
-    in there; of a program that failed and doesn't say in which test, none passed."""
-    found = re.findall(r"(?m)^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)\b", said)
+    in there, nor one whose line goes on; of a program that failed and doesn't say in which test, none passed."""
+    found = re.findall(r"(?m)^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)(?:(?<=ignored), .*)?$", said)
     blamed = ok or any(end == "FAILED" for _, end in found)
     return [(name.replace(" ", "::"), test, end if blamed or end != "ok" else "FAILED") for test, end in found]
 
 
 def write_junit(path, cases):
     how = {"ok": "", "FAILED": "<failure/>", "ignored": "<skipped/>"}
-    lines = [f"<testsuite name={quoteattr(suite)}><testcase name={quoteattr(test)}>{how[end]}</testcase></testsuite>" for suite, test, end in cases]
+    worst = {}  # two of one name count as one, which passed only if both did
+    for suite, test, end in cases:
+        worst[suite, test] = max(end, worst.get((suite, test), end), key=["ok", "ignored", "FAILED"].index)
+    lines = [f"<testsuite name={quoteattr(suite)}><testcase name={quoteattr(test)}>{how[end]}</testcase></testsuite>" for (suite, test), end in worst.items()]
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text("\n".join(["<testsuites>", *lines, "</testsuites>", ""]), encoding="utf-8")
 

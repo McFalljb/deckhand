@@ -160,6 +160,10 @@ impl Doubt {
 }
 /// `began`: when the conversation did, if the wish doesn't know it.
 pub(super) fn others(model: &Model, wish: &Wish, account: Option<&Account>, began: Option<Wall>) -> Others {
+    writers_of(model, Some(wish.agent), &wish.harness, &wish.folder, account, wish.goes_on().map(|(id, says)| (id, began.or(says))))
+}
+/// For a new tab there is no earlier program of its own.
+pub(super) fn writers_of(model: &Model, own: Option<AgentId>, harness: &HarnessId, work: &Place, account: Option<&Account>, talk: Option<(&ConversationId, Option<Wall>)>) -> Others {
     let (rows, now, mut found) = (&model[Harnesses].started, model.engine.epoch(), Others::default());
     let all = || rows.iter().flat_map(|(agent, row)| row.all().map(|its| (*agent, its)));
     let folder = |account: Option<&Account>| account.map(|it| it.folder.clone());
@@ -168,8 +172,8 @@ pub(super) fn others(model: &Model, wish: &Wish, account: Option<&Account>, bega
     for (child, agent, may_run) in launch::agents(model) {
         let row = all().find(|(_, its)| its.child == child);
         let runs = may_run == MayRun::Yes;
-        if row.map(|it| it.0).or(agent) == Some(wish.agent) {
-            let is_its = model[Launches].get(child).is_some_and(|start| start.speaker == Some(Speaker::Agent(wish.agent)));
+        if let Some(own) = own.filter(|own| row.map(|it| it.0).or(agent) == Some(*own)) {
+            let is_its = model[Launches].get(child).is_some_and(|start| start.speaker == Some(Speaker::Agent(own)));
             if runs {
                 found.own = Some(child)
             } else {
@@ -177,10 +181,10 @@ pub(super) fn others(model: &Model, wish: &Wish, account: Option<&Account>, bega
             }
             continue;
         }
-        let Some((conversation, says)) = wish.goes_on() else { continue };
+        let Some((conversation, began)) = talk else { continue };
         let doubt = match row {
             None => Doubt::Unknown,
-            Some((_, its)) if its.harness != wish.harness => continue,
+            Some((_, its)) if &its.harness != harness => continue,
             Some((agent, its)) if its.epoch == now && its.conversation.is_some() => {
                 if its.conversation.as_ref() != Some(conversation) {
                     continue;
@@ -193,10 +197,10 @@ pub(super) fn others(model: &Model, wish: &Wish, account: Option<&Account>, bega
             Some((_, its)) if folder(its.account.as_ref()) != folder(account) => continue,
             // (it can have gone since into a conversation of another folder)
             Some((_, its)) if its.epoch != now => Doubt::Unknown,
-            Some((_, its)) if its.folder != wish.folder => continue,
+            Some((_, its)) if &its.folder != work => continue,
             Some((agent, its)) => {
                 let is_anothers = |(other, it): (AgentId, &Started)| other != agent && it.reported && it.epoch == now && it.harness == its.harness && it.conversation.as_ref() == Some(conversation);
-                if all().any(is_anothers) || began.or(says).is_some_and(|began| second(began) < second(its.began)) {
+                if all().any(is_anothers) || began.is_some_and(|began| second(began) < second(its.began)) {
                     continue;
                 }
                 if runs { Doubt::Silent } else { Doubt::Unknown }

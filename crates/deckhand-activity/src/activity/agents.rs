@@ -632,6 +632,10 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<D
     let is_for_somebody = its.parent(agent).is_some();
     its.change(agent, |row| row.owes |= was_given && is_for_somebody);
     let Known { tab, session, .. } = its.agents.get(&agent).expect("it has both").known.clone();
+    if !runs && turns.iter().any(|turn| matches!(turn, Turn::Ended(Some(TurnEnd::Failed), _))) {
+        let from = its.doing.get(&agent).expect("it has both").is.clone();
+        cx.tell(News::FailedTurn { agent, from });
+    }
     for turn in turns {
         cx.happened(match turn {
             Turn::Began(prompt) => {

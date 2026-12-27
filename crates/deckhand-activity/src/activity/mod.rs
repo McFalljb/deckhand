@@ -133,8 +133,10 @@ pub enum News {
     /// Something that it was to be told was taken back (`withdraw`, `revoke`). Whoever did that can have told it something else in the same
     /// unit, so only once that is done one can say whether anything is left for it to go on with.
     TakenBack(AgentId),
-    /// Something for a banner or a sound. `again`: the same thing rang for the same a moment ago.
-    Rang { id: NoticeId, notice: Box<Notice>, again: bool },
+    /// A turn failed, also if something else still runs and its dot stays the same.
+    FailedTurn { agent: AgentId, from: ActivityState },
+    /// Something for a banner or a sound. No id if it wasn't collected. `again`: the same thing rang for the same a moment ago.
+    Rang { id: Option<NoticeId>, notice: Box<Notice>, again: bool },
 }
 /// What it does for the engine.
 pub const FOR_ENGINE: above::Agents = above::Agents { in_tab, is_shown, is_tab_shown, event_for, asked, answered, news_seen };

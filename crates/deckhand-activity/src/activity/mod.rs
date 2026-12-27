@@ -14,6 +14,7 @@
 //! | whoever says something to it for another agent | in that unit. Whether that still waits, and for what, it can ask at any time | `says`, `held_up` |
 //! | whoever speaks with its harness themselves | they hear `News::Untold`, and then when it was shown, or couldn't be | `takes`, `was_shown`, `wasnt_shown` |
 //! | whoever keeps what it asked another agent | when it waits (`AllAbove`) | `Answered` |
+//! | whoever has news that is for one place in its conversation | in each report that says where it is, before that takes any news along (`AllAbove`) | `Follows`, `revoke`, `is_held` |
 //! | whoever has the tabs | one without an agent is looked at (`AllAbove`), changes, or goes | `Tabs`, `tab_changed`, `tab_went` |
 //! | whoever asks the user for it | when the question comes, and when it goes | `asked`, `answered` |
 //! | whoever has a command that names one | in its `about` | `find` and `target`; `goes_on` for one that ended |
@@ -53,9 +54,9 @@ pub use agents::{
     taken_over, warned, was_read,
 };
 pub use asks::in_confirmations;
-pub use news::{Voice, held_up, says, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
+pub use news::{Voice, can_tell, has_unread_news, held_up, is_held, revoke, says, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
 pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
-pub use report::{AtItsStart, as_it_is_kept, flags_are_the_users, saw};
+pub use report::{AtItsStart, Follows, as_it_is_kept, flags_are_the_users, saw};
 pub use shown::{account_of, agents, event_for, find, goes_on, in_tab, is_shown, is_tab_shown, is_taken_over, no_such_agent, runs_on, starter, target};
 pub use wait::{Answer, Answered};
 pub use watch::{Tab, Tabs, more_comes, tab_changed, tab_went};
@@ -127,6 +128,11 @@ pub enum News {
     /// ended (`was_shown`, `wasnt_shown`) and something is left. **That is a fact with a time:** ask what it `does` right before you do
     /// anything about it.
     Untold(AgentId),
+    /// It says that it was shown news, up to some piece. How far each is now, `is_held` knows.
+    Shown(AgentId, Vec<Count>),
+    /// Something that it was to be told was taken back (`withdraw`, `revoke`). Whoever did that can have told it something else in the same
+    /// unit, so only once that is done one can say whether anything is left for it to go on with.
+    TakenBack(AgentId),
     /// Something for a banner or a sound. `again`: the same thing rang for the same a moment ago.
     Rang { id: NoticeId, notice: Box<Notice>, again: bool },
 }
@@ -155,6 +161,9 @@ impl Domain for Activity {
         if let Some(links::News::Went(link)) = news.of() {
             news::went(cx, *link);
         }
+        if let Some(News::TakenBack(agent)) = news.of() {
+            watch::looks(cx, *agent, None);
+        }
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         let its = &model[Activity];
@@ -180,16 +189,22 @@ impl Domain for Activity {
 }
 
 /// Those that stand above this domain and that it asks: whoever has something to tell an agent at its start, in the order in which it is
-/// told it, whoever keeps what an agent asked somebody else, and whoever has the tabs. One of `engine::above::Above::others`. Whoever puts a
-/// core together makes it, and only this domain sees who is in it.
+/// told it, whoever goes by where in its conversation it is, whoever keeps what an agent asked somebody else, and whoever has the tabs. One
+/// of `engine::above::Above::others`. Whoever puts a core together makes it, and only this domain sees who is in it.
 pub struct AllAbove {
     told_at_start: &'static [&'static dyn AtItsStart],
+    follow: &'static [&'static dyn Follows],
     answered: &'static [&'static dyn Answered],
     tabs: &'static [&'static dyn Tabs],
 }
 impl AllAbove {
-    pub const fn new(told_at_start: &'static [&'static dyn AtItsStart], answered: &'static [&'static dyn Answered], tabs: &'static [&'static dyn Tabs]) -> Self {
-        Self { told_at_start, answered, tabs }
+    pub const fn new(
+        told_at_start: &'static [&'static dyn AtItsStart],
+        follow: &'static [&'static dyn Follows],
+        answered: &'static [&'static dyn Answered],
+        tabs: &'static [&'static dyn Tabs],
+    ) -> Self {
+        Self { told_at_start, follow, answered, tabs }
     }
 }
 fn above(model: &Model) -> &'static AllAbove {

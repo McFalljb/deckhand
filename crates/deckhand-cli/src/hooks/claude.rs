@@ -52,7 +52,7 @@ pub fn saw(word: &str, input: Input<'_>, _: Option<&str>) -> Option<Saw> {
 }
 
 pub fn conversation(id: Option<&str>) -> Option<ConversationFact> {
-    Some(ConversationFact { conversation: ConversationId::named(id?).ok()?, file: None, folder: None, resumed: None, permission_mode: None })
+    Some(ConversationFact { conversation: ConversationId::named(id?).ok()?, file: None, folder: None, resumed: None, permission_mode: None, position: None })
 }
 /// One begins or goes on. After a compaction it is still the same, and its turn too.
 pub fn starts(input: Input<'_>, conversation: Option<ConversationFact>, model: &str) -> (Option<ConversationFact>, Vec<Fact>) {

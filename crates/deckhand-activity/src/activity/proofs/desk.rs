@@ -34,7 +34,7 @@ use crate::{
 static CAST: Cast = Cast {
     is_on: policy::testing::is_on,
     at_the_end: policy::testing::check_all,
-    ..cast!(Settings, Policy, Terminals, Launches, Activity, Somebody; AllAbove::new(&[], &[&Somebodys], &[&Somebodys]))
+    ..cast!(Settings, Policy, Terminals, Launches, Activity, Somebody; AllAbove::new(&[], &[], &[&Somebodys], &[&Somebodys]))
 };
 deckhand_engine::desk!(CAST);
 

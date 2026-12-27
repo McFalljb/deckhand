@@ -160,7 +160,7 @@ impl Hand {
         self.desk.later(Duration::from_millis(5));
         let fact = if begins { json!({ "fact": "turn_began", "prompt": "Go" }) } else { json!({ "fact": "turn_ended", "how": "finished" }) };
         let its = harness::started(self.desk.model(), agent).unwrap().clone();
-        let conversation = Some(ConversationFact { conversation: its.conversation.unwrap(), file: None, folder: None, resumed: None, permission_mode: None });
+        let conversation = Some(ConversationFact { conversation: its.conversation.unwrap(), file: None, folder: None, resumed: None, permission_mode: None, position: None });
         let facts: Vec<Fact> = vec![serde_json::from_value(fact).unwrap()];
         let seen = deckhand_protocol::activity::Seen { began: None, conversation, facts };
         self.desk.does(|cx| drop(activity::saw(cx, agent, its.child, seen).unwrap()));
@@ -1819,7 +1819,7 @@ fn whoever_restarts_one_beside_a_silent_one_is_asked() {
     let silent = || AgentStart { harness: "silent".parse().unwrap(), ..start(None) };
     let its = hand.starts(silent());
     let child = hand.child(its.agent);
-    let conversation = Some(ConversationFact { conversation: ConversationId::named("one").unwrap(), file: None, folder: None, resumed: None, permission_mode: None });
+    let conversation = Some(ConversationFact { conversation: ConversationId::named("one").unwrap(), file: None, folder: None, resumed: None, permission_mode: None, position: None });
     let ended = serde_json::from_value(json!([{ "fact": "turn_ended", "how": "finished" }])).unwrap();
     hand.desk.does(|cx| drop(activity::saw(cx, its.agent, child, deckhand_protocol::activity::Seen { began: None, conversation, facts: ended }).unwrap()));
     // (what it said before the store was put back it may have left since)

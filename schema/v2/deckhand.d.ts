@@ -60,7 +60,8 @@ declare module "deckhand" {
    */
   export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
   /**
-   * `rev`: the core counts it up with each change of what is `asked`. `free_text`: the user may write an answer of their own.
+   * `rev`: of what is `asked`. The core gives each question of an agent one that none has had before, and a changed one is another
+   * question. `free_text`: the user may write an answer of their own.
    */
   export type ActionItem = { asked: ActionItemSet, rev: Count, state: ActionItemState, free_text: boolean, };
   /**
@@ -84,7 +85,10 @@ declare module "deckhand" {
    * harness it is.
    */
   export type AgentNeed = { restart: boolean, state: NeedState, offer?: OfferKind, runs?: Line, };
-  export type AgentPanel = { panel: Line, title: Line, rows: Array<PanelRow>, };
+  /**
+   * `rev`: goes up with each change of it. `panel.action` says which one the user saw.
+   */
+  export type AgentPanel = { panel: Line, title: Line, rev: Count, rows: Array<PanelRow>, };
   /**
    * What an agent is here for. Each has a policy of its own.
    */
@@ -384,10 +388,11 @@ declare module "deckhand" {
    */
   export type InstructionFile = { name: Line, there: boolean, path?: FileArg, why_not?: Line, };
   /**
-   * A plugin is told that it was answered and not what: `chosen` is empty then, and there is no `text`. `shortened`:
-   * paths in `text` were cut for whoever reads it here, so it is nothing to edit.
+   * Only the user and the agent itself are told what the answer is: for everybody else `chosen` is empty, and there is no `text`.
+   * `rev`: of the answer, from 1 on for each question. `shortened`: paths in `text` were cut for whoever reads it here, so it is nothing
+   * to edit. `held`: the agent is elsewhere in the tree of its conversation, and gets it once it is back where it asked.
    */
-  export type ItemAnswered = { chosen: Array<Line>, text?: Text, shortened?: boolean, };
+  export type ItemAnswered = { chosen: Array<Line>, rev: Count, text?: Text, shortened?: boolean, held?: boolean, };
   export type ItemOpen = Record<symbol, never>;
   export type ItemWithdrawn = Record<symbol, never>;
   export type JobAccess = "read" | "workspace" | "full";

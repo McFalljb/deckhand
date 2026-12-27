@@ -44,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Activity, News, asks,
     news::{self, By, Voice, tell},
-    results, shown, stall, watch,
+    report, results, shown, stall, watch,
 };
 use crate::{
     engine::{Cx, LinkId, Now, links},
@@ -561,6 +561,7 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<D
     let ran = doing.activity.in_turn();
     let (mut turns, mut told, mut another, mut gives) = (vec![], vec![], None, None);
     let mut was_given = matches!(report, Report::Prompted);
+    let position = if let Report::Saw(seen) = &report { seen.conversation.as_ref().and_then(|it| it.position.clone()) } else { None };
     let is_heard = match &report {
         Report::Saw(seen) => seen.conversation.is_some() || seen.facts.iter().any(|fact| !matches!(fact, Fact::Now(_))),
         Report::LinkLost => {
@@ -623,6 +624,10 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<D
         news::stirs(cx, agent);
     }
     told.into_iter().for_each(|what| tell(cx, agent, what, Voice::Wakes));
+    // (before anybody looks whether it is done: what waits for it where it is now it goes on with)
+    if let Some(position) = position {
+        report::is_at(cx, agent, Some(&position));
+    }
     let its = &mut cx.model[Activity];
     let is_for_somebody = its.parent(agent).is_some();
     its.change(agent, |row| row.owes |= was_given && is_for_somebody);
@@ -831,6 +836,7 @@ fn leaves(cx: &mut Cx<'_>, agent: AgentId, since: u64) {
     let before: Vec<_> = its.children(agent).filter(|child| its.starter(*child).is_some_and(|starter| starter.since < since)).collect();
     before.into_iter().for_each(|child| is_apart(cx, child));
     news::dropped(cx, agent);
+    report::is_at(cx, agent, None);
 }
 /// It has nothing to do any more with whoever started it.
 fn is_apart(cx: &mut Cx<'_>, agent: AgentId) {

@@ -1,6 +1,6 @@
 // At the side of a wide page: what needs the user elsewhere, and what the agent of this tab says of itself.
 
-import type { AgentId, PanelRow, PanelRowAction, Tone as CoresTone } from "../../net/protocol.ts";
+import type { AgentId, AgentPanel, PanelRow, PanelRowAction, Tone as CoresTone } from "../../net/protocol.ts";
 import { Badge, Empty, Section, type Tone } from "../../ui/kit.tsx";
 import { usePage, usePlace, useViews } from "../app/context.ts";
 import { agentTab } from "../store/select.ts";
@@ -20,14 +20,14 @@ export function Inspector() {
         </Section>
       ) : null}
       {tab && shows && !needsElsewhere ? <div class="flex flex-col gap-3 px-3"><ActionItems tab={tab.tab} shows={shows} /></div> : null}
-      {shows?.panels?.map((it) => <Section key={it.panel} title={it.title}>{it.rows.map((row) => <Line key={row.id} agent={shows.agent} panel={it.panel} row={row} />)}</Section>)}
+      {shows?.panels?.map((it) => <Section key={it.panel} title={it.title}>{it.rows.map((row) => <Line key={row.id} agent={shows.agent} panel={it} row={row} />)}</Section>)}
       {needsElsewhere || shows ? null : <Empty>Nothing to show for this tab.</Empty>}
     </aside>
   );
 }
 
 const TONES: { readonly [T in CoresTone]: Tone } = { neutral: "plain", accent: "info", success: "success", warning: "warning", danger: "danger", info: "info" };
-function Line({ agent, panel, row }: { agent: AgentId; panel: string; row: PanelRow }) {
+function Line({ agent, panel, row }: { agent: AgentId; panel: AgentPanel; row: PanelRow }) {
   if (row.heading) return <p class="px-3 pt-1 text-sm font-semibold text-secondary">{row.text}</p>;
   return (
     <div class="flex flex-wrap items-center gap-2 px-3 py-1">
@@ -40,12 +40,12 @@ function Line({ agent, panel, row }: { agent: AgentId; panel: string; row: Panel
     </div>
   );
 }
-function Action({ agent, panel, row, action }: { agent: AgentId; panel: string; row: string; action: PanelRowAction }) {
+function Action({ agent, panel, row, action }: { agent: AgentId; panel: AgentPanel; row: string; action: PanelRowAction }) {
   const page = usePage();
   const does = async () => {
     const text = action.prompt ? window.prompt(action.prompt) : undefined;
     if (text === null || (action.asks_first && !window.confirm(`${action.label}?`))) return;
-    await page.run("panel.action", { agent: agent as `agt_${string}`, panel, row, action: action.id, ...(text === undefined ? {} : { text }) });
+    await page.run("panel.action", { agent: agent as `agt_${string}`, panel: panel.panel, rev: panel.rev, row, action: action.id, ...(text === undefined ? {} : { text }) });
   };
   return <Press command="panel.action" intent={action.tone === "danger" ? "danger" : "plain"} does={does}>{action.label}</Press>;
 }

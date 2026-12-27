@@ -12,7 +12,7 @@ use crate::{
         above::Above,
         command::{AnyCommand, by},
     },
-    harness, launch, ledger, machines,
+    harness, launch, ledger, machines, mail,
     model::{Domains, Part},
     policy, sessions, settings, tabhost, terminal, toolset,
     views::See,
@@ -247,9 +247,9 @@ const ABOVE_LEDGER: ledger::Above =
     ledger::Above { whose: |model, agent| activity::account_of(model, *agent).map(|(harness, account)| (harness.clone(), account.cloned())), account: |_, _, _| None, paired: |_, _| None };
 
 /// Whoever stands above `activity`. What an agent is told at its start: first the instructions of a harness that reads them from no file
-/// (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D). Who keeps what it asked somebody else: `mail` (W4-E). Who has
-/// the tabs: `sessions`.
-const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[], &[]);
+/// (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D). Who goes by where in its conversation it is: `mail`. Who
+/// keeps what it asked somebody else: `mail` (W4-E). Who has the tabs: `sessions`.
+const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[], &[]);
 
 /// Whoever has rules for what a file may say, and stands above `docs`. Each is asked before a document is saved.
 const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[]);

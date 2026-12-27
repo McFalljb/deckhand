@@ -80,6 +80,8 @@ enum Step {
     Asks,
     /// Whoever told the first thing that a `wait` is for takes it back.
     Withdraws,
+    /// All that a `wait` is for was for where the agent was, and it is elsewhere now.
+    Revokes,
     Turn(bool),
     /// The first request has room for everything, the second only for one piece. `comes`: something of what it is for can still happen.
     Waits {
@@ -121,6 +123,7 @@ const STEPS: &[Step] = &[
     Step::Happens { is_for: false, quiet: true },
     Step::Asks,
     Step::Withdraws,
+    Step::Revokes,
     Step::Turn(true),
     Step::Turn(false),
     Step::Waits { request: 1, comes: true },
@@ -189,8 +192,8 @@ struct Held {
 struct Truth {
     last: u64,
     held: Vec<Held>,
-    /// The last ones that it said it saw.
-    said: Vec<u64>,
+    /// The last ones that it said it saw, and whether a `wait` is for them.
+    said: Vec<(u64, bool)>,
     /// Who takes some to it now, from which on and up to which.
     goes: Option<(By, u64, u64)>,
     /// What there was when something that begins a turn last went, if no turn has begun or ended since: whoever has that says that it was
@@ -268,14 +271,14 @@ impl Truth {
         assert_eq!(reply.timed_out, (!says.is_over).then_some(true), "{path:?}");
         assert_eq!(reply.news.is_empty(), was_there == 0, "{path:?}: it said nothing, and there was something");
         assert_eq!(reply.more, (was_there > reply.news.len()).then_some(true), "{path:?}");
-        let last = if request == 1 { self.said.clone() } else { vec![] };
+        let last = if request == 1 { self.said.iter().map(|(seq, _)| *seq).collect() } else { vec![] };
         assert_eq!(reply.last.as_deref().map(numbers), (reply.news.is_empty() && (says.running.is_empty() || !comes)).then_some(last), "{path:?}");
         let all = if request == 1 { says.running.len() } else { 0 };
         assert_eq!((reply.running.len(), reply.more_running.unwrap_or_default() as usize), (all, says.running.len() - all), "{path:?}");
     }
     /// Everything given up to there. Whether that was any.
     fn sees(&mut self, by: By, upto: u64) {
-        let seen: Vec<_> = self.held.extract_if(.., |held| !held.unread && held.seq <= upto).map(|held| held.seq).collect();
+        let seen: Vec<_> = self.held.extract_if(.., |held| !held.unread && held.seq <= upto).map(|held| (held.seq, held.is_for)).collect();
         self.goes = self.goes.filter(|(owner, from, goes)| *goes > upto && (*owner != by || *from > upto));
         self.rests &= seen.is_empty();
         self.said.extend(seen);
@@ -324,6 +327,21 @@ impl Now<'_> {
                     "nothing to take back"
                 });
                 held.map(|at| self.truth.held.remove(at));
+            }
+            Step::Revokes => {
+                let gone: Vec<_> = self.truth.held.extract_if(.., |held| held.is_for && !held.unread).collect();
+                let said: Vec<_> = self.truth.said.extract_if(.., |(_, is_for)| *is_for).map(|(seq, _)| seq).collect();
+                let came: Vec<_> = self.queue.revoke(self.store, |news| *news == wanted()).into_iter().map(|piece| (piece.news.seq.get(), piece.is)).collect();
+                let wants = said.into_iter().map(|seq| (seq, Is::Shown)).chain(gone.iter().map(|held| (held.seq, if held.given { Is::Given } else { Is::Waits })));
+                assert_eq!(came, wants.collect::<Vec<_>>(), "{path:?}: each comes back as it was");
+                if gone.iter().any(|held| held.given)
+                    && let Some((by, from, upto)) = self.truth.goes
+                {
+                    let left: Vec<_> = self.truth.there().filter(|held| held.given && (from..=upto).contains(&held.seq)).map(|held| held.seq).collect();
+                    self.truth.goes = left.first().zip(left.last()).map(|(first, last)| (by, *first, *last));
+                    self.truth.knew = 0;
+                    count(if left.is_empty() { "all that was on its way isn't for there any more" } else { "some that was on its way isn't for there any more" });
+                }
             }
             Step::Turn(runs) => {
                 self.queue.stirs();
@@ -535,12 +553,14 @@ fn each_event_arrives(long: usize, never: &[&str]) {
         "a wait takes the place of another",
         "a wait times out",
         "after a failure it is offered later",
+        "all that was on its way isn't for there any more",
         "an earlier one says that it was shown, while another takes it",
         "another conversation",
         "another conversation, and something was left",
         "it is offered",
         "nothing to take back",
         "shown",
+        "some that was on its way isn't for there any more",
         "somebody says late that it was shown",
         "something happens",
         "something quiet lets it wait",

@@ -151,7 +151,7 @@
       ]
     },
     "ActionItem": {
-      "description": "`rev`: the core counts it up with each change of what is `asked`. `free_text`: the user may write an answer of their own.",
+      "description": "`rev`: of what is `asked`. The core gives each question of an agent one that none has had before, and a changed one is another\nquestion. `free_text`: the user may write an answer of their own.",
       "properties": {
         "asked": {
           "$ref": "#/$defs/ActionItemSet"
@@ -176,10 +176,20 @@
     },
     "ActionItemAnswer": {
       "additionalProperties": false,
-      "description": "`rev`: of the item the user saw, so an answer to an older one is refused. `chosen`: as in `ask.answer`.",
+      "description": "`rev`: of the item the user saw, so an answer to an older one is refused. `chosen`: as in `ask.answer`. `changes`: the revision of\nthe answer that this one takes the place of (`ItemAnswered`). Without it only an item that has none is answered.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentRef"
+        },
+        "changes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "chosen": {
           "items": {
@@ -196,14 +206,7 @@
           "$ref": "#/$defs/Line"
         },
         "rev": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Count"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/Count"
         },
         "text": {
           "anyOf": [
@@ -218,7 +221,8 @@
       },
       "required": [
         "agent",
-        "item"
+        "item",
+        "rev"
       ],
       "type": "object"
     },
@@ -1293,9 +1297,13 @@
       "type": "object"
     },
     "AgentPanel": {
+      "description": "`rev`: goes up with each change of it. `panel.action` says which one the user saw.",
       "properties": {
         "panel": {
           "$ref": "#/$defs/Line"
+        },
+        "rev": {
+          "$ref": "#/$defs/Count"
         },
         "rows": {
           "items": {
@@ -1310,6 +1318,7 @@
       "required": [
         "panel",
         "title",
+        "rev",
         "rows"
       ],
       "type": "object"
@@ -11050,6 +11059,9 @@
             "panel": {
               "$ref": "#/$defs/Line"
             },
+            "rev": {
+              "$ref": "#/$defs/Count"
+            },
             "row": {
               "$ref": "#/$defs/Line"
             },
@@ -11072,6 +11084,7 @@
             "type",
             "agent",
             "panel",
+            "rev",
             "row"
           ],
           "type": "object"
@@ -11178,6 +11191,16 @@
             "agent": {
               "$ref": "#/$defs/AgentRef"
             },
+            "changes": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Count"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "chosen": {
               "items": {
                 "format": "uint32",
@@ -11193,14 +11216,7 @@
               "$ref": "#/$defs/Line"
             },
             "rev": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Count"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/Count"
             },
             "text": {
               "anyOf": [
@@ -11220,7 +11236,8 @@
           "required": [
             "type",
             "agent",
-            "item"
+            "item",
+            "rev"
           ],
           "type": "object"
         },
@@ -11764,6 +11781,16 @@
             },
             "path": {
               "$ref": "#/$defs/FileArg"
+            },
+            "press": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Count"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "session": {
               "anyOf": [
@@ -20119,7 +20146,7 @@
     },
     "ConversationFact": {
       "additionalProperties": false,
-      "description": "Which conversation a report is of (`AgentReport`). `resumed`: said when one begins or goes on, and whether it had been there\nbefore. **Then it is another stretch for its agent, also with the id it had:** a `/clear` can keep that.",
+      "description": "Which conversation a report is of (`AgentReport`). `resumed`: said when one begins or goes on, and whether it had been there\nbefore. **Then it is another stretch for its agent, also with the id it had:** a `/clear` can keep that.\n\n`position`: for a harness whose conversation is a tree, where in it its agent is: one word of the integration's own, another one\nfor each branch, and the earlier one again once the user goes back there. The core only looks whether two are the same. Whoever has\na tree says it in each report that names the conversation, and at once when the user goes elsewhere. Left out, it is as before.",
       "properties": {
         "conversation": {
           "$ref": "#/$defs/ConversationId"
@@ -20145,6 +20172,16 @@
           ]
         },
         "permission_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "position": {
           "anyOf": [
             {
               "$ref": "#/$defs/Line"
@@ -24766,7 +24803,7 @@
     },
     "FileShow": {
       "additionalProperties": false,
-      "description": "Beside the user's view, for an agent that wants to show something.",
+      "description": "Beside the user's view, for an agent that wants to show something. `press`: the press of a row in its panel (`UsePanel`) that this\nfile is for, so whoever pressed is taken to it. That is good for one file, and until that call is answered: then it is `stale`.",
       "properties": {
         "anchor": {
           "anyOf": [
@@ -24790,6 +24827,16 @@
         },
         "path": {
           "$ref": "#/$defs/FileArg"
+        },
+        "press": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "session": {
           "anyOf": [
@@ -27308,13 +27355,22 @@
       "type": "object"
     },
     "ItemAnswered": {
-      "description": "A plugin is told that it was answered and not what: `chosen` is empty then, and there is no `text`. `shortened`:\npaths in `text` were cut for whoever reads it here, so it is nothing to edit.",
+      "description": "Only the user and the agent itself are told what the answer is: for everybody else `chosen` is empty, and there is no `text`.\n`rev`: of the answer, from 1 on for each question. `shortened`: paths in `text` were cut for whoever reads it here, so it is nothing\nto edit. `held`: the agent is elsewhere in the tree of its conversation, and gets it once it is back where it asked.",
       "properties": {
         "chosen": {
           "items": {
             "$ref": "#/$defs/Line"
           },
           "type": "array"
+        },
+        "held": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "rev": {
+          "$ref": "#/$defs/Count"
         },
         "shortened": {
           "type": [
@@ -27334,7 +27390,8 @@
         }
       },
       "required": [
-        "chosen"
+        "chosen",
+        "rev"
       ],
       "type": "object"
     },
@@ -33683,7 +33740,7 @@
     },
     "PanelAction": {
       "additionalProperties": false,
-      "description": "`row` and `action`: by the ids the panel gave them.",
+      "description": "`row` and `action`: by the ids the panel gave them. `rev`: of the panel that the user saw (`AgentPanel`). If what they pressed is\nanother by now, or isn't there any more, this is refused as `stale`. Without `action`: a click on a row that `opens`.",
       "properties": {
         "action": {
           "anyOf": [
@@ -33700,6 +33757,9 @@
         },
         "panel": {
           "$ref": "#/$defs/Line"
+        },
+        "rev": {
+          "$ref": "#/$defs/Count"
         },
         "row": {
           "$ref": "#/$defs/Line"
@@ -33718,6 +33778,7 @@
       "required": [
         "agent",
         "panel",
+        "rev",
         "row"
       ],
       "type": "object"
@@ -50944,6 +51005,7 @@
       "type": "object"
     },
     "UsePanel": {
+      "description": "`press`: a number that no other has. An integration that opens a file for it says it in `file.show`, before it answers this.",
       "properties": {
         "action": {
           "anyOf": [
@@ -50957,6 +51019,9 @@
         },
         "panel": {
           "$ref": "#/$defs/Line"
+        },
+        "press": {
+          "$ref": "#/$defs/Count"
         },
         "row": {
           "$ref": "#/$defs/Line"
@@ -50974,7 +51039,8 @@
       },
       "required": [
         "panel",
-        "row"
+        "row",
+        "press"
       ],
       "type": "object"
     },

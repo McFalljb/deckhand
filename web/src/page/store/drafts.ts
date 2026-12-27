@@ -15,6 +15,8 @@ export interface Draft {
   /** The options picked, by their places in the question: two can say the same. */
   readonly chosen: readonly { readonly at: number; readonly label: string }[];
   readonly text: string;
+  /** The answer that this one takes the place of: the one there was when the user began, whatever there is by now. */
+  readonly changes?: number;
   /** It is on its way, and nobody changes it. */
   readonly isSending: boolean;
   /** It was on its way as it is now, and nobody knows whether it came. */
@@ -39,14 +41,24 @@ export function allOver(drafts: Drafts): void {
   drafts.setState(new Map([...drafts.getState()].map(([key, it]) => (it.isOver ? [key, it] : [`${key} over ${++overs}`, { ...it, isSending: false, mayBeSent: it.isSending || it.mayBeSent, isOver: true }]))), true);
 }
 
+/** The agent in that tab, if it is still that one. */
+const shownFor = ({ tabs }: Views, of: { readonly agent: AgentId; readonly tab: TabId }) => {
+  const shows = tabs?.[of.tab]?.shows;
+  return shows?.kind === "agent" && shows.agent === of.agent ? shows : undefined;
+};
+const itemFor = (views: Views, of: Extract<For, { readonly item: string }>) => shownFor(views, of)?.action_items?.find(({ asked, rev }) => asked.item === of.item && rev === of.rev);
+/** The revision of the answer that there is now to what this is for. */
+export function answerNow(views: Views, of: For): number | undefined {
+  const state = "item" in of ? itemFor(views, of)?.state : undefined;
+  return state?.state === "answered" ? state.rev : undefined;
+}
 /** Whether the page still has the place where it was typed. */
-function isAsked({ confirmations, tabs, attention }: Views, of: For): boolean {
+function isAsked(views: Views, of: For): boolean {
+  const { confirmations, tabs, attention } = views;
   if ("ask" in of) return confirmations?.[of.ask] !== undefined;
   if ("terminal" in of) return tabs?.[of.terminal] !== undefined;
-  const shows = tabs?.[of.tab]?.shows;
-  if (shows?.kind !== "agent" || shows.agent !== of.agent) return false;
-  if ("item" in of) return shows.action_items?.some(({ asked, rev }) => asked.item === of.item && rev === of.rev) ?? false;
-  return attention?.rows.some((it) => it.tab === of.tab) ?? false;
+  if ("item" in of) return itemFor(views, of) !== undefined;
+  return shownFor(views, of) !== undefined && (attention?.rows.some((it) => it.tab === of.tab) ?? false);
 }
 /** Those without a place. */
 export const kept = (drafts: ReadonlyMap<string, Draft>, views: Views): string[] =>

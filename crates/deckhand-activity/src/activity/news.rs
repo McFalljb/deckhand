@@ -106,13 +106,23 @@ pub fn tell(cx: &mut Cx<'_>, agent: AgentId, what: NewsItem, voice: Voice) {
         wait::is_said(cx, Reader::Agent(agent), &what);
     }
 }
+/// Whether any stored news or queue row of `agent` (or one with an unreadable key) couldn't be read by this build.
+pub fn has_unread_news(model: &Model, agent: AgentId) -> bool {
+    let its = &model[Activity];
+    its.news.has_unread_key() || its.told.has_unread_key() || its.news.unread().any(|(of, _)| of == agent) || its.told.unread().any(|of| of == agent)
+}
+/// Whether this build can add news to `agent`'s queue: `CoreOutdated` if a newer build wrote its queue row.
+pub fn can_tell(model: &Model, agent: AgentId) -> Result<(), Refusal> {
+    if model[Activity].queues.get(&agent).is_none() && agents::is_there(model, agent) {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what that agent was told, and this one can't read it. So it can't tell it anything."));
+    }
+    Ok(())
+}
 /// **Whoever says something to another agent does it with this,** whether that is a message, a question or an answer. An error: that one is
 /// over, or has given what it was started for, or this core can't keep anything for it, so nobody would ever hear it. `held_up` says whether
 /// it waits.
 pub fn says(cx: &mut Cx<'_>, agent: AgentId, word: NewsItem, voice: Voice) -> Result<(), Refusal> {
-    if cx.model[Activity].queues.get(&agent).is_none() && agents::is_there(cx.model, agent) {
-        return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what that agent was told, and this one can't read it. So it can't tell it anything."));
-    }
+    can_tell(cx.model, agent)?;
     let is_over = |doing: &agents::Doing| matches!(doing.is, ActivityState::Exited(_)) || doing.activity.answers() && doing.activity.has_result() && !doing.activity.in_turn();
     if cx.model[Activity].doing.get(&agent).is_none_or(is_over) {
         return Err(Refusal::new(ErrorCode::Gone, "It has ended, so this came too late. With agent.resume it goes on, and can be told."));
@@ -138,12 +148,23 @@ pub fn held_up(model: &Model, agent: AgentId, which: impl Fn(&NewsItem) -> bool)
         _ => "It waits for that agent's next turn.",
     })
 }
+/// Whether such a piece is still to come, or was given to somebody and nobody has said that it was shown: then it can come again.
+pub fn is_held(model: &Model, agent: AgentId, which: impl Fn(&NewsItem) -> bool) -> bool {
+    model[Activity].news_of(agent).any(|piece| piece.is != Is::Shown && which(&piece.news.news))
+}
 /// It isn't to be told any more. Whether nobody has been given it: then nobody ever will be. Else it counts as told.
 pub fn withdraw(cx: &mut Cx<'_>, agent: AgentId, which: impl Fn(&NewsItem) -> bool) -> bool {
     let was_there = changes(cx, agent, |queue, its| queue.withdraw(its, which)).flatten().is_some();
     // (now it can be one that has nothing left to do)
-    watch::looks(cx, agent, None);
+    cx.tell(Tells::TakenBack(agent));
     was_there
+}
+/// None of these is for where the agent is now in its conversation. Nobody is told them there, over whichever link, nor by a `wait` among the
+/// last ones. They come back as they were: whoever told them says them again once the agent is where they are for (`Follows`).
+pub fn revoke(cx: &mut Cx<'_>, agent: AgentId, which: impl Fn(&NewsItem) -> bool) -> Vec<Piece> {
+    let gone = changes(cx, agent, |queue, its| queue.revoke(its, which)).unwrap_or_default();
+    cx.tell(Tells::TakenBack(agent));
+    gone
 }
 /// The agent at the other end of this link was shown its news. (A number that it was never given says nothing, and nobody waits for an
 /// answer.)
@@ -217,7 +238,15 @@ pub(super) fn went(cx: &mut Cx<'_>, link: LinkId) {
     all.into_iter().for_each(|agent| broke(cx, agent, By::Link(link)));
 }
 pub(super) fn is_shown(cx: &mut Cx<'_>, agent: AgentId, by: By, upto: Count) -> Result<(), NeverGiven> {
-    changes(cx, agent, |queue, its| queue.seen(its, &by, upto)).unwrap_or(Err(NeverGiven))
+    let mut was_held: Vec<Count> =
+        cx.model[Activity].news_of(agent).filter(|piece| piece.is != Is::Shown).filter_map(|piece| if let NewsItem::Item(it) = &piece.news.news { Some(it.item.rev) } else { None }).collect();
+    was_held.sort_unstable();
+    was_held.dedup();
+    changes(cx, agent, |queue, its| queue.seen(its, &by, upto)).unwrap_or(Err(NeverGiven))?;
+    let shown = was_held.into_iter().filter(|rev| !is_held(cx.model, agent, |news| matches!(news, NewsItem::Item(it) if it.item.rev == *rev))).collect();
+    // (nobody looks whether it is done now: the turn that begins with that can be said to begin only after this)
+    cx.tell(Tells::Shown(agent, shown));
+    Ok(())
 }
 
 /// **What somebody says to this agent itself:** a word of whoever started it, a question of one that it started, or what came of a question of

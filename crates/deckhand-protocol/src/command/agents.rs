@@ -278,8 +278,9 @@ args! {
     pub struct AgentReport { facts: Vec<Fact> ; conversation: ConversationFact, began: Serial, takes_news: bool }
     pub struct PanelSet { panel: Line, rows: Vec<PanelRow> ; title: Line }
     pub struct PanelRemove { panel: Line }
-    /// `row` and `action`: by the ids the panel gave them.
-    pub struct PanelAction { agent: AgentRef, panel: Line, row: Line ; action: Line, text: Text }
+    /// `row` and `action`: by the ids the panel gave them. `rev`: of the panel that the user saw (`AgentPanel`). If what they pressed is
+    /// another by now, or isn't there any more, this is refused as `stale`. Without `action`: a click on a row that `opens`.
+    pub struct PanelAction { agent: AgentRef, panel: Line, rev: Count, row: Line ; action: Line, text: Text }
     /// `copy`: what a click copies. `opens`: a click on it is an action, too. `group`: the row it folds away with.
     /// `progress`: per cent. From `started` on a clock runs until `ended`.
     pub struct PanelRow {
@@ -302,8 +303,9 @@ args! {
     pub struct ActionItemWithdraw { item: Line }
     /// The caller's own.
     pub struct ActionItemList {}
-    /// `rev`: of the item the user saw, so an answer to an older one is refused. `chosen`: as in `ask.answer`.
-    pub struct ActionItemAnswer { agent: AgentRef, item: Line ; rev: Count, chosen: Vec<u32>, text: Text }
+    /// `rev`: of the item the user saw, so an answer to an older one is refused. `chosen`: as in `ask.answer`. `changes`: the revision of
+    /// the answer that this one takes the place of (`ItemAnswered`). Without it only an item that has none is answered.
+    pub struct ActionItemAnswer { agent: AgentRef, item: Line, rev: Count ; changes: Count, chosen: Vec<u32>, text: Text }
 }
 union! {
     "state"
@@ -314,12 +316,14 @@ union! {
     }
 }
 wire! {
-    /// `rev`: the core counts it up with each change of what is `asked`. `free_text`: the user may write an answer of their own.
+    /// `rev`: of what is `asked`. The core gives each question of an agent one that none has had before, and a changed one is another
+    /// question. `free_text`: the user may write an answer of their own.
     pub struct ActionItem { asked: ActionItemSet, rev: Count, state: ActionItemState, free_text: bool }
     pub struct ItemOpen {}
-    /// A plugin is told that it was answered and not what: `chosen` is empty then, and there is no `text`. `shortened`:
-    /// paths in `text` were cut for whoever reads it here, so it is nothing to edit.
-    pub struct ItemAnswered { chosen: Vec<Line> ; text: Text, shortened: bool }
+    /// Only the user and the agent itself are told what the answer is: for everybody else `chosen` is empty, and there is no `text`.
+    /// `rev`: of the answer, from 1 on for each question. `shortened`: paths in `text` were cut for whoever reads it here, so it is nothing
+    /// to edit. `held`: the agent is elsewhere in the tree of its conversation, and gets it once it is back where it asked.
+    pub struct ItemAnswered { chosen: Vec<Line>, rev: Count ; text: Text, shortened: bool, held: bool }
     pub struct ItemWithdrawn {}
     /// All that are open, and the last 50 of the others. The oldest first.
     pub struct ActionItemListReply { items: Vec<ActionItem> }

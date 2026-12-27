@@ -170,6 +170,18 @@ fn last_lines(output: &str) -> Option<Text> {
     (!last.is_empty()).then(|| Text::new(last).expect("it is short"))
 }
 
+// ---- where in its conversation it is
+
+/// Whoever stands above `activity` and has something for an agent that is only for one place in its conversation, like `mail`. `AllAbove` names
+/// them. **They hear it while the report is done,** and not as news of it afterwards: the answer to that report takes news along.
+pub trait Follows: Sync {
+    /// It is there now. `None`: another conversation begins in it, and nobody has said yet where in that it is.
+    fn is_at(&self, cx: &mut Cx<'_>, agent: AgentId, position: Option<&Line>);
+}
+pub(super) fn is_at(cx: &mut Cx<'_>, agent: AgentId, position: Option<&Line>) {
+    above(cx.model).follow.iter().for_each(|it| it.is_at(cx, agent, position));
+}
+
 // ---- what it is told at its start
 
 /// Whoever stands above `activity` and has something to tell an agent when its conversation begins or goes on, and after each

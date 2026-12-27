@@ -3,8 +3,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Command, Views } from "../src/net/protocol.ts";
-import { LATER, refuse } from "./core.ts";
+import type { ActionItemState, Command, Views } from "../src/net/protocol.ts";
+import { LATER, refuse, type StandInCore } from "./core.ts";
 import { agentIn, asked, at, bell, crashed, desk, keyed, LINUX, needs, onScreen, SAY_MORE, tab, type Hand } from "./desk.ts";
 import { FakeEvent } from "./fakedom.ts";
 
@@ -68,6 +68,74 @@ test("an answer that is refused, or of which nobody knows, says so and is still 
     assert.equal(browser.wires.length, 2);
     assert.match(hand.text, /Nobody can tell whether that was done: have a look\./);
     assert.deepEqual([answers(), hand.field("Your answer to Say more").value], [2, "because"]);
+  });
+});
+
+test("an answer that is still on its way can be changed, and says which one it takes the place of", async () => {
+  await onScreen({ isPhone: true }, async ({ hand, core }) => {
+    for (const held of [false, true]) {
+      const state: ActionItemState = { state: "answered", chosen: [], rev: 3, text: "no", ...(held ? { held } : {}) };
+      core.show({ tabs: { ...desk().tabs, tab_30: tab("tab_30", "ses_3", agentIn(3, { action_items: [{ ...SAY_MORE, state }] })) } });
+      await hand.pass();
+      assert.match(hand.text, held ? /when the agent is back where it asked/ : /when its turn ends/);
+      await hand.types("Your answer to Say more", "yes");
+      await hand.sends("Your answer to Say more");
+      assert.deepEqual(hand.last(), { type: "action_item.answer", agent: "agt_3", item: "more", rev: 1, changes: 3, chosen: [], text: "yes" });
+    }
+  });
+});
+
+/** `answered`: the question has this answer by now, from another window. `sends`: what is typed goes, in the place of that one. */
+const twoWindows = (hand: Hand, core: StandInCore) => ({
+  answered: (rev: number | null) => {
+    const state: ActionItemState = rev === null ? { state: "open" } : { state: "answered", chosen: [], rev, text: "from another window" };
+    core.show({ tabs: { ...desk().tabs, tab_30: tab("tab_30", "ses_3", agentIn(3, { action_items: [{ ...SAY_MORE, state }] })) } });
+    return hand.pass();
+  },
+  sends: async (changes: number | undefined, text: string) => {
+    await hand.sends("Your answer to Say more");
+    assert.deepEqual(hand.last(), { type: "action_item.answer", agent: "agt_3", item: "more", rev: 1, ...(changes === undefined ? {} : { changes }), chosen: [], text });
+  },
+});
+
+test("an answer that is refused since another one came meanwhile takes the place of that one when it is sent again", async () => {
+  await onScreen({ isPhone: true }, async ({ hand, core }) => {
+    const { answered, sends } = twoWindows(hand, core);
+    for (const [before, code] of [[null, "already_answered"], [1, "stale"]] as const) {
+      await answered(before);
+      await hand.types("Your answer to Say more", "mine");
+      core.on("action_item.answer", () => LATER);
+      await sends(before ?? undefined, "mine");
+      await answered(2);
+      core.finish(core.running("action_item.answer"), refuse(code, "It has another answer by now."));
+      await hand.pass();
+      assert.match(hand.text, /It has another answer by now\./);
+      core.on("action_item.answer", () => ({}));
+      await sends(2, "mine");
+      assert.equal(hand.field("Your answer to Say more").value, "", "it was taken");
+    }
+  });
+});
+
+test("an answer takes the place of the one there was when the user began to write, and of no newer one before they are told", async () => {
+  await onScreen({ isPhone: true }, async ({ hand, core }) => {
+    const { answered, sends } = twoWindows(hand, core);
+    for (const [before, code] of [[null, "already_answered"], [1, "stale"]] as const) {
+      await answered(before);
+      await hand.types("Your answer to Say more", "mine");
+      await answered(2);
+      await hand.types("Your answer to Say more", "mine, longer");
+      // that it is refused for something else says nothing of the other answer
+      core.on("action_item.answer", () => refuse("bad_arguments", "The answer is too long."));
+      await sends(before ?? undefined, "mine, longer");
+      core.on("action_item.answer", () => refuse(code, "It has another answer by now."));
+      await sends(before ?? undefined, "mine, longer");
+      assert.match(hand.text, /It has another answer by now\./);
+      assert.equal(hand.field("Your answer to Say more").value, "mine, longer");
+      core.on("action_item.answer", () => ({}));
+      await sends(2, "mine, longer");
+      assert.equal(hand.field("Your answer to Say more").value, "", "it was taken");
+    }
   });
 });
 
@@ -316,8 +384,8 @@ test("beside the work stands what its agent says, and an action that wants words
     await hand.press(/^Session 1/);
     assert.ok(isSorted(order(hand.text, "Agent", "pi · m", "Tasks", "Build", "Stop it")));
     await hand.press("Stop it");
-    assert.deepEqual(hand.last(), { type: "panel.action", agent: "agt_1", panel: "tasks", row: "r1", action: "stop" });
-    const shows = agentIn(1, { panels: [{ panel: "tasks", title: "Tasks", rows: [{ id: "r1", text: "Build", actions: [{ id: "tell", label: "Tell it", prompt: "What?" }] }] }] });
+    assert.deepEqual(hand.last(), { type: "panel.action", agent: "agt_1", panel: "tasks", rev: 7, row: "r1", action: "stop" });
+    const shows = agentIn(1, { panels: [{ panel: "tasks", title: "Tasks", rev: 7, rows: [{ id: "r1", text: "Build", actions: [{ id: "tell", label: "Tell it", prompt: "What?" }] }] }] });
     core.show({ tabs: { ...desk().tabs, tab_10: tab("tab_10", "ses_1", shows) } });
     await hand.pass();
     const n = hand.sent().length, answers = [null, "faster"];
@@ -325,7 +393,7 @@ test("beside the work stands what its agent says, and an action that wants words
     await hand.press("Tell it");
     assert.equal(hand.sent().length, n, "the user thought better of it");
     await hand.press("Tell it");
-    assert.deepEqual(hand.last(), { type: "panel.action", agent: "agt_1", panel: "tasks", row: "r1", action: "tell", text: "faster" });
+    assert.deepEqual(hand.last(), { type: "panel.action", agent: "agt_1", panel: "tasks", rev: 7, row: "r1", action: "tell", text: "faster" });
   });
 });
 

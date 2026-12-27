@@ -35,6 +35,8 @@ export default class Inspector extends View {
     this.panes = watch(panesOf, sameRows);
     /** What may be sent from here. */
     this.can = watch((s) => s.views.actions?.can);
+    /** Whether the Inspector is open on screen (false cancels the elapsed-time timer). */
+    this.shown = watch((s) => s.views.navigation?.right_open !== false);
 
     /** Sections that are closed, rows that are open, lists shown whole: by their key. */
     this.toggled = new Set();
@@ -57,8 +59,8 @@ export default class Inspector extends View {
     this.details = OverlayState.new("modal");
     /** The worker or the shell whose details are open, by its key. */
     this.inspected = "";
-    /** Whether the times that are shown are looked at again. */
-    this.ticking = false;
+    /** The pending elapsed-time refresh timer and when it fires; null when idle. @type {{ handle: { cancel: () => void }; at: number } | null} */
+    this.tick = null;
   }
 
   /** The tabs that have an agent, with it. Of a machine that isn't linked nothing is shown as if it ran. @returns {Agent[]} */
@@ -71,7 +73,8 @@ export default class Inspector extends View {
   answerFirst() {
     setUi({ answer_open: null });
     const [first] = this.agents().flatMap((agent) => (agent.shows.action_items ?? []).filter(({ state }) => state.state === "open").map((item) => ({ agent, item })));
-    if (!first || !this.may("action_item.answer")) return toast("No question is open here", "info");
+    if (!first) return toast("No question is open here", "info");
+    if (!this.may("action_item.answer")) return toast(this.offline.value ? "Core is offline" : "Cannot answer right now", "warning");
     this.answer.open(this.cx, first.agent, first.item);
   }
 
@@ -115,15 +118,26 @@ export default class Inspector extends View {
     cx.notify();
   }
 
-  /** Draws again when a time that is shown is another. A sidebar that isn't drawn asks for nothing. */
+  /** Draws again when a time that is shown is another. Cancels when nothing runs or the sidebar is shut, and reschedules sooner when a fresher task appears. */
   times(all) {
-    const ms = changesIn(all);
-    if (this.ticking || ms === Infinity) return;
-    this.ticking = true;
-    this.cx.timer.after(ms, () => {
-      this.ticking = false;
-      this.cx.notify();
-    });
+    const ms = this.shown.value ? changesIn(all) : Infinity;
+    if (ms === Infinity) {
+      this.tick?.handle.cancel();
+      this.tick = null;
+      return;
+    }
+    const at = Date.now() + ms;
+    if (this.tick && this.tick.at <= at) return;
+    this.tick?.handle.cancel();
+    const tick = {
+      at,
+      handle: this.cx.timer.after(ms, () => {
+        if (this.tick !== tick) return;
+        this.tick = null;
+        this.cx.notify();
+      }),
+    };
+    this.tick = tick;
   }
 
   /** A titled group that folds. `count` is a number, or words that say more. */
@@ -148,6 +162,8 @@ export default class Inspector extends View {
     if (this.writing?.key !== key) {
       return Button.new(`write-${key}`).label(label).icon("pencil").size("sm").disabled(off || busy).on_click((_, cx) => this.write(cx, { key, make, from, blank }));
     }
+    this.writing.make = make;
+    this.writing.blank = blank;
     return Row.new().w_full().spacing("xs")
       .child(Input.new(this.field).label(label).disabled(busy).flex_1().min_w_0())
       .child(Button.new(`send-${key}`).label("Send").variant("primary").loading(busy).disabled(off).on_click((_, cx) => this.submit(cx)))

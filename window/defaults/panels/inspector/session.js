@@ -21,8 +21,12 @@ const quiet = (text) => Text.new(text).size("sm").ink("muted").wrap();
 export function sessionTab(view, cx) {
   const session = view.session.value;
   const doc = view.doc.value;
-  if (view.unread.value) return Stack.new().inset("md").child(quiet("Not read yet"));
+  if (view.unread.value) {
+    view.times([]);
+    return Stack.new().inset("md").child(quiet("Not read yet"));
+  }
   if (!session) {
+    view.times([]);
     return EmptyState.new("No session on screen").icon("terminal").description("What a session is, and what its agents ask and run, is shown here.").action(Button.new("session-new").label("New session").variant("primary").disabled(view.offline.value).on_click(() => run("new_session")));
   }
   const agents = view.agents();

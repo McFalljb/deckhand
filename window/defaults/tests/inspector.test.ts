@@ -65,6 +65,11 @@ describe("the inspector", () => {
     // a session without its tabs isn't one with nothing in it, either
     await show({ desk: SEEN.desk, sessions: SEEN.sessions });
     expect(said()).toContain("Not read yet");
+    // Atlas open without its view yet, or with its session while sessions/tabs are unread, is still unread
+    await start({ desk: { ...SEEN.desk, atlas_open: true }, atlas: undefined });
+    expect(said()).toContain("Not read yet");
+    await start({ desk: { atlas_open: true, left_tab: "sessions" }, atlas: { name: "Atlas", open: true, mark: "quiet", unread: 0, proposals: [], memory_indexing: false, session: "ses_9" }, sessions: undefined, tabs: undefined });
+    expect([said().includes("Not read yet"), named("EmptyState")]).toEqual([true, []]);
     await show({ sessions: {}, tabs: {}, desk: { atlas_open: false, left_tab: "sessions" } });
     expect(named("EmptyState").map((one) => one.args[0])).toEqual(["No session on screen"]);
     await press("session-new");
@@ -423,8 +428,20 @@ describe("the session on screen", () => {
   test("the time of what runs goes on while it is seen, and of nothing else", async () => {
     await start(works([task(1, { ended: Date.now() })]));
     expect(timers).toEqual([]);
-    await start(works([task(1), task(2, { started: Date.now() - 5000 })]));
-    expect([timers.length, timers[0].ms <= 1000]).toEqual([1, true]); // one, however often it is drawn
+    // a >1m task schedules a minute-scale timer; a new <1m task cancels it and reschedules sooner
+    await start(works([task(1, { started: Date.now() - 65_000 })]));
+    expect([timers.length, timers[0].ms > 5_000]).toEqual([1, true]);
+    await show(works([task(1, { started: Date.now() - 65_000 }), task(2, { started: Date.now() - 5_000 })]));
+    expect([timers.length, timers[0].ms <= 1_000]).toEqual([1, true]);
+    // finishing all tasks or closing the sidebar cancels the pending timer
+    await show(works([task(1, { ended: Date.now() })]));
+    expect(timers).toEqual([]);
+    await show(works([task(2, { started: Date.now() - 5_000 })]));
+    expect(timers.length).toBe(1);
+    await show({ navigation: { left_open: true, right_open: false, left_width: 280, right_width: 320, drawer_width: 400, drawer_pinned: false, sidebar: "projects", folded: [], sort: {} } });
+    expect(timers).toEqual([]);
+    await show({ navigation: { left_open: true, right_open: true, left_width: 280, right_width: 320, drawer_width: 400, drawer_pinned: false, sidebar: "projects", folded: [], sort: {} } });
+    expect([timers.length, timers[0].ms <= 1_000]).toEqual([1, true]);
     timers[0].run();
     draw();
     expect(timers.length).toBe(2);

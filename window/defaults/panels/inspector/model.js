@@ -16,7 +16,10 @@ const NONE = Object.freeze([]);
 const currentSession = ({ views: { desk, atlas } }) => (desk?.atlas_open ? atlas?.session : undefined) ?? desk?.session;
 
 /** Whether nobody knows yet what is on screen: that isn't the same as nothing. @param {DeckhandState} s */
-export const isUnread = ({ views: { desk, sessions, tabs } }) => !desk || Boolean(desk.session && (!sessions || !tabs));
+export const isUnread = (s) => {
+  const { desk, atlas, sessions, tabs } = s.views;
+  return !desk || (desk.atlas_open && !atlas) || Boolean(currentSession(s) && (!sessions || !tabs));
+};
 
 /** Whether what is shown is the last there was, and nothing can be sent. @param {DeckhandState} s */
 export const isOffline = (s) => (/** @type {{ state: string } | undefined} */ (s.ui.core)?.state ?? "connected") !== "connected";
@@ -52,11 +55,12 @@ export function handoffOf(s) {
   const session = sessions?.[currentSession(s)];
   const isPi = Object.values(agents ?? {}).some((agent) => agent.harness === "pi" && agent.conversation === session?.conversation);
   if (!session?.conversation || !isPi) return [];
-  const all = (projects?.[session.project]?.elsewhere ?? NONE).map((id) => ({ row: projects[id], machine: machineOf(s, id) })).filter(({ row, machine }) => row && machine);
+  const targetMachine = (id) => (id?.includes("@") ? machineOf(s, id) : s.views.workspaces?.here);
+  const all = (projects?.[session.project]?.elsewhere ?? NONE).map((id) => ({ row: projects[id], machine: targetMachine(id) })).filter(({ row, machine }) => row && machine);
   return all.map(({ row, machine }) => {
     const several = all.filter((one) => one.machine === machine).length > 1;
     return {
-      label: `${machine.name} in ${row.name}${several ? ` (${row.folder})` : ""}`, online: machine.state === "online",
+      label: `${machine.name} in ${row.name}${several ? ` (${row.folder})` : ""}`, online: machine.state === "online" || machine.state === "here",
       conversation: session.conversation, to: machine.machine, project: row.project, core: machine.core, folder: row.folder,
     };
   });

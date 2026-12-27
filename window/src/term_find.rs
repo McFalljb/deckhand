@@ -116,3 +116,109 @@ impl Render for TermFind {
             .child(IconButton::new("term-find-close", IconName::Close, "Close").on_click(cx.listener(|this, _, _, cx| this.close(cx))))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use deckhand_protocol::frame::{Grid, SnapshotFormat};
+    use deckhand_protocol::id::TabId;
+    use deckhand_session::InTerminal;
+    use deckhand_terminal::TerminalOptions;
+    use gpui_kit::{TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn finds_steps_toggles_and_closes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            deckhand_kit::init(cx);
+        });
+        let terminal_out = Rc::new(std::cell::RefCell::new(None));
+        let t_slot = terminal_out.clone();
+        let window = cx.add_window(move |window, cx| {
+            let terminal = cx.new(|cx| TerminalView::new(TabId::here(7), TerminalOptions::default(), |_| {}, window, cx).unwrap());
+            *t_slot.borrow_mut() = Some(terminal.clone());
+            TermFind::new(terminal, window, cx)
+        });
+        let find = cx.update(|cx| window.entity(cx).unwrap());
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let terminal = terminal_out.borrow().clone().unwrap();
+        let closed = Rc::new(Cell::new(false));
+        let mark = closed.clone();
+        cx.update(|_, cx| cx.subscribe(&find, move |_, _: &DismissEvent, _| mark.set(true)).detach());
+
+        let grid = Grid { cols: 24, rows: 4, width: 0, height: 0 };
+        cx.update(|_, cx| {
+            terminal.update(cx, |t, cx| {
+                t.set_visible(true, cx);
+                t.hears(InTerminal::On { is_new: true, takes: true, grid }, cx);
+                t.hears(InTerminal::Picture { grid, format: SnapshotFormat::Vt, bytes: b"Alpha beta\r\nalpha BETA\r\n".to_vec() }, cx);
+            });
+        });
+
+        let set_query = |cx: &mut VisualTestContext, text: &str| {
+            cx.update(|window, cx| {
+                let field = find.read(cx).field.clone();
+                field.update(cx, |f, cx| {
+                    f.set_value(text, window, cx);
+                    cx.emit(InputEvent::Change);
+                });
+            });
+            cx.run_until_parked();
+        };
+        let count = |cx: &mut VisualTestContext| cx.update(|_, cx| find.update(cx, |f, cx| f.count(cx)));
+
+        // show focuses the field and searches; empty query shows nothing
+        cx.update(|window, cx| find.update(cx, |f, cx| f.show(window, cx)));
+        cx.run_until_parked();
+        assert_eq!(count(&mut cx), "");
+        set_query(&mut cx, "alpha");
+        assert_eq!(count(&mut cx), "2 of 2");
+        cx.update(|window, cx| {
+            let field = find.read(cx).field.clone();
+            field.update(cx, |_, cx| cx.emit(InputEvent::PressEnter { secondary: false, shift: true }));
+            let _ = window;
+        });
+        cx.run_until_parked();
+        assert_eq!(count(&mut cx), "1 of 2");
+        cx.update(|_, cx| {
+            let field = find.read(cx).field.clone();
+            field.update(cx, |_, cx| cx.emit(InputEvent::PressEnter { secondary: false, shift: false }));
+        });
+        cx.run_until_parked();
+        assert_eq!(count(&mut cx), "2 of 2");
+
+        // case-sensitive narrows to exact case; unmatched shows "No matches"
+        cx.update(|_, cx| {
+            find.update(cx, |f, cx| {
+                f.case_sensitive = true;
+                f.search(cx);
+            });
+        });
+        assert_eq!(count(&mut cx), "1 of 1");
+        set_query(&mut cx, "missing");
+        assert_eq!(count(&mut cx), "No matches");
+
+        // regex mode matches patterns and surfaces invalid regex errors
+        cx.update(|_, cx| {
+            find.update(cx, |f, cx| {
+                f.case_sensitive = false;
+                f.regex = true;
+                f.search(cx);
+            });
+        });
+        set_query(&mut cx, "b[eE]ta");
+        assert_eq!(count(&mut cx), "2 of 2");
+        set_query(&mut cx, "[unclosed");
+        assert!(!count(&mut cx).is_empty() && count(&mut cx) != "No matches", "regex error shown: {}", count(&mut cx));
+
+        // closing clears terminal search and emits DismissEvent
+        cx.update(|_, cx| find.update(cx, |f, cx| f.close(cx)));
+        cx.run_until_parked();
+        assert!(closed.get());
+        assert!(cx.update(|_, cx| terminal.read(cx).search().is_none()));
+    }
+}

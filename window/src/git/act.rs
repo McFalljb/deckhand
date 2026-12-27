@@ -339,7 +339,13 @@ mod tests {
         // (git has this at the end of what it fetched)
         repo.program(".git/hooks/reference-transaction", "#!/bin/sh\n[ \"$1\" = committed ] && grep -q refs/remotes && echo 'ref: refs/heads/beside' > .git/HEAD\nexit 0\n");
         let acts = Acts::default();
-        let said = end(ask(&acts, json!({"do": "pull", "root": root}), &[], cx)).await;
+        let (found, finds) = async_channel::unbounded();
+        let held = Rc::new(RefCell::new(Vec::new()));
+        let holds = held.clone();
+        let seen = repo::state(&root, &|| false).unwrap().seen;
+        cx.update(|cx| acts.start(json!({"do": "pull", "root": root, "seen": seen}), found, |_| vec![], move |hold, _| holds.borrow_mut().push(hold), cx));
+        let said = end(finds).await;
+        assert_eq!(*held.borrow(), [true, false], "saves are released on every exit");
         assert_eq!((&said["kind"], &said["state"]["branch"], &said["state"]["behind"]), (&json!("moved"), &json!("beside"), &json!(1)), "{said}");
         // and one that is another as it is pressed is not started at all
         let old = json!({"do": "abort", "root": root, "seen": {}});

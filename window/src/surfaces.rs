@@ -25,7 +25,7 @@ use deckhand_editor::git_marks::{self, GitBase, GitMark};
 use deckhand_editor::image_view::ImageView;
 use deckhand_editor::local_images::LocalImages;
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
-use deckhand_find::{Symbol, same_file, symbols};
+use deckhand_find::{Symbol, symbols};
 use deckhand_kit::{ActiveTheme, CodeCommand};
 use deckhand_protocol::command::Command;
 use deckhand_protocol::id::{CommentId, PluginId, SessionId, TabId};
@@ -2463,16 +2463,10 @@ impl Surfaces {
         let unsaved = self.docs.read(cx).unsaved_anywhere(cx);
         let HunkWish { root, path, verb, hunk, .. } = wish.clone();
         let found = cx.background_spawn(async move {
-            if verb == HunkVerb::Discard {
-                let file = root.join(&path);
-                if unsaved.iter().any(|open| same_file(Path::new(open), &file)) {
-                    return Err("This file has unsaved text: save it first".to_owned());
-                }
-            }
             let (half, start) = if verb == HunkVerb::Unstage { (Half::Staged, hunk.old_start) } else { (Half::Unstaged, hunk.new_start) };
             let header = git::hunk_now(&root, &path, half, start, hunk.body())?;
             if verb == HunkVerb::Discard {
-                git::discard(&root, &hunk.patch.replacen(&hunk.header, &header, 1))?;
+                git::discard(&root, &path, &hunk.patch.replacen(&hunk.header, &header, 1), &unsaved)?;
             }
             Ok(header)
         });

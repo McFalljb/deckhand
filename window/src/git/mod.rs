@@ -194,7 +194,7 @@ pub enum Half {
 /// (HEAD's of what is staged, else the file's), and `body` its lines. An error when it is not there as it was seen.
 pub fn hunk_now(root: &Path, path: &str, half: Half, start: usize, body: &str) -> Result<String, String> {
     let old = if half == Half::Staged { renamed_from(root, path.as_ref()) } else { None };
-    // as `changes_diff_read` has it (src/core/changes.odin), which finds the hunk by this header
+    // matches the hunk header format the core's diff reader uses to locate a hunk
     let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"];
     args.extend((half == Half::Staged).then_some("--cached"));
     args.extend(["--", path]);
@@ -214,9 +214,14 @@ pub fn hunk_now(root: &Path, path: &str, half: Half, start: usize, body: &str) -
     Err("This change is not as it was shown any more: look at it again".into())
 }
 
-/// Takes a change that is not staged out of the file itself. `patch` is of that hunk alone; git takes it
-/// out only where the file still has its lines.
-pub fn discard(root: &Path, patch: &str) -> Result<(), String> {
+/// Takes a change that is not staged out of the file at `path` under `root`. `patch` is of that hunk alone;
+/// git takes it out only where the file still has its lines. Refuses while any path in `unsaved` names the
+/// same file (including links or another spelling).
+pub fn discard(root: &Path, path: &str, patch: &str, unsaved: &[String]) -> Result<(), String> {
+    let file = root.join(path);
+    if unsaved.iter().any(|open| deckhand_find::same_file(Path::new(open), &file)) {
+        return Err("This file has unsaved text: save it first".to_owned());
+    }
     let args = ["apply", "-R", "--whitespace=nowarn"].map(OsStr::new);
     give(root, &args, patch, 1 << 16).map(drop).map_err(|why| why.to_string())
 }
@@ -560,9 +565,9 @@ pub mod tests {
         assert!(find(Half::Unstaged, 28, &last).unwrap_err().contains("look at it again"));
         // and taken out of the file, which keeps the rest
         let patch = |now: &str| format!("--- a/src/a b.txt\t\n+++ b/src/a b.txt\t\n@@ -28,7 +28,7 @@\n{}", body(27, 30, now));
-        assert!(discard(&root, &patch("+30\n")).is_err());
+        assert!(discard(&root, "src/a b.txt", &patch("+30\n"), &[]).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), lines(&[top, (30, "thirty\n")]));
-        discard(&root, &patch("+thirty\n")).unwrap();
+        discard(&root, "src/a b.txt", &patch("+thirty\n"), &[]).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), lines(&[top]));
         assert_eq!(index(&file).unwrap(), lines(&[top]), "what is staged stays");
     }
@@ -672,5 +677,33 @@ pub mod tests {
         repo.git(&["add", "-A"]);
         assert!(why(head(&repo.path("plain.txt"))).contains("credentials"));
         assert!(stage(&repo.path("plain.txt"), "", |_| panic!("it is not read")).unwrap_err().contains("credentials"));
+    }
+
+    #[test]
+    fn a_hunk_is_never_discarded_under_unsaved_text() {
+        let repo = Repo::new();
+        let file = repo.write("a.txt", "one\ntwo\n");
+        let other = repo.write("other.txt", "keep\n");
+        repo.commit();
+        std::fs::write(&file, "ONE\ntwo\n").unwrap();
+        let root = repo.path("");
+        let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-one\n+ONE\n two\n";
+        let hard = repo.path("hard.txt");
+        std::fs::hard_link(&file, &hard).unwrap();
+        let mut names = vec![file.clone(), hard];
+        #[cfg(unix)]
+        {
+            let sym = repo.path("sym.txt");
+            std::os::unix::fs::symlink(&file, &sym).unwrap();
+            names.push(sym);
+        }
+        for name in names {
+            let err = discard(&root, "a.txt", patch, &[name.to_str().unwrap().to_owned()]).unwrap_err();
+            assert!(err.contains("unsaved text"), "{name:?}: {err}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "ONE\ntwo\n");
+        }
+        // another dirty file does not block this one
+        discard(&root, "a.txt", patch, &[other.to_str().unwrap().to_owned()]).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\ntwo\n");
     }
 }

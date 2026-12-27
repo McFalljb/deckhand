@@ -668,8 +668,8 @@ impl AgentRights {
     /// Whether it allows nothing that `other` doesn't.
     pub fn is_within(&self, other: &Self) -> bool {
         let (own, others) = (self.all(), other.all());
-        // Nobody is there for a job, so it may less than others with the same rights.
-        let role = self.role == AgentRole::Job || other.role != AgentRole::Job;
+        // Nobody is there for a job, so it may less than others with the same rights; Atlas has rules of its own that give it more.
+        let role = (self.role == AgentRole::Job || other.role != AgentRole::Job) && (self.role != AgentRole::Atlas || other.role == AgentRole::Atlas);
         role && self.opens_tabs <= other.opens_tabs && own.both(&others) == own
     }
 

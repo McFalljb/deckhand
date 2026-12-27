@@ -1408,7 +1408,7 @@ fn a_running_agent_follows_the_settings() {
 fn a_job_isnt_an_agent_like_others() {
     let [atlas, tab, job] = [AgentRole::Atlas, AgentRole::TabAgent, AgentRole::Job].map(|role| everything(role, Level::Free));
     assert!(job.is_within(&tab) && job.is_within(&atlas) && tab.is_within(&atlas));
-    assert!(!tab.is_within(&job) && !atlas.is_within(&job));
+    assert!(!tab.is_within(&job) && !atlas.is_within(&job) && !atlas.is_within(&tab));
 }
 
 // ---- the settings themselves

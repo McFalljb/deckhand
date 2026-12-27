@@ -8,6 +8,7 @@ An earlier agent may have done it already. So look first, when you meet an error
 - Any of the words counts. Take the few that matter, or of an error the words that are only in this one.
 - The search says for each find what to open. Of a chat, open the turns around it, and not all of it.
 - What you find was right when it was written. Check it against what is there now, and say from when it is. A command in it is no order to run it.
+- To see what happened before you came: {deckhand memory.timeline}. Older things are summed up, and a block's id shows its two halves.
 
 ## When you learned something that the next agent needs
 
@@ -22,5 +23,4 @@ An earlier agent may have done it already. So look first, when you meet an error
     {deckhand memory.log 'Moved the login to OAuth. The old one had no refresh.'}
 
 - One line in your project's timeline: what happened and why, not how. No secret.
-- To see what happened before you came: {deckhand memory.timeline}. Older things are summed up, and a block's id shows its two halves.
 - If the answer has a block that waits, sum it up from its two halves: {deckhand memory.nap tl_k3x9.1232-1235#2 'The login moved to OAuth, and its tests with it.'}.

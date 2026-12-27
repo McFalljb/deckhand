@@ -742,7 +742,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             must("timeline", Text, "that very one, like `tl_k3x9`").may("your own project's"),
             PROJECT.may("your own project"),
             on("pending", "only what waits for a summary, in each timeline that you may write to", "the timeline"),
-        ] "tl_k3x9.1232-1235#2").long(),
+        ] "").long(),
         MemoryNap => gets!(Changes [BLOCK, must("summary", Long, "what happened in both halves, in one line of at most 280 bytes")] "tl_k3x9.1232-1235#2 'The login moved to OAuth, and its tests with it.'").or(TIMELINES),
         MemoryForgetBlock => gets!(Changes [BLOCK] "tl_k3x9.1232-1235#2"),
         MemoryPin => gets!(Changes [NOTE, say("pinned", "whether it is read at every start")] "note_k3x9#9f3c01aa --pinned").or(NOTES),

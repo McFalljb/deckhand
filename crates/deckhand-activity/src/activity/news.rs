@@ -106,13 +106,23 @@ pub fn tell(cx: &mut Cx<'_>, agent: AgentId, what: NewsItem, voice: Voice) {
         wait::is_said(cx, Reader::Agent(agent), &what);
     }
 }
+/// Whether any stored news or queue row couldn't be read by this build.
+pub fn has_unread_news(model: &Model) -> bool {
+    let its = &model[Activity];
+    its.news.has_unread() || its.told.has_unread()
+}
+/// Whether this build can add news to `agent`'s queue: `CoreOutdated` if a newer build wrote its queue row.
+pub fn can_tell(model: &Model, agent: AgentId) -> Result<(), Refusal> {
+    if model[Activity].queues.get(&agent).is_none() && agents::is_there(model, agent) {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what that agent was told, and this one can't read it. So it can't tell it anything."));
+    }
+    Ok(())
+}
 /// **Whoever says something to another agent does it with this,** whether that is a message, a question or an answer. An error: that one is
 /// over, or has given what it was started for, or this core can't keep anything for it, so nobody would ever hear it. `held_up` says whether
 /// it waits.
 pub fn says(cx: &mut Cx<'_>, agent: AgentId, word: NewsItem, voice: Voice) -> Result<(), Refusal> {
-    if cx.model[Activity].queues.get(&agent).is_none() && agents::is_there(cx.model, agent) {
-        return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what that agent was told, and this one can't read it. So it can't tell it anything."));
-    }
+    can_tell(cx.model, agent)?;
     let is_over = |doing: &agents::Doing| matches!(doing.is, ActivityState::Exited(_)) || doing.activity.answers() && doing.activity.has_result() && !doing.activity.in_turn();
     if cx.model[Activity].doing.get(&agent).is_none_or(is_over) {
         return Err(Refusal::new(ErrorCode::Gone, "It has ended, so this came too late. With agent.resume it goes on, and can be told."));

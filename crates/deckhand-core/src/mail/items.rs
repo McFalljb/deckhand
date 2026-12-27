@@ -68,6 +68,9 @@ pub(super) struct Item {
     /// Somebody was given it, and then the agent went elsewhere. It can have read it, so it isn't changed any more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     given: bool,
+    /// The order in which it became over (withdrawn, or shown to its agent): the oldest-finished go first, not the oldest-asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    over: Option<Count>,
 }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Asker {
@@ -86,7 +89,7 @@ impl Item {
         match self.it.state {
             ActionItemState::Open(_) => false,
             ActionItemState::Withdrawn(_) => true,
-            ActionItemState::Answered(_) => self.told && !activity::is_held(model, agent, is(self.it.rev)),
+            ActionItemState::Answered(_) => self.over.is_some() || self.told && !activity::has_unread_news(model) && !activity::is_held(model, agent, is(self.it.rev)),
         }
     }
 }
@@ -166,7 +169,7 @@ impl Handle<Mail> for ActionItemSet {
         let free_text = may_write(asked.options.as_deref(), asked.only_options);
         let it = ActionItem { asked, rev: asker.last, state: ActionItemState::Open(ItemOpen {}), free_text };
         before.iter().chain(&give_way).for_each(|rev| _ = its.items.remove(&(agent, *rev)));
-        its.items.insert((agent, asker.last), Item { it, position: asker.position.clone(), told: false, given: false });
+        its.items.insert((agent, asker.last), Item { it, position: asker.position.clone(), told: false, given: false, over: None });
         its.askers.insert(agent, asker);
         Ok(Done {}.into())
     }
@@ -225,6 +228,7 @@ impl Handle<Mail> for ActionItemAnswer {
             });
         }
         let (chosen, text) = takes(&item.it, chosen.unwrap_or_default(), text)?;
+        activity::can_tell(cx.model, agent)?;
         if item.given || item.told && !activity::withdraw(cx, agent, is(rev)) {
             return Err(Refusal::new(ErrorCode::AlreadyAnswered, "The agent was given your answer already, so it can't be changed any more."));
         }
@@ -242,6 +246,9 @@ fn change(cx: &mut Cx<'_>, agent: AgentId, rev: Count, change: impl FnOnce(&mut 
 }
 /// Whatever was answered where it is now, and it wasn't told yet.
 fn tells(cx: &mut Cx<'_>, agent: AgentId) {
+    if activity::can_tell(cx.model, agent).is_err() {
+        return;
+    }
     let new: Vec<_> = here(cx.model, agent).filter(|(_, item)| item.answer().is_some() && !item.told).map(|(rev, item)| (rev, item.it.clone())).collect();
     for (rev, item) in new {
         change(cx, agent, rev, |item| item.told = true);
@@ -294,12 +301,20 @@ pub(super) fn forgotten(cx: &mut Cx<'_>, agent: AgentId) {
     its.askers.let_go_of(|of| of == Some(&agent));
     its.items.let_go_of(|key| key.is_some_and(|(of, _)| *of == agent));
 }
-/// Of those that are over the oldest go. **Whenever one is over by now:** it was withdrawn, or its agent was shown news.
+/// Of those that are over the oldest-finished go. **Whenever one is over by now:** it was withdrawn, or its agent was shown news.
 pub(super) fn tidies(cx: &mut Cx<'_>, agent: AgentId) {
     let model = &*cx.model;
-    let over: Vec<_> = all(model, agent).filter(|(_, item)| item.is_over(model, agent)).map(|(rev, _)| rev).collect();
+    let mut next_over = all(model, agent).filter_map(|(_, item)| item.over).max().unwrap_or_default();
+    let newly_over: Vec<_> = all(model, agent).filter(|(_, item)| item.over.is_none() && item.is_over(model, agent)).map(|(rev, _)| rev).collect();
+    for rev in newly_over {
+        next_over = next_over.plus(1);
+        change(cx, agent, rev, |item| item.over = Some(next_over));
+    }
+    let model = &*cx.model;
+    let mut over: Vec<_> = all(model, agent).filter(|(_, item)| item.is_over(model, agent)).map(|(rev, item)| (item.over, rev)).collect();
+    over.sort_unstable();
     let too_many = over.len().saturating_sub(ITEMS_KEPT_MAX);
-    over.into_iter().take(too_many).for_each(|rev| _ = cx.model[Mail].items.remove(&(agent, rev)));
+    over.into_iter().take(too_many).for_each(|(_, rev)| _ = cx.model[Mail].items.remove(&(agent, rev)));
 }
 
 // ---- who is told what
@@ -342,15 +357,18 @@ pub(super) fn check(model: &Model) {
         assert!(item.it.rev == *rev && *rev <= asker.last, "a question of {agent} has the revision {rev}, and its last one {}", asker.last);
         assert!(names.insert((agent, &item.position, &item.it.asked.item)), "{agent} has two questions of one name in one place");
         let is_here = item.position == asker.position;
+        let unread = activity::has_unread_news(model);
         assert!(!item.told || item.answer().is_some(), "{agent} was told an answer that nobody gave");
-        assert!(item.told || item.answer().is_none() || !is_here, "{agent} is where it asked, and isn't told the answer");
+        assert!(item.told || item.answer().is_none() || !is_here || unread, "{agent} is where it asked, and isn't told the answer");
         assert!(is_here || !activity::is_held(model, *agent, is(*rev)), "{agent} isn't where it asked, and is told the answer");
         assert!(!item.given || item.answer().is_some(), "{agent} was given an answer that nobody gave");
     }
+    let unread = activity::has_unread_news(model);
     for (agent, _) in its.askers.iter() {
         assert!(activity::is_there(model, *agent), "{agent} is gone, and what it asked is still there");
         let (over, waits): (Vec<_>, Vec<_>) = all(model, *agent).partition(|(_, item)| item.is_over(model, *agent));
-        assert!(waits.len() <= ITEMS_MAX, "{agent} asks too much at once");
-        assert!(over.len() <= ITEMS_KEPT_MAX, "there are more questions of {agent} that are over than are kept");
+        assert!(over.len() + waits.len() <= ITEMS_MAX + ITEMS_KEPT_MAX, "{agent} keeps too many questions");
+        assert!(waits.len() <= ITEMS_MAX || unread, "{agent} asks too much at once");
+        assert!(over.len() <= ITEMS_KEPT_MAX || unread, "there are more questions of {agent} that are over than are kept");
     }
 }

@@ -355,6 +355,54 @@ fn one_that_is_over_once_it_was_shown_takes_the_place_of_the_oldest() {
         assert_eq!((left.len(), &left[0]["asked"]["item"], &left[ITEMS_KEPT_MAX - 1]["asked"]["item"]), (ITEMS_KEPT_MAX, &json!("old1"), &json!("last")));
     }
 }
+/// An older question that is answered and acknowledged after 50 newer ones were withdrawn stays in the kept list with its full answer.
+#[test]
+fn an_old_question_answered_after_fifty_withdrawn_ones_keeps_its_full_answer_when_shown() {
+    let mut team = Team::new();
+    let long_context = "c".repeat(ITEM_CONTEXT_BYTES_MAX);
+    team.agent("action_item.set", json!({ "item": "early", "question": "Which one?", "context": long_context })).unwrap();
+    let early = rev_of(&mut team, "early");
+    for n in 0..ITEMS_KEPT_MAX {
+        asks(&mut team, &format!("old{n}"), "Which one?");
+        team.agent("action_item.withdraw", json!({ "item": format!("old{n}") })).unwrap();
+    }
+    let full_answer = "a".repeat(ANSWER_BYTES_MAX);
+    team.user("action_item.answer", answer("early", early, json!({ "text": full_answer }))).unwrap();
+    let given = team.given();
+    assert_eq!(given.len(), 1);
+    assert!(given[0].1.len() < full_answer.len(), "notice was shortened and points the agent to action_item.list");
+    team.has_shown();
+    let left = listed(&mut team);
+    assert_eq!(left.len(), ITEMS_KEPT_MAX);
+    let kept = left.iter().find(|it| it["asked"]["item"] == "early").expect("the just-acknowledged answer stays");
+    assert_eq!(kept["state"]["text"], json!(full_answer));
+    assert!(!left.iter().any(|it| it["asked"]["item"] == "old0"), "the oldest-finished withdrawn question went instead");
+}
+/// Unreadable `agent_news` on downgrade neither panics startup checks nor lets new questions steal the unreadable answer's waiting slot.
+#[test]
+fn unreadable_agent_news_on_restart_neither_panics_nor_gives_its_slot_away() {
+    let mut team = Team::new();
+    for n in 0..ITEMS_KEPT_MAX {
+        asks(&mut team, &format!("old{n}"), "Which one?");
+        team.agent("action_item.withdraw", json!({ "item": format!("old{n}") })).unwrap();
+    }
+    team.turn(true);
+    let rev = asks(&mut team, "waiting", "Which one?");
+    team.user("action_item.answer", answer("waiting", rev, json!({ "chosen": [0] }))).unwrap();
+    let key = ("agent_news".to_string(), "[\"agt_1\",1]".to_string());
+    let saved = team.desk.there.0.borrow_mut().store.insert(key.clone(), "{\"new\":true}".into()).unwrap();
+    // Restart on an older build that cannot read that agent_news row: check() must pass, and 19 more fill the 20 waiting slots.
+    team.again(Ends::Killed);
+    team.turn(true);
+    for n in 0..(ITEMS_MAX - 1) {
+        asks(&mut team, &format!("new{n}"), "Which one?");
+    }
+    assert_eq!(code(team.agent("action_item.set", json!({ "item": "too_many", "question": "And this?" }))), ErrorCode::QueueFull);
+    // Returning to the newer build that reads the row keeps both bounds intact.
+    team.desk.there.0.borrow_mut().store.insert(key, saved);
+    team.again(Ends::Killed);
+    assert_eq!(team.told(), [(rev, "SQLite".into())]);
+}
 /// Whoever watches it hears that it is done when it is, and not in the moment in which one answer takes the place of another.
 #[test]
 fn it_isnt_done_while_an_answer_is_about_to_come() {

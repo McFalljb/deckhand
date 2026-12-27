@@ -135,6 +135,15 @@ pub struct Sees {
     pub changes_locked: bool,
 }
 
+/// Whether an agent of this machine looks after all that is the user's: Atlas, as far as they let it.
+pub fn looks_after_all(rights: &AgentRights) -> bool {
+    rights.role == AgentRole::Atlas && rights.control() == Control::Deckhand && rights.reach() >= Reach::AllLocal
+}
+/// Whether it gets to what is its project's, and not only to what is its session's own.
+pub fn gets_to_its_project(rights: &AgentRights) -> bool {
+    rights.reach() >= Reach::SameProject
+}
+
 /// How something gets to somebody: `memory::{asked, unasked, at_start}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
@@ -214,11 +223,10 @@ impl Sees {
 
     fn of_agent(who: &Who<'_>, rights: &AgentRights) -> Self {
         let (reach, at) = (rights.reach(), &who.place);
-        let looks_after_all = rights.role == AgentRole::Atlas && rights.control() == Control::Deckhand && reach >= Reach::AllLocal;
-        if looks_after_all && who.route != Route::AtStart {
+        if looks_after_all(rights) && who.route != Route::AtStart {
             return Self { changes_locked: false, ..Self::everything() };
         }
-        let project = at.project.as_ref().filter(|_| reach >= Reach::SameProject);
+        let project = at.project.as_ref().filter(|_| gets_to_its_project(rights));
         let linked = at.linked.iter().filter(|_| project.is_some() && reach >= Reach::LinkedProjects && who.route != Route::AtStart);
         let own: BTreeSet<_> = project.cloned().map(Owner::Project).into_iter().collect();
         let folders = std::iter::successors(project.cloned(), Place::folder).map(Owner::Folder);

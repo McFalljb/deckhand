@@ -4,7 +4,7 @@ use deckhand_protocol::{activity::NonEmpty, command::library::ToolScope, text::F
 
 use super::{
     super::{
-        head::{Head, Of, SkillSays},
+        head::{Field, Head, Of, SkillSays},
         scope::{For, Scope, fits},
     },
     *,
@@ -217,6 +217,11 @@ fn a_folder_that_is_no_project_comes_back_from_everywhere() {
             skills_of(&mut desk, &mut who);
             desk.watch(&mut who, &[ViewName::Library]);
             assert_eq!(view(&mut desk, &mut who).skills.len(), 1);
+            // In the text of the file it has the same names as in what is said of it.
+            let told = asks(&mut desk, &mut who, SkillList { status: None, project: None, native: None, edit: Some("a".parse().unwrap()) }).unwrap();
+            let Some(OrAll::This(ToolScope { projects: None, folders: Some(folders), .. })) = &told.skills[0].scope else { panic!("{told:?}") };
+            let head = Head::read(told.skills[0].text.as_ref().unwrap().as_str(), Of::Skill).unwrap().one_line(Field::SCOPE_FOLDERS).unwrap().unwrap();
+            assert_eq!(super::super::scope::names(&head), folders.as_slice().iter().map(ToString::to_string).collect::<Vec<_>>());
         }
     }
 }

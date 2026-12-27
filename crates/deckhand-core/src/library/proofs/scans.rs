@@ -301,7 +301,7 @@ fn nothing_is_read_through_a_link_that_leads_where_nobody_may_look() {
     reads(&mut desk);
     let view = view(&mut desk, &mut window);
     let large = view.profiles.iter().find(|it| it.role.as_str() == "large").unwrap();
-    assert!(matches!(&large.problems[..], [why] if why.as_str().contains("is a link")), "{:?}", large.problems);
+    assert!(matches!(&large.problems[..], [why] if why.as_str().contains("symbolic link")), "{:?}", large.problems);
     let own: Vec<_> = view.native.iter().map(|it| (it.name.as_str(), it.tokens.is_some())).collect();
     assert_eq!(own, [("leak", false), ("fine", true), ("leak", false)]);
     assert!(!texts(&desk).contains("HUSH"));
@@ -355,6 +355,50 @@ fn a_link_that_comes_while_it_is_read_brings_nothing() {
         }
     }
     assert!(refused > 20, "{refused}");
+}
+
+/// Nor does one that leads to what is right beside it, or where links may be to a key: **that one isn't even opened to be read,** or it would be
+/// refused for its size.
+#[test]
+fn a_link_that_comes_while_it_is_read_leads_to_no_sibling_and_no_key() {
+    let (mut desk, [site, ..]) = a_desk();
+    let disk = files(&desk);
+    let (agents, own) = (format!("{SITE}/.deckhand/agents"), format!("{HOME}/.codex/agents"));
+    disk.put(format!("{agents}/stash"), "STOLEN");
+    disk.put(format!("{HOME}/.ssh/id_rsa"), "STOLEN".repeat(50 * 1024));
+    let _window = watches(&mut desk);
+    let mut refused = 0;
+    for (folder, name, to) in [(&agents, "painter.md", format!("{agents}/stash")), (&own, "leak.toml", format!("{HOME}/.ssh/id_rsa"))] {
+        let at = format!("{folder}/{name}");
+        let again = |desk: &mut Desk| {
+            disk.delete(&at);
+            disk.put(&at, "Fine.");
+            desk.does(|cx| {
+                needs(cx, Some(site));
+                changed(cx, &[place(folder)]);
+            });
+            disk.is_well();
+        };
+        disk.put(&at, "Fine.");
+        again(&mut desk);
+        reads(&mut desk);
+        assert!(texts(&desk).contains("Fine."));
+        for call in 0..disk.calls() {
+            again(&mut desk);
+            let (at, to) = (at.clone(), to.clone());
+            disk.at_call(call, move |disk| {
+                disk.delete(&at);
+                disk.link(&at, &to);
+            });
+            reads(&mut desk);
+            assert!(!texts(&desk).contains("STOLEN"), "{name} before call {call}");
+            let roots = desk.model()[Library].roots.iter();
+            let whys: Vec<_> = roots.flat_map(|(_, it)| it.holds.profiles.values().filter_map(|it| it.unread.as_ref()).chain(it.holds.own.values().filter_map(|it| it.unread.as_ref()))).collect();
+            assert!(!whys.iter().any(|why| why.told().contains("too large")), "{name} before call {call}: {whys:?}");
+            refused += whys.len();
+        }
+    }
+    assert!(refused > 4, "{refused}");
 }
 
 /// What a harness has is one thing, however many ways lead there, and Deckhand moves only what it finds without a link.

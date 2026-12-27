@@ -284,15 +284,11 @@ impl Drive for Disk {
 
     fn read_whole(&mut self, path: &Path, most: usize, over: Over) -> Result<Whole, ReadError> {
         let tree = self.looks()?;
-        let (real, node) = tree.open_file(path, true)?;
-        let text = tree.text(node);
-        let cut = text.len() > most;
-        let bytes = match over {
-            Over::Refuse if cut => return Err(ReadError::TooLarge),
-            Over::Tail => &text[text.len().saturating_sub(most)..],
-            _ => &text[..text.len().min(most)],
-        };
-        Ok(Whole { bytes: bytes.into(), cut, is: tree.thing(node, &real), real })
+        tree.whole(tree.open_file(path, true)?, most, over)
+    }
+    fn read_to_remember(&mut self, path: &Path, within: Option<&Path>, most: usize) -> Result<Whole, ReadError> {
+        let tree = self.looks()?;
+        tree.whole(tree.open_to_remember(path, within)?, most, Over::Refuse)
     }
     fn chat(&mut self, path: &Path, root: &Path) -> Result<File, ReadError> {
         let (path, node) = self.looks()?.open_chat(path, root)?;
@@ -330,8 +326,7 @@ impl Drive for Disk {
     }
 
     fn is_secret(&self, path: &Path) -> bool {
-        let credentials = &self.tree.borrow().credentials;
-        credentials.is_credential(path) || credentials.is_secret_place(path)
+        self.tree.borrow().credentials.is_secret(path)
     }
     fn class(&self, path: &Path) -> SignIn {
         self.tree.borrow().credentials.class(path)

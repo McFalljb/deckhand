@@ -74,7 +74,9 @@ fn holds(raw: &str, of: Of) -> bool {
             Ok(left) => {
                 assert_eq!((left.text(*field), left.body()), (Ok(None), head.body()), "without {}\n{raw}\n=>\n{without}", field.0[0]);
                 for other in fields(of).iter().filter(|other| *other != field) {
-                    assert_eq!(read(&left, *other), read(&head, *other), "without {} another {}\n{raw}\n=>\n{without}", field.0[0], other.0[0]);
+                    // (a list that has a line behind it now that says nothing is none any more: that line stood behind the field that is gone)
+                    let is_none_now = left.has_stray_after(*other) && !head.has_stray_after(*other) && left.list(*other).is_err() && left.text(*other) == head.text(*other);
+                    assert!(is_none_now || read(&left, *other) == read(&head, *other), "without {} another {}\n{raw}\n=>\n{without}", field.0[0], other.0[0]);
                 }
             }
         }
@@ -151,6 +153,7 @@ fn what_v1s_parsers_were_tested_with_is_read_and_kept() {
         "---\nname: a\n\n\nmode: read-only\nprojects: [/w/a]\n---\nBody",
         "---\nmode: read-only\n# why\n---\nBody",
         "---\nmode: read-only\n\"skills\": [a]\n---\nBody",
+        "---\nname: |\n  a\ndescription:\n  - b\n  # why\n  - c\n---\nBody",
     ];
     for raw in good {
         assert!(holds(raw, Of::Skill), "{raw:?}");
@@ -282,6 +285,19 @@ fn a_head_that_cant_be_read_gives_less() {
         let it = SkillSays::read(&format!("---\nname: a\n{head}---\n"), &home());
         assert!(it.scope.is_err(), "{head}: {it:?}");
     }
+    // A line that says nothing can be the one that narrows it, wherever it is.
+    let half = ["\"mode: read-only\n", "mode\": read-only\n", "'mode\": read-only\n", "mode read-only\n", "my key: x\n"];
+    for head in half.into_iter().flat_map(|line| [line.into(), format!("name: a\n{line}"), format!("{line}name: a\n")]) {
+        let it = ProfileSays::read(&format!("---\n{head}---\n"), "painter", &home());
+        assert!(it.scope.is_err() && it.problems.len() == 1, "{head}: {it:?}");
+    }
+    for line in ["\"scope_projects: /w/a\n", "scope_projects\": /w/a\n", "scope_projects /w/a\n"] {
+        let it = SkillSays::read(&format!("---\nname: a\n{line}---\n"), &home());
+        assert!(it.scope.is_err(), "{line}: {it:?}");
+    }
+    for line in ["\"locked: true\n", "locked\": true\n", "'locked\" : \"true\n"] {
+        assert!(SkillSays::read(&format!("---\nname: a\n{line}---\n"), &home()).locked, "{line}");
+    }
     assert_eq!(SkillSays::read("---\nname: a\nstatus: ready\n---\n", &home()).status, SkillStatus::Draft, "a status that nobody knows");
     assert_eq!(harness_named(" AGY "), Some(harness("antigravity")));
 }
@@ -301,6 +317,8 @@ fn a_list_of_which_something_cant_be_read_is_none() {
         ":\n- bash: true\n",
         ":\n- [write, bash]\n",
         ":\n- \"bash\n",
+        ":\n- \"bash # x\n",
+        ": \"write\"#, bash\n",
         ": - bash\n",
         ": -bash\n",
         ": [write, bash\n",
@@ -341,28 +359,33 @@ fn a_lock_is_read_from_its_own_field() {
     }
 }
 
-/// Lines as people write them.
+fn a_stray() -> impl Strategy<Value = String> {
+    prop::sample::select(vec!["HUSH", "\"mode: HUSH", "mode\": HUSH", "my HUSH: a"]).prop_map(Into::into)
+}
+/// Lines as people write them. Each comment says `HUSH`, but for one that can come behind a text and be a part of it.
 fn a_line() -> impl Strategy<Value = String> {
     let key = prop::sample::select(vec!["name", "Description", "mode", "tools", "\"skills\"", "mcp_servers", "status", "scope_projects", "hooks", "x-mine", "version"]);
     let value = prop::sample::select(vec![
         "",
         " a",
-        " a # why",
-        " \"a # b\" # why",
+        " a # HUSH",
+        " \"a # b\" # HUSH",
+        " \"a\", 'b # c' # HUSH",
+        " \"a\", for all # HUSH",
         " 'it''s'",
-        " [a, 'b, c'] # why",
+        " [a, 'b, c'] # HUSH",
         " []",
         " a, b",
         " |-\n  text\n\n  # still text",
         " >\n  folded\n  text",
-        "\n  - one\n  # between\n  - two",
+        "\n  - one # HUSH\n  # HUSH\n  - two",
         "\n- one\n- two",
-        "\n  goes: on\n  deep: er",
-        " # only why",
+        "\n  goes: on # HUSH\n  deep: er",
+        " # HUSH",
     ]);
     prop_oneof![
         6 => (key, value).prop_map(|(key, value)| format!("{key}:{value}")),
-        1 => Just("# a comment: with a colon".into()),
+        1 => Just("# HUSH: with a colon".into()),
         1 => Just("  # further in".into()),
         1 => Just(String::new()),
     ]
@@ -377,6 +400,33 @@ proptest! {
         // (the same as a profile's, if it isn't a line across the page there)
         if Head::read(&raw, Of::Profile).is_ok_and(|head| head.body().len() < raw.len()) {
             prop_assert!(holds(&raw, Of::Profile));
+        }
+    }
+    /// **What is told is the file without anything that nobody reads:** no comment is in it, nor in what any field says, and no line that says nothing.
+    #[test]
+    fn a_head_that_is_told_says_the_same_and_no_comment(lines in prop::collection::vec(prop_oneof![7 => a_line(), 1 => a_stray()], 0..7), crlf: bool) {
+        let raw = format!("---\n{}---\nBody", lines.iter().map(|it| format!("{it}\n")).collect::<String>());
+        let raw = if crlf { raw.replace('\n', "\r\n") } else { raw };
+        for of in [Of::Skill, Of::Profile] {
+            // (a profile that begins with an empty line has no head)
+            let Some(head) = Head::read(&raw, of).ok().filter(|head| head.body().len() < raw.len()) else { continue };
+            for (field, value) in fields(of).iter().flat_map(|field| values().into_iter().map(move |value| (*field, value))) {
+                let told = head.retold(field, &value);
+                prop_assert!(!told.contains("HUSH"), "{raw}\n=>\n{told}");
+                let next = Head::read(&told, of).unwrap();
+                prop_assert_eq!(next.body(), head.body());
+                if head.text(field).is_ok_and(|text| text.is_some()) {
+                    prop_assert!(says(&next, field, &value), "{} isn't {value:?} in\n{told}", field.0[0]);
+                }
+                for other in fields(of).iter().filter(|other| **other != field) {
+                    prop_assert!(!read(&head, *other).contains("HUSH"), "{} has a comment in it\n{raw}", other.0[0]);
+                    // (a list with such a line behind it is none, since that can be a part of it)
+                    prop_assert_eq!(next.text(*other), head.text(*other), "{}\n{}\n=>\n{}", other.0[0], &raw, &told);
+                    if !head.has_stray_after(*other) {
+                        prop_assert_eq!(next.list(*other), head.list(*other), "{}\n{}\n=>\n{}", other.0[0], &raw, &told);
+                    }
+                }
+            }
         }
     }
 }

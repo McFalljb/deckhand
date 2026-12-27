@@ -20,6 +20,7 @@ use std::{
 use deckhand_files::{read::Stamp, save::Why, tree::is_unfinished};
 use deckhand_protocol::{
     command::files::{DiskHas, OnDisk},
+    error::Refusal,
     text::Sha256,
 };
 use proptest::{
@@ -105,6 +106,8 @@ enum Other {
 enum Act {
     Nothing,
     Read(PathBuf, usize, Over),
+    /// `Some(true)`: right in the folder that its path names. `Some(false)`: in another one.
+    Remember(PathBuf, Option<bool>, usize),
     /// `None`: as if nothing were there. `Some(true)`: of what is there.
     Save(PathBuf, Vec<u8>, Option<bool>),
     At(PathBuf, Last),
@@ -225,6 +228,7 @@ fn does((one, two): &(OsString, OsString), is_made_up: bool) -> impl Strategy<Va
     let act = prop_oneof![
         1 => Just(Act::Nothing),
         2 => (place(), 0..6_usize, over).prop_map(|(at, most, over)| Act::Read(at, most, over)),
+        1 => (place(), option::of(prop::bool::weighted(0.8)), 0..6_usize).prop_map(|(at, within, most)| Act::Remember(at, within, most)),
         2 => (place(), text(), option::of(any::<bool>())).prop_map(|(at, text, of)| Act::Save(at, text, of)),
         2 => (place(), select(vec![Last::Itself, Last::Followed])).prop_map(|(at, last)| Act::At(at, last)),
         2 => (prop_oneof![Just(PathBuf::from("/w")), Just(PathBuf::from("/home/ada")), place()], 0..9_usize, 0..4_usize).prop_map(|(at, most, deep)| Act::List(at, most, deep)),
@@ -397,6 +401,13 @@ impl<'a> Side<'a> {
         }
     }
 
+    fn read(&mut self, read: Result<Read, Refusal>) -> Said {
+        match read {
+            Ok(read) => Said::done(format!("{:?} {} {}", read.bytes, read.cut, self.item(&read.is)), &[]),
+            Err(why) => Said::only(format!("no: {why}")),
+        }
+    }
+
     /// Looks at something, and at all that is in it, to do something with it later.
     fn looks(&mut self, at: &Path) -> String {
         let Some(place) = place_in(&self.root, at) else { return "no place".into() };
@@ -448,10 +459,15 @@ impl<'a> Side<'a> {
         let named = self.named(act);
         Some(match act {
             Act::Nothing => return None,
-            Act::Read(at, most, over) => match files.read(&place(at)?, *most, *over) {
-                Ok(read) => Said::done(format!("{:?} {} {}", read.bytes, read.cut, self.item(&read.is)), &[]),
-                Err(why) => Said::only(format!("no: {why}")),
-            },
+            Act::Read(at, most, over) => {
+                let read = files.read(&place(at)?, *most, *over);
+                self.read(read)
+            }
+            Act::Remember(at, within, most) => {
+                let within = within.map(|is_its_own| if is_its_own { at.parent().unwrap() } else { Path::new("/w/other") });
+                let read = files.read_to_remember(&place(at)?, within.and_then(place).as_ref(), *most);
+                self.read(read)
+            }
             Act::Save(at, text, _) => {
                 let to = place(at)?;
                 match files.save(&Save { to: to.clone(), text: text.as_slice().into(), instead_of: instead_of.clone(), within: None }) {

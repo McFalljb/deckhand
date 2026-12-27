@@ -120,7 +120,7 @@ impl Domain for Jobs {
 ```
 `Outside` is all that a worker has of the world. What it lacks for you, you add there, so that the made-up world can be it.
 
-**Files and folders** are `outside.files()`: ten acts, each a thing that somebody wants done (`engine/io/files.rs` has the table). You look, decide, and name what you mean:
+**Files and folders** are `outside.files()`: thirteen acts, each a thing that somebody wants done (`engine/io/files.rs` has the table). You look, decide, and name what you mean:
 ```rust
 let files = outside.files();
 let Found { real, is: Some(is) } = files.at(&self.what, Last::Itself)? else { return Err(…) };

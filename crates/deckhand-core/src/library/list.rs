@@ -10,7 +10,7 @@ use deckhand_files::secrets;
 use deckhand_protocol::{
     activity::NonEmpty,
     authority::{Is, Target},
-    caller::{AgentRole, Caller},
+    caller::Caller,
     command::{
         CommandArgs,
         library::{
@@ -19,9 +19,9 @@ use deckhand_protocol::{
         },
     },
     error::{ErrorCode, Refusal},
-    id::{ProjectId, SkillId},
+    id::{AgentId, ProjectId, SkillId},
     number::Count,
-    policy::{Control, Reach},
+    policy::{AgentRights, Reach},
     text::{HarnessId, Line, Sha256, Text, Wall},
     view::LibraryView,
     which::{OrAll, TheseHarnesses},
@@ -64,15 +64,14 @@ struct Reader<'a> {
     project: Option<ProjectId>,
 }
 
-/// Atlas looks after all that is the user's, if they let it. One of another machine is a guest here.
-fn looks_after_all(model: &Model, who: &Caller) -> bool {
-    let Caller::Agent { agent, role: AgentRole::Atlas } = who else { return false };
-    agent.machine.is_none() && policy::rights_of(model, agent).is_some_and(|its| its.control() == Control::Deckhand && its.reach() >= Reach::AllLocal)
+/// What an agent of this machine may. One of another machine is a guest here.
+fn rights_here<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a AgentRights> {
+    policy::rights_of(model, agent).filter(|_| agent.machine.is_none())
 }
-/// The project that somebody looks at if they say none.
+/// The project that somebody looks at if they say none. An agent has its own, if it gets there.
 pub fn project_shown(model: &Model, who: &Caller) -> Option<ProjectId> {
     match who {
-        Caller::Agent { agent, .. } => policy::origin(model, agent)?.project,
+        Caller::Agent { agent, .. } => rights_here(model, agent).filter(|its| memory::gets_to_its_project(its)).and_then(|_| policy::origin(model, agent)?.project),
         _ if who.is_user() => workspace::selected(model, who),
         _ => None,
     }
@@ -85,7 +84,8 @@ impl<'a> Reader<'a> {
         let theirs = match who {
             Caller::UserHere {} | Caller::Core {} => Some(Theirs::All),
             Caller::UserInBrowser { .. } | Caller::UserElsewhere { .. } => Some(Theirs::Known),
-            _ => looks_after_all(model, who).then_some(Theirs::All),
+            Caller::Agent { agent, .. } => rights_here(model, agent).is_some_and(memory::looks_after_all).then_some(Theirs::All),
+            _ => None,
         };
         if let Some(theirs) = theirs {
             return Ok(Self { see, theirs, account: None, project: project.or(own) });
@@ -121,7 +121,11 @@ impl<'a> Reader<'a> {
     fn finds_drafts(&self) -> bool {
         self.see.who.is_user() || matches!(self.see.who, Caller::Script {} | Caller::Core {})
     }
-    /// The text of a file, for them: **its head names no folder that they aren't told of.** `field`: the one that says where it is offered.
+    /// The text of a file, for them: **its head names no folder that they aren't told of,** and to whoever is elsewhere each as a command names
+    /// it ([`Scope::told`]). `field`: the one that says where it is offered.
+    ///
+    /// **Such a text is not the file.** It has other names for folders in it, and no comments in its head. So whoever writes a whole file that came
+    /// back from somebody who was told one (`AgentProfileSet`) takes only what they changed over into the file that is there, or refuses.
     fn text<T>(&self, file: &File<T>, scope: Result<&Scope, &String>, of: Of, field: Field) -> Arc<str> {
         let Some(names) = scope.ok().and_then(|scope| scope.names_told(&self.see, self.only())) else { return file.text.clone() };
         let names = if of == Of::Skill { Value::Names(names) } else { Value::List(names) };
@@ -180,9 +184,9 @@ impl<'a> Skill<'a> {
         self.status() == SkillStatus::Active && native.kind == NativeKind::Skill && native.name == self.name && native.harnesses().any(|it| self.is_for(it))
     }
 }
-/// **An agent finds no draft:** whoever is to have one names it. `asks`: what they name.
+/// **An agent finds no draft,** whatever it may: whoever is to have one names it. `asks`: what they name.
 fn skills<'a>(reader: &Reader<'a>, asks: &Asked<'_>) -> Vec<Skill<'a>> {
-    let is_found = |it: &Skill<'_>| it.status() != SkillStatus::Draft || reader.finds_drafts() || asks.skill == Some(&it.id) || asks.drafts && reader.only().is_none();
+    let is_found = |it: &Skill<'_>| it.status() != SkillStatus::Draft || reader.finds_drafts() || asks.skill == Some(&it.id);
     let all = reader.holds(&Root::Skills).into_iter().flat_map(|holds| &holds.skills);
     let skill = |(name, known): (&'a String, &'a Known<head::SkillSays>)| Some(Skill { id: name.parse().ok()?, name, file: known.file.as_deref(), unread: known.unread.is_some() });
     all.filter_map(skill).filter(|it| reader.has(it.scope()) && is_found(it)).collect()
@@ -451,8 +455,6 @@ struct Asked<'a> {
     /// These two are told with their texts.
     skill: Option<&'a SkillId>,
     role: Option<&'a Line>,
-    /// Drafts, all of them: that only whoever looks after all can.
-    drafts: bool,
 }
 struct Lists {
     skills: Vec<SkillRow>,
@@ -565,7 +567,7 @@ impl List for SkillList {
         self.project
     }
     fn told(&self, reader: &Reader<'_>) -> Result<SkillListReply, Refusal> {
-        let mut all = lists(reader, &Asked { skill: self.edit.as_ref(), drafts: self.status == Some(SkillStatus::Draft), ..Asked::default() });
+        let mut all = lists(reader, &Asked { skill: self.edit.as_ref(), ..Asked::default() });
         let problem = late(&all);
         if let Some(skill) = &self.edit {
             all.skills.retain(|it| it.skill == *skill);

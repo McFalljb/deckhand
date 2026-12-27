@@ -41,11 +41,24 @@ pub enum Of<'a> {
     Copy,
     /// Anyone's, a project's or an agent's: refused if it is a credential.
     Anyone(&'a Credentials),
+    /// Anyone's, whose text is remembered or shown to others: refused if it is a secret of any kind ([`Credentials::is_secret`]), or if it
+    /// isn't right in `within`, a folder as [`real_path`] says it.
+    Remembered { within: Option<&'a Path>, credentials: &'a Credentials },
     /// A chat, which is in an agent's folder where [`Of::Anyone`] sees nothing: refused if it is a sign-in under another
     /// name, or if it isn't below `root`, the folder of that agent's chats as [`real_path`] says it.
     Chat { root: &'a Path, credentials: &'a Credentials },
     /// The sign-in file itself, for the code that has to use it.
     SignIn,
+}
+impl Of<'_> {
+    /// Whether what has this name is refused for that alone.
+    fn refuses(self, path: &Path) -> bool {
+        match self {
+            Self::Anyone(credentials) => credentials.is_credential(path),
+            Self::Remembered { credentials, .. } => credentials.is_secret(path),
+            _ => false,
+        }
+    }
 }
 
 /// Whether a symbolic link at the path's end is followed.
@@ -157,9 +170,7 @@ pub struct Contents {
 
 /// Opens the file at `path` to read it. It never waits, not for a pipe either.
 pub fn open(path: &Path, links: Links, of: Of) -> Result<Opened, ReadError> {
-    if let Of::Anyone(credentials) = of
-        && credentials.is_credential(path)
-    {
+    if of.refuses(path) {
         return Err(ReadError::Credential);
     }
     open_at(CWD, path.as_os_str(), links, of)
@@ -195,13 +206,14 @@ fn open_at(dir: BorrowedFd, path: &OsStr, links: Links, of: Of) -> Result<Opened
     match of {
         Of::Deckhand | Of::Copy if about.uid() != rustix::process::geteuid().as_raw() => return Err(ReadError::NotOurs),
         Of::Copy if about.nlink() > 1 => return Err(ReadError::HardLinked),
-        Of::Anyone(credentials) | Of::Chat { credentials, .. } if credentials.is_sign_in((&about).into()) => return Err(ReadError::Credential),
+        Of::Anyone(credentials) | Of::Remembered { credentials, .. } | Of::Chat { credentials, .. } if credentials.is_sign_in((&about).into()) => return Err(ReadError::Credential),
         _ => {}
     }
     // (where the open file is can't be told once it is deleted: then there is no such file)
     let real = real_path(file.as_fd())?;
     match of {
-        Of::Anyone(credentials) if credentials.is_credential(&real) => return Err(ReadError::Credential),
+        _ if of.refuses(&real) => return Err(ReadError::Credential),
+        Of::Remembered { within: Some(within), .. } if real.parent() != Some(within) => return Err(ReadError::Elsewhere),
         Of::Chat { root, .. } if !real.starts_with(root) => return Err(ReadError::Elsewhere),
         _ => {}
     }

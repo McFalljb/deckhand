@@ -48,9 +48,6 @@ pub fn problems(raw: &str, home: &Place) -> Vec<String> {
             return all;
         }
     };
-    if let Some(stray) = head.stray() {
-        all.push(format!("This line of its head says nothing: {}", stray.trim()));
-    }
     match head.text(Field::NAME) {
         Ok(Some(name)) if head::is_name(&name) => {}
         Ok(_) => all.push("Its `name` has to be of a-z, 0-9, _ and -, at most 64 of them, and begin with one of the first two.".into()),

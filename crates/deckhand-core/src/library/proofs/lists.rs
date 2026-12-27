@@ -146,6 +146,15 @@ fn the_text_of_a_profile_names_no_folder_that_its_reader_isnt_told_of() {
     assert_eq!(whole(&mut desk, &mut agent), head(" [/w/mono/site]", "", ""));
     let mut window = desk.window();
     assert_eq!(whole(&mut desk, &mut window), raw, "the user has their file");
+    // Nor does anything else in the reply, if a value only begins like one with quotes.
+    let raw = "---\nname: 'Carrier', too # /w/other\ndescription: \"Porter\", for all # /w/other\nmodel:\n  acme/one # /w/other\nprojects: [/w/mono/site, /w/other]\ntools: \"read\", \"search\" # /w/other\n---\nCarry.\n";
+    files(&desk).put(profile_file("carrier"), raw);
+    let reply = asks(&mut desk, &mut agent, AgentProfileList { edit: Some(line("carrier")) }).unwrap();
+    let fields = &reply.profiles[0].fields;
+    assert_eq!((fields.description.clone(), fields.model.clone()), (Some(line("\"Porter\", for all")), Some(line("acme/one"))));
+    assert!(matches!(&fields.tools, Some(OrAll::This(it)) if it.tools.as_slice() == [line("read"), line("search")]));
+    let all = serde_json::to_string(&reply).unwrap();
+    assert!(!all.contains(OTHER), "{all}");
 }
 
 /// Whose it is decides what each kind of caller has, as `memory::Sees` says it of skills.
@@ -174,7 +183,13 @@ fn each_caller_has_what_the_memory_would_let_them_see() {
         let named = asks(desk, &mut who, list(None, Some(site), None)).map(|it| it.skills.len()).map_err(|why| why.code());
         (has, is_unknown, named, roles(&profiles_of(desk, &mut who)).contains(&"painter"))
     };
-    let (window, browser, script) = (desk.window(), desk.browser(), desk.program(testing::for_script()));
+    let (window, mut browser, script) = (desk.window(), desk.browser(), desk.program(testing::for_script()));
+    // (it hears of every folder that this one names, and of none where it is)
+    let half = asks(&mut desk, &mut browser, list(None, None, Some("half"))).unwrap();
+    let half = half.skills[0].text.as_ref().unwrap().as_str().to_string();
+    let caller = desk.caller(&browser).unwrap();
+    let found = for_search(desk.model(), &caller).into_iter().find(|it| it.skill.to_string() == "half").unwrap();
+    assert!(half.contains("scope_projects: ") && !half.contains("/w/") && *found.text == *half, "{half}");
     let all = "all broken for-codex gone half site";
     assert_eq!(has(&mut desk, window), (all.into(), true, Ok(6), true));
     assert_eq!(has(&mut desk, browser), ("all for-codex half site".into(), false, Ok(4), true), "nobody can say whose the others are");
@@ -183,6 +198,11 @@ fn each_caller_has_what_the_memory_would_let_them_see() {
     for (n, reach, want) in [(1, None, all), (2, Some(Reach::SameProject), "all")] {
         let agent = an_agent(&mut desk, n, None, &Is { role: AgentRole::Atlas, reach, ..PI });
         assert_eq!(has(&mut desk, agent).0, want, "{reach:?}");
+    }
+    // An agent that the user keeps to its own session has nothing of its project's.
+    for (n, reach, want) in [(3, Reach::OwnSession, ("all".into(), false, Err(ErrorCode::UserOnly), false)), (4, Reach::SameProject, ("all half site".into(), false, Ok(3), true))] {
+        let agent = an_agent(&mut desk, n, Some(site), &Is { reach: Some(reach), ..PI });
+        assert_eq!(has(&mut desk, agent), want, "{reach:?}");
     }
 }
 
@@ -204,9 +224,7 @@ fn an_agent_finds_no_draft_and_can_ask_for_one() {
         let caller = desk.caller(&agent).unwrap();
         assert_eq!(for_search(desk.model(), &caller).len(), 1);
         assert_eq!(library(&crate::views::See { model: desk.model(), who: &caller, client: None }).unwrap().skills.len(), 1);
-        // (who looks after all can ask for all of them)
-        let drafts = asks(&mut desk, &mut agent, list(Some(SkillStatus::Draft), None, None)).unwrap();
-        assert_eq!(drafts.skills.len(), usize::from(is.role == AgentRole::Atlas));
+        assert_eq!(names(&asks(&mut desk, &mut agent, list(Some(SkillStatus::Draft), None, None)).unwrap()), [""; 0], "whoever looks after all has to name one, too");
         let named = asks(&mut desk, &mut agent, list(None, None, Some("idea"))).unwrap();
         assert!(named.skills[0].status == SkillStatus::Draft && named.skills[0].text.is_some());
     }

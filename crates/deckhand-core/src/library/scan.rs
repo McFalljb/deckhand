@@ -27,7 +27,7 @@ use crate::{
         Cx, Now, Outcome, Step, Unasked, UnitNo,
         io::{
             Effect, Outside, Pool, Work,
-            files::{self, Files, Inside, Kind, Last, Listed, Over, Reach},
+            files::{self, Files, Inside, Kind, Last, Listed, Reach},
         },
         on,
     },
@@ -341,16 +341,13 @@ fn list(files: &mut dyn Files, folder: &Place) -> Result<Option<Listed>, Refusal
     }
     files.list(folder, &Reach { entries: ENTRIES_MAX, depth: 0, enters: &|_| false }).map(Some)
 }
-fn is_a_link(at: &Place) -> Refusal {
-    Refusal::new(ErrorCode::NotReadable, format!("{} is a link, and no skill or profile is read through one.", at.name()))
-}
 /// The `SKILL.md` in this folder, and what is beside it. `None`: there is none. `real`: where the folder was found, if nothing is read through
 /// a link.
 fn a_skill(files: &mut dyn Files, folder: &Place, real: Option<&Place>) -> Result<Option<(Text, Beside)>, Refusal> {
     const NAME: &str = "SKILL.md";
     let all = files.list(folder, &Reach { entries: BESIDE_MAX, depth: BESIDE_DEEP, enters: &|way| way.text() != Some(".git") })?;
     if real.is_some_and(|real| all.item.at != *real) {
-        return Err(is_a_link(folder));
+        return Err(Refusal::new(ErrorCode::NotReadable, format!("{} is a link, and no skill is read through one.", folder.name())));
     }
     let at = all.item.at.inside(NAME).expect("a name in it");
     if files.at(&at, Last::Itself)?.is.is_none() {
@@ -363,25 +360,10 @@ fn a_skill(files: &mut dyn Files, folder: &Place, real: Option<&Place>) -> Resul
     }
     Ok(Some((a_text(files, &at, real)?, beside)))
 }
-/// `within`: the real folder that it has to be in, if nothing is read through a link. **What a link leads to can be anything,** so that is
-/// asked before the first byte is read, and once more of what was read: somebody can have put a link there in between.
+/// `within`: the real folder that it has to be in, if nothing is read through a link. **What a link leads to can be anything,** and somebody can
+/// put one there at any moment, so the open file is asked, before its first byte is read.
 fn a_text(files: &mut dyn Files, at: &Place, within: Option<&Place>) -> Result<Text, Refusal> {
-    let is_elsewhere = |real: &Place| within.is_some_and(|within| real.folder().as_ref() != Some(within));
-    let secret = || Refusal::new(ErrorCode::CredentialsFile, format!("{} can hold a key or a password.", at.name()));
-    let found = files.at(at, if within.is_some() { Last::Itself } else { Last::Followed })?;
-    if within.is_some() && found.is.as_ref().is_some_and(|is| is.kind == Kind::Link) || is_elsewhere(&found.real) {
-        return Err(is_a_link(at));
-    }
-    if files.is_secret(at) || files.is_secret(&found.real) {
-        return Err(secret());
-    }
-    let read = files.read(at, BYTES_MAX, Over::Refuse)?;
-    if is_elsewhere(&read.is.at) {
-        return Err(is_a_link(at));
-    }
-    if files.is_secret(&read.is.at) {
-        return Err(secret());
-    }
+    let read = files.read_to_remember(at, within, BYTES_MAX)?;
     let hash = Sha256(sha2::Sha256::digest(&read.bytes).into());
     let text = String::from_utf8(read.bytes).map_err(|_| Refusal::new(ErrorCode::NotReadable, format!("{} is no text.", at.name())))?;
     Ok(Text { at: read.is.at, text: text.into(), hash })

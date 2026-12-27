@@ -287,6 +287,11 @@ impl Credentials {
             || self.user.iter().filter_map(|home| under(&whole, home)).any(|rel| SECRET_PLACES.iter().any(|place| is_in_or_at(rel, place)))
     }
 
+    /// Whether nobody remembers what a file at `path` says, or shows it to somebody else: a sign-in, a key or another secret, by its name.
+    pub fn is_secret(&self, path: &Path) -> bool {
+        self.is_credential(path) || self.is_secret_place(path)
+    }
+
     /// Whether what a file says is only for whoever sits here, and kept nowhere else, such as in a crash journal: by its name, or as
     /// it is beside Deckhand's own keys. Its name can be told: a project's `.env` is one.
     pub fn is_private(&self, path: &Path) -> bool {

@@ -103,27 +103,29 @@ impl Scope {
             let is_bad = |name: &String| name.is_empty() || name.contains(|c: char| c.is_control() || "[]{}".contains(c));
             if names.iter().any(is_bad) || line.starts_with('-') { Err(format!("`{}` has to be names with commas between them", field.0[0])) } else { Ok(names) }
         });
-        Self::of(folders?, harnesses?, models?, home)
+        Self::of(head, folders?, harnesses?, models?, home)
     }
     pub fn of_a_profile(head: &Head<'_>, home: &Place) -> Result<Self, String> {
         let [folders, harnesses] = [Field::FOLDERS, Field::HARNESSES].map(|field| match head.list(field)? {
             Some(none) if none.is_empty() => Err(format!("`{}` names nothing that can be read", field.0[0])),
             all => Ok(all.unwrap_or_default()),
         });
-        Self::of(folders?, harnesses?, vec![], home)
+        Self::of(head, folders?, harnesses?, vec![], home)
     }
-    fn of(folders: Vec<String>, harnesses: Vec<String>, models: Vec<String>, home: &Place) -> Result<Self, String> {
+    fn of(head: &Head<'_>, folders: Vec<String>, harnesses: Vec<String>, models: Vec<String>, home: &Place) -> Result<Self, String> {
         let folder = |written: String| {
             let at = written.strip_prefix("~/").map_or_else(|| Place::new(&written).ok(), |inside| home.inside(inside));
             let at = at.ok_or_else(|| format!("{written} is no whole path of a folder"))?;
             Ok::<_, String>(Named { written, at, stands: None })
         };
         let model = |name: String| if plain(&name).is_empty() { Err(format!("{name} is no model")) } else { Line::new(name).map_err(|why| why.to_string()) };
-        Ok(Self {
+        let scope = Self {
             folders: folders.into_iter().map(folder).collect::<Result<_, _>>()?,
             harnesses: harnesses.iter().map(|name| head::harness(name).ok_or_else(|| format!("{name} is no harness"))).collect::<Result<_, _>>()?,
             models: models.into_iter().map(model).collect::<Result<_, _>>()?,
-        })
+        };
+        // (nobody can tell what such a line was to say: it can be the one that narrows it)
+        head.stray().map_or(Ok(scope), |line| Err(format!("this line says nothing: {}", line.trim())))
     }
     /// Finds out what stands for each folder.
     pub fn look(&mut self, files: &mut dyn Files, mains: &Mains) {
@@ -193,10 +195,11 @@ impl Scope {
         let places = ThesePlaces { projects: projects.try_into().ok(), folders: folders.try_into().ok() };
         places.check().is_ok().then_some(OrAll::This(places))
     }
-    /// The folders as a file would name them for this reader. `None`: they may hear of all that it names.
+    /// The folders as a file would name them for this reader. `None`: as it names them itself.
     pub fn names_told(&self, see: &See<'_>, only: Option<&For>) -> Option<Vec<String>> {
         let told = self.folders_told(only);
-        (told.len() < self.folders.len()).then(|| told.iter().map(|it| if see.is_elsewhere() { see.named(&it.at) } else { it.written.clone() }).collect())
+        let is_as_written = told.len() == self.folders.len() && (told.is_empty() || !see.is_elsewhere());
+        (!is_as_written).then(|| told.iter().map(|it| if see.is_elsewhere() { it.file(see).into_string() } else { it.written.clone() }).collect())
     }
     /// Whose it is, for a search. `only`: as in [`told`](Self::told).
     pub fn owners(&self, only: Option<&For>) -> Vec<Owner> {
@@ -216,14 +219,17 @@ impl Scope {
             match it.project(see.model) {
                 Some(project) if projects.contains(&project) => {}
                 Some(project) => projects.push(project),
-                None if see.is_elsewhere() => folders.push(see.file_of(&it.at).unwrap_or_else(|| stands_for(&it.at))),
-                None => folders.push(it.at.told().into()),
+                None => folders.push(it.file(see)),
             }
         }
         (projects, folders, (self.folders.len() - told.len()) as u32)
     }
 }
 impl Named {
+    /// As this reader is told of it, wherever that is: in a command's answer or in the text of the file.
+    fn file(&self, see: &See<'_>) -> FileArg {
+        see.file_of(&self.at).unwrap_or_else(|| stands_for(&self.at))
+    }
     /// Whether somebody who works at this place works in it.
     fn has(&self, place: &Place) -> bool {
         let Some(own) = &self.stands else { return false };

@@ -109,16 +109,16 @@ impl<'a> Head<'a> {
             Split::None if of == Of::Profile => return Ok(Self { raw, block: None }),
             Split::None => return Err("It has no head. It has to begin with a line `---`, and its name and description after that."),
             Split::Unclosed { .. } => return Err("Its head never ends. A line `---` has to come after it."),
-            // (comments alone are a head that says nothing)
-            Split::Closed { front, .. } if of == Of::Profile && !frontmatter::has_key(front) && !front.lines().all(is_comment) => {
-                return Err("There is no `key: value` in its head.");
-            }
             Split::Closed { header, front, body } => (header, front, body),
         };
         let fence = header.strip_suffix('\n').unwrap_or(header).rfind('\n').map_or(0, |at| at + 1);
         let lines = front.split_inclusive('\n').collect();
         let mut block = Block { before: &header[..fence - front.len()], lines, plain: frontmatter::lines(front), entries: vec![], strays: vec![], fence: &header[fence..], body };
         block.finds_entries();
+        // (comments alone are a head that says nothing)
+        if of == Of::Profile && block.entries.is_empty() && !block.strays.is_empty() {
+            return Err("There is no `key: value` in its head.");
+        }
         Ok(Self { raw, block: Some(block) })
     }
     /// What comes after the head.
@@ -205,15 +205,15 @@ impl<'a> Head<'a> {
                 at += 1;
                 continue;
             };
-            let is_text = value.as_ref().is_some_and(|value| value.is_block());
+            // (behind a text of several lines, one with spaces before it would be a part of that: of the new one, or of what is before this if it goes)
+            let to_margin = value.as_ref().is_none_or(|value| value.is_block());
             let kept: Vec<_> = block.comments_in(entry).map(|at| block.lines[at]).collect();
-            // (behind a text of several lines, one with spaces before it would be a part of that)
-            kept.iter().filter(|_| is_text).for_each(|comment| out.push_str(comment.trim_start_matches([' ', '\t'])));
+            kept.iter().filter(|_| to_margin).for_each(|comment| out.push_str(comment.trim_start_matches([' ', '\t'])));
             if let Some(value) = value.take() {
                 let (key, _) = block.plain[at].split_once(':').expect("an entry has one");
                 writes(&mut out, key, comment(block.value(entry)), end(block.lines[at]), value);
             }
-            kept.iter().filter(|_| !is_text).for_each(|comment| out.push_str(comment));
+            kept.iter().filter(|_| !to_margin).for_each(|comment| out.push_str(comment));
             at = entry.lines.end;
         }
         // (an empty line right behind the first fence would make a text of all of it: `BlankFirst::Rule`)
@@ -257,16 +257,13 @@ impl<'a> Block<'a> {
     fn finds_entries(&mut self) {
         let mut at = 0;
         while at < self.plain.len() {
-            let line = self.plain[at];
-            let key = line.split_once(':').map(|(key, _)| frontmatter::unquote(key).to_ascii_lowercase()).filter(|key| !key.is_empty());
-            let is_entry = !line.starts_with([' ', '\t', '#', '-']) && key.is_some();
-            if is_entry {
+            if let Some(key) = frontmatter::key(self.plain[at]) {
                 let end = self.end_of(at);
-                self.entries.push(Entry { key: key.expect("it has one"), lines: at..end });
+                self.entries.push(Entry { key: key.to_ascii_lowercase(), lines: at..end });
                 at = end;
                 continue;
             }
-            if !is_comment(line) {
+            if !is_comment(self.plain[at]) {
                 self.strays.push(at);
             }
             at += 1;
@@ -307,9 +304,9 @@ impl<'a> Block<'a> {
         if self.rest(entry).any(|line| line.trim_start().starts_with("- ") || line.trim() == "-") {
             return None;
         }
-        // (what goes on in the next lines, further in, is the same value)
+        // (what goes on in the next lines, further in, is the same value, and a comment behind any of them isn't)
         let first = frontmatter::unquote(self.value(entry));
-        Some(self.rest(entry).fold(first, |all, line| [all.trim(), line.trim()].join(" ").trim().into()))
+        Some(self.rest(entry).fold(first, |all, line| [all.trim(), frontmatter::without_comment(line)].join(" ").trim().into()))
     }
     /// `None`: there is something in it that is none of its items, so nobody can tell what they are.
     fn list(&self, entry: &Entry) -> Option<Vec<String>> {
@@ -343,16 +340,8 @@ fn value_at(line: &str) -> &str {
 }
 /// The comment behind a value, with the spaces before it.
 fn comment(value: &str) -> &str {
-    let is_quoted = value.starts_with(['"', '\'']);
-    let whole = frontmatter::unquote(value);
-    let begins = |at: &usize| {
-        let before = value[..*at].trim_end_matches([' ', '\t']);
-        let is_list = value.starts_with('[') && before.ends_with(']') && frontmatter::list(before) == frontmatter::list(value);
-        before.len() < *at && (!is_quoted && !value.starts_with('[') || is_list || is_quoted && before.len() > 1 && frontmatter::unquote(before) == whole)
-    };
-    let at = value.match_indices('#').map(|(at, _)| at).find(begins);
-    let at = at.or(value.starts_with('#').then_some(0)).unwrap_or(value.len());
-    &value[value[..at].trim_end_matches([' ', '\t']).len()..]
+    let value = value.trim();
+    &value[frontmatter::without_comment(value).len()..]
 }
 
 impl Value {
@@ -387,7 +376,9 @@ impl Value {
 /// Whether somebody locked this file, also if nobody can read the rest of its head. (v1: `skill_raw_frontmatter_is_locked`)
 pub fn is_locked(raw: &str) -> bool {
     let (Split::Closed { front, .. } | Split::Unclosed { front }) = frontmatter::split(raw, BlankFirst::Block) else { return false };
-    let says = |line: &str| line.trim().split_once(':').is_some_and(|(key, value)| frontmatter::unquote(key).eq_ignore_ascii_case("locked") && is_true(value));
+    // (whatever quotes there are, a pair or not: when in doubt it is locked)
+    let bare = |key: &str| key.trim().trim_matches(['"', '\'']).trim().eq_ignore_ascii_case("locked");
+    let says = |line: &str| line.split_once(':').is_some_and(|(key, value)| bare(key) && is_true(value));
     front.lines().any(says)
 }
 fn is_true(value: &str) -> bool {
@@ -476,9 +467,6 @@ impl ProfileSays {
         };
         let mut problems = vec![];
         let mut says = |why: String| problems.push(why);
-        if let Some(stray) = head.stray() {
-            says(format!("this line says nothing: {}", stray.trim()));
-        }
         let mut words = |field| head.text(field).unwrap_or_else(|why| (says(why), None).1).filter(|text| !text.trim().is_empty()).map(|text| line(&text));
         let (name, description, model) = (words(Field::NAME), words(Field::DESCRIPTION), words(Field::MODEL));
         // **One that can't be read may only read.**

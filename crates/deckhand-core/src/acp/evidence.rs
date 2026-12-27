@@ -1,7 +1,6 @@
-//! Durable accumulated tool-call evidence (kind, command, raw input digest, diff digest, and all paths named so far)
-//! across updates and restarts.
-
-use std::collections::BTreeMap;
+//! Durable accumulated tool-call evidence across updates and restarts, cleanly separating
+//! non-downgradable historical risk (accumulated paths, sticky credential/overflow flags, monotonic kind/diff risk)
+//! from current action identity tracked by a durable `action_rev`.
 
 use deckhand_files::secrets;
 use serde::{Deserialize, Serialize};
@@ -15,12 +14,14 @@ const COMMAND_FIELDS: &[&str] = &["CommandLine", "command_line", "commandLine", 
 const CWD_FIELDS: &[&str] = &["Cwd", "WorkingDirectory", "working_dir", "workingDir", "cwd"];
 const PATH_FIELDS: &[&str] =
     &["path", "filePath", "file_path", "Path", "TargetFile", "AbsolutePath", "File", "DirectoryPath", "SearchPath", "SearchDirectory", "Url", "paths", "Paths", "files", "Files"];
-const DIFF_DIGESTS_MAX: usize = 64;
 
-/// Fingerprint of the action shown to the user for an approval; if any part changes (including rawInput or diff content),
-/// the approval must be asked anew.
+/// Fingerprint of the action shown to the user for an approval; includes durable `action_rev`
+/// so `A -> B -> A` produces distinct revisions and invalidates prior approvals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionFingerprint {
+    /// Durable action revision (`>= 1` for newly created records; `0` indicates a legacy unverified record).
+    #[serde(default)]
+    pub action_rev: u64,
     pub kind: Option<String>,
     pub title: Option<String>,
     pub command: Option<String>,
@@ -34,11 +35,32 @@ pub struct ActionFingerprint {
     pub diff_digest: Option<String>,
 }
 
+/// Approval-relevant identity snapshot (everything except `action_rev` itself) used to detect
+/// whether a `tool_call`, `tool_call_update`, or `request_permission.toolCall` changed action identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IdentitySnapshot {
+    effective_kind: Option<String>,
+    title: Option<String>,
+    command: Option<String>,
+    command_cwd: Option<String>,
+    paths: Vec<String>,
+    paths_complete: bool,
+    has_diff: bool,
+    saw_credential_path: bool,
+    raw_input_supplied: bool,
+    raw_input_digest: Option<String>,
+    latest_diff_digest: Option<String>,
+}
+
 /// Accumulated evidence for one tool call in one ACP session. Persisted in `Kept` so core restarts never lose it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolEvidence {
     pub session_id: String,
     pub tool_call_id: String,
+    /// Durable action revision advancing whenever approval-relevant identity changes (`A -> B -> A` yields 3 distinct revisions).
+    /// `0` indicates a legacy persisted record without trustworthy revision state.
+    #[serde(default)]
+    pub action_rev: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,18 +69,27 @@ pub struct ToolEvidence {
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_cwd: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub raw_input: BTreeMap<String, Value>,
+    /// Latest supplied `rawInput` JSON value (object, array, scalar, or explicit `null`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_input: Option<Value>,
+    /// True if `rawInput` was explicitly supplied (distinguishes supplied `null` from omitted `rawInput` across JSON round-trips).
+    #[serde(default)]
+    pub raw_input_supplied: bool,
+    /// Canonical SHA-256 digest of the current `rawInput` JSON value (including arrays, scalars, `null`, and `null`-valued object members).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_input_digest: Option<String>,
+    /// Historical accumulated paths seen across all updates (deduplicated, never removed, bounded by `ACP_TOOL_PATHS_MAX`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
-    /// False if any path entry was unreadable/malformed or exceeded `ACP_TOOL_PATHS_MAX`.
+    /// Sticky flag: false if any path entry was unreadable/malformed or exceeded `ACP_TOOL_PATHS_MAX`.
     pub paths_complete: bool,
+    /// Sticky historical risk: true if any update carried a diff payload.
     #[serde(default)]
     pub has_diff: bool,
-    /// Canonical SHA-256 digests of diff content entries seen so far (bounded).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub diff_digests: Vec<String>,
-    /// True if ANY path seen on this call (even beyond `ACP_TOOL_PATHS_MAX`) matched a credential path.
+    /// Canonical SHA-256 digest of the **latest supplied ordered diff payload** (replaces set-of-digests so `A -> B -> A` advances `action_rev`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_diff_digest: Option<String>,
+    /// Sticky historical risk: true if ANY path seen on this call (even beyond `ACP_TOOL_PATHS_MAX`) matched a credential path.
     #[serde(default)]
     pub saw_credential_path: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,33 +103,67 @@ impl ToolEvidence {
         Self {
             session_id,
             tool_call_id,
+            action_rev: 1,
             title: None,
             kind: None,
             command: None,
             command_cwd: None,
-            raw_input: BTreeMap::new(),
+            raw_input: None,
+            raw_input_supplied: false,
+            raw_input_digest: None,
             paths: vec![],
             paths_complete: true,
             has_diff: false,
-            diff_digests: vec![],
+            latest_diff_digest: None,
             saw_credential_path: false,
             credential_path_detail: None,
             seq,
         }
     }
 
+    fn effective_raw_input_digest(&self) -> Option<String> {
+        if let Some(d) = &self.raw_input_digest {
+            return Some(d.clone());
+        }
+        if let Some(v) = &self.raw_input {
+            return Some(canonical_value_sha256(v));
+        }
+        if self.raw_input_supplied {
+            return Some(canonical_value_sha256(&Value::Null));
+        }
+        None
+    }
+
+    fn identity_snapshot(&self) -> IdentitySnapshot {
+        IdentitySnapshot {
+            effective_kind: self.effective_kind().map(str::to_owned),
+            title: self.title.clone(),
+            command: self.command.clone(),
+            command_cwd: self.command_cwd.clone(),
+            paths: self.paths.clone(),
+            paths_complete: self.paths_complete,
+            has_diff: self.has_diff,
+            saw_credential_path: self.saw_credential_path,
+            raw_input_supplied: self.raw_input_supplied || self.raw_input.is_some(),
+            raw_input_digest: self.effective_raw_input_digest(),
+            latest_diff_digest: self.latest_diff_digest.clone(),
+        }
+    }
+
     /// Applies an ACP `tool_call`, `tool_call_update`, or `session/request_permission`'s `toolCall` object.
     ///
-    /// - Paths are ALWAYS **added** to `self.paths`, never substituted.
-    /// - `kind` NEVER downgrades an accumulated executable/mutating/mode-switch kind to a lower-risk kind (e.g. `read`).
-    /// - `rawInput` and diff contents are tracked in `ActionFingerprint` so mutating edit contents invalidates approvals.
-    /// - Returns `true` if the effective `ActionFingerprint` changed.
+    /// - Historical risk is monotonic: `paths` are always added (never removed), `saw_credential_path` and `!paths_complete`
+    ///   and `has_diff` are sticky, and `kind` never downgrades to a lower-risk kind.
+    /// - Current identity tracks canonical `rawInput` (including arrays, scalars, `null`, and `null`-valued object members)
+    ///   and the canonical digest of the latest supplied ordered diff payload.
+    /// - Advances `action_rev` and returns `true` iff approval-relevant identity changed (status-only updates return `false`).
     pub fn merge_tool_call(&mut self, tc: &Value, seq: u64) -> bool {
-        let before = self.fingerprint();
+        let before = self.identity_snapshot();
         self.seq = seq;
         let Some(obj) = tc.as_object() else {
             return false;
         };
+
         if let Some(title) = non_empty_str(obj.get("title")) {
             self.title = Some(title.to_owned());
         }
@@ -108,38 +173,38 @@ impl ToolEvidence {
                 self.kind = Some(kind.to_owned());
             }
         }
-        if let Some(raw) = obj.get("rawInput").and_then(Value::as_object) {
-            for (k, v) in raw {
-                if !v.is_null() {
-                    self.raw_input.insert(k.clone(), v.clone());
-                }
-            }
-            if let Some(cmd) = extract_first_str(raw, COMMAND_FIELDS) {
-                self.command = Some(cmd.to_owned());
-            }
-            if let Some(cwd) = extract_first_str(raw, CWD_FIELDS) {
-                self.command_cwd = Some(cwd.to_owned());
-            }
-        }
-        if let Some(content) = obj.get("content").and_then(Value::as_array) {
-            for entry in content {
-                if entry.get("type").and_then(Value::as_str) == Some("diff") {
-                    self.has_diff = true;
-                    let digest = canonical_value_sha256(entry);
-                    if !self.diff_digests.contains(&digest) {
-                        if self.diff_digests.len() < DIFF_DIGESTS_MAX {
-                            self.diff_digests.push(digest);
-                        } else if let Some(last) = self.diff_digests.last_mut() {
-                            let mut h = Sha256::new();
-                            h.update(last.as_bytes());
-                            h.update(b":");
-                            h.update(digest.as_bytes());
-                            *last = hex_lower(&h.finalize());
-                        }
+
+        if let Some(raw_val) = obj.get("rawInput") {
+            self.raw_input_supplied = true;
+            match (self.raw_input.as_mut(), raw_val) {
+                (Some(Value::Object(prev)), Value::Object(next)) => {
+                    for (k, v) in next {
+                        prev.insert(k.clone(), v.clone());
                     }
                 }
+                (_, other) => {
+                    self.raw_input = Some(other.clone());
+                }
+            }
+            self.raw_input_digest = Some(canonical_value_sha256(self.raw_input.as_ref().unwrap_or(&Value::Null)));
+            if let Some(raw_obj) = raw_val.as_object() {
+                if let Some(cmd) = extract_first_str(raw_obj, COMMAND_FIELDS) {
+                    self.command = Some(cmd.to_owned());
+                }
+                if let Some(cwd) = extract_first_str(raw_obj, CWD_FIELDS) {
+                    self.command_cwd = Some(cwd.to_owned());
+                }
             }
         }
+
+        if let Some(content) = obj.get("content").and_then(Value::as_array) {
+            let diffs: Vec<&Value> = content.iter().filter(|entry| entry.get("type").and_then(Value::as_str) == Some("diff")).collect();
+            if !diffs.is_empty() {
+                self.has_diff = true;
+                self.latest_diff_digest = Some(canonical_slice_sha256(&diffs));
+            }
+        }
+
         let (added_paths, complete, cred_hit) = extract_paths(tc);
         if !complete {
             self.paths_complete = false;
@@ -159,13 +224,27 @@ impl ToolEvidence {
                 }
             }
         }
-        self.fingerprint() != before
+
+        let after = self.identity_snapshot();
+        if after != before {
+            self.action_rev = self.action_rev.saturating_add(1).max(1);
+            true
+        } else {
+            false
+        }
     }
 
     /// Whether this call carries concrete action shape (kind, command, rawInput, paths, or diff).
     /// An `interaction_` id carrying any of these is STILL judged as an action, not a harmless question.
     pub fn is_action_shaped(&self) -> bool {
-        self.kind.is_some() || self.command.is_some() || !self.raw_input.is_empty() || !self.paths.is_empty() || self.has_diff || !self.paths_complete || self.saw_credential_path
+        self.kind.is_some()
+            || self.command.is_some()
+            || self.raw_input_supplied
+            || self.raw_input.is_some()
+            || !self.paths.is_empty()
+            || self.has_diff
+            || !self.paths_complete
+            || self.saw_credential_path
     }
 
     /// True if this is an ACP question (`interaction_…` id without any action shape).
@@ -210,18 +289,8 @@ impl ToolEvidence {
     }
 
     pub fn fingerprint(&self) -> ActionFingerprint {
-        let raw_input_digest = (!self.raw_input.is_empty()).then(|| canonical_map_sha256(&self.raw_input));
-        let diff_digest = if !self.diff_digests.is_empty() {
-            let mut h = Sha256::new();
-            for d in &self.diff_digests {
-                h.update(d.as_bytes());
-                h.update(b"\n");
-            }
-            Some(hex_lower(&h.finalize()))
-        } else {
-            None
-        };
         ActionFingerprint {
+            action_rev: self.action_rev,
             kind: self.effective_kind().map(str::to_owned),
             title: self.title.clone(),
             command: self.command.clone(),
@@ -229,12 +298,24 @@ impl ToolEvidence {
             paths: self.paths.clone(),
             paths_complete: self.paths_complete,
             has_diff: self.has_diff,
-            raw_input_digest,
-            diff_digest,
+            raw_input_digest: self.effective_raw_input_digest(),
+            diff_digest: self.latest_diff_digest.clone(),
         }
     }
 
-    /// Collects all string values inside `raw_input` (bounded) for fallback scanning when `command` is absent.
+    /// True if `rawInput` carries non-path / non-cwd payloads that cannot be inspected as a literal command.
+    pub(super) fn has_uninspectable_execute_raw_input(&self) -> bool {
+        if !self.raw_input_supplied && self.raw_input.is_none() {
+            return false;
+        }
+        match &self.raw_input {
+            None => true,
+            Some(Value::Object(obj)) => obj.keys().any(|k| !PATH_FIELDS.contains(&k.as_str()) && !CWD_FIELDS.contains(&k.as_str())),
+            Some(_) => true,
+        }
+    }
+
+    /// Collects all string values inside `raw_input` (bounded) for guardrail matching when `command` is absent.
     pub(super) fn raw_input_strings(&self) -> Vec<String> {
         let mut out = vec![];
         fn walk(v: &Value, depth: usize, out: &mut Vec<String>) {
@@ -256,8 +337,8 @@ impl ToolEvidence {
                 _ => {}
             }
         }
-        for val in self.raw_input.values() {
-            walk(val, 0, &mut out);
+        if let Some(raw) = &self.raw_input {
+            walk(raw, 0, &mut out);
         }
         out
     }
@@ -312,17 +393,15 @@ fn canonical_value_sha256(val: &Value) -> String {
     hex_lower(&h.finalize())
 }
 
-fn canonical_map_sha256(map: &BTreeMap<String, Value>) -> String {
+fn canonical_slice_sha256(vals: &[&Value]) -> String {
     let mut h = Sha256::new();
-    h.update(b"{");
-    for (k, v) in map {
-        h.update((k.len() as u64).to_le_bytes());
-        h.update(k.as_bytes());
-        h.update(b":");
-        hash_canonical(&mut h, v);
+    h.update(b"[");
+    h.update((vals.len() as u64).to_le_bytes());
+    for val in vals {
+        hash_canonical(&mut h, val);
         h.update(b",");
     }
-    h.update(b"}");
+    h.update(b"]");
     hex_lower(&h.finalize())
 }
 
@@ -397,7 +476,8 @@ fn extract_first_str<'a>(obj: &'a serde_json::Map<String, Value>, keys: &[&str])
 }
 
 /// Extracts every path named in `locations`, `content` diffs, and `rawInput` path fields (plus one nested level).
-/// Checks EVERY path against credential rules even past `ACP_TOOL_PATHS_MAX` so no credential path can hide past index 256.
+/// Decodes local `file://` URLs ONCE with UTF-8-safe prefix handling, and checks EVERY path against credential rules
+/// even past `ACP_TOOL_PATHS_MAX` so no credential path can hide past index 256.
 pub(super) fn extract_paths(tc: &Value) -> (Vec<String>, bool, Option<String>) {
     let mut paths = vec![];
     let mut complete = true;
@@ -405,14 +485,11 @@ pub(super) fn extract_paths(tc: &Value) -> (Vec<String>, bool, Option<String>) {
     let mut want = |v: Option<&Value>| match v {
         Some(Value::String(s)) if !s.trim().is_empty() && !s.contains('\0') => {
             let trimmed = s.trim();
-            let decoded = match permissions::decode_path_value(trimmed) {
-                Some(d) => d,
-                None => {
-                    complete = false;
-                    return;
-                }
+            let Some(decoded) = permissions::decode_path_value(trimmed) else {
+                complete = false;
+                return;
             };
-            if cred_hit.is_none() && (permissions::is_credential_path(trimmed) || permissions::is_credential_path(&decoded)) {
+            if cred_hit.is_none() && permissions::is_credential_path_str(&decoded) {
                 cred_hit = Some(decoded.clone());
             }
             if !paths.contains(&decoded) {
@@ -486,7 +563,7 @@ fn extract_raw_path_fields(obj: &serde_json::Map<String, Value>, deep: bool, wan
         }
         if key == "Url"
             && let Some(url) = val.as_str()
-            && !url.trim().to_ascii_lowercase().starts_with("file://")
+            && !url.trim().as_bytes().get(..5).is_some_and(|b| b.eq_ignore_ascii_case(b"file:"))
         {
             continue;
         }

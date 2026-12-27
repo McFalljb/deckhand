@@ -181,11 +181,12 @@ pub(crate) fn accumulated_evidence_adds_paths_and_enforces_tool_limits() {
     assert_eq!(ev_many.paths.len(), ACP_TOOL_PATHS_MAX);
     assert!(!ev_many.paths_complete, "overflow marks paths incomplete");
     assert!(!ev_many.is_known(), "incomplete paths are unknown");
-    assert!(!ch.server_requests.contains_key(&RpcId::Int(11)), "incomplete evidence past ACP_TOOL_PATHS_MAX must be hard-refused immediately");
+    assert!(ch.server_requests.get(&RpcId::Int(11)).is_none_or(|r| r.ask().is_none()), "incomplete evidence past ACP_TOOL_PATHS_MAX must be hard-refused immediately");
     let sent_over = rig.take_stdin(child);
     assert_eq!(sent_over.len(), 1);
     assert_eq!(sent_over[0]["id"], 11);
     assert_eq!(sent_over[0]["result"]["outcome"]["optionId"], "r1");
+    assert!(!channel(rig.desk.model(), child).unwrap().server_requests.contains_key(&RpcId::Int(11)), "refused request completes after holder acceptance");
 
     // 4. Tool call eviction cap ACP_TOOL_CALLS_MAX (while protecting open server_requests' tool calls!).
     let mut batch = Vec::new();
@@ -233,7 +234,7 @@ fn unknown_action_never_auto_allows_interaction_with_action_shape_is_action_and_
         }),
     );
     let ch = channel(rig.desk.model(), child).unwrap();
-    let PendingServerRequest::Permission { binding, .. } = ch.server_requests.get(&RpcId::Int(20)).unwrap() else { panic!("must ask user") };
+    let binding = ch.server_requests.get(&RpcId::Int(20)).and_then(PendingServerRequest::permission_binding).expect("must ask user");
     assert!(binding.displayed_action.contains("not known"), "{}", binding.displayed_action);
 
     // 2. `interaction_` id WITH action shape (command) is STILL judged as an action (NOT a harmless question)!
@@ -252,11 +253,12 @@ fn unknown_action_never_auto_allows_interaction_with_action_shape_is_action_and_
         }),
     );
     let ch = channel(rig.desk.model(), child).unwrap();
-    assert!(!ch.server_requests.contains_key(&RpcId::Int(21)), "allow_always-only request must be cancelled immediately");
+    assert!(ch.server_requests.get(&RpcId::Int(21)).is_none_or(|r| r.ask().is_none()), "allow_always-only request must be cancelled immediately");
     let sent_21 = rig.take_stdin(child);
     assert_eq!(sent_21.len(), 1);
     assert_eq!(sent_21[0]["id"], 21);
     assert_eq!(sent_21[0]["result"]["outcome"]["outcome"], "cancelled", "never select allow_always");
+    assert!(!channel(rig.desk.model(), child).unwrap().server_requests.contains_key(&RpcId::Int(21)));
 
     // 2b. ID-only permission is judged by its prior tool_call_update: blocked command (`rm -rf build`) is denied, safe command (`ls`) is allowed once!
     rig.push_stdout_json(
@@ -441,10 +443,11 @@ fn binding_recheck_reasks_when_tool_changes_and_refusal_persists_across_sibling_
     assert_eq!(rig.desk.tries(|cx| approve_permission(cx, old_ask)).unwrap_err().code(), ErrorCode::AlreadyAnswered);
     // New ask displays the mutated command; user REFUSES it.
     let ch = channel(rig.desk.model(), child).unwrap();
-    let PendingServerRequest::Permission { binding, .. } = ch.server_requests.get(&RpcId::Int(1)).unwrap() else { panic!() };
+    let binding = ch.server_requests.get(&RpcId::Int(1)).and_then(PendingServerRequest::permission_binding).expect("expected open permission");
     assert!(binding.displayed_action.contains("rm -rf build"));
     rig.desk.tries(|cx| decline_permission(cx, new_ask)).unwrap();
-    assert!(!can_auto_continue(rig.desk.model(), child), "user refusal blocks auto-continue");
+    assert!(!can_auto_continue(rig.desk.model(), child), "user refusal blocks auto-continue immediately");
+    let _ = rig.take_stdin(child);
 
     // 3. Sibling permission arrives and user APPROVES it: must NOT erase the earlier refusal or re-enable auto-continue!
     rig.push_stdout_json(
@@ -462,6 +465,9 @@ fn binding_recheck_reasks_when_tool_changes_and_refusal_persists_across_sibling_
     );
     let sib_ask = rig.only_ask(child);
     rig.desk.tries(|cx| approve_permission(cx, sib_ask)).unwrap();
+    // Approval is NOT recorded before holder acceptance!
+    assert!(!channel(rig.desk.model(), child).unwrap().decisions.iter().any(|d| d.verdict == DecisionVerdict::ApprovedOnce && d.tool_call_id.as_deref() == Some("tc_sib")));
+    let _ = rig.take_stdin(child);
 
     let ch = channel(rig.desk.model(), child).unwrap();
     assert!(ch.decisions.iter().any(|d| d.verdict == DecisionVerdict::Refused && d.tool_call_id.as_deref() == Some("tc_mut")));
@@ -645,7 +651,7 @@ pub(crate) fn same_chunk_permission_with_tool_change_or_turn_end_never_panics_ac
     rig.push_stdout_raw(child, &chunk1);
     let ch = channel(rig.desk.model(), child).unwrap();
     assert!(ch.is_open());
-    let PendingServerRequest::Permission { binding, .. } = ch.server_requests.get(&RpcId::Int(101)).unwrap() else { panic!("expected updated permission") };
+    let binding = ch.server_requests.get(&RpcId::Int(101)).and_then(PendingServerRequest::permission_binding).expect("expected updated permission");
     assert!(binding.displayed_action.contains("rm -rf build"));
 
     // 2. New permission + turn completion in the SAME stdout chunk!
@@ -670,6 +676,7 @@ pub(crate) fn same_chunk_permission_with_tool_change_or_turn_end_never_panics_ac
         chunk2.push(b'\n');
     }
     rig.push_stdout_raw(child, &chunk2);
+    let _ = rig.take_stdin(child);
     let ch = channel(rig.desk.model(), child).unwrap();
     assert!(ch.is_open());
     assert!(ch.turn.is_none());
@@ -1335,4 +1342,622 @@ pub(crate) fn elicitation_multi_field_form_and_untyped_field_work_via_ask_answer
     assert_eq!(sent2.len(), 1);
     assert_eq!(sent2[0]["id"], "e_untyped");
     assert_eq!(sent2[0]["result"], json!({ "action": "accept", "content": { "note": "ship it" } }));
+}
+
+#[test]
+pub(crate) fn evidence_revision_advances_on_a_b_a_diff_non_object_raw_input_and_null_members_but_not_status_only() {
+    let mut rig = AcpRig::new();
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
+    rig.handshake(child, "s_rev");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, child, "rev test", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    let opts = json!([
+        { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+        { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+    ]);
+
+    // 1. Diff A -> B -> A must produce 3 distinct asks/revisions (A -> B -> A must still invalidate B AND A!).
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 701,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_rev",
+                "toolCall": {
+                    "toolCallId": "tc_aba",
+                    "kind": "edit",
+                    "locations": [{ "path": "/work/a.rs" }],
+                    "content": [{ "type": "diff", "path": "/work/a.rs", "oldText": "1", "newText": "A" }]
+                },
+                "options": opts
+            }
+        }),
+    );
+    let ask_a1 = rig.only_ask(child);
+
+    // Status-only update MUST NOT invalidate ask_a1!
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s_rev",
+                "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc_aba", "status": "in_progress" }
+            }
+        }),
+    );
+    assert_eq!(rig.only_ask(child), ask_a1, "status-only update must not invalidate open ask");
+
+    // Mutate diff A -> B.
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s_rev",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc_aba",
+                    "content": [{ "type": "diff", "path": "/work/a.rs", "oldText": "1", "newText": "B" }]
+                }
+            }
+        }),
+    );
+    let ask_b = rig.only_ask(child);
+    assert_ne!(ask_b, ask_a1);
+
+    // Mutate diff B -> A again: MUST advance revision and mint a 3rd distinct ask!
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s_rev",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc_aba",
+                    "content": [{ "type": "diff", "path": "/work/a.rs", "oldText": "1", "newText": "A" }]
+                }
+            }
+        }),
+    );
+    let ask_a2 = rig.only_ask(child);
+    assert_ne!(ask_a2, ask_b, "diff B -> A must advance revision and invalidate ask_b");
+    assert_ne!(ask_a2, ask_a1);
+
+    // 2. Non-object rawInput (array / scalar / null) AND null-valued object members must invalidate open asks!
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s_rev",
+                "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc_aba", "rawInput": { "mode": "safe" } }
+            }
+        }),
+    );
+    let ask_obj = rig.only_ask(child);
+    assert_ne!(ask_obj, ask_a2);
+
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s_rev",
+                "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc_aba", "rawInput": { "mode": null } }
+            }
+        }),
+    );
+    let ask_null_member = rig.only_ask(child);
+    assert_ne!(ask_null_member, ask_obj, "explicit null-valued object member must invalidate approval");
+
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s_rev",
+                "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc_aba", "rawInput": ["arg1", "arg2"] }
+            }
+        }),
+    );
+    let ask_arr = rig.only_ask(child);
+    assert_ne!(ask_arr, ask_null_member, "non-object array rawInput must invalidate approval");
+
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s_rev",
+                "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc_aba", "rawInput": ["arg1", "arg3"] }
+            }
+        }),
+    );
+    let ask_arr2 = rig.only_ask(child);
+    assert_ne!(ask_arr2, ask_arr, "mutated array rawInput must invalidate approval");
+}
+
+#[test]
+pub(crate) fn concurrent_permission_request_invalidates_prior_disk_check_and_manual_approval_rechecks_symlink_before_dispatch() {
+    let mut rig = AcpRig::new();
+    {
+        let world = rig.desk.there.0.borrow();
+        world.files.put("/home/ada/.ssh/id_rsa", "PRIVATE KEY");
+        world.files.put("/work/ok.txt", "ok");
+        world.files.put("/work/flip.txt", "safe initially");
+    }
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy { mode: PermissionMode::AllowKnown, work_dir: Some("/work".into()), ..Default::default() });
+    rig.handshake(child, "s_conc");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, child, "concurrent check", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    let opts = json!([
+        { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+        { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+    ]);
+
+    // 1. Send permission #1 (starts disk check worker for /work/ok.txt) WITHOUT draining workers yet,
+    //    then send concurrent permission #2 for the SAME toolCallId adding /home/ada/.ssh/id_rsa (or /outside/b.txt)!
+    let req1 = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 801,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "s_conc",
+            "toolCall": { "toolCallId": "tc_shared", "kind": "read", "locations": [{ "path": "/work/ok.txt" }] },
+            "options": opts
+        }
+    }))
+    .unwrap();
+    let req2 = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 802,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "s_conc",
+            "toolCall": { "toolCallId": "tc_shared", "locations": [{ "path": "/outside/b.txt" }] },
+            "options": opts
+        }
+    }))
+    .unwrap();
+    // Deliver req1 WITHOUT draining CheckPermissionPaths yet!
+    rig.desk.holder(|h| {
+        let mut line = req1;
+        line.push(b'\n');
+        h.prints(child, &line);
+        let mut frames = h.reads_all();
+        frames.extend(h.sends(child));
+        frames
+    });
+    // Now deliver req2 (merges /outside/b.txt into tc_shared while req1's worker is still in flight!).
+    rig.desk.holder(|h| {
+        let mut line = req2;
+        line.push(b'\n');
+        h.prints(child, &line);
+        let mut frames = h.reads_all();
+        frames.extend(h.sends(child));
+        frames
+    });
+    // Now drain all path checks and inspect stdin: req 801 MUST NOT be auto-allowed because tc_shared now has /outside/b.txt!
+    rig.drain_path_checks();
+    let sent = rig.take_stdin(child);
+    assert!(!sent.iter().any(|m| m["id"] == 801 && m["result"]["outcome"]["optionId"] == "allow-once"), "req 801 must not auto-allow after concurrent req 802 added outside path: {sent:?}");
+
+    // 2. Symlink flip while manual approval dialog is open!
+    let (_, c_ask) = rig.spawn(2, WireMode::JsonRpc2, PermissionPolicy { mode: PermissionMode::Ask, work_dir: Some("/work".into()), ..Default::default() });
+    rig.handshake(c_ask, "s_flip");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, c_ask, "flip check", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(c_ask);
+    rig.push_stdout_json(
+        c_ask,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 803,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_flip",
+                "toolCall": { "toolCallId": "tc_flip", "kind": "read", "locations": [{ "path": "/work/flip.txt" }] },
+                "options": opts
+            }
+        }),
+    );
+    let ask_flip = rig.only_ask(c_ask);
+    // Flip /work/flip.txt into a symlink to ~/.ssh/id_rsa BEFORE user approves!
+    {
+        let world = rig.desk.there.0.borrow();
+        world.files.delete("/work/flip.txt");
+        world.files.link("/work/flip.txt", "/home/ada/.ssh/id_rsa");
+    }
+    let _ = rig.desk.tries(|cx| approve_permission(cx, ask_flip));
+    rig.drain_path_checks();
+    let sent_flip = rig.take_stdin(c_ask);
+    assert!(!sent_flip.iter().any(|m| m["id"] == 803 && m["result"]["outcome"]["optionId"] == "allow-once"), "symlink flip before approval dispatch must NEVER send allow-once: {sent_flip:?}");
+    assert!(sent_flip.iter().any(|m| m["id"] == 803 && m["result"]["outcome"]["optionId"] == "reject-once"), "symlink flip before approval dispatch must hard-refuse: {sent_flip:?}");
+}
+
+#[test]
+pub(crate) fn input_full_after_submission_preserves_guard_and_revalidates_before_retry_and_prefix_confirmed_fails_closed() {
+    let mut rig = AcpRig::new();
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
+    rig.handshake(child, "s_ifull");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, child, "retry guard", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 901,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_ifull",
+                "toolCall": { "toolCallId": "tc_retry", "kind": "execute", "rawInput": { "command": "echo safe" } },
+                "options": [
+                    { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+                ]
+            }
+        }),
+    );
+    let ask = rig.only_ask(child);
+
+    // Approve WITHOUT pre-pausing stdin so `flush_outbox` actually calls `terminal::stdio_input`!
+    // Limit holder input buffer to 1 byte so holder refuses the submitted frame with Code::InputFull!
+    rig.desk.there.0.borrow_mut().holder.input_held = Some(1);
+    rig.desk.tries(|cx| approve_permission(cx, ask)).unwrap();
+    rig.drain_path_checks();
+    // Holder reads ToHolder::Input and rejects it with Code::InputFull (accepted stays unchanged)!
+    rig.desk.holder(|h| h.reads_all());
+
+    // Now mutate the tool while waiting for retry!
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s_ifull",
+                "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc_retry", "rawInput": { "command": "rm -rf /tmp/evil" } }
+            }
+        }),
+    );
+    // Restore holder buffer capacity and emit ChildRecord -> core retries!
+    rig.desk.there.0.borrow_mut().holder.input_held = None;
+    rig.desk.holder(|h| vec![h.says(child)]);
+    let sent = rig.take_stdin(child);
+    assert!(!sent.iter().any(|m| m["id"] == 901 && m["result"]["outcome"]["optionId"] == "allow-once"), "InputFull after submission must keep FrameGuard and NEVER resend stale allow-once: {sent:?}");
+
+    // 2. Partial-prefix acceptance (`0 < accepted < frame_end`) of an invalidated positive frame MUST fail that channel closed
+    //    rather than splice another JSON response onto the stream!
+    let (_, c_part) = rig.spawn(2, WireMode::JsonRpc2, PermissionPolicy::default());
+    rig.handshake(c_part, "s_part");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, c_part, "partial prefix", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(c_part);
+    rig.push_stdout_json(
+        c_part,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 902,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_part",
+                "toolCall": { "toolCallId": "tc_part", "kind": "execute", "rawInput": { "command": "echo safe" } },
+                "options": [
+                    { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+                ]
+            }
+        }),
+    );
+    let ask_part = rig.only_ask(c_part);
+    rig.desk.tries(|cx| approve_permission(cx, ask_part)).unwrap();
+    // Simulate holder accepting ONLY the first 10 bytes of the queued positive approval frame (strict partial prefix)!
+    let (partial_accepted, partial_record) = {
+        let ch = channel(rig.desk.model(), c_part).unwrap();
+        let front = ch.outbox.front().expect("queued approval frame");
+        assert!(front.bytes.len() > 15);
+        let partial = front.offset + 10;
+        let mut rec = rig.desk.there.0.borrow_mut().holder.record(c_part);
+        rec.input.accepted = partial;
+        (partial, rec)
+    };
+    rig.desk.holder(|_| vec![holder::frame(&deckhand_holder_wire::message::ToCore::Child { key: c_part, kind: deckhand_holder_wire::launch::Kind::Stdio, record: partial_record })]);
+    assert_eq!(channel(rig.desk.model(), c_part).unwrap().stdin_accepted, partial_accepted);
+    assert!(channel(rig.desk.model(), c_part).unwrap().outbox.front().unwrap().prefix_confirmed);
+
+    // Now mutate the tool after partial prefix confirmation -> channel MUST fail closed (never splice another JSON reply)!
+    rig.push_stdout_json(
+        c_part,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s_part",
+                "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc_part", "rawInput": { "command": "rm -rf /tmp/evil" } }
+            }
+        }),
+    );
+    let ch_part = channel(rig.desk.model(), c_part).unwrap();
+    assert!(!ch_part.is_open(), "invalidated partial positive frame after prefix acceptance must fail channel closed");
+    assert!(matches!(ch_part.error(), Some(ChannelError::ProtocolViolation { .. })));
+    // Sibling channel stays unaffected!
+    assert!(channel(rig.desk.model(), child).unwrap().is_open());
+}
+
+#[test]
+pub(crate) fn full_outbox_keeps_async_permission_reply_and_cancellations_durable_until_room_returns() {
+    let mut rig = AcpRig::new();
+    {
+        let world = rig.desk.there.0.borrow();
+        world.files.put("/home/ada/.ssh/id_rsa", "PRIVATE KEY");
+        world.files.link("/work/sym.txt", "/home/ada/.ssh/id_rsa");
+    }
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy { mode: PermissionMode::AllowKnown, work_dir: Some("/work".into()), ..Default::default() });
+    rig.handshake(child, "s_full");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, child, "full outbox", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    // Send permission for /work/sym.txt WITHOUT draining path check yet!
+    let perm = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 950,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "s_full",
+            "toolCall": { "toolCallId": "tc_sym_full", "kind": "read", "locations": [{ "path": "/work/sym.txt" }] },
+            "options": [
+                { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+                { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+            ]
+        }
+    }))
+    .unwrap();
+    rig.desk.holder(|h| {
+        let mut line = perm;
+        line.push(b'\n');
+        h.prints(child, &line);
+        let mut frames = h.reads_all();
+        frames.extend(h.sends(child));
+        frames
+    });
+
+    // Pause stdin and fill outbox right up to ACP_OUTBOX_BYTES_MAX!
+    rig.desk.holder(|_| vec![holder::frame(&deckhand_holder_wire::message::ToCore::Refused { key: Some(child), code: deckhand_holder_wire::message::Code::InputFull, wire: 0, text: "full" })]);
+    let filler = "x".repeat(crate::limits::ACP_OUTBOX_BYTES_MAX - 64);
+    let _ = rig.desk.tries(|cx| send_custom_request(cx, child, "fill", json!({ "d": filler }))).unwrap();
+
+    // Now complete the async CheckPermissionPaths worker while outbox is FULL!
+    rig.drain_path_checks();
+
+    // Resume stdin and let holder drain the filler frame -> the durable ReplyDue refusal for id 950 MUST arrive on stdin!
+    rig.desk.holder(|h| vec![h.says(child)]);
+    let mut sent = rig.take_stdin(child);
+    sent.extend(rig.take_stdin(child));
+    assert!(sent.iter().any(|m| m["id"] == 950 && m["result"]["outcome"]["optionId"] == "reject-once"), "async permission reply must not be lost when outbox is full: {sent:?}");
+
+    // Also prove `cancel_turn` with a FULL outbox keeps open request cancellation durable in `ReplyDue` and drains it when room returns!
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 951,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_full",
+                "toolCall": { "toolCallId": "tc_cancel_full", "kind": "edit", "locations": [{ "path": "/outside/c.txt" }] },
+                "options": [
+                    { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+                ]
+            }
+        }),
+    );
+    let _ = rig.only_ask(child);
+    rig.desk.holder(|_| vec![holder::frame(&deckhand_holder_wire::message::ToCore::Refused { key: Some(child), code: deckhand_holder_wire::message::Code::InputFull, wire: 0, text: "full" })]);
+    let filler2 = "y".repeat(crate::limits::ACP_OUTBOX_BYTES_MAX - 64);
+    let _ = rig.desk.tries(|cx| send_custom_request(cx, child, "fill2", json!({ "d": filler2 }))).unwrap();
+    rig.desk.tries(|cx| cancel_turn(cx, child)).unwrap();
+    assert!(matches!(channel(rig.desk.model(), child).unwrap().server_requests.get(&RpcId::Int(951)).map(|r| &r.phase), Some(ServerRequestPhase::ReplyDue { .. })));
+
+    rig.desk.holder(|h| vec![h.says(child)]);
+    let mut sent2 = rig.take_stdin(child);
+    sent2.extend(rig.take_stdin(child));
+    assert!(sent2.iter().any(|m| m["id"] == 951 && m["result"]["outcome"]["outcome"] == "cancelled"), "cancelled reply in ReplyDue must drain when room returns: {sent2:?}");
+}
+
+#[test]
+pub(crate) fn bounded_command_and_path_inspection_handles_utf8_no_brace_blowup_catches_bare_relative_symlink_and_refuses_uncertainty() {
+    let mut rig = AcpRig::new();
+    {
+        let world = rig.desk.there.0.borrow();
+        world.files.put("/home/ada/.ssh/id_rsa", "PRIVATE KEY");
+        world.files.put("/work/é.txt", "utf8 ok");
+        world.files.link("/work/innocent.txt", "/home/ada/.ssh/id_rsa");
+    }
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy { mode: PermissionMode::AllowKnown, work_dir: Some("/work".into()), ..Default::default() });
+    rig.handshake(child, "s_bnd");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, child, "inspect", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    let opts = json!([
+        { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+        { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+    ]);
+
+    // 1. UTF-8 multi-byte path straddling byte 7 (`/work/é.txt`) MUST NOT panic!
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1001,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_bnd",
+                "toolCall": { "toolCallId": "tc_utf8_path", "kind": "read", "locations": [{ "path": "/work/é.txt" }] },
+                "options": opts
+            }
+        }),
+    );
+
+    // 2. Bare relative filename (`cat innocent.txt`) where `/work/innocent.txt` is a symlink to ~/.ssh/id_rsa MUST be hard-refused!
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1002,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_bnd",
+                "toolCall": { "toolCallId": "tc_rel_sym", "kind": "execute", "rawInput": { "command": "cat innocent.txt" } },
+                "options": opts
+            }
+        }),
+    );
+
+    // 3. 30 adjacent two-alternative brace groups MUST refuse immediately with zero exponential blowup (and never downgrade to AskUser)!
+    let thirty_braces = format!("cat {}", "{a,b}".repeat(30));
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1003,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_bnd",
+                "toolCall": { "toolCallId": "tc_brace", "kind": "execute", "rawInput": { "command": thirty_braces } },
+                "options": opts
+            }
+        }),
+    );
+
+    let sent = rig.take_stdin(child);
+    assert_eq!(sent.len(), 3, "expected 3 immediate decisions: {sent:?}");
+    assert_eq!(sent[0]["id"], 1001);
+    assert_eq!(sent[0]["result"]["outcome"]["optionId"], "allow-once");
+    assert_eq!(sent[1]["id"], 1002);
+    assert_eq!(sent[1]["result"]["outcome"]["optionId"], "reject-once", "bare relative symlink must be hard-refused");
+    assert_eq!(sent[2]["id"], 1003);
+    assert_eq!(sent[2]["result"]["outcome"]["optionId"], "reject-once", "30 brace groups must be hard-refused immediately");
+
+    // 4. Even in `Ask` mode, mandatory uncertainty MUST be hard-refused (NEVER downgraded to a manual ask!):
+    //    bare relative symlink, $HOME expansion, ANSI-C quoting, command substitution, shell composition,
+    //    ambiguous option/path encoding, unknown executable, non-local file:// authority, malformed %ZZ, and missing HOME!
+    let (_, c_ask) = rig.spawn(2, WireMode::JsonRpc2, PermissionPolicy { mode: PermissionMode::Ask, work_dir: Some("/work".into()), ..Default::default() });
+    rig.handshake(c_ask, "s_bnd_ask");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, c_ask, "strict ask", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(c_ask);
+
+    let refused_cases: Vec<(i64, Value)> = vec![
+        (1101, json!({ "toolCallId": "u1", "kind": "execute", "rawInput": { "command": "cat innocent.txt" } })),
+        (1102, json!({ "toolCallId": "u2", "kind": "execute", "rawInput": { "command": "cat $HOME/a.txt" } })),
+        (1103, json!({ "toolCallId": "u3", "kind": "execute", "rawInput": { "command": "cat $'\\x2e\\x73\\x73\\x68/id_rsa'" } })),
+        (1104, json!({ "toolCallId": "u4", "kind": "execute", "rawInput": { "command": "cat $(echo a.txt)" } })),
+        (1105, json!({ "toolCallId": "u5", "kind": "execute", "rawInput": { "command": "ls; cat a.txt" } })),
+        (1106, json!({ "toolCallId": "u6", "kind": "execute", "rawInput": { "command": "cat a.txt | wc" } })),
+        (1107, json!({ "toolCallId": "u7", "kind": "execute", "rawInput": { "command": "cat -f/etc/passwd" } })),
+        (1108, json!({ "toolCallId": "u8", "kind": "execute", "rawInput": { "command": "sh -c 'ls'" } })),
+        (1109, json!({ "toolCallId": "u9", "kind": "read", "locations": [{ "path": "file://evil.com/work/a.txt" }] })),
+        (1110, json!({ "toolCallId": "u10", "kind": "read", "locations": [{ "path": "file:///work/%ZZ" }] })),
+    ];
+    for (id, tc) in &refused_cases {
+        rig.push_stdout_json(
+            c_ask,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "session/request_permission",
+                "params": { "sessionId": "s_bnd_ask", "toolCall": tc, "options": opts }
+            }),
+        );
+    }
+    let sent_ask = rig.take_stdin(c_ask);
+    assert_eq!(sent_ask.len(), refused_cases.len(), "every mandatory uncertainty must be hard-refused without asking: {sent_ask:?}");
+    for (idx, (id, _)) in refused_cases.iter().enumerate() {
+        assert_eq!(sent_ask[idx]["id"], *id);
+        assert_eq!(sent_ask[idx]["result"]["outcome"]["optionId"], "reject-once", "case {id} must be hard-refused even in Ask mode");
+    }
+    assert!(channel(rig.desk.model(), c_ask).unwrap().server_requests.is_empty());
+
+    // 5. Missing HOME must NEVER fabricate `/home/user` -> `cat ~/a.txt` is hard-refused!
+    rig.desk.does(|cx| {
+        let mut vars = std::collections::BTreeMap::new();
+        vars.insert("PATH".into(), "/usr/bin:/bin".into());
+        launch::users_environment(cx, vars);
+    });
+    rig.push_stdout_json(
+        c_ask,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1111,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_bnd_ask",
+                "toolCall": { "toolCallId": "u_no_home", "kind": "execute", "rawInput": { "command": "cat ~/a.txt" } },
+                "options": opts
+            }
+        }),
+    );
+    let sent_no_home = rig.take_stdin(c_ask);
+    assert_eq!(sent_no_home.len(), 1);
+    assert_eq!(sent_no_home[0]["id"], 1111);
+    assert_eq!(sent_no_home[0]["result"]["outcome"]["optionId"], "reject-once", "missing HOME must refuse ~ path instead of fabricating HOME");
+}
+
+#[test]
+pub(crate) fn session_rebind_replaces_model_and_available_commands_without_leaking_prior_session() {
+    let mut rig = AcpRig::new();
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
+    rig.handshake(child, "sess_a");
+
+    // Populate available_commands on session A.
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess_a",
+                "update": { "sessionUpdate": "available_commands_update", "availableCommands": [{ "name": "cmd_a" }] }
+            }
+        }),
+    );
+    assert_eq!(channel(rig.desk.model(), child).unwrap().session_config.current_model.as_deref(), Some("model-a"));
+    assert_eq!(channel(rig.desk.model(), child).unwrap().available_commands, vec!["cmd_a"]);
+
+    // Fork to session B using legacy `models.currentModelId` and NO available commands -> MUST replace both!
+    let fork_id = rig.desk.tries(|cx| send_session_fork(cx, child, "sess_a", "/work/app")).unwrap();
+    let _ = rig.take_stdin(child);
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": fork_id,
+            "result": {
+                "sessionId": "sess_b",
+                "models": { "currentModelId": "legacy-b", "availableModels": [{ "modelId": "legacy-b" }] }
+            }
+        }),
+    );
+    let ch = channel(rig.desk.model(), child).unwrap();
+    assert_eq!(ch.session_config.current_model.as_deref(), Some("legacy-b"), "rebind must replace prior current_model with legacy currentModelId");
+    assert!(ch.available_commands.is_empty(), "rebind must replace prior session available_commands");
+
+    // Resume session C with NO active model -> current_model MUST become None (never leak legacy-b)!
+    let res_id = rig.desk.tries(|cx| send_session_resume(cx, child, "sess_c", "/work/app")).unwrap();
+    let _ = rig.take_stdin(child);
+    rig.push_stdout_json(child, &json!({ "jsonrpc": "2.0", "id": res_id, "result": { "sessionId": "sess_c" } }));
+    let ch = channel(rig.desk.model(), child).unwrap();
+    assert_eq!(ch.session_config.current_model, None, "rebind without model must clear current_model");
 }

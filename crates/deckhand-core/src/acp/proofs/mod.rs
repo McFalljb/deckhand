@@ -199,13 +199,15 @@ impl AcpRig {
         }
     }
 
-    /// Lets the holder process pending stdin writes and returns newly written JSON objects for `child`.
+    /// Lets pending disk path checks finish, lets the holder process pending stdin writes, and returns newly written JSON objects for `child`.
     pub fn take_stdin(&mut self, child: ChildKey) -> Vec<Value> {
+        self.drain_path_checks();
         self.desk.holder(|h| {
             let mut frames = h.reads_all();
             frames.extend(h.reads_input(child, 1024 * 1024));
             frames
         });
+        self.drain_path_checks();
         let seen = self.stdin_seen.entry(child).or_insert(0);
         let bytes = {
             let world = self.desk.there.0.borrow();
@@ -217,10 +219,11 @@ impl AcpRig {
         text.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).expect("valid JSON line on stdin")).collect()
     }
 
-    /// Returns the single currently open `AskId` on `child`, if any.
+    /// Returns the single currently open `AskId` (`Asking` phase) on `child`.
     pub fn only_ask(&self, child: ChildKey) -> AskId {
         let ch = channel(self.desk.model(), child).unwrap();
-        assert_eq!(ch.server_requests.len(), 1, "expected 1 open server request, got {:?}", ch.server_requests);
-        ch.server_requests.values().next().unwrap().ask().expect("expected open AskId")
+        let asks: Vec<AskId> = ch.server_requests.values().filter_map(PendingServerRequest::ask).collect();
+        assert_eq!(asks.len(), 1, "expected 1 open Asking server request, got {:?}", ch.server_requests);
+        asks[0]
     }
 }

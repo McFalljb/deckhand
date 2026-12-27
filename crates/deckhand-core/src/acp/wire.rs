@@ -267,16 +267,28 @@ pub struct ConfigOptionState {
 }
 
 impl SessionConfig {
-    /// Applies `configOptions`, `modes`, and `models` from `session/new`, `session/resume`, `session/fork`, or `config_option_update`.
+    /// Constructs a fresh `SessionConfig` for a newly bound session (`session/new`, `session/resume`, or `session/fork`),
+    /// preferring `configOptions` for model/mode, then legacy `models.currentModelId` / `modes.currentModeId`, else `None`.
+    pub fn from_setup(value: &Value) -> Self {
+        let mut cfg = Self::default();
+        cfg.apply_setup(value);
+        cfg
+    }
+
+    /// Applies `configOptions`, `modes`, and `models` onto this `SessionConfig`.
     pub fn apply_setup(&mut self, value: &Value) {
         if let Some(opts) = value.get("configOptions").and_then(Value::as_array) {
             self.apply_config_options(opts);
         }
         if let Some(modes) = value.get("modes").and_then(Value::as_object) {
-            if let Some(cur) = modes.get("currentModeId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if self.current_mode.is_none()
+                && let Some(cur) = modes.get("currentModeId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            {
                 self.current_mode = Some(cur.to_owned());
             }
-            if let Some(avail) = modes.get("availableModes").and_then(Value::as_array) {
+            if self.available_modes.is_empty()
+                && let Some(avail) = modes.get("availableModes").and_then(Value::as_array)
+            {
                 self.available_modes = avail.iter().filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
             }
         }

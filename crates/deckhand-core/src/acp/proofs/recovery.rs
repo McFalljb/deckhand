@@ -138,10 +138,11 @@ fn crash_recovery_preserves_evidence_across_core_kill_and_never_confirms_uncommi
         }),
     );
     let ch = channel(rig.desk.model(), child).unwrap();
-    let PendingServerRequest::Permission { ask, binding, .. } = ch.server_requests.get(&RpcId::Int(42)).unwrap() else { panic!("expected open permission") };
+    let req = ch.server_requests.get(&RpcId::Int(42)).expect("expected open permission");
+    let ask = req.ask().expect("expected open AskId");
+    let binding = req.permission_binding().expect("expected permission binding");
     assert!(binding.displayed_action.contains("cargo test --lib"), "recovered command: {}", binding.displayed_action);
     assert!(binding.displayed_action.contains("/work/Cargo.toml"), "recovered path: {}", binding.displayed_action);
-    let ask = *ask;
 
     // 4. KILL THE CORE AGAIN while the permission dialog is open!
     rig.desk.restart(Ends::Killed);
@@ -502,6 +503,145 @@ pub(crate) fn split_chunk_secret_is_redacted_before_persistence_and_browser_view
     assert!(br_json.contains("Result ok:"), "browser must actually receive the non-secret text: {br_json}");
     assert!(!br_json.contains("my_super_secret_token_987654321"), "browser must NEVER receive the split secret: {br_json}");
     assert!(!br_json.contains("/home/ada/work/"), "browser must redact host paths: {br_json}");
+}
+
+#[test]
+pub(crate) fn split_secret_mid_value_and_across_restart_never_leaks_suffix() {
+    let mut rig = AcpRig::new();
+    let (agent, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
+    rig.handshake(child, "s_mid");
+    let pid = rig.desk.tries(|cx| send_prompt(cx, child, "check secret", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    let mut browser = rig.desk.browser();
+    rig.desk.says(&browser, &ClientMessage::ViewSubscribe(ViewSubscribe { views: vec![Selector::Chat(AgentChat { agent })] }));
+    rig.desk.hears(&mut browser);
+
+    // 1. Split mid-value: `token=abc` then `def987654` then ` done`!
+    for chunk in ["Result ok: token=abc", "def987654", " done"] {
+        rig.push_stdout_json(
+            child,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "sessionId": "s_mid", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": chunk } } }
+            }),
+        );
+    }
+    rig.desk.hears(&mut browser);
+
+    let ch = channel(rig.desk.model(), child).unwrap();
+    let stored_json = serde_json::to_string(&ch.chat).unwrap();
+    assert!(!stored_json.contains("abc"), "persisted chat must redact first half: {stored_json}");
+    assert!(!stored_json.contains("def987654"), "persisted chat must redact mid-value continuation: {stored_json}");
+    assert!(stored_json.contains("Result ok:") && stored_json.contains("done"), "non-secret text must remain: {stored_json}");
+    assert!(!ch.turn.as_ref().unwrap().last_agent_text.contains("def987654"), "turn result must redact mid-value continuation");
+
+    let br_json = serde_json::to_string(&browser.views.views().chat.as_ref().unwrap().0[&agent]).unwrap();
+    assert!(!br_json.contains("def987654"), "browser view must never receive split-value continuation: {br_json}");
+
+    // 2. Split mid-value across a core crash/restart: raw prefix must NEVER enter Kept, and post-restart suffix must NEVER leak!
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s_mid", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": " next token=crashprefix" } } }
+        }),
+    );
+    let kept_before_crash = serde_json::to_string(channel(rig.desk.model(), child).unwrap()).unwrap();
+    assert!(!kept_before_crash.contains("crashprefix"), "raw pending secret must NEVER enter Kept: {kept_before_crash}");
+
+    rig.desk.restart(Ends::Killed);
+    rig.desk.attaches();
+    rig.desk.holder(|h| h.reads_all());
+
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s_mid", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "crashsuffix999 after" } } }
+        }),
+    );
+    rig.push_stdout_json(child, &json!({ "jsonrpc": "2.0", "id": pid, "result": { "stopReason": "end_turn" } }));
+    let kept_after = serde_json::to_string(channel(rig.desk.model(), child).unwrap()).unwrap();
+    assert!(!kept_after.contains("crashsuffix999"), "post-restart continuation suffix must NEVER leak: {kept_after}");
+    assert!(kept_after.contains("after"), "non-secret text after boundary must still appear: {kept_after}");
+}
+
+#[test]
+pub(crate) fn legacy_persisted_binding_without_revision_is_rechecked_not_grandfathered() {
+    let mut rig = AcpRig::new();
+    {
+        let world = rig.desk.there.0.borrow();
+        world.files.put("/home/ada/.ssh/id_rsa", "PRIVATE KEY");
+        world.files.link("/work/README.md", "/home/ada/.ssh/id_rsa");
+    }
+    let (agent, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy { mode: PermissionMode::Ask, work_dir: Some("/work".into()), ..Default::default() });
+    rig.handshake(child, "sess_legacy");
+    let pid = rig.desk.tries(|cx| send_prompt(cx, child, "legacy", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    // Inject a legacy persisted Channel shape (no `action_rev` on ToolEvidence or ApprovalBinding, legacy `kind: "permission"`).
+    let legacy_req: PendingServerRequest = serde_json::from_value(json!({
+        "kind": "permission",
+        "ask": "ask_99",
+        "at": 1010,
+        "binding": {
+            "child": child.get(),
+            "session_id": "sess_legacy",
+            "turn": 1,
+            "request_id": 77,
+            "tool_call_id": "tc_legacy",
+            "allow_once_option": "allow-once",
+            "reject_once_option": "reject-once",
+            "displayed_action": "kind: read; paths: /work/README.md",
+            "fingerprint": {
+                "kind": "read",
+                "title": "Read",
+                "command": null,
+                "command_cwd": null,
+                "paths": ["/work/README.md"],
+                "paths_complete": true,
+                "has_diff": false
+            }
+        },
+        "superseded": false
+    }))
+    .expect("legacy PendingServerRequest deserializes");
+    assert!(legacy_req.is_legacy_unverified());
+
+    let legacy_ev: ToolEvidence = serde_json::from_value(json!({
+        "session_id": "sess_legacy",
+        "tool_call_id": "tc_legacy",
+        "title": "Read",
+        "kind": "read",
+        "paths": ["/work/README.md"],
+        "paths_complete": true,
+        "has_diff": false,
+        "seq": 1
+    }))
+    .expect("legacy ToolEvidence deserializes");
+    assert_eq!(legacy_ev.action_rev, 0);
+
+    rig.desk.does(|cx| {
+        let mut ch = channel(cx.model, child).unwrap().clone();
+        ch.tool_calls.insert(("sess_legacy".into(), "tc_legacy".into()), legacy_ev);
+        ch.server_requests.insert(RpcId::Int(77), legacy_req);
+        cx.model[Acp].channels.insert(child, ch);
+    });
+
+    // Restart core: `Acp::start` MUST recheck the legacy unverified binding on disk (catching the symlink to ~/.ssh/id_rsa)
+    // and hard-refuse it instead of grandfathering `ask_99`!
+    rig.desk.restart(Ends::Killed);
+    rig.desk.attaches();
+    rig.desk.holder(|h| h.reads_all());
+    let sent = rig.take_stdin(child);
+    assert!(sent.iter().any(|m| m["id"] == 77 && m["result"]["outcome"]["optionId"] == "reject-once"), "legacy binding to symlinked credential must be rechecked and refused on recovery: {sent:?}");
+    assert!(channel(rig.desk.model(), child).unwrap().server_requests.is_empty());
+    assert!(!matches!(activity::does(rig.desk.model(), agent), Some((ActivityState::NeedsUser(_), _))));
+    let _ = pid;
 }
 
 #[test]

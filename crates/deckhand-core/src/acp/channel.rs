@@ -1,5 +1,7 @@
-//! Stored per-child ACP channel state (`Kept`), bidirectional JSON-RPC lifecycle, permission & elicitation flow,
-//! on-disk symlink/credential verification, dispatch-time guard revalidation, cancellation with 10 s grace timeout,
+//! Stored per-child ACP channel state (`Kept`), bidirectional JSON-RPC lifecycle, unified 5-phase server-request
+//! state machine (`Checking -> Asking -> ReplyDue -> AwaitingAcceptance -> Complete`), on-disk symlink/credential
+//! verification before every positive dispatch, strict separation of delivery intent (`stdin_told`) from holder
+//! acceptance (`stdin_accepted`), single raw streaming redaction boundary, cancellation with 10 s grace timeout,
 //! and atomic crash recovery.
 
 use std::{
@@ -31,10 +33,13 @@ use serde_json::{Value, json};
 
 use super::{
     Acp, News,
-    chat::ChatLog,
+    chat::{ChatLog, STREAM_RAW_CONTEXT_MAX, STREAM_RAW_PENDING_MAX, StreamRedactor, StreamSuppress, truncate_utf8},
     evidence::{ActionFingerprint, ToolEvidence, clean_one_line},
     framing::{self, IncomingMessage, RawBytes, StdoutEvent},
-    permissions::{self, ApprovalBinding, DecisionRecord, DecisionSource, DecisionVerdict, ElicitationAnswer, PendingServerRequest, PermissionOption, PermissionPolicy, PolicyDecision},
+    permissions::{
+        self, ApprovalBinding, AskingKind, CheckPurpose, DecisionRecord, DecisionSource, DecisionVerdict, ElicitationAnswer, InspectionOutcome, PendingServerRequest, PermissionPolicy, PolicyDecision,
+        QueuedReply, ResolutionPolicyKey, ServerRequestPhase, VerificationKey,
+    },
     wire::{self, ChannelError, ClientInfo, InitializeReply, METHOD_NOT_FOUND_CODE, RpcError, RpcId, SessionConfig, WireMode},
 };
 use crate::{
@@ -109,14 +114,35 @@ pub struct ActiveTurn {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ClientRequestKind {
     Initialize,
-    Authenticate { method_id: String },
-    SessionNew,
-    SessionResume { session_id: String },
-    SessionFork,
-    SetMode { mode_id: String },
-    SetConfigOption { config_id: String, value: String },
-    Prompt { turn: u64 },
-    Custom { method: String },
+    Authenticate {
+        method_id: String,
+    },
+    SessionNew {
+        #[serde(default)]
+        cwd: String,
+    },
+    SessionResume {
+        session_id: String,
+        #[serde(default)]
+        cwd: String,
+    },
+    SessionFork {
+        #[serde(default)]
+        cwd: String,
+    },
+    SetMode {
+        mode_id: String,
+    },
+    SetConfigOption {
+        config_id: String,
+        value: String,
+    },
+    Prompt {
+        turn: u64,
+    },
+    Custom {
+        method: String,
+    },
 }
 
 impl ClientRequestKind {
@@ -124,9 +150,9 @@ impl ClientRequestKind {
         match self {
             Self::Initialize => "initialize",
             Self::Authenticate { .. } => "authenticate",
-            Self::SessionNew => "session/new",
+            Self::SessionNew { .. } => "session/new",
             Self::SessionResume { .. } => "session/resume",
-            Self::SessionFork => "session/fork",
+            Self::SessionFork { .. } => "session/fork",
             Self::SetMode { .. } => "session/set_mode",
             Self::SetConfigOption { .. } => "session/set_config_option",
             Self::Prompt { .. } => "session/prompt",
@@ -152,14 +178,19 @@ pub struct SendGuard {
     pub expected_model: Option<String>,
 }
 
-/// Dispatch-time guard attached to an unsent outgoing frame so pausing stdin -> approving/queuing -> mutating/cancelling
-/// -> resuming stdin NEVER dispatches a stale approval, question answer, or prompt.
+/// Dispatch-time guard kept on every guarded outbox frame until holder confirms acceptance (`stdin_accepted`).
+/// NEVER cleared upon `terminal::stdio_input`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FrameGuard {
-    PermissionApproval { request_id: RpcId, binding: ApprovalBinding },
-    QuestionAnswer { request_id: RpcId, session_id: String, turn: u64, tool_call_id: String, fingerprint: ActionFingerprint },
+    /// Links this outbox frame to its single durable owner in `Channel::server_requests`.
+    ServerReply { request_id: RpcId },
+    /// Preconditions for a guarded `session/prompt`.
     Prompt { request_id: u64, turn: u64, guard: SendGuard },
+    /// Legacy persisted approval frame (always treated as unverified; never grandfathered).
+    PermissionApproval { request_id: RpcId, binding: ApprovalBinding },
+    /// Legacy persisted question answer frame (always treated as unverified; never grandfathered).
+    QuestionAnswer { request_id: RpcId, session_id: String, turn: u64, tool_call_id: String, fingerprint: ActionFingerprint },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +199,10 @@ pub struct QueuedFrame {
     pub bytes: RawBytes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<FrameGuard>,
+    /// True ONLY once holder's `record.input.accepted` confirms a strict non-empty prefix of this frame.
+    /// Once true, bytes are immutable: if an invalidated positive frame cannot safely finish, fail the channel closed.
+    #[serde(default)]
+    pub prefix_confirmed: bool,
 }
 
 impl QueuedFrame {
@@ -190,6 +225,9 @@ pub struct Channel {
     pub handshake: HandshakeState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Session working directory passed to `session/new`, `session/resume`, or `session/fork`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<ActiveTurn>,
     #[serde(default = "first_seq")]
@@ -199,7 +237,7 @@ pub struct Channel {
     /// Open client -> server requests, keyed ONLY by client-chosen integer id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub client_requests: BTreeMap<u64, OutgoingRequest>,
-    /// Open server -> client requests, keyed ONLY by server-chosen `RpcId`. Never mixes with `client_requests`.
+    /// Open server -> client requests (`Checking -> Asking -> ReplyDue -> AwaitingAcceptance`), keyed ONLY by server-chosen `RpcId`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "btree_entries")]
     pub server_requests: BTreeMap<RpcId, PendingServerRequest>,
     /// Durable accumulated tool-call evidence keyed by `(session_id, tool_call_id)`.
@@ -213,7 +251,7 @@ pub struct Channel {
     /// Antigravity early `available_commands_update` retained bounded (up to `ACP_EARLY_COMMANDS_MAX` session buckets) before `session/new` returns.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub early_commands: BTreeMap<String, Vec<String>>,
-    /// FIFO insertion order for `early_commands` buckets so overflow evicts the oldest session (not lexicographically).
+    /// True FIFO insertion order for `early_commands` buckets (ID appended ONLY on first insertion).
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub early_command_order: VecDeque<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -241,7 +279,7 @@ pub struct Channel {
     pub stdout_end: Option<u64>,
     #[serde(default)]
     pub stderr_offset: u64,
-    /// Highest stdin byte offset confirmed accepted by the holder.
+    /// Durable commit boundary: highest stdin byte offset confirmed accepted by the holder.
     #[serde(default)]
     pub stdin_accepted: u64,
     /// Next stdin byte offset to assign when enqueuing outgoing bytes.
@@ -253,6 +291,9 @@ pub struct Channel {
     pub stdin_closed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_url: Option<String>,
+    /// Non-secret continuation marker persisted when a raw secret-bearing tail is withheld in `Live`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_suppress: Option<StreamSuppress>,
     #[serde(default)]
     pub chat: ChatLog,
 }
@@ -287,6 +328,7 @@ impl Channel {
             state: ChannelState::Open,
             handshake: HandshakeState::Idle,
             session_id: None,
+            session_cwd: None,
             turn: None,
             next_turn_seq: 1,
             next_client_id: 1,
@@ -312,6 +354,7 @@ impl Channel {
             outbox: VecDeque::new(),
             stdin_closed: false,
             sign_in_url: None,
+            stream_suppress: None,
             chat: ChatLog::default(),
         }
     }
@@ -357,17 +400,18 @@ impl Channel {
         self.check_seq
     }
 
-    fn enqueue_bytes(&mut self, bytes: Vec<u8>, guard: Option<FrameGuard>) -> Result<(), ChannelError> {
+    fn enqueue_bytes(&mut self, bytes: Vec<u8>, guard: Option<FrameGuard>) -> Result<(u64, u64), ChannelError> {
         if bytes.is_empty() {
-            return Ok(());
+            return Ok((self.stdin_next, self.stdin_next));
         }
         if self.outbox_bytes().saturating_add(bytes.len()) > ACP_OUTBOX_BYTES_MAX {
             return Err(ChannelError::WriteQueueFull { limit: ACP_OUTBOX_BYTES_MAX });
         }
         let offset = self.stdin_next;
-        self.stdin_next = self.stdin_next.saturating_add(bytes.len() as u64);
-        self.outbox.push_back(QueuedFrame { offset, bytes: RawBytes(bytes), guard });
-        Ok(())
+        let end = offset.saturating_add(bytes.len() as u64);
+        self.stdin_next = end;
+        self.outbox.push_back(QueuedFrame { offset, bytes: RawBytes(bytes), guard, prefix_confirmed: false });
+        Ok((offset, end))
     }
 
     fn record_decision(&mut self, record: DecisionRecord) {
@@ -395,79 +439,180 @@ impl Channel {
 
     fn evict_tool_calls_if_needed(&mut self) {
         while self.tool_calls.len() > ACP_TOOL_CALLS_MAX {
-            let protected: BTreeSet<(String, String)> = self
-                .server_requests
-                .values()
-                .filter_map(|req| match req {
-                    PendingServerRequest::Checking { binding, .. } | PendingServerRequest::Permission { binding, .. } => Some((binding.session_id.clone(), binding.tool_call_id.clone())),
-                    PendingServerRequest::Question { session_id, tool_call_id, .. } => Some((session_id.clone(), tool_call_id.clone())),
-                    PendingServerRequest::Elicitation { .. } => None,
-                })
-                .collect();
+            let protected: BTreeSet<(String, String)> = self.server_requests.values().filter_map(|req| req.tool_call_id.as_ref().map(|tc| (req.session_id.clone(), tc.clone()))).collect();
             let oldest = self.tool_calls.iter().filter(|(k, _)| !protected.contains(*k)).min_by_key(|(_, ev)| ev.seq).map(|(k, _)| k.clone());
             let Some(key) = oldest else { break };
             self.tool_calls.remove(&key);
         }
     }
 
+    /// True FIFO early-commands buffer: appends `sid` to `early_command_order` ONLY on first insertion.
     fn store_early_commands(&mut self, sid: &str, commands: Vec<String>) {
         if sid.is_empty() {
             return;
         }
         let clipped: Vec<String> = commands.into_iter().take(AVAILABLE_COMMANDS_PER_SESSION_MAX).collect();
-        self.early_command_order.retain(|existing| existing != sid);
-        self.early_command_order.push_back(sid.to_owned());
+        if !self.early_commands.contains_key(sid) {
+            self.early_command_order.push_back(sid.to_owned());
+        }
         self.early_commands.insert(sid.to_owned(), clipped);
-        // Evict oldest session bucket (FIFO) when exceeding ACP_EARLY_COMMANDS_MAX session buckets.
         while self.early_commands.len() > ACP_EARLY_COMMANDS_MAX {
-            let oldest = self.early_command_order.pop_front().or_else(|| self.early_commands.keys().next().cloned());
-            let Some(key) = oldest else { break };
-            self.early_commands.remove(&key);
+            let Some(oldest) = self.early_command_order.pop_front().or_else(|| self.early_commands.keys().next().cloned()) else {
+                break;
+            };
+            self.early_commands.remove(&oldest);
         }
-        // Keep `early_command_order` in sync with `early_commands`.
-        let present: BTreeSet<&String> = self.early_commands.keys().collect();
-        let mut pruned = VecDeque::with_capacity(self.early_command_order.len());
-        for s in self.early_command_order.drain(..) {
-            if present.contains(&s) {
-                pruned.push_back(s);
-            }
-        }
-        self.early_command_order = pruned;
     }
 
-    fn drop_accepted_outbox(&mut self, accepted: u64) {
+    /// Advances durable `stdin_accepted` to `accepted`, popping fully accepted frames and marking any
+    /// partially accepted front frame `prefix_confirmed = true`.
+    /// Returns the list of `FrameGuard::ServerReply` request ids whose entire frame has now been accepted by the holder.
+    fn drop_accepted_outbox(&mut self, accepted: u64) -> Vec<RpcId> {
         if accepted <= self.stdin_accepted {
-            return;
+            return vec![];
         }
         self.stdin_accepted = accepted;
+        let mut completed = vec![];
         while let Some(front) = self.outbox.front_mut() {
             if front.end() <= accepted {
-                self.outbox.pop_front();
+                let popped = self.outbox.pop_front().expect("front exists");
+                if let Some(FrameGuard::ServerReply { request_id }) = popped.guard {
+                    completed.push(request_id);
+                }
             } else if front.offset < accepted {
                 let trim = (accepted - front.offset) as usize;
                 front.bytes.0.drain(..trim);
                 front.offset = accepted;
-                front.guard = None;
+                front.prefix_confirmed = true;
                 break;
             } else {
                 break;
             }
         }
+        if self.outbox.is_empty() {
+            self.stdin_next = self.stdin_next.max(self.stdin_accepted);
+        }
+        completed
     }
 
-    /// Recomputes contiguous offsets for all frames starting at or after `floor` (none of which have been sent to holder).
+    /// Removes the unaccepted (`!prefix_confirmed`) outbox frame belonging to `req_id` and recomputes contiguous
+    /// offsets for all remaining unsent frames + updates every remaining `AwaitingAcceptance` request's offset bounds.
+    fn remove_unaccepted_server_frame(&mut self, req_id: &RpcId) -> bool {
+        let Some(pos) = self.outbox.iter().position(|f| !f.prefix_confirmed && matches!(&f.guard, Some(FrameGuard::ServerReply { request_id }) if request_id == req_id)) else {
+            return false;
+        };
+        let removed_offset = self.outbox[pos].offset;
+        self.outbox.remove(pos);
+        self.recompute_unsent_offsets(removed_offset);
+        true
+    }
+
+    /// Recomputes contiguous offsets for all frames starting at or after `floor` (none of which have `prefix_confirmed`),
+    /// and keeps `AwaitingAcceptance` frame offsets synchronized with `self.outbox`.
     fn recompute_unsent_offsets(&mut self, floor: u64) {
         let mut cursor = self.stdin_accepted.max(floor);
         for frame in &mut self.outbox {
-            if frame.offset < floor {
+            if frame.offset < floor || frame.prefix_confirmed {
                 cursor = cursor.max(frame.end());
             } else {
                 frame.offset = cursor;
                 cursor = cursor.saturating_add(frame.bytes.len() as u64);
+                if let Some(FrameGuard::ServerReply { request_id }) = &frame.guard
+                    && let Some(req) = self.server_requests.get_mut(request_id)
+                    && let ServerRequestPhase::AwaitingAcceptance { frame_offset, frame_end, .. } = &mut req.phase
+                {
+                    *frame_offset = frame.offset;
+                    *frame_end = frame.end();
+                }
             }
         }
         self.stdin_next = cursor;
     }
+
+    fn outbox_frame_prefix_confirmed(&self, req_id: &RpcId) -> bool {
+        self.outbox.iter().any(|f| f.prefix_confirmed && matches!(&f.guard, Some(FrameGuard::ServerReply { request_id }) if request_id == req_id))
+    }
+
+    fn append_sanitized_turn_text(&mut self, sanitized: &str) {
+        if sanitized.is_empty() {
+            return;
+        }
+        if let Some(turn) = &mut self.turn
+            && turn.last_agent_text.len() < TURN_RESULT_BYTES_MAX
+        {
+            let room = TURN_RESULT_BYTES_MAX - turn.last_agent_text.len();
+            turn.last_agent_text.push_str(&truncate_utf8(sanitized, room));
+        }
+    }
+}
+
+// ---- Live streaming redaction boundary helpers (single source of sanitized text for ChatLog & ActiveTurn)
+
+fn push_stream_chunk(cx: &mut Cx<'_>, ch: &mut Channel, at: Wall, is_thought: bool, raw_chunk: &str) {
+    if raw_chunk.is_empty() {
+        return;
+    }
+    // Switching between agent text and thought flushes the previous logical stream first.
+    let wrong_live_kind = cx.model[Acp].stream_buffers.get(&ch.child).is_some_and(|b| b.is_thought != is_thought);
+    let wrong_kept_kind = ch.stream_suppress.is_some_and(|m| m.is_thought != is_thought);
+    if wrong_live_kind || wrong_kept_kind {
+        flush_stream(cx, ch, at);
+    }
+
+    let mut redactor = cx.model[Acp].stream_buffers.remove(&ch.child).unwrap_or_else(|| match ch.stream_suppress {
+        Some(marker) if marker.is_thought == is_thought => StreamRedactor::from_suppressed(marker),
+        _ => StreamRedactor::new(is_thought),
+    });
+    let (sanitized, marker) = redactor.push(raw_chunk);
+    ch.stream_suppress = marker;
+    if !redactor.raw_context.is_empty() || !redactor.raw_pending.is_empty() || redactor.suppress_until_boundary {
+        cx.model[Acp].stream_buffers.insert(ch.child, redactor);
+    }
+
+    if !sanitized.is_empty() {
+        ch.chat.push_sanitized_chunk(at, is_thought, &sanitized);
+        if !is_thought {
+            ch.append_sanitized_turn_text(&sanitized);
+        }
+    }
+}
+
+fn flush_stream(cx: &mut Cx<'_>, ch: &mut Channel, at: Wall) {
+    if let Some(mut redactor) = cx.model[Acp].stream_buffers.remove(&ch.child) {
+        let is_thought = redactor.is_thought;
+        let tail = redactor.flush();
+        if !tail.is_empty() {
+            ch.chat.push_sanitized_chunk(at, is_thought, &tail);
+            if !is_thought {
+                ch.append_sanitized_turn_text(&tail);
+            }
+        }
+    }
+    ch.stream_suppress = None;
+    ch.chat.finish_streaming();
+}
+
+// ---- Live one-shot disk verification clearance helpers (NEVER persisted)
+
+fn set_verified_dispatch(cx: &mut Cx<'_>, child: ChildKey, req_id: RpcId, key: VerificationKey) {
+    let mut map = cx.model[Acp].verified_dispatch.remove(&child).unwrap_or_default();
+    map.insert(req_id, key);
+    cx.model[Acp].verified_dispatch.insert(child, map);
+}
+
+fn take_verified_dispatch(cx: &mut Cx<'_>, child: ChildKey, req_id: &RpcId, expected: &VerificationKey) -> bool {
+    let Some(mut map) = cx.model[Acp].verified_dispatch.remove(&child) else {
+        return false;
+    };
+    let ok = map.remove(req_id).is_some_and(|got| got.matches_inputs(expected));
+    if !map.is_empty() {
+        cx.model[Acp].verified_dispatch.insert(child, map);
+    }
+    ok
+}
+
+fn clear_verified_dispatch(cx: &mut Cx<'_>, child: ChildKey) {
+    cx.model[Acp].verified_dispatch.remove(&child);
 }
 
 // ---- public front-door operations (re-exported from acp/mod.rs)
@@ -507,11 +652,16 @@ pub fn open(cx: &mut Cx<'_>, child: ChildKey, agent: AgentId, wire: WireMode, po
     Ok(())
 }
 
-/// Updates the permission policy for an open channel.
+/// Updates the permission policy for an open channel, invalidating ephemeral dispatch clearance
+/// and pulling back any unoffered positive approval frames for fresh re-verification under the new policy.
 pub fn set_policy(cx: &mut Cx<'_>, child: ChildKey, policy: PermissionPolicy) -> Result<(), Refusal> {
     let mut ch = open_channel(cx.model, child)?;
     ch.policy = policy;
+    let now = cx.now().wall;
+    let told = cx.model[Acp].stdin_told.get(&child).copied().unwrap_or(ch.stdin_accepted).max(ch.stdin_accepted);
+    pull_back_unoffered_positive_frames(&mut ch, told, now);
     cx.model[Acp].channels.insert(child, ch);
+    clear_verified_dispatch(cx, child);
     Ok(())
 }
 
@@ -540,17 +690,17 @@ pub fn send_session_new(cx: &mut Cx<'_>, child: ChildKey, cwd: &str, extra_param
             obj.insert(k, v);
         }
     }
-    send_client_request(cx, child, ClientRequestKind::SessionNew, Value::Object(obj))
+    send_client_request(cx, child, ClientRequestKind::SessionNew { cwd: cwd.to_owned() }, Value::Object(obj))
 }
 
 /// Sends `session/resume` for an existing ACP `session_id`.
 pub fn send_session_resume(cx: &mut Cx<'_>, child: ChildKey, session_id: &str, cwd: &str) -> Result<u64, Refusal> {
-    send_client_request(cx, child, ClientRequestKind::SessionResume { session_id: session_id.to_owned() }, json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": [] }))
+    send_client_request(cx, child, ClientRequestKind::SessionResume { session_id: session_id.to_owned(), cwd: cwd.to_owned() }, json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": [] }))
 }
 
 /// Sends `session/fork` from an existing ACP `session_id`.
 pub fn send_session_fork(cx: &mut Cx<'_>, child: ChildKey, session_id: &str, cwd: &str) -> Result<u64, Refusal> {
-    send_client_request(cx, child, ClientRequestKind::SessionFork, json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": [] }))
+    send_client_request(cx, child, ClientRequestKind::SessionFork { cwd: cwd.to_owned() }, json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": [] }))
 }
 
 /// Sends `session/set_mode`.
@@ -605,6 +755,7 @@ pub fn send_prompt(cx: &mut Cx<'_>, child: ChildKey, prompt: &str, guard: SendGu
     }
 
     let now = cx.now().wall;
+    flush_stream(cx, &mut ch, now);
     let turn_seq = ch.alloc_turn_seq();
     let req_id = ch.alloc_client_id();
     let wire = ch.wire;
@@ -642,8 +793,8 @@ pub fn send_prompt(cx: &mut Cx<'_>, child: ChildKey, prompt: &str, guard: SendGu
     Ok(req_id)
 }
 
-/// Sends `session/cancel`, cancels open dialogs, and ALWAYS arms the 10 s cancel grace timeout (even if the outbox is full,
-/// so a non-reading child never runs indefinitely).
+/// Sends `session/cancel`, transitions all open server requests to durable cancellation (`ReplyDue`),
+/// and ALWAYS arms the 10 s cancel grace timeout (even if the outbox is full).
 pub fn cancel_turn(cx: &mut Cx<'_>, child: ChildKey) -> Result<(), Refusal> {
     let mut ch = open_channel(cx.model, child)?;
     let Some(turn) = ch.turn.as_mut() else {
@@ -656,144 +807,89 @@ pub fn cancel_turn(cx: &mut Cx<'_>, child: ChildKey) -> Result<(), Refusal> {
     turn.cancelling = true;
     turn.cancel_at_wall = Some(now.wall);
     let sid = ch.session_id.clone().unwrap_or_default();
-    let agent = ch.agent;
     let wire = ch.wire;
+    let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
+    let mut fx = SideEffects::default();
 
-    let closed_asks = cancel_all_open_server_requests(&mut ch, now.wall, DecisionSource::TurnEnded, "turn cancelled");
-    let frame = wire::encode_notification(wire, "session/cancel", &json!({ "sessionId": sid }));
-    if ch.enqueue_bytes(frame, None).is_err() {
-        // Outbox is full (non-reading child): mark cancel_frame_pending so it is sent if room frees up,
-        // and STILL commit `cancelling` + arm the 10 s kill deadline!
-        if let Some(turn) = ch.turn.as_mut() {
-            turn.cancel_frame_pending = true;
-        }
+    if let Err(fatal) = cancel_all_open_server_requests(cx, &mut ch, now.wall, DecisionSource::TurnEnded, "turn cancelled", home.as_deref(), &mut fx) {
+        flush_side_effects(cx, fx);
+        end_channel_with(cx, ch, Some(fatal));
+        launch::end(cx, child);
+        return Ok(());
     }
+
+    let frame = wire::encode_notification(wire, "session/cancel", &json!({ "sessionId": sid }));
+    if ch.enqueue_bytes(frame, None).is_err()
+        && let Some(turn) = ch.turn.as_mut()
+    {
+        turn.cancel_frame_pending = true;
+    }
+
+    drain_due_replies(cx, &mut ch, now.wall, home.as_deref(), &mut fx);
     cx.model[Acp].channels.insert(child, ch);
     cx.model[Acp].cancel_deadlines.insert(child, now.mono.after(ACP_CANCEL_GRACE));
-    for ask in closed_asks {
-        activity::answered(cx, agent, ask);
-    }
+    flush_side_effects(cx, fx);
     flush_outbox(cx, child);
     Ok(())
 }
 
-/// Explicitly approves an open ACP permission by `AskId`, rechecking child, session, turn, `allow_once` option,
-/// and displayed action fingerprint both now and right before stdin dispatch.
+/// Explicitly approves an open ACP permission by `AskId`, rechecking child, session, turn, `action_rev`,
+/// `allow_once` option, and displayed action fingerprint, and requiring fresh disk verification before byte 0.
+/// Does NOT record `DecisionVerdict::ApprovedOnce` before holder acceptance.
 pub fn approve_permission(cx: &mut Cx<'_>, ask: AskId) -> Result<(), Refusal> {
     let Some((child, req_id)) = find_pending_by_ask(cx.model, ask) else {
         return Err(Refusal::new(ErrorCode::AlreadyAnswered, "This permission was already answered or is no longer open."));
     };
     let mut ch = open_channel(cx.model, child)?;
-    let Some(PendingServerRequest::Permission { binding, superseded, .. }) = ch.server_requests.get(&req_id).cloned() else {
-        return Err(Refusal::new(ErrorCode::BadArguments, "That request is not a permission."));
+    let Some(req) = ch.server_requests.get(&req_id) else {
+        return Err(Refusal::new(ErrorCode::AlreadyAnswered, "This permission was already answered or is no longer open."));
     };
-    if superseded {
-        return Err(Refusal::new(ErrorCode::Stale, "The tool action changed after this question was shown."));
+    if !matches!(req.phase, ServerRequestPhase::Asking { kind: AskingKind::Permission { .. }, .. }) {
+        return Err(Refusal::new(ErrorCode::BadArguments, "That request is not a permission."));
     }
-    let agent = ch.agent;
-    let current_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
-    let key = (binding.session_id.clone(), binding.tool_call_id.clone());
-    let evidence = ch.tool_calls.get(&key).cloned().unwrap_or_else(|| ToolEvidence::new(binding.session_id.clone(), binding.tool_call_id.clone(), 0));
+    let now = cx.now().wall;
     let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
-
-    match permissions::recheck_binding(&binding, child, ch.session_id.as_deref(), current_turn, &evidence, &ch.policy, home.as_deref()) {
-        Ok(option_id) => {
-            ch.server_requests.remove(&req_id);
-            let now = cx.now().wall;
-            let frame = wire::encode_response_ok(ch.wire, &req_id, &permissions::permission_selected_result(&option_id));
-            let guard = Some(FrameGuard::PermissionApproval { request_id: req_id.clone(), binding: binding.clone() });
-            if ch.enqueue_bytes(frame, guard).is_err() {
-                return Err(Refusal::new(ErrorCode::QueueFull, "The ACP child's write queue is full."));
+    let mut fx = SideEffects::default();
+    let outcome = drive_server_request(cx, &mut ch, &req_id, ServerRequestEvent::UserApprove, now, home.as_deref(), &mut fx);
+    drain_due_replies(cx, &mut ch, now, home.as_deref(), &mut fx);
+    cx.model[Acp].channels.insert(child, ch);
+    flush_side_effects(cx, fx);
+    flush_outbox(cx, child);
+    match outcome {
+        Ok(DriveResult::Ok) => Ok(()),
+        Ok(DriveResult::Refuse(err)) => Err(err),
+        Err(fatal) => {
+            if let Some(ch) = cx.model[Acp].channels.get(&child).cloned()
+                && ch.is_open()
+            {
+                end_channel_with(cx, ch, Some(fatal));
+                launch::end(cx, child);
             }
-            ch.record_decision(DecisionRecord {
-                request_id: req_id,
-                session_id: binding.session_id,
-                turn: binding.turn,
-                tool_call_id: Some(binding.tool_call_id),
-                verdict: DecisionVerdict::ApprovedOnce,
-                source: DecisionSource::User,
-                option_id: Some(option_id),
-                detail: binding.displayed_action,
-                at: now,
-            });
-            cx.model[Acp].channels.insert(child, ch);
-            activity::answered(cx, agent, ask);
-            flush_outbox(cx, child);
-            Ok(())
-        }
-        Err(permissions::BindingMismatch::ActionChanged) => {
-            // Re-ask with a fresh AskId reflecting the changed evidence!
-            let new_ask = cx.new_id();
-            let now = cx.now().wall;
-            let mut updated = binding.clone();
-            updated.displayed_action = evidence.displayed_action();
-            updated.fingerprint = evidence.fingerprint();
-            ch.server_requests.insert(req_id, PendingServerRequest::Permission { ask: new_ask, at: now, binding: updated, superseded: false });
-            cx.model[Acp].channels.insert(child, ch);
-            activity::answered(cx, agent, ask);
-            activity::asked(cx, agent, NeedsUser { ask: new_ask, waits_for: Some(WaitsFor::Permission) });
-            Err(Refusal::new(ErrorCode::Stale, "The tool action changed before approval was sent; asked again."))
-        }
-        Err(permissions::BindingMismatch::ForbiddenNow(reason)) => {
-            ch.server_requests.remove(&req_id);
-            let now = cx.now().wall;
-            let result = binding.reject_once_option.as_deref().map(permissions::permission_selected_result).unwrap_or_else(permissions::permission_cancelled_result);
-            let frame = wire::encode_response_ok(ch.wire, &req_id, &result);
-            if ch.enqueue_bytes(frame, None).is_err() {
-                return Err(Refusal::new(ErrorCode::QueueFull, "The ACP child's write queue is full."));
-            }
-            ch.record_decision(DecisionRecord {
-                request_id: req_id,
-                session_id: binding.session_id,
-                turn: binding.turn,
-                tool_call_id: Some(binding.tool_call_id),
-                verdict: DecisionVerdict::Refused,
-                source: DecisionSource::Policy,
-                option_id: binding.reject_once_option,
-                detail: reason.clone(),
-                at: now,
-            });
-            cx.model[Acp].channels.insert(child, ch);
-            activity::answered(cx, agent, ask);
-            flush_outbox(cx, child);
-            Err(Refusal::new(ErrorCode::Declined, reason))
-        }
-        Err(permissions::BindingMismatch::NoAllowOnceOption) => Err(Refusal::new(ErrorCode::Declined, "This request offers no allow_once option; allow_always is never used.")),
-        Err(permissions::BindingMismatch::ChildChanged | permissions::BindingMismatch::SessionChanged | permissions::BindingMismatch::TurnChanged) => {
-            Err(Refusal::new(ErrorCode::Stale, "This approval no longer matches the active session or turn."))
+            Err(Refusal::new(ErrorCode::Gone, "The ACP channel closed due to an invalidated partial response."))
         }
     }
 }
 
-/// Refuses an open ACP permission by `AskId`. Persists the refusal so sibling approvals never erase it and auto-continue stays blocked.
+/// Refuses an open ACP permission by `AskId`. Records user refusal IMMEDIATELY so sibling approvals
+/// never erase it and `can_auto_continue` stays false even if the outbox is temporarily full.
 pub fn decline_permission(cx: &mut Cx<'_>, ask: AskId) -> Result<(), Refusal> {
     let Some((child, req_id)) = find_pending_by_ask(cx.model, ask) else {
         return Err(Refusal::new(ErrorCode::AlreadyAnswered, "This permission was already answered or is no longer open."));
     };
     let mut ch = open_channel(cx.model, child)?;
-    let Some(PendingServerRequest::Permission { binding, .. }) = ch.server_requests.remove(&req_id) else {
-        return Err(Refusal::new(ErrorCode::BadArguments, "That request is not a permission."));
+    let Some(req) = ch.server_requests.get(&req_id) else {
+        return Err(Refusal::new(ErrorCode::AlreadyAnswered, "This permission was already answered or is no longer open."));
     };
-    let agent = ch.agent;
-    let now = cx.now().wall;
-    let result = binding.reject_once_option.as_deref().map(permissions::permission_selected_result).unwrap_or_else(permissions::permission_cancelled_result);
-    let frame = wire::encode_response_ok(ch.wire, &req_id, &result);
-    if ch.enqueue_bytes(frame, None).is_err() {
-        return Err(Refusal::new(ErrorCode::QueueFull, "The ACP child's write queue is full."));
+    if !matches!(req.phase, ServerRequestPhase::Asking { kind: AskingKind::Permission { .. }, .. }) {
+        return Err(Refusal::new(ErrorCode::BadArguments, "That request is not a permission."));
     }
-    ch.record_decision(DecisionRecord {
-        request_id: req_id,
-        session_id: binding.session_id,
-        turn: binding.turn,
-        tool_call_id: Some(binding.tool_call_id),
-        verdict: DecisionVerdict::Refused,
-        source: DecisionSource::User,
-        option_id: binding.reject_once_option,
-        detail: binding.displayed_action,
-        at: now,
-    });
+    let now = cx.now().wall;
+    let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
+    let mut fx = SideEffects::default();
+    let _ = drive_server_request(cx, &mut ch, &req_id, ServerRequestEvent::UserDecline, now, home.as_deref(), &mut fx);
+    drain_due_replies(cx, &mut ch, now, home.as_deref(), &mut fx);
     cx.model[Acp].channels.insert(child, ch);
-    activity::answered(cx, agent, ask);
+    flush_side_effects(cx, fx);
     flush_outbox(cx, child);
     Ok(())
 }
@@ -804,32 +900,19 @@ pub fn answer_elicitation(cx: &mut Cx<'_>, ask: AskId, answer: ElicitationAnswer
         return Err(Refusal::new(ErrorCode::AlreadyAnswered, "This elicitation was already answered or is no longer open."));
     };
     let mut ch = open_channel(cx.model, child)?;
-    let Some(PendingServerRequest::Elicitation { session_id, fields, .. }) = ch.server_requests.get(&req_id).cloned() else {
+    let Some(req) = ch.server_requests.get(&req_id) else {
+        return Err(Refusal::new(ErrorCode::AlreadyAnswered, "This elicitation was already answered or is no longer open."));
+    };
+    if !matches!(req.phase, ServerRequestPhase::Asking { kind: AskingKind::Elicitation { .. }, .. }) {
         return Err(Refusal::new(ErrorCode::BadArguments, "That request is not an elicitation."));
-    };
-    let final_answer = match answer {
-        ElicitationAnswer::Accept { content } => match permissions::validate_elicitation_content(&fields, &content) {
-            Ok(()) => ElicitationAnswer::Accept { content },
-            Err(_) => ElicitationAnswer::Decline,
-        },
-        other => other,
-    };
-    ch.server_requests.remove(&req_id);
-    let agent = ch.agent;
-    let now = cx.now().wall;
-    let turn = ch.turn.as_ref().map_or(0, |t| t.seq);
-    let frame = wire::encode_response_ok(ch.wire, &req_id, &permissions::elicitation_result(&final_answer));
-    if ch.enqueue_bytes(frame, None).is_err() {
-        return Err(Refusal::new(ErrorCode::QueueFull, "The ACP child's write queue is full."));
     }
-    let verdict = match final_answer {
-        ElicitationAnswer::Accept { .. } => DecisionVerdict::Elicited,
-        ElicitationAnswer::Decline => DecisionVerdict::Declined,
-        ElicitationAnswer::Cancel => DecisionVerdict::Cancelled,
-    };
-    ch.record_decision(DecisionRecord { request_id: req_id, session_id, turn, tool_call_id: None, verdict, source: DecisionSource::User, option_id: None, detail: "elicitation".into(), at: now });
+    let now = cx.now().wall;
+    let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
+    let mut fx = SideEffects::default();
+    let _ = drive_server_request(cx, &mut ch, &req_id, ServerRequestEvent::UserAnswerElicitation { answer }, now, home.as_deref(), &mut fx);
+    drain_due_replies(cx, &mut ch, now, home.as_deref(), &mut fx);
     cx.model[Acp].channels.insert(child, ch);
-    activity::answered(cx, agent, ask);
+    flush_side_effects(cx, fx);
     flush_outbox(cx, child);
     Ok(())
 }
@@ -838,9 +921,11 @@ pub fn answer_elicitation(cx: &mut Cx<'_>, ask: AskId, answer: ElicitationAnswer
 pub(super) fn answer_ask(cx: &mut Cx<'_>, ask: AskId, chosen: Vec<u32>, text: Option<Text>) -> Option<Result<(), Refusal>> {
     let (child, req_id) = find_pending_by_ask(cx.model, ask)?;
     let pending = cx.model[Acp].channels.get(&child)?.server_requests.get(&req_id)?.clone();
-    match pending {
-        PendingServerRequest::Checking { .. } => None,
-        PendingServerRequest::Permission { binding, .. } => {
+    let ServerRequestPhase::Asking { kind, .. } = pending.phase else {
+        return None;
+    };
+    match kind {
+        AskingKind::Permission { binding } => {
             if chosen.is_empty() && text.is_none() {
                 return Some(decline_permission(cx, ask));
             }
@@ -855,72 +940,56 @@ pub(super) fn answer_ask(cx: &mut Cx<'_>, ask: AskId, chosen: Vec<u32>, text: Op
                 _ => Some(Err(Refusal::new(ErrorCode::BadArguments, "That isn't one of the permission options."))),
             }
         }
-        PendingServerRequest::Question { session_id, turn: bound_turn, tool_call_id, options, fingerprint, .. } => {
-            let mut ch = match open_channel(cx.model, child) {
-                Ok(ch) => ch,
-                Err(err) => return Some(Err(err)),
-            };
-            // Revalidate session, active non-cancelling turn, and that the tool call has NOT mutated into an action!
-            let active_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
-            if ch.session_id.as_deref() != Some(session_id.as_str()) || active_turn != Some(bound_turn) {
-                return Some(Err(Refusal::new(ErrorCode::Stale, "This question no longer matches the active session or turn.")));
-            }
-            let ev = ch.tool_calls.get(&(session_id.clone(), tool_call_id.clone())).cloned().unwrap_or_else(|| ToolEvidence::new(session_id.clone(), tool_call_id.clone(), 0));
-            if ev.is_action_shaped() || fingerprint.as_ref().is_some_and(|fp| fp != &ev.fingerprint()) {
-                return Some(Err(Refusal::new(ErrorCode::Stale, "This question changed into an action before your answer was sent.")));
-            }
-
-            let agent = ch.agent;
-            let now = cx.now().wall;
+        AskingKind::Question { options, .. } => {
             let text_clean = text.as_ref().map(|t| t.as_str().trim()).filter(|s| !s.is_empty());
             if chosen.len() > 1 {
                 return Some(Err(Refusal::new(ErrorCode::BadArguments, "Choose only one option.")));
             }
-            let (result, verdict, option_id, detail, guard) = if let Some(&idx) = chosen.first() {
-                let Some((opt_id, label)) = options.get(idx as usize) else {
+            let choice = if let Some(&idx) = chosen.first() {
+                let Some(pair) = options.get(idx as usize) else {
                     return Some(Err(Refusal::new(ErrorCode::BadArguments, "That isn't the place of one of the options.")));
                 };
-                let g = FrameGuard::QuestionAnswer { request_id: req_id.clone(), session_id: session_id.clone(), turn: bound_turn, tool_call_id: tool_call_id.clone(), fingerprint: ev.fingerprint() };
-                (permissions::permission_selected_result(opt_id), DecisionVerdict::Answered, Some(opt_id.clone()), label.clone(), Some(g))
+                Some(pair.clone())
             } else if let Some(typed) = text_clean {
-                // Only match against the safe (stripped of allow_always/reject_always) options!
-                if let Some((opt_id, label)) = options.iter().find(|(_, l)| l.eq_ignore_ascii_case(typed)) {
-                    let g =
-                        FrameGuard::QuestionAnswer { request_id: req_id.clone(), session_id: session_id.clone(), turn: bound_turn, tool_call_id: tool_call_id.clone(), fingerprint: ev.fingerprint() };
-                    (permissions::permission_selected_result(opt_id), DecisionVerdict::Answered, Some(opt_id.clone()), label.clone(), Some(g))
+                if let Some(pair) = options.iter().find(|(_, l)| l.eq_ignore_ascii_case(typed)) {
+                    Some(pair.clone())
                 } else {
                     return Some(Err(Refusal::new(ErrorCode::BadArguments, "That answer does not match any safe option for this question.")));
                 }
             } else {
-                (permissions::permission_cancelled_result(), DecisionVerdict::Cancelled, None, "dismissed".into(), None)
+                None
             };
-            ch.server_requests.remove(&req_id);
-            let frame = wire::encode_response_ok(ch.wire, &req_id, &result);
-            if ch.enqueue_bytes(frame, guard).is_err() {
-                return Some(Err(Refusal::new(ErrorCode::QueueFull, "The ACP child's write queue is full.")));
-            }
-            ch.record_decision(DecisionRecord {
-                request_id: req_id,
-                session_id,
-                turn: bound_turn,
-                tool_call_id: Some(tool_call_id),
-                verdict,
-                source: DecisionSource::User,
-                option_id,
-                detail,
-                at: now,
-            });
+            let mut ch = match open_channel(cx.model, child) {
+                Ok(ch) => ch,
+                Err(err) => return Some(Err(err)),
+            };
+            let now = cx.now().wall;
+            let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
+            let mut fx = SideEffects::default();
+            let outcome = drive_server_request(cx, &mut ch, &req_id, ServerRequestEvent::UserAnswerQuestion { choice }, now, home.as_deref(), &mut fx);
+            drain_due_replies(cx, &mut ch, now, home.as_deref(), &mut fx);
             cx.model[Acp].channels.insert(child, ch);
-            activity::answered(cx, agent, ask);
+            flush_side_effects(cx, fx);
             flush_outbox(cx, child);
-            Some(Ok(()))
+            match outcome {
+                Ok(DriveResult::Ok) => Some(Ok(())),
+                Ok(DriveResult::Refuse(err)) => Some(Err(err)),
+                Err(fatal) => {
+                    if let Some(ch) = cx.model[Acp].channels.get(&child).cloned()
+                        && ch.is_open()
+                    {
+                        end_channel_with(cx, ch, Some(fatal));
+                        launch::end(cx, child);
+                    }
+                    Some(Err(Refusal::new(ErrorCode::Gone, "The ACP channel closed.")))
+                }
+            }
         }
-        PendingServerRequest::Elicitation { session_id, message, fields, current_field, mut collected, .. } => {
+        AskingKind::Elicitation { message, fields, current_field, mut collected } => {
             let text_clean = text.as_ref().map(|t| t.as_str().trim()).filter(|s| !s.is_empty());
             if chosen.is_empty() && text_clean.is_none() {
                 return Some(answer_elicitation(cx, ask, ElicitationAnswer::Cancel));
             }
-            // Optional one-shot JSON object submission when at field 0 of a multi-field form.
             if fields.len() > 1
                 && current_field == 0
                 && chosen.is_empty()
@@ -945,7 +1014,6 @@ pub(super) fn answer_ask(cx: &mut Cx<'_>, ask: AskId, chosen: Vec<u32>, text: Op
                     }
                     let next_field = current_field + 1;
                     if next_field < fields.len() {
-                        // Advance to the next field in the form with a fresh AskId!
                         let mut ch = match open_channel(cx.model, child) {
                             Ok(ch) => ch,
                             Err(err) => return Some(Err(err)),
@@ -953,7 +1021,10 @@ pub(super) fn answer_ask(cx: &mut Cx<'_>, ask: AskId, chosen: Vec<u32>, text: Op
                         let agent = ch.agent;
                         let new_ask = cx.new_id();
                         let now = cx.now().wall;
-                        ch.server_requests.insert(req_id, PendingServerRequest::Elicitation { ask: new_ask, at: now, session_id, message, fields, current_field: next_field, collected });
+                        if let Some(req) = ch.server_requests.get_mut(&req_id) {
+                            req.at = now;
+                            req.phase = ServerRequestPhase::Asking { ask: new_ask, kind: AskingKind::Elicitation { message, fields, current_field: next_field, collected } };
+                        }
                         cx.model[Acp].channels.insert(child, ch);
                         activity::answered(cx, agent, ask);
                         activity::asked(cx, agent, NeedsUser { ask: new_ask, waits_for: Some(WaitsFor::Question) });
@@ -1004,46 +1075,18 @@ pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
 // ---- Domain lifecycle hooks (called from acp/mod.rs)
 
 pub(super) fn start(cx: &mut Cx<'_>) {
-    struct OpenChannel {
-        child: ChildKey,
-        agent: AgentId,
-        cancelling: Option<Option<Wall>>,
-        asks: Vec<(AskId, WaitsFor)>,
-        checks: Vec<(RpcId, u64, Vec<String>, Option<String>)>,
-    }
-
     let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
-    let open_channels: Vec<OpenChannel> = cx.model[Acp]
-        .channels
-        .iter()
-        .filter(|(_, ch)| ch.is_open())
-        .map(|(child, ch)| {
-            let cancelling = ch.turn.as_ref().filter(|t| t.cancelling).map(|t| t.cancel_at_wall);
-            let mut asks = vec![];
-            let mut checks = vec![];
-            for (rid, req) in &ch.server_requests {
-                match req {
-                    PendingServerRequest::Checking { binding, generation, .. } => {
-                        let ev = ch
-                            .tool_calls
-                            .get(&(binding.session_id.clone(), binding.tool_call_id.clone()))
-                            .cloned()
-                            .unwrap_or_else(|| ToolEvidence::new(binding.session_id.clone(), binding.tool_call_id.clone(), 0));
-                        let paths = permissions::disk_check_paths(&ev, ch.policy.work_dir.as_deref(), home.as_deref());
-                        checks.push((rid.clone(), *generation, paths, ch.policy.work_dir.clone()));
-                    }
-                    PendingServerRequest::Permission { ask, .. } => asks.push((*ask, WaitsFor::Permission)),
-                    PendingServerRequest::Question { ask, .. } | PendingServerRequest::Elicitation { ask, .. } => asks.push((*ask, WaitsFor::Question)),
-                }
-            }
-            OpenChannel { child: *child, agent: ch.agent, cancelling, asks, checks }
-        })
-        .collect();
-
     let now = cx.now();
-    for OpenChannel { child, agent, cancelling, asks, checks } in open_channels {
-        if let Some(cancel_at_wall) = cancelling {
-            let remaining = match cancel_at_wall {
+    let open_children: Vec<ChildKey> = cx.model[Acp].channels.iter().filter(|(_, ch)| ch.is_open()).map(|(child, _)| *child).collect();
+
+    for child in open_children {
+        let Some(mut ch) = cx.model[Acp].channels.get(&child).cloned() else { continue };
+        let mut mutated = false;
+        let mut fx = SideEffects::default();
+
+        // 1. Restore cancel grace timer using persisted wall clock time.
+        if let Some(turn) = ch.turn.as_ref().filter(|t| t.cancelling) {
+            let remaining = match turn.cancel_at_wall {
                 Some(started) => {
                     let elapsed_ms = now.wall.ms().saturating_sub(started.ms()).max(0) as u64;
                     ACP_CANCEL_GRACE.saturating_sub(Duration::from_millis(elapsed_ms))
@@ -1052,12 +1095,58 @@ pub(super) fn start(cx: &mut Cx<'_>) {
             };
             cx.model[Acp].cancel_deadlines.insert(child, now.mono.after(remaining));
         }
-        for (ask, waits_for) in asks {
-            activity::asked(cx, agent, NeedsUser { ask, waits_for: Some(waits_for) });
+
+        // 2. Pull back ANY unaccepted positive outbox frame (or legacy PermissionApproval/QuestionAnswer frame)
+        //    so restart NEVER reuses unverified/unpersisted disk clearance!
+        let pulled = pull_back_unaccepted_positive_frames(&mut ch, now.wall);
+        if pulled {
+            mutated = true;
         }
-        for (rid, generation, paths, work_dir) in checks {
-            schedule_path_check(cx, child, rid, generation, paths, work_dir);
+
+        // 3. Recover every open server request; legacy unverified bindings (`action_rev == 0`) are NEVER grandfathered!
+        let req_ids: Vec<RpcId> = ch.server_requests.keys().cloned().collect();
+        for rid in req_ids {
+            let Some(req) = ch.server_requests.get(&rid).cloned() else { continue };
+            let ev_legacy = req.tool_call_id.as_ref().is_some_and(|tc| ch.tool_calls.get(&(req.session_id.clone(), tc.clone())).is_some_and(|e| e.action_rev == 0));
+
+            if req.is_legacy_unverified() || ev_legacy {
+                mutated = true;
+                if let Some(tc_id) = &req.tool_call_id
+                    && let Some(ev) = ch.tool_calls.get_mut(&(req.session_id.clone(), tc_id.clone()))
+                    && ev.action_rev == 0
+                {
+                    ev.action_rev = 1;
+                }
+                let _ = drive_server_request(cx, &mut ch, &rid, ServerRequestEvent::RecoverLegacy { force_ask: true }, now.wall, home.as_deref(), &mut fx);
+                continue;
+            }
+
+            match req.phase {
+                ServerRequestPhase::Checking { .. } => {
+                    mutated = true;
+                    let _ = drive_server_request(cx, &mut ch, &rid, ServerRequestEvent::RecoverChecking, now.wall, home.as_deref(), &mut fx);
+                }
+                ServerRequestPhase::Asking { ask, kind } => {
+                    let waits_for = match kind {
+                        AskingKind::Permission { .. } => WaitsFor::Permission,
+                        AskingKind::Question { .. } | AskingKind::Elicitation { .. } => WaitsFor::Question,
+                    };
+                    fx.asked(ch.agent, NeedsUser { ask, waits_for: Some(waits_for) });
+                }
+                ServerRequestPhase::ReplyDue { .. } => {
+                    mutated = true;
+                }
+                ServerRequestPhase::AwaitingAcceptance { .. } => {}
+            }
         }
+
+        if drain_due_replies(cx, &mut ch, now.wall, home.as_deref(), &mut fx) {
+            mutated = true;
+        }
+        if mutated {
+            cx.model[Acp].channels.insert(child, ch);
+        }
+        flush_side_effects(cx, fx);
     }
 }
 
@@ -1071,8 +1160,8 @@ pub(super) fn next(model: &Model) -> Option<Moment> {
 }
 
 pub(super) fn due(cx: &mut Cx<'_>) {
-    let now = cx.now().mono;
-    let timed_out: Vec<ChildKey> = cx.model[Acp].cancel_deadlines.iter().filter(|(_, at)| **at <= now).map(|(child, _)| *child).collect();
+    let now = cx.now();
+    let timed_out: Vec<ChildKey> = cx.model[Acp].cancel_deadlines.iter().filter(|(_, at)| **at <= now.mono).map(|(child, _)| *child).collect();
     for child in timed_out {
         cx.model[Acp].cancel_deadlines.remove(&child);
         let Some(ch) = cx.model[Acp].channels.get(&child).cloned() else { continue };
@@ -1082,25 +1171,23 @@ pub(super) fn due(cx: &mut Cx<'_>) {
         }
     }
 
-    let retry_checks: Vec<ChildKey> = cx.model[Acp].path_check_retry.iter().filter(|(_, at)| **at <= now).map(|(child, _)| *child).collect();
+    let retry_checks: Vec<ChildKey> = cx.model[Acp].path_check_retry.iter().filter(|(_, at)| **at <= now.mono).map(|(child, _)| *child).collect();
     let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
     for child in retry_checks {
         cx.model[Acp].path_check_retry.remove(&child);
-        let Some(ch) = cx.model[Acp].channels.get(&child).cloned() else { continue };
+        let Some(mut ch) = cx.model[Acp].channels.get(&child).cloned() else { continue };
         if !ch.is_open() {
             continue;
         }
-        for (rid, req) in &ch.server_requests {
-            if let PendingServerRequest::Checking { binding, generation, .. } = req {
-                let ev = ch
-                    .tool_calls
-                    .get(&(binding.session_id.clone(), binding.tool_call_id.clone()))
-                    .cloned()
-                    .unwrap_or_else(|| ToolEvidence::new(binding.session_id.clone(), binding.tool_call_id.clone(), 0));
-                let paths = permissions::disk_check_paths(&ev, ch.policy.work_dir.as_deref(), home.as_deref());
-                schedule_path_check(cx, child, rid.clone(), *generation, paths, ch.policy.work_dir.clone());
-            }
+        let mut fx = SideEffects::default();
+        let rids: Vec<RpcId> = ch.server_requests.iter().filter(|(_, r)| matches!(r.phase, ServerRequestPhase::Checking { .. })).map(|(id, _)| id.clone()).collect();
+        for rid in rids {
+            let _ = drive_server_request(cx, &mut ch, &rid, ServerRequestEvent::RecoverChecking, now.wall, home.as_deref(), &mut fx);
         }
+        drain_due_replies(cx, &mut ch, now.wall, home.as_deref(), &mut fx);
+        cx.model[Acp].channels.insert(child, ch);
+        flush_side_effects(cx, fx);
+        flush_outbox(cx, child);
     }
 }
 
@@ -1182,7 +1269,6 @@ pub(super) fn on_stdio_output(cx: &mut Cx<'_>, child: ChildKey, offset: u64, byt
     let received_end = confirm_offset.saturating_add(tail_len);
     let reached_eof = ch.stdout_end.is_some_and(|end| received_end >= end);
 
-    // If no complete line finished AND no partial chunk spilled, skip `Kept` write unless EOF was reached!
     if messages.is_empty() && confirm_offset == prev_confirmed {
         if reached_eof {
             finish_at_eof(cx, child);
@@ -1204,8 +1290,6 @@ pub(super) fn on_stdio_output(cx: &mut Cx<'_>, child: ChildKey, offset: u64, byt
         clear_stdout_chunks(cx, child, ch.stdout_partial_chunks);
         ch.stdout_partial_chunks = 0;
         ch.stdout_partial_bytes = 0;
-        // Close any open asks through `side_effects` FIRST so an ask created earlier in this same chunk
-        // is elided cleanly rather than calling `activity::answered` before `activity::asked`!
         let agent = ch.agent;
         for req in std::mem::take(&mut ch.server_requests).into_values() {
             if let Some(ask) = req.ask() {
@@ -1219,10 +1303,13 @@ pub(super) fn on_stdio_output(cx: &mut Cx<'_>, child: ChildKey, offset: u64, byt
         return;
     }
 
+    let now = cx.now().wall;
+    let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
+    drain_due_replies(cx, &mut ch, now, home.as_deref(), &mut side_effects);
+
     let final_confirm = ch.confirmed_stdout_offset();
     cx.model[Acp].channels.insert(child, ch);
 
-    // Confirm processed complete lines AND durably spilled partial chunks in the SAME commit (`Effect::Writes`).
     let _ = terminal::stdio_confirm(cx, child, final_confirm);
     flush_side_effects(cx, side_effects);
     flush_outbox(cx, child);
@@ -1256,9 +1343,41 @@ pub(super) fn on_stdio_record(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRe
     if !ch.is_open() {
         return;
     }
-    ch.drop_accepted_outbox(record.input.accepted);
+    let now = cx.now().wall;
+    let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
+    let mut fx = SideEffects::default();
+
+    // 1. Advance durable `stdin_accepted` and complete fully accepted server replies (recording ApprovedOnce ONLY now!).
+    let completed = ch.drop_accepted_outbox(record.input.accepted);
+    for rid in completed {
+        if let Some(req) = ch.server_requests.remove(&rid)
+            && let ServerRequestPhase::AwaitingAcceptance { reply, .. } = req.phase
+            && !reply.decision_recorded()
+        {
+            ch.record_decision(reply.to_decision_record(rid, req.session_id, req.turn, req.tool_call_id, now));
+        }
+    }
+
+    // 2. Check if any partially-confirmed (`prefix_confirmed`) positive frame was invalidated -> MUST fail channel closed!
+    if let Err(fatal) = check_confirmed_prefix_invalidation(&ch, home.as_deref()) {
+        end_channel_with(cx, ch, Some(fatal));
+        launch::end(cx, child);
+        return;
+    }
+
+    // 3. Reconcile live `stdin_told` against holder's actual accepted offset on resume/reconnect!
     let was_paused = cx.model[Acp].paused_input.remove(&child).is_some();
-    if was_paused || cx.model[Acp].stdin_told.get(&child).is_none() {
+    let was_untracked = cx.model[Acp].stdin_told.get(&child).is_none();
+    if was_paused || was_untracked {
+        clear_verified_dispatch(cx, child);
+        cx.model[Acp].stdin_told.insert(child, ch.stdin_accepted);
+        // Pull back ALL unaccepted positive frames so approvals, questions, and prompts MUST revalidate
+        // (and positive approvals MUST re-run disk verification) before offering byte 0 again!
+        pull_back_unaccepted_positive_frames(&mut ch, now);
+        revalidate_unaccepted_prompts(&mut ch, now, &mut fx);
+    } else if let Some(&told) = cx.model[Acp].stdin_told.get(&child)
+        && told < ch.stdin_accepted
+    {
         cx.model[Acp].stdin_told.insert(child, ch.stdin_accepted);
     }
 
@@ -1268,6 +1387,7 @@ pub(super) fn on_stdio_record(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRe
         let tail_len = cx.model[Acp].stdout_partials.get(&child).map_or(0, RawBytes::len) as u64;
         let received_all = confirm.saturating_add(tail_len) >= out_end;
         cx.model[Acp].channels.insert(child, ch);
+        flush_side_effects(cx, fx);
         let _ = terminal::stdio_confirm(cx, child, confirm);
         if received_all {
             finish_at_eof(cx, child);
@@ -1276,14 +1396,19 @@ pub(super) fn on_stdio_record(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRe
     }
 
     if record.input.state == InputState::Broken {
+        flush_side_effects(cx, fx);
         end_channel_with(cx, ch, Some(ChannelError::ProcessEnded { detail: "child stdin closed".into() }));
         return;
     }
+
+    // 4. Drain any `ReplyDue` requests now that holder confirmed accepted bytes (freeing outbox room) or resumed!
+    drain_due_replies(cx, &mut ch, now, home.as_deref(), &mut fx);
 
     let confirm = ch.confirmed_stdout_offset();
     let agent = ch.agent;
     let in_turn = ch.turn.is_some();
     cx.model[Acp].channels.insert(child, ch);
+    flush_side_effects(cx, fx);
     if matches!(activity::does(cx.model, agent), Some((ActivityState::Unknown(_), _))) {
         let _ = activity::saw(cx, agent, child, Seen { began: None, conversation: None, facts: vec![Fact::Now(NowFact { turn: in_turn, running: vec![], dialogs: vec![] })] });
     }
@@ -1296,18 +1421,20 @@ pub(super) fn on_refused(cx: &mut Cx<'_>, child: ChildKey, code: Code) {
         return;
     }
     if cx.model[Acp].channels.get(&child).is_some_and(Channel::is_open) {
-        // Pause ONLY this non-reading child; sibling agents keep flowing freely.
+        // Pause ONLY this non-reading child; clear live transport cursor and ephemeral disk clearance.
         cx.model[Acp].paused_input.insert(child, ());
         cx.model[Acp].stdin_told.remove(&child);
+        clear_verified_dispatch(cx, child);
     }
 }
 
 pub(super) fn on_holder_gone(cx: &mut Cx<'_>) {
-    // Only unspilled live tails are dropped; durably spilled chunks in `far/acp_partial` stay intact!
+    // Only unspilled live tails and live transport/verification state are dropped; spilled `Far` chunks stay intact!
     cx.model[Acp].stdout_partials.remove_each(|_, _| true);
     cx.model[Acp].stderr_partials.remove_each(|_, _| true);
     cx.model[Acp].stdin_told.remove_each(|_, _| true);
     cx.model[Acp].paused_input.remove_each(|_, _| true);
+    cx.model[Acp].verified_dispatch.remove_each(|_, _| true);
 }
 
 pub(super) fn on_holder_has_room(cx: &mut Cx<'_>) {
@@ -1341,6 +1468,8 @@ pub(super) fn on_agent_gone(cx: &mut Cx<'_>, agent: AgentId) {
         cx.model[Acp].channels.remove(&child);
         cx.model[Acp].stdout_partials.remove(&child);
         cx.model[Acp].stderr_partials.remove(&child);
+        cx.model[Acp].stream_buffers.remove(&child);
+        cx.model[Acp].verified_dispatch.remove(&child);
         cx.model[Acp].cancel_deadlines.remove(&child);
         cx.model[Acp].path_check_retry.remove(&child);
         cx.model[Acp].paused_input.remove(&child);
@@ -1348,8 +1477,6 @@ pub(super) fn on_agent_gone(cx: &mut Cx<'_>, agent: AgentId) {
     }
 }
 
-/// Flushes any trailing unterminated stdout line when the child has reached EOF, confirms `out_end`,
-/// calls `activity::was_read`, and closes the channel (withdrawing all open dialogs).
 fn finish_at_eof(cx: &mut Cx<'_>, child: ChildKey) {
     let Some(mut ch) = cx.model[Acp].channels.get(&child).cloned() else { return };
     if !ch.is_open() {
@@ -1365,8 +1492,6 @@ fn finish_at_eof(cx: &mut Cx<'_>, child: ChildKey) {
         let full = if ch.stdout_partial_chunks > 0 { take_spilled_prefix(cx, child, ch.stdout_partial_chunks, tail.0).unwrap_or_default() } else { tail.0 };
         ch.stdout_partial_chunks = 0;
         ch.stdout_partial_bytes = 0;
-        // If the child emitted a valid final JSON-RPC message or sign-in line without trailing `\n`, apply it cleanly;
-        // truncated/malformed trailing bytes on exit simply close the channel with ProcessEnded.
         if let Ok(Some(msg)) = framing::decode_line(ch.wire, &full)
             && let Err(err) = apply_incoming(cx, &mut ch, msg, &mut side_effects)
         {
@@ -1378,7 +1503,6 @@ fn finish_at_eof(cx: &mut Cx<'_>, child: ChildKey) {
     ch.stdout_offset = confirm_end;
     let _ = terminal::stdio_confirm(cx, child, confirm_end);
 
-    // Withdraw any open asks via `side_effects` before ending so same-chunk asks are elided cleanly.
     for req in std::mem::take(&mut ch.server_requests).into_values() {
         if let Some(ask) = req.ask() {
             side_effects.answered(agent, ask);
@@ -1442,7 +1566,7 @@ impl Work for CheckPermissionPaths {
                 return Ok(CheckedPathsOutcome { credential_hit: Some(raw_path.clone()), all_within_work_dir: false });
             };
             let place_str = String::from(place.clone());
-            if files.is_secret(&place) || files.class(&place) == SignIn::Is || permissions::is_credential_path(&place_str) {
+            if files.is_secret(&place) || files.class(&place) == SignIn::Is || permissions::is_credential_path_str(&place_str) {
                 return Ok(CheckedPathsOutcome { credential_hit: Some(raw_path.clone()), all_within_work_dir: false });
             }
             match files.at(&place, Last::Followed) {
@@ -1451,7 +1575,7 @@ impl Work for CheckPermissionPaths {
                     let is_cred = files.is_secret(&found.real)
                         || files.class(&found.real) == SignIn::Is
                         || found.is.as_ref().is_some_and(|thing| thing.sign_in == SignIn::Is)
-                        || permissions::is_credential_path(&real_str);
+                        || permissions::is_credential_path_str(&real_str);
                     if is_cred {
                         return Ok(CheckedPathsOutcome { credential_hit: Some(real_str), all_within_work_dir: false });
                     }
@@ -1462,8 +1586,8 @@ impl Work for CheckPermissionPaths {
                     {
                         let base_folder = itself.real.folder().map(String::from);
                         let target_str = link_target.to_string_lossy().into_owned();
-                        if let Some(resolved_target) = permissions::resolve_candidate_path(&target_str, base_folder.as_deref(), None)
-                            && (permissions::is_credential_path(&resolved_target) || Place::new(&resolved_target).ok().is_some_and(|p| files.is_secret(&p) || files.class(&p) == SignIn::Is))
+                        if let Some(resolved_target) = permissions::resolve_decoded_path(&target_str, base_folder.as_deref(), None)
+                            && (permissions::is_credential_path_str(&resolved_target) || Place::new(&resolved_target).ok().is_some_and(|p| files.is_secret(&p) || files.class(&p) == SignIn::Is))
                         {
                             return Ok(CheckedPathsOutcome { credential_hit: Some(resolved_target), all_within_work_dir: false });
                         }
@@ -1479,7 +1603,6 @@ impl Work for CheckPermissionPaths {
                     return Ok(CheckedPathsOutcome { credential_hit: Some(raw_path.clone()), all_within_work_dir: false });
                 }
                 Err(_) => {
-                    // Unreadable or symlink-loop path: fail closed!
                     return Ok(CheckedPathsOutcome { credential_hit: Some(format!("unreadable path: {raw_path}")), all_within_work_dir: false });
                 }
             }
@@ -1490,9 +1613,7 @@ impl Work for CheckPermissionPaths {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CheckedPermissionPaths {
-    child: ChildKey,
-    request_id: RpcId,
-    generation: u64,
+    check_key: VerificationKey,
 }
 
 impl Step for CheckedPermissionPaths {
@@ -1500,147 +1621,1083 @@ impl Step for CheckedPermissionPaths {
     type Reply = Done;
 
     fn go_on(self, cx: &mut Cx<'_>, came: Result<CheckedPathsOutcome, Refusal>) -> Outcome<Done> {
-        let Some(mut ch) = cx.model[Acp].channels.get(&self.child).cloned() else { return Ok(Done {}.into()) };
+        let child = self.check_key.child;
+        let req_id = self.check_key.request_id.clone();
+        let Some(mut ch) = cx.model[Acp].channels.get(&child).cloned() else { return Ok(Done {}.into()) };
         if !ch.is_open() {
             return Ok(Done {}.into());
         }
-        let Some(PendingServerRequest::Checking { binding, options, generation, force_ask, .. }) = ch.server_requests.get(&self.request_id).cloned() else {
-            return Ok(Done {}.into());
-        };
-        if generation != self.generation {
-            return Ok(Done {}.into());
-        }
-        let agent = ch.agent;
-        let now = cx.now().wall;
-        let active_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
-        if ch.session_id.as_deref() != Some(binding.session_id.as_str()) || active_turn != Some(binding.turn) {
-            ch.server_requests.remove(&self.request_id);
-            let _ = ch.enqueue_bytes(wire::encode_response_ok(ch.wire, &self.request_id, &permissions::permission_cancelled_result()), None);
-            ch.record_decision(DecisionRecord {
-                request_id: self.request_id,
-                session_id: binding.session_id,
-                turn: binding.turn,
-                tool_call_id: Some(binding.tool_call_id),
-                verdict: DecisionVerdict::Cancelled,
-                source: DecisionSource::TurnEnded,
-                option_id: None,
-                detail: "turn or session ended during path verification".into(),
-                at: now,
-            });
-            cx.model[Acp].channels.insert(self.child, ch);
-            flush_outbox(cx, self.child);
-            return Ok(Done {}.into());
-        }
-
-        let ev =
-            ch.tool_calls.get(&(binding.session_id.clone(), binding.tool_call_id.clone())).cloned().unwrap_or_else(|| ToolEvidence::new(binding.session_id.clone(), binding.tool_call_id.clone(), 0));
-        let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
-
         let outcome = match came {
             Ok(o) => o,
             Err(_) => CheckedPathsOutcome { credential_hit: Some("path verification failed".into()), all_within_work_dir: false },
         };
+        let now = cx.now().wall;
+        let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
+        let mut fx = SideEffects::default();
 
-        if let Some(hit) = outcome.credential_hit {
-            ch.server_requests.remove(&self.request_id);
-            let reject_opt = permissions::pick_reject_once(&options);
-            let result = reject_opt.as_deref().map(permissions::permission_selected_result).unwrap_or_else(permissions::permission_cancelled_result);
-            let _ = ch.enqueue_bytes(wire::encode_response_ok(ch.wire, &self.request_id, &result), None);
-            ch.record_decision(DecisionRecord {
-                request_id: self.request_id,
-                session_id: binding.session_id,
-                turn: binding.turn,
-                tool_call_id: Some(binding.tool_call_id),
-                verdict: DecisionVerdict::Refused,
-                source: DecisionSource::Policy,
-                option_id: reject_opt,
-                detail: format!("credential path refused: {}", clean_one_line(&hit, 120)),
-                at: now,
-            });
-            cx.model[Acp].channels.insert(self.child, ch);
-            flush_outbox(cx, self.child);
+        if let Err(fatal) = drive_server_request(cx, &mut ch, &req_id, ServerRequestEvent::DiskCheckDone { check_key: self.check_key, outcome }, now, home.as_deref(), &mut fx) {
+            flush_side_effects(cx, fx);
+            end_channel_with(cx, ch, Some(fatal));
+            launch::end(cx, child);
             return Ok(Done {}.into());
         }
 
-        let effective_policy = if force_ask { PermissionPolicy { mode: permissions::PermissionMode::Ask, ..ch.policy.clone() } } else { ch.policy.clone() };
-        let decision =
-            permissions::evaluate_permission(self.child, &binding.session_id, binding.turn, &self.request_id, &ev, &options, &effective_policy, home.as_deref(), Some(outcome.all_within_work_dir));
-        match decision {
-            PolicyDecision::AutoAllow { option_id, detail } => {
-                ch.server_requests.remove(&self.request_id);
-                let frame = wire::encode_response_ok(ch.wire, &self.request_id, &permissions::permission_selected_result(&option_id));
-                let guard = Some(FrameGuard::PermissionApproval {
-                    request_id: self.request_id.clone(),
-                    binding: ApprovalBinding {
-                        child: self.child,
-                        session_id: binding.session_id.clone(),
-                        turn: binding.turn,
-                        request_id: self.request_id.clone(),
-                        tool_call_id: binding.tool_call_id.clone(),
-                        allow_once_option: Some(option_id.clone()),
-                        reject_once_option: permissions::pick_reject_once(&options),
-                        displayed_action: ev.displayed_action(),
-                        fingerprint: ev.fingerprint(),
-                    },
-                });
-                let _ = ch.enqueue_bytes(frame, guard);
-                ch.record_decision(DecisionRecord {
-                    request_id: self.request_id,
-                    session_id: binding.session_id,
-                    turn: binding.turn,
-                    tool_call_id: Some(binding.tool_call_id),
-                    verdict: DecisionVerdict::ApprovedOnce,
-                    source: DecisionSource::Policy,
-                    option_id: Some(option_id),
-                    detail,
-                    at: now,
-                });
-                cx.model[Acp].channels.insert(self.child, ch);
-                flush_outbox(cx, self.child);
-            }
-            PolicyDecision::AutoRefuse { option_id, detail } => {
-                ch.server_requests.remove(&self.request_id);
-                let result = option_id.as_deref().map(permissions::permission_selected_result).unwrap_or_else(permissions::permission_cancelled_result);
-                let _ = ch.enqueue_bytes(wire::encode_response_ok(ch.wire, &self.request_id, &result), None);
-                ch.record_decision(DecisionRecord {
-                    request_id: self.request_id,
-                    session_id: binding.session_id,
-                    turn: binding.turn,
-                    tool_call_id: Some(binding.tool_call_id),
-                    verdict: DecisionVerdict::Refused,
-                    source: DecisionSource::Policy,
-                    option_id,
-                    detail,
-                    at: now,
-                });
-                cx.model[Acp].channels.insert(self.child, ch);
-                flush_outbox(cx, self.child);
-            }
-            PolicyDecision::AskUser(final_binding) => {
-                let ask = cx.new_id();
-                ch.server_requests.insert(self.request_id, PendingServerRequest::Permission { ask, at: now, binding: *final_binding, superseded: false });
-                cx.model[Acp].channels.insert(self.child, ch);
-                activity::asked(cx, agent, NeedsUser { ask, waits_for: Some(WaitsFor::Permission) });
-            }
-        }
+        drain_due_replies(cx, &mut ch, now, home.as_deref(), &mut fx);
+        cx.model[Acp].channels.insert(child, ch);
+        flush_side_effects(cx, fx);
+        flush_outbox(cx, child);
         Ok(Done {}.into())
     }
 }
 
 impl Unasked for CheckedPermissionPaths {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model[Acp]
-            .channels
-            .get(&self.child)
-            .is_some_and(|ch| ch.is_open() && matches!(ch.server_requests.get(&self.request_id), Some(PendingServerRequest::Checking { generation, .. }) if *generation == self.generation))
+        cx.model[Acp].channels.get(&self.check_key.child).is_some_and(|ch| {
+            ch.is_open()
+                && matches!(
+                    ch.server_requests.get(&self.check_key.request_id),
+                    Some(PendingServerRequest { phase: ServerRequestPhase::Checking { check_key, .. }, .. }) if *check_key == self.check_key
+                )
+        })
     }
 }
 
-fn schedule_path_check(cx: &mut Cx<'_>, child: ChildKey, request_id: RpcId, generation: u64, paths: Vec<String>, work_dir: Option<String>) {
-    if cx.begin(on::work(CheckPermissionPaths { paths, work_dir }), CheckedPermissionPaths { child, request_id, generation }).is_err() {
+fn schedule_path_check(cx: &mut Cx<'_>, check_key: VerificationKey, paths: Vec<String>) {
+    let child = check_key.child;
+    let work_dir = check_key.policy_key.work_dir.clone();
+    if cx.begin(on::work(CheckPermissionPaths { paths, work_dir }), CheckedPermissionPaths { check_key }).is_err() {
         let retry_at = cx.now().mono.after(PATH_CHECK_RETRY_DELAY);
         cx.model[Acp].path_check_retry.insert(child, retry_at);
     }
+}
+
+// ---- ONE unified 5-phase server-request transition machine ----
+
+enum ServerRequestEvent<'a> {
+    Evaluate {
+        force_ask: bool,
+    },
+    /// Re-evaluates a legacy unverified persisted request during `Acp::start` before `activity` has registered prior asks.
+    RecoverLegacy {
+        force_ask: bool,
+    },
+    RecoverChecking,
+    EvidenceMutated,
+    DiskCheckDone {
+        check_key: VerificationKey,
+        outcome: CheckedPathsOutcome,
+    },
+    UserApprove,
+    UserDecline,
+    UserAnswerQuestion {
+        choice: Option<(String, String)>,
+    },
+    UserAnswerElicitation {
+        answer: ElicitationAnswer,
+    },
+    Cancel {
+        source: DecisionSource,
+        detail: &'a str,
+    },
+}
+
+enum DriveResult {
+    Ok,
+    Refuse(Refusal),
+}
+
+fn build_verification_key(ch: &Channel, req_id: &RpcId, turn: u64, ev: &ToolEvidence, home: Option<&str>, generation: u64) -> VerificationKey {
+    VerificationKey {
+        child: ch.child,
+        session_id: ev.session_id.clone(),
+        turn,
+        request_id: req_id.clone(),
+        tool_call_id: ev.tool_call_id.clone(),
+        action_rev: ev.action_rev,
+        policy_key: ResolutionPolicyKey::from_inputs(&ch.policy, ch.session_cwd.as_deref(), home),
+        generation,
+    }
+}
+
+/// ONE transition function driving `PendingServerRequest` across `Checking -> Asking -> ReplyDue -> AwaitingAcceptance -> Complete`.
+/// Handles initial evaluation, evidence mutation, disk worker completion, user action, cancellation, and recovery.
+fn drive_server_request(cx: &mut Cx<'_>, ch: &mut Channel, req_id: &RpcId, event: ServerRequestEvent<'_>, now: Wall, home: Option<&str>, fx: &mut SideEffects) -> Result<DriveResult, ChannelError> {
+    let Some(req) = ch.server_requests.get(req_id).cloned() else {
+        return Ok(DriveResult::Ok);
+    };
+
+    match event {
+        ServerRequestEvent::Evaluate { force_ask } | ServerRequestEvent::RecoverLegacy { force_ask } => {
+            if matches!(event, ServerRequestEvent::Evaluate { .. })
+                && let ServerRequestPhase::Asking { ask, .. } = &req.phase
+            {
+                fx.answered(ch.agent, *ask);
+            }
+            if req.is_elicitation {
+                return Ok(DriveResult::Ok);
+            }
+            let tc_id = req.tool_call_id.clone().unwrap_or_default();
+            let ev = ch.tool_calls.get(&(req.session_id.clone(), tc_id.clone())).cloned().unwrap_or_else(|| ToolEvidence::new(req.session_id.clone(), tc_id.clone(), 0));
+            let active_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
+
+            // Outside active turn or wrong session -> negative ReplyDue immediately.
+            if ch.session_id.as_deref() != Some(req.session_id.as_str()) || active_turn != Some(req.turn) || req.turn == 0 {
+                let (verdict, source, option_id, detail) = if ch.turn.as_ref().is_some_and(|t| t.cancelling) {
+                    (DecisionVerdict::Cancelled, DecisionSource::TurnEnded, None, "cancelled during turn cancellation".into())
+                } else {
+                    let reject_opt = if ev.is_question() { None } else { permissions::pick_reject_once(&req.options) };
+                    let v = if reject_opt.is_some() { DecisionVerdict::Refused } else { DecisionVerdict::Cancelled };
+                    (v, DecisionSource::Policy, reject_opt, "permission request outside active turn".into())
+                };
+                set_request_phase(ch, req_id, now, ServerRequestPhase::ReplyDue { reply: QueuedReply::RefuseOrCancelPermission { option_id, verdict, source, detail, decision_recorded: false } });
+                return Ok(DriveResult::Ok);
+            }
+
+            // Harmless ACP question (`interaction_*` without action shape).
+            if ev.is_question() {
+                let safe_options = permissions::filter_question_options(&req.options);
+                if safe_options.is_empty() {
+                    set_request_phase(
+                        ch,
+                        req_id,
+                        now,
+                        ServerRequestPhase::ReplyDue {
+                            reply: QueuedReply::RefuseOrCancelPermission {
+                                option_id: None,
+                                verdict: DecisionVerdict::Cancelled,
+                                source: DecisionSource::Policy,
+                                detail: "question offered no safe options".into(),
+                                decision_recorded: false,
+                            },
+                        },
+                    );
+                    return Ok(DriveResult::Ok);
+                }
+                let ask = cx.new_id();
+                let prompt = ev.title.as_deref().map(|t| clean_one_line(&secrets::hidden(t), 300)).unwrap_or_else(|| "Question from agent".into());
+                let disambiguated = permissions::disambiguate_options(&safe_options);
+                set_request_phase(
+                    ch,
+                    req_id,
+                    now,
+                    ServerRequestPhase::Asking { ask, kind: AskingKind::Question { prompt, options: disambiguated, action_rev: ev.action_rev, fingerprint: Some(ev.fingerprint()) } },
+                );
+                fx.asked(ch.agent, NeedsUser { ask, waits_for: Some(WaitsFor::Question) });
+                return Ok(DriveResult::Ok);
+            }
+
+            // Action permission (including `interaction_` ids that carry action shape).
+            let effective_policy = if force_ask { PermissionPolicy { mode: permissions::PermissionMode::Ask, ..ch.policy.clone() } } else { ch.policy.clone() };
+            match permissions::evaluate_permission(ch.child, &req.session_id, req.turn, req_id, &ev, &req.options, &effective_policy, ch.session_cwd.as_deref(), home, None) {
+                PolicyDecision::AutoRefuse { option_id, detail } => {
+                    set_request_phase(
+                        ch,
+                        req_id,
+                        now,
+                        ServerRequestPhase::ReplyDue {
+                            reply: QueuedReply::RefuseOrCancelPermission { option_id, verdict: DecisionVerdict::Refused, source: DecisionSource::Policy, detail, decision_recorded: false },
+                        },
+                    );
+                }
+                PolicyDecision::AutoAllow { binding, option_id, detail, resolved_paths } => {
+                    if !resolved_paths.is_empty() {
+                        let generation = ch.alloc_check_seq();
+                        let check_key = build_verification_key(ch, req_id, req.turn, &ev, home, generation);
+                        set_request_phase(ch, req_id, now, ServerRequestPhase::Checking { generation, purpose: CheckPurpose::InitialEvaluate { force_ask }, check_key: check_key.clone() });
+                        fx.path_checks.push(PendingPathCheck { check_key, paths: resolved_paths });
+                    } else {
+                        set_request_phase(
+                            ch,
+                            req_id,
+                            now,
+                            ServerRequestPhase::ReplyDue { reply: QueuedReply::ApprovePermission { binding: *binding, option_id, source: DecisionSource::Policy, detail } },
+                        );
+                    }
+                }
+                PolicyDecision::AskUser { binding, resolved_paths } => {
+                    if !resolved_paths.is_empty() {
+                        let generation = ch.alloc_check_seq();
+                        let check_key = build_verification_key(ch, req_id, req.turn, &ev, home, generation);
+                        set_request_phase(ch, req_id, now, ServerRequestPhase::Checking { generation, purpose: CheckPurpose::InitialEvaluate { force_ask }, check_key: check_key.clone() });
+                        fx.path_checks.push(PendingPathCheck { check_key, paths: resolved_paths });
+                    } else {
+                        let ask = cx.new_id();
+                        set_request_phase(ch, req_id, now, ServerRequestPhase::Asking { ask, kind: AskingKind::Permission { binding: *binding } });
+                        fx.asked(ch.agent, NeedsUser { ask, waits_for: Some(WaitsFor::Permission) });
+                    }
+                }
+            }
+            Ok(DriveResult::Ok)
+        }
+
+        ServerRequestEvent::RecoverChecking => {
+            let ServerRequestPhase::Checking { purpose, .. } = req.phase else {
+                return Ok(DriveResult::Ok);
+            };
+            let active_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
+            if ch.session_id.as_deref() != Some(req.session_id.as_str()) || active_turn != Some(req.turn) || req.turn == 0 {
+                set_request_phase(
+                    ch,
+                    req_id,
+                    now,
+                    ServerRequestPhase::ReplyDue {
+                        reply: QueuedReply::RefuseOrCancelPermission {
+                            option_id: None,
+                            verdict: DecisionVerdict::Cancelled,
+                            source: DecisionSource::TurnEnded,
+                            detail: "turn or session ended during recovery path check".into(),
+                            decision_recorded: false,
+                        },
+                    },
+                );
+                return Ok(DriveResult::Ok);
+            }
+            let tc_id = req.tool_call_id.clone().unwrap_or_default();
+            let ev = ch.tool_calls.get(&(req.session_id.clone(), tc_id.clone())).cloned().unwrap_or_else(|| ToolEvidence::new(req.session_id.clone(), tc_id.clone(), 0));
+            match permissions::inspect_evidence(&ev, &ch.policy, ch.session_cwd.as_deref(), home) {
+                InspectionOutcome::Refused { reason } => {
+                    let option_id = permissions::pick_reject_once(&req.options);
+                    set_request_phase(
+                        ch,
+                        req_id,
+                        now,
+                        ServerRequestPhase::ReplyDue {
+                            reply: QueuedReply::RefuseOrCancelPermission { option_id, verdict: DecisionVerdict::Refused, source: DecisionSource::Policy, detail: reason, decision_recorded: false },
+                        },
+                    );
+                }
+                InspectionOutcome::Complete { resolved_paths } => {
+                    if resolved_paths.is_empty() {
+                        match purpose {
+                            CheckPurpose::InitialEvaluate { force_ask } => {
+                                return drive_server_request(cx, ch, req_id, ServerRequestEvent::Evaluate { force_ask }, now, home, fx);
+                            }
+                            CheckPurpose::ApproveDispatch { binding, option_id, source, detail } => {
+                                set_request_phase(ch, req_id, now, ServerRequestPhase::ReplyDue { reply: QueuedReply::ApprovePermission { binding: *binding, option_id, source, detail } });
+                            }
+                        }
+                    } else {
+                        let generation = ch.alloc_check_seq();
+                        let check_key = build_verification_key(ch, req_id, req.turn, &ev, home, generation);
+                        set_request_phase(ch, req_id, now, ServerRequestPhase::Checking { generation, purpose, check_key: check_key.clone() });
+                        fx.path_checks.push(PendingPathCheck { check_key, paths: resolved_paths });
+                    }
+                }
+            }
+            Ok(DriveResult::Ok)
+        }
+
+        ServerRequestEvent::EvidenceMutated => {
+            clear_verified_dispatch(cx, ch.child);
+            match req.phase {
+                ServerRequestPhase::Checking { purpose, .. } => {
+                    let force_ask = match purpose {
+                        CheckPurpose::InitialEvaluate { force_ask } => force_ask,
+                        CheckPurpose::ApproveDispatch { .. } => true,
+                    };
+                    drive_server_request(cx, ch, req_id, ServerRequestEvent::Evaluate { force_ask }, now, home, fx)
+                }
+                ServerRequestPhase::Asking { .. } => drive_server_request(cx, ch, req_id, ServerRequestEvent::Evaluate { force_ask: true }, now, home, fx),
+                ServerRequestPhase::ReplyDue { reply } => {
+                    if reply.is_positive() {
+                        drive_server_request(cx, ch, req_id, ServerRequestEvent::Evaluate { force_ask: true }, now, home, fx)
+                    } else {
+                        Ok(DriveResult::Ok)
+                    }
+                }
+                ServerRequestPhase::AwaitingAcceptance { reply, frame_offset, .. } => {
+                    if !reply.is_positive() {
+                        return Ok(DriveResult::Ok);
+                    }
+                    if ch.outbox_frame_prefix_confirmed(req_id) || ch.stdin_accepted > frame_offset {
+                        return Err(ChannelError::ProtocolViolation { detail: "invalidated partial positive frame after prefix acceptance".into() });
+                    }
+                    let told = cx.model[Acp].stdin_told.get(&ch.child).copied().unwrap_or(ch.stdin_accepted);
+                    if told <= frame_offset {
+                        ch.remove_unaccepted_server_frame(req_id);
+                        drive_server_request(cx, ch, req_id, ServerRequestEvent::Evaluate { force_ask: true }, now, home, fx)
+                    } else {
+                        // Bytes were handed to `stdio_input` without confirmation yet: mark invalidated so `on_stdio_record`
+                        // either drops it cleanly (if `accepted <= frame_offset`) or fails closed (if `prefix_confirmed`)!
+                        if let Some(r) = ch.server_requests.get_mut(req_id)
+                            && let ServerRequestPhase::AwaitingAcceptance { invalidated, .. } = &mut r.phase
+                        {
+                            *invalidated = true;
+                        }
+                        Ok(DriveResult::Ok)
+                    }
+                }
+            }
+        }
+
+        ServerRequestEvent::DiskCheckDone { check_key, outcome } => {
+            let ServerRequestPhase::Checking { purpose, check_key: expected_key, .. } = req.phase else {
+                return Ok(DriveResult::Ok);
+            };
+            // Verification results are valid ONLY for exact `(child, session, active turn, RPC id, tool id, action_rev, policy/resolution inputs, worker generation)`!
+            if check_key != expected_key {
+                return Ok(DriveResult::Ok);
+            }
+            let active_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
+            if ch.session_id.as_deref() != Some(expected_key.session_id.as_str()) || active_turn != Some(expected_key.turn) {
+                set_request_phase(
+                    ch,
+                    req_id,
+                    now,
+                    ServerRequestPhase::ReplyDue {
+                        reply: QueuedReply::RefuseOrCancelPermission {
+                            option_id: None,
+                            verdict: DecisionVerdict::Cancelled,
+                            source: DecisionSource::TurnEnded,
+                            detail: "turn or session ended during path verification".into(),
+                            decision_recorded: false,
+                        },
+                    },
+                );
+                return Ok(DriveResult::Ok);
+            }
+
+            let tc_id = expected_key.tool_call_id.clone();
+            let ev = ch.tool_calls.get(&(expected_key.session_id.clone(), tc_id.clone())).cloned().unwrap_or_else(|| ToolEvidence::new(expected_key.session_id.clone(), tc_id.clone(), 0));
+            let current_key = build_verification_key(ch, req_id, expected_key.turn, &ev, home, expected_key.generation);
+            if current_key != expected_key || ev.action_rev == 0 {
+                // Evidence or policy/resolution inputs drifted while worker ran -> re-evaluate from scratch!
+                let force_ask = matches!(purpose, CheckPurpose::ApproveDispatch { .. } | CheckPurpose::InitialEvaluate { force_ask: true });
+                return drive_server_request(cx, ch, req_id, ServerRequestEvent::Evaluate { force_ask }, now, home, fx);
+            }
+
+            if let Some(hit) = outcome.credential_hit {
+                let option_id = permissions::pick_reject_once(&req.options);
+                set_request_phase(
+                    ch,
+                    req_id,
+                    now,
+                    ServerRequestPhase::ReplyDue {
+                        reply: QueuedReply::RefuseOrCancelPermission {
+                            option_id,
+                            verdict: DecisionVerdict::Refused,
+                            source: DecisionSource::Policy,
+                            detail: format!("credential path refused: {}", clean_one_line(&hit, 120)),
+                            decision_recorded: false,
+                        },
+                    },
+                );
+                return Ok(DriveResult::Ok);
+            }
+
+            match purpose {
+                CheckPurpose::InitialEvaluate { force_ask } => {
+                    let effective_policy = if force_ask { PermissionPolicy { mode: permissions::PermissionMode::Ask, ..ch.policy.clone() } } else { ch.policy.clone() };
+                    match permissions::evaluate_permission(
+                        ch.child,
+                        &expected_key.session_id,
+                        expected_key.turn,
+                        req_id,
+                        &ev,
+                        &req.options,
+                        &effective_policy,
+                        ch.session_cwd.as_deref(),
+                        home,
+                        Some(outcome.all_within_work_dir),
+                    ) {
+                        PolicyDecision::AutoAllow { binding, option_id, detail, .. } => {
+                            set_verified_dispatch(cx, ch.child, req_id.clone(), expected_key);
+                            set_request_phase(
+                                ch,
+                                req_id,
+                                now,
+                                ServerRequestPhase::ReplyDue { reply: QueuedReply::ApprovePermission { binding: *binding, option_id, source: DecisionSource::Policy, detail } },
+                            );
+                        }
+                        PolicyDecision::AutoRefuse { option_id, detail } => {
+                            set_request_phase(
+                                ch,
+                                req_id,
+                                now,
+                                ServerRequestPhase::ReplyDue {
+                                    reply: QueuedReply::RefuseOrCancelPermission { option_id, verdict: DecisionVerdict::Refused, source: DecisionSource::Policy, detail, decision_recorded: false },
+                                },
+                            );
+                        }
+                        PolicyDecision::AskUser { binding, .. } => {
+                            let ask = cx.new_id();
+                            set_request_phase(ch, req_id, now, ServerRequestPhase::Asking { ask, kind: AskingKind::Permission { binding: *binding } });
+                            fx.asked(ch.agent, NeedsUser { ask, waits_for: Some(WaitsFor::Permission) });
+                        }
+                    }
+                }
+                CheckPurpose::ApproveDispatch { binding, option_id, source, detail } => {
+                    // For Policy auto-allow re-verified after pause/retry/restart, `all_within_work_dir` must ALSO still hold!
+                    if source == DecisionSource::Policy && !outcome.all_within_work_dir {
+                        return drive_server_request(cx, ch, req_id, ServerRequestEvent::Evaluate { force_ask: ch.policy.mode == permissions::PermissionMode::AllowKnown }, now, home, fx);
+                    }
+                    match permissions::recheck_binding(&binding, ch.child, ch.session_id.as_deref(), active_turn, &ev, &ch.policy, ch.session_cwd.as_deref(), home) {
+                        Ok((opt, _)) if opt == option_id => {
+                            set_verified_dispatch(cx, ch.child, req_id.clone(), expected_key);
+                            set_request_phase(ch, req_id, now, ServerRequestPhase::ReplyDue { reply: QueuedReply::ApprovePermission { binding: *binding, option_id, source, detail } });
+                        }
+                        Ok(_) | Err(permissions::BindingMismatch::ActionChanged | permissions::BindingMismatch::UnverifiedLegacy) => {
+                            return drive_server_request(cx, ch, req_id, ServerRequestEvent::Evaluate { force_ask: true }, now, home, fx);
+                        }
+                        Err(permissions::BindingMismatch::ForbiddenNow(reason)) => {
+                            let reject_opt = permissions::pick_reject_once(&req.options);
+                            set_request_phase(
+                                ch,
+                                req_id,
+                                now,
+                                ServerRequestPhase::ReplyDue {
+                                    reply: QueuedReply::RefuseOrCancelPermission {
+                                        option_id: reject_opt,
+                                        verdict: DecisionVerdict::Refused,
+                                        source: DecisionSource::Policy,
+                                        detail: reason,
+                                        decision_recorded: false,
+                                    },
+                                },
+                            );
+                        }
+                        Err(_) => {
+                            set_request_phase(
+                                ch,
+                                req_id,
+                                now,
+                                ServerRequestPhase::ReplyDue {
+                                    reply: QueuedReply::RefuseOrCancelPermission {
+                                        option_id: None,
+                                        verdict: DecisionVerdict::Cancelled,
+                                        source: DecisionSource::TurnEnded,
+                                        detail: "approval invalidated during pre-dispatch verification".into(),
+                                        decision_recorded: false,
+                                    },
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(DriveResult::Ok)
+        }
+
+        ServerRequestEvent::UserApprove => {
+            let ServerRequestPhase::Asking { ask, kind: AskingKind::Permission { binding } } = req.phase else {
+                return Ok(DriveResult::Refuse(Refusal::new(ErrorCode::BadArguments, "That request is not an open permission.")));
+            };
+            let active_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
+            let ev = ch
+                .tool_calls
+                .get(&(binding.session_id.clone(), binding.tool_call_id.clone()))
+                .cloned()
+                .unwrap_or_else(|| ToolEvidence::new(binding.session_id.clone(), binding.tool_call_id.clone(), 0));
+
+            match permissions::recheck_binding(&binding, ch.child, ch.session_id.as_deref(), active_turn, &ev, &ch.policy, ch.session_cwd.as_deref(), home) {
+                Ok((option_id, resolved_paths)) => {
+                    fx.answered(ch.agent, ask);
+                    if !resolved_paths.is_empty() {
+                        // Disk verification is a mandatory prerequisite before offering byte 0 of manual approval!
+                        let generation = ch.alloc_check_seq();
+                        let check_key = build_verification_key(ch, req_id, binding.turn, &ev, home, generation);
+                        let detail = binding.displayed_action.clone();
+                        set_request_phase(
+                            ch,
+                            req_id,
+                            now,
+                            ServerRequestPhase::Checking {
+                                generation,
+                                purpose: CheckPurpose::ApproveDispatch { binding: Box::new(binding), option_id, source: DecisionSource::User, detail },
+                                check_key: check_key.clone(),
+                            },
+                        );
+                        fx.path_checks.push(PendingPathCheck { check_key, paths: resolved_paths });
+                    } else {
+                        let detail = binding.displayed_action.clone();
+                        set_request_phase(ch, req_id, now, ServerRequestPhase::ReplyDue { reply: QueuedReply::ApprovePermission { binding, option_id, source: DecisionSource::User, detail } });
+                    }
+                    Ok(DriveResult::Ok)
+                }
+                Err(permissions::BindingMismatch::ActionChanged | permissions::BindingMismatch::UnverifiedLegacy) => {
+                    if let Some(e) = ch.tool_calls.get_mut(&(binding.session_id.clone(), binding.tool_call_id.clone()))
+                        && e.action_rev == 0
+                    {
+                        e.action_rev = 1;
+                    }
+                    drive_server_request(cx, ch, req_id, ServerRequestEvent::Evaluate { force_ask: true }, now, home, fx)?;
+                    Ok(DriveResult::Refuse(Refusal::new(ErrorCode::Stale, "The tool action changed or was unverified; asked again.")))
+                }
+                Err(permissions::BindingMismatch::ForbiddenNow(reason)) => {
+                    fx.answered(ch.agent, ask);
+                    let reject_opt = permissions::pick_reject_once(&req.options);
+                    set_request_phase(
+                        ch,
+                        req_id,
+                        now,
+                        ServerRequestPhase::ReplyDue {
+                            reply: QueuedReply::RefuseOrCancelPermission {
+                                option_id: reject_opt,
+                                verdict: DecisionVerdict::Refused,
+                                source: DecisionSource::Policy,
+                                detail: reason.clone(),
+                                decision_recorded: false,
+                            },
+                        },
+                    );
+                    Ok(DriveResult::Refuse(Refusal::new(ErrorCode::Declined, reason)))
+                }
+                Err(permissions::BindingMismatch::NoAllowOnceOption) => {
+                    Ok(DriveResult::Refuse(Refusal::new(ErrorCode::Declined, "This request offers no allow_once option; allow_always is never used.")))
+                }
+                Err(permissions::BindingMismatch::ChildChanged | permissions::BindingMismatch::SessionChanged | permissions::BindingMismatch::TurnChanged) => {
+                    Ok(DriveResult::Refuse(Refusal::new(ErrorCode::Stale, "This approval no longer matches the active session or turn.")))
+                }
+            }
+        }
+
+        ServerRequestEvent::UserDecline => {
+            let ServerRequestPhase::Asking { ask, kind: AskingKind::Permission { binding } } = req.phase else {
+                return Ok(DriveResult::Refuse(Refusal::new(ErrorCode::BadArguments, "That request is not an open permission.")));
+            };
+            fx.answered(ch.agent, ask);
+            let reject_opt = permissions::pick_reject_once(&req.options);
+            // Record user refusal IMMEDIATELY (even if outbox is full, auto-continue is blocked right away!).
+            ch.record_decision(DecisionRecord {
+                request_id: req_id.clone(),
+                session_id: binding.session_id,
+                turn: binding.turn,
+                tool_call_id: Some(binding.tool_call_id),
+                verdict: DecisionVerdict::Refused,
+                source: DecisionSource::User,
+                option_id: reject_opt.clone(),
+                detail: binding.displayed_action.clone(),
+                at: now,
+            });
+            set_request_phase(
+                ch,
+                req_id,
+                now,
+                ServerRequestPhase::ReplyDue {
+                    reply: QueuedReply::RefuseOrCancelPermission {
+                        option_id: reject_opt,
+                        verdict: DecisionVerdict::Refused,
+                        source: DecisionSource::User,
+                        detail: binding.displayed_action,
+                        decision_recorded: true,
+                    },
+                },
+            );
+            Ok(DriveResult::Ok)
+        }
+
+        ServerRequestEvent::UserAnswerQuestion { choice } => {
+            let ServerRequestPhase::Asking { ask, kind: AskingKind::Question { action_rev, fingerprint, .. } } = req.phase else {
+                return Ok(DriveResult::Refuse(Refusal::new(ErrorCode::BadArguments, "That request is not an open question.")));
+            };
+            let active_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
+            if ch.session_id.as_deref() != Some(req.session_id.as_str()) || active_turn != Some(req.turn) {
+                return Ok(DriveResult::Refuse(Refusal::new(ErrorCode::Stale, "This question no longer matches the active session or turn.")));
+            }
+            let tc_id = req.tool_call_id.clone().unwrap_or_default();
+            let ev = ch.tool_calls.get(&(req.session_id.clone(), tc_id.clone())).cloned().unwrap_or_else(|| ToolEvidence::new(req.session_id.clone(), tc_id, 0));
+            if ev.is_action_shaped() || action_rev == 0 || ev.action_rev != action_rev || fingerprint.as_ref().is_some_and(|fp| fp != &ev.fingerprint()) {
+                return Ok(DriveResult::Refuse(Refusal::new(ErrorCode::Stale, "This question changed into an action before your answer was sent.")));
+            }
+            fx.answered(ch.agent, ask);
+            let reply = match choice {
+                Some((option_id, label)) => QueuedReply::AnswerQuestion { option_id, label, action_rev: ev.action_rev, fingerprint: ev.fingerprint() },
+                None => {
+                    QueuedReply::RefuseOrCancelPermission { option_id: None, verdict: DecisionVerdict::Cancelled, source: DecisionSource::User, detail: "dismissed".into(), decision_recorded: false }
+                }
+            };
+            set_request_phase(ch, req_id, now, ServerRequestPhase::ReplyDue { reply });
+            Ok(DriveResult::Ok)
+        }
+
+        ServerRequestEvent::UserAnswerElicitation { answer } => {
+            let ServerRequestPhase::Asking { ask, kind: AskingKind::Elicitation { fields, .. } } = req.phase else {
+                return Ok(DriveResult::Refuse(Refusal::new(ErrorCode::BadArguments, "That request is not an open elicitation.")));
+            };
+            let final_answer = match answer {
+                ElicitationAnswer::Accept { content } => match permissions::validate_elicitation_content(&fields, &content) {
+                    Ok(()) => ElicitationAnswer::Accept { content },
+                    Err(_) => ElicitationAnswer::Decline,
+                },
+                other => other,
+            };
+            let verdict = match final_answer {
+                ElicitationAnswer::Accept { .. } => DecisionVerdict::Elicited,
+                ElicitationAnswer::Decline => DecisionVerdict::Declined,
+                ElicitationAnswer::Cancel => DecisionVerdict::Cancelled,
+            };
+            fx.answered(ch.agent, ask);
+            set_request_phase(
+                ch,
+                req_id,
+                now,
+                ServerRequestPhase::ReplyDue {
+                    reply: QueuedReply::AnswerElicitation { answer: final_answer, verdict, source: DecisionSource::User, detail: "elicitation".into(), decision_recorded: false },
+                },
+            );
+            Ok(DriveResult::Ok)
+        }
+
+        ServerRequestEvent::Cancel { source, detail } => {
+            let cancel_reply = if req.is_elicitation {
+                QueuedReply::AnswerElicitation { answer: ElicitationAnswer::Cancel, verdict: DecisionVerdict::Cancelled, source, detail: detail.to_owned(), decision_recorded: false }
+            } else {
+                QueuedReply::RefuseOrCancelPermission { option_id: None, verdict: DecisionVerdict::Cancelled, source, detail: detail.to_owned(), decision_recorded: false }
+            };
+            match req.phase {
+                ServerRequestPhase::Checking { .. } => {
+                    set_request_phase(ch, req_id, now, ServerRequestPhase::ReplyDue { reply: cancel_reply });
+                    Ok(DriveResult::Ok)
+                }
+                ServerRequestPhase::Asking { ask, .. } => {
+                    fx.answered(ch.agent, ask);
+                    set_request_phase(ch, req_id, now, ServerRequestPhase::ReplyDue { reply: cancel_reply });
+                    Ok(DriveResult::Ok)
+                }
+                ServerRequestPhase::ReplyDue { reply } => {
+                    if reply.is_positive() {
+                        set_request_phase(ch, req_id, now, ServerRequestPhase::ReplyDue { reply: cancel_reply });
+                    }
+                    Ok(DriveResult::Ok)
+                }
+                ServerRequestPhase::AwaitingAcceptance { reply, frame_offset, .. } => {
+                    if !reply.is_positive() {
+                        return Ok(DriveResult::Ok);
+                    }
+                    if ch.outbox_frame_prefix_confirmed(req_id) || ch.stdin_accepted > frame_offset {
+                        return Err(ChannelError::ProtocolViolation { detail: "invalidated partial positive frame after prefix acceptance".into() });
+                    }
+                    let told = cx.model[Acp].stdin_told.get(&ch.child).copied().unwrap_or(ch.stdin_accepted);
+                    if told <= frame_offset {
+                        ch.remove_unaccepted_server_frame(req_id);
+                        set_request_phase(ch, req_id, now, ServerRequestPhase::ReplyDue { reply: cancel_reply });
+                    } else if let Some(r) = ch.server_requests.get_mut(req_id)
+                        && let ServerRequestPhase::AwaitingAcceptance { invalidated, .. } = &mut r.phase
+                    {
+                        *invalidated = true;
+                    }
+                    Ok(DriveResult::Ok)
+                }
+            }
+        }
+    }
+}
+
+fn set_request_phase(ch: &mut Channel, req_id: &RpcId, at: Wall, phase: ServerRequestPhase) {
+    if let Some(req) = ch.server_requests.get_mut(req_id) {
+        req.at = at;
+        req.phase = phase;
+    }
+}
+
+/// Drains `ReplyDue` requests into `ch.outbox` (`AwaitingAcceptance`), enforcing pre-dispatch revalidation and
+/// fresh on-disk symlink verification before offering byte 0 of any positive permission approval.
+/// Leaves requests durably in `ReplyDue` whenever outbox is full (ZERO ignored `enqueue_bytes` errors!).
+fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<&str>, fx: &mut SideEffects) -> bool {
+    let mut mutated = false;
+    let due_ids: Vec<RpcId> = ch.server_requests.iter().filter(|(_, r)| matches!(r.phase, ServerRequestPhase::ReplyDue { .. })).map(|(id, _)| id.clone()).collect();
+
+    for req_id in due_ids {
+        let Some(req) = ch.server_requests.get(&req_id).cloned() else { continue };
+        let ServerRequestPhase::ReplyDue { reply } = req.phase else { continue };
+
+        match reply {
+            QueuedReply::ApprovePermission { binding, option_id, source, detail } => {
+                let active_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
+                let ev = ch
+                    .tool_calls
+                    .get(&(binding.session_id.clone(), binding.tool_call_id.clone()))
+                    .cloned()
+                    .unwrap_or_else(|| ToolEvidence::new(binding.session_id.clone(), binding.tool_call_id.clone(), 0));
+
+                match permissions::recheck_binding(&binding, ch.child, ch.session_id.as_deref(), active_turn, &ev, &ch.policy, ch.session_cwd.as_deref(), home) {
+                    Ok((checked_opt, resolved_paths)) if checked_opt == option_id => {
+                        // Do not enqueue or consume live verification while stdin is paused or holder lacks room:
+                        // keep durable in `ReplyDue` so fresh disk verification runs right before byte 0 becomes eligible!
+                        let can_offer_now = cx.model[Acp].paused_input.get(&ch.child).is_none() && cx.holder_has_room();
+                        if !can_offer_now {
+                            clear_verified_dispatch(cx, ch.child);
+                            continue;
+                        }
+                        if !resolved_paths.is_empty() {
+                            let expected_key = build_verification_key(ch, &req_id, binding.turn, &ev, home, 0);
+                            if !take_verified_dispatch(cx, ch.child, &req_id, &expected_key) {
+                                // Must re-verify on disk before offering byte 0!
+                                let generation = ch.alloc_check_seq();
+                                let check_key = build_verification_key(ch, &req_id, binding.turn, &ev, home, generation);
+                                set_request_phase(
+                                    ch,
+                                    &req_id,
+                                    now,
+                                    ServerRequestPhase::Checking {
+                                        generation,
+                                        purpose: CheckPurpose::ApproveDispatch { binding: Box::new(binding), option_id, source, detail },
+                                        check_key: check_key.clone(),
+                                    },
+                                );
+                                fx.path_checks.push(PendingPathCheck { check_key, paths: resolved_paths });
+                                mutated = true;
+                                continue;
+                            }
+                        }
+                        let reply = QueuedReply::ApprovePermission { binding, option_id, source, detail };
+                        let frame = permissions::encode_queued_reply(ch.wire, &req_id, &reply);
+                        if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
+                            set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply, frame_offset, frame_end, invalidated: false });
+                            mutated = true;
+                        }
+                    }
+                    Ok(_) | Err(permissions::BindingMismatch::ActionChanged | permissions::BindingMismatch::UnverifiedLegacy) => {
+                        let _ = drive_server_request(cx, ch, &req_id, ServerRequestEvent::Evaluate { force_ask: true }, now, home, fx);
+                        mutated = true;
+                    }
+                    Err(permissions::BindingMismatch::ForbiddenNow(reason)) => {
+                        let reject_opt = permissions::pick_reject_once(&req.options);
+                        let neg = QueuedReply::RefuseOrCancelPermission {
+                            option_id: reject_opt,
+                            verdict: DecisionVerdict::Refused,
+                            source: DecisionSource::Policy,
+                            detail: format!("invalidated before dispatch: {reason}"),
+                            decision_recorded: false,
+                        };
+                        let frame = permissions::encode_queued_reply(ch.wire, &req_id, &neg);
+                        if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
+                            set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply: neg, frame_offset, frame_end, invalidated: false });
+                        } else {
+                            set_request_phase(ch, &req_id, now, ServerRequestPhase::ReplyDue { reply: neg });
+                        }
+                        mutated = true;
+                    }
+                    Err(_) => {
+                        let neg = QueuedReply::RefuseOrCancelPermission {
+                            option_id: None,
+                            verdict: DecisionVerdict::Cancelled,
+                            source: DecisionSource::TurnEnded,
+                            detail: "approval invalidated before dispatch".into(),
+                            decision_recorded: false,
+                        };
+                        let frame = permissions::encode_queued_reply(ch.wire, &req_id, &neg);
+                        if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
+                            set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply: neg, frame_offset, frame_end, invalidated: false });
+                        } else {
+                            set_request_phase(ch, &req_id, now, ServerRequestPhase::ReplyDue { reply: neg });
+                        }
+                        mutated = true;
+                    }
+                }
+            }
+
+            QueuedReply::AnswerQuestion { option_id, label, action_rev, fingerprint } => {
+                let active_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
+                let tc_id = req.tool_call_id.clone().unwrap_or_default();
+                let ev = ch.tool_calls.get(&(req.session_id.clone(), tc_id.clone())).cloned().unwrap_or_else(|| ToolEvidence::new(req.session_id.clone(), tc_id, 0));
+                let valid = ch.session_id.as_deref() == Some(req.session_id.as_str())
+                    && active_turn == Some(req.turn)
+                    && !ev.is_action_shaped()
+                    && action_rev >= 1
+                    && ev.action_rev == action_rev
+                    && ev.fingerprint() == fingerprint;
+                if valid {
+                    let reply = QueuedReply::AnswerQuestion { option_id, label, action_rev, fingerprint };
+                    let frame = permissions::encode_queued_reply(ch.wire, &req_id, &reply);
+                    if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
+                        set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply, frame_offset, frame_end, invalidated: false });
+                        mutated = true;
+                    }
+                } else {
+                    let neg = QueuedReply::RefuseOrCancelPermission {
+                        option_id: None,
+                        verdict: DecisionVerdict::Cancelled,
+                        source: DecisionSource::TurnEnded,
+                        detail: "question answer invalidated before dispatch".into(),
+                        decision_recorded: false,
+                    };
+                    let frame = permissions::encode_queued_reply(ch.wire, &req_id, &neg);
+                    if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
+                        set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply: neg, frame_offset, frame_end, invalidated: false });
+                    } else {
+                        set_request_phase(ch, &req_id, now, ServerRequestPhase::ReplyDue { reply: neg });
+                    }
+                    mutated = true;
+                }
+            }
+
+            reply @ (QueuedReply::RefuseOrCancelPermission { .. } | QueuedReply::AnswerElicitation { .. }) => {
+                let frame = permissions::encode_queued_reply(ch.wire, &req_id, &reply);
+                if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
+                    set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply, frame_offset, frame_end, invalidated: false });
+                    mutated = true;
+                }
+            }
+        }
+    }
+    mutated
+}
+
+/// Pulls back all UNACCEPTED (`!prefix_confirmed`) positive `AwaitingAcceptance` frames (and any legacy guarded
+/// frames) from `ch.outbox` back into `ReplyDue` (removing their bytes and recomputing contiguous offsets)
+/// so retries after `InputFull`/`Gap`/reconnect/restart ALWAYS revalidate and re-verify on disk before byte 0.
+fn pull_back_unaccepted_positive_frames(ch: &mut Channel, now: Wall) -> bool {
+    pull_back_unoffered_positive_frames(ch, ch.stdin_accepted, now)
+}
+
+/// Pulls back all UNOFFERED (`frame.offset >= floor && !prefix_confirmed`) positive `AwaitingAcceptance` frames
+/// (and any legacy guarded frames) from `ch.outbox` back into `ReplyDue` so retries after `InputFull`/`Gap`/
+/// reconnect/restart/backpressure ALWAYS revalidate and re-verify on disk before byte 0.
+fn pull_back_unoffered_positive_frames(ch: &mut Channel, floor: u64, now: Wall) -> bool {
+    let old = std::mem::take(&mut ch.outbox);
+    let mut kept = VecDeque::with_capacity(old.len());
+    let mut mutated = false;
+    let mut first_removed_offset: Option<u64> = None;
+
+    for frame in old {
+        if frame.prefix_confirmed || frame.offset < floor {
+            kept.push_back(frame);
+            continue;
+        }
+        match &frame.guard {
+            Some(FrameGuard::ServerReply { request_id }) => {
+                let pull_back = ch.server_requests.get(request_id).is_some_and(|r| match &r.phase {
+                    ServerRequestPhase::AwaitingAcceptance { reply, invalidated, .. } => reply.is_positive() || *invalidated,
+                    _ => true,
+                });
+                if pull_back {
+                    first_removed_offset = Some(first_removed_offset.map_or(frame.offset, |prev| prev.min(frame.offset)));
+                    mutated = true;
+                    if let Some(req) = ch.server_requests.get_mut(request_id)
+                        && let ServerRequestPhase::AwaitingAcceptance { reply, invalidated, .. } = req.phase.clone()
+                    {
+                        if invalidated && reply.is_positive() {
+                            // Invalidated while in-flight, and holder confirmed 0 bytes accepted -> convert to cancelled or re-eval!
+                            let active_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
+                            if ch.session_id.as_deref() == Some(req.session_id.as_str()) && active_turn == Some(req.turn) {
+                                // Put back in ReplyDue(reply) so drain_due_replies sees ActionChanged/mismatch and re-asks or cancels cleanly!
+                                req.phase = ServerRequestPhase::ReplyDue { reply };
+                            } else {
+                                req.phase = ServerRequestPhase::ReplyDue {
+                                    reply: QueuedReply::RefuseOrCancelPermission {
+                                        option_id: None,
+                                        verdict: DecisionVerdict::Cancelled,
+                                        source: DecisionSource::TurnEnded,
+                                        detail: "invalidated before holder acceptance".into(),
+                                        decision_recorded: false,
+                                    },
+                                };
+                            }
+                        } else {
+                            req.phase = ServerRequestPhase::ReplyDue { reply };
+                        }
+                    }
+                    continue;
+                }
+                kept.push_back(frame);
+            }
+            Some(FrameGuard::PermissionApproval { request_id, binding }) => {
+                // Legacy persisted approval frame: NEVER grandfather; replace with cancellation!
+                first_removed_offset = Some(first_removed_offset.map_or(frame.offset, |prev| prev.min(frame.offset)));
+                mutated = true;
+                let rid = request_id.clone();
+                let binding = binding.clone();
+                ch.server_requests.entry(rid.clone()).or_insert_with(|| PendingServerRequest {
+                    at: now,
+                    session_id: binding.session_id,
+                    turn: binding.turn,
+                    tool_call_id: Some(binding.tool_call_id),
+                    options: vec![],
+                    is_elicitation: false,
+                    phase: ServerRequestPhase::ReplyDue {
+                        reply: QueuedReply::RefuseOrCancelPermission {
+                            option_id: binding.reject_once_option,
+                            verdict: DecisionVerdict::Cancelled,
+                            source: DecisionSource::TurnEnded,
+                            detail: "legacy unverified approval frame dropped on recovery".into(),
+                            decision_recorded: false,
+                        },
+                    },
+                });
+            }
+            Some(FrameGuard::QuestionAnswer { request_id, session_id, turn, tool_call_id, .. }) => {
+                first_removed_offset = Some(first_removed_offset.map_or(frame.offset, |prev| prev.min(frame.offset)));
+                mutated = true;
+                let rid = request_id.clone();
+                ch.server_requests.entry(rid).or_insert_with(|| PendingServerRequest {
+                    at: now,
+                    session_id: session_id.clone(),
+                    turn: *turn,
+                    tool_call_id: Some(tool_call_id.clone()),
+                    options: vec![],
+                    is_elicitation: false,
+                    phase: ServerRequestPhase::ReplyDue {
+                        reply: QueuedReply::RefuseOrCancelPermission {
+                            option_id: None,
+                            verdict: DecisionVerdict::Cancelled,
+                            source: DecisionSource::TurnEnded,
+                            detail: "legacy unverified question frame dropped on recovery".into(),
+                            decision_recorded: false,
+                        },
+                    },
+                });
+            }
+            _ => kept.push_back(frame),
+        }
+    }
+
+    ch.outbox = kept;
+    if let Some(floor) = first_removed_offset {
+        ch.recompute_unsent_offsets(floor);
+    }
+    mutated
+}
+
+/// Checks whether any `prefix_confirmed` frame in `ch.outbox` is an invalidated positive frame
+/// (approval, question answer, or guarded prompt). Once a prefix is confirmed, bytes are immutable;
+/// an invalidated partial positive frame MUST fail the channel closed rather than splice another response.
+fn check_confirmed_prefix_invalidation(ch: &Channel, home: Option<&str>) -> Result<(), ChannelError> {
+    let active_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
+    for frame in &ch.outbox {
+        if !frame.prefix_confirmed {
+            continue;
+        }
+        match &frame.guard {
+            Some(FrameGuard::ServerReply { request_id }) => {
+                let Some(req) = ch.server_requests.get(request_id) else { continue };
+                let ServerRequestPhase::AwaitingAcceptance { reply, invalidated, .. } = &req.phase else { continue };
+                if !reply.is_positive() {
+                    continue;
+                }
+                if *invalidated {
+                    return Err(ChannelError::ProtocolViolation { detail: "invalidated partial positive frame after prefix acceptance".into() });
+                }
+                match reply {
+                    QueuedReply::ApprovePermission { binding, .. } => {
+                        let ev = ch
+                            .tool_calls
+                            .get(&(binding.session_id.clone(), binding.tool_call_id.clone()))
+                            .cloned()
+                            .unwrap_or_else(|| ToolEvidence::new(binding.session_id.clone(), binding.tool_call_id.clone(), 0));
+                        if permissions::recheck_binding(binding, ch.child, ch.session_id.as_deref(), active_turn, &ev, &ch.policy, ch.session_cwd.as_deref(), home).is_err() {
+                            return Err(ChannelError::ProtocolViolation { detail: "invalidated partial positive approval after prefix acceptance".into() });
+                        }
+                    }
+                    QueuedReply::AnswerQuestion { action_rev, fingerprint, .. } => {
+                        let tc_id = req.tool_call_id.clone().unwrap_or_default();
+                        let ev = ch.tool_calls.get(&(req.session_id.clone(), tc_id.clone())).cloned().unwrap_or_else(|| ToolEvidence::new(req.session_id.clone(), tc_id, 0));
+                        let valid = ch.session_id.as_deref() == Some(req.session_id.as_str())
+                            && active_turn == Some(req.turn)
+                            && !ev.is_action_shaped()
+                            && *action_rev >= 1
+                            && ev.action_rev == *action_rev
+                            && &ev.fingerprint() == fingerprint;
+                        if !valid {
+                            return Err(ChannelError::ProtocolViolation { detail: "invalidated partial question answer after prefix acceptance".into() });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some(FrameGuard::Prompt { turn, guard, .. }) => {
+                let turn_ok = ch.turn.as_ref().is_some_and(|t| t.seq == *turn && !t.cancelling);
+                if !turn_ok || check_send_guard(ch, guard).is_err() {
+                    return Err(ChannelError::ProtocolViolation { detail: "invalidated partial guarded prompt after prefix acceptance".into() });
+                }
+            }
+            Some(FrameGuard::PermissionApproval { .. } | FrameGuard::QuestionAnswer { .. }) => {
+                return Err(ChannelError::ProtocolViolation { detail: "legacy partial positive frame after prefix acceptance".into() });
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// Drops any unaccepted `FrameGuard::Prompt` whose `SendGuard` or turn is no longer valid and ends its turn cleanly.
+fn revalidate_unaccepted_prompts(ch: &mut Channel, now: Wall, fx: &mut SideEffects) -> bool {
+    let old = std::mem::take(&mut ch.outbox);
+    let mut kept = VecDeque::with_capacity(old.len());
+    let mut invalidated_prompts: Vec<(u64, u64)> = vec![];
+    let mut first_removed_offset: Option<u64> = None;
+
+    for frame in old {
+        if !frame.prefix_confirmed
+            && let Some(FrameGuard::Prompt { request_id, turn, guard }) = &frame.guard
+        {
+            let turn_ok = ch.turn.as_ref().is_some_and(|t| t.seq == *turn && !t.cancelling);
+            if !turn_ok || check_send_guard(ch, guard).is_err() {
+                first_removed_offset = Some(first_removed_offset.map_or(frame.offset, |prev| prev.min(frame.offset)));
+                invalidated_prompts.push((*request_id, *turn));
+                continue;
+            }
+        }
+        kept.push_back(frame);
+    }
+    ch.outbox = kept;
+    if let Some(floor) = first_removed_offset {
+        ch.recompute_unsent_offsets(floor);
+    }
+    let mutated = !invalidated_prompts.is_empty();
+    for (req_id, turn_seq) in invalidated_prompts {
+        ch.client_requests.remove(&req_id);
+        if ch.turn.as_ref().is_some_and(|t| t.seq == turn_seq) {
+            let how = if ch.turn.as_ref().is_some_and(|t| t.cancelling) { TurnEnd::Interrupted } else { TurnEnd::Failed };
+            // Finish turn inline without needing Cx (no stream flush needed for an unsent prompt).
+            let active = ch.turn.take();
+            if let Some(t) = &active {
+                ch.last_turn_user_refused = t.user_refused;
+            }
+            fx.clear_cancel_deadline = Some(ch.child);
+            let msg = "SendGuard changed before prompt was dispatched";
+            ch.chat.push_note(now, msg);
+            fx.seen.push((
+                ch.agent,
+                ch.child,
+                Seen { began: None, conversation: None, facts: vec![Fact::TurnEnded(TurnEndedFact { how: Some(how), message: Some(Line::cleaned(msg)), result: None })] },
+            ));
+            fx.news.push(News::TurnEnded { child: ch.child, agent: ch.agent, turn: turn_seq, how });
+        }
+    }
+    mutated
+}
+
+// ---- ONE channel-level evidence merge operation ----
+
+/// Merges `tc_val` (from `tool_call`, `tool_call_update`, OR `session/request_permission.toolCall`)
+/// into `ch.tool_calls[(sid, tc_id)]`, and whenever `action_rev` advances, invalidates EVERY matching
+/// outstanding check, ask, and unaccepted positive response!
+#[allow(clippy::too_many_arguments)]
+fn merge_tool_evidence(
+    cx: &mut Cx<'_>,
+    ch: &mut Channel,
+    sid: &str,
+    tc_id: &str,
+    tc_val: &Value,
+    exclude_req_id: Option<&RpcId>,
+    now: Wall,
+    home: Option<&str>,
+    fx: &mut SideEffects,
+) -> Result<(ToolEvidence, bool), ChannelError> {
+    let seq = ch.alloc_tool_seq();
+    let key = (sid.to_owned(), tc_id.to_owned());
+    let (ev, changed) = {
+        let entry = ch.tool_calls.entry(key.clone()).or_insert_with(|| ToolEvidence::new(sid.to_owned(), tc_id.to_owned(), seq));
+        let changed = entry.merge_tool_call(tc_val, seq);
+        (entry.clone(), changed)
+    };
+    ch.evict_tool_calls_if_needed();
+
+    if changed {
+        let matching: Vec<RpcId> = ch
+            .server_requests
+            .iter()
+            .filter(|(rid, req)| exclude_req_id != Some(*rid) && !req.is_elicitation && req.session_id == sid && req.tool_call_id.as_deref() == Some(tc_id))
+            .map(|(rid, _)| rid.clone())
+            .collect();
+
+        for req_id in matching {
+            drive_server_request(cx, ch, &req_id, ServerRequestEvent::EvidenceMutated, now, home, fx)?;
+        }
+    }
+
+    Ok((ev, changed))
 }
 
 // ---- internal message processing
@@ -1651,11 +2708,8 @@ enum AskEffect {
 }
 
 struct PendingPathCheck {
-    child: ChildKey,
-    request_id: RpcId,
-    generation: u64,
+    check_key: VerificationKey,
     paths: Vec<String>,
-    work_dir: Option<String>,
 }
 
 #[derive(Default)]
@@ -1673,8 +2727,6 @@ impl SideEffects {
     }
 
     fn answered(&mut self, agent: AgentId, ask: AskId) {
-        // If this ask was created earlier in the SAME chunk and never emitted to `activity` yet,
-        // elide it cleanly rather than emitting `answered` before `asked`!
         if let Some(pos) = self.ask_events.iter().position(|e| matches!(e, AskEffect::Asked(a, n) if *a == agent && n.ask == ask)) {
             self.ask_events.remove(pos);
         } else {
@@ -1700,7 +2752,7 @@ fn flush_side_effects(cx: &mut Cx<'_>, effects: SideEffects) {
         cx.tell(item);
     }
     for check in effects.path_checks {
-        schedule_path_check(cx, check.child, check.request_id, check.generation, check.paths, check.work_dir);
+        schedule_path_check(cx, check.check_key, check.paths);
     }
 }
 
@@ -1751,7 +2803,6 @@ fn apply_notification(cx: &mut Cx<'_>, ch: &mut Channel, method: &str, params: &
         return Ok(());
     }
 
-    // Ignore updates belonging to a different session once bound.
     if let (Some(bound), Some(sid)) = (&ch.session_id, param_sid)
         && bound != sid
     {
@@ -1765,6 +2816,8 @@ fn apply_notification(cx: &mut Cx<'_>, ch: &mut Channel, method: &str, params: &
         "current_mode_update" => {
             if let Some(mode_id) = update.get("currentModeId").or_else(|| update.get("modeId")).and_then(Value::as_str) {
                 ch.session_config.apply_mode_update(mode_id);
+                let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
+                check_confirmed_prefix_invalidation(ch, home.as_deref())?;
             }
         }
         "config_option_update" => {
@@ -1773,6 +2826,8 @@ fn apply_notification(cx: &mut Cx<'_>, ch: &mut Channel, method: &str, params: &
             } else if let (Some(cid), Some(val)) = (update.get("configId").and_then(Value::as_str), update.get("value").and_then(Value::as_str)) {
                 ch.session_config.apply_single_config_value(cid, val);
             }
+            let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
+            check_confirmed_prefix_invalidation(ch, home.as_deref())?;
         }
         "usage_update" => {
             let used = update.get("used").and_then(Value::as_u64);
@@ -1793,105 +2848,24 @@ fn apply_notification(cx: &mut Cx<'_>, ch: &mut Channel, method: &str, params: &
             let is_thought = kind == "agent_thought_chunk";
             let text = extract_chunk_text(update.get("content"));
             if !text.is_empty() {
-                ch.chat.push_chunk(now, is_thought, &text);
-                if !is_thought
-                    && let Some(turn) = &mut ch.turn
-                    && turn.last_agent_text.len() < TURN_RESULT_BYTES_MAX
-                {
-                    // Redact across the concatenated turn text (never only per chunk) so split secrets are caught.
-                    let room = TURN_RESULT_BYTES_MAX.saturating_sub(turn.last_agent_text.len()).saturating_add(512);
-                    let mut combined = std::mem::take(&mut turn.last_agent_text);
-                    let mut take_end = text.len().min(room);
-                    while take_end > 0 && !text.is_char_boundary(take_end) {
-                        take_end -= 1;
-                    }
-                    combined.push_str(&text[..take_end]);
-                    let redacted = secrets::hidden(&combined);
-                    let mut out_end = redacted.len().min(TURN_RESULT_BYTES_MAX);
-                    while out_end > 0 && !redacted.is_char_boundary(out_end) {
-                        out_end -= 1;
-                    }
-                    turn.last_agent_text = redacted[..out_end].to_owned();
-                }
+                push_stream_chunk(cx, ch, now, is_thought, &text);
             }
         }
         "tool_call" | "tool_call_update" => {
             let Some(tc_id) = update.get("toolCallId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
                 return Ok(());
             };
-            let seq = ch.alloc_tool_seq();
+            flush_stream(cx, ch, now);
             let tc_val = Value::Object(update.clone());
-            let key = (effective_sid.clone(), tc_id.to_owned());
-            let changed = ch.tool_calls.entry(key.clone()).or_insert_with(|| ToolEvidence::new(effective_sid.clone(), tc_id.to_owned(), seq)).merge_tool_call(&tc_val, seq);
-            ch.evict_tool_calls_if_needed();
-
-            let ev = ch.tool_calls.get(&key).cloned();
-            if let Some(ev) = &ev {
-                let status = update.get("status").and_then(Value::as_str);
-                let output = extract_tool_output(update.get("content"));
-                ch.chat.upsert_tool(now, ev, status, output.as_deref());
-            }
-
-            if changed && let Some(ev) = ev {
-                let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
-                // Find any open Permission, Checking, or Question bound to this `(session_id, tool_call_id)`.
-                let matching: Vec<(RpcId, PendingServerRequest)> = ch
-                    .server_requests
-                    .iter()
-                    .filter(|(_, pending)| match pending {
-                        PendingServerRequest::Permission { binding, .. } | PendingServerRequest::Checking { binding, .. } => binding.session_id == effective_sid && binding.tool_call_id == tc_id,
-                        PendingServerRequest::Question { session_id, tool_call_id, .. } => session_id == &effective_sid && tool_call_id == tc_id,
-                        PendingServerRequest::Elicitation { .. } => false,
-                    })
-                    .map(|(rid, p)| (rid.clone(), p.clone()))
-                    .collect();
-
-                for (req_id, pending) in matching {
-                    match pending {
-                        PendingServerRequest::Permission { ask: old_ask, binding: old_binding, .. } => {
-                            fx.answered(ch.agent, old_ask);
-                            let opts = reconstruct_options(&old_binding);
-                            re_evaluate_permission(cx, ch, req_id, &old_binding.session_id, old_binding.turn, &ev, &opts, true, home.as_deref(), now, fx)?;
-                        }
-                        PendingServerRequest::Checking { binding: old_binding, options, force_ask, .. } => {
-                            re_evaluate_permission(cx, ch, req_id, &old_binding.session_id, old_binding.turn, &ev, &options, force_ask, home.as_deref(), now, fx)?;
-                        }
-                        PendingServerRequest::Question { ask: old_ask, session_id, turn, tool_call_id, raw_options, options: prev_disambig, .. } => {
-                            fx.answered(ch.agent, old_ask);
-                            if ev.is_action_shaped() {
-                                // An initially harmless `interaction_` question mutated into an ACTION!
-                                // Re-evaluate as a full Permission (never auto-allowing, rejecting if no allow_once or forbidden)!
-                                let opts =
-                                    if !raw_options.is_empty() { raw_options } else { prev_disambig.into_iter().map(|(id, name)| PermissionOption { option_id: id, name, kind: None }).collect() };
-                                re_evaluate_permission(cx, ch, req_id, &session_id, turn, &ev, &opts, true, home.as_deref(), now, fx)?;
-                            } else {
-                                // Still a question (e.g. title updated): mint a fresh AskId with updated prompt & fingerprint.
-                                let new_ask = cx.new_id();
-                                let prompt = ev.title.as_deref().map(|t| clean_one_line(&secrets::hidden(t), 300)).unwrap_or_else(|| "Question from agent".into());
-                                ch.server_requests.insert(
-                                    req_id,
-                                    PendingServerRequest::Question {
-                                        ask: new_ask,
-                                        at: now,
-                                        session_id,
-                                        turn,
-                                        tool_call_id,
-                                        prompt,
-                                        options: prev_disambig,
-                                        raw_options,
-                                        fingerprint: Some(ev.fingerprint()),
-                                    },
-                                );
-                                fx.asked(ch.agent, NeedsUser { ask: new_ask, waits_for: Some(WaitsFor::Question) });
-                            }
-                        }
-                        PendingServerRequest::Elicitation { .. } => {}
-                    }
-                }
-            }
+            let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
+            let (ev, _) = merge_tool_evidence(cx, ch, &effective_sid, tc_id, &tc_val, None, now, home.as_deref(), fx)?;
+            let status = update.get("status").and_then(Value::as_str);
+            let output = extract_tool_output(update.get("content"));
+            ch.chat.upsert_tool(now, &ev, status, output.as_deref());
         }
         "plan" => {
             if let Some(entries) = update.get("entries").and_then(Value::as_array) {
+                flush_stream(cx, ch, now);
                 ch.chat.push_plan(now, entries);
                 let todos: Vec<Todo> = entries
                     .iter()
@@ -1919,104 +2893,6 @@ fn apply_notification(cx: &mut Cx<'_>, ch: &mut Channel, method: &str, params: &
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn re_evaluate_permission(
-    cx: &mut Cx<'_>,
-    ch: &mut Channel,
-    req_id: RpcId,
-    sid: &str,
-    turn_seq: u64,
-    ev: &ToolEvidence,
-    options: &[PermissionOption],
-    force_ask: bool,
-    home: Option<&str>,
-    now: Wall,
-    fx: &mut SideEffects,
-) -> Result<(), ChannelError> {
-    let effective_policy = if force_ask { PermissionPolicy { mode: permissions::PermissionMode::Ask, ..ch.policy.clone() } } else { ch.policy.clone() };
-    let initial = permissions::evaluate_permission(ch.child, sid, turn_seq, &req_id, ev, options, &effective_policy, home, None);
-    match initial {
-        PolicyDecision::AutoRefuse { option_id, detail } => {
-            ch.server_requests.remove(&req_id);
-            let result = option_id.as_deref().map(permissions::permission_selected_result).unwrap_or_else(permissions::permission_cancelled_result);
-            ch.enqueue_bytes(wire::encode_response_ok(ch.wire, &req_id, &result), None)?;
-            ch.record_decision(DecisionRecord {
-                request_id: req_id,
-                session_id: sid.to_owned(),
-                turn: turn_seq,
-                tool_call_id: (!ev.tool_call_id.is_empty()).then(|| ev.tool_call_id.clone()),
-                verdict: DecisionVerdict::Refused,
-                source: DecisionSource::Policy,
-                option_id,
-                detail,
-                at: now,
-            });
-            Ok(())
-        }
-        PolicyDecision::AutoAllow { option_id, detail } => {
-            let disk_paths = permissions::disk_check_paths(ev, ch.policy.work_dir.as_deref(), home);
-            if !disk_paths.is_empty() {
-                let generation = ch.alloc_check_seq();
-                let binding = ApprovalBinding {
-                    child: ch.child,
-                    session_id: sid.to_owned(),
-                    turn: turn_seq,
-                    request_id: req_id.clone(),
-                    tool_call_id: ev.tool_call_id.clone(),
-                    allow_once_option: Some(option_id),
-                    reject_once_option: permissions::pick_reject_once(options),
-                    displayed_action: ev.displayed_action(),
-                    fingerprint: ev.fingerprint(),
-                };
-                ch.server_requests.insert(req_id.clone(), PendingServerRequest::Checking { at: now, binding, options: options.to_vec(), generation, force_ask });
-                fx.path_checks.push(PendingPathCheck { child: ch.child, request_id: req_id, generation, paths: disk_paths, work_dir: ch.policy.work_dir.clone() });
-                return Ok(());
-            }
-            ch.server_requests.remove(&req_id);
-            let guard = Some(FrameGuard::PermissionApproval {
-                request_id: req_id.clone(),
-                binding: ApprovalBinding {
-                    child: ch.child,
-                    session_id: sid.to_owned(),
-                    turn: turn_seq,
-                    request_id: req_id.clone(),
-                    tool_call_id: ev.tool_call_id.clone(),
-                    allow_once_option: Some(option_id.clone()),
-                    reject_once_option: permissions::pick_reject_once(options),
-                    displayed_action: ev.displayed_action(),
-                    fingerprint: ev.fingerprint(),
-                },
-            });
-            ch.enqueue_bytes(wire::encode_response_ok(ch.wire, &req_id, &permissions::permission_selected_result(&option_id)), guard)?;
-            ch.record_decision(DecisionRecord {
-                request_id: req_id,
-                session_id: sid.to_owned(),
-                turn: turn_seq,
-                tool_call_id: (!ev.tool_call_id.is_empty()).then(|| ev.tool_call_id.clone()),
-                verdict: DecisionVerdict::ApprovedOnce,
-                source: DecisionSource::Policy,
-                option_id: Some(option_id),
-                detail,
-                at: now,
-            });
-            Ok(())
-        }
-        PolicyDecision::AskUser(binding) => {
-            let disk_paths = permissions::disk_check_paths(ev, ch.policy.work_dir.as_deref(), home);
-            if !disk_paths.is_empty() {
-                let generation = ch.alloc_check_seq();
-                ch.server_requests.insert(req_id.clone(), PendingServerRequest::Checking { at: now, binding: *binding, options: options.to_vec(), generation, force_ask });
-                fx.path_checks.push(PendingPathCheck { child: ch.child, request_id: req_id, generation, paths: disk_paths, work_dir: ch.policy.work_dir.clone() });
-                return Ok(());
-            }
-            let new_ask = cx.new_id();
-            ch.server_requests.insert(req_id, PendingServerRequest::Permission { ask: new_ask, at: now, binding: *binding, superseded: false });
-            fx.asked(ch.agent, NeedsUser { ask: new_ask, waits_for: Some(WaitsFor::Permission) });
-            Ok(())
-        }
-    }
-}
-
 fn apply_server_request(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, method: &str, params: &Value, fx: &mut SideEffects) -> Result<(), ChannelError> {
     if ch.server_requests.contains_key(&id) {
         return Err(ChannelError::ProtocolViolation { detail: format!("duplicate open server request id: {id:?}") });
@@ -2025,8 +2901,7 @@ fn apply_server_request(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, method: &s
         return Err(ChannelError::TooManyServerRequests { limit: ACP_PENDING_REQUESTS_MAX });
     }
     let now = cx.now().wall;
-    let active_turn = ch.turn.as_ref();
-    let turn_seq = active_turn.map_or(0, |t| t.seq);
+    let turn_seq = ch.turn.as_ref().map_or(0, |t| t.seq);
 
     match method {
         "session/request_permission" => {
@@ -2043,96 +2918,37 @@ fn apply_server_request(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, method: &s
             let sid = param_sid.map(str::to_owned).or_else(|| ch.session_id.clone()).unwrap_or_default();
             let tc = obj.get("toolCall").unwrap_or(&Value::Null);
             let tc_id = tc.get("toolCallId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("");
-            let seq = ch.alloc_tool_seq();
-            let key = (sid.clone(), tc_id.to_owned());
-            let evidence = {
-                let entry = ch.tool_calls.entry(key).or_insert_with(|| ToolEvidence::new(sid.clone(), tc_id.to_owned(), seq));
-                entry.merge_tool_call(tc, seq);
-                entry.clone()
-            };
-            ch.evict_tool_calls_if_needed();
+            let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
+
+            // Route through the EXACT SAME channel-level merge operation so concurrent permission requests
+            // for the same tool_call_id invalidate EVERY matching outstanding check, ask, and unaccepted reply!
+            let _ = merge_tool_evidence(cx, ch, &sid, tc_id, tc, Some(&id), now, home.as_deref(), fx)?;
 
             let options = permissions::parse_permission_options(params);
-
-            // Outside an active turn (including before session binding) -> NEVER auto-approve or open a dialog!
-            // Matches v1 `answerAgentRequest`: reject_once else cancelled for actions; cancelled for questions.
-            if ch.session_id.is_none() || ch.turn.is_none() {
-                let reject_opt = if evidence.is_question() { None } else { permissions::pick_reject_once(&options) };
-                let result = reject_opt.as_deref().map(permissions::permission_selected_result).unwrap_or_else(permissions::permission_cancelled_result);
-                ch.enqueue_bytes(wire::encode_response_ok(ch.wire, &id, &result), None)?;
-                ch.record_decision(DecisionRecord {
-                    request_id: id,
-                    session_id: sid,
-                    turn: 0,
-                    tool_call_id: (!tc_id.is_empty()).then(|| tc_id.to_owned()),
-                    verdict: if reject_opt.is_some() { DecisionVerdict::Refused } else { DecisionVerdict::Cancelled },
-                    source: DecisionSource::Policy,
-                    option_id: reject_opt,
-                    detail: "permission request outside active turn".into(),
+            // Create the durable request owner in `server_requests` retaining the original options,
+            // then drive it through the ONE transition function!
+            ch.server_requests.insert(
+                id.clone(),
+                PendingServerRequest {
                     at: now,
-                });
-                return Ok(());
-            }
-
-            // If turn is already cancelling, cancel immediately without opening a dialog.
-            if ch.turn.as_ref().is_some_and(|t| t.cancelling) {
-                ch.enqueue_bytes(wire::encode_response_ok(ch.wire, &id, &permissions::permission_cancelled_result()), None)?;
-                ch.record_decision(DecisionRecord {
-                    request_id: id,
                     session_id: sid,
                     turn: turn_seq,
-                    tool_call_id: (!tc_id.is_empty()).then(|| tc_id.to_owned()),
-                    verdict: DecisionVerdict::Cancelled,
-                    source: DecisionSource::TurnEnded,
-                    option_id: None,
-                    detail: "cancelled during turn cancellation".into(),
-                    at: now,
-                });
-                return Ok(());
-            }
-
-            // ACP question: interaction_ id with NO action shape. Strip standing options (`allow_always`/`reject_always`)!
-            if evidence.is_question() {
-                let safe_options = permissions::filter_question_options(&options);
-                if safe_options.is_empty() {
-                    ch.enqueue_bytes(wire::encode_response_ok(ch.wire, &id, &permissions::permission_cancelled_result()), None)?;
-                    ch.record_decision(DecisionRecord {
-                        request_id: id,
-                        session_id: sid,
-                        turn: turn_seq,
-                        tool_call_id: (!tc_id.is_empty()).then(|| tc_id.to_owned()),
-                        verdict: DecisionVerdict::Cancelled,
-                        source: DecisionSource::Policy,
-                        option_id: None,
-                        detail: "question offered no safe options".into(),
-                        at: now,
-                    });
-                    return Ok(());
-                }
-                let ask = cx.new_id();
-                let prompt = evidence.title.as_deref().map(|t| clean_one_line(&secrets::hidden(t), 300)).unwrap_or_else(|| "Question from agent".into());
-                let disambiguated = permissions::disambiguate_options(&safe_options);
-                ch.server_requests.insert(
-                    id,
-                    PendingServerRequest::Question {
-                        ask,
-                        at: now,
-                        session_id: sid,
-                        turn: turn_seq,
-                        tool_call_id: tc_id.to_owned(),
-                        prompt,
-                        options: disambiguated,
-                        raw_options: safe_options,
-                        fingerprint: Some(evidence.fingerprint()),
+                    tool_call_id: Some(tc_id.to_owned()),
+                    options,
+                    is_elicitation: false,
+                    phase: ServerRequestPhase::ReplyDue {
+                        reply: QueuedReply::RefuseOrCancelPermission {
+                            option_id: None,
+                            verdict: DecisionVerdict::Cancelled,
+                            source: DecisionSource::Policy,
+                            detail: "evaluating".into(),
+                            decision_recorded: false,
+                        },
                     },
-                );
-                fx.asked(ch.agent, NeedsUser { ask, waits_for: Some(WaitsFor::Question) });
-                return Ok(());
-            }
-
-            // Action permission (including interaction_ ids that carry action shape!).
-            let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
-            re_evaluate_permission(cx, ch, id, &sid, turn_seq, &evidence, &options, false, home.as_deref(), now, fx)
+                },
+            );
+            drive_server_request(cx, ch, &id, ServerRequestEvent::Evaluate { force_ask: false }, now, home.as_deref(), fx)?;
+            Ok(())
         }
         "session/elicitation" => {
             let param_sid = params.get("sessionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
@@ -2143,63 +2959,48 @@ fn apply_server_request(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, method: &s
                 return Ok(());
             }
             let sid = param_sid.map(str::to_owned).or_else(|| ch.session_id.clone()).unwrap_or_default();
-            // Outside an active turn -> decline immediately (v1 `answerAgentRequest`).
-            if ch.session_id.is_none() || ch.turn.is_none() {
-                ch.enqueue_bytes(wire::encode_response_ok(ch.wire, &id, &permissions::elicitation_result(&ElicitationAnswer::Decline)), None)?;
-                ch.record_decision(DecisionRecord {
-                    request_id: id,
-                    session_id: sid,
-                    turn: 0,
-                    tool_call_id: None,
-                    verdict: DecisionVerdict::Declined,
-                    source: DecisionSource::Policy,
-                    option_id: None,
-                    detail: "elicitation outside active turn".into(),
-                    at: now,
-                });
-                return Ok(());
-            }
-            if ch.turn.as_ref().is_some_and(|t| t.cancelling) {
-                ch.enqueue_bytes(wire::encode_response_ok(ch.wire, &id, &permissions::elicitation_result(&ElicitationAnswer::Cancel)), None)?;
-                ch.record_decision(DecisionRecord {
-                    request_id: id,
-                    session_id: sid,
-                    turn: turn_seq,
-                    tool_call_id: None,
-                    verdict: DecisionVerdict::Cancelled,
-                    source: DecisionSource::TurnEnded,
-                    option_id: None,
-                    detail: "cancelled during turn cancellation".into(),
-                    at: now,
-                });
-                return Ok(());
-            }
-            match permissions::parse_elicitation_form(params) {
-                Ok((message, fields)) => {
-                    let ask = cx.new_id();
-                    ch.server_requests.insert(id, PendingServerRequest::Elicitation { ask, at: now, session_id: sid, message, fields, current_field: 0, collected: BTreeMap::new() });
-                    fx.asked(ch.agent, NeedsUser { ask, waits_for: Some(WaitsFor::Question) });
-                }
-                Err(reason) => {
-                    // Non-form or malformed schema -> explicit `decline` (NOT `cancel`).
-                    ch.enqueue_bytes(wire::encode_response_ok(ch.wire, &id, &permissions::elicitation_result(&ElicitationAnswer::Decline)), None)?;
-                    ch.record_decision(DecisionRecord {
-                        request_id: id,
-                        session_id: sid,
-                        turn: turn_seq,
-                        tool_call_id: None,
+            let phase = if ch.session_id.is_none() || ch.turn.is_none() {
+                ServerRequestPhase::ReplyDue {
+                    reply: QueuedReply::AnswerElicitation {
+                        answer: ElicitationAnswer::Decline,
                         verdict: DecisionVerdict::Declined,
                         source: DecisionSource::Policy,
-                        option_id: None,
-                        detail: reason,
-                        at: now,
-                    });
+                        detail: "elicitation outside active turn".into(),
+                        decision_recorded: false,
+                    },
                 }
-            }
+            } else if ch.turn.as_ref().is_some_and(|t| t.cancelling) {
+                ServerRequestPhase::ReplyDue {
+                    reply: QueuedReply::AnswerElicitation {
+                        answer: ElicitationAnswer::Cancel,
+                        verdict: DecisionVerdict::Cancelled,
+                        source: DecisionSource::TurnEnded,
+                        detail: "cancelled during turn cancellation".into(),
+                        decision_recorded: false,
+                    },
+                }
+            } else {
+                match permissions::parse_elicitation_form(params) {
+                    Ok((message, fields)) => {
+                        let ask = cx.new_id();
+                        fx.asked(ch.agent, NeedsUser { ask, waits_for: Some(WaitsFor::Question) });
+                        ServerRequestPhase::Asking { ask, kind: AskingKind::Elicitation { message, fields, current_field: 0, collected: BTreeMap::new() } }
+                    }
+                    Err(reason) => ServerRequestPhase::ReplyDue {
+                        reply: QueuedReply::AnswerElicitation {
+                            answer: ElicitationAnswer::Decline,
+                            verdict: DecisionVerdict::Declined,
+                            source: DecisionSource::Policy,
+                            detail: reason,
+                            decision_recorded: false,
+                        },
+                    },
+                }
+            };
+            ch.server_requests.insert(id, PendingServerRequest { at: now, session_id: sid, turn: turn_seq, tool_call_id: None, options: vec![], is_elicitation: true, phase });
             Ok(())
         }
         _ => {
-            // We advertised neither fs nor terminal capabilities; refuse unknown server methods cleanly.
             ch.enqueue_bytes(wire::encode_response_err(ch.wire, &id, METHOD_NOT_FOUND_CODE, "method not supported"), None)?;
             Ok(())
         }
@@ -2222,7 +3023,7 @@ fn apply_response(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, outcome: Result<
                 return Err(ChannelError::SignInRequired { url: ch.sign_in_url.clone(), detail: rpc_err.message });
             }
             if let ClientRequestKind::Prompt { turn } = req.kind {
-                finish_turn(ch, turn, TurnEnd::Failed, Some(rpc_err.message.clone()), now, fx)?;
+                finish_turn(cx, ch, turn, TurnEnd::Failed, Some(rpc_err.message.clone()), now, fx)?;
             } else {
                 fx.news.push(News::RequestFailed { child: ch.child, agent: ch.agent, method: req.kind.method_name().to_owned(), error: rpc_err });
             }
@@ -2235,16 +3036,16 @@ fn apply_response(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, outcome: Result<
                 fx.news.push(News::Initialized { child: ch.child, agent: ch.agent, reply: parsed });
                 Ok(())
             }
-            ClientRequestKind::SessionNew | ClientRequestKind::SessionFork => {
+            ClientRequestKind::SessionNew { cwd } | ClientRequestKind::SessionFork { cwd } => {
                 let Some(sid) = result.get("sessionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
                     return Err(ChannelError::ProtocolViolation { detail: "session response missing sessionId".into() });
                 };
-                bind_session(ch, sid.to_owned(), &result, fx);
+                bind_session(ch, sid.to_owned(), (!cwd.trim().is_empty()).then_some(cwd), &result, fx);
                 Ok(())
             }
-            ClientRequestKind::SessionResume { session_id } => {
+            ClientRequestKind::SessionResume { session_id, cwd } => {
                 let sid = result.get("sessionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&session_id).to_owned();
-                bind_session(ch, sid, &result, fx);
+                bind_session(ch, sid, (!cwd.trim().is_empty()).then_some(cwd), &result, fx);
                 Ok(())
             }
             ClientRequestKind::SetMode { mode_id } => {
@@ -2262,7 +3063,7 @@ fn apply_response(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, outcome: Result<
             ClientRequestKind::Prompt { turn } => {
                 let stop_reason = result.get("stopReason").and_then(Value::as_str);
                 let how = if stop_reason == Some("cancelled") || ch.turn.as_ref().is_some_and(|t| t.cancelling) { TurnEnd::Interrupted } else { TurnEnd::Finished };
-                finish_turn(ch, turn, how, None, now, fx)
+                finish_turn(cx, ch, turn, how, None, now, fx)
             }
             ClientRequestKind::Authenticate { .. } | ClientRequestKind::Custom { .. } => {
                 fx.news.push(News::Response { child: ch.child, agent: ch.agent, method: req.kind.method_name().to_owned(), result });
@@ -2272,28 +3073,27 @@ fn apply_response(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, outcome: Result<
     }
 }
 
-fn bind_session(ch: &mut Channel, sid: String, result: &Value, fx: &mut SideEffects) {
+/// Explicitly replaces session-scoped configuration (`SessionConfig::from_setup`) and `available_commands`
+/// on each successful `session/new`, `session/fork`, or `session/resume`.
+fn bind_session(ch: &mut Channel, sid: String, session_cwd: Option<String>, result: &Value, fx: &mut SideEffects) {
     ch.session_id = Some(sid.clone());
-    ch.session_config.apply_setup(result);
-    if let Some(early) = ch.early_commands.remove(&sid) {
-        ch.available_commands = early;
-    }
+    ch.session_cwd = session_cwd;
+    ch.session_config = SessionConfig::from_setup(result);
+    ch.available_commands = ch.early_commands.remove(&sid).unwrap_or_default();
     ch.early_commands.clear();
     ch.early_command_order.clear();
     fx.news.push(News::SessionBound { child: ch.child, agent: ch.agent, session_id: sid });
 }
 
-fn finish_turn(ch: &mut Channel, turn_seq: u64, how: TurnEnd, error_msg: Option<String>, now: Wall, fx: &mut SideEffects) -> Result<(), ChannelError> {
-    ch.chat.finish_streaming();
+fn finish_turn(cx: &mut Cx<'_>, ch: &mut Channel, turn_seq: u64, how: TurnEnd, error_msg: Option<String>, now: Wall, fx: &mut SideEffects) -> Result<(), ChannelError> {
+    flush_stream(cx, ch, now);
     let active = ch.turn.take();
     if let Some(t) = &active {
         ch.last_turn_user_refused = t.user_refused;
     }
     fx.clear_cancel_deadline = Some(ch.child);
-    let closed_asks = cancel_all_open_server_requests(ch, now, DecisionSource::TurnEnded, "turn ended");
-    for ask in closed_asks {
-        fx.answered(ch.agent, ask);
-    }
+    let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
+    cancel_all_open_server_requests(cx, ch, now, DecisionSource::TurnEnded, "turn ended", home.as_deref(), fx)?;
     let result_text = active.as_ref().map(|t| t.last_agent_text.trim()).filter(|s| !s.is_empty()).map(permissions::text);
     let message = error_msg.as_deref().map(|m| Line::cleaned(&secrets::hidden(m)));
     if let Some(err) = &error_msg {
@@ -2304,25 +3104,12 @@ fn finish_turn(ch: &mut Channel, turn_seq: u64, how: TurnEnd, error_msg: Option<
     Ok(())
 }
 
-fn cancel_all_open_server_requests(ch: &mut Channel, now: Wall, source: DecisionSource, detail: &str) -> Vec<AskId> {
-    let pending = std::mem::take(&mut ch.server_requests);
-    let turn = ch.turn.as_ref().map_or(0, |t| t.seq);
-    let mut closed = vec![];
-    for (req_id, req) in pending {
-        if let Some(ask) = req.ask() {
-            closed.push(ask);
-        }
-        let (session_id, tool_call_id, result) = match req {
-            PendingServerRequest::Checking { binding, .. } | PendingServerRequest::Permission { binding, .. } => {
-                (binding.session_id, Some(binding.tool_call_id), permissions::permission_cancelled_result())
-            }
-            PendingServerRequest::Question { session_id, tool_call_id, .. } => (session_id, Some(tool_call_id), permissions::permission_cancelled_result()),
-            PendingServerRequest::Elicitation { session_id, .. } => (session_id, None, permissions::elicitation_result(&ElicitationAnswer::Cancel)),
-        };
-        let _ = ch.enqueue_bytes(wire::encode_response_ok(ch.wire, &req_id, &result), None);
-        ch.record_decision(DecisionRecord { request_id: req_id, session_id, turn, tool_call_id, verdict: DecisionVerdict::Cancelled, source, option_id: None, detail: detail.into(), at: now });
+fn cancel_all_open_server_requests(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, source: DecisionSource, detail: &str, home: Option<&str>, fx: &mut SideEffects) -> Result<(), ChannelError> {
+    let ids: Vec<RpcId> = ch.server_requests.keys().cloned().collect();
+    for req_id in ids {
+        drive_server_request(cx, ch, &req_id, ServerRequestEvent::Cancel { source, detail }, now, home, fx)?;
     }
-    closed
+    Ok(())
 }
 
 fn send_client_request(cx: &mut Cx<'_>, child: ChildKey, kind: ClientRequestKind, params: Value) -> Result<u64, Refusal> {
@@ -2345,12 +3132,12 @@ fn end_channel_with(cx: &mut Cx<'_>, mut ch: Channel, error: Option<ChannelError
     let child = ch.child;
     let agent = ch.agent;
     let now = cx.now().wall;
+    flush_stream(cx, &mut ch, now);
     clear_stdout_chunks(cx, child, ch.stdout_partial_chunks);
     ch.stdout_partial_chunks = 0;
     ch.stdout_partial_bytes = 0;
     let had_turn = ch.turn.take();
     let open_asks: Vec<AskId> = std::mem::take(&mut ch.server_requests).into_values().filter_map(|r| r.ask()).collect();
-    ch.chat.finish_streaming();
     if let Some(err) = &error {
         ch.chat.push_note(now, &format!("ACP channel ended: {err:?}"));
     }
@@ -2358,6 +3145,8 @@ fn end_channel_with(cx: &mut Cx<'_>, mut ch: Channel, error: Option<ChannelError
     cx.model[Acp].channels.insert(child, ch);
     cx.model[Acp].stdout_partials.remove(&child);
     cx.model[Acp].stderr_partials.remove(&child);
+    cx.model[Acp].stream_buffers.remove(&child);
+    cx.model[Acp].verified_dispatch.remove(&child);
     cx.model[Acp].cancel_deadlines.remove(&child);
     cx.model[Acp].path_check_retry.remove(&child);
     cx.model[Acp].paused_input.remove(&child);
@@ -2374,8 +3163,9 @@ fn end_channel_with(cx: &mut Cx<'_>, mut ch: Channel, error: Option<ChannelError
     cx.tell(News::Ended { child, agent, error });
 }
 
-/// Validates every unsent guarded frame right before writing byte 0 to stdin, recomputing offsets if any stale
-/// approval, question answer, or guarded prompt is invalidated while stdin was paused.
+/// Drains `ReplyDue` entries, revalidates unaccepted guarded frames before offering byte 0, and hands bytes
+/// to `terminal::stdio_input` advancing ONLY the live `stdin_told` cursor.
+/// NEVER clears `FrameGuard` and NEVER interprets `terminal::stdio_input` as holder acceptance!
 fn flush_outbox(cx: &mut Cx<'_>, child: ChildKey) {
     if cx.model[Acp].paused_input.get(&child).is_some() {
         return;
@@ -2387,7 +3177,6 @@ fn flush_outbox(cx: &mut Cx<'_>, child: ChildKey) {
     if !ch.is_open() {
         return;
     }
-    let mut told = cx.model[Acp].stdin_told.get(&child).copied().unwrap_or(ch.stdin_accepted).max(ch.stdin_accepted);
     let now = cx.now().wall;
     let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
     let mut mutated = false;
@@ -2405,131 +3194,16 @@ fn flush_outbox(cx: &mut Cx<'_>, child: ChildKey) {
         }
     }
 
-    // Dispatch-time revalidation of all unsent frames (`frame.offset >= told`) carrying a `FrameGuard`.
-    let has_unsent_guards = ch.outbox.iter().any(|f| f.offset >= told && f.guard.is_some());
-    if has_unsent_guards {
-        let old_frames = std::mem::take(&mut ch.outbox);
-        let mut kept_frames = VecDeque::with_capacity(old_frames.len());
-        let mut reask_permissions: Vec<(RpcId, ApprovalBinding)> = vec![];
-        let mut invalidated_prompts: Vec<(u64, u64)> = vec![];
+    // Drain any durable `ReplyDue` responses now that outbox may have capacity.
+    if drain_due_replies(cx, &mut ch, now, home.as_deref(), &mut fx) {
+        mutated = true;
+    }
 
-        for mut frame in old_frames {
-            if frame.offset < told || frame.guard.is_none() {
-                kept_frames.push_back(frame);
-                continue;
-            }
-            let guard = frame.guard.take().expect("checked");
-            match guard {
-                FrameGuard::PermissionApproval { request_id, binding } => {
-                    let active_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
-                    let ev = ch
-                        .tool_calls
-                        .get(&(binding.session_id.clone(), binding.tool_call_id.clone()))
-                        .cloned()
-                        .unwrap_or_else(|| ToolEvidence::new(binding.session_id.clone(), binding.tool_call_id.clone(), 0));
-                    match permissions::recheck_binding(&binding, child, ch.session_id.as_deref(), active_turn, &ev, &ch.policy, home.as_deref()) {
-                        Ok(_) => {
-                            // Still valid at dispatch time! Keep frame (guard restored if we later pause before writing it).
-                            frame.guard = Some(FrameGuard::PermissionApproval { request_id, binding });
-                            kept_frames.push_back(frame);
-                        }
-                        Err(permissions::BindingMismatch::ActionChanged) if active_turn == Some(binding.turn) && ch.session_id.as_deref() == Some(binding.session_id.as_str()) => {
-                            // Mutated while paused on an active turn: DROP stale allow_once and re-ask anew!
-                            mutated = true;
-                            reask_permissions.push((request_id, binding));
-                        }
-                        Err(permissions::BindingMismatch::ForbiddenNow(reason)) => {
-                            mutated = true;
-                            let result = binding.reject_once_option.as_deref().map(permissions::permission_selected_result).unwrap_or_else(permissions::permission_cancelled_result);
-                            frame.bytes = RawBytes(wire::encode_response_ok(ch.wire, &request_id, &result));
-                            ch.record_decision(DecisionRecord {
-                                request_id,
-                                session_id: binding.session_id,
-                                turn: binding.turn,
-                                tool_call_id: Some(binding.tool_call_id),
-                                verdict: DecisionVerdict::Refused,
-                                source: DecisionSource::Policy,
-                                option_id: binding.reject_once_option,
-                                detail: format!("invalidated before dispatch: {reason}"),
-                                at: now,
-                            });
-                            kept_frames.push_back(frame);
-                        }
-                        Err(_) => {
-                            mutated = true;
-                            frame.bytes = RawBytes(wire::encode_response_ok(ch.wire, &request_id, &permissions::permission_cancelled_result()));
-                            ch.record_decision(DecisionRecord {
-                                request_id,
-                                session_id: binding.session_id,
-                                turn: binding.turn,
-                                tool_call_id: Some(binding.tool_call_id),
-                                verdict: DecisionVerdict::Cancelled,
-                                source: DecisionSource::TurnEnded,
-                                option_id: None,
-                                detail: "approval invalidated before dispatch".into(),
-                                at: now,
-                            });
-                            kept_frames.push_back(frame);
-                        }
-                    }
-                }
-                FrameGuard::QuestionAnswer { request_id, session_id, turn, tool_call_id, fingerprint } => {
-                    let active_turn = ch.turn.as_ref().filter(|t| !t.cancelling).map(|t| t.seq);
-                    let ev = ch.tool_calls.get(&(session_id.clone(), tool_call_id.clone())).cloned().unwrap_or_else(|| ToolEvidence::new(session_id.clone(), tool_call_id.clone(), 0));
-                    let valid = ch.session_id.as_deref() == Some(session_id.as_str()) && active_turn == Some(turn) && !ev.is_action_shaped() && ev.fingerprint() == fingerprint;
-                    if valid {
-                        frame.guard = Some(FrameGuard::QuestionAnswer { request_id, session_id, turn, tool_call_id, fingerprint });
-                        kept_frames.push_back(frame);
-                    } else {
-                        mutated = true;
-                        frame.bytes = RawBytes(wire::encode_response_ok(ch.wire, &request_id, &permissions::permission_cancelled_result()));
-                        ch.record_decision(DecisionRecord {
-                            request_id,
-                            session_id,
-                            turn,
-                            tool_call_id: Some(tool_call_id),
-                            verdict: DecisionVerdict::Cancelled,
-                            source: DecisionSource::TurnEnded,
-                            option_id: None,
-                            detail: "question answer invalidated before dispatch".into(),
-                            at: now,
-                        });
-                        kept_frames.push_back(frame);
-                    }
-                }
-                FrameGuard::Prompt { request_id, turn, guard } => {
-                    let turn_ok = ch.turn.as_ref().is_some_and(|t| t.seq == turn && !t.cancelling);
-                    if turn_ok && check_send_guard(&ch, &guard).is_ok() {
-                        frame.guard = Some(FrameGuard::Prompt { request_id, turn, guard });
-                        kept_frames.push_back(frame);
-                    } else {
-                        // Drop stale prompt frame completely so it is NEVER written to stdin!
-                        mutated = true;
-                        invalidated_prompts.push((request_id, turn));
-                    }
-                }
-            }
-        }
-        ch.outbox = kept_frames;
-        if mutated {
-            ch.recompute_unsent_offsets(told);
-            for (req_id, binding) in reask_permissions {
-                let ev = ch
-                    .tool_calls
-                    .get(&(binding.session_id.clone(), binding.tool_call_id.clone()))
-                    .cloned()
-                    .unwrap_or_else(|| ToolEvidence::new(binding.session_id.clone(), binding.tool_call_id.clone(), 0));
-                let opts = reconstruct_options(&binding);
-                let _ = re_evaluate_permission(cx, &mut ch, req_id, &binding.session_id, binding.turn, &ev, &opts, true, home.as_deref(), now, &mut fx);
-            }
-            for (req_id, turn_seq) in invalidated_prompts {
-                ch.client_requests.remove(&req_id);
-                if ch.turn.as_ref().is_some_and(|t| t.seq == turn_seq) {
-                    let how = if ch.turn.as_ref().is_some_and(|t| t.cancelling) { TurnEnd::Interrupted } else { TurnEnd::Failed };
-                    let _ = finish_turn(&mut ch, turn_seq, how, Some("SendGuard changed before prompt was dispatched".into()), now, &mut fx);
-                }
-            }
-        }
+    let mut told = cx.model[Acp].stdin_told.get(&child).copied().unwrap_or(ch.stdin_accepted).max(ch.stdin_accepted);
+
+    // Revalidate any unaccepted (`frame.offset >= told && !prefix_confirmed`) guarded prompts right before offering byte 0.
+    if ch.outbox.iter().any(|f| f.offset >= told && !f.prefix_confirmed && matches!(f.guard, Some(FrameGuard::Prompt { .. }))) && revalidate_unaccepted_prompts(&mut ch, now, &mut fx) {
+        mutated = true;
     }
 
     let to_send: Vec<(u64, Vec<u8>)> = ch
@@ -2537,6 +3211,12 @@ fn flush_outbox(cx: &mut Cx<'_>, child: ChildKey) {
         .iter()
         .filter_map(|frame| {
             if frame.end() <= told {
+                return None;
+            }
+            // Never transmit further bytes of a frame whose request was already marked invalidated!
+            if let Some(FrameGuard::ServerReply { request_id }) = &frame.guard
+                && ch.server_requests.get(request_id).is_some_and(|r| matches!(r.phase, ServerRequestPhase::AwaitingAcceptance { invalidated: true, .. }))
+            {
                 return None;
             }
             let skip = told.saturating_sub(frame.offset) as usize;
@@ -2569,14 +3249,14 @@ fn flush_outbox(cx: &mut Cx<'_>, child: ChildKey) {
         }
     }
     told = actually_sent_end;
-
-    // Clear guards on frames whose bytes have already begun transmission.
-    for frame in &mut ch.outbox {
-        if frame.offset < told && frame.guard.is_some() {
-            frame.guard = None;
+    if blocked {
+        clear_verified_dispatch(cx, child);
+        if pull_back_unoffered_positive_frames(&mut ch, told, now) {
             mutated = true;
         }
     }
+
+    // FrameGuard is intentionally KEPT until holder confirms acceptance via `StdioRecord` (`record.input.accepted`)!
     if mutated {
         cx.model[Acp].channels.insert(child, ch);
     }
@@ -2606,17 +3286,6 @@ fn find_pending_by_ask(model: &Model, ask: AskId) -> Option<(ChildKey, RpcId)> {
         }
     }
     None
-}
-
-fn reconstruct_options(binding: &ApprovalBinding) -> Vec<PermissionOption> {
-    let mut opts = vec![];
-    if let Some(id) = &binding.allow_once_option {
-        opts.push(PermissionOption { option_id: id.clone(), name: "Allow once".into(), kind: Some("allow_once".into()) });
-    }
-    if let Some(id) = &binding.reject_once_option {
-        opts.push(PermissionOption { option_id: id.clone(), name: "Refuse".into(), kind: Some("reject_once".into()) });
-    }
-    opts
 }
 
 fn extract_chunk_text(content: Option<&Value>) -> String {
@@ -2656,10 +3325,11 @@ pub(super) fn check(model: &Model) {
         assert!(ch.outbox_bytes() <= ACP_OUTBOX_BYTES_MAX, "outbox exceeds ACP_OUTBOX_BYTES_MAX");
         assert!(ch.stdin_accepted <= ch.stdin_next, "stdin_accepted must not exceed stdin_next");
         assert!(ch.early_commands.len() <= ACP_EARLY_COMMANDS_MAX, "early_commands session buckets exceeds ACP_EARLY_COMMANDS_MAX");
+        let unique_order: BTreeSet<&String> = ch.early_command_order.iter().collect();
+        assert_eq!(unique_order.len(), ch.early_command_order.len(), "early_command_order must not contain duplicates");
         let tail_len = acp.stdout_partials.get(key).map_or(0, RawBytes::len);
         assert!((ch.stdout_partial_bytes as usize).saturating_add(tail_len) <= ACP_LINE_BYTES_MAX, "total stdout partial bytes exceeds ACP_LINE_BYTES_MAX");
 
-        // Outbox frames must be non-empty, contiguous, and end at stdin_next.
         let mut prev_end: Option<u64> = None;
         for frame in &ch.outbox {
             assert!(!frame.bytes.is_empty(), "outbox frame must be non-empty");
@@ -2686,10 +3356,14 @@ pub(super) fn check(model: &Model) {
                 if let Some(ask) = pending.ask() {
                     assert!(seen_asks.insert(ask), "AskId must be unique across all open ACP requests");
                 }
-                if let PendingServerRequest::Permission { binding, .. } | PendingServerRequest::Checking { binding, .. } = pending {
+                if let Some(binding) = pending.permission_binding() {
                     assert_eq!(binding.child, *key, "approval binding child matches channel");
                     assert_eq!(&binding.request_id, req_id, "approval binding request_id matches map key");
                     assert!(ch.tool_calls.contains_key(&(binding.session_id.clone(), binding.tool_call_id.clone())), "open permission has durable tool evidence");
+                }
+                if let ServerRequestPhase::AwaitingAcceptance { frame_end, .. } = &pending.phase {
+                    let has_frame = ch.outbox.iter().any(|f| f.end() == *frame_end && matches!(&f.guard, Some(FrameGuard::ServerReply { request_id }) if request_id == req_id));
+                    assert!(has_frame, "AwaitingAcceptance request {req_id:?} must have matching frame in outbox");
                 }
             }
         } else {
@@ -2701,6 +3375,8 @@ pub(super) fn check(model: &Model) {
             assert!(acp.paused_input.get(key).is_none(), "ended channel cannot be in paused_input");
             assert!(acp.stdout_partials.get(key).is_none(), "ended channel cannot retain stdout partial");
             assert!(acp.stderr_partials.get(key).is_none(), "ended channel cannot retain stderr partial");
+            assert!(acp.stream_buffers.get(key).is_none(), "ended channel cannot retain live stream buffer");
+            assert!(acp.verified_dispatch.get(key).is_none(), "ended channel cannot retain live verified dispatch");
         }
     }
 
@@ -2711,6 +3387,14 @@ pub(super) fn check(model: &Model) {
     for (child, partial) in acp.stderr_partials.iter() {
         assert!(acp.channels.get(child).is_some_and(Channel::is_open), "stderr_partials belongs to an open channel");
         assert!(partial.len() <= ACP_STDERR_LINE_BYTES_MAX, "live stderr partial exceeds ACP_STDERR_LINE_BYTES_MAX");
+    }
+    for (child, buf) in acp.stream_buffers.iter() {
+        assert!(acp.channels.get(child).is_some_and(Channel::is_open), "stream_buffers belongs to an open channel");
+        assert!(buf.raw_pending.len() <= STREAM_RAW_PENDING_MAX, "live raw_pending exceeds STREAM_RAW_PENDING_MAX");
+        assert!(buf.raw_context.len() <= STREAM_RAW_CONTEXT_MAX, "live raw_context exceeds STREAM_RAW_CONTEXT_MAX");
+    }
+    for (child, _) in acp.verified_dispatch.iter() {
+        assert!(acp.channels.get(child).is_some_and(Channel::is_open), "verified_dispatch belongs to an open channel");
     }
     for (child, _) in acp.cancel_deadlines.iter() {
         let ch = acp.channels.get(child).expect("cancel_deadline belongs to a channel");

@@ -385,6 +385,60 @@ pub(crate) fn early_commands_evict_fifo_oldest_and_bound_session_keeps_over_16_c
 }
 
 #[test]
+pub(crate) fn early_commands_updating_oldest_bucket_preserves_true_fifo_eviction() {
+    let mut rig = AcpRig::new();
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
+    let init_id = rig.desk.tries(|cx| send_initialize(cx, child, &ClientInfo::default())).unwrap();
+    let _ = rig.take_stdin(child);
+    rig.push_stdout_json(child, &json!({ "jsonrpc": "2.0", "id": init_id, "result": { "protocolVersion": 2 } }));
+    let _ = rig.desk.tries(|cx| send_session_new(cx, child, "/work", None)).unwrap();
+    let _ = rig.take_stdin(child);
+
+    // Fill ACP_EARLY_COMMANDS_MAX buckets in order s_00 .. s_15.
+    for i in 0..ACP_EARLY_COMMANDS_MAX {
+        rig.push_stdout_json(
+            child,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": format!("s_{i:02}"),
+                    "update": { "sessionUpdate": "available_commands_update", "availableCommands": [{ "name": format!("c_{i}") }] }
+                }
+            }),
+        );
+    }
+    // Update the oldest bucket s_00 again: true FIFO MUST NOT promote it to newest!
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s_00",
+                "update": { "sessionUpdate": "available_commands_update", "availableCommands": [{ "name": "c_0_v2" }] }
+            }
+        }),
+    );
+    // Insert one more bucket: FIFO must evict s_00 (first inserted), NOT s_01!
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s_new",
+                "update": { "sessionUpdate": "available_commands_update", "availableCommands": [{ "name": "c_new" }] }
+            }
+        }),
+    );
+    let ch = channel(rig.desk.model(), child).unwrap();
+    assert!(!ch.early_commands.contains_key("s_00"), "true FIFO must evict first-inserted s_00 even after in-place update");
+    assert!(ch.early_commands.contains_key("s_01"), "s_01 must remain when s_00 is evicted");
+    assert!(ch.early_commands.contains_key("s_new"));
+}
+
+#[test]
 pub(crate) fn child_exit_with_unterminated_line_closes_channel_and_withdraws_dialogs() {
     let mut rig = AcpRig::new();
     let (agent, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());

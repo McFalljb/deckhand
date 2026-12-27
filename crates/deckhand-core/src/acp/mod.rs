@@ -12,6 +12,8 @@ mod permissions;
 pub(crate) mod proofs;
 mod wire;
 
+use std::collections::BTreeMap;
+
 use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     agent::TurnEnd,
@@ -26,12 +28,12 @@ pub use channel::{
     channel, channel_of_agent, close, decline_permission, in_confirmations, open, send_authenticate, send_custom_request, send_initialize, send_prompt, send_session_fork, send_session_new,
     send_session_resume, send_set_config_option, send_set_mode, set_policy,
 };
-pub use chat::{ChatLog, chat};
+pub use chat::{ChatLog, StreamRedactor, StreamSuppress, chat};
 pub use evidence::{ActionFingerprint, ToolEvidence};
 pub use framing::RawBytes;
 pub use permissions::{
-    ApprovalBinding, BindingMismatch, DecisionRecord, DecisionSource, DecisionVerdict, ElicitationAnswer, ElicitationField, ElicitationFieldType, PendingServerRequest, PermissionMode,
-    PermissionOption, PermissionPolicy,
+    ApprovalBinding, AskingKind, BindingMismatch, CheckPurpose, DecisionRecord, DecisionSource, DecisionVerdict, ElicitationAnswer, ElicitationField, ElicitationFieldType, PendingServerRequest,
+    PermissionMode, PermissionOption, PermissionPolicy, QueuedReply, ResolutionPolicyKey, ServerRequestPhase, VerificationKey,
 };
 pub use wire::{
     AUTH_REQUIRED_CODE, ChannelError, ClientInfo, ConfigOptionState, InitializeReply, METHOD_NOT_FOUND_CODE, PROTOCOL_EXCEPTIONS, ProtocolException, RESOURCE_NOT_FOUND_CODE, RpcError, RpcId,
@@ -57,9 +59,13 @@ state! {
         stdout_partials: Live<ChildKey, RawBytes>,
         /// Raw-byte partial stderr line buffer (undoable `Live`).
         stderr_partials: Live<ChildKey, RawBytes>,
+        /// Bounded raw streaming redaction boundary per logical agent/thought stream (`Live` only: NEVER enters `Kept`, views, or logs).
+        stream_buffers: Live<ChildKey, StreamRedactor>,
+        /// Ephemeral, one-shot disk verification clearance valid ONLY for the immediate dispatch attempt (`Live` only: NEVER persisted).
+        verified_dispatch: Live<ChildKey, BTreeMap<RpcId, VerificationKey>>,
         /// Children whose stdin is paused after holder `InputFull`/`Gap`; sibling agents continue unaffected.
         paused_input: Live<ChildKey, ()>,
-        /// Highest stdin byte offset already handed to the holder over the current link.
+        /// Live transport cursor: highest stdin byte offset offered to the holder over the current link (NOT durable acceptance).
         stdin_told: Live<ChildKey, u64>,
         /// Monotonic cancel-grace deadlines for active `session/cancel` notifications.
         cancel_deadlines: Live<ChildKey, Moment>,

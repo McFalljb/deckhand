@@ -1,5 +1,5 @@
-//! ACP permission judging, approval binding, question disambiguation, credential & command guards,
-//! and single-/multi-field form elicitation handling.
+//! ACP permission judging, unified 5-phase server-request lifecycle, bounded completeness inspection,
+//! approval binding, question disambiguation, credential & command guards, and form elicitation handling.
 
 use std::collections::BTreeMap;
 
@@ -15,12 +15,15 @@ use serde_json::{Value, json};
 
 use super::{
     evidence::{ActionFingerprint, ToolEvidence, clean_one_line},
-    wire::RpcId,
+    wire::{self, RpcId, WireMode},
 };
+use crate::limits::ACP_TOOL_PATHS_MAX;
 
 const SECRET_DIRS: &[&str] =
     &[".ssh", ".aws", ".gnupg", ".kube", ".docker", ".git", ".password-store", ".config/gh", "library/keychains", ".pi/agent/intercom", "antigravity-acp", "mcp-oauth-config", "mcp-secrets"];
 const EXTRA_SIGN_IN_NAMES: &[&str] = &["oauth.json", "mcp-auth.json", "models-store.json"];
+const COMMAND_MAX_BYTES: usize = 16 * 1024;
+const COMMAND_MAX_WORDS: usize = 256;
 
 /// Automatic permission policy for an ACP channel.
 /// Note: unknown actions are NEVER auto-allowed under any mode.
@@ -47,6 +50,54 @@ pub struct PermissionPolicy {
     pub blocked_commands: Vec<String>,
 }
 
+/// Snapshot of policy & path-resolution inputs bound to a disk verification result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolutionPolicyKey {
+    pub mode: PermissionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_commands: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
+}
+
+impl ResolutionPolicyKey {
+    pub fn from_inputs(policy: &PermissionPolicy, session_cwd: Option<&str>, home: Option<&str>) -> Self {
+        Self { mode: policy.mode, work_dir: policy.work_dir.clone(), blocked_commands: policy.blocked_commands.clone(), session_cwd: session_cwd.map(str::to_owned), home: home.map(str::to_owned) }
+    }
+}
+
+/// Exact key binding a `CheckPermissionPaths` disk verification worker to one specific
+/// `(child, session, active turn, RPC id, tool id, action_rev, policy/resolution inputs, worker generation)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerificationKey {
+    pub child: ChildKey,
+    pub session_id: String,
+    pub turn: u64,
+    pub request_id: RpcId,
+    pub tool_call_id: String,
+    pub action_rev: u64,
+    pub policy_key: ResolutionPolicyKey,
+    pub generation: u64,
+}
+
+impl VerificationKey {
+    /// Checks whether all non-generation inputs match (used to verify live one-shot dispatch clearance).
+    pub fn matches_inputs(&self, other: &Self) -> bool {
+        self.action_rev >= 1
+            && self.child == other.child
+            && self.session_id == other.session_id
+            && self.turn == other.turn
+            && self.request_id == other.request_id
+            && self.tool_call_id == other.tool_call_id
+            && self.action_rev == other.action_rev
+            && self.policy_key == other.policy_key
+    }
+}
+
 /// One option offered in an ACP `session/request_permission` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionOption {
@@ -56,7 +107,7 @@ pub struct PermissionOption {
     pub kind: Option<String>,
 }
 
-/// What a permission approval is bound to. Every field is rechecked before dispatching `allow_once`.
+/// What a permission approval is bound to. Every field (including durable `action_rev`) is rechecked before dispatching `allow_once`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalBinding {
     pub child: ChildKey,
@@ -64,6 +115,9 @@ pub struct ApprovalBinding {
     pub turn: u64,
     pub request_id: RpcId,
     pub tool_call_id: String,
+    /// Durable action revision (`>= 1` for verified bindings; `0` indicates legacy unverified persisted state).
+    #[serde(default)]
+    pub action_rev: u64,
     /// Only `allow_once` is ever stored here; `allow_always` is never selected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_once_option: Option<String>,
@@ -106,19 +160,201 @@ pub enum ElicitationAnswer {
     Cancel,
 }
 
-/// An open server -> client request waiting for verification or a user decision (persisted in `Kept`).
+/// Why a `Checking` phase is running `CheckPermissionPaths`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "purpose", rename_all = "snake_case")]
+pub enum CheckPurpose {
+    /// Initial (or re-evaluated) policy check before auto-allowing or opening a user dialog.
+    InitialEvaluate {
+        #[serde(default)]
+        force_ask: bool,
+    },
+    /// Mandatory pre-dispatch disk verification before offering byte 0 of a positive `allow_once` reply
+    /// (for manual approval, or after pause/retry/restart/outbox-block).
+    ApproveDispatch { binding: Box<ApprovalBinding>, option_id: String, source: DecisionSource, detail: String },
+}
+
+/// What user dialog is currently displayed in `Asking` phase.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "ask_kind", rename_all = "snake_case")]
+pub enum AskingKind {
+    Permission {
+        binding: ApprovalBinding,
+    },
+    Question {
+        prompt: String,
+        /// `(option_id, disambiguated_label)` in server order (stripped of `allow_always`/`reject_always`).
+        options: Vec<(String, String)>,
+        #[serde(default)]
+        action_rev: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fingerprint: Option<ActionFingerprint>,
+    },
+    Elicitation {
+        message: String,
+        fields: Vec<ElicitationField>,
+        #[serde(default)]
+        current_field: usize,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        collected: BTreeMap<String, Value>,
+    },
+}
+
+/// A decided server-request response waiting in `ReplyDue` or `AwaitingAcceptance`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "reply_kind", rename_all = "snake_case")]
+pub enum QueuedReply {
+    /// Positive `allow_once` permission reply (MUST pass fresh disk verification before offering byte 0).
+    ApprovePermission { binding: ApprovalBinding, option_id: String, source: DecisionSource, detail: String },
+    /// Negative permission/question reply (`reject_once` or `cancelled`).
+    RefuseOrCancelPermission {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        option_id: Option<String>,
+        verdict: DecisionVerdict,
+        source: DecisionSource,
+        detail: String,
+        #[serde(default)]
+        decision_recorded: bool,
+    },
+    /// Positive question answer bound to `(session_id, turn, tool_call_id, action_rev, fingerprint)`.
+    AnswerQuestion { option_id: String, label: String, action_rev: u64, fingerprint: ActionFingerprint },
+    /// Elicitation response (`Accept`, `Decline`, or `Cancel`).
+    AnswerElicitation {
+        answer: ElicitationAnswer,
+        verdict: DecisionVerdict,
+        source: DecisionSource,
+        detail: String,
+        #[serde(default)]
+        decision_recorded: bool,
+    },
+}
+
+impl QueuedReply {
+    pub fn is_positive(&self) -> bool {
+        matches!(self, Self::ApprovePermission { .. } | Self::AnswerQuestion { .. })
+    }
+
+    pub fn decision_recorded(&self) -> bool {
+        match self {
+            Self::ApprovePermission { .. } | Self::AnswerQuestion { .. } => false,
+            Self::RefuseOrCancelPermission { decision_recorded, .. } | Self::AnswerElicitation { decision_recorded, .. } => *decision_recorded,
+        }
+    }
+
+    pub fn to_decision_record(&self, request_id: RpcId, session_id: String, turn: u64, tool_call_id: Option<String>, at: Wall) -> DecisionRecord {
+        match self {
+            Self::ApprovePermission { option_id, source, detail, .. } => {
+                DecisionRecord { request_id, session_id, turn, tool_call_id, verdict: DecisionVerdict::ApprovedOnce, source: *source, option_id: Some(option_id.clone()), detail: detail.clone(), at }
+            }
+            Self::RefuseOrCancelPermission { option_id, verdict, source, detail, .. } => {
+                DecisionRecord { request_id, session_id, turn, tool_call_id, verdict: *verdict, source: *source, option_id: option_id.clone(), detail: detail.clone(), at }
+            }
+            Self::AnswerQuestion { option_id, label, .. } => DecisionRecord {
+                request_id,
+                session_id,
+                turn,
+                tool_call_id,
+                verdict: DecisionVerdict::Answered,
+                source: DecisionSource::User,
+                option_id: Some(option_id.clone()),
+                detail: label.clone(),
+                at,
+            },
+            Self::AnswerElicitation { verdict, source, detail, .. } => {
+                DecisionRecord { request_id, session_id, turn, tool_call_id: None, verdict: *verdict, source: *source, option_id: None, detail: detail.clone(), at }
+            }
+        }
+    }
+}
+
+/// Encodes ANY `QueuedReply` into its wire JSON-RPC response line (single source of truth for response framing).
+pub(super) fn encode_queued_reply(wire: WireMode, request_id: &RpcId, reply: &QueuedReply) -> Vec<u8> {
+    let result = match reply {
+        QueuedReply::ApprovePermission { option_id, .. } | QueuedReply::AnswerQuestion { option_id, .. } => permission_selected_result(option_id),
+        QueuedReply::RefuseOrCancelPermission { option_id, .. } => option_id.as_deref().map(permission_selected_result).unwrap_or_else(permission_cancelled_result),
+        QueuedReply::AnswerElicitation { answer, .. } => elicitation_result(answer),
+    };
+    wire::encode_response_ok(wire, request_id, &result)
+}
+
+/// Phase in the unified 5-phase lifecycle (`Checking -> Asking -> ReplyDue -> AwaitingAcceptance -> Complete`).
+/// (`Complete` is terminal and removes the entry from `Channel::server_requests`.)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum ServerRequestPhase {
+    Checking {
+        generation: u64,
+        purpose: CheckPurpose,
+        check_key: VerificationKey,
+    },
+    Asking {
+        ask: AskId,
+        kind: AskingKind,
+    },
+    ReplyDue {
+        reply: QueuedReply,
+    },
+    AwaitingAcceptance {
+        reply: QueuedReply,
+        frame_offset: u64,
+        frame_end: u64,
+        /// Set if an invalidation arrived while bytes were already in flight to holder before `StdioRecord` confirmed offset.
+        #[serde(default)]
+        invalidated: bool,
+    },
+}
+
+/// One durable server -> client request owner (`Checking -> Asking -> ReplyDue -> AwaitingAcceptance -> Complete`).
+/// Retains the original safe options offered by the server so options are never reconstructed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "PendingServerRequestWire")]
+pub struct PendingServerRequest {
+    pub at: Wall,
+    pub session_id: String,
+    #[serde(default)]
+    pub turn: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// Original options offered by the server (never reconstructed at runtime).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<PermissionOption>,
+    /// True if this request is an elicitation (rather than a permission/question).
+    #[serde(default)]
+    pub is_elicitation: bool,
+    pub phase: ServerRequestPhase,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PendingServerRequestWire {
+    Current {
+        at: Wall,
+        session_id: String,
+        #[serde(default)]
+        turn: u64,
+        #[serde(default)]
+        tool_call_id: Option<String>,
+        #[serde(default)]
+        options: Vec<PermissionOption>,
+        #[serde(default)]
+        is_elicitation: bool,
+        phase: Box<ServerRequestPhase>,
+    },
+    Legacy(Box<LegacyPendingServerRequest>),
+}
+
+/// Deserializer compatibility for legacy `Kept` rows (e.g. `stored/acp_channels.jsonl`) written before the 5-phase lifecycle.
+/// Legacy bindings carry `action_rev == 0` and are ALWAYS treated as unverified and rechecked on recovery.
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum PendingServerRequest {
-    /// Waiting on a `Pool::Files` symlink/credential verification worker before auto-allowing or asking the user.
+enum LegacyPendingServerRequest {
     Checking {
         at: Wall,
         binding: ApprovalBinding,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(default)]
         options: Vec<PermissionOption>,
         #[serde(default)]
         generation: u64,
-        /// If true (e.g. re-evaluated after tool mutation), never auto-allow even if `AllowKnown`/`ReadOnly`.
         #[serde(default)]
         force_ask: bool,
     },
@@ -126,9 +362,6 @@ pub enum PendingServerRequest {
         ask: AskId,
         at: Wall,
         binding: ApprovalBinding,
-        /// Set when a later `tool_call_update` changed the action while waiting; forces a fresh ask.
-        #[serde(default)]
-        superseded: bool,
     },
     Question {
         ask: AskId,
@@ -138,11 +371,10 @@ pub enum PendingServerRequest {
         turn: u64,
         tool_call_id: String,
         prompt: String,
-        /// `(option_id, disambiguated_label)` in server order (stripped of `allow_always`/`reject_always`).
         options: Vec<(String, String)>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(default)]
         raw_options: Vec<PermissionOption>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         fingerprint: Option<ActionFingerprint>,
     },
     Elicitation {
@@ -153,29 +385,130 @@ pub enum PendingServerRequest {
         fields: Vec<ElicitationField>,
         #[serde(default)]
         current_field: usize,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        #[serde(default)]
         collected: BTreeMap<String, Value>,
     },
 }
 
+impl From<PendingServerRequestWire> for PendingServerRequest {
+    fn from(wire: PendingServerRequestWire) -> Self {
+        match wire {
+            PendingServerRequestWire::Current { at, session_id, turn, tool_call_id, options, is_elicitation, phase } => {
+                Self { at, session_id, turn, tool_call_id, options, is_elicitation, phase: *phase }
+            }
+            PendingServerRequestWire::Legacy(legacy) => match *legacy {
+                LegacyPendingServerRequest::Checking { at, mut binding, options, generation, force_ask } => {
+                    binding.action_rev = 0; // force unverified recheck on recovery
+                    let session_id = binding.session_id.clone();
+                    let turn = binding.turn;
+                    let tool_call_id = binding.tool_call_id.clone();
+                    let check_key = VerificationKey {
+                        child: binding.child,
+                        session_id: session_id.clone(),
+                        turn,
+                        request_id: binding.request_id.clone(),
+                        tool_call_id: tool_call_id.clone(),
+                        action_rev: 0,
+                        policy_key: ResolutionPolicyKey { mode: PermissionMode::Ask, work_dir: None, blocked_commands: vec![], session_cwd: None, home: None },
+                        generation,
+                    };
+                    Self {
+                        at,
+                        session_id,
+                        turn,
+                        tool_call_id: Some(tool_call_id),
+                        options,
+                        is_elicitation: false,
+                        phase: ServerRequestPhase::Checking { generation, purpose: CheckPurpose::InitialEvaluate { force_ask }, check_key },
+                    }
+                }
+                LegacyPendingServerRequest::Permission { ask, at, mut binding } => {
+                    binding.action_rev = 0; // legacy binding has no trustworthy revision state -> recheck on recovery!
+                    let mut opts = vec![];
+                    if let Some(id) = &binding.allow_once_option {
+                        opts.push(PermissionOption { option_id: id.clone(), name: "Allow once".into(), kind: Some("allow_once".into()) });
+                    }
+                    if let Some(id) = &binding.reject_once_option {
+                        opts.push(PermissionOption { option_id: id.clone(), name: "Refuse".into(), kind: Some("reject_once".into()) });
+                    }
+                    Self {
+                        at,
+                        session_id: binding.session_id.clone(),
+                        turn: binding.turn,
+                        tool_call_id: Some(binding.tool_call_id.clone()),
+                        options: opts,
+                        is_elicitation: false,
+                        phase: ServerRequestPhase::Asking { ask, kind: AskingKind::Permission { binding } },
+                    }
+                }
+                LegacyPendingServerRequest::Question { ask, at, session_id, turn, tool_call_id, prompt, options, raw_options, fingerprint } => {
+                    let stored_options =
+                        if !raw_options.is_empty() { raw_options } else { options.iter().map(|(id, name)| PermissionOption { option_id: id.clone(), name: name.clone(), kind: None }).collect() };
+                    Self {
+                        at,
+                        session_id,
+                        turn,
+                        tool_call_id: Some(tool_call_id),
+                        options: stored_options,
+                        is_elicitation: false,
+                        phase: ServerRequestPhase::Asking { ask, kind: AskingKind::Question { prompt, options, action_rev: 0, fingerprint } },
+                    }
+                }
+                LegacyPendingServerRequest::Elicitation { ask, at, session_id, message, fields, current_field, collected } => Self {
+                    at,
+                    session_id,
+                    turn: 0,
+                    tool_call_id: None,
+                    options: vec![],
+                    is_elicitation: true,
+                    phase: ServerRequestPhase::Asking { ask, kind: AskingKind::Elicitation { message, fields, current_field, collected } },
+                },
+            },
+        }
+    }
+}
+
 impl PendingServerRequest {
     pub fn ask(&self) -> Option<AskId> {
-        match self {
-            Self::Checking { .. } => None,
-            Self::Permission { ask, .. } | Self::Question { ask, .. } | Self::Elicitation { ask, .. } => Some(*ask),
+        match &self.phase {
+            ServerRequestPhase::Asking { ask, .. } => Some(*ask),
+            _ => None,
         }
     }
+
     pub fn at(&self) -> Wall {
-        match self {
-            Self::Checking { at, .. } | Self::Permission { at, .. } | Self::Question { at, .. } | Self::Elicitation { at, .. } => *at,
+        self.at
+    }
+
+    pub fn permission_binding(&self) -> Option<&ApprovalBinding> {
+        match &self.phase {
+            ServerRequestPhase::Asking { kind: AskingKind::Permission { binding }, .. } => Some(binding),
+            ServerRequestPhase::Checking { purpose: CheckPurpose::ApproveDispatch { binding, .. }, .. } => Some(binding),
+            ServerRequestPhase::ReplyDue { reply: QueuedReply::ApprovePermission { binding, .. } }
+            | ServerRequestPhase::AwaitingAcceptance { reply: QueuedReply::ApprovePermission { binding, .. }, .. } => Some(binding),
+            _ => None,
         }
     }
+
+    /// True if this request carries a legacy/unverified revision (`action_rev == 0`) that must be rechecked on recovery.
+    pub fn is_legacy_unverified(&self) -> bool {
+        match &self.phase {
+            ServerRequestPhase::Asking { kind: AskingKind::Permission { binding }, .. } => binding.action_rev == 0,
+            ServerRequestPhase::Asking { kind: AskingKind::Question { action_rev, .. }, .. } => *action_rev == 0,
+            ServerRequestPhase::Checking { check_key, .. } => check_key.action_rev == 0,
+            ServerRequestPhase::ReplyDue { reply: QueuedReply::ApprovePermission { binding, .. } }
+            | ServerRequestPhase::AwaitingAcceptance { reply: QueuedReply::ApprovePermission { binding, .. }, .. } => binding.action_rev == 0,
+            ServerRequestPhase::ReplyDue { reply: QueuedReply::AnswerQuestion { action_rev, .. } }
+            | ServerRequestPhase::AwaitingAcceptance { reply: QueuedReply::AnswerQuestion { action_rev, .. }, .. } => *action_rev == 0,
+            _ => false,
+        }
+    }
+
     pub fn question_text(&self) -> String {
-        match self {
-            Self::Checking { binding, .. } => format!("Checking tool call: {}", binding.displayed_action),
-            Self::Permission { binding, .. } => format!("Allow tool call? {}", binding.displayed_action),
-            Self::Question { prompt, .. } => prompt.clone(),
-            Self::Elicitation { message, fields, current_field, .. } => {
+        match &self.phase {
+            ServerRequestPhase::Asking { kind: AskingKind::Permission { binding }, .. } => format!("Allow tool call? {}", binding.displayed_action),
+            ServerRequestPhase::Asking { kind: AskingKind::Question { prompt, .. }, .. } => prompt.clone(),
+            ServerRequestPhase::Asking { kind: AskingKind::Elicitation { message, fields, current_field, .. }, .. } => {
                 if let Some(field) = fields.get(*current_field) {
                     let label = field.title.as_deref().unwrap_or(&field.name);
                     if fields.len() > 1 { format!("{message} ({}/{}: {label})", current_field + 1, fields.len()) } else { format!("{message} ({label})") }
@@ -183,12 +516,13 @@ impl PendingServerRequest {
                     message.clone()
                 }
             }
+            _ => String::new(),
         }
     }
+
     pub fn ask_options(&self) -> (Vec<AskOption>, bool) {
-        match self {
-            Self::Checking { .. } => (vec![], false),
-            Self::Permission { binding, .. } => {
+        match &self.phase {
+            ServerRequestPhase::Asking { kind: AskingKind::Permission { binding }, .. } => {
                 let mut opts = vec![];
                 if binding.allow_once_option.is_some() {
                     opts.push(AskOption { label: line("Allow once"), about: None });
@@ -196,11 +530,11 @@ impl PendingServerRequest {
                 opts.push(AskOption { label: line("Refuse"), about: None });
                 (opts, false)
             }
-            Self::Question { options, .. } => {
+            ServerRequestPhase::Asking { kind: AskingKind::Question { options, .. }, .. } => {
                 let opts = options.iter().take(OPTIONS_MAX).map(|(_, label)| AskOption { label: line(label), about: None }).collect();
                 (opts, false)
             }
-            Self::Elicitation { fields, current_field, .. } => {
+            ServerRequestPhase::Asking { kind: AskingKind::Elicitation { fields, current_field, .. }, .. } => {
                 let Some(field) = fields.get(*current_field) else {
                     return (vec![], true);
                 };
@@ -214,6 +548,7 @@ impl PendingServerRequest {
                     (vec![], true)
                 }
             }
+            _ => (vec![], false),
         }
     }
 }
@@ -254,15 +589,26 @@ pub struct DecisionRecord {
     pub at: Wall,
 }
 
-/// Outcome of evaluating a permission request against accumulated evidence and policy.
+/// Single bounded inspection result shared by lexical policy AND on-disk symlink verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum InspectionOutcome {
+    /// Every path operand and explicit path resolved cleanly within limits and passed lexical credential/guardrail rules.
+    Complete { resolved_paths: Vec<String> },
+    /// Unconditional hard refusal: forbidden kind, credential path, blocked command, malformed URL/path,
+    /// unsupported shell expansion/substitution/composition, ambiguous option/path encoding, unknown command/operand semantics,
+    /// unresolved base/HOME, or path-limit overflow. NEVER downgraded to a manual ask.
+    Refused { reason: String },
+}
+
+/// Outcome of evaluating a permission request against accumulated evidence, policy, and the single inspection result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PolicyDecision {
-    /// Auto-allow immediately using this `allow_once` option id.
-    AutoAllow { option_id: String, detail: String },
-    /// Auto-refuse immediately (e.g. `switch_mode`, credential path, incomplete paths, missing `allow_once`, or `ReadOnly` mutation).
+    /// Auto-allow using this `allow_once` option id (still requires fresh disk verification when `resolved_paths` is non-empty).
+    AutoAllow { binding: Box<ApprovalBinding>, option_id: String, detail: String, resolved_paths: Vec<String> },
+    /// Auto-refuse immediately (hard refusal, missing `allow_once`, or `ReadOnly` mutation).
     AutoRefuse { option_id: Option<String>, detail: String },
-    /// Must ask the user with this bound approval.
-    AskUser(Box<ApprovalBinding>),
+    /// Ask the user with this bound approval (still requires disk verification first when `resolved_paths` is non-empty).
+    AskUser { binding: Box<ApprovalBinding>, resolved_paths: Vec<String> },
 }
 
 /// Extracts `options` from a `session/request_permission` params object.
@@ -315,49 +661,168 @@ pub(super) fn disambiguate_options(options: &[PermissionOption]) -> Vec<(String,
         .collect()
 }
 
-/// Checks unconditional hard refusals (mode switches, credential paths, incomplete/overflowed paths,
-/// credentials named in commands, and policy-blocked command guardrails).
-pub(super) fn check_hard_refusal(evidence: &ToolEvidence, policy: &PermissionPolicy, home: Option<&str>) -> Option<String> {
+/// Single bounded inspection of `evidence` shared by lexical policy AND on-disk symlink verification.
+///
+/// - Enforces hard refusals (`switch_mode`, credential paths, overflow/malformed paths, blocked command guardrails).
+/// - Accepts ONLY a deliberately small literal command grammar with unambiguous executable/operand semantics.
+/// - Inspects EVERY possible filename operand including bare names and ordinary relative filenames.
+/// - Refuses unsupported expansion, substitutions, shell composition, ambiguous option/path encodings,
+///   unknown operand semantics, unresolved bases, missing `HOME`, and overflow past `ACP_TOOL_PATHS_MAX`.
+pub(super) fn inspect_evidence(evidence: &ToolEvidence, policy: &PermissionPolicy, session_cwd: Option<&str>, home: Option<&str>) -> InspectionOutcome {
     if evidence.effective_kind() == Some("switch_mode") {
-        return Some("mode switches are not allowed".into());
+        return InspectionOutcome::Refused { reason: "mode switches are not allowed".into() };
     }
     if evidence.saw_credential_path {
         let detail = evidence.credential_path_detail.as_deref().map(|p| clean_one_line(p, 120)).unwrap_or_else(|| "protected path".into());
-        return Some(format!("credential path refused: {detail}"));
+        return InspectionOutcome::Refused { reason: format!("credential path refused: {detail}") };
     }
     if !evidence.paths_complete {
-        return Some("incomplete or overflowed tool paths refused".into());
+        return InspectionOutcome::Refused { reason: "incomplete or overflowed tool paths refused".into() };
     }
-    let cwd = evidence.command_cwd.as_deref().or(policy.work_dir.as_deref());
-    if let Some(secret_path) = evidence.paths.iter().find(|p| is_credential_path(p) || resolve_candidate_path(p, cwd, home).is_some_and(|r| is_credential_path(&r))) {
-        return Some(format!("credential path refused: {}", clean_one_line(secret_path, 120)));
-    }
-    if let Some(cmd) = &evidence.command {
-        if let Some(cred) = credentials_in_command(cmd, cwd, home) {
-            return Some(format!("command names protected credential file: {}", clean_one_line(&secrets::hidden(&cred), 120)));
+
+    // Resolve base directories for relative paths (NEVER fabricate HOME).
+    let bases = match resolve_bases(evidence.command_cwd.as_deref(), policy.work_dir.as_deref(), session_cwd, home) {
+        Ok(b) => b,
+        Err(reason) => return InspectionOutcome::Refused { reason },
+    };
+
+    let mut resolved_paths: Vec<String> = vec![];
+
+    // 1. Inspect every accumulated explicit path (already decoded once during `extract_paths`).
+    for path in &evidence.paths {
+        if let Err(reason) = push_candidate_path(&mut resolved_paths, path, true, &bases, home) {
+            return InspectionOutcome::Refused { reason };
         }
+    }
+
+    // 2. Inspect command (if present) using the strict literal grammar, or refuse uninspectable execute inputs.
+    if let Some(cmd) = &evidence.command {
         if let Some(rule) = matched_blocked_command(cmd, &policy.blocked_commands) {
-            return Some(format!("command blocked by guardrail: {}", clean_one_line(rule, 80)));
+            return InspectionOutcome::Refused { reason: format!("command blocked by guardrail: {}", clean_one_line(rule, 80)) };
+        }
+        let operands = match inspect_literal_command(cmd) {
+            Ok(ops) => ops,
+            Err(reason) => return InspectionOutcome::Refused { reason },
+        };
+        for operand in operands {
+            if let Err(reason) = push_candidate_path(&mut resolved_paths, &operand, false, &bases, home) {
+                return InspectionOutcome::Refused { reason };
+            }
         }
     } else if evidence.effective_kind() == Some("execute") {
-        let mut haystacks = evidence.raw_input_strings();
-        if let Some(title) = &evidence.title {
-            haystacks.push(title.clone());
-        }
-        for text in &haystacks {
-            if let Some(cred) = credentials_in_command(text, cwd, home) {
-                return Some(format!("command names protected credential file: {}", clean_one_line(&secrets::hidden(&cred), 120)));
-            }
+        for text in evidence.raw_input_strings().iter().chain(evidence.title.iter()) {
             if let Some(rule) = matched_blocked_command(text, &policy.blocked_commands) {
-                return Some(format!("command blocked by guardrail: {}", clean_one_line(rule, 80)));
+                return InspectionOutcome::Refused { reason: format!("command blocked by guardrail: {}", clean_one_line(rule, 80)) };
             }
+        }
+        if evidence.has_uninspectable_execute_raw_input() {
+            return InspectionOutcome::Refused { reason: "execute tool call has uninspectable rawInput without a literal command".into() };
         }
     }
-    None
+
+    InspectionOutcome::Complete { resolved_paths }
 }
 
-/// Evaluates accumulated `evidence` under `policy` and produces `AutoAllow`, `AutoRefuse`, or `AskUser`.
-/// `all_resolved_within_work_dir` carries the optional on-disk symlink-checked verdict (when `Some(false)`, treats as outside `work_dir`).
+fn resolve_bases(command_cwd: Option<&str>, work_dir: Option<&str>, session_cwd: Option<&str>, home: Option<&str>) -> Result<Vec<String>, String> {
+    let normalize_abs = |raw: &str, decode: bool| -> Result<String, String> {
+        let s = if decode {
+            decode_path_value(raw).ok_or_else(|| "malformed base directory path".to_owned())?
+        } else {
+            let t = raw.trim();
+            if t.is_empty() || t.contains('\0') {
+                return Err("malformed base directory path".into());
+            }
+            t.to_owned()
+        };
+        let resolved = resolve_decoded_path(&s, None, home).ok_or_else(|| "unresolved base directory path".to_owned())?;
+        if is_credential_path_str(&resolved) {
+            return Err(format!("credential directory refused: {}", clean_one_line(&resolved, 120)));
+        }
+        Ok(resolved)
+    };
+
+    let mut fallback_bases = vec![];
+    for candidate in [work_dir, session_cwd].into_iter().flatten() {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let resolved = normalize_abs(trimmed, false)?;
+        if !fallback_bases.contains(&resolved) {
+            fallback_bases.push(resolved);
+        }
+    }
+
+    if let Some(raw_cwd) = command_cwd {
+        let decoded = decode_path_value(raw_cwd).ok_or_else(|| "malformed command working directory".to_owned())?;
+        let base_for_cwd = fallback_bases.first().map(String::as_str);
+        let resolved = resolve_decoded_path(&decoded, base_for_cwd, home).ok_or_else(|| "unresolved command working directory".to_owned())?;
+        if is_credential_path_str(&resolved) {
+            return Err(format!("credential working directory refused: {}", clean_one_line(&resolved, 120)));
+        }
+        return Ok(vec![resolved]);
+    }
+
+    Ok(fallback_bases)
+}
+
+fn push_candidate_path(out: &mut Vec<String>, raw: &str, already_decoded: bool, bases: &[String], home: Option<&str>) -> Result<(), String> {
+    let decoded = if already_decoded {
+        let t = raw.trim();
+        if t.is_empty() || t.contains('\0') {
+            return Err("malformed path value".into());
+        }
+        t.to_owned()
+    } else {
+        decode_path_value(raw).ok_or_else(|| format!("malformed path or file:// URL: {}", clean_one_line(&secrets::hidden(raw), 120)))?
+    };
+
+    if is_credential_path_str(&decoded) {
+        return Err(format!("credential path refused: {}", clean_one_line(&secrets::hidden(&decoded), 120)));
+    }
+
+    let expanded = if decoded == "~" {
+        let Some(h) = home.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err("unresolved HOME for tilde path".into());
+        };
+        h.to_owned()
+    } else if let Some(rest) = decoded.strip_prefix("~/") {
+        let Some(h) = home.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err("unresolved HOME for tilde path".into());
+        };
+        format!("{}/{}", h.trim_end_matches('/'), rest)
+    } else if decoded.starts_with('~') {
+        return Err("unsupported tilde user expansion".into());
+    } else {
+        decoded
+    };
+
+    let slashes = expanded.replace('\\', "/");
+    let resolved_list = if slashes.starts_with('/') {
+        vec![normalize_lexical(&slashes)]
+    } else {
+        if bases.is_empty() {
+            return Err(format!("unresolved base directory for relative path: {}", clean_one_line(&secrets::hidden(&slashes), 120)));
+        }
+        bases.iter().map(|b| normalize_lexical(&format!("{b}/{slashes}"))).collect()
+    };
+
+    for resolved in resolved_list {
+        if is_credential_path_str(&resolved) {
+            return Err(format!("credential path refused: {}", clean_one_line(&secrets::hidden(&resolved), 120)));
+        }
+        if !out.contains(&resolved) {
+            if out.len() >= ACP_TOOL_PATHS_MAX {
+                return Err("tool path inspection limit exceeded".into());
+            }
+            out.push(resolved);
+        }
+    }
+    Ok(())
+}
+
+/// Evaluates accumulated `evidence` under `policy` using the SINGLE bounded `inspect_evidence` result.
+/// `all_resolved_within_work_dir` carries the optional on-disk symlink-checked verdict.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_permission(
     child: ChildKey,
@@ -367,6 +832,7 @@ pub(super) fn evaluate_permission(
     evidence: &ToolEvidence,
     options: &[PermissionOption],
     policy: &PermissionPolicy,
+    session_cwd: Option<&str>,
     home: Option<&str>,
     all_resolved_within_work_dir: Option<bool>,
 ) -> PolicyDecision {
@@ -374,10 +840,13 @@ pub(super) fn evaluate_permission(
     let reject_once = pick_reject_once(options);
     let displayed = evidence.displayed_action();
 
-    // 1. Hard refusals: mode switches, credential files/commands, incomplete/overflowed paths, and blocked commands.
-    if let Some(reason) = check_hard_refusal(evidence, policy, home) {
-        return PolicyDecision::AutoRefuse { option_id: reject_once, detail: reason };
-    }
+    // 1. Single bounded inspection (hard refusals + resolved path candidates).
+    let resolved_paths = match inspect_evidence(evidence, policy, session_cwd, home) {
+        InspectionOutcome::Complete { resolved_paths } => resolved_paths,
+        InspectionOutcome::Refused { reason } => {
+            return PolicyDecision::AutoRefuse { option_id: reject_once, detail: reason };
+        }
+    };
 
     // 2. If the agent offered no one-time `allow_once` option (e.g. only `allow_always` + `reject_once`), refuse immediately!
     let Some(allow_opt) = allow_once else {
@@ -391,6 +860,7 @@ pub(super) fn evaluate_permission(
             turn,
             request_id: request_id.clone(),
             tool_call_id: evidence.tool_call_id.clone(),
+            action_rev: evidence.action_rev,
             allow_once_option: Some(allow_opt.clone()),
             reject_once_option: reject_once.clone(),
             displayed_action: displayed.clone(),
@@ -403,57 +873,32 @@ pub(super) fn evaluate_permission(
         if policy.mode == PermissionMode::ReadOnly {
             return PolicyDecision::AutoRefuse { option_id: reject_once, detail: format!("read-only policy refused unknown action ({displayed})") };
         }
-        return PolicyDecision::AskUser(make_binding());
+        return PolicyDecision::AskUser { binding: make_binding(), resolved_paths };
     }
 
-    // 4. Mode-specific auto-decisions (only when evidence is known & allow_once exists).
+    // 4. Mode-specific auto-decisions (using the EXACT SAME `resolved_paths` checked by disk verification!).
     let is_read_only_kind = matches!(evidence.effective_kind(), Some("read" | "search" | "fetch" | "think")) && evidence.command.is_none() && !evidence.has_diff;
-    let cwd = evidence.command_cwd.as_deref().or(policy.work_dir.as_deref());
     let lexical_within_work_dir = policy.work_dir.as_deref().is_none_or(|root| {
-        let explicit_ok = evidence.paths.iter().all(|p| path_inside(root, p, home));
-        let cmd_ok = evidence.command.as_deref().is_none_or(|cmd| command_path_candidates(cmd, cwd, home).iter().all(|p| path_inside(root, p, home)));
-        explicit_ok && cmd_ok
+        let root_norm = normalize_lexical(root);
+        resolved_paths.iter().all(|p| p == &root_norm || p.starts_with(&format!("{root_norm}/")))
     });
     let paths_within_work_dir = lexical_within_work_dir && all_resolved_within_work_dir.unwrap_or(true);
 
     match policy.mode {
         PermissionMode::ReadOnly => {
             if is_read_only_kind && paths_within_work_dir {
-                return PolicyDecision::AutoAllow { option_id: allow_opt, detail: format!("read-only auto-allow: {displayed}") };
+                return PolicyDecision::AutoAllow { binding: make_binding(), option_id: allow_opt, detail: format!("read-only auto-allow: {displayed}"), resolved_paths };
             }
             PolicyDecision::AutoRefuse { option_id: reject_once, detail: format!("read-only policy refused: {displayed}") }
         }
         PermissionMode::AllowKnown => {
             if paths_within_work_dir {
-                return PolicyDecision::AutoAllow { option_id: allow_opt, detail: format!("policy auto-allow: {displayed}") };
+                return PolicyDecision::AutoAllow { binding: make_binding(), option_id: allow_opt, detail: format!("policy auto-allow: {displayed}"), resolved_paths };
             }
-            PolicyDecision::AskUser(make_binding())
+            PolicyDecision::AskUser { binding: make_binding(), resolved_paths }
         }
-        PermissionMode::Ask => PolicyDecision::AskUser(make_binding()),
+        PermissionMode::Ask => PolicyDecision::AskUser { binding: make_binding(), resolved_paths },
     }
-}
-
-/// Collects every resolved candidate absolute path from `evidence` (explicit paths + command path tokens)
-/// for on-disk symlink/credential inspection via `Pool::Files`.
-pub(super) fn disk_check_paths(evidence: &ToolEvidence, work_dir: Option<&str>, home: Option<&str>) -> Vec<String> {
-    let cwd = evidence.command_cwd.as_deref().or(work_dir);
-    let mut out = vec![];
-    let mut add = |raw: &str| {
-        if let Some(resolved) = resolve_candidate_path(raw, cwd, home)
-            && !out.contains(&resolved)
-        {
-            out.push(resolved);
-        }
-    };
-    for p in &evidence.paths {
-        add(p);
-    }
-    if let Some(cmd) = &evidence.command {
-        for p in command_path_candidates(cmd, cwd, home) {
-            add(&p);
-        }
-    }
-    out
 }
 
 /// Why an approval binding failed its pre-dispatch recheck.
@@ -462,12 +907,15 @@ pub enum BindingMismatch {
     ChildChanged,
     SessionChanged,
     TurnChanged,
+    UnverifiedLegacy,
     NoAllowOnceOption,
     ActionChanged,
     ForbiddenNow(String),
 }
 
-/// Rechecks every bound field right before dispatching `allow_once` to the child.
+/// Rechecks every bound field (including `action_rev >= 1` and single bounded inspection)
+/// and returns `(allow_once_option_id, resolved_paths_for_disk_check)`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn recheck_binding(
     binding: &ApprovalBinding,
     child: ChildKey,
@@ -475,8 +923,9 @@ pub(super) fn recheck_binding(
     turn: Option<u64>,
     evidence: &ToolEvidence,
     policy: &PermissionPolicy,
+    session_cwd: Option<&str>,
     home: Option<&str>,
-) -> Result<String, BindingMismatch> {
+) -> Result<(String, Vec<String>), BindingMismatch> {
     if binding.child != child {
         return Err(BindingMismatch::ChildChanged);
     }
@@ -486,13 +935,18 @@ pub(super) fn recheck_binding(
     if turn != Some(binding.turn) {
         return Err(BindingMismatch::TurnChanged);
     }
-    if let Some(reason) = check_hard_refusal(evidence, policy, home) {
-        return Err(BindingMismatch::ForbiddenNow(reason));
+    let resolved_paths = match inspect_evidence(evidence, policy, session_cwd, home) {
+        InspectionOutcome::Complete { resolved_paths } => resolved_paths,
+        InspectionOutcome::Refused { reason } => return Err(BindingMismatch::ForbiddenNow(reason)),
+    };
+    if binding.action_rev == 0 || evidence.action_rev == 0 {
+        return Err(BindingMismatch::UnverifiedLegacy);
     }
-    if evidence.fingerprint() != binding.fingerprint {
+    if binding.action_rev != evidence.action_rev || evidence.fingerprint() != binding.fingerprint {
         return Err(BindingMismatch::ActionChanged);
     }
-    binding.allow_once_option.clone().ok_or(BindingMismatch::NoAllowOnceOption)
+    let option_id = binding.allow_once_option.clone().ok_or(BindingMismatch::NoAllowOnceOption)?;
+    Ok((option_id, resolved_paths))
 }
 
 /// Encodes an ACP `session/request_permission` selected outcome.
@@ -700,26 +1154,33 @@ pub(super) fn coerce_field_reply(field: &ElicitationField, chosen: &[u32], text:
     }
 }
 
-/// Decodes a `file://` URL (including percent-encoding and optional `localhost` authority) into a path string.
-/// Plain non-URL paths are returned trimmed. Returns `None` on malformed percent-encoding, invalid UTF-8, or `\0`.
+/// Decodes a local `file://` URL ONCE with UTF-8-safe prefix handling, validating local authority (`""` or `"localhost"`),
+/// rejecting unencoded `?`/`#`, invalid percent-encoding, invalid UTF-8, non-local authorities, malformed `file:` URLs, and `\0`.
+/// Plain non-URL paths are returned trimmed.
 pub(super) fn decode_path_value(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
         return None;
     }
-    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("file://") {
-        let rest = &trimmed[7..];
-        let path_part = if let Some(after_host) = rest.strip_prefix("localhost/") {
-            format!("/{after_host}")
-        } else if rest.starts_with('/') {
-            rest.to_owned()
-        } else if let Some((_, p)) = rest.split_once('/') {
-            format!("/{p}")
-        } else {
+    let bytes = trimmed.as_bytes();
+    if bytes.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"file:")) {
+        if !bytes.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"file://")) {
             return None;
+        }
+        // Safe: bytes 0..7 are ASCII "file://" so index 7 is guaranteed to be a UTF-8 char boundary.
+        let rest = &trimmed[7..];
+        if rest.contains('?') || rest.contains('#') {
+            return None;
+        }
+        let path_part = if rest.starts_with('/') {
+            rest
+        } else if rest.as_bytes().get(..10).is_some_and(|p| p.eq_ignore_ascii_case(b"localhost/")) {
+            &rest[9..] // starts with '/'
+        } else {
+            return None; // reject non-local authority or missing path
         };
-        let decoded = percent_decode(&path_part)?;
-        if decoded.is_empty() || decoded.contains('\0') {
+        let decoded = percent_decode(path_part)?;
+        if decoded.is_empty() || decoded.contains('\0') || !decoded.starts_with('/') {
             return None;
         }
         Some(decoded)
@@ -758,36 +1219,42 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// Resolves a path (decoding `file://`, expanding `~` against `home`, and resolving relative paths against `base`)
+/// Resolves an ALREADY-decoded path (expanding `~` ONLY against real `home`, never fabricated, and resolving relative paths against `base`)
 /// into a lexically normalized absolute path.
-pub(super) fn resolve_candidate_path(path: &str, base: Option<&str>, home: Option<&str>) -> Option<String> {
-    let decoded = decode_path_value(path)?;
+pub(super) fn resolve_decoded_path(decoded: &str, base: Option<&str>, home: Option<&str>) -> Option<String> {
+    if decoded.is_empty() || decoded.contains('\0') {
+        return None;
+    }
     let expanded = if decoded == "~" {
-        home?.to_owned()
+        home.map(str::trim).filter(|s| !s.is_empty())?.to_owned()
     } else if let Some(rest) = decoded.strip_prefix("~/") {
-        let h = home?;
+        let h = home.map(str::trim).filter(|s| !s.is_empty())?;
         format!("{}/{}", h.trim_end_matches('/'), rest)
     } else if decoded.starts_with('~') {
         return None;
     } else {
-        decoded
+        decoded.to_owned()
     };
     let normalized_slashes = expanded.replace('\\', "/");
     if normalized_slashes.starts_with('/') {
         Some(normalize_lexical(&normalized_slashes))
     } else if let Some(root) = base {
-        let root_norm = normalize_lexical(root);
+        let root_slashes = root.replace('\\', "/");
+        if !root_slashes.starts_with('/') {
+            return None;
+        }
+        let root_norm = normalize_lexical(&root_slashes);
         Some(normalize_lexical(&format!("{root_norm}/{normalized_slashes}")))
     } else {
         None
     }
 }
 
-/// Whether a path points to a credential or secret file (after `file://` percent-decoding and lexical `..` normalization).
-pub(super) fn is_credential_path(path: &str) -> bool {
-    let Some(decoded) = decode_path_value(path) else {
-        return true; // malformed file:// URL or NUL byte -> fail closed!
-    };
+/// Checks whether an ALREADY-decoded path string points to a credential or secret file (after lexical `..` normalization).
+pub(super) fn is_credential_path_str(decoded: &str) -> bool {
+    if decoded.is_empty() || decoded.contains('\0') {
+        return true;
+    }
     let cleaned = decoded.replace('\\', "/");
     let normalized = if cleaned.starts_with('/') { normalize_lexical(&cleaned) } else { normalize_relative(&cleaned) };
     let lower = normalized.to_ascii_lowercase();
@@ -799,10 +1266,7 @@ pub(super) fn is_credential_path(path: &str) -> bool {
     if file_name.starts_with("cursor-sdk") && file_name.ends_with(".json") {
         return true;
     }
-    if is_secret_dir_path(trimmed) {
-        return true;
-    }
-    false
+    is_secret_dir_path(trimmed)
 }
 
 fn is_secret_dir_path(trimmed_lower: &str) -> bool {
@@ -819,183 +1283,335 @@ fn matched_blocked_command<'a>(text: &str, patterns: &'a [String]) -> Option<&'a
     patterns.iter().map(String::as_str).find(|pat| !pat.trim().is_empty() && lower.contains(&pat.to_ascii_lowercase()))
 }
 
-/// Extracts candidate path words from a shell command (handling `$'...'`, `$HOME`/`${HOME}`, quotes, backslashes, and `{a,b}` braces).
-fn extract_command_words(cmd: &str, home: Option<&str>) -> Vec<String> {
-    let home_val = home.unwrap_or("/home/user");
-    let unescaped_ansi = expand_ansi_c_quotes(cmd);
-    let expanded_home = unescaped_ansi.replace("${HOME}", home_val).replace("$HOME", home_val);
+// ---- Strict literal command grammar & unambiguous executable/operand semantics ----
+
+#[derive(Debug, Clone)]
+struct LiteralWord {
+    text: String,
+    quoted: bool,
+}
+
+/// Tokenizes a single simple literal command without shell emulation.
+/// Refuses control chars, unclosed quotes, composition (`;`, `&`, `|`, `<`, `>`, `(`, `)`),
+/// expansions/substitutions/globs/escapes (`$`, `` ` ``, `{`, `}`, `*`, `?`, `[`, `]`, `\`, `#`, `!`).
+fn tokenize_literal_command(cmd: &str) -> Result<Vec<LiteralWord>, String> {
+    if cmd.len() > COMMAND_MAX_BYTES {
+        return Err("command exceeds inspection byte limit".into());
+    }
+    if cmd.chars().any(char::is_control) {
+        return Err("command contains control characters or multiple lines".into());
+    }
     let mut words = vec![];
-    for raw in expanded_home.split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '<' | '>' | '(' | ')' | '`' | '=')) {
-        let stripped: String = raw.chars().filter(|&c| !matches!(c, '"' | '\'' | '\\')).collect();
-        if stripped.is_empty() || stripped.starts_with('-') {
+    let mut chars = cmd.chars().peekable();
+
+    while let Some(&ch) = chars.peek() {
+        if ch.is_whitespace() {
+            chars.next();
             continue;
         }
-        for expanded in expand_braces(&stripped, 64) {
-            if expanded.chars().any(|c| matches!(c, '.' | '/' | '~' | '*' | '?' | '[')) && !expanded.starts_with('-') {
-                words.push(expanded);
-                if words.len() >= 512 {
-                    return words;
-                }
+        if words.len() >= COMMAND_MAX_WORDS {
+            return Err("command exceeds inspection argument limit".into());
+        }
+        let mut word = String::new();
+        let mut quoted = false;
+        while let Some(&c) = chars.peek() {
+            if c.is_whitespace() {
+                break;
             }
-        }
-    }
-    words
-}
-
-/// Checks if a shell command names any protected credential file or pure secret folder (matching v1 `credentialsInCommand`).
-pub(super) fn credentials_in_command(cmd: &str, cwd: Option<&str>, home: Option<&str>) -> Option<String> {
-    for w in extract_command_words(cmd, home) {
-        if let Some(glob_pos) = w.find(['*', '?', '[']) {
-            let prefix = &w[..glob_pos];
-            let dir_part = prefix.rsplit_once('/').map_or(".", |(d, _)| if d.is_empty() { "/" } else { d });
-            let lit = prefix.rsplit('/').next().unwrap_or("");
-            if let Some(resolved_dir) = resolve_candidate_path(dir_part, cwd, home) {
-                let lower_dir = resolved_dir.to_ascii_lowercase();
-                if is_secret_dir_path(lower_dir.trim_end_matches('/')) {
-                    return Some(w);
-                }
-                if !lit.is_empty() && is_credential_path(&format!("{resolved_dir}/{lit}")) {
-                    return Some(w);
-                }
-            } else if is_secret_dir_path(&dir_part.to_ascii_lowercase()) || (!lit.is_empty() && is_credential_path(prefix)) {
-                return Some(w);
-            }
-            continue;
-        }
-        if is_credential_path(&w) {
-            return Some(w);
-        }
-        if let Some(resolved) = resolve_candidate_path(&w, cwd, home)
-            && is_credential_path(&resolved)
-        {
-            return Some(w);
-        }
-    }
-    None
-}
-
-/// Extracts non-glob path candidates referenced inside a command for `work_dir` and on-disk symlink checks.
-pub(super) fn command_path_candidates(cmd: &str, cwd: Option<&str>, home: Option<&str>) -> Vec<String> {
-    let mut out = vec![];
-    for w in extract_command_words(cmd, home) {
-        if w.contains(['*', '?', '[']) {
-            continue;
-        }
-        if (w.contains('/') || w.starts_with('~') || w.starts_with('.'))
-            && let Some(resolved) = resolve_candidate_path(&w, cwd, home)
-            && !out.contains(&resolved)
-        {
-            out.push(resolved);
-        }
-    }
-    out
-}
-
-fn expand_ansi_c_quotes(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == b'$' && bytes[i + 1] == b'\'' {
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'\'' {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 1;
-                    match bytes[i] {
-                        b'x' if i + 2 < bytes.len() => {
-                            if let (Some(h), Some(l)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
-                                out.push(((h << 4) | l) as char);
-                                i += 3;
-                                continue;
-                            }
+            match c {
+                '\'' => {
+                    quoted = true;
+                    chars.next();
+                    let mut closed = false;
+                    for qc in chars.by_ref() {
+                        if qc == '\'' {
+                            closed = true;
+                            break;
                         }
-                        b'n' => {
-                            out.push('\n');
-                            i += 1;
-                            continue;
-                        }
-                        b't' => {
-                            out.push('\t');
-                            i += 1;
-                            continue;
-                        }
-                        b'r' => {
-                            out.push('\r');
-                            i += 1;
-                            continue;
-                        }
-                        other => {
-                            out.push(other as char);
-                            i += 1;
-                            continue;
-                        }
+                        word.push(qc);
+                    }
+                    if !closed {
+                        return Err("unclosed single quote in command".into());
                     }
                 }
-                if let Some(ch) = s[i..].chars().next() {
-                    out.push(ch);
-                    i += ch.len_utf8();
-                } else {
-                    break;
+                '"' => {
+                    quoted = true;
+                    chars.next();
+                    let mut closed = false;
+                    for qc in chars.by_ref() {
+                        if qc == '"' {
+                            closed = true;
+                            break;
+                        }
+                        if matches!(qc, '$' | '`' | '\\' | '!') {
+                            return Err("unsupported expansion or escape inside double-quoted command argument".into());
+                        }
+                        word.push(qc);
+                    }
+                    if !closed {
+                        return Err("unclosed double quote in command".into());
+                    }
+                }
+                ';' | '&' | '|' | '<' | '>' | '(' | ')' => {
+                    return Err(format!("unsupported shell composition or redirection '{c}'"));
+                }
+                '{' | '}' => {
+                    return Err("unsupported shell brace expansion".into());
+                }
+                '$' | '`' => {
+                    return Err("unsupported shell variable or command substitution".into());
+                }
+                '*' | '?' | '[' | ']' => {
+                    return Err("unsupported shell glob expansion".into());
+                }
+                '\\' | '#' | '!' => {
+                    return Err(format!("unsupported shell syntax '{c}'"));
+                }
+                other => {
+                    chars.next();
+                    word.push(other);
                 }
             }
-            if i < bytes.len() && bytes[i] == b'\'' {
-                i += 1;
+        }
+        if word.is_empty() {
+            return Err("ambiguous empty command argument".into());
+        }
+        words.push(LiteralWord { text: word, quoted });
+    }
+    if words.is_empty() {
+        return Err("empty command refused".into());
+    }
+    Ok(words)
+}
+
+/// Inspects a literal command under a deliberately small table of executables with unambiguous operand semantics.
+/// Returns EVERY possible filename operand (including bare names and ordinary relative filenames),
+/// or `Err(reason)` whenever operand semantics are unknown, options are ambiguous, or syntax is unsupported.
+fn inspect_literal_command(cmd: &str) -> Result<Vec<String>, String> {
+    let words = tokenize_literal_command(cmd)?;
+    let exe = &words[0];
+    if exe.quoted || exe.text.contains('/') || exe.text.contains('=') || exe.text.starts_with('-') || exe.text.starts_with('~') {
+        return Err(format!("unsupported or uninspectable executable: {}", clean_one_line(&secrets::hidden(&exe.text), 80)));
+    }
+    let args = &words[1..];
+
+    match exe.text.as_str() {
+        "echo" => {
+            for (i, w) in args.iter().enumerate() {
+                if i == 0 && !w.quoted && w.text == "-n" {
+                    continue;
+                }
+                if !w.quoted && w.text.starts_with('-') {
+                    return Err(format!("unsupported echo option: {}", clean_one_line(&w.text, 40)));
+                }
             }
-        } else if let Some(ch) = s[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
+            Ok(vec![])
+        }
+        "true" | "false" | "pwd" => {
+            if !args.is_empty() {
+                return Err(format!("unexpected arguments to {}", exe.text));
+            }
+            Ok(vec![])
+        }
+        "sleep" => {
+            if args.len() != 1 || !is_non_negative_number(&args[0].text) {
+                return Err("sleep requires a single numeric duration".into());
+            }
+            Ok(vec![])
+        }
+        "ls" => {
+            let mut paths = parse_bool_flags_and_paths(args, "aAlh1RrtSdFG", &["--all", "--human-readable", "--classify", "--directory", "--recursive", "--reverse"])?;
+            if paths.is_empty() {
+                paths.push(".".into());
+            }
+            Ok(paths)
+        }
+        "cat" => parse_bool_flags_and_paths(args, "nbETsAvet", &["--number"]),
+        "head" | "tail" => parse_head_tail(args),
+        "wc" => parse_bool_flags_and_paths(args, "lwcmL", &[]),
+        "stat" | "file" | "realpath" | "dirname" | "basename" => parse_bool_flags_and_paths(args, "", &[]),
+        "readlink" => parse_bool_flags_and_paths(args, "f", &[]),
+        "touch" => parse_bool_flags_and_paths(args, "acm", &[]),
+        "mkdir" => parse_bool_flags_and_paths(args, "pv", &["--parents"]),
+        "rm" => parse_bool_flags_and_paths(args, "rRfivd", &["--recursive", "--force", "--dir"]),
+        "cp" | "mv" => parse_bool_flags_and_paths(args, "rRfinvpa", &[]),
+        "diff" => parse_bool_flags_and_paths(args, "urqNawb", &["--unified", "--recursive", "--brief"]),
+        "grep" => parse_pattern_then_paths(args, "inrRlHhcVwFxEqo", &[], true),
+        "rg" => parse_pattern_then_paths(args, "inlcvwFS", &["--hidden", "--no-ignore"], false),
+        "cargo" => parse_cargo_command(args),
+        other => Err(format!("unsupported executable with unknown operand semantics: {}", clean_one_line(&secrets::hidden(other), 80))),
+    }
+}
+
+fn is_non_negative_number(s: &str) -> bool {
+    let mut seen_dot = false;
+    let mut seen_digit = false;
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            seen_digit = true;
+        } else if c == '.' && !seen_dot {
+            seen_dot = true;
         } else {
-            break;
+            return false;
         }
     }
-    out
+    seen_digit
 }
 
-fn expand_braces(word: &str, max: usize) -> Vec<String> {
-    let Some(open) = word.find('{') else {
-        return vec![word.to_owned()];
-    };
-    let bytes = word.as_bytes();
-    let mut depth = 0usize;
-    let mut commas = vec![];
-    for (i, &b) in bytes.iter().enumerate().skip(open) {
-        if b == b'{' {
-            depth += 1;
-        } else if b == b'}' {
-            depth -= 1;
-            if depth == 0 {
-                if commas.is_empty() {
-                    return vec![word.to_owned()];
-                }
-                let mut bounds = vec![open];
-                bounds.extend_from_slice(&commas);
-                bounds.push(i);
-                let mut out = vec![];
-                for pair in bounds.windows(2) {
-                    let part = &word[pair[0] + 1..pair[1]];
-                    let combined = format!("{}{}{}", &word[..open], part, &word[i + 1..]);
-                    for sub in expand_braces(&combined, max) {
-                        if out.len() < max {
-                            out.push(sub);
-                        }
-                    }
-                }
-                return out;
+fn is_safe_short_bundle(flag: &str, allowed_short: &str) -> bool {
+    let Some(rest) = flag.strip_prefix('-') else { return false };
+    !rest.is_empty() && !rest.starts_with('-') && rest.chars().all(|c| allowed_short.contains(c))
+}
+
+fn parse_bool_flags_and_paths(args: &[LiteralWord], allowed_short: &str, allowed_long: &[&str]) -> Result<Vec<String>, String> {
+    let mut after_sep = false;
+    let mut paths = vec![];
+    for w in args {
+        if !after_sep && !w.quoted && w.text == "--" {
+            after_sep = true;
+            continue;
+        }
+        if !after_sep && !w.quoted && w.text.starts_with('-') && w.text != "-" {
+            if allowed_long.contains(&w.text.as_str()) || is_safe_short_bundle(&w.text, allowed_short) {
+                continue;
             }
-        } else if b == b',' && depth == 1 {
-            commas.push(i);
+            return Err(format!("ambiguous or unsupported command option: {}", clean_one_line(&secrets::hidden(&w.text), 60)));
+        }
+        if w.text != "-" {
+            paths.push(w.text.clone());
         }
     }
-    vec![word.to_owned()]
+    Ok(paths)
 }
 
-/// Pure lexical check that `path` stays inside `root` (decoding `file://`, normalizing `.` and `..`; relative paths resolve against `root`).
-pub(super) fn path_inside(root: &str, path: &str, home: Option<&str>) -> bool {
-    let Some(candidate) = resolve_candidate_path(path, Some(root), home) else {
-        return false;
+fn parse_head_tail(args: &[LiteralWord]) -> Result<Vec<String>, String> {
+    let mut after_sep = false;
+    let mut paths = vec![];
+    let mut i = 0;
+    while i < args.len() {
+        let w = &args[i];
+        if !after_sep && !w.quoted && w.text == "--" {
+            after_sep = true;
+            i += 1;
+            continue;
+        }
+        if !after_sep && !w.quoted && matches!(w.text.as_str(), "-n" | "-c" | "--lines" | "--bytes") {
+            let Some(next) = args.get(i + 1) else {
+                return Err(format!("missing numeric value for {}", w.text));
+            };
+            let val = next.text.strip_prefix('+').unwrap_or(&next.text);
+            if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("non-numeric value for {}", w.text));
+            }
+            i += 2;
+            continue;
+        }
+        if !after_sep && !w.quoted && w.text.starts_with('-') && w.text != "-" {
+            return Err(format!("ambiguous or unsupported command option: {}", clean_one_line(&secrets::hidden(&w.text), 60)));
+        }
+        if w.text != "-" {
+            paths.push(w.text.clone());
+        }
+        i += 1;
+    }
+    Ok(paths)
+}
+
+fn parse_pattern_then_paths(args: &[LiteralWord], allowed_short: &str, allowed_long: &[&str], grep_mode: bool) -> Result<Vec<String>, String> {
+    let mut after_sep = false;
+    let mut recursive = !grep_mode;
+    let mut positionals = vec![];
+    for w in args {
+        if !after_sep && !w.quoted && w.text == "--" {
+            after_sep = true;
+            continue;
+        }
+        if !after_sep && !w.quoted && w.text.starts_with('-') && w.text != "-" {
+            if allowed_long.contains(&w.text.as_str()) || is_safe_short_bundle(&w.text, allowed_short) {
+                if grep_mode && (w.text.contains('r') || w.text.contains('R')) {
+                    recursive = true;
+                }
+                continue;
+            }
+            return Err(format!("ambiguous or unsupported search option: {}", clean_one_line(&secrets::hidden(&w.text), 60)));
+        }
+        positionals.push(w.text.clone());
+    }
+    if positionals.is_empty() {
+        return Err("missing search pattern".into());
+    }
+    let mut paths: Vec<String> = positionals.into_iter().skip(1).filter(|p| p != "-").collect();
+    if paths.is_empty() && recursive {
+        paths.push(".".into());
+    }
+    Ok(paths)
+}
+
+fn parse_cargo_command(args: &[LiteralWord]) -> Result<Vec<String>, String> {
+    const SAFE_SUBCOMMANDS: &[&str] = &["test", "check", "build", "clippy", "fmt", "doc", "metadata", "tree", "bench", "nextest"];
+    const SAFE_BOOL_FLAGS: &[&str] = &[
+        "--lib",
+        "--bins",
+        "--tests",
+        "--all-targets",
+        "--all-features",
+        "--no-default-features",
+        "--locked",
+        "--offline",
+        "--release",
+        "--workspace",
+        "--check",
+        "--quiet",
+        "-q",
+        "--verbose",
+        "-v",
+        "--no-run",
+        "--all",
+    ];
+    const SAFE_IDENT_FLAGS: &[&str] = &["-p", "--package", "-F", "--features", "-j", "--jobs", "--bin", "--test", "--example"];
+
+    let Some(sub) = args.first() else {
+        return Err("cargo requires a subcommand".into());
     };
-    let root_norm = normalize_lexical(root);
-    candidate == root_norm || candidate.starts_with(&format!("{root_norm}/"))
+    if sub.quoted || !SAFE_SUBCOMMANDS.contains(&sub.text.as_str()) {
+        return Err(format!("unsupported cargo subcommand: {}", clean_one_line(&secrets::hidden(&sub.text), 60)));
+    }
+    let mut paths = vec![".".into()];
+    let mut i = 1;
+    while i < args.len() {
+        let w = &args[i];
+        if !w.quoted && w.text == "--manifest-path" {
+            let Some(p) = args.get(i + 1) else {
+                return Err("missing value for --manifest-path".into());
+            };
+            paths.push(p.text.clone());
+            i += 2;
+            continue;
+        }
+        if !w.quoted && SAFE_BOOL_FLAGS.contains(&w.text.as_str()) {
+            i += 1;
+            continue;
+        }
+        if !w.quoted && SAFE_IDENT_FLAGS.contains(&w.text.as_str()) {
+            let Some(val) = args.get(i + 1) else {
+                return Err(format!("missing value for {}", w.text));
+            };
+            if val.text.contains('/') || val.text.contains('\\') || val.text.contains("..") || val.text.starts_with('~') {
+                return Err(format!("path-like value refused for {}", w.text));
+            }
+            i += 2;
+            continue;
+        }
+        if !w.quoted && w.text.starts_with('-') {
+            return Err(format!("unsupported cargo option: {}", clean_one_line(&secrets::hidden(&w.text), 60)));
+        }
+        // Test filter identifier (reject path-like operands).
+        if w.text.contains('/') || w.text.contains('\\') || w.text.contains("..") || w.text.starts_with('~') {
+            return Err("path-like positional cargo operand refused".into());
+        }
+        i += 1;
+    }
+    Ok(paths)
 }
 
 fn normalize_lexical(path: &str) -> String {

@@ -902,7 +902,6 @@ impl Desk {
             })
             .unwrap();
         assert!(is_through, "what the test does or claims in here is wrong");
-        self.core.go_on_with_all().unwrap();
         self.core.look_whether_it_rests();
         self.check();
         came

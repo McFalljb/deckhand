@@ -184,9 +184,11 @@ impl Story {
             _ => unreachable!(),
         }
     }
-    fn is_cut(&mut self) {
+    /// `anew`: the core that comes back was started anew, with the same store.
+    fn is_cut(&mut self, anew: bool) {
         let Self { desk, starts, .. } = self;
         desk.core.is_cut(&mut desk.cx);
+        desk.core.run += u64::from(anew);
         desk.told.clear();
         desk.core.welcomes(1, &desk.shown);
         *starts = false;
@@ -225,7 +227,7 @@ impl Desk {
 #[cfg(target_os = "macos")]
 fn a_link_cut_between_any_two_lines_loses_no_page_and_starts_no_program_again() {
     let _renderer = gpui_kit::platform::current_headless_renderer(); // the frames' device
-    for cut in 0..Story::LINES {
+    for (cut, anew) in (0..Story::LINES).flat_map(|cut| [(cut, false), (cut, true)]) {
         let mut story = Story::new();
         for n in 0..Story::LINES {
             story.line(n);
@@ -233,7 +235,7 @@ fn a_link_cut_between_any_two_lines_loses_no_page_and_starts_no_program_again() 
                 continue;
             }
             let before = story.views_of_it();
-            story.is_cut();
+            story.is_cut(anew);
             let told = story.desk.told_of("tab.report");
             let of = |kind: &str| told.iter().filter(|m| m["what"]["kind"] == kind).count();
             assert_eq!((of("app"), of("page")), (usize::from(n >= 2), usize::from(n >= 7)), "after {n}: {told:?}");
@@ -245,7 +247,7 @@ fn a_link_cut_between_any_two_lines_loses_no_page_and_starts_no_program_again() 
             story.desk.told.extend(asked); // (the next line answers it)
         }
         let ran = std::fs::read_to_string(&story.runs).unwrap_or_default().lines().count();
-        assert_eq!(ran, usize::from(cut != 3), "cut after {cut}");
+        assert_eq!(ran, usize::from(cut != 3), "cut after {cut}, anew: {anew}");
         let status = story.desk.tab(|s, window, cx| (s.mount_tab(id("tab_8"), window, cx).is_some(), s.has_tab(id("tab_9"))));
         assert_eq!(status, (true, true), "cut after {cut}");
     }

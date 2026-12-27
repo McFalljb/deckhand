@@ -117,7 +117,7 @@ fn a_folder_that_has_the_name_is_exchanged_and_what_runs_there_goes_on() {
     fs::copy(own, place.from.join("b")).unwrap();
     let new = || copy(&parts(&place.from), &place.to, LARGE, Of::Deckhand).unwrap();
     new().put(OsStr::new("1.0")).unwrap();
-    let mut runs = std::process::Command::new(place.to.join("1.0/b")).args(["--exact", "a_folder_that_has_the_name_is_exchanged_and_what_runs_there_goes_on"]).spawn().unwrap();
+    let mut runs = std::process::Command::new(place.to.join("1.0/b")).args(["--exact", "programs::a_folder_that_has_the_name_is_exchanged_and_what_runs_there_goes_on"]).spawn().unwrap();
     let changed = place.to.join("1.0/more/x");
     fs::set_permissions(&changed, fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(&changed, "changed").unwrap();

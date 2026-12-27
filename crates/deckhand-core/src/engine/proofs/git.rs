@@ -1,5 +1,5 @@
 //! How a domain uses git and a program that changes something: the same `Work` with answers that the test writes, and with the real ones
-//! in a temporary folder. (What the launcher itself promises is in `deckhand-files`: `tests/git.rs`, `tests/runs.rs`.)
+//! in a temporary folder. (What the launcher itself promises is in `deckhand-files`: `tests/it/git.rs`, `tests/it/runs.rs`.)
 
 use std::{collections::BTreeMap, fs, process::Command, time::Duration};
 

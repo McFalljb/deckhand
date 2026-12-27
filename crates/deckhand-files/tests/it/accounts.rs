@@ -138,7 +138,7 @@ fn killed_writers_lose_nothing_of_the_others() {
     fs::create_dir(&root).unwrap();
     let start = |name: &str, count: usize| {
         let mut writer = Command::new(std::env::current_exe().unwrap());
-        writer.args(["--exact", "a_writer_of_its_own"]).env(WRITER, format!("{}|{name}|{count}", file.display()));
+        writer.args(["--exact", "accounts::a_writer_of_its_own"]).env(WRITER, format!("{}|{name}|{count}", file.display()));
         Running(writer.stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap())
     };
     let mut survivors = [start("a", EACH), start("b", EACH)];

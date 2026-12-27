@@ -59,7 +59,7 @@ impl Agent {
         let (files, folders): (&[&str], &[&str]) = match self {
             Self::Pi => return !pi_hides(rel),
             Self::Claude => (&["settings.json", "settings.local.json", "claude.md", "keybindings.json"], &["agents", "skills", "commands", "output-styles", "rules", "hooks", "themes", "workflows"]),
-            Self::Codex => (&["config.toml", "agents.md", "agents.override.md", "hooks.json"], &["prompts", "skills", "rules", "hooks"]),
+            Self::Codex => (&["config.toml", "agents.md", "agents.override.md", "hooks.json"], &["agents", "prompts", "skills", "rules", "hooks"]),
             Self::Copilot => (&["settings.json", "copilot-instructions.md", "lsp-config.json"], &["instructions", "skills", "agents"]),
             Self::Antigravity => {
                 return matches!(rel, "gemini.md" | "agents.md" | "config/skills.json") || rel.starts_with("config/skills/") || rel.starts_with("antigravity-cli/skills/");

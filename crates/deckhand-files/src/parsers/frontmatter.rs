@@ -178,9 +178,31 @@ pub fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
+/// The same after a list: a `#` in one of its quoted items is none.
+fn without_list_comment(value: &str) -> &str {
+    let mut at = usize::from(value.starts_with('['));
+    if at == 0 {
+        return without_comment(value);
+    }
+    loop {
+        let item = value[at..].trim_start_matches([' ', '\t']);
+        if item.starts_with(['"', '\''])
+            && let Ok((_, rest)) = quoted(item, false)
+        {
+            at = value.len() - rest.len();
+        }
+        let ends = |(n, c): &(usize, char)| *c == ',' || *c == '#' && value[..at + n].ends_with([' ', '\t']);
+        match value[at..].char_indices().find(ends) {
+            Some((n, ',')) => at += n + 1,
+            Some((n, _)) => return value[..at + n].trim(),
+            None => return value,
+        }
+    }
+}
+
 /// The items of `[a, "b, c"]`, of `a, b`, or of a single value. Empty ones are left out.
 pub fn list(value: &str) -> Vec<String> {
-    let value = without_comment(value);
+    let value = without_list_comment(value.trim());
     let Some(inner) = value.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) else {
         return value.split(',').map(unquote).filter(|item| !item.is_empty()).collect();
     };

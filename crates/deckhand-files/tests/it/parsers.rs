@@ -100,6 +100,8 @@ fn a_loose_value_loses_its_quotes_and_its_comment() {
     assert_eq!(front::list("[a, \"b, c\", 'd', ] # e"), ["a", "b, c", "d"]);
     assert_eq!(front::list("a, 'b' ,, c"), ["a", "b", "c"]);
     assert_eq!(front::list("[]"), Vec::<String>::new());
+    assert_eq!(front::list("[\"/w/site #2\", 'it''s, #1', c#, d] # e, \"f"), ["/w/site #2", "it's, #1", "c#", "d"], "a comment begins behind the list");
+    assert_eq!(front::list("[\"a, b # c"), ["[\"a", "b"], "a quote that never ends hides no comment");
 }
 
 #[test]

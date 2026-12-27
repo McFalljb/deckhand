@@ -170,6 +170,9 @@ fn each_agents_folder_shows_only_what_the_user_writes_there() {
         (".claude/projects/p/s.jsonl", true),
         (".codex/hooks.json", false),
         (".codex/version.json", true),
+        // (Codex keeps its own subagents there, as TOML)
+        (".codex/agents/helper.toml", false),
+        (".codex/agents.toml", true),
         ("misc/claude-backup/settings.local.json", false),
         ("misc/claude-backup/CLAUDE.md", false),
         ("misc/claude-backup/projects/p/s.jsonl", true),

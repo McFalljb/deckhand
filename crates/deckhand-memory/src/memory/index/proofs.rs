@@ -1476,15 +1476,6 @@ fn a_first_utterance_does_not_inherit_the_previous_name() {
 /// thing that a step asks of the disk, and also between its new text and its first block.)
 #[test]
 fn an_in_place_change_at_any_moment_never_shares_the_new_tail() {
-    an_in_place_change(2);
-}
-#[test]
-#[ignore = "the same for long: before every call of the disk"]
-fn an_in_place_change_at_any_moment_never_shares_the_new_tail_for_long() {
-    an_in_place_change(1);
-}
-/// `every`: it changes before every so many calls of the disk, each new text beginning at another one.
-fn an_in_place_change(every: usize) {
     let text = |id: &str, folder: &str, last: Option<&str>| {
         let mut all = pi(id, folder, &["opening"]);
         all.extend(std::iter::repeat_n(json!({"type":"nothing","data":"x".repeat(50_000)}), 4));
@@ -1494,10 +1485,10 @@ fn an_in_place_change(every: usize) {
     let before = text("p1", "/w/site", Some("omega"));
     let mine = Sees { speech: Those::These(vec![Owner::Project("/w/site".into())]), ..Sees::everything() };
     // (as long as the one before it, or longer: that looks as if somebody had gone on with it)
-    for (n, more) in ["".into(), lines(&pi("", "", &["more"])[1..])].into_iter().enumerate() {
+    for more in ["".into(), lines(&pi("", "", &["more"])[1..])] {
         let after = text("p2", "/w/shop", Some("other")) + &more;
         assert_eq!(before.len() + more.len(), after.len());
-        for call in (n % every..).step_by(every) {
+        for call in 0.. {
             let mut desk = a_world();
             let d = disk(&desk);
             d.folder("/w/shop");

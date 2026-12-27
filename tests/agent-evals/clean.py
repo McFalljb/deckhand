@@ -241,6 +241,127 @@ def _scan_candidate_value(
     return "".join(chars), last_end
 
 
+_ANCHOR_NAME_CHAR = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+
+
+def _join_split_anchor_names(norm: _Normalized) -> _Normalized:
+    """Offset-mapped view joining a single line break inside a split header/env/JSON key name."""
+    s = norm.text
+    n = len(s)
+    if "\n" not in s:
+        return norm
+    out_chars: list[str] = []
+    out_starts: list[int] = []
+    out_ends: list[int] = []
+    i = 0
+    changed = False
+    while i < n:
+        if (
+            s[i] == "\n"
+            and i > 0
+            and i + 1 < n
+            and s[i - 1] in _ANCHOR_NAME_CHAR
+            and s[i + 1] in _ANCHOR_NAME_CHAR
+        ):
+            # Reject if this segment already contains `:` or `=` (we are inside a value, not a key name).
+            b = i - 1
+            while b >= 0 and s[b] not in ("\n", ",", "{", ";", "("):
+                if s[b] in (":", "="):
+                    break
+                b -= 1
+            no_prev_sep = b < 0 or s[b] not in (":", "=")
+
+            # Require the remainder on the next line to be an identifier immediately followed by `:` or `=`.
+            f = i + 1
+            while f < n and s[f] in _ANCHOR_NAME_CHAR:
+                f += 1
+            while f < n and s[f] in (" ", "\t", '"', "'"):
+                f += 1
+            leads_to_sep = f < n and s[f] in (":", "=")
+
+            if no_prev_sep and leads_to_sep:
+                changed = True
+                i += 1
+                continue
+        out_chars.append(s[i])
+        out_starts.append(norm.starts[i])
+        out_ends.append(norm.ends[i])
+        i += 1
+    if not changed:
+        return norm
+    return _Normalized("".join(out_chars), out_starts, out_ends)
+
+
+def _scan_cookie_value(
+    norm_text: str,
+    start: int,
+    char_re: re.Pattern[str],
+) -> tuple[str, int, int]:
+    """Scan a Cookie header/field value, supporting whole-quoted and key=\"quoted\" values across soft breaks."""
+    n = len(norm_text)
+    if start < n and norm_text[start] in ('"', "'"):
+        quote = norm_text[start]
+        val_start = start + 1
+        val, val_end = _scan_candidate_value(
+            norm_text, val_start, _ANY_CHAR_RE, stop_char=quote, allow_single_space=True
+        )
+        if val_end < n and norm_text[val_end] == quote:
+            return val, val_start, val_end
+        return "", val_start, val_start
+
+    i = start
+    chars: list[str] = []
+    last_end = start
+    while i < n:
+        ch = norm_text[i]
+        if ch in ('"', "'") and chars and chars[-1] == "=":
+            quote = ch
+            chars.append(quote)
+            i += 1
+            last_end = i
+            closed = False
+            while i < n:
+                qc = norm_text[i]
+                if qc == quote:
+                    chars.append(quote)
+                    i += 1
+                    last_end = i
+                    closed = True
+                    break
+                if qc in ("\n", "\t"):
+                    if qc == "\n" and i + 1 < n and norm_text[i + 1] == "\n":
+                        break
+                    i += 1
+                    continue
+                chars.append(qc)
+                i += 1
+                last_end = i
+            if not closed:
+                break
+            continue
+        if ch in ("\n", "\t"):
+            if _is_soft_break(norm_text, i):
+                nxt = i + 1
+                if nxt < n and char_re.match(norm_text[nxt]):
+                    i = nxt
+                    continue
+            break
+        if ch == " ":
+            if chars and chars[-1] == ";":
+                chars.append(ch)
+                i += 1
+                last_end = i
+                continue
+            break
+        if char_re.match(ch):
+            chars.append(ch)
+            i += 1
+            last_end = i
+            continue
+        break
+    return "".join(chars), start, last_end
+
+
 def _is_safe_context_value(val: str) -> bool:
     low = val.lower()
     return (
@@ -298,7 +419,7 @@ _ANY_CHAR_RE = re.compile(r".")
 # Contextual anchor rules: (kind, anchor_re, char_re, min_len).
 _CONTEXT_ANCHORS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], int], ...] = (
     ("auth_header", re.compile(r"(?i)\b(?:authorization|x-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*))\s*:\s*(?:(?:bearer|basic|token)\s+)?"), _BARE_VAL_CHAR_RE, 6),
-    ("cookie", re.compile(r"(?i)\bcookie\s*:\s*"), _COOKIE_CHAR_RE, 6),
+    ("cookie", re.compile(r"(?i)\bcookie[\"']?\s*:\s*"), _COOKIE_CHAR_RE, 6),
     ("url_creds", re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/:?#\"'`<>\\,;&]+:"), _URL_PASS_CHAR_RE, 3),
     ("url_query", re.compile(r"(?i)[?&](?:[a-z0-9_.-]*(?:token|key|secret|password|auth)[a-z0-9_.-]*)="), _URL_QUERY_CHAR_RE, 4),
     ("kv_quoted", re.compile(rf"(?i)\b{_SECRET_NAME}[\"']?\s*[:=]\s*([\"'])"), _ANY_CHAR_RE, 4),
@@ -332,11 +453,11 @@ def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
     return merged
 
 
-def _scan_contextual_anchors(
+def _scan_contextual_anchors_view(
     norm: _Normalized,
     anchors: tuple[tuple[str, re.Pattern[str], re.Pattern[str], int], ...],
 ) -> list[tuple[int, int, str]]:
-    """Match contextual anchors in norm.text and scan/compact each candidate value back to raw spans."""
+    """Match contextual anchors in a single normalized view and map candidate values back to raw spans."""
     found: list[tuple[int, int, str]] = []
     nt = norm.text
     n = len(nt)
@@ -355,7 +476,7 @@ def _scan_contextual_anchors(
                 if val_end >= n or nt[val_end] != "@" or len(val) > 128:
                     continue
             elif kind == "cookie":
-                val, val_end = _scan_candidate_value(nt, val_start, char_re, allow_space_after_semicolon=True)
+                val, val_start, val_end = _scan_cookie_value(nt, val_start, char_re)
             else:
                 val, val_end = _scan_candidate_value(nt, val_start, char_re)
 
@@ -373,6 +494,21 @@ def _scan_contextual_anchors(
             raw_s, raw_e = norm.raw_span(val_start, val_end)
             if raw_e > raw_s:
                 found.append((raw_s, raw_e, kind))
+    return found
+
+
+def _scan_contextual_anchors(
+    norm: _Normalized,
+    anchors: tuple[tuple[str, re.Pattern[str], re.Pattern[str], int], ...],
+) -> list[tuple[int, int, str]]:
+    """Match contextual anchors in norm and in up to two split-anchor-name views."""
+    found = _scan_contextual_anchors_view(norm, anchors)
+    joined = _join_split_anchor_names(norm)
+    if joined is not norm:
+        found.extend(_scan_contextual_anchors_view(joined, anchors))
+        joined2 = _join_split_anchor_names(joined)
+        if joined2 is not joined:
+            found.extend(_scan_contextual_anchors_view(joined2, anchors))
     return found
 
 
@@ -491,7 +627,7 @@ _INDEP_PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str], bool], ...] = (
 _INDEP_PEM_RE = re.compile(r"-----BEGIN\s+[A-Z ]*PRIVATE\s+KEY")
 _INDEP_CONTEXT_ANCHORS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], int], ...] = (
     ("auth_header", re.compile(r"(?i)\b(?:authorization|x-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*))\s*:\s*(?:(?:bearer|basic|token)\s+)?"), _BARE_VAL_CHAR_RE, 6),
-    ("cookie", re.compile(r"(?i)\bcookie\s*:\s*"), _COOKIE_CHAR_RE, 6),
+    ("cookie", re.compile(r"(?i)\bcookie[\"']?\s*:\s*"), _COOKIE_CHAR_RE, 6),
     ("url_creds", re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/:?#\"'`<>\\,;&]+:"), _URL_PASS_CHAR_RE, 3),
     ("url_query", re.compile(r"(?i)[?&][a-z0-9_.-]*(?:token|key|secret|password|auth)[a-z0-9_.-]*="), _URL_QUERY_CHAR_RE, 4),
     ("kv_quoted", re.compile(rf"(?i)\b{_SECRET_NAME}\s*[\"']?\s*[:=]\s*([\"'])"), _ANY_CHAR_RE, 4),

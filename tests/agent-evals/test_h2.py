@@ -974,6 +974,45 @@ class CleanTests(unittest.TestCase):
         self.assertNotIn("lowertail", img_clean)
         self.assertTrue(img_clean.endswith(".png"), f"image extension lost: {img_clean!r}")
 
+    def test_redacts_quoted_cookies_and_split_header_or_env_names(self) -> None:
+        """Quoted Cookie values and split header/env names across all break forms must be redacted & refused."""
+        for brk in ("\n", "\r\n", "\r", "\\\n"):
+            # Whole-quoted cookie, JSON cookie, and key="quoted" cookie across every break form.
+            for raw in (
+                _join("Cook", "ie: ", '"sid=cookie_head', brk, 'cookie_tail"\n'),
+                _join('{"Cook', 'ie": ', '"sid=cookie_head', brk, 'cookie_tail"}\n'),
+                _join("Cook", "ie: ", 'sid="cookie_head', brk, 'cookie_tail"\n'),
+                _join("Cook", "ie: ", "'sid=cookie_head", brk, "cookie_tail'\n"),
+            ):
+                cleaned, count = clean.sanitize_text(raw)
+                self.assertGreaterEqual(count, 1, f"missed quoted cookie ({brk!r}): {raw!r}")
+                self.assertNotIn("cookie_head", cleaned, f"leaked head ({brk!r}): {cleaned!r}")
+                self.assertNotIn("cookie_tail", cleaned, f"leaked tail ({brk!r}): {cleaned!r}")
+                self.assertNotEqual(clean.verify_clean(raw), [], f"verifier missed raw ({brk!r}): {raw!r}")
+                self.assertEqual(clean.verify_clean(cleaned, raw_text=raw), [])
+                dest = os.path.join(self.tmpdir, f"cookie_{abs(hash((raw, brk)))}.txt")
+                clean.keep_transcript(raw, dest)
+                kept = open(dest, "r", encoding="utf-8").read()
+                self.assertNotIn("cookie_head", kept)
+                self.assertNotIn("cookie_tail", kept)
+
+        # Split header and environment variable names across LF, CRLF, and CR (with preceding context lines).
+        for brk in ("\n", "\r\n", "\r"):
+            for raw, needle in (
+                (_join("before\nAuth", brk, "orization: Bear", "er ", "hdr_tok_head", brk, "hdr_tok_tail\n\nstatus: done\n"), "hdr_tok_tail"),
+                (_join("before\nX-Api-", brk, "Key: ", "xkey_split_head", brk, "xkey_split_tail\n\nstatus: done\n"), "xkey_split_tail"),
+                (_join("before\nAPI_", brk, "KEY=", "env_split_head", brk, "env_split_tail\n\nstatus: done\n"), "env_split_tail"),
+                (_join("before\nDECKHAND_", brk, "TOKEN=", "dh_split_head", brk, "dh_split_tail\n\nstatus: done\n"), "dh_split_tail"),
+                (_join("before\nCook", brk, "ie: sid=", "ck_split_head", brk, "ck_split_tail\n\nstatus: done\n"), "ck_split_tail"),
+            ):
+                cleaned, count = clean.sanitize_text(raw)
+                self.assertGreaterEqual(count, 1, f"missed split name ({brk!r}): {raw!r}")
+                self.assertNotIn(needle, cleaned, f"leaked {needle} ({brk!r}): {cleaned!r}")
+                self.assertIn("before\n", cleaned)
+                self.assertIn("status: done\n", cleaned)
+                self.assertNotEqual(clean.verify_clean(raw), [], f"verifier missed split name ({brk!r}): {raw!r}")
+                self.assertEqual(clean.verify_clean(cleaned, raw_text=raw), [])
+
     def test_keep_transcript_handles_partial_os_write(self) -> None:
         """Simulated 3-byte partial os.write must still persist the complete sanitized transcript."""
         dest = os.path.join(self.tmpdir, "partial.txt")

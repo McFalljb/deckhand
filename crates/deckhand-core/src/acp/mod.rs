@@ -22,8 +22,8 @@ use deckhand_protocol::{
 use serde_json::Value;
 
 pub use channel::{
-    ActiveTurn, Channel, ChannelState, ClientRequestKind, HandshakeState, OutgoingRequest, QueuedFrame, SendGuard, answer_elicitation, approve_permission, can_auto_continue, cancel_turn, channel,
-    channel_of_agent, close, decline_permission, in_confirmations, open, send_authenticate, send_custom_request, send_initialize, send_prompt, send_session_fork, send_session_new,
+    ActiveTurn, Channel, ChannelState, ClientRequestKind, FrameGuard, HandshakeState, OutgoingRequest, QueuedFrame, SendGuard, answer_elicitation, approve_permission, can_auto_continue, cancel_turn,
+    channel, channel_of_agent, close, decline_permission, in_confirmations, open, send_authenticate, send_custom_request, send_initialize, send_prompt, send_session_fork, send_session_new,
     send_session_resume, send_set_config_option, send_set_mode, set_policy,
 };
 pub use chat::{ChatLog, chat};
@@ -50,16 +50,21 @@ state! {
     pub struct Acp {
         /// One durable native-channel record per holder child.
         channels: Kept<ChildKey, Channel> = "acp_channels",
-        /// Raw-byte partial stdout line buffer (incomplete lines stay uncommitted & unconfirmed until `\n`).
-        stdout_partials: Loose<ChildKey, RawBytes>,
-        /// Raw-byte partial stderr line buffer.
-        stderr_partials: Loose<ChildKey, RawBytes>,
+        /// Durable spilled chunks of an in-progress stdout line exceeding the holder spill threshold (256 KiB),
+        /// allowing lines up to `ACP_LINE_BYTES_MAX` (16 MiB) without deadlocking holder `OUTPUT_HELD_MAX` (1 MiB).
+        stdout_chunks: Far<(ChildKey, u32), RawBytes> = "far/acp_partial",
+        /// Unspilled tail of an incomplete stdout line (undoable `Live` so closing an agent tab never violates `can_undo()`).
+        stdout_partials: Live<ChildKey, RawBytes>,
+        /// Raw-byte partial stderr line buffer (undoable `Live`).
+        stderr_partials: Live<ChildKey, RawBytes>,
         /// Children whose stdin is paused after holder `InputFull`/`Gap`; sibling agents continue unaffected.
         paused_input: Live<ChildKey, ()>,
         /// Highest stdin byte offset already handed to the holder over the current link.
         stdin_told: Live<ChildKey, u64>,
-        /// Monotonic 10 s cancel-grace deadlines for active `session/cancel` notifications.
+        /// Monotonic cancel-grace deadlines for active `session/cancel` notifications.
         cancel_deadlines: Live<ChildKey, Moment>,
+        /// Retry deadline when `Pool::Files` is temporarily full during permission symlink verification.
+        path_check_retry: Live<ChildKey, Moment>,
     }
 }
 

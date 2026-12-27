@@ -73,11 +73,11 @@ impl ChatLog {
     }
 
     /// Appends a streamed agent text or thinking chunk, coalescing into the latest unfinished item of the same kind.
+    /// Redacts secrets across the concatenated item text (never only per-chunk) so split secrets are always caught.
     pub fn push_chunk(&mut self, at: Wall, is_thought: bool, chunk: &str) {
         if chunk.is_empty() {
             return;
         }
-        let cleaned = secrets::hidden(chunk);
         if let Some((_, last)) = self.items.iter_mut().next_back() {
             let target = match (&mut last.said, is_thought) {
                 (ChatSaid::Thinking(t), true) if t.unfinished == Some(true) => Some(t),
@@ -86,12 +86,16 @@ impl ChatLog {
             };
             if let Some(t) = target {
                 if t.text.len() < CHAT_TEXT_BYTES_MAX {
-                    let room = CHAT_TEXT_BYTES_MAX - t.text.len();
-                    t.text.push_str(&truncate_utf8(&cleaned, room));
+                    let room = CHAT_TEXT_BYTES_MAX.saturating_sub(t.text.len()).saturating_add(512);
+                    let mut combined = std::mem::take(&mut t.text);
+                    combined.push_str(&truncate_utf8(chunk, room));
+                    let redacted = secrets::hidden(&combined);
+                    t.text = truncate_utf8(&redacted, CHAT_TEXT_BYTES_MAX);
                 }
                 return;
             }
         }
+        let cleaned = secrets::hidden(chunk);
         let text = ChatText { text: truncate_utf8(&cleaned, CHAT_TEXT_BYTES_MAX), unfinished: Some(true) };
         let said = if is_thought { ChatSaid::Thinking(text) } else { ChatSaid::Agent(text) };
         self.push(at, said);
@@ -189,24 +193,24 @@ pub fn chat(see: &See<'_>) -> Option<Table<AgentId, Table<Serial, ChatItem>>> {
         }
     }
 
-    // 2. Populate items from ACP channels (active channel takes precedence over an older ended one).
-    let mut best: BTreeMap<AgentId, (bool, u64, &ChatLog)> = BTreeMap::new();
+    // 2. Populate items from ACP channels (active channel takes precedence over an older ended one,
+    //    ordered by monotonic `open_seq` rather than random `ChildKey`).
+    let mut best: BTreeMap<AgentId, (bool, u64, u64, &ChatLog)> = BTreeMap::new();
     for (child, channel) in see.model[Acp].channels.iter() {
         let agent = channel.agent;
         if !activity::is_there(see.model, agent) || !activity::is_shown(see, agent) {
             continue;
         }
-        let active = channel.is_open();
-        let rank = child.get();
+        let key = (channel.is_open(), channel.open_seq, child.get());
         let replace = match best.get(&agent) {
             None => true,
-            Some((prev_active, prev_rank, _)) => (active, rank) > (*prev_active, *prev_rank),
+            Some((prev_active, prev_seq, prev_child, _)) => key > (*prev_active, *prev_seq, *prev_child),
         };
         if replace {
-            best.insert(agent, (active, rank, &channel.chat));
+            best.insert(agent, (key.0, key.1, key.2, &channel.chat));
         }
     }
-    for (agent, (_, _, log)) in best {
+    for (agent, (_, _, _, log)) in best {
         let items = log.items.iter().map(|(serial, item)| (*serial, see.all(item.clone()))).collect();
         out.insert(agent, Table(items));
     }

@@ -280,10 +280,17 @@ impl SessionConfig {
                 self.available_modes = avail.iter().filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
             }
         }
-        if self.available_models.is_empty()
-            && let Some(avail) = value.get("models").and_then(|m| m.get("availableModels")).and_then(Value::as_array)
-        {
-            self.available_models = avail.iter().filter_map(|m| m.get("modelId").and_then(Value::as_str).map(str::to_owned)).collect();
+        if let Some(models) = value.get("models").and_then(Value::as_object) {
+            if self.current_model.is_none()
+                && let Some(cur) = models.get("currentModelId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            {
+                self.current_model = Some(cur.to_owned());
+            }
+            if self.available_models.is_empty()
+                && let Some(avail) = models.get("availableModels").and_then(Value::as_array)
+            {
+                self.available_models = avail.iter().filter_map(|m| m.get("modelId").and_then(Value::as_str).map(str::to_owned)).collect();
+            }
         }
     }
 
@@ -292,18 +299,16 @@ impl SessionConfig {
         for opt in opts {
             let Some(id) = opt.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
             let category = opt.get("category").and_then(Value::as_str).map(str::to_owned);
-            let current_value = opt.get("currentValue").and_then(Value::as_str).map(str::to_owned);
+            let current_value = opt.get("currentValue").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
             let values = flatten_select_values(opt);
-            if (id == "mode" || category.as_deref() == Some("mode")) && current_value.is_some() {
+            if id == "mode" || category.as_deref() == Some("mode") {
                 self.current_mode = current_value.clone();
                 if !values.is_empty() {
                     self.available_modes = values.clone();
                 }
             }
             if id == "model" || category.as_deref() == Some("model") {
-                if current_value.is_some() {
-                    self.current_model = current_value.clone();
-                }
+                self.current_model = current_value.clone();
                 if !values.is_empty() {
                     self.available_models = values.clone();
                 }

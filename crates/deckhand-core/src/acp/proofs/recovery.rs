@@ -265,7 +265,7 @@ fn agent_interrupt_cancels_acp_forwards_to_integration_and_refuses_terminal_agen
     let mut window = rig.desk.window();
 
     // 1. ACP agent: `agent.interrupt` sends `session/cancel` and leaves agent alive!
-    let (acp_agent, acp_child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
+    let (acp_agent, acp_child) = rig.spawn(100, WireMode::JsonRpc2, PermissionPolicy::default());
     rig.handshake(acp_child, "s_int");
     let _ = rig.desk.tries(|cx| send_prompt(cx, acp_child, "busy", SendGuard::default())).unwrap();
     let _ = rig.take_stdin(acp_child);
@@ -311,7 +311,55 @@ fn agent_interrupt_cancels_acp_forwards_to_integration_and_refuses_terminal_agen
     rig.desk.says(&int_link, &ClientMessage::Answer(Answer { call: call_id, answer: Final::ok::<AgentInterrupt>(&deckhand_protocol::command::desk::Done {}) }));
     assert_eq!(rig.desk.answer(&mut window), Heard::Finished(Box::new(Heard::Done)));
 
-    // 3. Plain agent without ACP channel or Interrupt integration -> `Unsupported`!
+    // 3. Real terminal harness agent (`scripted`, `terminal == true`, no ACP channel or Interrupt integration) -> `Unsupported` with Esc message!
+    {
+        let world = rig.desk.there.0.borrow();
+        world.files.put("/home/ada/bin/scripted", "");
+        world.files.mode("/home/ada/bin/scripted", 0o755);
+    }
+    rig.desk.does(|cx| {
+        let mut vars = std::collections::BTreeMap::new();
+        vars.insert("HOME".into(), "/home/ada".into());
+        vars.insert("PATH".into(), "/home/ada/bin:/usr/bin:/bin".into());
+        launch::users_environment(cx, vars);
+        crate::workspace::holds(cx, [(crate::workspace::Held::Chats, crate::model::place::Place::new("/home/ada/chats").unwrap())]);
+    });
+    let start_cmd: deckhand_protocol::command::agents::AgentStart = serde_json::from_value(json!({
+        "harness": "scripted",
+        "place": deckhand_protocol::command::agents::AgentPlace::Session(deckhand_protocol::command::agents::AsSession { project: None }),
+    }))
+    .unwrap();
+    rig.desk.asks(&mut window, start_cmd);
+    assert_eq!(rig.desk.answer(&mut window), Heard::Pending);
+    while rig.desk.is_at_work("Looks { folders") {
+        rig.desk.works("Looks { folders");
+    }
+    rig.desk.works("Looks { harness");
+    rig.desk.holder(|h| h.reads_all());
+    let starting = rig.desk.there.0.borrow().holder.starting();
+    assert_eq!(starting.len(), 1);
+    rig.desk.holder(|h| vec![h.starts(starting[0])]);
+    let term_started = match rig.desk.hears(&mut window).as_slice() {
+        [CoreMessage::Finished(deckhand_protocol::message::Finished { answer, .. })] => answer.clone().read::<deckhand_protocol::command::agents::AgentStart>().unwrap(),
+        other => panic!("expected AgentStarted, got {other:?}"),
+    };
+    let term_agent = term_started.agent;
+    assert!(crate::harness::started(rig.desk.model(), term_agent).is_some_and(|its| its.terminal), "must be a real terminal harness agent");
+    rig.desk.asks(&mut window, AgentInterrupt { agent: AgentRef::Agent(term_agent) });
+    match rig.desk.hears(&mut window).as_slice() {
+        [
+            CoreMessage::Result(deckhand_protocol::message::ResultMessage {
+                result: deckhand_protocol::message::Said::Final(deckhand_protocol::message::Finally { answer: Final::Refused(deckhand_protocol::message::WithRefusal { refusal }), .. }),
+                ..
+            }),
+        ] => {
+            assert_eq!(refusal.code(), ErrorCode::Unsupported);
+            assert!(refusal.message().contains("Press Esc in its terminal"), "must hit terminal-specific refusal, got: {}", refusal.message());
+        }
+        other => panic!("expected terminal Unsupported refusal, got {other:?}"),
+    }
+
+    // 4. Plain non-terminal agent without ACP channel or Interrupt integration -> generic `Unsupported`!
     let plain_agent = AgentId::here(11);
     rig.desk.may(11, Level::Free, None);
     rig.desk.does(|cx| {
@@ -320,11 +368,244 @@ fn agent_interrupt_cancels_acp_forwards_to_integration_and_refuses_terminal_agen
     rig.desk.asks(&mut window, AgentInterrupt { agent: AgentRef::Agent(plain_agent) });
     assert_eq!(rig.desk.answer(&mut window), Heard::Refused(ErrorCode::Unsupported));
 
-    // 4. Authority follows `AgentSend`'s row: a muted target refuses another agent with Muted.
+    // 5. Authority follows `AgentSend`'s row: a muted target refuses another agent with Muted.
     rig.desk.does(|cx| activity::mute(cx, acp_agent, true));
     let mut other_agent = rig.desk.agent(11, Level::Free);
     rig.desk.asks(&mut other_agent, AgentInterrupt { agent: AgentRef::Agent(acp_agent) });
     assert_eq!(rig.desk.answer(&mut other_agent), Heard::Refused(ErrorCode::Muted));
+}
+
+#[test]
+pub(crate) fn closing_acp_agent_tab_never_mutates_loose_in_undoable_command() {
+    let mut rig = AcpRig::new();
+    let mut window = rig.desk.window();
+    {
+        let world = rig.desk.there.0.borrow();
+        world.files.put("/home/ada/bin/scripted", "");
+        world.files.mode("/home/ada/bin/scripted", 0o755);
+    }
+    rig.desk.does(|cx| {
+        let mut vars = std::collections::BTreeMap::new();
+        vars.insert("HOME".into(), "/home/ada".into());
+        vars.insert("PATH".into(), "/home/ada/bin:/usr/bin:/bin".into());
+        launch::users_environment(cx, vars);
+        crate::workspace::holds(cx, [(crate::workspace::Held::Chats, crate::model::place::Place::new("/home/ada/chats").unwrap())]);
+    });
+    let start_main: deckhand_protocol::command::agents::AgentStart = serde_json::from_value(json!({
+        "harness": "scripted",
+        "place": deckhand_protocol::command::agents::AgentPlace::Session(deckhand_protocol::command::agents::AsSession { project: None }),
+    }))
+    .unwrap();
+    rig.desk.asks(&mut window, start_main);
+    assert_eq!(rig.desk.answer(&mut window), Heard::Pending);
+    while rig.desk.is_at_work("Looks { folders") {
+        rig.desk.works("Looks { folders");
+    }
+    rig.desk.works("Looks { harness");
+    rig.desk.holder(|h| h.reads_all());
+    let starting_main = rig.desk.there.0.borrow().holder.starting();
+    rig.desk.holder(|h| vec![h.starts(starting_main[0])]);
+    let main_started = match rig.desk.hears(&mut window).as_slice() {
+        [CoreMessage::Finished(deckhand_protocol::message::Finished { answer, .. })] => answer.clone().read::<deckhand_protocol::command::agents::AgentStart>().unwrap(),
+        other => panic!("expected main AgentStarted, got {other:?}"),
+    };
+    let session = main_started.session.expect("main agent has a session");
+
+    // Start a second agent tab in the session so `TabClose` can close it as an undoable command!
+    let start_tab: deckhand_protocol::command::agents::AgentStart = serde_json::from_value(json!({
+        "harness": "scripted",
+        "place": deckhand_protocol::command::agents::AgentPlace::Tab(deckhand_protocol::command::agents::AsTab { session: Some(session), reason: None }),
+    }))
+    .unwrap();
+    rig.desk.asks(&mut window, start_tab);
+    assert_eq!(rig.desk.answer(&mut window), Heard::Pending);
+    while rig.desk.is_at_work("Looks { folders") {
+        rig.desk.works("Looks { folders");
+    }
+    rig.desk.works("Looks { harness");
+    rig.desk.holder(|h| h.reads_all());
+    let starting_tab = rig.desk.there.0.borrow().holder.starting();
+    rig.desk.holder(|h| vec![h.starts(starting_tab[0])]);
+    let started = match rig.desk.hears(&mut window).as_slice() {
+        [CoreMessage::Finished(deckhand_protocol::message::Finished { answer, .. })] => answer.clone().read::<deckhand_protocol::command::agents::AgentStart>().unwrap(),
+        other => panic!("expected tab AgentStarted, got {other:?}"),
+    };
+    let agent = started.agent;
+    let tab = started.tab.expect("second agent has a tab");
+    let child = crate::harness::started(rig.desk.model(), agent).unwrap().child;
+    rig.desk.tries(|cx| open(cx, child, agent, WireMode::JsonRpc2, PermissionPolicy::default())).unwrap();
+
+    // Populate partial stdout and stderr buffers (no trailing `\n`) BEFORE closing the tab!
+    rig.desk.holder(|_| {
+        vec![
+            holder::frame(&deckhand_holder_wire::message::ToCore::Output { key: child, piece: deckhand_holder_wire::message::Piece { offset: 0, bytes: b"{\"partial\":" } }),
+            holder::frame(&deckhand_holder_wire::message::ToCore::Errors { key: child, piece: deckhand_holder_wire::message::Piece { offset: 0, bytes: b"err partial" } }),
+        ]
+    });
+
+    // Closing the tab via the REAL undoable `TabClose` command handler (confirming the running-agent warning) MUST NOT panic on `can_undo()`!
+    rig.desk.asks(&mut window, deckhand_protocol::command::desk::TabClose { tab, comments: None, unsaved: None });
+    match rig.desk.answer(&mut window) {
+        Heard::Done => {}
+        Heard::Asks(ask, _, Some(token)) => {
+            rig.desk.asks(&mut window, deckhand_protocol::command::desk::ConfirmAccept { ask, token });
+            let said = rig.desk.heard(&mut window);
+            assert!(said.iter().any(|h| matches!(h, Heard::Done | Heard::Finished(_))), "expected tab close completion, got {said:?}");
+            rig.desk.holder(|h| h.reads_all());
+        }
+        other => panic!("unexpected TabClose response: {other:?}"),
+    }
+    assert!(channel(rig.desk.model(), child).is_none(), "ACP channel must be cleaned up when its agent tab is closed");
+    assert_eq!(crate::acp::channel::pending_stdout_bytes(rig.desk.model(), child), 0);
+    assert_eq!(crate::acp::channel::pending_stderr_bytes(rig.desk.model(), child), 0);
+}
+
+#[test]
+pub(crate) fn split_chunk_secret_is_redacted_before_persistence_and_browser_view() {
+    let mut rig = AcpRig::new();
+    let (agent, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
+    rig.handshake(child, "s_sec");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, child, "inspect env", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    let mut browser = rig.desk.browser();
+    rig.desk.says(&browser, &ClientMessage::ViewSubscribe(ViewSubscribe { views: vec![Selector::Chat(AgentChat { agent })] }));
+    rig.desk.hears(&mut browser);
+
+    // Split a secret assignment right between its key and value across two chunks!
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s_sec", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Result ok: API_KEY=" } } }
+        }),
+    );
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s_sec", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "my_super_secret_token_987654321 and /home/ada/work/a.rs" } } }
+        }),
+    );
+    rig.desk.hears(&mut browser);
+
+    let ch = channel(rig.desk.model(), child).unwrap();
+    let stored_json = serde_json::to_string(&ch.chat).unwrap();
+    assert!(!stored_json.contains("my_super_secret_token_987654321"), "persisted chat must redact split-chunk secret: {stored_json}");
+    assert!(stored_json.contains("Result ok:"), "non-secret text must remain in chat: {stored_json}");
+    assert!(!ch.turn.as_ref().unwrap().last_agent_text.contains("my_super_secret_token_987654321"), "turn result must redact split-chunk secret");
+
+    let br_chat = browser.views.views().chat.as_ref().unwrap();
+    let br_json = serde_json::to_string(&br_chat.0[&agent]).unwrap();
+    assert!(br_json.contains("Result ok:"), "browser must actually receive the non-secret text: {br_json}");
+    assert!(!br_json.contains("my_super_secret_token_987654321"), "browser must NEVER receive the split secret: {br_json}");
+    assert!(!br_json.contains("/home/ada/work/"), "browser must redact host paths: {br_json}");
+}
+
+#[test]
+pub(crate) fn cancel_grace_honors_persisted_wall_time_across_restart_and_full_outbox_arms_deadline() {
+    let mut rig = AcpRig::new();
+
+    // 1. Persisted `cancel_at_wall` across core restart: elapsed time MUST be subtracted (no fresh 10 s grace)!
+    let (_, c_rest) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
+    rig.handshake(c_rest, "s_rest");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, c_rest, "slow", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(c_rest);
+    rig.desk.tries(|cx| cancel_turn(cx, c_rest)).unwrap();
+    let _ = rig.take_stdin(c_rest);
+
+    // Advance 6 s, then crash and restart core!
+    rig.desk.later(Duration::from_secs(6));
+    assert!(channel(rig.desk.model(), c_rest).unwrap().is_open());
+    rig.desk.restart(Ends::Killed);
+    rig.desk.attaches();
+    rig.desk.holder(|h| h.reads_all());
+
+    // After ONLY 4 more seconds (6 + 4 = 10 s total), timeout MUST fire (NOT 10 s after restart)!
+    rig.desk.later(Duration::from_secs(4));
+    assert_eq!(channel(rig.desk.model(), c_rest).unwrap().error(), Some(&ChannelError::CancelTimeout), "restart must honor persisted cancel_at_wall");
+    assert!(launch::is_ending(rig.desk.model(), c_rest));
+
+    // 2. Full outbox during `cancel_turn` MUST STILL arm kill deadline so a non-reading child is ended at 10 s!
+    let mut rig2 = AcpRig::new();
+    let (_, c_full) = rig2.spawn(2, WireMode::JsonRpc2, PermissionPolicy::default());
+    rig2.handshake(c_full, "s_full");
+    let _ = rig2.desk.tries(|cx| send_prompt(cx, c_full, "stuck", SendGuard::default())).unwrap();
+    let _ = rig2.take_stdin(c_full);
+    // Pause stdin and fill outbox right up to ACP_OUTBOX_BYTES_MAX!
+    rig2.desk.holder(|_| vec![holder::frame(&deckhand_holder_wire::message::ToCore::Refused { key: Some(c_full), code: deckhand_holder_wire::message::Code::InputFull, wire: 0, text: "full" })]);
+    let filler = "x".repeat(crate::limits::ACP_OUTBOX_BYTES_MAX - 128);
+    let _ = rig2.desk.tries(|cx| send_custom_request(cx, c_full, "fill", json!({ "d": filler }))).unwrap();
+
+    // Now cancel the turn despite the full outbox!
+    let _ = rig2.desk.tries(|cx| cancel_turn(cx, c_full));
+    rig2.desk.later(ACP_CANCEL_GRACE);
+    assert_eq!(channel(rig2.desk.model(), c_full).unwrap().error(), Some(&ChannelError::CancelTimeout), "full outbox cancel must still arm kill deadline");
+    assert!(launch::is_ending(rig2.desk.model(), c_full));
+}
+
+#[test]
+pub(crate) fn channel_and_chat_order_use_monotonic_sequence_not_random_child_key() {
+    let mut rig = AcpRig::new();
+    let agent = AgentId::here(77);
+    rig.desk.may(77, Level::Free, None);
+    let mut window = rig.desk.window();
+    rig.desk.watch(&mut window, &[ViewName::Chat]);
+
+    let child_old_high = ChildKey::new(90_000).unwrap();
+    let child_new_low = ChildKey::new(100).unwrap();
+
+    rig.desk.does(|cx| {
+        let mut info = activity::testing::new(77);
+        info.reporter = deckhand_protocol::activity::Reporter::Hooks;
+        info.known.tab = Some(TabId::here(77));
+        info.known.session = Some(SessionId::here(77));
+        activity::comes(cx, agent, info);
+        open(cx, child_old_high, agent, WireMode::JsonRpc2, PermissionPolicy::default()).unwrap();
+    });
+    // Feed message into older (higher ChildKey) run and close it.
+    rig.desk.holder(|_| {
+        let line = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "older run" } } }
+        }))
+        .unwrap();
+        let mut raw = line;
+        raw.push(b'\n');
+        vec![holder::frame(&deckhand_holder_wire::message::ToCore::Output { key: child_old_high, piece: deckhand_holder_wire::message::Piece { offset: 0, bytes: &raw } })]
+    });
+    rig.desk.does(|cx| close(cx, child_old_high));
+
+    // Open newer run with a LOWER ChildKey, feed message, and close it too!
+    rig.desk.does(|cx| {
+        open(cx, child_new_low, agent, WireMode::JsonRpc2, PermissionPolicy::default()).unwrap();
+    });
+    rig.desk.holder(|_| {
+        let line = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "newer run" } } }
+        }))
+        .unwrap();
+        let mut raw = line;
+        raw.push(b'\n');
+        vec![holder::frame(&deckhand_holder_wire::message::ToCore::Output { key: child_new_low, piece: deckhand_holder_wire::message::Piece { offset: 0, bytes: &raw } })]
+    });
+    rig.desk.does(|cx| close(cx, child_new_low));
+
+    // Both runs ended: channel_of_agent and ViewName::Chat MUST choose the NEWER run (not higher random ChildKey), even across core crash/restart!
+    assert_eq!(channel_of_agent(rig.desk.model(), agent).unwrap().child, child_new_low);
+    rig.desk.hears(&mut window);
+    let chat_json = serde_json::to_string(&window.views.views().chat.as_ref().unwrap().0[&agent]).unwrap();
+    assert!(chat_json.contains("newer run"), "chat must not revert to older run with higher ChildKey: {chat_json}");
+    assert!(!chat_json.contains("older run"), "chat must not revert to older run: {chat_json}");
+
+    rig.desk.restart(Ends::Killed);
+    rig.desk.attaches();
+    assert_eq!(channel_of_agent(rig.desk.model(), agent).unwrap().child, child_new_low);
 }
 
 #[derive(Debug, Clone)]
@@ -405,13 +686,13 @@ proptest! {
                     );
                 }
                 StepOp::ApproveFirst => {
-                    if let Some(ask) = channel(rig.desk.model(), child).unwrap().server_requests.values().next().map(PendingServerRequest::ask) {
+                    if let Some(ask) = channel(rig.desk.model(), child).unwrap().server_requests.values().filter_map(PendingServerRequest::ask).next() {
                         let _ = rig.desk.tries(|cx| approve_permission(cx, ask));
                         let _ = rig.take_stdin(child);
                     }
                 }
                 StepOp::DeclineFirst => {
-                    if let Some(ask) = channel(rig.desk.model(), child).unwrap().server_requests.values().next().map(PendingServerRequest::ask) {
+                    if let Some(ask) = channel(rig.desk.model(), child).unwrap().server_requests.values().filter_map(PendingServerRequest::ask).next() {
                         rig.desk.tries(|cx| decline_permission(cx, ask)).unwrap();
                         ever_refused = true;
                         let _ = rig.take_stdin(child);

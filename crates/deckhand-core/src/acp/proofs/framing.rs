@@ -144,6 +144,8 @@ fn protocol_violations_end_only_that_channel_with_typed_errors() {
     // 6. Duplicate open server request id
     let (_, c_dup) = rig.spawn(7, WireMode::JsonRpc2, PermissionPolicy::default());
     rig.handshake(c_dup, "s_dup");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, c_dup, "dup test", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(c_dup);
     let perm = json!({
         "jsonrpc": "2.0",
         "id": "srv-1",
@@ -201,7 +203,7 @@ pub(crate) fn named_exceptions_table_early_commands_sign_in_and_dual_initialize(
     assert_eq!(v2_reply.agent_name.as_deref(), Some("copilot"));
     assert!(v2_reply.can_fork && !v2_reply.can_resume);
 
-    // 2. Authenticate before opening a session + Antigravity early available_commands_update before session/new returns (bounded by ACP_EARLY_COMMANDS_MAX).
+    // 2. Authenticate before opening a session + Antigravity early available_commands_update before session/new returns (buckets bounded by ACP_EARLY_COMMANDS_MAX).
     let mut rig = AcpRig::new();
     let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
     let auth_id = rig.desk.tries(|cx| send_authenticate(cx, child, "oauth")).unwrap();
@@ -213,22 +215,22 @@ pub(crate) fn named_exceptions_table_early_commands_sign_in_and_dual_initialize(
     let new_id = rig.desk.tries(|cx| send_session_new(cx, child, "/work", None)).unwrap();
     let _ = rig.take_stdin(child);
 
-    let too_many_cmds: Vec<Value> = (0..(ACP_EARLY_COMMANDS_MAX + 20)).map(|i| json!({ "name": format!("cmd_{i}") })).collect();
+    let cmds: Vec<Value> = (0..20).map(|i| json!({ "name": format!("cmd_{i}") })).collect();
     rig.push_stdout_json(
         child,
         &json!({
             "jsonrpc": "2.0",
             "method": "session/update",
-            "params": { "sessionId": "early_sess", "update": { "sessionUpdate": "available_commands_update", "availableCommands": too_many_cmds } }
+            "params": { "sessionId": "early_sess", "update": { "sessionUpdate": "available_commands_update", "availableCommands": cmds } }
         }),
     );
     let ch = channel(rig.desk.model(), child).unwrap();
-    assert_eq!(ch.early_commands.get("early_sess").unwrap().len(), ACP_EARLY_COMMANDS_MAX);
+    assert_eq!(ch.early_commands.get("early_sess").unwrap().len(), 20);
 
     rig.push_stdout_json(child, &json!({ "jsonrpc": "2.0", "id": new_id, "result": { "sessionId": "early_sess" } }));
     let ch = channel(rig.desk.model(), child).unwrap();
     assert_eq!(ch.session_id.as_deref(), Some("early_sess"));
-    assert_eq!(ch.available_commands.len(), ACP_EARLY_COMMANDS_MAX);
+    assert_eq!(ch.available_commands.len(), 20);
     assert!(ch.early_commands.is_empty());
 
     // 3. Sign-in exceptions: stdout link line, -32000, -32603 ("No browser is available here"), -32602 ("GEMINI_API_KEY is not set").
@@ -292,6 +294,147 @@ pub(crate) fn non_reading_child_never_blocks_sibling_and_outbox_is_bounded() {
     rig.push_stdout_raw(stuck, &flood);
     assert_eq!(channel(rig.desk.model(), stuck).unwrap().error(), Some(&ChannelError::WriteQueueFull { limit: ACP_OUTBOX_BYTES_MAX }));
     assert!(channel(rig.desk.model(), healthy).unwrap().is_open());
+}
+
+#[test]
+pub(crate) fn line_over_holder_1mib_ceiling_completes_and_survives_crash() {
+    let mut rig = AcpRig::new();
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
+    rig.handshake(child, "s_big");
+
+    // Build a valid 2.5 MiB JSON-RPC line (> 1 MiB OUTPUT_HELD_MAX, < 16 MiB ACP_LINE_BYTES_MAX).
+    let payload_len = (2 << 20) + (512 << 10);
+    let prefix = br#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s_big","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":""#;
+    let suffix = b"\"}}}}\n";
+    let mut big_line = Vec::with_capacity(prefix.len() + payload_len + suffix.len());
+    big_line.extend_from_slice(prefix);
+    big_line.extend(std::iter::repeat_n(b'a', payload_len));
+    big_line.extend_from_slice(suffix);
+
+    // Stream first 1.5 MiB under real holder 1 MiB backpressure ceiling -> MUST NOT deadlock!
+    let split = 1_536 << 10;
+    rig.push_stdout_with_backpressure(child, &big_line[..split]).expect("first 1.5 MiB must not deadlock holder 1 MiB ceiling");
+    assert!(channel(rig.desk.model(), child).unwrap().is_open());
+
+    // Kill core mid-line, reconnect holder, and stream the remaining 1+ MiB through `\n`!
+    rig.desk.restart(crate::engine::testing::Ends::Killed);
+    rig.desk.attaches();
+    rig.desk.holder(|h| h.reads_all());
+
+    rig.push_stdout_with_backpressure(child, &big_line[split..]).expect("second half after crash must complete cleanly");
+    let ch = channel(rig.desk.model(), child).unwrap();
+    assert!(ch.is_open());
+    assert_eq!(crate::acp::channel::pending_stdout_bytes(rig.desk.model(), child), 0);
+    assert!(!ch.chat.items.is_empty(), "decoded 2.5 MiB agent_message_chunk must reach chat");
+}
+
+#[test]
+pub(crate) fn early_commands_evict_fifo_oldest_and_bound_session_keeps_over_16_commands() {
+    let mut rig = AcpRig::new();
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
+    let init_id = rig.desk.tries(|cx| send_initialize(cx, child, &ClientInfo::default())).unwrap();
+    let _ = rig.take_stdin(child);
+    rig.push_stdout_json(child, &json!({ "jsonrpc": "2.0", "id": init_id, "result": { "protocolVersion": 2 } }));
+    let new_id = rig.desk.tries(|cx| send_session_new(cx, child, "/work", None)).unwrap();
+    let _ = rig.take_stdin(child);
+
+    // Send ACP_EARLY_COMMANDS_MAX + 3 early session updates in REVERSE lexicographic order
+    // so oldest ("z_00", "z_01", "z_02") are lexicographically LARGEST and newest ("a_newest") is SMALLEST!
+    let total = ACP_EARLY_COMMANDS_MAX + 3;
+    let mut sids = Vec::new();
+    for i in 0..total {
+        let sid = if i + 1 == total { "a_newest".to_owned() } else { format!("z_{:02}", total - i) };
+        let cmds: Vec<Value> = (0..24).map(|k| json!({ "name": format!("{sid}_cmd_{k}") })).collect();
+        rig.push_stdout_json(
+            child,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "sessionId": sid, "update": { "sessionUpdate": "available_commands_update", "availableCommands": cmds } }
+            }),
+        );
+        sids.push(sid);
+    }
+
+    let ch = channel(rig.desk.model(), child).unwrap();
+    assert_eq!(ch.early_commands.len(), ACP_EARLY_COMMANDS_MAX, "bucket cap must be ACP_EARLY_COMMANDS_MAX");
+    // Oldest 3 must be evicted, NOT "a_newest"!
+    for evicted in &sids[..3] {
+        assert!(!ch.early_commands.contains_key(evicted), "oldest early bucket {evicted} must be evicted");
+    }
+    assert!(ch.early_commands.contains_key("a_newest"), "newest bucket 'a_newest' must NOT be evicted lexicographically");
+    assert_eq!(ch.early_commands["a_newest"].len(), 24, "per-session command list must not be truncated to 16");
+
+    // Binding "a_newest" adopts all 24 commands and clears pre-bind early buckets.
+    rig.push_stdout_json(child, &json!({ "jsonrpc": "2.0", "id": new_id, "result": { "sessionId": "a_newest" } }));
+    let ch = channel(rig.desk.model(), child).unwrap();
+    assert_eq!(ch.available_commands.len(), 24);
+    assert!(ch.early_commands.is_empty());
+
+    // Bound-session available_commands_update with 24 commands must retain all 24!
+    let bound_cmds: Vec<Value> = (0..24).map(|k| json!({ "name": format!("bound_{k}") })).collect();
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "a_newest", "update": { "sessionUpdate": "available_commands_update", "availableCommands": bound_cmds } }
+        }),
+    );
+    assert_eq!(channel(rig.desk.model(), child).unwrap().available_commands.len(), 24);
+}
+
+#[test]
+pub(crate) fn child_exit_with_unterminated_line_closes_channel_and_withdraws_dialogs() {
+    let mut rig = AcpRig::new();
+    let (agent, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
+    rig.handshake(child, "s_eof");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, child, "work", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    // Open a permission dialog.
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_eof",
+                "toolCall": { "toolCallId": "tc_eof", "kind": "execute", "rawInput": { "command": "ls" } },
+                "options": [{ "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" }]
+            }
+        }),
+    );
+    assert_eq!(channel(rig.desk.model(), child).unwrap().server_requests.len(), 1);
+
+    // Child emits a final UNTERMINATED JSON fragment (no `\n`) and then exits!
+    rig.push_stdout_raw(child, br#"{"jsonrpc":"2.0","method":"session/update","params":{"partial":true"#);
+    rig.desk.holder(|h| vec![h.ends(child, Some(1))]);
+    rig.desk.later(std::time::Duration::ZERO);
+
+    let ch = channel(rig.desk.model(), child).unwrap();
+    assert!(!ch.is_open(), "channel must close on child exit even with trailing unterminated stdout bytes");
+    assert!(ch.server_requests.is_empty(), "pending dialogs must be withdrawn on exit");
+    assert!(!matches!(activity::does(rig.desk.model(), agent), Some((deckhand_protocol::activity::ActivityState::NeedsUser(_), _))));
+
+    // Also test a valid final UNTERMINATED JSON line (no trailing `\n`) flushed on exit!
+    let (_, child2) = rig.spawn(2, WireMode::JsonRpc2, PermissionPolicy::default());
+    rig.handshake(child2, "s_eof_valid");
+    let final_line = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": { "sessionId": "s_eof_valid", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "last words without newline" } } }
+    }))
+    .unwrap();
+    rig.push_stdout_raw(child2, &final_line);
+    rig.desk.holder(|h| vec![h.ends(child2, Some(0))]);
+    rig.desk.later(std::time::Duration::ZERO);
+    let ch2 = channel(rig.desk.model(), child2).unwrap();
+    assert!(!ch2.is_open());
+    assert_eq!(crate::acp::channel::pending_stdout_bytes(rig.desk.model(), child2), 0);
+    let chat_json = serde_json::to_string(&ch2.chat).unwrap();
+    assert!(chat_json.contains("last words without newline"), "valid final unterminated JSON line must be flushed at EOF: {chat_json}");
 }
 
 proptest! {

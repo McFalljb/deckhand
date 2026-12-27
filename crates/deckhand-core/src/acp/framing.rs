@@ -70,14 +70,32 @@ pub(super) enum IncomingMessage {
     Response { id: RpcId, outcome: Result<Value, RpcError> },
 }
 
-/// Feeds a raw stdout chunk at `chunk_offset` into `partial`, advancing `complete_offset` ONLY on complete lines (`\n`)
-/// and returning every complete decoded message.
+/// Events yielded while scanning a raw stdout chunk with bounded partial-line spilling.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum StdoutEvent {
+    /// Complete line bytes (without trailing `\r?\n`), plus total wire bytes consumed (including `\n`).
+    /// When `needs_spilled_prefix` is true, the caller must prepend any spilled `Far` chunks first.
+    CompleteLine { tail_bytes: Vec<u8>, total_wire_len: usize, needs_spilled_prefix: bool },
+    /// The unspilled tail reached `spill_threshold`; caller must persist this chunk durably in `Far`
+    /// and advance `spilled_bytes` so the holder can be confirmed past `OUTPUT_HELD_MAX`.
+    SpillChunk(Vec<u8>),
+}
+
+/// Scans a raw stdout chunk at `chunk_offset` relative to `confirmed_offset` (`complete_offset + spilled_bytes`)
+/// and `tail` (the unspilled bytes following `confirmed_offset`).
 ///
-/// The stream cursor is `complete_offset + partial.len()`. Enforces `line_limit` strictly in raw bytes,
-/// **including the final chunk that contains `\n`** (`partial.len() + piece_with_nl.len() <= line_limit`).
-/// Bytes already before the cursor are skipped (idempotent replay); a forward gap returns `StreamGap`.
-pub(super) fn feed_stdout(wire: WireMode, line_limit: usize, complete_offset: &mut u64, partial: &mut RawBytes, chunk_offset: u64, chunk: &[u8]) -> Result<Vec<IncomingMessage>, ChannelError> {
-    let cursor = complete_offset.saturating_add(partial.len() as u64);
+/// Enforces `line_limit` strictly in raw bytes **including spilled chunks and the final chunk with `\n`**.
+/// Idempotently skips bytes already at or before `cursor = confirmed_offset + tail.len()`; forward jumps return `StreamGap`.
+pub(super) fn scan_stdout(
+    line_limit: usize,
+    spill_threshold: usize,
+    confirmed_offset: u64,
+    spilled_bytes: &mut u64,
+    tail: &mut RawBytes,
+    chunk_offset: u64,
+    chunk: &[u8],
+) -> Result<Vec<StdoutEvent>, ChannelError> {
+    let cursor = confirmed_offset.saturating_add(tail.len() as u64);
     if chunk_offset > cursor {
         return Err(ChannelError::StreamGap { expected: cursor, got: chunk_offset });
     }
@@ -85,36 +103,37 @@ pub(super) fn feed_stdout(wire: WireMode, line_limit: usize, complete_offset: &m
     let Some(mut rest) = chunk.get(skip..) else {
         return Ok(vec![]);
     };
-    let mut messages = vec![];
+    let mut events = vec![];
     while !rest.is_empty() {
         if let Some(nl) = rest.iter().position(|&b| b == b'\n') {
             let piece_with_nl = &rest[..=nl];
-            let total_len = partial.len().saturating_add(piece_with_nl.len());
+            let total_len = (*spilled_bytes as usize).saturating_add(tail.len()).saturating_add(piece_with_nl.len());
             if total_len > line_limit {
-                partial.clear();
+                tail.clear();
                 return Err(ChannelError::LineTooLong { limit: line_limit, got: total_len });
             }
-            let mut line_bytes = std::mem::take(&mut partial.0);
-            line_bytes.extend_from_slice(&rest[..nl]);
-            if line_bytes.last() == Some(&b'\r') {
-                line_bytes.pop();
-            }
-            *complete_offset = complete_offset.saturating_add(total_len as u64);
+            let mut tail_bytes = std::mem::take(&mut tail.0);
+            tail_bytes.extend_from_slice(&rest[..nl]);
+            let needs_spilled_prefix = *spilled_bytes > 0;
+            *spilled_bytes = 0;
             rest = &rest[nl + 1..];
-            if let Some(msg) = decode_line(wire, &line_bytes)? {
-                messages.push(msg);
-            }
+            events.push(StdoutEvent::CompleteLine { tail_bytes, total_wire_len: total_len, needs_spilled_prefix });
         } else {
-            let total_len = partial.len().saturating_add(rest.len());
+            let total_len = (*spilled_bytes as usize).saturating_add(tail.len()).saturating_add(rest.len());
             if total_len > line_limit {
-                partial.clear();
+                tail.clear();
                 return Err(ChannelError::LineTooLong { limit: line_limit, got: total_len });
             }
-            partial.extend_from_slice(rest);
+            tail.extend_from_slice(rest);
+            if tail.len() >= spill_threshold {
+                let spilled = std::mem::take(&mut tail.0);
+                *spilled_bytes = spilled_bytes.saturating_add(spilled.len() as u64);
+                events.push(StdoutEvent::SpillChunk(spilled));
+            }
             break;
         }
     }
-    Ok(messages)
+    Ok(events)
 }
 
 /// Scans stderr bytes for plain-text sign-in lines, bounding the partial buffer to `stderr_limit`.
@@ -155,7 +174,8 @@ pub(super) fn feed_stderr(stderr_limit: usize, cursor: &mut u64, partial: &mut R
     links
 }
 
-fn decode_line(wire: WireMode, raw: &[u8]) -> Result<Option<IncomingMessage>, ChannelError> {
+pub(super) fn decode_line(wire: WireMode, raw: &[u8]) -> Result<Option<IncomingMessage>, ChannelError> {
+    let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
     let text = std::str::from_utf8(raw).map_err(|_| ChannelError::InvalidUtf8)?;
     let trimmed = text.trim();
     if trimmed.is_empty() {

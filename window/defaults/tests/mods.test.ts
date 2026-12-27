@@ -191,7 +191,21 @@ describe("the list", () => {
     await start({ plugins: undefined });
     offline();
     setUi({ mods_open: true });
-    expect(named("EmptyState")[0].args[0]).toBe("Not read yet");
+    await settle();
+    expect([named("EmptyState")[0].args[0], sent]).toEqual(["Not read yet", []]);
+
+    core.on("plugin.list", () => LATER);
+    offline("connected");
+    await settle();
+    expect([named("EmptyState")[0].args[0], of("plugin.list").length]).toEqual(["Reading the mods…", 1]);
+    core.finish(core.running("plugin.list"), refuse("not_readable", "The folder can't be read."));
+    await settle();
+    expect(named("EmptyState")[0].args[0]).toBe("The mods could not be read");
+
+    press("mods-again");
+    expect(named("EmptyState")[0].args[0]).toBe("Reading the mods…");
+    await settle();
+    expect(of("plugin.list").length).toBe(2);
   });
 
   test("mods that are off or paused are said to be, with the way back", async () => {

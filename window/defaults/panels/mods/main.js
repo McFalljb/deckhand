@@ -130,10 +130,15 @@ export default class Mods extends View {
 
   /** Asks for what the core does not show by itself: where the mods are, and why there are none to see. */
   read() {
+    if (this.offline.value) return;
     const reading = ++this.reading;
+    this.problem = "";
+    this.busy.add("read");
+    this.cx.notify();
     void (async () => {
       const [list, overview] = await Promise.all([this.plugins.value ? null : command({ type: "plugin.list" }), command({ type: "atlas.overview" })]);
       if (reading !== this.reading) return; // asked again since, or closed
+      this.busy.delete("read");
       this.problem = list ? whyNot(list) : "";
       this.folder = (overview.end === "ok" && overview.reply.plugins_folder) || this.folder;
       this.cx.notify();
@@ -146,6 +151,7 @@ export default class Mods extends View {
   left() {
     this.visit++;
     this.reading++;
+    this.busy.delete("read");
     Object.assign(this, { problem: "", asked: null, order: null, stale: false, entering: true });
     if (this.question.is_open()) this.question.dismiss();
   }
@@ -343,14 +349,14 @@ export default class Mods extends View {
   /** Not read yet, not to be read, and none are three things. */
   none() {
     const empty = (title) => EmptyState.new(title).icon("layout-dashboard");
-    const again = (id, press) => Button.new(id).label("Look again").icon("refresh-cw").disabled(this.offline.value === true).loading(this.busy.has("reload")).on_click(press);
+    const again = (id, key, press) => Button.new(id).label("Look again").icon("refresh-cw").disabled(this.offline.value === true).loading(this.busy.has(key)).on_click(press);
     if (!this.plugins.value) {
       if (this.offline.value) return empty("Not read yet").description("Deckhand is not connected.");
-      return this.problem ? empty("The mods could not be read").description(this.problem).action(again("mods-again", () => this.read())) : empty("Reading the mods…");
+      return this.problem ? empty("The mods could not be read").description(this.problem).action(again("mods-again", "read", () => this.read())) : empty("Reading the mods…");
     }
     return empty("No mods installed")
       .description(`A mod adds actions, panes and events to Deckhand. Each is a folder with a plugin.toml in ${this.folder || "the plugins folder of Deckhand's data folder"}. Deckhand's repository has some to start from, in examples/plugins.`)
-      .action(again("mods-first", () => this.reload()));
+      .action(again("mods-first", "reload", () => this.reload()));
   }
 
   list(mods) {

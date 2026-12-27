@@ -14,6 +14,7 @@ Rules:
 - Review exactly the head SHA you were given. If `git rev-parse HEAD` differs, say so first.
 - If the brief assigns a specific lens (e.g., lifetimes/memory, spec/docs drift, security, concurrency), go deep exclusively on that lens instead of spreading thin across the whole diff.
 - Look for: correctness bugs, edge cases, error handling, concurrency and state, data integrity, security, missing or weak tests, contract breaks, needless complexity. Not style nits.
+- Also flag any new default test that adds raw wall-clock sleeps or multi-second timeouts, oversized property/search counts without `--deep`/nightly gating, or CI regressions (missing cache `restore-keys`, duplicated shard compiles, OS-independent test duplication across runners).
 - Report only findings you can point to in the code with a concrete failure scenario. If you find nothing real, say `No issues found.` Do not pad.
 - Do not start other agents.
 

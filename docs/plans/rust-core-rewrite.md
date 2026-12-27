@@ -170,8 +170,10 @@ crates/
   deckhand-engine          what every domain stands on: engine, model, views, limits. It names none of them
   deckhand-settings, deckhand-policy, deckhand-terminal, deckhand-launch, deckhand-workspace,
   deckhand-ledger, deckhand-docs, deckhand-activity
-                           a domain each, in a package of its own
-  deckhand-core            the deep module: every other domain, and the tables that put a core together
+                           a domain each, in a package of its own. `memory` and `harness` follow with the tenth
+                           joint branch, and there it ends: no more are cut
+  deckhand-core            the deep module: every other domain, also those still to be built, and the tables that
+                           put a core together
   deckhand-not-allowed     test only: what mustn't compile against the core
   deckhand-serve           bin deckhand-core-serve: real I/O, lifecycle, network edge, import_v1, macOS shims
   deckhand-holder          bin deckhand-core

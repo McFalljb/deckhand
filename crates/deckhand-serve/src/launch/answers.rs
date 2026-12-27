@@ -11,9 +11,6 @@ use deckhand_trust::secframework::{NotForked, check_peer};
 use deckhand_trust::{AuditToken, CORE_IDS, Decision, own_uid, peer_allowed, peer_read_token};
 use rustix::process::Pid;
 
-/// So long somebody is asked who listens and can't be seen.
-const KNOCKS: Duration = Duration::from_secs(2);
-
 /// A program of Deckhand's at the other end of a socket.
 #[derive(Debug)]
 pub struct Found {
@@ -32,7 +29,8 @@ enum Knock {
     Found(Found),
 }
 
-fn knock(proof: &NotForked, path: &Path) -> Result<Knock, String> {
+/// `most`: so long somebody is asked who listens and can't be seen.
+fn knock(proof: &NotForked, path: &Path, most: Duration) -> Result<Knock, String> {
     let begin = Instant::now();
     loop {
         // (whoever has ended refuses the next one, whoever is there is seen soon, and whoever is only busy lets somebody in soon)
@@ -46,7 +44,7 @@ fn knock(proof: &NotForked, path: &Path) -> Result<Knock, String> {
             Err(e) if e.kind() == ErrorKind::WouldBlock => "lets nobody in any more: it hangs",
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        if begin.elapsed() > KNOCKS {
+        if begin.elapsed() > most {
             return Err(format!("whoever listens on {} {why}", path.display()));
         }
         std::thread::sleep(Duration::from_millis(2));
@@ -69,8 +67,8 @@ fn who_is(proof: &NotForked, path: &Path, socket: OwnedFd) -> Option<Knock> {
 }
 
 /// The core that listens in this folder, if there is one. That it listens is all that is asked.
-pub(super) fn core(proof: &NotForked, place: &Path) -> Result<Option<Found>, String> {
-    match knock(proof, &place.join(places::CORE_SOCKET))? {
+pub(super) fn core(proof: &NotForked, place: &Path, most: Duration) -> Result<Option<Found>, String> {
+    match knock(proof, &place.join(places::CORE_SOCKET), most)? {
         Knock::Nobody => Ok(None),
         Knock::Found(found) => Ok(Some(found)),
         // a core couldn't listen there either
@@ -81,12 +79,12 @@ pub(super) fn core(proof: &NotForked, place: &Path) -> Result<Option<Found>, Str
 /// The holder that listens for this runtime folder, if there is one: whoever says `HELLO` to it hears whether it answers. `None`:
 /// nobody listens there, also not when asked again. (macOS says the same of one that has too much to do.) `strangers`: whoever
 /// else has a holder's name there. That is told and passed over, since a new holder has a name of its own.
-pub(super) fn holder(proof: &NotForked, run: &Path, strangers: &mut Vec<String>) -> Result<Option<Found>, String> {
+pub(super) fn holder(proof: &NotForked, run: &Path, strangers: &mut Vec<String>, most: Duration) -> Result<Option<Found>, String> {
     const ASKED: u32 = if cfg!(target_os = "macos") { 5 } else { 2 };
     for n in 1..=ASKED {
         let sockets = places::holder_sockets(run).map_err(|e| format!("{} can't be read: {e}", run.display()))?;
         for path in &sockets {
-            match knock(proof, path)? {
+            match knock(proof, path, most)? {
                 Knock::Nobody => {}
                 Knock::Stranger(who) => strangers.extend((!strangers.contains(&who)).then_some(who)),
                 Knock::Found(found) => return Ok(Some(found)),
@@ -109,8 +107,8 @@ pub(super) fn tell(found: &Found, signal: i32) -> bool {
     }
 }
 
-/// Ends a process that is of no use to anybody, first by asking.
-pub(super) fn end(found: &Found, until: Instant) -> Result<(), String> {
+/// Ends a process that is of no use to anybody, first by asking, and `within` that time in another way.
+pub(super) fn end(found: &Found, until: Instant, within: Duration) -> Result<(), String> {
     let is_gone = |most: Duration| {
         let end = until.min(Instant::now() + most);
         while process::life(found.pid, found.born) != process::Life::Ended {
@@ -121,13 +119,14 @@ pub(super) fn end(found: &Found, until: Instant) -> Result<(), String> {
         }
         true
     };
-    let ended = tell(found, libc::SIGTERM) && is_gone(Duration::from_secs(4)) || tell(found, libc::SIGKILL) && is_gone(Duration::from_secs(1));
+    let ended = tell(found, libc::SIGTERM) && is_gone(within) || tell(found, libc::SIGKILL) && is_gone(Duration::from_secs(1));
     if ended { Ok(()) } else { Err(format!("process {} is from a login that has ended, and can't be ended", found.pid)) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launch::system::WAITS;
 
     fn somebody() -> (std::process::Child, Found) {
         let child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
@@ -139,10 +138,10 @@ mod tests {
     fn a_number_that_is_another_ones_by_now_is_left_alone() {
         let (mut child, mut found) = somebody();
         found.born += 1;
-        let gone = end(&found, Instant::now() + Duration::from_secs(5));
+        let gone = end(&found, Instant::now() + Duration::from_secs(5), WAITS.ends);
         let still_runs = child.try_wait().unwrap().is_none();
         found.born -= 1;
-        let ended = end(&found, Instant::now() + Duration::from_secs(5));
+        let ended = end(&found, Instant::now() + Duration::from_secs(5), WAITS.ends);
         let _ = child.kill();
         child.wait().unwrap();
         assert_eq!((gone, still_runs, ended), (Ok(()), true, Ok(())));
@@ -159,7 +158,7 @@ mod tests {
         drop(sock::accept(&listener).unwrap());
         assert!(!matches!(who_is(&proof, &path, socket), Some(Knock::Nobody)));
         drop(listener);
-        assert!(matches!(knock(&proof, &path), Ok(Knock::Nobody)), "and nobody is there when nobody listens");
+        assert!(matches!(knock(&proof, &path, WAITS.knocks), Ok(Knock::Nobody)), "and nobody is there when nobody listens");
     }
 
     /// So many wait that Linux lets nobody else wait (macOS refuses them, as if nobody was there). Only if it stays so it hangs.
@@ -172,13 +171,13 @@ mod tests {
         let listener = sock::listen(&path).unwrap();
         let proof = NotForked::proof().unwrap();
         let waiting: Vec<_> = std::iter::from_fn(|| sock::connect(&path).ok()).collect();
-        assert!(waiting.len() < 100 && matches!(knock(&proof, &path), Err(why) if why.contains("it hangs")));
+        assert!(waiting.len() < 100 && matches!(knock(&proof, &path, Duration::from_millis(100)), Err(why) if why.contains("it hangs")));
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(300));
+                std::thread::sleep(Duration::from_millis(100));
                 drop(sock::accept(&listener).unwrap());
             });
-            assert!(!matches!(knock(&proof, &path), Err(_) | Ok(Knock::Nobody)));
+            assert!(!matches!(knock(&proof, &path, WAITS.knocks), Err(_) | Ok(Knock::Nobody)));
         });
     }
 
@@ -191,7 +190,7 @@ mod tests {
         let limit = getrlimit(Resource::Nofile);
         setrlimit(Resource::Nofile, Rlimit { current: Some(0), ..limit }).unwrap();
         let seen = process::life(found.pid, found.born);
-        let done = end(&found, Instant::now() + Duration::from_secs(1));
+        let done = end(&found, Instant::now() + Duration::from_secs(1), WAITS.ends);
         setrlimit(Resource::Nofile, limit).unwrap();
         let still_runs = child.try_wait().unwrap().is_none();
         let _ = child.kill();

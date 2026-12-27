@@ -108,8 +108,8 @@ pub struct Keeps {
 /// So many readings a step deletes at most, and of so many it says that their texts may go.
 const READINGS: usize = 250;
 const OLD: i64 = 25;
-/// If more pieces go than this, and more than stay, it is faster to begin with a new file.
-const GO: i64 = 50_000;
+/// `Index::many`.
+pub(super) const MANY: i64 = 50_000;
 
 /// Of a `reading`: its text is to be here, if what is searched begins then.
 const IS_WANTED: &str = "tag IS NOT NULL AND parent IS NULL AND ended >= ?";
@@ -149,7 +149,7 @@ impl Index {
         let goes = format!("tag IS NOT NULL AND is_end AND ended < ?1 OR {IS_NOBODYS}");
         let sql = format!("SELECT ifnull(sum(iif({goes}, pieces, 0)), 0) + (SELECT ifnull(sum(pieces), 0) FROM gone), ifnull(sum(iif({goes}, 0, pieces)), 0) FROM reading WHERE has_text");
         let (go, stay): (i64, i64) = self.index.query_row(&sql, [since], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(go > GO && go > stay)
+        Ok(go > self.many && go > stay)
     }
 
     /// The number of a folder with chats. It is there, and really at `real`. `None`: there is a secret in one of its names, so nothing of

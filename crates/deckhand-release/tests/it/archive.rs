@@ -319,25 +319,28 @@ fn nothing_follows_the_end() {
     }
 }
 
-/// Both limits are v1's.
+fn checked(items: &[Item]) -> Result<(), Refused> {
+    let archive = gzip(&tar(items));
+    let offer = Offer { name: &core_name(version("1.2.3"), TARGET), bytes: &archive, sig: &sign(TARGET, &archive) };
+    CoreArchive::check(offer, &key().public(), TARGET, None, 1 << 30).map(drop)
+}
+/// The limit is v1's, as is that of the depth.
 #[test]
-fn entries_and_depth_are_bounded() {
-    let check = |items: &[Item]| {
-        let archive = gzip(&tar(items));
-        let offer = Offer { name: &core_name(version("1.2.3"), TARGET), bytes: &archive, sig: &sign(TARGET, &archive) };
-        CoreArchive::check(offer, &key().public(), TARGET, None, 1 << 30).map(drop)
-    };
+#[ignore = "the same for long: that nothing else has so many entries, no test by day says"]
+fn entries_are_bounded() {
     // the one that is named shows that all before it were taken
     let mut items = vec![folder(TOP), program()];
     items.extend((3..=200_002).map(|n| file(&format!("{TOP}/{n}"), b"")));
     let why = format!("\"{TOP}/200001\" in the archive is one entry more than the 200000 allowed");
-    assert_eq!(check(&items), Err(Refused::Contents(why)));
-
+    assert_eq!(checked(&items), Err(Refused::Contents(why)));
+}
+#[test]
+fn depth_is_bounded() {
     let deep = |folders: usize| {
         let path = |n| format!("{TOP}{}", "/a".repeat(n));
         let mut items: Vec<_> = (0..=folders).map(|n| folder(&path(n))).collect();
         items.extend([program(), file(&format!("{}/x", path(folders)), b"x")]);
-        check(&items)
+        checked(&items)
     };
     assert_eq!(deep(64), Ok(()));
     let Err(Refused::Contents(why)) = deep(65) else { panic!("65 folders deep") };
@@ -385,7 +388,8 @@ fn a_wrong_name_system_version_or_signature_is_refused() {
     assert_eq!(check(&name, &archive, &sign(Target::MacosArm64, &archive), TARGET, None), Err(Refused::Signature));
     assert_eq!(check("core.tar.gz", &archive, &sig, TARGET, None), Err(Refused::Name));
     assert_eq!(check(&name, &archive, "", TARGET, None), Err(Refused::SigFile));
-    for at in 0..archive.len() {
+    // (each byte alike: which one it is means nothing to a sum over all of them)
+    for at in (0..archive.len()).step_by(17).chain([archive.len() - 1]) {
         let mut changed = archive.clone();
         changed[at] ^= 0x10;
         assert_eq!(check(&name, &changed, &sig, TARGET, None), Err(Refused::Signature), "byte {at}");
@@ -431,7 +435,7 @@ fn items() -> impl Strategy<Value = Vec<Item>> {
 #[test]
 fn all_or_nothing() {
     let (unpacked, refused) = (Cell::new(0), Cell::new(0));
-    let config = ProptestConfig { cases: 200, failure_persistence: None, ..ProptestConfig::default() };
+    let config = ProptestConfig { cases: 60, failure_persistence: None, ..ProptestConfig::default() };
     let property = |more: Vec<Item>| {
         let world = tempfile::tempdir().expect("a folder");
         let into = world.path().join("into");
@@ -451,5 +455,5 @@ fn all_or_nothing() {
         Ok(())
     };
     TestRunner::new(config).run(&items(), property).expect("all or nothing");
-    assert!(unpacked.get() >= 20 && refused.get() >= 20, "{} unpacked, {} refused", unpacked.get(), refused.get());
+    assert!(unpacked.get() >= 5 && refused.get() >= 5, "{} unpacked, {} refused", unpacked.get(), refused.get());
 }

@@ -45,7 +45,7 @@ pub type Looks = Arc<dyn Fn(bool, &mut dyn FnMut(String)) -> Result<Option<There
 pub fn looks(system: System, run: PathBuf, data: PathBuf, this: Option<String>, files: Option<u64>) -> Looks {
     Arc::new(move |starts, say| {
         let there = |it: Found, child| There { link: it.socket, who: ProcessId { pid: it.pid.as_raw_nonzero().get().unsigned_abs(), started: it.born }, child };
-        let found = launch::reach_holder(&run, say);
+        let found = launch::reach_holder(&system, &run, say);
         if holder_start(!matches!(found, Ok(None))) == HolderStart::Away || !starts {
             return found.map(|found| found.map(|it| there(it, None))).map_err(Not::IsAway);
         }

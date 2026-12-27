@@ -21,9 +21,15 @@ use crate::rig::{Rig, names};
 use crate::stand_in::system;
 
 pub const TESTS: &[(&str, fn())] = &[
-    ("whatever_is_killed_the_next_one_does_the_right_thing", whatever_is_killed_the_next_one_does_the_right_thing),
-    ("a_launcher_that_is_killed_at_any_step_leaves_nothing_in_the_way", a_launcher_that_is_killed_at_any_step_leaves_nothing_in_the_way),
-    ("a_core_that_is_killed_at_any_step_has_stored_what_it_said", a_core_that_is_killed_at_any_step_has_stored_what_it_said),
+    ("whatever_is_killed_the_next_one_does_the_right_thing", || whatever_is_killed_the_next_one_does_the_right_thing(1)),
+    ("whatever_is_killed_in_a_trial_or_on_the_way_back_the_next_one_does_the_right_thing", whatever_is_killed_in_a_trial_or_on_the_way_back_the_next_one_does_the_right_thing),
+    ("a_launcher_that_is_killed_at_some_steps_leaves_nothing_in_the_way", || a_launcher_that_is_killed_leaves_nothing_in_the_way(false)),
+    ("a_core_that_is_killed_at_some_steps_has_stored_what_it_said", || a_core_that_is_killed_has_stored_what_it_said(5)),
+];
+pub const LONG_ONES: &[(&str, fn())] = &[
+    ("whatever_is_killed_the_next_one_does_the_right_thing_for_long", || whatever_is_killed_the_next_one_does_the_right_thing(3)),
+    ("a_launcher_that_is_killed_at_any_step_leaves_nothing_in_the_way", || a_launcher_that_is_killed_leaves_nothing_in_the_way(true)),
+    ("a_core_that_is_killed_at_any_step_has_stored_what_it_said", || a_core_that_is_killed_has_stored_what_it_said(1)),
 ];
 
 /// Whether a call changes something that others see. (What a program it starts does isn't its own step.)
@@ -41,6 +47,15 @@ fn is_a_step(call: libc::c_long, flags: u64) -> bool {
 
 /// What a program did: the call, and its first argument, which for many is a descriptor.
 type Step = (libc::c_long, u64);
+
+/// One step of each kind that leaves another thing behind: a lock, a program that is started, the store, a word to somebody, a name. Of
+/// each the one in the middle.
+pub fn one_of_each(steps: &[Step]) -> Vec<usize> {
+    const KINDS: [&[libc::c_long]; 5] =
+        [&[libc::SYS_flock], &[libc::SYS_clone, libc::SYS_clone3, libc::SYS_vfork], &[libc::SYS_pwrite64], &[libc::SYS_sendmsg], &[libc::SYS_renameat, libc::SYS_renameat2, 82]];
+    let of = |kind: &[libc::c_long]| (0..steps.len()).filter(|step| kind.contains(&steps[*step].0)).collect::<Vec<_>>();
+    KINDS.into_iter().map(of).filter(|all| !all.is_empty()).map(|all| all[all.len() / 2]).collect()
+}
 
 /// Runs a program and kills it before its step number `last`, whichever of its threads does that. If it came to its end before
 /// that: all of its steps. `until_it_changes`: that end is where it becomes another program, which is killed before its first step.
@@ -336,14 +351,14 @@ fn copy_of(from: &Path, to: &Path) {
     }
 }
 
-/// Three deep, and then the one that is killed, and the one after it.
-fn whatever_is_killed_the_next_one_does_the_right_thing() {
+/// So deep, and then the one that is killed, and the one after it.
+fn whatever_is_killed_the_next_one_does_the_right_thing(deepest: usize) {
     let all = Orders::new();
     let nothing = State { links: [None; 3], trial: None, versions: [Now::Gone; 3] };
     all.set("nothing");
     all.keep(&format!("{nothing:?}"));
     let (mut known, mut last, mut seen) = (BTreeSet::from([nothing]), vec![nothing], Seen::default());
-    for depth in 0..=3 {
+    for depth in 0..=deepest {
         for before in std::mem::take(&mut last) {
             let name = format!("{before:?}");
             all.set(&name);
@@ -355,7 +370,7 @@ fn whatever_is_killed_the_next_one_does_the_right_thing() {
                 all.set(&name);
                 all.act(act);
                 let after = all.state();
-                if depth < 3 && known.insert(after) {
+                if depth < deepest && known.insert(after) {
                     all.keep(&format!("{after:?}"));
                     last.push(after);
                 }
@@ -363,10 +378,33 @@ fn whatever_is_killed_the_next_one_does_the_right_thing() {
         }
     }
     println!("{} states, {} kills, {} times something followed, {} acts seen not done and done", known.len(), seen.kills, seen.next, seen.both);
-    assert!(known.len() >= 9 && seen.both > 10 && seen.removed > 10);
+    assert!(if deepest < 3 { seen.both > 1 } else { known.len() >= 9 && seen.both > 10 && seen.removed > 10 });
 }
 
-fn is_rename(step: &Step) -> bool {
+/// By day: what so few acts don't lead to (above). A version is on trial, and starts, stays or is left; and one that has worked is left for
+/// the one before it.
+fn whatever_is_killed_in_a_trial_or_on_the_way_back_the_next_one_does_the_right_thing() {
+    let (all, mut seen) = (Orders::new(), Seen { copied: true, ..Seen::default() });
+    all.set("nothing");
+    let mut leads_to = |act: &[Act], what: State, killed: &[Act]| {
+        act.iter().for_each(|act| assert!(all.act(*act), "{act:?}"));
+        assert_eq!(all.state(), what);
+        all.keep("before");
+        for act in killed {
+            let both = seen.both;
+            all.is_killed_at_any_step(what, *act, &mut seen);
+            assert_eq!(seen.both, both + 1, "{what:?}, {act:?}: it was seen not done and done");
+        }
+        all.set("before");
+    };
+    let versions = [Now::Whole, Now::Whole, Now::Gone];
+    let on_trial = State { links: [Some(0), None, None], trial: Some((1, 0)), versions };
+    leads_to(&[Act::Install(0), Act::Install(1)], on_trial, &[Act::Starts, Act::Works, Act::UsePrevious]);
+    leads_to(&[Act::Starts, Act::Works], State { links: [Some(1), Some(0), None], trial: None, versions }, &[Act::UsePrevious]);
+    println!("{} kills, {} times something followed", seen.kills, seen.next);
+}
+
+pub fn is_rename(step: &Step) -> bool {
     [libc::SYS_renameat2, libc::SYS_renameat, 82].contains(&step.0)
 }
 fn is_sync(step: &Step) -> bool {
@@ -417,24 +455,28 @@ fn check_the_order(steps: &[Step], copies: bool, chooses: bool) {
 }
 
 /// With the real holder. What was started before the launcher was killed goes on, and the next launch finds it.
-fn a_launcher_that_is_killed_at_any_step_leaves_nothing_in_the_way() {
+fn a_launcher_that_is_killed_leaves_nothing_in_the_way(at_each: bool) {
     let rig = Rig::new();
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     let program = rig.cores().program(places::CURRENT, places::CORE);
     let mut cores = 0;
-    for step in 0.. {
-        assert!(step < 200, "it never comes to its end");
+    let mut killed_before = |step| {
         let whole = kill_before(&mut rig.command(&program, &["launch"]), step, false);
         rig.launch().unwrap_or_else(|why| panic!("{step}: {why}"));
         rig.check_one_of_each();
         cores += 1;
         assert_eq!(rig.starts().len(), cores, "{step}: a second core was started");
-        if whole.is_some() {
-            println!("{step} steps");
-            assert!(step > 8, "{step}");
-            return;
-        }
         end(&rig, rig.holder());
+        whole
+    };
+    if at_each {
+        let steps = (0..200).find(|step| killed_before(*step).is_some()).expect("it comes to its end");
+        println!("{steps} steps");
+        assert!(steps > 8, "{steps}");
+    } else {
+        let some = one_of_each(&killed_before(usize::MAX).unwrap());
+        assert!(some.len() >= 2, "{some:?}");
+        some.into_iter().for_each(|step| drop(killed_before(step)));
     }
 }
 
@@ -463,14 +505,15 @@ pub fn store(data: &Path) {
     }
 }
 
-fn a_core_that_is_killed_at_any_step_has_stored_what_it_said() {
+/// `every`: at each step, or at one of so many.
+fn a_core_that_is_killed_has_stored_what_it_said(every: usize) {
     let rig = in_memory();
     let v2 = places::data_v2(&rig.data);
     fs::create_dir(&v2).unwrap();
     let mut kills = 0;
     // a new one, and one that is there
     for before in [0, COMMITS] {
-        for step in 0.. {
+        for step in (0..).step_by(every) {
             let _ = fs::remove_dir_all(&v2);
             fs::create_dir(&v2).unwrap();
             fs::write(rig.data.join("said"), before.to_string()).unwrap();

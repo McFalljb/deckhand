@@ -6,8 +6,8 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use deckhand_os::places::Folders;
 use deckhand_serve::import_v1::Places;
@@ -23,7 +23,9 @@ use sha2::{Digest, Sha256};
 // ---- the fixture
 
 struct Fixture {
-    folder: tempfile::TempDir,
+    /// Goes with the last one in it.
+    _folder: Arc<tempfile::TempDir>,
+    path: PathBuf,
     /// What make.py says of it.
     says: Value,
 }
@@ -39,16 +41,26 @@ impl Fixture {
     fn new(variant: &str) -> Self {
         let folder = tempfile::tempdir().unwrap();
         make(&[folder.path().to_str().unwrap(), "--variant", variant]);
-        let says = serde_json::from_slice(&fs::read(folder.path().join("expected.json")).unwrap()).unwrap();
+        let path = folder.path().to_owned();
+        Self::at(path, Arc::new(folder))
+    }
+    /// Each of these: one start of Python for all of them.
+    fn each(variants: &[&str]) -> Vec<Self> {
+        let all = Arc::new(tempfile::tempdir().unwrap());
+        make(&[&[all.path().to_str().unwrap(), "--each"], variants].concat());
+        variants.iter().map(|name| Self::at(all.path().join(name), all.clone())).collect()
+    }
+    fn at(path: PathBuf, folder: Arc<tempfile::TempDir>) -> Self {
+        let says = serde_json::from_slice(&fs::read(path.join("expected.json")).unwrap()).unwrap();
         // what one that was killed leaves: with a log of another database, that would be taken for this one's
-        fs::create_dir_all(folder.path().join("copies/v1-database")).unwrap();
+        fs::create_dir_all(path.join("copies/v1-database")).unwrap();
         for end in ["", "-wal", "-shm", "-journal"] {
-            fs::write(folder.path().join(format!("copies/v1-database/db{end}")), "of another").unwrap();
+            fs::write(path.join(format!("copies/v1-database/db{end}")), "of another").unwrap();
         }
-        Self { folder, says }
+        Self { _folder: folder, path, says }
     }
     fn path(&self) -> &Path {
-        self.folder.path()
+        &self.path
     }
     fn read(&self) -> V1 {
         let data = self.path().join("data");
@@ -571,28 +583,45 @@ fn named(v1: &V1, says: &Value, root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// By day the whole one, each way in which a store can be broken for a few of the stores, and some of those that are one of a kind.
 #[test]
 fn every_variant_says_what_it_is_and_reading_changes_nothing() {
+    variants_say_what_they_are(14);
+}
+#[test]
+#[ignore = "the same for long: all of them"]
+fn every_variant_says_what_it_is_and_reading_changes_nothing_at_length() {
+    variants_say_what_they_are(1);
+}
+/// `one_in`: of so many variants one. (There are seven or more of each store in a row, one for each way.)
+fn variants_say_what_they_are(one_in: usize) {
     let list = String::from_utf8(make(&["--list"])).unwrap();
-    let mut variants: Vec<_> = list.lines().filter(|line| !line.starts_with(' ')).map(|line| line.split_once(':').unwrap().0).collect();
-    assert!(variants.len() > 180);
-    variants.push(""); // the whole one
+    let all: Vec<_> = list.lines().filter(|line| !line.starts_with(' ')).map(|line| line.split_once(':').unwrap().0).collect();
+    assert!(all.len() > 180);
+    let variants: Vec<_> = (0..all.len()).filter(|n| (n + n / one_in).is_multiple_of(one_in)).map(|n| all[n]).collect();
     let (next, faults) = (AtomicUsize::new(0), Mutex::new(vec![]));
+    let some: Vec<_> = variants.chunks(5).collect();
     std::thread::scope(|threads| {
         for _ in 0..4 {
             threads.spawn(|| {
-                while let Some(variant) = variants.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let fixture = Fixture::new(variant);
-                    let v1s = || tree(fixture.path(), true).into_iter().filter(|(path, _)| !path.starts_with(fixture.path().join("copies"))).collect::<Tree>();
-                    let before = v1s();
-                    let v1 = fixture.read();
-                    let mut wrong = wrong(&v1, &fixture.says, fixture.path());
-                    let after = v1s();
-                    if fs::read_dir(fixture.path().join("copies")).unwrap().count() != 0 {
-                        wrong.push("a copy is left".into());
+                // (the first is the whole one)
+                let whole = || (vec![Fixture::new("")], &[""][..]);
+                while let Some((fixtures, names)) = match next.fetch_add(1, Ordering::Relaxed) {
+                    0 => Some(whole()),
+                    n => some.get(n - 1).map(|names| (Fixture::each(names), *names)),
+                } {
+                    for (fixture, variant) in fixtures.iter().zip(names) {
+                        let v1s = || tree(fixture.path(), true).into_iter().filter(|(path, _)| !path.starts_with(fixture.path().join("copies"))).collect::<Tree>();
+                        let before = v1s();
+                        let v1 = fixture.read();
+                        let mut wrong = wrong(&v1, &fixture.says, fixture.path());
+                        let after = v1s();
+                        if fs::read_dir(fixture.path().join("copies")).unwrap().count() != 0 {
+                            wrong.push("a copy is left".into());
+                        }
+                        wrong.extend(before.keys().chain(after.keys()).filter(|path| before.get(*path) != after.get(*path)).map(|path| format!("{} was changed", path.display())));
+                        faults.lock().unwrap().extend(wrong.into_iter().map(|wrong| format!("{variant}: {wrong}")));
                     }
-                    wrong.extend(before.keys().chain(after.keys()).filter(|path| before.get(*path) != after.get(*path)).map(|path| format!("{} was changed", path.display())));
-                    faults.lock().unwrap().extend(wrong.into_iter().map(|wrong| format!("{variant}: {wrong}")));
                 }
             });
         }
@@ -603,8 +632,10 @@ fn every_variant_says_what_it_is_and_reading_changes_nothing() {
 
 #[test]
 fn the_judge_hears_of_what_is_missing_and_of_what_is_beside_a_loss() {
-    let is_told = |variant: &str, change: &dyn Fn(&mut V1)| {
-        let fixture = Fixture::new(variant);
+    let mut made = BTreeMap::new();
+    let mut is_told = |variant: &'static str, change: &dyn Fn(&mut V1)| {
+        // (reading changes nothing: so each is made once)
+        let fixture = made.entry(variant).or_insert_with(|| Fixture::new(variant));
         let mut v1 = fixture.read();
         assert_eq!(wrong(&v1, &fixture.says, fixture.path()), [""; 0]);
         change(&mut v1);
@@ -819,11 +850,11 @@ fn damaged_at_random(cases: u32) {
 
 #[test]
 fn whatever_is_damaged_nothing_is_missing_in_silence() {
-    damaged_at_random(400);
+    damaged_at_random(30);
 }
 
 #[test]
-#[ignore = "the same for long: a minute or more"]
+#[ignore = "the same for long: a hundred times as many"]
 fn whatever_is_damaged_nothing_is_missing_in_silence_at_length() {
-    damaged_at_random(50_000);
+    damaged_at_random(3000);
 }

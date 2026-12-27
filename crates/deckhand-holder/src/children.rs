@@ -12,7 +12,7 @@ use deckhand_holder_wire::{ChildKey, Moment};
 
 use crate::Holder;
 use crate::child::Child;
-use crate::habits::{Bounds, HANG_UP_WAIT, READ_MAX};
+use crate::habits::{Bounds, READ_MAX};
 
 /// The same on every system the holder runs on.
 pub(crate) const HANG_UP: u8 = 1;
@@ -103,7 +103,7 @@ impl<Io: HolderIo> Holder<Io> {
         if self.children.iter().filter(|(_, c)| c.kind == kind).count() >= most {
             return Err(Fault(Code::NoRoom, "there are as many of that kind as a holder has"));
         }
-        self.children.insert(key, Child::new(launch, io.now()));
+        self.children.insert(key, Child::new(launch, io.now(), &self.bounds.waits));
         io.start(key, launch);
         if let Some(core) = &mut self.core {
             core.start_output(key, 0, 0);
@@ -133,7 +133,7 @@ impl<Io: HolderIo> Holder<Io> {
                 io.close(key);
                 io.signal(key, HANG_UP, Whom::Process);
                 // (one that has a time already has no more of it for that)
-                let until = io.now().after(HANG_UP_WAIT);
+                let until = io.now().after(self.bounds.waits.hang_up);
                 self.children.set_deadline(key, Some(ends.map_or(until, |at| at.min(until))));
             }
             Process::Running if signal == KILL => {

@@ -74,12 +74,21 @@ fn a_changed_bit_in_the_zip_is_refused() {
 /// is written and not what it says.
 #[test]
 fn a_changed_bit_in_the_sig_file_is_refused() {
+    changed_bits_are_refused(11);
+}
+#[test]
+#[ignore = "the same for long: each bit"]
+fn each_changed_bit_in_the_sig_file_is_refused() {
+    changed_bits_are_refused(1);
+}
+fn changed_bits_are_refused(one_in: usize) {
     let letters = ZIP_SIG.char_indices().skip(30).take(40).filter(|(_, c)| c.is_ascii_alphabetic());
     let mut harmless: Vec<_> = letters.map(|(at, _)| (at, 5)).collect(); // the CDHash in upper case
     harmless.push((166, 6)); // bits of the last digit that no byte uses
     harmless.push((169, 0)); // another space at the very end
     let mut taken = Vec::new();
-    for bit in 0..ZIP_SIG.len() * 8 {
+    harmless.retain(|(at, bit)| (at * 8 + bit) % one_in == 0);
+    for bit in (0..ZIP_SIG.len() * 8).step_by(one_in) {
         let mut sig = ZIP_SIG.as_bytes().to_vec();
         sig[bit / 8] ^= 1 << (bit % 8);
         let Ok(sig) = String::from_utf8(sig) else { continue };

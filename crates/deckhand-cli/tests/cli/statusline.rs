@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::rig::{Core, Desk, Running, TOKEN};
+use crate::rig::{Core, Desk, HURRY, Running, TOKEN};
 
 const INPUT: &str = r#"{"session_id":"s-123","transcript_path":"/secret/s-123.jsonl","cwd":"/secret","session_name":"SECRET","model":{"id":"opus"},"cost":{"total_cost_usd":1.25},"rate_limits":{"five_hour":{"used_percentage":42.5,"resets_at":1795003600},"seven_day":{"used_percentage":12,"resets_at":1795400000},"spend_limit":{"used_percentage":20,"resets_at":1796000000,"used_usd":10,"limit_usd":50}}}"#;
 
@@ -17,7 +17,7 @@ fn only_the_numbers_of_the_limits_go_to_the_core() {
     let mut core = agent();
     core.replies("agent.report", &json!({}));
     // (the first run of a program can take longer than a footer waits)
-    core.sent_by(Running::new(&mut core.desk.deckhand("statusline")));
+    core.sent_by(Running::new(&mut core.desk.deckhand("statusline")).feed(""));
     let mut facts = |input: &str| {
         let (mut sent, ran) = core.sent_by(Running::new(&mut core.desk.deckhand("statusline")).feed(input));
         assert_eq!((ran.code, &*ran.out, &*ran.err, sent.len()), (Some(0), "", "", 1));
@@ -66,10 +66,10 @@ fn without_an_answer_the_one_of_the_tabs_start_runs() {
     outside.token = None;
     for (desk, out) in [(&refuses.desk, "start"), (&never.desk, "start"), (&nobody, "start"), (&outside, "start"), (&has_none.desk, "")] {
         let began = Instant::now();
-        let ran = Running::new(desk.deckhand("statusline").env("DECKHAND_STATUSLINE_USER", "printf start")).feed(INPUT).ends();
+        let ran = Running::new(desk.deckhand("statusline").env("DECKHAND_STATUSLINE_USER", "printf start").env(HURRY, "4")).feed(INPUT).ends();
         assert_eq!((ran.code, &*ran.out, &*ran.err), (Some(0), out, ""));
-        assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
-        let ran = Running::new(&mut desk.deckhand("statusline")).feed(INPUT).ends();
+        assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+        let ran = Running::new(desk.deckhand("statusline").env(HURRY, "4")).feed(INPUT).ends();
         assert_eq!((ran.code, &*ran.out, &*ran.err), (Some(0), "", ""));
     }
 }

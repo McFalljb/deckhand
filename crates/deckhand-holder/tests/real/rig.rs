@@ -63,11 +63,20 @@ pub fn folder() -> tempfile::TempDir {
 
 impl Rig {
     pub fn new() -> Self {
-        Self::with(|_| {})
+        Self::waiting(&[])
+    }
+    /// So many milliseconds it waits for these (`deckhand_holder::Waits`), and for all else as long as the released one.
+    pub fn waiting(waits: &[(&str, u64)]) -> Self {
+        Self::begun(waits, |_| {})
     }
     /// `how`: what is different about its start.
     pub fn with(how: impl FnOnce(&mut Command)) -> Self {
+        Self::begun(&[], how)
+    }
+    pub fn begun(waits: &[(&str, u64)], how: impl FnOnce(&mut Command)) -> Self {
         let folder = folder();
+        let waits: std::collections::BTreeMap<_, _> = waits.iter().copied().collect();
+        std::fs::write(folder.path().join("data/holder-waits.json"), serde_json::to_vec(&waits).unwrap()).unwrap();
         let guard = Guard::of(folder.path());
         let programs = programs(folder.path());
         let mut command = Command::new(&programs.holder);

@@ -6,7 +6,7 @@ use deckhand_holder_wire::Moment;
 use deckhand_holder_wire::attach::Drain;
 use deckhand_holder_wire::frame::{Broken, Frame, Type, measure, measure_first};
 use deckhand_holder_wire::io::{Accept, HolderIo, LinkId, Read};
-use deckhand_holder_wire::limits::{DATA_MAX, HEADER_BYTES, HELLO_WAIT, SILENCE_MAX};
+use deckhand_holder_wire::limits::{DATA_MAX, HEADER_BYTES, HELLO_WAIT};
 use deckhand_holder_wire::message::{Code, Fault, ToCore, ToHolder};
 use deckhand_holder_wire::secret::wipe;
 use deckhand_os::framed::{Incoming, Unreadable};
@@ -56,10 +56,10 @@ impl Said {
     pub fn leave(&mut self, now: Moment) {
         self.phase = Phase::Leaving { until: now.after(LEAVE_WAIT) };
     }
-    pub fn deadline(&self) -> Moment {
+    pub fn deadline(&self, waits: &Waits) -> Moment {
         match self.phase {
             Phase::Unknown { until } | Phase::Leaving { until } => until,
-            Phase::Attached => self.heard.after(SILENCE_MAX),
+            Phase::Attached => self.heard.after(waits.silence),
         }
     }
 }
@@ -276,7 +276,7 @@ impl<Io: HolderIo> Holder<Io> {
         for _ in 0..=KNOCKS_PER_TURN / OTHER_LINKS_MAX {
             let all: Vec<_> = self.links.keys().copied().collect();
             all.into_iter().for_each(|id| self.hear_link(io, id));
-            let late: Vec<_> = self.links.iter().filter(|(_, l)| l.said.deadline() <= now).map(|(id, _)| *id).collect();
+            let late: Vec<_> = self.links.iter().filter(|(_, l)| l.said.deadline(&self.bounds.waits) <= now).map(|(id, _)| *id).collect();
             late.into_iter().for_each(|id| self.give_up(io, id, "nothing came for too long"));
             if !self.let_in(io) {
                 break;

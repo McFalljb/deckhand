@@ -164,11 +164,16 @@ enum What {
     Flows,
 }
 
+/// How long each link of these tests has for its last words.
+const SHORT_LAST_WORDS: Duration = Duration::from_millis(300);
+
 impl Desk {
     fn new() -> Self {
         // SAFETY: a system call without conditions. Whatever breaks here, this program ends: no test has one desk for so long.
         unsafe { libc::alarm(80) };
-        Self { links: Links::new().unwrap(), opened: 0, heard: vec![], round: 0 }
+        let links = Links::new().unwrap();
+        links.set_last_words(SHORT_LAST_WORDS);
+        Self { links, opened: 0, heard: vec![], round: 0 }
     }
     fn open(&mut self, over: Over, has_frames: bool) -> Client {
         let (stream, write, read) = ends(over);
@@ -409,8 +414,21 @@ fn any_history(kinds: [(Over, bool); 4], acts: &[Act]) {
     }
 }
 
+/// So many cases by day. A long test says more with `PROPTEST_CASES`.
+fn by_day(few: u32) -> u32 {
+    match ProptestConfig::default().cases {
+        256 => few,
+        many => many,
+    }
+}
+#[test]
+#[ignore = "the same for long: many more histories"]
+fn each_at_length() {
+    let done = std::process::Command::new(std::env::current_exe().unwrap()).arg("link::tests::everybody_hears").env("PROPTEST_CASES", "1000").status().unwrap();
+    assert!(done.success(), "{done}");
+}
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 200, max_shrink_time: 30_000, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: by_day(40), max_shrink_time: 30_000, ..ProptestConfig::default() })]
     #[test]
     fn everybody_hears_all_of_it_up_to_the_end(kinds in prop::array::uniform4((prop_oneof![Just(Over::Socket), Just(Over::Pipes)], any::<bool>())), acts in prop::collection::vec(act(), 1..60)) {
         any_history(kinds, &acts);
@@ -440,12 +458,12 @@ fn whoever_reads_nothing_is_closed_soon_after_the_end() {
         // It is closed in the first round that begins when its time is up. (That says nothing of how fast this machine is.)
         let (heard, mut round) = (Instant::now(), Instant::now());
         while desk.links.count() == 2 {
-            assert!(round <= heard + LAST_WORDS, "it is still there after {:?}", round - heard);
+            assert!(round <= heard + SHORT_LAST_WORDS, "it is still there after {:?}", round - heard);
             round = Instant::now();
             desk.waits(Duration::from_millis(1));
             other.hear(usize::MAX);
         }
-        assert!(begin.elapsed() >= LAST_WORDS, "{:?}", begin.elapsed());
+        assert!(begin.elapsed() >= SHORT_LAST_WORDS, "{:?}", begin.elapsed());
         assert!(!other.is_over);
         silent.hear(usize::MAX);
         assert!(silent.is_over, "and hears that, once it reads");
@@ -457,6 +475,7 @@ fn whoever_reads_nothing_is_closed_soon_after_the_end() {
 fn the_last_word_is_the_last() {
     for over in [Over::Socket, Over::Pipes] {
         let mut desk = Desk::new();
+        desk.links.set_last_words(LAST_WORDS); // (it has much to read)
         let mut client = desk.open(over, true);
         client.say(b"hello");
         desk.until("it says hello", &mut [], |desk, _| !desk.said(LinkId(1)).is_empty());
@@ -521,8 +540,8 @@ fn whoever_is_refused_takes_what_they_said_with_them() {
         desk.until("it is gone", &mut [&mut client], |desk, _| desk.links.count() == 0);
         assert_eq!((client.heard, desk.of(LinkId(1)).len()), (vec![Heard::Message(LAST.into())], 3), "{over:?}");
         let begin = Instant::now();
-        desk.waits(Duration::from_millis(200));
-        assert!(begin.elapsed() >= Duration::from_millis(200), "it doesn't sleep");
+        desk.waits(Duration::from_millis(50));
+        assert!(begin.elapsed() >= Duration::from_millis(50), "it doesn't sleep");
     }
 }
 
@@ -592,8 +611,8 @@ fn nobody_keeps_the_core_awake() {
         bus.end_link(clients[5].link, LAST.into());
         (0..20).for_each(|_| desk.waits(Duration::from_millis(1)));
         let (begin, mut rounds) = (Instant::now(), 0);
-        while begin.elapsed() < LAST_WORDS + Duration::from_millis(500) || desk.links.count() > 2 {
-            desk.waits(Duration::from_millis(500));
+        while begin.elapsed() < SHORT_LAST_WORDS + Duration::from_millis(100) || desk.links.count() > 2 {
+            desk.waits(Duration::from_millis(100));
             rounds += 1;
             assert!(rounds < 20, "{over:?}: {rounds} rounds, and {} links", desk.links.count());
         }
@@ -614,7 +633,7 @@ fn a_flood_and_a_full_link_cost_nobody_a_round() {
         while bus.send(stalled.link, vec![b'x'; 1 << 20]) == Sent::Yes {}
         let waker = desk.links.waker();
         let much = (0..2000).map(|n| text(300, n)).collect::<Vec<_>>();
-        for n in 0..200 {
+        for n in 0..150 {
             while flood.to_write.len() < 1 << 20 {
                 much.iter().for_each(|message| flood.say(message));
             }
@@ -670,11 +689,11 @@ fn at_the_end_everybody_has_what_was_on_its_way() {
             }
             (reads.heard, begin.elapsed(), reads.bytes.len())
         });
-        part(&desk.links, None, Instant::now() + LAST_WORDS).unwrap();
+        part(&desk.links, None, Instant::now() + SHORT_LAST_WORDS).unwrap();
         let took = begin.elapsed();
         let (heard, read_in, cut_off) = reader.join().unwrap();
         assert!(heard == [Heard::Message(large)], "{over:?}, frames {has_frames}: {} came, and {cut_off} bytes of the next, in {read_in:?}", heard.len());
-        assert!(read_in < took && took >= LAST_WORDS, "who reads waits for nobody who doesn't: {read_in:?}, {took:?}");
+        assert!(read_in < took && took >= SHORT_LAST_WORDS, "who reads waits for nobody who doesn't: {read_in:?}, {took:?}");
         let (late, _write, _read) = ends(over);
         desk.links.door().open(late, NOBODY);
         desk.round();

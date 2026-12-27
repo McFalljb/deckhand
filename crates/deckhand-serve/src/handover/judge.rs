@@ -34,12 +34,18 @@ pub struct Limits {
     pub works_most: Duration,
 }
 
+impl Limits {
+    fn looks_every(&self) -> Duration {
+        LOOKS_EVERY.min(self.asks_every)
+    }
+}
+
 pub const LIMITS: Limits = Limits { answers_within: Duration::from_secs(30), goes_on: Duration::from_secs(60), asks_every: Duration::from_secs(5), works_most: Duration::from_secs(120) };
 
-/// It looks at the clock this often, or whenever there is an answer.
+/// It looks at the clock this often, or whenever there is an answer. (It never asks less often than it looks.)
 const LOOKS_EVERY: Duration = Duration::from_secs(1);
-/// More than this between two looks, and none of it counts: then nobody ran here, the core neither.
-const LOOK_MOST: Duration = Duration::from_secs(2);
+/// More than so many times this between two looks, and none of it counts: then nobody ran here, the core neither.
+const LOOKS_MOST: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -67,7 +73,7 @@ impl Judge {
     }
     /// `None`: nobody knows yet. An answer counts even if it is found only at the look at which it would be too late.
     fn looks(&mut self, now: Moment, has_answered: bool) -> Option<Verdict> {
-        self.time += Some(now.since(self.looked)).filter(|step| *step <= LOOK_MOST).unwrap_or_default();
+        self.time += Some(now.since(self.looked)).filter(|step| *step <= LOOKS_MOST * self.limits.looks_every()).unwrap_or_default();
         self.looked = now;
         if has_answered {
             self.last = self.time;
@@ -83,7 +89,7 @@ impl Judge {
     fn asks(&mut self) -> bool {
         let is_time = self.time >= self.asks_at;
         if is_time {
-            self.asks_at = self.time + if self.first.is_some() { self.limits.asks_every } else { LOOKS_EVERY };
+            self.asks_at = self.time + if self.first.is_some() { self.limits.asks_every } else { self.limits.looks_every() };
         }
         is_time
     }
@@ -94,7 +100,7 @@ pub fn judge(socket: &Path, limits: Limits) -> Verdict {
     let now = || Moment(machine::awake());
     let mut judge = Judge::new(limits, now());
     let mut question = None;
-    let pause = LOOKS_EVERY.min(limits.asks_every);
+    let pause = limits.looks_every();
     loop {
         if question.is_none() && judge.asks() {
             question = Question::new(socket).ok();

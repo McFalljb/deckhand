@@ -20,7 +20,9 @@ use deckhand_protocol::id::StoreEpoch;
 use proptest::prelude::*;
 
 use super::*;
-use crate::link::ByteStream;
+use deckhand_holder_wire::limits::PING_EVERY;
+
+use crate::{launch::system::WAITS, link::ByteStream};
 use std::os::fd::OwnedFd;
 
 const NOBODY: ProcessId = ProcessId { pid: 1, started: 1 };
@@ -50,7 +52,7 @@ impl Desk {
             Ok(found?.map(|link| There { link: link.into(), who: NOBODY, child: None }))
         });
         let clients = Links::new().unwrap();
-        Self { link: Link::new(look, &clients, Some("/x/deckhand-core-serve".into())), clients, now: now(), finds, looked, waits: Duration::from_secs(20), heard: vec![] }
+        Self { link: Link::new(look, &clients, Some("/x/deckhand-core-serve".into()), WAITS), clients, now: now(), finds, looked, waits: Duration::from_secs(20), heard: vec![] }
     }
     /// In real time.
     fn first(&self, most: Duration, is_told_to_end: bool) -> First {
@@ -232,8 +234,21 @@ fn acts() -> impl Strategy<Value = Vec<Act>> {
     ];
     prop::collection::vec(act, 1..80)
 }
+/// So many cases by day. A long test says more with `PROPTEST_CASES`.
+fn by_day(few: u32) -> u32 {
+    match ProptestConfig::default().cases {
+        256 => few,
+        many => many,
+    }
+}
+#[test]
+#[ignore = "the same for long: many more histories"]
+fn each_at_length() {
+    let done = std::process::Command::new(std::env::current_exe().unwrap()).arg("holder::tests::nothing_passes").env("PROPTEST_CASES", "2000").status().unwrap();
+    assert!(done.success(), "{done}");
+}
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: by_day(40), ..ProptestConfig::default() })]
     /// Each holder hears a beginning of what was said to it, in that order, and begins with the last mark there was. In the end
     /// it has all.
     #[test]
@@ -658,7 +673,7 @@ fn nobody_who_answers_isnt_nobody() {
         other.says(&says);
         desk.rounds(&mut other);
         assert!(other.is_closed && desk.notes().contains(why) && desk.heard.is_empty());
-        assert!(desk.next_due().unwrap() >= FIRST_PAUSE);
+        assert!(desk.next_due().unwrap() >= WAITS.link);
     }
 }
 

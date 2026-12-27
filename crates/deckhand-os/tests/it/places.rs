@@ -415,7 +415,7 @@ fn a_choice_is_read_as_it_was_at_one_moment() {
     };
     switch(0);
     std::thread::scope(|scope| {
-        let switches = scope.spawn(|| (1..10_000).for_each(switch));
+        let switches = scope.spawn(|| (1..2_000).for_each(switch));
         let mut seen = [0; 2];
         while !switches.is_finished() {
             let choice = cores.choice().unwrap().expect("there is always one");

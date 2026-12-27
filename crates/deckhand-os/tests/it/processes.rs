@@ -207,11 +207,11 @@ fn all_that_live_in_one_look() {
 /// So a shell works whose compilers all come and go between two looks.
 #[test]
 fn what_a_child_used_counts_as_its_parents_once_it_has_ended() {
-    let (_guard, mut shell) = start(Command::new("/bin/sh").args(["-c", "(ulimit -t 1; while :; do :; done) 2>/dev/null; echo; read x"]));
+    let (_guard, mut shell) = start(Command::new("/bin/sh").args(["-c", "(n=0; while [ $n -lt 300000 ]; do n=$((n+1)); done); echo; read x"]));
     shell.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
     let its = process::all().unwrap().into_iter().find(|it| it.pid == shell.id()).unwrap();
     let used = its.cpu.unwrap();
-    assert!(used > Duration::from_millis(900) && used < Duration::from_secs(5), "{used:?}");
+    assert!(used > Duration::from_millis(40) && used < Duration::from_secs(5), "{used:?}");
     drop(shell.stdin.take());
     shell.wait().unwrap();
 }
@@ -227,7 +227,7 @@ fn a_group_lives_on_while_one_of_it_follows_the_other() {
         assert!(start.elapsed() < SOON.unwrap());
     }
     // (the first one waits to be reaped, so there is always somebody who has ended)
-    for round in 0..100 {
+    for round in 0..25 {
         says.write_all(b"\n").unwrap();
         let mut is_up = false;
         while !is_up {

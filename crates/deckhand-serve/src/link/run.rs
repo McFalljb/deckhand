@@ -15,17 +15,13 @@ use deckhand_os::{
 };
 use deckhand_protocol::text::{Secret, Sha256};
 
-use super::{LAST_WORDS, Links, token::Ours};
-use crate::{handover::GivesWay, holder, io::logs};
+use super::{Links, token::Ours};
+use crate::{handover::GivesWay, holder, io::logs, launch::system::WAITS};
 
 /// So many ends of jobs are told in one round.
 const JOBS_A_ROUND: usize = 32;
 /// So long what the session holder said is carried out in one round. What is left then is the first of the next.
 const HOLDER_A_ROUND: Duration = Duration::from_millis(4);
-/// So long the end of a core waits for the session holder in all. That can stand still for twice two seconds itself, while it
-/// starts a core and while it asks the system who a window is; and on macOS a goodbye counts for nothing that nobody has read
-/// when the process is gone.
-const GOODBYE: Duration = Duration::from_secs(5);
 
 /// What the loop looks at besides the links.
 pub struct Around {
@@ -128,7 +124,7 @@ pub fn part(links: &Links, holder: Option<&holder::Link>, until: Instant) -> Res
 /// The end of every core that ends as it should, also of one that never began. It began then, and once this is over nothing more
 /// is said to anybody. Whoever knows of a holder has said how it leaves ([`holder::Link::leave`]).
 fn leaves(links: &Links, holder: Option<&holder::Link>, began: Instant) -> Result<End, String> {
-    part(links, holder, began + GOODBYE).map_err(|e| format!("not everybody heard the end: {e}"))?;
+    part(links, holder, began + holder.map_or(WAITS.goodbye, holder::Link::goodbye)).map_err(|e| format!("not everybody heard the end: {e}"))?;
     let Some(holder) = holder else { return Ok(End::Over) };
     holder.notes().iter().for_each(|line| logs::say(line));
     if holder.is_reserved() {
@@ -173,20 +169,20 @@ impl From<String> for Instead {
     }
 }
 
-/// The lock that a core has for its whole life. `None`: there is another one.
-pub fn the_lock(data: &Path) -> Result<Option<File>, String> {
+/// The lock that a core has for its whole life. `None`: there is another one, and it didn't end in `other`.
+pub fn the_lock(data: &Path, other: Duration) -> Result<Option<File>, String> {
     Cores::of(data).make()?;
     if places::close_to_others(data)? {
         logs::say("others could enter Deckhand's own folder in the data folder. Now they can't any more");
     }
-    lock::be_the_one(&places::data_v2(data))
+    lock::take(&places::data_v2(data), Instant::now() + other)
 }
 
 /// A core's life, with [`the_lock`]. `core.sock` is there only while it answers, and with it the token that lets its window in.
 ///
 /// **How it ends:** nobody comes in any more · its last turn, which stores what is owed ([`Core::end`]) · everybody reads their
-/// last words and workers finish what they are in the middle of, both in the same [`LAST_WORDS`], and the session holder hears the
-/// goodbye, in [`GOODBYE`] · its lock goes, last of all, or this process becomes another version with it ([`GivesWay::ends`]). **So nothing
+/// last words and workers finish what they are in the middle of, both in the same [`LAST_WORDS`](super::LAST_WORDS), and the session holder hears the
+/// goodbye, in its own time ([`Waits::goodbye`](crate::launch::system::Waits)) · its lock goes, last of all, or this process becomes another version with it ([`GivesWay::ends`]). **So nothing
 /// of a core outlives its lock:** whoever has it knows that nobody else says anything as the core. Whoever goes on an error says no
 /// goodbye: that is a crash, and the holder starts the next one.
 pub fn serve(run: &Path, lock: File, make: impl FnOnce(&Links) -> Result<Parts, Instead>) -> Result<End, String> {
@@ -231,7 +227,7 @@ pub fn serve(run: &Path, lock: File, make: impl FnOnce(&Links) -> Result<Parts, 
     let began = Instant::now();
     last(Duration::ZERO);
     let ended = leaves(&links, holder.as_ref().filter(|_| lived.is_ok()), began);
-    let is_through = last(LAST_WORDS.saturating_sub(began.elapsed()));
+    let is_through = last(links.last_words().saturating_sub(began.elapsed()));
     let gone = around.gives_way.filter(|_| lived.is_ok()).map_or(Ok(()), |way| way.ends(&lock, is_through));
     if !is_through {
         std::mem::forget(lock); // (somebody still writes, so it goes with this process)

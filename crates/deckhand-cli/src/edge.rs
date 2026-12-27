@@ -11,7 +11,7 @@ use std::{
     io::{self, ErrorKind, Read, Write},
     os::fd::{AsFd, BorrowedFd},
     path::{Path, PathBuf},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine as _, prelude::BASE64_STANDARD};
@@ -98,6 +98,11 @@ fn cleaned(text: &str) -> String {
 /// Of this program, if it was given one that is text.
 pub fn token() -> Option<String> {
     env::var_os(deckhand_client::TOKEN).and_then(|token| token.into_string().ok()).filter(|token| !token.is_empty())
+}
+/// How long something here is waited for: so long, or in a build with assertions so many times less as a test says.
+pub fn patience(released: Duration) -> Duration {
+    let hurry = if cfg!(debug_assertions) { env::var("DECKHAND_TEST_HURRY").ok().and_then(|times| times.parse().ok()) } else { None };
+    released / hurry.unwrap_or(1)
 }
 /// Whether Deckhand started this, or something above it: it says to both who they are and where it is.
 pub fn is_in_deckhand() -> bool {

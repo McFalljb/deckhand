@@ -52,6 +52,7 @@ const REPORTS: Duration = Duration::from_secs(4);
 const TELLS: Duration = Duration::from_secs(8);
 /// So long before that the core gets no more time: the harness is still to be told.
 const ENDS: Duration = Duration::from_millis(400);
+const _: () = assert!(REPORTS.as_secs() < 5 && TELLS.as_secs() < 10);
 
 struct Hook {
     word: &'static str,
@@ -125,11 +126,12 @@ pub fn run(typed: &[String]) -> u8 {
     // (before all else: of two hooks the core goes by the one that began later)
     let (began, start) = (machine::awake(), Instant::now());
     let hook = typed.first().and_then(|word| HOOKS.iter().find(|hook| hook.word == word));
-    let until = start + hook.map_or(REPORTS, |hook| hook.most);
+    let until = start + edge::patience(hook.map_or(REPORTS, |hook| hook.most));
+    let answers_by = until - edge::patience(ENDS);
     answers_a_panic(hook.map_or("", |hook| hook.answer));
-    let input = edge::input_until(until - ENDS);
+    let input = edge::input_until(answers_by);
     if let Some(hook) = hook {
-        let told = input.filter(|_| hook.is_in_deckhand()).and_then(|input| hook.asks(&input, began, until - ENDS));
+        let told = input.filter(|_| hook.is_in_deckhand()).and_then(|input| hook.asks(&input, began, answers_by));
         let text = told.as_ref().map_or(hook.answer, |told| &told.text);
         if says(text, until)
             && let Some(told) = told
@@ -188,5 +190,5 @@ fn uses(skill: SkillId, until: Instant) -> Option<Told> {
 }
 
 fn connect(until: Instant) -> Option<Client> {
-    ask::connect(until.min(Instant::now() + HELLO)).ok()
+    ask::connect(until.min(Instant::now() + edge::patience(HELLO))).ok()
 }

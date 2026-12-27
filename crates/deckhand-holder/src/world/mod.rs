@@ -39,6 +39,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use deckhand_holder::Waits;
 use deckhand_holder_wire::io::{Accept, Children, Clock, Exit, LinkId, Links as LinksIo, Machine, Read, Readiness, Source, Started, Upgraded, Write};
 use deckhand_holder_wire::launch::{Launch, Size};
 use deckhand_holder_wire::limits::CHECK_WAIT;
@@ -57,6 +58,13 @@ use log::Log;
 
 fn folder(run_dir: &str) -> PathBuf {
     places::run_v2(Path::new(run_dir))
+}
+
+/// How long the holder of this data folder waits, for what. **Only a program with its assertions looks there for others,** and only a
+/// test puts any there: `{"idle": 200}`, in milliseconds.
+fn waits(data_dir: &str) -> Waits {
+    let given = if cfg!(debug_assertions) { std::fs::read(Path::new(data_dir).join("holder-waits.json")).ok() } else { None };
+    given.map_or_else(Waits::default, |given| Waits::default().but(&serde_json::from_slice(&given).expect("a test wrote it")))
 }
 
 pub(crate) struct World {

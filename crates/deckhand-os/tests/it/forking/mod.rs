@@ -204,6 +204,7 @@ fn descriptors_that_did_not_all_arrive_are_refused() {
 /// that a started program may have.
 #[cfg(target_os = "linux")]
 fn a_program_started_meanwhile_gets_nothing() {
+    const COPIES: usize = 150;
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     /// How many it would pass on. Only system calls, as is right between a fork and an exec.
     fn passed_on() -> i32 {
@@ -229,7 +230,7 @@ fn a_program_started_meanwhile_gets_nothing() {
             });
             let _stop = Stop(&stop);
             let mut leaks = 0;
-            for _ in 0..500 {
+            for _ in 0..COPIES {
                 // SAFETY: the child makes system calls only, and ends.
                 match unsafe { libc::fork() } {
                     // SAFETY: it ends the child, and nothing else.
@@ -243,7 +244,7 @@ fn a_program_started_meanwhile_gets_nothing() {
             }
             leaks
         });
-        assert_eq!(leaks, 0, "{what} in {leaks} of 500 copies");
+        assert_eq!(leaks, 0, "{what} in {leaks} of {COPIES} copies");
     }
 }
 

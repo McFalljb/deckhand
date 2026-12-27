@@ -31,8 +31,16 @@ fn looser(level: Level) -> Option<Level> {
 /// One step at a time, wherever one begins: so it holds for any two.
 #[test]
 fn a_stricter_dial_or_confirmation_never_allows_more() {
+    stricter_never_allows_more(5);
+}
+#[test]
+#[ignore = "the same for long: with each of the settings"]
+fn a_stricter_dial_or_confirmation_never_allows_more_at_length() {
+    stricter_never_allows_more(1);
+}
+fn stricter_never_allows_more(one_in: usize) {
     let mut more = 0;
-    for stricter in all() {
+    for stricter in all().into_iter().step_by(one_in) {
         let dials: [fn(&mut Settings) -> &mut Level; 4] = [|it| &mut it.level, |it| &mut it.mods, |it| &mut it.atlas_memory, |it| &mut it.atlas_skills];
         let mut next: Vec<Settings> = vec![];
         for dial in dials {
@@ -55,14 +63,22 @@ fn a_stricter_dial_or_confirmation_never_allows_more() {
             more += usize::from(one != other);
         }
     }
-    assert!(more > 1000, "{more}");
+    assert!(more * one_in > 1000, "{more}");
 }
 
 /// Each confirmation decides about what it is called by, for whom it was set, and about nothing else.
 #[test]
 fn a_confirmation_decides_only_about_its_own() {
+    decides_only_about_its_own(5);
+}
+#[test]
+#[ignore = "the same for long: with each of the settings"]
+fn a_confirmation_decides_only_about_its_own_at_length() {
+    decides_only_about_its_own(1);
+}
+fn decides_only_about_its_own(one_in: usize) {
     let mut seen = BTreeSet::new();
-    for before in all() {
+    for before in all().into_iter().step_by(one_in) {
         for (who, class) in Who::ALL.iter().flat_map(|who| Class::ALL.iter().map(move |class| (*who, *class))) {
             for mode in Mode::ALL {
                 let mut after = before.clone();

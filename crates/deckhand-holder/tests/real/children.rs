@@ -165,7 +165,7 @@ fn a_start_that_fails_says_where_and_leaves_nothing() {
 
 /// A service's log that is a named pipe: opening it waits for somebody who reads, as a dead network makes any file wait.
 fn a_start_that_hangs_costs_only_that_child() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::waiting(&[("start", 1200)]);
     let mut core = Core::new(&mut rig);
     for n in [8, 9] {
         core.start(&mut rig, n, agent(Role::Stdio, &["echo"]));
@@ -184,12 +184,12 @@ fn a_start_that_hangs_costs_only_that_child() {
         core.input(9, b"x\n");
         core.until_text(9, &format!("{n} x\n"));
     }
-    assert!(start.elapsed() < Duration::from_secs(2), "the others don't wait: {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_millis(1100), "the others don't wait: {:?}", start.elapsed());
     assert_eq!((core.kids[&1].process(), core.kids[&2].process()), (Process::Starting, Process::Starting));
     // they hold nobody else's pipes open: this one ends when its input does
     core.close_input(8);
     assert_eq!(core.until_exit(8), (Some(0), None));
-    assert!(start.elapsed() < Duration::from_secs(5), "only when the others were gone: {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_millis(1200), "only when the others were gone: {:?}", start.elapsed());
     // nothing is replaced meanwhile
     let (code, _) = core.upgrade(&rig.programs.holder).expect("refused");
     assert_eq!(code, deckhand_holder_wire::message::Code::Busy);
@@ -199,7 +199,7 @@ fn a_start_that_hangs_costs_only_that_child() {
     rig.guard(core.kids[&1].pid());
     core.until("the other is given up", |core| core.kids[&2].process() != Process::Starting);
     assert!(matches!(core.kids[&2].process(), Process::Failed { step: Step::Time, .. }), "{:?}", core.kids[&2].process());
-    assert!((9..15).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
+    assert!((1200..6000).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
     let left = [core.kids[&9].pid(), core.kids[&1].pid()];
     rig.wait_until("nothing is left of it", |rig| rig.children().iter().all(|c| left.contains(c)));
 }

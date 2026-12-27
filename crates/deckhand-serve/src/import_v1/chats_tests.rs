@@ -56,7 +56,21 @@ impl Line {
     }
 }
 
+/// So many cases by day. A long test says more with `PROPTEST_CASES`.
+fn by_day(few: u32) -> u32 {
+    match ProptestConfig::default().cases {
+        256 => few,
+        many => many,
+    }
+}
+#[test]
+#[ignore = "the same for long: many more chats"]
+fn each_at_length() {
+    let done = std::process::Command::new(std::env::current_exe().unwrap()).arg("import_v1::chats_tests::a_turn").env("PROPTEST_CASES", "2000").status().unwrap();
+    assert!(done.success(), "{done}");
+}
 proptest! {
+    #![proptest_config(ProptestConfig { cases: by_day(50), ..ProptestConfig::default() })]
     /// v1's turn `n` is the `n`th that it read, and has the number now that it has among all that was said.
     #[test]
     fn a_turn_is_the_one_that_v1_meant(

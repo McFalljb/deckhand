@@ -1,10 +1,12 @@
 //! The holder's own limits and times, each with what happens at it. What both ends of a link must agree on is in
 //! `deckhand_holder_wire::limits`.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use deckhand_holder_wire::Versions;
-use deckhand_holder_wire::limits::{ERRORS_HELD_MAX, INPUT_HELD_MAX, OUTPUT_HELD_MAX, WIRE};
+use deckhand_holder_wire::limits::{DRY_RUN_WAIT, ERRORS_HELD_MAX, HANDOFF_WAIT, INPUT_HELD_MAX, OUTPUT_HELD_MAX, SILENCE_MAX, WIRE};
+use deckhand_os::lock::OTHER_ENDS;
 
 /// What a holder can be given smaller, or a version of its own: a simulator reaches a full buffer in a few steps then,
 /// and has holders of different ages. A real one has the [`Default`].
@@ -18,11 +20,82 @@ pub struct Bounds {
     /// Bytes that wait to be written to a link. From here on it gets no more of its children's news, and what it says is
     /// not read. One piece of a child's streams and one answer may still go over it, and so may the list of the children.
     pub queue: usize,
+    pub waits: Waits,
 }
 
 impl Default for Bounds {
     fn default() -> Self {
-        Self { wire: WIRE, output: OUTPUT_HELD_MAX, errors: ERRORS_HELD_MAX, input: INPUT_HELD_MAX, queue: 256 << 10 }
+        Self { wire: WIRE, output: OUTPUT_HELD_MAX, errors: ERRORS_HELD_MAX, input: INPUT_HELD_MAX, queue: 256 << 10, waits: Waits::default() }
+    }
+}
+
+/// How long it waits, for what. A test that runs the real program has less time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waits {
+    /// A program that doesn't run by then is killed, and its start has failed.
+    pub start: Duration,
+    /// A released terminal that still runs so long after it was hung up is killed.
+    pub hang_up: Duration,
+    /// Nobody is connected, nothing is kept and no core is awaited for so long: the holder ends.
+    pub idle: Duration,
+    /// When everything is to end: how long the children have to end by themselves. Then they are killed. This and the next one
+    /// count from when each begins, so a holder that is turned late ends that much later.
+    pub end: Duration,
+    /// And how long it then waits for the system to say that they are gone. One that is stuck in the system is left.
+    pub reap: Duration,
+    /// After the first failure of a core the next one is started so much later. After each further one it is twice as long.
+    pub again: Duration,
+    /// A core that was started, or a successor that was named, has failed if it isn't attached by then.
+    pub core: Duration,
+    /// An attached core that says nothing for so long is dropped, as if it had died.
+    pub silence: Duration,
+    /// To check the program that is to take this one's place, and to try it, both together.
+    pub dry_run: Duration,
+    /// For each step in which one program hands everything to the next one.
+    pub handoff: Duration,
+    /// At its beginning, for the lock of another one that may just be ending.
+    pub other: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        let seconds = Duration::from_secs;
+        Self {
+            start: seconds(10),
+            hang_up: seconds(5),
+            idle: seconds(10),
+            end: seconds(1),
+            reap: seconds(1),
+            again: seconds(1),
+            core: seconds(20),
+            silence: SILENCE_MAX,
+            dry_run: DRY_RUN_WAIT,
+            handoff: HANDOFF_WAIT,
+            other: OTHER_ENDS,
+        }
+    }
+}
+impl Waits {
+    /// The same, but for those that have these names, in milliseconds.
+    pub fn but(mut self, others: &BTreeMap<String, u64>) -> Self {
+        for (name, ms) in others {
+            let wait = match name.as_str() {
+                "start" => &mut self.start,
+                "hang_up" => &mut self.hang_up,
+                "idle" => &mut self.idle,
+                "end" => &mut self.end,
+                "reap" => &mut self.reap,
+                "again" => &mut self.again,
+                "core" => &mut self.core,
+                "silence" => &mut self.silence,
+                "dry_run" => &mut self.dry_run,
+                "other" => &mut self.other,
+                "handoff" => &mut self.handoff,
+                _ => panic!("nothing is waited for by the name {name}"),
+            };
+            *wait = Duration::from_millis(*ms);
+        }
+        self
     }
 }
 
@@ -52,26 +125,10 @@ pub(crate) const WRITE_MAX: usize = 64 << 10;
 pub(crate) const TURN_MAX: usize = 16 << 10;
 /// Memory a stream keeps for its next bytes when it is empty.
 pub(crate) const KEPT_EMPTY: usize = 64 << 10;
-/// A program that doesn't run by then is killed, and its start has failed.
-pub(crate) const START_WAIT: Duration = Duration::from_secs(10);
-/// A released terminal that still runs so long after it was hung up is killed.
-pub(crate) const HANG_UP_WAIT: Duration = Duration::from_secs(5);
-
-// ---- the end
-
-/// Nobody is connected, nothing is kept and no core is awaited for so long: the holder ends.
-pub(crate) const IDLE_WAIT: Duration = Duration::from_secs(10);
-/// When everything is to end: how long the children have to end by themselves. Then they are killed. This and the next one
-/// count from when each begins, so a holder that is turned late ends that much later.
-pub(crate) const END_WAIT: Duration = Duration::from_secs(1);
-/// And how long it then waits for the system to say that they are gone. One that is stuck in the system is left.
-pub(crate) const REAP_WAIT: Duration = Duration::from_secs(1);
 
 // ---- the watch over the core
 
 /// A core that stayed attached so long is well, and the count of failures starts over.
 pub(crate) const HEALTHY: Duration = Duration::from_secs(60);
-/// A core that was started, or a successor that was named, has failed if it isn't attached by then.
-pub(crate) const CORE_WAIT: Duration = Duration::from_secs(20);
-/// So many failures in a row, and no more are started. The waits before the others are 1, 2, 4, 8 and 16 seconds.
+/// So many failures in a row, and no more are started. The waits before the others are 1, 2, 4, 8 and 16 seconds ([`Waits::again`]).
 pub(crate) const FAILURES_MAX: u32 = 6;

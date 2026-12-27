@@ -93,19 +93,15 @@ fn what_nobody_knows_is_said() {
     assert!(ran.code == Some(1) && ran.err.contains("nobody can tell whether it was done") && ran.err.contains("It may have been done in part. Look before trying again."), "{ran:?}");
 }
 
-/// A command is waited for as long as it says itself, and a little longer.
+/// (How long a command is waited for that says its own time, `deckhand-protocol` has tests of.)
 #[test]
 fn what_takes_too_long_is_stopped() {
     let mut core = Core::new();
     core.plans("app.call", json!({ "how": "later" }));
-    let ran = core.desk.run("app call tab_9 game.pause --timeout-ms 100");
+    let ran = core.desk.run("app call tab_9 game.pause --wait-ms 400");
     assert!(ran.code == Some(1) && ran.err.contains("in time: it was stopped") && ran.err.contains("Look before trying again"), "{ran:?}");
     let asked = core.asked();
     assert_eq!(asked.iter().map(|it| it["type"].as_str().unwrap()).collect::<Vec<_>>(), ["app.call", "request.cancel"]);
-    // Or as long as whoever asks says.
-    core.plans("tab.close", json!({ "how": "later" }));
-    let ran = core.desk.run("tab close tab_7 --wait-ms 100");
-    assert!(ran.code == Some(1) && ran.err.contains("in time: it was stopped"), "{ran:?}");
 }
 
 #[test]
@@ -123,7 +119,7 @@ fn a_question_to_the_user_is_waited_for() {
     }
     // Nobody answers within the command's own time. It is still asked, and there is a way to look.
     core.does(json!({ "do": "ask_first", "command": "app.call", "words": "x" }));
-    let ran = core.desk.run("app call tab_9 game.pause --timeout-ms 100");
+    let ran = core.desk.run("app call tab_9 game.pause --wait-ms 400");
     assert!(
         ran.code == Some(1)
             && ran.err.contains("No answer came. The user was asked first, and may have agreed already")
@@ -174,7 +170,7 @@ fn the_token_is_never_printed() {
     core.replies("browser.read", &json!({ "mode": "text", "url": "u", "title": says, "text": format!("a\n{says}"), "chars": 1, "truncated": false, "frames": 1 }));
     core.does(json!({ "do": "ask_first", "command": "app.call", "words": says }));
     core.plans("help", refused("internal", &says));
-    let lines = ["tab close tab_7", "browser read tab_7", "app call tab_9 x --timeout-ms 1"];
+    let lines = ["tab close tab_7", "browser read tab_7", "app call tab_9 x --wait-ms 400"];
     for line in lines.iter().flat_map(|line| [line.to_string(), format!("{line} --json")]) {
         let Ran { out, err, .. } = core.desk.run(&line);
         assert!(!out.contains(TOKEN) && !err.contains(TOKEN), "{line}: {out}\n{err}");
@@ -240,7 +236,7 @@ fn a_request_can_outlive_an_approval_that_already_happened() {
     let mut core = Core::new();
     core.plans("app.call", json!({"how":"later","did":true}));
     core.does(json!({"do":"ask_first","command":"app.call","words":"Continue?"}));
-    let runs = Running::new(&mut core.desk.deckhand("app call tab_9 game.pause --timeout-ms 100"));
+    let runs = Running::new(&mut core.desk.deckhand("app call tab_9 game.pause --wait-ms 700"));
     let ask = core.question();
     core.does(json!({"do":"decide","ask":ask,"yes":true}));
     core.next("runs");
@@ -344,7 +340,7 @@ fn a_late_refusal_does_not_repeat_what_was_typed() {
     core.does(json!({
         "do":"ask_first","command":"browser.type","words":"Type violet7?"
     }));
-    let ran = core.desk.run("browser type tab_7 violet7 --wait-ms 1000");
+    let ran = core.desk.run("browser type tab_7 violet7 --wait-ms 400");
     assert_eq!(ran.code, Some(1), "{ran:?}");
     assert!(!ran.err.contains("violet7"), "{ran:?}");
     assert!(ran.err.contains("may have agreed already"), "{ran:?}");

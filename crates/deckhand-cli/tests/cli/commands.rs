@@ -13,12 +13,21 @@ use crate::rig::{Core, Desk, Running, TOKEN};
 /// The example of each command goes as that command to the engine. So there is one spelling of it, from the help to the core.
 #[test]
 fn each_example_reaches_the_core() {
+    examples_reach_the_core(4);
+}
+#[test]
+#[ignore = "the same for long: each of them"]
+fn each_example_reaches_the_core_at_length() {
+    examples_reach_the_core(1);
+}
+/// `one_in`: of so many commands one.
+fn examples_reach_the_core(one_in: usize) {
     let mut core = Core::of(json!({ "kind": "agent", "agent": "agt_1", "level": "free", "token": TOKEN }));
     let work = core.desk.work();
     fs::create_dir(work.join("word-count")).unwrap();
     fs::write(work.join("word-count/plugin.toml"), "name = \"Words\"\n").unwrap();
     let mut asked = 0;
-    for named in Named::all() {
+    for named in Named::all().step_by(one_in) {
         let Named::Command(command) = named else { continue };
         // (it is answered without the core)
         if command == CommandName::Help {
@@ -39,7 +48,7 @@ fn each_example_reaches_the_core() {
         assert!(ran.code != Some(2) && !ran.err.contains("(user_only)"), "{line}: {ran:?}");
         asked += 1;
     }
-    assert!(asked > 200, "{asked}");
+    assert!(asked * one_in > 200, "{asked}");
 }
 
 #[test]

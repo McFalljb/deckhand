@@ -84,6 +84,8 @@ pub struct Index {
     at: Option<(PathBuf, Duration)>,
     /// It couldn't be made anew, so there is none: [`Index::is_lost`].
     is_lost: bool,
+    /// If more pieces go than this, and more than stay, it is faster to begin with a new file.
+    many: i64,
 }
 impl Index {
     /// `memory.db` and `memory-index.db` in this folder. They are made if they aren't there, and an index that is damaged or another
@@ -95,12 +97,17 @@ impl Index {
         let store = super::open(&folder.join("memory.db"), &STORE, Lasts::Crash, wait)?;
         Ok(Self { at: Some((folder.into(), wait)), ..Self::of(store, open_index(folder, wait)?) })
     }
+    /// For tests: so many pieces are many already.
+    #[must_use]
+    pub fn with_many(self, many: i64) -> Self {
+        Self { many, ..self }
+    }
     /// Both in memory only: for tests, which have the real one so.
     pub fn in_memory() -> Self {
         Self::of(super::open_in_memory(&STORE).expect("tables of ours"), index_in_memory().expect("tables of ours"))
     }
     fn of(store: Connection, index: Connection) -> Self {
-        Self { store, index, at: None, is_lost: false }
+        Self { store, index, at: None, is_lost: false, many: chats::MANY }
     }
     /// The index is empty then, and is built anew. Whose each chat is stays: that is in the store. The old file is gone with all that
     /// stood in it, and its log too, before there is a new one: also if the core is killed in between, as what is left of it goes first

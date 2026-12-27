@@ -26,7 +26,7 @@ use deckhand_holder_wire::{
     Moment,
     attach::{AttachError, Attached, Attaching},
     frame::{Broken, Frame, measure},
-    limits::{DATA_MAX, HEADER_BYTES, PING_EVERY, SILENCE_MAX, WIRE},
+    limits::{DATA_MAX, HEADER_BYTES, SILENCE_MAX, WIRE},
     message::{Code, Leave, Supervise, ToCore, ToHolder},
 };
 use deckhand_os::{
@@ -38,7 +38,7 @@ use deckhand_os::{
 };
 use rustix::process::Pid;
 
-use crate::{io::HolderLink, link::Links};
+use crate::{io::HolderLink, launch::system::Waits, link::Links};
 pub(crate) use look::beside;
 use look::{Looked, Looking};
 pub use look::{Looks, Not, There, looks};
@@ -56,9 +56,8 @@ const FRAMES_AT_ONCE: usize = 64;
 const ROOM: usize = 256 << 10;
 /// More than this waits only if the holder reads nothing and the core doesn't care. Then the link is of no use.
 const WAITS_MOST: usize = 64 << 20;
-/// After a link has ended, the next one is looked for at once. If that doesn't last either, after a second, then two, and so on,
+/// After a link has ended, the next one is looked for at once. If that doesn't last either, after a second ([`Waits::link`]), then two, and so on,
 /// up to the most.
-const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const PAUSE_MOST: Duration = Duration::from_secs(30);
 
 /// How the first look for a holder went.
@@ -101,6 +100,7 @@ struct All {
     state: State,
     /// How long after the next loss a link is looked for again.
     pause: Duration,
+    waits: Waits,
     /// The core knows of this link, so what it says is for this holder.
     is_told: bool,
     /// The core was told that there is no room, and waits for some.
@@ -166,7 +166,7 @@ fn now() -> Moment {
 
 impl Link {
     /// Nobody is looked for before the first [`Self::wait`]. `program`: the core, as the holder can start it again.
-    pub fn new(looks: Looks, clients: &Links, program: Option<String>) -> Self {
+    pub fn new(looks: Looks, clients: &Links, program: Option<String>, waits: Waits) -> Self {
         Self(Rc::new(RefCell::new(All {
             clock: now,
             looks,
@@ -181,6 +181,7 @@ impl Link {
             leaves: None,
             state: State::Apart { until: Moment(0) },
             pause: Duration::ZERO,
+            waits,
             is_told: false,
             wants_room: false,
             looked: Moment(0),
@@ -327,6 +328,10 @@ impl Link {
         let all = self.0.borrow();
         matches!(all.state, State::Over { .. }) || matches!((&all.leaves, &all.state), (Some((None, _)), State::Attached(_)) if all.is_watched)
     }
+    /// So long the end of a core waits for the goodbye in all.
+    pub fn goodbye(&self) -> Duration {
+        self.0.borrow().waits.goodbye
+    }
     /// The holder keeps the place for another core, so this one has to go.
     pub fn is_reserved(&self) -> bool {
         matches!(self.0.borrow().state, State::Over { reserved: true })
@@ -430,7 +435,7 @@ impl All {
     fn go_on(&mut self, now: Moment) {
         match &mut self.state {
             State::Apart { until } if *until <= now => self.look(now),
-            State::Attached(it) if it.asked.after(PING_EVERY) <= now => {
+            State::Attached(it) if it.asked.after(self.waits.ping) <= now => {
                 (it.asked, it.asks) = (now, it.asks + 1);
                 let ask = it.asks;
                 self.put(&ToHolder::Ping { ask });
@@ -446,7 +451,7 @@ impl All {
             State::Greeting { .. } | State::Attached(_) if self.is_deaf => Some(now),
             State::Apart { until } => Some(*until),
             State::Greeting { it, .. } => Some(it.deadline()),
-            State::Attached(it) => Some(it.asked.after(PING_EVERY).min(it.heard.after(SILENCE_MAX))),
+            State::Attached(it) => Some(it.asked.after(self.waits.ping).min(it.heard.after(SILENCE_MAX))),
             State::Looking { named_at, .. } => *named_at,
             State::Over { .. } => None,
         }
@@ -593,8 +598,8 @@ impl All {
         if matches!(&self.state, State::Attached(it) if it.since.after(PAUSE_MOST) <= now) {
             self.pause = Duration::ZERO;
         }
-        let pause = self.pause.max(pause.unwrap_or(FIRST_PAUSE));
-        self.pause = (pause * 2).clamp(FIRST_PAUSE, PAUSE_MOST);
+        let pause = self.pause.max(pause.unwrap_or(self.waits.link));
+        self.pause = (pause * 2).clamp(self.waits.link, PAUSE_MOST);
         self.state = State::Apart { until: now.after(pause) };
         (self.wants_room, self.is_ready, self.is_deaf) = (false, false, false);
         if mem::take(&mut self.is_told) {

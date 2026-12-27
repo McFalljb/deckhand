@@ -39,12 +39,12 @@ use crate::child::Child;
 use crate::children::Children;
 use crate::core::Core;
 use crate::end::Life;
-use crate::habits::{CORE_WAIT, READ_MAX};
+use crate::habits::READ_MAX;
 use crate::link::{Door, Link, Phase};
 use crate::watch::Watch;
 
 pub use crate::end::Over;
-pub use crate::habits::Bounds;
+pub use crate::habits::{Bounds, Waits};
 
 /// Rises with every change of the holder's code. An upgrade never goes to a lower one.
 pub const REVISION: u32 = 2;
@@ -130,7 +130,7 @@ impl<Io: HolderIo> Holder<Io> {
     }
 
     fn with(state: State, after: After, upgrade_failed: Option<String>, pid: i32, bounds: Bounds, now: Moment) -> Self {
-        let Bounds { wire: _, output, errors, input, queue } = bounds;
+        let Bounds { wire: _, output, errors, input, queue, waits } = bounds;
         assert!(output.min(errors).min(input).min(queue) > 0, "a holder has room for at least one byte of everything");
         let State { instance, mark, keeps_sessions, run_dir, data_dir, socket, successor, watch, children } = state;
         let adopts = upgrade_failed.is_some();
@@ -147,9 +147,9 @@ impl<Io: HolderIo> Holder<Io> {
             links: BTreeMap::new(),
             core: None,
             successor,
-            expected: (after == After::Upgrade).then(|| now.after(CORE_WAIT)),
-            watch: if adopts { Watch::off() } else { Watch::new(watch) },
-            children: Children::new(children.into_iter().map(|c| Child::from_state(c, adopts, now))),
+            expected: (after == After::Upgrade).then(|| now.after(waits.core)),
+            watch: if adopts { Watch::off(waits) } else { Watch::new(watch, waits) },
+            children: Children::new(children.into_iter().map(|c| Child::from_state(c, adopts, now, &waits))),
             life: Life::On { idle: Some(now) },
             scratch: Scratch(vec![0; READ_MAX].into()),
         }
@@ -181,8 +181,8 @@ impl<Io: HolderIo> Holder<Io> {
     /// When it has to be turned at the latest, even if nothing is ready.
     pub fn next_deadline(&self) -> Option<Moment> {
         let core = self.core.as_ref().and_then(|c| c.upgrade.as_ref()).map(|u| u.until);
-        let links = self.links.values().map(|l| l.said.deadline()).min();
-        [self.children.next_deadline(), links, self.door.paused_until, self.awaited_until(), core, self.life.deadline()].into_iter().flatten().min()
+        let links = self.links.values().map(|l| l.said.deadline(&self.bounds.waits)).min();
+        [self.children.next_deadline(), links, self.door.paused_until, self.awaited_until(), core, self.life.deadline(&self.bounds.waits)].into_iter().flatten().min()
     }
 
     /// Does what can be done now, and never waits. What is ready is only a hint, and what is missing in it comes later.

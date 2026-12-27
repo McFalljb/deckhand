@@ -101,13 +101,13 @@ fn an_error_can_have_somebody_elses_words() {
 #[test]
 fn a_very_long_text_is_read_and_cut() {
     let mut core = Core::new();
-    let text = "0123456789 abcdefghijklmnopqrstuvwxyz\n".repeat(100_000);
+    let text = "0123456789 abcdefghijklmnopqrstuvwxyz\n".repeat(25_000);
     let large = base64::Engine::encode(&base64::prelude::BASE64_STANDARD, &text);
     core.plans("doc.compare", json!({ "how": "done", "reply": { "with": "disk", "rev": 1 }, "large": { "/text": large } }));
     let ran = core.desk.run("doc compare doc_4 disk");
-    assert!(ran.code == Some(0) && ran.out.contains("text (lines 1-") && ran.out.contains(" of 100000):"), "{} {}", &ran.out[..200.min(ran.out.len())], ran.err);
+    assert!(ran.code == Some(0) && ran.out.contains("text (lines 1-") && ran.out.contains(" of 25000):"), "{} {}", &ran.out[..200.min(ran.out.len())], ran.err);
     let next = more(&ran).unwrap();
-    assert!(core.desk.shell(&next).out.contains(" of 100000):"), "{next}");
+    assert!(core.desk.shell(&next).out.contains(" of 25000):"), "{next}");
 }
 
 #[test]

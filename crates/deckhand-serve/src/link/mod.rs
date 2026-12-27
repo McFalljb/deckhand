@@ -210,7 +210,7 @@ impl Link {
         self.until.is_none() && (self.is_dropped || self.comes != Comes::More && inbox.is_empty(id))
     }
     /// The event for the core, and why it ended, for the log. Nothing that it said counts any more.
-    fn ends(&mut self, id: LinkId, inbox: &mut Inbox) -> (Event, String) {
+    fn ends(&mut self, id: LinkId, inbox: &mut Inbox, last_words: Duration) -> (Event, String) {
         assert!(self.until.is_none(), "a link ends once");
         inbox.forget(id);
         let why = match &self.comes {
@@ -223,7 +223,7 @@ impl Link {
         };
         // (no view comes any more, and nothing waits for one)
         self.outbox.no_views();
-        self.until = Some(Instant::now() + LAST_WORDS);
+        self.until = Some(Instant::now() + last_words);
         (Event::Closed { link: id, by_them: !self.is_dropped && self.comes == Comes::HungUp }, why)
     }
     /// Whether it can be closed.
@@ -274,6 +274,8 @@ pub struct Links(Rc<RefCell<All>>);
 
 struct All {
     links: BTreeMap<LinkId, Link>,
+    /// [`LAST_WORDS`]. A test has less time.
+    last_words: Duration,
     /// What the last sleep has found, until it is taken in.
     ready: Vec<poll::Ready<Ready>>,
     last: u64,
@@ -313,6 +315,7 @@ impl Links {
         let this = process::born(me).map(|started| ProcessId { pid: me.as_raw_nonzero().get() as u32, started });
         Ok(Self(Rc::new(RefCell::new(All {
             links: BTreeMap::new(),
+            last_words: LAST_WORDS,
             ready: vec![],
             last: 0,
             inbox: Inbox::default(),
@@ -378,8 +381,15 @@ impl Links {
         let all = &mut *self.0.borrow_mut();
         all.is_over = true;
         for (id, link) in all.links.iter_mut().filter(|(_, link)| link.until.is_none()) {
-            link.ends(*id, &mut all.inbox);
+            link.ends(*id, &mut all.inbox, all.last_words);
         }
+    }
+    /// How long whoever is let go has for what was said last: two seconds, unless a test says less.
+    pub fn set_last_words(&self, most: Duration) {
+        self.0.borrow_mut().last_words = most;
+    }
+    pub(crate) fn last_words(&self) -> Duration {
+        self.0.borrow().last_words
     }
     /// After [`Self::part`], after each round: whether everybody was let go. Whoever reads nothing is, soon.
     fn have_parted(&self) -> bool {
@@ -499,7 +509,7 @@ impl All {
             }
         }
         let (id, link) = self.links.iter_mut().find(|(id, link)| link.is_over(**id, &self.inbox))?;
-        let (event, why) = link.ends(*id, &mut self.inbox);
+        let (event, why) = link.ends(*id, &mut self.inbox, self.last_words);
         if link.window.is_some() || matches!(link.comes, Comes::Broken(_)) {
             self.notes.push(format!("the link to {} ended: {why}", link.name));
         }

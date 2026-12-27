@@ -120,6 +120,18 @@ fn a_name_is_looked_for_only_in_whole_folders() {
 /// By itself, because it is told to, or because its time is up: also what ignores that, and holds its outputs.
 #[test]
 fn a_run_ends_with_all_that_it_started() {
+    // (at once, since each that ignores it is waited for)
+    std::thread::scope(|all| {
+        all.spawn(|| ends_with_all(None, false));
+        for deaf in ["", "trap '' TERM"] {
+            for is_stopped in [true, false] {
+                all.spawn(move || ends_with_all(Some(deaf), is_stopped));
+            }
+        }
+    });
+}
+/// `None`: it comes to its end by itself. Or it is told to, or its time is up.
+fn ends_with_all(deaf: Option<&str>, is_stopped: bool) {
     let place = Place::new();
     let alive = place.at("alive");
     // it writes a line for as long as it lives
@@ -133,22 +145,24 @@ fn a_run_ends_with_all_that_it_started() {
         fs::remove_file(&alive).unwrap();
         is_quiet
     };
-    assert_eq!(place.runs(&format!("{child}\n{wait}\necho done; exit 3")), (End::Code(3), "done\n".into()));
-    assert!(is_quiet());
-    for deaf in ["", "trap '' TERM"] {
-        let script = format!("{deaf}\n{child}\n{}", repeat(3000, "sleep 0.01"));
+    let Some(deaf) = deaf else {
+        assert_eq!(place.runs(&format!("{child}\n{wait}\necho done; exit 3")), (End::Code(3), "done\n".into()));
+        return assert!(is_quiet());
+    };
+    let script = format!("{deaf}\n{child}\n{}", repeat(3000, "sleep 0.01"));
+    if is_stopped {
         assert_eq!(system::run(&place.shell(&script, LONG), &Until(Some(alive.clone()))).unwrap().end, End::Stopped);
-        assert!(is_quiet(), "stopped: {deaf}");
-        // (longer, if it hadn't begun by then)
-        let mut within = Duration::from_millis(200);
-        while !alive.exists() {
-            let begun = Instant::now();
-            assert_eq!(system::run(&place.shell(&script, within), &GO).unwrap().end, End::TimeUp);
-            assert!(begun.elapsed() >= within);
-            within *= 2;
-        }
-        assert!(is_quiet(), "too late: {deaf}");
+        return assert!(is_quiet(), "stopped: {deaf}");
     }
+    // (longer, if it hadn't begun by then)
+    let mut within = Duration::from_millis(200);
+    while !alive.exists() {
+        let begun = Instant::now();
+        assert_eq!(system::run(&place.shell(&script, within), &GO).unwrap().end, End::TimeUp);
+        assert!(begun.elapsed() >= within);
+        within *= 2;
+    }
+    assert!(is_quiet(), "too late: {deaf}");
 }
 
 /// It has the time to tidy up, and is heard meanwhile: more than a pipe holds.

@@ -12,7 +12,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::rig::{Core, Desk, Ran, Running, TOKEN};
+use crate::rig::{Core, Desk, HURRY, Ran, Running, TOKEN};
 
 const UUID: &str = "01a1d0d6-5353-7ff3-9308-ff91070ad530";
 /// Each hook with words of which it reports something, and the least that its harness gives it, in seconds: `integrations/*/hooks`
@@ -162,12 +162,14 @@ fn a_hook_is_over_before_its_harness_loses_patience() {
     thread::spawn(move || takes.incoming().collect::<Vec<_>>());
     let never = agent();
     let hooks = hooks();
+    // (all at once take a machine that is busy a moment. By how much each is over in time, the constants say)
+    const SLOW: Duration = Duration::from_millis(700);
     thread::scope(|all| {
         for (word, input, least) in &hooks {
             for (desk, ends) in [(&mute, true), (&never.desk, true), (&never.desk, false)] {
                 all.spawn(move || {
                     let began = Instant::now();
-                    let mut runs = hook(desk, word).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+                    let mut runs = hook(desk, word).env(HURRY, "8").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
                     let mut to = runs.stdin.take().unwrap();
                     to.write_all(input.to_string().as_bytes()).unwrap();
                     let kept = if ends { None } else { Some(to) };
@@ -175,7 +177,7 @@ fn a_hook_is_over_before_its_harness_loses_patience() {
                     runs.stdout.take().unwrap().read_to_string(&mut out).unwrap();
                     runs.stderr.take().unwrap().read_to_string(&mut err).unwrap();
                     is_quiet(word, &Ran { code: runs.wait().unwrap().code(), out, err });
-                    assert!(began.elapsed() < Duration::from_secs(*least), "{word} took {:?}", began.elapsed());
+                    assert!(began.elapsed() < Duration::from_secs(*least) / 8 + SLOW, "{word} took {:?}", began.elapsed());
                     drop(kept);
                 });
             }
@@ -189,12 +191,12 @@ fn a_hook_is_over_in_time_also_if_nobody_hears_what_was_shown() {
     let mut core = agent();
     core.replies("agent.report", &json!({}));
     let began = Instant::now();
-    let hook = Running::new(&mut hook(&core.desk, "codex-prompt-submit")).feed(&json!({ "session_id": UUID, "prompt": "x" }).to_string());
+    let hook = Running::new(hook(&core.desk, "codex-prompt-submit").env(HURRY, "8")).feed(&json!({ "session_id": UUID, "prompt": "x" }).to_string());
     core.sent("comment.take");
     core.answers_and_falls_silent(&comments("Look."));
     let ran = hook.ends();
     assert!(ran.code == Some(0) && context(&ran, "UserPromptSubmit").contains("Look."));
-    assert!((Duration::from_secs(5)..Duration::from_millis(8500)).contains(&began.elapsed()), "{:?}", began.elapsed());
+    assert!((Duration::from_millis(625)..Duration::from_millis(2000)).contains(&began.elapsed()), "{:?}", began.elapsed());
 }
 
 #[test]

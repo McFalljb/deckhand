@@ -49,6 +49,31 @@ test("the hello waits for the tools, and says which are there; the first report 
 	assert.deepEqual(engine.facts, [began("last")]);
 });
 
+test("Rust accepts the extension's panel percentages and report lines on the wire", async (t) => {
+	const engine = new Engine(t);
+	await engine.begins();
+	for (const command of ["panel.set", "panel.remove"]) await engine.does({ do: "plans", command, does: { views: {}, then: { how: "done", reply: {} } } });
+	const { createFakePi, installPiStubs } = await import(join(import.meta.dirname, "../pi-suite-helpers.ts"));
+	installPiStubs();
+	const entry = join(import.meta.dirname, "../../extensions/core/index.ts"), { default: load } = await import(entry);
+	const { PANELS_EVENT } = await import(join(import.meta.dirname, "../../lib/protocol.ts"));
+	const f = createFakePi({ sessionId: "wire" }), api = f.api("core", entry), all = api.getAllTools;
+	api.getAllTools = () => [...all(), { name: "bash", sourceInfo: { source: "builtin" } }];
+	api.getActiveTools = () => ["bash", ...f.tools.keys()];
+	api.setBashSpawnHook = () => {};
+	load(api, { name: t.name, place: { pid: process.pid, socket: engine.path, token: TOKEN } });
+	t.after(() => f.fire("session_shutdown", { reason: "quit" }));
+	await f.fire("session_start");
+	await f.fire("resources_discover");
+	await engine.linked(2);
+	f.events.emit(PANELS_EVENT, [{ panel: "usage", rows: [{ text: "context", progress: 0.425 }] }]);
+	await f.fire("before_agent_start", { prompt: "left\ufeff\u200b\x07right" });
+	await comes(() => engine.ran("panel.set").some((p) => p.panel === "usage") && engine.facts.some((fact) => fact.fact === "turn_began"));
+	const panel = engine.ran("panel.set").find((p) => p.panel === "usage");
+	const turn = engine.facts.find((fact) => fact.fact === "turn_began");
+	assert.deepEqual([panel?.rows[0].progress, turn?.prompt?.replaceAll(" ", "")], [43, "leftright"]);
+});
+
 test("a token that isn't this agent's: the engine refuses it, and it isn't tried again", async (t) => {
 	const { engine, agent, pi } = await begins(t);
 	await engine.lets({ kind: "agent", agent: "agt_1", level: "free" }, `${TOKEN}2`);

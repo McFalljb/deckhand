@@ -412,7 +412,7 @@ function readWorkerBriefFileSafe(): string | undefined {
 	try {
 		const fst = fs.fstatSync(fd, { bigint: true });
 		if (
-			!fst.isFile() ||
+			!fst.isFile() || fst.nlink !== 1n || (fst.mode & 0o077n) !== 0n || fst.uid !== BigInt(process.getuid!()) ||
 			fst.dev !== lst.dev ||
 			fst.ino !== lst.ino ||
 			fst.size <= 0n ||
@@ -429,7 +429,7 @@ function readWorkerBriefFileSafe(): string | undefined {
 			got += r;
 		}
 		const text = buf.subarray(0, got).toString("utf8").trim();
-		return text || undefined;
+		return text && text.length <= WORKER_BRIEF_MAX_CHARS ? text : undefined;
 	} catch {
 		return undefined;
 	} finally {
@@ -713,13 +713,13 @@ export default function memory(pi: ExtensionAPI) {
 	const syncWorkerBriefFile = (data: R) => {
 		if (data?.enabled === true) {
 			const brief = buildWorkerBriefFromCore(data, { skipInstructions: true });
-			if (brief && Buffer.byteLength(brief, "utf8") <= WORKER_BRIEF_FILE_MAX_BYTES) {
+			if (brief && Buffer.byteLength(brief, "utf8") < WORKER_BRIEF_FILE_MAX_BYTES) {
 				const dest =
 					workerBriefFilePath ??
 					path.join(os.tmpdir(), `${WORKER_BRIEF_FILE_PREFIX}${process.pid}-${randomUUID().slice(0, 8)}.md`);
 				const tmp = `${dest}.tmp-${randomUUID().slice(0, 8)}`;
 				try {
-					fs.writeFileSync(tmp, `${brief}\n`, { mode: 0o600 });
+					fs.writeFileSync(tmp, `${brief}\n`, { mode: 0o600, flag: "wx" });
 					try {
 						fs.chmodSync(tmp, 0o600);
 					} catch {}

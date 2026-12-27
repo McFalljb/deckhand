@@ -86,7 +86,7 @@ const PI_TUI_STUB = [
 const PI_STUBS: Record<string, string> = {
 	typebox: "export const Type = new Proxy({}, { get: () => (...a) => ({}) });",
 	"@earendil-works/pi-tui": PI_TUI_STUB,
-	"@earendil-works/pi-coding-agent": 'export const getAgentDir = () => "/tmp";',
+	"@earendil-works/pi-coding-agent": 'export const getAgentDir = () => "/tmp"; export const createBashToolDefinition = (_, opts) => ({ name: "bash", ...opts });',
 };
 
 const STUB_KEY = Symbol.for("deckhand.test.piStubsInstalled");

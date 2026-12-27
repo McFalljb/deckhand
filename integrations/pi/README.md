@@ -14,7 +14,17 @@ To change optional extensions, use **Deckhand’s pi extensions** on the same se
 on your Mac. Changes apply at the tab's next start. For example, enable `shell` for background
 work and `/shells`. The `agents` extension needs `pi-subagents` for its Crew roles.
 
-## Extension reference
+## Rust core (protocol v2)
+
+Load `-e <folder>/extensions/core` **instead of** the v1 entries below. The launcher gives a process
+its own `DECKHAND_SOCKET` and `DECKHAND_TOKEN`; an in-process host must pass each agent's identity
+explicitly. The extension keeps a single link across reloads and reports the tools Pi actually
+registered. The core starts agents, selects their profiles and supplies startup context. The shell
+profile uses `bg_shell`, `bg_control` and `wait`; in a no-shell session the CLI's restricted line
+parser serves `deckhand_read` and `deckhand_run`. `node scripts/share-link.mjs` packages the link,
+profile and resources together. `scripts/test-js.sh pi` tests with stand-ins, not a running Pi.
+
+## Extension reference (v1)
 
 Deckhand passes `-e <folder>/extensions/<name>` for each required or enabled extension in
 `extensions.json` order, for that run only. The manifest supplies defaults until you choose.

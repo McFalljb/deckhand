@@ -23,13 +23,19 @@ if [ "${1:-}" != pi ]; then
 fi
 # Pi's copies of the page's link are those of now
 node scripts/share-link.mjs --check
-mkdir -p build
+mkdir -p build target
 # confine.test.ts runs hundreds of processes: on its own, not next to the tests that time theirs
 log=build/pi-integration-tests.log
-if ! (cd integrations/pi && node --test --test-timeout=120000 --import ./test/subagent-env.ts test/unit.test.ts test/deckhand.test.ts test/kit.test.ts \
+pi_test() {
+  result=$1
+  shift
+  node --test --test-timeout=120000 --import ./test/subagent-env.ts --test-reporter=spec --test-reporter-destination=stdout \
+    --test-reporter=./test/results.ts --test-reporter-destination="../../target/pi-$result-junit.xml" "$@"
+}
+if ! (cd integrations/pi && pi_test integration test/v2.test.ts test/unit.test.ts test/deckhand.test.ts test/kit.test.ts \
   test/optional.test.ts test/conflicts.test.ts test/mode.test.ts test/antigravity.test.ts \
   test/agy-approvals.test.ts test/agy-mcp.test.ts test/agents.test.ts test/memory.test.ts test/action-items.test.ts test/panel-action.test.ts test/subagent-cards.test.ts test/peer-pi.test.ts test/peer-mail.test.ts test/tool-batch.test.ts test/core/link.test.ts &&
-  node --test --test-timeout=120000 --import ./test/subagent-env.ts test/confine.test.ts) > "$log" 2>&1; then
+  pi_test confine test/confine.test.ts) > "$log" 2>&1; then
   grep -n -A 12 -E '^not ok |^  ✖' "$log" | head -80 || true
   tail -40 "$log"
   echo "integrations/pi tests failed ($log)"

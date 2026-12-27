@@ -40,6 +40,7 @@ export interface Around {
 	send(report: AgentReport): Promise<Ended<"agent.report">>;
 	/** Something was answered, or can't be told. `refusal`: the core took none of it. */
 	moved(refusal?: Refusal): void;
+	accepted?(reply: Reply, starts: boolean): void;
 }
 
 export class Reports {
@@ -100,6 +101,7 @@ export class Reports {
 		void this.around.send(report).then((ended) => {
 			this.isOpen = false;
 			this.ended(chapter, link, seen, ended);
+			if (ended.end === "ok" && chapter === this.chapters.at(-1)) this.around.accepted?.(ended.reply, report.conversation?.resumed !== undefined || facts.some((it) => it.fact === "compacted"));
 			for (const { done } of asks) done(ended.end === "ok" ? ended.reply : null);
 			this.around.moved(ended.end === "refused" ? ended.refusal : undefined);
 			this.goes();

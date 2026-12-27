@@ -550,3 +550,21 @@ export class CommandCalls {
 		return this.byId.size;
 	}
 }
+
+/** A v2 launch belongs to one process. Never promote a control token, or borrow the parent's
+ * credentials for a foreground subagent. Reload finds the Agent, not an environment snapshot. */
+export function takeLaunch() {
+	const socket = process.env.DECKHAND_SOCKET, token = process.env.DECKHAND_TOKEN;
+	delete process.env.DECKHAND_SOCKET;
+	delete process.env.DECKHAND_TOKEN;
+	delete process.env.DECKHAND_CONTROL_TOKEN;
+	adoptEnv();
+	return socket && token ? { socket, token, pid: process.pid } : undefined;
+}
+
+/** Construct each child's environment independently. Nothing is exported through process.env,
+ * tool arguments, the transcript, shell history or the process command line. */
+export function shellEnvironment(place: { socket: string; token: string }, source = process.env): NodeJS.ProcessEnv { // env-read-ok: the executing agent's own environment
+	const env = Object.fromEntries(Object.entries(source).filter(([key]) => !key.startsWith("DECKHAND_")));
+	return { ...env, DECKHAND_SOCKET: place.socket, DECKHAND_TOKEN: place.token };
+}

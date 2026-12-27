@@ -15,6 +15,7 @@ export interface Way {
 }
 /** So many ways are remembered. Of older ones their messages say themselves what was in them. */
 const WAYS_MAX = 1000;
+export type Delivery = { generation: string; id?: string };
 
 export class News {
 	/** All up to this one was shown, or is gone. */
@@ -24,7 +25,7 @@ export class News {
 	/** Shown, while one before it isn't. */
 	private readonly above = new Set<Count>();
 	/** What was handed out. `got`: what its message had to show, once somebody asked. */
-	private readonly ways = new Map<number, { readonly news: readonly Piece[]; got: readonly Count[] | null }>();
+	private readonly ways = new Map<number, { readonly news: readonly Piece[]; got: readonly Count[] | null; delivery?: Delivery }>();
 	/** Handed out before, and it didn't get there. The user can have stopped that turn, so these alone begin no other. */
 	private readonly rests = new Set<Count>();
 	private last = 0;
@@ -52,18 +53,29 @@ export class News {
 		if (this.ways.size > WAYS_MAX) this.ways.delete(([...this.ways].find(([, it]) => it.got) ?? [...this.ways][0])[0]);
 		return { way: this.last, news };
 	}
+	/** The delivery marker travels in Pi's transcript. Keep its evidence with the bounded
+	 * way, so a cancelled copy still in that transcript is filtered even after reload. */
+	delivery(way: number, marker?: Delivery): (Way & Delivery) | null {
+		const it = this.ways.get(way);
+		if (it && marker) it.delivery ??= marker;
+		return it?.delivery ? { way, news: it.news, ...it.delivery } : null;
+	}
 	/** What nobody takes there now. Empty if it is worth no turn: all of it was tried before. `again`: that doesn't matter. */
 	loose(again: boolean): Piece[] {
 		const goes = new Set([...this.ways.values()].flatMap((it) => (it.got ? [] : it.news.map(({ seq }) => seq))));
 		const loose = [...this.held.values()].filter(({ seq }) => !goes.has(seq)).sort((one, other) => one.seq - other.seq);
-		return again || loose.some(({ seq }) => !this.rests.has(seq)) ? loose : [];
+		return again || loose.some(({ seq }) => !this.rests.has(seq) && !this.held.get(seq)?.quiet) ? loose : [];
 	}
 	/** Its message goes to the model now. Which of its pieces belong in it: the same each time that this is asked. `null`: nobody
 	 *  remembers this way. */
 	shows(way: number): readonly Count[] | null {
 		const it = this.ways.get(way);
 		if (!it || it.got) return it?.got ?? null;
-		it.got = it.news.map(({ seq }) => seq).filter((seq) => this.held.delete(seq));
+		it.got = it.news.filter(({ seq, news }) => {
+			const latest = this.held.get(seq)?.news;
+			if (news?.kind === "action_item" && latest?.kind === "action_item" && JSON.stringify(news.item) !== JSON.stringify(latest.item)) return false;
+			return this.held.delete(seq);
+		}).map(({ seq }) => seq);
 		for (const seq of it.got) this.above.add(seq), this.rests.delete(seq);
 		// (it can only be said of all up to one)
 		const next = Math.min(...this.held.keys()), upto = Math.max(this.upto, ...[...this.above].filter((seq) => seq < next));

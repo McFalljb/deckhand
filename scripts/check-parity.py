@@ -261,7 +261,7 @@ def written(root):
         if suite == WINDOW_ROWS:
             kinds = re.search(r"^KINDS = \[(.*?)\]", (root / suite).read_text(), re.M | re.S) if (root / suite).is_file() else None
             return bool(kinds) and f'"{name}"' in kinds[1]
-        if re.fullmatch(r"window/defaults/tests/\w+\.test\.ts", suite):
+        if re.fullmatch(r"(?:window/defaults/tests/\w+|integrations/pi/test/(?:core/)?[\w-]+)\.test\.ts", suite):
             # its groups, in order, and then itself: each the whole text of a call that no comment holds
             text = re.sub(r"(?ms)^\s*/\*.*?\*/", "", (root / suite).read_text()) if (root / suite).is_file() else ""
             for m in re.finditer(r"""^[^/\n]*?\b(?:test|it|describe)(?:\.\w+)*\(\s*(["'`])((?:(?!\1)[^\\]|\\.)*)\1""", text, re.M):

@@ -76,7 +76,7 @@ import {
 const OURS = new Set(Object.values(PANEL_CAPS)); // the panels this producer publishes
 const arr = (v: unknown) => (Array.isArray(v) ? v : []);
 
-export default function (pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI, core?: { current(): boolean; readOnly?: boolean; open(path: string, press?: number): Promise<any> }) {
 	adoptEnv(); // DECKHAND_* out of process.env: no child process inherits them (lib/protocol.ts)
 	const tasks = new Map<string, string[]>(); // run id -> task line per step (plain fallback)
 	const stepTasks = new Map<string, Map<string, string>>(); // run id -> stepKey -> task text (cards)
@@ -115,7 +115,7 @@ export default function (pi: ExtensionAPI) {
 	}));
 
 	function subagentCardsAllowed(): boolean {
-		return !isSubagentChild() && process.env.PI_KIT_READONLY !== "1";
+		return !core?.readOnly && !isSubagentChild() && process.env.PI_KIT_READONLY !== "1";
 	}
 
 	function seedTasksFromBranch(branch: unknown[]) {
@@ -272,7 +272,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	function publish() {
-		if (!active || !desk) return;
+		if (!active || !desk || core?.current() === false) return;
 		try {
 			scheduleExpiry();
 			const now = Date.now();
@@ -423,8 +423,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.events.on(PANEL_ACTION_EVENT, (raw: unknown) => {
-		if (!active || yielded.has("subagents") || !subagentCardsAllowed()) return;
-		const req = raw as { panel?: unknown; row?: unknown; action?: unknown; text?: unknown; handled?: boolean; reply?: (res: { ok: boolean; error?: string; data?: Record<string, unknown> }) => void } | undefined;
+		if (core?.current() === false || !active || yielded.has("subagents") || !subagentCardsAllowed()) return;
+		const req = raw as { press?: number; panel?: unknown; row?: unknown; action?: unknown; text?: unknown; handled?: boolean; reply?: (res: { ok: boolean; error?: string; data?: Record<string, unknown> }) => void } | undefined;
 		if (!req || req.panel !== "subagents" || typeof req.reply !== "function") return;
 		req.handled = true;
 		const action = typeof req.action === "string" && req.action ? req.action : "default";
@@ -446,6 +446,7 @@ export default function (pi: ExtensionAPI) {
 
 		if (action === "default" || action === "open") {
 			const openFileTab = (filePath: string) => {
+				if (core) return void core.open(filePath, req.press).then(req.reply);
 				callDeskCommand({ type: "show_file", path: filePath }, (o) => {
 					if ("error" in o) return req.reply!({ ok: false, error: o.error });
 					const res = o.result;
@@ -621,7 +622,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", (_e, ctx) => {
-		if (ctx.mode !== "tui" || !inDesk()) return;
+		if (ctx.mode !== "tui" || !(core?.current() ?? inDesk())) return;
 		active = true;
 		sessionCtx = ctx;
 		const sm = ctx.sessionManager as { getSessionDir?: () => string; getSessionFile?: () => string | undefined } | undefined;

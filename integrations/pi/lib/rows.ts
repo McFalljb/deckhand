@@ -178,7 +178,7 @@ function capLine(r: Line): Line {
 			}));
 		if (valid.length) out.actions = valid;
 	}
-	if (typeof r.progress === "number" && Number.isFinite(r.progress) && r.progress > 0 && r.progress <= 1) {
+	if (typeof r.progress === "number" && Number.isFinite(r.progress) && r.progress >= 0 && r.progress <= 1) {
 		out.progress = Math.round(r.progress * 1000) / 1000;
 		if (r.progress_tone) out.progress_tone = r.progress_tone;
 	}

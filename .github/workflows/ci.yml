@@ -138,7 +138,15 @@ jobs:
       - uses: ./.github/actions/setup
         with: { odin: "false", cef: "false", crates: "true" }
       - name: Panels, themes, keys and layout (bun test, tsc)
-        run: cd window/defaults && bun test && bun run typecheck
+        run: python3 tests/window.py --panels --junit target/panels-junit.xml && cd window/defaults && bun run typecheck
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: rust-junit-panels
+          path: target/panels-junit.xml
+          retention-days: 30
+          if-no-files-found: ignore
       - name: Panels are built from the design system
         run: node scripts/check-ui-kit.mjs --self-test && node scripts/check-ui-kit.mjs
       - name: Native screens are built from the design system
@@ -191,6 +199,14 @@ jobs:
       - name: Test (macOS)
         if: runner.os == 'macOS'
         run: python3 tests/window.py --part "$WINDOW_PART"
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'macOS'
+        continue-on-error: true
+        with:
+          name: rust-junit-window-${{ strategy.job-index }}
+          path: window/target/junit.xml
+          retention-days: 30
+          if-no-files-found: ignore
       # the test programs: a fifth of what each later run would fetch and unpack
       - name: Leave out of the cache what every run links anew
         if: runner.os == 'macOS' && steps.setup.outputs.cargo-cached != 'true'
@@ -265,6 +281,16 @@ jobs:
         with: { persist-credentials: false }
       - name: Everything v1 does has an answer in v2's list
         run: python3 scripts/check-parity.py && python3 scripts/check-parity.py --self-test
+      - name: Nothing of v1's window is lost (scripts/check-window-rows.py)
+        run: mkdir -p target && python3 scripts/check-window-rows.py --junit target/window-rows-junit.xml && python3 scripts/check-window-rows.py --self-test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: rust-junit-window-rows
+          path: target/window-rows-junit.xml
+          retention-days: 30
+          if-no-files-found: ignore
       - uses: ./.github/actions/setup
         with: { odin: "false", cef: "false", crates: "true" }
       - name: What each Rust program is built from; licenses and advisories

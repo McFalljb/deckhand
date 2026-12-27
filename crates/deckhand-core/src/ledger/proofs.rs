@@ -27,7 +27,7 @@ use deckhand_protocol::{
     command::{
         Command,
         desk::{ConfirmAccept, RequestCancel},
-        library::{LedgerCheck, LedgerCheckReply, LedgerKind, LedgerList, LedgerRecord, LedgerReply, LedgerRow, LedgerState, LedgerUndo, UndoChange, UndoReply, UndoSince, UndoWhat},
+        library::{LedgerCheck, LedgerCheckReply, LedgerKind, LedgerList, LedgerRecord, LedgerReply, LedgerRow, LedgerState, LedgerUndo, UndoWhat},
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, ChangeId, ProjectId, RequestId},
@@ -39,46 +39,24 @@ use deckhand_protocol::{
     view::{Asked, ViewName},
 };
 
-use super::{Change, Image, Ledger, Part, Row, chosen, is_open};
+use super::{
+    Change, Image, Ledger, Part, Row, change, chosen, is_open,
+    testing::{answered, is_well, one, rests, since, undoes},
+};
 use crate::{
     engine::{
-        io::{
-            Slot,
-            files::{New, NewFile, NewFolder},
-        },
+        Cx,
+        io::files::{New, NewFile, NewFolder},
         testing::{Desk, Ends, HOME, Heard, Someone, is_on},
     },
     limits::BACK_AGAIN,
     model::place::{Place, Way},
-    probe,
+    probe::{self, Rest},
 };
 
 /// Where the ledger keeps what it needs.
 const KEEPING: &str = ".local/share/deckhand/v2/ledger";
 
-/// Every worker ends, and what is due now is done, until nothing is left to do.
-pub fn rests(desk: &mut Desk) {
-    for _ in 0..200 {
-        let next: Option<Slot> = desk.there.0.borrow().jobs.keys().next().copied();
-        match next {
-            Some(slot) if !desk.there.0.borrow().is_dead => {
-                let cores = desk.cores();
-                desk.works_in(slot, false);
-                // (it is killed once, and the next core finds a disk that works)
-                if desk.cores() > cores {
-                    is_well(desk);
-                }
-            }
-            _ => {
-                desk.later(std::time::Duration::ZERO);
-                if desk.there.0.borrow().jobs.is_empty() || desk.there.0.borrow().is_dead {
-                    return;
-                }
-            }
-        }
-    }
-    panic!("it never rests: {:?}", desk.there.0.borrow().jobs);
-}
 /// Workers do one part after the other, until all are done, or one can't be, or the core is killed.
 fn acts(desk: &mut Desk) {
     let cores = desk.cores();
@@ -86,34 +64,16 @@ fn acts(desk: &mut Desk) {
         desk.works("Act(");
     }
 }
-/// What somebody was told in the end, if they were.
-fn answered(desk: &mut Desk, who: &mut Someone) -> Option<Result<Final, ErrorCode>> {
-    let mut answers = desk.hears(who).into_iter().filter_map(|message| match message {
-        CoreMessage::Result(ResultMessage { result: Said::Final(it), .. }) => Some(it.answer),
-        CoreMessage::Finished(Finished { answer, .. }) => Some(answer),
-        _ => None,
-    });
-    answers.next_back().map(|answer| match answer {
-        Final::Refused(refused) => Err(refused.refusal.code()),
-        ok => Ok(ok),
-    })
+/// A change of files that a script can't say. `then`: the rest of a script.
+fn begin_to_change(cx: &mut Cx<'_>, what: Change, then: &str) -> Result<(), Refusal> {
+    let on = change(cx, what)?;
+    cx.begin(on, Rest::new(then))
 }
 /// Has a script run to its end.
 fn runs(desk: &mut Desk, who: &mut Someone, script: &str) -> Result<(), ErrorCode> {
     desk.runs(who, script);
     rests(desk);
     answered(desk, who).expect("it is answered").map(drop)
-}
-pub fn undoes(desk: &mut Desk, who: &mut Someone, what: UndoWhat) -> Result<UndoReply, ErrorCode> {
-    desk.asks(who, LedgerUndo { what });
-    rests(desk);
-    answered(desk, who).expect("it is answered").map(|answer| answer.read::<LedgerUndo>().unwrap())
-}
-pub fn one(change: ChangeId) -> UndoWhat {
-    UndoWhat::Change(UndoChange { change })
-}
-pub fn since(since: Wall) -> UndoWhat {
-    UndoWhat::Since(UndoSince { since })
 }
 fn list(desk: &mut Desk, who: &mut Someone) -> LedgerReply {
     desk.asks(who, LedgerList { kind: None, limit: None, after: None });
@@ -134,12 +94,6 @@ fn last(desk: &Desk) -> ChangeId {
 /// The folder for the files, if they are this machine's.
 fn machine(desk: &Desk) -> Option<PathBuf> {
     desk.there.0.borrow().machine.as_ref().map(|(root, _)| root.clone())
-}
-/// Nothing goes wrong any more. Whether all went well.
-fn is_well(desk: &Desk) -> bool {
-    let world = desk.there.0.borrow();
-    world.machine.iter().for_each(|(_, steps)| steps.forget());
-    world.files.is_well()
 }
 fn puts(desk: &Desk, path: &str, text: &str) {
     let Some(root) = machine(desk) else { return desk.there.0.borrow().files.put(path, text) };

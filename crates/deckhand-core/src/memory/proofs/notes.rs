@@ -12,7 +12,7 @@ use deckhand_protocol::{
 
 use super::*;
 use crate::{
-    ledger::proofs::{one, rests, since, undoes},
+    ledger::testing::{one, rests, since, undoes},
     limits::{NOTES_A_DAY_BALANCED, NOTES_A_DAY_STRICT, NOTES_MAX, NOTES_OF_ONE_MAX, PINNED_CHARS_MAX},
 };
 

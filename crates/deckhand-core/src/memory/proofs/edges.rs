@@ -16,7 +16,7 @@ use crate::{
     engine::testing::for_script,
     ledger::{
         chosen,
-        proofs::{one, rests, since, undoes},
+        testing::{one, rests, since, undoes},
     },
     limits::{NOTES_OF_ONE_MAX, PINNED_CHARS_MAX},
 };

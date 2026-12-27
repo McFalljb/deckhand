@@ -4,7 +4,6 @@ use deckhand_files::acts::Sync;
 
 use super::*;
 use crate::{
-    engine::Cx,
     ledger::{Came, How, Piece, Stands, undo},
     probe::Probe,
 };
@@ -2166,7 +2165,7 @@ fn no_secret_that_somebody_tells_is_stored() {
         let long = format!("{}{}", words(LINE_CHARS_MAX - 2 - cut), "y".repeat(LINE_CHARS_MAX));
         let [summary, why] = [long, words(5)].map(|text| Some(crate::model::place::Words::new(&text)));
         let change = Change { kind: LedgerKind::Skill, action: Line::new("saved").unwrap(), summary, why, parts: vec![part], is_kept: true };
-        desk.does(|cx| probe::begin_to_change(cx, change, "live came done or live came WHY").unwrap());
+        desk.does(|cx| begin_to_change(cx, change, "live came done or live came WHY").unwrap());
         rests(&mut desk);
     }
     let changed = last(&desk);
@@ -2386,7 +2385,7 @@ pub fn what_is_too_large_to_be_kept_isnt_changed() {
         let parts = vec![whole("/w/a", Image::of_text(b"a"), new(b"b")), part];
         let change = Change { kind: LedgerKind::Skill, action: Line::new("saved").unwrap(), summary: None, why: None, parts, is_kept: true };
         let mut begun = Ok(());
-        desk.does(|cx| begun = probe::begin_to_change(cx, change, "live came done or live came WHY"));
+        desk.does(|cx| begun = begin_to_change(cx, change, "live came done or live came WHY"));
         rests(&mut desk);
         let came = begun.map_or_else(|why| why.code().as_str().to_string(), |()| desk.model()[Probe].live("came").unwrap().to_string());
         assert_eq!(text(&desk, "/w/a"), if came == "done" { "b" } else { "a" });

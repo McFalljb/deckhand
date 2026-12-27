@@ -57,6 +57,7 @@ pub fn in_confirmations(see: &See<'_>, into: &mut Table<AskId, AskRow>) {
     if !matches!(see.who, Caller::UserHere {} | Caller::UserInBrowser { .. }) {
         return;
     }
+    super::consent::show(see, into);
     for (&ask, q) in see.model[Machines].questions.iter() {
         let token = if matches!(see.who, Caller::UserHere {}) { q.local.clone() } else { None };
         let asked = Asked::Confirm(AskedToConfirm { command: OrNew::Known(q.command), summary: q.summary.clone(), may_cancel: true, token, detail: None });
@@ -65,6 +66,9 @@ pub fn in_confirmations(see: &See<'_>, into: &mut Table<AskId, AskRow>) {
 }
 
 pub(super) fn answer(cx: &mut Cx<'_>, ask: AskId, yes: Option<AcceptToken>) -> Option<Outcome<Done>> {
+    if matches!(cx.caller, Caller::UserHere {}) && cx.model[Machines].consent.get(&()).is_some_and(|q| q.ask == ask) {
+        return Some(super::consent::answer(cx, ask, yes));
+    }
     let q = cx.model[Machines].questions.get(&ask)?.clone();
     Some(reply(cx, ask, q, yes))
 }

@@ -12,6 +12,7 @@
 //! - R9 (pages) & R10 (copy): `is_current_gen`, `link_state`, `record_of`
 
 mod alerts;
+mod consent;
 mod envelope;
 mod gate;
 mod link;
@@ -44,6 +45,7 @@ use deckhand_protocol::{
 };
 
 pub use self::{
+    consent::{accept_consented, confirm_consented, consent_approved, end_consent, request_consent},
     envelope::agent_command,
     gate::{FULL_RETRY_WAIT, GateAction, MIRROR_DELTA_BUDGET_MAX, ViewGate, is_safe_remote_file_arg, sanitize_untrusted, sanitize_untrusted_delta, sanitize_untrusted_views, validate_reply_boundary},
     link::{ConnGen, DueOutcome, IDLE_STALE_AFTER, LinkEffects, LiveLink, MachineJournal, RECONNECT_AFTER, STALE_AFTER, mirror_subscribe, state_for_refusal},
@@ -134,6 +136,7 @@ state! {
         visitors: Kept<AgentId,()> = "machines_visitors",
         forwards: Live<(MachineId,RequestId),pass_on::Forward>,
         questions: Live<AskId,questions::Question>,
+        consent: Live<(), consent::Consent>,
         fans: Live<RequestId,pass_on::Fan>,
         ssh: Live<MachineId, SshStatus>,
     }
@@ -205,6 +208,9 @@ impl Domain for Machines {
         if let Some(sessions::News::Chose(viewer)) = news.of() {
             mirror::clear(cx, *viewer);
         }
+        if let Some(engine::links::News::Went(link)) = news.of() {
+            cx.model[Machines].consent.remove_each(|_, q| q.window == *link);
+        }
         if let Some(engine::links::News::Left(client)) = news.of() {
             mirror::clear(cx, sessions::Viewer::Client(*client));
         }
@@ -238,12 +244,14 @@ impl Domain for Machines {
                 let rec = state.records.get(id)?;
                 link.next_deadline(enabled && rec.enabled)
             })
+            .chain(state.consent.get(&()).map(|q| q.until))
             .min()
     }
 
     fn due(cx: &mut Cx<'_>) {
         let now = cx.now();
         let enabled = cx.model[Machines].is_enabled();
+        cx.model[Machines].consent.remove_each(|_, q| now.mono >= q.until);
         // Only touch links whose deadline is actually due so unrelated timer passes never clone mirrors.
         let due_ids: Vec<(MachineId, bool)> = cx.model[Machines]
             .links
@@ -295,6 +303,10 @@ impl Domain for Machines {
             }
         }
         pairing::check(model, &state.pending, &state.records);
+        if let Some(q) = state.consent.get(&()) {
+            assert!(q.ask.machine.is_none() && state.questions.get(&q.ask).is_none());
+            assert_eq!(model.engine.window(), Some(q.window));
+        }
         for (ask, question) in state.questions.iter() {
             assert!(ask.machine.is_none());
             assert!(state.forwards.get(&(question.machine, question.request)).is_some_and(|f| f.sent && f.caller.is_user()));
@@ -338,6 +350,9 @@ pub fn lets_in(model: &Model, machine: MachineId) -> Result<(), Refusal> {
 
 /// Sets this core's own Ed25519 public key (loaded from the 0600 key file by `deckhand-serve` or tests).
 pub fn set_local_public_key(cx: &mut Cx<'_>, key: PublicKey) {
+    if local_public_key(cx.model) != Some(key) {
+        cx.model[Machines].consent.remove(&());
+    }
     cx.model[Machines].local_key.insert((), key);
 }
 
@@ -437,6 +452,7 @@ pub fn set_machine_enabled(cx: &mut Cx<'_>, machine: MachineId, enabled: bool) -
     };
     rec.enabled = enabled;
     if !enabled {
+        consent::invalidate(cx, machine);
         let wall = cx.now().wall;
         cx.model[Machines].pending_effects.remove(&machine);
         let old = cx.model[Machines].links.change(&machine).and_then(|link| link.stop_for_disabled(wall));
@@ -492,6 +508,7 @@ pub fn begin_pair_with_identity(cx: &mut Cx<'_>, peer: MachineId, peer_key: Publ
         started_removal_clock,
         created: cx.now().wall,
     };
+    consent::invalidate(cx, key.peer);
     cx.model[Machines].pending.insert(key.clone(), pending);
 
     let setup = cx.model.engine.setup();
@@ -558,6 +575,7 @@ pub fn accept_pair_offer(cx: &mut Cx<'_>, offer: PairOffer, responder_key: Publi
         started_removal_clock,
         created: cx.now().wall,
     };
+    consent::invalidate(cx, key.peer);
     cx.model[Machines].pending.insert(key.clone(), pending);
 
     let setup = cx.model.engine.setup();
@@ -723,6 +741,7 @@ pub fn cancel_pair(cx: &mut Cx<'_>, handle: &PairHandle) -> bool {
     if !cx.model[Machines].pending.get(&handle.key).is_some_and(|p| p.attempt == handle.attempt) {
         return false;
     }
+    consent::invalidate(cx, handle.key.peer);
     cx.model[Machines].ssh.remove(&handle.key.peer);
     cx.model[Machines].pending.remove(&handle.key).is_some()
 }
@@ -1072,6 +1091,7 @@ impl Handle<Machines> for MachineSetEnabled {
         }
         if !self.on {
             cx.model[Machines].ssh.remove_each(|_, _| true);
+            cx.model[Machines].consent.remove(&());
             cx.model[Machines].pending.remove_each(|_, pending| pending.side == PairSide::Responder);
         }
         settings.enabled = self.on;
@@ -1121,6 +1141,7 @@ impl Handle<Machines> for MachineSetReachable {
         cx.model[Machines].settings.insert((), settings);
         if !self.on {
             // A re-enable must not revive an unconfirmed incoming offer.
+            cx.model[Machines].consent.remove(&());
             cx.model[Machines].pending.remove_each(|_, pending| pending.side == PairSide::Responder);
             // Close any active incoming machine links right away.
             let incoming: Vec<_> = cx.model.engine.links().filter_map(|(id, link)| matches!(link.caller, Some(Caller::UserElsewhere { .. })).then_some(*id)).collect();
@@ -1235,6 +1256,7 @@ impl Handle<Machines> for MachineRemove {
         if !had_record && !had_pending {
             return Err(no_such_machine(self.machine));
         }
+        consent::invalidate(cx, self.machine);
         // Durable removal tombstone: a cancel, late login, or late commit can NEVER undo this removal.
         pairing::bump_removal(&mut cx.model[Machines].removed, self.machine);
         let clock = next_removal_clock(cx);

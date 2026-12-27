@@ -22,7 +22,7 @@ function activity(it: ActivityState): string {
   }
 }
 
-export function Agent({ tab, shows }: { tab: TabRow; shows: AgentTab }) {
+export function Agent({ tab, shows, showActionItems = true }: { tab: TabRow; shows: AgentTab; showActionItems?: boolean }) {
   const { banner, todos, agent } = shows, row = useViews((v) => v.agents?.[agent]);
   return <>
     <Section title="Agent" end={<MarkBadge mark={tab.mark} />}>
@@ -31,7 +31,7 @@ export function Agent({ tab, shows }: { tab: TabRow; shows: AgentTab }) {
         {banner.text}<Run command="agent.dismiss_banner" args={{ agent: agent as `agt_${string}` }}>Dismiss banner</Run>
       </div>}
     </Section>
-    {shows.action_items?.length ? <Section title="Action items"><div class="flex flex-col gap-3 px-3"><ActionItems tab={tab.tab} shows={shows} /></div></Section> : null}
+    {showActionItems && shows.action_items?.length ? <Section title="Action items"><div class="flex flex-col gap-3 px-3"><ActionItems tab={tab.tab} shows={shows} /></div></Section> : null}
     {todos?.length ? <Section title="Todos"><Todos rows={todos} /></Section> : null}
   </>;
 }

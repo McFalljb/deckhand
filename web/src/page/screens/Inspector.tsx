@@ -13,21 +13,22 @@ import { NeedsYou } from "./Now.tsx";
 export function Inspector() {
   const place = usePlace(), shows = useViews((views) => agentTab(views, place?.tab));
   const needsElsewhere = useViews((views) => views.attention?.rows.some((it) => it.session !== place?.session) ?? false);
+  const shownInNeeds = useViews((views) => needsElsewhere && !!place?.tab && (views.attention?.rows.some((it) => it.tab === place.tab) ?? false));
   return (
     <aside aria-label="Inspector" class="hidden w-80 shrink-0 flex-col gap-4 overflow-y-auto border-l border-default bg-panel py-3 lg:flex">
       {needsElsewhere ? <Section title="Needs you"><NeedsYou /></Section> : null}
-      <AgentInfo />
+      <AgentInfo showActionItems={!shownInNeeds} />
       {needsElsewhere || shows ? null : <Empty>Nothing to show for this tab.</Empty>}
     </aside>
   );
 }
 
-export function AgentInfo({ sheet = false }: { sheet?: boolean }) {
+export function AgentInfo({ sheet = false, showActionItems = true }: { sheet?: boolean; showActionItems?: boolean }) {
   const place = usePlace(), tab = useViews((views) => views.tabs?.[place?.tab!]), shows = useViews((views) => agentTab(views, place?.tab));
   const hasChat = useViews((views) => !!views.chat?.[shows?.agent!]);
   if (!tab || !shows) return null;
   return <>
-    <Agent tab={tab} shows={shows} />
+    <Agent tab={tab} shows={shows} showActionItems={showActionItems} />
     {sheet && hasChat && <div class="flex h-[50vh] shrink-0 flex-col"><Chat row={tab} agent={shows.agent} /></div>}
     {shows.panels?.map((it) => <Section key={it.panel} title={it.title}>{it.rows.map((row) => <Line key={row.id} agent={shows.agent} panel={it} row={row} />)}</Section>)}
   </>;

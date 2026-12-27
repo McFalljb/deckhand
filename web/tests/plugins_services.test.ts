@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { PluginView, ServiceRow, Views } from "../src/net/protocol.ts";
+import type { PluginView, ServiceRow, TabId, Views } from "../src/net/protocol.ts";
 import { LATER, refuse } from "./core.ts";
 import { agentIn, asked, desk, needs, onScreen, settings, tab, type Hand } from "./desk.ts";
 import { FakeEvent } from "./fakedom.ts";
@@ -73,8 +73,62 @@ test("a browser can pause plugins and turn one off; questions stay at your Mac",
     core.show({ settings: settings({ plugins_paused: true }) });
     await hand.pass();
     assert.doesNotMatch(hand.text, /Count down/);
-    await hand.press("Resume plugins");
-    assert.deepEqual(hand.last(), { type: "plugin.pause_all", paused: false });
+    assert.equal(hand.buttons("Resume plugins").length, 0);
+    assert.match(hand.dialog("Plugins")!.textContent, /Resume them at your Mac/);
+    // Turning off a specific plugin still works while plugins are paused.
+    await hand.press("Turn off");
+    assert.deepEqual(hand.last(), { type: "plugin.disable", which: { plugin: "timer" } });
+  });
+});
+
+test("cross-machine plugin bars and actions never mix machine ids, and remote services are read-only", async () => {
+  const remoteMachine = "1111111111111111";
+  const remoteSession = `ses_9@${remoteMachine}` as const;
+  const remoteTab = `tab_90@${remoteMachine}` as const;
+  const localBarPlugin: PluginView = {
+    about: { plugin: "timer", name: "Timer", version: "1", package: "a".repeat(64), state: "running", capabilities: ["display"], errors: 0 },
+    data: {},
+    shown: { actions: [{ id: "go", title: "Local action" }], bars: [{ id: "allbar", text: "Local global bar", on: { all: true }, action: "go" }], styles: [] },
+  };
+  const remoteService: ServiceRow = { ...service, service: `u/remote@${remoteMachine}`, name: "Remote API", status: "running" };
+  await onScreen({
+    views: {
+      workspaces: {
+        ...desk().workspaces!,
+        machines: [{ machine: remoteMachine, name: "Studio", state: "online", os: "macos", arch: "arm64" }],
+      },
+      sessions: {
+        ...desk().sessions,
+        [remoteSession]: { ...desk().sessions!.ses_1!, session: remoteSession, title: "Remote Session", tabs: [remoteTab], active: remoteTab, main: remoteTab },
+      },
+      tabs: {
+        ...desk().tabs,
+        [remoteTab]: tab(remoteTab, remoteSession, { kind: "shell", state: "running" }),
+      },
+      plugins: { timer: localBarPlugin },
+      services: { "u/app": service, [remoteService.service]: remoteService },
+    },
+  }, async ({ hand, core }) => {
+    core.on("session.focus", ({ session }) => {
+      core.show({ desk: { atlas_open: false, left_tab: "sessions", session, tab: session === remoteSession ? remoteTab : (`tab_${session.slice(4)}0` as TabId) } });
+      return {};
+    });
+    // Open remote session: local `on: { all: true }` bar must NOT leak onto remote session.
+    await hand.press(/^Remote Session/);
+    assert.doesNotMatch(hand.text, /Local global bar/);
+    // Palette action for local plugin while viewing remote session omits mismatched session id.
+    await hand.press("Search");
+    await hand.press(/^Local action/);
+    assert.deepEqual(hand.last(), { type: "plugin.action", plugin: "timer", package: "a".repeat(64), action: "go" });
+    // Remote service renders with machine name and without Start/Stop/Restart controls.
+    await open(hand, "Services");
+    const dlg = hand.dialog("Services")!.textContent;
+    assert.match(dlg, /Remote API/);
+    assert.match(dlg, /Studio/);
+    // Only local `u/app` (stopped) has a Start button; remote running service has neither Stop nor Restart.
+    assert.equal(hand.buttons("Start").length, 1);
+    assert.equal(hand.buttons("Stop").length, 0);
+    assert.equal(hand.buttons("Restart").length, 0);
   });
 });
 

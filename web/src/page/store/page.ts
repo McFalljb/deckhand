@@ -23,7 +23,7 @@ import type { Parts } from "../parts.ts";
 import { words } from "../words.ts";
 import { close, sameStore, type Asks, type Closes } from "./closing.ts";
 import { allOver, isEmpty, newDrafts } from "./drafts.ts";
-import { activePlugins, CHATS, type Picked, type Space } from "./select.ts";
+import { activePlugins, CHATS, machineIn, type Picked, type Space } from "./select.ts";
 
 export type PageName = "now" | "spaces" | "atlas" | "jobs";
 export type Drawer = "sessions" | "tabs" | "notices" | "session" | "new" | "settings" | "plugins" | "services";
@@ -189,13 +189,21 @@ export class Page {
   /** The package shown owns this gesture, even when a palette closes before doing it. */
   async plugin(call: PluginCall | Pick<PluginCall, "plugin" | "package">): Promise<void> {
     const { views } = this.core.shown.getState();
-    const it = activePlugins(views).find(({ about }) => about.plugin === call.plugin && about.package === call.package);
-    if (!it) return;
     if ("action" in call) {
-      if (placeOf(this.ui.getState(), views)?.session !== call.session) return;
-      if (!it.shown.actions.some((a) => a.id === call.action) && !it.shown.bars.some((bar) => bar.action === call.action && ("all" in bar.on || bar.on.session === call.session))) return;
+      const it = activePlugins(views).find(({ about }) => about.plugin === call.plugin && about.package === call.package);
+      if (!it) return;
+      const current = placeOf(this.ui.getState(), views)?.session;
+      const expected = current && machineIn(call.plugin) === machineIn(current) ? current : undefined;
+      if (expected !== call.session) return;
+      const barMatches = it.shown.bars.some((bar) =>
+        bar.action === call.action
+        && ("all" in bar.on ? machineIn(call.plugin) === (current ? machineIn(current) : null) : bar.on.session === current),
+      );
+      if (!it.shown.actions.some((a) => a.id === call.action) && !barMatches) return;
       await this.run("plugin.action", call);
     } else {
+      if (machineIn(call.plugin) !== null) return;
+      if (views.plugins && views.plugins[call.plugin]?.about.package !== call.package) return;
       const ended = await this.run("plugin.disable", { which: { plugin: call.plugin } });
       if (ended.end === "ok" && ended.reply.warnings.length) this.says(ended.reply.warnings.join(" "), true);
     }

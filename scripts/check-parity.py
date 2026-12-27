@@ -40,7 +40,8 @@ own; the group stays, with at least one. The fields:
             "parity:<scenario>#<step>": the step of the scenario (tests/parity) that shows it: what it does, or
                                a fact it expects. The scenario has a recorded pass on v2 as it is written now
             "v2:<suite>::<name>": as the runner writes them in its JUnit XML. A test of the web client is
-                               "v2:web/<file>::<name>" (web/tests/results.ts)
+                               "v2:web/<file>::<name>" (web/tests/results.ts), one of a panel
+                               "v2:window/defaults/tests/<file>::<outer> > <name>" (tests/window.py)
   no_v1_pass   for a kept or merged row without a parity scenario: why v1 can't be asked from outside,
   v1_cases     and the ids of the inventory's items whose cases the v2 test took
   note      for people. A file of tests/scripts that scenes of several lanes start says "shared: …"
@@ -235,6 +236,9 @@ def check_scenes(p, report):
             report.fault("scene.files", f"{file} is {row['lane']}'s, but its scenes are not: {', '.join(f'{s} ({lanes[s][0]})' for s in sorted(users))}")
 
 
+WINDOW_ROWS = "scripts/check-window-rows.py"  # the lists of v1's window: one case for each kind
+
+
 def written(root):
     """has(test): whether its suite's own code still has a test of that name. Nothing is run, so this costs every check of the list
     a second, and a test that somebody deletes or renames is missed at once, not when its lane is closed or at the release."""
@@ -253,8 +257,16 @@ def written(root):
         if suite == "formal-smt":
             file = root / "tests/formal/smt/run.mjs"
             return file.is_file() and f"'{name.partition('::')[0]}'" in file.read_text()
+        if suite == WINDOW_ROWS or re.fullmatch(r"window/defaults/tests/\w+\.test\.ts", suite):
+            text, at = (root / suite).read_text() if (root / suite).is_file() else "", 0
+            for part in name.split(" > "):  # its groups, and then itself
+                if (at := text.find(part, at)) < 0:
+                    return False
+                at += len(part)
+            return True
         if suite not in words:
-            words[suite] = code(f for top in ("crates", "window/crates") for f in sorted((root / top / suite).rglob("*.rs")))
+            tops = ["window/src"] if suite == "deckhand" else [f"crates/{suite}", f"window/crates/{suite}"]
+            words[suite] = code(f for top in tops for f in sorted((root / top).rglob("*.rs")))
         return name.rpartition("::")[2] in words[suite]
     return has
 
@@ -740,7 +752,10 @@ print("\\n".join(f.stem for f in cases.iterdir()) if sys.argv[1] == "--list" els
 """
 A_TEST = "v2:deckhand-core::it_works"
 CORE, WEB, SMT = "crates/deckhand-core/src/lib.rs", "web/tests/link.test.ts", "tests/formal/smt/run.mjs"
-CODE = {CORE: "#[test]\nfn it_works() {}\n#[test]\nfn it_fails() {}\nsays! { not_yet 7; }\n", WEB: "test('it says so', () => {});\n", SMT: "const SUITES = [\n  ['scope', scope],\n];\n"}
+PANEL, WINDOW = "window/defaults/tests/ide.test.ts", "window/src/app.rs"
+CODE = {CORE: "#[test]\nfn it_works() {}\n#[test]\nfn it_fails() {}\nsays! { not_yet 7; }\n", WEB: "test('it says so', () => {});\n", SMT: "const SUITES = [\n  ['scope', scope],\n];\n",
+        PANEL: 'test("alone", () => {});\ndescribe("the tree", () => {\n  test("a file opens", () => {});\n});\n', WINDOW: "#[test]\nfn a_menu() {}\n",
+        WINDOW_ROWS: 'KINDS = ["shortcut"]\n', "window/defaults/lib/store.test.ts": 'test("alone", () => {});\n'}
 A_CASE = '[[step]]\ndo = "stage it"\nsee = { "what is staged" = 1 }\n'
 A_STEP = "#stage it"
 RAN = """<testsuites><testsuite name="deckhand-core">
@@ -785,7 +800,7 @@ class Tree:
         (at / "docs/plans").mkdir(parents=True)
         (at / "scripts").mkdir()
         for path, text in {**CODE, COMMANDS: json.dumps(dict.fromkeys(json.loads((REPO / COMMANDS).read_text())))}.items():
-            (at / path).parent.mkdir(parents=True)
+            (at / path).parent.mkdir(parents=True, exist_ok=True)
             (at / path).write_text(text)
         (at / "ran.xml").write_text(RAN)
         (at / PLAN).write_text(real.plan)
@@ -977,6 +992,11 @@ def planted():
         ("a v2 test of a crate that is gone", finished("v2:deckhand-other::it_works", **excuse), {}, [("test.gone", "deckhand-other::it_works isn't in the code")]),
         ("a web test that was renamed", both(finished("v2:web/link.test.ts::it says so", **excuse), edit(WEB, lambda s: s.replace("so", "more"))), {}, [("test.gone", "it says so isn't in the code")]),
         ("a proof that was taken out", both(finished("v2:formal-smt::scope", **excuse), edit(SMT, lambda s: s.replace("'scope'", "'scopes'"))), {}, [("test.gone", "formal-smt::scope isn't in the code")]),
+        ("the window's own tests, a panel's and its lists", finished(["v2:deckhand::app::a_menu", f"v2:{PANEL}::the tree > a file opens", f"v2:{PANEL}::alone", f"v2:{WINDOW_ROWS}::shortcut"], **excuse), {}, []),
+        ("a window test that was renamed", both(finished("v2:deckhand::app::a_menu", **excuse), edit(WINDOW, lambda s: s.replace("a_menu", "menus"))), {}, [("test.gone", "a_menu isn't in the code")]),
+        ("a panel test that was renamed", both(finished(f"v2:{PANEL}::the tree > a file opens", **excuse), edit(PANEL, lambda s: s.replace("a file", "one"))), {}, [("test.gone", "a file opens isn't in the code")]),
+        ("a panel test in another group", finished(f"v2:{PANEL}::the tree > alone", **excuse), {}, [("test.gone", "the tree > alone isn't in the code")]),
+        ("a test file that is none of the panels'", finished("v2:window/defaults/lib/store.test.ts::alone", **excuse), {}, [("test.gone", "store.test.ts::alone isn't in the code")]),
         ("a kept row whose test never ran on v1", finished(A_TEST, v1_cases=excuse["v1_cases"]), {}, [("test.v1-reason", "neither a pass on v1 nor the reason there is none")]),
         ("a blank for why it never ran on v1", finished(A_TEST, **{**excuse, "no_v1_pass": " "}), {}, [("test.v1-reason", "neither a pass on v1")]),
         ("a merged row whose test never ran on v1", finished(A_TEST, "merged", v1_cases=excuse["v1_cases"]), {}, [("test.v1-reason", "neither a pass on v1")]),
@@ -1004,6 +1024,7 @@ def planted():
         ("a lane without results", in_lane(lambda t, p: None), {**lane, "ran": []}, [("test.not-passed", "it_works isn't among the results"), *USUAL]),
         ("results that can't be read", edit("ran.xml", lambda s: s[:-9]), lane, [("files.unreadable", "can't read the parity files")]),
         ("a test nobody wrote", in_lane(lambda t, p: behaviour(p).update(test=A_TEST + "_too")), lane, [("test.gone", "it_works_too isn't in the code any more"), ("test.not-passed", "it_works_too isn't among the results"), *USUAL]),
+        ("a panel test that is there and never ran", in_lane(lambda t, p: behaviour(p).update(test=f"v2:{PANEL}::the tree > a file opens")), lane, [("test.not-passed", "a file opens isn't among the results"), *USUAL]),
         ("an ignored test", in_lane(lambda t, p: behaviour(p).update(test="v2:deckhand-core::not_yet")), lane, [("test.not-passed", "not_yet isn't among the results"), *USUAL]),
         ("a test that fails", in_lane(lambda t, p: behaviour(p).update(test="v2:deckhand-core::it_fails")), lane, [("test.not-passed", "it_fails failed"), *USUAL]),
         ("the same test, failed on another machine", both(in_lane(lambda t, p: None), edit("ran.xml", lambda s: s.replace("</testsuite>", '<testcase name="it_works"><error/></testcase></testsuite>'))), lane, [("test.not-passed", "it_works failed"), *USUAL]),

@@ -193,7 +193,7 @@ jobs:
         include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"},{"os":"ubuntu-latest","part":"1/1"},{"os":"windows-latest","part":"1/1"}]' || needs.paths.outputs.crates == 'true' && '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"}]' || '[{"os":"macos-15","part":"1/2"}]') }}
     name: window (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 25 # (Windows without a kept build: 18)
     env:
       DECKHAND_NO_CEF: "1"
       WINDOW_PART: ${{ matrix.part }} # (its cache is its own: .github/actions/setup)
@@ -366,7 +366,7 @@ jobs:
     if: ${{ inputs.long }}
     name: rust (long, build)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     env:
       CARGO_TERM_COLOR: always
     steps:

@@ -822,8 +822,8 @@ fn stalled_writer_past_cancel_wait_keeps_reservation_until_worker_exits_and_due_
     let initial = save(&mut desk, &mut window, WEB_SPEC, None, None).unwrap();
     let spec_path = format!("{}/services/web-server/service.toml", data_dir(&desk));
 
-    // Start an update and advance past ResolveForSave so WriteSpecWork is actively running on a worker.
-    let spec_v1 = "name = \"Web Server\"\nargv = [\"/bin/cat\", \"-v1\"]\nports = [18787]\nstart = \"manual\"\n";
+    // Start an update claiming a NEW pending port (18788 != initial's 18787) and advance past ResolveForSave so WriteSpecWork is actively running on a worker.
+    let spec_v1 = "name = \"Web Server\"\nargv = [\"/bin/cat\", \"-v1\"]\nports = [18788]\nstart = \"manual\"\n";
     let req1 = window.request(ServiceSave { toml: Text::new(spec_v1).unwrap(), service: Some(initial.service.clone()), hash: Some(initial.hash) });
     let id1 = req1.id;
     desk.says(&window, &ClientMessage::Command(req1));
@@ -842,7 +842,7 @@ fn stalled_writer_past_cancel_wait_keeps_reservation_until_worker_exits_and_due_
     desk.later(Duration::from_secs(2));
     assert!(desk.model()[Services].saving.get(&initial.service).is_some(), "reservation must remain held while worker is still running");
 
-    // Competing update for the same service is blocked with Busy; competing port claim is blocked with AlreadyExists.
+    // Competing update for the same service is blocked with Busy; competing claim on the pending port 18788 is blocked with AlreadyExists.
     // Send directly without pumping workers so the stalled WriteSpecWork stays running throughout both refusals.
     let spec_v2 = "name = \"Web Server\"\nargv = [\"/bin/cat\", \"-v2\"]\nports = [18787]\nstart = \"manual\"\n";
     let req2 = paired.request(ServiceSave { toml: Text::new(spec_v2).unwrap(), service: Some(initial.service.clone()), hash: Some(initial.hash) });
@@ -850,7 +850,7 @@ fn stalled_writer_past_cancel_wait_keeps_reservation_until_worker_exits_and_due_
     desk.says(&paired, &ClientMessage::Command(req2));
     assert_eq!(extract_answer::<ServiceSave>(id2, desk.reads(paired.link)).expect("competing update refused immediately").unwrap_err().code(), ErrorCode::Busy);
 
-    let port_stealer = "name = \"Port Stealer\"\nargv = [\"/bin/cat\"]\nports = [18787]\nstart = \"manual\"\n";
+    let port_stealer = "name = \"Port Stealer\"\nargv = [\"/bin/cat\"]\nports = [18788]\nstart = \"manual\"\n";
     let req3 = paired.request(ServiceSave { toml: Text::new(port_stealer).unwrap(), service: None, hash: None });
     let id3 = req3.id;
     desk.says(&paired, &ClientMessage::Command(req3));

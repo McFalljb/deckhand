@@ -677,4 +677,37 @@ fn private_save_writes_0600_without_touching_hard_linked_sibling() {
     let found_fresh = look(&fresh, &places, 100).unwrap().policy(Policy::Private);
     assert!(matches!(save(found_fresh, b"fresh", 0o666), Saved::Saved(_)));
     assert_eq!(fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, 0o600);
+
+    // 5. Private replacement preserves its inode fence: an external atomic replacement with identical bytes & mode returns Changed.
+    let target5 = dir.path().join("spec5.toml");
+    fs::write(&target5, b"same").unwrap();
+    fs::set_permissions(&target5, fs::Permissions::from_mode(0o644)).unwrap();
+    let found5 = look(&target5, &places, 100).unwrap().policy(Policy::Private);
+    let replacement = dir.path().join("spec5.new");
+    fs::write(&replacement, b"same").unwrap();
+    fs::set_permissions(&replacement, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::rename(&replacement, &target5).unwrap();
+    assert!(matches!(save(found5, b"ours", 0o666), Saved::Untouched(Why::Changed)));
+    assert_eq!(fs::read(&target5).unwrap(), b"same");
+
+    // 6. Private rollback (`give_back`) never narrows a pre-existing hard-linked inode when our swapped file was narrowed to 0o400.
+    let target6 = dir.path().join("spec6.toml");
+    let sibling6 = dir.path().join("sibling6.toml");
+    fs::write(&target6, b"base").unwrap();
+    fs::set_permissions(&target6, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::hard_link(&target6, &sibling6).unwrap();
+    let found6 = look(&target6, &places, 100).unwrap().policy(Policy::Private);
+    struct PrivateRollback(PathBuf);
+    impl Disk for PrivateRollback {
+        fn step(&mut self, step: Step) {
+            if step == Step::Again {
+                fs::write(&self.0, b"other-writer").unwrap();
+            } else if step == Step::Swapped {
+                fs::set_permissions(&self.0, fs::Permissions::from_mode(0o400)).unwrap();
+            }
+        }
+    }
+    assert!(matches!(save_on(&mut PrivateRollback(target6.clone()), found6, b"ours", 0o666), Saved::Untouched(Why::Changed)));
+    assert_eq!(fs::read(&target6).unwrap(), b"other-writer");
+    assert_eq!(fs::metadata(&sibling6).unwrap().permissions().mode() & 0o777, 0o644);
 }

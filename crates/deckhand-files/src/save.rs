@@ -274,11 +274,12 @@ enum End {
 }
 
 /// Puts `ours`, at `beside`, where that is which was found, and never over anything else.
-fn commit(disk: &mut impl Disk, beside: &Path, Found { path: target, version: was, within, .. }: &Found, ours: Version) -> End {
+fn commit(disk: &mut impl Disk, beside: &Path, Found { path: target, version: was, within, policy, .. }: &Found, ours: Version) -> End {
     const CHANGED: End = End::Untouched(Why::Changed);
+    let same_inode = *policy == Policy::Private;
     // (ours is in that folder. So once another one has its name, ours isn't beside the target any more, and nothing is replaced)
     let is_there = || within.is_none_or(|within| id(folder_of(target)).is_ok_and(|folder| folder == within));
-    let is_ready = || holds_file(beside, &ours) && holds(beside, &ours, false).is_some() && is_there();
+    let is_ready = || holds_file(beside, &ours) && holds(beside, &ours, false, false).is_some() && is_there();
     let rename = || rename_over(beside, target).map_or_else(|error| End::Untouched(Why::Failed(error)), |()| End::Saved(None));
     disk.step(Step::Written);
     if !is_ready() {
@@ -292,18 +293,18 @@ fn commit(disk: &mut impl Disk, beside: &Path, Found { path: target, version: wa
             Moved::Failed(error) => End::Untouched(Why::Failed(error)),
         };
     };
-    if holds(target, was, false).is_none() {
+    if holds(target, was, false, same_inode).is_none() {
         return CHANGED;
     }
     disk.step(Step::Again);
     if !disk.swap(beside, target) {
-        return if holds(target, was, true).is_some() && is_ready() { rename() } else { CHANGED };
+        return if holds(target, was, true, same_inode).is_some() && is_ready() { rename() } else { CHANGED };
     }
     disk.step(Step::Swapped);
     if !holds_file(target, &ours) && target.symlink_metadata().is_ok() {
         return End::KeptBeside; // another program's took its place, before the swap or after it
     }
-    if let Some(old) = holds(beside, was, true) {
+    if let Some(old) = holds(beside, was, true, same_inode) {
         return End::Saved(Some(old));
     }
     disk.step(Step::Other);
@@ -311,18 +312,19 @@ fn commit(disk: &mut impl Disk, beside: &Path, Found { path: target, version: wa
         return End::KeptBeside; // ours is gone from there already
     }
     disk.step(Step::Back);
-    give_back(disk, beside, target, ours)
+    give_back(disk, beside, target, ours, *policy)
 }
 
 /// What another program saved is back at `target`. Whether that was right: ours may have been changed while it
 /// was there, and then the newest stays in place.
-fn give_back(disk: &mut impl Disk, beside: &Path, target: &Path, ours: Version) -> End {
+fn give_back(disk: &mut impl Disk, beside: &Path, target: &Path, ours: Version, policy: Policy) -> End {
     let still_ours = beside.symlink_metadata().ok().filter(|file| is_same_file(file, &ours));
     let mut mine = ours;
     mine.stamp.mode = still_ours.as_ref().map_or(ours.stamp.mode, |file| Stamp::from(file).mode);
-    if holds(beside, &mine, true).is_none() {
+    if holds(beside, &mine, true, false).is_none() {
         // (with the permissions that the file had before the save and may have lost meanwhile)
-        if let Some(file) = still_ours
+        if policy != Policy::Private
+            && let Some(file) = still_ours
             && let Ok(back) = target.symlink_metadata()
             && back.is_file()
         {
@@ -332,7 +334,8 @@ fn give_back(disk: &mut impl Disk, beside: &Path, target: &Path, ours: Version) 
         return End::KeptBeside;
     }
     // permissions that somebody narrowed while ours was there are for the file that is back
-    if mine.stamp.mode != ours.stamp.mode
+    if policy != Policy::Private
+        && mine.stamp.mode != ours.stamp.mode
         && let Ok(back) = target.symlink_metadata()
         && back.is_file()
     {
@@ -376,8 +379,12 @@ fn holds_file(path: &Path, file: &Version) -> bool {
 
 /// The file at `path`, if it still holds this version: untouched, or one with the same text and permissions. `by_text`: its times
 /// don't count, which another program can put back. So it is asked of whatever is about to be deleted.
-fn holds(path: &Path, version: &Version, by_text: bool) -> Option<Number> {
+/// `same_inode`: private replacements never accept a different inode even if its bytes and mode happen to match.
+fn holds(path: &Path, version: &Version, by_text: bool, same_inode: bool) -> Option<Number> {
     let about = path.symlink_metadata().ok()?;
+    if same_inode && !is_same_file(&about, version) {
+        return None;
+    }
     let now = Stamp::from(&about);
     if !by_text && now == version.stamp && about.is_file() && (about.ctime(), about.ctime_nsec()) == version.changed {
         return Some(number(&about));
@@ -387,6 +394,9 @@ fn holds(path: &Path, version: &Version, by_text: bool) -> Option<Number> {
     }
     let mut file = open(path, Links::Refuse, Of::SignIn).ok()?;
     let read = (file.stamp().dev, file.stamp().ino);
+    if same_inode && read != (version.stamp.dev, version.stamp.ino) {
+        return None;
+    }
     // (the same text is as long)
     let text = file.read_unchanged(version.stamp.size as usize).ok()?;
     (read == number(&about) && hash_of(&text) == version.hash).then_some(read)

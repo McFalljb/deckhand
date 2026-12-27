@@ -2304,7 +2304,12 @@ impl DeckhandApp {
         facts.usage_visible = !facts.hidden && self.shell.read(cx).usage_open();
         let in_front = |f: &WindowFacts| f.active && !f.hidden;
         let (was, now) = (in_front(&self.link.facts()), in_front(&facts));
+        let scale_changed = (self.link.facts().scale - facts.scale).abs() > f32::EPSILON;
         self.link.set_facts(|f| *f = facts);
+        #[cfg(unix)]
+        if scale_changed {
+            self.measure_panes(cx);
+        }
         if let Some(places) = &self.places {
             places.set_window_visible(visible, cx);
         }

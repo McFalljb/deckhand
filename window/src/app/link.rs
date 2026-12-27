@@ -10,7 +10,7 @@ use deckhand_protocol::error::{ErrorCode, Refusal};
 use deckhand_protocol::message::{CallWhat, CoreMessage, PaneRoom};
 use deckhand_protocol::text::Line;
 use deckhand_protocol::view::Views;
-use deckhand_session::{Door, LinkIs, News, Over, Session, Waits};
+use deckhand_session::{Door, LinkIs, News, Over, Seen, Session, Waits};
 use deckhand_trust::core_peer_check;
 
 use super::*;
@@ -144,7 +144,7 @@ impl DeckhandApp {
             let Some(news) = self.core.as_mut().and_then(|core| core.session.news()) else { return };
             match news {
                 News::Link(is) => self.link_is(is, cx),
-                News::Views(_) => self.views_moved(cx),
+                News::Views(seen) => self.views_moved(seen, cx),
                 News::Says(CoreMessage::Toast(it)) => {
                     let tone = match it.tone {
                         Said::Danger => Tone::Danger,
@@ -201,17 +201,17 @@ impl DeckhandApp {
         }
     }
 
-    fn views_moved(&mut self, cx: &mut Context<Self>) {
+    fn views_moved(&mut self, seen: Seen, _cx: &mut Context<Self>) {
         let Some(core) = &mut self.core else { return };
         let Some(views) = core.session.views() else { return };
-        self.snapshot = CoreSnapshot::of(views, self.snapshot.fulls + 1);
+        self.snapshot = CoreSnapshot::of(views, self.snapshot.fulls + u64::from(matches!(seen, Seen::All)));
         let shown = views.desk.as_ref().and_then(|desk| desk.session).and_then(|session| views.panes.as_ref()?.0.get(&session));
         core.sizes.arranged(shown);
         if TEST_HOOKS {
             let s = &self.snapshot;
             eprintln!("deckhand: views={} projects={} sessions={}", s.selector_count, s.workspace_count, s.session_count);
         }
-        self.tell_panes(cx);
+        core.tells_sizes();
     }
 
     /// Measures the panes as they are drawn now, and tells the core what is new of that.
@@ -341,7 +341,8 @@ mod tests {
         }
         fn nobody_dials(&mut self) -> bool {
             self.cx.run_until_parked();
-            self.listener.accept().is_err_and(|e| e.kind() == ErrorKind::WouldBlock)
+            let ended = self.cx.read_entity(&self.view, |v, _| v.core.as_ref().is_some_and(|c| matches!(c.session.link(), LinkIs::Ended(_))));
+            ended && self.listener.accept().is_err_and(|e| e.kind() == ErrorKind::WouldBlock)
         }
         /// The next message. `None`: the window has hung up.
         #[track_caller]

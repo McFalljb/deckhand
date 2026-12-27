@@ -115,7 +115,7 @@
 @unit | | | | tools/deckhand-mod-host/*
 @unit | | | | tools/theme-sync.py
 @unit | | | | examples/mods/*
-@unit | | | | window/crates/deckhand-find/* window/crates/tests/* window/tests/* window/src/look.rs window/src/rename.rs window/src/replace.rs window/src/travel.rs window/src/editor_file.rs window/src/recent_tabs.rs window/src/watch.rs
+@unit | | | | window/crates/deckhand-find/* window/crates/tests/* window/tests/* window/src/app/* window/src/look.rs window/src/rename.rs window/src/replace.rs window/src/travel.rs window/src/editor_file.rs window/src/recent_tabs.rs window/src/watch.rs
 @unit | | | | window/crates/deckhand-kit/*
 @unit | | | | crates/* Cargo.toml Cargo.lock clippy.toml deny.toml rust-toolchain.toml rustfmt.toml .cargo/config.toml .config/nextest.toml scripts/check-rust*.sh
 @unit | | | | window/defaults/AGENTS.md window/defaults/package.json window/defaults/tsconfig.json
@@ -226,6 +226,7 @@ shots               | manual   |                       |   20 | tests/scripts/sh
 text-shots          | manual   | test-data             |   15 | tests/scripts/text-shots.sh tests/scripts/text.txt tests/scripts/text-sample.sh | tests/scripts/text-shots.sh tests/scripts/text.txt
 text-flood          | manual   | test-data,alone       |   15 | tests/scripts/text-flood.txt | tests/scripts/text-shots.sh tests/scripts/text-flood.txt
 term-bench          | manual   | test-data,alone       |   25 | tests/scripts/term-bench.*
+window-signed-attach | manual  |                       |   30 | window/src/app/* window/src/main.rs window/crates/deckhand-core-client/* tests/scripts/window-signed-attach.sh
 
 # Real pi, billed: never run by the runner (docs/DEVELOPING.md, "Test mode and scenes")
 bridge-e2e          | paid     |                       |   60 | tests/scripts/bridge-e2e.*

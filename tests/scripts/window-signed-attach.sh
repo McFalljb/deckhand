@@ -102,6 +102,7 @@ echo "ok: the core was killed, and the window came back to the next one"
 
 window copy > "$R/copy.log" 2>&1 &
 wait_for copy '^deckhand: disconnected: ' 1
+grep -q "Only Deckhand's own window" "$R/copy.log" || { echo "FAILED: copy disconnected for the wrong reason:"; cat "$R/copy.log"; exit 1; }
 [ "$(connected copy)" = 0 ] && [ "$(connected signed)" = 2 ] || { echo "FAILED: the copy was let in, or the signed one lost its link:"; cat "$R/copy.log" "$R/signed.log"; exit 1; }
 echo "ok: the copy that isn't signed is refused: $(sed -n 's/^deckhand: disconnected: //p' "$R/copy.log" | head -1)"
 

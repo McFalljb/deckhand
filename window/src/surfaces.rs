@@ -2294,6 +2294,7 @@ impl Surfaces {
             for terminal in self.terminals.values() {
                 terminal.update(cx, |t, cx| t.set_font(self.terminal.font.clone(), cx));
             }
+            cx.emit(SurfacesEvent::Placed);
         }
     }
 

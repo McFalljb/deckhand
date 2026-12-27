@@ -172,8 +172,8 @@ export function foundItems({ ui, views }, text, files, why = "") {
   const others = reached(ui, [...sessionItems(views), ...projectsOf(views).map((one) => item(`project:${one.project}`, one.name, "Projects", one.folder))]);
   const row = ({ path, name, folder, at, recent }) => ({ ...item(`file:${path}`, name, recent ? "Recent files" : "Files", folder), ...(text && { at: at.flat() }) });
   if (why) return [{ ...item("none", why, "Files"), ...(text && { at: [] }), disabled: true }, ...others];
-  if (text) return [...files.map(row), ...others];
-  return [...files.filter((one) => one.recent).map(row), ...others, ...files.filter((one) => !one.recent).map(row)];
+  if (text) return [...reached(ui, files.map(row)), ...others];
+  return [...reached(ui, files.filter((one) => one.recent).map(row)), ...others, ...reached(ui, files.filter((one) => !one.recent).map(row))];
 }
 
 /** The tab with the file on screen, if there is one with lines. @param {Views} views */
@@ -182,11 +182,11 @@ export function fileTab({ desk, tabs }) {
   return tab?.shows.kind === "doc" && (tab.shows.view === "editor" || tab.shows.view === "page") ? { tab: tab.tab, title: tab.title, page: tab.shows.view === "page" } : undefined;
 }
 
-/** For `:120` alone: the line in the file on screen, whose tab this is. @param {ReturnType<typeof fileTab>} tab @returns {Item[]} */
-export const lineItems = (tab, { line, col }) => [{ ...item("line:", `Go to line ${line}${col ? `, column ${col}` : ""}`, "Line", tab ? tab.title : "No file is on screen"), at: [], disabled: !tab }];
+/** For `:120` alone: the line in the file on screen, whose tab this is. @param {ReturnType<typeof fileTab>} tab @param {{ line: number, col: number }} plan @param {State["ui"]} ui @returns {Item[]} */
+export const lineItems = (tab, { line, col }, ui) => [{ ...item("line:", `Go to line ${line}${col ? `, column ${col}` : ""}`, "Line", tab ? tab.title : "No file is on screen"), at: [], disabled: !tab || isOffline(ui) }];
 
-/** The symbols of the file on screen, in its order. */
-export const symbolItems = (symbols) => symbols.map(({ name, kind, line, detail }, i) => item(`symbol:${i}`, name, "Symbols", [kind, detail, `line ${line}`].filter(Boolean).join(" · ")));
+/** The symbols of the file on screen, in its order. @param {Array<{ name: string, kind: string, line: number, detail?: string }>} symbols @param {State["ui"]} ui */
+export const symbolItems = (symbols, ui) => reached(ui, symbols.map(({ name, kind, line, detail }, i) => item(`symbol:${i}`, name, "Symbols", [kind, detail, `line ${line}`].filter(Boolean).join(" · "))));
 
 /** The row that opens the Mac's own chooser. */
 export const BROWSE = "browse";

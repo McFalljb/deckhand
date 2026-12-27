@@ -182,6 +182,7 @@ export default class Overlays extends View {
       if (name === "quick_open" && wanted) {
         const text = store.getState().ui.quick_open_text;
         if (text || !this.find.opened) this.find.open(String(text ?? ""));
+        else this.find.syncOffline(this.offline.value);
         if (text) setUi({ quick_open_text: null });
       }
     }
@@ -200,7 +201,13 @@ export default class Overlays extends View {
     if (!items || same(items, this.offered[name])) return;
     const opening = !this.offered[name];
     this.offered[name] = items;
-    if (name !== "new_menu_open") return state.set_items(items);
+    if (name !== "new_menu_open") {
+      // chunked like find.js so offline rows with many sessions never hit gpui-shell's 1,024-key limit
+      const AT_ONCE = 100;
+      state.set_items(items.slice(0, AT_ONCE));
+      for (let i = AT_ONCE; i < items.length; i += AT_ONCE) state.append(items.slice(i, i + AT_ONCE));
+      return;
+    }
     // the form opens on the project the sidebar is on, with the agent that would start there; both stay while it is open
     const { views } = store.getState();
     const on = views.projects?.[views.desk?.project];
@@ -209,8 +216,8 @@ export default class Overlays extends View {
     if (opening) this.on = views.desk?.project ?? "";
     const chosen = opening ? (chat ? CHATS : this.on) : this.project.value();
     this.project.set_options(items);
-    const value = items.some((one) => one.value === chosen) ? chosen : items[0]?.value;
-    if (value) this.project.set_value(value);
+    const value = items.some((one) => one.value === chosen) ? chosen : opening ? items[0]?.value : "";
+    this.project.set_value(value ?? "");
     if (opening) this.harness = this.ready();
   }
 

@@ -4,7 +4,7 @@
 import { PaletteState } from "deckhand-ui";
 import { look, setUi } from "deckhand";
 import { store } from "../../lib/store.js";
-import { fileTab, findPlan, foundItems, lineItems, symbolItems } from "./model.js";
+import { fileTab, findPlan, foundItems, isOffline, lineItems, symbolItems } from "./model.js";
 
 /** @typedef {import("../../lib/protocol.gen.js").FileOpen} FileOpen */
 /** Sends a command, and says why it wasn't done. @typedef {<T extends import("../../lib/store.js").PanelCommandName>(request: import("../../lib/store.js").PanelCommand<T>) => Promise<import("../../lib/store.js").Ended<T>>} Send */
@@ -49,11 +49,15 @@ export class Find {
     this.looking = null; // for files
     /** What is looked up in the file on screen: its symbols. */
     this.symbols = null;
+    /** Last shown items, so offline/online changes update them without another lookup. */
+    this.last = null;
+    this.wasOffline = false;
   }
 
   /** It is on screen, with this typed already. */
   open(text = "") {
     this.opened = true;
+    this.wasOffline = false;
     if (text) this.state.set_query(text);
     this.type(text);
   }
@@ -64,6 +68,7 @@ export class Find {
     this.looking = null;
     this.symbols?.looking?.stop();
     this.symbols = null;
+    this.last = null;
     this.offer([]);
   }
 
@@ -83,6 +88,19 @@ export class Find {
     for (let i = AT_ONCE; i < items.length; i += AT_ONCE) this.state.append(items.slice(i, i + AT_ONCE));
   }
 
+  /** Re-applies offline state to the already-shown results when the link comes or goes. */
+  syncOffline(offline) {
+    if (this.wasOffline === offline) return;
+    this.wasOffline = offline;
+    if (!this.opened || !this.last) return;
+    const state = store.getState();
+    const { last } = this;
+    if (last.kind === "symbols") this.offer(symbolItems(last.symbols, state.ui));
+    else if (last.kind === "line") this.offer(lineItems(fileTab(state.views), last.plan, state.ui));
+    else this.offer(foundItems(state, last.text, last.files, last.why));
+    this.state.settle();
+  }
+
   /** One at a time: what is typed meanwhile is looked up after it. */
   async files() {
     if (this.asking) return;
@@ -96,7 +114,14 @@ export class Find {
         const plan = findPlan(this.text);
         if (!this.opened || isSymbol(this.text) || plan.text !== text) continue;
         const state = store.getState();
-        this.offer(plan.line > 0 && text === "" ? lineItems(fileTab(state.views), plan) : foundItems(state, text, said?.files ?? [], said?.error));
+        this.wasOffline = isOffline(state.ui);
+        if (plan.line > 0 && text === "") {
+          this.last = { kind: "line", plan };
+          this.offer(lineItems(fileTab(state.views), plan, state.ui));
+        } else {
+          this.last = { kind: "files", text, files: said?.files ?? [], why: said?.error };
+          this.offer(foundItems(state, text, said?.files ?? [], said?.error));
+        }
         return this.state.settle();
       }
     } finally {
@@ -112,7 +137,10 @@ export class Find {
     if (this.symbols !== own) return;
     own.looking?.stop();
     own.found = said.symbols;
-    this.offer(symbolItems(said.symbols));
+    const { ui } = store.getState();
+    this.wasOffline = isOffline(ui);
+    this.last = { kind: "symbols", symbols: said.symbols };
+    this.offer(symbolItems(said.symbols, ui));
     this.state.settle();
   }
 

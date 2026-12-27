@@ -235,6 +235,17 @@ describe("the palette", () => {
     await start({ palette_open: true, ...OFF });
     const last = () => layer("palette_open").items.at(-1);
     expect(last()).toMatchObject({ id: "session:ses_8", disabled: true });
+    // large offline palettes chunk into <= 100 items per bridge call
+    const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`ses_${20 + i}`, session(20 + i, `Task ${i}`)]));
+    const seenSizes: number[] = [];
+    const origSet = layer("palette_open").set_items.bind(layer("palette_open"));
+    const origAppend = layer("palette_open").append.bind(layer("palette_open"));
+    layer("palette_open").set_items = (items: any[]) => (seenSizes.push(items.length), origSet(items));
+    layer("palette_open").append = (items: any[]) => (seenSizes.push(items.length), origAppend(items));
+    show({ sessions: many });
+    await settle();
+    expect(seenSizes.every((n) => n <= 100)).toBe(true);
+    expect(seenSizes.length).toBeGreaterThan(1);
     setUi(ON);
     await settle();
     expect("disabled" in last()).toBe(false);
@@ -410,6 +421,24 @@ describe("Go to file", () => {
     ]);
     // the sessions and projects are still there, for the palette to find
     expect(listed().slice(2)).toEqual([["Open sessions", "Fix the handshake"], ["Open sessions", "Main work"], ["Projects", "deckhand"]]);
+    // going offline disables already-shown file, line and symbol results without another lookup, and re-enables online
+    setUi(OFF);
+    await settle();
+    expect(palette().items.every((one: any) => one.disabled === true)).toBe(true);
+    setUi(ON);
+    await settle();
+    expect(palette().items.some((one: any) => one.disabled)).toBe(false);
+    await type(":12");
+    await answer({ files: [] });
+    setUi(OFF);
+    await settle();
+    expect(palette().items[0].disabled).toBe(true);
+    await type("@");
+    await answer({ symbols: [{ name: "main", kind: "function", line: 1, detail: "" }] });
+    expect(palette().items[0].disabled).toBe(true);
+    setUi(ON);
+    await settle();
+    expect(palette().items[0].disabled).toBeUndefined();
   });
 
   test("a file opens at its line and column, and with ⌘ beside the one there", async () => {
@@ -585,6 +614,14 @@ describe("a new session", () => {
     await submit("new_menu_open");
     await settle();
     expect([sent, toasts]).toEqual([[{ ...claude, title: "Audit", prompt: "Check the lockfiles" }], [["Its version is not known.", "warning"]]]);
+    // pi also receives its title and prompt once
+    await begin();
+    pick("pi");
+    view.title.set_value(" Pi audit ");
+    view.prompt.set_value("Check Cargo.lock");
+    await submit("new_menu_open");
+    await settle();
+    expect(sent).toEqual([{ type: "agent.start", harness: "pi", model: "opus", place: { kind: "session", project: "prj_1" }, title: "Pi audit", prompt: "Check Cargo.lock" }]);
     await begin();
     const asked = () => [...named("TextArea", view.prompt), ...named("Input", view.title)].length;
     expect(asked()).toBe(2);
@@ -667,6 +704,13 @@ describe("a new session", () => {
     show({ desk: { project: "prj_1" } });
     await settle();
     expect(shown()).toEqual(["prj_9", ["prj_1", "prj_9", "chats"]]);
+    // if the selected project disappears while drafting, never silently switch to Chats
+    view.prompt.set_value("Keep me in prj_9");
+    show({ projects: { prj_1: undefined, prj_9: undefined, prj_10: undefined } });
+    await settle();
+    expect([view.project.value(), disabled()]).toEqual([null, true]);
+    await submit("new_menu_open");
+    expect(sent).toEqual([]);
   });
 
   test("a refusal is said and keeps the form; a draft is not dropped unasked", async () => {

@@ -123,7 +123,10 @@ fn one_that_asks_first_is_judged_again_at_the_yes() {
     let Heard::Asks(_, words, _) = asks(json!({ "action": "stop" })) else { panic!() };
     assert!(words.contains("docs") && !words.contains("/home/ada"), "{words}");
     assert_eq!(asks(json!({ "action": "say", "text": "Hi" })), Heard::Pending);
-    assert_eq!(team.called().len(), 1);
+    let [(call, _)] = team.called()[..] else { panic!() };
+    team.desk.answers(&team.link, call, Refusal::new(ErrorCode::NotFound, "There is no /home/ada/docs/work.md."));
+    let [CoreMessage::Finished(Finished { answer: Final::Refused(why), .. })] = &team.desk.hears(&mut browser)[..] else { panic!() };
+    assert!(why.refusal.message().contains("work.md") && !why.refusal.message().contains("/home/ada"), "{why:?}");
 }
 
 #[test]

@@ -636,7 +636,9 @@ fn in_some_order(seed: u64, steps: usize) {
                 let Some((block, opened)) = stale.take() else { continue };
                 let it = Span { first: block.first(), width: block.width() };
                 looked_through(&mut desk);
-                let is_good = !plain.summaries.contains_key(&it) && plain.opened.get(&it).copied() == opened;
+                // (a power cut can have taken the summary of a half)
+                let is_ready = it.halves().iter().all(|half| half.width == 1 || plain.summaries.contains_key(half));
+                let is_good = is_ready && !plain.summaries.contains_key(&it) && plain.opened.get(&it).copied() == opened;
                 sums += 1;
                 assert_eq!(does(&mut desk, &mut window, nap(&block, &format!("Sum {sums}."))).is_ok(), is_good, "{at}: {block}");
                 if is_good {

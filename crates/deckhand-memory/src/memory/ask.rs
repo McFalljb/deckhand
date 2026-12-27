@@ -293,7 +293,7 @@ impl Asks {
             Ask::Chat { sees, conversation } => Got::Chat(index.chat(&sees, &conversation)?.map(Box::new)),
             Ask::Skill { sees, id } => Got::Skill(index.skill(&sees, &id)?),
             Ask::Entries { sees } => Got::Entries(index.entries(&sees)?),
-            Ask::Tables => Got::Tables(Index::tables()?),
+            Ask::Tables => Got::Tables(index.tables()?),
             Ask::Sql { sees, query, only, most, blocks, limits } => {
                 let (mut copy, is_cut) = index.snapshot(&sees, only.as_deref(), most, &blocks.0, limits)?;
                 Got::Rows(copy.query(&query, || false).map_err(|why| refused(&why))?, is_cut || blocks.1)

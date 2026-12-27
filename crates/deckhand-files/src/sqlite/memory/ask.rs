@@ -553,7 +553,7 @@ impl Index {
     }
 
     /// The tables that a query can ask, with their columns.
-    pub fn tables() -> Result<BTreeMap<String, Vec<String>>, Error> {
+    pub fn tables(&self) -> Result<BTreeMap<String, Vec<String>>, Error> {
         let empty = Connection::open_in_memory()?;
         empty.execute_batch(TABLES)?;
         let mut all =

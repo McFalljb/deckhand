@@ -6,7 +6,7 @@ import { Badge, Card, Icon, Row, Stack, Text } from "deckhand-ui";
 import { toast } from "deckhand";
 import { openFile } from "./files.js";
 import { pageId } from "./harnesses.js";
-import { HARNESSES, barred, coreId, facts, harnessName, held, plural, titled, when } from "./model.js";
+import { HARNESSES, barred, coreId, facts, harnessName, held, plural, titled, when, whyNot } from "./model.js";
 import { beside, button, dim, group, line, note, pill, row, said, slim, spot, wide } from "./parts.js";
 
 /** @typedef {import("./main.js").default} Settings */
@@ -37,6 +37,7 @@ function editInstructions(v, cx, id) {
     let base = fileOf(files, id);
     if (!base) return toast("These instructions could not be read", "danger");
     let moved = false;
+    let reloading = false;
     v.ask(cx, {
       title: own ? `${harnessName(id)}'s own instructions` : "Shared instructions",
       description: own ? "What this agent reads besides the shared instructions, or in their place." : "What every agent reads at the start of a session.",
@@ -45,20 +46,39 @@ function editInstructions(v, cx, id) {
         ...(own ? [{ key: "mode", label: "It reads", kind: /** @type {const} */ ("choice"), value: base.mode, options: HOW }] : []),
         { key: "text", label: "Instructions", kind: "area", value: base.text, optional: true },
       ],
+      check: () => (reloading ? "Reading what is there now…" : ""),
       warn: ({ mode, text }) =>
         moved
           ? `It was changed meanwhile. Saving replaces what is there now: “${base.text.slice(0, EXCERPT)}${base.text.length > EXCERPT ? "…" : ""}”`
           : mode === "replace" && text.trim() === "" ? `${harnessName(id)} then gets no shared rules and none of its own.` : "",
       run: ({ mode, text }) => ({ type: "library.instructions_set", harness: targetOf(id), text, ...(own && mode !== base.mode && { mode: /** @type {InstructionMode} */ (mode) }), ...(base.hash && { hash: base.hash }) }),
+      saved: (_, /** @type {Partial<import("../../lib/protocol.gen.js").InstructionReply>} */ reply) => {
+        if (reply.hash) base = { ...base, hash: reply.hash, mode: reply.mode ?? base.mode };
+        moved = false;
+      },
       // what was typed stays, and is saved over the other one only by a second press, once that was read
       refused: (ended, cx) => {
         if (ended.end !== "refused" || ended.refusal.code !== "stale") return "";
         const { form } = v;
-        v.load(cx, { type: "library.instructions" }, (/** @type {typeof v.instructions} */ { files }, cx) => {
-          if (v.form !== form || !fileOf(files, id)) return;
-          [base, moved] = [fileOf(files, id), true];
-          v.set(cx, { problem: "" });
-        });
+        reloading = true;
+        v.load(
+          cx,
+          { type: "library.instructions" },
+          (/** @type {typeof v.instructions} */ { files }, cx) => {
+            if (v.form !== form) return;
+            reloading = false;
+            const fresh = fileOf(files, id);
+            if (!fresh) return v.set(cx, { problem: "These instructions could not be read." });
+            [base, moved] = [fresh, true];
+            v.set(cx, { problem: "" });
+          },
+          (ended, cx) => {
+            if (v.form !== form) return true;
+            reloading = false;
+            v.set(cx, { problem: whyNot(ended) || "These instructions could not be read." });
+            return true;
+          },
+        );
         return "It was changed meanwhile, so nothing was saved. Reading what is there now…";
       },
     });
@@ -83,6 +103,7 @@ function readPlan(v, cx, harness, apply = false) {
   const own = (v.planGen += 1);
   const { id, name } = v.planTarget;
   const project = projectOf(v);
+  const label = project ? name : "";
   const which = { harness: coreId(harness) };
   v.do(
     cx,
@@ -90,7 +111,7 @@ function readPlan(v, cx, harness, apply = false) {
     (/** @type {Partial<import("../../lib/protocol.gen.js").InstructionPlanReply>} */ { plans = [] }, cx) => {
       const plan = plans.find((one) => one.harness === which.harness);
       if (apply) plan && !plan.failed ? toast("Written", "success") : toast(plan?.failed ?? "The file could not be written", "danger");
-      if (own === v.planGen) v.set(cx, { planned: plan ? { harness, id: /** @type {string | 0} */ (id), name, plan } : null });
+      if (own === v.planGen) v.set(cx, { planned: plan ? { harness, id: /** @type {string | 0} */ (id), name: label, plan } : null });
     },
   );
 }
@@ -262,7 +283,7 @@ export function projectFiles(v, id, step = "") {
   const files = filesOf(v);
   // of a project that is not on screen the core does not say which are there: one that is not is made if the user says so
   if (!files) {
-    const open = (/** @type {string} */ file) => button(`project-file-${file}-open`, file, (cx) => openFile(v, cx, `${workspace}/${file}`, true), { disabled: held(v) });
+    const open = (/** @type {string} */ file) => button(`project-file-${file}-open`, file, (cx) => openFile(v, cx, `${workspace}/${file}`, true), { disabled: held(v) || !v.may("file.open") });
     return group(title, about, spot(id, wide(line(["AGENTS.md", "CLAUDE.md"].map(open)))));
   }
   const unsaved = (/** @type {string} */ path) => Object.values(v.views.docs ?? {}).some((doc) => doc.path === path && doc.saved !== doc.rev);
@@ -276,7 +297,7 @@ export function projectFiles(v, id, step = "") {
         `project-file-${i}`,
         name,
         why_not ?? path,
-        beside(path && unsaved(path) && pill(["warning", "Unsaved"]), button(`project-file-${i}-open`, there ? "Edit" : "Create", (cx) => (there ? openFile(v, cx, path, true) : make(cx)), { disabled: !path || Boolean(why_not) || held(v) })),
+        beside(path && unsaved(path) && pill(["warning", "Unsaved"]), button(`project-file-${i}-open`, there ? "Edit" : "Create", (cx) => (there ? openFile(v, cx, path, true) : make(cx)), { disabled: !path || Boolean(why_not) || held(v) || !v.may(there ? "file.open" : "file.create") })),
       );
       return i === 0 ? spot(id, one) : one;
     }),

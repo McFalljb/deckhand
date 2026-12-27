@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import type { Inherited, InstructionRow, PlacedChoice, ToolPlace, ToolRule } from "../../../schema/v2/protocol.gen.js";
 import { all, type Drawn, last, ROOT, STATES } from "./load";
-import { changes as asked, copied, core, cx, draw, escape, field, fill, LATER, model, named, old, open, press, refuse, SEEN, sent, settle, setUi, show, start, sure, toasts, view } from "./settings_core";
+import { changes as asked, copied, core, cx, draw, escape, field, fill, focus, LATER, model, named, old, open, press, refuse, SEEN, sent, settle, setUi, show, start, sure, toasts, view } from "./settings_core";
 const { TABS, index } = model;
 
 // ---- a small library, that does what it is told ----
@@ -54,9 +54,9 @@ const skill = (id: string, more: object = {}) => ({ skill: id, description: `Doe
 const profile = (role: string, more: object = {}) => ({ role, scope: { kind: "everywhere" }, builtin: false, customized: false, read_only: false, fields: { description: `Is ${role}` }, tokens: 10, path: `/a/${role}.md`, hash: H("d"), ...more });
 const native = (kind: string, name: string, more: object = {}) => ({ kind, name, harness: "claude", in_deckhand: false, can_archive: false, ...more });
 const LIBRARY = { skills: [skill("review"), skill("draft")], profiles: [profile("worker", { builtin: true, customized: true }), profile("mine", { builtin: true })], native: [native("mcp_server", "docs", { path: "/n/.claude.json" }), native("plugin", "lint", { on: false }), native("plugin", "odd")], loading: false };
-const CAN = ["library.tool_activate", "library.tool_policy", "library.instructions_set", "library.instructions_adopt", "library.instruction_plan", "library.instruction_apply", "library.template_save", "library.template_apply", "library.template_sync", "library.template_unlink", "library.adoption_restore", "library.adoption_purge", "agent.profile.list", "agent.profile.set", "ledger.undo"];
+const CAN = ["agent.extension", "file.create", "library.tool_activate", "library.tool_policy", "library.instructions_set", "library.instructions_adopt", "library.instruction_plan", "library.instruction_apply", "library.template_save", "library.template_apply", "library.template_sync", "library.template_unlink", "library.adoption_restore", "library.adoption_purge", "agent.profile.list", "agent.profile.set", "ledger.undo"];
 /** What anyone may who sees the pages: a command that isn't in `actions` never leaves the window. */
-const LOOKS = ["view.focus", "agent.rule.list", "agent.extension", "agent.start", "grant.list", "ledger.list", "file.open", "file.create", "library.tools", "library.instructions", "library.adoptions"];
+const LOOKS = ["view.focus", "agent.rule.list", "agent.start", "grant.list", "ledger.list", "file.open", "library.tools", "library.instructions", "library.adoptions"];
 const NOTHING = Object.fromEntries([...Object.keys(SEEN), "tools", "library", "actions"].map((name) => [name, undefined]));
 
 async function begin(views: object = {}) {
@@ -216,6 +216,8 @@ describe("who has what", () => {
     core.on("library.tool_activate", () => refuse("busy"));
     await flip("place-prj_2-on", false);
     await press("tool-more");
+    view.do(cx, { type: "library.instruction_plan", harness: "claude" });
+    await settle();
     await press("undo");
     expect(changes().at(-1)).toEqual({ type: "ledger.undo", what: { kind: "change", change: "chg_41" } });
   });
@@ -387,6 +389,16 @@ describe("a place, and its tools", () => {
     // nor are its tools, while the next is read
     await go("One");
     expect([named("Switch"), texts().includes("Reading them…")]).toEqual([[], true]);
+    // and while a page turn (`settings_page`) is in flight, an earlier core focus does not jump back
+    core.on("view.focus", () => LATER);
+    setUi({ settings_page: "instructions" });
+    await settle();
+    focus("settings:library");
+    await settle();
+    expect(view.page).toBe("instructions");
+    core.finish(core.running("view.focus"), {});
+    await settle();
+    expect(view.page).toBe("library");
   });
 
   test("of a long list a page is shown, and more when asked", async () => {
@@ -436,8 +448,15 @@ describe("the instructions", () => {
     await open("instructions");
     await press("instructions-global-edit");
     core.on("library.instructions_set", () => refuse("stale", "Whatever this says"));
+    core.on("library.instructions", () => LATER);
     files[0] = { ...files[0], text: "Theirs.", hash: H("9") };
     await fill({ text: "Mine." });
+    expect([view.dialog.is_open(), last(named("FormModal", view.dialog)[0], "submit_disabled")]).toEqual([true, true]);
+    core.finish(core.running("library.instructions"), refuse("busy", "Disk busy"));
+    await settle();
+    expect([view.problem, last(named("FormModal", view.dialog)[0], "submit_disabled")]).toEqual(["Disk busy", false]);
+    core.on("library.instructions", () => ({ files, native: [] }));
+    await fill({});
     expect([view.dialog.is_open(), field("text").value(), texts().includes("It was changed meanwhile. Saving replaces what is there now: “Theirs.”")]).toEqual([true, "Mine.", true]);
     core.on("library.instructions_set", () => refuse("busy", "Not now"));
     await fill({});
@@ -450,10 +469,12 @@ describe("the instructions", () => {
     core.on("library.instructions_set", () => LATER);
     await fill({});
     field("text").set_value("Mine, and more."); // while it is saved
-    core.finish(core.running("library.instructions_set"), { path: "/d/x.md", bytes: 5 });
+    core.finish(core.running("library.instructions_set"), { path: "/d/x.md", bytes: 5, hash: H("a") });
     await settle();
     expect([view.dialog.is_open(), field("text").value()]).toEqual([true, "Mine, and more."]);
-    expect(changes().map(({ hash, text }) => [hash[0], text])).toEqual([["1", "Mine."], ["9", "Mine."], ["9", "Mine."]]);
+    core.on("library.instructions_set", () => ({ path: "/d/x.md", bytes: 15, hash: H("b"), ...change() }));
+    await fill({});
+    expect(changes().map(({ hash, text }) => [hash[0], text])).toEqual([["1", "Mine."], ["1", "Mine."], ["9", "Mine."], ["9", "Mine."], ["a", "Mine, and more."]]);
   });
 
   test("what an agent gets is read, and written and taken back when asked", async () => {
@@ -502,13 +523,33 @@ describe("the instructions", () => {
       expect(view.planned).toBeNull();
       if (leave !== escape) (await onScreen("prj_1"), await press("instructions-claude-plan"), core.finish(core.running("library.instruction_plan"), { plans: [PLAN] } as any), await settle());
     }
-    // nor is anything written or copied from it once another project is on screen
+    // nor is anything written or copied from it once another project is on screen (before click, during preview, or on submit)
     await open("instructions");
     await onScreen("prj_2");
     view.planned = null;
     for (const click of stale) click({}, cx);
     await settle();
     expect([changes(), toasts]).toEqual([[], Array(2).fill(["Another project is on screen now: look at what its agents get first", "warning"])]);
+    // in-flight adopt preview dropped if project switches before reply
+    await onScreen("prj_1");
+    core.on("library.instruction_plan", ({ harness }) => ({ plans: [{ ...PLAN, harness }] }) as any);
+    await press("instructions-claude-plan");
+    core.on("library.instructions_adopt", () => LATER);
+    await press("instructions-native-0-global");
+    await onScreen("prj_2");
+    core.finish(core.running("library.instructions_adopt"), { items: [FOUND], digest: H("e"), done: false } as any);
+    await settle();
+    expect(view.dialog.is_open()).toBe(false);
+    // open adopt modal refuses to send if project switches before submit
+    await onScreen("prj_1");
+    await press("instructions-claude-plan");
+    core.on("library.instructions_adopt", ({ digest }) => ({ items: [FOUND], digest: H("e"), done: Boolean(digest) }) as any);
+    await press("instructions-native-0-global");
+    expect(view.dialog.is_open()).toBe(true);
+    sent.length = 0;
+    await onScreen("prj_2");
+    await fill({ original: "keep" });
+    expect(changes()).toEqual([]);
   });
 
   test("an agent's own file is copied in as it was read, over what is there only when that was said, and can come back", async () => {
@@ -689,9 +730,10 @@ describe("the pages", () => {
         else show({ actions: { can: [...LOOKS, "library.instruction_plan", "agent.profile.list"] } });
         await settle();
         const live = draw().filter((it) => ["Button", "IconButton", "Switch"].includes(it.component) && !last(it, "disabled")).map(({ args }) => args[0]);
-        const opens = name === "offline" ? [] : live.filter((id) => /-open$|-plan$|-original$/.test(id));
+        const opens = name === "offline" ? [] : live.filter((id) => id === "project-file-0-open" || id === "mcp_server-0-open" || /-plan$|-original$/.test(id));
         expect([name, scene, live.filter((id) => !LOCAL.test(id) && !opens.includes(id))]).toEqual([name, scene, []]);
-        if (!/MCP|Plugins/.test(scene)) expect([name, scene, texts().some((text) => String(text).includes(words))]).toEqual([name, scene, true]);
+        const expected = name === "not allowed" && scene === "setups" ? "Setups can be changed only at the Mac" : words;
+        if (!/MCP|Plugins/.test(scene)) expect([name, scene, texts().some((text) => String(text).includes(expected))]).toEqual([name, scene, true]);
       }
     }
     await open("library");
@@ -765,5 +807,58 @@ describe("the pages", () => {
       }
     }
     expect([...types].sort()).toEqual(commands);
+  });
+
+  test("review guards: template hidden projects, extension/file gating, remote label, returning project & locked setup rows", async () => {
+    const proj = (id: string, name: string, folder: string, more: object = {}) => ({ project: id, name, folder, repository: true, temporary: false, mark: "quiet", unseen: false, missing: false, hidden: false, ...more });
+    // 1. Hidden project with only why="template" is NOT aside and is included in Off everywhere
+    await begin();
+    places = ["prj_1", "prj_2", "prj_4"];
+    show({ projects: { prj_4: proj("prj_4", "Hidden", "/code/h", { hidden: true }) } });
+    Object.assign(tools[1], { at: { chats: { on: false, why: "project" }, prj_1: { on: true, why: "global" }, prj_2: { on: true, why: "global" }, prj_4: { on: true, why: "template" } } });
+    await review();
+    await press("everywhere-off");
+    expect(changes().at(-1)).toEqual({ type: "library.tool_activate", choices: [{ tool: "skill:review", set: "off", place: { default: true } }, { tool: "skill:review", set: "off", place: { project: "prj_4" } }] });
+
+    // 2. agent.extension and file.create are gated independently of library.tool_activate
+    await begin();
+    show({ actions: { can: [...LOOKS, "library.tool_activate"] } });
+    await open("library");
+    await go("Extensions");
+    expect([off("default-on"), off("place-prj_1-on")]).toEqual([true, false]);
+    await open("instructions");
+    expect([off("project-file-0-open"), off("project-file-1-open")]).toEqual([false, true]);
+
+    // 3. Remote project on screen does not label global defaults with remote project's name
+    await begin();
+    show({ projects: { "prj_3@00000000000000a2": proj("prj_3@00000000000000a2", "Far", "/far") } });
+    await open("instructions");
+    await onScreen("prj_3@00000000000000a2");
+    await press("instructions-claude-plan");
+    expect([texts().includes("Claude Code reads, in this order:"), texts().some((t) => String(t).includes("in Far"))]).toEqual([true, false]);
+
+    // 4. Missing project returning on library refreshes library.tools, and external change refreshes tools/Project setups
+    await begin();
+    show({ projects: { prj_5: proj("prj_5", "Away", "/away", { missing: true }) } });
+    await open("library");
+    sent.length = 0;
+    places = ["prj_1", "prj_2", "prj_5"];
+    show({ projects: { prj_5: proj("prj_5", "Away", "/away", { missing: false }) } });
+    await settle();
+    expect(sent.some((c) => c.type === "library.tools")).toBe(true);
+    await setups("prj_1");
+    sent.length = 0;
+    change();
+    await settle();
+    expect(sent.some((c) => c.type === "library.tools")).toBe(true);
+
+    // 5. Locked/restricted tool with here !== "inherit" is excluded when saving a project setup
+    await begin();
+    Object.assign(tools[0], { at: { prj_1: { on: true, why: "lock" } }, more: { here: "off" } });
+    Object.assign(tools[1], { at: { prj_1: { on: true, why: "project" } } });
+    await setups("prj_1");
+    await press("setup-save");
+    await fill({ name: "Clean" });
+    expect(changes().at(-1)).toMatchObject({ type: "library.template_save", choices: [{ tool: "skill:review", set: "on" }, { tool: "extension:model-rules", set: "on" }] });
   });
 });

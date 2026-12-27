@@ -40,7 +40,7 @@ import { web } from "./web.js";
 /** @typedef {Record<string, string>} Values */
 /** `refused` of a form: what it did about that, in words, or "" for the core's own. */
 /** A field of a form. `folder`: its text is a folder of this Mac, which can be chosen too. Of `many`, several of `options` can be ticked: its value is theirs, a line to each. @typedef {{ key: string, label: string, hint?: string, value?: string, kind?: "text" | "choice" | "area" | "many", options?: string[][], optional?: boolean, folder?: boolean, when?: (values: Values) => boolean }} Field */
-/** @typedef {{ title: string, description?: string, submit: string, fields: Field[], run: (values: Values) => Command | Command[], saved?: (values: Values) => void, check?: (values: Values) => string, warn?: (values: Values) => string, then?: Then, refused?: (ended: Ended, cx: Context) => string }} Form */
+/** @typedef {{ title: string, description?: string, submit: string, fields: Field[], run: (values: Values) => Command | Command[], saved?: (values: Values, reply: object) => void, check?: (values: Values) => string, warn?: (values: Values) => string, then?: Then, refused?: (ended: Ended, cx: Context) => string }} Form */
 /** @typedef {{ title: string, readonly message: string, label: string, command: Command | Command[], then?: Then }} Question */
 
 /** @type {Record<string, (v: Settings) => unknown[]>} */
@@ -113,7 +113,7 @@ const RETURN_MAX = 28;
 /** The tab of it that has the setups: they need a project's tools as the new core has them, the others still the old one's. */
 const SETUPS = TABS.tools.indexOf("Project setups");
 /** The pages that show what may be changed elsewhere too: they are read again when something was. */
-const FOLLOWS = ["safety", "library", "project_tools", "instructions"];
+const FOLLOWS = ["safety", "library", "project_tools", "instructions", "tools", "project"];
 /** What only reads or shows something: nothing that Undo would be asked for. */
 const LOOKS = ["file.open", "file.reveal_outside", "library.instruction_plan", "project.rescan", "rescan", "reveal_in_finder", "setup.open", "skill_verify", "token.copy_control", "update.check", "workspace.open"];
 const looks = (/** @type {{ type: string }} */ { type }) => LOOKS.includes(type);
@@ -373,7 +373,7 @@ export default class Settings extends View {
   /** Where tools are on or off: Chats, and the projects of this Mac. `aside`: a hidden one that has no choices of its own and is not on screen. */
   allPlaces() {
     const { id: here } = this.current;
-    return [CHATS, ...this.localProjects().map(({ hidden, ...one }) => ({ ...one, aside: hidden && one.id !== here && !this.kit?.own.get(one.id) }))];
+    return [CHATS, ...this.localProjects().map(({ hidden, ...one }) => ({ ...one, aside: hidden && one.id !== here && !this.kit?.own.has(one.id) }))];
   }
 
   /** Those the library lists. */
@@ -415,7 +415,7 @@ export default class Settings extends View {
       if (project !== chosen()) {
         this.pages = {};
         this.refresh(); // it is gone: the library's are shown
-      } else if (this.page === "library" && Object.keys(now.views.projects ?? {}).join() !== Object.keys(was.views.projects ?? {}).join()) this.refresh(); // of a new one nothing is known
+      } else if (this.page === "library" && this.localProjects(now.views.projects).map(({ id }) => id).join() !== this.localProjects(was.views.projects).map(({ id }) => id).join()) this.refresh(); // of a new or returning one nothing is known
     }
     if (was.views.offline && !now.views.offline) this.refresh();
     if (this.planFor !== this.planTarget.id) {
@@ -660,10 +660,11 @@ export default class Settings extends View {
    * form was asked for.
    * @param {Command} request
    * @param {Then} ask
+   * @param {(ended: Ended, cx: Context) => boolean} [refused]
    */
-  load(cx, request, ask) {
+  load(cx, request, ask, refused) {
     const own = (this.formGen += 1);
-    this.do(cx, request, (data, cx) => own === this.formGen && ask(data, cx), undefined, true);
+    this.do(cx, request, (data, cx) => own === this.formGen && ask(data, cx), refused ? (ended, cx) => own === this.formGen && refused(ended, cx) : undefined, true);
   }
 
   /**
@@ -867,10 +868,11 @@ export default class Settings extends View {
       // what comes back is about what was sent: what was typed since stays, and is not what is wrong
       const same = shallow(values, this.values());
       if (went(ended)) {
-        form.saved?.(values);
+        const reply = ended.end === "ok" ? ended.reply : {};
+        form.saved?.(values, reply);
         if (same) {
           this.dialog.commit();
-          form.then?.(ended.end === "ok" ? ended.reply : {}, cx); // (it may open something else, or leave)
+          form.then?.(reply, cx); // (it may open something else, or leave)
         }
         this.refresh();
       } else if (same) {

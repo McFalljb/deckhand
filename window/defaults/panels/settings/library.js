@@ -97,6 +97,9 @@ function unsettled(v, row) {
 /** Deckhand's own extension that a tool is: what it is by default is a setting of its harness's, not the library's. @param {Settings} v @param {string} tool */
 const settingOf = (v, tool) => v.views.settings?.extensions.find(({ extension }) => tool === `extension:${extension}`);
 
+/** The command name that switches `tool` at `id`. @param {Settings} v @param {string} tool @param {string | 0} id */
+const commandFor = (v, tool, id) => (id === 0 && settingOf(v, tool) ? "agent.extension" : "library.tool_activate");
+
 /** The command that switches a tool in some places. That of an extension's default is always alone. @param {Settings} v @param {PlacedChoice[]} choices @returns {Command} */
 function changing(v, choices) {
   const [{ tool, set, place }] = choices;
@@ -105,7 +108,7 @@ function changing(v, choices) {
   return { type: "library.tool_activate", choices: /** @type {[PlacedChoice, ...PlacedChoice[]]} */ (choices) };
 }
 /** @param {Settings} v @param {Context} cx @param {string} tool @param {string | 0} id @param {Inherited} set */
-const change = (v, cx, tool, id, set) => v.may("library.tool_activate") && v.do(cx, changing(v, [{ tool, set, place: toPlace(id) }]));
+const change = (v, cx, tool, id, set) => v.may(commandFor(v, tool, id)) && v.do(cx, changing(v, [{ tool, set, place: toPlace(id) }]));
 
 /**
  * What has a tool `on` or `off` everywhere, or by the default wherever it was set (`inherit`), as it is known now:
@@ -115,8 +118,14 @@ const change = (v, cx, tool, id, set) => v.may("library.tool_activate") && v.do(
  */
 function everywhere(v, tool, set) {
   const row = v.kit?.byId.get(tool);
-  const why = barred(v, "library.tool_activate") || (row ? unsettled(v, row) : READING);
-  if (why) return { why };
+  const ownExt = Boolean(settingOf(v, tool));
+  if (!ownExt) {
+    const why = barred(v, "library.tool_activate") || (row ? unsettled(v, row) : READING);
+    if (why) return { why };
+  } else {
+    const why = row ? unsettled(v, row) : READING;
+    if (why) return { why };
+  }
   const fixed = sourceOf(row) in FIXED;
   const on = set === "on";
   const byDefault = set !== "inherit" && !fixed && row.on !== on;
@@ -124,9 +133,12 @@ function everywhere(v, tool, set) {
     .filter(({ now }) => !(now.source in FIXED) && (set === "inherit" ? now.source === "project" : (fixed || OWN.includes(now.source)) && now.on !== on))
     .map(({ place }) => ({ tool, set, place: toPlace(place.id) }));
   // the core has a history of the choices, and none of that default
-  if (byDefault && others.length > 0 && settingOf(v, tool)) return { why: `Switch its default ${set} first: Undo is only for what is set for each place.` };
+  if (byDefault && others.length > 0 && ownExt) return { why: `Switch its default ${set} first: Undo is only for what is set for each place.` };
   const choices = [...(byDefault ? [{ tool, set, place: toPlace(0) }] : []), ...others];
-  return choices.length > 0 ? { command: changing(v, choices) } : {};
+  if (choices.length === 0) return {};
+  const cmd = changing(v, choices);
+  const denied = barred(v, cmd.type);
+  return denied ? { why: denied } : { command: cmd };
 }
 
 // ---- what is listed ----
@@ -384,8 +396,9 @@ function toolPage(v, kind, entry) {
   const { row } = entry;
   const all = cells(v, row, v.allPlaces());
   const limit = limitOf(v, row);
-  const why = barred(v, "library.tool_activate");
+  const why = barred(v, "library.tool_activate") || (settingOf(v, row.tool) ? barred(v, "agent.extension") : "");
   const can = v.may("library.tool_activate");
+  const canDefault = v.may(commandFor(v, row.tool, 0));
   // one in a project's own folder is in no other; and where it cannot be switched comes last
   const last = (/** @type {{ now: Cell }} */ { now }) => Number(now.on !== undefined && now.source in FIXED);
   const places = all.filter(({ now }) => now.source !== "missing").toSorted((a, b) => last(a) - last(b));
@@ -416,7 +429,7 @@ function toolPage(v, kind, entry) {
         v.unfolded === "about" && details(v, entry),
         why && note(why),
         sourceOf(row) !== "missing" &&
-          group("", "", entryRow({ icon: DEFAULTS.icon, name: "Default", about: limit ? "It is only for some projects." : `For new projects, Atlas, and wherever nothing else is set.${settingOf(v, row.tool) ? " Undo does not take this back." : ""}` }, fixed && !limit && dimmed(titled(row.reason) || fixed), limit ? button("tool-limit", "Who gets it…", limit) : toggle("default-on", row.on, (on, cx) => change(v, cx, row.tool, 0, on ? "on" : "off"), !can || Boolean(fixed)))),
+          group("", "", entryRow({ icon: DEFAULTS.icon, name: "Default", about: limit ? "It is only for some projects." : `For new projects, Atlas, and wherever nothing else is set.${settingOf(v, row.tool) ? " Undo does not take this back." : ""}` }, fixed && !limit && dimmed(titled(row.reason) || fixed), limit ? button("tool-limit", "Who gets it…", limit) : toggle("default-on", row.on, (on, cx) => change(v, cx, row.tool, 0, on ? "on" : "off"), !canDefault || Boolean(fixed)))),
         group("Chats and projects", "", paged(v, "places", places, (one) => placeOfTool(v, row, one, Boolean(limit), can), PLACES_PAGE)),
       ],
       "md",
@@ -452,12 +465,13 @@ function toolOfPlace(v, place, { name, about, row }, i, add, can) {
   const source = sourceOf(row);
   const why = FIXED[source] && (place.id === 0 || source === "restricted" ? titled(row.reason) || FIXED[source] : FIXED[source]);
   const set = (/** @type {Inherited} */ to) => (/** @type {Context} */ cx) => change(v, cx, row.tool, place.id, to);
+  const may = can && v.may(commandFor(v, row.tool, place.id));
   const open = v.unfolded === id;
   return [
     entryRow(
       { name, about: facts(RUNTIME[row.state], about), label: `${name}: why it is ${row.on ? "on" : "off"}`, open, go: (cx) => v.unfold(id, cx) },
-      why ? dimmed(why) : place.id !== 0 && !add && mark(can, id, source, set("inherit")),
-      add && !why ? Button.new(`${id}-add`).label("Add").icon("plus").size("sm").disabled(!can).on_click((_, cx) => void set("on")(cx)) : toggle(`${id}-on`, row.on, (on, cx) => set(on ? "on" : "off")(cx), !can || Boolean(why)),
+      why ? dimmed(why) : place.id !== 0 && !add && mark(may, id, source, set("inherit")),
+      add && !why ? Button.new(`${id}-add`).label("Add").icon("plus").size("sm").disabled(!may).on_click((_, cx) => void set("on")(cx)) : toggle(`${id}-on`, row.on, (on, cx) => set(on ? "on" : "off")(cx), !may || Boolean(why)),
     ),
     open && wide(note(because(row)), row.origin && row.origin !== about && note(row.origin)),
   ];

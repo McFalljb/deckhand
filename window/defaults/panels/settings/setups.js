@@ -16,7 +16,7 @@ import { beside, button, group, note, pill, row, said, wide } from "./parts.js";
 /** @typedef {NonNullable<Settings["scoped"]>} Project */
 
 /** What the project made otherwise itself, or took from a setup: what a new setup saves. @param {Settings} v @returns {ToolChoice[]} */
-const chosenHere = (v) => (v.kit?.tools ?? []).filter(({ here, why }) => here !== "inherit" || why === "template").map(({ tool, on }) => ({ tool, set: on ? "on" : "off" }));
+const chosenHere = (v) => (v.kit?.tools ?? []).filter(({ here, why }) => !["lock", "restricted", "missing"].includes(why) && (here !== "inherit" || why === "template")).map(({ tool, on }) => ({ tool, set: on ? "on" : "off" }));
 /** A setup as the core has it now. @param {Settings} v @param {string} id */
 const templateOf = (v, id) => v.views.tools?.templates.find(({ template }) => template === id);
 /** Whether one that follows it has not what was saved last. @param {TemplateRow} template @param {TemplateLink} link */

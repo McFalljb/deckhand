@@ -176,7 +176,7 @@ impl Look {
 }
 fn on_the_list(root: i64, file: Listed, it: antigravity::Summary, owner: Option<Owner>) -> Step {
     let ended = it.written / SECOND;
-    let chat = Chat { conversation: it.conversation, owner, title: it.title, model: Clean::default(), role: Clean::default(), started: ended, ended, turns: 0, work: Work::default() };
+    let chat = Chat { conversation: it.conversation, owner, folder: None, title: it.title, model: Clean::default(), role: Clean::default(), started: ended, ended, turns: 0, work: Work::default() };
     let so_far = SoFar { stamp: file.stamp, at: 0, ends: vec![], reader: String::new() };
     Step { root, file, begins: true, is_end: true, so_far, chat: Some(chat), pieces: vec![] }
 }

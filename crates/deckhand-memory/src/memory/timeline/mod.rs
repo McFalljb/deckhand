@@ -197,6 +197,23 @@ pub fn entries(cx: &Cx<'_>, sees: &Sees, of: &TimelineId, from: u32, most: u32) 
     let all = (from..open.it.length).take(most as usize).map(|number| Ok((number, read_entry(cx, of, number)?)));
     Ok(all.collect::<Result<Vec<_>, Refusal>>()?.into_iter().filter(|(_, entry)| !open.is_hidden(entry)).collect())
 }
+/// The blocks that somebody sees, so many at most and the newest of each timeline first, each with its summary if that is told. And whether
+/// there are more.
+pub(super) fn summaries(cx: &Cx<'_>, sees: &Sees, most: usize) -> Result<(Vec<(TimelineId, Span, Option<String>)>, bool), Refusal> {
+    let mut all = vec![];
+    for (id, it) in timelines(cx.model, sees)? {
+        let open = Open::new(cx, id, it);
+        for span in (0..it.length).rev().flat_map(|number| Span::entry(number).above(number + 1)) {
+            if all.len() == most {
+                return Ok((all, true));
+            }
+            // (one that can't be read is told by nobody)
+            let summary = read_block(cx, id, &it.waits, span).ok().and_then(|block| block.summary).filter(|_| open.gone.is_empty());
+            all.push((id.clone(), span, summary.map(|text| hidden(&text).into_owned())));
+        }
+    }
+    Ok((all, false))
+}
 /// The halves of a block as they are now, whichever revision is named.
 pub fn block(cx: &Cx<'_>, sees: &Sees, of: &BlockRef) -> Result<Vec<TimelineLine>, Refusal> {
     let it = find(cx.model, sees, &of.timeline)?;

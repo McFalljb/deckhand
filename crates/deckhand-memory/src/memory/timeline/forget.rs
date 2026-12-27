@@ -77,6 +77,11 @@ impl Timeline {
         let takes = self.looks.iter().filter(|(_, look)| **look == Look::Takes);
         takes.filter_map(|(change, _)| Some((*change, model[Memory].forgotten.get(change)?.text?)))
     }
+    /// By which changes something may be gone from it: those that count for it, and those that hold an entry.
+    pub(in crate::memory) fn gone_by<'a>(&'a self, model: &'a Model) -> impl Iterator<Item = ChangeId> + 'a {
+        let count = model[Memory].forgotten.iter().filter(|(_, it)| it.text.is_some() && it.counts_for(&self.owner)).map(|(change, _)| *change);
+        count.chain(self.holds.iter().copied())
+    }
     /// Entries still go or come back.
     pub(in crate::memory) fn is_changing(&self) -> bool {
         self.looks.values().any(|look| *look != Look::Clears)
@@ -98,6 +103,12 @@ pub(in crate::memory) fn forgotten(cx: &mut Cx<'_>, change: ChangeId) {
     let memory = &mut cx.model[Memory];
     let it = memory.forgotten.get(&change).expect("just forgotten");
     memory.timelines.change_each(|_, timeline| timeline.looks_for(change, it));
+}
+/// What these changes took out of a timeline: whatever says one of these, and these entries.
+pub(in crate::memory) fn gone(model: &Model, id: &TimelineId, changes: &[ChangeId]) -> (Vec<Print>, BTreeSet<u32>) {
+    let memory = &model[Memory];
+    let named = changes.iter().filter_map(|change| memory.entries_went.get(change)).filter(|went| went.timeline == *id && !went.is_back);
+    (changes.iter().filter_map(|change| memory.forgotten.get(change)?.text).collect(), named.map(|went| went.number).collect())
 }
 /// It was undone.
 pub(in crate::memory) fn remembered(cx: &mut Cx<'_>, change: ChangeId) {

@@ -191,7 +191,7 @@ pub struct At {
 }
 
 impl Sees {
-    fn everything() -> Self {
+    pub(super) fn everything() -> Self {
         let (notes, skills, speech, calls, changes) = (Those::All, Those::All, Those::All, Those::All, Those::All);
         let (timelines, logs, naps, curates) = (Those::All, Those::All, Those::All, Those::All);
         Self { notes, skills, nobodys: true, speech, calls, sign_ins: Those::All, own: None, changes, changes_locked: true, timelines, logs, naps, curates }
@@ -201,7 +201,7 @@ impl Sees {
         let everyone = || Those::These([Owner::Everyone].into());
         Self { notes: everyone(), skills: everyone(), ..Self::nothing() }
     }
-    fn nothing() -> Self {
+    pub(super) fn nothing() -> Self {
         let none = Those::none;
         Self {
             notes: none(),

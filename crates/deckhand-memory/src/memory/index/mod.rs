@@ -5,7 +5,7 @@
 //!   folders are looked at every quarter of an hour.
 //! - [`indexed`]: how much of everything can be found, while it is being built, and [`searched`] the same in words, for the answer to a
 //!   search.
-//! - [`finds`]: what the index is asked with. How long chats are kept is in there, so that holds from the next question on.
+//! - [`finds`]: what the index is asked with. (Who asks is `memory::ask`, which also tells it what notes and entries there are.) How long chats are kept is in there, so that holds from the next question on.
 //!
 //! What is asked of the index is `deckhand_files::sqlite::memory::Index`, by work in `Pool::Index`. Only one such job runs at a time, and
 //! each step of building is one of its own: so a search waits for one step at most.
@@ -14,7 +14,7 @@
 //! makes room. It goes from one step to the next with the job itself; if one is lost, with a core that is killed or a full disk, the next
 //! one finds the same out again. And whatever news there is, it only says: begin again. Only what nobody could find out is stored: [`Owed`].
 
-mod chat;
+pub(super) mod chat;
 mod look;
 #[cfg(test)]
 mod proofs;
@@ -80,6 +80,8 @@ pub struct Builds {
     /// Somebody has to look into all the folders once more.
     has_more: bool,
     progress: Progress,
+    /// A round has been through all of it, since this core began or the index was thrown away.
+    was_through: bool,
 }
 /// What the next round does before it looks at anything. It is stored with the answer to whoever asked for it, and goes once a worker has
 /// done it: so whoever is told that it will be done can rely on it.
@@ -127,7 +129,7 @@ pub fn chats_are_in(cx: &mut Cx<'_>, folders: impl IntoIterator<Item = (SignIn, 
         Some(_) => {}
         None => {
             let does = Does::Rests { since: now, until: now };
-            let builds = Builds { folders: folders.clone(), does, again: false, has_more: false, progress: Progress::default() };
+            let builds = Builds { folders: folders.clone(), does, again: false, has_more: false, progress: Progress::default(), was_through: false };
             drop(cx.model[Memory].index.insert((), builds));
         }
     }
@@ -155,7 +157,7 @@ pub fn go_along(cx: &mut Cx<'_>, went: &[(Place, Place)]) {
 }
 /// What somebody sees, as the index takes it: of chats only those that aren't too old by now are searched.
 pub fn finds(model: &Model, now: Now, sees: &Sees) -> db::Sees {
-    let Sees { notes, skills, nobodys, speech, calls, sign_ins, own, changes: _, changes_locked: _, timelines: _, logs: _, naps: _, curates: _ } = sees;
+    let Sees { notes, skills, nobodys, speech, calls, sign_ins, own, changes: _, changes_locked: _, timelines, logs: _, naps: _, curates: _ } = sees;
     let owners = |those| all_of(those, |owner| Some(in_index(owner)));
     db::Sees {
         notes: owners(notes),
@@ -164,7 +166,11 @@ pub fn finds(model: &Model, now: Now, sees: &Sees) -> db::Sees {
         speech: owners(speech),
         calls: owners(calls),
         sign_ins: all_of(sign_ins, account),
-        own: own.as_ref().and_then(|Chat { sign_in, conversation }| Some(db::Own { sign_in: account(sign_in)?, conversation: conversation.local.to_string() })),
+        own: own.as_ref().and_then(|Chat { sign_in, conversation }| Some(db::OwnChat { sign_in: account(sign_in)?, conversation: conversation.local.to_string() })),
+        timelines: match timelines {
+            Those::All => db::Those::All,
+            these => db::Those::These(model[Memory].timelines.iter().filter(|(_, it)| these.has(&it.owner)).map(|(id, _)| id.to_string()).collect()),
+        },
         since: since(model, now),
     }
 }
@@ -200,8 +206,10 @@ pub fn indexed(model: &Model) -> Option<u16> {
 }
 /// The same for whoever has searched meanwhile.
 pub fn searched(model: &Model) -> Option<String> {
-    let Progress { left, all, are_newest, .. } = model[Memory].index.get(&())?.progress;
-    (left > 0).then(|| format!("Searched so far: {}{} of {all} chats.", if are_newest { "the newest " } else { "" }, all - left))
+    let builds = model[Memory].index.get(&())?;
+    let Progress { left, all, are_newest, .. } = builds.progress;
+    let so_far = || format!("Searched so far: {}{} of {all} chats.", if are_newest { "the newest " } else { "" }, all - left);
+    if left > 0 { Some(so_far()) } else { (!builds.was_through).then(|| "Deckhand is still looking for chats.".into()) }
 }
 
 impl Handle<Memory> for MemoryRebuild {
@@ -234,6 +242,10 @@ fn owes(cx: &mut Cx<'_>, change: impl FnOnce(&mut Owed)) {
     change(&mut owed);
     kept.let_go_of(|_| true);
     if owed == Owed::default() { drop(kept.remove(&())) } else { drop(kept.insert((), owed)) }
+}
+/// Whoever asked the index something found it damaged, and has thrown it away.
+pub(super) fn is_empty_now(cx: &mut Cx<'_>) {
+    begins_again(cx, |builds| builds.was_through = false);
 }
 /// Something is another way than before, so all is looked at from the beginning. Not before it is known where there are chats.
 fn begins_again(cx: &mut Cx<'_>, what: impl FnOnce(&mut Builds)) {
@@ -292,14 +304,14 @@ impl Step for Built {
                 goes_on(cx, Some(round));
             }
             Ok(Came::Rests(is_behind)) => {
-                builds.progress = Progress::default();
+                (builds.progress, builds.was_through) = (Progress::default(), true);
                 let so_long = if builds.has_more || is_behind { APART } else { REGULARLY };
                 if builds.again { goes_on(cx, None) } else { rests(cx, so_long) }
             }
             // (once: a disk that breaks it each time isn't helped by one more)
             Ok(Came::Broken) if builds.does == (Does::Works { was_broken: true }) => rests(cx, REGULARLY),
             Ok(Came::Broken) => {
-                builds.does = Does::Works { was_broken: true };
+                (builds.does, builds.was_through) = (Does::Works { was_broken: true }, false);
                 owes(cx, |owed| owed.anew = true);
                 goes_on(cx, None);
             }
@@ -431,7 +443,7 @@ impl Round {
 }
 
 /// Why a step did nothing.
-enum Failed {
+pub(super) enum Failed {
     /// The index is damaged.
     Broken,
     Refused(Refusal),
@@ -451,6 +463,6 @@ impl From<Error> for Failed {
         Self::Refused(Refusal::new(code, format!("The memory's index can't be used: {error}.")))
     }
 }
-fn place(path: &str) -> Result<Place, Refusal> {
+pub(super) fn place(path: &str) -> Result<Place, Refusal> {
     Place::new(path).map_err(|_| Refusal::new(ErrorCode::NotReadable, "A chat is in a folder that nobody can name."))
 }

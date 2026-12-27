@@ -5,7 +5,7 @@
 //! a step opens it once, and goes on where it was read to if it is in that state still, or has only grown. Else it is read anew.
 
 use deckhand_files::{
-    sqlite::memory::{Chat, Listed, Owner, SoFar, Stamp, Step, Unpacked, Unpacks},
+    sqlite::memory::{Chat, File, Listed, Owner, SoFar, Stamp, Step, Unpacked, Unpacks},
     transcript::{Harness, Helper, Indexer, Piece, copilot},
 };
 use deckhand_protocol::error::{ErrorCode, Refusal};
@@ -15,7 +15,7 @@ use super::{Failed, SECOND, look::stamp_of};
 use crate::{
     engine::io::{
         Outside,
-        files::{self, Files},
+        files::{self, Files, Last},
     },
     model::place::Place,
     workspace::Mains,
@@ -112,13 +112,13 @@ fn read(files: &mut dyn Files, folder: &InFolder, (root, file): (i64, &mut Liste
     let part = Part::of(text, || Indexer::new(folder.harness, stamp.written / SECOND, helper(folder, file).as_ref()));
     // **Nobody finds a packed chat before somebody has seen that all of it is there:** one that is cut off begins like a whole one.
     let is_proved = part.knows.reader().is_a_persons() == Some(true) && (!is_packed || part.is_end);
-    let chat = is_proved.then(|| part.chat(file, stamp, || owner(files, folder, file, &part.knows, mains)));
+    let chat = is_proved.then(|| part.chat(file, stamp, || begun_in(files, folder, file, &part.knows, mains)));
     let so_far = SoFar { stamp, at: part.at, ends: part.ends, reader: part.reader };
     Ok(Some(Step { root, file: file.clone(), begins: part.begins, is_end: part.is_end, so_far, chat, pieces: part.pieces }))
 }
 
 /// Some of a chat's text.
-struct Text {
+pub struct Text {
     /// From where it was read to, and what the reader knew there. `None`: from its start.
     from: Option<(u64, Indexer)>,
     /// Before that place there are `before` bytes in it.
@@ -238,20 +238,60 @@ impl Part {
         let at = from + (upto - before) as u64;
         Self { begins, at, ends: text.ends(at, upto), reader, is_end, knows, pieces }
     }
-    fn chat(&self, file: &Listed, stamp: Stamp, owner: impl FnOnce() -> Option<Owner>) -> Chat {
+    fn chat(&self, file: &Listed, stamp: Stamp, begun_in: impl FnOnce() -> (Option<String>, Option<Owner>)) -> Chat {
+        let (folder, owner) = begun_in();
         let (reader, written) = (self.knows.reader(), stamp.written / SECOND);
         let about = reader.about();
         Chat {
             conversation: about.conversation.clone().unwrap_or_else(|| file.conversation.clone()),
-            owner: owner(),
+            owner,
+            folder,
             title: reader.title().cloned(),
             model: about.model.clone().unwrap_or_default(),
             role: about.role.clone().unwrap_or_default(),
             started: about.started.unwrap_or(written),
             ended: about.ended.unwrap_or(written),
             turns: about.turns,
-            work: about.work,
+            work: about.work.clone(),
         }
+    }
+}
+
+/// All pieces of a chat, just as the index would have them, from its file: for whoever opens it. `each` says whether they want more. The file
+/// has to be the one that the index knew, and that very chat.
+pub fn pieces(outside: &mut dyn Outside, file: &File, conversation: &str, mut each: impl FnMut(Piece) -> bool) -> Result<(), Refusal> {
+    let folder = InFolder { harness: file.sign_in.harness, real: super::place(&file.folder)? };
+    let mut unpacks =
+        if file.is.path.ends_with(".zst") { Some(Unpacks::new(file.is.stamp).map_err(|why| Refusal::new(ErrorCode::NotReadable, format!("The chat can't be unpacked: {why}.")))?) } else { None };
+    let (mut at, mut indexer) = (0, Indexer::new(folder.harness, file.is.stamp.written / SECOND, helper(&folder, &file.is).as_ref()));
+    loop {
+        if outside.cancelled() {
+            return Err(Refusal::new(ErrorCode::Cancelled, "Reading the chat was stopped."));
+        }
+        let mut chat = outside.files().chat(&super::place(&file.is.path)?, &folder.real)?;
+        let now = stamp_of(&chat.is()?);
+        if now != file.is.stamp && (unpacks.is_some() || !now.may_go_on_from(&file.is.stamp)) {
+            return Err(is_written());
+        }
+        let read = lines(0, |most| match &mut unpacks {
+            None => chat.part(at, most).map(Some),
+            Some(by) => match by.part(at, most, UNPACKS, |at, most| chat.part(at, most))? {
+                Unpacked::Text(text) => Ok(Some(text)),
+                Unpacked::NotYet => Ok(None),
+                Unpacked::Broken => Err(Refusal::new(ErrorCode::NotReadable, "The file with this chat is damaged.")),
+            },
+        })?;
+        let Some((bytes, is_all)) = read else { continue };
+        let Part { at: upto, is_end, knows, pieces, .. } = Part::of(Text { from: Some((at, indexer)), bytes, before: 0, first: None, is_all }, || unreachable!("it goes on"));
+        // (it says so itself in its first lines: what is there by now can be another one's)
+        let is_it = knows.reader().about().conversation.as_ref().unwrap_or(&file.is.conversation) == conversation && knows.reader().is_a_persons() != Some(false);
+        if !is_it || is_end && knows.reader().is_a_persons().is_none() {
+            return Err(Refusal::new(ErrorCode::NotFound, "This chat isn't in its file any more."));
+        }
+        if !pieces.into_iter().all(&mut each) || is_end {
+            return Ok(());
+        }
+        (at, indexer) = (upto, knows);
     }
 }
 
@@ -259,11 +299,12 @@ impl Part {
 fn helper(folder: &InFolder, file: &Listed) -> Option<Helper> {
     folder.harness.chat_at(folder.real.way_to(&super::place(&file.path).ok()?)?)?.helper
 }
-/// Whose it is, by the folder that it says it was begun in.
-fn owner(files: &mut dyn Files, folder: &InFolder, file: &Listed, knows: &Indexer, mains: &Mains) -> Option<Owner> {
+/// The folder that it says it was begun in, by its real name, and whose it is by that.
+fn begun_in(files: &mut dyn Files, folder: &InFolder, file: &Listed, knows: &Indexer, mains: &Mains) -> (Option<String>, Option<Owner>) {
     let said = knows.reader().about().folder.clone();
-    let its = said.or_else(|| copilot::folder_of_workspace(&beside(files, folder, file)?));
-    whose(files, &its?, mains)
+    let Some(its) = said.or_else(|| copilot::folder_of_workspace(&beside(files, folder, file)?)) else { return (None, None) };
+    let real = super::place(&its).ok().and_then(|its| files.at(&its, Last::Followed).ok());
+    (real.map(|found| found.real.into()), whose(files, &its, mains))
 }
 /// What Copilot has said of a chat beside it, in whole lines.
 fn beside(files: &mut dyn Files, folder: &InFolder, file: &Listed) -> Option<String> {

@@ -89,7 +89,7 @@ impl Item {
         match self.it.state {
             ActionItemState::Open(_) => false,
             ActionItemState::Withdrawn(_) => true,
-            ActionItemState::Answered(_) => self.over.is_some() || self.told && !activity::has_unread_news(model) && !activity::is_held(model, agent, is(self.it.rev)),
+            ActionItemState::Answered(_) => self.over.is_some() || self.told && !activity::has_unread_news(model, agent) && !activity::is_held(model, agent, is(self.it.rev)),
         }
     }
 }
@@ -182,7 +182,7 @@ impl Handle<Mail> for ActionItemWithdraw {
             return Err(is_answered());
         }
         change(cx, agent, rev, |item| item.it.state = ActionItemState::Withdrawn(ItemWithdrawn {}));
-        tidies(cx, agent);
+        tidies(cx, agent, &[rev]);
         Ok(Done {}.into())
     }
 }
@@ -258,7 +258,10 @@ fn tells(cx: &mut Cx<'_>, agent: AgentId) {
 /// Its integration says where in the conversation it is. **Nothing that was asked elsewhere is told here,** also if somebody was given it
 /// there.
 pub(super) fn is_at(cx: &mut Cx<'_>, agent: AgentId, position: &Line) {
-    // (of one whose row this core can't read nothing is known, and nothing is written over it)
+    // (of one whose row or queue this core can't read nothing is known, and nothing is written over it)
+    if activity::can_tell(cx.model, agent).is_err() {
+        return;
+    }
     let mut asker = match cx.model[Mail].askers.find(&agent) {
         Some(Ok(asker)) => asker.clone(),
         Some(Err(_)) => return,
@@ -302,13 +305,14 @@ pub(super) fn forgotten(cx: &mut Cx<'_>, agent: AgentId) {
     its.items.let_go_of(|key| key.is_some_and(|(of, _)| *of == agent));
 }
 /// Of those that are over the oldest-finished go. **Whenever one is over by now:** it was withdrawn, or its agent was shown news.
-pub(super) fn tidies(cx: &mut Cx<'_>, agent: AgentId) {
+pub(super) fn tidies(cx: &mut Cx<'_>, agent: AgentId, finished: &[Count]) {
     let model = &*cx.model;
     let mut next_over = all(model, agent).filter_map(|(_, item)| item.over).max().unwrap_or_default();
-    let newly_over: Vec<_> = all(model, agent).filter(|(_, item)| item.over.is_none() && item.is_over(model, agent)).map(|(rev, _)| rev).collect();
-    for rev in newly_over {
-        next_over = next_over.plus(1);
-        change(cx, agent, rev, |item| item.over = Some(next_over));
+    for &rev in finished {
+        if cx.model[Mail].items.get(&(agent, rev)).is_some_and(|item| item.over.is_none()) {
+            next_over = next_over.plus(1);
+            change(cx, agent, rev, |item| item.over = Some(next_over));
+        }
     }
     let model = &*cx.model;
     let mut over: Vec<_> = all(model, agent).filter(|(_, item)| item.is_over(model, agent)).map(|(rev, item)| (item.over, rev)).collect();
@@ -357,15 +361,14 @@ pub(super) fn check(model: &Model) {
         assert!(item.it.rev == *rev && *rev <= asker.last, "a question of {agent} has the revision {rev}, and its last one {}", asker.last);
         assert!(names.insert((agent, &item.position, &item.it.asked.item)), "{agent} has two questions of one name in one place");
         let is_here = item.position == asker.position;
-        let unread = activity::has_unread_news(model);
         assert!(!item.told || item.answer().is_some(), "{agent} was told an answer that nobody gave");
-        assert!(item.told || item.answer().is_none() || !is_here || unread, "{agent} is where it asked, and isn't told the answer");
+        assert!(item.told || item.answer().is_none() || !is_here, "{agent} is where it asked, and isn't told the answer");
         assert!(is_here || !activity::is_held(model, *agent, is(*rev)), "{agent} isn't where it asked, and is told the answer");
         assert!(!item.given || item.answer().is_some(), "{agent} was given an answer that nobody gave");
     }
-    let unread = activity::has_unread_news(model);
     for (agent, _) in its.askers.iter() {
         assert!(activity::is_there(model, *agent), "{agent} is gone, and what it asked is still there");
+        let unread = activity::has_unread_news(model, *agent);
         let (over, waits): (Vec<_>, Vec<_>) = all(model, *agent).partition(|(_, item)| item.is_over(model, *agent));
         assert!(over.len() + waits.len() <= ITEMS_MAX + ITEMS_KEPT_MAX, "{agent} keeps too many questions");
         assert!(waits.len() <= ITEMS_MAX || unread, "{agent} asks too much at once");

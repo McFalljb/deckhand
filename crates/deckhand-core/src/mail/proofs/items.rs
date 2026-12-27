@@ -355,30 +355,44 @@ fn one_that_is_over_once_it_was_shown_takes_the_place_of_the_oldest() {
         assert_eq!((left.len(), &left[0]["asked"]["item"], &left[ITEMS_KEPT_MAX - 1]["asked"]["item"]), (ITEMS_KEPT_MAX, &json!("old1"), &json!("last")));
     }
 }
-/// An older question that is answered and acknowledged after 50 newer ones were withdrawn stays in the kept list with its full answer.
+/// An older question that is answered and acknowledged after 50 newer ones were withdrawn stays in the kept list with its full answer,
+/// including when upgrading a store whose earlier withdrawals had no `over` field yet.
 #[test]
 fn an_old_question_answered_after_fifty_withdrawn_ones_keeps_its_full_answer_when_shown() {
-    let mut team = Team::new();
-    let long_context = "c".repeat(ITEM_CONTEXT_BYTES_MAX);
-    team.agent("action_item.set", json!({ "item": "early", "question": "Which one?", "context": long_context })).unwrap();
-    let early = rev_of(&mut team, "early");
-    for n in 0..ITEMS_KEPT_MAX {
-        asks(&mut team, &format!("old{n}"), "Which one?");
-        team.agent("action_item.withdraw", json!({ "item": format!("old{n}") })).unwrap();
+    for pre_fix_store in [false, true] {
+        let mut team = Team::new();
+        let long_context = "c".repeat(ITEM_CONTEXT_BYTES_MAX);
+        team.agent("action_item.set", json!({ "item": "early", "question": "Which one?", "context": long_context })).unwrap();
+        let early = rev_of(&mut team, "early");
+        for n in 0..ITEMS_KEPT_MAX {
+            asks(&mut team, &format!("old{n}"), "Which one?");
+            team.agent("action_item.withdraw", json!({ "item": format!("old{n}") })).unwrap();
+        }
+        if pre_fix_store {
+            for ((table, _), raw) in &mut team.desk.there.0.borrow_mut().store {
+                if table == "action_items" {
+                    let mut row: Value = serde_json::from_str(raw).unwrap();
+                    row.as_object_mut().unwrap().remove("over");
+                    *raw = serde_json::to_string(&row).unwrap();
+                }
+            }
+            team.again(Ends::Killed);
+        }
+        let full_answer = "a".repeat(ANSWER_BYTES_MAX);
+        team.user("action_item.answer", answer("early", early, json!({ "text": full_answer }))).unwrap();
+        let given = team.given();
+        assert_eq!(given.len(), 1);
+        assert!(given[0].1.len() < full_answer.len(), "notice was shortened and points the agent to action_item.list");
+        team.has_shown();
+        let left = listed(&mut team);
+        assert_eq!(left.len(), ITEMS_KEPT_MAX);
+        let kept = left.iter().find(|it| it["asked"]["item"] == "early").expect("the just-acknowledged answer stays");
+        assert_eq!(kept["state"]["text"], json!(full_answer));
+        assert!(!left.iter().any(|it| it["asked"]["item"] == "old0"), "the oldest-finished withdrawn question went instead");
     }
-    let full_answer = "a".repeat(ANSWER_BYTES_MAX);
-    team.user("action_item.answer", answer("early", early, json!({ "text": full_answer }))).unwrap();
-    let given = team.given();
-    assert_eq!(given.len(), 1);
-    assert!(given[0].1.len() < full_answer.len(), "notice was shortened and points the agent to action_item.list");
-    team.has_shown();
-    let left = listed(&mut team);
-    assert_eq!(left.len(), ITEMS_KEPT_MAX);
-    let kept = left.iter().find(|it| it["asked"]["item"] == "early").expect("the just-acknowledged answer stays");
-    assert_eq!(kept["state"]["text"], json!(full_answer));
-    assert!(!left.iter().any(|it| it["asked"]["item"] == "old0"), "the oldest-finished withdrawn question went instead");
 }
-/// Unreadable `agent_news` on downgrade neither panics startup checks nor lets new questions steal the unreadable answer's waiting slot.
+/// Unreadable `agent_news` or `agent_told` on downgrade neither panics startup checks, breaks another agent's pruning,
+/// loses a held answer's delivery on upgrade, nor lets new questions steal an unreadable answer's waiting slot.
 #[test]
 fn unreadable_agent_news_on_restart_neither_panics_nor_gives_its_slot_away() {
     let mut team = Team::new();
@@ -391,17 +405,57 @@ fn unreadable_agent_news_on_restart_neither_panics_nor_gives_its_slot_away() {
     team.user("action_item.answer", answer("waiting", rev, json!({ "chosen": [0] }))).unwrap();
     let key = ("agent_news".to_string(), "[\"agt_1\",1]".to_string());
     let saved = team.desk.there.0.borrow_mut().store.insert(key.clone(), "{\"new\":true}".into()).unwrap();
-    // Restart on an older build that cannot read that agent_news row: check() must pass, and 19 more fill the 20 waiting slots.
+    // Restart on an older build that cannot read agt_1's agent_news row: check() passes, 19 more fill its 20 slots,
+    // and a second agent's own 50-item pruning is completely unaffected.
     team.again(Ends::Killed);
     team.turn(true);
     for n in 0..(ITEMS_MAX - 1) {
         asks(&mut team, &format!("new{n}"), "Which one?");
     }
     assert_eq!(code(team.agent("action_item.set", json!({ "item": "too_many", "question": "And this?" }))), ErrorCode::QueueFull);
-    // Returning to the newer build that reads the row keeps both bounds intact.
+    has_an_agent(&mut team.desk, 2);
+    let mut other = integration(&mut team.desk, 2, &ABILITIES);
+    team.desk.does(|cx| activity::began(cx, agent(2), ChildKey::new(99).unwrap()));
+    team.desk.asks(&mut other, command("agent.report", json!({ "facts": [{ "fact": "now", "turn": false, "running": [], "dialogs": [] }] })));
+    let _ = team.desk.hears(&mut other);
+    for n in 0..ITEMS_KEPT_MAX {
+        let name = format!("b{n}");
+        said(&mut team.desk, &mut other, command("action_item.set", json!({ "item": name, "question": "Which?" }))).unwrap();
+        said(&mut team.desk, &mut other, command("action_item.withdraw", json!({ "item": name }))).unwrap();
+    }
+    said(&mut team.desk, &mut other, command("action_item.set", json!({ "item": "blast", "question": "Which?" }))).unwrap();
+    let blast_rev = said(&mut team.desk, &mut other, command("action_item.list", json!({}))).unwrap()["items"].as_array().unwrap().last().unwrap()["rev"].as_u64().unwrap();
+    team.user("action_item.answer", json!({ "agent": "agt_2", "item": "blast", "rev": blast_rev, "text": "yes" })).unwrap();
+    team.desk.later(Duration::ZERO);
+    let seq = team.desk.hears(&mut other).into_iter().filter_map(|it| if let CoreMessage::News(it) = it { it.news.last().map(|n| n.seq) } else { None }).next_back().unwrap();
+    team.desk.says(&other, &ClientMessage::NewsSeen(NewsSeen { seq }));
+    let left = said(&mut team.desk, &mut other, command("action_item.list", json!({}))).unwrap()["items"].as_array().unwrap().len();
+    assert_eq!(left, ITEMS_KEPT_MAX, "agt_2 prunes cleanly despite agt_1's unreadable row");
+    // Returning to the newer build that reads agt_1's row keeps both bounds intact for both agents.
     team.desk.there.0.borrow_mut().store.insert(key, saved);
     team.again(Ends::Killed);
     assert_eq!(team.told(), [(rev, "SQLite".into())]);
+
+    // Unreadable agent_told: returning to a held answer's branch does not drop delivery across downgrade -> upgrade.
+    let mut team = Team::new();
+    team.is_at("a");
+    team.turn(true);
+    let held = asks(&mut team, "held_q", "Which?");
+    team.is_at("b");
+    team.user("action_item.answer", answer("held_q", held, json!({ "chosen": [1] }))).unwrap();
+    let told_key = ("agent_told".to_string(), "\"agt_1\"".to_string());
+    let saved_told = team.desk.there.0.borrow_mut().store.insert(told_key.clone(), "{\"new\":true}".into());
+    team.again(Ends::Killed);
+    assert_eq!(code(team.user("action_item.answer", answer("held_q", held, json!({ "chosen": [0], "changes": 1 })))), ErrorCode::CoreOutdated);
+    team.is_at("a");
+    // Upgrade restores agent_told: check() holds and reporting branch "a" now delivers the held answer.
+    match saved_told {
+        Some(raw) => _ = team.desk.there.0.borrow_mut().store.insert(told_key, raw),
+        None => _ = team.desk.there.0.borrow_mut().store.remove(&told_key),
+    }
+    team.again(Ends::Killed);
+    team.is_at("a");
+    assert_eq!(team.told(), [(held, "Postgres".into())]);
 }
 /// Whoever watches it hears that it is done when it is, and not in the moment in which one answer takes the place of another.
 #[test]

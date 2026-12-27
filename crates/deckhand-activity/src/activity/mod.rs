@@ -129,7 +129,7 @@ pub enum News {
     /// anything about it.
     Untold(AgentId),
     /// It says that it was shown news, up to some piece. How far each is now, `is_held` knows.
-    Shown(AgentId),
+    Shown(AgentId, Vec<Count>),
     /// Something that it was to be told was taken back (`withdraw`, `revoke`). Whoever did that can have told it something else in the same
     /// unit, so only once that is done one can say whether anything is left for it to go on with.
     TakenBack(AgentId),

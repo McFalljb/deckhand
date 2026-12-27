@@ -106,10 +106,10 @@ pub fn tell(cx: &mut Cx<'_>, agent: AgentId, what: NewsItem, voice: Voice) {
         wait::is_said(cx, Reader::Agent(agent), &what);
     }
 }
-/// Whether any stored news or queue row couldn't be read by this build.
-pub fn has_unread_news(model: &Model) -> bool {
+/// Whether any stored news or queue row of `agent` (or one with an unreadable key) couldn't be read by this build.
+pub fn has_unread_news(model: &Model, agent: AgentId) -> bool {
     let its = &model[Activity];
-    its.news.has_unread() || its.told.has_unread()
+    its.news.has_unread_key() || its.told.has_unread_key() || its.news.unread().any(|(of, _)| of == agent) || its.told.unread().any(|of| of == agent)
 }
 /// Whether this build can add news to `agent`'s queue: `CoreOutdated` if a newer build wrote its queue row.
 pub fn can_tell(model: &Model, agent: AgentId) -> Result<(), Refusal> {
@@ -238,9 +238,14 @@ pub(super) fn went(cx: &mut Cx<'_>, link: LinkId) {
     all.into_iter().for_each(|agent| broke(cx, agent, By::Link(link)));
 }
 pub(super) fn is_shown(cx: &mut Cx<'_>, agent: AgentId, by: By, upto: Count) -> Result<(), NeverGiven> {
+    let mut was_held: Vec<Count> =
+        cx.model[Activity].news_of(agent).filter(|piece| piece.is != Is::Shown).filter_map(|piece| if let NewsItem::Item(it) = &piece.news.news { Some(it.item.rev) } else { None }).collect();
+    was_held.sort_unstable();
+    was_held.dedup();
     changes(cx, agent, |queue, its| queue.seen(its, &by, upto)).unwrap_or(Err(NeverGiven))?;
+    let shown = was_held.into_iter().filter(|rev| !is_held(cx.model, agent, |news| matches!(news, NewsItem::Item(it) if it.item.rev == *rev))).collect();
     // (nobody looks whether it is done now: the turn that begins with that can be said to begin only after this)
-    cx.tell(Tells::Shown(agent));
+    cx.tell(Tells::Shown(agent, shown));
     Ok(())
 }
 

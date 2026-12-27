@@ -51,8 +51,8 @@ impl Domain for Mail {
             items::forgotten(cx, *agent);
             panels::go(cx, |whose, _| whose == *agent);
         }
-        if let Some(activity::News::Shown(agent)) = news.of() {
-            items::tidies(cx, *agent);
+        if let Some(activity::News::Shown(agent, revs)) = news.of() {
+            items::tidies(cx, *agent, revs);
         }
         if let Some(links::News::Went(link)) = news.of() {
             panels::go(cx, |_, over| over == *link);

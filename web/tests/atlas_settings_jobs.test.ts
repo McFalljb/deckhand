@@ -711,3 +711,59 @@ test("Regression (F7): delayed job.open and job.trash replies never override new
     assert.equal(page.shown.getState().views.desk?.session, "ses_2", "delayed job.trash must not navigate back to Jobs after leaving");
   });
 });
+
+test("Regression (R2): closing inline editor mid-save toasts refusal, and pending file.create never replaces a newer editor selection", async () => {
+  const AGENTS_PATH = `@${"0".repeat(32)}/w/AGENTS.md`;
+  const CLAUDE_PATH = `@${"0".repeat(32)}/w/CLAUDE.md`;
+  const toolsView: NonNullable<Views["tools"]> = {
+    place: { project: "prj_1" },
+    harnesses: [],
+    tools: [],
+    managed_only: { everywhere: false, here: "inherit", on: false },
+    instruction_files: [
+      { name: "AGENTS.md", there: true, path: AGENTS_PATH },
+      { name: "CLAUDE.md", there: false, path: CLAUDE_PATH },
+    ],
+    templates: [],
+    links: [],
+  };
+  await onScreen({ isPhone: true, views: { tools: toolsView } }, async ({ hand, core }) => {
+    core.on("library.instructions", () => ({ files: [], native: [] }));
+    core.on("doc.open", () => ({
+      doc: "doc_11",
+      rev: 1,
+      line_end: "lf",
+      readonly: false,
+      serial: "1",
+      oldest_base: 0,
+      saved: 1,
+      text: large("# Agents\n"),
+    }));
+    core.on("doc.edit", () => ({ rev: 2, rebased: false }));
+    core.on("doc.save", () => LATER);
+    core.on("doc.close", () => ({ closed: true }));
+    core.on("file.create", () => LATER);
+
+    await hand.press(/^Atlas/);
+    await hand.press("Instructions");
+
+    // 1. Start Create & edit on CLAUDE.md, then immediately select Edit here on AGENTS.md -> late file.create must NOT replace AGENTS.md!
+    await hand.press("Create & edit");
+    const createReq = core.running("file.create");
+    await hand.press("Edit here");
+    assert.match(mainText(hand), /Editing AGENTS\.md \(source\)/);
+    core.finish(createReq, { path: CLAUDE_PATH });
+    await hand.pass();
+    assert.match(mainText(hand), /Editing AGENTS\.md \(source\)/, "late file.create must not replace newer AGENTS.md selection");
+    assert.doesNotMatch(mainText(hand), /Editing CLAUDE\.md/);
+
+    // 2. Edit AGENTS.md, press Save, close the editor BEFORE doc.save finishes, then refuse doc.save -> error toast MUST show!
+    await hand.types("w/AGENTS.md", "# Agents\nEdited\n");
+    await hand.press("Save");
+    const saveReq = core.running("doc.save");
+    await hand.press("Close editor");
+    core.finish(saveReq, refuse("busy", "Disk busy after close"));
+    await hand.pass();
+    assert.match(hand.text, /Disk busy after close/, "closing inline editor mid-save must still surface a save refusal toast");
+  });
+});

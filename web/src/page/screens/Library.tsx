@@ -32,20 +32,27 @@ export function Instructions({ atlas }: { atlas: AtlasView | undefined }) {
   const mayOpenDoc = useMayEver(page.core, "doc.open");
   const mayCreateFile = useMayEver(page.core, "file.create");
   const [editing, setEditing] = useState<InstructionFile | null>(null);
+  const createSeqRef = useRef(0);
   const epoch = useShown((it) => it.welcome?.store_epoch);
   const projectFolder = activeProject?.folder;
 
   const wrongCheckout = Boolean(projectFolder && fileTreeRoot && fileTreeRoot !== projectFolder);
 
+  const chooseEditing = (next: InstructionFile | null) => {
+    createSeqRef.current++;
+    setEditing(next);
+  };
+
   // Invalidate and close any open instruction editor whenever the store or active checkout changes.
-  useEffect(() => setEditing(null), [epoch, projectFolder, fileTreeRoot, wrongCheckout]);
+  useEffect(() => chooseEditing(null), [epoch, projectFolder, fileTreeRoot, wrongCheckout]);
 
   const createAndEdit = async (file: InstructionFile) => {
     if (!file.path || wrongCheckout) return;
+    const seq = ++createSeqRef.current;
     const still = page.stillHere();
     const expectedFolder = projectFolder;
     const ended = await page.run("file.create", { path: file.path });
-    if (ended.end !== "ok" || !still()) return;
+    if (ended.end !== "ok" || !still() || createSeqRef.current !== seq) return;
     const views = page.core.shown.getState().views;
     const nowRoot = views.file_tree?.root;
     if (expectedFolder && nowRoot && nowRoot !== expectedFolder) return;
@@ -68,7 +75,7 @@ export function Instructions({ atlas }: { atlas: AtlasView | undefined }) {
                   <Badge tone={file.there ? "success" : "plain"}>{file.there ? "Present" : "Missing"}</Badge>
                   {!wrongCheckout && !file.why_not && file.path && mayOpenDoc ? (
                     file.there ? (
-                      <Button intent="primary" onClick={() => setEditing(file)}>
+                      <Button intent="primary" onClick={() => chooseEditing(file)}>
                         Edit here
                       </Button>
                     ) : mayCreateFile ? (
@@ -85,9 +92,9 @@ export function Instructions({ atlas }: { atlas: AtlasView | undefined }) {
             <Card class="mx-1">
               <div class="flex items-center gap-2">
                 <p class="min-w-0 flex-1 truncate text-md font-semibold">Editing {editing.name} (source)</p>
-                <Button intent="ghost" onClick={() => setEditing(null)}>Close editor</Button>
+                <Button intent="ghost" onClick={() => chooseEditing(null)}>Close editor</Button>
               </div>
-              <FileToEdit key={editing.path} core={page.core} path={editing.path} />
+              <FileToEdit key={editing.path} core={page.core} path={editing.path} onLostProblem={(msg) => page.says(msg, true)} />
             </Card>
           ) : null}
         </Section>

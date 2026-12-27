@@ -56,10 +56,11 @@ export function FileToRead({ core, path }: { core: Core; path: FileArg }) {
   );
 }
 /** A file edited inline without its own tab (e.g. project instruction files in Atlas Library), owned by `Documents`. */
-export function FileToEdit({ core, path }: { core: Core; path: FileArg }) {
+export function FileToEdit({ core, path, onLostProblem }: { core: Core; path: FileArg; onLostProblem?: (problem: string) => void }) {
   const store = useStore(core.shown, (it) => it.welcome?.store_epoch), isPaired = useStore(core.shown, (it) => it.welcome !== null), isLive = useStore(core.shown, (it) => it.link.is === "live");
   const docs = Documents.get(core);
   const { file, layers, mine, problem } = useFile(docs, useMemo(() => docs.reads(path), [docs, path, store, isPaired]), null, true);
+  if (onLostProblem) file.onLostProblem = onLostProblem;
   const docRow = useStore(core.shown, (it) => it.views.docs?.[file.doc!]);
   const row = docRow ?? file.fallbackRow();
   return (

@@ -115,6 +115,8 @@ export class Document {
   /** Of the core, and not taken in yet: the text that they are of isn't here. And how many bytes they take, about. */
   private waiting: Said[] = [];
   private waitingBytes = 0;
+  /** Where a save or action refusal goes if every editor screen closed before the command finished. */
+  onLostProblem: ((problem: string) => void) | null = null;
   private isOpening = false;
   /** The core has it open for this page. */
   private isAttached = false;
@@ -474,7 +476,9 @@ export class Document {
     if (wish.does === "save" && end?.end === "ok" && "saved" in end.reply) this.savedRev = end.reply.saved;
     if (end?.end === "ok" || end?.end === "done") return this.state.setState({ layers: now, problem: null });
     // (what comes after it was meant for the text as it would be then)
-    this.state.setState({ layers: layered.typedOnly(now), problem: whyEnds(end ? words(end) : "The text is another one now, so nothing was written: compare again.", now) });
+    const problem = whyEnds(end ? words(end) : "The text is another one now, so nothing was written: compare again.", now);
+    this.state.setState({ layers: layered.typedOnly(now), problem });
+    if (this.screens.length === 0 && problem) this.onLostProblem?.(problem);
   }
 
   // ---- one document in place of another

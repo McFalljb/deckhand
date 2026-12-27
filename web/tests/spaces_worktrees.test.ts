@@ -334,13 +334,17 @@ test("Regression (F4): pending atlas.draft never restores old session facts afte
     await hand.pass();
     assert.equal(hand.dialog("Copy"), null, "delayed refusal for old conversation must not open Copy sheet");
 
-    // Case 2: unpair while atlas.draft is pending -> Requests.giveUp resolves unknown -> never opens Copy sheet!
+    // Case 2: unpair while atlas.draft is pending -> Requests.giveUp resolves unknown -> never opens Copy sheet even after re-pairing!
     await hand.press("Send to Atlas");
     assert.equal(core.runningAll("atlas.draft").length, 1);
+    const savedPaired = browser.paired;
     browser.cut();
     browser.paired = null;
     await hand.pass(1100);
-    assert.equal(hand.dialog("Copy"), null, "unpair during pending atlas.draft must never open Copy sheet with old facts");
+    // Re-pair so paired sheets would render if the old continuation had stored a stale Copy sheet in UI state.
+    browser.paired = savedPaired;
+    await hand.pass(1100);
+    assert.equal(hand.dialog("Copy"), null, "unpair during pending atlas.draft must never retain or open Copy sheet with old facts");
   });
 });
 

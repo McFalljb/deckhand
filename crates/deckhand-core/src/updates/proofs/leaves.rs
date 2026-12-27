@@ -3,7 +3,7 @@
 use deckhand_protocol::{
     caller::{AgentRole, Caller},
     command::{
-        desk::{ConfirmAccept, DocDecision, Quit, SettingSet, UnsavedFate, UpdateInstall},
+        desk::{ConfirmAccept, DocDecision, Quit, RequestCancel, SettingSet, UnsavedFate, UpdateInstall},
         files::DocState,
     },
     id::{AgentId, DocId, SessionId, TabId},
@@ -258,6 +258,17 @@ fn an_update_loses_no_text() {
         assert_eq!(mac.desk.is_at_work("Exchanges"), then.is_some());
         if then.is_none() {
             assert_eq!(mac.desk.answer(&mut mac.window), Finished(Box::new(Refused(ErrorCode::UnsavedChanges))));
+        } else {
+            mac.checks_again(None);
+            mac.desk.works("Exchanges");
+            mac.later(0);
+            assert!(mac.is_told_to_close());
+            mac.another_window(101);
+            mac.is_known(APP, Some(NEW), [true, true]);
+            mac.tidies();
+            assert!(!mac.desk.core.has_unsaved(), "handover blocked after {then:?}");
+            let expected = if then == Some(UnsavedFate::Save) { "typed" } else { "base" };
+            assert_eq!(mac.disk().get(FILE).unwrap(), expected.as_bytes());
         }
     }
 }
@@ -281,4 +292,46 @@ fn an_update_is_installed_only_for_the_window_that_was_asked() {
     let mut browser = mac.desk.browser();
     assert_ne!(asked(&mut mac.desk, &mut browser, UpdateInstall { unsaved: None }), [Done], "only at this machine");
     assert!(!mac.desk.is_at_work("Exchanges"));
+}
+
+#[test]
+fn a_queued_install_needs_the_same_consent() {
+    for cancel in [true, false] {
+        let mut mac = Mac::with_update();
+        runs(&mut mac.desk, 1, "a.md");
+        types(&mut mac.desk, "typed", 3);
+        let places = crate::limits::workers(crate::engine::io::Pool::Programs).0;
+        mac.desk.does(|cx| (0..places).for_each(|n| crate::probe::begin(cx, &format!("busy{n}"), "").unwrap()));
+        let request = mac.desk.asks(&mut mac.window, UpdateInstall { unsaved: Some(decides(UnsavedFate::Discard, 3)) });
+        let [Called(call), Pending] = mac.desk.heard(&mut mac.window)[..] else { panic!() };
+        answers(&mut mac.desk, &mac.window, call);
+        assert_eq!(mac.state(), UpdateState::Installing);
+        assert!(!mac.desk.is_at_work("Exchanges"));
+        if cancel {
+            mac.says(RequestCancel { request });
+        } else {
+            types(&mut mac.desk, "more", 4);
+        }
+        mac.desk.works("busy0");
+        assert!(!mac.desk.is_at_work("Exchanges"), "cancel={cancel}");
+        assert_eq!(mac.state(), UpdateState::Ready);
+        assert!(mac.desk.core.has_unsaved());
+        assert!(!mac.is_told_to_close());
+    }
+}
+
+#[test]
+fn typing_during_an_exchange_keeps_the_window_open() {
+    let mut mac = Mac::with_update();
+    runs(&mut mac.desk, 1, "a.md");
+    types(&mut mac.desk, "typed", 3);
+    let said = mac.says(UpdateInstall { unsaved: Some(decides(UnsavedFate::Discard, 3)) });
+    let Called(call) = said[0] else { panic!() };
+    answers(&mut mac.desk, &mac.window, call);
+    mac.checks_again(None);
+    types(&mut mac.desk, "more", 4);
+    mac.desk.works("Exchanges");
+    mac.later(0);
+    assert!(mac.desk.core.has_unsaved());
+    assert!(!mac.is_told_to_close());
 }

@@ -86,6 +86,12 @@ pub fn close_if_done(cx: &mut Cx<'_>, id: DocId) -> bool {
     }
     is_done
 }
+/// An update succeeded. Give up only the unsaved text the user agreed to, never a later edit or a save in progress.
+pub fn discard_for_update(cx: &mut Cx<'_>, id: DocId, rev: Count) {
+    if cx.model[Docs].open.get(&id).is_some_and(|doc| doc.rev == rev && doc.is_unsaved()) && !discard(cx, id) {
+        close(cx, id);
+    }
+}
 /// It is gone, with all that belongs to it, whatever was in it.
 fn close(cx: &mut Cx<'_>, id: DocId) {
     let docs = &mut cx.model[Docs];

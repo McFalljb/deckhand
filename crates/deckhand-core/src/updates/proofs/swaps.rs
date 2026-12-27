@@ -285,3 +285,88 @@ fn only_what_was_deckhands_is_thrown_away() {
     mac.tidies();
     assert_eq!((mac.disk().get(format!("{staged}/mine")).as_deref(), mac.attempt().rubbish), (Some(&b"mine"[..]), vec![]));
 }
+
+#[test]
+fn an_in_place_upgrade_is_never_downgraded() {
+    let mut mac = Mac::with_update();
+    assert_eq!(mac.says(UpdateInstall { unsaved: None }), [Pending]);
+    mac.checks_again(None);
+    let before = mac.disk().thing(APP).unwrap();
+    mac.disk().put(format!("{APP}/Contents/Info.plist"), "3.0.0");
+    assert!(before.is_still(&mac.disk().thing(APP).unwrap()));
+    mac.desk.works("Exchanges");
+    mac.tidies();
+    assert_eq!(version_at(&mac.disk(), APP).as_deref(), Some("3.0.0"));
+    assert_eq!(mac.state(), UpdateState::Failed);
+    assert!(!mac.is_told_to_close());
+}
+
+#[test]
+fn a_full_store_doesnt_strand_the_exchange() {
+    let mut mac = Mac::with_update();
+    assert_eq!(mac.says(UpdateInstall { unsaved: None }), [Pending]);
+    mac.checks_again(None);
+    mac.full_during("Exchanges");
+    mac.is_exchanged();
+    mac.space_returns();
+    assert_eq!(mac.relaunch(), Some(Relaunch::ByHand));
+    assert!(mac.desk.heard(&mut mac.window).iter().any(|it| matches!(it, Finished(_))));
+}
+
+#[test]
+fn open_succeeded_but_no_window_came() {
+    for restart in [true, false] {
+        let mut mac = Mac::with_update();
+        mac.exchanges();
+        mac.window_ends();
+        mac.later(1);
+        mac.to(OPENS, End::Code(0), "");
+        mac.desk.works("Opens");
+        assert_eq!(mac.relaunch(), Some(Relaunch::Opened));
+        if restart {
+            mac.restarts(Ends::Killed);
+        } else {
+            mac.later(60);
+        }
+        assert_eq!(mac.relaunch(), Some(Relaunch::ByHand));
+        let mut browser = mac.desk.browser();
+        mac.desk.watch(&mut browser, &[ViewName::Status]);
+        mac.desk.hears(&mut browser);
+        let update = &browser.views.views().status.as_ref().unwrap().update;
+        assert_eq!(update.state, UpdateState::Failed);
+        assert!(update.problem.as_ref().unwrap().as_str().contains("open it again"));
+        assert!(!mac.desk.is_at_work("Opens"));
+    }
+}
+
+#[test]
+fn unreadable_checks_dont_prevent_attempt_recovery() {
+    for stage in ["downloading", "exchanging", "closing"] {
+        let mut mac = if stage == "downloading" {
+            let mut mac = Mac::new();
+            mac.offers(&Published::new(NEW));
+            mac.downloads();
+            mac
+        } else {
+            let mut mac = Mac::with_update();
+            if stage == "closing" {
+                mac.exchanges();
+            } else {
+                assert_eq!(mac.says(UpdateInstall { unsaved: None }), [Pending]);
+            }
+            mac
+        };
+        let row = (String::from("update_checks"), String::from("null"));
+        mac.desk.there.0.borrow_mut().store.insert(row.clone(), r#"{"are_off":"unknown"}"#.into());
+        mac.restarts(Ends::Killed);
+        mac.tidies();
+        match stage {
+            "exchanging" => assert!(matches!(mac.attempt().stage, Stage::Ready(_))),
+            "downloading" => assert_eq!(mac.attempt().stage, Stage::Nothing),
+            _ => assert_eq!(mac.relaunch(), Some(Relaunch::ByHand)),
+        }
+        mac.window = Mac::opens(&mut mac.desk, WINDOW);
+        assert_eq!(mac.says(UpdateDownload {}), refused(ErrorCode::CoreOutdated));
+        assert_eq!(mac.desk.there.0.borrow().store[&row], r#"{"are_off":"unknown"}"#);
+    }
+}

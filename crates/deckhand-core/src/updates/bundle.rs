@@ -25,7 +25,7 @@ use crate::{
         Cx,
         io::{
             Outside, Run,
-            files::{Inside, Item, Kind, Last, Listed, Reach, Thing},
+            files::{Inside, Kind, Last, Listed, Reach, Thing},
         },
     },
     model::place::{Place, Way},
@@ -207,7 +207,7 @@ impl Checks {
         })
     }
     /// Which one it is. Its place is the real one of what `of` was given.
-    pub fn check(&self, outside: &mut dyn Outside, app: &Place, cdhash: &CdHash) -> Result<Item, Refusal> {
+    pub fn check(&self, outside: &mut dyn Outside, app: &Place, cdhash: &CdHash) -> Result<Listed, Refusal> {
         let wrong = |why: String| Refusal::new(ErrorCode::NotReadable, why + ".");
         let found = outside.files().at(app, Last::Itself)?;
         let Some(is) = found.is.filter(|is| is.kind == Kind::Folder && !is.is_mount) else {
@@ -237,6 +237,6 @@ impl Checks {
         if is.as_ref() != Some(cdhash) {
             return refuse(ErrorCode::NotReadable, "The update isn't the app that was signed.");
         }
-        Ok(list.item)
+        Ok(list)
     }
 }

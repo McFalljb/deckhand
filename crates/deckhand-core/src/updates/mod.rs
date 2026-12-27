@@ -158,7 +158,8 @@ fn is_ours(cx: &Cx<'_>) -> Result<(), Refusal> {
 
 impl Domain for Updates {
     fn start(cx: &mut Cx<'_>) {
-        if is_ours(cx).is_err() {
+        // A newer checks row prevents new requests, not recovery of a readable attempt.
+        if !is_a_mac(cx.model) || cx.model[Updates].attempt.has_unread() {
             return;
         }
         let run = cx.nonce();
@@ -210,17 +211,17 @@ impl Domain for Updates {
             assert!(Some(at) != app.map(|app| &app.at), "the new app has the name of the old one");
         }
         let staged = match &stage {
-            Stage::Downloading(it) => Some((&it.staged, None)),
+            Stage::Downloading(it) => Some((&it.staged, it.ours.as_ref())),
             Stage::Ready(it) | Stage::Exchanging(Exchanging { ready: it, .. }) => Some((&it.staged.at, Some(&it.staged.is))),
             Stage::Nothing | Stage::Installed(_) => None,
         };
         // (another thing can have the name of one that goes, and only that one goes)
-        let goes = |(at, is): (&Place, Option<&Thing>)| rubbish.iter().any(|it| it.at == *at && it.is.as_ref().is_none_or(|goes| is.is_none_or(|is| goes.is_still(is))));
+        let goes = |(at, is): (&Place, Option<&Thing>)| rubbish.iter().any(|it| it.at == *at && it.is.as_ref().is_some_and(|goes| is.is_none_or(|is| goes.is_still(is))));
         assert!(!staged.is_some_and(goes), "what is still needed is thrown away");
         assert!(!app.into_iter().chain(backup.as_ref().map(|it| &it.is)).any(|it| goes((&it.at, Some(&it.is)))), "an app of the user's is thrown away");
         assert!(backup.is_none_or(|it| it.starts < exchange::STARTS), "an old app is kept for nothing");
         assert_eq!(!updates.progress.is_empty(), matches!(stage, Stage::Downloading(_)), "how far the download is, and there is none, or nobody says it");
-        let closes = matches!(&stage, Stage::Installed(it) if it.relaunch == Relaunch::Closes);
+        let closes = matches!(&stage, Stage::Installed(it) if matches!(it.relaunch, Relaunch::Closes | Relaunch::Opened));
         assert_eq!(!updates.closing.is_empty(), closes, "a window is waited for, and nothing is to be opened");
     }
 }
@@ -239,6 +240,7 @@ fn update(see: &See<'_>) -> UpdateView {
         Stage::Downloading(it) => (UpdateState::Downloading, Some(it.version)),
         Stage::Ready(it) => (UpdateState::Ready, Some(it.version)),
         Stage::Exchanging(it) => (UpdateState::Installing, Some(it.ready.version)),
+        Stage::Installed(it) if it.relaunch == Relaunch::ByHand => (UpdateState::Failed, Some(it.version)),
         Stage::Installed(it) => (UpdateState::Installing, Some(it.version)),
         Stage::Nothing if !updates.looks.is_empty() => (UpdateState::Checking, offered.map(|it| it.version)),
         Stage::Nothing if problem.is_some() => (UpdateState::Failed, offered.map(|it| it.version)),

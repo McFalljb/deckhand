@@ -1,5 +1,4 @@
-//! Getting a release: it is downloaded, checked, unpacked, checked again, and put beside the app that runs. All of that is one job, which
-//! leaves either an app that was checked in its place, or nothing.
+//! Getting a release: first reserve its place beside the app and record that directory's identity. Only then can a worker put anything in it.
 
 use std::{
     io::{self, Read},
@@ -24,10 +23,10 @@ use super::{
 };
 use crate::{
     engine::{
-        Cx, Handle, Outcome, Step, Unasked,
+        Cx, GivenUp, Handle, Outcome, Step, Unasked,
         io::{
             Effect, Outside, Pool, Run, Work,
-            files::{Chat, Files, Hitch, Item, Kind, Last, Listed, New, NewFolder, NotDone, Over, Reach, folders_above, not_made},
+            files::{Chat, Files, Hitch, Item, Kind, Last, Listed, New, NewFolder, NotDone, Over, Reach, Thing, folders_above, not_made},
         },
         on,
     },
@@ -49,8 +48,10 @@ pub(super) struct Downloading {
     pub version: Release,
     /// That it is to be exchanged with.
     pub app: Item,
-    /// Where it comes. Nobody else knows this name, so all that is there is Deckhand's own.
     pub staged: Place,
+    /// Only after exclusive creation. A name alone never says that something is ours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ours: Option<Thing>,
 }
 /// It has been got.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -99,7 +100,7 @@ impl Folder {
         let folder = self.make(outside.files())?;
         let did = does(outside, &folder);
         // (what can't be thrown away now, the next core throws away)
-        let _ = goes(outside.files(), &folder);
+        let _ = goes(outside.files(), &folder, None);
         did
     }
     fn make(&self, files: &mut dyn Files) -> Result<Place, Refusal> {
@@ -123,9 +124,12 @@ impl Folder {
     }
 }
 /// It and all that is in it goes for good. Nothing is no error.
-pub(super) fn goes(files: &mut dyn Files, at: &Place) -> Result<(), Refusal> {
+pub(super) fn goes(files: &mut dyn Files, at: &Place, only: Option<&Thing>) -> Result<(), Refusal> {
     let found = files.at(at, Last::Itself)?;
     let Some(is) = found.is else { return Ok(()) };
+    if only.is_some_and(|ours| !ours.is_still(&is)) {
+        return Ok(());
+    }
     let item = Item { at: found.real, is };
     let what = if item.is.kind == Kind::Folder {
         let listed = files.list(&item.at, &Reach { entries: 4 * bundle::ENTRIES_MAX, depth: bundle::DEEP, enters: &|_| true })?;
@@ -186,13 +190,13 @@ fn begin(cx: &mut Cx<'_>, offer: Offer, app: Item) -> Result<(), Refusal> {
         // (macOS asks nobody anew about an app that was checked here)
         clears: goes_over("/usr/bin/xattr", &["-d", "-r", "com.apple.quarantine", staged_text])?,
         copied: Checks::of(cx, &staged, version)?,
-        to: Downloading { version, app, staged },
+        to: Downloading { version, app, staged, ours: None },
         key: key(),
         size: offer.size,
         folder,
     };
     let (to, zip) = (work.to.clone(), at.inside(&name).expect("a name"));
-    cx.begin(on::work(work), Got(to.clone()))?;
+    cx.begin(on::work(Reserves(work)), Reserved(to.clone()))?;
     let again = cx.now().mono.after(EVERY);
     let updates = &mut cx.model[Updates];
     updates.progress.insert((), Progress { zip, size: offer.size, got: 0, again });
@@ -227,28 +231,62 @@ pub(super) struct Gets {
     pub clears: Run,
     pub copied: Checks,
 }
+/// If interrupted before the reply, at most an empty folder is left, never an unrecorded app.
+#[derive(Debug, PartialEq)]
+struct Reserves(Gets);
+impl Work for Reserves {
+    type Made = Gets;
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Writes;
+    const AT_MOST: Duration = Duration::from_secs(10);
+    fn work(self, outside: &mut dyn Outside) -> Result<Gets, Refusal> {
+        let mut work = self.0;
+        let at = &work.to.staged;
+        let made = outside.files().make(at, &New::Folder(NewFolder { mode: 0o700, files: vec![] })).map_err(|not| not_made(at.name(), &not))?;
+        work.to.ours = Some(made.is);
+        Ok(work)
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+struct Reserved(Downloading);
+impl Step for Reserved {
+    type Came = Gets;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Gets, Refusal>) -> Outcome<Done> {
+        let work = came?;
+        let to = work.to.clone();
+        if !self.still(cx) {
+            exchange::throws_away(cx, to);
+        } else {
+            cx.model[Updates].change(|it| it.stage = Stage::Downloading(to.clone()));
+            // The engine puts the identity on the drive before the worker can act.
+            if let Err(why) = cx.begin(on::work(work), Got(to)) {
+                exchange::drops(cx, Some(Words::new(why.message())));
+            }
+        }
+        Ok(Done {}.into())
+    }
+    fn given_up(self, cx: &mut Cx<'_>, why: GivenUp, said: &Refusal) {
+        Got(self.0).given_up(cx, why, said);
+    }
+}
+impl Unasked for Reserved {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        *cx.model[Updates].stage() == Stage::Downloading(self.0.clone())
+    }
+}
 impl Work for Gets {
     type Made = Ready;
     const POOL: Pool = Pool::Network;
     const EFFECT: Effect = Effect::Acts;
     const AT_MOST: Duration = Duration::from_secs(2 * 60 * 60);
     fn work(self, outside: &mut dyn Outside) -> Result<Ready, Refusal> {
-        let staged = self.to.staged.clone();
-        if outside.files().at(&staged, Last::Itself)?.is.is_some() {
-            return refuse(ErrorCode::AlreadyExists, "Something is where the new Deckhand was to go.");
-        }
-        let folder = self.folder.clone();
-        let did = folder.with(outside, |outside, folder| self.all(outside, folder));
-        if did.is_err() {
-            // (what is left of it, whoever hears of this has thrown away)
-            let _ = goes(outside.files(), &staged);
-        }
-        did
+        self.folder.clone().with(outside, |outside, folder| self.all(outside, folder))
     }
 }
 impl Gets {
     fn all(self, outside: &mut dyn Outside, folder: &Place) -> Result<Ready, Refusal> {
-        let Downloading { version, app, staged } = self.to;
+        let Downloading { version, app, staged, ours } = self.to;
         let (name, at) = (zip_name(version), |name: &str| folder.inside(name).expect("a name"));
         ran(outside, &self.sig, "The signature can't be downloaded")?;
         if let Some(sum) = &self.sum {
@@ -281,12 +319,22 @@ impl Gets {
         }
         self.unpacked.check(outside, &into.inside(APP).expect("a name"), &cdhash)?;
 
+        let ours = ours.expect("reserved before copying");
+        let changed = || Refusal::new(ErrorCode::Stale, "Something else has taken the new Deckhand's place.");
+        if !outside.files().at(&staged, Last::Itself)?.is.is_some_and(|is| ours.is_still(&is)) {
+            return Err(changed());
+        }
         ran(outside, &self.copies, "The new Deckhand can't be put beside the one that runs")?;
         // (nothing to clear is an error, too)
         outside.run(&self.clears)?;
         ran(outside, &self.narrows[1], "The new Deckhand can't be put beside the one that runs")?;
-        let staged = self.copied.check(outside, &staged, &cdhash)?;
-        Ok(Ready { version, app, staged, cdhash: cdhash.to_string() })
+        let copy = self.copied.check(outside, &staged, &cdhash)?;
+        if !ours.is_still(&copy.item.is) {
+            return Err(changed());
+        }
+        // The checked tree and its name must last before the row can say Ready.
+        outside.files().keep(&copy).map_err(|not| Refusal::new(ErrorCode::NoAccess, format!("The disk couldn't keep the new Deckhand ({:?}).", not.why)))?;
+        Ok(Ready { version, app, staged: copy.item, cdhash: cdhash.to_string() })
     }
 }
 fn wrong<T>(why: impl Into<String>) -> Result<T, Refusal> {
@@ -332,9 +380,15 @@ impl Step for Got {
             }
             Err(why) if is_wanted => exchange::drops(cx, Some(Words::new(why.message()))),
             // (it was for another app, or another offer)
-            _ => exchange::throws_away(cx, self.0.staged),
+            _ => exchange::throws_away(cx, self.0),
         }
         Ok(Done {}.into())
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        // Both attempts to store the result failed. This unit is owed, not undone.
+        if self.still(cx) {
+            exchange::drops(cx, Some(Words::new(said.message())));
+        }
     }
 }
 impl Unasked for Got {

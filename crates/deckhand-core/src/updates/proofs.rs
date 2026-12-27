@@ -234,6 +234,20 @@ impl Mac {
         }
     }
 
+    // The job has room on its disk, but neither attempt to store its result does.
+    fn full_during(&mut self, job: &str) {
+        let world = self.desk.there.0.clone();
+        self.disk().steps().meanwhile_in_all(0, move || world.borrow_mut().trouble = Some(crate::engine::testing::inside::full()));
+        self.desk.works(job);
+        assert!(self.desk.there.0.borrow().trouble.is_some());
+    }
+    fn space_returns(&mut self) {
+        self.later(6);
+        self.desk.there.0.borrow_mut().trouble = None;
+        self.later(35);
+        self.tidies();
+    }
+
     // ---- GitHub
     /// It answers the look that is under way.
     fn finds(&mut self, says: &[u8], end: End) {
@@ -308,9 +322,13 @@ impl Mac {
             });
         }
     }
+    fn downloads(&mut self) {
+        assert_eq!(self.says(deckhand_protocol::command::desk::UpdateDownload {}), [Done]);
+        self.desk.works("Reserves");
+    }
     /// The user wants it, and it comes.
     fn gets(&mut self, it: &Published, twist: Option<Twist>) {
-        assert_eq!(self.says(deckhand_protocol::command::desk::UpdateDownload {}), [Done]);
+        self.downloads();
         self.prepares(it, twist);
         self.desk.works("Gets");
     }
@@ -331,6 +349,9 @@ impl Mac {
     // ---- the exchange
     /// Whoever looks at the new app once more before the exchange sees this.
     fn checks_again(&mut self, twist: Option<(usize, End, &str)>) {
+        let disk = self.disk();
+        let plist_at = at_root(&["/usr/libexec/PlistBuddy", "-c", "Print :CFBundleShortVersionString", &format!("{APP}/Contents/Info.plist")]);
+        self.desk.there.0.borrow().answers.to(&plist_at, move || Ok(ran(End::Code(0), version_at(&disk, APP).unwrap_or_default())));
         let runs = self.job(|it: &exchange::Exchanges| [asks(&it.checks.plist), asks(&it.checks.verifies), asks(&it.checks.says)]);
         for (at, (question, says)) in runs.iter().zip([plist(NEW), String::new(), codesign(CDHASH)]).enumerate() {
             match twist {

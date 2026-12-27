@@ -176,14 +176,21 @@ fn of<'a>(cx: &'a mut Cx<'_>, program: ProcessId) -> Option<&'a mut Window> {
     is_it.then(|| cx.model[Updates].window.change(&()).expect("just seen"))
 }
 
+pub(super) fn asks_version(cx: &Cx<'_>, app: &Place) -> Result<Run, Refusal> {
+    let plist = format!("{}/Contents/Info.plist", text_of(app));
+    program(cx, "/usr/libexec/PlistBuddy", &["-c", "Print :CFBundleShortVersionString", &plist], &Place::new("/").expect("a place"), LOOKS)
+}
+pub(super) fn version_of(outside: &mut dyn Outside, run: &Run) -> Result<Option<Release>, Refusal> {
+    let version = outside.run(run)?;
+    Ok(str::from_utf8(&version.said).ok().filter(|_| version.end == End::Code(0)).and_then(|it| Release::parse(it.trim())))
+}
 fn asks_how(cx: &mut Cx<'_>, window: ProcessId, exe: &Place) -> Result<(), Refusal> {
     let root = Place::new("/").expect("a place");
     // (its version is of use also if it can't be replaced: the user hears of a newer one)
     let its = app_of(exe).map(|app| -> Result<Its, Refusal> {
-        let plist = format!("{}/Contents/Info.plist", text_of(&app));
         let parent = app.folder().expect("an app is in a folder");
         let test = |place: &Place| program(cx, "/bin/test", &["-w", text_of(place)], &root, LOOKS);
-        let version = program(cx, "/usr/libexec/PlistBuddy", &["-c", "Print :CFBundleShortVersionString", &plist], &root, LOOKS)?;
+        let version = asks_version(cx, &app)?;
         Ok(Its { version, writes: [test(&parent)?, test(&app)?], parent, app })
     });
     let looks = Looks { is_translocated: text_of(exe).contains("/AppTranslocation/"), its: its.transpose()? };
@@ -210,8 +217,7 @@ impl Work for Looks {
     const AT_MOST: Duration = Duration::from_secs(3 * LOOKS.as_secs() + 10);
     fn work(self, outside: &mut dyn Outside) -> Result<App, Refusal> {
         let Some(Its { app, parent, version, writes }) = self.its else { return Ok(App { version: None, is: Err(Cannot::NoApp) }) };
-        let version = outside.run(&version)?;
-        let version = str::from_utf8(&version.said).ok().filter(|_| version.end == End::Code(0)).and_then(|it| Release::parse(it.trim()));
+        let version = version_of(outside, &version)?;
         let found = outside.files().at(&app, Last::Followed)?;
         let Some(is) = found.is.filter(|is| is.kind == Kind::Folder) else { return refuse(ErrorCode::NotFound, "The window's app isn't there any more.") };
         let is_checkout =

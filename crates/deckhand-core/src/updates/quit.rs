@@ -153,11 +153,10 @@ impl Leaving {
         let all: Vec<_> = cx.model[Docs].unsaved().collect();
         for doc in all {
             let then = docs::decided(cx, doc, &self.unsaved)?;
-            let waits = match (then, &self.then) {
-                (UnsavedFate::Save, _) => docs::save(cx, doc).map(|()| true)?,
-                // (this core goes on, and has the text still: nobody has to throw it away)
-                (UnsavedFate::Discard, Then::Install { .. }) => false,
-                (UnsavedFate::Discard, _) => docs::discard(cx, doc),
+            let waits = match then {
+                UnsavedFate::Save => docs::save(cx, doc).map(|()| true)?,
+                // Settle any save now, but only give up the text after a successful exchange.
+                UnsavedFate::Discard => docs::discard(cx, doc),
             };
             if waits {
                 return cx.wait(on::word(docs::SAVE_WAIT), Saved { leaving: self, doc, then });

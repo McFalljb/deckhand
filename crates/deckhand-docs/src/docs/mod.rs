@@ -59,6 +59,7 @@ use crate::{
 use change::{Author, HISTORY_BYTES_MAX, HISTORY_MAX};
 use disk::Look;
 pub use journal::{Kept, are_kept, hurry, takes_over};
+pub use open::discard_for_update;
 pub use recover::recoverable;
 pub use save::{SAVE_WAIT, discard, save};
 use text::Text;
@@ -222,7 +223,11 @@ impl Docs {
     }
     /// Those with text that isn't in their files.
     pub fn unsaved(&self) -> impl Iterator<Item = DocId> {
-        self.open.iter().filter(|(_, doc)| unsaved(doc.rev, doc.saved)).map(|(id, _)| *id)
+        self.unsaved_revisions().map(|(id, _)| id)
+    }
+    /// What an update may ask the user to discard. A later edit needs a new decision.
+    pub fn unsaved_revisions(&self) -> impl Iterator<Item = (DocId, Count)> {
+        self.open.iter().filter(|(_, doc)| doc.is_unsaved()).map(|(id, doc)| (*id, doc.rev))
     }
     pub fn is_shown_in(&self, tab: TabId) -> bool {
         self.open.iter().any(|(id, _)| self.who_has(*id).any(|(_, at)| at == Some(tab)))

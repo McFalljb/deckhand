@@ -16,7 +16,9 @@ use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::desk::Done,
     error::{ErrorCode, Refusal},
+    id::{DocId, RequestId},
     message::{CallWhat, CloseWindow},
+    number::Count,
     text::Line,
     version::Release,
 };
@@ -25,15 +27,16 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Stage, Updates,
-    app::{program, ran, text_of},
+    app::{asks_version, program, ran, text_of, version_of},
     bundle::Checks,
-    fetch::{GOES_OVER, Ready, UPDATES, goes},
+    fetch::{Downloading, GOES_OVER, Ready, UPDATES, goes},
     refuse, release,
     release::dotted,
 };
 use crate::{
+    docs::{self, Docs},
     engine::{
-        Cx, Outcome, Step, Unasked,
+        Cx, GivenUp, Outcome, Step, Unasked,
         io::{
             Effect, Outside, Pool, ProcessId, Run, Work,
             files::{Item, Kind, Last, Thing},
@@ -89,7 +92,7 @@ pub(super) struct Backup {
     pub starts: u8,
     pub window: ProcessId,
 }
-/// `is`: only if it is still this. `None`: whatever is there, since only this core knows its name.
+/// Older rows can lack the identity. Such entries are forgotten without deleting anything.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Rubbish {
     pub at: Place,
@@ -117,8 +120,7 @@ pub(super) fn drops(cx: &mut Cx<'_>, why: Option<Words>) {
     cx.model[Updates].change(|it| {
         match std::mem::take(&mut it.stage) {
             Stage::Ready(ready) => it.rubbish.push(ready.staged.into()),
-            // (its worker throws it away. If that is killed, this does)
-            Stage::Downloading(to) => it.rubbish.push(Rubbish { at: to.staged, is: None }),
+            Stage::Downloading(to) => it.rubbish.extend(to.ours.map(|is| Item { at: to.staged, is }.into())),
             stage => unreachable!("{stage:?} isn't dropped"),
         }
         it.problem = why;
@@ -126,10 +128,12 @@ pub(super) fn drops(cx: &mut Cx<'_>, why: Option<Words>) {
     soon(cx);
 }
 /// Something that came too late.
-pub(super) fn throws_away(cx: &mut Cx<'_>, at: Place) {
+pub(super) fn throws_away(cx: &mut Cx<'_>, to: Downloading) {
+    let Some(is) = to.ours else { return };
+    let item = Rubbish::from(Item { at: to.staged, is });
     cx.model[Updates].change(|it| {
-        if !it.rubbish.iter().any(|goes| goes.at == at) {
-            it.rubbish.push(Rubbish { at, is: None });
+        if !it.rubbish.contains(&item) {
+            it.rubbish.push(item);
         }
     });
     soon(cx);
@@ -144,7 +148,7 @@ pub(super) fn start(cx: &mut Cx<'_>) {
     match cx.model[Updates].stage() {
         // (that core's worker is gone with it)
         Stage::Downloading(_) => drops(cx, None),
-        Stage::Installed(Installed { relaunch: Relaunch::Closes | Relaunch::Opens, .. }) => by_hand(cx),
+        Stage::Installed(Installed { relaunch: Relaunch::Closes | Relaunch::Opens | Relaunch::Opened, .. }) => by_hand(cx),
         Stage::Nothing | Stage::Ready(_) | Stage::Exchanging(_) | Stage::Installed(_) => {}
     }
 }
@@ -179,19 +183,22 @@ pub(super) fn begin(cx: &mut Cx<'_>) -> Outcome<Done> {
     let it = could(cx)?;
     let cdhash = it.ready.cdhash.parse().map_err(|_| Refusal::new(ErrorCode::NotReadable, "Nobody can tell which app was signed."))?;
     let checks = Checks::of(cx, &it.ready.staged.at, it.ready.version)?;
-    cx.begin(on::work(Exchanges { it: it.clone(), checks, cdhash }), Exchanged(it.clone()))?;
+    let request = cx.request().expect("the install request");
+    let current = asks_version(cx, &it.ready.app.at)?;
+    // Saving has finished. Every remaining unsaved revision has an explicit Discard.
+    let discard = cx.model[Docs].unsaved_revisions().collect();
+    cx.begin(on::work(Exchanges { it: it.clone(), checks, cdhash, current }), Exchanged { it: it.clone(), request, discard })?;
     cx.model[Updates].change(|row| (row.stage, row.problem) = (Stage::Exchanging(it), None));
-    cx.wait(on::word(Exchanges::AT_MOST + Duration::from_secs(60)), Installs)
+    cx.wait(on::end_of(&request, Exchanges::AT_MOST + Duration::from_secs(60)), Installs)
 }
 /// Whoever asked for it hears that the apps are exchanged, or why not.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Installs;
 impl Step for Installs {
-    type Came = Result<(), Refusal>;
+    type Came = Done;
     type Reply = Done;
-    fn go_on(self, _: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
-        came??;
-        Ok(Done {}.into())
+    fn go_on(self, _: &mut Cx<'_>, came: Result<Done, Refusal>) -> Outcome<Done> {
+        Ok(came?.into())
     }
 }
 
@@ -202,6 +209,7 @@ pub(super) struct Exchanges {
     it: Exchanging,
     pub checks: Checks,
     cdhash: CdHash,
+    current: Run,
 }
 /// Both apps, where they are now.
 #[derive(Debug, Clone, PartialEq)]
@@ -216,9 +224,13 @@ impl Work for Exchanges {
     const AT_MOST: Duration = Duration::from_secs(GOES_OVER.as_secs() + 5 * 60);
     fn work(self, outside: &mut dyn Outside) -> Result<Both, Refusal> {
         let Exchanging { ready, backup, .. } = &self.it;
-        let staged = self.checks.check(outside, &ready.staged.at, &self.cdhash)?;
+        let staged = self.checks.check(outside, &ready.staged.at, &self.cdhash)?.item;
         if !ready.staged.is.is_still(&staged.is) {
             return refuse(ErrorCode::Stale, "Another app is where the new Deckhand was.");
+        }
+        // The app directory can be the same while its contents have been upgraded in place.
+        if version_of(outside, &self.current)?.is_none_or(|current| current >= ready.version) {
+            return refuse(ErrorCode::Stale, "The installed Deckhand is no longer known to be older than this update.");
         }
         let files = outside.files();
         let (new, old) =
@@ -229,34 +241,57 @@ impl Work for Exchanges {
     }
 }
 #[derive(Debug, Clone, PartialEq)]
-struct Exchanged(Exchanging);
+struct Exchanged {
+    it: Exchanging,
+    request: RequestId,
+    discard: Vec<(DocId, Count)>,
+}
 impl Step for Exchanged {
     type Came = Both;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Both, Refusal>) -> Outcome<Done> {
-        if *cx.model[Updates].stage() != Stage::Exchanging(self.0.clone()) {
+        if *cx.model[Updates].stage() != Stage::Exchanging(self.it.clone()) {
             return Ok(Done {}.into());
         }
         let never_left = cx.never_left();
         match &came {
-            Ok(both) => installed(cx, &self.0, both.clone(), Relaunch::Closes),
+            Ok(both) => {
+                for (id, rev) in self.discard {
+                    docs::discard_for_update(cx, id, rev);
+                }
+                // Something typed while the worker ran was not agreed to. Never close over it.
+                let how = if cx.model[Docs].unsaved().next().is_none() { Relaunch::Closes } else { Relaunch::ByHand };
+                installed(cx, &self.it, both.clone(), how);
+            }
             // It never began, so all is as it was.
-            Err(_) if never_left => cx.model[Updates].change(|it| it.stage = Stage::Ready(self.0.ready.clone())),
+            Err(_) if never_left => cx.model[Updates].change(|it| it.stage = Stage::Ready(self.it.ready.clone())),
             Err(why) => {
                 let why = Words::new(why.message());
-                cx.model[Updates].change(|it| it.stage = Stage::Exchanging(Exchanging { why: Some(why), ..self.0.clone() }));
+                cx.model[Updates].change(|it| it.stage = Stage::Exchanging(Exchanging { why: Some(why), ..self.it.clone() }));
                 soon(cx);
             }
         }
-        cx.end(&came.map(drop), |_: &Installs| true);
+        cx.end_of(&self.request, &came.map(|_| Done {}));
         Ok(Done {}.into())
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        // The exchange may have happened even though neither completion could be stored.
+        soon(cx);
+        cx.end_of::<Done>(&self.request, &Err(said.clone()));
     }
 }
 impl Unasked for Exchanged {
+    fn is_for(&self) -> Option<on::EndOf> {
+        Some(on::EndOf::of::<Done>(&self.request))
+    }
     /// The user agreed to it for this window.
     fn still(&self, cx: &Cx<'_>) -> bool {
-        let is_that = |it: &super::Window| it.program == self.0.window;
-        *cx.model[Updates].stage() == Stage::Exchanging(self.0.clone()) && cx.model.engine.window().is_some() && cx.model[Updates].window.get(&()).is_some_and(is_that)
+        let is_that = |it: &super::Window| it.program == self.it.window;
+        cx.is_awaited::<Done>(&self.request)
+            && *cx.model[Updates].stage() == Stage::Exchanging(self.it.clone())
+            && cx.model.engine.window().is_some()
+            && cx.model[Updates].window.get(&()).is_some_and(is_that)
+            && cx.model[Docs].unsaved_revisions().eq(self.discard.iter().copied())
     }
 }
 fn installed(cx: &mut Cx<'_>, it: &Exchanging, both: Both, relaunch: Relaunch) {
@@ -374,6 +409,10 @@ fn closes(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
     let Some(closing) = cx.model[Updates].closing.get(&()).filter(|it| it.again <= now).cloned() else { return };
     let Stage::Installed(it) = cx.model[Updates].stage().clone() else { unreachable!("`check`") };
+    // A successful `open` is not a window. Only `has_started` can end that wait successfully.
+    if it.relaunch == Relaunch::Opened || cx.model[Docs].unsaved().next().is_some() {
+        return by_hand(cx);
+    }
     if !closing.is_told {
         let why = Line::new("Deckhand opens again as the new version.").expect("a line");
         // (without a window there is nobody to tell)
@@ -442,11 +481,20 @@ impl Step for HasOpened {
         // (its window can have come before this)
         if self.is_it(cx) {
             match came {
-                Ok(()) => relaunches(cx, Relaunch::Opened),
+                Ok(()) => {
+                    let until = cx.now().mono.after(OPENS);
+                    cx.model[Updates].closing.insert((), Closing { is_told: true, until, again: until });
+                    relaunches(cx, Relaunch::Opened);
+                }
                 Err(_) => by_hand(cx),
             }
         }
         Ok(Done {}.into())
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
+        if self.is_it(cx) {
+            by_hand(cx);
+        }
     }
 }
 impl Unasked for HasOpened {
@@ -467,7 +515,7 @@ pub(super) fn due(cx: &mut Cx<'_>) {
     cx.model[Updates].chores.insert((), now.after(AGAIN));
     if let Stage::Exchanging(it) = cx.model[Updates].stage().clone() {
         // (whoever is at it says itself how it ended)
-        if !cx.is_at_work(|step: &Exchanged| step.0 == it) && !cx.is_queued(|step: &Exchanged| step.0 == it) {
+        if !cx.is_at_work(|step: &Exchanged| step.it == it) && !cx.is_queued(|step: &Exchanged| step.it == it) {
             let places = [&it.ready.app.at, &it.ready.staged.at, &it.backup].map(Place::clone);
             let _ = cx.begin(on::work(Finds(places)), Found(it));
         }
@@ -497,14 +545,7 @@ impl Work for Sweeps {
         let files = outside.files();
         let mut gone = vec![];
         for it in self.rubbish {
-            let is_it = files.at(&it.at, Last::Itself).map(|found| found.is.is_some_and(|is| it.is.as_ref().is_none_or(|was| was.is_still(&is))));
-            // (another thing with its name is somebody's)
-            if let Ok(true) = is_it.as_ref()
-                && goes(files, &it.at).is_err()
-            {
-                continue;
-            }
-            if is_it.is_ok() {
+            if it.is.as_ref().is_none_or(|is| goes(files, &it.at, Some(is)).is_ok()) {
                 gone.push(it);
             }
         }
@@ -518,7 +559,7 @@ impl Work for Sweeps {
                 for (way, _) in page.entries.iter().filter(|(way, _)| way.text() != Some(&self.but)) {
                     if let Some(at) = way.from(&folder.real) {
                         // (what stays is tried again by the next core)
-                        let _ = goes(files, &at);
+                        let _ = goes(files, &at, None);
                     }
                 }
                 after = page.more;

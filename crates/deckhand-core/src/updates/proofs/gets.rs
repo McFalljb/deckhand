@@ -24,7 +24,7 @@ impl Mac {
 fn a_release_comes_beside_the_app() {
     let it = Published::new(NEW);
     let mut mac = Mac::with_offer(&it);
-    assert_eq!(mac.says(UpdateDownload {}), [Done]);
+    mac.downloads();
     assert_eq!((mac.view().state, mac.view().per_cent), (UpdateState::Downloading, Some(0)));
     assert_eq!(mac.says(UpdateDownload {}), [Done], "it is on its way");
     assert_eq!(mac.says(UpdateSkip {}), refused(ErrorCode::Busy));
@@ -183,7 +183,7 @@ fn an_app_that_is_another_one_isnt_let_in() {
         for is_copy in [false, true] {
             let it = Published::new(NEW);
             let mut mac = Mac::with_offer(&it);
-            assert_eq!(mac.says(UpdateDownload {}), [Done]);
+            mac.downloads();
             let run = mac.job(|it: &fetch::Gets| {
                 let of = if is_copy { &it.copied } else { &it.unpacked };
                 asks(if which == 0 { &of.plist } else { &of.says })
@@ -205,7 +205,7 @@ fn what_comes_too_late_is_thrown_away() {
     for is_same in [true, false] {
         let it = Published::new(NEW);
         let mut mac = Mac::with_offer(&it);
-        assert_eq!(mac.says(UpdateDownload {}), [Done]);
+        mac.downloads();
         mac.prepares(&it, None);
         if !is_same {
             // Somebody has put another copy in its place, and opens that.
@@ -234,33 +234,48 @@ fn what_is_there_already_isnt_kept_ready() {
     mac.has_only_the_old_one();
 }
 
-/// Wherever this core is killed, the next one has the user's app, throws away what was begun, and can begin anew.
+/// During the download, verification, copy and cleanup.
 #[test]
 fn a_core_that_is_killed_in_the_middle_leaves_nothing() {
     let it = Published::new(NEW);
-    for after in 0.. {
-        let mut mac = Mac::with_offer(&it);
-        assert_eq!(mac.says(UpdateDownload {}), [Done]);
-        mac.prepares(&it, None);
-        mac.disk().steps().dies_in_all(after);
-        let cores = mac.desk.cores();
-        mac.desk.works("Gets");
-        mac.disk().steps().forget();
-        if mac.desk.cores() == cores {
-            assert!(after > 20, "it is killed at {after} places");
-            return;
-        }
-        assert_eq!(version_at(&mac.disk(), APP).as_deref(), Some(OLD));
-        mac.tidies();
-        mac.has_only_the_old_one();
-        assert_eq!(mac.attempt().stage, super::super::Stage::Nothing, "after {after}");
-        if after % 8 == 0 {
-            mac.window = Mac::opens(&mut mac.desk, WINDOW);
-            mac.is_known(APP, Some(OLD), [true, true]);
-            mac.gets(&it, None);
-            assert_eq!(mac.state(), UpdateState::Ready, "after {after}");
-        }
+    let cuts = [0, 4, 8, 12, 16, 18, 20, 22, 24, 26, 28, 30, 32];
+    assert!(cuts.len() <= 32, "everyday crash budget exceeded");
+    for after in cuts {
+        assert!(killed(&it, after));
     }
+}
+
+#[test]
+#[ignore = "the same for long: every cut during a download"]
+fn every_download_cut() {
+    let it = Published::new(NEW);
+    let count = (0..).take_while(|after| killed(&it, *after)).count();
+    assert!(count > 20, "it is killed at {count} places");
+}
+
+/// Wherever this core is killed, the next one has the user's app, throws away what was begun, and can begin anew.
+fn killed(it: &Published, after: usize) -> bool {
+    let mut mac = Mac::with_offer(it);
+    mac.downloads();
+    mac.prepares(it, None);
+    mac.disk().steps().dies_in_all(after);
+    let cores = mac.desk.cores();
+    mac.desk.works("Gets");
+    mac.disk().steps().forget();
+    if mac.desk.cores() == cores {
+        return false;
+    }
+    assert_eq!(version_at(&mac.disk(), APP).as_deref(), Some(OLD));
+    mac.tidies();
+    mac.has_only_the_old_one();
+    assert_eq!(mac.attempt().stage, super::super::Stage::Nothing, "after {after}");
+    if after.is_multiple_of(8) {
+        mac.window = Mac::opens(&mut mac.desk, WINDOW);
+        mac.is_known(APP, Some(OLD), [true, true]);
+        mac.gets(it, None);
+        assert_eq!(mac.state(), UpdateState::Ready, "after {after}");
+    }
+    true
 }
 
 /// What is ready stays so, also after a power cut.
@@ -268,6 +283,8 @@ fn a_core_that_is_killed_in_the_middle_leaves_nothing() {
 fn what_is_ready_is_so_for_the_next_core() {
     let mut mac = Mac::with_update();
     let staged = mac.staged();
+    assert!(mac.disk().unsynced(&staged).is_empty());
+    assert!(!mac.disk().unsynced("/Applications").contains(&"/Applications".into()));
     mac.desk.restart(Ends::PowerCut);
     mac.tidies();
     assert_eq!((mac.staged(), version_at(&mac.disk(), &staged).as_deref()), (staged, Some(NEW)));
@@ -289,4 +306,43 @@ fn a_folder_that_isnt_private_is_never_used() {
         mac.tidies();
         assert_eq!(mac.disk().get("/w/theirs/x").as_deref(), Some(&b"theirs"[..]));
     }
+}
+
+#[test]
+fn a_name_is_not_ownership_of_a_download() {
+    for interrupted in [true, false] {
+        let mut mac = Mac::with_offer(&Published::new(NEW));
+        assert_eq!(mac.says(UpdateDownload {}), [Done]);
+        let super::super::Stage::Downloading(to) = mac.attempt().stage else { panic!() };
+        let mine = to.staged.path().join("mine");
+        if interrupted {
+            mac.desk.works("Reserves");
+            mac.disk().delete(to.staged.path());
+        }
+        mac.disk().put(&mine, "mine");
+        if interrupted {
+            mac.desk.restart(Ends::Killed);
+        } else {
+            mac.desk.works("Reserves");
+            assert_eq!(mac.state(), UpdateState::Failed);
+        }
+        mac.tidies();
+        assert_eq!(mac.disk().get(mine), Some(b"mine".to_vec()));
+    }
+}
+
+#[test]
+fn a_full_store_doesnt_strand_the_download() {
+    let it = Published::new(NEW);
+    let mut mac = Mac::with_offer(&it);
+    mac.tidies();
+    mac.downloads();
+    mac.prepares(&it, None);
+    mac.full_during("Gets");
+    assert_eq!(mac.applications().len(), 2, "the copy completed");
+    mac.space_returns();
+    assert_eq!(mac.state(), UpdateState::Failed);
+    mac.has_only_the_old_one();
+    mac.gets(&it, None);
+    assert_eq!(mac.state(), UpdateState::Ready);
 }

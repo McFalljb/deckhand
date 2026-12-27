@@ -150,6 +150,9 @@ pub struct Known {
     /// The harness says that no more can be used, and until when at most.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reached: Option<Wall>,
+    /// When `reached` was recorded from an agent's exhaustion report, so an earlier poll cannot erase it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reached_at: Option<Wall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<Line>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,12 +168,21 @@ impl Known {
         assert!(!matches!(is, UsageState::NotRead(_)), "an answer says how it is");
         let has_limits = matches!(is, UsageState::Read(_));
         let (named, main): (Vec<_>, Vec<_>) = limits.into_iter().filter(|_| has_limits).partition(|limit| limit.name.is_some());
+        let newer_reached =
+            before.as_ref().filter(|it| has_limits && it.reached_at.is_some_and(|at| at >= began) && it.reached.is_some_and(|until| until > now)).and_then(|it| it.reached.zip(it.reached_at));
         let live = before.filter(|it| has_limits && it.is_live && it.read >= began);
         let mut known = match live {
-            Some(live) => Self { credits: live.credits.or(credits), limits: main_of(live.limits), ..live },
+            Some(mut live) => {
+                if let Some((until, at)) = newer_reached {
+                    live.reached = live.reached.max(Some(until));
+                    live.reached_at = live.reached_at.max(Some(at));
+                }
+                Self { credits: live.credits.or(credits), limits: main_of(live.limits), ..live }
+            }
             None => {
-                let reached = is_reached.then(|| reached_until(&main, now));
-                Self { home, is, read: now, is_live: false, limits: main, named: None, reached, plan: None, credits, account: None }
+                let reached = is_reached.then(|| reached_until(&main, now)).max(newer_reached.map(|(until, _)| until));
+                let reached_at = newer_reached.map(|(_, at)| at).filter(|_| reached.is_some());
+                Self { home, is, read: now, is_live: false, limits: main, named: None, reached, reached_at, plan: None, credits, account: None }
             }
         };
         known.limits.extend(named);
@@ -193,7 +205,7 @@ impl Known {
         limits.truncate(LIMITS_MAX);
         let (named, plan, credits, account) = before.map_or((None, None, None, None), |it| (it.named, it.plan, it.credits, it.account));
         let read = UsageState::Read(deckhand_protocol::view::NothingMore {});
-        Self { home, is: read, read: now, is_live: true, limits, named, reached, plan, credits: live.spend.or(credits), account }
+        Self { home, is: read, read: now, is_live: true, limits, named, reached, reached_at: None, plan, credits: live.spend.or(credits), account }
     }
     /// Only that a running agent was refused for its quota: nothing else has been read yet.
     pub fn spent(home: Place, now: Wall, until: Wall) -> Self {
@@ -205,6 +217,7 @@ impl Known {
             limits: vec![],
             named: None,
             reached: Some(until),
+            reached_at: Some(now),
             plan: None,
             credits: None,
             account: None,
@@ -227,6 +240,7 @@ impl Known {
         assert!(self.limits.iter().all(|limit| limit.percent.is_none_or(|it| (0.0..=100.0).contains(&it))), "a share is 0 to 100: {:?}", self.limits);
         assert!(matches!(self.is, UsageState::Read(_)) || self.limits.is_empty(), "limits of an account without a plan");
         assert!(matches!(self.is, UsageState::Read(_) | UsageState::NotRead(_)) || self.reached.is_none(), "reached limit of an account without a plan");
+        assert!(self.reached.is_some() || self.reached_at.is_none(), "reached_at without reached");
         assert_eq!(self.named.is_some(), self.limits.iter().any(|limit| limit.name.is_some()), "the named ones have a time of their own");
         assert!(self.account.as_ref().is_none_or(|hash| !hash.is_empty()), "no hash is none");
     }

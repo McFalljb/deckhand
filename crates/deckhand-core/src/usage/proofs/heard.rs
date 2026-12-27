@@ -196,3 +196,39 @@ fn a_reached_limit_that_expired_while_stopped_is_clear_at_start() {
     assert!(!world.is_reached("codex"));
     assert!(!world.row("codex").limit_reached);
 }
+
+/// A fresh unrestricted read on one merged Codex home clears the shared refusal on its sibling too, so removing the first home never resurrects it.
+#[test]
+fn a_fresh_read_on_a_merged_home_clears_its_siblings_refusal() {
+    let mut world = World::shown(&["codex", "codex-work"]);
+    world.reads("codex", &codex("codex", "shared", json!({ "primary": limit(20.0, 600, 300) })));
+    world.reads("codex-work", &codex("codex-work", "shared", json!({ "primary": limit(25.0, 600, 300) })));
+    world.runs(1, "codex");
+    world.hears(1, json!({ "fact": "quota_exhausted", "resets": NOON + 1_800_000 }));
+    assert!(world.is_reached("codex") && world.is_reached("codex-work"));
+
+    world.later(MINUTE);
+    world.desk.asks(&mut world.window, UsageRefresh {});
+    world.reads("codex", &codex("codex", "shared", json!({ "primary": limit(30.0, 600, 300) })));
+    assert!(!world.is_reached("codex") && !world.is_reached("codex-work"));
+
+    // Removing the first home must not resurrect a stale refusal on the remaining sibling.
+    world.has(&["codex-work"]);
+    assert!(!world.is_reached("codex-work") && !world.row("codex-work").limit_reached);
+}
+
+/// A Codex poll started before `quota_exhausted` cannot erase the newer refusal when its older unrestricted answer arrives later.
+#[test]
+fn a_poll_started_before_quota_exhausted_does_not_erase_it() {
+    let mut world = World::shown(&["codex"]);
+    world.runs(1, "codex");
+    world.prints("codex", &codex("codex", "a", json!({ "primary": limit(10.0, 600, 300) })));
+    world.later(Duration::ZERO);
+    assert_eq!(world.asked(), ["codex"]);
+
+    world.hears(1, json!({ "fact": "quota_exhausted", "resets": NOON + 1_800_000 }));
+    assert!(world.is_reached("codex"));
+
+    world.answers("codex");
+    assert!(world.is_reached("codex") && world.row("codex").limit_reached);
+}

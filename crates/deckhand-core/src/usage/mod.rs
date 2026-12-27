@@ -182,6 +182,7 @@ impl Domain for Usage {
             known.named = known.named.map(|at| at.min(now));
             known.is_live &= !off.contains(&of.harness);
             known.reached = known.reached.filter(|until| *until > now);
+            known.reached_at = known.reached_at.filter(|_| known.reached.is_some()).map(|at| at.min(now));
         });
         cx.model[Usage].known.remove_each(|_, known| matches!(known.is, UsageState::NotRead(_)) && known.reached.is_none());
     }
@@ -269,7 +270,12 @@ fn is_unread(its: &Usage, of: &SignIn) -> bool {
     matches!(its.known.find(of), Some(Err(_)))
 }
 fn expire_reached(its: &mut Usage, now: Wall) {
-    its.known.change_each(|_, known| known.reached = known.reached.filter(|until| *until > now));
+    its.known.change_each(|_, known| {
+        known.reached = known.reached.filter(|until| *until > now);
+        if known.reached.is_none() {
+            known.reached_at = None;
+        }
+    });
     its.known.remove_each(|_, known| matches!(known.is, UsageState::NotRead(_)) && known.reached.is_none());
 }
 /// The one that an agent runs with, if that has limits.
@@ -324,6 +330,7 @@ fn is_spent(cx: &mut Cx<'_>, agent: AgentId, resets: Option<Wall>) {
     for of in targets {
         if let Some(known) = its.known.change(&of) {
             known.reached = known.reached.max(Some(until));
+            known.reached_at = known.reached_at.max(Some(now));
         }
     }
 }
@@ -348,7 +355,29 @@ fn answered(cx: &mut Cx<'_>, reading: &Reading, came: Result<Answer, Refusal>) {
     let why = match came {
         Ok(answer) => {
             let known = Known::answered(its.known.get(&reading.of).cloned(), home, answer, account, reading.began, now);
+            let cleared = known.reached.is_none().then(|| known.account.clone()).flatten();
             its.known.insert(reading.of.clone(), known);
+            if let Some(hash) = cleared {
+                let siblings: Vec<_> = its
+                    .known
+                    .iter()
+                    .filter(|(of, other)| {
+                        *of != &reading.of
+                            && of.harness == reading.of.harness
+                            && other.account.as_deref() == Some(hash.as_str())
+                            && other.reached.is_some()
+                            && other.reached_at.is_none_or(|at| at < reading.began)
+                    })
+                    .map(|(of, _)| of.clone())
+                    .collect();
+                for of in siblings {
+                    if let Some(other) = its.known.change(&of) {
+                        other.reached = None;
+                        other.reached_at = None;
+                    }
+                }
+                its.known.remove_each(|_, known| matches!(known.is, UsageState::NotRead(_)) && known.reached.is_none());
+            }
             None
         }
         Err(why) => Some(problem(&why)),

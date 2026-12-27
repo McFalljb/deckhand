@@ -18,10 +18,10 @@ use deckhand_holder_wire::{launch::Role, message::Code};
 
 use super::*;
 use crate::{
-    activity::is_there,
+    activity::{is_there, testing::RESULT_WAIT},
     engine::testing::holder::Asked,
     launch::{How, Owner},
-    limits::{CHILDREN_MAX, RESULT_WAIT},
+    limits::CHILDREN_MAX,
     sessions::children,
 };
 

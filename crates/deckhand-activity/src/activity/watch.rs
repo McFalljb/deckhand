@@ -28,16 +28,15 @@ use deckhand_protocol::{
     which::OrAll,
 };
 
-use super::{Activity, shown, wait, wait::Reader};
+use super::{Activity, above, shown, wait, wait::Reader};
 use crate::{
     engine::{Cx, Handle, Outcome},
     limits::WATCHES_MAX,
     model::Model,
-    tables::TABS,
     views::See,
 };
 
-/// Whoever stands above `activity` and has the tabs, like `sessions`. `tables::TABS` names them.
+/// Whoever stands above `activity` and has the tabs, like `sessions`. `AllAbove` names them.
 pub trait Tabs: Sync {
     /// The tab as it is now, if there is one. It is asked only for those in which there is no agent.
     fn look(&self, see: &See<'_>, tab: TabId) -> Option<Tab>;
@@ -52,7 +51,7 @@ pub struct Tab {
 // ---- whom somebody means
 
 fn look(see: &See<'_>, tab: TabId) -> Option<Tab> {
-    TABS.iter().find_map(|tabs| tabs.look(see, tab))
+    above(see.model).tabs.iter().find_map(|tabs| tabs.look(see, tab))
 }
 /// Which agent somebody means, or which tab if none is in it.
 pub(super) fn find(see: &See<'_>, which: AgentRef) -> Result<Watched, Refusal> {

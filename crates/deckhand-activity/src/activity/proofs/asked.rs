@@ -251,12 +251,21 @@ impl Asking {
 }
 #[test]
 fn a_question_has_one_end_and_its_agent_hears_of_it_once() {
+    let (states, tried) = in_orders_of(3);
+    assert!(states > 40 && tried > 100, "{states} {tried}");
+}
+#[test]
+#[ignore = "the same for long: every order there is, and not only those of three steps"]
+fn a_question_has_one_end_in_every_longer_order() {
+    let (states, tried) = in_orders_of(usize::MAX);
+    assert!(states > 100 && tried > 700, "{states} {tried}");
+}
+fn in_orders_of(most: usize) -> (usize, usize) {
     let goes = |steps: &[Step]| {
         let mut asking = Asking::new();
         steps.iter().all(|step| asking.does(*step)).then(|| (asking.state(), ()))
     };
-    let (states, tried) = every_way(&STEPS, usize::MAX, goes, drop);
-    assert!(states > 50 && tried > 400, "{states} {tried}");
+    every_way(&STEPS, most, goes, drop)
 }
 
 // ---- what can be said to it

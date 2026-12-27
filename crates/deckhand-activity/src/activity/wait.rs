@@ -31,7 +31,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Activity, agents, fits,
+    Activity, above, agents, fits,
     news::{By, Voice, changes, is_shown, is_word, room, tell, with_the_answer},
     shown, watch,
 };
@@ -39,11 +39,10 @@ use crate::{
     engine::{Cx, GivenUp, Handle, Now, Outcome, Step, on, tokens::Given},
     limits::FOR_USER_MAX,
     model::Model,
-    tables::ANSWERED_ABOVE,
     views::See,
 };
 
-/// Whoever stands above `activity` and keeps what an agent asked, like `mail`. `tables::ANSWERED_ABOVE` names them.
+/// Whoever stands above `activity` and keeps what an agent asked, like `mail`. `AllAbove` names them.
 pub trait Answered: Sync {
     /// What became of that question of this agent's.
     fn answer(&self, model: &Model, agent: AgentId, to: &MailId) -> Answer;
@@ -154,7 +153,7 @@ impl Handle<Activity> for Wait {
         }
         let times = any.iter().filter_map(|wish| if let WaitFor::Time(WaitTime { ms }) = wish.what { Some(ms.get()) } else { None });
         let at = times.min().map(|ms| cx.now().mono.after(Duration::from_millis(ms.into())));
-        let is_owed = own.is_some_and(|own| ANSWERED_ABOVE.iter().any(|above| above.is_owed(cx.model, own)));
+        let is_owed = own.is_some_and(|own| above(cx.model).answered.iter().any(|above| above.is_owed(cx.model, own)));
         opens(cx, reader, Open { request, who: cx.caller.clone(), any, is_owed, at, was_called: false, said: vec![] });
         if is_over(cx.model, reader) {
             return Ok(answer(cx, reader, request)?.into());
@@ -190,7 +189,7 @@ fn whom(see: &See<'_>, own: Option<AgentId>, what: &WaitFor) -> Result<Option<Ag
     if child.is_some() || is_its || is_told() { Ok(child) } else { refuse(ErrorCode::NotFound, &format!("You have no task {task}.")) }
 }
 fn ask_above(model: &Model, own: AgentId, mail: &MailId) -> Answer {
-    ANSWERED_ABOVE.iter().map(|above| above.answer(model, own, mail)).find(|answer| *answer != Answer::NotYours).unwrap_or(Answer::NotYours)
+    above(model).answered.iter().map(|above| above.answer(model, own, mail)).find(|answer| *answer != Answer::NotYours).unwrap_or(Answer::NotYours)
 }
 /// What is so already of what it is for is said now, unless something is held for it anyway.
 fn opens(cx: &mut Cx<'_>, reader: Reader, open: Open) {

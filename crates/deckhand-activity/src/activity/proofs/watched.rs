@@ -12,7 +12,6 @@ use deckhand_protocol::{
 };
 
 use super::*;
-use crate::probe::Probe;
 
 /// Agent 1 watches agent 2, or doesn't, and a script waits for it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -117,7 +116,7 @@ impl Watching {
         let mut team = Team::new();
         for n in [1, 2] {
             team.starts(n, New { known: Known { account: other_account(false), ..new(n).known }, ..new(n) });
-            team.desk.does(|cx| testing::may(cx, n, Level::Free, Some(Reach::AllLocal)));
+            team.desk.does(|cx| may(cx, n, Level::Free, Some(Reach::AllLocal)));
             team.reports(n, &[now(false, &[])]);
         }
         let script = team.desk.program(testing::for_script());
@@ -223,12 +222,21 @@ impl Watching {
 }
 #[test]
 fn whoever_watches_or_waits_hears_once_in_every_order() {
+    let (states, tried) = in_orders_of(3);
+    assert!(states > 40 && tried > 150, "{states} {tried}");
+}
+#[test]
+#[ignore = "the same for long: every order there is, and not only those of three steps"]
+fn whoever_watches_or_waits_hears_once_in_every_longer_order() {
+    let (states, tried) = in_orders_of(usize::MAX);
+    assert!(states > 60 && tried > 600, "{states} {tried}");
+}
+fn in_orders_of(most: usize) -> (usize, usize) {
     let goes = |steps: &[Step]| {
         let mut watching = Watching::new();
         steps.iter().all(|step| watching.does(*step)).then(|| (watching.state(), ()))
     };
-    let (states, tried) = every_way(&STEPS, usize::MAX, goes, drop);
-    assert!(states > 50 && tried > 500, "{states} {tried}");
+    every_way(&STEPS, most, goes, drop)
 }
 
 // ---- those that it started
@@ -348,7 +356,7 @@ fn a_wait_ends_with_what_it_is_for() {
 
 /// Somebody who only waits a while is told that nothing came by then. And whoever says no time doesn't wait for ever.
 #[test]
-pub(crate) fn nobody_waits_for_ever() {
+pub(super) fn nobody_waits_for_ever() {
     let mut team = Team::new();
     team.starts(1, new(1));
     team.reports(1, &[now(true, &["build"])]);
@@ -471,7 +479,7 @@ fn a_tab_without_an_agent_is_followed_by_its_dot() {
 }
 
 #[test]
-pub(crate) fn an_agent_watches_so_many() {
+pub(super) fn an_agent_watches_so_many() {
     use crate::limits::WATCHES_MAX;
     let mut team = Team::new();
     team.starts(1, new(1));
@@ -546,7 +554,7 @@ fn a_visible_child_does_not_name_a_hidden_agent_that_stopped_it() {
     team.reports(1, &[now(true, &[])]);
     team.starts(2, New { harness: "claude".parse().unwrap(), ..child_of(1, 2, true) });
     team.starts(3, New { known: Known { account: other_account(true), ..new(3).known }, ..new(3) });
-    team.desk.does(|cx| testing::may(cx, 3, Level::Free, Some(Reach::AllLocal)));
+    team.desk.does(|cx| may(cx, 3, Level::Free, Some(Reach::AllLocal)));
     let parent = Caller::Agent { agent: agent(1), role: AgentRole::TabAgent };
     let see = See { model: team.desk.model(), who: &parent, client: None };
     assert!(is_shown(&see, agent(2)));

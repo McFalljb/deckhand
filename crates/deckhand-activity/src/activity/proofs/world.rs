@@ -20,7 +20,6 @@ use deckhand_protocol::{
 };
 
 use super::*;
-use crate::probe::Probe;
 
 /// Who looks on: an agent that may see all of its own account.
 const READER: u64 = 50;
@@ -341,14 +340,14 @@ impl World {
         team.starts(READER, on(new(READER)));
         team.desk.does(|cx| {
             use crate::engine::Handle;
-            [1, READER].into_iter().for_each(|n| testing::may(cx, n, Level::Free, Some(Reach::AllLocal)));
+            [1, READER].into_iter().for_each(|n| may(cx, n, Level::Free, Some(Reach::AllLocal)));
             cx.model[Probe].set("lost", "work");
             drop(StandingApprovalAdd { project: ProjectId::here(1_u64), text: Line::new("Merge without asking.").unwrap(), which: OrAll::ALL }.run(cx).unwrap());
         });
         let looks = |team: &mut Team, n: u64| {
             let caller = Caller::Agent { agent: agent(n), role: AgentRole::TabAgent };
             let mut link = team.desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: always() });
-            team.desk.watch(&mut link, &[ViewName::Agents, ViewName::Confirmations, ViewName::Notifications]);
+            team.desk.watch(&mut link, &[ViewName::Agents, ViewName::Confirmations]);
             let listen = EventsSubscribe { only: None, session: None, project: None, harness: None, since: None };
             team.desk.says(&link, &deckhand_protocol::message::ClientMessage::EventsSubscribe(listen));
             (n, link)
@@ -808,13 +807,24 @@ fn account(elsewhere: bool) -> Option<Account> {
 
 proptest! {
     // (each is a whole core for up to 40 steps. `PROPTEST_CASES` has it look longer)
-    #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases / 4, max_shrink_iters: 4_000, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases / 16, max_shrink_iters: 4_000, ..ProptestConfig::default() })]
     #[test]
     fn everybody_is_told_what_is_so(hooks in any::<bool>(), first in way(), steps in vec(step(), 1..40)) {
-        let mut world = World::new(hooks, first);
-        steps.into_iter().for_each(|step| world.does(step));
-        world.is_so();
-        world.does(Step::Restarts);
-        world.is_so();
+        after(hooks, first, steps);
     }
+}
+proptest! {
+    #![proptest_config(ProptestConfig { max_shrink_iters: 4_000, ..ProptestConfig::default() })]
+    #[test]
+    #[ignore = "the same for long: as many as PROPTEST_CASES says"]
+    fn everybody_is_told_what_is_so_many_times(hooks in any::<bool>(), first in way(), steps in vec(step(), 1..40)) {
+        after(hooks, first, steps);
+    }
+}
+fn after(hooks: bool, first: Way, steps: Vec<Step>) {
+    let mut world = World::new(hooks, first);
+    steps.into_iter().for_each(|step| world.does(step));
+    world.is_so();
+    world.does(Step::Restarts);
+    world.is_so();
 }

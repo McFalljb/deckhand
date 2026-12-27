@@ -16,7 +16,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Activity, News,
+    Activity, News, above,
     agents::{self, Did},
     fits::both_ends,
     news, shown, stall,
@@ -26,7 +26,6 @@ use crate::{
     limits::TASK_RESULT_BYTES_MAX,
     model::Model,
     policy,
-    tables::TOLD_AT_START,
 };
 
 impl Handle<Activity> for AgentReport {
@@ -74,7 +73,7 @@ fn sees(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Result<
     stall::saw(cx, agent, &seen.facts);
     let begins = seen.conversation.as_ref().is_some_and(|it| it.resumed.is_some()) || seen.facts.iter().any(|fact| matches!(fact, Fact::Compacted(_)));
     cx.tell(News::Saw { agent, seen });
-    Ok((did, if begins { put_together(cx.model, agent, TOLD_AT_START) } else { None }))
+    Ok((did, if begins { put_together(cx.model, agent, above(cx.model).told_at_start) } else { None }))
 }
 
 /// **The one way in for every text of a conversation:** what a program printed, what somebody wrote or was asked, what came of it.
@@ -174,7 +173,7 @@ fn last_lines(output: &str) -> Option<Text> {
 // ---- what it is told at its start
 
 /// Whoever stands above `activity` and has something to tell an agent when its conversation begins or goes on, and after each
-/// compaction. `tables::TOLD_AT_START` names them, in the order in which it is said.
+/// compaction. `AllAbove` names them, in the order in which it is said.
 pub trait AtItsStart: Sync {
     /// Empty if there is nothing, or if no whole piece of it fits. `room`: so many UTF-16 units, since harnesses count in those.
     fn told(&self, model: &Model, agent: AgentId, room: usize) -> String;
@@ -187,7 +186,7 @@ const CONTEXT_MAX: usize = 8_000;
 /// those before it have left, for whole pieces only:
 ///
 /// 1. What the user approves of in its project, and of how many there wasn't room for more.
-/// 2. What the domains above have, in the order of `TOLD_AT_START`. What doesn't fit any more they leave out themselves. Who says more
+/// 2. What the domains above have, in the order of `AllAbove`. What doesn't fit any more they leave out themselves. Who says more
 ///    than there is room for isn't heard.
 pub(super) fn put_together(model: &Model, agent: AgentId, above: &[&dyn AtItsStart]) -> Option<Text> {
     let mut all = approvals(model, agent);

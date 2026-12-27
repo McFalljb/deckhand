@@ -13,8 +13,8 @@
 //! | whoever has something to tell it | in the unit in which it happened, and when it isn't wanted any more | `tell`, `withdraw` |
 //! | whoever says something to it for another agent | in that unit. Whether that still waits, and for what, it can ask at any time | `says`, `held_up` |
 //! | whoever speaks with its harness themselves | they hear `News::Untold`, and then when it was shown, or couldn't be | `takes`, `was_shown`, `wasnt_shown` |
-//! | whoever keeps what it asked another agent | when it waits (`tables::ANSWERED_ABOVE`) | `Answered` |
-//! | whoever has the tabs | one without an agent is looked at (`tables::TABS`), changes, or goes | `Tabs`, `tab_changed`, `tab_went` |
+//! | whoever keeps what it asked another agent | when it waits (`AllAbove`) | `Answered` |
+//! | whoever has the tabs | one without an agent is looked at (`AllAbove`), changes, or goes | `Tabs`, `tab_changed`, `tab_went` |
 //! | whoever asks the user for it | when the question comes, and when it goes | `asked`, `answered` |
 //! | whoever has a command that names one | in its `about` | `find` and `target`; `goes_on` for one that ended |
 //! | whoever tells somebody something of one, or of a tab | first | `is_shown`, `is_tab_shown` |
@@ -28,11 +28,13 @@ mod fits;
 mod news;
 mod notices;
 #[cfg(test)]
-pub(crate) mod proofs;
+mod proofs;
 mod report;
 mod results;
 mod shown;
 mod stall;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod wait;
 mod watch;
 
@@ -43,6 +45,7 @@ use deckhand_protocol::{
     id::{AgentId, AskId, NoticeId, TabId, TaskId},
     news::{Piece, Queue},
     number::Count,
+    view::{ViewName, Views},
 };
 
 pub use agents::{
@@ -51,8 +54,6 @@ pub use agents::{
 };
 pub use asks::in_confirmations;
 pub use news::{Voice, held_up, says, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
-#[cfg(test)]
-pub(crate) use notices::proofs::the_bell_holds_so_many_and_takes_one_post_in_so_long;
 pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
 pub use report::{AtItsStart, as_it_is_kept, flags_are_the_users, saw};
 pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, is_tab_shown, is_taken_over, no_such_agent, runs_on, starter, target};
@@ -60,8 +61,14 @@ pub use wait::{Answer, Answered};
 pub use watch::{Tab, Tabs, more_comes, tab_changed, tab_went};
 
 use crate::{
-    engine::{Cx, Now, above, command::stubs, links},
+    engine::{
+        Cx, Now,
+        above::{self, ForEngine},
+        command::{commands, stubs},
+        links,
+    },
     model::{self, Domain, Model, rows::state},
+    views::See,
 };
 
 stubs! {
@@ -126,6 +133,18 @@ pub enum News {
 /// What it does for the engine.
 pub const FOR_ENGINE: above::Agents = above::Agents { in_tab, is_shown, is_tab_shown, event_for, asked, answered, news_seen };
 impl Domain for Activity {
+    const FOR_ENGINE: ForEngine = ForEngine::Agents(FOR_ENGINE);
+    commands! { AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser Wait }
+    fn view(view: ViewName, see: &See<'_>, into: &mut Views) {
+        match view {
+            ViewName::Agents => into.agents = agents(see),
+            ViewName::Confirmations => into.confirmations.iter_mut().for_each(|all| in_confirmations(see, all)),
+            _ => {}
+        }
+    }
+    fn names_agents(view: ViewName) -> bool {
+        view == ViewName::Agents
+    }
     fn start(cx: &mut Cx<'_>) {
         agents::start(cx);
         results::start(cx);
@@ -158,4 +177,21 @@ impl Domain for Activity {
         notices::check(model);
         stall::check(model);
     }
+}
+
+/// Those that stand above this domain and that it asks: whoever has something to tell an agent at its start, in the order in which it is
+/// told it, whoever keeps what an agent asked somebody else, and whoever has the tabs. One of `engine::above::Above::others`. Whoever puts a
+/// core together makes it, and only this domain sees who is in it.
+pub struct AllAbove {
+    told_at_start: &'static [&'static dyn AtItsStart],
+    answered: &'static [&'static dyn Answered],
+    tabs: &'static [&'static dyn Tabs],
+}
+impl AllAbove {
+    pub const fn new(told_at_start: &'static [&'static dyn AtItsStart], answered: &'static [&'static dyn Answered], tabs: &'static [&'static dyn Tabs]) -> Self {
+        Self { told_at_start, answered, tabs }
+    }
+}
+fn above(model: &Model) -> &'static AllAbove {
+    model.given()
 }

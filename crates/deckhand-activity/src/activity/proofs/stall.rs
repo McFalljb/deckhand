@@ -11,10 +11,7 @@
 use std::collections::BTreeSet;
 
 use deckhand_protocol::{
-    command::{
-        agents::Wait,
-        desk::{NoticeList, SettingSet},
-    },
+    command::{agents::Wait, desk::SettingSet},
     settings::Setting,
 };
 
@@ -262,7 +259,7 @@ fn whoever_stands_still_is_told_of_once_in_every_order() {
 }
 /// Each three. Some minutes.
 #[test]
-#[ignore = "the same for long"]
+#[ignore = "the same for long: each three of what can happen, and not a thirteenth of them"]
 fn whoever_stands_still_is_told_of_once_in_every_longer_order() {
     let told = after_each_three(|_, _, _| true);
     assert!(told.into_iter().all(|told| told > 1_000), "{told:?}");
@@ -289,14 +286,25 @@ fn after_each_three(is_one: impl Fn(usize, usize, usize) -> bool) -> [usize; 2] 
     told
 }
 proptest! {
-    #![proptest_config(ProptestConfig::default())]
+    #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases / 8, ..ProptestConfig::default() })]
     #[test]
     fn whoever_stands_still_is_told_of_once(steps in vec((0..11_u64, 0..STEPS.len()), 0..25)) {
-        let mut scene = Scene::new();
-        for (gap, step) in steps {
-            scene.minutes(gap);
-            scene.does(STEPS[step]);
-        }
+        after(steps);
+    }
+}
+proptest! {
+    #![proptest_config(ProptestConfig::default())]
+    #[test]
+    #[ignore = "the same for long: as many as PROPTEST_CASES says"]
+    fn whoever_stands_still_is_told_of_once_many_times(steps in vec((0..11_u64, 0..STEPS.len()), 0..25)) {
+        after(steps);
+    }
+}
+fn after(steps: Vec<(u64, usize)>) {
+    let mut scene = Scene::new();
+    for (gap, step) in steps {
+        scene.minutes(gap);
+        scene.does(STEPS[step]);
     }
 }
 
@@ -305,7 +313,7 @@ proptest! {
 fn only_the_owner_and_the_bell_hear_that_somebody_stands_still() {
     let mut team = a_child();
     team.starts(3, new(3));
-    team.desk.does(|cx| testing::may(cx, 3, Level::Free, None));
+    team.desk.does(|cx| may(cx, 3, Level::Free, None));
     team.reports(1, &[turn_ends("finished")]);
     let before = team.looks();
     team.minutes(120);
@@ -317,35 +325,16 @@ fn only_the_owner_and_the_bell_hear_that_somebody_stands_still() {
     assert_eq!([1, 2, 3].map(|n| team.stalls(n).len()), [1, 1, 0]);
     assert!(matches!(&team.bell()[..], [it] if it.contains("stands still")), "one entry is for both, of the same session: {:?}", team.bell());
 }
-/// It has no tab that says whose it is, and perhaps nobody knows its conversation yet. No other agent hears of it all the same, also none that
-/// may see all, nor Atlas.
+/// It has no tab that says whose it is, and perhaps nobody knows its conversation yet. The bell says all the same that it is of an agent: by
+/// that no other one hears of it (`toolset::shows`).
 #[test]
-fn the_bell_tells_no_other_agent_of_a_child_without_a_tab() {
+fn the_bell_says_of_a_child_without_a_tab_that_it_is_an_agent() {
     for first in [&[talks(ONE, Some(false)), now(true, &[])][..], &[now(true, &[])]] {
         let mut team = a_child_that_says(first);
-        team.starts(3, new(3));
-        team.desk.does(|cx| testing::may(cx, 3, Level::Free, Some(Reach::AllLocal)));
-        let role = AgentRole::Atlas;
-        team.desk.does(|cx| {
-            policy::begins(cx, agent(9), Origin::new(StartedBy::User { role, asked: None }, None, Confinement::None, true)).unwrap();
-            comes(cx, agent(9), New { role, ..new(9) });
-        });
-        let atlas = Token { caller: Caller::Agent { agent: agent(9), role }, ..testing::for_agent(9) };
-        let [mut other, mut atlas, mut script] = [testing::for_agent(3), atlas, testing::for_script()].map(|token| team.desk.program(token));
-        for link in [&other, &atlas, &script] {
-            let all = EventsSubscribe { only: None, session: None, project: None, harness: None, since: None };
-            team.desk.says(link, &deckhand_protocol::message::ClientMessage::EventsSubscribe(all));
-        }
         team.minutes(20);
         assert_eq!(team.stalls(2).len(), 1);
-        let mut window = team.window.clone();
-        for (who, link, hears) in [("the user", &mut window, 1), ("a script", &mut script, 1), ("another agent", &mut other, 0), ("Atlas", &mut atlas, 0)] {
-            let events = team.desk.hears(link);
-            let rang = events.iter().filter(|it| matches!(it, CoreMessage::Event(it) if matches!(it.what, Happened::NoticePosted(_)))).count();
-            team.desk.asks(link, NoticeList { limit: None, after: None });
-            let seen = team.desk.reply::<NoticeList>(link).notices.len();
-            assert_eq!((seen, if who == "the user" { 1 } else { rang }), (hears, hears), "{who}");
-        }
+        let bell: Vec<_> = team.desk.model()[Activity].notices.iter().map(|(_, it)| (it.tab, it.harness.as_ref().map(|harness| harness.as_str()))).collect();
+        assert_eq!(bell, [(None, Some("pi"))]);
     }
 }
 /// Its command may take ten minutes. After that it stands still, if nothing happens.
@@ -404,6 +393,16 @@ fn a_permission_in_a_snapshot_is_not_a_stall() {
 /// What a program that is over leaves running, in every order of what can come before that and after.
 #[test]
 fn what_a_killed_program_leaves_running_is_ended_and_nothing_else() {
+    let (states, tried) = a_killed_program_leaves(4);
+    assert!(states > 20 && tried > 40, "{states} {tried}");
+}
+#[test]
+#[ignore = "the same for long: orders of six steps, and not of four"]
+fn what_a_killed_program_leaves_running_is_ended_in_every_longer_order() {
+    let (states, tried) = a_killed_program_leaves(6);
+    assert!(states > 40 && tried > 90, "{states} {tried}");
+}
+fn a_killed_program_leaves(most: usize) -> (usize, usize) {
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Left {
         Named,
@@ -473,8 +472,7 @@ fn what_a_killed_program_leaves_running_is_ended_and_nothing_else() {
         let left: Vec<_> = team.desk.there.0.borrow().processes.iter().map(|it| it.id.pid).filter(|pid| [BUILD, FOREIGN].contains(pid)).collect();
         assert_eq!(left, if is_ended { vec![FOREIGN] } else { vec![BUILD, FOREIGN] });
     };
-    let (states, tried) = every_way(&all, 6, goes, ends);
-    assert!(states > 15 && tried > 60, "{states} {tried}");
+    every_way(&all, most, goes, ends)
 }
 /// In one report a command begins and ends, and another one begins that is called the same.
 #[test]

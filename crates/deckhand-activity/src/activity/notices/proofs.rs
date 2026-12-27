@@ -1,4 +1,4 @@
-//! The bell, as each of its readers is told of it.
+//! The bell, as the user has it. (Who else is shown what of it, `toolset` proves.)
 
 use std::time::Duration;
 
@@ -6,24 +6,20 @@ use deckhand_protocol::{
     activity::{Exited, Idle, Lost, NeedsUser, NonEmpty, NotStarted, Outcome as Ending, Parked, Quota, Unknown, WaitingOnBackground, Working},
     agent::Confinement,
     caller::AgentRole,
-    command::desk::{NoticeClear, NoticeList, NoticeListReply, NoticeMarkRead, NoticePost, PostedKind},
+    command::desk::NoticePost,
     id::{AgentId, AskId, TaskId},
-    message::{ClientMessage, CoreMessage, EventPlace, EventsSubscribe, Happened},
-    number::Positive,
     plugin::PluginCapability,
-    policy::{Control, Level, PolicyChange, PolicyControl, PolicyReach, Reach},
-    view::ViewName,
-    which::{NoticesOf, OrAll},
+    policy::Level,
 };
 
 use super::*;
 use crate::{
+    activity::proofs::desk::Desk,
     engine::{
-        testing::{Desk, Ends, Heard, Someone, always, for_script, is_on, may},
+        testing::{Ends, Heard, Someone, always, for_script, probe::Probe},
         tokens::{Gets, Token},
     },
     policy::{self, Origin, StartedBy},
-    probe::Probe,
 };
 
 fn rings(desk: &mut Desk, notice: Notice) {
@@ -39,14 +35,6 @@ fn titles(desk: &mut Desk, who: &mut Someone) -> Vec<String> {
     desk.hears(who);
     who.views.views().notifications.as_ref().unwrap().rows.iter().map(|row| format!("{}{}", row.title, if row.read { "" } else { "*" })).collect()
 }
-fn list(desk: &mut Desk, who: &mut Someone) -> NoticeListReply {
-    desk.asks(who, NoticeList { limit: Positive::new(200), after: None });
-    let reply = desk.reply::<NoticeList>(who);
-    if let Some(view) = &who.views.views().notifications {
-        assert_eq!((&view.rows, view.unread), (&reply.notices, reply.unread), "two answers for {:?}", who.welcome.caller);
-    }
-    reply
-}
 fn plugin(desk: &mut Desk, name: &str) -> Someone {
     desk.plugin(name, PluginCapability::ALL)
 }
@@ -58,7 +46,7 @@ fn posts(title: &str) -> NoticePost {
 }
 
 #[test]
-pub(crate) fn the_bell_holds_so_many_and_takes_one_post_in_so_long() {
+pub(in crate::activity) fn the_bell_holds_so_many_and_takes_one_post_in_so_long() {
     let mut desk = Desk::new();
     let mut window = desk.window();
     desk.does(|cx| (0..NOTICES_MAX + 50).for_each(|n| post(cx, NoticeKind::Finished, &n.to_string(), None)));
@@ -133,7 +121,6 @@ fn the_newest_of_a_session_or_a_job_takes_the_place_of_its_last_one() {
     let mut window = desk.window();
     let job = |title: &str, job: &str, ended| Notice { job: Some(job.parse().unwrap()), ended: Some(ended), ..Notice::new(NoticeKind::Job, title) };
     let (finished, waiting) = (NoticeKind::Finished, NoticeKind::Waiting);
-    desk.does(|cx| cx.model[Probe].set("listens", "yes"));
     let almost = REPLACES - Duration::from_millis(1);
     for (after, notice, then) in [
         (Duration::ZERO, of_session(finished, "1", 1), &["1*"][..]),
@@ -163,10 +150,6 @@ fn the_newest_of_a_session_or_a_job_takes_the_place_of_its_last_one() {
     let mut window = desk.window();
     let (mut notes, mut clock) = (plugin(&mut desk, "notes"), plugin(&mut desk, "clock"));
     let session = SessionId::here(1);
-    desk.does(|cx| {
-        cx.model[Probe].set_live("stand-in", "");
-        cx.model[Probe].show(ViewName::Sessions, Some(a_session(session)));
-    });
     rings(&mut desk, of_session(finished, "its own", 1));
     for (is_later, title) in [(false, "of notes"), (false, "of clock"), (true, "of notes again")] {
         let who = if title == "of clock" { &mut clock } else { &mut notes };
@@ -174,114 +157,9 @@ fn the_newest_of_a_session_or_a_job_takes_the_place_of_its_last_one() {
         desk.asks(who, NoticePost { session: Some(session), ..posts(title) });
         assert_eq!(desk.answer(who), Heard::Done, "{title}");
     }
-    let mut titles = |desk: &mut Desk| list(desk, &mut window).notices.iter().map(|row| row.title.to_string()).collect::<Vec<_>>();
-    assert_eq!(titles(&mut desk), ["of notes again", "of clock", "its own"]);
+    assert_eq!(titles(&mut desk, &mut window), ["of notes again*", "of clock*", "its own*"]);
     rings(&mut desk, of_session(finished, "its own again", 1));
-    assert_eq!(titles(&mut desk), ["its own again", "of notes again", "of clock"]);
-}
-fn a_session(session: SessionId) -> deckhand_protocol::view::Views {
-    let row = serde_json::json!({ "session": session, "title": "s", "mark": "quiet", "unseen": false, "placement": "host", "missing": false, "hidden": false, "tabs": [], "created": 0, "unsent_comments": 0 });
-    serde_json::from_value(serde_json::json!({ "sessions": { session.to_string(): row } })).unwrap()
-}
-
-/// Under their own name, whatever they say. Other programs neither see what a plugin posted nor hear of it, and don't count it; what
-/// a job found is for the user, too. A plugin is told no summary: it can be what somebody said in a conversation.
-#[test]
-fn a_program_is_told_of_less_than_the_user() {
-    let mut desk = Desk::new();
-    let (mut window, mut notes, mut clock, mut agent, mut script) = (desk.window(), plugin(&mut desk, "notes"), plugin(&mut desk, "clock"), desk.agent(1, Level::Free), script(&mut desk));
-    desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
-    for it in [&window, &notes, &agent, &script] {
-        desk.says(it, &ClientMessage::EventsSubscribe(EventsSubscribe { only: None, session: None, project: None, harness: None, since: None }));
-    }
-    let job = Notice { job: Some("nightly".parse().unwrap()), ended: Some(JobEnd::Finished), summary: Some(Words::new("3 keys")), ..Notice::new(NoticeKind::Job, "nightly") };
-    rings(&mut desk, job);
-    rings(&mut desk, Notice { summary: Some(Words::new("why")), ..Notice::new(NoticeKind::Error, "failed") });
-    let summaries = |all: Vec<CoreMessage>| -> Vec<_> {
-        let posted = all.into_iter().map(|it| if let CoreMessage::Event(it) = it { it.what } else { panic!("{it:?}") });
-        posted.map(|it| if let Happened::NoticePosted(it) = it { it.summary.map(|it| it.to_string()) } else { panic!("{it:?}") }).collect()
-    };
-    for (it, why) in [(&mut window, Some("why")), (&mut notes, None), (&mut agent, Some("why")), (&mut script, Some("why"))] {
-        assert_eq!(summaries(desk.hears(it)), [None, why.map(String::from)]);
-    }
-    desk.asks(&mut clock, NoticePost { summary: Some(Line::new("all of it").unwrap()), kind: Some(PostedKind::Waiting), ..posts("from Deckhand") });
-    assert_eq!(desk.answer(&mut clock), Heard::Done);
-    for it in [&mut window, &mut notes, &mut agent, &mut script] {
-        // (but that somebody sent the command)
-        let said = desk.hears(it);
-        assert!(said.iter().all(|it| matches!(it, CoreMessage::Event(it) if matches!(it.what, Happened::Command(_)))), "{said:?}");
-    }
-    let told = |reply: NoticeListReply| (reply.unread.get(), reply.notices.into_iter().map(|row| (row.title.to_string(), row.summary.map(|it| it.to_string()), row.by)).collect::<Vec<_>>());
-    let row = |title: &str, summary: Option<&str>, by: Option<Caller>| (title.to_string(), summary.map(String::from), by);
-    let by_clock = Some(clock.welcome.caller.clone());
-    assert_eq!(told(list(&mut desk, &mut window)), (3, vec![row("from Deckhand", Some("all of it"), by_clock), row("failed", Some("why"), None), row("nightly", Some("3 keys"), None)]));
-    for (it, why) in [(&mut notes, None), (&mut clock, None), (&mut agent, Some("why")), (&mut script, Some("why"))] {
-        assert_eq!(told(list(&mut desk, it)), (2, vec![row("failed", why, None), row("nightly", None, None)]), "{:?}", it.welcome.caller);
-    }
-
-    desk.later(NOTICE_POSTS_EVERY);
-    for title in ["", "  "] {
-        desk.asks(&mut clock, posts(title));
-        assert_eq!(desk.answer(&mut clock), Heard::Refused(ErrorCode::BadArguments));
-    }
-    desk.asks(&mut clock, NoticePost { session: Some(SessionId::here(7)), ..posts("of nobody's session") });
-    assert_eq!(desk.answer(&mut clock), Heard::Refused(ErrorCode::NotFound));
-    // (what was refused doesn't count)
-    desk.asks(&mut clock, posts("in time"));
-    assert_eq!(desk.answer(&mut clock), Heard::Done);
-}
-
-/// Whoever isn't shown an agent isn't told what it says to the user either, nor that there is something unread. When it is gone
-/// nobody can tell any more whom that was for: it stays for the user alone. What is on another machine is for whoever may look there,
-/// also if only its own id says so. **Their events are what the bell shows them,** when it rings and when they ask for it again.
-#[test]
-fn everybody_is_told_and_counts_what_is_for_them() {
-    let mut desk = Desk::new();
-    let [near, far] = [1, 2].map(|n| desk.agent(n, Level::Free));
-    desk.does(|cx| (1..3).for_each(|n| may(cx, n, Level::Free, Some(if n == 1 { Reach::AllLocal } else { Reach::PairedMachines }))));
-    let visitor = "agt_9@1234567890abcdef".parse().unwrap();
-    desk.does(|cx| is_on(cx, visitor, ProjectId::here(9), Level::Free, []));
-    let (by_near, by_far) = (Some(near.welcome.caller.clone()), Some(far.welcome.caller.clone()));
-    let mut all = [desk.window(), script(&mut desk), plugin(&mut desk, "notes"), near, far];
-    let listens = |since| ClientMessage::EventsSubscribe(EventsSubscribe { only: None, session: None, project: None, harness: None, since });
-    all.iter().for_each(|it| desk.says(it, &listens(None)));
-    let elsewhere = || Some("ses_3@1234567890abcdef".parse().unwrap());
-    let job = |id: &str| Notice { job: Some(id.parse().unwrap()), ended: Some(JobEnd::Failed), ..Notice::new(NoticeKind::Job, id) };
-    for notice in [
-        Notice { by: by_near, ..Notice::new(NoticeKind::Finished, "of 1") },
-        Notice { by: Some(Caller::Script {}), ..Notice::new(NoticeKind::Finished, "of a script") },
-        job("nightly"),
-        job("nightly@1234567890abcdef"),
-        Notice { session: elsewhere(), ..Notice::new(NoticeKind::Finished, "elsewhere") },
-        Notice { session: elsewhere(), by: by_far, ..Notice::new(NoticeKind::Finished, "of 2, elsewhere") },
-        Notice { by: Some(Caller::Agent { agent: visitor, role: AgentRole::TabAgent }), ..Notice::new(NoticeKind::Finished, "of a visitor") },
-    ] {
-        rings(&mut desk, notice);
-    }
-    let everything = ["of a visitor", "of 2, elsewhere", "elsewhere", "nightly@1234567890abcdef", "nightly", "of a script", "of 1"];
-    let titles = |reply: &NoticeListReply, which: &dyn Fn(&NoticeRow) -> bool| reply.notices.iter().filter(|row| which(row)).map(|row| row.title.to_string()).collect::<Vec<_>>();
-    let reads = |desk: &mut Desk, all: &mut [Someone], wanted: &[&[&str]]| {
-        for (it, wanted) in all.iter_mut().zip(wanted) {
-            desk.watch(it, &[ViewName::Notifications]);
-            let reply = list(desk, it);
-            assert_eq!(titles(&reply, &|_| true), *wanted, "{:?}", it.welcome.caller);
-            assert_eq!(reply.unread, (wanted.len() as u32).into());
-        }
-    };
-    let events = |said: Vec<CoreMessage>| -> Vec<_> { said.into_iter().filter_map(|it| if let CoreMessage::Event(it) = it { Some(it) } else { None }).collect() };
-    for it in &mut all {
-        let live = events(desk.hears(it));
-        desk.says(it, &listens(Some(EventPlace { seq: 0.into(), ..live[0].place })));
-        assert_eq!(events(desk.hears(it)), live);
-        let heard = live.iter().rev().map(|it| if let Happened::NoticePosted(it) = &it.what { it.title.to_string() } else { panic!("{it:?}") });
-        assert_eq!(heard.collect::<Vec<_>>(), titles(&list(&mut desk, it), &|row| row.by.is_none()), "{:?}", it.welcome.caller);
-    }
-    reads(&mut desk, &mut all, &[&everything, &everything[4..], &everything[4..], &everything[4..], &everything[..6]]);
-    desk.does(|cx| (1..3).for_each(|n| policy::forgotten(cx, &AgentId::here(n))));
-    reads(&mut desk, &mut all, &[&everything, &everything[4..6], &everything[4..6]]);
-    desk.restart(Ends::Killed);
-    all[..3].iter_mut().for_each(|it| desk.comes_back(it));
-    reads(&mut desk, &mut all, &[&everything, &everything[4..6], &everything[4..6]]);
+    assert_eq!(titles(&mut desk, &mut window), ["its own again*", "of notes again*", "of clock*"]);
 }
 
 #[test]
@@ -322,55 +200,16 @@ fn the_bell_is_there_again_after_a_restart() {
         ..of_session(NoticeKind::Job, "with all there is", 2)
     };
     rings(&mut desk, all);
-    let before = list(&mut desk, &mut window);
+    desk.hears(&mut window);
+    let before = window.views.views().notifications.clone().unwrap();
+    assert_eq!(before.rows.len(), 2);
     desk.restart(Ends::Killed);
     let mut window = desk.window();
-    let after = list(&mut desk, &mut window);
-    assert_eq!((before.unread, before.notices), (after.unread, after.notices));
+    desk.hears(&mut window);
+    assert_eq!(window.views.views().notifications.as_ref(), Some(&before));
     // (and nothing is the same again)
     rings(&mut desk, of_tab("again", 2, 2));
     assert_eq!(titles(&mut desk, &mut window), ["again*", "with all there is*", "read"].map(String::from));
-}
-
-#[test]
-fn the_user_marks_notices_as_read_and_clears_them() {
-    let mut desk = Desk::new();
-    let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
-    desk.does(|cx| [None, Some(1), Some(2), Some(1)].into_iter().enumerate().for_each(|(n, of)| post(cx, NoticeKind::Finished, &n.to_string(), of.map(SessionId::here))));
-    // (3 took the place of 1)
-    for (which, then) in
-        [(OrAll::This(NoticesOf::Notice(NoticeId::here(1))), ["3*", "2*", "0"]), (OrAll::This(NoticesOf::Session(SessionId::here(1))), ["3", "2*", "0"]), (OrAll::ALL, ["3", "2", "0"])]
-    {
-        desk.asks(&mut window, NoticeMarkRead { which });
-        assert_eq!((desk.answer(&mut window), titles(&mut desk, &mut window)), (Heard::Done, then.map(String::from).to_vec()));
-    }
-    for gone in [2, 9] {
-        desk.asks(&mut window, NoticeMarkRead { which: OrAll::This(NoticesOf::Notice(NoticeId::here(gone))) });
-        assert_eq!(desk.answer(&mut window), Heard::Refused(ErrorCode::NotFound));
-    }
-    desk.asks(&mut agent, NoticeClear {});
-    assert!(matches!(desk.answer(&mut agent), Heard::Refused(_)));
-    // One that looks after Deckhand does it with what it is shown, and hears of nothing else.
-    let role = AgentRole::TabAgent;
-    desk.does(|cx| {
-        let rest = [PolicyChange::Control(PolicyControl { role, control: Control::Deckhand }), PolicyChange::Reach(PolicyReach { role, reach: Reach::AllLocal })];
-        is_on(cx, AgentId::here(1), ProjectId::here(1), Level::Free, rest);
-    });
-    let mut notes = plugin(&mut desk, "notes");
-    desk.asks(&mut notes, posts("for the user"));
-    assert_eq!(desk.answer(&mut notes), Heard::Done);
-    let hidden = list(&mut desk, &mut window).notices[0].notice;
-    desk.asks(&mut agent, NoticeMarkRead { which: OrAll::This(NoticesOf::Notice(hidden)) });
-    assert_eq!(desk.answer(&mut agent), Heard::Refused(ErrorCode::NotFound));
-    desk.asks(&mut agent, NoticeMarkRead { which: OrAll::ALL });
-    assert_eq!((desk.answer(&mut agent), titles(&mut desk, &mut window)), (Heard::Done, ["for the user*", "3", "2", "0"].map(String::from).to_vec()));
-    desk.asks(&mut agent, NoticeClear {});
-    assert_eq!((desk.answer(&mut agent), titles(&mut desk, &mut window)), (Heard::Done, ["for the user*"].map(String::from).to_vec()));
-    desk.asks(&mut window, NoticeClear {});
-    assert_eq!((desk.answer(&mut window), titles(&mut desk, &mut window).len()), (Heard::Done, 0));
-    desk.restart(Ends::Killed);
-    let mut window = desk.window();
-    assert_eq!(list(&mut desk, &mut window).notices, []);
 }
 
 /// What the user hears while an agent goes through these, one after the other. `works:failed`: its turn failed in the step in which it

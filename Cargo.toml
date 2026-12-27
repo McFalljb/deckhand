@@ -15,6 +15,7 @@ publish = false
 
 [workspace.dependencies]
 # the workspace's own crates
+deckhand-activity = { path = "crates/deckhand-activity" }
 deckhand-client = { path = "crates/deckhand-client" }
 deckhand-core = { path = "crates/deckhand-core" }
 deckhand-docs = { path = "crates/deckhand-docs" }
@@ -126,6 +127,8 @@ opt-level = 1
 [profile.dev.package.deckhand-ledger]
 opt-level = 1
 [profile.dev.package.deckhand-docs]
+opt-level = 1
+[profile.dev.package.deckhand-activity]
 opt-level = 1
 
 # Its tests say how long a text written to hurt may take, which says something only for optimised C and Rust.

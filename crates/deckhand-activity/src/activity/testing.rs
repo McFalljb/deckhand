@@ -7,6 +7,7 @@ use deckhand_protocol::{
 };
 
 use super::{Known, New, Title};
+pub use crate::limits::{ENDED_AGENTS_KEPT_MAX, NOTICE_POSTS_EVERY};
 use crate::model::place::Words;
 
 /// Agent `n` is in the tab and the session of that number, and reports over a link.

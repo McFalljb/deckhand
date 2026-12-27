@@ -9,7 +9,6 @@ compile_error!("`sim` is a world made up for tests, and never in a program that 
 
 pub mod acp;
 pub mod acp_harness;
-pub mod activity;
 pub mod agents;
 pub mod atlas;
 pub mod claude;
@@ -38,6 +37,7 @@ pub mod usage;
 pub mod viewer;
 pub mod web;
 
+pub use deckhand_activity as activity;
 #[cfg(any(test, feature = "sim"))]
 use deckhand_engine::engine::testing::probe as script;
 pub use deckhand_engine::{HAS_TESTING, model, views};

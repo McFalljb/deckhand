@@ -30,8 +30,8 @@ pub(super) mod desk;
 mod shown;
 mod stall;
 mod stretch;
-pub(crate) mod told;
-pub(crate) mod watched;
+mod told;
+mod watched;
 mod world;
 
 use super::{news::By, report, testing::new, wait::Reader, *};
@@ -587,7 +587,7 @@ fn a_long_result_is_shown_by_its_beginning() {
 // ---- how it ends
 
 #[test]
-pub(crate) fn a_result_on_its_way_is_waited_for_before_anybody_is_told_that_it_failed() {
+fn a_result_on_its_way_is_waited_for_before_anybody_is_told_that_it_failed() {
     // Each: what comes after its program ended, and what whoever started it hears then.
     type Then = fn(&mut Team);
     fn its_result(team: &mut Team) {
@@ -991,7 +991,7 @@ fn what_comes_late_is_of_when_it_was_seen() {
 }
 
 #[test]
-pub(crate) fn those_that_ended_are_kept_for_a_while_and_go_with_whoever_started_them() {
+fn those_that_ended_are_kept_for_a_while_and_go_with_whoever_started_them() {
     let mut team = Team::new();
     team.starts(1, new(1));
     let max = crate::limits::ENDED_AGENTS_KEPT_MAX as u64;
@@ -1256,3 +1256,17 @@ fn somebody_whose_record_is_gone_reports_to_nobody() {
     });
     assert_eq!(team.tries(1, None, &[now(false, &[])]), Heard::Refused(ErrorCode::NotFound));
 }
+
+/// Whoever adds a limit names the test that shows what happens when it is full.
+const _: fn(crate::limits::Which) -> fn() = |of| {
+    use crate::limits::Which as W;
+    match of {
+        W::ENDED_AGENTS_KEPT_MAX => those_that_ended_are_kept_for_a_while_and_go_with_whoever_started_them,
+        W::NEWS_WAITING_MAX => told::of_more_news_than_that_the_oldest_go_and_that_is_said,
+        W::TASK_RESULT_BYTES_MAX => told::what_a_piece_promises_is_there,
+        W::WATCHES_MAX => watched::an_agent_watches_so_many,
+        W::NOTICES_MAX | W::NOTICE_POSTS_EVERY => super::notices::proofs::the_bell_holds_so_many_and_takes_one_post_in_so_long,
+        W::FOR_USER_MAX => watched::nobody_waits_for_ever,
+        W::RESULT_WAIT => a_result_on_its_way_is_waited_for_before_anybody_is_told_that_it_failed,
+    }
+};

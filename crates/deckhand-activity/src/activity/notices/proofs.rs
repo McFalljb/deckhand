@@ -46,7 +46,7 @@ fn posts(title: &str) -> NoticePost {
 }
 
 #[test]
-pub(crate) fn the_bell_holds_so_many_and_takes_one_post_in_so_long() {
+pub(in crate::activity) fn the_bell_holds_so_many_and_takes_one_post_in_so_long() {
     let mut desk = Desk::new();
     let mut window = desk.window();
     desk.does(|cx| (0..NOTICES_MAX + 50).for_each(|n| post(cx, NoticeKind::Finished, &n.to_string(), None)));

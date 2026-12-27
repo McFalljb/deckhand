@@ -172,6 +172,7 @@ needs deckhand-protocol tokio dependencies 'optional = true'
 sed -i.bak 's/^deckhand-protocol\.workspace = true$/deckhand-protocol = { workspace = true, features = ["planted-tokio"] }/' "$T/tree/crates/deckhand-serve/Cargo.toml"
 relock
 says "a feature that deckhand-serve turns on" "\
+tokio: deckhand-activity leads to it
 tokio: deckhand-cli leads to it
 tokio: deckhand-client leads to it
 tokio: deckhand-core leads to it

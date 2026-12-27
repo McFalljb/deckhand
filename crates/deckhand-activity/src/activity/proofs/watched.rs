@@ -222,12 +222,21 @@ impl Watching {
 }
 #[test]
 fn whoever_watches_or_waits_hears_once_in_every_order() {
+    let (states, tried) = in_orders_of(3);
+    assert!(states > 40 && tried > 150, "{states} {tried}");
+}
+#[test]
+#[ignore = "the same for long: every order there is, and not only those of three steps"]
+fn whoever_watches_or_waits_hears_once_in_every_longer_order() {
+    let (states, tried) = in_orders_of(usize::MAX);
+    assert!(states > 60 && tried > 600, "{states} {tried}");
+}
+fn in_orders_of(most: usize) -> (usize, usize) {
     let goes = |steps: &[Step]| {
         let mut watching = Watching::new();
         steps.iter().all(|step| watching.does(*step)).then(|| (watching.state(), ()))
     };
-    let (states, tried) = every_way(&STEPS, usize::MAX, goes, drop);
-    assert!(states > 50 && tried > 500, "{states} {tried}");
+    every_way(&STEPS, most, goes, drop)
 }
 
 // ---- those that it started
@@ -347,7 +356,7 @@ fn a_wait_ends_with_what_it_is_for() {
 
 /// Somebody who only waits a while is told that nothing came by then. And whoever says no time doesn't wait for ever.
 #[test]
-pub(crate) fn nobody_waits_for_ever() {
+pub(super) fn nobody_waits_for_ever() {
     let mut team = Team::new();
     team.starts(1, new(1));
     team.reports(1, &[now(true, &["build"])]);
@@ -470,7 +479,7 @@ fn a_tab_without_an_agent_is_followed_by_its_dot() {
 }
 
 #[test]
-pub(crate) fn an_agent_watches_so_many() {
+pub(super) fn an_agent_watches_so_many() {
     use crate::limits::WATCHES_MAX;
     let mut team = Team::new();
     team.starts(1, new(1));

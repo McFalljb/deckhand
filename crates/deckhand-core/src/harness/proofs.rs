@@ -23,13 +23,12 @@ use deckhand_protocol::{
 
 use super::*;
 use crate::{
-    activity::{Account, Title},
+    activity::{Account, Title, testing::ENDED_AGENTS_KEPT_MAX},
     engine::{
         io::Work,
         testing::{Desk, Ends, a_worker, disk::Disk, holder::Asked},
     },
     launch::{Launches, MayRun, Owner},
-    limits::ENDED_AGENTS_KEPT_MAX,
     model::place::{Place, Words},
     policy::{self, StartedBy},
     probe::{self, Probe},

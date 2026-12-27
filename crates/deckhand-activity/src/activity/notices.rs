@@ -13,7 +13,7 @@
 //! what both count as unread, what somebody can mark as read or clear, and the event go by it.
 
 #[cfg(test)]
-pub(crate) mod proofs;
+pub(super) mod proofs;
 
 use std::time::Duration;
 

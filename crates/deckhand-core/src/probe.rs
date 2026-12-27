@@ -63,6 +63,11 @@ impl Domain for Owners {
         if let Some(news) = news.of::<memory::News>() {
             cx.model[Probe].adds("memory", &format!("{news:?}"));
         }
+        if let Some(activity::News::Rang { notice, again, .. }) = news.of()
+            && cx.model[Probe].row("listens").is_some()
+        {
+            cx.model[Probe].adds("rang", &format!("{:?}{}", notice.kind, if *again { " again" } else { "" }));
+        }
         if let Some(harness::News::Composed { held, how }) = news.of() {
             cx.model[Probe].adds("composed", &format!("{} {how:?}", held.1));
         }

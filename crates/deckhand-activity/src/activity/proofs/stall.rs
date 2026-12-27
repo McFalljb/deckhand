@@ -286,14 +286,25 @@ fn after_each_three(is_one: impl Fn(usize, usize, usize) -> bool) -> [usize; 2] 
     told
 }
 proptest! {
-    #![proptest_config(ProptestConfig::default())]
+    #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases / 8, ..ProptestConfig::default() })]
     #[test]
     fn whoever_stands_still_is_told_of_once(steps in vec((0..11_u64, 0..STEPS.len()), 0..25)) {
-        let mut scene = Scene::new();
-        for (gap, step) in steps {
-            scene.minutes(gap);
-            scene.does(STEPS[step]);
-        }
+        after(steps);
+    }
+}
+proptest! {
+    #![proptest_config(ProptestConfig::default())]
+    #[test]
+    #[ignore = "the same for long: as many as PROPTEST_CASES says"]
+    fn whoever_stands_still_is_told_of_once_many_times(steps in vec((0..11_u64, 0..STEPS.len()), 0..25)) {
+        after(steps);
+    }
+}
+fn after(steps: Vec<(u64, usize)>) {
+    let mut scene = Scene::new();
+    for (gap, step) in steps {
+        scene.minutes(gap);
+        scene.does(STEPS[step]);
     }
 }
 
@@ -382,6 +393,16 @@ fn a_permission_in_a_snapshot_is_not_a_stall() {
 /// What a program that is over leaves running, in every order of what can come before that and after.
 #[test]
 fn what_a_killed_program_leaves_running_is_ended_and_nothing_else() {
+    let (states, tried) = a_killed_program_leaves(4);
+    assert!(states > 20 && tried > 40, "{states} {tried}");
+}
+#[test]
+#[ignore = "the same for long: orders of six steps, and not of four"]
+fn what_a_killed_program_leaves_running_is_ended_in_every_longer_order() {
+    let (states, tried) = a_killed_program_leaves(6);
+    assert!(states > 40 && tried > 90, "{states} {tried}");
+}
+fn a_killed_program_leaves(most: usize) -> (usize, usize) {
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Left {
         Named,
@@ -451,8 +472,7 @@ fn what_a_killed_program_leaves_running_is_ended_and_nothing_else() {
         let left: Vec<_> = team.desk.there.0.borrow().processes.iter().map(|it| it.id.pid).filter(|pid| [BUILD, FOREIGN].contains(pid)).collect();
         assert_eq!(left, if is_ended { vec![FOREIGN] } else { vec![BUILD, FOREIGN] });
     };
-    let (states, tried) = every_way(&all, 6, goes, ends);
-    assert!(states > 15 && tried > 60, "{states} {tried}");
+    every_way(&all, most, goes, ends)
 }
 /// In one report a command begins and ends, and another one begins that is called the same.
 #[test]

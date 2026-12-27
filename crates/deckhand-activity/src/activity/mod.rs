@@ -28,11 +28,11 @@ mod fits;
 mod news;
 mod notices;
 #[cfg(test)]
-pub(crate) mod proofs;
+mod proofs;
 mod report;
 mod shown;
 mod stall;
-#[cfg(any(test, feature = "sim"))]
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod wait;
 mod watch;
@@ -52,8 +52,6 @@ pub use agents::{
 };
 pub use asks::in_confirmations;
 pub use news::{Voice, held_up, says, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
-#[cfg(test)]
-pub(crate) use notices::proofs::the_bell_holds_so_many_and_takes_one_post_in_so_long;
 pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
 pub use report::{AtItsStart, as_it_is_kept, flags_are_the_users, saw};
 pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, is_tab_shown, no_such_agent, target};
@@ -135,7 +133,7 @@ impl Domain for Activity {
     commands! { AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser Wait }
     fn view(view: ViewName, see: &See<'_>, into: &mut Views) {
         match view {
-            ViewName::Agents => into.agents = agents(see).into(),
+            ViewName::Agents => into.agents = agents(see),
             ViewName::Confirmations => into.confirmations.iter_mut().for_each(|all| in_confirmations(see, all)),
             _ => {}
         }

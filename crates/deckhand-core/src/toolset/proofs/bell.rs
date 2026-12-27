@@ -7,9 +7,8 @@ use deckhand_protocol::{
 
 use super::*;
 use crate::{
-    activity::{Account, Known, New},
+    activity::{Account, Known, New, testing::NOTICE_POSTS_EVERY},
     engine::testing::{Ends, for_script},
-    limits::NOTICE_POSTS_EVERY,
     model::place::{Place, Words},
 };
 

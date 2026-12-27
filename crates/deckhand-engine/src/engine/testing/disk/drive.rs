@@ -176,6 +176,32 @@ impl Drive for Disk {
         Ok(())
     }
 
+    fn exchange(&mut self, a: (&Folder, &OsStr), b: (&Folder, &OsStr)) -> Result<(), Errno> {
+        let tree = &mut *self.changes()?;
+        let ends = [a, b].map(|(folder, name)| tree.child(folder.node, name, false).map(|(name, node)| (folder.node, name, node)));
+        let [Ok((folder_a, name_a, node_a)), Ok((folder_b, name_b, node_b))] = ends else { return Err(Errno::NOENT) };
+        if tree.nodes[&folder_a].about.id.dev != tree.nodes[&folder_b].about.id.dev {
+            return Err(Errno::XDEV);
+        }
+        if tree.never_exchanges || tree.is_in(folder_b, node_a) || tree.is_in(folder_a, node_b) {
+            return Err(Errno::INVAL);
+        }
+        for (folder, node) in [(folder_a, node_a), (folder_b, node_b)] {
+            tree.may(folder, WRITE)?;
+            if tree.nodes[&node].about.kind == Kind::Folder && !(folder_a == folder_b && tree.locked.renames) {
+                tree.may(node, WRITE)?;
+            }
+            if tree.nodes[&node].about.is_mount {
+                return Err(Errno::BUSY);
+            }
+        }
+        tree.names_of(folder_a).insert(name_a, node_b);
+        tree.names_of(folder_b).insert(name_b, node_a);
+        tree.changes(folder_a);
+        tree.changes(folder_b);
+        Ok(())
+    }
+
     fn respell(&mut self, within: &Folder, name: &OsStr, new: &OsStr) -> Result<(), Errno> {
         let tree = &mut *self.changes()?;
         // (from a name to that very one is nothing to do, however it is written there)

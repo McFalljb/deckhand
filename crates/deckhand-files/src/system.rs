@@ -17,7 +17,7 @@ use std::{
 };
 
 use rustix::{
-    fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags},
+    fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags},
     io::Errno,
 };
 
@@ -312,6 +312,9 @@ impl Drive for System {
     }
     fn rename(&mut self, from: (&Folder, &OsStr), to: (&Folder, &OsStr)) -> Result<(), Errno> {
         rename_new_at((from.0.fd.as_fd(), one(from.1)?), (to.0.fd.as_fd(), one(to.1)?))
+    }
+    fn exchange(&mut self, a: (&Folder, &OsStr), b: (&Folder, &OsStr)) -> Result<(), Errno> {
+        rustix::fs::renameat_with(&a.0.fd, one(a.1)?, &b.0.fd, one(b.1)?, RenameFlags::EXCHANGE)
     }
     fn respell(&mut self, within: &Folder, name: &OsStr, new: &OsStr) -> Result<(), Errno> {
         rustix::fs::renameat(&within.fd, one(name)?, &within.fd, one(new)?)

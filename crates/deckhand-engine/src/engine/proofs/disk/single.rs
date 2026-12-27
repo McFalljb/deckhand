@@ -2,7 +2,7 @@
 
 use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt, time::Duration};
 
-use deckhand_files::acts::{Id, Sync};
+use deckhand_files::acts::{Errno, Id, Sync};
 
 use deckhand_protocol::{
     command::desk::Done,
@@ -169,6 +169,85 @@ fn another_disk_is_another_disk_here_too() {
     assert_eq!(files.move_to(&item, &at(&folder.1.join("w/a"))).unwrap_err().why, Hitch::OtherDisk);
     assert_eq!(files.trash(&item).unwrap_err().why, Hitch::OtherDisk);
     assert!(files.copy(&Listed::only(item.clone()), &at(&folder.1.join("w/a"))).is_ok() && item.at.path().exists());
+}
+
+/// Two folders are exchanged in one step, on this machine's disk and on the made-up one: whatever happens in the middle, both are there, each
+/// whole, and the answer says where.
+#[test]
+fn an_exchange_is_all_or_nothing_on_both_disks() {
+    let texts = |new: &str, old: &str| [new.to_owned(), old.to_owned()];
+    let (made_up, folder) = (Disk::default(), Root::new());
+    let (disk, root) = (made_up.clone(), folder.1.clone());
+    // (what is in `/w/new` and `/w/old`, whatever has that name by now)
+    let read_made_up = move || ["/w/new/a", "/w/old/a"].map(|at| disk.get(at).map_or(String::new(), |text| String::from_utf8(text).unwrap()));
+    let there = root.clone();
+    let read_real = move || ["w/new/a", "w/old/a"].map(|at| fs::read_to_string(there.join(at)).unwrap_or_default());
+    let (disk, there) = (made_up.clone(), root.clone());
+    let replaces_made_up = move || {
+        disk.rename("/w/new", "/w/away");
+        disk.put("/w/new/a", "theirs");
+    };
+    let replaces_real = move || {
+        fs::rename(there.join("w/new"), there.join("w/away")).unwrap();
+        fs::create_dir(there.join("w/new")).unwrap();
+        fs::write(there.join("w/new/a"), "theirs").unwrap();
+    };
+    made_up.put("/w/new/a", "new");
+    made_up.put("/w/old/a", "old");
+    for (name, text) in [("new", "new"), ("old", "old")] {
+        fs::create_dir(root.join("w").join(name)).unwrap();
+        fs::write(root.join("w").join(name).join("a"), text).unwrap();
+    }
+    let steps = Steps::default();
+    let sides: [(Box<dyn Files>, &Steps, &Path, &dyn Fn() -> [String; 2], Box<dyn FnOnce()>); 2] = [
+        (Box::new(made_up.files()), made_up.steps(), Path::new("/"), &read_made_up, Box::new(replaces_made_up)),
+        (Box::new(real(&root.join("home/ada"), &steps)), &steps, &root, &read_real, Box::new(replaces_real)),
+    ];
+    for (mut files, steps, root, read, replaces) in sides {
+        let at = |files: &mut dyn Files, name: &str| {
+            let Found { real, is } = files.at(&Place::new(root.join("w").join(name).to_str().unwrap()).unwrap(), Last::Itself).unwrap();
+            Item { at: real, is: is.unwrap() }
+        };
+        let (new, old) = (at(&mut *files, "new"), at(&mut *files, "old"));
+        // what is stopped or killed before it did nothing
+        steps.stops(0);
+        assert_eq!((files.exchange(&new, &old), read()), (Err(Hitch::Stopped.into()), texts("new", "old")));
+        steps.is_cancelled(false);
+        steps.dies(0);
+        assert_eq!((until_killed(|| files.exchange(&new, &old)).is_none(), read()), (true, texts("new", "old")));
+        // neither can go into the other
+        assert_eq!(files.exchange(&new, &new).unwrap_err().why, Hitch::IntoItself);
+        // each is the one that was there, under the other's name
+        let (now_new, now_old) = files.exchange(&new, &old).unwrap();
+        assert_eq!((now_new.at.name(), now_new.is.id, now_old.at.name(), now_old.is.id), ("old", new.is.id, "new", old.is.id));
+        assert_eq!(read(), texts("old", "new"));
+        // and what was named before the exchange isn't there any more
+        assert_eq!((files.exchange(&new, &old), read()), (Err(Hitch::Changed.into()), texts("old", "new")));
+        files.exchange(&now_new, &now_old).unwrap();
+        // somebody put another one there meanwhile
+        steps.meanwhile(0, replaces);
+        assert_eq!((files.exchange(&new, &old), read()), (Err(Hitch::Changed.into()), texts("theirs", "old")));
+    }
+}
+/// It isn't done in two steps: a core that is killed between them would leave nothing under the name.
+#[test]
+fn a_disk_that_cant_exchange_leaves_both() {
+    let disk = Disk::default();
+    disk.put("/w/new/a", "new");
+    disk.put("/w/old/a", "old");
+    let was = disk.tree("/w");
+    let (new, old) = (item(&disk, "/w/new"), item(&disk, "/w/old"));
+    disk.never_exchanges();
+    assert_eq!(disk.files().exchange(&new, &old), Err(Hitch::Failed(Errno::INVAL).into()));
+    assert_eq!(disk.tree("/w"), was);
+    // nor does it reach another disk
+    let disk = Disk::default();
+    disk.put("/w/a/x", "one");
+    disk.mount("/w/usb");
+    disk.put("/w/usb/b/x", "two");
+    let was = disk.tree("/w");
+    assert_eq!(disk.files().exchange(&item(&disk, "/w/a"), &item(&disk, "/w/usb/b")), Err(Hitch::OtherDisk.into()));
+    assert_eq!(disk.tree("/w"), was);
 }
 
 /// Then only the user can bring it back, and nobody says that Deckhand could.

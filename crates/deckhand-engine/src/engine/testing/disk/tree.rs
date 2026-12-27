@@ -32,6 +32,8 @@ pub(super) struct Tree {
     pub ignores_case: bool,
     /// A plain rename writes a name in another way. If not, it does nothing.
     pub respells: bool,
+    /// Two names can't be exchanged in one step, as on many network disks.
+    pub never_exchanges: bool,
     pub locked: Locked,
     /// `realpath` goes on from what is no folder, as a Mac's does: `file/.` is the file. (Nobody can open it by that name.)
     pub passes_files: bool,
@@ -94,6 +96,7 @@ impl Tree {
             is_full: false,
             ignores_case: false,
             respells: true,
+            never_exchanges: false,
             locked: Locked::default(),
             passes_files: false,
             trash: Trashes::Folder,

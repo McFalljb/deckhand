@@ -4,6 +4,9 @@ import type { JSX } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import type { DocRow, TabId } from "../../net/protocol.ts";
 import { Button, cx, Empty, FIELD, Sheet as Panel, TAP } from "../../ui/kit.tsx";
+import { Response } from "../screens/Agent.tsx";
+import { Plugins } from "../screens/Plugins.tsx";
+import { Services } from "../screens/Services.tsx";
 import { SessionLine } from "../screens/look.tsx";
 import { NewButton, NewSession } from "../screens/NewSession.tsx";
 import { Notices } from "../screens/Notices.tsx";
@@ -29,6 +32,7 @@ function Sessions() {
   );
 }
 const DRAWERS: { readonly [D in Drawer]: readonly [string, () => JSX.Element | null] } = {
+  plugins: ["Plugins", Plugins], services: ["Services", Services],
   sessions: ["Sessions", Sessions], tabs: ["Tabs", TabList], notices: ["Notifications", Notices], session: ["Session", SessionActions], new: ["New session", NewSession], settings: ["Settings", Settings],
 };
 export function Drawers() {
@@ -41,8 +45,9 @@ export function Drawers() {
 // ---- sheets
 
 export function Sheets() {
-  const sheet = useUi((it) => it.sheet);
+  const sheet = useUi((it) => it.sheet), page = usePage(), isPhone = useUi((it) => it.isPhone);
   switch (sheet?.is) {
+    case "read": return <Panel title="Read" isPhone={isPhone} onClose={() => page.asks(null)}><Response key={sheet.agent} agent={sheet.agent} /></Panel>;
     case "closing": return sheet.asks.about.is === "comments" ? <Comments asks={sheet.asks} /> : <UnsavedTexts asks={sheet.asks} docs={sheet.asks.about.docs} />;
     case "copy": return <CopySheet text={sheet.text} />;
     case "link": return <LinkSheet url={sheet.url} />;

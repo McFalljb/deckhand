@@ -1,32 +1,39 @@
 // At the side of a wide page: what needs the user elsewhere, and what the agent of this tab says of itself.
 
-import type { AgentId, AgentPanel, PanelRow, PanelRowAction, Tone as CoresTone } from "../../net/protocol.ts";
-import { Badge, Empty, Section, type Tone } from "../../ui/kit.tsx";
+import type { AgentId, AgentPanel, PanelRow, PanelRowAction } from "../../net/protocol.ts";
+import { Badge, Empty, Section } from "../../ui/kit.tsx";
 import { usePage, usePlace, useViews } from "../app/context.ts";
+import { keyOf } from "../store/page.ts";
 import { agentTab } from "../store/select.ts";
-import { ActionItems } from "./Answer.tsx";
-import { MarkBadge, nameOf, Press } from "./look.tsx";
+import { Agent } from "./Agent.tsx";
+import { Chat } from "./Chat.tsx";
+import { Press, TONES } from "./look.tsx";
 import { NeedsYou } from "./Now.tsx";
 
 export function Inspector() {
-  const place = usePlace(), tab = useViews((views) => views.tabs?.[place?.tab!]), shows = useViews((views) => agentTab(views, place?.tab)), agent = useViews((views) => views.agents?.[shows?.agent!]);
+  const place = usePlace(), shows = useViews((views) => agentTab(views, place?.tab));
   const needsElsewhere = useViews((views) => views.attention?.rows.some((it) => it.session !== place?.session) ?? false);
+  const shownInNeeds = useViews((views) => needsElsewhere && !!place?.tab && (views.attention?.rows.some((it) => it.tab === place.tab) ?? false));
   return (
     <aside aria-label="Inspector" class="hidden w-80 shrink-0 flex-col gap-4 overflow-y-auto border-l border-default bg-panel py-3 lg:flex">
       {needsElsewhere ? <Section title="Needs you"><NeedsYou /></Section> : null}
-      {agent ? (
-        <Section title="Agent" end={tab ? <MarkBadge mark={tab.mark} /> : null}>
-          <p class="px-3 text-md">{[nameOf(agent.harness), agent.model].filter(Boolean).join(" · ")}</p>
-        </Section>
-      ) : null}
-      {tab && shows && !needsElsewhere ? <div class="flex flex-col gap-3 px-3"><ActionItems tab={tab.tab} shows={shows} /></div> : null}
-      {shows?.panels?.map((it) => <Section key={it.panel} title={it.title}>{it.rows.map((row) => <Line key={row.id} agent={shows.agent} panel={it} row={row} />)}</Section>)}
+      <AgentInfo showActionItems={!shownInNeeds} />
       {needsElsewhere || shows ? null : <Empty>Nothing to show for this tab.</Empty>}
     </aside>
   );
 }
 
-const TONES: { readonly [T in CoresTone]: Tone } = { neutral: "plain", accent: "info", success: "success", warning: "warning", danger: "danger", info: "info" };
+export function AgentInfo({ sheet = false, showActionItems = true }: { sheet?: boolean; showActionItems?: boolean }) {
+  const place = usePlace(), tab = useViews((views) => views.tabs?.[place?.tab!]), shows = useViews((views) => agentTab(views, place?.tab));
+  const hasChat = useViews((views) => !!views.chat?.[shows?.agent!]);
+  if (!tab || !shows) return null;
+  return <>
+    <Agent tab={tab} shows={shows} showActionItems={showActionItems} />
+    {sheet && hasChat && <div class="flex h-[50vh] shrink-0 flex-col"><Chat row={tab} agent={shows.agent} /></div>}
+    {shows.panels?.map((it) => <Section key={it.panel} title={it.title}>{it.rows.map((row) => <Line key={row.id} agent={shows.agent} panel={it} row={row} />)}</Section>)}
+  </>;
+}
+
 function Line({ agent, panel, row }: { agent: AgentId; panel: AgentPanel; row: PanelRow }) {
   if (row.heading) return <p class="px-3 pt-1 text-sm font-semibold text-secondary">{row.text}</p>;
   return (
@@ -41,11 +48,11 @@ function Line({ agent, panel, row }: { agent: AgentId; panel: AgentPanel; row: P
   );
 }
 function Action({ agent, panel, row, action }: { agent: AgentId; panel: AgentPanel; row: string; action: PanelRowAction }) {
-  const page = usePage();
+  const page = usePage(), args = { agent: agent as `agt_${string}`, panel: panel.panel, rev: panel.rev, row, action: action.id };
   const does = async () => {
     const text = action.prompt ? window.prompt(action.prompt) : undefined;
     if (text === null || (action.asks_first && !window.confirm(`${action.label}?`))) return;
-    await page.run("panel.action", { agent: agent as `agt_${string}`, panel: panel.panel, rev: panel.rev, row, action: action.id, ...(text === undefined ? {} : { text }) });
+    await page.run("panel.action", { ...args, ...(text === undefined ? {} : { text }) });
   };
-  return <Press command="panel.action" intent={action.tone === "danger" ? "danger" : "plain"} does={does}>{action.label}</Press>;
+  return <Press key={keyOf(["run", "panel.action", args])} command="panel.action" intent={action.tone === "danger" ? "danger" : "plain"} does={does}>{action.label}</Press>;
 }

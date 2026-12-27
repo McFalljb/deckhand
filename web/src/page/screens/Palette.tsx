@@ -7,7 +7,7 @@ import { cx, Empty, FIELD } from "../../ui/kit.tsx";
 import { PAGE_NAMES, PAGES } from "../app/Compact.tsx";
 import { usePage, useShown, useUi } from "../app/context.ts";
 import { goesBy, keyOf, placeOf, type Act, type Page } from "../store/page.ts";
-import { canClose, CHATS, jobsHere, leader, machineName, projects, sessions, spaceName, spaceOf } from "../store/select.ts";
+import { activePlugins, canClose, CHATS, jobsHere, leader, machineIn, machineName, projects, sessions, spaceName, spaceOf } from "../store/select.ts";
 import { LOOKS, MODES } from "./Settings.tsx";
 
 interface Item {
@@ -43,6 +43,12 @@ function itemsOf(page: Page, { views }: Shown): Item[] {
   }
   for (const name of PAGE_NAMES) add(PAGES[name].title, "Go", null, "toPage", name);
   add("Settings", "Go", null, "opens", "settings");
+  add("Plugins", "Go", null, "opens", "plugins");
+  add("Services", "Go", null, "opens", "services");
+  for (const { about, shown } of activePlugins(views)) for (const { id: action, title } of shown.actions) {
+    const same = id && machineIn(about.plugin) === machineIn(id) ? id : undefined;
+    add(title, about.name, "plugin.action", "plugin", { plugin: about.plugin, package: about.package, action, ...(same ? { session: same } : {}) });
+  }
   add("Notifications", "Go", null, "opens", "notices");
   add("Chats", "Workspace", null, "toPage", "spaces", CHATS);
   for (const { project, name } of projects(views)) add(name, machineName(views, project) || "Workspace", "project.select", "looksInto", project);

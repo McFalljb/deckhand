@@ -16,19 +16,19 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { Confirm } from "../../net/asks.ts";
 import type { Core, Runs } from "../../net/core.ts";
-import type { AccountName, Commands, ConversationId, HarnessId, JobId, Line, ProjectId, SessionId, StartSize, TabId, Views, Welcome } from "../../net/protocol.ts";
+import type { AccountName, AgentId, Commands, ConversationId, HarnessId, JobId, Line, PluginCall, ProjectId, SessionId, StartSize, TabId, Views, Welcome } from "../../net/protocol.ts";
 import type { Ended } from "../../net/requests.ts";
 import { Documents } from "../doc/documents.ts";
 import type { Parts } from "../parts.ts";
 import { words } from "../words.ts";
 import { close, sameStore, type Asks, type Closes } from "./closing.ts";
 import { allOver, isEmpty, newDrafts } from "./drafts.ts";
-import { CHATS, type Picked, type Space } from "./select.ts";
+import { activePlugins, CHATS, machineIn, type Picked, type Space } from "./select.ts";
 
 export type PageName = "now" | "spaces" | "atlas" | "jobs";
-export type Drawer = "sessions" | "tabs" | "notices" | "session" | "new" | "settings";
+export type Drawer = "sessions" | "tabs" | "notices" | "session" | "new" | "settings" | "plugins" | "services";
 /** What stands over all else and wants an answer. `link`, `copy` and `select`: of a terminal. */
-export type Sheet = { readonly is: "closing"; readonly asks: Asks } | { readonly is: "link"; readonly url: string } | { readonly is: "copy"; readonly text: string } | { readonly is: "select"; readonly text: string };
+export type Sheet = { readonly is: "read"; readonly agent: AgentId } | { readonly is: "closing"; readonly asks: Asks } | { readonly is: "link"; readonly url: string } | { readonly is: "copy"; readonly text: string } | { readonly is: "select"; readonly text: string };
 /** What is on the screen: a session with one of its tabs, or a page. */
 export type Place = { readonly session: SessionId; readonly tab: TabId | null } | null;
 export interface Toast {
@@ -74,7 +74,7 @@ export const goesBy = (tab: TabId | null | undefined): "tab.focus" | "session.fo
 type Start = Picked & { readonly harness: HarnessId; readonly account?: AccountName; readonly model?: Line; readonly asks: boolean };
 /** A press as the whole thing that it does: something below, with all that it is for. */
 export type Act = { [M in Does]: readonly [M, ...Parameters<Page[M]>] }[Does];
-type Does = "toSession" | "toPage" | "looksInto" | "toNextNeeding" | "opens" | "newShell" | "resumesAgent" | "restarts" | "closes" | "starts" | "run" | "toLine";
+type Does = "asks" | "plugin" | "toSession" | "toPage" | "looksInto" | "toNextNeeding" | "opens" | "newShell" | "resumesAgent" | "restarts" | "closes" | "starts" | "run" | "toLine";
 /** Which one it is. A button has it as its `key`: if it would do another thing by now, it is another button. */
 export const keyOf = (act: Act): string => JSON.stringify(act);
 
@@ -186,6 +186,28 @@ export class Page {
   // ---- what the user does
 
   readonly does = ([name, ...args]: Act): void => void (this[name] as (...args: unknown[]) => unknown).apply(this, args);
+  /** The package shown owns this gesture, even when a palette closes before doing it. */
+  async plugin(call: PluginCall | Pick<PluginCall, "plugin" | "package">): Promise<void> {
+    const { views } = this.core.shown.getState();
+    if ("action" in call) {
+      const it = activePlugins(views).find(({ about }) => about.plugin === call.plugin && about.package === call.package);
+      if (!it) return;
+      const current = placeOf(this.ui.getState(), views)?.session;
+      const expected = current && machineIn(call.plugin) === machineIn(current) ? current : undefined;
+      if (expected !== call.session) return;
+      const barMatches = it.shown.bars.some((bar) =>
+        bar.action === call.action
+        && ("all" in bar.on ? machineIn(call.plugin) === (current ? machineIn(current) : null) : bar.on.session === current),
+      );
+      if (!it.shown.actions.some((a) => a.id === call.action) && !barMatches) return;
+      await this.run("plugin.action", call);
+    } else {
+      if (machineIn(call.plugin) !== null) return;
+      if (views.plugins && views.plugins[call.plugin]?.about.package !== call.package) return;
+      const ended = await this.run("plugin.disable", { which: { plugin: call.plugin } });
+      if (ended.end === "ok" && ended.reply.warnings.length) this.says(ended.reply.warnings.join(" "), true);
+    }
+  }
   toLine(tab: TabId, line: number, _name: string): void {
     if (!Documents.get(this.core).does(tab, { line })) this.says("This file isn't open in an editor here.", true);
   }

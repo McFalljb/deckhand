@@ -17,7 +17,7 @@ export interface Draft {
   readonly text: string;
   /** The answer that this one takes the place of: the one there was when the user began, whatever there is by now. */
   readonly changes?: number;
-  /** It is on its way, and nobody changes it. */
+  /** This exact draft is on its way. */
   readonly isSending: boolean;
   /** It was on its way as it is now, and nobody knows whether it came. */
   readonly mayBeSent: boolean;
@@ -58,6 +58,7 @@ function isAsked(views: Views, of: For): boolean {
   if ("ask" in of) return confirmations?.[of.ask] !== undefined;
   if ("terminal" in of) return tabs?.[of.terminal] !== undefined;
   if ("item" in of) return itemFor(views, of) !== undefined;
+  if (views.chat?.[of.agent]) return Object.values(tabs ?? {}).some((it) => it?.shows.kind === "agent" && it.shows.agent === of.agent);
   return shownFor(views, of) !== undefined && (attention?.rows.some((it) => it.tab === of.tab) ?? false);
 }
 /** Those without a place. */

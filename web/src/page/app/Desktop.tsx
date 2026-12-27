@@ -6,7 +6,7 @@ import { IS_MAC } from "../../app/ctx.ts";
 import { Icon } from "../../app/icons.tsx";
 import { Badge, Button, Row, Section } from "../../ui/kit.tsx";
 import { Inspector } from "../screens/Inspector.tsx";
-import { Dot } from "../screens/look.tsx";
+import { Dot, SessionTitle } from "../screens/look.tsx";
 import { NewButton } from "../screens/NewSession.tsx";
 import { TabStrip, Work } from "../screens/Session.tsx";
 import type { PageName } from "../store/page.ts";
@@ -69,5 +69,5 @@ function Open({ space }: { space: Space }): JSX.Element | null {
 }
 function OpenRow({ row }: { row: SessionRow }) {
   const isOn = usePlace()?.session === row.session;
-  return <Row lead={<Dot mark={row.mark} />} title={row.title || "New session"} on={isOn} onClick={useGoes(row.session)} />;
+  return <Row lead={<Dot mark={row.mark} />} title={<SessionTitle row={row} />} on={isOn} onClick={useGoes(row.session)} />;
 }

@@ -309,6 +309,22 @@ const EVERY: { readonly [name: string]: (it: OnScreen) => Promise<unknown> } = {
   memory: async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Memory")),
   "what was changed": async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Log")),
   settings: ({ hand }) => hand.press("Settings"),
+  "agent chat": async ({ hand, core, isPhone }) => {
+    core.show({ chat: { agt_1: {} }, tabs: { ...desk().tabs, tab_10: tab("tab_10", "ses_1", agentIn(1, { banner: { kind: "silent", text: "Not reporting" } })) } });
+    await hand.press(/^Session 1/);
+    if (isPhone) await hand.press(/^Tabs,/);
+  },
+  plugins: async ({ hand, core }) => {
+    core.show({ plugins: { timer: { about: { plugin: "timer", name: "Timer", version: "1", state: "running", package: "a".repeat(64), errors: 0, capabilities: [] }, data: {}, shown: { actions: [{ id: "go", title: "Count down" }], styles: [], bars: [] } } } });
+    await hand.press("Search");
+    await hand.press("PluginsGo");
+  },
+  services: async ({ hand, core }) => {
+    const row = { hash: "b".repeat(64), health: "none", restarts: 0, changed: false, stopped_by_user: false, start: "manual", restart: "never", placement: "host" } as const;
+    core.show({ services: { one: { ...row, service: "one", name: "One", status: "running" }, two: { ...row, service: "two", name: "Two", status: "stopped" } } });
+    await hand.press("Search");
+    await hand.press("ServicesGo");
+  },
   "an action": async ({ hand, core }) => (core.show({ tabs: { ...desk().tabs, tab_10: tab("tab_10", "ses_1", agentIn(1, { panels: [{ panel: "p", title: "P", rev: 7, rows: [{ id: "r", text: "R", actions: [{ id: "a", label: "Act" }] }] }] })) } }), await hand.press(/^Session 1/)),
 };
 /** Every command that a browser may send: where it is sent from the page, or what has it. */
@@ -316,19 +332,19 @@ const HERE: { readonly [where: string]: readonly CommandName[] } = {
   "the page itself": ["session.show_none", "session.focus", "tab.focus"], approvals: ["confirm.accept", "confirm.cancel"], answers: ["action_item.answer", "agent.send", "ask.answer", "panel.action"],
   sessions: ["agent.restart", "agent.resume", "session.close", "session.mark_unread", "session.pin", "shell.open", "tab.close"], spaces: ["machine.connect", "project.select", "session.open"], notices: ["notice.clear", "notice.mark_read"],
   palette: ["session.next_needing_you"], "a new session": ["agent.start"], settings: ["setting.set", "usage.refresh"], Atlas: ["atlas.start", "ledger.list", "ledger.undo", "memory.search"],
+  agent: ["agent.status", "agent.stop", "agent.dismiss_banner"], plugins: ["plugin.list", "plugin.action", "plugin.disable", "plugin.pause_all"], services: ["service.list", "service.start", "service.stop", "service.restart"],
   jobs: ["job.follow_up", "job.mark_read", "job.pause", "job.report", "job.resume", "job.run", "job.set_enabled", "job.stop"],
 };
 const SENDS = Object.values(HERE).flat();
 const NOT_HERE: { readonly [what: string]: string } = {
   "the documents": "doc.close doc.compare doc.edit doc.image doc.keep doc.open doc.redo doc.reload doc.save doc.undo",
   "the link": "request.outcome",
-  "the views say it": "state.get help wait notice.list agent.list agent.held agent.capabilities agent.rule.list doc.state changes.list comment.list file.list dock.list job.list browser.tabs app.list proposal.list proposal.rejected grant.list service.list plugin.list",
+  "the views say it": "state.get help wait notice.list agent.list agent.held agent.capabilities agent.rule.list doc.state changes.list comment.list file.list dock.list job.list browser.tabs app.list proposal.list proposal.rejected grant.list",
   "the page does it itself": "terminal.copy_selection terminal.open_link terminal.send_text view.focus view.layout view.panel view.panel_collapse view.sidebar view.fold view.expand_row view.sort view.filter view.left_tab view.page_detail doc.goto doc.wrap doc.scroll doc.open_markdown doc.view_source doc.follow_link",
   "only the machine shows it": "tab.keep tab.move pane.split pane.close pane.focus pane.resize pane.equalize pane.zoom atlas.show atlas.pick_model atlas.set_model atlas.set_name atlas.overview quit update.check update.skip update.later update.download browser.open browser.navigate browser.back browser.forward browser.reload browser.stop browser.read browser.screenshot browser.wait browser.console browser.network browser.click browser.hover browser.type browser.press browser.scroll browser.select browser.upload browser.zoom browser.find browser.find_close browser.edit browser.devtools browser.stop_agent app.open app.restart app.input app.events app.call app.screenshot app.inspect grant.create grant.pause grant.resume grant.revoke grant.narrow grant.undo_group",
   "agents and scripts": "memory.sql ledger.check skill.list skill.lint skill.record_use agent.profile.list library.instruction_plan library.tools library.template_apply library.template_sync library.adoptions",
-  "nobody yet": "request.cancel doc.recover agent.stop agent.dismiss_banner",
-  "W5-C S": "agent.status",
-  "W5-C P": "service.start service.stop service.restart plugin.check plugin.propose plugin.disable plugin.revert plugin.open plugin.pause_all plugin.action",
+  "nobody yet": "request.cancel doc.recover",
+  "package authors and the window's own plugin panes": "plugin.check plugin.propose plugin.revert plugin.open",
   "W5-C F": "file.find file.search file.create file.create_folder file.move file.copy file.trash file.restore file.copy_path file.open file.show file_tree.expand file_tree.collapse_all file_tree.reveal file_tree.set_root file_tree.filter file_tree.hide_ignored file_tree.page",
   "W5-C C": "changes.open changes.select changes.stage changes.unstage changes.discard changes.commit changes.diff_file comment.add comment.edit comment.delete comment.resolve comment.clear comment.send comment.keep",
   "W5-C L": "project.add project.rename project.forget_missing worktree.list worktree.remove worktree.session session.hide session.mark_all_read conversation.search conversation.info conversation.rename atlas.draft",
@@ -361,6 +377,11 @@ test("every control on every screen has a name and is at least 44 x 44 px, and s
 /** One of the screens, with something in each field. */
 const visits = (name: string, isPhone: boolean, views: Views, run: (it: OnScreen) => Promise<void>) =>
   onScreen({ isPhone, views }, async (it) => {
+    it.core.on("agent.status", () => ({ agent: desk().agents!.agt_1! }));
+    it.core.on("plugin.list", () => ({ plugins: [], enabled: true, paused: false }));
+    it.core.on("plugin.disable", () => ({ warnings: [] }));
+    it.core.on("service.list", () => ({ services: [] }));
+    for (const cmd of ["service.start", "service.stop", "service.restart"] as const) it.core.on(cmd, ({ service }) => ({ service, status: "starting" }));
     await EVERY[name](it);
     for (const field of it.hand.root.findAll((it) => it.localName === "input" && it.getAttribute("role") !== "combobox")) field.typeIn("words");
     await it.hand.pass();

@@ -3,14 +3,16 @@
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Runs } from "../../net/core.ts";
-import type { CommandName, Commands, Mark, SessionRow, TabRow, Views } from "../../net/protocol.ts";
+import type { CommandName, Commands, Mark, SessionRow, TabRow, Tone as CoresTone, Views } from "../../net/protocol.ts";
 import type { Ended } from "../../net/requests.ts";
 import { ago as since, Badge, Button, cx, Empty, harnessName as nameOf, Row, type Tone } from "../../ui/kit.tsx";
 import { useGoes, usePage, useShown, useViews } from "../app/context.ts";
-import { agentOf, machineName, spaceName, spaceOf } from "../store/select.ts";
+import { keyOf } from "../store/page.ts";
+import { agentOf, machineName, sessionStyles, spaceName, spaceOf } from "../store/select.ts";
 import { useCan, useMayEver } from "../use.ts";
 import { words } from "../words.ts";
 
+export const TONES: { readonly [T in CoresTone]: Tone } = { neutral: "plain", accent: "info", success: "success", warning: "warning", danger: "danger", info: "info" };
 const MARKS: { readonly [M in Mark]: { readonly word: string; readonly tone: Tone; readonly dot: string } | null } = {
   waiting: { word: "Waiting for you", tone: "warning", dot: "bg-warning" },
   error: { word: "Error", tone: "danger", dot: "bg-danger" },
@@ -49,13 +51,23 @@ export function Press({ command, does, ...look }: Look & { command?: CommandName
   return command ? <May command={command}>{button}</May> : button;
 }
 
+/** Changing the target under a finger replaces the whole button, including its busy state. */
+export function Run<C extends Runs>({ command, args, ...look }: Look & { command: C; args: Commands[C]["arguments"] }) {
+  const page = usePage();
+  return <Press key={keyOf(["run", command, args])} command={command} does={() => page.run(command, args)} {...look} />;
+}
+
 /** Where a session is, and what works in it. */
 export const about = ({ session, main, ...row }: SessionRow) => (views: Parameters<typeof spaceName>[0]): string =>
   [spaceName(views, spaceOf(row)), nameOf(agentOf(views, main)?.harness), machineName(views, session)].filter(Boolean).join(" · ");
+export function SessionTitle({ row }: { row: SessionRow }) {
+  const style = useViews((views) => sessionStyles(views).get(row.session));
+  return <>{row.title || "New session"}{style?.icon || style?.color ? <span class="ml-1" style={{ color: style.color }}>{style.icon || "●"}</span> : null}</>;
+}
 export function SessionLine({ row, isOn }: { row: SessionRow; isOn?: boolean }) {
   const goes = useGoes(row.session), sub = useViews(about(row));
   return (
-    <Row on={isOn} lead={<Dot mark={row.mark} />} title={row.title || "New session"} sub={sub} end={<span class="text-sm text-muted">{ago(row.used ?? row.created)}</span>} onClick={goes} />
+    <Row on={isOn} lead={<Dot mark={row.mark} />} title={<SessionTitle row={row} />} sub={sub} end={<span class="text-sm text-muted">{ago(row.used ?? row.created)}</span>} onClick={goes} />
   );
 }
 

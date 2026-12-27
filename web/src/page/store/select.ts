@@ -1,6 +1,6 @@
 // What the screens read out of the views: rows, their order, and what belongs to what. Nothing here is kept.
 
-import type { AgentId, AgentRow, JobRow, Line, MachineRow, ProjectId, ProjectRow, SessionId, SessionRow, TabId, TabRow, TabShows, Views } from "../../net/protocol.ts";
+import type { AgentId, AgentRow, JobRow, Line, MachineRow, PluginStyle, ProjectId, ProjectRow, SessionId, SessionRow, TabId, TabRow, TabShows, Views } from "../../net/protocol.ts";
 
 type Rows<K extends string, R> = { readonly [key in K]?: R } | undefined;
 export const rowsOf = <K extends string, R>(rows: Rows<K, R>): R[] => Object.values(rows ?? {}) as R[];
@@ -27,8 +27,37 @@ export const projects = (views: Views): ProjectRow[] => everyProject(views).filt
 // ---- sessions
 
 const isAtlas = (views: Views, id: SessionId) => views.atlas?.session === id;
+/** Nothing from a previous package, a paused plugin or one waiting for approval. */
+export const activePlugins = ({ plugins, settings }: Views) => !settings?.plugins_on || settings.plugins_paused ? [] : rowsOf(plugins).filter(({ about }) =>
+  about.state === "running" && !about.archived && (!about.approved || about.approved === about.package));
+// One index for every list and row reading this immutable view.
+const bySession = new WeakMap<Views, ReadonlyMap<SessionId, PluginStyle>>();
+export function sessionStyles(views: Views): ReadonlyMap<SessionId, PluginStyle> {
+  const known = bySession.get(views);
+  if (known) return known;
+  const styles = new Map<SessionId, PluginStyle>();
+  for (const { shown } of activePlugins(views)) for (const style of shown.styles) {
+    if (style.on.kind === "session") styles.set(style.on.session, { ...styles.get(style.on.session), ...style });
+  }
+  bySession.set(views, styles);
+  return styles;
+}
+/** A tab behind the one in front can be waiting too. Never let a plugin put it out of reach. */
+function protectedRow(views: Views, row: SessionRow) {
+  const needs = (mark: string) => ["waiting", "question", "error"].includes(mark);
+  return needs(row.mark) || views.attention?.rows.some((it) => it.session === row.session) || row.tabs.some((id) => {
+    const tab = views.tabs?.[id], activity = agentOf(views, id)?.activity;
+    return !tab || needs(tab.mark) || activity?.state === "needs_user" || (activity?.state === "idle" && (activity.after === "question" || activity.after === "failed")) ||
+      (activity?.state === "exited" && activity.outcome.result === "failed") ||
+      (tab.shows.kind === "agent" && tab.shows.action_items?.some((it) => it.state.state === "open"));
+  });
+}
 /** The open ones. Atlas has a page of its own. */
-export const sessions = (views: Views): SessionRow[] => rowsOf(views.sessions).filter((it) => !it.hidden && !isAtlas(views, it.session)).sort(byUse);
+export function sessions(views: Views): SessionRow[] {
+  const styles = sessionStyles(views), order = (it: SessionRow) => styles.get(it.session)?.order ?? 0;
+  return rowsOf(views.sessions).filter((it) => !it.hidden && !isAtlas(views, it.session) &&
+    (!views.settings?.plugins_hide_rows || !styles.get(it.session)?.hidden || protectedRow(views, it))).sort((a, b) => order(a) - order(b) || byUse(a, b));
+}
 /** A session without a project is a chat, and those are together in a place of their own. */
 export const CHATS = "chats";
 export type Space = ProjectId | typeof CHATS;

@@ -104,6 +104,7 @@ IGNORED = """
 3 crates/deckhand-terminal/src/terminal/vt/tests.rs
 2 crates/deckhand-terminal/src/terminal/vt/tests/harm.rs
 1 crates/deckhand-core/src/toolset/proofs.rs
+2 crates/deckhand-workspace/src/workspace/proofs/discard.rs
 1 crates/deckhand-workspace/src/workspace/proofs/looks.rs
 2 crates/deckhand-workspace/src/workspace/proofs/orders.rs
 2 crates/deckhand-holder/tests/logic/cost.rs

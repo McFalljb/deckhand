@@ -710,6 +710,16 @@ fn what_changes_on_the_disk_is_read_once_and_only_for_whoever_looks() {
 /// again, in any order. Then the index is as it was, and the file never changed.
 #[test]
 fn hunks_go_into_the_index_and_out_again_in_any_order() {
+    // (beside each other: each has a machine of its own)
+    let parts: usize = std::thread::scope(|scope| {
+        let all = [(false, false), (false, true), (true, false), (true, true)].map(|(windows, ends)| scope.spawn(move || hunks_go_in_and_out(windows, ends)));
+        all.into_iter().map(|it| it.join().unwrap_or_else(|why| std::panic::resume_unwind(why))).sum()
+    });
+    // (some 48 on the average, and by chance as few as 30)
+    assert!(parts > 15, "{parts}");
+}
+/// How many did.
+fn hunks_go_in_and_out(windows: bool, ends: bool) -> usize {
     use proptest::{collection::vec, prelude::*, test_runner::TestRunner};
     let mut it = Machine::new(|it| {
         it.put("a.txt", "a\n");
@@ -718,10 +728,10 @@ fn hunks_go_into_the_index_and_out_again_in_any_order() {
     });
     let tab = it.opens(None);
     // (each line of 30: 0 to 7 leave it, and the others drop it, change it, or put one before it)
-    let texts = (vec(0..11u8, 30), any::<bool>(), any::<bool>(), vec(any::<prop::sample::Index>(), 24));
+    let texts = (vec(0..11u8, 30), vec(any::<prop::sample::Index>(), 24));
     let (it, parts) = (std::cell::RefCell::new(it), std::cell::Cell::new(0));
-    let config = ProptestConfig { cases: 12, failure_persistence: None, ..ProptestConfig::default() };
-    let ran = TestRunner::new(config).run(&texts, |(changes, windows, ends, picks)| {
+    let config = ProptestConfig { cases: 3, failure_persistence: None, ..ProptestConfig::default() };
+    let ran = TestRunner::new(config).run(&texts, |(changes, picks)| {
         let it = &mut *it.borrow_mut();
         let end = if windows { "\r\n" } else { "\n" };
         let text = |lines: Vec<String>| lines.join(end) + if ends { end } else { "" };
@@ -762,8 +772,7 @@ fn hunks_go_into_the_index_and_out_again_in_any_order() {
         Ok(())
     });
     ran.unwrap();
-    // (some 48 on the average, and by chance as few as 30)
-    assert!(parts.get() > 15, "{parts:?}");
+    parts.get()
 }
 
 /// What is changed in a submodule is told, and only there can it be staged. The commit that it is at is staged here.
@@ -846,8 +855,8 @@ fn what_breaks_off_can_be_done_again() {
         let text = it.diff(tab, &is("a.txt", GitState::Modified), false);
         Command::from(ChangesStage { hunk: Some(hunk_of(&text, "+TWO")), ..stage(tab, "a.txt", GitState::Modified) })
     };
-    type Asks<'a> = &'a dyn Fn(&mut Machine, TabId) -> Command;
-    type IsDone<'a> = &'a dyn Fn(&Machine) -> bool;
+    type Asks<'a> = &'a (dyn Fn(&mut Machine, TabId) -> Command + Sync);
+    type IsDone<'a> = &'a (dyn Fn(&Machine) -> bool + Sync);
     let all: [(&str, Asks<'_>, IsDone<'_>); 4] = [
         ("Stages", &|_, tab| stage(tab, "a.txt", GitState::Modified).into(), &|it| staged(it).contains("+EIGHTEEN")),
         ("Stages", &hunk, &|it| staged(it).contains("+TWO") && !staged(it).contains("+EIGHTEEN")),
@@ -856,7 +865,7 @@ fn what_breaks_off_can_be_done_again() {
             staged(it).is_empty() && it.git("w/site", &["log", "--format=%s"]) == "next\nfirst\n"
         }),
     ];
-    for (n, (work, asks, is_done)) in all.into_iter().enumerate() {
+    let does = |n: usize, (work, asks, is_done): (&str, Asks<'_>, IsDone<'_>)| {
         for after in 0.. {
             let mut it = Machine::new(|it| {
                 it.put("a.txt", lines(&[]));
@@ -888,7 +897,9 @@ fn what_breaks_off_can_be_done_again() {
                 break;
             }
         }
-    }
+    };
+    // (beside each other: each has a machine of its own. A scope panics with whoever of them does)
+    std::thread::scope(|scope| all.into_iter().enumerate().for_each(|(n, each)| _ = scope.spawn(move || does(n, each))));
 }
 
 // ---- what a review found

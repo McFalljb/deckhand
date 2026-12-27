@@ -572,15 +572,24 @@ describe("Jobs", () => {
       expect([label, isClosed()]).toEqual([label, false]);
       sent.length = 0;
       await press("jobs-close");
-      expect([label, isClosed(), sent, store.getState().ui.jobs_open]).toEqual([label, true, [], false]);
+      expect([label, isClosed(), sent, store.getState().ui.jobs_open, store.getState().ui.jobs_dismissed]).toEqual([label, true, [], false, true]);
       // stays dismissed across background view updates while still offline/disallowed
       await show({ jobs: { unread: 4 } });
-      expect([label, isClosed()]).toEqual([label, true]);
+      expect([label, isClosed(), store.getState().ui.jobs_dismissed]).toEqual([label, true, true]);
       // re-opening explicitly clears local dismissal
       setUi({ jobs_open: true });
       await settle();
-      expect([label, isClosed()]).toEqual([label, false]);
+      expect([label, isClosed(), store.getState().ui.jobs_dismissed]).toEqual([label, false, false]);
     }
+    // Dismiss offline with left_tab=jobs, reconnect, then open via focus=jobs:new -> jobs_dismissed clears
+    await open(Jobs, {}, { desk: { left_tab: "jobs" } });
+    await connected(false);
+    await press("jobs-close");
+    expect([isClosed(), store.getState().ui.jobs_dismissed]).toEqual([true, true]);
+    await connected(true);
+    await show({ navigation: { focus: "jobs:new" } });
+    await settle();
+    expect([isClosed(), store.getState().ui.jobs_dismissed]).toEqual([false, false]);
   });
 
   test("View output does not send job.mark_read when job.report is denied or fails", async () => {
@@ -597,6 +606,17 @@ describe("Jobs", () => {
     sent.length = 0;
     await press("job-output");
     expect([sent.map((one) => one.type), texts().includes("report missing")]).toEqual([["job.report", "job.runs"], true]);
+
+    // delayed job.report arriving after switching back to Overview does not send job.mark_read or leave output stuck loading on Runs
+    await jobs({}, { actions: { can: ["job.report", "job.mark_read", "job.runs"] } });
+    const answerReport = hold("job.report");
+    sent.length = 0;
+    await press("job-output");
+    await choose("job-tabs", 0);
+    await answerReport(0, { run: { run: "run_2", status: "ok", started: NOW, read: false }, text: "Late output", truncated: false });
+    expect([sent.filter((one) => one.type !== "job.runs"), texts().includes("Late output")]).toEqual([[{ type: "job.report", job: "a1", run: "run_2" }], false]);
+    await choose("job-tabs", 1);
+    expect(texts().some((line) => line.includes("Loading its output"))).toBe(false);
 
     // job.report succeeds -> job.mark_read is sent after report succeeds
     await jobs({}, { actions: { can: ["job.report", "job.mark_read", "job.runs"] } }, () => {

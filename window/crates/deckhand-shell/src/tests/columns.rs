@@ -146,7 +146,7 @@ fn the_inspector_is_there_only_with_something_to_inspect() {
         // everything the last one had goes first
         let mut all = json!({ "navigation": { "left_open": true, "right_open": true }, "desk": {} });
         all.as_object_mut().unwrap().extend(views.as_object().unwrap().clone());
-        let mut slice = json!({ "jobs_open": null, "mods_open": null, "atlas_open": null, "settings_open": null });
+        let mut slice = json!({ "jobs_open": null, "jobs_dismissed": null, "mods_open": null, "atlas_open": null, "settings_open": null });
         slice.as_object_mut().unwrap().extend(ui.as_object().unwrap().clone());
         rev += 1;
         rig.delta(rev, all);
@@ -167,6 +167,9 @@ fn the_inspector_is_there_only_with_something_to_inspect() {
         (json!({ "desk": { "session": "ses_3", "atlas_open": true }, "navigation": at("atlas:chat") }), json!({})),
         (json!({ "desk": { "project": "prj_1" } }), json!({})),
         (json!({ "desk": { "atlas_open": true } }), json!({})),
+        (json!({ "desk": on("all_jobs") }), json!({ "jobs_dismissed": true })),
+        (json!({ "desk": on("jobs") }), json!({ "jobs_dismissed": true })),
+        (json!({ "desk": session, "navigation": at("jobs:new") }), json!({ "jobs_dismissed": true })),
     ] {
         assert!(shown(views.clone(), ui.clone()), "{views} {ui}");
     }

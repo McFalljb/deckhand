@@ -54,7 +54,7 @@ const focusOf = (/** @type {State} */ { views }) => views.navigation?.focus ?? "
 const isJobsFocus = (/** @type {string} */ focus) => focus === "jobs" || focus.startsWith("jobs:");
 
 /** @param {State} s */
-export const isOpen = (s) => s.ui.jobs_open === true || isJobsFocus(focusOf(s)) || LEFT.includes(s.views.desk?.left_tab ?? "");
+export const isOpen = (s) => s.ui.jobs_open === true || (!s.ui.jobs_dismissed && (isJobsFocus(focusOf(s)) || LEFT.includes(s.views.desk?.left_tab ?? "")));
 
 /** What is under the page hears nothing of the mouse. */
 const page = (content) => {
@@ -258,6 +258,13 @@ export default class Jobs extends View {
     if (focus !== this.dismissedFocus) this.dismissedFocus = "";
     const left = state.views.desk?.left_tab ?? "";
     if (left !== this.dismissedLeft) this.dismissedLeft = "";
+    if (this.visible(state)) {
+      this.dismissedFocus = "";
+      this.dismissedLeft = "";
+    }
+    if (!this.dismissedFocus && !this.dismissedLeft && state.ui.jobs_dismissed === true) {
+      Promise.resolve().then(() => setUi({ jobs_dismissed: false }));
+    }
     if (LEFT.includes(left) && !this.cancelling && state.ui.jobs_pending === true) {
       Promise.resolve().then(() => setUi({ jobs_pending: null }));
     }
@@ -455,7 +462,8 @@ export default class Jobs extends View {
     const canLeft = (onJobs || pending) && canSend("view.left_tab", state);
     if (onJobs && !canLeft) this.dismissedLeft = left;
     if (pending && !onJobs && canLeft) this.cancelling = true;
-    setUi({ jobs_open: false, ...(pending ? { jobs_pending: null } : {}) });
+    const dismissed = !!(this.dismissedFocus || this.dismissedLeft);
+    setUi({ jobs_open: false, jobs_dismissed: dismissed, ...(pending ? { jobs_pending: null } : {}) });
     if (canFocus) ask(this.cx, { type: "view.focus", widget: "" });
     if (canLeft) {
       ask(this.cx, { type: "view.left_tab", tab: "sessions", keep_layout: true }, () => (this.cancelling = false), () => (this.cancelling = false));
@@ -520,7 +528,7 @@ export default class Jobs extends View {
   open(cx, job, run) {
     const turn = this.read(run, job.job);
     this.tab = 1;
-    const isCurrent = () => turn === this.reading && this.run === run && this.runJob === job.job && this.visible(store.getState());
+    const isCurrent = () => turn === this.reading && this.run === run && this.runJob === job.job && this.tab === 1 && this.visible(store.getState());
     const mine = (/** @type {LoadedReport} */ report) => {
       if (isCurrent()) this.report = report;
     };
@@ -967,7 +975,14 @@ export default class Jobs extends View {
         .when(job.current?.progress, (el) => el.child(Text.new(job.current.progress).ink("accent").wrap()))
         .when(job.paused_why, (el) => el.child(Text.new(job.paused_why).ink("warning").wrap()))
         .children((job.warnings ?? []).map((line) => Text.new(line).ink("warning").wrap()))
-        .child(Tabs.new("job-tabs", TABS).index(this.tab).on_select((tab, cx) => this.set(cx, { tab, ...(this.runsError ? { runsAsked: "", runsError: "", runsErrorFor: "" } : {}) })))
+        .child(
+          Tabs.new("job-tabs", TABS)
+            .index(this.tab)
+            .on_select((tab, cx) => {
+              if (tab !== 1 && this.run && !this.report) this.read("");
+              this.set(cx, { tab, ...(this.runsError ? { runsAsked: "", runsError: "", runsErrorFor: "" } : {}) });
+            }),
+        )
         .child(this.tab === 0 ? this.overview(job, v) : this.history(job, v)),
     );
   }

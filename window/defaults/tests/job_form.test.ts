@@ -968,11 +968,15 @@ describe("Jobs", () => {
 
   test("form preserves draft while offline and deduplicates edit loads", async () => {
     const { form } = await editable();
-    // Double-clicking Edit while job.list is in flight sends only one job.list
+    // Declined job.list clears loading so a subsequent Edit retry sends again
+    core.on("job.list", () => refuse("not_found", "temporarily missing"));
+    await press("job-edit");
+    expect([everything.filter((one) => one.type === "job.list").length, form.editing, form.loading]).toEqual([1, "", ""]);
+    // Double-clicking Edit while job.list is in flight sends only one additional job.list
     const answerList = hold("job.list");
     await press("job-edit");
     await press("job-edit");
-    expect(everything.filter((one) => one.type === "job.list")).toHaveLength(1);
+    expect(everything.filter((one) => one.type === "job.list")).toHaveLength(2);
     const text = "---\nid: a1\nschedule: manual\n---\n# Morning review\n\n## Prompt\nOne\n";
     await answerList(0, { jobs: [job("a1", "Morning review", { path: "/Users/me/Deckhand/jobs/a1.md" })], broken: [], paused: false, unread: 0, note: { text, hash: Note.noteHash(text) } });
     expect(form.editing).toBe("a1");

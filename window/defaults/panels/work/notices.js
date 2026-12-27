@@ -159,7 +159,7 @@ export class Notices {
           ),
         )
         .when(banner.kind === "silent" || banner.kind === "signed_out", (row) => row.child(act("warning-settings", "Show settings", { type: "view.focus", widget: settingsOf(harness) })))
-        .child(act("warning-dismiss", "Dismiss", { type: "agent.dismiss_banner", agent }).variant("ghost")),
+        .when(banner.revision !== undefined, (row) => row.child(act("warning-dismiss", "Dismiss", { type: "agent.dismiss_banner", agent, kind: banner.kind, revision: banner.revision }).variant("ghost"))),
     ];
   }
 

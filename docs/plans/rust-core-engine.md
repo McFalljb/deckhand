@@ -2,7 +2,7 @@
 
 How `deckhand-core` works, and what a lane writes to add a domain (plan [§3.1–3.3](rust-core-rewrite.md#31-two-workspaces)). The code here is shortened from code that runs. Its proofs go from the bytes of a message to those of the answer: `engine/proofs/`.
 
-It is several packages. `deckhand-engine` has the engine, the model, the views and the limits, and names no domain. `settings`, `policy`, `terminal`, `launch` and `workspace` are packages of their own on top of it, `deckhand-core` has the other domains, and passes all of it on under the same paths (`crate::policy` is `policy` wherever it stands).
+It is several packages. `deckhand-engine` has the engine, the model, the views and the limits, and names no domain. `settings`, `policy`, `terminal`, `launch`, `workspace` and `ledger` are packages of their own on top of it, `deckhand-core` has the other domains, and passes all of it on under the same paths (`crate::policy` is `policy` wherever it stands).
 
 ## 1. Adding a domain
 What a lane does, in ten lines:

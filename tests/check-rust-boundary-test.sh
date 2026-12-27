@@ -178,6 +178,7 @@ tokio: deckhand-core leads to it
 tokio: deckhand-engine leads to it
 tokio: deckhand-fake-app leads to it
 tokio: deckhand-launch leads to it
+tokio: deckhand-ledger leads to it
 tokio: deckhand-plugin-host leads to it
 tokio: deckhand-policy leads to it
 tokio: deckhand-protocol leads to it
@@ -218,7 +219,7 @@ cd "$T/tree"
 mkdir crates/deckhand-core/src/forgotten window/defaults
 echo '//! In a folder that nobody declares.' > crates/deckhand-core/src/forgotten/mod.rs
 echo '//! Beside modules that are declared.' > crates/deckhand-serve/src/edge/forgotten.rs
-sed -i.bak '/^pub mod jobs;$/d; s/^pub mod ledger;$/#[path = "other.inc"]\n&/' crates/deckhand-core/src/lib.rs
+sed -i.bak '/^pub mod jobs;$/d; s/^pub mod web;$/#[path = "other.inc"]\n&/' crates/deckhand-core/src/lib.rs
 echo '#[path = "elsewhere.rs"] mod elsewhere;' >> crates/deckhand-policy/src/policy/matrix/mod.rs # which has one already
 echo 'use crate::toolset;' >> crates/deckhand-settings/src/settings/mod.rs
 echo 'const OLD: &str = "machines.json";' > crates/deckhand-core/src/other.inc

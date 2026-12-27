@@ -10,7 +10,7 @@ use super::{
     notes::{told, *},
     *,
 };
-use crate::ledger::proofs::{one, rests};
+use crate::ledger::testing::{one, rests};
 
 /// One of them is within another one, and one is too short to be found within others.
 const TEXTS: [&str; 6] = ["Use tabs.", "Ada is on leave until May.", "Ada is on leave until May. Ben stands in.", "use TABS.", "Go.", "Go. Deploys are on Monday."];

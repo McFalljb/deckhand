@@ -36,9 +36,11 @@ mod image;
 mod line;
 mod list;
 #[cfg(test)]
-pub(crate) mod proofs;
+mod proofs;
 mod purge;
 mod spot;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod undo;
 mod work;
 
@@ -62,7 +64,7 @@ pub use undo::{undo, unknown};
 use crate::{
     engine::{
         Cx, Now, UnitNo,
-        command::stubs,
+        command::{commands, stubs},
         io::files::{Id, Kind},
     },
     model::{
@@ -356,6 +358,10 @@ pub enum News {
     Undone { change: ChangeId, by: Option<ChangeId> },
 }
 impl Domain for Ledger {
+    commands! {
+        LedgerList LedgerCheck LedgerRecord LedgerUndo ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore GrantCreate GrantList
+        GrantPause GrantResume GrantRevoke GrantNarrow
+    }
     fn start(cx: &mut Cx<'_>) {
         change::start(cx);
     }

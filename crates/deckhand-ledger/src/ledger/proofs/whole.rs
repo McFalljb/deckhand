@@ -308,7 +308,7 @@ fn it_is_as_it_left_it(made: &Option<Made>, now: &State) -> bool {
         && (before.is_moved == after.is_moved || now.is_moved == after.is_moved)
 }
 
-/// Every run of up to so many of these steps.
+/// Every run of up to so many of these steps. (An undo with nothing before it does nothing, so whatever begins with one is a shorter run.)
 fn all_runs(of: &[Does], steps: usize) -> Vec<Vec<Does>> {
     let mut all: Vec<Vec<Does>> = vec![vec![]];
     let mut from = 0;
@@ -319,7 +319,7 @@ fn all_runs(of: &[Does], steps: usize) -> Vec<Vec<Does>> {
         }
         from = to;
     }
-    all.retain(|run| !run.is_empty());
+    all.retain(|run| run.first().is_some_and(|does| ![Does::UndoLast, Does::UndoBefore].contains(does)));
     all
 }
 /// Does each on some threads. How many there were.
@@ -338,30 +338,32 @@ pub(super) fn each<T: Sync>(all: &[T], does: impl Fn(&T) -> usize + Sync) -> usi
 }
 
 /// Without anything that breaks: all runs of up to four steps. Those of one kind of change and its undos are longer: how far back a chain
-/// of undos reaches shows only in what was undone before it began, and so not in less than six.
+/// of undos reaches shows only in what was undone before it began, and so not in less than six. (Each step is judged, so the shorter
+/// runs are the beginnings of these.)
 #[test]
 fn every_short_run_is_a_run_of_whole_changes() {
-    let undos = all_runs(&Does::UNDOS, 6);
-    let all = [all_runs(&Does::ALL, 4), undos.into_iter().filter(|run| run.len() > 4).collect()].concat();
+    let whole = |of: &[Does], steps| all_runs(of, steps).into_iter().filter(move |run| run.len() == steps).collect::<Vec<_>>();
+    let all = [whole(&Does::ALL, 4), whole(&Does::UNDOS, 6)].concat();
     let count = each(&all, |run| {
         let mut it = Run::new();
         run.iter().for_each(|does| _ = it.step(*does, Breaks::Nothing));
         1
     });
-    assert_eq!(count, 5 + 25 + 125 + 625 + 243 + 729);
+    assert_eq!(count, 3 * 5 * 5 * 5 + 3 * 3 * 3 * 3 * 3);
 }
 
-/// The same with one thing that breaks, at every point of the last step.
+/// The same with one thing that breaks, at every point of the last step, or at every fourth by day.
 #[test]
 fn whatever_breaks_a_change_is_whole_or_not_there() {
-    assert!(breaks_everywhere(2, 4) > 1000);
+    assert!(breaks_everywhere(2, 4) > 500);
 }
 #[test]
 #[ignore = "the same for long: about a minute, before a report"]
 fn whatever_breaks_a_change_is_whole_or_not_there_for_long() {
     println!("{} runs with something that breaks", breaks_everywhere(3, 1));
 }
-/// How many runs of up to so many steps there were. `every`: of all calls of the disk every so many one fails.
+/// How many runs of up to so many steps there were. `every`: something breaks at every so many points of the last one, each run beginning
+/// at another one, and of the calls of the disk every so many times as many fail.
 fn breaks_everywhere(steps: usize, every: usize) -> usize {
     // (what comes before the last step has its own runs. An edit has nothing that could break)
     let mut all: Vec<_> = all_runs(&Does::ALL, steps).into_iter().filter(|run| *run.last().unwrap() != Does::Edit).collect();
@@ -373,12 +375,12 @@ fn breaks_everywhere(steps: usize, every: usize) -> usize {
         let mut count = 0;
         type Kind = fn(usize) -> Breaks;
         let kinds: [(Kind, usize); 8] = [
-            (|n| Breaks::Core(n as u64, Ends::Killed), 1),
-            (|n| Breaks::Core(n as u64, Ends::PowerCut), 1),
-            (Breaks::Disk, 1),
-            (Breaks::Power, 1),
-            (|n| Breaks::Fails(n, 1), every),
-            (|n| Breaks::Fails(n, usize::MAX / 2), every),
+            (|n| Breaks::Core(n as u64, Ends::Killed), every),
+            (|n| Breaks::Core(n as u64, Ends::PowerCut), every),
+            (Breaks::Disk, every),
+            (Breaks::Power, every),
+            (|n| Breaks::Fails(n, 1), every * every),
+            (|n| Breaks::Fails(n, usize::MAX / 2), every * every),
             (Breaks::Full, 1),
             (Breaks::Cancelled, 1),
         ];
@@ -468,24 +470,31 @@ fn watches(files: &Disk, there: &There, before: &Rc<Texts>, seen: &Rc<Cell<usize
 }
 
 /// The same on this machine's disk: the core is killed before each change of it that an act makes. (A file that takes another's place is
-/// one such change. What a kill in the middle of that does, `deckhand_files::save` shows.)
+/// one such change. What a kill in the middle of that does, `deckhand_files::save` shows.) By day before every other one.
 #[test]
 #[cfg_attr(target_os = "macos", ignore = "needs: a RAM disk, before a report")]
 fn a_killed_core_leaves_whole_changes_on_this_machines_disk() {
-    let all: Vec<_> = all_runs(&Does::ALL, 2).into_iter().filter(|run| *run.last().unwrap() != Does::Edit).collect();
-    let count = each(&all, |run| {
+    assert!(is_killed_here(2) > 75);
+}
+#[test]
+#[cfg(not(target_os = "macos"))]
+#[ignore = "the same for long: before every change of the disk"]
+fn a_killed_core_leaves_whole_changes_on_this_machines_disk_for_long() {
+    assert!(is_killed_here(1) > 150);
+}
+/// How often it was killed. `every`: before every so many changes of the disk, each run beginning at another one.
+fn is_killed_here(every: usize) -> usize {
+    let all: Vec<_> = (0..).zip(all_runs(&Does::ALL, 2).into_iter().filter(|run| *run.last().unwrap() != Does::Edit)).collect();
+    each(&all, |(of, run)| {
         let (last, before) = run.split_last().unwrap();
-        let mut count = 0;
-        loop {
+        for (count, after) in (of % every..).step_by(every).enumerate() {
             let folder = tempfile::tempdir().unwrap();
             let mut it = Run::on(Desk::on_this_machine(&folder.path().canonicalize().unwrap()));
             before.iter().for_each(|does| _ = it.step(*does, Breaks::Nothing));
-            if !it.step(*last, Breaks::Here(count)) {
+            if !it.step(*last, Breaks::Here(after)) {
                 return count;
             }
-            count += 1;
         }
-    });
-    println!("killed {count} times");
-    assert!(count > 200, "{count}");
+        unreachable!("it ends")
+    })
 }

@@ -10,8 +10,9 @@
 #[cfg(panic = "abort")]
 compile_error!("the engine catches panics, so it can't be built with panic = \"abort\" (the profile `release-cli` is the CLI's)");
 
-#[cfg(all(feature = "testing", not(test), not(debug_assertions)))]
-compile_error!("`testing` is a world made up for tests, and never in a program that is released. An optimized simulator: --profile sim");
+/// Whether the world made up for tests is in here. The released program refuses to be built with it (`deckhand-serve`). The guard isn't in this
+/// package: the tests of those above are measured in optimized builds, and have it then.
+pub const HAS_TESTING: bool = cfg!(feature = "testing");
 
 pub mod engine;
 pub mod limits;

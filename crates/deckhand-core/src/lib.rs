@@ -4,6 +4,9 @@
 // (tests may read their fixtures; the build without them is checked all the same)
 #![cfg_attr(test, allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::disallowed_types))]
 
+#[cfg(all(feature = "sim", not(test), not(debug_assertions)))]
+compile_error!("`sim` is a world made up for tests, and never in a program that is released. An optimized simulator: --profile sim");
+
 pub mod acp;
 pub mod acp_harness;
 pub mod activity;
@@ -38,7 +41,7 @@ pub mod workspace;
 
 #[cfg(any(test, feature = "sim"))]
 use deckhand_engine::engine::testing::probe as script;
-pub use deckhand_engine::{limits, model, views};
+pub use deckhand_engine::{HAS_TESTING, limits, model, views};
 pub use deckhand_policy as policy;
 pub use deckhand_settings as settings;
 pub use deckhand_terminal as terminal;

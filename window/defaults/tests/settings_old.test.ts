@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { all, type Drawn, last } from "./load";
-import { ACTIONS, at, begin, changes, command, COMMANDS, CORE, cx, DETAILS, does, draw, escape, field, FILES, focus, focuses, harness, harnessState, hold, ICONS, ids, index, layers, mounted, named, open, PANEL, press, ran, read, readLimit, redrawn, REGISTRY, REPLIES, rig, SCENES, scope, sent, Settings, settings, settle, setUi, shell, start, state, steps, sure, tool, update, view } from "./settings";
+import { ACTIONS, at, begin, changes, command, COMMANDS, CORE, cx, DETAILS, does, draw, escape, field, FILES, focus, focuses, harness, harnessState, hold, ICONS, ids, index, layers, mounted, MOVED, named, open, PANEL, placeFor, press, ran, read, readLimit, redrawn, REGISTRY, REPLIES, rig, SCENES, scope, sent, Settings, settings, settle, setUi, shell, start, state, steps, sure, tool, update, view } from "./settings";
 beforeEach(begin);
 
 describe("open and closed", () => {
@@ -40,7 +40,7 @@ describe("the pages", () => {
 
   test("every switch of the core's registry is on one of them, once, but for what it moves back itself", () => {
     const seen = SCENES.flatMap(([, show]) => (show(), ids()));
-    for (const { id } of REGISTRY.filter(({ kind }) => kind === "Switch")) expect([id, seen.filter((one) => one === `${id}-switch`).length]).toEqual([id, ["separate_core", "prompt_recall_enabled"].includes(id) ? 0 : 1]);
+    for (const { id } of REGISTRY.filter(({ id, kind }) => kind === "Switch" && !MOVED.includes(placeFor(id)?.page))) expect([id, seen.filter((one) => one === `${id}-switch`).length]).toEqual([id, ["separate_core", "prompt_recall_enabled"].includes(id) ? 0 : 1]);
   });
 
   test("all that is found is there to be marked, whatever the core has", async () => {
@@ -51,10 +51,10 @@ describe("the pages", () => {
     ];
     for (const [name, core] of CORES) {
       await start({ ...core, ui: { settings_open: true } });
-      for (const one of index().filter(({ id }: any) => id)) {
+      for (const one of index().filter(({ id, place }: any) => id && !MOVED.includes(place.split(".")[0]))) {
         view.go(cx, one);
         await settle();
-        const absent = name === "nothing yet" && (one.place.startsWith("harnesses.") || one.place === "project" || one.id === "sound-finished" || one.id === "notify_grid" || one.id === "confirm_close" || one.id === "confirm_policy");
+        const absent = name === "nothing yet" && (one.place.startsWith("harnesses.") || one.place === "project" || one.id === "confirm_close" || one.id === "confirm_policy");
         if (!absent) expect([name, one.id, marked().length]).toEqual([name, one.id, 1]);
       }
     }
@@ -249,8 +249,6 @@ describe("an answer that comes late", () => {
 const NEVER = [...read("../src/host.rs").match(/if matches!\(\s*kind,([^)]+)\)/s)![1].matchAll(/"(\w+)"/g)].map(([, type]) => type);
 /** Commands of the core that `schema/released-v1.json` has not yet: out of here, and of the panel's cast, when it does. */
 const UNRELEASED = new Map<string, Map<string, boolean>>();
-/** The window's own, which the core never hears of (`window/src/editor_file.rs`). */
-const OWN = new Map([["set_editor", new Map(Object.keys(CORE.ui.editor).filter((key) => key !== "problem" && key !== "path").map((key) => [key, false]))]]);
 /** Arguments the core takes and its list of commands leaves out (`command_harness` in `src/core/harness.odin`). */
 const UNLISTED: Record<string, string[]> = { new_claude_session: ["harness"] };
 
@@ -271,7 +269,7 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
     for (const { type, ...args } of sent) {
       types.add(type);
       expect(NEVER).not.toContain(type);
-      const known = COMMANDS.get(type) ?? OWN.get(type) ?? UNRELEASED.get(type);
+      const known = COMMANDS.get(type) ?? UNRELEASED.get(type);
       expect([type, Boolean(known)]).toEqual([type, true]);
       expect([type, Object.keys(args).filter((arg) => !known!.has(arg) && !UNLISTED[type]?.includes(arg)), [...known!].filter(([arg, needed]) => needed && args[arg] === undefined).map(([arg]) => arg)]).toEqual([type, [], []]);
       expect([type, "confirm" in args, "confirm_token" in args]).toEqual([type, false, false]); // the window's own to send
@@ -338,14 +336,13 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
   }
   // each of these is somewhere to be pressed
   for (const type of [
-    "set_theme", "set_appearance", "set_text_size", "set_terminal_text_size", "set_reduce_motion", "set_dim_panes", "set_layout", "open_workspace", "set_home_dir", "set_folder", "setup_sheet", "set_keep_sessions", "set_tidy_projects",
     "set_pi_path", "set_harness_model", "set_harness_flags", "set_claude_default_flags", "set_claude_usage", "set_project_harness", "reset_project_harnesses", "add_claude_account", "rename_claude_account", "set_claude_account_default", "remove_claude_account",
     "add_antigravity_account", "rename_antigravity_account", "set_antigravity_account_default", "remove_antigravity_account", "install_agy", "harness_overlay_set", "harness_overlay_approve", "harness_overlay_remove", "instructions_set", "set_agent_name", "set_agent_model",
     "catalog_set_activations", "catalog_set_policy", "skill_write", "skill_set_scope", "skill_graduate", "skill_trust_assets", "skill_verify", "skill_remove", "skill_purge", "skill_adopt", "skills_adopt_all", "skills_trust_all", "setup_template_save", "setup_template_apply", "setup_template_sync", "setup_template_unlink", "instruction_plan", "instructions_adopt", "adoption_restore", "adoption_purge", "prompt_create", "set_pi_extension",
     "subagent_profile_create", "subagent_profile_set", "subagent_profile_clone", "subagent_profile_archive", "subagent_profile_purge", "subagent_adopt", "subagents_adopt_all", "set_mods_enabled", "set_mods_paused", "mod_disable", "mod_revert", "mod_reload", "mod_check", "restart_without_mods",
     "set_permission_level", "set_safety_dial", "set_confirm_policy", "set_close_confirm", "set_job_limits", "jobs_pause", "set_memory_fts_retention", "set_project_memory_link", "set_atlas_learns", "grant_create", "grant_narrow", "grant_pause", "grant_resume", "grant_revoke", "grant_undo_group", "ledger_undo", "copy_control_token",
     "set_web_access", "set_web_listen", "web_pair", "web_revoke", "set_remote_machines", "set_machines_reachable",
-    "new_claude_session", "new_chat", "open_file", "create_file", "reveal_in_finder", "copy_control_token", "set_notifications", "set_notify", "update_check", "update_download", "update_later", "update_skip", "set_update_check",
+    "new_claude_session", "new_chat", "open_file", "create_file", "reveal_in_finder",
   ])
     expect([type, types.has(type)]).toEqual([type, true]);
 }, 240_000); // (five seconds of work: a minute was not enough on a Mac with a load of 200)

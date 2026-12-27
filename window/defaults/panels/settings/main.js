@@ -114,7 +114,7 @@ const TOOL_ICONS = ["book-open", "network", "blocks", "bot", "package", "copy"];
 /** How long a title may be on the button that leads back to it. */
 const RETURN_MAX = 28;
 /** What only reads or shows something: nothing that Undo would be asked for. (`apply` writes what it planned.) */
-const LOOKS = ["atlas_overview", "copy_control_token", "instruction_plan", "open_file", "open_workspace", "rescan", "reveal_in_finder", "setup_sheet", "skill_verify", "update_check"];
+const LOOKS = ["copy_control_token", "file.open", "file.reveal_outside", "instruction_plan", "project.rescan", "rescan", "reveal_in_finder", "setup.open", "skill_verify", "update.check", "workspace.open"];
 const looks = (/** @type {{ type: string, apply?: unknown }} */ { type, apply }) => LOOKS.includes(type) && !apply;
 const SECOND = 1000;
 /** Sends one, whichever core it is for. (The types of `command` have the old core's answer for the old one's commands.) @type {(request: Command) => Promise<Ended>} */
@@ -180,7 +180,6 @@ export default class Settings extends View {
     this.editor = shown((s) => s.ui?.editor);
     // (what follows is the old core's, for the pages that still read it, and goes with the last of them)
     this.settings = shown((s) => s.settings);
-    this.status = shown((s) => s.status);
     this.projects = shown((s) => s.workspaces?.items);
     this.mods = shown((s) => s.atlas?.mods);
     this.log = shown((s) => s.atlas?.log);
@@ -206,7 +205,7 @@ export default class Settings extends View {
     /** The code shown to pair a browser, `{ code, address, ends, known }`, or `{ over }`: why it is gone. */
     this.pairing = null;
     this.clock = undefined; // counts it down
-    /** The core's own state, for what no view has: folders, and where accounts are. */
+    /** The old core's own state, for where accounts are. */
     this.core = null;
     this.formerHome = ""; // the main folder before the one chosen here
     this.finder = InputState.new("Find a tool");
@@ -604,7 +603,7 @@ export default class Settings extends View {
    * ends when they have answered. When Settings was closed before that, nothing comes of it but the reason of a refusal.
    * @param {Command | Command[]} requests one, or some to do in turn until one is refused
    * @param {Then} [then]
-   * @param {(why: string, cx: Context) => boolean} [refused] whether it did something about a refusal: then it is not said
+   * @param {(ended: Ended, cx: Context) => boolean} [refused] whether it did something about a refusal: then it is not said
    * @param {boolean} [reads] whether it only reads something
    */
   do(cx, requests, then, refused, reads) {
@@ -614,7 +613,7 @@ export default class Settings extends View {
     cx.spawn(async (cx) => {
       const ended = await this.send(cx, [requests].flat(), reads);
       const here = openGen === this.openGen && this.up && this.shell.is_open();
-      if (!went(ended) && !(here && refused?.(whyNot(ended), cx))) this.tell(cx, ended, here);
+      if (!went(ended) && !(here && refused?.(ended, cx))) this.tell(cx, ended, here);
       if (!here) return;
       if (went(ended)) then?.(ended.end === "ok" ? ended.reply : {}, cx);
       else this.stale = true;
@@ -733,7 +732,7 @@ export default class Settings extends View {
     }
     if (page === "tools" && this.manages) this.read({ type: "adoption_list" }, (backups) => (this.backups = backups));
     if (page === "safety") this.read({ type: "grant_list" }, (access) => (this.access = access));
-    if (page === "sessions" || page === "harnesses") this.read({ type: "get_state" }, (state) => (this.core = state));
+    if (page === "harnesses") this.read({ type: "get_state" }, (state) => (this.core = state));
     if (page === "layout") this.perf = measured();
     return tools;
   }

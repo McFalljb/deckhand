@@ -453,12 +453,10 @@ export function globalChoice(h, field) {
 /** The name a project goes by. */
 export const nameOf = (project) => project?.label || project?.display || project?.name || "";
 
-/** Four themes there are, with what `themes/*.json` says of each; what was saved under a name from before is one of them (`window/crates/deckhand-kit/src/theme.rs`). */
+/** Four themes there are, with what `themes/*.json` says of each. */
 export const LOOKS = [
   ["deckhand", "Deckhand Signature", "Slate ink with warm brass and crisp teal, layered like a chart table."],
   ["standard", "Standard", "Neutral graphite and slate with a sharp blue accent."],
   ["ghostty", "Ghostty", "Terminal-native obsidian and paper with vivid ANSI accents."],
   ["warm", "Warm", "Espresso and paper stone with terracotta and amber, tuned for low glare."],
 ];
-const FORMER = { graphite: "standard", study06: "deckhand" };
-export const lookNow = (theme = "") => FORMER[theme] ?? theme;

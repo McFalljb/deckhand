@@ -60,7 +60,7 @@ const VIEWS: Record<string, [string[], (...slices: any[]) => any]> = {
       extensions: ["guardrails", "shell", "agents", "model-rules", "memory", "action-items"].map((extension) => ({ harness: "pi", extension, on: value(`pi_ext_${extension.replaceAll("-", "_")}`) })),
       usage_sources: [{ harness: "claude", status_line: value("claude_usage_statusline"), background: value("claude_usage_background") }],
       web: { on: s.web?.enabled, listening: s.web?.listening, browsers: (s.web?.devices ?? []).map(({ id, name }: any) => ({ device: id, name })), listen: s.web_listen && { address: s.web_listen } },
-      reachable: s.machines?.reachable, machines_on: s.machines?.enabled, memory_on: s.safety?.atlas_learns, memory_days: s.memory_fts_retention, plugins_on: s.safety?.mods_enabled, plugins_hide_rows: value("mod_allow_hide_rows"), job_pi: s.pi_path,
+      reachable: s.machines?.reachable, machines_on: s.machines?.enabled, memory_on: s.safety?.atlas_learns, memory_days: s.memory_fts_retention, plugins_on: s.safety?.mods_enabled, plugins_hide_rows: value("mod_allow_hide_rows"), job_pi: s.pi_path, folders: [],
     };
   }],
   status: [["settings"], (s) => ({ update: { state: s.updates?.offered ? "available" : "up_to_date", checks: s.updates && !s.updates.checks_off, later: false } })],
@@ -91,6 +91,7 @@ const on = (type: string) => ({ on }: any) => ({ type, on });
 /** What the frame and the switches send, as the old core has it. */
 const OLD: Record<string, (command: any) => any> = {
   "view.focus": ({ widget }) => ({ type: "set_focus", widget }),
+  "file.open": (command) => ({ ...command, type: "open_file" }), "file.create": (command) => ({ ...command, type: "create_file" }), // (`openFile`, for the pages that aren't on the new core)
   "ledger.undo": ({ what }) => ({ type: "ledger_undo", change_id: what.change }),
   "setting.set": ({ setting: { name, value } }) => (name === "notifications" ? { type: "set_notifications", dock: value.dock_badge } : { type: name === "atlas_notifications" ? "set_notify" : `set_${name}`, on: value }),
   "agent.extension": ({ extension: name, on }) => ({ type: "set_pi_extension", name, on }),
@@ -101,7 +102,7 @@ const OLD: Record<string, (command: any) => any> = {
 };
 /** An answer of the old core, as the frame is told of one. (An editor's own command still looks at `ok`.) */
 function ended(request: any, reply: any) {
-  if (reply?.ok === false) return { ...reply, end: "refused", refusal: { code: reply.needs_confirmation ? "declined" : "not_now", message: reply.error || "The core refused it" } };
+  if (reply?.ok === false) return { ...reply, end: "refused", refusal: { code: reply.needs_confirmation ? "declined" : reply.error === "no such file" ? "not_found" : "not_now", message: reply.error || "The core refused it" } };
   const change = reply?.sync_change_id || reply?.change_id;
   const more = { ...(change && { change }), ...(request.type === "ledger_undo" && { undone: [request.change_id] }), ...(reply?.expires_in && { until: Date.now() + reply.expires_in * 1000 }) };
   return { ok: true, data: reply, created_id: reply?.created_id, end: "ok", reply: { ...reply, ...more } };
@@ -357,8 +358,10 @@ export const focuses = () => sent.filter(({ type }) => type === "set_focus").map
 export const shell = () => named("FormModal", view.shell);
 export const escape = async () => (view.shell.close(), await settle());
 
-/** The pages and their tabs: how each is reached. */
-export const SCENES: [string, () => void][] = PAGES.flatMap(([page]: string[]) =>
+/** The pages that are on the new core: settings_pages.test.ts has them. */
+export const MOVED = ["appearance", "layout", "sessions", "editor", "alerts"];
+/** The others and their tabs: how each is reached. */
+export const SCENES: [string, () => void][] = PAGES.filter(([page]: string[]) => !MOVED.includes(page)).flatMap(([page]: string[]) =>
   page === "project_tools" ? KINDS.map(([, name]: string[], tab: number) => [`${page}: ${name}`, () => void view.set(cx, { page, tab })]) :
   page === "library" ? [
     ...KINDS.map(([, name]: string[], kind: number) => [`library: ${name}`, () => void view.set(cx, { page, by: "tool", kind, chosen: "" })]),

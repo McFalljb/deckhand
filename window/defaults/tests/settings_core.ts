@@ -52,12 +52,14 @@ export let toasts: any[][] = [];
 /** What was sent, in order; and what a page asked the old core for. */
 export let sent: any[] = [];
 export let old: any[] = [];
+/** What the window itself answers: to a command that is its own (`set_editor`), to who asks for a folder, and how fast it draws. */
+export const own: { answers: Record<string, any>; folder: string | null; perf: any; measured: number } = { answers: {}, folder: null, perf: undefined, measured: 0 };
 /** How often a change drew it again. */
 export let redrawn = 0;
 
 export const setUi = (partial: object) => rig.store.setState((now) => ({ ui: { ...now.ui, ...partial } }));
 const asks = (request: any) => {
-  if (!request.type.includes(".")) return old.push(request), Promise.resolve({ end: "not_run", why: "not_allowed" });
+  if (!request.type.includes(".")) return old.push(request), Promise.resolve(own.answers[request.type] ?? { end: "not_run", why: "not_allowed" });
   sent.push(request);
   return rig.deckhand.command(request);
 };
@@ -72,8 +74,8 @@ const deckhand = {
   },
   run: (id: string) => void ran.push(id),
   toast: (...said: any[]) => void toasts.push(said),
-  perfSnapshot: () => undefined,
-  pickFolder: async () => null,
+  perfSnapshot: () => (own.measured++, own.perf),
+  pickFolder: async () => own.folder,
   Surface: { new: (...args: any[]) => element("Surface", args) },
 };
 export const [{ default: Settings }, model, { SWITCHES, control, setting }, { SHORTCUTS, EDITOR_KEYS }, { WIDTHS }] = await load(
@@ -97,6 +99,7 @@ export async function settle() {
 }
 export async function start(views: { [view: string]: any } = {}, ui: object = {}) {
   fresh();
+  Object.assign(own, { answers: {}, folder: null, perf: undefined, measured: 0 });
   [ran, toasts, sent, old, redrawn, shown] = [[], [], [], [], 0, { ...SEEN, ...views }];
   rig = await standIn({ views: Object.fromEntries(Object.entries(shown).filter(([, view]) => view !== undefined)) as Views });
   ({ core, store } = rig);

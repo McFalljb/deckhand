@@ -220,6 +220,35 @@ fn who_waited_is_still_due_after_a_crash() {
     assert!(room.recent("a")[0].contains("wasn't started again"), "{:?}", room.recent("a"));
 }
 
+/// Each of these has nothing beside it that would have to be on the drive, too.
+#[test]
+fn a_power_cut_takes_back_no_skip_no_run_and_no_end() {
+    let mut room = Room::new();
+    room.job("skipped", "0 11 * * *", "");
+    room.job("by-hand", "manual", "");
+    room.passes(LOOK);
+    room.asks(JobPause { which: ALL }).unwrap();
+    room.is(march(2, 11, 0));
+    assert_eq!(room.desk.model()[Jobs].jobs.get(&id("skipped")).unwrap().recent.len(), 1);
+    room.desk.restart(Ends::PowerCut);
+    room.window = room.desk.window();
+    // (before it has looked, and it wouldn't be too late yet)
+    room.asks(JobResume { which: ALL }).unwrap();
+    room.knows();
+    assert_eq!(room.running(), Vec::<String>::new());
+    room.runs_now("by-hand").unwrap();
+    room.desk.restart(Ends::PowerCut);
+    room.window = room.desk.window();
+    room.knows();
+    assert_eq!(room.ended("by-hand"), [RunStatus::Unknown]);
+    room.runs_now("by-hand").unwrap();
+    room.ends("by-hand", RunStatus::Ok);
+    room.desk.restart(Ends::PowerCut);
+    room.window = room.desk.window();
+    room.knows();
+    assert_eq!(room.row("by-hand").last.unwrap().status, RunStatus::Ok);
+}
+
 #[test]
 fn a_job_with_one_time_that_is_skipped_is_used_up() {
     let mut room = Room::new();

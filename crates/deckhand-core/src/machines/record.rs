@@ -273,7 +273,8 @@ pub fn validate_target(target: &str) -> Result<Line, Refusal> {
     if target.len() > TARGET_BYTES_MAX {
         return bad("That is too long for a machine's address.".into());
     }
-    if target.starts_with('-') || target.contains([' ', '\t']) {
+    let (user, host) = target.split_once('@').unwrap_or(("", target));
+    if target.starts_with('-') || host.starts_with('-') || target.contains([' ', '\t']) {
         return bad("Type only the machine, like me@nuc.local: ssh's options go in ~/.ssh/config.".into());
     }
     if has_explicit_port(target) {
@@ -281,11 +282,9 @@ pub fn validate_target(target: &str) -> Result<Line, Refusal> {
     }
     let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'@' | b':');
     if !target.bytes().all(allowed) {
-        let cleaned = Line::cleaned(target);
-        let short = cut_utf8(cleaned.as_str(), 40);
-        return bad(format!("{short:?} can't be used: type user@host or a name from ~/.ssh/config (letters, digits and . _ - @), like me@nuc.local."));
+        return bad("Type user@host or a name from ~/.ssh/config (letters, digits and . _ - @), like me@nuc.local.".into());
     }
-    if target_part_missing(target) {
+    if target_part_missing(target) || host.contains('@') || user.contains(':') || (host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err()) {
         return bad(PART_ERROR.into());
     }
     Line::new(target).map_err(|why| Refusal::new(ErrorCode::BadArguments, why.to_string()))

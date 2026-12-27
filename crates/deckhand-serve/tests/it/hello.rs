@@ -306,7 +306,7 @@ impl Home {
                     holder_needs: HOLDER_NEEDS,
                     began_with: BeganWith::default(),
                 }),
-                around: Around { now: mono, ended, is_told_to_end: is_over, gives_way: None, holder },
+                around: Around { now: mono, ended, is_told_to_end: is_over, gives_way: None, holder, machines: None },
                 last: Box::new(move |within| {
                     lasts.lock().unwrap().push(within);
                     true

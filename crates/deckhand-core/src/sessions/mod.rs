@@ -390,6 +390,27 @@ pub fn open_doc_tab(cx: &mut Cx<'_>, file: Place, title: &str) -> Result<TabId, 
     Ok(tab)
 }
 
+/// A local terminal for the user to log in themselves. No command, no input and no agent token.
+pub(crate) fn login_shell(cx: &mut Cx<'_>) -> Result<TabId, Refusal> {
+    use crate::model::place::Place;
+    use deckhand_holder_wire::launch::{Role, Size};
+    let session = {
+        let at = shown::at(cx.model, Viewer::Window);
+        cx.model[Sessions].sessions.iter().filter(|(id, row)| id.machine.is_none() && !row.is_atlas()).max_by_key(|(id, _)| (Some(**id) == at.session, at.visited(**id))).map(|(id, _)| *id)
+    };
+    let program = Place::new(launch::users_have(cx.model, "SHELL").unwrap_or("/bin/sh")).map_err(|_| Refusal::new(ErrorCode::NotFound, "No login shell is available."))?;
+    let env = launch::Env { is_for: launch::For::User, sets: Default::default() };
+    let spec = launch::Spec { program, args: vec![], folder: cx.model.engine.setup().home.clone(), env };
+    let plan = launch::LaunchPlan { spec, role: Role::Terminal(Size { columns: 80, rows: 24, width: 0, height: 0 }), placement: Placement::Host, speaks: None };
+    let tab = cx.new_id();
+    let child = launch::start(cx, launch::Owner::Tab(tab), plan)?;
+    let session = session.unwrap_or_else(|| begin(cx, false));
+    let row = Tab { session, title: Words::new("Log in with SSH"), child: Some(child.get()), kind: Kind::Shell, stays: false, agent: None };
+    change(cx, session, Change::New { tab, row, to: To::Side(Side::Main), front: Front::Keys, preview: false })?;
+    shown::goes_to(cx, session, Some(Side::Main));
+    Ok(tab)
+}
+
 /// The private terminal for an install. It can be the very first tab, before any project exists.
 pub(crate) fn install_tab(cx: &mut Cx<'_>, tab: TabId, child: Option<ChildKey>) -> Result<(), Refusal> {
     if let Some(child) = child {

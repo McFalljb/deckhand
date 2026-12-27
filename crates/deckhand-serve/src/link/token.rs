@@ -20,7 +20,7 @@ use deckhand_protocol::text::Secret;
 /// A name in the runtime folder that leads to something of ours. It is taken away again when this is dropped, unless it leads
 /// to something else by then.
 #[derive(Debug)]
-struct Name {
+pub(crate) struct Name {
     path: PathBuf,
     is: Is,
 }
@@ -53,7 +53,10 @@ impl Ours {
     /// `place`: [`places::prepare_run`]. Before anything is written there: takes away a dead core's socket. If somebody listens on
     /// it, everything in the folder is theirs.
     pub fn new(place: &Path) -> Result<Self, String> {
-        let path = place.join(places::CORE_SOCKET);
+        Self::clear(place.join(places::CORE_SOCKET), false)?;
+        Ok(Self { place: place.into(), names: vec![] })
+    }
+    fn clear(path: PathBuf, only_socket: bool) -> Result<(), String> {
         match path.symlink_metadata() {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("{}: {e}", path.display())),
@@ -63,11 +66,13 @@ impl Ours {
                     if listens {
                         return Err(format!("another core listens on {}", path.display()));
                     }
+                } else if only_socket {
+                    return Err(format!("{} isn't a socket", path.display()));
                 }
                 fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             }
         }
-        Ok(Self { place: place.into(), names: vec![] })
+        Ok(())
     }
     /// The window's token, where the window finds it. Whatever was there is replaced and never written into, so a link in its
     /// place leads nobody's token anywhere.
@@ -87,9 +92,7 @@ impl Ours {
     }
     /// `core.sock`: from here on clients come.
     pub fn listen(&mut self) -> Result<OwnedFd, String> {
-        let path = self.place.join(places::CORE_SOCKET);
-        let listens = || Ok((sock::listen(&path)?, Name::of(path.clone())?));
-        let (socket, name) = listens().map_err(|e: io::Error| format!("{}: {e}", path.display()))?;
+        let (socket, name) = listen_at(&self.place.join(places::CORE_SOCKET))?;
         self.names.push(name);
         Ok(socket)
     }
@@ -97,4 +100,14 @@ impl Ours {
     pub fn leave(self) {
         self.names.into_iter().for_each(std::mem::forget);
     }
+}
+
+fn listen_at(path: &Path) -> Result<(OwnedFd, Name), String> {
+    let listens = || Ok((sock::listen(path)?, Name::of(path.into())?));
+    listens().map_err(|e: io::Error| format!("{}: {e}", path.display()))
+}
+/// Like the core's own listener, but leaves a foreign file in the way alone.
+pub(crate) fn pairing_socket(path: &Path) -> Result<(OwnedFd, Name), String> {
+    Ours::clear(path.into(), true)?;
+    listen_at(path)
 }

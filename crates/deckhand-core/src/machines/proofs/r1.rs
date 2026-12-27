@@ -781,12 +781,11 @@ fn domain_timers_emit_concrete_reconnect_and_subscribe_whole_effects() {
 #[test]
 fn keeps_awake_only_when_online_with_running_work_and_views_redact_secrets_and_addresses() {
     let mut cores = TwoCores::new();
-    cores.pair_both_and_reach();
-    watch_machines(&mut cores.a, &mut cores.win_a);
-    let mut browser = cores.a.browser();
-    watch_machines(&mut cores.a, &mut browser);
+    cores.pair_both();
+    enable_reachable(&mut cores.b, &mut cores.win_b);
 
     let now = crate::engine::Now { mono: Moment(0), wall: deckhand_protocol::text::Wall::at(0) };
+    assert!(crate::machines::Machines::keeps_awake(cores.b.model(), now), "a receiver must stay available even while idle");
     // Offline: does not keep awake.
     assert!(!crate::machines::Machines::keeps_awake(cores.a.model(), now));
 
@@ -811,6 +810,10 @@ fn keeps_awake_only_when_online_with_running_work_and_views_redact_secrets_and_a
     let _gen2 = cores.connect_a_to_b();
     let _ = conn_gen;
 
+    enable_reachable(&mut cores.a, &mut cores.win_a);
+    watch_machines(&mut cores.a, &mut cores.win_a);
+    let mut browser = cores.a.browser();
+    watch_machines(&mut cores.a, &mut browser);
     // Put a diagnostic `said` line on a disconnect and verify browser NEVER sees `address` or `said`!
     let gen3 = cores.a.tries(|cx| adopt_connection(cx, cores.id_b)).unwrap().0;
     cores.a.does(|cx| {

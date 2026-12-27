@@ -52,6 +52,7 @@ use deckhand_protocol::{
 
 pub use run::{Around, End, Instead, Parts, live, part, serve, the_lock};
 pub use stream::ByteStream;
+pub(crate) use token::{Name as SocketName, pairing_socket};
 use who::Opener;
 use wire::{Reading, Writing};
 

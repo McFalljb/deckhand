@@ -141,11 +141,18 @@ impl System {
 
     /// One of the system's programs, to its end. An error: it didn't run, or it failed, and what it said.
     pub fn ask(&self, tool: &Path, arguments: &[&OsStr], until: Instant) -> Result<String, String> {
+        self.ask_until(tool, arguments, until, &|| false)
+    }
+
+    pub(crate) fn ask_until(&self, tool: &Path, arguments: &[&OsStr], until: Instant, stop: &dyn Fn() -> bool) -> Result<String, String> {
+        if stop() {
+            return Err("cancelled".into());
+        }
         let name = tool.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let limits = RunLimits { time: TOOL_WAIT.min(until.saturating_duration_since(Instant::now())), grace: Duration::from_millis(100), output: TOOL_SAYS_MOST };
         let mut command = Command::new(tool);
         command.args(arguments).env_clear().envs(self.environment());
-        let Output { bytes, code, errors } = run(command, &[], limits, &|| false).map_err(|why| format!("{name}: {why}"))?;
+        let Output { bytes, code, errors } = run(command, &[], limits, stop).map_err(|why| format!("{name}: {why}"))?;
         let said = String::from_utf8_lossy(&bytes);
         if code == 0 { Ok(said.into_owned()) } else { Err(format!("{name} failed ({code}): {}", format!("{} {}", errors.trim(), said.trim()).trim())) }
     }

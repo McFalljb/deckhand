@@ -150,4 +150,4 @@ impl<B: MessageBus, H> MessageBus for World<B, H> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -412,7 +412,7 @@ const SQL: &str = "is for the user and Atlas only";
 const NOBODYS_NOTES: &str =
     "A plugin, a script without an agent's token, an agent of another machine, a run that has ended | Nothing, unless the matrix gives it memory, and then notes and skills for everyone | Nothing |";
 const AT_THE_WINDOW: &str =
-    "Such notes, if they aren't locked, as its permissions allow | + The window's Memory page has all of this, plus undo through the ledger, pin, lock, move to another owner, and *rebuild index*.";
+    "It can neither pin a note nor undo a change: that takes this machine's window | + The window's Memory page has all of this, plus undo through the ledger, pin, lock, move to another owner, and *rebuild index*.";
 const BEYOND_AUTHOR: &str = "So creating or changing one asks the user, except on `Free` (D19).";
 pub const TO_BE_DECIDED: &str = "to be decided";
 pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[

@@ -10,7 +10,7 @@ pub mod publish;
 pub mod read;
 pub mod stop;
 pub mod switch;
-pub use switch::may_start_core;
+pub use switch::{may_start_core, may_start_core_with_holder};
 pub mod rights;
 #[cfg(test)]
 mod rights_tests;
@@ -74,9 +74,9 @@ fn is_real(path: &Path) -> bool {
     if !cfg!(any(test, debug_assertions)) {
         return false;
     }
-    static TEMP: LazyLock<[PathBuf; 2]> = LazyLock::new(|| {
+    static TEMP: LazyLock<[PathBuf; 3]> = LazyLock::new(|| {
         let temp = std::env::temp_dir();
-        [temp.canonicalize().expect("temporary folder"), temp]
+        [temp.canonicalize().expect("temporary folder"), temp, Path::new("/tmp").canonicalize().expect("short socket folder")]
     });
     outside(path, &TEMP[..], 0)
 }

@@ -75,6 +75,8 @@ pub struct List {
     pub sessions: Vec<Session>,
     pub handed_over: Vec<i64>,
     pub recoveries: BTreeSet<String>,
+    #[serde(default)]
+    pub intact_recoveries: BTreeMap<String, i64>,
     pub workspace_present: bool,
 }
 
@@ -212,13 +214,28 @@ pub(super) fn describe(v1: &V1, list: &mut List) {
         }
     }
     if let Ok(copies) = &v1.recovery {
-        list.recoveries.extend(copies.it.iter().map(|entry| entry.name.clone()));
+        for entry in &copies.it {
+            list.recoveries.insert(entry.name.clone());
+            if let Ok(copy) = &entry.holds
+                && copy.lost.is_empty()
+            {
+                list.intact_recoveries.insert(entry.name.clone(), copy.it.revision);
+            }
+        }
     }
 }
 
 /// No lock creation, no in-place database opens. Both paths and both runtime folders are explicit.
 pub fn check(places: &[Places; 2], system: &mut impl Processes) -> io::Result<Report> {
+    check_with_holder(places, system, &[])
+}
+
+/// At restart only the v2 holder's verified instance locks are ours. A shared runtime
+/// folder belongs to the selected source, not independently to both data folders.
+pub fn check_with_holder(places: &[Places; 2], system: &mut impl Processes, instances: &[fs::File]) -> io::Result<Report> {
     let roots = locks::folders(places)?;
+    let inherited = locks::inherited(places, instances)?;
+    let shared_run = places[0].folders.run == places[1].folders.run;
     let mut seen = BTreeSet::new();
     let mut candidates = vec![];
     let mut fallback = None;
@@ -234,12 +251,16 @@ pub fn check(places: &[Places; 2], system: &mut impl Processes) -> io::Result<Re
         let previous = raw.as_deref().map(serde_json::from_slice::<super::switch::Record>).transpose()?;
         let generation = previous.as_ref().map_or(0, |r| r.generation);
         let phase = previous.map(|r| r.phase);
-        let mut list = List { busy: work_locks(data, system)?, holders: holders(&place.folders.run, system)?, ..List::default() };
+        let mut list = List { busy: work_locks(data, system)?, ..List::default() };
+        if !shared_run {
+            list.holders = holders(&place.folders.run, system)?;
+        }
         let mut has_lock = false;
         for name in LOCKS {
             let path = data.join(name);
             has_lock |= locks::id(&path)?.is_some();
-            if system.busy(&path)? {
+            let ours = name == LOCKS[1] && inherited.values().any(|file| deckhand_os::lock::is_at(file, &path));
+            if !ours && system.busy(&path)? {
                 list.busy.insert(path);
             }
         }
@@ -287,8 +308,8 @@ pub fn check(places: &[Places; 2], system: &mut impl Processes) -> io::Result<Re
     if candidates.len() == 2 && candidates.iter().any(|(_, r)| r.record.is_some()) {
         candidates.retain(|(used, _)| *used);
     }
-    match candidates.len() {
-        0 => Ok(Report {
+    let mut report = match candidates.len() {
+        0 => Report {
             data: fallback.unwrap_or(&places[0].folders.data).clone(),
             has_v1: false,
             generation: 0,
@@ -299,8 +320,14 @@ pub fn check(places: &[Places; 2], system: &mut impl Processes) -> io::Result<Re
             unknown: vec![],
             roots,
             record: None,
-        }),
-        1 => Ok(candidates.pop().unwrap().1),
-        _ => Err(io::Error::other(format!("v1 data in both {} and {}", candidates[0].1.data.display(), candidates[1].1.data.display()))),
+        },
+        1 => candidates.pop().unwrap().1,
+        _ => return Err(io::Error::other(format!("v1 data in both {} and {}", candidates[0].1.data.display(), candidates[1].1.data.display()))),
+    };
+    if shared_run {
+        report.list.holders = holders(&places[0].folders.run, system)?;
+        report.running |= !report.list.holders.is_empty();
+        report.has_v1 |= report.running;
     }
+    Ok(report)
 }

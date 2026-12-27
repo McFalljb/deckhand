@@ -62,6 +62,20 @@ pub(super) fn busy(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Match the holder's open descriptions by inode, never by order or by a caller's claim.
+/// Taking the exclusive lock again on the same description doesn't release it.
+pub(super) fn inherited(places: &[Places; 2], files: &[File]) -> io::Result<BTreeMap<PathBuf, File>> {
+    let mut found = BTreeMap::new();
+    for file in files {
+        let path = places.iter().map(|p| p.folders.data.join(LOCKS[1])).find(|path| deckhand_os::lock::is_at(file, path));
+        let Some(path) = path else { return Err(io::Error::other("unexpected holder lock")) };
+        if !file.metadata()?.is_file() || !deckhand_os::lock::is_ours(file) || found.insert(path.canonicalize()?, file.try_clone()?).is_some() {
+            return Err(io::Error::other("invalid holder lock"));
+        }
+    }
+    Ok(found)
+}
+
 /// Dropping this releases the exclusion. Keep it through the last core/holder handoff.
 pub struct Locks {
     roots: BTreeMap<PathBuf, Option<Id>>,
@@ -131,6 +145,15 @@ impl Locks {
         if let Some(file) = self.files.remove(from) {
             self.files.insert(to.into(), file);
         }
+    }
+
+    pub(super) fn inherit(&mut self, places: &[Places; 2], files: &[File]) -> io::Result<()> {
+        self.files.extend(inherited(places, files)?);
+        self.verify(places)
+    }
+
+    pub(super) fn take_core_lock(&mut self, data: &Path) -> io::Result<File> {
+        self.files.remove(&data.canonicalize()?.join("v2")).ok_or_else(|| io::Error::other("missing v2 lock"))
     }
 
     /// Pass these same open descriptions on, without re-opening or downgrading them.

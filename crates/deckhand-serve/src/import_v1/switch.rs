@@ -1,6 +1,7 @@
 //! One record outside the stores. Only a verified, locked generation can become active.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -131,6 +132,8 @@ impl Switch<'_> {
 /// The core keeps this for its lifetime. A writer of uncertain identity still holds the conversation.
 pub struct Permit {
     pub locks: Locks,
+    /// Pass a clone to `link::serve` instead of opening the same lock with `link::the_lock`.
+    pub core_lock: File,
     writers: Vec<Process>,
 }
 impl Permit {
@@ -140,8 +143,13 @@ impl Permit {
 }
 
 pub(super) fn locked(places: &[Places; 2], system: &mut impl Processes) -> io::Result<(Locks, Record)> {
+    locked_with_holder(places, system, &[])
+}
+
+fn locked_with_holder(places: &[Places; 2], system: &mut impl Processes, instances: &[File]) -> io::Result<(Locks, Record)> {
     let mut locks = Locks::serialize(places)?;
-    let report = look::check(places, system)?;
+    locks.inherit(places, instances)?;
+    let report = look::check_with_holder(places, system, instances)?;
     let record = Record::load(&report)?.ok_or_else(|| io::Error::other("no switch record"))?;
     if report.running {
         return Err(io::Error::other("v1 still running"));
@@ -154,11 +162,16 @@ pub(super) fn locked(places: &[Places; 2], system: &mut impl Processes) -> io::R
 
 /// The sole start, schedule and export gate. `None` means a fresh home with no v1 data.
 pub fn may_start_core(places: &[Places; 2], system: &mut impl Processes) -> io::Result<Option<Permit>> {
-    let report = look::check(places, system)?;
+    may_start_core_with_holder(places, system, &[])
+}
+
+/// A restart takes back the same instance locks that the previous core gave the holder.
+pub fn may_start_core_with_holder(places: &[Places; 2], system: &mut impl Processes, instances: &[File]) -> io::Result<Option<Permit>> {
+    let report = look::check_with_holder(places, system, instances)?;
     if !report.has_v1 && report.record.is_none() {
         return Ok(None);
     }
-    let (locks, mut record) = locked(places, system)?;
+    let (mut locks, mut record) = locked_with_holder(places, system, instances)?;
     if !matches!(record.phase, Phase::Prepared | Phase::Active) {
         return Err(io::Error::other("switch not approved for activation"));
     }
@@ -170,12 +183,13 @@ pub fn may_start_core(places: &[Places; 2], system: &mut impl Processes) -> io::
     }
     super::publish::verify(&record)?;
     locks.verify(places)?;
+    let core_lock = locks.take_core_lock(&record.consent.data)?;
     if record.phase == Phase::Prepared {
         record.verify_backup()?;
         record.phase = Phase::Active;
         record.save()?;
     }
-    Ok(Some(Permit { locks, writers: record.writers }))
+    Ok(Some(Permit { locks, core_lock, writers: record.writers }))
 }
 
 /// Called by rollback after v2 shutdown, before handing control back to v1.

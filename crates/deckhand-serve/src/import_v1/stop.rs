@@ -73,6 +73,11 @@ fn final_save(place: &Places, before: &List) -> io::Result<()> {
     if let Some(name) = before.recoveries.difference(&after.recoveries).next() {
         return Err(io::Error::other(format!("missing recovery {name}; earlier copy kept")));
     }
+    for (name, revision) in &before.intact_recoveries {
+        if after.intact_recoveries.get(name).is_none_or(|now| now < revision) {
+            return Err(io::Error::other(format!("damaged recovery {name}; earlier copy kept")));
+        }
+    }
     for session in &before.sessions {
         let shells = |s: &look::Session| s.tabs.iter().filter(|(t, _)| t.starts_with("shell:")).count();
         if !after.sessions.iter().any(|s| s.id == session.id && shells(s) >= shells(session)) {
@@ -145,7 +150,7 @@ fn readable(v1: &V1, data: &Path) -> io::Result<()> {
     if let Ok(asides) = &v1.workspaces_aside {
         for aside in &asides.it {
             let newer = aside.written >= data.join("workspace.json").metadata().and_then(|m| m.modified()).ok();
-            if newer || ws.is_none_or(|w| w.projects.is_empty() && w.sessions.is_empty()) {
+            if newer || ws.is_none_or(|w| w.projects.len() <= 1 && w.sessions.is_empty()) {
                 return Err(io::Error::other(format!("check {} before switching", aside.file.name)));
             }
         }
@@ -166,7 +171,10 @@ pub fn stop<'a>(places: &'a [Places; 2], agreed: &Report, import_bytes: u64, sys
         if old.phase == Phase::Publishing {
             return Err(io::Error::other("finish pending publication first"));
         }
-        if old.phase == Phase::Started {
+        // A window must have exited before we can stop the core. If that very
+        // window is still open, the user could save or close work before agreeing again.
+        let still_open = old.consent.list.processes.iter().any(|p| p.role == Role::Window && agreed.list.processes.contains(p));
+        if old.phase == Phase::Started && !still_open {
             final_save(place, &old.consent.list)?;
         }
     }

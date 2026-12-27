@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use deckhand_files::acts::{Drive, Open, Sync};
 use deckhand_files::credentials::{is_secret_folder, is_secret_name, is_secret_path};
-use deckhand_files::read::{Links, Of, open};
+use deckhand_files::read::{Links, Of, ReadError, open};
 use deckhand_files::system::System;
 use serde::{Deserialize, Serialize};
 
@@ -98,8 +98,10 @@ fn put(drive: &mut System, path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 fn bytes(path: &Path) -> io::Result<Vec<u8>> {
     safe(path);
-    let mut file = open(path, Links::Refuse, Of::Deckhand).map_err(io::Error::other)?;
-    file.read_unchanged(1 << 30).map_err(io::Error::other)
+    open(path, Links::Refuse, Of::Deckhand).and_then(|mut file| file.read_unchanged(1 << 30)).map_err(|error| match error {
+        ReadError::Io(e) => e,
+        other => io::Error::other(other),
+    })
 }
 
 impl Snapshot {
@@ -176,22 +178,31 @@ impl Snapshot {
             result => result?,
         };
         let leaf = name.file_name().unwrap().to_str().ok_or_else(|| io::Error::other("backup name isn't text"))?;
+        let follows = matches!(name.to_str(), Some("data/workspace.json" | "data/workspace-ids.json" | "data/update.json" | "data/machines.json" | "data/antigravity/accounts.json"))
+            || name.starts_with("data/jobs") && name.components().count() == 4 && leaf == "state.json";
         if is_secret_name(leaf) || is_secret_path(leaf) || is_secret_folder(leaf) || EXCLUDED.contains(&leaf) {
             self.excluded.push(name.into());
         } else if m.is_dir() {
             for file in names(path)? {
                 self.add(&file, &name.join(file.file_name().unwrap()), depth + 1)?;
             }
-        } else if m.is_symlink() && matches!(name.to_str(), Some("data/workspace.json" | "data/workspace-ids.json" | "data/update.json" | "data/machines.json")) {
-            let real = path.canonicalize()?;
-            if !real.is_file() || is_secret_path(&real.to_string_lossy()) {
-                return Err(io::Error::other("unsafe store link"));
+        } else if m.is_symlink() && follows {
+            let Ok(real) = path.canonicalize() else {
+                self.unreadable.push(name.into());
+                return Ok(());
+            };
+            let target = real.to_string_lossy().to_lowercase();
+            if is_secret_path(&target) || Path::new(&target).ancestors().any(|part| EXCLUDED.iter().any(|excluded| part.ends_with(excluded))) {
+                self.excluded.push(name.into());
+            } else if real.is_file() {
+                self.add(&real, name, depth + 1)?;
+            } else {
+                self.unreadable.push(name.into());
             }
-            self.add(&real, name, depth + 1)?;
-        } else if m.is_file() && m.nlink() == 1 {
+        } else if m.is_file() && m.nlink() == 1 && m.mode() & 0o400 != 0 {
             let hash = match bytes(path) {
                 Ok(raw) => digest(&raw),
-                Err(_) if !name.starts_with("data/recovery") && name != Path::new("data/workspace.json") && m.mode() & 0o444 == 0 => {
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                     self.unreadable.push(name.into());
                     return Ok(());
                 }
@@ -200,7 +211,7 @@ impl Snapshot {
             self.size = self.size.saturating_add(m.len().max(4096));
             self.files.insert(name.into(), (path.to_owned(), hash));
         } else {
-            return Err(io::Error::other(format!("cannot safely back up {}", name.display())));
+            self.unreadable.push(name.into());
         }
         Ok(())
     }
@@ -262,13 +273,25 @@ impl Snapshot {
             }
             files.insert(key.clone(), hash.clone());
         }
-        if !before && files.contains_key(Path::new("data/memory-timelines.db")) {
-            let db = read::database::Database::of(&dest.join("data/memory-timelines.db"), &place.scratch);
-            if let Ok(db) = db {
-                let copy = dest.join("timelines.sqlite");
-                put(&mut drive, &copy, &[])?;
-                db.backup(&copy).map_err(io::Error::other)?;
-                files.insert("timelines.sqlite".into(), digest(&bytes(&copy)?));
+        let mut unreadable = self.unreadable.clone();
+        let timelines = Path::new("data/memory-timelines.db");
+        if !before && files.contains_key(timelines) {
+            match read::database::Database::of(&dest.join(timelines), &place.scratch) {
+                Err(_) => unreadable.push(timelines.into()),
+                Ok(db) => {
+                    let copy = dest.join("timelines.sqlite");
+                    put(&mut drive, &copy, &[])?;
+                    match db.backup(&copy) {
+                        Ok(()) => {
+                            files.insert("timelines.sqlite".into(), digest(&bytes(&copy)?));
+                        }
+                        Err(e) if deckhand_files::sqlite::is_damage(&e) => {
+                            deckhand_files::sqlite::remove(&copy)?;
+                            unreadable.push(timelines.into());
+                        }
+                        Err(e) => return Err(io::Error::other(e)),
+                    }
+                }
             }
         }
         #[derive(Serialize)]
@@ -278,7 +301,7 @@ impl Snapshot {
             unreadable: &'a [PathBuf],
             warning: &'static str,
         }
-        let manifest = Manifest { files, excluded: &self.excluded, unreadable: &self.unreadable, warning: "workspace.json can contain sign-in addresses; keep this backup private on this disk" };
+        let manifest = Manifest { files, excluded: &self.excluded, unreadable: &unreadable, warning: "workspace.json can contain sign-in addresses; keep this backup private on this disk" };
         let raw = serde_json::to_vec(&manifest)?;
         put(&mut drive, &dest.join("manifest.json"), &raw)?;
         for folder in [&dest, &parent] {

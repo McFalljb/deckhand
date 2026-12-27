@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::look::{self, Identity, Process, Processes, Role};
 use super::*;
+use crate::link;
 
 struct Home {
     _temp: tempfile::TempDir,
@@ -18,11 +19,12 @@ struct Home {
 
 impl Home {
     fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = tempfile::Builder::new().prefix("dh").tempdir_in(fs::canonicalize("/tmp").unwrap()).unwrap();
         let root = temp.path().canonicalize().unwrap();
-        let [home, scratch, data, old] = ["home", "scratch", "Deckhand", "pi-desk"].map(|name| root.join(name));
+        let [home, scratch] = ["home", "scratch"].map(|name| root.join(name));
+        let [data, old] = deckhand_os::places::data_folders(&home);
         for path in [&home, &scratch, &data, &root.join("run")] {
-            fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+            fs::DirBuilder::new().recursive(true).mode(0o700).create(path).unwrap();
         }
         let places = [(&data, "run"), (&old, "old-run")].map(|(folder, run)| Places::new(&home, Folders { data: folder.clone(), run: root.join(run) }, vec![], &scratch));
         fs::write(
@@ -118,9 +120,42 @@ fn two_data_folders_require_one_unambiguous_source() {
     fs::create_dir(&h.old).unwrap();
     fs::write(h.old.join("workspace.json"), r#"{"v":1}"#).unwrap();
     let why = check().unwrap_err().to_string();
-    assert!(why.contains("Deckhand") && why.contains("pi-desk"));
+    assert!(why.contains(&*h.data.to_string_lossy()) && why.contains(&*h.old.to_string_lossy()));
     fs::remove_file(h.data.join("workspace.json")).unwrap();
     assert_eq!(check().unwrap().data, h.old);
+    for root in [&h.data, &h.old] {
+        fs::write(root.join("unrelated"), root.as_os_str().as_encoded_bytes()).unwrap();
+    }
+    let before = [image(&h.data), image(&h.old)];
+    publish::publish(start(&h, &mut World::default()).unwrap()).unwrap();
+    assert!(h.old.join("v2").is_dir() && !h.data.join("v2").exists());
+    for (root, original) in [&h.data, &h.old].into_iter().zip(before) {
+        let after = image(root);
+        assert_eq!(after[root].1, original[root].1); // same directory; new locks change its mtime
+        for (path, was) in original {
+            if &path != root {
+                assert_eq!(after.get(&path), Some(&was));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shared_run_folder_does_not_make_two_sources() {
+    let mut h = Home::new();
+    fs::create_dir(&h.old).unwrap();
+    h.places[1].folders.run = h.places[0].folders.run.clone();
+    let socket = h.places[0].folders.run.join("holder-12345678.sock");
+    let _listener = deckhand_os::sock::listen(&socket).unwrap();
+    let mut world = World::default();
+    for data in [&h.data, &h.old] {
+        if data == &h.old {
+            fs::rename(h.data.join("workspace.json"), h.old.join("workspace.json")).unwrap();
+        }
+        let report = look::check(&h.places, &mut world).unwrap();
+        assert_eq!(&report.data, data);
+        assert!(report.running && report.list.holders.contains(&socket));
+    }
 }
 
 use stop::{Control, Request, stop};
@@ -252,6 +287,59 @@ fn a_refusal_restart_or_missing_save_keeps_the_holder_and_old_copy() {
         assert_eq!(fs::read(h.data.join("backups/before-1/data/recovery/a.djr")).unwrap(), b"earlier");
         assert!(may_start_core(&h.places, &mut world).is_err());
     }
+}
+
+const JOURNAL: &str = "{\"v\":1,\"path\":\"/x\"}\n{\"rev\":1,\"snap\":\"earlier\",\"crc\":1377232453}\n";
+
+#[test]
+fn fresh_consent_after_unsaved_work_uses_the_new_list() {
+    let h = Home::new();
+    fs::create_dir(h.data.join("recovery")).unwrap();
+    fs::write(h.data.join("recovery/a.djr"), JOURNAL).unwrap();
+    let mut world = World { live: vec![process(11, Role::Window), process(12, Role::Core { unit: false })], refuses: true, ..World::default() };
+    assert!(start(&h, &mut world).is_err());
+    assert_eq!(world.signals, [(11, Request::QuitWindow)]);
+    fs::remove_file(h.data.join("recovery/a.djr")).unwrap();
+    fs::write(h.data.join("workspace.json"), r#"{"v":1}"#).unwrap();
+    world.refuses = false;
+    publish::publish(start(&h, &mut world).unwrap()).unwrap();
+    assert_eq!(world.signals.last(), Some(&(12, Request::Terminate)));
+    assert_eq!(fs::read_to_string(h.data.join("backups/before-1/data/recovery/a.djr")).unwrap(), JOURNAL);
+}
+
+#[test]
+fn corruption_during_shutdown_still_blocks_a_retry() {
+    for corrupt in ["truncated", &format!("{JOURNAL}broken")] {
+        let h = Home::new();
+        fs::create_dir(h.data.join("recovery")).unwrap();
+        let journal = h.data.join("recovery/a.djr");
+        fs::write(&journal, JOURNAL).unwrap();
+        let corrupt = corrupt.to_owned();
+        let mut world = World { live: vec![process(12, Role::Core { unit: false }), process(13, Role::Holder)], ..World::default() };
+        assert!(look::check(&h.places, &mut world).unwrap().unreadable.is_empty());
+        world.on_signal = Some(Box::new(move |_, _| fs::write(&journal, &corrupt).unwrap()));
+        for _ in 0..2 {
+            assert!(start(&h, &mut world).is_err());
+            assert_eq!(world.signals, [(12, Request::Terminate)]);
+        }
+        assert_eq!(fs::read_to_string(h.data.join("backups/before-1/data/recovery/a.djr")).unwrap(), JOURNAL);
+    }
+}
+
+#[test]
+fn the_default_workspace_beside_a_set_aside_copy_needs_a_decision() {
+    let h = Home::new();
+    let aside = h.data.join("workspace.json.bad-1700000000");
+    fs::write(&aside, "{").unwrap();
+    File::open(&aside).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1699999995)).unwrap();
+    let workspace = h.data.join("workspace.json");
+    let full = fs::read(&workspace).unwrap();
+    fs::write(&workspace, r#"{"v":1,"projects":[{"cwd":"/a"}],"open_sessions":[],"settings":{"setup_seen":true}}"#).unwrap();
+    let mut world = World { live: vec![process(11, Role::Window)], ..World::default() };
+    assert!(start(&h, &mut world).is_err());
+    assert!(world.signals.is_empty());
+    fs::write(workspace, full).unwrap();
+    assert!(start(&h, &mut world).is_ok());
 }
 
 #[test]
@@ -428,6 +516,76 @@ fn fingerprint_tracks_forgetting_not_shared_runs_or_accounts() {
 }
 
 #[test]
+fn backup_follows_only_v1_store_links() {
+    let h = Home::new();
+    for name in ["antigravity/accounts.json", "jobs/a/state.json"] {
+        let path = h.data.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let target = path.with_extension("actual");
+        fs::write(&target, "{}").unwrap();
+        symlink(target, path).unwrap();
+    }
+    publish::publish(start(&h, &mut World::default()).unwrap()).unwrap();
+    for name in ["antigravity/accounts.json", "jobs/a/state.json"] {
+        assert_eq!(fs::read(h.data.join("backups/v1-1/data").join(name)).unwrap(), b"{}");
+    }
+}
+
+#[test]
+fn unsafe_or_unreadable_stores_do_not_block_the_rest() {
+    for kind in ["link", "hardlink", "mode"] {
+        let h = Home::new();
+        let path = h.data.join("services.json");
+        let target = h.data.join("other");
+        fs::write(&target, "{}").unwrap();
+        match kind {
+            "link" => symlink(target, &path).unwrap(),
+            "hardlink" => fs::hard_link(target, &path).unwrap(),
+            _ => {
+                fs::rename(target, &path).unwrap();
+                fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o044)).unwrap();
+            }
+        }
+        publish::publish(start(&h, &mut World::default()).unwrap()).unwrap();
+        let backup = h.data.join("backups/v1-1");
+        let manifest: serde_json::Value = serde_json::from_slice(&fs::read(backup.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["unreadable"], serde_json::json!(["data/services.json"]));
+        assert!(!backup.join("data/services.json").exists());
+        assert!(backup.join("data/workspace.json").exists());
+    }
+}
+
+#[test]
+fn followed_links_cannot_smuggle_excluded_stores_into_the_backup() {
+    for name in ["usage-salt", "web_push_vapid.json", "handover.json", "grants.json", "antigravity/profiles/a/file", "auth.json"] {
+        let h = Home::new();
+        let target = h.data.join(name);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, "not for the backup").unwrap();
+        symlink(target, h.data.join("machines.json")).unwrap();
+        publish::publish(start(&h, &mut World::default()).unwrap()).unwrap();
+        let backup = h.data.join("backups/v1-1");
+        assert!(!backup.join("data/machines.json").exists(), "{name}");
+        let manifest: serde_json::Value = serde_json::from_slice(&fs::read(backup.join("manifest.json")).unwrap()).unwrap();
+        assert!(manifest["excluded"].as_array().unwrap().contains(&serde_json::json!("data/machines.json")));
+    }
+}
+
+#[test]
+fn a_corrupt_timeline_is_preserved_without_a_partial_sqlite_copy() {
+    let h = Home::new();
+    fs::write(h.data.join("memory-timelines.db"), "not a database").unwrap();
+    let mut world = World { live: vec![process(12, Role::Core { unit: false })], ..World::default() };
+    publish::publish(start(&h, &mut world).unwrap()).unwrap();
+    assert!(world.live.is_empty());
+    let backup = h.data.join("backups/v1-1");
+    assert_eq!(fs::read(backup.join("data/memory-timelines.db")).unwrap(), b"not a database");
+    assert!(!backup.join("timelines.sqlite").exists());
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(backup.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["unreadable"], serde_json::json!(["data/memory-timelines.db"]));
+}
+
+#[test]
 fn timeline_rows_not_pages_and_a_wal_only_change_count() {
     let h = Home::new();
     let db = h.data.join("memory-timelines.db");
@@ -458,10 +616,14 @@ fn again(h: &Home) -> switch::Switch<'_> {
     let next = start(h, &mut world).unwrap();
     fs::write(next.stage().join("state"), "second").unwrap();
     fs::create_dir(h.data.join("plugins")).unwrap();
-    let plugin = next.stage().join("plugins/example");
+    stage_plugin(&next);
+    next
+}
+
+fn stage_plugin(switch: &switch::Switch<'_>) {
+    let plugin = switch.stage().join("plugins/example");
     fs::create_dir_all(&plugin).unwrap();
     fs::write(plugin.join("plugin.toml"), "sample").unwrap();
-    next
 }
 
 #[test]
@@ -514,31 +676,48 @@ fn interrupted_publication_preserves_both_generations_and_all_of_v1() {
 #[test]
 #[ignore = "the same for long: two interruptions at every publication boundary"]
 fn every_publish_boundary_is_retryable_twice() {
-    for first in 0..10 {
-        for second in 0..=8 {
-            let h = Home::new();
-            let next = again(&h);
-            let mut world = World::default();
-            switch::FAULT.set(Some((first, if second % 2 == 0 { libc::ENOSPC } else { libc::EACCES })));
-            assert!(publish::publish(next).is_err());
-            if first == 0 {
-                // Intent not yet written; the stage isn't authority. Rebuild without reusing it.
-                let retry = start(&h, &mut world).unwrap();
-                fs::write(retry.stage().join("state"), "second").unwrap();
-                publish::publish(retry).unwrap();
-                assert_eq!(fs::read(h.data.join("v2.kept-3/state")).unwrap(), b"first");
-                break;
-            }
-            switch::FAULT.set(Some((second, libc::ENOSPC)));
-            let retry = publish::recover(&h.places, &mut world);
-            switch::FAULT.set(None);
-            if retry.is_err() {
-                publish::recover(&h.places, &mut world).unwrap();
-            }
-            assert_eq!(fs::read(h.data.join("v2/state")).unwrap(), b"second");
-            assert_eq!(fs::read(h.data.join("v2.kept-2/state")).unwrap(), b"first");
-            if retry.is_ok() {
-                break;
+    // Both plans have ten boundaries: creating plugins on first install or keeping the previous store on a retry.
+    for fresh in [true, false] {
+        for first in 0..10 {
+            for second in 0..=8 {
+                let h = Home::new();
+                let mut world = World::default();
+                let next = if fresh {
+                    let switch = start(&h, &mut world).unwrap();
+                    assert!(!h.data.join("plugins").exists());
+                    fs::write(switch.stage().join("state"), "second").unwrap();
+                    stage_plugin(&switch);
+                    switch
+                } else {
+                    again(&h)
+                };
+                switch::FAULT.set(Some((first, if second % 2 == 0 { libc::ENOSPC } else { libc::EACCES })));
+                assert!(publish::publish(next).is_err());
+                let done = if first == 0 {
+                    // Intent not yet written; the stage isn't authority. Rebuild without reusing it.
+                    let retry = start(&h, &mut world).unwrap();
+                    fs::write(retry.stage().join("state"), "second").unwrap();
+                    stage_plugin(&retry);
+                    publish::publish(retry).unwrap();
+                    true
+                } else {
+                    switch::FAULT.set(Some((second, libc::ENOSPC)));
+                    let retry = publish::recover(&h.places, &mut world);
+                    switch::FAULT.set(None);
+                    if retry.is_err() {
+                        publish::recover(&h.places, &mut world).unwrap();
+                    }
+                    retry.is_ok()
+                };
+                assert_eq!(fs::read(h.data.join("plugins/example/plugin.toml")).unwrap(), b"sample");
+                assert_eq!(fs::read(h.data.join("v2/state")).unwrap(), b"second");
+                if !fresh {
+                    let kept = if first == 0 { "v2.kept-3/state" } else { "v2.kept-2/state" };
+                    assert_eq!(fs::read(h.data.join(kept)).unwrap(), b"first");
+                }
+                if done {
+                    break;
+                }
             }
         }
     }
@@ -591,8 +770,32 @@ fn holder_handoff_keeps_both_roots_excluded_and_the_old_choice() {
     for root in [&h.data, &h.old] {
         assert!(File::open(root.join("instance.lock")).unwrap().try_lock_shared().is_err());
     }
+    assert!(may_start_core(&h.places, &mut world).is_err());
+    assert!(may_start_core_with_holder(&h.places, &mut world, &files[..1]).is_err());
+    let report = look::check_with_holder(&h.places, &mut world, &files).unwrap();
+    assert!(!report.running && report.data == h.old);
+    let second = may_start_core_with_holder(&h.places, &mut world, &files).unwrap().unwrap();
+    assert_eq!(second.locks.instance_files().count(), 2);
+    drop(second);
     drop(files);
     assert_eq!(look::check(&h.places, &mut world).unwrap().data, h.old);
+}
+
+#[test]
+fn the_start_gate_and_serve_share_the_same_lock() {
+    let h = Home::new();
+    let mut world = World::default();
+    publish::publish(start(&h, &mut world).unwrap()).unwrap();
+    let permit = may_start_core(&h.places, &mut world).unwrap().unwrap();
+    let lock = permit.core_lock.try_clone().unwrap();
+    assert!(deckhand_os::lock::is_at(&lock, &h.data.join("v2")));
+    let result = link::serve(&h.places[0].folders.run, lock, |_| {
+        assert!(link::the_lock(&h.data, std::time::Duration::ZERO).unwrap().is_none());
+        Err(link::Instead::Fails("reached serve".into()))
+    });
+    assert_eq!(result.err().as_deref(), Some("reached serve"));
+    drop(permit);
+    assert!(link::the_lock(&h.data, std::time::Duration::ZERO).unwrap().is_some());
 }
 
 #[test]

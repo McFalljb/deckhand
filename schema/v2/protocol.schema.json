@@ -5199,7 +5199,7 @@
     },
     "BrowserTab": {
       "additionalProperties": false,
-      "description": "The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,\nwhile it does it.",
+      "description": "The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,\nwhile it does it. `recording`: which of its logs are kept now.",
       "properties": {
         "agent": {
           "anyOf": [
@@ -5310,6 +5310,15 @@
         },
         "private_page": {
           "type": "boolean"
+        },
+        "recording": {
+          "items": {
+            "$ref": "#/$defs/PageLog"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "taken_over": {
           "type": [
@@ -48165,7 +48174,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,\nwhile it does it.",
+          "description": "The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,\nwhile it does it. `recording`: which of its logs are kept now.",
           "properties": {
             "agent": {
               "anyOf": [
@@ -48280,6 +48289,15 @@
             },
             "private_page": {
               "type": "boolean"
+            },
+            "recording": {
+              "items": {
+                "$ref": "#/$defs/PageLog"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
             },
             "taken_over": {
               "type": [

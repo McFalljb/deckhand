@@ -29,7 +29,7 @@ use crate::{
         desk::{DetailPage, FolderKind, LeftTab, ListenAt, NoticeKind, SidebarSection, SidebarView, SortBy, WorktreeRow},
         files::{ChangeRow, CompareWith, DiskState, DockRow, EntryKind, GitState, LineEnd, RecipeRow, SelectedChange},
         library::{ManagedOnly, NativeRow, ProfileRow, ProposalRow, SkillRow, TemplateLink, TemplateRow, ToolRow},
-        pages::PageState,
+        pages::{PageLog, PageState},
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, AskId, ChangeId, ConversationId, DeviceId, DocId, DockId, DownloadId, HasIds, JobId, MachineId, NoticeId, PaneId, PluginId, ProjectId, SeeId, ServiceId, SessionId, SplitId, TabId},
@@ -420,10 +420,10 @@ wire! {
 }
 args! {
     /// The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,
-    /// while it does it.
+    /// while it does it. `recording`: which of its logs are kept now.
     pub struct BrowserTab {
         url: String, loading: bool, page: PageState, private_page: bool, per_cent_zoom: u16
-        ; error: Line, can_go_back: bool, can_go_forward: bool, downloads: Vec<DownloadRow>, agent: AgentId, doing: Line, taken_over: bool, asks: PageAsks, popup: BlockedPopup, popups_blocked: u32, find: PageFind, devtools: bool
+        ; error: Line, can_go_back: bool, can_go_forward: bool, downloads: Vec<DownloadRow>, agent: AgentId, doing: Line, taken_over: bool, asks: PageAsks, popup: BlockedPopup, popups_blocked: u32, find: PageFind, devtools: bool, recording: Vec<PageLog>
     }
     /// `path`: where it is saved. The core says it to the user here, and to an agent that may use the tab.
     pub struct DownloadRow { download: DownloadId, name: Line, received: Count, done: bool ; path: HostPath, total: Count, failed: Line, asks_first: bool }

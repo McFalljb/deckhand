@@ -157,9 +157,9 @@ declare module "deckhand" {
   export type BrowserRow = { device: DeviceId, name: Line, paired: Wall, seen?: Wall, connected?: boolean, this_one?: boolean, };
   /**
    * The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,
-   * while it does it.
+   * while it does it. `recording`: which of its logs are kept now.
    */
-  export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, doing?: Line, taken_over?: boolean, asks?: PageAsks, popup?: BlockedPopup, popups_blocked?: number, find?: PageFind, devtools?: boolean, };
+  export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, doing?: Line, taken_over?: boolean, asks?: PageAsks, popup?: BlockedPopup, popups_blocked?: number, find?: PageFind, devtools?: boolean, recording?: Array<PageLog>, };
   /**
    * Who asks. There is no "nobody yet" and no default: a link has no caller until its hello was accepted,
    * and until then nothing can be asked.
@@ -564,6 +564,10 @@ declare module "deckhand" {
    */
   export type PageDialog = { ask: AskId, kind: DialogKind, message: Text, origin: Line, };
   export type PageFind = { text: Line, matches: number, active: number, };
+  /**
+   * What Deckhand keeps of what a page does.
+   */
+  export type PageLog = "console" | "network";
   export type PagePermission = { ask: AskId, what: Array<Line>, origin: Line, };
   export type PageState = "open" | "opening" | "waiting" | "unloaded" | "closed" | "crashed";
   /**

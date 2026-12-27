@@ -1261,9 +1261,9 @@ export type BrowserStop = { tab: TabId, };
 export type BrowserStopAgent = { tab: TabId, };
 /**
  * The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,
- * while it does it.
+ * while it does it. `recording`: which of its logs are kept now.
  */
-export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, doing?: Line, taken_over?: boolean, asks?: PageAsks, popup?: BlockedPopup, popups_blocked?: number, find?: PageFind, devtools?: boolean, };
+export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, doing?: Line, taken_over?: boolean, asks?: PageAsks, popup?: BlockedPopup, popups_blocked?: number, find?: PageFind, devtools?: boolean, recording?: Array<PageLog>, };
 /**
  * `recording`: which of its logs are kept now.
  */

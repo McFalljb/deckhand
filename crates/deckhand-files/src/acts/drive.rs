@@ -37,6 +37,8 @@ pub trait Drive {
     fn new_link(&mut self, within: &Self::Folder, name: &OsStr, to: &OsStr) -> Result<(), Errno>;
     fn new_file(&mut self, within: &Self::Folder, name: &OsStr, mode: u32) -> Result<Self::File, Errno>;
     fn rename(&mut self, from: (&Self::Folder, &OsStr), to: (&Self::Folder, &OsStr)) -> Result<(), Errno>;
+    /// Each gets the other's name, in one step. A disk that can't do that says so, and does nothing.
+    fn exchange(&mut self, a: (&Self::Folder, &OsStr), b: (&Self::Folder, &OsStr)) -> Result<(), Errno>;
     /// Writes a name in another way that this disk takes for the same. It may do nothing, and say so by nothing.
     fn respell(&mut self, within: &Self::Folder, name: &OsStr, new: &OsStr) -> Result<(), Errno>;
 

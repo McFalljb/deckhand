@@ -76,7 +76,7 @@ domains! {
     atlas: Atlas [Settings Memory Ledger Harnesses Activity Sessions];
     jobs: Jobs [Settings Workspace Terminals Launches Activity Ledger Harnesses Sessions Viewer Atlas];
     plugins: Plugins [Settings Launches Ledger Services Activity Harnesses Sessions TabHost Jobs];
-    updates: Updates [Terminals Docs Activity Services Sessions Jobs];
+    updates: Updates [Settings Terminals Launches Docs Activity Services Sessions Jobs];
     machines: Machines [Settings Terminals Activity Harnesses Sessions TabHost Services Plugins Updates];
     toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harnesses Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
     #[cfg(any(test, feature = "sim"))]

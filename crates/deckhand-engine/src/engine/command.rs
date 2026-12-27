@@ -42,6 +42,11 @@ impl Warning {
     pub fn new(what: &impl Serialize, words: impl Into<String>) -> Self {
         Self { what: vec![serde_json::to_string(what).expect("ids, names and numbers")], words: words.into() }
     }
+    /// Several of a kind in one sentence, as in *3 programs end: …*. Whoever agrees to it agrees to each of them.
+    pub fn of<T: Serialize>(what: impl IntoIterator<Item = T>, words: impl Into<String>) -> Self {
+        let one = |it: T| serde_json::to_string(&it).expect("ids, names and numbers");
+        Self { what: what.into_iter().map(one).collect(), words: words.into() }
+    }
     /// All of them in one question. Whoever agrees to it agrees to each, also if by then another has gone.
     pub fn all(them: impl IntoIterator<Item = Self>) -> Option<Self> {
         them.into_iter().reduce(|all, it| Self { what: [all.what, it.what].concat(), words: format!("{} {}", all.words, it.words) })

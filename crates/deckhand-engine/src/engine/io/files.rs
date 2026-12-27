@@ -14,6 +14,7 @@
 //! | [`page`](Files::page) | a folder, after which name, and how many entries | nothing is said |
 //! | [`make`](Files::make) | a place where nothing is | nothing is there, or half of it is `left` |
 //! | [`move_to`](Files::move_to) | the item, and a place where nothing is | it is where it was, or `left` |
+//! | [`exchange`](Files::exchange) | two items | each is where it was, or both are exchanged; or as `move_to` |
 //! | [`copy`](Files::copy) | the item, each thing in it, and a place where nothing is | how far it came, and each thing that wasn't copied and why; or as `make` |
 //! | [`trash`](Files::trash) | the item | it is where it was, or `left`: in the Trash with its note |
 //! | [`bring_back`](Files::bring_back) | the item in the Trash, and where it was | it is in the Trash, or `left` |
@@ -106,6 +107,9 @@ pub trait Files {
     fn make_kept(&mut self, at: &Place, what: &New) -> Result<(Item, Result<(), Hitch>), NotDone>;
     /// Moves it there, where nothing is. Another way to write its own name counts as nothing.
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone>;
+    /// Gives each the other's name, in one step: a kill leaves both where they were, or both exchanged. A disk that can't do that refuses, and
+    /// it is never done in two. The first one, where it is now, and then the other.
+    fn exchange(&mut self, a: &Item, b: &Item) -> Result<(Item, Item), NotDone>;
     /// Copies it there, where nothing is. Of a folder it copies the `entries` that [`Files::list`] said were in it, without what the
     /// domain took out of them, and nothing else. Links stay links. What can't be copied is said, and the rest goes on. A cancel or a
     /// full disk ends it, and what was copied by then stays. It gets its name last.
@@ -306,6 +310,10 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone> {
         let is = Acts::move_to(self, item.at.path(), &item.is, to.path()).map_err(not_done)?;
         Ok(Item { at: to.clone(), is })
+    }
+    fn exchange(&mut self, a: &Item, b: &Item) -> Result<(Item, Item), NotDone> {
+        let (is_a, is_b) = Acts::exchange(self, (a.at.path(), &a.is), (b.at.path(), &b.is)).map_err(not_done)?;
+        Ok((Item { at: b.at.clone(), is: is_a }, Item { at: a.at.clone(), is: is_b }))
     }
     fn copy(&mut self, what: &Listed, to: &Place) -> Result<Copied, NotDone> {
         let acts::Copied { is, reached, missing, stopped } = Acts::copy(self, what, to.path()).map_err(not_done)?;

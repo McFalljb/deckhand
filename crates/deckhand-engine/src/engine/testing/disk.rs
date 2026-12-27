@@ -173,6 +173,10 @@ impl Disk {
         (tree.ignores_case, tree.respells) = (true, respells);
         tree.changed += 1;
     }
+    /// From now on two names can't be exchanged in one step.
+    pub fn never_exchanges(&self) {
+        self.tree.borrow_mut().never_exchanges = true;
+    }
     /// What it does with a folder that its owner can't write to. By itself nothing, so that no act counts on it.
     pub fn locked(&self, does: Locked) {
         self.tree.borrow_mut().locked = does;

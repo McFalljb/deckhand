@@ -11,6 +11,27 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         self.act(|it| it.shift(from, is, to))
     }
 
+    /// Gives each of the two the other's name, in one step: whoever is killed leaves both where they were, or both exchanged. A disk that
+    /// can't do it in one refuses, and it is never done in two. Says what each is by now, the first one first.
+    pub fn exchange(&mut self, (a, is_a): (&Path, &Thing), (b, is_b): (&Path, &Thing)) -> Done<(Thing, Thing)> {
+        self.act(|it| {
+            if a.starts_with(b) || b.starts_with(a) {
+                return Err(Hitch::IntoItself.into());
+            }
+            let ((folder_a, name_a), (folder_b, name_b)) = (it.above(a)?, it.above(b)?);
+            let (at_a, at_b) = ((&folder_a, name_a), (&folder_b, name_b));
+            it.step()?;
+            it.look(at_a, is_a)?;
+            it.look(at_b, is_b)?;
+            it.drive.exchange(at_a, at_b)?;
+            match (it.found(b, is_a), it.found(a, is_b)) {
+                (Some(now_a), Some(now_b)) => Ok((now_a, now_b)),
+                (None, _) => Err(NotDone { why: Hitch::Changed, left: it.left(at_b, Some(is_a.id)) }),
+                (_, None) => Err(NotDone { why: Hitch::Changed, left: it.left(at_a, Some(is_b.id)) }),
+            }
+        })
+    }
+
     pub(super) fn shift(&mut self, from: &Path, is: &Thing, to: &Path) -> Done<Thing> {
         let (old, name) = self.above(from)?;
         self.look((&old, name), is)?;

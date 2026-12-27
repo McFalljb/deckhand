@@ -7,13 +7,18 @@
 //! | whoever starts one again | the same with `restarts`, and once that program is gone `looks` and `start` |
 //! | whoever wants something of one that runs | `can`, `tell` |
 //! | whoever has to know what one runs with | `started` |
+//! | whoever has to know whether a harness is there, and which release | `installed`; and `looks_anew` once somebody has installed one |
+//! | whoever's start came to nothing | `looks_again`, in its `given_up`: its program may be somewhere else by now |
 //! | an adapter, in a domain above | implements `Harness`, and is in the `AllAbove` that the core is given |
 //! | whoever has a text for one in a terminal | `give`, then `until_taken` or `News::Composed`. `may_give` says whether it could go at once, and `words_for` why not. Nobody else types there for somebody |
 //! | whoever shows them, or acts for the user | `in_tab`, `send_first`, `drop_all`; `take_back` for whoever gave one |
 
 mod adapter;
 mod composer;
+mod find;
+mod login;
 mod manifest;
+mod node;
 mod pick;
 #[cfg(test)]
 mod proofs;
@@ -35,6 +40,9 @@ use deckhand_protocol::{
 
 pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Types, Way, Which};
 pub use composer::{Give, HeldId, How, What, drop_all, give, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
+pub use find::{Installed, again as looks_again, anew as looks_anew, installed};
+pub use manifest::Installs;
+pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
 pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, looks, restarts, start, warns};
 pub use started::{Started, begins, can, has_run, started, tell, writers, writes};
@@ -64,6 +72,10 @@ state! {
         quiet: Live<(), Moment>,
         /// The user has pressed Enter there: up to where the holder has it (`terminal::News::Typed`), and when that was.
         enters: Live<AgentId, (u64, Moment)>,
+        /// How it stands with the login shell, and which environment programs get.
+        login: Live<(), login::Login>,
+        /// What was found of each harness's program.
+        found: Live<HarnessId, find::Known>,
     }
 }
 #[derive(Debug)]
@@ -95,12 +107,14 @@ impl Domain for Harnesses {
         // (a loss is told with the name of its harness)
         composer::start(cx);
         started::sweeps(cx, &gone);
+        login::start(cx);
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
-        composer::next(model, now)
+        [composer::next(model, now), find::next(model)].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {
         composer::due(cx);
+        find::due(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         composer::hear(cx, news);
@@ -122,6 +136,8 @@ impl Domain for Harnesses {
     fn check(model: &Model) {
         started::check(model);
         composer::check(model);
+        login::check(model);
+        find::check(model);
     }
 }
 
@@ -138,8 +154,10 @@ impl Handle<Harnesses> for AgentReloadLater {
     }
 }
 
-pub fn in_start(_: &See<'_>) -> Option<StartView> {
-    None
+/// Which harnesses are there. (Accounts and what a project chose come with H3, what can be installed with H4.)
+pub fn in_start(see: &See<'_>) -> Option<StartView> {
+    let everywhere: Vec<_> = adapter::all(see.model).iter().map(|it| find::row(see.model, it.facts())).collect();
+    (!everywhere.is_empty()).then_some(StartView { everywhere, projects: vec![], machines: None, last: None })
 }
 pub fn tools(_: &See<'_>) -> Option<ToolsView> {
     None
@@ -148,11 +166,13 @@ pub fn tools(_: &See<'_>) -> Option<ToolsView> {
 /// Its accounts and extensions.
 pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
 /// Why the login shell gave no environment.
-pub fn in_status(_: &See<'_>, _: &mut StatusView) {}
+pub fn in_status(see: &See<'_>, status: &mut StatusView) {
+    status.shell_env_problem = login::why(see.model);
+}
 
 stubs! {
     Harnesses;
     agents: AgentInstall AgentConfigure AgentConfigureReset AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
         AgentRuleRemove AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault AgentDismissBanner;
-    desk: SetupOpen SetupRefreshShellEnv FolderSet;
+    desk: SetupOpen FolderSet;
 }

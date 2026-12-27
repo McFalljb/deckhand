@@ -1,6 +1,8 @@
 //! What a wish comes to, judged by what the session holder was asked, what is stored, and who is refused.
 
 mod desk;
+mod finds;
+mod login;
 mod orders;
 mod picks;
 mod texts;
@@ -22,7 +24,11 @@ use deckhand_protocol::{
     version::Release,
 };
 
-use super::{scripted::told, *};
+use super::{
+    find::{Places, Shell},
+    scripted::told,
+    *,
+};
 use crate::{
     activity::{Account, Title, testing::ENDED_AGENTS_KEPT_MAX},
     engine::{
@@ -95,14 +101,15 @@ fn saw(major: u32, wish: &Wish) -> Saw {
 }
 fn looked(wish: &Wish) -> Looks {
     let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
-    let path = ["/home/ada/bin", "/usr/bin"].map(place).into();
+    let harness: &'static dyn Harness = if wish.harness.as_str() == "silent" { &scripted::SILENT } else { &scripted::NAMES };
     Looks {
-        harness: if wish.harness.as_str() == "silent" { &scripted::SILENT } else { &scripted::NAMES },
+        harness,
         home: place(&format!("/home/ada/.{}", wish.harness)),
         conversation,
         folder: wish.folder.clone(),
         or_new: matches!(wish.talk, Talk::GoesOn { or_new: true, .. }),
-        path,
+        places: Places::by(0, "bin:/home/ada/bin:/usr/bin", &place("/home/ada"), |_| None, harness.facts()),
+        shell: Shell::HasNone,
         own: None,
     }
 }
@@ -150,9 +157,12 @@ fn starts(desk: &mut Desk, wish: &Wish) -> Result<Begun, Refusal> {
 /// The same, and its program runs.
 fn runs(desk: &mut Desk, wish: &Wish) -> ChildKey {
     let child = starts(desk, wish).unwrap().child;
+    begins(desk, child);
+    child
+}
+fn begins(desk: &mut Desk, child: ChildKey) {
     desk.holder(|holder| holder.reads_all());
     desk.holder(|holder| vec![holder.starts(child)]);
-    child
 }
 fn ends(desk: &mut Desk, child: ChildKey) {
     desk.holder(|holder| vec![holder.ends(child, Some(0))]);

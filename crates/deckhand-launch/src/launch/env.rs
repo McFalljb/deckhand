@@ -25,7 +25,8 @@ pub struct Env {
 }
 
 const FOR_ALL: [&str; 6] = ["HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL"];
-const PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+/// The `PATH` of whoever has none: the system's own programs.
+pub const SYSTEMS_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// Which terminal Deckhand itself was started from.
 const TERMINALS: [&str; 11] = ["TERM", "COLORTERM", "STY", "TERM_PROGRAM*", "LC_TERMINAL*", "TMUX*", "KITTY_*", "GHOSTTY_*", "ITERM_*", "WEZTERM_*", "VTE_*"];
@@ -45,7 +46,7 @@ pub(super) fn of(users: &UsersOwn, env: Env, own: BTreeMap<&str, String>) -> BTr
         }
         For::Nobody { path, passes } => {
             all.extend(FOR_ALL.iter().filter_map(|name| Some((name.to_string(), users_have(name)?))));
-            all.insert("PATH".into(), path.or(users_have("PATH")).filter(|path| !path.is_empty()).unwrap_or(PATH.into()));
+            all.insert("PATH".into(), path.or(users_have("PATH")).filter(|path| !path.is_empty()).unwrap_or(SYSTEMS_PATH.into()));
             for name in passes {
                 if let (false, Some(is)) = (all.contains_key(&name), users_have(&name)) {
                     all.insert(name, is);
@@ -136,7 +137,7 @@ mod tests {
         let has: UsersOwn = theirs.clone().into_iter().chain(never.map(|name| (name, "1".into()))).collect();
         assert_eq!(of(&has, Env { is_for: For::User, sets: BTreeMap::new() }, BTreeMap::new()), theirs.clone().into_iter().chain(map(&ALWAYS)).collect());
         let nobody = Env { is_for: For::Nobody { path: None, passes: has.keys().cloned().collect() }, sets: BTreeMap::new() };
-        assert_eq!(of(&has, nobody, BTreeMap::new()), theirs.into_iter().chain(map(&[("PATH", PATH)])).collect());
+        assert_eq!(of(&has, nobody, BTreeMap::new()), theirs.into_iter().chain(map(&[("PATH", SYSTEMS_PATH)])).collect());
     }
 
     #[test]
@@ -178,7 +179,7 @@ mod tests {
         assert_eq!(has(None, &[], &[]), with(&[("PATH", "/home/ada/bin")]));
         assert_eq!(has(Some("/jobs/bin"), &["API_KEY", "GONE", "PATH"], &[]), with(&[("PATH", "/jobs/bin"), ("API_KEY", "k")]), "a name that is there already isn't replaced");
         assert_eq!(has(Some(""), &[], &[("HOME", "/h"), ("DECKHAND_JOB", "j")]), {
-            let mut all = with(&[("PATH", PATH), ("DECKHAND_JOB", "j")]);
+            let mut all = with(&[("PATH", SYSTEMS_PATH), ("DECKHAND_JOB", "j")]);
             all.insert("HOME".into(), "/h".into());
             all
         });

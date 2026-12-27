@@ -15,6 +15,16 @@ use crate::engine::above::StartsPrograms;
 /// The user's environment, or what a program is given of it.
 pub type UsersOwn = BTreeMap<String, String>;
 
+/// The environment that this core was started with, where `HOME`, `USER` and `SHELL` are those of the user's account. The login shell is
+/// asked for more in it. Empty: nobody knows it, and no shell is asked. (Values can be secrets, and this ends in logs.)
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct BeganWith(pub UsersOwn);
+impl fmt::Debug for BeganWith {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "BeganWith({} variables)", self.0.len())
+    }
+}
+
 /// Nothing of it is said: a folder and an argument can tell something, too.
 macro_rules! not_printed {
     ($($it:ident)*) => { $(
@@ -48,6 +58,8 @@ pub struct Looked {
     pub exit: Exit,
     pub out: Vec<u8>,
     pub err: Vec<u8>,
+    /// It said more than `out` has: that is only the start of it.
+    pub cut: bool,
 }
 impl Work for Look {
     type Made = Looked;

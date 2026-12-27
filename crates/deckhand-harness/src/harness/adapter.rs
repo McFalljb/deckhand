@@ -24,7 +24,7 @@ use deckhand_protocol::{
     version::Release,
 };
 
-use super::{Has, Models, Program, Tools, Wish};
+use super::{Has, Installs, Models, Program, Tools, Wish};
 use crate::{
     activity::Account,
     engine::{Cx, On, io::Outside},
@@ -80,6 +80,8 @@ pub struct Facts {
     pub name: &'static str,
     /// The name of its program's file.
     pub program: &'static str,
+    /// Where it can be, and what says which release it is.
+    pub installs: &'static Installs,
     /// Where it keeps everything if no account says otherwise, from the user's home folder.
     pub home: &'static str,
     /// How it can be run. The first is taken that is as wished, and that the installed release has.
@@ -230,9 +232,13 @@ pub struct Conversation {
     pub began: Option<Wall>,
 }
 
+/// All that a core knows.
+pub(super) fn all(model: &Model) -> &'static [&'static dyn Harness] {
+    model.given::<AllAbove>().0
+}
 /// The adapter of a harness.
 pub fn of(model: &Model, harness: &HarnessId) -> Result<&'static dyn Harness, Refusal> {
-    let its = model.given::<AllAbove>().0.iter().find(|it| it.facts().harness == harness.as_str());
+    let its = all(model).iter().find(|it| it.facts().harness == harness.as_str());
     its.copied().ok_or_else(|| Refusal::new(ErrorCode::Unsupported, format!("This Deckhand can't start {harness}.")))
 }
 impl Facts {

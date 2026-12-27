@@ -2,6 +2,7 @@
 //! ([`crate::holder`]).
 
 use std::{
+    ffi::OsString,
     path::{Path, PathBuf},
     ptr,
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
@@ -11,7 +12,7 @@ use std::{
 use deckhand_core::{
     engine::{
         Setup,
-        io::{Found, Storage},
+        io::{BeganWith, Found, Storage},
     },
     model::place::Place,
 };
@@ -19,7 +20,7 @@ use deckhand_files::credentials::Places;
 use deckhand_holder_wire::{Moment, message::Leave};
 use deckhand_os::{
     fd, machine,
-    places::{CORE, CORE_SOCKET, Choice, Cores, run_v2},
+    places::{Account, CORE, CORE_SOCKET, Choice, Cores, run_v2},
     process,
     wake::Waker,
 };
@@ -172,6 +173,14 @@ fn home(said: &Path) -> Option<(Place, Option<Place>)> {
     let said = place(said).filter(|said| *said != real);
     Some((real, said))
 }
+/// What this process was given, and who the account says that the user is. (A name or a value that isn't text can't be passed on.)
+fn began_with(account: &Account, given: impl Iterator<Item = (OsString, OsString)>) -> BeganWith {
+    // (an account that names no shell has this one: passwd(5))
+    let shell = if account.shell.as_os_str().is_empty() { "/bin/sh".into() } else { account.shell.clone() };
+    let own = [("HOME", account.home.clone().into()), ("USER", account.name.clone()), ("LOGNAME", account.name.clone()), ("SHELL", shell.into_os_string())];
+    let all = given.chain(own.map(|(name, is)| (name.into(), is)));
+    BeganWith(all.filter_map(|(name, is)| Some((name.into_string().ok()?, is.into_string().ok()?))).collect())
+}
 /// What a core says of itself. (Its window's token isn't made yet.)
 fn about(system: &System, run: &Path, data: &Path, this: Option<&str>) -> Result<Setup, String> {
     let account = system.account.as_ref().ok_or("the system has no account for this user, so nobody knows where their files are")?;
@@ -204,11 +213,14 @@ fn about(system: &System, run: &Path, data: &Path, this: Option<&str>) -> Result
         window: Sha256([0; 32]),
         large_view: FRAME_BYTES_MAX as usize,
         holder_needs: system.waits.lets_go,
+        began_with: began_with(account, std::env::vars_os()),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::ffi::OsStringExt;
+
     use deckhand_files::programs;
     use deckhand_os::places::{CHANCES, CHOICE, CHOSEN, Trial as Tried};
 
@@ -230,6 +242,17 @@ mod tests {
         let next = programs::links(cores.folder(), CHOICE, &links).unwrap();
         programs::switch(&cores.folder().join(CHOSEN), next.as_ref()).unwrap();
         assert_eq!(about(&system, folder.path(), folder.path(), Some(&one)).unwrap().failed_version, Some(Line::cleaned("2.0.0-beta.1")));
+    }
+    #[test]
+    fn the_account_says_who_the_user_is_whatever_this_was_started_with() {
+        let account = |shell: &str| Account { home: "/home/ada".into(), name: "ada".into(), shell: shell.into() };
+        let given = || [("SHELL", "/x"), ("HOME", "/tmp"), ("KEY", "k")].map(|(name, is)| (name.into(), is.into())).into_iter().chain([(OsString::from("BAD"), OsString::from_vec(vec![0xff]))]);
+        for (shell, is) in [("/bin/zsh", "/bin/zsh"), ("", "/bin/sh")] {
+            let all = began_with(&account(shell), given());
+            let should = [("HOME", "/home/ada"), ("KEY", "k"), ("LOGNAME", "ada"), ("SHELL", is), ("USER", "ada")].map(|(name, is)| (name.into(), is.into()));
+            assert_eq!(all.0, should.into());
+            assert_eq!(format!("{all:?}"), "BeganWith(5 variables)", "no value ends in a log");
+        }
     }
     /// v1's `wt_homes`: what is above either of them is above the home folder.
     #[test]

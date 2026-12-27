@@ -4,7 +4,7 @@
 use crate::{
     activity::{self, Activity},
     engine::{
-        Cx,
+        Cx, Setup,
         testing::{Cast, cast, probe::Probe},
     },
     harness::{
@@ -25,6 +25,11 @@ static CAST: Cast = Cast {
     ..cast!(Settings, Policy, Terminals, Launches, Activity, Harnesses, Script, Somebody; activity::AllAbove::new(&[], &[], &[]), AllAbove::new(BOTH))
 };
 deckhand_engine::desk!(CAST);
+impl Desk {
+    pub fn with(setup: Setup) -> Self {
+        Self::of(setup, &CAST)
+    }
+}
 
 state! {
     /// What it hears is in `Probe`: `live["rang"]` has the kind of each notice, and `live["composed"]` each text by its number, with what

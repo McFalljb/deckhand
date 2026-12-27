@@ -13,7 +13,7 @@ use std::{
         unix::fs::{PermissionsExt, symlink},
     },
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Command, ExitCode, Stdio},
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -26,7 +26,7 @@ use std::{
 use deckhand_core::{
     engine::{
         HOLDER_NEEDS, Setup,
-        io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch},
+        io::{BeganWith, Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch},
         tokens::{self, Gets, Good, Token},
     },
     model::{place::Place, rows::Change},
@@ -55,8 +55,9 @@ use deckhand_protocol::{
     version::{PROTOCOL, Release},
 };
 use deckhand_serve::{
+    command::{Wish, obey},
     holder::{self, Looks, There},
-    launch::system::{WAITS, Waits},
+    launch::system::{Manager, System, WAITS, Waits},
     link::{Around, ByteStream, Door, End, Links, Parts, serve, the_lock},
 };
 use serde_json::{Value, json};
@@ -274,6 +275,7 @@ impl Home {
                     window,
                     large_view: FRAME_BYTES_MAX as usize,
                     holder_needs: HOLDER_NEEDS,
+                    began_with: BeganWith::default(),
                 }),
                 around: Around { now: mono, ended, is_told_to_end: is_over, gives_way: None, holder },
                 last: Box::new(move |within| {
@@ -561,6 +563,14 @@ fn played() {
                 Box::new(move || is_over.load(Ordering::SeqCst)),
             );
             assert_eq!(ended, Ok(End::Over));
+        }
+        // The program itself: `Program`.
+        "program" => {
+            let account = places::Account { home: path("home"), name: "ada".into(), shell: path("shell") };
+            // (none of the system's own programs is asked for anything)
+            let system = System { account: Some(account), manager: Manager::Launchd { launchctl: "/nowhere".into() }, ..System::here() };
+            let end = obey(&Wish::Serve { goes_on: false, run: path("run"), data: path("data") }, &system);
+            std::process::exit([0, 3].into_iter().find(|code| end == ExitCode::from(*code)).unwrap_or(1).into());
         }
         other => panic!("{other}"),
     }
@@ -1372,26 +1382,22 @@ fn of_two_that_start_at_once_one_serves_whole() {
 
 // ---- the program
 
-/// The released program, as it is, for a place of the test's. (Only it reads who this user is. It touches nothing of theirs.)
+/// The program as it is released, but for who its user is: the released one reads that from the system, and a core asks its user's login
+/// shell for their environment. So it would run the shell of whoever runs this test, with all that is in their files. This user has a
+/// folder of the test's, and a shell that says where it was asked and ends. (`played` is it, which ends by itself, too.)
 struct Program(Child);
 impl Program {
-    #[expect(clippy::disallowed_methods, reason = "a test may fork, and only so the program can have an alarm")]
     fn with_log(home: &Home, log: Stdio) -> Self {
-        // (from a place without a session holder beside it: it would ask the user's own system to start that)
-        let program = home.root.path().join(places::CORE);
-        if !program.exists() {
-            fs::copy(env!("CARGO_BIN_EXE_deckhand-core-serve"), &program).unwrap();
+        let [its, shell] = ["home", "shell"].map(|name| home.root.path().join(name));
+        if !shell.exists() {
+            fs::create_dir(&its).unwrap();
+            fs::write(&shell, "#!/bin/sh\npwd >> asked\n").unwrap();
+            fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let mut command = Command::new(program);
-        command.arg("serve").arg("--run").arg(&home.run).arg("--data").arg(&home.data).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
-        // SAFETY: a system call without conditions. If this test is killed, the core ends all the same.
-        unsafe {
-            std::os::unix::process::CommandExt::pre_exec(&mut command, || {
-                libc::alarm(300);
-                Ok(())
-            })
-        };
-        Self(command.spawn().unwrap())
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        let mut child = command.args(["--exact", "hello::played", "--nocapture"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(log).spawn().unwrap();
+        writeln!(child.stdin.take().unwrap(), "{}", json!({ "is": "program", "run": home.run, "data": home.data, "home": its, "shell": shell })).unwrap();
+        Self(child)
     }
     fn new(home: &Home) -> Self {
         Self::with_log(home, Stdio::piped())
@@ -1438,6 +1444,14 @@ fn the_program_serves_and_goes_on_after_it_was_killed() {
 
     let mut core = Program::new(&home);
     core.serves(&home);
+    // (the shell of the user that it was given, in their own folder, and nobody else's)
+    let (its, begin) = (home.root.path().join("home"), Instant::now());
+    let asked = || fs::read_to_string(its.join("asked")).unwrap_or_default();
+    while !asked().contains('\n') {
+        assert!(begin.elapsed() < Duration::from_secs(5), "it never asks its user's shell");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(asked().lines().next(), its.to_str());
     let of_window = home.window_token();
     let mut client = Client::at(&home, true);
     let first = client.hello(program(&token)).unwrap();

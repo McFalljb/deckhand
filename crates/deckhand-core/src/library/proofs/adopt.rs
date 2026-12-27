@@ -54,6 +54,23 @@ fn identity_links_and_all_or_no_admission() {
 }
 
 #[test]
+fn identity_of_deckhands_files_is_never_queried_as_a_harness_root() {
+    let (mut desk, _) = a_desk();
+    let mut user = desk.window();
+    let disk = files(&desk);
+    // Even a broken root in the private tree does not get opened or prevent reviewing the other harnesses.
+    let private = "/w/other/.deckhand/skills";
+    disk.link(private, "/absent");
+    let mut folders = the_folders();
+    folders.own[0].skills.push(place(private));
+    desk.does(|cx| reads_from(cx, folders));
+    disk.put(format!("{}/SKILL.md", native("ship")), a_skill("ship", ""));
+    let review = run(&mut desk, &mut user, all()).unwrap();
+    assert_eq!(review.items.len(), 1);
+    assert_eq!(review.items[0].name, line("ship"));
+}
+
+#[test]
 fn group_undo_and_committed_prefix() {
     let (mut desk, _) = a_desk();
     let mut user = desk.window();

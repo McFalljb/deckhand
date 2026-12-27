@@ -243,6 +243,10 @@ impl AnyCommand for MadeUp {
     fn asks(&self, cx: &Cx<'_>) -> String {
         asked(cx).about().into()
     }
+    fn propose(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
+        let Some(it) = own(cx) else { return does(cx, None).map(told) };
+        it.propose(cx)
+    }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
         let Some(it) = own(cx) else { return does(cx, None).map(told) };
         let did = it.run(cx)?;

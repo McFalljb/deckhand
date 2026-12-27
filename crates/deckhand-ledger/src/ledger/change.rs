@@ -18,7 +18,7 @@ use super::{
     Came, Due, Ledger, Left, News, Piece, Put, Row, Stands, check, folder,
     grants::{self, Under},
     image::{Image, hash},
-    is_within, purge,
+    is_within, propose, purge,
     spot::{Known, Spot, UNSEEN},
     undo,
     work::{Act, Back, Broke, Clear, Instead, Moves, NotBack, NotReady, Order, Prepare, Ready, Route, Text, To, Todo},
@@ -128,7 +128,10 @@ pub fn change(cx: &mut Cx<'_>, change: Change) -> Result<On<ChangeId>, Refusal> 
 /// The same, with its number. `under`: the grant that answered for the user.
 pub(super) fn wants(cx: &mut Cx<'_>, change: Change, under: Option<Under>) -> Result<(ChangeId, On<ChangeId>), Refusal> {
     let Change { kind, action, summary, why, parts, is_kept } = change;
-    let row = Row { summary, why, under, ..Row::new(cx, kind, action.as_str()) };
+    let approving = cx.done_for::<propose::Approving>();
+    let proposed = approving.map(|it| it.proposed_by.clone());
+    let proposal = approving.map(|it| it.proposal.clone());
+    let row = Row { summary, why, under, proposed, proposal, ..Row::new(cx, kind, action.as_str()) };
     assert!(parts.iter().any(|part| !matches!(part, Part::Archive { .. })), "a copy goes with what can be taken back");
     let todo = parts.into_iter().map(todo).collect::<Result<_, _>>()?;
     begin(cx, Start { is_kept, ..Start::new(row, todo) })
@@ -207,6 +210,8 @@ impl Row {
             over: BTreeMap::new(),
             under: None,
             group: None,
+            proposed: None,
+            proposal: None,
         }
     }
 }
@@ -266,9 +271,16 @@ pub(super) fn chooses(cx: &mut Cx<'_>, row: Row, what: Line, undoes: Option<Chan
     let parts = vec![Piece::Choice { what, back: back(change).map(Box::new) }];
     let is_same = |id: &ChangeId| cx.model[Ledger].changes.get(id).is_some_and(|other| other.kind == row.kind && parts[0].covers(&other.parts[0]));
     let undoes = undoes.or_else(|| undo::undone_by_this(cx).map(|(id, _)| id)).filter(is_same);
-    let row = Row { parts, undoes, ..row };
+    let approving = cx.done_for::<propose::Approving>().cloned();
+    let proposed = approving.as_ref().map(|it| it.proposed_by.clone());
+    let proposal = approving.as_ref().map(|it| it.proposal.clone());
+    let by = row.by.clone();
+    let row = Row { parts, undoes, proposed, proposal, ..row };
     cx.model[Ledger].changes.insert(change, row);
     undo::takes_effect(cx, change);
+    if let (Some(approving), Some(by)) = (approving, by) {
+        propose::is_done(cx, approving.proposal, change, by, approving.proposed_by);
+    }
     drop_oldest(cx);
     cx.tell(News::Changed(change));
     change
@@ -453,6 +465,10 @@ fn is_over(cx: &mut Cx<'_>, id: ChangeId) {
     cx.lasts();
     undo::takes_effect(cx, id);
     grants::is_done(cx, id);
+    let approved = cx.model[Ledger].changes.get(&id).and_then(|row| Some((row.proposal.clone()?, row.by.clone()?, row.proposed.clone()?)));
+    if let Some((proposal, by, proposed_by)) = approved {
+        propose::is_done(cx, proposal, id, by, proposed_by);
+    }
     cx.tell(News::Changed(id));
     drop_oldest(cx);
     cx.end_of(&id, &Ok(id));

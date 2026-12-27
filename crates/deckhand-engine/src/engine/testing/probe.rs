@@ -58,6 +58,8 @@ state! {
         words: Loose<(), Words>,
         /// What a core without `policy` lets an agent do.
         rights: Kept<AgentId, AgentRights> = "probe_rights",
+        /// What a core without `policy` lets scripts do.
+        everywhere: Live<(), Policy>,
         /// What a core without `activity` has in its bell.
         bell: Kept<NoticeId, NoticeRow> = "probe_bell",
         /// What `engine::stand_in` was told to show.
@@ -141,6 +143,10 @@ impl Probe {
     }
     pub fn loose(&self, key: &str) -> Option<&str> {
         self.loose.get(key).map(|row| &**row)
+    }
+    /// Sets the machine policy for scripts in tests without `policy`.
+    pub fn policy(&mut self, policy: Policy) {
+        self.everywhere.insert((), policy);
     }
 }
 impl Domain for Probe {
@@ -297,7 +303,13 @@ pub fn bell(see: &See<'_>) -> NotificationsView {
     NotificationsView { unread: Count::new(rows.len() as u64).expect("a few"), rows }
 }
 pub const ABOVE: Above = Above {
-    rights: above::Rights { stands: |model, agent| model[Probe].rights.get(agent).ok_or(None), ..above::Rights::NOBODY },
+    rights: above::Rights {
+        stands: |model, agent| model[Probe].rights.get(agent).ok_or(None),
+        everywhere: |model| {
+            static STRICTEST: std::sync::LazyLock<Policy> = std::sync::LazyLock::new(Policy::unread);
+            model[Probe].everywhere.get(&()).unwrap_or(&STRICTEST)
+        },
+    },
     agents: above::Agents { is_shown: |_, _| true, is_tab_shown: |_, _| true, ..above::Agents::NOBODY },
     apps: above::Apps { door, app_said, ..above::Apps::NOBODY },
     browsers: above::Browsers { lets_in: |model, device, key| (model[Probe].key_of(device) == Some(key.reveal())).then_some(()).ok_or_else(not_paired) },
@@ -342,6 +354,9 @@ impl AnyCommand for Script {
         // `is`: what stands behind the name that it was given
         found(cx, "is").map_or("Do it?".into(), |it| format!("Do it to {it}?"))
     }
+    fn propose(&self, _: &mut Cx<'_>) -> Result<Told, Refusal> {
+        Err(Refusal::new(ErrorCode::Internal, "Script doesn't propose."))
+    }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
         let script = cx.command_text();
         run(cx, &script).map(told)
@@ -360,13 +375,17 @@ pub fn is_a_script(command: &Command) -> Option<Box<dyn AnyCommand>> {
 struct Granted;
 impl AnyCommand for Granted {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        Ok(Target::new(Reach::OwnSession, Is::LibraryItem { granted: cx.model[Probe].row("grant").is_some() }))
+        let at = if cx.model[Probe].row("paired").is_some() { Reach::PairedMachines } else { Reach::OwnSession };
+        Ok(Target::new(at, Is::LibraryItem { granted: cx.model[Probe].row("grant").is_some() }))
     }
     fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
         None
     }
     fn asks(&self, _: &Cx<'_>) -> String {
         "Write it?".into()
+    }
+    fn propose(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
+        run(cx, "set proposed 1; granted at first; look skill; granted then").map(told)
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
         run(cx, "granted at first; look skill; granted then").map(told)
@@ -581,6 +600,9 @@ impl AnyCommand for Nobodys {
     }
     fn asks(&self, cx: &Cx<'_>) -> String {
         cx.asked().name().about().into()
+    }
+    fn propose(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
+        Err(not_built(cx.asked().name()))
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
         Err(not_built(cx.asked().name()))

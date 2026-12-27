@@ -29,13 +29,14 @@ use crate::{
         testing::{Cast, cast, for_agent, for_script, setup},
     },
     ledger::{
-        Above, Item, change_item, chosen_item, covers,
+        Above, Item, Proposed, change_item, chosen_item, covers,
         grants::{Grant, Who, facts},
+        propose,
         testing::says,
         undo_group,
     },
     limits::{GRANT_TARGETS_MAX, GRANTS_MAX, GROUPS_MAX},
-    model::{Domain, rows::state},
+    model::{Domain, place::Words, rows::state},
     policy::{
         Policy,
         testing::{check_all, is_on},
@@ -60,6 +61,27 @@ fn item(skill: &str) -> Item {
 impl Handle<Shelf> for SkillWrite {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         Ok(Target::new(Reach::OwnSession, Is::LibraryItem { granted: covers(cx, &item(&self.skill.to_string())) }))
+    }
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<SkillReply> {
+        let proposal = propose(
+            cx,
+            Proposed {
+                kind: Line::new("skill").unwrap(),
+                summary: Words::new(&format!("Write {}", self.skill)),
+                why: None,
+                preview: None,
+                target: Some(Words::new(&self.skill.to_string())),
+                scope: self.scope.clone().unwrap_or(which::OrAll::ALL),
+                command: self.clone().into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )?;
+        Ok(SkillReply { skill: self.skill, version: 1, status: SkillStatus::Active, change: None, proposal: Some(proposal) }.into())
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<SkillReply> {
         if self.description.as_ref().is_some_and(|it| it.as_str() == "looks") { cx.wait(on::work(Looks("the skill".into())), Looked(self)) } else { writes(cx, self) }
@@ -211,12 +233,18 @@ fn grant(profile: &str, targets: &[&str], lasts: GrantLasts) -> GrantCreate {
     let targets = NonEmpty::new(targets.iter().map(|it| Line::new(*it).unwrap()).collect()).unwrap();
     GrantCreate { harness: "pi".parse().unwrap(), profile: Line::new(profile).unwrap(), actions: NonEmpty::new(vec![GrantAction::Skill]).unwrap(), targets, lasts }
 }
-/// What becomes of it. A question stays open, and whoever asked it goes.
+/// What becomes of it. A question stays open, and whoever asked it goes; an agent's ask becomes a proposal.
 fn ends(desk: &mut Desk, who: &mut Someone, it: SkillWrite) -> End {
     let request = desk.asks(who, it);
     rests(desk);
     match answered(desk, who) {
-        Some(Ok(_)) => End::Done,
+        Some(Ok(reply)) => {
+            if reply.read::<SkillWrite>().unwrap().proposal.is_some() {
+                End::Asked
+            } else {
+                End::Done
+            }
+        }
         Some(Err(why)) => End::Refused(why),
         None => {
             desk.asks(who, RequestCancel { request });
@@ -575,12 +603,12 @@ fn one_for_one_time_comes_back_with_its_change() {
             let id = room.grants(GrantLasts::Once, &["skill:tidy", "skill:other", "project:prj_1"]);
             puts(&room.desk, "/w/tidy", "a");
             room.desk.asks(&mut room.agent, skill("tidy", if how == "not as it was" { "x>b" } else { "a>b" }));
-            // (somebody has it)
+            // (somebody has it, so the other agent isn't granted and proposes instead)
             let mut other = room.desk.program(for_agent(1));
             room.desk.asks(&mut other, skill("other", "choose"));
-            assert_eq!(answered(&mut room.desk, &mut other), None, "{case}");
-            let (_, words, _) = room.desk.question(&mut room.user).expect("the user is asked");
-            assert_eq!(words, SkillWrite::NAME.about(), "{case}");
+            let reply = answered(&mut room.desk, &mut other).expect("proposed immediately").expect("proposal recorded").read::<SkillWrite>().unwrap();
+            assert!(reply.proposal.is_some() && reply.change.is_none(), "{case}");
+            assert!(room.desk.question(&mut room.user).is_none(), "{case}");
             assert_eq!(room.listed_now(&id), GrantState::Used, "{case}");
             if how != "not as it was" {
                 room.desk.works("Prepare");

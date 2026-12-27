@@ -6,6 +6,7 @@
 //! - [`trace`]: an undo of several that is killed again and again.
 //! - [`single`]: what those don't show.
 //! - [`grants`]: what the user lets agents change without being asked: whom, what, for how long, and how all of it goes back.
+//! - [`proposals`]: an agent's ask about a library item that lasts until the user approves or dismisses it.
 //! - [`history`]: what the user chose for agents is a change like any other.
 //! - [`effect`]: what is in effect, worked out in another way, for each of them.
 
@@ -13,6 +14,7 @@ pub(super) mod effect;
 mod grants;
 mod history;
 mod meddles;
+mod proposals;
 mod single;
 mod trace;
 mod whole;
@@ -166,6 +168,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::GROUPS_MAX => grants::of_too_many_groups_the_oldest_goes,
         W::GROUP_IDLE => grants::a_run_of_changes_is_one_group,
         W::PAIRED_LATELY => grants::a_browser_gives_only_just_after_it_was_paired,
+        W::PROPOSAL_COMMAND_BYTES_MAX | W::PROPOSALS_MAX | W::PROPOSALS_BYTES_MAX | W::REJECTIONS_MAX | W::REJECTIONS_BYTES_MAX => proposals::proposal_and_rejection_limits_are_enforced,
         W::BACK_AGAIN => single::what_cant_go_back_is_tried_again,
     }
 };

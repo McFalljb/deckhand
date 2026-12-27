@@ -40,7 +40,7 @@ export function Atlas() {
 type Shown = { readonly atlas: AtlasView | undefined };
 
 const scopeOf = (scope: OrAll<ToolScope>) => ({ projects }: Views): string =>
-  "all" in scope ? "everywhere" : [...(scope.projects ?? []).map((it) => projects?.[it]?.name ?? "another project"), ...(scope.harnesses ?? []).map(nameOf), ...(scope.models ?? [])].join(", ");
+  "all" in scope ? "everywhere" : [...(scope.projects ?? []).map((it) => projects?.[it]?.name ?? "another project"), ...(scope.folders ?? []), ...(scope.harnesses ?? []).map(nameOf), ...(scope.models ?? [])].join(", ");
 function Proposals({ atlas }: Shown) {
   const host = useHost(), waits = useViews((views) => views.attention?.proposals ?? 0), rows = atlas?.proposals ?? [], scopes = useViews((views) => rows.map((it) => scopeOf(it.scope)(views)));
   const more = waits - rows.length, problem = atlas?.proposals_problem;

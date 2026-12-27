@@ -12,7 +12,7 @@ use crate::{
     number::{Count, Positive},
     text::{FileArg, HarnessId, HostPath, Line, Sha256, SomeLine, SomeText, Text, Wall},
     version::OrNew,
-    which::{ForOneHarness, FromSource, OneSkill, OrAll, Place, TemplatePlace, TheseHarnesses, TheseProjects, TheseTools, ToolPlace},
+    which::{ForOneHarness, FromSource, OneSkill, OrAll, Place, TemplatePlace, TheseHarnesses, ThesePlaces, TheseTools, ToolPlace},
 };
 
 // ---- memory
@@ -130,9 +130,10 @@ checked! {
     pub struct SkillGraduate { skill: SkillId ; version: Positive, hash: Sha256, pinned: bool, why: Line }
     /// What isn't said stays as it is, and one of the two is. `scope`: all of it, instead of the one there is.
     pub struct SkillScope { skill: SkillId ; scope: OrAll<ToolScope>, atlas_may_change: bool, version: Positive, hash: Sha256 }
-    /// Only in these projects, with these harnesses, for these models. What isn't named doesn't matter, so at least
-    /// one of them is. Everywhere is `{"all": true}`.
-    pub struct ToolScope { ; projects: NonEmpty<ProjectId>, harnesses: NonEmpty<HarnessId>, models: NonEmpty<Line> }
+    /// Only in these projects and folders, with these harnesses, for these models. `folders`: those that are no project here.
+    /// Together they are one list: being in any of the two is enough. What isn't named doesn't matter, so at least one of all
+    /// these is. Everywhere is `{"all": true}`.
+    pub struct ToolScope { ; projects: NonEmpty<ProjectId>, folders: NonEmpty<FileArg>, harnesses: NonEmpty<HarnessId>, models: NonEmpty<Line> }
 }
 impl SkillWrite {
     pub fn check(&self) -> Result<(), &'static str> {
@@ -156,12 +157,20 @@ impl SkillScope {
 }
 impl ToolScope {
     pub fn check(&self) -> Result<(), &'static str> {
-        let named = self.projects.is_some() || self.harnesses.is_some() || self.models.is_some();
-        if named { Ok(()) } else { Err("name `projects`, `harnesses` or `models`, or say `all`: true") }
+        let named = self.projects.is_some() || self.folders.is_some() || self.harnesses.is_some() || self.models.is_some();
+        if named { Ok(()) } else { Err("name `projects`, `folders`, `harnesses` or `models`, or say `all`: true") }
     }
 }
 choice! {
     pub enum SkillStatus { Draft, Active, Stale, Archived }
+    /// Whose a skill is.
+    pub enum SkillOrigin {
+        /// Deckhand's own: it comes with each version, and nobody edits it.
+        Deckhand,
+        /// It came with Deckhand to begin with. The user edits it, switches it off, and sets it back.
+        StartingPoint,
+        User,
+    }
     pub enum SkillOp { Add, Update, Archive, Unarchive }
     pub enum CheckState { NotRun, Running, Passed, Failed }
 }
@@ -169,11 +178,12 @@ choice! {
     pub enum NativeKind { Skill, AgentProfile, Instructions, McpServer, Plugin }
 }
 wire! {
-    pub struct SkillListReply { skills: Vec<SkillRow>, native: Vec<NativeRow> }
+    /// `as_of`: when the files were last read. `problem`: why not all of them could be: something can be missing here, or be as it was before.
+    pub struct SkillListReply { skills: Vec<SkillRow>, native: Vec<NativeRow> ; as_of: Wall, problem: Line }
     /// Without `scope`: what its file says of that can't be read, so it is offered to nobody. `other_projects`: how many
-    /// more there are in it.
+    /// more projects and folders there are in it.
     pub struct SkillRow {
-        skill: SkillId, description: Line, version: u32, status: SkillStatus, by_agent: bool, locked: bool, pinned: bool, uses: Count, files: SkillFiles, atlas_may_change: bool
+        skill: SkillId, origin: SkillOrigin, description: Line, version: u32, status: SkillStatus, by_agent: bool, locked: bool, pinned: bool, uses: Count, files: SkillFiles, atlas_may_change: bool
         ; scope: OrAll<ToolScope>, last_used: Wall, path: HostPath, hash: Sha256, text: Text, evidence: Text, other_projects: u32, for_this_project: bool, shadowed_by: Vec<Shadow>
     }
     /// The files beside a skill. `changed`: since they were trusted.
@@ -220,7 +230,7 @@ args! {
     #[derive(Default)]
     pub struct ProfileFields {
         ; description: Line, mode: Line, model: Line, thinking: Line, fallback_models: Vec<Line>, other_provider: bool, tools: OrAll<TheseTools>, without_tools: Vec<Line>,
-          skills: Vec<SkillId>, mcp_servers: Vec<Line>, harnesses: OrAll<TheseHarnesses>, projects: OrAll<TheseProjects>, background: bool, timeout_ms: Count, may_start_agents: bool
+          skills: Vec<SkillId>, mcp_servers: Vec<Line>, harnesses: OrAll<TheseHarnesses>, projects: OrAll<ThesePlaces>, background: bool, timeout_ms: Count, may_start_agents: bool
     }
     pub struct ProfileEverywhere {}
     pub struct ProfileInProject { project: ProjectId }
@@ -244,11 +254,13 @@ impl AgentProfileCreate {
     }
 }
 wire! {
-    pub struct AgentProfileListReply { profiles: Vec<ProfileRow>, native: Vec<NativeRow>, templates: Vec<ProfileTemplate> }
+    /// `as_of`, `problem`: as in `SkillListReply`.
+    pub struct AgentProfileListReply { profiles: Vec<ProfileRow>, native: Vec<NativeRow>, templates: Vec<ProfileTemplate> ; as_of: Wall, problem: Line }
     pub struct ProfileTemplate { template: Line, title: Line, fields: ProfileFields }
     /// `text`: of the whole file, so with the lines of its head that aren't among `fields`. `path`: only at this machine.
+    /// `problems`: what in it can't be read. If that is where it is offered, it is offered to nobody; if it is its mode, it only reads.
     pub struct ProfileRow {
-        role: Line, scope: ProfileScope, builtin: bool, customized: bool, read_only: bool, fields: ProfileFields, tokens: Count
+        role: Line, scope: ProfileScope, builtin: bool, customized: bool, read_only: bool, fields: ProfileFields, tokens: Count, problems: Vec<Line>
         ; path: HostPath, title: Line, archived: Wall, hash: Sha256, text: Text, default_text: Text, shadowed_by: Vec<Shadow>
     }
     pub struct ProfileReply { role: Line, path: HostPath ; hash: Sha256, change: ChangeId }

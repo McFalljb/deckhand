@@ -177,7 +177,7 @@ impl Schema {
     fn example(&self, of: &Value, turn: usize, depth: usize) -> Value {
         let mut made = Value::Null;
         if let Some(name) = name_in(of) {
-            const RULES: [&str; 7] = ["Grid", "ServiceSpec", "AppCall", "DocImage", "Refusal", "StyleMatch", "ToolScope"];
+            const RULES: [&str; 8] = ["Grid", "ServiceSpec", "AppCall", "DocImage", "Refusal", "StyleMatch", "ToolScope", "ThesePlaces"];
             let named = &self.whole["$defs"][name];
             let as_seen = named["type"] == "string" && named.get("enum").is_none() || depth > 12 || RULES.contains(&name) || name.ends_with("Id") || name.ends_with("Ref");
             made = match self.seen.get(name) {

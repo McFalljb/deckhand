@@ -197,19 +197,20 @@ pub const fn paths(about: &'static str) -> Arg {
 pub const fn some(name: &'static str, about: &'static str) -> Arg {
     must(name, Text, about).many(Commas).flag()
 }
-/// Only in some projects, with some harnesses, for some models. `within`: the object that says so.
+/// Only in some projects and folders, with some harnesses, for some models. `within`: the object that says so.
 macro_rules! scope {
     ($within:literal, $need:ident($says:expr)) => {
         [
             EVERYWHERE.into(concat!($within, ".all")).$need($says),
             some("projects", "only in these projects, like `prj_2`").into(concat!($within, ".projects")).$need($says),
+            must("folders", Path, "only in this folder, if it is no project. Say it again for each one").many(Again).flag().into(concat!($within, ".folders")).$need($says),
             some("harnesses", "only with these harnesses").into(concat!($within, ".harnesses")).$need($says),
             some("models", "only for these models").takes(Line).into(concat!($within, ".models")).$need($says),
         ]
     };
 }
-pub const SCOPE: [Arg; 4] = scope!("scope", one_of("{--everywhere}, or {--projects}, {--harnesses} or {--models}"));
-pub const CHANGED_SCOPE: [Arg; 4] = scope!("scope", one_of(SKILL_CHANGE));
+pub const SCOPE: [Arg; 5] = scope!("scope", one_of("{--everywhere}, or {--projects}, {--folders}, {--harnesses} or {--models}"));
+pub const CHANGED_SCOPE: [Arg; 5] = scope!("scope", one_of(SKILL_CHANGE));
 /// (of a skill: where it is offered, whether Atlas may change it, or both)
-pub const SKILL_CHANGE: &str = "{--everywhere}, or {--projects}, {--harnesses} and {--models}, which take the place of all that was said before, or {--atlas_may_change}";
-pub const NEW_SCOPE: [Arg; 4] = scope!("scope", may("it stays as it is. A new one has to say it"));
+pub const SKILL_CHANGE: &str = "{--everywhere}, or {--projects}, {--folders}, {--harnesses} and {--models}, which take the place of all that was said before, or {--atlas_may_change}";
+pub const NEW_SCOPE: [Arg; 5] = scope!("scope", may("it stays as it is. A new one has to say it"));

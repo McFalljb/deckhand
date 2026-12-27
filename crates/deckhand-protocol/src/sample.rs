@@ -21,7 +21,7 @@ use crate::{
     plugin::{ServiceSpec, StyledKind},
     settings::{CloseConfirm, TabKind},
     text::{AccountName, AppLine, FileArg, GuestPath, HarnessId, Heading, HostPath, Line, Secret, Sha256, SocketAddress, SomeLine, SomeText, Text, Wall, WebAddress},
-    which::OrAll,
+    which::{OrAll, ThesePlaces},
 };
 
 pub trait Sample {
@@ -160,6 +160,12 @@ impl ToolScope {
         let named = self.check().is_ok();
         let harnesses = if named { self.harnesses } else { NonEmpty::new(vec![HarnessId::new("pi").unwrap()]) };
         Self { harnesses, ..self }
+    }
+}
+impl ThesePlaces {
+    pub fn mended(self) -> Self {
+        let projects = if self.check().is_ok() { self.projects } else { NonEmpty::new(vec![Id::here(2)]) };
+        Self { projects, ..self }
     }
 }
 impl CloseConfirm {

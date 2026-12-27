@@ -717,7 +717,9 @@ wire! {
         name: Line, open: bool, mark: Mark, unread: Count, proposals: Vec<ProposalRow>, memory_indexing: bool
         ; agent: AgentId, session: SessionId, tab: TabId, model: Line, thinking: Line, last_change: ChangeId, notes_problem: Line, proposals_problem: Line
     }
-    pub struct LibraryView { skills: Vec<SkillRow>, profiles: Vec<ProfileRow>, native: Vec<NativeRow>, loading: bool }
+    /// `as_of`: when the files were last read. There is none until they were once. `refreshing`: they are being read again, and this is how it
+    /// was before. `problem`: why not all of them could be read.
+    pub struct LibraryView { skills: Vec<SkillRow>, profiles: Vec<ProfileRow>, native: Vec<NativeRow>, refreshing: bool ; as_of: Wall, problem: Line }
     /// `tools`, `managed_only`, `instruction_files`: as they are in `place`, that of the session this client looks at, or
     /// the default without one. How a tool is in every place, `library.tools` says. `problem`: why the tools can't be read,
     /// and `templates_problem` the same of the templates.

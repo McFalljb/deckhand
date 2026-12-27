@@ -1414,7 +1414,7 @@
           "$ref": "#/$defs/ProfileScope"
         },
         "which": {
-          "$ref": "#/$defs/OrAll11"
+          "$ref": "#/$defs/OrAll12"
         }
       },
       "required": [
@@ -1541,12 +1541,33 @@
       "type": "object"
     },
     "AgentProfileListReply": {
+      "description": "`as_of`, `problem`: as in `SkillListReply`.",
       "properties": {
+        "as_of": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wall"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "native": {
           "items": {
             "$ref": "#/$defs/NativeRow"
           },
           "type": "array"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "profiles": {
           "items": {
@@ -2878,7 +2899,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll7"
+          "$ref": "#/$defs/OrAll8"
         }
       },
       "required": [
@@ -5386,7 +5407,7 @@
         "which": {
           "anyOf": [
             {
-              "$ref": "#/$defs/OrAll9"
+              "$ref": "#/$defs/OrAll10"
             },
             {
               "type": "null"
@@ -9222,7 +9243,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll6"
+              "$ref": "#/$defs/OrAll7"
             }
           },
           "required": [
@@ -10314,7 +10335,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll7"
+              "$ref": "#/$defs/OrAll8"
             }
           },
           "required": [
@@ -11344,7 +11365,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll8"
+              "$ref": "#/$defs/OrAll9"
             }
           },
           "required": [
@@ -12173,7 +12194,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll8"
+              "$ref": "#/$defs/OrAll9"
             }
           },
           "required": [
@@ -12973,7 +12994,7 @@
             "which": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/OrAll9"
+                  "$ref": "#/$defs/OrAll10"
                 },
                 {
                   "type": "null"
@@ -14678,7 +14699,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll10"
+              "$ref": "#/$defs/OrAll11"
             }
           },
           "required": [
@@ -14890,7 +14911,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll11"
+              "$ref": "#/$defs/OrAll12"
             }
           },
           "required": [
@@ -15182,7 +15203,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll11"
+              "$ref": "#/$defs/OrAll12"
             }
           },
           "required": [
@@ -15354,7 +15375,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll12"
+              "$ref": "#/$defs/OrAll13"
             }
           },
           "required": [
@@ -16270,7 +16291,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll13"
+              "$ref": "#/$defs/OrAll14"
             }
           },
           "required": [
@@ -16288,7 +16309,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll13"
+              "$ref": "#/$defs/OrAll14"
             }
           },
           "required": [
@@ -16306,7 +16327,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll13"
+              "$ref": "#/$defs/OrAll14"
             }
           },
           "required": [
@@ -16442,7 +16463,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll13"
+              "$ref": "#/$defs/OrAll14"
             }
           },
           "required": [
@@ -16872,7 +16893,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll14"
+              "$ref": "#/$defs/OrAll15"
             }
           },
           "required": [
@@ -17001,7 +17022,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll14"
+              "$ref": "#/$defs/OrAll15"
             }
           },
           "required": [
@@ -17412,7 +17433,7 @@
               "$ref": "#/$defs/Line"
             },
             "on": {
-              "$ref": "#/$defs/OrAll9"
+              "$ref": "#/$defs/OrAll10"
             },
             "type": {
               "const": "plugin.bar_remove",
@@ -17453,7 +17474,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll15"
+              "$ref": "#/$defs/OrAll16"
             }
           },
           "required": [
@@ -19796,7 +19817,7 @@
           "$ref": "#/$defs/SessionId"
         },
         "which": {
-          "$ref": "#/$defs/OrAll8"
+          "$ref": "#/$defs/OrAll9"
         }
       },
       "required": [
@@ -21136,7 +21157,7 @@
           ]
         },
         "which": {
-          "$ref": "#/$defs/OrAll8"
+          "$ref": "#/$defs/OrAll9"
         }
       },
       "required": [
@@ -27364,7 +27385,7 @@
           ]
         },
         "which": {
-          "$ref": "#/$defs/OrAll13"
+          "$ref": "#/$defs/OrAll14"
         }
       },
       "required": [
@@ -27536,7 +27557,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll13"
+          "$ref": "#/$defs/OrAll14"
         }
       },
       "required": [
@@ -27621,7 +27642,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll13"
+          "$ref": "#/$defs/OrAll14"
         }
       },
       "required": [
@@ -28040,7 +28061,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll13"
+          "$ref": "#/$defs/OrAll14"
         }
       },
       "required": [
@@ -28516,7 +28537,7 @@
           "$ref": "#/$defs/Place"
         },
         "which": {
-          "$ref": "#/$defs/OrAll12"
+          "$ref": "#/$defs/OrAll13"
         }
       },
       "required": [
@@ -28923,9 +28944,17 @@
       "type": "object"
     },
     "LibraryView": {
+      "description": "`as_of`: when the files were last read. There is none until they were once. `refreshing`: they are being read again, and this is how it\nwas before. `problem`: why not all of them could be read.",
       "properties": {
-        "loading": {
-          "type": "boolean"
+        "as_of": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wall"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "native": {
           "items": {
@@ -28933,11 +28962,24 @@
           },
           "type": "array"
         },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "profiles": {
           "items": {
             "$ref": "#/$defs/ProfileRow"
           },
           "type": "array"
+        },
+        "refreshing": {
+          "type": "boolean"
         },
         "skills": {
           "items": {
@@ -28950,7 +28992,7 @@
         "skills",
         "profiles",
         "native",
-        "loading"
+        "refreshing"
       ],
       "type": "object"
     },
@@ -32144,7 +32186,7 @@
     "OrAll10": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneSkill"
+          "$ref": "#/$defs/OneSession"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -32155,7 +32197,7 @@
     "OrAll11": {
       "anyOf": [
         {
-          "$ref": "#/$defs/FromSource"
+          "$ref": "#/$defs/OneSkill"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -32166,7 +32208,7 @@
     "OrAll12": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ForOneHarness"
+          "$ref": "#/$defs/FromSource"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -32177,7 +32219,7 @@
     "OrAll13": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneJob"
+          "$ref": "#/$defs/ForOneHarness"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -32188,7 +32230,7 @@
     "OrAll14": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OnePlugin"
+          "$ref": "#/$defs/OneJob"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -32197,6 +32239,17 @@
       "description": "This one, or all there are."
     },
     "OrAll15": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OnePlugin"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll16": {
       "anyOf": [
         {
           "$ref": "#/$defs/TheseStyles"
@@ -32254,7 +32307,7 @@
     "OrAll6": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneRole"
+          "$ref": "#/$defs/ThesePlaces"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -32265,7 +32318,7 @@
     "OrAll7": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneAgent"
+          "$ref": "#/$defs/OneRole"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -32276,7 +32329,7 @@
     "OrAll8": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneTab"
+          "$ref": "#/$defs/OneAgent"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -32287,7 +32340,7 @@
     "OrAll9": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneSession"
+          "$ref": "#/$defs/OneTab"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -34082,7 +34135,7 @@
           "$ref": "#/$defs/Line"
         },
         "on": {
-          "$ref": "#/$defs/OrAll9"
+          "$ref": "#/$defs/OrAll10"
         },
         "text": {
           "$ref": "#/$defs/Line"
@@ -34113,7 +34166,7 @@
           "$ref": "#/$defs/Line"
         },
         "on": {
-          "$ref": "#/$defs/OrAll9"
+          "$ref": "#/$defs/OrAll10"
         }
       },
       "required": [
@@ -34281,7 +34334,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll14"
+          "$ref": "#/$defs/OrAll15"
         }
       },
       "required": [
@@ -34798,7 +34851,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll14"
+          "$ref": "#/$defs/OrAll15"
         }
       },
       "required": [
@@ -35335,7 +35388,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll15"
+          "$ref": "#/$defs/OrAll16"
         }
       },
       "required": [
@@ -35964,7 +36017,7 @@
         "projects": {
           "anyOf": [
             {
-              "$ref": "#/$defs/OrAll"
+              "$ref": "#/$defs/OrAll6"
             },
             {
               "type": "null"
@@ -36058,7 +36111,7 @@
       "type": "object"
     },
     "ProfileRow": {
-      "description": "`text`: of the whole file, so with the lines of its head that aren't among `fields`. `path`: only at this machine.",
+      "description": "`text`: of the whole file, so with the lines of its head that aren't among `fields`. `path`: only at this machine.\n`problems`: what in it can't be read. If that is where it is offered, it is offered to nobody; if it is its mode, it only reads.",
       "properties": {
         "archived": {
           "anyOf": [
@@ -36109,6 +36162,12 @@
             }
           ]
         },
+        "problems": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": "array"
+        },
         "read_only": {
           "type": "boolean"
         },
@@ -36158,7 +36217,8 @@
         "customized",
         "read_only",
         "fields",
-        "tokens"
+        "tokens",
+        "problems"
       ],
       "type": "object"
     },
@@ -45976,7 +46036,7 @@
           "$ref": "#/$defs/OrAll3"
         },
         "which": {
-          "$ref": "#/$defs/OrAll11"
+          "$ref": "#/$defs/OrAll12"
         }
       },
       "required": [
@@ -46129,12 +46189,33 @@
       "type": "object"
     },
     "SkillListReply": {
+      "description": "`as_of`: when the files were last read. `problem`: why not all of them could be: something can be missing here, or be as it was before.",
       "properties": {
+        "as_of": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wall"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "native": {
           "items": {
             "$ref": "#/$defs/NativeRow"
           },
           "type": "array"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "skills": {
           "items": {
@@ -46157,6 +46238,27 @@
         "unarchive"
       ],
       "type": "string"
+    },
+    "SkillOrigin": {
+      "description": "Whose a skill is.",
+      "oneOf": [
+        {
+          "enum": [
+            "user"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "deckhand",
+          "description": "Deckhand's own: it comes with each version, and nobody edits it.",
+          "type": "string"
+        },
+        {
+          "const": "starting_point",
+          "description": "It came with Deckhand to begin with. The user edits it, switches it off, and sets it back.",
+          "type": "string"
+        }
+      ]
     },
     "SkillProblem": {
       "properties": {
@@ -46303,7 +46405,7 @@
       "type": "object"
     },
     "SkillRow": {
-      "description": "Without `scope`: what its file says of that can't be read, so it is offered to nobody. `other_projects`: how many\nmore there are in it.",
+      "description": "Without `scope`: what its file says of that can't be read, so it is offered to nobody. `other_projects`: how many\nmore projects and folders there are in it.",
       "properties": {
         "atlas_may_change": {
           "type": "boolean"
@@ -46355,6 +46457,9 @@
         },
         "locked": {
           "type": "boolean"
+        },
+        "origin": {
+          "$ref": "#/$defs/SkillOrigin"
         },
         "other_projects": {
           "format": "uint32",
@@ -46423,6 +46528,7 @@
       },
       "required": [
         "skill",
+        "origin",
         "description",
         "version",
         "status",
@@ -46508,7 +46614,7 @@
           ]
         },
         "which": {
-          "$ref": "#/$defs/OrAll10"
+          "$ref": "#/$defs/OrAll11"
         }
       },
       "required": [
@@ -46886,7 +46992,7 @@
           "$ref": "#/$defs/Line"
         },
         "which": {
-          "$ref": "#/$defs/OrAll6"
+          "$ref": "#/$defs/OrAll7"
         }
       },
       "required": [
@@ -49015,6 +49121,33 @@
       ],
       "type": "object"
     },
+    "ThesePlaces": {
+      "additionalProperties": false,
+      "description": "`folders`: those that are no project here. Being in any of the two lists is enough.",
+      "properties": {
+        "folders": {
+          "items": {
+            "$ref": "#/$defs/FileArg"
+          },
+          "minItems": 1,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/ProjectId"
+          },
+          "minItems": 1,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "TheseProjects": {
       "additionalProperties": false,
       "properties": {
@@ -49385,8 +49518,18 @@
     },
     "ToolScope": {
       "additionalProperties": false,
-      "description": "Only in these projects, with these harnesses, for these models. What isn't named doesn't matter, so at least\none of them is. Everywhere is `{\"all\": true}`.",
+      "description": "Only in these projects and folders, with these harnesses, for these models. `folders`: those that are no project here.\nTogether they are one list: being in any of the two is enough. What isn't named doesn't matter, so at least one of all\nthese is. Everywhere is `{\"all\": true}`.",
       "properties": {
+        "folders": {
+          "items": {
+            "$ref": "#/$defs/FileArg"
+          },
+          "minItems": 1,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "harnesses": {
           "items": {
             "$ref": "#/$defs/HarnessId"

@@ -1600,6 +1600,7 @@ Add, change or archive a skill.
   --body TEXT            Its text, in Markdown. `-` reads it from the input. Without it: it stays as it is. A new one needs it.
   --everywhere           In every project. Without it: it stays as it is. A new one has to say it.
   --projects TEXT,TEXT   Only in these projects, like `prj_2`. Without it: it stays as it is. A new one has to say it.
+  --folders PATH         Only in this folder, if it is no project. Say it again for each one. The flag again for each. Without it: it stays as it is. A new one has to say it.
   --harnesses TEXT,TEXT  Only with these harnesses. Without it: it stays as it is. A new one has to say it.
   --models TEXT,TEXT     Only for these models. Without it: it stays as it is. A new one has to say it.
   --locked[=false]       Keep agents from changing it. Without it: it stays as it is.
@@ -1653,10 +1654,11 @@ Choose where a skill is offered.
   <skill>                     A skill's name. Needed.
   --everywhere                In every project.
   --projects TEXT,TEXT        Only in these projects, like `prj_2`.
+  --folders PATH              Only in this folder, if it is no project. Say it again for each one. The flag again for each.
   --harnesses TEXT,TEXT       Only with these harnesses.
   --models TEXT,TEXT          Only for these models.
   --atlas-may-change[=false]  Let Atlas change it without asking.
-                              One of these is needed: `--everywhere`, or `--projects`, `--harnesses` and `--models`, which take the place of all that was said before, or `--atlas-may-change`.
+                              One of these is needed: `--everywhere`, or `--projects`, `--folders`, `--harnesses` and `--models`, which take the place of all that was said before, or `--atlas-may-change`.
   --version NUMBER            The version you saw, so that nobody's edit is lost. Without it: it isn't checked whether somebody changed it.
   --hash TEXT                 The hash of the text you changed, so that nobody's edit is lost. Without it: it isn't checked whether somebody changed it.
 
@@ -1755,9 +1757,10 @@ Take a harness's own skills over into Deckhand: one, or all.
   --except TEXT,TEXT        With `--all`: not these skills. Without it: none is left out.
   --everywhere              In every project.
   --projects TEXT,TEXT      Only in these projects, like `prj_2`.
+  --folders PATH            Only in this folder, if it is no project. Say it again for each one. The flag again for each.
   --harnesses TEXT,TEXT     Only with these harnesses.
   --models TEXT,TEXT        Only for these models.
-                            One of these is needed: `--everywhere`, or `--projects`, `--harnesses` or `--models`.
+                            One of these is needed: `--everywhere`, or `--projects`, `--folders`, `--harnesses` or `--models`.
   --name TEXT               The name it gets. Without it: the one it has.
   --archive-source[=false]  Put the harness's own away, so that only Deckhand's is left. Without it: both stay.
   --links-too[=false]       Remove the links that lead to it, too. Without it: links to it stay.

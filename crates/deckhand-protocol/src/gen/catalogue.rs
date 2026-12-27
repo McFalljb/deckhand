@@ -51,7 +51,7 @@ const IDEAS: &[(&str, &[&str])] = &[
     ("NoteRef", &["note", "replace"]),
     ("MemoryRef", &["id"]),
     ("MachineId", &["machine"]),
-    ("FileArg", &["path", "paths", "folder", "from", "to", "source", "base"]),
+    ("FileArg", &["path", "paths", "folder", "folders", "from", "to", "source", "base"]),
 ];
 /// Names of those above that mean something else as well, and to whom.
 const ALSO: &[(&str, &str)] = &[

@@ -965,10 +965,11 @@ declare module "deckhand" {
   export type ToolRow = { tool: Line, name: Line, kind: Line, on: boolean, managed: boolean, locked: boolean, state: ToolState, everywhere: Inherited, here: Inherited, applies: Applies, owner?: Line, origin?: Line, version?: Line, harnesses?: Array<HarnessId>, why?: ToolRule, reason?: Line, next_step?: Line, project?: ProjectId, steps?: Array<ToolStep>, };
   export type ToolRule = "missing" | "unsupported" | "external" | "restricted" | "lock" | "project" | "template" | "global";
   /**
-   * Only in these projects, with these harnesses, for these models. What isn't named doesn't matter, so at least
-   * one of them is. Everywhere is `{"all": true}`.
+   * Only in these projects and folders, with these harnesses, for these models. `folders`: those that are no project here.
+   * Together they are one list: being in any of the two is enough. What isn't named doesn't matter, so at least one of all
+   * these is. Everywhere is `{"all": true}`.
    */
-  export type ToolScope = { projects?: [ProjectId, ...Array<ProjectId>], harnesses?: [HarnessId, ...Array<HarnessId>], models?: [Line, ...Array<Line>], };
+  export type ToolScope = { projects?: [ProjectId, ...Array<ProjectId>], folders?: [FileArg, ...Array<FileArg>], harnesses?: [HarnessId, ...Array<HarnessId>], models?: [Line, ...Array<Line>], };
   export type ToolState = "configured" | "loaded" | "pending_reload" | "restart_required" | "managed_elsewhere" | "unavailable" | "not_known";
   export type ToolStep = { step: Line, outcome: Line, };
   /**

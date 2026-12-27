@@ -879,7 +879,10 @@ export type AgentProfileClone = { from: Line, from_scope: ProfileScope, role: Li
  */
 export type AgentProfileCreate = { role: Line, scope: ProfileScope, template?: Line, fields?: ProfileFields, body?: Text, };
 export type AgentProfileList = { edit?: Line, };
-export type AgentProfileListReply = { profiles: Array<ProfileRow>, native: Array<NativeRow>, templates: Array<ProfileTemplate>, };
+/**
+ * `as_of`, `problem`: as in `SkillListReply`.
+ */
+export type AgentProfileListReply = { profiles: Array<ProfileRow>, native: Array<NativeRow>, templates: Array<ProfileTemplate>, as_of?: Wall, problem?: Line, };
 export type AgentProfilePurge = { role: Line, scope: ProfileScope, };
 export type AgentProfileRemove = { role: Line, scope: ProfileScope, hash?: Sha256, };
 /**
@@ -2192,7 +2195,11 @@ export type LibraryToolPolicy = { managed_only: Inherited, place: Place, };
  * Without `place`: the default.
  */
 export type LibraryTools = { place?: ToolPlace, harness?: HarnessId, model?: Line, kind?: Line, trace?: Line, compare?: boolean, };
-export type LibraryView = { skills: Array<SkillRow>, profiles: Array<ProfileRow>, native: Array<NativeRow>, loading: boolean, };
+/**
+ * `as_of`: when the files were last read. There is none until they were once. `refreshing`: they are being read again, and this is how it
+ * was before. `problem`: why not all of them could be read.
+ */
+export type LibraryView = { skills: Array<SkillRow>, profiles: Array<ProfileRow>, native: Array<NativeRow>, refreshing: boolean, as_of?: Wall, problem?: Line, };
 /**
  * What it would take to allow what was refused: `setting` and every one in `also`, in this order, since a
  * preset sets the others anew.
@@ -2876,13 +2883,14 @@ export type ProfileEverywhere = Record<symbol, never>;
  * what the core sends, one of these three that isn't there is `all`. An empty list of the others is none. `may_start_agents`: one that
  * an agent starts may start others itself. Without it, it can't.
  */
-export type ProfileFields = { description?: Line, mode?: Line, model?: Line, thinking?: Line, fallback_models?: Array<Line>, other_provider?: boolean, tools?: OrAll<TheseTools>, without_tools?: Array<Line>, skills?: Array<SkillId>, mcp_servers?: Array<Line>, harnesses?: OrAll<TheseHarnesses>, projects?: OrAll<TheseProjects>, background?: boolean, timeout_ms?: Count, may_start_agents?: boolean, };
+export type ProfileFields = { description?: Line, mode?: Line, model?: Line, thinking?: Line, fallback_models?: Array<Line>, other_provider?: boolean, tools?: OrAll<TheseTools>, without_tools?: Array<Line>, skills?: Array<SkillId>, mcp_servers?: Array<Line>, harnesses?: OrAll<TheseHarnesses>, projects?: OrAll<ThesePlaces>, background?: boolean, timeout_ms?: Count, may_start_agents?: boolean, };
 export type ProfileInProject = { project: ProjectId, };
 export type ProfileReply = { role: Line, path: HostPath, hash?: Sha256, change?: ChangeId, };
 /**
  * `text`: of the whole file, so with the lines of its head that aren't among `fields`. `path`: only at this machine.
+ * `problems`: what in it can't be read. If that is where it is offered, it is offered to nobody; if it is its mode, it only reads.
  */
-export type ProfileRow = { role: Line, scope: ProfileScope, builtin: boolean, customized: boolean, read_only: boolean, fields: ProfileFields, tokens: Count, path?: HostPath, title?: Line, archived?: Wall, hash?: Sha256, text?: Text, default_text?: Text, shadowed_by?: Array<Shadow>, };
+export type ProfileRow = { role: Line, scope: ProfileScope, builtin: boolean, customized: boolean, read_only: boolean, fields: ProfileFields, tokens: Count, problems: Array<Line>, path?: HostPath, title?: Line, archived?: Wall, hash?: Sha256, text?: Text, default_text?: Text, shadowed_by?: Array<Shadow>, };
 export type ProfileScope = { "kind": "everywhere" } & ProfileEverywhere | { "kind": "project" } & ProfileInProject;
 export type ProfileTemplate = { template: Line, title: Line, fields: ProfileFields, };
 /**
@@ -3268,8 +3276,15 @@ export type SkillGraduate = { skill: SkillId, version?: Positive, hash?: Sha256,
 export type SkillId = string;
 export type SkillLint = { text: SomeText, };
 export type SkillList = { status?: SkillStatus, project?: ProjectId, native?: boolean, edit?: SkillId, };
-export type SkillListReply = { skills: Array<SkillRow>, native: Array<NativeRow>, };
+/**
+ * `as_of`: when the files were last read. `problem`: why not all of them could be: something can be missing here, or be as it was before.
+ */
+export type SkillListReply = { skills: Array<SkillRow>, native: Array<NativeRow>, as_of?: Wall, problem?: Line, };
 export type SkillOp = "add" | "update" | "archive" | "unarchive";
+/**
+ * Whose a skill is.
+ */
+export type SkillOrigin = "deckhand" | "starting_point" | "user";
 export type SkillProblem = { skill: SkillId, why: Line, };
 export type SkillPurge = { skill: SkillId, version?: Positive, };
 export type SkillRecordUse = { skill: SkillId, version?: Positive, asked_by_user?: boolean, };
@@ -3277,9 +3292,9 @@ export type SkillRemove = { skill: SkillId, native?: FileArg, version?: Positive
 export type SkillReply = { skill: SkillId, version: number, status: SkillStatus, change?: ChangeId, proposal?: ProposalId, };
 /**
  * Without `scope`: what its file says of that can't be read, so it is offered to nobody. `other_projects`: how many
- * more there are in it.
+ * more projects and folders there are in it.
  */
-export type SkillRow = { skill: SkillId, description: Line, version: number, status: SkillStatus, by_agent: boolean, locked: boolean, pinned: boolean, uses: Count, files: SkillFiles, atlas_may_change: boolean, scope?: OrAll<ToolScope>, last_used?: Wall, path?: HostPath, hash?: Sha256, text?: Text, evidence?: Text, other_projects?: number, for_this_project?: boolean, shadowed_by?: Array<Shadow>, };
+export type SkillRow = { skill: SkillId, origin: SkillOrigin, description: Line, version: number, status: SkillStatus, by_agent: boolean, locked: boolean, pinned: boolean, uses: Count, files: SkillFiles, atlas_may_change: boolean, scope?: OrAll<ToolScope>, last_used?: Wall, path?: HostPath, hash?: Sha256, text?: Text, evidence?: Text, other_projects?: number, for_this_project?: boolean, shadowed_by?: Array<Shadow>, };
 /**
  * What isn't said stays as it is, and one of the two is. `scope`: all of it, instead of the one there is.
  */
@@ -3571,6 +3586,10 @@ export type TextEvent = { text: SomeLine, };
 export type TextSize = "small" | "medium" | "default" | "large";
 export type TheMirror = Record<symbol, never>;
 export type TheseHarnesses = { harnesses: [HarnessId, ...Array<HarnessId>], };
+/**
+ * `folders`: those that are no project here. Being in any of the two lists is enough.
+ */
+export type ThesePlaces = { projects?: [ProjectId, ...Array<ProjectId>], folders?: [FileArg, ...Array<FileArg>], };
 export type TheseProjects = { projects: [ProjectId, ...Array<ProjectId>], };
 export type TheseStyles = { "match": StyleMatch };
 export type TheseTools = { tools: [Line, ...Array<Line>], };
@@ -3613,10 +3632,11 @@ export type ToolPlace = { "default": Yes } | { "chats": Yes } | { "project": Pro
 export type ToolRow = { tool: Line, name: Line, kind: Line, on: boolean, managed: boolean, locked: boolean, state: ToolState, everywhere: Inherited, here: Inherited, applies: Applies, owner?: Line, origin?: Line, version?: Line, harnesses?: Array<HarnessId>, why?: ToolRule, reason?: Line, next_step?: Line, project?: ProjectId, steps?: Array<ToolStep>, };
 export type ToolRule = "missing" | "unsupported" | "external" | "restricted" | "lock" | "project" | "template" | "global";
 /**
- * Only in these projects, with these harnesses, for these models. What isn't named doesn't matter, so at least
- * one of them is. Everywhere is `{"all": true}`.
+ * Only in these projects and folders, with these harnesses, for these models. `folders`: those that are no project here.
+ * Together they are one list: being in any of the two is enough. What isn't named doesn't matter, so at least one of all
+ * these is. Everywhere is `{"all": true}`.
  */
-export type ToolScope = { projects?: [ProjectId, ...Array<ProjectId>], harnesses?: [HarnessId, ...Array<HarnessId>], models?: [Line, ...Array<Line>], };
+export type ToolScope = { projects?: [ProjectId, ...Array<ProjectId>], folders?: [FileArg, ...Array<FileArg>], harnesses?: [HarnessId, ...Array<HarnessId>], models?: [Line, ...Array<Line>], };
 export type ToolState = "configured" | "loaded" | "pending_reload" | "restart_required" | "managed_elsewhere" | "unavailable" | "not_known";
 export type ToolStep = { step: Line, outcome: Line, };
 export type ToolsReply = { tools: Array<ToolRow>, managed_only: ManagedOnly, trace?: Array<ToolElsewhere>, compare?: Array<ToolElsewhere>, };

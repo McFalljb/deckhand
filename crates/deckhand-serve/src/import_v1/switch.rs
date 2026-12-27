@@ -20,6 +20,7 @@ use super::stop::{self, Control};
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Started,
+    Refused,
     Publishing,
     Prepared,
     Active,

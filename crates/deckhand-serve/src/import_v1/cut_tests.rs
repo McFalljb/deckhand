@@ -305,6 +305,20 @@ fn fresh_consent_after_unsaved_work_uses_the_new_list() {
     publish::publish(start(&h, &mut world).unwrap()).unwrap();
     assert_eq!(world.signals.last(), Some(&(12, Request::Terminate)));
     assert_eq!(fs::read_to_string(h.data.join("backups/before-1/data/recovery/a.djr")).unwrap(), JOURNAL);
+
+    // Also when the user saves work and then quits or restarts v1 before retrying.
+    for next_live in [vec![], vec![process(99, Role::Window), process(100, Role::Core { unit: false })]] {
+        let h = Home::new();
+        fs::create_dir(h.data.join("recovery")).unwrap();
+        fs::write(h.data.join("recovery/a.djr"), JOURNAL).unwrap();
+        let mut world = World { live: vec![process(11, Role::Window), process(12, Role::Core { unit: false })], refuses: true, ..World::default() };
+        assert!(start(&h, &mut world).is_err());
+        fs::remove_file(h.data.join("recovery/a.djr")).unwrap();
+        fs::write(h.data.join("workspace.json"), r#"{"v":1}"#).unwrap();
+        world.refuses = false;
+        world.live = next_live;
+        publish::publish(start(&h, &mut world).unwrap()).unwrap();
+    }
 }
 
 #[test]
@@ -557,7 +571,7 @@ fn unsafe_or_unreadable_stores_do_not_block_the_rest() {
 
 #[test]
 fn followed_links_cannot_smuggle_excluded_stores_into_the_backup() {
-    for name in ["usage-salt", "web_push_vapid.json", "handover.json", "grants.json", "antigravity/profiles/a/file", "auth.json"] {
+    for name in ["usage-salt", "web_push_vapid.json", "handover.json", "grants.json", "antigravity/profiles/a/file", "auth.json", "secrets/foo.json", "repo/.git/config", "my_secret"] {
         let h = Home::new();
         let target = h.data.join(name);
         fs::create_dir_all(target.parent().unwrap()).unwrap();
@@ -568,6 +582,19 @@ fn followed_links_cannot_smuggle_excluded_stores_into_the_backup() {
         assert!(!backup.join("data/machines.json").exists(), "{name}");
         let manifest: serde_json::Value = serde_json::from_slice(&fs::read(backup.join("manifest.json")).unwrap()).unwrap();
         assert!(manifest["excluded"].as_array().unwrap().contains(&serde_json::json!("data/machines.json")));
+    }
+}
+
+#[test]
+fn hardlinked_workspace_or_recovery_refuses_to_switch_unbacked() {
+    for rel in ["workspace.json", "recovery/a.djr"] {
+        let h = Home::new();
+        if rel.starts_with("recovery/") {
+            fs::create_dir(h.data.join("recovery")).unwrap();
+            fs::write(h.data.join(rel), JOURNAL).unwrap();
+        }
+        fs::hard_link(h.data.join(rel), h.data.join("external-link")).unwrap();
+        assert!(start(&h, &mut World::default()).is_err(), "{rel}");
     }
 }
 

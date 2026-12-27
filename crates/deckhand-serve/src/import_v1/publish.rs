@@ -76,7 +76,7 @@ pub fn recover(places: &[Places; 2], system: &mut impl Processes) -> io::Result<
     match record.phase {
         Phase::Publishing => finish(places, locks, record),
         Phase::Prepared | Phase::Active => verify(&record),
-        Phase::Started | Phase::RolledBack => Err(io::Error::other("check again before importing")),
+        Phase::Started | Phase::Refused | Phase::RolledBack => Err(io::Error::other("check again before importing")),
     }
 }
 

@@ -192,7 +192,11 @@ impl Snapshot {
                 return Ok(());
             };
             let target = real.to_string_lossy().to_lowercase();
-            if is_secret_path(&target) || Path::new(&target).ancestors().any(|part| EXCLUDED.iter().any(|excluded| part.ends_with(excluded))) {
+            let target_path = Path::new(&target);
+            let target_secret = is_secret_path(&target)
+                || target_path.file_name().and_then(|n| n.to_str()).is_some_and(is_secret_name)
+                || target_path.ancestors().any(|part| part.file_name().and_then(|n| n.to_str()).is_some_and(is_secret_folder) || EXCLUDED.iter().any(|excluded| part.ends_with(excluded)));
+            if target_secret {
                 self.excluded.push(name.into());
             } else if real.is_file() {
                 self.add(&real, name, depth + 1)?;
@@ -203,6 +207,9 @@ impl Snapshot {
             let hash = match bytes(path) {
                 Ok(raw) => digest(&raw),
                 Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    if name.starts_with("data/recovery") || name == Path::new("data/workspace.json") {
+                        return Err(io::Error::other(format!("{} cannot be backed up safely; ask before switching", name.display())));
+                    }
                     self.unreadable.push(name.into());
                     return Ok(());
                 }
@@ -210,6 +217,8 @@ impl Snapshot {
             };
             self.size = self.size.saturating_add(m.len().max(4096));
             self.files.insert(name.into(), (path.to_owned(), hash));
+        } else if name.starts_with("data/recovery") || name == Path::new("data/workspace.json") {
+            return Err(io::Error::other(format!("{} cannot be backed up safely; ask before switching", name.display())));
         } else {
             self.unreadable.push(name.into());
         }

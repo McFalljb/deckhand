@@ -95,50 +95,62 @@ fn same_work(place: &Places, before: &List, system: &mut impl Control) -> io::Re
     Ok(now)
 }
 
-fn shutdown(places: &[Places; 2], record: &Record, locks: &mut Locks, system: &mut impl Control) -> io::Result<()> {
-    let before = &record.consent.list;
-    let place = selected(places, &record.consent)?;
-    let order = |p: &Process| match p.role {
-        Role::Window => 0,
-        Role::Core { .. } => 1,
-        Role::Holder | Role::Supervisor => 2,
-        Role::HolderChild | Role::CoreChild | Role::KeeperChild => 3,
-        Role::Job(_) | Role::Mod => 4,
-        Role::Service(_) | Role::Other => 5,
-    };
-    for round in 0..3 {
-        for step in 0..=5 {
-            locks.verify(places)?;
-            let now = same_work(place, before, system)?;
-            if now.iter().any(|p| order(p) < step) {
-                return Err(io::Error::other("v1 restarted; ask again"));
-            }
-            for p in before.processes.iter().filter(|p| order(p) == step) {
-                if step == 3 {
-                    system.wait(&p.who, Duration::from_secs(3))?;
+fn shutdown(places: &[Places; 2], record: &mut Record, locks: &mut Locks, system: &mut impl Control) -> io::Result<()> {
+    let mut touched = false;
+    let result = (|| -> io::Result<()> {
+        let before = &record.consent.list;
+        let place = selected(places, &record.consent)?;
+        let order = |p: &Process| match p.role {
+            Role::Window => 0,
+            Role::Core { .. } => 1,
+            Role::Holder | Role::Supervisor => 2,
+            Role::HolderChild | Role::CoreChild | Role::KeeperChild => 3,
+            Role::Job(_) | Role::Mod => 4,
+            Role::Service(_) | Role::Other => 5,
+        };
+        for round in 0..3 {
+            for step in 0..=5 {
+                locks.verify(places)?;
+                let now = same_work(place, before, system)?;
+                if now.iter().any(|p| order(p) < step) {
+                    return Err(io::Error::other("v1 restarted; ask again"));
                 }
-                end(p, system)?;
+                for p in before.processes.iter().filter(|p| order(p) == step) {
+                    if step >= 1 {
+                        touched = true;
+                    }
+                    if step == 3 {
+                        system.wait(&p.who, Duration::from_secs(3))?;
+                    }
+                    end(p, system)?;
+                }
+                if step == 1 {
+                    touched = true;
+                    locks.take(places, LOCKS[0])?;
+                    final_save(place, before)?;
+                } else if step == 2 {
+                    locks.take(places, LOCKS[1])?;
+                }
             }
-            if step == 1 {
-                locks.take(places, LOCKS[0])?;
-                final_save(place, before)?;
-            } else if step == 2 {
-                locks.take(places, LOCKS[1])?;
+            if same_work(place, before, system)?.is_empty()
+                && look::work_locks(&place.folders.data, system)?.is_empty()
+                && look::holders(&place.folders.run, system)?.is_empty()
+                && before.processes.iter().all(|p| gone(p, system))
+            {
+                locks.verify(places)?;
+                return final_save(place, before);
+            }
+            if round == 2 {
+                return Err(io::Error::other("v1 still running after three checks; go back"));
             }
         }
-        if same_work(place, before, system)?.is_empty()
-            && look::work_locks(&place.folders.data, system)?.is_empty()
-            && look::holders(&place.folders.run, system)?.is_empty()
-            && before.processes.iter().all(|p| gone(p, system))
-        {
-            locks.verify(places)?;
-            return final_save(place, before);
-        }
-        if round == 2 {
-            return Err(io::Error::other("v1 still running after three checks; go back"));
-        }
+        unreachable!()
+    })();
+    if result.is_err() && !touched {
+        record.phase = Phase::Refused;
+        let _ = record.save();
     }
-    unreachable!()
+    result
 }
 
 fn readable(v1: &V1, data: &Path) -> io::Result<()> {
@@ -206,7 +218,7 @@ pub fn stop<'a>(places: &'a [Places; 2], agreed: &Report, import_bytes: u64, sys
     locks.verify(places)?;
     snapshot.verify_earlier()?;
     record.save()?;
-    shutdown(places, &record, &mut locks, system)?;
+    shutdown(places, &mut record, &mut locks, system)?;
     let v1 = read::read(place);
     readable(&v1, &agreed.data)?;
     let snapshot = Snapshot::of(place, &v1)?;

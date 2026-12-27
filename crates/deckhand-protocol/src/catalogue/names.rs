@@ -298,7 +298,8 @@ fn call_as_line(command: CommandName, given: &str) -> Option<String> {
             continue;
         };
         let words = value_words(arg, value)?;
-        if arg.by_place && in_place && !words.iter().any(|word| word.starts_with("--")) {
+        // (`-h` alone on a command line asks for help in `given::line`, so pass it by flag name)
+        if arg.by_place && in_place && !words.iter().any(|word| word.starts_with("--") || word == "-h") {
             places.extend(words.iter().map(|word| for_shell(word)));
         } else {
             flags.extend(words.iter().map(|word| match arg.takes {
@@ -464,15 +465,19 @@ mod tests {
         assert_eq!(says(no_shell, &[Tool::Read], &[CommandName::Wait], wait_call).as_deref(), Some("Deckhand's tool `deckhand_read` with `deckhand wait --mail mail_3,mail_4`"));
         assert_eq!(says(no_shell, &[Tool::Read, Tool::Run], &[CommandName::ShellOpen], shell_call), None);
         assert_eq!(says(no_shell, &[], &may, stop_call), None);
-        let send_json = r#"{"agent": "parent", "text": "<ask 'user'>", "wake": true, "expects_reply": false, "expires_ms": 1800000}"#;
-        let send_line = says(with_shell(Harness::Other), &[], &[CommandName::AgentSend], Names::Call(Tool::Command(CommandName::AgentSend), send_json)).unwrap();
-        let raw = send_line.strip_prefix('`').and_then(|s| s.strip_suffix('`')).unwrap();
         let edge = crate::catalogue::given::Nowhere(Reader::Line);
-        let typed = crate::catalogue::given::split(raw).unwrap();
-        let (Named::Command(cmd), rest) = crate::catalogue::given::find(&typed).unwrap() else { panic!("{raw}") };
-        let from_line = crate::catalogue::given::command(cmd, crate::catalogue::given::words(cmd.entry().unwrap().args, rest, &edge).unwrap(), &edge).unwrap();
-        let from_json = crate::catalogue::given::command(CommandName::AgentSend, serde_json::from_str(send_json).unwrap(), &edge).unwrap();
-        assert_eq!(from_line, from_json);
+        for (cmd, json) in
+            [(CommandName::AgentSend, r#"{"agent": "parent", "text": "<ask 'user'>", "wake": true, "expects_reply": false, "expires_ms": 1800000}"#), (CommandName::AskUser, r#"{"question": "-h"}"#)]
+        {
+            let allowed = [cmd];
+            let emitted = Reader::Agent(Agent { profile: with_shell(Harness::Other), given: &[], may: &allowed }).says(Names::Call(Tool::Command(cmd), json), &[]).unwrap();
+            let raw = emitted.strip_prefix('`').and_then(|s| s.strip_suffix('`')).unwrap();
+            let typed = crate::catalogue::given::split(raw).unwrap();
+            let (Named::Command(parsed), rest) = crate::catalogue::given::find(&typed).unwrap() else { panic!("{raw}") };
+            let called = crate::catalogue::given::called(parsed, rest, &edge).unwrap();
+            let from_json = crate::catalogue::given::command(cmd, serde_json::from_str(json).unwrap(), &edge).unwrap();
+            assert_eq!((called.line.help, called.command), (false, Some(from_json)), "{raw}");
+        }
         let bare = |reference| Names::read(reference).unwrap().bare();
         assert_eq!([r#"agent.stop {"agent": "agt_5"}"#, "deckhand agent.stop agt_5"].map(bare), [bare("agent.stop"); 2]);
         assert_eq!(bare(r#"bg_control {"action": "list"}"#), bare("bg_control"));

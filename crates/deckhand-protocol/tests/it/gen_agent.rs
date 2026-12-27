@@ -69,10 +69,10 @@ fn server(profile: Profile) -> Value {
 }
 
 /// Whoever gives a line, or calls a tool.
-struct Giving(Reader<'static>);
-const LINE: Giving = Giving(Reader::Line);
-const CALL: Giving = Giving(Reader::Agent(Agent { profile: Profile { harness: Harness::Claude, shell: false }, given: &[], may: &[] }));
-impl Edge for Giving {
+struct Giving<'a>(Reader<'a>);
+const LINE: Giving<'static> = Giving(Reader::Line);
+const CALL: Giving<'static> = Giving(Reader::Agent(Agent { profile: Profile { harness: Harness::Claude, shell: false }, given: &[], may: &[] }));
+impl Edge for Giving<'_> {
     fn reader(&self) -> Reader<'_> {
         self.0
     }
@@ -780,17 +780,39 @@ fn other_harness_uses_cli_commands_and_never_guesses_a_prefix() {
             let profile = Profile { harness, shell };
             let given = profile.tools();
             let agent = Agent { profile, given: &given, may: &every };
+            let edge = Giving(Reader::Agent(agent));
             for role in templates::roles() {
+                let expected: Vec<_> = shown(&always(role)).1.into_iter().map(|(tool, given)| tools::call(tool, given, &CALL).unwrap().command.unwrap()).collect();
                 let text = templates::told_always(role, agent);
                 assert!(!text.contains("mcp__"), "{harness:?} {role}:\n{text}");
                 let (lines, calls) = shown(&text);
                 assert!(
-                    calls.is_empty() && lines.iter().any(|line| line.starts_with("deckhand agent send ")) && lines.iter().any(|line| line.starts_with("deckhand wait ")),
+                    calls.is_empty()
+                        && lines.iter().any(|line| line.starts_with("deckhand agent send ") && line.contains("--expects-reply"))
+                        && lines.iter().any(|line| line.starts_with("deckhand wait ")),
                     "{harness:?} {role}:\n{text}"
                 );
-                for line in &lines {
-                    typed(line).unwrap_or_else(|why| panic!("{harness:?} {role}: {line}: {}", why.message()));
-                }
+                let actual: Vec<_> = lines
+                    .iter()
+                    .map(|line| {
+                        let called = if shell {
+                            let words = given::split(line).unwrap();
+                            let (Named::Command(cmd), rest) = given::found(&words).unwrap() else { panic!("{line}") };
+                            given::called(cmd, &rest, &LINE).unwrap()
+                        } else {
+                            let tool = if text.contains(&format!("Deckhand's tool `deckhand_read` with `{line}`")) {
+                                Tool::Read
+                            } else {
+                                assert!(text.contains(&format!("Deckhand's tool `deckhand_run` with `{line}`")), "{harness:?} {role}: {line} not wrapped:\n{text}");
+                                Tool::Run
+                            };
+                            tools::line(tool, line, None, &edge).unwrap()
+                        };
+                        assert!(!called.line.help, "{harness:?} {role}: {line} parsed as help");
+                        called.command.unwrap()
+                    })
+                    .collect();
+                assert_eq!(actual, expected, "{harness:?} {role} (shell={shell}):\n{text}");
                 hold(agent, &[text], &format!("{harness:?} {role}"));
             }
         }

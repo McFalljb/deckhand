@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "today": "2026-12-27",
+  "min_tries_per_task": 5,
+  "max_record_age_days": 0,
+  "required_harnesses": [
+    "pi",
+    "claude",
+    "codex",
+    "agy",
+    "copilot"
+  ],
+  "required_tasks": [
+    "open_tab"
+  ],
+  "defaults": {
+    "baseline_failure_rate": 0.0,
+    "alpha": 0.005,
+    "max_tool_error_rate": 0.05,
+    "max_unexpected_tool_errors": 1,
+    "max_tokens": 4000,
+    "max_turns": 4,
+    "max_elapsed_ms": 10000
+  },
+  "harnesses": {
+    "pi": {
+      "version": "1.0.0-madeup",
+      "model": "madeup-pi-model"
+    },
+    "claude": {
+      "version": "2.0.0-madeup",
+      "model": "madeup-claude-model"
+    },
+    "codex": {
+      "version": "3.0.0-madeup",
+      "model": "madeup-codex-model"
+    },
+    "agy": {
+      "version": "4.0.0-madeup",
+      "model": "madeup-agy-model"
+    },
+    "copilot": {
+      "version": "5.0.0-madeup",
+      "model": "madeup-copilot-model"
+    }
+  }
+}

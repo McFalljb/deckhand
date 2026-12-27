@@ -96,7 +96,7 @@ pub struct Server {
     limits: Arc<Mutex<Limits>>,
 }
 enum Socket {
-    Quic(quinn::Incoming),
+    Quic(Box<quinn::Incoming>),
     Tcp(TcpStream, TlsAcceptor),
 }
 /// Already charged against the shared budgets; run `finish` independently of further accepts.
@@ -123,19 +123,19 @@ impl Server {
         self.addr
     }
     pub async fn accept(&self) -> io::Result<Pending> {
-        let (socket, ip) = tokio::select! {
+        let (permit, socket) = tokio::select! {
             incoming=self.udp.accept()=>{
                 let incoming=incoming.ok_or_else(bad)?;
-                let ip=incoming.remote_address().ip();
-                (Socket::Quic(incoming),ip)
+                let permit = Permit::take(&self.limits, incoming.remote_address().ip(), Instant::now())?;
+                (permit, Socket::Quic(Box::new(incoming)))
             }
             got=self.tcp.accept()=>{
                 let (stream,addr)=got?;
-                (Socket::Tcp(stream,self.tls.clone()),addr.ip())
+                let permit = Permit::take(&self.limits, addr.ip(), Instant::now())?;
+                (permit, Socket::Tcp(stream, self.tls.clone()))
             }
         };
-        let now = Instant::now();
-        Ok(Pending { socket, permit: Permit::take(&self.limits, ip, now)?, deadline: now + HANDSHAKE })
+        Ok(Pending { socket, permit, deadline: Instant::now() + HANDSHAKE })
     }
 }
 impl Pending {
@@ -144,7 +144,7 @@ impl Pending {
         timeout_at(self.deadline, async {
             let (path, peer, update) = match self.socket {
                 Socket::Quic(incoming) => {
-                    let conn = incoming.await.map_err(|_| bad())?;
+                    let conn = (*incoming).await.map_err(|_| bad())?;
                     let certs = conn.peer_identity().and_then(|a| a.downcast::<Vec<CertificateDer<'static>>>().ok()).ok_or_else(bad)?;
                     let data = conn.handshake_data().and_then(|a| a.downcast::<HandshakeData>().ok()).ok_or_else(bad)?;
                     (Path::Quic(conn), tls::peer(&certs)?, is_update(data.protocol.as_deref())?)

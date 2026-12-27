@@ -118,9 +118,10 @@ async fn tcp_fallback_shuts_out_the_old_generation() {
         assert_ne!(live.generation(), old);
         assert!(stale.read_u8().await.is_err());
         assert!(stale.write_all(b"late credit").await.is_err());
-        second.control().write_all(b"ok").await.unwrap();
+        let mut output = second.take_control().unwrap();
+        output.write_all(b"ok").await.unwrap();
         let mut got = [0; 2];
-        live.control().read_exact(&mut got).await.unwrap();
+        live.take_control().unwrap().read_exact(&mut got).await.unwrap();
         assert_eq!(&got, b"ok");
         tx.send(Mode::Pass).unwrap();
         let (quic, _) = tokio::try_join!(dial.connect(Transport::Quic), incoming(&server)).unwrap();
@@ -157,17 +158,21 @@ async fn quic_blackout_for_one_minute() {
         drop(old);
         let mut monitor = link.monitor();
         let replace = async { tokio::try_join!(monitor.replacement(&dial), incoming(&server)).unwrap() };
+        // Keep TCP alive until the periodic probe wins. Closing it here would force a redial instead.
+        let mut input = link.take_control().unwrap();
+        let mut output = other.take_control().unwrap();
         let restore = async {
             tokio::time::sleep_until(start + Duration::from_secs(60)).await;
-            other.control().write_u8(9).await.unwrap();
-            assert_eq!(link.control().read_u8().await.unwrap(), 9);
+            output.write_u8(9).await.unwrap();
+            assert_eq!(input.read_u8().await.unwrap(), 9);
             tx.send(Mode::Pass).unwrap();
         };
         let ((quic, mut remote), ()) = tokio::join!(replace, restore);
         link.replace(monitor.generation(), quic).unwrap();
         assert_eq!(link.transport(), Transport::Quic);
-        remote.control().write_u8(10).await.unwrap();
-        assert_eq!(link.control().read_u8().await.unwrap(), 10);
+        let mut output = remote.take_control().unwrap();
+        output.write_u8(10).await.unwrap();
+        assert_eq!(link.take_control().unwrap().read_u8().await.unwrap(), 10);
         eprintln!("QUIC recovered at {:?}", start.elapsed());
         drop(tx);
         task.await.unwrap().unwrap();
@@ -218,5 +223,48 @@ async fn update_door_both_transports_reject_downgrades_and_unmanaged_installs() 
             let (reply, ()) = tokio::try_join!(send, take).unwrap();
             assert_eq!(reply, Reply::Refused { reason: reject.unwrap_or(Reason::BadOffer) });
         }
+    }
+}
+
+#[tokio::test]
+async fn quic_and_tcp_real_hello_then_stalled_views_and_broken_data_leave_control_live() {
+    use deckhand_protocol::{
+        frame::Frame,
+        hello::{Client, FirstMessage, Hello, MachineHello, read_hello, write_hello},
+        id::MachineId,
+        limits::HELLO_BYTES_MAX,
+        text::Line,
+        version::PROTOCOL,
+    };
+    let (a, b) = (identity(), identity());
+    let server = Server::bind(local(), &b, &[a.public()]).await.unwrap();
+    let dial = Dialer::new(local(), &a, b.public(), server.addr(), server.addr()).unwrap();
+    for via in [Transport::Quic, Transport::Tcp] {
+        let (mut hub, mut peer) = tokio::try_join!(dial.connect(via), incoming(&server)).unwrap();
+        assert_eq!(peer.peer(), a.public());
+        assert_eq!(hub.peer(), b.public());
+        let hello = Hello { protocol: PROTOCOL, client: Client::Machine(MachineHello { machine: MachineId([5; 8]), name: Line::new("peer").unwrap() }), run: None, version: None };
+        let mut bytes = vec![];
+        Frame::Message(&write_hello(&hello)).write(&mut bytes);
+        let mut send = hub.take_control().unwrap();
+        let mut receive = peer.take_control().unwrap();
+        send.write_all(&bytes).await.unwrap();
+        let mut got = vec![0; bytes.len()];
+        receive.read_exact(&mut got).await.unwrap();
+        let Some((Frame::Message(msg), _)) = Frame::split(&got, HELLO_BYTES_MAX).unwrap() else { panic!() };
+        assert!(matches!(read_hello(msg), FirstMessage::Hello{hello:h,..} if *h==hello));
+        let (mut flood, (_, stalled)) = tokio::try_join!(hub.open(Stream::Views), peer.accept_stream()).unwrap();
+        let (mut out, (_, mut input)) = tokio::try_join!(hub.open(Stream::Copy), peer.accept_stream()).unwrap();
+        let (_, (_, broken)) = tokio::try_join!(hub.open(Stream::Forward(80.try_into().unwrap())), peer.accept_stream()).unwrap();
+        drop(broken);
+        let flood = tokio::spawn(async move { flood.write_all(&vec![0; 2 << 20]).await });
+        out.write_u8(9).await.unwrap();
+        assert_eq!(input.read_u8().await.unwrap(), 9);
+        send.write_u8(7).await.unwrap();
+        assert_eq!(receive.read_u8().await.unwrap(), 7);
+        assert!(!flood.is_finished());
+        drop(stalled);
+        flood.abort();
+        let _ = flood.await;
     }
 }

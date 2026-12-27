@@ -66,7 +66,7 @@ pub struct Link {
     alive: Arc<AtomicBool>,
     driver: JoinHandle<()>,
     monitor: Monitor,
-    control: DuplexStream,
+    control: Option<DuplexStream>,
     _permit: Option<Permit>,
 }
 impl Drop for Link {
@@ -98,7 +98,7 @@ impl Link {
             Path::Tcp(..) => Transport::Tcp,
         };
         let monitor = Monitor { last, viewer, transport, peer, generation };
-        Self { path, peer, generation, alive, monitor, driver, control, _permit: permit }
+        Self { path, peer, generation, alive, monitor, driver, control: Some(control), _permit: permit }
     }
     pub fn peer(&self) -> PublicKey {
         self.peer
@@ -116,8 +116,8 @@ impl Link {
         }
     }
     /// Machine hello, commands, replies and keystrokes, using deckhand-protocol frames.
-    pub fn control(&mut self) -> &mut DuplexStream {
-        &mut self.control
+    pub fn take_control(&mut self) -> Option<Pipe> {
+        self.control.take().map(|io| Pipe { io: Box::new(io), alive: self.alive.clone() })
     }
     pub fn monitor(&self) -> Monitor {
         self.monitor.clone()
@@ -272,7 +272,7 @@ async fn heartbeat(raw: Raw, pump: DuplexStream, last: watch::Sender<(Instant, b
             let n = tokio::select! {
                 _=viewer.changed()=>0,
                 _=sleep(Duration::from_secs(if fast{1}else{15}))=>0,
-                got=send.read(&mut buf)=>got?,
+                got=send.read(&mut buf)=>match got? {0=>return Ok(()),n=>n},
             };
             tx.write_u16(if n == 0 && !*viewer.borrow() { u16::MAX } else { n as u16 }).await?;
             tx.write_all(&buf[..n]).await?;
@@ -281,3 +281,6 @@ async fn heartbeat(raw: Raw, pump: DuplexStream, last: watch::Sender<(Instant, b
     };
     tokio::select! {result=input=>result,result=output=>result}
 }
+
+#[cfg(test)]
+mod tests;

@@ -269,3 +269,95 @@ impl Received {
         self.door.finish(Some(reply)).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deckhand_release::core_name;
+    use serde_json::{Value, json};
+    use std::{net::Ipv4Addr, sync::Arc};
+    use tokio::time::Instant;
+
+    fn here() -> Info {
+        Info { key: [1; 32], version: Some("2.0.0".parse().unwrap()), target: Target::LinuxX86_64, managed: true }
+    }
+
+    #[tokio::test]
+    async fn frozen_frames_match_the_release_and_refuse_every_truncation_or_extra_word() {
+        let schema: Value = serde_json::from_str(include_str!("../../../../../schema/released-update.json")).unwrap();
+        assert_eq!(schema["alpn"].as_str().unwrap().as_bytes(), super::super::UPDATE);
+        assert_eq!(schema["wire"], 1);
+        let mut hello = vec![];
+        let mut offer = vec![];
+        let mut reply = vec![];
+        write(&mut hello, HELLO, &Hello::from(here())).await.unwrap();
+        write(&mut offer, OFFER, &Header { name: core_name(here().version.unwrap(), here().target), bytes: 1, sig: "test".into() }).await.unwrap();
+        write(&mut reply, RESULT, &Reply::Refused { reason: Reason::NotNewer }).await.unwrap();
+        let expected = [
+            json!({"key":here().key,"os":"linux","arch":"x86_64","version":"2.0.0","managed":true}),
+            json!({"name":"deckhand-core-2.0.0-linux-x86_64.tar.gz","bytes":1,"sig":"test"}),
+            json!({"status":"refused","reason":"not_newer"}),
+        ];
+        for (index, wire) in [hello, offer, reply].into_iter().enumerate() {
+            let frozen = &schema["kinds"][index];
+            assert_eq!(frozen["kind"], wire[0]);
+            assert_eq!(frozen["max"], limit(wire[0]).unwrap());
+            assert_eq!(&wire[1..5], &((wire.len() - 5) as u32).to_be_bytes());
+            assert_eq!(serde_json::from_slice::<Value>(&wire[5..]).unwrap(), expected[index]);
+            for n in 1..wire.len() {
+                assert!(read::<Value>(&mut &wire[..n], wire[0]).await.is_err());
+            }
+            for n in [limit(wire[0]).unwrap() as u32 + 1, u32::MAX] {
+                let mut bytes = vec![wire[0]];
+                bytes.extend(n.to_be_bytes());
+                assert_eq!(read::<Value>(&mut bytes.as_slice(), wire[0]).await.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            }
+            for kind in 0..=u8::MAX {
+                if kind != wire[0] {
+                    assert!(read::<Value>(&mut wire.as_slice(), kind).await.is_err());
+                }
+            }
+            let mut extra = expected[index].clone();
+            extra["command"] = json!(true);
+            assert!(match wire[0] {
+                HELLO => serde_json::from_value::<Hello>(extra).is_err(),
+                OFFER => serde_json::from_value::<Header>(extra).is_err(),
+                _ => serde_json::from_value::<Reply>(extra).is_err(),
+            });
+        }
+    }
+    #[test]
+    fn only_the_authenticated_key_and_known_release_targets_are_accepted() {
+        for target in Target::ALL {
+            let info = Info { target, ..here() };
+            assert_eq!(Hello::from(info).check(info.key).unwrap(), info);
+            assert!(Hello::from(info).check([2; 32]).is_err());
+            for field in ["os", "arch", "version", "key", "managed"] {
+                let mut value = serde_json::to_value(Hello::from(info)).unwrap();
+                value.as_object_mut().unwrap().remove(field);
+                assert!(serde_json::from_value::<Hello>(value.clone()).is_err(), "missing {field}");
+                value[field] = json!("\u{202e}hostile");
+                assert!(!serde_json::from_value::<Hello>(value).is_ok_and(|hello| hello.check(info.key).is_ok()));
+            }
+        }
+    }
+    #[tokio::test]
+    async fn no_installable_receipt_for_a_short_long_or_misdirected_body() {
+        let here = here();
+        let mut header = Header { name: core_name("2.0.1".parse().unwrap(), here.target), bytes: 2, sig: "test".into() };
+        for body in [b"x".as_slice(), b"xyz"] {
+            let (mut tx, rx) = tokio::io::duplex(512);
+            write(&mut tx, OFFER, &header).await.unwrap();
+            tx.write_all(body).await.unwrap();
+            tx.shutdown().await.unwrap();
+            let permit = Permit::take(&Arc::default(), Ipv4Addr::LOCALHOST.into(), Instant::now()).unwrap();
+            let door = Door::new(Box::new(rx), here.key, Some(permit), None);
+            let exchange = Exchange { door, here, remote: here };
+            assert!(exchange.receive(&mut tokio::io::sink()).await.is_err());
+        }
+        assert_eq!(header.check(Info { version: None, ..here }), Err(Reason::UnknownVersion));
+        assert_eq!(header.check(Info { target: Target::MacosArm64, ..here }), Err(Reason::TargetMismatch));
+        header.bytes = BODY_MAX + 1;
+        assert_eq!(header.check(here), Err(Reason::TooLarge));
+    }
+}

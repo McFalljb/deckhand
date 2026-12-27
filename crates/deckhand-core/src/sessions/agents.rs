@@ -356,7 +356,11 @@ impl Old {
         let by = started_by(cx, &self.at);
         let open = &self.at.open;
         let talk = Talk::GoesOn { conversation: self.id.clone(), began: self.chat.created, or_new: false };
-        let chosen = Chosen { account, model: it.model.clone(), ..Chosen::default() };
+        let mut chosen = self.chat.chosen.clone().unwrap_or_default();
+        chosen.account = account;
+        if it.model.is_some() {
+            chosen.model.clone_from(&it.model);
+        }
         let title = Some(Title { text: title, by_user: matches!(self.chat.title, super::titles::Title::User(_)) });
         let new =
             Wish { talk, title, chosen, prompt: it.prompt.clone(), by_hand: cx.caller.is_user(), ..plain(Owner::Tab(tab), agent, self.chat.harness.clone(), by, (open.folder.clone(), open.project)) };
@@ -407,7 +411,11 @@ fn which(it: &AgentResume, cx: &Cx<'_>) -> Result<Which, Refusal> {
         return Ok(Which::Agent(agent));
     }
     let chat = history::find(&cx.see(), conversation)?;
-    if chat.gone || account.as_ref().is_some_and(|asked| chat.account.as_ref().is_none_or(|it| it.name.as_str() != asked.as_str())) {
+    if chat.gone
+        || !chat.verified()
+        || account.is_none() && chat.needs_account(cx.model)
+        || account.as_ref().is_some_and(|asked| chat.account.as_ref().is_none_or(|it| it.name.as_str() != asked.as_str()))
+    {
         return Err(history::missing());
     }
     if it.anew == Some(true) {

@@ -443,3 +443,61 @@ fn claude_history_never_repoints_a_verified_file() {
     assert!(!restored.gone);
     assert_eq!(restored.title.as_str(), "Named");
 }
+
+#[test]
+fn claude_opens_only_the_listed_account_and_transcript() {
+    use deckhand_protocol::command::agents::AgentAccountRemove;
+    let mut hand = Hand::new();
+    let disk = files(&hand.desk);
+    disk.put("/home/ada/bin/claude", "");
+    disk.mode("/home/ada/bin/claude", 0o755);
+    disk.folder("/work/a-b");
+    disk.folder("/work/a/b");
+    let account = "/home/ada/.claude-work";
+    disk.put(format!("{account}/.credentials.json"), "");
+    let file = format!("{account}/projects/-work-a-b/one.jsonl");
+    let text = "{\"type\":\"user\",\"sessionId\":\"one\",\"cwd\":\"/work/a-b\",\"message\":{\"role\":\"user\",\"content\":\"Build\"}}\n";
+    disk.put(&file, text);
+    hand.desk.does(harness::looks_anew);
+    for job in ["OnDisk {", "Scans(", "Discover(", "ReadChats("] {
+        while hand.desk.is_at_work(job) {
+            hand.desk.works(job);
+        }
+    }
+    looks(&mut hand.desk);
+    assert_eq!(hand.asks(rename("Pinned")), Heard::Done);
+    // A second account acquires the same id after the user named the first conversation.
+    disk.put("/home/ada/.claude/projects/-work-a-b/one.jsonl", text);
+    let roots = hand.desk.model()[Sessions].homes.get(&()).unwrap().clone();
+    hand.desk.does(|cx| conversations_in(cx, roots));
+    hand.desk.works("Discover(");
+    hand.desk.works("ReadChats(");
+    looks(&mut hand.desk);
+    assert_eq!(hand.asks(resume(None)), Heard::Refused(ErrorCode::NotFound));
+    for different in [true, false] {
+        let ask = AgentResume { what: Ended::Conversation(EndedConversation { conversation: id(), session: None, account: Some("Work".parse().unwrap()) }), ..resume(None) };
+        assert_eq!(hand.asks(ask), Heard::Pending);
+        hand.desk.works("LooksIn {");
+        if different {
+            disk.put(&file, text.replace("a-b", "a/b"));
+        } else {
+            disk.put(&file, text);
+        }
+        hand.looked();
+        if different {
+            assert_eq!(hand.desk.answer(&mut hand.window), finished(Heard::Refused(ErrorCode::Gone)));
+            assert!(hand.desk.there.0.borrow().holder.ran.is_empty());
+        }
+    }
+    let child = hand.runs();
+    let it = hand.started();
+    let ran = hand.desk.there.0.borrow().holder.launch(child);
+    assert_eq!(ran.cwd, "/work/a-b");
+    assert!(ran.argv.windows(2).any(|pair| pair == ["--resume", &file]));
+    assert!(ran.env.contains(&format!("CLAUDE_CONFIG_DIR={account}")));
+    assert_eq!(hand.window.views.views().tabs.as_ref().unwrap().0[&it.tab.unwrap()].title.as_str(), "Pinned");
+    hand.desk.holder(|h| vec![h.ends(child, Some(0))]);
+    assert_eq!(hand.asks(AgentAccountRemove { harness: "claude".parse().unwrap(), account: "Work".parse().unwrap() }), Heard::Done);
+    assert_eq!(hand.asks(resume(None)), Heard::Refused(ErrorCode::NotFound));
+    assert!(disk.thing(file).is_some());
+}

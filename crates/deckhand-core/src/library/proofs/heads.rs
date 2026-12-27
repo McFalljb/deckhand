@@ -194,6 +194,49 @@ fn what_a_profile_says_is_read_and_what_it_leaves_out_stays_out() {
     let unsaid = Head::read(&none, Of::Profile).unwrap().with(Field::MCP_SERVERS, None);
     assert_eq!(unsaid, "---\nmode: writer\n---\n");
 }
+/// Every way of writing one that v1's lint takes (`subagent_export_test.odin`), but for those that say the same field twice: of two that differ
+/// nobody can tell which one counts.
+#[test]
+fn a_profile_may_be_written_in_many_ways() {
+    for head in [
+        "name: a\ntools:\n- read\n- grep\n",
+        "name: a\ntools:\n  - read\n  - grep\n",
+        "tools: [read, grep]\nexcludeTools: bash, write\n",
+        "fallbackModels:\n- openai/gpt-5\n\n# a comment\n- anthropic/claude-sonnet-4\nexclude_tools:\n- bash\nskills:\n- deploy-check\nmcpServers:\n- blender\nprojects:\n- /tmp/p\nharnesses:\n- pi\n- claude\n",
+        "description: |\n  Line one.\n  Line two.\nmode: read-only\n",
+        "description: >-\n  Folded\n  text\nthinking: high\n",
+        "description: \"quoted: with colon\"\nmodel: 'anthropic/claude-sonnet-4'\n",
+        "name: a # trailing comment\nmode: writer # writer\ncross_provider: no\nasync: yes\ntimeoutMs: 45000\n",
+        "metadata:\n  owner: me\n  tags:\n    - x\ncustom_list:\n- one\n- two\nx-extra: 1\n",
+        "# leading comment\nname: a\n\n\nmode: read-only\n",
+        "harnesses: pi, claude, agy, copilot, codex\n",
+        "model:\ndescription:\n",
+    ] {
+        for raw in [format!("---\n{head}---\nBody.\n"), format!("\u{feff}---\n{head}---\nBody.\n").replace('\n', "\r\n")] {
+            let it = ProfileSays::read(&raw, "a", &home());
+            assert!(it.problems.is_empty() && it.scope.is_ok(), "{raw}: {it:?}");
+        }
+    }
+}
+#[test]
+fn a_name_is_one_that_a_folder_can_have() {
+    let most = "a".repeat(64);
+    for (name, is) in [
+        ("a", true),
+        ("deploy-check", true),
+        ("skill_1-ok", true),
+        (&*most, true),
+        ("", false),
+        ("../escape", false),
+        ("Upper", false),
+        ("-lead-dash", false),
+        ("_lead_under", false),
+        ("nested/slug", false),
+        (&format!("{most}a"), false),
+    ] {
+        assert_eq!(super::super::head::is_name(name), is, "{name:?}");
+    }
+}
 /// **What nobody can read never lets an agent do more.**
 #[test]
 fn a_head_that_cant_be_read_gives_less() {

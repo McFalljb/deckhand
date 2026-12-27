@@ -204,6 +204,29 @@ fn too_many_profiles_are_said_and_take_no_role_away() {
     assert_eq!(of("p69").unwrap_err().code(), ErrorCode::NotFound);
 }
 
+/// The way to the main folder may have a link in it, and no file in it may be one.
+#[test]
+fn a_main_folder_behind_a_link_is_read_like_any() {
+    let (mut desk, [site, ..]) = a_desk();
+    let disk = files(&desk);
+    disk.rename(main_folder(""), "/real/notes");
+    disk.link(main_folder(""), "/real/notes");
+    disk.put("/real/notes/skills/a/SKILL.md", a_skill("a", ""));
+    disk.put("/real/notes/instructions/agents/researcher.md", "---\nmode: writer\n---\nVerify.");
+    disk.put("/w/outside.md", "Outside.");
+    disk.link("/real/notes/instructions/agents/worker.md", "/w/outside.md");
+    let mut window = desk.window();
+    assert_eq!(names(&skills_of(&mut desk, &mut window)), ["a"]);
+    let told = profiles_of(&mut desk, &mut window);
+    assert!(told.profiles[2].customized && !told.profiles[2].read_only);
+    assert!(!serde_json::to_string(&told).unwrap().contains("Outside"));
+    desk.does(|cx| needs(cx, Some(site)));
+    reads(&mut desk);
+    let of = |role: &str| profile(desk.model(), &harness("pi"), Some(site), &line(role));
+    assert_eq!(of("researcher").unwrap().fields.mode, Some(line("writer")));
+    assert_eq!(of("worker").unwrap_err().code(), ErrorCode::NotNow, "nobody can tell what the user meant by it");
+}
+
 /// What a harness has is one thing, however many ways lead there, and Deckhand moves only what it finds without a link.
 #[test]
 fn a_harnesss_own_skill_is_there_once() {

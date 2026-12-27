@@ -40,6 +40,22 @@ fn a_model_is_named_by_itself_by_a_pattern_or_by_its_family() {
         ("*", "anything", true),
         ("a*a", "a", false),
         ("CLAUDE", "Claude-Opus", true),
+        // What else `scope_test.odin` asks.
+        ("claude-haiku", "anthropic/claude-haiku-4-5:medium", true),
+        ("claude-haiku*", "claude-bridge-work/claude-haiku-4-5:high", true),
+        ("HAIKU", "anthropic/claude-haiku-4-5:medium", true),
+        ("claude-sonnet-4-6-v1", "eu.anthropic.claude-sonnet-4-6-v1:0", true),
+        ("qwen3.5-35b-a3b", "openrouter/qwen/qwen3.5-35b-a3b:low", true),
+        ("qwen3.5", "openrouter/qwen/qwen3.5-35b-a3b", true),
+        ("*35b*", "qwen3.5-35b-a3b", true),
+        ("gpt", "us.openai.gpt-5.4", true),
+        ("gpt-5", "us.openai.gpt-5.4", true),
+        ("haiku", "anthropic/claude-sonnet-4-5:high", false),
+        ("son", "claude-sonnet-4-5", false),
+        ("gpt-5", "gpt-50", false),
+        ("o3", "foo3-mini", false),
+        ("anthropic/", "claude-haiku-4-5", false),
+        ("haiku", "  <SYNTHETIC> ", false),
         ("", "a", false),
         ("a", "", false),
         ("*", "<synthetic>", false),
@@ -99,7 +115,14 @@ fn a_worktree_has_what_its_own_folder_has_and_no_forged_one_does() {
     disk.put("/w/forged/own/commondir", "/w/mono/.git\n");
     disk.put("/w/forged/own/gitdir", "/w/forged/.git\n");
     disk.put("/w/forged/own/HEAD", "ref: refs/heads/main\n");
+    // Another repository whose folders have the same names, and one that is a whole home: what is in it is no part of anything else.
+    repository(&disk, "/x/mono", &[]);
+    repository(&disk, "/w/dots", &[]);
+    disk.folder("/x/mono/site");
+    disk.folder("/w/dots/notes");
+    disk.folder("/w/mono/shop");
     let [vendor, forged] = projects(&mut desk, ["/w/mono/site/vendor", "/w/forged/site"]);
+    let [whole, shop, twin, notes, sub] = projects(&mut desk, ["/w/mono", "/w/mono/shop", "/x/mono/site", "/w/dots/notes", "/w/mono-fix/site/src"]);
     for (name, folder) in [("site", SITE), ("by-the-worktree", SITE_FIX), ("whole", "/w/mono"), ("shop", "/w/mono/shop"), ("other", OTHER), ("gone", "/w/not/there"), ("vendor", "/w/mono/site/vendor")]
     {
         disk.put(skill_file(name), a_skill(name, &format!("scope_projects: {folder}\n")));
@@ -119,6 +142,11 @@ fn a_worktree_has_what_its_own_folder_has_and_no_forged_one_does() {
     // (it is in the site's folder: whoever names that has named all in it)
     assert_eq!(has(5, Some(vendor)), "all by-the-worktree linked site vendor whole");
     assert_eq!(has(6, Some(forged)), "all");
+    assert_eq!(has(7, Some(whole)), "all whole", "what is for a part of it isn't for the whole");
+    assert_eq!(has(8, Some(shop)), "all shop whole");
+    assert_eq!(has(9, Some(twin)), "all");
+    assert_eq!(has(10, Some(notes)), "all");
+    assert_eq!(has(11, Some(sub)), "all by-the-worktree linked site whole");
 }
 
 /// A command names projects, and a file folders. **Neither way loses a folder that is no project, or one that nobody finds.**

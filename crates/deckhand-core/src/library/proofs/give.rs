@@ -1144,11 +1144,9 @@ fn loaded_requires_matching_agent_report_and_clears_on_exit() {
 fn give_real_disk_permissions_symlinks_readback_and_gc() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let data = root.join("data");
     let skills_root = root.join("library/skills");
     let inst_root = root.join("library/instructions");
     let skill_dir = skills_root.join("real-sk");
-    std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(skill_dir.join("scripts")).unwrap();
     std::fs::create_dir_all(inst_root.join("agents")).unwrap();
 
@@ -1161,7 +1159,6 @@ fn give_real_disk_permissions_symlinks_readback_and_gc() {
         std::fs::set_permissions(&src_script, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    let data_place = Place::new(data.to_str().unwrap()).unwrap();
     let skills_place = Place::new(skills_root.to_str().unwrap()).unwrap();
     let inst_place = Place::new(inst_root.to_str().unwrap()).unwrap();
     let skill_place = Place::new(skill_dir.to_str().unwrap()).unwrap();
@@ -1171,7 +1168,10 @@ fn give_real_disk_permissions_symlinks_readback_and_gc() {
     let verified = scan_assets(&mut files, &skill_place, &skill_place).unwrap().expect("companion asset present");
     assert!(verified.files[0].executable);
 
-    let mut desk = Desk::new();
+    let mut desk = Desk::on_this_machine(&root);
+    let data_place = desk.model().engine.data().clone();
+    let data = data_place.path().to_path_buf();
+    std::fs::create_dir_all(&data).unwrap();
     desk.does(|cx| {
         reads_from(cx, Folders { skills: Some(skills_place.clone()), instructions: Some(inst_place.clone()), own: vec![] });
         cx.model[Library].skill_trust.insert(skill_id("real-sk"), Trusted { hash: verified.hash, count: verified.count, bytes: verified.bytes, at: Wall::at(1000) });

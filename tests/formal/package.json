@@ -7,8 +7,7 @@
   "scripts": {
     "test": "node smt/run.mjs && node replay/run_formal.mjs",
     "test:smt": "node smt/run.mjs",
-    "test:smt:v1": "node smt/authority_and_merge_gate.mjs && node smt/bit_packing_and_facts.mjs",
-    "test:quint": "node replay/run_formal.mjs --quint-only"
+    "test:quint": "node replay/run_formal.mjs"
   },
   "devDependencies": {
     "@informalsystems/quint": "0.35.0",

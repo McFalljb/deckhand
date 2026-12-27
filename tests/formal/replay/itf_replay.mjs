@@ -551,7 +551,7 @@ export function replayServiceSupervisorTraces(tracePaths) {
     }
   }
   // a crash loop takes five crashes in a row: random simulation seldom gets there (counted, not
-  // required here; src/core/services_sweep_test.odin's exhaustive sweep requires it)
+  // required here; an exhaustive state-machine sweep in W4-F S2 requires it)
   for (const [k, v] of Object.entries(hits)) if (k !== 'crashLoop') assert(v > 0, `service_supervisor: never reached ${k}`);
   return { traces: tracePaths.length, steps: totalSteps, hits };
 }

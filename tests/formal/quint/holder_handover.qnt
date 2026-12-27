@@ -1,13 +1,14 @@
 // Aspect-scoped protocol spec for Deckhand's session holder handover, detach,
 // single-use successor secret, and crash/rejoin ownership guarantees.
 //
-// Modeled from:
-//   - src/holder/holder.odin         (holder_attach trust.peer_allowed at accept,
-//                                     HELLO, goodbye_handover, successor_expire)
-//   - src/holder/detach.odin         (__detach, ready_handshake, READY_SECRET_KEY)
-//   - src/trust/trust.odin           (peer_allowed, hello_answer, successor_secret_ok)
-//   - src/core/holder_client.odin    (holder_client_start, holder_rejoin, adopt)
-//   - src/core/holder_successor.odin (successor_secret_take)
+// Modeled for Deckhand's Rust session holder & wire:
+//   - crates/deckhand-holder/src/attach.rs        (greet, hello, goodbye, core_crashed, core_in_time)
+//   - crates/deckhand-holder/src/child.rs         (spawn, confirm/claim, release)
+//   - crates/deckhand-holder/src/end.rs           (idle / end-all lifecycle)
+//   - crates/deckhand-holder-wire/src/attach.rs   (answer_hello, successor secret check)
+//   - crates/deckhand-holder/tests/logic/trace.rs (the_models_trace_of_handovers: replays
+//                                                  tests/formal/traces/holder_handover.itf.json;
+//                                                  in v2 §3.4 a newer core replaces an older one)
 
 module holder_handover {
   val CORES: Set[str] = Set("coreA", "coreB", "rogue")
@@ -40,9 +41,10 @@ module holder_handover {
     },
   }
 
-  // Exact accept + HELLO decision order from:
-  //   1. src/holder/holder.odin:375-381 (trust.peer_allowed rejects untrusted peers at accept BEFORE reading any HELLO bytes)
-  //   2. src/trust/trust.odin:266-271  (hello_answer: attached -> Refuse_Attached; reserved -> Welcome_Successor / Refuse_Secret; else Welcome)
+  // Accept + HELLO decision order:
+  //   1. Untrusted peers are rejected at accept BEFORE reading any HELLO bytes (peer credentials check).
+  //   2. crates/deckhand-holder-wire/src/attach.rs (answer_hello: checks successor reservation secret).
+  //   3. Replayed by crates/deckhand-holder/tests/logic/trace.rs (the_models_trace_of_handovers).
   action helloAttach(c: str, presentedSecret: int): bool = all {
     c.in(CORES),
     st' = if (not(c.in(LEGIT_CORES))) {
@@ -142,7 +144,7 @@ module holder_handover {
   }
 
   // Successor TTL expires before successor connects: clears reservation for recovery
-  // (src/holder/holder.odin:975-980 clears h.successor while keeping h.previous unchanged).
+  // (crates/deckhand-holder/src/attach.rs core_in_time clears self.successor while keeping self.after unchanged).
   action expireSuccessorSecret: bool = all {
     st.reservedSecret != 0,
     st.attachedCore == "",

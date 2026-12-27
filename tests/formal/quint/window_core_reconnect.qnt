@@ -2,11 +2,11 @@
 // monotonic Window_Link.serial epoch, link.following request_id correlation,
 // and client UI armed-preview disarm across disconnect / serial / state-version changes.
 //
-// Modeled from:
-//   - src/core/window_link.odin      (Window_Link.serial, link.following,
-//                                     core_detach_window,
-//                                     window_link_finished)
-//   - src/client_core.odin           (client_core_reconnect clearing client.pending/results)
+// Modeled for Deckhand's Rust engine link & request lifecycle:
+//   - crates/deckhand-engine/src/engine/links.rs        (client reconnect, link epoch & outbox)
+//   - crates/deckhand-engine/src/engine/requests.rs     (request_id correlation, outcomes)
+//   - crates/deckhand-engine/src/engine/proofs/order.rs (every_order: exhaustive 12-event orders)
+//   - crates/deckhand-engine/src/engine/proofs/ends.rs  (reconnect & lost-link answer delivery)
 
 module window_core_reconnect {
   type Req = { reqId: int, epoch: int }

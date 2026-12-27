@@ -3,13 +3,12 @@
 // a service never runs twice, a caller's Stop holds until Start, an away service is never
 // started beside its holder, and a start never runs beside a member of the last group.
 //
-// Modeled from:
-//   - src/core/services.odin      (svc_step: the statuses, stopped_by_user, live/prev, intents)
-//   - src/core/services_run.odin  (services_claim: Claimed / Away / Dead; the group cleanup)
-//   - src/coremain/svc_run.odin   (the kept PTY slave fd: a leader ends with its holder)
+// Modeled for Deckhand's Rust service supervisor (pending W4-F S2):
+//   - crates/deckhand-core/src/services/   (service supervision & ITF trace replay; pending W4-F S2)
+//   - crates/deckhand-holder/src/child.rs  (kept child/PTY lifecycle: a leader ends with its holder)
 //
-// Every step's lastEvent names what the core saw; src/core/formal_itf_replay_test.odin replays
-// the traces through the real svc_step and compares the machine at every step.
+// Every step's lastEvent names what the core saw; tests/formal/traces/service_supervisor.itf.json
+// is replayed by tests/formal/replay/itf_replay.mjs (and by Rust once W4-F S2 lands).
 
 module service_supervisor {
   type Svc = { status: str, intent: str, live: bool, prev: bool, stoppedByUser: bool, recEpoch: int, fails: int }

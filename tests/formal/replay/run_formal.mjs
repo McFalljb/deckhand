@@ -1,31 +1,34 @@
 #!/usr/bin/env node
 /**
- * CI-bound Formal Verification Runner for Deckhand (`tests/formal/`).
+ * CI-bound Quint Formal Verification Runner for Deckhand (`tests/formal/`).
  *
- * Executes:
- *   1. Direct Odin source-binding + Z3 SMT proofs + positive reachability witnesses
- *      + negative-control mutants + red-first Odin source-mutation tests
- *      (smt/odin_bind.mjs, smt/authority_and_merge_gate.mjs, smt/bit_packing_and_facts.mjs).
- *   2. Quint typecheck + deterministic offline simulation (`--backend typescript`) +
+ * Executes (using an isolated per-run temporary directory):
+ *   1. Quint typecheck + deterministic offline simulation (`--backend typescript`) +
  *      checked-in ITF trace parity check (`tests/formal/traces/*.itf.json` MUST match
- *      exact seeded Quint output so Quint specs and Odin ITF replay tests can never drift!).
- *   3. Strict ITF contract replay oracle (`replay/itf_replay.mjs`) checking every
+ *      exact seeded Quint output so Quint specs and Rust ITF replay tests can never drift).
+ *   2. Strict ITF contract replay oracle (`replay/itf_replay.mjs`) checking every
  *      transition, safety invariant, and mandatory `sometimes` reachability witness.
- *   4. Automated Quint negative-control mutant suite: injects a real guard bug into
+ *   3. Automated Quint negative-control mutant suite: injects a real guard bug into
  *      temp copies of each spec and asserts `quint run` catches an invariant violation RED.
  *
- * Pass `--update-traces` only when intentionally updating a Quint spec to refresh
- * `tests/formal/traces/*.itf.json`.
+ * Rust implementation replay / exhaustive proofs live in:
+ *   - holder_handover:       crates/deckhand-holder/tests/logic/trace.rs
+ *   - recoverable_undo:      crates/deckhand-ledger/src/ledger/proofs/trace.rs
+ *   - window_core_reconnect: crates/deckhand-engine/src/engine/proofs/{order,ends}.rs
+ *   - service_supervisor:    pending W4-F S2 (crates/deckhand-core/src/services/)
+ *
+ * Options:
+ *   --update-traces  Refresh `tests/formal/traces/*.itf.json` when intentionally updating a spec.
+ *   --junit FILE     Write JUnit XML results under testsuite `formal-quint`.
  */
 
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { runAuthorityAndMergeProofs } from '../smt/authority_and_merge_gate.mjs';
-import { runBitPackingAndFactsProofs } from '../smt/bit_packing_and_facts.mjs';
 import {
   replayHolderHandoverTraces,
   replayWindowCoreReconnectTraces,
@@ -38,7 +41,6 @@ const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FORMAL_ROOT = path.resolve(THIS_DIR, '..');
 const QUINT_BIN = path.join(FORMAL_ROOT, 'node_modules', '.bin', 'quint');
 const TRACES_DIR = path.join(FORMAL_ROOT, 'traces');
-const TMP_DIR = path.join(FORMAL_ROOT, '.tmp');
 
 const QUINT_SPECS = [
   {
@@ -81,7 +83,7 @@ const QUINT_SPECS = [
     name: 'service_supervisor',
     file: path.join(FORMAL_ROOT, 'quint', 'service_supervisor.qnt'),
     traceFile: path.join(TRACES_DIR, 'service_supervisor.itf.json'),
-    traceSeed: '0x63', // its pinned trace has every event the Odin replay requires
+    traceSeed: '0x63', // its pinned trace has every event the ITF replay requires
     traceSteps: 80,
     seed: '0x5e',
     maxSamples: 400,
@@ -215,7 +217,7 @@ function canonicalizeItf(rawText, spec) {
   return `${lines.join('\n')}\n`;
 }
 
-async function runQuintSpec(spec, { updateTraces }) {
+async function runQuintSpec(spec, { updateTraces, tmpDir }) {
   const t0 = performance.now();
   const tc = await runQuint(['typecheck', spec.file]);
   if (!tc.ok) {
@@ -223,7 +225,7 @@ async function runQuintSpec(spec, { updateTraces }) {
   }
 
   // 1. Generate the exact single-trace deterministic ITF checked into tests/formal/traces/<name>.itf.json
-  const pinnedTmpPath = path.join(TMP_DIR, `${spec.name}_pinned.itf.json`);
+  const pinnedTmpPath = path.join(tmpDir, `${spec.name}_pinned.itf.json`);
   const pinnedRun = await runQuint([
     'run',
     '--backend', 'typescript',
@@ -259,7 +261,7 @@ async function runQuintSpec(spec, { updateTraces }) {
   }
 
   // 2. Run multi-sample simulation and replay all traces (including the checked-in trace!)
-  const outPattern = path.join(TMP_DIR, `${spec.name}_{seq}.itf.json`);
+  const outPattern = path.join(tmpDir, `${spec.name}_{seq}.itf.json`);
   const sim = await runQuint([
     'run',
     '--backend', 'typescript',
@@ -278,7 +280,7 @@ async function runQuintSpec(spec, { updateTraces }) {
 
   const tracePaths = [spec.traceFile];
   for (let i = 0; i < spec.nTraces; i += 1) {
-    const p = path.join(TMP_DIR, `${spec.name}_${i}.itf.json`);
+    const p = path.join(tmpDir, `${spec.name}_${i}.itf.json`);
     if (fs.existsSync(p)) tracePaths.push(p);
   }
   if (tracePaths.length !== spec.nTraces + 1) {
@@ -297,7 +299,7 @@ async function runQuintSpec(spec, { updateTraces }) {
   };
 }
 
-async function runQuintMutant(mut) {
+async function runQuintMutant(mut, tmpDir) {
   const spec = QUINT_SPECS.find((s) => s.name === mut.spec);
   if (!spec) throw new Error(`Unknown spec for mutant ${mut.name}: ${mut.spec}`);
 
@@ -313,7 +315,7 @@ async function runQuintMutant(mut) {
     src = src.replace(mut.find2, mut.replace2);
   }
 
-  const mutPath = path.join(TMP_DIR, 'mutants', `${mut.name}.qnt`);
+  const mutPath = path.join(tmpDir, 'mutants', `${mut.name}.qnt`);
   fs.writeFileSync(mutPath, src, 'utf8');
 
   const res = await runQuint([
@@ -340,48 +342,100 @@ async function runQuintMutant(mut) {
   return mut.name;
 }
 
+const xmlEscape = (value) =>
+  String(value).replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
+
+function writeJunit(filePath, cases) {
+  fs.mkdirSync(path.dirname(path.resolve(filePath)), { recursive: true });
+  fs.writeFileSync(
+    filePath,
+    `<testsuites><testsuite name="formal-quint">\n${cases.join('\n')}\n</testsuite></testsuites>\n`,
+    'utf8',
+  );
+}
+
 async function main() {
-  const quintOnly = process.argv.includes('--quint-only');
   const updateTraces = process.argv.includes('--update-traces');
+  const junitIdx = process.argv.indexOf('--junit');
+  const junitPath = junitIdx > 0 ? process.argv[junitIdx + 1] : null;
+  if (junitIdx > 0 && (!junitPath || junitPath.startsWith('-'))) {
+    throw new Error('Missing file path after --junit');
+  }
   const wallStart = performance.now();
 
-  fs.rmSync(TMP_DIR, { recursive: true, force: true });
-  fs.mkdirSync(path.join(TMP_DIR, 'mutants'), { recursive: true });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deckhand-formal-'));
+  fs.mkdirSync(path.join(tmpDir, 'mutants'), { recursive: true });
+
+  const cleanup = () => fs.rmSync(tmpDir, { recursive: true, force: true });
+  const onSignal = (sig) => {
+    cleanup();
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+
+  const junitCases = [];
+  const failures = [];
 
   try {
-    let smtResults = [];
-    if (!quintOnly) {
-      smtResults = [
-        await runAuthorityAndMergeProofs(),
-        await runBitPackingAndFactsProofs(),
-      ];
-      for (const r of smtResults) {
+    const specSettled = await Promise.allSettled(
+      QUINT_SPECS.map((s) => runQuintSpec(s, { updateTraces, tmpDir })),
+    );
+    const quintResults = [];
+    for (let i = 0; i < QUINT_SPECS.length; i += 1) {
+      const spec = QUINT_SPECS[i];
+      const settled = specSettled[i];
+      if (settled.status === 'fulfilled') {
+        const r = settled.value;
+        quintResults.push(r);
+        const witnessSummary = Object.entries(r.hits)
+          .map(([k, v]) => `${k}=${v}`)
+          .join(', ');
         console.log(
-          `[smt] ${r.name}: ${r.proofs} unsat proofs, ${r.witnesses} sat witnesses, ${r.mutants} mutant counterexamples (${r.elapsedMs}ms)`,
+          `[quint] ${r.name}: typecheck ok, pinned trace parity ok, ${r.samples} samples ok, ${r.traces} ITF traces (${r.steps} steps) replayed [${witnessSummary}] (${r.elapsedMs}ms)`,
+        );
+        junitCases.push(
+          `<testcase classname="formal-quint" name="${xmlEscape(r.name)}"><system-out>${xmlEscape(`${r.samples} samples, ${r.traces} traces (${r.steps} steps) [${witnessSummary}]`)}</system-out></testcase>`,
+        );
+      } else {
+        const msg = settled.reason?.message ?? String(settled.reason);
+        failures.push(msg);
+        junitCases.push(
+          `<testcase classname="formal-quint" name="${xmlEscape(spec.name)}"><failure>${xmlEscape(msg)}</failure></testcase>`,
         );
       }
     }
 
-    const quintResults = await Promise.all(QUINT_SPECS.map((s) => runQuintSpec(s, { updateTraces })));
-    for (const r of quintResults) {
-      const witnessSummary = Object.entries(r.hits)
-        .map(([k, v]) => `${k}=${v}`)
-        .join(', ');
-      console.log(
-        `[quint] ${r.name}: typecheck ok, pinned trace parity ok, ${r.samples} samples ok, ${r.traces} ITF traces (${r.steps} steps) replayed [${witnessSummary}] (${r.elapsedMs}ms)`,
-      );
-    }
-
     const mutantStart = performance.now();
-    const caughtMutants = await Promise.all(QUINT_MUTANTS.map((m) => runQuintMutant(m)));
+    const mutantSettled = await Promise.allSettled(QUINT_MUTANTS.map((m) => runQuintMutant(m, tmpDir)));
     const mutantMs = Math.round(performance.now() - mutantStart);
+    const caughtMutants = [];
+    for (let i = 0; i < QUINT_MUTANTS.length; i += 1) {
+      const mut = QUINT_MUTANTS[i];
+      const settled = mutantSettled[i];
+      if (settled.status === 'fulfilled') {
+        caughtMutants.push(settled.value);
+        junitCases.push(`<testcase classname="formal-quint" name="mutant::${xmlEscape(mut.name)}"/>`);
+      } else {
+        const msg = settled.reason?.message ?? String(settled.reason);
+        failures.push(msg);
+        junitCases.push(
+          `<testcase classname="formal-quint" name="mutant::${xmlEscape(mut.name)}"><failure>${xmlEscape(msg)}</failure></testcase>`,
+        );
+      }
+    }
     console.log(
       `[quint-mutants] ${caughtMutants.length}/${QUINT_MUTANTS.length} negative-control mutants caught RED (${mutantMs}ms)`,
     );
 
-    const totalSmtProofs = smtResults.reduce((a, r) => a + r.proofs, 0);
-    const totalSmtWitnesses = smtResults.reduce((a, r) => a + r.witnesses, 0);
-    const totalSmtMutants = smtResults.reduce((a, r) => a + r.mutants, 0);
+    if (junitPath) {
+      writeJunit(junitPath, junitCases);
+    }
+
+    if (failures.length > 0) {
+      throw new Error(failures.join('\n'));
+    }
+
     const totalSamples = quintResults.reduce((a, r) => a + r.samples, 0);
     const totalTraces = quintResults.reduce((a, r) => a + r.traces, 0);
     const totalSteps = quintResults.reduce((a, r) => a + r.steps, 0);
@@ -389,11 +443,12 @@ async function main() {
 
     console.log(
       `[formal] PASS in ${(totalMs / 1000).toFixed(2)}s — ` +
-        `SMT: ${totalSmtProofs} unsat proofs / ${totalSmtWitnesses} witnesses / ${totalSmtMutants} mutants; ` +
         `Quint: ${quintResults.length} specs / ${totalSamples} samples / ${totalTraces} ITF traces (${totalSteps} steps) / ${caughtMutants.length} mutants caught`,
     );
   } finally {
-    fs.rmSync(TMP_DIR, { recursive: true, force: true });
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    cleanup();
   }
 }
 

@@ -13,13 +13,15 @@ const SET: [(&str, &str, &str); 5] = [
     ("DECKHAND_GUI_LAUNCH", "window/crates/deckhand-core-client/src/launch.rs", "insert(\"DECKHAND_GUI_LAUNCH\""),
 ];
 /// Where one is only read.
-const READ: [(&str, &str); 16] = [
+const READ: [(&str, &str); 17] = [
     ("DECKHAND_SOCKET", "crates/deckhand-fake-app/src/engine.rs"),
     ("DECKHAND_TOKEN", "crates/deckhand-fake-app/src/engine.rs"),
     ("DECKHAND_AGY_ACP", "crates/deckhand-cli/src/hooks/mod.rs"),
     ("DECKHAND_COPILOT_SESSION", "crates/deckhand-cli/src/hooks/mod.rs"),
     ("DECKHAND_STATUSLINE_USER", "crates/deckhand-cli/src/statusline.rs"),
     ("PI_KIT_NOTES_DIR", "crates/deckhand-cli/src/hooks/skills.rs"),
+    // (only its tests set it, and only a build with assertions reads it)
+    ("DECKHAND_TEST_HURRY", "crates/deckhand-cli/src/edge.rs"),
     ("DECKHAND_SOCKET", "window/crates/deckhand-core-client/src/ctl.rs"),
     ("DECKHAND_TOKEN", "window/crates/deckhand-core-client/src/ctl.rs"),
     ("DECKHAND_SOCKET", "window/crates/deckhand-core-client/src/ctl/v2.rs"),

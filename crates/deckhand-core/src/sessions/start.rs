@@ -86,8 +86,8 @@ impl fmt::Debug for Start {
 /// A wish for an agent that says nothing more. Its place and its size `Start::wish` adds.
 pub(super) fn plain(owner: Owner, agent: AgentId, harness: HarnessId, by: StartedBy, (folder, project): (Place, Option<ProjectId>)) -> Wish {
     let (session, title, chosen, picked, prompt, size, warned, tools, by_hand, gives_flags, unwatched, anew) = Default::default();
-    let (placement, talk) = (Placement::Host, Talk::New);
-    Wish { agent, owner, session, harness, by, by_hand, gives_flags, unwatched, warned, project, folder, placement, title, talk, anew, chosen, picked, prompt, tools, size }
+    let (placement, talk, use_default_for_now) = (Placement::Host, Talk::New, false);
+    Wish { agent, owner, session, harness, by, by_hand, gives_flags, unwatched, use_default_for_now, warned, project, folder, placement, title, talk, anew, chosen, picked, prompt, tools, size }
 }
 /// **A prompt for an agent that goes on is a message to it,** from everybody but the user. So whatever refuses that refuses this: that
 /// the user muted it, that it is Atlas on Strict, or that a plugin wasn't approved for it. (What the user is asked, the row of

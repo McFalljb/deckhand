@@ -35,7 +35,7 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Can, Chosen, Do, Harnesses, Program, Wish, adapter, composer, start};
+use super::{Applied, Can, Chosen, Do, Harnesses, Program, Wish, adapter, composer, start};
 use crate::{
     activity::{self, Account, Notice},
     engine::{Cx, On},
@@ -76,7 +76,7 @@ pub struct Started {
     pub began: Wall,
     pub terminal: bool,
     pub program: Program,
-    /// By its folder: a name can become another's. `None`: the harness's own home.
+    /// By its folder: a name can become another's. Its home, too, is one. `None`: its harness has no others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<Account>,
     pub folder: Place,
@@ -94,6 +94,9 @@ pub struct Started {
     pub confinement: Confinement,
     #[serde(default)]
     pub chosen: Chosen,
+    /// What came of that, and of what the user had chosen before.
+    #[serde(default)]
+    pub applied: Applied,
 }
 
 /// What an agent runs with, or ran with last. (Not what is about to run.)
@@ -162,7 +165,8 @@ impl Doubt {
 pub(super) fn others(model: &Model, wish: &Wish, account: Option<&Account>, began: Option<Wall>) -> Others {
     let (rows, now, mut found) = (&model[Harnesses].started, model.engine.epoch(), Others::default());
     let all = || rows.iter().flat_map(|(agent, row)| row.all().map(|its| (*agent, its)));
-    let folder = |account: Option<&Account>| account.map(|it| it.folder.clone());
+    // (of one that has none nobody knows it)
+    let is_another = |its: Option<&Account>| its.zip(account).is_some_and(|(its, one)| its.folder != one.folder);
     // (a file's time can be in whole seconds)
     let second = |at: Wall| at.ms().div_euclid(1_000);
     for (child, agent, may_run) in launch::agents(model) {
@@ -190,7 +194,7 @@ pub(super) fn others(model: &Model, wish: &Wish, account: Option<&Account>, bega
                 }
                 Doubt::MayRun
             }
-            Some((_, its)) if folder(its.account.as_ref()) != folder(account) => continue,
+            Some((_, its)) if is_another(its.account.as_ref()) => continue,
             // (it can have gone since into a conversation of another folder)
             Some((_, its)) if its.epoch != now => Doubt::Unknown,
             Some((_, its)) if its.folder != wish.folder => continue,

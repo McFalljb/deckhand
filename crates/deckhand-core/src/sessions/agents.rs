@@ -275,18 +275,24 @@ fn begins(it: AgentStart, at: Where, cx: &mut Cx<'_>) -> Outcome<AgentStarted> {
     let (by_hand, placement) = (cx.caller.is_user(), it.placement.unwrap_or(Placement::Host));
     // (`about` has refused flags from anybody else)
     let gives_flags = by_hand || *cx.caller == (Caller::Script {});
-    let chosen = Chosen { profile: it.profile, model: it.model, thinking: it.thinking, account: it.account, flags: it.flags.unwrap_or_default(), rights: it.rights.map(Box::new) };
+    let chosen = Chosen { profile: it.profile, model: it.model, thinking: it.thinking, account: it.account, flags: it.flags.unwrap_or_default(), by_user: false, rights: it.rights.map(Box::new) };
     let tools = it.required_tools.unwrap_or_default();
-    let new = Wish { by_hand, gives_flags, placement, title, chosen, prompt: it.prompt, tools, ..plain(owner, agent, it.harness, by, (at.open.folder, at.open.project)) };
+    let use_default_for_now = it.use_default_for_now == Some(true);
+    let new = Wish { by_hand, gives_flags, use_default_for_now, placement, title, chosen, prompt: it.prompt, tools, ..plain(owner, agent, it.harness, by, (at.open.folder, at.open.project)) };
     Start { new: Some(Box::new(new)), size: it.size, ..Start::on(cx, agent) }.for_them(cx)
 }
 impl Handle<Sessions> for AgentStart {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         activity::flags_are_the_users(self, cx.caller)?;
-        let Where { at, beside, .. } = whereto(self, cx)?;
-        Ok(Target::new(at, Is::NewAgent { beside, started: false, other_account: false }))
+        let Where { at, beside, open, .. } = whereto(self, cx)?;
+        let other_account = harness::is_another_account(cx, &self.harness, open.project, self.account.as_ref());
+        Ok(Target::new(at, Is::NewAgent { beside, started: false, other_account }))
     }
-    // (`use_default_for_now` and `launch_revision` are about what a project chose: H3 has that, and reads them)
+    fn asks(&self, cx: &Cx<'_>) -> String {
+        let project = whereto(self, cx).ok().and_then(|at| at.open.project);
+        let what = harness::asks_for(cx.model, &self.harness, project, self.account.as_ref());
+        what.map_or_else(|| CommandName::AgentStart.about().into(), |what| format!("Start {what}."))
+    }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<AgentStarted> {
         if let Some(it) = there(&self, cx) {
             return Ok(it.into());

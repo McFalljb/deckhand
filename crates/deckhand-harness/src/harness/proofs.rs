@@ -1,10 +1,13 @@
 //! What a wish comes to, judged by what the session holder was asked, what is stored, and who is refused.
 
+mod chosen;
 mod desk;
 mod finds;
+mod given;
 mod login;
 mod orders;
 mod picks;
+mod signed;
 mod texts;
 
 use std::time::Duration;
@@ -73,6 +76,7 @@ fn wish(n: u64, talk: Talk) -> Wish {
         by_hand: false,
         gives_flags: false,
         unwatched: false,
+        use_default_for_now: false,
         warned: vec![],
         project: Some(ProjectId::here(1)),
         folder: place("/w/site"),
@@ -101,10 +105,15 @@ fn saw(major: u32, wish: &Wish) -> Saw {
 }
 fn looked(wish: &Wish) -> Looks {
     let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
-    let harness: &'static dyn Harness = if wish.harness.as_str() == "silent" { &scripted::SILENT } else { &scripted::NAMES };
+    let harness: &'static dyn Harness = match wish.harness.as_str() {
+        "silent" => &scripted::SILENT,
+        "shares" => &scripted::SHARES,
+        _ => &scripted::NAMES,
+    };
     Looks {
         harness,
         home: place(&format!("/home/ada/.{}", wish.harness)),
+        sure: None,
         conversation,
         folder: wish.folder.clone(),
         or_new: matches!(wish.talk, Talk::GoesOn { or_new: true, .. }),
@@ -116,7 +125,9 @@ fn looked(wish: &Wish) -> Looks {
 /// The same, and it was looked for just now.
 fn now(cx: &Cx<'_>, it: &Wish, saw: &Saw) -> Saw {
     let own = cx.model[Harnesses].started.get(&it.agent).and_then(started::Row::last).map(|its| (its.child, its.conversation.clone()));
-    Saw { looked: Looks { own, ..saw.looked.clone() }, ..saw.clone() }
+    let account = adapter::of(cx.model, &it.harness).and_then(|harness| choices::account(cx.model, it, harness)).ok().flatten();
+    let (home, sure) = account.map_or((saw.looked.home.clone(), None), |it| (it.account.folder, it.sure));
+    Saw { looked: Looks { own, home, sure, ..saw.looked.clone() }, ..saw.clone() }
 }
 fn again(cx: &mut Cx<'_>, it: &Wish) -> Result<Option<ChildKey>, Refusal> {
     let saw = now(cx, it, &saw(2, it));
@@ -133,7 +144,13 @@ fn desk() -> Desk {
 }
 fn knows(desk: &mut Desk) {
     let users = [("HOME", "/home/ada"), ("PATH", "bin:/home/ada/bin:/usr/bin"), ("EDITOR", "vi")];
-    desk.does(|cx| launch::users_environment(cx, users.map(|(name, is)| (name.into(), is.into())).into()));
+    desk.does(|cx| {
+        launch::users_environment(cx, users.map(|(name, is)| (name.into(), is.into())).into());
+        accounts::anew(cx);
+    });
+    while desk.is_at_work("Scans(") {
+        desk.works("Scans(");
+    }
 }
 /// As a command does it, in one unit. (`probe` has the program: `child.N` of a tab, or `next.N` of one that takes its place.)
 fn starts_as(desk: &mut Desk, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> {
@@ -296,7 +313,7 @@ fn a_wish_becomes_a_program_that_is_known_everywhere() {
     let chosen = Chosen { flags: vec!["--ask-nothing".into()], ..Chosen::default() };
     let again = Wish { title: None, prompt: None, chosen, by_hand: false, talk: goes_on(&is_called), by: StartedBy::User { role: AgentRole::TabAgent, asked: None }, ..it };
     let next = runs(&mut desk, &again);
-    assert_eq!(last(&desk).argv, ["/home/ada/bin/scripted", "--go-on", &is_called, "--ask-nothing"], "what it had stays its own");
+    assert_eq!(last(&desk).argv, ["/home/ada/bin/scripted", "--go-on", &is_called, "--model", "large", "--ask-nothing"], "what it had stays its own");
     let mut title = None;
     desk.does(|cx| activity::known(cx, agent(2), |its| title = its.title.clone()));
     assert_eq!(title.map(|title| title.text.told().to_string()), Some("The site".into()));
@@ -571,7 +588,8 @@ fn an_agent_of_another_account_has_none_of_this_one() {
         !started::others(desk.model(), &silent(2, goes_on("one")), wishes.as_ref(), None).doubts.is_empty()
     };
     assert!(is(&mut desk, None, None) && is(&mut desk, account("work", "/home/ada/.w"), account("job", "/home/ada/.w")));
-    assert!(!is(&mut desk, None, account("work", "/home/ada/.w")) && !is(&mut desk, account("work", "/home/ada/.w"), account("work", "/home/ada/.v")));
+    // (of one that has none written down nobody knows it)
+    assert!(is(&mut desk, None, account("work", "/home/ada/.w")) && !is(&mut desk, account("work", "/home/ada/.w"), account("work", "/home/ada/.v")));
 }
 
 /// `/resume` in one terminal leads into the conversation of the other.
@@ -888,7 +906,12 @@ fn weakening_flags_and_user_env_are_refused_for_agents_and_jobs() {
     let mut by_agent = wish(2, Talk::New);
     by_agent.by = StartedBy::Agent { agent: agent(1), place: Reach::SameProject, beside: false, for_job: false, asked: None };
     by_agent.chosen.flags = vec!["--ask-nothing".into()];
-    assert_eq!(code(&starts(&mut desk, &by_agent)), Some(ErrorCode::BadArguments));
+    let job = Wish { by: StartedBy::User { role: AgentRole::Job, asked: None }, ..by_agent.clone() };
+    for (it, flag) in [&by_agent, &job].into_iter().flat_map(|it| [(it, "--ask-nothing"), (it, "--nobody-knows")]) {
+        let mut it = it.clone();
+        it.chosen.flags = vec![flag.into()];
+        assert_eq!(code(&starts(&mut desk, &it)), Some(ErrorCode::BadArguments), "{flag}");
+    }
 
     // A job, and whoever it starts, never gets the user's environment.
     let has_theirs = |desk: &Desk| last(desk).env.iter().any(|it| it == "EDITOR=vi");
@@ -909,7 +932,7 @@ fn could_matches_start_on_frame_size_and_stranded_restart() {
     let mut desk = desk();
     let old = runs(&mut desk, &wish(1, goes_on("one")));
     let mut huge = wish(1, goes_on("one"));
-    huge.chosen.flags = vec!["--fast".into(), "x".repeat(1 << 20)];
+    huge.prompt = Some(Text::new("x".repeat(1 << 20)).unwrap());
     assert_eq!(code(&desk.tries(|cx| again(cx, &huge))), Some(ErrorCode::TooLarge));
     assert_eq!(launch::may_run(desk.model(), old), MayRun::Yes);
 
@@ -1091,5 +1114,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
     use crate::limits::Which as W;
     match of {
         W::HELD_TEXTS_MAX | W::HELD_TEXT_BYTES_MAX => texts::so_many_texts_wait_and_none_is_too_long,
+        W::FLAG_WORDS_MAX | W::FLAG_BYTES_MAX | W::FLAGS_BYTES_MAX => given::flags_can_be_so_many_and_so_long,
+        W::ACCOUNTS_MAX | W::ACCOUNTS_FOUND_MAX | W::ACCOUNT_NAME_CHARS_MAX => signed::there_are_so_many_accounts_and_their_names_are_so_long,
     }
 };

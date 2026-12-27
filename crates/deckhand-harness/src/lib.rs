@@ -10,6 +10,7 @@ mod limits;
 use deckhand_activity as activity;
 use deckhand_engine::{engine, model, views};
 use deckhand_launch as launch;
+use deckhand_ledger as ledger;
 use deckhand_policy as policy;
 #[cfg(test)]
 use deckhand_settings as settings;

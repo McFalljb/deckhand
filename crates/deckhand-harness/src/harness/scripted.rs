@@ -47,8 +47,10 @@ pub struct Scripted {
     /// Whether it can be told what a new conversation is called.
     names: bool,
 }
-pub static NAMES: Scripted =
-    Scripted { facts: &Facts { harness: "scripted", name: "Scripted", program: "scripted", installs: &INSTALLS, home: ".scripted", ways: WAYS, flags: FLAGS, types: Some(&TYPES) }, names: true };
+pub static NAMES: Scripted = Scripted {
+    facts: &Facts { harness: "scripted", name: "Scripted", program: "scripted", installs: &INSTALLS, home: ".scripted", ways: WAYS, flags: FLAGS, accounts: Some(&ACCOUNTS), types: Some(&TYPES) },
+    names: true,
+};
 /// This one chooses that itself, and runs only in a terminal.
 pub static SILENT: Scripted = Scripted {
     facts: &Facts {
@@ -59,9 +61,26 @@ pub static SILENT: Scripted = Scripted {
         home: ".silent",
         ways: &[TERMINAL],
         flags: FLAGS,
+        accounts: None,
         types: Some(&Types { begins_silent: true, ..TYPES }),
     },
     names: false,
+};
+
+/// This one has the accounts and the flags of Antigravity, whose list is a file that others change, too. It says how much it thinks.
+pub static SHARES: Scripted = Scripted {
+    facts: &Facts {
+        harness: "shares",
+        name: "Shares",
+        program: "shares",
+        installs: &Installs { folders: &[], npm: None, called: &[], versions: None },
+        home: ".gemini",
+        ways: &[Way { can: Cans { thinking: Can::Yes, ..ALL }, ..TERMINAL }],
+        flags: &flags::ANTIGRAVITY,
+        accounts: Some(&accounts::ANTIGRAVITY),
+        types: Some(&TYPES),
+    },
+    names: true,
 };
 
 /// Each way that there is.
@@ -92,13 +111,24 @@ const WAYS: &[Way] = &[
 /// As Claude Code, whose signs v1 knew.
 const TYPES: Types =
     Types { commands: &['!', '/', '#', '&'], words: &[("@", Some(&['/', '~', '.']))], paste: ["\x1b[200~", "\x1b[201~"], enter: "\r", rests: Duration::from_millis(80), begins_silent: false };
-const FLAGS: &[Flag] = &[
-    Flag { name: "--go-on", means: Means::Ours },
-    Flag { name: "--model", means: Means::Ours },
-    Flag { name: "--fast", means: Means::Safe },
-    Flag { name: "--confined", means: Means::Safe },
-    Flag { name: "--ask-nothing", means: Means::Weakens },
-];
+const FLAGS: &Flags = {
+    const fn flag(name: &'static str, value: Value, means: Means) -> Flag {
+        Flag { name, short: None, value, means }
+    }
+    const ALL: &[Flag] = &[
+        flag("--go-on", Value::One, Means::Ours),
+        Flag { short: Some('m'), ..flag("--model", Value::One, Means::Model) },
+        flag("--thinking", Value::One, Means::Thinking),
+        flag("--fast", Value::None, Means::Safe),
+        flag("--confined", Value::One, Means::Safe),
+        flag("--theme", Value::One, Means::Plain),
+        flag("--ask-nothing", Value::None, Means::Asks(&[])),
+        flag("--home", Value::One, Means::Account),
+    ];
+    &Flags { these: ALL, others: true, joins: true, thinks: &[], never_asks: Some("--ask-nothing") }
+};
+/// As Claude Code has them.
+const ACCOUNTS: Accounts = Accounts { var: Some("SCRIPTED_HOME"), marks: &["signed-in"], sign_ins: &["signed-in"], beside: &[(None, "", ".scripted")], nested: true, shared: None };
 /// With `--confined=…` it is confined like that, whatever it was to be.
 fn said(flags: &[String]) -> Option<Confinement> {
     let word = flags.iter().find_map(|flag| flag.strip_prefix("--confined="))?;
@@ -121,14 +151,14 @@ impl Harness for Scripted {
             args.extend(["--new".into(), named(fresh)]);
         }
         args.extend(ready.wish.chosen.model.iter().flat_map(|model| ["--model".into(), model.as_str().into()]));
+        args.extend(ready.wish.chosen.thinking.iter().flat_map(|thinks| ["--effort".into(), thinks.as_str().into()]));
         args.extend(ready.wish.chosen.flags.clone());
         let said = said(&ready.wish.chosen.flags);
         let is_kept = self.names && ready.confine == Confinement::ReadOnly && said.is_none();
         args.extend(is_kept.then(|| "--read-only".into()));
         args.extend(ready.prompt.map(|prompt| prompt.as_str().into()));
         let confinement = said.unwrap_or(if is_kept { Confinement::ReadOnly } else { Confinement::None });
-        let sets = [("SCRIPTED_HOME".into(), ready.account.map(|account| account.name.as_str().into()))].into();
-        Ok(Own { args, sets, conversation: fresh, confinement, shell: ready.shell || !self.names })
+        Ok(Own { args, sets: [].into(), conversation: fresh, confinement, shell: ready.shell || !self.names })
     }
     /// Each is a file in `talks`, and says when it began.
     fn find(&self, outside: &mut dyn Outside, home: &Place, which: Which<'_>) -> Found {

@@ -25,7 +25,7 @@ use deckhand_protocol::{
 
 use super::{
     Harness, Harnesses, Program, Sought,
-    adapter::{self, Facts},
+    adapter::{self, Facts, id},
     login::{self, SAYS_MARK},
     manifest,
     node::{self, Folder, Keeps},
@@ -196,9 +196,6 @@ pub fn again(cx: &mut Cx<'_>, harness: &HarnessId) {
 fn can_ask(model: &Model) -> bool {
     login::shell(model).is_some_and(|shell| reads_sh(shell.name()))
 }
-fn id(adapter: &dyn Harness) -> HarnessId {
-    adapter.facts().harness.parse().expect("a harness has a name that is one")
-}
 /// Whether this shell takes what is written for `sh`: any that isn't known for a language of its own. (`fish-3.7` is `fish`.)
 fn reads_sh(shell: &str) -> bool {
     const OTHERS: [&str; 15] = ["fish", "nu", "nushell", "xonsh", "elvish", "tcsh", "csh", "pwsh", "pwsh-preview", "powershell", "ysh", "ion", "murex", "rc", "es"];
@@ -357,8 +354,8 @@ pub(super) fn check(model: &Model) {
 }
 
 /// How it stands with it, for whoever wants to start one.
-pub(super) fn row(model: &Model, facts: &Facts) -> StartRow {
-    let harness: HarnessId = facts.harness.parse().expect("a harness has a name that is one");
+pub(super) fn row(model: &Model, adapter: &dyn Harness) -> StartRow {
+    let (harness, facts) = (id(adapter), adapter.facts());
     let mut needs = None;
     let state = match installed(model, &harness).map(|it| it.program) {
         None => StartState::Looking,

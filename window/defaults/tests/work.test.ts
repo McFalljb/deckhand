@@ -9,7 +9,7 @@ afterEach(end);
 
 describe("the panel's files", () => {
   test("the manifest names the work slot, which the layout has", () => {
-    expect(JSON.parse(readFileSync(`${PANEL}/panel.json`, "utf8"))).toEqual({ slot: "work", order: 0 });
+    expect(JSON.parse(readFileSync(`${PANEL}/panel.json`, "utf8"))).toEqual({ slot: "work", order: 0, not_yet: true });
     expect(readFileSync(`${ROOT}layouts/main.json`, "utf8")).toContain('"work"');
   });
 

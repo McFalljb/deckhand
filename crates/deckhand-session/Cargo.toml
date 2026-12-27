@@ -23,6 +23,7 @@ serde.workspace = true
 
 [dev-dependencies]
 deckhand-protocol = { workspace = true, features = ["export"] }
+deckhand-shown.workspace = true
 proptest.workspace = true
 schemars.workspace = true
 serde_json.workspace = true

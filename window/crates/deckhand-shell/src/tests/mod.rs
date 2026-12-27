@@ -14,6 +14,8 @@ mod undo;
 use std::{cell::RefCell, fs, path::Path, rc::Rc, sync::Arc, task::Poll};
 
 use deckhand_kit::ActionSpec;
+use deckhand_protocol::{command::desk::StateGetReply, error::ErrorCode, error::Refusal, hello::Welcome, view::Views};
+use deckhand_shown::CoreIs;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, HeadlessAppContext, IntoElement as _, NoopTextSystem, ParentElement as _, Styled as _, Window, WindowBounds,
     WindowOptions, div, px, size,
@@ -182,14 +184,14 @@ impl Rig {
         out
     }
 
+    /// All views there are, on a new core.
     fn full(&mut self, views: Value) {
-        let text = json!({ "v": 1, "type": "view.full", "rev": 1, "bundled_only": ["service_log"], "views": views }).to_string();
-        self.update(|shell, _, cx| shell.view_message(true, &text, cx)).unwrap();
+        self.update(|shell, _, cx| whole(shell, views, cx));
     }
 
-    fn delta(&mut self, rev: u64, views: Value) {
-        let text = json!({ "v": 1, "type": "view.delta", "rev": rev, "views": views }).to_string();
-        self.update(|shell, _, cx| shell.view_message(false, &text, cx)).unwrap();
+    /// These moved. (`_rev`: so that a test reads in order.)
+    fn delta(&mut self, _rev: u64, views: Value) {
+        self.update(|shell, _, cx| shows(shell, views, cx));
     }
 
     /// What the panel's script last described, and why it failed if it did.
@@ -218,7 +220,7 @@ impl Rig {
     }
 
     fn sent(&self) -> Vec<Value> {
-        self.host.sent.borrow().iter().map(|(_, request)| request.command()).collect()
+        self.host.sent.borrow().iter().map(|(_, request)| request.json()).collect()
     }
 
     fn problems(&mut self) -> Value {
@@ -237,25 +239,84 @@ impl Rig {
         self.update(Shell::reload);
     }
 
-    fn mods(&mut self, mods: Value) {
-        let body = json!({ "v": 1, "type": "mods.ui_bundle", "mods": mods });
-        self.update(|shell, _, cx| shell.mods_ui_bundle(body, cx));
+    fn mods(&mut self, mods: Vec<ModCode>) {
+        self.update(|shell, _, cx| shell.run_mods(mods, cx));
     }
 }
 
-/// A mod as `mods.ui_bundle` has it (`mods_ui_bundle_json`, src/core/mod_host.odin), with one pane,
-/// `main`: its entry is a path in the mod, its files' are in the mod's `ui/`.
-fn a_mod(id: &str, hash: &str, files: &[(&str, &str)]) -> Value {
+/// What the core shows now: `views`, each with what a test doesn't say of it.
+fn views_of(views: Value) -> Views {
+    let mut all = Map::new();
+    for (name, view) in views.as_object().unwrap() {
+        let mut whole = match name.as_str() {
+            "jobs" => json!({ "jobs": [], "broken": [], "paused": false, "unread": 0, "limits": {} }),
+            "navigation" => {
+                json!({ "left_open": true, "right_open": false, "left_width": 280, "right_width": 320, "drawer_width": 300, "drawer_pinned": false, "sidebar": "projects", "folded": [], "sort": {} })
+            }
+            "desk" => json!({ "atlas_open": false, "left_tab": "sessions" }),
+            "settings" => json!({
+                "settings": [], "policy": { "level": "strict", "names": {}, "within": [], "unread": [] }, "accounts": [], "choices": [], "folders": [], "extensions": [], "usage_sources": [],
+                "web": { "on": false, "listening": false, "browsers": [] }, "reachable": false, "machines_on": false, "memory_on": false, "memory_days": 1, "memory_links": [], "plugins_on": true,
+                "plugins_paused": false, "plugins_hide_rows": false, "remote_panels": [], "setup_done": true,
+            }),
+            _ => json!({}),
+        };
+        whole.as_object_mut().unwrap().extend(view.as_object().unwrap().clone());
+        all.insert(name.clone(), whole);
+    }
+    serde_json::from_value(Value::Object(all)).unwrap_or_else(|why| panic!("{why}"))
+}
+
+fn session(id: u32, title: &str) -> Value {
+    json!({ "session": format!("ses_{id}"), "title": title, "mark": "quiet", "unseen": false, "placement": "host", "missing": false, "hidden": false, "tabs": [], "created": 1, "unsent_comments": 0 })
+}
+
+fn look(theme: &str, appearance: &str) -> Value {
+    json!({ "settings": [{ "name": "theme", "value": theme }, { "name": "appearance", "value": appearance }] })
+}
+
+thread_local! {
+    static EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+fn core() -> CoreIs {
+    let core = json!({ "machine": "0123456789abcdef", "name": "x", "epoch": EPOCH.get().to_string(), "os": "x", "arch": "x", "managed": false });
+    let welcome = json!({ "protocol": 2, "core": core, "store_epoch": "0000000000000001", "caller": { "kind": "user_here" }, "commands": [] });
+    CoreIs::from(&serde_json::from_value::<Welcome>(welcome).unwrap())
+}
+
+fn whole(shell: &mut Shell, views: Value, cx: &mut Context<Shell>) {
+    EPOCH.set(EPOCH.get() + 1);
+    shell.came(core(), None);
+    assert!(shell.step(core(), &views_of(views), cx).is_some_and(|step| step.anew));
+}
+
+/// The views that `views` names are so from now on.
+fn shows(shell: &mut Shell, views: Value, cx: &mut Context<Shell>) {
+    let (mut now, before) = (shell.views().clone(), shell.views().clone());
+    let mut moved = views_of(views);
+    moved.there().into_iter().for_each(|view| moved.take(view, &mut now));
+    // (a view that wasn't there comes with a new subscription, and then all of them are whole)
+    if before.there() == now.there() {
+        let Some(moved) = before.diff(&now) else { return };
+        shell.came(core(), Some(moved.into()));
+    } else {
+        shell.came(core(), None);
+    }
+    shell.step(core(), &now, cx);
+    shell.shown().check(&now).unwrap();
+}
+
+/// A mod with one pane, `main`: its entry is a path in the mod, its files' are in the mod's `ui/`. `package`: any name for this
+/// version of it.
+fn a_mod(id: &str, package: &str, files: &[(&str, &str)]) -> ModCode {
     use sha2::Digest as _;
-    let files: Vec<Value> = files
-        .iter()
-        .map(|(path, source)| {
-            let hash: String = sha2::Sha256::digest(source).iter().map(|byte| format!("{byte:02x}")).collect();
-            json!({ "path": path, "sha256": hash, "source": source })
-        })
-        .collect();
-    let pane = json!({ "id": "main", "title": id, "kind": "gpui", "placement": "split", "entry": "ui/main.js" });
-    json!({ "id": id, "hash": hash, "caps": ["display"], "files": files, "contributes": { "panes": [pane] } })
+    let hash = |text: &str| sha2::Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let of = |(path, source): &(&str, &str)| json!({ "path": path, "code": { "channel": 9, "bytes": source.len(), "hash": hash(source) } });
+    let bundle = json!({
+        "plugin": id, "package": hash(package), "local": true, "capabilities": [], "files": files.iter().map(of).collect::<Vec<_>>(),
+        "manifest": { "id": id, "version": "1", "api": 1, "name": id, "capabilities": [], "panes": [{ "id": "main", "title": id, "kind": "panel", "entry": "ui/main.js" }] },
+    });
+    ModCode { bundle: serde_json::from_value(bundle).unwrap(), code: files.iter().map(|(_, source)| (*source).into()).collect() }
 }
 
 struct Root(Entity<Shell>);
@@ -268,13 +329,13 @@ impl gpui_kit::Render for Root {
 
 #[test]
 fn panels_draw_in_their_slots_and_only_what_changed_draws_again() {
-    let sidebar = panel("this.open = watch((s) => s.sessions.open);", "ui.Stack.new().spacing('sm').children((this.open.value ?? []).map((s) => text(s.title))).child(text(`renders ${renders}`))");
-    let jobs = panel("this.unread = watch((s) => s.jobs.unread ?? 0);", "text(`unread ${this.unread.value}, renders ${renders}`)");
+    let sidebar = panel("this.one = watch((s) => s.views.sessions?.ses_1?.title);", "ui.Stack.new().spacing('sm').child(text(this.one.value)).child(text(`renders ${renders}`))");
+    let jobs = panel("this.unread = watch((s) => s.views.jobs?.unread ?? 0);", "text(`unread ${this.unread.value}, renders ${renders}`)");
     let files = [in_slot("sidebar", "sidebar", &sidebar), in_slot("jobs", "work", &jobs)].concat();
     let mut rig = Rig::new(&files, &[]);
     assert_eq!(rig.problems(), json!({}));
     assert!(rig.tree("jobs").contains("unread 0, renders 1"), "{}", rig.tree("jobs"));
-    rig.full(json!({ "desk": { "left_open": true, "left_width": 300 }, "sessions": { "open": [{ "id": 1, "title": "One" }] }, "jobs": { "unread": 0 } }));
+    rig.full(json!({ "navigation": { "left_width": 300 }, "sessions": { "ses_1": session(1, "One") }, "jobs": { "unread": 0 } }));
     let tree = rig.tree("sidebar");
     assert!(tree.contains("One") && tree.contains("renders 2"), "{tree}");
     assert!(rig.tree("jobs").contains("renders 1"), "its slice is what it was");
@@ -282,38 +343,96 @@ fn panels_draw_in_their_slots_and_only_what_changed_draws_again() {
     rig.delta(2, json!({ "jobs": { "unread": 4 } }));
     assert!(rig.tree("jobs").contains("unread 4, renders 2"), "{}", rig.tree("jobs"));
     assert!(rig.tree("sidebar").contains("renders 2"), "another slice moved");
-    rig.delta(3, json!({ "sessions": { "open": [{ "id": 1, "title": "One" }], "count": 1 } }));
+    rig.delta(3, json!({ "sessions": { "ses_1": session(1, "One"), "ses_2": session(2, "Two") } }));
     assert!(rig.tree("sidebar").contains("renders 2"), "the slice moved, but not what it selects");
     // two messages of one turn are one change for the scripts
     rig.update(|shell, _, cx| {
-        for (rev, unread) in [(4, 5), (5, 6)] {
-            shell.view_message(false, &json!({ "rev": rev, "views": { "jobs": { "unread": unread } } }).to_string(), cx).unwrap();
+        for unread in [5, 6] {
+            shows(shell, json!({ "jobs": { "unread": unread } }), cx);
         }
     });
     assert!(rig.tree("jobs").contains("unread 6, renders 3"), "{}", rig.tree("jobs"));
 }
 
 #[test]
-fn a_panel_sends_as_the_user_and_hears_the_result() {
+fn a_panel_sends_as_the_user_and_hears_the_one_end() {
     let main = panel(
-        "this.said = 'nothing'; cx.spawn(async () => { const r = await command({ type: 'close_session', session_id: 3 }); this.said = r.ok ? 'closed' : r.error; cx.notify(); }); run('palette'); setUi({ ide_open: true });",
+        "this.said = 'nothing'; cx.spawn(async () => { const it = await command({ type: 'session.close', session: 'ses_3' }); this.said = `${it.end} ${it.why ?? it.refusal?.code ?? ''}`; cx.notify(); }); run('palette'); setUi({ ide_open: true });",
         "text(this.said)",
     );
     for (user, origin) in [(false, Origin::Bundled), (true, Origin::UserOverride)] {
-        let files = in_slot("one", "work", &main);
-        let mut rig = if user { Rig::new(&[], &files) } else { Rig::new(&files, &[]) };
-        assert_eq!(rig.problems(), json!({}));
-        let sent = rig.host.sent.borrow().clone();
-        assert_eq!(sent, [(sent[0].0, Request::Ui { origin, command: json!({ "type": "close_session", "session_id": 3 }) })]);
-        assert_eq!(*rig.host.ran.borrow(), ["palette"]);
-        assert_eq!(rig.update(|shell, _, _| shell.state())["ui"]["ide_open"], json!(true));
-        assert!(rig.tree("one").contains("nothing"));
-        rig.update(|shell, _, _| shell.reply(sent[0].0, r#"{"ok":true}"#));
-        assert!(rig.tree("one").contains("closed"), "{}", rig.tree("one"));
+        for (end, said) in [
+            (End::Ok(json!({})), "ok "),
+            (End::Of(deckhand_session::End::NotRun(deckhand_session::WhyNot::Offline)), "not_run offline"),
+            (End::Of(deckhand_session::End::Unknown(None)), "unknown "),
+            (Refusal::new(ErrorCode::Busy, "It is.").into(), "refused busy"),
+        ] {
+            let files = in_slot("one", "work", &main);
+            let mut rig = if user { Rig::new(&[], &files) } else { Rig::new(&files, &[]) };
+            assert_eq!(rig.problems(), json!({}));
+            let (id, request) = rig.host.sent.borrow()[0].clone();
+            assert_eq!((rig.host.sent.borrow().len(), request.origin(), request.json()), (1, origin.clone(), json!({ "type": "session.close", "session": "ses_3" })));
+            assert_eq!(*rig.host.ran.borrow(), ["palette"]);
+            assert_eq!(rig.update(|shell, _, _| shell.state())["ui"]["ide_open"], json!(true));
+            // the user is asked first: that is no end
+            rig.update(|shell, _, _| shell.answered(id));
+            assert!(rig.tree("one").contains("nothing"));
+            rig.update(|shell, _, _| shell.ended(id, end));
+            assert!(rig.tree("one").contains(said), "{}", rig.tree("one"));
+        }
     }
+}
+
+/// What a panel is told of a command speaks of what its store shows by then.
+#[test]
+fn an_end_comes_after_the_views_it_speaks_of() {
+    let main = panel(
+        "this.said = ''; cx.spawn(async () => { await command({ type: 'setup.open', open: true }); this.said = `ended at ${store.getState().views.jobs.unread}`; cx.notify(); });",
+        "text(this.said)",
+    );
     let mut rig = Rig::new(&in_slot("one", "work", &main), &[]);
-    rig.update(|shell, _, _| shell.link_lost());
-    assert!(rig.tree("one").contains("connection to the core was lost"));
+    rig.full(json!({ "jobs": { "unread": 1 } }));
+    let id = rig.host.sent.borrow()[0].0;
+    rig.update(|shell, _, cx| {
+        shows(shell, json!({ "jobs": { "unread": 2 } }), cx);
+        shell.ended(id, End::Ok(json!({})));
+    });
+    assert!(rig.tree("one").contains("ended at 2"), "{}", rig.tree("one"));
+}
+
+/// The user's prompt, and what answers it, never reach a script, by whatever way.
+#[test]
+fn no_script_has_a_token_or_answers_for_the_user() {
+    let main = panel(
+        "this.all = watch((s) => s); this.said = []; void command({ type: 'state.get' }).then((it) => { this.said.push(JSON.stringify(it)); cx.notify(); }); for (const type of ['confirm.accept', 'confirm.cancel', 'ask.answer', 'browser.answer_permission']) void command({ type, ask: 'ask_1', token: 'x' }).then((it) => { this.said.push(`${it.end} ${it.why}`); cx.notify(); });",
+        "ui.Panel.new().child(text(this.said.join())).child(text(JSON.stringify(this.all.value)))",
+    );
+    let token = "ab".repeat(32);
+    let ask = |text: &str| json!({ "ask_1": { "ask": "ask_1", "by": { "kind": "script" }, "at": 1, "asked": { "kind": "confirm", "command": "session.close", "summary": text, "may_cancel": true, "token": token } } });
+    let mut rig = Rig::new(&in_slot("own", "work", &main), &in_slot("mine", "sidebar", &main));
+    rig.full(json!({ "jobs": { "unread": 3 }, "confirmations": ask("one") }));
+    rig.delta(2, json!({ "confirmations": ask("two") }));
+    rig.delta(3, json!({ "jobs": { "unread": 4 }, "confirmations": ask("three") }));
+    rig.mods(vec![a_mod("tidy", "h", &[("main.js", &panel("this.all = watch((s) => s);", "text(JSON.stringify(this.all.value))"))])]);
+    // the core tells the window, which asks for a panel, of the questions that wait: they stay here
+    let state = json!({ "projects": [], "sessions": [session(3, "Fix login")], "tabs": [], "agents": [], "asks": [ask("four")["ask_1"]], "machines": [], "after": "x" });
+    drop(serde_json::from_value::<StateGetReply>(state.clone()).expect("it is such a reply"));
+    assert_eq!(rig.sent(), [json!({ "type": "state.get" }), json!({ "type": "state.get" })]);
+    let ids: Vec<u64> = rig.host.sent.borrow().iter().map(|(id, _)| *id).collect();
+    for id in ids {
+        let end = deckhand_session::End::Done { reply: serde_json::from_value(state.clone()).unwrap(), texts: vec![] };
+        rig.update(|shell, _, _| {
+            shell.answered(id);
+            shell.ended(id, end);
+        });
+    }
+    for tree in [rig.tree("own"), rig.tree("mine")] {
+        assert!(tree.contains("Fix login") && !tree.contains("four"), "{tree}");
+        assert_eq!(tree.matches("not_run not_allowed").count(), 4, "{tree}");
+        assert!(tree.contains(r#"\"unread\":4"#) && !tree.contains(&token) && !tree.contains("confirmations"), "{tree}");
+    }
+    assert!(!rig.pane("tidy", "main").contains("confirmations"));
+    assert!(rig.update(|shell, _, _| shell.views().confirmations.is_some()), "the window's own prompts have it");
 }
 
 #[test]
@@ -375,8 +494,8 @@ fn surfaces_and_origin_labels_are_the_hosts() {
 
 #[test]
 fn only_what_the_layout_follows_draws_it_again() {
-    let mut rig = Rig::new(&in_slot("own", "work", &panel("this.n = watch((s) => s.jobs.unread);", "text(`own ${this.n.value}`)")), &[]);
-    rig.full(json!({ "desk": { "left_open": false, "left_width": 300, "other": 1 }, "jobs": { "unread": 1 } }));
+    let mut rig = Rig::new(&in_slot("own", "work", &panel("this.n = watch((s) => s.views.jobs?.unread);", "text(`own ${this.n.value}`)")), &[]);
+    rig.full(json!({ "navigation": { "left_open": false, "left_width": 300, "drawer_width": 1 }, "jobs": { "unread": 1 } }));
     let told = Rc::<std::cell::Cell<u32>>::default();
     let (count, shell) = (told.clone(), rig.shell.clone());
     rig.cx.update(|cx| cx.observe(&shell, move |_, _| count.set(count.get() + 1)).detach());
@@ -387,9 +506,9 @@ fn only_what_the_layout_follows_draws_it_again() {
     };
     assert_eq!(after(&mut rig, 2, json!({ "jobs": { "unread": 2 } })), 0, "a panel's own");
     assert!(rig.tree("own").contains("own 2"));
-    assert_eq!(after(&mut rig, 3, json!({ "desk": { "left_open": false, "left_width": 300, "other": 2 } })), 0, "a field nothing follows");
-    assert_eq!(after(&mut rig, 4, json!({ "desk": { "left_open": true, "left_width": 300, "other": 2 } })), 1);
-    assert_eq!(after(&mut rig, 5, json!({ "desk": { "left_open": true, "left_width": 320, "other": 2 } })), 1);
+    assert_eq!(after(&mut rig, 3, json!({ "navigation": { "left_open": false, "left_width": 300, "drawer_width": 2 } })), 0, "a field nothing follows");
+    assert_eq!(after(&mut rig, 4, json!({ "navigation": { "left_open": true, "left_width": 300, "drawer_width": 2 } })), 1);
+    assert_eq!(after(&mut rig, 5, json!({ "navigation": { "left_open": true, "left_width": 320, "drawer_width": 2 } })), 1);
     let set = |rig: &mut Rig, ui: Value| {
         told.set(0);
         rig.update(|shell, _, cx| shell.set_ui(serde_json::from_value(ui).unwrap(), cx));
@@ -399,7 +518,7 @@ fn only_what_the_layout_follows_draws_it_again() {
     assert_eq!(set(&mut rig, json!({ "ide_open": true })), 1);
     assert_eq!(set(&mut rig, json!({ "ide_open": true })), 0);
     told.set(0);
-    rig.mods(json!([]));
+    rig.mods(vec![]);
     assert_eq!(told.get(), 1, "the mods that run");
 }
 
@@ -417,52 +536,53 @@ fn a_page_over_the_window_is_told_of_as_it_comes_and_goes() {
         rig.update(|shell, _, cx| shell.set_ui(serde_json::from_value(ui).unwrap(), cx));
         (rig.update(|shell, _, _| shell.page_open()), told.get())
     };
-    let nothing = json!({ "navigation": { "left_tab": "sessions", "focus_widget": "", "focus_target": "" }, "atlas": { "open": false } });
-    let (nav, home) = (|left: &str, widget: &str, target: &str| json!({ "left_tab": left, "focus_widget": widget, "focus_target": target }), |open: bool| json!({ "open": open }));
+    let at = |left: &str, focus: &str, home: bool| json!({ "desk": { "left_tab": left, "atlas_open": home }, "navigation": if focus.is_empty() { json!({}) } else { json!({ "focus": focus }) } });
+    let nothing = at("sessions", "", false);
+    assert!(!open(&mut rig, nothing.clone(), json!({})).0);
     assert_eq!(open(&mut rig, nothing.clone(), json!({})), (false, 0));
     for ui in ["settings_open", "jobs_open", "atlas_open", "mods_open"] {
         assert_eq!(open(&mut rig, nothing.clone(), json!({ ui: true })), (true, 1), "{ui}");
         assert_eq!(open(&mut rig, nothing.clone(), json!({ ui: false })), (false, 1), "{ui}");
     }
-    for (left, widget, target) in [
-        ("jobs", "", ""),
-        ("all_jobs", "", ""),
-        ("services", "", ""),
-        ("mods", "", ""),
-        ("sessions", "settings", "claude_accounts"),
-        ("sessions", "settings_tools", ""),
-        ("sessions", "jobs", "new"),
-        ("files", "atlas", "memory"),
-        ("files", "atlas", ""),
-        ("files", "usage", ""),
-        ("files", "fleet", ""),
+    for (left, focus) in [
+        ("jobs", ""),
+        ("all_jobs", ""),
+        ("services", ""),
+        ("plugins", ""),
+        ("sessions", "settings:accounts"),
+        ("sessions", "settings_tools"),
+        ("sessions", "jobs:new"),
+        ("files", "atlas:memory"),
+        ("files", "atlas"),
+        ("files", "usage"),
+        ("files", "fleet"),
     ] {
-        assert_eq!(open(&mut rig, json!({ "navigation": nav(left, widget, target) }), json!({})), (true, 1), "{left} {widget}:{target}");
-        assert_eq!(open(&mut rig, nothing.clone(), json!({})), (false, 1), "{left} {widget}:{target}");
+        assert_eq!(open(&mut rig, at(left, focus, false), json!({})), (true, 1), "{left} {focus}");
+        assert_eq!(open(&mut rig, nothing.clone(), json!({})), (false, 1), "{left} {focus}");
     }
-    for (left, widget, target) in [("files", "", ""), ("tools", "palette", ""), ("sessions", "atlas", "chat"), ("sessions", "atlas:chat", ""), ("docks", "picker", "new")] {
-        assert_eq!(open(&mut rig, json!({ "navigation": nav(left, widget, target) }), json!({})), (false, 0), "{left} {widget}:{target}");
+    for (left, focus) in [("files", ""), ("tools", "palette"), ("sessions", "atlas:chat"), ("docks", "picker:new")] {
+        assert_eq!(open(&mut rig, at(left, focus, false), json!({})), (false, 0), "{left} {focus}");
     }
     // Home is Atlas's chat, which is a tab
-    assert!(!open(&mut rig, json!({ "navigation": nav("sessions", "", ""), "atlas": home(true) }), json!({})).0);
-    assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "atlas", "inbox"), "atlas": home(true) }), json!({})), (true, 1));
-    assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "atlas", "chat"), "atlas": home(true) }), json!({})), (false, 1));
+    assert!(!open(&mut rig, at("sessions", "", true), json!({})).0);
+    assert_eq!(open(&mut rig, at("sessions", "atlas:inbox", true), json!({})), (true, 1));
+    assert_eq!(open(&mut rig, at("sessions", "atlas:chat", true), json!({})), (false, 1));
 }
 
 #[test]
 fn the_window_writes_down_how_long_it_takes() {
     let main = panel(
-        "this.n = watch((s) => s.jobs.unread); this.ask = (type) => command({ type }).then(() => {}); this.ask('one'); this.ask('one'); this.ask('never');",
+        "this.n = watch((s) => s.views.jobs?.unread); this.ask = () => void command({ type: 'setup.open', open: true }); this.ask(); this.ask();",
         "text(`n ${this.n.value} ${JSON.stringify(deckhand.perfSnapshot())}`)",
     );
-    let other = panel("this.on = watch((s) => s.other?.on);", "div().w_full().h(20).bg(this.on.value ? '#ff0000' : '#00ff00')");
+    let other = panel("this.on = watch((s) => s.views.jobs?.paused);", "div().w_full().h(20).bg(this.on.value ? '#ff0000' : '#00ff00')");
     let mut rig = Rig::new(&in_slot("own", "work", &main), &[in_slot("theirs", "sidebar", &other), in_slot("bar", "status_bar", &other)].concat());
     assert_eq!(rig.problems(), json!({}));
     let now = |rig: &mut Rig| rig.update(|shell, _, _| shell.perf_snapshot());
     let drawn = |shot: &Value, name: &str| shot["panels"].as_array().unwrap().iter().find(|one| one["name"] == name).map_or(0, |one| one["count"].as_u64().unwrap());
 
     assert_eq!(now(&mut rig)["frames"]["count"], 0);
-    rig.full(json!({ "desk": { "left_open": true }, "jobs": { "unread": 0 } }));
+    rig.full(json!({ "navigation": { "left_open": true }, "jobs": { "unread": 0 } }));
     let before = now(&mut rig);
     assert!(drawn(&before, "own") > 0 && drawn(&before, "theirs") > 0, "{before}");
     rig.delta(2, json!({ "jobs": { "unread": 1 } }));
@@ -472,34 +592,30 @@ fn the_window_writes_down_how_long_it_takes() {
     assert!(after["frames"]["last_ms"].as_f64() > Some(0.) && after["panels"][1]["last_ms"].as_f64() > Some(0.), "{after}");
     assert_eq!(now(&mut rig), after, "asking draws nothing");
     // GPUI draws a panel whose layout stays without anything around it
-    rig.delta(3, json!({ "other": { "on": true } }));
+    rig.delta(3, json!({ "jobs": { "unread": 1, "paused": true } }));
     let colored = now(&mut rig);
     assert_eq!(["own", "theirs", "bar"].map(|name| drawn(&colored, name) - drawn(&after, name)), [0, 1, 1]);
     // two messages of one turn are one
     rig.update(|shell, _, cx| {
         for rev in [4, 5] {
-            shell.view_message(false, &json!({ "rev": rev, "views": { "jobs": { "unread": rev } } }).to_string(), cx).unwrap();
+            shows(shell, json!({ "jobs": { "unread": rev } }), cx);
         }
     });
     assert_eq!(now(&mut rig)["frames"]["count"], 4);
 
     assert_eq!(after["commands"], json!([]), "nothing is answered yet");
     let ids: Vec<u64> = rig.host.sent.borrow().iter().map(|(id, _)| *id).collect();
-    std::thread::sleep(std::time::Duration::from_millis(51));
     rig.update(|shell, _, _| {
         shell.answered(ids[0]);
-        shell.answered(ids[0]); // its result, later
-        shell.reply(ids[0], r#"{"ok":true}"#);
-        shell.reply(ids[1], r#"{"ok":false}"#); // the core never had it
-        shell.command_took("window", std::time::Duration::from_millis(7));
-        shell.link_lost();
-        shell.answered(ids[2]);
+        shell.ended(ids[0], End::Ok(json!({}))); // it was asked about first
+        shell.ended(ids[1], End::Of(deckhand_session::End::NotRun(deckhand_session::WhyNot::Offline))); // the core never had it
+        shell.command_took("window", std::time::Duration::from_millis(57));
+        shell.answered(99);
     });
     let commands = now(&mut rig)["commands"].take();
     assert_eq!(commands.as_array().unwrap().len(), 2, "{commands}");
-    assert_eq!((&commands[0]["type"], &commands[0]["count"], &commands[0]["slow_count"]), (&json!("one"), &json!(1), &json!(1)));
-    assert!(commands[0]["last_ms"].as_f64() > Some(50.), "{commands}");
-    assert_eq!((&commands[1]["type"], &commands[1]["last_ms"], &commands[1]["slow_count"]), (&json!("window"), &json!(7.), &json!(0)));
+    assert_eq!((&commands[0]["type"], &commands[0]["count"], &commands[0]["slow_count"]), (&json!("setup.open"), &json!(1), &json!(0)));
+    assert_eq!((&commands[1]["type"], &commands[1]["last_ms"], &commands[1]["slow_count"]), (&json!("window"), &json!(57.), &json!(1)));
     // a script gets the same
     let tree = rig.tree("own");
     assert!(tree.contains("n 5") && tree.contains("frames") && tree.contains("slow_count"), "{tree}");
@@ -510,7 +626,7 @@ fn a_mod_does_not_hear_how_long_the_window_takes() {
     let source = panel("try { this.said = JSON.stringify(deckhand.perfSnapshot()); } catch (e) { this.said = String(e); }", "text(this.said)");
     let user = in_slot("mine", "sidebar", &source);
     let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &user);
-    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    rig.mods(vec![a_mod("tidy", "h", &[("main.js", &source)])]);
     assert!(rig.pane("tidy", "main").contains("the mod tidy may not see how long the window takes"), "{}", rig.pane("tidy", "main"));
     assert!(rig.tree("mine").contains("frames"), "the user's own may: {}", rig.tree("mine"));
 }
@@ -547,7 +663,7 @@ fn a_mod_asks_for_no_folder() {
     let init = "this.said = ''; this.ask = async () => { try { this.said = await deckhand.pickFolder(); } catch (e) { this.said = String(e); } cx.notify(); };";
     let source = panel(init, "div().id('all').size_full().on_click(() => void this.ask()).child(text(this.said))");
     let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
-    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    rig.mods(vec![a_mod("tidy", "h", &[("main.js", &source)])]);
     rig.press(600., 400.);
     rig.settle();
     assert!(rig.pane("tidy", "main").contains("the mod tidy may not ask for a folder"), "{}", rig.pane("tidy", "main"));
@@ -585,7 +701,7 @@ fn only_the_windows_own_panels_look_into_files() {
     let init = "this.said = 'nothing'; this.ask = () => { try { deckhand.look({ type: 'files' }); } catch (e) { this.said = String(e); } cx.notify(); };";
     let source = panel(init, "div().id('all').size_full().on_click(() => this.ask()).child(text(this.said))");
     let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
-    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    rig.mods(vec![a_mod("tidy", "h", &[("main.js", &source)])]);
     rig.press(600., 400.);
     rig.settle();
     assert!(rig.pane("tidy", "main").contains("only Deckhand's own panels"), "{}", rig.pane("tidy", "main"));
@@ -616,7 +732,7 @@ fn only_the_users_press_in_the_windows_own_panel_replaces_in_files() {
 
     let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
     let source = source.replace("import * as ui", "import * as own").replace("watch, command, action, run, setUi, store", "action, run");
-    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    rig.mods(vec![a_mod("tidy", "h", &[("main.js", &source)])]);
     rig.press(600., 400.);
     rig.settle();
     assert_eq!(done(&rig), (0, 0));
@@ -646,7 +762,7 @@ fn git_does_only_what_the_user_pressed_in_the_windows_own_panels() {
     assert!(tree.contains("true") && ["init", "timer", "later"].iter().all(|when| tree.contains(&format!("{when}: HostError")) || tree.contains(&format!("{when}: Error"))), "{tree}");
 
     let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
-    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    rig.mods(vec![a_mod("tidy", "h", &[("main.js", &source)])]);
     assert!(asked(&mut rig).is_empty() && rig.pane("tidy", "main").contains("only Deckhand's own panels have git do something"), "{}", rig.pane("tidy", "main"));
     let mut rig = Rig::new(&[], &in_slot("mine", "work", &source));
     assert!(asked(&mut rig).is_empty() && rig.tree("mine").contains("only Deckhand's own panels have git do something"), "{}", rig.tree("mine"));
@@ -671,7 +787,7 @@ fn a_panel_copies_files_and_asks_which_they_are_and_a_mod_does_not() {
     assert!(rig.tree("own").contains(&format!("{said:?}")), "{}", rig.tree("own"));
 
     let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
-    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    rig.mods(vec![a_mod("tidy", "h", &[("main.js", &source)])]);
     rig.press(600., 400.);
     rig.settle();
     assert!(rig.pane("tidy", "main").contains("the mod tidy may not see or copy files"), "{}", rig.pane("tidy", "main"));
@@ -684,13 +800,13 @@ fn a_panel_does_what_is_the_windows_own_only_as_the_user_clicks() {
         json!({ "type": "review_mod", "id": "tidy" }),
         json!({ "type": "set_editor", "autosave": "pause" }),
         json!({ "type": "save_and_rename", "from": "/a", "to": "/b" }),
-        json!({ "type": "harness_install", "item": "claude" }),
+        json!({ "type": "agent.install", "harness": "claude", "action": "install" }),
     ];
     asked.into_iter().for_each(only_as_the_user_clicks);
 }
 
 fn only_as_the_user_clicks(asked: Value) {
-    let init = "this.said = []; this.ask = async (when) => { try { await command(ASKED); this.said.push(when); } catch (e) { this.said.push(`${when} refused`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));".replace("ASKED", &asked.to_string());
+    let init = "this.said = []; this.ask = async (when) => { const { end, why } = await command(ASKED); this.said.push(why === 'not_allowed' ? `${when} refused` : when); cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));".replace("ASKED", &asked.to_string());
     let body = "div().id('all').size_full().on_click(() => { this.ask('click'); Promise.resolve().then(() => this.ask('later')); }).child(text(this.said.join()))";
     let mut rig = Rig::new(&in_slot("own", "work", &panel(&init, body)), &[]);
     rig.cx.advance_clock(std::time::Duration::from_millis(100));
@@ -756,7 +872,7 @@ fn a_layer_a_script_closes_is_not_closed_by_the_user() {
 fn what_mods_may_see_is_made_once_for_all_of_them() {
     let mut rig = Rig::new(&[], &[]);
     rig.full(json!({ "jobs": { "unread": 1 } }));
-    let source = panel("this.n = watch((s) => s.jobs.unread);", "text(`mod ${this.n.value}`)");
+    let source = panel("this.n = watch((s) => s.views.jobs?.unread);", "text(`mod ${this.n.value}`)");
     rig.mods(["a", "b", "c", "d"].iter().map(|id| a_mod(id, "h", &[("main.js", &source)])).collect());
     let before = views::REDACTED.get();
     rig.delta(2, json!({ "jobs": { "unread": 2 } }));
@@ -788,56 +904,15 @@ fn a_closed_shell_leaves_nothing_behind() {
     assert_eq!(cx.update(|cx| count(cx)), 0);
 }
 
-/// The shipped panel, with the modules it takes from others.
-fn shipped_overlays() -> Vec<(String, String)> {
-    let mut files = vec![("panels/overlays/panel.json".into(), fs::read_to_string(format!("{DEFAULTS}/panels/overlays/panel.json")).unwrap())];
-    for panel in ["overlays", "work", "modals", "ide", "sidebar"] {
-        for file in fs::read_dir(format!("{DEFAULTS}/panels/{panel}")).unwrap() {
-            let path = file.unwrap().path();
-            if path.extension().is_some_and(|kind| kind == "js") && (panel == "overlays" || !path.ends_with("main.js")) {
-                files.push((format!("panels/{panel}/{}", path.file_name().unwrap().to_str().unwrap()), fs::read_to_string(&path).unwrap()));
-            }
-        }
-    }
-    files
-}
-
-// What the core says just after a draw runs what the panel left for then, and that is nobody's: no `notify` there draws.
-#[test]
-fn setup_offers_an_install_whatever_the_core_says_as_it_opens() {
-    let mut rig = Rig::new(&shipped_overlays(), &[]);
-    let claude = json!({ "id": "claude", "name": "Claude Code", "state": "missing", "installed": false });
-    rig.full(json!({ "settings": { "harnesses": [claude] }, "workspaces": {}, "sessions": {}, "navigation": {} }));
-    assert_eq!(rig.problems(), json!({}));
-    let shell = rig.shell.clone();
-    let open = |shell: &mut Shell, cx: &mut Context<Shell>| shell.set_ui(Map::from_iter([("welcome_open".to_string(), true.into())]), cx);
-    rig.cx.update_window(rig.window, |_, _, cx| shell.update(cx, open)).unwrap();
-    let delta = json!({ "v": 1, "type": "view.delta", "rev": 2, "views": { "jobs": { "unread": 1 } } }).to_string();
-    rig.cx
-        .update_window(rig.window, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            shell.update(cx, |shell, cx| shell.view_message(false, &delta, cx)).unwrap();
-        })
-        .unwrap();
-    rig.settle();
-    let (asked, request) = rig.host.sent.borrow_mut().pop().expect("the panel asks what the core would run");
-    assert_eq!(request.command()["type"], "get_state");
-    let plan = json!({ "id": "claude", "state": "missing", "action": "install", "command": "install-claude", "runnable": true });
-    rig.update(|shell, _, _| shell.reply(asked, &json!({ "ok": true, "data": { "focus": { "agents": [plan] } } }).to_string()));
-    let tree = rig.tree("overlays");
-    assert!(tree.contains("Button :label(registered) :size(registered) :loading("), "Install, which alone can be busy: {tree}");
-}
-
 /// What `views` drew, and then the core says something before what they left for after the draw has run.
 fn drawn_as_the_core_speaks(rig: &mut Rig) {
     let shell = rig.shell.clone();
     let open = |shell: &mut Shell, cx: &mut Context<Shell>| shell.set_ui(Map::from_iter([("go".to_string(), true.into())]), cx);
     rig.cx.update_window(rig.window, |_, _, cx| shell.update(cx, open)).unwrap();
-    let delta = json!({ "v": 1, "type": "view.delta", "rev": 2, "views": { "jobs": { "unread": 1 } } }).to_string();
     rig.cx
         .update_window(rig.window, |_, window, cx| {
             window.draw(cx).clear(cx);
-            shell.update(cx, |shell, cx| shell.view_message(false, &delta, cx)).unwrap();
+            shell.update(cx, |shell, cx| shows(shell, json!({ "jobs": { "unread": 1 } }), cx));
         })
         .unwrap();
     rig.settle();
@@ -853,13 +928,13 @@ fn after_a_draw(then: &str) -> String {
 
 #[test]
 fn a_kept_cx_draws_its_own_view_though_nobodys_turn_runs_the_promise() {
-    let then = "this.said = 'at once'; this.cx.notify(); await command({ type: 'get_state' }); this.said = 'answered'; this.cx.notify();";
+    let then = "this.said = 'at once'; this.cx.notify(); await command({ type: 'setup.open', open: true }); this.said = 'answered'; this.cx.notify();";
     let mut rig = Rig::new(&in_slot("own", "work", &after_a_draw(then)), &[]);
     rig.full(json!({ "jobs": { "unread": 0 } }));
     drawn_as_the_core_speaks(&mut rig);
     assert!(rig.tree("own").contains("at once, drawn 3"), "{}", rig.tree("own"));
     let (asked, _) = rig.host.sent.borrow_mut().pop().unwrap();
-    rig.update(|shell, _, _| shell.reply(asked, r#"{"ok":true}"#));
+    rig.update(|shell, _, _| shell.ended(asked, End::Ok(json!({}))));
     assert!(rig.tree("own").contains("answered, drawn 4"), "{}", rig.tree("own"));
     assert_eq!(rig.problems(), json!({}));
 }

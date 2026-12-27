@@ -2,7 +2,7 @@
 // nothing here is shared between the window's own panels, the user's and each mod's.
 
 import * as host from "deckhand_host";
-import { applyViewDelta, applyViewFull, store } from "lib/store.js";
+import { applyViews, store } from "lib/store.js";
 
 export { store };
 
@@ -162,8 +162,10 @@ export function perfSnapshot() {
 // The host's way in.
 Object.defineProperty(globalThis, "__deckhand", {
   value: Object.freeze({
-    full: (text) => void applyViewFull(JSON.parse(text)),
-    delta: (text) => void applyViewDelta(JSON.parse(text)),
+    /** What moved in the views. */
+    moved: (text) => applyViews(JSON.parse(text)),
+    /** All there are. */
+    whole: (text) => applyViews(JSON.parse(text), true),
     mods: (text) => store.setState({ mods: JSON.parse(text) }),
     ui: (text) => mergeUi(JSON.parse(text)),
     gone: (text) => {

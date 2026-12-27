@@ -70,11 +70,12 @@ to an action takes it from the action that had it. The Edit and Window menus' ow
 
 A tree of `row`, `column` and `slot`. The slots are `sidebar`, `work`, `inspector`, `ide`,
 `overlays`, `status_bar`, `update_bar` and `kit_gallery`, each at most once. `grow` takes the space
-that is left; `size` is a number of pixels or a field that has it; `when` names a field of the state
-that must be true (`!` before it turns that around). With `collapsed_size` too, the slot stays that wide
+that is left; `size` is a number of pixels or a field that has it; `when` names a field
+that must be true (`!` before it turns that around): `navigation.left_open`, `navigation.right_open`, `navigation.left_width`,
+`navigation.right_width`, `navigation.drawer_width`, `desk.atlas_open`, or one of `ui`. With `collapsed_size` too, the slot stays that wide
 while the field is not true, and its panel draws what fits (the shipped sidebar: 48 pixels while
-`desk.left_open` is false). Columns have a line between them; the user drags the edge of one whose size
-is from `desk.left_width`, `desk.right_width` or a `ui.` field, and a double click sets its `default`
+`navigation.left_open` is false). Columns have a line between them; the user drags the edge of one whose size
+is from `navigation.left_width`, `navigation.right_width` or a `ui.` field, and a double click sets its `default`
 again. The column that grows keeps 360 pixels, the others get narrower for it. `layers` are slots over the whole window:
 keep `overlays`, which has the dialogs. `window/defaults/layouts/main.json` is the shipped one.
 
@@ -90,15 +91,15 @@ import { command, run, watch } from "deckhand";
 
 export default class extends View {
   init() {
-    this.open = watch((s) => s.sessions.open);
+    this.open = watch((s) => s.views.sessions);
   }
 
   render() {
-    const open = this.open.value ?? [];
+    const open = Object.values(this.open.value ?? {});
     if (open.length === 0) return EmptyState.new("No sessions").action(Button.new("new").label("New session").on_click(() => run("new_session")));
     return Panel.new().child(
       Section.new("Sessions").count(open.length).children(open.map((s) =>
-        Row.new().on_click(() => command({ type: "focus_session", session: s.id })).child(Text.new(s.title)))),
+        Row.new().on_click(() => command({ type: "session.focus", session: s.session })).child(Text.new(s.title)))),
     );
   }
 }
@@ -109,8 +110,8 @@ and page shells), `gpui-kit` (`View`, `div()` and the rest), `../../lib/store.js
 your own files by a relative path. There is no npm, no network and no file access.
 
 - `watch(selector)` in `init` draws the view again when what it returns changes, and only then.
-- `command(…)` sends a core command ([PROTOCOL.md](PROTOCOL.md)) as you and resolves to its
-  answer: look at `ok`. `run(id)` does what a shortcut does. `setUi({…})` changes the `ui` slice,
+- `command(…)` sends a core command ([PROTOCOL.md](PROTOCOL.md)) as you and resolves once it ended:
+  look at `end`, which is `"ok"` when it was done. It never fails, and that you are asked first is no end. `run(id)` does what a shortcut does. `setUi({…})` changes the `ui` slice,
   which every panel sees. None of them works in `render`. `run("undo_replace")`,
   `run("connect_again")`, `run("take_back")` and `run("restart_session_holder")` are only taken in the handler of a click, key or submit, before the first `await`. `replace(…)`, which writes to a
   project's files, is for Deckhand's own panels only.
@@ -118,8 +119,8 @@ your own files by a relative path. There is no npm, no network and no file acces
   `"leave"`), `trim_spaces`, `final_newline`, `wrap_code`, `wrap_markdown`, `line_numbers`, `indent_guides`, `tab_size`,
   `hard_tabs`, and `problem` and `path` of the file they are in: `editor.json` in the data dir, which is not in `ui/`.
   `command({ type: "set_editor", tab_size: 2 })` changes those it names. Call it in the handler of a click, key or submit,
-  before the first `await`; a mod cannot. `ui.editor` has the new value at once, and the old one again if the answer is
-  not `ok`. The window keeps what it does not know in that file as it is, and refuses
+  before the first `await`; a mod cannot. `ui.editor` has the new value at once, and the old one again if its `end` is
+  not `"ok"`. The window keeps what it does not know in that file as it is, and refuses
   while the file is open with changes that are not saved. Every `CodeEditor` follows them.
 - `pickFolder()` opens the Mac's own folder chooser and resolves to the path, or `null` if it was
   cancelled. Call it in the handler of a click, key or submit, before the first `await`; it rejects
@@ -134,9 +135,11 @@ your own files by a relative path. There is no npm, no network and no file acces
 
 ## State
 
-`deckhand`'s store has one slice per selector of the core's view stream
-([PROTOCOL.md](PROTOCOL.md), "View stream"), and `ui`, the window's own. The browser client reads
-the same slices. Any field can be missing.
+`deckhand`'s store has `views`, what the core shows this window, each view as the protocol has it
+(`crates/deckhand-protocol/src/view.rs`), and `ui`, the window's own. A view that is missing was not read yet, and an
+empty one has nothing. While there is no link they are the last ones: `ui.core` says so.
+
+The rest of this section is the browser client's store, which still has the first protocol's views.
 
 Selectors: `workspaces`, `sessions`, `agents`, `tabs`, `panes`, `files`, `docs`, `jobs`, `atlas`, `settings`, `status`, `desk`, `usage`, `tools`, `notifications`, `attention`, `client`, `actions`, `navigation`, `library`, `services`.
 Bundled only: `library`.

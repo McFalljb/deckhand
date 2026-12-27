@@ -854,6 +854,7 @@ version = "0.1.0"
 dependencies = [
  "deckhand-os",
  "deckhand-protocol",
+ "deckhand-shown",
  "deckhand-trust",
  "proptest",
  "rustix",
@@ -872,6 +873,15 @@ dependencies = [
  "deckhand-protocol",
  "proptest",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "deckhand-shown"
+version = "0.1.0"
+dependencies = [
+ "deckhand-protocol",
+ "proptest",
  "serde_json",
 ]
 

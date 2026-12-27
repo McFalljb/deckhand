@@ -13,5 +13,5 @@
     "strictNullChecks": false,
     "noEmit": true
   },
-  "include": ["*.d.ts", "types/*.d.ts", "lib/*.d.ts", "panels/**/*.js"]
+  "include": ["*.d.ts", "types/*.d.ts", "lib/*.d.ts", "tests/unmoved_types.d.ts", "panels/**/*.js"]
 }

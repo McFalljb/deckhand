@@ -5,7 +5,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use deckhand_os::places::{Choice, Cores, Folders};
+use deckhand_os::places::{self, CORE_SOCKET, Choice, Cores, Folders};
+use deckhand_os::sock;
 use deckhand_protocol::earlier::{Earlier, read_earlier};
 
 use crate::env::env_users;
@@ -46,6 +47,13 @@ impl Programs {
     /// Has the chosen core run.
     pub fn launch(&self, at: &Checked) -> Result<Told, String> {
         self.tell(&["launch".as_ref(), "--run".as_ref(), at.run().as_os_str(), "--data".as_ref(), at.data().as_os_str()], LAUNCH)
+    }
+
+    /// What the user can turn away from, for [`Self::use_previous`]: a core that doesn't run, with one before it.
+    pub fn way_back(&self, at: &Checked) -> Option<Choice> {
+        let choice = Cores::of(at.data()).choice().ok()??;
+        let has_one = choice.trial.is_some() || choice.previous.is_some();
+        (has_one && sock::connect(&places::run_v2(at.run()).join(CORE_SOCKET)).is_err()).then_some(choice)
     }
 
     /// Goes back to the core before this one. `shown`: what was chosen when the user was asked. A second time would undo it, so
@@ -248,7 +256,11 @@ mod tests {
             }
             symlink("choice-1111111111111111", cores.folder().join("chosen")).unwrap();
             symlink(cores.folder(), desk.at("cores")).unwrap();
-            let shown = cores.choice().unwrap().unwrap();
+            let shown = desk.programs.way_back(&at).unwrap();
+            std::fs::create_dir_all(places::run_v2(at.run())).unwrap();
+            let runs = std::os::unix::net::UnixListener::bind(places::run_v2(at.run()).join(CORE_SOCKET)).unwrap();
+            assert_eq!(desk.programs.way_back(&at), None, "one that runs has another trouble");
+            drop(runs);
             let went = desk.programs.use_previous(&at, &shown);
             assert_eq!((went.is_ok(), desk.asked().len()), (is_done, 1), "{core}: {went:?}");
             if is_done {

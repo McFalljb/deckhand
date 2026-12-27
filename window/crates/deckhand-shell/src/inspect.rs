@@ -12,6 +12,10 @@ use std::{
     rc::Rc,
 };
 
+use deckhand_protocol::{
+    id::{SessionId, TabId},
+    view::{TabShows, Views},
+};
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, Entity, EntityId, Global, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, Pixels, Point, Refineable as _,
     SharedString, Style, StyleRefinement, Styled as _, Window, canvas,
@@ -88,42 +92,42 @@ struct Entry {
 /// The tabs' names, for the surfaces that show them.
 #[derive(Default)]
 pub(crate) struct TabNames {
-    pub active: u64,
-    pub titles: HashMap<u64, SharedString>,
-    /// The browser tabs' titles, by tab id. The page says them, and without one they are its
+    active: Option<TabId>,
+    titles: HashMap<TabId, SharedString>,
+    /// The browser tabs' titles. The page says them, and without one they are its
     /// address: they are never noted on that tab's own controls ([`Self::less_page`]).
-    pub pages: HashMap<u64, SharedString>,
+    pages: HashMap<TabId, SharedString>,
     /// The tab on screen of each session.
-    pub of_session: HashMap<u64, u64>,
+    of_session: HashMap<SessionId, TabId>,
 }
 
 impl TabNames {
-    /// `tabs`: the core's `tabs.items`.
-    pub fn new(active: u64, tabs: &[Value], of_session: HashMap<u64, u64>) -> Self {
-        let mut names = Self { active, of_session, ..Self::default() };
-        for tab in tabs {
-            let (Some(id), Some(title)) = (tab["id"].as_u64(), tab["title"].as_str()) else { continue };
-            if tab["kind"] != "browser" {
-                names.titles.insert(id, title.to_string().into());
-            } else if !["", "New tab", "Browser"].contains(&title) {
-                names.pages.insert(id, title.to_string().into()); // (those are the core's own words)
+    pub fn of(views: &Views) -> Self {
+        let mut names = Self { active: views.desk.as_ref().and_then(|desk| desk.tab), ..Self::default() };
+        for (tab, row) in views.tabs.iter().flat_map(|tabs| &tabs.0) {
+            let title = || SharedString::from(row.title.to_string());
+            if !matches!(row.shows, TabShows::Browser(_)) {
+                names.titles.insert(*tab, title());
+            } else if !["", "New tab", "Browser"].contains(&row.title.as_str()) {
+                names.pages.insert(*tab, title()); // (those are the core's own words)
             }
         }
+        names.of_session = views.sessions.iter().flat_map(|sessions| &sessions.0).filter_map(|(session, row)| Some((*session, row.active?))).collect();
         names
     }
 
     /// Which browser tab a control belongs to, from its own key or an enclosing tab's in `path`.
-    fn page_of(&self, path: &[String]) -> Option<(u64, &str)> {
+    fn page_of(&self, path: &[String]) -> Option<(TabId, &str)> {
         path.iter().rev().find_map(|key| {
-            let id = ["tab-", "strip-tab-", "tab-tip-", "close-"].into_iter().find_map(|prefix| key.strip_prefix(prefix))?.parse::<u64>().ok()?;
+            let id = ["tab-", "strip-tab-", "tab-tip-", "close-"].into_iter().find_map(|prefix| key.strip_prefix(prefix))?.parse::<TabId>().ok()?;
             self.pages.get(&id).map(|title| (id, title.as_ref()))
         })
     }
 
-    /// `text` on a browser tab's own control, with that tab's number for its title.
+    /// `text` on a browser tab's own control, with that tab's id for its title.
     fn less_page(&self, path: &[String], text: SharedString) -> SharedString {
         match self.page_of(path) {
-            Some((id, title)) if text.contains(title) => text.replace(title, &format!("#{id}")).into(),
+            Some((id, title)) if text.contains(title) => text.replace(title, &id.to_string()).into(),
             _ => text,
         }
     }
@@ -324,10 +328,10 @@ pub(crate) fn surface(id: &str, kind: &str, props: &Value, window: &Window, cx: 
     }
     let recorder = cx.global::<InspectRecorder>();
     let tabs = recorder.tabs.borrow();
-    let number = |key: &str| props[key].as_u64().filter(|id| *id != 0);
-    let tab = number("tab_id").or(number("tab")).or_else(|| number("session").map_or(Some(tabs.active), |session| tabs.of_session.get(&session).copied()));
-    let title = |tab: u64| tabs.titles.get(&tab).filter(|_| SurfaceKind::named(kind) != Some(SurfaceKind::Browser)).cloned().unwrap_or_default();
-    let label = tab.filter(|tab| *tab != 0).map(|tab| format!("#{tab} {}", title(tab)).trim_end().to_string());
+    let session = props["session"].as_str().and_then(|id| id.parse::<SessionId>().ok());
+    let tab = props["tab"].as_str().and_then(|id| id.parse::<TabId>().ok()).or_else(|| session.map_or(tabs.active, |session| tabs.of_session.get(&session).copied()));
+    let title = |tab: TabId| tabs.titles.get(&tab).filter(|_| SurfaceKind::named(kind) != Some(SurfaceKind::Browser)).cloned().unwrap_or_default();
+    let label = tab.map(|tab| format!("{tab} {}", title(tab)).trim_end().to_string());
     Some(InspectedMeta {
         panel: recorder.panels.borrow().get(&window.current_view()).cloned(),
         key: id.into(),

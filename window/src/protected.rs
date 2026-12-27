@@ -281,8 +281,6 @@ pub enum CoreQuestion {
     KeepsStopping { crashes: i64 },
     /// The user wants that one back, though this one runs, with this many programs that end with it.
     GoBack { ends: usize },
-    /// The core that runs is of a newer generation than this app.
-    Newer,
     /// A session holder from another build runs, with this many sessions.
     OtherHolder { pid: i64, sessions: i64 },
 }
@@ -309,10 +307,6 @@ impl CoreQuestion {
                     format!("Running jobs get two minutes to end, then they stop. {UNTIL}"),
                 ]
             }
-            Self::Newer => vec![
-                "Deckhand's background core is newer than this app. Update Deckhand, or give what the session holder keeps to this older app's core.".into(),
-                format!("{} Running jobs get two minutes to end, then they stop.", ends(0)),
-            ],
             Self::OtherHolder { sessions, .. } => vec![
                 format!("A session holder from another build of Deckhand is running, with {}. Stopping it ends them.", count(*sessions, "session")),
                 "If you keep it, they run on there. Deckhand then runs without a session holder: tabs you open now stop when Deckhand quits.".into(),
@@ -373,7 +367,6 @@ impl Prompt {
             Self::Quit(q) if q.loses_work() => "Close with unsaved changes?".into(),
             Self::Quit(_) => "Close Deckhand's window?".into(),
             Self::Core(CoreQuestion::KeepsStopping { .. } | CoreQuestion::GoBack { .. }) => "Use the previous background core?".into(),
-            Self::Core(CoreQuestion::Newer) => "Use this older app's background core?".into(),
             Self::Core(CoreQuestion::OtherHolder { .. }) => "Stop the other session holder?".into(),
         }
     }
@@ -424,7 +417,6 @@ impl Prompt {
             }
             Self::Core(q) => match q {
                 CoreQuestion::KeepsStopping { .. } | CoreQuestion::GoBack { .. } => vec![(Choice::Cancel, "Not Now"), (Choice::Approve, "Use Previous Core")],
-                CoreQuestion::Newer => vec![(Choice::Cancel, "Not Now"), (Choice::Approve, "Use This App's Core")],
                 CoreQuestion::OtherHolder { .. } => vec![(Choice::Cancel, "Keep It Running"), (Choice::Approve, "Stop It and Start a New One")],
             },
         }
@@ -2568,7 +2560,6 @@ mod tests {
     fn a_question_about_the_core_says_what_ends() {
         for (question, says) in [
             (CoreQuestion::KeepsStopping { crashes: 6 }, "Any terminal or agent that the session holder does not keep ends."),
-            (CoreQuestion::Newer, "Any terminal or agent that the session holder does not keep ends."),
             (CoreQuestion::GoBack { ends: 0 }, "Any terminal or agent that the session holder does not keep ends."),
             (CoreQuestion::GoBack { ends: 1 }, "1 terminal or agent is not kept by the session holder: it ends."),
             (CoreQuestion::GoBack { ends: 3 }, "3 terminals and agents are not kept by the session holder: they end."),

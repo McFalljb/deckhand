@@ -6,12 +6,13 @@
 import { test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { unmoved } from "./unmoved";
 
 export const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
-export const { applyViewDelta, applyViewFull, createDeckhandStore, store } = lib;
+export const { applyViewDelta, applyViewFull, createDeckhandStore, store } = unmoved(lib);
 export const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 export const UI = read("types/deckhand-ui.d.ts");
-export const API = read("types/deckhand.d.ts");
+export const API = read("types/deckhand.d.ts") + read("tests/unmoved_types.d.ts");
 export const REFUSED = new Map([...UI.matchAll(/export type (\w+)Element = [^\n]*\{\n([\s\S]*?)\n  \};?/g)].map(([, name, body]) => [name, new Set([...body.matchAll(/^    (\w+)\(unavailable: never\)/gm)].map(([, method]) => method))]));
 
 /** The core's commands (src/core/command_table.odin): each argument, and whether it can be left out. */

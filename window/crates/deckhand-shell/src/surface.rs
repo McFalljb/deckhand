@@ -59,7 +59,8 @@ pub trait SurfaceHost {
 
 /// What the shell needs of the window around it.
 pub trait HostApi: SurfaceHost {
-    /// Sends `request.command()` to the core. Give its result to [`crate::Shell::reply`] with `id`.
+    /// Has the core or the window do it. Give its one end to [`crate::Shell::ended`] with `id`, however late that is; that the
+    /// user is asked first is none.
     fn send(&self, id: u64, request: Request, cx: &mut App);
     /// Runs an action, as its menu item and shortcut do, for a script of `origin`.
     fn run_action(&self, action: &'static deckhand_kit::ActionSpec, origin: Origin, cx: &mut App);

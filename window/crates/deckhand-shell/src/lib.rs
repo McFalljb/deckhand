@@ -11,12 +11,13 @@
 //! deckhand_shell::init(cx);
 //! let shell = Shell::open(options, Rc::new(host), window, cx)?;
 //! let layer = cx.new(|cx| ProtectedHostLayer::new(shell.clone(), window, cx));
-//! // for each message of the core's
-//! shell.update(cx, |shell, cx| shell.view_message(true, text, cx));
+//! // for each time the core's views moved, and then for each time the window has a moment
+//! shell.update(cx, |shell, _| shell.came(core, moved));
+//! let step = shell.update(cx, |shell, cx| shell.step(core, session.views(), cx));
 //! ```
 //!
-//! Who may do what is in [`trust`](Trust): the window's own panels and the user's send any command as
-//! the user; a mod's panes run on the bytes in the core's `mods.ui_bundle` alone, see only what a mod
+//! Who may do what is in [`trust`](Trust): the window's own panels and the user's send commands as the user, but none that answers
+//! for the user; a mod's panes run on the bytes the core approved ([`ModCode`]) alone, see only what a mod
 //! may, and can only ask for the mod's own actions.
 
 mod assets;
@@ -42,10 +43,10 @@ pub use gpui_shell::observe_named_elements;
 pub use inspect::{InspectRecorder, InspectedNode, PanelMeta};
 pub use keys::Keys;
 pub use layout::{Layout, Manifest, SLOTS};
-pub use provider::{Failure, REVIEW_MOD, SAVE_AND_RENAME, SET_EDITOR};
-pub use shell::{Shell, ShellEvent, ShellOptions, Watch};
+pub use provider::Failure;
+pub use shell::{ModCode, Shell, ShellEvent, ShellOptions, Watch};
 pub use surface::{Chosen, Copied, Finds, HostApi, SurfaceHost, SurfaceKind, SurfaceMount};
-pub use trust::{Origin, Request, Trust};
+pub use trust::{End, Origin, REVIEW_MOD, Request, SAVE_AND_RENAME, SET_EDITOR, Trust, is_never_a_scripts};
 
 /// Call it once, after `gpui_kit::init` and `deckhand_kit::init`.
 pub fn init(cx: &mut gpui_kit::App) {

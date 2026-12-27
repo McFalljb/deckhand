@@ -11,7 +11,7 @@ describe("the panels' files", () => {
   for (const [name, order] of [["jobs", 40], ["services", 47], ["atlas", 50]] as const) {
     test(`${name}: over the work area, beside the sidebar, and the kit's rules with no exception`, () => {
       const dir = `${ROOT}panels/${name}`;
-      expect(JSON.parse(read(`${dir}/panel.json`))).toEqual({ slot: "work", order });
+      expect(JSON.parse(read(`${dir}/panel.json`))).toEqual({ slot: "work", order, not_yet: true });
       expect(read(`${ROOT}layouts/main.json`)).toContain('"work"');
       const scripts = readdirSync(dir).filter((file) => file.endsWith(".js"));
       expect(scripts).toContain("main.js");

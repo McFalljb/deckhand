@@ -10,6 +10,7 @@ use std::{
 };
 
 use deckhand_kit::Toast;
+use deckhand_protocol::text::Sha256;
 use gpui_kit::{AnyElement, AnyWindowHandle, App, AppContext as _, Entity, EntityId, IntoElement as _, Pixels, SharedString, Size, WeakEntity, Window};
 use gpui_shell::{
     Capabilities, ComponentArgs, EmbedOptions, HostError, HostModule, HostResult, HostValue, ScopePhase, ScriptBudgets, ScriptError, ScriptView, ShellRuntime,
@@ -24,7 +25,7 @@ use crate::{
     stamps,
     surface::{Finds, HostApi, Marked, Marks, SurfaceKind, SurfaceMount},
     telemetry::{Telemetry, Timing},
-    trust::{self, Call, Origin, Trust},
+    trust::{self, Call, End, No, Origin, Trust},
 };
 
 /// The files of an application or a folder: a path from its root to its source.
@@ -32,21 +33,10 @@ pub(crate) type Sources = BTreeMap<String, String>;
 
 const MODULE: &str = "deckhand_host";
 const DECKHAND_JS: &str = include_str!("js/deckhand.js");
-/// What only the window's own and the user's panels can import.
-/// `command({type: "review_mod", id})`: the window asks the user whether a mod that is held may run again
-/// ([`crate::HostApi::send`] gets it as any other).
-pub const REVIEW_MOD: &str = "review_mod";
-/// The other command that only the user's own press may send: it runs what installs an agent.
-const HARNESS_INSTALL: &str = "harness_install";
-/// `command({type: "set_editor", ...})`: some of the editor's settings, which the window keeps itself
-/// (`editor.json`; what they are now is `ui.editor`). Only from the user's own press.
-pub const SET_EDITOR: &str = "set_editor";
-/// `command({type: "save_and_rename", from, to})`: a `rename_path` for which the window first saves what has
-/// unsaved text there. The answer to one it refused for that.
-pub const SAVE_AND_RENAME: &str = "save_and_rename";
 /// Actions of the window's that write to the user's files by themselves, start a core, take the view from whoever has it, or
 /// put another session holder in place.
 const BY_HAND: [&str; 4] = ["undo_replace", "connect_again", "take_back", "restart_session_holder"];
+/// What only the window's own and the user's panels can import.
 const SURFACES_JS: &str = "\nexport { ModSlot, Surface } from \"deckhand_host\";\n";
 
 const MOD_HEAP: usize = 64 << 20;
@@ -90,6 +80,8 @@ pub(crate) struct Link {
     pub ui: RefCell<Map<String, Value>>,
     /// The mods' panes that are scripts, by mod and pane.
     pub panes: RefCell<HashMap<(String, String), Pane>>,
+    /// The package of each mod that runs: what the core is told of who asks.
+    pub packages: RefCell<HashMap<String, Sha256>>,
     pub marks: Marks,
     /// The size of the panel `work`, once it is drawn.
     pub work: Cell<Option<Size<Pixels>>>,
@@ -105,8 +97,10 @@ pub(crate) struct Link {
 
 struct Waiting {
     result: async_channel::Sender<String>,
-    /// The command's `type`, and when it was sent, until the core's first answer.
-    sent: Option<(String, Instant)>,
+    /// Its `type`.
+    command: String,
+    /// When it was sent, until the core's first answer.
+    sent: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -124,6 +118,7 @@ impl Link {
             window: Cell::default(),
             ui: RefCell::default(),
             panes: RefCell::default(),
+            packages: RefCell::default(),
             marks: Marks::default(),
             work: Cell::default(),
             waiting: RefCell::default(),
@@ -143,33 +138,42 @@ impl Link {
 
     /// The core answered: for a command that takes its time, before its result.
     pub fn answered(&self, id: u64) {
-        let sent = self.waiting.borrow_mut().get_mut(&id).and_then(|waiting| waiting.sent.take());
+        let sent = self.waiting.borrow_mut().get_mut(&id).and_then(|waiting| Some((waiting.command.clone(), waiting.sent.take()?)));
         if let Some((kind, at)) = sent {
             self.took(Timing::Command, &kind, at.elapsed());
         }
     }
 
-    pub fn reply(&self, id: u64, result: &str) {
+    /// Its one end.
+    pub fn ended(&self, id: u64, end: &End) {
         if let Some(waiting) = self.waiting.borrow_mut().remove(&id) {
-            waiting.result.try_send(result.into()).ok();
+            waiting.result.try_send(end.json(&waiting.command).to_string()).ok();
         }
     }
 
-    pub fn lost(&self) {
-        let waiting = std::mem::take(&mut *self.waiting.borrow_mut());
-        for one in waiting.into_values() {
-            one.result.try_send(r#"{"ok":false,"error":"the connection to the core was lost"}"#.into()).ok();
-        }
+    /// Has `request` sent, or says at once why it isn't.
+    fn asks(self: &Rc<Self>, request: Result<trust::Request, No>) -> Result<impl Future<Output = HostResult> + Send + use<>, HostError> {
+        let (sent, end) = match request {
+            Ok(request) => (Some(self.send(request)?), None),
+            Err(No::Ends(end)) => (None, Some(end.json("").to_string())), // (it has no reply)
+            Err(No::Throws(why)) => return Err(HostError::new(why)),
+        };
+        Ok(async move {
+            match sent {
+                Some(sent) => sent.await,
+                None => Ok(HostValue::Str(end.expect("it is one of the two"))),
+            }
+        })
     }
 
-    /// Sends `request` once the script is done, and waits for its result.
+    /// Sends `request` once the script is done, and waits for its end.
     fn send(self: &Rc<Self>, request: trust::Request) -> Result<impl Future<Output = HostResult> + Send + use<>, HostError> {
         let id = self.next.replace(self.next.get() + 1);
         let link = self.clone();
-        let sent = Some((request.command()["type"].as_str().unwrap_or_default().to_string(), Instant::now()));
+        let (command, sent) = (request.name().to_owned(), Some(Instant::now()));
         later(move |cx| link.api.send(id, request, cx))?;
         let (result, receiver) = async_channel::bounded(1);
-        self.waiting.borrow_mut().insert(id, Waiting { result, sent });
+        self.waiting.borrow_mut().insert(id, Waiting { result, command, sent });
         Ok(async move { receiver.recv().await.map(HostValue::Str).map_err(|_| HostError::new("the window closed")) })
     }
 
@@ -370,20 +374,18 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
     let (own, to) = (trust.clone(), link.clone());
     let module = module.async_function("action", move |args| {
         let mod_id = args.get(1).and_then(HostValue::as_str);
-        let request = trust::gate(&own, Call::Action { mod_id, action_id: args.string(0)? }).map_err(HostError::new)?;
-        by_hand("action()")?;
-        to.send(request)
+        let package = if let Trust::Mod(id) = &own { to.packages.borrow().get(id).copied() } else { None };
+        let request = trust::gate(&own, Call::Action { mod_id, package, action_id: args.string(0)? }, gpui_shell::in_user_gesture());
+        // (whose it is comes first: what a mod may never do isn't a question of a press)
+        if request.is_ok() {
+            by_hand("action()")?;
+        }
+        to.asks(request)
     });
     let (own, to) = (trust.clone(), link.clone());
     let module = module.async_function("command", move |args| {
         let command: Value = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
-        let request = trust::gate(&own, Call::Command(&command)).map_err(HostError::new)?;
-        // the window's own, and what installs an agent: one puts a prompt over everything, one runs a program,
-        // the others write files, or say what is written to them without a press
-        if let Some(own) = [REVIEW_MOD, SET_EDITOR, SAVE_AND_RENAME, HARNESS_INSTALL].into_iter().find(|own| command["type"] == *own) {
-            by_hand(own)?;
-        }
-        to.send(request)
+        to.asks(trust::gate(&own, Call::Command(&command), gpui_shell::in_user_gesture()))
     });
     let (own, to) = (trust.clone(), link.clone());
     let module = module.function("run", move |args| {

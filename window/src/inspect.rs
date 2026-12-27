@@ -288,11 +288,9 @@ impl InspectUi {
 
     // ---- what there is ----
 
-    fn view(&self, name: &str, cx: &App) -> Value {
-        if self.stale_views {
-            return Value::Null;
-        }
-        self.shell.read(cx).views().get(name).map(|view| view.value.clone()).unwrap_or_default()
+    /// Its sessions and comments aren't on the core's views yet: it knows of none.
+    fn view(&self, _name: &str, _cx: &App) -> Value {
+        Value::Null
     }
 
     fn row(&self, session: u64, cx: &App) -> Option<Value> {

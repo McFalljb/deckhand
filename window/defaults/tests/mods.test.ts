@@ -12,7 +12,7 @@ describe("the files", () => {
   });
 
   test("the page is over the work area, between Jobs and Atlas, and leaves the sidebar beside it", () => {
-    expect(JSON.parse(read(`${ROOT}panels/mods/panel.json`))).toEqual({ slot: "work", order: 45 });
+    expect(JSON.parse(read(`${ROOT}panels/mods/panel.json`))).toEqual({ slot: "work", order: 45, not_yet: true });
     expect(read(`${ROOT}layouts/main.json`)).toContain('"slot": "work"');
   });
 

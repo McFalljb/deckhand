@@ -13,7 +13,7 @@ fn tried(lines: &[&str]) -> (Rig, Vec<String>) {
     let init = format!("this.said = [{}].map((f) => {{ try {{ return 'got ' + String(f()); }} catch (e) {{ return String(e); }} }});", tries.join(", "));
     let source = format!("import * as gpuiKit from \"gpui-kit\";\nimport * as host from \"deckhand_host\";\n{}", main(&init, "text(`<<${this.said.join('||')}>>`)"));
     let mut rig = Rig::new(&[], &[]);
-    rig.mods(json!([a_mod("tidy", "h1", &[("main.js", &source)])]));
+    rig.mods(vec![a_mod("tidy", "h1", &[("main.js", &source)])]);
     let tree = rig.pane("tidy", "main");
     let said = tree.split_once("<<").and_then(|(_, rest)| rest.split_once(">>")).unwrap_or_else(|| panic!("{tree}")).0;
     let said = said.split("||").map(String::from).collect();
@@ -23,8 +23,8 @@ fn tried(lines: &[&str]) -> (Rig, Vec<String>) {
 #[test]
 fn a_mod_sends_no_command_and_no_other_mods_action() {
     let lines = [
-        "return command({ type: 'close_session', session_id: 1 })",
-        "return command({ type: 'mod.action', mod_id: 'tidy', action_id: 'x' })",
+        "return command({ type: 'session.close', session: 'ses_1' })",
+        "return command({ type: 'plugin.action', plugin: 'tidy', action: 'x' })",
         "return action('refresh', 'other')",
         "return command({ type: 'set_editor', autosave: 'pause' })",
         "return run('palette')",
@@ -46,15 +46,21 @@ fn a_mod_sends_no_command_and_no_other_mods_action() {
 fn with_pane(main: &str) -> Rig {
     let mut rig = Rig::new(&in_slot("slot", "work", &panel("", "deckhand.ModSlot.new('a', { mod: 'tidy', pane: 'main' })")), &[]);
     rig.full(json!({ "jobs": { "unread": 0 } }));
-    rig.mods(json!([a_mod("tidy", "h1", &[("main.js", main)])]));
+    rig.mods(vec![a_mod("tidy", "h1", &[("main.js", main)])]);
     rig
+}
+
+/// What the pane's action `id` asks of the core: as the mod, of the package that runs.
+fn asks(id: &str) -> Value {
+    let package = &a_mod("tidy", "h1", &[]).bundle.package;
+    json!({ "type": "plugin.action", "plugin": "tidy", "package": package, "action": id })
 }
 
 #[test]
 fn a_mods_action_is_the_users_to_ask_for() {
     let init = "this.log = []; const t = this.t = (when) => { try { action(when); this.log.push(when + ' sent'); } catch (e) { this.log.push(when + ' refused'); } };
         t('init'); cx.timer.after(20, (cx) => { t('timer'); cx.notify(); }); cx.spawn(async (cx) => { await cx.sleep(20); t('task'); });
-        this.n = watch((s) => { t('watch'); return s.jobs.unread; });";
+        this.n = watch((s) => { t('watch'); return s.views.jobs?.unread; });";
     let body = "(() => { this.t('render'); return div().id('all').size_full().on_mouse_move(() => this.t('move')).on_hover(() => this.t('hover'))
         .on_click((_, cx) => { this.t('click'); cx.timer.after(20, () => this.t('later')); cx.notify(); }).child(text(this.log.join())); })()";
     let mut rig = with_pane(&main(init, body));
@@ -69,7 +75,7 @@ fn a_mods_action_is_the_users_to_ask_for() {
     rig.press(600., 400.);
     rig.cx.advance_clock(std::time::Duration::from_millis(100));
     rig.delta(3, json!({ "jobs": { "unread": 2 } }));
-    assert_eq!(rig.sent(), [json!({ "type": "mod.action", "mod_id": "tidy", "action_id": "click" })]);
+    assert_eq!(rig.sent(), [asks("click")]);
     let log = rig.pane("tidy", "main");
     for when in ["init", "timer", "task", "watch", "render", "move", "later"] {
         assert!(log.contains(&format!("{when} refused")) && !log.contains(&format!("{when} sent")), "{when}: {log}");
@@ -90,7 +96,7 @@ fn a_gesture_ends_with_its_handler() {
     let tries = "this.y = watch((s) => { if (s.ui.x) back(() => this.t('selector')); return s.ui.x; }, (a, b) => { if (b) back(() => this.t('equality')); return a === b; });
         store.subscribe(() => back(() => this.t('listener')));";
     let kid = "class Kid extends View { init(props) { props.t('nested'); } render() { return div(); } }";
-    let own = |ids: &[&str]| ids.iter().map(|id| json!({ "type": "mod.action", "mod_id": "tidy", "action_id": id })).collect::<Vec<_>>();
+    let own = |ids: &[&str]| ids.iter().map(|id| asks(id)).collect::<Vec<_>>();
     for (what, handler, sent) in [
         ("the handler itself", "this.t('direct');", &["direct"][..]),
         ("a promise", "Promise.resolve().then(() => this.t('job'));", &[]),
@@ -127,8 +133,7 @@ fn a_mods_button_and_key_ask_for_its_action_too() {
     rig.press(600., 12.);
     rig.press(600., 215.);
     rig.key("enter");
-    let own = |id: &str| json!({ "type": "mod.action", "mod_id": "tidy", "action_id": id });
-    assert_eq!(rig.sent(), [own("button"), own("enter")], "one Enter is one");
+    assert_eq!(rig.sent(), [asks("button"), asks("enter")], "one Enter is one");
 }
 
 #[test]
@@ -205,7 +210,7 @@ fn what_a_mod_passes_the_window_is_bounded() {
     assert!(rig.pane("tidy", "main").contains("budget of 8 MiB of text"), "{}", rig.problems());
 
     // a list whose count changed asks for keys until it finds the one it had at the top, here never
-    let init = "this.n = watch((s) => s.jobs.unread); this.asked = 0; const long = 'x'.repeat(1 << 20);
+    let init = "this.n = watch((s) => s.views.jobs?.unread); this.asked = 0; const long = 'x'.repeat(1 << 20);
         this.key = (i) => { if (this.n.value === 0) return `k${i}`; this.asked += 1; return long; };";
     let body = "div().size_full().child(text(`asked ${this.asked} times`)).child(gpuiKit.list('l', this.n.value === 0 ? 200 : 201, this.key, () => div().h(200)).h(300))";
     let mut rig = with_pane(&format!("import * as gpuiKit from \"gpui-kit\";\n{}", main(init, body)));
@@ -244,7 +249,7 @@ fn a_mod_is_drawn_and_pressed_in_its_slot_alone() {
         .child(div().w(300).h(300).flex_none().child(deckhand.ModSlot.new('a', { mod: 'tidy', pane: 'main' })))";
     let page = panel("", own);
     let mut rig = components::drawn(&page);
-    rig.mods(json!([a_mod("tidy", "h1", &[("main.js", &source)])]));
+    rig.mods(vec![a_mod("tidy", "h1", &[("main.js", &source)])]);
     assert_eq!(rig.problems(), json!({}));
     let slot = rig.update(|shell, _, _| shell.origin_labels())[0].1;
     assert_eq!((slot.left(), slot.size.width), (px(400.), px(300.)));
@@ -317,7 +322,7 @@ fn a_mod_has_no_code_editor() {
 #[test]
 fn text_that_is_put_back_goes_on_at_its_end() {
     for (state, field) in [("InputState", "ui.Input.new(this.t)"), ("TextAreaState", "ui.TextArea.new(this.t).height(60)")] {
-        let init = format!("this.t = ui.{state}.new('', ''); this.n = watch((s) => s.jobs.unread); this.t.set_value('a draft \u{e9}!');");
+        let init = format!("this.t = ui.{state}.new('', ''); this.n = watch((s) => s.views.jobs?.unread); this.t.set_value('a draft \u{e9}!');");
         let mut rig = with_pane(&main(&init, &format!("div().size_full().child({field}).child(text(`${{this.n.value}}<${{this.t.value()}}>`))")));
         assert_eq!(rig.problems(), json!({}), "{state}");
         rig.key("tab");
@@ -334,7 +339,7 @@ fn text_that_is_put_back_goes_on_at_its_end() {
 fn a_mods_text_field_opens_no_menu() {
     use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point};
     for (state, field) in [("InputState", "ui.Input.new(this.t)"), ("TextAreaState", "ui.TextArea.new(this.t).height(60)")] {
-        let init = format!("this.t = ui.{state}.new('', 'some text'); this.n = watch((s) => s.jobs.unread);");
+        let init = format!("this.t = ui.{state}.new('', 'some text'); this.n = watch((s) => s.views.jobs?.unread);");
         let mut rig = with_pane(&main(&init, &format!("div().size_full().child({field}).child(text(`${{this.n.value}}<${{this.t.value()}}>`))")));
         assert_eq!(rig.problems(), json!({}), "{state}");
         // only what is before the cursor is erased
@@ -418,7 +423,7 @@ fn nothing_a_mod_draws_is_drawn_or_opened_outside_its_slot() {
     let init = "this.name = ui.InputState.new('Name', 'some txet'); this.notes = ui.TextAreaState.new('Notes', 'some txet'); this.table = ui.TableState.new(['Run', 'Took'], [200, 90]); this.table.set_rows([{ id: '1', cells: ['a', 'b'] }]);";
     let mut rig = components::drawn(&page);
     for (name, source) in FOR_MODS {
-        rig.mods(json!([a_mod("tidy", name, &[("main.js", &main(init, &format!("div().size_full().child({source})")))])]));
+        rig.mods(vec![a_mod("tidy", name, &[("main.js", &main(init, &format!("div().size_full().child({source})")))])]);
         assert_eq!(rig.problems(), json!({}), "{name}");
         assert!(rig.pane("tidy", "main").contains(name), "{name}: {}", rig.pane("tidy", "main"));
         assert!(!escapes(&mut rig), "{name}");
@@ -437,71 +442,85 @@ fn nothing_a_mod_draws_is_drawn_or_opened_outside_its_slot() {
 
 #[test]
 fn a_bundle_as_the_core_writes_it_runs() {
-    // `mods_ui_bundle_json` of a mod with two scripts, byte for byte
-    let sources = [
-        ("main.js", main("", "text('first')")),
-        ("panes/main.js", format!("import {{ word }} from \"./word.js\";\n{}", main("", "text(word)"))),
-        ("panes/word.js", "export const word = 'second';".into()),
-    ];
-    let files: Vec<String> = sources
-        .iter()
-        .map(|(path, source)| {
-            use sha2::Digest as _;
-            let hash: String = sha2::Sha256::digest(source).iter().map(|byte| format!("{byte:02x}")).collect();
-            format!(r#"{{"path":"{path}","sha256":"{hash}","source":{}}}"#, json!(source))
-        })
-        .collect();
-    let with = |entry: &str, files: &str| {
-        let panes = format!(r#"{{"id":"one","title":"One","kind":"gpui","placement":"split","entry":"ui/main.js"}},{{"id":"two","title":"Two","kind":"gpui","placement":"split","entry":{entry:?}}}"#);
-        let text =
-            format!(r#"{{"v":1,"type":"mods.ui_bundle","mods":[{{"id":"jsmod","hash":"{}","caps":["display"],"files":[{files}],"contributes":{{"panes":[{panes}]}}}}]}}"#, entry.replace('"', ""));
-        serde_json::from_str::<Value>(&text).unwrap()
+    let (first, second) = (main("", "text('first')"), format!("import {{ word }} from \"./word.js\";\n{}", main("", "text(word)")));
+    let sources = [("main.js", &*first), ("panes/main.js", &*second), ("panes/word.js", "export const word = 'second';")];
+    // (each is another version of it)
+    let with = |entry: &str, files: &[(&str, &str)]| {
+        let mut one = a_mod("jsmod", entry, files);
+        let pane = |id: &str, entry: &str| serde_json::from_value(json!({ "id": id, "title": id, "kind": "panel", "entry": entry })).unwrap();
+        one.bundle.manifest.panes = Some(vec![pane("one", "ui/main.js"), pane("two", entry)]);
+        one
     };
     let mut rig = Rig::new(&[], &[]);
-    let body = with("ui/panes/main.js", &files.join(","));
-    rig.update(|shell, _, cx| shell.mods_ui_bundle(body, cx));
+    rig.mods(vec![with("ui/panes/main.js", &sources)]);
     assert_eq!(rig.problems(), json!({}));
     assert!(rig.pane("jsmod", "one").contains("first") && rig.pane("jsmod", "two").contains("second"), "{}", rig.pane("jsmod", "two"));
     // nothing else names a file
     for entry in ["panes/main.js", "ui/../ui/main.js", "ui/./main.js", "ui//main.js", "/ui/main.js", "ui/ui/main.js", "ui/main.mjs", "ui/", "UI/main.js"] {
-        let body = with(entry, &files.join(","));
-        rig.update(|shell, _, cx| shell.mods_ui_bundle(body, cx));
+        rig.mods(vec![with(entry, &sources)]);
         assert!(rig.pane("jsmod", "two").starts_with("failed: "), "{entry}: {}", rig.pane("jsmod", "two"));
         assert!(rig.pane("jsmod", "one").contains("first"), "{entry}");
     }
-    let body = with("ui/main.js", &files[0].replace("main.js", "../main.js"));
-    rig.update(|shell, _, cx| shell.mods_ui_bundle(body, cx));
+    rig.mods(vec![with("ui/main.js", &[("../main.js", &first)])]);
     assert!(rig.pane("jsmod", "one").contains("not a path"), "{}", rig.pane("jsmod", "one"));
+    let mut lost = with("ui/other.js", &sources);
+    lost.code.pop();
+    rig.mods(vec![lost]);
+    assert!(rig.pane("jsmod", "one").contains("panes/word.js did not come"), "{}", rig.pane("jsmod", "one"));
 }
 
 #[test]
 fn a_mods_store_has_no_more_than_a_mod_may_see() {
     let own = panel("this.all = watch((s) => s);", "ui.Panel.new().child(text(JSON.stringify(this.all.value))).child(deckhand.ModSlot.new('a', { mod: 'tidy', pane: 'main' }))");
     let mut rig = Rig::new(&in_slot("own", "work", &own), &[]);
-    let views = json!({
-        "library": { "x": "secret-library" }, "queued_answers": { "x": "secret-answer" }, "service_log": { "x": "secret-log" }, "jobs": { "unread": 3 },
-        "files": { "search_results": [{ "text": "secret-hit" }], "changes": { "files": [{ "path": "a.rs", "diff": "secret-diff" }] } },
-    });
-    rig.full(views.clone());
+    let text = |text: &str, unread: u32| {
+        json!({
+            "library": { "notes": 1 }, "jobs": { "unread": unread, "broken": [] }, "navigation": { "filter": { "text": text, "running": false, "waiting": false, "pinned": false, "show_hidden": false }, "focus": text },
+            "sessions": { "ses_1": session(1, "seen") },
+            "tabs": {
+                "tab_1": { "tab": "tab_1", "session": "ses_1", "title": "agent", "mark": "quiet", "unseen": false, "placement": "host", "preview": false, "pinned": false, "report": { "state": "working", "by": "x", "at": 1, "message": text },
+                    "shows": { "kind": "agent", "agent": "agt_1", "needs": [], "held": [{ "text": text, "at": 1, "from": { "kind": "user_here" }, "maybe_there": false }], "held_why": "working", "held_revision": 1, "panels": [], "action_items": [], "todos": [], "waiting_mail": [] } },
+                "tab_2": { "tab": "tab_2", "session": "ses_1", "title": text, "mark": "quiet", "unseen": false, "placement": "host", "preview": false, "pinned": false,
+                    "shows": { "kind": "browser", "url": text, "loading": false, "page": "unloaded", "private_page": true, "per_cent_zoom": 100, "error": text } },
+            },
+        })
+    };
+    let mut first = text("secret-1", 3);
+    first.as_object_mut().unwrap().remove("library");
+    rig.full(first.clone());
     let source = main("this.all = watch((s) => s);", "text(JSON.stringify(this.all.value))");
-    rig.mods(json!([a_mod("tidy", "h1", &[("main.js", &source)])]));
-    assert_eq!(rig.tree("own").matches("secret-").count(), 5, "the window's own panel sees all of it");
+    rig.mods(vec![a_mod("tidy", "h1", &[("main.js", &source)])]);
+    assert_eq!(rig.tree("own").matches("secret-1").count(), 7, "the window's own panel sees all of it: {}", rig.tree("own"));
     let seen = rig.pane("tidy", "main");
-    assert!(seen.contains("unread") && seen.contains("a.rs") && !seen.contains("secret-"), "{seen}");
+    assert!(seen.contains("unread") && seen.contains("seen") && !seen.contains("secret-"), "{seen}");
     // the same of a delta that changes what is withheld, and something that is not
-    let mut moved = views["files"].clone();
-    moved["search_results"] = json!([{ "text": "secret-hit-2" }, { "text": "secret-hit-3" }]);
-    moved["changes"]["files"][0]["diff"] = json!("secret-diff-2");
-    moved["changes"]["files"][0]["additions"] = json!(77);
-    rig.delta(2, json!({ "files": moved }));
-    let own = rig.tree("own");
-    assert!(["secret-hit-2", "secret-hit-3", "secret-diff-2"].iter().all(|text| own.contains(text)), "{own}");
+    let mut second = text("secret-2", 9);
+    second.as_object_mut().unwrap().remove("library");
+    rig.delta(2, second);
+    assert_eq!(rig.tree("own").matches("secret-2").count(), 7);
     let seen = rig.pane("tidy", "main");
-    assert!(seen.contains("77") && !seen.contains("secret-"), "it heard of the change: {seen}");
-    rig.delta(3, json!({ "jobs": { "unread": 9 }, "library": { "x": "secret-library-2" } }));
-    let seen = rig.pane("tidy", "main");
-    assert!(seen.contains(r#"\"unread\":9"#) || seen.contains(r#""unread":9"#), "{seen}");
-    assert!(!seen.contains("secret-"), "{seen}");
+    assert!((seen.contains(r#"\"unread\":9"#) || seen.contains(r#""unread":9"#)) && !seen.contains("secret-"), "{seen}");
+}
+
+/// What is taken out leaves what the protocol calls such a view, and only the views that are named.
+#[test]
+fn what_a_mod_gets_is_still_the_protocols() {
+    let views =
+        views_of(json!({ "jobs": { "unread": 1 }, "navigation": { "focus": "x" }, "desk": {}, "sessions": { "ses_1": session(1, "One") }, "settings": {}, "history": {}, "confirmations": {} }));
+    let mine = Trust::Mod("tidy".into());
+    let whole: Views = serde_json::from_str(&crate::views::message(&views, &deckhand_shown::Moved::Whole, &mine).unwrap()).unwrap();
+    assert_eq!(whole.there().iter().map(|view| view.as_str()).collect::<Vec<_>>(), ["sessions", "jobs", "desk", "navigation"]);
+    assert_eq!((&whole.sessions, &whole.desk), (&views.sessions, &views.desk));
+    let part = |now: Value| {
+        let mut next = views.clone();
+        let mut now = views_of(now);
+        now.there().into_iter().for_each(|view| now.take(view, &mut next));
+        crate::views::message(&next, &deckhand_shown::Moved::Part(views.diff(&next).unwrap().into()), &mine)
+    };
+    assert_eq!(part(json!({ "settings": look("warm", "dark") })), None, "nothing to say, not even that it moved");
+    let moved = part(json!({ "jobs": { "unread": 2 }, "settings": look("warm", "dark") })).unwrap();
+    let moved: deckhand_protocol::view::ViewsDelta = serde_json::from_str(&moved).unwrap();
+    assert!(moved.jobs.is_some() && moved.settings.is_none());
 }
 
 #[test]
@@ -512,7 +531,7 @@ fn contexts_share_no_globals() {
     let theirs = in_slot("theirs", "work", &main(&mark("theirs"), show));
     let mut rig = Rig::new(&own, &theirs);
     let (a, b) = (main(&mark("a"), show), main(&mark("b"), show));
-    rig.mods(json!([a_mod("a", "h", &[("main.js", &a)]), a_mod("b", "h", &[("main.js", &b)])]));
+    rig.mods(vec![a_mod("a", "h", &[("main.js", &a)]), a_mod("b", "h", &[("main.js", &b)])]);
     for (name, tree) in [("own", rig.tree("own")), ("theirs", rig.tree("theirs")), ("a", rig.pane("a", "main")), ("b", rig.pane("b", "main"))] {
         assert!(tree.contains(&format!("mark {name} ui {name}")), "{name}: {tree}");
     }
@@ -595,7 +614,7 @@ fn a_mod_has_no_way_out_of_its_pane() {
     for specifier in ["fs", "node:fs", "child_process", "net", "../../lib/store.js", "/etc/hosts", "https://example.com/x.js"] {
         let source = format!("import * as out from {specifier:?};\n{}", main("", "text('in')"));
         let mut rig = Rig::new(&[], &[]);
-        rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+        rig.mods(vec![a_mod("tidy", "h", &[("main.js", &source)])]);
         let shown = rig.pane("tidy", "main");
         assert!(shown.starts_with("failed: ") && !shown.contains("Text"), "{specifier}: {shown}");
     }
@@ -608,30 +627,30 @@ fn a_mod_runs_the_bytes_the_core_sent_and_no_others() {
     let disk = [("panels/tidy/other.js".to_string(), main("", "text('from disk')"))];
     let mut rig = Rig::new(&[], &disk);
     let mut changed = a_mod("tidy", "h1", &[("main.js", &source)]);
-    changed["files"][0]["source"] = json!(main("", "text('swapped')"));
-    rig.mods(json!([changed]));
+    changed.code[0] = main("", "text('swapped')");
+    rig.mods(vec![changed]);
     assert!(rig.pane("tidy", "main").contains("not the file that was approved"));
 
-    rig.mods(json!([a_mod("tidy", "h2", &[("main.js", &source)])]));
+    rig.mods(vec![a_mod("tidy", "h2", &[("main.js", &source)])]);
     assert!(rig.pane("tidy", "main").contains("approved"));
     let before = rig.update(|shell, _, _| shell.pane("tidy", "main"));
-    rig.mods(json!([a_mod("tidy", "h2", &[("main.js", &source)])]));
+    rig.mods(vec![a_mod("tidy", "h2", &[("main.js", &source)])]);
     let same = |a: &Option<Pane>, b: &Option<Pane>| matches!((a, b), (Some(Pane::View(a)), Some(Pane::View(b))) if a == b);
     assert!(same(&before, &rig.update(|shell, _, _| shell.pane("tidy", "main"))), "the same version runs on");
     // a version that is no longer approved stops, whatever the new one does
-    rig.mods(json!([a_mod("tidy", "h3", &[("main.js", "syntax error here")])]));
+    rig.mods(vec![a_mod("tidy", "h3", &[("main.js", "syntax error here")])]);
     assert!(rig.pane("tidy", "main").starts_with("failed: "), "never the old bytes");
-    rig.mods(json!([]));
+    rig.mods(vec![]);
     assert_eq!(rig.pane("tidy", "main"), "none");
     assert_eq!(rig.problems(), json!({}));
 }
 
 #[test]
 fn a_mod_that_loops_throws_or_hoards_harms_only_itself() {
-    let own = in_slot("own", "work", &panel("this.n = watch((s) => s.jobs.unread);", "text(`own ${this.n.value}`).child(ui.Badge.new('x'))"));
+    let own = in_slot("own", "work", &panel("this.n = watch((s) => s.views.jobs?.unread);", "text(`own ${this.n.value}`).child(ui.Badge.new('x'))"));
     let slot = in_slot("slot", "work", &panel("", "ui.Panel.new().child(deckhand.ModSlot.new('a', { mod: 'bad', pane: 'main' })).child(deckhand.ModSlot.new('b', { mod: 'good', pane: 'main' }))"));
-    let good = main("this.n = watch((s) => s.jobs.unread);", "text(`good ${this.n.value}`)");
-    let unread = "this.n = watch((s) => s.jobs.unread);";
+    let good = main("this.n = watch((s) => s.views.jobs?.unread);", "text(`good ${this.n.value}`)");
+    let unread = "this.n = watch((s) => s.views.jobs?.unread);";
     for (what, init, body, why) in [
         ("throws in render", unread, "(() => { if (this.n.value > 1) throw new Error('on purpose'); return text('bad') })()", "on purpose"),
         ("throws in init", "throw new Error('on purpose')", "text('bad')", "on purpose"),
@@ -644,7 +663,7 @@ fn a_mod_that_loops_throws_or_hoards_harms_only_itself() {
         let bad = main(init, body);
         rig.full(json!({ "jobs": { "unread": 1 } }));
         let started = time_budget::ran();
-        rig.mods(json!([a_mod("bad", "h", &[("main.js", &bad)]), a_mod("good", "h", &[("main.js", &good)])]));
+        rig.mods(vec![a_mod("bad", "h", &[("main.js", &bad)]), a_mod("good", "h", &[("main.js", &good)])]);
         rig.delta(2, json!({ "jobs": { "unread": 2 } }));
         time_budget::expect(&format!("a mod that {what}"), time_budget::ran() - started, std::time::Duration::from_secs(2), time_budget::REST);
         assert!(rig.pane("bad", "main").contains(why), "{what}: {}", rig.pane("bad", "main"));
@@ -658,16 +677,19 @@ fn a_mod_that_loops_throws_or_hoards_harms_only_itself() {
 fn a_mod_that_queues_work_without_end_leaves_the_window_its_time() {
     let endless = "const again = () => Promise.resolve().then(again); again();";
     let mut rig = Rig::new(
-        &in_slot("own", "work", &panel("this.n = watch((s) => s.jobs.unread);", "ui.Panel.new().child(text(`own ${this.n.value}`)).child(deckhand.ModSlot.new('a', { mod: 'bad', pane: 'main' }))")),
+        &in_slot(
+            "own",
+            "work",
+            &panel("this.n = watch((s) => s.views.jobs?.unread);", "ui.Panel.new().child(text(`own ${this.n.value}`)).child(deckhand.ModSlot.new('a', { mod: 'bad', pane: 'main' }))"),
+        ),
         &[],
     );
     // straight to the shell: `run_until_parked` would wait for the end of what has none
     let started = time_budget::ran();
-    let body = json!({ "mods": [a_mod("bad", "h", &[("main.js", &main(endless, "text('bad')"))])] });
+    let body = vec![a_mod("bad", "h", &[("main.js", &main(endless, "text('bad')"))])];
     let shell = rig.shell.clone();
-    rig.cx.update_window(rig.window, |_, _, cx| shell.update(cx, |shell, cx| shell.mods_ui_bundle(body, cx))).unwrap();
-    let delta = json!({ "rev": 1, "views": { "jobs": { "unread": 5 } } }).to_string();
-    rig.cx.update_window(rig.window, |_, _, cx| shell.update(cx, |shell, cx| shell.view_message(true, &delta, cx).map(drop))).unwrap().unwrap();
+    rig.cx.update_window(rig.window, |_, _, cx| shell.update(cx, |shell, cx| shell.run_mods(body, cx))).unwrap();
+    rig.cx.update_window(rig.window, |_, _, cx| shell.update(cx, |shell, cx| shows(shell, json!({ "jobs": { "unread": 5 } }), cx))).unwrap();
     rig.cx.update_window(rig.window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
     time_budget::expect("a mod's work without end", time_budget::ran() - started, std::time::Duration::from_millis(500), time_budget::REST);
     let view = rig.cx.update(|cx| shell.read(cx).panel_view("own"));
@@ -677,10 +699,10 @@ fn a_mod_that_queues_work_without_end_leaves_the_window_its_time() {
 #[test]
 fn a_mods_timers_without_end_leave_the_window_its_time() {
     let own = panel(
-        "this.n = watch((s) => s.jobs.unread);",
+        "this.n = watch((s) => s.views.jobs?.unread);",
         "ui.Panel.new().child(text(`own ${this.n.value}`)).child(deckhand.ModSlot.new('a', { mod: 'bad', pane: 'main' })).child(deckhand.ModSlot.new('b', { mod: 'good', pane: 'main' }))",
     );
-    let good = main("this.n = watch((s) => s.jobs.unread);", "text(`good ${this.n.value}`)");
+    let good = main("this.n = watch((s) => s.views.jobs?.unread);", "text(`good ${this.n.value}`)");
     let show = "text(`ticks ${this.n}`)";
     for (init, hangs) in [
         ("this.n = 0; const again = (cx) => { this.n += 1; cx.notify(); cx.timer.after(0, again); }; cx.timer.after(0, again);", false),
@@ -688,7 +710,7 @@ fn a_mods_timers_without_end_leave_the_window_its_time() {
         ("this.n = 0; cx.timer.every(0, () => { while (true) {} });", true),
     ] {
         let mut rig = Rig::new(&in_slot("own", "work", &own), &[]);
-        rig.mods(json!([a_mod("bad", "h", &[("main.js", &main(init, show))]), a_mod("good", "h", &[("main.js", &good)])]));
+        rig.mods(vec![a_mod("bad", "h", &[("main.js", &main(init, show))]), a_mod("good", "h", &[("main.js", &good)])]);
         assert!(rig.pane("bad", "main").contains("ticks 0"), "it starts: {init}: {}", rig.pane("bad", "main"));
         for rev in 1..=10 {
             rig.cx.advance_clock(std::time::Duration::from_millis(20));
@@ -707,7 +729,7 @@ fn a_mods_timers_without_end_leave_the_window_its_time() {
             assert!((5..=13).contains(&ticks), "one a frame in 200 ms: {init}: {ticks}");
         }
         // with the mod its timers go
-        rig.mods(json!([]));
+        rig.mods(vec![]);
         rig.cx.advance_clock(std::time::Duration::from_secs(1));
         rig.settle();
         assert_eq!(rig.pane("bad", "main"), "none");
@@ -717,7 +739,7 @@ fn a_mods_timers_without_end_leave_the_window_its_time() {
 #[test]
 fn an_overrun_is_one_strike() {
     // the loop takes the time of all jobs of its turn
-    let jobs = "this.n = watch((s) => s.jobs.unread); this.done = 0; this.go = () => { Promise.resolve().then(() => { while (true) {} }); for (let i = 0; i < 3; i++) Promise.resolve().then(() => { for (let k = 0; k < 12000; k++); this.done += 1; }); };";
+    let jobs = "this.n = watch((s) => s.views.jobs?.unread); this.done = 0; this.go = () => { Promise.resolve().then(() => { while (true) {} }); for (let i = 0; i < 3; i++) Promise.resolve().then(() => { for (let k = 0; k < 12000; k++); this.done += 1; }); };";
     let mut rig = with_pane(&main(jobs, "div().id('all').size_full().on_click(() => this.go()).child(text(`done ${this.done} at ${this.n.value}`))"));
     let strikes = |rig: &mut Rig| rig.update(|shell, _, _| shell.strikes("tidy"));
     assert_eq!(strikes(&mut rig), Some(0));
@@ -738,7 +760,7 @@ fn a_mistake_after_an_overrun_is_no_strike() {
     // what `init` left to do is stopped, the pane's own or that of a view in it; `render` only throws, later
     let kid = "class Kid extends View { init() { Promise.resolve().then(() => { while (true) {} }); } render() { return div(); } }";
     for looping in ["Promise.resolve().then(() => { while (true) {} });", "this.kid = cx.new(Kid);"] {
-        let init = format!("{looping} this.n = watch((s) => s.jobs.unread);");
+        let init = format!("{looping} this.n = watch((s) => s.views.jobs?.unread);");
         let source = main(&init, "(() => { if (this.n.value > 0) throw new Error('on purpose'); return text('fine') })()");
         let mut rig = with_pane(&format!("{source}\n{kid}"));
         assert!(rig.pane("tidy", "main").contains("fine"), "{}", rig.pane("tidy", "main"));
@@ -754,11 +776,11 @@ fn a_mistake_after_an_overrun_is_no_strike() {
 
 #[test]
 fn a_mod_that_hangs_again_and_again_is_stopped_for_good() {
-    let source = main("this.n = watch((s) => s.jobs.unread);", "(() => { while (this.n.value > 0) {} return text('calm') })()");
+    let source = main("this.n = watch((s) => s.views.jobs?.unread);", "(() => { while (this.n.value > 0) {} return text('calm') })()");
     let slot = in_slot("slot", "work", &panel("", "deckhand.ModSlot.new('a', { mod: 'bad', pane: 'main' })"));
     let mut rig = Rig::new(&slot, &[]);
     rig.full(json!({ "jobs": { "unread": 0 } }));
-    rig.mods(json!([a_mod("bad", "h", &[("main.js", &source)])]));
+    rig.mods(vec![a_mod("bad", "h", &[("main.js", &source)])]);
     assert!(rig.pane("bad", "main").contains("calm"));
     for rev in 2..5 {
         rig.delta(rev, json!({ "jobs": { "unread": rev } }));
@@ -769,7 +791,7 @@ fn a_mod_that_hangs_again_and_again_is_stopped_for_good() {
     assert_eq!(before, 3);
     rig.delta(9, json!({ "jobs": { "unread": 99 } }));
     assert_eq!(failures(&rig), before, "it does not run any more");
-    rig.mods(json!([a_mod("bad", "h2", &[("main.js", &main("", "text('mended')"))])]));
+    rig.mods(vec![a_mod("bad", "h2", &[("main.js", &main("", "text('mended')"))])]);
     assert!(rig.pane("bad", "main").contains("mended"));
 }
 

@@ -1,6 +1,7 @@
 //! A window for a test, a core that a test plays, and what both need.
 
 use std::{
+    collections::BTreeSet,
     fs,
     io::{ErrorKind, Read, Write},
     os::unix::{
@@ -16,10 +17,11 @@ use std::{
 use deckhand_protocol::{
     command::desk::TabClose,
     frame::Frame,
-    id::{RequestId, TabId},
+    id::{DocId, RequestId, TabId},
     limits::FRAME_BYTES_MAX,
 };
-use deckhand_session::{Door, End, LinkIs, News, Session, Waits};
+use deckhand_session::{Door, End, LinkIs, News, Seen, Session, Waits};
+use deckhand_shown::{CoreIs, Shown};
 use deckhand_trust::kernel::peer_read;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -64,6 +66,45 @@ pub struct Window {
     pub comes: Receiver<Comes>,
     /// All that it was told, but for the views.
     pub news: Vec<News>,
+    pub screen: Screen,
+}
+/// What a window shows: it goes by the steps alone, and makes one for all that is there at once, but for each link its own
+/// (window/src/app/link.rs).
+#[derive(Default)]
+pub struct Screen {
+    shown: Shown,
+    /// The documents that whoever only follows the steps knows to be there.
+    docs: BTreeSet<DocId>,
+    /// The views that came since the last step, and whether whole ones were among them.
+    came: u32,
+    whole: bool,
+    /// How many cores it had, and the most that came between two steps.
+    pub cores: u32,
+    pub at_once: u32,
+}
+impl Screen {
+    fn steps(&mut self, session: &Session) {
+        let (Some(views), Some(welcome)) = (session.views(), session.welcome()) else { return };
+        let core = CoreIs::from(welcome);
+        let step = self.shown.step(core, views);
+        // (a core that was only just welcomed has shown nothing yet)
+        if self.shown.core() == Some(core) {
+            self.shown.check(views).unwrap();
+        } else {
+            assert!(step.is_none());
+            return;
+        }
+        if let Some(step) = step {
+            assert!(!step.anew || self.whole, "what the core before had is no other core's");
+            assert!(!step.anew || step.gone.docs == self.docs, "of another core nothing stays");
+            self.docs.retain(|doc| !step.gone.docs.contains(doc));
+            assert!(self.docs.is_disjoint(&step.came.docs), "nothing comes twice");
+            self.docs.extend(&step.came.docs);
+            assert_eq!(self.docs, self.shown.live().docs);
+            self.cores += u32::from(step.anew);
+        }
+        (self.at_once, self.came, self.whole) = (self.at_once.max(self.came), 0, false);
+    }
 }
 impl Window {
     pub fn new(door: Door) -> Self {
@@ -73,14 +114,23 @@ impl Window {
     pub fn with(door: Door, sender: Sender<Comes>, comes: Receiver<Comes>) -> Self {
         let mut session = Session::new(door, move || drop(sender.send(Comes::Woken)));
         session.start();
-        Self { session, comes, news: vec![] }
+        Self { session, comes, news: vec![], screen: Screen::default() }
     }
     pub fn takes(&mut self) {
         while let Some(news) = self.session.news() {
-            if !matches!(news, News::Views(_)) {
+            if let News::Views(seen) = news {
+                self.screen.came += 1;
+                self.screen.whole |= matches!(seen, Seen::All);
+                let core = CoreIs::from(self.session.welcome().expect("whoever sent them was welcomed"));
+                self.screen.shown.came(core, if let Seen::Moved(moved) = seen { Some(moved) } else { None });
+            } else {
+                if matches!(news, News::Link(_)) {
+                    self.screen.steps(&self.session);
+                }
                 self.news.push(news);
             }
         }
+        self.screen.steps(&self.session);
     }
     /// Takes its news until something is so.
     #[track_caller]

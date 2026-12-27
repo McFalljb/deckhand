@@ -1,6 +1,6 @@
 // The status bar. (What draws them: sidebar.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
-import { begin, change, CORE, named, pills, press, sent, session, setUi, show, state, StatusBar, texts, UpdateBar } from "./sidebar";
+import { begin, CORE, named, pills, setUi, show, StatusBar, texts } from "./sidebar";
 beforeEach(begin);
 
 // ---- the status bar ----
@@ -32,15 +32,5 @@ describe("the status bar", () => {
       expect(texts()).toContain("why");
     }
     expect(Object.keys(CORE)).toEqual(expect.arrayContaining(["connected", "reconnecting", "disconnected", "viewed_elsewhere"]));
-  });
-
-  test("leaves a lost session holder to the update bar, which has the way back", () => {
-    setUi({ core: { state: "connected", detail: "v0.31.3" } });
-    change((v) => (v.desk.holder_lost = true));
-    expect(named("Panel")).toEqual([]);
-    show(UpdateBar);
-    expect(texts()).toContain("Session holder disconnected");
-    press("holder_recover");
-    expect(sent).toEqual([{ type: "holder_recover" }]);
   });
 });

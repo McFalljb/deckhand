@@ -67,9 +67,9 @@ const INIT: &str = r#"
   this.modal = ui.OverlayState.new("modal"); this.sheet = ui.OverlayState.new("sheet"); this.confirm = ui.OverlayState.new("modal"); this.palette = ui.PaletteState.new();
   this.tree = ui.TreeState.new(); this.tree.set_dragged(["/p/0", "/p/1"]); this.menu = ui.MenuState.new(); this.first = 0; this.end = 10;
   this.find.on("change", (_, cx) => cx.notify());
-  this.open = watch((s) => s.jobs.open ?? 'none');"#;
+  this.open = watch((s) => s.ui.open ?? 'none');"#;
 
-/// The dialogs, over a page; the one `jobs.open` names is opened by a press of the page's button.
+/// The dialogs, over a page; the one `ui.open` names is opened by a press of the page's button.
 fn dialogs() -> String {
     panel(
         INIT,
@@ -197,7 +197,7 @@ fn an_area_colours_what_is_in_it_and_nothing_else() {
 #[test]
 fn a_forms_submit_button_runs_its_handler() {
     let mut rig = drawn(&dialogs());
-    rig.full(json!({ "jobs": { "open": "modal" } }));
+    rig.update(|shell, _, cx| shell.set_ui(Map::from_iter([("open".to_string(), "modal".into())]), cx));
     rig.press(600., 12.);
     rig.press(769., 464.);
     assert!(rig.tree("page").contains("said submitted"), "{}", rig.tree("page"));
@@ -209,7 +209,7 @@ fn a_press_reaches_the_script_and_a_dialog_takes_its_keys() {
     for (open, keys, said) in [("modal", "escape", "said  left"), ("confirm", "escape", "said  kept"), ("palette", "enter", "said palette")] {
         let mut rig = drawn(&dialogs());
         assert_eq!(rig.problems(), json!({}));
-        rig.full(json!({ "jobs": { "open": open } }));
+        rig.update(|shell, _, cx| shell.set_ui(Map::from_iter([("open".to_string(), open.into())]), cx));
         rig.press(600., 12.);
         rig.picture(&format!("dialog-{open}"));
         assert!(rig.update(|shell, _, cx| shell.overlays().read(cx).stack().top().is_some()), "{open} is open");
@@ -257,7 +257,7 @@ fn a_file_dropped_beside_every_place_for_it_is_the_windows() {
     drop(rig);
     for open in ["modal", "sheet", "confirm", "palette"] {
         let mut rig = drawn(&dialogs());
-        rig.full(json!({ "jobs": { "open": open } }));
+        rig.update(|shell, _, cx| shell.set_ui(Map::from_iter([("open".to_string(), open.into())]), cx));
         assert_eq!(drop_at(&mut rig, 700.), 1, "before {open}");
         rig.press(600., 12.);
         assert_eq!((drop_at(&mut rig, 700.), drop_at(&mut rig, 300.)), (0, 0), "{open}");
@@ -338,7 +338,7 @@ fn a_palette_that_asks_waits_for_what_is_found() {
     let aside = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
     for (keys, said) in [(["b", "enter"], "typed b, ran b"), (["b", aside], "typed b, beside b")] {
         let page = panel(
-            "this.palette = ui.PaletteState.new('Any file', 'asks'); this.said = []; this.found = async (text) => { await command({ type: 'close_session', session_id: 3 }); this.palette.set_items([{ id: text, label: `${text}.rs`, section: 'Files', at: [0, 1] }]); this.palette.settle(); this.cx.notify(); }; this.cx = cx; this.palette.open();",
+            "this.palette = ui.PaletteState.new('Any file', 'asks'); this.said = []; this.found = async (text) => { await command({ type: 'session.close', session: 'ses_3' }); this.palette.set_items([{ id: text, label: `${text}.rs`, section: 'Files', at: [0, 1] }]); this.palette.settle(); this.cx.notify(); }; this.cx = cx; this.palette.open();",
             "ui.Stack.new().size_full().child(text(`said ${this.said.join(', ')}`))
             .child(ui.CommandPalette.new(this.palette).on_run((id, cx) => { this.said.push(`ran ${id}`); cx.notify(); }).on_aside((id, cx) => { this.said.push(`beside ${id}`); cx.notify(); }).on_type((text, cx) => { this.said.push(`typed ${text}`); void this.found(text); cx.notify(); }))",
         );
@@ -348,7 +348,7 @@ fn a_palette_that_asks_waits_for_what_is_found() {
         assert!(rig.tree("page").contains("said typed b"), "{}", rig.tree("page"));
         assert!(!rig.tree("page").contains(said), "what was there before is not run");
         let asked = rig.host.sent.borrow()[0].0;
-        rig.update(|shell, _, _| shell.reply(asked, r#"{"ok":true}"#));
+        rig.update(|shell, _, _| shell.ended(asked, End::Ok(json!({}))));
         assert!(rig.tree("page").contains(said), "{}", rig.tree("page"));
         assert_eq!(rig.problems(), json!({}));
     }
@@ -620,77 +620,5 @@ fn a_code_editor_keeps_its_text_language_and_wrap() {
     rig.key("alt-z");
     step(&mut rig, 3);
     shows(&mut rig, "<xb = 2> true false true heard true");
-    assert_eq!(rig.problems(), json!({}));
-}
-
-/// The shipped Jobs page on the real runtime: Edit reads the note, and its form is where the details were.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_job_is_edited_in_the_place_of_its_details() {
-    let shipped =
-        ["jobs/panel.json", "jobs/main.js", "jobs/form.js", "jobs/editor.js", "jobs/steps.js", "jobs/note.js", "jobs/words.js", "jobs/ask.js", "modals/folder.js", "modals/chrome.js"].map(|name| {
-            let path = format!("panels/{name}");
-            let text = fs::read_to_string(format!("{DEFAULTS}/{path}")).unwrap();
-            (path, text)
-        });
-    let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
-    let mut rig = Rig::on(cx, &shipped, &[], Watch::Nothing);
-    let job = |id: &str, name: &str| json!({ "id": id, "name": name, "schedule": "manual", "enabled": true, "harness": "pi", "owner_kind": "none", "owner": "", "steps": 1, "prompt": "One", "last_status": "" });
-    rig.full(json!({
-        "jobs": { "unread": 0, "items": [job("a1", "Morning review"), job("a2", "Digest")], "limits": {} }, "workspaces": { "items": [] }, "sessions": { "open": [] },
-        "navigation": { "focus_widget": "", "left_tab": "all_jobs" }, "atlas": { "open": false }, "status": {}, "settings": {},
-    }));
-    rig.settle();
-    assert_eq!(rig.problems(), json!({}));
-    rig.picture("jobs");
-    let layers = |rig: &mut Rig| rig.update(|shell, _, cx| shell.overlays().read(cx).stack().layers().len());
-    let note = "---\nid: a1\nschedule: manual\n---\n# Morning review\n\n## Prompt\nRead the list, and say what is new.\n\n- one\n- two\n";
-    rig.press(1030., 84.); // Edit
-    let answers = [
-        ("job_list", json!({ "jobs": [{ "id": "a1", "path": "/n/a1.md" }] })),
-        ("doc_open", json!({ "doc_id": 1, "text": note })),
-        ("doc_reload", json!({})),
-        ("doc_open", json!({ "doc_id": 1, "text": note })),
-    ];
-    for (answered, (asks, data)) in answers.into_iter().enumerate() {
-        let sent = rig.host.sent.borrow().clone();
-        assert_eq!((sent.len(), sent[answered].1.command()["type"].clone()), (answered + 1, json!(asks)));
-        rig.update(|shell, _, _| shell.reply(sent[answered].0, &json!({ "ok": true, "data": data }).to_string()));
-        rig.settle();
-    }
-    rig.picture("jobs-edit");
-    assert_eq!((rig.problems(), layers(&mut rig)), (json!({}), 0), "it is no dialog");
-
-    // typed in the prompt: Cancel asks, and Escape on the question keeps the draft
-    rig.press(700., 400.);
-    rig.key("cmd-up");
-    rig.key("x");
-    rig.key("cmd-f");
-    rig.picture("jobs-find");
-    rig.key("escape");
-    rig.press(1097., 66.);
-    assert_eq!(layers(&mut rig), 1);
-    rig.picture("jobs-discard");
-    rig.key("escape");
-    assert_eq!(layers(&mut rig), 0);
-    // the keys are the form's with the keyboard in the code: to the settings and back, and save
-    rig.key("ctrl-alt-up");
-    assert!(rig.tree("jobs").contains("SettingRow") && !rig.tree("jobs").contains("CodeEditor"));
-    rig.picture("jobs-settings");
-    rig.key("ctrl-alt-down");
-    assert!(rig.tree("jobs").contains("CodeEditor"));
-    rig.key("cmd-enter");
-    let sent = rig.sent();
-    assert_eq!((sent.len(), &sent[4]["type"], &sent[4]["path"]), (5, &json!("job_save"), &json!("/n/a1.md")));
-    assert_eq!(sent[4]["text"], json!(note.replace("Read the", "xRead the")));
-
-    // Cancel while it is saved asks; the save that goes through ends the edit, and the question with it
-    rig.press(1097., 66.);
-    assert_eq!(layers(&mut rig), 1);
-    let save = rig.host.sent.borrow().last().unwrap().0;
-    rig.update(|shell, _, _| shell.reply(save, &json!({ "ok": true, "data": { "path": "/n/a1.md" } }).to_string()));
-    rig.settle();
-    assert_eq!(layers(&mut rig), 0);
-    assert!(!rig.tree("jobs").contains("ConfirmModal"));
     assert_eq!(rig.problems(), json!({}));
 }

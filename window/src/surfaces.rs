@@ -62,8 +62,8 @@ use crate::term_find::TermFind;
 use crate::travel::{Spot, Travel};
 use crate::watch::FileWatch;
 
-// F4 and T4 of the move to v2 take the panes' sizes from it; `Surfaces::term_fit` goes then.
-#[cfg_attr(not(test), expect(dead_code, reason = "nothing in the window speaks v2 yet"))]
+// (T4 of the move to v2 puts what `starts_in` gives into its commands; `Surfaces::term_fit` goes then)
+#[cfg_attr(not(unix), expect(dead_code, reason = "the link is Unix's"))]
 pub mod pane_sizes;
 
 /// The editors' keys. Once, after `gpui_kit::init` and `deckhand_kit::init`.
@@ -313,21 +313,6 @@ struct SettingsRow {
     keep_sessions: bool,
     home_dir: String,
     folders: FoldersRow,
-    claude_accounts: Vec<AccountRow>,
-    codex_accounts: Vec<AccountRow>,
-}
-
-impl SettingsRow {
-    fn accounts(&mut self) -> look::Accounts {
-        [&mut self.claude_accounts, &mut self.codex_accounts].map(|rows| std::mem::take(rows).into_iter().map(|a| (a.dir, a.removed)).collect())
-    }
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct AccountRow {
-    dir: PathBuf,
-    removed: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -968,13 +953,13 @@ impl SurfacesOptions {
     pub fn of_this_user(display: (u32, f32), pane: (f32, f32)) -> Self {
         let env = Env::process(TEST_HOOKS);
         #[cfg(unix)]
-        let (home, data_dir) = (deckhand_core_client::paths::account_home(), deckhand_core_client::paths::data_dir(&env));
+        let home = deckhand_core_client::paths::account_home();
         #[cfg(not(unix))]
-        let (home, data_dir) = (None::<String>, None);
+        let home = None::<String>;
         let home = PathBuf::from(env.get("HOME").filter(|h| !h.is_empty()).or(home).unwrap_or_default());
         let hook = |name: &str| if TEST_HOOKS { env.get(name).filter(|v| !v.is_empty()) } else { None };
         let test_mode = env.autotest();
-        let data_dir = data_dir.unwrap_or_else(std::env::temp_dir);
+        let data_dir = crate::app::user_data_dir().unwrap_or_else(std::env::temp_dir);
         let shared = env.get("DECKHAND_CEF_SHARED_TEXTURE").or_else(|| env.get("PI_DESK_CEF_SHARED_TEXTURE"));
         let browser = BrowserTabsOptions {
             downloads_dir: if test_mode { data_dir.join("downloads") } else { home.join("Downloads") },
@@ -1845,6 +1830,12 @@ impl Surfaces {
         }
     }
 
+    /// A terminal's cells on a screen of this scale, and the room around them.
+    #[cfg(unix)]
+    pub fn cells(&self, scale: f32, cx: &App) -> (Metrics, Pixels) {
+        (Metrics::at(&self.terminal.font, cx.text_system(), scale), self.terminal.padding)
+    }
+
     /// The grid a tab's terminal starts with: the core asks before its program runs, and so mostly before it says
     /// that there is such a tab. That one comes to the pane with the focus. `at`: where a tab is drawn; `one`:
     /// the room for the tab of a session that has no other.
@@ -1893,11 +1884,10 @@ impl Surfaces {
                     self.state.project = projects.into_iter().find(|p| p.id == selected_project && p.machine == 0).map(|p| p.cwd);
                 }
                 "settings" => {
-                    let Some(SettingsSection { mut settings }) = read(name, section) else { continue };
+                    let Some(SettingsSection { settings }) = read(name, section) else { continue };
                     self.browsers.update(cx, |b, cx| b.set_agent_name(&settings.agent_name, cx));
                     self.dim_panes = !settings.dim_panes_off;
                     self.keep_sessions = settings.keep_sessions;
-                    look::know_accounts(settings.accounts());
                     self.atlas_folder = AtlasFolder { own: settings.folders.atlas, main: settings.home_dir };
                 }
                 "live" => {
@@ -2288,6 +2278,7 @@ impl Surfaces {
             for terminal in self.terminals.values() {
                 terminal.update(cx, |t, cx| t.set_font(self.terminal.font.clone(), cx));
             }
+            cx.emit(SurfacesEvent::Placed);
         }
     }
 
@@ -3991,56 +3982,6 @@ pub mod tests {
     }
 
     // A view that goes while its attach is unanswered can't detach a channel it never heard of.
-    // Everything the core keeps from being read (`credential_snapshot`, src/core/settings_files.odin), told as
-    // the window is told of it: by the environment, by State and by the accounts' file.
-    #[test]
-    fn the_sign_ins_the_core_guards_are_never_shown() {
-        use deckhand_core_client::env::Env;
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        // (never `paths::data_dir`: that is this user's own, whatever HOME says)
-        let (home, away, data) = (root.join("me"), root.join("away"), root.join("data"));
-        let env = Env::fixed(false, &[("HOME", home.to_str().unwrap()), ("PI_CODING_AGENT_DIR", "~"), ("COPILOT_HOME", home.to_str().unwrap())]);
-        // (under a name that says nothing, a sign-in is known by the file it is)
-        let sign_ins = [
-            home.join("oauth.json"),
-            home.join("mcp-auth.json"),
-            home.join("cursor-sdk-1.json"),
-            home.join("intercom/anything"),
-            home.join("config.json"),
-            home.join("providers.json"),
-            home.join("mcp-secrets/a"),
-            data.join("web_push_vapid.json"),
-            away.join("agy/antigravity-acp/acp_token.json"),
-            away.join("agy-was/antigravity-acp/acp_token.json"),
-            away.join("claude-was/.credentials.json"),
-            away.join("codex-was/auth.json"),
-        ];
-        let hidden = [data.join("antigravity/profiles/new/GEMINI.md"), away.join("codex-had/sessions/a.jsonl"), away.join("agy-had/brain/a.md")];
-        // (a folder that is no account any more and has nothing of one is the user's again)
-        let shown = [home.join("code/config.json"), away.join("agy-back/a.md"), away.join("claude-back/a.md"), away.join("codex-back/a.md")];
-        for (n, file) in sign_ins.iter().chain(&hidden).chain(&shown).chain([&away.join("agy-had/antigravity/installation_id")]).enumerate() {
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(file, "made up").unwrap();
-            std::fs::hard_link(file, root.join(format!("{n}.txt"))).unwrap();
-        }
-        let removed = |names: &[&str]| names.iter().map(|name| away.join(name)).collect::<Vec<_>>();
-        let list = json!({"accounts": [{"name": "work", "dir": away.join("agy"), "method": "oauth-personal"}], "removedDirs": removed(&["agy-was", "agy-had", "agy-back"])});
-        std::fs::write(data.join("antigravity/accounts.json"), list.to_string()).unwrap();
-        let rows = |names: &[&str]| removed(names).iter().map(|dir| json!({"dir": dir, "removed": true})).collect::<Vec<_>>();
-        let said = json!({"settings": {"claude_accounts": rows(&["claude-was", "claude-back"]), "codex_accounts": rows(&["codex-was", "codex-had", "codex-back"])}});
-        let SettingsSection { mut settings } = serde_json::from_value(said).unwrap();
-        let guard = look::guard_of(&env, data, settings.accounts());
-        let known = |n: usize| guard.withholds(&root.join(format!("{n}.txt")));
-        for (n, file) in sign_ins.iter().enumerate() {
-            assert!(known(n) && guard.hides(file), "{}", file.display());
-        }
-        assert!(sign_ins.iter().all(|file| guard.withholds(file)) && (sign_ins.len()..sign_ins.len() + hidden.len()).all(|n| !known(n)));
-        for (file, hides) in hidden.iter().map(|file| (file, true)).chain(shown.iter().map(|file| (file, false))) {
-            assert_eq!(guard.withholds(file), hides, "{}", file.display());
-        }
-    }
-
     #[test]
     fn an_attach_answered_after_its_view_went_is_detached() {
         let mut desk = Desk::new();

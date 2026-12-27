@@ -1,0 +1,134 @@
+{
+  "cases": [
+    {
+      "name": "wrong_result",
+      "expected_measure": "wrong_result",
+      "target_harness": "pi",
+      "op": "patch_attempt",
+      "attempt_id": "pi-open_tab-01",
+      "patch": {
+        "witness": {
+          "passed": false,
+          "checked": "core_state",
+          "reason": "expected tab missing"
+        }
+      },
+      "reseal": true
+    },
+    {
+      "name": "one_tool_error_too_many",
+      "expected_measure": "tool_errors",
+      "target_harness": "claude",
+      "op": "patch_attempt",
+      "attempt_id": "claude-open_tab-01",
+      "patch": {
+        "errors": {
+          "unexpected": 2,
+          "expected_refusals": 0,
+          "validation_errors": 1,
+          "missing_tool_errors": 0,
+          "missing_results": 0
+        }
+      },
+      "reseal": true
+    },
+    {
+      "name": "too_many_tokens",
+      "expected_measure": "too_many_tokens",
+      "target_harness": "codex",
+      "op": "patch_attempt",
+      "attempt_id": "codex-open_tab-01",
+      "patch": {
+        "tokens": {
+          "input": 10000,
+          "cache_read": 5000,
+          "cache_create": 0,
+          "output": 3000,
+          "total": 18000
+        }
+      },
+      "reseal": true
+    },
+    {
+      "name": "too_many_turns",
+      "expected_measure": "too_many_turns",
+      "target_harness": "agy",
+      "op": "patch_attempt",
+      "attempt_id": "agy-open_tab-01",
+      "patch": {
+        "turns": 15
+      },
+      "reseal": true
+    },
+    {
+      "name": "slow_run",
+      "expected_measure": "slow_run",
+      "target_harness": "copilot",
+      "op": "patch_attempt",
+      "attempt_id": "copilot-open_tab-01",
+      "patch": {
+        "elapsed_ms": 25000
+      },
+      "reseal": true
+    },
+    {
+      "name": "unclosed_attempt",
+      "expected_measure": "unclosed_attempt",
+      "target_harness": "pi",
+      "op": "patch_attempt",
+      "attempt_id": "pi-open_tab-05",
+      "patch": {
+        "status": "open",
+        "ended_at": null,
+        "outcome": null,
+        "witness": null
+      },
+      "reseal": true
+    },
+    {
+      "name": "missing_harness",
+      "expected_measure": "missing_harness",
+      "target_harness": "copilot",
+      "op": "drop_harness",
+      "harness": "copilot"
+    },
+    {
+      "name": "last_weeks_record_under_todays_date_rewritten",
+      "expected_measure": "stale_or_tampered_record",
+      "target_harness": "claude",
+      "op": "patch_attempt",
+      "attempt_id": "claude-open_tab-01",
+      "patch": {
+        "started_at": "2026-12-20T10:01:00Z",
+        "ended_at": "2026-12-20T10:01:03Z",
+        "date": "2026-12-27"
+      },
+      "reseal": true
+    },
+    {
+      "name": "last_weeks_records_stale_age",
+      "expected_measure": "stale_or_tampered_record",
+      "target_harness": "codex",
+      "op": "patch_attempt",
+      "attempt_id": "codex-open_tab-01",
+      "patch": {
+        "started_at": "2026-12-20T10:01:00Z",
+        "ended_at": "2026-12-20T10:01:03Z",
+        "date": "2026-12-20"
+      },
+      "reseal": true
+    },
+    {
+      "name": "tampered_seal_without_reseal",
+      "expected_measure": "stale_or_tampered_record",
+      "target_harness": "agy",
+      "op": "patch_attempt",
+      "attempt_id": "agy-open_tab-01",
+      "patch": {
+        "date": "2026-12-27",
+        "turns": 1
+      },
+      "reseal": false
+    }
+  ]
+}

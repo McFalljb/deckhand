@@ -57,11 +57,12 @@ fn begin(cx: &mut Cx<'_>, id: DocId, replacing: Option<OnDisk>) -> Result<(), Re
         _ => {}
     }
     let (rev, text) = (doc.rev, doc.text.bytes());
+    let instead_of = replacing.unwrap_or_else(|| doc.disk.clone());
     for rule in cx.model.given::<AllRules>().0 {
-        rule.may_say(cx, &doc.opened.real, &text)?;
+        rule.may_say(cx, &doc.opened.real, &instead_of, &text)?;
     }
     let hash = hash_of(&text);
-    let work = Save { to: doc.opened.real.clone(), text, instead_of: replacing.unwrap_or_else(|| doc.disk.clone()), within: None };
+    let work = Save { to: doc.opened.real.clone(), text, instead_of, within: None };
     cx.begin(on::work(Writes(work)), Saving { doc: id, rev, hash })?;
     let doc = cx.model[Docs].open.change(&id).expect("just seen");
     (doc.saving, doc.tried) = (Some(rev), Some((rev, hash)));

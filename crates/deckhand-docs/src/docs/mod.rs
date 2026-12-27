@@ -362,8 +362,8 @@ impl workspace::Above for InFolders {
 /// Whoever has rules for what a file may say, and stands above `docs`: job notes, a harness's settings. A core is given all of them at its
 /// start: `AllRules`.
 pub trait Rules: Sync {
-    /// `Err`: this text isn't saved there, and why. The place is the real one.
-    fn may_say(&self, cx: &Cx<'_>, file: &Place, text: &[u8]) -> Result<(), Refusal>;
+    /// `Err`: this text isn't saved there, and why. The place is the real one, and `replacing` is the disk revision being replaced.
+    fn may_say(&self, cx: &Cx<'_>, file: &Place, replacing: &OnDisk, text: &[u8]) -> Result<(), Refusal>;
 }
 /// One of `engine::above::Above::others`. Whoever puts a core together makes it, and only this domain sees who is in it.
 pub struct AllRules(&'static [&'static dyn Rules]);

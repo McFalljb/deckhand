@@ -4,9 +4,12 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use deckhand_protocol::{
-    command::automation::JobRun,
-    command::automation::{JobPause, JobResume, JobSetLimits, JobStop, RunStatus},
+    command::{
+        automation::{JobPause, JobResume, JobRun, JobSetLimits, JobStop, JobTrash, RunStatus},
+        desk::ConfirmAccept,
+    },
     error::ErrorCode,
+    message::CoreMessage,
     policy::{Level, Reach},
     which::{OneJob, OrAll},
 };
@@ -16,12 +19,12 @@ use proptest::{prelude::*, sample::select};
 use super::{
     super::{
         Jobs, charge, may_go_on, notes_are_in,
-        state::{Owed, Skip},
+        state::{Owed, Skip, Spent},
     },
     by_day,
-    desk::{HOUR, MINUTE, NO_LIMITS, NOTES, Room, id, on, place},
+    desk::{HOUR, MINUTE, NO_LIMITS, NOTES, Room, answer, id, on, place},
 };
-use crate::{engine::testing::Ends, workspace::testing::files};
+use crate::{engine::testing::Ends, model::Domain as _, workspace::testing::files};
 
 const LOOK: Duration = Duration::from_secs(11);
 fn march(day: i8, hour: i8, minute: i8) -> DateTime {
@@ -184,11 +187,7 @@ fn who_waits_starts_in_the_order_of_their_times() {
     room.has("d-off", off);
     room.job("e-other", "0 23 * * *", "");
     files(&room.desk).delete(format!("{NOTES}/f-gone.md"));
-    // And hours and money are over, which who waits isn't asked again.
-    let run = room.runs().into_iter().find(|(_, run)| run.runs()).unwrap().0;
-    room.limits(JobSetLimits { day_usd: Some(1.), ..NO_LIMITS });
-    room.desk.does(|cx| charge(cx, &run, Some(5.)));
-    room.is(march(2, 11, 30));
+    room.passes(LOOK);
     room.ends("c-first", RunStatus::Ok);
     assert_eq!((room.running(), room.waiting()), (vec!["b-early".into()], vec!["a-late".into()]));
     // A pause it is asked for.
@@ -504,8 +503,10 @@ fn what_was_spent_counts_until_its_month_is_over() {
     assert_eq!([can(march(8, 23, 0), most(0., 2., 0.)), can(march(9, 0, 1), most(0., 2., 0.))], [false, true]);
     assert_eq!([can(march(31, 23, 0), most(0., 0., 2.)), can(march(31, 23, 0), most(0., 0., 2.01))], [false, true]);
     assert!(can(date(2026, 4, 1).at(0, 1, 0, 0), most(0., 0., 2.)));
-    // And then nobody keeps it.
+    // Kept through the retention cushion (so a brief clock jump doesn't discard March), then purged once well past.
     room.is(date(2026, 4, 8).at(12, 0, 0, 0));
+    assert!(room.desk.model()[Jobs].spending.get(&run).is_some());
+    room.is(date(2026, 6, 5).at(12, 0, 0, 0));
     assert!(room.desk.model()[Jobs].spending.get(&run).is_none());
 }
 #[test]
@@ -529,7 +530,7 @@ fn nothing_that_costs_starts_while_nobody_knows_what_was_spent() {
 /// A newer Deckhand wrote it. What it says could be more, so nothing runs by it.
 #[test]
 fn what_nobody_can_read_allows_less() {
-    for (table, key) in [("job_rules", "null"), ("job_spending", "\"run_1\""), ("jobs", "\"a\"")] {
+    for (table, key) in [("job_rules", "null"), ("job_runs", "\"run_1\""), ("job_spending", "\"run_1\""), ("jobs", "\"a\"")] {
         let mut room = Room::new();
         room.job("a", "0 10 * * *", "");
         room.limits(JobSetLimits { month_usd: Some(100.), ..NO_LIMITS });
@@ -541,6 +542,237 @@ fn what_nobody_can_read_allows_less() {
         assert_eq!(room.running(), Vec::<String>::new(), "{table}");
         assert!(room.runs_now("a").is_err(), "{table}");
     }
+}
+
+/// Unreadable `job_runs` blocks `JobTrash`, unreadable `jobs` refuses `JobResume` with `CoreOutdated`,
+/// and an unreadable `job_spending` row for a running job does not panic `state::check`.
+#[test]
+fn unread_rows_fail_closed_for_trash_resume_and_check() {
+    // 1. Unread job_runs fails closed on JobTrash (and with at_once = 0).
+    let mut room = Room::new();
+    room.job("a", "manual", "");
+    room.passes(LOOK);
+    room.desk.there.0.borrow_mut().store.insert(("job_runs".into(), "\"run_future\"".into()), "{\"phase\":\"future\"}".into());
+    room.desk.restart(Ends::Killed);
+    room.window = room.desk.window();
+    room.knows();
+    let mut window = room.window.clone();
+    room.desk.asks(&mut window, JobTrash { job: id("a") });
+    let (ask, _, token) = room.desk.question(&mut window).expect("trash warning");
+    room.desk.asks(&mut window, ConfirmAccept { ask, token });
+    room.passes(Duration::ZERO);
+    let finished: Vec<_> = room.desk.hears(&mut window).into_iter().filter(|it| matches!(it, CoreMessage::Finished(_))).collect();
+    assert_eq!(answer::<JobTrash>(finished).unwrap().unwrap_err().code(), ErrorCode::CoreOutdated);
+    assert!(room.says("a").is_some());
+
+    // 2. Unread jobs row causes JobResume to return CoreOutdated instead of Ok(Done).
+    let mut room = Room::new();
+    room.job("a", "manual", "");
+    room.passes(LOOK);
+    room.desk.there.0.borrow_mut().store.insert(("jobs".into(), "\"a\"".into()), "{\"next\":7}".into());
+    room.desk.restart(Ends::Killed);
+    room.window = room.desk.window();
+    room.knows();
+    assert_eq!(room.asks(JobResume { which: one("a") }).unwrap_err().code(), ErrorCode::CoreOutdated);
+
+    // 3. Unread job_spending row for an active running job does not panic state::check.
+    let mut room = Room::new();
+    room.job("a", "manual", "");
+    room.passes(LOOK);
+    let run = room.runs_now("a").unwrap().run.unwrap();
+    room.desk.does(|cx| {
+        let child = Some(cx.new_child());
+        let run = cx.model[Jobs].runs.change(&run).unwrap();
+        (run.child, run.owes) = (child, BTreeSet::new());
+    });
+    let key = serde_json::to_string(&run).unwrap();
+    room.desk.there.0.borrow_mut().store.insert(("job_spending".into(), key), "{\"usd\":\"future\"}".into());
+    room.desk.restart(Ends::Killed);
+    // `restart` runs `check()` automatically; call it once more explicitly too.
+    Jobs::check(room.desk.model());
+}
+
+/// Waiting jobs drain before newly due arrivals when a slot frees at the same time.
+#[test]
+fn waiting_job_is_not_jumped_by_simultaneous_new_arrival() {
+    let mut room = Room::new();
+    room.limits(JobSetLimits { at_once: Some(1), ..NO_LIMITS });
+    room.job("a", "0 10 * * *", "");
+    room.job("b", "1 10 * * *", "");
+    room.job("c", "2 10 * * *", "");
+    room.passes(LOOK);
+    room.is(march(2, 10, 0));
+    room.passes(MINUTE);
+    assert_eq!((room.running(), room.waiting()), (vec!["a".into()], vec!["b".into()]));
+    // Advance clock to 10:02 (so `c` is now due) right when `a` finishes.
+    room.shows(march(2, 10, 2));
+    room.ends("a", RunStatus::Ok);
+    assert_eq!((room.running(), room.waiting()), (vec!["b".into()], vec!["c".into()]));
+}
+
+/// Dequeuing re-validates revision/shape, hours window, and spending limits instead of overwriting stale work.
+#[test]
+fn dequeue_revalidates_revision_shape_hours_and_spending() {
+    // 1. Replacing a waiting job's note (same id & schedule, new script/folder) drops the stale waiting admission.
+    let mut room = Room::new();
+    room.limits(JobSetLimits { at_once: Some(1), ..NO_LIMITS });
+    room.job("first", "0 10 * * *", "");
+    room.job("waits", "1 10 * * *", "");
+    room.passes(LOOK);
+    room.is(march(2, 10, 0));
+    room.passes(2 * MINUTE);
+    assert_eq!((room.running(), room.waiting()), (vec!["first".into()], vec!["waits".into()]));
+    let replaced = on("waits", "1 10 * * *", "folder: /w/site\n").replace("## Prompt\n", "## Script\n```\necho hi\n```\n\n## Prompt\n");
+    room.has("waits", replaced);
+    room.passes(LOOK);
+    room.ends("first", RunStatus::Ok);
+    assert!(room.running().is_empty() && room.ended("waits").is_empty());
+
+    // 2. Hours window closing while waiting skips on dequeue instead of starting outside hours.
+    let mut room = Room::new();
+    room.limits(JobSetLimits { at_once: Some(1), ..NO_LIMITS });
+    room.job("first", "0 10 * * *", "");
+    room.job("hours", "1 10 * * *", "hours: 10-10\n");
+    room.passes(LOOK);
+    room.is(march(2, 10, 0));
+    room.passes(2 * MINUTE);
+    assert_eq!((room.running(), room.waiting()), (vec!["first".into()], vec!["hours".into()]));
+    room.is(march(2, 11, 30));
+    room.ends("first", RunStatus::Ok);
+    assert!(room.running().is_empty() && room.waiting().is_empty());
+    assert_eq!(room.recent("hours"), ["2026-03-02 10:01 skipped (outside hours)"]);
+
+    // 3. Spending limit reached while waiting skips on dequeue instead of starting over budget.
+    let mut room = Room::new();
+    room.limits(JobSetLimits { at_once: Some(1), day_usd: Some(1.), ..NO_LIMITS });
+    room.job("first", "0 10 * * *", "");
+    room.job("budget", "1 10 * * *", "");
+    room.passes(LOOK);
+    room.is(march(2, 10, 0));
+    room.passes(2 * MINUTE);
+    assert_eq!((room.running(), room.waiting()), (vec!["first".into()], vec!["budget".into()]));
+    let first_run = room.runs().into_iter().find(|(_, r)| r.runs()).unwrap().0;
+    room.desk.does(|cx| charge(cx, &first_run, Some(2.)));
+    room.ends("first", RunStatus::Ok);
+    assert!(room.running().is_empty() && room.waiting().is_empty());
+    assert_eq!(room.recent("budget"), ["2026-03-02 10:01 skipped (limit reached)"]);
+}
+
+/// When startup recovery ends an interrupted `every` run as `Unknown` before notes are scanned,
+/// the subsequent scan advances `next` from the recovered end instead of keeping the stale provisional `next`.
+#[test]
+fn every_schedule_recalculates_from_recovered_end_after_restart() {
+    let mut room = Room::new();
+    room.job("often", "every 30m", "");
+    room.passes(30 * MINUTE + Duration::from_secs(20));
+    assert_eq!(room.running(), ["often"]);
+    let provisional = room.row("often").next.unwrap();
+    // Advance wall clock by 20m and power-cut; recovery ends the run at ~09:50 while note cache is empty.
+    room.shows(march(2, 9, 50));
+    room.desk.restart(Ends::PowerCut);
+    room.window = room.desk.window();
+    assert_eq!(room.ended("often"), [RunStatus::Unknown]);
+    room.knows();
+    let recalculated = room.row("often").next.unwrap();
+    assert!(recalculated.ms() > provisional.ms() + 15 * 60_000, "provisional={provisional:?}, recalculated={recalculated:?}");
+    assert_eq!(recalculated.ms() - room.now().ms(), 30 * 60_000);
+}
+
+/// A brief forward wall-clock jump corrected back to the current month does not discard monthly spending.
+#[test]
+fn brief_forward_clock_jump_does_not_discard_monthly_spending() {
+    let mut room = Room::new();
+    room.job("dear", "manual", "");
+    room.passes(LOOK);
+    room.limits(JobSetLimits { month_usd: Some(2.), ..NO_LIMITS });
+    let run = room.runs_now("dear").unwrap().run.unwrap();
+    room.desk.does(|cx| charge(cx, &run, Some(2.)));
+    room.ends("dear", RunStatus::Ok);
+    assert_eq!(room.runs_now("dear").unwrap_err(), ErrorCode::NotNow);
+    // Clock briefly jumps to April 8, then is corrected back to March 31.
+    room.is(date(2026, 4, 8).at(12, 0, 0, 0));
+    room.is(march(31, 12, 0));
+    assert_eq!(room.runs_now("dear").unwrap_err(), ErrorCode::NotNow);
+}
+
+/// Mid-run `admit::charge` (both known USD and `None` unknown cost) survives a power cut before `ends()`.
+#[test]
+fn charged_spending_and_unknown_cost_survive_power_cut() {
+    let mut room = Room::new();
+    room.job("a", "manual", "");
+    room.job("b", "manual", "");
+    room.passes(LOOK);
+    let r1 = room.runs_now("a").unwrap().run.unwrap();
+    room.desk.does(|cx| charge(cx, &r1, Some(1.75)));
+    room.desk.restart(Ends::PowerCut);
+    room.window = room.desk.window();
+    assert_eq!(room.desk.model()[Jobs].spending.get(&r1).and_then(|s| s.usd), Some(1.75));
+    room.knows();
+    let r2 = room.runs_now("b").unwrap().run.unwrap();
+    room.desk.does(|cx| charge(cx, &r2, None));
+    room.desk.restart(Ends::PowerCut);
+    assert_eq!(room.desk.model()[Jobs].spending.get(&r2).map(|s| s.usd), Some(None));
+}
+
+/// Manual `JobRun` respects the initial startup login-environment wait just like scheduled runs.
+#[test]
+fn run_now_respects_startup_login_environment_wait() {
+    let mut room = Room::without_notes();
+    room.job("early", "manual", "");
+    room.desk.does(|cx| notes_are_in(cx, Some(place(NOTES))));
+    room.passes(Duration::from_secs(5));
+    assert_eq!(room.runs_now("early").unwrap_err(), ErrorCode::NotNow);
+    assert!(room.running().is_empty());
+    room.passes(Duration::from_secs(6));
+    assert!(room.runs_now("early").is_ok());
+}
+
+/// `RunId` generation uses 64-bit entropy and checks existing `runs`/`spending` keys to avoid same-second collisions.
+#[test]
+fn run_id_avoids_collision_in_same_second() {
+    let mut room = Room::new();
+    room.job("a", "manual", "");
+    room.job("b", "manual", "");
+    room.passes(LOOK);
+    // Pre-insert the exact next RunId that would be drawn in this UTC second into `spending`.
+    let mut probe = Room::new();
+    probe.job("a", "manual", "");
+    probe.job("b", "manual", "");
+    probe.passes(LOOK);
+    let predicted = probe.runs_now("a").unwrap().run.unwrap();
+    // Suffix must be full 16 hex chars (64 random bits).
+    let suffix = predicted.to_string().rsplit('-').next().unwrap().to_owned();
+    assert_eq!(suffix.len(), 16, "{predicted}");
+
+    room.desk.does(|cx| {
+        let at = cx.now().wall;
+        cx.model[Jobs].spending.insert(predicted.clone(), Spent { at, usd: Some(9.5) });
+    });
+    let actual = room.runs_now("a").unwrap().run.unwrap();
+    assert_ne!(actual, predicted, "must not collide with existing spending key");
+    assert_eq!(room.desk.model()[Jobs].spending.get(&predicted).unwrap().usd, Some(9.5));
+    let second = room.runs_now("b").unwrap().run.unwrap();
+    assert_ne!(second, actual);
+    assert_ne!(second, predicted);
+}
+
+/// Clearing the notes folder drops orphaned `Phase::Waits` rows so `keeps_awake` does not stay true forever.
+#[test]
+fn clearing_notes_folder_drops_orphaned_waiting_runs() {
+    let mut room = Room::new();
+    room.limits(JobSetLimits { at_once: Some(1), ..NO_LIMITS });
+    room.job("a", "0 10 * * *", "");
+    room.job("b", "1 10 * * *", "");
+    room.passes(LOOK);
+    room.is(march(2, 10, 0));
+    room.passes(2 * MINUTE);
+    assert_eq!((room.running(), room.waiting()), (vec!["a".into()], vec!["b".into()]));
+    room.desk.does(|cx| notes_are_in(cx, None));
+    assert!(room.waiting().is_empty());
+    room.ends("a", RunStatus::Ok);
+    let mut awake = true;
+    room.desk.does(|cx| awake = Jobs::keeps_awake(cx.model, cx.now()));
+    assert!(!awake);
 }
 
 #[test]

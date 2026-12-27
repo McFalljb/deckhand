@@ -7,7 +7,7 @@ use deckhand_protocol::{
     caller::{AgentRole, Caller},
     command::{
         Command, CommandArgs,
-        automation::{JobCreate, JobList, JobOfProject, JobOwner, JobPause, JobRun, JobSave, JobSetEnabled, JobSetLimits, JobSetOwner, JobSetPiPath, JobTrash, OwnedByChats, OwnedByNobody},
+        automation::{JobCreate, JobList, JobOfProject, JobOwner, JobPause, JobRun, JobSave, JobSetEnabled, JobSetLimits, JobSetOwner, JobSetPiPath, JobStop, JobTrash, OwnedByChats, OwnedByNobody},
         desk::{ConfirmAccept, ConfirmCancel, Done, ProjectRename, ViewJobForm},
         files::{DocAtPath, DocChange, DocEdit, DocOpen, DocSave, DocTarget},
     },
@@ -18,7 +18,7 @@ use deckhand_protocol::{
     policy::{Act, Control, Decision, Level, PolicyAct, PolicyChange, PolicyControl, Reach},
     text::{FileArg, HostPath, Line, Text, Wall},
     view::{AttentionView, Mark},
-    which::OrAll,
+    which::{OneJob, OrAll},
 };
 
 use jiff::tz::TimeZone;
@@ -33,10 +33,16 @@ use super::{
     desk::{NO_LIMITS, NOTES, Room, answer, id, on, place},
 };
 use crate::{
-    engine::testing::{Ends, Someone, for_agent, is_on, probe::bounds},
+    engine::{
+        testing::{Ends, Someone, for_agent, is_on, probe::bounds},
+        tokens::Token,
+    },
     policy::{Origin, StartedBy, begins, origin},
     views::See,
-    workspace::testing::{files, projects},
+    workspace::{
+        self,
+        testing::{files, projects},
+    },
 };
 
 const LOOK: Duration = Duration::from_secs(11);
@@ -353,12 +359,19 @@ fn limits_are_all_taken_or_none_and_hold_after_a_restart() {
     let limits = |room: &Room| jobs(&See { model: room.desk.model(), who: &Caller::UserHere {}, client: None }).unwrap().limits;
     let first = limits(&room);
     assert_eq!((first.at_once, first.same_call, first.silent_seconds, first.failures), (Some(0), Some(5), Some(600), Some(3)));
+    // Limits alone must survive a power cut without any other command flushing them.
     room.limits(JobSetLimits { day_usd: Some(1.5), same_call: Some(0), silent_seconds: Some(0), failures: Some(0), ..NO_LIMITS });
-    room.asks(JobSetPiPath { path: Some(HostPath::new("/opt/pi").unwrap()) }).unwrap();
-    room.asks(JobPause { which: OrAll::ALL }).unwrap();
     room.desk.restart(Ends::PowerCut);
+    room.window = room.desk.window();
     let now = limits(&room);
     assert_eq!((now.day_usd, now.at_once, now.same_call, now.silent_seconds, now.failures), (Some(1.5), Some(0), Some(2), Some(1), Some(1)));
+    // Pi path and pause each survive a power cut independently too.
+    room.asks(JobSetPiPath { path: Some(HostPath::new("/opt/pi").unwrap()) }).unwrap();
+    room.desk.restart(Ends::PowerCut);
+    room.window = room.desk.window();
+    assert_eq!(room.desk.model()[Jobs].rules.get(&()).unwrap().pi, Some(place("/opt/pi")));
+    room.asks(JobPause { which: OrAll::ALL }).unwrap();
+    room.desk.restart(Ends::PowerCut);
     let rules = room.desk.model()[Jobs].rules.get(&()).unwrap();
     assert_eq!((rules.paused, rules.pi.clone()), (true, Some(place("/opt/pi"))));
 }
@@ -403,4 +416,308 @@ fn a_job_that_paused_itself_wants_attention_and_one_that_somebody_paused_doesnt(
     assert_eq!(rows, [(id("a"), Mark::Error, Wall::at(5))]);
     assert_eq!(room.row("b").paused_why.unwrap().as_str(), "paused by you");
     assert!(files(&room.desk).get(format!("{NOTES}/b.md")).is_some());
+}
+
+/// Authority follows execution `folder` (never `for_project`), checks both old and new targets on edits,
+/// and re-checks freshly scanned notes on `JobRun`.
+#[test]
+fn authority_follows_execution_folder_and_rechecks_on_run_now() {
+    let mut room = Room::new();
+    let [p1, p2] = projects(&mut room.desk, ["/w/p1", "/w/p2"]);
+    let control = PolicyChange::Control(PolicyControl { role: AgentRole::TabAgent, control: Control::Deckhand });
+    let act = PolicyChange::Act(PolicyAct { role: AgentRole::TabAgent, act: Act::WriteLibrary, decision: Decision::Allow });
+    room.desk.does(|cx| is_on(cx, AgentId::here(1), p1, Level::Free, bounds(Some(Reach::SameProject)).into_iter().chain([control, act])));
+    room.window = room.desk.window();
+    let mut agent = room.desk.program(for_agent(1));
+
+    // JobCreate: owner P1 with folder P2 must be refused; owner P2 with folder P1 must be refused; P1/P1 allowed.
+    let wish = |owner: Option<ProjectId>, folder: Option<&str>| JobCreate {
+        name: Some(Line::new("Scoped").unwrap()),
+        schedule: Some(Line::new("manual").unwrap()),
+        prompt: Some(Text::new("Check.").unwrap()),
+        folder: folder.map(|f| FileArg::new(f).unwrap()),
+        owner: owner.map(|project| JobOwner::Project(JobOfProject { project })),
+    };
+    assert_eq!(code(room.asked(&mut agent, wish(Some(p1), Some("/w/p2")))).unwrap_err(), ErrorCode::OutOfReach);
+    assert_eq!(code(room.asked(&mut agent, wish(Some(p2), Some("/w/p1")))).unwrap_err(), ErrorCode::OutOfReach);
+    let created = room.asked(&mut agent, wish(Some(p1), None)).unwrap();
+    room.passes(LOOK);
+
+    // JobSave (new): for_project P1 + folder P2 must be refused.
+    let spoofed = on("spoof", "manual", "for_project: /w/p1\nfolder: /w/p2\n");
+    assert_eq!(code(room.asked(&mut agent, JobSave { job: None, hash: None, text: Text::new(&spoofed).unwrap() })).unwrap_err(), ErrorCode::OutOfReach);
+
+    // JobSave (edit): retargeting an existing P1 job's folder or for_project to P2 must be refused.
+    let p1_text = room.asks(JobList { unread_only: None, job: Some(created.job.clone()) }).unwrap().note.unwrap();
+    let move_folder = p1_text.text.as_str().replace("folder: /w/p1", "folder: /w/p2");
+    assert_eq!(code(room.asked(&mut agent, JobSave { job: Some(created.job.clone()), hash: Some(p1_text.hash), text: Text::new(&move_folder).unwrap() })).unwrap_err(), ErrorCode::OutOfReach);
+    let move_owner = p1_text.text.as_str().replace("for_project: /w/p1", "for_project: /w/p2");
+    assert_eq!(code(room.asked(&mut agent, JobSave { job: Some(created.job.clone()), hash: Some(p1_text.hash), text: Text::new(&move_owner).unwrap() })).unwrap_err(), ErrorCode::OutOfReach);
+
+    // JobSetOwner: retargeting an existing P1 job to P2 must be refused.
+    assert_eq!(code(room.asked(&mut agent, JobSetOwner { job: created.job.clone(), owner: Some(JobOwner::Project(JobOfProject { project: p2 })) })).unwrap_err(), ErrorCode::OutOfReach);
+
+    // Existing job with for_project P1 but execution folder P2: refused for SameProject agent.
+    room.has("outside", on("outside", "manual", "for_project: /w/p1\nfolder: /w/p2\n"));
+    room.passes(LOOK);
+    assert_eq!(code(room.asked(&mut agent, JobRun { job: id("outside") })).unwrap_err(), ErrorCode::OutOfReach);
+    assert_eq!(code(room.asked(&mut agent, JobSetEnabled { job: id("outside"), on: false })).unwrap_err(), ErrorCode::OutOfReach);
+    assert_eq!(code(room.asked(&mut agent, JobPause { which: OrAll::This(OneJob { job: id("outside") }) })).unwrap_err(), ErrorCode::OutOfReach);
+
+    // JobRun fresh-scan re-authorization: cached as /w/p1, moved to /w/p2 on disk before scan.
+    room.has("moves", on("moves", "manual", "folder: /w/p1\n"));
+    room.passes(LOOK);
+    room.has("moves", on("moves", "manual", "folder: /w/p2\n"));
+    assert_eq!(code(room.asked(&mut agent, JobRun { job: id("moves") })).unwrap_err(), ErrorCode::OutOfReach);
+    assert!(room.running().is_empty());
+}
+
+/// Comparing against the replaced disk revision prevents re-enabling an externally disabled powerful note via `doc.save`.
+#[test]
+fn doc_save_compares_against_replaced_disk_revision_not_stale_cache() {
+    let mut room = Room::new();
+    let enabled_text = script("mighty");
+    let disabled_text = off(&enabled_text);
+    room.has("mighty", enabled_text.clone());
+    let [project] = projects(&mut room.desk, [NOTES]);
+    room.desk.does(|cx| is_on(cx, AgentId::here(1), project, Level::Balanced, bounds(Some(Reach::AllLocal))));
+    room.passes(LOOK);
+
+    // External editor disables the note before the next jobs scan.
+    room.has("mighty", disabled_text.clone());
+    let mut agent = room.desk.program(for_agent(1));
+    let target = DocTarget::Path(DocAtPath { path: FileArg::new(format!("{NOTES}/mighty.md")).unwrap() });
+    let doc = room.asked_of_all(&mut agent, DocOpen { target, attach: Some(true), interactive: None }).unwrap();
+    assert_eq!(room.desk.bytes(agent.link, &doc.text), disabled_text.as_bytes());
+    let at = disabled_text.find("enabled: false").unwrap();
+    let change = DocChange { at: Count::from(at as u32), delete: Count::from("enabled: false".len() as u32), insert: "enabled: true".into() };
+    let rev = room.asked_of_all(&mut agent, DocEdit { doc: doc.doc, base_rev: doc.rev, changes: vec![change], group: None }).unwrap().rev;
+    let saved = room.asked_of_all(&mut agent, DocSave { doc: doc.doc, rev, replacing: None });
+    assert_eq!(code(saved.map(|_| ())), Err(ErrorCode::UserOnly));
+    assert_eq!(room.says("mighty").unwrap(), disabled_text);
+}
+
+/// `doc.save` blocks `AgentRole::Job`, confined (`Sandboxed`/`ReadOnly`), and `!shell` agents even on `Level::Free`.
+#[test]
+fn doc_save_blocks_job_confined_and_shell_less_agents() {
+    use deckhand_protocol::{
+        command::files::{DiskHas, OnDisk},
+        id::{SandboxId, SessionId},
+    };
+
+    for case in ["job_role", "no_shell"] {
+        let mut room = Room::new();
+        room.has("it", on("it", "manual", ""));
+        let [project] = projects(&mut room.desk, [NOTES]);
+        room.desk.does(|cx| is_on(cx, AgentId::here(1), project, Level::Free, bounds(Some(Reach::AllLocal))));
+        let (role, shell) = match case {
+            "job_role" => (AgentRole::Job, true),
+            "no_shell" => (AgentRole::TabAgent, false),
+            _ => unreachable!(),
+        };
+        room.desk.does(|cx| {
+            let user = StartedBy::User { role, asked: None };
+            begins(cx, AgentId::here(2), Origin::new(user, Some(project), Confinement::None, shell)).unwrap();
+        });
+        room.passes(LOOK);
+        let token = Token { caller: Caller::Agent { agent: AgentId::here(2), role }, ..for_agent(2) };
+        let mut agent = room.desk.program(token);
+        let target = DocTarget::Path(DocAtPath { path: FileArg::new(format!("{NOTES}/it.md")).unwrap() });
+        let doc = room.asked_of_all(&mut agent, DocOpen { target, attach: Some(true), interactive: None }).unwrap();
+        let text = room.says("it").unwrap();
+        assert_eq!(room.desk.bytes(agent.link, &doc.text), text.as_bytes());
+        let at = text.find("---\n# it").unwrap();
+        let change = DocChange { at: Count::from(at as u32), delete: Count::from(0), insert: "notify: never\n".into() };
+        let rev = room.asked_of_all(&mut agent, DocEdit { doc: doc.doc, base_rev: doc.rev, changes: vec![change], group: None }).unwrap().rev;
+        let saved = room.asked_of_all(&mut agent, DocSave { doc: doc.doc, rev, replacing: None });
+        assert_eq!(code(saved.map(|_| ())), Err(ErrorCode::UserOnly), "{case}");
+        assert_eq!(room.says("it").unwrap(), text, "{case}");
+    }
+
+    // Confined agents (Sandboxed, ReadOnly, and Caller::Sandboxed) are also blocked directly by InNotes::may_say
+    // even if a document is in OwnSession on Level::Free.
+    let mut room = Room::new();
+    let text = on("it", "manual", "");
+    room.has("it", text.clone());
+    let [project] = projects(&mut room.desk, [NOTES]);
+    room.desk.does(|cx| is_on(cx, AgentId::here(1), project, Level::Free, bounds(Some(Reach::AllLocal))));
+    room.desk.does(|cx| {
+        let user = StartedBy::User { role: AgentRole::TabAgent, asked: None };
+        begins(cx, AgentId::here(2), Origin::new(user.clone(), Some(project), Confinement::Sandboxed, true)).unwrap();
+        begins(cx, AgentId::here(3), Origin::new(user, Some(project), Confinement::ReadOnly, true)).unwrap();
+    });
+    room.passes(LOOK);
+    let file = place(&format!("{NOTES}/it.md"));
+    let replacing = OnDisk::File(DiskHas { hash: hash_of(&text) });
+    let proposed = text.replace("Say so.", "Say else.");
+    for caller in [
+        Caller::Agent { agent: AgentId::here(2), role: AgentRole::TabAgent },
+        Caller::Agent { agent: AgentId::here(3), role: AgentRole::TabAgent },
+        Caller::Sandboxed { sandbox: SandboxId::new(1u64), session: SessionId::here(1) },
+    ] {
+        let err = super::super::command::may_write_note(room.desk.model(), &caller, &file, &replacing, proposed.as_bytes()).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::UserOnly, "{caller:?}");
+    }
+}
+
+/// `JobTrash` refuses if the note path was replaced by a symlink pointing elsewhere, even with identical bytes.
+#[test]
+fn job_trash_refuses_replacement_symlink() {
+    let mut room = Room::new();
+    let text = on("it", "manual", "");
+    room.has("it", text.clone());
+    room.passes(LOOK);
+    files(&room.desk).put("/w/outside.md", text);
+    files(&room.desk).delete(format!("{NOTES}/it.md"));
+    files(&room.desk).link(format!("{NOTES}/it.md"), "/w/outside.md");
+    assert_eq!(agrees(&mut room, JobTrash { job: id("it") }), Err(ErrorCode::Stale));
+    assert!(files(&room.desk).get("/w/outside.md").is_some(), "outside target must not be trashed");
+}
+
+/// `Saved::NotKept` (sync failure) is refused honestly instead of acknowledged as durable success.
+#[test]
+fn note_save_refuses_when_drive_cannot_keep_it() {
+    let mut room = Room::new();
+    room.job("it", "manual", "");
+    room.passes(LOOK);
+    let shown = room.asks(JobList { unread_only: None, job: Some(id("it")) }).unwrap().note.unwrap();
+    // Mode 0o300 allows writing/searching the folder, but forbids reading it for directory fsync -> Saved::NotKept.
+    files(&room.desk).mode(NOTES, 0o300);
+    let new = shown.text.as_str().replace("Say so.", "Say this.");
+    let res = room.asks(JobSave { job: Some(id("it")), hash: Some(shown.hash), text: Text::new(&new).unwrap() });
+    files(&room.desk).mode(NOTES, 0o755);
+    assert_eq!(code(res).unwrap_err(), ErrorCode::NoAccess);
+}
+
+/// Both `docs::News::Saved` and `workspace::News::OnDisk` invalidate an already-in-flight scan.
+#[test]
+fn docs_save_and_disk_news_invalidate_in_flight_scan() {
+    let mut room = Room::new();
+    room.job("it", "manual", "");
+    let [project] = projects(&mut room.desk, [NOTES]);
+    room.desk.does(|cx| is_on(cx, AgentId::here(1), project, Level::Balanced, bounds(Some(Reach::AllLocal))));
+    room.passes(LOOK);
+
+    let old_notes = |room: &Room| room.desk.model()[Jobs].notes.iter().map(|(file, seen)| (file.clone(), seen.clone())).collect();
+    let folder = place(NOTES);
+
+    // 1. Docs save invalidates an in-flight scan started earlier.
+    let stale_notes = old_notes(&room);
+    let mut began = None;
+    room.desk.does(|cx| began = Some(cx.unit()));
+    let mut agent = room.desk.program(for_agent(1));
+    let target = DocTarget::Path(DocAtPath { path: FileArg::new(format!("{NOTES}/it.md")).unwrap() });
+    let doc = room.asked_of_all(&mut agent, DocOpen { target, attach: Some(true), interactive: None }).unwrap();
+    let text = room.says("it").unwrap();
+    assert_eq!(room.desk.bytes(agent.link, &doc.text), text.as_bytes());
+    let at = text.find("enabled: true").unwrap();
+    let change = DocChange { at: Count::from(at as u32), delete: Count::from("enabled: true".len() as u32), insert: "enabled: false".into() };
+    let rev = room.asked_of_all(&mut agent, DocEdit { doc: doc.doc, base_rev: doc.rev, changes: vec![change], group: None }).unwrap().rev;
+    room.asked_of_all(&mut agent, DocSave { doc: doc.doc, rev, replacing: None }).unwrap();
+    let saw = Saw { real: Some(folder.clone()), folder: folder.clone(), zone: Some(TimeZone::UTC), notes: stale_notes };
+    room.desk.does(|cx| assert!(!takes_in(cx, began.unwrap(), saw)));
+
+    // 2. Filesystem watch news (`workspace::News::OnDisk`) invalidates an in-flight scan started earlier.
+    let stale_notes = old_notes(&room);
+    let mut began = None;
+    room.desk.does(|cx| began = Some(cx.unit()));
+    room.desk.does(|cx| cx.tell(workspace::News::OnDisk([place(NOTES)].into())));
+    let saw = Saw { real: Some(folder.clone()), folder, zone: Some(TimeZone::UTC), notes: stale_notes };
+    room.desk.does(|cx| assert!(!takes_in(cx, began.unwrap(), saw)));
+}
+
+/// `JobRun` waits passively while a write is active instead of spinning `Look` jobs, and caps repeated stale scans cleanly.
+#[test]
+fn run_now_waits_for_active_write_without_spinning_looks() {
+    let mut room = Room::new();
+    room.job("it", "manual", "");
+    room.passes(LOOK);
+    let shown = room.asks(JobList { unread_only: None, job: Some(id("it")) }).unwrap().note.unwrap();
+    let updated = shown.text.as_str().replace("Say so.", "Say updated.");
+
+    // Start a write and hold its worker job pending.
+    let mut w1 = room.window.clone();
+    room.desk.asks(&mut w1, JobSave { job: Some(id("it")), hash: Some(shown.hash), text: Text::new(&updated).unwrap() });
+    assert!(room.desk.is_at_work("note "));
+
+    // Send JobRun while the write is active: it must NOT submit any Look job yet.
+    let mut w2 = room.desk.window();
+    room.desk.asks(&mut w2, JobRun { job: id("it") });
+    assert!(!room.desk.is_at_work("Look {"), "JobRun must wait for active write instead of submitting Look");
+
+    // Finish the write; JobRun now runs a single Look and admits the updated revision.
+    room.desk.works("note ");
+    assert!(room.desk.is_at_work("Look {"));
+    room.desk.works("Look {");
+    let reply = answer::<JobRun>(room.desk.hears(&mut w2)).expect("JobRun answered").unwrap();
+    assert!(reply.run.is_some());
+    assert_eq!(room.runs()[0].1.note, hash_of(&updated));
+
+    // Bounded retry cap: if scans are repeatedly invalidated, JobRun stops with Busy instead of looping forever.
+    room.ends("it", deckhand_protocol::command::automation::RunStatus::Ok);
+    let mut w3 = room.desk.window();
+    room.desk.asks(&mut w3, JobRun { job: id("it") });
+    let mut looks = 0;
+    while room.desk.is_at_work("Look {") {
+        // Invalidate the in-flight scan right before it completes.
+        room.desk.does(|cx| cx.tell(workspace::News::OnDisk([place(NOTES)].into())));
+        room.desk.works("Look {");
+        looks += 1;
+        assert!(looks <= 6, "too many Look retries: {looks}");
+    }
+    let reply = answer::<JobRun>(room.desk.hears(&mut w3)).expect("JobRun finished");
+    assert_eq!(code(reply).unwrap_err(), ErrorCode::Busy);
+    assert_eq!(looks, 4);
+}
+
+/// Remote/browser callers must not see raw host paths in `schedule`, `schedule_words`, `owner_name`, or `JobNote.model`.
+#[test]
+fn remote_view_redacts_host_paths_in_all_text_fields() {
+    let mut room = Room::new();
+    let [project] = projects(&mut room.desk, ["/w/site"]);
+    room.window = room.desk.window();
+    room.asks(ProjectRename { project, name: Line::new("Project /Users/alice/secret-proj").unwrap() }).unwrap();
+    room.has("broken-sched", "---\nid: broken-sched\nenabled: true\nschedule: /Users/alice/secret-sched\nfolder: /w/site\n---\n## Prompt\nhi\n");
+    room.has("with-model", on("with-model", "manual", "folder: /w/site\nmodel: ~/secret-tilde/model\n"));
+    room.passes(LOOK);
+    let mut browser = room.desk.browser();
+    let remote = room.asked(&mut browser, JobList { unread_only: None, job: None }).unwrap();
+    let broken_row = remote.jobs.iter().find(|r| r.job == id("broken-sched")).unwrap();
+    let model_row = remote.jobs.iter().find(|r| r.job == id("with-model")).unwrap();
+    for field in [
+        broken_row.schedule.as_str(),
+        broken_row.schedule_words.as_str(),
+        broken_row.owner_name.as_ref().unwrap().as_str(),
+        model_row.owner_name.as_ref().unwrap().as_str(),
+        model_row.note.as_ref().unwrap().model.as_ref().unwrap().as_str(),
+    ] {
+        assert!(!field.contains("/Users/alice") && !field.contains("~/secret-tilde"), "leaked host path in {field:?}");
+    }
+}
+
+/// `JobStop { which: OneJob }` still stops a running job after its note file was deleted or became nameless.
+#[test]
+fn job_stop_stops_running_job_even_after_note_is_deleted_or_broken() {
+    for kind in ["deleted", "nameless"] {
+        let mut room = Room::new();
+        room.job("it", "manual", "");
+        room.passes(LOOK);
+        let run = room.runs_now("it").unwrap().run.unwrap();
+        // Mark the run as having an active child so it stays running after the note disappears.
+        room.desk.does(|cx| {
+            let child = Some(cx.new_child());
+            let run = cx.model[Jobs].runs.change(&run).unwrap();
+            (run.child, run.owes) = (child, std::collections::BTreeSet::new());
+        });
+        match kind {
+            "deleted" => files(&room.desk).delete(format!("{NOTES}/it.md")),
+            "nameless" => room.has("it", "---\nenabled: true\nschedule: manual\n---\n## Prompt\nx\n"),
+            _ => unreachable!(),
+        }
+        room.passes(LOOK);
+        assert!(seen(room.desk.model(), &id("it")).is_none(), "{kind}");
+        let stopped = room.asks(JobStop { which: OrAll::This(OneJob { job: id("it") }) }).unwrap();
+        assert_eq!(stopped.count.get(), 1, "{kind}");
+        assert_eq!(room.desk.model()[Jobs].runs.get(&run).unwrap().stop, Some(deckhand_protocol::command::automation::RunStatus::Stopped), "{kind}");
+    }
 }

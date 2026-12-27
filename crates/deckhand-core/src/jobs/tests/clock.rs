@@ -75,6 +75,7 @@ fn a_minute_that_clocks_leave_out_is_left_out_and_one_that_comes_twice_runs_once
 
 /// Every minute of the year, as clocks show it: due is each that fits, the first time that it is shown.
 #[test]
+#[ignore = "the same for long: five zone-years minute by minute"]
 fn a_year_in_five_zones_minute_by_minute() {
     for (name, text) in ZONES.into_iter().zip(["30 2 * * *", "15 1,2 * * 0", "*/45 1-2 * * *", "1 0 1 * 1", "0 */6 * * 1-5"]) {
         let (zone, schedule) = (zone(name), schedule(text));
@@ -98,6 +99,47 @@ fn a_year_in_five_zones_minute_by_minute() {
         let found: Vec<_> = std::iter::successors(schedule.next(&zone, Wall::at(begins), None), |last| schedule.next(&zone, *last, None)).take_while(|at| *at <= until).collect();
         assert_eq!(found, expected, "{text} in {name}");
         assert!(found.iter().all(|at| schedule.has(&zone, *at)) && !schedule.has(&zone, Wall::at(until.ms() + 60_000)));
+    }
+}
+
+/// Fast default-tier oracle over DST spring-forward / fall-back windows (including Lord Howe's 30m shift), leap years, and year boundaries.
+#[test]
+fn dst_transitions_leap_year_and_year_boundaries_in_five_zones() {
+    let windows = [
+        (ZONES[0], "30 2 * * *", datetime(2026, 3, 28, 0, 0, 0, 0), 72 * 60),
+        (ZONES[0], "30 2 * * *", datetime(2026, 10, 24, 0, 0, 0, 0), 72 * 60),
+        (ZONES[1], "15 1,2 * * *", datetime(2026, 3, 7, 0, 0, 0, 0), 72 * 60),
+        (ZONES[1], "15 1,2 * * *", datetime(2026, 10, 31, 0, 0, 0, 0), 72 * 60),
+        (ZONES[2], "*/30 1-2 * * *", datetime(2026, 4, 4, 0, 0, 0, 0), 72 * 60),
+        (ZONES[2], "*/30 1-2 * * *", datetime(2026, 10, 3, 0, 0, 0, 0), 72 * 60),
+        (ZONES[3], "0 0-3 * * *", datetime(2026, 3, 7, 0, 0, 0, 0), 72 * 60),
+        (ZONES[3], "0 0-3 * * *", datetime(2026, 10, 31, 0, 0, 0, 0), 72 * 60),
+        (ZONES[4], "0 0 29 2 *", datetime(2028, 2, 28, 0, 0, 0, 0), 72 * 60),
+        (ZONES[0], "0 0 1 1 *", datetime(2026, 12, 31, 0, 0, 0, 0), 72 * 60),
+    ];
+    let has = |set: u64, value: i8| set >> value & 1 == 1;
+    for (name, text, start, minutes) in windows {
+        let (zone, schedule) = (zone(name), schedule(text));
+        let Schedule::Cron(cron) = &schedule else { unreachable!() };
+        let begins = at(&zone, start).ms();
+        let (mut shown, mut expected) = (BTreeSet::new(), vec![]);
+        for minute in 1..=minutes {
+            let now = Wall::at(begins + minute * 60_000);
+            let shows = local(&zone, now);
+            if !has(cron.minutes, shows.minute()) || !has(cron.hours, shows.hour()) {
+                continue;
+            }
+            let (day, weekday) = (has(cron.days, shows.day()), has(cron.weekdays, shows.date().weekday().to_sunday_zero_offset()));
+            let fits = if cron.any_day || cron.any_weekday { day && weekday } else { day || weekday };
+            if fits && has(cron.months, shows.month()) && shown.insert(shows) {
+                expected.push(now);
+            }
+        }
+        assert!(!expected.is_empty(), "{text} in {name} from {start}");
+        let until = *expected.last().unwrap();
+        let found: Vec<_> = std::iter::successors(schedule.next(&zone, Wall::at(begins), None), |last| schedule.next(&zone, *last, None)).take_while(|at| *at <= until).collect();
+        assert_eq!(found, expected, "{text} in {name} from {start}");
+        assert!(found.iter().all(|at| schedule.has(&zone, *at)));
     }
 }
 

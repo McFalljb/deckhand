@@ -1,16 +1,20 @@
 //! The commands about jobs. **Consent is to bytes:** what a command gives a job is judged by its note as it was read last and by what that
 //! would say then, the question names both, and it is written over nothing but the first (D19).
 
-use std::sync::Arc;
+use std::time::Duration;
 
+use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
-    authority::{Is, Target},
-    caller::Caller,
+    agent::Confinement,
+    authority::{Is, Target, Verdict, decide},
+    caller::{AgentRole, Caller},
     command::{
+        CommandName,
         automation::{
             JobCreate, JobList, JobListReply, JobOwner, JobPause, JobReply, JobResume, JobRun, JobSave, JobSetEnabled, JobSetLimits, JobSetOwner, JobSetPiPath, JobStop, JobTrash, RunStatus,
         },
         desk::{CountReply, Done, ViewJobForm},
+        files::{DiskHas, OnDisk},
     },
     error::{ErrorCode, Refusal},
     id::{JobId, ProjectId},
@@ -33,23 +37,27 @@ use super::{
 };
 use crate::{
     docs,
-    engine::{Cx, Handle, Outcome, Step, UnitNo, Warning, on},
+    engine::{Cx, Handle, Outcome, Step, UnitNo, Warning, on, tokens::Given},
     model::{Model, place::Place},
     policy, workspace,
 };
 
 // ---- what a command is about
 
-/// How far from the caller a job of this owner is.
-fn at(cx: &Cx<'_>, owner: Option<JobOwner>) -> Reach {
+/// How far from the caller a project owner is.
+fn at_owner(cx: &Cx<'_>, owner: Option<JobOwner>) -> Reach {
     let own: Option<ProjectId> = if let Caller::Agent { agent, .. } = cx.caller { policy::origin(cx.model, agent).and_then(|origin| origin.project) } else { None };
     let theirs = if let Some(JobOwner::Project(it)) = owner { Some(it.project) } else { None };
     policy::between(cx.model, own, theirs)
 }
+/// How far from the caller the folder where a job runs is. Never `for_project`.
+fn at_folder(cx: &Cx<'_>, folder: &str) -> Reach {
+    at_owner(cx, view::places(cx.model).of_folder(folder))
+}
 /// Of one that is gone by its own doing, nobody asks any more.
 fn about(cx: &Cx<'_>, job: &JobId, is: impl FnOnce(&Seen) -> Is, gone: Is) -> Result<Target, Refusal> {
     match named(cx.model, job) {
-        Ok((_, seen)) => Ok(Target::new(at(cx, view::places(cx.model).whose(&seen.note.for_project, &seen.note.folder).owner), is(seen))),
+        Ok((_, seen)) => Ok(Target::new(at_folder(cx, &seen.note.folder), is(seen))),
         Err(_) if cx.has_begun() => Ok(Target::new(Reach::OwnSession, gone)),
         Err(why) => Err(why),
     }
@@ -141,12 +149,22 @@ fn changes(cx: &mut Cx<'_>, job: &JobId, new: impl FnOnce(&Seen) -> Result<Strin
 
 impl Handle<Jobs> for JobSave {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        let Some(job) = &self.job else {
-            let note = Note::read(self.text.as_str(), "");
-            let owner = view::places(cx.model).whose(&note.for_project, &note.folder).owner;
-            return Ok(Target::new(at(cx, owner), Is::JobText { beyond_author: judge(None, self.text.as_str()).beyond_author }));
+        let places = view::places(cx.model);
+        let note = Note::read(self.text.as_str(), "");
+        let folder_reach = at_owner(cx, places.of_folder(&note.folder));
+        let owner_reach = |for_project: &str| {
+            if for_project.trim().is_empty() { folder_reach } else { folder_reach.max(at_owner(cx, places.whose(for_project, &note.folder).owner)) }
         };
-        about_text(cx, job, |_| Some(self.text.as_str().into()))
+        let Some(job) = &self.job else {
+            return Ok(Target::new(owner_reach(&note.for_project), Is::JobText { beyond_author: judge(None, self.text.as_str()).beyond_author }));
+        };
+        let mut target = about_text(cx, job, |_| Some(self.text.as_str().into()))?;
+        let new_reach = match named(cx.model, job) {
+            Ok((_, seen)) if note.for_project == seen.note.for_project => folder_reach,
+            _ => owner_reach(&note.for_project),
+        };
+        target.at = target.at.max(new_reach);
+        Ok(target)
     }
     fn asks(&self, _: &Cx<'_>) -> String {
         let new = version(hash_of(self.text.as_str()));
@@ -191,7 +209,11 @@ impl Handle<Jobs> for JobCreate {
         // (whatever id it gets)
         let text = create(&of_here(cx, self)?, &places, &JobId::named("new").expect("a name"), today(cx), &Secrets::default())?;
         let note = Note::read(&text, "");
-        Ok(Target::new(at(cx, places.whose(&note.for_project, &note.folder).owner), Is::JobText { beyond_author: judge(None, &text).beyond_author }))
+        let mut reach = at_owner(cx, places.of_folder(&note.folder));
+        if let Some(owner) = &self.owner {
+            reach = reach.max(at_owner(cx, Some(owner.clone())));
+        }
+        Ok(Target::new(reach, Is::JobText { beyond_author: judge(None, &text).beyond_author }))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<JobReply> {
         folder(cx)?;
@@ -224,7 +246,11 @@ impl Handle<Jobs> for JobSetEnabled {
 }
 impl Handle<Jobs> for JobSetOwner {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        about_text(cx, &self.job, |seen| view::places(cx.model).set_owner(&seen.text, self.owner.as_ref())?.ok())
+        let mut target = about_text(cx, &self.job, |seen| view::places(cx.model).set_owner(&seen.text, self.owner.as_ref())?.ok())?;
+        if let Some(owner) = &self.owner {
+            target.at = target.at.max(at_owner(cx, Some(owner.clone())));
+        }
+        Ok(target)
     }
     fn asks(&self, cx: &Cx<'_>) -> String {
         format!("Give the job {} another owner in the list of jobs, as its note is now: text {}.", self.job, note_of(cx, &self.job))
@@ -252,6 +278,9 @@ impl Handle<Jobs> for JobTrash {
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let (file, seen) = named(cx.model, &self.job)?;
+        if cx.model[Jobs].runs.has_unread() {
+            return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand wrote a run record, so this one can't tell whether the job is running."));
+        }
         if current(cx.model, &self.job).is_some() {
             return Err(Refusal::new(ErrorCode::NotNow, "This job is running: stop it first."));
         }
@@ -262,15 +291,41 @@ impl Handle<Jobs> for JobTrash {
 
 // ---- running, and not
 
+const RUN_LOOK_WAIT: Duration = Duration::from_secs(30);
+const RUN_LOOK_TRIES_MAX: u8 = 4;
+
+#[derive(Debug, Clone, PartialEq)]
+struct WaitsWrite {
+    job: JobId,
+    was: Target,
+    tries: u8,
+    until: Moment,
+}
 #[derive(Debug, Clone, PartialEq)]
 struct RunsNow {
     job: JobId,
+    was: Target,
     began: UnitNo,
+    tries: u8,
+    until: Moment,
 }
-fn looks_first(cx: &mut Cx<'_>, job: JobId) -> Outcome<JobReply> {
+pub(super) fn write_ended(cx: &mut Cx<'_>) {
+    cx.end(&(), |_: &WaitsWrite| true);
+}
+fn busy_writing() -> Refusal {
+    Refusal::new(ErrorCode::Busy, "A job's note is still being written. Try again in a moment.")
+}
+fn looks_or_waits(cx: &mut Cx<'_>, job: JobId, was: Target, tries: u8, until: Moment) -> Outcome<JobReply> {
+    if look::is_writing(cx) {
+        let remaining = until.since(cx.now().mono);
+        if remaining.is_zero() {
+            return Err(busy_writing());
+        }
+        return cx.wait(on::word(remaining), WaitsWrite { job, was, tries, until });
+    }
     let look = look::look(cx.model).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no job {job}.")))?;
     let began = cx.unit();
-    cx.wait(on::work(look), RunsNow { job, began })
+    cx.wait(on::work(look), RunsNow { job, was, began, tries, until })
 }
 impl Handle<Jobs> for JobRun {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
@@ -278,7 +333,20 @@ impl Handle<Jobs> for JobRun {
     }
     /// What its note says now, and not what it said when somebody looked last.
     fn run(self, cx: &mut Cx<'_>) -> Outcome<JobReply> {
-        looks_first(cx, self.job)
+        let was = about_job(cx, &self.job)?;
+        let until = cx.now().mono.after(RUN_LOOK_WAIT);
+        looks_or_waits(cx, self.job, was, 0, until)
+    }
+}
+impl Step for WaitsWrite {
+    type Came = ();
+    type Reply = JobReply;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<JobReply> {
+        match came {
+            Ok(()) => looks_or_waits(cx, self.job, self.was, self.tries, self.until),
+            Err(why) if why.code() == ErrorCode::Timeout => Err(busy_writing()),
+            Err(why) => Err(why),
+        }
     }
 }
 impl Step for RunsNow {
@@ -286,9 +354,25 @@ impl Step for RunsNow {
     type Reply = JobReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<look::Saw, Refusal>) -> Outcome<JobReply> {
         if !look::takes_in(cx, self.began, came?) {
-            return looks_first(cx, self.job);
+            if look::is_writing(cx) {
+                return looks_or_waits(cx, self.job, self.was, self.tries, self.until);
+            }
+            if self.tries + 1 >= RUN_LOOK_TRIES_MAX || self.until.since(cx.now().mono).is_zero() {
+                return Err(busy_writing());
+            }
+            return looks_or_waits(cx, self.job, self.was, self.tries + 1, self.until);
         }
         admit::settle(cx);
+        let (_, seen) = named(cx.model, &self.job)?;
+        let now = Target::new(at_folder(cx, &seen.note.folder), Is::Job);
+        match decide(cx.caller.asker(&Given(cx.model)), CommandName::JobRun, &now) {
+            Verdict::Allow | Verdict::Granted => {}
+            Verdict::Refuse(why) => return Err(why),
+            Verdict::Ask if now == self.was => {}
+            Verdict::Ask => {
+                return Err(Refusal::new(ErrorCode::Stale, "Meanwhile the job's note changed, so it isn't what was agreed to any more."));
+            }
+        }
         let run = admit::by_hand(cx, &self.job)?;
         let path = cx.see().host(named(cx.model, &self.job)?.0);
         Ok(JobReply { job: self.job, path, run: Some(run) }.into())
@@ -296,7 +380,15 @@ impl Step for RunsNow {
 }
 impl Handle<Jobs> for JobStop {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        about_all(cx, &self.which)
+        match &self.which {
+            OrAll::This(one) => match named(cx.model, &one.job) {
+                Ok((_, seen)) => Ok(Target::new(at_folder(cx, &seen.note.folder), Is::Job)),
+                Err(_) if current(cx.model, &one.job).is_some() => Ok(Target::new(Reach::AllLocal, Is::Job)),
+                Err(_) if cx.has_begun() => Ok(Target::new(Reach::OwnSession, Is::Job)),
+                Err(why) => Err(why),
+            },
+            OrAll::All(_) => Ok(Target::new(Reach::AllLocal, Is::Job)),
+        }
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<CountReply> {
         let one = if let OrAll::This(one) = &self.which { Some(&one.job) } else { None };
@@ -318,6 +410,7 @@ fn rules(cx: &mut Cx<'_>, change: impl FnOnce(&mut Rules)) -> Result<(), Refusal
     let mut now = was.clone();
     change(&mut now);
     if now != was {
+        cx.lasts();
         cx.model[Jobs].rules.insert((), now);
         look::soon(cx);
     }
@@ -339,7 +432,13 @@ impl Handle<Jobs> for JobPause {
             _ => "paused by a script",
         };
         named(cx.model, &one.job)?;
-        let mut job = cx.model[Jobs].jobs.get(&one.job).cloned().unwrap_or_default();
+        let mut job = cx.model[Jobs]
+            .jobs
+            .find(&one.job)
+            .transpose()
+            .map_err(|_| Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand wrote what is known of this job, so this one can't change it."))?
+            .cloned()
+            .unwrap_or_default();
         job.paused.get_or_insert(Pause { why: Line::cleaned(why), by_itself: false });
         cx.model[Jobs].jobs.insert(one.job, job);
         look::soon(cx);
@@ -357,7 +456,11 @@ impl Handle<Jobs> for JobResume {
         };
         named(cx.model, &one.job)?;
         let jobs = &mut cx.model[Jobs];
-        if jobs.jobs.get(&one.job).is_none_or(|job| job.paused.is_none()) {
+        let Some(found) = jobs.jobs.find(&one.job) else {
+            return Ok(Done {}.into());
+        };
+        let job = found.map_err(|_| Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand wrote what is known of this job, so this one can't resume it."))?;
+        if job.paused.is_none() {
             return Ok(Done {}.into());
         }
         // (its next time is from now on: what it missed isn't caught up)
@@ -418,35 +521,60 @@ impl Handle<Jobs> for ViewJobForm {
 /// yes, and only a command about jobs can ask for that.
 pub struct InNotes;
 impl docs::Rules for InNotes {
-    fn may_say(&self, cx: &Cx<'_>, file: &Place, text: &[u8]) -> Result<(), Refusal> {
-        let Some(folder) = cx.model[Jobs].folder.get(&()) else { return Ok(()) };
-        let is_in = |folder: &Place| folder.way_to(file).is_some_and(|name| !name.contains('/') && look::is_note(name));
-        let is_free = |agent| policy::rights_of(cx.model, agent).is_some_and(|rights| rights.level() == Level::Free);
-        let asks = match cx.caller {
-            Caller::Agent { agent, .. } => !is_free(agent),
-            who => !who.is_user() && !matches!(who, Caller::Core {}),
-        };
-        if !asks || ![Some(&folder.named), folder.real.as_ref()].into_iter().flatten().any(is_in) {
-            return Ok(());
-        }
-        let old = cx.model[Jobs].notes.get(file).map(|seen| Arc::clone(&seen.text));
-        // (what isn't text is no note, and what can't be read could do the most)
-        let judged = judge(old.as_deref(), &String::from_utf8_lossy(text));
-        if !judged.beyond_author {
-            return Ok(());
-        }
-        Err(Refusal::new(
-            ErrorCode::UserOnly,
-            "This job has a script, `script_env` or `access: full`, so its note isn't saved like any file. Use job.save, job.set_enabled or job.set_owner: the user is asked then.",
-        ))
+    fn may_say(&self, cx: &Cx<'_>, file: &Place, replacing: &OnDisk, text: &[u8]) -> Result<(), Refusal> {
+        may_write_note(cx.model, cx.caller, file, replacing, text)
     }
+}
+pub(super) fn may_write_note(model: &Model, caller: &Caller, file: &Place, replacing: &OnDisk, text: &[u8]) -> Result<(), Refusal> {
+    let Some(folder) = model[Jobs].folder.get(&()) else { return Ok(()) };
+    let is_in = |folder: &Place| folder.way_to(file).is_some_and(|name| !name.contains('/') && look::is_note(name));
+    if ![Some(&folder.named), folder.real.as_ref()].into_iter().flatten().any(is_in) {
+        return Ok(());
+    }
+    let asks = match caller {
+        who if who.is_user() || matches!(who, Caller::Core {}) => false,
+        Caller::Sandboxed { .. } => {
+            return Err(Refusal::new(ErrorCode::UserOnly, "This agent is confined, and this would get past that."));
+        }
+        Caller::Agent { agent, role } => {
+            if *role == AgentRole::Job {
+                return Err(Refusal::new(ErrorCode::UserOnly, "A job can't create, change, start or stop jobs."));
+            }
+            let Some(rights) = policy::rights_of(model, agent) else {
+                return Err(Refusal::new(ErrorCode::GivenLess, "Whoever started this agent, or its own machine, gave it fewer rights than this takes."));
+            };
+            if rights.role == AgentRole::Job {
+                return Err(Refusal::new(ErrorCode::UserOnly, "A job can't create, change, start or stop jobs."));
+            }
+            if rights.bounds.confinement != Confinement::None || !rights.bounds.shell {
+                return Err(Refusal::new(ErrorCode::UserOnly, "This agent is confined, and this would get past that."));
+            }
+            rights.level() != Level::Free
+        }
+        _ => true,
+    };
+    if !asks {
+        return Ok(());
+    }
+    let old = model[Jobs].notes.get(file).filter(|seen| matches!(replacing, OnDisk::File(DiskHas { hash }) if *hash == seen.hash())).map(|seen| &*seen.text);
+    // (what isn't text is no note, and what can't be read could do the most)
+    let judged = judge(old, &String::from_utf8_lossy(text));
+    if !judged.beyond_author {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        ErrorCode::UserOnly,
+        "This job has a script, `script_env` or `access: full`, so its note isn't saved like any file. Use job.save, job.set_enabled or job.set_owner: the user is asked then.",
+    ))
 }
 /// Whether something in this news can have changed a note.
 pub(super) fn heard(cx: &mut Cx<'_>, news: &crate::model::News) {
     let is_saved = news.of::<docs::News>().is_some();
-    let folder = cx.model[Jobs].folder.get(&()).and_then(|folder| folder.real.clone());
-    let is_near = matches!(news.of(), Some(workspace::News::OnDisk(places)) if folder.is_some_and(|folder| places.contains(&folder)));
+    let is_near = match (news.of(), cx.model[Jobs].folder.get(&())) {
+        (Some(workspace::News::OnDisk(places)), Some(folder)) => places.contains(&folder.named) || folder.real.as_ref().is_some_and(|real| places.contains(real)),
+        _ => false,
+    };
     if is_saved || is_near {
-        look::soon(cx);
+        look::changed_outside(cx);
     }
 }

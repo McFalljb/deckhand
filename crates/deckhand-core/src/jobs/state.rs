@@ -316,6 +316,10 @@ pub fn runs<'a>(model: &'a Model, job: &'a JobId) -> impl Iterator<Item = (&'a R
 pub fn current<'a>(model: &'a Model, job: &'a JobId) -> Option<(&'a RunId, &'a Run)> {
     runs(model, job).find(|(_, run)| run.runs())
 }
+/// Whether a job is running, or an unreadable run row from a newer Deckhand might belong to it.
+pub fn may_be_running(model: &Model, job: &JobId) -> bool {
+    model[Jobs].runs.has_unread() || current(model, job).is_some()
+}
 pub fn waiting<'a>(model: &'a Model, job: &'a JobId) -> Option<(&'a RunId, &'a Run)> {
     runs(model, job).find(|(_, run)| run.waits())
 }
@@ -325,7 +329,7 @@ pub fn rules(model: &Model) -> Option<Rules> {
     if rules.has_unread() { None } else { Some(rules.get(&()).cloned().unwrap_or_default()) }
 }
 pub fn has_place(model: &Model, limits: &Limits) -> bool {
-    limits.at_once == 0 || model[Jobs].runs.iter().filter(|(_, run)| run.runs()).count() < limits.at_once as usize
+    !model[Jobs].runs.has_unread() && (limits.at_once == 0 || model[Jobs].runs.iter().filter(|(_, run)| run.runs()).count() < limits.at_once as usize)
 }
 /// Whether all jobs together have spent what they may, or nobody can tell. Without a limit nobody asks.
 pub fn limit(model: &Model, limits: &Limits, zone: &TimeZone, now: Wall) -> Option<Skip> {
@@ -352,7 +356,7 @@ pub fn check(model: &Model) {
                 let next = jobs.jobs.get(&run.job).and_then(|job| job.next.as_ref()).map(|next| next.at);
                 assert!(run.due.is_some() && run.due == next, "{id} waits for a time that its job doesn't have: {run:?}, {next:?}");
             }
-            Phase::Runs { .. } => assert!(jobs.spending.get(id).is_some(), "nobody counts what {id} costs"),
+            Phase::Runs { .. } => assert!(jobs.spending.find(id).is_some(), "nobody counts what {id} costs"),
         }
         assert!(at_work.insert((&run.job, run.waits())), "{} has two runs at once", run.job);
     }

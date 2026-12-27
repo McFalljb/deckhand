@@ -54,6 +54,7 @@ pub fn notes_are_in(cx: &mut Cx<'_>, place: Option<Place>) {
         return;
     }
     jobs.notes.remove_each(|_, _| true);
+    jobs.runs.remove_each(|_, run| run.waits());
     jobs.folder.remove(&());
     if let Some(named) = place {
         let folder = Folder { named, real: None, zone: None, since: (now.mono, now.wall), is_looking: false, next: now.mono, not_before: now.mono, written: cx.unit(), limit: None };
@@ -66,6 +67,14 @@ pub(super) fn soon(cx: &mut Cx<'_>) {
     if let Some(folder) = cx.model[Jobs].folder.change(&()) {
         (folder.next, folder.not_before) = (now, now);
     }
+}
+/// Something outside our own writers changed a note, so any look already in flight is stale.
+pub(super) fn changed_outside(cx: &mut Cx<'_>) {
+    let unit = cx.unit();
+    if let Some(folder) = cx.model[Jobs].folder.change(&()) {
+        folder.written = unit;
+    }
+    soon(cx);
 }
 pub(super) fn begins(cx: &mut Cx<'_>) {
     let Some(work) = look(cx.model) else { return };
@@ -225,11 +234,17 @@ impl Work for Change {
             Self::Text { file, is, text } => saves(files, file, is, &text),
             Self::New { folder, name, text } => makes(files, &folder, &name, &text),
             Self::Trash { file, is } => {
+                let found = files.at(&file, Last::Itself)?;
+                let Some(thing) = found.is.filter(|thing| found.real == file && thing.kind == Kind::File) else {
+                    return Err(is_another());
+                };
                 let read = files.read(&file, NOTE_BYTES_MAX, Over::Refuse)?;
-                if hash_of_bytes(&read.bytes) != is {
+                if read.is.at != file || read.is.is.id != thing.id || hash_of_bytes(&read.bytes) != is {
                     return Err(is_another());
                 }
-                files.trash(&read.is).map_err(|not| Refusal::new(ErrorCode::NoAccess, format!("The note couldn't be moved to the Trash: {:?}.", not.why)))?;
+                files.trash(&read.is).map_err(|not| {
+                    if not.why == files::Hitch::Changed { is_another() } else { Refusal::new(ErrorCode::NoAccess, format!("The note couldn't be moved to the Trash: {:?}.", not.why)) }
+                })?;
                 Ok(file)
             }
         }
@@ -241,7 +256,8 @@ fn is_another() -> Refusal {
 fn saves(files: &mut dyn Files, file: Place, is: Sha256, text: &str) -> Result<Place, Refusal> {
     let not = |code, why: &str| Err(Refusal::new(code, format!("The note wasn't saved: {why}.")));
     match files.save(&Save { to: file.clone(), text: text.as_bytes().into(), instead_of: OnDisk::File(DiskHas { hash: is }), within: None }) {
-        Saved::Saved(_) | Saved::NotKept(..) => Ok(file),
+        Saved::Saved(_) => Ok(file),
+        Saved::NotKept(_, why) => Err(Refusal::new(ErrorCode::NoAccess, format!("The note was written, but the drive couldn't promise to keep it: {why}."))),
         Saved::Untouched(Why::Changed) => Err(is_another()),
         Saved::Untouched(Why::ReadOnly) => not(ErrorCode::NoAccess, "it can't be written to"),
         Saved::Untouched(Why::TooLarge) => not(ErrorCode::TooLarge, "it is too large"),
@@ -255,8 +271,9 @@ fn makes(files: &mut dyn Files, folder: &Place, name: &str, text: &str) -> Resul
     files::folders_above(files, &nth(1)).1.map_err(|why| not(&why))?;
     let new = New::File(NewFile { text: text.as_bytes().into(), mode: 0o644 });
     for n in 1..100 {
-        match files.make(&nth(n), &new) {
-            Ok(Item { at, .. }) => return Ok(at),
+        match files.make_kept(&nth(n), &new) {
+            Ok((Item { at, .. }, Ok(()))) => return Ok(at),
+            Ok((_, Err(why))) => return Err(Refusal::new(ErrorCode::NoAccess, format!("The note was written, but the drive couldn't promise to keep it: {why:?}."))),
             Err(why) if why.why == files::Hitch::Taken => {}
             Err(why) => return Err(not(&why)),
         }
@@ -300,6 +317,7 @@ fn was_written(cx: &mut Cx<'_>, is_done: bool) {
     if let Some(folder) = cx.model[Jobs].folder.change(&()) {
         folder.written = unit;
     }
+    super::command::write_ended(cx);
     if is_done {
         soon(cx);
     }

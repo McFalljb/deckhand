@@ -90,11 +90,12 @@ fn row(see: &See<'_>, places: &Places, id: &JobId, file: &Place, seen: &Seen) ->
     let secrets = secrets_of(model, note);
     let mut told_of = note.told(&secrets);
     told_of.note.prompt = told_of.note.prompt.map(|prompt| told(see, &prompt));
+    told_of.note.model = told_of.note.model.map(|model| told(see, &model));
     let whose = places.whose(&note.for_project, &note.folder);
     let project = if let Some(JobOwner::Project(JobOfProject { project })) = whose.owner { Some(project) } else { None };
     let named = project.and_then(|project| places.projects.iter().find(|it| it.id == project));
     let owner_name = match &whose.owner {
-        Some(JobOwner::Project(_)) => named.map(|it| Line::cleaned(&it.name)),
+        Some(JobOwner::Project(_)) => named.map(|it| told(see, &Line::cleaned(&it.name))),
         Some(JobOwner::Atlas(_)) => Some(Line::cleaned("Atlas")),
         Some(JobOwner::Chats(_)) => Some(Line::cleaned("Chats")),
         Some(JobOwner::Nobody(_)) | None => None,
@@ -110,11 +111,12 @@ fn row(see: &See<'_>, places: &Places, id: &JobId, file: &Place, seen: &Seen) ->
     }
     let recent: Vec<_> = job.recent.iter().map(|it| if it.times > 1 { Line::cleaned(&format!("{} ×{}", it.line, it.times)) } else { it.line.clone() }).collect();
     let last = job.last.as_ref().and_then(|id| Some((id, model[Jobs].runs.get(id)?)));
+    let schedule = told(see, &told_of.schedule);
     JobRow {
         job: id.clone(),
         name: told(see, &told_of.name),
-        schedule_words: note.schedule.as_ref().and_then(|schedule| schedule.words()).map_or_else(|| told_of.schedule.clone(), |words| Line::cleaned(&words)),
-        schedule: told_of.schedule,
+        schedule_words: note.schedule.as_ref().and_then(|schedule| schedule.words()).map_or_else(|| schedule.clone(), |words| Line::cleaned(&words)),
+        schedule,
         enabled: note.enabled,
         paused: job.paused.is_some(),
         queued: waiting(model, id).is_some(),

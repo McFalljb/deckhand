@@ -312,9 +312,12 @@ impl Handle<Workspace> for ProjectAdd {
         Ok(Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false }))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ProjectReply> {
-        let NewProject::Folder(it) = self.what else {
-            // (P5 makes them)
-            return Err(Refusal::new(ErrorCode::NotFound, "There is no such Dry Dock."));
+        let it = match self.what {
+            NewProject::Folder(it) => it,
+            NewProject::Dock(it) => {
+                let folder = super::docks::ready(cx.model, &it.dock)?.folder.clone();
+                return cx.wait(on::work(folders::Looks::at(cx, BTreeSet::from([folder]), BTreeSet::new())), Adds(Some(it.dock)));
+            }
         };
         // (whoever isn't here is told no paths, and can still name a folder that they know)
         let folder = match it.folder.kind() {
@@ -324,17 +327,20 @@ impl Handle<Workspace> for ProjectAdd {
             FileKind::Relative(_) => None,
         };
         let folder = folder.ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Name the folder by its whole path: `/…` or `~/…`."))?;
-        cx.wait(on::work(folders::Looks::at(cx, BTreeSet::from([folder]), BTreeSet::new())), Adds)
+        cx.wait(on::work(folders::Looks::at(cx, BTreeSet::from([folder]), BTreeSet::new())), Adds(None))
     }
 }
 #[derive(Debug, Clone, PartialEq)]
-struct Adds;
+struct Adds(Option<DockId>);
 impl Step for Adds {
     type Came = Found;
     type Reply = ProjectReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Found, Refusal>) -> Outcome<ProjectReply> {
         let came = came?;
         let is = came.one()?;
+        if self.0.as_ref().is_some_and(|id| !super::docks::is_root(cx.model, id, &is.real, is.folder())) {
+            return Err(super::place::stale());
+        }
         // What the user names has to be there: they wouldn't see it in the list, as if nothing had happened. An agent can name one that
         // it is about to make.
         let is_known = cx.model[Workspace].listed_at(&is.real).is_some();
@@ -348,7 +354,12 @@ impl Step for Adds {
         folders::no_project(cx, &is)?;
         folders::note(cx, &came, false);
         let project = at(cx, &is.real);
-        change(cx, project, |it| (it.by_hand, it.hidden, it.forgotten) = (true, false, false))?;
+        change(cx, project, |it| {
+            (it.by_hand, it.hidden, it.forgotten) = (true, false, false);
+            if self.0.is_some() {
+                it.dock = self.0;
+            }
+        })?;
         folders::is_project_now(cx, &is.real);
         settle(cx);
         selects(cx, project);

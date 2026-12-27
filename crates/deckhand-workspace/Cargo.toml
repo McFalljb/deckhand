@@ -26,6 +26,8 @@ deckhand-policy.workspace = true
 deckhand-protocol.workspace = true
 deckhand-settings.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 deckhand-engine = { workspace = true, features = ["testing"] }
@@ -33,5 +35,4 @@ deckhand-launch = { workspace = true, features = ["testing"] }
 deckhand-policy = { workspace = true, features = ["testing"] }
 deckhand-terminal = { workspace = true, features = ["testing"] }
 proptest.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true

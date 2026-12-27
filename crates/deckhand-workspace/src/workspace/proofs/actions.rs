@@ -211,3 +211,68 @@ fn a_copy_that_loses_its_core_never_exposes_half_a_file() {
     }
     assert!(killed >= 3);
 }
+
+#[test]
+fn a_move_follows_open_folders_and_the_window_reveals_the_new_file() {
+    use deckhand_protocol::message::CallWhat;
+    let mut desk = Desk::new();
+    files(&desk).put("/w/site/before/note", "mine");
+    let mut who = trees::a_window(&mut desk, "/w/site");
+    trees::opens(&mut desk, &mut who, "/w/site/before", true).unwrap();
+    run(&mut desk, &mut who, FileMove { from: arg("/w/site/before"), to: arg("/w/site/after") }).unwrap();
+    assert_eq!(trees::rows(&mut desk, &mut who), ["after/", "  note"]);
+    let path = arg("/w/site/after/note");
+    desk.asks(&mut who, FileRevealOutside { path: path.clone() });
+    work(&mut desk);
+    let call = desk.hears(&mut who).into_iter().find_map(|m| if let CoreMessage::Call(it) = m { Some(it) } else { None }).unwrap();
+    assert!(matches!(call.what,CallWhat::Reveal(it) if it.path.as_str()==path.as_str()));
+    desk.answers(&who, call.call, Final::ok::<FileRevealOutside>(&deckhand_protocol::command::desk::Done {}));
+    end::<FileRevealOutside>(&mut desk, &mut who).unwrap();
+}
+
+#[test]
+fn no_copy_through_a_replaced_parent_or_over_an_existing_target() {
+    let (mut desk, mut who, disk) = here();
+    disk.put("/outside/a", "private");
+    disk.put("/w/site/from/a", "source");
+    disk.put("/w/site/to/a", "kept");
+    let copy = FileCopy { from: arg("/w/site/from/a"), to: arg("/w/site/to/a"), unique: None };
+    assert_eq!(run(&mut desk, &mut who, copy.clone()).unwrap_err(), ErrorCode::AlreadyExists);
+    assert_eq!(disk.get("/w/site/to/a").unwrap(), b"kept");
+    disk.delete("/w/site/to/a");
+    desk.asks(&mut who, copy);
+    desk.works("InspectCopy");
+    disk.rename("/w/site/from", "/w/site/kept");
+    disk.link("/w/site/from", "/outside");
+    assert_eq!(end::<FileCopy>(&mut desk, &mut who).unwrap_err(), ErrorCode::Stale);
+    assert!(disk.thing("/w/site/to/a").is_none());
+    disk.put("/outside/.env", "not copied");
+    let copy = FileCopy { from: arg("/outside"), to: arg("/w/site/import"), unique: None };
+    let got = run(&mut desk, &mut who, copy).unwrap();
+    assert_eq!(got.skipped.len(), 1);
+    assert!(disk.thing("/w/site/import/.env").is_none());
+    assert_eq!(disk.get("/w/site/import/a").unwrap(), b"private");
+}
+
+#[test]
+fn a_batch_never_acts_on_its_first_name_until_the_last_one_is_checked() {
+    let (mut desk, mut who, disk) = here();
+    let names = (0..500).map(|i| format!("/w/site/{i}")).collect::<Vec<_>>();
+    for at in &names[..499] {
+        disk.put(at, "text")
+    }
+    let mut paths = names.iter().map(|at| arg(at)).collect::<Vec<_>>();
+    let command = |paths| FileTrash { paths, undoable: Some(true) };
+    assert_eq!(run(&mut desk, &mut who, command(paths.clone())).unwrap_err(), ErrorCode::NotFound);
+    assert!(names[..499].iter().all(|path| disk.thing(path).is_some()));
+    disk.put(&names[499], "text");
+    paths.push(paths[0].clone());
+    assert_eq!(run(&mut desk, &mut who, command(paths.clone())).unwrap_err(), ErrorCode::BadArguments);
+    paths.pop();
+    desk.asks(&mut who, command(paths));
+    desk.works("InspectTrash");
+    let (ask, words, _) = desk.question(&mut who).unwrap();
+    assert!(words.len() < 310 && words.contains("495 more"));
+    desk.asks(&mut who, deckhand_protocol::command::desk::ConfirmCancel { ask });
+    assert!(names.iter().all(|path| disk.thing(path).is_some()));
+}

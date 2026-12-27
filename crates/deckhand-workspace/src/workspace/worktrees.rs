@@ -1,0 +1,202 @@
+//! Git alone removes a checkout. A normal removal leaves the branch; cleanup first proves it merged.
+
+use super::{Workspace, changes, checkouts, docks, folders, git, place, says};
+use crate::{
+    engine::{
+        Cx, Outcome, Step, Warning,
+        io::{
+            Effect, Outside, Pool, Work,
+            files::{Files, Id, Kind, Last, New, NewFolder},
+            git::{AFTER, Ask, Change, Git, Look, Repository},
+        },
+        on,
+    },
+    launch::{self, UsersGit},
+    model::place::Place,
+};
+use deckhand_protocol::{
+    command::desk::Done,
+    error::{ErrorCode, Refusal},
+    text::Line,
+};
+use std::time::Duration;
+
+pub const BUDGET: Duration = Duration::from_secs(120);
+pub const UNDO: Duration = Duration::from_secs(10);
+fn refuse(why: &str) -> Refusal {
+    Refusal::new(ErrorCode::NotNow, why)
+}
+pub fn repository(files: &mut dyn Files, git: &dyn Git, at: &Place) -> Result<Repository, Refusal> {
+    let common = git::checkout_of(files, at)?.ok_or_else(place::stale)?;
+    says::find(git, at, &common)
+}
+pub fn branch_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with('-')
+        && !name.ends_with('.')
+        && !name.contains(['~', '^', ':', '?', '*', '[', '\\'])
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name.chars().any(|c| c.is_control() || c.is_whitespace())
+        && name.split('/').all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+}
+fn change<const N: usize>(git: &dyn Git, repo: &Repository, what: Change, args: [&str; N]) -> Result<(), Refusal> {
+    let did = git.change(repo, &Ask::new(what, args))?;
+    if did.is_done() { Ok(()) } else { Err(Refusal::new(ErrorCode::Interrupted, format!("Git did not finish {what:?}. Check the worktree and branch before trying again."))) }
+}
+fn revision(git: &dyn Git, repo: &Repository, name: &str) -> Result<Option<String>, Refusal> {
+    let value = says::ask(git, repo, Look::RevParse, ["--verify", "--quiet", name])?;
+    Ok(value.map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned()))
+}
+/// The tip the branch had when made, if this command made it. Git refuses `-b` if somebody else got there first.
+pub fn add(files: &mut dyn Files, git: &dyn Git, repo: &Repository, to: &Place, branch: Option<&str>) -> Result<(Id, Option<String>), Refusal> {
+    let head = revision(git, repo, "HEAD")?.ok_or_else(says::no_answer)?;
+    let new = match branch {
+        Some(name) if !branch_ok(name) => return Err(refuse("Not a branch name.")),
+        Some(name) => revision(git, repo, &format!("refs/heads/{name}"))?.is_none(),
+        None => false,
+    };
+    // Git accepts a pre-existing empty folder; never take somebody else's for our own.
+    let own = files.make(to, &New::Folder(NewFolder { mode: 0o700, files: vec![] })).map_err(|not| crate::engine::io::files::not_made(to.name(), &not))?;
+    let path = to.told();
+    let added = match branch {
+        None => change(git, repo, Change::WorktreeAdd, ["--quiet", "--detach", "--", path.as_str(), &head]),
+        Some(name) if new => change(git, repo, Change::WorktreeAdd, ["--quiet", "-b", name, "--", path.as_str(), &head]),
+        Some(name) => change(git, repo, Change::WorktreeAdd, ["--quiet", "--", path.as_str(), name]),
+    };
+    if let Err(why) = added {
+        let _ = files.remove(&crate::engine::io::files::Listed::only(own));
+        return Err(why);
+    }
+    Ok((own.is.id, new.then_some(head)))
+}
+fn clean(git: &dyn Git, repo: &Repository) -> Result<(), Refusal> {
+    let status = says::ask(git, repo, Look::Status, ["--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching"])?.ok_or_else(says::no_answer)?;
+    if !status.is_empty() {
+        return Err(refuse("This checkout has changed, untracked or ignored files. Move or commit them first."));
+    }
+    let alone = says::ask(git, repo, Look::RevList, ["--count", "HEAD", "--not", "--branches", "--tags", "--remotes"])?.ok_or_else(says::no_answer)?;
+    if alone != b"0\n" {
+        return Err(refuse("This checkout has a commit on no branch, tag or remote. Make a branch first."));
+    }
+    Ok(())
+}
+/// `made` is only for undoing the creation of a branch. A different tip belongs to the user.
+pub fn remove(files: &mut dyn Files, git: &dyn Git, at: &Place, id: Id, cleanup: bool, made: Option<(&str, &str)>) -> Result<(), Refusal> {
+    let repo = repository(files, git, at)?;
+    let main = repo.common_dir().parent().and_then(|it| Place::new(it.to_str()?).ok()).filter(|it| it != at).ok_or_else(|| refuse("The main checkout is never removed."))?;
+    let base = repository(files, git, &main)?;
+    if repo.common_dir() != base.common_dir() || repo.git_dir() == repo.common_dir() {
+        return Err(place::stale());
+    }
+    let records = says::records(git, &base)?;
+    let row = &records.iter().skip(1).find(|row| row.folder.as_ref() == Some(at)).ok_or_else(place::stale)?.git;
+    if row.locked || row.forgettable || row.missing {
+        return Err(refuse("This checkout is locked or missing."));
+    }
+    clean(git, &repo)?;
+    let branch = if cleanup || made.is_some() {
+        let branch = row.branch.as_ref().ok_or_else(|| refuse("There is no branch to clean up."))?.as_str();
+        let default = says::default_branch(git, &base, || Ok(records.clone()))?.ok_or_else(says::no_answer)?;
+        let name = format!("refs/heads/{branch}");
+        if branch == default || !branch_ok(branch) || made.is_some_and(|(name, tip)| branch != name || row.commit.as_ref().map(Line::as_str) != Some(tip)) {
+            return Err(place::stale());
+        }
+        if says::ask(git, &base, Look::MergeBase, ["--is-ancestor", &name, &format!("refs/heads/{default}")])?.is_none() {
+            return Err(refuse("The branch is not merged into the default branch."));
+        }
+        Some(branch)
+    } else {
+        None
+    };
+    verify(files, at, id)?;
+    change(git, &base, Change::WorktreeRemove, ["--", at.told().as_str()])?;
+    if let Some(branch) = branch {
+        let tip = revision(git, &base, &format!("refs/heads/{branch}"));
+        if !matches!(tip,Ok(Some(ref tip)) if Some(tip.as_str())==row.commit.as_ref().map(Line::as_str)) || change(git, &base, Change::Branch, ["-d", "--", branch]).is_err() {
+            return Err(Refusal::new(ErrorCode::Interrupted, format!("The checkout is gone. Git could not confirm removal of branch {branch}.")));
+        }
+    }
+    Ok(())
+}
+pub fn verify(files: &mut dyn Files, at: &Place, id: Id) -> Result<(), Refusal> {
+    let found = files.at(at, Last::Itself)?;
+    if found.real == *at && found.is.is_some_and(|it| it.id == id && it.kind == Kind::Folder) { Ok(()) } else { Err(place::stale()) }
+}
+#[derive(Debug, Clone, PartialEq)]
+struct Checkout {
+    at: Place,
+    id: Id,
+    common: Place,
+    repo: Id,
+    add: Option<(Place, Option<Line>)>,
+    cleanup: bool,
+    git: UsersGit,
+}
+impl Work for Checkout {
+    type Made = ();
+    const POOL: Pool = Pool::Git;
+    const EFFECT: Effect = Effect::Acts;
+    const AT_MOST: Duration = BUDGET.saturating_add(AFTER);
+    fn work(self, outside: &mut dyn Outside) -> Result<(), Refusal> {
+        let git = &*outside.git(&self.git, BUDGET);
+        let files = outside.files();
+        verify(files, &self.at, self.id)?;
+        verify(files, &self.common, self.repo)?;
+        if git::checkout_of(files, &self.at)?.as_ref() != Some(&self.common) {
+            return Err(place::stale());
+        }
+        if let Some((to, branch)) = self.add {
+            let repo = repository(files, git, &self.at)?;
+            add(files, git, &repo, &to, branch.as_ref().map(Line::as_str)).map(drop)
+        } else {
+            remove(files, git, &self.at, self.id, self.cleanup, None)
+        }
+    }
+}
+impl Step for Checkout {
+    type Came = ();
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
+        came?;
+        checkouts::changed(cx, &self.at);
+        folders::look_at_all(cx);
+        Ok(Done {}.into())
+    }
+}
+pub fn busy(cx: &Cx<'_>, at: &Place) -> bool {
+    let acts = |it: &Checkout| it.at == *at || it.add.as_ref().is_some_and(|(to, _)| to == at);
+    cx.waiting::<Checkout>().any(acts) || cx.is_at_work(acts) || docks::busy(cx, at)
+}
+fn act(cx: &mut Cx<'_>, at: &Place, add: Option<(Place, Option<Line>)>, cleanup: bool) -> Outcome<Done> {
+    let one = super::one_checkout(cx.model, at).ok_or_else(place::missing)?;
+    if changes::is_acting(cx, at) {
+        return Err(Refusal::new(ErrorCode::Busy, "Git is working in this checkout."));
+    }
+    if add.is_none() {
+        place::free(cx, at)?;
+        if cx.model[Workspace].open.iter().any(|(_, it)| at.way_to(&it.folder).is_some()) {
+            return Err(refuse("A session works in this checkout."));
+        }
+        let what = if cleanup { "and its merged branch" } else { "but keep its branch" };
+        let warning = Warning::new(&(at, one.are, cleanup), format!("Remove {} {what}?", cx.see().named(at)));
+        if let Some(ask) = cx.confirm(warning)? {
+            return Ok(ask);
+        }
+    }
+    let job = Checkout { at: at.clone(), id: one.are.1, common: one.common, repo: one.are.0, add, cleanup, git: launch::git(cx)? };
+    cx.wait(on::work(job.clone()), job)
+}
+/// Make a linked checkout of a known repository. A missing branch means detached HEAD.
+pub fn make_checkout(cx: &mut Cx<'_>, source: &Place, to: Place, branch: Option<Line>) -> Outcome<Done> {
+    act(cx, source, Some((to, branch)), false)
+}
+/// Remove a linked checkout without deleting a branch.
+pub fn remove_checkout(cx: &mut Cx<'_>, at: &Place) -> Outcome<Done> {
+    act(cx, at, None, false)
+}
+/// Remove a merged checkout and its branch, but never the default branch.
+pub fn clean_up(cx: &mut Cx<'_>, at: &Place) -> Outcome<Done> {
+    act(cx, at, None, true)
+}

@@ -21,6 +21,7 @@ mod changes;
 mod checkouts;
 mod copy;
 mod diff;
+mod docks;
 mod find;
 mod folders;
 mod git;
@@ -29,6 +30,7 @@ mod place;
 mod projects;
 #[cfg(test)]
 mod proofs;
+mod recipes;
 mod roots;
 mod rounds;
 mod says;
@@ -38,6 +40,7 @@ pub mod testing;
 mod tidy;
 mod trash;
 mod tree;
+mod worktrees;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -47,7 +50,9 @@ use std::{
 pub use self::{
     changes::{Finds, InCheckout, IsIn, in_file_tree as changes_in_file_tree, list as list_changes},
     diff::{let_go as closes_changes, looks_at as looks_at_changes, select as select_change},
+    docks::make_dock,
     stage::{Does, commit, discard, discard_loses, may_discard, stage},
+    worktrees::{clean_up, make_checkout, remove_checkout},
 };
 
 use deckhand_holder_wire::Moment;
@@ -67,7 +72,7 @@ use crate::{
     engine::{
         Cx, Now, UnitNo, Warning,
         above::{self, ForEngine},
-        command::{commands, stubs},
+        command::commands,
         io::{
             Where,
             files::{Files, Id, Kind, Last},
@@ -96,6 +101,8 @@ state! {
         /// The folders that were opened by themselves: which came last has the highest number.
         recent: Kept<Place, Count> = "recent_folders",
 
+        docks: Kept<deckhand_protocol::id::DockId, docks::Dock> = "workspace_docks",
+        recipes: Kept<deckhand_protocol::id::RecipeId, deckhand_protocol::command::files::RecipeRow> = "workspace_recipes",
         trashed: Live<deckhand_protocol::id::TrashId, trash::Back>,
         /// Told: the folder of each open session.
         open: Live<SessionId, OpenIn>,
@@ -623,9 +630,7 @@ pub fn file_tree(see: &See<'_>) -> Option<FileTreeView> {
 /// The recent folders and the Dry Docks.
 pub fn in_workspaces(see: &See<'_>, view: &mut WorkspacesView) {
     view.recent = folders::recent(see);
-}
-
-stubs! {
-    Workspace;
-    files: DockList DockAddResource DockRemoveResource DockRecipeSave DockRecipeDelete;
+    let list = recipes::list(see, None);
+    view.docks = list.docks;
+    view.recipes = list.recipes;
 }

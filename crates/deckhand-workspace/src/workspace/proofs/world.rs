@@ -64,7 +64,7 @@ state! {
 #[allow(dead_code, reason = "it tells nothing")]
 pub enum News {}
 impl Domain for ChangesTabs {
-    commands! { ChangesOpen ChangesList ChangesSelect ChangesStage ChangesUnstage ChangesDiscard ChangesCommit TabClose }
+    commands! { ChangesOpen ChangesList ChangesSelect ChangesStage ChangesUnstage ChangesDiscard ChangesCommit TabClose DockCreate WorktreeRemove }
 }
 const THING: Target = Target::new(Reach::OwnSession, Is::Thing { started: false, taken_over: false });
 fn checkout_of(cx: &Cx<'_>, tab: TabId) -> InCheckout {
@@ -151,4 +151,22 @@ hands_on! {
         workspace::closes_changes(cx, &of.top);
         Ok(Done {}.into())
     };
+}
+
+impl Handle<ChangesTabs> for deckhand_protocol::command::files::DockCreate {
+    fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
+        Ok(THING)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Self::Reply> {
+        workspace::make_dock(cx, self)
+    }
+}
+impl Handle<ChangesTabs> for deckhand_protocol::command::desk::WorktreeRemove {
+    fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
+        Ok(THING)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let at = cx.place(&self.path, None)?;
+        if self.unsaved.is_some() { workspace::clean_up(cx, &at) } else { workspace::remove_checkout(cx, &at) }
+    }
 }

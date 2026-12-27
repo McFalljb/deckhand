@@ -7,6 +7,7 @@
 mod actions;
 mod changes;
 mod discard;
+mod docks;
 mod finds;
 mod looks;
 mod orders;

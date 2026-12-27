@@ -4,6 +4,7 @@ mod backup;
 pub mod chats;
 #[cfg(test)]
 mod chats_tests;
+pub mod into;
 pub mod locks;
 pub mod look;
 pub mod publish;

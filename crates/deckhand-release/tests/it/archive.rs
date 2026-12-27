@@ -181,7 +181,7 @@ fn links_and_devices_are_refused() {
 /// Read without knowing about holes, `holes` would be a file of other content.
 #[test]
 fn sparse_files_are_refused() {
-    let (gnu, others) = (include_bytes!("sparse/gnu.tar.gz"), [&include_bytes!("sparse/0.0.tar.gz")[..], include_bytes!("sparse/0.1.tar.gz"), include_bytes!("sparse/1.0.tar.gz")]);
+    let (gnu, others) = (include_bytes!("../sparse/gnu.tar.gz"), [&include_bytes!("../sparse/0.0.tar.gz")[..], include_bytes!("../sparse/0.1.tar.gz"), include_bytes!("../sparse/1.0.tar.gz")]);
     let into = tempfile::tempdir().expect("a folder");
     let why = install(gnu, into.path()).expect_err("holes").to_string();
     assert!(why.contains("not a file or folder"), "{why}");

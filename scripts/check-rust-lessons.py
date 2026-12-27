@@ -108,7 +108,7 @@ IGNORED = """
 2 crates/deckhand-core/src/workspace/proofs/orders.rs
 2 crates/deckhand-holder/tests/logic/cost.rs
 7 crates/deckhand-holder/tests/logic/search.rs
-2 crates/deckhand-release/tests/published.rs
+2 crates/deckhand-release/tests/it/published.rs
 1 crates/deckhand-serve/src/macos/trash.rs
 1 crates/deckhand-serve/tests/import_v1.rs
 """

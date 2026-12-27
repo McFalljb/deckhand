@@ -36,7 +36,7 @@ class Changed(unittest.TestCase):
             "schema/smt/caps.json": {"guards"},
             "tests/import-v1/make.py": {"guards", "runner-tests"},
             "tests/readonly-corpus/words.txt": {"guards", "runner-tests"},
-            "schema/released-v1.json": {"hooks", "unit", "window", "wires", "guards"},
+            "schema/released-v1.json": {"hooks", "unit", "wires", "guards"},
             "a/new/place.txt": {"hooks", "unit", "guards"},
         }.items():
             self.assertEqual(set(changed.jobs([file])), jobs, file)
@@ -62,7 +62,7 @@ class Changed(unittest.TestCase):
         self.assertEqual(of("crates/deckhand-core/src/lib.rs"), {})
 
     def test_a_file_outside_that_a_crate_names_affects_it(self):
-        for file, crates in {"tests/vt-corpus/ls.bin": {"deckhand-terminal", "deckhand"}, "src/native/frames_macos.m": {"deckhand-surfaces", "deckhand"}, "docs/GUIDE.md": {"deckhand-kit"}, "src/core/mod_caller.odin": {"deckhand"}, "tests/scripts/menu.txt": {"deckhand"}, "schema/released-v1.json": {"deckhand"}, "vendor/cef/VERSION": {"deckhand-browser", "deckhand"}, "window/defaults/panels/any.js": {"deckhand-shell", "deckhand"}}.items():
+        for file, crates in {"tests/vt-corpus/ls.bin": {"deckhand-terminal", "deckhand"}, "src/native/frames_macos.m": {"deckhand-surfaces", "deckhand"}, "docs/GUIDE.md": {"deckhand-kit"}, "tests/scripts/menu.txt": {"deckhand"}, "vendor/cef/VERSION": {"deckhand-browser", "deckhand"}, "window/defaults/panels/any.js": {"deckhand-shell", "deckhand"}}.items():
             self.assertLessEqual(crates, set(window.affected([file])), file)
         self.assertEqual(window.affected(["src/core/panes.odin", "README.md", "web/src/state.ts"]), {})
 

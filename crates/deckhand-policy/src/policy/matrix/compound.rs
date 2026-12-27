@@ -28,7 +28,7 @@ const NAMES_NOTHING: &str = "\
     view.focus view.layout view.panel view.panel_collapse view.sidebar view.fold view.expand_row view.sort view.filter view.left_tab \
     atlas.show atlas.start atlas.pick_model atlas.set_model atlas.set_name atlas.overview notice.clear standing_approval.revoke \
     update.check update.skip update.later update.download update.set_check web.set_access web.set_listen web.pair web.devices \
-    agent.reload_later agent.install agent.extension agent.capabilities agent.rule.list agent.rule.set agent.profile.list \
+    agent.reload_later agent.extension agent.capabilities agent.rule.list agent.rule.set agent.profile.list \
     panel.set panel.remove action_item.set action_item.withdraw action_item.list comment.keep comment.take \
     file.list file.find file.search file.create file.create_folder file.move file.copy file.trash file.reveal_outside file.copy_path \
     file_tree.expand file_tree.collapse_all file_tree.set_root file_tree.filter file_tree.hide_ignored file_tree.page doc.recover dock.list \

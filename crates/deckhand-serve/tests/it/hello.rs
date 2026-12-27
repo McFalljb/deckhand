@@ -702,8 +702,8 @@ fn whoever_proves_who_they_are_is_let_in() {
             (all, here(false), window(&of_window), Err(NotDeckhand)),
             (all, here(false), window(&of_script), Err(UnknownToken)),
             (all, here(false), program(&of_window), Err(UnknownToken)),
-            // A plugin. (An app says hello in its own protocol: below.)
-            (all, here(false), Kind::Plugin(PluginHello { token: of_plugin.clone(), package }), Ok(plugin.clone())),
+            // A plugin token from an earlier core is revoked on startup (`Plugins::start`). Live `PluginHello` acceptance is proved in `deckhand-engine`.
+            (all, here(false), Kind::Plugin(PluginHello { token: of_plugin.clone(), package }), Err(UnknownToken)),
             (all, here(false), Kind::Plugin(PluginHello { token: of_plugin.clone(), package: Sha256([6; 32]) }), Err(UnknownToken)),
             (all, here(false), program(&of_app), Err(UnknownToken)),
             // A browser and another machine, as the edge has proved them. Who is paired, their own domains say, and as yet nobody is.

@@ -806,7 +806,7 @@ fn most_of_it_goes(unit: usize, made: fn(Index) -> Index) {
 #[test]
 fn whoever_changes_what_goes_into_the_index_counts_up_its_number() {
     /// The number, and what the rules give: it goes with that number alone.
-    const RULES: (usize, &str) = (12, "308584da8cf8655e");
+    const RULES: (usize, &str) = (13, "cf96c2be3f537b81");
     let mut gives = vec![deckhand_files::sqlite::memory::INDEX.steps.concat()];
     // a chat of each harness, with something of all that is told apart in it
     let secret = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");

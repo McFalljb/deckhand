@@ -863,6 +863,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             PROFILE_EVERYWHERE,
             PROFILE.about("the name it gets").may("the one it has"),
             ARCHIVE_SOURCE,
+            DIGEST,
         ] "~/.claude/agents/reviewer.md --everywhere").or(LIBRARY),
 
         LibraryInstructions => gets!(Reads [] "").long(),

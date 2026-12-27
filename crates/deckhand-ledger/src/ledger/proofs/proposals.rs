@@ -468,7 +468,7 @@ fn what_was_proposed_is_done_to_the_byte_or_refused_with_conflict() {
         AgentProfileSet { role: Line::new("r").unwrap(), scope: ProfileScope::Everywhere(ProfileEverywhere {}), text: None, fields: None, reset: None, hash: None }.into(),
         AgentProfileRemove { role: Line::new("r").unwrap(), scope: ProfileScope::Everywhere(ProfileEverywhere {}), hash: None }.into(),
         AgentProfileArchive { role: Line::new("r").unwrap(), scope: ProfileScope::Everywhere(ProfileEverywhere {}), archived: true, hash: None }.into(),
-        AgentProfileAdopt { which: OrAll::ALL, scope: ProfileScope::Everywhere(ProfileEverywhere {}), role: None, archive_source: None }.into(),
+        AgentProfileAdopt { which: OrAll::ALL, scope: ProfileScope::Everywhere(ProfileEverywhere {}), role: None, archive_source: None, digest: None }.into(),
         LibraryInstructionsSet {
             harness: deckhand_protocol::command::library::InstructionTarget::Everyone(deckhand_protocol::command::library::ForEveryHarness {}),
             text: None,
@@ -535,7 +535,7 @@ fn what_was_proposed_is_done_to_the_byte_or_refused_with_conflict() {
     });
 
     // Every CommandName with `proposes(name)` is explicitly classified as either pinnable (accepted by `review`)
-    // or unpinnable-without-digest (`AgentProfileAdopt`, `AgentProfileClone`, `AgentProfilePurge`, which carry no source/target hash).
+    // or unpinnable-without-digest (`AgentProfileClone`, `AgentProfilePurge`, which carry no source/target hash).
     let digest = Sha256([7; 32]);
     let pinned_samples: Vec<Command> = vec![
         write_cmd("s", "a>b").into(),
@@ -582,6 +582,14 @@ fn what_was_proposed_is_done_to_the_byte_or_refused_with_conflict() {
         LibraryTemplateUnlink { place: TemplatePlace::Chats(Yes) }.into(),
         LibraryAdoptionRestore { backup: "adopt_1".parse().unwrap(), remove_copy: None, overwrite: None }.into(),
         LibraryAdoptionPurge { backup: "adopt_1".parse().unwrap() }.into(),
+        AgentProfileAdopt {
+            which: OrAll::This(FromSource { source: FileArg::new("/w/a.md").unwrap() }),
+            scope: ProfileScope::Everywhere(ProfileEverywhere {}),
+            role: None,
+            archive_source: None,
+            digest: Some(digest),
+        }
+        .into(),
     ];
     let unpinnable_samples: Vec<Command> = vec![
         AgentProfileClone {
@@ -592,8 +600,6 @@ fn what_was_proposed_is_done_to_the_byte_or_refused_with_conflict() {
         }
         .into(),
         AgentProfilePurge { role: Line::new("r").unwrap(), scope: ProfileScope::Everywhere(ProfileEverywhere {}) }.into(),
-        AgentProfileAdopt { which: OrAll::This(FromSource { source: FileArg::new("/w/a.md").unwrap() }), scope: ProfileScope::Everywhere(ProfileEverywhere {}), role: None, archive_source: None }
-            .into(),
     ];
     let mut covered: BTreeSet<CommandName> = pinned_samples
         .iter()
@@ -1078,8 +1084,14 @@ fn unread_rows_stay_inert_and_views_redact_secrets_and_paths() {
 fn unpinned_profile_adopt_clone_and_native_remove_are_refused() {
     let mut b = Bench::new();
     let cases: Vec<Command> = vec![
-        AgentProfileAdopt { which: OrAll::This(FromSource { source: FileArg::new("/w/a.md").unwrap() }), scope: ProfileScope::Everywhere(ProfileEverywhere {}), role: None, archive_source: None }
-            .into(),
+        AgentProfileAdopt {
+            which: OrAll::This(FromSource { source: FileArg::new("/w/a.md").unwrap() }),
+            scope: ProfileScope::Everywhere(ProfileEverywhere {}),
+            role: None,
+            archive_source: None,
+            digest: None,
+        }
+        .into(),
         AgentProfileClone {
             from: Line::new("a").unwrap(),
             from_scope: ProfileScope::Everywhere(ProfileEverywhere {}),

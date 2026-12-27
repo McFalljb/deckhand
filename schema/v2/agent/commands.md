@@ -531,6 +531,7 @@ Take a harness's own agent profiles over into Deckhand: one, or all.
                             One of these is needed: `--project`, or `--everywhere`.
   --profile TEXT            The name it gets. Without it: the one it has.
   --archive-source[=false]  Put the harness's own away, so that only Deckhand's is left. Without it: both stay.
+  --digest TEXT             The digest of the preview you agree to. Without it: nothing is changed, and you see what would be.
 
 Example:
   deckhand agent profile adopt ~/.claude/agents/reviewer.md --everywhere

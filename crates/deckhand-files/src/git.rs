@@ -612,6 +612,11 @@ impl<G: Gate> Git<G> {
         Self { env, guests, until: program::until(within), gate }
     }
 
+    /// Time left for work sharing this git's deadline, including non-git programs.
+    pub fn remaining(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
+
     /// The repository that `folder` is in, if any. The folder has to be one the user trusts.
     pub fn find(&self, folder: &Path) -> Result<Option<Found>, GitError> {
         self.through(|| self.find_as(me(), folder))

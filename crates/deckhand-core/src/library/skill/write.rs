@@ -67,7 +67,7 @@ fn set_body(raw: String, body: &str) -> Result<String, Refusal> {
     Ok(head.with_body(body))
 }
 
-fn apply_scope(mut raw: String, scope: &Scope, clear_unknown: bool) -> Result<String, Refusal> {
+pub(in crate::library) fn apply_scope(mut raw: String, scope: &Scope, clear_unknown: bool) -> Result<String, Refusal> {
     if clear_unknown {
         let head = Head::read(&raw, Of::Skill).map_err(|why| Refusal::new(ErrorCode::NotReadable, format!("Skill head can't be read: {why}")))?;
         raw = head.without_prefix("scope_", &[Field::SCOPE_FOLDERS, Field::SCOPE_HARNESSES, Field::SCOPE_MODELS]);
@@ -102,7 +102,7 @@ fn check_cas(says: &head::SkillSays, image: Image, version: Option<Positive>, ha
 }
 
 /// Non-user, non-Atlas agents may only name their own project in `scope`.
-fn check_scope_caller(cx: &Cx<'_>, said: &OrAll<ToolScope>) -> Result<(), Refusal> {
+pub(in crate::library) fn check_scope_caller(cx: &Cx<'_>, said: &OrAll<ToolScope>) -> Result<(), Refusal> {
     if is_user_or_core(cx.caller) || is_local_atlas(cx.model, cx.caller) {
         return Ok(());
     }

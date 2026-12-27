@@ -81,6 +81,11 @@ impl Run {
     fn name(&self) -> &str {
         self.0.program.rsplit('/').next().unwrap_or_default()
     }
+    /// Spend at most what remains of the job's budget. False means do not start.
+    pub fn shorten(&mut self, left: Duration) -> bool {
+        self.0.within = self.0.within.min(left);
+        !self.0.within.is_zero()
+    }
     /// For whoever has the system, or makes one up: `runs` is `deckhand_files::system::run`.
     pub fn by<T>(&self, runs: impl FnOnce(&program::Run) -> Result<T, RunError>) -> Result<T, Refusal> {
         runs(&self.0).map_err(|why| {

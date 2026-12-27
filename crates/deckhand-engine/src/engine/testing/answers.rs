@@ -6,6 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     ffi::{OsStr, OsString},
     rc::Rc,
+    time::Duration,
 };
 
 use deckhand_files::{
@@ -40,6 +41,8 @@ type Says = Box<dyn FnOnce() -> Box<dyn Any>>;
 struct Script {
     waiting: Vec<(String, Says)>,
     is_late: bool,
+    left: Option<Duration>,
+    limits: Vec<Duration>,
     asked: Vec<(String, Vec<u8>)>,
 }
 
@@ -52,6 +55,14 @@ impl Answers {
     /// Called while something is said: that took all the time that this git had. Another one that the worker asks for has its own.
     pub fn takes_all_the_time(&self) {
         self.0.borrow_mut().is_late = true;
+    }
+    /// Simulate time used by git or another program sharing its deadline.
+    pub fn time_left(&self, left: Duration) {
+        self.0.borrow_mut().left = Some(left);
+    }
+    /// How much time each started program had.
+    pub fn run_limits(&self) -> Vec<Duration> {
+        self.0.borrow().limits.clone()
     }
     /// All that was asked since somebody looked, and what it was given to read: a patch, names, the message of a commit.
     pub fn asked(&self) -> Vec<(String, Vec<u8>)> {
@@ -79,7 +90,10 @@ impl Answers {
         said
     }
     pub(super) fn runs(&self, steps: &Steps, run: &Run) -> Result<Ran, Refusal> {
-        run.by(|run| Ok(self.says(steps, format!("{}: {}", typed([run.folder.as_os_str()]), typed([&run.program].into_iter().chain(&run.args).map(OsStr::new))), b"")))?
+        run.by(|run| {
+            self.0.borrow_mut().limits.push(run.within);
+            Ok(self.says(steps, format!("{}: {}", typed([run.folder.as_os_str()]), typed([&run.program].into_iter().chain(&run.args).map(OsStr::new))), b""))
+        })?
     }
     pub(super) fn git(&self, steps: &Steps) -> impl Git + use<> {
         MadeUp { answers: self.clone(), steps: steps.clone(), is_late: Cell::default() }
@@ -110,6 +124,9 @@ impl MadeUp {
     }
 }
 impl Git for MadeUp {
+    fn remaining(&self) -> Duration {
+        if self.is_late.get() { Duration::ZERO } else { self.answers.0.borrow().left.unwrap_or(Duration::MAX) }
+    }
     fn find(&self, folder: &Place) -> Result<Option<Found>, Refusal> {
         self.answers(typed(["find".as_ref(), folder.path().as_os_str()]), b"")
     }

@@ -109,6 +109,14 @@ impl<'de> Deserialize<'de> for LibraryCommand {
     }
 }
 
+/// Whose native files were visible to the proposer. Approval cannot add another account or harness.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptionInventory {
+    All,
+    Account { harness: HarnessId, folder: Option<Place> },
+}
+
 /// A waiting proposal, as stored in `"proposals"`.
 /// Deserialization verifies all invariants (pinned local library command, size bound, canonical local scope,
 /// matching `scope_key`, and displayed `scope` bound to the executable command) so tampered/mismatched rows
@@ -128,6 +136,8 @@ pub(super) struct Proposal {
     pub target: Option<Words>,
     pub scope: OrAll<ToolScope>,
     pub command: LibraryCommand,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inventory: Option<AdoptionInventory>,
     pub proposed_by: ProposedBy,
     pub sessions: u32,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -162,6 +172,8 @@ struct RawProposal {
     target: Option<Words>,
     scope: OrAll<ToolScope>,
     command: LibraryCommand,
+    #[serde(default)]
+    inventory: Option<AdoptionInventory>,
     proposed_by: ProposedBy,
     sessions: u32,
     #[serde(default)]
@@ -212,6 +224,7 @@ impl TryFrom<RawProposal> for Proposal {
             target: raw.target,
             scope: raw.scope,
             command: raw.command,
+            inventory: raw.inventory,
             proposed_by: raw.proposed_by,
             sessions: raw.sessions,
             seen_sessions,
@@ -240,10 +253,27 @@ pub(super) struct Approving {
     pub proposal: ProposalId,
     pub proposed_by: ProposedBy,
     pub command: CommandName,
+    adoption: Option<(AdoptionInventory, OrAll<ToolScope>)>,
+}
+
+/// Original review, retained through the last member of a batch, even after the first removes its Inbox card.
+pub fn adoption_review(cx: &Cx<'_>) -> Result<Option<(AdoptionInventory, OrAll<ToolScope>)>, Refusal> {
+    cx.done_for::<Approving>()
+        .map(|approval| approval.adoption.clone().ok_or_else(|| Refusal::new(ErrorCode::Stale, "This adoption has no record of whose files were reviewed. Preview it again.")))
+        .transpose()
+}
+
+/// Only the producer knows which inventory its preview covered. This is not input from the caller.
+pub fn propose_adoption(cx: &mut Cx<'_>, what: Proposed, inventory: AdoptionInventory) -> Result<ProposalId, Refusal> {
+    assert!(matches!(what.command, Command::SkillAdopt(_) | Command::AgentProfileAdopt(_)));
+    record(cx, what, Some(inventory))
 }
 
 /// Records a proposal in the user's Inbox, or returns the existing card if the same one already waits.
 pub fn propose(cx: &mut Cx<'_>, what: Proposed) -> Result<ProposalId, Refusal> {
+    record(cx, what, None)
+}
+fn record(cx: &mut Cx<'_>, what: Proposed, inventory: Option<AdoptionInventory>) -> Result<ProposalId, Refusal> {
     if !library_proposes(what.command.name()) {
         return Err(Refusal::new(ErrorCode::WrongKind, "Only library changes can be proposed."));
     }
@@ -275,8 +305,9 @@ pub fn propose(cx: &mut Cx<'_>, what: Proposed) -> Result<ProposalId, Refusal> {
     rejected::check_allowed(cx, &signature, &what.kind, &scope_key)?;
 
     let (_, session) = cx.at();
-    // Deduplicate by `(signature, kind, scope_key)`.
-    let existing = cx.model[Ledger].proposals.iter().find(|(_, row)| row.signature == signature && row.kind == what.kind && row.scope_key == scope_key).map(|(id, _)| id.clone());
+    // Never combine reviews of different harnesses or accounts.
+    let existing =
+        cx.model[Ledger].proposals.iter().find(|(_, row)| row.signature == signature && row.kind == what.kind && row.scope_key == scope_key && row.inventory == inventory).map(|(id, _)| id.clone());
     if let Some(existing) = existing {
         if let Some(session) = session {
             let current_total = total_bytes(cx.model);
@@ -308,6 +339,7 @@ pub fn propose(cx: &mut Cx<'_>, what: Proposed) -> Result<ProposalId, Refusal> {
         target: what.target.map(clean_line),
         scope,
         command: LibraryCommand(command),
+        inventory,
         proposed_by: ProposedBy { caller: cx.caller.clone(), at: cx.now().wall },
         sessions: 1,
         seen_sessions,
@@ -452,7 +484,8 @@ impl Handle<Ledger> for ProposalApprove {
         if let Some(scope) = self.scope {
             replace_scope(cx, &mut command, scope)?;
         }
-        cx.wait(on::command(command), Approving { proposal: self.proposal, proposed_by: card.proposed_by, command: command_name })
+        let adoption = card.inventory.map(|inventory| (inventory, card.scope));
+        cx.wait(on::command(command), Approving { proposal: self.proposal, proposed_by: card.proposed_by, command: command_name, adoption })
     }
 }
 
@@ -656,6 +689,12 @@ pub(super) fn review(command: &Command) -> Result<Reviewed, &'static str> {
             }
             validate_profile_fields(it.fields.as_ref())?;
             Ok(Reviewed { scope: Some(profile_tool_scope(&it.scope)), preview: ExpectedPreview::Derived(it.body.as_ref().map(|b| clean_preview_str(b.as_str()))) })
+        }
+        Command::AgentProfileAdopt(it) => {
+            if it.digest.is_none() {
+                return Err("agent.profile.adopt proposal must pin digest");
+            }
+            Ok(Reviewed::scoped(profile_tool_scope(&it.scope)))
         }
         Command::AgentProfileRemove(it) => {
             if it.hash.is_none() {
@@ -915,7 +954,7 @@ fn validate_profile_fields(fields: Option<&ProfileFields>) -> Result<(), &'stati
 
 /// Resolves folders once through `Cx::place` into canonical `Place` paths (refusing unresolved relatives without a base),
 /// normalizes harness aliases, rejects remote project IDs, and sorts/dedups every list.
-fn canonicalize_scope(cx: &Cx<'_>, scope: OrAll<ToolScope>) -> Result<OrAll<ToolScope>, Refusal> {
+pub fn canonicalize_scope(cx: &Cx<'_>, scope: OrAll<ToolScope>) -> Result<OrAll<ToolScope>, Refusal> {
     match scope {
         OrAll::All(all) => Ok(OrAll::All(all)),
         OrAll::This(ts) => {

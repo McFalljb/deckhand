@@ -904,7 +904,7 @@ export type AgentPlace = { "kind": "child" } & AsChild | { "kind": "tab" } & AsT
 /**
  * `all`: every one that isn't in Deckhand yet.
  */
-export type AgentProfileAdopt = { which: OrAll<FromSource>, scope: ProfileScope, role?: Line, archive_source?: boolean, };
+export type AgentProfileAdopt = { which: OrAll<FromSource>, scope: ProfileScope, role?: Line, archive_source?: boolean, digest?: Sha256, };
 export type AgentProfileArchive = { role: Line, scope: ProfileScope, archived: boolean, hash?: Sha256, };
 export type AgentProfileClone = { from: Line, from_scope: ProfileScope, role: Line, scope: ProfileScope, };
 /**

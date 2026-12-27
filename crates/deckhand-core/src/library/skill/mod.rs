@@ -4,11 +4,15 @@
 //! |---|---|
 //! | `write` | `skill.write`, `skill.graduate`, `skill.scope`, `skill.remove`, `skill.purge`: every change through `ledger`, keeping all untouched bytes of `SKILL.md` |
 //! | `trust` | `skill.trust`, and the one-read check of companion files beside `SKILL.md` ([`load_trusted_assets`]) |
+//! | `verify` | inert preview, and reviewed commands in a detached checkout |
 //! | `uses` | `skill.record_use`, and [`record_chat_uses`]: counted in the store, once per chat, never written into `SKILL.md` |
 
 pub mod trust;
 pub mod uses;
+mod verify;
 mod write;
+pub(super) use verify::Verification;
+pub(super) use write::{apply_scope, check_scope_caller};
 
 use deckhand_protocol::{
     authority::{Is, Target},

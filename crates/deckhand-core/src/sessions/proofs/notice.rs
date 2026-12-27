@@ -190,6 +190,25 @@ fn only_the_window_here_hears_and_only_always_in_front() {
 }
 
 #[test]
+fn always_notifies_only_for_tabs_out_of_sight() {
+    use deckhand_protocol::message::{ClientMessage, Facts};
+    let mut hand = Hand::new();
+    let behind = hand.talks();
+    let front = hand.talks();
+    hand.desk.says(&hand.window, &ClientMessage::Facts(Facts { focused: true, hidden: false, usage_visible: None, light: None, scale: None, fps: None }));
+    let mut settings = NotificationSettings::at_first();
+    settings.waiting.as_mut().unwrap().system = NotifyWhen::Always;
+    assert_eq!(hand.asks(SettingSet { setting: Setting::Notifications(settings) }), Heard::Done);
+    for it in [&front, &behind] {
+        hand.turn(it.agent, true);
+        hand.says(it.agent, serde_json::json!([{"fact":"dialog_opened","dialog":"d","question":"Go?","waits_for":"permission"}]));
+    }
+    let calls = sent(&mut hand.desk, &mut hand.window);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!((calls[0].tab, calls[0].in_front, calls[0].shown, calls[0].sound), (behind.tab, true, true, NoticeSound::Tink));
+}
+
+#[test]
 fn a_blocking_question_is_answered_once_by_its_own_number() {
     use deckhand_protocol::command::{agents::AskUser, desk::AskAnswer};
     let mut hand = Hand::new();

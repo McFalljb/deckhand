@@ -143,6 +143,7 @@ state! {
         chats: Kept<ConversationId, history::Chat> = "sessions_history",
         homes: Live<(), Vec<ConversationsIn>>,
         reading: Live<(), workspace::Reading>,
+        /// The last scan, live report or Pi rename that saw this conversation.
         read: Live<ConversationId, workspace::Reading>,
         reported: Live<TabId, ConversationId>,
         files: Live<(), std::sync::Arc<Vec<Transcript>>>,

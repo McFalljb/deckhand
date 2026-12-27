@@ -115,16 +115,51 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &crate::model::News) {
     if its.conversation.as_ref() != Some(&fact.conversation) {
         return;
     }
-    if cx.model[Sessions].chats.get(&fact.conversation).is_some() {
-        if fact.resumed == Some(true) {
-            titles::sync(cx, &fact.conversation);
+    let id = &fact.conversation;
+    let old = match cx.model[Sessions].chats.find(id) {
+        Some(Ok(chat)) if chat.harness == its.harness && chat.account == its.account => Some(chat),
+        Some(_) => return, // Not ours to change, or stored by a newer core.
+        None => None,
+    };
+    let register = fact.file.is_some() && old.is_none_or(|chat| chat.gone);
+    let retry = old.is_some_and(|chat| chat.cursor.is_none()) && cx.model[Sessions].reported.get(&tab) != Some(id);
+    let found = (register || retry).then(|| workspace::Seen { folder: its.folder.clone(), oldest: Some(its.began), newest: Some(cx.now().wall) });
+    if register {
+        let Some(file) = fact.file.as_ref().and_then(|path| Place::new(path.as_str()).ok()) else { return };
+        // This path is only for display. Only discovery in a harness folder can publish a transcript or authorize a read.
+        let now = workspace::reads(cx);
+        if old.is_some() {
+            let chat = cx.model[Sessions].chats.change(id).expect("just seen");
+            chat.gone = false;
+            if chat.file != file {
+                chat.file = file;
+                chat.cursor = None;
+            }
+        } else {
+            let chat = Chat {
+                harness: its.harness.clone(),
+                account: its.account.clone(),
+                file,
+                folder: its.folder.clone(),
+                project: workspace::project_at(cx.model, &its.folder),
+                created: Some(its.began),
+                changed: cx.now().wall,
+                model: its.chosen.model.as_ref().map(|name| Words::new(name.as_str())),
+                title: Title::First(cx.model[Sessions].tab(tab).expect("its tab").title.clone()),
+                cursor: None,
+                gone: false,
+            };
+            cx.model[Sessions].chats.insert(id.clone(), chat);
         }
-    } else if fact.file.is_some() && cx.model[Sessions].reported.get(&tab) != Some(&fact.conversation) {
-        // What an agent reports is not permission to read a path. Only the harness's folders are scanned.
-        let found = workspace::Seen { folder: its.folder.clone(), oldest: Some(its.began), newest: Some(cx.now().wall) };
-        if workspace::seen(cx, vec![found]).is_ok() {
-            cx.model[Sessions].reported.insert(tab, fact.conversation.clone());
-        }
+        cx.model[Sessions].read.insert(id.clone(), now);
+    }
+    if register || fact.resumed == Some(true) {
+        titles::sync(cx, id);
+    }
+    if let Some(found) = found
+        && workspace::seen(cx, vec![found]).is_ok()
+    {
+        cx.model[Sessions].reported.insert(tab, id.clone());
     }
 }
 
@@ -146,6 +181,9 @@ pub(super) struct Chat {
     cursor: Option<Box<Cursor>>,
 }
 impl Chat {
+    pub fn pi_named(&self) -> bool {
+        self.harness.as_str() == "pi" && self.cursor.as_ref().is_some_and(|it| it.reader().has_session_info())
+    }
     pub fn folder<'a>(&'a self, model: &'a Model) -> &'a Place {
         self.project.and_then(|id| workspace::folder_of(model, id).ok()).unwrap_or(&self.folder)
     }
@@ -281,7 +319,7 @@ impl Step for Found {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Listing, Refusal>) -> Outcome<Done> {
         if self.still(cx) {
             let Listing { files, whole } = came?;
-            let prior: BTreeMap<_, _> = cx.model[Sessions].chats.iter().map(|(id, it)| (it.file.clone(), id.clone())).collect();
+            let prior: BTreeMap<_, _> = cx.model[Sessions].chats.iter().filter(|(_, it)| it.cursor.is_some()).map(|(id, it)| (it.file.clone(), id.clone())).collect();
             let next = Next { reading: self.0, files: Arc::new(files), prior: Arc::new(prior), at: 0, whole };
             next.begin(cx)?;
         }
@@ -437,6 +475,10 @@ impl Unasked for Next {
     }
 }
 fn accept(cx: &mut Cx<'_>, reading: Reading, id: ConversationId, mut chat: Chat) {
+    // A live report or acknowledged rename after discovery began is newer than this entire batch.
+    if cx.model[Sessions].read.get(&id) > Some(&reading) {
+        return;
+    }
     let previous = cx.model[Sessions].read.insert(id.clone(), reading);
     if let Some(old) = cx.model[Sessions].chats.find(&id) {
         let Ok(old) = old else { return };
@@ -449,7 +491,7 @@ fn accept(cx: &mut Cx<'_>, reading: Reading, id: ConversationId, mut chat: Chat)
             }
         }
         if same {
-            if matches!(old.title, Title::User(_)) {
+            if matches!(old.title, Title::User(_)) && !chat.pi_named() {
                 chat.title = old.title.clone();
             }
             if chat.folder == old.folder {
@@ -471,7 +513,7 @@ fn finish(cx: &mut Cx<'_>, reading: Reading, whole: Result<(), Refusal>) {
     cx.model[Sessions].reading.remove(&());
     if whole.is_ok() {
         let sessions = &mut cx.model[Sessions];
-        let gone: Vec<_> = sessions.chats.iter().filter(|(id, it)| !it.gone && sessions.read.get(id) != Some(&reading)).map(|(id, _)| id.clone()).collect();
+        let gone: Vec<_> = sessions.chats.iter().filter(|(id, it)| !it.gone && sessions.read.get(id) < Some(&reading)).map(|(id, _)| id.clone()).collect();
         for id in gone {
             sessions.chats.change(&id).expect("seen").gone = true;
         }
@@ -479,7 +521,7 @@ fn finish(cx: &mut Cx<'_>, reading: Reading, whole: Result<(), Refusal>) {
     let found = cx.model[Sessions]
         .chats
         .iter()
-        .filter(|(id, _)| cx.model[Sessions].read.get(id) == Some(&reading))
+        .filter(|(id, _)| cx.model[Sessions].read.get(id) >= Some(&reading))
         .map(|(_, it)| workspace::Seen { folder: it.folder(cx.model).clone(), oldest: it.created, newest: Some(it.changed) })
         .collect();
     let _ = workspace::seen_all(cx, reading, found, whole);
@@ -535,6 +577,9 @@ fn info(see: &See<'_>, id: &ConversationId) -> Result<ConversationInfoReply, Ref
 impl Handle<Sessions> for ConversationInfo {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let chat = find(&cx.see(), &self.conversation)?;
+        if chat.other_account(&cx.see()) {
+            return Err(missing());
+        }
         Ok(Target::new(chat.at(&cx.see()), Is::Thing { started: false, taken_over: false }))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ConversationInfoReply> {

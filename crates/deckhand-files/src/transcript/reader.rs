@@ -100,6 +100,8 @@ pub struct Reader {
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 struct Titles {
     given: Option<Clean>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cleared: bool,
     asked: Option<Clean>,
     made: Option<Clean>,
     summary: Option<Clean>,
@@ -138,8 +140,12 @@ impl Reader {
     }
     /// In descending order: the latest name, first words and a goal or generated title. An empty name clears the first one only.
     pub fn title_parts(&self) -> [Option<&Clean>; 3] {
-        let Titles { given, asked, made, summary } = &self.titles;
+        let Titles { given, asked, made, summary, .. } = &self.titles;
         [given.as_ref(), asked.as_ref(), made.as_ref().or(summary.as_ref())]
+    }
+    /// An explicit empty name also supersedes the title supplied at launch.
+    pub fn has_session_info(&self) -> bool {
+        self.titles.given.is_some() || self.titles.cleared
     }
     fn as_title(&self, text: &str) -> Option<Clean> {
         if !self.history {
@@ -284,7 +290,10 @@ impl Reader {
                 self.with_role(|| pi::role_of(line));
             }
             // (an empty one takes the name away again)
-            pi::Line::Name(name) => self.titles.given = self.as_title(name),
+            pi::Line::Name(name) => {
+                self.titles.given = self.as_title(name);
+                self.titles.cleared = self.titles.given.is_none();
+            }
             pi::Line::Model { provider, model: Some(model) } => {
                 self.with_model(Some(&full_model(provider, model)));
             }

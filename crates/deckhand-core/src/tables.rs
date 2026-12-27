@@ -226,6 +226,13 @@ pub(crate) const OF_ALL: Domains = Domains {
     },
 };
 
+#[cfg(test)]
+pub(crate) static WITH_PI: Domains = Domains {
+    commands: crate::probe::handlers,
+    above: Above { others: &[&ABOVE_FOLDERS, &ABOVE_LEDGER, &RULES_FOR_FILES, &ABOVE_AGENTS, &harness::AllAbove::new(&[&harness::scripted::PI])], ..OF_ALL.above },
+    ..OF_ALL
+};
+
 /// Every table that a domain asks for by its type is there, or the core stops where that one first asks.
 #[test]
 fn each_who_looks_up_is_given_its_table() {

@@ -1,4 +1,4 @@
-//! The checkpoint of a transcript, and who gave a conversation its title. Nothing read on the disk replaces a user's rename.
+//! The checkpoint of a transcript, and who gave a conversation its title. A late reading cannot undo a rename.
 
 use super::{
     Sessions, again, agents,
@@ -83,7 +83,7 @@ impl Cursor {
         self.size
     }
     fn continues(&self, file: &mut dyn files::Chat, is: &Thing, head: &[u8]) -> Result<bool, Refusal> {
-        if self.size != self.end || self.end == 0 || is.size < self.size || (self.size == is.size && self.written != is.written) {
+        if self.end == 0 || is.size < self.size || (self.size == is.size && self.written != is.written) {
             return Ok(false);
         }
         let before = HEAD.min(self.end as usize);
@@ -96,7 +96,7 @@ impl Cursor {
         if head.len() != HEAD.min(is.size as usize) {
             return Err(changed());
         }
-        let mut cursor = Self { reader: Reader::for_history(format, is.written / 1_000_000_000), size: is.size, end: 0, head: Sha256::digest(&head).into(), written: is.written };
+        let mut cursor = Self { reader: Reader::for_history(format, is.written / 1_000_000_000), size: is.size, end: 0, head: [0; 32], written: is.written };
         if let Some(old) = old
             && !packed
             && old.continues(file, is, &head)?
@@ -157,6 +157,8 @@ impl Cursor {
             return Err(changed());
         }
         assert!(cursor.end <= cursor.size);
+        // Only the complete prefix belongs to the checkpoint. The writer may still be changing the last line.
+        cursor.head = Sha256::digest(&head[..HEAD.min(cursor.end as usize)]).into();
         Ok(cursor)
     }
 }
@@ -177,9 +179,10 @@ pub(super) fn sync(cx: &mut Cx<'_>, id: &ConversationId) {
         return;
     }
     let named = matches!(chat.title, Title::User(_));
+    let from_pi = chat.pi_named();
     let mut title = activity::Title { text: words, by_user: named };
     activity::known(cx, agent, |known| {
-        if let Some(user) = known.title.as_ref().filter(|it| it.by_user && !named) {
+        if let Some(user) = known.title.as_ref().filter(|it| it.by_user && !named && !from_pi) {
             title = user.clone();
         } else {
             known.title = Some(title.clone());
@@ -236,6 +239,11 @@ fn rename(cx: &mut Cx<'_>, id: &ConversationId, name: &Line) -> Outcome<Done> {
     let name = name.as_str();
     let chat = cx.model[Sessions].chats.change(id).ok_or_else(history::missing)?;
     chat.title = Title::User(Words::new(&name[..name.floor_char_boundary(200)]));
+    if chat.harness.as_str() == "pi" {
+        // Pi has written the name. A read already under way can have neither that name nor its new offset.
+        let now = crate::workspace::reads(cx);
+        cx.model[Sessions].read.insert(id.clone(), now);
+    }
     sync(cx, id);
     Ok(Done {}.into())
 }

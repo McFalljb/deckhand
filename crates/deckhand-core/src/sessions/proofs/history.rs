@@ -2,7 +2,10 @@
 use super::agents::{Hand, start};
 use super::*;
 use crate::{
-    engine::{Handle, testing::for_script},
+    engine::{
+        Handle,
+        testing::{ALL, Cast, done, finished, for_script, setup},
+    },
     model::place::Place,
     workspace::testing::{files, looks, projects},
 };
@@ -10,9 +13,10 @@ use deckhand_files::transcript::Harness;
 use deckhand_protocol::{
     authority::Is,
     command::{
-        agents::{AgentPlace, AgentResume, AgentStart, AsSession, Ended, EndedConversation},
+        agents::{AgentPlace, AgentReport, AgentResume, AgentStart, AgentStarted, AsSession, Ended, EndedConversation},
         desk::{ConversationInfo, ConversationRename, PinConversation, Pinnable, ProjectSelect, SessionPin},
     },
+    message::{Call, CallWhat, CoreMessage, Finished},
     policy::{Level, Reach},
     view::ConversationRow,
 };
@@ -154,6 +158,105 @@ fn a_user_name_beats_a_late_read_and_survives_a_new_core() {
 }
 
 #[test]
+fn only_the_user_here_can_copy_conversation_info() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let mut browser = desk.browser();
+    files(&desk).put(FILE, HEADER);
+    scan(&mut desk, root("pi"));
+    let copy = || ConversationInfo { conversation: id(), copy: Some(true) };
+    desk.asks(&mut browser, copy());
+    assert_eq!(desk.answer(&mut browser), Heard::Refused(ErrorCode::UserOnly));
+    assert!(desk.hears(&mut window).is_empty());
+    desk.asks(&mut window, copy());
+    let said = desk.hears(&mut window);
+    let [CoreMessage::Call(Call { call, what: CallWhat::CopyText(copy) }), pending] = &said[..] else { panic!("{said:?}") };
+    assert_eq!(Heard::of(pending.clone()), Heard::Pending);
+    desk.answers(&window, *call, done());
+    let [CoreMessage::Finished(Finished { answer, .. })] = &desk.hears(&mut window)[..] else { panic!() };
+    let reply = answer.clone().read::<ConversationInfo>().unwrap();
+    assert_eq!(copy.text, reply.text);
+    assert!(copy.text.as_str().contains(FILE));
+}
+
+fn live_pi(title: Option<Line>) -> (Hand, AgentStarted) {
+    static PI: Cast = Cast { domains: &crate::tables::WITH_PI, ..ALL };
+    let mut hand = Hand::with(Desk::of(setup(), &PI));
+    hand.desk.watch(&mut hand.window, &[ViewName::History, ViewName::Tabs]);
+    let it = hand.starts(AgentStart { harness: "pi".parse().unwrap(), title, ..start(None) });
+    let mut link = hand.of(it.agent, it.session, it.tab);
+    let report: AgentReport = serde_json::from_value(serde_json::json!({
+        "conversation": { "conversation": id(), "file": FILE },
+        "facts": [{"fact":"now", "turn":false, "running":[], "dialogs":[]}]
+    }))
+    .unwrap();
+    assert_eq!(hand.said(&mut link, report), Heard::Done);
+    (hand, it)
+}
+
+#[test]
+fn a_live_conversation_is_known_before_any_rescan() {
+    let (mut hand, it) = live_pi(Some(Line::cleaned("Start")));
+    hand.desk.asks(&mut hand.window, ConversationInfo { conversation: id(), copy: None });
+    let info = hand.desk.reply::<ConversationInfo>(&mut hand.window);
+    assert_eq!((info.file.unwrap().as_str(), info.title.as_str()), (FILE, "Start"));
+    assert_eq!(hand.asks(rename("New")), Heard::Pending);
+    hand.answers(it.agent, Ok(()));
+    assert_eq!(hand.desk.answer(&mut hand.window), finished(Heard::Done));
+    assert_eq!(row(&mut hand.desk, &mut hand.window).title.as_str(), "New");
+    assert!(transcripts(hand.desk.model()).is_none(), "only a listing can authorize transcript reads");
+    hand.desk.works("Discover("); // An empty listing begun before Pi reported the new conversation.
+    assert!(!row(&mut hand.desk, &mut hand.window).gone);
+    assert!(transcripts(hand.desk.model()).unwrap().is_empty());
+}
+
+#[test]
+fn pi_can_clear_even_the_name_given_at_launch() {
+    let (mut hand, _) = live_pi(Some(Line::cleaned("Start")));
+    hand.desk.works("Discover(");
+    let disk = files(&hand.desk);
+    disk.put(FILE, HEADER);
+    scan(&mut hand.desk, root("pi"));
+    assert_eq!(row(&mut hand.desk, &mut hand.window).title.as_str(), "Start");
+    disk.put(FILE, HEADER.to_owned() + "{\"type\":\"session_info\",\"name\":\" \"}\n");
+    scan(&mut hand.desk, root("pi"));
+    assert_eq!(row(&mut hand.desk, &mut hand.window).title.as_str(), "Untitled session · 2026-02-03");
+}
+
+#[test]
+fn a_live_pi_rename_beats_a_late_read_but_not_a_later_name_or_clear() {
+    let (mut hand, it) = live_pi(None);
+    hand.desk.works("Discover(");
+    let disk = files(&hand.desk);
+    let mut text = HEADER.to_owned() + "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"First\"}}\n";
+    text += "{\"type\":\"session_info\",\"name\":\"Old\"}\n";
+    disk.put(FILE, text.as_str());
+    scan(&mut hand.desk, root("pi"));
+    let check = |hand: &mut Hand, expected: &str| {
+        assert_eq!(row(&mut hand.desk, &mut hand.window).title.as_str(), expected);
+        assert_eq!(hand.window.views.views().tabs.as_ref().unwrap().0[&it.tab.unwrap()].title.as_str(), expected);
+    };
+    check(&mut hand, "Old");
+    begin_scan(&mut hand.desk, root("pi"));
+    hand.desk.works("Discover(");
+    assert_eq!(hand.asks(rename("V1")), Heard::Pending);
+    assert_eq!(harness::scripted::told(hand.desk.model()).unwrap(), format!("{} is called V1", it.agent));
+    hand.answers(it.agent, Ok(()));
+    assert_eq!(hand.desk.answer(&mut hand.window), finished(Heard::Done));
+    check(&mut hand, "V1");
+    hand.desk.works("ReadChats(");
+    looks(&mut hand.desk);
+    check(&mut hand, "V1");
+    text += "{\"type\":\"session_info\",\"name\":\"V1\"}\n";
+    for (name, expected) in [("V2", "V2"), (" ", "First")] {
+        text += &format!("{{\"type\":\"session_info\",\"name\":\"{name}\"}}\n");
+        disk.put(FILE, text.as_str());
+        scan(&mut hand.desk, root("pi"));
+        check(&mut hand, expected);
+    }
+}
+
+#[test]
 fn resume_opens_the_disk_conversation_in_its_own_folder() {
     let mut hand = Hand::new();
     let disk = files(&hand.desk);
@@ -221,6 +324,15 @@ fn a_different_account_is_not_the_callers() {
         assert!(history(&cx.see()).unwrap().0.is_empty());
     });
     assert!(matches!(hand.said(&mut who, resume(None)), Heard::Refused(_)));
+    use deckhand_protocol::{
+        caller::AgentRole,
+        command::desk::PolicySet,
+        policy::{Capability, Decision, PolicyCapability, PolicyChange},
+        which,
+    };
+    let change = PolicyChange::Capability(PolicyCapability { role: AgentRole::TabAgent, capability: Capability::Workspace, decision: Decision::Ask });
+    assert_eq!(hand.asks(PolicySet { change, place: which::Place::Default(which::Yes) }), Heard::Done);
+    assert_eq!(hand.said(&mut who, ConversationInfo { conversation: id(), copy: None }), Heard::Refused(ErrorCode::NotFound));
 }
 
 #[test]
@@ -285,6 +397,16 @@ fn a_checkpoint_resumes_after_the_newline_without_reading_the_middle() {
     let next = Cursor::read(Harness::Pi, &mut file, &is, Some(&before), false).unwrap();
     assert_eq!(next.reader().title().map(|it| &**it), Some("Here"));
     assert!(file.read < 5000, "{} bytes reread", file.read);
+    file.bytes.extend_from_slice(b"{\"type\":\"session_info\",\"name\":\"Tail\"}");
+    let is = file.is().unwrap();
+    let partial = Cursor::read(Harness::Pi, &mut file, &is, Some(&next), false).unwrap();
+    assert_eq!(partial.reader().title().map(|it| &**it), Some("Here"));
+    file.bytes.push(b'\n');
+    file.read = 0;
+    let is = file.is().unwrap();
+    let complete = Cursor::read(Harness::Pi, &mut file, &is, Some(&partial), false).unwrap();
+    assert_eq!(complete.reader().title().map(|it| &**it), Some("Tail"));
+    assert!(file.read < 5000, "{} bytes reread after a partial line", file.read);
     scan(&mut desk, root("pi"));
     desk.there.0.borrow_mut().seen = Some(Seen::default());
     scan(&mut desk, root("pi"));

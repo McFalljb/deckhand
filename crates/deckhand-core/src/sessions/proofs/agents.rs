@@ -55,7 +55,9 @@ pub(super) struct Hand {
 }
 impl Hand {
     pub(super) fn new() -> Self {
-        let mut desk = Desk::new();
+        Self::with(Desk::new())
+    }
+    pub(super) fn with(mut desk: Desk) -> Self {
         desk.attaches();
         {
             let world = desk.there.0.borrow();
@@ -204,7 +206,7 @@ impl Hand {
         harness::started(self.desk.model(), agent).unwrap().child
     }
     /// The harness's answer to what it was told.
-    fn answers(&mut self, agent: AgentId, how: Result<(), ErrorCode>) {
+    pub(super) fn answers(&mut self, agent: AgentId, how: Result<(), ErrorCode>) {
         self.desk.does(|cx| cx.end_of::<()>(&agent, &how.map_err(|code| Refusal::new(code, "It can't."))));
     }
     fn waits(&self, agent: AgentId) -> Option<Later> {

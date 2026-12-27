@@ -162,7 +162,7 @@ fn show(cx: &mut Cx<'_>, what: &Notice) {
     if what.session.is_some_and(|id| sidebar::is_hidden(cx.model, id) || cx.model[Sessions].session(id).is_ok_and(|it| it.is_atlas()) && !cx.model[Settings].atlas_notifies()) {
         return;
     }
-    if what.by.is_none() && by.system != NotifyWhen::Always && what.tab.is_some_and(|tab| shown::is_seen(cx.model, tab)) {
+    if what.by.is_none() && what.tab.is_some_and(|tab| shown::is_seen(cx.model, tab)) {
         return;
     }
     // Notification Center may be visible on a locked screen. Keep the question itself and file paths out of it.

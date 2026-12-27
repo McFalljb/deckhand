@@ -96,12 +96,15 @@ pub fn ring(cx: &mut Cx<'_>, notice: Notice) {
     assert!(notice.kind != NoticeKind::Agent || notice.by.is_some() || notice.harness.is_some(), "whose agent it is about decides who may see it");
     let its = &cx.model[Activity];
     let visible = notice.by.is_none() && its.in_front.iter().any(|(_, tab)| tab.shows(&notice));
+    if visible {
+        return;
+    }
     let by = cx.model[Settings].notifies(notice.kind);
     // A failed user action may have no other answer. It has neither a session nor a job of its own.
     let failed = notice.kind == NoticeKind::Error && notice.by.is_none() && notice.session.is_none() && notice.tab.is_none() && notice.job.is_none() && notice.service.is_none();
     let now = cx.now();
     let notice = Notice { at: now.wall, read: false, title: short(&notice.title), summary: notice.summary.as_ref().map(short), ..notice };
-    if visible || !by.bell && !failed {
+    if !by.bell && !failed {
         cx.tell(News::Rang { id: None, notice: Box::new(notice), again: false });
         return;
     }

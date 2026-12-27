@@ -1,0 +1,11 @@
+{"type":"session.start","timestamp":"2026-12-02T10:00:00.000Z","data":{"sessionId":"aaaaaaaa-0000-4000-8000-000000000001"}}
+{"type":"user.message","data":{"content":"first copilot_parse_turn_one"}}
+{"type":"skill.invoked","data":{"name":"cp-deploy-check","path":"/notes/skills/cp-deploy-check/SKILL.md"}}
+{"type":"skill.invoked","data":{"name":"cp-never-used","path":"/native/skills/cp-never-used/SKILL.md"}}
+{"type":"skill.invoked","data":{"name":"cp-never-used","path":"/notes/skills/cp-never-used/SKILL.md"}}
+{"type":"skill.invoked","data":{"name":"cp-never-used","path":"/notes/skills/cp-deploy-check/SKILL.md"}}
+{"type":"skill.invoked","data":{"name":"cp-never-used","path":null}}
+{"type":"skill.invoked","data":{"name":["not","a","string"]}}
+{"type":42,"data":{"content":"x"}}
+{"type":"assistant.message","data":{"content":"second copilot_parse_turn_two"}}
+{"type":"skill.invoked","data":{"name":"cp-deploy-check","path":"/notes/skills/cp-deploy-check/SKILL.md"}}

@@ -141,6 +141,8 @@ pub trait Files {
 
 /// A chat's file that is open. Whatever has its name by now, it stays this one.
 pub trait Chat {
+    /// The worker's cancellation flag while the open file borrows its files.
+    fn cancelled(&self) -> bool;
     /// Which file it is, and how it is right now.
     fn is(&mut self) -> Result<Thing, Refusal>;
     /// So many bytes from this one on, and fewer only at its end.
@@ -267,7 +269,7 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
     }
     fn chat<'a>(&'a mut self, chat: &Place, root: &Place) -> Result<Box<dyn Chat + 'a>, Refusal> {
         let file = self.drive.chat(chat.path(), root.path()).map_err(|why| unread(chat, &why))?;
-        Ok(Box::new(OpenChat { drive: &mut self.drive, file, at: chat.clone() }))
+        Ok(Box::new(OpenChat { drive: &mut self.drive, gate: &self.gate, file, at: chat.clone() }))
     }
     fn save(&mut self, save: &Save) -> Saved {
         saved(self, None, save, SavePolicy::Keep)
@@ -364,12 +366,16 @@ fn whole(from: &Place, read: Result<acts::Whole, ReadError>) -> Result<Read, Ref
     let whole = read.map_err(|why| unread(from, &why))?;
     Ok(Read { bytes: whole.bytes, cut: whole.cut, is: Item { at: place(&whole.real, from)?, is: whole.is } })
 }
-struct OpenChat<'a, D: Drive> {
+struct OpenChat<'a, D: Drive, G> {
+    gate: &'a G,
     drive: &'a mut D,
     file: D::File,
     at: Place,
 }
-impl<D: Drive> Chat for OpenChat<'_, D> {
+impl<D: Drive, G: Gate> Chat for OpenChat<'_, D, G> {
+    fn cancelled(&self) -> bool {
+        self.gate.is_stopped()
+    }
     fn is(&mut self) -> Result<Thing, Refusal> {
         self.drive.about_open(Open::File(&self.file)).map_err(|why| refusal(&self.at, why))
     }

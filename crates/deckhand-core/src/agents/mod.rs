@@ -1,5 +1,9 @@
 //! The adapters of Codex, Antigravity and Copilot.
 
+mod copilot;
+
+pub use copilot::{Copilot, copilot_skills};
+
 use crate::{
     engine::command::stubs,
     model::{Domain, rows::state},

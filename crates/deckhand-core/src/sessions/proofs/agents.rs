@@ -278,8 +278,10 @@ impl Hand {
             self.desk.there.0.borrow().files.put(format!("/home/ada/.scripted-{it}/signed-in"), "");
         }
         self.desk.does(harness::looks_anew);
-        while self.desk.is_at_work("Scans(") {
-            self.desk.works("Scans(");
+        for job in ["Scans(", "OnDisk"] {
+            while self.desk.is_at_work(job) {
+                self.desk.works(job);
+            }
         }
     }
     fn has_silent(&mut self) {

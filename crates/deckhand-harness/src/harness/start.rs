@@ -202,6 +202,8 @@ pub struct Begun {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Looks {
     pub(super) harness: &'static dyn Harness,
+    pub(super) data: Place,
+    pub(super) installed: Option<Line>,
     /// The folder of the account.
     pub(super) home: Place,
     /// What has to be so of the account right then.
@@ -226,7 +228,20 @@ impl Looks {
         let own = model[Harnesses].started.get(&wish.agent).and_then(Row::last).map(|its| (its.child, its.conversation.clone()));
         let or_new = matches!(wish.talk, Talk::GoesOn { or_new: true, .. });
         let sure = account.and_then(|it| it.sure.clone());
-        Ok(Self { harness: *adapter, home, sure, conversation, folder: wish.folder.clone(), or_new, places, shell: find::said(model, &wish.harness), own })
+        let setup = model.engine.setup();
+        Ok(Self {
+            harness: *adapter,
+            data: setup.data.clone(),
+            installed: setup.installed.clone(),
+            home,
+            sure,
+            conversation,
+            folder: wish.folder.clone(),
+            or_new,
+            places,
+            shell: find::said(model, &wish.harness),
+            own,
+        })
     }
     /// Whether that was for the same account. **Whoever wants one means the folder that it was then:** its name, or what a project chose,
     /// can be another one's a moment later, and nobody goes on with that unless they are asked for it anew.
@@ -242,6 +257,11 @@ impl Work for Looks {
     fn work(self, outside: &mut dyn Outside) -> Result<Saw, Refusal> {
         self.sure.as_ref().map_or(Ok(()), |sure| sure.check(outside, &self.home))?;
         let program = find::now(outside.files(), &self.places, self.harness.facts(), &self.shell);
+        if let Sought::There(found) = &program
+            && self.harness.facts().ways.iter().any(|way| found.version.is_none_or(|version| version >= way.from))
+        {
+            self.harness.check_installation(outside.files(), &self.data, self.installed.as_ref().map(Line::as_str))?;
+        }
         let conversation = self.conversation.as_ref().map(|it| self.harness.find(outside, &self.home, Which::One(it)));
         let works_in = WorksIn::look(outside.files(), &self.folder);
         Ok(Saw { looked: self, program, conversation, works_in })
@@ -526,6 +546,8 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         shell,
         tools: wish.picked.as_ref().map(|it| &it.tools),
         fresh,
+        data: &looks.data,
+        installed: looks.installed.as_ref().map(Line::as_str),
     })?;
     if !keeps(own.confinement, confine) || own.shell && !shell {
         return Err(Refusal::new(ErrorCode::CantNarrow, format!("{} can't be kept to less than it has, and this one was to have less.", facts.name)));

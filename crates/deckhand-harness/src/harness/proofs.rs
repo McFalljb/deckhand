@@ -111,8 +111,11 @@ fn looked(wish: &Wish) -> Looks {
         "shares" => &scripted::SHARES,
         _ => &scripted::NAMES,
     };
+    let setup = crate::engine::testing::setup();
     Looks {
         harness,
+        data: setup.data,
+        installed: setup.installed,
         home: place(&format!("/home/ada/.{}", wish.harness)),
         sure: None,
         conversation,

@@ -767,6 +767,12 @@ fn a_repository_without_commits_a_branch_or_a_remote() {
     assert_eq!((see(&root).upstream.as_deref(), see(&root).target), (Some("first"), None));
     let outside = tempfile::tempdir().unwrap();
     assert!(state(outside.path(), &|| false).unwrap_err().contains("not in a Git repository"));
+    // git am leaves rebase-apply/applying (unlike rebase)
+    let applying = repo.path(".git/rebase-apply");
+    std::fs::create_dir(&applying).unwrap();
+    std::fs::write(applying.join("applying"), "").unwrap();
+    assert_eq!(see(&root).doing, Some("am"));
+    std::fs::remove_dir_all(&applying).unwrap();
     // a folder with a line break in its name (Windows has none), in which a cherry-pick stopped
     #[cfg(unix)]
     {

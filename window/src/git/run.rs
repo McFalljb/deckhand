@@ -1,9 +1,9 @@
 //! Runs git: the one place that starts it. Its arguments are a list, never a string for a shell; what it
 //! prints is capped; it ends at a timeout, or when nobody waits for it any more, with all it started.
 //!
-//! There are two ways. A look ([`Git::looks`]) runs as the core's do (`GIT_FLAGS`, src/core/changes_run.odin):
-//! with names that are no patterns, without optional locks, the repository's hooks or its file-system monitor,
-//! and it fetches nothing. What the user asks for ([`Git::acts`]) is their own command, so it runs as the core runs their commit: with their
+//! There are two ways. A look ([`Git::looks`]) runs read-only:
+//! with literal pathspecs, without optional locks, the repository's hooks or its file-system monitor,
+//! and without fetching missing objects. What the user asks for ([`Git::acts`]) is their own command, so it runs as a commit does: with their
 //! hooks. It never asks for anything: git's own helpers and the ssh agent have the keys, or it fails.
 
 use std::ffi::OsStr;
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 /// Of a look, unless it says otherwise.
 const TIMEOUT: Duration = Duration::from_secs(5);
-/// Between SIGTERM, on which git takes its locks away, and SIGKILL (`changes_kill_grace` of the core).
+/// Between SIGTERM, on which git takes its locks away, and SIGKILL.
 const GRACE: Duration = Duration::from_secs(2);
 /// What git said on its way is kept up to this; the end of it says why it failed.
 const SAID_MAX: usize = 64 << 10;
@@ -386,17 +386,71 @@ fn has_not_ended(pid: libc::pid_t) -> bool {
 /// The ssh the repository's user has git use, so that it asks for nothing: a passphrase or a new host's key
 /// is a failure to be told of. None: one that is not OpenSSH, which has another way to say it.
 pub fn ssh_command(folder: &Path) -> Option<String> {
+    ssh_command_with(folder, std::env::var("GIT_SSH_VARIANT").ok(), std::env::var("GIT_SSH_COMMAND").ok(), std::env::var("GIT_SSH").ok())
+}
+
+fn ssh_command_with(folder: &Path, variant: Option<String>, cmd: Option<String>, ssh: Option<String>) -> Option<String> {
     let own =
         |key: &str| Git::looks(folder).run(&["config", "--get", key], 1 << 16).ok().and_then(|said| String::from_utf8(said).ok()).map(|said| said.trim().to_owned()).filter(|said| !said.is_empty());
-    let some = |value: Result<String, std::env::VarError>| value.ok().filter(|value| !value.is_empty());
-    let variant = some(std::env::var("GIT_SSH_VARIANT")).or_else(|| own("ssh.variant"));
+    let some = |value: Option<String>| value.filter(|value| !value.is_empty());
+    let variant = some(variant).or_else(|| own("ssh.variant"));
     if variant.is_some_and(|variant| !matches!(variant.as_str(), "ssh" | "auto")) {
         return None;
     }
     // (in the order git itself has them)
     let program = |path: String| format!("'{}'", path.replace('\'', r"'\''"));
-    let ssh = some(std::env::var("GIT_SSH_COMMAND")).or_else(|| own("core.sshCommand")).or_else(|| some(std::env::var("GIT_SSH")).map(program)).unwrap_or_else(|| "ssh".into());
+    let ssh = some(cmd).or_else(|| own("core.sshCommand")).or_else(|| some(ssh).map(program)).unwrap_or_else(|| "ssh".into());
     Some(format!("{ssh} -o BatchMode=yes"))
+}
+
+#[cfg(test)]
+mod env_tests {
+    use std::collections::HashMap;
+
+    use super::super::tests::Repo;
+    use super::*;
+
+    fn envs_of(cmd: &Command) -> HashMap<String, Option<String>> {
+        cmd.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect()
+    }
+
+    #[test]
+    fn looks_and_acts_shape_gits_environment() {
+        let repo = Repo::new();
+        let root = repo.path("");
+        let looks = Git::looks(&root);
+        let looks_envs = envs_of(&looks.git);
+        let looks_args: Vec<String> = looks.git.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        for cleared in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY"] {
+            assert_eq!(looks_envs.get(cleared), Some(&None), "looks clears {cleared}");
+        }
+        assert_eq!(looks_envs.get("GIT_NO_LAZY_FETCH"), Some(&Some("1".into())));
+        assert_eq!(looks_envs.get("GIT_TERMINAL_PROMPT"), Some(&Some("0".into())));
+        assert_eq!(looks_envs.get("GIT_CONFIG_GLOBAL"), Some(&Some("/dev/null".into())));
+        assert_eq!(looks_envs.get("GIT_CONFIG_NOSYSTEM"), Some(&Some("1".into())));
+        for flag in ["--no-optional-locks", "--literal-pathspecs", "core.hooksPath=/dev/null", "core.fsmonitor=false"] {
+            assert!(looks_args.iter().any(|a| a == flag), "looks passes {flag}: {looks_args:?}");
+        }
+
+        let acts = Git::acts(&root, Some("my-ssh -o BatchMode=yes"));
+        let acts_envs = envs_of(&acts.git);
+        for cleared in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ASKPASS", "SSH_ASKPASS"] {
+            assert_eq!(acts_envs.get(cleared), Some(&None), "acts clears {cleared}");
+        }
+        assert_eq!(acts_envs.get("GIT_EDITOR"), Some(&Some("true".into())));
+        assert_eq!(acts_envs.get("GIT_SEQUENCE_EDITOR"), Some(&Some("true".into())));
+        assert_eq!(acts_envs.get("GIT_MERGE_AUTOEDIT"), Some(&Some("no".into())));
+        assert_eq!(acts_envs.get("GIT_SSH_COMMAND"), Some(&Some("my-ssh -o BatchMode=yes".into())));
+        assert_eq!(acts_envs.get("SSH_ASKPASS_REQUIRE"), Some(&Some("never".into())));
+
+        // ssh_command precedence: GIT_SSH_VARIANT, GIT_SSH_COMMAND > core.sshCommand > GIT_SSH
+        assert_eq!(ssh_command_with(&root, Some("plink".into()), None, None), None);
+        assert_eq!(ssh_command_with(&root, Some("ssh".into()), Some("cmd -x".into()), Some("/bin/ssh".into())).as_deref(), Some("cmd -x -o BatchMode=yes"));
+        assert_eq!(ssh_command_with(&root, None, None, Some("/my 'ssh'/bin".into())).as_deref(), Some("'/my '\\''ssh'\\''/bin' -o BatchMode=yes"));
+        repo.git(&["config", "core.sshCommand", "cfg-ssh"]);
+        assert_eq!(ssh_command_with(&root, None, None, Some("/bin/ssh".into())).as_deref(), Some("cfg-ssh -o BatchMode=yes"));
+        assert_eq!(ssh_command_with(&root, Some("auto".into()), Some("env-ssh".into()), None).as_deref(), Some("env-ssh -o BatchMode=yes"));
+    }
 }
 
 #[cfg(all(test, unix))]

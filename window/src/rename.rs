@@ -1,4 +1,4 @@
-//! A file or folder gets another name or place (`rename_path`) by a panel. Text that is not saved cannot go
+//! A file or folder gets another name or place (`file.move`) by a panel. Text that is not saved cannot go
 //! along: the core knows an open document by the file it was opened from, and gives its text up only with
 //! it, so a save after the move would write the old name again and leave the new one as it was. So a rename
 //! is refused while there is such text, with `unsaved_changes`, and `save_and_rename`

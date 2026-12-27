@@ -187,12 +187,13 @@ describe("one more", () => {
           await press("machines-add");
           expect(page().target.value()).toBe("");
         }
-        type("me@two");
+        const since = kept ? "me@two" : "me@one"; // (in another form the same is another draft, too)
+        type(since);
         forget();
         core.finish(core.running("machine.pair"), said as any);
         await settled();
         const failed = !("machine" in said);
-        expect([page().target.value(), fields().length, last(top(), "submit_disabled"), sent, texts().includes("No such host."), toasts]).toEqual(["me@two", 2, false, [], false, failed ? ["No such host."] : []]);
+        expect([page().target.value(), fields().length, last(top(), "submit_disabled"), sent, texts().includes("No such host."), toasts]).toEqual([since, 2, false, [], false, failed ? ["No such host."] : []]);
       }
     }
   });

@@ -103,7 +103,7 @@ fn a_very_long_text_is_read_and_cut() {
     let mut core = Core::new();
     let text = "0123456789 abcdefghijklmnopqrstuvwxyz\n".repeat(100_000);
     let large = base64::Engine::encode(&base64::prelude::BASE64_STANDARD, &text);
-    core.plans("doc.compare", json!({ "how": "done", "reply": { "with": "disk" }, "large": { "/text": large } }));
+    core.plans("doc.compare", json!({ "how": "done", "reply": { "with": "disk", "rev": 1 }, "large": { "/text": large } }));
     let ran = core.desk.run("doc compare doc_4 disk");
     assert!(ran.code == Some(0) && ran.out.contains("text (lines 1-") && ran.out.contains(" of 100000):"), "{} {}", &ran.out[..200.min(ran.out.len())], ran.err);
     let next = more(&ran).unwrap();

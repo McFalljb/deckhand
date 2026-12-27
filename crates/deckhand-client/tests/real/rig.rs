@@ -177,7 +177,7 @@ pub fn compare() -> DocCompare {
 }
 pub const COMPARE: &str = "doc.compare";
 pub fn text(text: &str) -> Value {
-    json!({ "how": "done", "reply": { "with": "disk" }, "large": { "/text": BASE64_STANDARD.encode(text) } })
+    json!({ "how": "done", "reply": { "with": "disk", "rev": 1 }, "large": { "/text": BASE64_STANDARD.encode(text) } })
 }
 pub fn done() -> Value {
     json!({ "how": "done", "reply": {} })

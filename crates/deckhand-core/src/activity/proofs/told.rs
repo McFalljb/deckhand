@@ -581,9 +581,10 @@ impl Reader {
 /// So much can wait to be told at a time here, and so many batches can lie there and not be printed.
 const HELD_MAX: usize = 2;
 const CAME_MAX: usize = 2;
-/// So long is an order at most, of all that there are. (With 5 it is 875 states over a link and 1195 with hooks, in some minutes. The long
-/// ones are drawn.)
-const MOST: usize = 4;
+/// So long is an order at most, of all that there are: every day, and for long. (With 5 it is 875 states over a link and 1195 with hooks. The
+/// long ones are drawn.)
+const MOST: usize = 3;
+const MOST_FOR_LONG: usize = 4;
 /// Its first program.
 const KEY: u64 = 10;
 fn abilities(steers: bool) -> Vec<IntegrationAbility> {
@@ -594,29 +595,42 @@ const ABOUT_WORDS: [Step; 11] = {
     use Step::*;
     [Happens, IsToldAWord, IsToldAWordQuietly, Waits, TurnBegins, TurnEnds, Prints, Confirms, Reconnects, Killed, AnotherProgram]
 };
-fn in_every_order(hooks: bool, among: &[Step]) {
+fn in_every_order(hooks: bool, among: &[Step], most: usize) -> (usize, usize) {
     let goes = |steps: &[Step]| {
         let mut reader = Reader::new(hooks, !hooks);
         let could = steps.iter().all(|step| reader.does(*step) && reader.held().count() <= HELD_MAX && reader.came.len() <= CAME_MAX);
         could.then(|| (reader.state(), reader))
     };
-    let (states, tried) = every_way(among, MOST, goes, Reader::comes_to_rest);
-    assert!(states > 100 && tried > 700, "{states} {tried}");
+    every_way(among, most, goes, Reader::comes_to_rest)
 }
 #[test]
 fn each_thing_reaches_an_agent_with_a_link_once_in_every_order() {
-    in_every_order(false, &without_words());
+    let (states, tried) = in_every_order(false, &without_words(), MOST);
+    assert!(states > 30 && tried > 150, "{states} {tried}");
 }
 #[test]
 fn each_thing_reaches_an_agent_with_hooks_once_in_every_order() {
-    in_every_order(true, &without_words());
+    let (states, tried) = in_every_order(true, &without_words(), MOST);
+    assert!(states > 30 && tried > 150, "{states} {tried}");
 }
 fn without_words() -> Vec<Step> {
     STEPS.into_iter().filter(|it| !matches!(it, Step::IsToldAWord | Step::IsToldAWordQuietly)).collect()
 }
 #[test]
 fn a_word_of_its_starters_reaches_it_once_in_every_order() {
-    [false, true].into_iter().for_each(|hooks| in_every_order(hooks, &ABOUT_WORDS));
+    for hooks in [false, true] {
+        let (states, tried) = in_every_order(hooks, &ABOUT_WORDS, MOST);
+        assert!(states > 30 && tried > 150, "{states} {tried}");
+    }
+}
+/// Some minutes.
+#[test]
+#[ignore = "the same for long"]
+fn each_thing_reaches_an_agent_once_in_every_longer_order() {
+    for (hooks, among) in [(false, without_words()), (true, without_words()), (false, ABOUT_WORDS.to_vec()), (true, ABOUT_WORDS.to_vec())] {
+        let (states, tried) = in_every_order(hooks, &among, MOST_FOR_LONG);
+        assert!(states > 100 && tried > 700, "{states} {tried}");
+    }
 }
 proptest! {
     #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases / 4, max_shrink_iters: 4_000, ..ProptestConfig::default() })]

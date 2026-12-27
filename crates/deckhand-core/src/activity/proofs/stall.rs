@@ -254,13 +254,24 @@ impl Scene {
     }
 }
 
-/// Each three things that can happen, close to each other and far.
+/// Each two things that can happen, whatever a third one is, close to each other and far.
 #[test]
 fn whoever_stands_still_is_told_of_once_in_every_order() {
+    let told = after_each_three(|n, m, k| (n + m + k) % STEPS.len() == 0);
+    assert!(told.into_iter().all(|told| told > 80), "{told:?}");
+}
+/// Each three. Some minutes.
+#[test]
+#[ignore = "the same for long"]
+fn whoever_stands_still_is_told_of_once_in_every_longer_order() {
+    let told = after_each_three(|_, _, _| true);
+    assert!(told.into_iter().all(|told| told > 1_000), "{told:?}");
+}
+fn after_each_three(is_one: impl Fn(usize, usize, usize) -> bool) -> [usize; 2] {
     let mut told = [0; 2];
     for (n, first) in STEPS.into_iter().enumerate() {
-        for second in STEPS {
-            for (m, third) in STEPS.into_iter().enumerate() {
+        for (k, second) in STEPS.into_iter().enumerate() {
+            for (m, third) in STEPS.into_iter().enumerate().filter(|(m, _)| is_one(n, k, *m)) {
                 let gaps = [[1, 4, 3], [5, 1, 8], [7, 2, 4]][(n + m) % 3];
                 let mut scene = Scene::new();
                 let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -275,7 +286,7 @@ fn whoever_stands_still_is_told_of_once_in_every_order() {
             }
         }
     }
-    assert!(told.into_iter().all(|told| told > 1_000), "{told:?}");
+    told
 }
 proptest! {
     #![proptest_config(ProptestConfig::default())]

@@ -181,7 +181,7 @@ macro_rules! handles {
             fn propose(self, cx: &mut Cx<'_>) -> Outcome<Done> {
                 get(cx.model, &self.backup)?;
                 let target = Some(Words::new(&self.backup.to_string()));
-                propose(cx, self.into(), OrAll::ALL, target)?;
+                ledger::propose(cx, proposal(self.into(), OrAll::ALL, target))?;
                 Ok(Done {}.into())
             }
             fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {

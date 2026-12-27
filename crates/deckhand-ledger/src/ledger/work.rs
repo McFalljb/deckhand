@@ -628,10 +628,12 @@ fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item
         }
         (Todo::Move { is, .. }, Piece::Moved { to, .. }) => {
             let item = item.expect("it was looked at");
-            if let Moves::Direct(_, image) = is
-                && exactly(files, &item.at)?.image != *image
-            {
-                return Err(changed(&item.at).into());
+            if let Moves::Direct(was, image) = is {
+                // Nothing has moved. A vanished source is not a lost move to recover.
+                let seen = exactly(files, &item.at).map_err(|why| Broke { why, came: None })?;
+                if seen.image != *image || seen.is.is_none_or(|it| !was.is_still(&it) || it.names != 1) {
+                    return Err(Broke { why: changed(&item.at), came: None });
+                }
             }
             above(files, to)?;
             moved(files, item, to).map(|now| Some(Put { id: Some(now.is.id), at: now.at, holds: None })).map_err(|not| Broke::of(files, if not.why == Hitch::Taken { to } else { &item.at }, not))

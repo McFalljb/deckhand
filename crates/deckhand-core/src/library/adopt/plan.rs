@@ -11,12 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Inspect {
     pub request: Request,
+    pub inventory: ledger::AdoptionInventory,
     folders: Folders,
     source: Option<Place>,
     destination: Place,
     data: Place,
     home: Place,
     scope: Option<Scope>,
+    replacement: Option<Scope>,
 }
 impl Inspect {
     pub fn new(cx: &Cx<'_>, request: Request) -> Result<Self, Refusal> {
@@ -24,12 +26,23 @@ impl Inspect {
         if cx.see().is_elsewhere() {
             return Err(Refusal::new(ErrorCode::UserOnly, "Adoption requires a local caller."));
         }
-        if let Caller::Agent { agent, .. } = cx.caller
+        let (inventory, original) = if let Some((inventory, scope)) = ledger::adoption_review(cx)? {
+            (inventory, Some(scope))
+        } else if let Caller::Agent { agent, .. } = cx.caller
             && !skill::is_local_atlas(cx.model, cx.caller)
         {
-            let own = crate::activity::harness_of(cx.model, *agent);
-            folders.own.retain(|root| own.as_ref().is_some_and(|(h, account)| root.is_of(h, account.as_ref().map(|it| &it.folder))));
+            let (harness, account) = crate::activity::harness_of(cx.model, *agent).ok_or_else(stale)?;
+            (ledger::AdoptionInventory::Account { harness, folder: account.map(|it| it.folder) }, None)
+        } else {
+            (ledger::AdoptionInventory::All, None)
+        };
+        if let ledger::AdoptionInventory::Account { harness, folder } = &inventory {
+            folders.own.retain(|root| root.is_of(harness, folder.as_ref()));
+            if folders.own.len() != 1 {
+                return Err(stale());
+            }
         }
+        let mut replacement = None;
         let source = request.source(cx)?;
         if request.name().is_some_and(|n| !head::is_name(n) || source.is_none()) {
             return Err(bad("Choose a valid new name for one item only."));
@@ -40,7 +53,12 @@ impl Inspect {
                     return Err(bad("Only a batch can have exceptions, and only archived originals can have links removed."));
                 }
                 skill::check_scope_caller(cx, &c.scope)?;
-                (skill::skills_root(cx.model)?, Some(Scope::from_command(cx, &c.scope, None)?))
+                let requested = ledger::canonicalize_scope(cx, c.scope.clone())?;
+                let reviewed = original.as_ref().unwrap_or(&requested);
+                if reviewed != &requested {
+                    replacement = Some(Scope::from_command(cx, &requested, None)?);
+                }
+                (skill::skills_root(cx.model)?, Some(Scope::from_command(cx, reviewed, None)?))
             }
             Request::Profile(c) => {
                 let dir = match &c.scope {
@@ -55,7 +73,7 @@ impl Inspect {
                 (dir.ok_or_else(|| bad("No profile folder here."))?, None)
             }
         };
-        Ok(Self { request, folders, source, destination, data: cx.model.engine.data().clone(), home: skill::home_or_root(cx.model), scope })
+        Ok(Self { request, inventory, replacement, folders, source, destination, data: cx.model.engine.data().clone(), home: skill::home_or_root(cx.model), scope })
     }
     fn owned(&self, at: &Place) -> bool {
         at.path().iter().any(|it| it.eq_ignore_ascii_case(".deckhand"))
@@ -72,7 +90,14 @@ impl Inspect {
                     }
                     continue;
                 }
-                let Some(parent) = direct(files, root)? else { continue };
+                let found = files.at(root, Last::Itself)?;
+                if found.real != *root || found.is.as_ref().is_some_and(|it| it.kind == Kind::Link) {
+                    if self.source.as_ref().is_some_and(|at| root.way_to(at).is_some()) {
+                        return Err(Refusal::new(ErrorCode::NoAccess, "Deckhand never adopts through a link."));
+                    }
+                    continue;
+                }
+                let Some(parent) = found.is else { continue };
                 let list = files.list(root, &Depth { entries: 1024, depth: 0, enters: &|_| false })?;
                 if list.item.at != *root || list.item.is.id != parent.id {
                     return Err(stale());
@@ -184,7 +209,7 @@ impl Work for Inspect {
             direct(files, &self.data.inside("v2/adoptions").ok_or_else(stale)?)?;
         }
         let parent = direct(files, &self.destination.folder().ok_or_else(stale)?)?;
-        pin(serde_json::to_vec(&(self.request.skills(), self.request.archive(), root.map(|it| it.id), parent.map(|it| it.id))).unwrap());
+        pin(serde_json::to_vec(&(&self.inventory, self.request.skills(), self.request.archive(), root.map(|it| it.id), parent.map(|it| it.id))).unwrap());
         for (at, entry) in &all {
             if self.source.as_ref().is_some_and(|it| it != at) {
                 continue;
@@ -274,6 +299,23 @@ impl Work for Inspect {
             return Err(Refusal::new(ErrorCode::NotFound, "No such source in a harness folder."));
         }
         let digest = Sha256(hash.finalize().into());
+        // Only an approval may change scope. First match the original review in full, then rewrite
+        // only the pinned bytes, never the files on disk. Recheck the limits before the first change.
+        if let Some(scope) = &self.replacement {
+            if self.request.digest() != Some(digest) {
+                return Err(stale());
+            }
+            size = 0;
+            for item in &mut ready {
+                let approved = skill::apply_scope(String::from_utf8(item.text.to_vec()).map_err(|_| stale())?, scope, true)?;
+                size += approved.len() + item.assets.as_ref().map_or(0, |it| it.bytes as usize);
+                if approved.len() > 32 << 10 || size > 32 << 20 {
+                    return Err(too_large());
+                }
+                memory::is_harmless(&approved)?;
+                item.text = approved.into_bytes().into();
+            }
+        }
         Ok(Plan { reply: AdoptReply { items, digest, done: false, change: None, proposal: None }, ready })
     }
 }

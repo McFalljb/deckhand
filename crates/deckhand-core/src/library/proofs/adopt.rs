@@ -144,9 +144,23 @@ fn real_skill_restore_conflict_and_confirmed_purge() {
     fs::create_dir(&src).unwrap();
     assert!(run(&mut desk, &mut user, back.clone()).is_err());
     fs::remove_dir(&src).unwrap();
+    let marker = copy.join("SKILL.md");
+    let saved = fs::read(&marker).unwrap();
+    for changed in [a_skill("ship", "locked: true\n"), "---\nname: unfinished".into(), a_skill("ship", "version: 2\n")] {
+        fs::write(&marker, &changed).unwrap();
+        assert!(run(&mut desk, &mut user, back.clone()).is_err());
+        assert_eq!(fs::read(&marker).unwrap(), changed.as_bytes());
+        assert!(!src.exists() && !link.is_symlink());
+    }
+    fs::write(marker, saved).unwrap();
     run(&mut desk, &mut user, back).unwrap();
     assert!(src.exists() && link.is_symlink() && !copy.exists());
+    // Even an unchanged installed copy is the user's to keep if it arrived locked.
+    fs::write(src.join("SKILL.md"), a_skill("ship", "locked: true\n")).unwrap();
     let backup = adopt(&mut desk, &mut user);
+    let locked = LibraryAdoptionRestore { backup: backup.clone(), remove_copy: Some(true), overwrite: Some(true) };
+    assert_eq!(run(&mut desk, &mut user, locked).unwrap_err().code(), ErrorCode::Stale);
+    assert!(copy.exists() && !src.exists());
     let kept = home.join(".local/share/deckhand/v2/adoptions").join(backup.to_string());
     assert!(kept.join("SKILL.md").is_file());
     let purge = LibraryAdoptionPurge { backup: backup.clone() };
@@ -229,4 +243,111 @@ fn proposal_and_review_bind_asset_modes_and_keep_links() {
     assert!(disk.itself(&link).is_some() && disk.thing(&src).is_none());
     assert_eq!(disk.get(main_folder("skills/ship/run")).unwrap(), b"asset");
     assert!(skills_of(&mut desk, &mut user).skills.into_iter().any(|it| it.skill.local.as_str() == "ship" && it.files.trusted));
+}
+
+#[test]
+fn approval_changes_only_the_reviewed_scope() {
+    use deckhand_protocol::{activity::NonEmpty, command::library::ToolScope};
+    let (mut desk, [site, ..]) = a_desk();
+    let mut user = desk.window();
+    let mut agent = an_agent(&mut desk, 7, Some(site), &PI);
+    skills::set_level(&mut desk, deckhand_protocol::policy::Level::Balanced);
+    let disk = files(&desk);
+    let marker = format!("{HOME}/.pi/agent/skills/ship/SKILL.md");
+    let text = a_skill("ship", "");
+    disk.put(&marker, text.clone());
+    let mut cmd = SkillAdopt { scope: OrAll::This(ToolScope { projects: NonEmpty::new(vec![site]), folders: None, models: None, harnesses: None }), ..all() };
+    cmd.digest = Some(run(&mut desk, &mut agent, cmd.clone()).unwrap().digest);
+    let proposal = run(&mut desk, &mut agent, cmd.clone()).unwrap().proposal.unwrap();
+    cmd.scope = OrAll::ALL;
+    assert_eq!(run(&mut desk, &mut agent, cmd).unwrap_err().code(), ErrorCode::Stale);
+    let approve = ProposalApprove { proposal, scope: Some(OrAll::ALL) };
+    disk.put(&marker, a_skill("ship", "scope_projects: /elsewhere\n"));
+    assert_eq!(run(&mut desk, &mut user, approve.clone()).unwrap_err().code(), ErrorCode::Stale);
+    disk.put(&marker, text);
+    let other = format!("{HOME}/.pi/agent/skills/other");
+    disk.put(format!("{other}/SKILL.md"), a_skill("other", ""));
+    assert_eq!(run(&mut desk, &mut user, approve.clone()).unwrap_err().code(), ErrorCode::Stale);
+    assert!(disk.get(&marker).is_some() && disk.get(skill_file("other")).is_none());
+    disk.rename(&other, "/w/extra");
+    run(&mut desk, &mut user, approve).unwrap();
+    assert!(!String::from_utf8(disk.get(skill_file("ship")).unwrap()).unwrap().contains("scope_projects"));
+}
+
+#[test]
+fn approval_is_limited_to_the_proposers_inventory_even_after_restart() {
+    let (mut desk, [site, ..]) = a_desk();
+    let mut agent = an_agent(&mut desk, 7, Some(site), &PI);
+    skills::set_level(&mut desk, deckhand_protocol::policy::Level::Balanced);
+    let disk = files(&desk);
+    let src = format!("{HOME}/.pi/agent/skills/ship");
+    disk.put(format!("{src}/SKILL.md"), a_skill("ship", ""));
+    disk.put(format!("{}/SKILL.md", native("lint")), a_skill("lint", ""));
+    disk.link(native("alias"), &src);
+    disk.put(format!("{HOME}/.pi/agent/skills/review/SKILL.md"), a_skill("review", ""));
+    let mut cmd = all();
+    let preview = run(&mut desk, &mut agent, cmd.clone()).unwrap();
+    assert_eq!(preview.items.len(), 2);
+    assert!(preview.items.iter().all(|it| it.links_removed.is_none() && it.links_kept.is_none()));
+    cmd.digest = Some(preview.digest);
+    let proposal = run(&mut desk, &mut agent, cmd).unwrap().proposal.unwrap();
+    desk.restart(testing::Ends::Killed);
+    desk.does(|cx| reads_from(cx, the_folders()));
+    let mut user = desk.window();
+    run(&mut desk, &mut user, ProposalApprove { proposal, scope: None }).unwrap();
+    assert!(disk.get(skill_file("ship")).is_some() && disk.thing(&src).is_none() && disk.get(skill_file("review")).is_some());
+    assert!(disk.itself(native("alias")).is_some() && disk.thing(native("lint")).is_some() && disk.get(skill_file("lint")).is_none());
+}
+
+#[test]
+fn another_harness_under_a_link_is_not_an_adoption_source() {
+    let (mut desk, _) = a_desk();
+    let mut user = desk.window();
+    let disk = files(&desk);
+    disk.put(format!("{}/SKILL.md", native("lint")), a_skill("lint", ""));
+    disk.put("/w/other/skills/ship/SKILL.md", a_skill("ship", ""));
+    disk.link(format!("{HOME}/.codex"), "/w/other");
+    let one = |source: String| SkillAdopt { which: OrAll::This(FromSource { source: FileArg::new(source).unwrap() }), ..all() };
+    assert!(run(&mut desk, &mut user, one(format!("{HOME}/.codex/skills/ship"))).is_err());
+    assert_eq!(run(&mut desk, &mut user, one(native("lint"))).unwrap().items.len(), 1);
+    let mut cmd = all();
+    let review = run(&mut desk, &mut user, cmd.clone()).unwrap();
+    assert_eq!(review.items.len(), 1);
+    cmd.digest = Some(review.digest);
+    assert!(run(&mut desk, &mut user, cmd).unwrap().done);
+    assert!(disk.get("/w/other/skills/ship/SKILL.md").is_some() && disk.get(skill_file("ship")).is_none());
+}
+
+#[test]
+fn disappearance_before_the_move_rolls_back_and_releases_the_source() {
+    for replacement in [false, true] {
+        let (mut desk, _) = a_desk();
+        let mut user = desk.window();
+        let disk = files(&desk);
+        let src = native("lint");
+        let marker = format!("{src}/SKILL.md");
+        disk.put(&marker, a_skill("lint", ""));
+        let mut cmd = all();
+        cmd.digest = Some(run(&mut desk, &mut user, cmd.clone()).unwrap().digest);
+        desk.asks(&mut user, cmd.clone());
+        for job in ["Inspect", "Prepare(", "Act("] {
+            desk.works(job);
+        }
+        assert!(disk.get(skill_file("lint")).is_some());
+        disk.rename(&src, "/w/untouched");
+        if replacement {
+            disk.put(&marker, a_skill("lint", ""));
+        }
+        rests(&mut desk);
+        let failure = answer::<SkillAdopt>(&mut desk, &mut user).unwrap().unwrap_err();
+        assert_eq!(failure.code(), ErrorCode::Stale);
+        assert!(disk.get(skill_file("lint")).is_none());
+        assert!(run(&mut desk, &mut user, LibraryAdoptions {}).unwrap().backups.is_empty());
+        if replacement {
+            assert_eq!(disk.get(&marker).unwrap(), a_skill("lint", "").as_bytes());
+            disk.rename(&src, "/w/left-alone");
+        }
+        disk.rename("/w/untouched", &src);
+        assert!(run(&mut desk, &mut user, cmd).unwrap().done);
+    }
 }

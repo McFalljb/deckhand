@@ -65,7 +65,7 @@ pub use change::{Change, Part, change, chosen, chosen_for_good, is_open};
 pub use grants::{Above, Item, change_item, chosen_item, covers};
 pub use groups::{join_batch, pending_change, pending_changes, undo_group};
 pub use image::{Image, Seen, look, look_folder_with_file};
-pub use propose::{ProposalDecision, Proposed, ProposedBy, in_attention, proposals, propose};
+pub use propose::{AdoptionInventory, ProposalDecision, Proposed, ProposedBy, adoption_review, canonicalize_scope, in_attention, proposals, propose, propose_adoption};
 pub use undo::{undo, unknown};
 
 use crate::{

@@ -64,26 +64,23 @@ fn direct(files: &mut dyn Files, at: &Place) -> Result<Option<Thing>, Refusal> {
 fn grant(cx: &Cx<'_>, item: Option<ledger::Item>) -> Target {
     Target::new(Reach::OwnSession, Is::LibraryItem { granted: item.is_some_and(|it| ledger::covers(cx, &it)) })
 }
-fn propose(cx: &mut Cx<'_>, command: Command, scope: OrAll<ToolScope>, target: Option<Words>) -> Result<ProposalId, Refusal> {
+fn proposal(command: Command, scope: OrAll<ToolScope>, target: Option<Words>) -> ledger::Proposed {
     let summary = Words::new(command.name().about());
-    ledger::propose(
-        cx,
-        ledger::Proposed {
-            kind: Line::cleaned("adoption"),
-            summary,
-            why: None,
-            preview: None,
-            target,
-            scope,
-            command,
-            signature: None,
-            similar_to: None,
-            room: None,
-            locked: false,
-            conversation: None,
-            plugin: None,
-        },
-    )
+    ledger::Proposed {
+        kind: Line::cleaned("adoption"),
+        summary,
+        why: None,
+        preview: None,
+        target,
+        scope,
+        command,
+        signature: None,
+        similar_to: None,
+        room: None,
+        locked: false,
+        conversation: None,
+        plugin: None,
+    }
 }
 #[derive(Debug, Clone, PartialEq)]
 enum Request {
@@ -139,7 +136,7 @@ impl Request {
         let inspect = Inspect::new(cx, self)?;
         cx.wait(on::work(inspect.clone()), Checked { inspect, proposal })
     }
-    fn proposal(self, cx: &mut Cx<'_>, digest: Sha256) -> Result<ProposalId, Refusal> {
+    fn proposal(self, cx: &mut Cx<'_>, digest: Sha256, inventory: ledger::AdoptionInventory) -> Result<ProposalId, Refusal> {
         let target = self.source(cx)?.map(|at| Words::new(at.name()));
         let (command, scope) = match self {
             Self::Skill(c) => {
@@ -154,7 +151,7 @@ impl Request {
                 (AgentProfileAdopt { digest: Some(digest), ..c }.into(), scope)
             }
         };
-        propose(cx, command, scope, target)
+        ledger::propose_adoption(cx, proposal(command, scope, target), inventory)
     }
 }
 macro_rules! handles {
@@ -200,7 +197,7 @@ impl Step for Checked {
             return Err(Refusal::new(ErrorCode::Conflict, "Some selected files cannot be adopted. Resolve the conflicts first."));
         }
         if self.proposal {
-            reply.proposal = Some(request.clone().proposal(cx, digest)?);
+            reply.proposal = Some(request.clone().proposal(cx, digest, self.inspect.inventory)?);
             return Ok(reply.into());
         }
         let batch = ready.len() > 1;

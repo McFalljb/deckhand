@@ -55,7 +55,7 @@ impl Identity {
     pub fn load_or_create(data: &Path) -> io::Result<Self> {
         // Serialize the absence check and atomic publish without creating a second file of our own.
         let directory = File::open(data)?;
-        directory.try_lock()?;
+        directory.lock()?;
         let path = data.join("machine.pk8");
         let bytes = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) {
             Ok(file) => {

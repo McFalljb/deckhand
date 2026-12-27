@@ -113,6 +113,8 @@ pub enum Incoming {
 impl Server {
     pub async fn bind(addr: SocketAddr, identity: &Identity, peers: &[PublicKey]) -> io::Result<Self> {
         let tls = Arc::new(identity.server(peers)?);
+        // On trusted LAN/Tailscale links we skip Retry for a 1-RTT handshake instead of 2 RTTs.
+        // A spoofed Initial can therefore spend the claimed source IP's admission budget.
         let mut server = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls.clone()).map_err(|_| bad())?));
         server.transport_config(transport()).migration(true).max_incoming(MAX_ACTIVE).incoming_buffer_size(16384).incoming_buffer_size_total(1 << 20);
         let tcp = TcpListener::bind(addr).await?;
@@ -229,10 +231,20 @@ pub struct Dialer {
     peer: PublicKey,
     quic: SocketAddr,
     tcp: SocketAddr,
+    #[cfg(test)]
+    resume_commit: Option<tokio::sync::Notify>,
 }
 impl Dialer {
     pub fn new(bind: SocketAddr, identity: &Identity, peer: PublicKey, quic: SocketAddr, tcp: SocketAddr) -> io::Result<Self> {
-        Ok(Self { udp: Endpoint::client(bind)?, identity: identity.clone(), peer, quic, tcp })
+        Ok(Self {
+            udp: Endpoint::client(bind)?,
+            identity: identity.clone(),
+            peer,
+            quic,
+            tcp,
+            #[cfg(test)]
+            resume_commit: None,
+        })
     }
     async fn quic(&self, alpn: &[u8]) -> io::Result<Path> {
         let tls = QuicClientConfig::try_from(self.identity.client(self.peer, alpn)?).map_err(|_| bad())?;
@@ -284,6 +296,10 @@ impl Dialer {
         timeout(HANDSHAKE, async {
             control.write_u8(1).await?;
             control.flush().await?;
+            #[cfg(test)]
+            if let Some(resume) = &self.resume_commit {
+                resume.notified().await;
+            }
             Ok(Link::new(path, control, self.peer, None))
         })
         .await?
@@ -291,16 +307,18 @@ impl Dialer {
     pub async fn connect(&self, via: Transport) -> io::Result<Link> {
         self.elect(self.probe(via).await?).await
     }
-    /// First authenticated answer wins. Dropping the other probe can't publish a second link at the receiver.
-    pub async fn race(&self) -> io::Result<Link> {
+    async fn probe_race(&self) -> io::Result<(Path, Raw)> {
         let q = self.probe(Transport::Quic);
         let t = self.probe(Transport::Tcp);
         tokio::pin!(q, t);
-        let winner = tokio::select! {
-            Ok(winner)=&mut q=>winner,
-            Ok(winner)=&mut t=>winner,
-            else=>return Err(bad()),
-        };
-        self.elect(winner).await
+        tokio::select! {
+            Ok(winner) = &mut q => Ok(winner),
+            Ok(winner) = &mut t => Ok(winner),
+            else => Err(bad()),
+        }
+    }
+    /// First authenticated answer wins. Dropping the other probe can't publish a second link at the receiver.
+    pub async fn race(&self) -> io::Result<Link> {
+        self.elect(self.probe_race().await?).await
     }
 }

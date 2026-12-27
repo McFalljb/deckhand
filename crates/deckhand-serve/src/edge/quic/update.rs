@@ -289,21 +289,24 @@ mod tests {
         assert_eq!(schema["wire"], 1);
         let mut hello = vec![];
         let mut offer = vec![];
-        let mut reply = vec![];
+        let mut refused = vec![];
+        let mut accepted = vec![];
         write(&mut hello, HELLO, &Hello::from(here())).await.unwrap();
         write(&mut offer, OFFER, &Header { name: core_name(here().version.unwrap(), here().target), bytes: 1, sig: "test".into() }).await.unwrap();
-        write(&mut reply, RESULT, &Reply::Refused { reason: Reason::NotNewer }).await.unwrap();
-        let expected = [
-            json!({"key":here().key,"os":"linux","arch":"x86_64","version":"2.0.0","managed":true}),
-            json!({"name":"deckhand-core-2.0.0-linux-x86_64.tar.gz","bytes":1,"sig":"test"}),
-            json!({"status":"refused","reason":"not_newer"}),
-        ];
-        for (index, wire) in [hello, offer, reply].into_iter().enumerate() {
+        write(&mut refused, RESULT, &Reply::Refused { reason: Reason::NotNewer }).await.unwrap();
+        write(&mut accepted, RESULT, &Reply::Accepted {}).await.unwrap();
+        assert_eq!(read::<Reply>(&mut accepted.as_slice(), RESULT).await.unwrap(), Some(Reply::Accepted {}));
+        for (index, wire, expected) in [
+            (0, hello, json!({"key":here().key,"os":"linux","arch":"x86_64","version":"2.0.0","managed":true})),
+            (1, offer, json!({"name":"deckhand-core-2.0.0-linux-x86_64.tar.gz","bytes":1,"sig":"test"})),
+            (2, refused, json!({"status":"refused","reason":"not_newer"})),
+            (2, accepted, json!({"status":"accepted"})),
+        ] {
             let frozen = &schema["kinds"][index];
             assert_eq!(frozen["kind"], wire[0]);
             assert_eq!(frozen["max"], limit(wire[0]).unwrap());
             assert_eq!(&wire[1..5], &((wire.len() - 5) as u32).to_be_bytes());
-            assert_eq!(serde_json::from_slice::<Value>(&wire[5..]).unwrap(), expected[index]);
+            assert_eq!(serde_json::from_slice::<Value>(&wire[5..]).unwrap(), expected);
             for n in 1..wire.len() {
                 assert!(read::<Value>(&mut &wire[..n], wire[0]).await.is_err());
             }
@@ -317,7 +320,7 @@ mod tests {
                     assert!(read::<Value>(&mut wire.as_slice(), kind).await.is_err());
                 }
             }
-            let mut extra = expected[index].clone();
+            let mut extra = expected;
             extra["command"] = json!(true);
             assert!(match wire[0] {
                 HELLO => serde_json::from_value::<Hello>(extra).is_err(),

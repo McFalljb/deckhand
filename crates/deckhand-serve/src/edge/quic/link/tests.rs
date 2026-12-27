@@ -29,6 +29,20 @@ fn private_identity_is_stable_owner_only_and_never_formatted() {
 }
 
 #[test]
+fn concurrent_first_loads_share_one_identity() {
+    let data = tempfile::tempdir().unwrap();
+    let start = std::sync::Barrier::new(2);
+    let load = || {
+        start.wait();
+        Identity::load_or_create(data.path()).unwrap().public()
+    };
+    std::thread::scope(|scope| {
+        let other = scope.spawn(load);
+        assert_eq!(load(), other.join().unwrap());
+    });
+}
+
+#[test]
 fn limits_charge_before_tls_even_when_keys_are_rejected() {
     let limits = Arc::default();
     let start = Instant::now();
@@ -106,6 +120,42 @@ async fn key_alpn_and_stream_header_corpus_is_closed_and_bounded() {
         let mut raw: Raw = Box::new(io::Cursor::new(bytes));
         assert!(Stream::read(&mut raw).await.is_err());
     }
+}
+
+#[tokio::test]
+async fn late_heartbeat_cannot_cancel_a_committed_replacement() {
+    let (a, b) = (identity(), identity());
+    let server = Server::bind(local(), &b, &[a.public()]).await.unwrap();
+    let mut dial = Dialer::new(local(), &a, b.public(), server.addr(), server.addr()).unwrap();
+    let accept = || async {
+        let Incoming::Machine(link) = server.accept().await?.finish().await? else { panic!() };
+        Ok::<_, io::Error>(link)
+    };
+    let (mut live, mut remote) = tokio::try_join!(dial.connect(Transport::Quic), accept()).unwrap();
+    let mut monitor = live.monitor();
+    let (heartbeat, last) = tokio::sync::watch::channel((Instant::now() - Duration::from_secs(5), true));
+    monitor.last = last;
+    let blocked = tokio::net::UdpSocket::bind(local()).await.unwrap();
+    dial.quic = blocked.local_addr().unwrap();
+    dial.resume_commit = Some(tokio::sync::Notify::new());
+    timeout(Duration::from_secs(1), async {
+        let promote = async {
+            let next = accept().await?;
+            assert_eq!(next.transport(), Transport::Tcp);
+            remote.replace(remote.generation(), next)?;
+            // The old generation's last beat arrives after the peer has seen the commit.
+            heartbeat.send_replace((Instant::now(), true));
+            dial.resume_commit.as_ref().unwrap().notify_one();
+            Ok::<_, io::Error>(())
+        };
+        let (next, ()) = tokio::try_join!(monitor.replacement(&dial), promote).unwrap();
+        live.replace(monitor.generation(), next).unwrap();
+        let mut output = live.take_control().unwrap();
+        output.write_u8(42).await.unwrap();
+        assert_eq!(remote.take_control().unwrap().read_u8().await.unwrap(), 42);
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

@@ -191,21 +191,30 @@ async fn update_door_both_transports_reject_downgrades_and_unmanaged_installs() 
     let version = "2.1.0".parse().unwrap();
     let local = Info { key: hub.public(), version: Some(version), target: Target::MacosArm64, managed: true };
     for via in [Transport::Tcp, Transport::Quic] {
+        let exchange = async |there| {
+            let client = async { dial.update(via).await?.hello(local).await };
+            let receiver = async {
+                let Incoming::Update(door) = server.accept().await?.finish().await? else { panic!() };
+                door.hello(there).await
+            };
+            let (send, take) = tokio::try_join!(client, receiver).unwrap();
+            assert_eq!(send.remote, there);
+            assert_eq!(take.remote, local);
+            (send, take)
+        };
+        let there = Info { key: remote.public(), target: Target::LinuxX86_64, ..local };
+        let (client, receiver) = exchange(there).await;
+        let mut bytes = Vec::new();
+        let ((), receipt) = tokio::try_join!(client.inspect(), receiver.receive(&mut bytes)).unwrap();
+        assert!(matches!(receipt, Receipt::Inspected));
+        assert!(bytes.is_empty());
         for (managed, release, reject) in [(true, "2.2.0", None), (true, "2.1.0", Some(Reason::NotNewer)), (true, "1.12.3", Some(Reason::NotNewer)), (false, "2.2.0", Some(Reason::Unmanaged))] {
-            let there = Info { key: remote.public(), target: Target::LinuxX86_64, managed, ..local };
+            let (client, receiver) = exchange(Info { managed, ..there }).await;
             let name = core_name(release.parse().unwrap(), there.target);
             let offer = Offer { name: &name, sig: "test", bytes: b"unverified archive" };
-            let send = async {
-                let door = dial.update(via).await?.hello(local).await?;
-                assert_eq!(door.remote, there);
-                door.offer(offer).await
-            };
             let take = async {
-                let Incoming::Update(door) = server.accept().await?.finish().await? else { panic!() };
                 let mut bytes = Vec::new();
-                let exchange = door.hello(there).await?;
-                assert_eq!(exchange.remote, local);
-                match exchange.receive(&mut bytes).await? {
+                match receiver.receive(&mut bytes).await? {
                     Receipt::Archive(got) => {
                         assert_eq!(reject, None);
                         assert_eq!(got.header.name, name);
@@ -220,7 +229,7 @@ async fn update_door_both_transports_reject_downgrades_and_unmanaged_installs() 
                 }
                 Ok::<_, io::Error>(())
             };
-            let (reply, ()) = tokio::try_join!(send, take).unwrap();
+            let (reply, ()) = tokio::try_join!(client.offer(offer), take).unwrap();
             assert_eq!(reply, Reply::Refused { reason: reject.unwrap_or(Reason::BadOffer) });
         }
     }

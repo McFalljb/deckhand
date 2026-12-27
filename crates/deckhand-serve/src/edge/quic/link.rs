@@ -223,14 +223,13 @@ impl Monitor {
             let (at, fast) = *self.last.borrow_and_update();
             let redial = at + Duration::from_secs(if fast { 5 } else { 30 });
             if self.health() == Health::Reconnecting {
-                if self.last.has_changed().is_err() {
-                    return dial.race().await;
-                }
-                tokio::select! {
+                let winner = tokio::select! {
                     biased;
-                    Ok(())=self.last.changed()=>continue,
-                    result=dial.race()=>return result,
-                }
+                    Ok(()) = self.last.changed() => continue,
+                    result = dial.probe_race() => result?,
+                };
+                // A late heartbeat must not cancel a commit the peer may already have seen.
+                return dial.elect(winner).await;
             }
             tokio::select! {
                 _=self.last.changed()=>(),

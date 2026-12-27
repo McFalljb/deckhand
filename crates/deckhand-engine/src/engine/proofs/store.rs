@@ -111,3 +111,11 @@ fn a_client_of_which_something_cant_be_read_is_forgotten_like_any_other() {
     desk.later(crate::limits::CLIENT_WAIT + Duration::from_secs(1));
     assert_eq!((kept(&desk), desk.there.0.borrow().store[&key].as_str()), (0, "{\"of_later\":1}"));
 }
+
+/// The same of every domain's tables: `deckhand-core`, where all of them are.
+#[test]
+fn no_change_is_missed_whichever_table_it_is_in() {
+    let mut desk = Desk::new();
+    desk.core.news(None, |cx| probe::does(cx, "loose screen x; set a 1; live b 2")).unwrap();
+    assert_eq!(desk.core.model.follows_each_change(), ["probe"]);
+}

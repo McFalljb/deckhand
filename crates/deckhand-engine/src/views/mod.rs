@@ -145,8 +145,7 @@ impl Shown {
         if self.waits {
             return;
         }
-        let mut now = vec![];
-        see.model.each_table(&mut |table| now.push(table.generation()));
+        let now = see.model.generations();
         let has_moved = |read: &Read| read.iter().any(|(table, generation)| now[*table] != *generation);
         if self.read.get(&None).is_some_and(has_moved) {
             let before = std::mem::take(&mut self.views);
@@ -263,14 +262,7 @@ pub fn next(rev: Count) -> Count {
 
 /// Which tables somebody looks at meanwhile.
 fn noting(model: &Model, look: impl FnOnce()) -> Read {
-    model.each_table(&mut |table| _ = table.take_seen());
+    model.take_seen();
     look();
-    let (mut read, mut at) = (Read::default(), 0);
-    model.each_table(&mut |table| {
-        if table.take_seen() {
-            read.push((at, table.generation()));
-        }
-        at += 1;
-    });
-    read
+    model.take_seen()
 }

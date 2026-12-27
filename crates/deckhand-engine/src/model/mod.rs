@@ -3,9 +3,12 @@
 
 pub mod place;
 pub mod rows;
+#[cfg(any(test, feature = "testing"))]
+mod testing;
 
 use std::{
     any::{Any, TypeId, type_name},
+    cell::Cell,
     collections::BTreeMap,
     marker::PhantomData,
     ops::{Index, IndexMut},
@@ -145,6 +148,28 @@ impl<D: Domain> Slot for D {
         self.keeps_for(client)
     }
 }
+/// It in the model. A turn goes only over the tables of those that somebody has opened, so **nobody gets a state to change but by `open`,
+/// or to read but by `look`**, and `check_tables` holds that.
+struct Held {
+    state: Box<dyn Slot>,
+    /// The place of its first table among all.
+    first: usize,
+    /// Somebody could change it since the last `settle`.
+    is_open: bool,
+    /// Somebody could look at it since the last `take_seen`.
+    was_looked_at: Cell<bool>,
+}
+impl Held {
+    fn look(&self) -> &dyn Slot {
+        self.was_looked_at.set(true);
+        &*self.state
+    }
+    fn open(&mut self) -> &mut dyn Slot {
+        self.is_open = true;
+        self.was_looked_at.set(true);
+        &mut *self.state
+    }
+}
 
 /// Names a domain's state: `cx.model[Settings]`. `state!` makes one beside each, of the same name.
 pub struct Key<S>(PhantomData<fn() -> S>);
@@ -160,21 +185,25 @@ impl<S> Key<S> {
 pub struct Model {
     pub engine: Own,
     domains: &'static Domains,
-    slots: Vec<Box<dyn Slot>>,
+    slots: Vec<Held>,
     /// Where each is.
     at: BTreeMap<TypeId, usize>,
+    /// Of every table, as it was at the last `settle`.
+    generations: Vec<u64>,
+    /// The store lacks something: only after a commit that failed.
+    owes: bool,
 }
 impl<S: Domain> Index<Key<S>> for Model {
     type Output = S;
     #[inline]
     fn index(&self, _: Key<S>) -> &S {
-        self.slot(TypeId::of::<S>()).and_then(<dyn Any>::downcast_ref).unwrap_or_else(|| isnt_here(type_name::<S>()))
+        self.slot(TypeId::of::<S>()).and_then(|slot| (slot as &dyn Any).downcast_ref()).unwrap_or_else(|| isnt_here(type_name::<S>()))
     }
 }
 impl<S: Domain> IndexMut<Key<S>> for Model {
     #[inline]
     fn index_mut(&mut self, _: Key<S>) -> &mut S {
-        self.slot_mut(TypeId::of::<S>()).and_then(<dyn Any>::downcast_mut).unwrap_or_else(|| isnt_here(type_name::<S>()))
+        self.slot_mut(TypeId::of::<S>()).and_then(|slot| (slot as &mut dyn Any).downcast_mut()).unwrap_or_else(|| isnt_here(type_name::<S>()))
     }
 }
 fn isnt_here(state: &str) -> ! {
@@ -183,17 +212,24 @@ fn isnt_here(state: &str) -> ! {
 
 impl Model {
     pub fn new(domains: &'static Domains) -> Self {
-        let slots: Vec<_> = domains.parts.iter().map(|part| (part.new)()).collect();
-        let at: BTreeMap<_, _> = slots.iter().enumerate().map(|(at, slot)| ((&**slot as &dyn Any).type_id(), at)).collect();
+        let (engine, mut generations) = (Own::default(), vec![]);
+        engine.each_table(&mut |table| generations.push(table.generation()));
+        let each = |part: &Part| {
+            let (state, first) = ((part.new)(), generations.len());
+            state.each_of_its(&mut |table| generations.push(table.generation()));
+            Held { state, first, is_open: false, was_looked_at: Cell::new(false) }
+        };
+        let slots: Vec<_> = domains.parts.iter().map(each).collect();
+        let at: BTreeMap<_, _> = slots.iter().enumerate().map(|(at, slot)| ((&*slot.state as &dyn Any).type_id(), at)).collect();
         assert_eq!(at.len(), slots.len(), "a domain is in there twice");
-        Self { engine: Own::default(), domains, slots, at }
+        Self { engine, domains, slots, at, generations, owes: false }
     }
     /// (Not generic: only the thin shells around it are compiled in each package that uses them.)
-    fn slot(&self, state: TypeId) -> Option<&dyn Any> {
-        self.at.get(&state).map(|at| &*self.slots[*at] as &dyn Any)
+    fn slot(&self, state: TypeId) -> Option<&dyn Slot> {
+        self.at.get(&state).map(|at| self.slots[*at].look())
     }
-    fn slot_mut(&mut self, state: TypeId) -> Option<&mut dyn Any> {
-        self.at.get(&state).map(|at| &mut *self.slots[*at] as &mut dyn Any)
+    fn slot_mut(&mut self, state: TypeId) -> Option<&mut dyn Slot> {
+        self.at.get(&state).map(|at| self.slots[*at].open())
     }
     /// Whether this core has it at all: a package's tests can turn `testing` on for a core without `Probe`.
     #[cfg(any(test, feature = "testing"))]
@@ -214,16 +250,45 @@ impl Model {
         self.domains.above.others.iter().find_map(is).unwrap_or_else(|| isnt_here(type_name::<T>()))
     }
     /// The engine's, then each domain's: always in the same order.
-    pub fn each_table(&self, see: &mut dyn FnMut(&dyn Table)) {
+    fn each_table(&self, see: &mut dyn FnMut(&dyn Table)) {
         self.engine.each_table(see);
-        self.each_of_the_domains(see);
+        self.slots.iter().for_each(|slot| slot.state.each_of_its(see));
     }
     pub fn each_table_mut(&mut self, see: &mut dyn FnMut(&mut dyn Table)) {
         self.engine.each_table_mut(see);
-        self.slots.iter_mut().for_each(|slot| slot.each_of_its_mut(see));
+        self.slots.iter_mut().for_each(|slot| slot.state.each_of_its_mut(see));
     }
-    fn each_of_the_domains(&self, see: &mut dyn FnMut(&dyn Table)) {
-        self.slots.iter().for_each(|slot| slot.each_of_its(see));
+    /// The same without the domains that nobody has opened since the last `settle`: no table of theirs is touched.
+    pub(crate) fn each_open(&self, see: &mut dyn FnMut(&dyn Table)) {
+        self.engine.each_table(see);
+        self.each_open_of_the_domains(see);
+    }
+    fn each_open_mut(&mut self, see: &mut dyn FnMut(&mut dyn Table)) {
+        self.engine.each_table_mut(see);
+        self.slots.iter_mut().filter(|slot| slot.is_open).for_each(|slot| slot.state.each_of_its_mut(see));
+    }
+    fn each_open_of_the_domains(&self, see: &mut dyn FnMut(&dyn Table)) {
+        self.slots.iter().filter(|slot| slot.is_open).for_each(|slot| slot.state.each_of_its(see));
+    }
+    /// The tables that somebody has looked at since this was last asked: the place of each, and its generation.
+    pub(crate) fn take_seen(&self) -> Vec<(usize, u64)> {
+        let (mut seen, at) = (vec![], Cell::new(0));
+        let mut see = |table: &dyn Table| {
+            let at = at.replace(at.get() + 1);
+            if table.take_seen() {
+                seen.push((at, table.generation()));
+            }
+        };
+        self.engine.each_table(&mut see);
+        for slot in self.slots.iter().filter(|slot| slot.was_looked_at.take()) {
+            at.set(slot.first);
+            slot.state.each_of_its(&mut see);
+        }
+        seen
+    }
+    /// Of every table, by its place.
+    pub(crate) fn generations(&self) -> &[u64] {
+        &self.generations
     }
     pub fn next(&self, now: Now) -> Option<Moment> {
         Own::next(self, now).into_iter().chain(self.domains.parts.iter().filter_map(|part| (part.next)(self, now))).min()
@@ -232,49 +297,83 @@ impl Model {
         self.domains.parts.iter().any(|part| (part.keeps_awake)(self, now)) || Own::keeps_awake(self, now)
     }
     pub fn keeps_for(&self, client: ClientId) -> bool {
-        self.slots.iter().any(|slot| slot.keeps_some(client))
+        self.slots.iter().any(|slot| slot.look().keeps_some(client))
     }
     pub fn check(&self) {
+        self.check_tables();
         self.domains.parts.iter().for_each(|part| (part.check)(self));
+    }
+    /// That no table is missed by what goes only over some of them.
+    fn check_tables(&self) {
+        for slot in &self.slots {
+            assert!(!slot.is_open, "a domain stayed open after settle");
+            slot.state.each_of_its(&mut |table| {
+                assert!(!table.touched(), "{:?} was changed, and nobody opened its domain: that is never stored", table.kept());
+                assert!(slot.was_looked_at.get() || !table.take_seen(), "{:?} was looked at, and no view would know", table.kept());
+            });
+        }
+        let mut now = vec![];
+        self.each_table(&mut |table| now.push(table.generation()));
+        assert_eq!(now, self.generations, "a table was changed, and no view would know");
+        assert_eq!(self.owes, !self.all_owed().is_empty(), "the store lacks something, and nobody knows");
     }
     pub fn is_touched(&self) -> bool {
         let mut is_touched = false;
-        self.each_table(&mut |table| is_touched |= table.touched());
+        self.each_open(&mut |table| is_touched |= table.touched());
         is_touched
     }
     /// Whether a domain has changed something that is stored. What the engine writes down for itself, like a question or the
     /// last id, is nothing that anybody wanted.
     pub(crate) fn has_lasting_change(&self) -> bool {
         let mut has = false;
-        self.each_of_the_domains(&mut |table| has |= table.touched() && table.kept().is_some());
+        self.each_open_of_the_domains(&mut |table| has |= table.touched() && table.kept().is_some());
         has
     }
     /// Whether all that was changed can be taken back.
     pub(crate) fn can_undo(&self) -> bool {
         let mut can = true;
-        self.each_table(&mut |table| can &= table.can_undo() || !table.touched());
+        self.each_open(&mut |table| can &= table.can_undo() || !table.touched());
         can
     }
+    /// (What was opened stays so until `settle`: a `Loose` table is still touched.)
     pub fn undo(&mut self) {
-        self.each_table_mut(&mut |table| table.undo());
+        self.each_open_mut(&mut |table| table.undo());
     }
     /// What the store lacks.
     pub fn owed(&self) -> Vec<Change> {
+        if self.owes { self.all_owed() } else { vec![] }
+    }
+    fn all_owed(&self) -> Vec<Change> {
         let mut owed = vec![];
         self.each_table(&mut |table| table.owed(&mut owed));
         owed
     }
     pub fn owes(&self) -> bool {
-        !self.owed().is_empty()
+        self.owes
     }
     /// What was changed stays, and the next commit stores it.
     pub(crate) fn owe(&mut self) {
-        self.each_table_mut(&mut |table| table.owe());
+        self.each_open_mut(&mut |table| table.owe());
+        self.owes = !self.all_owed().is_empty();
     }
     pub fn paid(&mut self) {
-        self.each_table_mut(&mut |table| table.paid());
+        if std::mem::take(&mut self.owes) {
+            self.engine.each_table_mut(&mut |table| table.paid());
+            self.slots.iter_mut().for_each(|slot| slot.state.each_of_its_mut(&mut |table| table.paid()));
+        }
     }
     pub fn settle(&mut self) {
-        self.each_table_mut(&mut |table| table.settle());
+        let Self { engine, slots, generations, .. } = self;
+        let at = Cell::new(0);
+        let mut settle = |table: &mut dyn Table| {
+            table.settle();
+            generations[at.replace(at.get() + 1)] = table.generation();
+        };
+        engine.each_table_mut(&mut settle);
+        for slot in slots.iter_mut().filter(|slot| slot.is_open) {
+            at.set(slot.first);
+            slot.state.each_of_its_mut(&mut settle);
+            slot.is_open = false;
+        }
     }
 }

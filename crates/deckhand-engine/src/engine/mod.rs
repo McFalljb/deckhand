@@ -745,7 +745,7 @@ impl Core {
     /// Stores what was changed, before anything that does as much leaves. An error: it is undone.
     fn store(&mut self, effect: Effect, if_not: IfNotStored) -> Result<(), Refusal> {
         let (mut changes, mut can) = (vec![], Ok(()));
-        self.model.each_table(&mut |table| {
+        self.model.each_open(&mut |table| {
             if can.is_ok() {
                 can = table.changes(&mut changes);
             }

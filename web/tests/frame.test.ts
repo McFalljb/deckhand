@@ -339,11 +339,65 @@ const fcHandlers = (core: OnScreen["core"]) => {
   core.on("comment.add", () => ({ comment: "com_2" }));
 };
 const openFiles = async ({ hand, core, ui }: OnScreen) => (await hand.press(/^Session 1/), core.show({ ...at("ses_1", "tab_12"), ...fcTree() }), await hand.pass(), ui().opens("files"), await hand.pass());
+const ROOT_W = `@${"0".repeat(32)}/w`;
+const ROOT_WT = `@${"1".repeat(32)}/wt`;
+function wireLX({ core }: OnScreen): void {
+  core.on("session.mark_all_read", () => ({ count: 1 }));
+  core.on("project.add", () => ({ project: "prj_1" }));
+  core.on("project.forget_missing", () => ({ count: 1 }));
+  core.on("worktree.list", () => ({
+    root: ROOT_W,
+    loading: false,
+    worktrees: [
+      { path: ROOT_W, main: true, can_remove: false, git: { bare: false, detached: false, locked: false, missing: false, forgettable: false, branch: "main", commit: "11112222" } },
+      { path: ROOT_WT, main: false, can_remove: true, git: { bare: false, detached: false, locked: false, missing: false, forgettable: false, branch: "feat", commit: "33334444" } },
+    ],
+    branches: [{ name: "chore", current: false }],
+  }));
+  core.on("worktree.session", () => ({ session: "ses_4", tab: "tab_40" }));
+  core.on("conversation.search", ({ serial }) => ({ serial, hits: ["conv_old"] }));
+  core.on("conversation.info", ({ conversation }) => ({
+    conversation,
+    harness: "pi",
+    title: "An earlier one",
+    folder: `${ROOT_W}/packages/api`,
+    text: "Project: app (packages/api)",
+  }));
+  core.on("atlas.draft", () => ({ copied: false }));
+  core.on("agent.reload", () => ({ now: ["agt_1"], once_idle: [], cant: [] }));
+  core.on("library.instructions", () => ({ files: [{ target: { kind: "everyone" }, mode: "inherit", text: "Rules", tokens: 4, read_only: true, warnings: [] }], native: [] }));
+  core.on("memory.open", ({ what }) => ({
+    what,
+    title: "A note",
+    text: "Remember this",
+    date: 1,
+    note: { note: "note_1#1234abcd", text: "Remember this", date: 1, owner: { kind: "everyone" }, author: { kind: "user_here" }, pinned: false, locked: false },
+  }));
+  core.on("memory.note", ({ replace, owner }) => {
+    if (replace && owner) throw new Error("memory.note must not send both replace and owner");
+    return { note: "note_1#5678ef01", owner: owner ?? { kind: "everyone" } };
+  });
+  core.on("skill.list", ({ edit }) => ({
+    skills: edit === "deploy-check"
+      ? [{ skill: "deploy-check", origin: "user", description: "Check deploy", version: 2, status: "active", by_agent: false, locked: false, pinned: false, uses: 1, files: { count: 1, bytes: 20, trusted: true, changed: false }, atlas_may_change: true, hash: "1".repeat(64), text: "Run check" }]
+      : [],
+    native: [],
+  }));
+  core.on("skill.write", ({ skill, op }) => ({ skill, version: 2, status: op === "archive" ? "archived" : "active" }));
+  core.on("job.runs", () => ({ runs: [{ run: "run_1", status: "ok", started: 1, ended: 2, read: true, headline: "Run 1 is done" }] }));
+  core.on("job.create", () => ({ job: "daily" }));
+}
 const drawer = (name: string | RegExp) => async (it: OnScreen) => (await it.hand.press(/^Session 1/), await it.hand.press(name));
 const EVERY: { readonly [name: string]: (it: OnScreen) => Promise<unknown> } = {
   now: async () => {}, spaces: ({ hand }) => hand.press("Spaces"),
+  "add project": async ({ hand, core }) => (core.show({ workspaces: { ...desk().workspaces!, docks: [{ dock: "dock_1", name: "Bundle", created: 1, resources: [{ live: true, resource: { alias: "api", method: "worktree", source: ROOT_WT } }] }] } }), await hand.pass(), await hand.press("Spaces")),
+  "missing project": async ({ hand, core }) => (core.show({ projects: { ...desk().projects, prj_1: { ...desk().projects!.prj_1!, missing: true } } }), await hand.pass(), await hand.press("Spaces")),
   chats: async ({ hand }) => (await hand.press("Spaces"), await hand.press(/^Chats/)),
   "a project": async ({ hand }) => (await hand.press("Spaces"), await hand.press(/^app/)),
+  "rename project": async ({ hand }) => (await hand.press("Spaces"), await hand.press(/^app/), await hand.press("Rename project")),
+  worktrees: async ({ hand }) => (await hand.press("Spaces"), await hand.press(/^app/), await hand.press("Worktrees")),
+  "remove worktree": async ({ hand, core }) => (core.asksFirst("worktree.remove", "Remove worktree?"), await hand.press("Spaces"), await hand.press(/^app/), await hand.press("Worktrees"), await hand.press("Remove worktree…")),
+  "session info": async ({ hand }) => (await hand.press("Spaces"), await hand.press(/^app/), await hand.press("Session info for An earlier one")),
   "a session": ({ hand }) => hand.press(/^Session 1/),
   "an agent that has ended": async ({ hand, core }) => (core.show(crashed()), await hand.press(/^Session 1/)),
   "a program that has ended": async ({ hand, core }) => (core.show(at("ses_1", "tab_11")), await hand.pass()),
@@ -358,13 +412,28 @@ const EVERY: { readonly [name: string]: (it: OnScreen) => Promise<unknown> } = {
   "where a new session is": async ({ hand, ui }) => (await hand.press(/^Session 1/), ui().opens("new"), await hand.pass(), await hand.press("Change")),
   palette: async ({ hand }) => (await hand.press(/^Session 1/), await hand.press("Session actions"), await hand.press("Close"), keys(hand, "KeyK"), await hand.pass()),
   jobs: ({ hand }) => hand.press(/^Jobs/),
+  "new job": async ({ hand }) => (await hand.press(/^Jobs/), await hand.press("New job")),
+  "job limits": async ({ hand }) => (await hand.press(/^Jobs/), await hand.press("Limits")),
   "a job": async ({ hand }) => (await hand.press(/^Jobs/), await hand.press(/^The nightly/)),
+  "job runs": async ({ hand }) => (await hand.press(/^Jobs/), await hand.press(/^The nightly/), await hand.press("Run history")),
+  "job owner": async ({ hand }) => (await hand.press(/^Jobs/), await hand.press(/^The nightly/), await hand.press("Change owner")),
+  "trash job": async ({ hand }) => (await hand.press(/^Jobs/), await hand.press(/^The nightly/), await hand.press("Trash job…")),
   "a job that runs": async ({ hand }) => (await hand.press(/^Jobs/), await hand.press(/^The sweep/)),
   "a job that is off": async ({ hand, core }) => (core.show({ jobs: { ...desk().jobs!, paused: true, jobs: [job("off", { enabled: false, paused: true })] } }), await hand.pass(), await hand.press(/^Jobs/), await hand.press(/^The off/)),
   "all jobs paused": async ({ hand, core }) => (core.show({ jobs: { ...desk().jobs!, paused: true } }), await hand.pass(), await hand.press(/^Jobs/)),
   atlas: ({ hand }) => hand.press(/^Atlas/),
   "atlas without a chat": async ({ hand, core }) => (core.show({ atlas: { ...desk().atlas!, session: undefined } }), await hand.pass(), await hand.press(/^Atlas/)),
   memory: async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Memory")),
+  "new memory note": async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Memory"), await hand.press("New note"), await hand.types("Memory note", "Remember this")),
+  "memory item": async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Memory"), await hand.press("Open A note")),
+  instructions: async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Instructions")),
+  skills: async ({ hand, core }) => (
+    core.show({ library: { skills: [{ skill: "deploy-check", origin: "user", description: "Check deploy", version: 2, status: "active", by_agent: false, locked: false, pinned: false, uses: 1, files: { count: 1, bytes: 20, trusted: true, changed: false }, atlas_may_change: true, hash: "1".repeat(64) }], profiles: [], native: [], refreshing: false } }),
+    await hand.pass(),
+    await hand.press(/^Atlas/),
+    await hand.press("Skills"),
+    await hand.press("Create skill")
+  ),
   "what was changed": async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Log")),
   settings: ({ hand }) => hand.press("Settings"),
   "agent chat": async ({ hand, core, isPhone }) => {
@@ -383,6 +452,18 @@ const EVERY: { readonly [name: string]: (it: OnScreen) => Promise<unknown> } = {
     await hand.press("Search");
     await hand.press("ServicesGo");
   },
+  "settings harnesses": async ({ hand, core }) => (
+    core.show({ status: { ...desk().status!, offers: [{ harness: "pi", offer: "files", later: false }] } }),
+    await hand.pass(),
+    await hand.press("Settings"),
+    await hand.press("Harnesses")
+  ),
+  "settings account actions": async ({ hand }) => (
+    await hand.press("Settings"),
+    await hand.press("Harnesses"),
+    await hand.press("Rename claude private-account"),
+    await hand.press("Remove claude private-account")
+  ),
   "an action": async ({ hand, core }) => (core.show({ tabs: { ...desk().tabs, tab_10: tab("tab_10", "ses_1", agentIn(1, { panels: [{ panel: "p", title: "P", rev: 7, rows: [{ id: "r", text: "R", actions: [{ id: "a", label: "Act" }] }] }] })) } }), await hand.press(/^Session 1/)),
   files: openFiles,
   "files new file": async (it) => (await openFiles(it), await it.hand.press("New file")),
@@ -397,10 +478,16 @@ const EVERY: { readonly [name: string]: (it: OnScreen) => Promise<unknown> } = {
 /** Every command that a browser may send: where it is sent from the page, or what has it. */
 const HERE: { readonly [where: string]: readonly CommandName[] } = {
   "the page itself": ["session.show_none", "session.focus", "tab.focus"], approvals: ["confirm.accept", "confirm.cancel"], answers: ["action_item.answer", "agent.send", "ask.answer", "panel.action"],
-  sessions: ["agent.restart", "agent.resume", "session.close", "session.mark_unread", "session.pin", "shell.open", "tab.close"], spaces: ["machine.connect", "project.select", "session.open"], notices: ["notice.clear", "notice.mark_read"],
-  palette: ["session.next_needing_you"], "a new session": ["agent.start"], settings: ["setting.set", "usage.refresh"], Atlas: ["atlas.start", "ledger.list", "ledger.undo", "memory.search"],
+  sessions: ["agent.restart", "agent.resume", "session.close", "session.hide", "session.mark_unread", "session.pin", "shell.open", "tab.close"],
+  spaces: ["conversation.search", "machine.connect", "project.add", "project.forget_missing", "project.rename", "project.select", "session.mark_all_read", "session.open"],
+  worktrees: ["worktree.list", "worktree.remove", "worktree.session"],
+  "session info": ["atlas.draft", "conversation.info", "conversation.rename"],
+  notices: ["notice.clear", "notice.mark_read"],
+  palette: ["session.next_needing_you"], "a new session": ["agent.start"],
+  settings: ["agent.account.remove", "agent.account.rename", "agent.reload", "agent.reload_later", "project.rescan", "setting.set", "setup.refresh_shell_env", "usage.refresh"],
+  Atlas: ["atlas.start", "ledger.list", "ledger.undo", "library.instructions", "memory.note", "memory.open", "memory.rebuild", "memory.search", "skill.list", "skill.write"],
   agent: ["agent.status", "agent.stop", "agent.dismiss_banner"], plugins: ["plugin.list", "plugin.action", "plugin.disable", "plugin.pause_all"], services: ["service.list", "service.start", "service.stop", "service.restart"],
-  jobs: ["job.follow_up", "job.mark_read", "job.pause", "job.report", "job.resume", "job.run", "job.set_enabled", "job.stop"],
+  jobs: ["job.create", "job.follow_up", "job.mark_read", "job.open", "job.pause", "job.report", "job.resume", "job.run", "job.runs", "job.set_enabled", "job.set_limits", "job.set_owner", "job.stop", "job.trash"],
   files: ["file.find", "file.search", "file.create", "file.create_folder", "file.move", "file.copy", "file.trash", "file.restore", "file.open", "file_tree.expand", "file_tree.collapse_all", "file_tree.reveal", "file_tree.set_root", "file_tree.filter", "file_tree.hide_ignored", "file_tree.page", "doc.open", "doc.recover"],
   changes: ["changes.open", "changes.list", "changes.select", "changes.stage", "changes.unstage", "changes.commit", "comment.list", "comment.add", "comment.edit", "comment.delete", "comment.resolve", "comment.clear", "comment.send"],
 };
@@ -411,11 +498,9 @@ const NOT_HERE: { readonly [what: string]: string } = {
   "the views say it": "state.get help wait notice.list agent.list agent.held agent.capabilities agent.rule.list doc.state file.list dock.list job.list browser.tabs app.list proposal.list proposal.rejected grant.list",
   "the page does it itself": "terminal.copy_selection terminal.open_link terminal.send_text view.focus view.layout view.panel view.panel_collapse view.sidebar view.fold view.expand_row view.sort view.filter view.left_tab view.page_detail doc.goto doc.wrap doc.scroll doc.open_markdown doc.view_source doc.follow_link file.copy_path comment.keep",
   "only the machine shows it": "tab.keep tab.move pane.split pane.close pane.focus pane.resize pane.equalize pane.zoom atlas.show atlas.pick_model atlas.set_model atlas.set_name atlas.overview quit update.check update.skip update.later update.download browser.open browser.navigate browser.back browser.forward browser.reload browser.stop browser.read browser.screenshot browser.wait browser.console browser.network browser.click browser.hover browser.type browser.press browser.scroll browser.select browser.upload browser.zoom browser.find browser.find_close browser.edit browser.devtools browser.stop_agent app.open app.restart app.input app.events app.call app.screenshot app.inspect grant.create grant.pause grant.resume grant.revoke grant.narrow grant.undo_group changes.discard",
-  "agents and scripts": "memory.sql ledger.check skill.list skill.lint skill.record_use agent.profile.list library.instruction_plan library.tools library.template_apply library.template_sync library.adoptions file.show",
+  "agents and scripts": "memory.sql ledger.check skill.lint skill.record_use agent.profile.list library.instruction_plan library.tools library.template_apply library.template_sync library.adoptions file.show",
   "nobody yet": "request.cancel",
   "package authors and the window's own plugin panes": "plugin.check plugin.propose plugin.revert plugin.open",
-  "W5-C L": "project.add project.rename project.forget_missing worktree.list worktree.remove worktree.session session.hide session.mark_all_read conversation.search conversation.info conversation.rename atlas.draft",
-  "W5-C X": "project.rescan setup.refresh_shell_env agent.reload agent.reload_later agent.account.remove agent.account.rename library.instructions memory.open memory.note memory.rebuild skill.write job.runs job.create job.trash job.set_owner job.open job.set_limits",
 };
 
 test("each command that a browser may send is sent by a screen, or something else has it", () => {
@@ -428,6 +513,7 @@ test("every control on every screen has a name and is at least 44 x 44 px, and s
     for (const [name, goes] of Object.entries(EVERY)) {
       await onScreen({ isPhone }, async (it) => {
         fcHandlers(it.core);
+        wireLX(it);
         await goes(it);
         for (const control of it.hand.root.findAll((it) => ["button", "input", "textarea", "a"].includes(it.localName))) {
           const all = control.className.split(/\s+/), what = `${name}, ${isPhone ? "phone" : "wide"}: <${control.localName}> ${it.hand.nameOf(control)}`;
@@ -451,8 +537,9 @@ const visits = (name: string, isPhone: boolean, views: Views, run: (it: OnScreen
     it.core.on("service.list", () => ({ services: [] }));
     for (const cmd of ["service.start", "service.stop", "service.restart"] as const) it.core.on(cmd, ({ service }) => ({ service, status: "starting" }));
     fcHandlers(it.core);
+    wireLX(it);
     await EVERY[name](it);
-    for (const field of it.hand.root.findAll((it) => it.localName === "input" && it.getAttribute("role") !== "combobox")) field.typeIn("words");
+    for (const field of it.hand.root.findAll((it) => it.localName === "input" && it.getAttribute("role") !== "combobox")) field.typeIn(field.getAttribute("type") === "number" ? "5" : "words");
     await it.hand.pass();
     await run(it);
   });
@@ -466,7 +553,12 @@ async function presses({ hand, core }: OnScreen, id: string, what: string): Prom
   button.click();
   await hand.pass();
   assert.doesNotMatch(hand.text, /This browser may not do that/, what);
-  return core.heard.slice(before).flatMap((it) => (it.type === "command" ? [it.command.type] : []));
+  const sent = core.heard.slice(before).flatMap((it) => (it.type === "command" ? [it.command.type] : []));
+  if (sent.includes("worktree.remove")) {
+    const cancel = hand.dialog("Confirm")?.find((it) => it.localName === "button" && hand.nameOf(it) === "Cancel");
+    if (cancel) (cancel.click(), await hand.pass());
+  }
+  return sent;
 }
 const without = (command: CommandName): Views => ({ actions: { can: SENDS.filter((it) => it !== command) } });
 /** What the user reads, whether or not they can press it. */

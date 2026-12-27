@@ -287,7 +287,7 @@ pub fn block_text(value: &str, lines: &[&str], start: usize) -> Option<(String, 
         }
         rest = &rest[1..];
     }
-    if !rest.trim().is_empty() && !rest.trim().starts_with('#') {
+    if !rest.trim().is_empty() && !(rest.starts_with([' ', '\t']) && rest.trim().starts_with('#')) {
         return None;
     }
     let is_blank = |line: &&&str| line.trim().is_empty();

@@ -125,7 +125,7 @@ impl Scope {
             models: models.into_iter().map(model).collect::<Result<_, _>>()?,
         };
         // (nobody can tell what such a line was to say: it can be the one that narrows it)
-        head.stray().map_or(Ok(scope), |line| Err(format!("this line says nothing: {}", line.trim())))
+        head.stray().map_or(Ok(scope), |_| Err("its head has a line that says nothing".into()))
     }
     /// Finds out what stands for each folder.
     pub fn look(&mut self, files: &mut dyn Files, mains: &Mains) {

@@ -355,7 +355,7 @@ pub fn for_a_start(model: &Model, who: &For, role: &Line) -> Result<super::Profi
             (Some(file), None) => file,
             (_, why) => return Err(not_now(format!("The profile {role} can't be read. {}", why.as_ref().map_or("", |why| why.told())))),
         };
-        let is_for = file.says.scope.as_ref().map_err(|why| not_now(format!("Where the profile {role} is offered can't be read, so nobody gets it: {why}.")))?;
+        let is_for = file.says.scope.as_ref().map_err(|_| not_now(format!("Where the profile {role} is offered can't be read, so nobody gets it.")))?;
         if is_for.holds(who) {
             return Ok(super::Profile { role: role.clone(), builtin: is_ours, fields: with_its_mode(file.says.fields.clone()) });
         }

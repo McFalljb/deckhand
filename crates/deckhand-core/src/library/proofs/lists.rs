@@ -326,6 +326,20 @@ fn a_start_gets_the_profile_that_it_is_offered_or_none() {
     assert_eq!(of(&desk, "claude", site, "painter"), ok("read-only"));
 }
 
+/// An unreadable scope refuses the start without quoting raw head lines or withheld paths.
+#[test]
+fn an_unreadable_profile_refusal_quotes_nothing_of_its_head() {
+    let (mut desk, [site, ..]) = a_desk();
+    let disk = files(&desk);
+    disk.put(profile_file("carrier"), "---\nname: carrier\n\"mode: read-only # /w/other\nprojects:\n  - /w/other\n---\nBody\n");
+    desk.does(|cx| needs(cx, Some(site)));
+    reads(&mut desk);
+    let why = profile(desk.model(), &harness("pi"), Some(site), None, &line("carrier")).unwrap_err();
+    assert_eq!(why.code(), ErrorCode::NotNow);
+    let text = why.to_string();
+    assert!(!text.contains("/w/other") && !text.contains("mode"), "refusal leaked raw profile content: {text}");
+}
+
 /// **What is known to be old starts nobody,** nor does anything as long as nobody can tell what the project itself says.
 #[test]
 fn a_start_waits_for_what_can_still_change_its_profile() {
@@ -433,7 +447,7 @@ fn a_skill_that_leads_nowhere_is_told_why() {
         (good.replace("description: How to deploy\n", ""), "no `description`"),
         (good.replace("How to deploy", "''"), "`description` is empty"),
         (good.replace("How to deploy", &"x".repeat(513)), "longer than 512"),
-        (good.replace("name: deploy\n", "name: deploy\nnot yaml\n"), "says nothing: not yaml"),
+        (good.replace("name: deploy\n", "name: deploy\nnot yaml\n"), "says nothing"),
         (a_skill("deploy", "scope_harnesses: [pi]\n"), "Where it is offered"),
         (good.replace("2. Check that it exits with 0.", "Then look."), "two numbered steps"),
         (good.replace("Check that it exits with 0", "Look at it"), "Step 2 has no command"),

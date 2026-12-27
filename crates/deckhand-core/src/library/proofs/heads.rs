@@ -430,3 +430,13 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn block_scalar_header_comments_require_space_and_are_redacted() {
+    let raw = "---\ndescription: | # HUSH\n  one\nprojects:\n  - /w/other\n---\nBody\n";
+    let head = Head::read(raw, Of::Profile).unwrap();
+    assert_eq!(head.text(Field::DESCRIPTION).unwrap().as_deref(), Some("one"));
+    assert!(!head.retold(Field::FOLDERS, &Value::List(vec![])).contains("HUSH"));
+    let glued = "---\ndescription: |# /w/other\n  one\n---\nBody\n";
+    assert_ne!(Head::read(glued, Of::Profile).unwrap().text(Field::DESCRIPTION).unwrap().as_deref(), Some("one"));
+}

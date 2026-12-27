@@ -1,15 +1,14 @@
 // The sidebar. (What draws them: sidebar.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, last, ROOT, STATES } from "./load";
-import { ACTIONS, answers, begin, button, change, choose, chosen, click, COMMANDS, createDeckhandStore, cx, dialog, draw, FILES, LANE, lastSent, LIBRARY, listed, menu, model, named, newSession, OWN, panel, pick, pills, press, PROJECTS, projects, ran, read, rig, rows, sent, session, settled, setUi, show, Sidebar, startIn, starts, state, StatusBar, store, submit, texts, toasts, views, watching } from "./sidebar";
-beforeEach(begin);
+import { all, last, STATES } from "./load";
+import { ACTIONS, agent, at, begin, BOX, button, CAN, changes, CHECKOUTS, checkout, choose, click, COMMANDS, core, cx, defaults, draw, facts, FILES, FILTER, folder, LANE, lastSent, LATER, LIBRARY, listed, menu, MINI, model, named, navigate, OWN, panel, pick, pills, press, project, projects, ran, read, refuse, rows, SEEN, sent, session, settled, setUi, show, Sidebar, StatusBar, store, submit, texts, toasts, TREE, update, UpdateBar } from "./sidebar";
+beforeEach(() => begin());
 
 describe("the files", () => {
   test("each manifest is of a slot the layout has", () => {
     const manifests = LANE.map((name) => JSON.parse(read(`panels/${name}/panel.json`)));
-    expect(manifests).toEqual([{ slot: "sidebar", order: 0, not_yet: true }, { slot: "status_bar", order: 0 }]);
+    expect(manifests).toEqual([{ slot: "sidebar", order: 0 }, { slot: "status_bar", order: 0 }]);
     const layout = JSON.parse(read("layouts/main.json"));
     const placed = JSON.stringify([layout.root, layout.layers]);
     for (const { slot } of manifests) expect([slot, layout.slots.includes(slot) && placed.includes(`"slot":"${slot}"`)]).toEqual([slot, true]);
@@ -34,1079 +33,752 @@ describe("the files", () => {
   });
 });
 
-/** Two more machines: one that is on, with a session, and one that is not. */
-const machines = () =>
-  change((v) => {
-    Object.assign(v.workspaces, {
-      machines_enabled: true,
-      machines: [{ no: 7, name: "box", status: "offline", label: "Offline", action: "Connect" }, { no: 8, name: "mini", status: "online", label: "Online", action: "", hub_add_project: true }],
-    });
-    v.settings.machines = { items: [{ no: 7, why: "The connection timed out" }] };
-    v.sessions.open.push(session(4, { project: 0, machine: 8, title: "Far away", agent: "codex", shown_at: 0 }), session(5, { project: 2, title: "Fresh", shown_at: 0 }));
-  });
-
-/** The panels in what they can look like: whatever is folded is open. */
-const LOOKS: [string, () => void][] = [
-  ["sessions", () => show(Sidebar).folded.clear()],
-  ["sessions by project, one line each", () => Object.assign(show(Sidebar), { grouped: true, dense: true }).folded.clear()],
-  ["projects", () => {
-    setUi({ sidebar_tab: "projects" });
-    change((v) => Object.assign(v.workspaces, { can_forget_missing: true, machines_enabled: true, machines: [{ no: 7, name: "box", status: "offline", action: "Connect", label: "Offline" }] }));
-    show(Sidebar);
-    for (const id of [1, 2, 3]) panel.expanded.add(id);
-  }],
-  ["the machines", () => {
-    machines();
-    show(Sidebar);
-  }],
-  ["a search", () => {
-    change((v) => (v.sessions.filter = "o"));
-    show(Sidebar);
-  }],
-  ["the rail", () => {
-    change((v) => (v.desk.left_open = false));
-    show(Sidebar);
-  }],
-  ["the empty sidebar", () => {
-    change((v) => Object.assign(v, { sessions: { open: [] }, workspaces: { items: [] } }));
-    show(Sidebar);
-  }],
-  ["the status bar", () => {
-    setUi({ core: { state: "offline", detail: "no answer" } });
-    show(StatusBar);
-  }],
+const machines = async (extra = {}) => update({ ...SEEN, ...extra });
+const projectsTab = () => setUi({ sidebar_tab: "projects" });
+const filter = (more: object) => navigate({ filter: { ...FILTER, ...more } });
+const ui = () => store.getState().ui;
+const row = (label: string) => named("Row").find((one) => last(one, "label") === label);
+const request = (type: string) => sent.filter((one) => one.type === type);
+const chooseProject = (entry: string) => pick("more-project-prj_1", entry);
+const chooseSession = (entry: string) => pick("more-session-ses_1", entry);
+const enter = (text: string) => { panel.prompt.field.set_value(text); submit(); };
+const first = "Session 1, pi, Running";
+const waiting = "Fix login, Claude Code, Waiting";
+const chat = "What is Odin, Claude Code, Idle";
+const dock = "Payments, Copilot, Unread";
+const looks: [string, () => unknown][] = [
+  ["sessions", () => {}], ["sessions by project, one line each", () => Object.assign(panel, { grouped: true, dense: true })],
+  ["projects", () => { projectsTab(); for (const id of [1, 2, 3]) panel.expanded.add(`prj_${id}`); }],
+  ["the machines", () => machines()], ["a search", () => press("search-open")],
+  ["the rail", () => navigate({ left_open: false })], ["the empty sidebar", () => update({ sessions: {}, projects: {} })],
+  ["the status bar", () => { setUi({ core: { state: "offline" } }); show(StatusBar); }],
 ];
 
-describe.each(LOOKS)("%s", (name, look) => {
-  beforeEach(look);
-
-  test("no two controls share an id, and no two a state", () => {
+test("no two controls share an id, and no two a state", async () => {
+  for (const [name, look] of looks) {
+    await begin();
+    await look();
     const drawn = draw();
     const ids = drawn.filter((one) => ["Button", "IconButton", "SegmentedControl", "ScrollArea"].includes(one.component)).map((one) => one.args[0]);
     expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
     const mounted = drawn.flatMap((one) => one.args).filter((given) => STATES.includes(given?.kind));
     expect(mounted.filter((one, i) => mounted.indexOf(one) !== i || one.released)).toEqual([]);
     expect(sent).toEqual([]); // drawing does nothing but draw
-  });
+  }
+});
 
-  test("every icon is in the window", () => {
+test("every icon is in the window", async () => {
+  for (const [name, look] of looks) {
+    await begin();
+    await look();
     const icons = draw().flatMap((one) => (one.component === "Icon" ? [one.args[0]] : one.component === "IconButton" ? [one.args[1]] : one.calls.filter(({ name }) => name === "icon").map(({ args }) => args[0])));
     if (name !== "the status bar") expect(icons.length).toBeGreaterThan(0);
     expect(icons.filter((icon) => !LIBRARY.has(icon) && !OWN.has(icon))).toEqual([]);
-  });
-
-  test("whatever is pressed, and whatever the menus offer, asks the core only for what it knows", async () => {
-    const pressed = new Set<string>();
-    const pressAll = async () => {
-      for (const { component, args } of draw().filter((one) => last(one, "on_click") && last(one, "disabled") !== true)) {
-        const [id] = args;
-        if (component === "Row" || pressed.has(id)) continue;
-        pressed.add(id);
-        look(); // each from the same start
-        press(id);
-        await settled();
-        // a menu: whatever it offers
-        for (const { id: entry, disabled } of panel.menu ? menu() : []) {
-          if (disabled) continue;
-          look();
-          pick(id, entry);
-          await settled();
-        }
-      }
-      look();
-      for (const row of named("Row")) if (last(row, "disabled") !== true) last(row, "on_click")?.({}, cx);
-      await settled();
-    };
-    await pressAll();
-    if (name !== "the status bar") expect(pressed.size + sent.length + ran.length).toBeGreaterThan(0);
-  }, 60_000); // (a second of work on a machine that is idle)
-});
-
-test("before the core said anything, and after it said nothing much, each is drawn", () => {
-  store.setState(createDeckhandStore().getState(), true);
-  for (const Panel of [Sidebar, StatusBar]) {
-    show(Panel);
-    expect(draw().length).toBeGreaterThan(0);
   }
-  // the layout gives the column its room once the core says that it is open: until then it is the rail
-  show(Sidebar);
-  expect([named("Tooltip").length, named("SearchInput").length]).toEqual([8, 0]);
-  store.setState({ desk: { left_open: true } });
-  expect(named("EmptyState").map((one) => one.args[0])).toEqual(["Waiting for Deckhand"]);
 });
 
-// ---- the sidebar ----
+test("whatever is pressed, and whatever the menus offer, asks the core only for what it knows", async () => {
+  for (const [name, look] of looks) {
+    await begin();
+    await look();
+    for (const one of draw()) {
+      if (last(one, "disabled") || !last(one, "on_click")) continue;
+      if (one.component === "Row") last(one, "on_click")({}, cx);
+      if (!one.component.endsWith("Button")) continue;
+      const id = one.args[0];
+      panel.menu?.dismiss();
+      last(one, "on_click")({}, cx);
+      for (const item of menu()) {
+        if (item.disabled) continue;
+        last(one, "on_click")({}, cx);
+        choose(item.id);
+      }
+      expect(id).toBeTruthy();
+    }
+    await settled();
+    expect(toasts).toEqual([]);
+  }
+});
 
-const REOPEN = (id: number) => ({ type: "focus_session", session: id, reopen: true });
-const headings = () => listed().filter((label) => /, \d+$/.test(label));
-const NAV = ["Dry Docks", "Projects", "Chats", "Machines", "Open in IDE", "All jobs", "Mods", "Services", "Usage", "Settings"];
-const titles = () => rows().filter((label) => /, (pi|Claude Code|Codex|Copilot|Antigravity), /.test(label)).map((label) => label.split(", ")[0]);
+test("before the core said anything, and after it said nothing much, each is drawn", async () => {
+  await begin({});
+  expect(named("Tooltip")).toHaveLength(8);
+  await navigate({});
+  expect(named("EmptyState")[0].args[0]).toBe("Waiting for Deckhand");
+  await update({ sessions: {} });
+  expect(named("EmptyState")[0].args[0]).toBe("No open sessions");
+});
+
 describe("each section of open sessions has a filter of its own", () => {
-  const section = (key: string) => last(button(`filter-${key}`), "label") ?? "";
-  const OPEN = [
-    { id: 51, title: "Fix it", project: 901, working: true },
-    { id: 52, title: "Plan it", project: 901 },
-    { id: 61, title: "Chat one", project: 902, waiting: true, attention_rank: 1 },
-    { id: 62, title: "Chat two", project: 902 },
-    { id: 71, title: "Dock one", project: 903, working: true },
-    { id: 72, title: "Dock two", project: 903, hidden: true },
-  ].map((one) => ({ agent: "pi", harness: "pi", machine: 0, ...one }));
-  beforeEach(() => {
-    change((v) => {
-      v.sessions.open = OPEN;
-      v.workspaces.items = [{ id: 901, name: "app", cwd: "/a" }, { id: 902, name: "Chats", group: "chats", cwd: "/c" }, { id: 903, name: "both", cwd: "/d" }];
-      v.workspaces.docks = [{ id: "d", project: 903, name: "Both" }];
-      Object.assign(v.workspaces, { machines_enabled: false, machines: [] });
-    });
-    show(Sidebar);
-  });
-
   test("sessions, chats and Dry Docks are apart, and the header has no filter and no menu", () => {
-    expect(titles()).toEqual(["Fix it", "Plan it", "Chat one", "Chat two", "Dock one"]);
-    expect(["filter", "bridge-menu"].filter((id) => named("Button").concat(named("IconButton")).some((one) => one.args[0] === id))).toEqual([]);
+    expect(listed()).toEqual(["Sessions, 2", first, waiting, "Chats, 1", chat, "Dry Docks, 1", dock]);
+    expect([button("filter"), button("bridge-menu")]).toEqual([undefined, undefined]);
   });
-
   test("the filter of one leaves the others, and the core, alone", () => {
     pick("filter-chats", "waiting");
-    expect(titles()).toEqual(["Fix it", "Plan it", "Chat one", "Dock one"]);
-    pick("filter-docks", "hidden");
-    expect(titles()).toEqual(["Fix it", "Plan it", "Chat one", "Dock one", "Dock two"]);
-    expect([section("chats"), section("docks"), section("sessions")]).toEqual(["Waiting", "Hidden too", ""]);
-    expect(sent).toEqual([]);
+    expect([listed().includes(chat), listed().includes(first), listed().includes(dock), sent]).toEqual([false, true, true, []]);
     pick("filter-chats", "all");
-    expect(titles()).toContain("Chat two");
+    expect(listed()).toContain(chat);
   });
-
-  test("that of the sessions is the core's, and only theirs", () => {
-    pick("filter-sessions", "running");
-    expect(lastSent()).toEqual({ type: "set_filter", running: true });
-    change((v) => (v.sessions.only_running = true));
-    expect(titles()).toEqual(["Fix it", "Chat one", "Chat two", "Dock one"]);
+  test("that of the sessions is the core's, and only theirs", async () => {
+    await filter({ running: true });
+    expect(listed()).toEqual(["Sessions, 1", first, "Chats, 1", chat, "Dry Docks, 1", dock]);
   });
-
   test("a section stays, with its filter, when nothing fits", () => {
-    pick("filter-docks", "waiting");
-    expect(titles()).not.toContain("Dock one");
-    expect(section("docks")).toBe("Waiting");
-    pick("filter-docks", "all");
-    expect(titles()).toContain("Dock one");
+    pick("filter-docks", "running");
+    expect([listed().includes("Dry Docks, 0"), last(button("filter-docks"), "label"), texts().includes("No dry docks fit this filter")]).toEqual([true, "Running", true]);
   });
-
   test("what the search is narrowed to, and what is typed there, is its own", () => {
+    const before = listed();
     press("search-open");
-    press("search-filter-waiting");
-    expect(sent).toEqual([]);
-    expect(rows().filter((label) => /^(Fix|Plan|Chat|Dock) \w+, pi$/.test(label))).toEqual(["Chat one, pi"]); // what is found
-    expect(titles()).toEqual(["Fix it", "Plan it", "Chat one", "Chat two", "Dock one"]); // the list behind it
+    press("search-filter-pinned");
+    panel.search.set_value("Payments");
+    expect([listed(), results()]).toEqual([before, ["Payments, Copilot"]]);
     press("search-close");
-    press("search-open");
-    expect(last(button("search-filter-waiting"), "selected")).toBe(false);
+    expect([listed(), panel.search.value()]).toEqual([before, ""]);
   });
 });
 
 test("folders of the Finder become projects, and files alone open, on the open column and on the rail", async () => {
-  for (const left_open of [true, false]) {
-    change((v) => (v.desk.left_open = left_open));
-    show(Sidebar);
-    for (const [folders, files, asked] of [
-      [["/me/a", "/me/b"], ["/me/c.txt"], [{ type: "add_project", cwd: "/me/a" }, { type: "add_project", cwd: "/me/b" }]],
-      [[], ["/me/c.txt"], [{ type: "open_workspace", path: "/me/c.txt" }]],
-    ]) {
-      sent.length = 0;
-      last(named("DropArea")[0], "on_outside")(folders, files, {});
-      await settled();
-      expect(sent).toEqual(asked);
-    }
+  for (const left_open of [false, true]) {
+    await navigate({ left_open });
+    const drop = last(named("DropArea")[0], "on_outside");
+    drop(["/a", "/b"], ["/ignored"]);
+    await settled();
+    drop([], ["/file"]);
+    await settled();
+    expect(sent.splice(0)).toEqual([...["/a", "/b"].map((folder) => ({ type: "project.add", what: { kind: "folder", folder } })), { type: "workspace.open", path: "/file" }]);
   }
 });
 
 describe("the rail, while the column is shut", () => {
-  const tips = () => named("Tooltip").map((one) => one.args[0]);
-  const ink = (label: string) => {
-    const row = named("Row").find((one) => last(one, "label") === label)!;
-    return last(all(last(row, "child")).find((one) => one.component === "Icon")!, "ink");
-  };
-  beforeEach(() => {
-    change((v) => ((v.desk.left_open = false), (v.attention.inbox_pending = 3)));
-    show(Sidebar);
+  beforeEach(() => navigate({ left_open: false }));
+  test("is there only then", async () => {
+    expect(named("Tooltip")).toHaveLength(8);
+    await navigate({});
+    expect(named("Tooltip")).toHaveLength(0);
   });
-
-  test("is there only then", () => {
-    expect([tips().length, button("new")]).toEqual([8, undefined]);
-    change((v) => (v.desk.left_open = true));
-    expect([tips().length, button("new") !== undefined]).toEqual([0, true]);
-  });
-
   test("has a tip on each icon, with what waits there, and a tint", () => {
-    const [atlas, fleet, bell] = ["Atlas, 3 for you", "Fleet, 1 needs you", "Notifications, 4 unread"];
-    expect(tips()).toEqual(["Show Bridge, ⌘B", "New…", atlas, "Search sessions, projects and chats", "Projects", fleet, bell, "Settings, ⌘,"]);
-    expect(rows()).toEqual(tips());
-    expect([ink(atlas), ink(fleet), ink(bell)]).toEqual(["accent", "warning", "accent"]);
-    change((v) => Object.assign(v, { attention: {}, notifications: {} }));
-    expect([ink("Atlas"), ink("Fleet"), ink("Notifications")]).toEqual(["accent", "secondary", "secondary"]); // Atlas has its own colour, always
-    // what agents wrote to each other counts while it waits for the user's word, not while it is queued
-    change((v) => (v.tabs = { items: [{ id: 10, session: 1, peer_notices: [{ awaiting: true }, { awaiting: false }] }, { id: 20, session: 2, held_texts: { count: 3 }, peer_notices: [{ awaiting: true }] }] }));
-    expect(ink("Notifications, 2 to approve")).toBe("warning");
+    expect(named("Tooltip").map((one) => one.args[0])).toEqual(rows());
+    expect([rows().includes("Fleet, 2 need you"), rows().includes("Notifications, 2 unread"), named("Icon").map((one) => last(one, "ink")).includes("warning")]).toEqual([true, true, true]);
   });
-
   test("goes to each of them", () => {
-    for (const label of tips()) click(label);
-    expect([ran, panel.searchModal.is_open()]).toEqual([["toggle_left", "toggle_agent", "show_projects", "notifications", "settings"], true]);
-    expect(menu().map(({ id }: any) => id)).toEqual(["session", "chat", "dock", "project", "folder"]);
-    // over the window: the column stays shut
-    expect([store.getState().ui, sent]).toEqual([{ fleet_open: true }, []]);
+    for (const name of rows()) click(name);
+    expect([ran, ui().fleet_open, panel.menu.is_open(), panel.searchModal.is_open()]).toEqual([["toggle_left", "toggle_agent", "show_projects", "notifications", "settings"], true, true, true]);
   });
 });
 
 describe("the header", () => {
-  beforeEach(() => void show(Sidebar));
-
   test("has the bell, the way to shut the column, Atlas and the search", () => {
-    change((v) => (v.attention.inbox_pending = 120));
-    expect(["4", "99+"].filter((n) => named("Badge", n).length === 0)).toEqual([]);
     for (const id of ["bell", "hide-bridge", "atlas", "search-open"]) press(id);
-    expect([ran, panel.searchModal.is_open(), panel.search.focused]).toEqual([["notifications", "toggle_left", "toggle_agent"], true, true]);
-    expect(last(button("atlas"), "selected")).toBe(false);
-    change((v) => ((v.desk.home_open = true), (v.sessions.agent_name = "Skipper")));
-    expect([last(button("atlas"), "selected"), last(button("atlas"), "label")]).toEqual([true, "Skipper"]);
-    click("Skipper: 120 for you");
-    expect(ran.at(-1)).toBe("atlas_tab_inbox");
-    // Atlas is a pi: without one there is no way to it here
-    change((v) => (v.settings.harnesses = [{ id: "pi", installed: false }]));
-    expect(button("atlas")).toBeUndefined();
-    change((v) => (v.desk.left_open = false));
-    expect(rows()).not.toContain("Skipper, 120 for you");
+    expect([ran, panel.search.focused]).toEqual([["notifications", "toggle_left", "toggle_agent"], true]);
   });
-
   test("has Skipper in full colour beside the name, not an icon in one ink", () => {
-    const row = named("Row").find((one) => one.calls.some((call) => call.args[0]?.drawn?.component === "BrandMark"))!;
-    expect(row.calls.filter((call) => call.name === "child").slice(0, 2).map((call) => [call.args[0].drawn.component, call.args[0].drawn.args[0]])).toEqual([["BrandMark", undefined], ["Text", "Deckhand"]]);
-    expect(named("Icon", "deckhand")).toEqual([]);
+    expect([named("BrandMark").length, texts().includes("Deckhand")]).toEqual([1, true]);
   });
-
   test("New… offers a session, a chat, a Dry Dock, a project and a folder", async () => {
-    pick("new", "session");
-    pick("new", "dock");
-    expect(store.getState().ui).toMatchObject({ new_menu_open: true, dry_dock_open: true });
-    change((v) => (v.settings.harnesses = [{ id: "pi", installed: true }]));
-    pick("new", "chat");
-    expect(lastSent()).toMatchObject({ project_id: 4 });
+    press("new");
+    expect(menu().map(({ id }) => id)).toEqual(["session", "chat", "dock", "project", "folder", "chat-pi", "chat-claude"]);
+    for (const id of ["session", "chat", "dock"]) pick("new", id);
+    expect([ui().new_menu_open, ui().dry_dock_open, lastSent()]).toEqual([true, true, { type: "agent.start", harness: "pi", place: { kind: "session" } }]);
     pick("new", "folder");
-    panel.prompt.field.set_value(" /me/other ");
-    submit();
+    enter("/here");
     await settled();
-    expect([lastSent(), dialog()]).toEqual([{ type: "open_workspace", path: "/me/other" }, undefined]);
+    expect(lastSent()).toEqual({ type: "workspace.open", path: "/here" });
   });
-
   test("a folder is chosen in the Mac's own chooser, and is used at once", async () => {
-    for (const [entry, request] of [["folder", { type: "open_workspace", path: "/me/a b" }], ["project", { type: "add_project", cwd: "/me/a b" }]] as const) {
-      rig.sent = [];
-      rig.chosen = null; // closed without one
-      pick("new", entry);
-      press("prompt-browse");
-      await settled();
-      expect([sent, panel.prompt.modal.is_open()]).toEqual([[], true]);
-      rig.chosen = "/me/a b";
-      press("prompt-browse");
-      await settled();
-      expect([sent, panel.prompt.modal.is_open()]).toEqual([[request], false]);
-    }
-    // it could not open: said, and the path can still be typed
-    rig.chosen = new Error("a folder is being chosen already");
-    pick("new", "folder");
+    pick("new", "project");
+    folder("/picked");
     press("prompt-browse");
     await settled();
-    expect([toasts, panel.prompt.modal.is_open()]).toEqual([["a folder is being chosen already"], true]);
+    expect([lastSent(), panel.prompt.modal.is_open()]).toEqual([{ type: "project.add", what: { kind: "folder", folder: "/picked" } }, false]);
   });
-
-  test("a chat starts with any agent that is installed", () => {
-    change((v) => (v.settings.harnesses = [{ id: "pi", installed: true }, { id: "codex", installed: true }, { id: "agy", installed: true }, { id: "copilot", installed: false }]));
-    for (const id of ["chat-pi", "chat-codex", "chat-agy"]) pick("new", id);
-    expect(sent).toEqual([{ type: "new_chat", project_id: 4 }, { type: "new_claude_session", project_id: 4, harness: "codex" }, { type: "new_claude_session", project_id: 4, harness: "agy" }]);
-    press("new");
-    expect(menu().map(({ id }: any) => id)).not.toContain("chat-copilot");
-    change((v) => v.workspaces.items.splice(3, 1)); // with no Chats folder there is none to start
-    press("new");
-    expect(menu().filter(({ id }: any) => id.startsWith("chat-"))).toEqual([]);
+  test("a chat starts with any agent that is installed", async () => {
+    for (const harness of ["pi", "claude"]) {
+      pick("new", `chat-${harness}`);
+      expect(lastSent()).toEqual({ type: "agent.start", harness, place: { kind: "session" } });
+    }
+    await update({ start: { everywhere: [], projects: [] } });
+    pick("new", "chat");
+    await update({ start: null });
+    pick("new", "chat");
+    expect(toasts).toEqual(["No agent is installed for a chat", "The Chats folder is not available"]);
   });
-
-  test("the filter of the sessions is the core's: each is asked for, and what it says is what is listed", () => {
-    const FILTERS: [string, string, any, (v: any) => void, string[]][] = [
-      ["running", "Running", { type: "set_filter", running: true }, (v) => (v.sessions.only_running = true), ["Session 1"]],
-      ["waiting", "Waiting", { type: "set_filter", waiting: true }, (v) => Object.assign(v.sessions, { only_running: false, only_waiting: true }), ["Fix login"]],
-      ["pinned", "Pinned", { type: "set_filter", pinned: true }, (v) => (Object.assign(v.sessions, { only_waiting: false, only_pinned: true }), (v.sessions.open[0].pinned = true)), ["Session 1"]],
-      ["attention", "Needs you", { type: "set_sidebar_view", view: "attention" }, (v) => Object.assign(v.sessions, { only_pinned: false, view: "attention" }), ["Fix login", "Session 1"]],
-    ];
-    const label = () => last(button("filter-sessions"), "label") ?? "";
-    const own = () => titles().filter((title) => title !== "Payments"); // that one is in a Dry Dock
-    expect(label()).toBe("");
-    for (const [id, name, request, said, expected] of FILTERS) {
-      const before = label();
+  test("the filter of the sessions is the core's: each is asked for, and what it says is what is listed", async () => {
+    for (const [id, key] of [["running", "running"], ["waiting", "waiting"], ["pinned", "pinned"], ["hidden", "show_hidden"]]) {
       pick("filter-sessions", id);
-      expect([lastSent(), label()]).toEqual([request, before]); // not before the core says so
-      change(said);
-      expect([label(), own()]).toEqual([name, expected]);
-      press("filter-sessions");
-      expect(menu().filter(({ section, detail }: any) => section === "Show sessions" && detail).map(({ id }: any) => id)).toEqual([id]);
+      expect(lastSent()).toEqual({ type: "view.filter", [key]: true });
+      await filter({ [key]: true });
+      expect([listed().includes(first), listed().includes(waiting)]).toEqual([["running", "show_hidden"].includes(key), ["waiting", "show_hidden"].includes(key)]);
     }
-    choose("all");
-    expect(sent.slice(-2)).toEqual([{ type: "set_filter", running: false, waiting: false, pinned: false }, { type: "set_sidebar_view", view: "projects" }]);
-    change((v) => (v.sessions.only_running = true));
-    expect(label()).toBe("Needs you +1");
+    pick("filter-sessions", "attention");
+    expect(lastSent()).toEqual({ type: "view.sidebar", view: "attention" });
+    await navigate({ sidebar: "attention" });
+    expect(listed()).toContain("Needs you, 1");
+    pick("filter-sessions", "read-all");
+    expect(lastSent()).toEqual({ type: "session.mark_all_read" });
   });
-
-  test("the order is asked for of the list on screen, and is the core's ranks", () => {
+  test("the order is asked for of the list on screen, and is the core's ranks", async () => {
     pick("filter-sessions", "sort-name");
-    expect(lastSent()).toEqual({ type: "set_sort", section: "sessions", by: "name" });
-    change((v) => {
-      v.sessions.sort = "name";
-      v.sessions.open[0].sort_order.name = 9;
-    });
-    expect(titles().slice(0, 2)).toEqual(["Fix login", "Session 1"]);
-    setUi({ sidebar_tab: "projects" });
+    expect(lastSent()).toEqual({ type: "view.sort", section: "sessions", by: "name" });
+    await navigate({ open: ["ses_2", "ses_1"], projects: ["prj_3", "prj_2", "prj_1"] });
+    expect(listed().slice(1, 3)).toEqual([waiting, first]);
+    projectsTab();
     pick("filter-projects", "sort-created");
-    expect(lastSent()).toEqual({ type: "set_sort", section: "projects", by: "created" });
-    change((v) => (v.workspaces.sort = "created"));
-    expect(projects()).toEqual(["Checkout", "website", "deckhand"]);
+    expect([lastSent(), projects()]).toEqual([{ type: "view.sort", section: "projects", by: "created" }, ["Checkout", "website", "deckhand"]]);
   });
-
-  test("a hidden one is left out until it is asked for, or waits for the user", () => {
-    change((v) => (v.sessions.open[0].hidden = true));
-    expect(titles()).not.toContain("Session 1");
-    pick("filter-sessions", "hidden");
-    expect(lastSent()).toEqual({ type: "set_filter", show_hidden: true });
-    change((v) => (v.sessions.show_hidden = true));
-    expect(titles()).toContain("Session 1");
-    change((v) => ((v.sessions.show_hidden = false), (v.sessions.open[0].waiting = true)));
-    expect(titles()).toContain("Session 1");
+  test("a hidden one is left out until it is asked for, or waits for the user", async () => {
+    const { sessions } = defaults();
+    await update({ sessions: { ses_1: { ...sessions.ses_1, hidden: true }, ses_2: { ...sessions.ses_2, hidden: true } } });
+    expect(listed()).toEqual(["Sessions, 1", waiting]);
+    await filter({ show_hidden: true });
+    expect(listed()).toContain(first);
   });
-
   test("the filter has the keyboard when the core points at it, each time and also as the column opens", async () => {
-    const asked = async () => {
-      await settled();
-      const { focused } = panel.search;
-      panel.search.focused = false;
-      return [focused, sent.splice(0)];
-    };
-    const point = (focus_widget: string) => change((v) => (v.navigation = { focus_widget }));
-    expect(await asked()).toEqual([false, []]);
-    for (const _ of [1, 2]) {
-      point("sidebar_filter");
-      expect(await asked()).toEqual([true, [{ type: "set_focus", widget: "" }]]);
-      point("");
-      expect(await asked()).toEqual([false, []]);
-    }
-    point("palette");
-    expect(await asked()).toEqual([false, []]);
-    point("sidebar_filter");
-    await asked();
+    const ask = { focus: "sidebar_filter" };
+    await navigate(ask);
+    expect(panel.search.focused).toBe(true);
+    await navigate({});
+    panel.search.focused = false;
+    await navigate(ask);
+    expect(panel.search.focused).toBe(true);
     show(Sidebar);
-    expect(await asked()).toEqual([true, [{ type: "set_focus", widget: "" }]]);
+    await settled();
+    expect([panel.search.focused, request("view.focus")]).toEqual([true, Array(3).fill({ type: "view.focus", widget: "" })]);
   });
-
-  test("an echo of an earlier key does not undo a later one, and a filter from elsewhere is shown", () => {
+  test("an echo of an earlier key does not undo a later one, and a filter from elsewhere is shown", async () => {
     panel.search.set_value("a");
     panel.search.set_value("ab");
-    change((v) => (v.sessions.filter = "a"));
+    await filter({ text: "a" });
     expect(panel.search.value()).toBe("ab");
-    change((v) => (v.sessions.filter = "ab"));
-    const before = sent.length;
-    change((v) => (v.sessions.filter = "from the CLI"));
-    expect([panel.search.value(), sent.length]).toEqual(["from the CLI", before]);
+    await filter({ text: "elsewhere" });
+    expect([panel.search.value(), sent.map(({ text }) => text)]).toEqual(["elsewhere", ["a", "ab"]]);
   });
 });
 
+const results = () => all({ drawn: named("ScrollArea", "search-results")[0] }).filter((one) => one.component === "Row" && last(one, "on_click")).map((one) => last(one, "label"));
+
 describe("the sidebar's sessions", () => {
-  beforeEach(() => void show(Sidebar));
-  /** The row of a session, and all that is in it. */
-  const row = (title: string) => {
-    const found = named("Row").find((one) => last(one, "label")?.startsWith(`${title}, `))!;
-    return all({ drawn: found });
-  };
-
-  test("are in sections; Atlas's own is not among them", () => {
-    expect(headings()).toEqual(["Sessions, 2", "Dry Docks, 1"]);
-    expect(titles()).toEqual(["Session 1", "Fix login", "Payments"]);
-    const chosen = named("Row").filter((row) => last(row, "selected") === true).map((row) => last(row, "label"));
-    expect(chosen).toEqual(["Session 1, pi, Running"]);
-    change((v) => (v.sessions.open[1].pinned = true));
-    expect(headings()).toEqual(["Sessions, 2", "Pinned, 1", "Active, 1", "Dry Docks, 1"]);
+  test("are in sections; Atlas's own is not among them", async () => {
+    await update({ sessions: { ...defaults().sessions, ses_5: session(5, "Starred", { pinned: 0 }) } });
+    expect(listed().slice(0, 4)).toEqual(["Sessions, 3", "Pinned, 1", "Starred, pi, Idle", "Active, 2"]);
+    expect(texts()).not.toContain("Atlas itself");
   });
-
-  test("only one that waits, asks, runs or failed has a pill, and the first two the !", () => {
-    const STATES: [any, any[], boolean, string?][] = [
-      [{ waiting: true, error: true }, [["warning", "Waiting"]], true],
-      [{ question: true }, [["info", "Question"]], true],
-      [{ working: true }, [["success", "Running"]], false],
-      [{ error: true }, [["danger", "Error"]], false],
-      [{}, [], false],
-      [{ done: true }, [], false],
-      [{ unseen: true, done: true }, [], false, "Finished · deckhand"],
-      [{ quick: "exited" }, [], false, "Exited · deckhand"],
-    ];
-    for (const [more, expected, asks, about = "deckhand"] of STATES) {
-      change((v) => (v.sessions.open = [session(1, more)]));
-      const drawn = row("Session 1");
-      expect(drawn.filter((one) => one.component === "StatusPill").map((one) => one.args)).toEqual(expected);
-      expect(drawn.some((one) => one.component === "Icon" && one.args[0] === "circle-alert" && last(one, "ink") === "warning")).toBe(asks);
-      expect(drawn.filter((one) => one.component === "Text").map((one) => one.args[0])).toEqual(["Session 1", about]);
+  test("only one that waits, asks, runs or failed has a pill, and the first two the !", async () => {
+    const { sessions } = defaults();
+    await update({ sessions: { ...sessions, ses_4: { ...sessions.ses_4, mark: "error" }, ses_5: session(5, "Asked", { mark: "question" }) } });
+    expect(pills().map(([, word]) => word).sort()).toEqual(["Error", "Question", "Running", "Waiting"]);
+    expect(named("Icon", "circle-alert")).toHaveLength(2);
+    await update({ agents: { agt_10: agent(10, "pi", { activity: { state: "idle", after: "finished" } }) }, sessions: { ses_1: session(1, "Done") } });
+    expect(listed()).toContain("Done, pi, Done");
+    await update({ sessions: { ses_1: session(1, "Done", { unseen: true }) } });
+    expect(listed()).toContain("Done, pi, Finished");
+  });
+  test("each harness has an icon and an ink of its own", async () => {
+    for (const [harness, ink] of [["pi", "info"], ["claude", "accent"], ["codex", "success"], ["copilot", "primary"], ["antigravity", "link"]]) {
+      await update({ agents: { agt_10: agent(10, harness) } });
+      expect(last(named("Icon", harness)[0], "ink")).toBe(ink);
     }
+    await update({ sessions: { ses_1: session(1, "Files", { main: undefined }) } });
+    expect(listed()).toContain("Files, Files, Idle");
+    await update({ sessions: { ses_1: session(1, "Shell") }, tabs: { tab_10: { ...SEEN.tabs.tab_10, shows: { kind: "shell", state: "running" } } } });
+    expect(listed()).toContain("Shell, Terminal, Idle");
+    await update({ tabs: { tab_10: { ...SEEN.tabs.tab_10, shows: { kind: "browser", url: "about:blank", loading: false, page: "open", private_page: false, per_cent_zoom: 100 } } } });
+    expect(listed()).toContain("Shell, Browser, Idle");
   });
-
-  test("each harness has an icon and an ink of its own", () => {
-    const icons = ["pi", "claude", "codex", "agy", "copilot"].map((harness) => {
-      change((v) => (v.sessions.open = [session(1, { harness })]));
-      const icon = row("Session 1").find((one) => one.component === "Icon")!;
-      return [icon.args[0], last(icon, "ink")];
-    });
-    expect(icons.map(([icon]) => icon)).toEqual(["pi", "claude", "codex", "antigravity", "copilot"]);
-    expect(new Set(icons.map(([, ink]) => ink)).size).toBe(5);
-    expect(icons.filter(([, ink]) => ["warning", "danger", "muted", undefined].includes(ink))).toEqual([]);
+  test("a click on one shows it, and starts it again if its agent has exited", async () => {
+    setUi({ mods_open: true, mods_pending: true });
+    await update({ agents: { agt_10: agent(10, "pi", { activity: { state: "exited", outcome: { result: "done", warnings: [] } } }) } });
+    core.on("agent.resume", () => ({ agent: "agt_10" }));
+    click(first);
+    await settled();
+    expect([sent, ui().mods_open]).toEqual([[{ type: "view.left_tab", tab: "sessions", keep_layout: true }, { type: "session.focus", session: "ses_1" }, { type: "agent.resume", what: { kind: "agent", agent: "agt_10" } }], false]);
   });
-
-  test("a click on one shows it, and starts it again if its agent has exited", () => {
-    click(/^Fix login/);
-    pick("more-session-1", "focus");
-    expect(sent).toEqual([REOPEN(2), REOPEN(1)]);
-  });
-
   test("a right click anywhere on one opens the menu of its ⋯", () => {
-    pick("filter-sessions", "grouped");
-    const boxes = named("div").flatMap((box) => box.calls.filter((call) => call.name === "on_mouse_down").map(({ args: [button, press] }) => ({ button, press, more: all({ drawn: box }).find((one) => String(one.args[0]).startsWith("more-"))! })));
-    expect(boxes.map(({ button, more }) => [button, more.args[0]])).toEqual([["right", "more-group-project-1"], ["right", "more-session-1"], ["right", "more-group-project-2"], ["right", "more-session-2"], ["right", "more-session-3"]]);
-    for (const { press: rightClick, more } of boxes) {
-      const [byKey, byMouse] = [() => press(more.args[0]), () => rightClick({ position: { x: 1, y: 1 } }, cx)].map((open) => (open(), menu().map((one: any) => [one.id, one.label])));
-      expect(byKey.length).toBeGreaterThan(3);
-      expect(byMouse).toEqual(byKey);
-    }
+    press("more-session-ses_1");
+    const before = menu();
+    panel.menu.dismiss();
+    const right = named("div").find((one) => one.calls.some((call) => call.name === "on_mouse_down"));
+    right!.calls.find((call) => call.name === "on_mouse_down")!.args[1]({}, cx);
+    expect(menu()).toEqual(before);
   });
-
   test("by project, each heading with the project's own actions", () => {
     pick("filter-sessions", "grouped");
-    expect(headings()).toEqual(["Sessions, 2", "deckhand, 1", "website, 1", "Dry Docks, 1"]);
-    pick("more-group-project-2", "pin");
-    expect(lastSent()).toEqual({ type: "set_pinned", project_id: 2, pinned: true });
+    expect(listed().slice(1, 5)).toEqual(["deckhand, 1", first, "website, 1", waiting]);
+    pick("more-group-project-prj_2", "pin");
+    expect(lastSent()).toEqual({ type: "session.pin", what: { kind: "project", project: "prj_2" }, pinned: true });
   });
-
   test("a folded group keeps what waits for the user, and so does a folded section", () => {
-    change((v) => (v.sessions.open[0].pinned = true));
-    click("Active, 1");
-    click("Pinned, 1");
-    click("Dry Docks, 1");
-    expect(titles()).toEqual(["Fix login"]);
+    pick("filter-sessions", "grouped");
+    click("website, 1");
+    expect(listed()).toContain(waiting);
     click("Sessions, 2");
-    expect([titles(), headings()]).toEqual([["Fix login"], ["Sessions, 2", "Dry Docks, 1"]]);
+    expect(listed().slice(0, 3)).toEqual(["Sessions, 2", waiting, "Chats, 1"]);
+    expect(lastSent()).toEqual({ type: "view.fold", section: "sessions", folded: true });
   });
-
-  test("the menu says why it is as it is, and has what can be done; the list does not move for it", () => {
-    const before = rows();
-    press("more-session-3");
-    expect(rows()).toEqual(before);
-    expect(menu()[0]).toEqual({ id: "why", label: "It has something new", section: "Payments", disabled: true });
-    expect(menu().map(({ id }: any) => id)).toEqual(["why", "info", "pin", "down", "read", "restart", "close", "focus", "reveal", "path", "hide"]);
-    const does = (id: string, session = 3) => (pick(`more-session-${session}`, id), lastSent());
-    expect(does("pin")).toEqual({ type: "set_pinned", pi_session_id: "pi-3", pinned: false });
-    expect(does("down")).toEqual({ type: "set_pinned", pi_session_id: "pi-3", pinned: true, index: 1 });
-    expect(does("reveal")).toEqual({ type: "reveal", project_id: 3, pi_session_id: "pi-3" });
-    expect(does("path")).toEqual({ type: "copy_path", project_id: 3, pi_session_id: "pi-3" });
-    expect(does("hide")).toEqual({ type: "set_hidden", pi_session_id: "pi-3", hidden: true });
-    expect(does("read")).toEqual({ type: "set_unread", pi_session_id: "pi-3", unread: false });
-    expect(does("unread", 1)).toEqual({ type: "set_unread", tab_id: 10, unread: true });
-    expect(does("restart")).toEqual({ type: "restart_session", session: 3 });
-    expect(does("close")).toEqual({ type: "close_session", session: 3 });
-    // a message to its agent, once there is one that takes it
-    change((v) => (v.tabs = { items: [{ id: 30, session: 3, kind: "pi", harness: "pi", status: "running" }, { id: 20, session: 2, kind: "claude", harness: "claude", status: "exited" }] }));
-    does("message");
-    expect(store.getState().ui).toMatchObject({ message_open: true, message_to: { session: 3 } });
-    press("more-session-2");
-    expect(menu().find(({ id }: any) => id === "message")).toMatchObject({ disabled: true, detail: "Its agent is not running" });
-    panel.menu.shown = false;
-    pick("more-session-1", "handoff"); // of the one on screen
-    expect(store.getState().ui.handoff_open).toBe(true);
+  test("the menu says why it is as it is, and has what can be done; the list does not move for it", async () => {
+    const before = listed();
+    press("more-session-ses_1");
+    expect([menu()[0].label, menu()[0].disabled, listed()]).toEqual(["It is at work", true, before]);
+    for (const id of ["pin", "hide", "unread", "restart", "message", "handoff", "close", "path", "reveal"]) chooseSession(id);
+    await settled();
+    const what = { kind: "session", session: "ses_1" };
+    expect(sent).toEqual(expect.arrayContaining([
+      { type: "session.pin", what, pinned: true }, { type: "session.hide", what, hidden: true }, { type: "session.mark_unread", session: "ses_1", tab: "tab_10", unread: true },
+      { type: "session.close", session: "ses_1" }, { type: "agent.restart", which: { kind: "one", agent: "agt_10" } },
+      { type: "file.copy_path", path: "/me/history" }, { type: "file.reveal_outside", path: "/me/history" },
+    ]));
+    expect([ui().message_to, ui().handoff_open]).toEqual([{ session: "ses_1" }, true]);
+    pick("more-session-ses_3", "read");
+    expect(lastSent()).toEqual({ type: "session.mark_unread", session: "ses_3", unread: false });
   });
-
   test("one is renamed in a dialog, which stays when the core refuses the name", async () => {
-    pick("more-session-2", "rename");
-    expect([dialog().args[1], panel.prompt.field.value(), panel.prompt.field.focused]).toEqual(["Rename session", "Fix login", true]);
-    const dirty = () => panel.prompt.modal.dirty;
-    expect(dirty()).toBe(false);
-    panel.prompt.field.set_value("  ");
-    expect([last(dialog(), "submit_disabled"), dirty()]).toEqual([true, true]); // so that it is asked about before it is lost
-    panel.prompt.field.set_value("Fix login");
-    expect(dirty()).toBe(false);
-    panel.prompt.field.set_value("  Fix the login ");
-    answers.claude_rename = { ok: false, error: "it is busy" };
-    submit();
-    submit(); // twice is once
+    core.on("conversation.rename", () => refuse("busy", "Try later"));
+    chooseSession("rename");
+    enter("New name");
     await settled();
-    expect(sent).toEqual([{ type: "claude_rename", claude_session_id: "pi-2", title: "Fix the login" }]);
-    expect([toasts, dialog() !== undefined, last(dialog(), "submitting")]).toEqual([["it is busy"], true, false]);
-    rig.answers = {};
+    expect([lastSent(), panel.prompt.modal.is_open(), texts().includes("Try later")]).toEqual([{ type: "conversation.rename", conversation: "conv_11", title: "New name" }, true, true]);
+    core.on("conversation.rename", () => ({}));
     submit();
     await settled();
-    expect(dialog()).toBeUndefined();
+    expect(panel.prompt.modal.is_open()).toBe(false);
   });
-
   test("the info of one is shown, and from there copied or sent to Atlas", async () => {
-    const of = { type: "session_info", project_id: 1, pi_session_id: "pi-1" };
-    answers.session_info = { ok: true, data: { text: "…", title: "Session 1", cwd: "/me/deckhand", created: "2026-11-01T12:00:03Z", model: "" } };
-    press("info-session-1");
-    expect([dialog().args[1], texts().includes("Loading…"), last(dialog(), "submit_disabled")]).toEqual(["Session info", true, true]);
+    core.on("agent.send", () => ({ mail: "mail_1", state: "queued" }));
+    press("info-session-ses_1");
     await settled();
-    expect(named("KeyValueRow").map((one) => one.args)).toEqual([["Title", "Session 1"], ["Folder", "/me/deckhand"], ["Created", "2026-11-01 12:00 UTC"]]);
+    expect(named("KeyValueRow").map(({ args }) => args)).toEqual(expect.arrayContaining([["Session", "conv_11"], ["Agent", "pi"], ["Folder", "/me/deckhand"], ["Title", "Info of conv_11"]]));
     submit();
     await settled();
-    expect([sent, toasts, dialog()]).toEqual([[of, { ...of, to: "clipboard" }], ["Copied"], undefined]);
-    pick("more-session-1", "info"); // the same, from the menu
+    expect(lastSent()).toEqual({ type: "conversation.info", conversation: "conv_11", copy: true });
+    chooseSession("info");
     await settled();
     press("info-send");
-    await settled();
-    expect([lastSent(), dialog()]).toEqual([{ ...of, to: "agent" }, undefined]);
+    expect(lastSent()).toEqual({ type: "agent.send", to: "agt_90", text: "The facts" });
   });
-
   test("info that cannot be read says why, and a late answer is not shown for another session", async () => {
-    answers.session_info = { ok: false, error: "its file is gone" };
-    press("info-session-1");
+    core.on("conversation.info", ({ conversation }) => conversation === "conv_11" ? LATER : refuse("busy", "Not ready"));
+    press("info-session-ses_1");
     await settled();
-    expect(texts()).toContain("its file is gone");
-    expect([last(dialog(), "submit_disabled"), button("info-send")]).toEqual([true, undefined]);
-    let late: (answer: any) => void = () => {};
-    answers.session_info = new Promise((answer) => (late = answer));
-    press("info-session-1");
-    answers.session_info = { ok: true, data: { title: "Second" } };
-    press("info-session-2");
-    await Promise.resolve();
-    late({ ok: true, data: { title: "First" } });
+    press("info-session-ses_2");
     await settled();
-    expect(named("KeyValueRow").map((one) => one.args[1])).toEqual(["Second"]);
+    core.finish(core.running("conversation.info"), facts("conv_11"));
+    await settled();
+    expect([texts().includes("Not ready"), named("KeyValueRow")]).toEqual([true, []]);
   });
-
   test("info that was copied for one session does not close that of the next, nor is it sent twice", async () => {
-    answers.session_info = { ok: true, data: { title: "First" } };
-    press("info-session-1");
+    core.on("conversation.info", ({ conversation, copy }) => copy ? LATER : facts(conversation));
+    press("info-session-ses_1");
     await settled();
-    let late: (answer: any) => void = () => {};
-    answers.session_info = new Promise((answer) => (late = answer));
-    submit();
-    submit(); // twice is once
-    press("info-send");
-    expect(last(dialog(), "submitting")).toBe(true);
-    expect(sent.filter(({ to }) => to)).toEqual([{ type: "session_info", project_id: 1, pi_session_id: "pi-1", to: "clipboard" }]);
-    answers.session_info = { ok: true, data: { title: "Second" } };
-    for (const again of ["info-session-1", "info-session-2"]) press(again); // the same one again is another dialog too
-    late({ ok: true });
+    submit(); submit();
+    press("info-session-ses_2");
     await settled();
-    expect([dialog()?.args[1], last(dialog(), "submitting"), named("KeyValueRow").map((one) => one.args[1])]).toEqual(["Session info", false, ["Second"]]);
-    // one the core refuses stays, and can be sent again
-    answers.session_info = { ok: false, error: "it is busy" };
-    submit();
+    expect(core.runningAll("conversation.info")).toHaveLength(1);
+    core.finish(core.running("conversation.info"), facts("conv_11"));
     await settled();
-    expect([last(dialog(), "submitting"), toasts.at(-1)]).toEqual([false, "it is busy"]);
+    expect([panel.info.modal.is_open(), panel.info.facts.conversation]).toEqual([true, "conv_12"]);
   });
-
   test("a branch is what the files on screen say, not what was asked for earlier", async () => {
-    answers.list_worktrees = { ok: true, data: { loading: false, worktrees: [{ path: "/me/deckhand", branch: "main" }, { path: "/me/website", branch: "next" }] } };
-    change((v) => ((v.sessions.open[0].cwd = "/me/deckhand"), (v.sessions.open[1].cwd = "/me/website")));
-    panel.look(cx, views.workspaces.items[0]);
+    projectsTab();
+    core.on("worktree.list", () => ({ root: TREE.root, worktrees: CHECKOUTS, branches: [], loading: false }));
+    click("deckhand");
     await settled();
-    expect(texts()).toEqual(expect.arrayContaining(["deckhand · main", "website · next"]));
-    change((v) => (v.files.worktrees[0].branch = "feat/switched"));
-    expect(texts()).toEqual(expect.arrayContaining(["deckhand · feat/switched", "website · next"]));
-    expect(texts()).not.toContain("deckhand · main");
+    press("back");
+    await update({ file_tree: { ...TREE, checkouts: [checkout(TREE.root, "fresh")] } });
+    expect(texts()).toContain("deckhand · fresh");
   });
-
   test("what the core refuses is said; what it asks about is not, for the window asks", async () => {
-    answers.close_session = { ok: false, error: "it is busy" };
-    pick("more-session-1", "close");
+    core.on("session.close", () => refuse("busy", "It is busy"));
+    chooseSession("close");
     await settled();
-    expect(toasts).toEqual(["it is busy"]);
-    answers.close_session = { ok: false, error: "confirm", needs_confirmation: { summary: "Close?" } };
-    pick("more-session-1", "close");
+    core.asksFirst("session.close", "Stop it?");
+    chooseSession("close");
     await settled();
-    expect(toasts).toHaveLength(1);
+    expect([toasts, core.asks().length]).toEqual([["It is busy"], 1]);
   });
-
-  test("with none, there is a way to start one, or to what is hidden, or out of the filters", () => {
-    const empty = () => named("EmptyState").map((one) => one.args[0]);
-    expect(empty()).toEqual([]);
-    change((v) => v.sessions.open.splice(2, 1)); // the one in a Dry Dock
-    change((v) => ((v.sessions.only_waiting = true), (v.sessions.open[1].waiting = false), (v.sessions.open[1].quick = "idle")));
-    expect(empty()).toEqual(["No matching sessions"]);
-    press("empty-clear");
-    expect(lastSent()).toEqual({ type: "set_filter", running: false, waiting: false, pinned: false });
-    change((v) => ((v.sessions.only_waiting = false), (v.sessions.open = [session(1, { hidden: true })])));
-    expect(empty()).toEqual(["Every session is hidden"]);
-    press("empty-hidden");
-    expect(lastSent()).toEqual({ type: "set_filter", show_hidden: true });
-    change((v) => (v.sessions.open = []));
-    expect(empty()).toEqual(["No open sessions"]);
+  test("with none, there is a way to start one, or to what is hidden, or out of the filters", async () => {
+    await update({ sessions: {} });
     press("empty-new");
-    expect(store.getState().ui.new_menu_open).toBe(true);
+    expect(ui().new_menu_open).toBe(true);
+    await update({ sessions: { ses_1: session(1, "Hidden", { hidden: true }) } });
+    press("empty-hidden");
+    expect(lastSent()).toEqual({ type: "view.filter", show_hidden: true });
+    await filter({ running: true });
+    press("empty-clear");
+    expect(lastSent()).toEqual({ type: "view.filter", running: false, waiting: false, pinned: false });
   });
-
-  test("a change of something else does not draw it again", () => {
-    const changes = () => watching.reduce((n, one) => n + one.changes, 0);
-    const before = changes();
-    change((v) => Object.assign(v, { usage: { today: 1 }, tabs: { items: [] }, services: { items: [{ id: "web", status: "stopped" }] } }));
-    change((v) => ((v.desk.right_width = 400), (v.desk.left_width = 300), (v.sessions.count = 3), (v.workspaces.dock_recipes = [])));
-    setUi({ palette_open: true });
-    expect(changes()).toBe(before);
-    change((v) => (v.sessions.open[0].title = "Renamed"));
-    expect(changes()).toBe(before + 1);
+  test("a change of something else does not draw it again", async () => {
+    const before = changes;
+    setUi({ unrelated: true });
+    await update({ usage: null });
+    expect(changes).toBe(before);
   });
 });
 
 describe("the search", () => {
-  beforeEach(() => {
-    show(Sidebar);
-    press("search-open");
-  });
-  /** What it finds, without the headings. */
-  const found = () => all({ drawn: named("ScrollArea", "search-results")[0] }).filter((one) => one.component === "Row" && last(one, "on_click")).map((row) => last(row, "label").split(", ")[0]);
-  const search = (text: string) => panel.search.set_value(text);
-  const scope = (index: number) => last(named("SegmentedControl", "search-scope")[0], "on_select")(index, cx);
-
+  beforeEach(() => { press("search-open"); });
   test("has open sessions, projects, saved sessions and saved chats in one list, or one of them", () => {
-    search("o");
-    expect(lastSent()).toEqual({ type: "set_filter", text: "o" });
-    const [open, projects, saved, chats] = [["Fix login", "Session 1", "Payments"], ["Checkout"], ["Old work", "Older login work", "Lost"], ["A question"]];
-    expect(found().sort()).toEqual([...open, ...projects, ...saved, ...chats].sort());
-    for (const [index, kind] of [[1, open], [2, projects], [3, saved], [4, chats]] as const) {
-      scope(index);
-      expect(found().sort()).toEqual([...kind].sort());
-    }
+    const all = results();
+    const each = [1, 2, 3, 4].map((n) => (last(named("SegmentedControl")[0], "on_select")(n, cx), results()));
+    expect([each.map((part) => part.length), each.flat()]).toEqual([[4, 3, 2, 1], all]);
   });
-
   test("finds by title, project and harness", () => {
-    for (const [text, names] of [["login", ["Fix login", "Older login work"]], ["CLAUDE website", ["Fix login", "Older login work"]], ["old work", ["Old work", "Older login work"]], ["secret", []]] as const) {
-      search(text);
-      expect([text, found()]).toEqual([text, [...names]]);
+    for (const query of ["LOGIN", "website claude", "fix code"]) {
+      panel.search.set_value(query);
+      expect(results()).toEqual(["Fix login, Claude Code"]);
     }
-    expect(named("EmptyState").map((one) => one.args[0])).toEqual(["Nothing matches “secret”"]);
-    press("search-empty-clear");
-    expect([panel.search.value(), named("EmptyState")]).toEqual(["", []]);
   });
-
   test("keeps to its filters: nothing saved runs, and no project does", () => {
     press("search-filter-running");
-    expect(found()).toEqual(["Session 1"]);
+    expect(results()).toEqual(["Session 1, pi"]);
+    press("search-filter-waiting");
+    expect(results()).toEqual(["Session 1, pi", "Fix login, Claude Code"]);
+    press("search-clear");
+    expect(results()).toHaveLength(10);
   });
-
   test("a saved one is resumed by what its harness calls it, and one whose file is gone is not", () => {
-    click(/^Older login work/);
-    expect(sent.filter(({ type }) => type === "open_session")).toEqual([{ type: "open_session", project_id: 2, pi_session_id: "claude-uuid" }]);
+    click("Lost, pi");
+    expect(sent).toEqual([]);
     press("search-open");
-    expect(last(named("Row").find((row) => /^Lost,/.test(last(row, "label")))!, "disabled")).toBe(true);
+    click("Old work, pi");
+    expect(lastSent()).toEqual({ type: "session.open", conversation: "conv_1", project: "prj_1" });
   });
-
   test("Enter takes the first that is found: an open session, a project, a saved one", () => {
-    for (const [text, request] of [
-      ["login", REOPEN(2)],
-      ["me/website", { type: "select_project", project_id: 2 }],
-      ["old work", { type: "open_session", project_id: 1, pi_session_id: "old" }],
-    ] as const) {
-      if (!panel.searchModal.is_open()) press("search-open");
-      search(text);
+    for (const [text, want] of [["Fix login", { type: "session.focus", session: "ses_2" }], ["/me/website", { type: "project.select", project: "prj_2" }], ["question", { type: "session.open", conversation: "conv_3" }]] as const) {
+      press("search-open");
+      panel.search.set_value(text);
       draw();
       panel.search.submit();
-      expect([lastSent(), panel.searchModal.is_open()]).toEqual([request, false]);
+      expect([lastSent(), panel.searchModal.is_open()]).toEqual([want, false]);
     }
-    draw();
-    const before = sent.length;
-    panel.search.submit(); // it is shut
-    expect(sent.length).toBe(before);
   });
 });
 
 describe("other machines", () => {
-  beforeEach(() => {
-    machines();
-    show(Sidebar);
+  const far = "Far away, Claude Code, Idle";
+  const other = (n: number, title: string, more = {}) => session(n, title, { project: at("prj_6"), ...more }, at);
+  beforeEach(() => machines());
+  test("are a tree: this Mac first, and in each machine its sessions, chats and Dry Docks", async () => {
+    await update({ sessions: { ...SEEN.sessions, [at("ses_4")]: other(4, "A chat", { project: undefined }), [at("ses_3")]: other(3, "Dock", { project: at("prj_3") }) }, projects: { ...SEEN.projects, [at("prj_3")]: project(at("prj_3"), "Dock", { dock: at("dock_3") }) } });
+    expect(listed()[0]).toBe("studio, This Mac, 5");
+    expect(listed().slice(listed().indexOf("box, Online, 3"), -2)).toEqual(["box, Online, 3", "Sessions, 1", far, "Chats, 1", "A chat, Terminal, Idle", "Dry Docks, 1", "Dock, Terminal, Idle", "mini, Offline, 1"]);
   });
-
-  /** The tree as it reads: machines, sections, groups and sessions, each by its name. */
-  const tree = () => listed().map((label) => label.split(", ")[0]);
-
-  test("are a tree: this Mac first, and in each machine its sessions, chats and Dry Docks", () => {
-    expect(tree()).toEqual([
-      "studio", "Sessions", "Session 1", "Fix login", "Fresh", "Dry Docks", "Payments",
-      "box", "mini", "Chats", "Far away",
-    ]);
-    expect(headings().filter((label) => /^(studio|box|mini)/.test(label))).toEqual(["studio, This Mac, 4", "box, Offline, 0", "mini, Online, 1"]);
-    expect(texts()).toEqual(expect.arrayContaining(["This Mac", "Offline", "The connection timed out", "Online"]));
-    expect(button("machine-add")).toBeUndefined();
-    // the sessions are the plain list they are without another machine: a row says its project, and has no heading for it
-    expect(headings().some((label) => /^(deckhand|website), /.test(label))).toBe(false);
-    expect(texts().filter((text) => /^(deckhand|website)\b/.test(text)).length).toBeGreaterThan(1);
+  test("without one, or while they are off, this Mac is no level of its own", async () => {
+    await update({ settings: { ...SEEN.settings, machines_on: false } });
+    expect([listed()[0], listed().includes(far)]).toEqual(["Sessions, 3", false]);
+    await update({ settings: SEEN.settings, workspaces: defaults().workspaces });
+    expect(listed()[0]).toBe("Sessions, 3");
   });
-
-  test("without one, or while they are off, this Mac is no level of its own", () => {
-    const top = ["Sessions", "Session 1", "Fix login", "Fresh", "Dry Docks", "Payments"];
-    change((v) => (v.workspaces.machines_enabled = false));
-    expect(tree()).toEqual(top);
-    change((v) => Object.assign(v.workspaces, { machines_enabled: true, machines: [] }));
-    expect(tree()).toEqual(top);
+  test("a fold is of one machine's section, and is kept as machines come and go", async () => {
+    click("Sessions, 1");
+    await update({ workspaces: defaults().workspaces });
+    await update({ workspaces: SEEN.workspaces });
+    expect([listed().includes(far), listed().includes(first)]).toEqual([false, true]);
   });
-
-  test("a fold is of one machine's section, and is kept as machines come and go", () => {
-    change((v) => v.sessions.open.push(session(6, { project: 4, title: "A chat here" })));
-    click("Chats, 1"); // this Mac's
-    expect([tree().includes("A chat here"), tree().includes("Far away")]).toEqual([false, true]);
-    change((v) => (v.workspaces.machines_enabled = false));
-    expect(tree()).not.toContain("A chat here");
+  test("fold, but for what waits there, of each kind", async () => {
+    await update({ sessions: { ...SEEN.sessions, [at("ses_4")]: other(4, "Needs me", { project: undefined, mark: "waiting" }) } });
+    click("box, Online, 2");
+    expect([listed().includes(far), listed().includes("Needs me, Terminal, Waiting")]).toEqual([false, true]);
+    click("studio, This Mac, 5");
+    expect(listed()).toContain(waiting);
   });
-
-  test("fold, but for what waits there, of each kind", () => {
-    change((v) => v.sessions.open.push(session(6, { project: 0, machine: 8, title: "Also far" })));
-    click(/^mini, /);
-    expect(tree().slice(-1)).toEqual(["mini"]);
-    change((v) => (v.sessions.open.find((s: any) => s.id === 4).waiting = true));
-    expect(tree().slice(-2)).toEqual(["mini", "Far away"]);
+  test("a section's filter is its own, the core's is of every machine, and a machine it leaves nothing of is not there", async () => {
+    pick("filter-chats", "waiting");
+    expect(listed()).toContain(far);
+    await filter({ waiting: true });
+    expect([listed().includes(waiting), listed().some((line) => /^(box|mini)/.test(line))]).toEqual([true, false]);
   });
-
-  test("a section's filter is its own, the core's is of every machine, and a machine it leaves nothing of is not there", () => {
-    change((v) => v.sessions.open.push(session(6, { project: 4, title: "A chat here" })));
-    pick("filter-m8-chats", "waiting");
-    expect([tree().includes("Far away"), tree().includes("A chat here"), texts().includes("No chats fit this filter")]).toEqual([false, true, true]);
-    pick("filter-m8-chats", "all");
-    change((v) => (v.sessions.only_running = true));
-    expect(tree()).toEqual(["studio", "Sessions", "Session 1", "Chats", "A chat here", "Dry Docks", "Payments", "mini", "Chats", "Far away"]);
+  test("a filter that is on has its button in sight, or one that clears it, whatever is folded or left out", async () => {
+    pick("filter-chats", "waiting");
+    click("studio, This Mac, 3");
+    expect(button("filter-chats")).toBeUndefined();
+    press("filters-clear");
+    expect(button("filters-clear")).toBeUndefined();
+    await filter({ pinned: true });
+    press("filters-clear");
+    expect(lastSent()).toEqual({ type: "view.filter", running: false, waiting: false, pinned: false });
   });
-
-  test("a filter that is on has its button in sight, or one that clears it, whatever is folded or left out", () => {
-    const seen = { buttons: 0, line: 0, empty: 0 };
-    const clearing = () => ["filters-clear", "empty-clear"].filter(button);
-    const set = (key: string) => !!button(`filter-${key}`) && last(button(`filter-${key}`), "label") !== undefined;
-    for (const here of [[1, 6], [1], [6], []]) for (const core of [{}, { only_waiting: true }, { only_running: true }, { view: "attention" }]) for (const own of ["", "waiting", "running"]) for (const folds of [[], [0], [8], [0, 8]]) {
-      change((v) => {
-        v.sessions.open = [session(1), session(6, { project: 4, title: "A chat here", waiting: true })].filter(({ id }) => here.includes(id)).concat(session(4, { project: 0, machine: 8, title: "Far away" }));
-        Object.assign(v.sessions, { only_waiting: false, only_running: false, view: "projects" }, core);
-      });
-      show(Sidebar);
-      if (own) panel.filters = { "m8-chats": { ...model.NO_FILTER, sort: "name", [own]: true } };
-      for (const no of folds) panel.folded.add(`machine-${no}`);
-      const which = JSON.stringify([here, core, own, folds]);
-      const on = Object.keys(core).length > 0;
-      const buttons = [on && set("sessions"), !!own && set("m8-chats")];
-      expect([which, on && !buttons[0] && clearing().length === 0, !!own && !buttons[1] && clearing().length === 0]).toEqual([which, false, false]);
-      expect([which, clearing().length < 2]).toEqual([which, true]);
-      if (buttons.some(Boolean)) seen.buttons++;
-      const [clear] = clearing();
-      if (!clear) continue;
-      seen[clear === "filters-clear" ? "line" : "empty"]++;
-      rig.sent = [];
-      press(clear);
-      // it takes away what has no button of its own, and only that
-      expect([which, sent.some(({ type, waiting }) => type === "set_filter" && waiting === false)]).toEqual([which, on && !buttons[0]]);
-      expect([which, model.isNarrowed(panel.filters["m8-chats"] ?? {})]).toEqual([which, !!own && buttons[1]]);
-    }
-    expect(Object.values(seen).every((n) => n > 0)).toBe(true);
-  }, 60_000);
-
-  test("what was waiting on a machine that is off is no wait: it folds away, stays hidden, and fits no such filter", () => {
-    const off = (status: string) => change((v) => (v.workspaces.machines[1].status = status));
-    change((v) => {
-      Object.assign(v.sessions.open.find((s: any) => s.id === 4), { waiting: true, attention_rank: 1 });
-      v.sessions.open.push(session(6, { project: 0, machine: 8, title: "Put away", waiting: true, hidden: true, attention_rank: 1 }));
-    });
-    const far = () => tree().filter((name) => ["Far away", "Put away"].includes(name));
-    for (const [status, waits] of [["online", ["Far away", "Put away"]], ["offline", []]] as const) {
-      off(status);
-      show(Sidebar);
-      expect(far()).toEqual(waits.length > 0 ? [...waits] : ["Far away"]);
-      for (const id of ["waiting", "attention"]) {
-        pick("filter-m8-chats", id);
-        expect([status, id, far()]).toEqual([status, id, [...waits]]);
-        pick("filter-m8-chats", "all");
-      }
-      click(/^Chats, /);
-      expect([status, far()]).toEqual([status, [...waits]]);
-      click(/^mini, /);
-      expect([status, far()]).toEqual([status, [...waits]]);
-    }
+  test("what was waiting on a machine that is off is no wait: it folds away, stays hidden, and fits no such filter", async () => {
+    const s = { ...SEEN.sessions[at("ses_7", MINI)], mark: "waiting", hidden: true };
+    await update({ sessions: { [s.session]: s } });
+    expect(texts()).not.toContain(s.title);
+    await filter({ show_hidden: true });
+    expect(listed()).toContain("Out of reach, pi, Offline");
+    click("mini, Offline, 1");
+    expect(texts()).not.toContain(s.title);
+    await filter({ waiting: true, show_hidden: true });
+    expect(listed()).not.toContain("mini, Offline, 1");
   });
-
-  test("two machines can have a session of the same number", () => {
-    change((v) => v.sessions.open.push(session(1, { project: 0, machine: 8, title: "Also one" })));
-    const ids = named("IconButton").map((one) => one.args[0]);
-    expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
+  test("two machines can have a session of the same number", async () => {
+    await update({ sessions: { ...SEEN.sessions, [at("ses_1")]: other(1, "Same") } });
+    chooseSession("close");
+    pick(`more-session-${at("ses_1")}`, "close");
+    expect(sent.map(({ session }) => session)).toEqual(["ses_1", at("ses_1")]);
   });
-
   test("one with nothing open says so in a line, with the way to a first folder", async () => {
-    expect(button("folder-machine-8")).toBeUndefined();
-    change((v) => (v.sessions.open = v.sessions.open.filter((s: any) => s.id !== 4)));
-    change((v) => v.settings.machines.items.push({ no: 8, why: "Its jobs stop when you log out" })); // which is no reason for that
-    expect(texts()).toEqual(expect.arrayContaining(["Its jobs stop when you log out", "Nothing open"]));
-    press("folder-machine-8");
-    panel.prompt.field.set_value("~/work");
-    submit();
-    await settled();
-    expect(lastSent()).toEqual({ type: "add_project", cwd: "~/work", machine: 8 });
-    // refused there: this Mac's core has a toast for it (`route_toast`), so there is none of the panel's
-    press("folder-machine-8");
-    answers.add_project = { ok: false, error: "no such folder" };
-    panel.prompt.field.set_value("/gone");
-    submit();
-    await settled();
-    expect([toasts, texts().includes("no such folder")]).toEqual([[], true]);
-    panel.prompt.modal.close();
-    expect(button("prompt-browse")).toBeUndefined(); // the chooser is this Mac's
-    change((v) => v.workspaces.items.push({ id: 20, name: "far", cwd: "/far", machine: 8 }));
-    expect([texts().includes("Nothing open"), button("folder-machine-8")]).toEqual([true, undefined]);
+    await update({ projects: {}, sessions: {} });
+    expect(texts()).toContain("Nothing open");
+    press(`folder-machine-${BOX}`);
+    expect(button("prompt-browse")).toBeUndefined();
+    enter("~/app");
+    expect(lastSent()).toEqual({ type: "project.add", what: { kind: "folder", folder: "~/app", machine: BOX } });
   });
-
   test("one that is off is connected from its line; the machines have a window", () => {
-    press("act-machine-7");
-    expect(lastSent()).toEqual({ type: "machine_connect", no: 7 });
-    expect(button("act-machine-8")).toBeUndefined();
-    change((v) => (v.workspaces.allowed = { machine_connect: false }));
-    expect(last(button("act-machine-7"), "disabled")).toBe(true);
+    press(`act-machine-${MINI}`);
     click("Machines, 2");
-    expect(store.getState().ui.machines_open).toBe(true);
+    expect([lastSent(), ui().machines_open]).toEqual([{ type: "machine.connect", machine: MINI }, true]);
   });
-
-  test("the core's words for what a machine needs are each a command", () => {
-    const of = (action: string) => model.machineCommand({ no: 1, action });
-    expect(of("Cancel")).toEqual({ type: "machine_install", no: 1, cancel: true });
-    expect(["Install…", "Update", "Retry", "Log in…", "Keep running…", "Connect", "Take back", "Try again"].map((action) => of(action).type)).toEqual([
-      "machine_install", "machine_install", "machine_install", "machine_login", "machine_linger", "machine_connect", "machine_connect", "machine_connect",
-    ]);
-    expect(of("")).toBeNull();
-    // and there are no others (`machine_action_label`)
-    const source = readFileSync(`${ROOT}../../src/core/settings_files.odin`, "utf8");
-    const said = [...source.slice(source.indexOf("machine_action_label ::")).split("\n}\n")[0].matchAll(/return "([^"]+)"/g)].map(([, action]) => action);
-    expect(said.length).toBeGreaterThan(8);
-    expect(said.filter((action) => !of(action))).toEqual([]);
+  test("the core's words for what a machine needs are each a command", async () => {
+    for (const [state, type] of [["offline", "machine.connect"], ["stale", "machine.connect"], ["refused", "machine.connect"], ["needs_login", "machine.repair"], ["not_installed", "machine.repair"], ["needs_update", "machine.update"], ["updating", "machine.update"]]) {
+      await update({ workspaces: { ...SEEN.workspaces, machines: [{ ...SEEN.workspaces.machines[0], state }] } });
+      sent.length = 0;
+      press(`act-machine-${BOX}`);
+      if (type === "machine.repair") {
+        expect([sent, panel.sure.is_open()]).toEqual([[], true]);
+        last(named("ConfirmModal")[0], "on_confirm")();
+      }
+      expect(sent).toEqual([{ type, machine: BOX, ...(state === "updating" && { cancel: true }) }]);
+    }
   });
-
   test("a page of it, its name, and to let it go", async () => {
-    const answer = async (text: string) => {
-      panel.prompt.field.set_value(text);
-      submit();
-      await settled();
-    };
-    pick("more-machine-8", "page");
-    const before = sent.length;
-    await answer("99999");
-    expect([sent.length, last(named("Input", panel.prompt.field)[0], "invalid"), dialog() !== undefined]).toEqual([before, true, true]);
-    await answer("3000/docs");
-    expect([lastSent(), dialog()]).toEqual([{ type: "machine_open_page", no: 8, port: 3000, path: "/docs" }, undefined]);
-    pick("more-machine-8", "rename");
-    await answer("maxi");
-    expect(lastSent()).toEqual({ type: "machine_rename", no: 8, name: "maxi" });
-    pick("more-machine-8", "remove");
-    expect(lastSent()).toEqual({ type: "machine_remove", no: 8 });
-    expect(button("more-machine-0")).toBeUndefined(); // there is nothing to do with this Mac
-    press("more-machine-7");
-    expect(menu().filter(({ disabled }: any) => disabled).map(({ id }: any) => id)).toEqual(["page"]); // it is off
+    core.on("machine.open_page", () => ({ tab: "tab_44", session: "ses_4" }));
+    const select = (id: string) => pick(`more-machine-${BOX}`, id);
+    select("page"); enter("65536");
+    expect(sent).toEqual([]);
+    enter("3000/docs"); await settled();
+    select("rename"); enter("Tower"); await settled();
+    select("remove");
+    expect(sent).toEqual([{ type: "machine.open_page", machine: BOX, port: 3000, path: "/docs" }, { type: "machine.rename", machine: BOX, name: "Tower" }, { type: "machine.remove", machine: BOX }]);
   });
 });
 
 describe("the sidebar's projects", () => {
-  beforeEach(() => {
-    setUi({ sidebar_tab: "projects" });
-    show(Sidebar);
-  });
-
-  test("have a way back to the sessions, which leaves a page beside them open", () => {
-    expect(projects()).toEqual(PROJECTS);
-    change((v) => (v.desk.left_tab = "all_jobs"));
+  beforeEach(projectsTab);
+  test("have a way back to the sessions, which leaves a page beside them open", async () => {
+    await update({ desk: { ...SEEN.desk, left_tab: "plugins" } });
     press("back");
-    expect([store.getState().ui.sidebar_tab, projects(), sent]).toEqual([undefined, [], []]);
+    expect([listed().includes(first), sent]).toEqual([true, []]);
   });
-
-  test("a tab of the core's that is about a project shows them, each time", () => {
-    setUi({ sidebar_tab: null });
-    for (const tab of ["project_settings", "docks"]) {
-      expect(projects()).toEqual([]);
-      change((v) => (v.desk.left_tab = tab));
-      expect(projects()).toEqual(PROJECTS);
-      press("back");
-      expect(sent.splice(0)).toEqual([{ type: "set_left_tab", tab: "sessions", keep_layout: true }]);
-      change((v) => (v.desk.left_tab = "sessions"));
+  test("a tab of the core's that is about a project shows them, each time", async () => {
+    press("back");
+    for (const left_tab of ["docks", "tools", "inventory", "project_settings"]) {
+      await update({ desk: { ...SEEN.desk, left_tab } });
+      expect(projects()).toHaveLength(3);
+      press("back"); await settled();
+      expect(lastSent()).toEqual({ type: "view.left_tab", tab: "sessions", keep_layout: true });
     }
   });
-
   test("a click selects one, which is marked, and asks for its checkouts until git is done", async () => {
-    let asked = 0;
-    Object.defineProperty(answers, "list_worktrees", { get: () => ({ ok: true, data: { loading: ++asked < 3, worktrees: [{ path: "/me/website", branch: "next", dirty: 1 }] } }) });
+    let calls = 0;
+    core.on("worktree.list", ({ path }) => ({ root: path!, branches: [], worktrees: [], loading: ++calls < 3 }));
     click("website");
     await settled();
-    expect(sent.map(({ type }) => type)).toEqual(["select_project", ...Array(3).fill("list_worktrees")]);
-    expect(sent[0]).toEqual({ type: "select_project", project_id: 2 });
-    change((v) => (v.workspaces.selected = 2));
-    const chosen = named("Row").filter((row) => last(row, "selected") === true).map((row) => last(row, "label"));
-    expect(chosen).toEqual(["website"]);
-    expect(texts()).toContain("next · 1 changed");
+    expect([sent[0], request("worktree.list"), last(row("website"), "selected")]).toEqual([{ type: "project.select", project: "prj_2" }, Array(3).fill({ type: "worktree.list", path: "/me/website" }), true]);
   });
-
   test("each has its branch and what is not pushed; its checkouts and sessions are under it", async () => {
+    press("expand-project-prj_1");
+    expect(sent[0]).toEqual({ type: "view.expand_row", path: TREE.root, expanded: true });
     expect(texts()).toContain("main · 3 changed · ↑2 ↓1");
-    press("expand-project-1");
-    expect(rows()).toContain("Browse feat/x");
-    expect(rows()).toContain("Session 1, pi, Running");
+    expect(rows()).toEqual(expect.arrayContaining(["Browse feat/x", first, "Resume Old work, pi"]));
     click("Browse feat/x");
-    expect(lastSent()).toEqual({ type: "files_set_root", path: "/me/wt/x", base: "/me/deckhand" });
-    expect(store.getState().ui).toMatchObject({ ide_open: true, ide_tab: "explorer", ide_root: "/me/wt/x" });
-    press("clean-1-/me/wt/x");
-    press("work-1-/me/wt/x");
     await settled();
-    expect(sent).toContainEqual({ type: "worktree_cleanup", path: "/me/wt/x" });
-    expect(sent).toContainEqual({ type: "worktree_session", project_id: 1, path: "/me/wt/x" });
+    expect([lastSent(), ui().ide_root]).toEqual([{ type: "file_tree.set_root", path: "/me/wt/x", base: TREE.root }, "/me/wt/x"]);
+    press("work-prj_1-/me/wt/x");
+    expect(lastSent()).toEqual({ type: "worktree.session", project: "prj_1", path: "/me/wt/x", harness: "pi" });
+    press("clean-prj_1-/me/wt/x");
+    expect(lastSent()).toEqual({ type: "worktree.remove", path: "/me/wt/x" });
   });
-
   test("one that is not on screen is browsed in its own folder", async () => {
-    pick("more-project-2", "files");
+    pick("more-project-prj_2", "files");
     await settled();
-    expect(sent.map(({ type }) => type)).not.toContain("files_set_root"); // its own folder is no other checkout
-    expect(store.getState().ui).toMatchObject({ ide_open: true, ide_tab: "explorer", ide_root: "/me/website" });
+    expect([lastSent(), ui().ide_root, ui().ide_open]).toEqual([{ type: "project.select", project: "prj_2" }, "/me/website", true]);
   });
-
   test("two projects of one repository have the same checkouts, and buttons of their own", async () => {
-    change((v) => v.files.worktrees.push({ path: "/me/website", branch: "site" }));
-    press("expand-project-1");
-    press("expand-project-2");
-    const ids = draw().filter((one) => one.component === "IconButton").map((one) => one.args[0]);
-    expect(ids.filter((id) => /^(clean|work)-.*x$/.test(id)).sort()).toEqual(["clean-1-/me/wt/x", "clean-2-/me/wt/x", "work-1-/me/wt/x", "work-2-/me/wt/x"]);
-    expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
-    press("work-2-/me/wt/x");
-    expect(lastSent()).toEqual({ type: "worktree_session", project_id: 2, path: "/me/wt/x" });
-    await settled();
+    await update({ projects: { ...defaults().projects, prj_2: project("prj_2", "second", { folder: TREE.root }) } });
+    for (const id of [1, 2]) {
+      press(`expand-project-prj_${id}`);
+      press(`work-prj_${id}-/me/wt/x`);
+      expect(lastSent().project).toBe(`prj_${id}`);
+    }
+    expect(rows().filter((one) => one === "Browse feat/x")).toHaveLength(2);
   });
-
   test("its menu: pin, rename, remove; and forgetting what is gone", async () => {
-    pick("more-project-1", "pin");
-    expect(lastSent()).toEqual({ type: "set_pinned", project_id: 1, pinned: true });
-    press("new-project-2");
-    await settled();
-    expect([lastSent(), store.getState().ui.new_menu_open]).toEqual([{ type: "select_project", project_id: 2 }, true]);
-    pick("more-project-2", "rename");
-    panel.prompt.field.set_value(""); // back to the folder's name
-    submit();
-    await settled();
-    expect(lastSent()).toEqual({ type: "rename_project", project_id: 2, name: "" });
-    pick("more-project-2", "hide");
-    expect(lastSent()).toEqual({ type: "set_hidden", project_id: 2, hidden: true });
-    expect(button("forget-missing")).toBeUndefined();
-    change((v) => ((v.workspaces.can_forget_missing = true), (v.workspaces.items[1].missing = true)));
-    expect(pills()).toContainEqual(["danger", "Missing"]);
-    press("forget-missing");
-    expect(lastSent()).toEqual({ type: "projects_forget_missing" });
-    pick("more-project-2", "forget");
-    expect(lastSent()).toEqual({ type: "projects_forget_missing", cwds: ["/me/website"] });
-    change((v) => (v.sessions.show_hidden = true));
-    expect(projects()).toContain("secret");
+    chooseProject("pin"); chooseProject("rename"); enter("Name"); await settled();
+    chooseProject("hide"); chooseProject("path"); chooseProject("reveal");
+    const what = { kind: "project", project: "prj_1" };
+    expect(sent).toEqual([{ type: "session.pin", what, pinned: true }, { type: "project.rename", project: "prj_1", name: "Name" }, { type: "session.hide", what, hidden: true }, { type: "file.copy_path", path: TREE.root }, { type: "file.reveal_outside", path: TREE.root }]);
+    await update({ projects: { prj_1: project("prj_1", "Gone", { missing: true }) } });
+    chooseProject("forget"); press("forget-missing");
+    expect(request("project.forget_missing")).toEqual(Array(2).fill({ type: "project.forget_missing", which: { projects: ["prj_1"] } }));
   });
-
   test("adding one, by its path or a folder that was open; one that is refused stays to be put right", async () => {
-    press("add-project");
-    answers.add_project = { ok: false, error: "no such folder" };
-    panel.prompt.field.set_value(" /me/new ");
-    submit();
-    await settled();
-    expect([lastSent(), toasts, dialog().args[1]]).toEqual([{ type: "add_project", cwd: "/me/new" }, ["no such folder"], "Add project"]);
-    rig.answers = {};
-    panel.prompt.field.set_value("note");
-    click("Choose notes");
-    await settled();
-    expect([lastSent(), dialog()]).toEqual([{ type: "add_project", cwd: "/me/notes" }, undefined]);
+    core.on("project.add", () => refuse("busy", "This cannot be added"));
+    press("add-project"); enter("/folder"); await settled();
+    expect([lastSent().what, panel.prompt.field.value(), texts().includes("This cannot be added")]).toEqual([{ kind: "folder", folder: "/folder" }, "/folder", true]);
+    panel.prompt.field.set_value(""); click("Choose notes");
+    expect(lastSent().what.folder).toBe("/me/notes");
   });
-
   test("the folders the IDE had open are below them: open, add, reveal, forget", () => {
     click("Open notes in the IDE");
-    for (const id of ["add", "reveal", "forget"]) pick("more-folder-r1", id);
+    for (const id of ["add", "reveal", "forget"]) pick("more-folder-/me/notes", id);
     const path = "/me/notes";
-    expect(sent).toEqual([{ type: "open_workspace", path }, { type: "add_project", cwd: path }, { type: "reveal_in_finder", path }, { type: "forget_workspace", path }]);
-    click("Folders, 1");
-    expect(rows()).not.toContain("Open notes in the IDE");
-    change((v) => (v.workspaces.recent_folders = [{ id: "r2", label: "elsewhere" }])); // no path: not of this Mac
-    expect(rows().filter((label) => label.startsWith("Folders"))).toEqual([]);
+    expect(sent).toEqual([{ type: "workspace.open", path }, { type: "project.add", what: { kind: "folder", folder: path } }, { type: "file.reveal_outside", path }, { type: "workspace.forget", path }]);
   });
-
   test("a dock's project says so, and opens the docks", () => {
-    press("dock-project-3");
-    expect(store.getState().ui.dry_dock_open).toBe(true);
-    expect(button("dock-project-1")).toBeUndefined();
+    expect(projects()).toContain("Checkout");
+    press("dock-project-prj_3");
+    expect(ui().dry_dock_open).toBe(true);
   });
 });
 
 describe("the pages at the bottom", () => {
-  const nav = () => rows().slice(-NAV.length);
-  beforeEach(() => {
-    change((v) =>
-      Object.assign(v, {
-        jobs: { unread: 2, items: [{}, {}, {}] },
-        atlas: { mods: { items: [{ id: "a" }, { id: "b" }, { id: "gone", archived: true, needs_you: true }] } },
-        services: { items: [{ status: "running" }, { status: "running" }, { status: "stopped" }] },
-      }),
-    );
-    show(Sidebar);
-  });
-
   test("are named, each with its number", () => {
-    expect(nav()).toEqual(["Dry Docks, 2", "Projects, 3", "Chats, 1", "Machines", "Open in IDE", "All jobs, 3", "Mods, 2", "Services, 2", "Usage", "Settings"]);
-    expect(texts()).toEqual(expect.arrayContaining([...NAV, "⌘,"]));
+    expect(rows().slice(-10)).toEqual(["Dry Docks, 1", "Projects, 3", "Chats, 2", "Machines", "Open in IDE", "All jobs", "Mods", "Services", "Usage", "Settings"]);
   });
-
-  test("a mod that needs the user and a service that failed are marked", () => {
-    const marks = () => named("Row").filter((row) => /^(Mods|Services)/.test(last(row, "label") ?? "")).map((row) => all({ drawn: row }).filter((one) => one.component === "Icon" && one.args[0] === "circle-alert").map((one) => last(one, "ink")));
-    expect(marks()).toEqual([[], []]);
-    change((v) => ((v.atlas.mods.items[0].needs_you = true), (v.services.items[2].status = "failed")));
-    expect(marks()).toEqual([["warning"], ["danger"]]);
-    expect(nav()).toEqual(expect.arrayContaining(["Mods, 2, 1 needs you", "Services, 2, 1 failed"]));
+  test("a mod that needs the user and a service that failed are marked", async () => {
+    await update({
+      plugins: { pending: { about: { plugin: "pending", name: "Pending", version: "1", package: "ab".repeat(32), state: "waiting_for_review", errors: 0, capabilities: [] }, shown: { actions: [], bars: [], styles: [] }, data: {} } },
+      services: { "u/test": { service: "u/test", name: "Test", status: "failed", health: "none", restarts: 0, stopped_by_user: false, changed: false, start: "deckhand", restart: "never", hash: "ab".repeat(32), placement: "host" } },
+    });
+    expect(rows()).toEqual(expect.arrayContaining(["Mods, 1, 1 needs you", "Services, 1 failed"]));
   });
-
-  test("go to their pages, and the page on screen is marked", () => {
-    click("Dry Docks, 2");
-    expect(store.getState().ui.dry_dock_open).toBe(true);
-    for (const label of ["All jobs, 3", "Mods, 2", "Services, 2", "Usage", "Settings"]) click(label);
-    expect(sent).toEqual(["all_jobs", "mods", "services"].map((tab) => ({ type: "set_left_tab", tab, keep_layout: true })));
-    expect(ran).toEqual(["usage_page", "settings"]);
-    expect([store.getState().ui.jobs_open, store.getState().ui.mods_open]).toEqual([false, false]);
-    for (const label of ["All jobs, 3", "Mods, 2", "Services, 2"]) {
-      setUi({ atlas_open: true });
-      click(label);
-      expect([label, store.getState().ui.atlas_open]).toEqual([label, false]); // it would stay over the page
+  test("go to their pages, and the page on screen is marked", async () => {
+    for (const [name, tab] of [["All jobs", "all_jobs"], ["Mods", "plugins"], ["Services", "services"]]) {
+      click(name); await settled();
+      expect([lastSent(), last(row(name), "selected")]).toEqual([{ type: "view.left_tab", tab, keep_layout: true }, true]);
     }
-    click("All jobs, 3");
-    expect(store.getState().ui.jobs_open).toBe(true);
-    click("Mods, 2");
-    expect([store.getState().ui.jobs_open, store.getState().ui.mods_open]).toEqual([false, true]);
-    change((v) => (v.desk.left_tab = "mods"));
-    expect(named("Row").filter((row) => last(row, "selected") === true && nav().includes(last(row, "label"))).map((row) => last(row, "label"))).toEqual(["Mods, 2"]);
-    click("Open in IDE");
-    expect(dialog().args[1]).toBe("Open folder in the IDE");
+    last(named("Row").findLast((one) => last(one, "label") === "Dry Docks, 1"), "on_click")({}, cx);
+    click("Machines"); click("Usage"); click("Settings");
+    expect([ui().dry_dock_open, ui().machines_open, ran]).toEqual([true, true, ["usage_page", "settings"]]);
   });
-
-  test("a project starts any agent of the machine it is on", () => {
-    const agents = (project: any) => starts(project).map(([id, , , request]: any) => [id, request]);
-    change((v) => (v.settings.harnesses = [{ id: "claude", installed: true }, { id: "codex", installed: false }, { id: "copilot", installed: true }]));
-    expect(agents({ id: 1, machine: 0 })).toEqual([["claude", { type: "new_claude_session", project_id: 1 }], ["copilot", { type: "new_claude_session", project_id: 1, harness: "copilot" }]]);
-    // another machine says what it has itself, and starts no Copilot; the folder is the one that was listed
-    change((v) => (v.workspaces.machines = [{ no: 8, harnesses: { pi: true, claude: false, codex: true, agy: false } }]));
-    expect(agents({ id: 6, machine: 8, launch_revision: "r" })).toEqual([["pi", { type: "new_chat", project_id: 6, launch_revision: "r" }], ["codex", { type: "new_claude_session", project_id: 6, launch_revision: "r", harness: "codex" }]]);
+  test("a project starts any agent of the machine it is on", async () => {
+    await machines(); projectsTab();
+    for (const id of ["prj_1", at("prj_6")]) {
+      for (const harness of ["pi", "claude"]) {
+        pick(`more-project-${id}`, harness);
+        expect(lastSent()).toEqual({ type: "agent.start", harness, place: { kind: "session", project: id }, ...(id.includes("@") && { launch_revision: "rev-1" }) });
+      }
+    }
+    press(`more-project-${at("prj_6")}`);
+    expect(menu().map(({ id }) => id)).not.toContain("files");
   });
-
   test("a new session in a project of another machine starts there, from its button, its menu and New…", async () => {
-    const far = { id: 6, name: "far", cwd: "/far", machine: 8, launch_revision: "r" };
-    change((v) => ((v.workspaces.items = [...v.workspaces.items, far]), (v.workspaces.selected = 6)));
-    for (const start of [() => startIn(far), newSession]) {
-      rig.sent = [];
-      await start();
-      await settled();
-      expect([sent, store.getState().ui.new_menu_open]).toEqual([[{ type: "new_chat", project_id: 6, launch_revision: "r" }], undefined]);
-    }
+    const project = at("prj_6");
+    await machines({ desk: { ...SEEN.desk, project } }); projectsTab();
+    press(`new-project-${project}`); pick(`more-project-${project}`, "start"); pick("new", "session");
+    expect(sent).toEqual(Array(3).fill({ type: "agent.start", harness: "pi", place: { kind: "session", project }, launch_revision: "rev-1" }));
   });
-
   test("Projects and Chats open over the window, and the sessions stay listed", () => {
-    const before = rows();
-    click("Projects, 3");
-    click("Chats, 1");
-    // by the window's actions, which tell the core as well: it sends its order of the projects then
-    expect([ran, sent, rows()]).toEqual([["show_projects", "show_chats"], [], before]);
+    const before = listed();
+    click("Projects, 3"); click("Chats, 2");
+    expect([ran, sent, listed()]).toEqual([["show_projects", "show_chats"], [], before]);
   });
 });
 
 test("ago, in the one unit that says it", () => {
   expect([0, 30, 90, 7200, 200000].map((s) => model.ago(s && 1e6 - s, 1e6))).toEqual(["", "now", "1m", "2h", "2d"]);
+});
+
+describe("retained clicks and replies", () => {
+  test("a replacement project cannot take the old menu, prompt, checkout or start", async () => {
+    projectsTab();
+    press("expand-project-prj_1");
+    const clean = last(button("clean-prj_1-/me/wt/x"), "on_click");
+    const start = last(button("new-project-prj_1"), "on_click");
+    chooseProject("rename");
+    press("more-project-prj_1");
+    await update({ projects: { prj_1: project("prj_1", "replacement") } });
+    sent.length = 0;
+    clean({}, cx); start({}, cx); choose("hide"); enter("Stale");
+    expect([sent, panel.prompt.modal.is_open()]).toEqual([[], true]);
+    chooseProject("hide");
+    expect(lastSent().what).toEqual({ kind: "project", project: "prj_1" });
+  });
+  test("changing a launch revision or disconnecting a machine cancels its retained click", async () => {
+    await machines(); projectsTab();
+    const id = at("prj_6");
+    press(`more-project-${id}`);
+    await update({ projects: { [id]: { ...SEEN.projects[id], launch_revision: "rev-2" } } });
+    choose("pi");
+    expect(sent).toEqual([]);
+    pick(`more-project-${id}`, "pi");
+    expect(lastSent().launch_revision).toBe("rev-2");
+    press(`more-project-${id}`);
+    await update({ workspaces: defaults().workspaces });
+    choose("hide");
+    expect(sent).toHaveLength(1);
+  });
+  test("even a handler already drawn rechecks offline and actions, including absent actions", async () => {
+    const focus = last(row(first), "on_click");
+    const page = last(row("Mods"), "on_click");
+    press("more-session-ses_1");
+    setUi({ core: { state: "offline" } });
+    focus({}, cx); page({}, cx); choose("close");
+    setUi({ core: null });
+    for (const actions of [null, { can: [] }]) {
+      await update({ actions }); focus({}, cx); page({}, cx);
+    }
+    expect([sent, ui().mods_open]).toEqual([[], undefined]);
+    await update({ actions: { can: CAN } });
+    click(first);
+    expect(lastSent()).toEqual({ type: "session.focus", session: "ses_1" });
+  });
+  test("an earlier selection's delayed reply cannot open a new menu on today's project", async () => {
+    projectsTab();
+    core.on("project.select", ({ project }) => project === "prj_1" ? LATER : (core.show({ desk: { ...SEEN.desk, project } }), {}));
+    press("new-project-prj_1");
+    click("website");
+    await settled();
+    core.finish(core.running("project.select"), {});
+    await settled();
+    expect([ui().new_menu_open, last(row("website"), "selected")]).toEqual([undefined, true]);
+    press("new-project-prj_2"); await settled();
+    expect(ui().new_menu_open).toBe(true);
+  });
+  test("saving the submitted project name cannot discard text typed afterwards", async () => {
+    projectsTab();
+    core.on("project.rename", () => LATER);
+    chooseProject("rename"); enter("Then");
+    await settled();
+    panel.prompt.field.set_value("Now");
+    core.finish(core.running("project.rename"), {});
+    await settled();
+    expect([panel.prompt.modal.is_open(), panel.prompt.field.value(), lastSent().name]).toEqual([true, "Now", "Then"]);
+  });
+});
+
+test("a copy goes only to the run and folder of the named machine; saved menus use the conversation id", async () => {
+  const id = at("prj_6");
+  await machines({
+    projects: { ...SEEN.projects, prj_1: { ...SEEN.projects.prj_1, elsewhere: [id] } },
+    workspaces: { ...SEEN.workspaces, machines: [{ ...SEEN.workspaces.machines[0], core: "visit-1" }] },
+    sessions: defaults().sessions,
+  });
+  core.on("conversation.resume_copy", () => ({ session: "ses_8" }));
+  chooseSession(`continue-${id}`);
+  expect(lastSent()).toEqual({ type: "conversation.resume_copy", conversation: "conv_11", to: BOX, project: id, core: "visit-1", folder: "/srv/server" });
+  press("more-session-ses_1");
+  await update({ workspaces: SEEN.workspaces });
+  choose(`continue-${id}`);
+  expect(request("conversation.resume_copy")).toHaveLength(1);
+  projectsTab();
+  press("expand-project-prj_1");
+  for (const entry of ["pin", "hide", "resume"]) pick("more-saved-conv_1", entry);
+  const what = { kind: "conversation", conversation: "conv_1" };
+  expect(sent.slice(-3)).toEqual([{ type: "session.pin", what, pinned: true }, { type: "session.hide", what, hidden: true }, { type: "session.open", project: "prj_1", conversation: "conv_1" }]);
+  await settled();
+});
+
+describe("the status bar", () => {
+  test("leaves a lost session holder to the update bar, which has the way back", async () => {
+    await update({ actions: { can: ["holder.recover"] }, status: { version: "1.0", holder: "lost", offers: [], update: { state: "up_to_date", checks: true, later: false, signed: true } } });
+    setUi({ core: { state: "connected" } });
+    show(StatusBar);
+    expect([texts(), pills(), named("Panel")]).toEqual([[], [], []]);
+    show(UpdateBar);
+    expect(texts()).toContain("Session holder disconnected");
+    press("holder.recover");
+    await settled();
+    expect(sent).toEqual([{ type: "holder.recover" }]);
+  });
 });

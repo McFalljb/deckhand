@@ -2,9 +2,10 @@
 // info. Both are over the window, so no list moves for them.
 
 import { Button, FormModal, Icon, Input, InputState, KeyValueRow, OverlayState, Row, Stack, Text } from "deckhand-ui";
-import { command, toast } from "deckhand";
+import { command, store, toast } from "deckhand";
 import { browseButton } from "../modals/folder.js";
-import { send } from "./act.js";
+import { whyNot, went } from "../settings/model.js";
+import { canSend, current } from "./act.js";
 import { matches } from "./model.js";
 
 /** How many folders are offered under a path. */
@@ -14,7 +15,7 @@ const OFFERED = 6;
  * What is asked for. `make` is the command of what was typed, or what is wrong with it. `offers` are
  * folders to choose instead of typing one. `folder`: it is a folder of this Mac, which can be chosen in its
  * own chooser too. `then`: what is done once its command is.
- * @typedef {{ title: string, label: string, submit: string, value?: string, blank?: boolean, folder?: boolean, help?: string, offers?: { label: string, path: string }[], make: (text: string) => any, then?: () => void }} Question
+ * @typedef {{ title: string, label: string, submit: string, value?: string, blank?: boolean, folder?: boolean, help?: string, offers?: { label: string, path: string }[], owner?: object, make: (text: string) => object | string, then?: () => void }} Question
  */
 
 /** One field, and its command. A command that is refused leaves it open. */
@@ -50,21 +51,28 @@ export class Prompt {
   submit(cx, text = this.field.value().trim()) {
     const { question } = this;
     if (!question || this.sending || (!text && !question.blank)) return;
-    const request = question.make(text);
+    const request = /** @type {import("../../lib/store.js").PanelCommand | string} */ (question.make(text));
     if (typeof request === "string") {
       this.problem = request;
       return cx.notify();
     }
+    if (!canSend(request.type) || (question.owner && !current(question.owner))) {
+      this.problem = "Not available now. Check the selection and connection.";
+      return cx.notify();
+    }
+    const typed = this.field.value();
     this.sending = true;
     cx.notify();
     cx.spawn(async (cx) => {
-      // (what another machine refuses, this Mac's core says itself: `route_toast`, src/core/machine_route.odin)
-      const { ok, needs_confirmation, error } = await (request.machine ? command : send)(request);
-      if (this.question !== question) return; // it was left, and may ask for something else by now
+      const ended = await command(request);
+      if (this.question !== question) return;
       this.sending = false;
-      if (request.machine && !ok && !needs_confirmation) this.problem = error || "Deckhand could not do that";
-      if (ok || needs_confirmation) this.modal.commit();
-      if (ok) question.then?.();
+      if (this.field.value() === typed) {
+        if (went(ended)) {
+          this.modal.commit();
+          question.then?.();
+        } else this.problem = whyNot(ended);
+      }
       cx.notify();
     });
   }
@@ -85,9 +93,9 @@ export class Prompt {
       .submit_label(question?.submit ?? "Save")
       .submit_disabled(!typed && !question?.blank)
       .submitting(this.sending)
-      .on_submit((cx) => this.submit(cx))
+      .on_submit((cx) => this.question === question && this.submit(cx))
       .on_close((_, cx) => {
-        this.question = null;
+        if (this.question === question) this.question = null;
         cx.notify();
       })
       .child(
@@ -110,7 +118,7 @@ export class Prompt {
                 .spacing("sm")
                 .inset("sm", "xs")
                 .label(`Choose ${label}`)
-                .on_click((_, cx) => this.submit(cx, path))
+                .on_click((_, cx) => this.question === question && this.submit(cx, path))
                 .child(Icon.new("folder").size("sm").ink("muted"))
                 .child(Text.new(label).flex_none())
                 .child(Text.new(path).size("xs").ink("muted").flex_1()),
@@ -122,10 +130,10 @@ export class Prompt {
 }
 
 /** The core's facts about a session, by their names on the wire. @type {[string, string, boolean?][]} */
-const FACTS = [["title", "Title"], ["project", "Project"], ["cwd", "Folder", true], ["agent", "Agent"], ["model", "Model"], ["created", "Created"], ["modified", "Modified"], ["used", "Last used"], ["id", "Session", true], ["file", "File", true]];
+const FACTS = [["title", "Title"], ["project", "Project"], ["folder", "Folder", true], ["harness", "Agent"], ["model", "Model"], ["created", "Created"], ["changed", "Modified"], ["used", "Last used"], ["conversation", "Session", true], ["file", "File", true]];
 
 /** `2026-11-01T12:00:03Z` as it is read. */
-const readable = (value) => String(value).replace(/^(\d{4}-\d\d-\d\d)T(\d\d:\d\d).*Z$/, "$1 $2 UTC");
+const readable = (value) => (typeof value === "number" ? new Date(value).toISOString() : String(value)).replace(/^(\d{4}-\d\d-\d\d)T(\d\d:\d\d).*Z$/, "$1 $2 UTC");
 
 /** What the core says of a session, to read, to copy, and to send to Atlas. */
 export class Info {
@@ -138,47 +146,52 @@ export class Info {
   }
 
   open(cx, session) {
-    const of = { ...session }; // its own each time: what is still on its way for an earlier one is told by it
+    if (!canSend("conversation.info") || !current(session)) return;
+    const of = { session, conversation: session.conversation, atlas: store.getState().views.atlas?.agent };
     Object.assign(this, { of, facts: null, error: "", sending: false });
     this.modal.open();
     cx.notify();
     cx.spawn(async (cx) => {
-      const { ok, data, error } = await command({ type: "session_info", ...of });
+      const ended = await command({ type: "conversation.info", conversation: of.conversation });
       if (this.of !== of) return;
-      if (ok) this.facts = data ?? {};
-      else this.error = error || "Deckhand could not read it";
+      if (ended.end === "ok" && ended.reply.conversation === of.conversation && current(session)) this.facts = ended.reply;
+      else this.error = whyNot(ended) || "Deckhand could not read it";
       cx.notify();
     });
   }
 
-  hand(cx, to) {
-    const { of } = this;
-    if (!of || this.sending) return;
+  hand(cx, of, copy) {
+    if (!of || this.of !== of || !this.facts || this.sending || !current(of.session)) return;
+    if (!canSend(copy ? "conversation.info" : "agent.send") || (!copy && (!of.atlas || of.atlas !== store.getState().views.atlas?.agent))) return;
+    const text = this.facts.text;
     this.sending = true;
     cx.notify();
     cx.spawn(async (cx) => {
-      const { ok } = await send({ type: "session_info", ...of, to });
-      if (ok && to === "clipboard") toast("Copied", "success");
-      if (this.of !== of) return; // it was left, and is about another session by now
+      const ended = copy ? await command({ type: "conversation.info", conversation: of.conversation, copy: true }) : await command({ type: "agent.send", to: of.atlas, text });
+      if (this.of !== of) return;
       this.sending = false;
-      if (ok) this.modal.commit();
+      if (went(ended)) {
+        if (copy) toast("Copied", "success");
+        this.modal.commit();
+      } else toast(whyNot(ended), "danger");
       cx.notify();
     });
   }
 
   draw(agent) {
+    const { of } = this;
     const facts = FACTS.filter(([field]) => this.facts?.[field]);
     return FormModal.new(this.modal, "Session info")
       .width(560)
       .submit_label("Copy")
-      .submit_disabled(!this.facts)
+      .submit_disabled(!this.facts || !canSend("conversation.info"))
       .submitting(this.sending)
-      .on_submit((cx) => this.hand(cx, "clipboard"))
+      .on_submit((cx) => this.hand(cx, of, true))
       .on_close((_, cx) => {
-        this.of = null;
+        if (this.of === of) this.of = null;
         cx.notify();
       })
-      .when(!!this.facts, (form) => form.footer_action(Button.new("info-send").label(`Send to ${agent}`).icon("bot").size("lg").disabled(this.sending).on_click((_, cx) => this.hand(cx, "agent"))))
+      .when(!!this.facts, (form) => form.footer_action(Button.new("info-send").label(`Send to ${agent}`).icon("bot").size("lg").disabled(this.sending || !of?.atlas || !canSend("agent.send")).on_click((_, cx) => this.hand(cx, of, false))))
       .child(
         this.facts
           ? Stack.new().spacing("xs").children(facts.map(([field, name, mono = false]) => KeyValueRow.new(name, readable(this.facts[field])).mono(mono)))

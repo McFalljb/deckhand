@@ -7,13 +7,12 @@ import { load } from "./load";
 const HERE = new URL(".", import.meta.url).pathname;
 
 test("each load is its own: what is given to one, and the state of its scripts, is not another's", async () => {
-  const modules = (told: string[]) => ({ "gpui-kit": { View: class {} }, "deckhand-ui": {}, deckhand: { setUi: () => void told.push("setUi"), run: () => void told.push("run"), command: async () => (told.push("command"), { ok: true }) } });
+  const modules = (told: string[]) => ({ "gpui-kit": { View: class {} }, "deckhand-ui": {}, deckhand: { store: { getState: () => ({ views: { actions: { can: ["session.mark_all_read"] } }, ui: {} }) }, setUi: () => void told.push("setUi"), run: () => void told.push("run"), command: async () => (told.push("command"), { end: "done" }) } });
   const told: string[][] = [[], []];
   const [[one, lib], [other, theirs]] = [await load(modules(told[0]), "panels/sidebar/act.js", "lib/store.js"), await load(modules(told[1]), "panels/sidebar/act.js", "lib/store.js")];
-  const cx = { spawn: (work: any) => work(cx) };
-  one.send(cx, "new_chat");
+  await one.send({ type: "session.mark_all_read" });
   expect(told).toEqual([["command"], []]);
-  other.send(cx, "new_chat");
+  await other.send({ type: "session.mark_all_read" });
   expect(told).toEqual([["command"], ["command"]]);
   lib.store.setState({ ui: { ide_open: true } });
   expect([lib.store.getState().ui, theirs.store.getState().ui]).toEqual([{ ide_open: true }, {}]);

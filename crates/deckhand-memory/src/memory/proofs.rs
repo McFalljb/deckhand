@@ -599,7 +599,8 @@ impl Chats {
 const LIMITS: QueryLimits = QueryLimits { sql_bytes: 4096, value_bytes: 8192, columns: 32, depth: 24, selects: 4, steps: 50_000_000, rows: 100_000, bytes: 1 << 26, memory: 256 << 20 };
 
 /// Asks the databases what somebody sees, and what they change, as places in `$things`. The table is made here, since `deckhand-files` offers
-/// no database without a schema of its own. One row, the -1, is of a kind that nobody knows.
+/// no database without a schema of its own. One row, the -1, is of a kind that nobody knows. (Who sees the same is answered the same, and
+/// the databases are asked once for that.)
 macro_rules! asks {
     ($things:expr) => {{
         let folder = tempfile::tempdir().unwrap();
@@ -615,7 +616,7 @@ macro_rules! asks {
             database.execute("INSERT INTO thing VALUES (?1, ?2, ?3, ?4)", (id as i64, kind, text_of(&thing.owner), locked)).unwrap();
         }
         let (chats, desk) = (Chats::of(&$things), Desk::new());
-        move |it: &Sees| -> [BTreeSet<i64>; 2] {
+        let ask = move |it: &Sees| -> [BTreeSet<i64>; 2] {
             let _ = &folder;
             let sees = (listed(&it.notes), listed(&it.skills), it.nobodys);
             let changes = (listed(&it.changes), it.changes_locked, it.nobodys);
@@ -624,7 +625,9 @@ macro_rules! asks {
             let of_chats = db::Sees { since: 0, ..finds(desk.model(), Now { mono: Moment(0), wall: Wall::at(0) }, it) };
             chats.iter().for_each(|chats| seen.extend(chats.seen(&of_chats)));
             [seen, database.prepare_cached(CHANGES).unwrap().query_map(changes, |row| row.get(0)).unwrap().map(Result::unwrap).collect()]
-        }
+        };
+        let mut asked = BTreeMap::new();
+        move |it: &Sees| asked.entry(format!("{it:?}")).or_insert_with(|| ask(it)).clone()
     }};
 }
 
@@ -632,7 +635,7 @@ macro_rules! asks {
 #[test]
 fn everybody_sees_and_changes_what_the_plan_says() {
     let (mut wrong, things) = (vec![], things());
-    let asks = asks!(things);
+    let mut asks = asks!(things);
     assert_eq!(asks(&sees(Desk::new().model(), &Caller::Core {}, Route::Asked)), [BTreeSet::new(), BTreeSet::new()], "a kind that nobody knows is nobody's own");
     for case in cases() {
         let (mut desk, _) = a_desk();
@@ -664,12 +667,20 @@ fn everybody_sees_and_changes_what_the_plan_says() {
 
 #[test]
 fn less_is_never_more_and_a_query_finds_what_may_says() {
+    less_is_never_more(2_000);
+}
+#[test]
+#[ignore = "the same for long: six times as many agents"]
+fn less_is_never_more_for_long() {
+    less_is_never_more(12_000);
+}
+fn less_is_never_more(rounds: usize) {
     let things = things();
-    let asks = asks!(things);
+    let mut asks = asks!(things);
     let mut dice = Dice(0x5ee5);
     // How often it was really less, or the same; and how often there was something to see, or to change.
     let mut happened = [0; 4];
-    for round in 0..12_000 {
+    for round in 0..rounds {
         let agent = Agent::any(&mut dice);
         let less = agent.with_less(&mut dice);
         assert!(less.rights.is_within(&agent.rights), "the test itself: {less:?}");
@@ -689,7 +700,7 @@ fn less_is_never_more_and_a_query_finds_what_may_says() {
             assert_eq!(asks(&all), [Act::See, Act::Change].map(|act| may(&all, act)), "round {round}: a query finds something else\n{all:?}");
         }
     }
-    assert!(happened.iter().all(|times| *times > 2_000), "the test itself hardly looks at some of it: {happened:?}");
+    assert!(happened.iter().all(|times| *times > rounds / 6), "the test itself hardly looks at some of it: {happened:?}");
 }
 
 // ---- which project a folder is

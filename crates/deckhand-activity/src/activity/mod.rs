@@ -56,7 +56,7 @@ pub use agents::{
 pub use asks::in_confirmations;
 pub use news::{Voice, can_tell, has_unread_news, held_up, is_held, revoke, says, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
 pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
-pub use report::{AtItsStart, Follows, as_it_is_kept, flags_are_the_users, saw};
+pub use report::{AtItsStart, Follows, Hooks, as_it_is_kept, flags_are_the_users, record, saw, screen};
 pub use shown::{account_of, agents, event_for, find, goes_on, harness_of, in_tab, is_shown, is_tab_shown, is_taken_over, no_such_agent, runs_on, starter, target};
 pub use wait::{Answer, Answered};
 pub use watch::{Tab, Tabs, more_comes, tab_changed, tab_went};
@@ -196,6 +196,7 @@ pub struct AllAbove {
     follow: &'static [&'static dyn Follows],
     answered: &'static [&'static dyn Answered],
     tabs: &'static [&'static dyn Tabs],
+    hooks: &'static [&'static dyn Hooks],
 }
 impl AllAbove {
     pub const fn new(
@@ -204,7 +205,12 @@ impl AllAbove {
         answered: &'static [&'static dyn Answered],
         tabs: &'static [&'static dyn Tabs],
     ) -> Self {
-        Self { told_at_start, follow, answered, tabs }
+        Self { told_at_start, follow, answered, tabs, hooks: &[] }
+    }
+    /// Adapters that have to reconcile what their hooks say with other evidence before it is told.
+    pub const fn with_hooks(mut self, hooks: &'static [&'static dyn Hooks]) -> Self {
+        self.hooks = hooks;
+        self
     }
 }
 fn above(model: &Model) -> &'static AllAbove {

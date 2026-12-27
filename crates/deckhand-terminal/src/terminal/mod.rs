@@ -151,6 +151,8 @@ pub enum News {
     Typed { child: ChildKey, by: Caller, sent_off: Option<u64> },
     /// The holder has said how much it has of what was typed for this child: `stands`.
     Accepted(ChildKey),
+    /// The program changed what it reports (OSC 7501) or whether it takes bracketed pastes.
+    Status(ChildKey),
     /// This client has said how large its panes are: `size_for`.
     Panes(LinkId),
 }

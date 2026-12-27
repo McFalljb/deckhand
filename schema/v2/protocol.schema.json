@@ -985,13 +985,22 @@
     },
     "AgentDismissBanner": {
       "additionalProperties": false,
+      "description": "Only the banner the user saw, in the run in which they saw it.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentRef"
+        },
+        "kind": {
+          "$ref": "#/$defs/BannerKind"
+        },
+        "revision": {
+          "$ref": "#/$defs/Serial"
         }
       },
       "required": [
-        "agent"
+        "agent",
+        "kind",
+        "revision"
       ],
       "type": "object"
     },
@@ -1745,7 +1754,7 @@
     },
     "AgentReport": {
       "additionalProperties": false,
-      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and a task whose end comes before its\nbeginning is never shown (`activity`).\n`takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness\nthat can't be sent anything. An integration with a link is sent notices, and says it only when a turn begins into which it can\nput a text: what is `quiet` begins no turn itself, and goes along with that one.\n**Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over\nanother link is refused with `not_now`, and nothing of it counts.\n**A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program\nend. What isn't answered by then is gone with the program.\n\n**For whoever writes an integration:**\n\n1. One hook is one report, and what it saw stands in it in the order in which it happened.\n2. A report is of one conversation, and names it in `conversation` if the harness does. A link that changes it sends first what is\n   left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.\n3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.\n   Its agent starts nobody in it before that.\n4. When a turn is over (`Stop`), nothing runs in front of it: say `tasks` with all that runs, also if that is nothing.\n   A list of what runs in the background alone (`SubagentStop`) says `background`.\n5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.",
+      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and a task whose end comes before its\nbeginning is never shown (`activity`).\n`takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness\nthat can't be sent anything. An integration with a link is sent notices, and says it only when a turn begins into which it can\nput a text: what is `quiet` begins no turn itself, and goes along with that one.\n**Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over\nanother link is refused with `not_now`, and nothing of it counts.\n**A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program\nend. What isn't answered by then is gone with the program.\n\n**For whoever writes an integration:**\n\n1. One hook is one report, and what it saw stands in it in the order in which it happened.\n2. A report is of one conversation, and names it in `conversation` if the harness does. A link that changes it sends first what is\n   left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.\n3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.\n   Its agent starts nobody in it before that.\n4. Say `tasks` only when there is a list, even if empty. A background-only list (Claude's `Stop` or `SubagentStop`)\n   says `background`. If any running entries could not be included, say `cut`: absence does not mean an end.\n5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.",
       "properties": {
         "began": {
           "anyOf": [
@@ -4352,10 +4361,20 @@
       "type": "object"
     },
     "Banner": {
-      "description": "What is wrong with this agent alone, one at a time: what keeps it from working comes first.",
+      "description": "What is wrong with this agent alone, one at a time: what keeps it from working comes first.\n`revision`: present when the user can dismiss this banner.",
       "properties": {
         "kind": {
           "$ref": "#/$defs/BannerKind"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Serial"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "text": {
           "$ref": "#/$defs/Line"
@@ -10163,6 +10182,12 @@
             "agent": {
               "$ref": "#/$defs/AgentRef"
             },
+            "kind": {
+              "$ref": "#/$defs/BannerKind"
+            },
+            "revision": {
+              "$ref": "#/$defs/Serial"
+            },
             "type": {
               "const": "agent.dismiss_banner",
               "type": "string"
@@ -10170,7 +10195,9 @@
           },
           "required": [
             "type",
-            "agent"
+            "agent",
+            "kind",
+            "revision"
           ],
           "type": "object"
         },
@@ -24026,9 +24053,15 @@
         },
         {
           "additionalProperties": false,
-          "description": "Every task that runs now, for a harness that tells only the sum. What isn't there has ended.\n`background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still\nrun in front of the turn.",
+          "description": "Every task that runs now, for a harness that tells only the sum. What isn't there has ended.\n`background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still\nrun in front of the turn.\n`cut`: some entries were left out. Nothing ends by absence from this list.",
           "properties": {
             "background": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "cut": {
               "type": [
                 "boolean",
                 "null"

@@ -37,7 +37,9 @@
 //! | what was seen before another conversation began, or before its program ended, after that | nothing |
 //! | that an agent went to another conversation and at once back, if only a hook's name for it says so | the other one, until the next hook |
 //!
-//! **A list ends what it doesn't have** (`Fact::Tasks`). One that has only what runs in the background says so (`background`), as
+//! **A complete list ends what it doesn't have** (`Fact::Tasks`). A cut list never proves absence. An end of a turn without a list
+//! from a harness with a screen ends only unconfirmed command launches, never a job seen in a later list.
+//! One that has only what runs in the background says so (`background`), as
 //! Claude's does when a subagent stops: a subagent that no list had goes on in front of the turn.
 //!
 //! **A stretch of its life is one run of its program, and one conversation in that.** Of which one a report is, is decided once, for all
@@ -258,6 +260,17 @@ pub struct Now {
     pub clock: Serial,
 }
 
+/// A terminal's independent evidence for a harness that reports through hooks. Even a prompt on its screen alone
+/// is not evidence that its hooks work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Unsaid,
+    Working,
+    Waiting,
+    Idle,
+    Behind,
+}
+
 /// What is reported of an agent.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Report {
@@ -273,6 +286,8 @@ pub enum Report {
     NeverRan(Failed),
     /// Its integration saw something: `agent.report`. **All of it counts, or nothing.** What stands in it later happened later.
     Saw(Seen),
+    /// Its terminal changed independently of its hooks.
+    Screen(Screen),
     /// The link to its integration is gone. A new one begins with `Fact::Now`.
     LinkLost,
     /// Deckhand gave it a prompt that begins a turn.
@@ -364,6 +379,7 @@ pub struct Activity {
     clock: u64,
     /// Nobody has said anything that counts since then.
     silent: Option<Wall>,
+    screen: Option<Screen>,
     /// What Deckhand itself asks the user for it, each since then. That ends with the core that asked.
     asks: Vec<(u64, NeedsUser)>,
     /// (Some harnesses say these with each line they draw. So when that was isn't stored.)
@@ -548,7 +564,7 @@ impl Activity {
             never_ran: None,
             tasks: Tasks::default(),
         };
-        Self { kept, clock: 0, silent: None, asks: vec![], folder_at: 0, model_at: 0, context: Newest::default() }
+        Self { kept, clock: 0, silent: None, screen: None, asks: vec![], folder_at: 0, model_at: 0, context: Newest::default() }
     }
     /// To be stored beside what else is known of the agent, whenever it is another one than before.
     pub fn kept(&self) -> &Kept {
@@ -607,6 +623,14 @@ impl Activity {
     /// What its harness runs, as it became known: all that runs, and the last that ended. (What those gave, `Came::Task` has said.)
     pub fn tasks(&self) -> impl Iterator<Item = &TaskRow> {
         self.kept.tasks.rows()
+    }
+    /// Its own names (at launch and, if confirmed, in lists) beside what everybody is told of each task.
+    pub fn named_tasks(&self) -> impl Iterator<Item = (&Line, Option<&Line>, &TaskRow)> {
+        self.kept.tasks.named_rows()
+    }
+    /// The adapter recognised a launch under another name in a list. Its row and task id stay the same.
+    pub fn listed_as(&mut self, launch: &Line, alias: &Line) {
+        self.kept.tasks.bind(launch, alias);
     }
     /// The one that runs under this name of its harness's.
     pub fn task(&self, name: &Line) -> Option<TaskId> {
@@ -716,6 +740,10 @@ impl Activity {
         let at = At { clock, wall: Wall::at(now.wall.ms().saturating_sub(ago)), hook: began.is_some() };
         let came = match report {
             Report::Saw(seen) => self.saw(at, seen, ids),
+            Report::Screen(screen) if self.kept.run == Run::Now => {
+                self.on_screen(at, screen, ids);
+                Ok(vec![])
+            }
             report => self.take(at, report),
         };
         self.clock = self.clock.max(clock);
@@ -753,7 +781,7 @@ impl Activity {
                 return Ok(came);
             }
             Report::Started => return Ok(self.another_run(at, Run::Now)),
-            Report::Saw(_) => unreachable!("`report` takes it apart"),
+            Report::Saw(_) | Report::Screen(_) => unreachable!("`report` takes it apart"),
             Report::LinkLost => _ = self.silent.get_or_insert(at.wall),
             Report::Prompted => self.kept.prompted = Some(at),
             Report::Asked(ask) => {
@@ -799,6 +827,26 @@ impl Activity {
         self.kept.result = self.kept.result.filter(|result| *result >= since);
         self.kept.tasks.anew(since);
     }
+    fn on_screen(&mut self, at: At, screen: Screen, ids: &mut impl NewIds) {
+        let was = self.screen.replace(screen);
+        if was == Some(screen) {
+            return;
+        }
+        match screen {
+            Screen::Waiting if self.dialogs().next().is_none() => {
+                let dialog = DialogOpenedFact { dialog: Line::cleaned("terminal"), question: Line::cleaned("It needs your answer in its terminal."), waits_for: None };
+                self.dialog(at, &dialog.dialog, Some(&dialog), ids);
+            }
+            // A permission notification has no matching hook when the user answers it.
+            Screen::Working if self.dialogs().next().is_some() => {
+                self.turns(at, Turn::Runs);
+            }
+            // No hook says how it ended (for example, Escape), or it went on after a Stop.
+            Screen::Idle if was == Some(Screen::Working) && self.in_turn() => self.silent = Some(at.wall),
+            Screen::Working if !self.in_turn() => self.silent = Some(at.wall),
+            _ => {}
+        }
+    }
     /// All that one report says, each thing of a moment of its own: so what stands in it later is newer, also if it comes again.
     fn saw(&mut self, at: At, seen: Seen, ids: &mut impl NewIds) -> Result<Vec<Came>, Odd> {
         match self.kept.run {
@@ -809,18 +857,40 @@ impl Activity {
         let mut came = vec![];
         if self.kept.stretch.hears(at.clock, seen.conversation.as_ref())? {
             self.anew(at.clock);
+            if self.screen.is_some() && self.kept.turn.at == 0 {
+                self.silent = Some(at.wall);
+            }
             came.push(Came::Anew { since: at.clock });
         }
         if let Some(folder) = seen.conversation.and_then(|it| it.folder).filter(|_| self.folder_at < at.clock) {
             (self.folder_at, self.kept.folder) = (at.clock, Some(folder));
         }
-        // A hook that comes at all says that the hooks work. A link is good again once it said how everything is.
-        if self.kept.who.reporter == Reporter::Hooks || seen.facts.iter().any(|fact| matches!(fact, Fact::Now(_))) {
+        // An adapter with a screen needs a hook about the turn itself, not a model, usage or list after adoption.
+        let has_list = seen.facts.iter().any(|fact| matches!(fact, Fact::Tasks(_)));
+        if self.kept.who.reporter == Reporter::Hooks && self.screen.is_none() || seen.facts.iter().any(|fact| matches!(fact, Fact::Now(_))) {
             self.silent = None;
         }
         for (i, fact) in (0..).zip(seen.facts) {
             let at = At { clock: at.clock + i, ..at };
             self.clock = self.clock.max(at.clock);
+            if let Some(screen) = self.screen
+                && at.clock > self.kept.turn.at
+            {
+                if let Fact::TurnEnded(end) = &fact {
+                    if matches!(screen, Screen::Working | Screen::Waiting | Screen::Behind) {
+                        // Record the ordering barrier, not an end. Only fresh hook evidence can lift the doubt.
+                        self.kept.turn.at = at.clock;
+                        self.silent = Some(at.wall);
+                        continue;
+                    }
+                    if !has_list && matches!(end.how, Some(TurnEnd::Question | TurnEnd::Finished)) {
+                        came.extend(told(self.kept.tasks.unconfirmed(at)));
+                    }
+                }
+                if matches!(fact, Fact::TurnBegan(_) | Fact::TurnEnded(_) | Fact::DialogOpened(_)) {
+                    self.silent = None;
+                }
+            }
             came.extend(self.learns(at, fact, ids));
         }
         Ok(came)
@@ -842,7 +912,7 @@ impl Activity {
                 let (outcome, output) = self.kept.who.outcome_of(&end);
                 return told(self.kept.tasks.end(&end.task, End { at, exit: end.exit, outcome, output }));
             }
-            Fact::Tasks(list) => return told(self.kept.tasks.list(at, &list.running, list.background == Some(true), ids)),
+            Fact::Tasks(list) => return told(self.kept.tasks.list(at, &list.running, list.background == Some(true), list.cut == Some(true), ids)),
             Fact::DialogOpened(dialog) => self.dialog(at, &dialog.dialog, Some(&dialog), ids),
             Fact::DialogClosed(closed) => self.dialog(at, &closed.dialog, None, ids),
             Fact::QuotaExhausted(quota) => {
@@ -881,7 +951,7 @@ impl Activity {
             self.kept.dialogs.extend(there.map(|there| before.swap_remove(there)));
             self.dialog(at, &dialog.dialog, Some(dialog), ids);
         }
-        came.into_iter().chain(told(self.kept.tasks.list(at, &now.running, false, ids))).collect()
+        came.into_iter().chain(told(self.kept.tasks.list(at, &now.running, false, false, ids))).collect()
     }
     fn turn_began(&mut self, at: At, prompt: Option<Line>) -> Option<Came> {
         self.kept.quota.hears(at.clock, None);
@@ -916,6 +986,9 @@ impl Activity {
         let before = there.map(|there| &self.kept.dialogs[there]);
         if at.clock < self.kept.turn.at || before.is_some_and(|before| at.clock <= before.said) {
             return;
+        }
+        if opens.is_some() && self.screen.is_some() && matches!(self.kept.turn.is, Turn::Over(_)) {
+            self.kept.turn.is = Turn::Over(None);
         }
         let was_open = before.filter(|before| before.open.is_some());
         let ask = was_open.and_then(|before| before.open.as_ref()).map(|open| open.ask);

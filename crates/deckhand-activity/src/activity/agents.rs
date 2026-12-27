@@ -556,7 +556,7 @@ enum Turn {
 /// So much of a prompt they hear, in bytes. (As v1.)
 const PROMPT_TOLD_MAX: usize = 64;
 /// All of one report, and then what follows from it. Whether what an integration says counts.
-pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<Did, Odd> {
+pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, mut report: Report) -> Result<Did, Odd> {
     let Some(mut doing) = cx.model[Activity].doing.get(&agent).cloned() else { return Ok(Did::default()) };
     let ran = doing.activity.in_turn();
     let (mut turns, mut told, mut another, mut gives) = (vec![], vec![], None, None);
@@ -572,6 +572,15 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<D
     };
     let now = both_clocks(cx.now());
     let mut ids = Ids { cx, tasks: vec![] };
+    let seen = if let Report::Saw(seen) = &mut report {
+        let child = ids.cx.model[Activity].agents.get(&agent).and_then(Agent::child).ok_or(Odd::Over)?;
+        if let Some(screen) = super::above(ids.cx.model).hooks.iter().find_map(|it| it.prepare(ids.cx.model, child, &mut doing.activity, seen)) {
+            doing.activity.report(now, Report::Screen(screen), &mut ids)?;
+        }
+        Some(seen.clone())
+    } else {
+        None
+    };
     let all = doing.activity.report(now, report, &mut ids)?;
     let tasks = ids.tasks;
     for came in all {
@@ -647,6 +656,9 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<D
     if has_result {
         // (whatever else it printed)
         rests(cx, agent);
+    }
+    if let Some(seen) = seen {
+        cx.tell(News::Saw { agent, seen });
     }
     Ok(Did { is_edge, tasks })
 }

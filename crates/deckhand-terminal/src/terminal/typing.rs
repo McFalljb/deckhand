@@ -288,6 +288,7 @@ pub struct Stands {
     pub works: bool,
     pub waits: bool,
     pub is_idle: bool,
+    pub finished: bool,
 }
 /// `None`: this core has no terminal of it, or the holder doesn't listen now.
 pub fn stands(model: &Model, child: ChildKey) -> Option<Stands> {
@@ -298,7 +299,8 @@ pub fn stands(model: &Model, child: ChildKey) -> Option<Stands> {
     let is_behind = model[Terminals].is_behind(child);
     let says = |state| vt.marks().says(state);
     let (works, waits, is_idle) = (says(ReportedState::Working), says(ReportedState::Waiting), says(ReportedState::Idle));
-    Some(Stands { accepted: it.accepted, is_read, sends, is_behind, takes_pastes: vt.terminal().dec_mode(2004) == Some(true), works, waits, is_idle })
+    let finished = says(ReportedState::Done) || says(ReportedState::Error);
+    Some(Stands { accepted: it.accepted, is_read, sends, is_behind, takes_pastes: vt.terminal().dec_mode(2004) == Some(true), works, waits, is_idle, finished })
 }
 /// **It leaves with this unit, once that is on the drive, or not at all:** `false`, and nothing of it stays here. If its link goes before the
 /// holder has it, nobody sends it again. What became of it is known once `News::Accepted` comes and nothing `sends` any more.

@@ -837,7 +837,10 @@ export type AgentConfigure = { harness: HarnessId, set: HarnessSetting, place: P
  * Every project's own choices go back to the defaults.
  */
 export type AgentConfigureReset = Record<symbol, never>;
-export type AgentDismissBanner = { agent: AgentRef, };
+/**
+ * Only the banner the user saw, in the run in which they saw it.
+ */
+export type AgentDismissBanner = { agent: AgentRef, kind: BannerKind, revision: Serial, };
 export type AgentExtension = { harness: HarnessId, extension: Line, on: boolean, };
 /**
  * Texts that wait in a tab until its agent is idle. `revision`: of the list that the user saw (`AgentTab`). If it is another one by
@@ -934,8 +937,8 @@ export type AgentReply = { mail: MailId, text: SomeText, };
  *    left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.
  * 3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.
  *    Its agent starts nobody in it before that.
- * 4. When a turn is over (`Stop`), nothing runs in front of it: say `tasks` with all that runs, also if that is nothing.
- *    A list of what runs in the background alone (`SubagentStop`) says `background`.
+ * 4. Say `tasks` only when there is a list, even if empty. A background-only list (Claude's `Stop` or `SubagentStop`)
+ *    says `background`. If any running entries could not be included, say `cut`: absence does not mean an end.
  * 5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.
  */
 export type AgentReport = { facts: Array<Fact>, conversation?: ConversationFact, began?: Serial, takes_news?: boolean, };
@@ -1210,8 +1213,9 @@ export type AttentionRow = { mark: Mark, unseen: boolean, title: Line, at: Wall,
 export type AttentionView = { rows: Array<AttentionRow>, proposals: number, mail: number, };
 /**
  * What is wrong with this agent alone, one at a time: what keeps it from working comes first.
+ * `revision`: present when the user can dismiss this banner.
  */
-export type Banner = { kind: BannerKind, text: Line, until?: Wall, };
+export type Banner = { kind: BannerKind, text: Line, until?: Wall, revision?: Serial, };
 export type BannerKind = "not_started" | "too_old" | "quota" | "signed_out" | "silent";
 export type BlockRef = `tl_${string}.${number}-${number}#${number}`;
 /**
@@ -3583,8 +3587,9 @@ export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall
  * Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
  * `background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still
  * run in front of the turn.
+ * `cut`: some entries were left out. Nothing ends by absence from this list.
  */
-export type TasksFact = { running: Array<TaskBeganFact>, background?: boolean, };
+export type TasksFact = { running: Array<TaskBeganFact>, background?: boolean, cut?: boolean, };
 /**
  * `set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.
  */

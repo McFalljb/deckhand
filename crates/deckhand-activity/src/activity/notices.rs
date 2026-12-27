@@ -92,6 +92,10 @@ impl InFront {
 
 /// Something happened that the user may want to know. There is no entry for what they look at.
 pub fn ring(cx: &mut Cx<'_>, notice: Notice) {
+    ring_with_banner(cx, notice, true);
+}
+/// The bell history is independent of whether this event warrants a banner or sound.
+pub fn ring_with_banner(cx: &mut Cx<'_>, notice: Notice, banner: bool) {
     assert!(notice.kind != NoticeKind::Agent || notice.by.is_some() || notice.harness.is_some(), "whose agent it is about decides who may see it");
     let its = &cx.model[Activity];
     if notice.by.is_none() && its.in_front.iter().any(|(_, tab)| tab.shows(&notice)) {
@@ -118,7 +122,9 @@ pub fn ring(cx: &mut Cx<'_>, notice: Notice) {
         let told = row(&See { model: cx.model, who: &Caller::Script {}, client: None }, id, &notice);
         cx.rang(told);
     }
-    cx.tell(News::Rang { id, notice: Box::new(notice), again: last.is_some_and(|(_, is_the_same)| is_the_same) });
+    if banner {
+        cx.tell(News::Rang { id, notice: Box::new(notice), again: last.is_some_and(|(_, is_the_same)| is_the_same) });
+    }
 }
 /// The short form.
 pub fn post(cx: &mut Cx<'_>, kind: NoticeKind, title: &str, session: Option<SessionId>) {

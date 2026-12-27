@@ -50,7 +50,7 @@ impl Child {
         let size = if let Role::Terminal(size) = launch.role { Some(size) } else { None };
         let state = if launch.kind() == Kind::Service { InputState::Broken } else { InputState::Open };
         let input = Input { state, accepted: 0, written: 0 };
-        let record = ChildRecord { label: launch.label.clone(), process: Process::Starting, program: None, input, output_base: 0, told: 0, age_ms: 0, size, adopted: false };
+        let record = ChildRecord { label: launch.label.clone(), process: Process::Starting, program: None, input, output_base: 0, told: 0, errors_end: 0, age_ms: 0, size, adopted: false };
         Self { launch, since, record, is: Process::Starting, typed: vec![], sizes: vec![], printed: vec![], sent: None }
     }
     /// The oldest goes that there is no room for. What the core there wasn't sent stays: the program would wait.
@@ -312,6 +312,7 @@ impl Scripted {
         if !self.linked {
             return vec![];
         }
+        self.children.get_mut(&key).unwrap().record.errors_end = offset + bytes.len() as u64;
         bytes.chunks(16 << 10).scan(offset, |at, chunk| Some(frame(&ToCore::Errors { key, piece: Piece { offset: std::mem::replace(at, *at + chunk.len() as u64), bytes: chunk } }))).collect()
     }
     /// Who has printed something that the core there waits for.

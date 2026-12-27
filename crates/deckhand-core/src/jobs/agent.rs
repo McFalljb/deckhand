@@ -99,13 +99,23 @@ pub fn launch_plan(model: &Model, rules: &Rules, run_id: &RunId, run: &Run, note
         args.extend(["--model".into(), note.model.clone()]);
     }
     if note.access == JobAccess::Read {
-        args.extend(["--tools".into(), "read,grep,find,ls".into()]);
+        args.extend(["--tools".into(), "read,grep,find,ls".into(), "--exclude-tools".into(), "mcp__*".into(), "--no-mcp".into()]);
     }
-    args.push(prompt_text);
+    if note.steps.get(step_index + 1).is_some_and(|next| next.kind == StepKind::Handoff) {
+        args.extend([
+            "--append-system-prompt".into(),
+            r#"Write {"items":[{"key":"...","folder":"...","data":"..."}]} to $DECKHAND_RUN_DIR/handoff.json for the handoff, or {"items":[]} when there is nothing to do."#.into(),
+        ]);
+    }
+    args.push("--".into());
+    args.push(if prompt_text.starts_with('@') { format!("\n{prompt_text}") } else { prompt_text });
 
     let run_dir = state::run_dir(model, job, run_id);
     let steps_dir = state::steps_dir(model, job, run_id);
     let mut sets = BTreeMap::new();
+    if note.access == JobAccess::Read {
+        sets.insert("PI_KIT_READONLY".into(), Some("1".into()));
+    }
     sets.insert("DECKHAND_JOB".into(), Some(job.to_string()));
     sets.insert("DECKHAND_RUN".into(), Some(run_id.to_string()));
     sets.insert("DECKHAND_RUN_DIR".into(), Some(run_dir.path().to_string_lossy().into_owned()));
@@ -276,18 +286,12 @@ pub fn set_live_output(run: &mut Run, secrets: &Secrets, raw: &str) {
     run.live_output = Some(tail.to_owned());
 }
 
-/// Whether `Needs you` should stop subsequent steps after a Prompt/FollowUp completes.
-/// `Needs you` stops later steps EXCEPT legacy plain `Prompt -> Handoff`.
-pub fn needs_you_stops_next(note: &Note, next_step: &Step) -> bool {
-    !(note.is_plain && next_step.kind == StepKind::Handoff)
-}
-
 /// Evaluates stall vs cumulative Pi timeout at `now`: stall ALWAYS beats timeout when both are due.
-pub fn check_pi_watchdogs(note: &Note, limits: &Limits, prior_pi_ms: u64, step_elapsed: Duration, silent_elapsed: Duration) -> Option<(RunStatus, &'static str)> {
+pub fn check_pi_watchdogs(limits: &Limits, prior_pi_ms: u64, step_elapsed: Duration, silent_elapsed: Duration) -> Option<(RunStatus, &'static str)> {
     if silent_elapsed >= stall_timeout(limits) {
         return Some((RunStatus::Stalled, "no activity before the stall limit"));
     }
-    let limit_secs = effective_run_seconds(note, limits);
+    let limit_secs = limits.run_seconds;
     if limit_secs > 0 {
         let total_ms = prior_pi_ms.saturating_add(step_elapsed.as_millis() as u64);
         if total_ms >= u64::from(limit_secs) * 1000 {

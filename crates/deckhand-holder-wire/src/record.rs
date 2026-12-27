@@ -25,6 +25,9 @@ pub struct ChildRecord {
     /// drawn from it once more doesn't answer it again.
     #[serde(default, skip_serializing_if = "is_none_yet")]
     pub told: u64,
+    /// End of the retained stderr stream. An ended stdio record may precede both streams on the link.
+    #[serde(default, skip_serializing_if = "is_none_yet")]
+    pub errors_end: u64,
     /// How long ago it was started, so that a new core doesn't start the clock again.
     pub age_ms: u64,
     /// A terminal's size.
@@ -65,6 +68,9 @@ impl ChildRecord {
         };
         if !right || end_of(input.accepted, 0).is_none() {
             return Err("input that doesn't add up");
+        }
+        if end_of(self.errors_end, 0).is_none() || (kind != Kind::Stdio && self.errors_end != 0) {
+            return Err("invalid stderr position");
         }
         if kind == Kind::Service && (input.state, input.accepted, *out_end, *told) != (InputState::Broken, 0, 0, 0) {
             return Err("a stream that a service doesn't have");

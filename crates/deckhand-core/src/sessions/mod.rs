@@ -332,15 +332,10 @@ pub fn close_handoff(cx: &mut Cx<'_>, session: SessionId) -> bool {
 
 /// Whether a session is still open or any open tab's agent currently holds `conversation`.
 pub fn has_open_session_or_conversation(model: &Model, session: Option<SessionId>, conversation: Option<&ConversationId>) -> bool {
-    if let Some(session) = session
-        && model[Sessions].session(session).is_ok()
-    {
-        return true;
-    }
     if let Some(conv) = conversation {
         return model[Sessions].tabs.iter().any(|(_, tab)| tab.agent.as_ref().and_then(|its| harness::started(model, its.agent)).and_then(|started| started.conversation.as_ref()) == Some(conv));
     }
-    false
+    session.is_some_and(|id| model[Sessions].session(id).is_ok())
 }
 
 /// Returns the conversation ID currently associated with an agent, if started.

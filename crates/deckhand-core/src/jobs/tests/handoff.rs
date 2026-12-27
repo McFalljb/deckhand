@@ -12,7 +12,7 @@ use deckhand_protocol::{
     caller::Caller,
     command::{
         agents::AgentReport,
-        automation::{HandoffStatus, JobFollowUp, JobMarkRead, JobOpen, JobPart, JobReport, JobRuns, JobStop, RunStatus},
+        automation::{HandoffStatus, JobFollowUp, JobMarkRead, JobOpen, JobPart, JobPause, JobReport, JobRuns, JobStop, RunStatus},
         desk::{Done, ProjectSelect, TabFocus},
     },
     error::ErrorCode,
@@ -56,8 +56,6 @@ fn with_handoff_env() -> Room {
     room.desk.attaches();
     files(&room.desk).put("/bin/pi", "");
     files(&room.desk).mode("/bin/pi", 0o755);
-    files(&room.desk).put("/bin/scripted", "");
-    files(&room.desk).mode("/bin/scripted", 0o755);
     room.desk.does(|cx| workspace::holds(cx, [(workspace::Held::Chats, place("/home/ada/chats"))]));
     files(&room.desk).folder("/w/repo-a");
     files(&room.desk).folder("/w/repo-b");
@@ -132,7 +130,7 @@ fn connect_idle_integration(room: &mut Room, agent: AgentId) -> Someone {
         token = Some(tokens::give(cx, Token { caller, gets: Gets::Nothing, tab: None, session: None, good: always() }));
     });
     // Mark `pid` as running so token stays valid.
-    let integration = Integration { harness: "scripted".parse().unwrap(), version: Line::new("2").unwrap(), tools: vec![], abilities: vec![IntegrationAbility::Notices], failed: None };
+    let integration = Integration { harness: "pi".parse().unwrap(), version: Line::new("2").unwrap(), tools: vec![], abilities: vec![IntegrationAbility::Notices], failed: None };
     let hello = Client::Integration(IntegrationHello { token: token.unwrap(), integration });
     let mut link = room.desk.opens(Peer::Program { line: vec![pid], ours: None }, hello).unwrap();
     let now_fact: Fact = serde_json::from_value(serde_json::json!({ "fact": "now", "turn": false, "running": [], "dialogs": [] })).unwrap();
@@ -141,7 +139,7 @@ fn connect_idle_integration(room: &mut Room, agent: AgentId) -> Someone {
     link
 }
 
-/// Confirms all `CoreMessage::News` delivered to `link` via `ClientMessage::NewsSeen` (or fetches via hook `AgentReport`),
+/// Confirms all `CoreMessage::News` delivered to `link` via `ClientMessage::NewsSeen`,
 /// firing `activity::News::Shown`.
 fn accept_delivered_news(room: &mut Room, link: &mut Someone) -> usize {
     let msgs = room.desk.hears(link);
@@ -150,27 +148,6 @@ fn accept_delivered_news(room: &mut Room, link: &mut Someone) -> usize {
     for msg in msgs {
         if let CoreMessage::News(news) = msg {
             for item in news.news {
-                count += 1;
-                max_seq = Some(max_seq.map_or(item.seq, |m: Count| m.max(item.seq)));
-            }
-        }
-    }
-    if let Some(seq) = max_seq {
-        room.desk.says(link, &ClientMessage::NewsSeen(NewsSeen { seq }));
-        drain_all_work(room);
-        return count;
-    }
-    // For `Reporter::Hooks` test harnesses (`scripted`), news is fetched & acknowledged via `AgentReport { takes_news: Some(true) }`.
-    let now_fact: Fact = serde_json::from_value(serde_json::json!({ "fact": "now", "turn": false, "running": [], "dialogs": [] })).unwrap();
-    room.desk.asks(link, AgentReport { facts: vec![now_fact], conversation: None, began: None, takes_news: Some(true) });
-    drain_all_work(room);
-    for msg in room.desk.hears(link) {
-        if let CoreMessage::Result(res) = msg
-            && let deckhand_protocol::message::Said::Final(fin) = res.result
-            && let Ok(reply) = fin.answer.read::<AgentReport>()
-            && let Some(news) = reply.news
-        {
-            for item in news {
                 count += 1;
                 max_seq = Some(max_seq.map_or(item.seq, |m: Count| m.max(item.seq)));
             }
@@ -237,6 +214,11 @@ fn handoff_bounds_secret_rejection_empty_lists_and_caps() {
         assert!(!item.folder.as_str().contains(SECRET), "secret leaked in rejected folder: {}", item.folder);
     }
 
+    let quoted = r#"abc\d"ef"#;
+    let input = serde_json::json!({"items":[{"key":"a","folder":"/w/site","data":{"value":quoted}}]});
+    let ParseOutcome::Items(items) = parse_input(&input.to_string(), &Secrets::new([quoted])) else { panic!("items expected") };
+    let data: serde_json::Value = serde_json::from_str(&items[0].body).unwrap();
+    assert_ne!(data["value"], quoted);
     // 4. Session cap defaults to 5 and clamps at 20 (`HANDOFF_SESSIONS_DEFAULT` / `HANDOFF_SESSIONS_MAX`).
     assert_eq!(HANDOFF_SESSIONS_DEFAULT, 5);
     assert_eq!(HANDOFF_SESSIONS_MAX, 20);
@@ -248,8 +230,12 @@ fn handoff_bounds_secret_rejection_empty_lists_and_caps() {
     room.passes(LOOK);
     let r = room.runs_now("empty-agent").unwrap().run.unwrap();
     let c = spawn_and_start(&mut room);
-    let out_file = room.desk.model()[Jobs].runs.get(&r).unwrap().steps[0].output_file.clone().unwrap();
-    files(&room.desk).put(out_file.path().to_str().unwrap(), "[]");
+    let out_file = state::run_dir(room.desk.model(), &id("empty-agent"), &r).inside("handoff.json").unwrap();
+    let plan = room.desk.there.0.borrow().holder.launch(c);
+    assert!(plan.argv.iter().any(|arg| arg.contains("handoff.json") && arg.contains("items")));
+    let unrelated = room.desk.model()[Jobs].runs.get(&r).unwrap().steps[0].output_file.clone().unwrap();
+    files(&room.desk).put(unrelated.path(), "not the handoff");
+    files(&room.desk).put(out_file.path(), r#"{"items":[]}"#);
     let pi_line = serde_json::json!({
         "type": "message_end",
         "message": { "role": "assistant", "usage": { "cost": { "total": 0.01 }, "totalTokens": 10 }, "content": [{ "type": "text", "text": "Nothing needed today!" }] }
@@ -281,7 +267,7 @@ fn handoff_reservation_delivery_acceptance_and_provisional_cleanup() {
     let r1 = room.runs_now("sweep").unwrap().run.unwrap();
     let s1 = spawn_and_start(&mut room);
     let payload = serde_json::json!([
-        { "key": "PR-1", "folder": "/w/repo-a", "title": format!("Handle {SECRET}"), "note": SECRET },
+        { "key": "PR-1", "folder": "/w/repo-a", "title": format!("Handle {SECRET}"), "data": format!("redact {SECRET}") },
         { "key": "PR-2", "folder": "/w/repo-b", "title": "Untouched item" }
     ])
     .to_string();
@@ -304,11 +290,20 @@ fn handoff_reservation_delivery_acceptance_and_provisional_cleanup() {
     let sess1 = item1.session.expect("item 1 session");
     let item_file0 = item0.item_file.as_ref().expect("item 0 file");
     let item_disk = String::from_utf8(files(&room.desk).get(item_file0.path().to_str().unwrap()).unwrap()).unwrap();
+    assert!(item_disk.contains("redact "));
     assert!(!item_disk.contains(SECRET), "item file must redact secrets: {item_disk}");
 
+    assert_eq!(room.asks(JobRuns { job: id("sweep"), limit: None }).unwrap().runs[0].opened.as_ref().unwrap()[0].session, Some(sess0));
+    assert!(item0.mail.is_none(), "not linked yet");
     // Connect integration for item 0 -> idle -> handoff delivers prompt -> integration accepts -> recorded IMMEDIATELY per item!
     let mut link0 = connect_idle_integration(&mut room, agent0);
     room.passes(Duration::from_secs(1));
+    room.desk.does(|cx| {
+        super::super::handoff::heard_activity(cx, &crate::activity::News::Shown(agent0, vec![]));
+        let unrelated = cx.new_id();
+        super::super::handoff::heard_activity(cx, &crate::activity::News::MailShown(agent0, unrelated));
+    });
+    assert!(!room.desk.model()[Jobs].runs.get(&r1).unwrap().handoff[0].delivered);
     assert_eq!(accept_delivered_news(&mut room, &mut link0), 1, "handoff prompt must be delivered once");
     assert!(room.desk.model()[Jobs].runs.get(&r1).unwrap().handoff[0].delivered);
     assert!(!room.desk.model()[Jobs].runs.get(&r1).unwrap().handoff[0].provisional);
@@ -339,10 +334,15 @@ fn handoff_reservation_delivery_acceptance_and_provisional_cleanup() {
     let sess3 = run2.handoff[1].session.expect("item 1 session");
     let tab3 = run2.handoff[1].tab.expect("item 1 tab");
 
-    // User focuses `tab3` (touched!) and then stops the run via `JobStop`.
+    let different = deckhand_protocol::id::ConversationId::named("another-conversation").unwrap();
+    assert!(!crate::sessions::has_open_session_or_conversation(room.desk.model(), Some(sess0), Some(&different)), "a new conversation in the same session frees the key");
+    // Focusing keeps the session open; it cannot count as delivery.
     room.asks(TabFocus { tab: tab3 }).unwrap();
-    room.asks(JobStop { which: OrAll::This(OneJob { job: id("sweep") }) }).unwrap();
+    room.passes(LOOK);
+    assert_eq!(room.desk.model()[Jobs].runs.get(&r2).unwrap().handoff[1].status, HandoffStatus::Failed);
+
     drain_all_work(&mut room);
+    assert!(room.desk.model()[Jobs].jobs.get(&id("sweep")).unwrap().script_baselines.is_empty());
     assert!(room.desk.model()[Sessions].session(sess3).is_ok(), "user-touched provisional session must NEVER be closed on stop/timeout");
 }
 
@@ -492,6 +492,8 @@ fn commands_runs_report_mark_read_followup_open_and_retention() {
     assert!(room.desk.model()[Jobs].runs.get(&rq).unwrap().read, "notify: never must not start unread");
     assert_eq!(room.row("quiet-note").unread, Count::from(0));
 
+    let see = See { model: room.desk.model(), who: &Caller::UserHere {}, client: None };
+    assert!(!crate::activity::bell(&see).any(|notice| notice.job == Some(id("quiet-note"))));
     // 7. Retention: 100 runs / 30 days prunes old runs & their folders WITHOUT erasing current-month `spending`!
     let mut old_run_ids: Vec<RunId> = Vec::new();
     let base_ms = room.now().ms();
@@ -513,16 +515,239 @@ fn commands_runs_report_mark_read_followup_open_and_retention() {
     let oldest_sess = oldest_dir.inside("steps").unwrap().inside("step-1.session.jsonl").unwrap();
     files(&room.desk).put(oldest_sess.path().to_str().unwrap(), b"{}\n");
 
-    // End one more run to trigger retention pruning!
+    let owned = files(&room.desk).about(oldest_dir.path()).unwrap().id;
+    room.desk.does(|cx| cx.model[Jobs].runs.change(&old_run_ids[0]).unwrap().directory = Some(owned));
+    // An old failed report is still outstanding when retention runs.
     let r_trig = room.runs_now("rep").unwrap().run.unwrap();
     let c_trig = spawn_and_start(&mut room);
-    room.desk.does(|cx| charge(cx, &r_trig, Some(0.05)));
+    room.desk.does(|cx| {
+        charge(cx, &r_trig, Some(0.05));
+        cx.model[Jobs].runs.change(&old_run_ids[1]).unwrap().owes.insert(state::Owed::Report);
+        super::super::report::prune_retention(cx, &id("rep"));
+    });
     exit_child(&mut room, c_trig, Some(0));
 
     let kept_runs = room.asks(JobRuns { job: id("rep"), limit: Some(Positive::new(200).unwrap()) }).unwrap().runs;
     assert_eq!(kept_runs.len(), 100, "retention must keep newest 100 runs");
+    assert!(room.desk.model()[Jobs].runs.get(&old_run_ids[1]).is_none(), "a failed write cannot pin an expired run");
     assert!(room.desk.model()[Jobs].runs.get(&old_run_ids[0]).is_none(), "oldest run must be pruned");
     assert!(files(&room.desk).get(oldest_sess.path().to_str().unwrap()).is_none(), "pruned run's session file must be removed");
     // Spending for pruned run MUST STILL BE PRESERVED for current-month budget!
     assert_eq!(room.desk.model()[Jobs].spending.get(&old_run_ids[0]).and_then(|s| s.usd), Some(0.10), "100-run retention must NEVER erase current-month spending");
+}
+
+#[test]
+fn browser_receives_a_finished_project_and_multiline_report() {
+    let mut room = with_handoff_env();
+    let [project] = projects(&mut room.desk, ["/w/repo-a"]);
+    room.window = room.desk.window();
+    let mut browser = room.desk.browser();
+    room.desk.says(&browser, &ClientMessage::EventsSubscribe(EventsSubscribe { only: None, session: None, project: None, harness: None, since: None }));
+    room.job("remote", "manual", "");
+    room.passes(LOOK);
+    let run = room.runs_now("remote").unwrap().run.unwrap();
+    let child = spawn_and_start(&mut room);
+    room.desk.does(|cx| cx.model[Jobs].runs.change(&run).unwrap().opened.push(state::OpenedRecord { folder: Some(place("/w/repo-a")), project: Some(project), session: None, conversation: None }));
+    let output = format!("/w/repo-a\n{}\nend", "long content ".repeat(100));
+    let line = serde_json::json!({"type":"message_end","message":{"role":"assistant","content":output}}).to_string() + "\n";
+    send_stdout(&mut room, child, line.as_bytes());
+    exit_child(&mut room, child, Some(0));
+    assert!(room.desk.hears(&mut browser).iter().any(|m| matches!(m,CoreMessage::Event(e) if matches!(&e.what,Happened::JobFinished(f) if f.run.opened.as_ref().unwrap()[0].folder.is_none() && f.run.opened.as_ref().unwrap()[0].project==Some(project)))));
+    let report = room.asked(&mut browser, JobReport { job: id("remote"), run: Some(run) }).unwrap();
+    assert!(!report.truncated && report.text.as_str().contains("\nend") && !report.text.as_str().contains("/w/repo-a"));
+}
+
+#[test]
+fn unreadable_report_stays_unread_and_recent_note_is_retried() {
+    let mut room = with_handoff_env();
+    room.job("recent", "manual", "notify: attention\n");
+    room.passes(LOOK);
+    let rid = room.runs_now("recent").unwrap().run.unwrap();
+    let child = spawn_and_start(&mut room);
+    files(&room.desk).mode(super::desk::NOTES, 0o500);
+    exit_child(&mut room, child, Some(0));
+    assert!(!room.says("recent").unwrap().contains("## Recent runs"));
+    files(&room.desk).mode(super::desk::NOTES, 0o700);
+    room.passes(Duration::from_secs(35));
+    assert!(room.says("recent").unwrap().contains("## Recent runs"));
+    let see = See { model: room.desk.model(), who: &Caller::UserHere {}, client: None };
+    assert_eq!(crate::activity::bell(&see).filter(|n| n.job == Some(id("recent"))).count(), 1);
+    files(&room.desk).delete(state::report_path(room.desk.model(), &id("recent"), &rid).path());
+    assert!(room.asks(JobOpen { job: id("recent"), what: JobPart::Report }).is_err());
+    assert!(!room.desk.model()[Jobs].runs.get(&rid).unwrap().read);
+}
+
+#[test]
+fn documented_items_are_validated_and_rendered_as_files() {
+    let mut room = with_handoff_env();
+    room.has("items","---\nid: items\nenabled: true\nschedule: manual\nfolder: /w/site\nscript_env: [GH_TOKEN]\n---\n## Script: found\n```sh\nscan\n```\n## Handoff\n{key} {prev} {script_output} {found} {item_file}\n");
+    room.passes(LOOK);
+    let rid = room.runs_now("items").unwrap().run.unwrap();
+    let child = spawn_and_start(&mut room);
+    files(&room.desk).put("/w/data", format!("body {SECRET}"));
+    files(&room.desk).folder("/home/ada/chats");
+    let payload = serde_json::json!({"items":[
+        {"key":"missing"}, {"key":".bad","folder":"/w/repo-b"},
+        {"key":"bad","folder":"/w/repo-c","clone_url":"file:///other"},
+        {"key":"chats","folder":"/home/ada/chats"},
+        {"key":"valid","folder":"/w/repo-a","file":"/w/data"}
+    ]})
+    .to_string();
+    send_stdout(&mut room, child, payload.as_bytes());
+    exit_child(&mut room, child, Some(0));
+    let run = room.desk.model()[Jobs].runs.get(&rid).unwrap();
+    assert_eq!(run.handoff.len(), 5);
+    assert!(run.handoff[..4].iter().all(|it| it.status == HandoffStatus::Failed && it.session.is_none()));
+    assert!(run.handoff[3].reason.as_ref().unwrap().as_str().contains("Chats"));
+    let valid = &run.handoff[4];
+    assert!(valid.session.is_some());
+    let prompt = valid.prompt_text.as_ref().unwrap();
+    assert!(prompt.contains("handoff/valid.md") && !prompt.contains("body") && !prompt.contains('{'));
+    assert_eq!(prompt.matches("found.out").count(), 3);
+    let body = String::from_utf8(files(&room.desk).get(valid.item_file.as_ref().unwrap().path()).unwrap()).unwrap();
+    assert!(body.contains("body") && !body.contains(SECRET));
+}
+
+#[test]
+fn clone_failure_leaves_session_budget_and_stop_cancels_git() {
+    for cause in ["git", "collision", "stop"] {
+        let mut room = with_handoff_env();
+        room.has("budget", "---\nid: budget\nenabled: true\nschedule: manual\nfolder: /w/site\nmax_sessions: 1\n---\n## Script\n```sh\nscan\n```\n## Handoff\nFix {key}\n");
+        room.passes(LOOK);
+        let rid = room.runs_now("budget").unwrap().run.unwrap();
+        let child = spawn_and_start(&mut room);
+        send_stdout(&mut room, child, br#"[{"key":"bad","folder":"/w/missing","clone_url":"https://example.com/a"},{"key":"good","folder":"/w/repo-a"},{"key":"extra","folder":"/w/repo-b"}]"#);
+        room.desk.holder(|h| vec![h.ends(child, Some(0))]);
+        room.passes(Duration::ZERO);
+        let tmp = room.desk.model()[Jobs].runs.get(&rid).unwrap().handoff[0].clone_tmp.clone().unwrap();
+        if cause == "stop" {
+            room.asks(JobStop { which: OrAll::This(OneJob { job: id("budget") }) }).unwrap();
+            assert!(!room.desk.there.0.borrow().cancelled.is_empty());
+            assert!(room.desk.model()[Jobs].runs.get(&rid).unwrap().handoff[0].clone_tmp.is_none());
+        } else {
+            if cause == "collision" {
+                files(&room.desk).put(tmp.path().join("unrelated"), b"mine");
+            } else {
+                room.desk.there.0.borrow().answers.to::<deckhand_files::program::Ran>(&format!("/w: git clone -- https://example.com/a {}", tmp.path().display()), || {
+                    Ok(deckhand_files::program::Ran { end: deckhand_files::program::End::Code(1), said: vec![], cut: false })
+                });
+            }
+            drain_all_work(&mut room);
+            let run = room.desk.model()[Jobs].runs.get(&rid).unwrap();
+            assert!(room.desk.there.0.borrow().answers.all_given());
+            assert_eq!(files(&room.desk).get(tmp.path().join("unrelated")).is_some(), cause == "collision");
+            assert_eq!(run.clone_failures, 1);
+            assert!(run.handoff[1].session.is_some());
+            assert_eq!(run.handoff[2].status, HandoffStatus::OverLimit);
+        }
+    }
+}
+
+#[test]
+fn retention_never_removes_replacements_and_retries_owned_directories() {
+    let mut room = with_handoff_env();
+    room.job("expire", "manual", "");
+    room.passes(LOOK);
+    let mut dirs = vec![];
+    for _ in 0..3 {
+        let rid = room.runs_now("expire").unwrap().run.unwrap();
+        let child = spawn_and_start(&mut room);
+        exit_child(&mut room, child, Some(0));
+        let dir = state::run_dir(room.desk.model(), &id("expire"), &rid);
+        dirs.push(dir.path().to_owned());
+    }
+    let disk = files(&room.desk);
+    disk.put(dirs[2].join("steps/session.session.jsonl"), b"conversation");
+    disk.put("/w/unrelated/mine", b"untouched");
+    disk.delete(&dirs[0]);
+    disk.link(&dirs[0], "/w/unrelated");
+    disk.delete(&dirs[1]);
+    disk.put(dirs[1].join("mine"), b"untouched");
+    disk.mode(&dirs[2], 0o000);
+    room.desk.there.0.borrow_mut().wall += 31 * 86400000;
+    room.desk.does(|cx| super::super::report::prune_retention(cx, &id("expire")));
+    room.passes(Duration::ZERO);
+    assert!(disk.get("/w/unrelated/mine").is_some());
+    assert!(disk.get(dirs[1].join("mine")).is_some());
+    assert!(disk.about(&dirs[2]).is_some());
+    disk.mode(&dirs[2], 0o700);
+    room.passes(Duration::from_secs(35));
+    assert!(disk.about(&dirs[2]).is_none());
+    assert!(disk.get(dirs[2].join("steps/session.session.jsonl")).is_none());
+}
+
+#[test]
+fn pause_during_item_writes_prevents_session_open() {
+    let mut room = with_handoff_env();
+    room.has("hold", "---\nid: hold\nenabled: true\nschedule: manual\nfolder: /w/site\n---\n## Script\n```sh\nscan\n```\n## Handoff\nFix {key}\n");
+    room.passes(LOOK);
+    let run = room.runs_now("hold").unwrap().run.unwrap();
+    let child = spawn_and_start(&mut room);
+    send_stdout(&mut room, child, br#"[{"key":"a","folder":"/w/repo-a"}]"#);
+    room.desk.holder(|h| vec![h.ends(child, Some(0))]);
+    room.desk.works("WriteStepOutput");
+    room.desk.later(Duration::ZERO);
+    room.desk.works("ReadStepOutput");
+    assert!(room.desk.is_at_work("WriteItemFiles"));
+    room.asks(JobPause { which: OrAll::This(OneJob { job: id("hold") }) }).unwrap();
+    drain_all_work(&mut room);
+    let ended = room.desk.model()[Jobs].runs.get(&run).unwrap();
+    assert!(ended.opened.is_empty());
+    assert_eq!(ended.phase.status(), Some(RunStatus::StoppedByPause));
+    assert!(ended.read);
+    let see = See { model: room.desk.model(), who: &Caller::UserHere {}, client: None };
+    assert!(crate::activity::bell(&see).any(|notice| notice.job == Some(id("hold"))));
+    assert!(room.desk.model()[Jobs].jobs.get(&id("hold")).unwrap().handoff_open.is_empty());
+}
+
+#[test]
+fn quiet_and_unchanged_ring_without_unread_and_long_reports_say_they_are_cut() {
+    let mut room = with_handoff_env();
+    room.has("count", "---\nid: count\nenabled: true\nschedule: manual\nfolder: /w/site\n---\n## Script\n```sh\nscan\n```\n");
+    room.passes(LOOK);
+    let mut browser = room.desk.browser();
+    let large = "output line\n".repeat(22000);
+    for (out, status) in [("", RunStatus::Quiet), (&*large, RunStatus::Ok), (&*large, RunStatus::Unchanged)] {
+        let rid = room.runs_now("count").unwrap().run.unwrap();
+        let child = spawn_and_start(&mut room);
+        send_stdout(&mut room, child, out.as_bytes());
+        exit_child(&mut room, child, Some(0));
+        let run = room.desk.model()[Jobs].runs.get(&rid).unwrap();
+        assert_eq!(run.phase.status(), Some(status));
+        assert_eq!(run.read, status != RunStatus::Ok);
+        assert!(run.report_text.as_ref().unwrap().len() <= super::super::report::REPORT_INLINE_BYTES_MAX);
+        let see = See { model: room.desk.model(), who: &Caller::UserHere {}, client: None };
+        let Phase::Ended(end) = &run.phase else { panic!("expected ended run") };
+        assert!(crate::activity::bell(&see).any(|notice| notice.job == Some(id("count")) && notice.at == end.at));
+        if status == RunStatus::Ok {
+            let report = room.asked(&mut browser, JobReport { job: id("count"), run: Some(rid) }).unwrap();
+            assert!(report.truncated && report.text.as_str().len() > 250_000);
+        }
+        room.passes(LOOK);
+    }
+}
+
+#[test]
+fn clone_program_is_noninteractive_and_only_uses_approved_transports() {
+    let mut room = with_handoff_env();
+    room.desk.does(|cx| {
+        let run = super::super::handoff::build_clone_run(cx, &place("/w"), "git@example.com:repo", &place("/w/.dh-clone-example")).unwrap();
+        run.by(|program| {
+            for (name, value) in [
+                ("GIT_TERMINAL_PROMPT", "0"),
+                ("GIT_ASKPASS", "/usr/bin/false"),
+                ("SSH_ASKPASS", "/usr/bin/false"),
+                ("SSH_ASKPASS_REQUIRE", "force"),
+                ("GIT_ALLOW_PROTOCOL", "https:ssh"),
+                ("GIT_CONFIG_COUNT", "0"),
+                ("GIT_CONFIG_PARAMETERS", ""),
+            ] {
+                assert_eq!(program.env.get(name).map(String::as_str), Some(value), "{name}");
+            }
+            assert_eq!(program.args, ["clone", "--", "git@example.com:repo", "/w/.dh-clone-example"]);
+            assert_eq!(program.within, Duration::from_secs(600));
+            Ok(())
+        })
+        .unwrap();
+    });
 }

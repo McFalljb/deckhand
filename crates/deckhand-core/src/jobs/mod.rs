@@ -134,7 +134,7 @@ fn hash_of_bytes(bytes: &[u8]) -> Sha256 {
 }
 
 /// What a job's scripts get of Deckhand's environment (`script_env`). A value is hidden whole, and each line of it alone.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Secrets(BTreeSet<String>);
 /// A shorter one is in every other word.
 const SECRET_BYTES_MIN: usize = 4;
@@ -146,10 +146,53 @@ impl Secrets {
         let parts = values.into_iter().flat_map(lines).flat_map(|line| [line.trim().to_owned(), line]);
         Self(parts.filter(|part| part.len() >= SECRET_BYTES_MIN && !part.trim().is_empty()).collect())
     }
+    fn with_escapes(mut self) -> Self {
+        // Also protect a partial JSONL record or JSON script output before it can be parsed.
+        let escaped: Vec<_> = self
+            .0
+            .iter()
+            .map(|part| {
+                let json = serde_json::to_string(part).expect("string");
+                json[1..json.len() - 1].to_owned()
+            })
+            .collect();
+        self.0.extend(escaped);
+        self
+    }
     /// The whole text without them, and without what else looks like a secret. Cut it afterwards, never before.
     pub fn hide(&self, text: &str) -> String {
         let text = as_seen(text);
         secrets::hidden_with_parts(&text, self.0.iter().flat_map(|secret| places(&text, secret)))
+    }
+    /// Leave an incomplete UTF-8 character or possible secret prefix with the holder for replay.
+    fn checkpoint(&self, bytes: &[u8]) -> (String, usize) {
+        let valid = match std::str::from_utf8(bytes) {
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            _ => bytes.len(),
+        };
+        let text = String::from_utf8_lossy(&bytes[..valid]);
+        let suffix = self.0.iter().filter_map(|value| value.char_indices().rev().map(|(n, _)| n).find(|&n| text.ends_with(&value[..n]))).max().unwrap_or(0);
+        // Redact complete values first, including one that overlaps a possible suffix.
+        let clean = self.hide(&text);
+        let safe = if suffix > 0 && clean.ends_with(&text[text.len() - suffix..]) { &clean[..clean.len() - suffix] } else { &clean };
+        (safe.to_owned(), bytes.len() - valid + suffix)
+    }
+    fn clean_json(&self, value: &mut serde_json::Value) {
+        use serde_json::Value;
+        match value {
+            Value::String(s) => *s = self.hide(s),
+            Value::Object(map) => {
+                *map = std::mem::take(map)
+                    .into_iter()
+                    .map(|(key, mut v)| {
+                        self.clean_json(&mut v);
+                        (self.hide(&key), v)
+                    })
+                    .collect()
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| self.clean_json(v)),
+            _ => {}
+        }
     }
     pub fn line(&self, text: &str) -> Line {
         Line::cleaned(&self.hide(text))

@@ -242,7 +242,20 @@ pub(super) fn is_shown(cx: &mut Cx<'_>, agent: AgentId, by: By, upto: Count) -> 
         cx.model[Activity].news_of(agent).filter(|piece| piece.is != Is::Shown).filter_map(|piece| if let NewsItem::Item(it) = &piece.news.news { Some(it.item.rev) } else { None }).collect();
     was_held.sort_unstable();
     was_held.dedup();
+    let mail: BTreeSet<_> = cx.model[Activity]
+        .news_of(agent)
+        .filter(|piece| piece.is != Is::Shown)
+        .filter_map(|piece| match &piece.news.news {
+            NewsItem::Mail(m) => Some(m.mail),
+            _ => None,
+        })
+        .collect();
     changes(cx, agent, |queue, its| queue.seen(its, &by, upto)).unwrap_or(Err(NeverGiven))?;
+    for id in mail {
+        if !is_held(cx.model, agent, |news| matches!(news,NewsItem::Mail(m) if m.mail==id)) {
+            cx.tell(Tells::MailShown(agent, id));
+        }
+    }
     let shown = was_held.into_iter().filter(|rev| !is_held(cx.model, agent, |news| matches!(news, NewsItem::Item(it) if it.item.rev == *rev))).collect();
     // (nobody looks whether it is done now: the turn that begins with that can be said to begin only after this)
     cx.tell(Tells::Shown(agent, shown));

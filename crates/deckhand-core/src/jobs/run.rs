@@ -25,8 +25,11 @@ use super::{
 };
 use crate::{
     engine::{
-        Cx, Outcome, Step as EngineStep, Unasked,
-        io::{Effect, Outside, Pool, Work, files::Over},
+        Cx, GivenUp, Outcome, Step as EngineStep, Unasked,
+        io::{
+            Effect, Outside, Pool, Work,
+            files::{self, Id, Kind, Last, New, NewFolder, Over},
+        },
         on, tokens,
     },
     launch::{self, MayRun, Owner},
@@ -41,7 +44,7 @@ pub fn next_deadline(model: &Model, now: Moment) -> Option<Moment> {
     let mut earliest: Option<Moment> = None;
     let mut consider = |m: Moment| earliest = Some(earliest.map_or(m, |cur| cur.min(m)));
 
-    for (id, run) in model[Jobs].runs.iter() {
+    for (_, run) in model[Jobs].runs.iter() {
         if !run.runs() {
             continue;
         }
@@ -53,18 +56,16 @@ pub fn next_deadline(model: &Model, now: Moment) -> Option<Moment> {
             // Already stopping — do not keep returning an expired deadline while waiting for exit.
             continue;
         }
-        if let Some(live) = model[Jobs].live_steps.get(id) {
-            if let Some(d) = live.deadline_mono {
+        if let Some(active) = &run.active {
+            if let Some(d) = active.deadline {
                 consider(d);
             }
-            if let Some(rules) = state::rules(model)
-                && let Some((_, s)) = seen(model, &run.job)
-                && let Some(step) = s.note.steps.get(run.step)
-                && matches!(step.kind, StepKind::Prompt | StepKind::FollowUp)
-            {
-                let stall_at = live.last_activity_mono.after(agent::stall_timeout(&rules.limits));
+            if run.steps.last().is_some_and(|s| matches!(s.kind, StepKind::Prompt | StepKind::FollowUp)) {
+                let stall_at = active.activity.after(agent::stall_timeout(&active.limits));
                 consider(stall_at);
             }
+        } else if run.child.is_some() {
+            consider(now);
         }
     }
     if let Some(h) = handoff::next_deadline(model) {
@@ -83,7 +84,7 @@ pub fn tick(cx: &mut Cx<'_>) {
     if holder_up {
         let ready: Vec<RunId> = cx.model[Jobs].runs.iter().filter(|(_, run)| run.runs() && (run.owes.contains(&Owed::Start) || run.owes.contains(&Owed::NextStep))).map(|(id, _)| id.clone()).collect();
         for run_id in ready {
-            begin_current_step(cx, &run_id);
+            prepare(cx, &run_id);
         }
     }
 
@@ -94,34 +95,93 @@ pub fn tick(cx: &mut Cx<'_>) {
         .filter_map(|(id, run)| Some((id.clone(), run.child?, run.step)))
         .filter(|(id, _, _)| cx.model[Jobs].runs.get(id).is_some_and(|r| r.runs() && r.stop.is_none()))
         .collect();
-    let limits = state::rules(cx.model).unwrap_or_default().limits;
     for (run_id, child, step_idx) in active_children {
-        let Some(run) = cx.model[Jobs].runs.get(&run_id).cloned() else { continue };
-        let Some(live) = cx.model[Jobs].live_steps.get(&run_id).cloned() else { continue };
-        let Some((_, note_seen)) = seen(cx.model, &run.job) else { continue };
-        let Some(step) = note_seen.note.steps.get(step_idx) else { continue };
-
-        match step.kind {
-            StepKind::Script => {
-                let elapsed = now.since(live.started_mono);
-                if elapsed >= script::timeout(&note_seen.note) {
-                    stop_child_with(cx, &run_id, child, RunStatus::Timeout, "script exceeded its time limit");
-                }
+        let run = cx.model[Jobs].runs.get(&run_id).unwrap();
+        let Some(active) = &run.active else {
+            stop_child_with(cx, &run_id, child, RunStatus::Unknown, "The launched step has no saved limits");
+            continue;
+        };
+        if run.steps[step_idx].kind == StepKind::Script {
+            if active.deadline.is_some_and(|at| at <= now) {
+                stop_child_with(cx, &run_id, child, RunStatus::Timeout, "script exceeded its time limit");
             }
-            StepKind::Prompt | StepKind::FollowUp => {
-                let step_elapsed = now.since(live.started_mono);
-                let silent_elapsed = now.since(live.last_activity_mono);
-                // Stall ALWAYS beats timeout when both are due at the same instant!
-                if let Some((status, why)) = agent::check_pi_watchdogs(&note_seen.note, &limits, run.pi_ms, step_elapsed, silent_elapsed) {
-                    stop_child_with(cx, &run_id, child, status, why);
-                }
-            }
-            StepKind::Handoff => {}
+        } else if let Some((status, why)) = agent::check_pi_watchdogs(&active.limits, run.pi_ms, now.since(active.started), now.since(active.activity)) {
+            stop_child_with(cx, &run_id, child, status, why);
         }
     }
 
     // 3. Tick active handoffs (delivery readiness & 120s timeout).
     handoff::tick(cx);
+}
+
+/// Every file continuation has a durable owner. Refusal and a rolled-back continuation both end it.
+pub(super) fn worker_failed(cx: &mut Cx<'_>, id: &RunId, why: &Refusal) {
+    if let Some(run) = cx.model[Jobs].runs.get(id).filter(|r| r.runs() && r.child.is_none()) {
+        if run.owes.contains(&Owed::Handoff) {
+            handoff::cleanup_provisional(cx, id);
+        }
+        admit::ends(cx, id, RunStatus::Failed, why.message());
+    }
+}
+
+fn prepare(cx: &mut Cx<'_>, id: &RunId) {
+    let run = cx.model[Jobs].runs.get(id).unwrap();
+    let follow = seen(cx.model, &run.job).and_then(|(_, s)| s.note.steps.get(run.step)).is_some_and(|s| s.kind == StepKind::FollowUp);
+    if run.directory.is_some() && !follow {
+        return begin_current_step(cx, id);
+    }
+    let work = PrepareStep { dir: state::run_dir(cx.model, &run.job, id), directory: run.directory, conversation: follow.then(|| agent::preceding_prompt_conversation(&run.steps)).flatten() };
+    cx.model[Jobs].runs.change(id).unwrap().owes = [Owed::Files].into();
+    if let Err(why) = cx.begin(on::work(work), PreparedStep(id.clone())) {
+        worker_failed(cx, id, &why);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct PrepareStep {
+    dir: Place,
+    directory: Option<Id>,
+    conversation: Option<Place>,
+}
+impl Work for PrepareStep {
+    type Made = Id;
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Writes;
+    const AT_MOST: Duration = Duration::from_secs(30);
+    fn work(self, outside: &mut dyn Outside) -> Result<Id, Refusal> {
+        let f = outside.files();
+        if let Some(id) = self.directory {
+            let saved = self.conversation.as_ref().ok_or_else(|| Refusal::new(ErrorCode::NotFound, "No saved conversation for Follow-up"))?;
+            let found = f.at(saved, Last::Itself)?;
+            if found.real != *saved || !found.is.is_some_and(|t| t.kind == Kind::File && t.size > 0) {
+                return Err(Refusal::new(ErrorCode::NotFound, "Pi did not save its conversation for Follow-up"));
+            }
+            return Ok(id);
+        }
+        files::folders_above(f, &self.dir).1.map_err(|why| files::not_made("run", &why))?;
+        let folder = New::Folder(NewFolder { mode: 0o700, files: vec![] });
+        let made = f.make(&self.dir, &folder).map_err(|why| files::not_made("run", &why))?;
+        f.make(&self.dir.inside("steps").unwrap(), &folder).map_err(|why| files::not_made("steps", &why))?;
+        Ok(made.is.id)
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+struct PreparedStep(RunId);
+impl Unasked for PreparedStep {}
+impl EngineStep for PreparedStep {
+    type Came = Id;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Id, Refusal>) -> Outcome<Done> {
+        if let Some(run) = cx.model[Jobs].runs.change(&self.0).filter(|r| r.runs()) {
+            run.directory = Some(came?);
+            run.owes.clear();
+            begin_current_step(cx, &self.0);
+        }
+        Ok(Done {}.into())
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        worker_failed(cx, &self.0, said);
+    }
 }
 
 /// Starts `run.step` for `run_id`, allocating a fresh job agent token for full jobs and revoking any prior token.
@@ -160,24 +220,16 @@ pub fn begin_current_step(cx: &mut Cx<'_>, run_id: &RunId) {
 
     // Handoff step: does not launch a child process directly; reads previous step's JSON output.
     if step.kind == StepKind::Handoff {
-        let prev = run.steps.last().cloned();
-        let prev_kind = prev.as_ref().map_or(StepKind::Script, |s| s.kind);
-        // Never fall back to prose answer for handoff JSON: use explicit step output only!
-        let prev_output = prev.as_ref().and_then(|s| s.output_text.clone());
-        let prev_file = prev.as_ref().and_then(|s| s.output_file.clone());
-        if let Some(raw) = prev_output {
-            handoff::begin(cx, run_id, note, &step, prev_kind, Some(&raw));
-        } else if let Some(file) = prev_file {
-            // Read the step output file from disk before parsing handoff JSON.
-            // Keep `Owed::Handoff` set so `Jobs::check` sees active work while reading (`finish_if_done` skips empty `handoff`).
-            let _ = cx.begin(on::work(ReadStepOutput { file }), ReadHandoffInput { run: run_id.clone(), prev_kind });
-            if let Some(r) = cx.model[Jobs].runs.change(run_id) {
-                r.owes.remove(&Owed::Start);
-                r.owes.remove(&Owed::NextStep);
-                r.owes.insert(Owed::Handoff);
-            }
-        } else {
-            handoff::begin(cx, run_id, note, &step, prev_kind, None);
+        let Some(prev) = run.steps.last() else {
+            return admit::ends(cx, run_id, RunStatus::Failed, "Missing handoff input");
+        };
+        let file = if prev.kind == StepKind::Script { prev.output_file.clone() } else { state::run_dir(cx.model, &run.job, run_id).inside("handoff.json") };
+        let Some(file) = file else {
+            return admit::ends(cx, run_id, RunStatus::Failed, "Missing handoff input");
+        };
+        cx.model[Jobs].runs.change(run_id).unwrap().owes = [Owed::Handoff].into();
+        if let Err(why) = cx.begin(on::work(ReadStepOutput { file }), ReadHandoffInput { run: run_id.clone(), prev_kind: prev.kind }) {
+            worker_failed(cx, run_id, &why);
         }
         return;
     }
@@ -251,16 +303,35 @@ pub fn begin_current_step(cx: &mut Cx<'_>, run_id: &RunId) {
 
     let now = cx.now();
     let step_label = if step.name.is_empty() { format!("Step {}", run.step + 1) } else { step.name.clone() };
-    let prev_live = cx.model[Jobs].live_steps.get(run_id).cloned();
-    let (prev_cost, prev_unknown) = prev_live.as_ref().map_or((0., false), |l| (l.cost_usd, l.cost_unknown));
-    let mut live = LiveStep::for_step(run.step, Some(child), now.mono, deadline_mono, prev_cost, prev_unknown);
-    live.confirmed_offset = 0;
+    let spent = cx.model[Jobs].spending.get(run_id);
+    let live = LiveStep { cost_usd: spent.and_then(|s| s.usd).unwrap_or_default(), cost_unknown: spent.is_some_and(|s| s.usd.is_none()), secrets: secrets_of(cx.model, note), ..Default::default() };
+    let mut limits = rules.limits;
+    limits.run_seconds = agent::effective_run_seconds(note, &limits);
+    limits.run_turns = agent::effective_run_turns(note, &limits);
+    limits.run_usd = agent::effective_run_usd(note, &limits);
 
     cx.lasts();
     if let Some(r) = cx.model[Jobs].runs.change(run_id) {
         r.owes.remove(&Owed::Start);
         r.owes.remove(&Owed::NextStep);
         r.child = Some(child);
+        r.active = Some(state::Active {
+            limits,
+            script_env: note.script_env.clone(),
+            runs_unchanged: note.runs_unchanged,
+            plain: note.is_plain,
+            next: note.steps.get(run.step + 1).map(|s| s.kind),
+            started: now.mono,
+            activity: now.mono,
+            deadline: deadline_mono,
+            offset: 0,
+            pending: String::new(),
+            errors: String::new(),
+            error_offset: 0,
+        });
+        if step.kind != StepKind::Script {
+            r.answer = None;
+        }
         r.agent = step_agent;
         r.step_started_at = Some(now.wall);
         r.same_call = None;
@@ -308,7 +379,7 @@ pub fn stop_run(cx: &mut Cx<'_>, run_id: &RunId, status: RunStatus) {
 }
 
 fn stop_child_with(cx: &mut Cx<'_>, run_id: &RunId, child: ChildKey, status: RunStatus, why: &str) {
-    let secrets = cx.model[Jobs].runs.get(run_id).and_then(|r| seen(cx.model, &r.job)).map_or_else(Secrets::default, |(_, s)| secrets_of(cx.model, &s.note));
+    let secrets = step_secrets(cx.model, run_id);
     if let Some(r) = cx.model[Jobs].runs.change(run_id) {
         r.stop.get_or_insert(status);
         if !why.is_empty() && r.headline.is_none() {
@@ -331,11 +402,21 @@ pub fn reconcile_startup(cx: &mut Cx<'_>) {
             match launch::may_run(cx.model, child) {
                 MayRun::Yes => {
                     // Holder may still have it running: keep live_steps ready for `launch::News::Over`/`Failed`!
-                    let now = cx.now().mono;
                     let spent = cx.model[Jobs].spending.get(&id);
                     let prev_cost = spent.and_then(|s| s.usd).unwrap_or(0.);
                     let prev_unknown = spent.is_some_and(|s| s.usd.is_none());
-                    cx.model[Jobs].live_steps.insert(id.clone(), LiveStep::for_step(run.step, Some(child), now, None, prev_cost, prev_unknown));
+                    let mut live = LiveStep { cost_usd: prev_cost, cost_unknown: prev_unknown, ..Default::default() };
+                    if let Some(active) = run.active {
+                        live.stdout_bytes = active.offset;
+                        live.stderr_bytes = active.error_offset;
+                        live.stderr = active.errors.into_bytes();
+                        if run.steps.last().is_some_and(|s| s.kind == StepKind::Script) {
+                            live.stdout = active.pending.into_bytes();
+                        } else {
+                            live.jsonl_buf = active.pending.into_bytes();
+                        }
+                    }
+                    cx.model[Jobs].live_steps.insert(id.clone(), live);
                 }
                 MayRun::No | MayRun::NobodyKnows => {
                     revoke_step_agent(cx, &id);
@@ -354,34 +435,98 @@ pub fn reconcile_startup(cx: &mut Cx<'_>) {
     }
 }
 
-/// Handles `terminal::News` for `Kind::Stdio` children owned by active job runs.
+fn step_secrets(model: &Model, id: &RunId) -> Secrets {
+    let mut secrets = model[Jobs].live_steps.get(id).map(|l| l.secrets.clone()).unwrap_or_default();
+    if let Some(active) = model[Jobs].runs.get(id).and_then(|r| r.active.as_ref()) {
+        secrets.0.extend(Secrets::new(active.script_env.iter().filter_map(|name| launch::users_have(model, name))).0);
+    }
+    secrets.with_escapes()
+}
+
+/// Only acknowledge the prefix represented by the same store transaction as the parsed events.
 pub fn heard_terminal(cx: &mut Cx<'_>, news: &terminal::News) {
-    match news {
-        terminal::News::StdioOutput { child, offset, bytes } => {
-            let Some(run_id) = find_run_by_child(cx.model, *child) else { return };
-            let end_offset = offset.saturating_add(bytes.len() as u64);
-            terminal::confirm_stdio(cx, *child, end_offset);
-            on_stdio_output(cx, &run_id, *child, end_offset, bytes);
-        }
-        terminal::News::StdioErrors { child, offset, bytes } => {
-            let Some(run_id) = find_run_by_child(cx.model, *child) else { return };
-            let end_offset = offset.saturating_add(bytes.len() as u64);
-            on_stdio_errors(cx, &run_id, *child, end_offset, bytes);
-        }
+    let (child, offset, bytes, errors) = match news {
         terminal::News::StdioRecord { child, record } => {
-            let Some(run_id) = find_run_by_child(cx.model, *child) else { return };
-            let reported_bytes = match &record.process {
-                deckhand_holder_wire::record::Process::Ended { out_end, .. } => (*out_end).max(record.told),
-                _ => record.told,
-            };
-            if let Some(live) = cx.model[Jobs].live_steps.change(&run_id) {
-                live.stdout_bytes = live.stdout_bytes.max(reported_bytes);
-                if script::stream_exceeded(live.stdout_bytes, live.stdout_overflow) {
-                    live.stdout_overflow = true;
-                }
+            let Some(id) = find_run_by_child(cx.model, *child) else { return };
+            let confirmed = cx.model[Jobs].runs.get(&id).and_then(|r| r.active.as_ref()).map_or(0, |a| a.offset);
+            terminal::confirm_stdio(cx, *child, confirmed.max(record.output_base));
+            if record.output_base > confirmed {
+                stop_child_with(cx, &id, *child, RunStatus::Failed, "The holder lost unconfirmed output");
+            } else if let deckhand_holder_wire::record::Process::Ended { out_end, .. } = record.process
+                && out_end > script::STREAM_BYTES_MAX
+            {
+                cx.model[Jobs].live_steps.change(&id).unwrap().stdout_overflow = true;
+                stop_child_with(cx, &id, *child, RunStatus::Failed, "output exceeded the 8 MiB per-stream limit");
             }
+            return;
         }
-        _ => {}
+        terminal::News::StdioOutput { child, offset, bytes } => (*child, *offset, bytes, false),
+        terminal::News::StdioErrors { child, offset, bytes } => (*child, *offset, bytes, true),
+        _ => return,
+    };
+    let Some(id) = find_run_by_child(cx.model, child) else { return };
+    let secrets = step_secrets(cx.model, &id);
+    let now = cx.now().mono;
+    let jobs = &mut cx.model[Jobs];
+    let Some(run) = jobs.runs.change(&id) else { return };
+    let Some(active) = run.active.as_mut() else {
+        if !errors {
+            terminal::confirm_stdio(cx, child, offset + bytes.len() as u64);
+        }
+        return;
+    };
+    let Some(live) = jobs.live_steps.change(&id) else { return };
+    let end = offset + bytes.len() as u64;
+    let at = if errors { live.stderr_bytes } else { live.stdout_bytes };
+    if end <= at {
+        return;
+    }
+    let fresh = &bytes[at.saturating_sub(offset) as usize..];
+    active.activity = now;
+    let mut lines = Vec::new();
+    let over = end > script::STREAM_BYTES_MAX || (!errors && live.stdout_overflow);
+    if errors {
+        live.stderr_bytes = end;
+        live.stderr_overflow = over;
+        active.error_offset = end;
+        if !over {
+            live.stderr.extend_from_slice(fresh);
+            let (text, held) = secrets.checkpoint(&live.stderr);
+            active.error_offset -= held as u64;
+            agent::set_live_output(run, &secrets, &text);
+            let start = text.floor_char_boundary(text.len().saturating_sub(16 * 1024));
+            run.active.as_mut().unwrap().errors = text[start..].into();
+        }
+    } else {
+        live.stdout_bytes = end;
+        live.stdout_overflow = over;
+        let script = run.steps.last().unwrap().kind == StepKind::Script;
+        let held = if over {
+            0
+        } else {
+            let pending = if script { &mut live.stdout } else { &mut live.jsonl_buf };
+            pending.extend_from_slice(fresh);
+            if !script && let Some(pos) = pending.iter().rposition(|b| *b == b'\n') {
+                lines = String::from_utf8_lossy(&pending[..=pos]).lines().filter_map(agent::parse_pi_line).collect();
+                pending.drain(..=pos);
+            }
+            let (text, held) = secrets.checkpoint(pending);
+            active.pending = text;
+            held
+        };
+        active.offset = end - held as u64;
+        let confirm = active.offset;
+        if script && !over {
+            let text = active.pending.clone();
+            agent::set_live_output(run, &secrets, &text);
+        }
+        terminal::confirm_stdio(cx, child, confirm);
+    }
+    if over && cx.model[Jobs].runs.get(&id).unwrap().stop.is_none() {
+        stop_child_with(cx, &id, child, RunStatus::Failed, "output exceeded the 8 MiB per-stream limit");
+    }
+    for ev in lines {
+        handle_pi_event(cx, &id, child, &secrets, ev);
     }
 }
 
@@ -389,94 +534,12 @@ fn find_run_by_child(model: &Model, child: ChildKey) -> Option<RunId> {
     model[Jobs].runs.iter().find(|(_, r)| r.runs() && r.child == Some(child)).map(|(id, _)| id.clone())
 }
 
-fn on_stdio_output(cx: &mut Cx<'_>, run_id: &RunId, child: ChildKey, end_offset: u64, bytes: &[u8]) {
-    let Some(run) = cx.model[Jobs].runs.get(run_id).cloned() else { return };
-    let Some((_, note_seen)) = seen(cx.model, &run.job).map(|(p, s)| (p.clone(), s.clone())) else { return };
-    let Some(step) = note_seen.note.steps.get(run.step).cloned() else { return };
-    let secrets = secrets_of(cx.model, &note_seen.note);
-    let now_mono = cx.now().mono;
-
-    let mut overflowed = false;
-    let mut lines_to_parse: Vec<String> = Vec::new();
-    let mut script_tail: Option<String> = None;
-
-    if let Some(live) = cx.model[Jobs].live_steps.change(run_id) {
-        live.last_activity_mono = now_mono;
-        live.confirmed_offset = live.confirmed_offset.max(end_offset);
-        live.stdout_bytes = live.stdout_bytes.saturating_add(bytes.len() as u64);
-        if script::stream_exceeded(live.stdout_bytes, live.stdout_overflow) {
-            live.stdout_overflow = true;
-            overflowed = true;
-        } else if step.kind == StepKind::Script {
-            live.stdout.extend_from_slice(bytes);
-            let start = live.stdout.len().saturating_sub(state::LIVE_OUTPUT_BYTES_MAX + 4096);
-            script_tail = Some(String::from_utf8_lossy(&live.stdout[start..]).into_owned());
-        } else {
-            live.jsonl_buf.extend_from_slice(bytes);
-            while let Some(pos) = live.jsonl_buf.iter().position(|b| *b == b'\n') {
-                let line_bytes: Vec<u8> = live.jsonl_buf.drain(..=pos).collect();
-                lines_to_parse.push(String::from_utf8_lossy(&line_bytes).into_owned());
-            }
-        }
-    }
-
-    if overflowed {
-        stop_child_with(cx, run_id, child, RunStatus::Failed, "output exceeded the 8 MiB per-stream limit");
-        return;
-    }
-    if let Some(raw) = script_tail
-        && let Some(r) = cx.model[Jobs].runs.change(run_id)
-    {
-        agent::set_live_output(r, &secrets, &raw);
-    }
-    for line in lines_to_parse {
-        if let Some(ev) = agent::parse_pi_line(&line) {
-            handle_pi_event(cx, run_id, child, &note_seen.note, &secrets, ev);
-            if cx.model[Jobs].runs.get(run_id).is_none_or(|r| !r.runs() || r.stop.is_some()) {
-                break;
-            }
-        }
-    }
-}
-
-fn on_stdio_errors(cx: &mut Cx<'_>, run_id: &RunId, child: ChildKey, end_offset: u64, bytes: &[u8]) {
-    let Some(run) = cx.model[Jobs].runs.get(run_id).cloned() else { return };
-    let secrets = seen(cx.model, &run.job).map_or_else(Secrets::default, |(_, s)| secrets_of(cx.model, &s.note));
-    let now_mono = cx.now().mono;
-    let mut overflowed = false;
-    let mut err_tail: Option<String> = None;
-
-    if let Some(live) = cx.model[Jobs].live_steps.change(run_id) {
-        live.last_activity_mono = now_mono;
-        live.stderr_bytes = live.stderr_bytes.saturating_add(bytes.len() as u64).max(end_offset);
-        if script::stream_exceeded(live.stderr_bytes, live.stderr_overflow) {
-            live.stderr_overflow = true;
-            overflowed = true;
-        } else {
-            const STDERR_BUF_MAX: usize = 16 * 1024;
-            live.stderr.extend_from_slice(bytes);
-            if live.stderr.len() > STDERR_BUF_MAX {
-                let drop = live.stderr.len() - STDERR_BUF_MAX;
-                live.stderr.drain(..drop);
-            }
-            let start = live.stderr.len().saturating_sub(state::LIVE_OUTPUT_BYTES_MAX + 4096);
-            err_tail = Some(String::from_utf8_lossy(&live.stderr[start..]).into_owned());
-        }
-    }
-    if overflowed {
-        stop_child_with(cx, run_id, child, RunStatus::Failed, "stderr exceeded the 8 MiB per-stream limit");
-    } else if let Some(raw) = err_tail
-        && let Some(r) = cx.model[Jobs].runs.change(run_id)
-    {
-        agent::set_live_output(r, &secrets, &raw);
-    }
-}
-
 /// Processes one parsed Pi JSONL event: loop detection, turn limit, cost charging & limit, and answer extraction.
-fn handle_pi_event(cx: &mut Cx<'_>, run_id: &RunId, child: ChildKey, note: &super::note::Note, secrets: &Secrets, ev: agent::PiEvent) {
-    let limits = state::rules(cx.model).unwrap_or_default().limits;
+fn handle_pi_event(cx: &mut Cx<'_>, run_id: &RunId, child: ChildKey, secrets: &Secrets, ev: agent::PiEvent) {
+    let Some(limits) = cx.model[Jobs].runs.get(run_id).and_then(|r| r.active.as_ref()).map(|a| a.limits.clone()) else { return };
     match ev {
         agent::PiEvent::ToolStart { canonical_key, tool } => {
+            let canonical_key = hash_of(&canonical_key).to_string();
             let max_same = agent::loop_limit(&limits);
             let count = cx.model[Jobs].runs.change(run_id).map(|r| {
                 let next = match &r.same_call {
@@ -496,7 +559,7 @@ fn handle_pi_event(cx: &mut Cx<'_>, run_id: &RunId, child: ChildKey, note: &supe
                 r.turns = r.turns.saturating_add(1);
                 r.turns
             });
-            let max_turns = agent::effective_run_turns(note, &limits);
+            let max_turns = limits.run_turns;
             if max_turns > 0 && turns.is_some_and(|t| t >= max_turns) {
                 stop_child_with(cx, run_id, child, RunStatus::OverLimit, &format!("reached the {max_turns}-turn limit"));
             }
@@ -528,7 +591,7 @@ fn handle_pi_event(cx: &mut Cx<'_>, run_id: &RunId, child: ChildKey, note: &supe
                 admit::charge(cx, run_id, Some(total_usd));
             }
             // Stop at equality for per-run USD limit AND global day/week/month spending limits!
-            let max_usd = agent::effective_run_usd(note, &limits);
+            let max_usd = limits.run_usd;
             if max_usd > 0. && total_usd >= max_usd {
                 stop_child_with(cx, run_id, child, RunStatus::OverLimit, &format!("reached the ${max_usd:.2} run spending limit"));
                 return;
@@ -550,10 +613,10 @@ pub fn heard_job_command(cx: &mut Cx<'_>, agent_id: deckhand_protocol::id::Agent
     };
     // Refused commands STILL reset the stall clock!
     let now_mono = cx.now().mono;
-    if let Some(live) = cx.model[Jobs].live_steps.change(&run_id) {
-        live.last_activity_mono = now_mono;
+    if let Some(active) = cx.model[Jobs].runs.change(&run_id).and_then(|r| r.active.as_mut()) {
+        active.activity = now_mono;
     }
-    let secrets = cx.model[Jobs].runs.get(&run_id).and_then(|r| seen(cx.model, &r.job)).map_or_else(Secrets::default, |(_, s)| secrets_of(cx.model, &s.note));
+    let secrets = step_secrets(cx.model, &run_id);
 
     if let Some((code, msg)) = refusal {
         if *code == ErrorCode::Unattended {
@@ -620,9 +683,7 @@ pub fn heard_launch(cx: &mut Cx<'_>, news: &launch::News) {
 }
 
 fn on_child_over(cx: &mut Cx<'_>, run_id: &RunId, child: ChildKey, exit: Option<Exit>) {
-    let Some(run_before) = cx.model[Jobs].runs.get(run_id).cloned() else { return };
-    let note_seen = seen(cx.model, &run_before.job).map(|(p, s)| (p.clone(), s.clone()));
-    let secrets = note_seen.as_ref().map_or_else(Secrets::default, |(_, s)| secrets_of(cx.model, &s.note));
+    let secrets = step_secrets(cx.model, run_id);
 
     // Flush any remaining partial Pi JSONL line before tearing down.
     let trailing_line = cx.model[Jobs].live_steps.change(run_id).and_then(|live| {
@@ -633,37 +694,32 @@ fn on_child_over(cx: &mut Cx<'_>, run_id: &RunId, child: ChildKey, exit: Option<
             Some(String::from_utf8_lossy(&bytes).into_owned())
         }
     });
-    if let (Some(line), Some((_, s))) = (trailing_line, &note_seen)
+    if let Some(line) = trailing_line
         && let Some(ev) = agent::parse_pi_line(&line)
     {
-        handle_pi_event(cx, run_id, child, &s.note, &secrets, ev);
+        handle_pi_event(cx, run_id, child, &secrets, ev);
     }
 
     // Revoke step token and release child BEFORE deciding next step!
     revoke_step_agent(cx, run_id);
     launch::let_go(cx, child);
 
-    let live = cx.model[Jobs].live_steps.get(run_id).cloned();
-    let elapsed_ms = live.as_ref().map_or(0, |l| cx.now().mono.since(l.started_mono).as_millis() as u64);
-    let step_secs = (elapsed_ms / 1000) as u32;
+    let live = cx.model[Jobs].live_steps.remove(run_id);
 
     // Re-check 8 MiB per-stream limit AGAIN after exit!
     let stream_over = live.as_ref().is_some_and(|l| script::stream_exceeded(l.stdout_bytes, l.stdout_overflow) || script::stream_exceeded(l.stderr_bytes, l.stderr_overflow));
 
     let Some(run) = cx.model[Jobs].runs.get(run_id).cloned() else { return };
-    let Some((_, note_seen)) = note_seen else {
-        admit::ends(cx, run_id, RunStatus::Failed, "its note disappeared while it ran");
-        return;
-    };
-    let note = &note_seen.note;
-    let Some(step) = note.steps.get(run.step).cloned() else {
-        admit::ends(cx, run_id, RunStatus::Ok, "");
-        return;
+    let (Some(active), Some(step)) = (&run.active, run.steps.last()) else {
+        return admit::ends(cx, run_id, RunStatus::Unknown, "Missing saved step");
     };
 
+    let elapsed_ms = cx.now().mono.since(active.started).as_millis() as u64;
+    let step_secs = (elapsed_ms / 1000) as u32;
     // Update cumulative Pi time (Prompt/FollowUp ONLY — never scripts!) and step record.
     if let Some(r) = cx.model[Jobs].runs.change(run_id) {
         r.child = None;
+        r.active = None;
         r.exit = exit;
         if matches!(step.kind, StepKind::Prompt | StepKind::FollowUp) {
             r.pi_ms = r.pi_ms.saturating_add(elapsed_ms);
@@ -681,7 +737,6 @@ fn on_child_over(cx: &mut Cx<'_>, run_id: &RunId, child: ChildKey, exit: Option<
         {
             rec.status = Some(stop_status);
         }
-        cx.model[Jobs].live_steps.remove(run_id);
         admit::ends(cx, run_id, stop_status, why);
         return;
     }
@@ -692,161 +747,71 @@ fn on_child_over(cx: &mut Cx<'_>, run_id: &RunId, child: ChildKey, exit: Option<
         {
             rec.status = Some(RunStatus::Failed);
         }
-        cx.model[Jobs].live_steps.remove(run_id);
         admit::ends(cx, run_id, RunStatus::Failed, "output exceeded the 8 MiB per-stream limit");
         return;
     }
 
     let ok_exit = exit == Some(Exit::Code(0));
-    let raw_stdout = live.as_ref().map(|l| l.stdout.clone()).unwrap_or_default();
-    let raw_stderr = live.as_ref().map(|l| l.stderr.clone()).unwrap_or_default();
+    let raw_stdout = live.as_ref().map_or(&[][..], |l| l.stdout.as_slice());
+    let raw_stderr = live.as_ref().map_or(&[][..], |l| l.stderr.as_slice());
     let stderr_tail = if raw_stderr.is_empty() {
         String::new()
     } else {
-        let text = String::from_utf8_lossy(&raw_stderr);
+        let text = String::from_utf8_lossy(raw_stderr);
         script::redact_and_cut(&secrets, text.trim(), 400)
     };
 
-    match step.kind {
-        StepKind::Script => {
-            if !ok_exit {
-                let why = if !stderr_tail.is_empty() { stderr_tail } else { format!("script exited with {:?}", exit) };
-                if let Some(r) = cx.model[Jobs].runs.change(run_id)
-                    && let Some(rec) = r.steps.last_mut()
-                {
-                    rec.status = Some(RunStatus::CheckFailed);
-                }
-                cx.model[Jobs].live_steps.remove(run_id);
-                admit::ends(cx, run_id, RunStatus::CheckFailed, &why);
-                return;
-            }
-            let stdout_str = String::from_utf8_lossy(&raw_stdout).into_owned();
-            // Save script output file for downstream `{script_output}` / `{prev}` / `{<name>}` steps.
-            let out_file = cx.model[Jobs].runs.get(run_id).and_then(|r| r.steps.last()?.output_file.clone());
-            if let Some(file) = out_file {
-                let _ = cx.begin(on::work(WriteStepOutput { file, bytes: raw_stdout.clone() }), WroteStepOutput);
-            }
-            // Only the first script (before any Pi step) suppresses unchanged/empty work.
-            let is_first_before_pi = run.step == 0;
-
-            if is_first_before_pi {
-                let key = script::step_key(run.step, &step);
-                let prev_base = cx.model[Jobs].jobs.get(&run.job).and_then(|j| j.script_baselines.get(&key));
-                match script::evaluate_first_script(&raw_stdout, &secrets, prev_base, note.runs_unchanged) {
-                    script::Suppression::Quiet => {
-                        if let Some(r) = cx.model[Jobs].runs.change(run_id)
-                            && let Some(rec) = r.steps.last_mut()
-                        {
-                            rec.status = Some(RunStatus::Quiet);
-                        }
-                        cx.model[Jobs].live_steps.remove(run_id);
-                        admit::ends(cx, run_id, RunStatus::Quiet, "");
-                        return;
-                    }
-                    script::Suppression::Unchanged { explanation } => {
-                        let why = explanation.unwrap_or_default();
-                        if let Some(r) = cx.model[Jobs].runs.change(run_id)
-                            && let Some(rec) = r.steps.last_mut()
-                        {
-                            rec.status = Some(RunStatus::Unchanged);
-                        }
-                        cx.model[Jobs].live_steps.remove(run_id);
-                        admit::ends(cx, run_id, RunStatus::Unchanged, &why);
-                        return;
-                    }
-                    script::Suppression::Changed { baseline, .. } => {
-                        if let Some(r) = cx.model[Jobs].runs.change(run_id) {
-                            r.baseline_pending = Some((key, baseline));
-                        }
-                    }
-                }
-            }
-
-            if let Some(r) = cx.model[Jobs].runs.change(run_id)
-                && let Some(rec) = r.steps.last_mut()
-            {
-                rec.status = Some(RunStatus::Ok);
-                rec.output_text = Some(stdout_str.clone());
-            }
-
-            // If this script was the last step (no Prompt, no Handoff):
-            if run.step + 1 >= note.steps.len() {
-                let trimmed = stdout_str.trim();
-                cx.model[Jobs].live_steps.remove(run_id);
-                if trimmed.is_empty() || script::is_empty_json_array(trimmed) {
-                    admit::ends(cx, run_id, RunStatus::Quiet, "");
-                } else {
-                    if let Some(r) = cx.model[Jobs].runs.change(run_id) {
-                        r.answer = Some(secrets.hide(trimmed));
-                    }
-                    admit::ends(cx, run_id, RunStatus::Ok, "");
-                }
-                return;
+    let script = step.kind == StepKind::Script;
+    if !ok_exit {
+        let status = if script { RunStatus::CheckFailed } else { RunStatus::Failed };
+        let why = if stderr_tail.is_empty() { format!("{} exited with {exit:?}", if script { "script" } else { "agent" }) } else { stderr_tail };
+        return finish_step(cx, run_id, status, &why);
+    }
+    let last = active.next.is_none();
+    let mut final_status = last.then_some(RunStatus::Ok);
+    let output = if script {
+        let raw = String::from_utf8_lossy(raw_stdout);
+        if raw.trim().is_empty() || script::is_empty_json_array(raw.trim()) {
+            return finish_step(cx, run_id, RunStatus::Quiet, "The script produced no items");
+        }
+        if run.step == 0 {
+            let key = if step.name.is_empty() { "step-1".into() } else { step.name.to_ascii_lowercase() };
+            let prev = cx.model[Jobs].jobs.get(&run.job).and_then(|j| j.script_baselines.get(&key));
+            match script::evaluate_first_script(raw_stdout, &secrets, prev, active.runs_unchanged) {
+                script::Suppression::Quiet => return finish_step(cx, run_id, RunStatus::Quiet, "The script produced no items"),
+                script::Suppression::Unchanged { explanation } => return finish_step(cx, run_id, RunStatus::Unchanged, explanation.as_deref().unwrap_or("The script output was unchanged")),
+                script::Suppression::Changed { baseline, .. } => cx.model[Jobs].runs.change(run_id).unwrap().baseline_pending = Some((key, baseline)),
             }
         }
-        StepKind::Prompt | StepKind::FollowUp => {
-            if !ok_exit {
-                let why = if !stderr_tail.is_empty() { stderr_tail } else { format!("agent exited with {:?}", exit) };
-                if let Some(r) = cx.model[Jobs].runs.change(run_id)
-                    && let Some(rec) = r.steps.last_mut()
-                {
-                    rec.status = Some(RunStatus::Failed);
-                }
-                cx.model[Jobs].live_steps.remove(run_id);
-                admit::ends(cx, run_id, RunStatus::Failed, &why);
-                return;
-            }
-            let answer_fallback = cx.model[Jobs].runs.get(run_id).and_then(|r| r.answer.clone());
-            let next_step = note.steps.get(run.step + 1);
-            let next_is_handoff = next_step.is_some_and(|s| s.kind == StepKind::Handoff);
-            let mut fallback_write: Option<(Place, String)> = None;
-            if let Some(r) = cx.model[Jobs].runs.change(run_id)
-                && let Some(rec) = r.steps.last_mut()
-            {
-                rec.status = Some(if r.needs_you.is_empty() { RunStatus::Ok } else { RunStatus::NeedsYou });
-                // Missing step output falls back to the answer EXCEPT for handoff JSON!
-                if rec.output_text.is_none() && !next_is_handoff {
-                    if let (Some(file), Some(ans)) = (rec.output_file.clone(), answer_fallback.clone()) {
-                        fallback_write = Some((file, ans));
-                    }
-                    rec.output_text = answer_fallback;
-                }
-            }
-            if let Some((file, text)) = fallback_write {
-                let _ = cx.begin(on::work(WriteFallbackOutput { file, bytes: text.into_bytes() }), WroteStepOutput);
-            }
-            // `Needs you` stops later steps EXCEPT legacy plain `Prompt -> Handoff`!
-            let needs_you_now = cx.model[Jobs].runs.get(run_id).is_some_and(|r| !r.needs_you.is_empty());
-            if needs_you_now
-                && let Some(next) = next_step
-                && agent::needs_you_stops_next(note, next)
-            {
-                cx.model[Jobs].live_steps.remove(run_id);
-                admit::ends(cx, run_id, RunStatus::NeedsYou, "needs your input before continuing");
-                return;
-            }
-            if run.step + 1 >= note.steps.len() {
-                cx.model[Jobs].live_steps.remove(run_id);
-                let final_status = if needs_you_now { RunStatus::NeedsYou } else { RunStatus::Ok };
-                admit::ends(cx, run_id, final_status, "");
-                return;
-            }
+        let clean = secrets.hide(&raw);
+        if last {
+            cx.model[Jobs].runs.change(run_id).unwrap().answer = Some(clean.trim().into());
         }
-        StepKind::Handoff => return,
+        clean
+    } else {
+        if !run.needs_you.is_empty() && !(active.plain && active.next == Some(StepKind::Handoff)) {
+            final_status = Some(RunStatus::NeedsYou);
+        }
+        run.answer.unwrap_or_default()
+    };
+    let r = cx.model[Jobs].runs.change(run_id).unwrap();
+    r.owes = [Owed::Files].into();
+    let work = WriteStepOutput { file: step.output_file.clone().unwrap(), bytes: output.into_bytes(), fallback: !script };
+    if let Err(why) = cx.begin(on::work(work), WroteStepOutput { run: run_id.clone(), final_status }) {
+        worker_failed(cx, run_id, &why);
     }
+}
 
-    // Advance to the next step (launched in `due` so `launch::start` runs outside `hear`!).
-    cx.lasts();
-    if let Some(r) = cx.model[Jobs].runs.change(run_id) {
-        r.step += 1;
-        r.owes.insert(Owed::NextStep);
-    }
+fn finish_step(cx: &mut Cx<'_>, run_id: &RunId, status: RunStatus, why: &str) {
+    cx.model[Jobs].runs.change(run_id).unwrap().steps.last_mut().unwrap().status = Some(status);
+    admit::ends(cx, run_id, status, why);
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct WriteStepOutput {
     file: Place,
     bytes: Vec<u8>,
+    fallback: bool,
 }
 impl Work for WriteStepOutput {
     type Made = ();
@@ -854,36 +819,43 @@ impl Work for WriteStepOutput {
     const EFFECT: Effect = Effect::Writes;
     const AT_MOST: Duration = Duration::from_secs(30);
     fn work(self, outside: &mut dyn Outside) -> Result<(), Refusal> {
-        handoff::write_job_file(outside.files(), self.file, self.bytes)
-    }
-}
-/// Writes Pi's answer fallback to `{out}` only if the agent did not write the file itself.
-#[derive(Debug, Clone, PartialEq)]
-struct WriteFallbackOutput {
-    file: Place,
-    bytes: Vec<u8>,
-}
-impl Work for WriteFallbackOutput {
-    type Made = ();
-    const POOL: Pool = Pool::Files;
-    const EFFECT: Effect = Effect::Writes;
-    const AT_MOST: Duration = Duration::from_secs(30);
-    fn work(self, outside: &mut dyn Outside) -> Result<(), Refusal> {
         let f = outside.files();
-        if f.at(&self.file, crate::engine::io::files::Last::Itself).is_ok_and(|found| found.is.is_some()) {
-            return Ok(());
+        if self.fallback
+            && let Some(existing) = f.at(&self.file, Last::Itself)?.is
+        {
+            if existing.kind == Kind::File {
+                return Ok(());
+            }
+            return Err(Refusal::new(ErrorCode::WrongKind, "Step output isn't a file"));
         }
         handoff::write_job_file(f, self.file, self.bytes)
     }
 }
 #[derive(Debug, Clone, PartialEq)]
-struct WroteStepOutput;
+struct WroteStepOutput {
+    run: RunId,
+    final_status: Option<RunStatus>,
+}
 impl Unasked for WroteStepOutput {}
 impl EngineStep for WroteStepOutput {
     type Came = ();
     type Reply = Done;
-    fn go_on(self, _: &mut Cx<'_>, _: Result<(), Refusal>) -> Outcome<Done> {
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
+        came?;
+        if let Some(run) = cx.model[Jobs].runs.change(&self.run).filter(|r| r.runs()) {
+            if let Some(status) = self.final_status {
+                finish_step(cx, &self.run, status, "");
+            } else {
+                run.steps.last_mut().unwrap().status = Some(RunStatus::Ok);
+                run.step += 1;
+                run.owes = [Owed::NextStep].into();
+                cx.lasts();
+            }
+        }
         Ok(Done {}.into())
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        worker_failed(cx, &self.run, said);
     }
 }
 
@@ -911,11 +883,18 @@ struct ReadHandoffInput {
 }
 impl Unasked for ReadHandoffInput {}
 impl EngineStep for ReadHandoffInput {
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        worker_failed(cx, &self.run, said);
+    }
     type Came = Option<String>;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Option<String>, Refusal>) -> Outcome<Done> {
         let Some(run) = cx.model[Jobs].runs.get(&self.run).cloned() else { return Ok(Done {}.into()) };
         if !run.runs() {
+            return Ok(Done {}.into());
+        }
+        if let Err((status, why)) = admit::may_go_on(cx.model, &self.run) {
+            admit::ends(cx, &self.run, status, why);
             return Ok(Done {}.into());
         }
         let Some((_, note_seen)) = seen(cx.model, &run.job).map(|(p, s)| (p.clone(), s.clone())) else {

@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use deckhand_files::acts::Id;
 use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::Exit,
@@ -89,6 +90,9 @@ pub struct Job {
     /// Active handoff reservations keyed by folded (trimmed lowercase) handoff key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub handoff_open: BTreeMap<String, HandoffReservation>,
+    /// Pruned rows leave only the identity of directories still to be removed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub removing: BTreeMap<RunId, Id>,
 }
 /// A project or session opened by a run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +208,11 @@ pub struct Run {
     /// What of that can't be another one while it runs: `shape`.
     pub shape: Sha256,
     pub phase: Phase,
+    /// Obtained only by exclusive creation, never by looking up the name later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<Active>,
     /// The program that it is at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child: Option<ChildKey>,
@@ -243,6 +252,8 @@ pub struct Run {
     /// Redacted markdown report text for inline reading and writing `summary.md`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_text: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report_truncated: bool,
     /// Deduped items requiring user attention (at most `NEEDS_YOU_MAX`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs_you: Vec<Line>,
@@ -286,6 +297,26 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub clone_failures: u32,
 }
+/// What the launched step means, independent of subsequent scans. Only the names of environment
+/// variables may go to disk. Monotonic moments survive a core restart on the same boot as the holder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Active {
+    pub limits: Limits,
+    pub script_env: Vec<String>,
+    pub runs_unchanged: bool,
+    pub plain: bool,
+    pub next: Option<StepKind>,
+    pub started: Moment,
+    pub activity: Moment,
+    pub deadline: Option<Moment>,
+    /// Absolute byte position in the original stream, not the length after redaction.
+    pub offset: u64,
+    /// Redacted script output, or the unfinished JSONL line only.
+    pub pending: String,
+    pub errors: String,
+    pub error_offset: u64,
+}
+
 /// Durable record of one executed (or active) step within a run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepRecord {
@@ -397,31 +428,25 @@ pub enum Owed {
     Start,
     /// Ready to launch the next step (`run.step`) in `due`.
     NextStep,
+    /// A file worker must finish before the next step becomes runnable.
+    Files,
     /// Handoff preparation, cloning, opening, or prompt delivery is active.
     Handoff,
     /// Its report, and telling somebody of it.
     Report,
 }
-/// Non-persisted runtime state for an active run (streaming buffers, monotonic watchdogs, retry backoff).
-#[derive(Debug, Clone, PartialEq)]
+/// Raw streaming data and worker timers. Only Active's redacted checkpoint goes to the store.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LiveStep {
-    pub step_index: usize,
-    pub child: Option<ChildKey>,
+    pub secrets: super::Secrets,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub stdout_bytes: u64,
     pub stderr_bytes: u64,
     pub stdout_overflow: bool,
     pub stderr_overflow: bool,
-    pub confirmed_offset: u64,
     /// Unparsed partial JSONL line from Pi stdout.
     pub jsonl_buf: Vec<u8>,
-    /// Monotonic time when this step began.
-    pub started_mono: Moment,
-    /// Monotonic time of last activity (stdout/stderr/command including refused) for stall watchdog.
-    pub last_activity_mono: Moment,
-    /// Deadline for script timeout, Pi cumulative timeout, or handoff delivery/clone timeout.
-    pub deadline_mono: Option<Moment>,
     /// Cumulative USD charged across Pi `message_end` events in this run.
     pub cost_usd: f64,
     /// Whether any assistant message reported unknown cost.
@@ -432,30 +457,6 @@ pub struct LiveStep {
     pub handoff_deadlines: BTreeMap<usize, Moment>,
     /// Active clone worker deadline.
     pub clone_deadline: Option<Moment>,
-}
-impl LiveStep {
-    pub fn for_step(step_index: usize, child: Option<ChildKey>, now: Moment, deadline_mono: Option<Moment>, prev_cost: f64, prev_unknown: bool) -> Self {
-        Self {
-            step_index,
-            child,
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-            stdout_bytes: 0,
-            stderr_bytes: 0,
-            stdout_overflow: false,
-            stderr_overflow: false,
-            confirmed_offset: 0,
-            jsonl_buf: Vec::new(),
-            started_mono: now,
-            last_activity_mono: now,
-            deadline_mono,
-            cost_usd: prev_cost,
-            cost_unknown: prev_unknown,
-            report_not_before: None,
-            handoff_deadlines: BTreeMap::new(),
-            clone_deadline: None,
-        }
-    }
 }
 impl Run {
     pub fn runs(&self) -> bool {
@@ -638,13 +639,21 @@ pub fn check(model: &Model) {
     let jobs = &model[Jobs];
     let mut at_work = BTreeSet::new();
     for (id, run) in jobs.runs.iter() {
-        let active = run.owes.contains(&Owed::Start) || run.owes.contains(&Owed::NextStep) || run.owes.contains(&Owed::Handoff) || run.child.is_some();
+        let active = run.owes.contains(&Owed::Start) || run.owes.contains(&Owed::NextStep) || run.owes.contains(&Owed::Handoff) || run.owes.contains(&Owed::Files) || run.child.is_some();
         assert!(run.runs() == active, "{id} runs, and nothing of it is to begin or has: {run:?}");
+        if let Some(active) = &run.active {
+            assert!(run.child.is_some() && run.step + 1 == run.steps.len(), "{id} checkpoint without a launched step");
+            assert!(active.activity >= active.started, "{id} activity before launch");
+            if let Some(live) = jobs.live_steps.get(id) {
+                assert!(active.offset <= live.stdout_bytes && active.error_offset <= live.stderr_bytes, "{id} acknowledged unread data");
+            }
+        }
         assert!(run.child.is_none() || !run.owes.contains(&Owed::Start), "{id} has begun, and is to begin");
         assert!(run.needs_you.len() <= NEEDS_YOU_MAX, "{id} has more than {NEEDS_YOU_MAX} needs_you items");
         assert!(run.handoff.len() <= HANDOFF_ITEMS_MAX, "{id} has more than {HANDOFF_ITEMS_MAX} handoff items");
         for item in &run.handoff {
             assert_eq!(item.folded_key, item.key.as_str().trim().to_ascii_lowercase(), "{id} handoff folded_key mismatch");
+            assert!(!item.delivered || !item.provisional, "{id} delivered item still provisional");
             assert!(!item.provisional || item.session.is_some(), "{id} provisional handoff item lacks a session");
         }
         match &run.phase {

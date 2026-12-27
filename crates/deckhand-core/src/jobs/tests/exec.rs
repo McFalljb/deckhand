@@ -161,7 +161,7 @@ fn script_runs_with_env_redaction_substitution_and_stream_caps() {
     let secret_payload = format!("prefix {} suffix\n", SECRET);
     send_stdout(&mut room, child, secret_payload.as_bytes());
     // Holder received confirm_stdio for the stdout bytes.
-    assert!(!room.desk.there.0.borrow().holder.confirms.is_empty() || room.desk.model()[Jobs].live_steps.get(&run_id).unwrap().confirmed_offset > 0);
+    assert!(room.desk.there.0.borrow().holder.confirms.contains(&(child, secret_payload.len() as u64)));
     // Live output never contains the secret.
     let live = room.row("s1").current.unwrap().output.unwrap();
     assert!(!live.as_str().contains(SECRET), "secret leaked in live output: {live}");
@@ -200,6 +200,8 @@ fn script_runs_with_env_redaction_substitution_and_stream_caps() {
         h.prints(cap_child2, &over);
         vec![h.ends(cap_child2, Some(0))]
     });
+    assert_eq!(room.desk.model()[Jobs].runs.get(&cap_run2).unwrap().stop, Some(RunStatus::Failed));
+    room.desk.holder(|h| h.sends(cap_child2));
     room.passes(Duration::ZERO);
     assert_eq!(room.desk.model()[Jobs].runs.get(&cap_run2).unwrap().phase.status(), Some(RunStatus::Failed));
 }
@@ -353,6 +355,7 @@ fn prompt_followup_conversation_fallback_and_needs_you_gate() {
     let sess_pos = l1.argv.iter().position(|a| a == "--session").unwrap();
     let session_path = l1.argv[sess_pos + 1].clone();
     assert!(!l1.argv.contains(&"--continue".to_string()));
+    files(&room.desk).put(&session_path, b"{}\n");
     // Pi does NOT write {out} itself; answer fallback populates {out} on disk for non-handoff next step!
     send_stdout(&mut room, c1, pi_assistant("step-a answer", Some(0.01), 20).as_bytes());
     exit_child(&mut room, c1, Some(0));
@@ -369,6 +372,14 @@ fn prompt_followup_conversation_fallback_and_needs_you_gate() {
     send_stdout(&mut room, c2, pi_assistant("step-b answer", Some(0.01), 20).as_bytes());
     exit_child(&mut room, c2, Some(0));
     assert_eq!(room.desk.model()[Jobs].runs.get(&r).unwrap().phase.status(), Some(RunStatus::Ok));
+
+    let missing = room.runs_now("pipe").unwrap().run.unwrap();
+    let (child, _) = spawn_and_start(&mut room);
+    send_stdout(&mut room, child, pi_assistant("No conversation", None, 1).as_bytes());
+    exit_child(&mut room, child, Some(0));
+    let failed = room.desk.model()[Jobs].runs.get(&missing).unwrap();
+    assert_eq!(failed.phase.status(), Some(RunStatus::Failed));
+    assert_eq!(failed.steps.len(), 1);
 
     // `Needs you` stops later named steps (`Prompt: a -> Follow-up: b`).
     let r_ny = room.runs_now("pipe").unwrap().run.unwrap();
@@ -413,7 +424,8 @@ fn money_turns_time_limits_override_and_cumulative_pi_time() {
     assert_eq!(room.desk.model()[Jobs].runs.get(&r1).unwrap().pi_ms, 0, "script time must not count toward pi_ms");
 
     // Pi Step 1 spends $0.25 (> global $0.10, < note $0.50!), 2 turns (= global 2, < note 4!), and 100s (> global 60s, < note 180s!).
-    let (p1, _) = spawn_and_start(&mut room);
+    let (p1, plan) = spawn_and_start(&mut room);
+    files(&room.desk).put(&plan.argv[plan.argv.iter().position(|a| a == "--session").unwrap() + 1], b"{}\n");
     room.passes(Duration::from_secs(100));
     send_stdout(&mut room, p1, format!("{}{}{}", pi_assistant("step1", Some(0.25), 100), pi_turn_end(), pi_turn_end()).as_bytes());
     assert_eq!(room.desk.model()[Jobs].runs.get(&r1).unwrap().stop, None, "positive note limits must override lower global defaults");
@@ -513,6 +525,7 @@ fn safety_stops_loop_stall_beats_timeout_refused_resets_stall_and_unattended() {
         }
     });
     let run4 = room.desk.model()[Jobs].runs.get(&r4).unwrap();
+    assert!(run4.needs_you[19].as_str().ends_with("#19"));
     assert_eq!(run4.needs_you.len(), 20, "unattended questions must be deduped and capped at 20");
     exit_child(&mut room, c4, Some(0));
     assert_eq!(room.desk.model()[Jobs].runs.get(&r4).unwrap().phase.status(), Some(RunStatus::NeedsYou));
@@ -632,4 +645,179 @@ proptest! {
         prop_assert_eq!(effective_run_turns(&note, &limits), note_turns);
         prop_assert_eq!(effective_run_seconds(&note, &limits), note_secs);
     }
+}
+
+#[test]
+fn literal_prompts_and_read_only_tools() {
+    let mut room = with_holder();
+    for (access, prompt) in [("full", "@input"), ("read", "--help")] {
+        room.has(access, format!("---\nid: {access}\nenabled: true\nschedule: manual\nfolder: /w/site\naccess: {access}\n---\n## Prompt\n{prompt}\n"));
+        room.passes(LOOK);
+        room.runs_now(access).unwrap();
+        let (child, launch) = spawn_and_start(&mut room);
+        let argv = &launch.argv;
+        assert_eq!(argv[argv.len() - 2], "--");
+        assert_eq!(argv.last().unwrap().trim_start_matches('\n'), prompt);
+        assert!(!argv.last().unwrap().starts_with('@'));
+        assert_eq!(argv.windows(5).any(|w| w == ["--tools", "read,grep,find,ls", "--exclude-tools", "mcp__*", "--no-mcp"]), access == "read");
+        assert_eq!(argv.iter().any(|a| a == "--tools"), access == "read");
+        assert_eq!(argv.iter().any(|a| a == "--no-mcp"), access == "read");
+        assert_eq!(env_of(&launch, "PI_KIT_READONLY").as_deref(), (access == "read").then_some("1"));
+        exit_child(&mut room, child, Some(0));
+    }
+}
+
+#[test]
+fn exit_waits_for_both_streams() {
+    let mut room = with_holder();
+    room.has("short", "---\nid: short\nenabled: true\nschedule: manual\nfolder: /w/site\n---\n## Prompt\nGo.\n");
+    room.passes(LOOK);
+    let id = room.runs_now("short").unwrap().run.unwrap();
+    let (child, _) = spawn_and_start(&mut room);
+    room.desk.holder(|h| {
+        h.prints(child, pi_assistant("done", Some(0.5), 42).as_bytes());
+        let errors = h.sends_err(child, 0, b"last error");
+        let mut frames = vec![h.ends(child, Some(1))];
+        frames.extend(h.sends(child));
+        frames.extend(errors);
+        frames
+    });
+    room.passes(Duration::ZERO);
+    let run = room.desk.model()[Jobs].runs.get(&id).unwrap();
+    assert_eq!(run.tokens, 42);
+    assert_eq!(run.headline.as_ref().unwrap().as_str(), "last error");
+    assert_eq!(room.desk.model()[Jobs].spending.get(&id).unwrap().usd, Some(0.5));
+}
+
+#[test]
+fn uncommitted_bytes_stay_with_holder_and_restart_continues_script() {
+    let mut room = with_holder();
+    room.has("resume", "---\nid: resume\nenabled: true\nschedule: manual\nfolder: /w/site\n---\n## Script\n```sh\nscan\n```\n");
+    room.passes(LOOK);
+    let id = room.runs_now("resume").unwrap().run.unwrap();
+    let (child, _) = spawn_and_start(&mut room);
+    send_stdout(&mut room, child, b"first ");
+    room.desk.holder(|h| h.reads_all());
+    room.desk.there.0.borrow_mut().trouble = Some(deckhand_protocol::error::Refusal::new(ErrorCode::NotNow, "full"));
+    room.desk.holder(|h| {
+        h.prints(child, b"second");
+        h.sends(child)
+    });
+    assert!(room.desk.there.0.borrow().holder.confirms.is_empty());
+    room.desk.there.0.borrow_mut().trouble = None;
+    room.desk.restart(Ends::Killed);
+    room.desk.attaches();
+    room.window = room.desk.window();
+    room.knows();
+    assert!(room.desk.there.0.borrow().holder.confirms.contains(&(child, 6)));
+    room.desk.holder(|h| h.reads_all());
+    exit_child(&mut room, child, Some(0));
+    assert!(room.desk.model()[Jobs].runs.get(&id).unwrap().report_text.as_ref().unwrap().contains("first second"));
+}
+
+#[test]
+fn restart_preserves_partial_json_and_watchdog_age_despite_note_change() {
+    let mut room = with_holder();
+    room.has("keep", "---\nid: keep\nenabled: true\nschedule: manual\nfolder: /w/site\ntimeout: 40s\n---\n## Prompt\nGo.\n");
+    room.passes(LOOK);
+    let id = room.runs_now("keep").unwrap().run.unwrap();
+    let (child, _) = spawn_and_start(&mut room);
+    let line = pi_assistant("done", Some(0.5), 42);
+    send_stdout(&mut room, child, &line.as_bytes()[..21]);
+    room.passes(Duration::from_secs(20));
+    room.desk.restart(Ends::Killed);
+    room.desk.attaches();
+    room.window = room.desk.window();
+    room.knows();
+    files(&room.desk).delete(format!("{}/keep.md", super::desk::NOTES));
+    room.passes(LOOK);
+    room.desk.holder(|h| h.reads_all());
+    send_stdout(&mut room, child, &line.as_bytes()[21..]);
+    assert_eq!(room.desk.model()[Jobs].spending.get(&id).unwrap().usd, Some(0.5));
+    room.passes(LOOK);
+    assert_eq!(room.desk.model()[Jobs].runs.get(&id).unwrap().stop, Some(RunStatus::Timeout));
+}
+
+#[test]
+fn step_files_are_a_barrier_and_empty_intermediate_script_is_quiet() {
+    let mut room = with_holder();
+    room.has("chain", "---\nid: chain\nenabled: true\nschedule: manual\nfolder: /w/site\n---\n## Prompt: first\nStart.\n## Script: middle\n```sh\nscan\n```\n## Prompt: last\nGo.\n");
+    room.passes(LOOK);
+    let id = room.runs_now("chain").unwrap().run.unwrap();
+    let (child, _) = spawn_and_start(&mut room);
+    send_stdout(&mut room, child, pi_assistant("start", None, 0).as_bytes());
+    room.desk.holder(|h| vec![h.ends(child, Some(0))]);
+    room.desk.later(Duration::ZERO);
+    assert!(room.desk.is_at_work("Write"));
+    assert!(room.desk.model()[Jobs].runs.get(&id).unwrap().child.is_none());
+    let (script, _) = spawn_and_start(&mut room);
+    send_stdout(&mut room, script, b"[]");
+    exit_child(&mut room, script, Some(0));
+    let run = room.desk.model()[Jobs].runs.get(&id).unwrap();
+    assert_eq!(run.phase.status(), Some(RunStatus::Quiet));
+    assert!(run.headline.is_some());
+    assert_eq!(run.steps.len(), 2);
+}
+
+#[test]
+fn failed_and_abandoned_step_writes_release_the_slot() {
+    for store in [false, true] {
+        let mut room = with_holder();
+        room.has("write", "---\nid: write\nenabled: true\nschedule: manual\nfolder: /w/site\n---\n## Script\n```sh\nscan\n```\n## Prompt\nGo.\n");
+        room.passes(LOOK);
+        let id = room.runs_now("write").unwrap().run.unwrap();
+        let (child, launch) = spawn_and_start(&mut room);
+        let dir = env_of(&launch, "DECKHAND_STEPS_DIR").unwrap();
+        assert!(files(&room.desk).about(&dir).is_some());
+        send_stdout(&mut room, child, b"input");
+        room.desk.holder(|h| vec![h.ends(child, Some(0))]);
+        if store {
+            room.desk.there.0.borrow_mut().trouble = Some(deckhand_protocol::error::Refusal::new(ErrorCode::NotNow, "full"));
+        } else {
+            files(&room.desk).mode(&dir, 0o500);
+        }
+        room.desk.works("WriteStepOutput");
+        room.desk.there.0.borrow_mut().trouble = None;
+        room.passes(LOOK);
+        assert_eq!(room.desk.model()[Jobs].runs.get(&id).unwrap().phase.status(), Some(RunStatus::Failed));
+    }
+}
+
+#[test]
+fn split_secret_is_not_published_or_kept_and_output_has_one_copy() {
+    let mut room = with_holder();
+    room.has("hide", "---\nid: hide\nenabled: true\nschedule: manual\nfolder: /w/site\nscript_env: [GH_TOKEN]\n---\n## Script\n```sh\nscan\n```\n");
+    room.passes(LOOK);
+    let id = room.runs_now("hide").unwrap().run.unwrap();
+    let (child, _) = spawn_and_start(&mut room);
+    send_stdout(&mut room, child, format!("public-marker {}", &SECRET[..8]).as_bytes());
+    assert!(!serde_json::to_string(room.desk.model()[Jobs].runs.get(&id).unwrap()).unwrap().contains(&SECRET[..8]));
+    room.has("hide", room.says("hide").unwrap().replace("script_env: [GH_TOKEN]", ""));
+    room.passes(LOOK);
+    send_stdout(&mut room, child, &SECRET.as_bytes()[8..]);
+    exit_child(&mut room, child, Some(0));
+    let row = serde_json::to_string(room.desk.model()[Jobs].runs.get(&id).unwrap()).unwrap();
+    assert!(!row.contains(SECRET));
+    assert_eq!(row.matches("public-marker").count(), 1, "only the report retains output");
+}
+
+#[test]
+fn a_full_worker_queue_cannot_strand_a_step() {
+    let mut room = with_holder();
+    room.has("busy", "---\nid: busy\nenabled: true\nschedule: manual\nfolder: /w/site\n---\n## Script\n```sh\nscan\n```\n## Handoff\nFix {key}\n");
+    room.passes(LOOK);
+    let run = room.runs_now("busy").unwrap().run.unwrap();
+    let (child, _) = spawn_and_start(&mut room);
+    send_stdout(&mut room, child, br#"{"items":[{"key":"a","folder":"/w/site"}]}"#);
+    room.desk.does(|cx| {
+        let (workers, queued) = crate::limits::workers(crate::engine::io::Pool::Files);
+        for n in 0..workers + queued {
+            crate::engine::testing::probe::begin_to_look(cx, &n.to_string(), "").unwrap();
+        }
+        assert_eq!(crate::engine::testing::probe::begin_to_look(cx, "overflow", "").unwrap_err().code(), ErrorCode::QueueFull);
+    });
+    room.desk.holder(|h| vec![h.ends(child, Some(0))]);
+    let ended = room.desk.model()[Jobs].runs.get(&run).unwrap();
+    assert_eq!(ended.phase.status(), Some(RunStatus::Failed));
+    assert!(ended.owes.contains(&Owed::Report));
 }

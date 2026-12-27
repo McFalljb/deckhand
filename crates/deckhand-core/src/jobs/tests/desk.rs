@@ -115,9 +115,7 @@ impl Room {
     }
     pub fn works(&mut self) {
         while let Some(job) =
-            ["Look {", "note ", "WriteReport", "RemoveRunDirs", "WriteStepOutput", "WriteFallbackOutput", "ReadStepOutput", "WriteItemFile", "PrepareClone", "PublishClone", "CleanupClone"]
-                .into_iter()
-                .find(|job| self.desk.is_at_work(job))
+            ["Look {", "PrepareStep", "CheckReport", "note ", "WriteReport", "RemoveRunDirs", "WriteStepOutput", "ReadStepOutput", "WriteItemFiles"].into_iter().find(|job| self.desk.is_at_work(job))
         {
             self.desk.works(job);
         }

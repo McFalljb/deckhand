@@ -57,6 +57,7 @@ pub(super) fn keeps_awake(model: &Model) -> bool {
 /// nobody can tell whether the user still wants it, and its time is used up.
 pub(super) fn starts(cx: &mut Cx<'_>) {
     run::reconcile_startup(cx);
+    report::tick(cx);
 }
 
 // ---- after each look
@@ -77,6 +78,7 @@ pub(super) fn settle(cx: &mut Cx<'_>) {
     let ids: BTreeSet<JobId> = jobs.jobs.iter().map(|(id, _)| id).chain(jobs.notes.iter().filter_map(|(_, seen)| seen.id())).cloned().collect();
     for id in &ids {
         times(cx, &zone, id, first);
+        report::after_scan(cx, id);
     }
     if ready {
         leave_the_queue(cx, &zone, &rules);
@@ -156,7 +158,7 @@ fn turns_off(cx: &mut Cx<'_>) {
         over.filter_map(|(file, seen)| Some(look::Change::Text { file: file.clone(), is: seen.hash(), text: edit::switched(&seen.text, false).ok()?.into(), folders: Default::default() })).collect();
     for change in all {
         // (without room for it now, the next look tries again)
-        _ = cx.begin(on::work(change), look::Changed);
+        _ = cx.begin(on::work(change), look::Changed(None));
     }
 }
 
@@ -235,6 +237,8 @@ impl Run {
             note: seen.hash(),
             shape: shape(&seen.note),
             phase: Phase::Waits,
+            active: None,
+            directory: None,
             child: None,
             stop: None,
             owes: BTreeSet::new(),
@@ -248,6 +252,7 @@ impl Run {
             headline: None,
             answer: None,
             report_text: None,
+            report_truncated: false,
             needs_you: Vec::new(),
             blocked: Vec::new(),
             opened: Vec::new(),
@@ -400,7 +405,10 @@ pub fn ends(cx: &mut Cx<'_>, id: &RunId, status: RunStatus, why: &str) {
     let jobs = &mut cx.model[Jobs];
     let end = End { at: now, since, status, why: why_text.clone() };
     jobs.live_steps.remove(id);
-    jobs.runs.insert(id.clone(), Run { phase: Phase::Ended(end), child: None, agent: None, headline: why_text, owes: [Owed::Report].into(), ..run.clone() });
+    jobs.runs.insert(
+        id.clone(),
+        Run { phase: Phase::Ended(end), child: None, agent: None, active: None, same_call: None, live_output: None, headline: why_text, owes: [Owed::Report].into(), ..run.clone() },
+    );
     if jobs.jobs.find(&run.job).is_some_and(|job| job.is_err()) {
         return; // (a newer Deckhand's: nothing is written over it, and it doesn't run here)
     }

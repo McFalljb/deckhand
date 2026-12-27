@@ -39,7 +39,15 @@ use super::{
 use crate::{
     activity::{self, Voice},
     docs::{self, ExpectedFolders},
-    engine::{Cx, Handle, Outcome, Step, UnitNo, Warning, on, tokens::Given},
+    engine::{
+        Cx, Handle, Outcome, Step, UnitNo, Warning,
+        io::{
+            Effect, Outside, Pool, Work,
+            files::{Kind, Last, Over},
+        },
+        on,
+        tokens::Given,
+    },
     model::{Model, place::Place},
     policy, sessions, workspace,
 };
@@ -188,7 +196,7 @@ impl Handle<Jobs> for JobReport {
         let (raw_text, truncated) = report::inline_report(cx.model, &run_id, run);
         let visible_text = if see.is_elsewhere() {
             // Strip local host paths for remote viewers.
-            see.line(&crate::model::place::Words::new(&raw_text)).to_string()
+            see.words(&crate::model::place::Words::new(&raw_text))
         } else {
             raw_text
         };
@@ -300,6 +308,42 @@ impl Step for Revealed {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct CheckReport(Place);
+impl Work for CheckReport {
+    type Made = ();
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Looks;
+    const AT_MOST: Duration = Duration::from_secs(15);
+    fn work(self, outside: &mut dyn Outside) -> Result<(), Refusal> {
+        let f = outside.files();
+        let found = f.at(&self.0, Last::Itself)?;
+        if found.real != self.0 || !found.is.is_some_and(|t| t.kind == Kind::File) {
+            return Err(Refusal::new(ErrorCode::NotFound, "The report is missing"));
+        }
+        f.read(&self.0, 1, Over::Head)?;
+        Ok(())
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+struct OpenReport {
+    path: Place,
+    run_id: RunId,
+    job: JobId,
+}
+impl Step for OpenReport {
+    type Came = ();
+    type Reply = OpenedReply;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<OpenedReply> {
+        came?;
+        resolve_run(cx.model, &self.job, Some(&self.run_id))?;
+        let tab = sessions::open_doc_tab(cx, self.path, &format!("Report {}", self.job))?;
+        cx.lasts();
+        cx.model[Jobs].runs.change(&self.run_id).unwrap().read = true;
+        Ok(OpenedReply { tab: Some(tab) }.into())
+    }
+}
+
 impl Handle<Jobs> for JobOpen {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let reach = match state::seen(cx.model, &self.job) {
@@ -319,16 +363,12 @@ impl Handle<Jobs> for JobOpen {
                 Ok(OpenedReply { tab: Some(tab) }.into())
             }
             JobPart::Report => {
-                let (run_id, _) = resolve_run(cx.model, &self.job, None)?;
-                let path = state::report_path(cx.model, &self.job, &run_id);
-                let title = format!("Report {}", self.job);
-                // Mark read ONLY when opening the report tab succeeds!
-                let tab = sessions::open_doc_tab(cx, path, &title)?;
-                cx.lasts();
-                if let Some(run) = cx.model[Jobs].runs.change(&run_id) {
-                    run.read = true;
+                let (run_id, run) = resolve_run(cx.model, &self.job, None)?;
+                if run.owes.contains(&state::Owed::Report) {
+                    return Err(Refusal::new(ErrorCode::NotNow, "Report has not been saved yet"));
                 }
-                Ok(OpenedReply { tab: Some(tab) }.into())
+                let path = state::report_path(cx.model, &self.job, &run_id);
+                cx.wait(on::work(CheckReport(path.clone())), OpenReport { path, run_id, job: self.job })
             }
             JobPart::RunFolder => {
                 let (run_id, _) = resolve_run(cx.model, &self.job, None)?;
@@ -380,7 +420,7 @@ fn changes(cx: &mut Cx<'_>, job: &JobId, new: impl FnOnce(&Seen) -> Result<Strin
     }
     let (_, folders) = execution(cx.model, cx.caller, Some(seen), None);
     let change = Change::Text { file: file.clone(), is: seen.hash(), text: text.into(), folders };
-    cx.wait(on::work(change), Changed)
+    cx.wait(on::work(change), Changed(None))
 }
 
 impl Handle<Jobs> for JobSave {
@@ -508,7 +548,7 @@ impl Handle<Jobs> for JobTrash {
         }
         let (_, folders) = execution(cx.model, cx.caller, Some(seen), None);
         let change = Change::Trash { file: file.clone(), is: seen.hash(), folders };
-        cx.wait(on::work(change), Changed)
+        cx.wait(on::work(change), Changed(None))
     }
 }
 

@@ -110,6 +110,15 @@ impl See<'_> {
                     // (they couldn't tell whose ids those are)
                     it.arguments = None;
                 }
+                // HostPath cannot represent a shortened path. These fields are local-only.
+                if let Happened::JobFinished(job) = &mut it.what {
+                    for opened in job.run.opened.iter_mut().flatten() {
+                        opened.folder = None;
+                    }
+                    for blocked in job.run.blocked.iter_mut().flatten() {
+                        blocked.folder = None;
+                    }
+                }
                 it.what = self.all(it.what.clone());
             }
             M::Toast(it) => it.text = Line::cleaned(&self.text(it.text.as_str())),

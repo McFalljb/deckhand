@@ -376,6 +376,7 @@ impl Child {
             input: self.input,
             output_base: self.output.base,
             told: self.told,
+            errors_end: self.errors.end(),
             age_ms: u64::try_from(now.since(self.launched).as_millis()).unwrap_or(u64::MAX),
             size: self.size,
             adopted: self.adopted,

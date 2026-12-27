@@ -25,10 +25,10 @@ use super::{
 use crate::{
     activity::{self, Notice},
     engine::{
-        Cx, Outcome, Step, Unasked,
+        Cx, GivenUp, Outcome, Step, Unasked,
         io::{
             Effect, Outside, Pool, Work,
-            files::{Last, Reach},
+            files::{self, Id, Kind, Last, New, NewFolder},
         },
         on,
     },
@@ -52,8 +52,8 @@ pub fn starts_unread(status: RunStatus, notify: JobNotify) -> bool {
     !matches!(status, RunStatus::Quiet | RunStatus::Unchanged | RunStatus::StoppedByPause)
 }
 
-/// Determines whether a finished run should ring the bell (`activity::ring`).
-pub fn should_ring(status: RunStatus, notify: JobNotify) -> bool {
+/// Only a banner depends on whether the result calls for attention.
+fn banner(status: RunStatus, notify: JobNotify) -> bool {
     match notify {
         JobNotify::Never => false,
         JobNotify::Always => !matches!(status, RunStatus::Quiet | RunStatus::Unchanged | RunStatus::StoppedByPause),
@@ -128,7 +128,14 @@ pub fn on_ended(cx: &mut Cx<'_>, run_id: &RunId) {
     cx.lasts();
     if let Some(r) = cx.model[Jobs].runs.change(run_id) {
         r.read = !unread;
-        r.report_text = Some(summary.clone());
+        r.report_text = Some(summary);
+        if r.steps.last().is_some_and(|s| s.kind == deckhand_protocol::command::automation::StepKind::Script) || r.answer.as_ref().is_some_and(|s| s.len() > 4096) {
+            r.answer = None;
+        }
+        for step in &mut r.steps {
+            step.output_text = None;
+        }
+        r.baseline_pending = None;
         r.notified = true;
     }
 
@@ -153,9 +160,9 @@ pub fn on_ended(cx: &mut Cx<'_>, run_id: &RunId) {
         if let Some(row) = view::run_row(&see, run_id, cx.model[Jobs].runs.get(run_id).expect("run")) {
             cx.happened(Happened::JobFinished(JobFinished { job: run.job.clone(), name: name.clone(), run: row }));
         }
-        if should_ring(end.status, notify) {
+        if notify != JobNotify::Never {
             let job_end = match end.status {
-                RunStatus::Ok => JobEnd::Finished,
+                RunStatus::Ok | RunStatus::Quiet | RunStatus::Unchanged | RunStatus::StoppedByPause => JobEnd::Finished,
                 RunStatus::NeedsYou => JobEnd::NeedsUser,
                 _ => JobEnd::Failed,
             };
@@ -165,7 +172,7 @@ pub fn on_ended(cx: &mut Cx<'_>, run_id: &RunId) {
             if let Some(why) = &end.why {
                 notice.summary = Some(Words::new(why.as_str()));
             }
-            activity::ring(cx, notice);
+            activity::ring_with_banner(cx, notice, banner(end.status, notify));
         }
     }
 
@@ -211,7 +218,7 @@ pub fn next_deadline(model: &Model) -> Option<Moment> {
 }
 
 fn dispatch_write(cx: &mut Cx<'_>, run_id: &RunId) {
-    let Some(run) = cx.model[Jobs].runs.get(run_id).cloned() else { return };
+    let Some(mut run) = cx.model[Jobs].runs.get(run_id).cloned() else { return };
     if !matches!(run.phase, Phase::Ended(_)) || !run.owes.contains(&Owed::Report) {
         return;
     }
@@ -219,11 +226,16 @@ fn dispatch_write(cx: &mut Cx<'_>, run_id: &RunId) {
         return;
     }
     let secrets = seen(cx.model, &run.job).map_or_else(Secrets::default, |(_, s)| secrets_of(cx.model, &s.note));
-    let summary = run.report_text.clone().unwrap_or_else(|| format_summary(cx.model, run_id, &run, &secrets));
-    let meta = serde_json::to_string_pretty(&run).unwrap_or_else(|_| "{}".into());
+    let summary = run.report_text.take().unwrap_or_else(|| format_summary(cx.model, run_id, &run, &secrets));
+    let mut meta = serde_json::to_value(&run).expect("stored run");
+    secrets.clean_json(&mut meta);
+    let meta = serde_json::to_string_pretty(&meta).expect("json");
     let summary_path = state::report_path(cx.model, &run.job, run_id);
     let meta_path = state::run_dir(cx.model, &run.job, run_id).inside("meta.json").expect("meta.json");
-    let work = WriteReport { summary_path, summary, meta_path, meta: secrets.hide(&meta) };
+    let work = WriteReport { summary_path, summary, meta_path, meta, directory: run.directory };
+    if let Some(live) = cx.model[Jobs].live_steps.change(run_id) {
+        live.report_not_before = None;
+    }
     if cx.begin(on::work(work), WroteReport(run_id.clone())).is_err() {
         schedule_retry(cx, run_id);
     }
@@ -234,46 +246,71 @@ fn schedule_retry(cx: &mut Cx<'_>, run_id: &RunId) {
     if let Some(live) = cx.model[Jobs].live_steps.change(run_id) {
         live.report_not_before = Some(retry_at);
     } else {
-        let mut live = LiveStep::for_step(0, None, cx.now().mono, None, 0., false);
-        live.report_not_before = Some(retry_at);
+        let live = LiveStep { report_not_before: Some(retry_at), ..Default::default() };
         cx.model[Jobs].live_steps.insert(run_id.clone(), live);
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct WriteReport {
+    directory: Option<Id>,
     summary_path: Place,
     summary: String,
     meta_path: Place,
     meta: String,
 }
 impl Work for WriteReport {
-    type Made = ();
+    type Made = Id;
     const POOL: Pool = Pool::Files;
     const EFFECT: Effect = Effect::Writes;
     const AT_MOST: Duration = Duration::from_secs(30);
-    fn work(self, outside: &mut dyn Outside) -> Result<(), Refusal> {
+    fn work(self, outside: &mut dyn Outside) -> Result<Id, Refusal> {
         let f = outside.files();
+        let dir = self.summary_path.folder().expect("run directory");
+        let id = if let Some(id) = self.directory {
+            let found = f.at(&dir, Last::Itself)?;
+            if found.real != dir || !found.is.is_some_and(|t| t.kind == Kind::Folder && t.id == id) {
+                return Err(Refusal::new(deckhand_protocol::error::ErrorCode::Stale, "The run directory was changed"));
+            }
+            id
+        } else {
+            files::folders_above(f, &dir).1.map_err(|e| files::not_made("run", &e))?;
+            f.make(&dir, &New::Folder(NewFolder { mode: 0o700, files: vec![] })).map_err(|e| files::not_made("run", &e))?.is.id
+        };
         handoff::write_job_file(f, self.summary_path, self.summary.into_bytes())?;
         handoff::write_job_file(f, self.meta_path, self.meta.into_bytes())?;
-        Ok(())
+        Ok(id)
     }
 }
 #[derive(Debug, Clone, PartialEq)]
 struct WroteReport(RunId);
 impl Unasked for WroteReport {}
 impl Step for WroteReport {
-    type Came = ();
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
+        if cx.model[Jobs].runs.get(&self.0).is_some() {
+            schedule_retry(cx, &self.0);
+        }
+    }
+    type Came = Id;
     type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Id, Refusal>) -> Outcome<Done> {
+        if cx.model[Jobs].runs.get(&self.0).is_none() {
+            return Ok(Done {}.into());
+        }
         match came {
-            Ok(()) => {
+            Ok(id) => {
                 cx.lasts();
                 if let Some(run) = cx.model[Jobs].runs.change(&self.0) {
+                    run.directory = Some(id);
+                    if let Some(text) = &mut run.report_text
+                        && text.len() > REPORT_INLINE_BYTES_MAX
+                    {
+                        run.report_truncated = true;
+                        *text = script::cut_utf8(text, REPORT_INLINE_BYTES_MAX);
+                    }
                     run.owes.remove(&Owed::Report);
                 }
                 cx.model[Jobs].live_steps.remove(&self.0);
-                maybe_update_note_recent(cx, &self.0);
             }
             Err(_) => {
                 // Disk full or transient I/O error: keep `Owed::Report` and retry later without double-charging or double-notifying!
@@ -287,7 +324,7 @@ impl Step for WroteReport {
 /// Updates the job note's `## Recent runs` section once per run (if the note exists).
 fn maybe_update_note_recent(cx: &mut Cx<'_>, run_id: &RunId) {
     let Some(run) = cx.model[Jobs].runs.get(run_id).cloned() else { return };
-    if run.note_updated {
+    if run.note_updated || look::is_writing(cx) {
         return;
     }
     let Some((file, note_seen)) = seen(cx.model, &run.job).map(|(p, s)| (p.clone(), s.clone())) else { return };
@@ -304,74 +341,80 @@ fn maybe_update_note_recent(cx: &mut Cx<'_>, run_id: &RunId) {
         return;
     }
     let change = look::Change::Text { file, is: note_seen.hash(), text: updated.into(), folders: Default::default() };
-    if cx.begin(on::work(change), look::Changed).is_ok()
-        && let Some(r) = cx.model[Jobs].runs.change(run_id)
-    {
-        r.note_updated = true;
-    }
+    // A refusal leaves note_updated false: retry from a fresh scan, never an old file hash.
+    let _ = cx.begin(on::work(change), look::Changed(Some(run_id.clone())));
 }
 
-/// Enforces 100 runs / 30 days retention for `job_id` WITHOUT removing rows from `Jobs::spending`.
-/// Also deletes run artifact directories (including job agent session files) for pruned runs.
+pub(super) fn after_scan(cx: &mut Cx<'_>, job: &JobId) {
+    if let Some(last) = cx.model[Jobs].jobs.get(job).and_then(|j| j.last.clone()) {
+        maybe_update_note_recent(cx, &last);
+    }
+    remove_pending(cx, job);
+}
+
+/// Keep the newest 100 for at most 30 days, including those with a failed report. The spending ledger is independent.
 pub fn prune_retention(cx: &mut Cx<'_>, job_id: &JobId) {
-    let cutoff_ms = cx.now().wall.ms() - RETENTION_DAYS_MAX * 86_400_000;
-    let mut ended: Vec<(RunId, i64, bool)> = cx.model[Jobs]
-        .runs
-        .iter()
-        .filter(|(_, run)| run.job == *job_id)
+    let cutoff = cx.now().wall.ms() - RETENTION_DAYS_MAX * 86_400_000;
+    let mut ended: Vec<_> = state::runs(cx.model, job_id)
         .filter_map(|(id, run)| {
             let Phase::Ended(end) = &run.phase else { return None };
-            Some((id.clone(), end.at.ms(), run.owes.contains(&Owed::Report)))
+            Some((end.at, id.clone(), run.directory))
         })
         .collect();
-    // Sort newest first by end timestamp (tie-break by RunId descending).
-    ended.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
-    let mut dirs_to_remove = Vec::new();
-    for (idx, (id, at_ms, owes_report)) in ended.into_iter().enumerate() {
-        if owes_report {
+    ended.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (idx, (at, id, dir)) in ended.into_iter().enumerate() {
+        if idx < RETENTION_RUNS_MAX && at.ms() >= cutoff {
             continue;
         }
-        if idx >= RETENTION_RUNS_MAX || at_ms < cutoff_ms {
-            let dir = state::run_dir(cx.model, job_id, &id);
-            dirs_to_remove.push(dir);
-            cx.model[Jobs].runs.remove(&id);
-            cx.model[Jobs].live_steps.remove(&id);
-            // NOTE: Intentionally do NOT remove `spending.get(&id)` — spending is retained independently across calendar periods!
+        if let Some(dir) = dir
+            && let Some(job) = cx.model[Jobs].jobs.change(job_id)
+        {
+            job.removing.insert(id.clone(), dir);
         }
+        cx.model[Jobs].runs.remove(&id);
+        cx.model[Jobs].live_steps.remove(&id);
     }
-    if !dirs_to_remove.is_empty() {
-        let _ = cx.begin(on::work(RemoveRunDirs(dirs_to_remove)), RemovedRunDirs);
-    }
+    remove_pending(cx, job_id);
 }
 
+fn remove_pending(cx: &mut Cx<'_>, job_id: &JobId) {
+    if cx.is_queued::<RemovedRunDirs>(|s| s.0 == *job_id) || cx.is_at_work::<RemovedRunDirs>(|s| s.0 == *job_id) {
+        return;
+    }
+    let Some(job) = cx.model[Jobs].jobs.get(job_id) else { return };
+    let dirs: Vec<_> = job.removing.iter().map(|(id, owned)| (id.clone(), state::run_dir(cx.model, job_id, id), *owned)).collect();
+    if !dirs.is_empty() {
+        // Not admitted or abandoned? The identity is still owed and the next scan retries it.
+        let _ = cx.begin(on::work(RemoveRunDirs(dirs)), RemovedRunDirs(job_id.clone()));
+    }
+}
 #[derive(Debug, Clone, PartialEq)]
-struct RemoveRunDirs(Vec<Place>);
+struct RemoveRunDirs(Vec<(RunId, Place, Id)>);
 impl Work for RemoveRunDirs {
-    type Made = ();
+    type Made = Vec<RunId>;
     const POOL: Pool = Pool::Files;
     const EFFECT: Effect = Effect::Writes;
     const AT_MOST: Duration = Duration::from_secs(30);
-    fn work(self, outside: &mut dyn Outside) -> Result<(), Refusal> {
-        let f = outside.files();
-        let reach = Reach { entries: 4096, depth: 32, enters: &|_| true };
-        for dir in self.0 {
-            if f.at(&dir, Last::Itself).is_ok_and(|found| found.is.is_some())
-                && let Ok(listed) = f.list(&dir, &reach)
-            {
-                let _ = f.remove(&listed);
-            }
-        }
-        Ok(())
+    fn work(self, outside: &mut dyn Outside) -> Result<Self::Made, Refusal> {
+        Ok(self.0.into_iter().filter_map(|(id, dir, owned)| handoff::remove_owned(outside.files(), &dir, owned).ok().map(|()| id)).collect())
     }
 }
 #[derive(Debug, Clone, PartialEq)]
-struct RemovedRunDirs;
+struct RemovedRunDirs(JobId);
 impl Unasked for RemovedRunDirs {}
 impl Step for RemovedRunDirs {
-    type Came = ();
+    type Came = Vec<RunId>;
     type Reply = Done;
-    fn go_on(self, _: &mut Cx<'_>, _: Result<(), Refusal>) -> Outcome<Done> {
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
+        if let Some(job) = cx.model[Jobs].jobs.change(&self.0) {
+            for id in came? {
+                job.removing.remove(&id);
+            }
+        }
         Ok(Done {}.into())
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
+        look::soon(cx);
     }
 }
 
@@ -379,5 +422,5 @@ impl Step for RemovedRunDirs {
 pub fn inline_report(model: &Model, run_id: &RunId, run: &Run) -> (String, bool) {
     let secrets = seen(model, &run.job).map_or_else(Secrets::default, |(_, s)| secrets_of(model, &s.note));
     let full = run.report_text.as_deref().map(|s| secrets.hide(s)).unwrap_or_else(|| format_summary(model, run_id, run, &secrets));
-    if full.len() > REPORT_INLINE_BYTES_MAX { (script::cut_utf8(&full, REPORT_INLINE_BYTES_MAX), true) } else { (full, false) }
+    if full.len() > REPORT_INLINE_BYTES_MAX { (script::cut_utf8(&full, REPORT_INLINE_BYTES_MAX), true) } else { (full, run.report_truncated) }
 }

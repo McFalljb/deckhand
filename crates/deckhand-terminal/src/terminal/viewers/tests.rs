@@ -747,11 +747,10 @@ fn a_flood_lets_an_echo_through() {
 #[test]
 fn a_link_that_is_full_is_sent_nothing_and_then_all_at_once() {
     let mut stage = Stage::new();
-    stage.shows(TAB, Some(1), true);
     let mut page = Page::browser(&mut stage, TAB);
     let mut here = Page::window(&mut stage, TAB);
     let limit = crate::limits::OUTBOX_FRAMES_BYTES_MAX;
-    for typist in [&mut page, &mut here] {
+    for typist in [&mut here, &mut page] {
         typist.attaches();
         typist.settles(&mut stage);
         for _ in 0..8 {
@@ -787,6 +786,10 @@ fn a_link_that_is_full_is_sent_nothing_and_then_all_at_once() {
         typist.settles(&mut stage);
         assert_same(&stage.screen(1).vt, typist, "at the end");
         assert_eq!((typist.taken, credits), if typist.takes { (100, 1) } else { (0, 0) });
+        if typist.takes {
+            let child = stage.key(1);
+            stage.desk.holder(|holder| vec![holder.reads_no_more(child)]);
+        }
     }
 }
 #[test]
@@ -1045,7 +1048,7 @@ fn a_tab_takes_its_viewers_along_to_another_terminal() {
     assert!(stage.desk.model()[Terminals].viewers.iter().next().is_none());
 }
 #[test]
-fn a_setup_is_for_everybodys_eyes_and_for_nobodys_hands_but_here() {
+fn a_setup_is_only_for_the_local_window() {
     let mut stage = Stage::new();
     stage.starts(2, SIZE);
     stage.prints(2, b"\x1b[?1004hPassword: ");
@@ -1054,12 +1057,8 @@ fn a_setup_is_for_everybodys_eyes_and_for_nobodys_hands_but_here() {
     for page in &mut far {
         page.attaches();
         page.settles(&mut stage);
-        page.gets_keyboard(true);
-        page.has_room_for(20, 5);
-        page.types(b"far");
-        page.settles(&mut stage);
-        assert!(!page.takes && page.taken == 0, "it knows that it only looks");
-        assert_same(&stage.screen(2).vt, page, "it is shown");
+        assert!(matches!(&page.heard[..], [CoreMessage::TerminalGone(it)] if it.refusal.code() == ErrorCode::NotFound));
+        assert!(page.channel.is_none() && page.vt.is_none());
     }
     stage.reads_input(2, usize::MAX);
     assert_eq!((stage.got(2), stage.sizes(2)), (vec![], vec![]));
@@ -1178,7 +1177,8 @@ fn attaching_with_an_active_run_does_not_crash_or_steal_it() {
 fn a_channel_switch_in_goes_on_does_not_overtake_frames_of_the_old_channel() {
     let mut stage = Stage::new();
     stage.starts(2, SIZE);
-    stage.shows(2, Some(2), true);
+    stage.starts(3, SIZE);
+    stage.shows(2, Some(3), false);
     let mut first = Page::browser(&mut stage, TAB);
     let mut second = Page::new(first.who.clone(), 2, &[PictureFormat::Vt]);
     first.attaches();
@@ -1210,6 +1210,7 @@ fn restricting_a_tab_to_here_takes_focus_and_typing_from_a_browser() {
     stage.shows(TAB, Some(1), true);
     page.settles(&mut stage);
     stage.reads_input(1, usize::MAX);
-    assert!(!page.takes);
+    assert!(page.channel.is_none());
+    assert!(matches!(&page.heard[..], [CoreMessage::TerminalGone(it)] if it.refusal.code() == ErrorCode::Gone));
     assert_eq!(stage.got(1), b"\x1b[I\x1b[O");
 }

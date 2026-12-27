@@ -89,7 +89,7 @@ export default class Overlays extends View {
     this.asked = false; // for the core's Files tab, which is not on yet
     // This is always on screen: what only a layer needs is watched while that layer is open, and is one
     // and the same value while it is not. Else every step of every agent would draw this again.
-    this.wanted = watch((s) => [...Object.keys(this.layers).filter((name) => wants(s, name)), s.ui.quick_open_text, JSON.stringify(s.ui.welcome_folder)].join());
+    this.wanted = watch((s) => [...Object.keys(this.layers).filter((name) => wants(s, name)), s.ui.quick_open_text, JSON.stringify(s.ui.welcome_folder), !!s.views.settings?.setup].join());
     this.items = {
       palette_open: watch((s) => (s.ui.palette_open ? [...paletteItems(s), ...machineRows(s).map(({ does, ...row }) => row)] : null), same),
       folder_open: watch((s) => (s.ui.folder_open ? folderItems(s) : null), same),
@@ -145,6 +145,9 @@ export default class Overlays extends View {
     this.welcomeFolder.on("change", (_, cx) => cx.notify());
     this.mainFolder = InputState.new("/Users/you/Deckhand");
     this.mainFolder.on("change", (_, cx) => cx.notify());
+    this.chatsFolder = InputState.new("Chats folder");
+    this.chatsFolder.on("change", (_, cx) => cx.notify());
+    this.setupWasOpen = false;
     this.offeredFolder = { path: "", why: "" }; // what the core found to be the main folder
   }
 
@@ -152,6 +155,11 @@ export default class Overlays extends View {
 
   /** Brings the layers, and the core's side of them, to what `ui` and the core say. After each draw: a draw changes nothing. */
   sync() {
+    const setup = store.getState().views.settings?.setup;
+    if (setup && !this.setupWasOpen) {
+      this.setupWasOpen = true;
+      setUi({ welcome_open: true, ...(setup.suggestion && { welcome_folder: { path: setup.suggestion, why: "" } }) });
+    } else if (!setup) this.setupWasOpen = false;
     const was = this.seen;
     this.seen = { left: this.leftTab.value, explorer: this.explorer.value, ide: this.ideOpen.value };
     const { left, explorer, ide } = this.seen;
@@ -176,6 +184,10 @@ export default class Overlays extends View {
       if (wanted && !this.shown[name]) {
         this.shown[name] = true;
         state.open();
+        if (name === "welcome") {
+          const chosen = store.getState().views.settings?.folders.find((one) => one.folder === "chats" && one.chosen);
+          if (chosen && !this.chatsFolder.value()) this.chatsFolder.set_value(chosen.path);
+        }
         if (name === "new_menu_open") this.title.focus(); // in a field Enter starts what is shown
       } else if (!wanted && this.shown[name]) {
         // a palette closes by the user alone, and a draft asks them first: until then it is still open
@@ -508,7 +520,7 @@ export default class Overlays extends View {
   /** Told, the core opens it by itself no more, and what was typed in it goes. It refuses, and says why, while an install runs there: then it stays. */
   async setupClosed() {
     const ended = await send({ type: "setup.open", open: false });
-    if (went(ended)) for (const folder of [this.welcomeFolder, this.mainFolder]) folder.set_value("");
+    if (went(ended)) for (const folder of [this.welcomeFolder, this.mainFolder, this.chatsFolder]) folder.set_value("");
     else if (runOf(store.getState())?.status === "running" || (ended.end === "refused" && ["busy", "still_running", "not_now"].includes(ended.refusal.code))) setUi({ welcome_open: true });
   }
 
@@ -524,15 +536,16 @@ export default class Overlays extends View {
   }
 
   /** Keeps jobs, memory, Atlas and chats in a folder, which is made if it is not there. Whether it could. */
-  async useMainFolder(path) {
-    const ok = went(await send({ type: "folder.set", folder: "main", path, create: true }));
+  async useMainFolder(path, finish = false) {
+    const chats = this.chatsFolder.value().trim();
+    const ok = went(await send({ type: "folder.set", folder: "main", path, create: true, also: [{ folder: "chats", ...(chats && { path: chats, create: true }) }], ...(finish && { finish }) }));
     if (ok && this.mainFolder.value().trim() === path) this.mainFolder.set_value("");
     return ok;
   }
 
   /** What was typed and not saved yet: the main folder, then a project. */
   async finish(home, path) {
-    if (home && !(await this.useMainFolder(home))) return;
+    if (home && !(await this.useMainFolder(home, true))) return;
     if (path) await this.addFirst(path);
     else this.leaveSetup();
   }
@@ -561,7 +574,7 @@ export default class Overlays extends View {
     return FormModal.new(this.layers.welcome, "Set up Deckhand")
       .width(640)
       .submit_label(path ? "Add project" : home ? "Use folder" : "Add project")
-      .submit_disabled(offline || (path === "" && home === "") || !isWhole(home))
+      .submit_disabled(offline || (path === "" && home === "") || !isWhole(home) || !isWhole(this.chatsFolder.value().trim()) || (home !== "" && this.installs()))
       .on_submit(() => void this.finish(home, path))
       .held(this.installs())
       .on_close((_, cx) => {

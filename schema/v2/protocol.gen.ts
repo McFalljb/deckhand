@@ -858,9 +858,9 @@ export type AgentId = `agt_${number}` | `agt_${number}@${string}`;
 export type AgentInbox = { mail?: MailId, };
 export type AgentInboxReply = { mail: Array<MailRow>, };
 /**
- * `command`: the one the user was shown, so nothing else runs.
+ * Echo the exact `item`, `target` and `command` offered. To dismiss the output give its `tab` instead.
  */
-export type AgentInstall = { harness: HarnessId, action: InstallAction, command?: Line, };
+export type AgentInstall = { harness: HarnessId, action: InstallAction, item?: Line, target?: Line, command?: Line, tab?: TabId, };
 export type AgentList = { project?: ProjectId, };
 /**
  * `watching`: what the caller watches. `level`: how much an agent like the caller may do where it is.
@@ -1876,6 +1876,7 @@ export type Finished = { id: RequestId, serial: Count, needs: ViewRev, answer: F
  */
 export type FirstWords = { "type": "hello" } & Hello;
 export type FlagsSetting = { flags?: Line, };
+export type FolderChoice = { folder: FolderKind, path?: HostPath, create?: boolean, };
 /**
  * The folders Deckhand keeps the user's things in. `Atlas`: its instructions.
  */
@@ -1887,8 +1888,9 @@ export type FolderProject = { folder: FileArg, machine?: MachineId, };
 export type FolderRow = { folder: FolderKind, path: FileArg, chosen: boolean, };
 /**
  * Without `path`: where it is by itself again, in the main folder. There is no main folder then, if it was that.
+ * `also` changes other folders in the same transaction. `finish` completes Setup with Main and Chats together.
  */
-export type FolderSet = { folder: FolderKind, path?: HostPath, create?: boolean, };
+export type FolderSet = { folder: FolderKind, path?: HostPath, create?: boolean, also?: Array<FolderChoice>, finish?: boolean, };
 export type ForEveryHarness = Record<symbol, never>;
 export type ForOneHarness = { harness: HarnessId, };
 /**
@@ -2035,8 +2037,13 @@ export type Inherited = "inherit" | "on" | "off";
 export type InstallAction = "install" | "update" | "dismiss";
 /**
  * `update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.
+ * `item` names the checklist entry; `target` identifies the exact copy and installer the window was shown.
  */
-export type InstallOffer = { command: Line, update: boolean, runs_here: boolean, };
+export type InstallOffer = { item: Line, target: Line, command: Line, update: boolean, runs_here: boolean, copy?: OnlyHere<HostPath>, };
+/**
+ * The terminal of the last install, including its output until dismissed.
+ */
+export type Installer = { harness: HarnessId, tab: TabId, };
 /**
  * The project's own `AGENTS.md` or `CLAUDE.md`. `path`: where it is, or would be if it isn't there yet. `why_not`: this
  * client can't open or make it.
@@ -3321,9 +3328,13 @@ export type Settings = Array<Setting>;
  * `setup_done`: the user has seen Setup, so it doesn't open by itself. `choices_problem`: why the projects' choices
  * can't be read. The defaults hold for them then, and `agent.configure_reset` starts over.
  */
-export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, choices: Array<HarnessChoice>, folders: Array<FolderRow>, extensions: Array<ExtensionRow>, usage_sources: Array<UsageSourceRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, memory_links: Array<MemoryLink>, plugins_on: boolean, plugins_paused: boolean, plugins_hide_rows: boolean, remote_panels: Array<RemoteUiApproved>, setup_done: boolean, job_pi?: FileArg, choices_problem?: Line, };
+export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, choices: Array<HarnessChoice>, folders: Array<FolderRow>, extensions: Array<ExtensionRow>, usage_sources: Array<UsageSourceRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, memory_links: Array<MemoryLink>, plugins_on: boolean, plugins_paused: boolean, plugins_hide_rows: boolean, remote_panels: Array<RemoteUiApproved>, setup_done: boolean, job_pi?: FileArg, choices_problem?: Line, setup?: OnlyHere<SetupSheet>, };
 export type SetupOpen = { open: boolean, };
 export type SetupRefreshShellEnv = Record<symbol, never>;
+/**
+ * Present while Setup is open. `suggestion` is a possible main folder, not a choice.
+ */
+export type SetupSheet = { suggestion?: HostPath, };
 export type Sha256 = string;
 /**
  * A harness's own of the same name. `wins`: it is the one an agent gets. `path`: only at this machine.
@@ -3447,7 +3458,7 @@ export type StartState = "ready" | "looking" | "missing" | "too_old";
 /**
  * `last`: what the user started last, to be offered first.
  */
-export type StartView = { everywhere: Array<StartRow>, projects: Array<ProjectStart>, machines?: Array<MachineStart>, last?: HarnessId, };
+export type StartView = { everywhere: Array<StartRow>, projects: Array<ProjectStart>, machines?: Array<MachineStart>, last?: HarnessId, installer?: OnlyHere<Installer>, };
 /**
  * Without `select`: all of the desk in short, so of an agent not its last words, nor what its tasks printed or which are over,
  * and of its tab not its panels, lists and texts that wait, nor what a page asks there or gave to download. A long question

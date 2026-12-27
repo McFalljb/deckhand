@@ -83,6 +83,8 @@ pub trait Files {
     fn save_over(&mut self, is: &Thing, save: &Save) -> Saved;
     /// What is at a place, and where that really is. Its folders' links are followed. An error if that can't be told.
     fn at(&mut self, place: &Place, last: Last) -> Result<Found, Refusal>;
+    /// Whether this user can write there now, following links.
+    fn writable(&mut self, place: &Place) -> bool;
     /// Whether a place is a sign-in's, a key's or another secret's by its name, whatever is there. [`read`](Files::read) refuses only
     /// sign-ins: whoever remembers a text that came in another way than by [`read_to_remember`](Files::read_to_remember) asks this first.
     fn is_secret(&self, place: &Place) -> bool;
@@ -269,6 +271,9 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
     fn at(&mut self, at: &Place, last: Last) -> Result<Found, Refusal> {
         let found = Acts::at(self, at.path(), last == Last::Followed).map_err(|why| refusal(at, why))?;
         Ok(Found { real: place(&found.real, at)?, is: found.is })
+    }
+    fn writable(&mut self, place: &Place) -> bool {
+        self.drive.writable(place.path())
     }
     fn is_secret(&self, place: &Place) -> bool {
         Acts::is_secret(self, place.path())

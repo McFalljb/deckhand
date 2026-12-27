@@ -222,7 +222,7 @@ pub(crate) const OF_ALL: Domains = Domains {
         browsers: web::FOR_ENGINE,
         machines: machines::FOR_ENGINE,
         bell: toolset::FOR_ENGINE,
-        others: &[&ABOVE_FOLDERS, &ABOVE_LEDGER, &RULES_FOR_FILES, &ABOVE_AGENTS, &ABOVE_USAGE, &ABOVE_HARNESS],
+        others: &[&ABOVE_FOLDERS, &ABOVE_LEDGER, &RULES_FOR_FILES, &ABOVE_AGENTS, &ABOVE_USAGE, &ABOVE_HARNESS, &harness::InstallTabs(sessions::install_tab)],
     },
 };
 
@@ -236,6 +236,7 @@ fn each_who_looks_up_is_given_its_table() {
     let _: &activity::AllAbove = model.given();
     let _: &usage::AllAbove = model.given();
     let _: &harness::AllAbove = model.given();
+    let _: &harness::InstallTabs = model.given();
 }
 
 /// Whoever stands above `workspace` and knows something of its folders: what is kept for a project, and which conversations there are.

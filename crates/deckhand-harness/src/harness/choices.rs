@@ -614,11 +614,22 @@ pub(super) fn in_start(see: &See<'_>) -> Option<StartView> {
         }
     };
     let all = adapter::all(model);
-    let everywhere: Vec<_> = all.iter().map(|it| row(*it, None)).collect();
+    let mut everywhere: Vec<_> = all.iter().map(|it| row(*it, None)).collect();
     let rows = &model[Harnesses].choices;
     let chosen = rows.iter().map(|(at, _)| at.clone()).chain(rows.unread()).filter_map(|(project, _)| project).chain(model[Harnesses].last.iter().filter_map(|((project, _), _)| *project));
     let projects = chosen.collect::<std::collections::BTreeSet<_>>().into_iter().filter(|project| workspace::is_listed(model, *project).is_ok());
     let projects: Vec<_> = projects.map(|project| ProjectStart { project, rows: all.iter().map(|it| row(*it, Some(project))).filter(|row| !everywhere.contains(row)).collect() }).collect();
+    if see.only_here(()).is_some() {
+        for row in &mut everywhere {
+            row.install = find::offer(model, &row.harness).map(|offer| offer.shown(see, &row.harness));
+        }
+    }
     let last = model[Harnesses].last.iter().filter(|((project, _), _)| project.is_none()).max_by_key(|(_, row)| row.at).map(|((_, harness), _)| harness.clone());
-    (!everywhere.is_empty()).then_some(StartView { everywhere, projects: projects.into_iter().filter(|it| !it.rows.is_empty()).collect(), machines: None, last })
+    (!everywhere.is_empty()).then_some(StartView {
+        everywhere,
+        projects: projects.into_iter().filter(|it| !it.rows.is_empty()).collect(),
+        machines: None,
+        last,
+        installer: super::installer(model).and_then(|it| see.only_here(it)),
+    })
 }

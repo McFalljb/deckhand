@@ -273,6 +273,9 @@ impl Drive for System {
         is.is_mount |= above.is_none();
         Ok((real, is))
     }
+    fn writable(&mut self, path: &Path) -> bool {
+        rustix::fs::accessat(CWD, path, rustix::fs::Access::WRITE_OK, AtFlags::EACCESS).is_ok()
+    }
     fn about(&mut self, within: &Folder, name: &OsStr) -> Result<Thing, Errno> {
         self.thing_at(within.fd.as_fd(), one(name)?, &within.path.join(name), Some(within.dev))
     }

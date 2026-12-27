@@ -9,6 +9,8 @@
 //! | whoever has a command that starts one | `asks_for` in its `Handle::asks`: a yes is for the account whose folder it was. `is_another_account` in its `about`. If it starts it only later: `account_for`, and `another_account` if that is another one by then |
 //! | whoever has to know what one runs with | `started` |
 //! | whoever has to know whether a harness is there, and which release | `installed`; and `looks_anew` once somebody has installed one |
+//! | sessions | `InstallTabs` opens or dismisses the terminal; `installer` names it, `installer_closed` releases it |
+//! | whoever uses a setup folder | `folder(model, kind)` gives its chosen location or its default |
 //! | whoever's start came to nothing | `looks_again`, in its `given_up`: what is known of its program and its accounts may not be so any more |
 //! | an adapter, in a domain above | implements `Harness`, and is in the `AllAbove` that the core is given |
 //! | whoever has a text for one in a terminal | `give`, then `until_taken` or `News::Composed`. `may_give` says whether it could go at once, and `words_for` why not. Nobody else types there for somebody |
@@ -20,6 +22,8 @@ mod choices;
 mod composer;
 mod find;
 mod flags;
+mod folders;
+mod install;
 mod login;
 mod manifest;
 mod node;
@@ -28,6 +32,7 @@ mod pick;
 mod proofs;
 #[cfg(any(test, feature = "testing"))]
 pub mod scripted;
+mod setup;
 mod start;
 mod started;
 
@@ -48,6 +53,8 @@ pub use choices::{Applied, account_for, asks_for, is_another_account};
 pub use composer::{Give, HeldId, How, What, drop_all, give, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
 pub use find::{Installed, installed};
 pub use flags::{ANTIGRAVITY as ANTIGRAVITYS_FLAGS, CLAUDE as CLAUDES_FLAGS, CODEX as CODEXS_FLAGS, COPILOT as COPILOTS_FLAGS, Flag, Flags, Means, PI as PIS_FLAGS, Value};
+pub use folders::folder;
+pub use install::{InstallTabs, installer, installer_closed};
 pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
@@ -96,6 +103,10 @@ state! {
         seen: Live<HarnessId, accounts::Known>,
         /// Of a harness whose accounts are in a file: the last list that could be read, from a core's first moment on.
         lists: Live<HarnessId, accounts::List>,
+        /// The installer and its output, including while the core is away.
+        installer: Kept<(), install::Run> = "installer",
+        folders: Kept<(), folders::Choices> = "folder_choices",
+        sheet: Live<(), ()>,
     }
 }
 #[derive(Debug)]
@@ -128,6 +139,8 @@ impl Domain for Harnesses {
         composer::start(cx);
         accounts::start(cx);
         started::sweeps(cx, &gone);
+        setup::start(cx);
+        install::start(cx);
         login::start(cx);
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
@@ -144,6 +157,9 @@ impl Domain for Harnesses {
         }
         if let Some(workspace::News::Gone(project)) = news.of() {
             choices::forgets(cx, *project);
+        }
+        if let Some(news) = news.of() {
+            install::hear(cx, news);
         }
         match news.of() {
             Some(activity::News::Saw { agent, seen }) => {
@@ -167,6 +183,7 @@ impl Domain for Harnesses {
         find::check(model);
         choices::check(model);
         accounts::check(model);
+        install::check(model);
     }
 }
 
@@ -193,7 +210,7 @@ pub fn looks_again(cx: &mut Cx<'_>, harness: &HarnessId) {
     find::again(cx, harness);
     accounts::again(cx, harness);
 }
-/// Which harnesses are there, and what one would be started with. (What can be installed comes with H4.)
+/// Which harnesses are there, what one would be started with, and what can be installed.
 pub fn in_start(see: &See<'_>) -> Option<StartView> {
     choices::in_start(see)
 }
@@ -201,9 +218,10 @@ pub fn tools(_: &See<'_>) -> Option<ToolsView> {
     None
 }
 
-/// Its accounts and what was chosen for it.
+/// Its accounts, what was chosen for it, the first setup, and where the user's things are.
 pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
     choices::in_settings(see, view);
+    setup::show(see, view);
 }
 /// Why the login shell gave no environment.
 pub fn in_status(see: &See<'_>, status: &mut StatusView) {
@@ -212,7 +230,6 @@ pub fn in_status(see: &See<'_>, status: &mut StatusView) {
 
 stubs! {
     Harnesses;
-    agents: AgentInstall AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
+    agents: AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
         AgentRuleRemove AgentDismissBanner;
-    desk: SetupOpen FolderSet;
 }

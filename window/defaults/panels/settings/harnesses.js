@@ -434,10 +434,10 @@ function setUp(v, h) {
     "",
     hero(
       `${harness}_status`,
-      { icon: HARNESSES[harness].icon, title: harnessName(harness), about: now ? facts(version && `Version ${version}`, h.usage?.plan, now.account && `Account: ${now.account}`) : stateOf(v, h)[1] },
+      { icon: HARNESSES[harness].icon, title: harnessName(harness), about: now ? facts(version && `Version ${version}`, h.usage?.plan, now.account && `Account: ${now.account}`, install?.copy) : stateOf(v, h)[1] },
       IconButton.new(`${harness}-again`, "refresh-cw", "Check again").disabled(held(v)).on_click((_, cx) => void v.do(cx, { type: "project.rescan" })),
       install?.runs_here &&
-        act(v, `${harness}-install-go`, `${install.update ? "Update" : "Install"} ${harness}…`, (cx) => v.do(cx, { type: "agent.install", harness: h.harness, action: install.update ? "update" : "install", command: install.command }, () => v.leave()), { variant: "primary", tip: `Runs in a tab: ${install.command}` }),
+        act(v, `${harness}-install-go`, `${install.update ? "Update" : "Install"} ${harness}…`, (cx) => v.do(cx, { type: "agent.install", harness: h.harness, action: install.update ? "update" : "install", item: install.item, target: install.target, command: install.command }, () => v.leave()), { variant: "primary", tip: `Runs in a tab: ${install.command}` }),
       h.newer && act(v, `${harness}-restart-go`, "Restart tabs", (cx) => v.do(cx, { type: "agent.restart", which: { kind: "changed", harness: h.harness, offer: "version" } }), { tip: "After an update: restarts the tabs that run an older one" }),
     ),
     steps(h).map(([step, text, command]) =>

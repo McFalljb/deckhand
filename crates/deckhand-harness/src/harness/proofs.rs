@@ -4,6 +4,7 @@ mod chosen;
 mod desk;
 mod finds;
 mod given;
+mod install;
 mod login;
 mod orders;
 mod picks;

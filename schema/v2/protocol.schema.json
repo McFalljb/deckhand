@@ -1096,7 +1096,7 @@
     },
     "AgentInstall": {
       "additionalProperties": false,
-      "description": "`command`: the one the user was shown, so nothing else runs.",
+      "description": "Echo the exact `item`, `target` and `command` offered. To dismiss the output give its `tab` instead.",
       "properties": {
         "action": {
           "$ref": "#/$defs/InstallAction"
@@ -1113,6 +1113,36 @@
         },
         "harness": {
           "$ref": "#/$defs/HarnessId"
+        },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tab": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TabId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -7618,7 +7648,22 @@
           "additionalProperties": false,
           "description": "Choose where Deckhand keeps notes, chats, jobs, memory or Atlas's instructions.",
           "properties": {
+            "also": {
+              "items": {
+                "$ref": "#/$defs/FolderChoice"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "create": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "finish": {
               "type": [
                 "boolean",
                 "null"
@@ -10772,6 +10817,36 @@
             },
             "harness": {
               "$ref": "#/$defs/HarnessId"
+            },
+            "item": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Line"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "tab": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TabId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Line"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "type": {
               "const": "agent.install",
@@ -25387,6 +25462,34 @@
         }
       ]
     },
+    "FolderChoice": {
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "folder": {
+          "$ref": "#/$defs/FolderKind"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "folder"
+      ],
+      "type": "object"
+    },
     "FolderKind": {
       "description": "The folders Deckhand keeps the user's things in. `Atlas`: its instructions.",
       "enum": [
@@ -25420,9 +25523,24 @@
     },
     "FolderSet": {
       "additionalProperties": false,
-      "description": "Without `path`: where it is by itself again, in the main folder. There is no main folder then, if it was that.",
+      "description": "Without `path`: where it is by itself again, in the main folder. There is no main folder then, if it was that.\n`also` changes other folders in the same transaction. `finish` completes Setup with Main and Chats together.",
       "properties": {
+        "also": {
+          "items": {
+            "$ref": "#/$defs/FolderChoice"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "create": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "finish": {
           "type": [
             "boolean",
             "null"
@@ -26991,22 +27109,56 @@
       "type": "string"
     },
     "InstallOffer": {
-      "description": "`update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.",
+      "description": "`update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.\n`item` names the checklist entry; `target` identifies the exact copy and installer the window was shown.",
       "properties": {
         "command": {
           "$ref": "#/$defs/Line"
         },
+        "copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnlyHere_HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "item": {
+          "$ref": "#/$defs/Line"
+        },
         "runs_here": {
           "type": "boolean"
+        },
+        "target": {
+          "$ref": "#/$defs/Line"
         },
         "update": {
           "type": "boolean"
         }
       },
       "required": [
+        "item",
+        "target",
         "command",
         "update",
         "runs_here"
+      ],
+      "type": "object"
+    },
+    "Installer": {
+      "description": "The terminal of the last install, including its output until dismissed.",
+      "properties": {
+        "harness": {
+          "$ref": "#/$defs/HarnessId"
+        },
+        "tab": {
+          "$ref": "#/$defs/TabId"
+        }
+      },
+      "required": [
+        "harness",
+        "tab"
       ],
       "type": "object"
     },
@@ -32735,6 +32887,10 @@
       "$ref": "#/$defs/HostPath",
       "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it."
     },
+    "OnlyHere_Installer": {
+      "$ref": "#/$defs/Installer",
+      "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it."
+    },
     "OnlyHere_Line": {
       "$ref": "#/$defs/Line",
       "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it."
@@ -32745,6 +32901,10 @@
     },
     "OnlyHere_Policy": {
       "$ref": "#/$defs/Policy",
+      "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it."
+    },
+    "OnlyHere_SetupSheet": {
+      "$ref": "#/$defs/SetupSheet",
       "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it."
     },
     "OpenOutside": {
@@ -46386,6 +46546,16 @@
         "settings": {
           "$ref": "#/$defs/Settings"
         },
+        "setup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnlyHere_SetupSheet"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "setup_done": {
           "type": "boolean"
         },
@@ -46435,6 +46605,22 @@
     },
     "SetupRefreshShellEnv": {
       "additionalProperties": false,
+      "type": "object"
+    },
+    "SetupSheet": {
+      "description": "Present while Setup is open. `suggestion` is a possible main folder, not a choice.",
+      "properties": {
+        "suggestion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
       "type": "object"
     },
     "Sha256": {
@@ -47890,6 +48076,16 @@
             "$ref": "#/$defs/StartRow"
           },
           "type": "array"
+        },
+        "installer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnlyHere_Installer"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "last": {
           "anyOf": [

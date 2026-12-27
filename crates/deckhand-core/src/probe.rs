@@ -34,12 +34,12 @@ impl Domain for Owners {
             cx.model[Probe].adds("holder", &format!("{news:?}"));
         }
         if let Some(news) = news.of() {
-            let is_an_agents = |model: &Model, whose: &Owner| match whose {
-                Owner::Tab(tab) => model[Sessions].tab(*tab).is_ok_and(|tab| tab.agent.is_some()),
+            let has_owner = |model: &Model, whose: &Owner| match whose {
+                Owner::Tab(tab) => model[Sessions].tab(*tab).is_ok_and(|tab| tab.agent.is_some()) || crate::harness::installer(model).is_some_and(|it| it.tab == *tab),
                 Owner::Agent(agent) => model[Sessions].has_child(*agent),
                 _ => false,
             };
-            launched(cx, news, is_an_agents);
+            launched(cx, news, has_owner);
         }
         if let Some(news) = news.of::<ledger::News>() {
             cx.model[Probe].adds("ledger", &format!("{news:?}"));

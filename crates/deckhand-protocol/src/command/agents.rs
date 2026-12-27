@@ -184,8 +184,8 @@ args! {
     pub struct AgentAccountRename { harness: HarnessId, account: AccountName, label: AccountName }
     /// Without `account`: the harness's own default again.
     pub struct AgentAccountSetDefault { harness: HarnessId ; account: AccountName }
-    /// `command`: the one the user was shown, so nothing else runs.
-    pub struct AgentInstall { harness: HarnessId, action: InstallAction ; command: Line }
+    /// Echo the exact `item`, `target` and `command` offered. To dismiss the output give its `tab` instead.
+    pub struct AgentInstall { harness: HarnessId, action: InstallAction ; item: Line, target: Line, command: Line, tab: TabId }
     /// Without a value the setting is the default again.
     pub struct AgentConfigure { harness: HarnessId, set: HarnessSetting, place: Place }
     /// Every project's own choices go back to the defaults. With `change`: instead, what that change of `agent.configure`, or of this,

@@ -87,6 +87,13 @@ pub(super) fn its_of(model: &Model, agent: AgentId) -> Option<&Its> {
 /// Whether somebody is told of this tab. One that is starting `activity` doesn't know yet, so other agents aren't told of it.
 pub(super) fn may_see(see: &See<'_>, tab: TabId) -> bool {
     let Some(row) = see.model[Sessions].tabs.get(&tab) else { return true };
+    // Setup owns the whole session, even if the window opened another tab beside it.
+    if !matches!(see.who, Caller::UserHere {})
+        && let Some(install) = harness::installer(see.model)
+        && see.model[Sessions].tabs.get(&install.tab).is_some_and(|it| it.session == row.session)
+    {
+        return false;
+    }
     row.agent.as_ref().map_or_else(|| !is_atlas(see.model, tab) || may_see_atlas(see), |its| activity::is_shown(see, its.agent))
 }
 /// A session is there for whoever may see one of its tabs, if it has any.

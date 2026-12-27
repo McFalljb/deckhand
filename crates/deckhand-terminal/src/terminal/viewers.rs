@@ -111,14 +111,17 @@ enum Owed {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Shown {
     pub child: ChildKey,
-    /// Only this machine's window may type there, and decide its size.
+    /// Only this machine's window may see it, type there and decide its size.
     pub only_here: bool,
 }
 
 impl Terminals {
-    /// Everybody may look. (A setup installs programs on this machine and asks for passwords.)
+    /// Setup can show local paths and password prompts. It is absent for every other caller.
+    fn shown_to(&self, tab: TabId, who: &Caller) -> Option<&Shown> {
+        self.shown.get(&tab).filter(|shown| !shown.only_here || matches!(who, Caller::UserHere {}))
+    }
     pub(super) fn may_touch(&self, viewer: &Viewer) -> bool {
-        self.shown.get(&viewer.tab).is_some_and(|shown| Some(shown.child) == viewer.child() && (!shown.only_here || matches!(viewer.who, Caller::UserHere {})))
+        self.shown_to(viewer.tab, &viewer.who).is_some_and(|shown| Some(shown.child) == viewer.child())
     }
     /// Whether anything is taken that it types.
     fn takes_from(&self, viewer: &Viewer) -> bool {
@@ -134,10 +137,11 @@ impl Terminals {
     /// and was told that it can't, or may no more.
     fn is_behind_its_tab(&self, viewer: &Viewer) -> bool {
         let is_told = |shown: &Shown| Some(shown.child) == viewer.child() && viewer.of.as_ref().is_some_and(|told| if told.takes { self.may_touch(viewer) } else { !self.takes_from(viewer) });
-        self.shown.get(&viewer.tab).is_none_or(|shown| !is_told(shown) && self.screen(shown.child).is_some() && !self.is_coming_back(shown.child))
+        self.shown_to(viewer.tab, &viewer.who).is_none_or(|shown| !is_told(shown) && self.screen(shown.child).is_some() && !self.is_coming_back(shown.child))
     }
     /// What there is for it at this moment, if its link has room.
     fn owes(&self, viewer: &Viewer, now: Moment) -> Option<Owed> {
+        self.shown_to(viewer.tab, &viewer.who)?;
         let told = viewer.of.as_ref()?;
         let tail = &self.screen(told.child)?.tail;
         if told.credit > 0 {
@@ -169,7 +173,7 @@ impl Terminals {
 pub fn attach(cx: &mut Cx<'_>, link: LinkId, it: TerminalAttach) {
     let TerminalAttach { tab, attach, formats, have } = it;
     leaves_tab(cx, link, tab);
-    let refusal = if cx.model[Terminals].shown.get(&tab).is_none() {
+    let refusal = if cx.model[Terminals].shown_to(tab, cx.caller).is_none() {
         Refusal::new(ErrorCode::NotFound, format!("There is no terminal in {tab}."))
     } else if let Some(whom) = For::of(cx.caller, &formats) {
         let (at, who) = ((link, cx.new_channel()), cx.caller.clone());
@@ -234,7 +238,7 @@ pub(super) fn ends(cx: &mut Cx<'_>, child: ChildKey) {
 fn tell(cx: &mut Cx<'_>, at: At) {
     let terminals = &cx.model[Terminals];
     let Some(viewer) = terminals.viewers.get(&at).filter(|it| terminals.is_behind_its_tab(it)) else { return };
-    let Some(child) = terminals.shown.get(&viewer.tab).map(|shown| shown.child) else { return is_gone(cx, at) };
+    let Some(child) = terminals.shown_to(viewer.tab, &viewer.who).map(|shown| shown.child) else { return is_gone(cx, at) };
     if viewer.child() == Some(child) {
         begins_anew(cx, at);
         return;

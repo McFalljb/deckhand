@@ -380,8 +380,13 @@ declare module "deckhand" {
   export type Inherited = "inherit" | "on" | "off";
   /**
    * `update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.
+   * `item` names the checklist entry; `target` identifies the exact copy and installer the window was shown.
    */
-  export type InstallOffer = { command: Line, update: boolean, runs_here: boolean, };
+  export type InstallOffer = { item: Line, target: Line, command: Line, update: boolean, runs_here: boolean, copy?: OnlyHere<HostPath>, };
+  /**
+   * The terminal of the last install, including its output until dismissed.
+   */
+  export type Installer = { harness: HarnessId, tab: TabId, };
   /**
    * The project's own `AGENTS.md` or `CLAUDE.md`. `path`: where it is, or would be if it isn't there yet. `why_not`: this
    * client can't open or make it.
@@ -840,7 +845,11 @@ declare module "deckhand" {
    * `setup_done`: the user has seen Setup, so it doesn't open by itself. `choices_problem`: why the projects' choices
    * can't be read. The defaults hold for them then, and `agent.configure_reset` starts over.
    */
-  export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, choices: Array<HarnessChoice>, folders: Array<FolderRow>, extensions: Array<ExtensionRow>, usage_sources: Array<UsageSourceRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, memory_links: Array<MemoryLink>, plugins_on: boolean, plugins_paused: boolean, plugins_hide_rows: boolean, remote_panels: Array<RemoteUiApproved>, setup_done: boolean, job_pi?: FileArg, choices_problem?: Line, };
+  export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, choices: Array<HarnessChoice>, folders: Array<FolderRow>, extensions: Array<ExtensionRow>, usage_sources: Array<UsageSourceRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, memory_links: Array<MemoryLink>, plugins_on: boolean, plugins_paused: boolean, plugins_hide_rows: boolean, remote_panels: Array<RemoteUiApproved>, setup_done: boolean, job_pi?: FileArg, choices_problem?: Line, setup?: OnlyHere<SetupSheet>, };
+  /**
+   * Present while Setup is open. `suggestion` is a possible main folder, not a choice.
+   */
+  export type SetupSheet = { suggestion?: HostPath, };
   export type Sha256 = string;
   /**
    * What a shell is at. One function in the core decides it.
@@ -870,7 +879,7 @@ declare module "deckhand" {
   /**
    * `last`: what the user started last, to be offered first.
    */
-  export type StartView = { everywhere: Array<StartRow>, projects: Array<ProjectStart>, machines?: Array<MachineStart>, last?: HarnessId, };
+  export type StartView = { everywhere: Array<StartRow>, projects: Array<ProjectStart>, machines?: Array<MachineStart>, last?: HarnessId, installer?: OnlyHere<Installer>, };
   /**
    * `not_saved`: why the last change didn't reach the disk. What is shown is what is there. `holder_sessions`: how many
    * sessions run in a holder that is lost or from another build, since they end if it is stopped. `watch`: files and

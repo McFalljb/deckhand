@@ -24,7 +24,11 @@ const ALL: &[&dyn Harness] = &[&NAMES, &SILENT, &SHARES];
 static CAST: Cast = Cast {
     is_on: policy::testing::is_on,
     at_the_end: policy::testing::check_all,
-    ..cast!(Settings, Policy, Terminals, Launches, Workspace, Ledger, Activity, Harnesses, Script, Somebody; workspace::AllAbove::new(&[]), activity::AllAbove::new(&[], &[], &[], &[]), AllAbove::new(ALL))
+    ..cast!(Settings, Policy, Terminals, Launches, Workspace, Ledger, Activity, Harnesses, Script, Somebody; workspace::AllAbove::new(&[]), activity::AllAbove::new(&[], &[], &[], &[]), AllAbove::new(ALL), harness::InstallTabs(|cx, tab, child| {
+        if let Some(child) = child { cx.model[Probe].set(&format!("child.{}", tab.local), &child.get().to_string()); }
+        else { harness::installer_closed(cx, tab); }
+        Ok(())
+    }))
 };
 deckhand_engine::desk!(CAST);
 impl Desk {

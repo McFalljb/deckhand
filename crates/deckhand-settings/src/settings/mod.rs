@@ -335,6 +335,7 @@ pub fn settings(see: &See<'_>) -> SettingsView {
         plugins_hide_rows: false,
         remote_panels: vec![],
         setup_done: false,
+        setup: None,
         job_pi: None,
         choices_problem: None,
     }

@@ -1650,6 +1650,10 @@ impl DeckhandApp {
         if moved(|it| it.confirmations.is_some() || it.plugins.is_some()) {
             let shell = self.shell.read(cx);
             self.questions.step(shell.shown().core().expect("a whole revision"), shell.views());
+            self.askers.seen(self.questions.offers().filter_map(|(_, q)| match q {
+                Question::Confirm(id, ..) => Some(*id),
+                _ => None,
+            }));
             self.show_questions(cx);
         }
         if moved(|it| it.sessions.is_some() || it.projects.is_some() || it.workspaces.is_some() || it.atlas.is_some() || it.settings.is_some() || it.desk.is_some()) {

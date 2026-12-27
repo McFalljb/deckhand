@@ -223,4 +223,12 @@ fn a_question_is_the_least_trusted_ones_until_it_is_known_whose_it_is() {
     assert_eq!(askers.whose(ask(2)), Some(&Who::Plugin), "it still waits, and it isn't known for what");
     assert_eq!([2, 3, 1, 1].map(|n| askers.ended(request(n))), [Some(Who::Plugin), Some(Who::Panel), Some(Who::Window), None]);
     assert!(askers.is_empty() && askers.whose(ask(1)).is_none());
+    // An uncorrelated question already shown is never retroactively blamed on a later unrelated request.
+    askers.seen([ask(4)]);
+    askers.asks(request(4), Who::Window);
+    assert_eq!(askers.whose(ask(4)), None);
+    askers.is_asked(request(4), ask(4));
+    assert_eq!(askers.whose(ask(4)), Some(&Who::Window));
+    askers.ended(request(4));
+    assert!(askers.is_empty());
 }

@@ -126,6 +126,31 @@ fn a_notification_waits_for_the_views_and_never_leaves_a_draft() {
     respond(&mut desk, Some("Not for another store"));
     desk.core.welcomes(2, &desk.shown);
     assert!(desk.settle().is_empty());
+
+    // Clicking a notification whose session has closed shows a toast and sends no session.focus.
+    let closed_about = desk.cx.read_entity(&desk.view, |v, cx| {
+        let shell = v.shell.read(cx);
+        let notice = json!({"kind":"waiting","title":"Waiting","body":"Which?","shown":true,"in_front":true,"sound":"none","session":"ses_1","tab":"tab_7"});
+        os::About::new(shell.shown().core().unwrap(), shell.views(), &serde_json::from_value(notice).unwrap())
+    });
+    desk.views(json!({"sessions":{},"tabs":{},"agents":{}}));
+    let before = desk.toasts();
+    let response = SystemNotificationResponse { tag: closed_about.tag(8), action_id: None };
+    desk.cx.update(|cx| desk.view.update(cx, |app, cx| app.notice_answered(&response, cx)));
+    assert!(desk.settle().is_empty());
+    assert!(desk.toasts() > before, "closed session says so");
+
+    // Clicking a job notification closes overlay pages before switching to AllJobs.
+    let job_about = desk.cx.read_entity(&desk.view, |v, cx| {
+        let shell = v.shell.read(cx);
+        let notice = json!({"kind":"job","title":"Job","body":"Done","shown":true,"in_front":false,"sound":"none","job":"job_1"});
+        os::About::new(shell.shown().core().unwrap(), shell.views(), &serde_json::from_value(notice).unwrap())
+    });
+    desk.cx.update(|cx| desk.view.update(cx, |app, cx| app.set_ui("settings_open", true.into(), cx)));
+    let response = SystemNotificationResponse { tag: job_about.tag(9), action_id: None };
+    desk.cx.update(|cx| desk.view.update(cx, |app, cx| app.notice_answered(&response, cx)));
+    assert_eq!(desk.settle().iter().map(|c| c["type"].clone()).collect::<Vec<_>>(), ["view.left_tab"]);
+    assert_eq!(desk.ui("settings_open"), false);
 }
 
 #[test]
@@ -147,4 +172,56 @@ fn a_plugin_gets_what_was_typed_before_a_cut_only_for_the_same_question() {
         assert_eq!(desk.settle(), [json!({"type":"plugin.prompt_reply","prompt":"ask_1","accepted":true,"value":if same {"x"} else {""}})]);
         desk.views(json!({"confirmations":{}}));
     }
+    // A local Quit prompt sitting in front across reconnect preserves the paused plugin draft until Quit is dismissed.
+    let p = json!({"ask":"ask_2","at":2,"by":{"kind":"plugin","plugin":"tidy"},"asked":{"kind":"plugin","plugin":"tidy","question":"Which?","wants":"text"}});
+    desk.views(json!({"confirmations":{"ask_2":p}}));
+    desk.cx.advance_clock(crate::protected::ARM_DELAY);
+    desk.press("z->z");
+    desk.core.is_cut(&mut desk.cx);
+    let protected = layer(&desk.cx, &desk.view);
+    let _ = desk.handle.update(&mut desk.cx, |_, window, cx| {
+        protected.update(cx, |l, cx| l.open(Prompt::Quit(crate::protected::QuitNotice::default()), window, cx));
+    });
+    let before = desk.toasts();
+    desk.core.welcomes(1, &desk.shown);
+    assert!(desk.settle().is_empty());
+    assert_eq!(desk.toasts(), before, "paused reply is not falsely discarded behind Quit");
+    answer(&mut desk.cx, desk.handle, &desk.view, Choice::Cancel);
+    assert!(desk.settle().is_empty());
+    answer(&mut desk.cx, desk.handle, &desk.view, Choice::Approve);
+    assert_eq!(desk.settle(), [json!({"type":"plugin.prompt_reply","prompt":"ask_2","accepted":true,"value":"z"})]);
+}
+
+#[test]
+fn uncorrelated_and_agent_confirmations_keep_their_true_origin() {
+    use crate::protected::Origin as ShownOrigin;
+    let mut desk = Desk::new(json!([]));
+    let tok1 = "1".repeat(32);
+    let tok2 = "2".repeat(32);
+    let tok3 = "3".repeat(32);
+    desk.views(json!({"confirmations":{
+        "ask_1":{"ask":"ask_1","at":1,"by":{"kind":"user_here"},"asked":{"kind":"confirm","command":"file.trash","summary":"Trash A?","token":tok1,"may_cancel":true}},
+        "ask_2":{"ask":"ask_2","at":2,"by":{"kind":"user_here"},"asked":{"kind":"confirm","command":"file.trash","summary":"Trash B?","token":tok2,"may_cancel":true}},
+        "ask_3":{"ask":"ask_3","at":3,"by":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"asked":{"kind":"confirm","command":"file.trash","summary":"Agent trash?","token":tok3,"may_cancel":true}}
+    }}));
+    let origin = |desk: &Desk| desk.cx.read_entity(&layer(&desk.cx, &desk.view), |l, _| l.current().map(|p| p.origin()));
+    assert_eq!(origin(&desk), Some(ShownOrigin::Caller("This window (source unknown)".into())));
+    // Sending an unrelated bundled command while ask_1 is open must not flip ask_1 to Bundled or drop Approve.
+    desk.cx.update(|cx| desk.view.update(cx, |app, cx| app.command(deckhand_protocol::command::desk::ViewFocus { widget: deckhand_protocol::text::Line::cleaned("") }, crate::app::asked::After::Nothing, cx)));
+    let _ = desk.hears();
+    assert_eq!(origin(&desk), Some(ShownOrigin::Caller("This window (source unknown)".into())));
+    answer(&mut desk.cx, desk.handle, &desk.view, Choice::Approve);
+    let cmds: Vec<_> = desk.hears().into_iter().filter(|m| m["type"] == "command").collect();
+    assert!(cmds.iter().any(|m| m["command"] == json!({"type":"confirm.accept","ask":"ask_1","token":tok1})), "Approve must not be dropped while an unrelated command is in flight");
+    // Removing ask_1 while confirm.accept is still in flight must not flip ask_2 to Bundled either.
+    desk.shown["confirmations"].as_object_mut().unwrap().remove("ask_1");
+    desk.core.shows(&desk.shown);
+    desk.settle();
+    assert_eq!(origin(&desk), Some(ShownOrigin::Caller("This window (source unknown)".into())));
+    // Removing ask_2 exposes the agent's confirmation, which must never be shown as Bundled.
+    desk.shown["confirmations"].as_object_mut().unwrap().remove("ask_2");
+    desk.core.shows(&desk.shown);
+    desk.settle();
+    assert!(matches!(origin(&desk), Some(ShownOrigin::Caller(ref who)) if !who.is_empty()));
+    assert_ne!(origin(&desk), Some(ShownOrigin::Bundled));
 }

@@ -2,10 +2,10 @@
 
 use super::*;
 use crate::os::About;
+#[cfg(unix)]
+use deckhand_protocol::{message::Notify, settings::NoticeSound};
 use deckhand_protocol::{
     command::desk::{LeftTab, NoticeMarkRead, SessionFocus, ViewLeftTab},
-    message::Notify,
-    settings::NoticeSound,
     which::{NoticesOf, OrAll},
 };
 use deckhand_shown::questions::{conversation, reply};
@@ -75,8 +75,13 @@ impl DeckhandApp {
             return self.toast(Tone::Info, "Save or discard your draft first", cx);
         }
         let n = &about.notice;
+        let close_pages = |shell: &Entity<Shell>, cx: &mut Context<Self>| {
+            let pages = ["settings_open", "jobs_open", "mods_open", "atlas_open"].map(|page| (page.to_owned(), false.into()));
+            shell.update(cx, |shell, cx| shell.set_ui(pages.into_iter().collect(), cx));
+        };
         let Some(session) = n.session else {
             if n.job.is_some() {
+                close_pages(&self.shell.clone(), cx);
                 self.command(ViewLeftTab { tab: LeftTab::AllJobs, keep_layout: None }, After::Nothing, cx);
             }
             return;
@@ -91,8 +96,7 @@ impl DeckhandApp {
         if views.navigation.as_ref().and_then(|nav| nav.focus.as_ref()).is_some_and(|w| !w.as_str().is_empty()) {
             self.command(ViewFocus { widget: Line::cleaned("") }, After::Nothing, cx);
         }
-        let pages = ["settings_open", "jobs_open", "mods_open", "atlas_open"].map(|page| (page.to_owned(), false.into()));
-        self.shell.update(cx, |shell, cx| shell.set_ui(pages.into_iter().collect(), cx));
+        close_pages(&self.shell.clone(), cx);
         self.command(SessionFocus { session }, After::Nothing, cx);
         if let Some(tab) = tab {
             self.command(TabFocus { tab }, After::Nothing, cx);

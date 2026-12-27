@@ -314,7 +314,7 @@ impl Prompt {
         }
     }
 
-    fn origin(&self) -> Origin {
+    pub(crate) fn origin(&self) -> Origin {
         match self {
             Self::Confirmation(c) => c.origin.clone(),
             Self::ModReview(_, m) => Origin::Mod(m.id.to_string()),
@@ -766,12 +766,16 @@ impl ProtectedHostLayer {
             self.open(prompt, window, cx);
         }
         if !reconnecting && let Some((ticket, mut typed)) = self.paused.take() {
-            if self.queue.front().and_then(|first| first.prompt.ticket()) != Some(ticket) {
+            if !self.queue.iter().any(|entry| entry.prompt.ticket() == Some(ticket)) {
                 return Some(typed.text);
             }
-            typed.marked.clear();
-            typed.touched = false;
-            self.typed = typed;
+            if self.queue.front().and_then(|first| first.prompt.ticket()) == Some(ticket) {
+                typed.marked.clear();
+                typed.touched = false;
+                self.typed = typed;
+            } else {
+                self.paused = Some((ticket, typed));
+            }
         }
         None
     }
@@ -843,6 +847,14 @@ impl ProtectedHostLayer {
         if self.painted.borrow().as_ref().map(|p| p.serial) != serial {
             (self.selected, self.hovered, self.pressed) = (0, None, None);
             self.typed = Typed::default();
+            if let Some((ticket, _)) = &self.paused
+                && self.queue.front().and_then(|first| first.prompt.ticket()) == Some(*ticket)
+                && let Some((_, mut typed)) = self.paused.take()
+            {
+                typed.marked.clear();
+                typed.touched = false;
+                self.typed = typed;
+            }
             self.scroll.set_offset(Point::default());
         }
         match (serial, self.overlay.upgrade()) {

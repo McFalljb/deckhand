@@ -26,6 +26,7 @@ use deckhand_protocol::{
 use super::{
     Harness, Harnesses, Program, Sought,
     adapter::{self, Facts},
+    install,
     login::{self, SAYS_MARK},
     manifest,
     node::{self, Folder, Keeps},
@@ -52,6 +53,9 @@ pub struct Places {
     all: Vec<(Keeps, Place)>,
 }
 impl Places {
+    pub(super) fn programs(&self) -> impl Iterator<Item = &Place> {
+        self.all.iter().filter_map(|(keeps, folder)| (*keeps == Keeps::Programs).then_some(folder))
+    }
     pub(super) fn of(model: &Model, facts: &Facts) -> Result<Self, Refusal> {
         let home = model.engine.home().ok_or_else(|| not_now("Deckhand doesn't know your home folder."))?;
         let path = launch::users_have(model, "PATH").ok_or_else(|| not_now("Deckhand doesn't know the environment of your shell yet."))?;
@@ -62,7 +66,9 @@ impl Places {
         // (a folder that isn't a whole path is another one for each program)
         let path = path.split(':').filter_map(|folder| Some((Keeps::Programs, Place::new(folder).ok()?)));
         let of = |it: &'static Folder| it.places(home, &has).into_iter().map(|at| (it.keeps, at));
-        Self { env, all: path.chain(facts.installs.folders.iter().chain(&node::VERSIONS).flat_map(of)).collect() }
+        // A placed Antigravity binary survives a crash before any other record of the install.
+        let local = (facts.program == "agy").then(|| home.inside(".local/bin")).flatten().map(|at| (Keeps::Programs, at));
+        Self { env, all: path.chain(facts.installs.folders.iter().flat_map(of)).chain(local).chain(node::VERSIONS.iter().flat_map(of)).collect() }
     }
 }
 /// What the login shell says of a program.
@@ -129,6 +135,7 @@ pub(super) fn now(files: &mut dyn Files, places: &Places, facts: &Facts, shell: 
 pub struct Known {
     /// The last answer that was certain.
     last: Option<(Option<Program>, Wall)>,
+    offer: Option<install::Offer>,
     now: Now,
     shell: Shell,
     /// Whoever was sent before the last `anew` says nothing any more.
@@ -160,6 +167,9 @@ pub fn installed<'a>(model: &'a Model, harness: &HarnessId) -> Option<Installed<
     let (program, at) = model[Harnesses].found.get(harness)?.last.as_ref()?;
     Some(Installed { program: program.as_ref(), at: *at })
 }
+pub(super) fn offer<'a>(model: &'a Model, harness: &HarnessId) -> Option<&'a install::Offer> {
+    model[Harnesses].found.get(harness).filter(|known| known.now == Now::Certain)?.offer.as_ref()
+}
 /// What a start goes by. (Where nobody asks a shell, none can still answer.)
 pub(super) fn said(model: &Model, harness: &HarnessId) -> Shell {
     model[Harnesses].found.get(harness).map_or(Shell::HasNone, |known| known.shell.clone())
@@ -171,8 +181,13 @@ pub fn anew(cx: &mut Cx<'_>) {
     for adapter in adapter::all(cx.model) {
         let harness = id(*adapter);
         let old = cx.model[Harnesses].found.get(&harness);
-        let known =
-            Known { last: old.and_then(|old| old.last.clone()), now: Now::AtIt, shell: if can_ask(cx.model) { Shell::Unclear } else { Shell::HasNone }, round: old.map_or(0, |old| old.round) + 1 };
+        let known = Known {
+            offer: None,
+            last: old.and_then(|old| old.last.clone()),
+            now: Now::AtIt,
+            shell: if can_ask(cx.model) { Shell::Unclear } else { Shell::HasNone },
+            round: old.map_or(0, |old| old.round) + 1,
+        };
         let (round, asks) = (known.round, known.shell == Shell::Unclear);
         cx.model[Harnesses].found.insert(harness, known);
         looks(cx, *adapter, Sent { round, wait: FIRST, asks });
@@ -228,12 +243,15 @@ struct OnDisk {
     shell: Shell,
 }
 impl Work for OnDisk {
-    type Made = Sought;
+    type Made = (Sought, Option<install::Plan>);
     const POOL: Pool = Pool::Files;
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = Duration::from_secs(10);
-    fn work(self, outside: &mut dyn Outside) -> Result<Sought, Refusal> {
-        Ok(on_disk(outside.files(), &self.places, self.adapter.facts(), &self.shell))
+    fn work(self, outside: &mut dyn Outside) -> Result<Self::Made, Refusal> {
+        let facts = self.adapter.facts();
+        let saw = on_disk(outside.files(), &self.places, facts, &self.shell);
+        let plan = install::plan(outside.files(), &self.places, facts, &saw);
+        Ok((saw, plan))
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -242,11 +260,15 @@ struct Looked {
     sent: Sent,
 }
 impl Step for Looked {
-    type Came = Sought;
+    type Came = (Sought, Option<install::Plan>);
     type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<Sought, Refusal>) -> Outcome<Done> {
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
         let Self { adapter, sent: sent @ Sent { round, wait, asks } } = self;
         if is_on(cx, adapter, round) {
+            let came = came.map(|(saw, plan)| {
+                change(cx, adapter).offer = plan.map(|plan| install::Offer::new(cx, plan));
+                saw
+            });
             match came {
                 Ok(Sought::There(program)) => certain(cx, adapter, Some(program)),
                 Ok(Sought::NotThere | Sought::Unsure(_)) if asks => {

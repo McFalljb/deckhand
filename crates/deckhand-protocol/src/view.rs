@@ -619,14 +619,17 @@ union! {
 // ---- what can be started
 wire! {
     /// `last`: what the user started last, to be offered first.
-    pub struct StartView { everywhere: Vec<StartRow>, projects: Vec<ProjectStart> ; machines: Vec<MachineStart>, last: HarnessId }
+    pub struct StartView { everywhere: Vec<StartRow>, projects: Vec<ProjectStart> ; machines: Vec<MachineStart>, last: HarnessId, installer: OnlyHere<Installer> }
+    /// The terminal of the last install, including its output until dismissed.
+    pub struct Installer { harness: HarnessId, tab: TabId }
     /// Where a project chose otherwise.
     pub struct ProjectStart { project: ProjectId, rows: Vec<StartRow> }
     pub struct MachineStart { machine: MachineId, rows: Vec<StartRow> }
     /// `needs`: what is missing before it can start. `install`: what `agent.install` would do.
     pub struct StartRow { harness: HarnessId, name: Line, state: StartState ; account: AccountName, accounts: Vec<AccountName>, model: Line, needs: Line, skips_permissions: bool, install: InstallOffer }
     /// `update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.
-    pub struct InstallOffer { command: Line, update: bool, runs_here: bool }
+    /// `item` names the checklist entry; `target` identifies the exact copy and installer the window was shown.
+    pub struct InstallOffer { item: Line, target: Line, command: Line, update: bool, runs_here: bool ; copy: OnlyHere<HostPath> }
 }
 choice! {
     pub enum StartState {
@@ -759,8 +762,10 @@ wire! {
     pub struct SettingsView {
         settings: Settings, policy: PolicyView, accounts: Vec<AccountRow>, choices: Vec<HarnessChoice>, folders: Vec<FolderRow>, extensions: Vec<ExtensionRow>, usage_sources: Vec<UsageSourceRow>, web: WebView, reachable: bool, machines_on: bool,
         memory_on: bool, memory_days: u32, memory_links: Vec<MemoryLink>, plugins_on: bool, plugins_paused: bool, plugins_hide_rows: bool, remote_panels: Vec<RemoteUiApproved>, setup_done: bool
-        ; job_pi: FileArg, choices_problem: Line
+        ; job_pi: FileArg, choices_problem: Line, setup: OnlyHere<SetupSheet>
     }
+    /// Present while Setup is open. `suggestion` is a possible main folder, not a choice.
+    pub struct SetupSheet { ; suggestion: HostPath }
     /// What `agent.configure` chose for a harness: in `project`, or without one everywhere. What is left out wasn't chosen
     /// there: then the choice for everywhere holds, and without one the harness's own. `last_account`: the one that was used
     /// there last, whichever was chosen. (What a session would start with now, `view.start` says.) `flag_count`: how many

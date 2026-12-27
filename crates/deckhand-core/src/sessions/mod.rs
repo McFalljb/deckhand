@@ -265,6 +265,22 @@ impl Sessions {
     }
 }
 
+/// The private terminal for an install. It can be the very first tab, before any project exists.
+pub(crate) fn install_tab(cx: &mut Cx<'_>, tab: TabId, child: Option<ChildKey>) -> Result<(), Refusal> {
+    if let Some(child) = child {
+        let session = begin(cx, false);
+        let row = Tab { session, title: Words::new("Install"), child: Some(child.get()), kind: Kind::Shell, stays: false, agent: None };
+        change(cx, session, Change::New { tab, row, to: To::Side(Side::Main), front: Front::Keys, preview: false })?;
+        shown::goes_to(cx, session, Some(Side::Main));
+    } else {
+        let session = cx.model[Sessions].tab(tab)?.session;
+        let alone = cx.model[Sessions].tabs.iter().all(|(id, row)| *id == tab || row.session != session);
+        let closes = Closes { tabs: vec![tab], session: alone.then_some(session), comments: None, after: cx.unit() };
+        change(cx, session, Change::Close(closes))?;
+    }
+    Ok(())
+}
+
 /// A shell for a test that is about something else. Its session is there from then on.
 #[cfg(test)]
 pub(crate) fn put(cx: &mut Cx<'_>, tab: TabId, session: SessionId, title: &str, child: Option<u64>) {
@@ -335,6 +351,11 @@ impl Domain for Sessions {
         start::hear(cx, news);
         children::hear(cx, news);
         again::hear(cx, news);
+        if let Some(launch::News::Failed { owner: launch::Owner::Tab(tab), child, .. }) = news.of()
+            && cx.model[Sessions].tab(*tab).is_ok_and(|row| row.kind == Kind::Shell && row.child() == Some(*child))
+        {
+            cx.model[Sessions].exits.insert(*tab, None);
+        }
         if let Some(terminal::News::Exited { child, exit }) = news.of() {
             let sessions = &mut cx.model[Sessions];
             let Some(tab) = sessions.tabs.iter().find(|(_, tab)| tab.child() == Some(*child)).map(|(id, _)| *id) else { return };

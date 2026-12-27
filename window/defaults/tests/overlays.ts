@@ -93,7 +93,7 @@ const agent = (n: number, harness: string) => ({ agent: `agt_${n}`, harness, rol
 export const STARTS = [
   { harness: "pi", name: "pi", state: "ready", model: "opus" },
   { harness: "claude", name: "Claude Code", state: "ready", account: "Work", model: "sonnet" },
-  { harness: "codex", name: "Codex", state: "missing", install: { command: "npm install -g codex", update: false, runs_here: false } },
+  { harness: "codex", name: "Codex", state: "missing", install: { item: "cli", target: "copy", command: "npm install -g codex", update: false, runs_here: false } },
   { harness: "antigravity", name: "Antigravity", state: "ready" },
   { harness: "copilot", name: "Copilot", state: "looking" },
 ];

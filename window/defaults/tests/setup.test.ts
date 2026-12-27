@@ -6,10 +6,10 @@ import { button, copied, core, draw, escape, form, LATER, named, opened, own, pr
 const START = {
   everywhere: [
     { harness: "pi", name: "pi", state: "ready" },
-    { harness: "claude", name: "Claude Code", state: "too_old", needs: "A newer version", install: { command: "claude update", update: true, runs_here: true } },
+    { harness: "claude", name: "Claude Code", state: "too_old", needs: "A newer version", install: { item: "cli", target: "one", command: "claude update", update: true, runs_here: true } },
     { harness: "codex", name: "Codex", state: "ready", needs: "Sign in on its own screen" },
-    { harness: "antigravity", name: "Antigravity", state: "missing", install: { command: "install-agy", update: false, runs_here: true } },
-    { harness: "copilot", name: "Copilot", state: "missing", install: { command: "brew install --cask copilot-cli", update: false, runs_here: false } },
+    { harness: "antigravity", name: "Antigravity", state: "missing", install: { item: "cli", target: "two", command: "install-agy", update: false, runs_here: true } },
+    { harness: "copilot", name: "Copilot", state: "missing", install: { item: "cli", target: "copy", command: "brew install --cask copilot-cli", update: false, runs_here: false } },
   ],
   projects: [],
 };
@@ -25,10 +25,19 @@ const buttons = () => draw().filter((one) => ["Button", "IconButton"].includes(o
 const pills = () => all({ drawn: form("welcome") }).filter((one) => one.component === "StatusPill");
 const held = () => last(form("welcome"), "held");
 const CLOSED = { type: "setup.open", open: false };
-const HOME = { type: "folder.set", folder: "main", path: "/me/Deckhand", create: true };
+const HOME = { type: "folder.set", folder: "main", path: "/me/Deckhand", create: true, also: [{ folder: "chats" }] };
 const ADD = { type: "project.add", what: { kind: "folder", folder: "/code/one" } };
 
 describe("the setup checklist", () => {
+  test("the local sheet restores the install tab even after the window forgot it", async () => {
+    await start({}, {
+      settings: { setup: { suggestion: "/me/Deckhand" }, setup_done: false },
+      start: { ...START, installer: { harness: "claude", tab: "tab_88" } },
+      tabs: { tab_88: tab(88, { kind: "shell", state: "running" }) },
+    });
+    expect([opened(), view.mainFolder.value(), held()]).toEqual([["welcome"], "/me/Deckhand", true]);
+  });
+
   test("offers each agent what the core says that it needs, and asks for nothing by itself", async () => {
     await setup();
     expect([sent, named("BrandMark").map((one) => last(one, "size"))]).toEqual([[], ["xl"]]);
@@ -62,7 +71,7 @@ describe("the setup checklist", () => {
   test("installs in a terminal below the agent, by the command that was shown, one at a time", async () => {
     await setup();
     await press("setup-run-claude");
-    expect(sent).toEqual([{ type: "agent.install", harness: "claude", action: "update", command: "claude update" }]);
+    expect(sent).toEqual([{ type: "agent.install", harness: "claude", action: "update", item: "cli", target: "one", command: "claude update" }]);
     expect(named("Surface").map((one) => one.args)).toEqual([["install-tab_88", { kind: "terminal", tab: "tab_88" }]]);
     expect(["setup-run-claude", "setup-run-antigravity", "setup-run-close"].map((id) => last(button(id), "disabled"))).toEqual([true, true, true]);
     install("exited", { code: 3 });
@@ -75,17 +84,17 @@ describe("the setup checklist", () => {
     await settle();
     expect(texts()).toContain("Finished.");
     await press("setup-run-close");
-    expect([sent.at(-1), named("Surface")]).toEqual([{ type: "agent.install", harness: "claude", action: "dismiss" }, []]);
+    expect([sent.at(-1), named("Surface")]).toEqual([{ type: "agent.install", harness: "claude", action: "dismiss", tab: "tab_88" }, []]);
     await press("setup-run-antigravity");
-    expect(sent.at(-1)).toEqual({ type: "agent.install", harness: "antigravity", action: "install", command: "install-agy" });
+    expect(sent.at(-1)).toEqual({ type: "agent.install", harness: "antigravity", action: "install", item: "cli", target: "two", command: "install-agy" });
   });
 
   test("a refused install runs nothing and says why; the next press sends the command that is shown by then", async () => {
     await setup();
-    core.on("agent.install", () => (show({ start: { everywhere: [{ ...START.everywhere[1], install: { command: "npm update claude", update: true, runs_here: true } }] } }), refuse("stale", "The command is another one by now.")));
+    core.on("agent.install", () => (show({ start: { everywhere: [{ ...START.everywhere[1], install: { item: "cli", target: "copy", command: "npm update claude", update: true, runs_here: true } }] } }), refuse("stale", "The command is another one by now.")));
     await press("setup-run-claude");
     expect([toasts, named("Surface")]).toEqual([[["The command is another one by now.", "danger"]], []]);
-    show({ start: { everywhere: [{ ...START.everywhere[1], install: { command: "npm update claude", update: true, runs_here: true } }] } });
+    show({ start: { everywhere: [{ ...START.everywhere[1], install: { item: "cli", target: "copy", command: "npm update claude", update: true, runs_here: true } }] } });
     await settle();
     await press("setup-run-claude");
     expect(sent.at(-1).command).toBe("npm update claude");
@@ -139,7 +148,7 @@ describe("the setup checklist", () => {
     setUi({ welcome_folder: { path: "/me/Deckhand", why: "" } });
     await settle();
     await submit("welcome");
-    expect(sent).toEqual([HOME, CLOSED]);
+    expect(sent).toEqual([{ ...HOME, finish: true }, CLOSED]);
   });
 
   test("the main folder is a whole path; the one that is set is said, and is no change", async () => {
@@ -162,14 +171,16 @@ describe("the setup checklist", () => {
     expect([sent, view.mainFolder.value(), opened()]).toEqual([[HOME], "", ["welcome"]]);
     view.mainFolder.set_value("/me/Deckhand");
     view.welcomeFolder.set_value("/code/one");
+    view.chatsFolder.set_value("/me/Conversations");
+    const finish = { ...HOME, finish: true, also: [{ folder: "chats", path: "/me/Conversations", create: true }] };
     core.on("folder.set", () => refuse("not_found", "no such folder"));
     sent.length = 0;
     await submit("welcome");
-    expect([sent, opened(), view.welcomeFolder.value()]).toEqual([[HOME], ["welcome"], "/code/one"]);
+    expect([sent, opened(), view.welcomeFolder.value()]).toEqual([[finish], ["welcome"], "/code/one"]);
     core.on("folder.set", () => ({}));
     sent.length = 0;
     await submit("welcome");
-    expect([sent, opened()]).toEqual([[HOME, ADD, CLOSED], []]);
+    expect([sent, opened()]).toEqual([[finish, ADD, CLOSED], []]);
   });
 
   test("a folder that is set late leaves what was typed since", async () => {

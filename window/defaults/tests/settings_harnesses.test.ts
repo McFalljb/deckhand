@@ -13,7 +13,7 @@ const accounts = (harness: string) => [
   { harness, account: "Work", is_default: false, can_remove: true, signed_in: true, method: "Google account", models: 3, folder: `/home/me/.${harness}-work` },
 ];
 const RULE = { rule: "rule_1", harness: "pi", row: "pi-subagents", pending: true, status: [{ pattern: "Busy", means: "working" }], by: { kind: "plugin", plugin: "tidy" }, min_version: "1.0.0", install: "pi install {row}", runs_install: "pi install pi-subagents" };
-const START = { everywhere: [ready("pi"), ready("claude", { account: "claude" }), ready("codex", { account: "codex" }), ready("antigravity", { account: "antigravity" }), { ...ready("copilot"), state: "missing", install: { command: "brew install --cask copilot-cli", update: false, runs_here: true } }], projects: [], last: "claude" };
+const START = { everywhere: [ready("pi"), ready("claude", { account: "claude" }), ready("codex", { account: "codex" }), ready("antigravity", { account: "antigravity" }), { ...ready("copilot"), state: "missing", install: { item: "cli", target: "copy", command: "brew install --cask copilot-cli", update: false, runs_here: true } }], projects: [], last: "claude" };
 const SETTINGS = { ...SEEN.settings, accounts: ["claude", "codex", "antigravity"].flatMap(accounts), choices: [], job_pi: "/opt/pi" };
 const TOOLS = { place: { project: "prj_1" }, harnesses: Object.values(CORE_ID).map((id) => about(id, id === "pi" ? { models: ["a/model", "c/model"] } : {})), tools: [], managed_only: { everywhere: false, here: "inherit", on: false }, instruction_files: [], templates: [], links: [] };
 const NOTHING = Object.fromEntries(Object.keys(SEEN).map((name) => [name, undefined]));
@@ -265,10 +265,10 @@ describe("what is changed", () => {
     };
     expect(await seen()).toEqual(["copilot-install-go"]);
     const newer = (harness: string, offer = "version") => ({ harness, offer, later: false });
-    show({ status: { offers: [newer("pi"), newer("claude"), newer("codex", "files")] }, start: { everywhere: [{ ...ready("antigravity"), state: "too_old", install: { command: "agy update", update: true, runs_here: true } }, ready("pi", { install: { command: "npm i -g pi", update: true, runs_here: false } })] } });
+    show({ status: { offers: [newer("pi"), newer("claude"), newer("codex", "files")] }, start: { everywhere: [{ ...ready("antigravity"), state: "too_old", install: { item: "cli", target: "shown", command: "agy update", update: true, runs_here: true } }, ready("pi", { install: { item: "cli", target: "copy", command: "npm i -g pi", update: true, runs_here: false } })] } });
     expect(await seen()).toEqual(["pi-restart-go", "claude-restart-go", "agy-install-go"]);
     await does("harnesses/claude", () => press("claude-restart-go"), { type: "agent.restart", which: { kind: "changed", harness: "claude", offer: "version" } });
-    await does("harnesses/agy", () => press("agy-install-go"), { type: "agent.install", harness: "antigravity", action: "update", command: "agy update" }); // the one that was shown
+    await does("harnesses/agy", () => press("agy-install-go"), { type: "agent.install", harness: "antigravity", action: "update", item: "cli", target: "shown", command: "agy update" }); // the one that was shown
     expect(view.shell.is_open()).toBe(false); // it runs in a tab
     await open("harnesses/pi");
     await press("pi-step-version-copy");
@@ -404,7 +404,7 @@ describe("what is changed", () => {
 describe("what is worked out", () => {
   test("a harness's state and its steps", async () => {
     const steps = () => named("SettingRow").filter(({ args }) => args[0].startsWith("claude-step-")).map((one) => [one.args[1], last(one, "description")]);
-    const install = { command: "curl x | bash", update: false, runs_here: false };
+    const install = { item: "cli", target: "copy", command: "curl x | bash", update: false, runs_here: false };
     for (const [row, state, left] of [
       [{}, "Installed", []],
       [{ state: "looking" }, "Checking…", []],

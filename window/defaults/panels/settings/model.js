@@ -155,7 +155,7 @@ export const SHOWN = {
   view: {
     policy: "permission_level", accounts: "claude_accounts", choices: "claude_default_flags", choices_problem: "claude_default_flags", folders: "subfolders", extensions: "pi_ext_shell", usage_sources: "claude_usage_statusline",
     web: "web_access", reachable: "machines_reachable", machines_on: "remote_machines", remote_panels: "machines", memory_on: "atlas_learns", memory_days: "memory_fts_retention_days", memory_links: "memory-links",
-    plugins_on: "mods_enabled", plugins_paused: "mods-paused", plugins_hide_rows: "mod_allow_hide_rows", setup_done: "setup", job_pi: "pi_path",
+    plugins_on: "mods_enabled", plugins_paused: "mods-paused", plugins_hide_rows: "mod_allow_hide_rows", setup: "setup", setup_done: "setup", job_pi: "pi_path",
   },
 };
 

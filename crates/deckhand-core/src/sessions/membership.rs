@@ -22,7 +22,7 @@ use super::{
     start,
     tree::Tree,
 };
-use crate::{docs, engine::Cx, model::Model, tables::IN_TABS, terminal, workspace};
+use crate::{docs, engine::Cx, harness, model::Model, tables::IN_TABS, terminal, workspace};
 
 /// Where a session's tabs are, for everybody who looks at it. What a pane's strip has is worked out from this and written down
 /// nowhere, and what a tab is stands in its own row.
@@ -300,6 +300,7 @@ fn let_go(cx: &mut Cx<'_>, closes: &Closes) {
         docs::let_go(cx, *tab);
         mark::let_go(cx, *tab);
         start::let_go(cx, *tab);
+        harness::installer_closed(cx, *tab);
         cx.model[Sessions].tabs.remove(tab);
         cx.model[Sessions].exits.remove(tab);
         cx.tell(News::TabClosed(*tab));

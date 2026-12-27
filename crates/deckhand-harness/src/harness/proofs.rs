@@ -2,6 +2,7 @@
 
 mod desk;
 mod finds;
+mod install;
 mod login;
 mod orders;
 mod picks;

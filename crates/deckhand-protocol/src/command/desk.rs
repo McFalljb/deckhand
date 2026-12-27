@@ -82,7 +82,9 @@ args! {
     pub struct WorkspaceOpen { path: FileArg }
     pub struct WorkspaceForget { path: FileArg }
     /// Without `path`: where it is by itself again, in the main folder. There is no main folder then, if it was that.
-    pub struct FolderSet { folder: FolderKind ; path: HostPath, create: bool }
+    /// `also` changes other folders in the same transaction. `finish` completes Setup with Main and Chats together.
+    pub struct FolderSet { folder: FolderKind ; path: HostPath, create: bool, also: Vec<FolderChoice>, finish: bool }
+    pub struct FolderChoice { folder: FolderKind ; path: HostPath, create: bool }
     pub struct WorktreeList { ; path: FileArg }
     pub struct WorktreeRemove { path: FileArg ; unsaved: Vec<DocDecision> }
     pub struct WorktreeSession { project: ProjectId, path: FileArg ; harness: HarnessId, use_default_for_now: bool, size: StartSize }

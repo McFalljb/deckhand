@@ -8,6 +8,8 @@
 //! | whoever wants something of one that runs | `can`, `tell` |
 //! | whoever has to know what one runs with | `started` |
 //! | whoever has to know whether a harness is there, and which release | `installed`; and `looks_anew` once somebody has installed one |
+//! | sessions | `InstallTabs` opens or dismisses the terminal; `installer` names it, `installer_closed` releases it |
+//! | whoever uses a setup folder | `folder(model, kind)` gives its chosen location or its default |
 //! | whoever's start came to nothing | `looks_again`, in its `given_up`: its program may be somewhere else by now |
 //! | an adapter, in a domain above | implements `Harness`, and is in the `AllAbove` that the core is given |
 //! | whoever has a text for one in a terminal | `give`, then `until_taken` or `News::Composed`. `may_give` says whether it could go at once, and `words_for` why not. Nobody else types there for somebody |
@@ -16,6 +18,8 @@
 mod adapter;
 mod composer;
 mod find;
+mod folders;
+mod install;
 mod login;
 mod manifest;
 mod node;
@@ -24,6 +28,7 @@ mod pick;
 mod proofs;
 #[cfg(any(test, feature = "testing"))]
 pub mod scripted;
+mod setup;
 mod start;
 mod started;
 
@@ -41,6 +46,8 @@ use deckhand_protocol::{
 pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Types, Way, Which};
 pub use composer::{Give, HeldId, How, What, drop_all, give, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
 pub use find::{Installed, again as looks_again, anew as looks_anew, installed};
+pub use folders::folder;
+pub use install::{InstallTabs, installer, installer_closed};
 pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
@@ -76,6 +83,10 @@ state! {
         login: Live<(), login::Login>,
         /// What was found of each harness's program.
         found: Live<HarnessId, find::Known>,
+        /// The installer and its output, including while the core is away.
+        installer: Kept<(), install::Run> = "installer",
+        folders: Kept<(), folders::Choices> = "folder_choices",
+        sheet: Live<(), ()>,
     }
 }
 #[derive(Debug)]
@@ -107,6 +118,8 @@ impl Domain for Harnesses {
         // (a loss is told with the name of its harness)
         composer::start(cx);
         started::sweeps(cx, &gone);
+        setup::start(cx);
+        install::start(cx);
         login::start(cx);
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
@@ -118,6 +131,9 @@ impl Domain for Harnesses {
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         composer::hear(cx, news);
+        if let Some(news) = news.of() {
+            install::hear(cx, news);
+        }
         match news.of() {
             Some(activity::News::Saw { agent, seen }) => {
                 if let Some(it) = &seen.conversation {
@@ -138,6 +154,7 @@ impl Domain for Harnesses {
         composer::check(model);
         login::check(model);
         find::check(model);
+        install::check(model);
     }
 }
 
@@ -154,17 +171,28 @@ impl Handle<Harnesses> for AgentReloadLater {
     }
 }
 
-/// Which harnesses are there. (Accounts and what a project chose come with H3, what can be installed with H4.)
+/// Which harnesses are there. (Accounts and what a project chose come with H3.)
 pub fn in_start(see: &See<'_>) -> Option<StartView> {
-    let everywhere: Vec<_> = adapter::all(see.model).iter().map(|it| find::row(see.model, it.facts())).collect();
-    (!everywhere.is_empty()).then_some(StartView { everywhere, projects: vec![], machines: None, last: None })
+    let everywhere: Vec<_> = adapter::all(see.model)
+        .iter()
+        .map(|it| {
+            let mut row = find::row(see.model, it.facts());
+            if see.only_here(()).is_some() {
+                row.install = find::offer(see.model, &row.harness).map(|offer| offer.shown(see, &row.harness));
+            }
+            row
+        })
+        .collect();
+    (!everywhere.is_empty()).then_some(StartView { everywhere, projects: vec![], machines: None, last: None, installer: installer(see.model).and_then(|it| see.only_here(it)) })
 }
 pub fn tools(_: &See<'_>) -> Option<ToolsView> {
     None
 }
 
-/// Its accounts and extensions.
-pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
+/// The first setup and where the user's things are.
+pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
+    setup::show(see, view);
+}
 /// Why the login shell gave no environment.
 pub fn in_status(see: &See<'_>, status: &mut StatusView) {
     status.shell_env_problem = login::why(see.model);
@@ -172,7 +200,6 @@ pub fn in_status(see: &See<'_>, status: &mut StatusView) {
 
 stubs! {
     Harnesses;
-    agents: AgentInstall AgentConfigure AgentConfigureReset AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
+    agents: AgentConfigure AgentConfigureReset AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
         AgentRuleRemove AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault AgentDismissBanner;
-    desk: SetupOpen FolderSet;
 }

@@ -94,3 +94,43 @@ fn writes_nothing<T>(desk: &mut Desk, what: impl FnOnce(&mut Desk) -> T) -> T {
     assert!(written.is_empty(), "{written:?}");
     done
 }
+
+/// The harness supplies a child, not a shell command for a second launcher. Its tab can be the first on the desk.
+#[test]
+fn the_first_install_has_a_tab_until_its_output_is_dismissed() {
+    use deckhand_protocol::command::agents::{AgentInstall, InstallAction};
+    let mut desk = Desk::new();
+    desk.attaches();
+    let mut user = desk.window();
+    desk.watch(&mut user, &[ViewName::Start, ViewName::Tabs, ViewName::Desk]);
+    let disk = desk.there.0.borrow().files.clone();
+    disk.put("/home/ada/bin/npm", "a stand-in");
+    disk.mode("/home/ada/bin/npm", 0o755);
+    desk.does(|cx| {
+        launch::users_environment(cx, [("PATH".into(), "/home/ada/bin".into())].into());
+        harness::looks_anew(cx);
+    });
+    desk.works("OnDisk");
+    desk.works("OnDisk");
+    desk.hears(&mut user);
+    let row = &user.views.views().start.as_ref().unwrap().everywhere[0];
+    let offer = row.install.clone().unwrap();
+    let click = AgentInstall { harness: row.harness.clone(), action: InstallAction::Install, command: Some(offer.command), item: Some(offer.item), target: Some(offer.target), tab: None };
+    desk.asks(&mut user, click.clone());
+    desk.works("Check { adapter");
+    assert_eq!(desk.heard(&mut user).pop(), Some(crate::engine::testing::finished(Heard::Done)));
+    let views = user.views.views();
+    let tab = views.start.as_ref().unwrap().installer.as_ref().unwrap().get().tab;
+    let session = views.tabs.as_ref().unwrap().0[&tab].session;
+    assert_eq!(views.desk.as_ref().unwrap().session, Some(session));
+    let child = desk.model()[Sessions].tab(tab).unwrap().child().unwrap();
+    desk.holder(|holder| holder.reads_all());
+    desk.holder(|holder| vec![holder.starts(child)]);
+    desk.holder(|holder| vec![holder.ends(child, Some(0))]);
+    desk.hears(&mut user);
+    let shows = &user.views.views().tabs.as_ref().unwrap().0[&tab].shows;
+    assert!(matches!(shows, TabShows::Shell(shell) if shell.state == ShellState::Exited && shell.exit == Some(Exit::Code(0))));
+    desk.asks(&mut user, AgentInstall { action: InstallAction::Dismiss, tab: Some(tab), item: None, command: None, target: None, ..click });
+    assert_eq!(desk.answer(&mut user), Heard::Done);
+    assert!(desk.model()[Sessions].tab(tab).is_err() && desk.model()[Sessions].session(session).is_err());
+}

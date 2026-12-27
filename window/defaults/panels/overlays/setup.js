@@ -23,7 +23,7 @@ const TERMINAL = 220;
 
 /** What `ui.setup_run` started, by its tab. Null: nothing, or its tab is gone. @param {import("../../lib/store.js").DeckhandState} s @returns {Run | null} */
 export function runOf({ ui, views }) {
-  const { harness, tab } = /** @type {{ harness?: string, tab?: TabId }} */ (ui.setup_run ?? {});
+  const { harness, tab } = /** @type {{ harness?: string, tab?: TabId }} */ (views.start?.installer ?? ui.setup_run ?? {});
   const shows = views.tabs?.[tab]?.shows;
   if (shows?.kind !== "shell") return null;
   const code = shows.exit && "code" in shows.exit ? shows.exit.code : 0;
@@ -40,7 +40,7 @@ function running(view, { harness, tab, status, code }) {
       Row.new()
         .spacing("sm")
         .child(Text.new(said).size("sm").ink(status === "failed" ? "danger" : "secondary").wrap().flex_1().min_w_0())
-        .child(Button.new("setup-run-close").label("Close output").size("sm").variant("ghost").disabled(status === "running" || view.offline.value).on_click(() => void view.install({ harness, action: "dismiss" }))),
+        .child(Button.new("setup-run-close").label("Close output").size("sm").variant("ghost").disabled(status === "running" || view.offline.value).on_click(() => void view.install({ harness, action: "dismiss", tab }))),
     );
 }
 
@@ -62,7 +62,8 @@ function agent(view, one) {
         .min_w_0()
         .child(Text.new(name))
         .when(needs !== undefined, (it) => it.child(small(needs)))
-        .when(install !== undefined, (it) => it.child(Text.new(install.command).size("sm").ink("muted").mono().truncate())),
+        .when(!!install?.copy, (it) => it.child(small(`Copy: ${install.copy}`)))
+        .when(install !== undefined, (it) => it.child(Text.new(install.command).size("sm").ink("muted").mono().wrap())),
     )
     .child(StatusPill.new(...installed(one, view.versions.value?.[id])))
     .when(runs, (it) =>
@@ -74,7 +75,7 @@ function agent(view, one) {
             .size("sm")
             .loading(mine && view.installs())
             .disabled(view.installs() || view.offline.value)
-            .on_click(() => void view.install({ harness: id, action: update ? "update" : "install", command: install.command })),
+            .on_click(() => void view.install({ harness: id, action: update ? "update" : "install", item: install.item, target: install.target, command: install.command })),
         ),
     )
     .when(install !== undefined && !runs, (it) => it.child(Button.new(`setup-copy-${id}`).label(update ? "Copy update command" : "Copy install command").size("sm").on_click(copy)));
@@ -104,8 +105,9 @@ export function mainFolder(view) {
         .spacing("sm")
         .child(Input.new(view.mainFolder).label("Main folder").flex_1().min_w_0())
         .child(browseButton("setup-browse", (path) => view.mainFolder.set_value(path)))
-        .child(Button.new("setup-main-folder").label(home ? "Change" : "Use folder").disabled(view.offline.value || typed === "" || typed === home || !isWhole(typed)).on_click(() => void view.useMainFolder(typed))),
+        .child(Button.new("setup-main-folder").label(home ? "Change" : "Use folder").disabled(view.offline.value || typed === "" || typed === home || !isWhole(typed) || !isWhole(view.chatsFolder.value().trim()) || view.installs()).on_click(() => void view.useMainFolder(typed))),
     )
+    .child(Input.new(view.chatsFolder).label("Chats folder (blank: chats inside Main)"))
     .when(Boolean(why) && typed === path, (it) => it.child(small(`Found: ${why}.`)))
     .when(!isWhole(typed), (it) => it.child(Text.new("Write its whole path, from the first /.").size("sm").ink("warning").wrap()))
     .child(small(home ? `Now ${home}. Nothing is moved when you change it.` : "Deckhand keeps jobs, memory, Atlas and chats in it. It is made if it is not there."));

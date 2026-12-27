@@ -116,7 +116,7 @@ describe("the notices", () => {
   test("a warning is dismissed in the core, which says it no more", async () => {
     const banner = (kind: string, more: object = {}) => showTab(70, { shows: { banner: { kind, text: "Something is wrong.", ...more } } });
     const actions = () => ["start", "copy", "settings", "dismiss"].filter((one) => has(`warning-${one}`));
-    await show({ start: { everywhere: starts("codex").map((one) => ({ ...one, ...(one.harness === "codex" && { install: { command: "npm i -g codex", update: true, runs_here: true } }) })), projects: [] } });
+    await show({ start: { everywhere: starts("codex").map((one) => ({ ...one, ...(one.harness === "codex" && { install: { item: "cli", target: "copy", command: "npm i -g codex", update: true, runs_here: true } }) })), projects: [] } });
     await banner("too_old");
     expect([says("Something is wrong."), actions()]).toEqual([true, ["copy", "dismiss"]]);
     await press("warning-copy");

@@ -250,7 +250,7 @@ impl Model {
         self.domains.above.others.iter().find_map(is).unwrap_or_else(|| isnt_here(type_name::<T>()))
     }
     /// The engine's, then each domain's: always in the same order.
-    pub fn each_table(&self, see: &mut dyn FnMut(&dyn Table)) {
+    fn each_table(&self, see: &mut dyn FnMut(&dyn Table)) {
         self.engine.each_table(see);
         self.slots.iter().for_each(|slot| slot.state.each_of_its(see));
     }
@@ -306,8 +306,9 @@ impl Model {
     /// That no table is missed by what goes only over some of them.
     fn check_tables(&self) {
         for slot in &self.slots {
+            assert!(!slot.is_open, "a domain stayed open after settle");
             slot.state.each_of_its(&mut |table| {
-                assert!(slot.is_open || !table.touched(), "{:?} was changed, and nobody opened its domain: that is never stored", table.kept());
+                assert!(!table.touched(), "{:?} was changed, and nobody opened its domain: that is never stored", table.kept());
                 assert!(slot.was_looked_at.get() || !table.take_seen(), "{:?} was looked at, and no view would know", table.kept());
             });
         }
@@ -357,7 +358,8 @@ impl Model {
     }
     pub fn paid(&mut self) {
         if std::mem::take(&mut self.owes) {
-            self.each_table_mut(&mut |table| table.paid());
+            self.engine.each_table_mut(&mut |table| table.paid());
+            self.slots.iter_mut().for_each(|slot| slot.state.each_of_its_mut(&mut |table| table.paid()));
         }
     }
     pub fn settle(&mut self) {

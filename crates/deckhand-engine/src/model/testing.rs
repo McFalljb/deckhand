@@ -23,6 +23,10 @@ impl Model {
                 self.settle();
                 self.check_tables();
                 assert_ne!(self.generations[place], before, "{what}: shown");
+                self.take_seen();
+                self.reads_one(state, nth);
+                assert_eq!(self.take_seen(), [(place, self.generations[place])], "{what}: seen");
+                assert!(self.take_seen().is_empty(), "{what}: seen cleared");
                 assert_eq!((self.changes_one(state, nth), self.changes()), (had_row, changes.clone()), "{what}: the same row was there again");
                 self.owe();
                 self.settle();
@@ -35,6 +39,15 @@ impl Model {
             }
         }
         stored
+    }
+    fn reads_one(&self, state: TypeId, which: usize) {
+        let mut at = 0;
+        self.slot(state).expect("it is one of them").each_of_its(&mut |table| {
+            if at == which {
+                table.read_for_test();
+            }
+            at += 1;
+        });
     }
     fn changes_one(&mut self, state: TypeId, which: usize) -> bool {
         let (mut at, mut had_row) = (0, false);

@@ -160,6 +160,9 @@ pub trait Table {
     /// Changes it for a test: a row goes. `false`: it has none, and only counts as changed.
     #[cfg(any(test, feature = "testing"))]
     fn loses_a_row(&mut self) -> bool;
+    /// Looks at it for a test, so `take_seen` reports it.
+    #[cfg(any(test, feature = "testing"))]
+    fn read_for_test(&self);
 }
 
 /// A table in the store: it is there again after a crash.
@@ -266,6 +269,10 @@ impl<K, V> Table for Loose<K, V> {
         _ = self.deref_mut();
         true
     }
+    #[cfg(any(test, feature = "testing"))]
+    fn read_for_test(&self) {
+        _ = self.deref();
+    }
 }
 impl<K, V> Default for Live<K, V> {
     fn default() -> Self {
@@ -305,6 +312,10 @@ macro_rules! the_same_for_both {
         }
         fn take_moved(&self) -> bool {
             self.$rows.checked.replace(self.$rows.generation) != self.$rows.generation
+        }
+        #[cfg(any(test, feature = "testing"))]
+        fn read_for_test(&self) {
+            _ = self.$rows.len();
         }
         #[cfg(any(test, feature = "testing"))]
         fn loses_a_row(&mut self) -> bool {

@@ -3,6 +3,8 @@
 pub mod chats;
 #[cfg(test)]
 mod chats_tests;
+pub mod locks;
+pub mod look;
 pub mod read;
 pub mod rights;
 #[cfg(test)]
@@ -43,6 +45,10 @@ impl Places {
             // (every system's first process is on each real list)
             .or_else(|| self.processes.iter().any(|(number, _)| *number == 1).then_some("the processes"))
     }
+}
+
+fn safe(path: &Path) {
+    assert!(!is_real(path), "a test was handed a path outside its temporary folders");
 }
 
 /// Tests only use temporary folders. Reject everything else *before* even looking up the user's home.
@@ -106,3 +112,6 @@ mod tests {
         assert!(std::panic::catch_unwind(|| make([ok; 4], vec![(1, 0)])).is_err());
     }
 }
+
+#[cfg(test)]
+mod cut_tests;

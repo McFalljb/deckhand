@@ -2,12 +2,14 @@
 //! nowhere else. `scopes`: who is offered what. `lists`: what somebody is told, and that nothing in it tells of others. `scans`: nobody waits
 //! for a disk, and what a worker brings too late counts no more.
 
+mod adopt;
 mod heads;
 mod lists;
 mod profiles;
 mod scans;
 mod scopes;
 mod skills;
+mod verify;
 
 use std::time::Duration;
 

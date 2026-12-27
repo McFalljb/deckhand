@@ -91,7 +91,7 @@ impl Where {
         Ok(At { holds, active, archive })
     }
 }
-fn item(name: &Line, scope: &ProfileScope) -> Result<ledger::Item, Refusal> {
+pub(super) fn item(name: &Line, scope: &ProfileScope) -> Result<ledger::Item, Refusal> {
     let name = match scope {
         ProfileScope::Everywhere(_) => name.to_string(),
         ProfileScope::Project(it) => format!("{}:{name}", it.project),

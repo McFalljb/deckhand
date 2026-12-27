@@ -8,6 +8,7 @@
 //! | `scope` | where something is offered. [`Scope::holds`] is the one rule: harness, project or folder, and model |
 //! | `lint` | whether a skill is good enough to be given to an agent |
 //! | `scan` | reads the folders, each by itself, and only those that somebody looks at or needs |
+//! | `adopt` | reviews, moves and restores of harness files, with a receipt in the ledger commit |
 //! | `profile` | the starting points and changes to the user's and projects' profiles |
 //! | `list` | what somebody is told: first what is theirs at all, then all else |
 //! | `skill` | a skill's life (`write`), trust in companion files (`trust`), and per-chat use counts (`uses`) |
@@ -19,6 +20,7 @@
 //! - **A search** has its skills from [`for_search`].
 //! - **Whoever writes a file of the library's** says so: [`changed`].
 
+mod adopt;
 #[cfg_attr(not(test), expect(dead_code, reason = "whoever changes a profile (C4) writes with it"))]
 mod head;
 mod lint;
@@ -34,7 +36,7 @@ use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::library::ProfileFields,
     error::{ErrorCode, Refusal},
-    id::{ProjectId, SkillId},
+    id::{AdoptionId, ChangeId, ProjectId, SkillId},
     text::{HarnessId, Line, Wall},
 };
 
@@ -60,6 +62,9 @@ state! {
         workers: Live<(Root, UnitNo), ()>,
         /// Those that somebody has a view of.
         viewed: Live<(), Vec<Root>>,
+        adoptions: Kept<AdoptionId, adopt::Backup> = "adoptions",
+        receipts: Live<ChangeId, adopt::Receipt>,
+        verified: Live<(SkillId, ProjectId), skill::Verification>,
         /// Trusted companion-file digests for managed skills.
         skill_trust: Kept<SkillId, skill::Trusted> = "skill_trust",
         /// Usage counters for managed skills, never written into `SKILL.md`.
@@ -112,6 +117,9 @@ pub enum News {
 }
 impl Domain for Library {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        if let Some(event) = news.of::<ledger::News>() {
+            adopt::hear(cx, event);
+        }
         if let Some(crate::ledger::News::Changed(id)) = news.of() {
             scan::profiles_changed(cx, *id);
         }
@@ -140,6 +148,7 @@ impl Domain for Library {
     fn check(model: &Model) {
         scan::check(model);
         skill::check(model);
+        adopt::check(model);
     }
 }
 
@@ -193,8 +202,7 @@ pub fn profile(model: &Model, harness: &HarnessId, project: Option<ProjectId>, r
 
 stubs! {
     Library;
-    library: SkillVerify SkillAdopt AgentProfileAdopt LibraryInstructions
+    library: LibraryInstructions
         LibraryInstructionsSet LibraryInstructionsAdopt LibraryInstructionPlan LibraryInstructionApply LibraryTools LibraryToolActivate LibraryToolPolicy
-        LibraryPromptCreate LibraryTemplateSave LibraryTemplateApply LibraryTemplateSync LibraryTemplateUnlink LibraryAdoptions LibraryAdoptionRestore
-        LibraryAdoptionPurge;
+        LibraryPromptCreate LibraryTemplateSave LibraryTemplateApply LibraryTemplateSync LibraryTemplateUnlink;
 }

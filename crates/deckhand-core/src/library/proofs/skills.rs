@@ -66,20 +66,20 @@ fn all_scope() -> OrAll<ToolScope> {
 fn valid_body() -> Text {
     text("# Steps\n\n1. Run `cargo check`.\n2. Verify the build exits 0.\n\n## Error Recovery\n\n- If a dependency is missing, run `cargo fetch` and inspect the error.")
 }
-fn set_level(desk: &mut Desk, level: Level) {
+pub(super) fn set_level(desk: &mut Desk, level: Level) {
     desk.does(|cx| {
         drop(PolicySet { change: PolicyChange::Preset(PolicyPreset { preset: level, role: None }), place: which::Place::Default(Yes) }.run(cx).unwrap());
     });
 }
 /// Run a command until all library and ledger workers settle, returning its final reply or refusal.
-fn run<C: CommandArgs>(desk: &mut Desk, who: &mut Someone, command: C) -> Result<C::Reply, Refusal> {
+pub(super) fn run<C: CommandArgs>(desk: &mut Desk, who: &mut Someone, command: C) -> Result<C::Reply, Refusal> {
     desk.hears(who);
     desk.asks(who, command);
     rests(desk);
     answer::<C>(desk, who).expect("command settled with an answer")
 }
 /// Run a command that may ask the user for confirmation, accepting if `confirm` is true.
-fn run_with_confirm<C: CommandArgs>(desk: &mut Desk, who: &mut Someone, command: C, confirm: bool) -> (Option<String>, Result<C::Reply, Refusal>) {
+pub(super) fn run_with_confirm<C: CommandArgs>(desk: &mut Desk, who: &mut Someone, command: C, confirm: bool) -> (Option<String>, Result<C::Reply, Refusal>) {
     desk.hears(who);
     desk.asks(who, command);
     let mut warned = None;

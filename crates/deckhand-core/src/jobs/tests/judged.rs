@@ -51,7 +51,7 @@ fn to_switch_on_is_judged_by_what_then_runs_and_to_switch_off_gives_nothing() {
     assert_eq!(judge(Some(&on), &on), Judged::default());
     assert_eq!(judge(Some(&off), &on), Judged { beyond_author: true, grew: vec![Enabled] });
     // Off, and something else with it.
-    assert_eq!(judge(Some(&on), &off.replace("ls", "rm")), Judged { beyond_author: true, grew: vec![Script, Steps] });
+    assert_eq!(judge(Some(&on), &off.replace("\nls\n", "\nrm\n")), Judged { beyond_author: true, grew: vec![Script, Steps] });
     // Whose it is gives it nothing, and it is still a note that runs with everything.
     let owned = set(&on, "for_project", Some(&text("atlas"))).unwrap();
     assert_eq!(judge(Some(&on), &owned), Judged { beyond_author: true, grew: vec![] });

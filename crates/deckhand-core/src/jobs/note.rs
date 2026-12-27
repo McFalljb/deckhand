@@ -434,7 +434,7 @@ impl Note {
         // (what isn't a name could be the value itself: it isn't repeated)
         let script_env = all("script_env");
         wrong.unless(script_env.iter().all(|name| is_variable(name)), "`script_env`: only names of variables, without their values");
-        wrong.unless(!script_env.iter().any(|name| name.starts_with("DECKHAND_") || name.starts_with("PI_DESK_")), "`script_env`: no script gets Deckhand's own variables");
+        wrong.unless(!script_env.iter().any(|name| name.starts_with("DECKHAND_")), "`script_env`: no script gets Deckhand's own variables");
 
         let lines: Vec<&str> = body.split('\n').collect();
         let (steps, is_plain) = read_steps(&sections(&lines), &mut wrong, &mut warnings);

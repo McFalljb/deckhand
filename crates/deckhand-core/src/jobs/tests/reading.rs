@@ -85,7 +85,6 @@ fn whatever_isnt_understood_is_said() {
         ("handoff_model: --yolo/x", hi, "`handoff_model`"),
         ("script_env: [A B]", hi, "only names"),
         ("script_env: [DECKHAND_CONTROL_TOKEN]", hi, "Deckhand's own"),
-        ("script_env: PI_DESK_TOKEN", hi, "Deckhand's own"),
         ("", "", "nothing to do"),
         ("", "## Prompt\n\n", "nothing to do"),
         ("", "## Script\n```sh\nls\n```\n## Check\n```sh\nls\n```\n", "means the same"),

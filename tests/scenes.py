@@ -311,7 +311,15 @@ def mac_process(pid):
     if info[3] != pid or info[5] != os.getuid():  # pbi_pid, pbi_uid
         raise ProcessLookupError(pid)
     sec, usec = (ctypes.c_uint64 * 2).from_buffer(info, 120)
-    return sec * 1_000_000 + usec, info[25], info[42]  # start, pbi_pgid, p_idversion
+    return sec * 1_000_000 + usec, info[4], info[25], info[42]  # start, ppid, pgid, idversion
+
+
+def mac_signal(pid, version, sig):
+    # The kernel checks both pid and version at signal delivery, even after a slow save.
+    token = (ctypes.c_uint32 * 8)(0, 0, 0, 0, 0, pid, 0, version)
+    err = LIBC.proc_signal_with_audittoken(token, sig)
+    if err:
+        raise OSError(err, os.strerror(err))
 
 
 def birth(pid):
@@ -340,8 +348,43 @@ def mac_guard():
     raise OSError(err, os.strerror(err))  # SETEXEC only returns on failure
 
 
-def owned(record):
-    """Return (pid, birth) together. Never infer ownership from a command line."""
+def mac_uses_base(pid, prefixes):
+    def inside(path):
+        return any(path == base or path.startswith(base + b"/") for base in prefixes)
+
+    buf = ctypes.create_string_buffer(4096)
+    if LIBC.proc_pidpath(pid, buf, len(buf)) > 0 and inside(buf.value):
+        return True
+    # PROC_PIDVNODEPATHINFO: cwd. A detached holder may keep only its lock file open.
+    if LIBC.proc_pidinfo(pid, 9, 0, buf, 2352) == 2352 and inside(buf[152:1176].split(b"\0", 1)[0]):
+        return True
+    size = LIBC.proc_pidinfo(pid, 1, 0, None, 0)  # PROC_PIDLISTFDS
+    if size > 0:
+        fds = ((ctypes.c_int * 2) * (size // 8))()
+        count = LIBC.proc_pidinfo(pid, 1, 0, fds, ctypes.sizeof(fds))
+        for fd, kind in fds[:count // 8]:
+            if kind == 1 and LIBC.proc_pidfdinfo(pid, fd, 2, buf, 1200) == 1200:  # PROC_PIDFDVNODEPATHINFO
+                if inside(buf[176:1200].split(b"\0", 1)[0]):
+                    return True
+
+    # KERN_PROCARGS2: skip the executable, padding and exactly argc arguments. Only
+    # environment values count, never a command line that happens to name this attempt.
+    mib = (ctypes.c_int * 3)(1, 49, pid)
+    buf = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
+    size = ctypes.c_size_t(len(buf))
+    if LIBC.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) == 0:
+        argc = ctypes.c_int.from_buffer(buf).value
+        fields = buf[4:size.value].partition(b"\0")[2].lstrip(b"\0").split(b"\0")
+        for entry in fields[argc:]:
+            if not entry:
+                break
+            if inside(entry.partition(b"=")[2]):
+                return True
+    return False
+
+
+def owned(record, stopped):
+    """Choose a signal and (pid, birth, version) targets for one cleanup pass."""
     if not MAC:
         # Adopted orphans, not any other process on the machine. Reap before checking for more.
         while True:
@@ -349,39 +392,62 @@ def owned(record):
                 if not os.waitpid(-1, os.WNOHANG)[0]:
                     break
             except ChildProcessError:
-                return []
+                return signal.SIGKILL, []
         children = Path(f"/proc/self/task/{os.getpid()}/children").read_text().split()
         if not children:
             raise RuntimeError("a child is missing from the process list")
-        return [(pid, birth(pid)) for pid in map(int, children)]  # cannot recycle until waitpid
+        return signal.SIGKILL, [(pid, birth(pid), None) for pid in map(int, children)]
     pids = (ctypes.c_int * 65536)()
     size = LIBC.proc_listpids(4, os.getuid(), pids, ctypes.sizeof(pids))  # PROC_UID_ONLY
     if not 0 < size < ctypes.sizeof(pids):
         raise OSError("incomplete process list")
-    ours = []
+    guard = os.getpid()
+    base = Path(record["home"]).parent
+    prefixes = {bytes(base), bytes(base.resolve())}
+    roots, snapshot = {guard}, {}
     for pid in pids[:size // ctypes.sizeof(ctypes.c_int)]:
-        if pid <= 1 or pid == os.getpid():
+        if pid <= 1 or pid == guard:
             continue
         try:
-            born, group, _ = mac_process(pid)
-            if born >= record["processes"][0]["birth"] and (
-                    group == os.getpid() or LIBC.responsibility_get_pid_responsible_for_pid(pid) == os.getpid()):
-                ours.append((pid, born))
+            born, parent, group, version = mac_process(pid)
         except (ProcessLookupError, FileNotFoundError, PermissionError):
             continue
-    return ours
+        if born < record["processes"][0]["birth"]:
+            continue
+        resp = LIBC.responsibility_get_pid_responsible_for_pid(pid)
+        links = parent, resp, group
+        snapshot[pid, born, version] = links
+        if guard in links or mac_uses_base(pid, prefixes):
+            roots.add(pid)
+
+    # A holder takes responsibility for its own children, even across setsid and double fork.
+    while True:
+        before = len(roots)
+        roots.update(pid for (pid, _, _), links in snapshot.items() if not roots.isdisjoint(links))
+        if len(roots) == before:
+            break
+    targets = [key for key in snapshot if key[0] in roots]
+    new = [key for key in targets if key not in stopped]
+    if new:
+        return signal.SIGSTOP, new
+    # Killing a responsible process first would erase its children's link to it.
+    parents = {p for key in targets for p in snapshot[key][:2] if p != key[0]}
+    return signal.SIGKILL, [key for key in targets if key[0] not in parents] or targets
 
 
 def clean(path, record):
     until = time.monotonic() + 2
+    stopped = set()
     while True:
-        children = owned(record)
+        sig, children = owned(record, stopped)
         if not children:
             return
-        for pid, born in children:
+        for pid, born, version in children:
             try:
                 if MAC:
-                    current, _, version = mac_process(pid)
+                    current, _, _, current_version = mac_process(pid)
+                    if version != current_version:
+                        continue
                 else:
                     current = birth(pid)
             except (ProcessLookupError, FileNotFoundError, PermissionError):
@@ -394,18 +460,17 @@ def clean(path, record):
                 save(path, record)
             try:
                 if MAC:
-                    # The kernel checks both pid and version at signal delivery, even after a slow save.
-                    token = (ctypes.c_uint32 * 8)(0, 0, 0, 0, 0, pid, 0, version)
-                    err = LIBC.proc_signal_with_audittoken(token, signal.SIGKILL)
-                    if err:
-                        raise OSError(err, os.strerror(err))
+                    mac_signal(pid, version, sig)
+                    if sig == signal.SIGSTOP:
+                        stopped.add((pid, born, version))
                 else:  # adopted child: cannot recycle until we wait
                     os.kill(pid, signal.SIGKILL)
             except (ProcessLookupError, FileNotFoundError, PermissionError):
                 pass
         if time.monotonic() >= until:
             raise TimeoutError("descendants still running")
-        io_select.select([], [], [], 0.01)
+        if sig == signal.SIGKILL:
+            io_select.select([], [], [], 0.01)
 
 
 # The scene cannot exec until the guard has written its birth. Its alarm survives exec.

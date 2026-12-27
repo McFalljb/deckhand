@@ -234,14 +234,87 @@ sys.exit(1)'''
             cmd = "/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true"
             self.assertEqual(self.run_scenes(cmd)['a']['result'], 'pass', (self.tmp / 'a.log').read_text())
 
+        def test_disclaimed_holder_and_empty_env_children_are_reaped(self):
+            (self.tmp / 'scenes.py').symlink_to(scenes.__file__)
+            script = self.tmp / 'scene.py'
+            script.write_text('''import ctypes, json, os, signal, subprocess, sys
+from pathlib import Path
+from scenes import mac_process
+signal.alarm(4)
+pids = Path(__file__).with_name('pids')
+if pids.exists():
+    alive = []
+    for pid, born, version in json.loads(pids.read_text()):
+        try: os.kill(pid, 0)
+        except ProcessLookupError: continue
+        alive.append(pid)
+    assert not alive, alive
+    sys.exit(0)
+if len(sys.argv) == 1:
+    read, write = os.pipe()
+    if os.fork():
+        os.close(write)
+        assert os.read(read, 1) == b'!'
+        sys.exit(1)
+    lock = os.open(Path(os.environ['DECKHAND_RUNTIME_DIR'], 'holder.lock'), os.O_CREAT | os.O_RDWR)
+    os.set_inheritable(lock, True)
+    os.set_inheritable(write, True)
+    libc = ctypes.CDLL(None)
+    attr = ctypes.byref(ctypes.c_void_p())
+    assert not libc.posix_spawnattr_init(attr)
+    assert not libc.posix_spawnattr_setflags(attr, 0x40)  # POSIX_SPAWN_SETEXEC
+    assert not libc.responsibility_spawnattrs_setdisclaim(attr, 1)
+    argv = (ctypes.c_char_p * 4)(os.fsencode(sys.executable), os.fsencode(__file__), str(write).encode())
+    raise OSError(libc.posix_spawn(None, argv[0], None, attr, argv, (ctypes.c_char_p * 1)()))
+os.setsid()
+os.chdir('/')
+def sleeper():
+    null = subprocess.DEVNULL
+    return subprocess.Popen(['/bin/sleep', '4'], env={}, start_new_session=True, close_fds=True,
+                            stdin=null, stdout=null, stderr=null).pid
+detached = pids.with_name('detached')
+mid = os.fork()
+if not mid:
+    detached.write_text(str(sleeper()))
+    os._exit(0)
+assert os.waitpid(mid, 0)[1] == 0
+children = [os.getpid(), sleeper(), int(detached.read_text())]
+identities = []
+for pid in children:
+    born, *_, version = mac_process(pid)
+    identities.append((pid, born, version))
+pids.write_text(json.dumps(identities))
+os.write(int(sys.argv[1]), b'!')
+signal.pause()
+''')
+            bystander = subprocess.Popen(['/bin/sleep', '4'])
+            self.addCleanup(lambda: (bystander.kill(), bystander.wait(timeout=2)))
+            identities = self.tmp / 'pids'
+            def cleanup():
+                if identities.exists():
+                    for pid, _, version in reversed(json.loads(identities.read_text())):
+                        with contextlib.suppress(ProcessLookupError):
+                            scenes.mac_signal(pid, version, signal.SIGKILL)
+            self.addCleanup(cleanup)
+            result = self.run_scenes(shlex.join([sys.executable, '-B', str(script)]))['a']
+            self.assertEqual(result['result'], 'FLAKY', (self.tmp / 'a.log').read_text())
+            expected = {(pid, born) for pid, born, _ in json.loads(identities.read_text())}
+            self.assertEqual(len(expected), 3)
+            record = json.loads((self.tmp / 'a.launch.json').read_text())
+            self.assertLessEqual(expected, {(p['pid'], p['birth']) for p in record['processes']})
+            self.assertIsNone(bystander.poll())
+
     def test_recycled_pids_are_not_recorded_or_signalled(self):
         path = self.tmp / 'launch.json'
-        record = {'processes': [{'pid': os.getpid(), 'birth': 1}]}
+        record = {'home': str(self.tmp / 'home'), 'processes': [{'pid': os.getpid(), 'birth': 1}]}
         probes, signals = [], []
         def pids(kind, uid, buf, size):
-            if probes:
+            if signals and signals[-1][-1] == signal.SIGKILL:
                 buf[0] = os.getpid()
                 return 4
+            if probes:
+                buf[:2] = [103, 104]
+                return 8
             buf[:4] = [101, 102, 103, 104]
             return 16
         def info(pid, flavor, arg, buf, size):
@@ -258,14 +331,14 @@ sys.exit(1)'''
             pid = token[5]
             signals.append((pid, token[7], sig))
             self.assertIn(pid, [p['pid'] for p in json.loads(path.read_text())['processes']])
-            return errno.EPERM if pid == 103 else 0
+            return errno.EPERM if pid == 103 and sig == signal.SIGKILL else 0
         kernel = SimpleNamespace(proc_listpids=pids, proc_pidinfo=info, proc_signal_with_audittoken=send,
                                  responsibility_get_pid_responsible_for_pid=lambda pid: os.getpid())
         with patch.object(scenes, 'MAC', True), patch.object(scenes, 'LIBC', kernel), patch.object(os, 'kill') as kill:
             scenes.clean(path, record)
         kill.assert_not_called()
         self.assertEqual([p['pid'] for p in record['processes'][1:]], [103, 104])
-        self.assertEqual(signals, [(p, p + 1000, signal.SIGKILL) for p in [103, 104]])
+        self.assertEqual(signals, [(p, p + 1000, sig) for sig in [signal.SIGSTOP, signal.SIGKILL] for p in [103, 104]])
 
     def test_start_exits_before_the_guard_opens_the_gate(self):
         popen = subprocess.Popen

@@ -15,13 +15,14 @@ workspace = true
 
 [features]
 # The made-up world and the scripts of the tests with all domains, for `deckhand-sim`, which nobody ships: see deckhand-engine.
-sim = ["deckhand-engine/testing", "deckhand-policy/testing", "deckhand-settings/testing", "deckhand-terminal/testing"]
+sim = ["deckhand-engine/testing", "deckhand-launch/testing", "deckhand-policy/testing", "deckhand-settings/testing", "deckhand-terminal/testing"]
 
 [dependencies]
 aes-gcm.workspace = true
 deckhand-engine.workspace = true
 deckhand-files.workspace = true
 deckhand-holder-wire.workspace = true
+deckhand-launch.workspace = true
 deckhand-policy.workspace = true
 deckhand-protocol.workspace = true
 deckhand-release.workspace = true
@@ -38,6 +39,7 @@ toml_edit.workspace = true
 
 [dev-dependencies]
 deckhand-engine = { workspace = true, features = ["testing"] }
+deckhand-launch = { workspace = true, features = ["testing"] }
 deckhand-policy = { workspace = true, features = ["testing"] }
 deckhand-settings = { workspace = true, features = ["testing"] }
 deckhand-terminal = { workspace = true, features = ["testing"] }

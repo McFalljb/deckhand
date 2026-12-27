@@ -17,7 +17,7 @@ sys.dont_write_bytecode = True
 import rust_source
 
 OURS, ALL = "crates/*/src", "crates/*/src window/src window/crates/*/src"
-CORE = " ".join(f"crates/deckhand-{it}/src" for it in ("core", "engine", "settings", "policy", "terminal"))
+CORE = " ".join(f"crates/deckhand-{it}/src" for it in ("core", "engine", "settings", "policy", "terminal", "launch"))
 # name, where, what, what to do instead, and which files have how many
 RULES = [
     ("raw-read", OURS, r"\brustix::io::readv?\b|\brustix::net::recv\w*|\blibc::(?:read|recv|recvfrom|recvmsg)\b|\bUnixStream\b",

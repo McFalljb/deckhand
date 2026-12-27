@@ -18,7 +18,7 @@ mod env;
 mod plan;
 #[cfg(test)]
 mod proofs;
-#[cfg(any(test, feature = "sim"))]
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod to_end;
 mod why;

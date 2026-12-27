@@ -140,6 +140,9 @@ struct Row {
     /// The change that this one undid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     undoes: Option<ChangeId>,
+    /// A plugin version was set aside. Its source is still there, so the file change itself remains undoable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    set_aside_by: Option<ChangeId>,
     /// A choice that a command has set back: in which unit the undo that has this done began to wait for it. That one goes on, and any other
     /// that waits is refused. (None waits any more once the core has ended.)
     #[serde(skip)]
@@ -444,6 +447,26 @@ pub fn removed_folders(model: &Model, kind: LedgerKind) -> impl Iterator<Item = 
 pub fn made_since(model: &Model, kind: LedgerKind, since: Wall) -> usize {
     let is_one = |row: &Row| row.kind == kind && row.at >= since && row.undoes.is_none() && row.by.as_ref().is_some_and(|by| !by.is_user());
     model[Ledger].changes.iter().filter(|(_, row)| is_one(row)).count()
+}
+/// The user went back to a previous approved copy. Count the decision once, independently of undoing a source edit.
+pub fn set_aside(cx: &mut Cx<'_>, source: ChangeId, by: ChangeId) {
+    if let Some(row) = cx.model[Ledger].changes.change(&source)
+        && row.kind == LedgerKind::Plugin
+    {
+        row.set_aside_by.get_or_insert(by);
+    }
+}
+/// Agent changes since the cutoff, those undone, and the latest timestamp. A grant has its own brake.
+pub fn agent_changes(model: &Model, kind: LedgerKind, since: Wall) -> (usize, usize, Option<Wall>) {
+    let mut count = (0, 0, None);
+    for (_, row) in model[Ledger].changes.iter() {
+        if row.kind == kind && row.at >= since && row.undoes.is_none() && row.under.is_none() && matches!(row.by, Some(Caller::Agent { .. })) && !matches!(row.stands, Stands::UnderWay { .. }) {
+            count.0 += 1;
+            count.1 += usize::from(row.set_aside_by.is_some() || matches!(row.stands, Stands::Undone { .. }));
+            count.2 = count.2.max(Some(row.at));
+        }
+    }
+    count
 }
 /// Whose notes were changed, and when, is for the user and Atlas. Everybody else hears of what they did themselves, and of the others what
 /// they hear of a change that isn't there. As long as agents have no memory, that is so for all of them, and all changes.

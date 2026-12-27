@@ -7,6 +7,9 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
     match of {
         W::COMMENTS_MAX | W::COMMENT_TEXT_BYTES_MAX | W::COMMENT_LABEL_BYTES_MAX => crate::comments::proofs::only_the_oldest_resolved_note_makes_room,
         W::COMMENT_IMAGES_MAX | W::COMMENT_IMAGE_BYTES_MAX => crate::comments::proofs::pictures_are_bounded_but_the_words_stay,
+        W::PLUGIN_FILES_MAX | W::PLUGIN_BYTES_MAX | W::PLUGIN_DEPTH_MAX | W::PLUGIN_MANIFEST_MAX | W::PLUGIN_WORKER_MAX => crate::plugins::proofs::package_bounds,
+        W::PLUGIN_ACTIONS_MAX | W::PLUGIN_EVENTS_MAX | W::PLUGIN_PANES_MAX | W::PLUGIN_LINKS_MAX => crate::plugins::proofs::manifest_bounds,
+        W::AGENT_PLUGINS_MAX => crate::plugins::proofs::oldest_first,
         W::CHILDREN_MAX => crate::sessions::proofs::agents::children::sixteen_work_at_once_for_one_and_the_refusal_names_them,
         W::ITEMS_MAX | W::ITEMS_KEPT_MAX => crate::mail::proofs::items::twenty_wait_and_fifty_more_are_kept,
         W::ITEM_NAME_BYTES_MAX | W::ITEM_LINE_BYTES_MAX | W::ITEM_ABOUT_BYTES_MAX | W::ITEM_CONTEXT_BYTES_MAX => crate::mail::proofs::items::what_is_too_long_is_refused_and_not_cut,

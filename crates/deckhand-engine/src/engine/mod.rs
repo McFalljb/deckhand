@@ -754,7 +754,15 @@ impl Core {
         self.write_down(of, &told, &turn, did, lasting);
         // What ends counts whatever the disk says: it was refused, somebody said no, or nobody wants it any more.
         let ends = told.is_err() || turn.decided.iter().any(|it| matches!(it, Decided::Over(..) | Decided::Cancelled(..)));
-        let not_stored = self.store(turn.effect(), if ends { IfNotStored::Owed } else { if_not }).err();
+        // An emergency stop takes effect even with a full disk. Never extend this to a resume, a wait or a single approval.
+        use deckhand_protocol::{command::Command, which::OrAll};
+        let emergency = matches!(told, Ok(Told::Reply(_)))
+            && of.is_some_and(|id| match &*self.life.request(id).task().asked.command {
+                Command::PluginPauseAll(stop) => stop.paused,
+                Command::PluginDisable(stop) => matches!(stop.which, OrAll::All(_)),
+                _ => false,
+            });
+        let not_stored = self.store(turn.effect(), if ends || emergency { IfNotStored::Owed } else { if_not }).err();
         if let Some(why) = &not_stored {
             (turn, lasting) = (Turn::default(), false);
             self.life.because(of, why);

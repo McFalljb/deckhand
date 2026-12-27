@@ -35,4 +35,17 @@ deckhand_engine::limits! {
     PANELS_MAX: usize = 16, Wire Refuse;
     /// Rows in all of them together. The rest is left out, and a last one says how many that are.
     PANEL_ROWS_MAX: usize = 200, Wire Replace;
+
+    /// Whole local packages, including files that no manifest mentions.
+    PLUGIN_FILES_MAX: usize = 256, Wire Refuse;
+    PLUGIN_BYTES_MAX: usize = 4 << 20, Wire Refuse;
+    PLUGIN_DEPTH_MAX: usize = 6, Wire Refuse;
+    PLUGIN_MANIFEST_MAX: usize = 64 << 10, Wire Refuse;
+    PLUGIN_WORKER_MAX: usize = 256 << 10, Wire Refuse;
+    PLUGIN_ACTIONS_MAX: usize = 64, Wire Refuse;
+    PLUGIN_EVENTS_MAX: usize = 32, Wire Refuse;
+    PLUGIN_PANES_MAX: usize = 16, Wire Refuse;
+    PLUGIN_LINKS_MAX: usize = 32, Wire Refuse;
+    /// Active packages made by agents outside Free.
+    AGENT_PLUGINS_MAX: usize = 128, Workers Refuse;
 }

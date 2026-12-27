@@ -30,7 +30,7 @@ const MOST: Duration = Duration::from_millis(1500);
 const DEPTH: &str = "DECKHAND_STATUSLINE_DEPTH";
 
 pub fn run() -> u8 {
-    let (began, until) = (machine::awake(), Instant::now() + MOST);
+    let (began, until) = (machine::awake(), Instant::now() + edge::patience(MOST));
     let input = edge::input_until(until);
     if env::var_os(DEPTH).is_some_and(|depth| !depth.is_empty()) {
         return DONE;

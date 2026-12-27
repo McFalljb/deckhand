@@ -103,11 +103,12 @@ struct Judge {
     is_over: bool,
     is_deaf: bool,
 }
-const HAS: [&[&str]; 2] = [&[], &["agent.stop"]];
+/// By how many tools the agent has.
+static OFFERS: LazyLock<[Offers; 2]> = LazyLock::new(|| [&[][..], &["agent.stop"]].map(|has| offers(CLAUDE, "tab_agent", has)));
 
 /// `None`: that nobody knows it.
 fn list(known: Option<usize>) -> Value {
-    static LISTS: LazyLock<Vec<Value>> = LazyLock::new(|| HAS.iter().map(|has| serde_json::to_value(offers(CLAUDE, "tab_agent", has).server(CLAUDE).tools).unwrap()).collect());
+    static LISTS: LazyLock<Vec<Value>> = LazyLock::new(|| OFFERS.iter().map(|offers| serde_json::to_value(offers.server(CLAUDE).tools).unwrap()).collect());
     known.map_or(Value::Null, |many| LISTS[many].clone())
 }
 
@@ -167,7 +168,7 @@ impl World {
             Now::Cancels(id) => line(json!({ "method": "notifications/cancelled", "params": { "requestId": id } })),
             Now::Looked(look, word) => {
                 let looked = match word {
-                    Word::Has(many) => Ok(offers(CLAUDE, "tab_agent", HAS[many])),
+                    Word::Has(many) => Ok(OFFERS[many].clone()),
                     Word::IsUnknown => unknown(true),
                     Word::IsAway => unknown(false),
                 };
@@ -343,6 +344,7 @@ const NOTHING_MORE: Bounds = Bounds { requests: 0, asks: &[], looks: usize::MAX,
 type Seen = (&'static str, fn(&Judge) -> bool);
 /// Follows every order there is. Those that lead to the same are followed once. `sometimes`: what has to be among them.
 fn every_order(bounds: &Bounds, sometimes: &[Seen]) {
+    let begun = std::time::Instant::now();
     let world = World { server: Server::new(CLAUDE, bounds.limits), judge: Judge::default() };
     let (mut seen, mut next, mut times) = (HashSet::new(), VecDeque::from([(world, 0)]), vec![0; sometimes.len()]);
     while let Some((world, steps)) = next.pop_front() {
@@ -363,17 +365,18 @@ fn every_order(bounds: &Bounds, sometimes: &[Seen]) {
             }
         }
     }
-    println!("{} states", seen.len());
-    for ((what, _), times) in sometimes.iter().zip(times) {
+    println!("{} states in {:?}", seen.len(), begun.elapsed());
+    for ((what, _), times) in sometimes.iter().zip(&times) {
         println!("{times} times: {what}");
+    }
+    for ((what, _), times) in sometimes.iter().zip(times) {
         assert!(times > 0, "never: {what}");
     }
 }
 
-#[test]
-fn whatever_the_order_each_call_has_one_answer_and_only_it_is_stopped() {
+fn calls(steps: usize) {
     every_order(
-        &Bounds { requests: 3, asks: &[Now::Calls, Now::AsksWrong], looks: 0, steps: usize::MAX, limits: Limits { untaken: LINE_MIN, ..SMALL } },
+        &Bounds { requests: 3, asks: &[Now::Calls, Now::AsksWrong], looks: 0, steps, limits: Limits { untaken: LINE_MIN, ..SMALL } },
         &[
             ("a call waits for its place", |judge| judge.begun.len() == 2 && judge.requests == [Request::Call; 3] && !judge.answered.contains(&3)),
             ("two run, and one of them is stopped", |judge| judge.begun.len() == 2 && judge.stopped.len() == 1 && !judge.is_over),
@@ -385,10 +388,9 @@ fn whatever_the_order_each_call_has_one_answer_and_only_it_is_stopped() {
         ],
     );
 }
-#[test]
-fn whatever_the_order_a_list_is_told_by_a_look_that_began_later_and_again_when_it_changed() {
+fn lists(steps: usize) {
     every_order(
-        &Bounds { requests: 2, asks: &[Now::Lists, Now::Begins], looks: 2, steps: usize::MAX, limits: Limits { wait: 2, ..SMALL } },
+        &Bounds { requests: 2, asks: &[Now::Lists, Now::Begins], looks: 2, steps, limits: Limits { wait: 2, ..SMALL } },
         &[
             ("two wait for it", |judge| judge.requests.len() == 2 && judge.answered.is_empty()),
             ("a look is too old for the one that came last", |judge| judge.known.len() == 1 && judge.answered == [1].into() && !judge.is_over && judge.writes.is_none() && judge.waits(2)),
@@ -399,10 +401,9 @@ fn whatever_the_order_a_list_is_told_by_a_look_that_began_later_and_again_when_i
     );
 }
 /// The same all at once, for the first steps, with less room than what comes needs.
-#[test]
-fn whatever_the_order_neither_holds_up_the_other() {
+fn all_at_once(steps: usize) {
     every_order(
-        &Bounds { requests: 4, asks: &[Now::Calls, Now::Lists, Now::AsksWrong], looks: 2, steps: 5, limits: SMALL },
+        &Bounds { requests: 4, asks: &[Now::Calls, Now::Lists, Now::AsksWrong], looks: 2, steps, limits: SMALL },
         &[
             ("a call is refused, for there is no room", |judge| judge.refused.iter().any(|id| judge.requests[*id as usize - 1] == Request::Call)),
             ("a list is refused, for there is no room", |judge| judge.refused.iter().any(|id| judge.requests[*id as usize - 1] == Request::List)),
@@ -412,6 +413,34 @@ fn whatever_the_order_neither_holds_up_the_other() {
             }),
         ],
     );
+}
+
+#[test]
+fn whatever_the_order_each_call_has_one_answer_and_only_it_is_stopped() {
+    calls(6);
+}
+#[test]
+#[ignore = "the same for long: some seconds"]
+fn whatever_the_order_each_call_has_one_answer_and_only_it_is_stopped_at_length() {
+    calls(usize::MAX);
+}
+#[test]
+fn whatever_the_order_a_list_is_told_by_a_look_that_began_later_and_again_when_it_changed() {
+    lists(6);
+}
+#[test]
+#[ignore = "the same for long: some seconds"]
+fn whatever_the_order_a_list_is_told_by_a_look_that_began_later_and_again_when_it_changed_at_length() {
+    lists(usize::MAX);
+}
+#[test]
+fn whatever_the_order_neither_holds_up_the_other() {
+    all_at_once(4);
+}
+#[test]
+#[ignore = "the same for long: some seconds"]
+fn whatever_the_order_neither_holds_up_the_other_at_length() {
+    all_at_once(5);
 }
 
 // ---- how much waits

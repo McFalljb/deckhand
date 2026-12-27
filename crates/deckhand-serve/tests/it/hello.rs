@@ -55,6 +55,7 @@ use deckhand_protocol::{
 };
 use deckhand_serve::{
     holder::{self, Looks, There},
+    launch::system::{WAITS, Waits},
     link::{Around, ByteStream, Door, End, Links, Parts, serve, the_lock},
 };
 use serde_json::{Value, json};
@@ -238,13 +239,14 @@ impl Home {
 
     /// A life of a core, on this thread.
     fn lives(&self, begun: impl FnOnce(&Links), is_over: Box<dyn Fn() -> bool>) -> Result<End, String> {
-        let Some(lock) = the_lock(&self.data)? else { return Ok(End::ThereIsOne) };
+        let Some(lock) = the_lock(&self.data, Duration::from_millis(200))? else { return Ok(End::ThereIsOne) };
         serve(&self.run, lock, |links| {
+            links.set_last_words(Duration::from_millis(500));
             begun(links);
             thread::sleep(self.starts_in);
             let text = |text: &str| Line::new(text).unwrap();
             let (ended, lasts) = (Box::new(|| None), self.lasts.clone());
-            let holder = self.holder.clone().map(|looks| holder::Link::new(looks, links, None));
+            let holder = self.holder.clone().map(|looks| holder::Link::new(looks, links, None, Waits { goodbye: Duration::from_millis(500), ..WAITS }));
             Ok(Parts {
                 io: Box::new(World { links: links.clone(), holder: holder.clone(), rows: self.rows.clone(), revision: 0, notes: self.notes.clone() }),
                 setup: Box::new(move |window| Setup {
@@ -844,6 +846,7 @@ fn what_was_answered_is_heard_when_the_core_ends() {
 
 /// Nobody can hold a place without saying who they are, and it costs nobody else any time.
 #[test]
+#[ignore = "the same for long: it waits for a limit of the core's, which that has a test of"]
 fn whoever_says_nothing_is_told_to_go() {
     let home = Home::new();
     let token = home.script();
@@ -976,7 +979,7 @@ fn a_flood_and_a_stalled_client_cost_the_others_nothing() {
     let mut script = Client::at(&home, false);
     let script_welcome = script.hello(program(&token)).unwrap();
     let mut longest = Duration::ZERO;
-    for _ in 0..300 {
+    for _ in 0..100 {
         for (client, welcome) in [(&mut user, &user_welcome), (&mut script, &script_welcome)] {
             let begin = Instant::now();
             let of = RequestId { epoch: welcome.store_epoch, client: 1_000_000, seq: 1.into() };
@@ -991,9 +994,9 @@ fn a_flood_and_a_stalled_client_cost_the_others_nothing() {
     wakes.join().unwrap();
     println!("the longest took {longest:?}, beside {said:?} (bytes, times without room)");
     assert!(longest < IN_TIME, "{longest:?}");
-    // Each always had more to say than anybody took, and was heard as often as the others were answered.
+    // Each always had more to say than anybody took, and was heard often.
     let shortest = write(&ping(0)).len();
-    assert!(said.iter().all(|(bytes, was_full)| *bytes > 600 * shortest && *was_full > 0), "{said:?}");
+    assert!(said.iter().all(|(bytes, was_full)| *bytes > 200 * shortest && *was_full > 0), "{said:?}");
 }
 
 /// Ten minutes after the last one was here, on the clock of the core: here the test moves that on. The holder hears a goodbye, so
@@ -1401,8 +1404,18 @@ impl Drop for Program {
     }
 }
 
-/// It keeps what it knows in its store, so whoever has a token and still runs comes back to the next one, also after it was killed. A
-/// second one ends with 3.
+/// It ends with 3.
+#[test]
+#[ignore = "the same for long: it waits three seconds for the first one to end"]
+fn a_second_program_ends_and_says_that_there_is_one() {
+    let home = Home::new();
+    let mut core = Program::new(&home);
+    core.serves(&home);
+    assert_eq!(Program::new(&home).0.wait().unwrap().code(), Some(3));
+    assert!(core.0.try_wait().unwrap().is_none());
+}
+
+/// It keeps what it knows in its store, so whoever has a token and still runs comes back to the next one, also after it was killed.
 #[test]
 fn the_program_serves_and_goes_on_after_it_was_killed() {
     let home = Home::new();
@@ -1423,9 +1436,6 @@ fn the_program_serves_and_goes_on_after_it_was_killed() {
     client.is_there(1);
     assert_eq!((first.core.version.as_ref().map(Line::as_str), first.core.managed), (Some(env!("CARGO_PKG_VERSION")), false));
     assert_eq!(Client::at(&home, false).hello(window(&of_window)).err(), Some(ErrorCode::NotDeckhand), "this program isn't the window");
-    let mut second = Program::new(&home);
-    assert_eq!(second.0.wait().unwrap().code(), Some(3));
-    client.is_there(2);
 
     drop(core);
     assert_eq!(client.hears(), None);

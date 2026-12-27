@@ -14,7 +14,6 @@ use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant};
 
 use deckhand_holder_wire::handoff::Took;
-use deckhand_holder_wire::limits::HANDOFF_WAIT;
 use deckhand_holder_wire::state::{Owner, State};
 use deckhand_os::{fd, process, sock};
 use deckhand_trust::kernel::{CodeIdentity, code_of_peer, image_allowed, successor_allowed};
@@ -36,6 +35,8 @@ pub(super) struct Keeper {
     pub has: Vec<(Owner, RawFd)>,
     pub run_dir: String,
     pub given: Given,
+    /// For each step of the handing over.
+    pub within: Duration,
 }
 
 pub(super) fn keep(it: Keeper) -> ! {
@@ -74,7 +75,7 @@ pub(super) fn keep(it: Keeper) -> ! {
 }
 
 fn hand_over(it: &Keeper, talk: &Talk, has: &[BorrowedFd<'_>]) -> Result<(), String> {
-    let limit = || Instant::now() + HANDOFF_WAIT;
+    let limit = || Instant::now() + it.within;
     let (peer, token) = talk.who_takes(limit()).map_err(|e| format!("it never came ({e})"))?;
     let who = successor_allowed(own_uid(), it.holder.pid, it.holder.pidversion, peer);
     let what = image_allowed(it.own.as_ref(), code_of_peer(&token).as_ref());

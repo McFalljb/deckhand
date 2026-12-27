@@ -8,7 +8,7 @@ use deckhand_holder_wire::io::HolderIo;
 use crate::Holder;
 use crate::child::Child;
 use crate::children::TERMINATE;
-use crate::habits::{END_WAIT, IDLE_WAIT, REAP_WAIT};
+use crate::habits::Waits;
 
 /// Why it is over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,9 +42,9 @@ impl Life {
     pub fn is_ending(&self) -> bool {
         matches!(self, Self::Ending { .. })
     }
-    pub fn deadline(&self) -> Option<Moment> {
+    pub fn deadline(&self, waits: &Waits) -> Option<Moment> {
         match self {
-            Self::On { idle } => idle.map(|since| since.after(IDLE_WAIT)),
+            Self::On { idle } => idle.map(|since| since.after(waits.idle)),
             Self::Ending { until, .. } => Some(*until),
             Self::Over(_) => None,
         }
@@ -62,7 +62,7 @@ impl<Io: HolderIo> Holder<Io> {
         }
         let all: Vec<_> = self.children.iter().filter(|(_, c)| !c.is_released()).map(|(key, _)| key).collect();
         all.into_iter().for_each(|key| self.let_go(io, key, TERMINATE));
-        self.life = Life::Ending { until: io.now().after(END_WAIT), killed: false };
+        self.life = Life::Ending { until: io.now().after(self.bounds.waits.end), killed: false };
     }
 
     /// No core is attached any more, and none is expected.
@@ -70,7 +70,7 @@ impl<Io: HolderIo> Holder<Io> {
         if self.keeps_sessions {
             return;
         }
-        let until = io.now().after(END_WAIT);
+        let until = io.now().after(self.bounds.waits.end);
         let (told, all): (Vec<_>, Vec<_>) = self.children.iter().filter(|(_, c)| !c.is_gone()).map(|(key, c)| (key, c.is_being_ended(), c.deadline)).partition(|it| it.1);
         if !all.is_empty() {
             io.log(format_args!("nothing is to be kept, so {} children end with their core", all.len()));
@@ -85,7 +85,7 @@ impl<Io: HolderIo> Holder<Io> {
             Life::On { idle } => {
                 self.life = match idle {
                     _ if !self.is_idle() => Life::On { idle: None },
-                    Some(since) if now >= since.after(IDLE_WAIT) => {
+                    Some(since) if now >= since.after(self.bounds.waits.idle) => {
                         io.log(format_args!("nobody needs it any more, so it ends"));
                         io.stop_listening();
                         Life::Over(Over::Idle)
@@ -103,7 +103,7 @@ impl<Io: HolderIo> Holder<Io> {
                             io.close(key);
                         }
                     }
-                    self.life = Life::Ending { until: io.now().after(REAP_WAIT), killed: true };
+                    self.life = Life::Ending { until: io.now().after(self.bounds.waits.reap), killed: true };
                 } else if now >= until || (gone && self.links.is_empty()) {
                     io.log(format_args!("it ends, as it was asked to; {} children couldn't be ended", self.children.len()));
                     while let Some((id, _)) = self.links.pop_first() {

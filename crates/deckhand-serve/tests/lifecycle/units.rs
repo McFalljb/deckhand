@@ -67,14 +67,14 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
         ExitCode::FAILURE
     };
     let is = |name: &str, how: &str| orders[name].as_str() == Some(how);
-    // `waits`: until the test has done what it has to do meanwhile, however long that takes. `tries again`: for 5 s after its first
+    // `waits`: until the test has done what it has to do meanwhile, however long that takes. `tries again`: for 1 s after its first
     // start, whatever ends then (the real one does that five times, 2 s apart)
-    let is_new = || data.join("tools/unit").metadata().and_then(|about| about.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_secs(5)));
+    let is_new = || data.join("tools/unit").metadata().and_then(|about| about.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_secs(1)));
     let waits = is("unit", "waits") && !data.join("go-on").exists() || is("unit", "tries again") && is_new();
     match (tool, words) {
         ("systemd-run", _) if is("scope", "fails") => fails("Failed to connect to bus: No medium found"),
         ("systemd-run", ["--user", "--scope", "--quiet", "--collect", "--unit", _, "--", program, rest @ ..]) if is("scope", "is slow") => {
-            std::thread::sleep(Duration::from_millis(1500));
+            std::thread::sleep(Duration::from_millis(300));
             panic!("{}", Command::new(program).args(rest).exec())
         }
         ("systemd-run", _) if is("scope", "hangs") => {
@@ -316,7 +316,7 @@ fn a_start_that_does_nothing_since_the_unit_still_ends_is_made_again() {
         rig.wait_until("nobody can come in any more", || !socket.exists());
         let said = std::thread::scope(|scope| {
             let launch = scope.spawn(|| rig.launch());
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(150));
             process::signal(holder, libc::SIGCONT).unwrap();
             launch.join().unwrap()
         });
@@ -357,7 +357,7 @@ fn each_is_started_as_it_is_chosen_at_that_moment() {
 /// `launch` stands still meanwhile, so it sees it only as the other version.
 fn a_core_in_a_scope_may_have_become_the_one_on_trial() {
     let rig = with_tools(Rig::new());
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     let two = rig.install(&rig.package("two"));
     rig.play(json!({ "core": "serves", "scope": "is slow" }));
     let launch = rig.command(&rig.cores().program(places::CURRENT, places::CORE), &["launch"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -414,12 +414,15 @@ fn a_unit_that_cannot_be_read_holds_nobody_up() {
 
 fn a_program_is_in_a_scope_of_its_own_or_started_directly() {
     let rig = with_tools(Rig::new());
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     calls(&rig);
     // (each name ends with random digits)
     let names = |calls: &[String]| calls.iter().map(|call| call.split(' ').nth(6).unwrap().rsplit_once('-').unwrap().0.to_owned()).collect::<Vec<_>>();
     for (how, sentence) in [("works", None), ("fails", Some("No medium found")), ("hangs", Some("systemd-run took too long"))] {
         rig.play(json!({ "scope": how }));
+        if how == "hangs" {
+            rig.waits(json!({ "system": 300 }));
+        }
         let before = rig.log("core.log").len();
         let said = rig.launch().unwrap();
         rig.check_one_of_each();
@@ -474,28 +477,33 @@ fn the_unit_says_what_the_first_versions_did() {
 /// What it would read wrongly is started without it, and all else reaches the program as it is.
 fn systemd_reads_any_path_as_it_is() {
     let folder = tempfile::tempdir().unwrap();
-    for (n, name) in ["a b", "100%h %% %", "it's \"quoted\"", "back\\slash\\n", "é 日本", "semi;colon #1", "$HOME ${X} $$"].into_iter().enumerate() {
+    let units = ["a b", "100%h %% %", "it's \"quoted\"", "back\\slash\\n", "é 日本", "semi;colon #1", "$HOME ${X} $$"].into_iter().enumerate().map(|(n, name)| {
         let place = folder.path().join(name);
         fs::create_dir(&place).unwrap();
         // where it can't say the program, it can say the folders
         let can_say = !name.contains(['$', '\'', '"', '\\']);
         let program = if can_say { place.join(places::CORE) } else { folder.path().join(format!("program {n}")) };
         assert_eq!(unit_text(&place.join(places::CORE), &place, &place).is_ok(), can_say, "{name}");
-        let text = unit_text(&program, &place, &place).unwrap();
         let unit = folder.path().join(format!("u{n}.service"));
-        fs::write(&unit, &text).unwrap();
-        // what it says of this unit. (It also complains of the machine's own)
-        let verify = || {
-            let done = Command::new("systemd-analyze").args(["verify", "--man=no"]).arg(&unit).output().expect("systemd-analyze is needed for this");
-            let said = String::from_utf8_lossy(&done.stderr).into_owned();
-            (done.status.success(), said.lines().filter(|line| line.contains(&format!("u{n}.service"))).collect::<Vec<_>>().join("\n"))
-        };
-        // it names the program that it looked for
-        let (is_fine, said) = verify();
-        assert!(!is_fine && said.contains(program.to_str().unwrap()), "{name}: {said}");
-        fs::copy("/usr/bin/true", &program).unwrap();
-        assert_eq!(verify(), (true, String::new()), "{name}");
+        fs::write(&unit, unit_text(&program, &place, &place).unwrap()).unwrap();
+        (name, program, unit)
+    });
+    let units: Vec<_> = units.collect();
+    // what it says of each of these units. (It also complains of the machine's own)
+    let verify = || {
+        let done = Command::new("systemd-analyze").args(["verify", "--man=no"]).args(units.iter().map(|(.., unit)| unit)).output().expect("systemd-analyze is needed for this");
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        let of_one = |unit: &Path| said.lines().filter(|line| line.contains(unit.file_name().unwrap().to_str().unwrap())).collect::<Vec<_>>().join("\n");
+        (done.status.success(), units.iter().map(|(.., unit)| of_one(unit)).collect::<Vec<_>>())
+    };
+    // it names the program that it looked for
+    let (is_fine, all) = verify();
+    assert!(!is_fine);
+    for ((name, program, _), said) in units.iter().zip(all) {
+        assert!(said.contains(program.to_str().unwrap()), "{name}: {said}");
+        fs::copy("/usr/bin/true", program).unwrap();
     }
+    assert_eq!(verify(), (true, vec![String::new(); units.len()]));
 }
 
 fn linger_is_told_and_never_forced() {
@@ -537,7 +545,7 @@ fn linger_is_told_and_never_forced() {
 /// starts another one.
 fn a_start_that_comes_late_is_no_second_one() {
     let rig = with_tools(Rig::new());
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     rig.play(json!({ "scope": "is slow" }));
     calls(&rig);
     let mut launcher = rig.command(&rig.cores().program(places::CURRENT, places::CORE), &["launch"]).spawn().unwrap();
@@ -556,7 +564,7 @@ fn a_start_that_comes_late_is_no_second_one() {
 
 fn twenty_launches_at_once_start_one_of_each_however_slow_systemd_is() {
     let rig = with_tools(Rig::new());
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     rig.play(json!({ "scope": "is slow" }));
     let program = rig.cores().program(places::CURRENT, places::CORE);
     let done: Vec<_> = rig.never_two(|| {

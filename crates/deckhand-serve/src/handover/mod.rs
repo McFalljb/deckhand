@@ -36,7 +36,7 @@ use deckhand_os::{
 };
 
 use crate::{
-    holder::{self, FIRST, looks},
+    holder::{self, looks},
     io::logs,
     launch::system::System,
     link::Links,
@@ -56,8 +56,7 @@ const LINK_AT: RawFd = 4;
 pub const HEARS: [i32; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
 /// So long a version may take to say what it is. Somebody waits for a core, so one that is slower is tried another time.
 const SAYS_WITHIN: Duration = Duration::from_secs(10);
-/// How long until it is tried again to write down that a version works. It works all the same.
-const FIRST_PAUSE: Duration = Duration::from_secs(1);
+/// The longest time until it is tried again to write down that a version works.
 const PAUSE_MOST: Duration = Duration::from_secs(60);
 
 /// What a core that was this process until now has handed on: its lock, and its link to the holder, on which that watches until
@@ -74,9 +73,9 @@ pub fn handed_on(data: &Path) -> Option<(File, Option<OwnedFd>)> {
 
 /// For a core that has its lock and has begun nothing else. If another version is on trial, this process becomes that, and this
 /// never comes back. If it does, this core serves. An error: it was counted, and this process couldn't become it. That is a death
-/// like any other, so this one ends. What is left of the time to wait for a holder ([`FIRST`]), and what it knows of the next one.
+/// like any other, so this one ends. What is left of the time to wait for a holder ([`holder::FIRST`]), and what it knows of the next one.
 pub(crate) fn gives_its_place(system: &System, run: &Path, data: &Path, this: Option<&String>, lock: &File) -> Result<(Duration, At), String> {
-    let mut left = FIRST;
+    let mut left = system.waits.holder;
     let choice = Cores::of(data).choice().ok().flatten().filter(|choice| this == Some(&choice.current));
     let Some((choice, version)) = choice.as_ref().and_then(|choice| Some((choice, choice.on_trial()?))) else { return Ok((left, At::Rests(String::new()))) };
     let not = match comes(system, run, data, version, &mut left) {
@@ -123,7 +122,7 @@ fn comes(system: &System, run: &Path, data: &Path, version: &str, left: &mut Dur
     HEARS.into_iter().for_each(process::hold_back);
     // The holder is told the name of the program that comes, so what another one did doesn't count against it
     let links = Links::new().map_err(|e| e.to_string())?;
-    let link = holder::Link::new(looks(system.clone(), run.into(), data.into(), None, None), &links, cores.program(version, places::CORE).to_str().map(str::to_owned));
+    let link = holder::Link::new(looks(system.clone(), run.into(), data.into(), None, None), &links, cores.program(version, places::CORE).to_str().map(str::to_owned), system.waits);
     let begins = Instant::now();
     let there = link.watches_the_next(*left);
     *left = left.saturating_sub(begins.elapsed());
@@ -147,7 +146,8 @@ fn becomes(words: &[CString], lock: &File, link: Option<RawFd>, within: Duration
     // and isn't used any more, since this process ends if it comes back.
     unsafe {
         // (it ends the new one if that hangs before it can judge itself)
-        libc::alarm(within.as_secs().max(1) as libc::c_uint);
+        let within = libc::timeval { tv_sec: within.as_secs() as libc::time_t, tv_usec: within.subsec_micros().max(1) as libc::suseconds_t };
+        libc::setitimer(libc::ITIMER_REAL, &libc::itimerval { it_interval: std::mem::zeroed(), it_value: within }, std::ptr::null_mut());
         let above = |fd: RawFd| libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, LINK_AT + 1);
         let (lock, link) = (above(lock.as_raw_fd()), link.map(above));
         libc::close(LINK_AT); // (without a link whatever has that number would be taken for one)
@@ -179,13 +179,13 @@ impl Trial {
             return if goes_on { Err("nobody can say whether this version works: it isn't installed".into()) } else { Ok(None) };
         };
         let trial = Self(Arc::new(Its { data: data.into(), version, is_over: Mutex::default() }));
-        let (watches, limits, socket) = (trial.clone(), system.trial, run_v2(run).join(CORE_SOCKET));
-        thread::Builder::new().name("trial".into()).spawn(move || watches.watches(&socket, limits)).map_err(|e| format!("there can be no more threads: {e}"))?;
+        let (watches, limits, pause, socket) = (trial.clone(), system.trial, system.waits.written_down, run_v2(run).join(CORE_SOCKET));
+        thread::Builder::new().name("trial".into()).spawn(move || watches.watches(&socket, limits, pause)).map_err(|e| format!("there can be no more threads: {e}"))?;
         Ok(Some(trial))
     }
 
     /// The thread's whole life.
-    fn watches(&self, socket: &Path, limits: Limits) {
+    fn watches(&self, socket: &Path, limits: Limits, mut pause: Duration) {
         let Its { data, version, is_over } = &*self.0;
         // SAFETY: a system call without conditions.
         unsafe { libc::alarm(0) };
@@ -195,7 +195,6 @@ impl Trial {
             // Mac. Nothing of the core's is done any more, as if it was killed.
             unsafe { libc::_exit(1) }
         }
-        let mut pause = FIRST_PAUSE;
         loop {
             let mut is_over = is_over.lock().expect("nobody breaks off with it");
             if *is_over {

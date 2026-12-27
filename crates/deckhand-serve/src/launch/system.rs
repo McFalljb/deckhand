@@ -8,11 +8,13 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use deckhand_files::program::{Output, RunLimits, run};
+use deckhand_holder_wire::limits::PING_EVERY;
+use deckhand_os::lock;
 use deckhand_os::places::{self, Account};
 use deckhand_trust::AuditToken;
 
 use super::login;
-use crate::handover;
+use crate::{handover, holder};
 
 /// Neither version may start, stop or overwrite what is the other's, so none of these may begin with one of v1's:
 /// `dev.deckhand.core.`, `dev.deckhand.hold.`, `deckhand-core.service`, `deckhand-core-` and `deckhand-holder-`.
@@ -51,7 +53,51 @@ pub struct System {
     pub limit: Duration,
     /// What a version that was just chosen has to do to stay.
     pub trial: handover::Limits,
+    pub waits: Waits,
 }
+
+/// How long is waited, for what. A test has less time.
+#[derive(Clone, Copy, Debug)]
+pub struct Waits {
+    /// A core that begins, for its session holder: [`holder::FIRST`].
+    pub holder: Duration,
+    /// After a link to the session holder that was of no use, for the next one. After each further one it is twice as long.
+    pub link: Duration,
+    /// Until the session holder is asked again whether it is there.
+    pub ping: Duration,
+    /// The end of a core, for the session holder in all. That can stand still for twice two seconds itself, while it starts a core and
+    /// while it asks the system who a window is; and on macOS a goodbye counts for nothing that nobody has read when the process is
+    /// gone.
+    pub goodbye: Duration,
+    /// Whoever launches, for a core to give its place to another version. Then they are told what keeps it from that. It is gone in no
+    /// time mostly.
+    pub in_the_way: Duration,
+    /// Until it is tried again to write down that a version works. It works all the same.
+    pub written_down: Duration,
+    /// A core that begins, for another one that is just ending: [`lock::OTHER_ENDS`].
+    pub other: Duration,
+    /// Whoever launches, until the system is asked again what became of what it started. The first time it is three fifths of that.
+    pub asks: Duration,
+    /// Whoever launches, for the system's programs to start something, all of them together: [`super::SYSTEM_WAIT`].
+    pub system: Duration,
+    /// Somebody who listens and can't be seen, or lets nobody in: so long they are asked again.
+    pub knocks: Duration,
+    /// A process that is of no use to anybody, to end by itself.
+    pub ends: Duration,
+}
+pub const WAITS: Waits = Waits {
+    holder: holder::FIRST,
+    link: Duration::from_secs(1),
+    ping: PING_EVERY,
+    goodbye: Duration::from_secs(5),
+    in_the_way: Duration::from_secs(2),
+    written_down: Duration::from_secs(1),
+    other: lock::OTHER_ENDS,
+    asks: Duration::from_millis(500),
+    system: super::SYSTEM_WAIT,
+    knocks: Duration::from_secs(2),
+    ends: Duration::from_secs(4),
+};
 
 /// What the system's programs may take, each time.
 const TOOL_WAIT: Duration = Duration::from_secs(5);
@@ -64,7 +110,7 @@ impl System {
         } else {
             Manager::Systemd { systemctl: tool("systemctl"), systemd_run: tool("systemd-run"), loginctl: tool("loginctl") }
         };
-        Self { names: V2, account: places::account(), manager, is_left_over: login::is_left_over, limit: super::LIMIT, trial: handover::LIMITS }
+        Self { names: V2, account: places::account(), manager, is_left_over: login::is_left_over, limit: super::LIMIT, trial: handover::LIMITS, waits: WAITS }
     }
 
     /// The account's home and its runtime folder, if this is its own data folder. An error: why nothing may be done as if it were.

@@ -337,15 +337,28 @@ fn a_long_text_takes_as_long_as_its_length() {
                 read(&text);
                 cpu_time() - start
             };
-            (0..5).map(|_| once()).min().unwrap()
+            (0..3).map(|_| once()).min().unwrap()
         };
-        let (short, long) = (fastest(1500), fastest(16 * 1500));
+        let (short, long) = (fastest(1000), fastest(16 * 1000));
         assert!(long < 80 * short, "{name}: {short:?}, then {long:?}");
     }
 }
 
+/// So many cases by day. A long test says more with `PROPTEST_CASES`.
+fn by_day(few: u32) -> u32 {
+    match ProptestConfig::default().cases {
+        256 => few,
+        many => many,
+    }
+}
+#[test]
+#[ignore = "the same for long: many more texts"]
+fn each_at_length() {
+    let done = std::process::Command::new(std::env::current_exe().unwrap()).arg("parsers::").env("PROPTEST_CASES", "4096").status().unwrap();
+    assert!(done.success(), "{done}");
+}
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 1024, failure_persistence: None, ..Default::default() })]
+    #![proptest_config(ProptestConfig { cases: by_day(150), failure_persistence: None, ..Default::default() })]
 
     #[test]
     fn frontmatter_reads_what_it_wrote(value in r#"[ a-c#:'"\\\n\r\t,\[\]{}~é-]{0,12}"#) {

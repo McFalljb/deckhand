@@ -11,7 +11,7 @@ use deckhand_holder_wire::message::{Code, Fault, Piece};
 use deckhand_holder_wire::record::{ChildRecord, Input, InputState, Process, Program, Step};
 use deckhand_holder_wire::{ChildKey, Moment, state};
 
-use crate::habits::{Bounds, HANG_UP_WAIT, KEPT_EMPTY, READ_MAX, START_WAIT, WRITE_MAX};
+use crate::habits::{Bounds, KEPT_EMPTY, READ_MAX, WRITE_MAX, Waits};
 
 /// The bytes of a stream that are kept, and where they begin.
 #[derive(Debug, Default)]
@@ -109,7 +109,7 @@ pub(crate) struct Child {
 }
 
 impl Child {
-    pub fn new(launch: &Launch, now: Moment) -> Self {
+    pub fn new(launch: &Launch, now: Moment, waits: &Waits) -> Self {
         let kind = launch.kind();
         let (state, silent) = if kind == Kind::Service { (InputState::Broken, true) } else { (InputState::Open, false) };
         Self {
@@ -123,7 +123,7 @@ impl Child {
             released: false,
             closes_later: false,
             killed: false,
-            deadline: Some(now.after(START_WAIT)),
+            deadline: Some(now.after(waits.start)),
             input: Input { state, accepted: 0, written: 0 },
             closing: false,
             queued: VecDeque::new(),
@@ -411,7 +411,7 @@ impl Child {
     }
 
     /// One that another holder had. `adopted`: this process didn't start it, and isn't its parent.
-    pub fn from_state(child: state::Child, adopted: bool, now: Moment) -> (ChildKey, Self) {
+    pub fn from_state(child: state::Child, adopted: bool, now: Moment, waits: &Waits) -> (ChildKey, Self) {
         let runs = child.process == Process::Running;
         let (key, over) = (child.key, child.released || child.kind == Kind::Service);
         let output = Held { base: child.output_base, bytes: child.output.into() };
@@ -428,7 +428,7 @@ impl Child {
             closes_later: false,
             killed: false, // (there is no upgrade while anybody is ended. An older holder can have let go of one that still runs)
             // it was hung up or killed already; this makes sure of it
-            deadline: (child.released && runs).then(|| now.after(HANG_UP_WAIT)),
+            deadline: (child.released && runs).then(|| now.after(waits.hang_up)),
             input: child.input,
             closing: child.closing,
             queued: child.queued.into(),

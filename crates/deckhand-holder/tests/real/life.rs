@@ -71,20 +71,20 @@ fn have_ended(rig: &Rig, pids: &[(Pid, u64)]) {
 }
 
 fn everything_ends_when_a_core_says_so() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::waiting(&[("end", 300)]);
     let mut core = Core::new(&mut rig);
     let pids = three(&mut rig, &mut core);
     let start = Instant::now();
     core.goodbye(Leave::EndAll);
     rig.wait_until("it ends", Rig::has_ended);
-    assert!((1000..2500).contains(&start.elapsed().as_millis()), "one didn't want to, and has a second: {:?}", start.elapsed());
+    assert!((300..1800).contains(&start.elapsed().as_millis()), "one didn't want to, and has 300 ms: {:?}", start.elapsed());
     have_ended(&rig, &pids);
     assert!(rig.holder.wait().unwrap().success());
 }
 
 /// At a logout, or by `launchctl bootout` and `systemctl stop`. An upgrade before it changes nothing, nor one that failed.
 fn everything_ends_when_the_system_says_so() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::waiting(&[("end", 300)]);
     let mut core = Core::new(&mut rig);
     let pids = three(&mut rig, &mut core);
     assert_eq!(core.upgrade(&rig.programs.holder), None);
@@ -119,11 +119,11 @@ fn who_says_much_while_it_cleans_up_can_do_so() {
 }
 
 fn it_ends_by_itself_when_nobody_needs_it() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::waiting(&[("idle", 300)]);
     let mut core = Core::new(&mut rig);
     core.start(&mut rig, 1, shell(Role::Terminal(SIZE), "read x"));
     core.goodbye(Leave::Stay);
-    std::thread::sleep(Duration::from_millis(11_500));
+    std::thread::sleep(Duration::from_millis(400));
     assert!(!rig.has_ended(), "a child runs");
     core.attach(&mut rig);
     core.input(1, b"\n");
@@ -132,7 +132,7 @@ fn it_ends_by_itself_when_nobody_needs_it() {
     core.goodbye(Leave::Stay);
     let start = Instant::now();
     rig.wait_until("it ends", Rig::has_ended);
-    assert!((9_500..13_000).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
+    assert!((290..3300).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
     assert_eq!(rig.socket(), None);
     assert!(rig.holder.wait().unwrap().success());
 }
@@ -179,7 +179,7 @@ fn watch(core: &mut Core, program: &str) -> deckhand_holder_wire::record::Superv
 }
 
 fn a_crashed_core_is_started_again_and_is_nobodys_child() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::waiting(&[("again", 100)]);
     let mut core = Core::new(&mut rig);
     for version in [ONE, TWO] {
         install(&rig, version, "dev.deckhand.core");
@@ -202,7 +202,7 @@ fn a_crashed_core_is_started_again_and_is_nobodys_child() {
     let start = Instant::now();
     core.leave();
     let line = launched(&mut rig, 1);
-    assert!((1000..2500).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
+    assert!((100..1600).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
     let program = cores.program(TWO, places::CORE);
     let rest = line.strip_prefix(&format!("{} parent=", program.display())).unwrap_or_else(|| panic!("{line}"));
     let (parent, rest) = rest.split_once(' ').unwrap();
@@ -223,7 +223,7 @@ fn a_crashed_core_is_started_again_and_is_nobodys_child() {
 
 /// Also while the first one is upgraded, when its lock goes from one program to the next.
 fn a_second_holder_ends_and_says_so() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::waiting(&[("other", 300)]);
     let mut core = Core::new(&mut rig);
     core.ping();
     let start = Instant::now();
@@ -234,7 +234,7 @@ fn a_second_holder_ends_and_says_so() {
         core.attach(&mut rig);
     }
     assert_eq!(second.0.wait().unwrap().code(), Some(3));
-    assert!(start.elapsed() > Duration::from_secs(2), "one that is ending would have had this time: {:?}", start.elapsed());
+    assert!(start.elapsed() >= Duration::from_millis(300), "one that is ending would have had this time: {:?}", start.elapsed());
     assert!(rig.log().contains("a session holder runs here already, so this one ends"), "{}", rig.log());
     assert_eq!((rig.has_lock(), places::holder_sockets(&rig.path("run")).unwrap().len()), (true, 1));
     core.ping();
@@ -252,7 +252,7 @@ fn a_second_holder_ends_and_says_so() {
 /// It was told to end by the system, and one of its programs takes its time. The next one listens only when it is gone, and
 /// takes away what others left that were killed.
 fn the_next_holder_waits_for_one_that_is_ending() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::waiting(&[("end", 300)]);
     let mut core = Core::new(&mut rig);
     drop(sock::listen(&rig.path("run/v2/holder-00000001.sock")).unwrap()); // a dead one's
     core.start(&mut rig, 1, shell(Role::Stdio, "trap '' TERM; echo ready; while :; do sleep 0.05; done"));
@@ -276,7 +276,7 @@ fn the_next_holder_waits_for_one_that_is_ending() {
 
 /// Its start hangs, and is over as soon as it is told to end.
 fn one_that_never_ran_doesnt_hold_up_the_end() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::waiting(&[("end", 10_000)]);
     let mut core = Core::new(&mut rig);
     let role = service(&rig, "hangs");
     let owner = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
@@ -287,14 +287,14 @@ fn one_that_never_ran_doesnt_hold_up_the_end() {
     let start = Instant::now();
     process::signal(Pid::from_raw(rig.pid()).unwrap(), libc::SIGTERM).unwrap();
     rig.wait_until("it ends", Rig::has_ended);
-    assert!(start.elapsed().as_millis() < 950, "it was waited for, which takes a second: {:?}", start.elapsed());
+    assert!(start.elapsed().as_millis() < 5000, "it was waited for, which takes ten seconds: {:?}", start.elapsed());
 }
 
 /// The holder may have one more process than itself: enough for the one that starts the core, and not for the core.
 #[cfg(target_os = "linux")]
 fn a_core_that_couldnt_be_forked_is_tried_again() {
     use rustix::process::{Resource, Rlimit, setrlimit};
-    let mut rig = Rig::with(|command| {
+    let mut rig = Rig::begun(&[("again", 100)], |command| {
         crate::rig::before(command, || {
             // Those of this user are counted, but in a namespace of its own only the ones that are in it
             // SAFETY: a system call with a number only.
@@ -310,12 +310,12 @@ fn a_core_that_couldnt_be_forked_is_tried_again() {
     let start = Instant::now();
     core.leave();
     rig.wait_until("it is tried twice", |rig| rig.log().matches("the core couldn't be started").count() == 2);
-    assert!((3000..4500).contains(&start.elapsed().as_millis()), "after one second and two more: {:?}", start.elapsed());
+    assert!((300..1800).contains(&start.elapsed().as_millis()), "after 100 ms and 200 more: {:?}", start.elapsed());
     assert!(!rig.log().contains("started the core again") && rig.log().contains("os error 11"), "{}", rig.log());
 }
 
 fn a_program_that_is_no_core_is_never_started() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::waiting(&[("again", 20)]);
     let mut core = Core::new(&mut rig);
     // right by its name, and wrong by what it is
     let program = install(&rig, ONE, "dev.deckhand.other");

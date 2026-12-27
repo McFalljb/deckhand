@@ -17,6 +17,7 @@ use crate::rig::{Rig, SIZE, agent, copy_signed, service, shell};
 pub const TESTS: &[(&str, fn())] = &[
     ("under_load_nothing_is_lost_or_told_twice", under_load_nothing_is_lost_or_told_twice),
     ("what_cant_go_on_is_refused_and_nothing_changes", what_cant_go_on_is_refused_and_nothing_changes),
+    ("one_that_is_tried_and_hangs_is_refused", one_that_is_tried_and_hangs_is_refused),
     ("if_the_new_program_fails_its_copy_goes_on", if_the_new_program_fails_its_copy_goes_on),
     ("a_file_that_is_swapped_after_the_check_gets_nothing", a_file_that_is_swapped_after_the_check_gets_nothing),
     ("a_new_program_that_hangs_is_ended_by_the_keeper", a_new_program_that_hangs_is_ended_by_the_keeper),
@@ -145,8 +146,6 @@ fn what_cant_go_on_is_refused_and_nothing_changes() {
         ("dry says nonsense", couldnt),
         ("dry is older", "never downgraded"),
         ("dry speaks another language", "doesn't speak this core's language"),
-        ("dry hangs", couldnt),
-        ("dry hangs after it took", couldnt),
     ] {
         let program = stand_in(&rig, orders);
         refused(&mut rig, &mut core, &program, why);
@@ -168,6 +167,23 @@ fn what_cant_go_on_is_refused_and_nothing_changes() {
     assert_eq!(core.upgrade(&program), None);
     core.attach(&mut rig);
     assert_eq!(core.kids[&1].pid(), pid);
+}
+/// Nobody waits for it for long, and nothing changes either.
+fn one_that_is_tried_and_hangs_is_refused() {
+    let mut rig = Rig::waiting(&[("dry_run", 300)]);
+    let mut core = Core::new(&mut rig);
+    let pid = core.start(&mut rig, 1, agent(Role::Stdio, &["echo"]));
+    core.ping();
+    let files = rig.open_files();
+    for (n, orders) in ["dry hangs", "dry hangs after it took"].into_iter().enumerate() {
+        let program = stand_in(&rig, orders);
+        let (code, text) = core.upgrade(&program).expect("it is refused");
+        assert!(code == Code::Upgrade && text.contains("couldn't go on"), "{orders}: {text}");
+        core.input(1, b"x\n");
+        core.until_text(1, &format!("{n} x\n"));
+        rig.wait_until("nothing is left of it", |rig| rig.children() == [pid] && rig.open_files() == files);
+        assert!(rig.has_lock());
+    }
 }
 
 /// `data/other`: this program, but nobody would take it for Deckhand's. macOS judges by its name, Linux by who may write it.
@@ -278,18 +294,24 @@ fn a_file_that_is_swapped_after_the_check_gets_nothing() {
 }
 
 fn hangs(orders: &str) {
-    let mut rig = Rig::new();
+    const HANDOFF: u64 = 400;
+    // (it waits once and not twice. A busy machine only adds to that)
+    let took = (0..5).map(|_| hangs_for(orders, HANDOFF)).find(|took| *took < 2 * u128::from(HANDOFF));
+    assert!(took.is_some_and(|took| took >= u128::from(HANDOFF)), "{took:?}");
+}
+fn hangs_for(orders: &str, handoff: u64) -> u128 {
+    let mut rig = Rig::waiting(&[("handoff", handoff)]);
     let mut core = Core::new(&mut rig);
     let pids = three(&mut rig, &mut core);
     let program = stand_in(&rig, orders);
     let start = Instant::now();
     assert_eq!(core.upgrade(&program), None);
     is_adopted(&mut rig, &mut core, &pids);
-    // (it waits once and not twice. All that goes before and comes after takes seconds on a busy Mac)
-    assert!((9..19).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
+    let took = start.elapsed().as_millis();
     assert!(rig.has_ended(), "it can't become a second owner any more");
     assert!(!rig.path("data/let-go").exists(), "it could take the keeper for dead, and serve too");
     go_on(&mut rig, &mut core);
+    took
 }
 fn a_new_program_that_hangs_is_ended_by_the_keeper() {
     hangs("real hangs after it took");
@@ -299,7 +321,7 @@ fn a_new_program_that_never_comes_is_ended_too() {
 }
 
 fn a_copy_that_went_on_ends_with_its_children() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::waiting(&[("idle", 300)]);
     let mut core = Core::new(&mut rig);
     let pids = three(&mut rig, &mut core);
     let program = stand_in(&rig, "real ends");
@@ -317,7 +339,7 @@ fn a_copy_that_went_on_ends_with_its_children() {
     core.goodbye(Leave::Stay);
     let start = Instant::now();
     rig.wait_until("it ends by itself", |_| process::life(keeper, 0) == Life::Ended);
-    assert!(start.elapsed() > Duration::from_secs(9), "{:?}", start.elapsed());
+    assert!(start.elapsed() > Duration::from_millis(290), "{:?}", start.elapsed());
 }
 
 /// Somebody else reaps it. But its number stays its group's as long as one is in there, and that is asked first.

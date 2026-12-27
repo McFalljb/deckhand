@@ -23,7 +23,6 @@ use deckhand_holder::REVISION;
 use deckhand_holder_wire::Versions;
 use deckhand_holder_wire::handoff::{Taker, Took, may_take_over};
 use deckhand_holder_wire::io::Upgraded;
-use deckhand_holder_wire::limits::{DRY_RUN_WAIT, HANDOFF_WAIT};
 use deckhand_holder_wire::message::{Code, Fault};
 use deckhand_holder_wire::state::{Owner, State};
 use deckhand_os::{fd, process};
@@ -35,7 +34,7 @@ use super::given::Given;
 use super::handoff::{Taken, Talk, pair};
 use super::keeper::{Keeper, keep};
 use super::log::Log;
-use super::{World, check, everything};
+use super::{World, check, everything, waits};
 
 const fn refused(why: &'static str) -> Fault {
     Fault(Code::Upgrade, why)
@@ -43,7 +42,7 @@ const fn refused(why: &'static str) -> Fault {
 
 impl World {
     pub(super) fn do_upgrade(&mut self, program: &str, core: Versions, state: &State) -> Upgraded {
-        let (now, until) = (Instant::now(), Instant::now() + DRY_RUN_WAIT);
+        let (now, until) = (Instant::now(), Instant::now() + waits(&self.data_dir).dry_run);
         let Err(why) = self.replace(program, core, state, now, until);
         Upgraded::Refused(why)
     }
@@ -93,7 +92,7 @@ impl World {
         fd::keep_inherited().map_err(at("what is open couldn't be listed"))?;
         let me = self_peer();
         let numbers: Vec<(Owner, RawFd)> = everything(&self.links, &self.kids).map(|(owner, fd)| (owner, fd.as_raw_fd())).collect();
-        let keeper = Keeper { talk: talk.number(), holder: me, own, state: bytes, has: numbers, run_dir: state.run_dir.clone(), given: self.given };
+        let keeper = Keeper { talk: talk.number(), holder: me, own, state: bytes, has: numbers, run_dir: state.run_dir.clone(), given: self.given, within: waits(&state.data_dir).handoff };
         let keeper = process::fork(keeper, keep).map_err(at("the keeper couldn't be forked"))?;
         drop(talk);
         let started = self.become_it(&program, state, &its, keeper);
@@ -168,7 +167,7 @@ pub(super) fn inherit(socket: RawFd, run_dir: &str, data_dir: &str, ours: bool, 
     }
     // SAFETY: it is open, and this program, which has just begun, knows nobody else who has it.
     let talk = Talk::inherited(unsafe { OwnedFd::from_raw_fd(socket) })?;
-    let (bytes, descriptors) = talk.take(Instant::now() + HANDOFF_WAIT)?;
+    let (bytes, descriptors) = talk.take(Instant::now() + waits(data_dir).handoff)?;
     let (state, owners) = State::read(&bytes.0, descriptors.len()).map_err(|e| io::Error::other(e.0))?;
     if (state.run_dir.as_str(), state.data_dir.as_str()) != (run_dir, data_dir) {
         return Err(io::Error::other("it is the state of a holder that lives elsewhere"));
@@ -183,8 +182,8 @@ pub(super) fn inherit(socket: RawFd, run_dir: &str, data_dir: &str, ours: bool, 
 
 /// Everything is this process's when this comes back, and nobody else's. An error: it is the keeper's, and this program has
 /// to end. `keeper`: this process's child, which has nothing more to do then.
-pub(super) fn own_it(talk: &Talk, keeper: i32) -> io::Result<()> {
-    let until = Instant::now() + HANDOFF_WAIT;
+pub(super) fn own_it(talk: &Talk, keeper: i32, within: Duration) -> io::Result<()> {
+    let until = Instant::now() + within;
     // If the keeper is dead, that is seen when it is asked whether to go
     let _ = talk.say_took(Took::Done, until);
     if !talk.may_go(until) {

@@ -12,7 +12,11 @@ use crate::rig::{Rig, SIZE, agent, copy_signed};
 pub const TESTS: &[(&str, fn())] = &[
     ("two_hundred_children_are_no_trouble", two_hundred_children_are_no_trouble),
     #[cfg(target_os = "linux")]
-    ("without_pidfds_an_end_is_still_noticed", linux::without_pidfds_an_end_is_still_noticed),
+    ("without_pidfds_an_end_is_still_noticed", || linux::without_pidfds_an_end_is_noticed(&[(libc::ENOSYS, true)])),
+    #[cfg(target_os = "linux")]
+    ("without_leave_or_room_for_pidfds_an_end_is_still_noticed", || linux::without_pidfds_an_end_is_noticed(&[(libc::EPERM, true), (libc::EMFILE, true)])),
+    #[cfg(target_os = "linux")]
+    ("without_pidfds_or_proc_an_end_is_still_noticed", || linux::without_pidfds_an_end_is_noticed(&[(libc::ENOSYS, false)])),
     #[cfg(target_os = "linux")]
     ("the_children_of_the_dead_are_let_go", linux::the_children_of_the_dead_are_let_go),
 ];
@@ -79,15 +83,18 @@ mod linux {
 
     /// Its own children of every kind, and those of a holder whose place it took: they run as long as they run, signals reach
     /// them, and each end is told. Also if nothing can be found out about a process but that its number is taken.
-    pub fn without_pidfds_an_end_is_still_noticed() {
-        for (errno, proc) in [(libc::ENOSYS, true), (libc::EPERM, true), (libc::EMFILE, true), (libc::ENOSYS, false)] {
+    /// `all`: what the system says instead of one, and whether `/proc` is there.
+    pub fn without_pidfds_an_end_is_noticed(all: &[(i32, bool)]) {
+        for &(errno, proc) in all {
             let rules = (!proc).then(no_proc);
             let mut rig = Rig::with(move |command| {
                 before(command, move || rules.as_ref().map_or(Ok(()), obey).and_then(|()| forbid_pidfds(errno)));
             });
             let mut core = Core::new(&mut rig);
             let still_run = |core: &mut Core, some: [u64; 3]| {
-                std::thread::sleep(Duration::from_millis(500)); // they are asked about twice in that time
+                if errno == libc::ENOSYS {
+                    std::thread::sleep(Duration::from_millis(450)); // they are asked about twice in that time
+                }
                 core.ping();
                 some.iter().for_each(|n| assert_eq!(core.kids[n].process(), Process::Running, "child {n}, {errno}, {proc}"));
             };

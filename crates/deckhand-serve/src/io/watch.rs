@@ -40,6 +40,8 @@ struct Shared {
     changed: Condvar,
     waker: Waker,
     note: fn(&str),
+    /// [`GAP`]. A test has less time.
+    gap: Duration,
 }
 #[derive(Default)]
 struct Now {
@@ -88,7 +90,10 @@ fn really(at: &Path) -> Option<(PathBuf, (u64, u64))> {
 
 impl Eyes {
     pub fn new(waker: Waker, note: fn(&str)) -> Self {
-        Self(Arc::new(Shared { now: Mutex::default(), changed: Condvar::new(), waker, note }))
+        Self::with_gap(GAP, waker, note)
+    }
+    fn with_gap(gap: Duration, waker: Waker, note: fn(&str)) -> Self {
+        Self(Arc::new(Shared { now: Mutex::default(), changed: Condvar::new(), waker, note, gap }))
     }
     /// The next that the loop hears.
     pub fn take(&self) -> Option<Event> {
@@ -146,7 +151,7 @@ impl Shared {
                 if now.ends {
                     return;
                 }
-                let left = told.map_or(Duration::ZERO, |told| GAP.saturating_sub(told.elapsed()));
+                let left = told.map_or(Duration::ZERO, |told| self.gap.saturating_sub(told.elapsed()));
                 let has_news = now.moved || !now.seen.is_empty();
                 if now.is_new || has_news && left.is_zero() {
                     break;
@@ -217,7 +222,7 @@ impl Shared {
             // (somebody can look elsewhere meanwhile)
             let it = &mut *now;
             it.seen.folders.retain(|place| it.wanted.contains(place));
-            if now.is_new || told.is_some_and(|told| told.elapsed() < GAP) || now.seen.is_empty() {
+            if now.is_new || told.is_some_and(|told| told.elapsed() < self.gap) || now.seen.is_empty() {
                 continue;
             }
             let seen = mem::take(&mut now.seen);

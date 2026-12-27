@@ -920,6 +920,16 @@ fn a_commit_that_is_there_is_said_to_be() {
 /// Ended in the middle: the answer says what is left.
 #[test]
 fn what_an_ended_git_leaves_is_said() {
+    // (at once, since each that doesn't end when it is asked to is waited for)
+    std::thread::scope(|all| {
+        all.spawn(an_ended_checkout);
+        for is_ours in [true, false] {
+            all.spawn(move || an_ended_clone(is_ours));
+        }
+        all.spawn(a_clone_that_isnt_there);
+    });
+}
+fn an_ended_checkout() {
     let place = Place::new();
     place.repository("r");
     let repository = place.find("r").repository;
@@ -945,18 +955,27 @@ fn what_an_ended_git_leaves_is_said() {
     let did = place.git(&[]).change(&repository, &restore).unwrap();
     assert_eq!((did.ran.end, did.is_done(), did.left), (End::Code(128), false, Some(lock.clone())));
     fs::remove_file(&lock).unwrap();
-    // half a clone, in the folder that was made for it, or in another one that somebody put there
+}
+/// Half a clone, in the folder that was made for it, or in another one that somebody put there.
+fn an_ended_clone(is_ours: bool) {
+    let place = Place::new();
+    place.repository("r");
+    let repository = place.find("r").repository;
+    let (begun, to) = (place.at("begun"), place.at("c"));
+    let begins = format!("echo > '{}'", begun.display());
+    let does = if is_ours { "true".into() } else { format!("mv '{0}' '{0}.moved'; mkdir '{0}'", to.display()) };
+    let stays = stand_in(&place, &format!("case \" $* \" in *' clone '*) trap '' TERM; {does}; echo > '{}/half'; {begins}; {FOR_A_WHILE};; esac", to.display()));
+    let until = Until::new(&begun);
+    let Cloned { ran, is, .. } = system::git(stays, vec![], LONG, &until).clone_to(&repository, &to, &CloneAs::default()).unwrap();
+    assert_eq!((ran.end, is.is_some()), (End::Stopped, is_ours));
+    assert!(to.join("half").exists());
+}
+/// All of one, but not there.
+fn a_clone_that_isnt_there() {
+    let place = Place::new();
+    place.repository("r");
+    let repository = place.find("r").repository;
     let to = place.at("c");
-    for (does, is_ours) in [("true", true), (&*format!("mv '{0}' '{0}.moved'; mkdir '{0}'", to.display()), false)] {
-        let stays = stand_in(&place, &format!("case \" $* \" in *' clone '*) trap '' TERM; {does}; echo > '{}/half'; {begins}; {FOR_A_WHILE};; esac", to.display()));
-        fs::remove_file(&begun).unwrap();
-        let until = Until::new(&begun);
-        let Cloned { ran, is, .. } = system::git(stays, vec![], LONG, &until).clone_to(&repository, &to, &CloneAs::default()).unwrap();
-        assert_eq!((ran.end, is.is_some()), (End::Stopped, is_ours));
-        assert!(to.join("half").exists());
-        fs::remove_dir_all(&to).unwrap();
-    }
-    // and all of one, but not there
     let moves = stand_in(&place, &format!("case \" $* \" in *' clone '*) mv '{0}' '{0}.away'; mkdir '{0}'; exit 0;; esac", to.display()));
     let cloned = system::git(moves, vec![], LONG, Go).clone_to(&repository, &to, &CloneAs { at: Some("1".repeat(40)), ..CloneAs::default() }).unwrap();
     assert_eq!((cloned.ran.end, cloned.is, cloned.is_done()), (End::Code(127), None, false));

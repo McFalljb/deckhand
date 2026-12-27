@@ -48,7 +48,10 @@ struct Scene {
 impl Scene {
     /// Three children, and an upgrade that was asked for and stops at the stand-in's first place.
     fn new(orders: &str) -> Self {
-        let mut rig = Rig::new();
+        Self::waiting(&[], orders)
+    }
+    fn waiting(waits: &[(&str, u64)], orders: &str) -> Self {
+        let mut rig = Rig::waiting(waits);
         let mut core = Core::new(&mut rig);
         let pids = three(&mut rig, &mut core);
         let program = stand_in(&rig, orders);
@@ -239,7 +242,7 @@ fn the_keeper_is_killed_before_it_gave_anything() {
 
 /// Longer than the new program waits. That gives up then, and nobody ever serves beside the keeper.
 fn the_keeper_sleeps_and_there_is_still_one_owner() {
-    let mut it = Scene::new("real waits before it takes");
+    let mut it = Scene::waiting(&[("handoff", 300)], "real waits before it takes");
     let keeper = it.at("begin");
     kill(keeper, libc::SIGSTOP);
     it.go("begin");

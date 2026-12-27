@@ -55,6 +55,8 @@ pub struct Client {
     over: Option<Refusal>,
     /// The last ping that was sent, and the last that was answered.
     pings: (u32, u32),
+    /// `CANCEL_WAIT`, unless whoever has less time said so.
+    cancel_wait: Duration,
 }
 
 /// What to do once the core has ended a link (`message`, promise 6).
@@ -97,7 +99,7 @@ impl Client {
         let (run, stops) = (Run::new(), Arc::new(Stops::new().map_err(|e| Why::NotThere(e.to_string()))?));
         let (link, welcome) = enter(&place, &run, &stops, until)?;
         let events = Events::new(matches!(place.who, Who::Plugin { .. }));
-        let mut client = Self { place, stops, link: Some(link), welcome, run, events, over: None, pings: (0, 0) };
+        let mut client = Self { place, stops, link: Some(link), welcome, run, events, over: None, pings: (0, 0), cancel_wait: CANCEL_WAIT };
         client.run.came(&client.welcome);
         Ok(client)
     }
@@ -119,6 +121,11 @@ impl Client {
         // (what else came to an end, the next call hears)
         let _ = self.look();
         self.over.clone().map(Why::Refused)
+    }
+
+    /// From now on a call can take so much longer than it has, instead of [`CANCEL_WAIT`].
+    pub fn cancels_within(&mut self, wait: Duration) {
+        self.cancel_wait = wait;
     }
 
     /// Sends a command, and waits until it is over or the user is asked.
@@ -296,7 +303,7 @@ impl Client {
     /// Its time is over (`why`). It may be over itself before the core hears that, and then that counts. Why it has no end, if
     /// it has none.
     fn cancel(&mut self, id: RequestId, why: Why) -> Why {
-        let until = Instant::now() + CANCEL_WAIT;
+        let until = Instant::now() + self.cancel_wait;
         let cancel = self.run.next(RequestCancel { request: id }.into());
         let mut heard = self.send(&[&write(&ClientMessage::Command(cancel))], until);
         while heard.is_ok() && !self.run.is_over(id) {

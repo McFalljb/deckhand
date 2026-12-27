@@ -490,8 +490,8 @@ fn no_link_leads_into_the_first_versions_folder() {
             }
             if link == "above" { (root.join("above/data"), root.join("above/data/run")) } else { plain(root) }
         });
-        let packages = ["one", "two", "three"].map(|mark| rig.package(mark));
-        packages[..2].iter().for_each(|package| drop(rig.install(package)));
+        let three = rig.package("three");
+        rig.has(&["one", "two"]);
         let v1s = rig.data.join("core");
         fs::rename(rig.data.join("v2/core"), &v1s).unwrap();
         fs::remove_dir(rig.data.join("v2")).unwrap();
@@ -506,16 +506,16 @@ fn no_link_leads_into_the_first_versions_folder() {
             assert!(works == done.is_ok() && (works || done.as_ref().unwrap_err().contains("and no link")), "{link}: {what}: {done:?}");
             stays(what);
         };
-        refused("install", said(rig.ask(&packages[2], &["install"])));
-        refused("launch", said(rig.ask(&packages[2], &["launch"])));
+        refused("install", said(rig.ask(&three, &["install"])));
+        refused("launch", said(rig.ask(&three, &["launch"])));
         assert_eq!(rig.starts().len(), usize::from(works), "{link}");
         refused(
             "use-previous",
             if works {
-                rig.install(&packages[0]);
+                rig.install(&rig.package("one"));
                 rig.use_previous()
             } else {
-                said(rig.ask(&packages[2], &["use-previous"]))
+                said(rig.ask(&three, &["use-previous"]))
             },
         );
         refused("remove", remove_unused(&rig.data, &Users { processes: &[], children: &[] }).map(|removed| removed.join(" ")));

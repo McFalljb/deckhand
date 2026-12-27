@@ -12,7 +12,7 @@ use deckhand_holder::{Bounds, Holder, Origin, Over, Place, REVISION};
 use deckhand_holder_wire::handoff::Took;
 use deckhand_holder_wire::io::{Children as _, Clock as _, Links as _, Machine as _, Read};
 use deckhand_holder_wire::launch::Kind;
-use deckhand_holder_wire::limits::{HANDOFF_WAIT, WIRE};
+use deckhand_holder_wire::limits::WIRE;
 use deckhand_holder_wire::message::Whom;
 use deckhand_holder_wire::state::State;
 use deckhand_os::wake::{self, Waker, Wakes};
@@ -21,10 +21,7 @@ use deckhand_os::{fd, lock, machine, places, process, sock};
 use super::given::Given;
 use super::kids::Kids;
 use super::log::Log;
-use super::{World, folder, upgrade};
-
-/// At the system's word everything ends within this time: launchd gives a job 20 seconds.
-const END_WAIT: Duration = Duration::from_secs(2);
+use super::{World, folder, upgrade, waits};
 
 /// `hold --run DIR --data DIR`. It listens only once it is sure that no other holder is there.
 pub(crate) fn begin(run_dir: &str, data_dir: &str) -> ExitCode {
@@ -37,7 +34,7 @@ pub(crate) fn begin(run_dir: &str, data_dir: &str) -> ExitCode {
         Err(why) => return failed(&why),
     };
     let mut log = Log::new(&place);
-    let own_lock = match lock::be_the_one(&place) {
+    let own_lock = match lock::take(&place, Instant::now() + waits(data_dir).other) {
         Ok(Some(own_lock)) => own_lock,
         Ok(None) => {
             log.say(format_args!("a session holder runs here already, so this one ends"));
@@ -70,7 +67,7 @@ pub(crate) fn begin(run_dir: &str, data_dir: &str) -> ExitCode {
 pub(crate) fn resume(socket: RawFd, keeper: i32, run_dir: &str, data_dir: &str) -> ExitCode {
     let given = settle();
     let taken = upgrade::inherit(socket, run_dir, data_dir, true, given).and_then(|(world, state, talk)| {
-        upgrade::own_it(&talk, keeper)?;
+        upgrade::own_it(&talk, keeper, waits(data_dir).handoff)?;
         Ok((world, state))
     });
     match taken {
@@ -85,7 +82,8 @@ pub(crate) fn resume(socket: RawFd, keeper: i32, run_dir: &str, data_dir: &str) 
 /// `--dry-run-resume SOCKET`: whether it could.
 pub(crate) fn try_to_resume(socket: RawFd, run_dir: &str, data_dir: &str) -> ExitCode {
     let given = settle();
-    let could = upgrade::inherit(socket, run_dir, data_dir, false, given).and_then(|(_, _, talk)| talk.say_took(Took::Dry { revision: REVISION, wire: WIRE }, Instant::now() + HANDOFF_WAIT));
+    let could =
+        upgrade::inherit(socket, run_dir, data_dir, false, given).and_then(|(_, _, talk)| talk.say_took(Took::Dry { revision: REVISION, wire: WIRE }, Instant::now() + waits(data_dir).handoff));
     match could {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -120,7 +118,8 @@ pub(crate) fn settle() -> Given {
 
 fn serve(mut world: World, origin: Origin) -> ExitCode {
     let pid = i32::try_from(std::process::id()).expect("a process's number is one");
-    let mut holder = Holder::new(&mut world, origin, pid, Bounds::default());
+    let bounds = Bounds { waits: waits(&world.data_dir), ..Bounds::default() };
+    let mut holder = Holder::new(&mut world, origin, pid, bounds);
     let mut wants = vec![];
     while holder.over().is_none() {
         holder.interest(&mut wants);
@@ -182,10 +181,10 @@ impl World {
         self.wait_for_the_end();
     }
 
-    /// Of all children, but not longer than half of the time there is. What they say meanwhile is read and thrown away: one
+    /// Of all children, but not for long: launchd gives a job 20 seconds for all of its end. What they say meanwhile is read and thrown away: one
     /// that finds its pipe full never comes to the end of its cleaning up.
     fn wait_for_the_end(&mut self) {
-        let until = self.now().after(END_WAIT / 2);
+        let until = self.now().after(waits(&self.data_dir).end);
         let mut words = vec![0; 64 << 10];
         while self.now() < until && !self.kids.running().is_empty() {
             let mut heard = false;

@@ -25,7 +25,7 @@ type Path = Vec<u8>;
 struct Search {
     scope: Scope,
     opening: &'static [Act],
-    /// In a debug build with everything else, and by itself in a release build.
+    /// By day with everything else, and for long, which is where all that it `sees` is asked for.
     quick: usize,
     deep: usize,
     /// In every so many states: whether all still comes to its end from there.
@@ -126,7 +126,8 @@ fn search(search: &Search, depth: usize) {
     let sometimes = sometimes.into_inner().unwrap();
     let states = seen.into_inner().unwrap().len();
     println!("{depth} acts: {states} states in {} steps and {:?}, {} of them brought to their end; seen: {sometimes:?}", steps.into_inner(), begun.elapsed(), finished.into_inner());
-    for what in &search.sees {
+    // (the short ones by day come to few of them)
+    for what in search.sees.iter().filter(|_| depth >= search.deep) {
         assert!(sometimes.contains(what), "never seen: {what:?}");
     }
 }
@@ -209,7 +210,7 @@ fn owners() -> Search {
     Search {
         scope: Scope { cores: 4, upgrades: 2, waits: 2, output: 2, input: 1, with: &[OneByOne, Deaths, Goodbyes, OldTalk, Lock], ..small() },
         opening: RUNNING,
-        quick: 5,
+        quick: 4,
         deep: 10,
         sample: 8,
         sees: vec![
@@ -233,7 +234,7 @@ fn streams() -> Search {
     Search {
         scope: Scope { bounds: Bounds { input: 2, ..small().bounds }, upgrades: 1, input: 6, with: &[OneByOne, Exits, Foreign, Errors, Deaf, Deaths], ..small() },
         opening: RUNNING,
-        quick: 5,
+        quick: 4,
         deep: 9,
         sample: 8,
         sees: vec![WordsOfADeadCoreDone, Refused(23), OutputFull, InputFull, UpgradeWithNewsUnread, RefusedUpgradeWithNewsUnread, EndedWithOutputUnread, ForeignOutputLeft],
@@ -245,7 +246,7 @@ fn lives() -> Search {
     Search {
         scope: Scope { kids: &[Kind::Terminal, Kind::Service], starts: 2, output: 1, input: 1, waits: 3, upgrades: 1, with: &[Failures, Exits, Release, Deaths, Goodbyes, EndAll], ..small() },
         opening: ATTACHED,
-        quick: 7,
+        quick: 6,
         deep: 11,
         sample: 8,
         sees: vec![Refused(4), StartFailed, KilledForBeingLate, RanJustBefore, ReleasedWhileItRan, EndedAll, Idle],
@@ -268,7 +269,7 @@ fn unkept() -> Search {
             ..small()
         },
         opening: UNKEPT,
-        quick: 4,
+        quick: 3,
         deep: 8,
         sample: 4,
         sees: vec![EndedWithTheirCore, KilledAfterTheirCore, FoundUnkept, FoundEnded, Successor, SuccessorNeverCame, TwoCoresAtOnce],
@@ -281,7 +282,7 @@ fn late() -> Search {
     Search {
         scope: Scope { cores: 3, output: 0, input: 0, waits: 3, with: &[Deaths, Goodbyes, Keep, Stalls, Late], ..small() },
         opening: AWAITED,
-        quick: 6,
+        quick: 5,
         deep: 9,
         sample: 4,
         sees: vec![HeardInTheLastTurn, LetInInTheLastTurn, Successor, SuccessorNeverCame, FoundUnkept, TwoCoresAtOnce],
@@ -294,7 +295,7 @@ fn rude() -> Search {
     Search {
         scope: Scope { cores: 3, upgrades: 1, waits: 1, output: 1, input: 0, with: &[OneByOne, Deaths, Mistakes], ..small() },
         opening: RUNNING,
-        quick: 4,
+        quick: 3,
         deep: 7,
         sample: 4,
         // with the others: every code but NO_ROOM, which takes more children than fit in here

@@ -39,12 +39,10 @@ use system::{Manager, System};
 
 /// So often the current core may end by itself while another version is on trial. Then that one is started without it.
 const OWN_ENDS: u8 = 3;
-/// What keeps a core from giving its place to another version for so long is told to whoever launches.
-const IS_IN_THE_WAY: Duration = Duration::from_secs(2);
 /// The longest launch. A holder waits a bit longer than that for the core that it had started, and tries again then.
 pub const LIMIT: Duration = Duration::from_secs(15);
 /// How long the system's programs may take to start something, all of them together. Then it is started directly.
-const SYSTEM_WAIT: Duration = Duration::from_secs(4);
+pub const SYSTEM_WAIT: Duration = Duration::from_secs(4);
 // (what is left is more than a core waits for its holder before it serves)
 const _: () = assert!(SYSTEM_WAIT.as_secs() + crate::holder::FIRST.as_secs() + 2 <= LIMIT.as_secs());
 
@@ -98,9 +96,9 @@ struct Launch<'a> {
 }
 
 /// For a core: the holder of this folder, if there is one. An error: one is there, or may be, and can't be used now.
-pub fn reach_holder(run: &Path, say: &mut dyn FnMut(String)) -> Result<Option<Found>, String> {
+pub fn reach_holder(system: &System, run: &Path, say: &mut dyn FnMut(String)) -> Result<Option<Found>, String> {
     let mut strangers = vec![];
-    let found = answers::holder(&proof()?, run, &mut strangers);
+    let found = answers::holder(&proof()?, run, &mut strangers, system.waits.knocks);
     strangers.into_iter().for_each(say);
     found
 }
@@ -135,13 +133,13 @@ impl Launch<'_> {
             launchd::clean_up(self.system, launchctl, self.run, &self.place, self.until);
         }
         // The core first: it says goodbye to its holder. (What else is wrong with a holder, the core says that looks for one)
-        let core = answers::core(&self.proof, &self.place)?;
+        let core = answers::core(&self.proof, &self.place, self.system.waits.knocks)?;
         self.ends_what_is_left(Part::Core, core)?;
-        let holder = answers::holder(&self.proof, self.run, &mut vec![]).unwrap_or_default();
+        let holder = answers::holder(&self.proof, self.run, &mut vec![], self.system.waits.knocks).unwrap_or_default();
         if let Err(why) = self.ends_what_is_left(Part::Holder, holder) {
             (self.say)(why);
         }
-        match answers::core(&self.proof, &self.place)? {
+        match answers::core(&self.proof, &self.place, self.system.waits.knocks)? {
             Some(core) => self.has_it_look(&core, one),
             None => self.start(Part::Core).map(drop),
         }
@@ -165,10 +163,11 @@ impl Launch<'_> {
             let now = Instant::now();
             // (a line, so one without an end is still being written. What is in the way is gone in no time mostly, and the word of one that
             // has just gone can be there still: so whoever answers counts more)
-            let said = cant.clone().or_else(|| std::fs::read_to_string(&path).ok()).filter(|said| said == "\n" || said.ends_with('\n') && now >= *since.get_or_insert(now) + IS_IN_THE_WAY);
+            let said =
+                cant.clone().or_else(|| std::fs::read_to_string(&path).ok()).filter(|said| said == "\n" || said.ends_with('\n') && now >= *since.get_or_insert(now) + self.system.waits.in_the_way);
             // (nobody knocks as long as nothing has changed: one that stands still would soon let nobody in any more, and that isn't said here)
             let is_as_before = said.is_none() && now < until && process::life(core.pid, core.born) == process::Life::Runs && !is_another(core);
-            match if is_as_before { None } else { answers::core(&self.proof, &self.place)? } {
+            match if is_as_before { None } else { answers::core(&self.proof, &self.place, self.system.waits.knocks)? } {
                 Some(now) if is_another(&now) => {
                     let (pid, runs) = (now.pid, runs(&now));
                     let new = runs.as_ref().filter(|_| runs != before).map(|runs| format!("the core gave its place to version {runs}"));
@@ -194,7 +193,7 @@ impl Launch<'_> {
     fn ends_what_is_left(&mut self, part: Part, found: Option<Found>) -> Result<(), String> {
         let Some(found) = found.filter(|found| (self.system.is_left_over)(self.system, &found.token)) else { return Ok(()) };
         (self.say)(format!("{} (process {}) is from a login that has ended, so it is ended and another one is started", part.name(), found.pid));
-        answers::end(&found, self.until)
+        answers::end(&found, self.until, self.system.waits.ends)
     }
 
     /// Starts one and waits until one answers, which can be another one that was there already. What is still to be reaped: the
@@ -210,22 +209,22 @@ impl Launch<'_> {
         let (mut trial, mut own_ends) = (self.trial(), 0);
         let mut started = self.begin(part, &log).or_else(|why| self.begin_the_one_on_trial(part, &log, why))?;
         let (mut there_is_one, mut is_reaped) = (false, false);
-        let mut ask_at = Instant::now() + Duration::from_millis(300);
+        let mut ask_at = Instant::now() + self.system.waits.asks * 3 / 5;
         loop {
             let now = Instant::now();
             let is_over = now >= self.until;
             // (a child is asked about for nothing. The system's programs take their time, so they are asked before the look)
             let stands = (matches!(started, Started::Child(_)) || is_over || now >= ask_at).then(|| self.now(&started));
             let found = match part {
-                Part::Core => answers::core(&self.proof, &self.place)?,
-                Part::Holder => answers::holder(&self.proof, self.run, &mut vec![])?,
+                Part::Core => answers::core(&self.proof, &self.place, self.system.waits.knocks)?,
+                Part::Holder => answers::holder(&self.proof, self.run, &mut vec![], self.system.waits.knocks)?,
             };
             if stands.is_none() && found.is_some() {
                 ask_at = now;
                 continue;
             }
             if let Some(stands) = stands {
-                ask_at = Instant::now() + Duration::from_millis(500);
+                ask_at = Instant::now() + self.system.waits.asks;
                 is_reaped |= matches!(stands, Now::Ended { .. });
                 match (stands, &found) {
                     (Now::Runs(pid), Some(found)) => there_is_one = found.pid.as_raw_nonzero().get() != pid,
@@ -366,7 +365,7 @@ impl Launch<'_> {
     fn begin(&mut self, part: Part, log: &Path) -> Result<Started, String> {
         let program = &versions::to_start(self.data, self.version.as_deref(), part.pick(places::HOLDER, places::CORE))?;
         let arguments: [&OsStr; 5] = [part.pick("hold", "serve").as_ref(), "--run".as_ref(), self.run.as_ref(), "--data".as_ref(), self.data.as_ref()];
-        let (names, until) = (self.system.names, self.until.min(Instant::now() + SYSTEM_WAIT));
+        let (names, until) = (self.system.names, self.until.min(Instant::now() + self.system.waits.system));
         let refused = match &self.system.manager {
             Manager::Launchd { launchctl } => {
                 let label = format!("{}{}", launchd::family(part.pick(names.holder_jobs, names.core_jobs), self.run), random());

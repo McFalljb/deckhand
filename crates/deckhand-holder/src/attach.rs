@@ -10,7 +10,6 @@ use deckhand_holder_wire::secret::Secret;
 use deckhand_holder_wire::{Moment, Versions};
 
 use crate::core::Core;
-use crate::habits::CORE_WAIT;
 use crate::link::{Phase, Said};
 use crate::{Holder, REVISION};
 
@@ -114,7 +113,7 @@ impl<Io: HolderIo> Holder<Io> {
         self.successor = secret.map(|secret| (secret, now.after(SUCCESSOR_WAIT)));
         match leave {
             Leave::Stay => self.end_unkept(io),
-            Leave::Successor => self.expected = Some(now.after(CORE_WAIT)),
+            Leave::Successor => self.expected = Some(now.after(self.bounds.waits.core)),
             Leave::EndAll => self.end_all(io),
         }
     }

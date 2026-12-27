@@ -110,7 +110,7 @@ fn a_core_that_crashed_is_started_again_with_what_it_had() {
 
 fn launches_at_once_start_one_of_each() {
     let rig = Rig::new();
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     for round in 1..=3 {
         let program = rig.cores().program(places::CURRENT, places::CORE);
         let all: Vec<_> = (0..6).map(|_| rig.command(&program, &["launch"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()).collect();
@@ -131,7 +131,7 @@ fn launches_at_once_start_one_of_each() {
 /// `whatever_the_holder_does_a_core_serves_in_time`.)
 fn a_holder_that_hangs_is_left_and_keeps_no_core_away() {
     let rig = Rig::new();
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     rig.launch().unwrap();
     let (holder, core) = (rig.holder(), rig.core());
     process::signal(holder, libc::SIGSTOP).unwrap();
@@ -148,7 +148,7 @@ fn a_holder_that_hangs_is_left_and_keeps_no_core_away() {
 
 fn a_socket_that_is_not_deckhands_is_named() {
     let rig = Rig::new();
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     let place = places::prepare_run(&rig.run).unwrap();
     // This test's program listens. On Linux it is taken for Deckhand's, as every process of this user is, until somebody says hello
     // to it. The core does, and says so (`holder::tests::nobody_who_answers_isnt_nobody`)
@@ -187,7 +187,7 @@ fn a_socket_that_is_not_deckhands_is_named() {
 
 fn a_dead_holders_socket_is_in_nobodys_way() {
     let rig = Rig::new();
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     rig.launch().unwrap();
     rig.kill(rig.holder());
     rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
@@ -215,7 +215,7 @@ fn a_version_that_was_changed_is_not_started() {
 
 fn a_core_that_ends_or_hangs_is_told_in_a_sentence() {
     let rig = Rig::new();
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     rig.play(json!({ "core": "ends" }));
     let begin = Instant::now();
     let why = rig.launch().unwrap_err();
@@ -224,11 +224,11 @@ fn a_core_that_ends_or_hangs_is_told_in_a_sentence() {
     assert_eq!((rig.starts().len(), rig.processes()), (1, vec![]), "it isn't tried in another way, and it started no holder");
 
     rig.play(json!({ "core": "hangs" }));
-    let why = rig.launch_within(Duration::from_secs(8)).unwrap_err();
+    let why = rig.launch_within(Duration::from_millis(1200)).unwrap_err();
     assert!(why.contains("doesn't answer yet") && why.contains("core.log"), "{why}");
     let core = rig.core(); // it may be busy with what is the user's
     // another one is started, and finds it. Nobody can say which one that is
-    let why = rig.launch_within(Duration::from_secs(8)).unwrap_err();
+    let why = rig.launch_within(Duration::from_millis(1500)).unwrap_err();
     assert!(why.contains(&format!("the core is there already, by its lock on {}, but it doesn't answer", rig.data.join("v2").display())), "{why}");
     assert!(why.contains("log out and in again, or restart") && !why.contains(&core.to_string()), "{why}");
     assert_eq!((rig.starts().len(), rig.core()), (3, core));
@@ -241,7 +241,7 @@ fn a_core_that_ends_or_hangs_is_told_in_a_sentence() {
 /// Somebody has the lock and doesn't listen, and ends when the one that was started has given up already.
 fn whoever_had_the_lock_can_be_gone_by_now() {
     let rig = Rig::new();
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     let place = places::prepare_run(&rig.run).unwrap();
     for (folder, log) in [(place.clone(), "holder.log"), (rig.data.join("v2"), "core.log")] {
         let held = lock::be_the_one(&folder).unwrap().unwrap();
@@ -263,7 +263,8 @@ fn whoever_had_the_lock_can_be_gone_by_now() {
     // it stays: then nobody is named, since nobody can know who that is, and the core goes on without a holder
     let _held = lock::be_the_one(&place).unwrap().unwrap();
     rig.play(json!({ "core": "serves" }));
-    let said = rig.launch_within(deckhand_serve::launch::LIMIT).unwrap();
+    rig.waits(json!({ "holder": 300 }));
+    let said = rig.launch_within(Duration::from_secs(2)).unwrap();
     assert!(said.contains(&format!("(process {}", rig.core())), "{said}");
     let why = format!("the session holder is there already, by its lock on {}, but it doesn't answer", place.display());
     rig.wait_until("the core says so", || rig.log("core.log").contains(&why));
@@ -274,7 +275,7 @@ fn whoever_had_the_lock_can_be_gone_by_now() {
 /// Two things that a person does something else about.
 fn what_keeps_a_launcher_from_its_lock_is_told_as_it_is() {
     let rig = Rig::new();
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     let path = places::prepare_run(&rig.run).unwrap().join("launch.lock");
     symlink("elsewhere", &path).unwrap();
     let why = rig.launch().unwrap_err();
@@ -283,7 +284,7 @@ fn what_keeps_a_launcher_from_its_lock_is_told_as_it_is() {
     fs::remove_file(&path).unwrap();
     let held = places::own_file(&path).unwrap();
     assert!(lock::wait_for(&held, Instant::now()).unwrap());
-    let why = rig.launch_within(Duration::from_secs(1)).unwrap_err();
+    let why = rig.launch_within(Duration::from_millis(100)).unwrap_err();
     assert!(why.contains("Deckhand is being started already") && !why.contains("can't be locked"), "{why}");
     assert_eq!(rig.processes(), []);
 }
@@ -291,7 +292,7 @@ fn what_keeps_a_launcher_from_its_lock_is_told_as_it_is() {
 /// Also where whoever writes would wait for somebody who reads, or would write in another file.
 fn a_log_that_cannot_be_written_is_told() {
     let rig = Rig::new();
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     let place = places::prepare_run(&rig.run).unwrap();
     let logs = [place.join("core.log"), place.join("holder.log")];
     let elsewhere = rig.root.path().join("elsewhere");
@@ -341,7 +342,7 @@ fn a_log_that_cannot_be_written_is_told() {
 /// The window that asked for it is gone, say. The first word comes before there is a core: that the system refuses to start one.
 fn a_launch_goes_on_when_nobody_listens_to_it() {
     let rig = Rig::new();
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     let (listens, says) = std::io::pipe().unwrap();
     drop(listens);
     let mut command = rig.command(&rig.cores().program(places::CURRENT, places::CORE), &["launch"]);
@@ -367,7 +368,7 @@ fn without_an_account_nothing_is_guessed() {
 /// Which login that is, a test can only say: nobody can log out here. The rule is tested beside it.
 fn who_is_from_a_login_that_has_ended_is_replaced() {
     let rig = Rig::new();
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     rig.launch().unwrap();
     let (holder, core) = (rig.holder(), rig.core());
     rig.play(json!({ "left_over": [holder.as_raw_nonzero().get(), core.as_raw_nonzero().get()] }));

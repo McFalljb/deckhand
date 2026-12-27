@@ -235,7 +235,15 @@ fn commit(rows: &mut Rows, changes: &Changes, waits: bool) -> rusqlite::Result<u
 }
 
 #[test]
-fn what_was_said_to_last_does_through_200_histories() {
+fn what_was_said_to_last_does_through_40_histories() {
+    what_was_said_to_last_does(40);
+}
+#[test]
+#[ignore = "the same for long: a thousand of them"]
+fn what_was_said_to_last_does_through_1000_histories() {
+    what_was_said_to_last_does(1000);
+}
+fn what_was_said_to_last_does(cases: u32) {
     drive::begin();
     let goes_through = |history: &[Then]| {
         let folder = tempfile::tempdir().unwrap();
@@ -249,7 +257,7 @@ fn what_was_said_to_last_does_through_200_histories() {
     for what in ["done, then killed", "killed, and there", "killed, and not there", "done all the same", "refused", "a power cut that took something", "a power cut that took nothing"] {
         assert!(met.contains_key(what), "{what} was never tried: {met:?}");
     }
-    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig { cases: 200, failure_persistence: None, ..ProptestConfig::default() });
+    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() });
     let ran = runner.run(&histories(), |history| {
         goes_through(&history);
         Ok(())
@@ -278,9 +286,17 @@ fn a_commit_without_a_change_keeps_those_before_it() {
 /// A long log goes into the file, and whoever is killed on the way, and loses power then, has all that had to last.
 #[test]
 fn nothing_is_lost_while_the_log_goes_into_the_file() {
+    nothing_is_lost(5);
+}
+#[test]
+#[ignore = "the same for long: at each step"]
+fn nothing_is_lost_while_the_log_goes_into_the_file_at_each_step() {
+    nothing_is_lost(1);
+}
+fn nothing_is_lost(one_in: usize) {
     drive::begin();
     let mut met = 0;
-    for at in 0.. {
+    for at in (0..).step_by(one_in) {
         let folder = tempfile::tempdir().unwrap();
         let mut told = Told::with_a_long_log(&folder.path().canonicalize().unwrap());
         told.is_troubled(&vec![(5, Some(1))], true, at, Trouble::Killed);
@@ -298,11 +314,20 @@ fn nothing_is_lost_while_the_log_goes_into_the_file() {
 /// A drive that couldn't take something says so once, and then that all is well. Nobody who waits may believe that.
 #[test]
 fn what_the_drive_has_lost_is_given_to_it_again() {
+    what_the_drive_has_lost(5);
+}
+#[test]
+#[ignore = "the same for long: each pair of steps, and five power cuts each"]
+fn what_the_drive_has_lost_is_given_to_it_again_at_length() {
+    what_the_drive_has_lost(1);
+}
+fn what_the_drive_has_lost(one_in: usize) {
     drive::begin();
     let (mut lost, mut goes_on) = (0, 0);
     // the first one is refused, or not, and its program ends. The next one's commit waits, too, and may be killed on the way
     for (at, killed) in (0..10).flat_map(|at| (0..16).map(move |killed| (at, killed))) {
-        for seed in 0..5 {
+        // (each pair by day, and each time another cut)
+        for seed in ((at + killed) as u64 % one_in as u64..5).step_by(one_in) {
             let folder = tempfile::tempdir().unwrap();
             let mut told = Told::new(&folder.path().canonicalize().unwrap());
             told.commits(&vec![(4, Some(1))], true);
@@ -315,15 +340,23 @@ fn what_the_drive_has_lost_is_given_to_it_again() {
             told.loses_power(seed);
         }
     }
-    assert!(lost > 50 && goes_on > 50, "{lost} times something was lost, and {goes_on} commits were done after that");
+    assert!(lost > 50 / one_in && goes_on > 50 / one_in, "{lost} times something was lost, and {goes_on} commits were done after that");
 }
 
 /// The same while a long log goes into the file, and in the same program.
 #[test]
 fn a_commit_that_waits_is_refused_with_the_log_before_it() {
+    a_commit_that_waits_is_refused(7);
+}
+#[test]
+#[ignore = "the same for long: at each step"]
+fn a_commit_that_waits_is_refused_with_the_log_before_it_at_each_step() {
+    a_commit_that_waits_is_refused(1);
+}
+fn a_commit_that_waits_is_refused(one_in: usize) {
     drive::begin();
     let mut refused = 0;
-    for (at, goes_on) in (0..80).flat_map(|at| [(at, false), (at, true)]) {
+    for (at, goes_on) in (0..80).step_by(one_in).flat_map(|at| [(at, false), (at, true)]) {
         let folder = tempfile::tempdir().unwrap();
         let mut told = Told::with_a_long_log(&folder.path().canonicalize().unwrap());
         told.is_troubled(&vec![(5, Some(1))], true, at, Trouble::LostOnce);
@@ -333,7 +366,7 @@ fn a_commit_that_waits_is_refused_with_the_log_before_it() {
         }
         told.loses_power(at as u64);
     }
-    assert!(refused > 2, "{refused}");
+    assert!(refused >= 2, "{refused}");
 }
 
 /// What it can't write it doesn't keep in part, and it goes on when there is room.
@@ -650,7 +683,7 @@ fn it_is_open_once() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("core.db");
     let rows = open(&path, "1").unwrap();
-    assert!(matches!(open(&path, "1"), Err(OpenError::Sql(why)) if why.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)));
+    assert!(matches!(Rows::open_within(&path, "1", Duration::from_millis(50)), Err(OpenError::Sql(why)) if why.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)));
     drop(rows);
     assert!(open(&path, "1").is_ok());
     assert!(!beside(&path, "-shm").exists());

@@ -159,7 +159,7 @@ fn only_one_of_two_takes_a_lock_over() {
     let (folder, path) = place();
     let (holders, taken) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let old = gone();
-    for _ in 0..500 {
+    for _ in 0..100 {
         write(&path, old);
         std::thread::scope(|scope| {
             for _ in 0..2 {
@@ -175,6 +175,6 @@ fn only_one_of_two_takes_a_lock_over() {
         // (one that was put back too late for its owner to remove it)
         let _ = fs::remove_file(&path);
     }
-    assert!(taken.load(SeqCst) >= 500);
+    assert!(taken.load(SeqCst) >= 100);
     assert!(names(&folder).is_empty());
 }

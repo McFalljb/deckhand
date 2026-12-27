@@ -45,7 +45,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_version_that_hangs_leaves_the_one_before", || each_with_two(["hangs", "is judged, and hangs", "serves, and hangs"], leaves_the_one_before)),
     ("a_version_that_failed_is_tried_again_only_if_the_user_says_so", a_version_that_failed_is_tried_again_only_if_the_user_says_so),
     ("a_version_that_works_stays_whatever_becomes_of_it_later", a_version_that_works_stays_whatever_becomes_of_it_later),
-    ("a_core_that_ends_as_it_is_told_has_used_up_no_chance", a_core_that_ends_as_it_is_told_has_used_up_no_chance),
+    ("a_core_that_ends_as_it_is_told_has_used_up_no_chance", || a_core_that_ends_as_it_is_told_has_used_up_no_chance(&[0, 10, 100])),
     ("one_that_cant_work_here_is_never_started", || is_never_started(json!("no such library"), [1, 2], "`check` fails (1): no such library")),
     ("one_that_stores_in_another_way_is_never_started", || is_never_started(json!({ "store": 2 }), [2, 2], "it stores things in another way")),
     ("one_that_cant_take_over_is_never_started", || is_never_started(json!({ "goes_on": false }), [2, 2], "it can't take the place of a core that runs")),
@@ -63,14 +63,19 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_holder_started_by_the_core_before_is_still_reaped", a_holder_started_by_the_core_before_is_still_reaped),
 ];
 /// (It waits for as long as a version has to say whether it can work here.)
-pub const LONG_ONES: &[(&str, fn())] = &[("one_that_never_says_whether_it_can_work_here_is_never_started", || is_never_started(json!("waits"), [0, 0], "`check` takes longer than 10s"))];
+pub const LONG_ONES: &[(&str, fn())] = &[
+    ("a_core_that_ends_as_it_is_told_at_any_moment_has_used_up_no_chance", || a_core_that_ends_as_it_is_told_has_used_up_no_chance(&[0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000])),
+    ("one_that_never_says_whether_it_can_work_here_is_never_started", || is_never_started(json!("waits"), [0, 0], "`check` takes longer than 10s")),
+];
 
 /// How long a new version may be silent, and has to go on, and how often it is asked, in milliseconds. (A good one is given
 /// longer: a busy machine is no fault of its own.)
-pub const SHORT: [u64; 3] = [3000, 3000, 200];
-pub const PATIENT: [u64; 3] = [30_000, 3000, 200];
+pub const SHORT: [u64; 3] = [300, 3000, 20];
+pub const PATIENT: [u64; 3] = [30_000, 300, 20];
 /// It never comes to its minute in a test.
 pub const LONG_TRIAL: [u64; 3] = [30_000, 600_000, 200];
+/// For one that has to serve before it hangs.
+pub const SERVES_FIRST: [u64; 3] = [1000, 3000, 20];
 
 /// How many files a core is given at its beginning, right after it has noted down how it was started. It has that raised for itself,
 /// and not for the one that it becomes.
@@ -155,7 +160,7 @@ fn with_two() -> (Rig, String, String) {
     let mut core = Played::new(&rig);
     core.begins(1, LONG);
     core.leaves(Leave::Stay);
-    let two = rig.install(&rig.package("two"));
+    let two = rig.has(&["one", "two"]).remove(1);
     assert_eq!((rig.links(), rig.trial()), ([some(&one), None, None], tried(&two, 0)));
     (rig, one, two)
 }
@@ -183,7 +188,9 @@ pub fn each<T: Send, const N: usize>(all: [T; N], makes: impl Fn(&T) -> (Rig, St
 /// the user's one launch asks for a core.
 fn leaves_the_one_before(how: &str, rig: &Rig, one: &str, two: &str) {
     let is_killed = how == "is killed";
-    rig.play(json!({ "cores": { two: if is_killed { "serves" } else { how } }, "trial": if is_killed { LONG_TRIAL } else { SHORT }, "files": FILES }));
+    rig.play(
+        json!({ "cores": { two: if is_killed { "serves" } else { how } }, "trial": if is_killed { LONG_TRIAL } else if how == "serves, and hangs" { SERVES_FIRST } else { SHORT }, "files": FILES }),
+    );
     let launched = watches(rig, || {
         let launched = std::thread::scope(|scope| {
             let launch = scope.spawn(|| rig.launch());
@@ -251,7 +258,7 @@ fn a_version_that_failed_is_tried_again_only_if_the_user_says_so() {
         all_is_well(&rig, &[1]);
         assert_eq!(serves(&rig), some(&one));
     });
-    let two_again = rig.root.path().join("package two").join(rig.cores().program("", places::CORE).strip_prefix(rig.cores().folder()).unwrap());
+    let two_again = rig.package("two");
     let done = rig.ask(&two_again, &["install"]);
     let note = String::from_utf8(done.stderr).unwrap();
     assert!(done.status.success() && note.contains(&format!("{one} stays the current one, since {two} didn't work here")), "{note}");
@@ -299,10 +306,10 @@ fn a_version_that_works_stays_whatever_becomes_of_it_later() {
 
 /// The user opens Deckhand and closes it at once, again and again, before anybody could know whether it works: at whatever moment, from
 /// when it is counted until it serves and longer.
-fn a_core_that_ends_as_it_is_told_has_used_up_no_chance() {
+fn a_core_that_ends_as_it_is_told_has_used_up_no_chance(waits: &[u64]) {
     let (rig, one, two) = with_two();
     rig.play(json!({ "trial": LONG_TRIAL }));
-    for wait in [0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000] {
+    for wait in waits.iter().copied() {
         assert_eq!((rig.links(), rig.trial()), ([some(&one), None, None], tried(&two, 0)), "{wait}");
         let core = Core::new(&rig);
         rig.wait_until("it is counted", || rig.trial() == tried(&two, 1));
@@ -408,6 +415,7 @@ fn without_a_holder_it_is_tried_and_with_one_that_hangs_it_isnt() {
 
     let (rig, one, two) = with_two();
     let holder = rig.holder();
+    rig.waits(json!({ "holder": 300 }));
     process::signal(holder, libc::SIGSTOP).unwrap();
     let said = rig.launch_within(deckhand_serve::launch::LIMIT).unwrap();
     assert_eq!((serves(&rig), rig.trial()), (some(&one), tried(&two, 0)), "{said}");
@@ -480,13 +488,13 @@ fn a_working_version_is_remembered_when_the_disk_recovers() {
 /// For longer than it may be silent. As a machine that sleeps, or a virtual one that its host has stopped.
 fn a_core_that_stood_still_didnt_hang() {
     let (rig, _, two) = with_two();
-    rig.play(json!({ "trial": [6000, 10_000, 200] }));
+    rig.play(json!({ "trial": [400, 700, 20] }));
     watches(&rig, || {
         rig.launch().unwrap();
         let core = rig.core();
         process::signal(core, libc::SIGSTOP).unwrap();
         assert_eq!(rig.trial(), tried(&two, 1), "nobody knows yet");
-        std::thread::sleep(Duration::from_secs(9));
+        std::thread::sleep(Duration::from_millis(600));
         process::signal(core, libc::SIGCONT).unwrap();
         rig.wait_until("it is known that it works", || rig.trial().is_none());
         assert_eq!((rig.core(), serves(&rig)), (core, some(&two)));
@@ -517,7 +525,7 @@ fn another_cores_answer_says_nothing_of_this_one() {
     assert_eq!((core.waited(SOON).code(), rig.trial()), (Some(1), tried(&two, 1)), "{}", rig.log("core.log"));
     // (macOS doesn't show whoever has hung up before they were let in)
     assert!(!asked.is_empty() || cfg!(target_os = "macos"), "it asks there");
-    assert!(rig.log("core.log").contains("hasn't answered for 3s, so it is ended"), "{}", rig.log("core.log"));
+    assert!(rig.log("core.log").contains("hasn't answered for 300ms, so it is ended"), "{}", rig.log("core.log"));
     drop(other);
     process::signal(holder, libc::SIGCONT).unwrap();
     rig.wait_until("the holder starts the next one", || rig.trial() == tried(&two, 2));
@@ -542,23 +550,22 @@ fn a_holder_started_by_the_core_before_is_still_reaped() {
 }
 
 /// Before a step of the current core, until the other one serves and has ended. `tries`: how often that was tried before. The first chance has
-/// every other step and the last one those between them, in two halves each, since each of these rounds starts five programs or more.
+/// every other step and the last one those between them, in two halves each, since each of these rounds starts five programs or more. `skips`:
+/// that half. `None`: one step of every other kind, with the others at the other chance.
 #[cfg(target_os = "linux")]
-pub fn killed_at_any_step_on_trial(tries: u8, skips: usize) {
+pub fn killed_at_any_step_on_trial(tries: u8, skips: Option<usize>) {
     let (rig, one, two) = with_two();
     let program = rig.cores().program(places::CURRENT, places::CORE);
     let choice = |tries| Choice { current: one.clone(), previous: None, turned_away: None, trial: Some(Trial { version: two.clone(), tries }) };
-    let (mut step, mut kills, mut counted) = (usize::from(tries) + skips, 0, 0);
-    loop {
-        assert!(step < 400, "it never comes to its end");
+    // (whether it was counted, and all of its steps if it came to its end)
+    let killed_before = |step| {
         crate::steps::was_tried(&rig, tries);
         rig.play(json!({ "cores": { &two: "serves once" }, "trial": LONG_TRIAL }));
-        let is_through = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), step, false).is_some();
+        let whole = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), step, false);
         rig.play(json!({ "cores": {} }));
         let now = rig.cores().choice().unwrap().unwrap();
         assert!([choice(tries), choice(tries + 1)].contains(&now), "killed before step {step}: {now:?}");
         let is_counted = now == choice(tries + 1);
-        counted += usize::from(is_counted);
         // whoever starts a core has one that works: the other one as long as it has a chance, and then the current one
         rig.launch().unwrap_or_else(|why| panic!("killed before step {step}: {why}"));
         rig.wait_until("a core serves", || rig.running("launch").is_empty() && rig.running("serve").len() == 1 && answers(&rig));
@@ -566,13 +573,20 @@ pub fn killed_at_any_step_on_trial(tries: u8, skips: usize) {
         assert_eq!(serves(&rig).as_ref(), Some(wanted), "killed before step {step}");
         rig.holder();
         end(&rig);
-        if is_through {
-            assert!(!is_counted, "it has ended as it was told to");
-            break;
+        assert!(whole.is_none() || !is_counted, "it has ended as it was told to");
+        (is_counted, whole)
+    };
+    let all: Vec<_> = match skips {
+        Some(skips) => (usize::from(tries) + skips..400).step_by(4).map(killed_before).take_while(|(_, whole)| whole.is_none()).collect(),
+        None => {
+            let steps = killed_before(usize::MAX).1.unwrap();
+            // (it is counted under another name first. Not every start has as many steps before that: so well before it)
+            let uncounted = steps.iter().position(crate::steps::is_rename).unwrap() / 2;
+            crate::steps::one_of_each(&steps).into_iter().skip(tries.into()).step_by(2).chain([uncounted]).map(killed_before).collect()
         }
-        (step, kills) = (step + 4, kills + 1);
-    }
+    };
+    let (kills, counted, least) = (all.len(), all.iter().filter(|(is_counted, _)| *is_counted).count(), if skips.is_some() { 6 } else { 1 });
     println!("states: {kills} kills from {tries} tries on, {counted} after it was counted");
-    assert!(counted > 5 && kills - counted > 5, "{kills} {counted}");
+    assert!(counted >= least && kills - counted >= least && kills < 90, "{kills} {counted}");
     assert_eq!(crate::core::ran(&rig), [1]);
 }

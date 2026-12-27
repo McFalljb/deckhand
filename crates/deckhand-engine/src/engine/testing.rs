@@ -886,6 +886,23 @@ impl Desk {
         self.check();
         came.expect("what the test does or claims in here is wrong")
     }
+    /// Runs `what` through [`Core::try_unit`], returning `Err(not_stored)` if the durable commit fails.
+    pub fn commits<T>(&mut self, what: impl FnOnce(&mut Cx<'_>) -> Result<T, Refusal>) -> Result<T, Refusal> {
+        let mut is_through = false;
+        let came = self
+            .core
+            .try_unit(|cx| {
+                let it = what(cx);
+                is_through = true;
+                it
+            })
+            .unwrap();
+        assert!(is_through, "what the test does or claims in here is wrong");
+        self.core.go_on_with_all().unwrap();
+        self.core.look_whether_it_rests();
+        self.check();
+        came
+    }
     /// The same for a program that is at this link, as in a command of its own. (Which page of a browser it is only a command says: `asks`.)
     pub fn does_as(&mut self, who: &Someone, what: impl FnOnce(&mut Cx<'_>)) {
         let link = self.model().engine.links.get(&who.link).expect("they are there").clone();

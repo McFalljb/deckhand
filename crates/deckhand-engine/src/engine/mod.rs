@@ -680,6 +680,23 @@ impl Core {
     }
 
     // ---- a unit
+    /// Runs one unit for an edge or host action (not a wire request). If the store commit fails, all changes are undone
+    /// and `Ok(Err(why))` is returned so the caller never observes an uncommitted result (such as newly issued credentials).
+    pub fn try_unit<T>(&mut self, run: impl FnOnce(&mut Cx<'_>) -> Result<T, Refusal>) -> Result<Result<T, Refusal>, Broken> {
+        let mut came = None;
+        let unit = self.attempt(None, None, IfNotStored::Undone, |cx| {
+            let it = run(cx);
+            let told = it.as_ref().map(|_| Told::Later).map_err(Refusal::clone);
+            came = Some(it);
+            told
+        })?;
+        let result = match &unit.not_stored {
+            Some(why) => Err(why.clone()),
+            None => came.unwrap_or_else(|| Err(unit.told.as_ref().err().cloned().expect("mistake refused"))),
+        };
+        self.leave(unit, None);
+        Ok(result)
+    }
     /// What somebody wants, or what is due. All of it is done, stored and shown, or none of it.
     fn unit(&mut self, of: Option<RequestId>, run: impl FnOnce(&mut Cx<'_>) -> Result<Told, Refusal>) -> Ran {
         let unit = self.attempt(of, None, IfNotStored::Undone, run)?;

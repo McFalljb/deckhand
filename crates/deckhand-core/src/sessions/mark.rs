@@ -167,6 +167,7 @@ pub fn sees_all(cx: &mut Cx<'_>) -> u32 {
     let all: Vec<_> = sessions.dots.iter().filter(|(_, dot)| dot.mark == Mark::Unseen).filter_map(|(tab, _)| Some((*tab, sessions.tabs.get(tab)?.session))).collect();
     all.iter().for_each(|(tab, _)| _ = cx.model[Sessions].unseen.remove(tab));
     shown::settle(cx);
+    cx.tell(super::News::SawAll);
     let of: std::collections::BTreeSet<_> = all.into_iter().map(|(_, session)| session).collect();
     of.len().try_into().expect("nobody has so many sessions")
 }

@@ -73,7 +73,7 @@ domains! {
     tabhost: TabHost [Workspace Terminals Activity Sessions];
     comments: Comments [Activity Harnesses Sessions];
     web: Web [Docs Activity Sessions TabHost];
-    atlas: Atlas [Settings Memory Ledger Harnesses Activity Sessions];
+    atlas: Atlas [Settings Terminals Launches Workspace Memory Ledger Harnesses Activity Sessions];
     jobs: Jobs [Settings Policy Workspace Docs Terminals Launches Activity Ledger Harnesses Sessions Viewer Atlas];
     plugins: Plugins [Settings Policy Launches Ledger Services Activity Harnesses Sessions TabHost Jobs];
     updates: Updates [Settings Terminals Launches Docs Activity Services Sessions Jobs];
@@ -126,7 +126,7 @@ views! {
     jobs Jobs: jobs::jobs;
     services Services: services::services;
     plugins Plugins: plugins::plugins;
-    atlas Atlas: atlas::atlas;
+    atlas Atlas shown: atlas::atlas;
     library Library: library::library;
     tools Tools: harness::tools;
     usage Usage: usage::usage;

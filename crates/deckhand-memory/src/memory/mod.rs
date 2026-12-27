@@ -62,7 +62,7 @@ use crate::{
 pub use access::{Act, Chat, Owner, Row, Sees, SignIn, Those, What, Whose, gets_to_its_project, looks_after_all};
 use access::{At, Route, Who};
 pub use forget::{Forgotten, brings_forgotten, is_forgotten_by, may_be_saved};
-pub use index::{LINE_MAX, chats_are_in, finds, has_more, indexed, searched};
+pub use index::{LINE_MAX, chats_are_in, finds, has_more, indexed, is_indexing, searched};
 pub use links::in_projects;
 use links::{Link, Pair};
 pub use note::{Author, From, Note, Replaced, Source, brings_note, is_within_the_day, notes, takes_at_start, told as owner_told};

@@ -59,10 +59,10 @@ pub use membership::{Change, Front, Layout, Side, To, begin, change};
 pub(crate) use panes::meant;
 pub use panes::panes;
 pub(crate) use shown::main_agent;
-pub use shown::{desk, shows_atlas};
+pub use shown::{atlas as atlas_session, desk, is_seen, shows_atlas};
 pub use sidebar::in_projects;
 pub use sight::{Sight, Viewer};
-pub use start::opens_again;
+pub use start::{atlas_tab_began, opens_again};
 
 use std::borrow::Cow;
 
@@ -147,6 +147,7 @@ state! {
 #[derive(Debug, Clone)]
 pub enum News {
     TabClosed(TabId),
+    SawAll,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -405,6 +406,12 @@ pub fn works_in(cx: &mut Cx<'_>, session: SessionId, folder: OpenIn) {
         workspace::works_in(cx, session, Some(folder));
     }
 }
+/// Updates a tab's title.
+pub fn rename_tab(cx: &mut Cx<'_>, tab: TabId, title: Words) {
+    if let Some(row) = cx.model[Sessions].tabs.change(&tab) {
+        row.title = title;
+    }
+}
 
 pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
     let sessions = &see.model[Sessions];
@@ -436,10 +443,10 @@ pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
 fn title(model: &Model, session: SessionId) -> Words {
     let sessions = &model[Sessions];
     let Some(row) = sessions.sessions.get(&session) else { return Words::new("") };
-    if row.is_atlas() {
-        return Words::new("Atlas");
-    }
     let tabs = || row.layout.tabs.iter().filter_map(|it| sessions.tabs.get(&it.tab));
+    if row.is_atlas() {
+        return tabs().find(|tab| tab.stays && tab.kind == Kind::Agent).map_or_else(|| Words::new("Atlas"), |tab| tab.title.clone());
+    }
     let folder = || row.works_in.as_ref().map_or("New session", |it| it.folder.name());
     tabs().find(|tab| tab.stays).or_else(|| tabs().next()).map_or_else(|| Words::new(folder()), |tab| tab.title.clone())
 }

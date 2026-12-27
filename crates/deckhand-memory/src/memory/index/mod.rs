@@ -200,6 +200,10 @@ fn since(model: &Model, now: Now) -> i64 {
         days => now.wall.ms() / 1000 - i64::from(days) * DAY,
     }
 }
+/// Whether a round of indexing is currently running or has unread files left.
+pub fn is_indexing(model: &Model) -> bool {
+    model[Memory].index.get(&()).is_some_and(|builds| matches!(builds.does, Does::Works { .. }) || builds.progress.left > 0)
+}
 /// In thousandths, while there is something left to read.
 pub fn indexed(model: &Model) -> Option<u16> {
     let Progress { left, all, of_one, .. } = model[Memory].index.get(&())?.progress;

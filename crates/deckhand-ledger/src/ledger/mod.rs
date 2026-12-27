@@ -480,6 +480,11 @@ pub fn notes_are_heard(cx: &mut Cx<'_>, yes: bool) {
     _ = if yes { told.insert((), ()) } else { told.remove(&()) };
 }
 
+/// The latest change ID that `who` may hear of, if any.
+pub fn last_change(model: &Model, who: &Caller) -> Option<ChangeId> {
+    model[Ledger].changes.iter().rev().find(|(_, row)| hears_of(model, who, row)).map(|(id, _)| *id)
+}
+
 /// How many proposals wait.
 pub fn in_attention(_: &See<'_>, _: &mut AttentionView) {}
 

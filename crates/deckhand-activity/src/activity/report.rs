@@ -70,6 +70,9 @@ fn sees(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Result<
     let mut seen = Seen { facts: seen.facts.into_iter().map(as_it_is_kept).collect(), ..seen };
     seen.conversation.iter_mut().filter_map(|it| it.permission_mode.as_mut()).for_each(line);
     let did = agents::hears(cx, agent, Report::Saw(seen.clone()))?;
+    if let Some(position) = seen.conversation.as_ref().and_then(|it| it.position.as_ref()) {
+        is_at(cx, agent, Some(position));
+    }
     stall::saw(cx, agent, &seen.facts);
     let begins = seen.conversation.as_ref().is_some_and(|it| it.resumed.is_some()) || seen.facts.iter().any(|fact| matches!(fact, Fact::Compacted(_)));
     cx.tell(News::Saw { agent, seen });
@@ -168,6 +171,18 @@ fn last_lines(output: &str) -> Option<Text> {
     let begins = if from == 0 { Begins::There } else { Begins::Cut };
     let last = secrets::last_lines(&output[from..], begins, LINES, BYTES);
     (!last.is_empty()).then(|| Text::new(last).expect("it is short"))
+}
+
+// ---- where in its conversation it is
+
+/// Whoever stands above `activity` and has something for an agent that is only for one place in its conversation, like `mail`. `AllAbove` names
+/// them. **They hear it while the report is done,** and not as news of it afterwards: the answer to that report takes news along.
+pub trait Follows: Sync {
+    /// It is there now. `None`: another conversation begins in it, and nobody has said yet where in that it is.
+    fn is_at(&self, cx: &mut Cx<'_>, agent: AgentId, position: Option<&Line>);
+}
+pub(super) fn is_at(cx: &mut Cx<'_>, agent: AgentId, position: Option<&Line>) {
+    above(cx.model).follow.iter().for_each(|it| it.is_at(cx, agent, position));
 }
 
 // ---- what it is told at its start

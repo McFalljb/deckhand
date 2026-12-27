@@ -2,8 +2,8 @@
 
 use deckhand_protocol::{
     command::agents::PanelAction,
+    error::Liftable,
     message::{CallWhat, Finished, UsePanel},
-    number::Count,
 };
 
 use super::*;
@@ -127,6 +127,39 @@ fn one_that_asks_first_is_judged_again_at_the_yes() {
     team.desk.answers(&team.link, call, Refusal::new(ErrorCode::NotFound, "There is no /home/ada/docs/work.md."));
     let [CoreMessage::Finished(Finished { answer: Final::Refused(why), .. })] = &team.desk.hears(&mut browser)[..] else { panic!() };
     assert!(why.refusal.message().contains("work.md") && !why.refusal.message().contains("/home/ada"), "{why:?}");
+    // An integration knows no setting of Deckhand's, whatever it says: nobody is offered one, nor told more in the words of a refusal with one.
+    let lift = json!({ "setting": { "kind": "switch", "command": "web.set_access" }, "also": [] });
+    let refused = Refusal::liftable(Liftable::NotPermitted, "Not in /home/ada/docs/work.md.", serde_json::from_value(lift).unwrap());
+    let refused = refused.with(serde_json::from_value(json!({ "kind": "present", "text": "It is in /home/ada/docs." })).unwrap());
+    for (who, sees) in [(&mut browser, false), (&mut team.window, true)] {
+        team.desk.asks(who, command("panel.action", json!({ "agent": "agt_1", "panel": "subagents", "rev": rev, "row": "r1" })));
+        assert_eq!(team.desk.answer(who), Heard::Pending);
+        let calls: Vec<_> = team.desk.hears(&mut team.link).into_iter().filter_map(|it| if let CoreMessage::Call(it) = it { Some(it.call) } else { None }).collect();
+        team.desk.answers(&team.link, calls[0], refused.clone());
+        let [CoreMessage::Finished(Finished { answer: Final::Refused(why), .. })] = &team.desk.hears(who)[..] else { panic!() };
+        assert_eq!((why.refusal.code(), why.refusal.lift(), why.refusal.detail()), (ErrorCode::Unsupported, None, None));
+        assert_eq!(why.refusal.message().contains("/home/ada"), sees, "{why:?}");
+    }
+}
+
+/// A row without a title is called by its text, for whoever presses and whoever is asked. So another text is another row.
+#[test]
+fn a_row_without_a_title_is_what_its_text_says() {
+    use deckhand_protocol::command::desk::ConfirmAccept;
+    let mut team = Team::new();
+    let called = |text: &str| json!([row("r1", json!({ "title": null, "text": text }))]);
+    for (next, goes) in [("Delete the cache", true), ("Delete the backups", false)] {
+        team.sets("subagents", called("Delete the cache")).unwrap();
+        let saw = team.rev();
+        let Heard::Asks(ask, words, Some(token)) = team.presses(saw, json!({ "action": "stop" })) else { panic!() };
+        assert!(words.contains("“Delete the cache”"), "{words}");
+        team.agent("panel.set", json!({ "panel": "subagents", "title": "Subagents · 1 runs", "rows": called(next) })).unwrap();
+        team.desk.asks(&mut team.window, ConfirmAccept { ask, token });
+        team.desk.hears(&mut team.window);
+        assert_eq!(team.called().len(), usize::from(goes), "{next}: they agreed to another");
+        assert_eq!(team.presses(saw, json!({ "action": "say", "text": "Hi" })), if goes { Heard::Pending } else { Heard::Refused(ErrorCode::Stale) }, "{next}");
+        assert_eq!(team.called().len(), usize::from(goes));
+    }
 }
 
 #[test]
@@ -195,9 +228,19 @@ fn a_panel_goes_with_the_link_that_set_it() {
         team.sets("subagents", json!([row("r1", json!({}))])).unwrap();
         assert!(team.rev() > rev && team.presses(rev, json!({})) == Heard::Refused(ErrorCode::Stale));
     }
-    team.agent("panel.remove", json!({ "panel": "subagents" })).unwrap();
-    team.agent("panel.remove", json!({ "panel": "subagents" })).unwrap();
-    assert_eq!(team.shown().panels, None);
+    // Neither what says that it has no panels takes it away, nor another link of the same agent that has some.
+    let mut plain = integration(&mut team.desk, 1, &[IntegrationAbility::Notices]);
+    assert_eq!(code(said(&mut team.desk, &mut plain, command("panel.remove", json!({ "panel": "subagents" })))), ErrorCode::Unsupported);
+    let mut before = std::mem::replace(&mut team.link, integration(&mut team.desk, 1, &ABILITIES));
+    team.sets("subagents", json!([row("r1", json!({}))])).unwrap();
+    let rev = team.rev();
+    said(&mut team.desk, &mut before, command("panel.remove", json!({ "panel": "subagents" }))).unwrap();
+    assert_eq!(team.presses(rev, json!({})), Heard::Pending);
+    team.called();
+    for _ in 0..2 {
+        team.agent("panel.remove", json!({ "panel": "subagents" })).unwrap();
+        assert_eq!(team.shown().panels, None);
+    }
 }
 
 #[test]
@@ -210,6 +253,10 @@ pub(crate) fn sixteen_panels_have_two_hundred_rows() {
     team.sets("p0", rows(PANEL_ROWS_MAX - 2)).unwrap();
     team.sets("p1", rows(3)).unwrap();
     assert_eq!(team.shown().panels.unwrap()[1].rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["r0", "r1", "+more"]);
+    // (the row that says how many there are more takes the place of none)
+    team.sets("p0", rows(PANEL_ROWS_MAX - 2)).unwrap();
+    assert_eq!(team.shown().panels.unwrap()[0].rows.iter().filter(|row| row.id.as_str() != "+more").count(), PANEL_ROWS_MAX - 2);
+    assert_eq!(team.shown().panels.unwrap()[0].rows.len(), PANEL_ROWS_MAX - 2);
     for n in 2..PANELS_MAX {
         team.sets(&format!("p{n}"), json!([])).unwrap();
     }
@@ -250,12 +297,24 @@ fn a_row_that_isnt_one_refuses_all_and_a_long_text_is_cut() {
     for more in bad {
         assert_eq!(code(team.sets("subagents", json!([row("r0", json!({})), row("r1", more.clone())]))), ErrorCode::BadArguments, "{more}");
     }
+    // Also where nobody would see it, behind as many as there is room for.
+    for last in [row("r0", json!({})), row("last", json!({ "progress": 101 }))] {
+        let rows: Value = (0..PANEL_ROWS_MAX).map(|n| row(&format!("r{n}"), json!({}))).chain([last]).collect();
+        assert_eq!(code(team.sets("subagents", rows)), ErrorCode::BadArguments);
+    }
     assert_eq!((code(team.sets("a b", json!([]))), team.rev()), (ErrorCode::BadArguments, rev), "the one before stays");
 
     // What the agent's programs printed has their last lines, and no secrets. Where that is, only this machine is told.
     let output = (0..40).map(|n| format!("line {n}")).chain(["password=hunter2horse".into()]).collect::<Vec<_>>().join("\n");
     let details = json!({ "task": format!("\u{202e}{}", "é".repeat(5_000)), "output": output, "folder": "/home/ada/docs" });
     team.sets("subagents", json!([row("r1", json!({ "title": "é".repeat(100), "subtitle": "a   b", "details": details }))])).unwrap();
+    let copied = |copy: &str| json!([row("r1", json!({ "copy": copy }))]);
+    for (copy, is_kept) in [("make  test", true), ("deploy password=hunter2horse", false)] {
+        team.sets("copies", copied(copy)).unwrap();
+        let kept = team.shown().panels.unwrap()[1].rows[0].copy.clone().unwrap();
+        assert_eq!((kept.as_str() == copy, kept.as_str().contains("hunter2horse")), (is_kept, false), "{kept}");
+    }
+    team.agent("panel.remove", json!({ "panel": "copies" })).unwrap();
     let mut browser = team.desk.browser();
     let mut plugin = team.desk.plugin("looks", deckhand_protocol::plugin::PluginCapability::ALL);
     let row = team.shown().panels.unwrap().remove(0).rows.remove(0);

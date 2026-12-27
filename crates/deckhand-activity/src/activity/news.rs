@@ -138,12 +138,23 @@ pub fn held_up(model: &Model, agent: AgentId, which: impl Fn(&NewsItem) -> bool)
         _ => "It waits for that agent's next turn.",
     })
 }
+/// Whether such a piece is still to come, or was given to somebody and nobody has said that it was shown: then it can come again.
+pub fn is_held(model: &Model, agent: AgentId, which: impl Fn(&NewsItem) -> bool) -> bool {
+    model[Activity].news_of(agent).any(|piece| piece.is != Is::Shown && which(&piece.news.news))
+}
 /// It isn't to be told any more. Whether nobody has been given it: then nobody ever will be. Else it counts as told.
 pub fn withdraw(cx: &mut Cx<'_>, agent: AgentId, which: impl Fn(&NewsItem) -> bool) -> bool {
     let was_there = changes(cx, agent, |queue, its| queue.withdraw(its, which)).flatten().is_some();
     // (now it can be one that has nothing left to do)
     watch::looks(cx, agent, None);
     was_there
+}
+/// None of these is for where the agent is now in its conversation. Nobody is told them there, over whichever link, nor by a `wait` among the
+/// last ones. They come back as they were: whoever told them says them again once the agent is where they are for (`Follows`).
+pub fn revoke(cx: &mut Cx<'_>, agent: AgentId, which: impl Fn(&NewsItem) -> bool) -> Vec<Piece> {
+    let gone = changes(cx, agent, |queue, its| queue.revoke(its, which)).unwrap_or_default();
+    watch::looks(cx, agent, None);
+    gone
 }
 /// The agent at the other end of this link was shown its news. (A number that it was never given says nothing, and nobody waits for an
 /// answer.)

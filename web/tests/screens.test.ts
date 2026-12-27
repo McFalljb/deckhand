@@ -85,6 +85,36 @@ test("an answer that is still on its way can be changed, and says which one it t
   });
 });
 
+test("an answer takes the place of the one there was when the user began to write, and of no newer one before they are told", async () => {
+  await onScreen({ isPhone: true }, async ({ hand, core }) => {
+    const answered = (rev: number | null) => {
+      const state: ActionItemState = rev === null ? { state: "open" } : { state: "answered", chosen: [], rev, text: "from another window" };
+      core.show({ tabs: { ...desk().tabs, tab_30: tab("tab_30", "ses_3", agentIn(3, { action_items: [{ ...SAY_MORE, state }] })) } });
+      return hand.pass();
+    };
+    const sends = async (changes: number | undefined, text: string) => {
+      await hand.sends("Your answer to Say more");
+      assert.deepEqual(hand.last(), { type: "action_item.answer", agent: "agt_3", item: "more", rev: 1, ...(changes === undefined ? {} : { changes }), chosen: [], text });
+    };
+    for (const [before, code] of [[null, "already_answered"], [1, "stale"]] as const) {
+      await answered(before);
+      await hand.types("Your answer to Say more", "mine");
+      await answered(2);
+      await hand.types("Your answer to Say more", "mine, longer");
+      // that it is refused for something else says nothing of the other answer
+      core.on("action_item.answer", () => refuse("bad_arguments", "The answer is too long."));
+      await sends(before ?? undefined, "mine, longer");
+      core.on("action_item.answer", () => refuse(code, "It has another answer by now."));
+      await sends(before ?? undefined, "mine, longer");
+      assert.match(hand.text, /It has another answer by now\./);
+      assert.equal(hand.field("Your answer to Say more").value, "mine, longer");
+      core.on("action_item.answer", () => ({}));
+      await sends(2, "mine, longer");
+      assert.equal(hand.field("Your answer to Say more").value, "", "it was taken");
+    }
+  });
+});
+
 test("what was typed for one question never goes to another, and stays on the page until the user doesn't need it", async () => {
   await onScreen({ isPhone: true }, async ({ hand, core, page }) => {
     const ask = (rev: number | null) => {

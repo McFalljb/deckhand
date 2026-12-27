@@ -1,8 +1,10 @@
 //! What an agent's integration shows beside its conversation: panels of rows, with buttons.
 //!
-//! - **A panel is of the link that set it, and goes with it.** Nothing of it is stored: whoever connects shows it again.
-//! - **What the user presses is what they saw.** They say of which revision that is. A row's own time goes by, and its text with it. But if its
-//!   title is another since then, or what a click on it does, or any of its buttons, or if it is gone, they are refused with `stale`.
+//! - **A panel is of the link that set it, and goes with it.** Nothing of it is stored: whoever connects shows it again. No other link of the
+//!   same agent takes it away.
+//! - **What the user presses is what they saw.** They say of which revision that is. A row's own time goes by, and its text with it. But if what it
+//!   is called is another since then (its title, or without one its text), or what a click on it does, or any of its buttons, or if it is gone,
+//!   they are refused with `stale`.
 //! - **A press is one call to that link,** and as long as that lasts its integration can open one file for it (`opens`). Only to that one
 //!   whoever pressed is taken, and never to a file that the agent opens beside it, or later.
 //! - A row that isn't one refuses the whole panel, and the one before stays. A text that is too long to be shown is cut.
@@ -55,9 +57,13 @@ pub(super) struct Press {
     /// The file that was opened for it.
     file: Option<TabId>,
 }
+/// What whoever looks at a row knows it by.
+fn called(row: &PanelRow) -> &Line {
+    row.title.as_ref().unwrap_or(&row.text)
+}
 /// All that a click on a row can do, and of what.
-fn does(row: &PanelRow) -> (&Option<Line>, bool, &[PanelRowAction]) {
-    (&row.title, row.opens == Some(true), row.actions.as_deref().unwrap_or_default())
+fn does(row: &PanelRow) -> (&Line, bool, &[PanelRowAction]) {
+    (called(row), row.opens == Some(true), row.actions.as_deref().unwrap_or_default())
 }
 
 // ---- a row, as it is shown
@@ -92,6 +98,10 @@ fn checked(mut row: PanelRow) -> Result<PanelRow, Refusal> {
     if row.copy.as_ref().is_some_and(|it| it.as_str().len() > COPY_BYTES_MAX) {
         return bad(&format!("has more to copy than {COPY_BYTES_MAX} bytes."));
     }
+    // (somebody pastes it: nothing else of it changes, not even its spaces)
+    if let Some(it) = &mut row.copy {
+        *it = Line::of(&cleaned(it.as_str())).expect("it is short").cut(COPY_BYTES_MAX);
+    }
     let (chips, actions) = (row.chips.as_ref().map_or(0, Vec::len), row.actions.as_deref().unwrap_or_default());
     if chips > EACH_MAX || actions.len() > EACH_MAX || row.details.as_ref().and_then(|it| it.skills.as_ref()).is_some_and(|it| it.len() > SKILLS_MAX) {
         return bad(&format!("has more than {EACH_MAX} chips or actions, or {SKILLS_MAX} skills."));
@@ -124,9 +134,15 @@ fn checked(mut row: PanelRow) -> Result<PanelRow, Refusal> {
     }
     Ok(row)
 }
-/// In the place of so many that there is no room for. No row of an agent's can be called that.
+/// No row of an agent's can be called that.
+const MORE: &str = "+more";
+/// In the place of so many that there is no room for.
 fn more(n: usize) -> PanelRow {
-    serde_json::from_value(serde_json::json!({ "id": "+more", "text": format!("+{n} more") })).expect("a row")
+    serde_json::from_value(serde_json::json!({ "id": MORE, "text": format!("+{n} more") })).expect("a row")
+}
+/// How many of these are its agent's.
+fn count(rows: &[PanelRow]) -> usize {
+    rows.iter().filter(|row| row.id.as_str() != MORE).count()
 }
 
 // ---- its integration
@@ -139,25 +155,29 @@ fn number(cx: &mut Cx<'_>) -> Count {
     last.insert((), number);
     number
 }
+/// The link that has panels: whoever asks, if it says that it has any.
+fn its_link(cx: &Cx<'_>) -> Result<LinkId, Refusal> {
+    let link = cx.link().filter(|_| cx.can(IntegrationAbility::Panels));
+    link.ok_or_else(|| Refusal::new(ErrorCode::Unsupported, "Only an integration that says it has `panels` sets one, or removes it: it is asked what a click does."))
+}
 impl Handle<Mail> for PanelSet {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let (agent, Self { panel, mut rows, title }) = (in_its_tab(cx)?, self);
-        let link = cx.link().filter(|_| cx.can(IntegrationAbility::Panels));
-        let link = link.ok_or_else(|| Refusal::new(ErrorCode::Unsupported, "Only an integration that says it has `panels` sets one: it is asked what a click does."))?;
+        let (agent, link, Self { panel, rows, title }) = (in_its_tab(cx)?, its_link(cx)?, self);
         if !is_name(&panel, NAME_BYTES_MAX, "-_.:") {
             return refuse(format!("`panel` is a name of at most {NAME_BYTES_MAX} letters, digits and - _ . :"));
         }
         let its = &cx.model[Mail].panels;
-        let others = || its.iter().filter(|((whose, name), _)| *whose == agent && *name != panel).map(|(_, it)| it.rows.len());
+        let others = || its.iter().filter(|((whose, name), _)| *whose == agent && *name != panel).map(|(_, it)| count(&it.rows));
         if others().count() >= PANELS_MAX {
             return Err(Refusal::new(ErrorCode::QueueFull, format!("You show {PANELS_MAX} panels already. Remove one first.")));
         }
-        let (room, all) = (PANEL_ROWS_MAX.saturating_sub(others().sum()), rows.len());
-        rows.truncate(room);
+        // (all of them, also those that there is no room for)
         let mut rows = rows.into_iter().map(checked).collect::<Result<Vec<_>, _>>()?;
         if rows.iter().map(|row| &row.id).collect::<BTreeSet<_>>().len() < rows.len() {
             return refuse("Two rows have the same `id`.");
         }
+        let (room, all) = (PANEL_ROWS_MAX.saturating_sub(others().sum()), rows.len());
+        rows.truncate(room);
         rows.extend((all > room).then(|| more(all - room)));
         let mut title = title.unwrap_or_else(|| panel.clone());
         cut(&mut title, 128);
@@ -178,8 +198,11 @@ impl Handle<Mail> for PanelSet {
 }
 impl Handle<Mail> for PanelRemove {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let agent = in_its_tab(cx)?;
-        cx.model[Mail].panels.remove(&(agent, self.panel));
+        let (key, link) = ((in_its_tab(cx)?, self.panel), its_link(cx)?);
+        // (one that another link shows isn't there for this one, just as if it were gone)
+        if cx.model[Mail].panels.get(&key).is_some_and(|it| it.link == link) {
+            cx.model[Mail].panels.remove(&key);
+        }
         Ok(Done {}.into())
     }
 }
@@ -211,8 +234,11 @@ impl Handle<Mail> for PanelAction {
         let agent = find(cx, self.agent).ok()?;
         let (panel, row, action) = pressed(self, cx.model, agent).ok()?;
         let action = action.filter(|it| it.asks_first == Some(true))?;
-        let of = quoted(row.title.as_ref().unwrap_or(&row.text));
-        Some(Warning::new(&(agent, &self.panel, &row.id, &action.id), format!("This does {} to {of}, as the agent calls them in its panel {}.", quoted(&action.label), quoted(&panel.title))))
+        let of = called(row);
+        Some(Warning::new(
+            &(agent, &self.panel, &row.id, of, &action.id),
+            format!("This does {} to {}, as the agent calls them in its panel {}.", quoted(&action.label), quoted(of), quoted(&panel.title)),
+        ))
     }
     fn asks(&self, cx: &Cx<'_>) -> String {
         let whose = find(cx, self.agent).map_or_else(|_| "an agent".into(), |agent| agent.to_string());
@@ -243,7 +269,7 @@ impl Step for Pressed {
     type Came = Done;
     type Reply = PanelActionReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Done, Refusal>) -> Outcome<PanelActionReply> {
-        came?;
+        came.map_err(|why| its_own(&why))?;
         let press = cx.model[Mail].presses.remove(&self.press);
         // (the tab can be closed by now)
         Ok(PanelActionReply { tab: press.and_then(|it| it.file).filter(|tab| cx.model[Sessions].tab(*tab).is_ok()) }.into())
@@ -251,6 +277,11 @@ impl Step for Pressed {
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
         cx.model[Mail].presses.remove(&self.press);
     }
+}
+/// Why it didn't do that, in its words and nothing beside them. **An integration doesn't name a setting of Deckhand's:** the user would be
+/// offered to change that, and what a refusal with one says is taken for Deckhand's own sentence, and told a browser as it is (`See::refusal`).
+fn its_own(why: &Refusal) -> Refusal {
+    Refusal::new(if why.code().liftable() { ErrorCode::Unsupported } else { why.code() }, why.message())
 }
 /// **Whoever shows a file for a press says so here** (`FileShow::press`), in the unit in which its tab is there: whoever pressed is taken to
 /// that tab, once this press is answered. Only the integration that was asked can say it, only until it answers, and of one file: else
@@ -291,7 +322,7 @@ pub(super) fn check(model: &Model) {
         assert!(panel.rows.iter().map(|row| &row.id).collect::<BTreeSet<_>>() == panel.since.keys().collect(), "a row of the panel {name} of {agent} is without its revision");
         let all = rows.entry(agent).or_default();
         // (and one that says how many there are more)
-        *all = (all.0 + 1, all.1 + panel.rows.iter().filter(|row| row.id.as_str() != "+more").count());
+        *all = (all.0 + 1, all.1 + count(&panel.rows));
         assert!(all.0 <= PANELS_MAX && all.1 <= PANEL_ROWS_MAX, "{agent} shows more than there is room for");
     }
     assert!(its.presses.iter().all(|(press, _)| *press <= last), "a press has a number that nobody gave it");

@@ -15,6 +15,8 @@ export interface Draft {
   /** The options picked, by their places in the question: two can say the same. */
   readonly chosen: readonly { readonly at: number; readonly label: string }[];
   readonly text: string;
+  /** The answer that this one takes the place of: the one there was when the user began, whatever there is by now. */
+  readonly changes?: number;
   /** It is on its way, and nobody changes it. */
   readonly isSending: boolean;
   /** It was on its way as it is now, and nobody knows whether it came. */

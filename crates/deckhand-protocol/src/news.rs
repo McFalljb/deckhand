@@ -22,7 +22,8 @@
 //! and no turn began or ended since. Else the rest goes right after it.
 //!
 //! **What is quiet** begins no turn, and ends no `wait` but one that is for it. It goes along with whatever goes next. **What isn't
-//! wanted any more** can be taken back until it was given to somebody (`withdraw`), and not after that.
+//! wanted any more** can be taken back until it was given to somebody (`withdraw`), and not after that. What is for a place in its agent's
+//! conversation is taken from everybody once the agent is elsewhere (`revoke`). Whoever told it has to know then where else it is.
 //!
 //! A batch has as much as there is room for, whole pieces and one at least. The rest still waits, and nobody can say that it
 //! was shown.
@@ -221,6 +222,26 @@ impl<By: Clone + PartialEq> Queue<By> {
     pub fn withdraw(&mut self, pieces: &mut impl Pieces, which: impl Fn(&NewsItem) -> bool) -> Option<NewsItem> {
         let seq = pieces.all().find(|piece| piece.is == Is::Waits && !piece.was_given && which(&piece.news.news))?.news.seq;
         pieces.take(seq).map(|piece| piece.news.news)
+    }
+
+    /// None of these is for its agent where that is now, whoever was given it and whether it was shown: nobody is told it again, also not among
+    /// the last ones. They come back as they were. Whoever still says that one was shown changes nothing by it.
+    pub fn revoke(&mut self, pieces: &mut impl Pieces, which: impl Fn(&NewsItem) -> bool) -> Vec<Piece> {
+        let all: Vec<_> = pieces.all().filter(|piece| which(&piece.news.news)).map(|piece| piece.news.seq).collect();
+        let gone: Vec<_> = all.into_iter().filter_map(|seq| pieces.take(seq)).collect();
+        if let Way::Goes { from, upto, knows, .. } = &mut self.way
+            && gone.iter().any(|piece| piece.is == Is::Given)
+        {
+            let mut left = pieces.all().filter(|piece| piece.is == Is::Given && (*from..=*upto).contains(&piece.seq())).map(Piece::seq);
+            if let Some(first) = left.next() {
+                let last = left.next_back().unwrap_or(first);
+                // (what of it began a turn can be gone, so nothing waits any more for the word that it was shown)
+                (*from, *upto, *knows) = (first, last, last);
+            } else {
+                self.way = Way::Open;
+            }
+        }
+        gone
     }
 
     /// The agent waits. The one before is closed, if there is one.

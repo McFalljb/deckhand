@@ -7,8 +7,9 @@
 //! | it asks something else by that name | is another one, and open | |
 //! | the same, and the answer is on its way | stays | is refused: `already_answered` |
 //! | it takes it back | is withdrawn, or `already_answered` | |
-//! | the user answers, or changes the answer | has an answer, with a revision of its own | is told |
-//! | the agent goes elsewhere in the tree of its conversation | isn't shown there. An answer that nobody was given yet is held | is told once it is back |
+//! | the user answers, or changes an answer that nobody was given yet | has an answer, with a revision of its own | is told |
+//! | the agent goes elsewhere in the tree of its conversation | isn't shown there. An answer of which it hasn't said that it was shown is held | is told once it is back, and nothing of it elsewhere |
+//! | it says for the first time where in its conversation it is | was asked there | |
 //! | another conversation begins in it, or it is gone for good | goes | |
 //!
 //! **An answer is for one question:** whoever gives it says the revision that they saw. And whoever changes one says which.
@@ -16,8 +17,11 @@
 //! **What the agent wrote and what the user answered are two things,** also in what the agent is told: its own words stand in `asked`, and the
 //! user's in `state`. Nobody but the two is told what the answer is.
 //!
-//! How far an answer is on its way, `activity` knows, and nobody writes that down here a second time: only whether it was put among the
-//! news of its agent at all.
+//! **An answer is on its way until somebody says that the agent was shown it.** Until then it can come again, so its question stays as it is
+//! and counts among those that wait, wherever it was asked.
+//!
+//! How far an answer is on its way, `activity` knows, and nobody writes that down here a second time: only whether it stands among the
+//! news of its agent at all, and of one that was taken from there again, whether somebody had been given it.
 
 use std::collections::BTreeSet;
 
@@ -32,6 +36,7 @@ use deckhand_protocol::{
     },
     error::{ErrorCode, Refusal},
     id::AgentId,
+    news::Is,
     number::Count,
     text::{Line, Text},
 };
@@ -53,9 +58,12 @@ pub(super) struct Item {
     /// Where in its conversation the agent was when it asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     position: Option<Line>,
-    /// The answer that there is was put among the agent's news.
+    /// The answer that there is stands among the agent's news, or was shown it.
     #[serde(default)]
     told: bool,
+    /// Somebody was given it, and then the agent went elsewhere. It can have read it, so it isn't changed any more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    given: bool,
 }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Asker {
@@ -69,13 +77,14 @@ impl Item {
     fn answer(&self) -> Option<&ItemAnswered> {
         if let ActionItemState::Answered(it) = &self.it.state { Some(it) } else { None }
     }
-    /// There is an answer, and the agent hasn't been given it.
+    /// There is an answer, and nobody has said that the agent was shown it.
     fn is_on_its_way(&self, model: &Model, agent: AgentId) -> bool {
-        self.answer().is_some() && (!self.told || activity::held_up(model, agent, is(self.it.rev)).is_some())
+        self.answer().is_some() && (!self.told || activity::is_held(model, agent, is(self.it.rev)))
     }
-    /// Somebody still has to do something about it: the user, or whoever takes the answer there.
+    /// Somebody still has to do something about it: the user, if the agent is where it asked, or whoever takes the answer there, wherever
+    /// that is.
     fn is_live(&self, model: &Model, agent: AgentId) -> bool {
-        matches!(self.it.state, ActionItemState::Open(_)) || self.is_on_its_way(model, agent)
+        matches!(self.it.state, ActionItemState::Open(_)) && self.position.as_ref() == position(model, agent) || self.is_on_its_way(model, agent)
     }
 }
 fn is(rev: Count) -> impl Fn(&NewsItem) -> bool {
@@ -138,8 +147,10 @@ impl Handle<Mail> for ActionItemSet {
             }
         }
         let before = before.map(|(rev, _)| rev);
-        if here(cx.model, agent).filter(|(rev, item)| Some(*rev) != before && item.is_live(cx.model, agent)).count() >= ITEMS_MAX {
-            return Err(Refusal::new(ErrorCode::QueueFull, format!("The user has {ITEMS_MAX} of your questions already. Take back what isn't needed any more, with action_item.withdraw.")));
+        if all(cx.model, agent).filter(|(rev, item)| Some(*rev) != before && item.is_live(cx.model, agent)).count() >= ITEMS_MAX {
+            let why =
+                format!("The user has {ITEMS_MAX} of your questions already, those included whose answer you haven't been told. Take back what isn't needed any more, with action_item.withdraw.");
+            return Err(Refusal::new(ErrorCode::QueueFull, why));
         }
         let now = cx.now();
         let its = &mut cx.model[Mail];
@@ -148,7 +159,7 @@ impl Handle<Mail> for ActionItemSet {
         let free_text = may_write(asked.options.as_deref(), asked.only_options);
         let it = ActionItem { asked, rev: asker.last, state: ActionItemState::Open(ItemOpen {}), free_text };
         before.iter().for_each(|rev| _ = its.items.remove(&(agent, *rev)));
-        its.items.insert((agent, asker.last), Item { it, position: asker.position.clone(), told: false });
+        its.items.insert((agent, asker.last), Item { it, position: asker.position.clone(), told: false, given: false });
         its.askers.insert(agent, asker);
         tidies(cx, agent);
         Ok(Done {}.into())
@@ -208,9 +219,10 @@ impl Handle<Mail> for ActionItemAnswer {
             });
         }
         let (chosen, text) = takes(&item.it, chosen.unwrap_or_default(), text)?;
+        if item.given || item.told && !activity::withdraw(cx, agent, is(rev)) {
+            return Err(Refusal::new(ErrorCode::AlreadyAnswered, "The agent was given your answer already, so it can't be changed any more."));
+        }
         let state = ActionItemState::Answered(ItemAnswered { chosen, rev: before.unwrap_or_default().plus(1), text, shortened: None, held: None });
-        // (one that nobody was given yet: only the new one is told)
-        activity::withdraw(cx, agent, is(rev));
         change(cx, agent, rev, |item| (item.it.state, item.told) = (state, false));
         tells(cx, agent);
         tidies(cx, agent);
@@ -231,7 +243,8 @@ fn tells(cx: &mut Cx<'_>, agent: AgentId) {
         activity::tell(cx, agent, NewsItem::Item(ItemNews { item }), Voice::Wakes);
     }
 }
-/// Its integration says where in the conversation it is.
+/// Its integration says where in the conversation it is. **Nothing that was asked elsewhere is told here,** also if somebody was given it
+/// there.
 pub(super) fn is_at(cx: &mut Cx<'_>, agent: AgentId, position: &Line) {
     // (of one whose row this core can't read nothing is known, and nothing is written over it)
     let mut asker = match cx.model[Mail].askers.find(&agent) {
@@ -242,10 +255,19 @@ pub(super) fn is_at(cx: &mut Cx<'_>, agent: AgentId, position: &Line) {
     if asker.position.as_ref() == Some(position) {
         return;
     }
-    let told: Vec<_> = here(cx.model, agent).filter(|(_, item)| item.told).map(|(rev, _)| rev).collect();
-    for rev in told {
-        if activity::withdraw(cx, agent, is(rev)) {
-            change(cx, agent, rev, |item| item.told = false);
+    if asker.position.is_none() {
+        // (nobody had said that before, so whatever it has asked it asked here)
+        let its: Vec<_> = here(cx.model, agent).map(|(rev, _)| rev).collect();
+        its.into_iter().for_each(|rev| change(cx, agent, rev, |item| item.position = Some(position.clone())));
+    } else {
+        for piece in activity::revoke(cx, agent, |news| matches!(news, NewsItem::Item(_))) {
+            // (one that it was shown it has, and it isn't told that again)
+            if let NewsItem::Item(it) = piece.news.news
+                && piece.is != Is::Shown
+                && let Some(item) = cx.model[Mail].items.change(&(agent, it.item.rev))
+            {
+                (item.told, item.given) = (false, item.given || piece.is == Is::Given || piece.was_given);
+            }
         }
     }
     asker.position = Some(position.clone());
@@ -268,11 +290,10 @@ pub(super) fn forgotten(cx: &mut Cx<'_>, agent: AgentId) {
     its.askers.let_go_of(|of| of == Some(&agent));
     its.items.let_go_of(|key| key.is_some_and(|(of, _)| *of == agent));
 }
-/// Of those that nobody has to do anything about where the agent is now, the oldest go.
+/// Of those that nobody has to do anything about now, the oldest go. Never an answer that is still to be told.
 fn tidies(cx: &mut Cx<'_>, agent: AgentId) {
     let model = &*cx.model;
-    let is_done = |item: &Item| item.position.as_ref() != position(model, agent) || !item.is_live(model, agent);
-    let done: Vec<_> = all(model, agent).filter(|(_, item)| is_done(item)).map(|(rev, _)| rev).collect();
+    let done: Vec<_> = all(model, agent).filter(|(_, item)| !item.is_live(model, agent)).map(|(rev, _)| rev).collect();
     let too_many = done.len().saturating_sub(ITEMS_KEPT_MAX);
     done.into_iter().take(too_many).for_each(|rev| _ = cx.model[Mail].items.remove(&(agent, rev)));
 }
@@ -281,9 +302,7 @@ fn tidies(cx: &mut Cx<'_>, agent: AgentId) {
 
 /// Those that are open where the agent is, and every answer that it doesn't have yet.
 pub(super) fn shown(see: &See<'_>, agent: AgentId) -> Vec<ActionItem> {
-    let at = position(see.model, agent);
-    let is_shown = |item: &Item| item.is_live(see.model, agent) && (item.position.as_ref() == at || item.answer().is_some());
-    all(see.model, agent).filter(|(_, item)| is_shown(item)).map(|(_, item)| for_reader(see, agent, item)).collect()
+    all(see.model, agent).filter(|(_, item)| item.is_live(see.model, agent)).map(|(_, item)| for_reader(see, agent, item)).collect()
 }
 fn for_reader(see: &See<'_>, agent: AgentId, item: &Item) -> ActionItem {
     let mut it = item.it.clone();
@@ -314,6 +333,8 @@ pub(super) fn check(model: &Model) {
         let is_here = item.position == asker.position;
         assert!(!item.told || item.answer().is_some(), "{agent} was told an answer that nobody gave");
         assert!(item.told || item.answer().is_none() || !is_here, "{agent} is where it asked, and isn't told the answer");
+        assert!(is_here || !activity::is_held(model, *agent, is(*rev)), "{agent} isn't where it asked, and is told the answer");
+        assert!(!item.given || item.answer().is_some(), "{agent} was given an answer that nobody gave");
     }
     for (agent, _) in its.askers.iter() {
         assert!(activity::is_there(model, *agent), "{agent} is gone, and what it asked is still there");

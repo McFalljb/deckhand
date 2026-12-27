@@ -1,4 +1,4 @@
 [["agt_1",1767225600000],{"it":{"asked":{"item":"database","question":"Which database?"},"rev":1767225600000,"state":{"state":"open"},"free_text":true}}]
 [["agt_1",1767225600001],{"it":{"asked":{"item":"colours","question":"Which colours?","context":"For the\nchart.","options":[{"label":"Red","about":"Like the logo"},{"label":"Green"}],"several":true,"only_options":true,"otherwise":"I take red."},"rev":1767225600001,"state":{"state":"answered","chosen":["Red","Green"],"rev":2},"free_text":false},"position":"b7","told":true}]
-[["agt_1",1767225600002],{"it":{"asked":{"item":"name","question":"What is it called?"},"rev":1767225600002,"state":{"state":"answered","chosen":[],"rev":1,"text":"Deckhand"},"free_text":true},"position":"b8"}]
+[["agt_1",1767225600002],{"it":{"asked":{"item":"name","question":"What is it called?"},"rev":1767225600002,"state":{"state":"answered","chosen":[],"rev":1,"text":"Deckhand"},"free_text":true},"position":"b8","given":true}]
 [["agt_1",1767225600003],{"it":{"asked":{"item":"old","question":"Is it old?"},"rev":1767225600003,"state":{"state":"withdrawn"},"free_text":true},"position":"b7"}]

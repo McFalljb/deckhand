@@ -11,18 +11,20 @@ import type { Page } from "../store/page.ts";
 import { agentTab, type AgentTab } from "../store/select.ts";
 import { useMayEver, useStore } from "../use.ts";
 
-/** What is typed here, and how it is sent: it stays until the core has taken it. */
-function useDraft(of: For, title: string, send: (page: Page, draft: Draft) => Promise<Ended>) {
+/** What is typed here, and how it is sent: it stays until the core has taken it. `changes`: the answer that there is now. */
+function useDraft(of: For, title: string, send: (page: Page, draft: Draft) => Promise<Ended>, changes?: number) {
   const page = usePage(), key = keyOf(of), kept = useStore(page.drafts, (it) => it.get(key));
-  const draft = kept ?? { of, title, chosen: [], text: "", isSending: false, mayBeSent: false, isOver: false };
+  const draft = kept ?? { of, title, chosen: [], text: "", changes, isSending: false, mayBeSent: false, isOver: false };
   const set = (more: Partial<Draft>) => change(page.drafts, key, { ...draft, mayBeSent: false, ...more });
   const sends = async (more: Partial<Draft> = {}) => {
     const now = { ...draft, ...more, isSending: true };
     if (draft.isSending || isEmpty(now)) return;
     change(page.drafts, key, now);
-    const { end } = await send(page, now);
+    const ended = await send(page, now), { end } = ended;
+    // (they are told that somebody has answered since. If they send it all the same, it takes the place of that answer)
+    const isLate = ended.end === "refused" && ["stale", "already_answered"].includes(ended.refusal.code);
     // (nobody can change it meanwhile. If it isn't there any more, its pairing or its store has ended)
-    if (page.drafts.getState().get(key) === now) change(page.drafts, key, end === "ok" || end === "done" ? null : { ...now, isSending: false, mayBeSent: now.mayBeSent || end === "unknown" });
+    if (page.drafts.getState().get(key) === now) change(page.drafts, key, end === "ok" || end === "done" ? null : { ...now, ...(isLate ? { changes } : {}), isSending: false, mayBeSent: now.mayBeSent || end === "unknown" });
   };
   return { draft, set, sends };
 }
@@ -34,9 +36,9 @@ interface Asks {
   readonly several?: boolean;
   readonly free_text?: boolean;
 }
-function Question({ of, asks, note, send }: { of: For; asks: Asks; note?: string; send: (page: Page, draft: Draft) => Promise<Ended> }) {
+function Question({ of, asks, note, changes, send }: { of: For; asks: Asks; note?: string; changes?: number; send: (page: Page, draft: Draft) => Promise<Ended> }) {
   const { question, context, options = [], several = false } = asks, writes = asks.free_text || !options.length;
-  const { draft, set, sends } = useDraft(of, question, send), { chosen, isSending } = draft;
+  const { draft, set, sends } = useDraft(of, question, send, changes), { chosen, isSending } = draft;
   const isPicked = (at: number) => chosen.some((it) => it.at === at);
   const picks = (at: number, label: string) => (several ? set({ chosen: isPicked(at) ? chosen.filter((it) => it.at !== at) : [...chosen, { at, label }] }) : void sends({ chosen: [{ at, label }] }));
   return (
@@ -94,7 +96,8 @@ export function ActionItems({ tab, shows }: { tab: TabId; shows: AgentTab }) {
           of={{ agent, tab, item: asked.item, rev }}
           asks={{ ...asked, free_text }}
           note={state.state !== "answered" ? undefined : state.held ? "Answered: it goes when the agent is back where it asked" : "Answered: it goes when its turn ends"}
-          send={(page, draft) => page.run("action_item.answer", { agent, item: asked.item, rev, ...(state.state === "answered" ? { changes: state.rev } : {}), ...says(draft) })}
+          changes={state.state === "answered" ? state.rev : undefined}
+          send={(page, draft) => page.run("action_item.answer", { agent, item: asked.item, rev, ...(draft.changes === undefined ? {} : { changes: draft.changes }), ...says(draft) })}
         />
       ) : <p key={`${asked.item} ${rev}`} class="whitespace-pre-wrap break-words text-md">{asked.question}</p>)}
     </>

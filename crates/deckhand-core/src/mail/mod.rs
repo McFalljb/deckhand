@@ -47,18 +47,9 @@ state! {
 pub enum News {}
 impl Domain for Mail {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        match news.of() {
-            Some(activity::News::Saw { agent, seen }) => {
-                if let Some(position) = seen.conversation.as_ref().and_then(|it| it.position.as_ref()) {
-                    items::is_at(cx, *agent, position);
-                }
-            }
-            Some(activity::News::Apart(agent)) => items::ends(cx, *agent),
-            Some(activity::News::Gone(agent)) => {
-                items::forgotten(cx, *agent);
-                panels::go(cx, |whose, _| whose == *agent);
-            }
-            _ => {}
+        if let Some(activity::News::Gone(agent)) = news.of() {
+            items::forgotten(cx, *agent);
+            panels::go(cx, |whose, _| whose == *agent);
         }
         if let Some(links::News::Went(link)) = news.of() {
             panels::go(cx, |_, over| over == *link);
@@ -67,6 +58,14 @@ impl Domain for Mail {
     fn check(model: &Model) {
         items::check(model);
         panels::check(model);
+    }
+}
+
+/// A question is of the place in its conversation where the agent asked it, and so is its answer.
+pub struct WhereItAsked;
+impl activity::Follows for WhereItAsked {
+    fn is_at(&self, cx: &mut Cx<'_>, agent: AgentId, position: Option<&Line>) {
+        if let Some(position) = position { items::is_at(cx, agent, position) } else { items::ends(cx, agent) }
     }
 }
 

@@ -44,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Activity, News, asks,
     news::{self, By, Voice, tell},
-    results, shown, stall, watch,
+    report, results, shown, stall, watch,
 };
 use crate::{
     engine::{Cx, LinkId, Now, links},
@@ -822,6 +822,7 @@ fn begins_anew(cx: &mut Cx<'_>, agent: AgentId, since: u64) {
         tell(cx, parent, NewsItem::Watch(WatchNews { what: Watched::Agent(agent), title, happened: None, result: None }), Voice::Wakes);
     }
     leaves(cx, agent, since);
+    report::is_at(cx, agent, None);
     cx.tell(News::Apart(agent));
 }
 /// Whoever worked for its conversation before that moment doesn't any more, and what it was still to be told then goes.

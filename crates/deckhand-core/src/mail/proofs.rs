@@ -12,7 +12,8 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     hello::IntegrationHello,
     id::{AgentId, SessionId, TabId},
-    message::{CoreMessage, Final, Finally, ResultMessage, Said},
+    message::{ClientMessage, CoreMessage, Final, Finally, NewsSeen, ResultMessage, Said},
+    number::Count,
     policy::Level,
     view::{AgentTab, TabShows, ViewName},
 };
@@ -48,6 +49,8 @@ struct Team {
     /// The integration of agent 1.
     link: Someone,
     child: u64,
+    /// The number of the last news that it was given, whether it has said that it showed that or not.
+    had: Option<Count>,
 }
 fn agent(n: u64) -> AgentId {
     AgentId::here(n)
@@ -70,7 +73,7 @@ impl Team {
         has_an_agent(&mut desk, 1);
         let window = looks(&mut desk);
         let link = integration(&mut desk, 1, &ABILITIES);
-        let mut team = Self { desk, window, link, child: 1 };
+        let mut team = Self { desk, window, link, child: 1, had: None };
         team.begins();
         team
     }
@@ -96,22 +99,34 @@ impl Team {
     fn is_at(&mut self, position: &str) {
         self.reports(json!([]), Some(json!({ "conversation": "conv_one", "position": position })));
     }
-    /// What it was given over its link since, by the answer in it: the revision of the question, and what was chosen and written. It
-    /// says that it has shown it.
+    /// What it was given over its link since, by the answer in it: the revision of the question, and what was chosen and written.
+    fn given(&mut self) -> Vec<(u64, String)> {
+        self.desk.later(Duration::ZERO);
+        let news: Vec<_> = self.desk.hears(&mut self.link).into_iter().filter_map(|it| if let CoreMessage::News(it) = it { Some(it.news) } else { None }).flatten().collect();
+        self.had = news.last().map(|last| last.seq).or(self.had);
+        let answer = |it: &deckhand_protocol::agent::News| {
+            let it = serde_json::to_value(&it.news).unwrap();
+            assert_eq!(it["kind"], "action_item", "{it}");
+            (it["item"]["rev"].as_u64().unwrap(), answer_in(&it["item"]))
+        };
+        news.iter().map(answer).collect()
+    }
+    /// It says that it has shown all that it was given.
+    fn has_shown(&mut self) {
+        if let Some(seq) = self.had {
+            self.desk.says(&self.link, &ClientMessage::NewsSeen(NewsSeen { seq }));
+        }
+    }
+    /// The two at once, until nothing more comes.
     fn told(&mut self) -> Vec<(u64, String)> {
         let mut all = vec![];
-        self.desk.later(Duration::ZERO);
         loop {
-            let news: Vec<_> = self.desk.hears(&mut self.link).into_iter().filter_map(|it| if let CoreMessage::News(it) = it { Some(it.news) } else { None }).flatten().collect();
-            let Some(last) = news.last() else { return all };
-            let seen = deckhand_protocol::message::NewsSeen { seq: last.seq };
-            self.desk.says(&self.link, &deckhand_protocol::message::ClientMessage::NewsSeen(seen));
-            self.desk.later(Duration::ZERO);
-            all.extend(news.iter().map(|it| {
-                let it = serde_json::to_value(&it.news).unwrap();
-                assert_eq!(it["kind"], "action_item", "{it}");
-                (it["item"]["rev"].as_u64().unwrap(), answer_in(&it["item"]))
-            }));
+            let news = self.given();
+            if news.is_empty() {
+                return all;
+            }
+            all.extend(news);
+            self.has_shown();
         }
     }
     fn agent(&mut self, name: &str, args: Value) -> Result<Value, Refusal> {

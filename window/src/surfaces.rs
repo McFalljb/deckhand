@@ -4005,13 +4005,14 @@ pub mod tests {
             home.join("intercom/anything"),
             home.join("config.json"),
             home.join("providers.json"),
+            home.join("mcp-secrets/a"),
             data.join("web_push_vapid.json"),
             away.join("agy/antigravity-acp/acp_token.json"),
             away.join("agy-was/antigravity-acp/acp_token.json"),
             away.join("claude-was/.credentials.json"),
             away.join("codex-was/auth.json"),
         ];
-        let hidden = [home.join("mcp-secrets/a"), data.join("antigravity/profiles/new/GEMINI.md"), away.join("codex-had/sessions/a.jsonl"), away.join("agy-had/brain/a.md")];
+        let hidden = [data.join("antigravity/profiles/new/GEMINI.md"), away.join("codex-had/sessions/a.jsonl"), away.join("agy-had/brain/a.md")];
         // (a folder that is no account any more and has nothing of one is the user's again)
         let shown = [home.join("code/config.json"), away.join("agy-back/a.md"), away.join("claude-back/a.md"), away.join("codex-back/a.md")];
         for (n, file) in sign_ins.iter().chain(&hidden).chain(&shown).chain([&away.join("agy-had/antigravity/installation_id")]).enumerate() {

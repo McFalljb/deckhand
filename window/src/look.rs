@@ -30,7 +30,7 @@ use std::{
 
 use deckhand_core_client::env::Env;
 use deckhand_editor::settings::FileRules;
-use deckhand_find::{Found, Guard, Places, Plan, Query, list, replace::keep_put_in, score, search};
+use deckhand_find::{Account, Agent, Found, Guard, Places, Plan, Query, list, replace::keep_put_in, score, search};
 use deckhand_shell::Finds;
 use gpui_kit::{App, Entity};
 use serde::Deserialize;
@@ -92,17 +92,17 @@ pub fn guard() -> Guard {
 }
 
 pub fn guard_of(env: &Env, data: PathBuf, [claude_accounts, codex_accounts]: Accounts) -> Guard {
+    let place = |name: &str| env.get(name).map(PathBuf::from);
+    let accounts = [(Agent::Claude, claude_accounts), (Agent::Codex, codex_accounts), (Agent::Antigravity, antigravity_accounts(&data))];
     Guard::new(&Places {
-        home: env.get("HOME"),
-        pi: env.get("PI_CODING_AGENT_DIR"),
-        claude: env.get("CLAUDE_CONFIG_DIR"),
-        codex: env.get("CODEX_HOME"),
-        copilot: env.get("COPILOT_HOME"),
-        config: env.get("XDG_CONFIG_HOME"),
-        antigravity_accounts: antigravity_accounts(&data),
+        home: place("HOME"),
+        pi: place("PI_CODING_AGENT_DIR"),
+        claude: place("CLAUDE_CONFIG_DIR"),
+        codex: place("CODEX_HOME"),
+        copilot: place("COPILOT_HOME"),
+        config: place("XDG_CONFIG_HOME"),
         data,
-        claude_accounts,
-        codex_accounts,
+        accounts: accounts.into_iter().flat_map(|(agent, dirs)| dirs.into_iter().map(move |(dir, removed)| Account { agent, dir, removed })).collect(),
     })
 }
 

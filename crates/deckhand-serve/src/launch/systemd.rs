@@ -52,20 +52,27 @@ fn quoted(path: &Path, is_argument: bool) -> Result<String, String> {
     Ok(format!("\"{}\"", if is_argument { text.replace('$', "$$") } else { text }))
 }
 
-fn unit_path(system: &System, home: &Path) -> PathBuf {
+pub(crate) fn unit_path(system: &System, home: &Path) -> PathBuf {
     home.join(".config/systemd/user").join(system.names.unit)
 }
 
-fn text_for(run: &Path, data: &Path) -> Result<String, String> {
+pub(crate) fn text_for(run: &Path, data: &Path) -> Result<String, String> {
     unit_text(&Cores::of(data).program(places::CURRENT, places::CORE), run, data)
 }
+
+/// The unit is otherwise identical: the core starts its own holder, and follows the user's current choice.
+pub(crate) const ACCEPT_LINKS: &str = "\n[Install]\nWantedBy=default.target\n";
 
 /// Writes the unit and tells systemd. What a person should know of it, if anything: without a unit a core is started all the
 /// same.
 pub(crate) fn install_unit(system: &System, systemctl: &Path, data: &Path, until: Instant) -> Result<(), String> {
     let no_unit = |why: String| format!("{why}, so the core gets no systemd unit, and is started without one");
     let (home, run) = system.own(data).map_err(no_unit)?;
-    let (path, text) = (unit_path(system, home), text_for(&run, data).map_err(no_unit)?);
+    let (path, mut text) = (unit_path(system, home), text_for(&run, data).map_err(no_unit)?);
+    // A later install must not undo a receiver's startup, or create it for an ordinary install.
+    if read_own(&path, 64 << 10).ok().flatten().is_some_and(|old| old.strip_suffix(ACCEPT_LINKS.as_bytes()) == Some(text.as_bytes())) {
+        text.push_str(ACCEPT_LINKS);
+    }
     let write = |text: &str| {
         std::fs::create_dir_all(path.parent().expect("it is in a folder")).map_err(|e| e.to_string())?;
         deckhand_files::write::write_atomic(&path, text.as_bytes(), 0o644, deckhand_files::write::Lasts::Crash).map_err(|e| e.to_string())
@@ -77,10 +84,10 @@ pub(crate) fn install_unit(system: &System, systemctl: &Path, data: &Path, until
 /// Whether the unit is there as this version writes it, for these folders. One that somebody else wrote isn't touched.
 pub(super) fn has_unit(system: &System, run: &Path, data: &Path) -> bool {
     let there = system.own(data).ok().and_then(|(home, _)| read_own(&unit_path(system, home), 64 << 10).ok()?);
-    there.is_some_and(|there| text_for(run, data).is_ok_and(|text| text.as_bytes() == there))
+    there.is_some_and(|there| text_for(run, data).is_ok_and(|text| text.as_bytes() == there.strip_suffix(ACCEPT_LINKS.as_bytes()).unwrap_or(&there)))
 }
 
-fn systemctl_user(system: &System, systemctl: &Path, words: &[&str], until: Instant) -> Result<String, String> {
+pub(crate) fn systemctl_user(system: &System, systemctl: &Path, words: &[&str], until: Instant) -> Result<String, String> {
     let words: Vec<&OsStr> = ["--user", "--no-ask-password"].iter().chain(words).map(OsStr::new).collect();
     system.ask(systemctl, &words, until)
 }

@@ -35,6 +35,7 @@ pub struct Around {
     pub gives_way: Option<GivesWay>,
     /// `None`: this core never has a session holder, and can start nothing.
     pub holder: Option<holder::Link>,
+    pub machines: Option<crate::machines::Service>,
 }
 
 /// Sends what waits, sleeps until something happens, and takes it in.
@@ -61,6 +62,9 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Endin
         // (whatever the user wanted counts more than what the system wants)
         if let Some(how) = core.ending().or((around.is_told_to_end)().then_some(Ending::Signal)) {
             return Ok(how);
+        }
+        if let Some(machines) = &mut around.machines {
+            machines.poll(core).map_err(|Broken| "The machine pairing writer stopped.".to_string())?;
         }
         let ControlFlow::Continue(next) = around.gives_way.as_mut().map_or(ControlFlow::Continue(None), |way| way.looks(core)) else { return Ok(Ending::Successor) };
         let due = core.next_deadline().into_iter().chain(next).min().map(|at| at.since((around.now)()));

@@ -57,6 +57,11 @@ const FILES: u64 = 10_240;
 ///
 /// `goes_on`: this process was the core before this one until now, and handed on its lock ([`handover::handed_on`]).
 pub fn serve(system: &System, run: &Path, data: &Path, goes_on: bool) -> Result<End, String> {
+    serve_with_edge(system, run, data, goes_on, None)
+}
+
+/// The edge supplies the public identity and the pinned QUIC/TCP probe. No private material crosses this boundary.
+pub fn serve_with_edge(system: &System, run: &Path, data: &Path, goes_on: bool, edge: Option<std::sync::Arc<dyn crate::machines::Edge>>) -> Result<End, String> {
     // (whoever was told to end while it became this one has left that to this one)
     process::reset_signals_but(if goes_on { &HEARS } else { &[] });
     process::ignore_broken_pipes();
@@ -103,11 +108,12 @@ pub fn serve(system: &System, run: &Path, data: &Path, goes_on: bool) -> Result<
         let (ends, closes) = (workers.clone(), eyes.clone());
         let (limits, waker) = (system.trial, links.waker());
         let gives_way = Some(GivesWay { limits, run: run.into(), data: data.into(), this, holder: holder.clone(), workers: workers.clone(), waker, files, trial, at, answers: None });
+        let machines = Some(crate::machines::Service::new(system.clone(), data, run, links.waker(), edge));
         let ended = move || workers.take().or_else(|| eyes.take());
         Ok(Parts {
             io: Box::new(world),
             setup: Box::new(move |window| Setup { window, ..about }),
-            around: Around { now: || Moment(machine::awake()), ended: Box::new(ended), is_told_to_end: Box::new(was_told_to_end), gives_way, holder: Some(holder) },
+            around: Around { now: || Moment(machine::awake()), ended: Box::new(ended), is_told_to_end: Box::new(was_told_to_end), gives_way, holder: Some(holder), machines },
             last: Box::new(move |within| {
                 let (until, is_through) = (Instant::now() + within, ends.end(within));
                 closes.end(until.saturating_duration_since(Instant::now())) && is_through
@@ -209,7 +215,10 @@ fn about(system: &System, run: &Path, data: &Path, this: Option<&str>) -> Result
         temporary: temporary(std::env::temp_dir()),
         socket: Place::new(socket).map_err(|_| format!("{socket} can't be a socket"))?,
         boot: machine::this_start().map_err(|e| e.to_string())?,
-        runs_without_login: matches!(&system.manager, Manager::Systemd { loginctl, .. } if lingers(loginctl)),
+        runs_without_login: match &system.manager {
+            Manager::Systemd { loginctl, .. } => lingers(loginctl),
+            Manager::Launchd { .. } => crate::machines::reach::starts_at_login(system, data),
+        },
         window: Sha256([0; 32]),
         large_view: FRAME_BYTES_MAX as usize,
         holder_needs: system.waits.lets_go,

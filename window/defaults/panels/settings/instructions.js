@@ -53,7 +53,7 @@ function editInstructions(v, cx, id) {
           : mode === "replace" && text.trim() === "" ? `${harnessName(id)} then gets no shared rules and none of its own.` : "",
       run: ({ mode, text }) => ({ type: "library.instructions_set", harness: targetOf(id), text, ...(own && mode !== base.mode && { mode: /** @type {InstructionMode} */ (mode) }), ...(base.hash && { hash: base.hash }) }),
       saved: (_, /** @type {Partial<import("../../lib/protocol.gen.js").InstructionReply>} */ reply) => {
-        if (reply.hash) base = { ...base, hash: reply.hash, mode: reply.mode ?? base.mode };
+        if ("path" in reply) base = { ...base, hash: reply.hash, mode: reply.mode ?? base.mode };
         moved = false;
       },
       // what was typed stays, and is saved over the other one only by a second press, once that was read

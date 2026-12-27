@@ -465,7 +465,7 @@ function toolOfPlace(v, place, { name, about, row }, i, add, can) {
   const source = sourceOf(row);
   const why = FIXED[source] && (place.id === 0 || source === "restricted" ? titled(row.reason) || FIXED[source] : FIXED[source]);
   const set = (/** @type {Inherited} */ to) => (/** @type {Context} */ cx) => change(v, cx, row.tool, place.id, to);
-  const may = can && v.may(commandFor(v, row.tool, place.id));
+  const may = v.may(commandFor(v, row.tool, place.id));
   const open = v.unfolded === id;
   return [
     entryRow(

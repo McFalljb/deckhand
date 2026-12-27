@@ -295,11 +295,13 @@ describe("Memory", () => {
     expect(control("memory-both")).toBeUndefined(); // that was said of another text
     remember.set_value("Tea, not coffee");
     await select(owner, "prj_2");
+    expect(control("memory-both")).toBeUndefined(); // another owner is not covered by the refusal for everyone
+    await select(owner, "everyone");
     core.on("memory.note", () => LATER);
     await press("memory-both");
     remember.set_value("And cake");
-    await finish("memory.note", 0, { note: "note_n#00000001", owner: SITE, change: "chg_90" });
-    expect([take(), remember.value(), texts().includes("Remembered.")]).toEqual([[{ type: "memory.note", text: "Tea, not coffee", owner: SITE, keep_both: true }], "And cake", true]);
+    await finish("memory.note", 0, { note: "note_n#00000001", owner: EVERYONE, change: "chg_90" });
+    expect([take(), remember.value(), texts().includes("Remembered.")]).toEqual([[{ type: "memory.note", text: "Tea, not coffee", owner: EVERYONE, keep_both: true }], "And cake", true]);
     await press("memory-done");
     await select(owner, "folder");
     own.folder = "/work";
@@ -308,14 +310,83 @@ describe("Memory", () => {
     expect([take(), remember.value(), control("memory-undo")]).toEqual([[{ type: "memory.note", text: "And cake", owner: { kind: "folder", folder: "/work" } }], "", undefined]);
   });
 
-  test("a change to a text that is nearly another's can be kept beside it", async () => {
+  test("a change to a text that is nearly another's can be kept beside it, unless the note moved on", async () => {
     await row("Small commits");
     await press("note-edit");
     draft().set_value("Wants clang!");
     core.on("memory.note", ({ keep_both }) => (keep_both ? { note: "note_a#00000002", owner: EVERYONE, change: "chg_90" } : refuse("similar_exists", "In any words at all.")));
     await press("note-save");
+    expect(control("note-both")).toBeDefined();
+    // a newer revision arrives: Keep both disappears so the user must Save over it
+    core.on("memory.open", () => ({ what: "note_a#00000002", title: "Moved on.", text: "Moved on.", date: NOW, note: mine("a", 2, "Moved on.") }));
+    await news();
+    expect([control("note-both"), last(control("note-save"), "label")]).toEqual([undefined, "Save over it"]);
+    // on the same revision, Keep both succeeds
+    core.on("memory.open", () => ({ what: "note_a#00000001", title: "Small commits.", text: "Small commits.", date: NOW, note: mine("a", 1, "Small commits.") }));
+    await news();
+    await press("note-save");
     await press("note-both");
-    expect([take(), draft()]).toEqual([[{ type: "memory.note", text: "Wants clang!", replace: "note_a#00000001" }, { type: "memory.note", text: "Wants clang!", replace: "note_a#00000001", keep_both: true }], undefined]);
+    expect([take().at(-1), draft()]).toEqual([{ type: "memory.note", text: "Wants clang!", replace: "note_a#00000001", keep_both: true }, undefined]);
+  });
+
+  test("review guards: vanished owner blocks Remember, filter/tab changes drop late opens, and drafts stay visible offline or gone", async () => {
+    // 1. Disappearing selected project (whether native Select clears value or keeps stale id) blocks Remember and never widens to everyone
+    const { remember, owner } = memory();
+    remember.set_value("Project secret");
+    await select(owner, "prj_2");
+    await core.show({ projects: { prj_1: { project: "prj_1", name: "deckhand", folder: "/code/deckhand", repository: true, temporary: false, mark: "quiet", unseen: false, missing: false, hidden: false } } });
+    await news();
+    expect(isOff("memory-remember")).toBe(true);
+    memory().add(cx);
+    await settle();
+    expect(take()).toEqual([]);
+    owner.set_value("");
+    expect(isOff("memory-remember")).toBe(true);
+    memory().add(cx);
+    await settle();
+    expect(take()).toEqual([]);
+
+    // 2. Clearing filters / changing kind / leaving Memory drops an in-flight chat open
+    core.on("memory.search", () => ({ hits: [chat("1", "Fixing clang")] }));
+    words("clang");
+    await enter();
+    await row("Fixing clang");
+    core.on("memory.open", () => LATER);
+    await press("hit-open");
+    await press("memory-clear");
+    await finish("memory.open", 0, { what: "conv_1#3-4", title: "Fixing clang", text: "Stale chat body", date: NOW });
+    expect(texts().includes("Stale chat body")).toBe(false);
+
+    // 3. Leaving Memory drops an in-flight chat open too
+    words("clang");
+    await enter();
+    await row("Fixing clang");
+    core.on("memory.open", () => LATER);
+    await press("hit-open");
+    await go("log");
+    await finish("memory.open", 0, { what: "conv_1#3-4", title: "Fixing clang", text: "Left tab body", date: NOW });
+    await go("memory");
+    expect(texts().includes("Left tab body")).toBe(false);
+
+    // 4. Returning to an edited note while offline or after open refusal/not_found still shows the draft
+    holds();
+    await press("memory-clear");
+    await news();
+    await row("Small commits");
+    await press("note-edit");
+    draft().set_value("Unsaved thoughts");
+    await row(ABOUT);
+    setUi({ core: { state: "reconnecting" } });
+    await settle();
+    await row("Small commits");
+    expect([draft()?.value(), control("note-cancel")]).toEqual(["Unsaved thoughts", expect.anything()]);
+    setUi({ core: { state: "connected" } });
+    await settle();
+    core.on("memory.open", () => refuse("not_found", "Gone."));
+    await row("Small commits");
+    expect([says("This note is not there any more."), draft()?.value()]).toEqual([true, "Unsaved thoughts"]);
+    await press("note-cancel");
+    expect(draft()).toBeUndefined();
   });
 
   test("not read, not readable, and nothing there are three things", async () => {

@@ -61,7 +61,8 @@ export class Memory {
     this.opened = null;
     /** By the note's id. One that is left stays until it is saved or cancelled. @type {Map<string, Edit>} */
     this.edits = new Map();
-    this.similar = ""; // the new note that was refused, since another says nearly that
+    /** The new note that was refused, since another says nearly that. @type {{ text: string, value: string, owner: Owner } | null} */
+    this.similar = null;
     /** The last change, for its undo. @type {{ text: string, change: import("../../lib/protocol.gen.js").ChangeId } | null} */
     this.done = null;
 
@@ -78,7 +79,10 @@ export class Memory {
     this.offer();
   }
 
-  hidden() {}
+  hidden() {
+    if (this.hit?.kind !== "notes") this.hit = null;
+    this.opened = null;
+  }
 
   /** The projects and harnesses there are to choose from now. */
   offer() {
@@ -134,6 +138,7 @@ export class Memory {
   /** Searches what every session said, not only the notes. */
   find(cx) {
     const key = this.filters();
+    if (this.hit?.kind !== "notes" && this.found?.key !== key) Object.assign(this, { hit: null, opened: null });
     if (key === "{}") this.found = null;
     else this.list(cx, "found", key);
     cx.notify();
@@ -148,6 +153,7 @@ export class Memory {
 
   clear(cx) {
     this.found = null;
+    if (this.hit?.kind !== "notes") Object.assign(this, { hit: null, opened: null });
     for (const one of [this.search, this.within, this.project, this.harness]) one.set_value("");
     cx.notify();
   }
@@ -199,17 +205,28 @@ export class Memory {
     else then(cx, value === "everyone" ? { kind: "everyone" } : { kind: "project", project: /** @type {import("../../lib/protocol.gen.js").ProjectId} */ (value) });
   }
 
+  /** Valid chosen owner value right now: never falls back to "everyone" when a selected project disappears. */
+  validOwner() {
+    const value = this.owner.value();
+    if (!value) return "";
+    if (value === "everyone" || value === "folder") return value;
+    return projects().some((one) => one.project === value) ? value : "";
+  }
+
   /** `both`: also if another note says nearly the same. */
   add(cx, both = false) {
     const text = this.remember.value().trim();
-    this.whose(cx, this.owner.value() || "everyone", (cx, owner) =>
-      this.write(cx, "memory-remember", { type: "memory.note", text, owner, ...(both && { keep_both: true }) }, (ended, cx) => {
-        this.similar = ended.end === "refused" && ended.refusal.code === "similar_exists" ? text : "";
+    const value = this.validOwner();
+    if (!text || !value) return;
+    this.whose(cx, value, (cx, owner) => {
+      const same = Boolean(both && this.similar && this.similar.text === text && this.similar.value === value && JSON.stringify(this.similar.owner) === JSON.stringify(owner));
+      this.write(cx, "memory-remember", { type: "memory.note", text, owner, ...(same && { keep_both: true }) }, (ended, cx) => {
+        this.similar = ended.end === "refused" && ended.refusal.code === "similar_exists" ? { text, value, owner } : null;
         if (!went(ended)) return;
         if (this.remember.value().trim() === text) this.remember.set_value("");
         if (ended.end === "ok") this.changed(cx, ended.reply, "Remembered.");
-      }),
-    );
+      });
+    });
   }
 
   /** @param {Context} cx @param {string} id @param {NoteRow} row */
@@ -227,7 +244,7 @@ export class Memory {
     this.write(cx, `save-${id}`, { type: "memory.note", text, replace: row.note, ...(both && { keep_both: true }) }, (ended, cx) => {
       const code = ended.end === "refused" ? ended.refusal.code : "";
       const isIts = this.edits.get(id) === edit; // or else another edit of it began: that is not this answer's
-      if (isIts) edit.similar = code === "similar_exists" ? text : "";
+      if (isIts) edit.similar = code === "similar_exists" ? JSON.stringify([text, row.note]) : "";
       if (ended.end === "ok") {
         this.changed(cx, ended.reply, "Saved.", { text });
         if (isIts) edit.base = ended.reply.note; // typed on meanwhile: the rest is an edit of what was saved
@@ -318,8 +335,15 @@ export class Memory {
     const { reply, problem, code } = this.opened ?? {};
     const [id, row, isGone] = [keyOf(hit), reply?.note, code === "not_found"];
     const why = problem && line(isGone ? "This note is not there any more." : `Could not be read: ${problem}`, "danger");
-    if (!row) return page(`memory-note-${id}`, Text.new(hit.snippet).wrap(), why || note("Not read yet"));
     const edit = this.edits.get(id);
+    if (!row) {
+      return page(
+        `memory-note-${id}`,
+        Text.new(hit.snippet).wrap(),
+        why || note("Not read yet"),
+        ...(edit ? [CodeEditor.new(edit.field).label("Draft").height(260), side(press("note-cancel", "Discard draft", (cx) => this.leave(cx, id)))] : []),
+      );
+    }
     const secret = redacted(row.text);
     const owner = ownerText(row.owner, row.owner_name);
     const said = (/** @type {import("../../lib/protocol.gen.js").ConversationId} */ chat, /** @type {number} */ i) =>
@@ -349,7 +373,7 @@ export class Memory {
       ...(stale ? [line("The note changed since you began. This is what it says now:", "warning"), Text.new(row.text).wrap()] : []),
       side(
         press("note-save", stale ? "Save over it" : "Save", (cx) => this.save(cx, id, row)).variant("primary").disabled(off),
-        text && edit.similar === text && press("note-both", "Keep both", (cx) => this.save(cx, id, row, true)).disabled(off),
+        !stale && text && edit.similar === JSON.stringify([text, row.note]) && press("note-both", "Keep both", (cx) => this.save(cx, id, row, true)).disabled(off),
         press("note-cancel", "Cancel", (cx) => this.leave(cx, id)),
       ),
     ];
@@ -406,7 +430,8 @@ export class Memory {
     const { settings, atlas } = this.atlas.views;
     const isIndexing = atlas?.memory_indexing;
     const words = this.remember.value().trim();
-    const off = !words || this.atlas.sending.has("memory-remember") || !this.atlas.can("memory.note");
+    const ownerValue = this.validOwner();
+    const off = !words || !ownerValue || this.atlas.sending.has("memory-remember") || !this.atlas.can("memory.note");
     const days = settings ? [...new Set([...DAYS, settings.memory_days])] : [];
     const rebuild = (/** @type {string} */ id, /** @type {string} */ label, /** @type {boolean} */ from_scratch) => {
       const button = this.atlas.act(id, label, { type: "memory.rebuild", ...(from_scratch && { from_scratch }) }).size("sm");
@@ -422,7 +447,7 @@ export class Memory {
           Stack.new().flex_1().min_w_0().child(Input.new(this.remember).label("New note")),
           Select.new(this.owner).label("For whom").on_change((_, cx) => cx.notify()),
           press("memory-remember", "Remember", (cx) => this.add(cx)).variant("primary").disabled(off),
-          words && this.similar === words && press("memory-both", "Keep both", (cx) => this.add(cx, true)).disabled(off),
+          words && this.similar?.text === words && this.similar.value === ownerValue && press("memory-both", "Keep both", (cx) => this.add(cx, true)).disabled(off),
         ),
       ),
       Section.new("Index")

@@ -14,7 +14,7 @@ use deckhand_protocol::{
     number::Count,
 };
 
-use super::{Bounds, For, bounds, checkouts::usual_base, git, reach, roots::tells};
+use super::{Bounds, For, Workspace, bounds, checkouts::usual_base, git, reach, roots::tells};
 use crate::{
     engine::{
         Cx, Handle, Outcome, Step,
@@ -178,7 +178,7 @@ pub fn by_name(a: &str, b: &str) -> Ordering {
 
 // ---- the command
 
-impl Handle for FileList {
+impl Handle<Workspace> for FileList {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let place = cx.place(&self.path, usual_base(cx).as_ref())?;
         reach(cx.model, cx.caller, &place, For::List).map(|it| Target::new(it.at, Is::Thing { started: false, taken_over: false }))

@@ -22,7 +22,7 @@ use crate::{
         testing::{self, Desk, Ends, Heard, Someone, finished, holder::Asked, program},
     },
     policy,
-    probe::{AGENT, launch as begin, plan, spec},
+    probe::{AGENT, Probe, launch as begin, plan, spec},
 };
 
 /// Whether the agent may anything from now on.
@@ -58,15 +58,15 @@ fn running(desk: &mut Desk, n: u64, speaker: Speaker) -> ChildKey {
 /// It closes: the row of the tab, and its program, in one unit.
 fn closes(desk: &mut Desk, n: u64, child: ChildKey) {
     desk.does(|cx| {
-        cx.model.probe.unset(&format!("child.{n}"));
+        cx.model[Probe].unset(&format!("child.{n}"));
         let_go(cx, child);
     });
 }
 /// What its owner has heard since this was last asked.
 fn heard(desk: &mut Desk) -> Vec<String> {
-    let all = desk.model().probe.live("launched").map_or(vec![], |all| all.lines().map(String::from).collect());
+    let all = desk.model()[Probe].live("launched").map_or(vec![], |all| all.lines().map(String::from).collect());
     if !all.is_empty() {
-        desk.does(|cx| cx.model.probe.forget("launched"));
+        desk.does(|cx| cx.model[Probe].forget("launched"));
     }
     all
 }
@@ -76,7 +76,7 @@ fn says(child: ChildKey, how: &str) -> String {
 /// What is left of any start: its record, and its token, whoever knows of that.
 fn left(desk: &Desk) -> (usize, usize) {
     let tokens = desk.there.0.borrow().store.keys().filter(|(table, _)| table == "tokens").count();
-    (desk.model().launch.starts.len(), tokens)
+    (desk.model()[Launches].starts.len(), tokens)
 }
 /// What the program was given to ask Deckhand with.
 fn secret(launch: &deckhand_holder_wire::launch::Launch) -> Secret {
@@ -120,7 +120,7 @@ fn a_program_is_started_as_its_plan_says_and_has_a_token_of_its_own() {
     assert_eq!([gets_in(&mut desk, &token, &[ran]), gets_in(&mut desk, &token, &what_it_starts)], [is_it.clone(), is_it], "it, and what it starts");
     assert_eq!(gets_in(&mut desk, &token, &[program(30), program(1)]), Err(ErrorCode::UnknownToken), "nobody else, whatever they know");
     // It ends, and with it its token, however long the owner keeps the rest.
-    desk.does(|cx| cx.model.probe.set("keeps", "1"));
+    desk.does(|cx| cx.model[Probe].set("keeps", "1"));
     desk.there.0.borrow_mut().holder.stops(child, Some(3));
     assert_eq!(gets_in(&mut desk, &token, &[ran]), Err(ErrorCode::UnknownToken), "also before anybody hears of it");
     desk.holder(|holder| vec![holder.says(child)]);
@@ -131,7 +131,7 @@ fn a_program_is_started_as_its_plan_says_and_has_a_token_of_its_own() {
 #[test]
 fn how_a_program_ended_stays_until_its_owner_lets_it_go() {
     let mut desk = desk();
-    desk.does(|cx| cx.model.probe.set("keeps", "1"));
+    desk.does(|cx| cx.model[Probe].set("keeps", "1"));
     let child = running(&mut desk, 1, Speaker::Script);
     desk.holder(|holder| vec![holder.ends(child, Some(3))]);
     let is_over = [says(child, "over Some(Code(3))")];
@@ -141,7 +141,7 @@ fn how_a_program_ended_stays_until_its_owner_lets_it_go() {
         if holder_dies {
             desk.there.0.borrow_mut().holder.dies();
         }
-        assert_eq!(desk.model().launch.get(child).unwrap().how, How::Over(Some(Exit::Code(3))), "also before there is a link");
+        assert_eq!(desk.model()[Launches].get(child).unwrap().how, How::Over(Some(Exit::Code(3))), "also before there is a link");
         desk.attaches();
         assert_eq!(heard(&mut desk), is_over, "said once more, and once");
     }
@@ -173,7 +173,7 @@ fn a_start_that_fails_leaves_nothing_and_says_why() {
         let child = begins(&mut desk, 1, plan(Speaker::Script)).unwrap();
         desk.holder(|holder| holder.reads_all());
         desk.holder(|holder| vec![holder.fails(child, step, errno)]);
-        assert_eq!((heard(&mut desk), left(&desk), desk.model().probe.row("child.1")), (vec![says(child, &format!("failed {code}"))], (0, 0), None));
+        assert_eq!((heard(&mut desk), left(&desk), desk.model()[Probe].row("child.1")), (vec![says(child, &format!("failed {code}"))], (0, 0), None));
         desk.holder(|holder| holder.reads_all());
         assert_eq!(desk.there.0.borrow().holder.forgot, [child], "the holder needn't keep it either");
     }
@@ -255,7 +255,7 @@ fn an_agent_that_may_nothing_when_it_runs_can_go_on_later() {
     for (anything, answer) in [(false, Heard::Refused(ErrorCode::UserOnly)), (true, Heard::Done)] {
         may(&mut desk, anything);
         desk.runs(&mut agent, "set did 1");
-        assert_eq!((desk.answer(&mut agent), desk.model().probe.row("did").is_some()), (answer, anything));
+        assert_eq!((desk.answer(&mut agent), desk.model()[Probe].row("did").is_some()), (answer, anything));
     }
 }
 
@@ -270,7 +270,7 @@ fn nobody_acts_in_the_name_of_a_program_that_is_gone() {
         let (token, ran) = last(&desk);
         let mut left = comes(&mut desk, &token, &[program(31), ran]).unwrap();
         let mut window = desk.window();
-        desk.does(|cx| cx.model.probe.set("lost.ask", "npm"));
+        desk.does(|cx| cx.model[Probe].set("lost.ask", "npm"));
         if way.contains("full") {
             (0..crate::limits::workers(Pool::Programs).0).for_each(|n| _ = desk.runs(&mut window, &format!("act other {n}")));
         }
@@ -294,7 +294,7 @@ fn nobody_acts_in_the_name_of_a_program_that_is_gone() {
         let refused = |code| if asks_before { finished(Heard::Refused(code)) } else { Heard::Refused(code) };
         let code = if way.starts_with("act x") { ErrorCode::Interrupted } else { ErrorCode::UnknownToken };
         let heard: Vec<_> = desk.hears(&mut left).into_iter().map(Heard::of).collect();
-        assert_eq!((heard, desk.model().probe.row("did")), (vec![refused(code), Heard::Ended(ErrorCode::UnknownToken)], None), "{way}");
+        assert_eq!((heard, desk.model()[Probe].row("did")), (vec![refused(code), Heard::Ended(ErrorCode::UnknownToken)], None), "{way}");
         assert!(!desk.there.0.borrow().trail.iter().any(|it| it.contains("Acts(\"full\")")), "it never began");
         let is_gone = tokens::get(desk.model(), &tokens::hash(&token)).is_none() && desk.there.0.borrow().dropped.contains(&left.link);
         assert!(is_gone, "its token is taken back, and its link ends: {way}");
@@ -324,7 +324,7 @@ fn a_token_is_only_its_own_programs() {
     desk.holder(|holder| vec![holder.starts(old)]);
     let (late, ran) = last(&desk);
     assert_eq!(gets_in(&mut desk, &late, &[ran]), Err(ErrorCode::UnknownToken));
-    assert_eq!(desk.model().launch.get(new).unwrap().how, How::Sent, "that was the answer of another one");
+    assert_eq!(desk.model()[Launches].get(new).unwrap().how, How::Sent, "that was the answer of another one");
 }
 
 /// Neither what it was given nor what it was told is in a log, a message, the store or anything that is printed: when it runs, when
@@ -357,7 +357,7 @@ fn what_is_secret_is_only_in_the_programs_environment() {
             }
             _ => assert_eq!((left(&desk), desk.there.0.borrow().holder.unread()), ((0, 0), 0), "it isn't on the drive, so nobody hears of it"),
         }
-        printed += &format!("{:?}", desk.model().launch.starts.iter().collect::<Vec<_>>());
+        printed += &format!("{:?}", desk.model()[Launches].starts.iter().collect::<Vec<_>>());
         printed += &format!("{:?}", heard(&mut desk));
         desk.does(|cx| printed += &format!("{:?}", look(cx, spec()).unwrap()));
         desk.hears(&mut window);
@@ -527,7 +527,7 @@ fn what_nobody_will_ever_know_stays_until_the_machine_was_started_anew_or_the_us
     }
     for (closed, then) in [false, true].into_iter().flat_map(|closed| [Then::GivenUp, Then::NewStart].map(|then| (closed, then))) {
         let mut desk = desk();
-        desk.does(|cx| cx.model.probe.set("keeps", "1"));
+        desk.does(|cx| cx.model[Probe].set("keeps", "1"));
         let child = if closed { never_heard_of(&mut desk) } else { begins(&mut desk, 1, plan(Speaker::Script)).unwrap() };
         desk.does(|cx| given_up(cx, child));
         desk.holder_dies();
@@ -623,7 +623,7 @@ fn nothing_is_ended_by_a_number_from_nobody_knows_when() {
 #[test]
 fn an_unreadable_to_end_row_keeps_may_run_unknown_even_when_starts_is_over() {
     let mut desk = desk();
-    desk.does(|cx| cx.model.probe.set("keeps", "1"));
+    desk.does(|cx| cx.model[Probe].set("keeps", "1"));
     let child = begins(&mut desk, 1, plan(Speaker::Script)).unwrap();
     desk.holder_dies();
     desk.attaches();
@@ -656,9 +656,9 @@ fn giving_up_an_unreadable_record_tells_listeners_it_is_gone() {
 fn gone_is_said_once_and_only_when_there_is_none() {
     for (ends_it, keeps) in [(true, true), (true, false), (false, true)] {
         let mut desk = desk();
-        desk.does(|cx| cx.model.probe.set("keeps", "1"));
+        desk.does(|cx| cx.model[Probe].set("keeps", "1"));
         let child = running(&mut desk, 1, Speaker::Script);
-        let gone = |desk: &Desk| desk.model().probe.live("gone").map_or(0, |all| all.lines().count());
+        let gone = |desk: &Desk| desk.model()[Probe].live("gone").map_or(0, |all| all.lines().count());
         if ends_it {
             if keeps {
                 desk.does(|cx| end(cx, child))
@@ -738,7 +738,7 @@ fn a_program_is_ended_and_its_owner_keeps_what_it_printed() {
     use Way::*;
     for way in [Runs, NoLink, StartsYet, NeverRuns, EndsItselfMeanwhile] {
         let mut desk = desk();
-        desk.does(|cx| cx.model.probe.set("keeps", "1"));
+        desk.does(|cx| cx.model[Probe].set("keeps", "1"));
         let has_begun = !matches!(way, StartsYet | NeverRuns);
         let child = if has_begun { running(&mut desk, 1, Speaker::Script) } else { begins(&mut desk, 1, plan(Speaker::Script)).unwrap() };
         desk.does(|cx| end(cx, child));
@@ -775,7 +775,7 @@ fn a_program_is_ended_and_its_owner_keeps_what_it_printed() {
         desk.later(Duration::from_secs(60));
         let world = desk.there.0.borrow();
         assert!(!world.holder.ran[0].runs || way == EndsItselfMeanwhile);
-        assert!(world.holder.over().contains(&child) && desk.model().launch.get(child).is_some_and(|it| matches!(it.how, How::Over(_))), "its owner keeps it: {way:?}");
+        assert!(world.holder.over().contains(&child) && desk.model()[Launches].get(child).is_some_and(|it| matches!(it.how, How::Over(_))), "its owner keeps it: {way:?}");
         drop(world);
         assert_eq!((may_run(desk.model(), child), ending(&desk)), (MayRun::No, (1, 0, 0)), "{way:?}");
     }
@@ -915,7 +915,7 @@ fn what_only_looks_is_a_workers() {
         cx.begin(on::work(look), Said).unwrap();
     });
     desk.works("Look(pi)");
-    assert_eq!(desk.model().probe.row("said"), Some("/home/ada/bin/pi --key an argument's secret"));
+    assert_eq!(desk.model()[Probe].row("said"), Some("/home/ada/bin/pi --key an argument's secret"));
     assert_eq!((desk.there.0.borrow().holder.unread(), left(&desk)), (0, (0, 0)));
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -924,7 +924,7 @@ impl Step for Said {
     type Came = Looked;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Looked, Refusal>) -> Outcome<Done> {
-        cx.model.probe.set("said", &String::from_utf8(came?.out).unwrap());
+        cx.model[Probe].set("said", &String::from_utf8(came?.out).unwrap());
         Ok(Done {}.into())
     }
 }
@@ -950,7 +950,7 @@ fn an_unreadable_to_end_row_never_blocks_attach_or_locks_a_dead_program() {
     desk.restart(Ends::Killed);
     desk.there.0.borrow_mut().holder.dies();
     desk.attaches();
-    assert!(desk.model().terminal.holder().is_some(), "attach must not be undone by an unreadable to_end row");
+    assert!(desk.model()[Terminals].holder().is_some(), "attach must not be undone by an unreadable to_end row");
     assert_eq!(may_run(desk.model(), child), MayRun::NobodyKnows);
     desk.does(|cx| given_up(cx, child));
     assert_eq!(may_run(desk.model(), child), MayRun::No);

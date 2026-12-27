@@ -93,7 +93,7 @@ impl InFront {
 /// Something happened that the user may want to know. There is no entry for what they look at.
 pub fn ring(cx: &mut Cx<'_>, notice: Notice) {
     assert!(notice.kind != NoticeKind::Agent || notice.by.is_some() || notice.harness.is_some(), "whose agent it is about decides who may see it");
-    let its = &cx.model.activity;
+    let its = &cx.model[Activity];
     if notice.by.is_none() && its.in_front.iter().any(|(_, tab)| tab.shows(&notice)) {
         return;
     }
@@ -104,7 +104,7 @@ pub fn ring(cx: &mut Cx<'_>, notice: Notice) {
     // (whether it is the same, too)
     let last = { lately }.find(|(_, it)| it.is_of_the_same(&notice)).map(|(id, it)| (id, (it.kind, it.ended) == (notice.kind, notice.ended)));
     let id = cx.new_id();
-    let Activity { notices, rang, .. } = &mut cx.model.activity;
+    let Activity { notices, rang, .. } = &mut cx.model[Activity];
     last.iter().for_each(|(last, _)| _ = notices.remove(last));
     notices.insert(id, notice.clone());
     rang.insert(id, now.mono);
@@ -127,13 +127,13 @@ pub fn post(cx: &mut Cx<'_>, kind: NoticeKind, title: &str, session: Option<Sess
 /// Whoever sends this command puts one into the bell, under their own name. (A restart of the core gives each a new turn.)
 pub fn posted(cx: &mut Cx<'_>, notice: Notice) -> Result<(), Refusal> {
     let (now, by) = (cx.now().mono, cx.see().who.clone());
-    let mut lately = cx.model.activity.posted.get(&()).cloned().unwrap_or_default();
+    let mut lately = cx.model[Activity].posted.get(&()).cloned().unwrap_or_default();
     lately.retain(|(_, at)| now.since(*at) < NOTICE_POSTS_EVERY);
     if lately.iter().any(|(who, _)| *who == by) {
         return Err(Refusal::new(ErrorCode::RateLimited, "One notice in five seconds, and no more."));
     }
     lately.push((by.clone(), now));
-    cx.model.activity.posted.insert((), lately);
+    cx.model[Activity].posted.insert((), lately);
     ring(cx, Notice { by: Some(by), ..notice });
     Ok(())
 }
@@ -175,7 +175,7 @@ pub fn kind_of(from: &ActivityState, to: &ActivityState, turn: Turn) -> Option<N
 /// nothing.
 pub fn in_front(cx: &mut Cx<'_>, tabs: Vec<InFront>) {
     mark_read(cx, |_, notice| tabs.iter().any(|tab| tab.shows(notice)));
-    let its = &mut cx.model.activity.in_front;
+    let its = &mut cx.model[Activity].in_front;
     its.remove_each(|tab, it| !tabs.iter().any(|now| now.tab == *tab && now == it));
     tabs.into_iter().for_each(|tab| {
         if its.get(&tab.tab).is_none() {
@@ -184,12 +184,12 @@ pub fn in_front(cx: &mut Cx<'_>, tabs: Vec<InFront>) {
     });
 }
 pub fn mark_read(cx: &mut Cx<'_>, which: impl Fn(NoticeId, &Notice) -> bool) {
-    cx.model.activity.notices.change_each(|id, notice| notice.read |= which(*id, notice));
+    cx.model[Activity].notices.change_each(|id, notice| notice.read |= which(*id, notice));
 }
 /// (Of what this core can't read nobody is shown anything. It goes when the user clears the bell.)
 pub fn clear(cx: &mut Cx<'_>, which: impl Fn(NoticeId) -> bool) {
     let is_user = cx.caller.is_user();
-    let notices = &mut cx.model.activity.notices;
+    let notices = &mut cx.model[Activity].notices;
     notices.remove_each(|id, _| which(*id));
     if is_user {
         notices.let_go_of(|_| true);
@@ -233,10 +233,10 @@ fn row(see: &See<'_>, id: NoticeId, it: &Notice) -> NoticeRow {
 }
 /// All entries, newest first, and in the words of whoever looks.
 pub fn bell<'a>(see: &'a See<'_>) -> impl Iterator<Item = NoticeRow> + 'a {
-    see.model.activity.notices.iter().rev().map(|(id, it)| row(see, *id, it))
+    see.model[Activity].notices.iter().rev().map(|(id, it)| row(see, *id, it))
 }
 
 pub(super) fn check(model: &Model) {
-    let Activity { notices, rang, .. } = &model.activity;
+    let Activity { notices, rang, .. } = &model[Activity];
     assert!(notices.len() <= NOTICES_MAX && rang.len() <= NOTICES_MAX, "the bell has {} entries, and knows when {} came", notices.len(), rang.len());
 }

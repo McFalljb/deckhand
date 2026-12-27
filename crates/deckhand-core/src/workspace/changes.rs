@@ -22,7 +22,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Bounds, For, diff, git, reach,
+    Bounds, For, Workspace, diff, git, reach,
     rounds::{Rounds, Sent},
     says,
     stage::Acts,
@@ -318,36 +318,36 @@ impl super::Workspace {
 }
 /// Somebody wants to know what is changed there now.
 pub fn want(cx: &mut Cx<'_>, of: &InCheckout) {
-    let known = cx.model.workspace.changes.get(&of.top).filter(|known| known.common == of.common).cloned();
+    let known = cx.model[Workspace].changes.get(&of.top).filter(|known| known.common == of.common).cloned();
     let mut known = known.unwrap_or_else(|| Known { common: of.common.clone(), list: None, problem: None, rounds: Rounds::default() });
     known.rounds.want();
-    cx.model.workspace.changes.insert(of.top.clone(), known);
+    cx.model[Workspace].changes.insert(of.top.clone(), known);
     make_room(cx, &of.top);
     begin(cx);
 }
 /// The one that was read the longest ago goes, if nobody looks at it.
 fn make_room(cx: &mut Cx<'_>, but: &Place) {
-    let it = &cx.model.workspace;
+    let it = &cx.model[Workspace];
     let is_idle = |top: &Place, known: &Known| top != but && known.rounds.looks.is_none() && !known.rounds.wanted && !diff::is_looked_at(cx.model, top);
     let oldest = it.changes.iter().filter(|(top, known)| is_idle(top, known)).min_by_key(|(_, known)| known.rounds.over).map(|(top, _)| top.clone());
     if let Some(oldest) = oldest.filter(|_| it.changes.len() > CHECKOUTS_MAX) {
-        cx.model.workspace.changes.remove(&oldest);
+        cx.model[Workspace].changes.remove(&oldest);
     }
 }
 /// Begins with each whose time has come.
 pub fn begin(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
-    let due: Vec<_> = cx.model.workspace.changes.iter().filter(|(_, known)| known.rounds.next().is_some_and(|at| at <= now)).map(|(top, known)| known.seen_from(top, top)).collect();
+    let due: Vec<_> = cx.model[Workspace].changes.iter().filter(|(_, known)| known.rounds.next().is_some_and(|at| at <= now)).map(|(top, known)| known.seen_from(top, top)).collect();
     for of in due {
         if is_acting(cx, &of.top) {
             // (nothing tells here that it is over, if it failed)
-            cx.model.workspace.changes.change(&of.top).expect("just seen").rounds.next = now.after(GAP);
+            cx.model[Workspace].changes.change(&of.top).expect("just seen").rounds.next = now.after(GAP);
             continue;
         }
         let sent = (cx.unit(), now);
         let reads = HasRead { top: of.top.clone(), began: sent };
         let begun = launch::git(cx).map(|git| cx.begin(on::work(Reads { git, of }), reads.clone()).is_ok());
-        let known = cx.model.workspace.changes.change(&reads.top).expect("just seen");
+        let known = cx.model[Workspace].changes.change(&reads.top).expect("just seen");
         known.rounds.begin((begun != Ok(false)).then_some(sent), now.after(GAP));
         if let Err(why) = begun {
             has_read(cx, &reads, Err(why));
@@ -372,7 +372,7 @@ fn has_read(cx: &mut Cx<'_>, look: &HasRead, came: Result<List, Refusal>) {
     let top = &look.top;
     let (is_looked_at, is_acting) = (diff::is_looked_at(cx.model, top), is_acting(cx, top));
     // (another repository can be in that folder by now)
-    let Some(known) = cx.model.workspace.changes.change(top).filter(|known| known.rounds.looks == Some(look.began)) else { return };
+    let Some(known) = cx.model[Workspace].changes.change(top).filter(|known| known.rounds.looks == Some(look.began)) else { return };
     known.rounds.end();
     if is_acting {
         // (what somebody agreed to stays what it was, and all is read again after it)
@@ -399,7 +399,7 @@ pub fn watched(model: &Model) -> BTreeSet<Place> {
         all.extend([list.as_ref().and_then(|list| list.git_dir.clone()), Some(top.clone())].into_iter().flatten());
         all
     };
-    let shown = model.workspace.changes.iter().filter(|(top, _)| diff::is_looked_at(model, top));
+    let shown = model[Workspace].changes.iter().filter(|(top, _)| diff::is_looked_at(model, top));
     // (the top comes before what is in it)
     shown.flat_map(folders).take(WATCHED_MAX).collect()
 }
@@ -410,10 +410,10 @@ pub fn changed(cx: &mut Cx<'_>, place: &Place) {
         let in_top = top.way_to(place).is_some_and(|way| way.split('/').next() != Some(".git"));
         in_top || known.list.as_ref().is_some_and(|list| list.git_dir.as_ref() == Some(place))
     };
-    let hit: Vec<_> = cx.model.workspace.changes.iter().filter(has_it).map(|(top, _)| top.clone()).collect();
+    let hit: Vec<_> = cx.model[Workspace].changes.iter().filter(has_it).map(|(top, _)| top.clone()).collect();
     for top in hit {
         let is_looked_at = diff::is_looked_at(cx.model, &top);
-        let rounds = &mut cx.model.workspace.changes.change(&top).expect("just seen").rounds;
+        let rounds = &mut cx.model[Workspace].changes.change(&top).expect("just seen").rounds;
         rounds.changed = Some(unit);
         if is_looked_at && !rounds.wanted {
             (rounds.wanted, rounds.next) = (true, rounds.next.max(soon));
@@ -430,7 +430,7 @@ pub fn is_acting(cx: &Cx<'_>, top: &Place) -> bool {
 /// All is looked at again, but no sooner than this, and not before an act is over.
 pub fn again(cx: &mut Cx<'_>, top: &Place, after: Duration) -> Result<(), Refusal> {
     let (unit, next) = (cx.unit(), cx.now().mono.after(after));
-    let rounds = &mut cx.model.workspace.changes.change(top).ok_or_else(being_read)?.rounds;
+    let rounds = &mut cx.model[Workspace].changes.change(top).ok_or_else(being_read)?.rounds;
     (rounds.changed, rounds.wanted, rounds.next) = (Some(unit), true, next);
     Ok(())
 }
@@ -439,7 +439,7 @@ pub fn being_read() -> Refusal {
 }
 /// The list of this checkout, as somebody last had it.
 pub fn listed<'a>(model: &'a Model, of: &InCheckout) -> Result<(&'a Known, &'a List), Refusal> {
-    let known = model.workspace.changes.get(&of.top).filter(|known| known.common == of.common).ok_or_else(being_read)?;
+    let known = model[Workspace].changes.get(&of.top).filter(|known| known.common == of.common).ok_or_else(being_read)?;
     known.list.as_deref().map(|list| (known, list)).ok_or_else(|| known.problem.clone().unwrap_or_else(being_read))
 }
 
@@ -492,13 +492,13 @@ impl Part {
 
 /// `changes.list`, once it is known which checkout is meant.
 pub fn list(cx: &mut Cx<'_>, of: InCheckout) -> Outcome<ChangesListReply> {
-    let known = cx.model.workspace.changes.get(&of.top).filter(|known| known.common == of.common);
+    let known = cx.model[Workspace].changes.get(&of.top).filter(|known| known.common == of.common);
     // (while somebody changes it, the last one is all there is)
     if known.is_some_and(|known| known.is_new(cx) || known.list.is_some() && is_acting(cx, &of.top)) {
         return reply(cx, &of).map(Into::into);
     }
     want(cx, &of);
-    let known = cx.model.workspace.changes.get(&of.top).expect("just made");
+    let known = cx.model[Workspace].changes.get(&of.top).expect("just made");
     let from = known.rounds.still(known.rounds.looks).map_or(cx.unit(), |(began, _)| began);
     if known.rounds.looks.is_none() && !known.rounds.wanted {
         // (nobody can ask git now, and that is the answer)
@@ -525,7 +525,7 @@ fn reply(cx: &mut Cx<'_>, of: &InCheckout) -> Result<ChangesListReply, Refusal> 
     if part.is_elsewhere {
         cx.show_folder(&part.root);
     }
-    let (see, known) = (cx.see(), cx.model.workspace.changes.get(&of.top).ok_or_else(being_read)?);
+    let (see, known) = (cx.see(), cx.model[Workspace].changes.get(&of.top).ok_or_else(being_read)?);
     let list = known.list.as_deref();
     if let (None, Some(why)) = (list, &known.problem) {
         return Err(why.clone());
@@ -557,7 +557,7 @@ impl Known {
 /// The view's part: of the checkout whose changes this client looks at, and else of the one that its tree shows. What somebody has
 /// chosen there is for the user alone, and what can hold a secret isn't named to whoever isn't here.
 pub fn in_file_tree(see: &See<'_>, view: &mut FileTreeView) {
-    let it = &see.model.workspace;
+    let it = &see.model[Workspace];
     let chosen = see.client.filter(|_| matches!(see.who, Caller::UserHere {} | Caller::UserInBrowser { .. })).and_then(|client| it.chosen.get(&client));
     let shown = see.place(&view.root, None).ok();
     let theirs = |(top, known): (&Place, &Known)| shown.as_ref().filter(|root| top.way_to(root).is_some()).map(|root| known.seen_from(top, root));

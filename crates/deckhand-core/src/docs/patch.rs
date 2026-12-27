@@ -14,6 +14,7 @@ use deckhand_protocol::{
 };
 
 use super::{
+    Docs,
     edit::{self, Edit},
     open,
 };
@@ -24,18 +25,18 @@ use crate::{
 
 /// The batch that made its last revision, to everybody with a view of it. `not_to`: whoever has it already.
 pub fn tell(cx: &mut Cx<'_>, id: DocId, by: Serial, edits: &Arc<[Edit]>, not_to: Option<LinkId>) {
-    let links: BTreeSet<LinkId> = cx.model.docs.views.iter().filter(|((doc, ..), _)| *doc == id).map(|((_, link, _), _)| *link).collect();
+    let links: BTreeSet<LinkId> = cx.model[Docs].views.iter().filter(|((doc, ..), _)| *doc == id).map(|((_, link, _), _)| *link).collect();
     if links.iter().all(|link| Some(*link) == not_to) {
         return;
     }
-    let doc = cx.model.docs.open.get(&id).expect("it was just changed");
+    let doc = cx.model[Docs].open.get(&id).expect("it was just changed");
     let rev = doc.rev;
     let patch = CoreMessage::DocPatch(DocPatch { doc: id, rev, by, changes: edit::tell(edits), saved: doc.saved });
     let anew = CoreMessage::DocAnew(DocAnew { doc: id, rev });
     let message = if fits(&patch, edits) { patch } else { anew.clone() };
     for link in links.into_iter().filter(|link| Some(*link) != not_to) {
         let who = cx.model.engine.links().find(|(it, _)| **it == link).and_then(|(_, link)| link.caller.clone());
-        if who.is_some_and(|who| cx.model.docs.doc(id).is_ok_and(|doc| doc.reach(cx.model, &who, For::Read).is_ok())) {
+        if who.is_some_and(|who| cx.model[Docs].doc(id).is_ok_and(|doc| doc.reach(cx.model, &who, For::Read).is_ok())) {
             cx.send(link, message.clone());
         } else {
             // (it isn't theirs to read any more: when they open it, they are told why)

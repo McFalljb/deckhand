@@ -1,0 +1,32 @@
+[package]
+name = "deckhand-engine"
+description = "What every domain of the core stands on: the engine, the model and the views. It names no domain."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[features]
+# The made-up world and the scripts for tests: every package of the core has it as a dev-dependency, and `deckhand-sim`. No program
+# that is released can have it: built without debug assertions, it doesn't compile (src/lib.rs).
+testing = []
+
+[dependencies]
+deckhand-files.workspace = true
+deckhand-holder-wire.workspace = true
+deckhand-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+rustix.workspace = true
+tempfile.workspace = true

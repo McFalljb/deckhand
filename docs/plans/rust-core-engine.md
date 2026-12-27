@@ -2,19 +2,21 @@
 
 How `deckhand-core` works, and what a lane writes to add a domain (plan [§3.1–3.3](rust-core-rewrite.md#31-two-workspaces-16-crates)). The code here is shortened from code that runs. Its proofs go from the bytes of a message to those of the answer: `engine/proofs/`.
 
+It is several packages. `deckhand-engine` has the engine, the model, the views and the limits, and names no domain. `settings`, `policy` and `terminal` are packages of their own on top of it, `deckhand-core` has the other domains, and passes all of it on under the same paths (`crate::policy` is `policy` wherever it stands).
+
 ## 1. Adding a domain
 What a lane does, in ten lines:
 
 1. **Your folder**, your line in `domains!`, your views in `views!` and your commands in `commands!` are there already, as stubs (`tables.rs`). An ordinary domain is two files: `<domain>/mod.rs`, and `stored/<table>.jsonl` for each table that is stored. Only whoever has something in a tab adds a line elsewhere: to `IN_TABS` in `tables.rs` (section 3).
 2. **State:** a table for each kind of thing, in `state!`. `Kept` is stored, `Live` ends with the core. `Loose` is for what can't be copied, like a terminal's screen: only what the world did changes it, never a request.
 3. **A row is small, or shares what is big** (an `Arc`), and what is stored only grows. `stored/<table>.jsonl` has an example of each kind of row, its key and the row as they are in the store: `["ntc_1",{"kind":"finished","title":"Done","session":"ses_1","at":0,"read":false}]`. A line there never changes; a new field gets a new line. (That holds from the first released v2 on: before it no Deckhand of a user's has written such a store.)
-4. **A command:** take its name out of `stubs!` and write `Handle`: `about` (what it is about, so that the policy can decide), `warns` (what would be lost, by its value), `run`. All of it is asked again before every later step.
+4. **A command:** take its name out of `stubs!` and write `Handle<YourState>`: `about` (what it is about, so that the policy can decide), `warns` (what would be lost, by its value), `run`. All of it is asked again before every later step.
 5. **`run` changes the model and answers.** It may refuse anywhere: the engine takes back what it did. What the user is told, but for `Refusal`s, is `Words` as soon as a path can be in it.
 6. **What takes time or leaves this core,** a save too: `return cx.wait(on::…, step)`. A `Step` holds ids and what the user decided, never a copy of the model, and looks at everything anew. Say in `Work::EFFECT` whether it `Looks`, `Writes` (twice harms nobody) or `Acts`. What your job made is there even if your step never hears of it (its thing went, the core was killed): find it again by its id or its place.
 7. **What nobody asked for:** `cx.begin(on::…, step)`, from `hear` or `due`. Its step is `Unasked`: `still` says whether it is wanted when it gets its place. For what somebody takes back, that has to be no. An error that comes to a step can mean two things, for one with `cx.wait` as well: `cx.never_left()` says that the engine never let the work leave, so nobody has done any of it. Else nobody knows how far it came. When you want to be woken, `next` says so, worked out from the state.
-8. **Others:** call the domains on your line, and only those (a check looks: section 3); tell the ones above with `cx.tell(News::…)`; hear in `hear`, which refuses nothing, since it has happened. What you have in a tab says so through `sessions::InTabs`.
+8. **Others:** call the domains on your line, and only those (a check looks: section 3); tell the ones above with `cx.tell(News::…)`; hear in `hear` what `news.of::<docs::News>()` finds, which refuses nothing, since it has happened. What you have in a tab says so through `sessions::InTabs`.
 9. **A view** is a function of `See`. A path is a `Place`, and only `See` turns one into something that can be sent. Where others make the view and you know a part of it, you have an `in_<view>` that fills in yours.
-10. **Tests:** `engine::testing::Desk` is a core in memory with clients, workers, a clock, a disk that fails and a power cut. It looks by itself that nothing acts without a record, and that nobody elsewhere is told a folder.
+10. **Tests:** `engine::testing::Desk` is a core in memory with clients, workers, a clock, a disk that fails and a power cut. It looks by itself that nothing acts without a record, and that nobody elsewhere is told a folder. **Those of a domain with a package of its own** build only that and what stands below it: `cargo nextest run --locked -p deckhand-policy --lib`. Its `src/engine.rs` has a `Cast`: which domains such a core has. Who isn't in it shows nobody and allows nothing (`Above::NOBODY`). What needs somebody above is proved in `deckhand-core`: `cargo nextest run --locked -p deckhand-core --lib`. (Without `--lib` the core is built twice.)
 
 **Simple: the bell** (`activity/notices.rs`, and whose an entry is in `toolset/notices.rs`):
 ```rust
@@ -24,7 +26,7 @@ pub fn bell(see: &See<'_>) -> NotificationsView {
     let rows: Vec<_> = activity::bell(see).filter(shows(*see, None, Reach::OwnSession)).collect();
     NotificationsView { unread: …, rows }
 }
-impl Handle for NoticeClear {
+impl Handle<Toolset> for NoticeClear {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let which = meant(cx, |_| true);
         activity::clear(cx, |id| which.contains(&id));
@@ -34,13 +36,13 @@ impl Handle for NoticeClear {
 ```
 **Hard: closing a tab** with unsaved text, unsent comments and a running program (`sessions/close.rs`):
 ```rust
-impl Handle for TabClose {
+impl Handle<Sessions> for TabClose {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> { /* the tab, how far away it is, whether anything is lost */ }
     /// The program that ends, and what the domains above have in the tab. The user agrees to each by its value.
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> { lost(self, cx).ok()? }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let closing = Closing { tab: self.tab, closes: closes(&self, cx), unsaved: self.unsaved.unwrap_or_default() };
-        if !cx.model.docs.is_shown_in(self.tab) { return closing.go(cx); }
+        if !cx.model[Docs].is_shown_in(self.tab) { return closing.go(cx); }
         // The window sends what was typed and isn't here yet, and then answers.
         cx.wait(on::window(self.tab, DocState { … }), closing)
     }
@@ -53,20 +55,20 @@ impl Closing {
     /// As far as it gets now. It looks at everything anew, so what was typed while the program ended isn't lost.
     fn go(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         lost_above(cx, &self.closes)?;                                                 // a comment that came meanwhile
-        if let Some(doc) = cx.model.docs.lost_with(self.tab)
+        if let Some(doc) = cx.model[Docs].lost_with(self.tab)
             && docs::decided(cx, doc, &self.unsaved)? == UnsavedFate::Save            // only the revision that the user saw
         {
             docs::save(cx, doc)?;                                                      // only over what the text began from
             return cx.wait(on::word(docs::SAVE_WAIT), Saved(self, doc));
         }
-        let child = cx.model.sessions.tab(self.tab)?.child();
-        if let Some(child) = child.filter(|child| cx.model.terminal.running(*child).is_some()) {
+        let child = cx.model[Sessions].tab(self.tab)?.child();
+        if let Some(child) = child.filter(|child| cx.model[Terminals].running(*child).is_some()) {
             terminal::stop(cx, child);
             return cx.wait(on::word(STOP_WAIT), Stopped(self));
         }
         IN_TABS.iter().for_each(|it| it.let_go(cx, &self.closes));
         docs::let_go(cx, self.tab);
-        cx.model.sessions.tabs.remove(&self.tab);
+        cx.model[Sessions].tabs.remove(&self.tab);
         cx.tell(News::TabClosed(self.tab));
         Ok(Done {}.into())
     }
@@ -94,7 +96,7 @@ impl Work for ReadNote {
 impl Domain for Jobs {
     /// The first time that something is due, also if that is past. `Moment` only ever goes on: an hour of the day is worked
     /// out from `now.wall`.
-    fn next(model: &Model, now: Now) -> Option<Moment> { model.jobs.rows.iter().filter_map(|(_, job)| job.due(now)).min() }
+    fn next(model: &Model, now: Now) -> Option<Moment> { model[Jobs].rows.iter().filter_map(|(_, job)| job.due(now)).min() }
     /// Does what is due by `cx.now()`, in a unit of its own. Afterwards `next` says something later, or it is called again
     /// only in 5 s.
     fn due(cx: &mut Cx<'_>) { … cx.begin(on::work(ReadNote(place)), Began(job)) … }
@@ -129,7 +131,7 @@ fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> { workspace::reach(cx.mo
 let bounds = workspace::bounds(cx.model, cx.caller, &place, For::Change)?;     // in `run`: it goes with the work
 let Found { real, is } = self.bounds.look(outside.files())?;                   // in `work`: where that path really leads
 ```
-What was opened by its path since then is judged once more: `bounds.judge(files, &found)`. What stays open, others ask for by `reach_opened`. In a test a folder is a project by `cx.model.workspace.allow(folder, others, readonly)`.
+What was opened by its path since then is judged once more: `bounds.judge(files, &found)`. What stays open, others ask for by `reach_opened`. In a test a folder is a project by `cx.model[Workspace].allow(folder, others, readonly)`.
 - `Reached::at` is how far it is for the policy, and `readonly` that nobody changes it here. A file like `.env` can be listed by everybody and read by the user at this machine; its text goes into no journal. The user's own prompt in a harness's folder does: whoever keeps a file open keeps `Opened { real, sign_in }`, which says so.
 - **Another checkout of a project's repository** is listed by everybody but a tab's agent. A document in it is opened, edited and saved by the user here and in a browser. Files makes, moves and removes nothing in it (`For::Change`), until a tree shows it in the place of the project.
 - **`workspace` is told what it can't know,** in the unit in which it changes: `works_in` (a session's folder), `uses` (pinned, work waits), `seen` (a conversation was heard of), `holds` (folders that are Deckhand's or an account's, and what Settings may do in them), `changed` (something changed on the disk). What stands above it and has something to say of its folders is a `workspace::Above` in `tables::ABOVE_FOLDERS`.
@@ -257,7 +259,7 @@ The list, and the four rules for two that seem to need each other, are in plan �
 6. `policy::rights_of(model, &agent)` is what it may do *now*. `None` is nothing. (`policy::stands` also has why, if somebody knows: a setting keeps its starter from getting to it, or can't be read. Only `authority` needs that.) Ask each time and keep no copy, neither in a row nor in a `Step`: the user can change it between any two of them. `policy::would(model, &agent, &origin)` is what it would have if it began or went on like that, or why `begins` would refuse it: nothing is written down. `harness` asks it before it ends a program, and keeps the next one to it.
 7. **Its token holds no rights.** It is given with `Gets::Nothing`, and the gate asks `rights_of` for each command and before each step after a wait. So a change needs no push, and holds from the next turn on, also for what waits already.
 8. `policy::standing(model, &project, role)` is what the user approves of, to be told to an agent when it starts and after each compaction. It is text and decides nothing.
-9. `cx.model.policy.everywhere()` has what is set for scripts, and for whoever is in no project. `policy::import(&settings)` gives the rows that a new store gets for v1's settings, before there is a core.
+9. `cx.model[Policy].everywhere()` has what is set for scripts, and for whoever is in no project. `policy::import(&settings)` gives the rows that a new store gets for v1's settings, before there is a core.
 10. A test gives an agent its rights with `may(cx, n, level, reach)`, or with `Desk::agent(n, level)`, which gives it a token and a link too.
 
 **Whoever wants a coding agent** says it with a `Wish`, and `harness` does the rest. The table of refusals and their order is at the head of `harness/start.rs`.
@@ -302,13 +304,14 @@ The list, and the four rules for two that seem to need each other, are in plan �
 
 **Who uses whom is checked** by `scripts/check-rust-domains.py`, in under a second and without compiling. Run it while you work; `check-rust-boundary.sh` runs it in CI. Each refusal says what to do. For you that means:
 
-1. **Name a domain only if it is on your line:** `crate::docs`, `cx.model.docs`, `News::Docs`. One that comes before you in `domains!` you can add to your line, and a review sees it. One that comes after you can't be added: the four rules of plan §3.1 say what to do instead.
-2. **Your line has what you use, and no more.** While your domain has a `stubs!` it can name what is still to be built. When your last command is built, take off what you don't use. If another lane still builds a part, leave an empty `stubs! {}`.
+1. **Name a domain only if it is on your line:** `crate::docs`, `cx.model[Docs]`, `news.of::<docs::News>()`. That goes for a domain in a package of its own, too, which besides needs the package of whoever it names. One that comes before you in `domains!` you can add to your line, and a review sees it. One that comes after you can't be added: the four rules of plan §3.1 say what to do instead.
+2. **Your line has what you use, and no more.** While your domain has a `stubs!` it can name what is still to be built. When your last command is built, take off what you don't use. If another lane still builds a part, leave an empty `stubs! {}`. The first word in it is your state: `stubs! { Docs; files: DocOpen; }`.
 3. **Parts are private:** `mod text;`, never `pub mod`. What others use stands in your `mod.rs`, or is named there: `pub use text::Text`. A method that a part gives to a type of `mod.rs` is `pub(super)`.
 4. **Nobody passes on what is another domain's,** with `pub use` or `pub type`. Whoever needs it takes it from there.
 5. **A handler, and its stub, is in the folder of the domain** that has the command in `commands!`.
 6. **Of our other crates only data, and what works on nothing but what it is given.** `PURE` in the script lists it; add what else is like that. For the rest a `Work` asks its `Outside`. (Clippy says the same of the standard library.)
-7. **Tests may name anybody.** What is under `#[cfg(test)]` isn't looked at, and doesn't count as a use.
+7. **What the engine and the views ask of you** is a function in your `FOR_ENGINE` (`engine/above.rs`), never your name. Only `launch` may start a program, and only `terminal` speaks to the holder: the script looks that nobody else says so of a type of theirs.
+8. **Tests may name anybody.** What is under `#[cfg(test)]` isn't looked at, and doesn't count as a use.
 
 ## 4. What lasts
 All `Kept` tables are in one SQLite file, a row of JSON for each row. A unit is one transaction. **If that fails** (a full disk), it depends on what the unit was:
@@ -353,7 +356,7 @@ A view is built for one reader. Tables note who looks at them, so the engine kno
 **What it costs** (Linux desktop, release build, 24 threads): a turn that no view shows takes 4 µs. With its message read, 100 requests waiting and 10,000 answers in the store, a command that changes something takes 12 µs, and one that looks first 18 µs, in two turns. One conversation changed among 10,000 takes 12 ms for each viewer of `history`, about 1.2 µs a row, since the view is built whole and only the row that differs is sent. That is under one frame, and only when a conversation changes. A view that is a list instead of a table by id is *sent* whole: 14 ms and over a megabyte for 10,000 notices, so such a list has to be short (v1's bell keeps 200). With 32 agents that each have 500 pieces of news waiting, one more piece takes 60 µs, and reading all of them at the start 0.1 s. `cargo check` after an edit in one domain takes 0.6 s, a build 1 s, the tests 4 s, with every domain a stub: no reason yet to make `memory` and `library` crates of their own.
 
 ## 6. Limits
-Every one is in `limits.rs`, with its class and what happens when it is full. Whoever adds one names the test that shows it full, or the tests don't build (`engine/proofs/limits.rs`).
+Every one is in `limits.rs`, with its class and what happens when it is full. Whoever adds one names the test that shows it full, in the proofs of the package that has the test, or `scripts/check-rust-domains.py` refuses it.
 
 | Limit | | When it is full |
 |---|---:|---|

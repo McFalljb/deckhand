@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use deckhand_protocol::environment::{is_claudes, is_in, is_ours};
 
 /// The user's own environment, as their login shell has it.
-pub type UsersOwn = BTreeMap<String, String>;
+pub use crate::engine::io::UsersOwn;
 
 /// What it is for.
 #[derive(Clone, PartialEq, Eq)]

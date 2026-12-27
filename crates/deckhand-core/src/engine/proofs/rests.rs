@@ -14,9 +14,11 @@ use deckhand_protocol::{
 
 use super::*;
 use crate::{
-    docs,
+    docs::{self, Docs},
     engine::{ends, testing::holder::Asked},
     launch,
+    settings::Settings,
+    workspace::Workspace,
 };
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -28,7 +30,7 @@ pub fn a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break() {
     let window: Does = |desk| _ = desk.window();
     let request: Does = |desk| {
         // (whoever asked has hung up, and the user can still say yes: for an hour)
-        desk.does(|cx| cx.model.probe.set("lost", "x"));
+        desk.does(|cx| cx.model[Probe].set("lost", "x"));
         let mut agent = desk.agent(1, Level::Free);
         desk.runs(&mut agent, "set a 1");
         desk.hangs_up(&agent);
@@ -44,18 +46,18 @@ pub fn a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break() {
     };
     let owed: Does = |desk| {
         desk.there.0.borrow_mut().trouble = Some(full());
-        desk.happens(|cx| cx.model.probe.set("a", "1"));
+        desk.happens(|cx| cx.model[Probe].set("a", "1"));
     };
     let text: Does = |desk| {
-        desk.does(|cx| cx.model.docs.put(DocId::here(1), Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), TabId::here(1)));
+        desk.does(|cx| cx.model[Docs].put(DocId::here(1), Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), TabId::here(1)));
     };
-    let of_a_domain: Does = Desk::is_needed;
+    let of_a_domain: Does = |desk| desk.is_needed();
     let ends: [(&str, Does, Does); 6] = [
         ("a client", window, |desk| {
             let link = desk.model().engine.window().unwrap();
             desk.turn(Event::Closed { link, by_them: true });
         }),
-        ("a request", request, |desk| desk.does(|cx| cx.model.probe.set("gone", "x"))),
+        ("a request", request, |desk| desk.does(|cx| cx.model[Probe].set("gone", "x"))),
         ("a program", program, |desk| {
             desk.holder_dies();
             desk.attaches();
@@ -66,7 +68,7 @@ pub fn a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break() {
             desk.works("Save");
             docs::proofs::copies_are_done(desk);
         }),
-        ("a domain", of_a_domain, |desk| desk.does(|cx| cx.model.probe.unset("awake"))),
+        ("a domain", of_a_domain, |desk| desk.does(|cx| cx.model[Probe].unset("awake"))),
     ];
     for (what, begins, is_over) in ends {
         let mut desk = Desk::new();
@@ -146,7 +148,7 @@ fn an_end_is_an_end() {
     let acts = desk.runs(&mut agent, "act x; set a 1");
     assert_eq!(desk.heard(&mut agent), [Pending]);
     desk.does(|cx| {
-        cx.model.probe.set("due", "set b 1");
+        cx.model[Probe].set("due", "set b 1");
         cx.caller = &Caller::UserHere {};
         ends::quit(cx, &[]).unwrap();
     });
@@ -157,14 +159,14 @@ fn an_end_is_an_end() {
     desk.says(&window, &ClientMessage::Ping(Ping { n: 1.into() }));
     assert_eq!((desk.hears(&mut window), row(&desk, "c")), (vec![], None));
     let another = desk.connects(&a_browser().0);
-    assert!(desk.model().engine.links.get(&another).is_none(), "nobody new comes in");
+    assert!(!inside::has_link(desk.model(), another), "nobody new comes in");
 
     desk.works("x");
     assert_eq!((desk.heard(&mut agent), row(&desk, "a").as_deref()), (vec![finished(Done)], Some("1")));
     desk.holder(|holder| vec![holder.ends(child.unwrap(), Some(0))]);
     assert_eq!(row(&desk, "child.1"), None, "it has ended");
     desk.leaves(&agent);
-    assert!(desk.model().engine.links.get(&agent.link).is_none());
+    assert!(!inside::has_link(desk.model(), agent.link));
     assert_eq!(desk.core.ending(), Some(Ending::Quit));
 
     desk.restart(Ends::Killed);
@@ -187,8 +189,8 @@ fn nothing_that_isnt_saved_goes_with_a_quit() {
     for (by, leave) in [(ends::quit as By, Leave::Stay), (ends::stop_all, Leave::EndAll)] {
         let mut desk = Desk::new();
         desk.does(|cx| {
-            cx.model.workspace.allow(Place::new("/w").unwrap(), true, false);
-            cx.model.docs.put(doc, Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), tab);
+            cx.model[Workspace].allow(Place::new("/w").unwrap(), true, false);
+            cx.model[Docs].put(doc, Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), tab);
         });
         let decided = |rev: u32, then| vec![DocDecision { doc, rev: rev.into(), then }];
         for not_enough in [vec![], decided(2, UnsavedFate::Discard), decided(3, UnsavedFate::Save)] {
@@ -212,9 +214,9 @@ fn what_is_owed_is_paid_before_the_end() {
             launch::users_environment(cx, [("HOME".to_string(), HOME.to_string())].into());
             probe::launch(cx, "child.1", launch::LaunchPlan { speaks: None, ..probe::plan(launch::Speaker::Script) }).unwrap();
         });
-        desk.does(|cx| cx.model.docs.put(DocId::here(1), Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), TabId::here(1)));
+        desk.does(|cx| cx.model[Docs].put(DocId::here(1), Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), TabId::here(1)));
         desk.there.0.borrow_mut().trouble = Some(full());
-        desk.happens(|cx| cx.model.probe.set("a", "1"));
+        desk.happens(|cx| cx.model[Probe].set("a", "1"));
         assert!(desk.core.is_at_work(), "another version waits for that, too");
         if !is_full {
             desk.there.0.borrow_mut().trouble = None;
@@ -237,7 +239,7 @@ fn another_version_waits_for_text_and_work() {
     desk.runs(&mut window, "look a");
     desk.runs(&mut window, "wait");
     assert_eq!(stands(&desk), (false, false), "nothing is lost with those");
-    desk.does(|cx| cx.model.docs.put(DocId::here(1), Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), TabId::here(1)));
+    desk.does(|cx| cx.model[Docs].put(DocId::here(1), Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), TabId::here(1)));
     assert_eq!(stands(&desk), (true, false));
     desk.heard(&mut window);
     // (as many as run at once, and one that waits for its turn)
@@ -254,7 +256,8 @@ fn another_version_waits_for_text_and_work() {
     // that heard it
     desk.asks(&mut window, RequestCancel { request: ids[0] });
     assert_eq!(desk.heard(&mut window), [Done]);
-    desk.works_in(slot(&desk, "x0"), true);
+    let at = slot(&desk, "x0");
+    desk.works_in(at, true);
     assert_eq!((desk.heard(&mut window), row(&desk, "a0").as_deref()), (vec![finished(Done)], Some("1")));
     for n in 1..places {
         let slot = slot(&desk, &format!("x{n}"));
@@ -307,7 +310,7 @@ fn whether_programs_go_on_is_told_to_every_holder() {
     // (what is so already isn't said again)
     for keeps in [false, true, true, false] {
         desk.asks(&mut window, set(keeps));
-        assert_eq!((desk.answer(&mut window), desk.model().settings.keeps_sessions()), (Done, keeps));
+        assert_eq!((desk.answer(&mut window), desk.model()[Settings].keeps_sessions()), (Done, keeps));
     }
     assert_eq!(told(&desk), [false, true, false]);
     // It is changed for good, or it isn't.
@@ -330,8 +333,8 @@ fn whether_programs_go_on_is_told_to_every_holder() {
 fn a_store_that_was_put_back_is_known_by_what_the_holder_was_told() {
     use io::Marked as T;
     let mut desk = Desk::new();
-    desk.does(|cx| cx.model.probe.set("a", "1"));
-    let (epoch, revision) = (desk.core.model.engine.epoch(), desk.there.0.borrow().revision);
+    desk.does(|cx| cx.model[Probe].set("a", "1"));
+    let (epoch, revision) = (desk.model().engine.epoch(), desk.there.0.borrow().revision);
     let mark = |epoch, revision| T::Last(Mark { epoch, revision });
     assert_eq!(T::read(Mark { epoch, revision }.text().as_bytes()), mark(epoch, revision));
     let other = StoreEpoch(epoch.0 ^ 1);
@@ -354,7 +357,7 @@ fn a_store_that_was_put_back_is_known_by_what_the_holder_was_told() {
             (world.store, world.revision, world.marked_before) = (before.clone(), revision, told);
         }
         desk.restart(Ends::Killed);
-        assert_eq!(desk.core.model.engine.epoch() != epoch, may_lack, "{told:?}");
+        assert_eq!(desk.model().engine.epoch() != epoch, may_lack, "{told:?}");
     }
     // Nothing is there any more, and the holder knows that something was.
     assert!(T::Unknown.knows_of_more(None) && mark(epoch, 1).knows_of_more(None) && !T::Nothing.knows_of_more(None));

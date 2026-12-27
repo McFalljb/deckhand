@@ -539,13 +539,13 @@ fn the_chats_of_a_project_go_where_it_goes() {
     desk.later(Duration::from_secs(2));
     desk.does(|cx| workspace::seen(cx, vec![]).unwrap());
     looks_at_folders(&mut desk);
-    assert_eq!(desk.model().memory.owed.get(&()).map(|it| it.went.len()), Some(1));
+    assert_eq!(desk.model()[Memory].owed.get(&()).map(|it| it.went.len()), Some(1));
     desk.restart(Ends::Killed);
     knows_all(&mut desk);
     for anew in [false, true] {
         builds(&mut desk);
         assert_eq!(owners(&desk), are(["/w/shop", "/w/store", "/w/other"]), "{anew}");
-        assert!(desk.model().memory.owed.is_empty());
+        assert!(desk.model()[Memory].owed.is_empty());
         desk.does(|cx| looks(cx, true));
     }
 }
@@ -879,7 +879,7 @@ fn a_rebuild_that_was_answered_is_done_by_the_next_core() {
         desk.asks(&mut window, MemoryRebuild { from_scratch: Some(true) });
         assert_eq!(desk.answer(&mut window), Heard::Done);
         steps(&mut desk, steps_before);
-        assert_eq!(desk.model().memory.owed.is_empty(), steps_before > 0);
+        assert_eq!(desk.model()[Memory].owed.is_empty(), steps_before > 0);
         desk.restart(Ends::Killed);
         knows_all(&mut desk);
         builds(&mut desk);
@@ -936,7 +936,7 @@ fn a_broken_index_is_made_anew_and_a_full_disk_is_waited_for() {
     builds(&mut desk);
     assert_eq!(names(&desk, &Sees::everything()), [""; 0]);
     // it is broken again and again: once more is too often. (Its worker never comes back here)
-    let does = |desk: &Desk| desk.model().memory.index.get(&()).unwrap().does;
+    let does = |desk: &Desk| desk.model()[Memory].index.get(&()).unwrap().does;
     desk.does(|cx| looks(cx, false));
     for was_broken in [false, true] {
         assert_eq!(does(&desk), super::Does::Works { was_broken });

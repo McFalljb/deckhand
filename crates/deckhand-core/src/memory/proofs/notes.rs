@@ -91,12 +91,12 @@ pub fn a_note(owner: Owner, text: &str) -> Note {
 /// It is there without anybody having looked at it.
 pub fn plants(desk: &mut Desk, id: &str, note: Note) -> NoteRef {
     let id: NoteId = id.parse().unwrap();
-    desk.does(|cx| drop(cx.model.memory.notes.insert(id.clone(), note)));
+    desk.does(|cx| drop(cx.model[Memory].notes.insert(id.clone(), note)));
     rows(desk).find(|(its, _)| **its == id).map(|(id, note)| note.name(id)).unwrap()
 }
 /// All that is there, whoever may find it.
 pub fn rows(desk: &Desk) -> impl Iterator<Item = (&NoteId, &Note)> {
-    desk.model().memory.notes.iter()
+    desk.model()[Memory].notes.iter()
 }
 /// What every note says that there is, with its owner.
 pub fn found(desk: &Desk) -> Vec<(Owner, String)> {
@@ -287,7 +287,7 @@ fn it_is_forgotten_wholly_or_not_at_all() {
     desk.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full."));
     assert_eq!(code(does(&mut desk, &mut window, MemoryForget { note: note.clone() })), ErrorCode::DiskFull);
     desk.there.0.borrow_mut().trouble = None;
-    assert_eq!((texts(&desk).len(), desk.model().memory.forgotten.iter().count()), (1, 0));
+    assert_eq!((texts(&desk).len(), desk.model()[Memory].forgotten.iter().count()), (1, 0));
     does(&mut desk, &mut window, MemoryForget { note }).unwrap();
 }
 
@@ -305,8 +305,8 @@ fn what_is_brought_in_as_forgotten_keeps_notes_out() {
             brings_forgotten(cx, "", None);
         });
     }
-    assert_eq!((texts(&desk).len(), desk.model().memory.forgotten.iter().count()), (0, 4), "two as they were brought, and one for each that went");
-    let went = desk.model().memory.replaced.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    assert_eq!((texts(&desk).len(), desk.model()[Memory].forgotten.iter().count()), (0, 4), "two as they were brought, and one for each that went");
+    let went = desk.model()[Memory].replaced.iter().map(|(id, _)| *id).collect::<Vec<_>>();
     for change in went {
         assert_eq!(undoes(&mut desk, &mut window, one(change)).unwrap_err(), ErrorCode::Forgotten, "what was brought in still says so");
     }
@@ -442,7 +442,7 @@ fn notes_go_along_with_their_project() {
     assert_eq!(code(does(&mut desk, &mut window, MemoryNote { owner: owner(), ..new("Ada is on leave until May.") })), ErrorCode::Forgotten);
     // (and so does what can still be undone)
     does(&mut desk, &mut window, MemoryNote { owner: owner(), ..new("Something new.") }).unwrap();
-    assert!(desk.model().memory.replaced.iter().filter_map(|(_, it)| it.was.as_ref()).all(|was| was.owner == Owner::Project(place("/srv/else"))));
+    assert!(desk.model()[Memory].replaced.iter().filter_map(|(_, it)| it.was.as_ref()).all(|was| was.owner == Owner::Project(place("/srv/else"))));
 }
 
 // ---- how much, and what can't be read
@@ -511,7 +511,7 @@ pub fn agents_change_notes_so_many_times_a_day() {
 pub fn there_are_so_many_notes_at_most() {
     let (mut desk, mut window) = a_desk();
     let id = |n: usize| NoteId::named(&format!("x{n}")).unwrap();
-    let fills = |desk: &mut Desk, owner: Owner, all: std::ops::Range<usize>| desk.does(|cx| all.for_each(|n| drop(cx.model.memory.notes.insert(id(n), a_note(owner.clone(), &format!("Fact {n}"))))));
+    let fills = |desk: &mut Desk, owner: Owner, all: std::ops::Range<usize>| desk.does(|cx| all.for_each(|n| drop(cx.model[Memory].notes.insert(id(n), a_note(owner.clone(), &format!("Fact {n}"))))));
     let saves = |desk: &mut Desk, window: &mut Someone, owner| does(desk, window, MemoryNote { owner: Some(owner), keep_both: Some(true), ..new("One more.") });
     fills(&mut desk, Owner::Everyone, 0..NOTES_OF_ONE_MAX - 1);
     let last = saves(&mut desk, &mut window, for_all()).unwrap().note;
@@ -522,7 +522,7 @@ pub fn there_are_so_many_notes_at_most() {
     let theirs = saves(&mut desk, &mut window, of_project(SITE)).unwrap().note;
     assert_eq!(code(does(&mut desk, &mut window, MemoryMove { note: theirs, owner: for_all() })), ErrorCode::NoRoom);
     // (one that a newer core wrote is somebody's, too)
-    desk.does(|cx| assert!(!crate::model::rows::Table::load(&mut cx.model.memory.notes, "\"note_newer\"", "{\"text\":{\"new\":1}}")));
+    desk.does(|cx| assert!(!crate::model::rows::Table::load(&mut cx.model[Memory].notes, "\"note_newer\"", "{\"text\":{\"new\":1}}")));
     for (n, owner) in ["/a", "/b", "/c"].into_iter().enumerate() {
         fills(&mut desk, Owner::Project(place(owner)), (n + 1) * 10_000..(n + 1) * 10_000 + NOTES_OF_ONE_MAX);
     }

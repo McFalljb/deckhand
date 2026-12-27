@@ -27,6 +27,7 @@ pub fn in_confirmations(_: &See<'_>, _: &mut Table<AskId, AskRow>) {}
 pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
 
 stubs! {
+    Plugins;
     automation: PluginList PluginCheck PluginReload PluginPropose PluginApprove PluginApproveRemotePanel PluginRevokeRemotePanel PluginDisable PluginRevert
         PluginOpen PluginSetEnabled PluginPauseAll PluginAllowHideRows PluginAction PluginRegisterAction PluginReport PluginPrompt PluginPromptReply
         PluginExec PluginExecStatus PluginExecCancel PluginBarSet PluginBarRemove PluginStyleSet PluginStyleClear PluginStore;

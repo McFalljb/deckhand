@@ -20,5 +20,6 @@ pub fn status(_: &See<'_>) -> Option<StatusView> {
 }
 
 stubs! {
+    Updates;
     desk: UpdateCheck UpdateSkip UpdateLater UpdateDownload UpdateInstall UpdateSetCheck Quit;
 }

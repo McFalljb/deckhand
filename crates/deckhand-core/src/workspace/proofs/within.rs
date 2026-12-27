@@ -11,7 +11,7 @@ use crate::{
         io::files::{Files as _, Last},
         testing::is_on,
     },
-    workspace::{For, bounds, reach},
+    workspace::{For, Workspace, bounds, reach},
 };
 
 /// Each kind of place, by a letter, and the folder that there is of it: of a **p**roject, the checkout that the window's tree
@@ -390,7 +390,7 @@ fn without_a_home_folder_no_checkout_counts() {
     let desk = a_world();
     let site = place("/w/site");
     let (ada, in_fix) = (place(HOME), place("/w/fix/ada"));
-    let others = |homes| desk.model().workspace.others_of(homes, &site).count();
+    let others = |homes| desk.model()[Workspace].others_of(homes, &site).count();
     assert_eq!([[Some(&ada), None], [None, None], [Some(&in_fix), None]].map(others), [2, 0, 1]);
     assert_eq!(others([Some(&ada), Some(&in_fix)]), 1, "what the home folder is called is in there, as a link");
 }

@@ -526,11 +526,15 @@ name = "deckhand-core"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "deckhand-engine",
  "deckhand-files",
  "deckhand-holder-wire",
+ "deckhand-policy",
  "deckhand-protocol",
  "deckhand-release",
+ "deckhand-settings",
  "deckhand-syntax",
+ "deckhand-terminal",
  "ghostty-sys",
  "hkdf",
  "itf",
@@ -543,7 +547,21 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml_edit",
- "trybuild",
+]
+
+[[package]]
+name = "deckhand-engine"
+version = "0.1.0"
+dependencies = [
+ "deckhand-files",
+ "deckhand-holder-wire",
+ "deckhand-protocol",
+ "proptest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]
@@ -604,6 +622,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckhand-not-allowed"
+version = "0.1.0"
+dependencies = [
+ "deckhand-core",
+ "deckhand-files",
+ "deckhand-holder-wire",
+ "trybuild",
+]
+
+[[package]]
 name = "deckhand-os"
 version = "0.1.0"
 dependencies = [
@@ -625,6 +653,20 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "deckhand-policy"
+version = "0.1.0"
+dependencies = [
+ "deckhand-engine",
+ "deckhand-holder-wire",
+ "deckhand-protocol",
+ "deckhand-settings",
+ "itf",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -705,6 +747,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckhand-settings"
+version = "0.1.0"
+dependencies = [
+ "deckhand-engine",
+ "deckhand-holder-wire",
+ "deckhand-protocol",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "deckhand-sim"
 version = "0.1.0"
 dependencies = [
@@ -727,6 +781,21 @@ dependencies = [
  "cc",
  "rustix",
  "tree-sitter",
+]
+
+[[package]]
+name = "deckhand-terminal"
+version = "0.1.0"
+dependencies = [
+ "deckhand-engine",
+ "deckhand-files",
+ "deckhand-holder-wire",
+ "deckhand-protocol",
+ "deckhand-settings",
+ "ghostty-sys",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

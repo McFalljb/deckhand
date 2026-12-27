@@ -115,7 +115,7 @@ impl Memory {
 /// **The one place that says whether a text may be written down as theirs:** for a note, a move, an undo, an import and a timeline. Refused is
 /// what somebody would find again for whom it was forgotten, also within a longer text.
 pub fn may_be_saved(model: &Model, owner: &Owner, text: &str) -> Result<(), Refusal> {
-    let all = model.memory.is_readable()?.forgotten.iter();
+    let all = model[Memory].is_readable()?.forgotten.iter();
     if says_one_of(text, all.filter(|(_, it)| it.counts_for(owner)).filter_map(|(_, it)| it.text)) {
         return Err(Refusal::new(ErrorCode::Forgotten, "The user has had this forgotten, or something that this text says again. Only undoing that brings it back."));
     }
@@ -123,14 +123,14 @@ pub fn may_be_saved(model: &Model, owner: &Owner, text: &str) -> Result<(), Refu
 }
 /// Whether what was forgotten by this change ([`News::Forgotten`]) is said again in a text of theirs.
 pub fn is_forgotten_by(model: &Model, change: ChangeId, owner: &Owner, text: &str) -> bool {
-    model.memory.forgotten.get(&change).filter(|it| it.counts_for(owner)).is_some_and(|it| says_one_of(text, it.text.into_iter()))
+    model[Memory].forgotten.get(&change).filter(|it| it.counts_for(owner)).is_some_and(|it| says_one_of(text, it.text.into_iter()))
 }
 /// Takes this note away, for good. In this very unit nobody finds it any more, and nobody can save it again. `undoes`: the undo that had
 /// brought it back.
 pub(super) fn forgets(cx: &mut Cx<'_>, id: &NoteId, note: &Note, undoes: Option<ChangeId>) -> ChangeId {
     let change = writes(cx, "forgotten", id, None, undoes, false);
     let row = Forgotten { owner: Some(note.owner.clone()), text: Print::of(&folded(&note.text)), note: Some(id.clone()) };
-    cx.model.memory.forgotten.insert(change, row);
+    cx.model[Memory].forgotten.insert(change, row);
     cx.tell(News::Forgotten(change));
     change
 }
@@ -138,17 +138,17 @@ pub(super) fn forgets(cx: &mut Cx<'_>, id: &NoteId, note: &Note, undoes: Option<
 /// takes away what says it by then.
 pub fn brings_forgotten(cx: &mut Cx<'_>, text: &str, note: Option<NoteId>) {
     let row = Forgotten { owner: None, text: Print::of(&folded(text)), note };
-    if row.text.is_none() && row.note.is_none() || cx.model.memory.forgotten.iter().any(|(_, it)| *it == row) {
+    if row.text.is_none() && row.note.is_none() || cx.model[Memory].forgotten.iter().any(|(_, it)| *it == row) {
         return;
     }
     let is_it = |(id, it): &(&NoteId, &Note)| row.note.as_ref() == Some(id) || row.text.is_some() && Print::of(&folded(&it.text)) == row.text;
-    let said: Vec<_> = cx.model.memory.notes.iter().filter(is_it).map(|(id, it)| (id.clone(), it.clone())).collect();
+    let said: Vec<_> = cx.model[Memory].notes.iter().filter(is_it).map(|(id, it)| (id.clone(), it.clone())).collect();
     for (id, it) in &said {
         forgets(cx, id, it, None);
     }
     // (it has a number of its own, as if somebody had just done it)
     let number = cx.new_id();
-    cx.model.memory.forgotten.insert(number, row);
+    cx.model[Memory].forgotten.insert(number, row);
     cx.tell(News::Forgotten(number));
 }
 

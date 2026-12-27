@@ -17,7 +17,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Change, Front, Layout, Side, Sight, To, Viewer, agents, change,
+    Change, Front, Layout, Sessions, Side, Sight, To, Viewer, agents, change,
     membership::{no_such, not_now},
     no_session, project_of,
 };
@@ -32,7 +32,7 @@ pub fn panes(see: &See<'_>) -> Table<SessionId, SessionPanes> {
         let told = |side| Some(layout.tree(side)?.told(|pane| (layout.strip(pane).collect(), sight.shows(pane)), sight.last_used(&layout, side)?, sight.covers[side as usize]));
         Some((id, SessionPanes { main: told(Side::Main)?, files: told(Side::Files) }))
     };
-    Table(see.model.sessions.sessions.iter().filter_map(|(id, _)| of(*id)).collect())
+    Table(see.model[Sessions].sessions.iter().filter_map(|(id, _)| of(*id)).collect())
 }
 /// **A session as somebody is shown it:** without the tabs that aren't theirs to see, and without the panes and splits that only those need.
 /// Whatever they name there is looked for in this, so what they aren't shown is refused like what never was.
@@ -40,7 +40,7 @@ fn shown_to<'a>(see: &See<'a>, session: SessionId) -> Option<(Cow<'a, Layout>, S
     if !agents::may_see_session(see, session) {
         return None;
     }
-    let (sessions, mut tabs) = (&see.model.sessions, see.model.sessions.tabs_of(session));
+    let (sessions, mut tabs) = (&see.model[Sessions], see.model[Sessions].tabs_of(session));
     let mut sight = sessions.sight(session, Viewer::of(see)).ok()?;
     let all = sessions.layout(session).ok()?;
     tabs.known.retain(|tab, _| agents::may_see(see, *tab));
@@ -60,7 +60,7 @@ fn about(cx: &Cx<'_>, session: SessionId) -> Result<Target, Refusal> {
     if !agents::may_see_session(&cx.see(), session) {
         return Err(no_session(session));
     }
-    if cx.model.sessions.session(session)?.is_atlas() && !cx.caller.is_user() {
+    if cx.model[Sessions].session(session)?.is_atlas() && !cx.caller.is_user() {
         return Err(Refusal::new(ErrorCode::UserOnly, "Only the user arranges Atlas's tabs."));
     }
     let own = own_session(cx);
@@ -78,7 +78,7 @@ fn about_tab(cx: &Cx<'_>, tab: TabId) -> Result<Target, Refusal> {
 /// The one that the caller is in, also if this core can't read what their tab is.
 pub(super) fn own_session(cx: &Cx<'_>) -> Option<SessionId> {
     let (tab, session) = cx.at();
-    let with = |tab| cx.model.sessions.sessions.iter().find(|(_, session)| session.layout.member(tab).is_some());
+    let with = |tab| cx.model[Sessions].sessions.iter().find(|(_, session)| session.layout.member(tab).is_some());
     session.or_else(|| Some(*with(tab?)?.0))
 }
 /// The session of somebody who names none: the one they are in, or the one that they look at.
@@ -87,7 +87,7 @@ pub(super) fn meant(cx: &Cx<'_>, session: Option<SessionId>) -> Result<SessionId
 }
 /// The session in which they are shown such a thing.
 fn with(cx: &Cx<'_>, what: impl std::fmt::Display, has: impl Fn(&Layout) -> bool) -> Result<SessionId, Refusal> {
-    let mut all = cx.model.sessions.sessions.iter().map(|(id, _)| *id);
+    let mut all = cx.model[Sessions].sessions.iter().map(|(id, _)| *id);
     let found = all.find(|id| shown_to(&cx.see(), *id).is_some_and(|(layout, _)| has(&layout)));
     found.ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {what}.")))
 }
@@ -102,11 +102,11 @@ fn meant_pane(cx: &Cx<'_>, pane: Option<PaneId>) -> Result<(SessionId, PaneId), 
     }
 }
 fn layout<'a>(cx: &'a Cx<'_>, session: SessionId) -> Result<Cow<'a, Layout>, Refusal> {
-    cx.model.sessions.layout(session)
+    cx.model[Sessions].layout(session)
 }
 /// What the caller has in front of them there.
 fn sight(cx: &Cx<'_>, session: SessionId) -> Result<Sight, Refusal> {
-    cx.model.sessions.sight(session, Viewer::of(&cx.see()))
+    cx.model[Sessions].sight(session, Viewer::of(&cx.see()))
 }
 /// The session that this client shows. **A stand-in:** S4 keeps that for each of them.
 fn looks_at(_: &Cx<'_>) -> Option<SessionId> {
@@ -133,7 +133,7 @@ fn done(cx: &mut Cx<'_>, session: SessionId, what: Change) -> Outcome<Done> {
 
 // ---- tabs
 
-impl Handle for TabFocus {
+impl Handle<Sessions> for TabFocus {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about_tab(cx, self.tab)
     }
@@ -148,7 +148,7 @@ impl Handle for TabFocus {
         Ok(Done {}.into())
     }
 }
-impl Handle for TabKeep {
+impl Handle<Sessions> for TabKeep {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about_tab(cx, self.tab)
     }
@@ -157,7 +157,7 @@ impl Handle for TabKeep {
         done(cx, session, Change::Keep(self.tab))
     }
 }
-impl Handle for TabMove {
+impl Handle<Sessions> for TabMove {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about_tab(cx, self.tab)
     }
@@ -181,7 +181,7 @@ fn to_split(it: &PaneSplit, cx: &Cx<'_>) -> Result<(SessionId, PaneId), Refusal>
     let pane = it.pane.or_else(own_side).ok_or_else(|| no_such(tab))?;
     Ok((session, pane))
 }
-impl Handle for PaneSplit {
+impl Handle<Sessions> for PaneSplit {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let harmless = matches!(self.content, PaneContent::Move(_));
         Ok(Target { harmless, ..about(cx, to_split(self, cx)?.0)? })
@@ -206,7 +206,7 @@ impl Handle for PaneSplit {
         Ok(PaneReply { pane, tab: Some(tab) }.into())
     }
 }
-impl Handle for PaneClose {
+impl Handle<Sessions> for PaneClose {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, with_pane(cx, self.pane)?)
     }
@@ -215,7 +215,7 @@ impl Handle for PaneClose {
         done(cx, session, Change::Join(self.pane))
     }
 }
-impl Handle for PaneFocus {
+impl Handle<Sessions> for PaneFocus {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, meant_pane(cx, self.pane)?.0)
     }
@@ -238,7 +238,7 @@ impl Handle for PaneFocus {
 fn with_split(cx: &Cx<'_>, split: SplitId) -> Result<SessionId, Refusal> {
     with(cx, split, |layout| layout.side_with(split).is_some())
 }
-impl Handle for PaneResize {
+impl Handle<Sessions> for PaneResize {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, with_split(cx, self.split)?)
     }
@@ -250,7 +250,7 @@ impl Handle for PaneResize {
         done(cx, session, Change::Share { split: self.split, per_mille: self.per_mille })
     }
 }
-impl Handle for PaneEqualize {
+impl Handle<Sessions> for PaneEqualize {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, meant(cx, self.session)?)
     }
@@ -261,7 +261,7 @@ impl Handle for PaneEqualize {
         done(cx, session, Change::EvenOut(side))
     }
 }
-impl Handle for PaneZoom {
+impl Handle<Sessions> for PaneZoom {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, meant_pane(cx, self.pane)?.0)
     }

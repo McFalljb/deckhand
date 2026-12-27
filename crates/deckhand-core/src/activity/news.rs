@@ -110,11 +110,11 @@ pub fn tell(cx: &mut Cx<'_>, agent: AgentId, what: NewsItem, voice: Voice) {
 /// over, or has given what it was started for, or this core can't keep anything for it, so nobody would ever hear it. `held_up` says whether
 /// it waits.
 pub fn says(cx: &mut Cx<'_>, agent: AgentId, word: NewsItem, voice: Voice) -> Result<(), Refusal> {
-    if cx.model.activity.queues.get(&agent).is_none() && agents::is_there(cx.model, agent) {
+    if cx.model[Activity].queues.get(&agent).is_none() && agents::is_there(cx.model, agent) {
         return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what that agent was told, and this one can't read it. So it can't tell it anything."));
     }
     let is_over = |doing: &agents::Doing| matches!(doing.is, ActivityState::Exited(_)) || doing.activity.answers() && doing.activity.has_result() && !doing.activity.in_turn();
-    if cx.model.activity.doing.get(&agent).is_none_or(is_over) {
+    if cx.model[Activity].doing.get(&agent).is_none_or(is_over) {
         return Err(Refusal::new(ErrorCode::Gone, "It has ended, so this came too late. With agent.resume it goes on, and can be told."));
     }
     tell(cx, agent, word, voice);
@@ -122,7 +122,7 @@ pub fn says(cx: &mut Cx<'_>, agent: AgentId, word: NewsItem, voice: Voice) -> Re
 }
 /// What the first such piece waits for, for whoever sent it. `None`: it was given to its agent, or is in a moment.
 pub fn held_up(model: &Model, agent: AgentId, which: impl Fn(&NewsItem) -> bool) -> Option<&'static str> {
-    let its = &model.activity;
+    let its = &model[Activity];
     let piece = its.news_of(agent).find(|piece| piece.is == Is::Waits && which(&piece.news.news))?;
     let (doing, queue) = (its.doing.get(&agent)?, its.queues.get(&agent)?);
     let goes = match way(its, agent, queue) {
@@ -153,7 +153,7 @@ pub fn seen(cx: &mut Cx<'_>, agent: AgentId, link: LinkId, it: NewsSeen) {
 /// **For whoever speaks with a harness themselves,** when they hear `News::Untold`: what its agent is to be told now. Once it was, they
 /// say so with `was_shown`, also if it was only some of it. If it couldn't be, `wasnt_shown`: then all of it comes again.
 pub fn takes(cx: &mut Cx<'_>, agent: AgentId) -> Vec<News> {
-    let in_turn = cx.model.activity.in_turn(agent);
+    let in_turn = cx.model[Activity].in_turn(agent);
     changes(cx, agent, |queue, its| queue.notice(its, in_turn, By::Above, room())).flatten().unwrap_or_default()
 }
 pub fn was_shown(cx: &mut Cx<'_>, agent: AgentId, upto: Count) -> Result<(), NeverGiven> {
@@ -167,7 +167,7 @@ pub fn wasnt_shown(cx: &mut Cx<'_>, agent: AgentId) {
 
 /// It is there from now on, and nothing was ever told it.
 pub(super) fn comes(cx: &mut Cx<'_>, agent: AgentId) {
-    cx.model.activity.queues.insert(agent, Queue::default());
+    cx.model[Activity].queues.insert(agent, Queue::default());
 }
 /// A turn of it began or ended.
 pub(super) fn stirs(cx: &mut Cx<'_>, agent: AgentId) {
@@ -200,7 +200,7 @@ pub(super) fn program_ended(cx: &mut Cx<'_>, agent: AgentId) {
 /// Its record goes, and with it what this core can't read of what it was to be told.
 pub(super) fn forgotten(cx: &mut Cx<'_>, agent: AgentId) {
     dropped(cx, agent);
-    let its = &mut cx.model.activity;
+    let its = &mut cx.model[Activity];
     its.queues.remove(&agent);
     its.told.remove(&agent);
     its.told.let_go_of(|of| of == Some(&agent));
@@ -213,7 +213,7 @@ pub(super) fn broke(cx: &mut Cx<'_>, agent: AgentId, by: By) {
     changes(cx, agent, |queue, _| queue.broke(&by, again_at));
 }
 pub(super) fn went(cx: &mut Cx<'_>, link: LinkId) {
-    let all: Vec<_> = cx.model.activity.queues.iter().map(|(agent, _)| *agent).collect();
+    let all: Vec<_> = cx.model[Activity].queues.iter().map(|(agent, _)| *agent).collect();
     all.into_iter().for_each(|agent| broke(cx, agent, By::Link(link)));
 }
 pub(super) fn is_shown(cx: &mut Cx<'_>, agent: AgentId, by: By, upto: Count) -> Result<(), NeverGiven> {
@@ -278,7 +278,7 @@ impl Its<'_> {
 }
 /// **The only place where a queue changes,** and its rows with it. `None`: there is no such agent.
 pub(super) fn changes<T>(cx: &mut Cx<'_>, agent: AgentId, change: impl FnOnce(&mut Queue<By>, &mut Its<'_>) -> T) -> Option<T> {
-    let all = &mut cx.model.activity;
+    let all = &mut cx.model[Activity];
     let mut queue = all.queues.get(&agent)?.clone();
     let mut its = Its { agent, news: &mut all.news, gave: &mut all.gave, went: BTreeSet::new() };
     let came = change(&mut queue, &mut its);
@@ -363,7 +363,7 @@ pub(super) fn next(its: &Activity, now: Now) -> Option<Moment> {
     its.queues.iter().filter_map(|(agent, queue)| way(its, *agent, queue)).map(|(_, from)| from.max(now.mono)).min()
 }
 pub(super) fn due(cx: &mut Cx<'_>, now: Now) {
-    let all: Vec<_> = cx.model.activity.queues.iter().map(|(agent, _)| *agent).collect();
+    let all: Vec<_> = cx.model[Activity].queues.iter().map(|(agent, _)| *agent).collect();
     for agent in all {
         goes(cx, agent, now);
     }
@@ -371,14 +371,14 @@ pub(super) fn due(cx: &mut Cx<'_>, now: Now) {
 /// All that may go to this agent now: also what a batch had no room for, if that goes right after it.
 fn goes(cx: &mut Cx<'_>, agent: AgentId, now: Now) {
     let goes = |its: &Activity| way(its, agent, its.queues.get(&agent)?).filter(|(_, from)| *from <= now.mono);
-    while let Some((way, _)) = goes(&cx.model.activity) {
+    while let Some((way, _)) = goes(&cx.model[Activity]) {
         match way {
             Way::Notice(link) => {
                 let news = changes(cx, agent, |queue, its| queue.notice(its, false, By::Link(link), room())).flatten().expect("it may go");
                 cx.send(link, CoreMessage::News(NewsMessage { news }));
             }
             Way::IntoTurn(link) => {
-                let words: BTreeSet<_> = cx.model.activity.news_of(agent).filter(|piece| is_word(&cx.model.activity, agent, &piece.news.news)).map(|piece| piece.news.seq).collect();
+                let words: BTreeSet<_> = cx.model[Activity].news_of(agent).filter(|piece| is_word(&cx.model[Activity], agent, &piece.news.news)).map(|piece| piece.news.seq).collect();
                 let news = changes(cx, agent, |queue, its| queue.into_turn(its, By::Link(link), room(), |news| words.contains(&news.seq))).flatten().expect("it may go");
                 cx.send(link, CoreMessage::News(NewsMessage { news }));
             }
@@ -392,7 +392,7 @@ fn goes(cx: &mut Cx<'_>, agent: AgentId, now: Now) {
 /// What a report takes along whose hook can show its agent a text. A `wait` that is open has nobody listening once a turn begins or is
 /// over (`is_edge`). In the middle of one it is a tool beside another, and takes the news itself.
 pub(super) fn for_hook(cx: &mut Cx<'_>, agent: AgentId, is_edge: bool) -> Vec<News> {
-    if !is_edge && cx.model.activity.waits.get(&Reader::Agent(agent)).is_some() {
+    if !is_edge && cx.model[Activity].waits.get(&Reader::Agent(agent)).is_some() {
         return vec![];
     }
     let Some(closing) = with_the_answer(cx, agent, |queue, its, by| queue.for_hook(its, by, room())) else { return vec![] };
@@ -402,14 +402,14 @@ pub(super) fn for_hook(cx: &mut Cx<'_>, agent: AgentId, is_edge: bool) -> Vec<Ne
 
 /// (Of one whose numbers this core can't read it says nothing, and tells it nothing: it would use one twice.)
 pub(super) fn start(cx: &mut Cx<'_>) {
-    let its = &cx.model.activity;
+    let its = &cx.model[Activity];
     let unread: BTreeSet<_> = its.told.unread().collect();
     let all: Vec<_> = its.doing.iter().map(|(agent, _)| *agent).filter(|agent| !unread.contains(agent)).collect();
     for agent in all {
-        let Numbers { last, before, missed } = cx.model.activity.told.get(&agent).cloned().unwrap_or_default();
+        let Numbers { last, before, missed } = cx.model[Activity].told.get(&agent).cloned().unwrap_or_default();
         comes(cx, agent);
         changes(cx, agent, |queue, its| *queue = Queue::again(last, before, &missed, its));
-        let its = &mut cx.model.activity;
+        let its = &mut cx.model[Activity];
         let mut misses: BTreeSet<_> = its.news.unread().filter(|(of, _)| *of == agent).map(|(_, seq)| seq).collect();
         while misses.len() > WAITING_MAX {
             misses.pop_first();
@@ -421,7 +421,7 @@ pub(super) fn start(cx: &mut Cx<'_>) {
     }
 }
 pub(super) fn check(model: &Model) {
-    let its = &model.activity;
+    let its = &model[Activity];
     for (agent, queue) in its.queues.iter() {
         assert_eq!(queue.check(its.news_of(*agent)), Ok(()), "{agent}");
         assert_eq!(queue.waits(), its.waits.get(&Reader::Agent(*agent)).map(|open| open.request), "{agent} waits, or doesn't");

@@ -236,7 +236,7 @@ jobs:
       - name: Bun
         run: npm install -g --no-audit --no-fund "bun@$BUN_VERSION"
       - name: Format, Clippy, tests, the CLI's own build, and what the programs load
-        run: scripts/check-rust.sh fmt clippy test cli links
+        run: scripts/check-rust.sh fmt clippy test shipped cli links
       # Installed by itself, and then started by the runner's own systemd: the program that was built above
       - name: The core as a systemd user unit
         if: runner.os == 'Linux'

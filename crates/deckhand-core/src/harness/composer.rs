@@ -165,12 +165,12 @@ pub(super) fn types_for(model: &Model, agent: AgentId) -> Option<&'static Types>
     adapter::of(&its.harness).ok()?.facts().types
 }
 fn is_unread(model: &Model, agent: AgentId) -> bool {
-    let its = &model.harness;
+    let its = &model[Harnesses];
     matches!(its.lines.find(&agent), Some(Err(_))) || matches!(its.started.find(&agent), Some(Err(_))) || its.held.unread().any(|it| it.0 == agent)
 }
 /// What stands in the line of this program. Without a word on it nobody knows.
 pub(super) fn draft_of(model: &Model, agent: AgentId, child: ChildKey) -> Draft {
-    model.harness.lines.get(&agent).filter(|line| line.child == child).map_or(Draft::Begun, |line| line.draft)
+    model[Harnesses].lines.get(&agent).filter(|line| line.child == child).map_or(Draft::Begun, |line| line.draft)
 }
 /// **Whether something may be typed for this agent now, by all that is known.** It is asked in the unit in which each thing is typed, and
 /// nothing else decides that. `draft`: it matters what the user has begun to type.
@@ -207,11 +207,11 @@ fn ready(model: &Model, agent: AgentId, draft: bool) -> Result<(), HeldWhy> {
 }
 /// Nothing stands in its line, or was just sent off, and no text waits: so nothing of that goes with its program.
 pub fn line_is_free(model: &Model, agent: AgentId) -> bool {
-    model.harness.lines.get(&agent).is_none_or(|line| line.draft == Draft::None) && first(&model.harness, agent).is_none() && !is_unread(model, agent)
+    model[Harnesses].lines.get(&agent).is_none_or(|line| line.draft == Draft::None) && first(&model[Harnesses], agent).is_none() && !is_unread(model, agent)
 }
 /// Whether one could go now, by all that is known: also that none waits before it. A text that is given then can still have to wait.
 pub fn may(model: &Model, agent: AgentId) -> Result<(), HeldWhy> {
-    match first(&model.harness, agent).filter(|_| !is_unread(model, agent)).map(|(_, held)| held.is) {
+    match first(&model[Harnesses], agent).filter(|_| !is_unread(model, agent)).map(|(_, held)| held.is) {
         None => ready(model, agent, true),
         Some(Stage::Waits) => ready(model, agent, true).and(Err(HeldWhy::Sending)),
         Some(Stage::Pastes { .. } | Stage::Enters { .. } | Stage::Sent { .. }) => Err(HeldWhy::Sending),
@@ -273,13 +273,13 @@ pub fn give(cx: &mut Cx<'_>, agent: AgentId, it: Give) -> Result<HeldId, Refusal
     if it.within == Some(Duration::ZERO) {
         may(cx.model, agent).map_err(not_now)?;
     }
-    if held(&cx.model.harness, agent).count() >= HELD_TEXTS_MAX {
+    if held(&cx.model[Harnesses], agent).count() >= HELD_TEXTS_MAX {
         return Err(Refusal::new(ErrorCode::QueueFull, format!("{HELD_TEXTS_MAX} texts wait for this agent already.")));
     }
     let at = cx.now().wall;
     let until = it.within.map(|within| Wall::at(at.ms().saturating_add_unsigned(within.as_millis().max(1) as u64)));
     let id = HeldId(agent, changes(cx, agent));
-    cx.model.harness.held.insert(id, Held { what, from: cx.caller.clone(), at, until, is: Stage::Waits });
+    cx.model[Harnesses].held.insert(id, Held { what, from: cx.caller.clone(), at, until, is: Stage::Waits });
     if it.within == Some(Duration::ZERO)
         && let Err(why) = begins(cx, id, true)
     {
@@ -295,7 +295,7 @@ pub fn until_taken(held: HeldId, at_most: Duration) -> On<()> {
 }
 /// Whoever gave it doesn't want it any more. `false`: it is too late, for it was typed already, or it is gone.
 pub fn take_back(cx: &mut Cx<'_>, held: HeldId) -> bool {
-    let waits = cx.model.harness.held.get(&held).is_some_and(|it| it.is == Stage::Waits);
+    let waits = cx.model[Harnesses].held.get(&held).is_some_and(|it| it.is == Stage::Waits);
     if waits {
         is_let_go(cx, held);
     }
@@ -305,7 +305,7 @@ pub fn take_back(cx: &mut Cx<'_>, held: HeldId) -> bool {
 /// already is pasted again, behind whatever stands in the line.
 pub fn send_first(cx: &mut Cx<'_>, agent: AgentId, revision: Count) -> Result<(), Refusal> {
     is_current(cx.model, agent, revision)?;
-    let (id, held) = first(&cx.model.harness, agent).ok_or_else(|| Refusal::new(ErrorCode::NotNow, "No text waits for this agent."))?;
+    let (id, held) = first(&cx.model[Harnesses], agent).ok_or_else(|| Refusal::new(ErrorCode::NotNow, "No text waits for this agent."))?;
     if !matches!(held.is, Stage::Waits | Stage::MaybeThere { .. }) {
         return Err(not_now(HeldWhy::Sending));
     }
@@ -320,7 +320,7 @@ pub fn drop_all(cx: &mut Cx<'_>, agent: AgentId, revision: Count) -> Result<(), 
     Ok(())
 }
 fn is_current(model: &Model, agent: AgentId, revision: Count) -> Result<(), Refusal> {
-    let is = model.harness.lines.get(&agent).map_or(Count::default(), |line| line.revision);
+    let is = model[Harnesses].lines.get(&agent).map_or(Count::default(), |line| line.revision);
     if is == revision { Ok(()) } else { Err(Refusal::new(ErrorCode::Stale, "These aren't the texts that wait there now.")) }
 }
 fn not_now(why: HeldWhy) -> Refusal {
@@ -350,9 +350,9 @@ pub fn in_tab(see: &See<'_>, mut tab: AgentTab) -> AgentTab {
         HeldText { text: Text::new(text).expect("it was one"), at: held.at, from: held.from.clone(), maybe_there: matches!(held.is, Stage::MaybeThere { .. }) }
     };
     if see.who.is_user()
-        && let Some(line) = see.model.harness.lines.get(&tab.agent)
+        && let Some(line) = see.model[Harnesses].lines.get(&tab.agent)
     {
-        let all: Vec<_> = held(&see.model.harness, tab.agent).map(shows).collect();
+        let all: Vec<_> = held(&see.model[Harnesses], tab.agent).map(shows).collect();
         (tab.held, tab.held_revision) = if all.is_empty() { (None, None) } else { (Some(all), Some(line.revision)) };
     }
     tab
@@ -373,18 +373,18 @@ fn changes(cx: &mut Cx<'_>, agent: AgentId) -> Count {
 /// It is started with this program, whose line is empty.
 pub(super) fn is_new(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, harness: &HarnessId) {
     are_lost(cx, agent);
-    cx.model.harness.enters.remove(&agent);
-    let (revision, epoch) = cx.model.harness.lines.get(&agent).map_or((Count::default(), StoreEpoch(0)), |line| (line.revision, line.epoch));
-    cx.model.harness.lines.insert(agent, Line { revision, child, harness: harness.clone(), epoch, draft: Draft::None });
+    cx.model[Harnesses].enters.remove(&agent);
+    let (revision, epoch) = cx.model[Harnesses].lines.get(&agent).map_or((Count::default(), StoreEpoch(0)), |line| (line.revision, line.epoch));
+    cx.model[Harnesses].lines.insert(agent, Line { revision, child, harness: harness.clone(), epoch, draft: Draft::None });
     changes(cx, agent);
 }
 /// `activity` hears whether something is still to come for this agent. (Not what only the user can send on.)
 fn comes(cx: &mut Cx<'_>, agent: AgentId) {
-    let comes = first(&cx.model.harness, agent).is_some_and(|(_, held)| !matches!(held.is, Stage::MaybeThere { .. }));
+    let comes = first(&cx.model[Harnesses], agent).is_some_and(|(_, held)| !matches!(held.is, Stage::MaybeThere { .. }));
     activity::more_comes(cx, agent, "texts", comes);
 }
 fn line<'a>(cx: &'a mut Cx<'_>, agent: AgentId) -> &'a mut Line {
-    cx.model.harness.lines.change(&agent).expect("whoever has a text has a line")
+    cx.model[Harnesses].lines.change(&agent).expect("whoever has a text has a line")
 }
 /// **The one way in for a text:** all is asked, and it is typed. An error: nothing was, and it stands where it stood.
 fn begins(cx: &mut Cx<'_>, id: HeldId, draft: bool) -> Result<(), Refusal> {
@@ -393,7 +393,7 @@ fn begins(cx: &mut Cx<'_>, id: HeldId, draft: bool) -> Result<(), Refusal> {
     let its = started(cx.model, agent).expect("it is ready");
     let (child, facts) = (its.child, adapter::of(&its.harness)?.facts());
     let types = facts.types.expect("it is ready");
-    let held = cx.model.harness.held.get(&id).expect("it waits");
+    let held = cx.model[Harnesses].held.get(&id).expect("it waits");
     // (a rule can be newer than a text)
     fits(types, facts.name, &held.what)?;
     if held.until.is_some_and(|until| until <= now) {
@@ -409,13 +409,13 @@ fn begins(cx: &mut Cx<'_>, id: HeldId, draft: bool) -> Result<(), Refusal> {
     Ok(())
 }
 fn is_at(cx: &mut Cx<'_>, id: HeldId, is: Stage) {
-    cx.model.harness.held.change(&id).expect("just seen").is = is;
+    cx.model[Harnesses].held.change(&id).expect("just seen").is = is;
 }
 /// Types it. What the holder had before that. `None`: nothing was typed, for the holder has no room.
 fn sends(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, text: &str) -> Option<u64> {
     let stands = terminal::stands(cx.model, child)?;
     terminal::types(cx, child, text).then(|| {
-        cx.model.harness.hands.insert(agent, None);
+        cx.model[Harnesses].hands.insert(agent, None);
         stands.accepted
     })
 }
@@ -432,12 +432,12 @@ fn enters(cx: &mut Cx<'_>, id: HeldId) {
 }
 fn waits_for(cx: &mut Cx<'_>, agent: AgentId, time: Duration) {
     let at = cx.now().mono.after(time);
-    cx.model.harness.hands.insert(agent, Some(at));
+    cx.model[Harnesses].hands.insert(agent, Some(at));
 }
 /// It was typed, and nobody can say what becomes of it.
 fn is_uncertain(cx: &mut Cx<'_>, id: HeldId, clock: Option<u64>) {
     is_at(cx, id, Stage::MaybeThere { clock });
-    cx.model.harness.hands.remove(&id.0);
+    cx.model[Harnesses].hands.remove(&id.0);
     changes(cx, id.0);
     is_said(cx, id, How::Unsure);
     comes(cx, id.0);
@@ -448,12 +448,12 @@ fn is_over(cx: &mut Cx<'_>, held: HeldId, how: How) {
     is_said(cx, held, how);
 }
 fn goes(cx: &mut Cx<'_>, id: HeldId) {
-    if first(&cx.model.harness, id.0).is_some_and(|(first, _)| first == id) {
-        cx.model.harness.hands.remove(&id.0);
+    if first(&cx.model[Harnesses], id.0).is_some_and(|(first, _)| first == id) {
+        cx.model[Harnesses].hands.remove(&id.0);
     }
-    cx.model.harness.held.remove(&id);
+    cx.model[Harnesses].held.remove(&id);
     // (one that can't be read is left as it is)
-    if cx.model.harness.lines.get(&id.0).is_some() {
+    if cx.model[Harnesses].lines.get(&id.0).is_some() {
         changes(cx, id.0);
     }
     comes(cx, id.0);
@@ -469,7 +469,7 @@ fn is_said(cx: &mut Cx<'_>, held: HeldId, how: How) {
 }
 /// It isn't wanted any more, or can't go any more. What was typed of it stays in the line.
 fn is_let_go(cx: &mut Cx<'_>, id: HeldId) {
-    match cx.model.harness.held.get(&id).expect("just seen").is {
+    match cx.model[Harnesses].held.get(&id).expect("just seen").is {
         Stage::Waits => is_over(cx, id, How::Dropped),
         // (that was said)
         Stage::MaybeThere { .. } => goes(cx, id),
@@ -478,14 +478,14 @@ fn is_let_go(cx: &mut Cx<'_>, id: HeldId) {
 }
 /// How many of them were never typed, and how many may have been.
 fn all_go(cx: &mut Cx<'_>, agent: AgentId) -> (usize, usize) {
-    let all: Vec<_> = held(&cx.model.harness, agent).map(|(id, held)| (id, held.is == Stage::Waits)).collect();
+    let all: Vec<_> = held(&cx.model[Harnesses], agent).map(|(id, held)| (id, held.is == Stage::Waits)).collect();
     all.iter().for_each(|(id, _)| is_let_go(cx, *id));
     let never = all.iter().filter(|(_, waits)| *waits).count();
     (never, all.len() - never)
 }
 /// The program that these are for is gone, or the conversation in it, or the agent. Whoever gave them hears it, and so does the user.
 fn are_lost(cx: &mut Cx<'_>, agent: AgentId) {
-    let harness = cx.model.harness.lines.get(&agent).map(|line| line.harness.clone());
+    let harness = cx.model[Harnesses].lines.get(&agent).map(|line| line.harness.clone());
     let (never, maybe) = all_go(cx, agent);
     if never + maybe == 0 {
         return;
@@ -503,27 +503,30 @@ fn are_lost(cx: &mut Cx<'_>, agent: AgentId) {
 
 pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
     let now = cx.now().mono;
-    match news {
-        model::News::Terminals(terminal::News::Typed { child, sent_off, .. }) => user_types(cx, *child, *sent_off),
-        model::News::Terminals(terminal::News::Accepted(child)) => settles(cx, *child),
-        model::News::Terminals(terminal::News::Attached { .. }) => _ = cx.model.harness.quiet.insert((), now.after(AGAIN)),
-        model::News::Terminals(terminal::News::HolderGone) => cx.model.harness.hands.remove_each(|_, _| true).clear(),
-        model::News::Activity(activity::News::Saw { agent, seen }) => saw(cx, *agent, seen),
+    match news.of() {
+        Some(terminal::News::Typed { child, sent_off, .. }) => user_types(cx, *child, *sent_off),
+        Some(terminal::News::Accepted(child)) => settles(cx, *child),
+        Some(terminal::News::Attached { .. }) => _ = cx.model[Harnesses].quiet.insert((), now.after(AGAIN)),
+        Some(terminal::News::HolderGone) => cx.model[Harnesses].hands.remove_each(|_, _| true).clear(),
+        _ => {}
+    }
+    match news.of() {
+        Some(activity::News::Saw { agent, seen }) => saw(cx, *agent, seen),
         // (what was given before the program has named its first conversation is for that one)
-        model::News::Activity(activity::News::Apart(agent)) if started(cx.model, *agent).is_some_and(|its| its.reported) => are_lost(cx, *agent),
-        model::News::Activity(activity::News::Gone(agent)) => {
+        Some(activity::News::Apart(agent)) if started(cx.model, *agent).is_some_and(|its| its.reported) => are_lost(cx, *agent),
+        Some(activity::News::Gone(agent)) => {
             are_lost(cx, *agent);
-            cx.model.harness.lines.remove(agent);
-            cx.model.harness.enters.remove(agent);
-        }
-        model::News::Launches(launch::News::Over { child, .. } | launch::News::Failed { child, .. } | launch::News::Gone(child)) => {
-            whose(cx.model, *child).into_iter().for_each(|agent| are_lost(cx, agent));
+            cx.model[Harnesses].lines.remove(agent);
+            cx.model[Harnesses].enters.remove(agent);
         }
         _ => {}
     }
+    if let Some(launch::News::Over { child, .. } | launch::News::Failed { child, .. } | launch::News::Gone(child)) = news.of() {
+        whose(cx.model, *child).into_iter().for_each(|agent| are_lost(cx, agent));
+    }
 }
 fn whose(model: &Model, child: ChildKey) -> Option<AgentId> {
-    model.harness.lines.iter().find(|(_, line)| line.child == child).map(|(agent, _)| *agent)
+    model[Harnesses].lines.iter().find(|(_, line)| line.child == child).map(|(agent, _)| *agent)
 }
 /// Whether an Enter answers a question there now, and sends nothing off.
 fn asks_there(model: &Model, agent: AgentId, child: ChildKey) -> bool {
@@ -535,13 +538,13 @@ fn user_types(cx: &mut Cx<'_>, child: ChildKey, sent_off: Option<u64>) {
     let now = cx.now().mono;
     // (what it asks can stand in what isn't read here yet)
     match sent_off.filter(|_| terminal::stands(cx.model, child).is_some_and(|it| !it.is_behind) && !asks_there(cx.model, agent, child)) {
-        Some(end) => _ = cx.model.harness.enters.insert(agent, (end, now)),
-        None => _ = cx.model.harness.enters.remove(&agent),
+        Some(end) => _ = cx.model[Harnesses].enters.insert(agent, (end, now)),
+        None => _ = cx.model[Harnesses].enters.remove(&agent),
     }
     if !matches!(draft_of(cx.model, agent, child), Draft::Begun | Draft::Chooses) {
         line(cx, agent).draft = Draft::Begun;
     }
-    if let Some((id, Stage::Pastes { .. })) = first(&cx.model.harness, agent).map(|(id, held)| (id, held.is)) {
+    if let Some((id, Stage::Pastes { .. })) = first(&cx.model[Harnesses], agent).map(|(id, held)| (id, held.is)) {
         is_uncertain(cx, id, None);
     }
 }
@@ -550,12 +553,12 @@ fn settles(cx: &mut Cx<'_>, child: ChildKey) {
     let Some(agent) = whose(cx.model, child).filter(|agent| !is_unread(cx.model, *agent)) else { return };
     let Some(stands) = terminal::stands(cx.model, child) else { return };
     // (a question that is open now can have opened while Enter was on its way, and that answered it)
-    let (hand, asks) = (cx.model.harness.hands.get(&agent).copied(), asks_there(cx.model, agent, child));
-    let its = first(&cx.model.harness, agent).filter(|_| !stands.sends).map(|(id, held)| (id, held.is, matches!(held.what, What::Command(_))));
+    let (hand, asks) = (cx.model[Harnesses].hands.get(&agent).copied(), asks_there(cx.model, agent, child));
+    let its = first(&cx.model[Harnesses], agent).filter(|_| !stands.sends).map(|(id, held)| (id, held.is, matches!(held.what, What::Command(_))));
     match its {
         Some((id, Stage::Pastes { from, again }, _)) if stands.accepted <= from => {
             line(cx, agent).draft = if line(cx, agent).draft == (Draft::Ours { over: true }) { Draft::Begun } else { Draft::None };
-            cx.model.harness.hands.remove(&agent);
+            cx.model[Harnesses].hands.remove(&agent);
             is_at(cx, id, Stage::Waits);
             if again {
                 is_uncertain(cx, id, None);
@@ -583,8 +586,8 @@ fn settles(cx: &mut Cx<'_>, child: ChildKey) {
         Some((_, Stage::Sent { .. }, _)) if hand.is_none() => waits_for(cx, agent, TURN_WAIT),
         _ => {}
     }
-    if let Some((_, at)) = cx.model.harness.enters.get(&agent).copied().filter(|(end, _)| *end <= stands.accepted) {
-        cx.model.harness.enters.remove(&agent);
+    if let Some((_, at)) = cx.model[Harnesses].enters.get(&agent).copied().filter(|(end, _)| *end <= stands.accepted) {
+        cx.model[Harnesses].enters.remove(&agent);
         if !asks {
             line(cx, agent).draft = Draft::SentOff { since: at.0 };
         }
@@ -592,7 +595,7 @@ fn settles(cx: &mut Cx<'_>, child: ChildKey) {
 }
 /// Its hooks say something: whether a turn began with what was typed, and whether its line is empty again.
 fn saw(cx: &mut Cx<'_>, agent: AgentId, seen: &Seen) {
-    let Some(draft) = cx.model.harness.lines.get(&agent).filter(|_| !is_unread(cx.model, agent)).map(|line| line.draft) else { return };
+    let Some(draft) = cx.model[Harnesses].lines.get(&agent).filter(|_| !is_unread(cx.model, agent)).map(|line| line.draft) else { return };
     let is_after = |clock: u64| seen.began.is_none_or(|began| began.get() >= clock);
     let begins = seen.facts.iter().any(|fact| matches!(fact, Fact::TurnBegan(_)));
     let ends = seen.facts.iter().any(|fact| matches!(fact, Fact::TurnEnded(it) if it.how.is_some()));
@@ -602,7 +605,7 @@ fn saw(cx: &mut Cx<'_>, agent: AgentId, seen: &Seen) {
     {
         line(cx, agent).draft = Draft::None;
     }
-    let Some((id, held)) = first(&cx.model.harness, agent) else { return };
+    let Some((id, held)) = first(&cx.model[Harnesses], agent) else { return };
     let (What::Prompt(text) | What::Command(text)) = &held.what;
     let ours = TurnBeganFact::of(text.as_str());
     let has_words = ours.prompt.is_some() && seen.facts.contains(&activity::as_it_is_kept(Fact::TurnBegan(ours)));
@@ -624,14 +627,14 @@ fn next_for(model: &Model, agent: AgentId, now: Now) -> Option<(Moment, HeldId, 
         return None;
     }
     let from_now = |at: Wall| now.mono.after(Duration::from_millis(at.ms().saturating_sub(now.wall.ms()).max(0).unsigned_abs()));
-    let late = held(&model.harness, agent).filter(|(_, held)| held.is == Stage::Waits).filter_map(|(id, held)| Some((from_now(held.until?), id, true)));
+    let late = held(&model[Harnesses], agent).filter(|(_, held)| held.is == Stage::Waits).filter_map(|(id, held)| Some((from_now(held.until?), id, true)));
     let on_its_way = || {
-        let (id, held) = first(&model.harness, agent)?;
-        let (hand, quiet) = (model.harness.hands.get(&agent).copied().flatten(), model.harness.quiet.get(&()).copied());
+        let (id, held) = first(&model[Harnesses], agent)?;
+        let (hand, quiet) = (model[Harnesses].hands.get(&agent).copied().flatten(), model[Harnesses].quiet.get(&()).copied());
         match held.is {
             Stage::Waits => ready(model, agent, true).is_ok().then(|| (hand.or(quiet).unwrap_or(now.mono), id, false)),
             // (its terminal can have answered something meanwhile, and the holder's word on that comes)
-            Stage::Pastes { .. } if terminal::stands(model, model.harness.lines.get(&agent)?.child).is_none_or(|it| !it.is_read || it.is_behind) => None,
+            Stage::Pastes { .. } if terminal::stands(model, model[Harnesses].lines.get(&agent)?.child).is_none_or(|it| !it.is_read || it.is_behind) => None,
             Stage::Pastes { .. } | Stage::Sent { .. } => Some((hand?, id, false)),
             Stage::Enters { .. } | Stage::MaybeThere { .. } => None,
         }
@@ -639,16 +642,16 @@ fn next_for(model: &Model, agent: AgentId, now: Now) -> Option<(Moment, HeldId, 
     late.chain(on_its_way()).min_by_key(|it| it.0)
 }
 pub(super) fn next(model: &Model, now: Now) -> Option<Moment> {
-    model.harness.lines.iter().filter_map(|(agent, _)| Some(next_for(model, *agent, now)?.0)).min()
+    model[Harnesses].lines.iter().filter_map(|(agent, _)| Some(next_for(model, *agent, now)?.0)).min()
 }
 pub(super) fn due(cx: &mut Cx<'_>) {
     let now = cx.now();
-    let all: Vec<_> = cx.model.harness.lines.iter().map(|(agent, _)| *agent).collect();
+    let all: Vec<_> = cx.model[Harnesses].lines.iter().map(|(agent, _)| *agent).collect();
     for agent in all {
         // (several can be late)
         for _ in 0..=HELD_TEXTS_MAX {
             let Some((_, id, is_late)) = next_for(cx.model, agent, now).filter(|(at, ..)| *at <= now.mono) else { break };
-            match cx.model.harness.held.get(&id).expect("just seen").is {
+            match cx.model[Harnesses].held.get(&id).expect("just seen").is {
                 _ if is_late => is_let_go(cx, id),
                 Stage::Waits => match begins(cx, id, true) {
                     Err(why) if why.code() == ErrorCode::NotNow => waits_for(cx, agent, AGAIN),
@@ -667,12 +670,12 @@ pub(super) fn due(cx: &mut Cx<'_>) {
 /// typed there. (Only here: a store begins a new epoch also while a core runs, and lacks nothing then.)
 pub(super) fn start(cx: &mut Cx<'_>) {
     let epoch = cx.model.engine.epoch();
-    let all: Vec<_> = cx.model.harness.lines.iter().map(|(agent, line)| (*agent, line.clone())).collect();
+    let all: Vec<_> = cx.model[Harnesses].lines.iter().map(|(agent, line)| (*agent, line.clone())).collect();
     for (agent, before) in all {
         if before.epoch != epoch {
             changes(cx, agent);
             line(cx, agent).draft = if before.draft == Draft::Chooses { Draft::Chooses } else { Draft::Begun };
-            let all: Vec<_> = held(&cx.model.harness, agent).filter(|(_, held)| !matches!(held.is, Stage::MaybeThere { .. })).map(|(id, _)| id).collect();
+            let all: Vec<_> = held(&cx.model[Harnesses], agent).filter(|(_, held)| !matches!(held.is, Stage::MaybeThere { .. })).map(|(id, _)| id).collect();
             all.into_iter().for_each(|id| is_uncertain(cx, id, None));
         }
         if launch::may_run(cx.model, before.child) == MayRun::No {
@@ -682,7 +685,7 @@ pub(super) fn start(cx: &mut Cx<'_>) {
     }
 }
 pub(super) fn check(model: &Model) {
-    let its = &model.harness;
+    let its = &model[Harnesses];
     for (id, it) in its.held.iter().filter(|(id, _)| !is_unread(model, id.0)) {
         let line = its.lines.get(&id.0).expect("whoever has a text has a line");
         assert!(id.1 <= line.revision, "a text is named by a revision that was");

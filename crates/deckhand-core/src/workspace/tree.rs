@@ -33,7 +33,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Bounds, For, Reached, bounds, checkouts,
+    Bounds, For, Reached, Workspace, bounds, checkouts,
     find::{self, Hunt, What},
     listing::{Entry, FOLDER_ROWS_MAX, Listing, Lists, some},
     reach,
@@ -162,7 +162,7 @@ struct Row<'a> {
 }
 impl<'a> Walk<'a> {
     fn of(model: &'a Model, who: &Caller, root: &Place) -> Self {
-        let (it, viewer) = (&model.workspace, viewer(who));
+        let (it, viewer) = (&model[Workspace], viewer(who));
         let open = it.opened.get(&(viewer.clone(), root.clone())).map_or(&[][..], |it| &it.folders);
         let hides_ignored = it.hides_ignored.get(&viewer).is_some();
         let open = open.iter().map(String::as_str).collect();
@@ -172,7 +172,7 @@ impl<'a> Walk<'a> {
     }
     /// Which of the folders this one is.
     fn walks(&mut self, at: Place, way: &str, depth: u32) -> usize {
-        let listing = self.model.workspace.listings.get(&at).map(|it| &**it);
+        let listing = self.model[Workspace].listings.get(&at).map(|it| &**it);
         let real = listing.and_then(|it| it.real.as_ref()).unwrap_or(&at);
         let (this, leads_away) = (self.folders.len(), !tells(self.here, &at, real, SignIn::No));
         // (what stands for a root is longer than some paths to it)
@@ -223,7 +223,7 @@ pub fn settle(cx: &mut Cx<'_>) {
     // (a script can look at the window's tree, and keeps nothing of it alive)
     let here = viewers(cx.model, |_, who| who.is_user());
     let roots: BTreeMap<_, _> = here.into_iter().map(|viewer| (viewer.clone(), root(cx.model, &caller(&viewer)).map(|(_, root)| root.clone()))).collect();
-    let it = &mut cx.model.workspace;
+    let it = &mut cx.model[Workspace];
     it.looks.remove_each(|viewer, _| !roots.contains_key(viewer));
     it.looks.change_each(|viewer, looks| looks.at(roots[viewer].as_ref()));
     it.listings.remove_each(|folder, _| !shown.contains(folder));
@@ -235,7 +235,7 @@ pub fn settle(cx: &mut Cx<'_>) {
     }
     begin(cx);
     let of = |viewer: Viewer| {
-        let looks = cx.model.workspace.looks.get(&viewer)?;
+        let looks = cx.model[Workspace].looks.get(&viewer)?;
         let root = looks.of.as_ref()?;
         let wanted = [(What::Names, &looks.filter), (What::Texts, &looks.search)].into_iter().filter(|(_, text)| !text.is_empty());
         Some(wanted.map(|(what, text)| ((viewer.clone(), what), (root.clone(), text.clone()))).collect::<Vec<_>>())
@@ -246,7 +246,7 @@ pub fn settle(cx: &mut Cx<'_>) {
 /// Looks again at those of the folders that are shown, also where somebody looks for the first time just now.
 pub fn again(cx: &mut Cx<'_>, which: impl Fn(&Place) -> bool) {
     let now = cx.unit();
-    let it = &mut cx.model.workspace;
+    let it = &mut cx.model[Workspace];
     let which: BTreeSet<_> = it.listings.iter().map(|(at, _)| at).chain(it.sent.iter().map(|(at, _)| at)).filter(|at| which(at)).cloned().collect();
     for folder in which {
         let sent = it.sent.get(&folder).copied().unwrap_or_default();
@@ -257,14 +257,14 @@ pub fn again(cx: &mut Cx<'_>, which: impl Fn(&Place) -> bool) {
 /// (without room it is wanted still)
 pub fn begin(cx: &mut Cx<'_>) {
     find::begin(cx);
-    let folders: Vec<_> = cx.model.workspace.sent.iter().filter(|(_, sent)| sent.waits()).map(|(folder, _)| folder.clone()).collect();
+    let folders: Vec<_> = cx.model[Workspace].sent.iter().filter(|(_, sent)| sent.waits()).map(|(folder, _)| folder.clone()).collect();
     if folders.is_empty() {
         return;
     }
     let (began, git) = (cx.unit(), launch::git(cx).ok());
     if cx.begin(on::work(Lists { folders: folders.clone(), git, bounds: None }), Listed { folders: folders.clone(), began }).is_ok() {
         for folder in folders {
-            cx.model.workspace.sent.insert(folder, Sent::at(began));
+            cx.model[Workspace].sent.insert(folder, Sent::at(began));
         }
     }
 }
@@ -281,7 +281,7 @@ impl Step for Listed {
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
         let came = came.unwrap_or_else(|why| self.folders.iter().map(|folder| (folder.clone(), Err(why.clone()))).collect());
-        let it = &mut cx.model.workspace;
+        let it = &mut cx.model[Workspace];
         let mut others = vec![];
         for (folder, saw) in came {
             // (nobody has it open any more, or somebody has again since, and another look is on its way)
@@ -309,7 +309,7 @@ impl Step for Listed {
 }
 impl Unasked for Listed {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        self.folders.iter().any(|folder| cx.model.workspace.sent.get(folder).is_some_and(|sent| sent.began == Some(self.began)))
+        self.folders.iter().any(|folder| cx.model[Workspace].sent.get(folder).is_some_and(|sent| sent.began == Some(self.began)))
     }
 }
 
@@ -318,7 +318,7 @@ impl Unasked for Listed {
 pub fn view(see: &See<'_>) -> Option<FileTreeView> {
     let (base, root) = root(see.model, see.who)?;
     reach(see.model, see.who, root, For::List).ok()?;
-    let (it, viewer) = (&see.model.workspace, viewer(see.who));
+    let (it, viewer) = (&see.model[Workspace], viewer(see.who));
     let looks = it.looks.get(&viewer).cloned().unwrap_or_default();
     let walk = Walk::of(see.model, see.who, root);
     let found = it.hunts.get(&(viewer.clone(), What::Names)).filter(|_| !looks.filter.is_empty() && !walk.folders[0].leads_away);
@@ -388,7 +388,7 @@ fn named(cx: &Cx<'_>, path: &FileArg) -> Result<(Reached, Place, Place), Refusal
 fn about(cx: &Cx<'_>, path: &FileArg) -> Result<Target, Refusal> {
     named(cx, path).map(|(it, ..)| Target::new(it.at, Is::Thing { started: false, taken_over: false }))
 }
-impl Handle for FileTreeExpand {
+impl Handle<Workspace> for FileTreeExpand {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, &self.path)
     }
@@ -407,7 +407,7 @@ impl Handle for FileTreeExpand {
             let opens = Opens { bounds: bounds(cx.model, cx.caller, &place, For::List)?, root, place };
             return cx.wait(on::work(opens.clone()), opens);
         }
-        let listing = place.folder().and_then(|folder| cx.model.workspace.listings.get(&folder));
+        let listing = place.folder().and_then(|folder| cx.model[Workspace].listings.get(&folder));
         if self.expanded && listing.and_then(|it| it.entry(place.name())).is_some_and(|it| it.kind != EntryKind::Folder) {
             return Err(no_folder(&place));
         }
@@ -445,7 +445,7 @@ impl Step for Opens {
 /// In the caller's tree with this root, or closes it.
 fn opens(cx: &mut Cx<'_>, root: &Place, place: &Place, is_open: bool) -> Outcome<Done> {
     let (whose, way) = (viewer(cx.caller), root.way_to(place).expect("it is in there"));
-    let opened = &mut cx.model.workspace.opened;
+    let opened = &mut cx.model[Workspace].opened;
     let last = opened.iter().map(|(_, it)| it.at.get()).max().unwrap_or_default();
     let key = (whose.clone(), root.clone());
     let mut folders = opened.get(&key).map_or(vec![], |it| it.folders.clone());
@@ -468,20 +468,20 @@ fn opens(cx: &mut Cx<'_>, root: &Place, place: &Place, is_open: bool) -> Outcome
     again(cx, |it| is_open && it == place);
     Ok(Done {}.into())
 }
-impl Handle for FileTreeCollapseAll {
+impl Handle<Workspace> for FileTreeCollapseAll {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, &self.root)
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let (.., root) = named(cx, &self.root)?;
-        cx.model.workspace.opened.remove(&(viewer(cx.caller), root));
+        cx.model[Workspace].opened.remove(&(viewer(cx.caller), root));
         settle(cx);
         Ok(Done {}.into())
     }
 }
-impl Handle for FileTreeHideIgnored {
+impl Handle<Workspace> for FileTreeHideIgnored {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let (whose, hides) = (whose(cx)?, &mut cx.model.workspace.hides_ignored);
+        let (whose, hides) = (whose(cx)?, &mut cx.model[Workspace].hides_ignored);
         if self.hide {
             hides.insert(whose, ());
         } else {
@@ -491,7 +491,7 @@ impl Handle for FileTreeHideIgnored {
         Ok(Done {}.into())
     }
 }
-impl Handle for FileTreePage {
+impl Handle<Workspace> for FileTreePage {
     /// (past the last one is the last one)
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         if self.page as usize > ROWS_MAX / PAGE {
@@ -500,7 +500,7 @@ impl Handle for FileTreePage {
         looks(cx, |it| it.page = self.page)
     }
 }
-impl Handle for FileTreeFilter {
+impl Handle<Workspace> for FileTreeFilter {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let root = root(cx.model, cx.caller).ok_or_else(no_project)?.1;
         reach(cx.model, cx.caller, root, For::List).map(|it| Target::new(it.at, Is::Thing { started: false, taken_over: false }))
@@ -520,7 +520,7 @@ pub fn searches(cx: &mut Cx<'_>, text: &str) -> Outcome<Done> {
 fn looks(cx: &mut Cx<'_>, change: impl FnOnce(&mut Looks)) -> Outcome<Done> {
     let whose = whose(cx)?;
     let root = root(cx.model, cx.caller).map(|(_, root)| root.clone());
-    let all = &mut cx.model.workspace.looks;
+    let all = &mut cx.model[Workspace].looks;
     let mut it = all.get(&whose).cloned().unwrap_or_default();
     it.at(root.as_ref());
     change(&mut it);
@@ -531,7 +531,7 @@ fn looks(cx: &mut Cx<'_>, change: impl FnOnce(&mut Looks)) -> Outcome<Done> {
 
 /// Every folder that is shown was looked at, or somebody is sent there. (A root that a test has put there by itself doesn't count.)
 pub fn check(model: &Model) {
-    let it = &model.workspace;
+    let it = &model[Workspace];
     for who in showing(model).iter().map(caller) {
         let Some((_, root)) = root(model, &who) else { continue };
         let is_known = |folder: &Place| it.listings.get(folder).is_some() || it.sent.get(folder).is_some();

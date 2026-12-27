@@ -45,6 +45,8 @@ use crate::{
         tokens::{self, Gets, Token},
     },
     policy::{Origin, StartedBy},
+    probe::Probe,
+    workspace::Workspace,
     workspace::proofs::{adds, files, looks, projects, repository},
 };
 
@@ -777,7 +779,7 @@ fn shown(desk: &mut Desk, window: &mut Someone) -> Shown {
     (settings.collect(), rows.collect())
 }
 fn told(desk: &Desk) -> Vec<String> {
-    desk.model().probe.live("memory").map_or(vec![], |all| all.lines().map(String::from).collect())
+    desk.model()[Probe].live("memory").map_or(vec![], |all| all.lines().map(String::from).collect())
 }
 
 /// Both ways, once however it is said, only between two projects that are here, and it stays with their folders: when one of them gets
@@ -811,7 +813,7 @@ fn a_link_is_between_two_projects_that_are_here() {
         assert_eq!(links(&mut desk, &mut window, one, other, true), Done);
         assert_eq!((shown(&mut desk, &mut window), told(&desk)), (link(SHOP), vec!["Links".into()]));
     }
-    desk.does(|cx| cx.model.workspace.forbid(&place("/w/mono/shop")));
+    desk.does(|cx| cx.model[Workspace].forbid(&place("/w/mono/shop")));
     assert_eq!(shown(&mut desk, &mut window), Default::default());
     let shop = adds(&mut desk, &mut window, "/w/mono/shop").unwrap().local.get();
     assert!(shop != SHOP);
@@ -844,7 +846,7 @@ fn a_folder_that_goes_to_where_its_linked_one_was_is_that_one() {
     desk.does(|cx| workspace::works_in(cx, "ses_1".parse().unwrap(), Some(opened)));
     looks_again(&mut desk);
     assert_eq!(workspace::folder_of(desk.model(), project(shop)), Ok(&place("/w/mono/site")));
-    assert!(desk.model().memory.links.is_empty());
+    assert!(desk.model()[Memory].links.is_empty());
 }
 /// Whoever takes a link away takes that one away, also if a disk is, or hears that there is none.
 #[test]
@@ -867,7 +869,7 @@ fn a_link_is_taken_away_by_what_was_known_of_its_folders() {
         looks_again(&mut desk);
         let stays = answer != Done;
         assert_eq!(links(&mut desk, &mut window, SITE_FIX, OTHER, false), answer, "{what}");
-        assert_eq!(desk.model().memory.linked_to(&place("/w/mono/site")).contains(&place("/srv/other")), stays, "{what}");
+        assert_eq!(desk.model()[Memory].linked_to(&place("/w/mono/site")).contains(&place("/srv/other")), stays, "{what}");
         assert_eq!(links(&mut desk, &mut window, SITE_FIX, OTHER, false), Refused(ErrorCode::NotFound), "{what}, a second time");
     }
 }
@@ -883,7 +885,7 @@ fn agreeing_to_a_link_does_not_link_a_replacement_folder() {
     let (mut desk, mut window) = a_desk();
     let mut atlas = an_atlas(&mut desk);
     let link = |linked| Command::from(MemoryLinkProjects { project: project(SITE_FIX), other: project(OTHER), linked });
-    let others = |desk: &Desk| desk.model().memory.linked_to(&place("/srv/other"));
+    let others = |desk: &Desk| desk.model()[Memory].linked_to(&place("/srv/other"));
     let (site, linked) = (place("/w/mono/site"), "Let /srv/other and /w/mono/site find each other's chats and notes.");
     for (command, words, is_linked) in [
         (MemorySetRetention { days: 30 }.into(), "Let old chats be searched for 30 days.", false),
@@ -918,7 +920,7 @@ fn agreeing_to_a_link_does_not_link_a_replacement_folder() {
 fn nobody_else_sets_any_of_it() {
     let (mut desk, mut window) = a_desk();
     let (mut atlas, mut browser, mut agent) = (an_atlas(&mut desk), desk.browser(), desk.agent(1, Level::Free));
-    let set = |desk: &Desk| (desk.model().memory.is_on(), desk.model().memory.days(), desk.model().memory.links.len());
+    let set = |desk: &Desk| (desk.model()[Memory].is_on(), desk.model()[Memory].days(), desk.model()[Memory].links.len());
     let before = set(&desk);
     let commands = || -> [deckhand_protocol::command::Command; 4] {
         let link = MemoryLinkProjects { project: project(SITE), other: project(OTHER), linked: true };
@@ -1012,7 +1014,7 @@ fn what_cant_be_read_is_off() {
             desk.there.0.borrow_mut().store.insert((table.into(), key.to_string()), row.to_string());
         }
         desk.restart(Ends::Killed);
-        let memory = &desk.model().memory;
+        let memory = &desk.model()[Memory];
         assert_eq!((memory.is_on(), memory.days()), (false, 365));
         assert_eq!(memory.linked_to(&place("/w/mono/site")), [place("/srv/other")].into(), "the other link is there");
     }
@@ -1025,7 +1027,7 @@ fn what_cant_be_read_is_off() {
     assert_eq!(links(&mut desk, &mut window, SITE, SHOP, false), Done);
     desk.restart(Ends::Killed);
     let has = |key: &Value| desk.there.0.borrow().store.contains_key(&("memory_links".into(), key.to_string()));
-    assert!(desk.model().memory.is_on() && !desk.model().memory.set.has_unread() && !has(&linked[0].0) && has(&turned_round));
+    assert!(desk.model()[Memory].is_on() && !desk.model()[Memory].set.has_unread() && !has(&linked[0].0) && has(&turned_round));
 }
 
 // ---- while a search is at work
@@ -1129,7 +1131,7 @@ fn a_linked_folder_that_goes_into_a_worktree_is_linked_by_its_main_one() {
     looks_again(&mut desk);
 
     assert_eq!(workspace::main_of(desk.model(), project(OTHER)), Some(&place("/w/mono/moved")));
-    assert_eq!(desk.model().memory.linked_to(&place("/w/mono/site")), ["/w/mono/shop", "/w/mono/moved"].map(place).into());
+    assert_eq!(desk.model()[Memory].linked_to(&place("/w/mono/site")), ["/w/mono/shop", "/w/mono/moved"].map(place).into());
     assert_eq!(links(&mut desk, &mut window, SITE, OTHER, false), Done);
 }
 
@@ -1141,7 +1143,7 @@ fn a_worktree_in_the_place_of_a_linked_folder_takes_no_link_along() {
     assert_eq!(links(&mut desk, &mut window, SITE, OTHER, true), Done);
     let disk = files(&desk);
     let is = |desk: &Desk| (workspace::folder_of(desk.model(), project(OTHER)).cloned(), workspace::main_of(desk.model(), project(OTHER)).cloned());
-    let linked = |desk: &Desk| desk.model().memory.linked_to(&place("/w/mono/site"));
+    let linked = |desk: &Desk| desk.model()[Memory].linked_to(&place("/w/mono/site"));
 
     disk.delete("/srv/other");
     repository(&disk, "/w/mono", &["/srv/other"]);

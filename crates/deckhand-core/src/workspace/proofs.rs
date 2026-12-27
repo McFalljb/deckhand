@@ -37,8 +37,9 @@ use deckhand_protocol::{
     view::{ProjectRow, ViewName},
 };
 
-use super::{GitSays, Held, OpenIn, Seen, Used, folders, tidy};
+use super::{GitSays, Held, OpenIn, Seen, Used, Workspace, folders, tidy};
 use crate::{
+    docs::Docs,
     engine::{
         Cx,
         testing::{Desk, Ends, HOME, Heard, Someone, disk::Disk, finished, for_agent, is_on, may, on_disk},
@@ -319,7 +320,7 @@ fn however_many_are_found_at_once_each_is_a_project() {
         desk.does(|cx| seen(cx, (0..100).map(|k| seen_at(&format!("/gone/{n}/{k}"), 1)).collect(), true).unwrap());
         looks(&mut desk);
     }
-    assert!(desk.model().workspace.looked.len() <= 256 + 100, "{}", desk.model().workspace.looked.len());
+    assert!(desk.model()[Workspace].looked.len() <= 256 + 100, "{}", desk.model()[Workspace].looked.len());
 }
 /// What the harness wrote down can be a link, or the same folder written twice.
 #[test]
@@ -709,16 +710,16 @@ fn a_recent_folder_is_forgotten_and_its_unsaved_text_is_named_first() {
     looks(&mut desk);
     let mut window = desk.window();
     let (doc, tab) = (DocId::here(7), TabId::here(1));
-    desk.does(|cx| cx.model.docs.put(doc, place("/w/alone/a.md"), "mine", 3, on_disk(None), tab));
+    desk.does(|cx| cx.model[Docs].put(doc, place("/w/alone/a.md"), "mine", 3, on_disk(None), tab));
     desk.hears(&mut window);
     desk.asks(&mut window, WorkspaceForget { path: arg("/w/alone") });
     let [Heard::Asks(ask, says, Some(token))] = &desk.heard(&mut window)[..] else { panic!("it asks") };
     assert!(says.contains("a.md has changes that aren't saved"), "{says}");
     let (ask, token): (_, AcceptToken) = (*ask, token.clone());
-    assert!(desk.model().workspace.recent.get(&place("/w/alone")).is_some());
+    assert!(desk.model()[Workspace].recent.get(&place("/w/alone")).is_some());
     desk.asks(&mut window, ConfirmAccept { ask, token });
     desk.hears(&mut window);
-    assert!(desk.model().workspace.recent.get(&place("/w/alone")).is_none() && desk.model().docs.lost_with(tab) == [doc], "the text is still open");
+    assert!(desk.model()[Workspace].recent.get(&place("/w/alone")).is_none() && desk.model()[Docs].lost_with(tab) == [doc], "the text is still open");
     // Without any it goes at once, and one that isn't there is forgotten already.
     for _ in 0..2 {
         assert!(does(&mut desk, &mut window, WorkspaceForget { path: arg("/w/alone") }).is_ok());
@@ -803,7 +804,7 @@ fn a_list_is_read_again_only_when_somebody_asks_and_something_changed() {
     // Something in it changed. Nobody looks until somebody asks, and what was known is shown meanwhile.
     desk.does(|cx| super::changed(cx, &place("/w/fix/a.txt")));
     assert!(!desk.is_at_work("Looks {"));
-    let known = |desk: &Desk| desk.model().workspace.repositories.iter().map(|(_, it)| it.checkouts.len()).collect::<Vec<_>>();
+    let known = |desk: &Desk| desk.model()[Workspace].repositories.iter().map(|(_, it)| it.checkouts.len()).collect::<Vec<_>>();
     assert_eq!(known(&desk), [2]);
     let mut browser = desk.browser();
     looks(&mut desk);
@@ -875,7 +876,7 @@ fn a_tree_shows_only_another_checkout_of_its_own_repository() {
     }
     let home = format!("{HOME}/code");
     assert_eq!(shows(&mut desk, &mut window, &home, Some(HOME)), Err(ErrorCode::NotFound));
-    assert!(desk.model().workspace.trees.is_empty());
+    assert!(desk.model()[Workspace].trees.is_empty());
 
     assert_eq!(shows(&mut desk, &mut window, "/w/site", Some("/w/fix")), Ok(()));
     let phone = desk.browser();
@@ -898,7 +899,7 @@ fn a_tree_shows_only_another_checkout_of_its_own_repository() {
     for back in [Some("/w/site"), None] {
         assert_eq!(shows(&mut desk, &mut window, "/w/site", Some("/w/fix")), Ok(()));
         assert_eq!(shows(&mut desk, &mut window, "/w/site", back), Ok(()));
-        assert!(desk.model().workspace.trees.is_empty());
+        assert!(desk.model()[Workspace].trees.is_empty());
     }
 }
 #[test]
@@ -913,7 +914,7 @@ pub(crate) fn of_too_many_trees_the_first_shows_its_own_folder_again() {
         adds(&mut desk, &mut window, &site).unwrap();
         assert_eq!(shows(&mut desk, &mut window, &site, Some(&fix)), Ok(()));
     }
-    assert_eq!(desk.model().workspace.trees.len(), TREE_ROOTS_MAX);
+    assert_eq!(desk.model()[Workspace].trees.len(), TREE_ROOTS_MAX);
     let root = |n: usize| super::tree_root(desk.model(), &Caller::UserHere {}, &place(&site(n).0)).clone();
     assert_eq!([root(0), root(1)], [place(&site(0).0), place(&site(1).1)]);
 }

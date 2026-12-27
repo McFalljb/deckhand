@@ -20,6 +20,7 @@ use crate::engine::{
     Event,
     io::{Where, files::Kind},
 };
+use crate::workspace::Workspace;
 
 const SITE: &str = "/w/site";
 const FOLDERS: [&str; 4] = ["a", "a/b", "c", "c/d"];
@@ -235,7 +236,7 @@ impl World {
             assert!(who || !seen.expanded.iter().any(|path| self.is_away(&seen.root, path)), "nobody else is told of what is behind a link");
             self.clients[usize::from(who)] = Some(client);
         }
-        assert!(super::super::tree::next(&self.desk.model().workspace).is_none(), "nothing waits that nobody brings");
+        assert!(super::super::tree::next(&self.desk.model()[Workspace]).is_none(), "nothing waits that nobody brings");
     }
     fn is_away(&self, root: &FileArg, path: &FileArg) -> bool {
         let at = path.as_str().replacen(root.as_str(), SITE, 1);

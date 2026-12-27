@@ -35,6 +35,7 @@ use crate::{
     },
     model::{Model, rows::Unread},
     terminal::Fate,
+    terminal::Terminals,
 };
 
 /// The holder hangs a terminal up, and kills what is there 5 s later.
@@ -87,7 +88,7 @@ pub(super) fn add(cx: &mut Cx<'_>, child: ChildKey, start: &Start, released: boo
 }
 /// `so_long`: somebody else has this time to end it, if it is known which process it is.
 pub(super) fn ends(cx: &mut Cx<'_>, child: ChildKey, start: &Start, so_long: Duration) {
-    if start.is_from_before(cx.model) || cx.model.launch.endings.get(&child) == Some(&Ending::AtIt) {
+    if start.is_from_before(cx.model) || cx.model[Launches].endings.get(&child) == Some(&Ending::AtIt) {
         return;
     }
     let which = match start.how {
@@ -108,7 +109,7 @@ pub(super) fn left(cx: &mut Cx<'_>, child: ChildKey, program: ProcessId) {
 /// **Nobody else writes into `to_end`.** What a newer core has written there of this child stays.
 fn writes(cx: &mut Cx<'_>, child: ChildKey, row: ToEnd, ending: Ending) {
     if !matches!(written(cx.model, child).1, Some(Err(Unread))) {
-        cx.model.launch.to_end.insert(child, row);
+        cx.model[Launches].to_end.insert(child, row);
         stands(cx, child, ending);
     }
 }
@@ -123,7 +124,7 @@ pub(super) fn nobodys(cx: &mut Cx<'_>, child: ChildKey, holder: Instance) {
     }
 }
 fn stands(cx: &mut Cx<'_>, child: ChildKey, how: Ending) {
-    cx.model.launch.endings.insert(child, how);
+    cx.model[Launches].endings.insert(child, how);
 }
 fn waits(cx: &mut Cx<'_>, child: ChildKey, so_long: Duration) {
     let until = in_a_while(cx, so_long);
@@ -131,8 +132,8 @@ fn waits(cx: &mut Cx<'_>, child: ChildKey, so_long: Duration) {
 }
 /// Nobody has to end it any more.
 pub(super) fn forget(cx: &mut Cx<'_>, child: ChildKey) {
-    cx.model.launch.to_end.remove(&child);
-    cx.model.launch.endings.remove(&child);
+    cx.model[Launches].to_end.remove(&child);
+    cx.model[Launches].endings.remove(&child);
 }
 /// (Its own record can still say that it runs. Then its holder says how it ended, and only then there is none.)
 pub(super) fn gone(cx: &mut Cx<'_>, child: ChildKey) {
@@ -144,7 +145,7 @@ fn not_said(launches: &Launches) -> Vec<(ChildKey, Option<Instance>)> {
 
 /// Its holder says how it stands with this child.
 pub(super) fn said(cx: &mut Cx<'_>, child: ChildKey, fate: Fate) {
-    let Some(ToEnd { which: Which::NotSaid { .. }, speaker }) = cx.model.launch.to_end.get(&child).cloned() else { return };
+    let Some(ToEnd { which: Which::NotSaid { .. }, speaker }) = cx.model[Launches].to_end.get(&child).cloned() else { return };
     match fate {
         Fate::Starting => {}
         Fate::Failed { .. } => gone(cx, child),
@@ -159,7 +160,7 @@ pub(super) fn said(cx: &mut Cx<'_>, child: ChildKey, fate: Fate) {
 }
 /// It has no such child. So it never had it, or has read that it is to let go of it.
 pub(super) fn has_none(cx: &mut Cx<'_>, child: ChildKey) {
-    match cx.model.launch.endings.get(&child) {
+    match cx.model[Launches].endings.get(&child) {
         Some(Ending::NotSaid) => waits(cx, child, HOLDER_NEEDS),
         Some(Ending::Asked) => gone(cx, child),
         _ => {}
@@ -167,11 +168,11 @@ pub(super) fn has_none(cx: &mut Cx<'_>, child: ChildKey) {
 }
 /// All that this holder has.
 pub(super) fn listed(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<ChildKey, Fate>) {
-    for (child, its) in not_said(&cx.model.launch) {
+    for (child, its) in not_said(&cx.model[Launches]) {
         match children.get(&child) {
             None if its != Some(holder) => stands(cx, child, Ending::NobodyKnows),
             Some(fate) => {
-                let speaker = cx.model.launch.to_end.get(&child).and_then(|it| it.speaker);
+                let speaker = cx.model[Launches].to_end.get(&child).and_then(|it| it.speaker);
                 let boot = cx.model.engine.boot().into();
                 writes(cx, child, ToEnd { which: Which::NotSaid { holder: Some(holder), boot }, speaker }, Ending::NotSaid);
                 said(cx, child, *fate);
@@ -184,21 +185,21 @@ pub(super) fn listed(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<Chil
 /// The holder was just told to let go of this child. If that is all that will ever be heard of it, it is told once more, and says
 /// that it has no such child: then it has read the first.
 pub(super) fn is_asked(cx: &mut Cx<'_>, child: ChildKey) {
-    if cx.model.launch.endings.get(&child) == Some(&Ending::NotSaid) && written(cx.model, child).0.is_none() {
+    if cx.model[Launches].endings.get(&child) == Some(&Ending::NotSaid) && written(cx.model, child).0.is_none() {
         cx.release_child(Sole(()), child);
     }
 }
 /// (It can die while it ends them, and only its next list says that it didn't.)
 pub(super) fn holder_gone(cx: &mut Cx<'_>) {
-    for (child, _) in not_said(&cx.model.launch) {
-        if matches!(cx.model.launch.endings.get(&child), Some(Ending::Waits(_) | Ending::Asked)) {
+    for (child, _) in not_said(&cx.model[Launches]) {
+        if matches!(cx.model[Launches].endings.get(&child), Some(Ending::Waits(_) | Ending::Asked)) {
             stands(cx, child, Ending::NotSaid);
         }
     }
 }
 /// (The holder may be at any of them, and nobody knows since when.)
 pub(super) fn start(cx: &mut Cx<'_>) {
-    let all: Vec<_> = cx.model.launch.to_end.iter().map(|(child, it)| (*child, it.clone())).collect();
+    let all: Vec<_> = cx.model[Launches].to_end.iter().map(|(child, it)| (*child, it.clone())).collect();
     for (child, ToEnd { which, speaker }) in all {
         let now = cx.model.engine.boot().to_string();
         match which {
@@ -221,9 +222,9 @@ pub(super) fn next(launches: &Launches) -> Option<Moment> {
 }
 pub(super) fn due(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
-    let due: Vec<_> = waiting(&cx.model.launch).filter(|(_, until)| *until <= now).map(|(child, _)| child).collect();
+    let due: Vec<_> = waiting(&cx.model[Launches]).filter(|(_, until)| *until <= now).map(|(child, _)| child).collect();
     for child in due {
-        let Which::Is { program, .. } = cx.model.launch.to_end.get(&child).expect("see `check`").which else {
+        let Which::Is { program, .. } = cx.model[Launches].to_end.get(&child).expect("see `check`").which else {
             cx.release_child(Sole(()), child);
             stands(cx, child, Ending::Asked);
             continue;
@@ -235,9 +236,9 @@ pub(super) fn due(cx: &mut Cx<'_>) {
     }
 }
 pub(super) fn check(model: &Model) {
-    let Launches { to_end, endings, .. } = &model.launch;
+    let Launches { to_end, endings, .. } = &model[Launches];
     assert!(to_end.iter().map(|it| it.0).eq(endings.iter().map(|it| it.0)), "something is to be ended, and nobody knows how it stands with that");
-    let linked = model.terminal.holder();
+    let linked = model[Terminals].holder();
     for ((child, ToEnd { which, .. }), (_, ending)) in to_end.iter().zip(endings.iter()) {
         let is_so = match (which, ending) {
             (Which::Is { boot, .. }, ending) => boot.as_deref() == Some(model.engine.boot()) && matches!(ending, Ending::Waits(_) | Ending::AtIt | Ending::NotSaid),
@@ -271,7 +272,7 @@ impl Step for Ended {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
         match (came, written(cx.model, self.0).0) {
             // (its holder can have said meanwhile that it has ended)
-            _ if cx.model.launch.to_end.get(&self.0).is_none() => {}
+            _ if cx.model[Launches].to_end.get(&self.0).is_none() => {}
             (Ok(()), None | Some(Ok(Start { how: How::Over(_), .. }))) => gone(cx, self.0),
             (Ok(()), Some(_)) => stands(cx, self.0, Ending::NotSaid),
             (Err(_), _) => waits(cx, self.0, AGAIN),

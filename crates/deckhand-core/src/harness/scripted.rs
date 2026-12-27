@@ -14,6 +14,7 @@ use crate::{
         on,
     },
     model::place::Place,
+    probe::Probe,
 };
 use deckhand_protocol::{activity::Reporter, agent::Confinement, error::Refusal, id::ConversationId, text::Wall, version::Release};
 
@@ -112,7 +113,7 @@ impl Harness for Scripted {
             Do::Rename(name) => format!("{agent} is called {name}"),
             Do::Model(model) => format!("{agent} has {model}"),
         };
-        cx.model.probe.set("told", &what);
+        cx.model[Probe].set("told", &what);
         if let Some(what) = typed {
             return Ok(until_taken(give(cx, agent, Give { what, within: None })?, Duration::from_secs(3600)));
         }

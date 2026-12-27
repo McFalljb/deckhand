@@ -1,88 +1,48 @@
 //! What all domains share: who may use whom, which view is whose, and which command is whose. A lane finds its names here
 //! already, each leading into its own folder.
 
-use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
-    command::{Command, CommandName},
-    id::ClientId,
+    command::Command,
     view::{ViewName, Views},
 };
 
 use crate::{
     activity, comments, docs,
-    engine::{Cx, Now, command::AnyCommand},
-    harness,
-    model::{
-        Domain,
-        rows::{State, Table},
+    engine::{
+        above::Above,
+        command::{AnyCommand, by},
     },
-    sessions,
+    harness, launch, machines,
+    model::{Domains, Part},
+    policy, sessions, settings, tabhost, terminal, toolset,
     views::See,
-    workspace,
+    web, workspace,
 };
 
 macro_rules! domains {
     ($( $(#[$m:meta])* $name:ident: $state:ident [$($uses:ident)*]; )*) => {
-        /// Every domain's state. Its tables are the domain's own: others use what its `mod.rs` offers.
-        #[derive(Default)]
-        pub struct Model { pub(crate) engine: crate::engine::Own, $( $(#[$m])* pub(crate) $name: crate::$name::$state ),* }
-
-        /// What a domain tells those that use it.
-        #[derive(Debug)]
-        pub enum News {
-            /// Everybody hears of these.
-            Links(crate::engine::links::News),
-            $( $(#[$m])* $state(crate::$name::News) ),*
-        }
-        $( $(#[$m])* impl From<crate::$name::News> for News {
-            fn from(news: crate::$name::News) -> Self { Self::$state(news) }
-        } )*
-
-        impl From<crate::engine::links::News> for News {
-            fn from(news: crate::engine::links::News) -> Self { Self::Links(news) }
-        }
-
         /// Where each stands. Who names one that doesn't stand above it doesn't compile, so there are no circles.
         const _: () = {
             #[allow(dead_code)]
             enum At { $( $(#[$m])* $state ),* }
             $( $(#[$m])* { $( assert!((At::$uses as usize) < At::$state as usize, concat!(stringify!($name), " uses one that stands below it")); )* } )*
         };
-
-        impl Model {
-            pub(crate) fn tables(&self) -> Vec<&dyn Table> {
-                let mut all = self.engine.tables();
-                $( $(#[$m])* all.extend(self.$name.tables()); )*
-                all
-            }
-            pub(crate) fn tables_mut(&mut self) -> Vec<&mut dyn Table> {
-                let mut all = self.engine.tables_mut();
-                $( $(#[$m])* all.extend(self.$name.tables_mut()); )*
-                all
-            }
-            pub(crate) fn next(&self, now: Now) -> Option<Moment> {
-                DUES.iter().filter_map(|(next, _)| next(self, now)).min()
-            }
-            pub(crate) fn keeps_awake(&self, now: Now) -> bool {
-                $( $(#[$m])* if <crate::$name::$state as Domain>::keeps_awake(self, now) { return true; } )*
-                <crate::engine::Own as Domain>::keeps_awake(self, now)
-            }
-            pub(crate) fn keeps_for(&self, client: ClientId) -> bool {
-                $( $(#[$m])* if self.$name.keeps_for(client) { return true; } )*
-                false
-            }
-            pub(crate) fn check(&self) {
-                $( $(#[$m])* <crate::$name::$state as Domain>::check(self); )*
-            }
+        /// Each by its name, as `commands!` has it.
+        #[allow(non_camel_case_types, unused_imports, reason = "names of domains, and some have no commands")]
+        mod of {
+            pub use crate::engine::Own as engine;
+            $( $(#[$m])* pub use crate::$name::$state as $name; )*
         }
-        pub(crate) const STARTS: &[fn(&mut Cx<'_>)] = &[$( $(#[$m])* <crate::$name::$state as Domain>::start ),*];
-        type Next = fn(&Model, Now) -> Option<Moment>;
-        pub(crate) const DUES: &[(Next, fn(&mut Cx<'_>))] = &[
-            (<crate::engine::Own as Domain>::next, <crate::engine::Own as Domain>::due),
-            $( $(#[$m])* (<crate::$name::$state as Domain>::next, <crate::$name::$state as Domain>::due) ),*
-        ];
-        pub(crate) fn hear(cx: &mut Cx<'_>, news: &News) {
-            $( $(#[$m])* if matches!(news, News::Links(_) $(| News::$uses(_))*) { <crate::$name::$state as Domain>::hear(cx, news) } )*
+        /// All of them, in this order.
+        const PARTS: &[Part] = &[$( $(#[$m])* Part::of::<crate::$name::$state>() ),*];
+        /// Everybody who has a state is in the core, or `cx.model[...]` panics with the name of the one that isn't.
+        #[test]
+        fn each_domain_has_its_place() {
+            let mut model = crate::model::Model::new(&ALL);
+            $( $(#[$m])* {
+                let _: &crate::$name::$state = &model[crate::$name::$state];
+                let _: &mut crate::$name::$state = &mut model[crate::$name::$state];
+            } )*
         }
     };
 }
@@ -120,13 +80,14 @@ domains! {
     machines: Machines [Settings Terminals Activity Harnesses Sessions TabHost Services Plugins Updates];
     toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harnesses Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
     #[cfg(any(test, feature = "sim"))]
-    probe: Probe [Settings Terminals Launches Ledger Activity Memory Harnesses];
+    script: Probe [];
+    #[cfg(any(test, feature = "sim"))]
+    probe: Owners [Settings Terminals Launches Ledger Activity Memory Harnesses];
 }
 
 macro_rules! views {
     ($( $field:ident $view:ident $($shown:ident)?: $($make:ident)::* $($(#[$m:meta])* + $($fill:ident)::*)*; )*) => {
-        /// Builds one view. What a domain has no view of yet is left out.
-        pub(crate) fn build(view: ViewName, see: &See<'_>, into: &mut Views) {
+        fn build(view: ViewName, see: &See<'_>, into: &mut Views) {
             match view { $( ViewName::$view => {
                 into.$field = crate::$($make)::*(see).into();
                 $( $(#[$m])* if let Some(view) = &mut into.$field { crate::$($fill)::*(see, view) } )*
@@ -134,17 +95,8 @@ macro_rules! views {
             #[cfg(any(test, feature = "sim"))]
             crate::probe::comes_or_goes(view, see, into);
         }
-        /// Whether it can name an agent, or a tab that one is in.
-        pub(crate) fn names_agents(view: ViewName) -> bool {
+        fn names_agents(view: ViewName) -> bool {
             match view { $( $( ViewName::$view => stringify!($shown) == "shown", )? )* _ => false }
-        }
-        /// Which there are.
-        pub(crate) fn there(views: &Views) -> Vec<ViewName> {
-            [$( views.$field.is_some().then_some(ViewName::$view) ),*].into_iter().flatten().collect()
-        }
-        /// Moves one view, if it is there.
-        pub(crate) fn take(view: ViewName, from: &mut Views, to: &mut Views) {
-            match view { $( ViewName::$view => to.$field = from.$field.take().or_else(|| to.$field.take()), )* }
         }
     };
 }
@@ -188,11 +140,11 @@ views! {
 
 /// Whose each command is: the highest domain's that it touches. So one that names a tab or a session stands in `sessions` or
 /// above it. News that comes from above lifts none: `wait` stands where they are kept, and `mail` puts its own there. (The
-/// compiler looks that each is here once, and `scripts/check-rust-domains.py` that its handler is in that domain's folder.)
+/// compiler looks that each is here once, and that this domain has its handler.)
 macro_rules! commands {
     ($( $domain:ident: $($command:ident)*; )*) => {
-        pub(crate) fn handlers(command: &Command) -> &dyn AnyCommand {
-            match command { $( $( Command::$command(command) => command, )* )* }
+        pub(crate) fn handlers(command: &Command) -> Box<dyn AnyCommand + '_> {
+            match command { $( $( Command::$command(command) => by::<of::$domain, _>(command), )* )* }
         }
     };
 }
@@ -246,13 +198,31 @@ commands! {
     toolset: StateGet Help NoticeList NoticeMarkRead NoticeClear NoticePost AtlasOverview;
 }
 
-/// What names another machine's things is done there (`machines::pass_on`), but for these: they are about what is shown at
-/// this one, or copied and opened here, or go from this one to the other. Each looks itself whether what it names fits
-/// together. (W4-G completes the list.)
-pub(crate) const fn stays_here(command: CommandName) -> bool {
-    use CommandName::*;
-    matches!(command, ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink | ConversationResumeCopy)
-}
+/// The program's core: every domain, and which of them does what for the engine.
+pub static ALL: Domains = OF_ALL;
+/// The same, and it does what a script says: `probe`.
+#[cfg(any(test, feature = "sim"))]
+pub static WITH_SCRIPTS: Domains = Domains { commands: crate::probe::handlers, ..OF_ALL };
+pub(crate) const OF_ALL: Domains = Domains {
+    parts: PARTS,
+    commands: handlers,
+    views: build,
+    names_agents,
+    above: Above {
+        keeping: settings::FOR_ENGINE,
+        rights: policy::FOR_ENGINE,
+        terminals: terminal::FOR_ENGINE,
+        programs: launch::FOR_ENGINE,
+        folders: workspace::FOR_ENGINE,
+        texts: docs::FOR_ENGINE,
+        agents: activity::FOR_ENGINE,
+        tabs: sessions::FOR_ENGINE,
+        apps: tabhost::FOR_ENGINE,
+        browsers: web::FOR_ENGINE,
+        machines: machines::FOR_ENGINE,
+        bell: toolset::FOR_ENGINE,
+    },
+};
 
 /// Whoever stands above `workspace` and knows something of its folders: what is kept for a project, and which conversations there are.
 pub(crate) const ABOVE_FOLDERS: &[&dyn workspace::Above] = &[

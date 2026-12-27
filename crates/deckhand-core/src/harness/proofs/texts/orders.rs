@@ -378,13 +378,13 @@ impl World for Seen {
         let world = desk.there.0.borrow();
         let ahead = |at: Moment| at.0.saturating_sub(now) / 1_000_000;
         let does = activity::does(model, agent(1)).map(|(is, _)| is);
-        let hands: Vec<_> = model.harness.hands.iter().map(|(_, hand)| hand.map(ahead)).collect();
-        let sends: Vec<_> = model.harness.enters.iter().map(|(_, (end, _))| end).collect();
+        let hands: Vec<_> = model[Harnesses].hands.iter().map(|(_, hand)| hand.map(ahead)).collect();
+        let sends: Vec<_> = model[Harnesses].enters.iter().map(|(_, (end, _))| end).collect();
         let of = |table: &Table| table.iter().filter(|((name, _), _)| ["agent_lines", "held_texts"].contains(&name.as_str())).map(|(_, row)| row.clone()).collect::<Vec<_>>();
         // (what the store lacks matters only if there is something)
         let stored = if owes_nothing { vec![] } else { of(&world.store) };
         let hooks: Vec<_> = self.hooks.iter().map(|(at, prompt)| ((now - at) / 1_000_000, prompt)).collect();
-        let (lines, held): (Vec<_>, Vec<_>) = (model.harness.lines.iter().map(|(_, line)| line.draft).collect(), model.harness.held.iter().map(|(_, it)| it.is).collect());
+        let (lines, held): (Vec<_>, Vec<_>) = (model[Harnesses].lines.iter().map(|(_, line)| line.draft).collect(), model[Harnesses].held.iter().map(|(_, it)| it.is).collect());
         let all = [
             format!("{does:?} {:?} {:?} {:?} {hooks:?}", due.map(ahead), self.said.values().collect::<Vec<_>>(), self.again.values().collect::<Vec<_>>()),
             format!("{:?} {held:?} {lines:?} {hands:?} {sends:?} {stored:?} {:?} {}", self.seat.waits(), of(&self.copy.0), self.forgotten.len()),
@@ -400,7 +400,7 @@ impl Seen {
     fn steps(&mut self, then: Then) -> bool {
         match then {
             Gives => match self.seat.gives(NAMES[self.given.len()]) {
-                Ok(id) if self.seat.desk.model().harness.held.get(&id).is_some() => self.given.push(id),
+                Ok(id) if self.seat.desk.model()[Harnesses].held.get(&id).is_some() => self.given.push(id),
                 // (nothing of that was stored, and whoever asked hears why)
                 Ok(_) => {
                     assert!(self.seat.desk.there.0.borrow().trouble.is_some());
@@ -483,7 +483,7 @@ impl Seen {
                 (self.heard, self.keys) = (0, self.keys_there());
                 if then == PutBack {
                     let model = self.seat.desk.model();
-                    self.forgotten = self.given.iter().filter(|id| model.harness.held.get(id).is_none()).copied().collect();
+                    self.forgotten = self.given.iter().filter(|id| model[Harnesses].held.get(id).is_none()).copied().collect();
                     self.is_known = self.copy.2 || matches!(activity::does(model, agent(1)), Some((ActivityState::Working(_), _)));
                     self.said = self.copy.1.clone();
                     self.came.insert("an older store is put back");

@@ -10,6 +10,7 @@ use deckhand_holder_wire::{
 use super::*;
 use crate::{
     launch,
+    probe::Probe,
     terminal::{self, Fate},
 };
 use testing::holder::Asked;
@@ -26,7 +27,7 @@ fn a_shell() -> Launch {
 }
 /// What `terminal` told the domains above it, in short.
 fn heard(desk: &Desk) -> Vec<String> {
-    desk.core.model.probe.live("holder").map_or(vec![], |all| all.lines().map(String::from).collect())
+    desk.model()[Probe].live("holder").map_or(vec![], |all| all.lines().map(String::from).collect())
 }
 
 #[test]
@@ -34,7 +35,7 @@ fn what_the_holder_is_told_comes_after_the_commit_and_in_its_order() {
     let mut desk = Desk::new();
     desk.attaches();
     desk.does(|cx| {
-        cx.model.probe.set("a", "1");
+        cx.model[Probe].set("a", "1");
         cx.start_child(launch::Sole::of_a_test(), key(1), a_shell()).unwrap();
         cx.release_child(launch::Sole::of_a_test(), key(2));
     });
@@ -60,7 +61,7 @@ fn a_start_that_left_counts_as_done() {
     let mut agent = desk.agent(1, Level::Free);
     let id = desk.runs(&mut agent, "start child.1");
     assert_eq!(desk.answer(&mut agent), Pending);
-    desk.does(|cx| cx.model.probe.set("gone", "1"));
+    desk.does(|cx| cx.model[Probe].set("gone", "1"));
     desk.holder(|holder| holder.reads_all());
     desk.holder(|holder| holder.starting().into_iter().map(|key| holder.starts(key)).collect());
     assert_eq!((desk.answer(&mut agent), outcome(&mut desk, &mut agent, id)), (finished(Refused(ErrorCode::Interrupted)), "unknown"));
@@ -106,7 +107,7 @@ fn a_new_link_brings_all_that_there_is() {
     starts(&mut desk, 4);
     desk.there.0.borrow_mut().holder.starts(key(1));
     desk.there.0.borrow_mut().holder.ends(key(1), None);
-    desk.does(|cx| cx.model.probe.forget("holder"));
+    desk.does(|cx| cx.model[Probe].forget("holder"));
     desk.attaches();
     let children = [key(1), key(2)].map(|key| (key, Kind::Terminal, desk.there.0.borrow_mut().holder.record(key)));
     assert_eq!(children.each_ref().map(|(.., record)| terminal::fate(record)), [Fate::Ended(io::ProcessId { pid: 1000, started: 1 }), Fate::Starting]);
@@ -143,7 +144,7 @@ fn what_does_something_waits_for_the_store_and_what_follows_it_too() {
         desk.attaches();
         desk.there.0.borrow_mut().trouble = Some(full());
         desk.happens(|cx| {
-            cx.model.probe.set("a", "1");
+            cx.model[Probe].set("a", "1");
             resize(cx, 1);
             cx.release_child(launch::Sole::of_a_test(), key(1));
             resize(cx, 1);

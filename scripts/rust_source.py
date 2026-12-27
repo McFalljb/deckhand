@@ -28,7 +28,9 @@ def without_tests(code):
 
 def read(file):
     """Its code, and the names of the modules in files of their own that only tests have."""
-    # (`sim` is the tests' own world for another crate's tests. No program that is released has it: deckhand-core's src/lib.rs)
-    text = file.read_text(encoding="utf-8").replace('any(test, feature = "sim")', "test")
+    # (`sim` and `testing` are the tests' own world for another crate's tests. No program that is released has it: deckhand-engine's
+    # src/lib.rs)
+    text = file.read_text(encoding="utf-8")
+    text = re.sub(r'any\(test, feature = "(sim|testing)"\)', "test", text)
     code = NOT_CODE.sub(lambda it: blank(it[0]), text)
     return without_tests(code), re.findall(rf"#\[cfg\(test\)\]\s*(?:{PUB})?mod\s+(\w+)\s*;", code)

@@ -24,7 +24,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Bounds, For, bounds, checkouts, git,
+    Bounds, For, Workspace, bounds, checkouts, git,
     listing::{GIT_WAIT, some},
     reach,
     roots::{is_here, tells},
@@ -126,7 +126,7 @@ impl Hunt {
 
 /// `wanted`: by tree, what is looked for at which root.
 pub fn settle(cx: &mut Cx<'_>, wanted: Vec<((Viewer, What), (Place, String))>) {
-    let hunts = &mut cx.model.workspace.hunts;
+    let hunts = &mut cx.model[Workspace].hunts;
     hunts.remove_each(|key, _| !wanted.iter().any(|(other, _)| other == key));
     for (key, (root, text)) in wanted {
         let before = hunts.get(&key);
@@ -141,7 +141,7 @@ pub fn settle(cx: &mut Cx<'_>, wanted: Vec<((Viewer, What), (Place, String))>) {
 /// Files came or went. (A search is of the moment in which somebody asked for it.)
 pub fn again(cx: &mut Cx<'_>, which: impl Fn(&Place) -> bool) {
     let now = cx.unit();
-    cx.model.workspace.hunts.change_each(|(_, what), it| {
+    cx.model[Workspace].hunts.change_each(|(_, what), it| {
         if *what == What::Names && which(&it.root) {
             it.sent = Some(it.sent.unwrap_or_default().again(now));
         }
@@ -150,7 +150,7 @@ pub fn again(cx: &mut Cx<'_>, which: impl Fn(&Place) -> bool) {
 }
 /// (without room it waits on)
 pub fn begin(cx: &mut Cx<'_>) {
-    let hunts = cx.model.workspace.hunts.iter().filter(|(_, it)| it.sent.is_some_and(Sent::waits));
+    let hunts = cx.model[Workspace].hunts.iter().filter(|(_, it)| it.sent.is_some_and(Sent::waits));
     for (key, hunt) in hunts.map(|(key, it)| (key.clone(), it.clone())).collect::<Vec<_>>() {
         let (began, git, text) = (cx.unit(), launch::git(cx).ok(), hunt.text);
         let step = Hunted { key: key.clone(), began };
@@ -159,7 +159,7 @@ pub fn begin(cx: &mut Cx<'_>) {
             (what, None) => cx.begin(on::work(Finds { bounds, git, in_tree: true, text: (what == What::Names).then_some(text) }), step),
             (_, Some(left)) => cx.begin(on::work(Searches { bounds, text, left, most: HITS_MAX + 1 - hunt.found.hits.len() }), step),
         });
-        let it = cx.model.workspace.hunts.change(&key).expect("it is there");
+        let it = cx.model[Workspace].hunts.change(&key).expect("it is there");
         match begins {
             Ok(Ok(())) => it.sent = Some(Sent::at(began)),
             Ok(Err(_)) => {}
@@ -179,7 +179,7 @@ impl Step for Hunted {
     type Came = Came;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Came, Refusal>) -> Outcome<Done> {
-        if let Some(it) = cx.model.workspace.hunts.change(&self.key)
+        if let Some(it) = cx.model[Workspace].hunts.change(&self.key)
             && let Some(sent) = it.sent.filter(|sent| sent.began == Some(self.began))
         {
             let came = came.unwrap_or_else(|why| Came { found: Hits::failed(&why), left: None });
@@ -199,7 +199,7 @@ impl Step for Hunted {
 }
 impl Unasked for Hunted {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model.workspace.hunts.get(&self.key).is_some_and(|it| it.sent.is_some_and(|sent| sent.began == Some(self.began)))
+        cx.model[Workspace].hunts.get(&self.key).is_some_and(|it| it.sent.is_some_and(|sent| sent.began == Some(self.began)))
     }
 }
 
@@ -385,7 +385,7 @@ fn root(cx: &Cx<'_>, ask: &FileFind) -> Result<Place, Refusal> {
     let shown = || tree::root(cx.model, cx.caller).map(|(_, root)| root.clone());
     checkouts::own_base(cx).or_else(shown).ok_or_else(tree::no_project)
 }
-impl Handle for FileFind {
+impl Handle<Workspace> for FileFind {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         reach(cx.model, cx.caller, &root(cx, self)?, For::List).map(|it| Target::new(it.at, Is::Thing { started: false, taken_over: false }))
     }
@@ -416,7 +416,7 @@ impl Step for Answers {
         Ok(FileFindReply { root: see.file(&self.root), paths, more, loading: false, problem }.into())
     }
 }
-impl Handle for FileSearch {
+impl Handle<Workspace> for FileSearch {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let root = tree::root(cx.model, cx.caller).ok_or_else(tree::no_project)?.1.clone();
         if !self.text.as_str().is_empty() {
@@ -431,7 +431,7 @@ impl Handle for FileSearch {
 
 /// Only for whoever searched: no plugin, script or agent is told what the user looks for.
 pub fn view(see: &See<'_>, viewer: &Viewer) -> Option<SearchView> {
-    let hunt = see.model.workspace.hunts.get(&(viewer.clone(), What::Texts)).filter(|_| see.who.is_user())?;
+    let hunt = see.model[Workspace].hunts.get(&(viewer.clone(), What::Texts)).filter(|_| see.who.is_user())?;
     let (hits, problem) = hunt.found.told(see);
     let more = some(hits.len().saturating_sub(HITS_MAX)).unwrap_or_default();
     let hit = |hit: &Hit| hit.line.as_ref().map(|(line, text)| SearchHit { path: hit.way.clone(), line: *line, text: text.clone() });

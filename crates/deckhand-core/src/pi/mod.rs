@@ -12,4 +12,5 @@ state! {
 pub enum News {}
 impl Domain for Pi {}
 
-stubs! {}
+stubs! {
+Pi;}

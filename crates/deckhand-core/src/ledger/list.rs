@@ -12,7 +12,7 @@ use deckhand_protocol::{
     text::Line,
 };
 
-use super::{Piece, Row, Stands, change::is_at_work, hears_of, undo};
+use super::{Ledger, Piece, Row, Stands, change::is_at_work, hears_of, undo};
 use crate::{
     engine::{Cx, Handle, Outcome},
     model::place::{Place, Words},
@@ -25,15 +25,15 @@ use crate::{
 /// So many without a wish, as in v1.
 const LISTED: usize = 50;
 
-impl pages::Row for LedgerRow {
+impl pages::Row<Ledger> for LedgerRow {
     /// `path` still says how many there are.
     fn shorten(&mut self) -> bool {
         self.paths.take().is_some()
     }
 }
-impl Handle for LedgerList {
+impl Handle<Ledger> for LedgerList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<LedgerReply> {
-        let changes = &cx.model.ledger.changes;
+        let changes = &cx.model[Ledger].changes;
         let is_wanted = |(_, row): &(&ChangeId, &Row)| self.kind.is_none_or(|kind| kind == row.kind) && hears_of(cx.model, cx.caller, row);
         let see = cx.see();
         let line = |(id, row): (&ChangeId, &Row)| {

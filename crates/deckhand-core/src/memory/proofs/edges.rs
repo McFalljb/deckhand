@@ -699,7 +699,7 @@ fn a_pin_of_nobodys_takes_no_room() {
 fn a_lock_takes_no_room() {
     let (mut desk, mut window) = a_desk();
     let id = |n: usize| NoteId::named(&format!("x{n}")).unwrap();
-    desk.does(|cx| (0..NOTES_OF_ONE_MAX - 3).for_each(|n| drop(cx.model.memory.notes.insert(id(n), a_note(Owner::Everyone, &format!("Fact {n}"))))));
+    desk.does(|cx| (0..NOTES_OF_ONE_MAX - 3).for_each(|n| drop(cx.model[Memory].notes.insert(id(n), a_note(Owner::Everyone, &format!("Fact {n}"))))));
     let mut note = None;
     for letter in ["a", "b", "c"] {
         let long = letter.repeat(PINNED_CHARS_MAX / 3 - 30);

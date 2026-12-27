@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use deckhand_protocol::{id::ChangeId, text::Sha256};
 
-use super::{Piece, is_within};
+use super::{Ledger, Piece, is_within};
 use crate::model::{Model, place::Place};
 
 struct Trace {
@@ -27,7 +27,7 @@ struct Line {
 
 /// The change itself is among them.
 pub(super) fn of(model: &Model, id: ChangeId) -> BTreeSet<ChangeId> {
-    let changes = &model.ledger.changes;
+    let changes = &model[Ledger].changes;
     let mut all = BTreeSet::from([id]);
     let row = changes.get(&id).expect("it is done");
     for part in &row.parts {

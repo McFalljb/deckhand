@@ -25,6 +25,7 @@ use deckhand_protocol::{
 use serde_json::json;
 
 use super::{
+    Docs,
     change::{Author, HISTORY_BYTES_MAX, HISTORY_MAX, How, take, takes_back},
     edit::{self, Edit, transform},
     edit_cases::{Dice, Marks, Unit, after, in_bytes, is_a_place},
@@ -208,7 +209,7 @@ fn count(n: usize) -> Count {
 fn there_is(desk: &mut Desk, name: &str, text: impl Into<Vec<u8>>) {
     desk.there.0.borrow().files.put(path(name), text);
     desk.does(|cx| {
-        cx.model.workspace.allow(place(""), true, false);
+        cx.model[Workspace].allow(place(""), true, false);
         cx.show_folder(&place(""));
     });
 }
@@ -273,7 +274,7 @@ impl Page {
     }
     /// It opens the document anew, and has what is there now.
     fn opens_again(&mut self, desk: &mut Desk) -> DocOpenReply {
-        let target = by_path(desk, &self.who, &desk.model().docs.doc(self.doc).unwrap().place);
+        let target = by_path(desk, &self.who, &desk.model()[Docs].doc(self.doc).unwrap().place);
         let (reply, copy) = asks_to_open(desk, &mut self.who, target, true);
         (self.copy, self.rev, self.saved, self.sent) = (copy, reply.rev, reply.saved, None);
         assert_eq!((reply.doc, reply.serial), (self.doc, self.serial), "it is the same document, and the same client");
@@ -354,10 +355,10 @@ fn is_closed(answer: Final) -> bool {
     answer.read::<DocClose>().unwrap().closed
 }
 fn text(desk: &Desk, doc: DocId) -> String {
-    String::from_utf8(desk.model().docs.doc(doc).unwrap().text.bytes().to_vec()).unwrap()
+    String::from_utf8(desk.model()[Docs].doc(doc).unwrap().text.bytes().to_vec()).unwrap()
 }
 fn is_open(desk: &Desk, doc: DocId) -> bool {
-    desk.model().docs.doc(doc).is_ok()
+    desk.model()[Docs].doc(doc).is_ok()
 }
 /// Somebody else's edits, all in one turn, without a client.
 fn writes(desk: &mut Desk, doc: DocId, by: u32, times: usize, edits: impl Fn(usize) -> Vec<Edit>) {
@@ -387,7 +388,7 @@ fn is_saved(desk: &mut Desk, doc: DocId) {
 /// What a refused edit leaves: everything as it was.
 fn is_as_before(desk: &mut Desk, page: &mut Page, other: &mut Page, changes: Vec<DocChange>, base: Count) -> ErrorCode {
     let doc = page.doc;
-    let state = |desk: &Desk| (desk.model().docs.doc(doc).unwrap().clone(), desk.model().docs.history.len());
+    let state = |desk: &Desk| (desk.model()[Docs].doc(doc).unwrap().clone(), desk.model()[Docs].history.len());
     page.reads(desk);
     other.reads(desk);
     let before = state(desk);
@@ -423,7 +424,7 @@ fn an_edit_goes_in_whole_or_not_at_all() {
         assert!(matches!(code, ErrorCode::BadArguments | ErrorCode::Stale), "{changes:?}: {code:?}");
     }
     // A text that nobody changes here.
-    desk.does(|cx| cx.model.workspace.allow(place(""), true, true));
+    desk.does(|cx| cx.model[Workspace].allow(place(""), true, true));
     let now = page.rev;
     assert_eq!(is_as_before(&mut desk, &mut page, &mut other, change(0, 0, "x"), now), ErrorCode::NoAccess);
     desk.asks(&mut page.who, DocUndo { doc: page.doc });
@@ -439,9 +440,9 @@ fn an_edit_that_ends_up_inside_a_line_end_is_made_again() {
     assert_eq!(is_as_before(&mut desk, &mut page, &mut other, change(1, 0, "y"), Count::default()), ErrorCode::Stale);
     // The undo of the other would, too. It is refused whole, and can still be done.
     page.reads(&mut desk);
-    let before = desk.model().docs.doc(page.doc).unwrap().clone();
+    let before = desk.model()[Docs].doc(page.doc).unwrap().clone();
     assert!(!other.undoes(&mut desk, false));
-    assert_eq!(desk.model().docs.doc(page.doc).unwrap(), &before);
+    assert_eq!(desk.model()[Docs].doc(page.doc).unwrap(), &before);
 }
 /// v1's `doc_undo_refused_whole`: one of the two could be taken back, and isn't without the other.
 #[test]
@@ -450,9 +451,9 @@ fn a_group_is_taken_back_whole_or_not_at_all() {
     let mut page = Page::window(&mut desk, "a.md");
     page.types(&mut desk, one(1, 1, ""), Some(5));
     page.types(&mut desk, one(2, 0, "z"), Some(5));
-    let before = desk.model().docs.doc(page.doc).unwrap().clone();
+    let before = desk.model()[Docs].doc(page.doc).unwrap().clone();
     assert!(!page.undoes(&mut desk, false));
-    let now = desk.model().docs.doc(page.doc).unwrap();
+    let now = desk.model()[Docs].doc(page.doc).unwrap();
     assert_eq!((now, now.undo.len(), page.copy.as_str()), (&before, 1, "\r\nz"));
 }
 
@@ -483,7 +484,7 @@ fn only_so_many_edits_are_remembered() {
     writes(&mut desk, page.doc, 9, HISTORY_MAX as usize + 2, |_| one(0, 0, "z"));
     other.reads(&mut desk);
     assert_eq!(is_as_before(&mut desk, &mut page, &mut other, change(0, 0, "q"), count(1)), ErrorCode::Stale, "one too many since");
-    assert_eq!(desk.model().docs.history.len() as u64, HISTORY_MAX);
+    assert_eq!(desk.model()[Docs].history.len() as u64, HISTORY_MAX);
     desk.asks(&mut page.who, DocEdit { doc: page.doc, base_rev: count(2), changes: change(0, 0, "q"), group: None });
     assert!(page.sent.is_none() && page.reads(&mut desk).len() == 1);
     assert_eq!(text(&desk, page.doc).len() as u64, HISTORY_MAX + 3);
@@ -511,7 +512,7 @@ fn a_redo_can_be_undone_also_if_the_edit_itself_is_forgotten() {
     assert!(page.undoes(&mut desk, false) && page.undoes(&mut desk, true));
     page.closes(&mut desk, OrAll::ALL, None);
     writes_in_one_group(&mut desk, page.doc, HISTORY_MAX - 2);
-    assert_eq!(desk.model().docs.doc(page.doc).unwrap().oldest, count(1));
+    assert_eq!(desk.model()[Docs].doc(page.doc).unwrap().oldest, count(1));
     desk.asks(&mut page.who, DocUndo { doc: page.doc });
     assert_eq!((desk.answer(&mut page.who), text(&desk, page.doc).contains('x')), (Heard::Done, false));
 }
@@ -543,7 +544,7 @@ fn an_edit_on_a_full_pile_pushes_out_the_oldest_group() {
                 }
             });
             assert!(!page.undoes(&mut desk, true));
-            assert_eq!(desk.model().docs.doc(page.doc).unwrap().redo.len(), GROUPS_MAX);
+            assert_eq!(desk.model()[Docs].doc(page.doc).unwrap().redo.len(), GROUPS_MAX);
         }
     }
 }
@@ -579,7 +580,7 @@ fn what_couldnt_be_stored_was_not_done() {
         DocRedo { doc }.into(),
         DocClose { doc, which: OrAll::ALL, losing: None }.into(),
     ];
-    let state = |desk: &Desk| (desk.model().docs.doc(doc).cloned().ok(), desk.model().docs.history.len(), desk.model().docs.views.len());
+    let state = |desk: &Desk| (desk.model()[Docs].doc(doc).cloned().ok(), desk.model()[Docs].history.len(), desk.model()[Docs].views.len());
     let mut asks = |desk: &mut Desk, command: &Command, is_full: bool| {
         desk.there.0.borrow_mut().trouble = is_full.then(|| Refusal::new(ErrorCode::DiskFull, "The disk is full."));
         desk.asks(&mut window, command.clone());
@@ -599,7 +600,7 @@ fn what_couldnt_be_stored_was_not_done() {
         other.reads(&mut desk);
         assert_eq!(other.copy, text(&desk, doc), "{command:?}");
     }
-    assert_eq!((other.copy.as_str(), other.rev, desk.model().docs.views.len()), ("ytext", count(3), 1));
+    assert_eq!((other.copy.as_str(), other.rev, desk.model()[Docs].views.len()), ("ytext", count(3), 1));
 }
 /// One client has several documents, and is told of each which one it is.
 #[test]
@@ -627,7 +628,7 @@ fn a_client_with_two_documents_keeps_them_apart() {
     };
     assert_eq!((told_of(&mut desk, 0), told_of(&mut desk, 1)), (0, 1));
     desk.leaves(&both);
-    assert_eq!(desk.model().docs.views.len(), 2, "the two others");
+    assert_eq!(desk.model()[Docs].views.len(), 2, "the two others");
 }
 /// Whoever still has a document of the core before gets no other one by its id.
 #[test]
@@ -668,7 +669,7 @@ fn a_document_is_opened_again_by_its_id_whatever_its_tab_shows() {
     assert_eq!((other.doc == page.doc, copy.as_str()), (false, "b"));
     // it is open in that tab only if that is what the tab shows
     asks_to_open(&mut desk, &mut page.who, by_id(other.doc), true);
-    let views: Vec<_> = desk.model().docs.views.iter().map(|((doc, _, tab), _)| (*doc, *tab)).collect();
+    let views: Vec<_> = desk.model()[Docs].views.iter().map(|((doc, _, tab), _)| (*doc, *tab)).collect();
     assert_eq!(views, [(page.doc, None), (other.doc, Some(TabId::here(1)))]);
     // it is told of both from now on
     for name in ["a.md", "b.md"] {
@@ -676,7 +677,7 @@ fn a_document_is_opened_again_by_its_id_whatever_its_tab_shows() {
     }
     assert_eq!(told(&mut desk, &mut page.who).len(), 2);
     // nobody gets at it by its id who couldn't by its path, and one that isn't there any more is no other one
-    desk.does(|cx| cx.model.workspace.allow(place(""), false, false));
+    desk.does(|cx| cx.model[Workspace].allow(place(""), false, false));
     desk.asks(&mut page.who, DocOpen { target: by_id(page.doc), attach: Some(true), interactive: None });
     assert_eq!(is_refused(desk.answer(&mut page.who)), ErrorCode::OutsideProject);
     desk.restart(Ends::Killed);
@@ -698,7 +699,7 @@ fn only_so_much_of_the_history_is_kept() {
     // (each takes as much for its text as for the one that it replaces)
     let most = HISTORY_BYTES_MAX / (2 * SOME);
     writes(&mut desk, page.doc, 9, most + 2, |n| one(0, if n > 0 { SOME } else { 0 }, &char::from(b'a' + n as u8).to_string().repeat(SOME)));
-    let doc = desk.model().docs.doc(page.doc).unwrap();
+    let doc = desk.model()[Docs].doc(page.doc).unwrap();
     assert!(doc.history_bytes > HISTORY_BYTES_MAX - 4 * SOME && doc.history_bytes <= HISTORY_BYTES_MAX, "{}", doc.history_bytes);
     desk.asks(&mut page.who, DocEdit { doc: page.doc, base_rev: count(1), changes: change(0, 0, "q"), group: None });
     assert_eq!(is_refused(desk.answer(&mut page.who)), ErrorCode::Stale);
@@ -912,8 +913,8 @@ fn some_steps(dice: &mut Dice, people: usize, steps: usize, forgets: bool) -> Ve
 fn each_text(cx: &mut Cx<'_>, steps: &[(u32, Does)], far: &[Vec<(u32, Does)>], seen: &mut [usize; 5]) -> Vec<String> {
     const TAB: u64 = 50;
     let doc = cx.new_id();
-    cx.model.docs.put(doc, place("a.md"), "mn|", 0, on_disk(None), TabId::here(TAB));
-    let whole = |cx: &Cx<'_>| String::from_utf8(cx.model.docs.doc(doc).unwrap().text.bytes().to_vec()).unwrap();
+    cx.model[Docs].put(doc, place("a.md"), "mn|", 0, on_disk(None), TabId::here(TAB));
+    let whole = |cx: &Cx<'_>| String::from_utf8(cx.model[Docs].doc(doc).unwrap().text.bytes().to_vec()).unwrap();
     let near = |cx: &Cx<'_>| whole(cx).split('|').next().unwrap().to_string();
     let author = |who: u32| Author { whose: Whose { caller: Caller::Script {}, tab: Some(TabId::here(u64::from(who))) }, by: who.into() };
     let mut letters = (0x100..).map(|n| char::from_u32(n).unwrap());
@@ -927,7 +928,7 @@ fn each_text(cx: &mut Cx<'_>, steps: &[(u32, Does)], far: &[Vec<(u32, Does)>], s
         let before = near(cx);
         match does {
             Does::Forgets(ago) => {
-                let docs = &mut cx.model.docs;
+                let docs = &mut cx.model[Docs];
                 let row = docs.open.change(&doc).unwrap();
                 let oldest = row.oldest.max(revs[revs.len().saturating_sub(1 + ago)]);
                 for rev in row.oldest.get() + 1..=oldest.get() {
@@ -957,7 +958,7 @@ fn each_text(cx: &mut Cx<'_>, steps: &[(u32, Does)], far: &[Vec<(u32, Does)>], s
             }
             Does::Undo | Does::Redo => {
                 let is_redo = matches!(does, Does::Redo);
-                let row = cx.model.docs.doc(doc).unwrap();
+                let row = cx.model[Docs].doc(doc).unwrap();
                 let theirs = |stack: &Stack| stack.iter().rev().find(|it| it.whose == author(who).whose).map(|it| it.revs.first() > row.oldest.get());
                 let can = theirs(if is_redo { &row.redo } else { &row.undo });
                 let from = if is_redo { &mut redo } else { &mut undo };
@@ -977,7 +978,7 @@ fn each_text(cx: &mut Cx<'_>, steps: &[(u32, Does)], far: &[Vec<(u32, Does)>], s
                 }
             }
         }
-        revs.push(cx.model.docs.doc(doc).unwrap().rev);
+        revs.push(cx.model[Docs].doc(doc).unwrap().rev);
         for (who, does) in far.iter().copied() {
             match does {
                 Does::Undo | Does::Redo => seen[3] += usize::from(takes_back(cx, doc, author(who), matches!(does, Does::Redo)).is_ok()),
@@ -988,7 +989,7 @@ fn each_text(cx: &mut Cx<'_>, steps: &[(u32, Does)], far: &[Vec<(u32, Does)>], s
                 }
             }
             // (on top of the pile they would keep an edit from joining the one before it, as is meant)
-            let pile = &mut cx.model.docs.open.change(&doc).unwrap().undo;
+            let pile = &mut cx.model[Docs].open.change(&doc).unwrap().undo;
             Arc::make_mut(pile).sort_by_key(|it| it.by != who.into());
         }
         let now = near(cx);
@@ -1160,7 +1161,7 @@ fn somebody_can_go_back_and_forth_as_often_as_they_like() {
     page.types(&mut desk, one(0, SOME, &whole[1]), None);
     // (without a message for each)
     page.closes(&mut desk, OrAll::ALL, None);
-    let oldest = |desk: &Desk| desk.model().docs.doc(page.doc).unwrap().oldest.get();
+    let oldest = |desk: &Desk| desk.model()[Docs].doc(page.doc).unwrap().oldest.get();
     // how often the history begins with something and what took it back
     let mut begins = [0; 2];
     for n in 0..HISTORY_BYTES_MAX / SOME + 2 {
@@ -1169,7 +1170,7 @@ fn somebody_can_go_back_and_forth_as_often_as_they_like() {
         desk.asks(&mut page.who, if n % 2 == 0 { DocUndo { doc: page.doc }.into() } else { Command::from(DocRedo { doc: page.doc }) });
         assert_eq!(desk.answer(&mut page.who), Heard::Done, "{n}");
         assert!(text(&desk, page.doc).trim_start_matches('z') == whole[n % 2], "{n}");
-        let docs = &desk.model().docs;
+        let docs = &desk.model()[Docs];
         let undoes = |later: u64| docs.history.get(&(page.doc, count((oldest(&desk) + later) as usize))).and_then(|batch| batch.undoes.clone());
         begins[usize::from(undoes(1).is_some() && undoes(2) == Some(Revs::one(oldest(&desk) + 1)))] += 1;
     }
@@ -1202,13 +1203,13 @@ fn an_undo_that_would_take_too_long_is_refused_and_changes_nothing() {
             }
         });
         page.reads(&mut desk);
-        let before = desk.model().docs.doc(page.doc).unwrap().clone();
+        let before = desk.model()[Docs].doc(page.doc).unwrap().clone();
         desk.asks(&mut page.who, DocUndo { doc: page.doc });
         let answer = page.answer(&mut desk);
         let said = if let Final::Refused(it) = &answer { Some(it.refusal.message()) } else { None };
         assert_eq!(said, says);
         assert_eq!(page.copy, format!("{}{}", if says.is_some() { "x" } else { "" }, "y".repeat(2 * times)));
-        assert!(says.is_none() || *desk.model().docs.doc(page.doc).unwrap() == before);
+        assert!(says.is_none() || *desk.model()[Docs].doc(page.doc).unwrap() == before);
     }
 }
 /// A replace in a whole file comes in many batches of one group.
@@ -1307,7 +1308,7 @@ fn a_redo_on_a_full_pile_pushes_out_one_group() {
     page.reads(&mut desk);
     let before = page.copy.clone();
     let doc = page.doc;
-    let pile = |desk: &Desk| desk.model().docs.doc(doc).unwrap().undo.clone();
+    let pile = |desk: &Desk| desk.model()[Docs].doc(doc).unwrap().undo.clone();
     let full = pile(&desk);
     assert_eq!(full.len(), GROUPS_MAX);
     assert!(page.undoes(&mut desk, true));
@@ -1478,12 +1479,12 @@ fn a_patch_can_come_before_its_text() {
     desk.hears_until(&mut who, is_final);
     let next = |desk: &Desk| desk.there.0.borrow_mut().links.get_mut(&who.link).unwrap().take();
     assert!(matches!(next(&desk), Next::Send(Sending::Stream(..))));
-    desk.does(|cx| cx.model.workspace.allow(place(""), false, false));
+    desk.does(|cx| cx.model[Workspace].allow(place(""), false, false));
     window.types(&mut desk, one(0, 0, "d"), None);
     let Some(Sending::Message(message)) = desk.there.0.borrow_mut().links.get_mut(&who.link).unwrap().take_between() else { panic!() };
     let Ok(FromCore::Message(CoreMessage::DocAnew(anew))) = read_core(&message) else { panic!() };
     assert_eq!((anew.doc, anew.rev), (reply.doc, count(4)));
-    desk.does(|cx| cx.model.workspace.allow(place(""), true, false));
+    desk.does(|cx| cx.model[Workspace].allow(place(""), true, false));
     assert_eq!(Page::at(&mut desk, who, "a.md").copy, window.copy);
 }
 
@@ -1543,7 +1544,7 @@ fn what_is_typed_into_a_core_that_ends_is_never_acknowledged() {
     window.sends(&mut desk, one(0, 0, "b "), None);
     desk.asks(&mut window.who, DocUndo { doc });
     assert_eq!((window.reads(&mut desk), window.sent.is_some(), text(&desk, doc).as_str()), (vec![], true, "a text"));
-    assert_eq!(desk.model().docs.unsaved().count(), 0);
+    assert_eq!(desk.model()[Docs].unsaved().count(), 0);
 }
 
 /// Nobody is there any more, and nobody saved it: it is there when they come back, however long that takes.
@@ -1574,7 +1575,7 @@ fn unsaved_text_keeps_its_core_awake() {
 fn whoever_may_not_read_it_any_more_is_told_no_text() {
     let mut desk = desk_with("a.md", "text");
     let (mut window, mut page) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
-    desk.does(|cx| cx.model.workspace.allow(place(""), false, false));
+    desk.does(|cx| cx.model[Workspace].allow(place(""), false, false));
     window.types(&mut desk, one(0, 0, "secret "), None);
     let said = page.reads(&mut desk);
     assert!(matches!(&said[..], [CoreMessage::DocAnew(anew)] if (anew.doc, anew.rev) == (page.doc, count(1))), "{said:?}");
@@ -1589,7 +1590,7 @@ fn whoever_may_not_read_it_any_more_is_told_no_text() {
 #[test]
 fn nobody_gets_at_a_document_whose_file_they_may_not_open() {
     let mut desk = desk_with("a.md", "text");
-    desk.does(|cx| cx.model.workspace.allow(place(""), false, false));
+    desk.does(|cx| cx.model[Workspace].allow(place(""), false, false));
     let mut window = Page::window(&mut desk, "a.md");
     let doc = window.doc;
     window.types(&mut desk, one(0, 0, "my "), None);
@@ -1733,7 +1734,7 @@ fn a_document_stays_until_nobody_has_it_and_nothing_is_lost() {
     page.types(&mut desk, one(0, 0, "x"), None);
     is_saved(&mut desk, page.doc);
     assert!(is_closed(page.closes(&mut desk, OrAll::ALL, None)) && !is_open(&desk, page.doc));
-    assert_eq!((desk.model().docs.history.len(), desk.model().docs.views.len()), (0, 0));
+    assert_eq!((desk.model()[Docs].history.len(), desk.model()[Docs].views.len()), (0, 0));
 }
 
 /// A file that was only looked at takes no room here afterwards, whoever looked, and however.
@@ -1808,7 +1809,7 @@ pub fn of_the_documents_left_the_first_goes() {
     let there: Vec<_> = docs.iter().map(|doc| is_open(&desk, *doc)).collect();
     assert_eq!(there, [false, true, true, true, true, true]);
     is_saved(&mut desk, docs[1]);
-    assert_eq!(desk.model().docs.open.len(), 4, "it is the first that was left, so it goes as soon as it is saved");
+    assert_eq!(desk.model()[Docs].open.len(), 4, "it is the first that was left, so it goes as soon as it is saved");
     assert!(!is_open(&desk, docs[1]));
 }
 
@@ -1828,7 +1829,7 @@ fn whoever_opens_a_file_at_the_same_moment_gets_the_same_document() {
     desk.works("Reads");
     let (second, text) = is_opened(&mut desk, &mut page);
     assert_eq!((second.doc, second.rev, text.as_str()), (first.doc, count(1), "my text"));
-    assert_eq!(desk.model().docs.views.len(), 2);
+    assert_eq!(desk.model()[Docs].views.len(), 2);
 }
 
 /// Whoever only reads a file leaves nothing open, also if a tab shows it whose window hasn't opened it yet.
@@ -1842,7 +1843,7 @@ fn reading_a_file_opens_nothing() {
         let mut looks = agent(&mut desk, 1);
         let target = by_path(&desk, &looks, &place("a.md"));
         let (reply, copy) = asks_to_open(&mut desk, &mut looks, target, false);
-        assert_eq!((copy.as_str(), is_open(&desk, reply.doc), desk.model().docs.is_shown_in(TabId::here(1))), ("text", false, false));
+        assert_eq!((copy.as_str(), is_open(&desk, reply.doc), desk.model()[Docs].is_shown_in(TabId::here(1))), ("text", false, false));
         // The next one gets what is in the file then.
         desk.there.0.borrow().files.put(path("a.md"), "new");
         assert_eq!(Page::window(&mut desk, "a.md").copy, "new");
@@ -1859,7 +1860,7 @@ fn a_tab_that_shows_another_file_takes_only_that_clients_view_along() {
     let mut window = Page::of(&mut desk, window, by_tab(1));
     let mut page = Page::of(&mut desk, browser, by_tab(1));
     let a = window.doc;
-    assert!(page.doc == a && desk.model().docs.tabs(a).eq([TabId::here(1)]));
+    assert!(page.doc == a && desk.model()[Docs].tabs(a).eq([TabId::here(1)]));
     desk.does(|cx| shows(cx, TabId::here(1), place("b.md")));
     let (reply, copy) = asks_to_open(&mut desk, &mut window.who, by_tab(1), true);
     assert_eq!(copy, "b");
@@ -1868,8 +1869,8 @@ fn a_tab_that_shows_another_file_takes_only_that_clients_view_along() {
     assert!(window.reads(&mut desk).is_empty(), "the window has let go of it");
     let (again, _) = asks_to_open(&mut desk, &mut page.who, by_tab(1), true);
     assert_eq!(again.doc, reply.doc);
-    let left = desk.model().docs.doc(a).unwrap();
-    assert!(desk.model().docs.tabs(a).next().is_none() && left.is_unsaved(), "what was typed is there without a tab");
+    let left = desk.model()[Docs].doc(a).unwrap();
+    assert!(desk.model()[Docs].tabs(a).next().is_none() && left.is_unsaved(), "what was typed is there without a tab");
     // Another tab closes. That is nothing to it.
     desk.does(|cx| super::let_go(cx, TabId::here(1)));
     assert!(is_open(&desk, a) && !is_open(&desk, reply.doc));
@@ -1883,7 +1884,7 @@ fn what_would_be_lost_with_a_tab() {
     desk.does(|cx| shows(cx, tabs[0], place("a.md")));
     let mut window = desk.window();
     let (reply, _) = asks_to_open(&mut desk, &mut window, by_tab(1), true);
-    let lost = |desk: &Desk| tabs.map(|tab| desk.model().docs.lost_with(tab).len());
+    let lost = |desk: &Desk| tabs.map(|tab| desk.model()[Docs].lost_with(tab).len());
     assert_eq!(lost(&desk), [0, 0]);
     writes(&mut desk, reply.doc, 9, 1, |_| one(0, 0, "x"));
     assert_eq!(lost(&desk), [1, 0]);
@@ -1914,7 +1915,7 @@ fn a_client_types_in_one_view_of_a_document() {
     asks_to_open(&mut desk, &mut page, by_tab(1), true);
     for tab in [1, 2, 1] {
         asks_to_open(&mut desk, &mut window, by_tab(tab), true);
-        let typed_in: Vec<_> = desk.model().docs.views.iter().filter(|(_, view)| view.interactive).map(|((_, link, tab), _)| (*link, tab.unwrap())).collect();
+        let typed_in: Vec<_> = desk.model()[Docs].views.iter().filter(|(_, view)| view.interactive).map(|((_, link, tab), _)| (*link, tab.unwrap())).collect();
         assert_eq!(typed_in, [(window.link, TabId::here(tab)), (page.link, tabs[0])], "nobody else's is changed");
     }
 }
@@ -1930,7 +1931,7 @@ fn nobody_loses_the_users_text_for_them() {
     let (doc, in_tab) = (window.doc, OrAll::This(OneTab { tab }));
     window.types(&mut desk, one(0, 0, "x"), None);
     desk.leaves(&window.who);
-    let state = |desk: &Desk| (desk.model().docs.doc(doc).cloned().unwrap(), desk.model().docs.tabs(doc).collect::<Vec<_>>());
+    let state = |desk: &Desk| (desk.model()[Docs].doc(doc).cloned().unwrap(), desk.model()[Docs].tabs(doc).collect::<Vec<_>>());
     let before = state(&desk);
     let asks = |desk: &mut Desk, who: &mut Someone, which: OrAll<OneTab>, losing: Option<u32>| {
         desk.asks(who, DocClose { doc, which, losing: losing.map(Count::from) });
@@ -1941,13 +1942,13 @@ fn nobody_loses_the_users_text_for_them() {
     assert_eq!(asks(&mut desk, &mut browser, in_tab.clone(), None), Heard::Done);
     assert_eq!(state(&desk), before);
     assert_eq!(is_refused(asks(&mut desk, &mut agent, in_tab.clone(), Some(1))), ErrorCode::NoAccess);
-    desk.does(|cx| cx.model.workspace.allow(place(""), true, true));
+    desk.does(|cx| cx.model[Workspace].allow(place(""), true, true));
     assert_eq!(is_refused(asks(&mut desk, &mut browser, in_tab.clone(), Some(1))), ErrorCode::NoAccess);
     assert_eq!(state(&desk), before);
     // Nor when it is in no tab any more, and nobody has it open.
     desk.does(|cx| shows(cx, tab, place("b.md")));
     assert_eq!(is_refused(asks(&mut desk, &mut browser, OrAll::ALL, Some(1))), ErrorCode::NoAccess);
-    desk.does(|cx| cx.model.workspace.allow(place(""), true, false));
+    desk.does(|cx| cx.model[Workspace].allow(place(""), true, false));
     assert_eq!(is_refused(asks(&mut desk, &mut agent, OrAll::ALL, Some(1))), ErrorCode::NoAccess);
     // What the agent wrote on top of it is its own, and the rest isn't.
     desk.asks(&mut agent, DocEdit { doc, base_rev: count(1), changes: change(0, 0, "y"), group: None });
@@ -1998,7 +1999,7 @@ fn whoever_closes_a_tab_decides_only_about_what_they_may_write() {
         let who = desk.window();
         let mut window = Page::of(&mut desk, who, by_tab(1));
         window.types(&mut desk, one(0, 0, "x"), None);
-        desk.does(|cx| cx.model.workspace.allow(place(""), reads, true));
+        desk.does(|cx| cx.model[Workspace].allow(place(""), reads, true));
         let mut browser = desk.browser();
         desk.asks(&mut browser, TabClose { tab, comments: None, unsaved: then.map(|then| vec![DocDecision { doc: window.doc, rev: count(1), then }]) });
         assert_eq!(desk.answer(&mut browser), Heard::Pending);
@@ -2028,7 +2029,7 @@ fn whoever_sits_here_can_close_whatever_is_open_here() {
             }
             let mut window = Page::of(&mut desk, who, target);
             window.types(&mut desk, one(0, 0, "x"), None);
-            desk.does(|cx| is_so(&mut cx.model.workspace));
+            desk.does(|cx| is_so(&mut cx.model[Workspace]));
             (desk, window)
         };
 
@@ -2084,14 +2085,14 @@ fn a_close_that_is_refused_changes_nothing() {
     let mut desk = desk_with("a.md", "text");
     let mut window = Page::window(&mut desk, "a.md");
     window.types(&mut desk, one(0, 0, "x"), None);
-    let views = desk.model().docs.views.len();
+    let views = desk.model()[Docs].views.len();
     // Another revision than the one they saw.
     assert!(matches!(window.closes(&mut desk, OrAll::ALL, Some(count(0))), Final::Refused(it) if it.refusal.code() == ErrorCode::UnsavedChanges));
-    assert_eq!(desk.model().docs.views.len(), views);
+    assert_eq!(desk.model()[Docs].views.len(), views);
     // The same, but somebody types while it waits.
     desk.does(|cx| save(cx, window.doc).unwrap());
     desk.asks(&mut window.who, DocClose { doc: window.doc, which: OrAll::ALL, losing: Some(count(1)) });
-    assert_eq!((desk.answer(&mut window.who), desk.model().docs.views.len()), (Heard::Pending, views));
+    assert_eq!((desk.answer(&mut window.who), desk.model()[Docs].views.len()), (Heard::Pending, views));
     writes(&mut desk, window.doc, 9, 1, |_| one(0, 0, "y"));
     desk.works("Save");
     let said = window.reads(&mut desk);
@@ -2108,8 +2109,8 @@ fn a_document_that_goes_by_itself_is_closed() {
     assert!(!is_closed(page.closes(&mut desk, OrAll::ALL, None)));
     const SOME: usize = 8 << 20;
     writes(&mut desk, page.doc, 9, 7, |n| if n % 2 == 0 { one(0, SOME, "") } else { one(0, 0, &"x".repeat(SOME)) });
-    assert!(desk.model().docs.bytes(page.doc) > DOCS_LEFT_BYTES_MAX);
-    let now = desk.model().docs.doc(page.doc).unwrap().rev;
+    assert!(desk.model()[Docs].bytes(page.doc) > DOCS_LEFT_BYTES_MAX);
+    let now = desk.model()[Docs].doc(page.doc).unwrap().rev;
     desk.does(|cx| save(cx, page.doc).unwrap());
     desk.asks(&mut page.who, DocClose { doc: page.doc, which: OrAll::ALL, losing: Some(now) });
     assert_eq!(desk.answer(&mut page.who), Heard::Pending);
@@ -2162,7 +2163,7 @@ fn a_document_is_a_text_with_the_line_ends_of_its_file() {
     let target = by_path(&desk, &window, &place("a.md"));
     desk.asks(&mut window, DocOpen { target, attach: None, interactive: None });
     desk.works("Reads");
-    assert_eq!((is_refused_at_last(&mut desk, &mut window), desk.model().docs.open.len()), (ErrorCode::NotFound, 0));
+    assert_eq!((is_refused_at_last(&mut desk, &mut window), desk.model()[Docs].open.len()), (ErrorCode::NotFound, 0));
     desk.asks(&mut window, DocOpen { target: by_tab(1), attach: None, interactive: None });
     assert_eq!(is_refused(desk.answer(&mut window)), ErrorCode::NotFound, "a tab without a document");
 }
@@ -2222,7 +2223,7 @@ fn how_long_a_key_takes() {
             for n in 0..2_000 {
                 desk.hears(&mut window.who);
                 desk.hears(&mut page.who);
-                let base_rev = desk.model().docs.doc(doc).unwrap().rev;
+                let base_rev = desk.model()[Docs].doc(doc).unwrap().rev;
                 let command: Command = if key {
                     DocEdit { doc, base_rev, changes: change(n * 41, 0, "x"), group: Some((n as u32 / 20 + 1).into()) }.into()
                 } else {

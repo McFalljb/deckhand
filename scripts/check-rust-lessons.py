@@ -16,7 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
 import rust_source
 
-OURS, CORE, ALL = "crates/*/src", "crates/deckhand-core/src", "crates/*/src window/src window/crates/*/src"
+OURS, ALL = "crates/*/src", "crates/*/src window/src window/crates/*/src"
+CORE = " ".join(f"crates/deckhand-{it}/src" for it in ("core", "engine", "settings", "policy", "terminal"))
 # name, where, what, what to do instead, and which files have how many
 RULES = [
     ("raw-read", OURS, r"\brustix::io::readv?\b|\brustix::net::recv\w*|\blibc::(?:read|recv|recvfrom|recvmsg)\b|\bUnixStream\b",
@@ -86,24 +87,24 @@ IGNORED = """
 1 crates/deckhand-core/src/docs/edit_cases.rs
 4 crates/deckhand-core/src/docs/proofs.rs
 1 crates/deckhand-core/src/docs/proofs/disk.rs
-1 crates/deckhand-core/src/engine/proofs/disk/harms.rs
-1 crates/deckhand-core/src/engine/proofs/disk/same.rs
+1 crates/deckhand-engine/src/engine/proofs/disk/harms.rs
+1 crates/deckhand-engine/src/engine/proofs/disk/same.rs
 1 crates/deckhand-core/src/ledger/proofs/meddles.rs
 1 crates/deckhand-core/src/ledger/proofs/single.rs
 1 crates/deckhand-core/src/ledger/proofs/whole.rs
 2 crates/deckhand-core/src/memory/index/proofs.rs
 1 crates/deckhand-core/src/memory/proofs/orders.rs
-3 crates/deckhand-core/src/policy/matrix/chains.rs
-2 crates/deckhand-core/src/policy/matrix/formal.rs
-3 crates/deckhand-core/src/policy/matrix/rules.rs
-4 crates/deckhand-core/src/policy/matrix/since_v1.rs
+3 crates/deckhand-policy/src/policy/matrix/chains.rs
+2 crates/deckhand-policy/src/policy/matrix/formal.rs
+3 crates/deckhand-policy/src/policy/matrix/rules.rs
+4 crates/deckhand-policy/src/policy/matrix/since_v1.rs
 2 crates/deckhand-core/src/sessions/proofs/every.rs
-1 crates/deckhand-core/src/terminal/child/tests/model.rs
-1 crates/deckhand-core/src/terminal/picture/tests.rs
-1 crates/deckhand-core/src/terminal/viewers/tests.rs
-1 crates/deckhand-core/src/terminal/viewers/tests/model.rs
-3 crates/deckhand-core/src/terminal/vt/tests.rs
-2 crates/deckhand-core/src/terminal/vt/tests/harm.rs
+1 crates/deckhand-terminal/src/terminal/child/tests/model.rs
+1 crates/deckhand-terminal/src/terminal/picture/tests.rs
+1 crates/deckhand-terminal/src/terminal/viewers/tests.rs
+1 crates/deckhand-terminal/src/terminal/viewers/tests/model.rs
+3 crates/deckhand-terminal/src/terminal/vt/tests.rs
+2 crates/deckhand-terminal/src/terminal/vt/tests/harm.rs
 1 crates/deckhand-core/src/toolset/proofs.rs
 1 crates/deckhand-core/src/workspace/proofs/looks.rs
 2 crates/deckhand-core/src/workspace/proofs/orders.rs

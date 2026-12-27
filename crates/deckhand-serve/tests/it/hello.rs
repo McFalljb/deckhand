@@ -26,7 +26,7 @@ use std::{
 use deckhand_core::{
     engine::{
         HOLDER_NEEDS, Setup,
-        io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch},
+        io::{BeganWith, Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch},
         tokens::{self, Gets, Good, Token},
     },
     model::{place::Place, rows::Change},
@@ -269,6 +269,7 @@ impl Home {
                     window,
                     large_view: FRAME_BYTES_MAX as usize,
                     holder_needs: HOLDER_NEEDS,
+                    began_with: BeganWith::default(),
                 }),
                 around: Around { now: mono, ended, is_told_to_end: is_over, gives_way: None, holder },
                 last: Box::new(move |within| {

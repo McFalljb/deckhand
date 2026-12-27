@@ -126,6 +126,8 @@ impl Seen {
     }
 }
 
+pub type Looks = Rc<dyn Fn(&Look) -> Result<Looked, Refusal>>;
+
 #[derive(Default)]
 pub struct World {
     /// In milliseconds.
@@ -156,6 +158,8 @@ pub struct World {
     pub machine: Option<(PathBuf, disk::Steps)>,
     /// What git says, and every program that a worker runs because it changes something.
     pub answers: answers::Answers,
+    /// What a program says that only looks. `None`: what it was started with.
+    pub looks: Option<Looks>,
     /// Why nothing can be stored or written.
     pub trouble: Option<Refusal>,
     /// Whoever doesn't read lets it fill.
@@ -490,6 +494,10 @@ impl Outside for Worker {
         Ok(self.index.as_mut().expect("just now"))
     }
     fn look(&mut self, look: &Look) -> Result<Looked, Refusal> {
+        let looks = self.there.0.borrow().looks.clone();
+        if let Some(looks) = looks {
+            return looks(look);
+        }
         let said = look.launch().argv.join(" ");
         Ok(Looked { exit: deckhand_protocol::activity::Exit::Code(0), out: said.into(), err: vec![] })
     }
@@ -635,6 +643,7 @@ pub fn setup() -> Setup {
         window: tokens::hash(&Secret::new(WINDOW)),
         large_view: FRAME_BYTES_MAX as usize,
         holder_needs: HOLDER_NEEDS,
+        began_with: BeganWith::default(),
     }
 }
 /// What a core in a test is put together of: a domain's own has only that one and those that it uses.

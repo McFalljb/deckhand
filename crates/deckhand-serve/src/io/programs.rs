@@ -22,8 +22,8 @@ use deckhand_protocol::{
 };
 use rustix::process::{Pid, getpgid};
 
-/// What counts of each output.
-const SAYS_MOST: usize = 1 << 20;
+/// What counts of each output. (A login shell says all of the user's environment, and whatever else its files print.)
+const SAYS_MOST: usize = 4 << 20;
 /// Between asking a program to end and killing it.
 const ASKED: Duration = Duration::from_secs(5);
 /// And until it is gone then: one that waits for a dead disk takes as long as that does.

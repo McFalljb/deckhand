@@ -156,6 +156,7 @@ pub struct Setup {
     pub large_view: usize,
     /// [`HOLDER_NEEDS`]. Only a test has less.
     pub holder_needs: Duration,
+    pub began_with: io::BeganWith,
 }
 
 /// The core can't go on: something that did a part of what it should broke off. The next one starts from the last commit.

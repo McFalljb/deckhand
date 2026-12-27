@@ -304,6 +304,7 @@ impl Lives {
             window: tokens::hash(&token),
             large_view: FRAME_BYTES_MAX as usize,
             holder_needs: HOLDER_NEEDS,
+            began_with: BeganWith::default(),
             installed: None,
             temporary: vec![],
             socket: place(&data.join("core.sock")),

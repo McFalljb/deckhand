@@ -3,7 +3,7 @@
 use std::{cell::RefCell, fs, rc::Rc, time::Duration};
 
 use deckhand_core::{
-    engine::{Core, Event, HOLDER_NEEDS, Setup},
+    engine::{Core, Event, HOLDER_NEEDS, Setup, io::BeganWith},
     model::place::Place,
 };
 use deckhand_files::{credentials::Places, system::Trash};
@@ -89,6 +89,7 @@ fn a_core_starts_from_what_the_one_before_it_stored() {
             window: Sha256([7; 32]),
             large_view: FRAME_BYTES_MAX as usize,
             holder_needs: HOLDER_NEEDS,
+            began_with: BeganWith::default(),
             installed: None,
             failed_version: None,
             is_tried: false,

@@ -164,7 +164,7 @@ fn a_look_says_all_that_it_saw_and_leaves_nothing() {
     assert_eq!(seen.err, b"wrong\n");
     assert_eq!(see("kill -9 $$").exit, Exit::Signal(9));
     // more than counts, on both sides
-    let seen = see("head -c 3000000 /dev/zero; head -c 3000000 /dev/zero >&2; exit 4");
+    let seen = see("head -c 5000000 /dev/zero; head -c 5000000 /dev/zero >&2; exit 4");
     assert_eq!((seen.exit, seen.out.len(), seen.err.len()), (Exit::Code(4), SAYS_MOST, SAYS_MOST));
     // what it began, and left behind
     let left = see("(trap '' TERM; exec sleep 20) >&- 2>&- & echo $!");

@@ -34,7 +34,7 @@ NO_STORE = set("""
 . .. Contents Contents/Info.plist Contents/MacOS ../Helpers/Deckhand ../build.sh build.sh build-web.sh Cargo.toml absent default exe info share stat sudo tag ready
 file.sig file.txt new.md out.txt tmp.txt sec-scan.md released-v1.json version.json ci.yml .editorconfig agents.override.md DeckhandEditor applying autostash MERGE_AUTOSTASH deckhand-tests-have-no-home deckhand-mod-host test-asid- test-holder-rev deckhand-shot.png
 .local/share/pi-desk pi-desk pi-desk- pi-desk.app dev.pi-desk.app deckhand-core.service
-memory.md extensions/memory
+memory.md extensions/memory PROTOCOL.md
 """.split())
 # Half a file under its passing name, a socket, a folder in the system's temporary one: nothing an importer can meet and use.
 PASSING = set("""

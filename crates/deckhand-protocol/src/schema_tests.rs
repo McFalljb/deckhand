@@ -443,6 +443,11 @@ fn what_is_taken_can_be_passed_on(many: u64) {
                 assert!(read_passed_on(&relayed).is_ok() && matches!(read_core(&write(&call(command))), Ok(FromCore::Message(_))), "{within}");
                 true
             }
+            Ok(ClientMessage::PluginCommand(request)) => {
+                let relayed = write(&ClientMessage::PluginCommand(request.clone()));
+                assert!(read_passed_on(&relayed).is_ok() && matches!(read_core(&write(&call(request.call.into()))), Ok(FromCore::Message(_))), "{within}");
+                true
+            }
             _ => false,
         };
         assert!(passed_on(&with(nested(JSON.depth))) && !passed_on(&with(nested(JSON.depth + 1))), "{within}");

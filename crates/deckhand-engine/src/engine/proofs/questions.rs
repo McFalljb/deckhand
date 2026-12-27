@@ -577,7 +577,7 @@ fn only_an_agents_ask_about_a_library_item_becomes_a_proposal() {
     // Visiting remote agent (`agent.machine.is_some()`) with `WriteSkill: Ask` must NEVER route into local `May::Propose`.
     {
         let mut desk = Desk::of(setup(), &CAST);
-        let mut window = desk.window();
+        let _window = desk.window();
         let visiting_id: AgentId = "agt_1@0707070707070707".parse().unwrap();
         let token = Token { caller: Caller::Agent { agent: visiting_id, role: deckhand_protocol::caller::AgentRole::TabAgent }, gets: tokens::Gets::Nothing, tab: None, session: None, good: always() };
         desk.does(|cx| {
@@ -594,11 +594,9 @@ fn only_an_agents_ask_about_a_library_item_becomes_a_proposal() {
             SkillWrite { skill: "tidy".parse().unwrap(), op: SkillOp::Add, description: None, body: None, version: None, hash: None, scope: Some(OrAll::ALL), locked: None, evidence: None, why: None }
                 .into();
         desk.asks(&mut visiting, cmd);
-        let ans = desk.answer(&mut visiting);
-        assert!(matches!(ans, Asks(..)), "visiting remote agent must stay a question and never route into local Propose: {ans:?}");
+        assert_eq!(desk.answer(&mut visiting), Refused(ErrorCode::UserOnly));
         assert_eq!(did(&desk), None, "visiting remote agent must not invoke local propose()");
-        assert!(!desk.model().engine.asks.is_empty());
-        let _ = &mut window;
+        assert!(desk.model().engine.asks.is_empty(), "a visiting agent cannot ask the local window for approval");
     }
 }
 

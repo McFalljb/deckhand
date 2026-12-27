@@ -303,17 +303,19 @@ impl Library {
         self.all.iter().filter(|it| texts.iter().any(|text| text.split(|c: char| !c.is_alphanumeric()).any(|word| word == it.word))).map(|it| &*it.name).collect()
     }
 }
-/// Whoever can ask at all, with the token or the link that they would have. If the user has to say yes, they do.
-fn comes(desk: &mut Desk, case: &Case) -> Option<Someone> {
+/// The window answers local questions, but a visiting agent cannot obtain a confirmation over the link.
+fn comes(desk: &mut Desk, case: &Case) -> Option<(Someone, May)> {
     let caller = case.begins(desk);
-    Some(match &caller {
+    let may = if matches!(&caller, Caller::Agent { agent, .. } if agent.machine.is_some()) { case.unasked } else { case.asked };
+    let who = match &caller {
         Caller::UserHere {} => desk.window(),
         Caller::UserInBrowser { .. } => desk.browser(),
         Caller::UserElsewhere { .. } => desk.pairs(a_machine()).unwrap(),
         Caller::Agent { .. } | Caller::Script {} => desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: always() }),
         Caller::Plugin { .. } => desk.plugin("keel", if case.name == "a plugin that reads" { &[PluginCapability::ReadState] } else { &[PluginCapability::SendText] }),
         _ => return None,
-    })
+    };
+    Some((who, may))
 }
 fn asks_with_a_yes<C: CommandArgs + Into<Command>>(desk: &mut Desk, window: &mut Someone, who: &mut Someone, command: C) -> Result<C::Reply, Refusal> {
     desk.asks(who, command);
@@ -345,8 +347,8 @@ fn every_way(which: usize) {
                 "built anew" => _ = does_at_once(&mut desk, &mut window, MemoryRebuild { from_scratch: Some(true) }),
                 _ => {}
             }
-            let Some(mut who) = comes(&mut desk, &case) else { break };
-            let should = library.seen_by(&case.asked);
+            let Some((mut who, may)) = comes(&mut desk, &case) else { break };
+            let should = library.seen_by(&may);
             let name = format!("{when}, {}", case.name);
             if when == "built anew" {
                 for _ in 0..4 {

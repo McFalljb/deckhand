@@ -7,6 +7,10 @@ fn main() {
     let grammars = here.join("../../vendor/tree-sitter/grammars");
     let mut build = cc::Build::new();
     build.warnings(false).flag_if_supported("-w");
+    build.std("c11"); // C++'s scanner says `static_assert`, which Microsoft's compiler has only then
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        build.flag("/utf-8"); // (or it reads the sources in the machine's own code page)
+    }
     build.include(grammars.join("typescript/src")); // for common/scanner.h; the others find their headers themselves
     for grammar in folders(&grammars) {
         let name = grammar.file_name().and_then(|n| n.to_str()).expect("an ASCII name").to_owned();

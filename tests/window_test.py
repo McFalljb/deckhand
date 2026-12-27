@@ -119,13 +119,18 @@ class Window(unittest.TestCase):
             self.assertEqual((said["window"], said["crates"]), ("true", "true"), f"the window is built with {folder}: ci-lanes.sh")
             # what is not ours is compiled once for all checkouts, by the contents of its folder
             self.assertEqual(folder.startswith("vendor/"), folder in window.window_cargo.FOLDERS, f"{folder}: window_cargo.FOLDERS")
+        # and with the core's grammars
+        self.assertIn("crates/deckhand-syntax", outside)
+        said = self.lanes("vendor/tree-sitter/grammars/javascript/src/parser.c")
+        self.assertEqual((said["window"], said["crates"]), ("true", "true"), "the window is built with the grammars: ci-lanes.sh")
         # CI makes some of it look old, so that its cache is used: then the cache's key must have it
         setup = (top / ".github/actions/setup/action.yml").read_text()
         key = re.search(r"key: window-.*", setup)[0]
         vendored = [re.search(rf"{name}: .*?hashFiles\((.*?)\)", setup[setup.index(key):])[1] for name in ("key", "restore-keys")]
         self.assertEqual(*vendored, "a branch may begin with a cache of the same vendored code, and finds none: setup/action.yml")
         old = re.search(r"run: find (.*) -exec touch", setup)[1].split()
-        self.assertIn("vendor/tree-sitter/rust", old)
+        # (all that crates/deckhand-syntax/build.rs is run for, or every run compiles the grammars again)
+        self.assertLessEqual({"vendor/tree-sitter/rust", "vendor/tree-sitter/grammars", "crates/deckhand-syntax/build.rs", "crates/deckhand-syntax/scanners"}, set(old))
         for path in old:
             self.assertTrue(f"'{path}'" in key or f"'{path}/**'" in key, f"{path} looks old, and the cache's key hasn't it: setup/action.yml")
 

@@ -222,12 +222,13 @@ pub fn change(cx: &mut Cx<'_>, session: SessionId, mut change: Change) -> Result
         Change::Close(closes) => let_go(cx, closes),
         _ => {}
     }
+    let had_files = cx.model[Sessions].layout(session).is_ok_and(|layout| layout.files.is_some());
     let is_over = matches!(&change, Change::Close(closes) if closes.session.is_some());
     cx.model[Sessions].writes(session, (!is_over).then_some(now));
     if is_over {
         shown::closed(cx, session);
     } else {
-        shown::follows(cx, session);
+        shown::follows(cx, session, had_files);
     }
     if cx.caller.is_user() {
         start::seen(cx, by.viewer());

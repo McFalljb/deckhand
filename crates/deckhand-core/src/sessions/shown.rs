@@ -82,8 +82,12 @@ impl At {
             self.visits.push((session, now));
         }
     }
-    fn here(&self) -> Option<Back> {
-        self.session.map(|session| Back { session, files: self.page == LeftTab::Files })
+    fn here(&self, model: &Model, viewer: Viewer) -> Option<Back> {
+        self.session.map(|session| {
+            let files = self.page == LeftTab::Files
+                || model[Sessions].layout(session).ok().zip(model[Sessions].sight(session, viewer).ok()).is_some_and(|(layout, sight)| side(self.page, &layout, &sight) == Side::Files);
+            Back { session, files }
+        })
     }
     fn goes_back(&mut self) {
         let back = self.back.take();
@@ -93,7 +97,7 @@ impl At {
 }
 /// These pages take the room of the session, too.
 fn covers_all(page: LeftTab) -> bool {
-    matches!(page, LeftTab::Docks | LeftTab::Inventory | LeftTab::AllJobs | LeftTab::Plugins | LeftTab::Services)
+    matches!(page, LeftTab::Docks | LeftTab::Inventory | LeftTab::Jobs | LeftTab::AllJobs | LeftTab::Plugins | LeftTab::Services)
 }
 
 pub(super) fn at(model: &Model, viewer: Viewer) -> Cow<'_, At> {
@@ -156,7 +160,7 @@ pub(super) fn goes_to(cx: &mut Cx<'_>, session: SessionId, side: Option<Side>) {
         return is_at(cx, viewer, new);
     }
     if !(to_atlas && from_atlas) {
-        new.back = was.here().filter(|_| to_atlas);
+        new.back = was.here(cx.model, viewer).filter(|_| to_atlas);
     }
     new.session = Some(session);
     match side {
@@ -169,8 +173,8 @@ pub(super) fn goes_to(cx: &mut Cx<'_>, session: SessionId, side: Option<Side>) {
 /// The place is another one now, and all that follows from that.
 fn comes_to(cx: &mut Cx<'_>, viewer: Viewer, was: &At, now: At) {
     let session = now.session;
-    if !has_atlas(cx.model, &now) {
-        arranged::leaves_the_prompt(cx, viewer);
+    if !has_atlas(cx.model, &now) || covers_all(now.page) {
+        arranged::leaves_atlas(cx, viewer);
     }
     is_at(cx, viewer, now);
     if let Some(session) = session {
@@ -208,6 +212,8 @@ pub fn shows_atlas(cx: &mut Cx<'_>, open: bool) -> Result<(), Refusal> {
     let new = without_atlas(cx, &was);
     if new != was {
         comes_to(cx, viewer, &was, new);
+    } else if arranged::leaves_atlas(cx, viewer) {
+        looks(cx, viewer);
     }
     Ok(())
 }
@@ -286,16 +292,21 @@ fn has_keyboard(cx: &mut Cx<'_>, viewer: Viewer, session: SessionId) {
     }
 }
 /// Something was done with the tabs of this session. Whoever is there, and has the keyboard on the other side by that, sees that one from now on.
-pub(super) fn follows(cx: &mut Cx<'_>, session: SessionId) {
+pub(super) fn follows(cx: &mut Cx<'_>, session: SessionId, had_files: bool) {
     for viewer in viewers(cx.model) {
         let was = at(cx.model, viewer).into_owned();
         let sessions = &cx.model[Sessions];
         if was.session == Some(session)
             && let (Ok(layout), Ok(sight)) = (sessions.layout(session), sessions.sight(session, viewer))
             && let Some(keyboard) = layout.side_of(sight.keyboard())
-            && keyboard != side(was.page, &layout, &sight)
+            && let shown_side = side(was.page, &layout, &sight)
+            && keyboard != shown_side
         {
-            is_at(cx, viewer, At { page: if keyboard == Side::Files { LeftTab::Files } else { sessions_page() }, ..was });
+            if !had_files && was.page == LeftTab::Files && shown_side == Side::Files {
+                has_keyboard(cx, viewer, session);
+            } else {
+                is_at(cx, viewer, At { page: if keyboard == Side::Files { LeftTab::Files } else { sessions_page() }, ..was });
+            }
         }
     }
 }
@@ -450,7 +461,7 @@ impl Handle<Sessions> for SessionShowNone {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let viewer = Viewer::of(&cx.see());
         let was = at(cx.model, viewer).into_owned();
-        let back = if has_atlas(cx.model, &was) { was.back } else { was.here().or(was.back) };
+        let back = if has_atlas(cx.model, &was) { was.back } else { was.here(cx.model, viewer).or(was.back) };
         comes_to(cx, viewer, &was, At { session: None, back, page: sessions_page(), ..was.clone() });
         Ok(Done {}.into())
     }

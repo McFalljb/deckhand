@@ -249,9 +249,10 @@ fn the_keyboard_is_on_the_side_that_they_see() {
     assert_eq!(keys(&mut user), (Page, 3), "a session that they choose is shown with its tabs");
     // To Atlas and back, to another one, and with the next core.
     user.says(page(Files));
+    user.says(page(LeftTab::Tools));
     user.says(atlas(true));
     user.says(atlas(false));
-    assert_eq!(keys(&mut user), (Files, 7));
+    assert_eq!(keys(&mut user), (Files, 7), "Files -> Tools -> Atlas -> Back keeps Files");
     user.desk.restart(Ends::Killed);
     user.opens_the_window();
     assert_eq!(keys(&mut user), (Files, 7));
@@ -349,6 +350,7 @@ fn nobody_else_covers_atlas() {
     let mut script = user.desk.program(for_script());
     user.says(atlas(true));
     assert_eq!((tells(&mut user, &mut script, page(LeftTab::Docks)), user.here()), (USER_ONLY, (Some(0), Some(1), Page)));
+    assert_eq!((tells(&mut user, &mut script, page(LeftTab::Jobs)), user.here()), (USER_ONLY, (Some(0), Some(1), Page)));
     assert_eq!((tells(&mut user, &mut script, page(LeftTab::Tools)), user.here()), (Done, (Some(0), Some(1), LeftTab::Tools)), "this is only beside it");
 }
 /// Neither off one of the column's nor off one that has the keyboard. (To bring one that covers all before a session anybody may.)
@@ -399,6 +401,33 @@ fn whoever_leaves_atlas_leaves_its_prompt() {
         assert_eq!(user.navigation().focus, Some(Line::cleaned("palette")), "what is nothing of Atlas's stays");
         user.says(to(""));
     }
+    // Atlas's own pages (e.g. atlas:inbox) also clear on departure, including closing them when Atlas's session wasn't open.
+    user.says(focus(user.all[0]));
+    user.is_in_front(None, true, false);
+    user.says(atlas(true));
+    user.says(to("atlas:inbox"));
+    user.says(atlas(false));
+    assert_eq!(user.navigation().focus, None);
+    user.does(&mut script, to("files_filter"));
+    user.marks_all();
+    user.says(to("atlas:inbox"));
+    assert!(shown::in_view(user.desk.model(), Viewer::Window).is_none());
+    user.says(atlas(false));
+    assert_eq!(user.navigation().focus, None);
+    assert!(!user.unseen().contains(&3), "leaving atlas:inbox uncovers the session behind it");
+}
+
+#[test]
+fn opening_the_first_file_on_files_keeps_them_on_files() {
+    let mut user = User::new();
+    let one = user.all[0];
+    let mut phone = user.browser();
+    user.says(page(Files));
+    user.does(&mut phone, page(Files));
+    user.desk.does(|cx| opens_one(cx, one, 20, a_tab(one, Kind::Changes, false), Front::Shown));
+    assert_eq!(user.here().2, Files);
+    assert_eq!(user.at(&mut phone).2, Files);
+    assert_eq!(user.shows().desk.unwrap().tab, Some(tab(20)));
 }
 
 fn closes(user: &mut User, session: SessionId, only: u64) {
@@ -598,7 +627,7 @@ fn seen_is_what_somebody_in_front_has_before_them() {
 fn what_a_page_covers_from_the_first_isnt_seen() {
     let mut user = User::new();
     user.is_in_front(None, true, false);
-    for covers in [LeftTab::Docks, LeftTab::Inventory, LeftTab::AllJobs, LeftTab::Plugins, LeftTab::Services] {
+    for covers in [LeftTab::Docks, LeftTab::Inventory, LeftTab::Jobs, LeftTab::AllJobs, LeftTab::Plugins, LeftTab::Services] {
         user.says(atlas(true));
         user.marks_all();
         user.says(page(covers));

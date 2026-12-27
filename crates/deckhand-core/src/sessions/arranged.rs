@@ -244,10 +244,16 @@ pub(super) fn is_covered(model: &Model, viewer: Viewer) -> bool {
 pub(super) fn is_at_the_prompt(model: &Model, viewer: Viewer) -> bool {
     focus(model, viewer) == ATLAS_PROMPT
 }
+fn is_of_atlas(widget: &str) -> bool {
+    widget == ATLAS_PROMPT || widget == "atlas" || widget.starts_with("atlas:") || widget.starts_with("atlas_")
+}
 /// They are at Atlas no more.
-pub(super) fn leaves_the_prompt(cx: &mut Cx<'_>, viewer: Viewer) {
-    if is_at_the_prompt(cx.model, viewer) {
+pub(super) fn leaves_atlas(cx: &mut Cx<'_>, viewer: Viewer) -> bool {
+    if is_of_atlas(focus(cx.model, viewer)) {
         cx.model[Sessions].arranged_now.change(&viewer).expect("its focus is there").focus = None;
+        true
+    } else {
+        false
     }
 }
 /// The page on which this part is, if that has to show for it.

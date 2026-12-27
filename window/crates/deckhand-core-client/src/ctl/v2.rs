@@ -2,13 +2,14 @@
 //! waits until that is over, and prints each message that comes meanwhile on a line of its own, just as it came.
 //!
 //! An argument is a command (`{"type":"tab.close",…}`), or a whole message of a client's (`{"type":"events.subscribe"}`), which is
-//! sent as it is. What comes on a stream, like the text of a document, isn't printed.
+//! sent as it is. A whole `command` has an id of its sender's own, which says the run that this one then is (`ClientRun`). So all
+//! commands beside it need an id of that run, too. What comes on a stream, like the text of a document, isn't printed.
 //!
 //! It is whoever the token in its environment was made for, never the window: that would end the link of the user's own.
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{ErrorKind, Write};
-use std::os::fd::{AsFd, AsRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -35,30 +36,36 @@ const WELCOME: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(60);
 /// While so many others wait to be let in.
 const LET_IN_PAUSE: Duration = Duration::from_millis(10);
+/// macOS says of a core that so many wait for that nobody listens there. So it is asked again so many times.
+const REFUSED_TRIES: u32 = 5;
 const PIECE: usize = 64 << 10;
 
 /// `deckhand --ctl ARGS…` for this process. Its exit code: 0; 1 if something failed or was refused; 2 if it was called wrongly, and
 /// then nothing was sent. `at`: this user's own core, which is started if it doesn't run. Another one never is.
 /// `programs`: `None` if this app brings no core along.
 pub fn run_v2(args: &[String], env: &Env, at: &Checked, programs: Option<&Programs>) -> i32 {
-    let mut start = || {
-        let programs = programs.ok_or("this app brings no core along")?;
-        for told in [programs.install(at)?, programs.launch(at)?] {
-            told.notes.lines().for_each(|note| eprintln!("deckhand --ctl: {note}"));
-        }
-        Ok(())
-    };
-    let ctl = Ctl { own: places::run_v2(at.run()).join(CORE_SOCKET), start: &mut start, check: core_peer_check, answer: ANSWER };
+    let mut start = || start(programs.ok_or("this app brings no core along")?, at, &mut |note| eprintln!("deckhand --ctl: {note}"));
+    let own = places::run_v2(at.run()).join(CORE_SOCKET);
+    let ctl = Ctl { own, dial: &mut |path| sock::connect(path), start: &mut start, check: core_peer_check, welcome: WELCOME, answer: ANSWER };
     ctl.run(args, env, &mut std::io::stdout(), &mut std::io::stderr())
+}
+
+/// What the first says counts also if the second fails.
+fn start(programs: &Programs, at: &Checked, note: &mut dyn FnMut(&str)) -> Result<(), String> {
+    programs.install(at)?.notes.lines().for_each(&mut *note);
+    programs.launch(at)?.notes.lines().for_each(note);
+    Ok(())
 }
 
 struct Ctl<'a> {
     /// This user's own core.
     own: PathBuf,
+    dial: &'a mut dyn FnMut(&Path) -> std::io::Result<OwnedFd>,
     /// Returns once that answers.
     start: &'a mut dyn FnMut() -> Result<(), String>,
     /// Who is at the other end. Before that is known nothing is sent.
     check: fn(RawFd) -> Result<Peer, String>,
+    welcome: Duration,
     /// So long each answer is waited for.
     answer: Duration,
 }
@@ -90,6 +97,13 @@ impl Ctl<'_> {
                 return 2;
             }
         };
+        let run = match run_of(&asks) {
+            Ok(run) => run,
+            Err(why) => {
+                says(&why);
+                return 1;
+            }
+        };
         let [token, socket] = [env.get("DECKHAND_TOKEN"), env.get("DECKHAND_SOCKET")].map(|said| said.filter(|value| !value.is_empty()));
         let Some(token) = token else {
             says("DECKHAND_TOKEN must be set (Settings › Copy a control token gives it, and DECKHAND_SOCKET)");
@@ -97,7 +111,7 @@ impl Ctl<'_> {
         };
         let socket = socket.map_or_else(|| self.own.clone(), PathBuf::from);
         let answer = self.answer;
-        let mut talk = match self.open(&socket, Secret::new(token), out) {
+        let mut talk = match self.open(&socket, Secret::new(token), run, out) {
             Ok(talk) => talk,
             Err(why) => {
                 says(&why.text());
@@ -124,22 +138,19 @@ impl Ctl<'_> {
     }
 
     /// Nothing is sent before the check, and what comes with the welcome isn't lost.
-    fn open<'o>(self, path: &Path, token: Secret, out: &'o mut dyn Write) -> Result<Talk<'o>, Ends> {
-        let until = |time| Instant::now() + time;
-        let socket = match connect(path, until(WELCOME)) {
+    fn open<'o>(mut self, path: &Path, token: Secret, run: ClientId, out: &'o mut dyn Write) -> Result<Talk<'o>, Ends> {
+        let socket = match self.connect(path) {
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) && is_same(path, &self.own) => {
                 (self.start)().map_err(|why| format!("cannot start Deckhand's core: {why}"))?;
-                connect(path, until(WELCOME))
+                self.connect(path).map_err(|e| format!("Deckhand's core was started, and doesn't answer at {}: {e}", path.display()))?
             }
-            socket => socket,
+            socket => socket.map_err(|e| format!("cannot connect to {}: {e}", path.display()))?,
         };
-        let socket = socket.map_err(|e| format!("cannot connect to {}: {e}", path.display()))?;
         let peer = (self.check)(socket.as_raw_fd())?;
-        // (the keys of a hasher are random, and those of the next one are others)
-        let run = ClientRun { id: ClientId(RandomState::new().build_hasher().finish()), received: Count::default() };
-        let mut talk = Talk { socket, peer, came: vec![], run: run.id, welcome: None, out };
+        let mut talk = Talk { socket, peer, came: vec![], run, welcome: None, out };
+        let run = ClientRun { id: run, received: Count::default() };
         let hello = Hello { protocol: PROTOCOL, client: Client::Program(ProgramHello { token }), version: None, run: Some(run) };
-        let until = until(WELCOME);
+        let until = Instant::now() + self.welcome;
         talk.send(&write_hello(&hello), until)?;
         match talk.next(until)?.ok_or("no welcome from Deckhand in time")?.1 {
             FromCore::Message(CoreMessage::Welcome(welcome)) if (PROTOCOL.accepts..=PROTOCOL.speaks).contains(&welcome.protocol) => talk.welcome = Some(welcome),
@@ -147,6 +158,18 @@ impl Ctl<'_> {
             _ => return Err("Deckhand sent something else than its welcome".into()),
         }
         Ok(talk)
+    }
+
+    fn connect(&mut self, path: &Path) -> std::io::Result<UnixStream> {
+        let (until, mut refused) = (Instant::now() + self.welcome, 0);
+        loop {
+            match (self.dial)(path) {
+                Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < until => {}
+                Err(e) if e.kind() == ErrorKind::ConnectionRefused && refused < REFUSED_TRIES => refused += 1,
+                socket => return socket.map(UnixStream::from),
+            }
+            std::thread::sleep(LET_IN_PAUSE);
+        }
     }
 }
 
@@ -160,24 +183,37 @@ fn read(args: &[String]) -> Result<(Duration, Vec<Ask>), String> {
         let Ok(Value::Object(fields)) = serde_json::from_str(text) else { return Err(format!("not a JSON object: {text}")) };
         let word = |name| fields.get(name).and_then(Value::as_str);
         let is_message = word("type").is_some_and(|kind| ClientMessage::KINDS.contains(&kind));
-        let id = word("id").filter(|_| matches!(word("type"), Some("command" | "agent_command"))).and_then(|id| id.parse().ok());
-        Ok(if is_message { Ask::Message(text.clone(), id) } else { Ask::Command(text.clone()) })
+        Ok(match word("type") {
+            Some("command" | "agent_command") => Ask::Request(text.clone(), word("id").and_then(|id| id.parse().ok())),
+            _ if is_message => Ask::Message(text.clone()),
+            _ => Ask::Command(text.clone()),
+        })
     });
     Ok((Duration::from_millis(wait.into()), asks.collect::<Result<_, _>>()?))
 }
 enum Ask {
     Command(String),
-    /// With the id of its answer, if it has one.
-    Message(String, Option<RequestId>),
+    /// A whole message with a command in it. `None`: its id is missing or none, and nobody could be answered.
+    Request(String, Option<RequestId>),
+    /// One that has no answer.
+    Message(String),
 }
-
-fn connect(path: &Path, until: Instant) -> std::io::Result<UnixStream> {
-    loop {
-        match sock::connect(path) {
-            Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < until => std::thread::sleep(LET_IN_PAUSE),
-            socket => return socket.map(UnixStream::from),
+/// A core ends the link at a request of another run. And a run that its caller names can have sent commands before: one of ours with
+/// the next number could get the answer of an old one, and never be done.
+fn run_of(asks: &[Ask]) -> Result<ClientId, String> {
+    let mut named = None;
+    for (n, ask) in (1..).zip(asks) {
+        let Ask::Request(_, id) = ask else { continue };
+        let id = id.ok_or_else(|| format!("argument {n} needs an id: req_, the store's epoch, _, 16 digits 0-9 a-f for the run, _ and a number"))?;
+        if *named.get_or_insert(id.client) != id.client {
+            return Err(format!("argument {n} is of another run than the one before it"));
         }
     }
+    if named.is_some() && asks.iter().any(|ask| matches!(ask, Ask::Command(_))) {
+        return Err("beside a command with an id each needs one".into());
+    }
+    // (the keys of a hasher are random, and those of the next one are others)
+    Ok(ClientId(named.unwrap_or_else(|| RandomState::new().build_hasher().finish())))
 }
 /// The core gives its programs the whole path of its socket, and ours can lead there through a link.
 fn is_same(path: &Path, own: &Path) -> bool {
@@ -199,7 +235,8 @@ impl Talk<'_> {
     fn ask(&mut self, n: u64, ask: &Ask, within: Duration) -> Result<bool, Ends> {
         let until = Instant::now() + within;
         let (message, id) = match ask {
-            Ask::Message(text, id) => (text.clone(), *id),
+            Ask::Request(text, id) => (text.clone(), *id),
+            Ask::Message(text) => (text.clone(), None),
             Ask::Command(text) => {
                 let epoch = self.welcome.as_ref().expect("it was let in").store_epoch;
                 let id = RequestId { epoch, client: self.run.0, seq: n.into() };
@@ -279,15 +316,17 @@ impl Talk<'_> {
         Ok(())
     }
 
-    /// Whether it can be read, and written. Neither: the time is up.
+    /// Whether it can be read, and written. Neither: the time is up, also if there is more: a core that never stops sending keeps
+    /// nobody here.
     fn waits(&self, read: bool, write: bool, until: Instant) -> Result<(bool, bool), Ends> {
         loop {
             let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok((false, false));
+            }
             let ready = poll::wait(&[Want { name: (), fd: self.socket.as_fd(), read, write }], Some(left))?;
-            match ready.first() {
-                Some(it) => return Ok((it.read, it.write)),
-                None if left.is_zero() => return Ok((false, false)),
-                None => {}
+            if let Some(it) = ready.first() {
+                return Ok((it.read, it.write));
             }
         }
     }

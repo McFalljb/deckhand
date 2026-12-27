@@ -1,19 +1,20 @@
 //! How large the panes on the screen are, for the core: a program starts at the size of its pane, and so the core has to have
 //! heard that before.
 //!
-//! [`PaneSizes::laid_out`] after each draw that moved a pane, and at another font or scale; [`PaneSizes::link_began`] with each
-//! new link. What these make new, [`PaneSizes::tells`] gives, for `Session::panes`.
+//! [`PaneSizes::arranged`] with each new view of the panes; [`PaneSizes::laid_out`] once that is drawn, also if no pane moved, and at
+//! another font or scale; [`PaneSizes::link_began`] with each new link. What these make new, [`PaneSizes::tells`] gives, for `Session::panes`.
 
 use deckhand_protocol::command::desk::StartSize;
 use deckhand_protocol::frame::Grid;
-use deckhand_protocol::id::PaneId;
+use deckhand_protocol::id::{PaneId, SplitId};
 use deckhand_protocol::limits::{COLUMNS_MAX, ROWS_MAX};
 use deckhand_protocol::message::{PaneRoom, PaneSize, Panes};
-use deckhand_protocol::view::{PaneNode, SessionPanes};
+use deckhand_protocol::view::{PaneNode, PaneSplitNode, SessionPanes};
 use deckhand_terminal::grid::Metrics;
 use gpui_kit::{Pixels, Size};
 
 pub struct PaneSizes {
+    shown: Vec<Tree>,
     now: Panes,
     /// What the core of this link knows. Of a new link: nothing.
     told: Panes,
@@ -23,17 +24,43 @@ const NONE: Panes = Panes { panes: vec![], room: None };
 
 impl Default for PaneSizes {
     fn default() -> Self {
-        Self { now: NONE, told: NONE }
+        Self { shown: vec![], now: NONE, told: NONE }
     }
 }
 
+/// What the places of panes hang on: not their tabs, nor who has the keyboard.
+#[derive(PartialEq)]
+struct Tree {
+    nodes: Vec<Node>,
+    zoomed: Option<PaneId>,
+}
+#[derive(PartialEq)]
+enum Node {
+    Pane(PaneId, Option<SplitId>),
+    Split(PaneSplitNode),
+}
+
 impl PaneSizes {
-    /// Measures all of them anew. `place`: the room that this very pane was last drawn in, and `None` if it isn't on the screen:
+    /// These are to be on the screen from now on. If they are others than before, or stand in another way, **none has a size until
+    /// they are drawn so:** also one that was there had the room of before.
+    pub fn arranged<'a>(&mut self, shown: impl IntoIterator<Item = &'a SessionPanes>) {
+        let layouts = shown.into_iter().flat_map(|it| [Some(&it.main), it.files.as_ref()]).flatten();
+        let node = |node: &PaneNode| match node {
+            PaneNode::Pane(leaf) => Node::Pane(leaf.pane, leaf.within),
+            PaneNode::Split(split) => Node::Split(split.clone()),
+        };
+        let shown = layouts.map(|layout| Tree { nodes: layout.nodes.iter().map(node).collect(), zoomed: layout.zoomed }).collect();
+        if self.shown != shown {
+            self.shown = shown;
+            self.now.panes.clear();
+        }
+    }
+
+    /// Measures all of them anew, once they are drawn as they were `arranged`. `place`: the room that this very pane was drawn in, and `None` if it isn't on the screen:
     /// it was never drawn, or another one is zoomed. **Never that of a tab in it:** after a split a tab can still have the place
     /// of before. `padding`: around a terminal's cells. `room`: as in [`Panes`].
-    pub fn laid_out<'a>(&mut self, shown: impl IntoIterator<Item = &'a SessionPanes>, place: impl Fn(PaneId) -> Option<Size<Pixels>>, metrics: &Metrics, padding: Pixels, room: Option<PaneRoom>) {
-        let nodes = shown.into_iter().flat_map(|it| [Some(&it.main), it.files.as_ref()]).flatten().flat_map(|layout| &layout.nodes);
-        let leaves = nodes.filter_map(|node| if let PaneNode::Pane(leaf) = node { Some(leaf.pane) } else { None });
+    pub fn laid_out(&mut self, place: impl Fn(PaneId) -> Option<Size<Pixels>>, metrics: &Metrics, padding: Pixels, room: Option<PaneRoom>) {
+        let leaves = self.shown.iter().flat_map(|tree| &tree.nodes).filter_map(|node| if let Node::Pane(pane, _) = node { Some(*pane) } else { None });
         let panes = leaves.filter_map(|pane| Some(PaneSize { pane, grid: grid(place(pane)?, metrics, padding)? })).collect();
         self.now = Panes { panes, room };
     }
@@ -103,7 +130,8 @@ mod tests {
         fn lays_out(&mut self, shown: &SessionPanes) {
             let metrics = self.metrics();
             let places = &self.places;
-            self.sizes.laid_out([shown], |pane| places.iter().find(|(n, _)| id(**n) == pane).map(|(_, at)| *at), &metrics, PADDING, None);
+            self.sizes.arranged([shown]);
+            self.sizes.laid_out(|pane| places.iter().find(|(n, _)| id(**n) == pane).map(|(_, at)| *at), &metrics, PADDING, None);
         }
         /// What fits there, counted cell by cell.
         fn fits(&mut self, n: u64) -> Grid {
@@ -142,17 +170,24 @@ mod tests {
         let (whole, all) = (screen.fits(1), screen.all(&[1]));
         assert_eq!(screen.sizes.starts_in(Some(id(1))), (all, StartSize::Pane(whole)));
 
-        // split, and not drawn since: also if something else has all measured anew
-        assert_eq!(screen.sizes.starts_in(Some(id(2))), (None, StartSize::NotLaidOut));
-        screen.lays_out(&two());
+        // the same again, and another tab in it: it stands as before
+        let mut tabs = one("pane_1");
+        tabs["nodes"][0]["tabs"] = json!(["tab_1"]);
+        screen.sizes.arranged([&shown(tabs, Value::Null)]);
+        assert_eq!(screen.sizes.starts_in(Some(id(1))), (None, StartSize::Pane(whole)));
+
+        // split, and not drawn since: neither has a size, and the core forgets that of before
+        screen.sizes.arranged([&two()]);
+        assert_eq!(screen.sizes.starts_in(Some(id(1))), (screen.all(&[]), StartSize::NotLaidOut));
         assert_eq!(screen.sizes.starts_in(Some(id(2))), (None, StartSize::NotLaidOut));
 
         screen.places.extend([(1, size(px(500.), px(600.))), (2, size(px(299.), px(600.)))]);
         screen.lays_out(&two());
         let (half, all) = (screen.fits(2), screen.all(&[1, 2]));
-        assert!(half.cols < whole.cols && screen.fits(1) != half);
+        let kept = screen.fits(1);
+        assert!(half.cols < kept.cols && kept.cols < whole.cols);
         assert_eq!(screen.sizes.starts_in(Some(id(2))), (all, StartSize::Pane(half)), "the sizes go first");
-        assert_eq!(screen.sizes.tells(), None);
+        assert_eq!(screen.sizes.starts_in(Some(id(1))), (None, StartSize::Pane(kept)));
 
         // the first is zoomed: the other is nowhere
         screen.places = [(1, size(px(800.), px(600.)))].into();

@@ -1365,6 +1365,7 @@ pub(super) fn open_offline(places: &Places, db_path: PathBuf) -> io::Result<Core
         version: None,
         managed: false,
         installed: None,
+        integrations: None,
         failed_version: None,
         is_tried: false,
         gives_way: false,

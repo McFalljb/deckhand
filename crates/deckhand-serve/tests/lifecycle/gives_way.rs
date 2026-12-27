@@ -217,7 +217,9 @@ fn becomes_it(what: &str, rig: &Rig, one: &str, two: &str) {
     is_as_launched("becomes it", &all[1], last);
 
     // What runs is kept also if the new one crashes before anybody knows whether it works, whatever the user has set
-    rig.play(json!({ "trial": PATIENT }));
+    // (where its last look is awaited below, the file has to be gone before that, also on a busy machine)
+    let goes_on = if what == NOTHING_IS_KEPT { 3000 } else { PATIENT[1] };
+    rig.play(json!({ "trial": [PATIENT[0], goes_on, PATIENT[2]] }));
     rig.kill(core);
     rig.wait_until("the holder starts one", || rig.trial() == tried(two, 2));
     waits_for(rig, two);

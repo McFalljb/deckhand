@@ -261,7 +261,11 @@ jobs:
   rust-long:
     needs: paths
     if: github.event_name == 'workflow_dispatch' && inputs.long && needs.paths.outputs.rust == 'true'
-    name: rust (long)
+    name: rust (long, ${{ matrix.part }} of 3)
+    # (all of them on one machine take more than forty minutes)
+    strategy:
+      fail-fast: false
+      matrix: { part: [1, 2, 3] }
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -273,11 +277,12 @@ jobs:
         with: { odin: "false", cef: "false", crates: "true" }
       - name: The long tests, optimised
         run: scripts/check-rust.sh long
+        env: { LONG_PART: "${{ matrix.part }}/3" }
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true
         with:
-          name: rust-junit-long
+          name: rust-junit-long-${{ matrix.part }}
           path: target/nextest/long/junit.xml
           retention-days: 30
           if-no-files-found: ignore

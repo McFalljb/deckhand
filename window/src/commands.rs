@@ -664,7 +664,8 @@ mod tests {
     #[test]
     fn of_the_palettes_rows_only_who_drives_a_page_is_refused() {
         let model = include_str!("../defaults/panels/overlays/model.js");
-        let rows: Vec<&str> = model.lines().filter_map(|line| line.strip_prefix("    [\"")?.split_once("\", \"")).map(|(id, _)| id).filter(|id| deckhand_kit::action(id).is_some()).collect();
+        let rows = model.split_once("export const COMMANDS = {").and_then(|(_, rest)| rest.split_once("\n};")).expect("the palette's rows").0;
+        let rows: Vec<&str> = rows.split(": \"").filter_map(|before| before.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_').next()).filter(|id| deckhand_kit::action(id).is_some()).collect();
         assert!(rows.len() > 150, "{rows:?}");
         let views = desk(json!({ "kind": "browser", "url": "https://a.test", "loading": false, "page": "open", "private_page": false, "per_cent_zoom": 100, "agent": "agt_1" }));
         let (files, mut refused) = (ProjectFiles::default(), vec![]);

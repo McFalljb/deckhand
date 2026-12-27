@@ -84,7 +84,7 @@ uses v1-names 'workspace\.json|machines\.json|PI_DESK_|pi-desk' '
 1 window/crates/deckhand-core-client/src/login_env.rs
 2 window/src/autotest.rs
 1 window/src/surfaces.rs
-' crates window ':!crates/deckhand-serve/src/import_v1' ':!crates/deckhand-serve/tests/import_v1.rs'
+' crates window ':!crates/deckhand-serve/src/import_v1' ':!crates/deckhand-serve/tests/it/import_v1.rs'
 # (Two files of tests, which are in no program: the core's reads the model of v1 that the protocol's own tests have, and that one
 # what the importer makes of v1's settings, since two of either could say different things. Whoever wants another `#[path]` puts
 # the module where Rust looks for it.)

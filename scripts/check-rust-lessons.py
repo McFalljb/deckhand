@@ -110,7 +110,7 @@ IGNORED = """
 7 crates/deckhand-holder/tests/logic/search.rs
 2 crates/deckhand-release/tests/it/published.rs
 1 crates/deckhand-serve/src/macos/trash.rs
-1 crates/deckhand-serve/tests/import_v1.rs
+1 crates/deckhand-serve/tests/it/import_v1.rs
 """
 FIXTURES, LOCK = ["tests/readonly-corpus", "tests/import-v1"], Path("tests/fixtures.lock")
 NEVER_RELEASED = ("crates/deckhand-sim/", "crates/deckhand-fake-app/")

@@ -161,20 +161,27 @@ pub(super) fn listed(cx: &Cx<'_>, with_undone: bool) -> Vec<GrantGroupRow> {
 /// All of a group goes back, as one undo: for `grant.undo_group`. Nothing is written if somebody has changed the thing since: then it says
 /// what they would lose.
 pub fn undo_group(cx: &mut Cx<'_>, group: ChangeId) -> Outcome<UndoReply> {
-    let changes = match plan(cx, group)? {
-        Plan::Not(reply) => return Ok((*reply).into()),
-        Plan::Undo(changes) => changes,
-    };
-    let in_effect = undo::in_effect(cx.model);
-    let (parts, places): (Vec<_>, Vec<_>) = in_effect.into_iter().filter(|(id, _)| changes.contains(id)).filter_map(|part| Some((part, expected(cx.model, part)?))).unzip();
-    let looks = Looks { group, parts };
-    if places.is_empty() { looks.goes_on(cx, &[]) } else { cx.wait(on::work(Compare(places)), looks) }
+    match plan(cx, group)? {
+        Plan::Foreign { part, on_top } => {
+            let looks = Looks { group, parts: vec![part], foreign: Some(on_top) };
+            match expected(cx.model, on_top) {
+                Some(place) => cx.wait(on::work(Compare(vec![place])), looks),
+                None => looks.goes_on(cx, &[]),
+            }
+        }
+        Plan::Undo(changes) => {
+            let in_effect = undo::in_effect(cx.model);
+            let (parts, places): (Vec<_>, Vec<_>) = in_effect.into_iter().filter(|(id, _)| changes.contains(id)).filter_map(|part| Some((part, expected(cx.model, part)?))).unzip();
+            let looks = Looks { group, parts, foreign: None };
+            if places.is_empty() { looks.goes_on(cx, &[]) } else { cx.wait(on::work(Compare(places)), looks) }
+        }
+    }
 }
 enum Plan {
     /// These, one after the other.
     Undo(Vec<ChangeId>),
-    /// Somebody else was there.
-    Not(Box<UndoReply>),
+    /// Somebody else was there: compare what that newest change left with the disk before reporting what is there now.
+    Foreign { part: Part, on_top: Part },
 }
 fn plan(cx: &Cx<'_>, id: ChangeId) -> Result<Plan, Refusal> {
     let ledger = &cx.model[Ledger];
@@ -189,10 +196,8 @@ fn plan(cx: &Cx<'_>, id: ChangeId) -> Result<Plan, Refusal> {
     }
     if let Some(part) = foreign(ledger, id) {
         // (not the first that somebody did after it, but what is there now)
-        let (by, n) = undo::on_top(cx.model, part).ok_or_else(|| undo::why_not(cx.model, part.0).expect("something lies over it"))?;
-        let now = ledger.changes.get(&by).expect("just found").parts[n as usize].hashes().1;
-        let why = format!("It was changed again since, by {by}. Undo that first, or leave it.");
-        return Ok(Plan::Not(compared(cx, id, part, now, &why).into()));
+        let on_top = undo::on_top(cx.model, part).ok_or_else(|| undo::why_not(cx.model, part.0).expect("something lies over it"))?;
+        return Ok(Plan::Foreign { part, on_top });
     }
     Ok(Plan::Undo(members(ledger, id).rev().filter(|(_, row)| row.stands == Stands::Done).map(|(id, _)| id).collect()))
 }
@@ -215,6 +220,8 @@ fn compared(cx: &Cx<'_>, group: ChangeId, (id, n): Part, now: Sha256, why: &str)
 struct Looks {
     group: ChangeId,
     parts: Vec<Part>,
+    /// When `Some`, `came` compared that newest tracked change on top of `parts[0]` against the disk.
+    foreign: Option<Part>,
 }
 impl Step for Looks {
     type Came = Vec<Differs>;
@@ -226,9 +233,23 @@ impl Step for Looks {
 impl Looks {
     fn goes_on(self, cx: &mut Cx<'_>, came: &[Differs]) -> Outcome<UndoReply> {
         let changes = match plan(cx, self.group)? {
-            Plan::Not(reply) => return Ok((*reply).into()),
+            Plan::Foreign { part, on_top } => {
+                if self.foreign == Some(on_top)
+                    && let Some(differs) = came.first()
+                    && let Some(now) = differs.as_ref().map_err(Refusal::clone)?
+                {
+                    return Ok(compared(cx, self.group, part, now.hash(), "Somebody has changed it since, and not here. Compare the two before you put anything back.").into());
+                }
+                let (by, n) = on_top;
+                let now = cx.model[Ledger].changes.get(&by).expect("just found").parts[n as usize].hashes().1;
+                let why = format!("It was changed again since, by {by}. Undo that first, or leave it.");
+                return Ok(compared(cx, self.group, part, now, &why).into());
+            }
             Plan::Undo(changes) => changes,
         };
+        if self.foreign.is_some() {
+            return Err(Refusal::new(ErrorCode::Stale, "It was changed again in the meantime."));
+        }
         let in_effect = undo::in_effect(cx.model);
         for (part, differs) in self.parts.iter().zip(came).filter(|(part, _)| in_effect.contains(part)) {
             if let Some(now) = differs.as_ref().map_err(Refusal::clone)? {

@@ -93,7 +93,7 @@ fn holds(cx: &mut Cx<'_>, id: ChangeId, who: Begun) -> Result<(), Refusal> {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Draft {
     order: Arc<Order>,
-    row: Arc<Row>,
+    pub(super) row: Arc<Row>,
     /// Of its folder.
     name: String,
     is_kept: bool,
@@ -102,7 +102,7 @@ pub(super) struct Draft {
     settles: Option<ChangeId>,
 }
 impl Begun {
-    fn draft(&self) -> Option<&Draft> {
+    pub(super) fn draft(&self) -> Option<&Draft> {
         if let Self::Draft(draft) = self { Some(draft) } else { None }
     }
 }
@@ -577,6 +577,7 @@ impl Step for GoingBack {
 /// All of it is as it was before, but for what is left. What that changes in the row, or that it goes, lasts: as in [`came_to`].
 fn went_back(cx: &mut Cx<'_>, id: ChangeId, why: &Refusal, stays: Vec<(u32, NotBack)>) {
     cx.model[Ledger].begun.remove(&id);
+    grants::unbind(cx, id);
     if stays.is_empty() {
         cx.lasts();
         forget_kept(cx, id);

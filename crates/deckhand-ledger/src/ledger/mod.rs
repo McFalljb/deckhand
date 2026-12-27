@@ -100,6 +100,8 @@ state! {
         grants: Kept<GrantId, grants::Grant> = "grants",
         /// Which request has taken a grant for one time. It answers for that until the request is over.
         takers: Live<GrantId, RequestId>,
+        /// Which request has an open library change under way, and under which grant (if any).
+        bound: Live<RequestId, (ChangeId, Option<grants::Under>)>,
         /// What was changed under one grant in one go, by its first change.
         groups: Kept<ChangeId, groups::Group> = "grant_groups",
         /// Those that a next change can still join. None does in another core.

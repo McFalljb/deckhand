@@ -1129,8 +1129,8 @@ fn a_choice_says_how_what_held_before_comes_back() {
     .concat();
     let mut seen = [0; 3];
     for place in [None, Some(project(1))] {
-        // Each choice after each two others. (The other way round those two come to the same, or the later one is all there is.)
-        for (first, second) in everything.iter().enumerate().flat_map(|(n, first)| everything[..=n].iter().map(move |second| (first, second))) {
+        // Each choice after each two others, with presets before single-field overrides too.
+        for (first, second) in everything.iter().enumerate().flat_map(|(n, first)| everything[n..].iter().map(move |second| (first, second))) {
             let mut policy = Policy::default();
             policy.work_out();
             drop(policy.choose(&place, first.clone()));

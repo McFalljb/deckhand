@@ -685,6 +685,24 @@ fn a_change_goes_by_its_own_grant_and_by_no_other() {
         assert_eq!(room.writes(skill("tidy", "a>b")), if then == "free" { End::Done } else { End::Asked }, "{case}");
     }
 }
+/// A write begun under Allow never borrows an available Once grant if policy tightens to Ask during preparation.
+#[test]
+fn an_unbound_write_never_borrows_a_grant_when_policy_tightens() {
+    let mut room = Room::new();
+    let once = room.grants(GrantLasts::Once, &["skill:tidy", "project:prj_1"]);
+    room.tries_now(PolicySet { change: act(AgentRole::TabAgent, Decision::Allow), place: project(1) });
+    room.desk.asks(&mut room.agent, skill("tidy", "->a"));
+    assert_eq!(room.listed_now(&once), GrantState::Active);
+    room.tries_now(PolicySet { change: act(AgentRole::TabAgent, Decision::Ask), place: project(1) });
+    room.desk.works("Prepare(");
+    rests(&mut room.desk);
+    assert_eq!((answered(&mut room.desk, &mut room.agent), text(&room.desk, "/w/tidy")), (Some(Err(ErrorCode::Stale)), "-".into()));
+    assert_eq!((room.grant(&once).state, room.grant(&once).last_used, room.groups()), (GrantState::Active, None, vec![]));
+    // The untouched Once grant answers exactly one subsequent write.
+    assert_eq!((room.writes(skill("tidy", "->a")), text(&room.desk, "/w/tidy")), (End::Done, "a".into()));
+    assert_eq!(room.grant(&once).state, GrantState::Used);
+    assert_eq!(room.writes(skill("tidy", "a>b")), End::Asked);
+}
 /// What the user takes away counts at once: also for an agent that has begun, before it writes.
 #[test]
 fn whoever_has_begun_is_asked_again_once_it_was_taken_away() {
@@ -1050,6 +1068,10 @@ fn an_undo_of_a_group_names_what_is_there_now() {
     rests(&mut room.desk);
     assert_eq!([group, theirs[0], theirs[1]].map(|id| ledger(&room.desk).changes.get(&id).is_some()), [true, false, true]);
     says(&mut room);
+    // An external edit after the tracked edits reports what is actually on disk, not the older tracked hash.
+    puts(&room.desk, "/w/tidy", "4");
+    let conflict = room.undoes(group).unwrap().conflict.expect("they would lose something");
+    assert_eq!(conflict.now, Image::of_text(b"4").hash(), "{}", conflict.why);
 }
 /// Whoever saves what is there already has changed nothing, and is in nobody's way: neither in that of the group's undo nor of a single one.
 #[test]

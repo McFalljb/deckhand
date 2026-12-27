@@ -203,6 +203,15 @@ fn answering<'a>(cx: &'a Cx<'_>, item: &'a Item) -> impl Iterator<Item = (&'a Gr
 /// **What every `about` of something in the library asks**, for `Is::LibraryItem { granted }`: whether a grant of the user's answers for
 /// them, if whoever asks now wants to change this.
 pub fn covers(cx: &Cx<'_>, item: &Item) -> bool {
+    if let Some((change, under)) = cx.request().and_then(|request| cx.model[Ledger].bound.get(&request)) {
+        let Some(under) = under else { return false };
+        if &under.item != item {
+            return false;
+        }
+        let ledger = &cx.model[Ledger];
+        let row = ledger.changes.get(change).or_else(|| ledger.begun.get(change).and_then(|begun| begun.draft()).map(|draft| &*draft.row));
+        return row.is_some_and(|row| answers_still(cx.model, *change, row).is_ok());
+    }
     answering(cx, item).next().is_some()
 }
 /// Whether the very grant under which this change was begun answers for it now: another one was never asked, and stays as it is. (A change
@@ -222,6 +231,9 @@ pub fn change_item(cx: &mut Cx<'_>, item: &Item, change: Change) -> Result<On<Ch
     let under = under(cx, item)?;
     let (id, on) = wants(cx, change, under.clone())?;
     takes(cx, under.as_ref(), id);
+    if let Some(request) = cx.request() {
+        cx.model[Ledger].bound.insert(request, (id, under));
+    }
     Ok(on)
 }
 /// The same for something in the library that was [`chosen`](super::chosen) in this unit: it was about this.
@@ -256,6 +268,7 @@ fn takes(cx: &mut Cx<'_>, under: Option<&Under>, change: ChangeId) {
 }
 /// In the unit in which a change is done.
 pub(super) fn is_done(cx: &mut Cx<'_>, change: ChangeId) {
+    unbind(cx, change);
     let now = cx.now().wall;
     let Some(under) = cx.model[Ledger].changes.get(&change).and_then(|row| row.under.clone()) else { return };
     if let Some(grant) = cx.model[Ledger].grants.change(&under.grant) {
@@ -277,10 +290,15 @@ pub(super) fn is_used(cx: &mut Cx<'_>, change: ChangeId) {
 }
 /// Nothing of this change is anywhere. So whoever took a grant for it hasn't used it.
 pub(super) fn is_free(cx: &mut Cx<'_>, change: ChangeId) {
+    unbind(cx, change);
     if let Some(id) = taken_for(cx.model, change) {
         cx.model[Ledger].grants.change(&id).expect("just found").taken = None;
         cx.model[Ledger].takers.remove(&id);
     }
+}
+/// This change is no longer under way for its request.
+pub(super) fn unbind(cx: &mut Cx<'_>, change: ChangeId) {
+    cx.model[Ledger].bound.remove_each(|_, (id, _)| *id == change);
 }
 fn taken_for(model: &Model, change: ChangeId) -> Option<GrantId> {
     model[Ledger].grants.iter().find(|(_, grant)| grant.taken == Some(change)).map(|(id, _)| id.clone())

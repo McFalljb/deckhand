@@ -218,6 +218,18 @@ pub(super) fn of_command(asked: &Asked, answer: &Final) -> (About, Happened) {
 /// What everybody may know of a command: every id in it, and the numbers and the yes and no of its own fields. Never a text,
 /// for nobody can tell which of them is private, nor anything of what goes through to an app or a plugin.
 fn without_texts(command: &Command) -> Value {
+    // App payloads are opaque, and a number in them (such as 1e400) needn't fit in a `Value`.
+    match command {
+        Command::AppCall(it) => {
+            let mut fields = serde_json::json!({ "tab": it.tab });
+            if let Some(timeout) = it.timeout_ms {
+                fields["timeout_ms"] = timeout.get().into();
+            }
+            return fields;
+        }
+        Command::AppInput(it) => return serde_json::json!({ "tab": it.tab }),
+        _ => {}
+    }
     let written = |command: &Command| serde_json::to_value(command).expect("a command is JSON");
     // An id is what is another text once each names another machine.
     let mut elsewhere = command.clone();

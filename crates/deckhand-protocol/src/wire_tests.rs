@@ -394,7 +394,13 @@ fn what_an_app_is_told_isnt_touched() {
 #[test]
 fn a_line_of_an_apps_goes_through_as_it_is() {
     let theirs = "{\"v\":1,\"type\":\"input\",\t\"n\":1e400, \"text\":\"é\\n\\\"\u{2028}\"}\r";
-    let message = |kind: &str, line: &str| write(&json!({ "type": kind, "tab": "tab_9", "line": line }));
+    let message = |kind: &str, line: &str| {
+        let mut message = json!({ "type": kind, "tab": "tab_9", "line": line });
+        if kind == "app.line" {
+            message["attempt"] = json!(1);
+        }
+        write(&message)
+    };
     let Ok(ClientMessage::AppLine(to)) = read_client(&message("app.line", theirs)) else { panic!() };
     let Ok(FromCore::Message(CoreMessage::AppSaid(from))) = read_core(&message("app.said", theirs)) else { panic!() };
     assert_eq!((to.line.as_str(), from.line.as_str()), (theirs, theirs));
@@ -931,6 +937,17 @@ proptest! {
         bytes[at] = byte;
         if let Ok(message) = read_client(&bytes) {
             prop_assert_eq!(read_client(&write(&message)), Ok(message));
+        }
+    }
+}
+
+#[test]
+fn app_calls_refuse_line_ends_even_outside_the_params() {
+    for space in ["\r", "\n", " "] {
+        for call in [format!(r#"{{"type":"app.call",{space}"tab":"tab_1","method":"go"}}"#), format!(r#"{{"type":"app.call","tab":"tab_1","method":"go","params":{{"a":{space}1}}}}"#)] {
+            let request = format!(r#"{{"type":"command","id":"req_0000000000000003_0000000000000001_1","command":{call}}}"#);
+            assert_eq!(read_command(call.as_bytes()).is_ok(), space == " ");
+            assert_eq!(read_client(request.as_bytes()).is_ok(), space == " ");
         }
     }
 }

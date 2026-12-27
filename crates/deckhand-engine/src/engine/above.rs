@@ -22,7 +22,7 @@ use deckhand_protocol::{
     frame::Channel,
     id::{AgentId, AskId, DeviceId, DocId, MachineId, ProjectId, SessionId, TabId},
     json::Typed,
-    message::{AgentRequest, AppDoor, Facts, Happened, NewsSeen, Panes, TabNews, TerminalAttach, TerminalDetach, ToApp},
+    message::{AgentRequest, AppDoor, AppStarts, Facts, Happened, NewsSeen, Panes, TabNews, TerminalAttach, TerminalDetach, ToApp},
     policy::{AgentRights, Policy, Reach, Stranded},
     text::{Secret, Sha256},
     view::NoticeRow,
@@ -154,9 +154,9 @@ above! {
     apps: Apps {
         /// Where the app of this tab draws, once that is known.
         fn door(model: &Model, tab: TabId) -> Option<AppDoor> { None }
-        fn app_said(cx: &mut Cx<'_>, tab: TabId, line: &[u8]) {}
+        fn app_said(cx: &mut Cx<'_>, from: LinkId, tab: TabId, line: &[u8]) {}
         fn report(cx: &mut Cx<'_>, it: TabNews) {}
-        fn starts(cx: &mut Cx<'_>, tab: TabId) {}
+        fn starts(cx: &mut Cx<'_>, it: AppStarts) {}
         fn to_app(cx: &mut Cx<'_>, it: ToApp) {}
     }
     browsers: Browsers {

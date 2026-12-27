@@ -324,8 +324,12 @@ impl There {
         world.said.extend(message);
         world.adds(format_args!("to {}", to.0), message);
         let bytes = message;
-        let message = serde_json::from_str::<serde_json::Value>(&text).unwrap();
-        let what = message["type"].as_str().unwrap();
+        // A program's own numbers need not fit in a Value. Only the envelope is ours.
+        #[derive(serde::Deserialize)]
+        struct Envelope {
+            r#type: String,
+        }
+        let what = serde_json::from_str::<Envelope>(&text).unwrap().r#type;
         world.trail.push(format!("{what} {}", to.0));
         if world.seen.is_some() && !what.starts_with("view.") {
             let Ok(FromCore::Message(message)) = read_core(bytes) else { panic!("not a message: {text}") };

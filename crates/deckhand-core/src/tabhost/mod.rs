@@ -12,11 +12,11 @@ mod route;
 use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::TabId,
-    message::{AppDoor, TabNews, ToApp},
+    message::{AppDoor, AppStarts, TabNews, ToApp},
 };
 
 use crate::{
-    engine::{Cx, above, command::stubs, links},
+    engine::{Cx, LinkId, above, command::stubs, links},
     model::{self, Domain, Model, rows::state},
     sessions,
 };
@@ -65,12 +65,12 @@ pub fn door(_model: &Model, _tab: TabId) -> Option<AppDoor> {
 }
 /// An app's program said something, after its hello was answered. It is a line of its own protocol
 /// (`deckhand_protocol::bridge`), and nothing of it was read yet.
-pub fn app_said(_cx: &mut Cx<'_>, _tab: TabId, _line: &[u8]) {
+pub fn app_said(_cx: &mut Cx<'_>, _from: LinkId, _tab: TabId, _line: &[u8]) {
     #[cfg(any(test, feature = "sim"))]
-    crate::probe::app_said(_cx, _tab, _line);
+    crate::probe::app_said(_cx, _from, _tab, _line);
 }
 /// The window is about to start an app, and waits for `app.env`.
-pub fn starts(_: &mut Cx<'_>, _: TabId) {}
+pub fn starts(_: &mut Cx<'_>, _: AppStarts) {}
 /// The window has a line for the app.
 pub fn to_app(_: &mut Cx<'_>, _: ToApp) {}
 /// The window tells what became of a page, or of an app.

@@ -502,7 +502,15 @@ impl AppTabView {
             let (fps, scale) = self.shared.options.borrow().display;
             Some(AppDoor { service: Line::new(&*service.name).ok()?, key: Secret::new(slot.ring().key_hex()), device: Count::new(service.device)?, fps, scale: scale.into() })
         });
-        AppNews { tab: self.key.tab, state: self.status, message: self.why.clone().or_else(exited).map(|why| Line::cleaned(&why)), pid: self.pid().map(i32::cast_unsigned), door }
+        AppNews {
+            tab: self.key.tab,
+            attempt: self.attempt,
+            state: self.status,
+            message: self.why.clone().or_else(exited).map(|why| Line::cleaned(&why)),
+            pid: self.pid().map(i32::cast_unsigned),
+            door,
+            exit: (self.status == AppState::Exited && self.exit_code >= 0).then_some(deckhand_protocol::activity::Exit::Code(self.exit_code)),
+        }
     }
 
     /// `app.open` and `app.restart`: whatever runs there is stopped first, also if it hangs.
@@ -591,7 +599,7 @@ impl AppTabView {
 
     /// One line to the program. False: it is not connected.
     fn send_line(&self, line: &str) -> bool {
-        self.socket.up && AppLine::new(line).is_ok_and(|line| self.shared.link.line(ToApp { tab: self.key.tab, line }))
+        self.socket.up && AppLine::new(line).is_ok_and(|line| self.shared.link.line(ToApp { tab: self.key.tab, attempt: self.attempt, line }))
     }
 
     /// Sends a request; its reply answers the core's `call`.

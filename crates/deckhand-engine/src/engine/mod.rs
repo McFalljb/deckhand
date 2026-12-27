@@ -448,7 +448,7 @@ impl Core {
         let Some(caller) = it.caller.clone() else { return if it.waits() { self.app_goes_on(link, bytes) } else { self.hello(link, bytes) } };
         let of = By { caller: caller.clone(), token: it.token };
         if let Caller::App { tab } = caller {
-            return self.news(Some(&of), |cx| (cx.model.above().apps.app_said)(cx, tab, bytes));
+            return self.news(Some(&of), |cx| (cx.model.above().apps.app_said)(cx, link, tab, bytes));
         }
         let read = if matches!(it.peer, Peer::Machine { .. }) { read_passed_on(bytes) } else { read_client(bytes) };
         match read {
@@ -523,7 +523,7 @@ impl Core {
             M::TerminalDetach(it) if caller.is_user() => self.news(Some(&of), |cx| (cx.model.above().terminals.detach)(cx, link, it)),
             M::NewsSeen(it) if let Caller::Agent { agent, .. } = caller => self.news(Some(&of), |cx| (cx.model.above().agents.news_seen)(cx, agent, link, it)),
             M::TabReport(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| (cx.model.above().apps.report)(cx, it.what)),
-            M::AppStarts(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| (cx.model.above().apps.starts)(cx, it.tab)),
+            M::AppStarts(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| (cx.model.above().apps.starts)(cx, it)),
             M::AppLine(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| (cx.model.above().apps.to_app)(cx, it)),
             M::AppStarts(_) => self.end_link(link, Refusal::new(ErrorCode::BadMessage, "Only the window of this machine starts an app.")),
             // (whoever attaches waits for a terminal, and gets none)
@@ -838,6 +838,11 @@ impl Core {
         for (link, what) in turn.to_clients {
             match what {
                 ForClient::Message(message) => self.send(link, *message),
+                ForClient::App(line) => {
+                    if self.model.engine.links.get(&link).is_some_and(|it| matches!(it.caller, Some(Caller::App { .. }))) {
+                        self.send_bytes(link, line.as_str().as_bytes().to_vec());
+                    }
+                }
                 // (whoever may nothing any more is shown nothing. A link that is over doesn't take it, and is told why already)
                 ForClient::Frame(frame) => _ = self.model.engine.links.get(&link).is_some_and(|it| it.caller.is_some()).then(|| self.io.frame(link, frame)),
             }

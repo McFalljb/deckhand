@@ -5,6 +5,7 @@ use std::time::Duration;
 use deckhand_protocol::{
     activity::Exit,
     authority::{Is, Target},
+    caller::{AgentRole, Caller},
     command::{
         desk::{CommentsFate, DocDecision, Done, TabClose, UnsavedFate},
         files::{DocInTab, DocState, DocStateReply, DocTarget},
@@ -71,6 +72,9 @@ impl Handle<Sessions> for TabClose {
         let is_own = own_session(cx) == Some(tab.session);
         let why = match is_own {
             true if tab.kind != Kind::App => Some("Whoever runs in a session closes only an app there. The user closes its other tabs."),
+            false if tab.kind == Kind::App && matches!(cx.caller, Caller::Agent { role: AgentRole::TabAgent | AgentRole::Job, .. } | Caller::Sandboxed { .. }) => {
+                Some("An agent closes app tabs only in its own session.")
+            }
             false if cx.model[Sessions].session(tab.session)?.is_atlas() => Some("Only the user closes Atlas's tabs."),
             _ => None,
         };

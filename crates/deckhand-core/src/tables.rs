@@ -70,7 +70,7 @@ domains! {
     sessions: Sessions [Settings Policy Workspace Docs Terminals Launches Activity Library Harnesses];
     mail: Mail [Workspace Activity Harnesses Sessions];
     viewer: Viewer [Workspace Docs Sessions];
-    tabhost: TabHost [Workspace Terminals Activity Sessions];
+    tabhost: TabHost [Workspace Activity Sessions];
     comments: Comments [Activity Harnesses Sessions];
     web: Web [Docs Activity Sessions TabHost];
     atlas: Atlas [Settings Memory Ledger Harnesses Activity Sessions];

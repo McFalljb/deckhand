@@ -243,7 +243,7 @@ pub fn door(model: &Model, tab: TabId) -> Option<AppDoor> {
     let service = Line::new(model[Probe].row(&format!("door {tab}"))?).expect("a line");
     Some(AppDoor { service, key: Secret::new("0f"), device: 7.into(), fps: 120, scale: 2.0 })
 }
-pub fn app_said(cx: &mut Cx<'_>, tab: TabId, line: &[u8]) {
+pub fn app_said(cx: &mut Cx<'_>, _: LinkId, tab: TabId, line: &[u8]) {
     let before = cx.model[Probe].live("app said").unwrap_or_default().to_string();
     cx.model[Probe].set_live("app said", &format!("{before}{tab}: {}\n", String::from_utf8_lossy(line)));
 }

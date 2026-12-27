@@ -21,7 +21,7 @@ use deckhand_protocol::{
     view::RecentFolder,
 };
 
-use super::{Held, Leads, Looked, Reading, Workspace, checkouts, find, git, projects, tree, unsaved_in};
+use super::{Held, Leads, Looked, Reading, Workspace, above, checkouts, find, git, projects, tree, unsaved_in};
 use crate::{
     engine::{
         Cx, Handle, Outcome, Step, Unasked, UnitNo, Warning,
@@ -33,7 +33,6 @@ use crate::{
     },
     limits::RECENT_FOLDERS_MAX,
     model::place::Place,
-    tables::ABOVE_FOLDERS,
     views::See,
 };
 
@@ -280,7 +279,7 @@ fn scans(cx: &mut Cx<'_>) -> Result<Option<Reading>, Refusal> {
     }
     let reading = super::reads(cx);
     cx.model[Workspace].scan.insert((), Scan { reading, at: now, running: true });
-    if !ABOVE_FOLDERS.iter().any(|it| it.reads_again(cx, reading)) {
+    if !above(cx.model).any(|it| it.reads_again(cx, reading)) {
         if known(&cx.model[Workspace]).is_empty() {
             cx.model[Workspace].scan.insert((), Scan { reading, at: now, running: false });
             return Ok(None);

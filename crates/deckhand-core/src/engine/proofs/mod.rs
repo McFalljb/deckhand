@@ -31,7 +31,11 @@ use deckhand_protocol::{
 use super::{
     ends::Ending,
     io::{Effect, Mark, Peer},
-    testing::{Heard::*, *},
+    testing::{
+        Heard::*,
+        inside::{an_agent, full, outcome, row},
+        *,
+    },
     tokens::Token,
     *,
 };
@@ -41,25 +45,3 @@ use crate::{
     probe::{self, Probe, a_script},
     views::See,
 };
-
-fn row(desk: &Desk, key: &str) -> Option<String> {
-    desk.model()[Probe].row(key).map(String::from)
-}
-fn outcome(desk: &mut Desk, client: &mut Someone, of: RequestId) -> &'static str {
-    desk.asks(client, RequestOutcome { request: of });
-    let said = desk.hears(client).pop().unwrap();
-    let CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) = said else { panic!("{said:?}") };
-    match answer.read::<RequestOutcome>().unwrap() {
-        RequestOutcomeReply::Running(_) => "running",
-        RequestOutcomeReply::Done(_) => "done",
-        RequestOutcomeReply::Refused(_) => "refused",
-        RequestOutcomeReply::NotRun(_) => "not run",
-        RequestOutcomeReply::Unknown(_) => "unknown",
-    }
-}
-fn full() -> Refusal {
-    Refusal::new(ErrorCode::DiskFull, "The disk is full.")
-}
-fn an_agent() -> Caller {
-    Caller::Agent { agent: "agt_1".parse().unwrap(), role: deckhand_protocol::caller::AgentRole::TabAgent }
-}

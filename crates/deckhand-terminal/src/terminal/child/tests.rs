@@ -3,7 +3,6 @@
 
 use deckhand_holder_wire::{message::Code, record::Step};
 use deckhand_protocol::{
-    activity::Exit,
     command::desk::SettingSet,
     error::ErrorCode,
     message::CoreMessage,
@@ -18,9 +17,6 @@ use crate::{
         io::Event,
         testing::{Ends, holder::Asked},
     },
-    launch::How,
-    launch::Launches,
-    probe::Probe,
     terminal::{
         holder_has_room,
         viewers::tests::{Page, SIZE, Stage, TAB, assert_same, settle},
@@ -44,9 +40,6 @@ fn takes(stage: &Stage, ms: u64) {
 fn turn(stage: &mut Stage) {
     assert!(stage.desk.model()[Terminals].work_at().is_some(), "something is left to do");
     stage.desk.turn(Event::Deadline);
-}
-fn how(stage: &Stage, n: u64) -> How {
-    stage.desk.model()[Launches].get(stage.key(n)).expect("somebody wants it").how
 }
 /// A new core, that has a link and reads what the holder has.
 fn begins_again(stage: &mut Stage) {
@@ -182,25 +175,10 @@ fn two_slow_sequences_are_never_read_in_one_go() {
 
 // ---- its end
 
-/// It has ended, and its owner hears that once, when all is read that it printed; or when its holder is gone before that.
+/// One that ended with no core there, and of whose output nothing is left, is over at once.
 #[test]
-fn an_end_is_told_once_all_was_read() {
+fn of_what_nobody_ever_read_the_line_still_says_how_much_it_was() {
     let mut stage = Stage::new();
-    stage.keeps_tabs();
-    let child = stage.key(1);
-    takes(&stage, 4);
-    stage.desk.there.0.borrow_mut().holder.prints(child, &[b'.'; 2 * SLICE]);
-    stage.desk.holder(|holder| vec![holder.ends(child, Some(3))]);
-    stage.desk.holder(|holder| holder.sends(child));
-    stage.desk.holder_dies();
-    assert!(matches!(how(&stage, 1), How::Runs(_)), "half of it waits");
-    stage.desk.attaches();
-    let news = stage.desk.model()[Probe].live("launched").unwrap();
-    assert_eq!((how(&stage, 1), news.matches(" over ").count()), (How::Over(Some(Exit::Code(3))), 1), "{news}");
-
-    // One that ended with no core there, and of whose output nothing is left, is over at once.
-    let mut stage = Stage::new();
-    stage.keeps_tabs();
     let child = stage.key(1);
     stage.desk.restart(Ends::Killed);
     {
@@ -210,7 +188,8 @@ fn an_end_is_told_once_all_was_read() {
         holder.ends(child, None);
     }
     stage.desk.attaches();
-    assert_eq!((how(&stage, 1), &*rows(&stage.screen(1).vt)[1]), (How::Over(None), "[Deckhand: 22 B of the output are missin"));
+    let news = stage.desk.model()[crate::probe::Probe].live("holder").unwrap();
+    assert!(news.contains("Exited {") && rows(&stage.screen(1).vt)[1] == "[Deckhand: 22 B of the output are missin", "{news}");
 }
 /// How it ended is the last that its terminal shows, once: for whoever looks, on the next link, and with the next core, which has it
 /// from nowhere but the holder's word on the end. That it was at work is over then, and that it was done isn't.
@@ -227,7 +206,6 @@ fn how_it_ended_stands_there_once() {
         (None, None, ""),
     ] {
         let mut stage = Stage::new();
-        stage.keeps_tabs();
         let child = stage.key(1);
         let mut page = Page::window(&mut stage, TAB);
         page.attaches();
@@ -324,7 +302,7 @@ fn a_terminal_begins_when_its_program_runs() {
         stage.desk.holder(|holder| vec![if is_refused { holder.turns_away(Code::NoRoom) } else { holder.fails(child, Step::Program, 2) }]);
         page.settles(&mut stage);
         assert!(is_none(&stage) && matches!(&page.heard[..], [CoreMessage::TerminalGone(_)]), "{:?}", page.heard);
-        assert!(stage.desk.model()[Launches].get(child).is_none() && stage.desk.model()[Terminals].starts.get(&child).is_none());
+        assert!(stage.desk.model()[Terminals].starts.get(&child).is_none());
     }
 }
 /// Whoever finds it while it only starts can answer it first, and so can a core whose link was lost before it heard a word of it.

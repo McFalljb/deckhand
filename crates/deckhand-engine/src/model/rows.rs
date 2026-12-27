@@ -376,7 +376,8 @@ pub trait State: Default + 'static {
     fn each_table_mut(&mut self, see: &mut dyn FnMut(&mut dyn Table));
 }
 
-/// Declares a domain's state: `Kept`, `Live` and `Loose` tables. A `Kept` one has a name in the store, which never changes.
+/// Declares a domain's state: `Kept`, `Live` and `Loose` tables. A `Kept` one has a name in the store, which never changes. Beside it stands
+/// the domain's `enum News`, an empty one if it tells nothing: `cx.tell` takes that and nothing else.
 #[macro_export]
 macro_rules! state {
     ($(#[$m:meta])* pub struct $state:ident { $( $(#[$fm:meta])* $field:ident : $kind:ident<$($t:ty),*> $(= $name:literal)? ),* $(,)? }) => {
@@ -385,6 +386,7 @@ macro_rules! state {
         /// It in the model: `cx.model[…]`.
         #[allow(non_upper_case_globals, reason = "the name of the state")]
         pub const $state: $crate::model::Key<$state> = $crate::model::Key::new();
+        impl $crate::model::IsNews for News {}
         impl Default for $state {
             fn default() -> Self {
                 Self { $( $field: $crate::model::rows::state!(@new $kind $($name)?) ),* }

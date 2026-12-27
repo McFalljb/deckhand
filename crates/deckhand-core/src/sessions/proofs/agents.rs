@@ -1195,7 +1195,7 @@ fn a_script_gives_a_new_one_its_flags() {
 #[test]
 fn a_folder_is_judged_by_where_it_leads() {
     let mut hand = Hand::new();
-    let [site, _] = workspace::proofs::projects(&mut hand.desk, ["/w/site", "/w/other"]);
+    let [site, _] = workspace::testing::projects(&mut hand.desk, ["/w/site", "/w/other"]);
     hand.window = looks(&mut hand.desk);
     {
         let files = &hand.desk.there.0.borrow().files;
@@ -1427,7 +1427,7 @@ fn an_old_lookup_cannot_refuse_an_identical_new_resume() {
 #[test]
 fn a_different_listed_project_is_not_a_session_folder() {
     let mut hand = Hand::new();
-    let [site, _] = workspace::proofs::projects(&mut hand.desk, ["/w/site", "/w/other"]);
+    let [site, _] = workspace::testing::projects(&mut hand.desk, ["/w/site", "/w/other"]);
     hand.window = looks(&mut hand.desk);
     let command = AgentStart { place: AgentPlace::Session(AsSession { project: Some(site) }), folder: Some(deckhand_protocol::text::FileArg::new("/w/other").unwrap()), ..start(None) };
     match hand.asks(command) {
@@ -1445,7 +1445,7 @@ fn a_different_listed_project_is_not_a_session_folder() {
 #[test]
 fn a_resume_does_not_follow_a_changed_folder_link() {
     let mut hand = Hand::new();
-    let [site] = workspace::proofs::projects(&mut hand.desk, ["/w/site"]);
+    let [site] = workspace::testing::projects(&mut hand.desk, ["/w/site"]);
     hand.window = looks(&mut hand.desk);
     let files = hand.desk.there.0.borrow().files.clone();
     files.folder("/w/site/docs");

@@ -13,8 +13,13 @@ use proptest::{collection::vec, prelude::*};
 
 use super::*;
 use crate::{
-    engine::{io::Event, testing::Table},
-    launch::proofs::orders::{World, search},
+    engine::{
+        io::Event,
+        testing::{
+            Table,
+            orders::{World, search},
+        },
+    },
     terminal::{self, testing::end_of_input},
 };
 

@@ -1,13 +1,13 @@
 # The engine of the new core
 
-How `deckhand-core` works, and what a lane writes to add a domain (plan [§3.1–3.3](rust-core-rewrite.md#31-two-workspaces-16-crates)). The code here is shortened from code that runs. Its proofs go from the bytes of a message to those of the answer: `engine/proofs/`.
+How `deckhand-core` works, and what a lane writes to add a domain (plan [§3.1–3.3](rust-core-rewrite.md#31-two-workspaces)). The code here is shortened from code that runs. Its proofs go from the bytes of a message to those of the answer: `engine/proofs/`.
 
-It is several packages. `deckhand-engine` has the engine, the model, the views and the limits, and names no domain. `settings`, `policy` and `terminal` are packages of their own on top of it, `deckhand-core` has the other domains, and passes all of it on under the same paths (`crate::policy` is `policy` wherever it stands).
+It is several packages. `deckhand-engine` has the engine, the model, the views and the limits, and names no domain. `settings`, `policy`, `terminal`, `launch` and `workspace` are packages of their own on top of it, `deckhand-core` has the other domains, and passes all of it on under the same paths (`crate::policy` is `policy` wherever it stands).
 
 ## 1. Adding a domain
 What a lane does, in ten lines:
 
-1. **Your folder**, your line in `domains!`, your views in `views!` and your commands in `commands!` are there already, as stubs (`tables.rs`). An ordinary domain is two files: `<domain>/mod.rs`, and `stored/<table>.jsonl` for each table that is stored. Only whoever has something in a tab adds a line elsewhere: to `IN_TABS` in `tables.rs` (section 3).
+1. **Your folder**, your line in `domains!`, your views in `views!` and your commands in `commands!` are there already, as stubs (`tables.rs`). An ordinary domain is two files: `<domain>/mod.rs`, and `stored/<table>.jsonl` in `deckhand-core/src` for each table that is stored. Only whoever has something in a tab adds a line elsewhere: to `IN_TABS` in `tables.rs` (section 3).
 2. **State:** a table for each kind of thing, in `state!`. `Kept` is stored, `Live` ends with the core. `Loose` is for what can't be copied, like a terminal's screen: only what the world did changes it, never a request.
 3. **A row is small, or shares what is big** (an `Arc`), and what is stored only grows. `stored/<table>.jsonl` has an example of each kind of row, its key and the row as they are in the store: `["ntc_1",{"kind":"finished","title":"Done","session":"ses_1","at":0,"read":false}]`. A line there never changes; a new field gets a new line. (That holds from the first released v2 on: before it no Deckhand of a user's has written such a store.)
 4. **A command:** take its name out of `stubs!` and write `Handle<YourState>`: `about` (what it is about, so that the policy can decide), `warns` (what would be lost, by its value), `run`. All of it is asked again before every later step.
@@ -16,7 +16,23 @@ What a lane does, in ten lines:
 7. **What nobody asked for:** `cx.begin(on::…, step)`, from `hear` or `due`. Its step is `Unasked`: `still` says whether it is wanted when it gets its place. For what somebody takes back, that has to be no. An error that comes to a step can mean two things, for one with `cx.wait` as well: `cx.never_left()` says that the engine never let the work leave, so nobody has done any of it. Else nobody knows how far it came. When you want to be woken, `next` says so, worked out from the state.
 8. **Others:** call the domains on your line, and only those (a check looks: section 3); tell the ones above with `cx.tell(News::…)`; hear in `hear` what `news.of::<docs::News>()` finds, which refuses nothing, since it has happened. What you have in a tab says so through `sessions::InTabs`.
 9. **A view** is a function of `See`. A path is a `Place`, and only `See` turns one into something that can be sent. Where others make the view and you know a part of it, you have an `in_<view>` that fills in yours.
-10. **Tests:** `engine::testing::Desk` is a core in memory with clients, workers, a clock, a disk that fails and a power cut. It looks by itself that nothing acts without a record, and that nobody elsewhere is told a folder. **Those of a domain with a package of its own** build only that and what stands below it: `cargo nextest run --locked -p deckhand-policy --lib`. Its `src/engine.rs` has a `Cast`: which domains such a core has. Who isn't in it shows nobody and allows nothing (`Above::NOBODY`). What needs somebody above is proved in `deckhand-core`: `cargo nextest run --locked -p deckhand-core --lib`. (Without `--lib` the core is built twice.)
+10. **Tests:** `engine::testing::Desk` is a core in memory with clients, workers, a clock, a disk that fails and a power cut. It looks by itself that nothing acts without a record, and that nobody elsewhere is told a folder. **Those of a domain with a package of its own** build only that and what stands below it: `cargo nextest run --locked -p deckhand-policy --lib`. Its `src/engine.rs` names the domains that such a core has, `cast!(Settings, Policy)`, and each brings its own (below). Who isn't in it shows nobody and allows nothing (`Above::NOBODY`). What needs somebody above is proved in `deckhand-core`: `cargo nextest run --locked -p deckhand-core --lib`. (Without `--lib` the core is built twice.)
+
+**What a package of its own writes,** beside its `Cargo.toml`, a link to deckhand-core's `clippy.toml`, and a line `pub use … as …` in deckhand-core's `lib.rs`, from which the scripts know it:
+
+```rust
+impl Domain for Policy {                                                  // once, and nobody above writes any of it again
+    const FOR_ENGINE: ForEngine = ForEngine::Rights(FOR_ENGINE);          // if the engine asks it something
+    commands! { PolicySet StandingApprovalAdd StandingApprovalRevoke }    // all of its line in tables.rs, stubs too
+    fn view(view: ViewName, see: &See<'_>, into: &mut Views) { … }        // makes its views, and fills in what it knows of others' (and `names_agents`)
+}
+static CAST: Cast = Cast { is_on, at_the_end: check_all, ..cast!(Settings, Policy) };    // src/engine.rs: those it uses, the lowest first, and itself
+deckhand_engine::desk!(CAST);
+```
+
+- **Its limits** are in its `src/limits.rs`: `pub use deckhand_engine::limits::*;`, and its own in `deckhand_engine::limits! { … }`.
+- **The program goes by `tables.rs` all the same,** where the compiler looks that each command and view has somebody. So a new command stands in both: missing in the package, its own tests are told *This Deckhand has no … yet*.
+- **`stored/` stays in `deckhand-core`,** for every table of every domain, and so does the test that reads it. The package's own tests don't tell you that an example is missing.
 
 **Simple: the bell** (`activity/notices.rs`, and whose an entry is in `toolset/notices.rs`):
 ```rust
@@ -134,7 +150,7 @@ let Found { real, is } = self.bounds.look(outside.files())?;                   /
 What was opened by its path since then is judged once more: `bounds.judge(files, &found)`. What stays open, others ask for by `reach_opened`. In a test a folder is a project by `cx.model[Workspace].allow(folder, others, readonly)`.
 - `Reached::at` is how far it is for the policy, and `readonly` that nobody changes it here. A file like `.env` can be listed by everybody and read by the user at this machine; its text goes into no journal. The user's own prompt in a harness's folder does: whoever keeps a file open keeps `Opened { real, sign_in }`, which says so.
 - **Another checkout of a project's repository** is listed by everybody but a tab's agent. A document in it is opened, edited and saved by the user here and in a browser. Files makes, moves and removes nothing in it (`For::Change`), until a tree shows it in the place of the project.
-- **`workspace` is told what it can't know,** in the unit in which it changes: `works_in` (a session's folder), `uses` (pinned, work waits), `seen` (a conversation was heard of), `holds` (folders that are Deckhand's or an account's, and what Settings may do in them), `changed` (something changed on the disk). What stands above it and has something to say of its folders is a `workspace::Above` in `tables::ABOVE_FOLDERS`.
+- **`workspace` is told what it can't know,** in the unit in which it changes: `works_in` (a session's folder), `uses` (pinned, work waits), `seen` (a conversation was heard of), `holds` (folders that are Deckhand's or an account's, and what Settings may do in them), `changed` (something changed on the disk). What stands above it and has something to say of its folders is a `workspace::Above` in `ABOVE_FOLDERS` (`tables.rs`).
 - **Whoever reads all conversations** is an `Above` whose `reads_again(cx, reading)` says `true`. It tells `seen_all(cx, reading, found, whole)` in the end, **also if it couldn't:** that `Err` is what whoever asked for the scan hears. `reading` says when it began, so a slow one can't bring back what a later one no longer saw. Conversations are kept by the folder as it is named there, and after every look `workspace` works out from these names which projects there are. While one of them can't be looked at, no project goes.
 - **What git says of a checkout** is of that very one: `one_checkout(model, folder)` before it runs, `git_says(cx, &one, …)` after it. It goes along when the checkout is moved, and if another one has its place by then, it is of nobody.
 - **Whatever couldn't be looked at is unknown, and not gone.** Only what is gone is taken off a list. Of what is unknown the last that was known stays, the reply says so in `problem`, and nobody gets anywhere by it.
@@ -305,12 +321,12 @@ The list, and the four rules for two that seem to need each other, are in plan �
 **Who uses whom is checked** by `scripts/check-rust-domains.py`, in under a second and without compiling. Run it while you work; `check-rust-boundary.sh` runs it in CI. Each refusal says what to do. For you that means:
 
 1. **Name a domain only if it is on your line:** `crate::docs`, `cx.model[Docs]`, `news.of::<docs::News>()`. That goes for a domain in a package of its own, too, which besides needs the package of whoever it names. One that comes before you in `domains!` you can add to your line, and a review sees it. One that comes after you can't be added: the four rules of plan §3.1 say what to do instead.
-2. **Your line has what you use, and no more.** While your domain has a `stubs!` it can name what is still to be built. When your last command is built, take off what you don't use. If another lane still builds a part, leave an empty `stubs! {}`. The first word in it is your state: `stubs! { Docs; files: DocOpen; }`.
+2. **Your line has what you use, and no more.** While your domain has a `stubs!` it can name what is still to be built. When your last command is built, take off what you don't use. If another lane still builds a part, leave an empty `stubs! {}`. In one that names commands your state comes first: `stubs! { Docs; files: DocOpen; }`.
 3. **Parts are private:** `mod text;`, never `pub mod`. What others use stands in your `mod.rs`, or is named there: `pub use text::Text`. A method that a part gives to a type of `mod.rs` is `pub(super)`.
 4. **Nobody passes on what is another domain's,** with `pub use` or `pub type`. Whoever needs it takes it from there.
 5. **A handler, and its stub, is in the folder of the domain** that has the command in `commands!`.
 6. **Of our other crates only data, and what works on nothing but what it is given.** `PURE` in the script lists it; add what else is like that. For the rest a `Work` asks its `Outside`. (Clippy says the same of the standard library.)
-7. **What the engine and the views ask of you** is a function in your `FOR_ENGINE` (`engine/above.rs`), never your name. Only `launch` may start a program, and only `terminal` speaks to the holder: the script looks that nobody else says so of a type of theirs.
+7. **What the engine and the views ask of you** is a function in your `FOR_ENGINE` (`engine/above.rs`), never your name. **What you ask of those above you** is a table whose type is your own, like `workspace::AllAbove`: the top names it in `Above::others`, a test's core likewise (if only an empty one), and `model.given::<AllAbove>()` finds it. `each_who_looks_up_is_given_its_table` (`tables.rs`) has a line for each. Only `launch` may start a program, and only `terminal` speaks to the holder: the script looks that nobody else names what says so, not even in an import.
 8. **Tests may name anybody.** What is under `#[cfg(test)]` isn't looked at, and doesn't count as a use.
 
 ## 4. What lasts
@@ -356,7 +372,7 @@ A view is built for one reader. Tables note who looks at them, so the engine kno
 **What it costs** (Linux desktop, release build, one thread, while others work on it; the middle of 20,000 turns each, eight times over): by `what_turns_cost`, with every domain, a window that sees three views, and an agent, a turn in which nothing is due takes 3.2 to 3.8 µs, a command that changes a stored row 89 to 102 µs, and a question of the agent's 38 to 44 µs, each from its message to the last answer, with the tests' own store and links. Before the domains stood in slots of packages it was 3.8 to 4.0, 74 to 86 and 32 to 38. One conversation changed among 10,000 takes 12 ms for each viewer of `history`, about 1.2 µs a row, since the view is built whole and only the row that differs is sent. That is under one frame, and only when a conversation changes. A view that is a list instead of a table by id is *sent* whole: 14 ms and over a megabyte for 10,000 notices, so such a list has to be short (v1's bell keeps 200). With 32 agents that each have 500 pieces of news waiting, one more piece takes 60 µs, and reading all of them at the start 0.1 s. `cargo check` after an edit in one domain takes 0.6 s, a build 1 s, the tests 4 s, with every domain a stub: no reason yet to make `memory` and `library` crates of their own.
 
 ## 6. Limits
-Every one is in `limits.rs`, with its class and what happens when it is full. Whoever adds one names the test that shows it full, in the proofs of the package that has the test, or `scripts/check-rust-domains.py` refuses it.
+Each is in the `limits.rs` of its package (`limits!`), with its class and what happens when it is full: the engine's in `deckhand-engine`, a domain's in its own package, and in `deckhand-core` as long as it is in there. Whoever adds one names the test that shows it full, in the proofs of that package: without it the match over `Which` doesn't compile, or `scripts/check-rust-domains.py` refuses it.
 
 | Limit | | When it is full |
 |---|---:|---|

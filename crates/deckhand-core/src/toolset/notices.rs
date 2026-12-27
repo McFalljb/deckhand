@@ -18,14 +18,14 @@ use deckhand_protocol::{
 };
 
 use super::Toolset;
-use super::state::{Near, Of, build, none, target};
+use super::state::{Near, Of, none, target};
 use crate::{
     activity::{self, Notice},
     engine::{Cx, Handle, Outcome},
     model::place::Words,
     policy,
     views::{
-        See, may_look,
+        self, See, may_look,
         pages::{Page, Row},
     },
 };
@@ -106,7 +106,7 @@ impl Handle<Toolset> for NoticeMarkRead {
             }
             OrAll::This(NoticesOf::Session(session)) => {
                 // (a conversation that was opened again was in another session before)
-                let views = build(&cx.see(), &[ViewName::Sessions, ViewName::Agents]);
+                let views = views::build(&cx.see(), &[ViewName::Sessions, ViewName::Agents]);
                 let its_own = views.sessions.and_then(|mut all| all.0.remove(&session)?.conversation);
                 let agents = views.agents.unwrap_or_default().0.into_values().filter(|row| row.session == Some(session));
                 let conversations: Vec<_> = agents.filter_map(|row| row.conversation).chain(its_own).collect();

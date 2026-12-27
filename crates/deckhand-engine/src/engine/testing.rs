@@ -6,6 +6,7 @@ pub mod commands;
 pub mod disk;
 pub mod holder;
 pub mod inside;
+pub mod orders;
 pub mod probe;
 
 use std::{
@@ -649,9 +650,9 @@ pub struct Cast {
 }
 pub fn start(there: &There, setup: Setup, cast: &'static Cast) -> Result<Core, String> {
     let mut core = Core::start(Box::new(there.clone()), setup, cast.domains)?;
+    core.check(); // (first: what comes now would hide a change that the start left behind)
     core.model[Probe].speaks(&cast.says);
     core.model.settle();
-    core.check();
     Ok(core)
 }
 /// Good as long as the machine runs: for whoever's program doesn't matter to a test.
@@ -680,6 +681,24 @@ impl Drop for Desk {
         }
     }
 }
+/// A core of the engine, whoever does what a script says (`probe`), and these domains, each after those that it uses. What they do says
+/// each of them once, in its `impl Domain`. Behind a `;` stands what one of them asks for by its type (`Above::others`). What a test has otherwise stands before it: `Cast { at_the_end, ..cast!(Settings, Policy) }`.
+#[macro_export]
+macro_rules! cast {
+    ($($state:ty),* $(; $($others:expr),+)?) => {{
+        use $crate::{engine::{above::Above, testing::probe}, model::{Domains, Part}};
+        const PARTS: &[Part] = &[Part::of::<probe::Probe>(), $( Part::of::<$state>() ),*];
+        static DOMAINS: Domains = Domains {
+            parts: PARTS,
+            commands: |command| PARTS.iter().find_map(|part| (part.command)(command)).unwrap_or(Box::new(probe::Nobodys)),
+            views: |view, see, into| PARTS.iter().for_each(|part| (part.view)(view, see, into)),
+            names_agents: |view| PARTS.iter().any(|part| (part.names_agents)(view)),
+            above: Above { others: &[$($(&$others),+)?], ..probe::ABOVE.with(PARTS) },
+        };
+        $crate::engine::testing::Cast { domains: &DOMAINS, is_on: probe::is_on, says: probe::says, at_the_end: |_| {}, at_first: |_| {} }
+    }};
+}
+pub use cast;
 /// `Desk` for the tests of one package, with its `Cast`: all else is this one's.
 #[macro_export]
 macro_rules! desk {

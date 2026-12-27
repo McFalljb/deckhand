@@ -9,7 +9,7 @@ use proptest::{
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::{engine::io::FromHolder, launch::Launches, terminal::vt::tests as emulator};
+use crate::{engine::io::FromHolder, launch, probe::Probe, terminal::vt::tests as emulator};
 
 /// The first number is whose.
 #[derive(Debug, Clone)]
@@ -224,12 +224,13 @@ impl Run<'_> {
             let is_there = self.has(of);
             let terminals = &self.stage.desk.model()[Terminals];
             let program = &mut self.programs[of];
-            let Some(start) = self.stage.desk.model()[Launches].get(key) else {
+            if !launch::is_wanted(self.stage.desk.model(), key) {
                 assert!(program.is_closed && terminals.children.get(&key).is_none(), "a terminal that nobody wants any more");
                 continue;
-            };
+            }
             let nothing_waits = !terminals.waits.contains_key(&key);
-            let is_over = matches!(start.how, How::Over(_));
+            let has_ended = |line: &str| line.starts_with(&format!("Exited {{ child: {key:?},"));
+            let is_over = self.stage.desk.model()[Probe].live("holder").is_some_and(|all| all.lines().any(has_ended));
             if is_over && !program.was_over && is_there {
                 let heard = program.heard.as_ref().expect("a core has heard of its end");
                 assert!(program.ended == Some(heard.read) && nothing_waits, "it is over at {}, with something unread", heard.read);
@@ -329,7 +330,6 @@ fn question(number: usize) -> String {
 fn run(acts: &[Act], seen: &mut Seen) {
     let mut stage = Stage::new();
     stage.starts(2, SIZE);
-    stage.keeps_tabs();
     stage.desk.holder(|holder| holder.reads_all());
     stage.desk.there.0.borrow_mut().holder.output_held = Some(HELD);
     let program = || {

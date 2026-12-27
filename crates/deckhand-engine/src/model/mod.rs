@@ -19,7 +19,11 @@ use deckhand_protocol::{
 };
 
 use crate::{
-    engine::{Cx, Now, Own, above::Above, command::AnyCommand},
+    engine::{
+        Cx, Now, Own,
+        above::{Above, ForEngine},
+        command::AnyCommand,
+    },
     views::See,
 };
 use rows::{Change, State, Table};
@@ -49,12 +53,30 @@ pub trait Domain: State {
     }
     /// Its invariants. After every turn of every test.
     fn check(model: &Model) {}
+
+    // ---- what a core has of it that is put together of parts, as each package's tests do (`engine::testing::cast`). It stands here, and
+    // whoever stands above writes none of it again. (The program has tables of all, so that nothing is left out: deckhand-core's `tables.rs`)
+    /// What it does for the engine.
+    const FOR_ENGINE: ForEngine = ForEngine::Nothing;
+    /// Its own, by `commands! { … }`.
+    fn command(command: &Command) -> Option<Box<dyn AnyCommand + '_>> {
+        None
+    }
+    /// Makes this view, or fills in what is its own once those below have made it.
+    fn view(view: ViewName, see: &See<'_>, into: &mut Views) {}
+    /// Of a view that it makes: `Domains::names_agents`.
+    fn names_agents(view: ViewName) -> bool {
+        false
+    }
 }
 
+/// The `News` of a domain, or of the engine's links: `state!` says it of the one beside it.
+#[diagnostic::on_unimplemented(message = "`{Self}` is no domain's news, so nobody would hear it", note = "tell the `News` that stands beside the domain's `state!`")]
+pub trait IsNews: Any {}
 /// What a domain, or the engine's links, tells those that use it: `if let Some(settings::News::Colours) = news.of()`.
 pub struct News(Box<dyn Any>);
 impl News {
-    pub fn new(news: impl Any) -> Self {
+    pub fn new(news: impl IsNews) -> Self {
         Self(Box::new(news))
     }
     pub fn of<N: Any>(&self) -> Option<&N> {
@@ -84,10 +106,26 @@ pub struct Part {
     pub due: fn(&mut Cx<'_>),
     keeps_awake: fn(&Model, Now) -> bool,
     check: fn(&Model),
+    pub for_engine: ForEngine,
+    pub command: fn(&Command) -> Option<Box<dyn AnyCommand + '_>>,
+    pub view: fn(ViewName, &See<'_>, &mut Views),
+    pub names_agents: fn(ViewName) -> bool,
 }
 impl Part {
     pub const fn of<D: Domain>() -> Self {
-        Self { new: || Box::new(D::default()), start: D::start, hear: D::hear, next: D::next, due: D::due, keeps_awake: D::keeps_awake, check: D::check }
+        Self {
+            new: || Box::new(D::default()),
+            start: D::start,
+            hear: D::hear,
+            next: D::next,
+            due: D::due,
+            keeps_awake: D::keeps_awake,
+            check: D::check,
+            for_engine: D::FOR_ENGINE,
+            command: D::command,
+            view: D::view,
+            names_agents: D::names_agents,
+        }
     }
 }
 /// A domain's state, whatever is in it.
@@ -140,7 +178,7 @@ impl<S: Domain> IndexMut<Key<S>> for Model {
     }
 }
 fn isnt_here(state: &str) -> ! {
-    panic!("this core was put together without {state}: `Domains::parts`")
+    panic!("this core was put together without {state}: `Domains::parts`, or `Above::others`")
 }
 
 impl Model {
@@ -157,12 +195,23 @@ impl Model {
     fn slot_mut(&mut self, state: TypeId) -> Option<&mut dyn Any> {
         self.at.get(&state).map(|at| &mut *self.slots[*at] as &mut dyn Any)
     }
-    pub fn domains(&self) -> &'static Domains {
+    /// Whether this core has it at all: a package's tests can turn `testing` on for a core without `Probe`.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn has<S: Domain>(&self, _: Key<S>) -> bool {
+        self.slot(TypeId::of::<S>()).is_some()
+    }
+    pub(crate) fn domains(&self) -> &'static Domains {
         self.domains
     }
-    /// What the engine and the views ask of the domains.
-    pub fn above(&self) -> &'static Above {
+    /// What the engine and the views ask of the domains. **It is theirs alone:** a domain that had it could call each one above it.
+    pub(crate) fn above(&self) -> &'static Above {
         &self.domains.above
+    }
+    /// What this core was given of a domain's own, for that one: a table whose type is the domain's (`Above::others`). It stops without
+    /// one, if only an empty one, and doesn't go on without whoever should have been asked.
+    pub fn given<T: Any>(&self) -> &'static T {
+        let is = |it: &&'static (dyn Any + Sync)| (*it as &dyn Any).downcast_ref();
+        self.domains.above.others.iter().find_map(is).unwrap_or_else(|| isnt_here(type_name::<T>()))
     }
     /// The engine's, then each domain's: always in the same order.
     pub fn each_table(&self, see: &mut dyn FnMut(&dyn Table)) {

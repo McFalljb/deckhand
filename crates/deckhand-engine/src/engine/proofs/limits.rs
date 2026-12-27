@@ -60,7 +60,7 @@ fn answers_are_kept_for_so_long_and_no_longer() {
     assert_eq!([ids[0], ids[1]].map(|id| outcome_of(&desk, &agent, id)), ["unknown", "done"]);
 
     // One that is too large for the store is said once, and later only that it was done.
-    let asked = |id| Asked::new(&Model::new(&DOMAINS), id, agent.welcome.caller.clone(), None, a_script("x"), UnitNo::default());
+    let asked = |id| Asked::new(&Model::new(CAST.domains), id, agent.welcome.caller.clone(), None, a_script("x"), UnitNo::default());
     let answer = |bytes: usize| Final::Ok(deckhand_protocol::message::WithReply { reply: deckhand_protocol::json::Typed::of(&"x".repeat(bytes)) });
     let id = RequestId { epoch: StoreEpoch(1), client: 1, seq: 1.into() };
     for (bytes, end) in [(ANSWER_STORED_BYTES_MAX - 2, false), (ANSWER_STORED_BYTES_MAX, true)] {
@@ -68,7 +68,7 @@ fn answers_are_kept_for_so_long_and_no_longer() {
         assert_eq!((record.end == requests::End::Untold, matches!(record.again(), Final::Refused(it) if it.refusal.code() == ErrorCode::AlreadyDone)), (end, end));
     }
     // A code that pairs a browser isn't written down at all.
-    let pairs = Asked::new(&Model::new(&DOMAINS), id, agent.welcome.caller.clone(), None, deckhand_protocol::command::desk::WebPair {}.into(), UnitNo::default());
+    let pairs = Asked::new(&Model::new(CAST.domains), id, agent.welcome.caller.clone(), None, deckhand_protocol::command::desk::WebPair {}.into(), UnitNo::default());
     assert_eq!(Record::over(&pairs, &answer(1), true).end, requests::End::Untold);
 }
 fn outcome_of(desk: &Desk, client: &Someone, id: RequestId) -> &'static str {
@@ -156,6 +156,6 @@ const _: fn(crate::limits::Which) -> Option<fn()> = |of| {
         W::CANCEL_WAIT => waits::a_job_is_cancelled_and_its_place_is_its_own_until_it_ends,
         W::CLIENT_WAIT => ends::nothing_is_kept_of_a_client_that_doesnt_come_back,
         W::WRITE_AGAIN => waits::work_that_nobody_asked_for_is_done_once_and_a_failing_disk_doesnt_make_it_spin,
-        _ => return None,
+        W::REST => return None, // (what a core is needed for is the domains' to say: deckhand-core's `proofs/rests.rs`)
     })
 };

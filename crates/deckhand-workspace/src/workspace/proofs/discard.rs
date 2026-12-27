@@ -146,6 +146,13 @@ fn each_case<T: Send>(does: impl Fn(&Case) -> T + Sync) -> Vec<T> {
     })
 }
 
+/// Every so manieth step of a case, for as long as there are any. Each case begins with another one, so that they don't all leave out the
+/// same.
+fn some_steps(case: &Case, every: usize) -> impl Iterator<Item = usize> {
+    let n = CASES.iter().position(|it| it.name == case.name).unwrap();
+    (n % every..).step_by(every)
+}
+
 /// v1's `changes_discard…`, but that all goes into the Trash. Nobody but the user is asked, a no changes nothing, and what git can't
 /// bring back needs a word of its own.
 #[test]
@@ -173,8 +180,16 @@ fn a_discard_brings_back_what_was_committed_and_trashes_what_wasnt() {
 /// The core is killed at each step of it. What the next one lists is discarded again, until all is as it would have been.
 #[test]
 fn a_discard_that_breaks_off_loses_nothing_and_can_be_finished() {
+    a_discard_breaks_off(5);
+}
+#[test]
+#[ignore = "the same for long: at every step of every case"]
+fn a_discard_that_breaks_off_anywhere_loses_nothing() {
+    a_discard_breaks_off(1);
+}
+fn a_discard_breaks_off(every: usize) {
     let each = each_case(|case| {
-        for after in 0.. {
+        for after in some_steps(case, every) {
             let mut it = case.machine();
             let tab = it.opens(None);
             let (cores, mine) = (it.desk.cores(), case.trashed());
@@ -211,6 +226,14 @@ fn a_discard_that_breaks_off_loses_nothing_and_can_be_finished() {
 /// after all was done, it is refused or in the Trash.
 #[test]
 fn what_changed_since_the_question_is_not_discarded() {
+    something_changes_since_the_question(5);
+}
+#[test]
+#[ignore = "the same for long: at every step of every case"]
+fn what_changed_at_any_step_since_the_question_is_not_discarded() {
+    something_changes_since_the_question(1);
+}
+fn something_changes_since_the_question(every: usize) {
     const OTHER: &str = "written meanwhile\n";
     each_case(|case| {
         // Before the answer
@@ -224,7 +247,7 @@ fn what_changed_since_the_question_is_not_discarded() {
 
         // At each step, in its place or where the old name comes back
         for path in [case.path, "a.txt"].into_iter().take(1 + usize::from(case.state == GitState::Renamed)) {
-            for after in 0.. {
+            for after in some_steps(case, every) {
                 let mut it = case.machine();
                 let tab = it.opens(None);
                 let (steps, at) = (it.steps(), site(&it).join(path));
@@ -245,6 +268,24 @@ fn what_changed_since_the_question_is_not_discarded() {
             }
         }
     });
+}
+
+/// Something else of it is staged between the question and the yes, and is nowhere but in the index. The file itself is as it was, so only
+/// what git says of it tells that.
+#[test]
+fn what_was_staged_since_the_question_is_not_discarded() {
+    const OTHER: &str = "staged meanwhile\n";
+    let case = &CASES[0];
+    let mut it = case.machine();
+    let tab = it.opens(None);
+    it.asks_only(case.discard(tab));
+    fs::write(it.root.join("w/other"), OTHER).unwrap();
+    let id = it.git("w/site", &["hash-object", "-w", "../other"]);
+    it.git("w/site", &["update-index", "--cacheinfo", &format!("100644,{},{}", id.trim(), case.path)]);
+    let before = all_files(&it);
+    assert_eq!(it.says_yes().map_err(|why| why.code()), Err(ErrorCode::Stale));
+    assert_eq!(it.git("w/site", &["show", &format!(":{}", case.path)]), OTHER);
+    assert_eq!((all_files(&it), in_trash(&it)), (before, vec![]));
 }
 
 /// Where git would have to take something else out of its way, nothing is done.

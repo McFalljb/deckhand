@@ -1,6 +1,6 @@
 //! What a start promises, judged by the session holder's own list of what it was asked and what it ran.
 
-pub(crate) mod orders;
+mod orders;
 
 use deckhand_holder_wire::{ChildKey, launch::Service, message::Code, record::Step as At};
 use deckhand_protocol::{
@@ -13,7 +13,10 @@ use deckhand_protocol::{
     text::Secret,
 };
 
-use super::*;
+use super::{
+    testing::{AGENT, gone, launch as begin, plan, spec},
+    *,
+};
 use crate::{
     engine::{
         Outcome, Step, Unasked,
@@ -22,7 +25,7 @@ use crate::{
         testing::{self, Desk, Ends, Heard, Someone, finished, holder::Asked, program},
     },
     policy,
-    probe::{AGENT, Probe, launch as begin, plan, spec},
+    probe::Probe,
 };
 
 /// Whether the agent may anything from now on.
@@ -147,6 +150,26 @@ fn how_a_program_ended_stays_until_its_owner_lets_it_go() {
     }
     closes(&mut desk, 1, child);
     assert_eq!(left(&desk), (0, 0));
+}
+
+/// Its owner hears of its end once, when all is read that it printed, or when its holder is gone before that.
+#[test]
+fn an_end_is_told_once_all_was_read() {
+    let mut desk = desk();
+    desk.does(|cx| cx.model[Probe].set("keeps", "1"));
+    let size = deckhand_holder_wire::launch::Size { columns: 40, rows: 10, width: 320, height: 160 };
+    let child = begins(&mut desk, 1, LaunchPlan { role: Role::Terminal(size), ..plan(Speaker::Script) }).unwrap();
+    desk.holder(|holder| holder.reads_all());
+    desk.holder(|holder| vec![holder.starts(child)]);
+    heard(&mut desk);
+    desk.there.0.borrow_mut().ticks = 4; // (so much time goes by at each look at the clock)
+    desk.there.0.borrow_mut().holder.prints(child, &[b'.'; 1 << 10]);
+    desk.holder(|holder| vec![holder.ends(child, Some(3))]);
+    desk.holder(|holder| holder.sends(child));
+    desk.holder_dies();
+    assert_eq!(heard(&mut desk), [""; 0], "a part of it waits");
+    desk.attaches();
+    assert_eq!(heard(&mut desk), [says(child, "over Some(Code(3))")]);
 }
 
 /// Why it didn't start is said so that somebody can do something about it, and nothing of it stays.
@@ -632,25 +655,6 @@ fn an_unreadable_to_end_row_keeps_may_run_unknown_even_when_starts_is_over() {
     desk.restart(Ends::Killed);
     assert_eq!(may_run(desk.model(), child), MayRun::NobodyKnows);
 }
-/// Whoever keeps something for as long as a program may run hears that it can't any more: `harness` has a row for it.
-#[test]
-fn giving_up_an_unreadable_record_tells_listeners_it_is_gone() {
-    let mut desk = desk();
-    let child = ChildKey::new(5).unwrap();
-    {
-        let mut world = desk.there.0.borrow_mut();
-        world.store.insert(("starts".into(), "5".into()), r#"{"ghost":1}"#.into());
-        world.store.insert(
-            ("started".into(), r#""agt_1""#.into()),
-            r#"{"runs":{"child":5,"harness":"codex","began":1000,"terminal":false,"program":{"at":"/home/ada/bin/codex","is":{"dev":1,"ino":4,"born":0}},"folder":"/w/site","epoch":"dbc1b4c900ffe48d","confinement":"read_only"}}"#
-                .into(),
-        );
-    }
-    desk.restart(Ends::Killed);
-    assert_eq!(may_run(desk.model(), child), MayRun::NobodyKnows);
-    desk.does(|cx| given_up(cx, child));
-    assert_eq!(may_run(desk.model(), child), MayRun::No);
-}
 /// `Gone` says that there is none any more, and not that the work of ending it is done: its holder may still have to say so.
 #[test]
 fn gone_is_said_once_and_only_when_there_is_none() {
@@ -798,7 +802,7 @@ fn of_a_record_that_cant_be_read_nobody_knows() {
     desk.does(|cx| given_up(cx, children[1]));
     desk.holder(|holder| holder.reads_all());
     assert_eq!(children.map(|child| (may_run(desk.model(), child), is_written(&desk, child))), [(MayRun::NobodyKnows, true), (MayRun::No, false)]);
-    let gone = |desk: &Desk| crate::probe::gone(desk.model()).filter(|child| *child == children[0]).count();
+    let gone = |desk: &Desk| gone(desk.model()).filter(|child| *child == children[0]).count();
     for _ in 0..2 {
         // (its record stays, for the core that can read it)
         if desk.there.0.borrow().holder.running().contains(&children[0]) {
@@ -1028,7 +1032,7 @@ fn a_lost_release_of_an_ended_or_failed_child_does_not_repeat_gone() {
             desk.holder(|holder| vec![holder.starts(child)]);
             desk.holder(|holder| vec![holder.ends(child, Some(0))]);
         }
-        let count = |desk: &Desk| crate::probe::gone(desk.model()).filter(|key| *key == child).count();
+        let count = |desk: &Desk| gone(desk.model()).filter(|key| *key == child).count();
         assert_eq!(count(&desk), 1);
         assert!(desk.there.0.borrow().holder.on_its_way().contains(&Asked::Release(child)));
         desk.cuts(0);

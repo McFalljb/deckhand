@@ -3,6 +3,8 @@
 //! `changes` has the tabs that show what is changed in a checkout. What git says of that, and all that is done with it, is `workspace`'s.
 
 mod changes;
+#[cfg(test)]
+mod proofs;
 
 use deckhand_protocol::id::TabId;
 

@@ -25,7 +25,6 @@ use crate::{
     },
     launch,
     limits::{OUTPUT_KEPT_MAX, PICTURE_AGAIN, PICTURE_AGAIN_MAX},
-    probe::Probe,
     terminal::{
         self,
         look::Look,
@@ -67,7 +66,7 @@ impl Stage {
     /// The holder hasn't heard yet that it is to start it.
     pub(in crate::terminal) fn launches(&mut self, n: u64, size: Size) {
         let mut child = None;
-        self.desk.does(|cx| child = Some(launch::start(cx, n, size)));
+        self.desk.does(|cx| child = Some(launch::start(cx, size)));
         self.children.insert(n, child.unwrap());
     }
     pub(in crate::terminal) fn begins(&mut self, n: u64, starts: Option<terminal::StartsWith>) {
@@ -80,14 +79,7 @@ impl Stage {
     /// Its tab closes, and nobody wants its program any more.
     pub(in crate::terminal) fn closes(&mut self, n: u64) {
         let child = self.key(n);
-        self.desk.does(|cx| {
-            cx.model[Probe].unset(&format!("child.{n}"));
-            launch::let_go(cx, child);
-        });
-    }
-    /// A tab stays when its program has ended.
-    pub(in crate::terminal) fn keeps_tabs(&mut self) {
-        self.desk.does(|cx| cx.model[Probe].set("keeps", "1"));
+        self.desk.does(|cx| launch::let_go(cx, child));
     }
     /// Its screen is another one from now on, as if some of the output were missing.
     fn makes_anew(&mut self, n: u64) {
@@ -1031,7 +1023,6 @@ fn a_tab_takes_its_viewers_along_to_another_terminal() {
     let third = stage.key(3);
     stage.desk.does(|cx| {
         terminal::shows(cx, tab(TAB), Some(third), false);
-        cx.model[Probe].unset("child.2");
         launch::let_go(cx, second);
     });
     settle(&mut stage, &mut pages.each_mut());

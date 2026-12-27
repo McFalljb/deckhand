@@ -1,7 +1,11 @@
 //! **What the engine and the views ask of the domains,** which they can't name: each a function that one of them gives, in a table that
 //! the core gets at its start (`Domains::above`). **What stands behind each here is for a test's core without that domain** (`NOBODY`): it
 //! shows nobody, and allows nothing. The program's names every one, or it doesn't compile.
+//!
+//! **Something goes in here only if the engine itself has to ask or tell it. What domains have for each other never does.** It is no news
+//! either: a function says who has to do it, and nothing compiles until somebody does, but news that nobody hears is missed without a word.
 
+use std::any::Any;
 #[cfg(any(test, feature = "testing"))]
 use std::sync::LazyLock;
 
@@ -28,6 +32,8 @@ use super::{
     Cx, LinkId, Outcome,
     io::{OnChannel, Where},
 };
+#[cfg(any(test, feature = "testing"))]
+use crate::model::Part;
 use crate::{model::Model, views::See};
 
 /// Whoever starts programs, and lets go of them. **Only `launch` has a type that is this** (`scripts/check-rust-domains.py`), and nobody
@@ -39,11 +45,30 @@ pub trait SpeaksForTerminals {}
 macro_rules! above {
     ($( $(#[$about:meta])* $group:ident: $Group:ident { $( $(#[$m:meta])* fn $name:ident$(<$life:lifetime>)?($($arg:ident: $t:ty),*) $(-> $r:ty)? { $($nobody:tt)* } )* } )*) => {
         #[derive(Clone, Copy)]
-        pub struct Above { $( $(#[$about])* pub $group: $Group ),* }
+        pub struct Above {
+            $( $(#[$about])* pub $group: $Group, )*
+            /// What a domain itself asks of those above it: each a table whose type is that domain's, so the engine knows none of them (`Model::given`).
+            pub others: &'static [&'static (dyn Any + Sync)],
+        }
         #[cfg(any(test, feature = "testing"))]
         impl Above {
-            pub const NOBODY: Self = Self { $( $group: $Group::NOBODY ),* };
+            pub const NOBODY: Self = Self { $( $group: $Group::NOBODY, )* others: &[] };
+            /// The same, but for what these do.
+            pub const fn with(mut self, parts: &[Part]) -> Self {
+                let mut n = 0;
+                while n < parts.len() {
+                    match parts[n].for_engine {
+                        ForEngine::Nothing => {}
+                        $( ForEngine::$Group(it) => self.$group = it, )*
+                    }
+                    n += 1;
+                }
+                self
+            }
         }
+        /// What one domain does of it: `Domain::FOR_ENGINE`.
+        #[derive(Clone, Copy)]
+        pub enum ForEngine { Nothing, $( $Group($Group) ),* }
         $(
             $(#[$about])*
             #[derive(Clone, Copy)]

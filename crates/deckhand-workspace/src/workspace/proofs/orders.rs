@@ -185,7 +185,7 @@ fn in_every_history_of_five_steps_too() {
     every_history_of(&FORGOTTEN, 4);
 }
 
-/// `cargo nextest run --release --run-ignored only --no-capture -p deckhand-core how_long_a_list_of_many_takes`: with 1,000
+/// `cargo nextest run --release --run-ignored only --no-capture -p deckhand-workspace how_long_a_list_of_many_takes`: with 1,000
 /// projects, a third of them repositories and the rest in groups, from a command that names one of them anew until the window has
 /// its changed row.
 #[test]

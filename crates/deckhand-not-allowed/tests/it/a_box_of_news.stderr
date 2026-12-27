@@ -1,0 +1,18 @@
+error[E0277]: `Box<deckhand_core::deckhand_settings::News>` is no domain's news, so nobody would hear it
+ --> tests/it/a_box_of_news.rs:5:13
+  |
+5 |     cx.tell(Box::new(settings::News::Colours));
+  |        ---- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `IsNews` is not implemented for `Box<deckhand_core::deckhand_settings::News>`
+  |        |
+  |        required by a bound introduced by this call
+  |
+  = note: tell the `News` that stands beside the domain's `state!`
+note: required by a bound in `Cx::<'_>::tell`
+ --> $WORKSPACE/crates/deckhand-engine/src/engine/cx.rs
+  |
+  |     pub fn tell(&mut self, news: impl IsNews) {
+  |                                       ^^^^^^ required by this bound in `Cx::<'_>::tell`
+help: consider dereferencing here
+  |
+5 |     cx.tell(*Box::new(settings::News::Colours));
+  |             +

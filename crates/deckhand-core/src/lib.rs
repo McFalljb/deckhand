@@ -18,9 +18,9 @@ pub mod docs;
 pub mod engine;
 pub mod harness;
 pub mod jobs;
-pub mod launch;
 pub mod ledger;
 pub mod library;
+pub mod limits;
 pub mod machines;
 pub mod mail;
 pub mod memory;
@@ -37,12 +37,13 @@ pub mod updates;
 pub mod usage;
 pub mod viewer;
 pub mod web;
-pub mod workspace;
 
 #[cfg(any(test, feature = "sim"))]
 use deckhand_engine::engine::testing::probe as script;
-pub use deckhand_engine::{HAS_TESTING, limits, model, views};
+pub use deckhand_engine::{HAS_TESTING, model, views};
+pub use deckhand_launch as launch;
 pub use deckhand_policy as policy;
 pub use deckhand_settings as settings;
 pub use deckhand_terminal as terminal;
+pub use deckhand_workspace as workspace;
 pub use tables::ALL;

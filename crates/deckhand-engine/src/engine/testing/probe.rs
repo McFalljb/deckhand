@@ -136,6 +136,35 @@ impl Probe {
     }
 }
 impl Domain for Probe {
+    /// The engine's own, and those that are a script.
+    fn command(command: &Command) -> Option<Box<dyn AnyCommand + '_>> {
+        match command {
+            Command::ConfirmAccept(it) => Some(by::<Own, _>(it)),
+            Command::ConfirmCancel(it) => Some(by::<Own, _>(it)),
+            Command::RequestCancel(it) => Some(by::<Own, _>(it)),
+            Command::RequestOutcome(it) => Some(by::<Own, _>(it)),
+            _ => is_a_script(command).map(|it| it as _),
+        }
+    }
+    /// The engine's own, and what a core without `activity` has in its bell.
+    fn view(view: ViewName, see: &See<'_>, into: &mut Views) {
+        match view {
+            ViewName::Confirmations => {
+                let mut all = engine::questions(see);
+                in_confirmations(see, &mut all);
+                into.confirmations = Some(all);
+            }
+            ViewName::Notifications => into.notifications = Some(bell(see)),
+            ViewName::Agents => into.agents = Some(Table::default()),
+            ViewName::Client => into.client = views::client(see).into(),
+            ViewName::Actions => into.actions = views::actions(see).into(),
+            _ => {}
+        }
+        comes_or_goes(view, see, into);
+    }
+    fn names_agents(view: ViewName) -> bool {
+        matches!(view, ViewName::Confirmations | ViewName::Notifications | ViewName::Client)
+    }
     /// Work of its own: `live["due"]` is a job that it wants to begin.
     fn next(model: &Model, now: Now) -> Option<deckhand_holder_wire::Moment> {
         model[Probe].rows.get(&"due".into()).map(|_| now.mono)
@@ -193,7 +222,7 @@ pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
 /// The core is one for the tests of its clients (`deckhand-sim stand-in`): `live` has this.
 pub const STANDS_IN: &str = "stand-in";
 pub fn stands_in(model: &Model) -> bool {
-    model[Probe].live(STANDS_IN).is_some()
+    model.has(Probe) && model[Probe].live(STANDS_IN).is_some()
 }
 
 // ---- in place of the domains above the engine, for a core without them
@@ -529,16 +558,6 @@ fn unless_stopped(outside: &dyn Outside, made: String) -> Result<String, Refusal
 }
 
 // ---- a cast without the program's tables
-/// The commands of a core that has only the engine, and the scripts. `None`: a domain's.
-pub fn command(command: &Command) -> Option<Box<dyn AnyCommand + '_>> {
-    match command {
-        Command::ConfirmAccept(it) => Some(by::<Own, _>(it)),
-        Command::ConfirmCancel(it) => Some(by::<Own, _>(it)),
-        Command::RequestCancel(it) => Some(by::<Own, _>(it)),
-        Command::RequestOutcome(it) => Some(by::<Own, _>(it)),
-        _ => is_a_script(command).map(|it| it as _),
-    }
-}
 /// A command that no domain of a test's core has.
 pub struct Nobodys;
 impl AnyCommand for Nobodys {
@@ -554,26 +573,6 @@ impl AnyCommand for Nobodys {
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
         Err(not_built(cx.asked().name()))
     }
-}
-/// The views of such a core.
-pub fn view(view: ViewName, see: &See<'_>, into: &mut Views) {
-    match view {
-        ViewName::Confirmations => {
-            let mut all = engine::questions(see);
-            in_confirmations(see, &mut all);
-            into.confirmations = Some(all);
-        }
-        ViewName::Notifications => into.notifications = Some(bell(see)),
-        ViewName::Agents => into.agents = Some(Table::default()),
-        ViewName::Client => into.client = views::client(see).into(),
-        ViewName::Actions => into.actions = views::actions(see).into(),
-        _ => {}
-    }
-    comes_or_goes(view, see, into);
-}
-/// (`Domains::names_agents`)
-pub fn names_agents(view: ViewName) -> bool {
-    matches!(view, ViewName::Confirmations | ViewName::Notifications | ViewName::Client)
 }
 /// The words of a script for such a core.
 pub fn says(cx: &mut Cx<'_>, what: &str, with: &str, _: &str) -> Word {

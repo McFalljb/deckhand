@@ -26,6 +26,6 @@ serde_json.workspace = true
 [dev-dependencies]
 deckhand-engine = { workspace = true, features = ["testing"] }
 deckhand-holder-wire.workspace = true
-deckhand-settings = { workspace = true, features = ["testing"] }
+deckhand-settings.workspace = true
 itf.workspace = true
 proptest.workspace = true

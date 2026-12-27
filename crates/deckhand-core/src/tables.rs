@@ -221,15 +221,19 @@ pub(crate) const OF_ALL: Domains = Domains {
         browsers: web::FOR_ENGINE,
         machines: machines::FOR_ENGINE,
         bell: toolset::FOR_ENGINE,
+        others: &[&ABOVE_FOLDERS],
     },
 };
 
+/// Every table that a domain asks for by its type is there, or the core stops where that one first asks.
+#[test]
+fn each_who_looks_up_is_given_its_table() {
+    let model = crate::model::Model::new(&ALL);
+    let _: &workspace::AllAbove = model.given();
+}
+
 /// Whoever stands above `workspace` and knows something of its folders: what is kept for a project, and which conversations there are.
-pub(crate) const ABOVE_FOLDERS: &[&dyn workspace::Above] = &[
-    &docs::InFolders,
-    #[cfg(test)]
-    &workspace::proofs::FirstReader,
-];
+const ABOVE_FOLDERS: workspace::AllAbove = workspace::AllAbove::new(&[&docs::InFolders]);
 
 /// Whoever has rules for what a file may say, and stands above `docs`. Each is asked before a document is saved.
 pub(crate) const RULES_FOR_FILES: &[&dyn docs::Rules] = &[

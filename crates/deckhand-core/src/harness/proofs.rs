@@ -1040,3 +1040,23 @@ fn a_successful_unreported_resume_is_not_evidence_against_a_silent_writer() {
     says(&mut desk, 1, first, "two");
     assert_eq!(may(&mut desk, &next), None);
 }
+
+/// Whoever keeps something for as long as a program may run hears that it can't any more: there is a row for it here.
+#[test]
+fn giving_up_an_unreadable_record_tells_listeners_it_is_gone() {
+    let mut desk = desk();
+    let child = ChildKey::new(5).unwrap();
+    {
+        let mut world = desk.there.0.borrow_mut();
+        world.store.insert(("starts".into(), "5".into()), r#"{"ghost":1}"#.into());
+        world.store.insert(
+            ("started".into(), r#""agt_1""#.into()),
+            r#"{"runs":{"child":5,"harness":"codex","began":1000,"terminal":false,"program":{"at":"/home/ada/bin/codex","is":{"dev":1,"ino":4,"born":0}},"folder":"/w/site","epoch":"dbc1b4c900ffe48d","confinement":"read_only"}}"#
+                .into(),
+        );
+    }
+    desk.restart(Ends::Killed);
+    assert_eq!(launch::may_run(desk.model(), child), MayRun::NobodyKnows);
+    desk.does(|cx| launch::given_up(cx, child));
+    assert_eq!(launch::may_run(desk.model(), child), MayRun::No);
+}

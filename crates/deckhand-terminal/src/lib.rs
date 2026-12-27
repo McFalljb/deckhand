@@ -8,6 +8,7 @@
 mod engine;
 #[cfg(test)]
 mod launch;
+mod limits;
 mod terminal;
 
 #[cfg(not(test))]
@@ -15,6 +16,6 @@ use deckhand_engine::engine;
 #[cfg(test)]
 use deckhand_engine::engine::testing::probe;
 #[allow(unused_imports, reason = "the same paths as in every package of the core")]
-use deckhand_engine::{limits, model, views};
+use deckhand_engine::{model, views};
 use deckhand_settings as settings;
 pub use terminal::*;

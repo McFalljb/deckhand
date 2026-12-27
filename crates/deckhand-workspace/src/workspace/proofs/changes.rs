@@ -17,7 +17,7 @@ use deckhand_protocol::{
 };
 
 use super::{super::Does, *};
-use crate::engine::testing::{answers, disk::Steps, users_git};
+use crate::engine::testing::{answers, disk::Steps};
 use crate::workspace::Workspace;
 
 /// The user's machine: `/w/site` is a repository and a project, and session 1 is there.
@@ -53,9 +53,14 @@ impl Machine {
     }
     /// A core that has just begun knows the user's shell, and has a window.
     pub fn is_there_again(&mut self) {
-        let git = users_git(&self.root.join(&HOME[1..]), &std::env::var("PATH").unwrap(), &[]);
-        self.desk.does(|cx| crate::launch::users_environment(cx, (**git.env()).clone()));
+        self.has_programs(std::env::var("PATH").unwrap());
         self.window = Some(self.shows());
+    }
+    /// The user's shell has this `PATH`, and git none of this machine's settings.
+    fn has_programs(&mut self, path: String) {
+        let home = self.root.join(&HOME[1..]).to_str().unwrap().to_owned();
+        let theirs = [("GIT_CONFIG_GLOBAL", format!("{home}/.gitconfig")), ("HOME", home), ("PATH", path), ("GIT_CONFIG_NOSYSTEM", "1".into())];
+        self.desk.does(|cx| crate::launch::users_environment(cx, theirs.map(|(name, is)| (name.to_owned(), is)).into()));
     }
     /// A window with the file panel open.
     fn shows(&mut self) -> Someone {
@@ -70,7 +75,6 @@ impl Machine {
         adds(&mut self.desk, &mut window, folder.path().to_str().unwrap()).unwrap();
         self.window = Some(window);
         self.desk.does(|cx| {
-            crate::sessions::put(cx, TabId::here(90), SessionId::here(1), "sh", None);
             super::super::works_in(cx, SessionId::here(1), Some(OpenIn { folder, project: None, alone: false }));
         });
         self.works();
@@ -102,19 +106,6 @@ impl Machine {
         self.desk.does(|cx| cx.show_folder(&folder));
         let caller = self.desk.caller(page).unwrap();
         See { model: self.desk.model(), who: &caller, client: None }.file(&folder)
-    }
-    /// An agent in session 3, which is in this project's folder. It reaches no farther than its own session.
-    fn confined(&mut self, folder: &str) -> Someone {
-        let folder = self.at(folder);
-        let (role, session) = (AgentRole::TabAgent, SessionId::here(3));
-        let project = self.desk.model()[Workspace].projects.iter().find(|(_, it)| it.folder == folder).map(|(id, _)| *id);
-        self.desk.does(|cx| {
-            crate::sessions::put(cx, TabId::here(93), session, "sh", None);
-            super::super::works_in(cx, session, Some(OpenIn { folder, project, alone: false }));
-            let may = [PolicyChange::Control(PolicyControl { role, control: Control::Workspace }), PolicyChange::Reach(PolicyReach { role, reach: Reach::OwnSession })];
-            is_on(cx, AgentId::here(2), project.unwrap(), Level::Strict, may);
-        });
-        self.desk.program(Token { session: Some(session), tab: Some(TabId::here(93)), ..for_agent(2) })
     }
     pub fn steps(&self) -> Steps {
         self.desk.there.0.borrow().machine.as_ref().unwrap().1.clone()
@@ -559,8 +550,7 @@ fn one_thing_is_done_at_a_time_and_a_commit_runs_the_users_hooks() {
         }
     });
     let path = format!("{}:{}", it.root.join("bin").display(), std::env::var("PATH").unwrap());
-    let git = users_git(&it.root.join(&HOME[1..]), &path, &[]);
-    it.desk.does(|cx| crate::launch::users_environment(cx, (**git.env()).clone()));
+    it.has_programs(path);
     let tab = it.opens(None);
     let commit = |message: &str| ChangesCommit { tab, message: deckhand_protocol::text::Text::new(message).unwrap() };
     assert_eq!(it.does(commit("good")).unwrap_err().code(), ErrorCode::NotNow);
@@ -720,6 +710,16 @@ fn what_changes_on_the_disk_is_read_once_and_only_for_whoever_looks() {
 /// again, in any order. Then the index is as it was, and the file never changed.
 #[test]
 fn hunks_go_into_the_index_and_out_again_in_any_order() {
+    // (beside each other: each has a machine of its own)
+    let parts: usize = std::thread::scope(|scope| {
+        let all = [(false, false), (false, true), (true, false), (true, true)].map(|(windows, ends)| scope.spawn(move || hunks_go_in_and_out(windows, ends)));
+        all.into_iter().map(|it| it.join().unwrap_or_else(|why| std::panic::resume_unwind(why))).sum()
+    });
+    // (some 48 on the average, and by chance as few as 30)
+    assert!(parts > 15, "{parts}");
+}
+/// How many did.
+fn hunks_go_in_and_out(windows: bool, ends: bool) -> usize {
     use proptest::{collection::vec, prelude::*, test_runner::TestRunner};
     let mut it = Machine::new(|it| {
         it.put("a.txt", "a\n");
@@ -728,10 +728,10 @@ fn hunks_go_into_the_index_and_out_again_in_any_order() {
     });
     let tab = it.opens(None);
     // (each line of 30: 0 to 7 leave it, and the others drop it, change it, or put one before it)
-    let texts = (vec(0..11u8, 30), any::<bool>(), any::<bool>(), vec(any::<prop::sample::Index>(), 24));
+    let texts = (vec(0..11u8, 30), vec(any::<prop::sample::Index>(), 24));
     let (it, parts) = (std::cell::RefCell::new(it), std::cell::Cell::new(0));
-    let config = ProptestConfig { cases: 12, failure_persistence: None, ..ProptestConfig::default() };
-    let ran = TestRunner::new(config).run(&texts, |(changes, windows, ends, picks)| {
+    let config = ProptestConfig { cases: 3, failure_persistence: None, ..ProptestConfig::default() };
+    let ran = TestRunner::new(config).run(&texts, |(changes, picks)| {
         let it = &mut *it.borrow_mut();
         let end = if windows { "\r\n" } else { "\n" };
         let text = |lines: Vec<String>| lines.join(end) + if ends { end } else { "" };
@@ -772,8 +772,7 @@ fn hunks_go_into_the_index_and_out_again_in_any_order() {
         Ok(())
     });
     ran.unwrap();
-    // (some 48 on the average, and by chance as few as 30)
-    assert!(parts.get() > 15, "{parts:?}");
+    parts.get()
 }
 
 /// What is changed in a submodule is told, and only there can it be staged. The commit that it is at is staged here.
@@ -856,8 +855,8 @@ fn what_breaks_off_can_be_done_again() {
         let text = it.diff(tab, &is("a.txt", GitState::Modified), false);
         Command::from(ChangesStage { hunk: Some(hunk_of(&text, "+TWO")), ..stage(tab, "a.txt", GitState::Modified) })
     };
-    type Asks<'a> = &'a dyn Fn(&mut Machine, TabId) -> Command;
-    type IsDone<'a> = &'a dyn Fn(&Machine) -> bool;
+    type Asks<'a> = &'a (dyn Fn(&mut Machine, TabId) -> Command + Sync);
+    type IsDone<'a> = &'a (dyn Fn(&Machine) -> bool + Sync);
     let all: [(&str, Asks<'_>, IsDone<'_>); 4] = [
         ("Stages", &|_, tab| stage(tab, "a.txt", GitState::Modified).into(), &|it| staged(it).contains("+EIGHTEEN")),
         ("Stages", &hunk, &|it| staged(it).contains("+TWO") && !staged(it).contains("+EIGHTEEN")),
@@ -866,7 +865,7 @@ fn what_breaks_off_can_be_done_again() {
             staged(it).is_empty() && it.git("w/site", &["log", "--format=%s"]) == "next\nfirst\n"
         }),
     ];
-    for (n, (work, asks, is_done)) in all.into_iter().enumerate() {
+    let does = |n: usize, (work, asks, is_done): (&str, Asks<'_>, IsDone<'_>)| {
         for after in 0.. {
             let mut it = Machine::new(|it| {
                 it.put("a.txt", lines(&[]));
@@ -898,7 +897,9 @@ fn what_breaks_off_can_be_done_again() {
                 break;
             }
         }
-    }
+    };
+    // (beside each other: each has a machine of its own. A scope panics with whoever of them does)
+    std::thread::scope(|scope| all.into_iter().enumerate().for_each(|(n, each)| _ = scope.spawn(move || does(n, each))));
 }
 
 // ---- what a review found
@@ -935,16 +936,6 @@ fn browser_cannot_climb_above_project_into_ancestor_repo() {
     assert_eq!(look("above.txt").unwrap_err().code(), ErrorCode::Stale);
     assert_eq!(it.desk.model().engine.handle(&it.at("w/site")), None);
 }
-#[test]
-fn confined_agent_in_subfolder_project_cannot_read_parent_project_changes() {
-    let mut it = Machine::new(|it| it.changes(&["above.txt", "sub/app.txt"]));
-    it.project("w/site/sub");
-    let mut agent = it.confined("w/site/sub");
-    assert_eq!(names(&it.asks(&mut agent, ChangesList { tab: None, path: None }, true).unwrap().files), ["app.txt"]);
-    // One that may reach farther says so
-    let path = Some(arg(it.at("w/site").path().to_str().unwrap()));
-    assert_eq!(it.asks(&mut agent, ChangesList { tab: None, path }, true).unwrap_err().code(), ErrorCode::OutOfReach);
-}
 /// Whoever has chosen nothing sees the changes of the folder that their own tree shows, and not of the one where somebody looked last.
 #[test]
 fn file_tree_without_selection_shows_viewed_subfolder_projects_changes() {
@@ -955,25 +946,6 @@ fn file_tree_without_selection_shows_viewed_subfolder_projects_changes() {
     for (folder, file) in [("w/site/b", "two.txt"), ("w/site/a", "one.txt")] {
         let root = it.handle(&page, folder);
         assert_eq!(names(&it.view(&page, &root).changes), [file]);
-    }
-}
-
-/// What is changed where Atlas works is for the user, and each agent sees what is changed in its own session, also by a folder in it.
-#[test]
-fn atlas_session_guarded_and_own_session_agent_can_list_changes() {
-    let mut it = Machine::new(|it| it.changes(&["a.txt", "sub/b.txt"]));
-    let mut atlas = SessionId::here(1);
-    let folder = it.at("w/site");
-    it.desk.does(|cx| {
-        // (the first number is of the session that the test has made by hand)
-        _ = cx.new_id::<deckhand_protocol::id::Session>();
-        atlas = crate::sessions::begin(cx, true);
-        super::super::works_in(cx, atlas, Some(OpenIn { folder, project: None, alone: false }));
-    });
-    let mut agent = it.confined("w/site");
-    assert_eq!(it.asks(&mut agent, ChangesOpen { session: Some(atlas), path: None }, true).unwrap_err().code(), ErrorCode::UserOnly);
-    for path in [None, Some(arg("sub"))] {
-        assert_eq!(names(&it.asks(&mut agent, ChangesList { tab: None, path }, true).unwrap().files), ["a.txt", "sub/b.txt"]);
     }
 }
 

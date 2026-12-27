@@ -54,7 +54,7 @@ fn a_child_that_says(first: &[Value]) -> Team {
     team.starts(2, new(2));
     team.starts(1, child_of(2, 1, true));
     team.desk.there.0.borrow_mut().processes = vec![process(AGENT, 1, AGENT), process(BUILD, AGENT, BUILD), process(COMPILER, BUILD, BUILD), process(FOREIGN, 1, FOREIGN)];
-    team.desk.does(|cx| launch::runs_as(cx, 99, ChildKey::new(1).unwrap(), id(AGENT)));
+    team.desk.does(|cx| launch::testing::runs_as(cx, 99, ChildKey::new(1).unwrap(), id(AGENT)));
     team.reports(1, first);
     team
 }

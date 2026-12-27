@@ -17,7 +17,9 @@
 mod env;
 mod plan;
 #[cfg(test)]
-pub(crate) mod proofs;
+mod proofs;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod to_end;
 mod why;
 
@@ -51,7 +53,8 @@ pub use why::not_now;
 
 use crate::{
     engine::{
-        Cx, Now, above,
+        Cx, Now,
+        above::{self, ForEngine},
         io::ProcessId,
         tokens::{self, Gets, Good, Token},
     },
@@ -175,12 +178,6 @@ pub const FOR_ENGINE: above::Programs = above::Programs { whose };
 /// Says that it is `launch` that speaks to the holder: nobody else can make one.
 pub struct Sole(());
 impl above::StartsPrograms for Sole {}
-#[cfg(test)]
-impl Sole {
-    pub(crate) fn of_a_test() -> Self {
-        Self(())
-    }
-}
 
 /// A row of a child: there is none, or one that this core can or can't read.
 type Row<'a, T> = Option<Result<&'a T, Unread>>;
@@ -326,15 +323,6 @@ pub fn ends_what_is_left(cx: &mut Cx<'_>, program: ProcessId) {
     let child = cx.new_child();
     to_end::left(cx, child, program);
 }
-/// Tab `n` of `probe` has this child from now on, and it is this program, as if a holder had said so.
-#[cfg(any(test, feature = "sim"))]
-pub fn runs_as(cx: &mut Cx<'_>, n: u64, child: ChildKey, program: ProcessId) {
-    let name = format!("child.{n}");
-    cx.model[crate::probe::Probe].set(&name, &child.get().to_string());
-    let boot = Some(cx.model.engine.boot().into());
-    let start = Start { owner: crate::probe::owner(&name), how: How::Runs(program), holder: Instance([1; 16]), epoch: None, boot, speaker: None, token: None };
-    cx.model[Launches].starts.insert(child, start);
-}
 /// The user goes on without knowing whether it still runs, and nobody is asked again: what can't be read of it goes, and if its start
 /// says which process it is, that is ended. **Only for an earlier program of whoever goes on, and for one that `is_lost`:** whoever goes
 /// on beside somebody else's program agrees to nothing else.
@@ -400,6 +388,7 @@ fn forget(cx: &mut Cx<'_>, child: ChildKey) -> Option<Start> {
 }
 
 impl Domain for Launches {
+    const FOR_ENGINE: ForEngine = ForEngine::Programs(FOR_ENGINE);
     fn start(cx: &mut Cx<'_>) {
         to_end::start(cx);
     }

@@ -17,7 +17,7 @@ sys.dont_write_bytecode = True
 import rust_source
 
 OURS, ALL = "crates/*/src", "crates/*/src window/src window/crates/*/src"
-CORE = " ".join(f"crates/deckhand-{it}/src" for it in ("core", "engine", "settings", "policy", "terminal"))
+CORE = " ".join(f"crates/{it}/src" for it in ("deckhand-core", *rust_source.packages()))
 # name, where, what, what to do instead, and which files have how many
 RULES = [
     ("raw-read", OURS, r"\brustix::io::readv?\b|\brustix::net::recv\w*|\blibc::(?:read|recv|recvfrom|recvmsg)\b|\bUnixStream\b",
@@ -108,8 +108,9 @@ IGNORED = """
 3 crates/deckhand-terminal/src/terminal/vt/tests.rs
 2 crates/deckhand-terminal/src/terminal/vt/tests/harm.rs
 1 crates/deckhand-core/src/toolset/proofs.rs
-1 crates/deckhand-core/src/workspace/proofs/looks.rs
-2 crates/deckhand-core/src/workspace/proofs/orders.rs
+2 crates/deckhand-workspace/src/workspace/proofs/discard.rs
+1 crates/deckhand-workspace/src/workspace/proofs/looks.rs
+2 crates/deckhand-workspace/src/workspace/proofs/orders.rs
 2 crates/deckhand-holder/tests/logic/cost.rs
 7 crates/deckhand-holder/tests/logic/search.rs
 2 crates/deckhand-release/tests/published.rs

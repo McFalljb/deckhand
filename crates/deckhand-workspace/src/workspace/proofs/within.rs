@@ -7,10 +7,7 @@ use deckhand_protocol::{
 
 use super::*;
 use crate::{
-    engine::{
-        io::files::{Files as _, Last},
-        testing::is_on,
-    },
+    engine::io::files::{Files as _, Last},
     workspace::{For, Workspace, bounds, reach},
 };
 
@@ -208,45 +205,6 @@ fn a_link_that_turns_is_judged_by_what_was_opened() {
     let opened = worker.at(&at, Last::Followed).unwrap();
     assert_eq!(bounds.judge(&mut worker, &opened).unwrap_err().code(), ErrorCode::OutsideProject);
 }
-/// The same through `doc.open`, whose worker reads a file: v1's `refuse_doc`. One that is open already gives nothing away either.
-#[test]
-fn a_document_is_opened_only_where_its_name_leads() {
-    use deckhand_protocol::command::files::{DocAtPath, DocChange, DocEdit, DocOpen, DocTarget};
-    let mut desk = a_world();
-    let disk = files(&desk);
-    disk.link("/w/site/out.txt", "/w/else/a.txt");
-    disk.put("/w/site/.env", "KEY=1");
-    desk.does(|cx| cx.show_folder(&place("/w/site")));
-    let handle = desk.model().engine.handle(&place("/w/site")).unwrap();
-    let opens = |path: &str| DocOpen { target: DocTarget::Path(DocAtPath { path: arg(path) }), attach: Some(true), interactive: None };
-    let reads = |desk: &mut Desk, who: &mut Someone, path: &str| {
-        desk.hears(who);
-        desk.asks(who, opens(path));
-        if desk.is_at_work("Reads") {
-            desk.works("Reads");
-        }
-        let last = desk.hears_until(who, |message| matches!(message, CoreMessage::Finished(_) | CoreMessage::Result(ResultMessage { result: Said::Final(_), .. }))).pop().unwrap();
-        let (CoreMessage::Finished(Finished { answer, .. }) | CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. })) = last else { panic!("{last:?}") };
-        answer.read::<DocOpen>().map(|reply| (reply.doc, String::from_utf8(desk.bytes(who.link, &reply.text)).unwrap())).map_err(|why| why.code())
-    };
-    let (mut window, mut browser) = (desk.window(), desk.browser());
-    for (name, says, why) in [("out.txt", "a", ErrorCode::OutsideProject), (".env", "KEY=1", ErrorCode::CredentialsFile)] {
-        let theirs = format!("{handle}/{name}");
-        assert_eq!(reads(&mut desk, &mut browser, &theirs), Err(why), "{name}: nobody has it open");
-        let (doc, text) = reads(&mut desk, &mut window, &format!("/w/site/{name}")).unwrap();
-        assert_eq!(text, says);
-        assert_eq!(reads(&mut desk, &mut browser, &theirs), Err(why), "{name}: the user here has it open");
-        let change = DocChange { at: 0_u32.into(), delete: 0_u32.into(), insert: "x".into() };
-        let edit = DocEdit { doc, base_rev: 0_u32.into(), changes: vec![change], group: None };
-        desk.asks(&mut browser, edit.clone());
-        assert_eq!(desk.answer(&mut browser), Heard::Refused(why), "{name}: its id is no way in");
-        let who = desk.caller(&browser).unwrap();
-        assert!(crate::docs::docs(&See { model: desk.model(), who: &who, client: None }).unwrap().0.is_empty(), "{name}: they don't hear of it");
-        desk.asks(&mut window, edit);
-        assert_eq!(desk.answer(&mut window), Heard::Done);
-    }
-}
-
 /// What a file is counts beside where it is: v1's `fs_env_files_are_ordinary`, `doc_journal_sensitive` and `fs_credential_places_one_rule`.
 #[test]
 fn what_holds_a_secret_is_listed_and_no_more() {

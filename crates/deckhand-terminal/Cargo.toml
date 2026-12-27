@@ -15,7 +15,7 @@ workspace = true
 
 [features]
 # For the tests of the packages above it, too: see deckhand-engine.
-testing = ["deckhand-engine/testing", "deckhand-settings/testing"]
+testing = ["deckhand-engine/testing"]
 
 [dependencies]
 deckhand-engine.workspace = true
@@ -29,5 +29,4 @@ serde_json.workspace = true
 
 [dev-dependencies]
 deckhand-engine = { workspace = true, features = ["testing"] }
-deckhand-settings = { workspace = true, features = ["testing"] }
 proptest.workspace = true

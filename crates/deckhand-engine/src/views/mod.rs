@@ -74,6 +74,12 @@ pub fn is_for(who: &Caller, view: ViewName) -> bool {
         Caller::Sandboxed { .. } | Caller::App { .. } | Caller::TabHost { .. } | Caller::Core {} => false,
     }
 }
+/// These views as they are now, as far as they are for such a reader at all: for `toolset`, which answers with them.
+pub fn build(see: &See<'_>, which: &[ViewName]) -> Views {
+    let mut all = Views::default();
+    which.iter().filter(|view| is_for(see.who, **view)).for_each(|view| (see.model.domains().views)(*view, see, &mut all));
+    all
+}
 pub(crate) fn may_look_everywhere(see: &See<'_>) -> bool {
     may_look(see, Reach::AllLocal)
 }

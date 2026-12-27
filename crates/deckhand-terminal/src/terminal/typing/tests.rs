@@ -94,7 +94,6 @@ fn a_key_that_nobody_reads_is_not_taken_and_its_viewer_hears_that_once() {
         pages[0].types(b"never read");
         settle(&mut stage, &mut pages.each_mut());
         let (child, before) = (stage.key(1), typed_by_users(&stage));
-        stage.keeps_tabs();
         stage.desk.there.0.borrow_mut().holder.prints(child, b"its last words");
         stage.desk.holder(|holder| vec![if has_ended { holder.ends(child, Some(0)) } else { holder.reads_no_more(child) }]);
         let page = &mut pages[1];

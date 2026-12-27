@@ -54,8 +54,7 @@ describe("the pages", () => {
       for (const one of index().filter(({ id, place }: any) => id && !MOVED.includes(place.split(".")[0]))) {
         view.go(cx, one);
         await settle();
-        const absent = name === "nothing yet" && (one.id === "confirm_close" || one.id === "confirm_policy");
-        if (!absent) expect([name, one.id, marked().length]).toEqual([name, one.id, 1]);
+        expect([name, one.id, marked().length]).toEqual([name, one.id, 1]);
       }
     }
   });
@@ -200,15 +199,13 @@ describe("an answer that comes late", () => {
     [rig.redrawn, rig.sent] = [0, []];
     await before(list("before"));
     expect([shown(), redrawn]).toEqual([["new"], 0]);
-    for (const [page, type, keeps] of [["tools", "adoption_list", "backups"], ["safety", "grant_list", "access"]]) {
-      await open(page);
-      const [first, second] = [hold(type), hold(type)];
-      view.refresh();
-      view.refresh();
-      await second({ mark: 2 });
-      await first({ mark: 1 });
-      expect([type, view[keeps]]).toEqual([type, { mark: 2 }]);
-    }
+    await open("tools");
+    const [older, newer] = [hold("adoption_list"), hold("adoption_list")];
+    view.refresh();
+    view.refresh();
+    await newer({ mark: 2 });
+    await older({ mark: 1 });
+    expect(view.backups).toEqual({ mark: 2 });
   });
 
   test("does not replace the plan of the agent that was asked for after it, nor bring one back", async () => {
@@ -262,7 +259,7 @@ test("what the panel sends that has no type yet is the core's, and approving a m
 test("whatever is pressed, on any page, is a command the core has, with its arguments", async () => {
   const types = new Set<string>();
   const check = () => {
-    for (const { type, ...args } of sent.filter(({ type }) => !["agent.rule.list", "library.tools"].includes(type))) { // (of the pages that are on the new core)
+    for (const { type, ...args } of sent.filter(({ type }) => !["agent.rule.list", "library.tools", "grant.list", "ledger.list"].includes(type))) { // (of the pages that are on the new core)
       types.add(type);
       expect(NEVER).not.toContain(type);
       const known = COMMANDS.get(type) ?? UNRELEASED.get(type);
@@ -293,7 +290,6 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
         await start();
         await open();
         view.scope.set_value(scope);
-        view.grantee.set_value("1");
         show();
         view.refresh();
         await settle();
@@ -335,7 +331,6 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
     "instructions_set",
     "catalog_set_activations", "catalog_set_policy", "skill_write", "skill_set_scope", "skill_graduate", "skill_trust_assets", "skill_verify", "skill_remove", "skill_purge", "skill_adopt", "skills_adopt_all", "skills_trust_all", "setup_template_save", "setup_template_apply", "setup_template_sync", "setup_template_unlink", "instruction_plan", "instructions_adopt", "adoption_restore", "adoption_purge", "prompt_create", "set_pi_extension",
     "subagent_profile_create", "subagent_profile_set", "subagent_profile_clone", "subagent_profile_archive", "subagent_profile_purge", "subagent_adopt", "subagents_adopt_all", "set_mods_enabled", "set_mods_paused", "mod_disable", "mod_revert", "mod_reload", "mod_check", "restart_without_mods",
-    "set_permission_level", "set_safety_dial", "set_confirm_policy", "set_close_confirm", "grant_create", "grant_narrow", "grant_pause", "grant_resume", "grant_revoke", "grant_undo_group", "ledger_undo", "copy_control_token",
     "set_web_access", "set_web_listen", "web_pair", "web_revoke", "set_remote_machines", "set_machines_reachable",
     "open_file", "create_file",
   ])

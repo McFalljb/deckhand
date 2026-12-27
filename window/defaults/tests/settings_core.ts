@@ -78,9 +78,9 @@ const deckhand = {
   pickFolder: async () => own.folder,
   Surface: { new: (...args: any[]) => element("Surface", args) },
 };
-export const [{ default: Settings }, model, { SWITCHES, control, setting }, { SHORTCUTS, EDITOR_KEYS }, { WIDTHS }, { openFile }] = await load(
+export const [{ default: Settings }, model, { SWITCHES, control, setting }, { SHORTCUTS, EDITOR_KEYS }, { WIDTHS }, { openFile }, { presetOf }] = await load(
   { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand },
-  "panels/settings/main.js", "panels/settings/model.js", "panels/settings/switches.js", "panels/settings/shortcuts.js", "panels/modals/chrome.js", "panels/settings/files.js",
+  "panels/settings/main.js", "panels/settings/model.js", "panels/settings/switches.js", "panels/settings/shortcuts.js", "panels/modals/chrome.js", "panels/settings/files.js", "panels/settings/safety.js",
 );
 
 /** Some of what is seen, changed; a field with `undefined` is gone. */
@@ -106,6 +106,8 @@ export async function start(views: { [view: string]: any } = {}, ui: object = {}
   core.on("view.focus", ({ widget }) => (shown.navigation && focus(widget), {}));
   core.on("agent.configure", () => ({ change: "chg_1" }));
   core.on("agent.rule.list", () => ({ rules: [] })); // (read when it opens, to say how many wait)
+  core.on("grant.list", () => ({ grants: [], groups: [] })); // (these two: when Safety opens)
+  core.on("ledger.list", () => ({ changes: [] }));
   core.on("library.tools", () => ({ tools: [], managed_only: { everywhere: false, here: "inherit", on: false } }));
   setUi(ui);
   view = new Settings();

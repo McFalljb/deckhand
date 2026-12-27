@@ -21,11 +21,11 @@ import { harnesses } from "./harnesses.js";
 import { instructions } from "./instructions.js";
 import { gathered, library, libraryRail, locate, projectTools, spread } from "./library.js";
 import {
-  GROUPS, HARNESSES, LIMIT, LIMITS, PAGES, SHOWN, TABS, described, elsewhere, focusOf, focused, index, isOpen, nameOf, placeFor, placeName, placeOf, projectOnScreen, search, targetOf, titled, valueOf, viewsOf, went, whyNot,
+  GROUPS, HARNESSES, LIMIT, LIMITS, PAGES, SHOWN, TABS, described, elsewhere, focusOf, focused, held, index, isOpen, nameOf, placeFor, placeName, placeOf, projectOnScreen, search, targetOf, titled, valueOf, viewsOf, went, whyNot,
 } from "./model.js";
 import { button, sighted } from "./parts.js";
 import { project } from "./project.js";
-import { safety } from "./safety.js";
+import { loses, named, safety } from "./safety.js";
 import { sessions } from "./sessions.js";
 import { switchOf } from "./switches.js";
 import { tools } from "./tools.js";
@@ -40,7 +40,7 @@ import { web } from "./web.js";
 /** @typedef {Record<string, string>} Values */
 /** A field of a form. `folder`: its text is a folder of this Mac, which can be chosen too. Of `many`, several of `options` can be ticked: its value is theirs, a line to each. @typedef {{ key: string, label: string, hint?: string, value?: string, kind?: "text" | "choice" | "area" | "many", options?: string[][], optional?: boolean, folder?: boolean, when?: (values: Values) => boolean }} Field */
 /** @typedef {{ title: string, description?: string, submit: string, fields: Field[], run: (values: Values) => Command | Command[], saved?: (values: Values) => void, check?: (values: Values) => string, warn?: (values: Values) => string, then?: Then }} Form */
-/** @typedef {{ title: string, message: string, label: string, command: Command | Command[], then?: Then }} Question */
+/** @typedef {{ title: string, readonly message: string, label: string, command: Command | Command[], then?: Then }} Question */
 
 /** @type {Record<string, (v: Settings) => unknown[]>} */
 const DRAW = { appearance, layout, sessions, editor, alerts, harnesses, instructions, tools, project, atlas, safety, web };
@@ -103,7 +103,6 @@ const EDITS = {
 };
 
 const LIBRARY = { value: "0", label: "Every project" };
-const NO_PROJECT = { value: "0", label: "Choose a project…" };
 /** What a list of tools can be cut down to. */
 const FILTERS = [["all", "All"], ["library", "Library"], ["local", "Project only"], ["review", "Needs review"], ["archived", "Archived"]];
 /** An icon for each part of the page about the tools themselves (`TABS.tools`). */
@@ -111,7 +110,7 @@ const TOOL_ICONS = ["book-open", "network", "blocks", "bot", "package", "copy"];
 /** How long a title may be on the button that leads back to it. */
 const RETURN_MAX = 28;
 /** What only reads or shows something: nothing that Undo would be asked for. (`apply` writes what it planned.) */
-const LOOKS = ["copy_control_token", "file.open", "file.reveal_outside", "instruction_plan", "project.rescan", "rescan", "reveal_in_finder", "setup.open", "skill_verify", "update.check", "workspace.open"];
+const LOOKS = ["file.open", "file.reveal_outside", "instruction_plan", "project.rescan", "rescan", "reveal_in_finder", "setup.open", "skill_verify", "token.copy_control", "update.check", "workspace.open"];
 const looks = (/** @type {{ type: string, apply?: unknown }} */ { type, apply }) => LOOKS.includes(type) && !apply;
 const SECOND = 1000;
 /** Sends one, whichever core it is for. (The types of `command` have the old core's answer for the old one's commands.) @type {(request: Command) => Promise<Ended>} */
@@ -130,17 +129,16 @@ function origin(s) {
   return name.length > RETURN_MAX ? `${name.slice(0, RETURN_MAX - 1).trimEnd()}…` : name;
 }
 
-/** How a setting that would lift a refusal is named, and what is sent for it: nothing where only the user can say to what. */
-function lifting(ref, projects) {
+/** How a setting that would lift a refusal is named, what is sent for it, and what that takes away: nothing to send where only the user can say to what. @param {Settings} v @param {import("../../lib/protocol.gen.js").SettingRef} ref */
+function lifting(v, ref) {
   if (ref.kind === "setting") return { said: described(SHOWN.set[ref.name]).label };
   if (ref.kind === "switch") {
     const found = switchOf(ref.command);
     return found ? { said: `turn on “${described(found.id).label}”`, send: found.on } : {};
   }
-  const { kind, ...set } = ref;
-  const { kind: _, ...what } = set.change;
-  const place = "project" in set.place ? projects?.[set.place.project]?.name ?? "that project" : "every project";
-  return { said: `${Object.values(what).map(titled).join(" · ")}, in ${place}`, send: { type: "policy.set", ...set } };
+  const { change, place } = ref;
+  const where = "project" in place ? v.views.projects?.[place.project]?.name ?? "that project" : "every project";
+  return { said: `${named(change)}, in ${where}`, takes: loses(v, ref), send: /** @type {Command} */ ({ type: "policy.set", change, place }) };
 }
 
 export default class Settings extends View {
@@ -179,7 +177,6 @@ export default class Settings extends View {
     this.settings = shown((s) => s.settings);
     this.projects = shown((s) => s.workspaces?.items);
     this.mods = shown((s) => s.atlas?.mods);
-    this.log = shown((s) => s.atlas?.log);
     this.setups = shown((s) => s.tools?.templates);
     this.files = shown((s) => s.tools?.project_files);
     this.plans = shown((s) => s.tools?.plans);
@@ -238,14 +235,16 @@ export default class Settings extends View {
     this.planGen = 0; // of what is read for it
     this.planFor = 0; // the project it is read for
     this.backups = null;
+    /** What agents may change without asking, and what was changed, as last read. @type {(Partial<import("../../lib/protocol.gen.js").GrantsReply> & { error?: string }) | null} */
     this.access = null;
-    this.granting = null;
-    this.caller = "control";
+    /** @type {(Partial<import("../../lib/protocol.gen.js").LedgerReply> & { error?: string }) | null} */
+    this.history = null;
+    /** The project whose permissions are shown; "" is every project. @type {import("../../lib/protocol.gen.js").ProjectId | ""} */
+    this.ruled = "";
 
     // empty until it opens, and then as the core has them (`sync`)
     this.selects = Object.fromEntries(Object.keys(DROPDOWNS).map((key) => [key, SelectState.new([], [])]));
     this.scope = SelectState.new([LIBRARY.value], [LIBRARY.label], LIBRARY.value);
-    this.grantee = SelectState.new([NO_PROJECT.value], [NO_PROJECT.label], NO_PROJECT.value);
     this.filters = {
       state: SelectState.new(FILTERS.map(([id]) => id), FILTERS.map(([, label]) => label), "all"),
       harness: SelectState.new(["", ...Object.keys(HARNESSES)], ["Every harness", ...Object.values(HARNESSES).map(({ name }) => name)], ""),
@@ -426,6 +425,7 @@ export default class Settings extends View {
       Object.assign(this, { planFor: this.planTarget.id, planned: null, planGen: this.planGen + 1, pages: {} });
       if (this.ofProject) this.refresh();
     }
+    if (this.page === "safety" && now.views.atlas?.last_change !== was.views.atlas?.last_change) this.refresh(); // (something new was changed, or undone)
     if (this.pairing?.code) this.paired();
     return this.where;
   }
@@ -482,7 +482,7 @@ export default class Settings extends View {
   closed() {
     this.ended();
     this.clock?.cancel();
-    Object.assign(this, { pairing: null, clock: undefined, granting: null, planned: null, unfolded: "", sought: "", compared: null, fresh: false, apart: null, by: "tool", kind: 0, folded: false, chosen: "", placed: 0, form: null, question: null, pages: {}, picked: 0 });
+    Object.assign(this, { pairing: null, clock: undefined, access: null, history: null, ruled: "", planned: null, unfolded: "", sought: "", compared: null, fresh: false, apart: null, by: "tool", kind: 0, folded: false, chosen: "", placed: 0, form: null, question: null, pages: {}, picked: 0 });
     this.search.set_value("");
     this.projectSearch.set_value("");
     this.finder.set_value("");
@@ -529,7 +529,7 @@ export default class Settings extends View {
     if (!place) return;
     const { page, tab } = place;
     // the way to a project's settings is by its files, which nobody looked for: the page is shown from its top
-    Object.assign(this, { page, sought: ["project_files", "library", "project_tools"].includes(target) ? "" : target, unfolded: "", pages: {}, visits: this.visits + 1, picked: 0 });
+    Object.assign(this, { page, sought: ["project_files", "library", "project_tools"].includes(target) ? "" : target, unfolded: "", pages: {}, visits: this.visits + 1, picked: 0, ruled: "" });
     if (page === "harnesses" && tab) this.harness = String(tab);
     else if (tab !== undefined) this.tab = tab;
     else if (page === "project_tools") this.tab = 0;
@@ -546,7 +546,7 @@ export default class Settings extends View {
     this.sought = id;
     const s = store.getState();
     this.sync(s);
-    if (this.page === "tools" || this.page === "safety") this.offerScopes(s);
+    if (this.page === "tools") this.offerScopes(s);
     this.refresh();
     cx.notify();
   }
@@ -557,10 +557,10 @@ export default class Settings extends View {
   }
 
   show(page, cx) {
-    Object.assign(this, { page, unfolded: "", sought: "", pages: {}, visits: this.visits + 1 });
+    Object.assign(this, { page, unfolded: "", sought: "", pages: {}, visits: this.visits + 1, ruled: "" });
     const s = store.getState();
     this.sync(s);
-    if (page === "tools" || page === "safety") this.offerScopes(s);
+    if (page === "tools") this.offerScopes(s);
     this.refresh();
     cx.notify();
   }
@@ -641,9 +641,21 @@ export default class Settings extends View {
   offer(cx, ended) {
     const lift = ended.end === "refused" && ended.refusal.lift;
     if (!lift || this.sure.is_open()) return false;
-    const all = [lift.setting, ...lift.also].map((ref) => lifting(ref, this.views.projects));
+    const refs = [lift.setting, ...lift.also];
+    const all = refs.map((ref) => lifting(this, ref));
     if (!all.every(({ send }) => send)) return false;
-    this.confirm(cx, { title: "Allow it?", message: `${whyNot(ended)} It takes: ${all.map(({ said }) => said).join("; ")}.`, label: "Change that", command: all.map(({ send }) => send), then: () => toast("Changed. Try it again.", "success") });
+    const why = whyNot(ended);
+    const self = this;
+    this.confirm(cx, {
+      title: "Allow it?",
+      get message() {
+        const now = refs.map((ref) => lifting(self, ref));
+        return [`${why} It takes: ${now.map(({ said }) => said).join("; ")}.`, ...now.map(({ takes }) => takes)].filter(Boolean).join(" ");
+      },
+      label: "Change that",
+      command: all.map(({ send }) => send),
+      then: () => toast("Changed. Try it again.", "success"),
+    });
     return true;
   }
 
@@ -731,7 +743,10 @@ export default class Settings extends View {
       });
     }
     if (page === "tools" && this.manages) this.read({ type: "adoption_list" }, (backups) => (this.backups = backups));
-    if (page === "safety") this.read({ type: "grant_list" }, (access) => (this.access = access));
+    if (page === "safety") {
+      this.read({ type: "grant.list" }, (access) => (this.access = access));
+      this.read({ type: "ledger.list" }, (history) => (this.history = history));
+    }
     if (page === "project" && this.projectOf(project)) this.read({ type: "library.tools", place: { project } }, (tools) => (this.projectTools = { ...tools, project }));
     if (opens || page === "harnesses") this.read({ type: "agent.rule.list" }, (rules) => (this.rules = rules)); // (the list of pages says how many wait)
     if (page === "layout") this.perf = measured();
@@ -782,12 +797,10 @@ export default class Settings extends View {
 
   offerScopes(s) {
     const projects = this.localProjects(s.views.projects).map(({ id, name }) => ({ value: String(id), label: name }));
-    for (const { state, none } of [{ state: this.scope, none: LIBRARY }, { state: this.grantee, none: NO_PROJECT }]) {
-      const options = [none, ...projects];
-      const chosen = state.value();
-      state.set_options(options);
-      state.set_value(options.some(({ value }) => value === chosen) ? chosen : none.value); // one that is gone is nobody's any more
-    }
+    const options = [LIBRARY, ...projects];
+    const chosen = this.scope.value();
+    this.scope.set_options(options);
+    this.scope.set_value(options.some(({ value }) => value === chosen) ? chosen : LIBRARY.value); // one that is gone is nobody's any more
   }
 
   // ---- a code to pair a browser with ----
@@ -868,7 +881,7 @@ export default class Settings extends View {
 
   submit(cx) {
     const form = this.form;
-    if (!form || this.busy || this.missing()) return;
+    if (!form || this.busy || held(this) || this.missing()) return;
     const values = this.values();
     const requests = [form.run(values)].flat();
     this.set(cx, { busy: true, problem: "" });
@@ -936,7 +949,7 @@ export default class Settings extends View {
           .when(Boolean(form.description), (it) => it.description(form.description))
           .width(560)
           .submit_label(form.submit)
-          .submit_disabled(missing !== "")
+          .submit_disabled(missing !== "" || held(this))
           .submitting(this.busy)
           .on_submit((cx) => void this.submit(cx))
           .on_close((_, cx) => void this.set(cx, { form: null, problem: "", busy: false, formGen: this.formGen + 1 }))
@@ -948,7 +961,7 @@ export default class Settings extends View {
         ConfirmModal.new(this.sure, question.title, question.message)
           .confirm_label(question.label)
           .danger()
-          .on_confirm((cx) => void this.do(cx, question.command, question.then)),
+          .on_confirm((cx) => void (held(this) || this.do(cx, question.command, question.then))),
     ].filter(Boolean);
   }
 

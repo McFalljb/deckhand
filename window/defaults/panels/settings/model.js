@@ -32,7 +32,7 @@ export const TABS = {
   alerts: ["Notifications", "Keyboard shortcuts", "Updates"],
   tools: ["Skills & prompts", "MCP servers", "Extensions & plugins", "Subagents", "Mods", "Project setups"],
   atlas: ["Atlas", "Memory", "Jobs"],
-  safety: ["Permissions", "Confirmations", "Agent access", "Undo history"],
+  safety: ["Permissions", "Approvals", "Agent access", "Undo history"],
   web: ["Web access", "Machines"],
 };
 
@@ -60,8 +60,8 @@ const PLACES = Object.fromEntries(
     "atlas.0": "agent_name atlas_model",
     "atlas.1": "atlas_learns memory_fts_retention_days",
     "atlas.2": "jobs_paused job_limits pi_path jobs",
-    "safety.0": "permission_level safety control_token",
-    "safety.1": "confirm_policy confirm_close",
+    "safety.0": "permission_level safety confirm_policy control_token",
+    "safety.1": "confirm_close",
     "web.0": "web_access web_listen web_pair web_devices",
     "web.1": "remote_machines machines machine_add machines_reachable",
   }).flatMap(([place, ids]) => ids.split(" ").map((id) => [id, place])),
@@ -84,8 +84,8 @@ const WORDS = {
   main_folder: ["Main folder…", "jobs/, memory/, atlas/ and chats/ live here", "home folder notes vault folders"],
   subfolders: ["Subfolders", "Each one default or yours", "jobs memory atlas chats folder custom reset folders"],
   chats_dir: ["Chats folder…", "", "chats folder directory folders"],
-  permission_level: ["Permission level", "Strict, Balanced, or Free across Atlas, memory, skills, mods, and confirmations", "safety permissions permission level dial dials strict balanced free autonomy atlas mods memory skills"],
-  confirm_policy: ["Caller confirmation rules", "When Script, Control, and Panel callers ask before destructive actions", "safety confirm policy script control panel ask trusted auto delete restart library write"],
+  permission_level: ["Permission level", "Strict, Balanced or Free, for all agents or for one kind of them", "safety permissions permission level policy preset strict balanced free custom autonomy atlas mods memory skills"],
+  confirm_policy: ["Changes by scripts", "Which kinds of change deckhand --ctl asks you about", "safety confirm policy script ctl ask allow deny delete restart library write"],
   confirm_close: ["Close tab confirmation", "When closing a running tab asks first, per tab kind", "safety close confirm tab pi shell claude editor auto always never"],
   rescan: ["Rescan sessions", "Look for projects and sessions again", "refresh stale"],
   refresh_shell_env: ["Refresh shell environment", "Your login shell's PATH and variables, for new tabs", "env path login shell stale"],
@@ -253,9 +253,11 @@ export const MORE = [
   ["atlas-prompt", "atlas.0", "Edit Atlas's prompt", "ATLAS.md agent_prompt"],
   ["memory-links", "atlas.1", "Linked memory projects", "share recall"],
   ["jobs-show", "atlas.2", "Show jobs", "schedules runs costs"],
-  ["dial-mods", "safety.0", "Mods safety dial", "strict balanced free"],
-  ["dial-atlas_memory", "safety.0", "Memory safety dial", "strict balanced free"],
-  ["dial-atlas_skills", "safety.0", "Skills safety dial", "strict balanced free"],
+  ["policy-reach", "safety.0", "How far agents reach", "session project linked mac machines scope"],
+  ["policy-control", "safety.0", "What agents may handle", "control own work workspace deckhand"],
+  ["policy-areas", "safety.0", "Areas and changes agents are allowed", "deny ask allow files git browser memory library jobs services skills mods delete capability"],
+  ["policy-projects", "safety.0", "Projects with permissions of their own", "per project override follow default"],
+  ["approval-new", "safety.1", "Standing approvals", "merge push without asking instruction"],
   ["grant-new", "safety.2", "Give an agent access", "grant permission"],
   ["undo-last", "safety.3", "Undo the last change", "revert history"],
 ];
@@ -322,19 +324,6 @@ export const SIGN_IN = {
   codex: "Sign in on Codex's own screen, in its first tab.",
   agy: "Sign in from a pi tab with /antigravity login.",
   copilot: "Copilot signs in itself, in its first tab.",
-};
-
-export const CALLERS = { control: "Atlas", script: "Scripts", panel: "Project tabs" };
-export const CLASSES = {
-  library_write: "Library writes",
-  settings_write: "Settings and links",
-  fs_write: "Files outside the project",
-  session_restart: "Session restarts",
-  delete: "Deletes",
-  tab_close: "Close tabs",
-  app_quit: "Quit Deckhand",
-  open_link: "Open links",
-  panel_action: "Panel actions",
 };
 
 /** Of a job: what it is called, the least it can be, and whether it may have a fraction. */

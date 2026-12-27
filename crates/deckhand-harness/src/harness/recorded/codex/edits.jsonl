@@ -1,0 +1,5 @@
+{"method":"error","params":{"willRetry":true}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"01a1d0d6-5353-7ff3-9308-ff91070ad530","turnId":"one","tokenUsage":{"last":{"totalTokens":37},"modelContextWindow":8192}}}
+{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"01a1d0d6-5353-7ff3-9308-ff91070ad530","turnId":"one","delta":"Checking the patch."}}
+{"method":"item/started","params":{"threadId":"01a1d0d6-5353-7ff3-9308-ff91070ad530","turnId":"one","item":{"type":"fileChange","id":"edit","changes":[{"path":"/project/file","diff":"+new"}]}}}
+{"id":9,"method":"item/fileChange/requestApproval","params":{"threadId":"01a1d0d6-5353-7ff3-9308-ff91070ad530","turnId":"one","itemId":"edit","grantRoot":"/project/sub","availableDecisions":["acceptForSession","accept","decline"]}}

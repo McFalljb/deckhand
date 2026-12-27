@@ -208,7 +208,13 @@ fn run(root: &Path, mode: &str) {
                         };
                         let path = root.join(bin);
                         let program = Sought::There(Program { at: at(&path), is: (&fs::metadata(path).unwrap()).into(), version: Some(Release { major: 0, minor: 167, patch: 2 }) });
-                        let saw = Saw { looked: harness::looks(cx, &wish)?, program, conversation: None, works_in: serde_json::from_value(json!({"top":root,"git":false})).unwrap() };
+                        let saw = Saw {
+                            resolved_home: Some(at(&home.join(".codex"))),
+                            looked: harness::looks(cx, &wish)?,
+                            program,
+                            conversation: None,
+                            works_in: serde_json::from_value(json!({"top":root,"git":false})).unwrap(),
+                        };
                         harness::start(cx, &wish, &saw)?;
                     }
                     started = true;

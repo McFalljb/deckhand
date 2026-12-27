@@ -3,12 +3,13 @@ use super::Codex;
 use crate::{
     acp::{self, ChannelError},
     engine::{
-        io::Peer,
+        io::{Peer, Work},
         testing::{a_worker, always, disk::Disk},
         tokens::{Gets, Token},
     },
-    harness::{Harness, Which},
+    harness::{Harness, Talk, Which, Wish},
     model::place::Place,
+    policy::StartedBy,
 };
 use crate::{
     activity,
@@ -18,24 +19,24 @@ use crate::{
     },
     harness::{self, Do},
     launch,
-    probe::Probe,
+    probe::{Notes, Probe},
 };
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     activity::ActivityState,
-    command::agents::{AgentReport, AgentStart, AgentStarted},
+    command::agents::{AgentConfigure, AgentInterrupt, AgentReport, AgentStart, AgentStarted, FlagsSetting, HarnessSetting, SkipPermissionsSetting},
     error::{ErrorCode, Refusal},
     message::CoreMessage,
     text::Text,
 };
 use deckhand_protocol::{
-    agent::NewsItem,
-    caller::{AgentRole, Caller},
+    agent::{AgentRef, NewsItem},
+    caller::{AgentRole, Caller, Placement},
     command::desk::PolicySet,
     hello::{Client, ProgramHello},
-    id::{AgentId, ConversationId},
+    id::{AgentId, ConversationId, TabId},
     policy::{Level, PolicyChange, PolicyPreset},
-    text::Secret,
+    text::{Line, Secret},
     which,
 };
 use serde_json::{Value, json};
@@ -55,7 +56,7 @@ fn desk(release: &str) -> (Desk, Someone) {
     };
     let mut desk = Desk::of(Setup { installed: None, ..setup() }, &CAST);
     desk.attaches();
-    let bin = format!("/opt/Caskroom/codex/{release}");
+    let bin = if release.contains('-') { format!("/opt/packages/standalone/releases/{release}/bin") } else { format!("/opt/Caskroom/codex/{release}") };
     let disk = desk.there.0.borrow().files.clone();
     disk.put(format!("{bin}/scripted"), "");
     disk.mode(format!("{bin}/scripted"), 0o755);
@@ -95,7 +96,7 @@ fn start(desk: &mut Desk, who: &mut Someone, options: Value) -> Result<(ChildKey
 #[test]
 fn floors_and_warning() {
     for release in ["0.156.9", "0.157.0", "0.162.9", "0.163.0", "unknown"] {
-        let (mut desk, mut user) = desk(release);
+        let (mut desk, mut user) = desk(&format!("{release}-aarch64-apple-darwin"));
         let answer = start(&mut desk, &mut user, json!({}));
         if release == "0.156.9" {
             let why = answer.unwrap_err();
@@ -225,6 +226,10 @@ fn recorded_hooks_do_not_claim_a_thread_until_first_submission() {
     let (child, it) = start(&mut desk, &mut user, json!({})).unwrap();
     assert!(harness::started(desk.model(), it.agent).unwrap().conversation.is_none());
     for (n, line) in include_str!("../../../../deckhand-harness/src/harness/recorded/codex/hooks.jsonl").lines().enumerate() {
+        if n > 0 {
+            desk.restart(Ends::Killed);
+            desk.attaches();
+        }
         let ran = desk.there.0.borrow().holder.ran.last().unwrap().clone();
         let token = Secret::new(ran.launch.env.iter().find_map(|s| s.strip_prefix("DECKHAND_TOKEN=")).unwrap());
         let mut cli = desk.opens(Peer::Program { line: vec![ran.id()], ours: None }, Client::Program(ProgramHello { token })).unwrap();
@@ -242,10 +247,8 @@ fn recorded_hooks_do_not_claim_a_thread_until_first_submission() {
 
 fn native() -> (Desk, ChildKey, AgentId, AgentId) {
     let (mut desk, mut user) = desk("0.167.2");
-    let bin = launch::users_have(desk.model(), "PATH").unwrap().to_owned();
-    let home = String::from(desk.model().engine.home().unwrap().clone());
     desk.there.0.borrow().files.folder("/selected");
-    desk.does(|cx| launch::users_environment(cx, [("HOME".into(), home), ("PATH".into(), bin), ("CODEX_HOME".into(), "/selected".into())].into()));
+    select(&mut desk, "/selected");
     let role = AgentRole::TabAgent;
     desk.asks(&mut user, PolicySet { change: PolicyChange::Preset(PolicyPreset { preset: Level::Free, role: Some(role) }), place: which::Place::Default(which::Yes) });
     assert_eq!(desk.answer(&mut user), Heard::Done);
@@ -337,6 +340,9 @@ fn wrong_home_sign_out_model_swap_and_bad_order_fail_closed() {
         (0, json!({"method":"turn/completed","params":{"threadId":ID}})),
         (0, json!({"jsonrpc":"2.0","id":1,"result":{}})),
         (3, json!({"method":"account/updated","params":{}})),
+        (3, json!({"method":"model/rerouted","params":{}})),
+        (3, json!({"method":"thread/settings/updated","params":{}})),
+        (3, json!({"method":"error","params":{"willRetry":false}})),
     ] {
         let (mut desk, child, agent, parent) = native();
         for before in lines(&desk, agent).into_iter().take(at) {
@@ -465,7 +471,10 @@ fn evidence_survives_kill_and_interrupt_waits_for_completion() {
     let said = input(&mut desk, child);
     assert!(said.contains(r#""decision":"decline""#));
     assert!(!acp::can_auto_continue(desk.model(), child));
-    desk.tries(|cx| acp::cancel_turn(cx, child)).unwrap();
+    let mut user = desk.window();
+    desk.asks(&mut user, AgentInterrupt { agent: AgentRef::Agent(agent) });
+    assert_eq!(desk.answer(&mut user), Heard::Done);
+    assert!(desk.tries(|cx| harness::tell(cx, agent, Do::Interrupt).map(drop)).is_err());
     let said = input(&mut desk, child);
     let cancel: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
     assert_eq!(cancel["method"], "turn/interrupt");
@@ -475,4 +484,303 @@ fn evidence_survives_kill_and_interrupt_waits_for_completion() {
     push(&mut desk, child, &json!({"method":"turn/completed","params":{"threadId":ID,"turn":{"id":"one","status":"interrupted"}}}));
     let ch = acp::channel(desk.model(), child).unwrap();
     assert!(ch.is_open() && ch.turn.is_none() && ch.last_turn_user_refused);
+}
+
+// A tab without a terminal exercises the adapter independently of the sessions front door.
+fn wish() -> Wish {
+    Wish {
+        agent: AgentId::here(7),
+        owner: launch::Owner::Tab(TabId::here(7)),
+        session: None,
+        harness: "codex".parse().unwrap(),
+        by: StartedBy::User { role: AgentRole::TabAgent, asked: None },
+        by_hand: true,
+        gives_flags: true,
+        unwatched: false,
+        use_default_for_now: false,
+        warned: vec![],
+        project: None,
+        folder: Place::new("/project").unwrap(),
+        placement: Placement::Host,
+        title: None,
+        talk: Talk::New,
+        atlas: None,
+        anew: false,
+        chosen: harness::Chosen { model: Some(Line::cleaned("example")), thinking: Some(Line::cleaned("high")), ..Default::default() },
+        picked: None,
+        prompt: None,
+        tools: vec![],
+        size: None,
+    }
+}
+fn look(desk: &mut Desk, it: &Wish) -> Result<harness::Saw, Refusal> {
+    let work = desk.tries(|cx| harness::looks(cx, it))?;
+    let disk = desk.there.0.borrow().files.clone();
+    disk.folder("/project");
+    work.work(&mut a_worker(disk.files()))
+}
+fn run(desk: &mut Desk, it: &Wish) -> Result<harness::Begun, Refusal> {
+    let saw = look(desk, it)?;
+    let began = desk.tries(|cx| {
+        let began = harness::start(cx, it, &saw)?;
+        cx.model[Probe].set("child.7", &began.child.get().to_string());
+        Ok(began)
+    })?;
+    desk.holder(|h| {
+        let mut events = h.reads_all();
+        events.push(h.starts(began.child));
+        events
+    });
+    Ok(began)
+}
+fn select(desk: &mut Desk, path: &str) {
+    let bin = launch::users_have(desk.model(), "PATH").unwrap().to_owned();
+    let home = String::from(desk.model().engine.home().unwrap().clone());
+    desk.does(|cx| launch::users_environment(cx, [("HOME".into(), home), ("PATH".into(), bin), ("CODEX_HOME".into(), path.into())].into()));
+}
+fn resume(desk: &Desk) -> Wish {
+    let home = String::from(desk.model().engine.home().unwrap().inside(".codex").unwrap());
+    desk.there
+        .0
+        .borrow()
+        .files
+        .put(format!("{home}/sessions/2026/11/12/rollout-2026-11-12T10-00-00-{ID}.jsonl"), format!("{}\n", json!({"type":"session_meta","payload":{"id":ID,"cwd":"/project","source":"cli"}})));
+    Wish { talk: Talk::GoesOn { conversation: ConversationId::named(ID).unwrap(), began: None, or_new: false }, ..wish() }
+}
+#[test]
+fn resolved_home_is_bound_to_the_selected_launch() {
+    let (mut desk, _) = desk("0.167.2");
+    let disk = desk.there.0.borrow().files.clone();
+    disk.folder("/real");
+    disk.link("/alias", "/real");
+    select(&mut desk, "/alias");
+    let mut it = wish();
+    use deckhand_protocol::policy::Bounds;
+    it.by = StartedBy::User { role: AgentRole::TabAgent, asked: Some(Box::new(Bounds { shell: false, ..Bounds::none() })) };
+    assert_eq!(run(&mut desk, &it).unwrap_err().code(), ErrorCode::CantNarrow);
+    let it = wish();
+    let saw = look(&mut desk, &it).unwrap();
+    let unresolved = harness::Saw { resolved_home: None, ..saw.clone() };
+    assert_eq!(desk.tries(|cx| harness::start(cx, &it, &unresolved)).unwrap_err().code(), ErrorCode::NotReadable);
+    select(&mut desk, "/other");
+    assert_eq!(desk.tries(|cx| harness::start(cx, &it, &saw)).unwrap_err().code(), ErrorCode::NotNow);
+    select(&mut desk, "/alias");
+    let child = run(&mut desk, &it).unwrap().child;
+    desk.restart(Ends::Killed);
+    desk.attaches();
+    push(&mut desk, child, &json!({"id":1,"result":{"codexHome":"/real"}}));
+    assert!(input(&mut desk, child).contains("account/read"));
+}
+#[test]
+fn inherited_terminal_settings_warn_but_explicit_flags_and_restrictions_refuse() {
+    for (flags, ok) in [(Some("--no-alt-screen --strict-config"), true), (None, true), (Some("--sandbox read-only"), false)] {
+        let (mut desk, mut user) = desk("0.167.2");
+        let set = flags.map_or(HarnessSetting::SkipPermissions(SkipPermissionsSetting { on: Some(true) }), |flags| HarnessSetting::Flags(FlagsSetting { flags: Some(Line::cleaned(flags)) }));
+        desk.asks(&mut user, AgentConfigure { harness: "codex".parse().unwrap(), place: which::Place::Default(which::Yes), set });
+        if let Heard::Asks(ask, _, Some(token)) = desk.answer(&mut user) {
+            desk.asks(&mut user, deckhand_protocol::command::desk::ConfirmAccept { ask, token });
+            assert_eq!(desk.answer(&mut user), Heard::Done);
+        }
+        let mut it = wish();
+        it.chosen.flags.push("--no-alt-screen".into());
+        assert_eq!(run(&mut desk, &it).unwrap_err().code(), ErrorCode::Unsupported);
+        it.chosen.flags.clear();
+        let began = run(&mut desk, &it);
+        if !ok {
+            assert_eq!(began.unwrap_err().code(), ErrorCode::Unsupported);
+            continue;
+        }
+        let began = began.unwrap();
+        assert!(began.warnings.iter().any(|s| s.as_str().contains("terminal")));
+        let args = desk.there.0.borrow().holder.launch(began.child).argv;
+        assert!(args.iter().any(|s| s == "model_reasoning_effort=\"high\""));
+        assert!(!args.iter().any(|s| s.starts_with("--")));
+    }
+}
+fn tell(desk: &mut Desk, agent: AgentId, what: Do, key: &str) {
+    desk.tries(|cx| {
+        let on = harness::tell(cx, agent, what)?;
+        cx.begin(on, Notes(key.into()))
+    })
+    .unwrap();
+}
+#[test]
+fn prompt_and_interrupt_settle_only_their_own_turn() {
+    for outcome in ["failed", "reordered", "refused", "invalidated", "acknowledged", "interrupt failed"] {
+        let (mut desk, _) = desk("0.167.2");
+        let it = wish();
+        let child = run(&mut desk, &it).unwrap().child;
+        let stream = lines(&desk, it.agent);
+        for line in &stream[..3] {
+            push(&mut desk, child, line);
+            input(&mut desk, child);
+        }
+        if outcome == "invalidated" {
+            use deckhand_holder_wire::message::{Code, ToCore};
+            desk.holder(|_| vec![crate::engine::testing::holder::frame(&ToCore::Refused { key: Some(child), code: Code::InputFull, wire: 0, text: "full" })]);
+        }
+        tell(&mut desk, it.agent, Do::Prompt(Text::new("one").unwrap()), "prompt");
+        input(&mut desk, child);
+        tell(&mut desk, it.agent, Do::Interrupt, "stop");
+        if outcome == "invalidated" {
+            desk.holder(|h| vec![h.says(child)]);
+            assert_eq!(desk.model()[Probe].live("prompt"), Some("interrupted"));
+            assert_eq!(desk.model()[Probe].live("stop"), Some("ok"));
+            assert!(!input(&mut desk, child).contains("turn/start"));
+            continue;
+        }
+        if outcome == "refused" {
+            push(&mut desk, child, &json!({"id":4,"error":{"code":-1,"message":"no"}}));
+            for key in ["prompt", "stop"] {
+                assert_eq!(desk.model()[Probe].live(key), Some("interrupted"));
+            }
+            continue;
+        }
+        push(&mut desk, child, &stream[3]);
+        assert_eq!(desk.model()[Probe].live("prompt"), Some("ok"));
+        assert_eq!(desk.model()[Probe].live("stop"), None);
+        assert!(input(&mut desk, child).contains("turn/interrupt"));
+        push(&mut desk, child, &stream[4]);
+        if outcome == "interrupt failed" {
+            push(&mut desk, child, &json!({"id":5,"error":{"code":-1,"message":"no"}}));
+            assert_eq!(desk.model()[Probe].live("stop"), Some("interrupted"));
+            continue;
+        }
+        if outcome == "acknowledged" {
+            push(&mut desk, child, &json!({"id":5,"result":{}}));
+            assert_eq!(desk.model()[Probe].live("stop"), Some("ok"));
+            assert!(acp::channel(desk.model(), child).unwrap().turn.is_some());
+        }
+        let mut end = stream[7].clone();
+        end["params"]["turn"]["status"] = json!(if outcome == "failed" { "failed" } else { "interrupted" });
+        push(&mut desk, child, &end);
+        assert_eq!(desk.model()[Probe].live("stop"), Some(if outcome == "failed" { "interrupted" } else { "ok" }));
+        tell(&mut desk, it.agent, Do::Prompt(Text::new("two").unwrap()), "second");
+        input(&mut desk, child);
+        if outcome != "acknowledged" {
+            push(&mut desk, child, &json!({"id":5,"result":{}}));
+        }
+        assert_eq!(desk.model()[Probe].live("second"), None);
+        push(&mut desk, child, &json!({"id":6,"result":{"turn":{"id":"two"}}}));
+        assert_eq!(desk.model()[Probe].live("second"), Some("ok"));
+    }
+}
+#[test]
+fn resume_thread_and_keep_a_tab_open_after_completion() {
+    for bad in ["id", "model", "none"] {
+        let (mut desk, _) = desk("0.167.2");
+        let it = resume(&desk);
+        let child = run(&mut desk, &it).unwrap().child;
+        let mut stream = lines(&desk, it.agent);
+        stream[1]["result"] = json!({"account":null,"requiresOpenaiAuth":false});
+        if bad == "id" {
+            stream[2]["result"]["thread"]["id"] = json!("01a1d0d6-5353-7ff3-9308-ff91070ad531");
+        }
+        if bad == "model" {
+            stream[2]["result"]["model"] = json!("other");
+        }
+        for line in &stream[..2] {
+            push(&mut desk, child, line);
+        }
+        let req: Value = serde_json::from_str(input(&mut desk, child).lines().last().unwrap()).unwrap();
+        assert_eq!(req["method"], "thread/resume");
+        assert_eq!(req["params"]["threadId"], ID);
+        assert_eq!(req["params"]["model"], "example");
+        push(&mut desk, child, &stream[2]);
+        if bad != "none" {
+            assert!(acp::channel(desk.model(), child).unwrap().error().is_some());
+            continue;
+        }
+        tell(&mut desk, it.agent, Do::Prompt(Text::new("one").unwrap()), "first");
+        // The first response may race the holder receipt. Never remove already offered bytes to make room for turn two.
+        for line in &stream[3..] {
+            push(&mut desk, child, line);
+        }
+        tell(&mut desk, it.agent, Do::Prompt(Text::new("two").unwrap()), "second");
+        let wrote = input(&mut desk, child);
+        assert_eq!(wrote.matches("turn/start").count(), 2, "{wrote}");
+    }
+}
+#[test]
+fn file_changes_need_the_displayed_once_option() {
+    for once in [true, false] {
+        let (mut desk, _) = desk("0.167.2");
+        let it = wish();
+        let child = run(&mut desk, &it).unwrap().child;
+        desk.there.0.borrow().files.folder("/project/sub");
+        let stream = lines(&desk, it.agent);
+        for line in &stream[..3] {
+            push(&mut desk, child, line);
+        }
+        tell(&mut desk, it.agent, Do::Prompt(Text::new("edit").unwrap()), "first");
+        input(&mut desk, child);
+        for line in &stream[3..5] {
+            push(&mut desk, child, line);
+        }
+        for line in include_str!("../../../../deckhand-harness/src/harness/recorded/codex/edits.jsonl").lines() {
+            let mut msg: Value = serde_json::from_str(line).unwrap();
+            if !once && msg["id"] == 9 {
+                msg["params"]["availableDecisions"] = json!(["acceptForSession", "decline"]);
+            }
+            push(&mut desk, child, &msg);
+        }
+        if desk.is_at_work("CheckPermissionPaths") {
+            desk.works("CheckPermissionPaths");
+        }
+        let ch = acp::channel(desk.model(), child).unwrap();
+        assert_eq!((ch.session_config.context_used, ch.session_config.context_window), (Some(37), Some(8192)));
+        assert!(serde_json::to_string(&ch.chat).unwrap().contains("Checking the patch."));
+        let req = &ch.server_requests[&acp::RpcId::Int(9)];
+        if once {
+            let action = &req.permission_binding().unwrap().fingerprint;
+            assert!(action.has_diff && action.paths.contains(&"/project/file".into()) && action.paths.contains(&"/project/sub".into()), "{action:?}");
+            let ask = req.ask().unwrap();
+            desk.tries(|cx| acp::approve_permission(cx, ask)).unwrap();
+        } else {
+            assert!(req.ask().is_none(), "a persistent grant isn't an option");
+        }
+        while desk.is_at_work("CheckPermissionPaths") {
+            desk.works("CheckPermissionPaths");
+        }
+        let wrote = input(&mut desk, child);
+        let reply: Value = serde_json::from_str(wrote.lines().last().unwrap()).unwrap();
+        assert_eq!(reply, json!({"id":9,"result":{"decision":if once{"accept"}else{"decline"}}}));
+    }
+}
+#[test]
+fn plain_resume_reserves_the_writer_and_has_no_integrated_features() {
+    for release in ["0.160.0", "0.163.0"] {
+        let (mut desk, _) = desk(release);
+        let cli = super::cli(desk.model().engine.data(), None).unwrap();
+        desk.there.0.borrow().files.delete(cli);
+        let mut it = resume(&desk);
+        assert_eq!(run(&mut desk, &it).unwrap_err().code(), ErrorCode::NotInstalled);
+        it.size = Some(deckhand_holder_wire::launch::Size { columns: 80, rows: 24, width: 0, height: 0 });
+        if release == "0.163.0" {
+            assert_eq!(run(&mut desk, &it).unwrap_err().code(), ErrorCode::NotInstalled);
+            continue;
+        }
+        it.prompt = Some(Text::new("hi").unwrap());
+        assert_eq!(run(&mut desk, &it).unwrap_err().code(), ErrorCode::Unsupported);
+        it.prompt = None;
+        it.tools.push(Line::cleaned("read"));
+        assert_eq!(run(&mut desk, &it).unwrap_err().code(), ErrorCode::MissingTools);
+        it.tools.clear();
+        let child = run(&mut desk, &it).unwrap().child;
+        assert!(desk.there.0.borrow().holder.launch(child).argv.windows(2).any(|pair| pair == ["resume", ID]));
+        it.agent = AgentId::here(8);
+        it.owner = launch::Owner::Tab(TabId::here(8));
+        let env = [("HOME".into(), String::from(desk.model().engine.home().unwrap().clone())), ("PATH".into(), launch::users_have(desk.model(), "PATH").unwrap().to_owned())];
+        for after in [false, true] {
+            if after {
+                desk.restart(Ends::Killed);
+                desk.attaches();
+                desk.does(|cx| launch::users_environment(cx, env.clone().into()));
+            }
+            let why = look(&mut desk, &it).unwrap_err();
+            assert_eq!(why.code(), ErrorCode::StillRunning, "after={after} {why:?}");
+        }
+        it.talk = Talk::CopyOf(ConversationId::named(ID).unwrap());
+        assert_eq!(look(&mut desk, &it).unwrap_err().code(), ErrorCode::Unsupported);
+    }
 }

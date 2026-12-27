@@ -28,7 +28,7 @@ pub use channel::{
     channel, channel_of_agent, close, decline_permission, in_confirmations, open, send_authenticate, send_custom_request, send_initialize, send_prompt, send_session_fork, send_session_new,
     send_session_resume, send_set_config_option, send_set_mode, set_policy,
 };
-pub(crate) use channel::{open_native, send_native_prompt};
+pub(crate) use channel::{NativeOp, NativeRun, open_native, send_native_prompt};
 pub use chat::{ChatLog, StreamRedactor, StreamSuppress, chat};
 pub use evidence::{ActionFingerprint, ToolEvidence};
 pub(crate) use framing::IncomingMessage;
@@ -44,7 +44,7 @@ pub(crate) enum Native {
     Bound(deckhand_protocol::activity::Seen),
     Final(String),
     Finished(TurnEnd),
-    Accepted,
+    Accepted(NativeOp),
     Handled,
 }
 pub use permissions::{

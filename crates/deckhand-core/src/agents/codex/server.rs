@@ -1,9 +1,9 @@
 //! Codex app-server JSON lines. The channel owns both directions, including the turn between its acknowledgement and completion.
 use crate::{
-    acp::{self, Channel, ChannelError, ClientRequestKind, HandshakeState, IncomingMessage as Message, Native, PermissionPolicy, RpcId, SendGuard},
+    acp::{self, Channel, ChannelError, ClientRequestKind, HandshakeState, IncomingMessage as Message, Native, NativeOp, NativeRun, PermissionPolicy, RpcId, SendGuard},
     engine::{Cx, On, on},
     harness::{self, Do, Started},
-    model::Model,
+    model::{Model, place::Place},
 };
 use deckhand_protocol::{
     activity::Seen,
@@ -16,14 +16,15 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 pub(crate) const DIALECT: acp::Dialect = acp::Dialect { translate, interrupt };
-pub(super) fn open(cx: &mut Cx<'_>, agent: AgentId, it: &Started) -> Result<(), Refusal> {
+pub(super) fn open(cx: &mut Cx<'_>, agent: AgentId, it: &Started, home: &Place, one_shot: bool) -> Result<(), Refusal> {
     let policy = PermissionPolicy { work_dir: Some(it.folder.clone().into()), ..Default::default() };
-    acp::open_native(cx, it.child, agent, policy, json!({"clientInfo":{"name":"deckhand","title":"Deckhand","version":env!("CARGO_PKG_VERSION")}}))
+    acp::open_native(cx, it.child, agent, policy, NativeRun { home: home.clone(), one_shot }, json!({"clientInfo":{"name":"deckhand","title":"Deckhand","version":env!("CARGO_PKG_VERSION")}}))
 }
 pub(super) fn act(cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal> {
     let it = harness::started(cx.model, agent).expect("checked by can");
     let ch = acp::channel(cx.model, it.child).ok_or_else(|| Refusal::new(ErrorCode::NotNow, "Codex isn't ready."))?;
-    match what {
+    let child = it.child;
+    let op = match what {
         Do::Prompt(text) => {
             let guard = SendGuard {
                 expected_session: it.conversation.as_ref().map(|id| id.local.as_str().to_owned()),
@@ -31,17 +32,24 @@ pub(super) fn act(cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, R
                 expected_model: it.applied.model.as_ref().map(|(model, _)| model.as_str().to_owned()).or_else(|| ch.session_config.current_model.clone()),
             };
             let params = json!({"threadId":ch.session_id,"model":guard.expected_model,"input":[{"type":"text","text":text.as_str()}]});
-            acp::send_native_prompt(cx, it.child, text.as_str(), guard, "turn/start", params)?;
+            acp::send_native_prompt(cx, child, text.as_str(), guard, "turn/start", params)?;
+            NativeOp::Prompt
         }
-        Do::Interrupt => acp::cancel_turn(cx, it.child)?,
+        Do::Interrupt => {
+            acp::cancel_turn(cx, child)?;
+            NativeOp::Interrupt
+        }
         _ => return Err(Refusal::new(ErrorCode::Unsupported, "Restart Codex to change this.")),
-    }
-    Ok(on::end_of(&agent, Duration::from_secs(30)))
+    };
+    let turn = acp::channel(cx.model, child).and_then(|ch| ch.turn.as_ref()).ok_or_else(|| Refusal::new(ErrorCode::Interrupted, "The Codex turn has already ended."))?;
+    Ok(on::end_of(&op.key(child, turn.seq), Duration::from_secs(30)))
 }
 fn interrupt(ch: &mut Channel, now: Wall) -> bool {
     let Some(id) = ch.turn.as_ref().and_then(|t| t.remote_id.as_ref()) else { return false };
     let params = json!({"threadId":ch.session_id,"turnId":id});
-    ch.request("turn/interrupt", &params, now).is_ok()
+    let Ok(request) = ch.request("turn/interrupt", &params, now) else { return false };
+    ch.turn.as_mut().expect("interrupting an active turn").interrupt_request = Some(request);
+    true
 }
 fn bad(detail: &str) -> ChannelError {
     ChannelError::ProtocolViolation { detail: detail.into() }
@@ -59,6 +67,11 @@ fn translate(model: &Model, ch: &mut Channel, msg: Message, now: Wall) -> Read {
         Message::Response { id, outcome } => {
             let RpcId::Int(n) = id else { return Err(ChannelError::UnexpectedResponse { id }) };
             let request = ch.client_requests.get(&(n as u64)).ok_or(ChannelError::UnexpectedResponse { id })?;
+            // Completion can overtake an interrupt response, even into the next turn.
+            if request.kind.method_name() == "turn/interrupt" && ch.turn.as_ref().and_then(|t| t.interrupt_request) != Some(n as u64) {
+                ch.client_requests.remove(&(n as u64));
+                return Ok(Native::Handled);
+            }
             let result = outcome.map_err(|err| if acp::is_sign_in_error(&err) { signed_out() } else { bad("Codex refused the request.") })?;
             if !result.is_object() {
                 return Err(bad("Codex returned an invalid response."));
@@ -66,7 +79,7 @@ fn translate(model: &Model, ch: &mut Channel, msg: Message, now: Wall) -> Read {
             if matches!(request.kind, ClientRequestKind::Prompt { .. }) {
                 let turn = ch.turn.as_mut().filter(|turn| turn.request_id == n as u64 && turn.remote_id.is_none()).ok_or_else(|| bad("Unexpected Codex turn acknowledgement."))?;
                 turn.remote_id = Some(name(&result["turn"]["id"])?.into());
-                return Ok(Native::Accepted);
+                return Ok(Native::Accepted(NativeOp::Prompt));
             }
             let request = ch.client_requests.remove(&(n as u64)).expect("checked above");
             response(ch, it, request.kind.method_name(), &result, now)
@@ -79,7 +92,7 @@ fn translate(model: &Model, ch: &mut Channel, msg: Message, now: Wall) -> Read {
 fn response(ch: &mut Channel, it: &Started, method: &str, result: &Value, now: Wall) -> Read {
     match method {
         "initialize" => {
-            let home = it.account.as_ref().and_then(|it| it.folder.path().to_str()).ok_or_else(|| bad("No Codex home was selected."))?;
+            let home = ch.native.as_ref().and_then(|it| it.home.path().to_str()).ok_or_else(|| bad("No Codex home was selected."))?;
             if result["codexHome"].as_str().map(|s| s.trim_end_matches('/')) != Some(home) {
                 return Err(bad("Codex did not confirm the selected home."));
             }
@@ -125,7 +138,10 @@ fn response(ch: &mut Channel, it: &Started, method: &str, result: &Value, now: W
             let facts = vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] }), Fact::Model(ModelFact { model: Line::cleaned(model), provider: None, thinking: None })];
             return Ok(Native::Bound(Seen { began: None, conversation: Some(conversation), facts }));
         }
-        "turn/interrupt" => return Ok(Native::Accepted),
+        "turn/interrupt" => {
+            ch.turn.as_mut().expect("matched interrupt").interrupt_request = None;
+            return Ok(Native::Accepted(NativeOp::Interrupt));
+        }
         _ => return Err(bad("Unexpected Codex response.")),
     }
     Ok(Native::Handled)
@@ -168,7 +184,7 @@ fn notification(ch: &mut Channel, method: &str, p: &Value) -> Read {
                 _ => return Err(bad("Invalid Codex turn status.")),
             };
             // A stdio worker is hired for one result. EOF lets the server exit after its final response.
-            ch.stdin_closed = how != TurnEnd::Interrupted;
+            ch.stdin_closed = ch.native.as_ref().is_some_and(|it| it.one_shot) && how != TurnEnd::Interrupted;
             return Ok(Native::Finished(how));
         }
         "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" | "item/started" | "item/completed" | "thread/tokenUsage/updated" => {

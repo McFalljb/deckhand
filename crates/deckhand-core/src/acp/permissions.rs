@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::{
     evidence::{ActionFingerprint, ToolEvidence, clean_one_line},
-    wire::{self, RpcId, WireMode},
+    wire::{self, RpcId},
 };
 use crate::limits::ACP_TOOL_PATHS_MAX;
 
@@ -268,8 +268,9 @@ impl QueuedReply {
 }
 
 /// Encodes ANY `QueuedReply` into its wire JSON-RPC response line (single source of truth for response framing).
-pub(super) fn encode_queued_reply(wire: WireMode, request_id: &RpcId, reply: &QueuedReply) -> Vec<u8> {
-    if wire == WireMode::BareJsonl {
+pub(super) fn encode_queued_reply(ch: &super::Channel, request_id: &RpcId, reply: &QueuedReply) -> Vec<u8> {
+    let wire = ch.wire;
+    if ch.native.is_some() {
         let decision = match reply {
             QueuedReply::ApprovePermission { option_id, .. } => option_id.as_str(),
             QueuedReply::RefuseOrCancelPermission { option_id: Some(id), .. } => id.as_str(),

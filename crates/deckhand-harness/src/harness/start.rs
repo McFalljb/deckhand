@@ -193,6 +193,8 @@ pub struct Program {
 pub struct Saw {
     /// What for: it counts for nothing else.
     pub looked: Looks,
+    /// Resolved on this lookup, never read from disk by the writer.
+    pub resolved_home: Option<Place>,
     pub program: Sought,
     /// If it is to go on with one, or with a copy.
     pub conversation: Option<Found>,
@@ -224,6 +226,7 @@ pub struct Looks {
     pub(super) installed: Option<Line>,
     /// The folder of the account.
     pub(super) home: Place,
+    pub(super) resolve_home: bool,
     /// What has to be so of the account right then.
     pub(super) sure: Option<Sure>,
     pub(super) conversation: Option<ConversationId>,
@@ -254,6 +257,7 @@ impl Looks {
             data: setup.data.clone(),
             installed: setup.installed.clone(),
             home,
+            resolve_home: wish.size.is_none() && account.is_some(),
             sure,
             conversation,
             source,
@@ -294,7 +298,8 @@ impl Work for Looks {
             }
         });
         let works_in = WorksIn::look(outside.files(), &self.folder);
-        Ok(Saw { looked: self, program, conversation, works_in })
+        let resolved_home = self.resolve_home.then(|| outside.files().at(&self.home, Last::Followed).map(|it| it.real)).transpose()?;
+        Ok(Saw { looked: self, resolved_home, program, conversation, works_in })
     }
 }
 
@@ -393,7 +398,7 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
     if its.terminal {
         composer::is_new(cx, agent, child, &its.harness);
     }
-    adapter.open(cx, agent, &its)?;
+    adapter.open_for(cx, agent, &its, saw.resolved_home.as_ref(), wish.tab().is_none())?;
     let runs = started::started(cx.model, agent).cloned();
     cx.model[Harnesses].started.insert(agent, Row { runs, begins: Some(its) });
     Ok(Begun { child, warnings, prompt: wish.prompt.clone().filter(|_| !is_given) })
@@ -548,6 +553,13 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
     };
     let word = |it: &Option<(Line, From)>| it.as_ref().map(|(it, _)| it.clone());
     (now.chosen.model, now.chosen.thinking, now.chosen.flags) = (word(&applied.model), word(&applied.thinking), flags::words(&settled.flags));
+    if settled.own.others.is_empty()
+        && !now.chosen.flags.is_empty()
+        && let Some(why) = adapter.skip_saved_flags(way, &now.chosen.flags)
+    {
+        now.chosen.flags.clear();
+        asked.warnings.push(Line::cleaned(why));
+    }
     if !matches!(wish.talk, Talk::New) {
         let found = on_disk.expect("a worker has looked for it");
         if let Some(chat) = found.them.first() {

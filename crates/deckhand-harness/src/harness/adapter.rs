@@ -51,6 +51,14 @@ pub trait Harness: Sync {
     fn open(&self, _cx: &mut Cx<'_>, _agent: AgentId, _it: &super::Started) -> Result<(), Refusal> {
         Ok(())
     }
+    /// A native launch can depend on the home resolved by the file worker and whether it owes a single result.
+    fn open_for(&self, cx: &mut Cx<'_>, agent: AgentId, it: &super::Started, _resolved_home: Option<&Place>, _one_shot: bool) -> Result<(), Refusal> {
+        self.open(cx, agent, it)
+    }
+    /// Only inherited flags may be omitted, and only when the adapter can say why this is safe.
+    fn skip_saved_flags(&self, _way: &Way, _flags: &[String]) -> Option<&'static str> {
+        None
+    }
     /// A native handshake can hold the first prompt even after the program starts.
     fn ready(&self, _model: &Model, _agent: AgentId, _what: &Do) -> Can {
         Can::Yes

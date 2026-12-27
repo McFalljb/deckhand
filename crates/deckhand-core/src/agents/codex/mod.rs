@@ -51,7 +51,12 @@ const FACTS: Facts = Facts {
     name: "Codex",
     program: "codex",
     home: ".codex",
-    installs: &Installs { folders: &[Folder { var: None, at: &[".local/bin"], inside: "", keeps: Keeps::Programs }], npm: Some("@openai/codex"), called: &["codex"], versions: None },
+    installs: &Installs {
+        folders: &[Folder { var: None, at: &[".local/bin"], inside: "", keeps: Keeps::Programs }],
+        npm: Some("@openai/codex"),
+        called: &["codex"],
+        versions: Some("/packages/standalone/releases/"),
+    },
     accounts: Some(&harness::CODEXS_ACCOUNTS),
     flags: &harness::CODEXS_FLAGS,
     ways: &[
@@ -83,6 +88,11 @@ impl Harness for Codex {
     }
     fn plain_terminal(&self, way: &Way) -> Option<&'static str> {
         (way.terminal && way.from < INTEGRATED).then_some(PLAIN)
+    }
+    fn skip_saved_flags(&self, way: &Way, flags: &[String]) -> Option<&'static str> {
+        // Never discard a sandbox, approval or profile restriction. Skipping the bypass only removes authority.
+        (!way.terminal && flags.iter().all(|s| matches!(s.as_str(), "--no-alt-screen" | "--strict-config" | "--dangerously-bypass-approvals-and-sandbox")))
+            .then_some("Saved Codex terminal flags do not apply to this app-server. Its normal approval and sandbox settings apply.")
     }
     fn check_installation(&self, files: &mut dyn Files, data: &Place, installed: Option<&str>) -> Result<(), Refusal> {
         let cli = cli(data, installed)?;
@@ -151,9 +161,10 @@ impl Harness for Codex {
     fn find(&self, outside: &mut dyn Outside, home: &Place, which: Which<'_>) -> Found {
         chats::find(outside, home, which)
     }
-    fn open(&self, cx: &mut Cx<'_>, agent: AgentId, it: &Started) -> Result<(), Refusal> {
+    fn open_for(&self, cx: &mut Cx<'_>, agent: AgentId, it: &Started, resolved_home: Option<&Place>, one_shot: bool) -> Result<(), Refusal> {
         if !it.terminal {
-            server::open(cx, agent, it)?;
+            let home = resolved_home.ok_or_else(|| Refusal::new(ErrorCode::NotReadable, "The selected Codex home could not be resolved."))?;
+            server::open(cx, agent, it, home, one_shot)?;
         }
         Ok(())
     }
@@ -162,7 +173,9 @@ impl Harness for Codex {
         match acp::channel(model, it.child) {
             Some(ch) if !ch.is_open() || ch.stdin_closed => Can::No("The Codex app-server stopped."),
             Some(ch) if ch.session_id.is_some() => {
-                if ch.turn.is_some() && matches!(what, Do::Prompt(_)) {
+                if matches!(what, Do::Interrupt) && ch.turn.as_ref().is_none_or(|t| t.cancelling) {
+                    Can::NotYet("There is no Codex turn left to interrupt.")
+                } else if ch.turn.is_some() && matches!(what, Do::Prompt(_)) {
                     Can::NotYet("Codex is still working.")
                 } else {
                     Can::Yes

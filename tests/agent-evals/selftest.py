@@ -12,6 +12,7 @@ import random
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -142,6 +143,178 @@ class RecordTests(unittest.TestCase):
         self.assertTrue(record.is_unclosed(corrupt))
         self.assertEqual(record.effective_outcome(corrupt), "failed")
 
+    def test_rejects_dot_prefixed_attempt_ids(self) -> None:
+        """Dot-prefixed attempt IDs must be rejected so no accepted ID disappears on load."""
+        prog = {"deckhand-cli": hashlib.sha256(b"cli-v2").hexdigest()}
+        for bad_id in (".trial", ".", "..", ".hidden-01"):
+            with self.subTest(attempt_id=bad_id):
+                with self.assertRaises(record.RecordError):
+                    record.open_attempt(
+                        self.tmpdir,
+                        attempt_id=bad_id,
+                        started_at="2026-12-27T10:00:00Z",
+                        programs=prog,
+                        harness="pi",
+                        harness_version="1.0.0",
+                        model="madeup-model",
+                        task={"id": "open_tab", "nonce": "n1", "fresh_ids": {"tab": "t-1"}},
+                        registered={"tools": ["deckhand_read"]},
+                        offered={"tools": ["deckhand_read"]},
+                        budget_reservation={"reservation_id": "res-1", "reserved_micro_usd": 1000},
+                    )
+        self.assertEqual(record.load_attempts(self.tmpdir), [])
+
+    def test_open_and_close_attempt_handle_partial_os_write(self) -> None:
+        """Simulated 3-byte partial os.write must still persist full sealed records atomically."""
+        prog = {"deckhand-cli": hashlib.sha256(b"cli-v2").hexdigest()}
+        real_write = os.write
+
+        def partial_write(fd: int, data: bytes | memoryview) -> int:
+            chunk = bytes(data)[:3]
+            return real_write(fd, chunk)
+
+        orig = os.write
+        os.write = partial_write  # type: ignore[assignment]
+        try:
+            path, opened = record.open_attempt(
+                self.tmpdir,
+                attempt_id="att-partial",
+                started_at="2026-12-27T10:00:00Z",
+                programs=prog,
+                harness="pi",
+                harness_version="1.0.0",
+                model="madeup-model",
+                task={"id": "open_tab", "nonce": "n1", "fresh_ids": {"tab": "t-1"}},
+                registered={"tools": ["deckhand_read"]},
+                offered={"tools": ["deckhand_read"]},
+                budget_reservation={"reservation_id": "res-1", "reserved_micro_usd": 1000},
+            )
+            loaded_open = record.load_attempt(path)
+            self.assertEqual(loaded_open["status"], "open")
+            self.assertTrue(record.verify_record_seal(loaded_open))
+            self.assertEqual(loaded_open["record_sha256"], opened["record_sha256"])
+
+            closed = record.close_attempt(
+                path,
+                ended_at="2026-12-27T10:00:05Z",
+                outcome="passed",
+                witness={"passed": True, "checked": "core_state"},
+                tool_calls=[],
+                errors={"unexpected": 0, "expected_refusals": 0, "validation_errors": 0, "missing_tool_errors": 0},
+                tokens={"input": 10, "cache_read": 0, "cache_create": 0, "output": 5, "total": 15},
+                turns=1,
+                elapsed_ms=100,
+                actual_micro_usd=100,
+                settled=True,
+            )
+            loaded_closed = record.load_attempt(path)
+            self.assertEqual(loaded_closed["status"], "closed")
+            self.assertTrue(record.verify_record_seal(loaded_closed))
+            self.assertEqual(loaded_closed["record_sha256"], closed["record_sha256"])
+        finally:
+            os.write = orig  # type: ignore[assignment]
+
+        # Failed write during open_attempt must not leave a corrupt target record behind.
+        def zero_write(_fd: int, _data: bytes | memoryview) -> int:
+            return 0
+
+        os.write = zero_write  # type: ignore[assignment]
+        try:
+            with self.assertRaises((OSError, record.RecordError)):
+                record.open_attempt(
+                    self.tmpdir,
+                    attempt_id="att-zero-write",
+                    started_at="2026-12-27T10:00:00Z",
+                    programs=prog,
+                    harness="pi",
+                    harness_version="1.0.0",
+                    model="madeup-model",
+                    task={"id": "open_tab", "nonce": "n1", "fresh_ids": {"tab": "t-1"}},
+                    registered={"tools": ["deckhand_read"]},
+                    offered={"tools": ["deckhand_read"]},
+                    budget_reservation={"reservation_id": "res-1", "reserved_micro_usd": 1000},
+                )
+        finally:
+            os.write = orig  # type: ignore[assignment]
+        self.assertFalse(os.path.exists(os.path.join(self.tmpdir, "att-zero-write.json")))
+
+    def test_concurrent_close_attempt_is_strictly_close_once(self) -> None:
+        """Two concurrent closes with conflicting outcomes: exactly one succeeds and winner is preserved."""
+        prog = {"deckhand-cli": hashlib.sha256(b"cli-v2").hexdigest()}
+        path, _ = record.open_attempt(
+            self.tmpdir,
+            attempt_id="att-race",
+            started_at="2026-12-27T10:00:00Z",
+            programs=prog,
+            harness="pi",
+            harness_version="1.0.0",
+            model="madeup-model",
+            task={"id": "open_tab", "nonce": "n1", "fresh_ids": {"tab": "t-1"}},
+            registered={"tools": ["deckhand_read"]},
+            offered={"tools": ["deckhand_read"]},
+            budget_reservation={"reservation_id": "res-1", "reserved_micro_usd": 1000},
+        )
+
+        entered = threading.Event()
+        release = threading.Event()
+        orig_replace = record._atomic_replace_json
+        first_seen = False
+        first_lock = threading.Lock()
+
+        def gated_replace(p: str, data: dict, *args, **kwargs) -> None:
+            nonlocal first_seen
+            pause = False
+            with first_lock:
+                if not first_seen:
+                    first_seen = True
+                    pause = True
+            if pause:
+                entered.set()
+                release.wait(timeout=1.0)
+            orig_replace(p, data, *args, **kwargs)
+
+        outcomes: list[tuple[str, str]] = []
+
+        def worker(out_name: str) -> None:
+            try:
+                record.close_attempt(
+                    path,
+                    ended_at="2026-12-27T10:00:05Z",
+                    outcome=out_name,
+                    witness={"passed": out_name == "passed"},
+                    tool_calls=[],
+                    errors={"unexpected": 0, "expected_refusals": 0},
+                    tokens={"input": 10, "cache_read": 0, "cache_create": 0, "output": 5, "total": 15},
+                    turns=1,
+                    elapsed_ms=100,
+                    actual_micro_usd=100,
+                    settled=True,
+                )
+                outcomes.append((out_name, "ok"))
+            except record.AlreadyClosedError:
+                outcomes.append((out_name, "already_closed"))
+
+        record._atomic_replace_json = gated_replace  # type: ignore[assignment]
+        try:
+            t1 = threading.Thread(target=worker, args=("passed",))
+            t2 = threading.Thread(target=worker, args=("timeout",))
+            t1.start()
+            self.assertTrue(entered.wait(timeout=1.0))
+            t2.start()
+            # Wait briefly so an unlocked t2 would race past; locked t2 stays blocked on flock.
+            t2.join(timeout=0.05)
+            release.set()
+            t1.join(timeout=1.0)
+            t2.join(timeout=1.0)
+        finally:
+            record._atomic_replace_json = orig_replace  # type: ignore[assignment]
+
+        self.assertEqual(sorted(r[1] for r in outcomes), ["already_closed", "ok"], f"outcomes={outcomes}")
+        winner = [r[0] for r in outcomes if r[1] == "ok"][0]
+        final_rec = record.load_attempt(path)
+        self.assertEqual(final_rec["outcome"], winner)
+        self.assertTrue(record.verify_record_seal(final_rec))
+
     def test_correlate_tool_calls_by_id_not_adjacency(self) -> None:
         # 1. Pi parallel batch with reversed result order (tool_calls_test.odin:882-908)
         pi_events = [
@@ -210,6 +383,47 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(mres["errors"]["unexpected"], 3)  # cx1 + m1 + m2 (ref1 is NOT an unexpected error)
         self.assertEqual(mres["errors"]["validation_errors"], 1)
         self.assertEqual(mres["errors"]["missing_tool_errors"], 1)
+
+    def test_correlation_and_usage_scoped_by_run_identity(self) -> None:
+        """Two runs sharing MCP call IDs or message IDs must never collide or drop an RPC error."""
+        # Two MCP runs sharing id="1" with distinct run_id: second run's RPC error must be kept.
+        scoped_events = [
+            {"type": "mcp_result", "run_id": "run-1", "id": "1", "tool": "deckhand_read", "isError": False, "content": "ok"},
+            {"type": "mcp_rpc_error", "run_id": "run-2", "id": "1", "tool": "deckhand_run", "code": -32601, "message": "no such tool"},
+        ]
+        sres = record.correlate_tool_calls(scoped_events)
+        self.assertEqual(sres["total_calls"], 2)
+        self.assertEqual(sres["errors"]["unexpected"], 1)
+        self.assertEqual(sres["errors"]["missing_tool_errors"], 1)
+
+        # Even without explicit run_id, a second completed MCP exchange reusing id="1" must not drop its RPC error.
+        untagged_events = [
+            {"type": "mcp_result", "id": "1", "tool": "deckhand_read", "isError": False, "content": "ok"},
+            {"type": "mcp_rpc_error", "id": "1", "tool": "deckhand_run", "code": -32602, "message": "invalid argument"},
+        ]
+        ures = record.correlate_tool_calls(untagged_events)
+        self.assertEqual(ures["total_calls"], 2)
+        self.assertEqual(ures["errors"]["unexpected"], 1)
+        self.assertEqual(ures["errors"]["validation_errors"], 1)
+
+        # Two runs sharing message id="m1" in extract_usage must count as 2 turns and sum tokens.
+        usage_events = [
+            {
+                "type": "assistant",
+                "run_id": "run-1",
+                "message": {"id": "m1", "role": "assistant", "usage": {"input_tokens": 10, "output_tokens": 5}},
+            },
+            {
+                "type": "assistant",
+                "run_id": "run-2",
+                "message": {"id": "m1", "role": "assistant", "usage": {"input_tokens": 20, "output_tokens": 7}},
+            },
+        ]
+        tok, turns = record.extract_usage(usage_events)
+        self.assertEqual(turns, 2)
+        self.assertEqual(tok["input"], 30)
+        self.assertEqual(tok["output"], 12)
+        self.assertEqual(tok["total"], 42)
 
     def test_extract_usage_replaces_revised_streaming_count_and_missing_is_none(self) -> None:
         # Exact counts from panel_action_test.odin:1253-1276
@@ -304,6 +518,8 @@ class JudgeAndTableTests(unittest.TestCase):
             ("elapsed_ms", {"elapsed_ms": None}),
             ("witness", {"witness": None}),
             ("errors", {"errors": {"unexpected": None, "expected_refusals": 0}}),
+            ("expected_refusals_missing", {"errors": {"unexpected": 0}}),
+            ("expected_refusals_none", {"errors": {"unexpected": 0, "expected_refusals": None}}),
         ]
         for label, patch in missing_patches:
             with self.subTest(missing=label):
@@ -325,6 +541,51 @@ class JudgeAndTableTests(unittest.TestCase):
 
         md, _ = table.generate_table(recs, baseline, today=baseline["today"])
         self.assertIn("| pi | 1.0.0-madeup | 2026-12-27 | not measured | not measured |", md)
+
+    def test_judge_requires_distinct_attempts_and_frozen_version_and_model(self) -> None:
+        baseline, passing, _ = _load_made_up()
+
+        # 1. Repeating one successful attempt 5x must NOT pass!
+        pi_first = [r for r in passing if r["harness"] == "pi"][0]
+        non_pi = [r for r in passing if r["harness"] != "pi"]
+        dup_recs = [*non_pi, *[copy.deepcopy(pi_first) for _ in range(5)]]
+        v_dup = judge.evaluate(dup_recs, baseline, today=baseline["today"])
+        self.assertFalse(v_dup.ok, "duplicate attempt repeated 5x unexpectedly passed")
+        self.assertIn(judge.MEASURE_STALE_OR_TAMPERED, v_dup.failed_measures)
+
+        # 2. Mismatched harness_version against frozen baseline must NOT pass!
+        ver_recs = copy.deepcopy(passing)
+        for idx, rec in enumerate(ver_recs):
+            if rec["harness"] == "pi":
+                rec["harness_version"] = "9.9.9-wrong"
+                ver_recs[idx] = record.seal_record(rec)
+        v_ver = judge.evaluate(ver_recs, baseline, today=baseline["today"])
+        self.assertFalse(v_ver.ok, "mismatched harness_version unexpectedly passed")
+        self.assertIn(judge.MEASURE_STALE_OR_TAMPERED, v_ver.failed_measures)
+
+        # 3. Mismatched model against frozen baseline must NOT pass!
+        mod_baseline = copy.deepcopy(baseline)
+        mod_baseline["harnesses"]["pi"]["model"] = "madeup-pi-model"
+        mod_recs = copy.deepcopy(passing)
+        for idx, rec in enumerate(mod_recs):
+            if rec["harness"] == "pi":
+                rec["model"] = "wrong-model"
+                mod_recs[idx] = record.seal_record(rec)
+        v_mod = judge.evaluate(mod_recs, mod_baseline, today=mod_baseline["today"])
+        self.assertFalse(v_mod.ok, "mismatched model unexpectedly passed")
+        self.assertIn(judge.MEASURE_STALE_OR_TAMPERED, v_mod.failed_measures)
+
+        # 4. Mixed models within the same harness run must fail even if baseline omits model.
+        unpinned_base = copy.deepcopy(baseline)
+        unpinned_base["harnesses"]["pi"].pop("model", None)
+        mixed_recs = copy.deepcopy(passing)
+        for idx, rec in enumerate(mixed_recs):
+            if rec["attempt_id"] == "pi-open_tab-01":
+                rec["model"] = "other-model"
+                mixed_recs[idx] = record.seal_record(rec)
+        v_mix = judge.evaluate(mixed_recs, unpinned_base, today=unpinned_base["today"])
+        self.assertFalse(v_mix.ok, "mixed models within one harness unexpectedly passed")
+        self.assertIn(judge.MEASURE_STALE_OR_TAMPERED, v_mix.failed_measures)
 
     def test_five_sets_with_same_failure_probability_stay_green_within_tolerance(self) -> None:
         """Five sets of tries drawn with the same failure probability stay green across multiple seed suites;
@@ -392,6 +653,14 @@ class JudgeAndTableTests(unittest.TestCase):
         altered[0] = record.seal_record(altered[0])
         ok_stale, _ = table.verify_table(md, altered, baseline, today=baseline["today"])
         self.assertFalse(ok_stale)
+
+        # Standalone verification (records=None) MUST detect 1-char tampering in records-sha256 metadata!
+        marker = "records-sha256: "
+        pos = md.index(marker) + len(marker)
+        flipped = "0" if md[pos] != "0" else "1"
+        tampered_meta = md[:pos] + flipped + md[pos + 1 :]
+        ok_standalone, _ = table.verify_table(tampered_meta)
+        self.assertFalse(ok_standalone, "standalone verify_table accepted tampered records-sha256 metadata")
 
 
 def run_all() -> int:

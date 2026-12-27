@@ -13,9 +13,23 @@ from typing import Any, Callable, Iterable
 
 REDACTED = "[REDACTED]"
 
+# Number of fsync calls performed by this module (1 per persisted transcript).
+SYNC_COUNT = 0
+
 
 class SanitizationError(Exception):
     """Raised when transcript sanitization fails; guarantees no output file is kept."""
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    """Write every byte to fd, looping across partial writes and failing on 0-byte writes."""
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError("short write: os.write returned 0 bytes")
+        written += n
 
 
 # High-signal provider/token shapes. Lookbehind (?<![A-Za-z0-9]) matches after _, -, /, ., quotes,
@@ -72,8 +86,25 @@ _CONTEXT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("bearer", re.compile(r"(?i)\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})")),
 )
 
+# Contextual patterns safe to run on line-unwrapped text (detect credentials split across \n / \r\n / \\\n).
+# Leading word boundaries are checked against the ORIGINAL text (so preceding newlines still act as boundaries).
+_WRAPPED_CONTEXT_PATTERNS: tuple[tuple[str, re.Pattern[str], int, bool], ...] = (
+    ("auth_header", re.compile(r"(?i)(?:authorization|x-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*))\s*:\s*(?:(?:bearer|basic|token)\s+)?([^\s\"'`,;}{)\]]{6,})"), 6, True),
+    ("cookie", re.compile(r"(?i)cookie\s*:\s*([^\s;]+(?:\s*;\s*[^\s;]+)*)"), 6, True),
+    ("url_creds", re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/:?#\"'`<>\\,;&]+:([^\s/?#\"'`<>\\,;&]{3,128})@"), 3, False),
+    ("url_query", re.compile(r"(?i)[?&](?:[a-z0-9_.-]*(?:token|key|secret|password|auth)[a-z0-9_.-]*)=([^&#\s\"'<>]{4,})"), 4, False),
+    ("kv_quoted", re.compile(rf"(?i){_SECRET_NAME}[\"']?\s*[:=]\s*[\"']([^\"']{{4,}})[\"']"), 4, True),
+    ("kv_bare", re.compile(rf"(?i){_SECRET_NAME}\s*[:=]\s*([^\s\"'`,;}}{{\)\]]{{4,}})"), 4, True),
+    ("cli_flag", re.compile(rf"(?i)--(?:[a-z0-9]+[-_])*{_SECRET_NAME}(?:=|\s+)([^\s\"'`]{{4,}})"), 4, False),
+    ("curl_user", re.compile(r"(?i)(?:curl|wget)\b[^\r\n;|&]*?(?:-u|--user)(?:=|\s+)[\"']?([A-Za-z0-9_.-]+:[^\s\"']{3,})[\"']?"), 5, True),
+    ("bearer", re.compile(r"(?i)(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})"), 8, True),
+)
+
 _IMAGE_EXT_TAIL_RE = re.compile(r"\.(?:png|jpe?g|webp|gif|bmp|tiff?|svg|ico|heic|pdf)$", re.IGNORECASE)
-_PLAIN_WORD_RE = re.compile(r"^[a-z_]{1,10}$")
+_PLAIN_WORD_RE = re.compile(r"^[a-z_]{1,12}$")
+_NEW_ENTRY_LINE_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9_.-]*\s*[:=]|https?://|entry\b|before\b|done\b|ordinary\b)")
+_ANSI_AND_INVIS_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|[\u200b\u200c\u200d\ufeff\u00ad]")
+_SAFE_CONTEXT_VALUES = frozenset({"", REDACTED, "null", "none", "true", "false", "bearer", "basic", "token"})
 
 
 def _strip_image_ext(span_text: str) -> int:
@@ -163,6 +194,40 @@ def _trim_wrapped_span(text: str, start: int, end: int, pattern: re.Pattern[str]
     return start, start + trim
 
 
+def _trim_wrapped_context_span(text: str, start: int, end: int, min_len: int, kind: str) -> tuple[int, int]:
+    """Keep wrapped contextual credential lines while avoiding swallowing the next unrelated log line."""
+    raw = text[start:end]
+    if "\n" not in raw or kind in ("kv_quoted", "url_creds"):
+        return start, end
+
+    parts: list[tuple[int, int, str]] = []
+    pos = start
+    for seg in re.split(r"(\r?\n)", raw):
+        seg_end = pos + len(seg)
+        parts.append((pos, seg_end, seg))
+        pos = seg_end
+
+    last_idx = len(parts) - 1
+    while last_idx >= 2:
+        seg_s, seg_e, seg_txt = parts[last_idx]
+        if seg_txt in ("\n", "\r\n"):
+            last_idx -= 1
+            continue
+        after_end = text[seg_e : seg_e + 1]
+        is_plain = bool(_PLAIN_WORD_RE.match(seg_txt)) and (after_end in ("", " ", "\t", "\r", "\n"))
+        is_new_entry = bool(_NEW_ENTRY_LINE_RE.match(seg_txt))
+        if is_plain or is_new_entry:
+            prefix_end = parts[last_idx - 2][1]
+            prefix_unwrapped, _ = _build_unwrapped(text[start:prefix_end])
+            if len(prefix_unwrapped) >= min_len:
+                last_idx -= 2
+                continue
+        break
+
+    final_end = parts[last_idx][1]
+    return start, final_end
+
+
 def _collect_secret_spans(
     text: str,
     *,
@@ -188,11 +253,11 @@ def _collect_secret_spans(
     for kind, pat in _CONTEXT_PATTERNS:
         for m in pat.finditer(text):
             val = m.group(1)
-            if val == REDACTED or text[m.start(1) : m.start(1) + len(REDACTED)] == REDACTED:
+            if val.lower() in _SAFE_CONTEXT_VALUES or val == REDACTED or text[m.start(1) : m.start(1) + len(REDACTED)] == REDACTED:
                 continue
             found.append((m.start(1), m.end(1), kind))
 
-    # 4. Line-unwrapped pass: catches keys split across \n or \r\n (or \\\n continuations)
+    # 4. Line-unwrapped pass: catches BOTH provider shapes AND contextual credentials split across \n / \r\n / \\\n
     unwrapped, orig_idx = _build_unwrapped(text)
     if unwrapped:
         for kind, pat in _SHAPE_PATTERNS:
@@ -207,6 +272,33 @@ def _collect_secret_spans(
                     orig_e = orig_s + trim
                 if orig_e > orig_s:
                     found.append((orig_s, orig_e, f"{kind}_split"))
+
+        for kind, pat, min_len, need_word_boundary in _WRAPPED_CONTEXT_PATTERNS:
+            for m in pat.finditer(unwrapped):
+                if need_word_boundary:
+                    kw_orig_s = orig_idx[m.start()]
+                    if kw_orig_s > 0 and (text[kw_orig_s - 1].isalnum() or text[kw_orig_s - 1] == "_"):
+                        continue
+                u_s, u_e = m.start(1), m.end(1)
+                if u_e <= u_s:
+                    continue
+                orig_s = orig_idx[u_s]
+                orig_e = orig_idx[u_e - 1] + 1
+                if "\n" in text[orig_s:orig_e]:
+                    orig_s, orig_e = _trim_wrapped_context_span(text, orig_s, orig_e, min_len, kind)
+                if orig_e <= orig_s:
+                    continue
+                raw_span = text[orig_s:orig_e]
+                if (
+                    raw_span == REDACTED
+                    or raw_span.lower() in _SAFE_CONTEXT_VALUES
+                    or (
+                        text[orig_s : orig_s + len(REDACTED)] == REDACTED
+                        and orig_e <= orig_s + len(REDACTED)
+                    )
+                ):
+                    continue
+                found.append((orig_s, orig_e, f"{kind}_split"))
 
     # 5. Caller-registered synthetic/known secrets (exact and split across line breaks)
     for sec in extra_secrets:
@@ -237,11 +329,167 @@ def find_secrets(
     extra_secrets: Iterable[str] = (),
     scrub_paths: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
-    """Return every detected secret span in text (used for post-sanitization verification)."""
+    """Return every detected secret span in text."""
     if not isinstance(text, str):
         raise SanitizationError("input to find_secrets must be str")
     spans = _collect_secret_spans(text, extra_secrets=extra_secrets, scrub_paths=scrub_paths)
     return [{"start": s, "end": e, "kind": k} for s, e, k in spans]
+
+
+# Independent second-line verifier rules (does NOT reuse _collect_secret_spans).
+_INDEP_PROVIDER_RE = re.compile(
+    r"(?:"
+    r"sk-ant-[A-Za-z0-9_-]{8,}"
+    r"|sk-proj-[A-Za-z0-9_-]{8,}"
+    r"|(?<![A-Za-z0-9])sk-(?=[A-Za-z0-9_-]*[0-9A-Z])[A-Za-z0-9_-]{10,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}"
+    r"|gh[pousr]_[A-Za-z0-9_-]{8,}"
+    r"|(?:AKIA|ASIA)[A-Z0-9]{12,}"
+    r"|AIza[A-Za-z0-9_-]{8,}"
+    r"|xox[abprs]-[A-Za-z0-9_-]{8,}"
+    r"|[rs]k_(?:live|test)_[A-Za-z0-9]{8,}"
+    r"|glpat-[A-Za-z0-9_-]{16,}"
+    r"|(?<![A-Za-z0-9])hf_[A-Za-z0-9]{16,}"
+    r"|(?<![A-Za-z0-9])npm_[A-Za-z0-9]{16,}"
+    r"|pypi-[A-Za-z0-9_-]{16,}"
+    r"|eyJ[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]{4,})+"
+    r"|-----BEGIN\s+[A-Z ]*PRIVATE\s+KEY"
+    r")"
+)
+_INDEP_CONTEXT_RE = re.compile(
+    r"(?i)"
+    r"(?:"
+    r"(?:authorization|x-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*)|cookie)\s*:\s*(?:(?:bearer|basic|token)\s+)?([^\s\"'`,;}{)\]]+)"
+    r"|[a-z][a-z0-9+.-]*://[^\s/:?#\"'`<>\\,;&]+:([^\s/?#\"'`<>\\,;&]{3,128})@"
+    r"|[?&][a-z0-9_.-]*(?:token|key|secret|password|auth)[a-z0-9_.-]*=([^&#\s\"'<>]{4,})"
+    r"|\b(?:deckhand_(?:control_|claude_|mod_)?token|passw(?:or)?d|passphrase|secret|token|(?:api|access|private|secret|stripe|master|encryption|signing)[_-]?key|credentials?)\s*[\"']?\s*[:=]\s*[\"']?([^\s\"'`,;}{)\]]{4,})"
+    r"|\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})"
+    r"|\b(?:curl|wget)\b[^\r\n;|&]*?(?:-u|--user)(?:=|\s+)[\"']?([A-Za-z0-9_.-]+:[^\s\"']{3,})"
+    r")"
+)
+_INDEP_WRAPPED_CONTEXT_RE = re.compile(
+    r"(?i)"
+    r"(?:"
+    r"(?:authorization|x-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*)|cookie)\s*:\s*(?:(?:bearer|basic|token)\s+)?([^\s\"'`,;}{)\]]{6,})"
+    r"|[a-z][a-z0-9+.-]*://[^\s/:?#\"'`<>\\,;&]+:([^\s/?#\"'`<>\\,;&]{3,128})@"
+    r"|[?&][a-z0-9_.-]*(?:token|key|secret|password|auth)[a-z0-9_.-]*=([^&#\s\"'<>]{4,})"
+    r"|(?:deckhand_(?:control_|claude_|mod_)?token|passw(?:or)?d|passphrase|secret|token|(?:api|access|private|secret|stripe|master|encryption|signing)[_-]?key|credentials?)\s*[\"']?\s*[:=]\s*[\"']?([^\s\"'`,;}{)\]]{4,})"
+    r"|(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})"
+    r"|(?:curl|wget)\b[^\r\n;|&]*?(?:-u|--user)(?:=|\s+)[\"']?([A-Za-z0-9_.-]+:[^\s\"']{3,})"
+    r")"
+)
+_SUSPECT_CONTINUATION_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{6,}$")
+
+
+def _collapse_for_verify(text: str) -> str:
+    """Strip ANSI codes, zero-width chars, backslash-newlines, and line breaks for independent verification."""
+    no_ctrl = _ANSI_AND_INVIS_RE.sub("", text)
+    no_cont = re.sub(r"\\\r?\n", "", no_ctrl)
+    return no_cont.replace("\r", "").replace("\n", "")
+
+
+def verify_clean(
+    cleaned: str,
+    *,
+    raw_text: str | None = None,
+    extra_secrets: Iterable[str] = (),
+    scrub_paths: Iterable[str] = (),
+) -> list[str]:
+    """Independent fail-closed post-sanitization verifier.
+
+    Returns a list of violation descriptions (empty iff verified clean).
+    Checks normalized/unwrapped text independently of _collect_secret_spans, flags orphaned
+    token continuations after [REDACTED], and (when raw_text is provided) verifies no wrapped
+    or unwrapped secret fragment from raw_text survived sanitization.
+    """
+    if not isinstance(cleaned, str):
+        return ["non-string cleaned output"]
+
+    violations: list[str] = []
+    collapsed = _collapse_for_verify(cleaned)
+
+    # 1. Independent provider / PEM check on collapsed text (catches ANSI / zero-width / newline splits).
+    m_prov = _INDEP_PROVIDER_RE.search(collapsed)
+    if m_prov:
+        violations.append("independent_provider_shape")
+
+    # 2. Independent contextual credential check on raw cleaned text AND collapsed text
+    #    (catches wrapped/ANSI-split contextual credentials even without raw_text).
+    for m in _INDEP_CONTEXT_RE.finditer(cleaned):
+        val = next((g for g in m.groups() if g is not None), "")
+        if (
+            val
+            and val != REDACTED
+            and val.lower() not in _SAFE_CONTEXT_VALUES
+            and not val.startswith(REDACTED[:-1])
+        ):
+            violations.append("independent_context_value")
+            break
+    if "independent_context_value" not in violations:
+        for m in _INDEP_WRAPPED_CONTEXT_RE.finditer(collapsed):
+            val = next((g for g in m.groups() if g is not None), "")
+            if (
+                val
+                and val != REDACTED
+                and val.lower() not in _SAFE_CONTEXT_VALUES
+                and not val.startswith(REDACTED[:-1])
+            ):
+                violations.append("independent_wrapped_context_value")
+                break
+
+    # 3. Check for a redacted contextual line immediately followed by an orphaned token continuation line
+    #    (catches a broken single-line sanitizer leaving the second half of a wrapped secret).
+    lines = cleaned.splitlines()
+    for idx, line in enumerate(lines[:-1]):
+        if REDACTED in line and line.rstrip().endswith(REDACTED):
+            nxt = lines[idx + 1].strip()
+            if (
+                nxt
+                and not _PLAIN_WORD_RE.match(nxt)
+                and not _NEW_ENTRY_LINE_RE.match(nxt)
+                and _SUSPECT_CONTINUATION_RE.match(nxt)
+                and any(ch.isdigit() or ch in "_/+=-" for ch in nxt)
+            ):
+                violations.append("orphaned_wrapped_tail_after_redaction")
+                break
+
+    # 4. Extra secrets & scrub paths on both raw and collapsed forms.
+    for sec in extra_secrets:
+        if isinstance(sec, str) and len(sec) >= 4:
+            if sec in cleaned or sec in collapsed:
+                violations.append("extra_secret_survived")
+                break
+    for p in scrub_paths:
+        if isinstance(p, str) and len(p) >= 2:
+            if p in cleaned or p in collapsed:
+                violations.append("local_path_survived")
+                break
+
+    # 5. Differential leak check against raw_text: no secret extracted from raw_text may survive
+    #    either whole (collapsed) or as a non-trivial continuation line piece.
+    if isinstance(raw_text, str):
+        raw_spans = _collect_secret_spans(raw_text, extra_secrets=extra_secrets, scrub_paths=scrub_paths)
+        for s, e, kind in raw_spans:
+            secret_raw = raw_text[s:e]
+            secret_flat = _collapse_for_verify(secret_raw)
+            if len(secret_flat) >= 6 and secret_flat != REDACTED and secret_flat in collapsed:
+                violations.append(f"raw_secret_survived:{kind}")
+                break
+            if "\n" in secret_raw:
+                for piece in re.split(r"\r?\n", secret_raw):
+                    piece_s = piece.strip()
+                    if (
+                        len(piece_s) >= 6
+                        and piece_s != REDACTED
+                        and not _PLAIN_WORD_RE.match(piece_s)
+                        and piece_s in cleaned
+                    ):
+                        violations.append(f"wrapped_secret_fragment_survived:{kind}")
+                        break
+            if violations:
+                break
+
+    return violations
 
 
 def sanitize_text(
@@ -299,19 +547,24 @@ def keep_transcript(
     extra_secrets: Iterable[str] = (),
     scrub_paths: Iterable[str] = (),
     sanitizer: Callable[[str], tuple[str, int]] | None = None,
+    sync: bool = True,
 ) -> dict[str, Any]:
     """Sanitize raw_text and persist it atomically to dest_path.
 
     Fail-closed: if sanitization raises, if the destination filename itself leaks a secret,
-    if post-sanitization verification still detects any secret, or if writing fails,
-    NO transcript file is kept at dest_path and SanitizationError is raised.
+    if post-sanitization verification (both find_secrets and independent verify_clean) still
+    detects any secret or wrapped tail, or if writing fails, NO transcript file is kept at
+    dest_path and SanitizationError is raised.
     """
+    global SYNC_COUNT
     extra_list = list(extra_secrets)
     scrub_list = list(scrub_paths)
 
     # Ensure destination filename itself doesn't embed a secret (e.g. secret inside an image/file name).
     dest_name = os.path.basename(dest_path)
-    if find_secrets(dest_name, extra_secrets=extra_list, scrub_paths=scrub_list):
+    if find_secrets(dest_name, extra_secrets=extra_list, scrub_paths=scrub_list) or verify_clean(
+        dest_name, extra_secrets=extra_list, scrub_paths=scrub_list
+    ):
         if os.path.exists(dest_path):
             try:
                 os.unlink(dest_path)
@@ -332,21 +585,32 @@ def keep_transcript(
         if not isinstance(cleaned, str):
             raise SanitizationError("sanitizer did not return a string")
 
-        # Post-sanitization fail-closed verification: refuse to keep if ANY secret survives!
+        # Post-sanitization fail-closed verification: run BOTH primary scanner AND independent verifier!
         leftover = find_secrets(cleaned, extra_secrets=extra_list, scrub_paths=scrub_list)
         if leftover:
             raise SanitizationError(
                 f"post-sanitization verification failed: {len(leftover)} secret(s) still present ({leftover[0]['kind']})"
             )
+        indep_issues = verify_clean(
+            cleaned, raw_text=raw_text, extra_secrets=extra_list, scrub_paths=scrub_list
+        )
+        if indep_issues:
+            raise SanitizationError(
+                f"independent post-sanitization verification failed: {', '.join(indep_issues)}"
+            )
 
+        payload = cleaned.encode("utf-8")
         os.makedirs(folder, exist_ok=True)
         fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
-            os.write(fd, cleaned.encode("utf-8"))
+            _write_all(fd, payload)
+            if sync:
+                os.fsync(fd)
+                SYNC_COUNT += 1
         finally:
             os.close(fd)
         os.replace(tmp, dest_path)
-        return {"path": dest_path, "redactions": count, "bytes": len(cleaned.encode("utf-8"))}
+        return {"path": dest_path, "redactions": count, "bytes": len(payload)}
     except Exception as exc:
         # Fail-closed cleanup: remove temp file and ensure no unsanitized dest_path remains.
         for p in (tmp, dest_path):

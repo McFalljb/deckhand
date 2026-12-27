@@ -9,12 +9,14 @@ Reuses tests/parity/isolation.py (never copies it) and adds:
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import os
 import re
 import secrets
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -38,6 +40,230 @@ AGENTS = isolation.AGENTS
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _AGENT_CMD_RE = re.compile(r"(?:^|[;&|(\s/])(" + "|".join(re.escape(a) for a in AGENTS) + r")(?:$|[;&|)\s])")
 _PS_LINE_RE = re.compile(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(.*)$")
+_PS_ENV = {"LC_ALL": "C", "PATH": "/bin:/usr/bin"}
+
+# Linux Landlock syscall numbers (asm-generic across x86_64 and aarch64) and access bits.
+_PR_SET_NO_NEW_PRIVS = 38
+_SYS_LANDLOCK_CREATE_RULESET = 444
+_SYS_LANDLOCK_ADD_RULE = 445
+_SYS_LANDLOCK_RESTRICT_SELF = 446
+_LANDLOCK_CREATE_RULESET_VERSION = 1 << 0
+_LANDLOCK_RULE_PATH_BENEATH = 1
+_LL_EXECUTE = 1 << 0
+_LL_WRITE_FILE = 1 << 1
+_LL_READ_FILE = 1 << 2
+_LL_READ_DIR = 1 << 3
+_LL_FS_V1 = (1 << 13) - 1
+_LL_REFER = 1 << 13
+_LL_TRUNCATE = 1 << 14
+_LL_FILE_MASK = _LL_EXECUTE | _LL_WRITE_FILE | _LL_READ_FILE | _LL_TRUNCATE
+_LL_READ_ONLY = _LL_READ_FILE | _LL_READ_DIR
+
+
+@dataclass
+class _PgidRecord:
+    pgid: int
+    leader_birth: str | None
+    spawn_epoch: int
+    retired: bool = False
+
+
+def _parse_lstart_epoch(birth: str) -> int | None:
+    """Parse `ps -o lstart=` (C locale) into Unix epoch seconds, or None if unparseable."""
+    try:
+        tm = time.strptime(birth.strip(), "%a %b %d %H:%M:%S %Y")
+        return int(time.mktime(tm))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _read_shebang_interpreter(path: str) -> str | None:
+    """If path begins with `#!`, return the interpreter path (first token), else None."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(256)
+    except OSError:
+        return None
+    if not head.startswith(b"#!"):
+        return None
+    first_line = head[2:].splitlines()[0].decode("utf-8", errors="ignore").strip()
+    if not first_line:
+        return None
+    parts = first_line.split()
+    return parts[0] if parts else None
+
+
+def _read_elf_interp(path: str) -> str | None:
+    """If path is a dynamically linked ELF binary, return its PT_INTERP loader path."""
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(64)
+            if len(hdr) < 52 or hdr[:4] != b"\x7fELF":
+                return None
+            ei_class = hdr[4]
+            ei_data = hdr[5]
+            endian = "<" if ei_data == 1 else ">"
+            if ei_class == 2:  # 64-bit ELF
+                e_phoff = struct.unpack_from(f"{endian}Q", hdr, 32)[0]
+                e_phentsize, e_phnum = struct.unpack_from(f"{endian}HH", hdr, 54)
+            elif ei_class == 1:  # 32-bit ELF
+                e_phoff = struct.unpack_from(f"{endian}I", hdr, 28)[0]
+                e_phentsize, e_phnum = struct.unpack_from(f"{endian}HH", hdr, 42)
+            else:
+                return None
+            if e_phnum > 64 or e_phentsize < 32:
+                return None
+            f.seek(e_phoff)
+            phdrs = f.read(e_phentsize * e_phnum)
+            for i in range(e_phnum):
+                off = i * e_phentsize
+                p_type = struct.unpack_from(f"{endian}I", phdrs, off)[0]
+                if p_type == 3:  # PT_INTERP
+                    if ei_class == 2:
+                        p_offset = struct.unpack_from(f"{endian}Q", phdrs, off + 8)[0]
+                        p_filesz = struct.unpack_from(f"{endian}Q", phdrs, off + 32)[0]
+                    else:
+                        p_offset = struct.unpack_from(f"{endian}I", phdrs, off + 4)[0]
+                        p_filesz = struct.unpack_from(f"{endian}I", phdrs, off + 16)[0]
+                    if 0 < p_filesz <= 4096:
+                        f.seek(p_offset)
+                        raw = f.read(p_filesz).split(b"\x00", 1)[0]
+                        return raw.decode("utf-8", errors="ignore") or None
+    except OSError:
+        return None
+    return None
+
+
+def _in_outer_macos_sandbox() -> bool:
+    """True when running on macOS inside an already-active Seatbelt sandbox (nesting is EPERM)."""
+    if not MAC:
+        return False
+    try:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        lib.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        lib.sandbox_check.restype = ctypes.c_int
+        return lib.sandbox_check(os.getpid(), None, 0) == 1
+    except OSError:
+        return False
+
+
+def _landlock_abi() -> int:
+    """Return Linux Landlock ABI version (>=1) or -1 if unavailable."""
+    if MAC or not sys.platform.startswith("linux"):
+        return -1
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        return int(libc.syscall(_SYS_LANDLOCK_CREATE_RULESET, 0, 0, _LANDLOCK_CREATE_RULESET_VERSION))
+    except OSError:
+        return -1
+
+
+def _build_linux_landlock_preexec(world: str, allowed_execs: list[str]) -> Callable[[], None]:
+    """Build a preexec_fn applying Linux Landlock filesystem isolation + positive exec allowlist."""
+    abi = _landlock_abi()
+    if abi < 1:
+        raise Refused("Linux Landlock confinement is unavailable on this kernel; refusing unconfined launch")
+
+    handled_fs = _LL_FS_V1
+    if abi >= 2:
+        handled_fs |= _LL_REFER
+    if abi >= 3:
+        handled_fs |= _LL_TRUNCATE
+
+    world_real = os.path.realpath(world)
+    real_home = os.path.realpath(REAL_HOME)
+    rules: list[tuple[str, int, bool]] = []
+    seen_paths: set[tuple[str, int]] = set()
+
+    def queue_rule(path: str, access: int) -> None:
+        if not path or not os.path.exists(path):
+            return
+        canon = os.path.realpath(path)
+        is_dir = os.path.isdir(canon)
+        eff = access if is_dir else (access & _LL_FILE_MASK & handled_fs)
+        if not eff:
+            return
+        key = (canon, eff)
+        if key not in seen_paths:
+            seen_paths.add(key)
+            rules.append((canon, eff, is_dir))
+
+    # 1. Place world: full read/write/create/remove/truncate, NO execute by default.
+    queue_rule(world_real, handled_fs & ~_LL_EXECUTE)
+
+    # 2. Positive executable allowlist (only exact allowlisted binaries, their #! interpreters, and ELF loaders).
+    for exe in allowed_execs:
+        queue_rule(exe, _LL_EXECUTE | _LL_READ_FILE)
+
+    # 3. Read-only system directories (never REAL_HOME or any ancestor containing REAL_HOME).
+    for sysdir in ("/usr", "/lib", "/lib64", "/lib32", "/etc", "/bin", "/sbin", "/proc", "/sys", "/dev", "/nix", "/opt"):
+        if not os.path.exists(sysdir):
+            continue
+        c = os.path.realpath(sysdir)
+        if c == real_home or real_home.startswith(c + os.sep) or c.startswith(real_home + os.sep):
+            continue
+        queue_rule(c, _LL_READ_ONLY)
+
+    # Allow reading Python's base_prefix if Python is installed under REAL_HOME (mirrors isolation.profile).
+    py_prefix = os.path.realpath(sys.base_prefix)
+    if (py_prefix + os.sep).startswith(real_home + os.sep):
+        queue_rule(py_prefix, _LL_READ_ONLY)
+
+    # 4. Standard writable devices.
+    dev_rw = _LL_READ_FILE | _LL_WRITE_FILE | (_LL_TRUNCATE if abi >= 3 else 0)
+    for dev in ("/dev/null", "/dev/zero", "/dev/tty", "/dev/ptmx"):
+        queue_rule(dev, dev_rw)
+    for devdir in ("/dev/pts", "/dev/fd"):
+        queue_rule(devdir, _LL_READ_ONLY | _LL_WRITE_FILE)
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    attr_bytes = struct.pack("=Q", handled_fs)
+
+    def _apply() -> None:
+        ruleset_fd = libc.syscall(_SYS_LANDLOCK_CREATE_RULESET, ctypes.c_char_p(attr_bytes), len(attr_bytes), 0)
+        if ruleset_fd < 0:
+            err = ctypes.get_errno()
+            raise OSError(err, f"landlock_create_ruleset failed: {os.strerror(err)}")
+        try:
+            for path, access, _is_dir in rules:
+                try:
+                    pfd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+                except OSError:
+                    continue
+                try:
+                    rule_bytes = struct.pack("=Qi", access, pfd)
+                    rc = libc.syscall(
+                        _SYS_LANDLOCK_ADD_RULE,
+                        ruleset_fd,
+                        _LANDLOCK_RULE_PATH_BENEATH,
+                        ctypes.c_char_p(rule_bytes),
+                        0,
+                    )
+                    if rc != 0:
+                        err = ctypes.get_errno()
+                        raise OSError(err, f"landlock_add_rule({path}) failed: {os.strerror(err)}")
+                finally:
+                    os.close(pfd)
+            if libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+                err = ctypes.get_errno()
+                raise OSError(err, f"prctl(PR_SET_NO_NEW_PRIVS) failed: {os.strerror(err)}")
+            if libc.syscall(_SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0) != 0:
+                err = ctypes.get_errno()
+                raise OSError(err, f"landlock_restrict_self failed: {os.strerror(err)}")
+        finally:
+            os.close(ruleset_fd)
+
+    return _apply
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError("short write: os.write returned 0 bytes")
+        written += n
 
 
 class RemainingProcessesError(RuntimeError):
@@ -184,6 +410,7 @@ def _proc_table_with_pgid() -> dict[int, tuple[int, int, str, str]]:
         capture_output=True,
         text=True,
         errors="replace",
+        env=_PS_ENV,
     ).stdout
     found: dict[int, tuple[int, int, str, str]] = {}
     for line in out.splitlines():
@@ -218,6 +445,7 @@ def _find_pids_by_env_marker(secret: str, *, skip: set[int]) -> dict[int, tuple[
         capture_output=True,
         text=True,
         errors="replace",
+        env=_PS_ENV,
     ).stdout
     token_re = re.compile(r"(?:^|\s)" + re.escape(needle) + r"(?:$|\s)")
     for line in out.splitlines():
@@ -245,7 +473,7 @@ class Place:
         killer: Callable[[int, int], None] | None = None,
     ) -> None:
         base_parent = root_dir or ("/private/tmp" if MAC else "/tmp")
-        self.world = tempfile.mkdtemp(prefix="dha-", dir=base_parent)
+        self.world = os.path.realpath(tempfile.mkdtemp(prefix="dha-", dir=base_parent))
         self.home = os.path.join(self.world, "home")
         self.tmp = os.path.join(self.world, "tmp")
         self.data = os.path.join(self.world, "data")
@@ -258,6 +486,8 @@ class Place:
         self.allowlist = allowlist if allowlist is not None else Allowlist()
         self.tracker = isolation.Tracker(self.world, secret=self.secret)
         self.pgids: set[int] = set()
+        self._pgid_records: dict[int, _PgidRecord] = {}
+        self._created_epoch = int(time.time())
         self.seen_births: dict[int, str] = {}
         self.children: list[subprocess.Popen[Any]] = []
         self.keep_world = keep_world
@@ -318,9 +548,68 @@ class Place:
             if not (resolved == real_world or resolved.startswith(real_world + os.sep)):
                 raise Refused(f"unsafe PATH entry {seg!r}: escapes outside place {self.world!r}")
 
+    def _allowed_exec_paths(self) -> list[str]:
+        """Return canonical executable paths permitted by the kernel confinement profile.
+
+        Includes every allowlisted binary plus only the interpreter/loader required by the OS
+        to execute those exact allowlisted binaries (never general system tools or real agents).
+        """
+        allowed: list[str] = []
+        seen: set[str] = set()
+
+        def add_path(p: str) -> None:
+            if not p or not os.path.exists(p):
+                return
+            c = os.path.realpath(p)
+            if os.path.basename(c) in AGENTS:
+                return
+            if c not in seen:
+                seen.add(c)
+                allowed.append(c)
+
+        for canon in self.allowlist.entries():
+            add_path(canon)
+            # If this allowlisted executable is a #! script, permit its declared interpreter.
+            interp = _read_shebang_interpreter(canon)
+            if interp and os.path.isabs(interp):
+                add_path(interp)
+            # On macOS, /bin/sh spawns /bin/bash (or /bin/dash) as its shell variant.
+            if MAC and (canon == "/bin/sh" or interp == "/bin/sh"):
+                for sh_variant in ("/bin/sh", "/bin/bash", "/bin/dash"):
+                    add_path(sh_variant)
+            # On macOS, framework Python stubs posix_spawn Resources/Python.app/Contents/MacOS/Python.
+            if MAC and "Python.framework" in canon:
+                fw_py = os.path.join(os.path.dirname(canon), "..", "Resources", "Python.app", "Contents", "MacOS", "Python")
+                add_path(fw_py)
+
+        # On Linux, Landlock requires EXECUTE on the ELF PT_INTERP dynamic loader for allowed binaries.
+        if not MAC:
+            for p in list(allowed):
+                ld = _read_elf_interp(p)
+                if ld and os.path.isabs(ld):
+                    add_path(ld)
+
+        return allowed
+
     def sandbox_profile(self) -> str:
-        """Return the macOS sandbox-exec profile from tests/parity/isolation.py for this place."""
-        return isolation.profile(self.world)
+        """Return the macOS sandbox-exec profile built on tests/parity/isolation.py + positive exec allowlist."""
+        q = lambda p: '"' + p.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        agents = "|".join(AGENTS)
+        exec_paths = self._allowed_exec_paths()
+        allow_lits = " ".join(f"(literal {q(p)})" for p in exec_paths)
+        allow_clause = f"(allow process-exec* {allow_lits})\n" if allow_lits else ""
+        return (
+            isolation.profile(self.world)
+            + "\n; Positive child-process executable allowlist (enforced for all descendants):\n"
+            + "(deny process-exec*)\n"
+            + f"(deny process-exec* (subpath {q(self.world)}))\n"
+            + '(deny process-exec* (literal "/bin/ps"))\n'
+            + allow_clause
+            + "; Re-assert dangerous-tool and real-agent denials last (last-match wins in SBPL):\n"
+            + '(deny process-exec* (literal "/bin/launchctl") (literal "/usr/bin/osascript") '
+            + '(literal "/usr/bin/open") (literal "/usr/bin/security") (literal "/usr/bin/ssh") '
+            + f'(literal "/usr/bin/sudo") (regex #"/({agents})(\\.[a-z]+)?$"))\n'
+        )
 
     def launch(
         self,
@@ -328,11 +617,12 @@ class Place:
         *,
         extra_env: dict[str, str] | None = None,
         cwd: str | None = None,
+        stdin: Any = subprocess.DEVNULL,
         stdout: Any = subprocess.PIPE,
         stderr: Any = subprocess.PIPE,
         text: bool = True,
     ) -> subprocess.Popen[Any]:
-        """Verify home tree, allowlist (path + SHA-256), and clean env, then launch inside this place."""
+        """Verify home tree, allowlist (path + SHA-256), clean env, and launch under OS confinement."""
         if self._closed:
             raise Refused("cannot launch in a closed Place")
         check_home_tree(self.home, self.world)
@@ -342,24 +632,51 @@ class Place:
         if not _is_within(work_dir, self.world):
             raise Refused(f"unsafe cwd {work_dir!r}: outside place {self.world!r}")
 
+        launch_argv = list(argv)
+        preexec: Callable[[], None] | None = None
+
+        if MAC:
+            if not os.path.isfile("/usr/bin/sandbox-exec") or not os.access("/usr/bin/sandbox-exec", os.X_OK):
+                raise Refused("macOS /usr/bin/sandbox-exec is unavailable; refusing unconfined launch")
+            if _in_outer_macos_sandbox():
+                raise Refused("cannot apply macOS sandbox-exec inside an existing Seatbelt sandbox")
+            profile_path = os.path.join(self.world, f".profile-{len(self.children)}.sb")
+            prof_bytes = self.sandbox_profile().encode("utf-8")
+            pfd = os.open(profile_path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+            try:
+                _write_all(pfd, prof_bytes)
+            finally:
+                os.close(pfd)
+            launch_argv = ["/usr/bin/sandbox-exec", "-f", profile_path, "--", *argv]
+        else:
+            preexec = _build_linux_landlock_preexec(self.world, self._allowed_exec_paths())
+
         pass_fds = (self._sentinel_fd,) if self._sentinel_fd is not None else ()
+        spawn_epoch = int(time.time())
         proc = subprocess.Popen(
-            argv,
+            launch_argv,
             cwd=work_dir,
             env=env,
-            stdin=subprocess.DEVNULL,
+            stdin=stdin,
             stdout=stdout,
             stderr=stderr,
             text=text,
             start_new_session=True,
             pass_fds=pass_fds,
+            preexec_fn=preexec,
         )
         self.children.append(proc)
         self.pgids.add(proc.pid)
         self.tracker.add(proc.pid)
         table = isolation.processes()
-        if proc.pid in table:
-            self.seen_births[proc.pid] = table[proc.pid][1]
+        leader_birth = table[proc.pid][1] if proc.pid in table else None
+        if leader_birth is not None:
+            self.seen_births[proc.pid] = leader_birth
+        self._pgid_records[proc.pid] = _PgidRecord(
+            pgid=proc.pid,
+            leader_birth=leader_birth,
+            spawn_epoch=spawn_epoch,
+        )
         return proc
 
     def discover_descendants(self, *, files: bool = True) -> dict[int, tuple[str, str]]:
@@ -383,16 +700,7 @@ class Place:
                 self.seen_births[pid] = birth
                 live[pid] = (birth, cmd)
 
-        # 2. Any process in our session/process groups.
-        for pid, (_ppid, pgid, birth, cmd) in table.items():
-            if pid in skip or pgid not in self.pgids:
-                continue
-            prev = self.seen_births.get(pid)
-            if prev is None or prev == birth:
-                self.seen_births[pid] = birth
-                live[pid] = (birth, cmd)
-
-        # 3. Detached descendants carrying this place's unique PARITY_RUN=<secret> env marker.
+        # 2. Detached descendants carrying this place's unique PARITY_RUN=<secret> env marker.
         env_hits = _find_pids_by_env_marker(self.secret, skip=skip)
         for pid, (birth, cmd) in env_hits.items():
             prev = self.seen_births.get(pid)
@@ -400,12 +708,65 @@ class Place:
                 self.seen_births[pid] = birth
                 live[pid] = (birth, cmd)
 
-        # 4. Transitive children of any discovered live process.
+        # 3. Verified process-group members: validate PGID leader lifetime + spawn window + ownership.
+        #    Never adopt an unrelated process after PGID reuse or outside this place's spawn window.
+        for pgid in list(self.pgids):
+            rec = self._pgid_records.get(pgid)
+            if rec is None:
+                rec = _PgidRecord(
+                    pgid=pgid,
+                    leader_birth=self.seen_births.get(pgid),
+                    spawn_epoch=self._created_epoch,
+                )
+                self._pgid_records[pgid] = rec
+            if rec.retired:
+                continue
+
+            leader_info = table.get(pgid)
+            if leader_info is not None:
+                if rec.leader_birth is not None and leader_info[2] != rec.leader_birth:
+                    # Leader PID was reused with a new birth time -> PGID is no longer ours!
+                    rec.retired = True
+                    continue
+                leader_verified_alive = rec.leader_birth is not None and leader_info[2] == rec.leader_birth
+            else:
+                leader_verified_alive = False
+
+            group_has_verified_member = False
+            for pid, (ppid, p_pgid, birth, cmd) in table.items():
+                if pid in skip or p_pgid != pgid:
+                    continue
+                prev = self.seen_births.get(pid)
+                if prev is not None:
+                    if prev != birth:
+                        continue  # PID reused with a different birth time
+                    live[pid] = (birth, cmd)
+                    group_has_verified_member = True
+                    continue
+
+                # Unseen process claiming our PGID: verify birth window AND active ownership proof.
+                birth_epoch = _parse_lstart_epoch(birth)
+                if birth_epoch is None or birth_epoch < rec.spawn_epoch - 1:
+                    continue
+                has_ownership = leader_verified_alive or (pid in env_hits) or (ppid in live)
+                if not has_ownership:
+                    continue
+                self.seen_births[pid] = birth
+                live[pid] = (birth, cmd)
+                group_has_verified_member = True
+
+            if not leader_verified_alive and not group_has_verified_member:
+                rec.retired = True
+
+        # 4. Transitive children of any already-verified live process.
         grew = True
         while grew:
             grew = False
             for pid, (ppid, _pgid, birth, cmd) in table.items():
                 if ppid in live and pid not in live and pid not in skip:
+                    prev = self.seen_births.get(pid)
+                    if prev is not None and prev != birth:
+                        continue
                     self.seen_births[pid] = birth
                     live[pid] = (birth, cmd)
                     grew = True
@@ -437,13 +798,17 @@ class Place:
         report = CleanupReport()
         seen_all: dict[int, tuple[str, str]] = {}
 
-        for sig, wait in (
-            (signal.SIGTERM, term_secs),
-            (signal.SIGTERM, 0.3),
-            (signal.SIGKILL, kill_secs),
-            (signal.SIGKILL, 0.4),
+        for idx, (sig, wait) in enumerate(
+            (
+                (signal.SIGTERM, term_secs),
+                (signal.SIGTERM, min(0.3, term_secs)),
+                (signal.SIGKILL, kill_secs),
+                (signal.SIGKILL, min(0.4, kill_secs)),
+            )
         ):
-            live = self.discover_descendants(files=True)
+            # Run lsof file scan on the initial pass; intermediate passes use fast ps/env/pgid lookup
+            # (with a final lsof verification pass below once the loop finishes).
+            live = self.discover_descendants(files=(idx == 0))
             if not live:
                 break
             seen_all.update(live)
@@ -459,7 +824,7 @@ class Place:
                         self._signal_verified(pid, birth, sig)
                 for child in self.children:
                     child.poll()
-                time.sleep(0.05)
+                time.sleep(0.02)
                 live = self.discover_descendants(files=False)
                 seen_all.update(live)
 

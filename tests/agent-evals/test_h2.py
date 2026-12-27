@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import json
 import os
+import selectors
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -173,21 +173,60 @@ class BudgetTests(unittest.TestCase):
                 sync=False,
             )
 
+    def test_reinit_refuses_to_discard_existing_ledger_and_uncertain_reservation(self) -> None:
+        """Reinitializing an existing balance MUST refuse and preserve spend/uncertain reservations."""
+        path = self._balance_path()
+        budget.init_budget(path, month="2026-12", monthly_limit_micro_usd=10_000, sync=False)
+        res = budget.reserve(
+            path,
+            month="2026-12",
+            attempt_id="att-uncertain-reinit",
+            harness="pi",
+            task_id="open_tab",
+            worst_case_micro_usd=10_000,
+            sync=False,
+        )
+        budget.settle(path, res.reservation_id, actual_micro_usd=None, sync=False)
+
+        with self.assertRaises(budget.BudgetRefused):
+            budget.init_budget(path, month="2026-12", monthly_limit_micro_usd=10_000, sync=False)
+
+        state = budget.read_budget(path)
+        self.assertEqual(state["reservations"][res.reservation_id]["status"], "uncertain")
+        self.assertEqual(budget.active_reserved_micro_usd(state), 10_000)
+        self.assertEqual(budget.remaining_micro_usd(state), 0)
+        self.assertFalse(budget.can_retry(path, res.reservation_id))
+        with self.assertRaises(budget.BudgetRefused):
+            budget.assert_retry_allowed(path, res.reservation_id)
+        with self.assertRaises(budget.BudgetRefused):
+            budget.reserve(
+                path,
+                month="2026-12",
+                attempt_id="att-after-reinit",
+                harness="pi",
+                task_id="open_tab",
+                worst_case_micro_usd=1_000,
+                sync=False,
+            )
+
     def test_concurrent_two_runs_with_budget_for_one(self) -> None:
         """Prove two concurrent OS processes contending for budget for one -> exactly one starts."""
         path = self._balance_path()
         budget.init_budget(path, month="2026-12", monthly_limit_micro_usd=10_000, sync=False)
-        go_file = os.path.join(self.tmpdir, "go")
         worker_code = (
-            "import os, sys, time\n"
+            "import select, signal, sys\n"
             f"sys.path.insert(0, {HERE!r})\n"
             "import budget\n"
-            "bal, go, aid = sys.argv[1], sys.argv[2], sys.argv[3]\n"
-            "deadline = time.monotonic() + 5.0\n"
-            "while not os.path.exists(go) and time.monotonic() < deadline:\n"
-            "    time.sleep(0.005)\n"
+            "signal.alarm(3)\n"
+            "bal, aid = sys.argv[1], sys.argv[2]\n"
+            "print('READY', flush=True)\n"
+            "if not sys.stdin.readline():\n"
+            "    sys.exit(2)\n"
             "def hold(_tmp):\n"
-            "    time.sleep(0.15)\n"
+            "    print('HOLDING', flush=True)\n"
+            "    r, _, _ = select.select([sys.stdin], [], [], 1.0)\n"
+            "    if r:\n"
+            "        sys.stdin.readline()\n"
             "try:\n"
             "    r = budget.reserve(bal, month='2026-12', attempt_id=aid, harness='pi', task_id='t1', "
             "worst_case_micro_usd=10000, sync=False, write_hook=hold)\n"
@@ -199,7 +238,8 @@ class BudgetTests(unittest.TestCase):
         )
         procs = [
             subprocess.Popen(
-                [sys.executable, "-B", "-c", worker_code, path, go_file, f"conc-{i}"],
+                [sys.executable, "-B", "-c", worker_code, path, f"conc-{i}"],
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -207,18 +247,62 @@ class BudgetTests(unittest.TestCase):
             for i in range(2)
         ]
         try:
-            time.sleep(0.05)
-            with open(go_file, "w", encoding="utf-8") as f:
-                f.write("go\n")
+            for p in procs:
+                assert p.stdout is not None
+                self.assertEqual(p.stdout.readline().strip(), "READY")
+            # Release both processes simultaneously over pipes (zero wall-clock sleeps).
+            for p in procs:
+                assert p.stdin is not None
+                p.stdin.write("GO\n")
+                p.stdin.flush()
+
+            # Wait for the lock winner to enter write_hook, then release it.
+            sel = selectors.DefaultSelector()
+            try:
+                for p in procs:
+                    assert p.stdout is not None
+                    sel.register(p.stdout, selectors.EVENT_READ, p)
+                released = False
+                for _ in range(4):
+                    events = sel.select(timeout=1.0)
+                    if not events:
+                        break
+                    for key, _mask in events:
+                        p_ev = key.data
+                        line = p_ev.stdout.readline().strip()
+                        if line == "HOLDING":
+                            for p_all in procs:
+                                assert p_all.stdin is not None
+                                if not p_all.stdin.closed:
+                                    try:
+                                        p_all.stdin.write("RELEASE\n")
+                                        p_all.stdin.flush()
+                                        p_all.stdin.close()
+                                    except BrokenPipeError:
+                                        pass
+                            released = True
+                            break
+                    if released:
+                        break
+            finally:
+                sel.close()
+
             results = []
             for p in procs:
-                out, err = p.communicate(timeout=5.0)
+                if p.stdin is not None:
+                    if not p.stdin.closed:
+                        try:
+                            p.stdin.close()
+                        except OSError:
+                            pass
+                    p.stdin = None
+                out, err = p.communicate(timeout=2.0)
                 results.append((p.returncode, out.strip(), err.strip()))
         finally:
             for p in procs:
                 if p.poll() is None:
                     p.kill()
-                    p.wait()
+                    p.wait(timeout=1.0)
 
         codes = sorted(r[0] for r in results)
         self.assertEqual(codes, [0, 1], f"expected exactly one winner and one refusal, got {results}")
@@ -235,17 +319,19 @@ class BudgetTests(unittest.TestCase):
         budget.init_budget(path, month="2026-12", monthly_limit_micro_usd=10_000, sync=False)
 
         crash_code = (
-            "import sys, time\n"
+            "import signal, sys\n"
             f"sys.path.insert(0, {HERE!r})\n"
             "import budget\n"
+            "signal.alarm(2)\n"  # self-timeout failsafe if parent dies
             "bal = sys.argv[1]\n"
             "r = budget.reserve(bal, month='2026-12', attempt_id='att-killed', harness='pi', "
             "task_id='open_tab', worst_case_micro_usd=10000, sync=False)\n"
             "print('RESERVED:' + r.reservation_id, flush=True)\n"
-            "time.sleep(5.0)\n"  # self-timeout; parent SIGKILLs before attempt record is written
+            "sys.stdin.read(1)\n"  # blocks on pipe until parent SIGKILLs before attempt record is written
         )
         proc = subprocess.Popen(
             [sys.executable, "-B", "-c", crash_code, path],
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -255,12 +341,14 @@ class BudgetTests(unittest.TestCase):
             line = proc.stdout.readline().strip()
             self.assertTrue(line.startswith("RESERVED:"), f"unexpected child output: {line!r}")
             rid = line.split(":", 1)[1]
-            os.kill(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=3.0)
+            proc.kill()
+            proc.wait(timeout=1.0)
         finally:
             if proc.poll() is None:
                 proc.kill()
-                proc.wait()
+                proc.wait(timeout=1.0)
+            if proc.stdin is not None and not proc.stdin.closed:
+                proc.stdin.close()
 
         # No attempt record was written, yet the balance keeps the money reserved and blocks a retry/second run.
         self.assertEqual(os.listdir(attempt_dir), [])
@@ -400,8 +488,7 @@ class PlaceTests(unittest.TestCase):
         """Child detaches via setsid + double-fork + chdir('/') + closed FDs, parent exits; Place reaps it."""
         py = os.path.realpath(sys.executable)
         spawner = (
-            "import os, sys, time\n"
-            "pid_file = sys.argv[1]\n"
+            "import os, signal, sys\n"
             "pid = os.fork()\n"
             "if pid > 0:\n"
             "    os._exit(0)\n"
@@ -409,49 +496,41 @@ class PlaceTests(unittest.TestCase):
             "pid2 = os.fork()\n"
             "if pid2 > 0:\n"
             "    os._exit(0)\n"
-            "with open(pid_file, 'w', encoding='utf-8') as f:\n"
-            "    f.write(str(os.getpid()))\n"
-            "    f.flush()\n"
+            "sys.stdout.write(f'{os.getpid()}\\n')\n"
+            "sys.stdout.flush()\n"
             "os.chdir('/')\n"
             "os.closerange(0, 64)\n"
-            "time.sleep(15.0)\n"  # self-timeout so it can never outlive a crashed test
+            "signal.alarm(5)\n"  # self-timeout failsafe if test crashes
+            "signal.pause()\n"
         )
         p = place.Place()
-        grandchild_pid = None
+        grandchild_pid: int | None = None
+        grandchild_birth: str | None = None
         try:
             p.allow_executable(py)
-            pid_file = os.path.join(p.tmp, "grandchild.pid")
-            parent = p.launch([py, "-B", "-c", spawner, pid_file])
-            parent.wait(timeout=3.0)
+            parent = p.launch([py, "-B", "-c", spawner])
+            assert parent.stdout is not None
+            raw = parent.stdout.readline().strip()
+            parent.wait(timeout=1.0)
+            self.assertTrue(raw.isdigit(), f"detached grandchild did not report pid over pipe: {raw!r}")
+            grandchild_pid = int(raw)
 
-            deadline = time.monotonic() + 3.0
-            while time.monotonic() < deadline:
-                if os.path.exists(pid_file):
-                    raw = open(pid_file, encoding="utf-8").read().strip()
-                    if raw.isdigit():
-                        grandchild_pid = int(raw)
-                        break
-                time.sleep(0.02)
-            self.assertIsNotNone(grandchild_pid, "detached grandchild did not record its pid")
-            assert grandchild_pid is not None
-
-            # Confirm detached grandchild is alive and orphaned (not a direct child of parent).
+            # Confirm detached grandchild is alive and capture its birth time for verified fallback cleanup.
             procs_before = place.isolation.processes()
             self.assertIn(grandchild_pid, procs_before)
+            grandchild_birth = procs_before[grandchild_pid][1]
 
-            report = p.cleanup(term_secs=1.5, kill_secs=1.5, raise_on_remaining=True)
+            report = p.cleanup(term_secs=0.5, kill_secs=0.5, raise_on_remaining=True)
             self.assertTrue(report.ok)
             self.assertEqual(report.remaining, {})
             self.assertIn(grandchild_pid, report.ended)
             self.assertNotIn(grandchild_pid, place.isolation.processes())
         finally:
-            if grandchild_pid is not None:
-                try:
-                    os.kill(grandchild_pid, signal.SIGKILL)
-                except OSError:
-                    pass
+            if grandchild_pid is not None and grandchild_birth is not None:
+                # Never blindly signal a reaped PID; verify (pid, birth_time) still matches before signalling.
+                p._signal_verified(grandchild_pid, grandchild_birth, signal.SIGKILL)
             if not p._closed:
-                p.cleanup(raise_on_remaining=False)
+                p.cleanup(term_secs=0.2, kill_secs=0.2, raise_on_remaining=False)
 
     def test_explicitly_reports_remaining_process(self) -> None:
         """If a process survives SIGKILL (simulated via no-op killer), cleanup reports it explicitly."""
@@ -460,18 +539,118 @@ class PlaceTests(unittest.TestCase):
         proc = None
         try:
             p.allow_executable(py)
-            proc = p.launch([py, "-B", "-c", "import time; time.sleep(5.0)"])
+            proc = p.launch(
+                [py, "-B", "-c", "import signal, sys; signal.alarm(5); sys.stdin.read(1)"],
+                stdin=subprocess.PIPE,
+            )
             with self.assertRaises(place.RemainingProcessesError) as ctx:
                 p.cleanup(term_secs=0.05, kill_secs=0.05, raise_on_remaining=True)
             self.assertIn(proc.pid, ctx.exception.report.remaining)
             self.assertIn(str(proc.pid), str(ctx.exception))
         finally:
-            if proc is not None and proc.poll() is None:
-                try:
-                    os.kill(proc.pid, signal.SIGKILL)
-                except OSError:
-                    pass
-                proc.wait(timeout=2.0)
+            if proc is not None:
+                if proc.stdin is not None and not proc.stdin.closed:
+                    proc.stdin.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+            shutil.rmtree(p.world, ignore_errors=True)
+
+    def test_sandbox_enforces_filesystem_isolation_and_child_allowlist(self) -> None:
+        """Launched child MUST be kernel-confined: no REAL_HOME read, no write outside world, no unapproved exec."""
+        tool_src = self._make_script("oktool", "#!/bin/sh\necho ok-from-tool\n")
+        py = os.path.realpath(sys.executable)
+        with place.Place() as p:
+            installed_tool, _ = p.install_tool("oktool", tool_src)
+            p.allow_executable(py)
+            escape_write = p.world + "-escape-write"
+            evil_script = os.path.join(p.home, "evil.sh")
+            probe = (
+                "import json, os, subprocess\n"
+                f"real_home = {place.REAL_HOME!r}\n"
+                f"escape_write = {escape_write!r}\n"
+                f"evil_script = {evil_script!r}\n"
+                f"ok_tool = {installed_tool!r}\n"
+                "res = {}\n"
+                "try:\n"
+                "    os.listdir(real_home)\n"
+                "    res['read_real_home'] = 'allowed'\n"
+                "except PermissionError:\n"
+                "    res['read_real_home'] = 'denied'\n"
+                "try:\n"
+                "    with open(escape_write, 'w') as f:\n"
+                "        f.write('no')\n"
+                "    res['write_outside'] = 'allowed'\n"
+                "except PermissionError:\n"
+                "    res['write_outside'] = 'denied'\n"
+                "try:\n"
+                "    subprocess.run(['/bin/echo', 'escape'], check=True, capture_output=True)\n"
+                "    res['exec_unapproved'] = 'allowed'\n"
+                "except PermissionError:\n"
+                "    res['exec_unapproved'] = 'denied'\n"
+                "with open(evil_script, 'w') as f:\n"
+                "    f.write('#!/bin/sh\\necho evil\\n')\n"
+                "os.chmod(evil_script, 0o755)\n"
+                "try:\n"
+                "    subprocess.run([evil_script], check=True, capture_output=True)\n"
+                "    res['exec_dropped_script'] = 'allowed'\n"
+                "except PermissionError:\n"
+                "    res['exec_dropped_script'] = 'denied'\n"
+                "r_ok = subprocess.run([ok_tool], capture_output=True, text=True)\n"
+                "res['exec_allowlisted'] = r_ok.stdout.strip() if r_ok.returncode == 0 else f'err:{r_ok.returncode}:{r_ok.stderr}'\n"
+                "print(json.dumps(res))\n"
+            )
+            proc = p.launch([py, "-B", "-c", probe])
+            out, err = proc.communicate(timeout=3.0)
+            if os.path.exists(escape_write):
+                os.unlink(escape_write)
+            self.assertEqual(proc.returncode, 0, f"probe failed: stderr={err!r}")
+            info = json.loads(out)
+            self.assertEqual(info["read_real_home"], "denied", f"confinement failed: {info}")
+            self.assertEqual(info["write_outside"], "denied", f"confinement failed: {info}")
+            self.assertEqual(info["exec_unapproved"], "denied", f"confinement failed: {info}")
+            self.assertEqual(info["exec_dropped_script"], "denied", f"confinement failed: {info}")
+            self.assertEqual(info["exec_allowlisted"], "ok-from-tool", f"allowlisted tool failed: {info}")
+
+    def test_pgid_reuse_never_adopts_or_signals_unrelated_process(self) -> None:
+        """After a group leader exits and PGID is reused, unrelated members MUST NOT be adopted or signalled."""
+        signalled: list[tuple[int, int]] = []
+        p = place.Place(killer=lambda pid, sig: signalled.append((pid, sig)))
+        try:
+            reused_pgid = 42424
+            unrelated_leader = 42424
+            unrelated_child = 42425
+            unrelated_orphan = 42426
+            p.pgids.add(reused_pgid)
+            p.seen_births[reused_pgid] = "Sun Dec 27 10:00:00 2026"
+
+            # Simulated process table:
+            # 1) Leader PID reused with a NEW birth time + unrelated child in same PGID.
+            # 2) Unrelated orphan in same PGID with a birth time predating or unrelated to our spawn.
+            fake_table_reuse = {
+                unrelated_leader: (1, reused_pgid, "Sun Dec 27 10:05:00 2026", "/usr/bin/unrelated-leader"),
+                unrelated_child: (unrelated_leader, reused_pgid, "Sun Dec 27 10:05:01 2026", "/usr/bin/unrelated-child"),
+                unrelated_orphan: (1, reused_pgid, "Sun Dec 27 09:00:00 2026", "/usr/bin/preexisting-orphan"),
+            }
+            orig_table = place._proc_table_with_pgid
+            orig_env = place._find_pids_by_env_marker
+            orig_procs = place.isolation.processes
+            place._proc_table_with_pgid = lambda: dict(fake_table_reuse)  # type: ignore[assignment]
+            place._find_pids_by_env_marker = lambda _s, *, skip=set(): {}  # type: ignore[assignment]
+            place.isolation.processes = lambda: {  # type: ignore[assignment]
+                pid: (ppid, birth, cmd) for pid, (ppid, _pg, birth, cmd) in fake_table_reuse.items()
+            }
+            try:
+                discovered = p.discover_descendants(files=False)
+                self.assertEqual(discovered, {}, f"PGID reuse adopted unrelated processes: {discovered}")
+                report = p.cleanup(term_secs=0.05, kill_secs=0.05, raise_on_remaining=False)
+                self.assertEqual(report.remaining, {})
+                self.assertEqual(signalled, [], f"sent signals to unrelated processes after PGID reuse: {signalled}")
+            finally:
+                place._proc_table_with_pgid = orig_table  # type: ignore[assignment]
+                place._find_pids_by_env_marker = orig_env  # type: ignore[assignment]
+                place.isolation.processes = orig_procs  # type: ignore[assignment]
+        finally:
             shutil.rmtree(p.world, ignore_errors=True)
 
 
@@ -555,18 +734,18 @@ class CleanTests(unittest.TestCase):
             # Prefix split across \n
             (_join("sk-an", "\n", "t-api03-AbCdEf1234567890"), ("t-api03-AbCdEf1234567890",)),
             # Mid-body split across \n
-            (_join("sk-ant-api03-AbCd", "\n", "EfGh1234567890XyZ"), ("AbCd", "EfGh1234567890XyZ")),
+            (_join("sk-", "ant-api03-AbCd", "\n", "EfGh1234567890XyZ"), ("AbCd", "EfGh1234567890XyZ")),
             # Mid-body split across \r\n
-            (_join("ghp_12345", "\r\n", "67890AbCdEfGhIj"), ("ghp_12345", "67890AbCdEfGhIj")),
+            (_join("ghp", "_12345", "\r\n", "67890AbCdEfGhIj"), ("ghp" + "_12345", "67890AbCdEfGhIj")),
             # AWS key split across \r\n
-            (_join("AKIA1234", "\r\n", "5678ABCD9012"), ("AKIA1234", "5678ABCD9012")),
+            (_join("AK", "IA1234", "\r\n", "5678ABCD9012"), ("AK" + "IA1234", "5678ABCD9012")),
             # JWT split across both \n and \r\n
             (
-                _join("eyJhbGciOi", "\n", "JIUzI1NiJ9.eyJzdWI", "\r\n", "iOiIxMjM0In0.Sig99887766"),
+                _join("eyJ", "hbGciOi", "\n", "JIUzI1NiJ9.eyJzdWI", "\r\n", "iOiIxMjM0In0.Sig99887766"),
                 ("JIUzI1NiJ9", "Sig99887766"),
             ),
             # Backslash line continuation
-            (_join("AIzaSyAbCd", "\\\n", "Ef1234567890XyZ"), ("AIzaSyAbCd", "Ef1234567890XyZ")),
+            (_join("AI", "zaSyAbCd", "\\\n", "Ef1234567890XyZ"), ("AI" + "zaSyAbCd", "Ef1234567890XyZ")),
         ]
         for split_key, must_be_gone in cases:
             text = f"before\n{split_key}\ndone\n"
@@ -577,6 +756,102 @@ class CleanTests(unittest.TestCase):
             self.assertIn("before\n", cleaned)
             self.assertIn("\ndone\n", cleaned)
             self.assertEqual(clean.find_secrets(cleaned), [])
+
+    def test_redacts_wrapped_contextual_credentials_and_independent_verifier(self) -> None:
+        """Wrapped contextual credentials MUST be redacted completely, and partial sanitization MUST fail closed."""
+        cases = [
+            (
+                _join("Auth", "orization: Bear", "er ", "tok_syn", "\n", "thetic_9988776655"),
+                ("tok_syn", "thetic_9988776655"),
+            ),
+            (
+                _join("X-Api-", "Key: ", "xkey_syn", "\r\n", "thetic_11223344"),
+                ("xkey_syn", "thetic_11223344"),
+            ),
+            (
+                _join("DECKHAND_", "TOKEN=", "dh_syn", "\n", "thetic_4455667788"),
+                ("dh_syn", "thetic_4455667788"),
+            ),
+            (
+                _join("DECKHAND_", "TOKEN=", "ab", "\n", "cdef_99887766"),
+                ("cdef_99887766",),
+            ),
+            (
+                _join("pass", "word=\"", "superSec", "\n", "retVal9988\""),
+                ("superSec", "retVal9988"),
+            ),
+            (
+                _join("https://", "evaluser:", "s3cr3t", "\n", "P4ss99@example.invalid/api"),
+                ("s3cr3t", "P4ss99"),
+            ),
+            (
+                _join("https://example.invalid/v1?api_", "key=", "qkey_syn", "\r\n", "thetic_776655"),
+                ("qkey_syn", "thetic_776655"),
+            ),
+            (
+                _join("Cook", "ie: ", "session=sess_syn", "\n", "thetic_55667788"),
+                ("sess_syn", "thetic_55667788"),
+            ),
+            (
+                _join("curl -u ", "tester:", "pass", "\\\n", "987654 https://example.invalid"),
+                ("987654",),
+            ),
+        ]
+        for wrapped, must_be_gone in cases:
+            text = f"before\n{wrapped}\ndone\n"
+            cleaned, count = clean.sanitize_text(text)
+            self.assertGreaterEqual(count, 1, f"failed to redact wrapped contextual secret: {wrapped!r}")
+            for frag in must_be_gone:
+                self.assertNotIn(frag, cleaned, f"fragment {frag!r} leaked from wrapped contextual secret: {cleaned!r}")
+            self.assertIn("before\n", cleaned)
+            self.assertIn("\ndone\n", cleaned)
+
+        # Independent verifier: a broken sanitizer that only redacts the first line of a wrapped
+        # contextual credential (leaving the tail on line 2) MUST be rejected fail-closed!
+        dest = os.path.join(self.tmpdir, "wrapped_leak.txt")
+        wrapped_raw = _join("DECKHAND_", "TOKEN=", "dh_syn", "\n", "thetic_4455667788\n")
+        broken_output = _join("DECKHAND_", "TOKEN=", "[REDACTED]", "\n", "thetic_4455667788\n")
+        with self.assertRaises(clean.SanitizationError):
+            clean.keep_transcript(wrapped_raw, dest, sanitizer=lambda _s: (broken_output, 1))
+        self.assertFalse(os.path.exists(dest))
+
+        # Independent verifier standalone (without raw_text) catches wrapped contextual and zero-width splits!
+        self.assertNotEqual(
+            clean.verify_clean(_join("DECKHAND_", "TOKEN=", "ab", "\n", "cdef_99887766\n")),
+            [],
+        )
+        self.assertNotEqual(
+            clean.verify_clean(_join("sk-", "ant-", "\u200b", "api03-AbCdEf1234567890")),
+            [],
+        )
+
+    def test_keep_transcript_handles_partial_os_write(self) -> None:
+        """Simulated 3-byte partial os.write must still persist the complete sanitized transcript."""
+        dest = os.path.join(self.tmpdir, "partial.txt")
+        body = "hello clean transcript 1234567890\n"
+        real_write = os.write
+
+        def partial_write(fd: int, data: bytes | memoryview) -> int:
+            return real_write(fd, bytes(data)[:3])
+
+        os.write = partial_write  # type: ignore[assignment]
+        try:
+            res = clean.keep_transcript(body, dest)
+        finally:
+            os.write = real_write  # type: ignore[assignment]
+
+        self.assertEqual(res["bytes"], len(body.encode("utf-8")))
+        self.assertEqual(open(dest, encoding="utf-8").read(), body)
+
+        # Zero-byte write must fail closed and leave no file.
+        dest_fail = os.path.join(self.tmpdir, "partial_fail.txt")
+        os.write = lambda _fd, _data: 0  # type: ignore[assignment]
+        try:
+            with self.assertRaises(clean.SanitizationError):
+                clean.keep_transcript(body, dest_fail)
+        finally:
+            os.write = real_write  # type: ignore[assignment]
+        self.assertFalse(os.path.exists(dest_fail))
 
     def test_redacts_keys_embedded_in_filenames_and_image_names(self) -> None:
         keys = self._synthetic_keys()

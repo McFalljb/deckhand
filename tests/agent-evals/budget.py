@@ -266,6 +266,10 @@ def init_budget(
         "reservations": {},
     }
     with _exclusive_lock(balance_path):
+        if os.path.lexists(balance_path):
+            raise BudgetRefused(
+                f"monthly balance already exists at {balance_path}: refusing destructive reinit"
+            )
         _write_state_atomic(balance_path, state, sync=sync)
     return state
 

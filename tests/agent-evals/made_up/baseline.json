@@ -24,19 +24,24 @@
   },
   "harnesses": {
     "pi": {
-      "version": "1.0.0-madeup"
+      "version": "1.0.0-madeup",
+      "model": "madeup-pi-model"
     },
     "claude": {
-      "version": "2.0.0-madeup"
+      "version": "2.0.0-madeup",
+      "model": "madeup-claude-model"
     },
     "codex": {
-      "version": "3.0.0-madeup"
+      "version": "3.0.0-madeup",
+      "model": "madeup-codex-model"
     },
     "agy": {
-      "version": "4.0.0-madeup"
+      "version": "4.0.0-madeup",
+      "model": "madeup-agy-model"
     },
     "copilot": {
-      "version": "5.0.0-madeup"
+      "version": "5.0.0-madeup",
+      "model": "madeup-copilot-model"
     }
   }
 }

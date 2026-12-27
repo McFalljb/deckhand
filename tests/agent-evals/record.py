@@ -5,17 +5,25 @@ An unclosed or corrupt record counts as failed and never disappears.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
+import fcntl
 import hashlib
 import json
 import os
 import re
-from typing import Any, Callable, Iterable
+import uuid
+from typing import Any, Callable, Iterable, Iterator
 
 SCHEMA_VERSION = 1
 TERMINAL_OUTCOMES = frozenset({"passed", "failed", "timeout", "error", "refused", "aborted"})
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+# Must start with alphanumeric so dot-prefixed hidden IDs cannot disappear on directory load.
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_RUN_SCOPE_KEYS = ("run_id", "session_id", "attempt_id", "connection_id", "mcp_run_id", "run")
+
+# Number of fsync calls performed by this module (1 per durable record write).
+SYNC_COUNT = 0
 
 
 class RecordError(Exception):
@@ -88,14 +96,44 @@ def _validate_task(task: dict[str, Any]) -> dict[str, Any]:
     return dict(task)
 
 
-def _atomic_replace_json(path: str, data: dict[str, Any]) -> None:
+def _write_all(fd: int, data: bytes) -> None:
+    """Write every byte to fd, looping across partial writes and failing on 0-byte writes."""
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError("short write: os.write returned 0 bytes")
+        written += n
+
+
+@contextlib.contextmanager
+def _record_lock(path: str) -> Iterator[None]:
+    """Serialize read-modify-replace operations on an attempt record via a sibling .lock inode."""
+    lock_path = path + ".lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _atomic_replace_json(path: str, data: dict[str, Any], *, sync: bool = True) -> None:
+    global SYNC_COUNT
     folder = os.path.dirname(os.path.abspath(path))
-    tmp = os.path.join(folder, f".{os.path.basename(path)}.tmp.{os.getpid()}")
+    tmp = os.path.join(folder, f".{os.path.basename(path)}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
     payload = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
     fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
         try:
-            os.write(fd, payload)
+            _write_all(fd, payload)
+            if sync:
+                os.fsync(fd)
+                SYNC_COUNT += 1
         finally:
             os.close(fd)
         os.replace(tmp, path)
@@ -105,6 +143,28 @@ def _atomic_replace_json(path: str, data: dict[str, Any]) -> None:
         except OSError:
             pass
         raise
+
+
+def _atomic_create_exclusive_json(path: str, payload: bytes, *, sync: bool = True) -> None:
+    """Write full payload to a temp file, fsync, and publish exclusively via os.link (never leaves partial target)."""
+    global SYNC_COUNT
+    folder = os.path.dirname(os.path.abspath(path))
+    tmp = os.path.join(folder, f".{os.path.basename(path)}.new.{os.getpid()}.{uuid.uuid4().hex[:8]}")
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        try:
+            _write_all(fd, payload)
+            if sync:
+                os.fsync(fd)
+                SYNC_COUNT += 1
+        finally:
+            os.close(fd)
+        os.link(tmp, path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def open_attempt(
@@ -120,6 +180,7 @@ def open_attempt(
     registered: dict[str, Any],
     offered: dict[str, Any],
     budget_reservation: dict[str, Any],
+    sync: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     """Create and persist a new open attempt record BEFORE dispatch.
 
@@ -185,13 +246,9 @@ def open_attempt(
     sealed = seal_record(rec)
     payload = (json.dumps(sealed, indent=2, sort_keys=True) + "\n").encode("utf-8")
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        _atomic_create_exclusive_json(path, payload, sync=sync)
     except FileExistsError as exc:
         raise RecordError(f"attempt record already exists: {attempt_id}") from exc
-    try:
-        os.write(fd, payload)
-    finally:
-        os.close(fd)
     return path, sealed
 
 
@@ -209,49 +266,51 @@ def close_attempt(
     actual_micro_usd: int | None,
     settled: bool,
     transcript_path: str | None = None,
+    sync: bool = True,
 ) -> dict[str, Any]:
-    """Close an open attempt record ONCE. Refuses any second close."""
-    with open(path, encoding="utf-8") as f:
-        existing = json.load(f)
-    if existing.get("status") != "open":
-        raise AlreadyClosedError(
-            f"attempt {existing.get('attempt_id')!r} is already {existing.get('status')!r} and cannot be closed again"
-        )
-    if not verify_record_seal(existing):
-        raise RecordError(f"attempt {existing.get('attempt_id')!r} seal failed before close")
-    if outcome not in TERMINAL_OUTCOMES:
-        raise RecordError(f"invalid terminal outcome: {outcome!r}")
-    start_dt = parse_utc_timestamp(existing["started_at"])
-    end_dt = parse_utc_timestamp(ended_at)
-    if end_dt < start_dt:
-        raise RecordError(f"ended_at {ended_at!r} is before started_at {existing['started_at']!r}")
-    if actual_micro_usd is not None and (
-        not isinstance(actual_micro_usd, int) or isinstance(actual_micro_usd, bool) or actual_micro_usd < 0
-    ):
-        raise RecordError("actual_micro_usd must be None or a non-negative int")
-    if turns is not None and (not isinstance(turns, int) or isinstance(turns, bool) or turns < 0):
-        raise RecordError("turns must be None or a non-negative int")
-    if elapsed_ms is not None and (not isinstance(elapsed_ms, int) or isinstance(elapsed_ms, bool) or elapsed_ms < 0):
-        raise RecordError("elapsed_ms must be None or a non-negative int")
+    """Close an open attempt record ONCE under lock. Refuses any second or concurrent close."""
+    with _record_lock(path):
+        with open(path, encoding="utf-8") as f:
+            existing = json.load(f)
+        if existing.get("status") != "open":
+            raise AlreadyClosedError(
+                f"attempt {existing.get('attempt_id')!r} is already {existing.get('status')!r} and cannot be closed again"
+            )
+        if not verify_record_seal(existing):
+            raise RecordError(f"attempt {existing.get('attempt_id')!r} seal failed before close")
+        if outcome not in TERMINAL_OUTCOMES:
+            raise RecordError(f"invalid terminal outcome: {outcome!r}")
+        start_dt = parse_utc_timestamp(existing["started_at"])
+        end_dt = parse_utc_timestamp(ended_at)
+        if end_dt < start_dt:
+            raise RecordError(f"ended_at {ended_at!r} is before started_at {existing['started_at']!r}")
+        if actual_micro_usd is not None and (
+            not isinstance(actual_micro_usd, int) or isinstance(actual_micro_usd, bool) or actual_micro_usd < 0
+        ):
+            raise RecordError("actual_micro_usd must be None or a non-negative int")
+        if turns is not None and (not isinstance(turns, int) or isinstance(turns, bool) or turns < 0):
+            raise RecordError("turns must be None or a non-negative int")
+        if elapsed_ms is not None and (not isinstance(elapsed_ms, int) or isinstance(elapsed_ms, bool) or elapsed_ms < 0):
+            raise RecordError("elapsed_ms must be None or a non-negative int")
 
-    updated = dict(existing)
-    updated["status"] = "closed"
-    updated["ended_at"] = end_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-    updated["outcome"] = outcome
-    updated["witness"] = dict(witness) if isinstance(witness, dict) else None
-    updated["tool_calls"] = list(tool_calls) if tool_calls is not None else None
-    updated["errors"] = dict(errors) if isinstance(errors, dict) else None
-    updated["tokens"] = dict(tokens) if isinstance(tokens, dict) else None
-    updated["turns"] = turns
-    updated["elapsed_ms"] = elapsed_ms
-    budget = dict(existing["budget"])
-    budget["actual_micro_usd"] = actual_micro_usd
-    budget["settled"] = bool(settled)
-    updated["budget"] = budget
-    updated["transcript_path"] = transcript_path
-    sealed = seal_record(updated)
-    _atomic_replace_json(path, sealed)
-    return sealed
+        updated = dict(existing)
+        updated["status"] = "closed"
+        updated["ended_at"] = end_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        updated["outcome"] = outcome
+        updated["witness"] = dict(witness) if isinstance(witness, dict) else None
+        updated["tool_calls"] = list(tool_calls) if tool_calls is not None else None
+        updated["errors"] = dict(errors) if isinstance(errors, dict) else None
+        updated["tokens"] = dict(tokens) if isinstance(tokens, dict) else None
+        updated["turns"] = turns
+        updated["elapsed_ms"] = elapsed_ms
+        budget = dict(existing["budget"])
+        budget["actual_micro_usd"] = actual_micro_usd
+        budget["settled"] = bool(settled)
+        updated["budget"] = budget
+        updated["transcript_path"] = transcript_path
+        sealed = seal_record(updated)
+        _atomic_replace_json(path, sealed, sync=sync)
+        return sealed
 
 
 def is_unclosed(rec: dict[str, Any]) -> bool:
@@ -351,37 +410,73 @@ def _classify_error_kind(text: str, explicit_kind: str | None = None, rpc_code: 
     return None
 
 
+def _event_run_scope(ev: dict[str, Any], inner: dict[str, Any] | None = None, default_run_id: str = "") -> str:
+    """Extract run/session/connection identity from an event so correlation never collides across runs."""
+    for src in (ev, inner):
+        if not isinstance(src, dict):
+            continue
+        for key in _RUN_SCOPE_KEYS:
+            val = src.get(key)
+            if isinstance(val, (str, int)) and not isinstance(val, bool) and str(val):
+                return str(val)
+    return default_run_id
+
+
 def correlate_tool_calls(
     events: Iterable[dict[str, Any]],
     *,
     expected_refusal_ids: Iterable[str] = (),
     expected_refusal_matcher: Callable[[dict[str, Any], dict[str, Any] | None], bool] | None = None,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
-    """Correlate tool calls and results strictly by call id (never adjacency).
+    """Correlate tool calls and results strictly by (run_scope, call_id) (never adjacency).
 
     Matches Pi, Claude (including split assistant messages), Codex, MCP tool/RPC errors,
     and normalized eval events. Ignores spoofed tool_use entries inside user messages.
     Expected refusals are NOT counted as unexpected errors; all retries are retained.
     """
+    default_scope = str(run_id) if run_id else ""
     expected_ids = set(expected_refusal_ids)
-    calls_order: list[str] = []
-    calls_by_id: dict[str, dict[str, Any]] = {}
-    results_by_id: dict[str, dict[str, Any]] = {}
+    calls_order: list[tuple[str, str, int]] = []
+    calls_by_key: dict[tuple[str, str, int], dict[str, Any]] = {}
+    results_by_key: dict[tuple[str, str, int], dict[str, Any]] = {}
+    active_key_by_scope_id: dict[tuple[str, str], tuple[str, str, int]] = {}
     mcp_orphan_errors: list[dict[str, Any]] = []
 
-    def add_call(call_id: str, name: str, arguments: Any, source: str, message_id: str | None = None) -> None:
-        if not call_id or call_id in calls_by_id:
-            return
-        calls_order.append(call_id)
-        calls_by_id[call_id] = {
+    def add_call(
+        scope: str,
+        call_id: str,
+        name: str,
+        arguments: Any,
+        source: str,
+        message_id: str | None = None,
+    ) -> tuple[str, str, int] | None:
+        if not call_id:
+            return None
+        pair = (scope, call_id)
+        existing_key = active_key_by_scope_id.get(pair)
+        if existing_key is not None:
+            if existing_key not in results_by_key:
+                # Same in-flight call (e.g. split streamed tool_use block): keep idempotent.
+                return existing_key
+            # Previous exchange with this (scope, call_id) already completed: allocate a new sequence.
+            key = (scope, call_id, existing_key[2] + 1)
+        else:
+            key = (scope, call_id, 0)
+        active_key_by_scope_id[pair] = key
+        calls_order.append(key)
+        calls_by_key[key] = {
             "id": call_id,
+            "run_id": scope or None,
             "name": name,
             "arguments": arguments,
             "source": source,
             "message_id": message_id,
         }
+        return key
 
     def add_result(
+        scope: str,
         call_id: str,
         *,
         is_error: bool,
@@ -389,10 +484,14 @@ def correlate_tool_calls(
         expected_refusal: bool = False,
         error_kind: str | None = None,
         rpc_code: int | None = None,
+        key: tuple[str, str, int] | None = None,
     ) -> None:
-        if not call_id or call_id in results_by_id:
+        if not call_id:
             return
-        results_by_id[call_id] = {
+        target_key = key if key is not None else active_key_by_scope_id.get((scope, call_id), (scope, call_id, 0))
+        if target_key in results_by_key:
+            return
+        results_by_key[target_key] = {
             "is_error": bool(is_error),
             "content": content,
             "expected_refusal": bool(expected_refusal),
@@ -407,10 +506,13 @@ def correlate_tool_calls(
 
         # 1. Normalized eval events
         if etype == "tool_call":
-            add_call(str(ev.get("id", "")), str(ev.get("name", "")), ev.get("arguments"), "eval", ev.get("message_id"))
+            scope = _event_run_scope(ev, None, default_scope)
+            add_call(scope, str(ev.get("id", "")), str(ev.get("name", "")), ev.get("arguments"), "eval", ev.get("message_id"))
             continue
         if etype == "tool_result":
+            scope = _event_run_scope(ev, None, default_scope)
             add_result(
+                scope,
                 str(ev.get("id") or ev.get("tool_call_id") or ""),
                 is_error=ev.get("is_error") is True,
                 content=ev.get("content", ""),
@@ -421,30 +523,28 @@ def correlate_tool_calls(
 
         # 2. MCP exchange results / RPC errors (even without a core call)
         if etype in ("mcp_result", "mcp_rpc_error"):
+            scope = _event_run_scope(ev, None, default_scope)
             cid = str(ev.get("id", ""))
             tool_name = str(ev.get("tool") or ev.get("name") or "")
             rpc_code = ev.get("code") if isinstance(ev.get("code"), int) else None
             is_err = True if etype == "mcp_rpc_error" else (ev.get("isError") is True or ev.get("is_error") is True)
             content = ev.get("message") if etype == "mcp_rpc_error" else ev.get("content", "")
             ekind = _classify_error_kind(str(content), ev.get("error_kind"), rpc_code)
-            if cid and cid in calls_by_id:
+            if cid:
+                active = active_key_by_scope_id.get((scope, cid))
+                if active is not None and active in calls_by_key and active not in results_by_key:
+                    target_key = active
+                else:
+                    target_key = add_call(scope, cid, tool_name, ev.get("arguments"), "mcp")
                 add_result(
+                    scope,
                     cid,
                     is_error=is_err,
                     content=content,
                     expected_refusal=ev.get("expected_refusal") is True,
                     error_kind=ekind,
                     rpc_code=rpc_code,
-                )
-            elif cid:
-                add_call(cid, tool_name, ev.get("arguments"), "mcp")
-                add_result(
-                    cid,
-                    is_error=is_err,
-                    content=content,
-                    expected_refusal=ev.get("expected_refusal") is True,
-                    error_kind=ekind,
-                    rpc_code=rpc_code,
+                    key=target_key,
                 )
             elif is_err:
                 mcp_orphan_errors.append(
@@ -464,6 +564,7 @@ def correlate_tool_calls(
             msg = ev.get("message")
             if not isinstance(msg, dict):
                 continue
+            scope = _event_run_scope(ev, msg, default_scope)
             role = msg.get("role")
             if role == "assistant":
                 content = msg.get("content")
@@ -471,6 +572,7 @@ def correlate_tool_calls(
                     for item in content:
                         if isinstance(item, dict) and item.get("type") == "toolCall":
                             add_call(
+                                scope,
                                 str(item.get("id", "")),
                                 str(item.get("name", "")),
                                 item.get("arguments"),
@@ -479,6 +581,7 @@ def correlate_tool_calls(
                             )
             elif role == "toolResult":
                 add_result(
+                    scope,
                     str(msg.get("toolCallId", "")),
                     is_error=msg.get("isError") is True,
                     content=msg.get("content", ""),
@@ -491,11 +594,13 @@ def correlate_tool_calls(
         if etype == "assistant":
             msg = ev.get("message")
             if isinstance(msg, dict) and msg.get("role") == "assistant":
+                scope = _event_run_scope(ev, msg, default_scope)
                 content = msg.get("content")
                 if isinstance(content, list):
                     for item in content:
                         if isinstance(item, dict) and item.get("type") == "tool_use":
                             add_call(
+                                scope,
                                 str(item.get("id", "")),
                                 str(item.get("name", "")),
                                 item.get("input"),
@@ -507,6 +612,7 @@ def correlate_tool_calls(
             # Only structured tool_result items are accepted here; tool_use inside user messages is ignored.
             msg = ev.get("message")
             if isinstance(msg, dict) and msg.get("role") == "user":
+                scope = _event_run_scope(ev, msg, default_scope)
                 content = msg.get("content")
                 if isinstance(content, list):
                     for item in content:
@@ -514,6 +620,7 @@ def correlate_tool_calls(
                             # Strict bool check: text like "is_error: false" never counts as a bool flag.
                             is_err = item.get("is_error") is True
                             add_result(
+                                scope,
                                 str(item.get("tool_use_id", "")),
                                 is_error=is_err,
                                 content=item.get("content", ""),
@@ -527,9 +634,11 @@ def correlate_tool_calls(
             payload = ev.get("payload")
             if not isinstance(payload, dict):
                 continue
+            scope = _event_run_scope(ev, payload, default_scope)
             ptype = payload.get("type")
             if ptype == "function_call":
                 add_call(
+                    scope,
                     str(payload.get("call_id", "")),
                     str(payload.get("name", "")),
                     payload.get("arguments"),
@@ -538,6 +647,7 @@ def correlate_tool_calls(
             elif ptype == "function_call_output":
                 out = payload.get("output", "")
                 add_result(
+                    scope,
                     str(payload.get("call_id", "")),
                     is_error=_codex_output_is_error(out),
                     content=out,
@@ -551,29 +661,32 @@ def correlate_tool_calls(
     missing_tool_errors = 0
     missing_results = 0
 
-    for cid in calls_order:
-        call = calls_by_id[cid]
-        res = results_by_id.get(cid)
+    for key in calls_order:
+        scope, cid, _seq = key
+        call = calls_by_key[key]
+        res = results_by_key.get(key)
         if res is None:
             missing_results += 1
             unexpected += 1
-            correlated.append(
-                {
-                    "id": cid,
-                    "name": call["name"],
-                    "source": call["source"],
-                    "is_error": True,
-                    "expected_refusal": False,
-                    "missing_result": True,
-                    "error_kind": "missing_result",
-                }
-            )
+            entry: dict[str, Any] = {
+                "id": cid,
+                "name": call["name"],
+                "source": call["source"],
+                "is_error": True,
+                "expected_refusal": False,
+                "missing_result": True,
+                "error_kind": "missing_result",
+            }
+            if scope:
+                entry["run_id"] = scope
+            correlated.append(entry)
             continue
 
         is_err = res["is_error"]
         is_exp_refusal = (
             res["expected_refusal"]
             or cid in expected_ids
+            or (bool(scope) and f"{scope}:{cid}" in expected_ids)
             or (expected_refusal_matcher is not None and bool(expected_refusal_matcher(call, res)))
         )
         ekind = _classify_error_kind(str(res.get("content", "")), res.get("error_kind"), res.get("rpc_code")) if is_err else None
@@ -586,17 +699,18 @@ def correlate_tool_calls(
             elif ekind == "missing_tool":
                 missing_tool_errors += 1
 
-        correlated.append(
-            {
-                "id": cid,
-                "name": call["name"],
-                "source": call["source"],
-                "is_error": is_err,
-                "expected_refusal": is_exp_refusal,
-                "missing_result": False,
-                "error_kind": ekind,
-            }
-        )
+        entry = {
+            "id": cid,
+            "name": call["name"],
+            "source": call["source"],
+            "is_error": is_err,
+            "expected_refusal": is_exp_refusal,
+            "missing_result": False,
+            "error_kind": ekind,
+        }
+        if scope:
+            entry["run_id"] = scope
+        correlated.append(entry)
 
     for orphan in mcp_orphan_errors:
         unexpected += 1
@@ -622,14 +736,19 @@ def correlate_tool_calls(
 # ---- Streaming usage & turn extraction (latest revision replaces earlier) ----
 
 
-def extract_usage(events: Iterable[dict[str, Any]]) -> tuple[dict[str, int | None], int | None]:
-    """Extract (tokens, turns) from assistant usage events.
+def extract_usage(
+    events: Iterable[dict[str, Any]],
+    *,
+    run_id: str | None = None,
+) -> tuple[dict[str, int | None], int | None]:
+    """Extract (tokens, turns) from assistant usage events, scoped by (run_scope, message_id).
 
-    When the same message_id streams multiple usage snapshots, the latest snapshot REPLACES
-    the earlier count (never summed, never counted as an extra turn).
+    When the same (run_scope, message_id) streams multiple usage snapshots, the latest snapshot
+    REPLACES the earlier count (never summed, never counted as an extra turn).
     Missing usage is returned as None (not known), NEVER 0.
     """
-    by_msg: dict[str, dict[str, int] | None] = {}
+    default_scope = str(run_id) if run_id else ""
+    by_msg: dict[tuple[str, str], dict[str, int] | None] = {}
     anon_seq = 0
 
     for ev in events:
@@ -645,15 +764,17 @@ def extract_usage(events: Iterable[dict[str, Any]]) -> tuple[dict[str, int | Non
         if msg is None:
             continue
 
+        scope = _event_run_scope(ev, msg, default_scope)
         mid = msg.get("id") or msg.get("message_id")
         if not isinstance(mid, str) or not mid:
             anon_seq += 1
             mid = f"__anon_{anon_seq}"
+        msg_key = (scope, mid)
 
         usage = msg.get("usage")
         if not isinstance(usage, dict):
             # Preserve missing observation explicitly as None rather than coercing to 0.
-            by_msg[mid] = None
+            by_msg[msg_key] = None
             continue
 
         inp = usage.get("input_tokens")
@@ -674,11 +795,11 @@ def extract_usage(events: Iterable[dict[str, Any]]) -> tuple[dict[str, int | Non
             or cr < 0
             or cc < 0
         ):
-            by_msg[mid] = None
+            by_msg[msg_key] = None
             continue
 
-        # Latest revision for this message_id replaces any earlier count.
-        by_msg[mid] = {
+        # Latest revision for this (run_scope, message_id) replaces any earlier count.
+        by_msg[msg_key] = {
             "input": inp,
             "cache_read": cr,
             "cache_create": cc,

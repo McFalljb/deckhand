@@ -15,7 +15,7 @@ import judge as judge_mod
 
 _FOOTER_RE = re.compile(
     r"^<!-- generated-by: tests/agent-evals/table\.py; "
-    r"records-sha256: ([0-9a-f]{64}); body-sha256: ([0-9a-f]{64}) -->$"
+    r"records-sha256: ([0-9a-f]{64}); body-sha256: ([0-9a-f]{64}); table-sha256: ([0-9a-f]{64}) -->$"
 )
 
 
@@ -30,6 +30,12 @@ def _records_digest(records: list[dict[str, Any]]) -> str:
 
 def _body_digest(body: str) -> str:
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _table_digest(body: str, records_sha: str, body_sha: str) -> str:
+    """Bind body and metadata checksums together so standalone verification catches metadata tampering."""
+    payload = f"records-sha256:{records_sha}\nbody-sha256:{body_sha}\n".encode("utf-8") + body.encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def _status_label(status: str) -> str:
@@ -73,7 +79,11 @@ def generate_table(
     body = "\n".join(lines) + "\n"
     rec_sha = _records_digest(records)
     body_sha = _body_digest(body)
-    footer = f"<!-- generated-by: tests/agent-evals/table.py; records-sha256: {rec_sha}; body-sha256: {body_sha} -->\n"
+    table_sha = _table_digest(body, rec_sha, body_sha)
+    footer = (
+        f"<!-- generated-by: tests/agent-evals/table.py; "
+        f"records-sha256: {rec_sha}; body-sha256: {body_sha}; table-sha256: {table_sha} -->\n"
+    )
     return body + "\n" + footer, verdict
 
 
@@ -95,7 +105,7 @@ def verify_table(
     if not m:
         return False, "missing or malformed generator checksum footer"
 
-    recorded_rec_sha, recorded_body_sha = m.group(1), m.group(2)
+    recorded_rec_sha, recorded_body_sha, recorded_table_sha = m.group(1), m.group(2), m.group(3)
     # Reconstruct body: everything before the trailing blank line + footer.
     if len(lines) < 2 or lines[-2] != "":
         return False, "table layout tampered (missing separator before footer)"
@@ -103,6 +113,9 @@ def verify_table(
     actual_body_sha = _body_digest(body)
     if actual_body_sha != recorded_body_sha:
         return False, "support table body checksum mismatch (table was hand-edited)"
+    actual_table_sha = _table_digest(body, recorded_rec_sha, recorded_body_sha)
+    if actual_table_sha != recorded_table_sha:
+        return False, "support table metadata checksum mismatch (footer metadata was tampered)"
 
     if records is not None:
         actual_rec_sha = _records_digest(records)

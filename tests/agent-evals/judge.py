@@ -149,10 +149,13 @@ def evaluate(
 
     summaries: dict[str, HarnessSummary] = {}
     all_harnesses = list(dict.fromkeys([*required_harnesses, *sorted(by_harness.keys())]))
+    seen_attempt_ids: set[str] = set()
 
     for harness in all_harnesses:
         h_recs = by_harness.get(harness, [])
         limits = _harness_limits(baseline, harness)
+        expected_version = limits.get("version") or limits.get("harness_version")
+        expected_model = limits.get("model")
 
         if not h_recs:
             if harness in required_harnesses:
@@ -176,6 +179,7 @@ def evaluate(
             continue
 
         versions: set[str] = set()
+        models: set[str] = set()
         valid_dates: list[datetime.date] = []
         tasks_measured: dict[str, int] = {t: 0 for t in required_tasks}
         tasks_passed: dict[str, int] = {t: 0 for t in required_tasks}
@@ -195,10 +199,37 @@ def evaluate(
         total_expected_refusals: int | None = 0
 
         for rec in h_recs:
-            total_attempts += 1
-            aid = str(rec.get("attempt_id", "<unknown>"))
+            raw_aid = rec.get("attempt_id")
+            aid = raw_aid if isinstance(raw_aid, str) and raw_aid else "<unknown>"
             task_obj = rec.get("task")
             tid = task_obj.get("id") if isinstance(task_obj, dict) and isinstance(task_obj.get("id"), str) else None
+
+            # Require distinct, non-empty attempt IDs so one passing record cannot be counted 5x.
+            if not isinstance(raw_aid, str) or not raw_aid:
+                findings.append(
+                    Finding(
+                        measure=MEASURE_STALE_OR_TAMPERED,
+                        harness=harness,
+                        task_id=tid,
+                        attempt_id=aid,
+                        detail="attempt record is missing a valid attempt_id",
+                    )
+                )
+                continue
+            if raw_aid in seen_attempt_ids:
+                findings.append(
+                    Finding(
+                        measure=MEASURE_STALE_OR_TAMPERED,
+                        harness=harness,
+                        task_id=tid,
+                        attempt_id=aid,
+                        detail=f"duplicate attempt_id {aid!r} (attempts must be distinct)",
+                    )
+                )
+                continue
+            seen_attempt_ids.add(raw_aid)
+
+            total_attempts += 1
             if tid:
                 tasks_measured[tid] = tasks_measured.get(tid, 0) + 1
                 tasks_passed.setdefault(tid, 0)
@@ -206,6 +237,9 @@ def evaluate(
             ver = rec.get("harness_version")
             if isinstance(ver, str) and ver:
                 versions.add(ver)
+            mod = rec.get("model")
+            if isinstance(mod, str) and mod:
+                models.add(mod)
 
             # 1. Unclosed / corrupt record: always counts as failed and never disappears.
             if rec_mod.is_unclosed(rec):
@@ -220,6 +254,49 @@ def evaluate(
                     )
                 )
                 continue
+
+            # 1b. Enforce frozen harness_version and model against the baseline contract.
+            if not isinstance(ver, str) or not ver:
+                findings.append(
+                    Finding(
+                        measure=MEASURE_STALE_OR_TAMPERED,
+                        harness=harness,
+                        task_id=tid,
+                        attempt_id=aid,
+                        detail=f"attempt {aid!r} is missing harness_version",
+                    )
+                )
+            elif expected_version is not None and ver != expected_version:
+                findings.append(
+                    Finding(
+                        measure=MEASURE_STALE_OR_TAMPERED,
+                        harness=harness,
+                        task_id=tid,
+                        attempt_id=aid,
+                        detail=f"attempt {aid!r} harness_version={ver!r} does not match frozen baseline {expected_version!r}",
+                    )
+                )
+
+            if not isinstance(mod, str) or not mod:
+                findings.append(
+                    Finding(
+                        measure=MEASURE_STALE_OR_TAMPERED,
+                        harness=harness,
+                        task_id=tid,
+                        attempt_id=aid,
+                        detail=f"attempt {aid!r} is missing model",
+                    )
+                )
+            elif expected_model is not None and mod != expected_model:
+                findings.append(
+                    Finding(
+                        measure=MEASURE_STALE_OR_TAMPERED,
+                        harness=harness,
+                        task_id=tid,
+                        attempt_id=aid,
+                        detail=f"attempt {aid!r} model={mod!r} does not match frozen baseline {expected_model!r}",
+                    )
+                )
 
             # 2. Tamper & staleness checks (seal, started_at vs date, age vs today).
             if not rec_mod.verify_record_seal(rec):
@@ -358,7 +435,7 @@ def evaluate(
             tcalls = rec.get("tool_calls")
             errs = rec.get("errors")
             unexp = errs.get("unexpected") if isinstance(errs, dict) else None
-            exp_ref = errs.get("expected_refusals", 0) if isinstance(errs, dict) else None
+            exp_ref = errs.get("expected_refusals") if isinstance(errs, dict) else None
             if not isinstance(tcalls, list) or not _is_nonneg_int(unexp) or not _is_nonneg_int(exp_ref):
                 total_tool_calls = None
                 total_unexpected_errors = None
@@ -369,13 +446,30 @@ def evaluate(
                         harness=harness,
                         task_id=tid,
                         attempt_id=aid,
-                        detail=f"attempt {aid!r} is missing tool_calls or errors.unexpected (not known, never 0)",
+                        detail=f"attempt {aid!r} is missing tool_calls, errors.unexpected, or errors.expected_refusals (not known, never 0)",
                     )
                 )
             elif total_tool_calls is not None and total_unexpected_errors is not None and total_expected_refusals is not None:
                 total_tool_calls += len(tcalls)
                 total_unexpected_errors += unexp
                 total_expected_refusals += exp_ref
+
+        if len(versions) > 1:
+            findings.append(
+                Finding(
+                    measure=MEASURE_STALE_OR_TAMPERED,
+                    harness=harness,
+                    detail=f"mixed harness versions in one evaluation: {sorted(versions)}",
+                )
+            )
+        if len(models) > 1:
+            findings.append(
+                Finding(
+                    measure=MEASURE_STALE_OR_TAMPERED,
+                    harness=harness,
+                    detail=f"mixed models in one evaluation: {sorted(models)}",
+                )
+            )
 
         # Sample-size requirement: fewer than min_tries (default 5) of a task is not measured yet.
         not_measured = False

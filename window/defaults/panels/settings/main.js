@@ -879,8 +879,10 @@ export default class Settings extends View {
       // what comes back is about what was sent: what was typed since stays, and is not what is wrong
       const same = shallow(values, this.values());
       if (went(ended)) {
-        if (same) this.dialog.commit();
-        form.then?.(ended.end === "ok" ? ended.reply : {}, cx);
+        if (same) {
+          this.dialog.commit();
+          form.then?.(ended.end === "ok" ? ended.reply : {}, cx); // (it may open something else, or leave)
+        }
         this.refresh();
       } else if (same) {
         this.problem = whyNot(ended);
@@ -1043,7 +1045,7 @@ export default class Settings extends View {
     return detail(
       header(
         { id: "settings", icon, title, about: this.scopeOf(page), close: () => this.shell.close() },
-        undo && button("undo", "Undo last change", (cx) => this.undo(cx), { variant: "subtle", icon: "undo-2", disabled: this.sending > 0 }),
+        undo && button("undo", "Undo last change", (cx) => this.undo(cx), { variant: "subtle", icon: "undo-2", disabled: this.sending > 0 || this.views.offline }),
         Boolean(back) && button("settings-return", `Return to ${back}`, () => this.shell.close(), { variant: "ghost", icon: "arrow-left" }),
       ),
       // by the visit: what is gone to is seen from its top
@@ -1070,8 +1072,9 @@ export default class Settings extends View {
   }
 
   undo(cx) {
-    this.do(cx, { type: "ledger.undo", what: { kind: "change", change: /** @type {import("../../lib/protocol.gen.js").ChangeId} */ (this.lastChange) } }, (/** @type {import("../../lib/protocol.gen.js").UndoReply} */ { undone }) =>
-      undone.length > 0 ? toast("Undone", "success") : toast("Nothing was undone: it was changed again since.", "warning"),
+    this.do(cx, { type: "ledger.undo", what: { kind: "change", change: /** @type {import("../../lib/protocol.gen.js").ChangeId} */ (this.lastChange) } }, (/** @type {Partial<import("../../lib/protocol.gen.js").UndoReply>} */ { undone }) =>
+      // (done without a reply: it was undone already, or while the link was lost)
+      undone?.length === 0 ? toast("Nothing was undone: it was changed again since.", "warning") : toast("Undone", "success"),
     );
   }
 }

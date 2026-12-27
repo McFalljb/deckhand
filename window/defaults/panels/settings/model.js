@@ -127,6 +127,7 @@ const WORDS = {
   pi_path: ["pi binary path for jobs…", "Custom pi executable for scheduled job runs (empty = pi on PATH)", "pi path binary executable jobs schedule"],
   job_limits: ["Global job limits", "Cost, timeout, turns, daily/weekly/monthly spend, concurrency and loop/stall/fail stops", "jobs limits cost timeout turns spend day week month concurrency loop stall fail"],
   jobs: ["Show jobs", "Atlas's scheduled jobs, their runs and limits", "jobs schedule limits pause cost"],
+  crew: ["Subagents", "The roles an agent can hand work to", "crew delegate worker agents stall threshold minutes silent"],
   mods_enabled: ["Mods enabled", "Run approved extensions in Deckhand's sandboxed mod host", "mods extensions enabled"],
   mod_allow_hide_rows: ["Mods may hide rows", "Allow approved mods to hide non-urgent sidebar and file rows", "mods hide rows sidebar files"],
   remote_machines: ["Machines over SSH", "Off: no link to any machine; your list is kept", "machines remote ssh links"],
@@ -147,12 +148,12 @@ const WORDS = {
 export const SHOWN = {
   set: {
     theme: "look", appearance: "appearance", text_size: "text_size", terminal_text_size: "term_text", reduce_motion: "reduce_motion", dim_panes: "dim_panes",
-    keep_sessions: "keep_sessions", tidy_projects: "tidy_projects", atlas_notifications: "agent_notify", notifications: "notify_grid", close_confirm: "confirm_close", stall_minutes: "crew",
+    keep_sessions: "keep_sessions", tidy_projects: "tidy_projects", atlas_notifications: "agent_notify", notifications: "notify_grid", close_confirm: "confirm_close", stall_minutes: "crew", // (its place: there is no control for it yet)
   },
   view: {
     policy: "permission_level", accounts: "claude_accounts", choices: "claude_default_flags", choices_problem: "claude_default_flags", folders: "subfolders", extensions: "pi_ext_shell", usage_sources: "claude_usage_statusline",
-    web: "web_access", reachable: "machines_reachable", machines_on: "remote_machines", remote_panels: "machines", memory_on: "atlas_learns", memory_days: "memory_fts_retention_days", memory_links: "atlas_learns",
-    plugins_on: "mods_enabled", plugins_paused: "mods_enabled", plugins_hide_rows: "mod_allow_hide_rows", setup_done: "setup", job_pi: "pi_path",
+    web: "web_access", reachable: "machines_reachable", machines_on: "remote_machines", remote_panels: "machines", memory_on: "atlas_learns", memory_days: "memory_fts_retention_days", memory_links: "memory-links",
+    plugins_on: "mods_enabled", plugins_paused: "mods-paused", plugins_hide_rows: "mod_allow_hide_rows", setup_done: "setup", job_pi: "pi_path",
   },
 };
 
@@ -403,8 +404,12 @@ export const isOpen = (s) => s.ui?.settings_open === true || focused(s);
 /** The page or setting the focus points at; "" for none. */
 export const targetOf = (s) => (focused(s) ? WIDGETS[widgetOf(s)] || focusOf(s).split(":")[1] || "" : "");
 
-/** What Settings shows of the core's. @param {{ views: Views }} s */
-export const viewsOf = ({ views: { settings, status, jobs, atlas, navigation, desk, tools, projects } }) => ({ settings, status, jobs, atlas, navigation, desk, tools, projects });
+/**
+ * What Settings shows of the core's. `offline`: these are the last ones, and nothing can be sent. (Before the window has
+ * said how its link is, there are no views either.)
+ * @param {{ ui?: { readonly [field: string]: unknown }, views: Views }} s
+ */
+export const viewsOf = ({ ui, views: { settings, status, jobs, atlas, navigation, desk, tools, projects } }) => ({ offline: (/** @type {{ state: string } | undefined} */ (ui?.core)?.state ?? "connected") !== "connected", settings, status, jobs, atlas, navigation, desk, tools, projects });
 
 /** The project of the session on screen; without one, the one that is chosen. @param {{ views: Views }} s */
 export const projectOnScreen = ({ views: { desk, sessions } }) => (desk?.session ? sessions?.[desk.session]?.project : desk?.project);

@@ -2284,9 +2284,9 @@ fn how_long_the_worst_undo_takes() {
 /// A rule like those of the domains above: a file `no-tabs.*` has none.
 struct NoTabs;
 impl Rules for NoTabs {
-    fn may_say(&self, cx: &Cx<'_>, file: &Place, text: &[u8]) -> Result<(), Refusal> {
+    fn may_say(&self, cx: &Cx<'_>, file: &Place, _: &deckhand_protocol::command::files::OnDisk, text: &[u8]) -> Result<super::ExpectedFolders, Refusal> {
         let is_bad = file.name().starts_with("no-tabs") && text.contains(&b'\t');
-        if is_bad { Err(Refusal::new(ErrorCode::BadArguments, format!("{} can't have tabs.", cx.see().named(file)))) } else { Ok(()) }
+        if is_bad { Err(Refusal::new(ErrorCode::BadArguments, format!("{} can't have tabs.", cx.see().named(file)))) } else { Ok(super::ExpectedFolders::default()) }
     }
 }
 

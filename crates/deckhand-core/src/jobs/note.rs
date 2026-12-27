@@ -7,12 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use deckhand_files::parsers::frontmatter::{self, BlankFirst, Split, Value};
 use deckhand_protocol::{
     command::automation::{JobAccess, JobNote, JobNotify, StepKind},
-    id::JobId,
-    text::Line,
+    id::{JobId, RunId},
+    text::{Line, Sha256},
 };
-use jiff::civil::DateTime;
+use jiff::{civil::DateTime, tz::TimeZone};
 
-use super::Secrets;
+use super::{Secrets, clock, hash_of};
 
 const ID_BYTES_MAX: usize = 64;
 pub(super) const STEPS_MAX: usize = 12;
@@ -482,6 +482,22 @@ impl Note {
         }
     }
 
+    /// Only `every` depends on the last run. Keep the stored schedule hash for all other times.
+    pub(super) fn when(&self, last: Option<&RunId>) -> Sha256 {
+        match (&self.schedule, last) {
+            (Some(Schedule::Every(_)), Some(last)) => hash_of(&format!("{}\0{last}", self.schedule_text)),
+            _ => hash_of(&self.schedule_text),
+        }
+    }
+    /// The same where this is the local time: clocks there can go past the minute that it names.
+    pub(super) fn here(mut self, zone: Option<&TimeZone>) -> Self {
+        if let (Some(Schedule::At(minute)), Some(zone)) = (&self.schedule, zone)
+            && clock::moment(zone, *minute).is_none()
+        {
+            self.broken.get_or_insert("`schedule`: clocks go past this minute on that day, so there is no such time here".into());
+        }
+        self
+    }
     /// Something in it isn't understood, so it doesn't run.
     pub fn is_broken(&self) -> bool {
         self.broken.is_some()

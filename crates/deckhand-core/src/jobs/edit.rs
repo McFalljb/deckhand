@@ -14,7 +14,7 @@ use super::{
     note::{Note, RECENT, Schedule, Step, is_key, parts, sections},
 };
 
-const NOTE_BYTES_MAX: usize = 256 * 1024;
+pub(super) const NOTE_BYTES_MAX: usize = 256 * 1024;
 const RECENT_MARK: &str = "<!-- written by Deckhand; edits here are overwritten -->";
 
 /// What ends the lines of a note, by its first one.
@@ -45,6 +45,10 @@ pub fn set(note: &str, key: &str, value: Option<&Value>) -> Result<String, Strin
     let changed = lines.concat() + body;
     debug_assert!(parts(&changed).0.is_ok_and(|front| front.get(key) == value), "it doesn't say what was set: {key}");
     Ok(changed)
+}
+/// The note with its job switched on or off.
+pub(super) fn switched(note: &str, on: bool) -> Result<String, String> {
+    set(note, "enabled", Some(&Value::Text(on.to_string())))
 }
 fn written(key: &str, value: &Value) -> String {
     match value {
@@ -91,7 +95,7 @@ pub fn save(old: Option<&str>, new: &str, made_from: Option<Sha256>, secrets: &S
     if made_from != old.map(hash_of) {
         return Err(Refusal::new(ErrorCode::Stale, "The note was changed or deleted since it was opened."));
     }
-    let new = if old.is_none() { set(new, "enabled", Some(&Value::Text("true".into()))).map_err(|why| cant_be(&why, secrets))? } else { new.into() };
+    let new = if old.is_none() { switched(new, true).map_err(|why| cant_be(&why, secrets))? } else { new.into() };
     let new = that_fits(new)?;
     let note = Note::read(&new, "");
     if let Some(why) = note.why_broken() {
@@ -143,8 +147,7 @@ pub struct Judged {
 /// What it means that a note says `new` from now on, whichever way that is written: a command about jobs, or any write to its file.
 /// What can't be read counts as what could do the most. A job that is only switched off gets nothing.
 pub fn judge(old: Option<&str>, new: &str) -> Judged {
-    let off = Value::Text("false".into());
-    let is_only_off = |old: &str| old == new || set(old, "enabled", Some(&off)).is_ok_and(|off| off == new);
+    let is_only_off = |old: &str| old == new || switched(old, false).is_ok_and(|off| off == new);
     if old.is_some_and(is_only_off) {
         return Judged::default();
     }

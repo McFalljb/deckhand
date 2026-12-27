@@ -39,13 +39,16 @@ pub enum Unknown {
     Several,
 }
 
+/// Where `~`, `~/…` or a whole path is.
+pub(super) fn place(home: &Place, written: &str) -> Option<Place> {
+    match written.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => Place::new(&(String::from(home.clone()) + rest)).ok(),
+        _ => Place::new(written).ok(),
+    }
+}
 impl Places {
-    /// Where `~`, `~/…` or a whole path is.
     pub fn place(&self, written: &str) -> Option<Place> {
-        match written.strip_prefix('~') {
-            Some(rest) if rest.is_empty() || rest.starts_with('/') => Place::new(&(String::from(self.home.clone()) + rest)).ok(),
-            _ => Place::new(written).ok(),
-        }
+        place(&self.home, written)
     }
     /// The same place as a note says it.
     fn written(&self, place: &Place) -> String {
@@ -84,7 +87,7 @@ impl Places {
         }
     }
     /// The deepest that it is in. Of the home folder and the root only a job that runs right there is.
-    fn by_folder(&self, folder: &Place) -> Option<JobOwner> {
+    pub(super) fn by_folder(&self, folder: &Place) -> Option<JobOwner> {
         let holds_all = |place: &Place| *place == self.home || place.folder().is_none();
         let projects = self.projects.iter().filter(|project| !project.hidden && (project.folder == *folder || !holds_all(&project.folder)));
         let chats = self.chats.iter().map(|place| (place, JobOwner::Chats(OwnedByChats {})));

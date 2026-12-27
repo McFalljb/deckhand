@@ -344,7 +344,7 @@ impl Domain for Sessions {
         if let Some(links::News::Left(client)) = news.of() {
             cx.model[Sessions].sights.remove_each(|(_, of), _| of == client);
         }
-        if let Some(docs::News::Saved { doc, rev }) = news.of() {
+        if let Some(docs::News::Saved { doc, rev, .. }) = news.of() {
             close::text_saved(cx, *doc, rev.clone().map(drop));
         }
         if let Some(workspace::News::Gone(project)) = news.of() {

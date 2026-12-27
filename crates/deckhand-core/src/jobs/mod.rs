@@ -3,13 +3,22 @@
 //! A job is its note, and here is what one means and how it is changed. All of it works on texts: `Note` reads one, `set`, `save`,
 //! `Form` and `Places` write another, and `judge` says what a change gives it, whoever writes it and by which way. No text of a
 //! note, and of what its scripts say, leaves the core but through `Secrets`.
+//!
+//! When one runs is `clock`'s to say and whether it may is `admit`'s, right after a `look` at all notes. What is stored of that is in
+//! `state`: one row for each run, which is there before anything of it is started.
 
+mod admit;
+mod clock;
+mod command;
 mod edit;
 mod form;
+mod look;
 mod note;
 mod owner;
+mod state;
 #[cfg(test)]
 mod tests;
+mod view;
 
 use std::{collections::BTreeSet, fmt, ops::Range};
 
@@ -17,37 +26,71 @@ use deckhand_files::secrets;
 use deckhand_protocol::{
     caller::Caller,
     command::automation::JobText,
+    id::{JobId, RunId},
     text::{Line, Sha256, Text, unseen},
-    view::{AttentionView, JobsView, SettingsView},
 };
 use sha2::Digest as _;
 
 pub use self::{
+    admit::{charge, ends, may_go_on},
+    command::InNotes,
     edit::{Grew, Judged, judge, save, set, with_runs},
     form::{Form, Listed, create, file_name},
+    look::notes_are_in,
     note::{Cron, Note, Schedule, Step, Told},
     owner::{Places, Project, Unknown, Whose},
+    view::{in_attention, in_settings, jobs},
 };
 use crate::{
-    engine::command::stubs,
-    model::{Domain, rows::state},
-    views::See,
+    engine::{Cx, Now, command::stubs},
+    launch,
+    model::{self, Domain, Model, place::Place, rows::state},
 };
+use deckhand_holder_wire::Moment;
 
 state! {
-    pub struct Jobs {}
+    pub struct Jobs {
+        jobs: Kept<JobId, state::Job> = "jobs",
+        runs: Kept<RunId, state::Run> = "job_runs",
+        /// What a run cost, also when that run, its note or its job are gone.
+        spending: Kept<RunId, state::Spent> = "job_spending",
+        rules: Kept<(), state::Rules> = "job_rules",
+
+        /// Told: where the notes are. Seen: what a look at that says of all of them.
+        folder: Live<(), state::Folder>,
+        /// Seen: each note, by its file.
+        notes: Live<Place, state::Seen>,
+    }
 }
 #[derive(Debug)]
 pub enum News {}
-impl Domain for Jobs {}
-
-pub fn jobs(_: &See<'_>) -> Option<JobsView> {
-    None
+impl Domain for Jobs {
+    fn start(cx: &mut Cx<'_>) {
+        admit::starts(cx);
+    }
+    fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        command::heard(cx, news);
+    }
+    fn next(model: &Model, now: Now) -> Option<Moment> {
+        admit::next(model, now)
+    }
+    fn due(cx: &mut Cx<'_>) {
+        if admit::next(cx.model, cx.now()).is_some_and(|next| next <= cx.now().mono) {
+            look::begins(cx);
+        }
+    }
+    fn keeps_awake(model: &Model, _: Now) -> bool {
+        admit::keeps_awake(model)
+    }
+    fn check(model: &Model) {
+        state::check(model);
+    }
 }
 
-pub fn in_attention(_: &See<'_>, _: &mut AttentionView) {}
-pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
-
+/// Of the variables that its scripts get.
+fn secrets_of(model: &Model, note: &Note) -> Secrets {
+    Secrets::new(note.script_env.iter().filter_map(|name| launch::users_have(model, name)))
+}
 /// A note as `job.list` of one job tells it: every byte, secrets that somebody wrote into it included. So it is for the user at
 /// this machine's window, who can save it, and for nobody else.
 pub fn text_for(caller: &Caller, note: &str) -> Option<JobText> {
@@ -56,7 +99,10 @@ pub fn text_for(caller: &Caller, note: &str) -> Option<JobText> {
 }
 /// Which text a note was, line ends included. `job.save` says by it what it was made from.
 pub fn hash_of(note: &str) -> Sha256 {
-    Sha256(sha2::Sha256::digest(note).into())
+    hash_of_bytes(note.as_bytes())
+}
+fn hash_of_bytes(bytes: &[u8]) -> Sha256 {
+    Sha256(sha2::Sha256::digest(bytes).into())
 }
 
 /// What a job's scripts get of Deckhand's environment (`script_env`). A value is hidden whole, and each line of it alone.
@@ -103,7 +149,5 @@ fn as_seen(text: &str) -> String {
 
 stubs! {
     Jobs;
-    automation: JobList JobRuns JobReport JobFollowUp JobRun JobStop JobPause JobResume JobSave JobCreate JobMarkRead JobSetEnabled JobTrash JobSetOwner JobOpen
-        JobSetPiPath JobSetLimits;
-    desk: ViewJobForm;
+    automation: JobRuns JobReport JobFollowUp JobMarkRead JobOpen;
 }

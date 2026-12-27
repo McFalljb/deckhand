@@ -1,7 +1,11 @@
 //! What a job's note means, and what a change leaves of it. `tests/job-notes/cases.json` is the window's word for the steps.
 
 mod change;
+mod clock;
+mod commands;
 mod corpus;
+mod desk;
+mod due;
 mod judged;
 mod owners;
 mod reading;

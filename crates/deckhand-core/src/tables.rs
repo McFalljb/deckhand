@@ -74,7 +74,7 @@ domains! {
     comments: Comments [Docs Activity Harnesses Sessions TabHost];
     web: Web [Docs Activity Sessions TabHost];
     atlas: Atlas [Settings Memory Ledger Harnesses Activity Sessions];
-    jobs: Jobs [Settings Workspace Terminals Launches Activity Ledger Harnesses Sessions Viewer Atlas];
+    jobs: Jobs [Settings Policy Workspace Docs Terminals Launches Activity Ledger Harnesses Sessions Viewer Atlas];
     plugins: Plugins [Settings Launches Ledger Services Activity Harnesses Sessions TabHost Jobs];
     updates: Updates [Terminals Docs Activity Services Sessions Jobs];
     machines: Machines [Settings Terminals Activity Harnesses Sessions TabHost Services Plugins Updates];
@@ -246,7 +246,7 @@ const ABOVE_FOLDERS: workspace::AllAbove = workspace::AllAbove::new(&[&docs::InF
 const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[], &[]);
 
 /// Whoever has rules for what a file may say, and stands above `docs`. Each is asked before a document is saved.
-const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[]);
+const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[&crate::jobs::InNotes]);
 
 /// Whoever has something in a tab that would go with it, and stands above `sessions`. Each is asked before one closes.
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];

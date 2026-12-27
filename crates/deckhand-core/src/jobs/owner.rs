@@ -39,13 +39,16 @@ pub enum Unknown {
     Several,
 }
 
+/// Where `~`, `~/…` or a whole path is.
+pub(super) fn place(home: &Place, written: &str) -> Option<Place> {
+    match written.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => Place::new(&(String::from(home.clone()) + rest)).ok(),
+        _ => Place::new(written).ok(),
+    }
+}
 impl Places {
-    /// Where `~`, `~/…` or a whole path is.
     pub fn place(&self, written: &str) -> Option<Place> {
-        match written.strip_prefix('~') {
-            Some(rest) if rest.is_empty() || rest.starts_with('/') => Place::new(&(String::from(self.home.clone()) + rest)).ok(),
-            _ => Place::new(written).ok(),
-        }
+        place(&self.home, written)
     }
     /// The same place as a note says it.
     fn written(&self, place: &Place) -> String {

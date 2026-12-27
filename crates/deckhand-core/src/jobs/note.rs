@@ -8,11 +8,11 @@ use deckhand_files::parsers::frontmatter::{self, BlankFirst, Split, Value};
 use deckhand_protocol::{
     command::automation::{JobAccess, JobNote, JobNotify, StepKind},
     id::JobId,
-    text::Line,
+    text::{Line, Sha256},
 };
-use jiff::civil::DateTime;
+use jiff::{civil::DateTime, tz::TimeZone};
 
-use super::Secrets;
+use super::{Secrets, clock, hash_of};
 
 const ID_BYTES_MAX: usize = 64;
 pub(super) const STEPS_MAX: usize = 12;
@@ -482,6 +482,19 @@ impl Note {
         }
     }
 
+    /// Which schedule it has, by its words.
+    pub(super) fn when(&self) -> Sha256 {
+        hash_of(&self.schedule_text)
+    }
+    /// The same where this is the local time: clocks there can go past the minute that it names.
+    pub(super) fn here(mut self, zone: Option<&TimeZone>) -> Self {
+        if let (Some(Schedule::At(minute)), Some(zone)) = (&self.schedule, zone)
+            && clock::moment(zone, *minute).is_none()
+        {
+            self.broken.get_or_insert("`schedule`: clocks go past this minute on that day, so there is no such time here".into());
+        }
+        self
+    }
     /// Something in it isn't understood, so it doesn't run.
     pub fn is_broken(&self) -> bool {
         self.broken.is_some()

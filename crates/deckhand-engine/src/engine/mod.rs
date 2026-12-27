@@ -206,6 +206,8 @@ pub struct Core {
     held: Vec<ForHolder>,
     /// Tokens whose programs have ended, though nobody has said so. They are taken back at the end of the turn.
     ended: Vec<Sha256>,
+    /// Callers whose client runs are permanently revoked and must be forgotten immediately.
+    forgotten: Vec<Caller>,
     /// The drive doesn't have all commits yet.
     unsynced: bool,
     /// Until then nothing is begun that nobody asked for, nor written again.
@@ -258,6 +260,7 @@ impl Core {
             unit: UnitNo::default(),
             held: vec![],
             ended: vec![],
+            forgotten: vec![],
             // (what the core before this one stored, the drive may lack)
             unsynced: true,
             not_before: Moment(0),
@@ -317,7 +320,7 @@ impl Core {
             if self.life.is_over() {
                 return Ok(());
             }
-            if !self.end_questions()? && !self.end_tokens()? && !self.let_apps_in()? {
+            if !self.end_questions()? && !self.end_tokens()? && !self.forget_callers()? && !self.let_apps_in()? {
                 return self.let_go_of_too_many();
             }
         }
@@ -687,6 +690,25 @@ impl Core {
     }
 
     // ---- a unit
+    /// Runs one unit for an edge or host action (not a wire request). If the store commit fails, all changes are undone
+    /// and `Ok(Err(why))` is returned so the caller never observes an uncommitted result (such as newly issued credentials).
+    pub fn try_unit<T>(&mut self, run: impl FnOnce(&mut Cx<'_>) -> Result<T, Refusal>) -> Result<Result<T, Refusal>, Broken> {
+        let mut came = None;
+        let unit = self.attempt(None, None, IfNotStored::Undone, |cx| {
+            let it = run(cx);
+            let told = it.as_ref().map(|_| Told::Later).map_err(Refusal::clone);
+            came = Some(it);
+            told
+        })?;
+        let result = match &unit.not_stored {
+            Some(why) => Err(why.clone()),
+            None => came.unwrap_or_else(|| Err(unit.told.as_ref().err().cloned().expect("mistake refused"))),
+        };
+        self.leave(unit, None);
+        self.go_on_with_all()?;
+        self.look_whether_it_rests();
+        Ok(result)
+    }
     /// What somebody wants, or what is due. All of it is done, stored and shown, or none of it.
     fn unit(&mut self, of: Option<RequestId>, run: impl FnOnce(&mut Cx<'_>) -> Result<Told, Refusal>) -> Ran {
         let unit = self.attempt(of, None, IfNotStored::Undone, run)?;
@@ -847,6 +869,7 @@ impl Core {
         for (link, why) in turn.ended {
             self.cut(link, why);
         }
+        self.forgotten.extend(turn.forgotten);
         if let Some(id) = of {
             match told {
                 Ok(Told::Reply(answer)) => self.over(id, answer),

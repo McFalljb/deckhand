@@ -230,6 +230,8 @@ pub(super) struct Turn {
     pub streams: Vec<(Option<LinkId>, Channel, Arc<[u8]>)>,
     /// Which links end, and why.
     pub ended: Vec<(LinkId, Refusal)>,
+    /// Callers whose client runs are permanently revoked and must be forgotten immediately once stored.
+    pub forgotten: Vec<Caller>,
     /// Tokens whose programs have ended, as the gate has found.
     pub dead: Vec<Sha256>,
     /// Why the engine itself couldn't do something for it: `Life::because`.
@@ -254,7 +256,13 @@ impl Turn {
             || self.ends.is_some()
             || self.watches.is_some()
             || self.guards.is_some()
-            || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.to_clients.is_empty() && self.streams.is_empty() && self.ended.is_empty())
+            || !(self.decided.is_empty()
+                && self.to_holder.is_empty()
+                && self.events.is_empty()
+                && self.to_clients.is_empty()
+                && self.streams.is_empty()
+                && self.ended.is_empty()
+                && self.forgotten.is_empty())
     }
     /// The most that anything does which leaves, and so how well this unit has to be stored.
     pub fn effect(&self) -> Effect {
@@ -524,6 +532,11 @@ impl Cx<'_> {
             self.tell(links::News::Went(link));
         }
         self.turn.ended.push((link, why));
+    }
+    /// Disposes of every client run belonging to `caller` once this unit commits (sending `links::News::Left`
+    /// immediately rather than waiting `CLIENT_WAIT`). Call after ending every live link of `caller`.
+    pub fn forget_caller(&mut self, caller: Caller) {
+        self.turn.forgotten.push(caller);
     }
 
     /// The request goes on with `step` once `on` came. It is the last thing a handler does: `return cx.wait(…)`.

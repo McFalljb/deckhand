@@ -72,7 +72,7 @@ domains! {
     viewer: Viewer [Workspace Docs Sessions];
     tabhost: TabHost [Workspace Terminals Activity Sessions];
     comments: Comments [Activity Harnesses Sessions];
-    web: Web [Docs Activity Sessions TabHost];
+    web: Web [Settings Activity];
     atlas: Atlas [Settings Memory Ledger Harnesses Activity Sessions];
     jobs: Jobs [Settings Policy Workspace Docs Terminals Launches Activity Ledger Harnesses Sessions Viewer Atlas];
     plugins: Plugins [Settings Policy Launches Ledger Services Activity Harnesses Sessions TabHost Jobs];
@@ -245,7 +245,7 @@ const ABOVE_FOLDERS: workspace::AllAbove = workspace::AllAbove::new(&[&docs::InF
 /// Whoever stands above `ledger`, for the user's grants. Whose an agent is, `activity` knows. The user's accounts will be `harness`' (H3), and
 /// when a browser was paired `web` knows (W4-G). Until then there is no account to name, and no browser gives an agent more.
 const ABOVE_LEDGER: ledger::Above =
-    ledger::Above { whose: |model, agent| activity::account_of(model, *agent).map(|(harness, account)| (harness.clone(), account.cloned())), account: |_, _, _| None, paired: |_, _| None };
+    ledger::Above { whose: |model, agent| activity::account_of(model, *agent).map(|(harness, account)| (harness.clone(), account.cloned())), account: |_, _, _| None, paired: web::paired_at };
 
 /// Whoever stands above `activity`. What an agent is told at its start: first the instructions of a harness that reads them from no file
 /// (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D). Who goes by where in its conversation it is: `mail`. Who

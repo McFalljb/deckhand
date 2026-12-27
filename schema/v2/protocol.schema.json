@@ -1290,7 +1290,7 @@
       "type": "object"
     },
     "AgentNews": {
-      "description": "`result_file`: all of a result that is too long for `agent.status`.\n`unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.\n`stalled`: it stands still in its turn, since then.",
+      "description": "`run`: the run this news is about, as in `agent.status`.\n`result_file`: all of a result that is too long for `agent.status`.\n`unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.\n`stalled`: it stands still in its turn, since then.",
       "properties": {
         "activity": {
           "$ref": "#/$defs/ActivityState"
@@ -1318,6 +1318,9 @@
             }
           ]
         },
+        "run": {
+          "$ref": "#/$defs/Positive"
+        },
         "stalled": {
           "anyOf": [
             {
@@ -1344,6 +1347,7 @@
       },
       "required": [
         "agent",
+        "run",
         "title",
         "activity"
       ],
@@ -1961,7 +1965,7 @@
       ]
     },
     "AgentRow": {
-      "description": "`stalled`: one that an agent started stands still in its turn, since then.",
+      "description": "`run`: which run of this agent, from one on.\n`stalled`: one that an agent started stands still in its turn, since then.",
       "properties": {
         "account": {
           "anyOf": [
@@ -2057,6 +2061,9 @@
         "role": {
           "$ref": "#/$defs/AgentRole"
         },
+        "run": {
+          "$ref": "#/$defs/Positive"
+        },
         "session": {
           "anyOf": [
             {
@@ -2119,6 +2126,7 @@
       },
       "required": [
         "agent",
+        "run",
         "harness",
         "role",
         "activity",
@@ -31978,6 +31986,11 @@
         {
           "const": "gone",
           "description": "They have ended, or are in another conversation.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "Whoever asked took it back.",
           "type": "string"
         }
       ]

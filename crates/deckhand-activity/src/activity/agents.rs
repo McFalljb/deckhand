@@ -30,13 +30,13 @@ use deckhand_files::secrets;
 use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::{self, ActivityState, Came, Exit, Failed, Kept, NeedsUser, NewIds, Odd, Outcome, Report, Reporter},
-    agent::{AgentNews, Fact, IntegrationAbility, MatchedNews, NewsItem, TaskKind, TaskNews, TaskRow, TurnEnd, WatchNews, Watched, WatchedFor},
+    agent::{AgentNews, Fact, IntegrationAbility, MatchedNews, NewsItem, Sender, TaskKind, TaskNews, TaskRow, TurnEnd, WatchNews, Watched, WatchedFor},
     caller::{AgentRole, Caller, Placement},
     command::agents::TaskNamed,
     error::{ErrorCode, Refusal},
     id::{AgentId, AskId, SessionId, TabId, TaskId},
     message::{AgentChanged, Happened, PromptSubmitted, TurnFinished},
-    number::Serial,
+    number::{Positive, Serial},
     text::{HarnessId, Line, Text, Wall},
 };
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,8 @@ pub struct Title {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Agent {
     kept: Kept,
+    #[serde(default = "first_run")]
+    pub(super) run: Positive,
     pub(super) known: Known,
     /// From its start until nothing more comes of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -348,6 +350,10 @@ fn line(words: &Words) -> Line {
 
 // ---- the door, for the domains above
 
+fn first_run() -> Positive {
+    Positive::new(1).unwrap()
+}
+
 /// **Whoever makes an agent says so here,** in the unit that does: after `policy::begins` and before `launch::start`. It is
 /// `NotStarted` until `began`. This is for a new one: `again` is for one that goes on.
 pub fn comes(cx: &mut Cx<'_>, agent: AgentId, new: New) {
@@ -357,7 +363,7 @@ pub fn comes(cx: &mut Cx<'_>, agent: AgentId, new: New) {
     let doing = Doing::new(activity::Activity::new(agent, role, harness, reporter, answers), now);
     let its = &mut cx.model[Activity];
     assert!(its.agents.get(&agent).is_none(), "{agent} is there already, and stays who it is");
-    let row = Agent { kept: doing.activity.kept().clone(), known, program: None, muted: false, taken_over: false, whose: Whose::TheUsers, owes: false, ended: None, stalled: None };
+    let row = Agent { run: first_run(), kept: doing.activity.kept().clone(), known, program: None, muted: false, taken_over: false, whose: Whose::TheUsers, owes: false, ended: None, stalled: None };
     its.agents.insert(agent, row);
     its.doing.insert(agent, doing);
     news::comes(cx, agent);
@@ -395,6 +401,9 @@ pub fn began(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey) {
     let its = &mut cx.model[Activity];
     its.change(agent, |row| {
         let is_next = row.ended.take().is_some();
+        if is_next || row.program.is_some() {
+            row.run = Positive::new(row.run.get() + 1).expect("another run");
+        }
         if let Whose::Of(starter) = &mut row.whose
             && is_next
         {
@@ -520,6 +529,17 @@ pub fn is_ending(model: &Model, agent: AgentId) -> bool {
 /// Whether there is a record of it, also one that this core can't read.
 pub fn is_there(model: &Model, agent: AgentId) -> bool {
     model[Activity].agents.get(&agent).is_some() || model[Activity].agents.unread().any(|it| it == agent)
+}
+/// Both ends of a message are named as they were at admission, not by looking up a tab when it arrives.
+pub fn address(model: &Model, agent: AgentId) -> Option<(Sender, Option<Place>)> {
+    let its = &model[Activity];
+    let row = its.agents.get(&agent)?;
+    let a = &its.doing.get(&agent)?.activity;
+    if !matches!(row.program, Some(Program::Runs(_))) || a.answers() && a.has_result() && !a.in_turn() {
+        return None;
+    }
+    let folder = a.folder().and_then(|it| Place::new(it.as_str()).ok()).or_else(|| row.known.folder.clone());
+    Some((Sender { agent, harness: a.harness().clone(), title: its.title(agent), tab: row.known.tab, conversation: a.conversation().cloned() }, folder))
 }
 /// Whether its integration has a link now, and has said over it how everything is.
 pub fn is_linked(model: &Model, agent: AgentId) -> bool {
@@ -744,8 +764,9 @@ fn tells_of(cx: &mut Cx<'_>, parent: AgentId, agent: AgentId) -> bool {
     let Some(activity) = its.doing.get(&agent).map(|doing| doing.is.clone()) else { return false };
     if shown::is_shown_to(cx.model, parent, agent) {
         let unheard = news::unheard(its, agent, parent).filter(|_| matches!(activity, ActivityState::Exited(_)));
-        let (stalled, result_file) = (its.agents.get(&agent).and_then(|row| row.stalled), results::file_for(cx.model, parent, agent));
-        let news = AgentNews { agent, title: its.title(agent), activity: shown::state_to(cx.model, parent, activity), result: its.result(agent), result_file, unheard, stalled };
+        let row = its.agents.get(&agent).expect("it is there");
+        let (run, stalled, result_file) = (row.run, row.stalled, results::file_for(cx.model, parent, agent));
+        let news = AgentNews { agent, run, title: its.title(agent), activity: shown::state_to(cx.model, parent, activity), result: its.result(agent), result_file, unheard, stalled };
         tell(cx, parent, NewsItem::Agent(news), Voice::Wakes);
     } else if let ActivityState::Exited(_) = activity {
         tell(cx, parent, NewsItem::Watch(WatchNews { what: Watched::Agent(agent), title: None, happened: Some(WatchedFor::Exited), result: None }), Voice::Wakes);

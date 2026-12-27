@@ -200,6 +200,7 @@ fn row(see: &See<'_>, agent: AgentId, whole: bool) -> Option<AgentRow> {
     state_for(see, &mut state);
     Some(see.all(AgentRow {
         agent,
+        run: row.run,
         harness: activity.harness().clone(),
         role: activity.role(),
         activity: state,

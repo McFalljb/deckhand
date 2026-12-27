@@ -43,18 +43,18 @@ use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     activity::{ActivityState, Seen},
     command::agents::WatchRow,
-    id::{AgentId, AskId, NoticeId, TabId, TaskId},
+    id::{AgentId, AskId, MailId, NoticeId, TabId, TaskId},
     news::{Piece, Queue},
     number::Count,
     view::{ViewName, Views},
 };
 
 pub use agents::{
-    Account, Known, New, Title, again, answered, asked, asks_there, began, comes, does, does_behind, ended, forgotten, is_at, is_ending, is_linked, is_there, known, link, mute, never_ran, prompted,
-    stops, taken_over, warned, was_read,
+    Account, Known, New, Title, address, again, answered, asked, asks_there, began, comes, does, does_behind, ended, forgotten, is_at, is_ending, is_linked, is_there, known, link, mute, never_ran,
+    prompted, stops, taken_over, warned, was_read,
 };
 pub use asks::in_confirmations;
-pub use news::{Voice, can_tell, has_unread_news, held_up, is_held, revoke, says, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
+pub use news::{Voice, bind_sender, can_tell, has_unread_news, held_up, is_held, revoke, says, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
 pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
 pub use report::{AtItsStart, Follows, as_it_is_kept, flags_are_the_users, saw};
 pub use shown::{account_of, agents, event_for, find, goes_on, harness_of, in_tab, is_shown, is_tab_shown, is_taken_over, no_such_agent, runs_on, signed_in, starter, target};
@@ -130,6 +130,8 @@ pub enum News {
     Untold(AgentId),
     /// It says that it was shown news, up to some piece. How far each is now, `is_held` knows.
     Shown(AgentId, Vec<Count>),
+    /// Which messages it actually saw, before old news makes way for new.
+    MailShown(AgentId, Vec<MailId>),
     /// Something that it was to be told was taken back (`withdraw`, `revoke`). Whoever did that can have told it something else in the same
     /// unit, so only once that is done one can say whether anything is left for it to go on with.
     TakenBack(AgentId),

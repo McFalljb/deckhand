@@ -1,0 +1,2 @@
+["mail_1",{"from":{"agent":"agt_1","title":"First","harness":"pi","tab":"tab_1"},"role":"tab_agent","to":{"agent":"agt_2","title":"Second","harness":"claude","conversation":"conv_two"},"folder":"/project","expires":120000,"question":true,"wake":true,"text":"Which port?","state":"queued"}]
+["mail_2",{"from":{"agent":"agt_2","title":"Second","harness":"pi"},"role":"tab_agent","to":{"agent":"agt_1","title":"First","harness":"pi"},"question":true,"wake":true,"text":"Done?","state":"answered","reply":{"text":"Yes"},"over":1}]

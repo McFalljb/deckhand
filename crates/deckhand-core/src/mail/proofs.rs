@@ -1,6 +1,7 @@
 //! What an agent asks its user and shows them, by what the two are told: agent 1 with its integration, and the user's window.
 
 pub(crate) mod items;
+pub(crate) mod messages;
 pub(crate) mod panels;
 
 use std::time::Duration;

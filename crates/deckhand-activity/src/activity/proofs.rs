@@ -911,8 +911,15 @@ fn whoever_goes_on_has_what_it_had() {
     team.reports(1, &[now(false, &[])]);
     team.starts(2, child_of(1, 2, true));
     team.reports(2, &[now(true, &[]), talks(ONE, Some(false)), gives("42")]);
+    let end = |team: &mut Team, run| {
+        let news = team.is_shown_all(1);
+        let [NewsItem::Agent(it)] = news.as_slice() else { panic!("one end: {news:?}") };
+        assert_eq!(it.run.get(), run);
+        assert_eq!(team.looks_at(1, "agt_2").unwrap().run, it.run);
+        vec![short_news(&news[0])]
+    };
     team.ends(2, Some(Exit::Code(0)));
-    assert_eq!((team.told(1), team.state(1)), (vec!["no 2 exited done: 42".into()], "idle".into()));
+    assert_eq!((end(&mut team, 1), team.state(1)), (vec!["no 2 exited done: 42".into()], "idle".into()));
     let line = |team: &mut Team| {
         let tasks = team.row(1).tasks.unwrap();
         assert_eq!((tasks.len(), tasks[0].agent), (1, Some(agent(2))));
@@ -922,6 +929,8 @@ fn whoever_goes_on_has_what_it_had() {
     team.goes_on(2);
     assert_eq!(team.state(2), "not_started");
     team.begins(2, 12);
+    team.restarts();
+    team.reports(1, &[now(false, &[])]);
     let next = line(&mut team);
     assert!(first.1 && !next.1 && first.0 != next.0, "a run that was told as ended stays so, and the next one is another: {first:?}, {next:?}");
     assert_eq!((team.state(1), team.looks_at(1, "agt_2").unwrap().conversation), ("waiting_on_background".into(), Some(ONE.parse().unwrap())));
@@ -937,7 +946,7 @@ fn whoever_goes_on_has_what_it_had() {
     assert_eq!(team.state(1), "waiting_on_background");
     team.ends(12, Some(Exit::Code(1)));
     team.waits(5_000);
-    assert_eq!((team.told(1), team.state(1)), (vec!["no 2 exited failed program_failed".into()], "idle".into()));
+    assert_eq!((end(&mut team, 2), team.state(1)), (vec!["no 2 exited failed program_failed".into()], "idle".into()));
 }
 
 /// What was told of one that ended stays, whatever becomes of those that go on without it.

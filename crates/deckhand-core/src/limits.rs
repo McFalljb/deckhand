@@ -7,6 +7,19 @@ deckhand_engine::limits! {
     /// Agents that work at once for one that no agent started for a result, those included that their own start, if they may.
     CHILDREN_MAX: usize = 16, Workers Refuse;
 
+    /// A message or an answer, before cleaning, in bytes.
+    MAIL_BYTES_MAX: usize = 16 << 10, Wire Refuse;
+    /// Unread by one agent, including what waits for the user's yes.
+    MAIL_UNREAD_MAX: usize = 16, Wire Refuse;
+    /// Questions between agents that still expect an answer.
+    MAIL_QUESTIONS_MAX: usize = 64, Wire Refuse;
+    /// Finished messages, apart from answers that still have to be shown.
+    MAIL_KEPT_MAX: usize = 256, Wire DropOldest;
+    /// A question's lifetime in milliseconds: shortest, usual and longest.
+    MAIL_LIFE: [u32; 3] = [5_000, 120_000, 600_000], Wait GiveUp;
+    /// Burst and messages per second on Strict, Balanced and Free.
+    MAIL_RATE: [(u64, u64); 3] = [(20, 1), (30, 1), (500, 50)], Wire Refuse;
+
     /// Questions of one agent that wait, wherever in its conversation it asked them: open ones, and those whose answer it hasn't been shown.
     /// Open ones from elsewhere give way to a new one.
     ITEMS_MAX: usize = 20, Wire Refuse;

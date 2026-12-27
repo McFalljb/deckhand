@@ -8,6 +8,36 @@ use crate::{
     probe::Probe,
 };
 
+#[test]
+fn a_direct_change_follows_no_link_and_an_archive_stays_after_undo() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let files = desk.there.0.borrow().files.clone();
+    files.put("/w/a", "a");
+    files.link("/w/b", "/w/a");
+    files.link("/w/other", "/w");
+    let file = || NewFile { text: b"a".as_slice().into(), mode: 0o600 };
+    let run = |desk: &mut Desk, parts| {
+        let change = Change { kind: LedgerKind::Prompt, action: Line::cleaned("archived"), summary: None, why: None, parts, is_kept: true };
+        desk.does(|cx| begin_to_change(cx, change, "live came done or live came WHY").unwrap());
+        rests(desk);
+    };
+    let before = tree(&desk);
+    for path in ["/w/b", "/w/other/a"] {
+        run(&mut desk, vec![Part::Direct { at: Place::new(path).unwrap(), was: Image::of_text(b"a"), to: Some(New::File(file())) }]);
+        assert_eq!(tree(&desk), before);
+        assert!(changes(&desk).is_empty());
+    }
+    let copy = Part::Archive { at: Place::new("/w/old/a").unwrap(), copy: file() };
+    let remove = Part::Direct { at: Place::new("/w/a").unwrap(), was: Image::of_text(b"a"), to: None };
+    run(&mut desk, vec![copy, remove]);
+    assert_eq!(text(&desk, "/w/a"), "-");
+    let id = last(&desk);
+    assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap().undone, [id]);
+    assert_eq!(["/w/a", "/w/old/a"].map(|at| text(&desk, at)), ["a", "a"]);
+    is_at_rest(&desk);
+}
+
 /// Every kind of part, there and back and there again. Whoever undoes an undo has the change again.
 #[test]
 fn a_change_goes_back_and_comes_again() {

@@ -280,6 +280,8 @@ enum How {
     Saved,
     /// What was there was moved into the ledger, if anything was, and something new came.
     Moved,
+    /// A second copy which the user keeps when undoing the change that made it.
+    Archived,
     /// Nobody here did it: it was seen there. The text that was there before is kept, if it is known.
     Seen,
 }

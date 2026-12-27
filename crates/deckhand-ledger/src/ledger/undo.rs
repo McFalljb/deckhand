@@ -19,7 +19,7 @@ use super::{
     check::note,
     groups, hears_of,
     image::Image,
-    work::{Moves, Ours, Text, To, Todo, kept_at, left_at},
+    work::{Moves, Ours, Route, Text, To, Todo, kept_at, left_at},
 };
 use crate::{
     engine::{Cx, Handle, On, Outcome, Step, UnitNo, on},
@@ -209,7 +209,7 @@ fn begins(cx: &mut Cx<'_>, id: ChangeId) -> Result<(ChangeId, On<ChangeId>), Ref
                     Image::File(hash) if how != How::Moved => To::Text(kept, hash),
                     was => To::Kept(kept, was),
                 };
-                Todo::Whole { at, was: is, to, undoes }
+                Todo::Whole { at, was: is, to, undoes, route: Route::Direct }
             }
             Piece::Line { at, was, is, stood, .. } => Todo::Line { at, was: is, to: was.map(|was| Text::Kept(kept, was)), stood, undoes },
             Piece::Moved { from, to, id, kind, .. } => Todo::Move { from: to, is: Moves::Itself(id, kind), to: from },
@@ -217,7 +217,8 @@ fn begins(cx: &mut Cx<'_>, id: ChangeId) -> Result<(ChangeId, On<ChangeId>), Ref
         }
     };
     // (the last one first: each finds what it left)
-    let todo = (0..row.parts.len() as u32).rev().map(back).collect();
+    let goes_back = |n: &u32| !matches!(row.parts[*n as usize], Piece::Whole { how: How::Archived, .. });
+    let todo = (0..row.parts.len() as u32).rev().filter(goes_back).map(back).collect();
     let mut tidies: Vec<_> = row.parts.iter().flat_map(Piece::folders).cloned().collect();
     tidies.sort();
     tidies.dedup();

@@ -72,11 +72,18 @@ impl fmt::Debug for Order {
         write!(f, "{}", self.change)
     }
 }
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Route {
+    Follow,
+    Direct,
+    Archive,
+}
 pub(super) enum Todo {
     Whole {
         at: Place,
         was: Image,
         to: To,
+        route: Route,
         undoes: Option<Ours>,
     },
     Line {
@@ -367,10 +374,10 @@ fn looks<'a>(files: &mut dyn Files, order: &'a Order, keeps: &mut Keeps) -> Resu
         // `keep`: what was there before. `leaves`: what will be there. Without that only what somebody else does there later couldn't be
         // taken back.
         let (piece, item, keep, leaves) = match todo {
-            Todo::Whole { at, was, to, undoes } => {
+            Todo::Whole { at, was, to, undoes, route } => {
                 let is = to.image();
                 let is_text = matches!((was, is), (Image::File(_), Image::File(_)));
-                let seen = if undoes.is_some() { exactly(files, at) } else { look(files, at, if is_text { Last::Followed } else { Last::Itself }) };
+                let seen = if *route != Route::Follow { exactly(files, at) } else { look(files, at, if is_text { Last::Followed } else { Last::Itself }) };
                 let Seen { at, is: thing, image, text } = seen?;
                 if image != *was {
                     return Err(Not { why: changed(&at), of: undoes.as_ref().map(|ours| (at, ours)) });
@@ -390,7 +397,13 @@ fn looks<'a>(files: &mut dyn Files, order: &'a Order, keeps: &mut Keeps) -> Resu
                 // (what was moved is moved back, also if it is a text. And somebody else's file can be larger than any that is kept as a
                 // text: so an undo moves it away whole)
                 let is_whole = matches!(to, To::Kept(..)) || undoes.is_some() && text.as_ref().is_some_and(|text| fits(text).is_err());
-                let how = if is_text && !is_whole { How::Saved } else { How::Moved };
+                let how = if *route == Route::Archive {
+                    How::Archived
+                } else if is_text && !is_whole {
+                    How::Saved
+                } else {
+                    How::Moved
+                };
                 if how == How::Saved {
                     text.iter().chain(&leaves).try_for_each(|text| fits(text))?;
                 }

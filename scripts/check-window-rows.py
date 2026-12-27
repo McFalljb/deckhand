@@ -283,12 +283,12 @@ TAKEN = [  # (what, [(file, its text, what stands there then)], the rows that ar
     ("an action, a notice and a setting", [
         (ACTIONS, r'(?m)^    a\("add_cursor_above".*\n', ""),
         ("window/defaults/panels/atlas/log.js", r'toast\(`\$\{plural\(undone', 'say(`${plural(undone'),
-        (MODEL, r'(?m)^.*"tab_size", "editor", "Tab size".*\n', "")],
-     ["window_action:add_cursor_above", "notice:window/defaults/panels/atlas/log.js:Log:*", "settings_page:editor/tab_size"]),
+        (MODEL, r'(?m)^.*"skill-new", "tools\.0", "Write a skill".*\n', "")],
+     ["window_action:add_cursor_above", "notice:window/defaults/panels/atlas/log.js:Log:*", "settings_page:tools.0/skill-new"]),
     ("a shortcut that is another", [("window/defaults/keys.json", r'"attention_view": "[^"]*"', '"attention_view": "alt-9"')], ["shortcut:keys:attention_view"]),
     ("a menu's word", [(MENUS, "About Deckhand", "About")], ["menu_item:about-about-deckhand"]),
     ("a button's word", [(FORM, '"Discard changes"', '"Discard"')], ["confirm:*:discard-changes", "control:window/defaults/panels/jobs/main.js:*"]),
-    ("a panel", [("window/defaults/panels/jobs/panel.json", r'"order": 40', '"order": 41')], ["panel:jobs"]),
+    ("a panel", [("window/defaults/panels/status_bar/panel.json", r'"order": 0', '"order": 1')], ["panel:status_bar"]),
     ("a notice that moved to another file", [("window/defaults/panels/atlas/log.js", r"(?s)\A(.*)\Z", ""), ("window/defaults/panels/atlas/diary.js", r"(?s)\A.*\Z", None)], []),
     ("a shortcut that only macOS keeps", [("window/defaults/keys.json", r'"attention_view": "[^"]*",', ""), ("window/defaults/keys-macos.json", r"\A\Z", '{"attention_view": "alt-cmd-."}')], ["shortcut:keys:attention_view"]),
     ("a menu item in another menu", [(MENUS, r'Run\("find_prev"\),\n', ""), (MENUS, r'(?=Run\("deck_view"\),)', 'Run("find_prev"),\n')], ["menu_item:find-prev"]),
@@ -299,7 +299,7 @@ TAKEN = [  # (what, [(file, its text, what stands there then)], the rows that ar
         (parity.ROWS, r'(?<=KitGallery:would-run-commands-find-one-one-id-id-label", status = "kept", )', 'progress = "done", test = "v2:own", '),
         ("window/defaults/panels/kit_gallery/main.js", r'Would run “\$\{id\}”', "Ran it")], ["notice:*:KitGallery:would-run-id"]),
     ("a button's word that only a comment has", [(FORM, '"Close Jobs"', '"Bye" /* Close Jobs */')], ["control:*jobs-close"]),
-    ("a file that is gone", [("window/defaults/layouts/main.json", r"(?s)\A.*\Z", "")], ["look:layouts/main", *["slot:*"] * 8]),
+    ("a file that is gone", [("window/defaults/layouts/main.json", r"(?s)\A.*\Z", "")], ["slot:*"] * 8),
 ]
 
 

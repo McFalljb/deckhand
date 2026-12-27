@@ -99,6 +99,7 @@ ALLOWED: dict[str, str] = {
     "agent_model_picker": "The action agent_model sends atlas.pick_model.",
     "holder_recover": "The update bar sends holder.recover.",
     # v2's command does it, from the same place in Settings and in the Dry Docks
+    "action_item_answer": "action_item.answer.",
     "add_antigravity_account": "agent.account.add.",
     "add_claude_account": "agent.account.add.",
     "dry_dock_add_resource": "dock.add_resource.",
@@ -136,9 +137,17 @@ ALLOWED: dict[str, str] = {
     "memory_rebuild": "memory.rebuild.",
     "memory_write": "memory.note, with the note that it replaces.",
     "remember": "memory.note.",
+    "set_atlas_learns": "memory.set_enabled.",
+    "set_folder": "folder.set.",
     "set_job_limits": "job.set_limits.",
+    "set_layout": "layout.set.",
+    "set_notifications": "notify.set.",
     "set_prompt_recall": "Gone by plan: agents search the memory, and get pinned notes at their start.",
     "set_project_harness": "agent.configure, with the project as its place.",
+    "update_check": "update.check.",
+    "update_download": "update.download.",
+    "update_later": "update.later.",
+    "update_skip": "update.skip.",
 }
 
 

@@ -179,7 +179,7 @@ fn without_folders(text: &str) -> String {
     let mut rest = text;
     let mut before = None;
     while let Some(c) = rest.chars().next() {
-        if rest.starts_with("://") && !rest.starts_with(":///") {
+        if rest.starts_with("://") && !rest.starts_with(":///") && !is_file_scheme(&out) {
             let (address, after) = rest.split_at(rest.find([' ', '\t', '\n', '"', '\'', '`', ')', ']', '>']).unwrap_or(rest.len()));
             out += address;
             rest = after;
@@ -197,6 +197,11 @@ fn without_folders(text: &str) -> String {
         }
     }
     out
+}
+fn is_file_scheme(out: &str) -> bool {
+    let Some(at) = out.len().checked_sub(4) else { return false };
+    let Some(prefix) = out.get(..at) else { return false };
+    out[at..].eq_ignore_ascii_case("file") && !prefix.chars().next_back().is_some_and(|c| is_word(c) || c == '+')
 }
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '.' | '-')
@@ -236,6 +241,11 @@ mod tests {
             (r#"read "/Users/jane doe/notes.md" twice"#, r#"read "notes.md" twice"#),
             ("(/Users/jane/x/y.md)", "(y.md)"),
             ("from file:///Users/jane/proj/z.md, then", "from file:z.md, then"),
+            ("file://localhost/Users/ada/private/app.js", "file:app.js"),
+            ("from FILE://localhost/Users/ada/private/app.js, then", "from FILE:app.js, then"),
+            ("file://my-mac.local/Users/jane doe/private/app.js", "file:app.js"),
+            ("see https://example.com/a/b (or file://localhost/Users/ada/x.js)", "see https://example.com/a/b (or file:x.js)"),
+            ("profile://example.com/a/b", "profile://example.com/a/b"),
             ("project:/Users/jane/proj", "project:proj"),
             ("~/jane-stuff/a.md changed", "a.md changed"),
             (r"C:\Users\jane\b.md", "b.md"),

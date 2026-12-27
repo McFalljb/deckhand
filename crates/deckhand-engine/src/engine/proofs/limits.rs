@@ -68,9 +68,12 @@ fn answers_are_kept_for_so_long_and_no_longer() {
         let record = Record::over(&asked(id), &answer(bytes), true);
         assert_eq!((record.end == requests::End::Untold, matches!(record.again(), Final::Refused(it) if it.refusal.code() == ErrorCode::AlreadyDone)), (end, end));
     }
-    // A code that pairs a browser isn't written down at all.
-    let pairs = Asked::new(&Model::new(CAST.domains), id, agent.welcome.caller.clone(), None, deckhand_protocol::command::desk::WebPair {}.into(), UnitNo::default());
-    assert_eq!(Record::over(&pairs, &answer(1), true).end, requests::End::Untold);
+    // A code that pairs a browser isn't written down at all, nor what a page says, logs or loads.
+    for secret in [CommandName::WebPair, CommandName::BrowserRead, CommandName::BrowserConsole, CommandName::BrowserNetwork] {
+        let command = testing::commands::one_of_each().remove(&secret).unwrap();
+        let asked = Asked::new(&Model::new(CAST.domains), id, agent.welcome.caller.clone(), None, command, UnitNo::default());
+        assert_eq!(Record::over(&asked, &answer(1), true).end, requests::End::Untold, "{secret}");
+    }
 }
 fn outcome_of(desk: &Desk, client: &Someone, id: RequestId) -> &'static str {
     match desk.core.model.engine.requests.get(&id).map(|record| (record.by == client.welcome.caller, &record.end)) {

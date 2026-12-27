@@ -264,9 +264,13 @@ impl Work for Looks {
         let program = find::now(outside.files(), &self.places, self.harness.facts(), &self.shell);
         let conversation = self.conversation.as_ref().map(|it| {
             let Some(path) = &self.source else { return self.harness.find(outside, &self.home, Which::One(it)) };
-            let file = outside.files().at(path, Last::Itself).ok().and_then(|found| found.is).filter(|thing| thing.kind == Kind::File);
-            let them = file.into_iter().map(|_| adapter::Conversation { conversation: it.clone(), folder: None, began: None }).collect();
-            Found { them, whole: Ok(()) }
+            match outside.files().at(path, Last::Itself) {
+                Ok(found) => {
+                    let them = found.is.filter(|thing| thing.kind == Kind::File).into_iter().map(|_| adapter::Conversation { conversation: it.clone(), folder: None, began: None }).collect();
+                    Found { them, whole: Ok(()) }
+                }
+                Err(why) => Found { them: vec![], whole: Err(why) },
+            }
         });
         let works_in = WorksIn::look(outside.files(), &self.folder);
         Ok(Saw { looked: self, program, conversation, works_in })

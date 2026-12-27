@@ -72,6 +72,9 @@ pub enum News {
     Colours,
     /// The user is at this client now, with their keyboard, or isn't any more.
     Front { link: LinkId, front: bool },
+    /// What this machine's own window says of itself, each time that it does. (Whoever is elsewhere doesn't count: it is for what is done
+    /// only while somebody can see it here.)
+    Window { link: LinkId, hidden: bool, shows_usage: bool },
 }
 impl Domain for Settings {
     const FOR_ENGINE: ForEngine = ForEngine::Keeping(FOR_ENGINE);
@@ -282,8 +285,12 @@ pub fn system_is(cx: &mut Cx<'_>, light: bool) {
 /// What only a client knows of itself.
 fn facts(cx: &mut Cx<'_>, link: LinkId, it: Facts) {
     cx.tell(News::Front { link, front: it.focused && !it.hidden });
+    if *cx.caller != (Caller::UserHere {}) {
+        return;
+    }
+    cx.tell(News::Window { link, hidden: it.hidden, shows_usage: it.usage_visible == Some(true) });
     // (a terminal has the same colours for all who look. So one of them says what the system is: this machine's own window)
-    if let Some(light) = it.light.filter(|_| *cx.caller == Caller::UserHere {}) {
+    if let Some(light) = it.light {
         system_is(cx, light);
     }
 }

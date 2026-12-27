@@ -1,0 +1,3 @@
+[{"harness":"claude"},{"home":"/home/ada/.claude","is":{"kind":"read"},"read":1795000000000,"is_live":true,"limits":[{"percent":40.5,"resets":1795003600000,"minutes":300},{"minutes":10080},{"name":"Opus","percent":60.0,"minutes":10080}],"named":1794999000000,"reached":1795003600000,"plan":"max","credits":"spend $12.50 of $50.00"}]
+[{"harness":"codex","folder":"/home/ada/.codex-work"},{"home":"/home/ada/.codex-work","is":{"kind":"no_limits","paid_by":"api_key"},"read":1795000000000,"account":"00112233445566778899aabbccddeeff"}]
+[{"harness":"codex"},{"home":"/home/ada/.codex","is":{"kind":"signed_out"},"read":1795000000000}]

@@ -75,7 +75,7 @@ fn claude_lines_are_read() {
     assert_eq!((message.is_api_error, message.error, message.has_thinking), (true, Some("rate_limit"), true));
     assert_eq!((message.text(), message.texts().next()), ("Done\nReally".into(), Some(" Done")));
     assert_eq!(message.calls().collect::<Vec<_>>(), [Call { id: "t1", name: "Read", arguments: Some(&serde_json::json!({ "path": "a" })) }]);
-    assert_eq!(message.usage, Some(Usage { input: Some(5), output: Some(7), cache_read: Some(3), cost: 0.1 }));
+    assert_eq!(message.usage, Some(Usage { input: Some(5), output: Some(7), cache_read: Some(3), cache_write: None, cost: 0.1 }));
 
     let line = object(
         r#"{"type":"user","message":{"role":"user","usage":{},"content":[
@@ -207,7 +207,7 @@ fn pi_lines_are_read() {
     let pi::Line::Message(message) = pi::line(&line) else { panic!() };
     assert_eq!((message.is_user, message.provider, message.model, message.stop_reason, message.time), (false, Some("antigravity"), Some("gemini-3"), Some("stop"), Some(17_000)));
     assert_eq!((message.text(), message.calls().map(|call| call.name).collect::<Vec<_>>()), ("Hi".into(), vec!["bash"]));
-    assert_eq!(message.usage, Some(Usage { input: Some(100), output: Some(50), cache_read: Some(2), cost: 0.25 }));
+    assert_eq!(message.usage, Some(Usage { input: Some(100), output: Some(50), cache_read: Some(2), cache_write: Some(4), cost: 0.25 }));
 
     let usage = Some(Usage { input: Some(1), ..Usage::default() });
     let data = object(r#"{"goal":1}"#);

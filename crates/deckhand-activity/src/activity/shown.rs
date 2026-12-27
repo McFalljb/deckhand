@@ -89,6 +89,11 @@ pub fn harness_of(model: &Model, agent: AgentId) -> Option<(HarnessId, Option<Ac
     let its = &model[Activity];
     Some((its.doing.get(&agent)?.activity.harness().clone(), its.agents.get(&agent)?.known.account.clone()))
 }
+/// Its harness, and the account that it runs with. `None` in there: the harness's own home.
+pub fn signed_in(model: &Model, agent: AgentId) -> Option<(&HarnessId, Option<&Account>)> {
+    let its = &model[Activity];
+    Some((its.doing.get(&agent)?.activity.harness(), its.agents.get(&agent)?.known.account.as_ref()))
+}
 /// What a command is about that is about this agent, for whoever asks. **Every command that names one asks here.**
 pub fn target(see: &See<'_>, agent: AgentId) -> Target {
     let its = &see.model[Activity];

@@ -464,3 +464,21 @@ fn outlives_nobody(home: &Path, file: &Path, launch: &Arc<Launch>, runs: fn(&Wor
     assert_eq!(runs(&Worker::new(Pool::Programs, workers.0.clone(), Arc::default()), launch), Err(ErrorCode::Cancelled));
     assert!(!file.exists());
 }
+
+/// Where the clock is put forward in the night, that day begins an hour later in UTC than the next one, and some days have no midnight.
+#[test]
+fn a_day_begins_at_midnight_where_the_user_is() {
+    let at = |text: &str| Wall::at(text.parse::<Timestamp>().unwrap().as_millisecond());
+    let began = |zone: &str, moment: &str| midnight(TimeZone::get(zone).unwrap(), at(moment));
+    for (zone, moment, expected) in [
+        ("UTC", "2026-03-29T12:00:00Z", "2026-03-29T00:00:00Z"),
+        ("Europe/Berlin", "2026-03-29T12:00:00Z", "2026-03-28T23:00:00Z"),
+        ("Europe/Berlin", "2026-03-30T12:00:00Z", "2026-03-29T22:00:00Z"),
+        ("Europe/Berlin", "2026-03-28T23:00:00Z", "2026-03-28T23:00:00Z"),
+        ("America/New_York", "2026-01-01T04:59:59Z", "2025-12-31T05:00:00Z"),
+        ("Africa/Cairo", "2026-04-24T12:00:00Z", "2026-04-23T22:00:00Z"),
+    ] {
+        assert_eq!(began(zone, moment), at(expected), "{zone} {moment}");
+    }
+    assert_eq!(midnight(TimeZone::UTC, Wall::at(i64::MAX)).ms() % (24 * 60 * 60 * 1000), 0);
+}

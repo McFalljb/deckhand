@@ -198,6 +198,8 @@ pub struct Usage {
     pub input: Option<u64>,
     pub output: Option<u64>,
     pub cache_read: Option<u64>,
+    /// Only pi says it, so far as anybody asked.
+    pub cache_write: Option<u64>,
     /// In US dollars, 0 if it isn't said.
     pub cost: f64,
 }

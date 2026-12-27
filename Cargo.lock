@@ -831,6 +831,7 @@ dependencies = [
  "deckhand-trust",
  "hyper",
  "hyper-util",
+ "jiff 1.1.1",
  "libc",
  "notify",
  "process-wrap",

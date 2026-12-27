@@ -179,6 +179,7 @@ fn usage(of: &Object) -> Usage {
         input: read("input", "input_tokens"),
         output: read("output", "output_tokens"),
         cache_read: read("cacheRead", "cache_read_input_tokens"),
+        cache_write: read("cacheWrite", "cache_creation_input_tokens"),
         cost: if total > 0.0 { total } else { cost(of, "costUSD") },
     }
 }

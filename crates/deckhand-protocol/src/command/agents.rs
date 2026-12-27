@@ -360,7 +360,7 @@ args! {
     pub struct CommentOnTab { tab: TabId, what: Line ; crop: ImageData }
     pub struct CommentOnCode { tab: TabId, path: String, line: u32 ; end_line: u32, hunk: Text }
     /// A part of Deckhand's own window: what drew it, from which file, and where in the tree of components.
-    pub struct CommentOnWindow { component: Line ; drawn_by: Line, file: Line, path: Line, role: Line, label: Line, visible: bool, props: Json, client: Line, width: u32, height: u32 }
+    pub struct CommentOnWindow { component: Line ; drawn_by: Line, file: Line, path: Line, role: Line, label: Line, visible: Text, props: Json, client: Line, width: u32, height: u32 }
 }
 choice! {
     pub enum CommentSource { Page, App, Code, Window }

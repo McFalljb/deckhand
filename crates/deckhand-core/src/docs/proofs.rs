@@ -2213,7 +2213,7 @@ fn the_view_says_which_documents_are_open() {
 /// core until all has left, with a long history, a full pile, and somebody else who is told of it. Beside it a command that
 /// changes nothing: that much is the engine's, and this test's own world, which reads each message once more.
 #[test]
-#[ignore = "it says something only for an optimized build on a quiet machine"]
+#[ignore = "measures: says something only for an optimized build on a quiet machine"]
 fn how_long_a_key_takes() {
     for (name, bytes, at_most) in [("20 MB", DOC_BYTES_MAX as usize - 10_000, 1_000), ("100 KB", 100 << 10, 50)] {
         let mut desk = desk_with("a.md", &"let x = some_call(argument, 42); // \u{e9}\r\n".repeat(bytes / 41));
@@ -2279,7 +2279,7 @@ fn what_was_brought_back_often_costs_more() {
 
 /// The longest that an undo can take, and what makes it long: every one of these is a history that clients can make.
 #[test]
-#[ignore = "it says something only for an optimized build on a quiet machine"]
+#[ignore = "measures: says something only for an optimized build on a quiet machine"]
 fn how_long_the_worst_undo_takes() {
     let replaced = |batch: usize, edits: usize| (0..edits).map(|n| Edit { at: (batch * edits + n) * 2, delete: 1, insert: "b".into() }).collect();
     // how many batches of how many edits, all one group (or each its own, of one letter), the same of what somebody else wrote since,

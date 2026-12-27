@@ -275,16 +275,25 @@ impl Plain {
 
 #[test]
 fn every_order_of_reports_follows_the_rules() {
-    every_order(Reporter::Link, true);
+    every_order(Reporter::Link, true, 4);
 }
 #[test]
 fn every_order_of_reports_follows_the_rules_with_hooks() {
-    every_order(Reporter::Hooks, false);
+    every_order(Reporter::Hooks, false, 4);
 }
-/// Every order of up to `LONG` reports, from every state that is reached, with a child that runs and without one. Two orders that
+#[test]
+#[ignore = "the same for long: with two reports more"]
+fn every_order_of_two_reports_more_follows_them_too() {
+    every_order(Reporter::Link, true, 6);
+}
+#[test]
+#[ignore = "the same for long: with two reports more"]
+fn every_order_of_two_reports_more_follows_them_too_with_hooks() {
+    every_order(Reporter::Hooks, false, 6);
+}
+/// Every order of up to `long` reports, from every state that is reached, with a child that runs and without one. Two orders that
 /// leave everything the same go on as one.
-fn every_order(reporter: Reporter, answers: bool) {
-    const LONG: usize = 6;
+fn every_order(reporter: Reporter, answers: bool, long: usize) {
     let mut reached = BTreeMap::<String, usize>::new();
     let mut odd = BTreeSet::new();
     let mut looked = 0_usize;
@@ -292,7 +301,7 @@ fn every_order(reporter: Reporter, answers: bool) {
     let plain = Plain { hooks: reporter == Reporter::Hooks, answers, ..Plain::default() };
     let mut here = vec![(one(reporter, answers), Ids::default(), plain, vec![])];
     let mut seen = HashSet::new();
-    for _ in 0..LONG {
+    for _ in 0..long {
         let mut next = vec![];
         for (activity, ids, plain, path) in &here {
             for step in STEPS {

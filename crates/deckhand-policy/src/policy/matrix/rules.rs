@@ -692,7 +692,7 @@ fn each_command_is_in_the_area_that_the_plan_has_it_in() {
 }
 
 #[test]
-#[ignore = "36,000 cases more: a minute"]
+#[ignore = "the same for long: 36,000 cases more, a minute"]
 fn what_the_plan_says_whatever_is_true() {
     // (but for what an ordinary run looks at)
     let looked_at: BTreeSet<_> = Axes::new(1).pairs(false).iter().map(|case| format!("{case:?}")).collect();
@@ -700,7 +700,7 @@ fn what_the_plan_says_whatever_is_true() {
     each("the plan, every pair from everybody with all facts", cases, true);
 }
 #[test]
-#[ignore = "half a minute"]
+#[ignore = "the same for long: half a minute"]
 fn what_the_plan_says_with_much_in_the_way_at_once() {
     let axes = Axes::new(usize::MAX);
     let mut seen = BTreeSet::new();
@@ -731,7 +731,7 @@ fn the_whole(part: usize) {
 macro_rules! parts {
     ($($name:ident $part:literal)*) => { $(
         #[test]
-        #[ignore = "the whole, in eight parts: minutes each"]
+        #[ignore = "the same for long: the whole, in eight parts, minutes each"]
         fn $name() {
             the_whole($part);
         }

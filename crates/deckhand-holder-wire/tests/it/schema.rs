@@ -48,7 +48,7 @@ fn the_frozen_bytes() {
 /// Also when the wire's version has risen and the rest of the file is a new one.
 #[test]
 fn the_frozen_part_of_the_file_never_changes() {
-    let file: Value = serde_json::from_str(include_str!("../../../schema/holder-v2.json")).unwrap();
+    let file: Value = serde_json::from_str(include_str!("../../../../schema/holder-v2.json")).unwrap();
     assert_eq!(schema()["frozen"], file["frozen"]);
 }
 
@@ -69,7 +69,7 @@ fn the_file_is_this_language() {
 /// time.
 #[test]
 fn the_bytes_in_the_file_are_read() {
-    let file: Value = serde_json::from_str(include_str!("../../../schema/holder-v2.json")).unwrap();
+    let file: Value = serde_json::from_str(include_str!("../../../../schema/holder-v2.json")).unwrap();
     let mut read = 0;
     for m in file["frozen"]["messages"].as_array().unwrap().iter().chain(file["messages"].as_array().unwrap()) {
         let text = m["bytes"].as_str().unwrap();
@@ -105,7 +105,7 @@ fn schema() -> Value {
     let (frozen_types, types) = types.into_iter().partition::<Vec<_>, _>(|t| FROZEN.contains(&t["name"].as_str().unwrap()));
     let (frozen, messages) = messages().into_iter().partition::<Vec<_>, _>(|m| FROZEN.iter().any(|f| m["says"].as_str().unwrap().starts_with(f)));
     json!({
-        "about": "The language between the core and the session holder, protocol v2. crates/deckhand-holder-wire/tests/schema.rs compares it with the code. From the first release on, 'frozen' never changes, and the rest only grows: no number gets another meaning.",
+        "about": "The language between the core and the session holder, protocol v2. crates/deckhand-holder-wire/tests/it/schema.rs compares it with the code. From the first release on, 'frozen' never changes, and the rest only grows: no number gets another meaning.",
         "frozen": {
             "header": "length u32 (of what follows it), type u8, child key u64 (0: none), number u64, data; little-endian",
             "types": frozen_types,

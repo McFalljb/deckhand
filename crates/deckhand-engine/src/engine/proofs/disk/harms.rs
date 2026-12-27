@@ -107,7 +107,7 @@ fn nothing_is_lost_and_the_answer_is_true_whatever_happens() {
     many(Some(HISTORIES));
 }
 #[test]
-#[ignore = "as many as PROPTEST_CASES says"]
+#[ignore = "the same for long: as many as PROPTEST_CASES says"]
 fn nothing_is_lost_for_long() {
     many(None);
 }

@@ -25,7 +25,7 @@ fn sig(folder: &Path, name: &str) -> String {
 }
 
 #[test]
-#[ignore = "needs a published v1 release: see the top of this file"]
+#[ignore = "needs: a published v1 release, see the top of this file"]
 fn a_published_app_verifies() {
     let (folder, version) = published();
     let (key, name) = (PublicKey::of_releases(), app_name(version));
@@ -37,7 +37,7 @@ fn a_published_app_verifies() {
 }
 
 #[test]
-#[ignore = "needs a published v1 release: see the top of this file"]
+#[ignore = "needs: a published v1 release, see the top of this file"]
 fn a_published_core_archive_verifies_and_unpacks() {
     let (folder, version) = published();
     let (key, name) = (PublicKey::of_releases(), core_name(version, Target::LinuxX86_64));

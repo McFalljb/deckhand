@@ -1,6 +1,6 @@
 //! The files that the proofs of `tests/formal` read, put to a running core: whoever is in them is started, asks at the gate, and
 //! gets what the file says. So a proof holds of what happens. (That a file is what the generator writes now is the protocol's own
-//! test, `tests/generated.rs`.)
+//! test, `tests/it/generated.rs`.)
 
 use deckhand_protocol::{
     authority::Is,
@@ -178,7 +178,7 @@ fn what_the_proofs_read_of_each_limit_is_what_a_child_has() {
     assert_eq!(each_limit(true), 246 + 108 + 21);
 }
 #[test]
-#[ignore = "the other values for how far they get: a minute"]
+#[ignore = "the same for long: the other values for how far they get, a minute"]
 fn all_that_the_proofs_read_of_each_limit_is_what_a_child_has() {
     assert_eq!(each_limit(false), 996 - 375);
 }
@@ -283,7 +283,7 @@ fn what_the_proofs_read_of_the_table_is_what_happens() {
     assert!(looked.len() == 3 && looked.values().all(|times| *times > 15), "{looked:?}");
 }
 #[test]
-#[ignore = "the other 627: half a minute"]
+#[ignore = "the same for long: the other 627, half a minute"]
 fn all_that_the_proofs_read_of_the_table_is_what_happens() {
     assert!(of_the_table(false).values().sum::<usize>() > 617);
 }

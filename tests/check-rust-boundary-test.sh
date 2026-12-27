@@ -280,7 +280,7 @@ log-append: $EDGE has 1, $LIST says 0
 drive-flush: $EDGE has 1, $LIST says 0
 signals-pair: $EDGE has 1, $LIST says 0
 zoned-parse: crates/deckhand-settings/src/settings/mod.rs has 1, $LIST says 0
-ignored: $EDGE has 1, $LIST says 0
+ignored: $EDGE: it_fails is left out because \"it fails\"
 fixtures: not as tests/fixtures.lock says: tests/import-v1/box.py tests/readonly-corpus/words.txt
 lints: crates/deckhand-os/Cargo.toml lacks: [lints] workspace = true"
 

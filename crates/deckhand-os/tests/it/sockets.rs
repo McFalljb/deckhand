@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use deckhand_os::{fd, poll, process, pty, sock, wake};
 use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
 
-mod started;
+use crate::started;
 
 fn open_descriptors() -> usize {
     std::fs::read_dir("/dev/fd").unwrap().count()

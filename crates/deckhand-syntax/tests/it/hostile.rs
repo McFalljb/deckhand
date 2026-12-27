@@ -1,11 +1,9 @@
 //! Texts written to hurt: whoever can put a file into a project can choose what is read here.
 
-mod common;
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use common::{ROOM, SYNTAX, read, samples};
+use crate::common::{ROOM, SYNTAX, read, samples};
 use deckhand_syntax::{Language, Limits, Refused};
 
 /// What opens something, nests, or is looked at again and again.

@@ -19,7 +19,7 @@ use deckhand_protocol::{
 };
 use serde_json::Value;
 
-mod toml;
+use crate::toml;
 
 fn file(name: &str) -> String {
     fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/v1").join(name)).unwrap()

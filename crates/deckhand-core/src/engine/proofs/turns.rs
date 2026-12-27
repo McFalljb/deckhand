@@ -6,7 +6,7 @@ use std::time::Instant;
 use super::*;
 
 #[test]
-#[ignore = "it measures, and says nothing in a debug build"]
+#[ignore = "measures: says nothing in a debug build"]
 fn what_turns_cost() {
     fn says(what: &str, mut took: Vec<u64>) {
         let sum: u64 = took.iter().sum();

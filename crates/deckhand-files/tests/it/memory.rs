@@ -361,7 +361,7 @@ fn whoever_may_see_nothing_gets_nothing_from_any_question() {
         })
     };
     // (whoever adds a question adds it here)
-    let source = include_str!("../src/sqlite/memory/ask.rs");
+    let source = include_str!("../../src/sqlite/memory/ask.rs");
     let questions: Vec<&str> =
         source.split("    pub fn ").skip(1).filter(|it| it.contains("(&self")).filter_map(|it| it.split_once("(&self").filter(|(name, _)| !name.contains('('))).map(|it| it.0).collect();
     assert_eq!(questions, everything);
@@ -425,7 +425,7 @@ fn whoever_is_killed_leaves_whole_steps() {
     let folder = tempfile::tempdir().unwrap();
     let start = || {
         let mut builder = std::process::Command::new(std::env::current_exe().unwrap());
-        builder.args(["--exact", "a_builder_of_its_own"]).env(BUILDER, folder.path());
+        builder.args(["--exact", "memory::a_builder_of_its_own"]).env(BUILDER, folder.path());
         builder.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap()
     };
     let (mut killed_at_work, mut n) = (0, 0);
@@ -851,7 +851,7 @@ fn whoever_changes_what_goes_into_the_index_counts_up_its_number() {
     let list = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/agy-sqlite/summaries.db")).unwrap();
     gives.push(format!("{:?}", antigravity::chats(list).unwrap()));
     // each example of a secret, as it stands in their tests: there it is in parts, so that nobody finds one
-    gives.push(hidden_with_addresses(&include_str!("../src/secrets/tests.rs").replace("\", \"", "")).into_owned());
+    gives.push(hidden_with_addresses(&include_str!("../../src/secrets/tests.rs").replace("\", \"", "")).into_owned());
     assert!(gives.iter().all(|it| !it.contains(secret)));
 
     let hash = gives.iter().fold(sha2_16(""), |before, it| sha2_16(&format!("{before}{it}")));

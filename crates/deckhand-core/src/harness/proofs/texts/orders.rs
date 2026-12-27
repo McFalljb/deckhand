@@ -594,8 +594,16 @@ fn whatever_the_user_and_the_program_do_no_text_goes_where_it_shouldnt() {
 const ALL_ENDS: [Then; 18] = [Gives, Types, Submits, Asks(true), Works, Clears, Replaced, Arrives, Reads, CoreDies, LinkLost, LinkBack, NoRoom, Refuses, DiskFull, PutBack, TimeGoes, SendsFirst];
 #[test]
 fn whatever_ends_or_lasts_every_text_is_accounted_for() {
+    whatever_ends_or_lasts(2, &["the user has one typed again"]);
+}
+#[test]
+#[ignore = "the same for long: with one step more"]
+fn whatever_ends_or_lasts_every_text_is_accounted_for_too() {
+    whatever_ends_or_lasts(3, &[]);
+}
+fn whatever_ends_or_lasts(deep: usize, never: &[&str]) {
     // (the last one: over what the user has begun)
-    finds(&[(&[], 3), (&[Gives, Copies], 3), (&PASTED, 3), (&ENTERED, 3), (&[Types, Submits], 3), (&[Types, Reads, Gives, SendsFirst], 2)], &ALL_ENDS, &[]);
+    finds(&[(&[], deep), (&[Gives, Copies], deep), (&PASTED, deep), (&ENTERED, deep), (&[Types, Submits], deep), (&[Types, Reads, Gives, SendsFirst], deep - 1)], &ALL_ENDS, never);
 }
 proptest! {
     #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases / 4, max_shrink_iters: 2_000, ..ProptestConfig::default() })]

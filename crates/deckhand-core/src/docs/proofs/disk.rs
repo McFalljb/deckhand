@@ -1465,7 +1465,7 @@ fn a_power_cut_takes_only_what_was_given_up() {
 /// The same with this machine's own disk, which syncs for each copy: so only by hand, and never on somebody's Mac.
 /// `cargo nextest run --run-ignored only -p deckhand-core on_this_machines_own_disk_too`
 #[test]
-#[ignore = "it syncs thousands of times"]
+#[ignore = "needs: a disk that may sync thousands of times, so never somebody's Mac"]
 fn it_is_there_on_this_machines_own_disk_too() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();

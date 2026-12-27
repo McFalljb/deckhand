@@ -9,7 +9,7 @@
 //! - [`state`]: everything a holder hands over when it replaces itself. [`handoff`]: the bytes around that.
 //! - [`io`]: what the holder's logic needs of the world, so that a simulator can be the world.
 //!
-//! `schema/holder-v2.json` has all of it for people, and golden bytes; `tests/schema.rs` keeps the two equal.
+//! `schema/holder-v2.json` has all of it for people, and golden bytes; `tests/it/schema.rs` keeps the two equal.
 
 pub mod attach;
 pub mod frame;

@@ -19,7 +19,7 @@ pub const CLAUDES: [&str; 11] = [
     "CLAUDE_CODE_SESSION_*",
     "CLAUDE_CODE_MESSAGING_*",
 ];
-/// What Deckhand sets for its own. **Exactly these:** the user can have a `DECKHAND_…` of their own. (`tests/environment.rs` finds
+/// What Deckhand sets for its own. **Exactly these:** the user can have a `DECKHAND_…` of their own. (`tests/it/environment.rs` finds
 /// whoever sets one that isn't here.)
 pub const OURS: [&str; 5] = [SOCKET, TOKEN, "DECKHAND_STATUSLINE_DEPTH", "DECKHAND_APP", "DECKHAND_GUI_LAUNCH"];
 

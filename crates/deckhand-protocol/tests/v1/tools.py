@@ -4,7 +4,7 @@
   tools.py V1_SOURCE > tools.txt      (a checkout of v0.32.3)
 
 One line for each: `cli tab-command`, or `mcp browser_click button` for an argument. What became of each is in
-tools.toml, and tests/v1_tools.rs holds the two together.
+tools.toml, and tests/it/v1_tools.rs holds the two together.
 """
 import re
 import sys

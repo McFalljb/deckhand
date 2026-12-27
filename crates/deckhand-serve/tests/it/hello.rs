@@ -566,7 +566,7 @@ struct Played {
 }
 impl Played {
     fn new(program: &Path) -> Self {
-        let mut child = Command::new(program).args(["--exact", "played", "--nocapture"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child = Command::new(program).args(["--exact", "hello::played", "--nocapture"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
         let (stdin, says) = (child.stdin.take(), BufReader::new(child.stderr.take().unwrap()));
         Self { child, stdin, says }
     }

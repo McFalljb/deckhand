@@ -1,10 +1,14 @@
 //! What v1 let each caller do, against what the table says now. Each difference is named in `v1`, with its reason, so none
 //! comes about by itself.
 
-mod v1;
-
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::v1::{
+    When,
+    Who1::*,
+    rights::{Class, Mode, Settings, Who},
+    *,
+};
 use deckhand_protocol::{
     agent::Confinement,
     authority::{Asker, Is, Plugins, Target, Verdict, decide, row},
@@ -14,12 +18,6 @@ use deckhand_protocol::{
     policy::{Act, AgentRights, Decision, Level, Policies, Policy, Reach},
 };
 use serde_json::json;
-use v1::{
-    When,
-    Who1::*,
-    rights::{Class, Mode, Settings, Who},
-    *,
-};
 
 fn rights(policy: &Policy, role: AgentRole) -> AgentRights {
     Policies::new(policy.clone()).rights(None, role, Confinement::None, true).unwrap()

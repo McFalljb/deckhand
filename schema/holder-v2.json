@@ -1,5 +1,5 @@
 {
-  "about": "The language between the core and the session holder, protocol v2. crates/deckhand-holder-wire/tests/schema.rs compares it with the code. From the first release on, 'frozen' never changes, and the rest only grows: no number gets another meaning.",
+  "about": "The language between the core and the session holder, protocol v2. crates/deckhand-holder-wire/tests/it/schema.rs compares it with the code. From the first release on, 'frozen' never changes, and the rest only grows: no number gets another meaning.",
   "codes": [
     {
       "code": 1,

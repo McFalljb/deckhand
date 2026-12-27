@@ -1556,7 +1556,7 @@ fn whoever_was_overtaken_by_way_of_a_link_looks_again() {
 /// By what each is about, and not each with each. The most that there can be: all in places of their own, all in the same ones, and all of them
 /// lines of one file.
 #[test]
-#[ignore = "it says something only for an optimized build on a quiet machine"]
+#[ignore = "measures: says something only for an optimized build on a quiet machine"]
 fn what_lies_over_what_is_known_in_time() {
     use crate::limits::PARTS_MAX;
     let whole = |at: String| Piece::Whole { at: Place::new(&at).unwrap(), was: Image::Nothing, is: Image::of_text(b"x"), how: How::Moved, from: None, folders: vec![] };

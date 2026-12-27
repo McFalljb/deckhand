@@ -1,5 +1,5 @@
 //! The links by themselves, over real sockets and pipes, with a test in the core's place. Whoever is let in, and with a real
-//! core, is in `tests/hello.rs`.
+//! core, is in `tests/it/hello.rs`.
 
 use std::{
     fs::File,

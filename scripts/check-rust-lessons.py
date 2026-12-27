@@ -4,6 +4,7 @@ scripts/check-rust-boundary.sh runs it at the root of a tree. It reads the sourc
 
   check-rust-lessons.py          each rule's files have what its list says, and no other has any
   check-rust-lessons.py --lock   writes tests/fixtures.lock anew: for whoever changes a fixture on purpose
+  check-rust-lessons.py --long   for check-rust.sh: the packages with long tests, and a nextest filter for those left out that aren't
 
 A list only gets shorter. Whoever adds a file to one has read what the rule says, and why it doesn't hold there.
 """
@@ -80,42 +81,24 @@ RULES = [
     ("zoned-parse", CORE, r"\bparse\s*::\s*<[^;()]*\bZonedDateTime\b|\bZonedDateTime\s*(?:>\s*)?::\s*from_str\b|\bZonedDateTime\s+as\b[^;>]*FromStr",
      "This reads the machine's own files of time zones. Use `parse_zoned_datetime_with` and `TimeZoneDatabase::bundled()`.", ""),
 ]
-# Tests that don't run by themselves: longer ones of a kind that does, and what measures.
-IGNORED = """
+# Why a test is left out of the everyday run. The first kind `scripts/check-rust.sh long` runs. The others nobody does, so they are listed.
+REASON = r"the same for long(?::|$)|measures: .|needs: ."
+LONG = "the same for long"
+NEVER_RUN = """
 3 crates/deckhand-client/tests/real/speed.rs
-1 crates/deckhand-core/src/activity/proofs/stall.rs
-2 crates/deckhand-core/src/activity/proofs/told.rs
-1 crates/deckhand-core/src/docs/edit_cases.rs
-4 crates/deckhand-core/src/docs/proofs.rs
+1 crates/deckhand-core/src/activity/proofs/told.rs
+2 crates/deckhand-core/src/docs/proofs.rs
 1 crates/deckhand-core/src/docs/proofs/disk.rs
-1 crates/deckhand-engine/src/engine/proofs/disk/harms.rs
-1 crates/deckhand-engine/src/engine/proofs/disk/same.rs
 1 crates/deckhand-core/src/engine/proofs/turns.rs
-1 crates/deckhand-core/src/ledger/proofs/meddles.rs
 1 crates/deckhand-core/src/ledger/proofs/single.rs
 1 crates/deckhand-core/src/ledger/proofs/whole.rs
-2 crates/deckhand-core/src/memory/index/proofs.rs
-1 crates/deckhand-core/src/memory/proofs/orders.rs
-3 crates/deckhand-policy/src/policy/matrix/chains.rs
-2 crates/deckhand-policy/src/policy/matrix/formal.rs
-3 crates/deckhand-policy/src/policy/matrix/rules.rs
-4 crates/deckhand-policy/src/policy/matrix/since_v1.rs
-2 crates/deckhand-core/src/sessions/proofs/every.rs
-1 crates/deckhand-terminal/src/terminal/child/tests/model.rs
-1 crates/deckhand-terminal/src/terminal/picture/tests.rs
-1 crates/deckhand-terminal/src/terminal/viewers/tests.rs
-1 crates/deckhand-terminal/src/terminal/viewers/tests/model.rs
-3 crates/deckhand-terminal/src/terminal/vt/tests.rs
-2 crates/deckhand-terminal/src/terminal/vt/tests/harm.rs
 1 crates/deckhand-core/src/toolset/proofs.rs
-2 crates/deckhand-workspace/src/workspace/proofs/discard.rs
-1 crates/deckhand-workspace/src/workspace/proofs/looks.rs
-2 crates/deckhand-workspace/src/workspace/proofs/orders.rs
 2 crates/deckhand-holder/tests/logic/cost.rs
-7 crates/deckhand-holder/tests/logic/search.rs
-2 crates/deckhand-release/tests/published.rs
+2 crates/deckhand-release/tests/it/published.rs
 1 crates/deckhand-serve/src/macos/trash.rs
-1 crates/deckhand-serve/tests/import_v1.rs
+1 crates/deckhand-terminal/src/terminal/vt/tests/harm.rs
+1 crates/deckhand-terminal/src/terminal/vt/tests.rs
+1 crates/deckhand-workspace/src/workspace/proofs/orders.rs
 """
 FIXTURES, LOCK = ["tests/readonly-corpus", "tests/import-v1"], Path("tests/fixtures.lock")
 NEVER_RELEASED = ("crates/deckhand-sim/", "crates/deckhand-fake-app/")
@@ -151,6 +134,12 @@ def released(places):
     return {file: text for file, text in code.items() if not any(file == f"{it}.rs" or file.startswith(f"{it}/") for it in tests)}
 
 
+def left_out():
+    """(file, reason, name) of every test with an `ignore`, on whichever system."""
+    pattern = r'#\[(?:cfg_attr\([^\]]*?,\s*)?ignore\b(?:\s*=\s*"([^"]*)")?[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub )?(?:fn (\$?\w+))?'
+    return [(str(file), reason, name) for file in sorted(Path("crates").rglob("*.rs")) for reason, name in re.findall(pattern, file.read_text(encoding="utf-8"))]
+
+
 def fixtures():
     files = sorted(f for folder in FIXTURES for f in Path(folder).rglob("*") if f.is_file() and "__pycache__" not in f.parts and f.name != ".DS_Store")
     return "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f}\n" for f in files)
@@ -159,14 +148,25 @@ def fixtures():
 if sys.argv[1:] == ["--lock"]:
     LOCK.write_text(fixtures())
     sys.exit(0)
+if sys.argv[1:] == ["--long"]:
+    package = lambda file: file.split("/")[1]
+    print(*(f"-p {it}" for it in sorted({package(file) for file, reason, _ in left_out() if reason.startswith(LONG)})))
+    print(" | ".join(f"(package(={package(file)}) & test(/(^|::){name}$/))" for file, reason, name in left_out() if not reason.startswith(LONG)))
+    sys.exit(0)
 
 everything = released(ALL)
 for rule, places, pattern, instead, listed in RULES:
     here = tuple(f"{folder}/" for place in places.split() for folder in Path().glob(place))
     found = {file: n for file, text in everything.items() if file.startswith(here) and (n := len(re.findall(pattern, text, re.S)))}
     compare(rule, listed, found, instead)
-ignored = {str(file): n for file in sorted(Path("crates").rglob("*.rs")) if (n := len(re.findall(r"^\s*#\[ignore\b", file.read_text(encoding="utf-8"), re.M)))}
-compare("ignored", IGNORED, ignored, "A test that fails is mended, not left out. Only a longer one of a kind that runs by itself, or one that measures, is on the list.")
+never = {}
+for file, reason, name in left_out():
+    if not re.match(REASON, reason):
+        fail("ignored", f"{file}: {name} is left out because \"{reason}\"", "A test that fails is mended, not left out. One that is longer than a day's says "
+             "`the same for long: …`, and `check-rust.sh long` runs it. Nobody runs one that says `measures: …` or `needs: …`.")
+    elif not reason.startswith(LONG):
+        never[file] = never.get(file, 0) + 1
+compare("never-run", NEVER_RUN, never, "Nobody runs such a test. Is it no longer one of a kind that runs by itself? Then it says `the same for long: …`.")
 if fixtures() != LOCK.read_text():
     was = dict(line.split("  ")[::-1] for line in LOCK.read_text().splitlines())
     now = dict(line.split("  ")[::-1] for line in fixtures().splitlines())

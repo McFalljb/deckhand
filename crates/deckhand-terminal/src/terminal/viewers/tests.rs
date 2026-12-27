@@ -910,7 +910,7 @@ fn a_live_window_keeps_the_same_scrollback_to_within_a_page() {
     keeps_the_same_scrollback(40, terminal::vt::SCROLLBACK_MAX / 10);
 }
 #[test]
-#[ignore = "with all of the memory that there is for it: a minute in a debug build"]
+#[ignore = "the same for long: with all of the memory that there is for it, a minute in a debug build"]
 fn a_live_window_keeps_the_same_scrollback_of_400_000_lines() {
     keeps_the_same_scrollback(400, terminal::vt::SCROLLBACK_MAX);
 }

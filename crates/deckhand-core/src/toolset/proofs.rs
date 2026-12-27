@@ -804,7 +804,7 @@ fn a_cut_off_agent_is_offered_nothing() {
 /// The core has one loop, and everybody waits for it. Of `help` it is what the command does, and that its answer becomes JSON; of
 /// `state.get` the whole turn, with what the desk of the tests looks at besides.
 #[test]
-#[ignore = "it measures, and says nothing in a debug build"]
+#[ignore = "measures: says nothing in a debug build"]
 fn what_an_answer_costs_the_loop() {
     fn says(what: &str, mut took: Vec<Duration>) {
         let first = took.remove(0);

@@ -90,7 +90,7 @@ fn refused(path: &Path, credentials: &Credentials) -> bool {
 
 #[test]
 fn every_recorded_path_gets_its_verdict() {
-    let cases: serde_json::Value = serde_json::from_str(include_str!("../../../tests/credential-paths/cases.json")).unwrap();
+    let cases: serde_json::Value = serde_json::from_str(include_str!("../../../../tests/credential-paths/cases.json")).unwrap();
     let world = world();
     for file in cases["files"].as_array().unwrap() {
         world.write(file.as_str().unwrap());

@@ -1,10 +1,8 @@
 //! What v1 gave for the same texts (tests/v1/README.md).
 
-mod common;
-
 use std::fmt::Write;
 
-use common::{read, samples};
+use crate::common::{read, samples};
 use deckhand_syntax::{Code, Language};
 
 /// Lines that are meant to differ: the sample, v1's line, ours. "" is no such line.

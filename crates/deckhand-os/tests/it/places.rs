@@ -30,7 +30,7 @@ fn no_environment_leads_the_data_folder_elsewhere() {
     let Account { home: own, name, shell } = account().unwrap();
     assert!(own.is_absolute() && !name.is_empty() && shell.is_absolute());
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-    child.args(["--exact", "no_environment_leads_the_data_folder_elsewhere", "--nocapture"]);
+    child.args(["--exact", "places::no_environment_leads_the_data_folder_elsewhere", "--nocapture"]);
     for name in ["HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "DECKHAND_DATA_DIR", "DECKHAND_RUNTIME_DIR", "PLACES_CHILD"] {
         child.env(name, "/tmp/not-the-home");
     }

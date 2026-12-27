@@ -236,7 +236,7 @@ fn whatever_others_put_there_meanwhile_stays() {
     assert!(meddles(None) > 1000);
 }
 #[test]
-#[ignore = "some minutes: before a report"]
+#[ignore = "the same for long: some minutes, before a report"]
 fn whatever_others_put_there_meanwhile_stays_for_long() {
     println!("{} times somebody was there", meddles(Some(13)));
 }

@@ -191,6 +191,7 @@ impl Row {
             kept: None,
             undoes: None,
             undone_for: None,
+            set_aside_by: None,
             as_before: None,
             over: BTreeMap::new(),
             under: None,

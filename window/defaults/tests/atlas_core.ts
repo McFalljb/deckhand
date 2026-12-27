@@ -1,12 +1,12 @@
 // Atlas's pages on the test core that all panels have (core.ts: Deckhand's own engine): what the core shows at first, what it
-// does as it is told to go somewhere, and what a test presses. The memory is still on the old core (jobs.ts, memory.test.ts).
+// does as it is told to go somewhere, and what a test presses. What there is to see of the memory is memory.test.ts' own.
 //
 //   await open("log");   core.on("ledger.undo", () => refuse("busy"));   await press("log-undo");   expect(take()).toEqual([…]);
 //
 // Not a test file itself.
 
 import type { Views } from "../../../schema/v2/protocol.gen.js";
-import { standIn } from "./core";
+import { refuse, standIn } from "./core";
 import { all, COMPONENTS, type Drawn, last, load, made, STATES } from "./load";
 import { cx as ui, element, failed, fresh, state } from "./settings_ui";
 export { LATER, refuse } from "./core";
@@ -66,8 +66,10 @@ export let focused = 0;
 export let redrawn = 0;
 /** How often `cx.notify()` invalidated the view. */
 export let notified = 0;
+/** What the Mac's own chooser answers. */
+export const own: { folder: string | null } = { folder: null };
 /** What only reads: the pages do that by themselves. */
-export const READS = ["agent.rule.list", "ledger.list", "library.adoptions", "proposal.rejected"];
+export const READS = ["agent.rule.list", "ledger.list", "library.adoptions", "memory.open", "memory.search", "proposal.rejected"];
 /** What was sent since the last look, without what is read and the page's own claims of the focus. */
 export const take = () => sent.splice(0).filter(({ type }) => type !== "view.focus" && !READS.includes(type));
 
@@ -85,9 +87,10 @@ const deckhand = {
   },
   run: (id: string) => void ran.push(id),
   toast: (said: string) => void toasts.push(said),
+  pickFolder: async () => own.folder,
 };
 export const [{ default: Atlas }, { IDS, TABS, waitsOf }] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand },
+  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, (kind, args) => Object.assign(state(kind, args), { release: () => true })) }, deckhand },
   "panels/atlas/main.js", "panels/atlas/bar.js",
 );
 
@@ -122,7 +125,7 @@ export const goes = (type: string, args: object) => (DOES[type](args), settle())
 /** A new window over these views. `undefined`: one that isn't read yet. */
 export async function start(ui: object = {}, views: Seen = {}) {
   fresh();
-  [sent, toasts, ran, focused] = [[], [], [], 0];
+  [sent, toasts, ran, focused, own.folder] = [[], [], [], 0, null];
   shown = plain({ ...SEEN, ...Object.fromEntries(Object.entries(views).map(([name, value]) => [name, value && { ...(SEEN as Seen)[name], ...value }])) });
   rig = await standIn({ views: shown as Views });
   ({ core, store } = rig);
@@ -131,6 +134,8 @@ export async function start(ui: object = {}, views: Seen = {}) {
   core.on("ledger.list", () => ({ changes: CHANGES }) as any);
   core.on("library.adoptions", () => ({ backups: BACKUPS }) as any);
   core.on("proposal.rejected", () => ({ rejected: REJECTED }) as any);
+  core.on("memory.search", () => ({ hits: [] }));
+  core.on("memory.open", () => refuse("not_found"));
   core.on("ledger.undo", () => ({ undone: ["chg_12"], skipped: [] }));
   core.on("ledger.check", () => ({ checked: 4, changed_outside: [] }));
   for (const type of ["proposal.approve", "proposal.dismiss"] as const) core.on(type, ({ proposal }) => ({ proposal }));

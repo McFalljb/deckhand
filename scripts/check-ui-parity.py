@@ -92,7 +92,7 @@ ALLOWED: dict[str, str] = {
     "open": "Not an action: an argument of settings_files.",
     # another command does it
     "agent_model": "Settings > Harnesses > Atlas > Model (set_agent_model).",
-    "search_chats": "The sidebar's filter finds chats by title (set_filter), and Atlas > Memory finds what was said (memory_search).",
+    "search_chats": "The sidebar's filter finds chats by title (set_filter), and Atlas > Memory finds what was said (memory.search).",
     "set_memory_cross_project": "Replaced by set_project_memory_link, one project at a time.",
     "show_hidden": "The sidebar's eye sends set_filter with show_hidden.",
     "start_home": "Opening Atlas starts it (set_home).",
@@ -127,7 +127,13 @@ ALLOWED: dict[str, str] = {
     "set_close_confirm": "setting.set close_confirm, for each kind of tab and each harness.",
     "set_confirm_policy": "policy.set: what is asked about, for each kind of agent and for scripts.",
     "set_harness_model": "agent.configure.",
+    "memory_curate": "memory.pin, memory.lock, memory.move and memory.forget, for a note each.",
+    "memory_list": "memory.search with only notes, and no words.",
+    "memory_rebuild": "memory.rebuild.",
+    "memory_write": "memory.note, with the note that it replaces.",
+    "remember": "memory.note.",
     "set_job_limits": "job.set_limits.",
+    "set_prompt_recall": "Gone by plan: agents search the memory, and get pinned notes at their start.",
     "set_project_harness": "agent.configure, with the project as its place.",
 }
 

@@ -360,6 +360,7 @@ impl Home {
                         is_told_to_end: Box::new(move || is_over.load(Ordering::SeqCst)),
                         gives_way: None,
                         holder: None,
+                        machines: None,
                     },
                     last: Box::new(move |within| ends.end(within)),
                 })

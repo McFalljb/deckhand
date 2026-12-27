@@ -739,11 +739,15 @@ fn forgotten_short_text_cannot_hide_behind_unresolved_references() {
     let first = import_into_stage(&places, &read::read(&places), &previous, None).unwrap();
     assert_eq!((first.notes_imported, first.history_imported), (1, 1));
     fs::write(folder.join("FORGOTTEN.md"), "- alpha (2026-12-26, ^mem_12340000)\n").unwrap();
-    let report = import_into_stage(&places, &read::read(&places), &root.join("stage"), Some(&previous)).unwrap();
-    assert_eq!(report.notes_imported, 0);
-    assert_eq!(report.notes_skipped_forgotten, 2);
-    assert_eq!(report.history_imported, 0);
-    carry_forgotten(&places, &read::read(&places), &previous.join("core.db")).unwrap();
+    let v1 = read::read(&places);
+    // The second import skips the two source rows and the previously active copy.
+    for (dir, prev, skipped) in [("fresh", None, 2), ("stage", Some(previous.as_path()), 3)] {
+        let report = import_into_stage(&places, &v1, &root.join(dir), prev).unwrap();
+        assert_eq!(report.notes_imported, 0);
+        assert_eq!(report.notes_skipped_forgotten, skipped);
+        assert_eq!(report.history_imported, 0);
+    }
+    carry_forgotten(&places, &v1, &previous.join("core.db")).unwrap();
     let (notes, history, _) = open_stage_notes(&places, &previous);
     assert!(notes.is_empty() && history.is_empty());
 }

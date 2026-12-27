@@ -1,16 +1,19 @@
 // The open session: its tabs, and the one on the screen as what it is.
 
+import { useState } from "preact/hooks";
 import type { TabId, TabRow, TabShows } from "../../net/protocol.ts";
 import { Icon, type IconName } from "../../app/icons.tsx";
 import { Button, cx, Empty, Row, TAP } from "../../ui/kit.tsx";
 import { useGoes, useHost, usePage, usePlace, useUi, useViews } from "../app/context.ts";
-import { isCovered, type Page } from "../store/page.ts";
+import { isCovered, keyOf, type Page } from "../store/page.ts";
 import { agentOf, canClose, hasUnsaved, isClosable, leader, machineName, tabsOf } from "../store/select.ts";
 import { useMayEver } from "../use.ts";
+import { Changes } from "./Changes.tsx";
 import { Chat } from "./Chat.tsx";
 import { AgentInfo } from "./Inspector.tsx";
 import { Bars } from "./Plugins.tsx";
 import { Dot, MarkBadge, May, nameOf, Press, tabName, wordOf } from "./look.tsx";
+import { ReviewQueue } from "./Review.tsx";
 
 const ICONS: { readonly [K in TabShows["kind"]]: IconName } = { shell: "terminal", agent: "now", doc: "file", changes: "changes", browser: "now", app: "now", atlas: "atlas" };
 const TabMark = ({ row }: { row: TabRow }) => (row.mark === "quiet" ? <Icon name={ICONS[row.shows.kind]} size={16} class="text-muted" /> : <Dot mark={row.mark} />);
@@ -29,6 +32,8 @@ export function TabStrip() {
   return (
     <div class="flex shrink-0 items-center gap-1 border-b border-default bg-panel px-1">
       <div class="flex min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]" role="tablist" aria-label="Tabs">{tabs.map((it) => <Tab key={it.tab} row={it} isOn={it.tab === place?.tab} />)}</div>
+      <OpenFiles isSmall />
+      <OpenChanges isSmall />
       <NewShell isSmall />
       <More />
     </div>
@@ -59,9 +64,40 @@ function NewShell({ isSmall }: { isSmall?: boolean }) {
   const page = usePage(), session = usePlace()?.session;
   return session ? <Press key={session} command="shell.open" icon="terminal" {...(isSmall ? { intent: "ghost", label: "New shell" } : { children: "New shell" })} does={() => page.newShell(session)} /> : null;
 }
-export function More() {
+function OpenFiles({ isSmall }: { isSmall?: boolean }) {
   const page = usePage();
-  return <Button intent="ghost" icon="more" label="Session actions" onClick={() => page.opens("session")} />;
+  return <Button key={keyOf(["opens", "files"])} icon="folder" {...(isSmall ? { intent: "ghost", label: "Files" } : { children: "Files" })} onClick={() => page.opens("files")} />;
+}
+function OpenChanges({ isSmall }: { isSmall?: boolean }) {
+  const page = usePage(), session = usePlace()?.session;
+  if (!session) return null;
+  return (
+    <Press
+      key={keyOf(["run", "changes.open", { session }])}
+      command="changes.open"
+      icon="changes"
+      {...(isSmall ? { intent: "ghost", label: "Changes" } : { children: "Changes" })}
+      does={async () => {
+        const ended = await page.run("changes.open", { session });
+        if (ended.end === "ok" && page.core.can("tab.focus")) page.toSession(ended.reply.session, ended.reply.tab);
+      }}
+    />
+  );
+}
+export function More() {
+  const page = usePage(), place = usePlace();
+  const unsentComments = useViews((views) => views.sessions?.[place?.session!]?.unsent_comments ?? 0);
+  return (
+    <span class="relative flex">
+      <Button
+        intent="ghost"
+        icon="more"
+        label={unsentComments > 0 ? `Session actions, ${unsentComments} pending ${unsentComments === 1 ? "comment" : "comments"}` : "Session actions"}
+        onClick={() => page.opens("session")}
+      />
+      {unsentComments > 0 ? <span class="pointer-events-none absolute right-2 top-2 size-2 rounded-full bg-warning" role="img" aria-label="Pending comments" /> : null}
+    </span>
+  );
 }
 
 /** The same as a list, for a phone. */
@@ -70,7 +106,7 @@ export function TabList() {
   return (
     <>
       <div class="flex flex-col">{tabs.map((it) => <TabLine key={it.tab} row={it} isOn={it.tab === place?.tab} />)}</div>
-      <div class="flex flex-wrap gap-2 px-3"><NewShell /></div>
+      <div class="flex flex-wrap gap-2 px-3"><OpenFiles /><OpenChanges /><NewShell /></div>
       <AgentInfo sheet />
     </>
   );
@@ -91,12 +127,24 @@ function TabLine({ row, isOn }: { row: TabRow; isOn: boolean }) {
 export function SessionActions() {
   const page = usePage(), place = usePlace(), row = useViews((views) => views.sessions?.[place?.session!]), { agent, isOff } = useViews((views) => leader(views, row));
   const mayBeClosed = useViews((views) => row !== undefined && canClose(views, row));
+  const mayListComments = useMayEver(page.core, "comment.list");
+  const [showQueue, setShowQueue] = useState(false);
   if (!row) return <Empty>No session is open.</Empty>;
   const { session } = row, isPinned = row.pinned !== undefined;
+  const queueTab = place?.tab ?? row.active ?? row.tabs[0];
   const does = (what: (page: Page) => Promise<unknown>) => () => (page.opens(null), void what(page));
   return (
     <div key={`${session} ${agent} ${isPinned}`} class="flex flex-col">
       <p class="flex items-center gap-2 px-3 pb-2 text-md text-secondary"><span class="min-w-0 truncate">{row.title}</span><MarkBadge mark={row.mark} /></p>
+      {mayListComments ? (
+        <Row
+          title={row.unsent_comments > 0 ? `Review Queue (${row.unsent_comments})` : "Review Queue"}
+          sub={showQueue ? "Hide unsent comments" : "Review or send queued comments"}
+          on={showQueue}
+          onClick={() => setShowQueue(!showQueue)}
+        />
+      ) : null}
+      {showQueue && mayListComments && queueTab ? <div class="px-2 pb-2"><ReviewQueue session={session} tab={queueTab} refreshKey={0} /></div> : null}
       <May command="session.pin"><Row title={isPinned ? "Unpin" : "Pin"} onClick={does(() => page.run("session.pin", { what: { kind: "session", session }, pinned: !isPinned }))} /></May>
       <May command="session.mark_unread"><Row title="Mark as not seen" onClick={does(() => page.run("session.mark_unread", { session, unread: true }))} /></May>
       {agent && isOff ? <May command="agent.resume"><Row title="Start its agent again" sub="It goes on with the conversation" onClick={does(() => page.resumesAgent(agent))} /></May> : null}
@@ -128,6 +176,8 @@ function Shown({ row }: { row: TabRow }) {
       );
     case "doc":
       return <parts.Document key={tab} core={core} tab={tab} doc={shows.doc} isPhone={isPhone} />;
+    case "changes":
+      return <Changes key={tab} tab={tab} root={shows.root} session={row.session} />;
     default:
       return <Elsewhere tab={tab} what={shows.kind} />;
   }
@@ -148,8 +198,8 @@ function NotRunning({ row }: { row: TabRow }) {
     </div>
   );
 }
-function Elsewhere({ tab, what }: { tab: TabId; what: "browser" | "app" | "changes" | "atlas" }) {
-  const name = { browser: "This browser tab", app: "This app", changes: "This list of changes", atlas: "This page of Atlas" }[what], here = useHost(), host = useViews((views) => machineName(views, tab)) || here;
+function Elsewhere({ tab, what }: { tab: TabId; what: "browser" | "app" | "atlas" }) {
+  const name = { browser: "This browser tab", app: "This app", atlas: "This page of Atlas" }[what], here = useHost(), host = useViews((views) => machineName(views, tab)) || here;
   return (
     <div class="grid min-h-0 flex-1 place-items-center p-6">
       <div class="flex max-w-sm flex-col gap-1 text-center" role="note">

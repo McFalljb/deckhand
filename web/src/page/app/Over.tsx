@@ -5,6 +5,7 @@ import { useEffect, useRef } from "preact/hooks";
 import type { DocRow, TabId } from "../../net/protocol.ts";
 import { Button, cx, Empty, FIELD, Sheet as Panel, TAP } from "../../ui/kit.tsx";
 import { Response } from "../screens/Agent.tsx";
+import { Files } from "../screens/Files.tsx";
 import { Plugins } from "../screens/Plugins.tsx";
 import { Services } from "../screens/Services.tsx";
 import { SessionLine } from "../screens/look.tsx";
@@ -33,7 +34,7 @@ function Sessions() {
 }
 const DRAWERS: { readonly [D in Drawer]: readonly [string, () => JSX.Element | null] } = {
   plugins: ["Plugins", Plugins], services: ["Services", Services],
-  sessions: ["Sessions", Sessions], tabs: ["Tabs", TabList], notices: ["Notifications", Notices], session: ["Session", SessionActions], new: ["New session", NewSession], settings: ["Settings", Settings],
+  sessions: ["Sessions", Sessions], tabs: ["Tabs", TabList], notices: ["Notifications", Notices], session: ["Session", SessionActions], new: ["New session", NewSession], settings: ["Settings", Settings], files: ["Files", Files],
 };
 export function Drawers() {
   const page = usePage(), drawer = useUi((it) => it.drawer), isPhone = useUi((it) => it.isPhone);

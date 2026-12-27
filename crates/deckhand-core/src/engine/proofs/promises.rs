@@ -913,31 +913,58 @@ fn a_question_says_what_its_reader_may_answer() {
             if !all[asker].welcome.commands.contains(&OrNew::Known(name)) {
                 continue;
             }
+            let ask_once = |desks: &mut Desks, all: &mut [_]| {
+                let said = desks.asks(&mut all[asker], command.clone());
+                let Said::NeedsConfirmation(told) = said else { panic!("{name}: {said:?}") };
+                let read: Vec<_> = all.iter_mut().map(|it| desks.question(it).filter(|(ask, _)| *ask == told.ask).map(|(_, it)| (it.token, it.may_cancel))).collect();
+                let tokens: Vec<_> = read.iter().flatten().filter_map(|(token, _)| token.clone()).chain(told.token.clone()).collect();
+                // (what only an agent does nobody can agree to)
+                let guess = serde_json::from_str(r#""guess""#).unwrap();
+                let token = tokens.first().unwrap_or(&guess).clone();
+                assert!(tokens.iter().all(|it| it == &token));
+                let as_told = (told.token.clone(), told.may_cancel);
+                assert!(read[asker].as_ref().is_none_or(|it| *it == as_told), "{name}: the same in both");
+                (told.ask, token, read, as_told)
+            };
+            // Check every unauthorized answer against one pending confirmation first (refusals leave it pending),
+            // then consume that confirmation and fresh ones for each authorized answer.
+            let (mut pending, mut token, read, as_told) = ask_once(&mut desks, &mut all);
+            let mut allowed = Vec::new();
             for reader in 0..all.len() {
                 for says_yes in [true, false] {
-                    let said = desks.asks(&mut all[asker], command.clone());
-                    let Said::NeedsConfirmation(told) = said else { panic!("{name}: {said:?}") };
-                    let read: Vec<_> = all.iter_mut().map(|it| desks.question(it).filter(|(ask, _)| *ask == told.ask).map(|(_, it)| (it.token, it.may_cancel))).collect();
-                    let tokens: Vec<_> = read.iter().flatten().filter_map(|(token, _)| token.clone()).chain(told.token.clone()).collect();
-                    // (what only an agent does nobody can agree to)
-                    let guess = serde_json::from_str(r#""guess""#).unwrap();
-                    let token = tokens.first().unwrap_or(&guess);
-                    assert!(tokens.iter().all(|it| it == token));
-                    let as_told = (told.token.clone(), told.may_cancel);
-                    assert!(read[asker].as_ref().is_none_or(|it| *it == as_told), "{name}: the same in both");
                     let its = if reader == asker { Some(&as_told) } else { read[reader].as_ref() };
                     let may = its.is_some_and(|(token, may_cancel)| if says_yes { token.is_some() } else { *may_cancel });
-                    let answer: Command = if says_yes { ConfirmAccept { ask: told.ask, token: token.clone() }.into() } else { ConfirmCancel { ask: told.ask }.into() };
-                    let said = desks.asks(&mut all[reader], answer);
-                    assert_eq!(ok(&said), may, "{name} of {:?}, yes: {says_yes}, for {:?}: {said:?}", all[asker].who, all[reader].who);
                     assert!(says_yes || may || !matches!(all[reader].who, Who::Window), "the user at this machine may drop any");
                     assert!(says_yes || may || reader != asker, "{name}: {:?} may drop what it asked itself", all[asker].who);
-                    each[usize::from(says_yes) * 2 + usize::from(may)] += 1;
-                    if !may {
-                        desks.core.decide(told.ask, false).unwrap();
+                    if may {
+                        allowed.push((reader, says_yes));
+                        continue;
                     }
-                    all.iter_mut().for_each(|it| assert_eq!(desks.question(it), None, "{name}: it isn't asked any more"));
+                    let answer: Command = if says_yes { ConfirmAccept { ask: pending, token: token.clone() }.into() } else { ConfirmCancel { ask: pending }.into() };
+                    let said = desks.asks(&mut all[reader], answer);
+                    assert!(!ok(&said), "{name} of {:?}, yes: {says_yes}, for {:?}: {said:?}", all[asker].who, all[reader].who);
+                    each[usize::from(says_yes) * 2] += 1;
                 }
+            }
+            let mut active = Some((pending, token));
+            for (reader, says_yes) in allowed {
+                let (ask, tok) = match active.take() {
+                    Some(pair) => pair,
+                    None => {
+                        let (ask, tok, _, _) = ask_once(&mut desks, &mut all);
+                        (ask, tok)
+                    }
+                };
+                (pending, token) = (ask, tok);
+                let answer: Command = if says_yes { ConfirmAccept { ask: pending, token: token.clone() }.into() } else { ConfirmCancel { ask: pending }.into() };
+                let said = desks.asks(&mut all[reader], answer);
+                assert!(ok(&said), "{name} of {:?}, yes: {says_yes}, for {:?}: {said:?}", all[asker].who, all[reader].who);
+                each[usize::from(says_yes) * 2 + 1] += 1;
+                all.iter_mut().for_each(|it| assert_eq!(desks.question(it), None, "{name}: it isn't asked any more"));
+            }
+            if let Some((ask, _)) = active {
+                desks.core.decide(ask, false).unwrap();
+                all.iter_mut().for_each(|it| assert_eq!(desks.question(it), None, "{name}: it isn't asked any more"));
             }
         }
         desks.core.ask_first(name, None);

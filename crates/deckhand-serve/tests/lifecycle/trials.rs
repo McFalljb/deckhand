@@ -204,6 +204,7 @@ fn leaves_the_one_before(how: &str, rig: &Rig, one: &str, two: &str) {
                     let link = UnixStream::connect(places::run_v2(&rig.run).join(places::CORE_SOCKET));
                     assert_eq!(rig.trial(), tried(two, n), "{how}");
                     if is_killed {
+                        rig.wait_until("launch saw it serving", || rig.running("launch").is_empty());
                         rig.kill(rig.core());
                     }
                     let (mut link, _) = (link.unwrap(), rig.wait_until("it ends", || rig.starts().len() > 1 + 2 * usize::from(n)));

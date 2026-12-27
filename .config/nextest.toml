@@ -22,9 +22,9 @@ archive.include = [
 ]
 
 # macOS's syspolicyd scans each freshly copied Mach-O binary serially on first exec; capping lifecycle's concurrency on macOS
-# avoids a multi-core pileup past 30 s while leaving Linux and 3-core CI runners untouched.
+# to 2 avoids a pileup past 30 s on both 3-core CI runners and multi-core Macs while leaving Linux untouched.
 [test-groups.lifecycle-mac]
-max-threads = 4
+max-threads = 2
 
 [[profile.default.overrides]]
 platform = 'cfg(target_os = "macos")'

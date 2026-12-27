@@ -57,6 +57,7 @@ ghostty-sys = { path = "../crates/ghostty-sys" }
 
 # shared third-party crates
 anyhow = "1"
+base64 = "0.23.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

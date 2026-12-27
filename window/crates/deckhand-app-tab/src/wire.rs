@@ -1,68 +1,23 @@
 //! What goes to and comes from an app (docs/ENGINE-BRIDGE.md §3–4), as text: the request line, its
 //! checks, an agent's input, the boxes it lists, and a screenshot's crop. All pure.
 
-use deckhand_wire::result::CommandResult;
-use serde_json::value::RawValue;
-use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
-/// app_call's method: `[A-Za-z][A-Za-z0-9_.:/-]*`, at most this long.
-const METHOD_MAX: usize = 64;
-/// app_call's params, as JSON text.
-const PARAMS_MAX: usize = 256 * 1024;
+use deckhand_protocol::error::{AppErrorDetail, Detail, ErrorCode, Refusal};
+use deckhand_protocol::json::Json;
+use deckhand_protocol::text::Secret;
+use serde::Deserialize;
+use serde_json::Value;
+
 /// tab.boxes kept per tab, and bytes of a label.
 const BOXES_MAX: usize = 256;
 const LABEL_MAX: usize = 200;
-/// Deckhand's own requests and the envelope's message types: never from app_call.
-const RESERVED: [&str; 7] = ["tab.quit", "tab.visible", "tab.display", "hello", "result", "event", "input"];
+/// ... and of its id.
+const ID_MAX: usize = 64;
 
-pub fn data(value: &Value) -> Option<Box<RawValue>> {
-    serde_json::value::to_raw_value(value).ok()
-}
-
-pub fn done(value: Value) -> CommandResult {
-    CommandResult { data: data(&value), ..CommandResult::ok() }
-}
-
-pub fn refused(error: impl Into<String>, code: &str) -> CommandResult {
-    CommandResult { data: data(&json!({ "code": code })), ..CommandResult::fail(error) }
-}
-
-/// Whether app_call may pass this on: only the envelope is checked, the methods are the app's own.
-/// Err: the text and its code.
-pub fn call_check(method: &str, params: &str) -> Result<(), (String, &'static str)> {
-    let bad = |why: String| Err((why, "bad_args"));
-    if method.is_empty() || method.len() > METHOD_MAX {
-        return bad(format!("method must be 1 to {METHOD_MAX} characters"));
-    }
-    if !method.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        return bad("method must start with a letter".into());
-    }
-    if !method.chars().all(|c| c.is_ascii_alphanumeric() || "_.:/-".contains(c)) {
-        return bad("method may have letters, digits and _ . : / - only".into());
-    }
-    if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(method)) {
-        return Err((format!("{method} is Deckhand's own, not passed to the app"), "reserved"));
-    }
-    if params.len() > PARAMS_MAX {
-        return bad(format!("params are over {} KB", PARAMS_MAX / 1024));
-    }
-    // sent as it is: a raw line break would end the app's line early
-    if params.contains(['\r', '\n']) {
-        return bad("params cannot contain a raw line break (CR or LF)".into());
-    }
-    if params.trim().is_empty() {
-        return Ok(());
-    }
-    let Ok(members) = serde_json::from_str::<Map<String, Value>>(params) else {
-        return bad("params must be a JSON object".into());
-    };
-    if let Some(key) = ["id", "v", "type"].iter().find(|k| members.contains_key(**k)) {
-        return bad(format!("params cannot set {key:?} (the envelope's)"));
-    }
-    if members.keys().any(|k| k.contains('\0')) {
-        return bad("params keys cannot contain NUL".into());
-    }
-    Ok(())
+/// It isn't there to be asked.
+pub fn gone(why: &str) -> Refusal {
+    Refusal::new(ErrorCode::AppNotResponding, why)
 }
 
 /// The members of a checked JSON object's text, with a comma before them; "" for none.
@@ -72,37 +27,32 @@ fn members(object: &str) -> String {
 }
 
 /// The request line: our id, the envelope's version, the method as `type`, then the params' fields
-/// as given.
+/// as given (JSON's own line breaks, between tokens, mean nothing: a line has none).
 pub fn call_line(wire: &str, method: &str, params: &str) -> String {
-    format!(r#"{{"id":"{wire}","v":1,"type":"{method}"{}}}"#, members(params))
+    format!(r#"{{"id":"{wire}","v":1,"type":"{method}"{}}}"#, members(params)).replace(['\r', '\n'], " ")
 }
 
-/// One of app_input's events as the line for the app, or why it cannot go.
-pub fn agent_input_line(event: &str) -> Result<String, String> {
-    let Ok(object) = serde_json::from_str::<Map<String, Value>>(event) else {
-        return Err("each event must be a JSON object".into());
-    };
-    if !object.get("event").is_some_and(Value::is_string) {
-        return Err(r#"each event needs "event""#.into());
-    }
-    if let Some(key) = ["type", "v", "id", "source"].iter().find(|k| object.contains_key(**k)) {
-        return Err(format!("an event cannot set {key:?} (Deckhand's envelope)"));
-    }
-    if object.keys().any(|k| k.contains('\0')) {
-        return Err("an event's keys cannot contain NUL".into());
-    }
-    // JSON's own line breaks, between tokens, mean nothing: a line has none
-    Ok(format!(r#"{{"v":1,"type":"input","source":"agent"{}}}"#, members(event)).replace(['\r', '\n'], " "))
+/// One of an agent's events as the line for the app. The core has checked it: it is an object, and has none of the envelope's fields.
+pub fn agent_input_line(event: &str) -> String {
+    format!(r#"{{"v":1,"type":"input","source":"agent"{}}}"#, members(event)).replace(['\r', '\n'], " ")
 }
 
-/// The app's reply as sent: what app_call_done carries of it.
-pub fn reply_result(done: &Value) -> CommandResult {
-    let text = |k: &str| done[k].as_str().unwrap_or_default();
-    let (ok, code, mut data) = (done["ok"] == true, text("code"), text("data").to_string());
-    if !ok && !code.is_empty() && (data.is_empty() || data == "{}") {
-        data = json!({ "code": code }).to_string();
+/// What the app answered, as it wrote it, or its error with all that it said of it.
+pub fn reply(result: Option<Json>) -> Result<Json, Refusal> {
+    #[derive(Deserialize)]
+    struct Said {
+        ok: bool,
+        error: Option<Value>,
+        data: Option<Json>,
     }
-    CommandResult { ok, error: text("error").into(), data: RawValue::from_string(data).ok(), ..Default::default() }
+    let broken = || Refusal::new(ErrorCode::AppError, "The app's answer isn't one.");
+    let result = result.ok_or_else(broken)?;
+    let said: Said = result.read().map_err(|_| broken())?;
+    if said.ok {
+        return Ok(said.data.unwrap_or_else(|| Json::of(&Value::Null).expect("it is JSON")));
+    }
+    let why = said.error.as_ref().and_then(Value::as_str).filter(|why| !why.trim().is_empty()).unwrap_or("The app refused it, and said no more.");
+    Err(Refusal::new(ErrorCode::AppError, why).with(Detail::App(AppErrorDetail { data: result })))
 }
 
 /// `[x, y, w, h]` in the tab's logical px.
@@ -111,16 +61,6 @@ pub type Rect = [f32; 4];
 fn rect_of(v: &Value) -> Option<Rect> {
     let n = |k: &str| v[k].as_f64().map(|n| n as f32).filter(|n| n.is_finite());
     Some([n("x")?, n("y")?, n("w")?, n("h")?])
-}
-
-/// app_screenshot's rect; None: none was given, the whole frame. One that is given and no rect is
-/// an error, never the whole frame. (What lies outside the frame is [`crop`]'s to cut off.)
-pub fn shot_rect(command: &Value) -> Result<Option<Rect>, &'static str> {
-    if command["has_rect"] != true {
-        return Ok(None);
-    }
-    let rect = rect_of(&command["rect"]).filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0);
-    rect.map(Some).ok_or("rect must be {x, y, w, h}: numbers, w and h above 0")
 }
 
 /// The crop in frame px: rect times the ring's scale, clamped to the frame. None: nothing is left.
@@ -150,7 +90,7 @@ fn capped(s: &str, max: usize) -> String {
 }
 
 impl AppBox {
-    /// What a comment on it names (app_comment_what, src/core/comments.odin).
+    /// What a comment on it names.
     pub fn what(&self) -> String {
         let [x, y, w, h] = self.rect.map(|v| v as i64);
         format!("box {:?} ({:?}) at {x},{y} {w}×{h}", self.label, self.id)
@@ -164,7 +104,7 @@ pub fn boxes(text: &str) -> Option<Vec<AppBox>> {
         let id = v["id"].as_str().filter(|id| !id.is_empty())?;
         let label = v["label"].as_str().filter(|l| !l.is_empty()).unwrap_or(id);
         let rect = rect_of(&v["rect"]).filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0)?;
-        Some(AppBox { id: capped(id, METHOD_MAX), label: capped(label, LABEL_MAX), rect })
+        Some(AppBox { id: capped(id, ID_MAX), label: capped(label, LABEL_MAX), rect })
     };
     Some(message["boxes"].as_array()?.iter().filter_map(one).take(BOXES_MAX).collect())
 }
@@ -177,37 +117,17 @@ pub fn box_at(boxes: &[AppBox], (x, y): (f32, f32)) -> Option<usize> {
     })
 }
 
-/// The app's environment: Deckhand's without its own names and PI_KIT_*, then its socket and token
-/// (`minted`: "K=V") and DECKHAND_APP=1, each also under its old PI_DESK_ name (env_names.odin).
-pub fn child_env(base: &[(String, String)], minted: &[String]) -> Vec<(String, String)> {
-    let own = minted.iter().filter_map(|e| e.split_once('=')).chain([("DECKHAND_APP", "1")]);
-    let twins = own.flat_map(|(k, v)| [k.to_string(), k.replacen("DECKHAND_", "PI_DESK_", 1)].map(|k| (k, v.to_string())));
-    let kept = base.iter().filter(|(k, _)| !deckhand_core_client::env::env_desk_owned(k) && !k.starts_with("PI_KIT_"));
-    kept.cloned().chain(twins).collect()
+/// The app's environment: Deckhand's without its own names and `PI_KIT_*`, then what the core has for this start, its token among it.
+pub fn child_env(base: &[(String, String)], own: &BTreeMap<String, Secret>) -> Vec<(String, String)> {
+    let kept = base.iter().filter(|(k, _)| !deckhand_core_client::env::env_desk_owned(k) && !k.starts_with("PI_KIT_") && !own.contains_key(k));
+    kept.cloned().chain(own.iter().map(|(k, v)| (k.clone(), v.reveal().to_string()))).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use serde_json::json;
 
-    // src/app_call_test.odin's cases
-    #[test]
-    fn a_call_checks_only_the_envelope() {
-        for (method, params) in [("tab.describe", ""), ("game.get", r#"{"path":"square"}"#), ("tab.ping", ""), ("editor:spawn_entity", "{}"), ("a", " ")] {
-            assert_eq!(call_check(method, params), Ok(()), "{method} {params}");
-        }
-        let long = "m".repeat(METHOD_MAX + 1);
-        for method in ["", &long, "game get", "game.get\n", "game\"get", "ünïcode", ".get"] {
-            assert_eq!(call_check(method, "").unwrap_err().1, "bad_args", "{method}");
-        }
-        for method in RESERVED.iter().map(|r| r.to_string()).chain(["TAB.Quit".into()]) {
-            assert_eq!(call_check(&method, "").unwrap_err().1, "reserved", "{method}");
-        }
-        let big = format!(r#"{{"s":"{}"}}"#, "x".repeat(PARAMS_MAX));
-        for params in [r#"{"id":1}"#, r#"{"v":1}"#, r#"{"type":1}"#, r#"{"\u0074ype":1}"#, "[1]", "{", r#"{"a":1}{"b":2}"#, "{\"a\":\n1}", "{\"a\":1,\r\"b\":2}", r#"{"a\u0000":1}"#, &big] {
-            assert_eq!(call_check("game.set", params).unwrap_err().1, "bad_args", "{}", &params[..params.len().min(40)]);
-        }
-    }
+    use super::*;
 
     #[test]
     fn a_call_line_keeps_the_params_as_given() {
@@ -219,37 +139,23 @@ mod tests {
 
     #[test]
     fn agent_input_is_one_marked_line() {
-        assert_eq!(agent_input_line("{\"event\":\"key\",\n\"key\":\"w\"}").unwrap(), r#"{"v":1,"type":"input","source":"agent","event":"key", "key":"w"}"#);
-        for bad in ["", "[]", "{}", r#"{"event":1}"#, r#"{"event":"key","source":"user"}"#, r#"{"event":"key","type":"x"}"#, r#"{"event":"key"} {}"#, r#"{"event":"key","a\u0000":1}"#] {
-            assert!(agent_input_line(bad).is_err(), "{bad}");
-        }
+        assert_eq!(agent_input_line("{\"event\":\"key\",\n\"key\":\"w\"}"), r#"{"v":1,"type":"input","source":"agent","event":"key", "key":"w"}"#);
     }
 
     #[test]
     fn replies_are_passed_on_as_sent() {
-        let ok = reply_result(&json!({"ok": true, "data": r#"{"f":1e-20,"n":12345678901234567890}"#}));
-        assert!(ok.ok);
-        assert_eq!(ok.data_text(), r#"{"f":1e-20,"n":12345678901234567890}"#);
-        let err = reply_result(&json!({"ok": false, "error": "gone", "code": "gone", "data": "{}"}));
-        assert_eq!((err.error.as_str(), err.data_text()), ("gone", r#"{"code":"gone"}"#));
-        let more = reply_result(&json!({"ok": false, "error": "x", "code": "no_path", "data": r#"{"code":"no_path","at":"hpp"}"#}));
-        assert_eq!(more.data_text(), r#"{"code":"no_path","at":"hpp"}"#);
-    }
-
-    #[test]
-    fn a_bad_rect_is_not_the_whole_frame() {
-        let ask = |rect: Value| shot_rect(&json!({"tab_id": 1, "rect": rect, "has_rect": true}));
-        assert_eq!(ask(json!({"x": -5, "y": 0.5, "w": 10, "h": 20})), Ok(Some([-5.0, 0.5, 10.0, 20.0])), "cut off at the frame's edge");
-        for (k, bad) in ["x", "y", "w", "h"].into_iter().flat_map(|k| [json!(null), json!("1"), json!(1e300), json!([])].map(|bad| (k, bad))) {
-            let mut rect = json!({"x": 1, "y": 1, "w": 1, "h": 1});
-            rect[k] = bad.clone();
-            assert!(ask(rect).is_err(), "{k}: {bad}");
+        let said = |text: &str| reply(Some(serde_json::from_str(text).unwrap()));
+        assert_eq!(said(r#"{"ok":true,"data":{"f":1e-20,"n":12345678901234567890}}"#).unwrap().text(), r#"{"f":1e-20,"n":12345678901234567890}"#);
+        assert_eq!(said(r#"{"ok":true}"#).unwrap().text(), "null");
+        // an error with all that the app said of it, whatever it calls that
+        let text = r#"{"ok":false,"error":"gone","code":"no_path","at":"hpp","n":1e400}"#;
+        let why = said(text).unwrap_err();
+        assert_eq!((why.code(), why.message()), (ErrorCode::AppError, "gone"));
+        assert!(matches!(why.detail(), Some(Detail::App(it)) if it.data.text() == text), "{why:?}");
+        for broken in [None, Some("7"), Some("{}"), Some(r#"{"ok":1}"#)] {
+            assert_eq!(reply(broken.map(|it| serde_json::from_str(it).unwrap())).unwrap_err().code(), ErrorCode::AppError, "{broken:?}");
         }
-        for bad in [json!(null), json!({}), json!([1, 1, 1, 1]), json!({"x": 0, "y": 0, "w": -1, "h": 1}), json!({"x": 0, "y": 0, "w": 1, "h": 0})] {
-            assert!(ask(bad.clone()).is_err(), "{bad}");
-        }
-        assert_eq!(shot_rect(&json!({"rect": null, "has_rect": false})), Ok(None));
-        assert_eq!(shot_rect(&json!({})), Ok(None));
+        assert!(!said(r#"{"ok":false,"error":" "}"#).unwrap_err().message().trim().is_empty());
     }
 
     // Whatever is asked, a crop is inside the frame and not empty.
@@ -282,39 +188,23 @@ mod tests {
         assert!(boxes(r#"{"boxes":1}"#).is_none() && boxes("nope").is_none());
         let many = json!({"boxes": vec![json!({"id": "é".repeat(200), "rect": {"x":0,"y":0,"w":1,"h":1}}); 300]}).to_string();
         let many = boxes(&many).unwrap();
-        assert!(many.len() == BOXES_MAX && many[0].id.len() <= METHOD_MAX + 3 && many[0].id.ends_with('…'));
+        assert!(many.len() == BOXES_MAX && many[0].id.len() <= ID_MAX + 3 && many[0].id.ends_with('…'));
     }
 
     #[test]
-    fn the_app_gets_its_own_token_and_none_of_deckhands_names() {
-        let base = [("PATH", "/bin"), ("DECKHAND_TOKEN", "old"), ("PI_DESK_X", "1"), ("PI_KIT_Y", "1"), ("DECKHAND_SIGN_IDENTITY", "me")].map(|(k, v)| (k.to_string(), v.to_string()));
-        let env = child_env(&base, &["DECKHAND_SOCKET=/s=1".into(), "DECKHAND_TOKEN=new".into()]);
-        let env: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        assert_eq!(
-            env,
-            [
-                ("PATH", "/bin"),
-                ("DECKHAND_SIGN_IDENTITY", "me"),
-                ("DECKHAND_SOCKET", "/s=1"),
-                ("PI_DESK_SOCKET", "/s=1"),
-                ("DECKHAND_TOKEN", "new"),
-                ("PI_DESK_TOKEN", "new"),
-                ("DECKHAND_APP", "1"),
-                ("PI_DESK_APP", "1")
-            ]
-        );
-    }
-
-    #[test]
-    fn an_app_never_inherits_another_programs_deckhand_credentials() {
-        let base = [("DECKHAND_CONTROL_TOKEN", "old"), ("DECKHAND_CLAUDE_TOKEN", "old"), ("DECKHAND_SOCKET", "/old"), ("DECKHAND_SIGN_IDENTITY", "mine")].map(|(k, v)| (k.to_owned(), v.to_owned()));
-        let minted = ["DECKHAND_SOCKET=/new".to_owned(), ["DECKHAND_TOKEN", "=new"].concat()];
-        let env = child_env(&base, &minted);
-        let has = |name: &str| env.iter().any(|(key, _)| key == name);
-        assert!(!has("DECKHAND_CONTROL_TOKEN"));
-        assert!(!has("DECKHAND_CLAUDE_TOKEN"));
-        assert!(has("DECKHAND_SIGN_IDENTITY"));
-        assert!(env.contains(&("DECKHAND_TOKEN".into(), "new".into())));
-        assert!(env.contains(&("DECKHAND_SOCKET".into(), "/new".into())));
+    fn an_app_gets_its_own_token_and_none_of_deckhands_names() {
+        let pairs = |all: &[(&str, &str)]| all.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        let base = pairs(&[
+            ("PATH", "/bin"),
+            ("DECKHAND_TOKEN", "old"),
+            ("DECKHAND_CONTROL_TOKEN", "old"),
+            ("DECKHAND_CLAUDE_TOKEN", "old"),
+            ("DECKHAND_SOCKET", "/old"),
+            ("PI_KIT_Y", "1"),
+            ("DECKHAND_SIGN_IDENTITY", "me"),
+            ("LANG", "x"),
+        ]);
+        let own = [("DECKHAND_SOCKET", "/s=1"), ("DECKHAND_TOKEN", "new"), ("LANG", "y")].map(|(k, v)| (k.to_string(), Secret::new(v)));
+        assert_eq!(child_env(&base, &own.into()), pairs(&[("PATH", "/bin"), ("DECKHAND_SIGN_IDENTITY", "me"), ("DECKHAND_SOCKET", "/s=1"), ("DECKHAND_TOKEN", "new"), ("LANG", "y")]));
     }
 }

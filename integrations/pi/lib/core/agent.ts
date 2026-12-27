@@ -9,7 +9,7 @@
 
 import { Calls, type Does } from "./calls.ts";
 import { Events, type Asks, type Hears } from "./events.ts";
-import { News, type Way } from "./news.ts";
+import { News, type Way, type Delivery } from "./news.ts";
 import { Reports, type Now, type Reply } from "./reports.ts";
 import { writeFrame, writeMessage, writeRequest } from "./shared/net/frames.ts";
 import { Link, type LinkState } from "./shared/net/link.ts";
@@ -32,6 +32,7 @@ export interface Pi extends Does {
 	changed?(link: LinkState, welcome: Welcome | null): void;
 	/** The core wouldn't take a report. */
 	refused?(refusal: Refusal): void;
+	retired?(): void;
 }
 /** One of Deckhand's tools. It is on while the core offers one of these commands, or always if it needs none. */
 export type Tool = { readonly name: string; readonly commands?: readonly CommandName[] };
@@ -45,10 +46,10 @@ export interface Registry {
 export type RunOptions = { readonly ms?: number; readonly signal?: AbortSignal };
 
 /** What each loading of the extension has of its agent. Once another is there it does nothing any more, and gives back these. */
-export type Loaded = Pick<Agent, "registered" | "ready" | "conversation" | "switches" | "report" | "run" | "wait" | "payload" | "listen" | "shows" | "fails" | "offers">;
+export type Loaded = Pick<Agent, "offer" | "current" | "retires" | "registered" | "ready" | "conversation" | "switches" | "report" | "run" | "wait" | "payload" | "listen" | "delivery" | "shows" | "fails" | "offers">;
 const NOT_LOADED = { end: "not_run", why: "changed" } as const;
 const INSTEAD: { readonly [F in keyof Loaded]: unknown } = {
-	registered: undefined, ready: undefined, conversation: undefined, switches: undefined, listen: undefined, fails: undefined, offers: undefined, shows: [],
+	offer: Promise.resolve(null), current: false, retires: undefined, registered: undefined, ready: undefined, conversation: undefined, switches: undefined, listen: undefined, fails: undefined, offers: undefined, delivery: null, shows: [],
 	report: Promise.resolve({ reply: null, news: null }), run: Promise.resolve(NOT_LOADED), wait: Promise.resolve({ ended: NOT_LOADED, way: null }), payload: Promise.resolve({ end: "lost", why: "link" }),
 };
 
@@ -62,6 +63,9 @@ export class Agent {
 	/** The loading that counts. */
 	private loaded: { readonly pi: Pi; isReady: boolean; tools?: readonly Tool[]; registry?: Registry } | null = null;
 	private integration: Integration | null = null;
+	private conversationId?: ConversationFact["conversation"];
+	/** The core supplies this only once, not on every reload of Pi. */
+	context = "";
 	/** As the hello of the present link said it. */
 	private said = "";
 	private state: LinkState = { no: 0, is: "connecting" };
@@ -88,6 +92,7 @@ export class Agent {
 		link: () => (this.isLive ? this.state.no : null),
 		now: () => (this.loaded?.isReady ? this.loaded.pi.now() : null),
 		send: (report) => this.requests.send({ ...report, type: "agent.report" } as Command, true) as Promise<Ended<"agent.report">>,
+		accepted: (reply, starts) => { if (starts) this.context = reply.context ?? ""; },
 		moved: (refusal) => (refusal && this.loaded?.pi.refused?.(refusal), this.stirs()),
 	});
 
@@ -119,7 +124,7 @@ export class Agent {
 
 	/** The extension is loaded, or loaded anew. The one before does nothing any more. */
 	loads(pi: Pi): Loaded {
-		this.calls.retires();
+		this.retires();
 		this.events.listen(null);
 		this.news.begins();
 		const loaded = (this.loaded = { pi, isReady: false });
@@ -129,6 +134,7 @@ export class Agent {
 	}
 	/** What was loaded does nothing any more, and nothing else is. What it saw still arrives. */
 	retires(): void {
+		this.loaded?.pi.retired?.();
 		this.loaded = null;
 		this.calls.retires();
 		this.stirs();
@@ -217,6 +223,19 @@ export class Agent {
 
 	// ---- what is loaded
 
+	/** The initial hello promises no tools. Pi registers at session_start, once it knows the offer;
+	 *  resources_discover publishes the winners. A reload can reuse the same link and offer. */
+	async offer(version: string, ms = 1000): Promise<Welcome | null> {
+		const { loaded } = this;
+		if (!this.integration) this.registered(version, [], { active: () => [], activate: () => {}, isOurs: () => false });
+		await this.until(() => this.isLive || this.isOver || this.loaded !== loaded, ms);
+		return this.loaded === loaded && this.isLive ? this.welcome : null;
+	}
+	current(): boolean { return this.loaded !== null; }
+	async replaced(pi: Pi, ms = 10_000): Promise<boolean> {
+		return this.until(() => this.loaded?.pi !== pi && this.loaded?.isReady === true, ms);
+	}
+
 	/** Every tool was registered that will be, by whomever. The hello says which of Deckhand's are really there. Say it again when
 	 *  that has changed. */
 	registered(version: string, tools: readonly Tool[], registry: Registry): void {
@@ -238,12 +257,19 @@ export class Agent {
 	ready(of: ConversationFact): void {
 		if (this.loaded!.isReady) return;
 		this.loaded!.isReady = true;
-		this.conversation(of);
+		this.conversation(this.conversationId === of.conversation ? { ...of, resumed: undefined } : of);
+		this.stirs();
 		this.calls.begins(this.loaded!.pi);
 		this.offers();
 	}
 	/** Another conversation runs, or something of this one is another way. Say it before what is seen in it. */
-	conversation(of: ConversationFact): void { if (this.reports.begins(of)) this.news.anew(); }
+	conversation(of: ConversationFact): void {
+		if (this.reports.begins(of)) {
+			this.news.anew();
+			this.context = "";
+			this.conversationId = of.conversation;
+		}
+	}
 	/** Has those of Deckhand's tools on that the core offers. That happens with each welcome. Say it when another extension has
 	 *  changed what is on. */
 	switches(): void {
@@ -262,7 +288,7 @@ export class Agent {
 
 	/** Something was seen. It arrives, also if the link is gone just now. `takesNews`: a turn begins, and what comes back in `news`
 	 *  goes into it, with all else that waits. Only then this waits for the answer, and not longer than `ms`. */
-	async report(facts: readonly Fact[], { takesNews = false, ms = ENDS_MS }: { takesNews?: boolean; ms?: number } = {}): Promise<{ reply: Reply | null; news: Way | null }> {
+	async report(facts: readonly Fact[], { takesNews = false, waitForReply = takesNews, ms = ENDS_MS }: { takesNews?: boolean; waitForReply?: boolean; ms?: number } = {}): Promise<{ reply: Reply | null; news: Way | null }> {
 		const { loaded } = this;
 		let isLate = !takesNews, reply: Reply | null | undefined;
 		this.reports.say(facts, takesNews, (it) => {
@@ -271,9 +297,9 @@ export class Agent {
 			if (isLate) this.offers();
 			this.stirs();
 		});
-		if (!takesNews) return { reply: null, news: null };
+		if (!waitForReply) return { reply: null, news: null };
 		isLate = !(await this.until(() => reply !== undefined, ms));
-		return { reply: reply ?? null, news: this.hands(this.news.loose(true), loaded) };
+		return { reply: reply ?? null, news: takesNews ? this.hands(this.news.loose(true), loaded) : null };
 	}
 	/** Whoever asked puts it before the model, unless another loading has taken their place meanwhile. */
 	private hands(news: readonly Piece[], loaded: object | null): Way | null {
@@ -293,6 +319,7 @@ export class Agent {
 		}
 	}
 
+	delivery(way: number, marker?: Delivery) { return this.news.delivery(way, marker); }
 	/** A message with this news goes to the model now. Which pieces belong in it: they count as shown from here on, and the others
 	 *  were shown already. Ask each time. `null`: it is of an earlier program, and stays as it is. */
 	shows(way: number): readonly Count[] | null {

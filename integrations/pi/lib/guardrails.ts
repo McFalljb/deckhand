@@ -507,12 +507,17 @@ function scratchPrefix(dir: string): string {
 	return `export DECKHAND_SCRATCH=${q}; [ ! -d ${q} ] || export TMPDIR=${q}; `;
 }
 
-type GuardOptions = { forceReadOnly?: boolean; current?: () => boolean; builtin?: () => boolean };
+type GuardOptions = {
+	forceReadOnly?: boolean;
+	current?: () => boolean;
+	builtin?: () => boolean;
+	checked?(id: string, command: string): void;
+};
 export function guardrails(readonly: boolean, opts: GuardOptions = {}): (pi: ExtensionAPI) => void {
 	return (pi) => register(pi, readonly, opts);
 }
 
-function register(pi: ExtensionAPI, readonly: boolean, { forceReadOnly, current, builtin: wrappedBuiltin }: GuardOptions): void {
+function register(pi: ExtensionAPI, readonly: boolean, { forceReadOnly, current, builtin: wrappedBuiltin, checked }: GuardOptions): void {
 	let retired = false;
 	pi.on("session_shutdown", () => { retired = true; });
 	// First, so a read it runs again is redacted by the tool_result hook below.
@@ -606,6 +611,7 @@ function register(pi: ExtensionAPI, readonly: boolean, { forceReadOnly, current,
 			// npm (npx) can't run without a cache it may write
 			input.command = scratchPrefix(dir) + (confined ? `export npm_config_cache="$DECKHAND_SCRATCH/.npm"; ${wrapped}` : String(command ?? "")); // pi runs this copy; the transcript keeps the agent's
 		}
+		if (ours && !blocked) checked?.(event.toolCallId, String(input.command));
 		return blocked;
 	});
 

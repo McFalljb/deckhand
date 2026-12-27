@@ -46,6 +46,7 @@ import { StringDecoder } from "node:string_decoder";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import type { Fact, TaskBeganFact } from "../../lib/core/shared/net/protocol.ts";
 import { loadedCommands, loadedTools } from "../../lib/claims.ts";
 import { checkCommand, redact, scratchEnv } from "../../lib/guardrails.ts";
 import { COMMAND_EVENT, type CommandOutcome, MODE_EVENT, OUR_SHELL_ROWS, PANEL_ACTION_EVENT, SHELL_NOTICE_WAITS, SHELL_ROWS_EVENT } from "../../lib/protocol.ts";
@@ -150,6 +151,14 @@ export function joinBackgroundWork(source: BgWorkSource): () => void {
 }
 
 export interface ShellOptions {
+	core?: {
+		current(): boolean;
+		env(): NodeJS.ProcessEnv;
+		running: Map<string, TaskBeganFact>;
+		report(...facts: Fact[]): void;
+		begin(fact: Fact): Promise<{ reply: { tasks?: { name: string; task: string }[] } | null }>;
+		open(path: string, press?: number): Promise<any>;
+	};
 	fastExitMs?: number;
 	mergeWindowMs?: number;
 	pollMs?: number;
@@ -181,6 +190,7 @@ interface Watch {
 
 interface Task {
 	id: string;
+	named?: string;
 	command: string;
 	cwd: string;
 	out: string;
@@ -206,6 +216,7 @@ export const TOOL_NAMES = ["bash_bg", "monitor", "wake_later", "shell_stop", "sh
 
 interface Wake {
 	id: string;
+	named?: string;
 	prompt: string;
 	due: number;
 	timer: NodeJS.Timeout;
@@ -214,6 +225,7 @@ interface Wake {
 export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	if (process.env.PI_KIT_READONLY === "1") return;
 
+	const core = opts.core;
 	const fastExitMs = opts.fastExitMs ?? FAST_EXIT_MS;
 	const mergeWindowMs = opts.mergeWindowMs ?? MERGE_WINDOW_MS;
 	const pollMs = opts.pollMs ?? POLL_MS;
@@ -276,7 +288,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 
 	/** The rows for the panel and the bridge, and whether a notice of ours has yet to reach the agent. */
 	function publishRows() {
-		if (closed || off || !registered) return;
+		if (closed || off || !registered || core?.current() === false) return;
 		noticeWaits = held.length > 0 || queued.length > 0;
 		try {
 			pi.events.emit(SHELL_ROWS_EVENT, Object.assign([...rows], { [OUR_SHELL_ROWS]: true, [SHELL_NOTICE_WAITS]: noticeWaits })); // tagged: lib/protocol.ts shellRows
@@ -293,7 +305,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	 * MODE_EVENT during its own session_start, and our tagged rows would hide another shell's (shellRows).
 	 */
 	function refresh() {
-		if (closed || off || !registered) return;
+		if (closed || off || !registered || core?.current() === false) return;
 		rows = allRows();
 		publishRows();
 		const run = running();
@@ -322,8 +334,8 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	registerOneLineMessageRenderer(pi as any, KEY, (content) => noticeSummary(content), { truncate: truncateToWidth, width: visibleWidth });
 
 	pi.events.on(PANEL_ACTION_EVENT, (raw: unknown) => {
-		if (closed || off || !registered) return;
-		const req = raw as { panel?: unknown; row?: unknown; action?: unknown; handled?: boolean; reply?: (res: { ok: boolean; error?: string; data?: Record<string, unknown> }) => void } | undefined;
+		if (closed || off || !registered || core?.current() === false) return;
+		const req = raw as { press?: number; panel?: unknown; row?: unknown; action?: unknown; handled?: boolean; reply?: (res: { ok: boolean; error?: string; data?: Record<string, unknown> }) => void } | undefined;
 		if (!req || req.panel !== "shells" || typeof req.reply !== "function") return;
 		req.handled = true;
 		const action = typeof req.action === "string" && req.action ? req.action : "default";
@@ -332,6 +344,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		const t = tasks.get(rowId);
 		if (!t || !t.out) return req.reply({ ok: false, error: `Shell task ${rowId || "(unknown)"} is no longer available` });
 		if (!fs.existsSync(t.out)) return req.reply({ ok: false, error: `Output log for ${t.id} is gone` });
+		if (core) return void core.open(t.out, req.press).then(req.reply);
 		const requestId = randomUUID();
 		let settled = false;
 		const finish = (o: CommandOutcome) => {
@@ -443,7 +456,8 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	}
 
 	function notify(text: string) {
-		if (closed) return;
+		// Activity owns v2 notices and wait results. Never also steer an independent copy.
+		if (closed || core) return;
 		held.push(text); // during a run (also while bg_wait is open) it waits for agent_end or bg_wait's return
 		noticesChanged();
 		if (!isIdleNow()) {
@@ -514,6 +528,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 
 	/** Read new output in READ_CAP chunks: one per poll, or all of it when final. */
 	function readNew(t: Task, w: Watch, final: boolean) {
+		if (t.watch !== w) return;
 		try {
 			const fd = fs.openSync(t.out, "r");
 			try {
@@ -547,6 +562,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	/** End a watch whose pattern ran out of time; a command the monitor started is stopped too. */
 	function failWatch(t: Task, w: Watch) {
 		const left = endWatch(t);
+		core?.report({ fact: "task_output", task: t.id, matched: [`Monitor ended: ${w.failed}`] });
 		if (w.owns) {
 			t.quiet = true;
 			stop(t, "stopped: monitor pattern too slow");
@@ -560,7 +576,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		w.flush = undefined;
 		if (!w.pending.length && !w.skippedBytes) return;
 		const n = w.pending.length + w.skipped;
-		const lines = takePending(w);
+		const lines = takePending(w, t);
 		w.notices++;
 		const capped = w.notices >= MAX_NOTICES;
 		notify(
@@ -571,8 +587,14 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		if (capped) endWatch(t);
 	}
 
-	function takePending(w: Watch): string[] {
+	function takePending(w: Watch, t: Task): string[] {
 		const lines = w.pending.splice(0);
+		if (core && (lines.length || w.skippedBytes)) {
+			const matched = lines.map((l) => l.replace(/[\x00-\x1f\x7f]/g, " "));
+			if (w.skippedBytes) matched.push(`Skipped ${w.skippedBytes} bytes of output`);
+			if (w.notices + 1 === MAX_NOTICES) matched.push("Watch ended after 50 batches; the command keeps running.");
+			core.report({ fact: "task_output", task: t.id, matched, more_matched: w.skipped || undefined });
+		}
 		if (w.skipped) lines.push(`… ${w.skipped} more matching line${w.skipped === 1 ? "" : "s"} (see the output file)`);
 		if (w.skippedBytes) lines.push(`… ${w.skippedBytes} bytes skipped: output came faster than the monitor reads (see the output file)`);
 		w.skipped = 0;
@@ -589,7 +611,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		clearTimeout(w.until);
 		w.match?.close();
 		t.watch = undefined;
-		return takePending(w);
+		return takePending(w, t);
 	}
 
 	function atLineStart(file: string, offset: number): boolean {
@@ -631,6 +653,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 				if (ownsTask) return stop(t, `monitor timed out after ${timeoutSec}s`);
 				readNew(t, w, true);
 				const left = endWatch(t);
+				core?.report({ fact: "task_output", task: t.id, matched: ["Watch timed out; the command keeps running."] });
 				notify(`Monitor ${t.id} timed out after ${timeoutSec}s (${w.matches} lines matched); the task keeps running.${left.length ? `\n${left.join("\n")}` : ""}\nOutput: ${t.out}`);
 			}, timeoutSec * 1000);
 		}
@@ -689,6 +712,8 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 				if (groupGone(t)) {
 					clearInterval(t.reap);
 					clearInterval(t.cap);
+					for (const old of evictable([...tasks.values()], KEEP_FINISHED)) tasks.delete(old.id);
+					refresh();
 				}
 			}, 1000).unref();
 		} else clearInterval(t.cap);
@@ -696,6 +721,16 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		// shell gone and no notice waiting, which reads as idle.
 		if (t.quiet || t.inlineResolve) refresh();
 		for (const old of evictable([...tasks.values()], KEEP_FINISHED)) tasks.delete(old.id);
+		if (core) {
+			core.running.delete(t.id);
+			core.report({ fact: "task_ended", task: t.id, file: t.out,
+				exit: signal ? { signal: os.constants.signals[signal] } : { code: code! },
+				stopped: t.quiet, failed: !t.quiet && (!!t.reason || !!signal || code !== 0),
+				message: t.reason, warnings: [failed, leftover ? "Processes remain in the group; stop them with bg_control." : undefined].filter(Boolean) as string[],
+				output: logTail(tails, t.out) });
+			refresh();
+			return;
+		}
 		if (t.quiet) {
 			if (t.inlineResolve) {
 				const resolve = t.inlineResolve;
@@ -716,11 +751,14 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		refresh();
 	}
 
-	async function start(command: string, cwdParam: string | undefined, timeoutSec: number | undefined, ctx: ExtensionContext): Promise<Task> {
+	async function start(command: string, cwdParam: string | undefined, timeoutSec: number | undefined, ctx: ExtensionContext, signal?: AbortSignal): Promise<Task> {
 		lastCtx = ctx;
 		ui = ctx.ui;
 		mode = ctx.mode;
+		const originalSession = ctx.sessionManager?.getSessionId?.();
 		const blocked = await checkCommand(command, false, ctx);
+		signal?.throwIfAborted();
+		if (closed || core?.current() === false || originalSession !== ctx.sessionManager?.getSessionId?.()) throw new Error("The session changed while the command was checked");
 		if (blocked) throw new Error(blocked);
 		const cwd = path.resolve(ctx.cwd, cwdParam ?? ".");
 		if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`cwd ${cwd} is not a directory`);
@@ -734,7 +772,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		const fd = fs.openSync(out, "a", 0o600);
 		let child: ChildProcess;
 		try {
-			child = spawn("bash", ["-c", command], { cwd, detached: true, stdio: ["ignore", fd, fd], env: { ...process.env, ...scratchEnv(session) } }); // env-read-ok: a shell inherits pi's environment
+			child = spawn("bash", ["-c", command], { cwd, detached: true, stdio: ["ignore", fd, fd], env: { ...(core ? core.env() : process.env), ...scratchEnv(session) } }); // env-read-ok: a shell inherits pi's environment
 		} finally {
 			fs.closeSync(fd);
 		}
@@ -772,6 +810,8 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		if (wk) {
 			clearTimer(wk.timer);
 			wakes.delete(id);
+			core?.running.delete(id);
+			core?.report({ fact: "task_ended", task: id, stopped: true });
 			refresh();
 			return `Cancelled timer ${id}.`;
 		}
@@ -964,6 +1004,11 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		ui = ctx.ui;
 		mode = ctx.mode;
 		if (registered || off) return;
+		if (core) {
+			registered = true;
+			if (!loadedCommands(pi, ["shells"]).size) registerCommand();
+			return;
+		}
 		const taken = loadedTools(pi, TOOL_NAMES);
 		if (taken.size) {
 			const from = [...new Set(taken.values())].map((p) => p || "another extension").join(", ");
@@ -1101,7 +1146,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		}
 		runAborted = false;
 		if (held.length) flushHeld();
-		if (ctx.hasUI || pending(ctx) || (busy() === 0 && held.length === 0)) return;
+		if (core || ctx.hasUI || pending(ctx) || (busy() === 0 && held.length === 0)) return;
 		let since = Date.now();
 		headlessWaiting = true;
 		try {
@@ -1148,7 +1193,11 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		bgWaits.clear();
 		steered = undefined;
 		wake?.();
-		for (const w of wakes.values()) clearTimer(w.timer);
+		for (const w of wakes.values()) {
+			clearTimer(w.timer);
+			core?.running.delete(w.id);
+			core?.report({ fact: "task_ended", task: w.id, stopped: true });
+		}
 		wakes.clear();
 		for (const t of tasks.values()) {
 			if (t.inlineResolve) {
@@ -1156,7 +1205,9 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 				t.inlineResolve = undefined;
 				resolve(undefined);
 			}
+			if (t.watch) readNew(t, t.watch, true);
 			endWatch(t);
+			t.quiet = true;
 			clearTimeout(t.timer);
 			clearInterval(t.cap);
 			clearInterval(t.reap);
@@ -1172,4 +1223,63 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 			if (mode === "tui") ui?.setWidget(KEY, undefined);
 		} catch {}
 	});
+
+	if (!core) return;
+	// The process names a task once. Activity returns the public id that wait and
+	// bg_control take. Local names never become a second source of completion news.
+	async function execute(name: string, p: Record<string, any>, ctx: ExtensionContext, signal: AbortSignal) {
+		if (closed || !core.current()) throw new Error("This session has ended");
+		const find = () => [...tasks.values(), ...wakes.values()].find((t) => t.named === p.id && p.id);
+		if (name === "bg_control") {
+			if (p.action === "list") {
+				const rows = [...tasks.values()].map((t) => `${t.named ?? "starting"}${describe(t).slice(t.id.length)}`);
+				for (const w of wakes.values()) rows.push(`${w.named ?? "starting"} timer: ${clip(w.prompt)}`);
+				return text(rows.join("\n") || "No background tasks.");
+			}
+			const task = find();
+			if (p.action !== "stop" || !task) throw new Error("Give a known task id to stop.");
+			return text((await stopTask(task.id, p.watch_only)).replace(task.id, p.id));
+		}
+		if ([p.id, p.command, p.after_ms].filter((x) => x !== undefined).length !== 1) throw new Error("Give exactly one of command, id, after_ms.");
+		if (p.timeout_ms !== undefined && (!Number.isInteger(p.timeout_ms) || p.timeout_ms < 1 || p.timeout_ms > 2 ** 31 - 1)) throw new Error("timeout_ms must be 1–2147483647");
+		const timeout = p.timeout_ms === undefined ? undefined : p.timeout_ms / 1000;
+		const re = compilePattern(p.watch);
+		if (p.id !== undefined) {
+			const task = find();
+			if (!task || !("child" in task) || task.ended !== undefined || task.watch) throw new Error("Choose a running, unwatched command.");
+			watch(task, re, timeout, false);
+			return text(`Watching ${task.named} from now on.`);
+		}
+		let item: Task | Wake, began: TaskBeganFact;
+		if (p.after_ms !== undefined) {
+			const ms = p.after_ms, prompt = p.prompt ?? "Wake up";
+			if (!Number.isInteger(ms) || ms < WAKE_MIN * 1000 || ms > WAKE_MAX * 1000) throw new Error("after_ms must be 60000–3600000");
+			const id = `wk${++seq}`;
+			const timer = setTimer(() => {
+				if (!wakes.delete(id)) return;
+				core.running.delete(id);
+				core.report({ fact: "task_ended", task: id, result: prompt });
+				refresh();
+			}, ms);
+			item = { id, prompt, due: Date.now() + ms, timer };
+			wakes.set(id, item);
+			began = { task: id, kind: "timer", title: clip(prompt).replace(/\s/g, " "), timeout_ms: ms };
+		} else {
+			if (typeof p.command !== "string" || !p.command.trim()) throw new Error("A command is required.");
+			const t = await start(p.command, p.folder, p.watch === undefined ? timeout : undefined, ctx, signal);
+			item = t;
+			if (p.watch !== undefined) watch(t, re, timeout, true);
+			began = { task: t.id, kind: p.detached ? "detached" : p.watch !== undefined ? "watch" : "command", title: clip(t.command).replace(/\s/g, " "), command: redact(t.command, true), pid: t.pid, elsewhere: p.elsewhere, timeout_ms: p.timeout_ms };
+		}
+		core.running.set(item.id, began);
+		refresh();
+		const { reply } = await core.begin({ fact: "task_began", ...began });
+		item.named = reply?.tasks?.find((it) => it.name === item.id)?.task;
+		if (!item.named || signal.aborted || !core.current()) {
+			await stopTask(item.id);
+			throw new Error("Could not confirm the task with Deckhand; stopped it.");
+		}
+		return text(`Started ${item.named}.` + ("out" in item ? ` Output: ${item.out}` : ""));
+	}
+	return { execute };
 }

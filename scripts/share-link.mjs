@@ -18,12 +18,21 @@ function protocol() {
 const shared = ["net/frames.ts", "net/link.ts", "net/outside.ts", "net/requests.ts", "net/streams.ts", "sha256.ts"];
 const files = new Map([["net/protocol.ts", protocol()], ...shared.map((name) => [name, head(`web/src/${name}`) + read(`web/src/${name}`)])]);
 
+// The integration is installed without schema/, including when a version is loaded through core/current.
+const pi = "schema/v2/agent/pi", generated = `${pi}.gen.ts`;
+files.set("pi.gen.ts", head(generated) + read(generated));
+for (const path of readdirSync(join(root, pi), { recursive: true })) {
+  if (path.endsWith(".md")) files.set(`pi/${path}`, read(`${pi}/${path}`));
+}
+
 if (process.argv.includes("--check")) {
   const there = readdirSync(to, { recursive: true, withFileTypes: true }).filter((it) => it.isFile()).map((it) => join(it.parentPath, it.name).slice(to.length + 1));
   const wrong = [...new Set([...files.keys(), ...there])].filter((name) => !there.includes(name) || files.get(name) !== readFileSync(join(to, name), "utf8"));
   for (const name of wrong) console.error(`integrations/pi/lib/core/shared/${name} isn't the page's: run node scripts/share-link.mjs`);
   process.exitCode = wrong.length ? 1 : 0;
 } else {
-  mkdirSync(join(to, "net"), { recursive: true });
-  for (const [name, text] of files) writeFileSync(join(to, name), text);
+  for (const [name, text] of files) {
+    mkdirSync(join(to, name, ".."), { recursive: true });
+    writeFileSync(join(to, name), text);
+  }
 }

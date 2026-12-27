@@ -223,7 +223,36 @@ type Ran = Result<(), Broken>;
 
 impl Core {
     /// Reads the store. An error: it can't be read, and nothing was changed. It never counts as empty.
-    pub fn start(mut io: Box<dyn Io>, setup: Setup, domains: &'static Domains) -> Result<Self, String> {
+    pub fn start(io: Box<dyn Io>, setup: Setup, domains: &'static Domains) -> Result<Self, String> {
+        let (mut core, may_lack) = Self::open(io, setup, domains)?;
+        core.first_units(may_lack).map_err(|Broken| "a part of Deckhand can't start from what is in its store")?;
+        // Whoever asked before can come back to hear what became of it. If that is too much, the first go: those of which nobody
+        // can tell anyway, and then as they were sent. (In which order they were answered, the store doesn't know.)
+        let until = core.io.now().mono.after(CLIENT_WAIT);
+        let mut before: Vec<_> = core.model.engine.requests.iter().collect();
+        before.sort_by_key(|(_, record)| !record.nobody_can_tell());
+        for (id, record) in before {
+            core.clients.0.entry(id.client).or_insert_with(|| Client::from_before(record.by.clone(), id.epoch, until)).keep_from_before(*id);
+        }
+        core.forget_too_many().and_then(|()| core.let_go_of_too_many()).expect("its rows are its own");
+        core.look_whether_it_rests();
+        Ok(core)
+    }
+
+    /// Opens a store without starting domains, watchers or workers: for an offline import that drives domain entry points through [`Core::try_unit`].
+    pub fn offline(io: Box<dyn Io>, setup: Setup, domains: &'static Domains) -> Result<Self, String> {
+        let (mut core, may_lack) = Self::open(io, setup, domains)?;
+        core.news(None, |cx| begin_run(cx, may_lack)).map_err(|Broken| "the store could not be opened")?;
+        (core.life, core.events) = (Life::of(core.io.random()), Events::of(core.run()));
+        Ok(core)
+    }
+
+    /// Read-only view of the store's committed state.
+    pub fn model(&self) -> &Model {
+        &self.model
+    }
+
+    fn open(mut io: Box<dyn Io>, setup: Setup, domains: &'static Domains) -> Result<(Self, bool), String> {
         let Found { rows, revision, may_lack, marked } = io.load()?;
         let mut model = Model::new(domains);
         for row in rows {
@@ -248,7 +277,7 @@ impl Core {
         assert!(setup.large_view <= FRAME_BYTES_MAX as usize, "a message is one frame");
         model.engine.setup.insert((), setup);
         model.settle();
-        let mut core = Self {
+        let core = Self {
             model,
             io,
             life: Life::default(),
@@ -268,18 +297,7 @@ impl Core {
             ending: None,
             has_started: false,
         };
-        core.first_units(may_lack).map_err(|Broken| "a part of Deckhand can't start from what is in its store")?;
-        // Whoever asked before can come back to hear what became of it. If that is too much, the first go: those of which nobody
-        // can tell anyway, and then as they were sent. (In which order they were answered, the store doesn't know.)
-        let until = core.io.now().mono.after(CLIENT_WAIT);
-        let mut before: Vec<_> = core.model.engine.requests.iter().collect();
-        before.sort_by_key(|(_, record)| !record.nobody_can_tell());
-        for (id, record) in before {
-            core.clients.0.entry(id.client).or_insert_with(|| Client::from_before(record.by.clone(), id.epoch, until)).keep_from_before(*id);
-        }
-        core.forget_too_many().and_then(|()| core.let_go_of_too_many()).expect("its rows are its own");
-        core.look_whether_it_rests();
-        Ok(core)
+        Ok((core, may_lack))
     }
 
     fn first_units(&mut self, may_lack: bool) -> Ran {

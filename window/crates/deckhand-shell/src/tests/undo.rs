@@ -5,9 +5,7 @@ use super::*;
 const MAIN: &str = r#"
 import { Ops } from "../ide/ops.js";
 import { View, div } from "gpui-kit";
-import { look, setUi, watch } from "deckhand";
-// (this module isn't on the core's commands yet: what it sends comes out by another door)
-const command = async (asked) => (await look({ type: "files", asked }).next());
+import { command, setUi, watch } from "deckhand";
 export default class extends View {
   init() {
     const ops = new Ops(command, () => {});
@@ -55,7 +53,7 @@ impl Disk {
         all
     }
 
-    fn answer(&mut self, asked: &Value) -> Value {
+    fn answer(&mut self, asked: &Value) -> End {
         let path = |name: &str| std::path::PathBuf::from(asked[name].as_str().unwrap_or_default());
         let free = |at: &Path| !at.exists();
         fn copy(from: &Path, to: &Path) {
@@ -70,40 +68,43 @@ impl Disk {
             }
         }
         let bin = self.all.path().join("trash");
-        let data = match asked["type"].as_str().unwrap() {
-            "create_file" if free(&path("path")) => fs::write(path("path"), "").map(|()| json!({ "path": asked["path"] })).unwrap(),
-            "create_dir" if free(&path("path")) => fs::create_dir(path("path")).map(|()| json!({ "path": asked["path"] })).unwrap(),
-            "rename_path" if free(&path("to")) => fs::rename(path("from"), path("to")).map(|()| json!({})).unwrap(),
-            "fs_copy" => {
+        let taken = || End::from(Refusal::new(ErrorCode::AlreadyExists, "It exists."));
+        let reply = match asked["type"].as_str().unwrap() {
+            "file.create" if free(&path("path")) => fs::write(path("path"), "").map(|()| json!({ "path": asked["path"] })).unwrap(),
+            "file.create_folder" if free(&path("path")) => fs::create_dir(path("path")).map(|()| json!({ "path": asked["path"] })).unwrap(),
+            "file.move" if free(&path("to")) => fs::rename(path("from"), path("to")).map(|()| json!({ "path": asked["to"] })).unwrap(),
+            "file.copy" => {
                 let mut to = asked["to"].as_str().unwrap().to_string();
                 while asked["unique"] == true && !free(Path::new(&to)) {
                     to += " copy";
                 }
                 if !free(Path::new(&to)) {
-                    return json!({ "ok": false, "error": "it exists" });
+                    return taken();
                 }
                 copy(&path("from"), Path::new(&to));
-                json!({ "path": to })
+                json!({ "path": to, "copied": 1, "skipped": [], "failed": [] })
             }
-            "delete_path" => {
-                let paths = asked["paths"].as_array().cloned().unwrap_or_else(|| vec![asked["path"].clone()]);
-                let restore = paths.iter().map(|path| {
+            "file.trash" => {
+                let trashed = asked["paths"].as_array().unwrap().iter().map(|path| {
                     self.trashed += 1;
-                    fs::rename(path.as_str().unwrap(), bin.join(self.trashed.to_string())).unwrap();
-                    fs::write(bin.join(format!("{}.from", self.trashed)), path.as_str().unwrap()).unwrap();
-                    json!({ "path": path, "id": self.trashed.to_string() })
+                    let trash = format!("trash_{}", self.trashed);
+                    fs::rename(path.as_str().unwrap(), bin.join(&trash)).unwrap();
+                    fs::write(bin.join(format!("{trash}.from")), path.as_str().unwrap()).unwrap();
+                    json!({ "path": path, "trash": trash })
                 });
-                json!({ "restore": restore.collect::<Vec<_>>() })
+                json!({ "trashed": trashed.collect::<Vec<_>>(), "failed": [] })
             }
-            "restore_path" => {
-                let from = bin.join(asked["id"].as_str().unwrap());
+            "file.restore" => {
+                let from = bin.join(asked["trash"].as_str().unwrap());
                 let to = fs::read_to_string(from.with_extension("from")).unwrap();
                 assert!(free(Path::new(&to)), "{to}");
-                fs::rename(from, to).map(|()| json!({})).unwrap()
+                fs::rename(from, &to).unwrap();
+                json!({ "path": to })
             }
-            _ => return json!({ "ok": false, "error": "it cannot" }),
+            "file.create" | "file.create_folder" | "file.move" => return taken(),
+            _ => panic!("unexpected command: {asked}"),
         };
-        json!({ "ok": true, "data": data })
+        End::Ok(reply)
     }
 }
 
@@ -113,15 +114,13 @@ fn order(rig: &mut Rig, disk: &mut Disk, turn: &mut usize, does: &str, given: Va
     let order = json!({ "turn": *turn, "does": does, "given": given }).to_string();
     rig.update(|shell, _, cx| shell.set_ui(serde_json::from_value(json!({ "order": order })).unwrap(), cx));
     loop {
-        let asked = rig.host.looks.take();
+        let asked = rig.host.sent.take();
         if asked.is_empty() {
             break;
         }
-        for (request, found) in asked {
-            let answer = disk.answer(&request["asked"]).to_string();
-            found.try_send(answer).unwrap();
-            drop(found);
-            rig.settle();
+        for (id, request) in asked {
+            let answer = disk.answer(&request.json());
+            rig.update(|shell, _, _| shell.ended(id, answer));
         }
     }
     let done = rig.update(|shell, _, _| shell.state())["ui"]["done"].take();

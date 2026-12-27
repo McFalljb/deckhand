@@ -138,6 +138,11 @@ export const button = (id, label, on, { variant = "secondary", disabled = false,
     .when(tip !== "", (it) => it.tooltip(tip))
     .on_click((_, cx) => void on(cx));
 
+/** A button that changes something, only while the core allows it.
+ * @param {import("./main.js").default} v @param {import("../../lib/protocol.gen.js").CommandName} type
+ * @param {string} id @param {string} label @param {(cx: Context) => unknown} on */
+export const act = (v, type, id, label, on, more = /** @type {Parameters<typeof button>[3]} */ ({})) => button(id, label, (cx) => v.may(type) && on(cx), { ...more, disabled: more.disabled || !v.may(type) });
+
 export const beside = (...controls) => Row.new().align("center").justify("end").spacing("sm").children(present(controls));
 
 /** On or off. `undefined` is not known yet: it cannot be switched. */

@@ -1,6 +1,7 @@
 // What the IDE drawer works out from the core's views before it draws: no elements and no commands.
 
-import { treeOf } from "./old_work.js";
+/** @import { DeckhandState } from "../../lib/store.js" */
+/** @import { ChangeRow, WorktreeRow } from "../../lib/protocol.gen.js" */
 
 /**
  * `ui.ide_tab` of each tab. The Explorer has another name too, "explorer": with that one the overlays turn
@@ -20,64 +21,62 @@ export function pathProblem(path) {
 
 const NOWHERE = Object.freeze({ root: "", name: "", branch: "" });
 
-/** The session on screen, Atlas's too; 0: none. @param {any} state */
-export const sessionOn = ({ desk, sessions }) => (desk?.home_open ? sessions?.home : desk?.current_session) ?? 0;
+/** @param {DeckhandState} s */
+export const sessionOn = ({ views: { desk, atlas } }) => desk?.atlas_open ? atlas?.session : desk?.session;
 
-/** The tab of the file on screen; `undefined`: there is none. @param {any} state */
+/** @param {DeckhandState} state */
+export const frontOf = (state) => state.views.desk?.tab ?? state.views.sessions?.[sessionOn(state)]?.active;
+
+/** @param {DeckhandState} state */
 export function fileTab(state) {
-  const active = treeOf(state)?.active || state.desk.active_tab;
-  return (state.tabs?.items ?? []).find((tab) => tab.id === active && (tab.kind === "editor" || tab.kind === "markdown"));
+  const tab = state.views.tabs?.[frontOf(state)];
+  const shown = tab?.shows;
+  if (shown?.kind === "doc" && (shown.view === "editor" || shown.view === "page") && !tab.tab.includes("@")) return { tab: tab.tab, view: shown.view, path: shown.path };
 }
 
-/** Whether a session of this Mac's is on screen: the core puts a tab in no other. @param {any} state */
-export const sessionHere = (state) => sessionOn(state) !== 0 && !(state.sessions?.open ?? []).find((one) => one.id === sessionOn(state))?.machine;
-
-/**
- * An open session of this Mac's that is for a folder: the core's Files session, which it opens files in
- * too, else the agent's that was seen last. 0: there is none that is known.
- * @param {any} state
- */
-export function sessionFor({ ui = {}, desk = {}, workspaces = {}, sessions = {} }, root) {
-  const project = (workspaces.items ?? []).find((one) => one.machine === 0 && (ui.ide_root ? one.cwd === root : one.id === (desk.session_project || workspaces.selected)))?.id;
-  const isFiles = (one) => one.agent === "files";
-  const those = (sessions.open ?? []).filter((one) => !one.home && !one.machine && (one.cwd === root || (isFiles(one) && project && one.project === project)));
-  return those.sort((a, b) => Number(isFiles(b)) - Number(isFiles(a)) || (b.shown_at ?? 0) - (a.shown_at ?? 0))[0]?.id ?? 0;
+/** @param {DeckhandState} state */
+export function sessionHere(state) {
+  const id = sessionOn(state);
+  return Boolean(id && !id.includes("@") && !state.views.desk?.atlas_open && id !== state.views.atlas?.session);
 }
 
-/** Whether what is on screen has no files here: Atlas, or a session of another machine. The project the core names then is an unrelated one. @param {any} state */
-function isElsewhere(state) {
-  const session = (state.sessions?.open ?? []).find((one) => one.id === sessionOn(state));
-  return state.atlas?.open === true || state.desk?.home_open === true || Boolean(session?.home || session?.machine);
+/** A local Files session first, then the session last used in this folder. @param {DeckhandState} state */
+export function sessionFor({ ui, views: { desk, projects, sessions, atlas } }, root) {
+  const project = ui.ide_root ? Object.values(projects ?? {}).find((one) => !one.project.includes("@") && one.folder === root)?.project : desk?.project;
+  const those = Object.values(sessions ?? {}).filter((one) => one.session !== atlas?.session && !one.session.includes("@") && (one.folder === root || (!one.main && project && one.project === project)));
+  return those.sort((a, b) => Number(!b.main) - Number(!a.main) || (b.used ?? 0) - (a.used ?? 0))[0]?.session;
 }
 
-/**
- * The checkout on screen: its folder, its name and its branch. `ui.ide_root` is a folder that was asked
- * for by its path, whatever session is on. The core names the session's whole only while its Explorer or
- * its palette is on; its list of worktrees, the session and its project say it otherwise.
- */
+/** Never treat a remote path or the project behind Atlas as a local checkout. @param {DeckhandState} state */
 export function checkout(state) {
-  const { ui = {}, files = {}, desk = {}, workspaces = {}, sessions = {} } = state;
-  if (ui.ide_root) {
-    const root = String(ui.ide_root);
-    const tree = (files.worktrees ?? []).find((one) => one.path === root);
-    const project = (workspaces.items ?? []).find((one) => one.cwd === root && one.machine === 0);
-    return { root, name: baseName(root), branch: tree ? branchOf(tree) : project?.branch || "" };
-  }
-  if (isElsewhere(state)) return NOWHERE;
-  const worktree = (files.worktrees ?? []).find((one) => one.current);
-  const project = (workspaces.items ?? []).find((one) => one.id === (desk.session_project || workspaces.selected) && one.machine === 0);
-  // a session may be in a folder of its own (`uv_files_base`, src/core/ui_view_files.odin)
-  const session = (sessions.open ?? []).find((one) => one.id === desk.current_session && !one.home && !one.machine);
-  const root = files.root || worktree?.path || desk.workspace_path || session?.cwd || project?.cwd || "";
-  return { root, name: root ? baseName(root) : "", branch: worktree ? branchOf(worktree) : files.branch || project?.branch || "" };
+  const { ui, views: { file_tree: files, desk, sessions, projects, atlas } } = state;
+  if (!ui.ide_root && (desk?.atlas_open || atlas?.open || (desk?.session && !sessionHere(state)))) return NOWHERE;
+  const session = sessions?.[desk?.session];
+  const id = session?.project ?? desk?.project;
+  if (!ui.ide_root && id?.includes("@")) return NOWHERE;
+  const project = ui.ide_root ? Object.values(projects ?? {}).find((one) => !one.project.includes("@") && one.folder === ui.ide_root) : projects?.[id];
+  const root = ui.ide_root ? String(ui.ide_root) : files?.root || session?.folder || project?.folder || "";
+  const tree = files?.checkouts.find((one) => one.path === root);
+  return { root, name: root ? baseName(root) : "", branch: tree ? branchOf(tree) : withinDir(root, project?.folder) ? project.branch || "" : "" };
 }
 
-/** What a checkout is called: by its branch. */
-export const branchOf = (tree) => tree.branch || "Detached HEAD";
+/** @param {WorktreeRow} tree */
+export const branchOf = (tree) => tree.git?.branch || "Detached HEAD";
 
-/** How a checkout is, in a few words. */
-export const checkoutState = ({ missing, prunable, ahead, behind, dirty, merged, locked, main }) =>
-  [main && "main checkout", missing && "missing", prunable && "prunable", ahead > 0 && `↑${ahead}`, behind > 0 && `↓${behind}`, dirty > 0 && `${dirty} changed`, merged && "merged", locked && "locked"].filter(Boolean).join(" · ");
+/** @param {WorktreeRow} tree */
+export const checkoutState = ({ git, work, main }) =>
+  [main && "main checkout", git?.missing && "missing", git?.forgettable && "prunable", work?.ahead > 0 && `↑${work.ahead}`, work?.behind > 0 && `↓${work.behind}`, work?.changed > 0 && `${work.changed} changed`, work?.merged && "merged", git?.locked && "locked"].filter(Boolean).join(" · ");
+
+/** @param {DeckhandState} s */
+export function changesTabs(s) {
+  return Object.values(s.views.tabs ?? {}).flatMap(({ tab, shows }) => shows.kind === "changes" && !tab.includes("@") ? [{ tab, root: shows.root }] : []);
+}
+
+/** @param {DeckhandState} s */
+export function changesFront(s) {
+  const tab = s.views.tabs?.[frontOf(s)];
+  return tab?.shows.kind === "changes" && !tab.tab.includes("@") ? tab.tab : undefined;
+}
 
 /** Whether a folder is `root` or in it, as the core's `within_dir` has it. */
 export const withinDir = (path, root) => Boolean(root) && (path === root || path.startsWith(`${root}/`));
@@ -87,9 +86,8 @@ export const withinDir = (path, root) => Boolean(root) && (path === root || path
  * those the core names it is the deepest, as one may be inside another (a worktree, a submodule). `""`:
  * none is known.
  */
-export function repoRoot(root, files) {
-  const { changes = {}, worktrees = [] } = files ?? {};
-  const known = [changes.root, ...(changes.repos ?? []).map((one) => one.root), ...worktrees.map((one) => one.path)];
+export function repoRoot(root, files, tabs = []) {
+  const known = [...tabs.map((one) => one.root), ...(files?.checkouts ?? []).map((one) => one.path)];
   return known.filter((one) => one && withinDir(root, one)).reduce((best, one) => (one.length > best.length ? one : best), "");
 }
 
@@ -105,8 +103,8 @@ export function fileIcon({ name, dir, expanded }) {
 }
 
 /** A status of the core's as git's letter, and its colour. @type {Record<string, ["success" | "warning" | "danger" | "info" | "neutral", string]>} */
-const STATUS = { M: ["warning", "M"], A: ["success", "A"], D: ["danger", "D"], R: ["info", "R"], U: ["danger", "U"], untracked: ["neutral", "?"] };
-export const statusBadge = (status) => STATUS[status] ?? STATUS.M;
+const STATUS = { modified: ["warning", "M"], added: ["success", "A"], deleted: ["danger", "D"], renamed: ["info", "R"], conflicted: ["danger", "U"], untracked: ["neutral", "?"] };
+export const statusBadge = (status) => STATUS[status] ?? STATUS.modified;
 
 /** The same on a file's name in the tree, where a new file stands out; nothing for one that is as it was. @returns {["success" | "warning" | "danger" | "info" | "", string]} */
 export function statusMark(status) {
@@ -115,27 +113,16 @@ export function statusMark(status) {
   return [tone === "neutral" ? "success" : tone, letter];
 }
 
-/** One changed file, of the view (`files.changes.files`) or of `changes_list`, which name some fields differently. */
-const change = (file) => {
-  const untracked = file.status === "untracked";
-  const listed = typeof file.staged === "string";
-  return {
-    ...file,
-    staged: listed ? file.staged !== "none" : file.staged === true,
-    unstaged: listed ? file.staged !== "all" : file.unstaged === true,
-    untracked,
-    // -1: git did not say
-    added: file.additions ?? file.added ?? -1,
-    removed: file.deletions ?? file.removed ?? -1,
-  };
-};
+/** A partly staged file has a row in both halves. @param {ChangeRow} row */
+const change = ({ file, staged, ...row }) => ({ ...row, path: file.path, status: file.state, untracked: file.state === "untracked", staged: row.scope === "uncommitted" && staged !== "none", unstaged: staged !== "all" && row.scope === "uncommitted" });
 
-export const uncommitted = (files) => (files ?? []).filter((file) => file.scope === "uncommitted").map(change);
+/** @param {ChangeRow[]} files */
+export const uncommitted = (files) => files.filter((file) => file.scope === "uncommitted").map(change);
 
-/** The files the branch's own commits changed, against the default branch. */
-export const committed = (files) => (files ?? []).filter((file) => file.scope === "committed").map(change);
+/** @param {ChangeRow[]} files */
+export const committed = (files) => files.filter((file) => file.scope === "committed").map(change);
 
-/** The groups of the Changes tab, in order. A partly staged file is in two. */
+/** The groups of the Changes tab, in order. A partly staged file is in two. @param {ReturnType<typeof change>[]} files */
 export const changeGroups = (files) => [
   { id: "staged", title: "Staged", files: files.filter((file) => file.staged) },
   { id: "unstaged", title: "Unstaged", files: files.filter((file) => file.unstaged && !file.untracked) },
@@ -144,9 +131,9 @@ export const changeGroups = (files) => [
 ];
 
 /** Whether a file is staged with all the others of its group: a conflict is settled first, and what may be a secret is staged on purpose. */
-export const stagedWithAll = (file) => file.status !== "U" && !file.credential;
+export const stagedWithAll = (file) => file.status !== "conflicted" && !file.credential;
 
-/** Those groups as one list, top to bottom: each file with its group, which half of it that is, and its place. */
+/** Those groups as one list, top to bottom: each file with its group, which half of it that is, and its place. @param {ReturnType<typeof change>[]} files */
 export const changeRows = (files) =>
   changeGroups(files)
     .flatMap((group) => group.files.map((file) => ({ file, group: group.id, staged: group.id === "staged" })))
@@ -165,18 +152,18 @@ export function findChange(rows, change) {
  */
 export function fileToOpen(files, path, root, top) {
   const at = (file) => `${top || root}/${file.path}`;
-  const those = files.filter((file) => file.status !== "D" && !file.credential && !file.binary && !file.path.endsWith("/") && (!withinDir(root, top) || withinDir(at(file), root)));
+  const those = files.filter((file) => file.status !== "deleted" && !file.credential && !file.binary && !file.path.endsWith("/") && (!withinDir(root, top) || withinDir(at(file), root)));
   const file = those.find((one) => one.path === path) ?? those[0];
   return file ? at(file) : "";
 }
 
 /** A file's status by its path from the checkout; a folder has its own when something in it changed. */
-export function statusByPath(files) {
+export function statusByPath(/** @type {ChangeRow[]} */ files) {
   const found = new Map();
-  for (const file of files) {
+  for (const { file } of files) {
     const parts = file.path.replace(/\/$/, "").split("/");
     for (let i = 1; i < parts.length; i++) found.set(parts.slice(0, i).join("/"), "folder");
-    found.set(parts.join("/"), file.status);
+    found.set(parts.join("/"), file.state);
   }
   return found;
 }

@@ -100,7 +100,7 @@ describe("a pairing code", () => {
       expect(off("web-pair-go")).toBe(true); // one at a time
       await leave();
       show({ settings: { web: { ...WEB, pairing: UNTIL } } });
-      core.finish(core.running("web.pair"), reply as any);
+      core.finish(core.running("web.pair"), reply);
       await settle();
       expect([name, kept()]).toEqual([name, name === "stays" ? HERE : NOWHERE]);
     }
@@ -112,7 +112,7 @@ describe("a pairing code", () => {
     await press("web-pair-go");
     await press("web-pair-hide");
     show({ settings: { web: { ...WEB, pairing: UNTIL + 5000 } } });
-    core.finish(core.running("web.pair"), { ...reply, until: UNTIL + 5000, code: "XYZ-789" } as any);
+    core.finish(core.running("web.pair"), { ...reply, until: UNTIL + 5000, code: "XYZ-789" });
     await settle();
     expect([kept(), kept("XYZ-789"), view.pairing]).toEqual([NOWHERE, NOWHERE, null]);
     pairs(UNTIL + 9000);
@@ -235,17 +235,16 @@ describe("a panel of another machine's plugin", () => {
 
   test("the window is asked to ask about just that version, in the click; the panel never approves", async () => {
     await remote(remotely(`board@${BOX}`, ONE, { package: TWO, state: "waiting_for_review" })); // (its edit is none until it is approved there)
-    own.answers.review_remote_panel = { ok: true };
     expect(rows("panel-")).toEqual(["Board"]);
     last(named("Button", `${on(BOX, "board", ONE)}-review`)[0], "on_click")({}, cx);
     expect(old).toEqual([{ type: "review_remote_panel", machine: BOX, plugin: "board", package: ONE }]); // before anything is waited for
     await settle();
-    expect([changes(), toasts]).toEqual([[], []]);
-    for (const [answer, said] of [[{ ok: false, error: "It changed." }, "It changed."], [{ ok: false }, "Deckhand could not ask that"]] as const) {
+    expect([changes(), toasts, view.sending]).toEqual([[], [["This part of Deckhand can't talk to the new background core yet", "danger"]], 0]);
+    for (const [answer, said] of [[{ end: "ok", reply: {} }, ""], [{ end: "refused", refusal: { code: "not_now", message: "" } }, "Deckhand could not ask that"]] as const) {
       own.answers.review_remote_panel = answer;
       toasts.length = 0;
       await press(`${on(BOX, "board", ONE)}-review`);
-      expect([toasts, view.sending]).toEqual([[[said, "danger"]], 0]);
+      expect([changes(), toasts, view.sending]).toEqual([[], said ? [[said, "danger"]] : [], 0]);
     }
   });
 
@@ -337,7 +336,6 @@ test("whatever is pressed is a command the core takes", async () => {
     for (const [id] of controls()) {
       await begin(FULL());
       pairs();
-      own.answers.review_remote_panel = { ok: true };
       await open(scene);
       if (named("Switch", id).length) await flip(id.replace("-switch", ""), false);
       else await press(id);

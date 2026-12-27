@@ -1,8 +1,7 @@
 {
   "any": {
-    "ide/checkouts.js": 3, "ide/explorer.js": 9, "ide/git.js": 10, "ide/git_model.js": 1, "ide/history.js": 2, "ide/main.js": 4, "ide/model.js": 5, "ide/open.js": 3, "ide/ops.js": 4, "ide/outline.js": 3, "ide/search.js": 2, "ide/tree.js": 1,
     "status_bar/main.js": 1,
     "update_bar/main.js": 1
   },
-  "own_core": ["examples.test.ts", "ide.ts", "inspector.ts", "kit_gallery.test.ts", "load.test.ts"]
+  "own_core": ["examples.test.ts", "inspector.ts", "kit_gallery.test.ts", "load.test.ts"]
 }

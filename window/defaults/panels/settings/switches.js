@@ -1,6 +1,6 @@
 // The settings that are on or off: where each stands in the core's views, and the command that changes it.
 
-import { described, facts, lacking, titled, valueOf } from "./model.js";
+import { able, described, facts, lacking, titled, valueOf } from "./model.js";
 import { beside, row, toggle } from "./parts.js";
 
 /** @typedef {import("../../lib/protocol.gen.js").Command} Command */
@@ -76,7 +76,8 @@ export function switchOf(command) {
 /** The switch of a setting alone, for where its words are not a row's. */
 export function control(v, id, disabled = false) {
   const { request, now, lacks } = SWITCHES[id];
-  return toggle(`${id}-switch`, now(v.views), (on, cx) => v.do(cx, request(on)), disabled || lacks(v.views) !== "");
+  const value = now(v.views);
+  return toggle(`${id}-switch`, value, (on, cx) => v.do(cx, request(on)), disabled || lacks(v.views) !== "" || !able(v, request(!value).type));
 }
 
 /**

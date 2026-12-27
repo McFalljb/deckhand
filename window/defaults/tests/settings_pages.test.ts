@@ -59,7 +59,7 @@ describe("what is changed", () => {
   });
 
   test("the editor: the window's own, asked for before the press is over", async () => {
-    own.answers.set_editor = { ok: true };
+    own.answers.set_editor = { end: "ok", reply: {} };
     const edits = async (act: () => unknown, settings: object) => (old.length = 0, await open("editor"), await act(), expect([old, changes(), toasts]).toEqual([[{ type: "set_editor", ...settings }], [], []]));
     await open("editor");
     // (nothing is waited for: later the window refuses it)
@@ -79,7 +79,7 @@ describe("what is changed", () => {
 
     for (const [error, said] of [["editor.json cannot be read", "editor.json cannot be read"], ["", "The setting was not saved"]]) {
       toasts.length = 0;
-      own.answers.set_editor = { ok: false, error };
+      own.answers.set_editor = { end: "refused", refusal: { code: "not_now", message: error } };
       await flip("wrap_code-toggle", true);
       expect(toasts).toEqual([[said, "danger"]]);
     }
@@ -202,7 +202,7 @@ describe("what is changed", () => {
   });
 
   test("notifications and updates", async () => {
-    const { finished, waiting, errors, jobs } = SEEN.settings!.settings.find(({ name }) => name === "notifications")!.value as any;
+    const { finished, waiting, errors, jobs } = SEEN.settings!.settings.find(({ name }) => name === "notifications")!.value;
     // what is said of a kind is all of it, and nothing is said of another
     await does("alerts", () => flip("bell-errors-on", false), set("notifications", { errors: { ...errors, bell: false } }));
     await does("alerts", () => select("os_jobs", "always"), set("notifications", { jobs: { ...jobs, system: "always" } }));
@@ -346,7 +346,7 @@ describe("the pages of these", () => {
   });
 
   test("whatever is pressed is a command that the core takes", async () => {
-    own.answers.set_editor = { ok: true };
+    own.answers.set_editor = { end: "ok", reply: {} };
     const types = new Set<string>();
     const given: Record<string, (one: Drawn) => unknown[]> = { on_click: () => [{}, cx], on_change: (one) => [one.component === "Select" ? one.args[0].options.at(-1).value : true, cx], on_select: () => [1, cx] };
     const handlers = () => {

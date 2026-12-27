@@ -4,7 +4,7 @@
 
 import { command, toast } from "deckhand";
 import { openFile } from "./files.js";
-import { lacking } from "./model.js";
+import { lacking, went, whyNot } from "./model.js";
 import { button, dim, group, line, pick, row, said, toggle, wide } from "./parts.js";
 
 /** @typedef {import("./main.js").default} Settings */
@@ -24,9 +24,11 @@ const WIDTHS = [2, 4, 8];
 
 /** Changes some settings. The window takes it from the press alone: it is sent before anything is waited for. @param {Partial<Editor>} settings */
 function change(settings) {
-  const refused = (/** @type {string} */ why) => toast(why || "The setting was not saved", "danger");
-  // (the window's own: neither core has it, so no list of commands does)
-  command(/** @type {import("deckhand").Command} */ (/** @type {unknown} */ ({ type: "set_editor", ...settings }))).then(({ ok, error }) => ok || refused(error), (why) => refused(why?.message));
+  // A window command (not a core command), with the same end as one.
+  const save = /** @type {(request: Partial<Editor> & { type: "set_editor" }) => Promise<import("../../lib/store.js").Ended>} */ (/** @type {unknown} */ (command));
+  void save({ type: "set_editor", ...settings }).then((ended) => {
+    if (!went(ended)) toast(whyNot(ended) || "The setting was not saved", ended.end === "unknown" ? "warning" : "danger");
+  });
 }
 
 /** @param {Settings} v */

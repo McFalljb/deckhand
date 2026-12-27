@@ -3,8 +3,7 @@
 // (`ui.ide_commit`, work/main.js). Git is only read here.
 
 import { Button, EmptyState, Divider, IconButton, InputState, Row, RowList, RowListState, ScrollArea, SearchInput, Stack, Text } from "deckhand-ui";
-import { look, setUi, toast } from "deckhand";
-import { store } from "../../lib/store.js";
+import { look, setUi, store, toast } from "deckhand";
 import { age, counted, dateOf } from "./git_model.js";
 import { baseName, fileIcon, folderOf } from "./model.js";
 
@@ -25,7 +24,7 @@ const LINE = 45;
 /** @typedef {{ hash: string, short: string, author: string, email: string, at: number, message: string, merge: boolean, count: number, files: { path: string, from?: string, status: string, added: number | null, removed: number | null }[] }} Whole */
 
 export class History {
-  /** In the view's `init`. @param {any} cx one that is good across an `await` @param {() => string} rootOf the checkout's folder */
+  /** In the view's `init`. @param {import("gpui-kit").AsyncContext} cx one that is good across an `await` @param {() => string} rootOf the checkout's folder */
   constructor(cx, rootOf) {
     this.cx = cx;
     this.rootOf = rootOf;
@@ -203,7 +202,7 @@ export class History {
 
   // ---- drawing ----
 
-  /** @returns {any[]} */
+  /** @returns {import("gpui-kit").Element[]} */
   render() {
     const { commits, error, path } = this;
     const searched = this.words.value().trim() !== "";

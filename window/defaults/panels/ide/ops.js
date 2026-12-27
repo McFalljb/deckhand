@@ -2,6 +2,7 @@
 // which checks the paths and writes over nothing.
 
 import { fileStamps, toast } from "deckhand";
+import { saveAndRename } from "./send.js";
 import { baseName, folderOf, withinDir } from "./model.js";
 
 const UNDO_MAX = 20;
@@ -37,7 +38,7 @@ export function placesIn(paths, folder, names, copy) {
     });
 }
 
-/** A name that is free: `a copy.txt`, `a copy 2.txt`, as the core's `fs_copy` has it. @param {string} name @param {string[]} names */
+/** A name that is free: `a copy.txt`, `a copy 2.txt`, as the core's `file.copy` has it. @param {string} name @param {string[]} names */
 export function freeName(name, names) {
   const taken = new Set(names.map(sameName));
   const dot = name.lastIndexOf(".");
@@ -54,15 +55,15 @@ export function freeName(name, names) {
  * - `moved`: these were moved. Back: to where they were, if they are the same ones and that is free.
  * - `gone`: these are in the Trash. Back: out of it, if their place is free.
  * Turning one back leaves another, which turned back does it again.
- * @typedef {{ path: string, from?: string, id?: string, stamp?: import("deckhand").FileStamp | null }} Item
+ * @typedef {{ path: string, from?: string, trash?: import("../../lib/protocol.gen.js").TrashId, stamp?: import("deckhand").FileStamp | null }} Item
  * @typedef {{ kind: "there" | "moved" | "gone", items: Item[] }} Done
  */
 
 export class Ops {
   /**
-   * @param {(request: any) => Promise<any>} send says why when the core refuses
+   * @param {typeof import("./send.js").send} send says why when the core refuses
    * @param {() => void} changed when something starts or ends
-   * @param {(files: string[], renames: boolean, go: () => Promise<any>) => Promise<any>} saves asks whether these may be saved, to be renamed or moved, and is what `go` is then, if they may
+   * @param {(files: string[], renames: boolean, go: () => Promise<import("../../lib/store.js").Ended<"file.move">>) => Promise<import("../../lib/store.js").Ended<"file.move">>} saves asks whether these may be saved, to be renamed or moved, and is what `go` is then, if they may
    */
   constructor(send, changed, saves) {
     this.send = send;
@@ -117,9 +118,9 @@ export class Ops {
   async create(root, path, dir) {
     return (
       (await this.alone([path], async () => {
-        const { ok, data } = await this.send({ type: dir ? "create_dir" : "create_file", path });
-        if (!ok) return "";
-        const made = data?.path ?? path;
+        const ended = await this.send({ type: dir ? "file.create_folder" : "file.create", path });
+        if (ended.end !== "ok") return "";
+        const made = ended.reply.path;
         await this.did(root, "there", [await this.stamped({ path: made })]);
         return made;
       })) ?? ""
@@ -140,10 +141,10 @@ export class Ops {
   async moveEach(moves) {
     const items = [];
     for (const { from, to } of moves) {
-      let done = await this.send({ type: "rename_path", from, to });
-      if (done.unsaved) done = await this.saves(done.unsaved, folderOf(from) === folderOf(to), () => this.send({ type: "save_and_rename", from, to }));
-      if (!done?.ok) break;
-      items.push(await this.stamped({ path: to, from }));
+      let done = await this.send({ type: "file.move", from, to });
+      if (done.end === "refused" && done.refusal.code === "unsaved_changes") done = await this.saves([from], folderOf(from) === folderOf(to), () => saveAndRename(from, to));
+      if (done?.end !== "ok") break;
+      items.push(await this.stamped({ path: done.reply.path, from }));
     }
     return items;
   }
@@ -153,10 +154,11 @@ export class Ops {
     const made = await this.alone(copies.map((one) => one.from), async () => {
       const [items, skipped] = [[], []];
       for (const { from, to, unique = false } of copies) {
-        const { ok, data } = await this.send({ type: "fs_copy", from, to, ...(unique && { unique }) });
-        if (!ok) break;
-        items.push(await this.stamped({ path: data?.path ?? to }));
-        skipped.push(...(data?.skipped ?? []).map((one) => one.path));
+        const ended = await this.send({ type: "file.copy", from, to, ...(unique && { unique }) });
+        if (ended.end !== "ok") break;
+        const { path, failed, skipped: left, copied } = ended.reply;
+        if (copied || !failed.length) items.push(await this.stamped({ path }));
+        skipped.push(...[...left, ...failed].map((one) => one.path));
       }
       await this.did(root, "there", items);
       if (skipped.length > 0) toast(`Left out of the copy: ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? ` and ${skipped.length - 3} more` : ""}`, "warning");
@@ -190,10 +192,11 @@ export class Ops {
   }
 
   async trashAll(paths) {
-    const { data } = await this.send({ type: "delete_path", ...(paths.length === 1 ? { path: paths[0] } : { paths }), undoable: true });
-    const gone = data?.restore ?? [];
-    // (each by the path it has here: the core has another for what is in a folder that is a link)
-    return gone.map(({ path, id }, i) => ({ path: gone.length === paths.length ? paths[i] : path, id }));
+    const ended = await this.send({ type: "file.trash", paths });
+    if (ended.end !== "ok") return [];
+    const { failed, trashed } = ended.reply;
+    if (failed.length) toast(`${baseName(failed[0].path)}: ${failed[0].why}`, "warning");
+    return trashed.map(({ path, trash }, i) => ({ path: trashed.length === paths.length ? paths[i] : path, trash }));
   }
 
   /** What `undo` or `redo` would do, in a word or two; `""`: nothing. @param {string} root @param {"undo" | "redo"} way */
@@ -256,9 +259,9 @@ export class Ops {
     }
     const there = [];
     for (const item of items) {
-      const { ok, data } = await this.send({ type: "restore_path", id: item.id });
-      if (!ok) break;
-      there.push(await this.stamped({ path: data?.path ?? item.path })); // (a link on the way may lead elsewhere now)
+      const ended = await this.send({ type: "file.restore", trash: item.trash });
+      if (ended.end !== "ok") break;
+      there.push(await this.stamped({ path: ended.reply.path })); // (a link on the way may lead elsewhere now)
     }
     return { kind: "there", items: there, left: items.slice(there.length) };
   }

@@ -2,14 +2,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, type Drawn, last, made } from "./load";
-import { answers, assertCommand, begin, board, button, CHANGED, changeGroups, chosen, COMMANDS, copied, cx, draw, FILES, folderOf, follow, gitLooks, gits, gitSays, goOnClock, Ide, keyboard, lib, look, type Look, looks, mountedOnce, named, NOTHING, notified, now, of, Ops, OWN, pass, pathsToType, poll, press, PROJECT, PROTOCOL, ran, read, replaces, REPO, repoRoot, rig, row, SCRIPTS, sent, SESSIONS, settle, setUi, show, SINCE, start, state, stopClock, store, telling, ticks, timers, titles, toasts, typed, uncommitted, view, VIEWS } from "./ide";
+import { answers, change, changesTab, core, done, panes, sessions, tree, begin, board, button, CHANGED, changeGroups, chosen, COMMANDS, copied, cx, draw, FILES, folderOf, follow, gitLooks, gits, gitSays, goOnClock, Ide, keyboard, look, type Look, looks, mountedOnce, named, NOTHING, notified, now, of, Ops, pass, pathsToType, poll, press, PROJECT, ran, read, replaces, REPO, repoRoot, rig, row, SCRIPTS, sent, SESSIONS, settle, setUi, show, start, state, stopClock, store, ticks, timers, titles, toasts, typed, uncommitted, view, VIEWS } from "./ide";
+import { refuse } from "./core";
 beforeAll(stopClock);
 afterAll(goOnClock);
 beforeEach(begin);
 
 describe("the panels' files", () => {
   test("each names its slot, which the layout has", () => {
-    expect(JSON.parse(read("panels/ide/panel.json"))).toEqual({ slot: "ide", order: 0, not_yet: true });
+    expect(JSON.parse(read("panels/ide/panel.json"))).toEqual({ slot: "ide", order: 0 });
     expect(JSON.parse(read("panels/overlays/panel.json"))).toEqual({ slot: "overlays", order: 0 });
     const layout = JSON.parse(read("layouts/main.json"));
     expect(JSON.stringify(layout.root)).toContain('{"slot":"ide","when":"ui.ide_open"');
@@ -23,23 +24,17 @@ describe("the panels' files", () => {
     }
   });
 
-  test("every command they name is the core's; what the types lack, the protocol has", () => {
-    const names = SCRIPTS.flatMap((script) => [...read(`panels/${script}`).matchAll(/\btype: "(\w+)"/g)].map(([, type]) => type));
+  test("every command they name is a v2 command or belongs to the window", () => {
+    const names = SCRIPTS.flatMap((script) => [...read(`panels/${script}`).matchAll(/\btype: "([\w.]+)"/g)].map(([, type]) => type));
     expect(new Set(names).size).toBeGreaterThan(25);
     const looked = ["search", "files", "symbols", "git_state", "git_branches", "git_name", "git_log", "git_commit"]; // `look`'s, which are no commands
-    expect(names.filter((type) => !COMMANDS.has(type) && !SINCE[type] && !OWN[type] && !looked.includes(type))).toEqual([]);
-    for (const [type, fields] of Object.entries(SINCE)) {
-      const said = PROTOCOL.split("\n").filter((line) => line.includes(`\`${type}\``)).join("\n");
-      expect([type, fields.filter((field) => !new RegExp(`[\`"]${field}[\`"]`).test(said))]).toEqual([type, []]);
-      // once the types have it, it leaves this list
-      expect([type, fields.filter((field) => COMMANDS.get(type)?.some((one) => one.name === field))]).toEqual([type, []]);
-    }
+    expect(names.filter((type) => !COMMANDS.includes(type) && type !== "save_and_rename" && !looked.includes(type))).toEqual([]);
   });
 });
 
 describe("the explorer", () => {
   const open = async (views: any = VIEWS) => {
-    start(Ide, { ide_open: true, ide_tab: "explorer" }, views);
+    await start(Ide, { ide_open: true, ide_tab: "explorer" }, views);
     await settle();
   };
 
@@ -57,18 +52,19 @@ describe("the explorer", () => {
 
   test("git's word is on the files, and on the folders they are in, by their path from the repository", async () => {
     for (const root of [REPO, `${REPO}/src`]) {
-      answers.list_dir = ({ path }) => ({ ok: true, data: { hash: path, entries: path === REPO ? [{ name: "src", kind: "dir" }, { name: "new.md", kind: "file" }] : [{ name: "a.rs", kind: "file" }, { name: "same.rs", kind: "file" }] } });
-      await open({ ...VIEWS, files: { ...FILES, root, worktrees: [], changes: { ...FILES.changes, root: REPO, files: CHANGED } } });
+      answers["file.list"] = ({ path }) => ({ path, git_pending: false, entries: path === REPO ? [{ name: "src", kind: "folder" }, { name: "new.md", kind: "file" }] : [{ name: "a.rs", kind: "file" }, { name: "same.rs", kind: "file" }] });
+      await open({ ...VIEWS, file_tree: { ...FILES, root, checkouts: [] } });
       const marks = named("TreeRow").map((one) => [one.args[1], last(one, "letter"), last(one, "ink"), one.calls.some((call) => call.name === "dot")]);
       expect(marks).toEqual(root === REPO ? [["src", undefined, "warning", true], ["new.md", "?", "success", false]] : [["a.rs", "M", "warning", false], ["same.rs", undefined, undefined, false]]);
     }
   });
 
   test("says what there is when there are no files to draw", async () => {
-    answers.list_dir = () => new Promise(() => {});
+    answers["file.list"] = () => new Promise(() => {});
     await open();
     expect(titles()).toEqual(["Reading the files…"]);
     show(NOTHING);
+    await settle();
     expect(titles()).toEqual(["No project is open"]);
     press("ide-add");
     expect(store.getState().ui.new_menu_open).toBe(true);
@@ -76,13 +72,13 @@ describe("the explorer", () => {
 });
 
 describe("the outline", () => {
-  const FILE = [{ id: 41, kind: "editor", title: "lib.rs", set: "ide", session: 7 }, { id: 42, kind: "markdown", title: "a.md", set: "ide", session: 7 }, { id: 70, kind: "pi", title: "pi", session: 7 }];
-  const on = (active_tab: number) => ({ ...VIEWS, tabs: { items: FILE }, desk: { ...VIEWS.desk, active_tab } });
+
+  const on = (active: number) => ({ ...VIEWS, desk: { ...VIEWS.desk, tab: `tab_${active}` } });
   const symbol = (name: string, line: number, depth = 0) => ({ name, kind: "fn", line, column: 4, depth });
   const say = async (said: any) => (looks.at(-1)!.say(said), await settle());
   const list = () => named("RowList")[0]?.args[0];
   const open = async (active_tab = 41, ui: any = {}) => {
-    start(Ide, { ide_open: true, ide_tab: "tree", ...ui }, on(active_tab));
+    await start(Ide, { ide_open: true, ide_tab: "tree", ...ui }, on(active_tab));
     await settle();
   };
 
@@ -97,7 +93,7 @@ describe("the outline", () => {
     await say({ at: null });
     expect(list().chosen).toBeNull();
     last(named("RowList")[0], "on_open")("1", false, cx);
-    expect(sent.at(-1)).toEqual({ type: "goto", tab_id: 41, line: 9, col: 4 });
+    expect(sent.at(-1)).toEqual({ type: "doc.goto", tab: "tab_41", line: 9, column: 4 });
   });
 
   test("goes with the file on screen: an older one says nothing more, and a row of it goes nowhere", async () => {
@@ -110,10 +106,10 @@ describe("the outline", () => {
     expect([first.stopped, looks.at(-1)!.request.tab, list().rows.length]).toEqual([true, 42, 2000]);
     sent.length = 0;
     last(named("RowList")[0], "on_open")("5", false, cx);
-    expect(sent.filter((one) => one.type === "goto" || one.type === "markdown_scroll")).toEqual([]);
+    expect(sent.filter((one) => one.type === "doc.goto" || one.type === "doc.scroll")).toEqual([]);
     await say({ symbols: [symbol("Install", 12)], at: null });
     last(named("RowList")[0], "on_open")("0", false, cx);
-    expect(sent.at(-1)).toEqual({ type: "markdown_scroll", tab_id: 42, line: 12 });
+    expect(sent.at(-1)).toEqual({ type: "doc.scroll", tab: "tab_42", line: 12 });
     // a terminal has none, and while the drawer shows its changes nothing is followed
     show(on(70));
     await settle();
@@ -145,19 +141,18 @@ describe("the outline", () => {
 
 describe("the explorer's tree", () => {
   // the core streams a tree for its Files tab alone, and that tab puts the project's files in the session's place
-  const DESK = { ...VIEWS.desk, left_tab: "sessions", current_session: 7 };
-  const { visible, ...REST } = FILES;
-  const BESIDE = { ...VIEWS, desk: DESK, files: { ...REST, root: "" } };
+  const DESK = { ...VIEWS.desk, left_tab: "sessions", session: "ses_7" };
+  const BESIDE = { ...VIEWS, desk: DESK };
   const DIRS: Record<string, any[]> = {
-    [REPO]: [{ name: "src", kind: "dir" }, { name: "README.md", kind: "file" }, { name: "out.log", kind: "file", ignored: true }],
-    [`${REPO}/src`]: [{ name: "core", kind: "dir" }, { name: "main.rs", kind: "file" }],
+    [REPO]: [{ name: "src", kind: "folder" }, { name: "README.md", kind: "file" }, { name: "out.log", kind: "file", git: "ignored" }],
+    [`${REPO}/src`]: [{ name: "core", kind: "folder" }, { name: "main.rs", kind: "file" }],
     [`${REPO}/src/core`]: [{ name: "a.odin", kind: "file" }],
     "/work/site": [{ name: "index.html", kind: "file" }],
   };
   const open = async (views: any = BESIDE) => {
-    answers.list_dir = ({ path, since }) => (since === path ? { ok: true, data: { path, hash: path, same: true } } : DIRS[path] ? { ok: true, data: { path, hash: path, entries: DIRS[path] } } : { ok: false, error: "no such folder" });
-    answers.changes_list = () => ({ ok: true, data: { files: [] } });
-    start(Ide, { ide_open: true, ide_tab: "tree" }, views);
+    answers["file.list"] = ({ path }) => DIRS[path] ? { path, git_pending: false, entries: DIRS[path] } : refuse("not_now", "no such folder");
+    answers["changes.list"] = () => ({ root: REPO, loading: false, truncated: false, files: [] });
+    await start(Ide, { ide_open: true, ide_tab: "tree" }, views);
     await settle();
   };
   const listed = () => named("TreeRow").map((one) => one.args[1]).filter(Boolean);
@@ -166,19 +161,19 @@ describe("the explorer's tree", () => {
 
   test("lists the folders itself, and leaves the core's left tab as it is", async () => {
     await open();
-    expect(sent[0]).toEqual({ type: "list_dir", path: REPO, ignored: true });
+    expect(sent[0]).toEqual({ type: "file.list", path: REPO, ignored: true });
     expect(listed()).toEqual(["src", "README.md", "out.log"]);
     await click("src");
     await click("core");
     expect(listed()).toEqual(["src", "core", "a.odin", "main.rs", "README.md", "out.log"]);
     await click("README.md");
-    expect(sent.at(-1)).toEqual({ type: "open_file", path: `${REPO}/README.md`, preview: true });
+    expect(sent.at(-1)).toEqual({ type: "file.open", path: `${REPO}/README.md`, preview: true });
     await click("src");
     expect(listed()).toEqual(["src", "README.md", "out.log"]);
     await click("src"); // what was open in it is closed too
     press("files-collapse");
     expect(listed()).toHaveLength(3);
-    expect(["set_left_tab", "files_expand", "files_collapse_all", "explorer_page"].flatMap(of)).toEqual([]);
+    expect(["view.left_tab", "file_tree.expand", "file_tree.collapse_all", "file_tree.page"].flatMap(of)).toEqual([]);
     // the tab leads back to this one, not to the name that turns the core's on
     last(named("Tabs", "ide-tabs")[0], "on_select")(0, cx);
     expect(store.getState().ui.ide_tab).toBe("tree");
@@ -187,31 +182,40 @@ describe("the explorer's tree", () => {
   test("the second of two clicks waits for what the first one opened", async () => {
     await open();
     const waiting: ((said: any) => void)[] = [];
-    answers.open_file = () => new Promise((done) => waiting.push(done));
+    answers["file.open"] = () => new Promise((done) => waiting.push(done));
     const row = named("TreeRow").find((one) => one.args[1] === "README.md");
     for (const click_count of [1, 2]) last(row, "on_click")({ modifiers: {}, click_count }, cx);
     await settle();
     const path = `${REPO}/README.md`;
-    expect(of("open_file")).toEqual([{ type: "open_file", path, preview: true }]);
-    waiting[0]({ ok: true });
+    expect(of("file.open")).toEqual([{ type: "file.open", path, preview: true }]);
+    waiting[0]({ tab: "tab_41", session: "ses_7" });
     await settle();
-    expect(of("open_file")).toEqual([{ type: "open_file", path, preview: true }, { type: "open_file", path }]);
-    waiting[1]({ ok: true });
+    expect(of("file.open")).toEqual([{ type: "file.open", path, preview: true }, { type: "file.open", path }]);
+    waiting[1]({ tab: "tab_41", session: "ses_7" });
+    await settle();
+  });
+
+  test("a partly readable folder stays open and says what went wrong", async () => {
+    await open();
+    answers["file.list"] = ({ path }) => ({ path, git_pending: false, entries: DIRS[path], problem: "Some names could not be read" });
+    await click("src");
+    expect(listed()).toContain("main.rs");
+    expect(toasts.at(-1)).toEqual(["src: Some names could not be read", "warning"]);
   });
 
   test("a folder that cannot be read stays shut, and says why", async () => {
     await open();
-    answers.list_dir = () => ({ ok: false, error: "Can't open: permission denied" });
+    answers["file.list"] = () => (refuse("not_now", "Can't open: permission denied"));
     await click("src");
     expect([toasts.at(-1), last(named("TreeRow").find((one) => one.args[1] === "src"), "folder")]).toEqual([["src: Can't open: permission denied", "warning"], false]);
   });
 
-  test("asks again with what it knows, and at once after a change of its own", async () => {
+  test("asks for the open folders again, and at once after a change of its own", async () => {
     await open();
     sent.length = 0;
     view.explorer.asked("refresh");
     await settle();
-    expect(of("list_dir")).toEqual([{ type: "list_dir", path: REPO, ignored: true, since: REPO }]);
+    expect(of("file.list")).toEqual([{ type: "file.list", path: REPO, ignored: true }]);
     expect(listed()).toHaveLength(3);
     sent.length = 0;
     press("files-new-folder");
@@ -219,30 +223,30 @@ describe("the explorer's tree", () => {
     view.explorer.name.set_value("lib");
     view.explorer.name.fire("submit");
     await settle();
-    expect(sent.map((one) => one.type).slice(0, 2)).toEqual(["create_dir", "list_dir"]);
+    expect(sent.map((one) => one.type).slice(0, 2)).toEqual(["file.create_folder", "file.list"]);
   });
 
   test("the filter finds files in all of the checkout, and an older answer is dropped", async () => {
     await open();
     const waiting: ((said: any) => void)[] = [];
-    answers.find_files = () => new Promise((done) => waiting.push(done));
+    answers["file.find"] = () => new Promise((done) => waiting.push(done));
     filter("a");
     await typed();
     filter("a.od");
     await typed();
-    expect([of("find_files").map(({ root, query }) => [root, query]), titles(), of("set_files_filter")]).toEqual([[[REPO, "a"], [REPO, "a.od"]], ["Reading the files…"], []]);
-    waiting[1]({ ok: true, data: { paths: ["src/core/a.odin"], more: true } });
-    waiting[0]({ ok: true, data: { paths: ["README.md"] } });
+    expect([of("file.find").map(({ root, query }) => [root, query]), titles(), of("file_tree.filter")]).toEqual([[[REPO, "a"], [REPO, "a.od"]], ["Reading the files…"], []]);
+    waiting[1]({ root: REPO, loading: false, paths: ["src/core/a.odin"], more: 1 });
+    waiting[0]({ root: REPO, loading: false, more: 0, paths: ["README.md"] });
     await settle();
     expect([listed(), named("TreeRow", "file-more").length]).toEqual([["a.odin"], 1]);
     expect(last(named("TreeRow")[0], "note")).toBe("src/core");
     // a cold index is asked again
     filter("zzz");
     await typed();
-    waiting[2]({ ok: true, data: { loading: true } });
+    waiting[2]({ root: REPO, loading: true, paths: [], more: 0 });
     await settle();
     await typed();
-    waiting[3]({ ok: true, data: { paths: [] } });
+    waiting[3]({ root: REPO, loading: false, more: 0, paths: [] });
     await settle();
     expect(titles()).toEqual(["No file matches “zzz”"]);
     filter("");
@@ -254,19 +258,19 @@ describe("the explorer's tree", () => {
     await open();
     timers.clear();
     const waiting: ((said: any) => void)[] = [];
-    answers.find_files = () => new Promise((done) => waiting.push(done));
-    const reading = async (at: number) => (waiting[at]({ ok: true, data: { loading: true } }), settle());
+    answers["file.find"] = () => new Promise((done) => waiting.push(done));
+    const reading = async (at: number) => (waiting[at]({ root: REPO, loading: true, paths: [], more: 0 }), settle());
     const tick = async () => (poll(), settle());
     filter("a");
     await typed();
     await reading(0);
     expect(timers.size).toBe(1);
     for (const _ of ["4s", "8s"]) await tick();
-    expect([of("find_files").length, timers.size]).toEqual([1, 1]);
+    expect([of("file.find").length, timers.size]).toEqual([1, 1]);
     // two that were sent before either was answered leave one timer
     await typed();
     await tick();
-    expect(of("find_files")).toHaveLength(3);
+    expect(of("file.find")).toHaveLength(3);
     await reading(1);
     await reading(2);
     expect(timers.size).toBe(1);
@@ -275,12 +279,12 @@ describe("the explorer's tree", () => {
     filter("b");
     for (const run of [...timers]) if (run !== old) timers.delete(run) && run();
     await settle();
-    expect([timers.has(old), of("find_files").at(-1).query]).toEqual([false, "b"]);
+    expect([timers.has(old), of("file.find").at(-1).query]).toEqual([false, "b"]);
     await reading(3);
     expect(timers.size).toBe(1);
-    show({ files: { ...BESIDE.files, worktrees: [{ path: "/work/site", branch: "gh-pages", current: true }] } });
+    show({ file_tree: { ...BESIDE.file_tree, root: "/work/site", checkouts: [tree("/work/site", "gh-pages")] } });
     await settle();
-    expect([timers.size, of("find_files").at(-1).root]).toEqual([0, "/work/site"]);
+    expect([timers.size, of("file.find").at(-1).root]).toEqual([0, "/work/site"]);
   });
 
   test("files that changed are read again at once, and not while the drawer is shut", async () => {
@@ -290,7 +294,7 @@ describe("the explorer's tree", () => {
       rig.now = now + 4000;
       setUi({ files_touched: n, ide_open });
       await settle();
-      expect([n, of("list_dir").length > 0]).toEqual([n, read]);
+      expect([n, of("file.list").length > 0]).toEqual([n, read]);
     }
   });
 
@@ -300,11 +304,11 @@ describe("the explorer's tree", () => {
     const folders = Array.from({ length: 10 }, (_, i) => `d${i}`);
     let [files, going, most] = [0, 0, 0];
     const waves: { from: number; to: number }[] = [];
-    answers.list_dir = ({ path }) => {
+    answers["file.list"] = ({ path }) => {
       if (going++ === 0) waves.push({ from: now, to: NaN });
       most = Math.max(most, going);
-      const entries = path === REPO ? folders.map((name) => ({ name, kind: "dir" })) : [{ name: `f${files}`, kind: "file" }];
-      return new Promise((done) => cx.timer.after(200, () => (--going === 0 && (waves.at(-1)!.to = now), done({ ok: true, data: { path, hash: `${files}`, entries } }))));
+      const entries = path === REPO ? folders.map((name) => ({ name, kind: "folder" })) : [{ name: `f${files}`, kind: "file" }];
+      return new Promise((done) => cx.timer.after(200, () => (--going === 0 && (waves.at(-1)!.to = now), done({ path, git_pending: false, entries }))));
     };
     for (const name of folders) view.explorer.tree.open.add(`${REPO}/${name}`);
     view.explorer.asked("refresh");
@@ -325,17 +329,17 @@ describe("the explorer's tree", () => {
   test("what the user asks for while a reading is under way is one more after it, without the rest", async () => {
     await open();
     const waiting: (() => void)[] = [];
-    answers.list_dir = ({ path }) => new Promise((done) => waiting.push(() => done({ ok: true, data: { path, hash: "", entries: [{ name: `n${waiting.length}`, kind: "file" }] } })));
+    answers["file.list"] = ({ path }) => new Promise((done) => waiting.push(() => done({ path, git_pending: false, entries: [{ name: `n${waiting.length}`, kind: "file" }] })));
     sent.length = 0;
     for (const _ of ["one", "two", "three"]) view.explorer.asked("refresh");
     await settle();
-    expect(of("list_dir")).toHaveLength(1);
+    expect(of("file.list")).toHaveLength(1);
     waiting[0]();
     await settle();
-    expect(of("list_dir")).toHaveLength(2);
+    expect(of("file.list")).toHaveLength(2);
     waiting[1]();
     await settle();
-    expect([of("list_dir").length, listed()]).toEqual([2, ["n2"]]);
+    expect([of("file.list").length, listed()]).toEqual([2, ["n2"]]);
   });
 
   test("the branch is read again where git's own folder changed, not for every file", async () => {
@@ -357,73 +361,73 @@ describe("the explorer's tree", () => {
       sent.length = 0;
       poll();
       await settle();
-      return [sent.map((one) => one.type).filter((type) => type !== "changes_list"), notified];
+      return [sent.map((one) => one.type).filter((type) => type !== "changes.list"), notified];
     };
     await open();
-    expect(await again()).toEqual([["list_dir"], 0]);
-    answers.list_dir = ({ path }) => ({ ok: true, data: { path, hash: "", entries: DIRS[REPO] } }); // a folder of a core that has no `same`
+    expect(await again()).toEqual([["file.list"], 0]);
+    answers["file.list"] = ({ path }) => ({ path, git_pending: false, entries: DIRS[REPO] });
     await again();
-    expect(await again()).toEqual([["list_dir"], 0]);
-    answers.list_dir = () => ({ ok: true, data: { hash: "", entries: [] } });
-    expect(await again()).toEqual([["list_dir"], 1]);
+    expect(await again()).toEqual([["file.list"], 0]);
+    answers["file.list"] = ({ path }) => ({ path, git_pending: false, entries: [] });
+    expect(await again()).toEqual([["file.list"], 1]);
     let paths = ["src/a.rs"];
-    answers.find_files = () => ({ ok: true, data: { paths: [...paths] } });
+    answers["file.find"] = () => ({ root: REPO, loading: false, more: 0, paths: [...paths] });
     filter("a");
     await typed();
-    expect(await again()).toEqual([["find_files"], 0]);
+    expect(await again()).toEqual([["file.find"], 0]);
     paths = ["src/a.rs", "src/b.rs"];
-    expect(await again()).toEqual([["find_files"], 1]);
+    expect(await again()).toEqual([["file.find"], 1]);
   });
 
   test("another checkout is asked about at once, also while git's word on the one before is on its way", async () => {
     let answer!: (result: any) => void;
-    answers.changes_list = ({ path }) => (path === REPO ? new Promise((done) => (answer = done)) : { ok: true, data: { root: path, files: [{ path: "b.rs", status: "M", scope: "uncommitted", staged: "none" }] } });
-    start(Ide, { ide_open: true, ide_tab: "changes" }, { ...VIEWS, files: NOTHING.files });
+    answers["changes.list"] = ({ path }) => (path === REPO ? new Promise((done) => (answer = done)) : { root: path, loading: false, truncated: false, files: [change("b.rs")] });
+    await start(Ide, { ide_open: true, ide_tab: "changes" }, { ...VIEWS, tabs: {}, file_tree: NOTHING.file_tree });
     await settle();
     setUi({ ide_root: "/work/other" });
     await settle();
-    answer({ ok: true, data: { root: REPO, files: [] } });
+    answer({ root: REPO, loading: false, truncated: false, files: [] });
     await settle();
-    expect(of("changes_list").map((one) => one.path)).toEqual([REPO, "/work/other"]);
+    expect(of("changes.list").map((one) => one.path)).toEqual([REPO, "/work/other"]);
     expect(named("Tabs", "ide-tabs")[0].args[1]).toEqual(["Explorer", "Changes 1", "History", "Search"]);
   });
 
   test("a Changes tab with nothing chosen in it has the list of changes beside it, until the user goes elsewhere", async () => {
-    const tabs = (changes: any) => ({ files: { ...FILES, changes: { ...FILES.changes, ...changes } } });
+    const tabs = ({ open = true, changes = CHANGED, ...more } = {}) => ({ desk: { ...VIEWS.desk, tab: open ? "tab_30" : "tab_70" }, file_tree: { ...FILES, changes, ...more } });
     const tab = async () => (await settle(), store.getState().ui.ide_tab);
-    answers.changes_list = () => ({ ok: true, data: { root: REPO, files: [] } });
-    start(Ide, { ide_open: true, ide_tab: "tree" }, { ...VIEWS, ...tabs({ selected: 0, repos: [], files: [] }) });
+    answers["changes.list"] = () => ({ root: REPO, loading: false, truncated: false, files: [] });
+    await start(Ide, { ide_open: true, ide_tab: "tree" }, { ...VIEWS, ...tabs({ open: false, changes: [] }) });
     expect(await tab()).toBe("tree");
-    show(tabs({ loading: true, files: [] })); // it opened, whoever asked for it
+    show(tabs({ loading: true, changes: [] })); // it opened, whoever asked for it
     expect(await tab()).toBe("tree");
     show(tabs({}));
     expect(await tab()).toBe("changes");
     setUi({ ide_tab: "tree" });
-    show(tabs({ files: CHANGED.slice(1) }));
+    show(tabs({ changes: CHANGED.slice(1) }));
     expect(await tab()).toBe("tree");
     // of a clean checkout the first reading is all it waits for, and none once the user went to Search
     const again = async (...then: (() => void)[]) => {
-      show(tabs({ selected: 0, files: [] }));
+      show(tabs({ open: false, changes: [] }));
       setUi({ ide_tab: "tree" });
-      show(tabs({ files: [] })); // not read yet
-      for (const next of then) next();
+      show(tabs({ changes: [] })); // not read yet
+      for (const next of then) { await settle(); next(); }
       show(tabs({}));
       return tab();
     };
-    const [reads, read] = [() => show(tabs({ loading: true, files: [] })), () => show(tabs({ loading: false, files: [] }))];
+    const [reads, read] = [() => show(tabs({ loading: true, changes: [] })), () => show(tabs({ loading: false, changes: [] }))];
     expect(await again(reads)).toBe("changes");
     expect(await again(reads, read)).toBe("tree");
     expect(await again(reads, () => setUi({ ide_tab: "search" }), () => setUi({ ide_tab: "tree" }))).toBe("tree");
     // one that shows a file already asks for none
-    show(tabs({ selected: 0 }));
-    show(tabs({ files: CHANGED.map((file, i) => ({ ...file, selected: i === 0 })) }));
+    show(tabs({ open: false }));
+    show(tabs({ selected: { file: CHANGED[0].file, scope: "uncommitted", staged: false } }));
     expect(await tab()).toBe("tree");
   });
 
   test("git's word that is still being read is asked for again by one timer, without the files", async () => {
-    await open({ ...BESIDE, files: { ...BESIDE.files, changes: { repos: [] } } }); // no Changes tab says it
+    await open({ ...BESIDE, tabs: {} }); // no Changes tab says it
     timers.clear();
-    answers.changes_list = () => ({ ok: true, data: { files: [], loading: true } });
+    answers["changes.list"] = () => ({ root: REPO, loading: true, truncated: false, files: [] });
     sent.length = 0;
     for (const _ of ["4s", "8s"]) {
       poll();
@@ -432,17 +436,17 @@ describe("the explorer's tree", () => {
     }
     sent.length = 0;
     await typed();
-    expect([sent.map((one) => one.type), timers.size]).toEqual([["changes_list"], 1]);
+    expect([sent.map((one) => one.type), timers.size]).toEqual([["changes.list"], 1]);
   });
 
   test("Atlas, and a session of another machine, have no files here: none of an unrelated project are shown", async () => {
-    const REMOTE = { ...SESSIONS[0], machine: 2, cwd: "/work/deckhand" };
+    const REMOTE = { ...SESSIONS[0], session: "ses_7@00000000000000a2", folder: REPO };
     for (const [name, views] of Object.entries<any>({
-      Home: { desk: { ...DESK, home_open: true, session_project: 0 }, sessions: { ...VIEWS.sessions, home: 2 } },
-      "Home, before its session is there": { desk: { ...DESK, home_open: true, session_project: 0 }, sessions: { open: SESSIONS.slice(0, 2) } },
-      "Atlas's session": { desk: { ...DESK, current_session: 2, session_project: 0 } },
-      Atlas: { desk: { ...DESK, session_project: 0 }, atlas: { open: true } },
-      "another machine": { desk: { ...DESK, session_project: 9 }, sessions: { open: [REMOTE] } },
+      Home: { desk: { ...DESK, atlas_open: true } },
+      "Home, before its session is there": { desk: { ...DESK, atlas_open: true }, sessions: sessions(SESSIONS.slice(0, 2)) },
+      "Atlas's session": { desk: { ...DESK, session: "ses_2" } },
+      Atlas: { atlas: { ...VIEWS.atlas, open: true } },
+      "another machine": { desk: { ...DESK, session: REMOTE.session }, sessions: sessions([REMOTE]) },
     })) {
       await open({ ...BESIDE, ...views });
       expect([name, titles(), sent]).toEqual([name, ["No project is open"], []]);
@@ -456,7 +460,7 @@ describe("the explorer's tree", () => {
     await settle();
     expect([listed(), named("Text", "site").length, root()]).toEqual([["index.html"], 1, "/work/site"]);
     // what else moves leaves it
-    show({ sessions: { ...VIEWS.sessions, open: [...SESSIONS].reverse() }, workspaces: { ...VIEWS.workspaces, selected: 5 } });
+    show({ sessions: sessions([...SESSIONS].reverse()), desk: { ...DESK, project: "prj_5" } });
     setUi({ ide_tab: "changes" });
     await settle();
     expect(root()).toBe("/work/site");
@@ -466,11 +470,11 @@ describe("the explorer's tree", () => {
     setUi({ ide_open: true, ide_tab: "tree", ide_root: "/work/site" });
     await settle();
     expect(listed()).toEqual(["index.html"]);
-    show({ desk: { ...DESK, current_session: 8 } });
+    show({ desk: { ...DESK, session: "ses_8" } });
     await settle();
     expect([root(), listed()]).toEqual([undefined, ["src", "README.md", "out.log"]]);
     // over Atlas too, which has no files of its own
-    show({ desk: { ...DESK, home_open: true }, sessions: { ...VIEWS.sessions, home: 2 } });
+    show({ desk: { ...DESK, atlas_open: true } });
     await settle();
     setUi({ ide_root: "/work/site" });
     await settle();
@@ -480,30 +484,30 @@ describe("the explorer's tree", () => {
   test("another checkout is another tree; what cannot be read says why", async () => {
     await open();
     await click("src");
-    show({ files: { ...BESIDE.files, worktrees: [{ path: "/work/site", branch: "gh-pages", current: true }] } });
+    show({ file_tree: { ...BESIDE.file_tree, root: "/work/site", checkouts: [tree("/work/site", "gh-pages")] } });
     await settle();
     expect([listed(), last(button("ide-checkout"), "label")]).toEqual([["index.html"], "gh-pages"]);
-    show({ files: { ...BESIDE.files, worktrees: [{ path: "/work/gone", branch: "x", current: true }] } });
+    show({ file_tree: { ...BESIDE.file_tree, root: "/work/gone", checkouts: [tree("/work/gone", "x")] } });
     await settle();
     expect([titles(), last(named("EmptyState")[0], "description")]).toEqual([["The files could not be read"], "no such folder"]);
     // a session in a folder without git is where it says
-    show({ files: { ...BESIDE.files, worktrees: [] }, sessions: { open: [{ ...SESSIONS[0], cwd: "/work/site" }] } });
+    show({ file_tree: null, sessions: sessions([{ ...SESSIONS[0], folder: "/work/site" }]) });
     await settle();
     expect([listed(), button("ide-checkout")]).toEqual([["index.html"], undefined]);
   });
 
   test("ignored files go and come with the switch", async () => {
     await open();
-    answers.set_files_hide_ignored = ({ hide }) => (show({ files: { ...BESIDE.files, hide_ignored: hide } }), { ok: true });
+    answers["file_tree.hide_ignored"] = ({ hide }) => (show({ file_tree: { ...BESIDE.file_tree, hide_ignored: hide } }), {});
     press("files-more");
     last(named("ContextMenu")[0], "on_run")("ignored", cx);
     await settle();
-    expect(of("list_dir").at(-1)).toEqual({ type: "list_dir", path: REPO, ignored: false });
+    expect(of("file.list").at(-1)).toEqual({ type: "file.list", path: REPO, ignored: false });
   });
 });
 
 describe("the checkouts", () => {
-  const TREES = [{ path: REPO, branch: "main", current: true, main: true }, { path: "/work/fix", branch: "fix/parser", dirty: 2, ahead: 1 }, { path: "/work/old", branch: "", missing: true }, { path: "/work/bare", bare: true }];
+  const TREES = [tree(REPO), tree("/work/fix", "fix/parser", {}, { work: { changed: 2, ahead: 1, merged: false } }), tree("/work/old", "", { missing: true }), tree("/work/bare", "", { bare: true })];
   const menu = (which: "menu" | "more" = "menu") => view.checkouts[which];
   const ids = (which: "menu" | "more" = "menu") => menu(which).items.filter((one: any) => !one.disabled).map((one: any) => one.id);
   const choose = async (id: string, which: "menu" | "more" = "menu") => {
@@ -514,7 +518,7 @@ describe("the checkouts", () => {
     return sent.splice(0);
   };
   const ask = async (more: any = {}, desk: any = {}) => {
-    start(Ide, { ide_open: true, ide_tab: "changes" }, { ...VIEWS, desk: { ...VIEWS.desk, current_session: 7, ...desk }, files: { ...FILES, worktrees: TREES, ...more } });
+    await start(Ide, { ide_open: true, ide_tab: "changes" }, { ...VIEWS, desk: { ...VIEWS.desk, session: "ses_7", ...desk }, file_tree: { ...FILES, checkouts: TREES, ...more } });
     await settle();
     sent.length = 0;
     press("ide-checkout");
@@ -526,22 +530,22 @@ describe("the checkouts", () => {
     const item = (id: string) => menu().items.find((one: any) => one.id === id);
     expect([item("switch:/work/fix").label, item("switch:/work/fix").detail, item("switch:/work/old").disabled]).toEqual(["fix/parser", "↑1 · 2 changed", true]);
     expect(menu().items.some((one: any) => one.id.includes("bare") || one.id === `switch:${REPO}`)).toBe(false);
-    expect(await choose("switch:/work/fix")).toEqual([{ type: "files_set_root", path: "/work/fix" }]);
-    await ask({ worktree_switchable: false });
+    expect(await choose("switch:/work/fix")).toEqual([{ type: "file_tree.set_root", path: "/work/fix" }]);
+    await ask({ root: `${REPO}/src` });
     expect(ids().filter((id: string) => id.startsWith("switch:"))).toEqual([]);
   });
 
   test("a terminal, the changes, a session and the path are of this one", async () => {
     await ask();
     const run = async (id: string) => (await ask(), choose(id));
-    expect(await run("terminal")).toEqual([{ type: "new_shell_tab", session: 7, cwd: REPO }]);
-    expect(await run("changes")).toEqual([{ type: "changes_open", session: 7, path: REPO }]);
-    expect(await run("session:pi")).toEqual([{ type: "worktree_session", project_id: 1, path: REPO }]);
-    expect(await run("session:claude")).toEqual([{ type: "new_claude_session", project_id: 1, cwd: REPO }]);
-    expect(await run("reveal")).toEqual([{ type: "reveal_in_finder", path: REPO }]);
+    expect(await run("terminal")).toEqual([{ type: "shell.open", session: "ses_7", folder: REPO }]);
+    expect(await run("changes")).toEqual([{ type: "changes.open", session: "ses_7", path: REPO }]);
+    expect(await run("session:pi")).toEqual([{ type: "worktree.session", project: "prj_1", harness: "pi", path: REPO }]);
+    expect(await run("session:claude")).toEqual([{ type: "worktree.session", project: "prj_1", harness: "claude", path: REPO }]);
+    expect(await run("reveal")).toEqual([{ type: "file.reveal_outside", path: REPO }]);
     expect([await run("copy-path"), copied]).toEqual([[], REPO]);
     expect([await run("copy-branch"), copied]).toEqual([[], "main"]);
-    await ask({}, { current_session: 0 });
+    await ask({}, { session: undefined });
     expect(ids()).not.toContain("terminal"); // it needs a session to be in
     expect(ids()).not.toContain("session:codex"); // it is not installed
   });
@@ -550,58 +554,58 @@ describe("the checkouts", () => {
     await ask();
     expect(ids().filter((id: string) => id.startsWith("more:"))).toEqual(["more:/work/fix"]);
     expect(await choose("more:/work/fix")).toEqual([]);
-    expect(await choose("terminal", "more")).toEqual([{ type: "new_shell_tab", session: 7, cwd: "/work/fix" }]);
+    expect(await choose("terminal", "more")).toEqual([{ type: "shell.open", session: "ses_7", folder: "/work/fix" }]);
   });
 
   test("a list that comes once the drawer closed, or shows another checkout, opens no menu", async () => {
-    const trees = TREES.map(({ current, ...tree }) => tree);
-    answers.changes_list = () => ({ ok: true, data: { files: [] } });
+    const trees = TREES;
+    answers["changes.list"] = () => ({ root: REPO, loading: false, truncated: false, files: [] });
     for (const [name, leave] of Object.entries<() => void>({
       closed: () => setUi({ ide_open: false }),
       "closed and opened": () => (setUi({ ide_open: false }), setUi({ ide_open: true })),
-      moved: () => show({ files: { ...FILES, worktrees: [], root: "/work/site" } }),
+      moved: () => show({ file_tree: { ...FILES, checkouts: [], root: "/work/site" } }),
       "asked for by its path": () => setUi({ ide_root: "/work/site" }),
     })) {
       let answer: any;
-      answers.list_worktrees = () => new Promise((done) => (answer = done));
-      await ask({ worktrees: [], branch: "main" });
+      answers["worktree.list"] = () => new Promise((done) => (answer = done));
+      await ask({ checkouts: [] });
       leave();
       await settle();
-      answer({ ok: true, data: { worktrees: trees } });
+      answer({ root: REPO, branches: [], loading: false, worktrees: trees });
       await settle();
       expect([name, menu().shown]).toEqual([name, false]);
     }
     // of two that were asked for, the last one's
     const waiting: any[] = [];
-    answers.list_worktrees = () => new Promise((done) => waiting.push(done));
-    await ask({ worktrees: [], branch: "main" });
+    answers["worktree.list"] = () => new Promise((done) => waiting.push(done));
+    await ask({ checkouts: [] });
     press("ide-checkout");
-    waiting[0]({ ok: true, data: { worktrees: [] } });
+    waiting[0]({ root: REPO, branches: [], loading: false, worktrees: [] });
     await settle();
     expect(menu().shown).toBe(false);
-    waiting[1]({ ok: true, data: { worktrees: trees } });
+    waiting[1]({ root: REPO, branches: [], loading: false, worktrees: trees });
     await settle();
     expect([menu().shown, ids().includes("switch:/work/fix")]).toEqual([true, true]);
   });
 
   test("of a folder that was asked for by its path, they are its own, and so is what is done in one", async () => {
-    answers.changes_list = () => ({ ok: true, data: { files: [] } });
-    const SITE = { ...PROJECT, id: 5, display: "site", cwd: "/work/site", branch: "trunk" };
-    answers.list_worktrees = () => ({ ok: true, data: { worktrees: [{ path: "/work/site", branch: "trunk", main: true }, { path: "/work/draft", branch: "draft" }] } });
+    answers["changes.list"] = () => ({ root: REPO, loading: false, truncated: false, files: [] });
+    const SITE = { ...PROJECT, project: "prj_5", name: "site", folder: "/work/site", branch: "trunk" };
+    answers["worktree.list"] = () => ({ root: "/work/site", loading: false, branches: [], worktrees: [tree("/work/site", "trunk"), tree("/work/draft", "draft")] });
     const on = async () => {
-      start(Ide, { ide_open: true, ide_tab: "changes", ide_root: "/work/site" }, { ...VIEWS, workspaces: { ...VIEWS.workspaces, items: [PROJECT, SITE] }, desk: { ...VIEWS.desk, current_session: 7 }, files: { ...FILES, worktrees: TREES } });
+      await start(Ide, { ide_open: true, ide_tab: "changes", ide_root: "/work/site" }, { ...VIEWS, projects: { prj_1: PROJECT, prj_5: SITE }, file_tree: { ...FILES, checkouts: TREES } });
       await settle();
       sent.length = 0;
       press("ide-checkout");
       await settle();
     };
     await on();
-    expect([sent.splice(0), ids().filter((id: string) => id.startsWith("switch:"))]).toEqual([[{ type: "list_worktrees", path: "/work/site" }], ["switch:/work/draft"]]);
-    expect(await choose("session:pi")).toEqual([{ type: "worktree_session", project_id: 5, path: "/work/site" }]);
+    expect([sent.splice(0), ids().filter((id: string) => id.startsWith("switch:"))]).toEqual([[{ type: "worktree.list", path: "/work/site" }], ["switch:/work/draft"]]);
+    expect(await choose("session:pi")).toEqual([{ type: "worktree.session", project: "prj_5", harness: "pi", path: "/work/site" }]);
     // to another of it: the core's checkout stays the session's own
     await on();
     sent.length = 0;
-    expect((await choose("switch:/work/draft")).filter((one) => one.type === "files_set_root")).toEqual([]);
+    expect((await choose("switch:/work/draft")).filter((one) => one.type === "file_tree.set_root")).toEqual([]);
     expect([store.getState().ui.ide_root, last(button("ide-checkout"), "label")]).toEqual(["/work/draft", undefined]);
     // back to one of the session's: the core has it from there on
     setUi({ ide_root: "/work/fix" });
@@ -609,14 +613,14 @@ describe("the checkouts", () => {
     press("ide-checkout");
     await settle();
     sent.length = 0;
-    expect((await choose(`switch:${REPO}`))[0]).toEqual({ type: "files_set_root", path: REPO });
+    expect((await choose(`switch:${REPO}`))[0]).toEqual({ type: "file_tree.set_root", path: REPO });
     expect(store.getState().ui.ide_root).toBeUndefined();
   });
 
   test("the core is asked for them where its view has none", async () => {
-    answers.list_worktrees = () => ({ ok: true, data: { worktrees: TREES.map(({ current, ...tree }) => tree) } });
-    await ask({ worktrees: [], branch: "main" });
-    expect(sent).toEqual([{ type: "list_worktrees", path: REPO }]);
+    answers["worktree.list"] = () => ({ root: REPO, loading: false, branches: [], worktrees: TREES });
+    await ask({ checkouts: [] });
+    expect(sent).toEqual([{ type: "worktree.list", path: REPO }]);
     expect(ids()).toContain("switch:/work/fix");
     expect(menu().items.some((one: any) => one.id === `switch:${REPO}`)).toBe(false);
   });
@@ -628,7 +632,7 @@ describe("the branch, and the other side", () => {
   const branch = (name: string, more: any = {}) => ({ name, ref: `refs/${more.remote ? "remotes" : "heads"}/${name}`, commit: `c-${name}`, own: name, remote: null, here: false, tree: null, upstream: null, at: 1_700_000_000, subject: "a commit", merged: false, ...more });
   const open = async (state: any = {}, views: any = {}, ui: any = {}) => {
     gitSays.git_state = () => ({ state: { ...STATE, ...state } });
-    start(Ide, { ide_open: true, ide_tab: "changes", ...ui }, { ...VIEWS, desk: { ...VIEWS.desk, current_session: 7 }, ...views });
+    await start(Ide, { ide_open: true, ide_tab: "changes", ...ui }, { ...VIEWS, desk: { ...VIEWS.desk, session: "ses_7" }, ...views });
     await settle();
   };
   const asked = () => gits.map((one) => one.request);
@@ -642,7 +646,7 @@ describe("the branch, and the other side", () => {
   const told = () => named("FormModal", view.branch.telling)[0];
   const words = (one: Drawn) => one.calls.flatMap((call) => call.args).filter((arg) => arg?.drawn).flatMap(all).filter((drawn) => drawn.component === "Text").map((drawn) => drawn.args[0]);
   /** An agent of the session on screen that works in this checkout. */
-  const AT_WORK = { sessions: { ...VIEWS.sessions, open: SESSIONS.map((one) => (one.id === 7 ? { ...one, cwd: `${REPO}/src`, working: true } : one)) } };
+  const AT_WORK = { sessions: sessions([{ ...SESSIONS[0], folder: `${REPO}/src`, mark: "working" }]) };
 
   test("one button does the next step, and it alone reaches the network", async () => {
     const step = async (state: any) => {
@@ -693,7 +697,7 @@ describe("the branch, and the other side", () => {
     await open({ unpushed: 1 }, AT_WORK);
     press("git-next");
     expect(asked().at(-1)).toEqual({ do: "push", root: REPO, seen });
-    await open({ behind: 1 }, { ...AT_WORK, files: { ...FILES, worktrees: [{ path: REPO, current: true }, { path: `${REPO}/src` }] } });
+    await open({ behind: 1 }, { ...AT_WORK, file_tree: { ...FILES, checkouts: [tree(REPO), tree(`${REPO}/src`)] } });
     rig.gits = [];
     press("git-next");
     expect(asked()).toEqual([{ do: "pull", root: REPO, seen }]);
@@ -736,7 +740,7 @@ describe("the branch, and the other side", () => {
     expect([toasts.at(-1), last(button("git-next"), "label")]).toEqual([["origin/main has commits that are not here. Pull first.", "warning"], "Pull"]);
     await refused({ kind: "sign_in", why: "Git needs a password or a key", said: "fatal: could not read Username" });
     last(told(), "on_submit")(cx);
-    expect([told().args[1], of("new_shell_tab")]).toEqual(["Git needs to sign in", [{ type: "new_shell_tab", session: 7, cwd: REPO }]]);
+    expect([told().args[1], of("shell.open")]).toEqual(["Git needs to sign in", [{ type: "shell.open", session: "ses_7", folder: REPO }]]);
     await refused({ kind: "unsaved", why: "", files: ["src/a.rs"] });
     last(told(), "on_submit")(cx);
     expect([words(told()).includes("src/a.rs"), ran]).toEqual([true, ["save_all"]]);
@@ -750,7 +754,7 @@ describe("the branch, and the other side", () => {
     expect(words(told()).filter((text: string) => text.includes("no such thing"))).toEqual(["fatal: no such thing"]);
     sent.length = 0;
     last(told(), "on_submit")(cx);
-    expect(of("new_shell_tab")).toHaveLength(1);
+    expect(of("shell.open")).toHaveLength(1);
   });
 
   test("the branches are in the menu of the one it is on", async () => {
@@ -769,7 +773,7 @@ describe("the branch, and the other side", () => {
     ];
     gitSays.git_branches = () => ({ branches: BRANCHES });
     const ask = async () => {
-      await open({}, { files: { ...FILES, worktrees: [{ path: REPO, branch: "main", current: true }, { path: "/work/fix", branch: "fix/parser" }] } });
+      await open({}, { file_tree: { ...FILES, checkouts: [tree(REPO), tree("/work/fix", "fix/parser")] } });
       rig.gits = [];
       sent.length = 0;
       press("ide-checkout");
@@ -827,8 +831,8 @@ describe("a press is about the checkout it was made in", () => {
   const open = async (more: any = {}) => {
     gitSays.git_state = ({ root }) => ({ state: stateOf(root, more) });
     gitSays.git_branches = () => ({ branches: [] });
-    answers.changes_list = () => ({ ok: true, data: { files: [] } });
-    start(Ide, { ide_open: true, ide_tab: "changes" }, VIEWS);
+    answers["changes.list"] = () => ({ root: REPO, loading: false, truncated: false, files: [] });
+    await start(Ide, { ide_open: true, ide_tab: "changes" }, VIEWS);
     await settle();
   };
   const go = async (root: string) => (setUi({ ide_root: root }), await settle(), tick(), await settle());
@@ -942,14 +946,14 @@ describe("the history", () => {
     gitSays.git_state = () => ({ state: { root: REPO, branch: "main", head: "a", upstream: null, ahead: 0, behind: 0, target: null, unpushed: null, remotes: [], why: null, doing: null, conflicts: 0, seen: { remote: null, upstream: null } } });
     gitSays.git_log = (request) => (log.push(request), { commits: request.text === "none" ? [] : [commit(request.skip + 1), commit(request.skip + 2)], more: request.skip === 0 });
     gitSays.git_commit = ({ hash }) => (hash === "gone" ? { error: "This repository does not have this commit" } : { commit: { ...WHOLE, hash } });
-    start(Ide, { ide_open: true, ide_tab: "history", ...ui }, VIEWS);
+    await start(Ide, { ide_open: true, ide_tab: "history", ...ui }, VIEWS);
     await settle();
   };
   const rows = () => view.commits.list.rows.map((one: any) => one.id);
   const choose = async (list: any, id: string) => (last(named("RowList", list)[0], "on_open")(id, false, cx), settle());
-  const shown = () => (store.getState() as any).ui.ide_commit;
+  const shown = () => store.getState().ui.ide_commit;
   const escape = async () => {
-    const box = named("div").find((one) => last(one, "on_key_down") && all({ drawn: one } as any).some((inner) => inner.component === "RowList"))!;
+    const box = named("div").find((one) => last(one, "on_key_down") && all({ drawn: one }).some((inner) => inner.component === "RowList"))!;
     last(box, "on_key_down")({ keystroke: "escape" }, cx);
     await settle();
   };
@@ -979,7 +983,7 @@ describe("the history", () => {
     expect([shown(), view.commits.commit?.hash]).toEqual([undefined, "hash-2"]);
     await escape();
     expect(view.commits.commit).toBeNull();
-    for (const leave of [() => setUi({ ide_tab: "changes" }), () => setUi({ ide_open: false }), () => show({ desk: { ...VIEWS.desk, active_tab: 99 } })]) {
+    for (const leave of [() => setUi({ ide_tab: "changes" }), () => setUi({ ide_open: false }), () => show({ desk: { ...VIEWS.desk, tab: "tab_99" } })]) {
       await open();
       await choose(view.commits.list, "hash-1");
       await choose(view.commits.files, "b.md");
@@ -991,7 +995,7 @@ describe("the history", () => {
   });
 
   test("the editor asks for a file's commits and for one of them, in the checkout the file is of", async () => {
-    answers.changes_list = () => ({ ok: true, data: { files: [] } });
+    answers["changes.list"] = () => ({ root: REPO, loading: false, truncated: false, files: [] });
     await open({ ide_tab: "tree" });
     setUi({ ide_tab: "history", ide_git_ask: { what: "history", root: REPO, path: "src/new.rs", hash: "hash-1", n: 1 } });
     await settle();
@@ -1049,7 +1053,7 @@ describe("the history", () => {
   test("a commit that comes when it is not waited for any more is let go, and git ends", async () => {
     for (const leave of [() => setUi({ ide_root: "/work/other" }), escape, () => setUi({ ide_open: false })]) {
       await open();
-      answers.changes_list = () => ({ ok: true, data: { files: [] } });
+      answers["changes.list"] = () => ({ root: REPO, loading: false, truncated: false, files: [] });
       let late = (_: any) => {};
       gitSays.git_commit = () => new Promise((resolve) => (late = resolve));
       await choose(view.commits.list, "hash-1");
@@ -1109,7 +1113,7 @@ class Disk {
   }
   under = (path: string) => [...this.files].filter(([one]) => one === path || one.startsWith(`${path}/`));
   has = (path: string) => [...this.files.keys()].some((one) => one.normalize("NFC").toLowerCase() === path.normalize("NFC").toLowerCase());
-  names = (folder: string) => [...this.files].filter(([path]) => folderOf(path) === folder).map(([path, { dir }]) => ({ name: path.split("/").pop()!, kind: dir ? "dir" : "file" }));
+  names = (folder: string) => [...this.files].filter(([path]) => folderOf(path) === folder).map(([path, { dir }]) => ({ name: path.split("/").pop()!, kind: dir ? "folder" : "file" }));
   stamp = (path: string) => {
     const file = this.files.get(path);
     return file ? { file: `${file.id}`, state: JSON.stringify(this.under(path).sort(([a], [b]) => (a < b ? -1 : 1)).map(([one, { id, text }]) => [one.slice(path.length), id, text])), empty: this.under(path).length === 1 } : null;
@@ -1117,63 +1121,63 @@ class Disk {
   /** Every path with what is in it, whatever became of the files' ids. */
   shot = () => Object.fromEntries([...this.files].map(([path, { text }]) => [path, text] as const).sort(([a], [b]) => (a < b ? -1 : 1)));
   answers(): typeof answers {
-    const no = (error: string) => ({ ok: false, error });
+    const no = (error: string) => refuse("not_now", error);
     const trash = (paths: string[]) => {
       if (paths.some((path) => !this.files.has(path))) return no("no such file");
       const restore = paths.map((path) => {
-        const id = `r${this.next++}`;
+        const id = `trash_${this.next++}`;
         this.bin.set(id, this.under(path));
         for (const [one] of this.bin.get(id)!) this.files.delete(one);
-        return { path, id };
+        return { path, trash: id };
       });
-      return { ok: true, data: { trashed: paths.length, restore } };
+      return { trashed: restore, failed: [] };
     };
     return {
-      changes_list: () => ({ ok: true, data: { files: [] } }),
-      list_dir: ({ path }) => (path === REPO || this.files.get(path)?.dir ? { ok: true, data: { hash: JSON.stringify(this.names(path)), entries: this.names(path).sort((a, b) => (a.kind + a.name < b.kind + b.name ? -1 : 1)) } } : no("no such folder")),
-      create_file: ({ path }) => (this.has(path) ? no("it exists") : (this.make(path), { ok: true, data: { path } })),
-      create_dir: ({ path }) => (this.has(path) ? no("it exists") : (this.make(path, true), { ok: true, data: { path } })),
-      rename_path: ({ from, to }) => {
+      "changes.list": () => ({ root: REPO, loading: false, truncated: false, files: [] }),
+      "file.list": ({ path }) => (path === REPO || this.files.get(path)?.dir ? { path, git_pending: false, entries: this.names(path).sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "folder" ? -1 : 1)) } : no("no such folder")),
+      "file.create": ({ path }) => (this.has(path) ? no("it exists") : (this.make(path), { path })),
+      "file.create_folder": ({ path }) => (this.has(path) ? no("it exists") : (this.make(path, true), { path })),
+      "file.move": ({ from, to }) => {
         if (!this.files.has(from)) return no("no such file");
         if (this.has(to) && from.toLowerCase() !== to.toLowerCase()) return no("the target already exists");
         const moved = this.under(from);
         for (const [path] of moved) this.files.delete(path);
         for (const [path, file] of moved) this.files.set(to + path.slice(from.length), file);
-        return { ok: true };
+        return { path: to };
       },
-      fs_copy: ({ from, to, unique }) => {
-        const source = this.files.has(from) ? this.under(from) : [[from, { text: "outside", dir: false }] as any];
+      "file.copy": ({ from, to, unique }) => {
+        const source = this.files.has(from) ? this.under(from) : [[from, { text: "outside", dir: false }] as const];
         const [stem, end] = to.includes(".") ? [to.slice(0, to.lastIndexOf(".")), to.slice(to.lastIndexOf("."))] : [to, ""];
         let free = to;
         for (let i = 1; unique && this.has(free); i++) free = `${stem} copy${i > 1 ? ` ${i}` : ""}${end}`;
         if (this.has(free)) return no("the target already exists");
         for (const [path, { text, dir }] of source) this.make(free + path.slice(from.length), dir, text);
-        return { ok: true, data: { path: free, copied: source.length } };
+        return { path: free, copied: source.length, failed: [], skipped: [] };
       },
-      delete_path: ({ path, paths }) => trash(paths ?? [path]),
-      restore_path: ({ id }) => {
+      "file.trash": ({ paths }) => trash(paths),
+      "file.restore": ({ trash: id }) => {
         const kept = this.bin.get(id);
         if (!kept || this.has(kept[0][0])) return no("its place is taken");
         for (const [path, file] of kept) this.files.set(path, file);
         this.bin.delete(id);
-        return { ok: true };
+        return { path: kept[0][0] };
       },
-      open_file: () => ({ ok: true, created_id: 41 }),
-      editor_state: () => ({ ok: true, data: { path: `${REPO}/src/deep/b.rs` } }),
-      set_files_hide_ignored: () => ({ ok: true }),
+      "file.open": () => ({ tab: "tab_41", session: "ses_7" }),
+
+      "file_tree.hide_ignored": () => ({}),
     };
   }
 }
 
 describe("the explorer's files", () => {
   const DESK = { ...VIEWS.desk, left_tab: "sessions" };
-  const TABS = { main_tab: 70, items: [{ id: 70, session: 7, kind: "pi", status: "running", set: "session" }, { id: 41, session: 7, kind: "editor", title: "b.rs", set: "ide", pane: 1 }] };
+  const TABS = VIEWS.tabs;
   let disk: Disk;
   const open = async (paths = ["src/", "src/a.rs", "src/deep/", "src/deep/b.rs", "docs/", "README.md", "zoo.txt"], views: any = {}) => {
     disk = new Disk(paths.map((path) => `${REPO}/${path}`));
     rig.answers = disk.answers();
     rig.stamps = disk.stamp;
-    start(Ide, { ide_open: true, ide_tab: "tree" }, { ...VIEWS, desk: DESK, tabs: TABS, ...views });
+    await start(Ide, { ide_open: true, ide_tab: "tree" }, { ...VIEWS, desk: DESK, tabs: TABS, ...views });
     await settle();
     rig.keyboard = view.explorer.list;
     sent.length = 0;
@@ -1205,12 +1209,12 @@ describe("the explorer's files", () => {
   };
   const right = async (rel: string) => (last(rel ? line(rel) : named("TreeList")[0], "on_menu")(30, 140, cx), settle());
   const drop = async (paths: string[], rel = "", copy = false) => (last(rel ? line(rel) : named("TreeList")[0], "on_drop")(paths, copy, cx), settle());
-  const changes = () => sent.filter(({ type }) => !["list_dir", "changes_list", "open_file", "find_files"].includes(type));
+  const changes = () => sent.filter(({ type }) => !["file.list", "changes.list", "file.open", "file.find"].includes(type));
   /** An answer that is given when the test wants to. */
   const hold = (type: string) => {
     let answer!: (result: any) => void;
     answers[type] = () => new Promise((done) => (answer = done));
-    return async (result: any = { ok: true }) => (answer(result), settle());
+    return async (result: any = {}) => (answer(result), settle());
   };
 
   describe("the keyboard", () => {
@@ -1233,6 +1237,22 @@ describe("the explorer's files", () => {
       expect(view.explorer.list.revealed).toBe(3);
     });
 
+    test("the path, menu, open, parent and duplicate shortcuts use the chosen file", async () => {
+      await open();
+      await key("s", "right", "right", "cmd-up");
+      expect(cursor()).toBe("src");
+      await key("r", "alt-cmd-c");
+      expect(copied).toBe(`${REPO}/README.md`);
+      await key("shift-alt-cmd-c");
+      expect(copied).toBe("README.md");
+      await key("menu");
+      expect(menu()).toContain("open");
+      await key("cmd-down", "cmd-d");
+      expect(of("file.open")).toEqual([{ type: "file.open", path: `${REPO}/README.md` }]);
+      expect(of("file.copy")).toEqual([{ type: "file.copy", from: `${REPO}/README.md`, to: `${REPO}/README.md`, unique: true }]);
+      expect(disk.has(`${REPO}/README copy.md`)).toBe(true);
+    });
+
     test("is the tree's when the files are asked for, before they are read too", async () => {
       await open();
       rig.keyboard = null;
@@ -1244,7 +1264,7 @@ describe("the explorer's files", () => {
       setUi({ explorer_ask: { what: "focus" } });
       await settle();
       expect([keyboard, cursor()]).toEqual([view.explorer.list, "zoo.txt"]);
-      start(Ide, { ide_open: true, ide_tab: "tree", explorer_ask: { what: "focus" } });
+      await start(Ide, { ide_open: true, ide_tab: "tree", explorer_ask: { what: "focus" } });
       await settle();
       expect([keyboard, cursor()]).toEqual([view.explorer.list, "docs"]);
     });
@@ -1252,22 +1272,22 @@ describe("the explorer's files", () => {
     test("Space looks at a file and keeps the keyboard, Enter opens it to stay and gives it away", async () => {
       await open();
       await key("r", "space");
-      expect([of("open_file"), keyboard]).toEqual([[{ type: "open_file", path: `${REPO}/README.md`, preview: true }], view.explorer.list]);
+      expect([of("file.open"), keyboard]).toEqual([[{ type: "file.open", path: `${REPO}/README.md`, preview: true }], view.explorer.list]);
       await key("enter");
-      expect([of("open_file").at(-1), keyboard]).toEqual([{ type: "open_file", path: `${REPO}/README.md` }, null]);
+      expect([of("file.open").at(-1), keyboard]).toEqual([{ type: "file.open", path: `${REPO}/README.md` }, null]);
     });
 
     test("the filter: ↓ goes to what it found, Enter opens the best of it, once it is found", async () => {
       await open();
       const waiting: ((said: any) => void)[] = [];
-      answers.find_files = () => new Promise((done) => waiting.push(done));
+      answers["file.find"] = () => new Promise((done) => waiting.push(done));
       view.explorer.filter.set_value("b.r");
       view.explorer.filter.fire("submit");
       await settle();
-      expect(of("open_file")).toEqual([]);
-      waiting[0]({ ok: true, data: { paths: ["src/deep/b.rs", "web/b.rs"] } });
+      expect(of("file.open")).toEqual([]);
+      waiting[0]({ root: REPO, loading: false, more: 0, paths: ["src/deep/b.rs", "web/b.rs"] });
       await settle();
-      expect(of("open_file")).toEqual([{ type: "open_file", path: `${REPO}/src/deep/b.rs` }]);
+      expect(of("file.open")).toEqual([{ type: "file.open", path: `${REPO}/src/deep/b.rs` }]);
       last(named("SearchInput")[0], "on_step")(1, cx);
       expect([cursor(), keyboard]).toEqual(["src/deep/b.rs", view.explorer.list]);
     });
@@ -1303,7 +1323,7 @@ describe("the explorer's files", () => {
     test("⌘-click, ⇧-click and ⌘A; a plain click chooses one and shows it, two keep it open", async () => {
       await open();
       await click("README.md");
-      expect([chosen(), of("open_file")]).toEqual([["README.md"], [{ type: "open_file", path: `${REPO}/README.md`, preview: true }]]);
+      expect([chosen(), of("file.open")]).toEqual([["README.md"], [{ type: "file.open", path: `${REPO}/README.md`, preview: true }]]);
       await click("docs", { platform: true });
       expect(chosen()).toEqual(["docs", "README.md"]);
       await click("docs", { platform: true });
@@ -1316,7 +1336,7 @@ describe("the explorer's files", () => {
       expect(line("src")!.args[3]).toBe(view.explorer.list);
       sent.length = 0;
       await click("zoo.txt", {}, 2);
-      expect([of("open_file"), chosen()]).toEqual([[{ type: "open_file", path: `${REPO}/zoo.txt` }], ["zoo.txt"]]);
+      expect([of("file.open"), chosen()]).toEqual([[{ type: "file.open", path: `${REPO}/zoo.txt` }], ["zoo.txt"]]);
       expect(last(line("zoo.txt"), "drag")).toBe(`${REPO}/zoo.txt`);
     });
 
@@ -1333,7 +1353,7 @@ describe("the explorer's files", () => {
       await click("src/a.rs", { shift: true });
       await click("zoo.txt", { platform: true });
       await key("cmd-backspace");
-      expect(changes()).toEqual([{ type: "delete_path", paths: [`${REPO}/src`, `${REPO}/zoo.txt`], undoable: true }]);
+      expect(changes()).toEqual([{ type: "file.trash", paths: [`${REPO}/src`, `${REPO}/zoo.txt`] }]);
       expect([listed(), cursor()]).toEqual([["docs", "README.md"], "README.md"]);
       await key("cmd-z");
       expect([listed().length, chosen()]).toEqual([4, ["src", "zoo.txt"]]);
@@ -1350,7 +1370,7 @@ describe("the explorer's files", () => {
       expect([last(line("README.md"), "field"), keyboard]).toEqual([undefined, view.explorer.list]);
       await key("f2");
       await enter("ABOUT.md");
-      expect([changes(), cursor()]).toEqual([[{ type: "rename_path", from: `${REPO}/README.md`, to: `${REPO}/ABOUT.md` }], "ABOUT.md"]);
+      expect([changes(), cursor()]).toEqual([[{ type: "file.move", from: `${REPO}/README.md`, to: `${REPO}/ABOUT.md` }], "ABOUT.md"]);
       await key("f2");
       await enter("zoo.txt");
       expect([toasts, name.value(), view.explorer.naming.op]).toEqual([[["the target already exists", "danger"]], "zoo.txt", "rename"]);
@@ -1359,10 +1379,10 @@ describe("the explorer's files", () => {
     // The window refuses it, as the core has the text by the old name alone.
     test("a file with unsaved text is renamed once it is saved, or not at all", async () => {
       await open();
-      const { rename_path } = answers;
-      const refused = { ok: false, error: "Not renamed", unsaved: [`${REPO}/README.md`] };
-      [answers.rename_path, answers.save_and_rename] = [() => refused, rename_path];
-      const rename = { type: "rename_path", from: `${REPO}/README.md`, to: `${REPO}/ABOUT.md` };
+      const move = answers["file.move"];
+      const refused = refuse("unsaved_changes", "Not renamed");
+      [answers["file.move"], answers.save_and_rename] = [() => refused, (args) => ({ end: "ok", reply: move(args) })];
+      const rename = { type: "file.move", from: `${REPO}/README.md`, to: `${REPO}/ABOUT.md` };
       const answer = async (yes: boolean) => (last(named("ConfirmModal", view.explorer.saving)[0], "on_close")(yes, cx), yes && last(named("ConfirmModal", view.explorer.saving)[0], "on_confirm")(cx), settle());
       await key("r", "f2");
       await enter("ABOUT.md");
@@ -1373,7 +1393,7 @@ describe("the explorer's files", () => {
       await answer(true);
       expect([changes(), cursor(), toasts]).toEqual([[rename, rename, { ...rename, type: "save_and_rename" }], "ABOUT.md", []]);
       // it could not be saved: that is said, and asked once
-      answers.save_and_rename = () => refused;
+      answers.save_and_rename = () => ({ end: "refused", refusal: refused.refusal });
       await drop([`${REPO}/ABOUT.md`], "src");
       expect(last(named("ConfirmModal", view.explorer.saving)[0], "confirm_label")).toBe("Save and move");
       await answer(true);
@@ -1385,13 +1405,13 @@ describe("the explorer's files", () => {
       await key("s", "cmd-n");
       expect(listed().slice(0, 4)).toEqual(["docs", "src", "file-new", "src/deep"]);
       await enter(" new/mod.rs ");
-      expect(changes()).toEqual([{ type: "create_file", path: `${REPO}/src/new/mod.rs` }]);
-      expect([of("open_file").at(-1), chosen()]).toEqual([{ type: "open_file", path: `${REPO}/src/new/mod.rs` }, ["src/new/mod.rs"]]);
+      expect(changes()).toEqual([{ type: "file.create", path: `${REPO}/src/new/mod.rs` }]);
+      expect([of("file.open").at(-1), chosen()]).toEqual([{ type: "file.open", path: `${REPO}/src/new/mod.rs` }, ["src/new/mod.rs"]]);
       sent.length = 0;
       press("files-new-folder");
       await settle();
       await enter("sub");
-      expect([changes(), of("open_file")]).toEqual([[{ type: "create_dir", path: `${REPO}/src/new/sub` }], []]);
+      expect([changes(), of("file.open")]).toEqual([[{ type: "file.create_folder", path: `${REPO}/src/new/sub` }], []]);
     });
 
     test("a click elsewhere takes a good name, and lets go of none or a bad one", async () => {
@@ -1419,11 +1439,11 @@ describe("the explorer's files", () => {
     });
 
     test("an answer for a name, a checkout or a drawer that was left opens nothing in what came after", async () => {
-      const other = { ...FILES, root: "/work/site", worktrees: [{ path: "/work/site", branch: "main", current: true }] };
+      const other = { ...FILES, root: "/work/site", checkouts: [tree("/work/site")] };
       const leave: [string, () => void][] = [
         ["Escape", () => last(named("TreeList")[0], "on_key")("escape", "", cx)],
-        ["another checkout", () => show({ files: other })],
-        ["there and back", () => (show({ files: other }), show({ files: FILES }))],
+        ["another checkout", () => show({ file_tree: other })],
+        ["there and back", () => (show({ file_tree: other }), show({ file_tree: FILES }))],
         ["closed", () => setUi({ ide_open: false })],
         ["closed and opened", () => (setUi({ ide_open: false }), setUi({ ide_open: true }))],
       ];
@@ -1431,13 +1451,15 @@ describe("the explorer's files", () => {
         await open();
         press("files-new-file");
         await settle();
-        const late = hold("create_file");
+        const late = hold("file.create");
         await enter("a.md");
         view.explorer.name.fire("submit");
-        go();
+
+        await go();
+        await settle();
         expect([how, view.explorer.naming]).toEqual([how, null]);
-        await late({ ok: true, data: { path: `${REPO}/a.md` } });
-        expect([how, of("create_file").length, of("open_file")]).toEqual([how, 1, []]);
+        await late({ path: `${REPO}/a.md` });
+        expect([how, of("file.create").length, of("file.open")]).toEqual([how, 1, []]);
       }
     });
   });
@@ -1456,7 +1478,7 @@ describe("the explorer's files", () => {
       await right("zoo.txt");
       expect(chosen()).toEqual(["zoo.txt"]);
       await run("reveal");
-      expect(changes()).toEqual([{ type: "reveal_in_finder", path: `${REPO}/zoo.txt` }]);
+      expect(changes()).toEqual([{ type: "file.reveal_outside", path: `${REPO}/zoo.txt` }]);
       await right("");
       expect(menu()).toEqual(["new-file", "new-folder", "terminal", "paste", "reveal"]);
       await key("shift-f10");
@@ -1464,30 +1486,30 @@ describe("the explorer's files", () => {
     });
 
     test("a terminal in the folder, the paths in the prompt, the file against HEAD", async () => {
-      await open(undefined, { files: { ...FILES, changes: { ...FILES.changes, files: [{ ...CHANGED[0], path: "README.md" }] } } });
+      await open(undefined, { file_tree: { ...FILES, changes: [change("README.md")] } });
       await right("src");
       await run("terminal");
       await run("prompt");
       await right("README.md");
       await run("compare");
-      expect(sent.filter(({ type }) => !["list_dir", "changes_list"].includes(type))).toEqual([
-        { type: "new_shell_tab", session: 7, cwd: `${REPO}/src` },
-        { type: "send_text", tab_id: 70, text: `'${REPO}/src' `, generated: true },
-        { type: "open_file", path: `${REPO}/README.md`, preview: true },
-        { type: "diff_file", tab_id: 41, against: "head" },
+      expect(sent.filter(({ type }) => !["file.list", "changes.list"].includes(type))).toEqual([
+        { type: "shell.open", session: "ses_7", folder: `${REPO}/src` },
+        { type: "terminal.send_text", tab: "tab_70", text: `'${REPO}/src' `, generated: true },
+        { type: "file.open", path: `${REPO}/README.md`, preview: true },
+        { type: "changes.diff_file", tab: "tab_41", with: "head" },
       ]);
       await right("zoo.txt");
       expect(view.explorer.menu.items.find((one: any) => one.id === "compare").disabled).toBe(true); // as it was committed
     });
 
     test("to the side is the other pane, or a new one where the file is not alone", async () => {
-      const ide = (panes: any[], items: any[]) => ({ desk: { ...DESK, left_tab: "files" }, panes: { sessions: [{ session: 7, ide: { focused: 1, panes, layout: {} } }] }, tabs: { main_tab: 70, items } });
-      const [, file] = TABS.items;
+      const ide = (tabs: number[][]) => ({ desk: { ...DESK, left_tab: "files" }, panes: panes(tabs) });
+
       const cases: [string, any, any[]][] = [
-        ["alone", ide([{ id: 1, active: 41 }], [file]), []],
-        ["with another", ide([{ id: 1, active: 41 }], [file, { ...file, id: 42 }]), [{ type: "split_pane", direction: "right", tab_id: 41 }]],
-        ["two panes", ide([{ id: 1, active: 41 }, { id: 2, active: 42 }], [file, { ...file, id: 42, pane: 2 }]), [{ type: "move_tab", tab_id: 41, pane: 2 }]],
-        ["it is there", ide([{ id: 1, active: 42 }, { id: 2, active: 41 }], [{ ...file, pane: 2 }, { ...file, id: 42 }]), []],
+        ["alone", ide([[41]]), []],
+        ["with another", ide([[41, 42]]), [{ type: "pane.split", direction: "right", content: { move: "tab_41" } }]],
+        ["two panes", ide([[41], [42]]), [{ type: "tab.move", tab: "tab_41", pane: "pane_2" }]],
+        ["it is there", ide([[42], [41]]), []],
       ];
       for (const [name, views, wanted] of cases) {
         await open(undefined, views);
@@ -1503,7 +1525,7 @@ describe("the explorer's files", () => {
       await key("r", "cmd-c");
       expect(board).toEqual([`${REPO}/README.md`]);
       await key("home", "cmd-v");
-      expect(changes()).toEqual([{ type: "fs_copy", from: `${REPO}/README.md`, to: `${REPO}/docs/README.md` }]);
+      expect(changes()).toEqual([{ type: "file.copy", from: `${REPO}/README.md`, to: `${REPO}/docs/README.md` }]);
       expect(cursor()).toBe("docs/README.md");
       await key("r", "cmd-c", "cmd-v");
       expect(disk.has(`${REPO}/README copy.md`)).toBe(true);
@@ -1516,13 +1538,40 @@ describe("the explorer's files", () => {
       await key("r", "cmd-x");
       expect(last(line("README.md"), "faded")).toBe(true);
       await key("home", "cmd-v");
-      expect(changes()).toEqual([{ type: "rename_path", from: `${REPO}/README.md`, to: `${REPO}/docs/README.md` }]);
+      expect(changes()).toEqual([{ type: "file.move", from: `${REPO}/README.md`, to: `${REPO}/docs/README.md` }]);
       expect([board, view.explorer.cut]).toEqual([[`${REPO}/docs/README.md`], []]);
       await key("z", "cmd-x");
       rig.board = ["/Users/me/Desktop/pic.png"]; // in the Finder
       sent.length = 0;
       await key("home", "cmd-v");
-      expect(changes()).toEqual([{ type: "fs_copy", from: "/Users/me/Desktop/pic.png", to: `${REPO}/docs/pic.png` }]);
+      expect(changes()).toEqual([{ type: "file.copy", from: "/Users/me/Desktop/pic.png", to: `${REPO}/docs/pic.png` }]);
+    });
+
+    test("another checkout dismisses a clash, even if Replace was just pressed", async () => {
+      for (const pressed of [true, false]) {
+        await open(["docs/", "docs/a.rs", "a.rs"]);
+        await drop([`${REPO}/a.rs`], "docs");
+        expect(view.explorer.asking.is_open()).toBe(true);
+        if (pressed) press("clash-replace");
+        setUi({ ide_root: "/work/site" });
+        await settle();
+        expect([pressed, view.explorer.asking.is_open(), changes()]).toEqual([pressed, false, []]);
+      }
+    });
+
+    test("another checkout dismisses Save and move and a late yes saves nothing", async () => {
+      await open();
+      answers["file.move"] = () => refuse("unsaved_changes", "Not moved");
+      answers.save_and_rename = () => refuse("not_now", "Too late");
+      await drop([`${REPO}/README.md`], "docs");
+      const { saving } = view.explorer;
+      expect(saving.is_open()).toBe(true);
+      const yes = last(named("ConfirmModal", saving)[0], "on_confirm");
+      setUi({ ide_root: "/work/site" });
+      await settle();
+      yes(cx);
+      await settle();
+      expect([saving.is_open(), of("save_and_rename")]).toEqual([false, []]);
     });
 
     test("names that are taken are asked about once, for all of them", async () => {
@@ -1559,13 +1608,13 @@ describe("the explorer's files", () => {
       await click("README.md");
       await key("cmd-backspace");
       // the folder was a link, and leads elsewhere since
-      const { restore_path: restore } = answers;
-      answers.restore_path = (one) => ({ ...restore(one), data: { path: "/real/README.md" } });
+      const { "file.restore": restore } = answers;
+      answers["file.restore"] = (one) => ({ ...restore(one), path: "/real/README.md" });
       rig.stamps = (path) => disk.stamp(path.replace("/real", REPO));
       await key("cmd-z");
       sent.length = 0;
       await key("shift-cmd-z");
-      expect(sent.filter((one: any) => one.type === "delete_path")).toEqual([{ type: "delete_path", path: "/real/README.md", undoable: true }]);
+      expect(sent.filter((one: any) => one.type === "file.trash")).toEqual([{ type: "file.trash", paths: ["/real/README.md"] }]);
     });
 
     test("a file is not replaced by one that does not come after all", async () => {
@@ -1576,16 +1625,16 @@ describe("the explorer's files", () => {
           poll();
           await settle();
           const before = disk.shot();
-          const { rename_path: rename, fs_copy: copies, delete_path: trash } = answers;
+          const { "file.move": rename, "file.copy": copies, "file.trash": trash } = answers;
           // (the core tells where the folder is that a link leads to)
-          answers.delete_path = (one) => {
-            const { data } = trash(one);
-            return { ok: true, data: { ...data, restore: data.restore.map(({ path, id }: any) => ({ path: path.replace(REPO, "/real"), id })) } };
+          answers["file.trash"] = (one) => {
+            const data = trash(one);
+            return { ...data, trashed: data.trashed.map(({ path, trash }: { path: string; trash: string }) => ({ path: path.replace(REPO, "/real"), trash })) };
           };
           // (the user leaves the question whether it is saved first; a copy has none)
           const comes = (one: any) => come.includes(one.from.split("/").pop());
-          answers.rename_path = (one) => (comes(one) ? rename(one) : { ok: false, error: "Not renamed", unsaved: [one.from] });
-          answers.fs_copy = (one) => (comes(one) ? copies(one) : { ok: false, error: "the disk is full" });
+          answers["file.move"] = (one) => (comes(one) ? rename(one) : refuse("unsaved_changes", "Not renamed"));
+          answers["file.copy"] = (one) => (comes(one) ? copies(one) : refuse("not_now", "the disk is full"));
           await drop([`${REPO}/a.rs`, `${REPO}/b.rs`], "docs", copy);
           press("clash-replace");
           await settle();
@@ -1595,7 +1644,7 @@ describe("the explorer's files", () => {
           if (come.length > 0 && !copy) delete after[`${REPO}/a.rs`];
           expect([copy, come, disk.shot()]).toEqual([copy, come, after]);
           for (let i = 0; i < 3; i++) await key("cmd-z");
-          Object.assign(answers, { rename_path: rename, fs_copy: copies });
+          Object.assign(answers, { "file.move": rename, "file.copy": copies });
           for (let i = 0; i < 3; i++) await key("cmd-z");
           expect([copy, come, disk.shot()]).toEqual([copy, come, before]);
         }
@@ -1606,21 +1655,21 @@ describe("the explorer's files", () => {
       await open(["docs/", "docs/cafe\u0301.txt"]);
       const both = async (paths: string[], answer: string) => (await drop(paths, "docs"), press(answer), settle());
       await both(["/Users/me/caf\u00e9.txt"], "clash-replace");
-      expect(changes()).toEqual([{ type: "delete_path", path: `${REPO}/docs/cafe\u0301.txt`, undoable: true }, { type: "fs_copy", from: "/Users/me/caf\u00e9.txt", to: `${REPO}/docs/caf\u00e9.txt` }]);
+      expect(changes()).toEqual([{ type: "file.trash", paths: [`${REPO}/docs/cafe\u0301.txt`] }, { type: "file.copy", from: "/Users/me/caf\u00e9.txt", to: `${REPO}/docs/caf\u00e9.txt` }]);
       sent.length = 0;
       await both(["/a/x.txt", "/b/x.txt"], "clash-replace");
-      expect(changes()).toEqual([{ type: "fs_copy", from: "/a/x.txt", to: `${REPO}/docs/x.txt` }, { type: "fs_copy", from: "/b/x.txt", to: `${REPO}/docs/x.txt`, unique: true }]);
+      expect(changes()).toEqual([{ type: "file.copy", from: "/a/x.txt", to: `${REPO}/docs/x.txt` }, { type: "file.copy", from: "/b/x.txt", to: `${REPO}/docs/x.txt`, unique: true }]);
       expect([disk.has(`${REPO}/docs/x copy.txt`), toasts]).toEqual([true, []]);
     });
 
     test("rows move to where they are dropped, the Finder's files are copied there", async () => {
       await open();
       await drop([`${REPO}/README.md`, `${REPO}/zoo.txt`], "src");
-      expect(changes()).toEqual(["README.md", "zoo.txt"].map((name) => ({ type: "rename_path", from: `${REPO}/${name}`, to: `${REPO}/src/${name}` })));
+      expect(changes()).toEqual(["README.md", "zoo.txt"].map((name) => ({ type: "file.move", from: `${REPO}/${name}`, to: `${REPO}/src/${name}` })));
       sent.length = 0;
       await drop(["/Users/me/pic.png"], "src/a.rs"); // on a file: in its folder
       await drop(["/Users/me/pic.png"]);
-      expect(changes()).toEqual(["src/", ""].map((folder) => ({ type: "fs_copy", from: "/Users/me/pic.png", to: `${REPO}/${folder}pic.png` })));
+      expect(changes()).toEqual(["src/", ""].map((folder) => ({ type: "file.copy", from: "/Users/me/pic.png", to: `${REPO}/${folder}pic.png` })));
       // nowhere else, into itself, and a tab
       sent.length = 0;
       await drop([`${REPO}/src`]);
@@ -1641,11 +1690,12 @@ describe("the explorer's files", () => {
       let seed = 7;
       const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
       const kinds = new Set<string>();
+      await start(Ide, { ide_open: false });
       for (let round = 0; round < 60; round++) {
         disk = new Disk(["src/", "src/a", "src/deep/b", "docs/", "c", "d"].map((path) => `${REPO}/${path}`));
         rig.answers = disk.answers();
         rig.stamps = disk.stamp;
-        const ops = new Ops(async (request: any) => (assertCommand(request), answers[request.type](request)), () => {});
+        const ops = new Ops(view.explorer.ide.send, () => {});
         const shots = [disk.shot()];
         for (let i = 0; i < 8; i++) {
           const paths = [...disk.files.keys()];
@@ -1655,19 +1705,19 @@ describe("the explorer's files", () => {
           const before = ops.of(REPO).undo.length;
           const kind = ["create", "folder", "move", "copy", "trash"][pick(5)];
           if (!one && ["move", "copy", "trash"].includes(kind)) continue;
-          if (kind === "create" || kind === "folder") await ops.create(REPO, `${into}/n${i}`, kind === "folder");
-          if (kind === "move") await ops.move(REPO, [{ from: one, to: `${into}/m${i}` }]);
-          if (kind === "copy") await ops.copy(REPO, [{ from: one, to: `${into}/k${i}` }, { from: one, to: one, unique: true }]);
-          if (kind === "trash") await ops.trash(REPO, [one]);
+          if (kind === "create" || kind === "folder") await done(ops.create(REPO, `${into}/n${i}`, kind === "folder"));
+          if (kind === "move") await done(ops.move(REPO, [{ from: one, to: `${into}/m${i}` }]));
+          if (kind === "copy") await done(ops.copy(REPO, [{ from: one, to: `${into}/k${i}` }, { from: one, to: one, unique: true }]));
+          if (kind === "trash") await done(ops.trash(REPO, [one]));
           if (ops.of(REPO).undo.length > before) shots.push(disk.shot()), kinds.add(kind);
         }
         for (const turn of [0, 1]) {
-          for (let i = shots.length - 2; i >= 0; i--) expect([round, turn, i, (await ops.back(REPO, "undo"), disk.shot())]).toEqual([round, turn, i, shots[i]]);
-          for (let i = 1; i < shots.length; i++) expect([round, turn, i, (await ops.back(REPO, "redo"), disk.shot())]).toEqual([round, turn, i, shots[i]]);
+          for (let i = shots.length - 2; i >= 0; i--) expect([round, turn, i, (await done(ops.back(REPO, "undo")), disk.shot())]).toEqual([round, turn, i, shots[i]]);
+          for (let i = 1; i < shots.length; i++) expect([round, turn, i, (await done(ops.back(REPO, "redo")), disk.shot())]).toEqual([round, turn, i, shots[i]]);
         }
       }
       expect([kinds.size, toasts]).toEqual([5, []]);
-    });
+    }, 60_000); // 60 full histories and two undo/redo cycles each, now over the wire.
 
     test("what somebody wrote to since stays, and so does what took a file's place", async () => {
       await open();
@@ -1703,42 +1753,42 @@ describe("the explorer's files", () => {
     test("each of several is known as it was made, whatever happens to it while the rest are", async () => {
       await open();
       const { ops } = view.explorer;
-      const own = answers.fs_copy;
-      answers.fs_copy = async (request: any) => {
+      const own = answers["file.copy"];
+      answers["file.copy"] = (request) => {
         if (request.to.endsWith("big")) disk.files.get(`${REPO}/small`)!.text = "words"; // saved in an editor
         return own(request);
       };
-      await ops.copy(REPO, [{ from: "/a/small", to: `${REPO}/small` }, { from: "/a/big", to: `${REPO}/big` }]);
-      await ops.back(REPO, "undo");
+      await done(ops.copy(REPO, [{ from: "/a/small", to: `${REPO}/small` }, { from: "/a/big", to: `${REPO}/big` }]));
+      await done(ops.back(REPO, "undo"));
       expect([disk.has(`${REPO}/small`), toasts]).toEqual([true, [["Not undone: small changed since", "warning"]]]);
     });
 
     test("twenty of them are kept, for each checkout, and a new one ends what could be done again", async () => {
       await open([]);
       const { ops } = view.explorer;
-      for (let i = 0; i < 25; i++) await ops.create(REPO, `${REPO}/n${i}`, false);
+      for (let i = 0; i < 25; i++) await done(ops.create(REPO, `${REPO}/n${i}`, false));
       expect([ops.of(REPO).undo.length, ops.of("/work/site").undo.length]).toEqual([20, 0]);
-      await ops.back(REPO, "undo");
+      await done(ops.back(REPO, "undo"));
       expect(ops.next(REPO, "redo")).toBe("Put n24 back");
-      await ops.create(REPO, `${REPO}/other`, false);
+      await done(ops.create(REPO, `${REPO}/other`, false));
       expect(ops.next(REPO, "redo")).toBe("");
     });
 
     test("one thing at a time", async () => {
       await open();
-      const answer = hold("fs_copy");
+      const answer = hold("file.copy");
       await right("README.md");
       await run("duplicate");
       expect(last(line("README.md"), "busy")).toBe(true);
       await key("cmd-backspace");
       expect([changes().length, toasts]).toEqual([1, [["Another file operation is still running", "warning"]]]);
-      await answer({ ok: true, data: { path: `${REPO}/README copy.md`, skipped: [{ path: ".env", why: "a credential: not copied" }] } });
+      await answer({ path: `${REPO}/README copy.md`, copied: 1, failed: [], skipped: [{ path: ".env", why: "a credential: not copied" }] });
       expect([last(line("README.md"), "busy"), toasts.at(-1)]).toEqual([false, ["Left out of the copy: .env", "warning"]]);
     });
   });
 
   describe("the file in front", () => {
-    const FRONT = { desk: { ...DESK, left_tab: "files" }, panes: { sessions: [{ session: 7, ide: { active: 41, focused: 1, panes: [{ id: 1, active: 41 }] } }] } };
+    const FRONT = { desk: { ...DESK, left_tab: "files", tab: "tab_41" }, panes: panes([[41]]) };
 
     test("is marked when it is asked for, in the folders it is in", async () => {
       await open(undefined, FRONT);
@@ -1754,12 +1804,12 @@ describe("the explorer's files", () => {
       sent.length = 0;
       setUi({ ide_tab: "changes" });
       await settle();
-      expect(of("editor_state")).toEqual([]);
+      expect(of("doc.state")).toEqual([]);
     });
 
     test("is followed only when the user has it so", async () => {
       await open(undefined, FRONT);
-      expect(of("editor_state")).toEqual([]);
+      expect(of("doc.state")).toEqual([]);
       press("files-more");
       await run("follow");
       expect(cursor()).toBe("src/deep/b.rs");
@@ -1770,8 +1820,8 @@ describe("the explorer's files", () => {
 });
 
 describe("the changes", () => {
-  const open = async (files: any = FILES) => {
-    start(Ide, { ide_open: true, ide_tab: "changes" }, { ...VIEWS, files });
+  const open = async (files = FILES, tabs = VIEWS.tabs) => {
+    await start(Ide, { ide_open: true, ide_tab: "changes" }, { ...VIEWS, file_tree: files, tabs });
     await settle();
   };
   const groups = () => named("Section").map((one) => [one.args[0], last(one, "count")]);
@@ -1789,27 +1839,29 @@ describe("the changes", () => {
   const marked = () => named("Row").filter((one) => last(one, "id")?.startsWith("change:") && last(one, "selected")).map((one) => last(one, "id").slice(7));
   const key = (keystroke: string) => draw().map((one) => last(one, "on_key_down")).find(Boolean)({ keystroke }, cx);
   /** The core's view once it has the change chosen. */
-  const chosen = (path: string, more: any = {}) => ({ ...FILES, changes: { ...FILES.changes, files: CHANGED.map((file) => (file.path === path ? { ...file, selected: true, showing_staged: false, ...more } : file)) } });
+  const chosen = (path: string, staged = false) => ({ ...FILES, selected: { file: CHANGED.find((row) => row.file.path === path)!.file, scope: "uncommitted", staged } });
 
   test("a press shows it in the big area, whichever half of it, and never in the drawer", async () => {
     await open();
     const [staged, unstaged] = named("Row").filter((one) => last(one, "label") === "src/a.rs");
     last(staged, "on_click")({}, cx);
-    expect(marked()).toEqual(["staged:M:src/a.rs"]); // at once
+    expect(marked()).toEqual(["staged:modified:src/a.rs"]); // at once
     await settle();
     last(unstaged, "on_click")({}, cx);
     await settle();
-    const select = { type: "changes_select", tab_id: 30, path: "src/a.rs", scope: "uncommitted", status: "M" };
-    expect(sent).toEqual([{ ...select, staged: true }, { ...select, staged: false }]);
-    expect(marked()).toEqual(["unstaged:M:src/a.rs"]); // taken, and the view that says so is yet to come
+    const select = (staged: boolean) => ({ type: "changes.select", tab: "tab_30", change: { file: CHANGED[0].file, scope: "uncommitted", staged } });
+    expect(sent).toEqual([select(true), select(false)]);
+    expect(marked()).toEqual(["unstaged:modified:src/a.rs"]); // taken, and the view that says so is yet to come
     // then it is marked as the core has it
-    show({ files: chosen("src/a.rs", { showing_staged: true, diff: "@@ -1 +1 @@\n-old\n+new" }) });
-    expect(marked()).toEqual(["staged:M:src/a.rs"]);
+    show({ file_tree: { ...chosen("src/a.rs", true), diff: { text: "@@ -1 +1 @@\n-old\n+new", loading: false } } });
+    await settle();
+    expect(marked()).toEqual(["staged:modified:src/a.rs"]);
     expect(named("Text", "+new")).toEqual([]);
-    show({ files: { ...FILES, changes: { ...FILES.changes } } });
+    show({ file_tree: FILES });
+    await settle();
     expect(marked()).toEqual([]);
     // one that is refused is not marked
-    answers.changes_select = () => ({ ok: false, error: "that file no longer has changes" });
+    answers["changes.select"] = () => (refuse("not_now", "that file no longer has changes"));
     last(row("new.md"), "on_click")({}, cx);
     expect(marked()).toEqual(["untracked:untracked:new.md"]);
     await settle();
@@ -1825,7 +1877,7 @@ describe("the changes", () => {
         await settle();
       }
       expect(view.keys.is_focused()).toBe(true);
-      return sent.map((one) => [one.path, one.staged]);
+      return sent.map((one) => [one.change.file.path, one.change.staged]);
     };
     view.keys.focus();
     expect(await went("up")).toEqual([["src/a.rs", true]]);
@@ -1835,7 +1887,8 @@ describe("the changes", () => {
     expect(await went("enter")).toEqual([["src/gone.rs", false]]); // its tab was closed, say
     expect(await went("left", "cmd-down")).toEqual([]);
     // it is committed: the next one took its place
-    show({ files: { ...FILES, changes: { ...FILES.changes, files: CHANGED.filter((file) => file.path !== "src/gone.rs") } } });
+    show({ file_tree: { ...FILES, changes: CHANGED.filter((file) => file.file.path !== "src/gone.rs") } });
+    await settle();
     expect(await went("down")).toEqual([["new.md", false]]);
     // on a button of a row, Enter is the button's
     rig.keyboard = null;
@@ -1851,16 +1904,17 @@ describe("the changes", () => {
     press("commits-fold");
     last(row("old.rs"), "on_click")({}, cx);
     await settle();
-    expect(sent).toEqual([{ type: "changes_select", tab_id: 30, path: "old.rs", scope: "committed", status: "A", staged: false }]);
-    expect(["stage", "revert", "unstage"].map((id) => button(`${id}:committed:A:old.rs`))).toEqual([undefined, undefined, undefined]);
+    expect(sent).toEqual([{ type: "changes.select", tab: "tab_30", change: { file: CHANGED[3].file, scope: "committed", staged: false } }]);
+    expect(["stage", "revert", "unstage"].map((id) => button(`${id}:committed:added:old.rs`))).toEqual([undefined, undefined, undefined]);
     // a file that was committed and changed again is two
-    const both = [{ ...CHANGED[1], path: "old.rs", status: "M" }, { ...CHANGED[3], selected: true }];
-    show({ files: { ...FILES, changes: { ...FILES.changes, files: both } } });
-    expect(marked()).toEqual(["committed:A:old.rs"]);
+    const both = [change("old.rs"), CHANGED[3]];
+    show({ file_tree: { ...FILES, changes: both, selected: { file: CHANGED[3].file, scope: "committed", staged: false } } });
+    await settle();
+    expect(marked()).toEqual(["committed:added:old.rs"]);
     key("space");
     key("k");
     await settle();
-    expect(sent.slice(1).map((one) => [one.type, one.scope])).toEqual([["changes_select", "uncommitted"]]);
+    expect(sent.slice(1).map((one) => [one.type, one.change.scope])).toEqual([["changes.select", "uncommitted"]]);
   });
 
   test("J, K and the buttons go through the files; Space stages one and goes on to the next", async () => {
@@ -1870,99 +1924,101 @@ describe("the changes", () => {
       go();
       await settle();
     }
-    expect(sent.map((one) => [one.path, one.staged])).toEqual([["src/a.rs", true], ["src/a.rs", false], ["src/a.rs", true], ["src/a.rs", false]]);
+    expect(sent.map((one) => [one.change.file.path, one.change.staged])).toEqual([["src/a.rs", true], ["src/a.rs", false], ["src/a.rs", true], ["src/a.rs", false]]);
     sent.length = 0;
     key("space");
     await settle();
-    expect(sent.map((one) => [one.type, one.path])).toEqual([["changes_stage", "src/a.rs"], ["changes_select", "src/gone.rs"]]);
+    expect(sent.map((one) => [one.type, (one.file ?? one.change.file).path])).toEqual([["changes.stage", "src/a.rs"], ["changes.select", "src/gone.rs"]]);
     // one that is refused stays the one that is chosen
-    answers.changes_stage = () => ({ ok: false, error: "no" });
+    answers["changes.stage"] = () => (refuse("not_now", "no"));
     sent.length = 0;
     key("space");
     await settle();
-    expect(sent.map((one) => one.type)).toEqual(["changes_stage"]);
+    expect(sent.map((one) => one.type)).toEqual(["changes.stage"]);
   });
 
   test("a whole group is staged a file at a time, without conflicts and secrets, and can be stopped", async () => {
-    const more = ["b.rs", "c.rs", "d.rs"].map((path) => ({ ...CHANGED[1], path, status: "M" }));
-    const odd = [{ ...CHANGED[1], path: "both.rs", status: "U" }, { ...CHANGED[1], path: ".env", status: "M", credential: true }];
-    await open({ ...FILES, changes: { ...FILES.changes, files: [CHANGED[0], ...more, ...odd] } });
+    const more = ["b.rs", "c.rs", "d.rs"].map((path) => change(path));
+    const odd = [change("both.rs", "conflicted"), change(".env", "modified", { credential: true })];
+    await open({ ...FILES, changes: [CHANGED[0], ...more, ...odd] });
     const held: any[] = [];
-    answers.changes_stage = () => new Promise((done) => held.push(done));
+    answers["changes.stage"] = () => new Promise((done) => held.push(done));
     press("all:unstaged");
     await settle();
-    expect(of("changes_stage").map((one) => one.path)).toEqual(["src/a.rs"]); // the core does one at a time
-    expect(last(button("stage:unstaged:M:b.rs"), "disabled")).toBe(true);
-    held[0]({ ok: true });
+    expect(of("changes.stage").map((one) => one.file.path)).toEqual(["src/a.rs"]); // the core does one at a time
+    expect(last(button("stage:unstaged:modified:b.rs"), "disabled")).toBe(true);
+    held[0]({});
     await settle();
     press("all:unstaged"); // enough
-    held[1]({ ok: false, error: "the index is locked" });
+    held[1](refuse("not_now", "the index is locked"));
     await settle();
-    expect(of("changes_stage").map((one) => [one.path, one.status])).toEqual([["src/a.rs", "M"], ["b.rs", "M"]]);
+    expect(of("changes.stage").map((one) => [one.file.path, one.file.state])).toEqual([["src/a.rs", "modified"], ["b.rs", "modified"]]);
     expect(toasts.map(([text]) => text)).toEqual(["b.rs: the index is locked", "Left out, stage by itself: both.rs, .env"]);
     press("all:staged");
     await settle();
-    expect(of("changes_unstage")).toEqual([{ type: "changes_unstage", tab_id: 30, path: "src/a.rs", status: "M" }]);
+    expect(of("changes.unstage")).toEqual([{ type: "changes.unstage", tab: "tab_30", file: { path: "src/a.rs", state: "modified" } }]);
   });
 
   test("of several chosen before the tab is there, only the last is shown", async () => {
     let opened: any;
-    answers.changes_list = () => ({ ok: true, data: { files: CHANGED } });
-    answers.changes_open = () => new Promise((done) => (opened = () => done({ ok: true, created_id: 31 })));
-    await open({ ...FILES, changes: { repos: [], selected: 0, files: [] } });
+    answers["changes.list"] = () => ({ root: REPO, loading: false, truncated: false, files: CHANGED });
+    answers["changes.open"] = () => new Promise((done) => (opened = () => done({ tab: "tab_31", session: "ses_7" })));
+    await open({ ...FILES, changes: [] }, {});
     last(row("src/gone.rs"), "on_click")({}, cx);
+    await settle();
     const first = opened;
     last(row("new.md"), "on_click")({}, cx);
     opened();
     await settle();
-    first();
+    expect(first).toBe(opened);
     await settle();
-    expect(of("changes_select").map((one) => one.path)).toEqual(["new.md"]);
+    expect(of("changes.select").map((one) => one.change.file.path)).toEqual(["new.md"]);
   });
 
   test("once staged, the mark follows the file to its other half", async () => {
     await open(chosen("new.md"));
     expect(marked()).toEqual(["untracked:untracked:new.md"]);
-    const files = [{ ...CHANGED[2], status: "A", staged: true, unstaged: false, untracked: false, selected: true, showing_staged: true }];
-    show({ files: { ...FILES, changes: { ...FILES.changes, files } } });
-    expect(marked()).toEqual(["staged:A:new.md"]);
+    const files = [change("new.md", "added", { staged: "all" })];
+    show({ file_tree: { ...FILES, changes: files, selected: { file: files[0].file, scope: "uncommitted", staged: true } } });
+    await settle();
+    expect(marked()).toEqual(["staged:added:new.md"]);
   });
 
   describe("with none of this Mac's sessions on screen", () => {
-    const NO_TAB = { ...FILES, changes: { repos: [], selected: 0, files: [] } };
-    const DECK = { left_tab: "files", session_project: 1, current_session: 0 };
-    const FOLDER = { id: 12, project: 1, agent: "files", cwd: REPO, shown_at: 1 };
-    const AGENT = { id: 7, project: 1, agent: "pi", cwd: REPO, shown_at: 9 };
+    const NO_TAB = { ...FILES, changes: [] };
+    const DECK = { left_tab: "files", project: "prj_1", atlas_open: false };
+    const FOLDER = { ...SESSIONS[0], session: "ses_12", main: undefined, folder: REPO, used: 1 };
+    const AGENT = { ...SESSIONS[0], folder: REPO };
     const without = async (files: any[], open: any[] = [], more: any = {}) => {
       sent.length = toasts.length = 0;
-      answers.changes_list = () => ({ ok: true, data: { files, ...more.listed } });
-      answers.changes_open ??= () => ({ ok: true, created_id: 31 });
-      start(Ide, { ide_open: true, ide_tab: "changes", ...more.ui }, { ...VIEWS, desk: DECK, sessions: { open }, files: NO_TAB, ...more.views });
+      answers["changes.list"] = () => ({ root: REPO, loading: false, truncated: false, files, ...more.listed });
+      answers["changes.open"] ??= () => ({ tab: "tab_31", session: "ses_7" });
+      await start(Ide, { ide_open: true, ide_tab: "changes", ...more.ui }, { ...VIEWS, desk: DECK, sessions: sessions(open), tabs: {}, file_tree: NO_TAB, ...more.views });
       await settle();
     };
     const click = (path: string) => last(row(path), "on_click")({}, cx);
-    const did = () => sent.filter((one) => one.type !== "changes_list");
-    const select = (path: string) => expect.objectContaining({ type: "changes_select", tab_id: 31, path });
-    const told = () => (store.getState() as any).ui.ide_note?.title;
+    const did = () => sent.filter((one) => one.type !== "changes.list");
+    const select = (path: string) => ({ type: "changes.select", tab: "tab_31", change: { file: CHANGED.find((one) => one.file.path === path)!.file, scope: "uncommitted", staged: false } });
+    const told = () => (store.getState().ui.ide_note as { title: string } | undefined)?.title;
 
     test("one of the folder's own is asked for by its id, the core's Files session first", async () => {
-      const away = { ...AGENT, id: 9, machine: 2, shown_at: 99 };
+      const away = { ...AGENT, session: "ses_9@00000000000000a2", used: 99 };
       const cases: [any[], number, any?][] = [
         [[AGENT, FOLDER, away], 12],
-        [[{ ...AGENT, id: 6, shown_at: 3 }, AGENT, away, { ...AGENT, id: 5, cwd: "/work/site", shown_at: 50 }], 7],
-        [[{ ...away }, AGENT], 7, { views: { desk: { ...DECK, current_session: 9 } }, ui: { ide_root: REPO } }],
+        [[{ ...AGENT, session: "ses_6", used: 3 }, AGENT, away, { ...AGENT, session: "ses_5", folder: "/work/site", used: 50 }], 7],
+        [[{ ...away }, AGENT], 7, { views: { desk: { ...DECK, session: away.session } }, ui: { ide_root: REPO } }],
       ];
       for (const [open, session, more] of cases) {
         await without(CHANGED, open, more);
         click("src/gone.rs");
         await settle();
-        expect(did()).toEqual([{ type: "changes_open", session, path: REPO }, select("src/gone.rs")]);
+        expect(did()).toEqual([{ type: "changes.open", session: `ses_${session}`, path: REPO }, select("src/gone.rs")]);
       }
     });
 
     test("a changed file is opened when there is none, once, and stays: no tab is closed or replaced", async () => {
       let opened: any;
-      answers.open_file = () => new Promise((done) => (opened = () => ((rig.keyboard = null), show({ desk: { ...DECK, current_session: 12 } }), done({ ok: true, created_id: 55 }))));
+      answers["file.open"] = () => new Promise((done) => (opened = () => ((rig.keyboard = null), show({ desk: { ...DECK, session: "ses_12" } }), done({ tab: "tab_55", session: "ses_7" }))));
       for (const [path, file] of [["new.md", "new.md"], ["src/gone.rs", "src/a.rs"]]) {
         await without(CHANGED);
         click(path);
@@ -1970,35 +2026,35 @@ describe("the changes", () => {
         click("src/gone.rs"); // before the first is answered
         opened();
         await settle();
-        expect(did()).toEqual([{ type: "open_file", path: `${REPO}/${file}` }, { type: "changes_open", path: REPO }, select("src/gone.rs")]);
+        expect(did()).toEqual([{ type: "file.open", path: `${REPO}/${file}` }, { type: "changes.open", path: REPO }, select("src/gone.rs")]);
         expect(view.keys.is_focused()).toBe(true); // the file had taken the keyboard
       }
     });
 
     test("the drawer stays in the folder that was asked for, though its session comes on screen", async () => {
-      answers.open_file = () => (show({ desk: { ...DECK, current_session: 12 } }), { ok: true, created_id: 55 });
+      answers["file.open"] = () => (show({ desk: { ...DECK, session: "ses_12" } }), { tab: "tab_55", session: "ses_7" });
       await without(CHANGED, [], { ui: { ide_root: "/work/site" } });
       click("new.md");
       await settle();
-      expect([did().map((one) => one.type), (store.getState() as any).ui.ide_root]).toEqual([["open_file", "changes_open", "changes_select"], "/work/site"]);
+      expect([did().map((one) => one.type), store.getState().ui.ide_root]).toEqual([["file.open", "changes.open", "changes.select"], "/work/site"]);
     });
 
     test("in a folder of a repository, it is a file of that folder", async () => {
-      const files = ["api/x.go", "apps/web/a.ts", "apps/web/b.ts"].map((path) => ({ ...CHANGED[1], status: "M", path }));
-      const at = (root: string, listed: any) => without(files, [], { listed, views: { files: { ...NO_TAB, root, worktrees: [] } } });
+      const files = ["api/x.go", "apps/web/a.ts", "apps/web/b.ts"].map((path) => change(path));
+      const at = (root: string, listed: any) => without(files, [], { listed, views: { file_tree: { ...NO_TAB, root, checkouts: [] } } });
       await at("/work/mono/apps/web", { root: "/work/mono" });
       click("api/x.go");
       await settle();
-      expect(of("open_file")).toEqual([{ type: "open_file", path: "/work/mono/apps/web/a.ts" }]);
+      expect(of("file.open")).toEqual([{ type: "file.open", path: "/work/mono/apps/web/a.ts" }]);
       // the core has the folder by its real name
       await at("/tmp/mono", { root: "/private/tmp/mono" });
       click("api/x.go");
       await settle();
-      expect(of("open_file")).toEqual([{ type: "open_file", path: "/private/tmp/mono/api/x.go" }]);
+      expect(of("file.open")).toEqual([{ type: "file.open", path: "/private/tmp/mono/api/x.go" }]);
     });
 
     test("nothing is opened when no file of it can be: the big area says so, until that is no longer so", async () => {
-      const closed = [CHANGED[1], { ...CHANGED[2], path: ".env", credential: true }, { ...CHANGED[2], path: "a.bin", binary: true }, { ...CHANGED[2], path: "sub/" }];
+      const closed = [CHANGED[1], change(".env", "untracked", { credential: true }), change("a.bin", "untracked", { binary: true }), change("sub/", "untracked")];
       const press_it = async () => {
         await without(closed);
         click("src/gone.rs");
@@ -2006,20 +2062,20 @@ describe("the changes", () => {
         expect([did(), told(), marked()]).toEqual([[], "deckhand has no session yet", []]);
       };
       await press_it();
-      for (const gone of [() => setUi({ ide_tab: "tree" }), () => setUi({ ide_open: false }), () => setUi({ ide_root: "/work/site" }), () => show({ desk: { ...DECK, current_session: 7 } })]) {
+      for (const gone of [() => setUi({ ide_tab: "tree" }), () => setUi({ ide_open: false }), () => setUi({ ide_root: "/work/site" }), () => show({ desk: { ...DECK, session: "ses_7" } })]) {
         await press_it();
         gone();
         await settle();
         expect(told()).toBeUndefined();
       }
       // so it does when the core refuses the file, which says why
-      answers.open_file = () => ({ ok: false, error: "Open a session to open files outside a project" });
+      answers["file.open"] = () => (refuse("not_now", "Open a session to open files outside a project"));
       await without(CHANGED);
-      press("stage:unstaged:M:src/a.rs");
+      press("stage:unstaged:modified:src/a.rs");
       await settle();
-      expect([did().map((one) => one.type), told(), toasts]).toEqual([["open_file"], "deckhand has no session yet", [["Open a session to open files outside a project", "danger"]]]);
+      expect([did().map((one) => one.type), told(), toasts]).toEqual([["file.open"], "deckhand has no session yet", [["Open a session to open files outside a project", "danger"]]]);
       // and the next try starts without it
-      answers.open_file = () => ({ ok: true, created_id: 55 });
+      answers["file.open"] = () => ({ tab: "tab_55", session: "ses_7" });
       click("new.md");
       await settle();
       expect(told()).toBeUndefined();
@@ -2027,19 +2083,20 @@ describe("the changes", () => {
 
     test("a checkout that was left while its session was made gets no Changes tab", async () => {
       let opened: any;
-      answers.open_file = () => new Promise((done) => (opened = () => done({ ok: true, created_id: 55 })));
+      answers["file.open"] = () => new Promise((done) => (opened = () => done({ tab: "tab_55", session: "ses_7" })));
       await without(CHANGED);
       click("new.md");
+      await settle();
       setUi({ ide_root: "/work/site" });
       opened();
       await settle();
-      expect(did().map((one) => one.type)).toEqual(["open_file"]);
+      expect(did().map((one) => one.type)).toEqual(["file.open"]);
     });
   });
 
   test("what is chosen in one checkout is not in the next", async () => {
     const listed = [CHANGED[0], CHANGED[1], CHANGED[2]];
-    answers.changes_list = () => ({ ok: true, data: { files: listed } });
+    answers["changes.list"] = () => ({ root: REPO, loading: false, truncated: false, files: listed });
     // taken by the core, whose view does not move
     await open();
     last(row("new.md"), "on_click")({}, cx);
@@ -2048,14 +2105,14 @@ describe("the changes", () => {
     setUi({ ide_root: "/work/site" });
     await settle();
     expect(marked()).toEqual([]);
-    answers.changes_open = () => ({ ok: true, created_id: 31 });
+    answers["changes.open"] = () => ({ tab: "tab_31", session: "ses_7" });
     key("down"); // from the top, not from where it was in the other
     await settle();
-    expect(of("changes_select").at(-1)).toMatchObject({ tab_id: 31, path: "src/a.rs", staged: true });
+    expect(of("changes.select").at(-1)).toMatchObject({ tab: "tab_31", change: { file: { path: "src/a.rs" }, staged: true } });
     // on its way still
     let opened: any;
-    answers.changes_open = () => new Promise((done) => (opened = () => done({ ok: true, created_id: 31 })));
-    await open({ ...FILES, changes: { repos: [], selected: 0, files: [] } });
+    answers["changes.open"] = () => new Promise((done) => (opened = () => done({ tab: "tab_31", session: "ses_7" })));
+    await open({ ...FILES, changes: [] }, {});
     sent.length = 0;
     last(row("new.md"), "on_click")({}, cx);
     setUi({ ide_root: "/work/site" });
@@ -2063,75 +2120,115 @@ describe("the changes", () => {
     expect(marked()).toEqual([]);
     opened();
     await settle();
-    expect([of("changes_select"), marked()]).toEqual([[], []]);
+    expect([of("changes.select"), marked()]).toEqual([[], []]);
   });
 
   test("without a Changes tab in front they are asked for, and one is opened to act", async () => {
-    answers.changes_list = () => ({ ok: true, data: { loading: false, files: [{ path: "b.rs", status: "M", scope: "uncommitted", staged: "partly", added: 2, removed: 0 }] } });
-    answers.changes_open = () => ({ ok: true, created_id: 31 });
-    await open({ ...FILES, changes: { repos: [], selected: 0, files: [] } });
-    expect(sent[0]).toEqual({ type: "changes_list", path: REPO });
+    answers["changes.list"] = () => ({ root: REPO, loading: false, truncated: false, files: [change("b.rs", "modified", { staged: "partly", added: 2, removed: 0 })] });
+    answers["changes.open"] = () => ({ tab: "tab_31", session: "ses_7" });
+    await open({ ...FILES, changes: [] }, {});
+    expect(sent[0]).toEqual({ type: "changes.list", path: REPO });
     expect(groups()).toEqual([["Staged", 1], ["Unstaged", 1]]);
     last(row("b.rs"), "on_click")({}, cx);
     await settle();
-    expect(of("changes_open")).toEqual([{ type: "changes_open", path: REPO }]);
-    expect(of("changes_select").map((one) => one.tab_id)).toEqual([31]);
+    expect(of("changes.open")).toEqual([{ type: "changes.open", path: REPO }]);
+    expect(of("changes.select").map((one) => one.tab)).toEqual(["tab_31"]);
   });
 
   describe("of a project in a folder of its repository", () => {
     const TOP = "/work/mono";
     const AT = `${TOP}/apps/web`;
-    const CHANGE = { ...CHANGED[0], path: "apps/web/src/a.ts" };
-    const inside = (root: string, repos: any[], worktrees: string[] = [TOP]) => ({
-      ...FILES, root, visible: [], worktrees: worktrees.map((path) => ({ path, branch: "main", current: path === root })),
-      changes: { ...FILES.changes, repos, root: repos.at(-1).root, selected: repos.at(-1).tab_id, files: [CHANGE] },
-    });
+    const CHANGE = change("apps/web/src/a.ts", "modified", { staged: "partly" });
+    const inside = (root: string, checkouts: string[] = [TOP]) => open({ ...FILES, root, checkouts: checkouts.map((path) => tree(path)), changes: [CHANGE] }, { ...VIEWS.tabs, tab_30: changesTab(TOP) });
 
     test("are the repository's: its tab is used again", async () => {
-      await open(inside(AT, [{ tab_id: 30, root: TOP }]));
+      await inside(AT);
       expect(groups()).toEqual([["Staged", 1], ["Unstaged", 1]]);
-      last(row(CHANGE.path), "on_click")({}, cx);
+      last(row(CHANGE.file.path), "on_click")({}, cx);
       await settle();
-      press(`stage:unstaged:M:${CHANGE.path}`);
+      press(`stage:unstaged:modified:${CHANGE.file.path}`);
       await settle();
-      expect(sent.map((one) => [one.type, one.tab_id])).toEqual([["changes_select", 30], ["changes_stage", 30]]);
+      expect(sent.map((one) => [one.type, one.tab])).toEqual([["changes.select", "tab_30"], ["changes.stage", "tab_30"]]);
     });
 
     test("are never those of a repository it is not in, or of one around its own", async () => {
-      const cases: [string, any[], string[]][] = [
-        ["/work/mono-two", [{ tab_id: 30, root: TOP }], []],
-        [`${TOP}/.worktrees/fix`, [{ tab_id: 30, root: TOP }], [TOP, `${TOP}/.worktrees/fix`]],
+      const cases: [string, string[]][] = [
+        ["/work/mono-two", []],
+        [`${TOP}/.worktrees/fix`, [TOP, `${TOP}/.worktrees/fix`]],
       ];
-      for (const [root, repos, worktrees] of cases) {
+      for (const [root, worktrees] of cases) {
         sent.length = 0;
-        answers.changes_open = () => ({ ok: true, created_id: 31 });
-        answers.changes_list = () => ({ ok: true, data: { files: [{ path: "b.rs", status: "M", scope: "uncommitted", staged: "none" }] } });
-        await open(inside(root, repos, worktrees));
-        press("stage:unstaged:M:b.rs");
+        answers["changes.open"] = () => ({ tab: "tab_31", session: "ses_7" });
+        answers["changes.list"] = () => ({ root: REPO, loading: false, truncated: false, files: [change("b.rs")] });
+        await inside(root, worktrees);
+        press("stage:unstaged:modified:b.rs");
         await settle();
-        expect([of("changes_open"), of("changes_stage").map((one) => one.tab_id)]).toEqual([[{ type: "changes_open", path: root }], [31]]);
+        expect([of("changes.open"), of("changes.stage").map((one) => one.tab)]).toEqual([[{ type: "changes.open", path: root }], ["tab_31"]]);
       }
       // both open: the deepest
-      expect(repoRoot(`${TOP}/vendor/lib/src`, { changes: { repos: [{ root: `${TOP}/vendor/lib` }, { root: TOP }] } })).toBe(`${TOP}/vendor/lib`);
-      expect([repoRoot(TOP, { changes: { root: AT } }), repoRoot("", FILES), repoRoot(AT, undefined)]).toEqual(["", "", ""]);
+      expect(repoRoot(`${TOP}/vendor/lib/src`, undefined, [{ root: `${TOP}/vendor/lib` }, { root: TOP }])).toBe(`${TOP}/vendor/lib`);
+      expect([repoRoot(TOP, undefined, [{ root: AT }]), repoRoot("", FILES), repoRoot(AT, undefined)]).toEqual(["", "", ""]);
     });
   });
 
   test("stage, unstage and revert name the entry; the core asks before it reverts", async () => {
     await open();
-    answers.changes_discard = () => ({ ok: false, error: "needs_confirmation", needs_confirmation: { summary: "Discard?", by: "user", token: "" } });
-    for (const id of ["unstage:staged:M:src/a.rs", "stage:unstaged:D:src/gone.rs", "revert:untracked:untracked:new.md"]) {
+    core.asksFirst("changes.discard", "Discard?");
+    for (const id of ["unstage:staged:modified:src/a.rs", "stage:unstaged:deleted:src/gone.rs", "revert:untracked:untracked:new.md"]) {
       press(id);
       expect(last(button(id), "loading")).toBe(true); // and nothing else can start
-      press("stage:unstaged:M:src/a.rs");
+      press("stage:unstaged:modified:src/a.rs");
       await settle();
     }
     expect(sent).toEqual([
-      { type: "changes_unstage", tab_id: 30, path: "src/a.rs", status: "M" },
-      { type: "changes_stage", tab_id: 30, path: "src/gone.rs", status: "D" },
-      { type: "changes_discard", tab_id: 30, path: "new.md", status: "untracked" },
+      { type: "changes.unstage", tab: "tab_30", file: { path: "src/a.rs", state: "modified" } },
+      { type: "changes.stage", tab: "tab_30", file: { path: "src/gone.rs", state: "deleted" } },
+      { type: "changes.discard", tab: "tab_30", file: { path: "new.md", state: "untracked" }, trash: true },
     ]);
+    expect(core.asks()).toHaveLength(1);
+    core.userAnswers(core.asks()[0], false);
+    await settle();
     expect(toasts).toEqual([]);
+  });
+
+  test("revert allows Trash for new names, not for ordinary edits or deletions", async () => {
+    await open({ ...FILES, changes: [...CHANGED, change("add.rs", "added", { staged: "partly" }), change("to.rs", "renamed", { staged: "partly", from: "from.rs" })] });
+    for (const id of ["added:add.rs", "renamed:to.rs", "modified:src/a.rs", "deleted:src/gone.rs"]) {
+      press(`revert:unstaged:${id}`);
+      await settle();
+    }
+    expect(of("changes.discard").map(({ file, trash }) => [file.state, trash ?? false])).toEqual([["added", true], ["renamed", true], ["modified", false], ["deleted", false]]);
+  });
+
+  test("offline or denied actions keep the list and draft, even for a stale press", async () => {
+    await open();
+    view.message.set_value("Preserve this");
+    const submit = last(button("commit"), "on_click");
+    for (const state of ["offline", "connected"]) {
+      setUi({ core: { state } });
+      if (state === "connected") show({ actions: { can: [] } });
+      await settle();
+      expect(last(button("commit"), "disabled")).toBe(true);
+      expect(last(button("stage:unstaged:modified:src/a.rs"), "disabled")).toBe(true);
+      submit({}, cx);
+      key("cmd-enter");
+      await settle();
+      expect([sent, view.message.value(), groups()[0]]).toEqual([[], "Preserve this", ["Staged", 1]]);
+    }
+    show({ actions: { can: ["changes.commit"] } });
+    await settle();
+    press("commit");
+    await settle();
+    expect(sent).toEqual([{ type: "changes.commit", tab: "tab_30", message: "Preserve this" }]);
+  });
+
+  test("revoking stage during a batch stops the remaining files", async () => {
+    await open();
+    core.on("changes.stage", () => (show({ actions: { can: ["changes.list"] } }), {}));
+    press("all:unstaged");
+    await settle();
+    expect(sent).toEqual([{ type: "changes.stage", tab: "tab_30", file: CHANGED[0].file }]);
+    expect(last(button("all:unstaged"), "disabled")).toBe(true);
   });
 
   test("a commit needs a message and something staged, and keeps the message when it is refused", async () => {
@@ -2140,7 +2237,7 @@ describe("the changes", () => {
     expect(disabled()).toBe(true);
     view.message.set_value("Fix it ");
     expect(disabled()).toBe(false);
-    answers.changes_commit = () => ({ ok: false, error: "the hook said no" });
+    answers["changes.commit"] = () => (refuse("not_now", "the hook said no"));
     press("commit");
     await settle();
     expect([view.message.value(), toasts]).toEqual(["Fix it ", [["the hook said no", "danger"]]]);
@@ -2148,30 +2245,32 @@ describe("the changes", () => {
     // ⌘Return commits from the message and from the list
     key("cmd-enter");
     await settle();
-    expect(of("changes_commit").at(-1)).toEqual({ type: "changes_commit", tab_id: 30, message: "Fix it" });
+    expect(of("changes.commit").at(-1)).toEqual({ type: "changes.commit", tab: "tab_30", message: "Fix it" });
     expect(view.message.value()).toBe("");
     view.message.set_value("More");
-    show({ files: { ...FILES, changes: { ...FILES.changes, files: CHANGED.slice(1) } } });
+    show({ file_tree: { ...FILES, changes: CHANGED.slice(1) } });
+    await settle();
     expect(disabled()).toBe(true);
     key("cmd-enter");
     await settle();
-    expect(of("changes_commit")).toHaveLength(2);
+    expect(of("changes.commit")).toHaveLength(2);
   });
 
   test("none, still reading, and no repository", async () => {
-    await open({ ...FILES, changes: { ...FILES.changes, files: [] } });
+    await open({ ...FILES, changes: [] });
     expect(titles()).toEqual(["No changes"]);
-    show({ files: { ...FILES, changes: { ...FILES.changes, files: [], loading: true } } });
+    show({ file_tree: { ...FILES, changes: [], loading: true } });
+    await settle();
     expect(titles()).toEqual(["Reading the changes…"]);
-    answers.changes_list = () => ({ ok: false, error: "not in a git repository" });
-    await open({ ...FILES, changes: { repos: [], selected: 0, files: [] } });
+    answers["changes.list"] = () => (refuse("not_now", "not in a git repository"));
+    await open({ ...FILES, changes: [] }, {});
     expect(titles()).toEqual(["No changes to show"]);
     expect(toasts).toEqual([]);
   });
 });
 
 test("a file that is dropped on the commit message is taken for nothing, so the window does not open it", async () => {
-  start(Ide, { ide_open: true, ide_tab: "changes" });
+  await start(Ide, { ide_open: true, ide_tab: "changes" });
   await settle();
   const box = draw().find((one) => one.component === "div" && all({ drawn: one }).some((inside) => inside.component === "TextArea") && last(one, "on_drop"))!;
   last(box, "on_drop")({ paths: ["/tmp/a.txt"] }, cx);
@@ -2185,7 +2284,7 @@ describe("the search", () => {
   ];
   const search = () => view.search;
   const open = async (ui = {}) => {
-    start(Ide, { ide_open: true, ide_tab: "search", ...ui });
+    await start(Ide, { ide_open: true, ide_tab: "search", ...ui });
     await settle();
   };
   const find = async (text: string, found: any[] = FOUND, more = false) => {
@@ -2197,7 +2296,7 @@ describe("the search", () => {
     await settle();
   };
   const rows = () => search().list.rows.map((one: any) => one.id);
-  const opened = () => of("open_file").map(({ path, line, col, preview }) => [path.slice(REPO.length + 1), line, col, preview]);
+  const opened = () => of("file.open").map(({ path, line, column, preview }) => [path.slice(REPO.length + 1), line, column, preview]);
 
   test("looks once the typing stops, and shows by file what comes, as it comes", async () => {
     await open();
@@ -2296,9 +2395,9 @@ describe("the search", () => {
   });
 
   test("the file in front is another, and the keyboard stays where it is", async () => {
-    const tabs = { main_tab: 70, items: [41, 42].map((id) => ({ id, session: 7, kind: "editor", title: `${id}`, set: "ide", pane: 1 })) };
-    const front = (active: number) => ({ tabs, panes: { sessions: [{ session: 7, ide: { active, focused: 1, panes: [{ id: 1, active }] } }] } });
-    start(Ide, { ide_open: true, ide_tab: "search", ide_follow: true }, { ...VIEWS, ...front(41) });
+    const front = (active: number) => ({ desk: { ...VIEWS.desk, tab: `tab_${active}` }, panes: panes([[41, 42]]) });
+
+    await start(Ide, { ide_open: true, ide_tab: "search", ide_follow: true }, { ...VIEWS, ...front(41) });
     await settle();
     await find("needle");
     const { focused } = search().words;
@@ -2313,16 +2412,16 @@ describe("the search", () => {
   });
 
   test("F4 with nothing found goes to the search", async () => {
-    start(Ide, { ide_open: false });
+    await start(Ide, { ide_open: false });
     setUi({ ide_search_step: "1 1" });
     await settle();
     expect(store.getState().ui).toMatchObject({ ide_open: true, ide_tab: "search" });
   });
 
   test("⌘ opens it beside the file that is there", async () => {
-    answers.open_file = () => ({ ok: true, created_id: 90 });
+    answers["file.open"] = () => ({ tab: "tab_90", session: "ses_7" });
     const aside = async (views: any) => {
-      start(Ide, { ide_open: true, ide_tab: "search" }, { ...VIEWS, ...views });
+      await start(Ide, { ide_open: true, ide_tab: "search" }, { ...VIEWS, ...views });
       await settle();
       await find("needle");
       sent.length = 0;
@@ -2330,13 +2429,12 @@ describe("the search", () => {
       await settle();
       return sent.slice(1);
     };
-    const tab = { id: 41, session: 7, set: "ide" };
-    const panes = (ids: number[], focused: number) => ({ sessions: [{ session: 7, ide: { focused, panes: ids.map((id) => ({ id })) } }] });
+
     expect(await aside({})).toEqual([]);
-    expect(of("open_file")).toEqual([{ type: "open_file", path: `${REPO}/docs/b.md`, line: 3, col: 3 }]);
-    expect(await aside({ tabs: { items: [tab] } })).toEqual([{ type: "split_pane", direction: "right", tab_id: 90 }]);
-    expect(await aside({ tabs: { items: [tab] }, panes: panes([1, 2, 3], 2) })).toEqual([{ type: "move_tab", tab_id: 90, pane: 3 }]);
-    expect(await aside({ tabs: { items: [tab] }, panes: panes([1, 2], 2) })).toEqual([{ type: "move_tab", tab_id: 90, pane: 1 }]);
+    expect(of("file.open")).toEqual([{ type: "file.open", path: `${REPO}/docs/b.md`, line: 3, column: 3 }]);
+    expect(await aside({ panes: panes([[41]]) })).toEqual([{ type: "pane.split", direction: "right", content: { move: "tab_90" } }]);
+    expect(await aside({ panes: panes([[41], [], []], 2) })).toEqual([{ type: "tab.move", tab: "tab_90", pane: "pane_3" }]);
+    expect(await aside({ panes: panes([[41], []], 2) })).toEqual([{ type: "tab.move", tab: "tab_90", pane: "pane_1" }]);
   });
 
   test("what was looked for before is there while the field is empty", async () => {
@@ -2360,7 +2458,7 @@ describe("the search", () => {
     setUi({ ide_open: true });
     await settle();
     expect([search().words.focused, search().words.value()]).toEqual([2, "mine"]);
-    show({ files: { ...FILES, filter: "x" } });
+    show({ file_tree: { ...FILES, filter: "x" } });
     await settle();
     setUi({ ide_tab: "explorer" });
     await settle();
@@ -2371,7 +2469,7 @@ describe("the search", () => {
   });
 
   test("another checkout is looked through instead, and git is asked once how many files it changed", async () => {
-    answers.changes_list = () => ({ ok: true, data: { files: [{ path: "b.rs", status: "M", scope: "uncommitted", staged: "none" }] } });
+    answers["changes.list"] = () => ({ root: REPO, loading: false, truncated: false, files: [change("b.rs")] });
     await open();
     await find("needle");
     setUi({ ide_root: "/work/other" });
@@ -2379,7 +2477,7 @@ describe("the search", () => {
     expect(looks.at(-1)!.request).toMatchObject({ root: "/work/other", text: "needle" });
     expect(named("Tabs", "ide-tabs")[0].args[1]).toEqual(["Explorer", "Changes 1", "History", "Search"]);
     await find("other");
-    expect(of("changes_list")).toEqual([{ type: "changes_list", path: "/work/other" }]);
+    expect(of("changes.list")).toEqual([{ type: "changes.list", path: "/work/other" }]);
   });
 });
 
@@ -2399,7 +2497,7 @@ describe("replacing what the search found", () => {
     await settle();
   };
   const open = async () => {
-    start(Ide, { ide_open: true, ide_tab: "search" });
+    await start(Ide, { ide_open: true, ide_tab: "search" });
     await settle();
     search().words.set_value("needle");
     await answer(0, FOUND.map((file) => ({ ...file, stays: undefined, hits: file.hits.map(({ line, column, text, at }: any) => ({ line, column, text, at })) })));
@@ -2570,7 +2668,7 @@ describe("replacing what the search found", () => {
   });
 
   test("⇧⌘H opens the row and has the keyboard in it, once there is something to look for", async () => {
-    start(Ide, { ide_open: false });
+    await start(Ide, { ide_open: false });
     setUi({ ide_open: true, ide_tab: "search", ide_search_text: null, ide_replace_focus: 1 });
     await settle();
     expect([search().on.replace, search().words.focused, search().with.focused ?? 0]).toEqual([true, 1, 0]);
@@ -2585,7 +2683,7 @@ describe("replacing what the search found", () => {
 
 test("no state is in two places, whichever tab the IDE shows", async () => {
   for (const ide_tab of ["explorer", "changes", "search"]) {
-    start(Ide, { ide_open: true, ide_tab });
+    await start(Ide, { ide_open: true, ide_tab });
     await settle();
     mountedOnce();
   }

@@ -2,9 +2,9 @@
 // them: settings_core.ts. The commands of the library are not built in every core yet: `core.on` answers for them.)
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import type { AdoptRow, CommandName, NativeRow, ProfileRow, SkillRow } from "../../../schema/v2/protocol.gen.js";
+import type { AdoptReply, AdoptionsReply, ToolsReply, AdoptRow, CommandName, NativeRow, ProfileRow, SkillRow } from "../../../schema/v2/protocol.gen.js";
 import { all, type Drawn, last, ROOT, STATES } from "./load";
-import { changes as asked, copied, core, cx, draw, escape, field, fill, focus, LATER, model, named, old, open, press, ran, redrawn, refuse, SEEN, sent, settle, setUi, show, start, sure, toasts, view } from "./settings_core";
+import { changes as asked, copied, core, cx, draw, escape, field, fill, focus, LATER, model, named, old, open, press, ran, redrawn, refuse, SEEN, sent, settle, setUi, show, start, sure, toasts, view, WINDOW_ANSWERS } from "./settings_core";
 const { index, TABS } = model;
 
 const H = (letter: string) => letter.repeat(64);
@@ -40,25 +40,25 @@ let disk: { skills: SkillRow[]; profiles: ProfileRow[] };
 let found: Partial<AdoptRow>[];
 let backups: object[];
 let changed = 0;
-const change = () => ((changed += 1), show({ atlas: { last_change: `chg_${changed}` } }), { change: `chg_${changed}` });
+const change = (): { change: `chg_${number}` } => ((changed += 1), show({ atlas: { last_change: `chg_${changed}` } }), { change: `chg_${changed}` });
 async function begin(views: object = {}) {
   changed = 40;
   disk = { skills: LIBRARY.skills.map((one) => ({ ...one, text: TEXT })), profiles: LIBRARY.profiles.map((one) => ({ ...one, text: `${HEAD}Work.\n` })) };
   found = [{ name: "own", source: "/n/own.md", to: "/s/own", can_archive: true, archived: false, files: ["a.sh"] }];
   backups = [backup(1, "skill"), backup(2, "instructions"), backup(3, "skill", { restored: 5 })];
   await start({ library: LIBRARY, plugins: PLUGINS, settings: { ...SEEN.settings, settings: [...SEEN.settings!.settings, { name: "subagent_hours", value: 24 }] }, tools: { place: { project: "prj_1" }, harnesses: [{ harness: "pi", name: "pi", installed: true, can: {}, isolation: "yes", terminals: true, models: ["a/model"] }], tools: [], managed_only: { everywhere: false, here: "inherit", on: false }, instruction_files: [], templates: [], links: [] }, actions: { can: [...LOOKS, ...CAN] }, ...views });
-  core.on("library.tools", () => ({ tools: PROMPTS, managed_only: { everywhere: false, here: "inherit", on: false } }) as any);
-  core.on("library.adoptions", () => ({ backups }) as any);
+  core.on("library.tools", () => ({ tools: PROMPTS, managed_only: { everywhere: false, here: "inherit", on: false } }) as ToolsReply);
+  core.on("library.adoptions", () => ({ backups }) as AdoptionsReply);
   core.on("skill.list", ({ edit }) => ({ skills: disk.skills.filter((one) => !edit || one.skill === edit), native: [] }));
   core.on("agent.profile.list", ({ edit }) => ({ profiles: disk.profiles.filter((one) => !edit || one.role === edit), native: (view.views.library?.native ?? LIBRARY.native).filter((one) => one.kind === "agent_profile"), templates: [{ template: "blank", title: "Blank", fields: {} }, { template: "docs-writer", title: "Docs writer", fields: { description: "Writes docs" } }] }));
-  for (const type of ["skill.write", "skill.graduate", "skill.scope"] as const) core.on(type, ({ skill }: { skill: string }) => ({ skill, version: 4, status: "active", ...change() }) as any);
+  for (const type of ["skill.write", "skill.graduate", "skill.scope"] as const) core.on(type, ({ skill }: { skill: string }) => ({ skill, version: 4, status: "active", ...change() }));
   core.on("skill.trust", ({ which }) => ({ trusted: "skill" in which ? [which.skill] : ["review"], failed: [] }));
   core.on("skill.verify", () => ({ problems: [], checks: [["bun", "test"]], digest: H("c"), state: "not_run", missing: ["jq"] }));
-  core.on("skill.adopt", ({ digest }) => ({ items: found, digest: H("e"), done: Boolean(digest) }) as any);
-  core.on("skill.remove", ({ skill }) => ({ items: [{ ...found[0], name: skill }], digest: H("e"), done: true, ...change() }) as any);
-  for (const type of ["agent.profile.create", "agent.profile.set", "agent.profile.clone", "agent.profile.archive"] as const) core.on(type, ({ role }: { role: string }) => ({ role, path: `/a/${role}.md`, ...change() }) as any);
-  core.on("agent.profile.adopt", () => ({ items: found, digest: H("e"), done: true, ...change() }) as any);
-  core.on("library.prompt_create", () => ({ path: "/p/new.md", ...change() }) as any);
+  core.on("skill.adopt", ({ digest }) => ({ items: found, digest: H("e"), done: Boolean(digest) }) as AdoptReply);
+  core.on("skill.remove", ({ skill }) => ({ items: [{ ...found[0], name: skill }], digest: H("e"), done: true, ...change() }) as AdoptReply);
+  for (const type of ["agent.profile.create", "agent.profile.set", "agent.profile.clone", "agent.profile.archive"] as const) core.on(type, ({ role }: { role: string }) => ({ role, path: `/a/${role}.md`, ...change() }));
+  core.on("agent.profile.adopt", () => ({ items: found, digest: H("e"), done: true, ...change() }) as AdoptReply);
+  core.on("library.prompt_create", () => ({ path: "/p/new.md", ...change() }));
   core.on("ledger.undo", () => ({ undone: ["chg_1"], skipped: [] }));
   core.on("file.open", () => ({ tab: "tab_1", session: "ses_1" }));
   core.on("plugin.check", () => ({ plugins: Object.values(PLUGINS).map((one: any) => one.about), enabled: true, paused: false }));
@@ -157,7 +157,7 @@ describe("skills", () => {
   });
 
   test("who gets one: everywhere is said, none ticked is no answer, and what the form does not ask stays", async () => {
-    disk.skills[0] = { ...disk.skills[0], scope: { projects: ["prj_2", "prj_9"] as any, models: ["gpt"] }, other_projects: 2 };
+    disk.skills[0] = { ...disk.skills[0], scope: { projects: ["prj_2", "prj_9"] as `prj_${number}`[], models: ["gpt"] }, other_projects: 2 };
     await open("tools");
     await more("skill:review");
     await press("skill:review-share");
@@ -257,7 +257,7 @@ describe("skills", () => {
     expect([field("name").value(), says().some((text) => text.includes("look again"))]).toEqual(["fine", true]);
     view.dialog.dismiss();
     await settle();
-    core.on("skill.adopt", () => ({ items: [{ ...found[0], name: "own", skipped: "It has no steps" }], digest: H("e"), done: false }) as any);
+    core.on("skill.adopt", () => ({ items: [{ ...found[0], name: "own", skipped: "It has no steps" }], digest: H("e"), done: false }) as AdoptReply);
     await press("native-skill-0-adopt");
     expect([view.form, toasts.at(-1)]).toEqual([null, ["It has no steps", "warning"]]);
     cleared();
@@ -285,7 +285,7 @@ describe("skills", () => {
     await open("tools");
     await scope("prj_1");
     await more("skill:review");
-    const reply = (state: string) => ({ problems: [], checks: [["bun", "test"]], digest: H("c"), state }) as any;
+    const reply = (state: import("../../../schema/v2/protocol.gen.js").CheckState) => ({ problems: [], checks: [["bun", "test"]], digest: H("c"), state });
     const slow = later("skill.verify", () => reply("passed"));
     await press("skill:review-verify");
     await scope("prj_2");
@@ -783,7 +783,7 @@ describe("the whole page", () => {
     disk = { ...LIBRARY, skills: [{ ...disk.skills[0], version: 9, hash: H("9"), scope: { projects: ["prj_2"] } }] };
     await fill({ every: "some", harnesses: "claude" });
     expect([says().some((t) => t.includes("Projects: Two")), blocked()]).toEqual([true, false]);
-    core.on("skill.scope", ({ skill }) => ({ skill, version: 10, status: "active", ...change() }) as any);
+    core.on("skill.scope", ({ skill }) => ({ skill, version: 10, status: "active", ...change() }));
     cleared();
     await fill({});
     expect(changes()).toEqual([{ type: "skill.scope", skill: "review", scope: { projects: ["prj_2"], harnesses: ["claude"] }, version: 9, hash: H("9") }]);
@@ -882,7 +882,7 @@ describe("the whole page", () => {
 
 test("no file of Settings reads the old core or sends it anything, but for what the window itself does", () => {
   const panel = `${ROOT}panels/settings`;
-  const own = ["review_remote_panel", "set_editor"];
+  const own = Object.keys(WINDOW_ANSWERS);
   const never = new Set([...readFileSync(`${ROOT}lib/store.d.ts`, "utf8").match(/export type NeverFromAPanel =([^;]*);/)![1].matchAll(/"([^"]+)"/g)].map(([, name]) => name));
   for (const file of readdirSync(panel).filter((name) => name.endsWith(".js"))) {
     const code = readFileSync(`${panel}/${file}`, "utf8").replace(/\/\*[^]*?\*\/|^\s*\/\/.*$/gm, "");

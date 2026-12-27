@@ -1,22 +1,21 @@
 // The menu of the drawer's branch: the branches and the other checkouts of the repository, and what is done in one.
 
 import { CommandPalette, PaletteState } from "deckhand-ui";
-import { command, setUi, toast } from "deckhand";
-import { store } from "../../lib/store.js";
+import { setUi, store, toast } from "deckhand";
+import { went } from "../settings/model.js";
+import { ask, can } from "./send.js";
 import { age, branchesOf } from "./git_model.js";
-import { baseName, branchOf, checkoutState } from "./model.js";
+import { baseName, branchOf, checkoutState, sessionHere, sessionOn } from "./model.js";
 
 /** gpui-shell takes 1024 keys of objects in one call; an item has up to six. */
 const AT_ONCE = 150;
 /** So many branches are listed, the newest first; and so many of them at the top, over what else there is. */
 const BRANCHES_MAX = 2000;
 const NEWEST = 5;
-const HARNESSES = { pi: "pi", claude: "Claude Code", codex: "Codex", agy: "Antigravity", copilot: "Copilot" };
-
-/** @typedef {{ id: string, label: string, section: string, detail?: string, disabled?: boolean, on: (cx: any) => void }} Item */
+/** @typedef {{ id: string, label: string, section: string, detail?: string, disabled?: boolean, on: (cx: import("gpui-kit").Context) => void }} Item */
 
 export class Checkouts {
-  /** In the view's `init`. @param {(request: any) => Promise<any>} send @param {import("./git.js").Git} git */
+  /** In the view's `init`. @param {typeof import("./send.js").send} send @param {import("./git.js").Git} git */
   constructor(send, git) {
     this.send = send;
     this.git = git;
@@ -42,19 +41,19 @@ export class Checkouts {
 
   /** The core's list; while its Files tab was never on it has none, and is asked. So it is for a folder that was asked for by its path and is not in it. */
   async list(root) {
-    const { files, ui } = store.getState();
-    const known = files?.worktrees ?? [];
-    if (known.length > 0 && !ui.ide_root) return { trees: known, switchable: files.worktree_switchable !== false };
-    if (known.some((tree) => tree.path === root)) return { trees: known.map((tree) => ({ ...tree, current: tree.path === root })), switchable: files.worktree_switchable !== false };
-    const { ok, data } = await command({ type: "list_worktrees", path: root });
-    return { trees: ok ? (data?.worktrees ?? []).map((tree) => ({ ...tree, current: tree.path === root })) : [], switchable: Boolean(ui.ide_root) || files?.worktree_switchable !== false };
+    const { views: { file_tree }, ui } = store.getState();
+    const known = file_tree?.checkouts ?? [];
+    const current = (/** @type {import("../../lib/protocol.gen.js").WorktreeRow} */ tree) => ({ ...tree, current: tree.path === root });
+    if (known.length && (!ui.ide_root || known.some((tree) => tree.path === root))) return { trees: known.map(current), switchable: known.some((tree) => tree.path === root) && can("file_tree.set_root") };
+    const ended = await ask({ type: "worktree.list", path: root });
+    return { trees: ended.end === "ok" ? ended.reply.worktrees.map(current) : [], switchable: Boolean(ui.ide_root) || can("file_tree.set_root") };
   }
 
   /** Shows another checkout. One of the session on screen is the core's to remember; of another project's only this drawer knows. */
   async switchTo(path) {
-    const { files, ui } = store.getState();
-    if (ui.ide_root && !(files?.worktrees ?? []).some((tree) => tree.path === path)) return setUi({ ide_root: path });
-    if ((await this.send({ type: "files_set_root", path })).ok) setUi({ ide_root: null });
+    const { views: { file_tree }, ui } = store.getState();
+    if (ui.ide_root && !(file_tree?.checkouts ?? []).some((tree) => tree.path === path)) return setUi({ ide_root: path });
+    if (went(await this.send({ type: "file_tree.set_root", path }))) setUi({ ide_root: null });
   }
 
   async open(root, name) {
@@ -64,9 +63,9 @@ export class Checkouts {
     const [{ trees, switchable }, said, state] = await Promise.all([this.list(root), this.listing.next(), this.git.known()]);
     if (gen !== this.gen) return;
     this.listing = null;
-    const here = trees.find((tree) => tree.current) ?? { path: root, branch: "", current: true };
-    const others = trees.filter((tree) => !tree.current && !tree.bare);
-    const { newest, own, rest } = this.branchItems(state, said ?? {}, `In ${here.branch || name}`);
+    const here = trees.find((tree) => tree.current) ?? { path: root, main: true, can_remove: false, git: undefined };
+    const others = trees.filter((tree) => !tree.current && !tree.git?.bare);
+    const { newest, own, rest } = this.branchItems(state, said ?? {}, `In ${here.git?.branch || name}`);
     this.items = [
       ...newest,
       ...others.map((tree) => ({
@@ -74,12 +73,12 @@ export class Checkouts {
         label: branchOf(tree),
         section: switchable ? "Other checkouts" : "Other checkouts (only a project at its repository's top folder goes to one)",
         detail: checkoutState(tree) || baseName(tree.path),
-        disabled: !switchable || tree.missing === true,
+        disabled: !switchable || tree.git?.missing === true,
         on: () => void this.switchTo(tree.path),
       })),
       ...own,
-      ...this.actionsOf(here, `In ${here.branch || name}`),
-      ...others.filter((tree) => !tree.missing).map((tree) => ({ id: `more:${tree.path}`, label: `${branchOf(tree)}…`, section: "In another checkout", detail: tree.path, on: () => this.ask(tree) })),
+      ...this.actionsOf(here, `In ${here.git?.branch || name}`),
+      ...others.filter((tree) => !tree.git?.missing).map((tree) => ({ id: `more:${tree.path}`, label: `${branchOf(tree)}…`, section: "In another checkout", detail: tree.path, on: () => this.ask(tree) })),
       ...rest,
     ];
     offer(this.menu, this.items);
@@ -115,24 +114,24 @@ export class Checkouts {
     void Promise.resolve().then(() => offer(this.more, this.actions));
   }
 
-  /** @returns {Item[]} */
-  actionsOf({ path, branch }, section) {
-    const { desk = {}, workspaces = {}, settings = {}, sessions = {}, files, ui } = store.getState();
-    const isAway = (sessions.open ?? []).some((one) => one.id === desk.current_session && one.machine);
-    const session = desk.home_open || isAway ? 0 : desk.current_session;
-    // a folder asked for by its path is its own project's, not that of the session on screen
-    const own = !ui.ide_root || (!isAway && (files?.worktrees ?? []).some((tree) => tree.path === path));
-    const project_id = own ? desk.session_project || workspaces.selected : (workspaces.items ?? []).find((one) => [path, ui.ide_root].includes(one.cwd) && one.machine === 0)?.id;
+  /** @param {import("../../lib/protocol.gen.js").WorktreeRow} tree @returns {Item[]} */
+  actionsOf({ path, git }, section) {
+    const state = store.getState();
+    const { views: { desk, projects, sessions, start, file_tree }, ui } = state;
+    const session = sessionHere(state) ? sessionOn(state) : undefined;
+    const own = !ui.ide_root || (session && file_tree?.checkouts.some((tree) => tree.path === path));
+    const project = own ? sessions?.[session]?.project ?? desk?.project : Object.values(projects ?? {}).find((one) => [path, ui.ide_root].includes(one.folder) && !one.project.includes("@"))?.project;
+    const choices = start?.projects.find((one) => one.project === project)?.rows ?? start?.everywhere ?? [];
+    const branch = git?.branch;
     const copy = (text, what) => (cx) => {
       cx.write_to_clipboard(text);
       toast(`${what} copied`, "success");
     };
-    const start = (harness) => (harness === "pi" ? { type: "worktree_session", project_id, path } : { type: "new_claude_session", project_id, cwd: path, ...(harness !== "claude" && { harness }) });
     return [
-      { id: "terminal", label: "Open a terminal", section, disabled: !session, on: () => void this.send({ type: "new_shell_tab", session, cwd: path }) },
-      { id: "changes", label: "Show the changes", section, disabled: !session, on: () => void this.send({ type: "changes_open", session, path }) },
-      ...(settings.harnesses ?? []).filter(({ id, installed }) => project_id && installed && HARNESSES[id]).map(({ id }) => ({ id: `session:${id}`, label: `New ${HARNESSES[id]} session`, section, on: () => void this.send(start(id)) })),
-      { id: "reveal", label: "Reveal in Finder", section, on: () => void this.send({ type: "reveal_in_finder", path }) },
+      { id: "terminal", label: "Open a terminal", section, disabled: !session || !can("shell.open"), on: () => void this.send({ type: "shell.open", session, folder: path }) },
+      { id: "changes", label: "Show the changes", section, disabled: !session || !can("changes.open"), on: () => void this.send({ type: "changes.open", session, path }) },
+      ...choices.filter(({ state }) => project && !project.includes("@") && state === "ready").map(({ harness: id, name }) => ({ id: `session:${id}`, label: `New ${name} session`, section, disabled: !can("worktree.session"), on: () => void this.send({ type: "worktree.session", project, path, harness: id }) })),
+      { id: "reveal", label: "Reveal in Finder", section, disabled: !can("file.reveal_outside"), on: () => void this.send({ type: "file.reveal_outside", path }) },
       { id: "copy-path", label: "Copy path", section, on: copy(path, "Path") },
       ...(branch ? [{ id: "copy-branch", label: "Copy branch name", section, on: copy(branch, "Branch name") }] : []),
     ];

@@ -5,6 +5,7 @@
 //
 // Not a test file itself.
 
+import { readFileSync } from "node:fs";
 import type { Views } from "../../../schema/v2/protocol.gen.js";
 import { standIn } from "./core";
 import { all, COMPONENTS, type Drawn, last, load, made, STATES } from "./load";
@@ -12,10 +13,11 @@ import { cx, element, failed, fresh, state } from "./settings_ui";
 export { LATER, refuse } from "./core";
 export * from "./settings_ui";
 
-const mark = { mark: "quiet", unseen: false, missing: false, hidden: false };
-const notice = { bell: true, system: "background", sound: "none" };
+const mark = { mark: "quiet", unseen: false, missing: false, hidden: false } as const;
+const notice = { bell: true, system: "background", sound: "none" } as const;
 /** What there is to see at first: two projects of this Mac's, one of another's, and a session in the first. */
 export const SEEN = {
+  actions: { can: [...readFileSync(new URL("../../../schema/v2/protocol.gen.ts", import.meta.url), "utf8").matchAll(/^  "([\w.]+)": \{ arguments:/gm)].map(([, name]) => name) },
   projects: {
     prj_1: { project: "prj_1", name: "One", folder: "/code/one", repository: true, temporary: false, ...mark },
     prj_2: { project: "prj_2", name: "Two", folder: "/code/two", repository: true, temporary: false, ...mark },
@@ -40,7 +42,7 @@ export const SEEN = {
   status: { version: "2.0.0", holder: "connected", update: { state: "up_to_date", checks: true, later: false, signed: true }, offers: [] },
   jobs: { jobs: [], broken: [], paused: false, unread: 0, limits: { run_usd: 5, day_usd: 20 } },
   atlas: { name: "Atlas", open: false, mark: "quiet", unread: 0, proposals: [], memory_indexing: false },
-} as unknown as Views;
+} satisfies Views;
 
 type Rig = Awaited<ReturnType<typeof standIn>>;
 let rig: Rig = await standIn(); // (the first takes a second to start, which is no test's)
@@ -54,14 +56,20 @@ export let secrets: string[] = [];
 /** What was sent, in order; and what the window itself was asked for. */
 export let sent: any[] = [];
 export let old: any[] = [];
-/** What the window itself answers: to a command that is its own (`set_editor`), to who asks for a folder, and how fast it draws. */
+/** The subset of trust.rs's WINDOWS_OWN used by Settings. Until the native review prompt lands,
+ * host.rs answers with Unsupported, not approval. */
+export const WINDOW_ANSWERS = {
+  set_editor: { end: "not_run", why: "not_allowed" },
+  review_remote_panel: { end: "refused", refusal: { code: "unsupported", message: "This part of Deckhand can't talk to the new background core yet" } },
+};
+/** What the window itself answers: to a command that is its own, to who asks for a folder, and how fast it draws. */
 export const own: { answers: Record<string, any>; folder: string | null; perf: any; measured: number } = { answers: {}, folder: null, perf: undefined, measured: 0 };
 /** How often a change drew it again. */
 export let redrawn = 0;
 
 export const setUi = (partial: object) => rig.store.setState((now) => ({ ui: { ...now.ui, ...partial } }));
 const asks = (request: any) => {
-  if (!request.type.includes(".")) return old.push(request), Promise.resolve(own.answers[request.type] ?? { end: "not_run", why: "not_allowed" });
+  if (Object.hasOwn(WINDOW_ANSWERS, request.type)) return old.push(request), Promise.resolve(own.answers[request.type] ?? WINDOW_ANSWERS[request.type]);
   sent.push(request);
   return rig.deckhand.command(request);
 };
@@ -87,7 +95,7 @@ export const [{ default: Settings }, model, { SWITCHES, control, setting }, { SH
 );
 
 /** Some of what is seen, changed; a field with `undefined` is gone. */
-export const show = (views: { [view: string]: any }) => core.show(Object.fromEntries(Object.entries(views).map(([name, value]) => [name, value && (shown[name] = { ...shown[name], ...value })])) as any);
+export const show = (views: { [view: string]: any }) => core.show(Object.fromEntries(Object.entries(views).map(([name, value]) => [name, value && (shown[name] = { ...shown[name], ...value })])) as Views);
 let shown: { [view: string]: any } = {};
 /** This window's focus is put somewhere: `settings:web_pair`. */
 export const focus = (widget: string) => show({ navigation: { focus: widget || undefined } });

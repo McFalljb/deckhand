@@ -28,7 +28,7 @@ export function state(kind: string, args: any[]) {
   const self: any = {
     kind, args, focused: 0,
     focus: () => void self.focused++,
-    options: kind === "SelectState" ? (args[0] ?? []).map((value: string, i: number) => ({ value, label: args[1]?.[i] ?? value })) : ([] as any[]),
+    options: kind === "SelectState" ? (args[0] ?? []).map((value: string, i: number) => ({ value, label: args[1]?.[i] ?? value })) : [],
     current: initial,
     fire: (event: string) => (heard[event] ?? []).forEach((handler) => handler({}, cx)),
     value: () => self.current,

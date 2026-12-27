@@ -1,8 +1,9 @@
 // The files of the checkout as rows. The core streams a file tree for its Files tab only, and that tab
 // puts the project's files in the place of the session: so the drawer asks for each folder it shows itself.
 
-import { command } from "deckhand";
-import { store } from "../../lib/store.js";
+import { whyNot } from "../settings/model.js";
+import { ask } from "./send.js";
+import { store } from "deckhand";
 import { baseName, folderOf, withinDir } from "./model.js";
 
 const FOUND_MAX = 200;
@@ -12,12 +13,12 @@ const READING = 400;
 /** Whether the core said again what it had said. */
 const isSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-/** @typedef {{ hash: string, entries: { name: string, kind: string, ignored?: boolean }[], error: string }} Folder */
+/** @typedef {{ entries: import("../../lib/protocol.gen.js").FileEntry[], error: string }} Folder */
 /** `more`: words in the place of a file. `naming`: a new one, whose name is being written. `wrong`: what is wrong with that name. @typedef {{ path: string, rel: string, name: string, dir: boolean, depth: number, expanded?: boolean, ignored?: boolean, more?: string, naming?: boolean, wrong?: boolean }} File */
 
 export class Tree {
   /**
-   * @param {any} cx one that is good across an `await`
+   * @param {import("gpui-kit").AsyncContext} cx one that is good across an `await`
    * @param {() => void} changed when there are other rows than before
    */
   constructor(cx, changed) {
@@ -63,7 +64,7 @@ export class Tree {
    * `query` that is the files whose path has every word of it.
    */
   async refresh(root, query = "") {
-    const ignored = store.getState().files?.hide_ignored !== true;
+    const ignored = store.getState().views.file_tree?.hide_ignored !== true;
     if (root !== this.root) this.reset();
     else if (ignored !== this.ignored) this.folders.clear();
     const asked = query !== this.query || root !== this.root;
@@ -93,12 +94,12 @@ export class Tree {
 
   async read(path) {
     const { gen, ignored } = this;
-    const since = this.folders.get(path)?.hash;
-    const { ok, data, error } = await command({ type: "list_dir", path, ignored, ...(since && { since }) });
-    if (gen !== this.gen || ignored !== this.ignored || (ok && data?.same)) return;
-    // one that was read once and is gone leaves its parent's list too
-    const closed = !ok && path !== this.root && this.open.delete(path);
-    const folder = { hash: ok ? (data?.hash ?? "") : "", entries: ok ? (data?.entries ?? []) : [], error: ok ? "" : error || "The folder could not be read" };
+    const ended = await ask({ type: "file.list", path, ignored });
+    if (gen !== this.gen || ignored !== this.ignored) return;
+    const data = ended.end === "ok" ? ended.reply : undefined;
+    const error = data ? data.problem ?? "" : whyNot(ended) || "The folder could not be read";
+    const folder = { entries: data?.entries ?? [], error };
+    const closed = error && !folder.entries.length && path !== this.root && this.open.delete(path);
     const same = isSame(folder, this.folders.get(path));
     this.folders.set(path, folder);
     if (closed || !same) this.changed();
@@ -132,14 +133,15 @@ export class Tree {
     this.retry = undefined;
     const { gen, root, query } = this;
     const wanted = () => gen === this.gen && query === this.query;
-    const { ok, data, error } = await command({ type: "find_files", root, query, limit: FOUND_MAX });
+    const ended = await ask({ type: "file.find", root, query, limit: FOUND_MAX });
+    const data = ended.end === "ok" ? ended.reply : undefined;
     if (!wanted()) return;
-    if (ok && data?.loading) {
+    if (data?.loading) {
       this.retry?.cancel(); // another answer may have come first
       this.retry = this.cx.timer.after(READING, () => void (wanted() && this.find()));
       return;
     }
-    const found = { text: query, paths: ok ? (data?.paths ?? []) : [], more: data?.more === true, error: ok ? "" : error || "The files could not be searched" };
+    const found = { text: query, paths: data?.paths ?? [], more: data?.more > 0, error: data ? data.problem ?? "" : whyNot(ended) || "The files could not be searched" };
     if (isSame(found, this.found)) return;
     this.found = found;
     this.changed();
@@ -161,11 +163,11 @@ export class Tree {
     const { root, open } = this;
     const rows = [];
     const walk = (folder, depth) => {
-      for (const { name, kind, ignored } of this.folders.get(folder)?.entries ?? []) {
+      for (const { name, kind, git } of this.folders.get(folder)?.entries ?? []) {
         const path = `${folder}/${name}`;
-        const dir = kind === "dir";
+        const dir = kind === "folder";
         const expanded = dir && open.has(path);
-        rows.push({ path, rel: path.slice(root.length + 1), name, dir, depth, expanded, ignored });
+        rows.push({ path, rel: path.slice(root.length + 1), name, dir, depth, expanded, ignored: git === "ignored" });
         if (expanded) walk(path, depth + 1);
       }
     };

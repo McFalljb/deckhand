@@ -1,7 +1,7 @@
 // Settings: permissions, approvals, grants and the way back. (What draws them: settings_core.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import type { AgentRole, Level, Place, Policy, PolicyChange, SettingRef } from "../../../schema/v2/protocol.gen.js";
+import type { UndoReply, GrantRow, AgentRole, Level, Place, Policy, PolicyChange, SettingRef } from "../../../schema/v2/protocol.gen.js";
 import { all, type Drawn, last, ROOT, STATES } from "./load";
 import { changes as asked, core, cx, draw, escape, field, fill, flip, LATER, model, named, open, presetOf, press, ran, refuse, SEEN, settle, setUi, show, start, sure, SWITCHES, toasts, view } from "./settings_core";
 const { index, TABS } = model;
@@ -13,7 +13,7 @@ const preset = (level: Level): Policy => ({ level, ...structuredClone({ roles: D
 const nameOf = (policy: Policy, role: AgentRole) => LEVELS.find((level) => Bun.deepEquals(preset(level).roles[role], policy.roles[role])) ?? "custom";
 /** What the core makes of a policy with these choices, in their order. */
 function having(policy: Policy, ...choices: any[]): Policy {
-  let now = structuredClone(policy) as any;
+  let now = structuredClone(policy);
   for (const { kind, role, capability, act, control, reach, decision, preset: to } of choices) {
     if (kind === "preset" && role) now.roles[role] = preset(to).roles[role];
     else if (kind === "preset") now = preset(to);
@@ -39,15 +39,15 @@ const chose = ({ everywhere = preset("balanced"), projects = {}, unread = [], ap
   },
 });
 
-const GRANT = { grant: "grant_7", harness: "antigravity", profile: "default", actions: ["skill", "theme"], targets: ["project:prj_1", "file:/etc/a:b", "project:prj_99"], lasts: "until_revoked", state: "active", created: 1000, last_used: 5000 };
-const PAUSED = { ...GRANT, grant: "grant_8", harness: "codex", actions: ["skill"], targets: ["project:prj_2"], lasts: "session", state: "paused" };
+const GRANT: GrantRow = { grant: "grant_7", harness: "antigravity", profile: "default", actions: ["skill", "theme"], targets: ["project:prj_1", "file:/etc/a:b", "project:prj_99"], lasts: "until_revoked", state: "active", created: 1000, last_used: 5000 };
+const PAUSED: GrantRow = { ...GRANT, grant: "grant_8", harness: "codex", actions: ["skill"], targets: ["project:prj_2"], lasts: "session", state: "paused" };
 const GROUPS = [{ group: "chg_9", grant: "grant_7", target: "skill:review", opened: 1000, last: 4000, changes: 2, state: "closed" }, { group: "chg_8", grant: "grant_3", target: "skill:old", opened: 1000, last: 4000, changes: 1, state: "undone" }];
 const change = (id: number, more: object = {}) => ({ change: `chg_${id}`, kind: "skill", action: "update", state: "active", path: "review", at: 3000, undoable: true, by: { kind: "agent", agent: "agt_1", role: "atlas" }, summary: `Changed ${id}`, ...more });
 const APPROVALS = [{ id: 3, project: "prj_1", text: "merge and push without asking", granted_at: 1000 }, { id: 4, project: "prj_99", text: "delete old branches", granted_at: 1000, role: "job" }];
 let grants: any, ledger: any;
 
 async function begin(views: object = chose({})) {
-  await start(views as any);
+  await start(views);
   [grants, ledger] = [{ grants: [GRANT, PAUSED], groups: GROUPS }, { changes: [change(40), change(39, { undoable: false }), change(38, { by: undefined, summary: undefined })] }];
   core.on("grant.list", () => grants);
   core.on("ledger.list", () => ledger);
@@ -281,10 +281,10 @@ describe("what is changed", () => {
 describe("agent access", () => {
   test("a grant is for the project on screen until another is chosen, and for none when that goes", async () => {
     show({
-      sessions: { ses_1: { ...(SEEN.sessions as any).ses_1, project: "prj_2" } },
+      sessions: { ses_1: { ...SEEN.sessions!.ses_1, project: "prj_2" } },
       projects: {
-        prj_1: { ...(SEEN.projects as any).prj_1, name: "Same", folder: "/w/first" },
-        prj_2: { ...(SEEN.projects as any).prj_2, name: "Same", folder: "/w/second" },
+        prj_1: { ...SEEN.projects!.prj_1, name: "Same", folder: "/w/first" },
+        prj_2: { ...SEEN.projects!.prj_2, name: "Same", folder: "/w/second" },
       },
     });
     await open("safety/Agent access");
@@ -339,10 +339,10 @@ describe("agent access", () => {
       [{ undone: [], skipped: [] }, [["Nothing was undone: it was changed again since.", "warning"]]],
       [{ undone: ["chg_9"], skipped: ["theme"], suspended: "grant_7" }, [["Undone, but for theme", "warning"], ["That agent's access is stopped: too many of its changes were undone.", "warning"]]],
     ] as const) {
-      core.on("grant.undo_group", () => reply as any);
+      core.on("grant.undo_group", () => reply as UndoReply);
       await open("safety/Agent access");
       await press("saves-0-undo");
-      expect(toasts).toEqual(said as any);
+      expect(toasts).toEqual(said);
     }
   });
 
@@ -499,6 +499,24 @@ describe("the page", () => {
     expect(named("SettingsGroup", "Could not be read").length).toBe(1);
   });
 
+  test("only the actions offered now can change Safety", async () => {
+    await begin(FULL);
+    for (const scene of SCENES) {
+      await reach(scene);
+      const offered = live();
+      show({ actions: { can: ["view.focus"] } });
+      await settle();
+      expect([scene, offered.length > 0, live()]).toEqual([scene, true, []]);
+      show({ actions: SEEN.actions });
+      await settle();
+      expect(live()).toEqual(offered);
+    }
+    await open("safety/Agent access");
+    show({ actions: { can: ["view.focus", "grant.pause"] } });
+    await settle();
+    expect(live()).toEqual(["grant-0-pause"]);
+  });
+
   test("while the core is not connected, or has not answered, it shows what holds and nothing can be changed", async () => {
     await begin(FULL);
     for (const scene of SCENES) {
@@ -573,9 +591,9 @@ describe("the page", () => {
     view.refresh();
     await settle();
     const [older, newer] = core.runningAll("grant.list").slice(-2);
-    core.finish(newer, { grants: [PAUSED], groups: [] } as any);
+    core.finish(newer, { grants: [PAUSED], groups: [] });
     await settle();
-    core.finish(older, { grants: [GRANT], groups: [] } as any);
+    core.finish(older, { grants: [GRANT], groups: [] });
     await settle();
     expect(label("grant-0")).toBe("Codex · default");
   });

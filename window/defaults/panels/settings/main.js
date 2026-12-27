@@ -21,7 +21,7 @@ import { harnesses } from "./harnesses.js";
 import { instructions } from "./instructions.js";
 import { CHATS, gathered, library, libraryRail, projectTools, toPlace } from "./library.js";
 import {
-  GROUPS, HARNESSES, LIMIT, LIMITS, PAGES, SHOWN, TABS, able, described, elsewhere, focusOf, focused, held, index, isOpen, placeFor, placeName, placeOf, projectOnScreen, search, targetOf, titled, valueOf, viewsOf, went, whyNot,
+  GROUPS, HARNESSES, LIMIT, LIMITS, PAGES, SHOWN, TABS, able, described, elsewhere, focusOf, focused, held, index, isOffline, isOpen, placeFor, placeName, placeOf, projectOnScreen, search, targetOf, titled, valueOf, viewsOf, went, whyNot,
 } from "./model.js";
 import { button, sighted } from "./parts.js";
 import { project } from "./project.js";
@@ -121,7 +121,12 @@ const LOOKS = ["file.open", "file.reveal_outside", "library.instruction_plan", "
 const looks = (/** @type {{ type: string }} */ { type }) => LOOKS.includes(type);
 const SECOND = 1000;
 /** Sends one. @type {(request: Command) => Promise<Ended>} */
-const ask = (request) => command(/** @type {import("../../lib/store.js").PanelCommand} */ (request));
+const ask = async (request) => {
+  const state = store.getState();
+  if (isOffline(state)) return { end: "not_run", why: "offline" };
+  if (!state.views.actions?.can.includes(request.type)) return { end: "not_run", why: "not_allowed" };
+  return command(/** @type {import("../../lib/store.js").PanelCommand} */ (request));
+};
 
 /** The fields of a form that only a view of this has: the ones ticked. As the kit's states, but its own. */
 const manyState = (heard) => {
@@ -392,7 +397,7 @@ export default class Settings extends View {
         this.refresh(); // it is gone: the library's are shown
       } else if (this.page === "library" && this.localProjects(now.views.projects).map(({ id }) => id).join() !== this.localProjects(was.views.projects).map(({ id }) => id).join()) this.refresh(); // of a new or returning one nothing is known
     }
-    if (was.views.offline && !now.views.offline) this.refresh();
+    if ((was.views.offline && !now.views.offline) || (!was.views.actions && now.views.actions)) this.refresh();
     if (this.planFor !== this.planTarget.id) {
       Object.assign(this, { planFor: this.planTarget.id, planned: null, planGen: this.planGen + 1, pages: {} });
       if (this.ofProject) this.refresh();
@@ -475,9 +480,11 @@ export default class Settings extends View {
    * points at was asked for before that; what it points at by then was asked for after it.
    */
   async point(widget, turning = false) {
+    const state = store.getState();
+    if (isOffline(state) || !state.views.actions?.can.includes("view.focus")) return;
     const own = (this.pointGen += 1);
     Object.assign(this, { pointed: widget, turning });
-    const ended = await command({ type: "view.focus", widget });
+    const ended = await ask({ type: "view.focus", widget });
     if (own === this.pointGen) {
       Object.assign(this, { pointed: undefined, turning: false });
       const s = store.getState();
@@ -670,18 +677,36 @@ export default class Settings extends View {
   /**
    * Changes a tool in all of its places: they are all read again first, and nothing is sent unless it is still what
    * was on screen. What is said then is that nothing was done.
+   * @param {string} tool
    * @param {() => Command | undefined} plan what to send, by what is known then; nothing when that is not enough
    */
-  sweep(cx, plan) {
+  sweep(cx, tool, plan) {
     const asked = plan();
-    if (!asked) return;
+    if (!asked || held(this)) return;
+    // The same write can mask a different comparison, e.g. a hidden project
+    // inheriting the default, or a setup now making the same choice.
+    const snapshot = () => {
+      const byPlace = this.kit?.cells?.get(tool);
+      const places = new Map(this.allPlaces().map(({ id, name }) => [id, { name, value: JSON.stringify(byPlace?.get(id)) }]));
+      const row = this.kit?.byId.get(tool);
+      places.set("default", { name: "Default", value: JSON.stringify([row?.on, row?.why, row?.everywhere]) });
+      return places;
+    };
+    const before = snapshot();
     const { openGen } = this;
     const reading = this.refresh();
     cx.notify();
     cx.spawn(async (cx) => {
       await reading;
       const now = openGen === this.openGen ? plan() : undefined;
-      if (JSON.stringify(now) === JSON.stringify(asked)) return this.do(cx, now);
+      const after = snapshot();
+      const moved = [...new Set([...before.keys(), ...after.keys()])].filter((id) => before.get(id)?.value !== after.get(id)?.value);
+      const same = now && JSON.stringify(now) === JSON.stringify(asked);
+      if (!moved.length && same && !held(this)) return this.do(cx, now);
+      if (moved.length && same) {
+        const names = moved.slice(0, 3).map((id) => (after.get(id) ?? before.get(id)).name);
+        return toast(`Nothing was changed. Look again at ${names.join(", ")}${moved.length > 3 ? ` and ${moved.length - 3} more` : ""}.`, "warning");
+      }
       toast("Nothing was changed: where it is on is not as it was shown, or could not be read. Look again.", "warning");
     });
   }
@@ -737,6 +762,7 @@ export default class Settings extends View {
    * @param {(data: object) => unknown} keep
    */
   async read(request, keep) {
+    if (!this.views.actions || this.views.offline) return;
     const { type } = request;
     const own = (this.readGen[type] = (this.readGen[type] ?? 0) + 1);
     const { openGen } = this;
@@ -1028,7 +1054,7 @@ export default class Settings extends View {
     return detail(
       header(
         { id: "settings", icon, title, about: this.scopeOf(page), close: () => this.shell.close() },
-        undo && button("undo", "Undo last change", (cx) => this.undo(cx), { variant: "subtle", icon: "undo-2", disabled: this.sending > 0 || this.views.offline }),
+        undo && button("undo", "Undo last change", (cx) => this.undo(cx), { variant: "subtle", icon: "undo-2", disabled: !this.may("ledger.undo") }),
         Boolean(back) && button("settings-return", `Return to ${back}`, () => this.shell.close(), { variant: "ghost", icon: "arrow-left" }),
       ),
       // by the visit: what is gone to is seen from its top

@@ -8,7 +8,7 @@ import { Button, EmptyState, Icon, IconButton, Row, SearchInput, SegmentedContro
 import { body, detail, header, railRow, split, toolbar } from "../modals/chrome.js";
 import { openFile } from "./files.js";
 import { pageId } from "./harnesses.js";
-import { TABS, barred, described, facts, harnessName, held, titled } from "./model.js";
+import { TABS, barred, described, facts, harnessName, titled } from "./model.js";
 import { beside, button, group, line, note, paged, pill, present, row, said, sighted, spot, toggle, wide } from "./parts.js";
 import { MCP } from "./tools.js";
 
@@ -272,7 +272,7 @@ export function libraryRail(v) {
 const bar = (v, what, ...actions) =>
   header(
     { id: "settings", ...what, close: () => v.shell.close() },
-    v.undoable && IconButton.new("undo", "undo-2", "Undo last change").disabled(held(v)).on_click((_, cx) => void v.undo(cx)),
+    v.undoable && IconButton.new("undo", "undo-2", "Undo last change").disabled(!v.may("ledger.undo")).on_click((_, cx) => void v.undo(cx)),
     actions,
   );
 
@@ -386,7 +386,7 @@ function details(v, { row, about }) {
         line(button("skill-edit", "Edit…", (cx) => edit(v, cx, "Skills & prompts", skill.skill))),
       ),
     profiles.map((profile, i) => profileOf(v, profile, i)),
-    !skill && profiles.length === 0 && wide(note(facts(row.owner && `From ${row.owner}`, row.origin || about)), row.origin?.startsWith("/") && line(button("tool-open", "Open its file", (cx) => openFile(v, cx, row.origin), { disabled: held(v) }))),
+    !skill && profiles.length === 0 && wide(note(facts(row.owner && `From ${row.owner}`, row.origin || about)), row.origin?.startsWith("/") && line(button("tool-open", "Open its file", (cx) => openFile(v, cx, row.origin), { disabled: !v.may("file.open") }))),
     wide(note(facts(because(row), titled(row.next_step)))),
   );
 }
@@ -411,9 +411,9 @@ function toolPage(v, kind, entry) {
       .label(label)
       .size("sm")
       .variant("ghost")
-      .disabled(held(v) || !command)
+      .disabled(!command || !v.may(command.type))
       .when(why !== "", (it) => it.tooltip(why))
-      .on_click((_, cx) => void v.sweep(cx, () => everywhere(v, row.tool, set).command));
+      .on_click((_, cx) => void v.sweep(cx, row.tool, () => everywhere(v, row.tool, set).command));
   };
   return detail(
     bar(v, { icon: KINDS[kind][2], title: entry.name, about: entry.about }, IconButton.new("tool-more", "ellipsis", "Edit, and why it is on or off").selected(v.unfolded === "about").on_click((_, cx) => void v.unfold("about", cx))),
@@ -448,7 +448,7 @@ function outsidePage(v, kind, { id, name, about, native: { harness, path, on } }
         "",
         "",
         kind === MCP_KIND
-          ? row(id, `${agent}'s own`, `${agent} has it in every project, and only it changes that.`, beside(path && button(`${id}-open`, "Open its file", (cx) => openFile(v, cx, path), { disabled: held(v) }), remove && button(`${id}-remove`, "Copy remove command", (cx) => cx.write_to_clipboard(remove.replace("<name>", name)), { variant: "ghost" })))
+          ? row(id, `${agent}'s own`, `${agent} has it in every project, and only it changes that.`, beside(path && button(`${id}-open`, "Open its file", (cx) => openFile(v, cx, path), { disabled: !v.may("file.open") }), remove && button(`${id}-remove`, "Copy remove command", (cx) => cx.write_to_clipboard(remove.replace("<name>", name)), { variant: "ghost" })))
           : row(id, `${stateOf(on)} in ${agent}`, harness === "claude" ? "The same in every project. Change it with /plugin in a Claude Code tab." : `The same in every project. Change it in ${agent}'s own settings.`, beside()),
       ),
     ]),
@@ -497,7 +497,7 @@ function placeCards(v, place, kind, list, can) {
 /** Whether agents leave out what they find by themselves, here or by default. (The core has none for Chats: they go by the default.) @param {Settings} v @param {Place} place */
 function policy(v, { id }) {
   const now = v.kit?.managed_only;
-  if (!now) return null;
+  if (!now) return v.sought === "tools-policy" ? spot("tools-policy", note("Only what Deckhand assigns · Not read yet")) : null;
   const place = toPlace(id);
   const can = v.may("library.tool_policy");
   const set = (/** @type {Context} */ cx, /** @type {Inherited} */ managed_only) => "chats" in place || (can && v.do(cx, { type: "library.tool_policy", managed_only, place }));

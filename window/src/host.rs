@@ -1014,7 +1014,7 @@ mod tests {
         // the prompt's own button, and what app.rs does itself
         assert_eq!(
             never,
-            ["cancel_pending", "browser_find", "quit", "show_files", "show_tools", "recent_tab", "use_previous_core", "files_reveal_active", "save_file", "save_all", "recovered_files", "edit_ui"],
+            ["cancel_pending", "browser_find", "quit", "show_files", "show_tools", "recent_tab", "files_reveal_active", "save_file", "save_all", "recovered_files", "edit_ui"],
             "an action that names a command, and never gets one"
         );
     }

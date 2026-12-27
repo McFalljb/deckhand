@@ -591,7 +591,7 @@ mod tests {
         let scene = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/scripts/menu.txt")).unwrap();
         let asked: Vec<&str> = scene.lines().filter_map(|l| l.strip_prefix("assert_menu ").or(l.strip_prefix("menu "))).map(|l| l.split(' ').next().unwrap()).collect();
         assert!(asked.contains(&"find_next") && asked.contains(&"settings_tab"));
-        assert_eq!(asked.into_iter().filter(|id| !ours.contains(id) && !matches!(*id, "look_study06" | "look_graphite")).collect::<Vec<_>>(), Vec::<&str>::new());
+        assert_eq!(asked.into_iter().filter(|id| !ours.contains(id)).collect::<Vec<_>>(), Vec::<&str>::new());
     }
 
     #[test]

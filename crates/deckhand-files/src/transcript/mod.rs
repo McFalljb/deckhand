@@ -12,6 +12,7 @@ pub mod claude;
 mod clean;
 pub mod codex;
 pub mod copilot;
+mod ends;
 mod find;
 mod indexer;
 pub mod pi;

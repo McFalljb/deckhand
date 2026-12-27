@@ -308,6 +308,10 @@ const SAY: [&str; 34] = [
     "unknown",
     "usage:",
 ];
+/// The same of a chat that ended with an error, in a line.
+pub fn what_went_wrong(error: &str) -> Clean {
+    Clean::from(cut(&error_lines(&said(error)), CAME).to_owned())
+}
 /// Up to three lines that say what went wrong. If none does, a little of the first: it can be anything.
 fn error_lines(output: &str) -> String {
     const FIRST: usize = 120;

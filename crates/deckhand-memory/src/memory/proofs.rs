@@ -1,6 +1,7 @@
 //! Who sees and changes what is as plan §3.16 C says it, for every kind of row and everybody who can ask; a query with the same sets
 //! finds the same; nobody gets more by having less; and what the user set lasts.
 
+mod asks;
 mod edges;
 mod notes;
 mod orders;
@@ -579,7 +580,18 @@ impl Chats {
             let file = db::Listed { path: path.clone(), stamp, conversation: name.into(), parent };
             let work = Work { failed_calls: Some(1), ..Work::default() };
             let clean = Clean::default;
-            let chat = owner.map(|it| db::Chat { conversation: name.into(), owner: Some(it.clone()), title: None, model: clean(), role: clean(), started: 1, ended: 1, turns: 1, work });
+            let chat = owner.map(|it| db::Chat {
+                conversation: name.into(),
+                owner: Some(it.clone()),
+                folder: None,
+                title: None,
+                model: clean(),
+                role: clean(),
+                started: 1,
+                ended: 1,
+                turns: 1,
+                work: work.clone(),
+            });
             let pieces = [(Said::ByUser, "speech"), (Said::Call, "call")].map(|(what, text)| Piece { turn: 1, what, at: 1, text: Clean::of(text), is_open: false });
             let so_far = db::SoFar { stamp, at: 1, ends: vec![], reader: String::new() };
             assert!(self.index.takes(&[db::Step { root, file, begins: true, is_end: true, so_far, chat, pieces: pieces.into() }], 0).unwrap());
@@ -613,17 +625,17 @@ impl Chats {
         let conversations: BTreeSet<(Harness, &str)> = self.are.keys().map(|(sign_in, name)| (sign_in.harness, &**name)).chain([(Harness::Pi, "unproved"), (Harness::Pi, "")]).collect();
         let (mut files, mut helpers) = (BTreeSet::new(), BTreeSet::new());
         for (harness, name) in conversations {
-            let of = index.files_of(sees, &db::ChatRef { harness, conversation: name.into() }).unwrap();
+            let of = index.files_of(sees, name).unwrap();
             files.extend(of.into_iter().map(|it| (it.sign_in, it.is.conversation)));
             helpers.extend(names(&index.helpers(sees, harness, name).unwrap()));
         }
         assert_eq!(files, speech);
         // (what an agent says is its own chat opens no other one of nobody's, and so not its helpers')
         assert!(helpers.iter().all(|(sign_in, name)| speech.contains(&(sign_in.clone(), name.strip_suffix("-helper").unwrap().into()))));
-        let (mut copy, is_cut) = index.snapshot(sees, None, 1000, LIMITS).unwrap();
+        let (mut copy, is_cut) = index.snapshot(sees, None, db::Most { chats: 1000, entries: 0 }, &[], LIMITS).unwrap();
         let mut count = |sql: &str| copy.query(sql, || false).unwrap().rows.len();
         let is = [count("SELECT 1 FROM sessions"), count("SELECT 1 FROM events WHERE role = 'user'"), count("SELECT 1 FROM events WHERE role = 'tool'")];
-        assert_eq!((is, is_cut), ([speech.len() + helpers.len(), speech.len(), calls.len()], false));
+        assert_eq!((is, is_cut), ([speech.len(), speech.len(), calls.len()], false));
         found
     }
 }
@@ -1217,6 +1229,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::NOTES_MAX | W::NOTES_OF_ONE_MAX => notes::there_are_so_many_notes_at_most,
         W::PINNED_CHARS_MAX => notes::all_pinned_notes_of_an_agent_fit_at_its_start,
         W::NOTES_A_DAY_STRICT | W::NOTES_A_DAY_BALANCED => notes::agents_change_notes_so_many_times_a_day,
+        W::PAGE_BYTES_MAX => asks::a_page_is_so_long_and_all_of_a_huge_turn_is_read,
         W::ENTRIES_MAX => timelines::a_timeline_takes_so_many_entries,
         W::ENTRIES_A_DAY_STRICT | W::ENTRIES_A_DAY => timelines::agents_add_so_many_entries_a_day,
     }

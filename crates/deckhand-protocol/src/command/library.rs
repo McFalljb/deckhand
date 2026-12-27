@@ -35,8 +35,11 @@ args! {
     pub struct MemoryMove { note: NoteRef, owner: NoteOwner }
     /// What `ledger.undo` does with a change of a note: it is as it was before that. What was forgotten comes back only so.
     pub struct MemoryUndo { change: ChangeId }
-    /// Without a query: the tables there are.
-    pub struct MemorySql { ; query: SomeText, limit: Positive }
+    /// Without a query: the tables there are. `conversation`: only that one is looked at, however many newer ones there are.
+    pub struct MemorySql { ; query: SomeText, conversation: ConversationId, limit: Positive }
+    /// Writes all notes and timelines down as Markdown, for a person to read: a file for each owner, in a folder where none of them is yet.
+    /// Nothing ever reads them again.
+    pub struct MemoryExport { folder: HostPath }
     pub struct MemoryRebuild { ; from_scratch: bool }
     pub struct MemorySetEnabled { on: bool }
     /// How long chats stay in the index; 0 for no limit.
@@ -61,7 +64,8 @@ impl MemoryTimeline {
     }
 }
 choice! {
-    pub enum MemoryKind { Notes, Chats, Skills }
+    /// `Timelines`: their entries. A summary is never found, since the entries under it are.
+    pub enum MemoryKind { Notes, Chats, Skills, Timelines }
     pub enum Speaker { User, Agent, Tool }
     pub enum LineKind {
         Entry,
@@ -85,9 +89,9 @@ union! {
     }
 }
 wire! {
-    /// `nowhere`: words that matched nothing at all. `indexed`: how much of everything was searched, in
-    /// thousandths, while the index is being built.
-    pub struct MemorySearchReply { hits: Vec<MemoryHit> ; nowhere: Vec<Line>, after: Line, indexed: u16 }
+    /// `nowhere`: words that are in nothing that whoever asks may see. `indexed`: how much of everything was searched, in
+    /// thousandths, while the index is being built. `so_far`: the same in words. It has numbers only for who sees everything.
+    pub struct MemorySearchReply { hits: Vec<MemoryHit> ; nowhere: Vec<Line>, after: Line, indexed: u16, so_far: Line }
     /// `open`: what `memory.open` takes.
     pub struct MemoryHit { open: MemoryRef, kind: MemoryKind, title: Line, snippet: String, date: Wall ; owner: NoteOwner, owner_name: Line, harness: HarnessId, project: ProjectId, turns: u32, failed_calls: u32, pinned: bool, locked: bool }
     /// `what`: what this is. Of a chat, the turns that were really read, which can be fewer than were asked for: it says
@@ -112,10 +116,12 @@ wire! {
     pub struct TimelineWaiting { timeline: TimelineId, blocks: u32 ; owner: NoteOwner, nap: NapTask }
     /// `block`: as it is named from now on. `waiting`: so many were taken back, with those above it.
     pub struct ForgetBlockReply { block: BlockRef, waiting: u32, change: ChangeId }
-    /// `truncated`: there are more rows than these. `chats_left_out`: there are more chats than one query looks at, so a count
-    /// can be too low.
+    /// `truncated`: there are more rows than these. `chats_left_out`: there are more chats, or entries of timelines, than one query looks
+    /// at, so a count can be too low.
     pub struct SqlReply { columns: Vec<String>, rows: Vec<Vec<Cell>>, truncated: bool, chats_left_out: bool ; tables: BTreeMap<String, Vec<String>> }
     pub struct ChangeReply { change: ChangeId }
+    /// `files`: so many were written.
+    pub struct MemoryExportReply { files: Count }
 }
 
 /// A value of `memory.sql`.

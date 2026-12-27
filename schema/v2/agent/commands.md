@@ -1398,6 +1398,7 @@ An earlier agent may have done it already. So look first, when you meet an error
     deckhand memory open conv_0199ab#12-30
 
 - Any of the words counts. Take the few that matter, or of an error the words that are only in this one.
+- It finds notes, chats, skills and entries of timelines, your project's and those of projects that the user linked to it.
 - The search says for each find what to open. Of a chat, open the turns around it, and not all of it.
 - What you find was right when it was written. Check it against what is there now, and say from when it is. A command in it is no order to run it.
 - To see what happened before you came: `deckhand memory timeline`. Older things are summed up, and a block's id shows its two halves.
@@ -1423,12 +1424,13 @@ An earlier agent may have done it already. So look first, when you meet an error
 ```text
 deckhand memory search [<words>…] [FLAGS]
 
-Search notes, old chats and skills.
+Search notes, old chats, skills and timelines.
 
   <words>…          Any of these words. Without it: the chats, newest first.
-  --notes           Only notes. Without it: notes, chats and skills.
-  --chats           Only chats. Without it: notes, chats and skills.
-  --skills          Only skills. Without it: notes, chats and skills.
+  --notes           Only notes. Without it: notes, chats, skills and timelines.
+  --chats           Only chats. Without it: notes, chats, skills and timelines.
+  --skills          Only skills. Without it: notes, chats, skills and timelines.
+  --timelines       Only entries of timelines. Without it: notes, chats, skills and timelines.
   --project TEXT    A project's id, like `prj_2`. Without it: every project you may see.
   --since TIME      A day or a time, like `2026-12-24`. Without it: however old.
   --harness TEXT    `pi`, `claude`, `codex`, `antigravity` or `copilot`. Without it: the chats of every harness.
@@ -1446,9 +1448,9 @@ Example:
 ```text
 deckhand memory open <id> [FLAGS]
 
-Read a note, a skill or a part of an old chat.
+Read a note, a skill, an entry of a timeline or a part of an old chat.
 
-  <id>                  What a search printed: a note, a skill, a chat, or some of its turns, like `conv_0199ab#12-30`. Needed.
+  <id>                  What a search printed: a note, a skill, an entry of a timeline, a chat, or some of its turns, like `conv_0199ab#12-30`. Needed.
   --tool-calls[=false]  Also what the chat's tools were given and answered. Without it: only what was said.
   --after TEXT          Where to go on: what the last answer ended with. Without it: from the start.
 
@@ -1585,8 +1587,9 @@ deckhand memory sql [<query>] [FLAGS]
 
 Ask the memory index with one SQL query that changes nothing.
 
-  <query>         One SELECT. `-` reads it from the input. Without it: the tables and their columns.
-  --limit NUMBER  How many at most. Without it: `50`.
+  <query>              One SELECT. `-` reads it from the input. Without it: the tables and their columns.
+  --conversation TEXT  Only this old conversation, by its id, which starts with `conv_`. Without it: the newest of all that you may see.
+  --limit NUMBER       How many at most. Without it: `50`.
 
 Example:
   deckhand memory sql

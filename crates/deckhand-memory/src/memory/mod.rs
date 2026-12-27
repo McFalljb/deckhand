@@ -13,7 +13,7 @@
 //! - **The index of the chats** is told where they are (`chats_are_in`) and that somebody says more (`has_more`). What is asked of it, it
 //!   is asked with `finds`.
 //! - **Notes** are rows, and the store is all the truth there is. `notes` has all that somebody sees; what isn't in it is forgotten, or was never
-//!   said. An index follows by each one's `version`. What each pinned one takes at a start is `takes_at_start`, and `owner_told` says whose a note is.
+//!   said. The index follows by each one's `version` whenever somebody asks it something: `ask`. What each pinned one takes at a start is `takes_at_start`, and `owner_told` says whose a note is.
 //! - **Timelines** are what happened, entry by entry. `timelines`, `entries`, `block` and `cover` tell what somebody sees of them, and `brings` takes in one
 //!   that was elsewhere. An entry, like a note, is what the store says now: read it anew before it is shown.
 //! - **Whoever writes something else down for later agents** asks first: whether its text may be there at all (`a_text`; of a
@@ -22,14 +22,19 @@
 //! - **Whoever brings notes in** says first what was forgotten (`brings_forgotten`), and then brings each note with its id (`brings_note`).
 
 mod access;
+mod ask;
 mod close;
+mod export;
 mod forget;
 mod index;
 mod links;
 mod note;
+mod open;
 #[cfg(test)]
 mod proofs;
 mod scan;
+mod search;
+mod sql;
 mod timeline;
 
 use std::collections::BTreeSet;
@@ -47,11 +52,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 use crate::{
-    engine::{
-        Cx, Handle, Now, Outcome,
-        command::{commands, stubs},
-        tokens::Given,
-    },
+    engine::{Cx, Handle, Now, Outcome, command::commands, tokens::Given},
     ledger,
     model::{self, Domain, Model, place::Place, rows::state},
     policy,
@@ -136,7 +137,7 @@ pub enum News {
 impl Domain for Memory {
     commands! {
         MemorySearch MemoryOpen MemoryNote MemoryLog MemoryTimeline MemoryNap MemoryForget MemoryForgetBlock MemoryPin MemoryLock MemoryMove MemoryUndo
-        MemorySql MemoryRebuild MemorySetEnabled MemorySetRetention MemoryLinkProjects ConversationSearch
+        MemorySql MemoryExport MemoryRebuild MemorySetEnabled MemorySetRetention MemoryLinkProjects ConversationSearch
     }
     fn view(view: ViewName, see: &See<'_>, into: &mut Views) {
         match view {
@@ -292,10 +293,4 @@ impl Handle<Memory> for MemorySetRetention {
 pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
     (view.memory_on, view.memory_days) = (see.model[Memory].is_on(), see.model[Memory].days());
     links::in_settings(see, view);
-}
-
-stubs! {
-    Memory;
-    library: MemorySearch MemoryOpen MemorySql;
-    desk: ConversationSearch;
 }

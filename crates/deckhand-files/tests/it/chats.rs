@@ -608,13 +608,27 @@ fn a_packed_file_says_how_it_ends() {
 // ---- what a chat took
 
 fn work(harness: Harness, lines: &[Value]) -> Work {
-    read(harness, lines).0.reader().about().work
+    read(harness, lines).0.reader().about().work.clone()
 }
 
 #[test]
 fn what_a_chat_took_is_said_as_far_as_its_harness_says_it() {
-    let none = Work { calls: Some(0), failed_calls: Some(0), failed_in_a_row: Some(0), interrupted: Some(0), ..Work::default() };
     for harness in FOUR {
+        let none = Some(0);
+        let compacted = none.filter(|_| matches!(harness, Harness::Claude | Harness::Pi));
+        let none = Work {
+            calls: none,
+            failed_calls: none,
+            failed_in_a_row: none,
+            interrupted: none,
+            same_in_a_row: none,
+            worked_later: none,
+            asked_again: none,
+            compacted,
+            waits: none,
+            waited: none,
+            ..Work::default()
+        };
         assert_eq!(work(harness, &[]), none, "{harness:?}");
         let its = work(harness, &same_chat(harness));
         assert_eq!((its.calls, its.failed_calls, its.failed_in_a_row, its.interrupted, its.tokens_in, its.cost), (Some(1), Some(1), Some(1), Some(0), None, None), "{harness:?}");
@@ -714,6 +728,57 @@ fn a_row_of_failures_and_a_broken_turn_are_counted_once() {
     ];
     assert_eq!(work(Harness::Claude, &lines).interrupted, Some(2));
     assert_eq!((work(Harness::Codex, &[aborted, told]).interrupted, work(Harness::Copilot, &[json!({"type": "abort", "data": {}})]).interrupted), (Some(1), Some(1)));
+}
+
+/// Pi's own lines, each so many seconds after the first.
+fn pi_at(seconds: i64, mut message: Value) -> Value {
+    message["timestamp"] = json!((1_790_000_000 + seconds) * 1000);
+    json!({"type": "message", "message": message})
+}
+#[test]
+fn how_a_chat_went_is_counted() {
+    let user = |at, text: &str| pi_at(at, json!({"role": "user", "content": text}));
+    let agent = |at, text: &str| pi_at(at, json!({"role": "assistant", "content": text}));
+    let call = |id: &str, command: &str, failed: bool| {
+        [
+            pi_at(0, json!({"role": "assistant", "content": [{"type": "toolCall", "id": id, "name": "bash", "arguments": {"command": command}}]})),
+            pi_at(0, json!({"role": "toolResult", "toolCallId": id, "toolName": "bash", "isError": failed, "content": if failed { "Error: no" } else { "fine" }})),
+        ]
+    };
+    let work = |lines: &[Value]| work(Harness::Pi, lines);
+    // the same call in a row; and one that failed, and then didn't
+    let its = work(&[call("1", "./a", true), call("2", "./a", true), call("3", "./a", false), call("4", "./b", true), call("5", "./a", false)].concat());
+    assert_eq!((its.same_in_a_row, its.worked_later), (Some(3), Some(1)));
+    // the same words again, however they are spaced; not the same later on
+    let its = work(&[user(0, "Try  again"), user(1, "try again"), user(2, "Now stop"), user(3, "try again")]);
+    assert_eq!(its.asked_again, Some(1));
+    // from half a minute to two hours it waited; and not while it was at work, or for a person who was away
+    let its = work(&[user(0, "a"), agent(10, "x"), user(40, "b"), agent(50, "x"), user(79, "c"), agent(100, "x"), user(7300, "d"), agent(7400, "x"), user(14_601, "e")]);
+    assert_eq!((its.waits, its.waited), (Some(2), Some(30 + 7200)));
+    // its last answer says what it came to, and an error is what it ended with
+    let failed = pi_at(9, json!({"role": "assistant", "content": "", "stopReason": "error", "errorMessage": "429 Too many requests"}));
+    let stopped = pi_at(10, json!({"role": "assistant", "content": "", "stopReason": "aborted"}));
+    let ended = |lines: &[Value]| {
+        let its = work(lines);
+        (its.outcome.map(|it| it.to_string()), its.end_error.map(|it| it.to_string()))
+    };
+    let done = agent(1, "Result: done");
+    assert_eq!(ended(&[user(0, "a"), done.clone()]), (Some("done".into()), None));
+    assert_eq!(ended(&[user(0, "a"), done.clone(), agent(2, "Bye.")]), (None, None));
+    let (outcome, why) = ended(&[done.clone(), failed.clone()]);
+    assert!(outcome.as_deref() == Some("error") && why.as_ref().is_some_and(|why| why.contains("429")), "{why:?}");
+    assert_eq!(ended(&[failed.clone(), stopped]), (None, None), "that the user stops it is no error");
+    assert_eq!(ended(&[failed, done]), (Some("done".into()), None));
+    // summed up; not where a program only shows another's chat
+    let compaction = |summary: &str, before: u64| json!({"type": "compaction", "summary": summary, "tokensBefore": before});
+    let its = work(&[compaction("So far.", 9000), compaction("So far.", 9_000_000), compaction("This conversation is held by Google Antigravity.", 1)]);
+    assert_eq!(its.compacted, Some(1));
+    // a helper waits for no user
+    let helper = Harness::Pi.chat_at("--w--/1_p1/x/run-0/session.jsonl").unwrap().helper.unwrap();
+    let (mut indexer, mut pieces) = (Indexer::new(Harness::Pi, 1, Some(&helper)), vec![]);
+    [agent(0, "x"), user(100, "b")].iter().for_each(|line| indexer.line(line.to_string().as_bytes(), &mut pieces));
+    let its = &indexer.reader().about().work;
+    assert_eq!((its.waits, its.waited, its.asked_again), (None, None, Some(0)));
 }
 
 // ---- the reviews' tests

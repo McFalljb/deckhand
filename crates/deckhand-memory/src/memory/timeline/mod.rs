@@ -16,7 +16,7 @@ pub(super) mod tree;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use deckhand_files::secrets::hidden;
+use deckhand_files::sqlite::memory as db;
 use deckhand_protocol::{
     command::library::{LineKind, NapTask, TimelineLine},
     error::{ErrorCode, Refusal},
@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Memory, Sees, Those, Whose,
+    ask::tells,
     forget::Print,
     note::{Author, From, rev_of},
 };
@@ -53,6 +54,9 @@ pub struct Timeline {
     pub last: ChangeId,
     #[serde(default)]
     pub(super) waits: Waits,
+    /// Increases whenever summaries are invalidated, even if they are replaced before a reader returns.
+    #[serde(default)]
+    pub(super) revisions: u64,
     /// Changes by which the texts of some entries are gone, that can still come back.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     holds: BTreeSet<ChangeId>,
@@ -112,6 +116,7 @@ fn opens(cx: &mut Cx<'_>, id: &TimelineId, it: &mut Timeline, spans: impl IntoIt
         cx.model[Memory].blocks.insert(key(id, *span), Block { rev: rev + 1, summary: None });
         it.waits.add(*span);
     }
+    it.revisions += all.len() as u64;
     Ok(all.len() as u32)
 }
 
@@ -139,12 +144,12 @@ impl<'a, 'c> Open<'a, 'c> {
     fn line(&self, it: Span) -> Result<TimelineLine, Refusal> {
         if it.width == 1 {
             let entry = read_entry(self.cx, self.id, it.first)?;
-            let (kind, text) = if self.is_hidden(&entry) { (LineKind::Forgotten, String::new()) } else { (LineKind::Entry, hidden(&entry.text).into_owned()) };
+            let (kind, text) = if self.is_hidden(&entry) { (LineKind::Forgotten, String::new()) } else { (LineKind::Entry, tells(&entry.text)) };
             return Ok(TimelineLine { kind, text, entry: Some(self.entry_name(it.first, &entry)), block: None, at: Some(entry.at) });
         }
         let Block { rev, summary } = read_block(self.cx, self.id, &self.it.waits, it)?;
         let (kind, text) = match summary.filter(|_| self.gone.is_empty()) {
-            Some(summary) => (LineKind::Summary, hidden(&summary).into_owned()),
+            Some(summary) => (LineKind::Summary, tells(&summary)),
             None => {
                 let end = |number| self.line(Span::entry(number)).map(|line| if line.kind == LineKind::Forgotten { "(forgotten)".into() } else { line.text });
                 (LineKind::Preview, format!("{} … {}", end(it.first)?, end(it.last())?))
@@ -168,7 +173,7 @@ impl<'a, 'c> Open<'a, 'c> {
 }
 impl Timeline {
     fn new(cx: &mut Cx<'_>, owner: Whose) -> Self {
-        Self { owner, length: 0, brought: 0, agents: 0, last: cx.new_id(), waits: Waits::default(), holds: BTreeSet::new(), looks: BTreeMap::new() }
+        Self { owner, length: 0, brought: 0, agents: 0, last: cx.new_id(), waits: Waits::default(), revisions: 0, holds: BTreeSet::new(), looks: BTreeMap::new() }
     }
 }
 
@@ -196,6 +201,27 @@ pub fn entries(cx: &Cx<'_>, sees: &Sees, of: &TimelineId, from: u32, most: u32) 
     let open = Open::new(cx, of, find(cx.model, sees, of)?);
     let all = (from..open.it.length).take(most as usize).map(|number| Ok((number, read_entry(cx, of, number)?)));
     Ok(all.collect::<Result<Vec<_>, Refusal>>()?.into_iter().filter(|(_, entry)| !open.is_hidden(entry)).collect())
+}
+/// The blocks that somebody sees, so many at most and the newest of each timeline first, each with its summary if that is told. And whether
+/// there are more.
+pub(super) fn summaries(cx: &Cx<'_>, sees: &Sees, all: &mut Vec<db::Block>, most: usize) -> Result<bool, Refusal> {
+    let mut skip = all.len();
+    let upto = most.min(skip + super::ask::ENTRIES as usize);
+    for (id, it) in timelines(cx.model, sees)? {
+        let open = Open::new(cx, id, it);
+        for span in (0..it.length).rev().flat_map(|number| Span::entry(number).above(number + 1)) {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            if all.len() == upto {
+                return Ok(true);
+            }
+            let summary = read_block(cx, id, &it.waits, span)?.summary.filter(|_| open.gone.is_empty());
+            all.push(db::Block { timeline: id.to_string(), first: span.first, last: span.last(), summary: summary.as_deref().map(tells) });
+        }
+    }
+    Ok(false)
 }
 /// The halves of a block as they are now, whichever revision is named.
 pub fn block(cx: &Cx<'_>, sees: &Sees, of: &BlockRef) -> Result<Vec<TimelineLine>, Refusal> {

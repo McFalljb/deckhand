@@ -3,9 +3,9 @@
 //! Everybody who counts turns counts them here, so turn 5 is the same one everywhere. **A turn is something that was said:** a
 //! call belongs to the one before it, and what a program put into the user's mouth is none.
 
-use super::{Call, Clean, Harness, Helper, Object, Outcome, Usage, calls, claude, codex, copilot, filled, full_model, hash, key, object, parse, pi, text};
+use super::{Call, Clean, Harness, Helper, Object, Outcome, Usage, calls, claude, codex, copilot, ends, filled, full_model, hash, key, object, parse, pi, text};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a chat is, as far as it was read. Times are seconds since 1970.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -24,7 +24,7 @@ pub struct About {
     pub work: Work,
 }
 /// What was done in a chat, and what that took. What its harness doesn't write down is `None`, and never 0.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub struct Work {
     pub calls: Option<u64>,
     /// Without a search that found nothing: most of them say that as if they had failed.
@@ -39,6 +39,69 @@ pub struct Work {
     pub tokens_from_cache: Option<u64>,
     /// In millionths of a US dollar.
     pub cost: Option<u64>,
+    /// So many times the same call came one after the other, at most.
+    pub same_in_a_row: Option<u64>,
+    /// Calls that failed first, and then the very same one didn't.
+    pub worked_later: Option<u64>,
+    /// So many times the user said just what they had said before.
+    pub asked_again: Option<u64>,
+    /// The chat so far was replaced by a summary.
+    pub compacted: Option<u64>,
+    /// So many times an answer waited for the user between half a minute and two hours, and how long that was in all, in seconds. Not of a
+    /// helper, which waits for no user.
+    pub waits: Option<u64>,
+    pub waited: Option<u64>,
+    /// What its last answer says it came to, or `error` if it ended with one.
+    pub outcome: Option<Clean>,
+    /// What that error says, in a line.
+    pub end_error: Option<Clean>,
+}
+
+impl Work {
+    /// Group equivalent session endings without the provider's reset time, file names or varying numbers.
+    pub(crate) fn end_error_sig(&self) -> Option<String> {
+        let error = self.end_error.as_ref()?.to_lowercase();
+        if error.contains("[redacted") {
+            return Some("<secret_redacted>".into());
+        }
+        let has = |words: &[&str]| words.iter().any(|word| error.contains(word));
+        let family = if has(&["rate_limit", "rate limit", "quota exceeded", "usage limit", "hit your limit", "too many requests", "http 429", "status 429"]) {
+            "rate_limit"
+        } else if error.contains("read-only session") && error.contains("mutating commands") {
+            "read_only_blocked"
+        } else if error.contains("blocked:") && error.contains("sleep") {
+            "blocked_sleep"
+        } else if has(&["modulenotfounderror:", "importerror:"]) {
+            "python_import_error"
+        } else if error.contains("sed:") && error.contains("invalid command code") {
+            "sed_invalid_command"
+        } else if has(&["text not found", "could not find the exact text", "old_string not found", "could not find edits["]) {
+            return Some("edit:text_not_found".into());
+        } else if has(&["clang: error:", "undefined symbols for architecture", "ld: symbol(s) not found"]) {
+            "compiler_linker_error"
+        } else if has(&["enoent", "no such file or directory", "file does not exist"]) {
+            "enoent"
+        } else if has(&["command timed out", "timed out after"]) {
+            "timeout"
+        } else if error.contains("working directory") && error.contains("no longer exists") {
+            "cwd_missing"
+        } else {
+            let words = error
+                .split_whitespace()
+                .map(|word| {
+                    if word.contains('/') {
+                        "<path>"
+                    } else if word.starts_with(|c: char| c.is_ascii_digit()) {
+                        "<n>"
+                    } else {
+                        word
+                    }
+                })
+                .collect::<Vec<_>>();
+            return Some(format!("session:{}", words.join(" ").trim_end_matches('.')));
+        };
+        Some(format!("session:{family}"))
+    }
 }
 
 /// A thing in a chat, as it stands there: **with its secrets.** Who keeps or shows any of it makes it [`Clean`].
@@ -88,6 +151,17 @@ pub struct Reader {
     failed: u64,
     /// Those of a search that wait for what comes of them, by a hash of their id.
     searches: BTreeSet<u64>,
+    /// Of calls that wait for what comes of them, what each is, by a hash of its id. And what of that has failed so far.
+    calling: BTreeMap<u64, u64>,
+    not_yet: BTreeSet<u64>,
+    /// What the last call was, and how often it came by now.
+    same: (u64, u64),
+    /// What the user said last, by a hash.
+    asked: u64,
+    /// When the last answer was over that called nothing more, as long as nobody has said anything to it.
+    answered: Option<i64>,
+    /// What the last answer that says something came to.
+    came_to: Option<Clean>,
     /// The user has broken off this turn. It can be written down twice.
     is_interrupted: bool,
     /// The last answer with a usage, by a hash of its id, and what it took: Claude Code writes both once for each part of it.
@@ -109,7 +183,25 @@ impl Reader {
     pub fn new(harness: Harness, written: i64, helper: Option<&Helper>) -> Self {
         let work = match harness {
             Harness::Antigravity => Work::default(),
-            _ => Work { calls: Some(0), failed_calls: Some(0), failed_in_a_row: Some(0), interrupted: Some(0), ..Work::default() },
+            _ => {
+                let none = Some(0);
+                // (of the others nobody knows how they write it down)
+                let compacted = none.filter(|_| matches!(harness, Harness::Claude | Harness::Pi));
+                let waits = none.filter(|_| helper.is_none());
+                Work {
+                    calls: none,
+                    failed_calls: none,
+                    failed_in_a_row: none,
+                    interrupted: none,
+                    same_in_a_row: none,
+                    worked_later: none,
+                    asked_again: none,
+                    compacted,
+                    waits,
+                    waited: waits,
+                    ..Work::default()
+                }
+            }
         };
         Self {
             harness,
@@ -124,6 +216,12 @@ impl Reader {
             twins: codex::Turns::default(),
             failed: 0,
             searches: BTreeSet::new(),
+            calling: BTreeMap::new(),
+            not_yet: BTreeSet::new(),
+            same: (0, 0),
+            asked: 0,
+            answered: None,
+            came_to: None,
             is_interrupted: false,
             last: None,
             now: written,
@@ -186,14 +284,20 @@ impl Reader {
                 self.took(message.id, message.usage);
                 let said = message.text();
                 let is_error = message.is_api_error || message.error.is_some();
-                if !message.is_user && (says_interrupted(&said) || is_error && calls::was_denied(&format!("{said} {}", message.error.unwrap_or_default()))) {
+                let is_broken_off = !message.is_user && (says_interrupted(&said) || is_error && calls::was_denied(&format!("{said} {}", message.error.unwrap_or_default())));
+                self.said(message.is_user, &said, each);
+                if !message.is_user && message.is_turn {
+                    let why = [&*said, message.error.unwrap_or_default()].into_iter().find(|it| !it.is_empty()).unwrap_or_default();
+                    self.answers(&said, message.calls().next().is_some(), (is_error && !is_broken_off).then_some(why));
+                }
+                if is_broken_off {
                     self.is_broken_off();
                 }
-                self.said(message.is_user, &said, each);
                 message.calls().for_each(|call| self.calls(call, each));
                 message.outcomes().for_each(|outcome| self.came(None, outcome, each));
             }
-            claude::Line::Compacted | claude::Line::Other => {}
+            claude::Line::Compacted => add(&mut self.about.work.compacted, 1),
+            claude::Line::Other => {}
         }
     }
 
@@ -216,6 +320,9 @@ impl Reader {
                 }
                 if self.twins.is_new(&message) {
                     self.said(message.is_user, &message.text, each);
+                    if !message.is_user {
+                        self.answers(&message.text, false, None);
+                    }
                 }
             }
             codex::Line::Call(call) => self.calls(call, each),
@@ -247,6 +354,7 @@ impl Reader {
             copilot::Line::Answer { text, model } => {
                 self.with_model(model);
                 self.said(false, text, each);
+                self.answers(text, false, None);
             }
             copilot::Line::Call(call) => self.calls(call, each),
             copilot::Line::Outcome(outcome) => self.came(None, outcome, each),
@@ -279,20 +387,31 @@ impl Reader {
             pi::Line::Message(message) => {
                 self.with_model(message.model.map(|model| full_model(message.provider, model)).as_deref());
                 self.took(None, message.usage);
-                if message.stop_reason == Some("aborted") {
-                    self.is_broken_off();
-                }
                 self.is_from(message.time, line);
                 let said = message.text();
                 self.with_role(|| pi::active_agent(&said).filter(|_| message.is_user));
                 self.said(message.is_user, &said, each);
+                let is_broken_off = message.stop_reason == Some("aborted");
+                if !message.is_user {
+                    let why = message.error.filter(|why| !why.trim().is_empty()).or((message.stop_reason == Some("error")).then_some(""));
+                    self.answers(&said, message.calls().next().is_some(), why.filter(|_| !is_broken_off));
+                }
+                if is_broken_off {
+                    self.is_broken_off();
+                }
                 message.calls().for_each(|call| self.calls(call, each));
             }
             pi::Line::Outcome { tool, outcome, time, .. } => {
                 self.is_from(time, line);
                 self.came(Some(tool).filter(|tool| !tool.is_empty()), outcome, each);
             }
-            pi::Line::Compacted { usage, .. } | pi::Line::BranchSummary { usage } => self.took(None, usage),
+            pi::Line::Compacted { usage, summary, tokens_before } => {
+                self.took(None, usage);
+                // (one that a program made of another's chat, to show it here, is none)
+                let is_one = tokens_before <= COMPACTED_MOST && !summary.is_some_and(|it| it.trim().starts_with("This conversation is held by Google Antigravity"));
+                add(&mut self.about.work.compacted, u64::from(is_one));
+            }
+            pi::Line::BranchSummary { usage } => self.took(None, usage),
             pi::Line::Model { .. } | pi::Line::Custom { .. } | pi::Line::Other => {}
         }
     }
@@ -309,6 +428,7 @@ impl Reader {
         }
         if by_user {
             self.is_interrupted = false;
+            self.asks(text);
             if self.titles.asked.is_none() {
                 self.titles.asked = as_title(text);
             }
@@ -323,7 +443,35 @@ impl Reader {
         }
         is_notice(text)
     }
+    /// A person said this.
+    fn asks(&mut self, text: &str) {
+        let asked = hash(&text.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" "));
+        let work = &mut self.about.work;
+        add(&mut work.asked_again, u64::from(asked == self.asked));
+        self.asked = asked;
+        if let Some(waited) = self.answered.take().map(|at| self.now - at).filter(|waited| WAITED.contains(waited) && !self.is_helper) {
+            add(&mut work.waits, 1);
+            add(&mut work.waited, waited as u64);
+        }
+    }
+    /// An answer, or a part of one. `error`: it ended with one, which says this.
+    fn answers(&mut self, text: &str, goes_on: bool, error: Option<&str>) {
+        if !goes_on {
+            self.answered = Some(self.now);
+        }
+        if !text.trim().is_empty() {
+            self.came_to = ends::outcome(text).map(Clean::from);
+        }
+        self.ends(error);
+    }
+    fn ends(&mut self, error: Option<&str>) {
+        let work = &mut self.about.work;
+        work.outcome = if error.is_some() { Some("error".into()) } else { self.came_to.clone() };
+        work.end_error = error.map(calls::what_went_wrong).filter(|it| !it.is_empty());
+    }
     fn is_broken_off(&mut self) {
+        // (that is no error of the chat's)
+        self.ends(None);
         if !std::mem::replace(&mut self.is_interrupted, true) {
             add(&mut self.about.work.interrupted, 1);
         }
@@ -336,6 +484,15 @@ impl Reader {
             }
             self.searches.insert(hash(call.id));
         }
+        let is = what_it_is(call.name, call.arguments);
+        self.same = if self.same.0 == is { (is, self.same.1 + 1) } else { (is, 1) };
+        self.about.work.same_in_a_row = self.about.work.same_in_a_row.max(Some(self.same.1));
+        if !call.id.is_empty() {
+            if self.calling.len() >= calls::WAITING {
+                self.calling.clear();
+            }
+            self.calling.insert(hash(call.id), is);
+        }
         self.part(What::Call(call), each);
     }
     fn came(&mut self, tool: Option<&str>, outcome: Outcome<'_>, each: Each<'_>) {
@@ -345,6 +502,13 @@ impl Reader {
         let work = &mut self.about.work;
         add(&mut work.failed_calls, u64::from(counts));
         work.failed_in_a_row = work.failed_in_a_row.max(Some(self.failed));
+        if let Some(is) = self.calling.remove(&hash(outcome.id)).or_else(|| Some(what_it_is(tool?, None))) {
+            if !counts {
+                add(&mut work.worked_later, u64::from(self.not_yet.remove(&is)));
+            } else if self.not_yet.len() < calls::WAITING {
+                self.not_yet.insert(is);
+            }
+        }
         if failed && calls::was_denied(&outcome.text) {
             self.is_broken_off();
         }
@@ -406,6 +570,14 @@ impl Reader {
         self.about.started = Some(self.about.started.map_or(at, |started| started.min(at)));
         self.about.ended = self.about.ended.max(Some(at));
     }
+}
+/// How long an answer waits for the user, in seconds, if it does. (v1's bounds: whoever is away longer isn't waited for.)
+const WAITED: std::ops::RangeInclusive<i64> = 30..=7200;
+/// Tokens that a chat has before it is summed up. More is a number that a program made up.
+const COMPACTED_MOST: u64 = 5_000_000;
+/// What a call is, whichever its id: the same one is the same number.
+fn what_it_is(name: &str, arguments: Option<&serde_json::Value>) -> u64 {
+    hash(&format!("{}|{}", name.trim().to_lowercase(), arguments.map(ToString::to_string).unwrap_or_default()))
 }
 fn add(sum: &mut Option<u64>, more: u64) {
     *sum = Some(sum.unwrap_or(0).saturating_add(more));

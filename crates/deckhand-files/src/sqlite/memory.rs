@@ -2,7 +2,7 @@
 //!
 //! - [`STORE`] is what exists nowhere else: which project and account a chat belongs to. It survives the end of the program, and a power
 //!   cut if whoever writes asks for that.
-//! - [`INDEX`] is a cache of the notes, chats and skills, built from those rows and files. Losing it loses nothing.
+//! - [`INDEX`] is a cache of the notes, timelines, chats and skills, built from those rows and files. Losing it loses nothing.
 //!
 //! **The index holds readings:** what was read of one state of one file, and what that very text proved (whose, called what, how old).
 //! 1. A file that has only grown goes on in its reading. Any other change begins a new one, and the old one goes in the same transaction.
@@ -23,6 +23,7 @@
 mod ask;
 mod chats;
 mod number;
+mod own;
 #[cfg(feature = "zstd")]
 mod unpacks;
 
@@ -35,8 +36,9 @@ use std::{
     time::Duration,
 };
 
-pub use ask::{Filter, Hit, Listing, Own, Sees, SignIn, Those, What};
-pub use chats::{Chat, ChatRef, File, Keeps, Listed, Root, SoFar, Stamp, Step};
+pub use ask::{Block, Filter, Hit, Listing, Most, OwnChat, Sees, SignIn, Those, What};
+pub use chats::{Chat, File, Keeps, Listed, Root, SoFar, Stamp, Step};
+pub use own::{Lacks, NoteFacts, Own, Timeline};
 #[cfg(feature = "zstd")]
 pub use unpacks::{Unpacked, Unpacks};
 
@@ -208,7 +210,7 @@ pub const STORE: Schema = Schema { id: 0x4468_6d73, steps: &[STORE_1] };
 
 /// By which rules the index was made: its tables, what is taken out of a chat, and what is hidden. **Whoever changes any of these counts
 /// it up,** so that an index that was made by the old ones is made anew. (`tests/it/memory.rs` says when somebody forgot.)
-pub const MADE_BY: usize = 10;
+pub const MADE_BY: usize = 12;
 
 /// `memory-index.db`. (Its version is the number of its steps, and nobody goes from one to the next: so there is only the last.)
 pub const INDEX: Schema = Schema { id: 0x4468_6d69, steps: &INDEX_STEPS };
@@ -257,11 +259,14 @@ CREATE TABLE root (
   UNIQUE (harness, account, folder)
 ) STRICT;
 
--- What was read of one state of one file: of a chat's, or of a skill. A note is no file but a row of the core's: its `path` is its id.
+-- What was read of one state of one file: of a chat's, or of a skill. A note is no file but a row of the core's: its `path` is its id,
+-- and `reader` says which one. So are the entries of a timeline, some 260,000 in each reading: `at` says up to which they were read,
+-- and `reader` what was forgotten by then (`own.rs`).
 CREATE TABLE reading (
   id           INTEGER PRIMARY KEY AUTOINCREMENT, -- none is given twice: its pieces go later than it does
   root         INTEGER, -- of a chat's. One that isn't there any more: nobody finds it
   owner        BLOB, -- whose notes or skills these are: their tag in the store
+  timeline     TEXT, -- whose entries these are
   path         TEXT NOT NULL,
   parent       TEXT, -- of a helper's: the file with the chat that started it
   -- the state that was read
@@ -292,9 +297,18 @@ CREATE TABLE reading (
   tokens_out        INTEGER,
   tokens_from_cache INTEGER,
   cost              INTEGER, -- in millionths of a US dollar
+  same_in_a_row     INTEGER,
+  worked_later      INTEGER,
+  asked_again       INTEGER,
+  compacted         INTEGER,
+  waits             INTEGER,
+  waited            INTEGER, -- in seconds
+  outcome           TEXT,
+  end_error         TEXT,
   pieces       INTEGER NOT NULL, -- so many places it takes, or took: the first is its title's, also if it has none
   reader       TEXT NOT NULL, -- what the reader knew at that place
-  CHECK ((root IS NULL) = (owner IS NOT NULL)),
+  folder       TEXT, -- where it was begun: what it really is, if somebody could look
+  CHECK ((root IS NOT NULL) + (owner IS NOT NULL) + (timeline IS NOT NULL) = 1),
   CHECK (tag IS NULL OR (root IS NOT NULL AND conversation IS NOT NULL AND model IS NOT NULL AND role IS NOT NULL AND started IS NOT NULL AND ended IS NOT NULL AND turns IS NOT NULL)),
   CHECK (tag IS NOT NULL OR (conversation IS NULL AND title IS NULL)),
   CHECK (NOT has_text OR parent IS NULL) -- a helper's is only on the lists
@@ -304,6 +318,19 @@ CREATE INDEX reading_tag ON reading (tag);
 CREATE INDEX reading_root ON reading (root);
 CREATE INDEX reading_age ON reading (ended, pieces, root) WHERE tag IS NOT NULL AND parent IS NULL;
 CREATE INDEX reading_text ON reading (ended) WHERE has_text;
+CREATE INDEX reading_timeline ON reading (timeline) WHERE timeline IS NOT NULL;
+
+-- Files with chats that nobody has read yet, as this round has found them: they are on the list of who sees everything, by their names.
+CREATE TABLE unread (
+  root         INTEGER NOT NULL,
+  path         TEXT NOT NULL,
+  conversation TEXT NOT NULL,
+  disk         INTEGER NOT NULL,
+  file         INTEGER NOT NULL,
+  size         INTEGER NOT NULL,
+  modified     INTEGER NOT NULL,
+  PRIMARY KEY (root, path)
+) STRICT;
 
 -- Whose pieces are still to be deleted, and about how many. Only these two write it.
 CREATE TABLE gone (reading INTEGER PRIMARY KEY, pieces INTEGER NOT NULL) STRICT;
@@ -332,7 +359,7 @@ CREATE TABLE piece (
 ) STRICT;
 CREATE INDEX piece_open ON piece (id) WHERE is_open;
 
--- What a note has besides. (One that was read anew is here twice until what was read before is deleted.)
+-- What a note has besides.
 CREATE TABLE note (
   piece     INTEGER PRIMARY KEY REFERENCES piece (id) ON DELETE CASCADE,
   id        TEXT NOT NULL CHECK (id <> ''),

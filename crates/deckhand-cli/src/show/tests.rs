@@ -156,6 +156,7 @@ fn sample_of(pattern: &str, id: u64) -> String {
         "^tl_[^#]+[.][0-9]+-[0-9]+#[0-9]+$" => format!("tl_k{id}.0-1#1"),
         "^(note_[^#]+|tl_[^#]+[.][0-9]+)#[0-9a-f]{8}$" => format!("note_k{id}#9f3c01aa"),
         "^(note|skill|conv|sess)_" => format!("note_k{id}"),
+        _ if begins.starts_with("note|skill|conv)_|") => format!("note_k{id}"),
         _ if begins.starts_with("req_") => format!("req_{id:016x}_0123456789abcdef_7"),
         _ if begins.starts_with("[A-Za-z0-9]") => format!("deploy-{id}"),
         _ if !prefix.is_empty() => format!("{prefix}_{id}"),

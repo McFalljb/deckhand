@@ -89,7 +89,7 @@ fn text(pattern: &str) -> String {
         "[0-9a-f]{64}$" => "1".repeat(64),
         it if it.starts_with("req_") => format!("req_{0}_{0}_1", "1".repeat(16)),
         it if it.starts_with("((agt|tab)") => "agt_1".into(),
-        it if it.starts_with("(note|") => "note_x".into(),
+        it if it.starts_with("((note|") => "note_x".into(),
         it if it.starts_with("note_[^#]") || it.starts_with("(note_[^#]") => "note_x#11111111".into(),
         "tl_[^#]+[.][0-9]+-[0-9]+#[0-9]+$" => "tl_x.0-1#1".into(),
         it if it.starts_with("/") => "/x".into(),

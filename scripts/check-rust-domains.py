@@ -40,7 +40,9 @@ PURE += ["deckhand_files::secrets", "deckhand_files::sqlite::rows::FAR"]  # (the
 PURE += ["deckhand_files::acts"]  # they work on the disk that somebody gives them, and none is in there
 # What goes into the memory's index and comes out of it. (Not the module: that opens files.)
 PURE += [f"deckhand_files::sqlite::memory::{name}" for name in """
-    Chat ChatRef Error File Filter Hit Keeps Listed Listing Own Owner Root Sees SignIn SoFar Stamp Step Those Unpacked Unpacks What""".split()]
+    Block Chat Error File Filter Hit Keeps Lacks Listed Listing Most NoteFacts Own OwnChat Owner Root Sees SignIn SoFar Stamp Step Those Timeline Unpacked Unpacks What""".split()]
+# (what a query may take, and what came of it: whoever runs one has the copy that it runs over)
+PURE += [f"deckhand_files::sqlite::query::{name}" for name in ("Answer", "QueryError", "QueryLimits", "Value")]
 # Only its name may be used, and no function of it such as `open`: whoever has one got it from their `Outside`.
 GIVEN = ["deckhand_files::sqlite::memory::Index"]
 PURE += [f"deckhand_files::secrets::{it}" for it in ("hidden", "last_lines", "Begins", "MOST")]  # they look at a text

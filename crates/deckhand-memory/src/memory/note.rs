@@ -130,7 +130,7 @@ impl Note {
         format!("{} ({}{})", quoted(&self.text), self.name(id), if self.pinned { ", pinned" } else { "" })
     }
     /// The chats that it came from, as far as somebody sees them.
-    fn chats_for<'a>(&'a self, sees: &'a Sees) -> impl Iterator<Item = &'a ConversationId> {
+    pub(super) fn chats_for<'a>(&'a self, sees: &'a Sees) -> impl Iterator<Item = &'a ConversationId> {
         self.chats.iter().filter(move |it| chat_is_seen(it, sees)).map(|it| &it.conversation)
     }
 }
@@ -143,8 +143,11 @@ pub(super) fn chat_is_seen(it: &From, sees: &Sees) -> bool {
 
 // ---- what others use
 
-/// All notes that somebody sees, and to the user all there are. An index follows them: one that it has with another `version` it reads anew, and
-/// what isn't here goes.
+/// One of them, as it is now, to show it.
+pub(super) fn seen<'a>(model: &'a Model, sees: &Sees, id: &NoteId) -> Option<&'a Note> {
+    model[Memory].notes.get(id).filter(|note| note.may(sees, Act::See))
+}
+/// All notes that somebody sees, and to the user all there are.
 pub fn notes<'a>(model: &'a Model, sees: &'a Sees) -> Result<impl Iterator<Item = (&'a NoteId, &'a Note)>, Refusal> {
     Ok(model[Memory].is_readable()?.notes.iter().filter(|(_, note)| note.may(sees, Act::See)))
 }
@@ -600,7 +603,7 @@ pub fn told(see: &See<'_>, owner: &Owner) -> NoteOwner {
         Owner::Unknown => NoteOwner::Unknown(OwnerUnknown {}),
     }
 }
-fn called(see: &See<'_>, owner: &Owner) -> String {
+pub(super) fn called(see: &See<'_>, owner: &Owner) -> String {
     match owner {
         Owner::Everyone => "everyone".into(),
         Owner::Folder(at) => format!("all projects in {}", see.named(at)),

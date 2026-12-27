@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use deckhand_files::sqlite::{
-    memory::{ChatRef, Filter, Index, Listing, Owner, Sees, SignIn as Account, Those},
+    memory::{Filter, Index, Listing, Most, Owner, Sees, SignIn as Account, Those},
     query::QueryLimits,
 };
 use deckhand_protocol::{caller::Caller, command::library::MemorySetRetention, text::HarnessId, view::ViewName};
@@ -26,6 +26,7 @@ use crate::{
 
 /// (In two parts: nobody is to find one here.)
 const SECRET: &str = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");
+const MOST: Most = Most { chats: 1000, entries: 1000 };
 const LIMITS: QueryLimits = QueryLimits { sql_bytes: 4096, value_bytes: 8192, columns: 32, depth: 24, selects: 4, steps: 50_000_000, rows: 100_000, bytes: 1 << 26, memory: 256 << 20 };
 
 fn at(path: &str) -> Place {
@@ -61,7 +62,7 @@ fn lines(all: &[Value]) -> String {
     all.iter().map(|line| format!("{line}\n")).collect()
 }
 /// As zstd writes what it can't make smaller: a window of 2 MiB, and blocks with their length and whether each is the last.
-fn packed(text: &[u8]) -> Vec<u8> {
+pub(in crate::memory) fn packed(text: &[u8]) -> Vec<u8> {
     let parts: Vec<&[u8]> = if text.is_empty() { vec![text] } else { text.chunks(1 << 17).collect() };
     let block = |(n, part): (usize, &&[u8])| [&(part.len() << 3 | usize::from(n + 1 == parts.len())).to_le_bytes()[..3], part].concat();
     let blocks = parts.iter().enumerate().flat_map(block);
@@ -127,7 +128,7 @@ fn all_in(desk: &Desk) -> Vec<(Vec<Listing>, String)> {
             let sees = sees(harness, account);
             let mut chats = listed(index, &sees);
             chats.sort_by(|a, b| a.conversation.cmp(&b.conversation));
-            let events = index.snapshot(&sees, None, 1000, LIMITS).unwrap().0.query("SELECT * FROM events ORDER BY 1, 3, 6", || false).unwrap();
+            let events = index.snapshot(&sees, None, MOST, &[], LIMITS).unwrap().0.query("SELECT * FROM events ORDER BY 1, 3, 6", || false).unwrap();
             (chats, format!("{:?}", events.rows))
         })
     })
@@ -381,7 +382,7 @@ fn is_what_was_written(desk: &Desk, written: &Written) -> Result<(), TestCaseErr
     };
     for (account, harness, name, own) in CHATS {
         let is = look(desk, |index| {
-            let mut found = index.snapshot(&sees(harness, account), Some((harness, name)), 9, LIMITS).unwrap().0;
+            let mut found = index.snapshot(&sees(harness, account), Some(name), MOST, &[], LIMITS).unwrap().0;
             found.query("SELECT body FROM events ORDER BY seq", || false).unwrap().rows
         });
         let is: Vec<String> = is.iter().map(|row| format!("{:?}", row[0])).collect();
@@ -1029,7 +1030,7 @@ fn no_secret_is_in_the_databases() {
     // (and it would be found if it were there)
     std::fs::write(folder.path().join("own"), SECRET).unwrap();
     assert!(has(&folder.path().join("own")));
-    let files = look(&desk, |index| index.files_of(&Sees::everything(), &ChatRef { harness: Harness::Pi, conversation: "p1".into() }).unwrap());
+    let files = look(&desk, |index| index.files_of(&Sees::everything(), "p1").unwrap());
     assert_eq!(files[0].is.path, FILES[10]);
 }
 
@@ -1044,8 +1045,8 @@ fn a_copy_under_another_account_is_not_a_path_of_mine() {
     builds(&mut desk);
     for (account, path) in [("/a", FILES[0]), ("/b", FILES[2])] {
         let mine = sees(Harness::Claude, account);
-        let chat = ChatRef { harness: Harness::Claude, conversation: "c1".into() };
-        let files = look(&desk, |index| index.files_of(&mine, &chat).unwrap());
+        let chat = "c1";
+        let files = look(&desk, |index| index.files_of(&mine, chat).unwrap());
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].is.path, path);
     }
@@ -1157,7 +1158,7 @@ fn a_complete_last_record_needs_no_newline_and_is_not_counted_twice() {
     builds_more(&mut desk);
     assert_eq!(only(&desk).turns, 3);
     assert_eq!(finds(&desk, &Sees::everything(), "nextmarker"), [("c1".into(), 3)]);
-    let events = look(&desk, |index| index.snapshot(&Sees::everything(), None, 9, LIMITS).unwrap().0.query("SELECT body FROM events", || false).unwrap().rows);
+    let events = look(&desk, |index| index.snapshot(&Sees::everything(), None, MOST, &[], LIMITS).unwrap().0.query("SELECT body FROM events", || false).unwrap().rows);
     assert_eq!(events.len(), 3, "{events:?}");
 }
 
@@ -1253,7 +1254,7 @@ fn a_user_can_still_ask_what_a_chat_cost_and_what_went_wrong() {
     disk(&desk).put(FILES[10], lines(&text));
     builds(&mut desk);
     let result = look(&desk, |index| {
-        let (mut copy, cut) = index.snapshot(&Sees::everything(), None, 10, LIMITS).unwrap();
+        let (mut copy, cut) = index.snapshot(&Sees::everything(), None, MOST, &[], LIMITS).unwrap();
         assert!(!cut);
         copy.query(
             "SELECT session_id FROM sessions WHERE tool_calls=1 AND max_err_streak=1
@@ -1291,10 +1292,11 @@ fn has_one_mark(changes: &[(u8, bool, bool)]) -> Result<(), TestCaseError> {
         disk(&desk).at_call(1, move |disk| if is_new_file { disk.put_anew(FILES[10], text) } else { disk.put(FILES[10], text) });
         steps(&mut desk, 1);
         look(&desk, |index| index.check().unwrap());
-        for chat in look(&desk, |index| listed(index, &Sees::everything())) {
+        // (one that nobody has read yet is on the list by its file alone)
+        for chat in look(&desk, |index| listed(index, &Sees::everything())).into_iter().filter(|chat| chat.turns > 0) {
             let mark = &chat.conversation;
             let rows = look(&desk, |index| {
-                let mut found = index.snapshot(&Sees::everything(), None, 9, LIMITS).unwrap().0;
+                let mut found = index.snapshot(&Sees::everything(), None, MOST, &[], LIMITS).unwrap().0;
                 found.query("SELECT body FROM events", || false).unwrap().rows
             });
             prop_assert!(!rows.is_empty() && rows.iter().all(|row| format!("{:?}", row[0]).contains(&**mark)), "{mark}: {rows:?}");
@@ -1397,8 +1399,8 @@ fn what_nobody_has_read_changes_nothing_of_what_was_read() {
     disk(&desk).delete(FILES[8]);
     // it can't be read, and what is there is what was read: the same chat, in the same file
     builds(&mut desk);
-    let named = ChatRef { harness: Harness::Codex, conversation: "x1".into() };
-    let files = |desk: &Desk| look(desk, |index| index.files_of(&Sees::everything(), &named).unwrap().len());
+    let named = "x1";
+    let files = |desk: &Desk| look(desk, |index| index.files_of(&Sees::everything(), named).unwrap().len());
     assert_eq!((names(&desk, &Sees::everything()), files(&desk)), (vec!["x1".to_owned()], 1));
     builds_more(&mut desk);
     assert_eq!(files(&desk), 0);

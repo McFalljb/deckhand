@@ -261,6 +261,7 @@ pub static REPLIES: &[&Is] = &[
     &NoteReply, // memory.move
     &Done, // memory.undo
     &SqlReply, // memory.sql
+    &MemoryExportReply, // memory.export
     &Done, // memory.rebuild
     &Done, // memory.set_enabled
     &Done, // memory.set_retention
@@ -534,9 +535,10 @@ pub static ManifestEvent: Is = Record(&[must("event", &Text(Others))]);
 pub static ManifestLinkHandler: Is = Record(&[may("action", &Text(Others)), must("id", &Text(Others)), may("pane", &Text(Others)), must("pattern", &Text(Others))]);
 pub static ManifestPane: Is = Record(&[may("argv", &List(&Text(Others))), may("entry", &Text(Others)), may("folder", &Text(Others)), must("id", &Text(Others)), must("kind", &Choice), may("placement", &Text(Others)), must("title", &Text(Others))]);
 pub static MatchedNews: Is = Record(&[must("lines", &List(&Text(Others))), may("more", &Number), must("task", &TaskRow)]);
+pub static MemoryExportReply: Is = Record(&[must("files", &Number)]);
 pub static MemoryHit: Is = Record(&[must("date", &Moment), may("failed_calls", &Number), may("harness", &Ident("")), must("kind", &Choice), may("locked", &Truth), must("open", &Ident("")), may("owner", &NoteOwner), may("owner_name", &Text(Others)), may("pinned", &Truth), may("project", &Ident("project")), must("snippet", &Text(Others)), must("title", &Text(Others)), may("turns", &Number)]);
 pub static MemoryOpenReply: Is = Record(&[may("after", &Text(Deckhand)), must("date", &Moment), may("note", &NoteRow), must("text", &Text(Others)), must("title", &Text(Others)), may("turns", &List(&TurnRow)), must("what", &Ident(""))]);
-pub static MemorySearchReply: Is = Record(&[may("after", &Text(Deckhand)), must("hits", &List(&MemoryHit)), may("indexed", &Number), may("nowhere", &List(&Text(Others)))]);
+pub static MemorySearchReply: Is = Record(&[may("after", &Text(Deckhand)), must("hits", &List(&MemoryHit)), may("indexed", &Number), may("nowhere", &List(&Text(Others))), may("so_far", &Text(Deckhand))]);
 pub static ModelSum: Is = Record(&[must("tokens", &Number), must("usd", &Number)]);
 pub static ModelUsage: Is = Record(&[must("model", &Text(Others)), must("month", &ModelSum), must("today", &ModelSum), must("week", &ModelSum)]);
 pub static NapReply: Is = Record(&[may("nap", &NapTask)]);

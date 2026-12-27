@@ -19,29 +19,29 @@ use crate::{
     limits::{ENTRIES_A_DAY, ENTRIES_A_DAY_STRICT, ENTRIES_MAX},
 };
 
-fn log(text: &str) -> MemoryLog {
+pub fn log(text: &str) -> MemoryLog {
     MemoryLog { text: text.parse().unwrap(), project: None }
 }
-fn log_in(n: u64, text: &str) -> MemoryLog {
+pub fn log_in(n: u64, text: &str) -> MemoryLog {
     MemoryLog { project: Some(project(n)), ..log(text) }
 }
-fn whole() -> MemoryTimeline {
+pub fn whole() -> MemoryTimeline {
     MemoryTimeline { block: None, timeline: None, project: None, pending: None }
 }
-fn of(n: u64) -> MemoryTimeline {
+pub fn of(n: u64) -> MemoryTimeline {
     MemoryTimeline { project: Some(project(n)), ..whole() }
 }
-fn halves(block: &BlockRef) -> MemoryTimeline {
+pub fn halves(block: &BlockRef) -> MemoryTimeline {
     MemoryTimeline { block: Some(block.clone()), ..whole() }
 }
 fn nap(block: &BlockRef, summary: &str) -> MemoryNap {
     MemoryNap { block: block.clone(), summary: summary.parse().unwrap() }
 }
-fn forget_entry(entry: &EntryRef) -> MemoryForget {
+pub fn forget_entry(entry: &EntryRef) -> MemoryForget {
     MemoryForget { what: NoteOrEntry::Entry(entry.clone()) }
 }
 /// Without the names: `S` of a summary, `P` of a preview, `-` of an entry that is forgotten.
-fn told_as(lines: &[TimelineLine]) -> Vec<String> {
+pub fn told_as(lines: &[TimelineLine]) -> Vec<String> {
     let as_text = |line: &TimelineLine| match line.kind {
         LineKind::Entry => line.text.clone(),
         LineKind::Forgotten => format!("-{}", line.text),
@@ -50,7 +50,7 @@ fn told_as(lines: &[TimelineLine]) -> Vec<String> {
     };
     lines.iter().map(as_text).collect()
 }
-fn reads(desk: &mut Desk, who: &mut Someone, what: MemoryTimeline) -> TimelineReply {
+pub fn reads(desk: &mut Desk, who: &mut Someone, what: MemoryTimeline) -> TimelineReply {
     does(desk, who, what).unwrap()
 }
 /// Whether any timeline is still looked through for something.
@@ -58,7 +58,7 @@ fn is_looking(desk: &Desk) -> bool {
     timeline::forget::next(&desk.model()[Memory], Now { mono: deckhand_holder_wire::Moment(0), wall: Wall::at(0) }).is_some()
 }
 /// Until nothing is looked for any more. How many steps that took.
-fn looked_through(desk: &mut Desk) -> usize {
+pub fn looked_through(desk: &mut Desk) -> usize {
     let mut steps = 0;
     while is_looking(desk) {
         desk.later(Duration::from_millis(25));
@@ -68,7 +68,7 @@ fn looked_through(desk: &mut Desk) -> usize {
     steps
 }
 /// Brought in as somebody has them: these entries of the site's, and a summary of every block.
-fn brought(desk: &mut Desk, id: &str, owner: Whose, texts: &[String]) -> Result<bool, Refusal> {
+pub fn brought(desk: &mut Desk, id: &str, owner: Whose, texts: &[String]) -> Result<bool, Refusal> {
     brings_and(desk, id, owner, texts, |_| {})
 }
 /// The same, and something else in that very unit.
@@ -81,7 +81,7 @@ fn brings_and(desk: &mut Desk, id: &str, owner: Whose, texts: &[String], then: i
 fn all_blocks(length: u32) -> BTreeSet<Span> {
     (0..length).flat_map(|n| Span::entry(n).above(length)).collect()
 }
-fn site() -> Whose {
+pub fn site() -> Whose {
     Whose::Of(Owner::Project(place("/w/mono/site")))
 }
 /// The name that a block has now.
@@ -94,7 +94,7 @@ fn stored(desk: &mut Desk, id: &TimelineId, it: Span) -> Block {
     block.unwrap_or_default()
 }
 /// Whether the store has this anywhere, whoever is told of it.
-fn is_stored(desk: &Desk, text: &str) -> bool {
+pub fn is_stored(desk: &Desk, text: &str) -> bool {
     desk.there.0.borrow().store.iter().any(|(_, row)| format!("{row:?}").contains(text))
 }
 
@@ -479,13 +479,7 @@ fn what_was_undone_comes_back_and_is_summed_up_anew() {
 
     // Once the ledger lets go of it, nobody has the text any more. (It keeps the last change of each thing apart from all others, so both are filled.)
     assert!(is_stored(&desk, "Ada"));
-    desk.does(|cx| {
-        for n in 0..1_200 {
-            crate::ledger::chosen(cx, deckhand_protocol::command::library::LedgerKind::Prompt, Line::cleaned("chosen"), Line::cleaned(&format!("{}", n.min(600))), None, |change| {
-                MemoryUndo { change }.into()
-            });
-        }
-    });
+    prunes(&mut desk);
     looked_through(&mut desk);
     assert!(!is_stored(&desk, "Ada"));
     assert_eq!(lines(&mut desk, &mut window).0, ["-", "-"]);
@@ -910,4 +904,41 @@ fn in_some_order(seed: u64, steps: usize) -> [usize; 4] {
         }
     }
     came
+}
+
+fn prunes(desk: &mut Desk) {
+    desk.does(|cx| {
+        for n in 0..1_200 {
+            crate::ledger::chosen(cx, deckhand_protocol::command::library::LedgerKind::Prompt, Line::cleaned("chosen"), Line::cleaned(&format!("{}", n.min(600))), None, |change| {
+                MemoryUndo { change }.into()
+            });
+        }
+    });
+}
+
+#[test]
+fn a_short_entry_stays_forgotten_after_its_change_goes() {
+    let (mut desk, mut window) = a_desk();
+    let entry = does(&mut desk, &mut window, log_in(SITE, "ok")).unwrap().entry;
+    let query = super::asks::sql("SELECT text FROM timeline_entries");
+    assert_eq!(does(&mut desk, &mut window, query.clone()).unwrap().rows.len(), 1);
+    does(&mut desk, &mut window, forget_entry(&entry)).unwrap();
+    prunes(&mut desk);
+    looked_through(&mut desk);
+    assert!(does(&mut desk, &mut window, query).unwrap().rows.is_empty());
+    assert_eq!(does(&mut desk, &mut window, super::asks::search("ok")).unwrap().nowhere, Some(vec![Line::cleaned("ok")]));
+}
+
+#[test]
+fn neither_a_line_nor_a_nap_names_an_address() {
+    let (mut desk, mut window) = a_desk();
+    let address = "ada@mail.example.org";
+    for text in [address, "two", "three", "four"] {
+        does(&mut desk, &mut window, log(text)).unwrap();
+    }
+    let reply = reads(&mut desk, &mut window, whole());
+    assert!(!format!("{reply:?}").contains(address));
+    let task = does(&mut desk, &mut window, nap(&reply.nap.unwrap().block, address)).unwrap().nap.unwrap();
+    let task = does(&mut desk, &mut window, nap(&task.block, "others")).unwrap().nap.unwrap();
+    assert_eq!(task.halves[0].text, "[REDACTED EMAIL]");
 }

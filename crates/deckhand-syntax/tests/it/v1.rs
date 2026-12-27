@@ -12,6 +12,12 @@ const MEANT: &[(&str, &str, &str)] = &[
     ("dockerfile", "", "5-5 0 const PATH"),
     ("dockerfile", "", "5-5 0 const LIMIT"),
     ("dockerfile", "17-17 0 struct TARGET", "17-17 0 const TARGET"),
+    // as v1's window had them
+    ("ini", "4-6 0 key [*.{js,ts}]", "4-6 0 key *.{js,ts}"),
+    ("ini", "8-10 0 key [remote \"origin\"]", "8-10 0 key remote \"origin\""),
+    ("rust", "", "13-13 0 struct Bits"),
+    ("rust", "41-41 1 method helper", "41-41 1 fn helper"),
+    ("rust", "42-42 2 method inner", "42-42 2 fn inner"),
 ];
 
 #[test]

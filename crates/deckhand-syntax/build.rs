@@ -20,6 +20,12 @@ fn main() {
         } else if scanner.exists() {
             build.file(scanner);
         }
+        // Names of their own: the window has its editor's versions of the same grammars, too, and a linker takes one for both
+        // without a word. (`_scan_multiline_string_end`: TOML's)
+        for part in ["", "_create", "_destroy", "_scan", "_serialize", "_deserialize", "_scan_multiline_string_end"] {
+            let known = format!("tree_sitter_{name}{}{part}", if part.is_empty() { "" } else { "_external_scanner" });
+            build.define(&known, &*format!("deckhand_{known}"));
+        }
     }
     build.compile("deckhand-grammars");
     for input in [here.join("build.rs"), here.join("scanners"), grammars] {

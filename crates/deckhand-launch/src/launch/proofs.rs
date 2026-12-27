@@ -152,6 +152,26 @@ fn how_a_program_ended_stays_until_its_owner_lets_it_go() {
     assert_eq!(left(&desk), (0, 0));
 }
 
+/// Its owner hears of its end once, when all is read that it printed, or when its holder is gone before that.
+#[test]
+fn an_end_is_told_once_all_was_read() {
+    let mut desk = desk();
+    desk.does(|cx| cx.model[Probe].set("keeps", "1"));
+    let size = deckhand_holder_wire::launch::Size { columns: 40, rows: 10, width: 320, height: 160 };
+    let child = begins(&mut desk, 1, LaunchPlan { role: Role::Terminal(size), ..plan(Speaker::Script) }).unwrap();
+    desk.holder(|holder| holder.reads_all());
+    desk.holder(|holder| vec![holder.starts(child)]);
+    heard(&mut desk);
+    desk.there.0.borrow_mut().ticks = 4; // (so much time goes by at each look at the clock)
+    desk.there.0.borrow_mut().holder.prints(child, &[b'.'; 1 << 10]);
+    desk.holder(|holder| vec![holder.ends(child, Some(3))]);
+    desk.holder(|holder| holder.sends(child));
+    desk.holder_dies();
+    assert_eq!(heard(&mut desk), [""; 0], "a part of it waits");
+    desk.attaches();
+    assert_eq!(heard(&mut desk), [says(child, "over Some(Code(3))")]);
+}
+
 /// Why it didn't start is said so that somebody can do something about it, and nothing of it stays.
 #[test]
 fn a_start_that_fails_leaves_nothing_and_says_why() {

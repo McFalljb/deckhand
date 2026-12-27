@@ -187,7 +187,7 @@ impl Tabs {
 /// A new session without any tabs.
 pub fn begin(cx: &mut Cx<'_>, atlas: bool) -> SessionId {
     let (id, session) = (cx.new_id(), Session::empty(atlas, cx.pane()));
-    cx.model.sessions.sessions.insert(id, session);
+    cx.model[Sessions].sessions.insert(id, session);
     id
 }
 
@@ -195,7 +195,7 @@ pub fn begin(cx: &mut Cx<'_>, atlas: bool) -> SessionId {
 /// **What a caller in here gets wrong is no refusal,** but a mistake of Deckhand's own: a tab that is there already, or a row or
 /// something to close of another session. It ends the unit before anything is changed.
 pub fn change(cx: &mut Cx<'_>, session: SessionId, mut change: Change) -> Result<(), Refusal> {
-    let sessions = &cx.model.sessions;
+    let sessions = &cx.model[Sessions];
     sessions.is_of(session, &change);
     // (one that is there only for a start goes with the last of its tabs, whoever closes that)
     if let Change::Close(closes) = &mut change
@@ -217,12 +217,12 @@ pub fn change(cx: &mut Cx<'_>, session: SessionId, mut change: Change) -> Result
     }
 
     match &change {
-        Change::New { tab, row, .. } => _ = cx.model.sessions.tabs.insert(*tab, row.clone()),
+        Change::New { tab, row, .. } => _ = cx.model[Sessions].tabs.insert(*tab, row.clone()),
         Change::Close(closes) => let_go(cx, closes),
         _ => {}
     }
     let is_over = matches!(&change, Change::Close(closes) if closes.session.is_some());
-    cx.model.sessions.writes(session, (!is_over).then_some(now));
+    cx.model[Sessions].writes(session, (!is_over).then_some(now));
     is_seen_now(cx, session);
     Ok(())
 }
@@ -293,8 +293,8 @@ fn let_go(cx: &mut Cx<'_>, closes: &Closes) {
     for tab in &closes.tabs {
         docs::let_go(cx, *tab);
         start::let_go(cx, *tab);
-        cx.model.sessions.tabs.remove(tab);
-        cx.model.sessions.exits.remove(tab);
+        cx.model[Sessions].tabs.remove(tab);
+        cx.model[Sessions].exits.remove(tab);
         cx.tell(News::TabClosed(*tab));
     }
     closes.session.iter().for_each(|session| workspace::works_in(cx, *session, None));
@@ -595,7 +595,7 @@ impl Sessions {
     }
 
     pub(super) fn check_layouts(model: &Model) {
-        let (this, mut panes, mut splits) = (&model.sessions, BTreeSet::new(), BTreeSet::new());
+        let (this, mut panes, mut splits) = (&model[Sessions], BTreeSet::new(), BTreeSet::new());
         for (id, session) in this.sessions.iter() {
             assert_eq!(session.layout.check(&this.tabs_of(*id)), Ok(()), "{id}");
             assert_eq!(Sight { panes: session.shown.clone(), covers: Covers::default() }.check(&session.layout), Ok(()), "{id} as it is stored");

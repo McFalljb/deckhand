@@ -19,6 +19,7 @@ use crate::{
     engine::testing,
     harness::composer::{self, Draft, Give, HeldId, How, What},
     limits::{HELD_TEXT_BYTES_MAX, HELD_TEXTS_MAX},
+    probe::Probe,
     terminal::testing::user_types,
     views::See,
 };
@@ -203,7 +204,7 @@ impl Seat {
     }
     /// All that was said of the texts since this core began.
     fn told(&self) -> Vec<(u64, How)> {
-        self.desk.model().probe.composed()
+        crate::probe::composed(self.desk.model())
     }
     /// The core ends, and the next one finds the holder with so much more of what it was told.
     fn next_core(&mut self, all_arrives: bool) {
@@ -511,15 +512,15 @@ fn whoever_waits_for_a_text_hears_what_became_of_it() {
     waits(&mut it, "one");
     it.later(RESTS);
     it.turn_begins("one");
-    assert_eq!(it.desk.model().probe.live("end of one"), Some("ok"));
+    assert_eq!(it.desk.model()[Probe].live("end of one"), Some("ok"));
     waits(&mut it, "two");
     it.drops_all().unwrap();
-    assert_eq!(it.desk.model().probe.live("end of two"), Some("cancelled"));
+    assert_eq!(it.desk.model()[Probe].live("end of two"), Some("cancelled"));
     it.turn_ends();
     waits(&mut it, "three");
     it.later(RESTS);
     it.later(Duration::from_secs(20));
-    assert_eq!(it.desk.model().probe.live("end of three"), Some("interrupted"), "no turn began");
+    assert_eq!(it.desk.model()[Probe].live("end of three"), Some("interrupted"), "no turn began");
     assert_eq!((it.waits(), it.may()), (vec!["three?".into()], Some(HeldWhy::MaybeThere)));
     // Its hook was only slow.
     it.turn_begins("three");
@@ -529,11 +530,11 @@ fn whoever_waits_for_a_text_hears_what_became_of_it() {
 #[test]
 fn a_text_goes_with_its_conversation_and_with_its_program_and_the_user_hears_it() {
     let mut it = Seat::silent("scripted");
-    it.desk.does(|cx| cx.model.probe.set("listens", "1"));
+    it.desk.does(|cx| cx.model[Probe].set("listens", "1"));
     it.gives("one").unwrap();
     it.begins_talk();
     assert_eq!(it.waits(), ["one"]);
-    let rang = |it: &Seat| it.desk.model().probe.live("rang").map_or(0, |all| all.lines().filter(|line| line.starts_with("Agent")).count());
+    let rang = |it: &Seat| it.desk.model()[Probe].live("rang").map_or(0, |all| all.lines().filter(|line| line.starts_with("Agent")).count());
     it.clears();
     assert_eq!((it.waits(), it.told().len(), rang(&it)), (vec![], 1, 1));
     it.gives("two").unwrap();

@@ -6,14 +6,14 @@ use std::collections::BTreeSet;
 use deckhand_protocol::id::ChangeId;
 
 use crate::{
-    ledger::{Row, Stands, undo::Part},
+    ledger::{Ledger, Row, Stands, undo::Part},
     model::Model,
 };
 
 /// The parts that nothing later covers. What an undo left is what was there before the other one: so whatever is older than that isn't covered
 /// by it. An undo of an undo is as the first one was.
 pub fn in_effect(model: &Model) -> BTreeSet<Part> {
-    let changes = &model.ledger.changes;
+    let changes = &model[Ledger].changes;
     let before = |id: ChangeId| {
         let undone: Vec<_> = std::iter::successors(Some(id), |id| changes.get(id)?.undoes).collect();
         undone.last().copied().filter(|_| undone.len() % 2 == 0)

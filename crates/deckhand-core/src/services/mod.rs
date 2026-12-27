@@ -22,5 +22,6 @@ pub fn services(_: &See<'_>) -> Option<Table<ServiceId, ServiceRow>> {
 pub fn in_attention(_: &See<'_>, _: &mut AttentionView) {}
 
 stubs! {
+    Services;
     automation: ServiceList ServiceLogs ServiceStart ServiceStop ServiceRestart ServiceSave ServiceDelete;
 }

@@ -16,7 +16,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    News,
+    Activity, News,
     agents::{self, Did},
     fits::both_ends,
     news, shown, stall,
@@ -29,10 +29,10 @@ use crate::{
     tables::TOLD_AT_START,
 };
 
-impl Handle for AgentReport {
+impl Handle<Activity> for AgentReport {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ReportReply> {
         let Self { facts, conversation, began, takes_news } = self;
-        let who = if let Caller::Agent { agent, .. } = cx.caller { cx.model.activity.agents.get(agent).map(|row| (*agent, row.child())) } else { None };
+        let who = if let Caller::Agent { agent, .. } = cx.caller { cx.model[Activity].agents.get(agent).map(|row| (*agent, row.child())) } else { None };
         // (its token says which program speaks. If another one took its place, it isn't the agent any more)
         let who = who.filter(|(_, child)| cx.child().is_none_or(|speaks| Some(speaks) == *child));
         let (agent, child) = who.ok_or_else(|| Refusal::new(ErrorCode::NotFound, "Deckhand doesn't know this agent any more."))?;
@@ -44,10 +44,10 @@ impl Handle for AgentReport {
             return Ok(ReportReply { title: None, status_line: None, news: None, context: None, tasks: None }.into());
         }
         let (Did { is_edge, mut tasks }, context) = said.unwrap_or_default();
-        let title = cx.model.activity.agents.get(&agent).and_then(|row| row.title_for_its_harness());
+        let title = cx.model[Activity].agents.get(&agent).and_then(|row| row.title_for_its_harness());
         let news = (takes_news == Some(true)).then(|| news::for_hook(cx, agent, is_edge)).filter(|news| !news.is_empty());
         // (whoever says how everything is hears the ids of all that run, whether they are new or not)
-        let doing = cx.model.activity.doing.get(&agent);
+        let doing = cx.model[Activity].doing.get(&agent);
         for name in all_that_run {
             let task = doing.and_then(|doing| doing.activity.task(&name)).filter(|task| tasks.iter().all(|it| it.task != *task));
             tasks.extend(task.map(|task| TaskNamed { name, task }));
@@ -65,7 +65,7 @@ pub fn saw(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Resu
     sees(cx, agent, child, seen).map(|(_, told)| told)
 }
 fn sees(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Result<(Did, Option<Text>), Odd> {
-    if cx.model.activity.agents.get(&agent).and_then(|row| row.child()) != Some(child) {
+    if cx.model[Activity].agents.get(&agent).and_then(|row| row.child()) != Some(child) {
         return Err(Odd::Over);
     }
     let mut seen = Seen { facts: seen.facts.into_iter().map(as_it_is_kept).collect(), ..seen };

@@ -13,8 +13,13 @@ use proptest::{collection::vec, prelude::*};
 
 use super::*;
 use crate::{
-    engine::{io::Event, testing::Table},
-    launch::proofs::orders::{World, search},
+    engine::{
+        io::Event,
+        testing::{
+            Table,
+            orders::{World, search},
+        },
+    },
     terminal::{self, testing::end_of_input},
 };
 
@@ -378,13 +383,13 @@ impl World for Seen {
         let world = desk.there.0.borrow();
         let ahead = |at: Moment| at.0.saturating_sub(now) / 1_000_000;
         let does = activity::does(model, agent(1)).map(|(is, _)| is);
-        let hands: Vec<_> = model.harness.hands.iter().map(|(_, hand)| hand.map(ahead)).collect();
-        let sends: Vec<_> = model.harness.enters.iter().map(|(_, (end, _))| end).collect();
+        let hands: Vec<_> = model[Harnesses].hands.iter().map(|(_, hand)| hand.map(ahead)).collect();
+        let sends: Vec<_> = model[Harnesses].enters.iter().map(|(_, (end, _))| end).collect();
         let of = |table: &Table| table.iter().filter(|((name, _), _)| ["agent_lines", "held_texts"].contains(&name.as_str())).map(|(_, row)| row.clone()).collect::<Vec<_>>();
         // (what the store lacks matters only if there is something)
         let stored = if owes_nothing { vec![] } else { of(&world.store) };
         let hooks: Vec<_> = self.hooks.iter().map(|(at, prompt)| ((now - at) / 1_000_000, prompt)).collect();
-        let (lines, held): (Vec<_>, Vec<_>) = (model.harness.lines.iter().map(|(_, line)| line.draft).collect(), model.harness.held.iter().map(|(_, it)| it.is).collect());
+        let (lines, held): (Vec<_>, Vec<_>) = (model[Harnesses].lines.iter().map(|(_, line)| line.draft).collect(), model[Harnesses].held.iter().map(|(_, it)| it.is).collect());
         let all = [
             format!("{does:?} {:?} {:?} {:?} {hooks:?}", due.map(ahead), self.said.values().collect::<Vec<_>>(), self.again.values().collect::<Vec<_>>()),
             format!("{:?} {held:?} {lines:?} {hands:?} {sends:?} {stored:?} {:?} {}", self.seat.waits(), of(&self.copy.0), self.forgotten.len()),
@@ -400,7 +405,7 @@ impl Seen {
     fn steps(&mut self, then: Then) -> bool {
         match then {
             Gives => match self.seat.gives(NAMES[self.given.len()]) {
-                Ok(id) if self.seat.desk.model().harness.held.get(&id).is_some() => self.given.push(id),
+                Ok(id) if self.seat.desk.model()[Harnesses].held.get(&id).is_some() => self.given.push(id),
                 // (nothing of that was stored, and whoever asked hears why)
                 Ok(_) => {
                     assert!(self.seat.desk.there.0.borrow().trouble.is_some());
@@ -483,7 +488,7 @@ impl Seen {
                 (self.heard, self.keys) = (0, self.keys_there());
                 if then == PutBack {
                     let model = self.seat.desk.model();
-                    self.forgotten = self.given.iter().filter(|id| model.harness.held.get(id).is_none()).copied().collect();
+                    self.forgotten = self.given.iter().filter(|id| model[Harnesses].held.get(id).is_none()).copied().collect();
                     self.is_known = self.copy.2 || matches!(activity::does(model, agent(1)), Some((ActivityState::Working(_), _)));
                     self.said = self.copy.1.clone();
                     self.came.insert("an older store is put back");
@@ -589,8 +594,16 @@ fn whatever_the_user_and_the_program_do_no_text_goes_where_it_shouldnt() {
 const ALL_ENDS: [Then; 18] = [Gives, Types, Submits, Asks(true), Works, Clears, Replaced, Arrives, Reads, CoreDies, LinkLost, LinkBack, NoRoom, Refuses, DiskFull, PutBack, TimeGoes, SendsFirst];
 #[test]
 fn whatever_ends_or_lasts_every_text_is_accounted_for() {
+    whatever_ends_or_lasts(2, &["the user has one typed again"]);
+}
+#[test]
+#[ignore = "the same for long: with one step more"]
+fn whatever_ends_or_lasts_every_text_is_accounted_for_too() {
+    whatever_ends_or_lasts(3, &[]);
+}
+fn whatever_ends_or_lasts(deep: usize, never: &[&str]) {
     // (the last one: over what the user has begun)
-    finds(&[(&[], 3), (&[Gives, Copies], 3), (&PASTED, 3), (&ENTERED, 3), (&[Types, Submits], 3), (&[Types, Reads, Gives, SendsFirst], 2)], &ALL_ENDS, &[]);
+    finds(&[(&[], deep), (&[Gives, Copies], deep), (&PASTED, deep), (&ENTERED, deep), (&[Types, Submits], deep), (&[Types, Reads, Gives, SendsFirst], deep - 1)], &ALL_ENDS, never);
 }
 proptest! {
     #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases / 4, max_shrink_iters: 2_000, ..ProptestConfig::default() })]

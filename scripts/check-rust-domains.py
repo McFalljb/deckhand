@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Which domain of deckhand-core uses which (docs/plans/rust-core-rewrite.md §3.1: a domain has one front door).
-scripts/check-rust-boundary.sh runs it at the root of a tree. It compiles nothing: it reads the sources as text, without
-comments, strings and what only tests have. Fails if:
+"""Which domain of the core uses which (docs/plans/rust-core-rewrite.md §3.1: a domain has one front door).
+Some stand in packages of their own (`deckhand-policy` for `policy`), and the others in deckhand-core: for these rules that makes no
+difference. scripts/check-rust-boundary.sh runs it at the root of a tree. It compiles nothing: it reads the sources as text,
+without comments, strings and what only tests have. Fails if:
   domains   a domain names one that isn't on its line of `domains!` in tables.rs
   unused    a domain's line names one that it doesn't use. One that still has a `stubs!` is half built, and may
   door      a part of a domain is public for more than the domain. What its mod.rs offers is all that others use
   passed-on something of a domain is offered by somebody else, so that its users wouldn't seem to use that domain
   handlers  a command's handler isn't in the folder of the domain that has the command in `commands!`
+  place     a `state!` isn't the one that `domains!` has for this domain: whoever asks the model for it would stop the core
+  keys      somebody but `launch` names what says of a type that it starts programs, or but `terminal` that it speaks for the
+            terminals. The engine can't name them, so to the compiler anybody may (engine/above.rs)
+  limits    a limit is named by no test: each package's tests name those that they show full
   files     the core uses something of our other crates that reaches files or programs (Clippy knows those of the standard
             library: clippy.toml beside the core's manifest)
 The compiler holds the rest: there are no circles in `domains!`, a domain's tables and parts are private, and a view's
-function is in the domain that `views!` names.
+function is in the domain that `views!` names. That the engine names no domain, Cargo holds: its package has none below it.
 """
 import re
 import sys
@@ -18,9 +23,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
-from rust_source import PUB, blank, end_of, read
+from rust_source import PUB, blank, end_of, packages, read
 
-CORE = Path("crates/deckhand-core/src")
+CRATES = Path("crates")
+CORE = CRATES / "deckhand-core/src"
+ENGINE = CRATES / "deckhand-engine/src"
+# The engine, and each domain that has a package of its own. In all of them a part stands where it would in deckhand-core.
+SPLIT = [CRATES / name / "src" for name in packages()]
+PACKAGES = {it.parent.name.replace("-", "_"): it.parent.name.removeprefix("deckhand-") for it in SPLIT}
 # What the core may use of our other crates: it is data, or works only on what it is given. All else may read, write, lock,
 # connect or start something, and so may whatever is new.
 PURE = ["deckhand_protocol", "deckhand_holder_wire", "deckhand_syntax"]
@@ -51,9 +61,9 @@ def fail(rule, where, what, instead):
 # ---- the sources, as text
 
 class Source:
-    def __init__(self, file):
+    def __init__(self, root, file):
         self.file = file
-        path = file.relative_to(CORE).with_suffix("").parts
+        path = file.relative_to(root).with_suffix("").parts
         self.module = path[:-1] if path[-1] in ("mod", "lib") else path
         self.home = path[0]  # a domain, or another folder or file beside them
         self.code, test_modules = read(file)
@@ -92,6 +102,8 @@ class Source:
             path = path[1:]
             if path[0] not in ("self", "super"):
                 path = ["crate", *here, *path]
+        if path[0] in PACKAGES:
+            path = ["crate", *([] if path[0] == "deckhand_engine" else [PACKAGES[path[0]]]), *path[1:]]
         return path
 
     def at(self, at):
@@ -117,14 +129,18 @@ def tree(use):
             path, at = [*path, word[0]], word.start()
 
 
-sources = {source.module: source for source in map(Source, sorted(CORE.rglob("*.rs")))}
-test_modules = set().union(*(source.test_modules for source in sources.values()))
-sources = {module: it for module, it in sources.items() if not any(module[:n] in test_modules for n in range(1, len(module) + 1))}
+def read_all(root):
+    all = [Source(root, file) for file in sorted(root.rglob("*.rs"))]
+    test_modules = set().union(*(it.test_modules for it in all))
+    return [it for it in all if not any(it.module[:n] in test_modules for n in range(1, len(it.module) + 1))]
+
+
+sources = [source for root in (*SPLIT, CORE) for source in read_all(root)]
 
 
 # ---- the lists in tables.rs
 
-TABLES = sources[("tables",)]
+TABLES = next(source for source in sources if source.module == ("tables",))
 
 
 def table(name):
@@ -141,33 +157,22 @@ assert line_of and owner, "the lists in tables.rs aren't written as this reads t
 
 
 def domain_in(path):
-    """The domain whose thing this whole path names: `crate::docs::save`, `crate::model::News::Docs`."""
-    if path[0] == "crate" and len(path) > 1 and path[1] in line_of:
-        return path[1]
-    states = (state for at, news, state in zip(path, path[1:], path[2:]) if at in ("model", "tables") and news == "News")
-    return domain_of_state.get(next(states, None))
+    """The domain whose thing this whole path names: `crate::docs::save`. Its state and its news are found by their types, so whoever
+    takes one names it too: `model[Docs]`, `news.of::<docs::News>()`."""
+    return path[1] if path[0] == "crate" and len(path) > 1 and path[1] in line_of else None
 
 
 # ---- a domain and its line
-
-EVERYTHING = [["crate"], *(["crate", at, *news] for at in ("model", "tables") for news in ([], ["News"]))]
-
 
 def named_by(source):
     """Which domains a file names, and where."""
     for at, path in source.paths:
         path = source.whole(path)
-        if path[-1] == "*" and path[:-1] in EVERYTHING:
+        if path in (["crate", "*"], ["crate", "tables", "*"]):
             fail("domains", source.at(at), f"`{'::'.join(path)}` takes whatever there is", "Name what you use, so that it can be seen here.")
+        if path[-1] in ("ALL", "OF_ALL", "WITH_SCRIPTS") and path[:-1] in (["crate"], ["crate", "tables"]):
+            fail("domains", source.at(at), f"`{'::'.join(path)}` leads to every domain", "Whoever puts a core together has it, and no domain.")
         yield at, domain_in(path)
-    # What is taken from the model, also if it is called something else than `model`, or taken apart.
-    model = {"model", *re.findall(r"(\w+)\s*:\s*&(?:'\w+\s+)?(?:mut\s+)?(?:\w+::)*Model\b", source.code)}
-    model |= set(re.findall(r"\blet\s+(?:mut\s+)?(\w+)\s*=[\s&]*(?:mut\s+)?[\w.*]*\bmodel\s*;", source.code))
-    for it in re.finditer(rf"\b(?:{'|'.join(model)})\s*(?:\(\s*\)\s*)?\.\s*(\w+)", source.code):
-        yield it.start(1), it[1]
-    for apart in re.finditer(r"\bModel\s*\{([^}]*)\}\s*[:=]", source.code):
-        for it in re.finditer(r"\w+", apart[1]):
-            yield apart.start(1) + it.start(), it[0]
 
 
 def check_line(domain, its):
@@ -196,7 +201,7 @@ def check_line(domain, its):
 
 
 def check_door(domain, its):
-    front = sources[(domain,)]
+    front = next(source for source in its if source.module == (domain,))
     for it in re.finditer(rf"{PUB}mod\s+(\w+)", front.code):
         fail("door", front.at(it.start()), f"everybody can reach into the part `{it[1]}` of `{domain}`",
              f"Write `mod {it[1]};`, and say with `pub use` in mod.rs what others need of it.")
@@ -215,7 +220,7 @@ def check_passed_on(source):
     for at, path in source.passed_on:
         path = source.whole(path)
         other = domain_in(path)
-        if other and other != source.home:
+        if other and other != source.home and not (source.file == CORE / "lib.rs" and path == ["crate", other]):  # (`pub use deckhand_policy as policy;`)
             fail("passed-on", source.at(at), f"`{'::'.join(path)}` is offered here, and is `{other}`'s",
                  f"Whoever needs it takes it from `{other}` itself, and has that on their line.")
 
@@ -224,14 +229,47 @@ def check_passed_on(source):
 
 
 def check_handlers(source):
-    handlers = [(it.start(1), re.split(r"\s*::\s*", it[1])) for it in re.finditer(r"\bHandle\s+for\s+([\w:]+)", source.code)]
+    handlers = [(it.start(1), re.split(r"\s*::\s*", it[1])) for it in re.finditer(r"\bHandle\s*(?:<[^{;>]*>)?\s+for\s+([\w:]+)", source.code)]
     for stubs in re.finditer(r"\bstubs!\s*\{([^}]*)\}", source.code):
         handlers += [(stubs.start(1) + it.start(), [it[0]]) for it in re.finditer(r"\b\w+\b(?!\s*:)", stubs[1])]
+        # (the domain's state stands first in it, and is no command)
     for at, path in handlers:
         command = source.whole(path)[-1]
         if owner.get(command, source.home) != source.home:
             fail("handlers", source.at(at), f"`{command}` is handled here, and is `{owner[command]}`'s in `commands!` (tables.rs)",
                  f"Move the handler into the folder of `{owner[command]}`, or the command to the line of the highest domain that it touches.")
+
+
+KEYS = {"StartsPrograms": "launch", "SpeaksForTerminals": "terminal"}
+
+
+def check_keys(source):
+    if source.file.is_relative_to(ENGINE):
+        return
+    for key, domain in KEYS.items():
+        # (an import is enough: under another name a part could go on with it, and nobody would see that)
+        if source.home != domain and (it := re.search(rf"\b{key}\b", source.code)):
+            fail("keys", source.at(it.start()), f"only `{domain}` may name `{key}`", f"Ask `{domain}` for what you need.")
+
+
+def check_place(source):
+    for it in re.finditer(r"\bstate!\s*\{[^{]*?\bstruct\s+(\w+)", source.code):
+        if domain_of_state.get(it[1]) != source.home and not (it[1] == "Own" and source.file.is_relative_to(ENGINE)):
+            fail("place", source.at(it.start()), f"`{source.home}` has a state `{it[1]}`, and no line of `domains!` (tables.rs) says so",
+                 "Nobody would start or check it, and `model[...]` would panic. A domain has one state: put its tables there, or give a new domain a line.")
+
+
+def check_limits():
+    for root in (*SPLIT, CORE):
+        if not (file := root / "limits.rs").exists():
+            continue
+        listed = re.search(r"^(?:\w+::)?limits! \{(.*?)^\}", file.read_text(encoding="utf-8"), re.S | re.M)
+        names = re.findall(r"^\s*([A-Z][A-Z0-9_]*):", listed[1], re.M) if listed else []
+        assert names, f"the list in {file} isn't written as this reads it"
+        shown = {name for it in root.rglob("*.rs") for name in re.findall(r"\bW::([A-Z][A-Z0-9_]*)", it.read_text(encoding="utf-8"))}
+        for name in names:
+            if name not in shown:
+                fail("limits", file, f"no test is named for `{name}`", "Write one that shows it full, and name it as `W::...` in the proofs of its package.")
 
 
 def is_pure(path):
@@ -251,11 +289,14 @@ def check_files(source):
 
 
 for domain in line_of:
-    its = [source for source in sources.values() if source.home == domain]
+    its = [source for source in sources if source.home == domain]
     check_line(domain, its)
     check_door(domain, its)
-for source in sources.values():
+for source in sources:
     check_passed_on(source)
     check_handlers(source)
     check_files(source)
+    check_keys(source)
+    check_place(source)
+check_limits()
 sys.exit(failed)

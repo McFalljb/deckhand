@@ -252,7 +252,7 @@ impl Activity {
                 activity::ended(cx, agent());
                 activity::again(cx, agent(), known());
             }
-            launch::runs_as(cx, 1_000 + n, key(n), id(program(n)));
+            launch::testing::runs_as(cx, 1_000 + n, key(n), id(program(n)));
             activity::began(cx, agent(), key(n));
         });
     }

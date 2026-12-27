@@ -330,7 +330,7 @@ fn whatever_the_order_what_is_there_is_what_was_said() {
 }
 /// Minutes: for whoever changes how notes are written.
 #[test]
-#[ignore = "long"]
+#[ignore = "the same for long: some minutes"]
 fn whatever_the_order_for_long() {
     let mut seen = Seen::new();
     (5_000..5_000 + 4 * 240).for_each(|seed| in_some_order(seed, &mut seen));

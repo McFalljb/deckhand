@@ -1,5 +1,5 @@
 //! How a domain uses git and a program that changes something: the same `Work` with answers that the test writes, and with the real ones
-//! in a temporary folder. (What the launcher itself promises is in `deckhand-files`: `tests/git.rs`, `tests/runs.rs`.)
+//! in a temporary folder. (What the launcher itself promises is in `deckhand-files`: `tests/it/git.rs`, `tests/it/runs.rs`.)
 
 use std::{collections::BTreeMap, fs, process::Command, time::Duration};
 
@@ -27,6 +27,7 @@ use crate::{
     },
     launch::{self, Env, For, Program, ToRun, UsersGit},
     model::place::Place,
+    probe::Probe,
 };
 
 /// As a domain does it: a checkout beside the project, on a branch of its own. What breaks off is taken back by a job of its own
@@ -216,12 +217,12 @@ impl Step for IsMade {
         let ended = came.and_then(|Made { mine, ended }| {
             if ended != Ok(End::Code(0)) {
                 let (git, nonce) = (launch::git(cx)?, cx.nonce());
-                cx.model.probe.set("nonce", &nonce); // (in its row, so that a later core can find it)
+                cx.model[Probe].set("nonce", &nonce); // (in its row, so that a later core can find it)
                 cx.begin(on::work(TakeBack { git, mine, nonce }), IsTakenBack)?;
             }
             ended
         });
-        cx.model.probe.set("made", &ended.map_or_else(|why| format!("{:?}", why.code()), |end| format!("{end:?}")));
+        cx.model[Probe].set("made", &ended.map_or_else(|why| format!("{:?}", why.code()), |end| format!("{end:?}")));
         Ok(Done {}.into())
     }
 }
@@ -233,7 +234,7 @@ impl Step for IsTakenBack {
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Stays, Refusal>) -> Outcome<Done> {
         let says = |Stays { folder, branch }: Stays| format!("{} {branch}", folder.as_ref().map_or("nothing", Place::name));
-        cx.model.probe.set("stays", &came.map_or_else(|why| why.to_string(), says));
+        cx.model[Probe].set("stays", &came.map_or_else(|why| why.to_string(), says));
         Ok(Done {}.into())
     }
 }

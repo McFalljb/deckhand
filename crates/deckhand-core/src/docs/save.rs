@@ -20,7 +20,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    News, about,
+    Docs, News, about,
     change::may_write,
     disk::{Look, has, hash_of, look},
     gone_since, journal, open, recover,
@@ -44,7 +44,7 @@ pub fn save(cx: &mut Cx<'_>, id: DocId) -> Result<(), Refusal> {
 }
 /// `replacing`: what whoever saves has seen in the file.
 fn begin(cx: &mut Cx<'_>, id: DocId, replacing: Option<OnDisk>) -> Result<(), Refusal> {
-    let doc = cx.model.docs.doc(id)?;
+    let doc = cx.model[Docs].doc(id)?;
     if doc.saving.is_some() {
         return Ok(());
     }
@@ -64,7 +64,7 @@ fn begin(cx: &mut Cx<'_>, id: DocId, replacing: Option<OnDisk>) -> Result<(), Re
     let hash = hash_of(&text);
     let work = Save { to: doc.opened.real.clone(), text, instead_of: replacing.unwrap_or_else(|| doc.disk.clone()), within: None };
     cx.begin(on::work(Writes(work)), Saving { doc: id, rev, hash })?;
-    let doc = cx.model.docs.open.change(&id).expect("just seen");
+    let doc = cx.model[Docs].open.change(&id).expect("just seen");
     (doc.saving, doc.tried) = (Some(rev), Some((rev, hash)));
     Ok(())
 }
@@ -90,11 +90,11 @@ impl Work for Writes {
 /// Its text isn't wanted any more. A save that waits for its place is taken back, and whoever waits for it is told. Whether
 /// there is one that has begun: `News::Saved` follows then.
 pub fn discard(cx: &mut Cx<'_>, id: DocId) -> bool {
-    let Some(saving) = cx.model.docs.open.get(&id).and_then(|doc| doc.saving) else { return false };
+    let Some(saving) = cx.model[Docs].open.get(&id).and_then(|doc| doc.saving) else { return false };
     if !cx.is_queued(|step: &Saving| step.doc == id && step.rev == saving) {
         return true;
     }
-    let doc = cx.model.docs.open.change(&id).expect("just seen");
+    let doc = cx.model[Docs].open.change(&id).expect("just seen");
     (doc.saving, doc.tried) = (None, None);
     is_over(cx, id, &Err(Refusal::new(ErrorCode::Cancelled, "Its text was discarded.")));
     false
@@ -111,7 +111,7 @@ impl Step for Saving {
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Saved, Refusal>) -> Outcome<Done> {
         let unit = cx.unit();
-        let Some(doc) = cx.model.docs.open.change(&self.doc).filter(|doc| doc.saving == Some(self.rev)) else {
+        let Some(doc) = cx.model[Docs].open.change(&self.doc).filter(|doc| doc.saving == Some(self.rev)) else {
             // (it was taken back)
             return Ok(Done {}.into());
         };
@@ -138,7 +138,7 @@ impl Step for Saving {
             Err(refusal) => Err(refusal),
         };
         let rev = rev.map(|is_unsure| {
-            let doc = cx.model.docs.open.change(&self.doc).expect("just seen");
+            let doc = cx.model[Docs].open.change(&self.doc).expect("just seen");
             (doc.saved, doc.disk, doc.seen, doc.unsure) = (Some(self.rev), has(self.hash), has(self.hash), is_unsure.then_some(self.rev));
             // (which file it is now, the next look says)
             doc.is = None;
@@ -155,24 +155,24 @@ impl Step for Saving {
 }
 fn is_over(cx: &mut Cx<'_>, id: DocId, rev: &Result<Count, Refusal>) {
     cx.tell(News::Saved { doc: id, rev: rev.clone() });
-    let hash = cx.model.docs.open.get(&id).and_then(|doc| if let OnDisk::File(it) = &doc.disk { Some(it.hash) } else { None });
+    let hash = cx.model[Docs].open.get(&id).and_then(|doc| if let OnDisk::File(it) = &doc.disk { Some(it.hash) } else { None });
     let saved = rev.clone().and_then(|saved| Ok(DocSaveReply { saved, disk: hash.ok_or_else(|| Refusal::new(ErrorCode::Gone, "It isn't open any more."))? }));
     cx.end(&saved, |step: &Saves| step.0.doc == id);
 }
 impl Unasked for Saving {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model.docs.open.get(&self.doc).is_some_and(|doc| doc.saving == Some(self.rev))
+        cx.model[Docs].open.get(&self.doc).is_some_and(|doc| doc.saving == Some(self.rev))
     }
 }
 
-impl Handle for DocSave {
+impl Handle<Docs> for DocSave {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         // (saved, and with nobody who has it open, it can have gone while this waited)
-        if cx.has_begun() && cx.model.docs.doc(self.doc).is_err() { Ok(gone_since()) } else { about(cx, self.doc, For::Write) }
+        if cx.has_begun() && cx.model[Docs].doc(self.doc).is_err() { Ok(gone_since()) } else { about(cx, self.doc, For::Write) }
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<DocSaveReply> {
         may_write(cx, self.doc)?;
-        if cx.model.docs.doc(self.doc)?.rev != self.rev {
+        if cx.model[Docs].doc(self.doc)?.rev != self.rev {
             return Err(Refusal::new(ErrorCode::Stale, "Its text has been changed since."));
         }
         begin(cx, self.doc, self.replacing.clone())?;

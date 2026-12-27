@@ -19,4 +19,5 @@ pub fn chat(_: &See<'_>) -> Option<Table<AgentId, Table<Serial, ChatItem>>> {
     None
 }
 
-stubs! {}
+stubs! {
+Acp;}

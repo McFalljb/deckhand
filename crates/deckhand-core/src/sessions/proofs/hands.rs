@@ -305,7 +305,7 @@ fn a_pane_covers_the_others_until_something_else_is_done() {
     let mut hand = Hand::two();
     let (one, three, session) = (hand.pane(1), hand.pane(3), hand.session);
     let seen = |hand: &Hand| {
-        let sessions = &hand.desk.model().sessions;
+        let sessions = &hand.desk.model()[Sessions];
         sessions.sight(session, Viewer::Window).unwrap().visible(&sessions.layout(session).unwrap(), Side::Main)
     };
     assert_eq!(seen(&hand), [tab(2), tab(4)]);
@@ -544,16 +544,16 @@ fn a_browser_has_its_own_place_and_leaves_the_windows_alone() {
     hand.desk.comes_back(&mut browser);
     hand.desk.watch(&mut browser, &[ViewName::Panes, ViewName::Tabs]);
     assert_eq!(hand.both(&mut browser).1, own);
-    assert_eq!(hand.desk.model().sessions.sights.len(), 1);
+    assert_eq!(hand.desk.model()[Sessions].sights.len(), 1);
     hand.desk.leaves(&browser);
     hand.desk.later(crate::limits::CLIENT_WAIT + Duration::from_secs(1));
-    assert_eq!(hand.desk.model().sessions.sights.len(), 0);
+    assert_eq!(hand.desk.model()[Sessions].sights.len(), 0);
     // So does everybody's when the session closes.
     let mut second = hand.browser();
     assert_eq!(hand.does(&mut second, to(one)), Done);
     let tabs = [1, 2, 4, 5].map(tab).to_vec();
     hand.desk.does(|cx| change(cx, session, Change::Close(Closes { tabs, session: Some(session), comments: None, after: cx.unit() })).unwrap());
-    assert_eq!(hand.desk.model().sessions.sights.len(), 0);
+    assert_eq!(hand.desk.model()[Sessions].sights.len(), 0);
 }
 
 /// A pane is split if there is room for that where it is done, and a terminal in it is as large as it is there.
@@ -578,7 +578,7 @@ fn who_comes_to_a_session_has_their_own_place_there() {
     let mut hand = Hand::two();
     let mut browser = hand.browser();
     let (session, viewer) = (hand.session, Viewer::Client(ClientId(browser.run)));
-    hand.desk.does(|cx| [viewer, Viewer::Window].into_iter().for_each(|viewer| cx.model.sessions.has_own_place(session, viewer).unwrap()));
+    hand.desk.does(|cx| [viewer, Viewer::Window].into_iter().for_each(|viewer| cx.model[Sessions].has_own_place(session, viewer).unwrap()));
     // (another page of the same browser is somebody else)
     let mut page = hand.browser();
     let now = "across(500 @[1* 2] [3 4* 5])";

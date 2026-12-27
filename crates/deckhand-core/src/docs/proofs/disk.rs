@@ -26,6 +26,7 @@ use super::{
     *,
 };
 use crate::{
+    docs::Docs,
     engine::testing::disk::Steps,
     limits::{COPIES_BYTES_MAX, COPY_BYTES_MAX, COPY_WAIT},
     workspace,
@@ -126,10 +127,10 @@ fn steps(desk: &Desk) -> Steps {
     world.machine.as_ref().map_or_else(|| world.files.steps().clone(), |(_, steps)| steps.clone())
 }
 fn on_disk_now(desk: &Desk, doc: DocId) -> DiskState {
-    desk.model().docs.doc(doc).unwrap().state()
+    desk.model()[Docs].doc(doc).unwrap().state()
 }
 fn is_unsaved(desk: &Desk) -> bool {
-    desk.model().docs.unsaved().next().is_some()
+    desk.model()[Docs].unsaved().next().is_some()
 }
 /// What it comes to, once all is done that it waits for.
 fn comes_to(desk: &mut Desk, who: &mut Someone, command: impl Into<Command>) -> Result<Final, ErrorCode> {
@@ -145,7 +146,7 @@ fn last_answer(desk: &mut Desk, who: &mut Someone) -> Result<Final, ErrorCode> {
     }
 }
 fn saves(desk: &mut Desk, page: &mut Page, replacing: Option<deckhand_protocol::command::files::OnDisk>) -> Result<DocSaveReply, ErrorCode> {
-    let rev = desk.model().docs.doc(page.doc).unwrap().rev;
+    let rev = desk.model()[Docs].doc(page.doc).unwrap().rev;
     comes_to(desk, &mut page.who, DocSave { doc: page.doc, rev, replacing }).map(|answer| answer.read::<DocSave>().unwrap())
 }
 fn offered(desk: &mut Desk, who: &mut Someone) -> Vec<(String, RecoverableRow)> {
@@ -176,7 +177,7 @@ fn after_a_crash() -> (Desk, Someone) {
 fn begins(desk: &mut Desk) -> Someone {
     let folder = site(desk, "a.md").folder().unwrap();
     desk.does(|cx| {
-        cx.model.workspace.allow(folder.clone(), true, false);
+        cx.model[Workspace].allow(folder.clone(), true, false);
         cx.show_folder(&folder);
     });
     all_work(desk);
@@ -250,7 +251,7 @@ pub(crate) fn what_isnt_kept_says_why_and_holds_the_core_up() {
                 desk.does(|cx| assert_eq!(takes_over(cx, place(&format!("{n}.md")), &format!("{n}{one}"), NOTHING, Wall::at(0)).is_ok(), n < fit));
                 all_work(&mut desk);
             }
-            let left = COPIES_BYTES_MAX - desk.model().docs.copies_bytes() - HEAD_BYTES;
+            let left = COPIES_BYTES_MAX - desk.model()[Docs].copies_bytes() - HEAD_BYTES;
             desk.does(|cx| takes_over(cx, place("last.md"), &"z".repeat(left as usize), NOTHING, Wall::at(0)).unwrap());
             all_work(&mut desk);
         }
@@ -529,7 +530,7 @@ fn a_rule_of_somebody_else_keeps_a_text_out_of_its_file() {
 fn saves_for_now(desk: &mut Desk, page: &mut Page) {
     mode(desk, 0o300);
     desk.hears(&mut page.who);
-    let rev = desk.model().docs.doc(page.doc).unwrap().rev;
+    let rev = desk.model()[Docs].doc(page.doc).unwrap().rev;
     desk.asks(&mut page.who, DocSave { doc: page.doc, rev, replacing: None });
     desk.works("Save");
 }
@@ -581,7 +582,7 @@ fn almost_full() -> (Desk, usize) {
         desk.does(|cx| takes_over(cx, place(&format!("{n}.md")), &format!("{n}{one}"), NOTHING, Wall::at(0)).unwrap());
         all_work(&mut desk);
     }
-    let left = (COPIES_BYTES_MAX - desk.model().docs.copies_bytes() - HEAD_BYTES) as usize - 100;
+    let left = (COPIES_BYTES_MAX - desk.model()[Docs].copies_bytes() - HEAD_BYTES) as usize - 100;
     (desk, left)
 }
 /// The next copy of a text takes the place of the last one, so it needs no room of its own.
@@ -856,7 +857,7 @@ fn a_file_with_two_names_is_one_document() {
     desk.there.0.borrow().files.link(path("b.md"), path("a.md"));
     let page = Page::window(&mut desk, "a.md");
     let mut other = Page::browser(&mut desk, "b.md");
-    assert_eq!((other.doc, desk.model().docs.open.len()), (page.doc, 1));
+    assert_eq!((other.doc, desk.model()[Docs].open.len()), (page.doc, 1));
     types(&mut desk, page.doc, "my ");
     saves(&mut desk, &mut other, None).unwrap();
     assert_eq!((file(&desk).as_deref(), desk.there.0.borrow().files.itself(path("b.md")).is_some()), (Some("my text"), true));
@@ -1037,7 +1038,7 @@ impl Judge {
         is_open(&self.desk, doc).then_some(doc)
     }
     fn is_unsaved(&self, doc: DocId) -> bool {
-        self.desk.model().docs.doc(doc).unwrap().is_unsaved()
+        self.desk.model()[Docs].doc(doc).unwrap().is_unsaved()
     }
     /// Another program writes there, or takes the file away.
     fn writes(&mut self, real: &str, text: Option<&str>) {
@@ -1051,7 +1052,7 @@ impl Judge {
     fn has_texts(&mut self) {
         let now = self.now();
         for it in &mut self.open {
-            let Ok(doc) = self.desk.model().docs.doc(it.doc) else { continue };
+            let Ok(doc) = self.desk.model()[Docs].doc(it.doc) else { continue };
             let (text, is_unsaved) = (text(&self.desk, it.doc), doc.is_unsaved());
             if !is_unsaved {
                 self.saw.insert(text.clone());
@@ -1173,7 +1174,7 @@ impl Judge {
         }
         let target = by_path(&self.desk, &self.me, &self::site(&self.desk, name));
         self.desk.hears(&mut self.me);
-        let is_read = self.desk.model().docs.at(&self::site(&self.desk, name)).is_none();
+        let is_read = self.desk.model()[Docs].at(&self::site(&self.desk, name)).is_none();
         let doc = asks_to_open(&mut self.desk, &mut self.me, target, true).0.doc;
         if !self.open.iter().any(|it| it.doc == doc) {
             // (what the one before it said is in its file)
@@ -1226,7 +1227,7 @@ impl Judge {
             if let Some(of) = self.open.iter().position(|it| it.real == "a.md")
                 && let Some(doc) = self.doc(of)
             {
-                let rev = self.desk.model().docs.doc(doc).unwrap().rev;
+                let rev = self.desk.model()[Docs].doc(doc).unwrap().rev;
                 self.asks(DocSave { doc, rev, replacing });
             }
             hint(&mut self.desk);
@@ -1269,7 +1270,7 @@ impl Judge {
             self.begins_with(DocRecover { copy, action: RecoverAction::Discard });
         }
         if let Some(doc) = self.doc(0) {
-            let rev = self.desk.model().docs.doc(doc).unwrap().rev;
+            let rev = self.desk.model()[Docs].doc(doc).unwrap().rev;
             self.begins_with(DocSave { doc, rev, replacing: None });
         }
         (0..self.open.len()).for_each(|of| self.types(of));
@@ -1289,7 +1290,7 @@ impl Judge {
     }
     fn does(&mut self, what: &Does) {
         let some = |of: &usize, it: &Self| of % it.open.len();
-        let doc = |of: &usize, it: &Self| it.doc(some(of, it)).map(|doc| (some(of, it), doc, it.desk.model().docs.doc(doc).unwrap().rev));
+        let doc = |of: &usize, it: &Self| it.doc(some(of, it)).map(|doc| (some(of, it), doc, it.desk.model()[Docs].doc(doc).unwrap().rev));
         match what {
             Does::Types(of) => self.types(some(of, self)),
             Does::Waits(ms) => {
@@ -1413,7 +1414,7 @@ impl Judge {
         assert!(self.offered.is_subset(&texts), "an offered copy went by itself: {:?}, {texts:?}", self.offered);
         let gone: Vec<_> = self.left.keys().filter(|name| gets(&self.desk, name).is_none()).collect();
         assert!(gone.is_empty(), "nobody put {gone:?} into the Trash");
-        let mut files: Vec<_> = self.desk.model().docs.open.iter().map(|(_, doc)| &doc.opened.real).collect();
+        let mut files: Vec<_> = self.desk.model()[Docs].open.iter().map(|(_, doc)| &doc.opened.real).collect();
         files.sort();
         assert!(files.windows(2).all(|two| two[0] != two[1]), "two documents of one file");
     }
@@ -1464,7 +1465,7 @@ fn a_power_cut_takes_only_what_was_given_up() {
 /// The same with this machine's own disk, which syncs for each copy: so only by hand, and never on somebody's Mac.
 /// `cargo nextest run --run-ignored only -p deckhand-core on_this_machines_own_disk_too`
 #[test]
-#[ignore = "it syncs thousands of times"]
+#[ignore = "needs: a disk that may sync thousands of times, so never somebody's Mac"]
 fn it_is_there_on_this_machines_own_disk_too() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();

@@ -44,6 +44,7 @@ use crate::{
         io::{Effect, Outside, Pool, Work},
         on,
     },
+    memory::Memory,
     model::{Model, place::Place},
     workspace::{self, Mains},
 };
@@ -121,13 +122,13 @@ pub fn chats_are_in(cx: &mut Cx<'_>, folders: impl IntoIterator<Item = (SignIn, 
     let known = |(it, folder): (SignIn, Place)| Some(ChatsIn { harness: Harness::named(it.harness.as_str())?, account: it.folder, folder });
     let folders: Arc<[ChatsIn]> = folders.into_iter().filter_map(known).collect();
     let now = cx.now().mono;
-    match cx.model.memory.index.get(&()) {
+    match cx.model[Memory].index.get(&()) {
         Some(builds) if builds.folders == folders => return,
         Some(_) => {}
         None => {
             let does = Does::Rests { since: now, until: now };
             let builds = Builds { folders: folders.clone(), does, again: false, has_more: false, progress: Progress::default() };
-            drop(cx.model.memory.index.insert((), builds));
+            drop(cx.model[Memory].index.insert((), builds));
         }
     }
     begins_again(cx, |builds| builds.folders = folders);
@@ -135,7 +136,7 @@ pub fn chats_are_in(cx: &mut Cx<'_>, folders: impl IntoIterator<Item = (SignIn, 
 /// Something was said in a chat.
 pub fn has_more(cx: &mut Cx<'_>) {
     let soon = cx.now().mono.after(SOON);
-    let Some(builds) = cx.model.memory.index.change(&()) else { return };
+    let Some(builds) = cx.model[Memory].index.change(&()) else { return };
     builds.has_more = true;
     if let Does::Rests { since, until } = &mut builds.does {
         *until = (*until).min(soon.max(since.after(APART)));
@@ -187,26 +188,26 @@ fn account(it: &SignIn) -> Option<db::SignIn> {
 }
 /// Chats in which something was said since then are searched, in seconds since 1970. It moves with the clock.
 fn since(model: &Model, now: Now) -> i64 {
-    match model.memory.days() {
+    match model[Memory].days() {
         0 => i64::MIN,
         days => now.wall.ms() / 1000 - i64::from(days) * DAY,
     }
 }
 /// In thousandths, while there is something left to read.
 pub fn indexed(model: &Model) -> Option<u16> {
-    let Progress { left, all, of_one, .. } = model.memory.index.get(&())?.progress;
+    let Progress { left, all, of_one, .. } = model[Memory].index.get(&())?.progress;
     (left > 0).then(|| (((all - left) * 1000 + of_one) / all) as u16)
 }
 /// The same for whoever has searched meanwhile.
 pub fn searched(model: &Model) -> Option<String> {
-    let Progress { left, all, are_newest, .. } = model.memory.index.get(&())?.progress;
+    let Progress { left, all, are_newest, .. } = model[Memory].index.get(&())?.progress;
     (left > 0).then(|| format!("Searched so far: {}{} of {all} chats.", if are_newest { "the newest " } else { "" }, all - left))
 }
 
-impl Handle for MemoryRebuild {
+impl Handle<Memory> for MemoryRebuild {
     /// It is said at once, and `indexed` says how far it is.
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        if cx.model.memory.index.get(&()).is_none() {
+        if cx.model[Memory].index.get(&()).is_none() {
             return Err(Refusal::new(ErrorCode::Busy, "Deckhand is still finding out where the chats are."));
         }
         if self.from_scratch == Some(true) {
@@ -223,12 +224,12 @@ pub(super) fn next(model: &super::Memory) -> Option<Moment> {
     model.index.get(&()).and_then(|builds| if let Does::Rests { until, .. } = builds.does { Some(until) } else { None })
 }
 pub(super) fn due(cx: &mut Cx<'_>) {
-    if next(&cx.model.memory).is_some_and(|until| until <= cx.now().mono) {
+    if next(&cx.model[Memory]).is_some_and(|until| until <= cx.now().mono) {
         begins_again(cx, |_| {});
     }
 }
 fn owes(cx: &mut Cx<'_>, change: impl FnOnce(&mut Owed)) {
-    let kept = &mut cx.model.memory.owed;
+    let kept = &mut cx.model[Memory].owed;
     let mut owed = kept.get(&()).cloned().unwrap_or_default();
     change(&mut owed);
     kept.let_go_of(|_| true);
@@ -236,7 +237,7 @@ fn owes(cx: &mut Cx<'_>, change: impl FnOnce(&mut Owed)) {
 }
 /// Something is another way than before, so all is looked at from the beginning. Not before it is known where there are chats.
 fn begins_again(cx: &mut Cx<'_>, what: impl FnOnce(&mut Builds)) {
-    let Some(builds) = cx.model.memory.index.change(&()) else { return };
+    let Some(builds) = cx.model[Memory].index.change(&()) else { return };
     what(builds);
     builds.again = true;
     if let Does::Rests { .. } = builds.does {
@@ -247,9 +248,9 @@ fn begins_again(cx: &mut Cx<'_>, what: impl FnOnce(&mut Builds)) {
 /// The next step of this round, or the first of a new one.
 fn goes_on(cx: &mut Cx<'_>, round: Option<Box<Round>>) {
     let mains = workspace::mains_for_a_worker(cx.model);
-    let owed = cx.model.memory.owed.get(&()).cloned().unwrap_or_default();
+    let owed = cx.model[Memory].owed.get(&()).cloned().unwrap_or_default();
     let keeps = Keeps { since: since(cx.model, cx.now()), pieces: PIECES_MAX };
-    let builds = cx.model.memory.index.change(&()).expect("somebody is at it");
+    let builds = cx.model[Memory].index.change(&()).expect("somebody is at it");
     let does = match round.filter(|_| !builds.again) {
         Some(round) => Part::GoesOn(round),
         None => {
@@ -264,7 +265,7 @@ fn goes_on(cx: &mut Cx<'_>, round: Option<Box<Round>>) {
 }
 fn rests(cx: &mut Cx<'_>, so_long: Duration) {
     let since = cx.now().mono;
-    let builds = cx.model.memory.index.change(&()).expect("somebody was at it");
+    let builds = cx.model[Memory].index.change(&()).expect("somebody was at it");
     builds.does = Does::Rests { since, until: since.after(so_long) };
 }
 
@@ -284,7 +285,7 @@ impl Step for Built {
                 owed.went.drain(..self.did.went.len());
             });
         }
-        let Some(builds) = cx.model.memory.index.change(&()) else { return Ok(Done {}.into()) };
+        let Some(builds) = cx.model[Memory].index.change(&()) else { return Ok(Done {}.into()) };
         match came {
             Ok(Came::Goes(round)) => {
                 builds.progress = round.progress();
@@ -310,7 +311,7 @@ impl Step for Built {
 }
 impl Unasked for Built {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model.memory.index.get(&()).is_some_and(|builds| matches!(builds.does, Does::Works { .. }))
+        cx.model[Memory].index.get(&()).is_some_and(|builds| matches!(builds.does, Does::Works { .. }))
     }
 }
 

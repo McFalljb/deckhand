@@ -139,7 +139,7 @@ impl Note {
 /// All notes that somebody sees, and to the user all there are. An index follows them: one that it has with another `version` it reads anew, and
 /// what isn't here goes.
 pub fn notes<'a>(model: &'a Model, sees: &'a Sees) -> Result<impl Iterator<Item = (&'a NoteId, &'a Note)>, Refusal> {
-    Ok(model.memory.is_readable()?.notes.iter().filter(|(_, note)| note.may(sees, Act::See)))
+    Ok(model[Memory].is_readable()?.notes.iter().filter(|(_, note)| note.may(sees, Act::See)))
 }
 /// What a pinned note takes of the text that each agent gets at its start: with what stands around it there.
 pub fn takes_at_start(text: &str) -> usize {
@@ -147,12 +147,12 @@ pub fn takes_at_start(text: &str) -> usize {
 }
 /// Brings a note in as it was elsewhere, but for its version. All that was forgotten there came first. `false`: there is one with this id.
 pub fn brings_note(cx: &mut Cx<'_>, id: &NoteId, note: Note) -> Result<bool, Refusal> {
-    if cx.model.memory.notes.find(id).is_some() {
+    if cx.model[Memory].notes.find(id).is_some() {
         return Ok(false);
     }
     let note = Note { text: a_text(&note.text)?, version: cx.new_id(), ..note };
     fits(cx.model, id, &note)?;
-    cx.model.memory.notes.insert(id.clone(), note);
+    cx.model[Memory].notes.insert(id.clone(), note);
     Ok(true)
 }
 /// Over all agents together: so none fills the memory of the others.
@@ -175,7 +175,7 @@ pub fn is_within_the_day(cx: &Cx<'_>) -> Result<(), Refusal> {
 /// What each of them is about. **Nobody is asked about what can't be:** `looks` says why at once, to whoever may do such a thing at all, and
 /// hears of notes without a question. To whoever doesn't, nothing is said before the user has agreed: then `run` says it.
 fn about<C: CommandArgs>(cx: &Cx<'_>, is: Is, looks: impl FnOnce(&Sees) -> Result<(), Refusal>) -> Result<Target, Refusal> {
-    let off = (!cx.model.memory.is_on()).then_some(CommandName::MemorySetEnabled);
+    let off = (!cx.model[Memory].is_on()).then_some(CommandName::MemorySetEnabled);
     let sees = asked(cx);
     if offers(cx.caller.asker(&Given(cx.model)), C::NAME) && (off.is_none() || cx.caller.is_user()) && hears_at_once(cx, &sees) {
         looks(&sees)?;
@@ -189,7 +189,7 @@ fn hears_at_once(cx: &Cx<'_>, sees: &Sees) -> bool {
 /// The note that somebody has seen, to change it. **If it isn't there as they have seen it, nothing may be done to it.**
 pub(super) fn find<'a>(model: &'a Model, sees: &Sees, seen: &NoteRef) -> Result<&'a Note, Refusal> {
     let id = &seen.note;
-    let now = match model.memory.is_readable()?.notes.find(id) {
+    let now = match model[Memory].is_readable()?.notes.find(id) {
         Some(Ok(now)) if now.may(sees, Act::See) => now,
         Some(Err(_)) if sees.notes == Those::All => return Err(Refusal::new(ErrorCode::CoreOutdated, format!("A newer Deckhand wrote {id}, and this one can't read it. It stays as it is."))),
         _ => return Err(Refusal::new(ErrorCode::NotFound, format!("There is no {id}, or not any more."))),
@@ -203,7 +203,7 @@ pub(super) fn find<'a>(model: &'a Model, sees: &Sees, seen: &NoteRef) -> Result<
 /// that this sets back, whoever asked for that.
 pub(super) fn writes(cx: &mut Cx<'_>, action: &str, id: &NoteId, to: Option<Note>, undoes: Option<ChangeId>, was_forgotten: bool) -> ChangeId {
     let change = ledger::chosen(cx, LedgerKind::Memory, Line::cleaned(action), Line::cleaned(&id.to_string()), undoes, |change| MemoryUndo { change }.into());
-    let memory = &mut cx.model.memory;
+    let memory = &mut cx.model[Memory];
     let was = memory.notes.get(id).cloned();
     // (what they did or agreed to, and all from before that, no agent undoes)
     if cx.caller.is_user() || action == "forgotten" || was.iter().chain(&to).any(|note| note.pinned) {
@@ -226,17 +226,17 @@ fn answers(cx: &mut Cx<'_>, action: &str, id: &NoteId, to: Note) -> Outcome<Note
     reply(cx, id, Some(change))
 }
 fn reply(cx: &Cx<'_>, id: &NoteId, change: Option<ChangeId>) -> Outcome<NoteReply> {
-    let note = cx.model.memory.notes.get(id).expect("it stays");
+    let note = cx.model[Memory].notes.get(id).expect("it stays");
     Ok(NoteReply { note: note.name(id), owner: told(&cx.see(), &note.owner), change }.into())
 }
 
 /// Whether this may be a note of theirs, whoever wants it there: its text, how many there are, and what the pinned ones take. Nobody is
 /// refused what changes none of that.
 fn fits(model: &Model, id: &NoteId, to: &Note) -> Result<(), Refusal> {
-    let all = &model.memory.notes;
+    let all = &model[Memory].notes;
     let was = all.get(id);
     if was.is_none_or(|was| (&was.owner, &was.text, &was.error) != (&to.owner, &to.text, &to.error)) {
-        if model.memory.is_forgotten_note(id) {
+        if model[Memory].is_forgotten_note(id) {
             return Err(Refusal::new(ErrorCode::Forgotten, "The user has had this note forgotten."));
         }
         a_text(&to.text)?;
@@ -260,7 +260,7 @@ fn fits(model: &Model, id: &NoteId, to: &Note) -> Result<(), Refusal> {
 fn has_room_for_pins(model: &Model, id: &NoteId, to: &Note) -> Result<(), Refusal> {
     // (what those of each owner take, before and after)
     let mut takes = BTreeMap::from([(&to.owner, [0, takes_at_start(&to.text)])]);
-    for (its, note) in model.memory.notes.iter().filter(|(_, note)| note.pinned) {
+    for (its, note) in model[Memory].notes.iter().filter(|(_, note)| note.pinned) {
         let (sums, much) = (takes.entry(&note.owner).or_default(), takes_at_start(&note.text));
         *sums = [sums[0] + much, sums[1] + if its == id { 0 } else { much }];
     }
@@ -309,7 +309,7 @@ pub(super) fn go_along(memory: &mut Memory, went: &[(Place, Place)], now: Change
     }
 }
 pub(super) fn check(model: &Model) {
-    let (memory, mut said) = (&model.memory, BTreeSet::new());
+    let (memory, mut said) = (&model[Memory], BTreeSet::new());
     for (id, note) in memory.notes.iter() {
         assert!(!memory.is_forgotten(&note.owner, &note.text) && !memory.is_forgotten_note(id), "{id} was forgotten, and is there");
         assert!(said.insert((&note.owner, folded(&note.text))), "{id} is there twice");
@@ -350,7 +350,7 @@ fn gets_there(sees: &Sees, owner: Result<Owner, Refusal>) -> Result<Owner, Refus
         _ => Err(Refusal::new(ErrorCode::UserOnly, "You can only save notes for your own project. For everyone, a folder or another project the user or Atlas does it.")),
     }
 }
-impl Handle for MemoryNote {
+impl Handle<Memory> for MemoryNote {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         // (to take a pin off is to change it, too. Whoever names a note as it is has seen that it is pinned. To whoever doesn't hear of notes
         // at once it isn't said by this either: for them each note counts as pinned, there or not)
@@ -376,7 +376,7 @@ impl Handle for MemoryNote {
         if self.keep_both != Some(true) {
             let runs = Runs::of(&text);
             let replaces = |id: &NoteId| self.replace.as_ref().is_some_and(|seen| seen.note == *id);
-            let mut others = cx.model.memory.notes.iter().filter(|(id, note)| !replaces(id) && note.owner == owner && note.may(&sees, Act::Change));
+            let mut others = cx.model[Memory].notes.iter().filter(|(id, note)| !replaces(id) && note.owner == owner && note.may(&sees, Act::Change));
             // (the very same is told as that)
             if let Some((id, note)) = others.find(|(_, note)| runs.are_close(&note.text) && folded(&note.text) != folded(&text)) {
                 return Err(Refusal::new(ErrorCode::SimilarExists, format!("Nothing was saved, for nearly the same is there already: {}.", note.told(id))));
@@ -400,7 +400,7 @@ impl Handle for MemoryNote {
         answers(cx, action, &id, note)
     }
 }
-impl Handle for MemoryForget {
+impl Handle<Memory> for MemoryForget {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about::<Self>(cx, Is::Shared, |sees| find(cx.model, sees, &self.note).map(drop))
     }
@@ -416,7 +416,7 @@ impl Handle for MemoryForget {
         Ok(ForgetReply { note: id, change, still_in: Some(still_in).filter(|all| !all.is_empty()), also: Some(also).filter(|all| !all.is_empty()) }.into())
     }
 }
-impl Handle for MemoryPin {
+impl Handle<Memory> for MemoryPin {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about::<Self>(cx, Is::Shared, |sees| find(cx.model, sees, &self.note).and_then(|note| may_pin(cx.caller, self.pinned, Some(note))))
     }
@@ -434,7 +434,7 @@ impl Handle for MemoryPin {
         answers(cx, if self.pinned { "pinned" } else { "unpinned" }, &self.note.note, Note { pinned: self.pinned, ..note })
     }
 }
-impl Handle for MemoryLock {
+impl Handle<Memory> for MemoryLock {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about::<Self>(cx, Is::Itself, |sees| find(cx.model, sees, &self.note).map(drop))
     }
@@ -458,7 +458,7 @@ fn moved(command: &MemoryMove, cx: &Cx<'_>, sees: &Sees) -> Result<Note, Refusal
     }
     Ok(Note { owner, ..note.clone() })
 }
-impl Handle for MemoryMove {
+impl Handle<Memory> for MemoryMove {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about::<Self>(cx, Is::Shared, |sees| moved(self, cx, sees).map(drop))
     }
@@ -474,7 +474,7 @@ impl Handle for MemoryMove {
 
 /// What this change replaced, for whoever may put it back.
 fn replaced<'a>(id: ChangeId, cx: &'a Cx<'_>, sees: &Sees) -> Result<&'a Replaced, Refusal> {
-    let memory = cx.model.memory.is_readable()?;
+    let memory = cx.model[Memory].is_readable()?;
     // (before all else: of a change that is none of a note's, or that they don't hear of, nobody learns anything by its number)
     let it = memory.replaced.get(&id).ok_or_else(|| ledger::unknown(id))?;
     ledger::can_go_back(cx.model, cx.caller, id)?;
@@ -492,17 +492,17 @@ fn replaced<'a>(id: ChangeId, cx: &'a Cx<'_>, sees: &Sees) -> Result<&'a Replace
     ends().try_for_each(|note| note.may_change(sees)).map(|()| it)
 }
 /// The ledger has this done, for whoever undoes a change of a note there.
-impl Handle for MemoryUndo {
+impl Handle<Memory> for MemoryUndo {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about::<Self>(cx, Is::Shared, |sees| replaced(self.change, cx, sees).map(drop))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let Replaced { note: id, was, was_forgotten } = replaced(self.change, cx, &asked(cx))?.clone();
-        let now = cx.model.memory.notes.get(&id).cloned();
+        let now = cx.model[Memory].notes.get(&id).cloned();
         match (was, now) {
             (Some(was), _) => {
                 // **A forgotten text comes back only so.** (If the note doesn't, this stays, too: the whole unit goes)
-                let was_forgotten = cx.model.memory.forgotten.remove(&self.change).is_some();
+                let was_forgotten = cx.model[Memory].forgotten.remove(&self.change).is_some();
                 fits(cx.model, &id, &was)?;
                 writes(cx, "undone", &id, Some(was), Some(self.change), was_forgotten);
             }
@@ -527,7 +527,7 @@ fn by_whom(cx: &Cx<'_>, old: Option<&Note>) -> (Author, Vec<From>) {
         AgentRole::TabAgent => Source::Agent,
         AgentRole::Job => Source::Job,
     };
-    let runs = cx.model.memory.runs.get(agent);
+    let runs = cx.model[Memory].runs.get(agent);
     if let Some((conversation, sign_in)) = runs.and_then(|runs| Some((runs.conversation.clone()?, runs.sign_in.clone()))) {
         // (under one id another account has another chat)
         chats.retain(|it| (&it.conversation, it.sign_in.as_ref()) != (&conversation, Some(&sign_in)));

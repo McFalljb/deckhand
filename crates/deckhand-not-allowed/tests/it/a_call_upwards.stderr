@@ -1,0 +1,21 @@
+error[E0624]: method `above` is private
+ --> tests/it/a_call_upwards.rs:5:15
+  |
+5 |     (cx.model.above().terminals.holder_gone)(cx);
+  |               ^^^^^ private method
+  |
+ ::: $WORKSPACE/crates/deckhand-engine/src/model/mod.rs
+  |
+  |     pub(crate) fn above(&self) -> &'static Above {
+  |     -------------------------------------------- private method defined here
+
+error[E0624]: method `domains` is private
+ --> tests/it/a_call_upwards.rs:6:15
+  |
+6 |     (cx.model.domains().above.terminals.holder_gone)(cx);
+  |               ^^^^^^^ private method
+  |
+ ::: $WORKSPACE/crates/deckhand-engine/src/model/mod.rs
+  |
+  |     pub(crate) fn domains(&self) -> &'static Domains {
+  |     ------------------------------------------------ private method defined here

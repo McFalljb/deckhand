@@ -23,6 +23,7 @@ pub fn in_attention(_: &See<'_>, _: &mut AttentionView) {}
 pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
 
 stubs! {
+    Jobs;
     automation: JobList JobRuns JobReport JobFollowUp JobRun JobStop JobPause JobResume JobSave JobCreate JobMarkRead JobSetEnabled JobTrash JobSetOwner JobOpen
         JobSetPiPath JobSetLimits;
     desk: ViewJobForm;

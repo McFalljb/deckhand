@@ -20,4 +20,5 @@ tempfile.workspace = true
 
 [[test]]
 name = "alone"
+path = "tests/it/alone.rs"
 harness = false

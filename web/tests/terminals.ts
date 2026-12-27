@@ -1,4 +1,4 @@
-// The terminals of a core for tests. The stand-in has none, so what `crates/deckhand-core/src/terminal/viewers.rs` and `typing.rs`
+// The terminals of a core for tests. The stand-in has none, so what `crates/deckhand-terminal/src/terminal/viewers.rs` and `typing.rs`
 // do is here once more, as short as it can be said: programs that print and read, and what each page is owed of them. Its messages
 // and a terminal's bytes keep one order, as the core's do. (Only what is large is overtaken.) Not a test file itself.
 

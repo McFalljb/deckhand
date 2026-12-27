@@ -38,6 +38,7 @@ use deckhand_protocol::{
 
 use super::*;
 use crate::engine::tokens;
+use crate::probe::Probe;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Step {
@@ -281,7 +282,7 @@ impl Reader {
             Step::Waits if self.waits.len() < 2 => {
                 let wait = Wait { any: None, timeout_ms: Positive::new(50_000), seen: None };
                 // (one that it goes on with: `may_come`)
-                self.team.desk.does(|cx| cx.model.probe.set_live("owed", "agt_1 mail_1"));
+                self.team.desk.does(|cx| cx.model[Probe].set_live("owed", "agt_1 mail_1"));
                 let id = self.team.desk.asks(&mut self.command_line, wait);
                 self.waits.push(id);
             }
@@ -425,12 +426,12 @@ impl Reader {
             all.into_iter().for_each(|message| self.hears(by, message));
         }
         // (a domain above that speaks with the harness)
-        let untold = self.team.desk.model().probe.live("untold").is_some();
+        let untold = self.team.desk.model()[Probe].live("untold").is_some();
         if untold {
             assert!(!self.rests, "it is asked again at once, though it couldn't be shown");
             let mut news = vec![];
             self.team.desk.does(|cx| {
-                cx.model.probe.forget("untold");
+                cx.model[Probe].forget("untold");
                 news = takes(cx, agent(1));
             });
             self.has(By::Above, news);
@@ -832,6 +833,27 @@ fn a_word_to_a_child_goes_in_or_waits_or_is_refused() {
     }
 }
 
+/// Into a turn that runs goes a word of whoever started it, and a question of one that it started. What anybody else says waits for the next.
+#[test]
+fn only_its_starter_and_those_it_started_speak_into_its_turn() {
+    for (from, expects_reply, goes_in) in [(2, false, true), (2, true, true), (3, true, true), (3, false, false), (4, true, false), (4, false, false)] {
+        let mut team = Team::new();
+        team.starts(2, new(2));
+        team.starts(4, new(4));
+        team.is_made(1, 1, Level::Free, child_of(2, 1, false));
+        team.begins(1, KEY);
+        team.is_made(3, 1, Level::Free, child_of(1, 3, true));
+        team.has_an_integration_that(1, abilities(true));
+        team.reports(1, &[now(true, &[])]);
+        let NewsItem::Mail(mut mail) = a_word(0) else { unreachable!() };
+        (mail.from.agent, mail.expects_reply) = (agent(from), expects_reply);
+        team.desk.does(|cx| tell(cx, agent(1), NewsItem::Mail(mail), Voice::Wakes));
+        assert_eq!(notices(&mut team).len(), usize::from(goes_in), "from {from}, {expects_reply}");
+        team.reports(1, &[turn_ends("finished")]);
+        assert_eq!(notices(&mut team).len(), usize::from(!goes_in), "from {from}, {expects_reply}, once the turn is over");
+    }
+}
+
 // T2
 #[test]
 fn a_core_that_cannot_read_one_piece_never_confirms_it() {
@@ -913,13 +935,13 @@ fn whoever_speaks_with_a_harness_hears_again_after_failure_and_after_a_prefix() 
         // (what failed isn't tried again at once)
         if (number, succeeds) == (1, true) {
             team.waits(4_900);
-            assert_eq!(team.desk.model().probe.live("untold"), None);
+            assert_eq!(team.desk.model()[Probe].live("untold"), None);
             team.waits(100);
         }
         team.waits(0);
-        assert_eq!(team.desk.model().probe.live("untold"), Some("agt_1"));
+        assert_eq!(team.desk.model()[Probe].live("untold"), Some("agt_1"));
         team.desk.does(|cx| {
-            cx.model.probe.forget("untold");
+            cx.model[Probe].forget("untold");
             let batch = takes(cx, agent(1));
             assert_eq!(batch.len(), 1);
             assert_eq!(batch[0].seq.get(), number);
@@ -931,7 +953,7 @@ fn whoever_speaks_with_a_harness_hears_again_after_failure_and_after_a_prefix() 
         });
     }
     team.waits(0);
-    assert_eq!(team.desk.model().probe.live("untold"), None);
+    assert_eq!(team.desk.model()[Probe].live("untold"), None);
     // (nor does anything go into the middle of a turn, whoever asks for it)
     team.reports(1, &[turn_begins()]);
     team.desk.does(|cx| {
@@ -1027,7 +1049,7 @@ pub(crate) fn what_a_piece_promises_is_there() {
 /// `cargo nextest run --release --run-ignored only --no-capture -p deckhand-core what_a_lot_of_news_costs`: 32 agents with as much as can
 /// wait for one. Beside each the same with none, which is the engine's and this test's own world.
 #[test]
-#[ignore = "it says something only for an optimized build on a quiet machine"]
+#[ignore = "measures: says something only for an optimized build on a quiet machine"]
 fn what_a_lot_of_news_costs() {
     use std::time::Instant;
     for each in [0, crate::limits::NEWS_WAITING_MAX] {

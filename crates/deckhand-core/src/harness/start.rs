@@ -44,6 +44,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
+    Harnesses,
     adapter::{self, Can, Facts, Found, Harness, Own, Ready, Way, Which},
     composer,
     started::{self, Doubt, Others, Row, Started},
@@ -57,7 +58,7 @@ use crate::{
             files::{Files, Id, Kind, Last},
         },
     },
-    launch::{self, Env, For, LaunchPlan, Owner, Speaker, Speaks, Spec, not_now},
+    launch::{self, Env, For, LaunchPlan, Launches, Owner, Speaker, Speaks, Spec, not_now},
     model::{Model, place::Place, rows::Unread},
     policy::{self, Origin, StartedBy},
     views::See,
@@ -199,7 +200,7 @@ impl Looks {
         let path = launch::users_have(model, "PATH").ok_or_else(|| not_now("Deckhand doesn't know the environment of your shell yet."))?;
         let path = path.split(':').filter_map(|folder| Place::new(folder).ok()).collect();
         let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
-        let own = model.harness.started.get(&wish.agent).and_then(Row::last).map(|its| (its.child, its.conversation.clone()));
+        let own = model[Harnesses].started.get(&wish.agent).and_then(Row::last).map(|its| (its.child, its.conversation.clone()));
         let or_new = matches!(wish.talk, Talk::GoesOn { or_new: true, .. });
         Ok(Self { harness: wish.harness.clone(), home, conversation, or_new, path, own })
     }
@@ -311,7 +312,7 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
         composer::is_new(cx, agent, child, &its.harness);
     }
     let runs = started::started(cx.model, agent).cloned();
-    cx.model.harness.started.insert(agent, Row { runs, begins: Some(its) });
+    cx.model[Harnesses].started.insert(agent, Row { runs, begins: Some(its) });
     Ok(Begun { child, warnings, prompt: wish.prompt.clone().filter(|_| !is_given) })
 }
 /// **Ends the agent's program so that it can start again like this,** and only if it could: everything is asked that `start` asks.
@@ -363,7 +364,7 @@ fn asks(see: &See<'_>, wish: &Wish, began: Option<Wall>) -> Result<Asked, Refusa
     let (model, is_there) = (see.model, activity::is_there(see.model, wish.agent));
     facts.takes(&wish.chosen.flags, wish.by_hand || wish.gives_flags || is_there)?;
     let account = account(wish)?;
-    if model.harness.started.find(&wish.agent) == Some(Err(Unread)) || is_there && activity::does(model, wish.agent).is_none() {
+    if model[Harnesses].started.find(&wish.agent) == Some(Err(Unread)) || is_there && activity::does(model, wish.agent).is_none() {
         return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what this agent is, and this one can't read it."));
     }
     let others = started::others(model, wish, account.as_ref(), began);
@@ -380,7 +381,7 @@ fn asks(see: &See<'_>, wish: &Wish, began: Option<Wall>) -> Result<Asked, Refusa
 }
 /// Another agent has the conversation. Its tab is named to whoever may see it.
 fn is_taken(see: &See<'_>, agent: AgentId, child: ChildKey) -> Refusal {
-    let Some(launch::Start { owner, .. }) = see.model.launch.get(child) else { return still_ending() };
+    let Some(launch::Start { owner, .. }) = see.model[Launches].get(child) else { return still_ending() };
     let tab = if let Owner::Tab(tab) = owner { Some(*tab) } else { None };
     let taken = Refusal::new(ErrorCode::StillRunning, if tab.is_some() { "It is open in another tab." } else { "Another agent is at it." });
     if activity::is_shown(see, agent) { taken.with(Detail::Held(HeldDetail { agent, tab })) } else { taken }

@@ -576,13 +576,13 @@ fn every_order_with_two_who_look_leaves_each_their_own_place() {
 }
 /// `cargo test --release -p deckhand-core --all-features --lib -- --ignored --nocapture every_order_of_six`
 #[test]
-#[ignore = "minutes in a release build"]
+#[ignore = "the same for long: minutes in a release build"]
 fn every_order_of_six_steps_does_what_the_lists_say() {
     assert_kinds(&every_order(State::new(false, &WINDOW), Most { tabs: 4, panes: 3 }, 6, 6));
 }
 /// The same way, `every_order_of_four_steps`.
 #[test]
-#[ignore = "minutes in a release build"]
+#[ignore = "the same for long: minutes in a release build"]
 fn every_order_of_four_steps_with_two_who_look() {
     assert_kinds(&every_order(State::new(false, &BOTH), Most { tabs: 3, panes: 3 }, 4, 6));
     assert_kinds(&every_order(full(&BOTH), Most { tabs: 4, panes: 3 }, 2, 6));

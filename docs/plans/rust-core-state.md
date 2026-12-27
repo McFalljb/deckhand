@@ -187,7 +187,7 @@ prompt. Nothing was found that isn't worth keeping. Each family has its line in 
   you, except on `Free`, since the core can't know where a text came from; the image route of #633.
 - Also for your review, who may do what (§3.13): v1's confirmation mode `trusted` becomes `Allow`; agents may report for themselves, read a job's own inbox,
   forget notes of their own project and cancel their own requests; the window of a paired machine may approve services and plugins; approving a service and
-  installing an update are the user's alone. The whole list with reasons: `NAMED` in `crates/deckhand-protocol/tests/v1_authority.rs`.
+  installing an update are the user's alone. The whole list with reasons: `NAMED` in `crates/deckhand-protocol/tests/it/v1_authority.rs`.
 - What of v1's arguments, answers and refusals isn't in v2, each with its reason: `crates/deckhand-protocol/tests/v1/answers.toml` (278 entries).
 - **A discarded change goes to the Trash.** v1 threw it away for good; in v2 git never writes over a file of yours that isn't in the Trash first.
 - **The web page in a browser:** may *Inspect UI*, dragging files in the tree and *Create skill* stay out of it? They aren't in the released page since 0.32.0, though the guide promises them. Until you answer they stay in the plan and are built last.

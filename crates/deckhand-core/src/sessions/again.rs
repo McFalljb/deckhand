@@ -29,6 +29,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
+    Sessions,
     agents::{self, is_theirs_to_end, its, named, tab_of},
     start::{Start, can_start, cancelled, drops, is_starting},
 };
@@ -108,7 +109,7 @@ pub(super) fn still_runs(model: &Model, agent: AgentId) -> bool {
     harness::started(model, agent).is_some_and(|its| launch::may_run(model, its.child) == MayRun::Yes)
 }
 fn is_ready(model: &Model, agent: AgentId, now: Wall) -> bool {
-    let (sessions, row) = (&model.sessions, model.sessions.later.get(&agent));
+    let (sessions, row) = (&model[Sessions], model[Sessions].later.get(&agent));
     let is_free = match row {
         Some(row) if row.begun => row.restarts && !still_runs(model, agent),
         Some(row) if row.loses => true,
@@ -119,12 +120,12 @@ fn is_ready(model: &Model, agent: AgentId, now: Wall) -> bool {
 /// It waits on, and for how long at least.
 fn not_now(cx: &mut Cx<'_>, agent: AgentId) -> bool {
     let at = cx.now().mono.after(TRIES_AGAIN);
-    cx.model.sessions.tries.insert(agent, at);
+    cx.model[Sessions].tries.insert(agent, at);
     false
 }
 /// Those for whom something waits that can be done now, or tried again then.
 fn waiting(model: &Model, now: Wall) -> impl Iterator<Item = (AgentId, Option<Moment>)> {
-    let sessions = &model.sessions;
+    let sessions = &model[Sessions];
     let can_be_told = |agent: AgentId, prompt| harness::can(model, agent, &Do::Prompt(prompt)) == Can::Yes;
     let told = sessions.first.iter().filter(move |(agent, prompt)| can_be_told(**agent, (*prompt).clone())).map(|(agent, _)| *agent);
     let all = sessions.later.iter().map(|(agent, _)| *agent).chain(told);
@@ -143,14 +144,14 @@ pub(super) fn due(cx: &mut Cx<'_>) {
 type Came = Result<bool, Refusal>;
 /// Its turn has come, and it gets what waited for that. One thing at a time.
 fn comes(cx: &mut Cx<'_>, agent: AgentId) -> Came {
-    let sessions = &mut cx.model.sessions;
+    let sessions = &mut cx.model[Sessions];
     sessions.tries.remove(&agent);
     let row = sessions.later.get(&agent).cloned();
     if let Some(prompt) = sessions.first.get(&agent).filter(|_| !row.as_ref().is_some_and(|row| row.begun || row.loses)).cloned() {
         if tells(cx, agent, Do::Prompt(prompt), None).is_err() {
             return Ok(not_now(cx, agent));
         }
-        cx.model.sessions.first.remove(&agent);
+        cx.model[Sessions].first.remove(&agent);
         return Ok(false);
     }
     let row = row.expect("something waits for it");
@@ -161,7 +162,7 @@ fn comes(cx: &mut Cx<'_>, agent: AgentId) -> Came {
     if let Err(why) = may(cx.model, agent, &row).and_then(|()| tells(cx, agent, Do::Reload, Some(row.made))) {
         return reloaded(cx, agent, row.made, Err(why));
     }
-    cx.model.sessions.later.change(&agent).expect("just read").begun = true;
+    cx.model[Sessions].later.change(&agent).expect("just read").begun = true;
     Ok(true)
 }
 fn tells(cx: &mut Cx<'_>, agent: AgentId, what: Do, reloads: Option<UnitNo>) -> Result<(), Refusal> {
@@ -190,13 +191,13 @@ impl Step for Told {
 }
 impl Unasked for Told {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        let is_wanted = |made| cx.model.sessions.later.get(&self.agent).is_some_and(|row| row.made == made);
+        let is_wanted = |made| cx.model[Sessions].later.get(&self.agent).is_some_and(|row| row.made == made);
         activity::is_there(cx.model, self.agent) && self.reloads.is_none_or(is_wanted)
     }
 }
 /// How that went, for this very row. If it is gone, nobody wants to know; and another one that is there has its turn now.
 fn reloaded(cx: &mut Cx<'_>, agent: AgentId, made: UnitNo, came: Result<(), Refusal>) -> Came {
-    let Some(row) = cx.model.sessions.later.change(&agent) else { return Err(cancelled()) };
+    let Some(row) = cx.model[Sessions].later.change(&agent) else { return Err(cancelled()) };
     if row.made != made {
         row.begun &= row.restarts;
         return Err(cancelled());
@@ -205,7 +206,7 @@ fn reloaded(cx: &mut Cx<'_>, agent: AgentId, made: UnitNo, came: Result<(), Refu
         row.begun = false;
         return Ok(not_now(cx, agent));
     }
-    cx.model.sessions.later.remove(&agent);
+    cx.model[Sessions].later.remove(&agent);
     came.map(|()| true).inspect_err(|why| didnt(cx, agent, RELOAD, why))
 }
 /// The user hears of it, since nobody waits for the answer.
@@ -219,9 +220,9 @@ fn didnt(cx: &mut Cx<'_>, agent: AgentId, what: &str, why: &Refusal) {
 
 /// What the core before left. Nobody can tell whether a reload was done that was under way, so it isn't done twice.
 pub(super) fn begins(cx: &mut Cx<'_>) {
-    let all: Vec<_> = cx.model.sessions.later.iter().filter(|(_, row)| row.begun && !row.restarts).map(|(agent, _)| *agent).collect();
+    let all: Vec<_> = cx.model[Sessions].later.iter().filter(|(_, row)| row.begun && !row.restarts).map(|(agent, _)| *agent).collect();
     for agent in all {
-        cx.model.sessions.later.remove(&agent);
+        cx.model[Sessions].later.remove(&agent);
         didnt(cx, agent, RELOAD, &Refusal::new(ErrorCode::Interrupted, "Deckhand ended in between, so nobody can tell whether it did."));
     }
     sweeps(cx);
@@ -229,9 +230,9 @@ pub(super) fn begins(cx: &mut Cx<'_>) {
 /// Nothing waits for an agent that has ended, but its next program. (One that was just being looked for comes all the same.)
 fn sweeps(cx: &mut Cx<'_>) {
     let over = |(agent, row): (&AgentId, &Later)| (tab_of(cx.model, *agent).is_none() || !row.is_between() && !still_runs(cx.model, *agent)).then_some(*agent);
-    let all: Vec<_> = cx.model.sessions.later.iter().filter_map(over).collect();
+    let all: Vec<_> = cx.model[Sessions].later.iter().filter_map(over).collect();
     for agent in all {
-        let sessions = &mut cx.model.sessions;
+        let sessions = &mut cx.model[Sessions];
         if sessions.going.get(&agent).is_some() {
             sessions.later.change(&agent).expect("just seen").begun = true;
         } else {
@@ -240,17 +241,19 @@ fn sweeps(cx: &mut Cx<'_>) {
     }
 }
 pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
-    match news {
-        model::News::Harnesses(harness::News::PutOff { harness, offer }) => {
-            let is_its = |agent: &AgentId| harness::started(cx.model, *agent).is_some_and(|its| its.harness == *harness);
-            let waits = cx.model.sessions.later.iter().filter(|(agent, row)| !row.is_between() && row.offer().is_none_or(|it| it == *offer) && is_its(agent));
-            let all: Vec<_> = waits.map(|(agent, _)| *agent).collect();
-            all.into_iter().for_each(|agent| drops(cx, agent, &Refusal::new(ErrorCode::Cancelled, "The user doesn't want it now.")));
-        }
-        model::News::Activity(activity::News::Changed { agent, .. }) => _ = cx.model.sessions.tries.remove(agent),
+    if let Some(harness::News::PutOff { harness, offer }) = news.of() {
+        let is_its = |agent: &AgentId| harness::started(cx.model, *agent).is_some_and(|its| its.harness == *harness);
+        let waits = cx.model[Sessions].later.iter().filter(|(agent, row)| !row.is_between() && row.offer().is_none_or(|it| it == *offer) && is_its(agent));
+        let all: Vec<_> = waits.map(|(agent, _)| *agent).collect();
+        all.into_iter().for_each(|agent| drops(cx, agent, &Refusal::new(ErrorCode::Cancelled, "The user doesn't want it now.")));
+    }
+    if let Some(launch::News::Over { .. } | launch::News::Gone(_)) = news.of() {
+        sweeps(cx);
+    }
+    match news.of() {
+        Some(activity::News::Changed { agent, .. }) => _ = cx.model[Sessions].tries.remove(agent),
         // (what it was to do was for the conversation before)
-        model::News::Activity(activity::News::Apart(agent)) => _ = cx.model.sessions.first.remove(agent),
-        model::News::Launches(launch::News::Over { .. } | launch::News::Gone(_)) => sweeps(cx),
+        Some(activity::News::Apart(agent)) => _ = cx.model[Sessions].first.remove(agent),
         _ => {}
     }
 }
@@ -275,7 +278,7 @@ fn meant(cx: &Cx<'_>, which: &AgentSet) -> Result<Vec<AgentId>, Refusal> {
         let needs = offer.is_none_or(|offer| harness::needs(cx.model, agent, offer).is_some());
         is_its && needs && runs(cx.model, agent).is_ok() && activity::is_shown(&cx.see(), agent)
     };
-    let agents = cx.model.sessions.tabs.iter().filter_map(|(tab, row)| Some((*tab, row.agent.as_ref()?.agent)));
+    let agents = cx.model[Sessions].tabs.iter().filter_map(|(tab, row)| Some((*tab, row.agent.as_ref()?.agent)));
     let all: Vec<_> = agents.filter(|(tab, agent)| is_theirs_to_end(cx, Some(*tab), false).is_ok() && is_meant(*agent)).map(|(_, agent)| agent).collect();
     if all.is_empty() { Err(Refusal::new(ErrorCode::NotFound, format!("No agent of {harness} {does}."))) } else { Ok(all) }
 }
@@ -312,7 +315,7 @@ fn puts(cx: &mut Cx<'_>, agent: AgentId, mut row: Later) -> Came {
     // (a harness answers one at a time, and doesn't say which)
     row.begun = !row.restarts && cx.waiting::<Told>().any(|it| it.agent == agent && it.reloads.is_some());
     let is_now = !row.begun && (row.loses || is_idle(cx.model, agent, cx.now().wall));
-    cx.model.sessions.later.insert(agent, row);
+    cx.model[Sessions].later.insert(agent, row);
     if is_now { comes(cx, agent) } else { Ok(false) }
 }
 /// Which are done now, which wait, and which can't be. If none can, whoever asked hears why.
@@ -331,7 +334,7 @@ fn wish(cx: &Cx<'_>, agent: AgentId) -> Result<Wish, Refusal> {
 fn at_once(it: &AgentRestart, cx: &Cx<'_>) -> bool {
     matches!(it.which, AgentSet::One(_)) || it.losing_work == Some(true) && cx.caller.is_user()
 }
-impl Handle for AgentRestart {
+impl Handle<Sessions> for AgentRestart {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, &self.which, true)
     }
@@ -367,7 +370,7 @@ impl Handle for AgentRestart {
         sorted(all)
     }
 }
-impl Handle for AgentReload {
+impl Handle<Sessions> for AgentReload {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, &self.which, false)
     }

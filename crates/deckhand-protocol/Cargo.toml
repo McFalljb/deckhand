@@ -18,18 +18,6 @@ export = ["dep:schemars", "dep:ts-rs"]
 name = "deckhand-gen"
 required-features = ["export"]
 
-[[test]]
-name = "generated"
-required-features = ["export"]
-
-[[test]]
-name = "catalogue"
-required-features = ["export"]
-
-[[test]]
-name = "gen_agent"
-required-features = ["export"]
-
 [dependencies]
 schemars = { workspace = true, optional = true }
 serde.workspace = true

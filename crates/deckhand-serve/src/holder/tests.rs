@@ -1,5 +1,5 @@
 //! The link by itself, with a test at its other end, in the core's place, and with a clock of the test's own. The real holder is in
-//! `tests/lifecycle/core.rs`, and a core that has clients too in `tests/hello.rs`.
+//! `tests/lifecycle/core.rs`, and a core that has clients too in `tests/it/hello.rs`.
 
 use std::{
     fs::File,

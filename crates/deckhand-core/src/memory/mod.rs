@@ -119,26 +119,26 @@ pub enum News {
 }
 impl Domain for Memory {
     fn start(cx: &mut Cx<'_>) {
-        let is_on = cx.model.memory.is_on();
+        let is_on = cx.model[Memory].is_on();
         ledger::notes_are_heard(cx, is_on);
         links::tells(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        if let model::News::Ledger(_) = news {
+        if news.of::<ledger::News>().is_some() {
             // (what a change replaced stays as long as that can be undone)
-            let over: Vec<_> = cx.model.memory.replaced.iter().map(|(id, _)| *id).filter(|id| !ledger::is_there(cx.model, *id)).collect();
-            over.iter().for_each(|id| drop(cx.model.memory.replaced.remove(id)));
+            let over: Vec<_> = cx.model[Memory].replaced.iter().map(|(id, _)| *id).filter(|id| !ledger::is_there(cx.model, *id)).collect();
+            over.iter().for_each(|id| drop(cx.model[Memory].replaced.remove(id)));
         }
-        let model::News::Workspace(news) = news else { return };
+        let Some(news) = news.of() else { return };
         if let workspace::News::Stands { went } = news {
             let now = cx.new_id();
-            cx.model.memory.go_along(went, now);
+            cx.model[Memory].go_along(went, now);
             index::go_along(cx, went);
         }
         links::tells(cx);
     }
     fn next(model: &Model, _: Now) -> Option<Moment> {
-        index::next(&model.memory)
+        index::next(&model[Memory])
     }
     fn due(cx: &mut Cx<'_>) {
         index::due(cx);
@@ -173,7 +173,7 @@ impl Memory {
 /// here and Atlas sees chats. So Pi and Copilot are, too, each with its own.
 pub fn signs_in(cx: &mut Cx<'_>, chosen: impl IntoIterator<Item = SignIn>) {
     let chosen: BTreeSet<_> = chosen.into_iter().collect();
-    let told = &mut cx.model.memory.chosen;
+    let told = &mut cx.model[Memory].chosen;
     told.remove_each(|it, ()| !chosen.contains(it));
     for it in chosen {
         told.insert(it, ());
@@ -182,7 +182,7 @@ pub fn signs_in(cx: &mut Cx<'_>, chosen: impl IntoIterator<Item = SignIn>) {
 /// How this agent runs, in the unit in which it starts, gets its chat or another account, and again when a core starts. `None`: it can
 /// never go on. Until it is told, the agent sees no chats.
 pub fn works_as(cx: &mut Cx<'_>, agent: AgentId, runs: Option<RunsAs>) {
-    let told = &mut cx.model.memory.runs;
+    let told = &mut cx.model[Memory].runs;
     if let Some(runs) = runs { drop(told.insert(agent, runs)) } else { drop(told.remove(&agent)) }
 }
 
@@ -203,7 +203,7 @@ pub fn at_start(model: &Model, who: &Caller) -> Sees {
     sees(model, who, Route::AtStart)
 }
 fn sees(model: &Model, who: &Caller, route: Route) -> Sees {
-    let memory = &model.memory;
+    let memory = &model[Memory];
     let mut place = At::default();
     if let Caller::Agent { agent, .. } = who {
         // (where nobody can say which project it is, it is none: a note would go astray)
@@ -227,10 +227,10 @@ pub fn owner_of(model: &Model, folder: &Place) -> Owner {
 
 // ---- commands
 
-impl Handle for MemorySetEnabled {
+impl Handle<Memory> for MemorySetEnabled {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let before = cx.model.memory.is_on();
-        cx.model.memory.sets(|set| set.on = self.on);
+        let before = cx.model[Memory].is_on();
+        cx.model[Memory].sets(|set| set.on = self.on);
         ledger::notes_are_heard(cx, self.on);
         if self.on != before {
             cx.tell(News::On(self.on));
@@ -238,7 +238,7 @@ impl Handle for MemorySetEnabled {
         Ok(Done {}.into())
     }
 }
-impl Handle for MemorySetRetention {
+impl Handle<Memory> for MemorySetRetention {
     fn asks(&self, _: &Cx<'_>) -> String {
         match self.days.min(DAYS_MAX) {
             0 => "Let old chats be searched for ever.".into(),
@@ -246,8 +246,8 @@ impl Handle for MemorySetRetention {
         }
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let (before, days) = (cx.model.memory.days(), self.days.min(DAYS_MAX));
-        cx.model.memory.sets(|set| set.days = Some(days));
+        let (before, days) = (cx.model[Memory].days(), self.days.min(DAYS_MAX));
+        cx.model[Memory].sets(|set| set.days = Some(days));
         if days != before {
             index::keeps_otherwise(cx);
             cx.tell(News::Keeps { days, wider: before != 0 && (days == 0 || days > before) });
@@ -259,11 +259,12 @@ impl Handle for MemorySetRetention {
 // ---- views
 
 pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
-    (view.memory_on, view.memory_days) = (see.model.memory.is_on(), see.model.memory.days());
+    (view.memory_on, view.memory_days) = (see.model[Memory].is_on(), see.model[Memory].days());
     links::in_settings(see, view);
 }
 
 stubs! {
+    Memory;
     library: MemorySearch MemoryOpen MemorySql;
     desk: ConversationSearch;
 }

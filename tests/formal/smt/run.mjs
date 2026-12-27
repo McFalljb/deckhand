@@ -36,7 +36,7 @@ async function changedFiles() {
     safety_dial: [safetyDial, (_, it, { level }) => ({ ...it, level: other(level, it.level) })],
     authority: [authority, (_, it) => [...it.slice(0, -1), other(['refuse', 'ask', 'allow'], it.at(-1))]],
   };
-  // (of these the proof reads as many as there are, and `tests/generated.rs` holds the file to the program)
+  // (of these the proof reads as many as there are, and `tests/it/generated.rs` holds the file to the program)
   const by_chance = { caps: ['examples'], authority: ['examples', 'users'] };
   const [done, missed] = [[], []];
   for (const [file, [prove, changed, table = load(file)]] of Object.entries(files)) {

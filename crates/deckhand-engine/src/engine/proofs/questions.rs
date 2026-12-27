@@ -1,0 +1,290 @@
+//! What the user is asked before a command is done, and what their answer is to.
+
+use super::*;
+
+#[test]
+fn the_user_is_asked_before_something_is_lost() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let mut agent = desk.agent(1, Level::Free);
+    desk.runs(&mut window, "set lost npm; set title site");
+    desk.hears(&mut window);
+    let id = desk.runs(&mut agent, "set a 1");
+    let Asks(ask, words, None) = desk.answer(&mut agent) else { panic!("an agent gets no token") };
+    assert_eq!((words.as_str(), row(&desk, "a")), ("Do it? site would be lost.", None));
+    assert_eq!(outcome(&mut desk, &mut agent, id), "running");
+
+    // What it is called moves on while they read, and it is the same thing.
+    desk.does(|cx| cx.model[Probe].set("title", "site *"));
+    desk.hears(&mut window);
+    let shown = &window.views.views().confirmations.as_ref().unwrap().0[&ask];
+    let deckhand_protocol::view::Asked::Confirm(asked) = &shown.asked else { panic!("{shown:?}") };
+    let token = asked.token.clone().expect("the user may answer");
+    desk.asks(&mut agent, ConfirmAccept { ask, token: token.clone() });
+    assert_eq!(desk.answer(&mut agent), Refused(ErrorCode::UserOnly), "not even with the token");
+    desk.asks(&mut window, ConfirmAccept { ask, token: token.clone() });
+    assert_eq!((desk.answer(&mut window), desk.answer(&mut agent)), (Done, finished(Done)));
+    assert_eq!((row(&desk, "a").as_deref(), outcome(&mut desk, &mut agent, id)), (Some("1"), "done"));
+    assert!(window.views.views().confirmations.as_ref().unwrap().0.is_empty());
+    desk.asks(&mut window, ConfirmAccept { ask, token });
+    assert_eq!(desk.answer(&mut window), Refused(ErrorCode::AlreadyAnswered));
+}
+
+/// From the browser as well, and also when it was about a part. Whoever sends it again hears the same, and the user isn't
+/// asked twice.
+#[test]
+fn a_no_is_recorded() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    for (script, here) in [("set a 1", true), ("of whole; do (set a 1)", false)] {
+        let mut user = if here { desk.window() } else { desk.browser() };
+        desk.does(|cx| cx.model[Probe].set("lost", "npm"));
+        let id = desk.runs(&mut agent, script);
+        let ask = *desk.core.model.engine.asks.iter().next().unwrap().0;
+        desk.asks(&mut user, ConfirmCancel { ask });
+        desk.asks(&mut user, ConfirmCancel { ask });
+        assert_eq!(desk.heard(&mut user), [Done, Refused(ErrorCode::AlreadyAnswered)]);
+        desk.restart(Ends::Killed);
+        desk.does(|cx| cx.model[Probe].unset("lost"));
+        desk.comes_back(&mut agent);
+        assert_eq!(outcome(&mut desk, &mut agent, id), "refused", "{script}");
+        desk.says(&agent, &ClientMessage::Command(Request { id, command: a_script(script) }));
+        assert_eq!((desk.answer(&mut agent), row(&desk, "a")), (Refused(ErrorCode::Declined), None));
+    }
+}
+
+#[test]
+fn a_yes_is_to_what_was_shown() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.runs(&mut window, "set lost npm");
+    desk.hears(&mut window);
+    desk.runs(&mut window, "set a 1");
+    let asks = desk.answer(&mut window);
+    desk.does(|cx| cx.model[Probe].set("lost", "make"));
+    accept(&mut desk, &mut window, asks);
+    // it is asked again, about what it is now
+    assert_eq!((desk.answer(&mut window), row(&desk, "a")), (Done, None));
+    let again = desk.core.model.engine.asks.iter().map(|(ask, it)| (*ask, it.seen.lost.clone())).collect::<Vec<_>>();
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].1, ["\"make\""]);
+
+    // After a wait there is nobody to ask, so what isn't as it was agreed to is refused.
+    desk.asks(&mut window, ConfirmCancel { ask: again[0].0 });
+    assert_eq!(desk.heard(&mut window), [Done, finished(Refused(ErrorCode::Declined))]);
+    desk.runs(&mut window, "look x; set a 1");
+    let asks = desk.answer(&mut window);
+    accept(&mut desk, &mut window, asks);
+    desk.hears(&mut window);
+    desk.does(|cx| cx.model[Probe].set("lost", "cargo"));
+    desk.works("x");
+    assert_eq!((desk.answer(&mut window), row(&desk, "a")), (finished(Refused(ErrorCode::Stale)), None));
+}
+
+/// The thing itself, and not only what would be lost with it.
+#[test]
+fn a_yes_is_to_the_very_thing() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.does(|cx| cx.model[Probe].set("lost", "npm"));
+    desk.runs(&mut window, "set a 1");
+    let asks = desk.answer(&mut window);
+    desk.does(|cx| cx.model[Probe].set("far", "1"));
+    accept(&mut desk, &mut window, asks);
+    assert_eq!((desk.answer(&mut window), row(&desk, "a"), desk.core.model.engine.asks.len()), (Done, None, 1), "it is asked again");
+}
+
+/// Behind a name can be something else by then, just as far away and of the same kind. Nobody agreed to that one, whether it hasn't begun
+/// yet or waits for something.
+#[test]
+fn a_yes_is_to_what_was_behind_the_name() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let is = |desk: &mut Desk, it: &str| desk.does(|cx| cx.model[Probe].set("is", it));
+    desk.does(|cx| cx.model[Probe].set("lost", "npm"));
+    for (script, wanted) in [("set a 1", None), ("look x; set a 1", Some(ErrorCode::Stale))] {
+        is(&mut desk, "agt_1");
+        desk.runs(&mut window, script);
+        let asks = desk.answer(&mut window);
+        assert!(matches!(&asks, Asks(_, words, _) if words == "Do it to agt_1? npm would be lost."), "{asks:?}");
+        if let Some(code) = wanted {
+            accept(&mut desk, &mut window, asks);
+            desk.hears(&mut window);
+            is(&mut desk, "agt_2");
+            desk.works("x");
+            assert_eq!(desk.answer(&mut window), finished(Refused(code)));
+        } else {
+            is(&mut desk, "agt_2");
+            accept(&mut desk, &mut window, asks);
+            assert_eq!(desk.answer(&mut window), Done);
+            let again: Vec<_> = desk.core.model.engine.asks.iter().map(|(ask, it)| (*ask, it.words.told().to_string())).collect();
+            let [(ask, words)] = &again[..] else { panic!("{again:?}") };
+            assert_eq!(words, "Do it to agt_2? npm would be lost.");
+            desk.asks(&mut window, ConfirmCancel { ask: *ask });
+            desk.hears(&mut window);
+        }
+        assert_eq!(row(&desk, "a"), None, "{script}");
+    }
+}
+
+#[test]
+fn who_asks_the_same_again_is_asked_about_once() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let (mut agent, mut other) = (desk.agent(1, Level::Free), desk.agent(2, Level::Free));
+    desk.does(|cx| cx.model[Probe].set("lost", "npm"));
+    let shown = |window: &Someone| window.views.views().confirmations.as_ref().unwrap().0.values().cloned().collect::<Vec<_>>();
+    let first = desk.runs(&mut agent, "bell x");
+    let Asks(ask, ..) = desk.answer(&mut agent) else { panic!() };
+    desk.hears(&mut window);
+    let before = shown(&window);
+    let second = desk.runs(&mut agent, "bell x");
+    let said = desk.heard(&mut agent);
+    assert!(matches!(&said[..], [Asks(same, ..), Finished(how)] | [Finished(how), Asks(same, ..)] if *same == ask && **how == Refused(ErrorCode::Cancelled)), "{said:?}");
+    desk.hears(&mut window);
+    assert_eq!(shown(&window), before, "id, place and token are the same");
+    // Something else, and somebody else, is another question.
+    desk.runs(&mut agent, "bell y");
+    desk.runs(&mut other, "bell x");
+    desk.hears(&mut window);
+    assert_eq!((desk.core.model.engine.asks.len(), shown(&window).len()), (3, 3));
+    let deckhand_protocol::view::Asked::Confirm(asked) = &before[0].asked else { panic!() };
+    desk.asks(&mut window, ConfirmAccept { ask, token: asked.token.clone().unwrap() });
+    desk.hears(&mut window);
+    assert_eq!((unread(&window), [first, second].map(|id| outcome(&mut desk, &mut agent, id))), (1, ["refused", "done"]));
+}
+
+#[test]
+fn a_question_goes_with_its_thing_and_with_the_rights_of_whoever_asked() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let mut agent = desk.agent(1, Level::Free);
+    desk.does(|cx| ["lost", "lost.b", "lost.c"].iter().for_each(|it| cx.model[Probe].set(it, "npm")));
+    desk.runs(&mut window, "set a 1");
+    desk.runs(&mut window, "of b; set a 1");
+    desk.runs(&mut agent, "of c; set a 1");
+    desk.runs(&mut agent, "of d; do (of c; set a 2)");
+    [&window, &agent].into_iter().for_each(|client| desk.has(client));
+    let left = |desk: &mut Desk, window: &mut Someone| {
+        desk.hears(window);
+        (desk.core.model.engine.asks.len(), window.views.views().confirmations.as_ref().unwrap().0.len())
+    };
+    assert_eq!(left(&mut desk, &mut window), (4, 4));
+    desk.hears(&mut agent);
+    desk.does(|cx| ["gone.b", "gone.d"].iter().for_each(|it| cx.model[Probe].set(it, "1")));
+    assert_eq!(left(&mut desk, &mut window), (2, 2), "one is gone, and one is a part of what is");
+    assert_eq!(desk.answer(&mut agent), finished(Refused(ErrorCode::NotFound)));
+    desk.does(|cx| tokens::revoke(cx, |caller| matches!(caller, Caller::Agent { .. })));
+    assert_eq!((left(&mut desk, &mut window), row(&desk, "a")), ((1, 1), None));
+}
+
+#[test]
+fn who_may_what_is_asked_again_after_every_wait() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let mut agent = desk.agent(1, Level::Balanced);
+    for gone in ["far", "gone"] {
+        desk.runs(&mut agent, "look x; set a 1");
+        assert_eq!(desk.answer(&mut agent), Pending);
+        desk.runs(&mut window, &format!("set {gone} 1"));
+        desk.works("x");
+        let Finished(how) = desk.answer(&mut agent) else { panic!() };
+        assert_eq!((*how, row(&desk, "a")), (Refused(if gone == "far" { ErrorCode::OutOfReach } else { ErrorCode::NotFound }), None));
+        desk.does(|cx| cx.model[Probe].unset(gone));
+    }
+}
+
+#[test]
+fn whoever_asked_can_take_it_back() {
+    let mut desk = Desk::new();
+    let (mut agent, mut other) = (desk.agent(1, Level::Free), desk.agent(2, Level::Free));
+    desk.does(|cx| cx.model[Probe].set("lost", "npm"));
+    let id = desk.runs(&mut agent, "set a 1");
+    let Asks(ask, ..) = desk.answer(&mut agent) else { panic!() };
+    desk.asks(&mut other, ConfirmCancel { ask });
+    assert_eq!(desk.answer(&mut other), Refused(ErrorCode::UserOnly));
+    desk.asks(&mut other, RequestCancel { request: id });
+    assert_eq!(desk.answer(&mut other), Refused(ErrorCode::NotFound), "it isn't told that there is one");
+    assert_eq!(outcome(&mut desk, &mut other, id), "unknown");
+    desk.asks(&mut agent, RequestCancel { request: id });
+    assert_eq!(desk.heard(&mut agent), [Done, finished(Refused(ErrorCode::Cancelled))]);
+    desk.does(|cx| cx.model[Probe].unset("lost"));
+
+    // What has begun is told to stop, and says how far it was.
+    let id = desk.runs(&mut agent, "act x; set a 1");
+    desk.asks(&mut agent, RequestCancel { request: id });
+    assert_eq!(desk.heard(&mut agent), [Pending, Done]);
+    desk.works("x");
+    assert_eq!((desk.answer(&mut agent), row(&desk, "a")), (finished(Refused(ErrorCode::Interrupted)), None));
+}
+
+/// One of each kind there is, each named by the one before. So a new kind doesn't build until it has its place here, and is
+/// tried below.
+fn kinds() -> impl Iterator<Item = Caller> {
+    let after = |caller: &Caller| {
+        Some(match caller {
+            Caller::UserHere {} => Caller::UserInBrowser { device: "dev_1".parse().unwrap() },
+            Caller::UserInBrowser { .. } => Caller::UserElsewhere { machine: MachineId([7; 8]) },
+            Caller::UserElsewhere { .. } => an_agent(),
+            Caller::Agent { .. } => Caller::Sandboxed { sandbox: "box_1".parse().unwrap(), session: "ses_1".parse().unwrap() },
+            Caller::Sandboxed { .. } => Caller::Script {},
+            Caller::Script {} => Caller::Plugin { plugin: "notes".parse().unwrap() },
+            Caller::Plugin { .. } => Caller::App { tab: "tab_1".parse().unwrap() },
+            Caller::App { .. } => Caller::TabHost { tab: "tab_1".parse().unwrap() },
+            Caller::TabHost { .. } => Caller::Core {},
+            Caller::Core {} => return None,
+        })
+    };
+    std::iter::successors(Some(Caller::UserHere {}), after)
+}
+/// Whoever is told that they may say no can, and nobody else, whichever kind asked and whichever reads it. The gate says the
+/// second, and doesn't look at what was told.
+#[test]
+fn whoever_is_told_that_they_may_decline_gets_past_the_gate() {
+    let mut desk = Desk::new();
+    desk.does(|cx| cx.model[Probe].set("lost", "x"));
+    desk.does(|cx| probe::may(cx, 1, Level::Free, None));
+    let mut runs = BTreeMap::new();
+    for (run, caller) in (1..).zip(kinds()) {
+        let gets = match &caller {
+            Caller::Plugin { .. } => tokens::Gets::Plugin { package: Sha256([5; 32]), may: deckhand_protocol::plugin::PluginCapability::ALL.into() },
+            _ => tokens::Gets::Nothing,
+        };
+        desk.does(|cx| _ = tokens::give(cx, Token { caller: caller.clone(), gets, tab: None, session: None, good: always() }));
+        desk.core.clients.0.insert(run, Client::from_before(caller.clone(), StoreEpoch(1), Moment(u64::MAX)));
+        runs.insert(run, caller);
+    }
+    let mut seq = 0;
+    let mut sends = |desk: &mut Desk, run: u64, command: Command| {
+        seq += 1;
+        let id = RequestId { epoch: desk.model().engine.epoch(), client: run, seq: seq.into() };
+        let asked = requests::Asked::new(desk.model(), id, runs[&run].clone(), None, command, UnitNo::default());
+        desk.core.command(asked).unwrap();
+        desk.core.go_on_with_all().unwrap();
+        desk.core.check();
+    };
+    let asks = |desk: &Desk| desk.model().engine.asks.iter().next().map(|(ask, question)| (*ask, question.clone()));
+    let (mut askers, mut each) = (vec![], [0; 2]);
+    for asker in 1..=runs.len() as u64 {
+        for reader in 1..=runs.len() as u64 {
+            sends(&mut desk, asker, a_script("set a 1"));
+            let Some((ask, question)) = asks(&desk) else { continue };
+            askers.push(asker);
+            let told = question.told(&See { model: desk.model(), who: &runs[&reader], client: None }).may_cancel;
+            sends(&mut desk, reader, ConfirmCancel { ask }.into());
+            assert_eq!(asks(&desk).is_none(), told, "asked by {:?}, for {:?}", runs[&asker], runs[&reader]);
+            assert!(told || reader != asker, "{:?} may drop what it asked itself", runs[&asker]);
+            each[usize::from(told)] += 1;
+            if !told {
+                desk.does(|cx| cx.turn_down(ask, full()));
+            }
+        }
+    }
+    askers.dedup();
+    let askers: Vec<_> = askers.iter().map(|run| &runs[run]).collect();
+    assert!(
+        matches!(askers[..], [Caller::UserHere {}, Caller::UserInBrowser { .. }, Caller::UserElsewhere { .. }, Caller::Agent { .. }, Caller::Script {}, Caller::Plugin { .. }, Caller::Core {}]),
+        "{askers:?}"
+    );
+    assert!(each.iter().all(|times| *times > 10), "{each:?}");
+}

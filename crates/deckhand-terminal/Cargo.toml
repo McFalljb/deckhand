@@ -1,0 +1,32 @@
+[package]
+name = "deckhand-terminal"
+description = "A domain of the core: the session holder's children, and who looks at their terminals."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[features]
+# For the tests of the packages above it, too: see deckhand-engine.
+testing = ["deckhand-engine/testing"]
+
+[dependencies]
+deckhand-engine.workspace = true
+deckhand-files.workspace = true
+deckhand-holder-wire.workspace = true
+deckhand-protocol.workspace = true
+deckhand-settings.workspace = true
+ghostty-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+deckhand-engine = { workspace = true, features = ["testing"] }
+proptest.workspace = true

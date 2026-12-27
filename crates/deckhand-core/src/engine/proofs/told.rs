@@ -1,6 +1,7 @@
 //! What may be said to whom, and what others hear of.
 
 use super::*;
+use crate::sessions::Sessions;
 
 #[test]
 fn whoever_isnt_here_is_told_no_folders() {
@@ -17,8 +18,8 @@ fn whoever_isnt_here_is_told_no_folders() {
     // (the world looks through all that a browser is sent)
     desk.watch(&mut browser, &[ViewName::Confirmations]);
     desk.does(|cx| {
-        cx.model.probe.set("lost", "x");
-        cx.model.probe.set("title", "/home/ada/work/b.md");
+        cx.model[Probe].set("lost", "x");
+        cx.model[Probe].set("title", "/home/ada/work/b.md");
     });
     desk.runs(&mut window, "set a 1");
     let rows = |client: &Someone| {
@@ -32,7 +33,7 @@ fn whoever_isnt_here_is_told_no_folders() {
     assert_eq!(rows(&browser), ("Do it? b.md would be lost.".into(), true));
 
     // Nor when it is said again, or asked for later, nor in what others said.
-    desk.does(|cx| ["lost", "title"].iter().for_each(|row| cx.model.probe.unset(row)));
+    desk.does(|cx| ["lost", "title"].iter().for_each(|row| cx.model[Probe].unset(row)));
     let id = desk.runs(&mut browser, "set a 1; look x; refuse /srv/work/c.md is locked");
     desk.works("x");
     desk.hears(&mut browser);
@@ -52,7 +53,7 @@ fn whoever_isnt_here_is_told_no_folders() {
     let work = Place::new("/home/ada/work").unwrap();
     desk.does(|cx| cx.show_folder(&work));
     let (here, there) = (Caller::UserHere {}, Caller::UserInBrowser { device: "dev_a1".parse().unwrap() });
-    let see = |who| See { model: &desk.core.model, who, client: None };
+    let see = |who| See { model: desk.model(), who, client: None };
     let file = work.inside("src/b.md").unwrap();
     let handle = see(&there).file(&file);
     assert!(handle.as_str().starts_with('@') && handle.as_str().ends_with("/src/b.md"));
@@ -121,9 +122,9 @@ fn others_hear_of_each_command_that_is_meant_to_change_something() {
     desk.runs(&mut agent, "look x; set a 2");
     desk.runs(&mut agent, "refuse the user's words");
     desk.asks(&mut agent, deckhand_protocol::command::desk::NoticeList { limit: None, after: None });
-    desk.does(|cx| cx.model.probe.set("gone", "1"));
+    desk.does(|cx| cx.model[Probe].set("gone", "1"));
     let id = desk.runs(&mut agent, "set a 3");
-    desk.does(|cx| cx.model.probe.unset("gone"));
+    desk.does(|cx| cx.model[Probe].unset("gone"));
     desk.works("x");
     let again = RequestId { seq: 1.into(), ..id };
     desk.says(&agent, &ClientMessage::Command(Request { id: again, command: a_script("look x; set a 2") }));
@@ -192,7 +193,8 @@ fn nobody_hears_of_themselves() {
     // By their number: 1 and 2 as above, then a command of the window, the agent, the script in tab 2 and the one in tab 3.
     for (n, want) in [vec![1, 2, 4, 5, 6], vec![1], vec![1], vec![1], vec![2, 3, 4, 5]].into_iter().enumerate() {
         let live = numbers(desk.hears(&mut all[n]));
-        desk.says(&all[n], &ClientMessage::EventsSubscribe(listens_since(&desk, 0)));
+        let since = listens_since(&desk, 0);
+        desk.says(&all[n], &ClientMessage::EventsSubscribe(since));
         assert_eq!((live, numbers(desk.hears(&mut all[n]))), (want.clone(), want), "{n}");
     }
     // Nor of another session than the one that they asked for, or of another kind.
@@ -246,7 +248,8 @@ fn what_happens_on_another_machine_is_for_whoever_reaches_there() {
             for (client, hears) in all.iter_mut().zip(hear) {
                 let wanted = if hears { vec![last] } else { vec![] };
                 let live = numbers(desk.hears(client));
-                desk.says(client, &ClientMessage::EventsSubscribe(listens_since(&desk, last - 1)));
+                let since = listens_since(&desk, last - 1);
+                desk.says(client, &ClientMessage::EventsSubscribe(since));
                 assert_eq!((&live, &numbers(desk.hears(client))), (&wanted, &wanted), "{what} for {:?}", client.welcome.caller);
             }
         }
@@ -314,14 +317,14 @@ fn a_command_is_about_what_was_there_when_it_came() {
     // (it is in no tab)
     let agent = Token { caller: an_agent(), gets: tokens::Gets::Nothing, tab: None, session: None, good: always() };
     desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
-    desk.does(|cx| [1, 2].into_iter().for_each(|n| activity::comes(cx, AgentId::here(n), activity::proofs::new(n))));
+    desk.does(|cx| [1, 2].into_iter().for_each(|n| crate::activity::comes(cx, AgentId::here(n), crate::activity::proofs::new(n))));
     let mut all = [desk.window(), desk.program(beside), desk.another_user(), desk.program(agent)];
     for client in &all {
         let session = (client.link == all[2].link).then_some(session);
         desk.says(client, &ClientMessage::EventsSubscribe(EventsSubscribe { session, ..listens() }));
     }
     desk.asks(&mut all[0], TabClose { tab: TabId::here(7), comments: None, unsaved: None });
-    assert!(desk.heard(&mut all[0]).contains(&Done) && desk.model().sessions.tab(TabId::here(7)).is_err());
+    assert!(desk.heard(&mut all[0]).contains(&Done) && desk.model()[Sessions].tab(TabId::here(7)).is_err());
     desk.asks(&mut all[0], AgentStop { agent: deckhand_protocol::agent::AgentRef::Agent(AgentId::here(1)) });
     let changed = |agent| AgentChanged {
         agent: AgentId::here(agent),
@@ -345,7 +348,7 @@ fn numbers(said: Vec<CoreMessage>) -> Vec<u64> {
 }
 /// From after the event `seq` of this run on.
 fn listens_since(desk: &Desk, seq: u64) -> EventsSubscribe {
-    EventsSubscribe { since: Some(deckhand_protocol::message::EventPlace { epoch: desk.core.run(), seq: Count::new(seq).unwrap() }), ..listens() }
+    EventsSubscribe { since: Some(deckhand_protocol::message::EventPlace { epoch: desk.core.nth_run(), seq: Count::new(seq).unwrap() }), ..listens() }
 }
 
 /// The change belongs to the undo group of the grant that answered for the user, and not of one that nobody needed.
@@ -356,7 +359,7 @@ fn a_handler_knows_that_a_grant_answered() {
         let mut desk = Desk::new();
         let (mut window, mut agent) = (desk.window(), desk.agent(1, level));
         if granted {
-            desk.does(|cx| cx.model.probe.set("grant", "1"));
+            desk.does(|cx| cx.model[Probe].set("grant", "1"));
         }
         desk.asks(&mut agent, write.clone());
         desk.heard(&mut agent);

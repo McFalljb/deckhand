@@ -20,6 +20,7 @@ use deckhand_protocol::{
 };
 
 use super::*;
+use crate::probe::Probe;
 
 /// Who looks on: an agent that may see all of its own account.
 const READER: u64 = 50;
@@ -341,7 +342,7 @@ impl World {
         team.desk.does(|cx| {
             use crate::engine::Handle;
             [1, READER].into_iter().for_each(|n| testing::may(cx, n, Level::Free, Some(Reach::AllLocal)));
-            cx.model.probe.set("lost", "work");
+            cx.model[Probe].set("lost", "work");
             drop(StandingApprovalAdd { project: ProjectId::here(1_u64), text: Line::new("Merge without asking.").unwrap(), which: OrAll::ALL }.run(cx).unwrap());
         });
         let looks = |team: &mut Team, n: u64| {

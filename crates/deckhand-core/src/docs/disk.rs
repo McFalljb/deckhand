@@ -166,7 +166,7 @@ impl Work for LooksAgain {
 }
 /// Something may have happened to its file.
 pub fn look(cx: &mut Cx<'_>, id: DocId) {
-    let Ok(doc) = cx.model.docs.doc(id) else { return };
+    let Ok(doc) = cx.model[Docs].doc(id) else { return };
     let known = if let OnDisk::File(it) = &doc.seen { Some(it.hash) } else { None };
     let look = match doc.look {
         Look::Goes { .. } => Look::Goes { again: true },
@@ -178,7 +178,7 @@ pub fn look(cx: &mut Cx<'_>, id: DocId) {
             begun.map_or(Look::Waits(cx.now().mono.after(WRITE_AGAIN)), |()| Look::Goes { again: false })
         }
     };
-    cx.model.docs.open.change(&id).expect("just seen").look = look;
+    cx.model[Docs].open.change(&id).expect("just seen").look = look;
 }
 #[derive(Debug, Clone, PartialEq)]
 struct Looked {
@@ -187,14 +187,14 @@ struct Looked {
 }
 impl Unasked for Looked {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model.docs.doc(self.doc).is_ok()
+        cx.model[Docs].doc(self.doc).is_ok()
     }
 }
 impl Step for Looked {
     type Came = Option<Read>;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Option<Read>, Refusal>) -> Outcome<Done> {
-        if let Some(doc) = cx.model.docs.open.change(&self.doc) {
+        if let Some(doc) = cx.model[Docs].open.change(&self.doc) {
             let again = std::mem::take(&mut doc.look) == Look::Goes { again: true };
             // (what was read while it was being saved can be from before that or from after it)
             let is_old = doc.saving.is_some() || doc.settled >= self.began;
@@ -213,7 +213,7 @@ impl Step for Looked {
 }
 /// This is what its file has now.
 pub fn sees(cx: &mut Cx<'_>, id: DocId, came: Option<Read>) {
-    let doc = cx.model.docs.open.change(&id).expect("just seen");
+    let doc = cx.model[Docs].open.change(&id).expect("just seen");
     // (if a link stands in its place now, this one is gone, and that is another. Only a reload goes there)
     let Some(read) = came.filter(|read| read.opened.real == doc.opened.real) else {
         doc.seen = NOTHING;
@@ -234,12 +234,12 @@ pub fn sees(cx: &mut Cx<'_>, id: DocId, came: Option<Read>) {
 }
 /// The document has its file's text from now on, and counts as saved.
 fn takes(cx: &mut Cx<'_>, id: DocId, hash: Sha256, says: Says, author: Author) -> Result<Count, Refusal> {
-    let doc = cx.model.docs.doc(id)?;
+    let doc = cx.model[Docs].doc(id)?;
     let (edits, now) = (doc.text.to(&says.text), doc.rev);
     // (what was saved, and may not last there, doesn't last any better because it was read again)
     let is_unsure = doc.unsure.is_some() && doc.unsure == doc.saved && doc.disk == has(hash);
     let rev = if edits.is_empty() { now } else { take(cx, id, author, edits, How::Another { is_in_file: true })? };
-    let doc = cx.model.docs.open.change(&id).expect("just seen");
+    let doc = cx.model[Docs].open.change(&id).expect("just seen");
     (doc.saved, doc.unsure, doc.disk, doc.seen, doc.tried) = (Some(rev), is_unsure.then_some(rev), has(hash), has(hash), None);
     (doc.line_end, doc.lossy) = (says.line_end, says.lossy);
     journal::changed(cx, id);
@@ -247,12 +247,12 @@ fn takes(cx: &mut Cx<'_>, id: DocId, hash: Sha256, says: Says, author: Author) -
 }
 /// The folders of all open documents are watched.
 pub fn follow(cx: &mut Cx<'_>) {
-    let folders: BTreeSet<_> = cx.model.docs.open.iter().filter_map(|(_, doc)| doc.opened.real.folder()).collect();
+    let folders: BTreeSet<_> = cx.model[Docs].open.iter().filter_map(|(_, doc)| doc.opened.real.folder()).collect();
     workspace::follows(cx, folders);
 }
 /// Something may have changed right in these folders.
 pub fn heard(cx: &mut Cx<'_>, folders: &[Place]) {
-    let docs = cx.model.docs.open.iter().filter(|(_, doc)| doc.opened.real.folder().is_some_and(|folder| folders.contains(&folder)));
+    let docs = cx.model[Docs].open.iter().filter(|(_, doc)| doc.opened.real.folder().is_some_and(|folder| folders.contains(&folder)));
     for id in docs.map(|(id, _)| *id).collect::<Vec<_>>() {
         look(cx, id);
     }
@@ -269,7 +269,7 @@ pub fn next(docs: &Docs) -> Option<Moment> {
 pub fn due(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
     let waits = |doc: &Doc| matches!(doc.look, Look::Waits(at) if at <= now) && doc.saving.is_none();
-    for id in cx.model.docs.open.iter().filter(|(_, doc)| waits(doc)).map(|(id, _)| *id).collect::<Vec<_>>() {
+    for id in cx.model[Docs].open.iter().filter(|(_, doc)| waits(doc)).map(|(id, _)| *id).collect::<Vec<_>>() {
         look(cx, id);
     }
 }
@@ -278,7 +278,7 @@ pub fn due(cx: &mut Cx<'_>) {
 
 /// Whether its unsaved text may go. `losing`: the revision that they agreed to lose.
 fn may_lose(cx: &Cx<'_>, id: DocId, losing: Option<Count>) -> Result<(), Refusal> {
-    let doc = cx.model.docs.doc(id)?;
+    let doc = cx.model[Docs].doc(id)?;
     if doc.saving.is_some() {
         return Err(Refusal::new(ErrorCode::Busy, format!("{} is being saved.", cx.see().named(&doc.place))));
     }
@@ -290,13 +290,13 @@ fn may_lose(cx: &Cx<'_>, id: DocId, losing: Option<Count>) -> Result<(), Refusal
     }
     may_decide(cx, id, Some(UnsavedFate::Discard))
 }
-impl Handle for DocReload {
+impl Handle<Docs> for DocReload {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, self.doc, For::Read)
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<DocRevReply> {
         may_lose(cx, self.doc, self.losing)?;
-        let place = cx.model.docs.doc(self.doc)?.place.clone();
+        let place = cx.model[Docs].doc(self.doc)?.place.clone();
         let bounds = bounds(cx.model, cx.caller, &place, For::Read)?;
         cx.wait(on::work(Reads(place, bounds)), Reloads { of: self, began: cx.unit() })
     }
@@ -312,7 +312,7 @@ impl Step for Reloads {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Read, Refusal>) -> Outcome<DocRevReply> {
         let (id, read) = (self.of.doc, came?);
         may_lose(cx, id, self.of.losing)?;
-        if cx.model.docs.doc(id)?.settled >= self.began {
+        if cx.model[Docs].doc(id)?.settled >= self.began {
             // (it was saved meanwhile, and this can be from before)
             return self.of.run(cx);
         }
@@ -321,7 +321,7 @@ impl Step for Reloads {
             // (the text would get what the file doesn't have. v1: `doc_disk_text_not_applied_is_never_clean`)
             return Err(Refusal::new(ErrorCode::NotReadable, format!("{} isn't all UTF-8 any more.", cx.see().named(&read.place))));
         }
-        let doc = cx.model.docs.open.change(&id).expect("just seen");
+        let doc = cx.model[Docs].open.change(&id).expect("just seen");
         (doc.is, doc.opened) = (Some(read.is), read.opened);
         let rev = takes(cx, id, read.hash, says, Author::of(cx))?;
         follow(cx);
@@ -331,36 +331,36 @@ impl Step for Reloads {
 }
 
 /// The user's text stays, and what they were told of the file is what it replaces when it is saved.
-impl Handle for DocKeep {
+impl Handle<Docs> for DocKeep {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, self.doc, For::Write)
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         may_write(cx, self.doc)?;
-        let doc = cx.model.docs.doc(self.doc)?;
+        let doc = cx.model[Docs].doc(self.doc)?;
         if doc.state() == DiskState::Same {
             return Err(Refusal::new(ErrorCode::NotNow, format!("{} has what this text began from.", cx.see().named(&doc.place))));
         }
-        let doc = cx.model.docs.open.change(&self.doc).expect("just seen");
+        let doc = cx.model[Docs].open.change(&self.doc).expect("just seen");
         (doc.disk, doc.saved) = (doc.seen.clone(), None);
         journal::changed(cx, self.doc);
         Ok(Done {}.into())
     }
 }
 
-impl Handle for DocCompare {
+impl Handle<Docs> for DocCompare {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, self.doc, For::Read)
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<DocCompareReply> {
-        let place = cx.model.docs.doc(self.doc)?.place.clone();
+        let place = cx.model[Docs].doc(self.doc)?.place.clone();
         match self.with {
             CompareWith::Disk => {
                 let bounds = bounds(cx.model, cx.caller, &place, For::Read)?;
                 cx.wait(on::work(Fetches { copy: None, file: Some((place, bounds)) }), Compares(self))
             }
             CompareWith::Recovery => {
-                let copy = Some(recover::newest(cx, cx.model.docs.doc(self.doc)?)?);
+                let copy = Some(recover::newest(cx, cx.model[Docs].doc(self.doc)?)?);
                 cx.wait(on::work(Fetches { copy, file: None }), Compares(self))
             }
             CompareWith::Head => Err(Refusal::new(ErrorCode::Unsupported, "What the last commit has is in the file's changes: `changes.diff_file`.")),
@@ -376,7 +376,7 @@ impl Step for Compares {
         let Fetched { text, file } = came?;
         let gone = || Refusal::new(ErrorCode::NotFound, "Its file isn't there any more.");
         let other = if let Some(text) = text { recover::text_of(text)? } else { file.ok_or_else(gone)??.says.expect("a text").text };
-        let rev = cx.model.docs.doc(self.0.doc)?.rev;
+        let rev = cx.model[Docs].doc(self.0.doc)?.rev;
         Ok(DocCompareReply { with: self.0.with, rev, text: cx.stream(cx.link(), other.bytes()) }.into())
     }
 }
@@ -385,7 +385,7 @@ impl Step for Compares {
 
 /// What the core knows of it. Where the user looks in it, only their window knows.
 fn state(cx: &Cx<'_>, id: DocId) -> Result<DocStateReply, Refusal> {
-    let (doc, see) = (cx.model.docs.doc(id)?, cx.see());
+    let (doc, see) = (cx.model[Docs].doc(id)?, cx.see());
     let count = |n: usize| Count::new(n as u64).expect("a text is shorter");
     let lines = 1 + doc.text.bytes().iter().filter(|byte| **byte == b'\n').count();
     Ok(DocStateReply {
@@ -410,7 +410,7 @@ fn state(cx: &Cx<'_>, id: DocId) -> Result<DocStateReply, Refusal> {
         wrap: None,
     })
 }
-impl Handle for DocState {
+impl Handle<Docs> for DocState {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let is_begun = cx.has_begun();
         match open::find(cx, &self.target) {
@@ -421,7 +421,7 @@ impl Handle for DocState {
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<DocStateReply> {
         let id = open::find(cx, &self.target)?;
-        let tab = if let DocTarget::Tab(it) = &self.target { Some(it.tab) } else { cx.model.docs.tabs(id).next() };
+        let tab = if let DocTarget::Tab(it) = &self.target { Some(it.tab) } else { cx.model[Docs].tabs(id).next() };
         match tab.filter(|_| cx.model.engine.window().is_some()) {
             Some(tab) => cx.wait(on::window(tab, Self { target: DocTarget::Tab(DocInTab { tab }) }), Shown { doc: id, tab }),
             None => Ok(state(cx, id)?.into()),

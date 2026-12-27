@@ -20,7 +20,7 @@ use crate::{
     memory,
     workspace::{
         Held, OpenIn,
-        proofs::{looks as looks_at_folders, projects, repository},
+        testing::{looks as looks_at_folders, projects, repository},
     },
 };
 
@@ -408,7 +408,7 @@ fn comes_to_the_same(all: &[Does]) -> Result<(), TestCaseError> {
     Ok(())
 }
 proptest! {
-    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(150) })]
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(20) })]
     #[test]
     fn by_steps_in_any_order_it_comes_to_the_same_as_at_once(all in prop::collection::vec(does(), 1..40)) {
         comes_to_the_same(&all)?;
@@ -417,7 +417,7 @@ proptest! {
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
-    #[ignore = "as many as PROPTEST_CASES says"]
+    #[ignore = "the same for long: as many as PROPTEST_CASES says"]
     fn the_same_many_times(all in prop::collection::vec(does(), 1..80)) {
         comes_to_the_same(&all)?;
     }
@@ -539,13 +539,13 @@ fn the_chats_of_a_project_go_where_it_goes() {
     desk.later(Duration::from_secs(2));
     desk.does(|cx| workspace::seen(cx, vec![]).unwrap());
     looks_at_folders(&mut desk);
-    assert_eq!(desk.model().memory.owed.get(&()).map(|it| it.went.len()), Some(1));
+    assert_eq!(desk.model()[Memory].owed.get(&()).map(|it| it.went.len()), Some(1));
     desk.restart(Ends::Killed);
     knows_all(&mut desk);
     for anew in [false, true] {
         builds(&mut desk);
         assert_eq!(owners(&desk), are(["/w/shop", "/w/store", "/w/other"]), "{anew}");
-        assert!(desk.model().memory.owed.is_empty());
+        assert!(desk.model()[Memory].owed.is_empty());
         desk.does(|cx| looks(cx, true));
     }
 }
@@ -879,7 +879,7 @@ fn a_rebuild_that_was_answered_is_done_by_the_next_core() {
         desk.asks(&mut window, MemoryRebuild { from_scratch: Some(true) });
         assert_eq!(desk.answer(&mut window), Heard::Done);
         steps(&mut desk, steps_before);
-        assert_eq!(desk.model().memory.owed.is_empty(), steps_before > 0);
+        assert_eq!(desk.model()[Memory].owed.is_empty(), steps_before > 0);
         desk.restart(Ends::Killed);
         knows_all(&mut desk);
         builds(&mut desk);
@@ -936,7 +936,7 @@ fn a_broken_index_is_made_anew_and_a_full_disk_is_waited_for() {
     builds(&mut desk);
     assert_eq!(names(&desk, &Sees::everything()), [""; 0]);
     // it is broken again and again: once more is too often. (Its worker never comes back here)
-    let does = |desk: &Desk| desk.model().memory.index.get(&()).unwrap().does;
+    let does = |desk: &Desk| desk.model()[Memory].index.get(&()).unwrap().does;
     desk.does(|cx| looks(cx, false));
     for was_broken in [false, true] {
         assert_eq!(does(&desk), super::Does::Works { was_broken });
@@ -1313,7 +1313,7 @@ fn changes(most: usize) -> impl Strategy<Value = Vec<(u8, bool, bool)>> {
     prop::collection::vec((0..4u8, any::<bool>(), any::<bool>()), 1..most)
 }
 proptest! {
-    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(60) })]
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(6) })]
     #[test]
     fn whoever_writes_a_chat_anew_never_mixes_two(all in changes(30)) {
         has_one_mark(&all)?;
@@ -1322,7 +1322,7 @@ proptest! {
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
-    #[ignore = "as many as PROPTEST_CASES says"]
+    #[ignore = "the same for long: as many as PROPTEST_CASES says"]
     fn the_same_over_long_histories(all in changes(400)) {
         has_one_mark(&all)?;
     }

@@ -21,6 +21,16 @@ archive.include = [
     { path = "debug/examples/deckhand-bridge.d", relative-to = "target" },
 ]
 
+# macOS's syspolicyd scans each freshly copied Mach-O binary serially on first exec; capping lifecycle's concurrency on macOS
+# avoids a multi-core pileup past 30 s while leaving Linux and 3-core CI runners untouched.
+[test-groups.lifecycle-mac]
+max-threads = 4
+
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "macos")'
+filter = 'package(deckhand-serve) & binary(=lifecycle)'
+test-group = 'lifecycle-mac'
+
 # they compile programs that must be refused, in a build folder of their own: from nothing on a new machine
 [[profile.default.overrides]]
 filter = 'test(=mistakes_that_dont_compile)'

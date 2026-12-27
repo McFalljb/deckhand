@@ -497,10 +497,12 @@ fn a_launch_doesnt_undo_a_stop() {
         let within = Duration::from_millis(if when == "counts" && cfg!(target_os = "linux") { 3000 } else { 8000 });
         let why = std::thread::scope(|scope| {
             let launch = scope.spawn(|| rig.launch_within(within));
-            rig.wait_until("it is so far", || if when == "asks" { asked(&rig).len() == 1 } else { rig.trial() == tried(&two, 1) });
-            // (one that gives way counts the next one's try and ends: for a moment there is none)
-            rig.wait_until("one runs", || rig.running("serve").len() == 1);
-            process::signal(rig.core(), libc::SIGTERM).unwrap();
+            rig.wait_until("it is so far", || if when == "asks" { asked(&rig).len() == 1 } else { rig.trial() == tried(&two, 1) && rig.starts().len() == starts });
+            // (one that gives way counts the next one's try and ends: wait for the single live core and signal it without a gap)
+            rig.wait_until("one runs and takes SIGTERM", || {
+                let cores = rig.running("serve");
+                matches!(cores[..], [core] if process::signal(core, libc::SIGTERM).is_ok())
+            });
             drop(starts_here);
             launch.join().unwrap().unwrap_err()
         });

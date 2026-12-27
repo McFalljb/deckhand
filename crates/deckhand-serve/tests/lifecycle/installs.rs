@@ -483,6 +483,10 @@ fn no_link_leads_into_the_first_versions_folder() {
         fs::create_dir_all(root.join("real/data")).unwrap();
         symlink(to, root.join(link)).unwrap();
     };
+    // The input packages aren't changed by the installs; build and sign them once across the four layouts.
+    let packages = Rig::new();
+    let one = packages.package("one");
+    let three = packages.package("three");
     for (link, to, works) in [("data/v2", ".", false), ("data/v2/core", "../core", false), ("above", "real", true), ("data", "real/data", true)] {
         let rig = Rig::with(|root| {
             if works {
@@ -490,7 +494,6 @@ fn no_link_leads_into_the_first_versions_folder() {
             }
             if link == "above" { (root.join("above/data"), root.join("above/data/run")) } else { plain(root) }
         });
-        let three = rig.package("three");
         rig.has(&["one", "two"]);
         let v1s = rig.data.join("core");
         fs::rename(rig.data.join("v2/core"), &v1s).unwrap();
@@ -512,7 +515,7 @@ fn no_link_leads_into_the_first_versions_folder() {
         refused(
             "use-previous",
             if works {
-                rig.install(&rig.package("one"));
+                rig.install(&one);
                 rig.use_previous()
             } else {
                 said(rig.ask(&three, &["use-previous"]))

@@ -38,7 +38,8 @@ MAC='os trust files engine launch holder-wire holder release terminal client ses
 
 # Everything in one go. (Some tests start another crate's program. Only `cargo build` writes down what one was built from, which tells
 # them that it isn't an old one. `--bins` alone has other features of toml_datetime than the tests have, and then all is built twice)
-build_all() { cargo build --locked --workspace --all-features --all-targets; }
+built_programs=0
+build_all() { cargo build --locked --workspace --all-features --all-targets; built_programs=1; }
 
 is "rustc $rust" rustc --version
 is "channel = \"$rust\"" grep '^channel' window/rust-toolchain.toml
@@ -67,6 +68,7 @@ for step in "${@:-fmt clippy test shipped deny cli links boundary}"; do
         packages="--all-features $(printf -- '-p deckhand-%s ' $MAC sim) -p ghostty-sys"
         # shellcheck disable=SC2086
         cargo build --locked --all-targets $packages
+        built_programs=1
         # shellcheck disable=SC2086
         [ -n "${BUILD_ONLY:-}" ] || cargo nextest run --locked $packages -E "not (package(deckhand-sim) | $REFUSED)" ;;
       long | long-pack) # `#[ignore = "the same for long: …"]`, and what the lifecycle's own list calls so. Optimised, with the assertions
@@ -94,7 +96,7 @@ for step in "${@:-fmt clippy test shipped deny cli links boundary}"; do
           echo "check-rust: links: skipped, nix's compiler makes programs for nix only: CI builds Linux's, and checks them"
           continue
         fi
-        build_all
+        [ "$built_programs" = 1 ] || build_all
         programs=$(mktemp -d)
         for program in deckhand-core deckhand-core-serve deckhand-cli deckhand-plugin-host; do
           cp "${CARGO_TARGET_DIR:-target}/debug/$program" "$programs/"

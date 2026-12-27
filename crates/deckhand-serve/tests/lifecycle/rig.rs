@@ -374,7 +374,7 @@ pub fn wait_for(path: &Path) {
 }
 
 fn family(place: &Path) -> String {
-    format!("dev.deckhand.test.{}", place.file_name().unwrap().to_str().unwrap().trim_start_matches("dh"))
+    format!("dev.deckhand.test.{}", place.file_name().unwrap().to_str().unwrap().strip_prefix("dh").unwrap())
 }
 
 /// `guard`: what is said to it is a place, and the end of that is the test's.
@@ -425,7 +425,72 @@ fn listed() -> Vec<(Pid, String)> {
     };
     fs::read_dir("/proc").unwrap().filter_map(of_one).collect()
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn listed() -> Vec<(Pid, String)> {
+    // SAFETY: `getuid` has no preconditions.
+    let my_uid = unsafe { libc::getuid() };
+    let mut raw = vec![0 as libc::c_int; 256];
+    let count = loop {
+        // SAFETY: `raw` is writable up to its byte length.
+        let n = unsafe { libc::proc_listallpids(raw.as_mut_ptr().cast(), std::mem::size_of_val(&raw[..]) as libc::c_int) };
+        assert!(n > 0, "proc_listallpids failed: {}", std::io::Error::last_os_error());
+        let n = n as usize;
+        if n < raw.len() {
+            break n;
+        }
+        raw.resize(2 * n, 0);
+    };
+    static ARGMAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let argmax = *ARGMAX.get_or_init(|| {
+        let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+        let mut max: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>();
+        // SAFETY: `mib` has 2 elements and `max` is a writable `c_int`.
+        let rc = unsafe { libc::sysctl(mib.as_mut_ptr(), 2, (&raw mut max).cast(), &mut len, std::ptr::null_mut(), 0) };
+        if rc == 0 && max > 0 { max as usize } else { 1024 * 1024 }
+    });
+    let mut buf = vec![0_u8; argmax];
+    let mut out = Vec::new();
+    for &pid in &raw[..count] {
+        let Some(typed) = Pid::from_raw(pid) else { continue };
+        // SAFETY: `proc_bsdshortinfo` is plain integer fields; kernel fills at most `size_of` bytes.
+        let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+        let info_len = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+        // SAFETY: `info` is writable up to `info_len` bytes, matching `PROC_PIDT_SHORTBSDINFO`.
+        let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, (&raw mut info).cast(), info_len) };
+        if got != info_len || info.pbsi_uid != my_uid || info.pbsi_status == libc::SZOMB {
+            continue;
+        }
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        let mut len = buf.len();
+        // SAFETY: `mib` has 3 elements and `buf` has `len` writable bytes.
+        let rc = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+        if rc != 0 || len < 4 {
+            continue;
+        }
+        let argc = i32::from_ne_bytes(buf[..4].try_into().unwrap()).max(0) as usize;
+        let slice = &buf[4..len];
+        let Some(after_exec) = slice.iter().position(|&b| b == 0) else { continue };
+        let mut pos = after_exec;
+        while pos < slice.len() && slice[pos] == 0 {
+            pos += 1;
+        }
+        let mut args = Vec::with_capacity(argc.min(64));
+        for _ in 0..argc {
+            if pos >= slice.len() {
+                break;
+            }
+            let end = slice[pos..].iter().position(|&b| b == 0).map_or(slice.len(), |off| pos + off);
+            args.push(String::from_utf8_lossy(&slice[pos..end]));
+            pos = end + 1;
+        }
+        if !args.is_empty() {
+            out.push((typed, args.join(" ")));
+        }
+    }
+    out
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn listed() -> Vec<(Pid, String)> {
     let listed = Command::new("/bin/ps").args(["-A", "-ww", "-o", "pid=,stat=,args="]).output().unwrap();
     assert!(listed.status.success(), "{}, {}", listed.status, String::from_utf8_lossy(&listed.stderr));
@@ -457,7 +522,11 @@ fn slim(program: &Path) -> PathBuf {
     assert!(lock::wait_for(&one, Instant::now() + SOON).unwrap());
     if !made(&slim).is_ok_and(|its| its > made(program).unwrap()) {
         let new = program.with_extension("slim-new");
-        let done = Command::new("strip").args([if cfg!(target_os = "macos") { "-S" } else { "-s" }, "-o"]).args([&new, program]).output().expect("whoever can link has this");
+        let mut command = Command::new("strip");
+        if !cfg!(target_os = "macos") {
+            command.arg("-s");
+        }
+        let done = command.arg("-o").args([&new, program]).output().expect("whoever can link has this");
         assert!(done.status.success(), "{done:?}");
         fs::rename(new, &slim).unwrap();
     }
@@ -482,6 +551,17 @@ fn installed_once(marks: &[&str]) -> PathBuf {
     }
     made
 }
+/// On APFS, cloning a stripped test binary avoids writing ~90 MB per install while still giving each copy its own inode.
+fn copy_file(from: &Path, to: &Path) {
+    #[cfg(target_os = "macos")]
+    if let (Ok(src), Ok(dst)) = (std::ffi::CString::new(from.as_os_str().as_bytes()), std::ffi::CString::new(to.as_os_str().as_bytes())) {
+        // SAFETY: both pointers are valid NUL-terminated C strings.
+        if unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), 0) } == 0 {
+            return;
+        }
+    }
+    fs::copy(from, to).unwrap();
+}
 /// With its links and permissions.
 fn copy_folder(from: &Path, to: &Path) {
     fs::create_dir(to).unwrap();
@@ -493,7 +573,7 @@ fn copy_folder(from: &Path, to: &Path) {
         } else if kind.is_dir() {
             copy_folder(&from, &to);
         } else {
-            fs::copy(from, to).unwrap();
+            copy_file(&from, &to);
         }
     }
     fs::set_permissions(to, fs::metadata(from).unwrap().permissions()).unwrap();
@@ -505,7 +585,10 @@ pub fn package(folder: &Path, mark: &str, core: &Path, holder: &Path) -> PathBuf
     let others = if cfg!(target_os = "macos") { folder.join("Deckhand Core.app/Contents/Resources/integrations") } else { folder.into() };
     fs::create_dir_all(&programs).unwrap();
     // never over a file that is there: macOS would forget whose a program is that runs from it
-    let put = |from: &Path, name: &str| fs::copy(from, programs.join(name)).map(|_| fs::set_permissions(programs.join(name), PermissionsExt::from_mode(0o755)).unwrap()).unwrap();
+    let put = |from: &Path, name: &str| {
+        copy_file(from, &programs.join(name));
+        fs::set_permissions(programs.join(name), PermissionsExt::from_mode(0o755)).unwrap();
+    };
     put(core, places::CORE);
     put(holder, places::HOLDER);
     for name in ["deckhand", "deckhand-plugin-host"] {

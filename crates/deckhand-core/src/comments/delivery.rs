@@ -32,7 +32,6 @@ use deckhand_protocol::{
     id::{AgentId, AttachmentId, CommentId, SessionId, TabId},
     image::ImageKind,
     message::{CallWhat, GivePrompt},
-    number::Positive,
     text::{Line, Text},
     which::OrAll,
 };
@@ -195,8 +194,8 @@ fn send(cx: &mut Cx<'_>, session: SessionId, which: impl Fn(Option<TabId>) -> bo
             crops.push(ImageData { mime: Line::new("image/png").unwrap(), data: BASE64_STANDARD.encode(png) });
             true
         });
-        let delivery = u32::try_from(id.local.get()).ok().and_then(Positive::new).ok_or_else(|| not_now("No more prompt numbers are available."))?;
         let text = Text::new(format!("Here are my comments:\n\n{}", words::block(&rows))).unwrap();
+        let delivery = harness::next_delivery(cx, agent)?;
         let prompt = GivePrompt { delivery, text, wake: true, steer: false, expands: false, images: (!crops.is_empty()).then_some(crops), from: None };
         (Via::Call(link), Some(on::call(Some(link), CallWhat::Prompt(prompt))))
     } else {

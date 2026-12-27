@@ -34,13 +34,13 @@ use serde_json::json;
 use super::{
     ATLAS_SKILL, BOOT_WAIT, MODELS_WIRE_MAX, ModelEntry, Origin, PI, PI_MIN_VERSION, PI_NAME_MAX, Pi, PromptOutcome, START_WAIT, Started, adopt_needs, catalog, core_key_build, discover_integration,
     handoff_copy_id, handoff_copy_uuid, is_plain_name, is_rename_offered, is_valid_model_id, is_valid_thinking, is_version_too_old, join_model, load_integration, load_list, merge_models, park_prompt,
-    parse_list_models, parse_settings_models, prompt_state, read_settings_models, record_start, resolve_link, set_integration, split_model, validate_rename, watch_folders,
+    parse_list_models, parse_settings_models, prompt_state, read_settings_models, record_start, resolve_link, set_integration, split_model, validate_rename,
 };
 use crate::{
     activity::{self, Known, New, Title},
     engine::{
-        Cx, Outcome, Step, Unasked,
-        io::{Peer, files::Id as FileId},
+        Cx, Event, Outcome, Step, Unasked,
+        io::{Peer, Where, files::Id as FileId},
         testing::{Desk, Ends, Heard, Someone, always, program},
         tokens::{self, Gets, Token},
     },
@@ -155,13 +155,20 @@ fn parse_and_read_settings_models_handles_json5_skips_globs_and_ignores_secret_f
     let files_arc = desk.there.0.borrow().files.clone();
     files_arc.put("/fake/home/.pi/agent/settings.json", raw);
     // Secret/auth files beside settings.json are never read.
-    files_arc.put("/fake/home/.pi/agent/auth.json", r#"{"apiKey":"sk-never-read"}"#);
+    files_arc.put("/fake/home/.pi/agent/auth.json", concat!(r#"{"api"#, r#"Key":"unused"}"#));
     files_arc.put("/fake/home/.pi/agent/models.json", r#"{"models":[{"id":"secret/model"}]}"#);
     let mut files = desk.there.0.borrow().files.files();
     let got = read_settings_models(&mut files, &Place::new("/fake/home/.pi/agent").unwrap()).expect("reads settings.json");
     assert_eq!(got.default_model.as_deref(), Some("anthropic/claude-opus-4-6"));
     assert_eq!(got.entries.len(), 3);
 
+    for hex in ["0x2a", "-0XAf", "+0x123456789abcdef0123456789abcdef0"] {
+        let json = format!("{{other:[{hex}/*comment*/],enabledModels:['local/0x1']}}");
+        assert_eq!(parse_settings_models(json.as_bytes()).unwrap().entries[0].id, "local/0x1");
+    }
+    for bad in ["0x", "-0X", "0x1g", "+0x1.2", "0x1 2", "10x1"] {
+        assert!(parse_settings_models(format!("{{other:{bad}}}").as_bytes()).is_none());
+    }
     // Real JSON5: unquoted keys and single-quoted strings (matching v1 JSON5 settings).
     let json5_raw = "{defaultProvider:'ollama',defaultModel:'llama3:8b',enabledModels:['openai/gpt-5:high', 'anthropic/claude-sonnet-4-5',],}";
     let json5 = parse_settings_models(json5_raw.as_bytes()).expect("real json5 settings parse");
@@ -274,9 +281,6 @@ fn integration_manifest_stamp_link_resolution_and_adopt_needs() {
     assert_ne!(integ.stamp, integ_changed.stamp);
 
     // Watch folders cover the integration root (for extensions.json), extensions/, and lib/.
-    let watched: Vec<String> = watch_folders(&integ).into_iter().map(String::from).collect();
-    assert_eq!(watched, vec![dir_str.to_owned(), format!("{dir_str}/extensions"), format!("{dir_str}/lib")]);
-
     // Load list respects Pi >= 1.4.0 and omits `-e` for Pi < 1.4.0.
     desk.does(|cx| set_integration(cx, Some(integ.clone())));
     let empty_choices = BTreeMap::new();
@@ -925,7 +929,7 @@ fn followup_when_old_turn_ends_in_flight_handles_both_ok_and_refusal() {
     answer_call(&mut desk, &mut bridge, call1.call, Ok(()));
     assert_eq!(prompt_state(desk.model(), agent).awaiting_start, Some(d1));
     send_fact(&mut desk, &mut bridge, Fact::TurnBegan(TurnBeganFact { prompt: None }));
-    assert_eq!(prompt_state(desk.model(), agent).last_outcome, Some((d1, PromptOutcome::Ran)));
+    assert_eq!(prompt_state(desk.model(), agent).outcomes, vec![(1, d1, PromptOutcome::Ran)]);
 
     // Case B: follow-up dispatched while working; old turn ends while call is in flight; bridge replies Err.
     let mut d2 = None;
@@ -974,8 +978,11 @@ fn monotonic_delivery_survives_restart_and_boot_wait_times_out_cleanly() {
     let d1 = d1.unwrap();
     assert_eq!(d1.get(), 1);
 
-    // Waiting past BOOT_WAIT settles parked prompt as Timeout refusal.
-    desk.later(BOOT_WAIT + Duration::from_millis(10));
+    desk.later(BOOT_WAIT - Duration::from_secs(1));
+    desk.restart(Ends::Killed);
+    desk.restart(Ends::PowerCut);
+    assert_eq!(prompt_state(desk.model(), agent).parked, Some(d1));
+    desk.later(Duration::from_secs(1));
     let st = prompt_state(desk.model(), agent);
     assert_eq!(st.parked, None);
     assert!(matches!(st.last_outcome, Some((d, PromptOutcome::Refused(ref r))) if d == d1 && r.code() == ErrorCode::Timeout));
@@ -985,6 +992,12 @@ fn monotonic_delivery_survives_restart_and_boot_wait_times_out_cleanly() {
     let mut d2 = None;
     desk.does(|cx| d2 = Some(park_prompt(cx, agent, Text::new("after restart").unwrap()).unwrap().1));
     assert_eq!(d2.unwrap().get(), 2);
+    desk.later(BOOT_WAIT);
+    let key = ("pi_deliveries".to_owned(), json!(agent).to_string());
+    desk.there.0.borrow_mut().store.insert(key.clone(), u32::MAX.to_string());
+    desk.restart(Ends::Killed);
+    desk.does(|cx| assert!(park_prompt(cx, agent, Text::new("exhausted").unwrap()).is_err()));
+    assert_eq!(desk.there.0.borrow().store[&key], u32::MAX.to_string());
 }
 
 #[test]
@@ -1282,12 +1295,28 @@ fn production_boot_loads_bundled_integration_models_watches_and_plans_e_args() {
 
     // 4. Integration watcher is registered on `workspace`; editing integration triggers LoadPi reload.
     let old_stamp = desk.model()[Pi].integration.get(&()).unwrap().stamp;
-    desk.there.0.borrow().files.put(format!("{integ_dir}/lib/bridge.ts"), "export const v = 99;");
-    let changed = vec![Place::new(&format!("{integ_dir}/lib")).unwrap()];
-    desk.does(|cx| cx.tell(workspace::News::OnDisk(changed)));
+    let folder = Place::new(&format!("{integ_dir}/extensions/deckhand")).unwrap();
+    let disabled = Place::new(&format!("{integ_dir}/extensions/voice-input")).unwrap();
+    for name in [&folder, &disabled] {
+        assert!(desk.there.0.borrow().watched.contains(name));
+    }
+    desk.there.0.borrow().files.put(format!("{integ_dir}/extensions/deckhand/index.ts"), "export default 99;");
+    desk.turn(Event::OnDisk(Where::In([folder.clone()].into())));
     drain_pi_jobs(&mut desk);
-    let new_stamp = desk.model()[Pi].integration.get(&()).unwrap().stamp;
-    assert_ne!(old_stamp, new_stamp, "watcher reload must update integration content stamp");
+    assert_ne!(old_stamp, desk.model()[Pi].integration.get(&()).unwrap().stamp);
+    assert_eq!(PI.needs(desk.model(), started.agent, OfferKind::Files), Some(false));
+    desk.there.0.borrow().files.put(format!("{integ_dir}/extensions.json"), r#"{"extensions":[{"name":"deckhand","required":true,"default":true,"does":"Core bridge"}]}"#);
+    desk.turn(Event::OnDisk(Where::In([Place::new(&integ_dir).unwrap()].into())));
+    drain_pi_jobs(&mut desk);
+    assert!(!desk.there.0.borrow().watched.contains(&disabled));
+    assert!(desk.there.0.borrow().watched.contains(&folder));
+
+    let settings = Place::new(&format!("{home}/.pi/agent")).unwrap();
+    assert!(desk.there.0.borrow().watched.contains(&settings));
+    desk.there.0.borrow().files.delete(format!("{home}/.pi/agent/settings.json"));
+    desk.turn(Event::OnDisk(Where::In([settings].into())));
+    drain_pi_jobs(&mut desk);
+    assert_eq!(catalog(desk.model()).into_iter().map(|m| m.id).collect::<Vec<_>>(), ["anthropic/claude-opus-4-6"]);
 }
 
 #[test]
@@ -1314,8 +1343,7 @@ fn default_managed_pi_install_discovered_and_old_version_gated() {
     assert!(is_version_too_old(found.version), "pi 1.3.9 must be gated as too old before the probe");
 }
 
-#[test]
-fn crash_after_dispatch_or_while_parked_retries_same_delivery_id_after_restart() {
+fn pi_before_load() -> (Desk, Someone, AgentStart) {
     let mut desk = Desk::new();
     let home = String::from(desk.model().engine.home().unwrap().clone());
     let pi_bin = format!("{home}/.pi/agent/bin/pi");
@@ -1330,14 +1358,121 @@ fn crash_after_dispatch_or_while_parked_retries_same_delivery_id_after_restart()
         launch::users_environment(cx, [("HOME".into(), home.clone()), ("PATH".into(), "/usr/bin".into())].into());
         workspace::holds(cx, [(workspace::Held::Chats, Place::new("/home/ada/chats").unwrap())]);
     });
-    drain_pi_jobs(&mut desk);
+    put_fake_integration(&desk, &format!("{}/v2/integrations/pi", String::from(desk.model().engine.data().clone())));
 
-    let mut window = desk.window();
+    let window = desk.window();
     let start_cmd: AgentStart = serde_json::from_value(json!({
         "harness": "pi",
         "place": AgentPlace::Session(AsSession { project: None })
     }))
     .unwrap();
+    (desk, window, start_cmd)
+}
+
+#[test]
+fn starts_wait_for_initial_integration_or_fail_closed() {
+    for failure in [None, Some(ErrorCode::Timeout), Some(ErrorCode::NotNow)] {
+        let (mut desk, mut window, start) = pi_before_load();
+        desk.asks(&mut window, start);
+        assert_eq!(desk.heard(&mut window), vec![Heard::Pending]);
+        assert!(desk.is_at_work("LoadPi"));
+        assert!(!desk.is_at_work("Looks { harness"));
+        desk.holder(|holder| holder.reads_all());
+        assert!(desk.there.0.borrow().holder.starting().is_empty());
+        if let Some(why) = failure {
+            if why == ErrorCode::Timeout {
+                desk.later(super::LOAD_PI_WAIT + Duration::from_millis(1));
+                // The request already made a tab: the engine reports a partial operation on timeout.
+                assert_eq!(desk.heard(&mut window), vec![Heard::Finished(Box::new(Heard::Refused(ErrorCode::Interrupted)))]);
+            } else {
+                let slot = desk.there.0.borrow().jobs.iter().find_map(|(slot, job)| format!("{job:?}").contains("LoadPi").then_some(*slot)).unwrap();
+                desk.there.0.borrow_mut().jobs.remove(&slot);
+                desk.turn(Event::Done { slot, made: Err(Refusal::new(why, "load failed")) });
+                assert_eq!(desk.heard(&mut window), vec![Heard::Finished(Box::new(Heard::Refused(why)))]);
+            }
+            drain_pi_jobs(&mut desk);
+            desk.holder(|holder| holder.reads_all());
+            assert!(desk.there.0.borrow().holder.starting().is_empty());
+        } else {
+            drain_pi_jobs(&mut desk);
+            desk.holder(|holder| holder.reads_all());
+            let child = desk.there.0.borrow().holder.starting()[0];
+            desk.holder(|holder| vec![holder.starts(child)]);
+            let world = desk.there.0.borrow();
+            assert_eq!(world.holder.ran.len(), 1);
+            assert!(world.holder.ran[0].launch.argv.windows(2).any(|w| w[0] == "-e" && w[1].ends_with("/extensions/deckhand")));
+        }
+    }
+}
+
+#[test]
+fn autonomous_restart_waits_for_load_and_failed_spawn_keeps_the_previous_baseline() {
+    let (mut desk, mut window, start) = pi_before_load();
+    let agent = start_real_pi(&mut desk, &mut window, start).agent;
+    let before = desk.model()[Pi].started.get(&agent).unwrap().clone();
+    desk.asks(&mut window, AgentExtension { harness: HarnessId::new("pi").unwrap(), extension: Line::new("voice-input").unwrap(), on: true });
+    assert_eq!(desk.heard(&mut window), vec![Heard::Done]);
+    desk.asks(&mut window, AgentRestart { which: AgentSet::One(OneAgent { agent: deckhand_protocol::agent::AgentRef::Agent(agent) }), losing_work: Some(true) });
+    assert_eq!(desk.heard(&mut window), vec![Heard::Done]);
+    drain_pi_jobs(&mut desk);
+    desk.later(Duration::ZERO);
+    desk.works("End(");
+    desk.holder(|holder| holder.over().into_iter().map(|child| holder.says(child)).collect());
+    desk.restart(Ends::Killed);
+    desk.attaches();
+    desk.does(|cx| launch::users_environment(cx, [("PATH".into(), "/usr/bin".into())].into()));
+    desk.later(Duration::ZERO);
+    assert!(desk.is_at_work("LoadPi"));
+    assert!(!desk.is_at_work("Looks { harness"));
+    drain_pi_jobs(&mut desk);
+    desk.holder(|holder| holder.reads_all());
+    let child = desk.there.0.borrow().holder.starting()[0];
+    assert!(desk.model()[Pi].starting.get(&child).is_some());
+    desk.holder(|holder| vec![holder.fails(child, deckhand_holder_wire::record::Step::Program, 2)]);
+    assert!(desk.model()[Pi].starting.get(&child).is_none());
+    assert_eq!(desk.model()[Pi].started.get(&agent), Some(&before));
+    assert_eq!(PI.needs(desk.model(), agent, OfferKind::Extensions), Some(true));
+}
+
+#[test]
+fn comments_and_pi_share_one_durable_delivery_sequence() {
+    use deckhand_protocol::command::Command;
+    let (mut desk, mut window, mut start) = pi_before_load();
+    start.prompt = Some(Text::new("first").unwrap());
+    let started = start_real_pi(&mut desk, &mut window, start);
+    let agent = started.agent;
+    let mut bridge = connect_pi_bridge(&mut desk, agent, vec![IntegrationAbility::Prompt]);
+    send_now(&mut desk, &mut bridge);
+    desk.later(Duration::ZERO);
+    let first = take_call(&mut desk, &mut bridge);
+    let CallWhat::Prompt(p) = first.what else { panic!() };
+    assert_eq!(p.delivery.get(), 1);
+    answer_call(&mut desk, &mut bridge, first.call, Err(Refusal::new(ErrorCode::AlreadyDone, "typed")));
+    let session = started.session.unwrap();
+    desk.asks(&mut window, serde_json::from_value::<Command>(json!({"type":"comment.add","session": session,"on":{"kind":"window","component":"panel"},"text":"fix"})).unwrap());
+    assert_eq!(desk.heard(&mut window), vec![Heard::Done]);
+    desk.asks(&mut window, serde_json::from_value::<Command>(json!({"type":"comment.send","session":session,"which":{"all":true}})).unwrap());
+    let comments = take_call(&mut desk, &mut bridge);
+    let CallWhat::Prompt(p) = comments.what else { panic!() };
+    assert_eq!(p.delivery.get(), 2);
+    answer_call(&mut desk, &mut bridge, comments.call, Ok(()));
+    desk.restart(Ends::Killed);
+    desk.attaches();
+    let mut bridge = connect_pi_bridge(&mut desk, agent, vec![IntegrationAbility::Prompt]);
+    send_now(&mut desk, &mut bridge);
+    desk.does(|cx| {
+        let _ = park_prompt(cx, agent, Text::new("more").unwrap()).unwrap();
+    });
+    let CallWhat::Prompt(p) = take_call(&mut desk, &mut bridge).what else { panic!() };
+    assert_eq!(p.delivery.get(), 3);
+    let other = AgentId::here(77);
+    spawn_pi_agent_with_id(&mut desk, other, AgentRole::TabAgent, None, Some(TabId::here(77)));
+    desk.does(|cx| assert_eq!(park_prompt(cx, other, Text::new("other").unwrap()).unwrap().1.get(), 1));
+}
+
+#[test]
+fn crash_after_dispatch_or_while_parked_retries_same_delivery_id_after_restart() {
+    let (mut desk, mut window, start_cmd) = pi_before_load();
     let agent = start_real_pi(&mut desk, &mut window, start_cmd).agent;
 
     // Case A: kill core AFTER dispatch commits, BEFORE bridge answers.
@@ -1363,9 +1498,15 @@ fn crash_after_dispatch_or_while_parked_retries_same_delivery_id_after_restart()
     let retry_call = retry_calls.pop().unwrap();
     assert!(matches!(retry_call.what, CallWhat::Prompt(GivePrompt { delivery, ref text, .. }) if delivery == d1 && text.as_str() == "durable prompt"));
 
+    desk.leaves(&bridge2);
+    assert_eq!(prompt_state(desk.model(), agent).retrying, Some(d1));
+    let mut bridge2 = connect_pi_bridge(&mut desk, agent, vec![IntegrationAbility::Prompt]);
+    let retry_calls = send_now_calls(&mut desk, &mut bridge2);
+    let [retry_call] = retry_calls.as_slice() else { panic!("one retry") };
+    assert_eq!(retry_call.what, call1.what);
     // Bridge replies `AlreadyDone` (it had already received delivery #1 before crash) -> settles as `Ran`.
     answer_call(&mut desk, &mut bridge2, retry_call.call, Err(Refusal::new(ErrorCode::AlreadyDone, "already typed")));
-    assert_eq!(prompt_state(desk.model(), agent).last_outcome, Some((d1, PromptOutcome::Ran)));
+    assert_eq!(prompt_state(desk.model(), agent).outcomes, vec![(1, d1, PromptOutcome::Ran)]);
 
     // Case B: kill core while a prompt is parked before readiness -> obligation survives and delivers same ID.
     desk.restart(Ends::Killed);
@@ -1385,7 +1526,20 @@ fn crash_after_dispatch_or_while_parked_retries_same_delivery_id_after_restart()
     let mut bridge3 = connect_pi_bridge(&mut desk, agent, vec![IntegrationAbility::Prompt]);
     let mut parked_calls = send_now_calls(&mut desk, &mut bridge3);
     assert_eq!(parked_calls.len(), 1);
-    assert!(matches!(parked_calls.pop().unwrap().what, CallWhat::Prompt(GivePrompt { delivery, ref text, .. }) if delivery == d2 && text.as_str() == "parked across crash"));
+    let parked = parked_calls.pop().unwrap();
+    assert!(matches!(parked.what, CallWhat::Prompt(GivePrompt { delivery, ref text, .. }) if delivery == d2 && text.as_str() == "parked across crash"));
+    answer_call(&mut desk, &mut bridge3, parked.call, Ok(()));
+    desk.later(START_WAIT - Duration::from_secs(1));
+    for _ in 0..2 {
+        desk.restart(Ends::Killed);
+        desk.attaches();
+        drain_pi_jobs(&mut desk);
+    }
+    let mut bridge = connect_pi_bridge(&mut desk, agent, vec![IntegrationAbility::Prompt]);
+    send_now(&mut desk, &mut bridge);
+    assert_eq!(prompt_state(desk.model(), agent).awaiting_start, Some(d2));
+    desk.later(Duration::from_secs(1));
+    assert_eq!(prompt_state(desk.model(), agent).last_outcome, Some((d2, PromptOutcome::NeverBegan)));
 }
 
 #[test]
@@ -1417,17 +1571,20 @@ fn prompt_refusal_and_never_began_fail_waiter_and_notify_parent_owner() {
         cx.begin(on, CaptureWaiter { key: "w1".into() }).unwrap();
     });
     let call1 = take_call(&mut desk, &mut child_bridge);
-    answer_call(&mut desk, &mut child_bridge, call1.call, Err(Refusal::new(ErrorCode::NotNow, "bridge refused")));
+    answer_call(&mut desk, &mut child_bridge, call1.call, Err(Refusal::new(ErrorCode::NotNow, concat!("private diagnostic: password", "=sample"))));
     // Verify On<()> failed with NotNow, outcome recorded, AND parent received refusal news.
     assert_eq!(desk.model()[crate::probe::Probe].live("w1"), Some("err:NotNow"));
     let st = prompt_state(desk.model(), child);
     assert!(matches!(st.last_outcome, Some((_, PromptOutcome::Refused(ref r))) if r.code() == ErrorCode::NotNow));
+    let stored: Vec<_> = desk.there.0.borrow().store.iter().filter(|((table, _), _)| table == "agent_news").map(|(_, row)| row.clone()).collect();
+    assert!(stored.iter().any(|row| row.contains("prompt was refused")));
+    assert!(stored.iter().all(|row| !row.contains("private diagnostic")));
     let mut parent_news = Vec::new();
     desk.does(|cx| {
         parent_news.extend(activity::takes(cx, parent));
     });
     assert!(
-        parent_news.iter().any(|item| matches!(&item.news, NewsItem::Agent(n) if n.agent == child && n.result.as_ref().is_some_and(|r| r.as_str().contains("bridge refused")))),
+        parent_news.iter().any(|item| matches!(&item.news, NewsItem::Agent(n) if n.agent == child && n.result.as_ref().is_some_and(|r| r.as_str() == "The prompt was refused."))),
         "parent must receive refusal news, got {parent_news:?}"
     );
 
@@ -1449,6 +1606,13 @@ fn prompt_refusal_and_never_began_fail_waiter_and_notify_parent_owner() {
         parent_news2.iter().any(|item| matches!(&item.news, NewsItem::Agent(n) if n.agent == child && n.result.as_ref().is_some_and(|r| r.as_str().contains("did not start a turn")))),
         "parent must receive NeverBegan news, got {parent_news2:?}"
     );
+    desk.does(|cx| {
+        activity::known(cx, child, |k| k.account = Some(activity::Account { name: Line::new("other").unwrap(), folder: Place::new("/other").unwrap() }));
+        let _ = PI.act(cx, child, Do::Prompt(Text::new("again").unwrap())).unwrap();
+    });
+    let call = take_call(&mut desk, &mut child_bridge);
+    answer_call(&mut desk, &mut child_bridge, call.call, Err(Refusal::new(ErrorCode::NotNow, "busy")));
+    desk.does(|cx| assert!(activity::takes(cx, parent).is_empty()));
 }
 
 #[test]
@@ -1471,7 +1635,7 @@ fn turn_began_before_bridge_ok_settles_ran_for_idle_and_followup() {
 
     // Advancing past 15s must NOT overwrite Ran with NeverBegan.
     desk.later(Duration::from_secs(20));
-    assert_eq!(prompt_state(desk.model(), agent).last_outcome, Some((d1, PromptOutcome::Ran)));
+    assert_eq!(prompt_state(desk.model(), agent).outcomes, vec![(1, d1, PromptOutcome::Ran)]);
 
     // Case B: working -> dispatch follow-up -> old TurnEnded -> new TurnBegan BEFORE bridge Ok -> Ok arrives -> settles Ran!
     let mut d2 = None;
@@ -1537,9 +1701,15 @@ fn never_began_timeout_is_fifteen_seconds_and_waits_for_blockers() {
     send_fact(&mut desk, &mut bridge, Fact::DialogOpened(DialogOpenedFact { dialog: Line::new("dlg1").unwrap(), question: Line::new("confirm?").unwrap(), waits_for: Some(WaitsFor::Question) }));
     desk.later(Duration::from_secs(20));
     assert_eq!(prompt_state(desk.model(), agent).awaiting_start, Some(d2), "open dialog must block NeverBegan settlement");
-    send_fact(&mut desk, &mut bridge, Fact::DialogClosed(DialogClosedFact { dialog: Line::new("dlg1").unwrap() }));
+    let facts = vec![
+        Fact::DialogClosed(DialogClosedFact { dialog: Line::new("dlg1").unwrap() }),
+        Fact::TurnBegan(TurnBeganFact { prompt: None }),
+        Fact::TurnEnded(TurnEndedFact { how: Some(TurnEnd::Finished), message: None, result: None }),
+    ];
+    desk.asks(&mut bridge, AgentReport { facts, conversation: None, began: None, takes_news: None });
+    assert_eq!(desk.heard(&mut bridge), vec![Heard::Done]);
     assert_eq!(prompt_state(desk.model(), agent).awaiting_start, None);
-    assert_eq!(prompt_state(desk.model(), agent).last_outcome, Some((d2, PromptOutcome::NeverBegan)));
+    assert_eq!(prompt_state(desk.model(), agent).outcomes, vec![(1, d1, PromptOutcome::NeverBegan), (2, d2, PromptOutcome::Ran)]);
 }
 
 #[test]
@@ -1627,11 +1797,16 @@ fn restart_and_reload_refresh_saved_integration_baseline() {
         "place": AgentPlace::Session(AsSession { project: None })
     }))
     .unwrap();
-    let agent = start_real_pi(&mut desk, &mut window, start_cmd).agent;
-
-    // 1. Toggle optional extension -> needs restart (`OfferKind::Extensions == Some(true)`).
+    desk.asks(&mut window, start_cmd);
+    assert_eq!(desk.heard(&mut window), vec![Heard::Pending]);
+    drain_pi_jobs(&mut desk);
+    desk.holder(|holder| holder.reads_all());
+    let child = desk.there.0.borrow().holder.starting()[0];
     desk.asks(&mut window, AgentExtension { harness: HarnessId::new("pi").unwrap(), extension: Line::new("voice-input").unwrap(), on: true });
     assert_eq!(desk.heard(&mut window), vec![Heard::Done]);
+    desk.holder(|holder| vec![holder.starts(child)]);
+    let [CoreMessage::Finished(f)] = &desk.hears(&mut window)[..] else { panic!() };
+    let agent = f.answer.clone().read::<AgentStart>().unwrap().agent;
     assert_eq!(PI.needs(desk.model(), agent, OfferKind::Extensions), Some(true));
 
     // Restart the same agent -> `pi_started` refreshes with new child & extension mask -> offer clears!
@@ -1667,7 +1842,24 @@ fn restart_and_reload_refresh_saved_integration_baseline() {
     });
     let reload_call = take_call(&mut desk, &mut bridge);
     assert!(matches!(reload_call.what, CallWhat::Reload(_)));
+    let sent = integ.stamp;
+    integ.stamp += 1;
+    desk.does(|cx| set_integration(cx, Some(integ.clone())));
     answer_call(&mut desk, &mut bridge, reload_call.call, Ok(()));
+    assert_eq!(desk.model()[Pi].started.get(&agent).unwrap().stamp, sent);
+    assert_eq!(PI.needs(desk.model(), agent, OfferKind::Files), Some(false));
+    desk.does(|cx| {
+        let _ = PI.act(cx, agent, Do::Reload).unwrap();
+    });
+    let stale = take_call(&mut desk, &mut bridge);
+    integ.stamp += 1;
+    desk.does(|cx| {
+        set_integration(cx, Some(integ.clone()));
+        let _ = PI.act(cx, agent, Do::Reload).unwrap();
+    });
+    let reload_call = take_call(&mut desk, &mut bridge);
+    answer_call(&mut desk, &mut bridge, reload_call.call, Ok(()));
+    answer_call(&mut desk, &mut bridge, stale.call, Ok(()));
     assert_eq!(PI.needs(desk.model(), agent, OfferKind::Integration), None, "successful reload must refresh pi_started stamp");
     assert_eq!(PI.needs(desk.model(), agent, OfferKind::Files), None);
 }

@@ -55,7 +55,7 @@ use deckhand_serve::{
 use serde_json::json;
 
 /// Bounded timeout for synchronous wire handshakes and responses.
-const SOON: Duration = Duration::from_secs(5);
+const SOON: Duration = Duration::from_secs(1);
 static BEGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
 static RUNS: AtomicU64 = AtomicU64::new(100);
 
@@ -310,6 +310,7 @@ impl Home {
         let rows = self.rows.clone();
         let socket_path = self.socket();
 
+        let deadline = Instant::now() + SOON;
         let thread = thread::spawn(move || {
             let lock = the_lock(&data, Duration::from_millis(500))?.expect("lock free");
             serve(&run, lock, |links| {
@@ -365,9 +366,9 @@ impl Home {
             })
         });
 
-        let (door, waker) = began.recv_timeout(SOON).expect("core starts");
+        let (door, waker) = began.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("core starts");
         // Deterministic event-driven readiness: unblocks the instant `live()` begins listening.
-        ready_rx.recv_timeout(SOON).expect("core began listening");
+        ready_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("core began listening");
         RunningCore { stop, door, waker, thread: Some(thread) }
     }
 }
@@ -445,15 +446,17 @@ impl WireClient {
     fn hello(&mut self, client: Kind) -> Welcome {
         let hello = Hello { protocol: PROTOCOL, client, version: Some(Line::new("1.4.0").unwrap()), run: Some(ClientRun { id: ClientId(self.run), received: Count::default() }) };
         self.send_raw(&write_hello(&hello));
-        match self.recv(SOON).expect("welcome message") {
+        match self.recv_until(Instant::now() + SOON).expect("welcome message") {
             CoreMessage::Welcome(w) => w,
             other => panic!("expected Welcome, got {other:?}"),
         }
     }
 
-    fn recv(&mut self, timeout: Duration) -> Option<CoreMessage> {
-        let deadline = Instant::now() + timeout;
+    fn recv_until(&mut self, deadline: Instant) -> Option<CoreMessage> {
         loop {
+            if Instant::now() >= deadline {
+                return None;
+            }
             if let Some((frame, count)) = Frame::split(&self.bytes, FRAME_BYTES_MAX).unwrap() {
                 let bytes = match frame {
                     Frame::Message(m) => m.to_vec(),
@@ -490,8 +493,9 @@ impl WireClient {
         self.ping_seq += 1;
         let n = Count::new(self.ping_seq).unwrap();
         self.say(&ClientMessage::Ping(Ping { n }));
+        let deadline = Instant::now() + SOON;
         loop {
-            match self.recv(SOON).expect("pong response") {
+            match self.recv_until(deadline).expect("pong response") {
                 CoreMessage::Pong(p) if p.n == n => return,
                 CoreMessage::Call(call) => panic!("unexpected Call arrived before readiness: {call:?}"),
                 _ => {}
@@ -506,8 +510,7 @@ impl WireClient {
         let mut replica = Replica::default();
         let deadline = Instant::now() + SOON;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let msg = self.recv(left).expect("Settings view update with loaded Pi extension");
+            let msg = self.recv_until(deadline).expect("Settings view update with loaded Pi extension");
             match msg {
                 CoreMessage::ViewFull(full) => replica.full(full),
                 CoreMessage::ViewDelta(delta) => replica.delta(delta).unwrap(),
@@ -527,8 +530,9 @@ impl WireClient {
     }
 
     fn wait_final(&mut self, id: RequestId) -> Final {
+        let deadline = Instant::now() + SOON;
         loop {
-            match self.recv(SOON).expect("response for request") {
+            match self.recv_until(deadline).expect("response for request") {
                 CoreMessage::Result(r) if r.id == id => match r.result {
                     Said::Final(f) => return f.answer,
                     Said::Pending(_) => {}
@@ -545,8 +549,9 @@ impl WireClient {
         if let Some(call) = self.calls.pop_front() {
             return call;
         }
+        let deadline = Instant::now() + SOON;
         loop {
-            if let CoreMessage::Call(call) = self.recv(SOON).expect("expected CoreMessage::Call") {
+            if let CoreMessage::Call(call) = self.recv_until(deadline).expect("expected CoreMessage::Call") {
                 return call;
             }
         }
@@ -574,6 +579,10 @@ fn pi_wire_readiness_first_prompt_and_turn_lifecycle() {
     let core = home.start();
 
     let mut window = WireClient::connect_window(&core);
+    let pong = CoreMessage::Pong(deckhand_protocol::message::Pong { n: Count::default() });
+    Frame::Message(&write(&pong)).write(&mut window.bytes);
+    assert!(window.recv_until(Instant::now()).is_none(), "even buffered frames respect the deadline");
+    assert_eq!(window.recv_until(Instant::now() + SOON), Some(pong));
     let win_welcome = window.hello(Kind::Window(WindowHello { token: home.window_token() }));
 
     let mut bridge = WireClient::connect(&home);

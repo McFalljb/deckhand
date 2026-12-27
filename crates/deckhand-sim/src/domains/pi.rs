@@ -154,15 +154,36 @@ impl Lane for Pi {
         }
     }
 
+    fn at_rest(&mut self, run: &mut Run) {
+        self.always(run);
+        assert!(self.outstanding.is_empty(), "unsettled prompts: {:?}", self.outstanding);
+        let st = pi::prompt_state(run.desk.model(), pi_agent());
+        assert!([st.in_flight, st.retrying, st.awaiting_start, st.followup, st.first, st.parked].into_iter().all(|slot| slot.is_none()));
+        assert!(self.open_calls.is_empty());
+        assert!(!run.rows("pi_prompts").contains_key(&json!(pi_agent()).to_string()));
+    }
+
     fn heals(&mut self, run: &mut Run) {
-        self.drain_bridge_calls(run);
-        if let Some(bridge) = self.bridge.take() {
-            for (call, _) in self.open_calls.drain(..) {
-                if has_link(run, bridge.link) {
-                    run.desk.answers(&bridge, call, Final::from(Refusal::new(ErrorCode::NotNow, "healed")));
-                }
+        self.always(run);
+        if self.outstanding.is_empty() && self.open_calls.is_empty() {
+            return;
+        }
+        if self.bridge.is_none() {
+            self.connects(run, &mut Dice(0));
+        }
+        self.send_report(run, AgentReport { facts: vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] })], conversation: None, began: None, takes_news: None });
+        self.bg_task = false;
+        // One refusal or expiry can release another parked prompt. No new obligations are issued here.
+        for _ in 0..=self.outstanding.len() + self.open_calls.len() {
+            self.always(run);
+            if let Some((call, _)) = self.open_calls.pop() {
+                let bridge = self.bridge.as_ref().expect("open call has a bridge");
+                run.desk.answers(bridge, call, Final::from(Refusal::new(ErrorCode::NotNow, "healed")));
+            } else if self.outstanding.is_empty() {
+                break;
+            } else {
+                run.later(pi::BOOT_WAIT);
             }
-            self.bridge = Some(bridge);
         }
     }
 }

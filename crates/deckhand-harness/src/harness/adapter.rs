@@ -34,6 +34,10 @@ use crate::{
 
 pub trait Harness: Sync {
     fn facts(&self) -> &'static Facts;
+    /// Wait for any adapter data that must be loaded before looking for the program.
+    fn before_start(&self, _cx: &Cx<'_>) -> Result<Option<On<()>>, Refusal> {
+        Ok(None)
+    }
     /// All that is this harness's own of a start. The program, its folder and its token aren't: `start` adds them.
     fn plan(&self, ready: &Ready<'_>) -> Result<Own, Refusal>;
     /// Which tools and models it has, for what profiles say of them. (Until its adapter says that, nobody can tell.)

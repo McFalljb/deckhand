@@ -378,7 +378,8 @@ pub fn parse_settings_models(bytes: &[u8]) -> Option<SettingsModels> {
 pub fn read_settings_models(files: &mut dyn Files, home: &Place) -> Option<SettingsModels> {
     let path = home.inside("settings.json")?;
     let found = files.at(&path, Last::Itself).ok()?;
-    let info = found.is?;
+    // Only confirmed absence clears the local list. A read or parse error keeps the last good one.
+    let Some(info) = found.is else { return Some(SettingsModels::default()) };
     if info.kind != Kind::File || info.size > SETTINGS_BYTES_MAX as u64 {
         return None;
     }
@@ -539,6 +540,25 @@ fn json5_to_json(input: &str) -> Option<String> {
             }
             // Not followed by `:`, emit literally so serde_json rejects invalid syntax.
             out.extend_from_slice(&bytes[start..i]);
+            continue;
+        }
+
+        // Model settings only use strings. Validate a hex number, then discard its magnitude
+        // without imposing a machine integer limit on unrelated settings.
+        let number = i + usize::from(matches!(b, b'+' | b'-'));
+        if matches!(bytes.get(number..number + 2), Some(b"0x" | b"0X")) {
+            if !matches!(out.last(), Some(b':' | b'[' | b',')) {
+                return None;
+            }
+            let digits = number + 2;
+            i = digits;
+            while bytes.get(i).is_some_and(u8::is_ascii_hexdigit) {
+                i += 1;
+            }
+            if i == digits || !matches!(bytes.get(skip_ws_and_comments(bytes, i)), Some(b',' | b']' | b'}')) {
+                return None;
+            }
+            out.push(b'0');
             continue;
         }
 

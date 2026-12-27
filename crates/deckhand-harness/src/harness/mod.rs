@@ -36,14 +36,16 @@ mod setup;
 mod start;
 mod started;
 
-use deckhand_holder_wire::Moment;
+use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     command::{
         agents::{AgentExtension, AgentReloadLater, OfferKind},
         desk::Done,
     },
     id::{AgentId, ChangeId, ProjectId},
+    number::Count,
     text::HarnessId,
+    version::Release,
     view::{SettingsView, StartView, StatusView, ToolsView, ViewName, Views},
 };
 
@@ -59,7 +61,7 @@ pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
 pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, another_account, looks, restarts, start, warns};
-pub use started::{Started, begins, can, first_pending, has_run, set_first_pending, started, tell, tell_first, writers, writes};
+pub use started::{Started, begins, can, first_pending, has_run, last_delivery, next_delivery, set_first_pending, started, tell, tell_first, writers, writes};
 
 use crate::{
     activity,
@@ -75,6 +77,8 @@ use crate::{
 
 state! {
     pub struct Harnesses {
+        /// Last GivePrompt number issued to each agent, across all producers.
+        deliveries: Kept<AgentId, Count> = "pi_deliveries",
         /// What each agent runs with, and what it is about to run with.
         started: Kept<AgentId, started::Row> = "started",
         /// The texts that wait for each, in the order in which they came.
@@ -113,6 +117,8 @@ state! {
 }
 #[derive(Debug)]
 pub enum News {
+    /// The holder was asked to start this program, with this unit's settings.
+    Starting { agent: AgentId, child: ChildKey, version: Option<Release> },
     /// What became of a text that `give` took.
     Composed { held: HeldId, how: How },
     /// The user doesn't want this just now: `AgentReloadLater`.
@@ -140,6 +146,10 @@ impl Domain for Harnesses {
         // (a loss is told with the name of its harness)
         composer::start(cx);
         accounts::start(cx);
+        let forgotten: Vec<_> = cx.model[Harnesses].deliveries.iter().filter_map(|(agent, _)| (!activity::is_there(cx.model, *agent)).then_some(*agent)).collect();
+        for agent in forgotten {
+            cx.model[Harnesses].deliveries.remove(&agent);
+        }
         started::sweeps(cx, &gone);
         setup::start(cx);
         install::start(cx);
@@ -169,7 +179,10 @@ impl Domain for Harnesses {
                     started::is_in(cx, *agent, &it.conversation);
                 }
             }
-            Some(activity::News::Gone(_)) => started::sweeps(cx, &[]),
+            Some(activity::News::Gone(agent)) => {
+                cx.model[Harnesses].deliveries.remove(agent);
+                started::sweeps(cx, &[]);
+            }
             _ => {}
         }
         match news.of() {

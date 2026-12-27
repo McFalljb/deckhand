@@ -738,15 +738,38 @@ fn tells_home(cx: &mut Cx<'_>, agent: AgentId, from: &ActivityState, to: &Activi
     };
     (is_news && tells_of(cx, parent, agent)).then_some(parent)
 }
+fn visible_news(model: &Model, parent: AgentId, agent: AgentId) -> Option<AgentNews> {
+    if !shown::is_shown_to(model, parent, agent) {
+        return None;
+    }
+    let its = &model[Activity];
+    let activity = shown::state_to(model, parent, its.doing.get(&agent)?.is.clone());
+    let mut title = its.title(agent);
+    report::line(&mut title);
+    Some(AgentNews { agent, title, activity, result: None, result_file: None, unheard: None, stalled: None })
+}
+
+/// A prompt failure is not a turn result. Never forward the bridge's diagnostic or a previous result file.
+pub fn prompt_failed(cx: &mut Cx<'_>, agent: AgentId, reason: &'static str) {
+    let Some(parent) = cx.model[Activity].parent(agent) else { return };
+    if let Some(mut news) = visible_news(cx.model, parent, agent) {
+        let mut result = Text::new(reason).expect("fixed prompt summary");
+        report::text(&mut result);
+        news.result = Some(result);
+        tell(cx, parent, NewsItem::Agent(news), Voice::Wakes);
+    }
+}
+
 /// If it may not see that one any more, it hears that it ended, and nothing else. Whether it hears anything.
 fn tells_of(cx: &mut Cx<'_>, parent: AgentId, agent: AgentId) -> bool {
     let its = &cx.model[Activity];
-    let Some(activity) = its.doing.get(&agent).map(|doing| doing.is.clone()) else { return false };
-    if shown::is_shown_to(cx.model, parent, agent) {
-        let unheard = news::unheard(its, agent, parent).filter(|_| matches!(activity, ActivityState::Exited(_)));
-        let (stalled, result_file) = (its.agents.get(&agent).and_then(|row| row.stalled), results::file_for(cx.model, parent, agent));
-        let news = AgentNews { agent, title: its.title(agent), activity: shown::state_to(cx.model, parent, activity), result: its.result(agent), result_file, unheard, stalled };
-        tell(cx, parent, NewsItem::Agent(news), Voice::Wakes);
+    let Some(activity) = its.doing.get(&agent).map(|doing| &doing.is) else { return false };
+    if let Some(mut item) = visible_news(cx.model, parent, agent) {
+        item.unheard = news::unheard(its, agent, parent).filter(|_| matches!(activity, ActivityState::Exited(_)));
+        item.stalled = its.agents.get(&agent).and_then(|row| row.stalled);
+        item.result_file = results::file_for(cx.model, parent, agent);
+        item.result = its.result(agent);
+        tell(cx, parent, NewsItem::Agent(item), Voice::Wakes);
     } else if let ActivityState::Exited(_) = activity {
         tell(cx, parent, NewsItem::Watch(WatchNews { what: Watched::Agent(agent), title: None, happened: Some(WatchedFor::Exited), result: None }), Voice::Wakes);
     } else {

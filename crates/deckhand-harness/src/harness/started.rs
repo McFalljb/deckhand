@@ -29,8 +29,9 @@ use deckhand_protocol::{
     activity::Reporter,
     agent::Confinement,
     command::desk::NoticeKind,
-    error::Refusal,
+    error::{ErrorCode, Refusal},
     id::{AgentId, ConversationId, StoreEpoch},
+    number::{Count, Positive},
     text::{HarnessId, Wall},
 };
 use serde::{Deserialize, Serialize};
@@ -245,6 +246,29 @@ pub fn tell(cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal
     }
     Ok(on)
 }
+/// The last GivePrompt number issued here. A retry keeps the original number.
+pub fn last_delivery(model: &Model, agent: AgentId) -> Count {
+    model[Harnesses].deliveries.get(&agent).copied().unwrap_or_default()
+}
+
+/// Reserve a number in the unit that commits the prompt, before it can leave.
+pub fn next_delivery(cx: &mut Cx<'_>, agent: AgentId) -> Result<Positive, Refusal> {
+    if !activity::is_there(cx.model, agent) {
+        return Err(activity::no_such_agent());
+    }
+    if matches!(cx.model[Harnesses].deliveries.find(&agent), Some(Err(_))) {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "This Deckhand cannot read the last prompt number."));
+    }
+    let next = u32::try_from(last_delivery(cx.model, agent).get())
+        .ok()
+        .and_then(|n| n.checked_add(1))
+        .and_then(Positive::new)
+        .ok_or_else(|| Refusal::new(ErrorCode::NotNow, "No more prompt numbers are available."))?;
+    cx.model[Harnesses].deliveries.insert(agent, next.get().into());
+    cx.lasts();
+    Ok(next)
+}
+
 /// Delivers an agent's held startup prompt (`sessions.first`) ahead of any later parked prompt.
 pub fn tell_first(cx: &mut Cx<'_>, agent: AgentId, text: deckhand_protocol::text::Text) -> Result<On<()>, Refusal> {
     let what = Do::Prompt(text.clone());
@@ -322,6 +346,9 @@ pub(super) fn sweeps(cx: &mut Cx<'_>, gone: &[ChildKey]) {
     });
 }
 pub(super) fn check(model: &Model) {
+    for (agent, count) in model[Harnesses].deliveries.iter() {
+        assert!(activity::is_there(model, *agent) && count.get() > 0, "invalid delivery counter for {agent}");
+    }
     for (agent, row) in model[Harnesses].started.iter() {
         assert!(is_needed(model, *agent, row), "{agent} is forgotten and has ended, and what it was started with is still there");
         let is_over = |its: &Started| launch::may_run(model, its.child) == MayRun::No;

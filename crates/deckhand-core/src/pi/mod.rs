@@ -2,7 +2,7 @@
 //!
 //! Front door:
 //! - [`PI`] / [`PiAdapter`]: the [`harness::Harness`] adapter registered in `ADAPTERS`.
-//! - [`Pi`]: domain state (`pi_extensions`, `pi_started`, `pi_deliveries`, `pi_prompts` kept across
+//! - [`Pi`]: domain state (`pi_extensions`, `pi_started`, `pi_starting`, `pi_prompts` kept across
 //!   restarts; loaded integration, prompt pipeline, and model catalog live).
 //! - [`extension`]: manifest loading, content-hash stamping, `core/chosen/current` link resolution,
 //!   trial-core pinning, minimum-version gate (`>= 1.4.0`), optional extension toggle, and
@@ -27,7 +27,7 @@ use std::{
     time::Duration,
 };
 
-use deckhand_holder_wire::Moment;
+use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::Reporter,
     agent::Confinement,
@@ -35,7 +35,7 @@ use deckhand_protocol::{
     command::{agents::OfferKind, desk::Done},
     error::{ErrorCode, Refusal},
     id::{AgentId, ConversationId},
-    number::{Count, Positive},
+    number::Positive,
     text::{Line, Text},
     view::ExtensionRow,
     which::OrAll,
@@ -46,7 +46,7 @@ use crate::{
     engine::{
         Cx, Now, On, Outcome, Step, Unasked,
         io::{Effect, Outside, Pool, Work},
-        on,
+        links, on,
     },
     harness::{self, Can, Cans, Do, Facts, Folder, Found, Harness, Has, Installs, Keeps, Models, Own, Ready, Talk, Way, Which},
     launch,
@@ -66,6 +66,7 @@ pub use models::{
 pub use prompts::{BOOT_WAIT, PromptOutcome, PromptState, START_WAIT, park_prompt, prompt_state};
 pub use report::{PI_NAME_MAX, handoff_copy_id, handoff_copy_uuid, is_rename_offered, validate_rename};
 
+const INITIAL_LOAD: &str = "pi:initial load";
 const LOAD_PI_WAIT: Duration = Duration::from_secs(10);
 
 state! {
@@ -74,14 +75,16 @@ state! {
         extensions: Kept<Line, bool> = "pi_extensions",
         /// What each running Pi agent started with, so reload/restart offers survive core restarts.
         started: Kept<AgentId, extension::Started> = "pi_started",
-        /// Monotonic per-agent prompt delivery counter (persisted across restarts).
-        deliveries: Kept<AgentId, Count> = "pi_deliveries",
+        /// The baseline dispatched to the holder, not yet confirmed running.
+        starting: Kept<ChildKey, (AgentId, extension::Started)> = "pi_starting",
+        /// Only the most recently dispatched reload can update an agent's baseline.
+        reloading: Live<AgentId, String>,
         /// Durable active/parked prompt delivery obligations across core crash/restart.
         kept_prompts: Kept<AgentId, prompts::KeptPrompts> = "pi_prompts",
         /// Currently loaded bundled Pi integration metadata (folder, manifest, content stamp).
         integration: Live<(), extension::Integration>,
-        /// Whether at least one production integration load pass has completed.
-        integration_loaded: Live<(), bool>,
+        /// Missing while the first load is pending; success includes a confirmed absent integration.
+        integration_loaded: Live<(), Result<(), Refusal>>,
         /// Per-agent bridge prompt delivery pipeline.
         prompts: Live<AgentId, prompts::AgentPrompts>,
         /// Cached local and CLI model lists.
@@ -105,21 +108,42 @@ impl Domain for Pi {
         for agent in stale_started {
             cx.model[Pi].started.remove(&agent);
         }
+        let stale: Vec<_> =
+            cx.model[Pi].starting.iter().filter_map(|(child, (agent, _))| (!activity::is_there(cx.model, *agent) || harness::begins(cx.model, *agent) != Some(*child)).then_some(*child)).collect();
+        for child in stale {
+            cx.model[Pi].starting.remove(&child);
+        }
         prompts::start(cx);
         begin_load_pi(cx);
     }
 
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        if let Some(launch::News::Runs { child, .. }) = news.of() {
-            if let Some(launch::Speaker::Agent(agent)) = cx.model[launch::Launches].get(*child).and_then(|s| s.speaker)
-                && let Some(started) = harness::started(cx.model, agent)
-                && started.child == *child
-                && started.harness.as_str() == "pi"
-            {
-                let version = started.program.version;
-                extension::record_start_child(cx, agent, version, Some(*child));
+        if let Some(links::News::Went(link)) = news.of() {
+            prompts::on_disconnect(cx, *link);
+            return;
+        }
+        if let Some(harness::News::Starting { agent, child, version }) = news.of() {
+            if activity::harness_of(cx.model, *agent).is_some_and(|(id, _)| id.as_str() == "pi") {
+                let snapshot = extension::snapshot(cx.model, *version, Some(*child));
+                cx.model[Pi].starting.insert(*child, (*agent, snapshot));
             }
             return;
+        }
+        match news.of() {
+            Some(launch::News::Runs { child, .. }) => {
+                if let Some((agent, snapshot)) = cx.model[Pi].starting.remove(child)
+                    && harness::started(cx.model, agent).is_some_and(|s| s.child == *child && s.harness.as_str() == "pi")
+                {
+                    cx.model[Pi].started.insert(agent, snapshot);
+                    cx.model[Pi].reloading.remove(&agent);
+                }
+                return;
+            }
+            Some(launch::News::Failed { child, .. } | launch::News::Gone(child)) => {
+                cx.model[Pi].starting.remove(child);
+                return;
+            }
+            _ => {}
         }
         if let Some(workspace::News::OnDisk(folders)) = news.of() {
             let watched = pi_watch_set(cx.model);
@@ -137,11 +161,9 @@ impl Domain for Pi {
                     let conv_gen = cx.model[Pi].conversations.get(agent).map_or(0, |(_, g)| *g);
                     cx.model[Pi].conversations.insert(*agent, (Some(conv.conversation.clone()), conv_gen));
                 }
-                ensure_started_recorded(cx, *agent);
                 prompts::on_saw(cx, *agent, seen);
             }
             activity::News::Changed { agent, to, .. } => {
-                ensure_started_recorded(cx, *agent);
                 prompts::on_activity_changed(cx, *agent, to);
             }
             activity::News::Apart(agent) => {
@@ -218,7 +240,11 @@ fn begin_load_pi(cx: &mut Cx<'_>) {
         is_tried: setup.is_tried,
         pi_home: pi_home_dir(cx.model),
     };
-    let _ = cx.begin(on::work(work), PiLoaded);
+    if let Err(why) = cx.begin(on::work(work), PiLoaded)
+        && cx.model[Pi].integration_loaded.get(&()).is_none()
+    {
+        cx.model[Pi].integration_loaded.insert((), Err(why));
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -256,36 +282,23 @@ impl Step for PiLoaded {
     type Came = PiDiskData;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<PiDiskData, Refusal>) -> Outcome<Done> {
-        if let Ok(data) = came {
+        let result = came.map(|data| {
             extension::set_integration(cx, data.integration);
             if let Some(local) = data.local_models {
                 models::set_local_models(cx, local);
             }
             models::maybe_refresh_cli_models(cx);
+        });
+        if result.is_err() && cx.model[Pi].integration_loaded.get(&()).is_none() {
+            cx.model[Pi].integration_loaded.insert((), result.clone());
         }
+        cx.end_of(&INITIAL_LOAD, &result);
         Ok(Done {}.into())
     }
 }
 impl Unasked for PiLoaded {
     fn still(&self, _cx: &Cx<'_>) -> bool {
         true
-    }
-}
-
-fn ensure_started_recorded(cx: &mut Cx<'_>, agent: AgentId) {
-    let Some(started) = harness::started(cx.model, agent) else {
-        return;
-    };
-    if started.harness.as_str() != "pi" {
-        return;
-    }
-    let current_child = started.child;
-    let needs_record = match cx.model[Pi].started.get(&agent) {
-        None => true,
-        Some(saved) => saved.child.is_some_and(|prev| prev != current_child.get()),
-    };
-    if needs_record {
-        extension::record_start_child(cx, agent, started.program.version, Some(current_child));
     }
 }
 
@@ -336,6 +349,13 @@ impl Harness for PiAdapter {
 
     fn has(&self) -> Has<'static> {
         Has { words: PI_WORDS, tools: None, models: Models::Any }
+    }
+
+    fn before_start(&self, cx: &Cx<'_>) -> Result<Option<On<()>>, Refusal> {
+        match cx.model[Pi].integration_loaded.get(&()) {
+            None => Ok(Some(on::end_of(&INITIAL_LOAD, LOAD_PI_WAIT))),
+            Some(result) => result.clone().map(|()| None),
+        }
     }
 
     fn plan(&self, ready: &Ready<'_>) -> Result<Own, Refusal> {

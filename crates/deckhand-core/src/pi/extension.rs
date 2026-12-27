@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     activity,
     engine::{
-        Cx,
+        Cx, LinkId,
         io::files::{Files, Kind, Last, Over, Reach},
     },
     harness,
@@ -376,12 +376,13 @@ pub fn watch_folders(integration: &Integration) -> Vec<Place> {
             out.push(sub);
         }
     }
+    out.extend(integration.extensions.iter().filter_map(|ext| integration.dir.inside(&format!("extensions/{}", ext.name))));
     out
 }
 
 /// Stores the loaded integration in `Pi`'s live state and updates watcher registrations.
 pub fn set_integration(cx: &mut Cx<'_>, integration: Option<Integration>) {
-    cx.model[Pi].integration_loaded.insert((), true);
+    cx.model[Pi].integration_loaded.insert((), Ok(()));
     match integration {
         Some(it) => {
             cx.model[Pi].integration.insert((), it);
@@ -401,38 +402,51 @@ pub(super) fn choices_map(model: &Model) -> BTreeMap<Line, bool> {
 /// Records what a Pi agent started with so `needs` works across restarts.
 pub fn record_start(cx: &mut Cx<'_>, agent: AgentId, version: Option<Release>) {
     let child = harness::started(cx.model, agent).map(|s| s.child);
-    record_start_child(cx, agent, version, child);
-}
-
-pub(super) fn record_start_child(cx: &mut Cx<'_>, agent: AgentId, version: Option<Release>, child: Option<ChildKey>) {
-    let Some(integration) = cx.model[Pi].integration.get(&()).cloned() else {
-        return;
-    };
-    let choices = choices_map(cx.model);
-    let list = load_list(&integration, &choices, version);
-    let row = Started { extras: list.extras, names: list.names, stamp: integration.stamp, origin: integration.origin, build: integration.build, child: child.map(ChildKey::get) };
+    let row = snapshot(cx.model, version, child);
     cx.model[Pi].started.insert(agent, row);
 }
 
-/// Refreshes the saved integration stamp/build baseline after a successful `/reload`.
-pub(super) fn record_reload(cx: &mut Cx<'_>, agent: AgentId) {
-    let Some(integration) = cx.model[Pi].integration.get(&()).cloned() else {
-        return;
+pub(super) fn snapshot(model: &Model, version: Option<Release>, child: Option<ChildKey>) -> Started {
+    let child = child.map(ChildKey::get);
+    let Some(integration) = model[Pi].integration.get(&()) else {
+        return Started { child, ..Started::default() };
     };
-    if let Some(saved) = cx.model[Pi].started.change(&agent) {
-        saved.stamp = integration.stamp;
-        if saved.origin == Origin::Link && integration.origin == Origin::Link {
-            saved.build = integration.build;
+    let list = load_list(integration, &choices_map(model), version);
+    Started { extras: list.extras, names: list.names, stamp: integration.stamp, origin: integration.origin, build: integration.build, child }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Reload {
+    child: ChildKey,
+    link: LinkId,
+    stamp: u64,
+    origin: Origin,
+    build: u64,
+}
+impl Reload {
+    pub fn sent(model: &Model, agent: AgentId, link: LinkId) -> Option<Self> {
+        let child = harness::started(model, agent)?.child;
+        let integration = model[Pi].integration.get(&())?;
+        Some(Self { child, link, stamp: integration.stamp, origin: integration.origin, build: integration.build })
+    }
+    pub fn applied(self, cx: &mut Cx<'_>, agent: AgentId) {
+        if activity::link(cx.model, agent) == Some(self.link)
+            && activity::is_at(cx.model, agent, self.child)
+            && let Some(saved) = cx.model[Pi].started.change(&agent)
+            && saved.child == Some(self.child.get())
+        {
+            saved.stamp = self.stamp;
+            if saved.origin == Origin::Link && self.origin == Origin::Link {
+                saved.build = self.build;
+            }
         }
-    } else if let Some(started) = harness::started(cx.model, agent)
-        && started.harness.as_str() == "pi"
-    {
-        record_start_child(cx, agent, started.program.version, Some(started.child));
     }
 }
 
 pub(super) fn on_gone(cx: &mut Cx<'_>, agent: AgentId) {
+    cx.model[Pi].starting.remove_each(|_, (owner, _)| *owner == agent);
     cx.model[Pi].started.remove(&agent);
+    cx.model[Pi].reloading.remove(&agent);
 }
 
 /// Optional extensions shown in `SettingsView`.
@@ -528,6 +542,10 @@ pub(super) fn check(model: &Model) {
     assert!(model[Pi].extensions.len() <= EXTENSIONS_MAX, "pi extension choices exceed limit");
     for (name, _) in model[Pi].extensions.iter() {
         assert!(is_plain_name(name.as_str()), "stored pi extension name is not plain: {name}");
+    }
+    for (child, (agent, snapshot)) in model[Pi].starting.iter() {
+        assert_eq!(snapshot.child, Some(child.get()));
+        assert_eq!(harness::begins(model, *agent), Some(*child));
     }
     for (agent, _) in model[Pi].started.iter() {
         assert!(activity::is_there(model, *agent), "pi started record kept for unknown agent {agent}");

@@ -33,7 +33,8 @@ fn starter(model: &Model, agent: AgentId, by: &StartedBy) -> Option<AgentId> {
 /// Those that count, and that work here.
 fn at_work<'a>(model: &'a Model, place: &WorksIn) -> impl Iterator<Item = (AgentId, &'a Started, MayRun)> {
     let is_there = |its: &Started| its.works_in.as_ref().is_some_and(|it| it.is_same(place));
-    let counts = |agent: AgentId| policy::origin(model, &agent).is_some_and(|origin| starter(model, agent, &origin.by).is_some());
+    // (one that nobody has any more, and that can still run, is as good as any that an agent started)
+    let counts = |agent: AgentId| policy::origin(model, &agent).is_none_or(|origin| starter(model, agent, &origin.by).is_some());
     harness::writers(model).filter(move |(agent, its, _)| is_there(its) && counts(*agent))
 }
 /// Whether this one may write there now, or does something else.

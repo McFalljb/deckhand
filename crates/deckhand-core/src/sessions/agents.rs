@@ -247,7 +247,7 @@ impl Step for InFolder {
         begins(it, at, cx)
     }
 }
-/// Another conversation runs in this one: whom it wanted for the one before nobody looks for any more.
+/// Another conversation runs in this one, or it is stopped: whom it wanted before nobody looks for any more.
 pub(super) fn looks_no_more(cx: &mut Cx<'_>, starter: AgentId) {
     cx.end_with(&cancelled(), |step: &InFolder| step.works_for == Some(starter));
 }
@@ -269,7 +269,7 @@ fn begins(it: AgentStart, at: Where, cx: &mut Cx<'_>) -> Outcome<AgentStarted> {
         Owner::Tab(at.makes(cx, shown, its)?)
     } else {
         let task = it.prompt.clone().ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "It works for a result, so say in the `prompt` what it is to do."))?;
-        children::comes(cx, its, task, it.model.clone());
+        children::comes(cx, its, task);
         Owner::Agent(agent)
     };
     let (by_hand, placement) = (cx.caller.is_user(), it.placement.unwrap_or(Placement::Host));
@@ -412,6 +412,7 @@ pub(super) fn ends(cx: &mut Cx<'_>, agent: AgentId, by: &Caller, why: Option<&st
     for (agent, why) in all {
         let (was_starting, programs): (_, Vec<_>) = (is_starting(cx.model, agent), children::programs(cx.model, agent).collect());
         drops(cx, agent, &cancelled());
+        looks_no_more(cx, agent);
         cx.model.sessions.first.remove(&agent);
         if !programs.is_empty() {
             activity::stops(cx, agent, by.clone(), why.map(Line::cleaned));
@@ -443,6 +444,6 @@ pub(super) fn check(model: &Model) {
         let is_kept = |row: &Later| row.is_between() || again::still_runs(model, its.agent);
         assert!(sessions.later.get(&its.agent).is_none_or(is_kept), "something waits for the agent of {tab}, and nothing ends that");
     }
-    all.extend(sessions.children.iter().map(|(agent, _)| *agent));
+    all.extend(children::all(model));
     assert!(sessions.going.iter().map(|it| it.0).chain(sessions.later.iter().map(|it| it.0)).all(|agent| all.contains(agent)), "an agent that is nowhere starts, or waits");
 }

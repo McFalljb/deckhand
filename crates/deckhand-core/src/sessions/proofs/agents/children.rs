@@ -177,12 +177,10 @@ fn it_works_beside_its_starter_and_its_end_is_told_once() {
 
     hand.works(its.agent);
     hand.gives(its.agent, "All of them are good.");
-    assert_eq!(hand.news(a.agent), [], "it is still ending");
     hand.exits(its.agent);
     let all = hand.news(a.agent);
     let [NewsItem::Agent(news)] = &all[..] else { panic!("{all:?}") };
     assert_eq!((news.agent, news.result.as_ref().unwrap().as_str(), &news.result_file), (its.agent, "All of them are good.", &None));
-    assert_eq!(hand.news(a.agent), []);
     // Nobody hears of it again, whichever core there is.
     hand.again(Ends::Killed);
     assert_eq!(hand.news(a.agent), []);
@@ -252,6 +250,54 @@ fn a_resume_that_fails_at_the_holder_takes_nothing_away() {
     assert_eq!(hand.results(a.agent), [(its.agent, Some("The first.".into()), None)]);
     hand.desk.later(Duration::from_secs(60));
     assert_eq!(hand.news(a.agent), []);
+}
+
+/// A core that ends right after it knew that nothing ran leaves the answer: nobody hears of that anywhere else.
+#[test]
+fn a_start_that_fails_is_answered_in_the_unit_that_knows_it() {
+    let (mut hand, mut a) = family();
+    let message = deckhand_protocol::message::ClientMessage::Command(a.who.request(reads()));
+    hand.desk.says(&a.who, &message);
+    assert_eq!(hand.desk.answer(&mut a.who), Pending);
+    hand.looked();
+    hand.desk.holder(|holder| holder.reads_all());
+    hand.desk.there.0.borrow_mut().snapshots = Some(vec![]);
+    hand.fails();
+    {
+        let mut world = hand.desk.there.0.borrow_mut();
+        world.store = world.snapshots.take().unwrap().remove(0);
+    }
+    hand.again(Ends::Killed);
+    hand.desk.comes_back(&mut a.who);
+    hand.desk.says(&a.who, &message);
+    assert_eq!(hand.desk.answer(&mut a.who), Refused(ErrorCode::NotFound));
+    assert_eq!(hand.news(a.agent), []);
+}
+
+/// Nobody waits for that answer any more, or somebody else does: then it is news.
+#[test]
+fn a_start_that_fails_is_news_for_a_starter_who_doesnt_wait_for_it() {
+    for goes_on in [false, true] {
+        let (mut hand, mut a) = family();
+        if goes_on {
+            let its = hand.started_by(&mut a.who, reads());
+            hand.is_done(its.agent, "Done.");
+            hand.is_kept(its.agent);
+            assert_eq!(hand.ends(a.agent).len(), 1);
+            assert_eq!(hand.asks(resume(its.agent)), Pending);
+        } else {
+            assert_eq!(hand.said(&mut a.who, reads()), Pending);
+        }
+        hand.looked();
+        hand.desk.holder(|holder| holder.reads_all());
+        if !goes_on {
+            hand.again(Ends::Killed);
+        }
+        hand.fails();
+        assert!(matches!(&hand.ends(a.agent)[..], [(_, Outcome::Failed(_))]), "{goes_on}");
+        hand.desk.later(Duration::from_secs(60));
+        assert_eq!(hand.news(a.agent), []);
+    }
 }
 
 // ---- how many
@@ -349,6 +395,7 @@ fn a_checkout_is_the_same_however_deep_and_another_one_isnt() {
     }
 }
 /// Its holder is gone, before or after it said that it runs. It has its checkout and its place, and its starter hears once that nobody can tell.
+/// It has its checkout also once that starter's tab is closed.
 #[test]
 fn one_that_may_run_has_its_checkout() {
     for is_known in [false, true] {
@@ -367,7 +414,7 @@ fn one_that_may_run_has_its_checkout() {
         hand.desk.later(Duration::from_millis(10));
         let agent = *hand.desk.model().sessions.children.iter().next().expect("it has its row").0;
         assert_eq!(hand.desk.answer(&mut a.who), finished(Done), "it is starting, as far as anybody knows");
-        assert_ne!(launch::may_run(hand.desk.model(), program), MayRun::No, "{is_known}");
+        assert_eq!(launch::may_run(hand.desk.model(), program), if is_known { MayRun::Yes } else { MayRun::NobodyKnows });
         assert_eq!(hand.said(&mut a.who, child()), Pending);
         hand.looked();
         assert_eq!(hand.desk.answer(&mut a.who), finished(Refused(ErrorCode::Busy)), "{is_known}");
@@ -378,6 +425,15 @@ fn one_that_may_run_has_its_checkout() {
         assert!(matches!(&hand.ends(a.agent)[..], [(it, Outcome::Lost(_))] if *it == agent), "{is_known}");
         hand.desk.later(Duration::from_secs(60));
         assert_eq!(hand.news(a.agent), []);
+        let asked = hand.asks(TabClose { tab: a.tab, comments: None, unsaved: None });
+        if matches!(asked, Asks(..)) {
+            hand.agrees(asked);
+        }
+        assert!(!is_there(hand.desk.model(), agent) && hand.desk.there.0.borrow().holder.ran.iter().any(|it| it.key == program && it.runs));
+        let mut b = starter(&mut hand);
+        assert_eq!(hand.said(&mut b.who, child()), Pending);
+        hand.looked();
+        assert_eq!(hand.desk.answer(&mut b.who), finished(Refused(ErrorCode::Busy)), "{is_known}");
     }
 }
 
@@ -431,8 +487,17 @@ fn one_whose_row_cant_be_read_is_no_less_careful_with() {
     hand.exits(gave.agent);
     let news = hand.news(a.agent);
     let [NewsItem::Agent(AgentNews { result_file: Some(file), .. })] = &news[..] else { panic!("{news:?}") };
+    // (what it is for nobody could tell it again. So it isn't started again either, also if that was wanted before)
+    hand.works(its.agent);
+    hand.is_kept(its.agent);
+    let again = || AgentRestart { losing_work: Some(true), ..restart(its.agent) };
+    assert_eq!(hand.asks(again()), Done);
     hand.cant_read(gave.agent);
     hand.cant_read(its.agent);
+    hand.desk.later(Duration::from_secs(60));
+    assert_eq!((hand.waits(its.agent), hand.is_looking()), (None, false));
+    assert_eq!(hand.asks(again()), Refused(ErrorCode::CoreOutdated));
+    assert!(hand.has(its.agent) && !hand.is_looking() && !hand.desk.is_at_work("End("));
     let mut child_of_it = hand.of(its.agent, its.session, None);
     assert_eq!(hand.said(&mut child_of_it, reads()), Refused(ErrorCode::GivenLess));
     a.who = hand.of(a.agent, its.session, Some(a.tab));
@@ -452,6 +517,25 @@ fn one_whose_row_cant_be_read_is_no_less_careful_with() {
     hand.all_end();
     hand.files_are_done();
     assert!(!is_there(hand.desk.model(), its.agent) && !hand.desk.there.0.borrow().holder.ran.iter().any(|it| it.runs && it.launch.role == Role::Stdio) && !has_file(&hand));
+}
+/// Its end is told by the next core that can read it: this one doesn't know what is still to be told, so it lets go of nothing.
+#[test]
+fn the_end_of_one_that_cant_be_read_waits_for_whoever_can() {
+    let (mut hand, mut a) = family();
+    let its = hand.started_by(&mut a.who, reads());
+    hand.works(its.agent);
+    hand.gives(its.agent, "All of them are good.");
+    let puts = |hand: &Hand, row: (String, String), it: String| hand.desk.there.0.borrow_mut().store.insert(row, it).unwrap();
+    let rows = ["agents", "agent_children"].map(|table| (table.to_string(), format!("\"{}\"", its.agent)));
+    let before = rows.clone().map(|row| puts(&hand, row, r#"{"newer":true}"#.into()));
+    hand.again(Ends::Killed);
+    assert!(activity::does(hand.desk.model(), its.agent).is_none());
+    hand.exits(its.agent);
+    hand.desk.holder(|holder| holder.reads_all());
+    rows.into_iter().zip(before).for_each(|(row, it)| _ = puts(&hand, row, it));
+    hand.again(Ends::Killed);
+    hand.desk.later(RESULT_WAIT);
+    assert_eq!(hand.results(a.agent), [(its.agent, Some("All of them are good.".into()), None)]);
 }
 
 // ---- whom it lives for
@@ -512,7 +596,7 @@ fn whoever_is_gone_for_good_takes_along_those_that_work_for_it() {
     }
 }
 /// What it had them do was for the conversation before: also one whose folder is only looked for yet, and one that hasn't ended yet and is
-/// called like the next.
+/// called like the next. Nor is a folder looked for any more for one that is stopped.
 #[test]
 fn whoever_begins_anew_has_none_of_those_before() {
     let mut hand = Hand::new();
@@ -522,7 +606,8 @@ fn whoever_begins_anew_has_none_of_those_before() {
     let mut a = starter_in(&mut hand, AgentStart { place: AgentPlace::Session(AsSession { project: Some(site) }), ..start(None) });
     let old = hand.started_by(&mut a.who, keyed(reads(), "tests"));
     hand.works(old.agent);
-    assert_eq!(hand.said(&mut a.who, AgentStart { folder: Some(serde_json::from_value(json!("/w/site/docs")).unwrap()), ..reads() }), Pending);
+    let in_folder = || AgentStart { folder: Some(serde_json::from_value(json!("/w/site/docs")).unwrap()), ..reads() };
+    assert_eq!(hand.said(&mut a.who, in_folder()), Pending);
     hand.clears(a.agent, "conv_other");
     assert_eq!(hand.desk.answer(&mut a.who), finished(Refused(ErrorCode::Cancelled)));
     assert_eq!(hand.said(&mut a.who, keyed(reads(), "tests")), Pending, "the one before is still ending");
@@ -530,6 +615,11 @@ fn whoever_begins_anew_has_none_of_those_before() {
     let ran = hand.runs();
     let children = &hand.desk.model().sessions.children;
     assert_eq!((children.len(), children.iter().any(|(agent, _)| hand.child(*agent) == ran)), (2, true));
+    hand.desk.hears(&mut a.who);
+    assert_eq!(hand.said(&mut a.who, in_folder()), Pending);
+    let asked = hand.asks(AgentStop { agent: AgentRef::Agent(a.agent) });
+    hand.agrees(asked);
+    assert_eq!(hand.desk.answer(&mut a.who), finished(Refused(ErrorCode::Cancelled)));
 }
 /// Also what one started that has ended since, if its profile lets it start some.
 #[test]
@@ -706,32 +796,34 @@ fn it_goes_on_in_its_conversation_or_anew() {
 /// it runs on the model that it had first, though whoever started it has another one by now.
 #[test]
 fn anew_is_as_it_was_at_first() {
-    let (mut hand, mut a) = family();
-    hand.says(a.agent, json!([{ "fact": "model", "model": "large" }]));
-    let its = hand.started_by(&mut a.who, reads());
-    let has_model = |hand: &Hand, model: &str| hand.argv().windows(2).any(|two| two == ["--model", model]);
-    assert!(has_model(&hand, "large"));
-    hand.works(its.agent);
-    hand.may_start_agents(its.agent);
-    let mut who = hand.of(its.agent, its.session, None);
-    let below = hand.started_by(&mut who, reads());
-    hand.works(below.agent);
-    let about = NewsItem::Time(deckhand_protocol::agent::TimeNews {});
-    hand.desk.does(|cx| activity::tell(cx, its.agent, about, activity::Voice::Wakes));
-    hand.is_done(its.agent, "Done.");
-    hand.says(a.agent, json!([{ "fact": "model", "model": "small" }]));
-    assert_eq!(hand.said(&mut a.who, AgentResume { anew: Some(true), ..resume(its.agent) }), Pending);
-    hand.looked();
-    hand.runs();
-    assert!(has_model(&hand, "large"));
-    hand.works(its.agent);
-    hand.all_end();
-    assert_eq!((hand.news(its.agent), hand.runs_still(below.agent), hand.runs_still(its.agent)), (vec![], false, true));
+    for model in [None, Some(line("inherit"))] {
+        let (mut hand, mut a) = family();
+        hand.says(a.agent, json!([{ "fact": "model", "model": "large" }]));
+        let its = hand.started_by(&mut a.who, AgentStart { model, ..reads() });
+        let has_model = |hand: &Hand, model: &str| hand.argv().windows(2).any(|two| two == ["--model", model]);
+        assert!(has_model(&hand, "large"));
+        hand.works(its.agent);
+        hand.may_start_agents(its.agent);
+        let mut who = hand.of(its.agent, its.session, None);
+        let below = hand.started_by(&mut who, reads());
+        hand.works(below.agent);
+        let about = NewsItem::Time(deckhand_protocol::agent::TimeNews {});
+        hand.desk.does(|cx| activity::tell(cx, its.agent, about, activity::Voice::Wakes));
+        hand.is_done(its.agent, "Done.");
+        hand.says(a.agent, json!([{ "fact": "model", "model": "small" }]));
+        assert_eq!(hand.said(&mut a.who, AgentResume { anew: Some(true), ..resume(its.agent) }), Pending);
+        hand.looked();
+        hand.runs();
+        assert!(has_model(&hand, "large"));
+        hand.works(its.agent);
+        hand.all_end();
+        assert_eq!((hand.news(its.agent), hand.runs_still(below.agent), hand.runs_still(its.agent)), (vec![], false, true));
+    }
 }
 
 // ---- a long result
 
-/// Each run has a file of its own, which is there before anybody hears of it.
+/// Each run has a file of its own, which is there before anybody hears of it: also if its program is over before what it gave is read.
 #[test]
 fn each_long_result_is_whole_in_its_own_file() {
     let (mut hand, mut a) = family();
@@ -745,7 +837,14 @@ fn each_long_result_is_whole_in_its_own_file() {
             hand.runs();
             assert_eq!(hand.desk.answer(&mut a.who), finished(Done));
         }
-        hand.is_done(its.agent, long);
+        hand.works(its.agent);
+        if n == 1 {
+            hand.exits(its.agent);
+            hand.gives(its.agent, long);
+        } else {
+            hand.gives(its.agent, long);
+            hand.exits(its.agent);
+        }
         hand.is_kept(its.agent);
         hand.files_are_done();
     }
@@ -771,6 +870,61 @@ fn each_long_result_is_whole_in_its_own_file() {
     hand.again(Ends::Killed);
     hand.files_are_done();
     assert_eq!(hand.results(a.agent).into_iter().map(|(agent, _, file)| (agent, file)).collect::<Vec<_>>(), [(next, Some(all[0].clone()))]);
+}
+
+/// As long as its file is being written it hasn't ended for anybody. So nobody begins its next run: whoever wants that hears so, and a restart waits.
+#[test]
+fn its_next_run_begins_once_the_last_result_is_there() {
+    let (mut hand, mut a) = family();
+    let its = hand.started_by(&mut a.who, reads());
+    let is_told = |hand: &mut Hand, long: &String| {
+        hand.files_are_done();
+        let all = hand.results(a.agent);
+        assert!(matches!(&all[..], [(agent, Some(_), Some(file))] if *agent == its.agent && file == long), "{}", all.len());
+    };
+    let long = "The first. ".repeat(1_000);
+    hand.is_done(its.agent, &long);
+    hand.is_kept(its.agent);
+    assert_eq!(hand.said(&mut a.who, resume(its.agent)), Refused(ErrorCode::StillRunning));
+    is_told(&mut hand, &long);
+    assert_eq!(hand.said(&mut a.who, resume(its.agent)), Pending);
+    hand.looked();
+    hand.runs();
+    // It ends for the restart, or by itself while its program is still looked for.
+    for by_itself in [false, true] {
+        let long = format!("By itself: {by_itself}. ").repeat(1_000);
+        hand.works(its.agent);
+        assert_eq!(hand.asks(AgentRestart { losing_work: Some(true), ..restart(its.agent) }), Done);
+        hand.gives(its.agent, &long);
+        if by_itself {
+            hand.exits(its.agent);
+        }
+        hand.looked();
+        if !by_itself {
+            hand.ends_as_told();
+        }
+        assert!(!hand.is_looking() && hand.desk.there.0.borrow().holder.starting().is_empty(), "{by_itself}");
+        is_told(&mut hand, &long);
+        hand.desk.later(Duration::ZERO);
+        hand.looked();
+        hand.runs();
+    }
+}
+/// Its record goes while it is written, and the folder is removed first. The file doesn't stay for that.
+#[test]
+fn a_file_that_comes_after_its_folder_went_goes_too() {
+    let (mut hand, mut a) = family();
+    let its = hand.started_by(&mut a.who, reads());
+    hand.is_done(its.agent, &"The first. ".repeat(1_000));
+    let asked = hand.asks(TabClose { tab: a.tab, comments: None, unsaved: None });
+    if matches!(asked, Asks(..)) {
+        hand.agrees(asked);
+    }
+    hand.exits(a.agent);
+    hand.desk.later(RESULT_WAIT);
+    hand.desk.works(&format!("Results(Place(…/{}", its.agent));
+    hand.files_are_done();
+    assert!(!hand.desk.there.0.borrow().files.all().iter().any(|(path, ..)| path.to_string_lossy().contains("/results/")));
 }
 
 #[test]
@@ -869,6 +1023,8 @@ enum Goes {
 struct Judge {
     /// The programs that each was started with, in order.
     runs: BTreeMap<AgentId, Vec<ChildKey>>,
+    /// For whom each is, and for which conversation of theirs.
+    starters: BTreeMap<AgentId, (AgentId, Option<ConversationId>)>,
     /// The result of each that gave one. No two are the same.
     gave: BTreeMap<ChildKey, String>,
     gives: u32,
@@ -882,10 +1038,20 @@ struct Judge {
     waits: Vec<(Someone, AgentId, usize)>,
     /// Their holder went before it said which process they are, or that there is none. Nobody can end them.
     unknown: BTreeSet<ChildKey>,
+    /// The holder that they had is gone, so nobody has to know how they ended. (And the next one is told to end them.)
+    unseen: BTreeSet<ChildKey>,
+    /// Those that were to be ended.
+    stopped: BTreeSet<ChildKey>,
+    /// Since when each long result waits for its file, and those that may go without: the disk was full then, or the time over, or the power went.
+    writes: BTreeMap<String, u64>,
+    unfiled: BTreeSet<String>,
     talks: u32,
 }
 fn many(all: &BTreeMap<ChildKey, usize>, run: ChildKey) -> usize {
     all.get(&run).copied().unwrap_or_default()
+}
+fn talk_of(model: &Model, agent: AgentId) -> Option<ConversationId> {
+    harness::started(model, agent)?.conversation.clone()
 }
 impl Judge {
     fn whose(&self, run: ChildKey) -> Option<AgentId> {
@@ -900,6 +1066,7 @@ impl Judge {
                 }
             }
         }
+        self.stopped.extend(store.keys().filter(|(table, _)| table == "to_end").map(|(_, child)| ChildKey::new(child.parse().unwrap()).unwrap()));
         for ((_, agent), text) in store.iter().filter(|((table, _), _)| table == "agent_results") {
             // (it goes with the next start)
             if let Some(run) = self.runs.get(&serde_json::from_str(agent).unwrap()).and_then(|runs| runs.last()) {
@@ -911,6 +1078,7 @@ impl Judge {
     fn dies(&mut self, hand: &Hand) {
         let world = hand.desk.there.0.borrow();
         self.waits.clear();
+        self.starters.clear();
         let kept = if world.loses_power { &self.safe } else { &self.stored };
         for (run, heard) in &self.heard {
             *self.again.entry(*run).or_default() += heard - many(kept, *run);
@@ -920,31 +1088,71 @@ impl Judge {
             self.gave.retain(|run, _| many(&self.safe, *run) > 0);
         }
         self.reads(if world.loses_power { &world.on_drive } else { &world.store });
+        // (the next core writes it anew, if it has to)
+        self.writes = self.gave.values().map(|gave| (gave.clone(), world.now)).collect();
+        if world.loses_power {
+            self.unseen.extend(self.runs.values().flatten());
+        }
+    }
+    /// **One with a result is done.** Only without one it was stopped, or failed, or nobody knows: as the holder saw it.
+    fn is_so(&self, hand: &Hand, run: ChildKey, outcome: &Outcome) -> bool {
+        let code = hand.desk.there.0.borrow().holder.ran.iter().find(|it| it.key == run).map(|it| it.code);
+        let (gave, stopped) = (self.gave.contains_key(&run), self.stopped.contains(&run));
+        match outcome {
+            Outcome::Done(_) => gave,
+            Outcome::Stopped(_) => !gave && stopped,
+            Outcome::Failed(_) => !gave && !stopped && code != Some(None),
+            Outcome::Lost(_) => !gave && (self.unseen.contains(&run) || !stopped && code == Some(None)),
+        }
     }
     /// **This run is over, and its starter hears that:** once, and with what this one gave.
-    fn hears(&mut self, starter: AgentId, news: &AgentNews, file: Option<String>) {
+    fn hears(&mut self, hand: &Hand, starter: AgentId, news: &AgentNews, file: Option<String>) {
+        let ActivityState::Exited(is) = &news.activity else { panic!("{news:?}") };
         let begins = |text: &str| text.split_once(". ").map_or(text.to_string(), |it| it.0.into());
         let runs = self.runs.get(&news.agent).cloned().unwrap_or_default();
         let may_hear = |run: &ChildKey| many(&self.heard, *run) < 1 + many(&self.again, *run);
         let of_it = news.result.as_ref().map(|it| begins(it.as_str()));
         let run = match &of_it {
             Some(text) => self.gave.iter().find(|(_, gave)| begins(gave) == *text).map(|(run, _)| *run).filter(|run| runs.contains(run) && may_hear(run)),
-            None => runs.iter().copied().find(|run| !self.gave.contains_key(run) && may_hear(run)),
+            // (one of which they haven't heard comes before one of which they can hear again)
+            None => {
+                let mut all: Vec<_> = runs.iter().copied().filter(|run| !self.gave.contains_key(run) && may_hear(run)).collect();
+                all.sort_by_key(|run| many(&self.heard, *run) > 0);
+                all.iter().copied().find(|run| many(&self.heard, *run) > 0 && self.is_so(hand, *run, &is.outcome)).filter(|_| !self.is_so(hand, all[0], &is.outcome)).or(all.first().copied())
+            }
         };
         let run = run.unwrap_or_else(|| panic!("{starter} hears of an end of {} that wasn't one, or once more: {news:?}", news.agent));
-        assert!(file.is_none_or(|file| Some(&file) == self.gave.get(&run)), "the file is that of another run");
+        assert!(file.as_ref().is_none_or(|file| Some(file) == self.gave.get(&run)), "the file is that of another run");
+        assert!(file.is_some() || self.gave.get(&run).is_none_or(|gave| gave.len() < 1_000 || self.unfiled.contains(gave)), "{run:?} has a file, and its starter isn't told");
+        assert!(self.is_so(hand, run, &is.outcome), "{run:?} didn't end like this: {:?}", is.outcome);
         *self.heard.entry(run).or_default() += 1;
     }
     fn holder_dies(&mut self, hand: &Hand) {
+        self.unseen.extend(self.runs.values().flatten());
         let world = hand.desk.there.0.borrow();
         let is_known = |table: &str, row: &str| if table == "starts" { !matches!(serde_json::from_str::<launch::Start>(row).unwrap().how, How::Sent | How::Starts) } else { row.contains("\"pid\"") };
         let all = world.store.iter().filter(|((table, _), row)| ["starts", "to_end"].contains(&&**table) && !is_known(table, row));
         self.unknown.extend(all.map(|((_, child), _)| ChildKey::new(child.parse().unwrap()).unwrap()));
     }
+    fn sees_files(&mut self, hand: &Hand) {
+        let world = hand.desk.there.0.borrow();
+        let all = world.files.all();
+        for gave in self.gave.values().filter(|gave| gave.len() > 1_000) {
+            let since = *self.writes.entry(gave.clone()).or_insert(world.now);
+            let is_late = world.trouble.is_some() || u128::from(world.now - since) >= RESULT_WAIT.as_millis();
+            if is_late && !all.iter().any(|(.., text)| text == gave.as_bytes()) {
+                self.unfiled.insert(gave.clone());
+            }
+        }
+    }
     fn looks(&mut self, hand: &mut Hand) {
         self.reads(&hand.desk.there.0.borrow().store);
+        self.sees_files(hand);
         let model = hand.desk.model();
         for (agent, _) in model.sessions.children.iter() {
+            if let Some(starter) = activity::starter(model, *agent) {
+                self.starters.entry(*agent).or_insert_with(|| (starter, talk_of(model, starter)));
+            }
             // It may never do more than its starter may at that moment.
             if let (Some(starter), Some(its)) = (activity::starter(model, *agent), policy::rights_of(model, agent)) {
                 let most = &policy::rights_of(model, &starter).expect("one that may nothing has nobody who may something").bounds;
@@ -962,8 +1170,8 @@ impl Judge {
         self.waits.retain_mut(|(who, agent, before)| {
             let is_over = |it: Heard| if let Heard::Finished(how) = it { Some(*how) } else { None };
             let Some(how) = hand.desk.heard(who).into_iter().find_map(is_over) else { return true };
-            // (that it was cancelled, or that nobody knows, is no end yet: that comes, too)
-            let run = self.runs.get(agent).and_then(|runs| runs.get(*before)).filter(|_| !matches!(how, Done | Refused(ErrorCode::Cancelled | ErrorCode::Interrupted)));
+            // (that it was cancelled, that nobody knows, or that nothing can be stored is no end yet: that comes, too)
+            let run = self.runs.get(agent).and_then(|runs| runs.get(*before)).filter(|_| !matches!(how, Done | Refused(ErrorCode::Cancelled | ErrorCode::Interrupted | ErrorCode::DiskFull)));
             run.into_iter().for_each(|run| *self.heard.entry(*run).or_default() += 1);
             false
         });
@@ -975,7 +1183,7 @@ impl Judge {
         for starter in hand.talkers() {
             for news in hand.ended(starter) {
                 let file = news.result_file.as_ref().map(|at| String::from_utf8(hand.desk.there.0.borrow().files.get(at.as_str()).expect("it is there")).unwrap());
-                self.hears(starter, &news, file);
+                self.hears(hand, starter, &news, file);
             }
         }
         let mut world = hand.desk.there.0.borrow_mut();
@@ -993,7 +1201,10 @@ impl Judge {
             let has_name = its.its.key.is_some() && (harness::started(model, *agent).is_some() || children::runs(model, *agent));
             assert!(!has_name || keys.insert((its.its.whose, its.its.key.clone())), "two are called the same");
             assert!(activity::starter(model, *agent).is_some(), "{agent} is there for nobody");
-            // **Of each run that is over its starter has heard once,** also if nobody can tell whether it is.
+        }
+        // **Of each run that is over its starter has heard once,** also if nobody can tell whether it is, and if there is nothing left of it.
+        let talkers = hand.talkers();
+        for (agent, _) in self.starters.iter().filter(|(_, (starter, talk))| talkers.contains(starter) && talk_of(model, *starter) == *talk) {
             for run in &self.runs[agent] {
                 let (heard, again) = (many(&self.heard, *run), many(&self.again, *run));
                 let is_over = usize::from(!launch::runs_now(model, *run));
@@ -1006,7 +1217,7 @@ impl Judge {
             let owner = self.whose(it.key);
             assert!(owner.is_none_or(|agent| model.sessions.has_child(agent) && whose.insert(agent)), "{owner:?} runs twice, or for nobody");
         }
-        // And no row, start or file is left.
+        // And no row or start is left.
         let is_there = |agent: &AgentId| model.sessions.has_child(*agent) || crate::sessions::agents::tab_of(model, *agent).is_some();
         let sessions = &model.sessions;
         assert!(sessions.first.iter().map(|it| it.0).chain(sessions.tries.iter().map(|it| it.0)).all(is_there), "something is kept for nobody");
@@ -1020,9 +1231,14 @@ impl Judge {
                 };
             assert!(is_its || self.unknown.contains(&child), "{child:?} is over, and there is a row of it in {table}: {row}");
         }
-        let whose = |path: &std::path::Path| path.parent()?.ends_with("results").then(|| path.file_stem()?.to_str()?.parse().ok())?;
-        for (path, ..) in &world.files.all() {
-            assert!(whose(path).is_none_or(|agent| is_there(&agent)), "{path:?} is nobody's");
+    }
+    /// Nor a file, at the latest once there is another core: what can't be removed that one tries once more.
+    fn leaves_no_file(hand: &mut Hand) {
+        hand.again(Ends::Killed);
+        hand.files_are_done();
+        let whose = |path: &std::path::Path| path.parent()?.ends_with("results").then(|| path.file_stem()?.to_str()?.parse::<AgentId>().ok())?;
+        for (path, ..) in &hand.desk.there.0.borrow().files.all() {
+            assert!(whose(path).is_none_or(|agent| hand.desk.model().sessions.has_child(agent)), "{path:?} is nobody's");
         }
     }
 }
@@ -1063,6 +1279,7 @@ fn any_order(steps: &[(Goes, u8)]) {
         judge.looks(&mut hand);
     }
     judge.at_rest(&hand);
+    Judge::leaves_no_file(&mut hand);
 }
 impl Hand {
     /// Whoever has a tab.

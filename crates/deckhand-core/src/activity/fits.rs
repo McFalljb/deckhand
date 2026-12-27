@@ -115,7 +115,7 @@ fn cut(line: &mut Line, chars: usize) {
     }
 }
 fn long_texts(what: &mut NewsItem) -> Vec<Long<'_>> {
-    const THERE: &str = "agent.status has all of it, as long as that agent is there";
+    const THERE: &str = "agent.status has more of it, as long as that agent is there";
     const YOURS: &str = "agent.status of yourself has all that Deckhand keeps";
     const INBOX: &str = "agent.inbox has all of it";
     const ITEMS: &str = "action_item.list has all of it";

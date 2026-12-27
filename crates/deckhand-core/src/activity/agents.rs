@@ -496,9 +496,14 @@ pub fn does_behind(model: &Model, agent: AgentId, now: Wall) -> Option<ActivityS
     Some(its.doing.get(&agent)?.activity.state_behind(now, &its.held(agent)))
 }
 
-/// Whether the end of this run is still to be told: it runs, or what it gave is still being read or written.
+/// Whether the end of this run is still to be told: it runs, or what it gave is still being read or written. Of one that this core can't read
+/// nobody knows, so it is.
 pub fn is_at(model: &Model, agent: AgentId, child: ChildKey) -> bool {
-    model.activity.agents.get(&agent).and_then(Agent::child) == Some(child)
+    model.activity.agents.find(&agent).is_some_and(|row| row.map_or(true, |row| row.child() == Some(child)))
+}
+/// Its program is over, and that isn't told yet: what it gave is still being read or written. Whoever has it go on now would lose that.
+pub fn is_ending(model: &Model, agent: AgentId) -> bool {
+    matches!(model.activity.program(agent), Some(Program::Over(..)))
 }
 /// Whether there is a record of it, also one that this core can't read.
 pub fn is_there(model: &Model, agent: AgentId) -> bool {

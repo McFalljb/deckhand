@@ -111,7 +111,7 @@ pub(super) fn still_runs(model: &Model, agent: AgentId) -> bool {
 fn is_ready(model: &Model, agent: AgentId, now: Wall) -> bool {
     let (sessions, row) = (&model.sessions, model.sessions.later.get(&agent));
     let is_free = match row {
-        Some(row) if row.begun => row.restarts && !still_runs(model, agent),
+        Some(row) if row.begun => row.restarts && !still_runs(model, agent) && !activity::is_ending(model, agent),
         Some(row) if row.loses => true,
         _ => is_idle(model, agent, now),
     };

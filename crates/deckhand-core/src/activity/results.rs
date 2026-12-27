@@ -50,7 +50,8 @@ pub(super) fn comes(cx: &mut Cx<'_>, agent: AgentId) {
     let child = its.agents.get(&agent).filter(|row| row.known.tab.is_none() && row.known.result_file.is_none()).and_then(agents::Agent::child);
     let text = its.results.get(&agent).map(Said::as_str).filter(|text| text.len() > PIECE_BYTES_MAX).map(|text| Arc::from(text.as_bytes()));
     let Some((child, text)) = child.zip(text) else { return };
-    let to = folder_of(cx.model, agent).inside(&format!("{}-{}.txt", child.get(), cx.now().mono.0)).expect("a short name");
+    // (the core before can have written it already, and ended before anybody knew: so not by a clock, which can say the same again)
+    let to = folder_of(cx.model, agent).inside(&format!("{}-{}.txt", child.get(), cx.nonce())).expect("a short name");
     let is_begun = cx.begin(on::work(Results::Writes(to.clone(), text)), Then::Names(agent, to.clone())).is_ok();
     let its = &mut cx.model.activity;
     its.files.insert(agent, ());
@@ -117,7 +118,8 @@ impl Step for Then {
             Self::Names(agent, _) if !agents::is_there(cx.model, agent) => goes(cx, agent),
             // (if it can't be written, `agent.status` still has it, and names no file)
             Self::Names(agent, to) => agents::is_written(cx, agent, to, came.is_ok()),
-            Self::Forgets(agent) => _ = came.is_ok().then(|| cx.model.activity.files.remove(&agent)),
+            // (one that is still being written comes after this, and then goes, too)
+            Self::Forgets(agent) => _ = (came.is_ok() && !cx.waiting::<Self>().any(|it| matches!(it, Self::Names(of, _) if *of == agent))).then(|| cx.model.activity.files.remove(&agent)),
         }
         Ok(Done {}.into())
     }

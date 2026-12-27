@@ -111,6 +111,9 @@ impl Start {
     /// What it comes to now, with what its profile says by now. Flags that weaken it only the user has it given again.
     pub fn wish(&self, cx: &Cx<'_>) -> Result<Wish, Refusal> {
         let (sessions, row) = (&cx.model.sessions, self.row(cx.model));
+        if sessions.has_child(self.agent) && sessions.children.get(&self.agent).is_none() {
+            return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what this agent is for, and this one can't read it."));
+        }
         let session = if let Some(tab) = self.tab { Some(sessions.tab(tab)?.session) } else { children::session_of(cx.model, self.agent) };
         let mut wish = if let Some(new) = &self.new {
             (**new).clone()
@@ -245,6 +248,8 @@ pub(super) fn is_wanted(model: &Model, agent: AgentId) -> bool {
 pub(super) fn is_at_it(model: &Model, agent: AgentId) -> Result<(), Refusal> {
     if is_starting(model, agent) {
         Err(Refusal::new(ErrorCode::Busy, "It is starting already."))
+    } else if activity::is_ending(model, agent) {
+        Err(Refusal::new(ErrorCode::StillRunning, "It is still ending: its last result is being written down. Try again in a moment."))
     } else if again::still_runs(model, agent) {
         Err(Refusal::new(ErrorCode::StillRunning, "It still runs. Send it a message with `agent.send`."))
     } else {
@@ -313,7 +318,8 @@ impl Step for ByItself {
         start.is_on(cx.model)?;
         let row = start.row(cx.model).cloned();
         if let Some(row) = &row {
-            if !row.begun && !row.loses && !again::is_idle(cx.model, start.agent, cx.now().wall) {
+            // (its last program can have ended by itself meanwhile, and what that gave is still being written: `again::due` goes on then)
+            if activity::is_ending(cx.model, start.agent) || !row.begun && !row.loses && !again::is_idle(cx.model, start.agent, cx.now().wall) {
                 cx.model.sessions.going.remove(&start.agent);
                 return Ok(Done {}.into());
             }
@@ -381,6 +387,8 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
         }
         // (it may have run, or run still. Whoever started it hears that as an end: `children`)
         model::News::Launches(launch::News::Over { child, owner: Owner::Agent(_), .. }) => cx.end(&Ok(()), |step: &Began| step.child == *child),
+        // (in this very unit: nobody else says it, so a core that ends now has to have said it)
+        model::News::Launches(launch::News::Failed { child, owner: Owner::Agent(_), why }) => cx.answers(&Err(why.clone()), |step: &Began| step.child == *child),
         model::News::Launches(launch::News::Failed { child, owner: Owner::Tab(tab), why }) => never_ran(cx, *tab, *child, why),
         model::News::Launches(launch::News::Over { child, owner: Owner::Tab(tab), exit }) => {
             if its(cx.model, *tab).is_some_and(|its| !harness::has_run(cx.model, its.agent, *child)) {

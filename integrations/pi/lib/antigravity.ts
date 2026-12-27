@@ -675,9 +675,11 @@ export interface AntigravityOptions {
 	onOpened?: () => void;
 	/** Told agy's reported version (`initialize`'s `agentInfo.version`) whenever a session opens. */
 	onVersion?: (version: string) => void;
-	/** Optional deferred (`exposure: "deferred"`) pi tools from `pi.getAllTools()` when the hidden proxy tool is active. */
+	/** Optional deferred (`exposure: "deferred"`) pi tools from `pi.getAllTools()`. */
 	getExtraPiTools?: () => { deferred: PiToolDef[] };
-	/** Hidden pi proxy tool name (`antigravity_deferred_tool`) used to execute deferred tools via `ctx.executeTool()`. */
+	/** Direct executor for `exposure: "deferred"` pi tools (invokes `ctx.executeTool()` without registering any extra Pi tool). */
+	executeDeferredTool?: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<McpCallResult>;
+	/** Optional fallback proxy tool name for tests that simulate deferred calls via a parked pi `toolUse` leg. */
 	deferredProxyTool?: string;
 	/** Max ms to wait at a turn boundary for `agy` to re-fetch `tools/list` after `notifications/tools/list_changed` (default 1500). */
 	listChangedWaitMs?: number;
@@ -708,6 +710,8 @@ interface ActiveTurn {
 	legAbortListener?: () => void;
 	/** Parked MCP tools/call promises awaiting pi toolResult delivery, keyed by toolCallId. */
 	parked: Map<string, ParkedCall>;
+	/** In-flight direct deferred tool executions (aborted on turn abort; blocks mid-turn compaction). */
+	deferredInFlight: Set<AbortController>;
 	/** MCP calls waiting to be flushed into a pi `toolUse` turn. */
 	queued: ParkedCall[];
 	flushTimer?: NodeJS.Timeout;
@@ -952,7 +956,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		const extra = o.getExtraPiTools?.();
 		const deferredList: PiToolDef[] = [];
 		const seenDeferred = new Set<string>();
-		if (o.deferredProxyTool) {
+		if (o.executeDeferredTool || o.deferredProxyTool) {
 			for (const t of extra?.deferred ?? []) {
 				if (typeof t?.name === "string" && t.name && !EXCLUDED_TOOLS.has(t.name) && !activeMap.has(t.name) && !seenDeferred.has(t.name)) {
 					seenDeferred.add(t.name);
@@ -1608,13 +1612,13 @@ export function createAntigravity(o: AntigravityOptions) {
 		const allowedToolNames = new Set(bridgedTools.map((t) => t.name));
 		const activeNames = new Set([...collected.activeNames].filter((n) => allowedToolNames.has(n)));
 		const deferredNames = new Set([...collected.deferredNames].filter((n) => allowedToolNames.has(n)));
-		const hasGateway = bridgedTools.length > 0 && planBridgeTools(bridgedTools, { deferredTools: deferredNames }).gateway !== undefined;
+		const omittedTools = bridgedTools.length > 0 ? planBridgeTools(bridgedTools, { deferredTools: deferredNames }).omitted.map((t) => t.name) : undefined;
 		const buildSystemPrompt = (deckhandFirstHook: boolean) =>
 			extractPiSystemPrompt(
 				context,
 				bridgedTools,
 				nativePluginSkills,
-				hasGateway,
+				omittedTools,
 				deckhandFirstHook,
 				noDelegation,
 				isChild,
@@ -1714,6 +1718,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		const activeTurn: ActiveTurn = {
 			answer,
 			parked: new Map(),
+			deferredInFlight: new Set(),
 			queued: [],
 			aborted: false,
 			midTurnCancelling: false,
@@ -1736,6 +1741,8 @@ export function createAntigravity(o: AntigravityOptions) {
 				}
 				detachLegSignal();
 				turnAc.abort();
+				for (const ac of activeTurn.deferredInFlight) ac.abort();
+				activeTurn.deferredInFlight.clear();
 				for (const c of activeTurn.parked.values()) c.resolve({ content: [{ type: "text", text: reason }], isError: true });
 				activeTurn.parked.clear();
 				activeTurn.queued.length = 0;
@@ -1845,10 +1852,29 @@ export function createAntigravity(o: AntigravityOptions) {
 								if (st!.activeTools?.has(name)) {
 									return new Promise<McpCallResult>((resolve) => turn.enqueue({ id, name, args, resolve }));
 								}
-								if (st!.deferredTools?.has(name) && o.deferredProxyTool) {
-									return new Promise<McpCallResult>((resolve) =>
-										turn.enqueue({ id, name: o.deferredProxyTool!, args: { name, arguments: args }, resolve }),
-									);
+								if (st!.deferredTools?.has(name)) {
+									if (o.executeDeferredTool) {
+										const ac = new AbortController();
+										const onTurnAbort = () => ac.abort();
+										turnSignal.addEventListener("abort", onTurnAbort, { once: true });
+										turn.deferredInFlight.add(ac);
+										clearMidTurnSettle();
+										return Promise.resolve()
+											.then(() => o.executeDeferredTool!(name, args, ac.signal))
+											.catch((e) => ({
+												content: [{ type: "text" as const, text: `Error running ${name}: ${(e as Error)?.message ?? e}` }],
+												isError: true,
+											}))
+											.finally(() => {
+												turnSignal.removeEventListener("abort", onTurnAbort);
+												turn.deferredInFlight.delete(ac);
+											});
+									}
+									if (o.deferredProxyTool) {
+										return new Promise<McpCallResult>((resolve) =>
+											turn.enqueue({ id, name: o.deferredProxyTool!, args: { name, arguments: args }, resolve }),
+										);
+									}
 								}
 								return Promise.resolve({ content: [{ type: "text", text: `Pi tool "${name}" is not currently callable` }], isError: true });
 							},
@@ -2034,7 +2060,7 @@ export function createAntigravity(o: AntigravityOptions) {
 				if (!legActive || midTurnCompactRequested || !toolFinishedSinceStep) return false;
 				if (midTurnCompacts >= MID_TURN_COMPACTS_MAX) return false;
 				if (titles.size > 0 || pendingApprovals > 0) return false;
-				if (activeTurn.parked.size > 0 || activeTurn.queued.length > 0 || !activeTurn.answer) return false;
+				if (activeTurn.parked.size > 0 || activeTurn.queued.length > 0 || activeTurn.deferredInFlight.size > 0 || !activeTurn.answer) return false;
 				if (refused || question) return false;
 				if (activeTurn.aborted || activeTurn.legSignal?.aborted || st!.closed || activeTurn.compacting) return false;
 				if (!sawTurnUsage) return false;
@@ -2309,7 +2335,7 @@ export function createAntigravity(o: AntigravityOptions) {
 				// Mid-turn auto-compaction: we cancelled cleanly at a post-tool boundary because context
 				// crossed the configured threshold; run /compact and continue the task on the next leg.
 				if (midTurnCompactRequested && response?.stopReason === "cancelled" && !refused && !activeTurn.aborted && !activeTurn.legSignal?.aborted && !st.closed) {
-					if (activeTurn.parked.size > 0 || activeTurn.queued.length > 0 || !activeTurn.answer) {
+					if (activeTurn.parked.size > 0 || activeTurn.queued.length > 0 || activeTurn.deferredInFlight.size > 0 || !activeTurn.answer) {
 						// A bridged MCP call raced and parked/detached pi's Answer leg before cancel settled:
 						// never run /compact or send a continuation on a detached answer.
 						return finishCurrent("error", "Antigravity cancelled the turn", false, turnUsage());

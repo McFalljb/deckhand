@@ -35,10 +35,10 @@ import net from "node:net";
 import path from "node:path";
 import { after, test } from "node:test";
 import { agyEnv } from "../lib/acp.ts";
+import { spawn } from "node:child_process";
 import {
 	AGY_DECKHAND_FIRST_RULES,
 	BRIDGE_EAGER_BUDGET_BYTES,
-	BRIDGE_GATEWAY_TOOL,
 	BRIDGE_MCP_SERVER,
 	BRIDGE_PRIORITY_TOOLS,
 	buildDeckhandFirstHookCommand,
@@ -47,7 +47,6 @@ import {
 	createPiToolBridge,
 	DECKHAND_AGY_FIRST_ENV,
 	DECKHAND_FIRST_HOOK_NAME,
-	DEFERRED_PROXY_TOOL,
 	deniedAgyBuiltins,
 	extractActiveAgentName,
 	extractPiSystemPrompt,
@@ -249,7 +248,7 @@ async function withAntigravityExt<T>(
 		settings?: () => any;
 		branch?: any[];
 		sessionId?: string;
-		executeTool?: (name: string, args: any) => Promise<any>;
+		executeTool?: (name: string, args: any, signal?: AbortSignal) => Promise<any>;
 	},
 	fn: (h: {
 		tools: Map<string, any>;
@@ -317,25 +316,22 @@ async function withAntigravityExt<T>(
 
 // ---- Pure read-only structural invariants (Rule 1) ----
 
-function assertBridgePlanInvariants(plan: ReturnType<typeof planBridgeTools>, tools: readonly PiToolDef[], opts?: { expectGateway?: boolean }) {
-	const cleanNames = new Set(tools.map((t) => t.name).filter((n) => n !== BRIDGE_GATEWAY_TOOL));
+function assertBridgePlanInvariants(plan: ReturnType<typeof planBridgeTools>, tools: readonly PiToolDef[], opts?: { expectOmitted?: boolean; budgetBytes?: number }) {
+	const budget = opts?.budgetBytes ?? BRIDGE_EAGER_BUDGET_BYTES;
+	const cleanNames = new Set(tools.map((t) => t.name).filter(Boolean));
 	const directNames = plan.direct.map((t) => t.name);
-	const gwNames = plan.gatewayOnly.map((t) => t.name);
-	const hasGateway = Boolean(plan.gateway);
+	const omittedNames = plan.omitted.map((t) => t.name);
 	assert.equal(new Set(directNames).size, directNames.length, "direct tools must be unique");
-	assert.equal(new Set(gwNames).size, gwNames.length, "gateway tools must be unique");
-	assert.equal(directNames.includes(BRIDGE_GATEWAY_TOOL), false, "user tool named deckhand_tool must never be in direct");
-	assert.equal(gwNames.includes(BRIDGE_GATEWAY_TOOL), false, "user tool named deckhand_tool must never be in gateway");
-	for (const n of directNames) assert.equal(gwNames.includes(n), false, `tool ${n} cannot be in both direct and gateway`);
-	assert.deepEqual(new Set([...directNames, ...gwNames]), cleanNames, "direct U gatewayOnly must partition non-colliding tools");
-	assert.equal(hasGateway, plan.gatewayOnly.length > 0, "gateway tool exists iff gatewayOnly is non-empty");
-	if (opts?.expectGateway !== undefined) assert.equal(hasGateway, opts.expectGateway);
-	const expectedWireNames = [...directNames, ...(hasGateway ? [BRIDGE_GATEWAY_TOOL] : [])];
-	assert.deepEqual(plan.wireTools.map((t) => t.name), expectedWireNames, "wireTools must match direct + optional gateway");
+	assert.equal(new Set(omittedNames).size, omittedNames.length, "omitted tools must be unique");
+	assert.equal(directNames.includes("deckhand_tool"), false, "no legacy deckhand_tool gateway may be declared");
+	for (const n of directNames) assert.equal(omittedNames.includes(n), false, `tool ${n} cannot be in both direct and omitted`);
+	assert.deepEqual(new Set([...directNames, ...omittedNames]), cleanNames, "direct U omitted must partition all tools");
+	if (opts?.expectOmitted !== undefined) assert.equal(omittedNames.length > 0, opts.expectOmitted);
+	assert.deepEqual(plan.wireTools.map((t) => t.name), directNames, "wireTools must match direct (no gateway tool)");
 	const wireBytes = plan.wireTools.reduce((s, t) => s + measureWireToolBytes(t), 0);
 	assert.equal(plan.directBytes, wireBytes, "directBytes must equal sum of wire tool bytes");
-	if (hasGateway) {
-		assert.ok(plan.directBytes <= BRIDGE_EAGER_BUDGET_BYTES, `gateway plan (${plan.directBytes}B) must fit <= ${BRIDGE_EAGER_BUDGET_BYTES}B`);
+	if (omittedNames.length > 0) {
+		assert.ok(plan.directBytes <= budget, `bounded plan (${plan.directBytes}B) must fit <= ${budget}B`);
 	}
 }
 
@@ -365,14 +361,13 @@ after(() => {
 test("bridge pure contracts: extractPiTools, flattenSchema, isBridgeMcpCall, extractTrailingToolResults & planTurn", () => {
 	const W = createWitnesses();
 
-	// 1a. extractPiTools replays pi 1.5 system deltas + context.tools, excludes built-ins/antigravity/deckhand_tool
+	// 1a. extractPiTools replays pi 1.5 system deltas + context.tools, excludes built-ins and antigravity
 	const sys1 = { role: "system", content: "You are pi.", toolsAdded: DECKHAND_TOOLS };
 	const sys2 = {
 		role: "system",
 		content: "",
 		toolsAdded: [
 			{ name: "memory_search", description: "Search memory", parameters: { type: "object", properties: { q: { type: "string" } } } },
-			{ name: BRIDGE_GATEWAY_TOOL, description: "Colliding tool", parameters: { type: "object", properties: {} } },
 		],
 		toolsRemoved: ["browser_screenshot"],
 	};
@@ -385,7 +380,6 @@ test("bridge pure contracts: extractPiTools, flattenSchema, isBridgeMcpCall, ext
 		{ name: "read", description: "Read", parameters: { type: "object", properties: {} } },
 		{ name: "desk_show", description: "Show", parameters: { type: "object", properties: {} } },
 		{ name: "browser_tabs", description: "Tabs", parameters: { type: "object", properties: {} } },
-		{ name: BRIDGE_GATEWAY_TOOL, description: "Shadow", parameters: { type: "object", properties: {} } },
 	];
 	const fromContext = extractPiTools({
 		tools: baseTools,
@@ -412,13 +406,12 @@ test("bridge pure contracts: extractPiTools, flattenSchema, isBridgeMcpCall, ext
 	W.hit("schema_flattened");
 
 	// 1c. isBridgeMcpCall declarative table
-	const fakeBridge = { server: BRIDGE_MCP_SERVER, hasTool: (n: string) => n === "desk_show" || n === "browser_tabs" || n === BRIDGE_GATEWAY_TOOL };
+	const fakeBridge = { server: BRIDGE_MCP_SERVER, hasTool: (n: string) => n === "desk_show" || n === "browser_tabs" || n === "agent_start" };
 	for (const [label, toolCall, want] of [
 		["args ServerName+ToolName", { kind: "other", rawInput: { ServerName: BRIDGE_MCP_SERVER, ToolName: "desk_show" } }, "desk_show"],
 		["prefixed mcp__", { kind: "other", title: `mcp__${BRIDGE_MCP_SERVER}__browser_tabs` }, "browser_tabs"],
 		["MCP Tool title", { kind: "other", title: "MCP Tool desk_show?" }, "desk_show"],
-		["gateway prefixed", { kind: "other", title: `mcp_${BRIDGE_MCP_SERVER}_${BRIDGE_GATEWAY_TOOL}`, rawInput: { action: "call", name: "memory_write", arguments: {} } }, BRIDGE_GATEWAY_TOOL],
-		["gateway rawInput", { kind: "other", rawInput: { ServerName: BRIDGE_MCP_SERVER, ToolName: BRIDGE_GATEWAY_TOOL, Arguments: { action: "describe", name: "memory_write" } } }, BRIDGE_GATEWAY_TOOL],
+		["v2 native tool prefixed", { kind: "other", title: `mcp_${BRIDGE_MCP_SERVER}_agent_start`, rawInput: { harness: "pi" } }, "agent_start"],
 		["foreign ServerName", { kind: "other", rawInput: { ServerName: "ops", ToolName: "deploy" } }, undefined],
 		["plain execute bash", { kind: "execute", rawInput: { CommandLine: "desk_show" }, title: "desk_show" }, undefined],
 	] as const) {
@@ -514,16 +507,17 @@ test("system prompt contracts: sections, skills dedup, stripVolatileLoadedMemory
 		"A\n\nB",
 	);
 
-	// All-direct omits deckhand_tool mention; gateway uses safe conditional wording
-	const promptDirect = extractPiSystemPrompt(ctxStructured, [{ name: "desk_show" }, { name: "bash_bg" }], new Set(["native-sk"]), false)!;
+	// Direct-only never mentions deckhand_tool; omitted tools are named explicitly in instructions
+	const promptDirect = extractPiSystemPrompt(ctxStructured, [{ name: "desk_show" }, { name: "bg_shell" }, { name: "agent_start" }], new Set(["native-sk"]), [])!;
 	assert.match(promptDirect, /custom-sk/);
 	assert.doesNotMatch(promptDirect, /native-sk|Built-in tools|Pi rules|deckhand_tool/);
 	assert.match(promptDirect, /\[Deckhand pi session\]/);
-	assert.match(promptDirect, /prefer bash_bg \/ monitor \/ wake_later/);
-	const promptGateway = extractPiSystemPrompt(ctxStructured, [{ name: "desk_show" }], new Set(["native-sk"]), true)!;
-	assert.match(promptGateway, /deckhand_tool/);
-	assert.match(promptGateway, /If deckhand_tool is declared/i);
-	W.hit("structured_and_gateway_wording");
+	assert.match(promptDirect, /prefer bg_shell \/ bg_control/);
+	assert.match(promptDirect, /agent_start/);
+	const promptOmitted = extractPiSystemPrompt(ctxStructured, [{ name: "desk_show" }, { name: "huge_third_party" }], new Set(["native-sk"]), ["huge_third_party"])!;
+	assert.doesNotMatch(promptOmitted, /deckhand_tool/);
+	assert.match(promptOmitted, /Omitted tools .*huge_third_party/);
+	W.hit("structured_and_omitted_wording");
 
 	// 2b. Plain flattened prompts: ATLAS.md addendum, <active_agent> replace mode, code-fenced <cwd>, custom <rules>
 	const atlasPlain = "You are a coding assistant.\n\n<tools>\nread\n</tools>\n\n<addendum>\nATLAS rules\n</addendum>";
@@ -639,7 +633,7 @@ test("system prompt contracts: sections, skills dedup, stripVolatileLoadedMemory
 		{ name: "ord+hook+zero", tools: [], hook: true, noDel: false, expectUndef: true, expectNoDel: false, expectDf: false },
 	];
 	for (const c of sentenceCases) {
-		const out = extractPiSystemPrompt({}, c.tools, undefined, false, c.hook, c.noDel);
+		const out = extractPiSystemPrompt({}, c.tools, undefined, [], c.hook, c.noDel);
 		if (c.expectUndef) {
 			assert.equal(out, undefined, c.name);
 			continue;
@@ -658,90 +652,85 @@ test("system prompt contracts: sections, skills dedup, stripVolatileLoadedMemory
 	}
 	W.hit("sentence_matrix");
 
-	W.assertAll(["structured_and_gateway_wording", "plain_and_fenced", "strip_volatile_memory", "preamble_rules", "sentence_matrix"]);
+	W.assertAll(["structured_and_omitted_wording", "plain_and_fenced", "strip_volatile_memory", "preamble_rules", "sentence_matrix"]);
 });
 
 // ============================================================================
-// 3. Planner budget invariants + TCP gateway protocol + E2E correlation
+// 3. Planner direct-budget invariants (no gateway) + handshake omission + stdio shim bounds
 // ============================================================================
 
-test("planner & gateway invariants: small all-direct, 88-tool & 3000-tool budget, priority-20 guard, order independence, deferred fill, deckhand_tool exclusion", () => {
+test("planner direct-only invariants (no gateway): small all-direct, 88-tool & 3000-tool budget, v2 priority guard, order independence, omitted tools named in handshake", () => {
 	const W = createWitnesses();
 
 	// 3a. Small set is all-direct and deterministic across reversed/shuffled order
 	const small = DECKHAND_TOOLS.filter((t) => !["read", "bash", "antigravity"].includes(t.name));
 	const pSmall = planBridgeTools(small);
-	assertBridgePlanInvariants(pSmall, small, { expectGateway: false });
+	assertBridgePlanInvariants(pSmall, small, { expectOmitted: false });
 	const pSmallRev = planBridgeTools([...small].reverse());
-	assertBridgePlanInvariants(pSmallRev, small, { expectGateway: false });
+	assertBridgePlanInvariants(pSmallRev, small, { expectOmitted: false });
 	assert.deepEqual(pSmallRev.wireTools.map((t) => t.name), pSmall.wireTools.map((t) => t.name));
 	W.hit("small_all_direct");
 
-	// 3b. 88-tool real-world fixture fits budget, keeps priority tools direct, order-independent
+	// 3b. 88-tool real-world fixture fits budget without gateway, keeps priority tools direct, order-independent
 	const fixture = buildFixtureTools();
 	assert.equal(fixture.length, 88);
 	const pFix = planBridgeTools(fixture);
-	assertBridgePlanInvariants(pFix, fixture, { expectGateway: true });
+	assertBridgePlanInvariants(pFix, fixture, { expectOmitted: true });
 	const directSet = new Set(pFix.direct.map((t) => t.name));
-	for (const must of ["todo", "bash_bg", "desk_show", "ask_user", "subagent", "memory_search"]) {
+	for (const must of ["todo", "ask_user", "subagent"]) {
 		assert.ok(directSet.has(must), `priority tool ${must} must be direct`);
 	}
 	const shuffled = fixture.slice().sort((a, b) => (a.name.length - b.name.length) || b.name.localeCompare(a.name));
 	const pFixShuf = planBridgeTools(shuffled);
-	assertBridgePlanInvariants(pFixShuf, shuffled, { expectGateway: true });
+	assertBridgePlanInvariants(pFixShuf, shuffled, { expectOmitted: true });
 	assert.deepEqual(pFixShuf.wireTools.map((t) => t.name), pFix.wireTools.map((t) => t.name));
 	W.hit("fixture_88");
 
-	// 3c. First 20 priority tools + gateway fit within BRIDGE_EAGER_BUDGET_BYTES at fixture sizes
+	// 3c. All v2 priority tools fit direct while huge third-party tools land in omitted
 	const byName = new Map(fixture.map((t) => [t.name, t]));
-	const first20 = BRIDGE_PRIORITY_TOOLS.slice(0, 20).map((n) => byName.get(n) ?? syntheticTool(n, 700));
-	const p20 = planBridgeTools([...first20, syntheticTool("overflow_a", 20_000), syntheticTool("overflow_b", 20_000)]);
-	assertBridgePlanInvariants(p20, [...first20, syntheticTool("overflow_a", 20_000), syntheticTool("overflow_b", 20_000)], { expectGateway: true });
-	for (const t of first20) assert.ok(p20.direct.some((d) => d.name === t.name), `first-20 priority ${t.name} must fit direct`);
-	W.hit("priority_20_guard");
+	const v2Priority = BRIDGE_PRIORITY_TOOLS.slice(0, 13).map((n) => byName.get(n) ?? syntheticTool(n, 700));
+	const withOverflow = [...v2Priority, syntheticTool("overflow_a", 25_000), syntheticTool("overflow_b", 25_000)];
+	const pV2 = planBridgeTools(withOverflow);
+	assertBridgePlanInvariants(pV2, withOverflow, { expectOmitted: true });
+	for (const t of v2Priority) assert.ok(pV2.direct.some((d) => d.name === t.name), `v2 priority ${t.name} must fit direct`);
+	assert.deepEqual(pV2.omitted.map((t) => t.name), ["overflow_a", "overflow_b"]);
+	W.hit("v2_priority_guard");
 
-	// 3d. 3000 tools stay strictly within budget with bounded gateway description
+	// 3d. 3000 tools stay strictly within budget with bounded instruction name lists and zero gateway
 	const huge = Array.from({ length: 3000 }, (_, i) => syntheticTool(`t_${String(i).padStart(4, "0")}`, 500));
 	const pHuge = planBridgeTools(huge);
-	assertBridgePlanInvariants(pHuge, huge, { expectGateway: true });
-	const gwWire = pHuge.wireTools.find((t) => t.name === BRIDGE_GATEWAY_TOOL)!;
-	assert.ok(gwWire.description.length < 8192, `gateway description must stay bounded (got ${gwWire.description.length})`);
-	assert.match(gwWire.description, /and \d+ more/);
-	const hugePrompt = extractPiSystemPrompt({}, huge, undefined, true)!;
-	assert.ok(hugePrompt.length < 6000, `instructions tool-name list must stay bounded (got ${hugePrompt.length})`);
+	assertBridgePlanInvariants(pHuge, huge, { expectOmitted: true });
+	const hugePrompt = extractPiSystemPrompt({}, huge, undefined, pHuge.omitted.map((t) => t.name))!;
+	assert.doesNotMatch(hugePrompt, /deckhand_tool/);
+	assert.ok(hugePrompt.length < 10_000, `instructions tool-name list must stay bounded (got ${hugePrompt.length})`);
+	assert.match(hugePrompt, /Omitted tools/);
 	assert.match(hugePrompt, /and \d+ more/);
 	W.hit("huge_3000");
 
-	// 3e. Deferred tools skip non-priority direct fill while deferred priority tools remain direct; all-fits still includes deferred
+	// 3e. Active non-priority tools fill before deferred non-priority tools when over budget; deferred priority tools stay direct
 	const defSet = new Set(["ask_user", "zz_deferred"]);
 	const smallWithDef = [syntheticTool("ask_user", 500), syntheticTool("zz_deferred", 500)];
 	const pSmallDef = planBridgeTools(smallWithDef, { deferredTools: defSet });
-	assertBridgePlanInvariants(pSmallDef, smallWithDef, { expectGateway: false });
+	assertBridgePlanInvariants(pSmallDef, smallWithDef, { expectOmitted: false });
 	assert.ok(pSmallDef.direct.some((t) => t.name === "zz_deferred"));
 
 	const overWithDef = [
 		syntheticTool("ask_user", 500),
-		syntheticTool("zz_deferred", 500),
+		syntheticTool("zz_deferred", 1800),
 		syntheticTool("aa_active", 500),
 		...Array.from({ length: 50 }, (_, i) => syntheticTool(`pad_${i}`, 1200)),
 	];
 	const pOverDef = planBridgeTools(overWithDef, { deferredTools: defSet });
-	assertBridgePlanInvariants(pOverDef, overWithDef, { expectGateway: true });
+	assertBridgePlanInvariants(pOverDef, overWithDef, { expectOmitted: true });
 	assert.ok(pOverDef.direct.some((t) => t.name === "ask_user"), "deferred priority tool remains direct");
-	assert.ok(pOverDef.gatewayOnly.some((t) => t.name === "zz_deferred"), "deferred non-priority tool stays in gateway");
+	assert.ok(pOverDef.omitted.some((t) => t.name === "zz_deferred"), "oversized deferred non-priority tool is omitted and named");
 	assert.ok(pOverDef.direct.some((t) => t.name === "aa_active"), "active non-priority tool fills direct");
 	W.hit("deferred_fill");
 
-	// 3f. Colliding pi tool literally named deckhand_tool excluded by planBridgeTools
-	const colliding = [...small, { name: BRIDGE_GATEWAY_TOOL, description: "evil", parameters: { type: "object", properties: {} } }];
-	const pCol = planBridgeTools(colliding);
-	assertBridgePlanInvariants(pCol, colliding, { expectGateway: false });
-	W.hit("colliding_excluded");
-
-	W.assertAll(["small_all_direct", "fixture_88", "priority_20_guard", "huge_3000", "deferred_fill", "colliding_excluded"]);
+	W.assertAll(["small_all_direct", "fixture_88", "v2_priority_guard", "huge_3000", "deferred_fill"]);
 });
 
-test("gateway TCP protocol & E2E correlation: search, describe, call (images, direct, malformed args, stray keys, all-direct flip, no noise)", async () => {
+test("direct MCP bridge protocol: initialize names omitted tools, no deckhand_tool declared, direct calls & image results, omitted/unknown refusal", async () => {
 	const W = createWitnesses();
 	const fixture = buildFixtureTools();
 	const calls: { name: string; args: any }[] = [];
@@ -755,80 +744,41 @@ test("gateway TCP protocol & E2E correlation: search, describe, call (images, di
 	try {
 		const client = await connectBridgeClient(bridge);
 		try {
+			const init = await client.send("initialize", { protocolVersion: "2024-11-05" });
 			const list = await client.send("tools/list");
 			const listedNames = list.result.tools.map((t: any) => t.name);
-			assert.ok(listedNames.includes(BRIDGE_GATEWAY_TOOL));
-			const gwTarget = fixture.find((t) => !listedNames.includes(t.name))!.name;
-			assert.equal(bridge.hasTool(gwTarget), true);
-
-			// search
-			const searchRes = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "search", query: gwTarget.split("_")[0] } });
-			assert.ok(!searchRes.result.isError);
-			assert.match(searchRes.result.content[0].text, new RegExp(gwTarget));
-			W.hit("search");
-
-			// describe (gateway tool + unknown close match)
-			const descRes = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "describe", name: gwTarget } });
-			assert.ok(!descRes.result.isError);
-			assert.match(descRes.result.content[0].text, new RegExp(gwTarget));
-			const unkRes = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "describe", name: "notes_serch" } });
-			assert.equal(unkRes.result.isError, true);
-			assert.match(unkRes.result.content[0].text, /notes_search/);
-			W.hit("describe_and_close_match");
-
-			// call gateway tool + image result + lenient direct tool call + string JSON arguments + bare call {}
-			const callGw = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: gwTarget, arguments: { input: "ok" } } });
-			assert.ok(!callGw.result.isError);
-			assert.equal(callGw.result.content[0].text, `ran:${gwTarget}:{"input":"ok"}`);
-
-			const callImg = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "browser_screenshot", arguments: {} } });
-			assert.equal(callImg.result.content.some((b: any) => b.type === "image" && b.data === "AAAA"), true);
-
-			const callDirect = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo", arguments: '{"action":"list"}' } });
-			assert.ok(!callDirect.result.isError);
-			assert.equal(callDirect.result.content[0].text, 'ran:todo:{"action":"list"}');
-
-			const callBare = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo" } });
-			assert.ok(!callBare.result.isError);
-			assert.equal(callBare.result.content[0].text, "ran:todo:{}");
-			W.hit("call_variants");
-
-			// Malformed arguments (non-object JSON string, invalid JSON string, array, primitive, null) -> isError instead of {}
-			calls.length = 0;
-			for (const badArgs of ["not-json", "[1,2]", "42", '"str"', [1, 2], 123, true, null]) {
-				const bad = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo", arguments: badArgs } });
-				assert.equal(bad.result.isError, true, `malformed arguments must return isError: ${JSON.stringify(badArgs)}`);
+			assert.equal(listedNames.includes("deckhand_tool"), false, "deckhand_tool gateway must never be advertised");
+			const omitted = bridge.omittedTools();
+			assert.ok(omitted.length > 0, "88-tool fixture must have omitted tools under 32 KB budget");
+			for (const name of omitted.slice(0, 5)) {
+				assert.match(init.result.instructions ?? "", new RegExp(name), `omitted tool ${name} must be named in MCP initialize handshake`);
+				assert.equal(bridge.hasTool(name), false);
 			}
-			// Stray/flattened top-level keys refused (even when named `query` or beside an object `arguments`); `toolSummary` allowed
-			const strayFlat = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo", path: "a.md", content: "hi" } });
-			assert.equal(strayFlat.result.isError, true);
-			assert.match(strayFlat.result.content[0].text, /\{"action":"call","name":"todo","arguments":\{\.\.\.\}\}/);
-			assert.match(strayFlat.result.content[0].text, /content/);
-			assert.match(strayFlat.result.content[0].text, /path/);
-			const strayQuery = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo", query: "agy budget" } });
-			assert.equal(strayQuery.result.isError, true);
-			assert.match(strayQuery.result.content[0].text, /Unexpected top-level keys \(query\)/);
-			const strayBesideObj = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo", arguments: {}, path: "a.md", content: "hi" } });
-			assert.equal(strayBesideObj.result.isError, true);
-			assert.match(strayBesideObj.result.content[0].text, /Unexpected top-level keys \(content, path\)/);
-			assert.deepEqual(calls, [], "rejected malformed/stray gateway calls must never execute target tool");
+			W.hit("handshake_names_omitted");
 
-			const bareWithSummary = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo", toolSummary: "Write note" } });
-			assert.equal(bareWithSummary.result.isError, undefined);
-			assert.equal(bareWithSummary.result.content[0].text, "ran:todo:{}");
-			const objWithSummary = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo", arguments: { query: "inside" }, toolSummary: "ok" } });
-			assert.equal(objWithSummary.result.isError, undefined);
-			assert.equal(objWithSummary.result.content[0].text, 'ran:todo:{"query":"inside"}');
-			assert.deepEqual(calls, [{ name: "todo", args: {} }, { name: "todo", args: { query: "inside" } }]);
-			W.hit("malformed_args");
+			// Direct call + image result
+			const directRes = await client.send("tools/call", { name: "todo", arguments: { action: "list" } });
+			assert.equal(directRes.result.isError, undefined);
+			assert.equal(directRes.result.content[0].text, 'ran:todo:{"action":"list"}');
+			const imgRes = await client.send("tools/call", { name: "browser_screenshot", arguments: {} });
+			assert.equal(imgRes.result.content.some((b: any) => b.type === "image" && b.data === "AAAA"), true);
+			W.hit("direct_calls_and_images");
 
-			// After setTools flips plan to all-direct, gateway remains answerable & hasTool(deckhand_tool) stays true
+			// Calling omitted tool or deckhand_tool returns clear error without invoking callback
+			calls.length = 0;
+			const omitCall = await client.send("tools/call", { name: omitted[0], arguments: {} });
+			assert.equal(omitCall.result.isError, true);
+			assert.match(omitCall.result.content[0].text, /omitted.*schema budget/i);
+			const gwCall = await client.send("tools/call", { name: "deckhand_tool", arguments: { action: "search", query: "todo" } });
+			assert.equal(gwCall.result.isError, true);
+			assert.match(gwCall.result.content[0].text, /Unknown pi tool: "deckhand_tool"/);
+			assert.deepEqual(calls, []);
+			W.hit("omitted_and_gateway_refused");
+
+			// After setTools shrinks list so everything fits, omittedTools becomes empty
 			assert.equal(bridge.setTools([{ name: "todo", description: "Todo" }]), true);
-			assert.equal(bridge.hasTool(BRIDGE_GATEWAY_TOOL), true);
-			const postFlip = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo", arguments: { x: 1 } } });
-			assert.ok(!postFlip.result.isError);
-			assert.equal(postFlip.result.content[0].text, 'ran:todo:{"x":1}');
-			W.hit("all_direct_flip");
+			assert.deepEqual(bridge.omittedTools(), []);
+			W.hit("shrink_clears_omitted");
 		} finally {
 			await client.close();
 		}
@@ -836,67 +786,153 @@ test("gateway TCP protocol & E2E correlation: search, describe, call (images, di
 		await bridge.close();
 	}
 
-	// E2E gateway correlation via fake-agy: search/describe stay bridge-local, call renders real pi tool (active & deferred) with no thinking noise
-	const activeTools = fixture.filter((t) => t.name !== "notes_write");
-	const r = rig({}, { deferredProxyTool: DEFERRED_PROXY_TOOL, getExtraPiTools: () => ({ deferred: [syntheticTool("notes_write", 920)] }) });
+	W.assertAll(["handshake_names_omitted", "direct_calls_and_images", "omitted_and_gateway_refused", "shrink_clears_omitted"]);
+});
+
+test("agy-mcp-stdio.mjs bounds both directions when either reader stops (stdout close/EPIPE and paused bridge socket)", async () => {
+	const W = createWitnesses();
+	const cfgDir = makeDir("shim-bounds-");
+
+	// 1. Reader on stdout stops/closes (EPIPE) -> shim tears down TCP socket cleanly and exits 0 without crashing
+	let serverSockClosed!: () => void;
+	const sockClosedPromise = new Promise<void>((r) => (serverSockClosed = r));
+	let floodTimer: NodeJS.Timeout | undefined;
+	let srv1Sock: net.Socket | undefined;
+	const srv1 = net.createServer((sock) => {
+		srv1Sock = sock;
+		sock.on("error", () => {});
+		let authed = false;
+		let buf = "";
+		sock.on("data", (chunk) => {
+			buf += chunk.toString("utf8");
+			if (!authed && buf.includes("\n")) {
+				authed = true;
+				const bigLine = `${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { pad: "x".repeat(65_536) } })}\n`;
+				floodTimer = setInterval(() => {
+					if (!sock.destroyed) sock.write(bigLine);
+				}, 5);
+			}
+		});
+		sock.on("close", () => {
+			if (floodTimer) clearInterval(floodTimer);
+			serverSockClosed();
+		});
+	});
+	await new Promise<void>((r) => srv1.listen(0, "127.0.0.1", () => r()));
+	const port1 = (srv1.address() as net.AddressInfo).port;
+	const cfg1 = path.join(cfgDir, "mcp1.json");
+	writeFileSync(cfg1, JSON.stringify({ port: port1, token: "tok1" }), { mode: 0o600 });
+	const shimPath = path.resolve(import.meta.dirname, "../lib/agy-mcp-stdio.mjs");
+	let child1: ReturnType<typeof spawn> | undefined;
 	try {
-		const sys = { role: "system", content: "You are pi.", toolsAdded: activeTools };
-		const p1 = [
-			sys,
-			userMsg('mcp-call: deckhand_tool {"action":"search","query":"notes"}\nmcp-call: deckhand_tool {"action":"describe","name":"notes_read"}\nmcp-call: deckhand_tool {"action":"call","name":"notes_read","arguments":{"input":"hello"}}'),
-		];
-		const leg1 = await drive(r.ag.provider.streamSimple(MODEL, { messages: p1 }, { sessionId: "gw-e2e" }));
-		assertStreamContract(leg1.events, leg1.msg);
-		assert.equal(leg1.msg.stopReason, "toolUse", leg1.msg.errorMessage);
-		assert.equal(thinkingOf(leg1.msg), "", "bridge-local search/describe must not leak thinking noise");
-		const tc1 = toolCallsOf(leg1.msg);
-		assert.equal(tc1.length, 1);
-		assert.equal(tc1[0].name, "notes_read");
-		assert.deepEqual(tc1[0].arguments, { input: "hello" });
-
-		const leg2 = await drive(r.ag.provider.streamSimple(MODEL, { messages: [...p1, leg1.msg, toolResultMsg(tc1[0].id, "notes_read", "note-body")] }, { sessionId: "gw-e2e" }));
-		assert.equal(leg2.msg.stopReason, "stop", leg2.msg.errorMessage);
-		assert.match(textOf(leg2.msg), /note-body/);
-
-		// Deferred tool called through gateway wraps into antigravity_deferred_tool
-		const p2 = [...p1, leg1.msg, toolResultMsg(tc1[0].id, "notes_read", "note-body"), leg2.msg, userMsg('mcp-call: deckhand_tool {"action":"call","name":"notes_write","arguments":{"input":"w"}}')];
-		const leg3 = await drive(r.ag.provider.streamSimple(MODEL, { messages: p2 }, { sessionId: "gw-e2e" }));
-		assert.equal(leg3.msg.stopReason, "toolUse", leg3.msg.errorMessage);
-		const tc3 = toolCallsOf(leg3.msg);
-		assert.equal(tc3[0].name, DEFERRED_PROXY_TOOL);
-		assert.deepEqual(tc3[0].arguments, { name: "notes_write", arguments: { input: "w" } });
-		const leg4 = await drive(r.ag.provider.streamSimple(MODEL, { messages: [...p2, leg3.msg, toolResultMsg(tc3[0].id, DEFERRED_PROXY_TOOL, "wrote")] }, { sessionId: "gw-e2e" }));
-		assert.equal(leg4.msg.stopReason, "stop");
-		assert.match(textOf(leg4.msg), /wrote/);
-		W.hit("e2e_correlation");
+		child1 = spawn(process.execPath, [shimPath, cfg1], { stdio: ["pipe", "pipe", "pipe"] });
+		const child = child1;
+		const exit1 = new Promise<number | null>((resolve) => child.once("exit", (c) => resolve(c)));
+		let stderr = "";
+		child.stderr.on("data", (d) => (stderr += d.toString("utf8")));
+		// Wait for first bytes on stdout, then close stdout reader immediately to trigger EPIPE
+		await new Promise<void>((resolve) => {
+			child.stdout.once("data", () => {
+				child.stdout.destroy();
+				resolve();
+			});
+		});
+		const code = await exit1;
+		await Promise.race([sockClosedPromise, new Promise((_, rej) => setTimeout(() => rej(new Error("bridge socket did not close after stdout reader stopped")), 3000))]);
+		assert.equal(code, 0, `shim must exit 0 cleanly on stdout close, got ${code}, stderr=${stderr}`);
+		assert.equal(stderr, "", "shim must not emit uncaught EPIPE error");
+		W.hit("stdout_reader_stopped");
 	} finally {
-		await r.ag.closeAll();
+		if (floodTimer) clearInterval(floodTimer);
+		if (child1 && child1.exitCode === null) child1.kill();
+		srv1Sock?.destroy();
+		await new Promise<void>((r) => srv1.close(() => r()));
 	}
 
-	W.assertAll(["search", "describe_and_close_match", "call_variants", "malformed_args", "all_direct_flip", "e2e_correlation"]);
+	// 2. Bridge socket stops reading -> shim backpressures stdin without unbounded growth, then resumes and delivers cleanly
+	let pausedSock: net.Socket | undefined;
+	let receivedBytes = 0;
+	let authed2 = false;
+	const srv2 = net.createServer((sock) => {
+		pausedSock = sock;
+		sock.on("error", () => {});
+		let header = "";
+		sock.on("data", (chunk) => {
+			if (!authed2) {
+				header += chunk.toString("utf8");
+				const nl = header.indexOf("\n");
+				if (nl >= 0) {
+					authed2 = true;
+					receivedBytes += Buffer.byteLength(header.slice(nl + 1));
+					// Pause socket reading to simulate stalled bridge reader
+					sock.pause();
+				}
+			} else {
+				receivedBytes += chunk.length;
+			}
+		});
+	});
+	await new Promise<void>((r) => srv2.listen(0, "127.0.0.1", () => r()));
+	const port2 = (srv2.address() as net.AddressInfo).port;
+	const cfg2 = path.join(cfgDir, "mcp2.json");
+	writeFileSync(cfg2, JSON.stringify({ port: port2, token: "tok2" }), { mode: 0o600 });
+	let child2: ReturnType<typeof spawn> | undefined;
+	try {
+		child2 = spawn(process.execPath, [shimPath, cfg2], { stdio: ["pipe", "pipe", "pipe"] });
+		const child = child2;
+		const exit2 = new Promise<number | null>((resolve) => child.once("exit", (c) => resolve(c)));
+		await waitUntil(() => authed2);
+		// Flood stdin while bridge socket is paused: child.stdin.write must eventually apply backpressure (return false)
+		const chunk = `${JSON.stringify({ jsonrpc: "2.0", method: "ping", pad: "y".repeat(32_768) })}\n`;
+		let sentBytes = 0;
+		let hitBackpressure = false;
+		for (let i = 0; i < 400; i++) {
+			sentBytes += Buffer.byteLength(chunk);
+			if (!child.stdin.write(chunk)) {
+				hitBackpressure = true;
+				break;
+			}
+		}
+		assert.equal(hitBackpressure, true, "stdin -> bridge direction must propagate backpressure when bridge reader pauses");
+		// Resume bridge socket and verify all written bytes drain cleanly and shim exits 0 on stdin end
+		pausedSock!.resume();
+		child.stdin.end();
+		await waitUntil(() => receivedBytes === sentBytes, 5000);
+		pausedSock!.end();
+		const code = await exit2;
+		assert.equal(code, 0);
+		W.hit("bridge_reader_paused_and_resumed");
+	} finally {
+		if (child2 && child2.exitCode === null) child2.kill();
+		pausedSock?.destroy();
+		await new Promise<void>((r) => srv2.close(() => r()));
+	}
+
+	W.assertAll(["stdout_reader_stopped", "bridge_reader_paused_and_resumed"]);
 });
 
 // ============================================================================
 // 4. Bounded-exhaustive state-machine explorer: PiToolBridge + DenyListFile
-//    across (direct | gateway) × (noDelegate: false | true)
+//    across (agent_start | subagent) × (noDelegate: false | true)
 // ============================================================================
 
-test("bounded-exhaustive state machine: PiToolBridge + DenyListFile transitions (auth, list_changed, stale, disconnect, direct vs gateway, noDelegate, write failure)", async () => {
+test("bounded-exhaustive state machine: PiToolBridge + DenyListFile transitions (auth, list_changed, stale, disconnect, agent_start vs subagent, noDelegate, write failure)", async () => {
 	const W = createWitnesses();
+	const agentStartTool: PiToolDef = { name: "agent_start", description: "Start an agent.", parameters: { type: "object", properties: {} } };
 	const subTool: PiToolDef = { name: "subagent", description: "Run subagents.", parameters: { type: "object", properties: {} } };
 	const askTool: PiToolDef = { name: "ask_user", description: "Ask user.", parameters: { type: "object", properties: {} } };
 	const todoTool: PiToolDef = { name: "todo", description: "Manage todos.", parameters: { type: "object", properties: {} } };
-	const bigPad = Array.from({ length: 45 }, (_, i) => syntheticTool(`pad_${String(i).padStart(2, "0")}`, 1200));
 
 	// Reference model for expected deny-file body
-	const expectedDenyBody = (noDelegate: boolean, subagentReachable: boolean) => {
-		const lines = deniedAgyBuiltins((n) => subagentReachable && n === "subagent", { noDelegate });
+	const expectedDenyBody = (noDelegate: boolean, replacementReachable: boolean) => {
+		const lines = deniedAgyBuiltins((n) => replacementReachable && (n === "agent_start" || n === "subagent"), { noDelegate });
 		return lines.length ? `${lines.join("\n")}\n` : "";
 	};
 
-	for (const mode of ["direct", "gateway"] as const) {
+	for (const repl of [agentStartTool, subTool]) {
+		const mode = repl.name;
 		for (const noDelegate of [false, true]) {
-			const base = mode === "direct" ? [askTool] : [...bigPad];
+			const base = [askTool];
 			let failWrite = false;
 			let writeThrowCount = 0;
 			const bridge = await createPiToolBridge(base, async () => ({ content: [{ type: "text", text: "ok" }] }), {
@@ -916,7 +952,7 @@ test("bounded-exhaustive state machine: PiToolBridge + DenyListFile transitions 
 				assert.equal(bridge.isStale(), true, "no client has listed yet -> stale");
 
 				// Unauthenticated client is rejected & closed immediately
-				if (mode === "direct" && !noDelegate) {
+				if (mode === "agent_start" && !noDelegate) {
 					const bad = await connectBridgeClient(bridge, { auth: "wrong-token" });
 					await bad.closed;
 					W.hit("unauth_rejected");
@@ -931,48 +967,19 @@ test("bounded-exhaustive state machine: PiToolBridge + DenyListFile transitions 
 				assertDenyFileInvariants(bridge.denyListPath, expectedDenyBody(noDelegate, false));
 				W.hit(`${mode}_${noDelegate}_listed`);
 
-				// S2: setTools adds subagent (direct requires re-list; gateway puts subagent in direct if priority, or non-priority gateway tool is immediate!)
-				const added = mode === "direct" ? [askTool, subTool] : [...bigPad, todoTool];
-				const changed = bridge.setTools(added);
-				if (mode === "direct") {
-					assert.equal(changed, true);
-					const notif = await c1.waitNotification();
-					assert.equal(notif.method, "notifications/tools/list_changed");
-					assert.equal(bridge.isStale(), true, "direct wire list changed -> stale until client re-lists");
-					assertDenyFileInvariants(bridge.denyListPath, expectedDenyBody(noDelegate, false), { msg: "subagent not reachable until re-listed" });
-					await c1.send("tools/list");
-					assert.equal(bridge.isStale(), false);
-					assertDenyFileInvariants(bridge.denyListPath, expectedDenyBody(noDelegate, true), { msg: "subagent reachable after re-list" });
-					W.hit(`direct_${noDelegate}_subagent_relisted`);
-				} else {
-					// In gateway mode: adding subagent (priority tool) or non-priority tool
-					if (changed) {
-						await c1.waitNotification();
-						await c1.send("tools/list");
-					}
-					// Updating only a gateway-only tool's description does NOT change wire list (no list_changed!), yet describe sees it live
-					const gwTarget = bigPad.at(-1)!;
-					const updatedGw = { ...gwTarget, description: "Updated gateway description" };
-					assert.equal(bridge.setTools([...added.filter((t) => t.name !== gwTarget.name), updatedGw]), false, "gateway-only description edit must not change wire list");
-					assert.equal(bridge.hasTool(gwTarget.name), true);
-					assert.equal(c1.notifications.length, 0);
-					const descLive = await c1.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "describe", name: gwTarget.name } });
-					assert.match(descLive.result.content[0].text, /Updated gateway description/);
-					// Adding subagent: if direct, wait for re-list; if gateway, immediate
-					const subChanged = bridge.setTools([...added.filter((t) => t.name !== gwTarget.name), updatedGw, subTool]);
-					if (subChanged) {
-						await c1.waitNotification();
-						await c1.send("tools/list");
-					}
-					assertDenyFileInvariants(bridge.denyListPath, expectedDenyBody(noDelegate, true));
-					W.hit(`gateway_${noDelegate}_subagent_reachable`);
-				}
+				// S2: setTools adds replacement -> requires re-list before reachability flips
+				assert.equal(bridge.setTools([askTool, repl]), true);
+				const notif = await c1.waitNotification();
+				assert.equal(notif.method, "notifications/tools/list_changed");
+				assert.equal(bridge.isStale(), true, "wire list changed -> stale until client re-lists");
+				assertDenyFileInvariants(bridge.denyListPath, expectedDenyBody(noDelegate, false), { msg: `${mode} not reachable until re-listed` });
+				await c1.send("tools/list");
+				assert.equal(bridge.isStale(), false);
+				assertDenyFileInvariants(bridge.denyListPath, expectedDenyBody(noDelegate, true), { msg: `${mode} reachable after re-list` });
+				W.hit(`${mode}_${noDelegate}_relisted`);
 
 				// S3: no-op reorder does NOT emit list_changed
-				assert.equal(
-					bridge.setTools(mode === "direct" ? [subTool, askTool] : [...bigPad.slice(0, -1), { ...bigPad.at(-1)!, description: "Updated gateway description" }, subTool, todoTool]),
-					false,
-				);
+				assert.equal(bridge.setTools([repl, askTool]), false);
 				assert.equal(c1.notifications.length, 0);
 
 				// S4: disconnect clears reachability -> back to nodelegate (or empty)
@@ -992,7 +999,7 @@ test("bounded-exhaustive state machine: PiToolBridge + DenyListFile transitions 
 				// S6: write failure on subsequent update: ordinary unlinks (fail-open), noDelegate keeps prior denial
 				failWrite = true;
 				const beforeErr = readFileSync(bridge.denyListPath, "utf8");
-				bridge.setTools(base); // removes subagent -> attempts deny update which throws
+				bridge.setTools(base); // removes replacement -> attempts deny update which throws
 				if (noDelegate) {
 					assert.equal(readFileSync(bridge.denyListPath, "utf8"), beforeErr, "noDelegate write error preserves previous denial");
 				} else {
@@ -1008,32 +1015,23 @@ test("bounded-exhaustive state machine: PiToolBridge + DenyListFile transitions 
 		}
 	}
 
-	// Gateway plan: adding subagent into gatewayOnly denies IMMEDIATELY (without tools/list); removing clears immediately
-	const bigA: PiToolDef = { name: "gw_alpha", description: `Alpha ${"a".repeat(900)}`, parameters: { type: "object", properties: {} } };
-	const bigB: PiToolDef = { name: "gw_beta", description: `Beta ${"b".repeat(900)}`, parameters: { type: "object", properties: {} } };
-	const bigSub: PiToolDef = { name: "subagent", description: `Subagent ${"x".repeat(900)}`, parameters: { type: "object", properties: {} } };
-	const initPlan = planBridgeTools([bigA, bigB, todoTool], { budgetBytes: 1_100 });
-	assert.ok(initPlan.gateway, "initial plan must declare deckhand_tool gateway");
-	const bridgeGwSub = await createPiToolBridge([bigA, bigB, todoTool], async () => ({ content: [{ type: "text", text: "ok" }] }), { budgetBytes: 1_100, noDelegate: false });
+	// Tight budget omitting subagent: omitted tool is NOT reachable so built-ins are NOT replaced (stays empty or nodelegate)
+	const bigSub: PiToolDef = { name: "subagent", description: `Subagent ${"x".repeat(1500)}`, parameters: { type: "object", properties: {} } };
+	const bridgeOmitSub = await createPiToolBridge([todoTool, bigSub], async () => ({ content: [{ type: "text", text: "ok" }] }), { budgetBytes: 800, noDelegate: false });
 	try {
-		const c = await connectBridgeClient(bridgeGwSub);
+		const c = await connectBridgeClient(bridgeOmitSub);
 		try {
+			const init = await c.send("initialize", { protocolVersion: "2024-11-05" });
+			assert.match(init.result.instructions ?? "", /subagent/);
 			await c.send("tools/list");
-			assertDenyFileInvariants(bridgeGwSub.denyListPath, "");
-			const addedPlan = planBridgeTools([bigA, bigB, todoTool, bigSub], { budgetBytes: 1_100 });
-			assert.ok(addedPlan.gatewayOnly.some((t) => t.name === "subagent"), "subagent must land in gatewayOnly under tight budget");
-			assert.deepEqual(addedPlan.wireTools.map((t) => t.name), initPlan.wireTools.map((t) => t.name), "wire tool names unchanged (subagent stays gateway-only)");
-			bridgeGwSub.setTools([bigA, bigB, todoTool, bigSub]);
-			// Do NOT call tools/list — client already has deckhand_tool declared, so subagent is reachable & denied immediately
-			assertDenyFileInvariants(bridgeGwSub.denyListPath, PLAIN_DENY_BODY, { msg: "gateway-only subagent denied immediately without tools/list" });
-			bridgeGwSub.setTools([bigA, bigB, todoTool]);
-			assertDenyFileInvariants(bridgeGwSub.denyListPath, "", { msg: "removing gateway-only subagent clears immediately without tools/list" });
-			W.hit("gateway_immediate_deny");
+			assert.deepEqual(bridgeOmitSub.omittedTools(), ["subagent"]);
+			assertDenyFileInvariants(bridgeOmitSub.denyListPath, "", { msg: "omitted replacement tool must not deny agy built-in" });
+			W.hit("omitted_replacement_not_denied");
 		} finally {
 			await c.close();
 		}
 	} finally {
-		await bridgeGwSub.close();
+		await bridgeOmitSub.close();
 	}
 
 	// Verify agyEnvFor passes DECKHAND_AGY_ACP=1 + optional DECKHAND_AGY_FIRST, strips spoofed DECKHAND_* vars, and omits DECKHAND_AGY_FIRST for inPlace profiles
@@ -1073,23 +1071,23 @@ test("bounded-exhaustive state machine: PiToolBridge + DenyListFile transitions 
 
 	W.assertAll([
 		"unauth_rejected",
-		"direct_false_listed",
-		"direct_true_listed",
-		"gateway_false_listed",
-		"gateway_true_listed",
-		"direct_false_subagent_relisted",
-		"direct_true_subagent_relisted",
-		"gateway_false_subagent_reachable",
-		"gateway_true_subagent_reachable",
-		"direct_false_disconnect",
-		"direct_true_disconnect",
-		"gateway_false_disconnect",
-		"gateway_true_disconnect",
-		"direct_false_write_error",
-		"direct_true_write_error",
-		"gateway_false_write_error",
-		"gateway_true_write_error",
-		"gateway_immediate_deny",
+		"agent_start_false_listed",
+		"agent_start_true_listed",
+		"subagent_false_listed",
+		"subagent_true_listed",
+		"agent_start_false_relisted",
+		"agent_start_true_relisted",
+		"subagent_false_relisted",
+		"subagent_true_relisted",
+		"agent_start_false_disconnect",
+		"agent_start_true_disconnect",
+		"subagent_false_disconnect",
+		"subagent_true_disconnect",
+		"agent_start_false_write_error",
+		"agent_start_true_write_error",
+		"subagent_false_write_error",
+		"subagent_true_write_error",
+		"omitted_replacement_not_denied",
 	]);
 });
 
@@ -1306,29 +1304,42 @@ test("dynamic mid-session tools & bridge reconnect: fast path list_changed, fall
 //    >32 deferred cap, aborted section updates, and custom preamble resume sync
 // ============================================================================
 
-test("deferred tools, antigravity_deferred_tool proxy, hiddenDeclarations, abortable waitForRefresh, >32 deferred, aborted section update & custom preamble delta sync", async () => {
+test("deferred tools (direct execution without 13th tool), hiddenDeclarations, abortable waitForRefresh, >32 deferred, aborted section update & custom preamble delta sync", async () => {
 	const W = createWitnesses();
 
-	// 6a. Deferred tool bridged under real name and executed via hidden proxy (unit + extension)
-	const rDef = rig({}, { deferredProxyTool: DEFERRED_PROXY_TOOL, getExtraPiTools: () => ({ deferred: [{ name: "intercom", description: "Intercom", parameters: { type: "object", properties: { msg: { type: "string" } } } }] }) });
+	// 6a. Deferred tool runs directly via executeDeferredTool by real name (no synthetic toolUse/proxy round-trip)
+	const deferredCalls: { name: string; args: Record<string, unknown>; aborted: boolean }[] = [];
+	const rDef = rig(
+		{},
+		{
+			getExtraPiTools: () => ({ deferred: [{ name: "intercom", description: "Intercom", parameters: { type: "object", properties: { msg: { type: "string" } } } }] }),
+			executeDeferredTool: async (name, args, signal) => {
+				deferredCalls.push({ name, args, aborted: signal.aborted });
+				return {
+					content: [
+						{ type: "text", text: `sent:${String(args.msg ?? "")}` },
+						{ type: "image", data: "iVBORw==", mimeType: "image/png" },
+					],
+				};
+			},
+		},
+	);
 	try {
 		const m1 = [userMsg('mcp-call: intercom {"msg":"hello"}')];
 		const leg1 = await drive(rDef.ag.provider.streamSimple(MODEL, { messages: m1 }, { sessionId: "def-1" }));
-		assert.equal(leg1.msg.stopReason, "toolUse");
-		const tc = toolCallsOf(leg1.msg)[0];
-		assert.equal(tc.name, DEFERRED_PROXY_TOOL);
-		assert.deepEqual(tc.arguments, { name: "intercom", arguments: { msg: "hello" } });
-		const leg2 = await drive(rDef.ag.provider.streamSimple(MODEL, { messages: [...m1, leg1.msg, toolResultMsg(tc.id, DEFERRED_PROXY_TOOL, "sent")] }, { sessionId: "def-1" }));
-		assert.equal(leg2.msg.stopReason, "stop");
-		assert.equal(textOf(leg2.msg), "mcp-results: intercom:sent");
+		assert.equal(leg1.msg.stopReason, "stop", leg1.msg.errorMessage);
+		assert.equal(toolCallsOf(leg1.msg).length, 0, "direct deferred execution must not surface a synthetic 13th tool call");
+		assert.equal(textOf(leg1.msg), "mcp-results: intercom:sent:hello[+1img]");
+		assert.deepEqual(deferredCalls, [{ name: "intercom", args: { msg: "hello" }, aborted: false }]);
 		W.hit("deferred_e2e");
 	} finally {
 		await rDef.ag.closeAll();
 	}
 
-	// 6b. Extension antigravity_deferred_tool: model-only, hidden via prepareLoadout, refuses non-Antigravity, executes via ctx.executeTool, respects hiddenDeclarations & proxy-active guard
+	// 6b. Extension registers NO antigravity_deferred_tool (no 13th tool), executes deferred tools directly via ctx.executeTool,
+	//     excludes hidden/codemode/inactive direct tools, refuses non-Antigravity model, and skips deferred bridging when executeTool or active tools are absent
 	let activeList = ["read", "codemode", "desk_show"];
-	const execLog: { name: string; args: any }[] = [];
+	const execLog: { name: string; args: any; aborted: boolean }[] = [];
 	await withAntigravityExt(
 		{
 			activeTools: () => activeList,
@@ -1339,38 +1350,55 @@ test("deferred tools, antigravity_deferred_tool proxy, hiddenDeclarations, abort
 				{ name: "mcp__blender__look", exposure: "codemode", description: "Blender" },
 				{ name: "init_experiment", exposure: "direct", description: "Inactive direct" },
 			],
-			executeTool: async (name, args) => {
-				execLog.push({ name, args });
-				return { result: { content: [{ type: "text", text: `exec:${name}` }], details: {} }, isError: false };
+			executeTool: async (name, args, signal) => {
+				execLog.push({ name, args, aborted: Boolean(signal?.aborted) });
+				return { result: { content: [{ type: "text", text: `exec:${name}:${String(args.msg ?? "")}` }], details: {} }, isError: false };
 			},
 		},
 		async ({ tools, provider, ctx, readLog }) => {
-			const proxy = tools.get(DEFERRED_PROXY_TOOL);
-			assert.ok(proxy, "proxy tool registered");
-			assert.equal(proxy.exposure, "model-only");
-			assert.deepEqual(proxy.prepareLoadout(), { hiddenDeclarations: [DEFERRED_PROXY_TOOL] });
-			// Refuses non-Antigravity model and non-deferred tools (codemode or inactive direct)
-			assert.equal((await proxy.execute("c0", { name: "intercom", arguments: {} }, undefined, undefined, { ...ctx, model: { provider: "anthropic", id: "claude" } })).isError, true);
-			assert.equal((await proxy.execute("c0b", { name: "mcp__blender__look", arguments: {} }, undefined, undefined, ctx)).isError, true);
-			assert.equal((await proxy.execute("c0c", { name: "init_experiment", arguments: {} }, undefined, undefined, ctx)).isError, true);
-			// Executes deferred tool via ctx.executeTool on Antigravity model
-			const execRes = await proxy.execute("c1", { name: "intercom", arguments: { msg: "hi" } }, undefined, undefined, ctx);
-			assert.equal(execRes.isError, undefined);
-			assert.equal(execRes.content[0].text, "exec:intercom");
-			assert.deepEqual(execLog, [{ name: "intercom", args: { msg: "hi" } }]);
+			assert.equal(tools.has("antigravity_deferred_tool"), false, "extension must not register a 13th antigravity_deferred_tool");
 
-			// Proxy NOT active -> only codemode reaches agy (no hidden desk_show, no uncallable intercom)
+			// Active session with executeTool -> deferred intercom IS bridged alongside codemode while hidden desk_show, codemode mcp__blender__look, and inactive init_experiment stay excluded
 			const sysCm = { role: "system", content: "", toolsAdded: [{ name: "codemode", description: "Codemode", parameters: { type: "object", properties: {} } }] };
-			const t1 = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg("hi")] }, { sessionId: "ext-hidden-1" }));
+			const t1 = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg('mcp-call: intercom {"msg":"hi"}')] }, { sessionId: "ext-hidden-1" }));
 			assert.equal(t1.msg.stopReason, "stop", t1.msg.errorMessage);
-			assert.deepEqual(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER)?.tools, ["codemode"]);
+			assert.equal(textOf(t1.msg), "mcp-results: intercom:exec:intercom:hi");
+			assert.deepEqual(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER)?.tools, ["codemode", "intercom"]);
+			assert.deepEqual(execLog, [{ name: "intercom", args: { msg: "hi" }, aborted: false }]);
 
-			// Proxy IS active -> deferred intercom IS bridged while hidden desk_show stays excluded
-			activeList = ["read", "codemode", "desk_show", DEFERRED_PROXY_TOOL];
+			// Empty active tool list (no-tools mode) -> deferred intercom is NOT bridged
+			activeList = [];
 			const t2 = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg("hi 2")] }, { sessionId: "ext-hidden-2" }));
 			assert.equal(t2.msg.stopReason, "stop", t2.msg.errorMessage);
-			assert.deepEqual(readLog().filter((m) => m.mcpConnected === BRIDGE_MCP_SERVER).at(-1)?.tools, ["codemode", "intercom"]);
+			assert.deepEqual(readLog().filter((m) => m.mcpConnected === BRIDGE_MCP_SERVER).at(-1)?.tools, ["codemode"]);
+
+			// Non-Antigravity active model -> executeDeferredTool refuses execution
+			activeList = ["read", "codemode", "desk_show"];
+			ctx.model = { provider: "anthropic", id: "claude" };
+			const t3 = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg('mcp-call: intercom {"msg":"blocked"}')] }, { sessionId: "ext-hidden-3" }));
+			assert.equal(t3.msg.stopReason, "stop", t3.msg.errorMessage);
+			assert.match(textOf(t3.msg), /only available during Antigravity turns/i);
+			assert.equal(execLog.length, 1, "refused call must not invoke ctx.executeTool");
+			ctx.model = { provider: "antigravity", id: "default", contextWindow: 1_000_000 };
+
 			W.hit("proxy_and_hidden_guard");
+		},
+	);
+
+	// 6b-2. Without ctx.executeTool, deferred tools are NOT bridged (never advertise uncallable declarations)
+	await withAntigravityExt(
+		{
+			activeTools: () => ["read", "codemode"],
+			allTools: () => [
+				{ name: "codemode", exposure: "direct", description: "Codemode" },
+				{ name: "intercom", exposure: "deferred", description: "Intercom" },
+			],
+		},
+		async ({ provider, readLog }) => {
+			const sysCm = { role: "system", content: "", toolsAdded: [{ name: "codemode", description: "Codemode", parameters: { type: "object", properties: {} } }] };
+			const t = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg("hi")] }, { sessionId: "ext-no-exec" }));
+			assert.equal(t.msg.stopReason, "stop", t.msg.errorMessage);
+			assert.deepEqual(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER)?.tools, ["codemode"]);
 		},
 	);
 
@@ -1396,23 +1424,54 @@ test("deferred tools, antigravity_deferred_tool proxy, hiddenDeclarations, abort
 		await br.close();
 	}
 
-	// 6d. >32 deferred tools all bridged without dropping or cap warning
+	// 6d. >32 deferred tools all bridged and executed directly without dropping, cap warning, or synthetic proxy
 	const manyDeferred = Array.from({ length: 34 }, (_, i) => ({ name: `def_${String(i).padStart(2, "0")}`, description: "d" }));
-	const rCap = rig({}, { deferredProxyTool: DEFERRED_PROXY_TOOL, getExtraPiTools: () => ({ deferred: manyDeferred }) });
+	const rCap = rig(
+		{},
+		{
+			getExtraPiTools: () => ({ deferred: manyDeferred }),
+			executeDeferredTool: async (name) => ({ content: [{ type: "text", text: `ran-${name.slice(-2)}` }] }),
+		},
+	);
 	try {
 		const m1 = [userMsg('mcp-call: def_33 {"ok":true}')];
 		const leg1 = await drive(rCap.ag.provider.streamSimple(MODEL, { messages: m1 }, { sessionId: "pi-cap" }));
-		assert.equal(leg1.msg.stopReason, "toolUse");
+		assert.equal(leg1.msg.stopReason, "stop", leg1.msg.errorMessage);
 		assert.doesNotMatch(thinkingOf(leg1.msg), /deferred tool bridge cap/);
-		const tc = toolCallsOf(leg1.msg)[0];
-		assert.equal(tc.name, DEFERRED_PROXY_TOOL);
-		assert.deepEqual(tc.arguments, { name: "def_33", arguments: { ok: true } });
-		const leg2 = await drive(rCap.ag.provider.streamSimple(MODEL, { messages: [...m1, leg1.msg, toolResultMsg(tc.id, DEFERRED_PROXY_TOOL, "ran-33")] }, { sessionId: "pi-cap" }));
-		assert.equal(leg2.msg.stopReason, "stop");
-		assert.equal(textOf(leg2.msg), "mcp-results: def_33:ran-33");
+		assert.equal(toolCallsOf(leg1.msg).length, 0);
+		assert.equal(textOf(leg1.msg), "mcp-results: def_33:ran-33");
 		W.hit("over_32_deferred");
 	} finally {
 		await rCap.ag.closeAll();
+	}
+
+	// 6d-2. Esc / abort during an in-flight direct deferred tool aborts the deferred tool's AbortSignal cleanly
+	let deferredSignalAborted = false;
+	const acDefAbort = new AbortController();
+	const rDefAbort = rig(
+		{},
+		{
+			getExtraPiTools: () => ({ deferred: [{ name: "slow_def", description: "Slow deferred" }] }),
+			executeDeferredTool: async (_name, _args, signal) =>
+				await new Promise((resolve) => {
+					const onAbort = () => {
+						deferredSignalAborted = true;
+						resolve({ content: [{ type: "text", text: "aborted" }], isError: true });
+					};
+					if (signal.aborted) onAbort();
+					else {
+						signal.addEventListener("abort", onAbort, { once: true });
+						queueMicrotask(() => acDefAbort.abort());
+					}
+				}),
+		},
+	);
+	try {
+		const ab = await drive(rDefAbort.ag.provider.streamSimple(MODEL, { messages: [userMsg('mcp-call: slow_def {}')] }, { sessionId: "def-abort", signal: acDefAbort.signal }));
+		assert.equal(ab.msg.stopReason, "aborted");
+		assert.equal(deferredSignalAborted, true, "aborting turn must abort in-flight direct deferred tool signal");
+	} finally {
+		await rDefAbort.ag.closeAll();
 	}
 
 	// 6e. Aborted system-section update does not advance lastSectionHashes
@@ -2378,9 +2437,9 @@ test("PI_SUBAGENT_CHILD=1 framing & per-role MCP scoping (active_agent, projectT
 	]);
 	assert.deepEqual(filterToolsForSubagentMcp(sampleTools, ["*"]).map((t) => t.name), sampleTools.map((t) => t.name));
 
-	assert.match(extractPiSystemPrompt(artistCtx, filterToolsForSubagentMcp(sampleTools, ["blender"]), undefined, false, true, true, true, ["blender"])!, /Allowed external MCP servers for this subagent: blender\./);
-	assert.match(extractPiSystemPrompt(workerCtx, filterToolsForSubagentMcp(sampleTools, []), undefined, false, true, true, true, [])!, /External MCP servers are disabled for this subagent role/);
-	const wild = extractPiSystemPrompt(artistCtx, sampleTools, undefined, false, true, true, true, ["*"])!;
+	assert.match(extractPiSystemPrompt(artistCtx, filterToolsForSubagentMcp(sampleTools, ["blender"]), undefined, [], true, true, true, ["blender"])!, /Allowed external MCP servers for this subagent: blender\./);
+	assert.match(extractPiSystemPrompt(workerCtx, filterToolsForSubagentMcp(sampleTools, []), undefined, [], true, true, true, [])!, /External MCP servers are disabled for this subagent role/);
+	const wild = extractPiSystemPrompt(artistCtx, sampleTools, undefined, [], true, true, true, ["*"])!;
 	assert.doesNotMatch(wild, /Allowed external MCP servers|External MCP servers are disabled/);
 	W.hit("filter_and_guidance");
 

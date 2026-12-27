@@ -81,7 +81,7 @@ import {
 	keychainHolder,
 } from "../../lib/agy-accounts.ts";
 import { agyLogin } from "../../lib/agy-login.ts";
-import { DEFERRED_PROXY_TOOL, EXCLUDED_TOOLS, type PiToolDef } from "../../lib/agy-mcp.ts";
+import { EXCLUDED_TOOLS, type McpCallResult, type PiToolDef, toolResultToMcpContent } from "../../lib/agy-mcp.ts";
 import { compactionNotice, createAntigravity, modelList, type Registry } from "../../lib/antigravity.ts";
 import { AGY_COMPACTED_EVENT, deckhandEnv } from "../../lib/protocol.ts";
 
@@ -248,11 +248,15 @@ export default function antigravity(pi: ExtensionAPI) {
 		return Number.isSafeInteger(reserve) && reserve >= 0 ? window - reserve : undefined;
 	};
 
-	let proxyOn = false;
+	/**
+	 * Collects pi's `exposure: "deferred"` tools (e.g. third-party deferred tools such as `intercom`)
+	 * when pi exposes `ctx.executeTool()` — without registering any extra hidden Deckhand tool and
+	 * without exposing hidden `exposure: "direct"` or `exposure: "codemode"` declarations.
+	 */
 	const readExtraPiTools = (): { deferred: PiToolDef[] } => {
-		if (stopped) return { deferred: [] };
+		if (stopped || noToolsSession()) return { deferred: [] };
 		const getAll = (pi as any).getAllTools;
-		if (!proxyOn || typeof getAll !== "function") return { deferred: [] };
+		if (typeof getAll !== "function" || typeof (uiCtx as any)?.executeTool !== "function") return { deferred: [] };
 		let all: any[] = [];
 		try {
 			all = getAll.call(pi) ?? [];
@@ -265,12 +269,9 @@ export default function antigravity(pi: ExtensionAPI) {
 			try {
 				activeSet = new Set<string>(getActive.call(pi) ?? []);
 			} catch {}
+			// Respect empty active tool sets (e.g. explicit --tools "" or all tools disabled).
+			if (activeSet.size === 0) return { deferred: [] };
 		}
-		// Only bridge deferred tools when OUR hidden proxy tool is registered and currently active
-		// (respects --tools allowlists, setActiveTools overrides, and name collisions).
-		// Active visible tools come strictly from extractPiTools(context), which respects prepareLoadout
-		// hiddenDeclarations (such as codemode.mode: "only").
-		if (!activeSet.has(DEFERRED_PROXY_TOOL)) return { deferred: [] };
 		const deferred: PiToolDef[] = [];
 		for (const t of all) {
 			const name = typeof t?.name === "string" ? t.name : "";
@@ -283,6 +284,46 @@ export default function antigravity(pi: ExtensionAPI) {
 			});
 		}
 		return { deferred };
+	};
+
+	/**
+	 * Executes a bridged `exposure: "deferred"` pi tool directly through `uiCtx.executeTool()`
+	 * without registering a 13th Deckhand tool in pi. Only allowed while an Antigravity provider is
+	 * active, and strictly restricted to tools with `exposure === "deferred"` outside `EXCLUDED_TOOLS`.
+	 */
+	const executeDeferredTool = async (
+		target: string,
+		args: Record<string, unknown>,
+		signal?: AbortSignal,
+	): Promise<McpCallResult> => {
+		if (stopped || !uiCtx || !activeEntry(uiCtx)) {
+			return { content: [{ type: "text", text: "Deferred tool execution is only available during Antigravity turns" }], isError: true };
+		}
+		const execTool = (uiCtx as any).executeTool;
+		if (typeof execTool !== "function") {
+			return { content: [{ type: "text", text: "This pi version does not support nested execution of deferred tools (ctx.executeTool)" }], isError: true };
+		}
+		if (!target || EXCLUDED_TOOLS.has(target)) {
+			return { content: [{ type: "text", text: `Deferred tool "${target}" is not allowed` }], isError: true };
+		}
+		const all: any[] = (() => {
+			try {
+				return (pi as any).getAllTools?.() ?? [];
+			} catch {
+				return [];
+			}
+		})();
+		const found = all.find((t) => t?.name === target && t?.exposure === "deferred");
+		if (!found) {
+			return { content: [{ type: "text", text: `No deferred pi tool named "${target}"` }], isError: true };
+		}
+		const outcome = await execTool.call(uiCtx, target, args ?? {}, { signal });
+		const res = outcome?.result;
+		const isError = !!(outcome?.isError || res?.isError);
+		return {
+			content: toolResultToMcpContent(res?.content),
+			...(isError ? { isError: true } : {}),
+		};
 	};
 
 	const register = (a: Account) => {
@@ -331,7 +372,7 @@ export default function antigravity(pi: ExtensionAPI) {
 				return { cwd, hasUI, ui, readonly: readonlySession(), mode: approvalsOf(root, a.name) };
 			},
 			getExtraPiTools: readExtraPiTools,
-			deferredProxyTool: DEFERRED_PROXY_TOOL,
+			executeDeferredTool,
 			onCompacted: ({ sessionId, piWillEmitCompact }) => {
 				if (stopped) return;
 				try {
@@ -396,7 +437,6 @@ export default function antigravity(pi: ExtensionAPI) {
 			for (const { ag } of live.values()) ag.bind(registry);
 			setStatus = ctx.hasUI ? (t) => ctx.ui.setStatus("antigravity", t) : undefined;
 			compactionSettings();
-			offerDeferredProxy();
 			await offerTool(ctx);
 			scheduleRefresh(ctx);
 		});
@@ -525,7 +565,6 @@ export default function antigravity(pi: ExtensionAPI) {
 			registry = (ctx as any).modelRegistry;
 			for (const { ag } of live.values()) ag.bind(registry);
 			setStatus = ctx.hasUI ? (t) => ctx.ui.setStatus("antigravity", t) : undefined;
-			offerDeferredProxy();
 			void offerTool(ctx);
 			scheduleRefresh(ctx);
 		}
@@ -606,59 +645,6 @@ export default function antigravity(pi: ExtensionAPI) {
 		const all = accountsNow();
 		for (const a of all) if (usesKey(a) ? !!(await keyOf(ctx, a)) : !riderReason(root, a, all)) out.push(a);
 		return out;
-	};
-
-	/**
-	 * Registers one hidden internal proxy tool (`antigravity_deferred_tool`) that executes pi's
-	 * `exposure: "deferred"` tools (e.g. `intercom` with `toolExposure: "deferred"`) via
-	 * `ctx.executeTool()` without touching `pi.setActiveTools()`.
-	 *
-	 * - `exposure: "model-only"` keeps it out of `codemode`.
-	 * - `prepareLoadout` hides its declaration and prompt entry from every native pi model.
-	 * - `EXCLUDED_TOOLS` hides it from `deckhand-pi` MCP (agy calls the deferred tools by their real names).
-	 * - `execute()` refuses unless the session's active model is an Antigravity provider.
-	 */
-	const offerDeferredProxy = () => {
-		if (proxyOn || !agyPath || typeof (pi as any).getAllTools !== "function" || loadedTools(pi as any, [DEFERRED_PROXY_TOOL]).size) return;
-		proxyOn = true;
-		pi.registerTool({
-			name: DEFERRED_PROXY_TOOL,
-			label: "Antigravity deferred tool",
-			description: "Internal Deckhand proxy for invoking deferred pi tools during Antigravity turns.",
-			exposure: "model-only",
-			prepareLoadout: () => ({ hiddenDeclarations: [DEFERRED_PROXY_TOOL] }),
-			parameters: Type.Object({
-				name: Type.String({ description: "Deferred pi tool name" }),
-				arguments: Type.Optional(Type.Object({}, { additionalProperties: true, description: "Tool arguments" })),
-			}),
-			async execute(_id: string, p: { name: string; arguments?: Record<string, unknown> }, signal: AbortSignal | undefined, onUpdate: any, c: ExtensionContext) {
-				if (!activeEntry(c)) {
-					return { content: [{ type: "text" as const, text: `${DEFERRED_PROXY_TOOL} is only available during Antigravity turns` }], details: undefined, isError: true };
-				}
-				const execTool = (c as any).executeTool;
-				if (typeof execTool !== "function") {
-					return { content: [{ type: "text" as const, text: "This pi version does not support nested execution of deferred tools (ctx.executeTool)" }], details: undefined, isError: true };
-				}
-				const target = typeof p?.name === "string" ? p.name : "";
-				if (!target || EXCLUDED_TOOLS.has(target)) {
-					return { content: [{ type: "text" as const, text: `Deferred tool "${target}" is not allowed` }], details: undefined, isError: true };
-				}
-				const all: any[] = (() => {
-					try {
-						return (pi as any).getAllTools?.() ?? [];
-					} catch {
-						return [];
-					}
-				})();
-				const found = all.find((t) => t?.name === target && t?.exposure === "deferred");
-				if (!found) {
-					return { content: [{ type: "text" as const, text: `No deferred pi tool named "${target}"` }], details: undefined, isError: true };
-				}
-				const outcome = await execTool.call(c, target, p.arguments ?? {}, { signal, onUpdate });
-				const res = outcome?.result ?? { content: [{ type: "text" as const, text: "" }], details: undefined };
-				return outcome?.isError ? { ...res, isError: true } : res;
-			},
-		} as any);
 	};
 
 	/** Registers the `antigravity` tool once: agy found, not a pi-subagents child, an account signed in, the name free. */

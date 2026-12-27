@@ -134,6 +134,7 @@ pub(super) enum Text {
 pub(super) enum Moves {
     /// Exactly as somebody saw it.
     Seen(Thing),
+    Direct(Thing, Image),
     /// This very thing, whatever became of it.
     Itself(Id, Kind),
 }
@@ -438,10 +439,16 @@ fn looks<'a>(files: &mut dyn Files, order: &'a Order, keeps: &mut Keeps) -> Resu
                 let (Found { real, is: thing }, there) = (image::at(files, from, Last::Itself)?, image::at(files, to, Last::Itself)?);
                 let its = thing.filter(|now| match is {
                     Moves::Seen(was) => was.is_still(now),
+                    Moves::Direct(was, _) => was.is_still(now) && now.names == 1 && matches!(now.kind, Kind::Folder | Kind::File) && (&real, &there.real) == (from, to),
                     // (an undo goes to these very places)
                     Moves::Itself(id, kind) => (now.id, now.kind) == (*id, *kind) && (&real, &there.real) == (from, to),
                 });
                 let Some(thing) = its else { return Err(changed(from).into()) };
+                if let Moves::Direct(_, image) = is
+                    && (there.is.is_some() || exactly(files, from)?.image != *image)
+                {
+                    return Err(changed(from).into());
+                }
                 // (another way to write its own name is free)
                 if there.is.is_some_and(|there| there.id != thing.id) {
                     return Err(Refusal::new(ErrorCode::AlreadyExists, format!("There is a {} already.", to.name())).into());
@@ -619,8 +626,13 @@ fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item
             let new = to.as_ref().map(|to| to.read(files, at)).transpose()?;
             save_line(files, at, |text| edit(text, *was, new.as_deref(), *stood)).map(|()| None).map_err(Broke::of_save)
         }
-        (Todo::Move { .. }, Piece::Moved { to, .. }) => {
+        (Todo::Move { is, .. }, Piece::Moved { to, .. }) => {
             let item = item.expect("it was looked at");
+            if let Moves::Direct(_, image) = is
+                && exactly(files, &item.at)?.image != *image
+            {
+                return Err(changed(&item.at).into());
+            }
             above(files, to)?;
             moved(files, item, to).map(|now| Some(Put { id: Some(now.is.id), at: now.at, holds: None })).map_err(|not| Broke::of(files, if not.why == Hitch::Taken { to } else { &item.at }, not))
         }

@@ -62,6 +62,8 @@ pub enum Part {
     Line { at: Place, was: Option<Arc<[u8]>>, to: Option<Arc<[u8]>> },
     /// To a place where nothing is, on the same disk. What is in a folder goes with it, whatever that is by then, and comes back with it.
     Move { item: Item, to: Place },
+    /// A reviewed tree or file, at precisely these two places. Neither path may be redirected.
+    DirectMove { item: Item, to: Place, image: Image },
 }
 
 /// A change that this core is at. All its places are its own.
@@ -153,6 +155,7 @@ fn todo(part: Part) -> Result<Todo, Refusal> {
             assert!(was.iter().chain(&to).all(|line| !line.is_empty() && !line.contains(&b'\n')), "that isn't one line");
             Todo::Line { at, was: was.map(|line| hash(&line)), to: to.map(Text::New), stood: None, undoes: None }
         }
+        Part::DirectMove { item, to, image } => Todo::Move { from: item.at, is: Moves::Direct(item.is, image), to },
         Part::Move { item, to } => Todo::Move { from: item.at, is: Moves::Seen(item.is), to },
     })
 }

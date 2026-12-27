@@ -657,6 +657,12 @@ pub(super) fn review(command: &Command) -> Result<Reviewed, &'static str> {
             validate_profile_fields(it.fields.as_ref())?;
             Ok(Reviewed { scope: Some(profile_tool_scope(&it.scope)), preview: ExpectedPreview::Derived(it.body.as_ref().map(|b| clean_preview_str(b.as_str()))) })
         }
+        Command::AgentProfileAdopt(it) => {
+            if it.digest.is_none() {
+                return Err("agent.profile.adopt proposal must pin digest");
+            }
+            Ok(Reviewed::scoped(profile_tool_scope(&it.scope)))
+        }
         Command::AgentProfileRemove(it) => {
             if it.hash.is_none() {
                 return Err("agent_profile.remove proposal must pin hash");

@@ -1475,6 +1475,16 @@
             "null"
           ]
         },
+        "digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "role": {
           "anyOf": [
             {
@@ -15540,6 +15550,16 @@
               "type": [
                 "boolean",
                 "null"
+              ]
+            },
+            "digest": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Sha256"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "role": {

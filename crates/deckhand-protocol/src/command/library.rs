@@ -269,7 +269,7 @@ args! {
     pub struct AgentProfileArchive { role: Line, scope: ProfileScope, archived: bool ; hash: Sha256 }
     pub struct AgentProfilePurge { role: Line, scope: ProfileScope }
     /// `all`: every one that isn't in Deckhand yet.
-    pub struct AgentProfileAdopt { which: OrAll<FromSource>, scope: ProfileScope ; role: Line, archive_source: bool }
+    pub struct AgentProfileAdopt { which: OrAll<FromSource>, scope: ProfileScope ; role: Line, archive_source: bool, digest: Sha256 }
     /// `harnesses`, `projects`: whose agents can start it, and where. `tools`: `all` is whatever its harness gives it. In
     /// what the core sends, one of these three that isn't there is `all`. An empty list of the others is none. `may_start_agents`: one that
     /// an agent starts may start others itself. Without it, it can't.

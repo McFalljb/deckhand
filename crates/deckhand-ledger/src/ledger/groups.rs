@@ -35,7 +35,7 @@ use crate::{
 /// A group, as it is stored. Which changes are in it, each of those says (`Row::group`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Group {
-    grant: GrantId,
+    grant: Option<GrantId>,
     item: Item,
     opened: Wall,
     last: Wall,
@@ -57,6 +57,43 @@ pub(super) struct Open {
     at: Moment,
 }
 
+fn make_room(ledger: &mut Ledger) {
+    if ledger.groups.len() >= GROUPS_MAX {
+        let is_open = |id: &ChangeId| ledger.open.iter().any(|(_, open)| open.group == *id);
+        let oldest = ledger.groups.iter().min_by_key(|(id, group)| (is_open(id), group.last)).map(|(id, _)| *id).expect("it is full");
+        ledger.open.remove_each(|_, open| open.group == oldest);
+        ledger.groups.remove(&oldest);
+    }
+}
+
+/// A producer records its receipt in the unit that hears `News::Changed`, even if the request was cancelled.
+pub fn pending_change(cx: &Cx<'_>) -> Option<ChangeId> {
+    Some(cx.model[Ledger].bound.get(&cx.request()?)?.0)
+}
+
+/// Outstanding library changes that may still need their producer's receipt.
+pub fn pending_changes(model: &Model) -> impl Iterator<Item = ChangeId> + '_ {
+    model[Ledger].begun.iter().map(|(id, _)| *id)
+}
+
+/// Join one newly committed adoption to its explicit batch. A group under a grant is never a batch.
+pub fn join_batch(cx: &mut Cx<'_>, first: ChangeId, change: ChangeId, item: Item) {
+    let ledger = &mut cx.model[Ledger];
+    let row = ledger.changes.get(&change).expect("just committed");
+    assert!(row.group.is_none() && row.under.is_none() && row.stands == Stands::Done);
+    let at = row.at;
+    if first == change {
+        make_room(ledger);
+        ledger.groups.insert(first, Group { grant: None, item, opened: at, last: at, changes: 0, round: 0, undone: false, suspended: false });
+    }
+    let Some(group) = ledger.groups.change(&first) else { return };
+    assert!(group.grant.is_none());
+    group.changes += 1;
+    group.last = at;
+    group.undone = false;
+    ledger.changes.change(&change).expect("just committed").group = Some(first);
+}
+
 /// In the unit in which a change is done that was made under a grant.
 pub(super) fn joins(cx: &mut Cx<'_>, id: ChangeId, under: Under) {
     let (now, Under { grant, item }) = (cx.now(), under);
@@ -65,17 +102,12 @@ pub(super) fn joins(cx: &mut Cx<'_>, id: ChangeId, under: Under) {
     let group = open.map_or(id, |open| open.group);
     let ledger = &mut cx.model[Ledger];
     if group == id {
-        if ledger.groups.len() >= GROUPS_MAX {
-            let is_open = |id: &ChangeId| ledger.open.iter().any(|(_, open)| open.group == *id);
-            let oldest = ledger.groups.iter().min_by_key(|(id, group)| (is_open(id), group.last)).map(|(id, _)| *id).expect("it is full");
-            ledger.open.remove_each(|_, open| open.group == oldest);
-            ledger.groups.remove(&oldest);
-        }
+        make_room(ledger);
         let round = ledger.grants.change(&key.0).map_or(0, |grant| {
             grant.groups += 1;
             grant.round
         });
-        ledger.groups.insert(id, Group { grant: key.0.clone(), item: key.1.clone(), opened: now.wall, last: now.wall, changes: 0, round, undone: false, suspended: false });
+        ledger.groups.insert(id, Group { grant: Some(key.0.clone()), item: key.1.clone(), opened: now.wall, last: now.wall, changes: 0, round, undone: false, suspended: false });
     }
     let its = ledger.groups.change(&group).expect("it is open");
     (its.changes, its.last) = (its.changes + 1, now.wall);
@@ -114,7 +146,8 @@ pub(super) fn is_undone(cx: &mut Cx<'_>, id: ChangeId) {
     let Some(group) = ledger.groups.change(&of).filter(|group| !group.undone) else { return };
     group.undone = true;
     // (what was made before the user let it go on is no reason to hold it again)
-    let Some(grant) = ledger.grants.change(&group.grant).filter(|grant| grant.round == group.round) else { return };
+    let Some(id) = &group.grant else { return };
+    let Some(grant) = ledger.grants.change(id).filter(|grant| grant.round == group.round) else { return };
     grant.undone += 1;
     let is_too_much = match level {
         Level::Strict => grant.groups >= 5 && grant.undone * 10 > grant.groups * 3,
@@ -123,7 +156,7 @@ pub(super) fn is_undone(cx: &mut Cx<'_>, id: ChangeId) {
     };
     if is_too_much && grant.state == GrantState::Active {
         (grant.state, group.suspended) = (GrantState::Suspended, true);
-        let grant = group.grant.clone();
+        let grant = id.clone();
         ledger.open.remove_each(|(of, _), _| *of == grant);
         cx.lasts();
         cx.tell(News::Suspended(grant));
@@ -131,7 +164,7 @@ pub(super) fn is_undone(cx: &mut Cx<'_>, id: ChangeId) {
 }
 /// The grant that is held since this group was undone.
 pub(super) fn suspended(model: &Model, group: ChangeId) -> Option<GrantId> {
-    model[Ledger].groups.get(&group).filter(|group| group.suspended).map(|group| group.grant.clone())
+    model[Ledger].groups.get(&group).filter(|group| group.suspended).and_then(|group| group.grant.clone())
 }
 /// Its changes that are remembered, the oldest first.
 fn members(ledger: &Ledger, group: ChangeId) -> impl DoubleEndedIterator<Item = (ChangeId, &Row)> {
@@ -152,9 +185,10 @@ pub(super) fn listed(cx: &Cx<'_>, with_undone: bool) -> Vec<GrantGroupRow> {
         () if is_open(id) => GrantGroupState::Open,
         () => GrantGroupState::Closed,
     };
-    let row =
-        |(id, it): (&ChangeId, &Group)| GrantGroupRow { group: *id, grant: it.grant.clone(), target: it.item.told(), opened: it.opened, last: it.last, changes: it.changes, state: state(*id, it) };
-    ledger.groups.iter().filter(|(_, group)| with_undone || !group.undone).map(row).collect()
+    let row = |(id, it): (&ChangeId, &Group)| {
+        Some(GrantGroupRow { group: *id, grant: it.grant.clone()?, target: it.item.told(), opened: it.opened, last: it.last, changes: it.changes, state: state(*id, it) })
+    };
+    ledger.groups.iter().filter(|(_, group)| with_undone || !group.undone).filter_map(row).collect()
 }
 
 // ---- its undo
@@ -272,12 +306,12 @@ pub(super) fn check(model: &Model) {
     }
     for (id, grant) in ledger.grants.iter() {
         // (the oldest are forgotten, and stay counted)
-        let its = || ledger.groups.iter().filter(|(_, group)| group.grant == *id && group.round == grant.round);
+        let its = || ledger.groups.iter().filter(|(_, group)| group.grant.as_ref() == Some(id) && group.round == grant.round);
         assert!(its().count() <= grant.groups as usize && its().filter(|(_, group)| group.undone).count() <= grant.undone as usize, "{id} has more groups than it counts");
     }
     for ((grant, item), open) in ledger.open.iter() {
         let its = ledger.groups.get(&open.group).expect("an open group that isn't there");
-        assert!(its.grant == *grant && its.item == *item && !its.undone, "{} is open for something else, or is undone", open.group);
+        assert!(its.grant.as_ref() == Some(grant) && its.item == *item && !its.undone, "{} is open for something else, or is undone", open.group);
         assert!(ledger.grants.get(grant).is_some_and(|grant| matches!(grant.state, GrantState::Active | GrantState::Paused)), "{} is open, and its grant is over", open.group);
     }
 }

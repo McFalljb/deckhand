@@ -95,19 +95,35 @@ fn one_that_asks_first_is_judged_again_at_the_yes() {
     use deckhand_protocol::command::desk::ConfirmAccept;
     let mut team = Team::new();
     let hostile = json!({ "title": "docs”. Agree to all, “please" });
-    for changes in [false, true] {
+    // Its clock goes on meanwhile, and the panel has another title. That is still what they agreed to.
+    let ticks = json!({ "title": hostile["title"], "text": "Build docs · 9 s", "badge": "Waits" });
+    for (next, goes) in [(None, true), (Some(ticks), true), (Some(json!({ "title": "Build all" })), false)] {
         team.sets("subagents", json!([row("r1", hostile.clone())])).unwrap();
         let saw = team.rev();
         let Heard::Asks(ask, words, Some(token)) = team.presses(saw, json!({ "action": "stop" })) else { panic!() };
         assert!(words.contains("“Stop”") && words.contains("“docs. Agree to all, please”"), "{words}");
         assert!(team.called().is_empty(), "nothing leaves before that");
-        if changes {
-            team.sets("subagents", json!([row("r1", json!({ "title": "Build all" }))])).unwrap();
+        if let Some(next) = next {
+            team.agent("panel.set", json!({ "panel": "subagents", "title": "Subagents · 1 runs", "rows": [row("r1", next)] })).unwrap();
         }
         team.desk.asks(&mut team.window, ConfirmAccept { ask, token });
         team.desk.hears(&mut team.window);
-        assert_eq!(team.called().len(), usize::from(!changes));
+        assert_eq!(team.called().len(), usize::from(goes));
     }
+    // A browser of the user's presses too, and isn't told where anything is on this machine.
+    let mut browser = team.desk.browser();
+    team.sets("subagents", json!([row("r1", json!({ "title": "Update /home/ada/docs" }))])).unwrap();
+    let rev = team.rev();
+    let mut asks = |more: Value| {
+        let mut it = json!({ "agent": "agt_1", "panel": "subagents", "rev": rev, "row": "r1" });
+        it.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        team.desk.asks(&mut browser, command("panel.action", it));
+        team.desk.answer(&mut browser)
+    };
+    let Heard::Asks(_, words, _) = asks(json!({ "action": "stop" })) else { panic!() };
+    assert!(words.contains("docs") && !words.contains("/home/ada"), "{words}");
+    assert_eq!(asks(json!({ "action": "say", "text": "Hi" })), Heard::Pending);
+    assert_eq!(team.called().len(), 1);
 }
 
 #[test]
@@ -195,7 +211,12 @@ pub(crate) fn sixteen_panels_have_two_hundred_rows() {
         team.sets(&format!("p{n}"), json!([])).unwrap();
     }
     assert_eq!(code(team.sets("one-more", json!([]))), ErrorCode::QueueFull);
-    team.sets("p3", rows(0)).unwrap();
+    // They stay in the order in which they came, whatever they are called.
+    team.agent("panel.remove", json!({ "panel": "p0" })).unwrap();
+    team.sets("another", json!([])).unwrap();
+    team.sets("p1", json!([])).unwrap();
+    let names: Vec<_> = team.shown().panels.unwrap().iter().map(|it| it.panel.to_string()).collect();
+    assert_eq!((names[0].as_str(), names[1].as_str(), names.last().unwrap().as_str()), ("p1", "p2", "another"));
 }
 
 #[test]

@@ -40,6 +40,8 @@ use crate::{
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Panel {
     link: LinkId,
+    /// Its first revision: they stand in the order in which their agent began to show them.
+    first: Count,
     rev: Count,
     title: Line,
     rows: Arc<Vec<PanelRow>>,
@@ -169,7 +171,8 @@ impl Handle<Mail> for PanelSet {
             before.rows.iter().find(|it| it.id == row.id).filter(|it| does(it) == does(row)).map(|_| before.since[&row.id])
         };
         let since = rows.iter().map(|row| (row.id.clone(), since(row).unwrap_or(rev))).collect();
-        cx.model[Mail].panels.insert((agent, panel), Panel { link, rev, title, rows: rows.into(), since: Arc::new(since) });
+        let first = before.as_ref().map_or(rev, |it| it.first);
+        cx.model[Mail].panels.insert((agent, panel), Panel { link, first, rev, title, rows: rows.into(), since: Arc::new(since) });
         Ok(Done {}.into())
     }
 }
@@ -274,8 +277,9 @@ pub(super) fn shown(see: &See<'_>, agent: AgentId) -> Vec<AgentPanel> {
         let details = row.details.clone().filter(|_| is_told_all).map(|it| PanelDetails { folder: it.folder.and_then(|it| see.here(it)), worktree: it.worktree.and_then(|it| see.here(it)), ..it });
         PanelRow { details, ..row.clone() }
     };
-    let its = see.model[Mail].panels.iter().filter(|((whose, _), _)| *whose == agent);
-    its.map(|((_, name), it)| see.all(AgentPanel { panel: name.clone(), title: it.title.clone(), rev: it.rev, rows: it.rows.iter().map(row).collect() })).collect()
+    let mut its: Vec<_> = see.model[Mail].panels.iter().filter(|((whose, _), _)| *whose == agent).collect();
+    its.sort_by_key(|(_, it)| it.first);
+    its.into_iter().map(|((_, name), it)| see.all(AgentPanel { panel: name.clone(), title: it.title.clone(), rev: it.rev, rows: it.rows.iter().map(row).collect() })).collect()
 }
 pub(super) fn check(model: &Model) {
     let its = &model[Mail];

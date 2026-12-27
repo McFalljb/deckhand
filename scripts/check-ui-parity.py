@@ -96,6 +96,21 @@ ALLOWED: dict[str, str] = {
     "set_memory_cross_project": "Replaced by set_project_memory_link, one project at a time.",
     "show_hidden": "The sidebar's eye sends set_filter with show_hidden.",
     "start_home": "Opening Atlas starts it (set_home).",
+    # v2's command does it, from the same place in Settings
+    "add_antigravity_account": "agent.account.add.",
+    "add_claude_account": "agent.account.add.",
+    "harness_overlay_set": "agent.rule.set.",
+    "remove_antigravity_account": "agent.account.remove.",
+    "remove_claude_account": "agent.account.remove.",
+    "rename_antigravity_account": "agent.account.rename.",
+    "rename_claude_account": "agent.account.rename.",
+    "reset_project_harnesses": "agent.configure_reset.",
+    "set_agent_model": "atlas.set_model.",
+    "set_antigravity_account_default": "agent.account.set_default.",
+    "set_claude_account_default": "agent.account.set_default.",
+    "set_harness_model": "agent.configure.",
+    "set_job_limits": "job.set_limits.",
+    "set_project_harness": "agent.configure, with the project as its place.",
 }
 
 

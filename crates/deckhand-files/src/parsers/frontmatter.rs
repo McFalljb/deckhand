@@ -53,12 +53,13 @@ fn is_fence(line: &str) -> bool {
     line.trim_end_matches('\r').strip_prefix("---").is_some_and(|rest| rest.trim_matches([' ', '\t']).is_empty())
 }
 
-/// Whether a block has a key at all: one without is text between two lines.
-pub fn has_key(front: &str) -> bool {
-    front.lines().any(|line| {
-        let name = line.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-        line.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && name.trim_start_matches([' ', '\t']).starts_with(':')
-    })
+/// The key at the start of a line, without its quotes, if it has a pair of them. `None`: the line says nothing by itself, also if there is only
+/// one of the two: nobody can tell then what it was to be.
+pub fn key(line: &str) -> Option<&str> {
+    let written = line.split_once(':')?.0.trim_end_matches([' ', '\t']);
+    let key = ['"', '\''].into_iter().find_map(|quote| written.strip_prefix(quote)?.strip_suffix(quote)).unwrap_or(written);
+    let is_name = key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && key.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'));
+    is_name.then_some(key)
 }
 
 /// The lines of a block, without the end of the last one.
@@ -70,15 +71,23 @@ pub fn lines(front: &str) -> Vec<&str> {
     front.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).collect()
 }
 
-/// `# …` at the start or after a space is a comment, but not in a quoted value.
+/// `# …` at the start, after a space or right behind a quote that ends is a comment, but not in a quoted value or in a quoted item of a list. (In
+/// plain words a quote is a sign like any other.)
 pub fn without_comment(value: &str) -> &str {
     let value = value.trim();
-    if value.starts_with(['"', '\'']) {
-        return value;
+    let has_quoted = value.starts_with(['[', '"', '\'']);
+    let mut at = usize::from(value.starts_with('['));
+    loop {
+        let item = value[at..].trim_start_matches([' ', '\t']);
+        let rest = if has_quoted && item.starts_with(['"', '\'']) { quoted(item, false).ok().map(|(_, rest)| rest) } else { None };
+        at = rest.map_or(at, |rest| value.len() - rest.len());
+        let begins = |n: usize| at + n == 0 || n == 0 && rest.is_some() || value[..at + n].ends_with([' ', '\t']);
+        match value[at..].char_indices().find(|(n, c)| *c == ',' || *c == '#' && begins(*n)) {
+            Some((n, ',')) => at += n + 1,
+            Some((n, _)) => return value[..at + n].trim(),
+            None => return value,
+        }
     }
-    let is_comment = |at: &usize| *at == 0 || value[..*at].ends_with([' ', '\t']);
-    let end = value.match_indices('#').map(|(at, _)| at).find(is_comment).unwrap_or(value.len());
-    value[..end].trim()
 }
 
 /// Why a quoted value can't be read.
@@ -206,6 +215,49 @@ pub fn list(value: &str) -> Vec<String> {
     }
 }
 
+/// The same, for whoever may not miss one. `None`: something in it isn't one plain or quoted value, or would be left out, like a quote or a
+/// bracket that never ends, or nothing between two commas.
+pub fn whole_list(value: &str) -> Option<Vec<String>> {
+    let (whole, value) = (value.trim(), without_comment(value));
+    // (one that begins right behind a quote may have been meant as a part of the list)
+    if !value.is_empty() && whole[value.len()..].starts_with('#') {
+        return None;
+    }
+    let mut rest = if let Some(inner) = value.strip_prefix('[') { inner.strip_suffix(']')? } else { value }.trim();
+    let mut items = Vec::new();
+    while !rest.is_empty() {
+        let item;
+        if rest.starts_with(['"', '\'']) {
+            (item, rest) = quoted(rest, false).ok()?;
+            // (behind the last one there can be a comment)
+            rest = if ends(rest) { "" } else { rest.trim_start().strip_prefix(',')?.trim_start() };
+        } else {
+            let (raw, after) = rest.split_once(',').unwrap_or((rest, ""));
+            item = without_comment(raw).to_owned();
+            rest = if item == raw.trim() { after.trim_start() } else { "" };
+            is_plain(&item).then_some(())?;
+        }
+        (!item.is_empty()).then(|| items.push(item))?;
+    }
+    Some(items)
+}
+
+/// What follows the `- ` of a line in a list, by the same rule.
+pub fn whole_item(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.starts_with(['"', '\'']) {
+        return quoted(value, false).ok().filter(|(item, rest)| !item.is_empty() && ends(rest)).map(|(item, _)| item);
+    }
+    let item = without_comment(value);
+    (!item.is_empty() && is_plain(item)).then(|| item.to_owned())
+}
+
+/// Whether it is one value without quotes, and nothing that was to be more than one.
+fn is_plain(item: &str) -> bool {
+    let is_even = |open: char, close: char| item.matches(open).count() == item.matches(close).count();
+    !item.starts_with(['-', '[', '{', '|', '>', '"', '\'']) && is_even('[', ']') && is_even('{', '}') && !item.contains(',') && !item.contains(": ") && !item.ends_with(':')
+}
+
 /// The items of the `- …` lines from `start` on, and the line after them.
 pub fn block_list(lines: &[&str], start: usize) -> (Vec<String>, usize) {
     let mut items = Vec::new();
@@ -235,7 +287,7 @@ pub fn block_text(value: &str, lines: &[&str], start: usize) -> Option<(String, 
         }
         rest = &rest[1..];
     }
-    if !rest.trim().is_empty() && !rest.trim().starts_with('#') {
+    if !rest.trim().is_empty() && !(rest.starts_with([' ', '\t']) && rest.trim().starts_with('#')) {
         return None;
     }
     let is_blank = |line: &&&str| line.trim().is_empty();

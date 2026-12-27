@@ -60,6 +60,9 @@ pub trait Drive {
     // ---- whole acts of its own
     /// A file, by the rules of [`crate::read`].
     fn read_whole(&mut self, path: &Path, most: usize, over: Over) -> Result<Whole, ReadError>;
+    /// All of a file, by [`crate::read::Of::Remembered`]. `within`: the real folder that it has to be right in, and then no link at its end
+    /// is followed either.
+    fn read_to_remember(&mut self, path: &Path, within: Option<&Path>, most: usize) -> Result<Whole, ReadError>;
     /// Opens a chat, by [`crate::read::Of::Chat`]. `root`: the real folder of the harness's chats.
     fn chat(&mut self, path: &Path, root: &Path) -> Result<Self::File, ReadError>;
     /// So much of an open file from this byte on. Fewer only at its end.

@@ -388,6 +388,31 @@ fn a_file_with_the_name_of_an_agents_folder_is_a_sign_in() {
     one(&mut real(&folder.1.join("home/ada"), &Steps::default()), &folder.1);
 }
 
+/// What is remembered is right in the folder that is named, and no link and no secret: on both disks.
+#[test]
+fn what_is_read_to_remember_is_in_its_folder_itself() {
+    let (disk, folder, steps) = (Disk::default(), Root::new(), Steps::default());
+    let says = |files: &mut dyn Files, root: &Path| {
+        let at = |way: &str| Place::new(root.join(way).to_str().unwrap()).unwrap();
+        let within = at("w/a");
+        let mut read = |way: &str, within| files.read_to_remember(&at(way), within, 100).map(|read| (String::from_utf8(read.bytes).unwrap(), read.is.at == at("w/a/one"))).map_err(|why| why.code());
+        [read("w/a/one", Some(&within)), read("w/a/link", Some(&within)), read("w/a/link", None), read("w/two", Some(&within)), read("w/a/key.pem", Some(&within)), read("w/a/to-key", None)]
+    };
+    for (way, text) in [("w/a/one", "one"), ("w/two", "two"), ("w/a/key.pem", "secret")] {
+        disk.put(Path::new("/").join(way), text);
+        fs::create_dir_all(folder.1.join("w/a")).unwrap();
+        fs::write(folder.1.join(way), text).unwrap();
+    }
+    for (way, to) in [("w/a/link", "one"), ("w/a/to-key", "key.pem")] {
+        disk.link(Path::new("/").join(way), to);
+        std::os::unix::fs::symlink(to, folder.1.join(way)).unwrap();
+    }
+    let one = || Ok(("one".to_string(), true));
+    let want = [one(), Err(ErrorCode::NotReadable), one(), Err(ErrorCode::NoAccess), Err(ErrorCode::CredentialsFile), Err(ErrorCode::CredentialsFile)];
+    assert_eq!(says(&mut disk.files(), "/".as_ref()), want);
+    assert_eq!(says(&mut real(&folder.1.join("home/ada"), &steps), &folder.1), want);
+}
+
 /// By hand, as others read it: <https://specifications.freedesktop.org/trash-spec/>.
 #[test]
 fn the_note_in_the_trash_says_where_it_was() {

@@ -486,9 +486,16 @@ fn each_choice_about_a_tool_says_where() {
 /// Where a skill is offered is said. Left out, it is never everywhere.
 #[test]
 fn a_scope_says_everywhere_or_names_something() {
-    let nothing =
-        [json!({}), json!({ "all": false }), json!({ "projects": [] }), json!({ "projects": ["prj_2"], "models": [] }), json!({ "all": true, "projects": ["prj_2"] }), json!({ "projects": null })];
-    let something = [json!({ "all": true }), json!({ "projects": ["prj_2"] }), json!({ "harnesses": ["pi"], "models": ["m"] })];
+    let nothing = [
+        json!({}),
+        json!({ "all": false }),
+        json!({ "projects": [] }),
+        json!({ "projects": ["prj_2"], "models": [] }),
+        json!({ "all": true, "projects": ["prj_2"] }),
+        json!({ "folders": [] }),
+        json!({ "projects": null }),
+    ];
+    let something = [json!({ "all": true }), json!({ "projects": ["prj_2"] }), json!({ "folders": ["/srv/notes"] }), json!({ "harnesses": ["pi"], "models": ["m"] })];
     // whether it can be left out
     for (command, without) in [
         (json!({ "type": "skill.scope", "skill": "review" }), false),
@@ -534,6 +541,7 @@ fn nothing_left_out_means_all_of_it() {
         (profile("tools", json!({ "tools": [] })), "at least one"),
         (profile("harnesses", json!({ "harnesses": [] })), "at least one"),
         (profile("projects", json!({ "projects": [] })), "at least one"),
+        (profile("projects", json!({})), "say which"),
     ] {
         let why = taken(command.clone()).expect_err(&command.to_string());
         assert!(why.contains(refused), "{command}: {why}");
@@ -552,6 +560,7 @@ fn nothing_left_out_means_all_of_it() {
         profile("harnesses", json!({ "harnesses": ["pi"] })),
         profile("projects", all),
         profile("projects", json!({ "projects": ["prj_2"] })),
+        profile("projects", json!({ "folders": ["~/notes"] })),
     ] {
         assert_eq!(taken(command.clone()), Ok(()), "{command}");
     }

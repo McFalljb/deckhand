@@ -10,7 +10,7 @@ use std::{
 };
 
 use deckhand_files::{
-    acts::{Errno, Id, Kind, ReadError, SignIn, Sync, Thing, Was},
+    acts::{Errno, Id, Kind, Over, ReadError, SignIn, Sync, Thing, Was, Whole},
     credentials::{Credentials, Sees},
     read::Stamp,
     save::{Saved, Why},
@@ -371,6 +371,17 @@ impl Tree {
         let (real, node) = self.open_any(path, follows)?;
         if is_one(&real) { Err(ReadError::Credential) } else { Ok((real, node)) }
     }
+    pub fn open_to_remember(&self, path: &Path, within: Option<&Path>) -> Result<(PathBuf, u64), ReadError> {
+        if self.credentials.is_secret(path) {
+            return Err(ReadError::Credential);
+        }
+        let (real, node) = self.open_any(path, within.is_none())?;
+        match within {
+            _ if self.credentials.is_secret(&real) => Err(ReadError::Credential),
+            Some(within) if real.parent() != Some(within) => Err(ReadError::Elsewhere),
+            _ => Ok((real, node)),
+        }
+    }
     pub fn open_chat(&self, path: &Path, root: &Path) -> Result<(PathBuf, u64), ReadError> {
         let (real, node) = self.open_any(path, false)?;
         if real.starts_with(root) { Ok((real, node)) } else { Err(ReadError::Elsewhere) }
@@ -386,6 +397,16 @@ impl Tree {
             return Err(ReadError::NotAFile);
         }
         if self.is_sign_in(node) { Err(ReadError::Credential) } else { Ok((real, node)) }
+    }
+    pub fn whole(&self, (real, node): (PathBuf, u64), most: usize, over: Over) -> Result<Whole, ReadError> {
+        let text = self.text(node);
+        let cut = text.len() > most;
+        let bytes = match over {
+            Over::Refuse if cut => return Err(ReadError::TooLarge),
+            Over::Tail => &text[text.len().saturating_sub(most)..],
+            _ => &text[..text.len().min(most)],
+        };
+        Ok(Whole { bytes: bytes.into(), cut, is: self.thing(node, &real), real })
     }
     pub fn text(&self, node: u64) -> &[u8] {
         let Holds::File(text) = &self.nodes[&node].holds else { panic!("it isn't a file") };

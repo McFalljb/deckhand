@@ -107,6 +107,11 @@ impl System {
     fn thing_open(&self, file: &File, path: &Path) -> Result<Thing, Errno> {
         Ok(self.thing(&stat_open(file)?, None, path, None))
     }
+    fn whole(&self, mut file: read::Opened, most: usize, over: Over) -> Result<Whole, ReadError> {
+        let (real, is) = (file.real().to_owned(), self.thing_open(file.file(), file.real())?);
+        let read::Contents { bytes, cut } = file.read(most, over)?;
+        Ok(Whole { bytes, cut, real, is })
+    }
 }
 
 /// A folder that is open to look names up in it, and where it was then.
@@ -367,10 +372,11 @@ impl Drive for System {
     }
 
     fn read_whole(&mut self, path: &Path, most: usize, over: Over) -> Result<Whole, ReadError> {
-        let mut file = read::open(path, Links::Follow, Of::Anyone(&self.credentials))?;
-        let (real, is) = (file.real().to_owned(), self.thing_open(file.file(), file.real())?);
-        let read::Contents { bytes, cut } = file.read(most, over)?;
-        Ok(Whole { bytes, cut, real, is })
+        self.whole(read::open(path, Links::Follow, Of::Anyone(&self.credentials))?, most, over)
+    }
+    fn read_to_remember(&mut self, path: &Path, within: Option<&Path>, most: usize) -> Result<Whole, ReadError> {
+        let links = if within.is_some() { Links::Refuse } else { Links::Follow };
+        self.whole(read::open(path, links, Of::Remembered { within, credentials: &self.credentials })?, most, Over::Refuse)
     }
     fn chat(&mut self, path: &Path, root: &Path) -> Result<OpenFile, ReadError> {
         let file = read::open(path, Links::Refuse, Of::Chat { root, credentials: &self.credentials })?;
@@ -405,7 +411,7 @@ impl Drive for System {
     }
 
     fn is_secret(&self, path: &Path) -> bool {
-        self.credentials.is_credential(path) || self.credentials.is_secret_place(path)
+        self.credentials.is_secret(path)
     }
     fn class(&self, path: &Path) -> SignIn {
         self.credentials.class(path)

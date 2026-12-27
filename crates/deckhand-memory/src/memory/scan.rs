@@ -76,6 +76,10 @@ pub fn an_error(text: &str) -> Result<(), Refusal> {
     }
     looks_harmless(text, true)
 }
+/// Whether agents may be given this at all, whatever it is for: a whole file with its line ends, too.
+pub fn is_harmless(text: &str) -> Result<(), Refusal> {
+    looks_harmless(text, true)
+}
 fn is_short(what: &str, text: &str) -> Result<(), Refusal> {
     let long = text.chars().count();
     let then = if what == "error" { "Give only the line that says what went wrong." } else { "Save one fact, in fewer words." };
@@ -149,6 +153,7 @@ mod tests {
             assert_eq!(a_text(plain).unwrap(), plain);
         }
         assert!(a_text(&"ä".repeat(TEXT_CHARS_MAX)).is_ok(), "characters, and not bytes");
+        assert!(is_harmless(&format!("---\nname: a\n---\n\t{}", "x\n".repeat(TEXT_CHARS_MAX))).is_ok() && is_harmless(split).is_err() && is_harmless(secret).is_err());
         assert!(an_error("error[E0308]:\n\tmismatched types").is_ok() && an_error(secret).is_err() && an_error("\u{1b}[31mred").is_err());
         assert!(["", " \n\t"].iter().all(|empty| an_error(empty).is_err_and(|why| why.code() == ErrorCode::BadArguments)), "whoever brings it in");
     }

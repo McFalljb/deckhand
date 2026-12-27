@@ -33,7 +33,61 @@ fn a_block_is_found_byte_for_byte() {
     for (raw, blank, wanted) in cases {
         assert_eq!(front::split(raw, blank), wanted, "{raw:?}");
     }
-    assert!(front::has_key("id : a\n") && front::has_key("\n_x: 1") && !front::has_key("just plain prose\n") && !front::has_key("  id: a\n"));
+}
+/// **Half a pair of quotes is no key:** whoever read it as one, or as none and went on, would give more than the file does.
+#[test]
+fn a_line_has_a_key_or_says_nothing() {
+    for (line, key) in [
+        ("id : a", Some("id")),
+        ("_x: 1", Some("_x")),
+        ("scope-2:", Some("scope-2")),
+        ("\"mode\": a", Some("mode")),
+        ("'mode' \t: a", Some("mode")),
+        ("url: http://a:1", Some("url")),
+        ("\"mode: read-only", None),
+        ("mode\": read-only", None),
+        ("'mode\": read-only", None),
+        ("\": a", None),
+        ("\"\": a", None),
+        ("my key: a", None),
+        ("mode read-only", None),
+        ("  id: a", None),
+        ("- id: a", None),
+        ("# id: a", None),
+        ("2x: a", None),
+        (": a", None),
+        ("", None),
+    ] {
+        assert_eq!(front::key(line), key, "{line:?}");
+    }
+}
+/// **There is one place where a comment begins,** whoever asks: what is told without it, and what is read of it, are the same.
+#[test]
+fn a_comment_begins_behind_what_is_quoted() {
+    for (value, left) in [
+        ("a, b # c", "a, b"),
+        ("a#b", "a#b"),
+        ("it's # c", "it's"),
+        ("a, 'b # c'", "a, 'b"),
+        ("# c", ""),
+        ("\"a # b\"", "\"a # b\""),
+        ("\"a\"#c", "\"a\""),
+        ("\"a\", 'b # c' # d", "\"a\", 'b # c'"),
+        ("\"a\", for all # c", "\"a\", for all"),
+        ("\"a\" b # c", "\"a\" b"),
+        ("\"a # b", "\"a"),
+        ("[\"a # b\", c] # d", "[\"a # b\", c]"),
+        ("[a, 'it''s, #1'] # d", "[a, 'it''s, #1']"),
+    ] {
+        assert_eq!(front::without_comment(&format!("  {value} ")), left, "{value:?}");
+        assert_eq!(front::without_comment(left), left, "once more");
+        assert_eq!(front::unquote(value), front::unquote(left), "{value:?}");
+        assert_eq!(front::list(value), front::list(left), "{value:?}");
+    }
+    let bad = ["\"a\"#, b", "[\"a\"#, b]", "[\"a\", b # c, d]", "\"a # b"];
+    assert!(bad.iter().all(|value| front::whole_list(value).is_none()));
+    assert_eq!(front::whole_item("\"bash\" # why"), Some("bash".into()));
+    assert!(["\"bash # x", "\"bash\"#x", "\"bash\" x", "'bash"].iter().all(|item| front::whole_item(item).is_none()));
 }
 
 #[test]
@@ -100,6 +154,8 @@ fn a_loose_value_loses_its_quotes_and_its_comment() {
     assert_eq!(front::list("[a, \"b, c\", 'd', ] # e"), ["a", "b, c", "d"]);
     assert_eq!(front::list("a, 'b' ,, c"), ["a", "b", "c"]);
     assert_eq!(front::list("[]"), Vec::<String>::new());
+    assert_eq!(front::list("[\"/w/site #2\", 'it''s, #1', c#, d] # e, \"f"), ["/w/site #2", "it's, #1", "c#", "d"], "a comment begins behind the list");
+    assert_eq!(front::list("[\"a, b # c"), ["[\"a", "b"], "a quote that never ends hides no comment");
 }
 
 #[test]
@@ -403,7 +459,7 @@ proptest! {
             front::block_text(&text, &lines, start);
             front::after_entry(&lines, start, "");
         }
-        let _ = (front::parse_flat(&text), front::list(&text), front::has_key(&text));
+        let _ = (front::parse_flat(&text), front::list(&text), front::whole_list(&text), front::key(&text), front::without_comment(&text));
         let _ = (toml::table_names(&text, "a"), toml::digest(&text, |_, _| false), toml::root_values(&text));
         let parted = shell::commands(&text, Mode::Secrets);
         prop_assert!(parted.iter().all(|command| text.contains(command.as_str())));

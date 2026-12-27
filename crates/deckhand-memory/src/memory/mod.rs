@@ -6,7 +6,8 @@
 //! **What others use** is in this file.
 //! - **Who may see and change what** is `Sees`, for every route. A command has it from `asked`; whoever tells an agent something by itself
 //!   from `unasked` or `at_start`. A query takes its sets, and `Sees::may` answers for a single row. It holds for one step. After a wait it
-//!   is asked again, and `Sees::covers` says whether what was found may still be shown.
+//!   is asked again, and `Sees::covers` says whether what was found may still be shown. The library goes by the same rules of who gets how far:
+//!   `looks_after_all`, `gets_to_its_project`.
 //! - **What `harness` knows is told beforehand:** which accounts the user has chosen (`signs_in`), and with which one each agent runs,
 //!   in which chat (`works_as`).
 //! - **The index of the chats** is told where they are (`chats_are_in`) and that somebody says more (`has_more`). What is asked of it, it
@@ -15,8 +16,8 @@
 //!   said. An index follows by each one's `version`. What each pinned one takes at a start is `takes_at_start`, and `owner_told` says whose a note is.
 //! - **Timelines** are what happened, entry by entry. `timelines`, `entries`, `block` and `cover` tell what somebody sees of them, and `brings` takes in one
 //!   that was elsewhere. An entry, like a note, is what the store says now: read it anew before it is shown.
-//! - **Whoever writes something else down for later agents** asks first: whether its text may be there at all (`a_text`), whether it says
-//!   something that was forgotten (`may_be_saved`), and whether agents may write any more today (`is_within_the_day`). `News::Forgotten` comes with
+//! - **Whoever writes something else down for later agents** asks first: whether its text may be there at all (`a_text`; of a
+//!   whole file, `is_harmless`), whether it says something that was forgotten (`may_be_saved`), and whether agents may write any more today (`is_within_the_day`). `News::Forgotten` comes with
 //!   each forgetting, and `is_forgotten_by` says whether a text says that.
 //! - **Whoever brings notes in** says first what was forgotten (`brings_forgotten`), and then brings each note with its id (`brings_note`).
 
@@ -57,14 +58,14 @@ use crate::{
     views::See,
     workspace,
 };
-pub use access::{Act, Chat, Owner, Row, Sees, SignIn, Those, What, Whose};
+pub use access::{Act, Chat, Owner, Row, Sees, SignIn, Those, What, Whose, gets_to_its_project, looks_after_all};
 use access::{At, Route, Who};
 pub use forget::{Forgotten, brings_forgotten, is_forgotten_by, may_be_saved};
 pub use index::{LINE_MAX, chats_are_in, finds, has_more, indexed, searched};
 pub use links::in_projects;
 use links::{Link, Pair};
 pub use note::{Author, From, Note, Replaced, Source, brings_note, is_within_the_day, notes, takes_at_start, told as owner_told};
-pub use scan::a_text;
+pub use scan::{a_text, is_harmless};
 pub use timeline::{Block, Cover, Entry, Span, Timeline, block, brings, cover, entries, timelines};
 
 state! {

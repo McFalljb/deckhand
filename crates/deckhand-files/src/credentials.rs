@@ -105,7 +105,7 @@ impl Agent {
         let (files, folders): (&[&str], &[&str]) = match self {
             Self::Pi => return !pi_hides(rel),
             Self::Claude => (&["settings.json", "settings.local.json", "claude.md", "keybindings.json"], &["agents", "skills", "commands", "output-styles", "rules", "hooks", "themes", "workflows"]),
-            Self::Codex => (&["config.toml", "agents.md", "agents.override.md", "hooks.json"], &["prompts", "skills", "rules", "hooks"]),
+            Self::Codex => (&["config.toml", "agents.md", "agents.override.md", "hooks.json"], &["agents", "prompts", "skills", "rules", "hooks"]),
             Self::Copilot => (&["settings.json", "copilot-instructions.md", "lsp-config.json"], &["instructions", "skills", "agents"]),
             Self::Antigravity => {
                 return matches!(rel, "gemini.md" | "agents.md" | "config/skills.json") || rel.starts_with("config/skills/") || rel.starts_with("antigravity-cli/skills/");
@@ -396,6 +396,11 @@ impl Credentials {
             // (and those of another Deckhand of this user's, whose runtime folder has the usual name)
             || format!("{whole}/").contains("/run/v2/screens/")
             || self.user.iter().filter_map(|home| under(&whole, home)).any(|rel| SECRET_PLACES.iter().any(|place| is_in_or_at(rel, place)))
+    }
+
+    /// Whether nobody remembers what a file at `path` says, or shows it to somebody else: a sign-in, a key or another secret, by its name.
+    pub fn is_secret(&self, path: &Path) -> bool {
+        self.is_credential(path) || self.is_secret_place(path)
     }
 
     /// Whether what a file says is only for whoever sits here, and kept nowhere else, such as in a crash journal: by its name, or as

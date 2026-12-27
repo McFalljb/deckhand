@@ -97,18 +97,19 @@ pub struct Tools {
     pub servers: Option<OrAll<BTreeSet<String>>>,
 }
 
-/// What Deckhand's own four are if the user says nothing else, as in their templates.
+/// What Deckhand's own five are if the user says nothing else, as in their templates.
 struct Own {
     role: &'static str,
     mode: &'static str,
     thinking: &'static str,
     other_provider: bool,
 }
-const OWN: [Own; 4] = [
+const OWN: [Own; 5] = [
     Own { role: "worker", mode: "writer", thinking: "medium", other_provider: false },
     Own { role: "reviewer", mode: "read-only", thinking: "high", other_provider: true },
     Own { role: "researcher", mode: "read-only", thinking: "high", other_provider: false },
     Own { role: "simplifier", mode: "read-only", thinking: "high", other_provider: false },
+    Own { role: "explorer", mode: "read-only", thinking: "medium", other_provider: false },
 ];
 /// With these it asks whoever started it. One of Deckhand's own always has them.
 const ASKS: [&str; 2] = ["agent_send", "wait"];
@@ -117,8 +118,9 @@ const ASKS: [&str; 2] = ["agent_send", "wait"];
 pub fn pick(profile: &Profile<'_>, asked: &Wants<'_>, starter: Option<&Line>, has: &Has<'_>, rights: impl Fn(&Bounds) -> Result<AgentRights, Refusal>) -> Result<Picked, Refusal> {
     let (fields, mut warnings) = (profile.fields, vec![]);
     let own = OWN.iter().find(|own| profile.builtin && own.role == profile.role.as_str());
-    // (only a mode that isn't there is the usual one)
-    let mode = fields.mode.as_ref().map_or(own.map_or("writer", |own| own.mode), |mode| mode.as_str().trim()).to_lowercase();
+    // (only a mode that isn't there is the usual one. One of Deckhand's own that isn't known here only reads)
+    let usual = own.map_or(if profile.builtin { "read-only" } else { "writer" }, |own| own.mode);
+    let mode = fields.mode.as_ref().map_or(usual, |mode| mode.as_str().trim()).to_lowercase();
     if !["writer", "read-only"].contains(&mode.as_str()) {
         warnings.push(format!("The mode of {} can't be read, so it only reads.", profile.role));
     }

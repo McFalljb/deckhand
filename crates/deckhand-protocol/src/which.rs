@@ -10,7 +10,7 @@ use crate::{
     caller::AgentRole,
     id::{HasIds, JobId, NoticeId, PluginId, ProjectId, SeeId, SessionId, SkillId, TabId, no_ids},
     json::{Fields, Object},
-    macros::{args, by_fields, one_of},
+    macros::{args, by_fields, checked, one_of},
     text::{FileArg, HarnessId, Line},
 };
 
@@ -35,6 +35,15 @@ args! {
     pub struct TheseProjects { projects: NonEmpty<ProjectId> }
     pub struct TheseHarnesses { harnesses: NonEmpty<HarnessId> }
     pub struct TheseTools { tools: NonEmpty<Line> }
+}
+checked! {
+    /// `folders`: those that are no project here. Being in any of the two lists is enough.
+    pub struct ThesePlaces { ; projects: NonEmpty<ProjectId>, folders: NonEmpty<FileArg> }
+}
+impl ThesePlaces {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.projects.is_some() || self.folders.is_some() { Ok(()) } else { Err("name `projects` or `folders`, or say `all`: true") }
+    }
 }
 one_of! {
     /// Where a choice counts.

@@ -147,6 +147,47 @@ fn a_chat_is_read_only_in_its_folder_and_never_a_sign_in() {
     reads[0].check(true);
 }
 
+/// Whoever remembers a text gets none that is a secret by any of its names, and none from outside of the folder that they name.
+#[test]
+fn what_is_remembered_is_no_secret_and_right_in_its_folder() {
+    let world = world();
+    let agents = world.home.join("site/.deckhand/agents");
+    let (own, sibling, below) = (world.write("site/.deckhand/agents/a.md"), world.write("site/.deckhand/agents/stash"), world.write("site/.deckhand/agents/more/b.md"));
+    let (beside, key, sign_in) = (world.write("site/.deckhand/agents-2/c.md"), world.write(".ssh/id_rsa"), world.write(".codex/auth.json"));
+    let own_key = world.write("site/.deckhand/agents/deploy.pem");
+    let link = |to: &Path, name: &str| {
+        symlink(to, agents.join(name)).unwrap();
+        agents.join(name)
+    };
+    let (to_sibling, to_key, to_sign_in) = (link(&sibling, "sibling.md"), link(&key, "key.md"), link(&sign_in, "sign-in.md"));
+    let secret_name = link(&sibling, "old.pem");
+    let by_a_folder = link(beside.parent().unwrap(), "away").join("c.md");
+    let hard = agents.join("hard.md");
+    fs::hard_link(&sign_in, &hard).unwrap();
+    let credentials = Credentials::new(&world.places());
+    let of = |within| Of::Remembered { within, credentials: &credentials };
+
+    let reads = [&own, &sibling, &below, &beside, &key, &sign_in, &own_key].map(|path| Reads::of(path));
+    let why = |path: &Path, links, within| open(path, links, of(within)).unwrap_err();
+    for path in [&to_sibling, &to_key, &to_sign_in] {
+        assert!(matches!(why(path, Links::Refuse, Some(&agents)), ReadError::Link), "{}", path.display());
+    }
+    for path in [&below, &beside, &by_a_folder, &agents.join("more/../../agents-2/c.md")] {
+        assert!(matches!(why(path, Links::Refuse, Some(&agents)), ReadError::Elsewhere), "{}", path.display());
+    }
+    // By the name that is given, by the one that it leads to, and by which file it is.
+    for within in [Some(&*agents), None] {
+        assert!([&own_key, &key, &hard].iter().all(|path| matches!(why(path, Links::Refuse, within), ReadError::Credential)));
+        assert!([&to_key, &to_sign_in, &secret_name].iter().all(|path| matches!(why(path, Links::Follow, within), ReadError::Credential)));
+    }
+    // (as large as it is, that isn't what is said of it, since nobody looked)
+    assert!(matches!(open(&own, Links::Refuse, of(Some(&agents))).unwrap().read(7, Over::Refuse), Err(ReadError::TooLarge)));
+    reads.iter().for_each(|reads| reads.check(false));
+    assert_eq!(open(&own, Links::Refuse, of(Some(&agents))).unwrap().read(8, Over::Refuse).unwrap().bytes, b"the text");
+    assert_eq!(open(&to_sibling, Links::Follow, of(None)).unwrap().read(8, Over::Refuse).unwrap().bytes, b"the text", "where links may be");
+    reads[..2].iter().for_each(|reads| reads.check(true));
+}
+
 #[test]
 fn each_agents_folder_shows_only_what_the_user_writes_there() {
     let world = world();
@@ -172,6 +213,9 @@ fn each_agents_folder_shows_only_what_the_user_writes_there() {
         (".codex/hooks.json", false),
         (".codex/AGENTS.override.md", false),
         (".codex/version.json", true),
+        // (Codex keeps its own subagents there, as TOML)
+        (".codex/agents/helper.toml", false),
+        (".codex/agents.toml", true),
         ("misc/claude-backup/settings.local.json", false),
         ("misc/claude-backup/CLAUDE.md", false),
         ("misc/claude-backup/projects/p/s.jsonl", true),

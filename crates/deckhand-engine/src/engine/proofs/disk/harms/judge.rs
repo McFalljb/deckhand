@@ -446,7 +446,7 @@ impl Case<'_> {
             Act::List(..) => return said.listed.as_ref().map_or(Ok(()), |listed| self.list_is_true(listed)),
             // ([`Self::made_is_what_was_asked_for`] has the rest)
             Act::Folder(..) | Act::Filled(..) | Act::File(..) | Act::Link(..) | Act::Copy(..) => (self.to.as_deref(), first().map(|(_, n)| n)),
-            Act::Read(..) | Act::At(..) | Act::Nothing => return Ok(()),
+            Act::Read(..) | Act::Remember(..) | Act::At(..) | Act::Nothing => return Ok(()),
         };
         ensure!(to.is_some() && first() == to.zip(n), "it was to be {n:?} at {to:?}, and it says {:?}", said.text);
         let Some(Named { what: Listed { item, .. }, note }) = self.named.as_ref().filter(|_| !matches!(self.act, Act::Copy(..))) else { return Ok(()) };

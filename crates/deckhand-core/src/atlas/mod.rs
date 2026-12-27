@@ -16,7 +16,7 @@ use deckhand_protocol::{
     authority::{Is, Target},
     caller::{AgentRole, Caller, Placement},
     command::desk::{AtlasSetModel, AtlasSetName, AtlasShow, AtlasStart, Done, FolderKind, NoticeKind, SessionReply},
-    error::Refusal,
+    error::{ErrorCode, Refusal},
     id::{AgentId, ConversationId, SessionId, TabId},
     message::{CallWhat, Notify},
     policy::Reach,
@@ -31,7 +31,10 @@ use crate::{
     activity::{self, Title},
     engine::{
         Cx, GivenUp, Handle, LinkId, Now, On, Outcome, Step, Unasked, UnitNo,
-        io::{Effect, Outside, Pool, Work},
+        io::{
+            Effect, Outside, Pool, Work,
+            files::{Last, Over},
+        },
         links, on,
     },
     harness::{self, Chosen, Saw, Talk, Wish},
@@ -43,7 +46,7 @@ use crate::{
         rows::state,
     },
     policy::StartedBy,
-    sessions::{self, Change, Front, Its, Kind, Sessions, Side, Tab, To, Viewer},
+    sessions::{self, Change, Front, Its, Kind, Sessions, Side, Tab, To},
     settings::{self, Settings},
     terminal,
     views::See,
@@ -129,8 +132,6 @@ state! {
         notes_problem: Live<(), Line>,
         /// Latest model/thinking seen from Pi status or session JSONL.
         session_model: Live<(), (Line, Option<Line>)>,
-        /// Latest extra args computed by `PrepareAtlas` (for diagnostics and Pi adapter integration).
-        last_extra_args: Live<(), Vec<String>>,
         /// Non-empty while an `AtlasStart` is in flight so concurrent starts coalesce.
         starting: Live<(), UnitNo>,
         /// Optional harness override for deterministic tests before the W4-E Pi adapter lands.
@@ -194,7 +195,6 @@ fn focus_atlas_chat(cx: &mut Cx<'_>) {
     {
         let _ = sessions::change(cx, session, Change::Show { tab, keys: true });
     }
-    cx.model[Atlas].unread.remove(&());
 }
 
 fn is_window_link(model: &Model, link: LinkId) -> bool {
@@ -261,6 +261,8 @@ impl Work for CheckForkRollback {
 
 #[derive(Debug, Clone, PartialEq)]
 struct ApplyForkRollback {
+    generation: u64,
+    target: ConversationId,
     expected_from: Place,
 }
 
@@ -272,7 +274,7 @@ impl Step for ApplyForkRollback {
             return Ok(Done {}.into());
         };
         let mut cfg = config(cx.model);
-        if cfg.pending_fork_from.as_ref() != Some(&self.expected_from) {
+        if cx.model[Atlas].launch_gen.get(&()) != Some(&self.generation) || cfg.conversation.as_ref() != Some(&self.target) || cfg.pending_fork_from.as_ref() != Some(&self.expected_from) {
             return Ok(Done {}.into());
         }
         cfg.pending_fork_from = None;
@@ -316,11 +318,6 @@ impl Domain for Atlas {
         {
             if *front {
                 cx.model[Atlas].window_front.insert(*link, ());
-                if let Some(tab) = config(cx.model).main_tab
-                    && sessions::is_seen(cx.model, tab)
-                {
-                    cx.model[Atlas].unread.remove(&());
-                }
             } else {
                 cx.model[Atlas].window_front.remove(link);
             }
@@ -329,8 +326,8 @@ impl Domain for Atlas {
             cx.model[Atlas].window_front.remove(link);
         }
 
-        // 2. SessionMarkAllRead clears Atlas's own unread counter.
-        if let Some(sessions::News::SawAll) = news.of() {
+        // 2. Only seeing Chat itself, or marking everything read, clears this count.
+        if matches!(news.of(), Some(sessions::News::SawAll)) || matches!(news.of(), Some(sessions::News::Saw(tab)) if config(cx.model).main_tab == Some(*tab)) {
             cx.model[Atlas].unread.remove(&());
         }
 
@@ -392,7 +389,11 @@ impl Domain for Atlas {
             if let (Some(from), Some(conv)) = (cfg.pending_fork_from.clone(), cfg.conversation.clone())
                 && let Some(session_dir) = cx.model.engine.data().inside("home")
             {
-                let _ = cx.begin(on::work(CheckForkRollback { session_dir, current_id: conv.local.as_str().to_owned(), pending_fork_from: from.clone() }), ApplyForkRollback { expected_from: from });
+                let generation = cx.model[Atlas].launch_gen.get(&()).copied().unwrap_or_default();
+                let _ = cx.begin(
+                    on::work(CheckForkRollback { session_dir, current_id: conv.local.as_str().to_owned(), pending_fork_from: from.clone() }),
+                    ApplyForkRollback { generation, target: conv, expected_from: from },
+                );
             }
         }
 
@@ -403,10 +404,11 @@ impl Domain for Atlas {
             let first_report = cx.model[Atlas].status_seen.get(&()).is_none();
             if first_report {
                 cx.model[Atlas].status_seen.insert((), ());
-                // Mark configured model as applied ONLY once Pi first reports for this launch.
+                // A setting changed during boot belongs to the next launch. An omitted flag
+                // leaves the last acknowledgement intact, so Pi's own picks survive resumes.
                 let mut cfg = config(cx.model);
-                let applied = model::model_arg(cfg.model.as_ref(), cfg.thinking.as_ref());
-                if cfg.model_applied != applied {
+                let applied = harness::started(cx.model, *agent).and_then(|run| model::model_arg(run.applied.model.as_ref().map(|(m, _)| m), run.applied.thinking.as_ref().map(|(t, _)| t)));
+                if applied.is_some() && cfg.model_applied != applied {
                     cfg.model_applied = applied;
                     cx.model[Atlas].config.insert((), cfg);
                 }
@@ -498,6 +500,7 @@ struct PrepareAtlas {
 #[derive(Debug, Clone, PartialEq)]
 struct PreparedAtlas {
     cwd: Place,
+    files_dir: Place,
     prepared: PromptPrepared,
     fork_decision: ForkDecision,
     model_flag: Option<String>,
@@ -513,15 +516,21 @@ impl Work for PrepareAtlas {
 
     fn work(self, outside: &mut dyn Outside) -> Result<PreparedAtlas, Refusal> {
         let files = outside.files();
+        let session_dir = self.data.inside("home").expect("short name");
+        for dir in [&session_dir, &self.data.inside("atlas").expect("short name")] {
+            if !prompt::ensure_dir(files, dir, self.home.as_ref()) {
+                return Err(Refusal::new(ErrorCode::NotNow, "Atlas needs a safe data folder."));
+            }
+        }
         let cwd = prompt::atlas_cwd(files, self.main_folder.as_ref(), self.home.as_ref(), &self.data);
+        let files_dir = prompt::atlas_files_dir(files, self.main_folder.as_ref(), self.home.as_ref(), &self.data);
         let prepared = prompt::prepare_prompt(files, &self.data, self.atlas_folder.as_ref(), &self.date_ymd);
         let guide_path = prompt::install_guide(files, &self.data, ATLAS_GUIDE);
-        let session_dir = self.data.inside("home").expect("short name");
         let fork_decision =
             fork::plan_fork(files, &session_dir, self.current_id.as_deref(), &cwd, self.main_folder.as_ref(), self.pending_fork_from.as_ref(), self.fork_skip.as_ref(), self.pi_version);
         let is_new_session = matches!(fork_decision, ForkDecision::New);
         let model_flag = model::should_pass_model(self.configured_model.as_deref(), self.applied_model.as_deref(), is_new_session);
-        let extra_args = prompt::extra_args(files, model_flag.as_deref(), self.pi_agent_dir.as_ref(), prepared.prompt_path.as_ref(), guide_path.as_ref());
+        let extra_args = prompt::extra_args(files, None, self.pi_agent_dir.as_ref(), prepared.prompt_path.as_ref(), guide_path.as_ref());
 
         let resume_path = match &fork_decision {
             ForkDecision::Resume { path, .. } | ForkDecision::ResumeExistingCopy { path, .. } | ForkDecision::RevertToOld { old_path: path, .. } => Some(path),
@@ -529,12 +538,15 @@ impl Work for PrepareAtlas {
             ForkDecision::New => None,
         };
         let session_model = resume_path.and_then(|path| {
-            let read = files.read(path, model::SESSION_MODEL_TAIL_THRESHOLD, crate::engine::io::files::Over::Tail).ok()?;
-            let (m, t) = model::last_model_change(&read.bytes)?;
+            let size = files.at(path, Last::Itself).ok()?.is?.size;
+            let limit = if size > model::SESSION_MODEL_TAIL_THRESHOLD as u64 { model::SESSION_MODEL_TAIL_WINDOW } else { model::SESSION_MODEL_TAIL_THRESHOLD };
+            let read = files.read(path, limit, Over::Tail).ok()?;
+            let bytes = if read.cut { &read.bytes[read.bytes.iter().position(|b| *b == b'\n')? + 1..] } else { &read.bytes };
+            let (m, t) = model::last_model_change(bytes)?;
             Some((Line::cleaned(&m), t.map(|s| Line::cleaned(&s))))
         });
 
-        Ok(PreparedAtlas { cwd, prepared, fork_decision, model_flag, extra_args, session_model })
+        Ok(PreparedAtlas { cwd, files_dir, prepared, fork_decision, model_flag, extra_args, session_model })
     }
 }
 
@@ -561,7 +573,6 @@ fn start_atlas(cx: &mut Cx<'_>) -> Result<StartResult, Refusal> {
         return Ok(StartResult::Wait(Box::new(on::end_of(&START_END_KEY, START_WAIT))));
     }
     let unit = cx.unit();
-    cx.model[Atlas].starting.insert((), unit);
 
     let cfg = config(cx.model);
     let harness_id = target_harness(cx.model);
@@ -581,14 +592,15 @@ fn start_atlas(cx: &mut Cx<'_>) -> Result<StartResult, Refusal> {
         applied_model: cfg.model_applied.clone(),
     };
     cx.begin(on::work(work), AfterPrepare { session, unit })?;
+    cx.model[Atlas].starting.insert((), unit);
     Ok(StartResult::Wait(Box::new(on::end_of(&START_END_KEY, START_WAIT))))
 }
 
 fn finish_start(cx: &mut Cx<'_>, unit: UnitNo, result: Result<SessionReply, Refusal>) {
     if cx.model[Atlas].starting.get(&()) == Some(&unit) {
         cx.model[Atlas].starting.remove(&());
+        cx.end_of(&START_END_KEY, &result);
     }
-    cx.end_of(&START_END_KEY, &result);
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -604,80 +616,20 @@ impl Step for AfterPrepare {
         if cx.model[Atlas].starting.get(&()) != Some(&self.unit) {
             return Ok(Done {}.into());
         }
-        let prepared = match came {
-            Ok(p) => p,
-            Err(why) => {
-                finish_start(cx, self.unit, Err(why));
-                return Ok(Done {}.into());
+        let prepared = came?;
+        if !cx.is_awaited::<SessionReply>(&START_END_KEY) {
+            return Err(GivenUp::Refused.into());
+        }
+        let cfg = config(cx.model);
+        let named = |id: &str| ConversationId::named(id).map_err(|_| Refusal::new(ErrorCode::BadArguments, "Invalid Atlas conversation name."));
+        let (talk, source, fork_id) = match prepared.fork_decision {
+            ForkDecision::New => (Talk::New, None, None),
+            ForkDecision::Resume { id, path, .. } | ForkDecision::ResumeExistingCopy { target_id: id, path } | ForkDecision::RevertToOld { old_id: id, old_path: path } => {
+                (Talk::GoesOn { conversation: named(&id)?, began: None, or_new: false }, Some(path), None)
             }
+            ForkDecision::Fork { old_id, old_path, target_id } => (Talk::CopyOf(named(&old_id)?), Some(old_path), Some(named(&target_id)?)),
         };
-
-        // Update prompt/notes warning, extra args snapshot, and session model.
-        match prepared.prepared.warning {
-            Some(w) => _ = cx.model[Atlas].notes_problem.insert((), w),
-            None => _ = cx.model[Atlas].notes_problem.remove(&()),
-        }
-        cx.model[Atlas].last_extra_args.insert((), prepared.extra_args);
-        if let Some(sm) = prepared.session_model {
-            cx.model[Atlas].session_model.insert((), sm);
-        }
-
-        // Apply fork decision to persisted Atlas config.
-        let mut cfg = config(cx.model);
-        let talk = match &prepared.fork_decision {
-            ForkDecision::New => {
-                cfg.pending_fork_from = None;
-                Talk::New
-            }
-            ForkDecision::Resume { id, clear_pending, .. } => {
-                if *clear_pending {
-                    cfg.pending_fork_from = None;
-                }
-                match ConversationId::named(id) {
-                    Ok(conv) => {
-                        cfg.conversation = Some(conv.clone());
-                        Talk::GoesOn { conversation: conv, began: None, or_new: true }
-                    }
-                    Err(_) => Talk::New,
-                }
-            }
-            ForkDecision::ResumeExistingCopy { target_id, .. } => {
-                cfg.pending_fork_from = None;
-                match ConversationId::named(target_id) {
-                    Ok(conv) => {
-                        cfg.conversation = Some(conv.clone());
-                        Talk::GoesOn { conversation: conv, began: None, or_new: true }
-                    }
-                    Err(_) => Talk::New,
-                }
-            }
-            ForkDecision::Fork { old_id, old_path, target_id } => {
-                cfg.pending_fork_from = Some(old_path.clone());
-                if let Ok(target_conv) = ConversationId::named(target_id) {
-                    cfg.conversation = Some(target_conv);
-                }
-                match ConversationId::named(old_id) {
-                    Ok(old_conv) => Talk::CopyOf(old_conv),
-                    Err(_) => Talk::New,
-                }
-            }
-            ForkDecision::RevertToOld { old_id, .. } => {
-                cfg.pending_fork_from = None;
-                match ConversationId::named(old_id) {
-                    Ok(conv) => {
-                        cfg.conversation = Some(conv.clone());
-                        Talk::GoesOn { conversation: conv, began: None, or_new: true }
-                    }
-                    Err(_) => Talk::New,
-                }
-            }
-        };
-        cx.model[Atlas].config.insert((), cfg.clone());
-
-        let open_in = OpenIn { folder: prepared.cwd.clone(), project: None, alone: true };
-        if cx.model[Sessions].session(self.session).ok().and_then(|s| s.works_in()) != Some(&open_in) {
-            sessions::works_in(cx, self.session, open_in);
-        }
+        let atlas = harness::AtlasLaunch { session_dir: cx.model.engine.data().inside("home").expect("short name"), source, fork_id, extra_args: prepared.extra_args };
 
         let existing_tab = cfg.main_tab.filter(|tab| cx.model[Sessions].tab(*tab).is_ok());
         let (tab, agent, is_new_tab) = match (existing_tab, cfg.main_agent) {
@@ -689,8 +641,7 @@ impl Step for AfterPrepare {
         let size_with = terminal::size_for(cx.model, cx.link(), None, pane, None);
         let harness_id = target_harness(cx.model);
 
-        let pass_model = prepared.model_flag.is_some();
-        let chosen = Chosen { model: pass_model.then(|| cfg.model.clone()).flatten(), thinking: pass_model.then(|| cfg.thinking.clone()).flatten(), ..Chosen::default() };
+        let chosen = Chosen { model: prepared.model_flag.as_deref().map(Line::cleaned), ..Chosen::default() };
 
         let wish = Wish {
             agent,
@@ -702,12 +653,15 @@ impl Step for AfterPrepare {
             gives_flags: false,
             unwatched: false,
             use_default_for_now: false,
+            // The conversation is discovered asynchronously. No conflict was confirmed;
+            // the harness must refuse any that would require a question.
             warned: vec![],
             project: None,
             folder: prepared.cwd,
             placement: Placement::Host,
             title: Some(Title { text: Words::new(cfg.name.as_str()), by_user: true }),
             talk,
+            atlas: Some(Box::new(atlas)),
             anew: false,
             chosen,
             picked: None,
@@ -715,23 +669,33 @@ impl Step for AfterPrepare {
             tools: vec![],
             size: Some(size_with.size),
         };
-        let wish = Wish { warned: harness::agreed(cx.model, &wish), ..wish };
-
-        match harness::looks(cx, &wish) {
-            Ok(looks) => {
-                if let Err(why) = cx.begin(on::work(looks), AfterLooks { session: self.session, unit: self.unit, tab, agent, is_new_tab, wish: Box::new(wish), size_with }) {
-                    finish_start(cx, self.unit, Err(why));
-                }
-            }
-            Err(why) => finish_start(cx, self.unit, Err(why)),
-        }
+        let looks = harness::looks(cx, &wish)?;
+        cx.begin(
+            on::work(looks),
+            AfterLooks {
+                session: self.session,
+                unit: self.unit,
+                tab,
+                agent,
+                is_new_tab,
+                wish: Box::new(wish),
+                size_with,
+                files_dir: prepared.files_dir,
+                warning: prepared.prepared.warning,
+                session_model: prepared.session_model,
+            },
+        )?;
         Ok(Done {}.into())
     }
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
         finish_start(cx, self.unit, Err(said.clone()));
     }
 }
-impl Unasked for AfterPrepare {}
+impl Unasked for AfterPrepare {
+    fn is_for(&self) -> Option<on::EndOf> {
+        Some(on::EndOf::of::<SessionReply>(&START_END_KEY))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 struct AfterLooks {
@@ -742,6 +706,9 @@ struct AfterLooks {
     is_new_tab: bool,
     wish: Box<Wish>,
     size_with: terminal::StartsWith,
+    files_dir: Place,
+    warning: Option<Line>,
+    session_model: Option<(Line, Option<Line>)>,
 }
 
 impl Step for AfterLooks {
@@ -751,30 +718,33 @@ impl Step for AfterLooks {
         if cx.model[Atlas].starting.get(&()) != Some(&self.unit) {
             return Ok(Done {}.into());
         }
-        let saw = match came {
-            Ok(s) => s,
-            Err(why) => {
-                finish_start(cx, self.unit, Err(why));
-                return Ok(Done {}.into());
-            }
-        };
-
-        let begun = match harness::start(cx, &self.wish, &saw) {
-            Ok(b) => b,
-            Err(why) => {
-                finish_start(cx, self.unit, Err(why));
-                return Ok(Done {}.into());
-            }
-        };
-
+        let saw = came?;
+        let begun = harness::start(cx, &self.wish, &saw)?;
+        // Publish the session and binding only with a successful launch. Any refusal
+        // rolls back this entire unit; given_up ends the wait in its own unit.
         let mut cfg = config(cx.model);
+        let atlas = self.wish.atlas.as_ref().expect("Atlas start");
+        cfg.pending_fork_from = atlas.fork_id.as_ref().and(atlas.source.clone());
+        cfg.conversation = match &self.wish.talk {
+            Talk::New => None,
+            Talk::GoesOn { conversation, .. } => Some(conversation.clone()),
+            Talk::CopyOf(_) => atlas.fork_id.clone(),
+        };
+        let open_in = OpenIn { folder: self.files_dir, project: None, alone: true };
+        if cx.model[Sessions].session(self.session)?.works_in() != Some(&open_in) {
+            sessions::works_in(cx, self.session, open_in);
+        }
+        cx.model[Atlas].notes_problem.remove(&());
+        if let Some(warning) = self.warning {
+            cx.model[Atlas].notes_problem.insert((), warning);
+        }
+        cx.model[Atlas].session_model.remove(&());
+        if let Some(model) = self.session_model {
+            cx.model[Atlas].session_model.insert((), model);
+        }
         if self.is_new_tab {
             let row = Tab { session: self.session, title: Words::new(cfg.name.as_str()), child: Some(begun.child.get()), kind: Kind::Agent, stays: true, agent: Some(Its::of(self.agent)) };
-            if let Err(why) = sessions::change(cx, self.session, Change::New { tab: self.tab, row, to: To::Side(Side::Main), front: Front::Keys, preview: false }) {
-                launch::end(cx, begun.child);
-                finish_start(cx, self.unit, Err(why));
-                return Ok(Done {}.into());
-            }
+            sessions::change(cx, self.session, Change::New { tab: self.tab, row, to: To::Side(Side::Main), front: Front::Keys, preview: false })?;
             terminal::starts_with(cx, begun.child, Some(self.size_with));
             terminal::shows(cx, self.tab, Some(begun.child), false);
         } else {
@@ -801,7 +771,11 @@ impl Step for AfterLooks {
         finish_start(cx, self.unit, Err(said.clone()));
     }
 }
-impl Unasked for AfterLooks {}
+impl Unasked for AfterLooks {
+    fn is_for(&self) -> Option<on::EndOf> {
+        Some(on::EndOf::of::<SessionReply>(&START_END_KEY))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 struct WaitStart;
@@ -826,9 +800,6 @@ impl Handle<Atlas> for AtlasShow {
             sessions::begin(cx, true);
         }
         sessions::shows_atlas(cx, self.open)?;
-        if self.open {
-            cx.model[Atlas].unread.remove(&());
-        }
         Ok(Done {}.into())
     }
 }
@@ -847,6 +818,9 @@ impl Handle<Atlas> for AtlasSetModel {
         let (model, thinking) = model::validate_model(self.model.as_ref(), self.thinking.as_ref())?;
         let mut cfg = config(cx.model);
         if cfg.model != model || cfg.thinking != thinking {
+            if model.is_none() {
+                cfg.model_applied = None;
+            }
             cfg.model = model;
             cfg.thinking = thinking;
             cx.model[Atlas].config.insert((), cfg);
@@ -886,7 +860,7 @@ pub fn atlas(see: &See<'_>) -> Option<AtlasView> {
 
     let mark = tab.and_then(|t| sessions::tabs(see).0.get(&t).map(|row| row.mark)).unwrap_or(Mark::Quiet);
 
-    let unread = if tab.is_some_and(|t| sessions::is_seen(see.model, t)) { 0 } else { see.model[Atlas].unread.get(&()).copied().unwrap_or(0) };
+    let unread = see.model[Atlas].unread.get(&()).copied().unwrap_or(0);
 
     let live_model = agent.and_then(|a| activity::runs_on(see.model, a));
     let session_model = see.model[Atlas].session_model.get(&());
@@ -895,9 +869,6 @@ pub fn atlas(see: &See<'_>) -> Option<AtlasView> {
 
     let last_change = ledger::last_change(see.model, see.who);
     let notes_problem = see.model[Atlas].notes_problem.get(&()).cloned();
-
-    // Verify viewer is still consistent if Atlas session has tabs visible to this viewer.
-    let _ = Viewer::of(see);
 
     Some(AtlasView {
         name: cfg.name,
@@ -920,9 +891,4 @@ pub fn atlas(see: &See<'_>) -> Option<AtlasView> {
 #[cfg(test)]
 pub(crate) fn use_harness(cx: &mut Cx<'_>, harness: HarnessId) {
     cx.model[Atlas].harness_override.insert((), harness);
-}
-
-#[cfg(test)]
-pub(crate) fn last_extra_args(model: &Model) -> Vec<String> {
-    model[Atlas].last_extra_args.get(&()).cloned().unwrap_or_default()
 }

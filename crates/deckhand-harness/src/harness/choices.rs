@@ -174,6 +174,10 @@ pub(super) fn settles(see: &See<'_>, wish: &Wish, harness: &'static dyn Harness)
     let had = |of: fn(&Applied) -> &Option<(Line, From)>| last.filter(|_| !wish.anew).and_then(|its| of(&its.applied).as_ref()).filter(|(_, from)| *from != From::Profile);
     let by_hand = wish.by_hand;
     let choose = |before: Option<&(Line, From)>, of: fn(&Choice) -> &Option<Line>| {
+        // Atlas explicitly omits the model to let the session remember the user's last pick.
+        if wish.atlas.is_some() {
+            return None;
+        }
         let saved = [(project, From::Project, true), (everywhere, From::Everywhere, by_hand)];
         let saved = saved.into_iter().filter(|(.., counts)| *counts).find_map(|(it, from, _)| Some((of(it).clone()?, from)));
         before.map(|(it, _)| (it.clone(), From::Before)).or(saved)

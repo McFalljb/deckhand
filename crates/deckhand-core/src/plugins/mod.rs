@@ -108,12 +108,12 @@ pub fn pause_for_recovery(cx: &mut Cx<'_>) {
     holds::pause(cx, true);
 }
 
-/// Counts of plugins waiting for review and whether plugin support is currently paused (circuit breaker or user pause).
+/// Counts of plugins waiting for review and whether repeated undos tripped the brake.
 pub fn overview(model: &Model) -> (usize, bool) {
     let state = &model[Plugins];
     let switches = state.settings();
     let waiting = state.records.iter().filter(|(_, row)| row.hold.is_none() && !row.archived && row.waiting.is_some()).count();
-    (waiting, switches.paused)
+    (waiting, switches.undo_brake)
 }
 
 fn adds(spec: &PluginManifest) -> PluginAdds {

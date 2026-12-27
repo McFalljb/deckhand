@@ -11,7 +11,10 @@ use deckhand_protocol::{
     command::{
         Command,
         agents::{AgentPlace, AgentStart, AsSession},
-        desk::{AtlasDraft, AtlasPickModel, AtlasSetModel, AtlasSetName, AtlasShow, AtlasStart, FolderKind, FolderSet, PolicySet, SessionMarkAllRead, SessionReply, SettingSet},
+        desk::{
+            AtlasDraft, AtlasPickModel, AtlasSetModel, AtlasSetName, AtlasShow, AtlasStart, FolderKind, FolderSet, NoticeList, PolicySet, RequestCancel, SessionMarkAllRead, SessionReply, SettingSet,
+            TabFocus,
+        },
     },
     error::ErrorCode,
     id::{AgentId, ConversationId, TabId},
@@ -29,7 +32,7 @@ use crate::{
     activity,
     engine::{
         io::files::Files,
-        testing::{Desk, Ends, Heard, Someone, for_agent, for_script},
+        testing::{Desk, Ends, Heard, Someone, done, for_agent, for_script, probe},
     },
     launch,
     model::place::Place,
@@ -182,6 +185,10 @@ impl Hand {
             h.prints(child, bytes.as_bytes());
             h.sends(child)
         });
+    }
+
+    fn argv(&self, child: ChildKey) -> Vec<String> {
+        self.desk.there.0.borrow().holder.launch(child).argv
     }
 
     fn child_input(&mut self, child: ChildKey) -> String {
@@ -401,12 +408,15 @@ fn set_name_and_model_validation_and_persistence() {
     assert_eq!(hand.asks(AtlasSetName { name: Line::cleaned("Jarvis") }), Done);
     assert_eq!(hand.atlas_view().name.as_str(), "Jarvis");
 
+    hand.restart(Ends::PowerCut);
+    assert_eq!(hand.atlas_view().name.as_str(), "Jarvis");
+    let prefix = "é".repeat(15);
+    assert_eq!(hand.asks(AtlasSetName { name: Line::cleaned(&format!("{prefix}☀more")) }), Done);
+    assert_eq!(hand.atlas_view().name.as_str(), prefix);
+
     // Empty name resets to default "Atlas".
     assert_eq!(hand.asks(AtlasSetName { name: Line::cleaned("   ") }), Done);
     assert_eq!(hand.atlas_view().name.as_str(), "Atlas");
-
-    // >32 bytes rejected.
-    assert_eq!(hand.asks(AtlasSetName { name: Line::cleaned(&"a".repeat(33)) }), Refused(ErrorCode::BadArguments));
 
     // Model validation.
     assert_eq!(hand.asks(AtlasSetModel { model: Some(Line::cleaned("anthropic/claude-sonnet-4-5:high")), thinking: None }), Done);
@@ -433,6 +443,9 @@ fn set_name_and_model_validation_and_persistence() {
     let mut script = hand.desk.program(for_script());
     hand.desk.asks(&mut script, AtlasSetName { name: Line::cleaned("Rogue") });
     assert!(matches!(hand.desk.answer(&mut script), Refused(_)));
+    hand.desk.asks(&mut script, AtlasSetModel { model: Some(Line::cleaned("other/model")), thinking: None });
+    assert!(matches!(hand.desk.answer(&mut script), Refused(_)));
+    assert_eq!(hand.atlas_view().model, None);
 }
 
 #[test]
@@ -454,13 +467,13 @@ fn model_applied_only_until_first_report_so_subsequent_picks_survive() {
 
     // Launch 1: passes --model.
     let (_, child1, agent) = hand.start_atlas();
-    let args1 = last_extra_args(hand.desk.model());
+    let args1 = hand.argv(child1);
     assert!(args1.windows(2).any(|w| w == ["--model", "anthropic/claude-sonnet-4-5"]), "{args1:?}");
 
     // Exit BEFORE Pi ever reports status: model_applied must STILL be None, so Launch 2 passes --model again!
     hand.exit_child(child1);
     let (_, child2, _) = hand.start_atlas();
-    let args2 = last_extra_args(hand.desk.model());
+    let args2 = hand.argv(child2);
     assert!(args2.windows(2).any(|w| w == ["--model", "anthropic/claude-sonnet-4-5"]), "{args2:?}");
 
     // Pi reports status (and user picks openai/gpt-5 in-Pi): model_applied is now recorded!
@@ -470,14 +483,14 @@ fn model_applied_only_until_first_report_so_subsequent_picks_survive() {
     // Exit & Launch 3: --model is OMITTED so in-Pi pick survives!
     hand.exit_child(child2);
     let (_, child3, _) = hand.start_atlas();
-    let args3 = last_extra_args(hand.desk.model());
+    let args3 = hand.argv(child3);
     assert!(!args3.iter().any(|a| a == "--model"), "subsequent resume must omit --model: {args3:?}");
 
     // Changing AtlasSetModel again causes Launch 4 to pass the new model!
     assert_eq!(hand.asks(AtlasSetModel { model: Some(Line::cleaned("openai/gpt-5-mini")), thinking: None }), Done);
     hand.exit_child(child3);
-    let _ = hand.start_atlas();
-    let args4 = last_extra_args(hand.desk.model());
+    let (_, child4, _) = hand.start_atlas();
+    let args4 = hand.argv(child4);
     assert!(args4.windows(2).any(|w| w == ["--model", "openai/gpt-5-mini"]), "{args4:?}");
 }
 
@@ -586,7 +599,11 @@ fn fork_rollback_on_main_chat_exit_only_never_dynamic_tab() {
 
     let (reply, main_child, _) = hand.start_atlas();
     let forked_id = fork_id("old-1", "/home/ada/notes");
-    assert_eq!(config(hand.desk.model()).conversation.as_ref().map(|c| c.local.as_str()), Some(forked_id.as_str()));
+    let argv = hand.argv(main_child);
+    let source = format!("{DATA}/home/2026-12-27T00-00-00-000Z_old-1.jsonl");
+    assert!(argv.windows(2).any(|w| w == ["--fork", &source]), "{argv:?}");
+    assert!(argv.windows(2).any(|w| w == ["--session-id", &forked_id]), "{argv:?}");
+    assert_eq!(harness::started(hand.desk.model(), config(hand.desk.model()).main_agent.unwrap()).unwrap().conversation, Some(ConversationId::named(&forked_id).unwrap()));
     assert!(config(hand.desk.model()).pending_fork_from.is_some());
 
     // Add a dynamic shell tab inside Atlas's session and simulate its exit:
@@ -848,9 +865,11 @@ fn draft_paste_wait_never_extends_and_falls_back_cleanly_to_clipboard() {
     // 3. Dialog waiting -> immediate clipboard fallback, never pastes!
     hand.report_waiting(agent, child2);
     hand.desk.asks(&mut hand.window, AtlasDraft { conversation: conv.clone() });
+    let calls = hand.take_calls();
+    let copy = calls.iter().find(|c| matches!(c.what, CallWhat::CopyText(_))).unwrap();
+    hand.desk.answers(&hand.window, copy.call, done());
     let r4 = hand.reply::<AtlasDraft>();
-    assert!(r4.copied && r4.why.is_some());
-    assert!(hand.take_calls().iter().any(|c| matches!(c.what, CallWhat::CopyText(_))));
+    assert!(r4.copied && r4.why.as_ref().unwrap().as_str().contains("is waiting for you"));
 
     // 4. Picker opening at same first status cancels draft -> clipboard fallback!
     hand.exit_child(child2);
@@ -899,10 +918,334 @@ fn atlas_view_gates_agent_and_tab_and_reflects_live_state() {
     });
     hand.desk.watch(&mut restricted, &[ViewName::Atlas]);
     let _ = hand.desk.hears(&mut restricted);
-    let restricted_view = restricted.views.views().atlas.clone();
-    // On Strict policy, TabAgent has no access to Atlas view or gets gated agent=None/tab=None.
-    if let Some(v) = restricted_view {
-        assert_eq!(v.agent, None);
-        assert_eq!(v.tab, None);
+    assert!(restricted.views.views().atlas.is_none());
+    let caller = hand.desk.caller(&restricted).unwrap();
+    let view = atlas(&See { model: hand.desk.model(), who: &caller, client: None }).unwrap();
+    assert_eq!((view.agent, view.tab), (None, None));
+}
+
+#[test]
+fn launched_argv_has_session_directory_and_ordered_prompts() {
+    let mut hand = Hand::new();
+    hand.desk.there.0.borrow().files.put("/home/ada/.pi/agent/APPEND_SYSTEM.md", "global");
+    assert_eq!(hand.asks(AtlasSetModel { model: Some(Line::cleaned("provider/model")), thinking: Some(Line::cleaned("high")) }), Done);
+    let (_, child, _) = hand.start_atlas();
+    let argv = hand.argv(child);
+    assert!(argv.windows(2).any(|w| w == ["--model", "provider/model:high"]), "{argv:?}");
+    assert!(argv.windows(2).any(|w| w == ["--session-dir", &format!("{DATA}/home")]), "{argv:?}");
+    let prompts = argv.windows(2).filter(|w| w[0] == "--append-system-prompt").map(|w| w[1].as_str()).collect::<Vec<_>>();
+    assert_eq!(prompts, ["/home/ada/.pi/agent/APPEND_SYSTEM.md", &format!("{DATA}/atlas/ATLAS.md"), &format!("Deckhand user guide: {DATA}/atlas/GUIDE.md")]);
+}
+
+fn resume(hand: &mut Hand, id: &str, contents: impl Into<Vec<u8>>) {
+    hand.desk.there.0.borrow().files.put(format!("{DATA}/home/2026-12-27T00-00-00-000Z_{id}.jsonl"), contents);
+    hand.desk.does(|cx| {
+        let mut cfg = config(cx.model);
+        cfg.conversation = Some(ConversationId::named(id).unwrap());
+        cx.model[Atlas].config.insert((), cfg);
+    });
+}
+
+#[test]
+fn an_unknown_writer_is_not_agreed_to_by_atlas() {
+    let mut hand = Hand::new();
+    start_other_conversation(&mut hand);
+    let child = hand.desk.there.0.borrow().holder.running()[0];
+    assert!(hand.desk.there.0.borrow_mut().store.insert(("starts".into(), child.get().to_string()), r#"{"new":1}"#.into()).is_some());
+    hand.restart(Ends::Killed);
+    resume(&mut hand, "other-conv-1", "{}\n");
+    assert_eq!(launch::may_run(hand.desk.model(), child), launch::MayRun::NobodyKnows);
+    assert_eq!(hand.asks(AtlasStart {}), Pending);
+    hand.finish_atlas_works();
+    assert_eq!(hand.desk.answer(&mut hand.window), Heard::Finished(Box::new(Refused(ErrorCode::Busy))));
+    hand.desk.holder(|h| h.reads_all());
+    assert!(hand.desk.there.0.borrow().holder.starting().is_empty());
+}
+
+#[test]
+fn browser_sees_notes_warning_without_host_path() {
+    let mut hand = Hand::new();
+    let path = "/home/ada/private notes";
+    hand.desk.there.0.borrow().files.folder(path);
+    assert_eq!(hand.asks(FolderSet { folder: FolderKind::Atlas, path: Some(HostPath::new(path).unwrap()), create: Some(false), also: None, finish: None }), Pending);
+    hand.desk.works("Prepare {");
+    hand.reply::<FolderSet>();
+    hand.desk.there.0.borrow().files.delete(path);
+    hand.start_atlas();
+    let mut browser = hand.desk.browser();
+    hand.desk.watch(&mut browser, &[ViewName::Atlas]);
+    hand.desk.hears(&mut browser);
+    let warning = browser.views.views().atlas.as_ref().unwrap().notes_problem.as_ref().unwrap().as_str();
+    assert!(warning.contains("not reachable") && !warning.contains('/'), "{warning}");
+}
+
+#[test]
+fn migrating_a_link_never_touches_its_target() {
+    let hand = Hand::new();
+    let world = hand.desk.there.0.borrow();
+    let old = ATLAS_PROMPT_OLD_STARTERS[0];
+    world.files.put("/elsewhere/original", old);
+    world.files.link("/notes/ATLAS.md", "/elsewhere/original");
+    let result = prepare_prompt(&mut world.files.files(), &Place::new(DATA).unwrap(), Some(&Place::new("/notes").unwrap()), "2026-12-27");
+    assert_eq!(world.files.get("/elsewhere/original").as_deref(), Some(old.as_bytes()));
+    assert!(!result.migrated);
+    assert!(world.files.get("/notes/ATLAS.md.bak-2026-12-27").is_none());
+}
+
+#[test]
+fn composer_never_submits_the_unsent_atlas_draft() {
+    let mut hand = Hand::new();
+    let conversation = start_other_conversation(&mut hand);
+    let (_, child, agent) = hand.start_atlas();
+    hand.report_idle(agent, child, Some("atlas"), None);
+    hand.prints(child, "\x1b[?2004h");
+    assert!(harness::line_is_free(hand.desk.model(), agent));
+    hand.desk.asks(&mut hand.window, AtlasDraft { conversation });
+    assert!(!hand.reply::<AtlasDraft>().copied);
+    let pasted = hand.child_input(child);
+    assert!(pasted.ends_with("\x1b[201~"));
+    assert!(!harness::line_is_free(hand.desk.model(), agent));
+    hand.desk.does(|cx| {
+        harness::give(cx, agent, harness::Give { what: harness::What::Prompt(deckhand_protocol::text::Text::new("another prompt").unwrap()), within: None }).unwrap();
+    });
+    hand.desk.later(Duration::from_secs(1));
+    assert_eq!(hand.child_input(child), pasted);
+    assert_eq!(harness::may_give(hand.desk.model(), agent), Err(deckhand_protocol::view::HeldWhy::UserTyping));
+}
+
+#[test]
+fn model_changed_during_start_is_not_acknowledged_by_the_old_run() {
+    let mut hand = Hand::new();
+    resume(&mut hand, "id", "{}\n");
+    let set = |name: &str| AtlasSetModel { model: Some(Line::cleaned(name)), thinking: None };
+    assert_eq!(hand.asks(set("a/old")), Done);
+    let (_, child, agent) = hand.start_atlas();
+    assert_eq!(hand.asks(set("a/new")), Done);
+    hand.report_idle(agent, child, Some("id"), None);
+    hand.exit_child(child);
+    let (_, next, _) = hand.start_atlas();
+    assert!(hand.argv(next).windows(2).any(|w| w == ["--model", "a/new"]));
+    hand.report_idle(agent, next, Some("id"), None);
+    assert_eq!(hand.asks(AtlasSetModel { model: None, thinking: None }), Done);
+    hand.exit_child(next);
+    let (_, cleared, _) = hand.start_atlas();
+    assert!(!hand.argv(cleared).contains(&"--model".to_owned()));
+}
+
+#[test]
+fn full_files_pool_draft_fallback_allows_a_later_start() {
+    let mut hand = Hand::new();
+    let conversation = start_other_conversation(&mut hand);
+    hand.desk.does(|cx| _ = (0..).take_while(|n| probe::begin_to_look(cx, &format!("busy{n}"), "").is_ok()).count());
+    hand.desk.asks(&mut hand.window, AtlasDraft { conversation });
+    let calls = hand.take_calls();
+    let copy = calls.iter().find(|c| matches!(c.what, CallWhat::CopyText(_))).unwrap();
+    hand.desk.answers(&hand.window, copy.call, done());
+    hand.drain_calls();
+    while hand.desk.is_at_work("busy") {
+        hand.desk.works("busy");
     }
+    hand.start_atlas();
+}
+
+#[test]
+fn cancelled_launch_has_no_child_and_can_retry() {
+    for prepared in [true, false] {
+        let mut hand = Hand::new();
+        let request = hand.desk.asks(&mut hand.window, AtlasStart {});
+        assert_eq!(hand.desk.answer(&mut hand.window), Pending);
+        if prepared {
+            hand.desk.works("PrepareAtlas {");
+        }
+        hand.desk.asks(&mut hand.window, RequestCancel { request });
+        hand.drain_calls();
+        hand.finish_atlas_works();
+        hand.desk.holder(|h| h.reads_all());
+        assert!(hand.desk.there.0.borrow().holder.starting().is_empty());
+        hand.start_atlas();
+    }
+}
+
+#[test]
+fn launch_refusal_leaves_no_ghost_agent() {
+    let mut hand = Hand::new();
+    assert_eq!(hand.asks(AtlasStart {}), Pending);
+    hand.desk.works("PrepareAtlas {");
+    hand.desk.cuts(0);
+    hand.finish_atlas_works();
+    assert_eq!(hand.desk.answer(&mut hand.window), Heard::Finished(Box::new(Refused(ErrorCode::Busy))));
+    hand.desk.does(|cx| assert!(activity::agents(&cx.see()).unwrap().0.is_empty()));
+    hand.desk.attaches();
+    hand.start_atlas();
+}
+
+#[test]
+fn late_fork_rollback_cannot_undo_retry() {
+    let mut hand = Hand::new();
+    resume(&mut hand, "old", "{\"cwd\":\"/previous\"}\n");
+    hand.desk.there.0.borrow().files.put("/home/ada/.scripted/talks/old", "1000");
+    let (_, child, _) = hand.start_atlas();
+    hand.exit_child(child);
+    let (_, retry, _) = hand.start_atlas();
+    hand.desk.works("CheckForkRollback");
+    hand.exit_child(retry);
+    assert!(hand.desk.is_at_work("CheckForkRollback"));
+    hand.desk.works("CheckForkRollback");
+    let (_, restored, _) = hand.start_atlas();
+    assert!(hand.argv(restored).windows(2).any(|w| w[0] == "--session" && w[1].ends_with("_old.jsonl")));
+}
+
+#[test]
+fn immediate_picker_cancels_pending_browser_draft_at_its_origin() {
+    let mut hand = Hand::new();
+    let conversation = start_other_conversation(&mut hand);
+    let (_, child, agent) = hand.start_atlas();
+    hand.report_idle(agent, child, Some("id"), None);
+    let mut browser = hand.desk.browser();
+    hand.desk.asks(&mut browser, AtlasDraft { conversation });
+    assert!(!hand.reply_from::<AtlasDraft>(&mut browser).copied);
+    assert_eq!(hand.asks(AtlasPickModel {}), Done);
+    hand.prints(child, "\x1b[?2004h");
+    hand.child_input(child);
+    hand.desk.later(Duration::from_millis(100));
+    assert_eq!(hand.child_input(child), PI_MODEL_SELECT_KEY);
+    assert!(hand.take_calls().is_empty());
+    assert!(hand.desk.hears(&mut browser).iter().any(|m| matches!(m, CoreMessage::Call(Call { what: CallWhat::CopyText(_), .. }))));
+}
+
+#[test]
+fn failed_browser_copy_reports_failure_even_with_atlas_visible() {
+    let mut hand = Hand::new();
+    let conversation = start_other_conversation(&mut hand);
+    let (_, child, agent) = hand.start_atlas();
+    assert_eq!(hand.asks(AtlasShow { open: true }), Done);
+    hand.report_waiting(agent, child);
+    let mut browser = hand.desk.browser();
+    hand.desk.asks(&mut browser, AtlasDraft { conversation });
+    assert!(!hand.take_calls().iter().any(|c| matches!(c.what, CallWhat::CopyText(_))));
+    let call = hand
+        .desk
+        .hears(&mut browser)
+        .into_iter()
+        .find_map(|m| match m {
+            CoreMessage::Call(Call { call, what: CallWhat::CopyText(copy) }) => {
+                assert!(!copy.text.as_str().contains(HOME));
+                Some(call)
+            }
+            _ => None,
+        })
+        .unwrap();
+    hand.desk.answers(&browser, call, Refusal::new(ErrorCode::NotNow, "Clipboard unavailable"));
+    let reply = hand.reply_from::<AtlasDraft>(&mut browser);
+    assert!(!reply.copied && reply.why.is_some());
+    hand.desk.asks(&mut hand.window, NoticeList { after: None, limit: None });
+    assert!(hand.reply::<NoticeList>().notices.iter().any(|n| n.title.as_str().contains("Send to Atlas") && !n.read));
+}
+
+#[test]
+fn starting_draft_falls_back_once_on_dialog_or_timeout_even_if_browser_leaves() {
+    for disconnected in [false, true] {
+        let mut hand = Hand::new();
+        let conversation = start_other_conversation(&mut hand);
+        let mut browser = hand.desk.browser();
+        hand.desk.asks(&mut browser, AtlasDraft { conversation });
+        assert_eq!(hand.desk.answer(&mut browser), Pending);
+        hand.finish_atlas_works();
+        let child = hand.run_started_child();
+        let agent = hand.atlas_view().agent.unwrap();
+        assert!(!hand.reply_from::<AtlasDraft>(&mut browser).copied);
+        if disconnected {
+            hand.desk.leaves(&browser);
+            hand.desk.later(PICKER_WAIT + Duration::from_secs(1));
+        } else {
+            hand.report_waiting(agent, child);
+            let [Heard::Called(call)] = hand.desk.heard(&mut browser)[..] else { panic!("expected browser copy") };
+            hand.desk.answers(&browser, call, done());
+        }
+        hand.prints(child, "\x1b[?2004h");
+        hand.report_idle(agent, child, Some("id"), None);
+        assert_eq!(hand.child_input(child), "");
+        assert!(!hand.take_calls().iter().any(|c| matches!(c.what, CallWhat::CopyText(_))));
+        if !disconnected {
+            assert!(hand.desk.hears(&mut browser).is_empty());
+        }
+        hand.desk.asks(&mut hand.window, NoticeList { after: None, limit: None });
+        let notices = hand.reply::<NoticeList>();
+        let feedback = notices.notices.iter().filter(|n| n.title.as_str().contains("Send to Atlas")).collect::<Vec<_>>();
+        assert_eq!(feedback.len(), 1);
+        let reason = if disconnected { "took too long to start: could not copy" } else { "is waiting for you: copied" };
+        assert!(feedback[0].title.as_str().contains(reason));
+    }
+}
+
+#[test]
+fn worker_uses_only_four_mib_tail_above_sixteen_mib() {
+    for recent in [false, true] {
+        let mut hand = Hand::new();
+        let mut bytes = vec![b'\n'; 12 * 1024 * 1024];
+        bytes.extend_from_slice(b"{\"type\":\"model_change\",\"modelId\":\"too-old\"}\n");
+        bytes.resize(17 * 1024 * 1024, b' ');
+        if recent {
+            bytes.extend_from_slice(b"\n{\"type\":\"model_change\",\"modelId\":\"recent\"}\n");
+        }
+        resume(&mut hand, "big", bytes);
+        hand.start_atlas();
+        assert_eq!(hand.atlas_view().model.as_ref().map(Line::as_str), recent.then_some("recent"));
+    }
+}
+
+#[test]
+fn unread_clears_when_chat_is_seen_not_when_another_tab_is_shown() {
+    let mut hand = Hand::new();
+    let (reply, child, agent) = hand.start_atlas();
+    let other = TabId::here(999);
+    hand.desk.does(|cx| {
+        let row = Tab { session: reply.session, title: Words::new("Scratch"), child: None, kind: Kind::Shell, stays: false, agent: None };
+        sessions::change(cx, reply.session, Change::New { tab: other, row, to: To::Side(Side::Main), front: Front::Keys, preview: false }).unwrap();
+    });
+    hand.report_working(agent, child);
+    hand.report_idle(agent, child, None, None);
+    assert_eq!(hand.atlas_view().unread.get(), 1);
+    assert_eq!(hand.asks(AtlasShow { open: true }), Done);
+    assert_eq!(hand.atlas_view().unread.get(), 1);
+    assert_eq!(hand.asks(TabFocus { tab: reply.tab.unwrap() }), Done);
+    assert_eq!(hand.atlas_view().unread.get(), 0);
+    assert_eq!(hand.asks(TabFocus { tab: other }), Done);
+    assert_eq!(hand.atlas_view().unread.get(), 0);
+}
+
+#[test]
+fn terminal_and_files_fallbacks_are_distinct_on_start() {
+    let mut hand = Hand::new();
+    let (reply, child, _) = hand.start_atlas();
+    assert_eq!(hand.desk.there.0.borrow().holder.launch(child).cwd, format!("{DATA}/home"));
+    hand.drain_calls();
+    let sessions = hand.window.views.views().sessions.as_ref().unwrap();
+    assert_eq!(sessions.0[&reply.session].folder, Some(HostPath::new(format!("{DATA}/atlas")).unwrap().into()));
+}
+
+#[test]
+fn fallback_link_to_home_refuses_launch() {
+    let mut hand = Hand::new();
+    hand.desk.there.0.borrow().files.link(format!("{DATA}/home"), HOME);
+    assert_eq!(hand.asks(AtlasStart {}), Pending);
+    hand.finish_atlas_works();
+    assert_eq!(hand.desk.answer(&mut hand.window), Heard::Finished(Box::new(Refused(ErrorCode::NotNow))));
+    hand.desk.holder(|h| h.reads_all());
+    assert!(hand.desk.there.0.borrow().holder.starting().is_empty());
+}
+
+#[test]
+fn a_revoked_caller_cannot_launch_from_the_looks_completion() {
+    let mut hand = Hand::new();
+    let mut script = hand.desk.program(for_script());
+    hand.desk.asks(&mut script, AtlasStart {});
+    assert_eq!(hand.desk.answer(&mut script), Pending);
+    hand.desk.works("PrepareAtlas {");
+    assert!(hand.desk.is_at_work("Looks {"));
+    hand.desk.does(|cx| crate::engine::tokens::revoke(cx, |who| matches!(who, Caller::Script {})));
+    hand.finish_atlas_works();
+    hand.desk.holder(|h| h.reads_all());
+    assert!(hand.desk.there.0.borrow().holder.starting().is_empty());
+    hand.start_atlas();
 }

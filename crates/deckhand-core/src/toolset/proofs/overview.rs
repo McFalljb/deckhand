@@ -147,7 +147,18 @@ fn atlas_overview_counts_missing_paths_memory_bytes_and_no_secrets() {
     assert_eq!(empty.memory_bytes.get(), 0);
     assert!(!empty.asks_again);
 
-    // Put a memory-index.db file on disk and pause plugins -> reflected in memory_bytes and asks_again!
+    // A manual pause is not an undo brake. Count real skill drafts, not active skills.
+    let skills = crate::model::place::Place::new("/work/skills").unwrap();
+    for (name, status) in [("idea", "status: draft\n"), ("ready", "")] {
+        desk.there.0.borrow().files.put(format!("/work/skills/{name}/SKILL.md"), format!("---\nname: {name}\ndescription: How to {name}\n{status}---\n\n# {name}\n"));
+    }
+    desk.does(|cx| crate::library::reads_from(cx, crate::library::Folders { skills: Some(skills), instructions: None, own: vec![] }));
+    desk.asks(&mut window, deckhand_protocol::command::library::SkillList { status: None, project: None, native: None, edit: None });
+    desk.later(std::time::Duration::ZERO);
+    while desk.is_at_work("Reads { root") {
+        desk.works("Reads { root");
+    }
+    finished_reply::<deckhand_protocol::command::library::SkillList>(&mut desk, &mut window);
     {
         let world = desk.there.0.borrow();
         world.files.put(format!("{DATA}/v2/memory-index.db"), "x".repeat(4096));
@@ -158,7 +169,8 @@ fn atlas_overview_counts_missing_paths_memory_bytes_and_no_secrets() {
 
     let updated = overview_as(&mut desk, &mut window).expect("overview succeeds");
     assert_eq!(updated.memory_bytes.get(), 4096);
-    assert!(updated.asks_again, "paused plugins must set asks_again");
+    assert_eq!(updated.drafts.get(), 1);
+    assert!(!updated.asks_again, "manual pause is not an undo brake");
     assert_eq!(updated.plugins_folder.as_ref().map(HostPath::as_str), Some("/home/ada/.local/share/deckhand/plugins"));
 
     // Serialized reply must contain ONLY the clean v2 fields and zero secret/retired fields.

@@ -45,7 +45,7 @@ pub(super) fn apply(cx: &mut Cx<'_>) {
         let week = Wall::at(cx.now().wall.ms() - 7 * 86_400_000);
         let (total, undone, _) = ledger::agent_changes(cx.model, LedgerKind::Plugin, week.max(switches.since.unwrap_or(week)));
         if trips(level, total, undone) {
-            holds::pause(cx, true);
+            holds::trip(cx);
             crate::activity::post(cx, deckhand_protocol::command::desk::NoticeKind::Plugin, "Plugins paused: too many agent changes were undone in the last seven days.", None);
         }
     }

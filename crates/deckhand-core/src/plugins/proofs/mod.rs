@@ -452,15 +452,19 @@ fn seven_days_and_a_resume_past_the_last_second() {
             let command = PluginPropose { plugin: PluginId::named(&name).unwrap(), ..propose(&A.replace("sample", &name)) };
             assert_eq!(ask(&mut desk, &mut agent, command).unwrap().state, PluginState::WaitingForReview);
         }
+        let overview = deckhand_protocol::command::desk::AtlasOverview {};
+        assert_eq!(ask(&mut desk, &mut user, overview.clone()).unwrap().plugins_waiting.get(), 5);
         let history = ask(&mut desk, &mut user, LedgerList { kind: Some(LedgerKind::Plugin), limit: None, after: None }).unwrap();
         desk.there.0.borrow_mut().wall += days * 86_400_000;
         for n in 0..2 {
             undoes(&mut desk, &mut user, one(history.changes[n].change)).unwrap();
             assert_eq!(ask(&mut desk, &mut user, PluginList {}).unwrap().paused, days == 6 && n == 1);
+            assert_eq!(ask(&mut desk, &mut user, overview.clone()).unwrap().asks_again, days == 6 && n == 1);
         }
         assert_eq!(ledger::agent_changes(desk.model(), LedgerKind::Plugin, Wall::at(0)).1, 2);
         desk.there.0.borrow_mut().wall -= days * 86_400_000 + 500;
         ask(&mut desk, &mut user, PluginPauseAll { paused: false }).unwrap();
+        assert!(!ask(&mut desk, &mut user, overview).unwrap().asks_again);
         let since = desk.model()[Plugins].settings().since.unwrap();
         assert!(since.ms() > history.changes[0].at.ms());
         level(&mut desk, &mut user, Level::Strict);

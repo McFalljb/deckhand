@@ -345,7 +345,10 @@ pub(super) fn settle(cx: &mut Cx<'_>) {
     let was = cx.model[Sessions].seen.get(&()).cloned().unwrap_or_default();
     if was != now {
         let new = now.iter().filter(|it| was.iter().all(|other| other.tab != it.tab));
-        new.for_each(|it| _ = cx.model[Sessions].unseen.remove(&it.tab));
+        for it in new {
+            cx.model[Sessions].unseen.remove(&it.tab);
+            cx.tell(super::News::Saw(it.tab));
+        }
         cx.model[Sessions].seen.insert((), now.clone());
         activity::in_front(cx, now);
     }

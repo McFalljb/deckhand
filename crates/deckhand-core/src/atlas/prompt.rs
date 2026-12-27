@@ -344,8 +344,8 @@ fn is_dir(files: &mut dyn Files, place: &Place) -> Option<Place> {
     }
 }
 
-fn is_file(files: &mut dyn Files, place: &Place) -> bool {
-    matches!(files.at(place, Last::Followed), Ok(Found { is: Some(thing), .. }) if thing.kind == Kind::File)
+fn is_file(files: &mut dyn Files, place: &Place, last: Last) -> bool {
+    matches!(files.at(place, last), Ok(Found { is: Some(thing), .. }) if thing.kind == Kind::File)
 }
 
 fn same_real(files: &mut dyn Files, a: &Place, b: &Place) -> bool {
@@ -354,13 +354,14 @@ fn same_real(files: &mut dyn Files, a: &Place, b: &Place) -> bool {
     ra == rb
 }
 
-fn ensure_dir(files: &mut dyn Files, dir: &Place) {
-    if is_dir(files, dir).is_some() {
-        return;
-    }
-    if let Some(below) = dir.inside("_") {
+/// Atlas owns both fallbacks. Neither may be a link, including when a main folder is set.
+pub(super) fn ensure_dir(files: &mut dyn Files, dir: &Place, home: Option<&Place>) -> bool {
+    if matches!(files.at(dir, Last::Itself), Ok(Found { is: None, .. }))
+        && let Some(below) = dir.inside("_")
+    {
         let _ = folders_above(files, &below);
     }
+    matches!(files.at(dir, Last::Itself), Ok(Found { is: Some(thing), real }) if thing.kind == Kind::Folder && home.is_none_or(|h| !same_real(files, &real, h)))
 }
 
 /// Where Atlas's terminal runs: the configured main folder if set, reachable, and NOT `$HOME`
@@ -372,9 +373,7 @@ pub fn atlas_cwd(files: &mut dyn Files, main_folder: Option<&Place>, home: Optio
     {
         return main.clone();
     }
-    let fallback = data.inside("home").expect("short name");
-    ensure_dir(files, &fallback);
-    fallback
+    data.inside("home").expect("short name")
 }
 
 /// Where Atlas's Files sidebar points: the configured main folder if set, reachable, and NOT `$HOME`
@@ -398,14 +397,14 @@ pub struct PromptPrepared {
 }
 
 fn write_new(files: &mut dyn Files, path: &Place, text: &str) -> bool {
-    if is_file(files, path) {
+    if is_file(files, path, Last::Itself) {
         return true;
     }
     let _ = folders_above(files, path);
     let new = New::File(NewFile { text: Arc::from(text.as_bytes()), mode: 0o644 });
     match files.make(path, &new) {
         Ok(_) => true,
-        Err(_) => is_file(files, path),
+        Err(_) => is_file(files, path, Last::Itself),
     }
 }
 
@@ -416,17 +415,16 @@ pub fn prepare_prompt(files: &mut dyn Files, data: &Place, atlas_folder: Option<
     let data_prompt = data.inside("atlas").and_then(|d| d.inside(ATLAS_PROMPT_FILE)).expect("short name");
     let (prompt_path, warning) = match atlas_folder {
         None => (write_new(files, &data_prompt, ATLAS_PROMPT_STARTER).then_some(data_prompt), Some(Line::cleaned("No main folder: Atlas's prompt stays in Deckhand's data folder."))),
-        Some(folder) if is_dir(files, folder).is_none() => (
-            write_new(files, &data_prompt, ATLAS_PROMPT_STARTER).then_some(data_prompt),
-            Some(Line::cleaned(&format!("Folder not reachable ({}): Atlas uses the data folder's prompt.", folder.path().display()))),
-        ),
+        Some(folder) if is_dir(files, folder).is_none() => {
+            (write_new(files, &data_prompt, ATLAS_PROMPT_STARTER).then_some(data_prompt), Some(Line::cleaned("Folder not reachable: Atlas uses the data folder's prompt.")))
+        }
         Some(folder) => {
             let notes_prompt = folder.inside(ATLAS_PROMPT_FILE).expect("short name");
-            let chosen = if is_file(files, &notes_prompt) {
+            let chosen = if is_file(files, &notes_prompt, Last::Itself) {
                 Some(notes_prompt)
             } else {
                 let mut text = format!("{}{ATLAS_PROMPT_STARTER}", atlas_frontmatter(date_ymd));
-                if is_file(files, &data_prompt)
+                if is_file(files, &data_prompt, Last::Itself)
                     && let Ok(read) = files.read(&data_prompt, PROMPT_READ_MAX, Over::Refuse)
                     && let Ok(existing) = std::str::from_utf8(&read.bytes)
                 {
@@ -451,9 +449,16 @@ pub fn prepare_prompt(files: &mut dyn Files, data: &Place, atlas_folder: Option<
 }
 
 fn migrate_prompt(files: &mut dyn Files, path: &Place, date_ymd: &str) -> bool {
+    let Ok(Found { real, is: Some(original) }) = files.at(path, Last::Itself) else { return false };
+    if original.kind != Kind::File {
+        return false;
+    }
     let Ok(read) = files.read(path, PROMPT_READ_MAX, Over::Refuse) else {
         return false;
     };
+    if read.is.at != real || read.is.is.id != original.id {
+        return false;
+    }
     let Ok(text) = std::str::from_utf8(&read.bytes) else {
         return false;
     };
@@ -468,7 +473,7 @@ fn migrate_prompt(files: &mut dyn Files, path: &Place, date_ymd: &str) -> bool {
     let Some(bak) = folder.inside(&bak_name) else {
         return false;
     };
-    let moved_to_backup = if !is_file(files, &bak) {
+    let moved_to_backup = if !is_file(files, &bak, Last::Itself) {
         if files.move_to(&read.is, &bak).is_err() {
             return false;
         }
@@ -500,7 +505,7 @@ pub fn install_guide(files: &mut dyn Files, data: &Place, guide_text: &str) -> O
         Err(_) => OnDisk::Nothing(DiskHasNothing {}),
     };
     let save = Save { to: path.clone(), text: Arc::from(guide_text.as_bytes()), instead_of, within: None };
-    if matches!(files.save(&save), Saved::Saved(_) | Saved::NotKept(_, _)) || is_file(files, &path) { Some(path) } else { None }
+    if matches!(files.save(&save), Saved::Saved(_) | Saved::NotKept(_, _)) || is_file(files, &path, Last::Followed) { Some(path) } else { None }
 }
 
 /// Builds Atlas's extra Pi arguments in strict order:
@@ -516,7 +521,7 @@ pub fn extra_args(files: &mut dyn Files, model_flag: Option<&str>, pi_agent_dir:
     }
     if let Some(prompt) = prompt_path {
         if let Some(global) = pi_agent_dir.and_then(|dir| dir.inside("APPEND_SYSTEM.md"))
-            && is_file(files, &global)
+            && is_file(files, &global, Last::Followed)
         {
             args.push("--append-system-prompt".into());
             args.push(global.path().display().to_string());
@@ -524,7 +529,7 @@ pub fn extra_args(files: &mut dyn Files, model_flag: Option<&str>, pi_agent_dir:
         args.push("--append-system-prompt".into());
         args.push(prompt.path().display().to_string());
         if let Some(guide) = guide_path
-            && is_file(files, guide)
+            && is_file(files, guide, Last::Followed)
         {
             args.push("--append-system-prompt".into());
             args.push(format!("Deckhand user guide: {}", guide.path().display()));

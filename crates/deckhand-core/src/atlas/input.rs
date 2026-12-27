@@ -6,18 +6,19 @@ use deckhand_files::secrets;
 use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::ActivityState,
+    caller::Caller,
     command::desk::{AtlasDraft, AtlasDraftReply, AtlasPickModel, Done, NoticeKind},
     error::{ErrorCode, Refusal},
-    id::{ConversationId, TabId},
+    id::{ClientId, ConversationId, TabId},
     message::{CallWhat, CopyText},
     text::{Line, Text},
     view::TabShows,
 };
 
-use super::{Atlas, IgnoreCall, LaunchInfo, atlas_name, focus_atlas_chat, main_launch, prompt::format_iso_utc, start_atlas};
+use super::{Atlas, LaunchInfo, atlas_name, focus_atlas_chat, main_launch, prompt::format_iso_utc, start_atlas};
 use crate::{
     activity,
-    engine::{Cx, Handle, Outcome, Step, on},
+    engine::{Cx, Handle, On, Outcome, Step, Unasked, on},
     harness, launch,
     model::Model,
     sessions::{self, Sessions},
@@ -56,7 +57,7 @@ pub(super) struct PendingDraft {
     pub tab: TabId,
     pub child: ChildKey,
     pub launch_gen: u64,
-    pub text: String,
+    payload: Draft,
     pub deadline: Moment,
     /// True once Pi has reported status and we are only waiting for DEC mode 2004.
     pub ready: bool,
@@ -194,7 +195,7 @@ fn resolve_conversation(cx: &Cx<'_>, conversation: &ConversationId) -> Result<Se
             agent: agent_label,
             file: String::new(),
             project,
-            folder: started.folder.path().display().to_string(),
+            folder: see.named(&started.folder),
             title: tab_row.title.as_str().to_owned(),
             created: format_iso_utc(started.began),
             modified: String::new(),
@@ -205,18 +206,60 @@ fn resolve_conversation(cx: &Cx<'_>, conversation: &ConversationId) -> Result<Se
     Err(Refusal::new(ErrorCode::NotFound, format!("There is no {conversation}.")))
 }
 
-fn copy_fallback(cx: &mut Cx<'_>, text: String, why: &str) -> AtlasDraftReply {
-    let name = atlas_name(cx.model);
-    let reason = format!("{why}: copied to the clipboard.");
-    if let Ok(copy_text) = Text::new(&text) {
-        let _ = cx.begin(on::call(None, CallWhat::CopyText(CopyText { text: copy_text })), IgnoreCall);
-    }
-    activity::post(cx, NoticeKind::Error, &format!("Send to {name}: {reason}"), sessions::atlas_session(cx.model));
-    AtlasDraftReply { copied: true, why: Some(Line::cleaned(&reason)) }
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Draft {
+    by: Caller,
+    client: ClientId,
+    text: String,
 }
 
-fn try_paste_now(cx: &mut Cx<'_>, child: ChildKey, text: &str) -> Result<(), String> {
+#[derive(Debug, Clone, PartialEq)]
+struct Copied(String);
+impl Step for Copied {
+    type Came = Done;
+    type Reply = AtlasDraftReply;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Done, Refusal>) -> Outcome<AtlasDraftReply> {
+        Ok(self.report(cx, came.is_ok()).into())
+    }
+}
+impl Unasked for Copied {}
+impl Copied {
+    fn report(&self, cx: &mut Cx<'_>, copied: bool) -> AtlasDraftReply {
+        let result = if copied { "copied to the clipboard" } else { "could not copy to the clipboard" };
+        let reason = format!("{}: {result}.", self.0);
+        // A session notice would be suppressed precisely when the user is looking at Atlas.
+        activity::post(cx, NoticeKind::Error, &format!("Send to {}: {reason}", atlas_name(cx.model)), None);
+        AtlasDraftReply { copied, why: Some(Line::cleaned(&reason)) }
+    }
+}
+impl Draft {
+    fn clipboard(&self, model: &Model) -> Option<On<Done>> {
+        let (link, _) = model.engine.links().find(|(_, it)| it.client() == Some(self.client) && it.caller.as_ref() == Some(&self.by))?;
+        if !matches!(self.by, Caller::UserHere {} | Caller::UserInBrowser { .. }) {
+            return None;
+        }
+        Some(on::call(Some(*link), CallWhat::CopyText(CopyText { text: Text::new(&self.text).ok()? })))
+    }
+    // The original command still waits for the client's answer.
+    fn fallback(self, cx: &mut Cx<'_>, why: &str) -> Outcome<AtlasDraftReply> {
+        let step = Copied(why.into());
+        match self.clipboard(cx.model) {
+            Some(call) => cx.wait(call, step),
+            None => Ok(step.report(cx, false).into()),
+        }
+    }
+    // A queued draft was acknowledged already. Report the eventual result in the bell.
+    fn dropped(self, cx: &mut Cx<'_>, why: &str) {
+        let step = Copied(why.into());
+        if !self.clipboard(cx.model).is_some_and(|call| cx.begin(call, step.clone()).is_ok()) {
+            step.report(cx, false);
+        }
+    }
+}
+
+fn try_paste_now(cx: &mut Cx<'_>, info: &LaunchInfo, draft: &Draft) -> Result<(), String> {
     let name = atlas_name(cx.model);
+    let child = info.child;
     if !launch::runs_now(cx.model, child) {
         return Err(format!("{name}'s pi is not running"));
     }
@@ -226,8 +269,11 @@ fn try_paste_now(cx: &mut Cx<'_>, child: ChildKey, text: &str) -> Result<(), Str
     if !stands.takes_pastes {
         return Err(format!("{name}'s input does not take pasted text now"));
     }
-    let payload = bracketed_paste_bytes(text);
-    if terminal::types(cx, child, &payload) { Ok(()) } else { Err(format!("{name}'s input cannot take pasted text now")) }
+    if !harness::line_is_free(cx.model, info.agent) || !terminal::types(cx, child, &bracketed_paste_bytes(&draft.text)) {
+        return Err(format!("{name}'s input cannot take pasted text now"));
+    }
+    cx.tell(terminal::News::Typed { child, by: draft.by.clone(), sent_off: None });
+    Ok(())
 }
 
 fn is_waiting(model: &Model, info: &LaunchInfo) -> bool {
@@ -241,7 +287,7 @@ fn is_waiting(model: &Model, info: &LaunchInfo) -> bool {
 pub(super) fn drop_for_launch(cx: &mut Cx<'_>, reason: &str) {
     cx.model[Atlas].picker.remove(&());
     if let Some(draft) = cx.model[Atlas].draft.remove(&()) {
-        let _ = copy_fallback(cx, draft.text, reason);
+        draft.payload.dropped(cx, reason);
     }
 }
 
@@ -283,32 +329,32 @@ pub(super) fn on_status(cx: &mut Cx<'_>, waiting: bool) {
     let paste_deadline = if same && draft.ready { draft.deadline } else { now.after(PASTE_WAIT) };
 
     if !same {
-        let _ = copy_fallback(cx, draft.text, &format!("{name}'s pi started over"));
+        draft.payload.dropped(cx, &format!("{name}'s pi started over"));
         return;
     }
     if !in_time {
         let why = if draft.ready { format!("{name}'s input does not take pasted text now") } else { format!("{name}'s pi took too long to start") };
-        let _ = copy_fallback(cx, draft.text, &why);
+        draft.payload.dropped(cx, &why);
         return;
     }
     if waiting {
-        let _ = copy_fallback(cx, draft.text, &format!("{name} is waiting for you"));
+        draft.payload.dropped(cx, &format!("{name} is waiting for you"));
         return;
     }
     if picker_opened {
-        let _ = copy_fallback(cx, draft.text, "the model selector opened");
+        draft.payload.dropped(cx, "the model selector opened");
         return;
     }
 
     let stands = terminal::stands(cx.model, info.child);
     if !cx.has_happened() && stands.is_some_and(|s| s.takes_pastes && s.is_read) {
-        if let Err(err) = try_paste_now(cx, info.child, &draft.text) {
-            let _ = copy_fallback(cx, draft.text, &err);
+        if let Err(err) = try_paste_now(cx, &info, &draft.payload) {
+            draft.payload.dropped(cx, &err);
         }
     } else if launch::runs_now(cx.model, info.child) {
         cx.model[Atlas].draft.insert((), PendingDraft { ready: true, deadline: paste_deadline, ..draft });
     } else {
-        let _ = copy_fallback(cx, draft.text, &format!("{name}'s pi is not running"));
+        draft.payload.dropped(cx, &format!("{name}'s pi is not running"));
     }
 }
 
@@ -340,7 +386,7 @@ pub(super) fn due(cx: &mut Cx<'_>) {
                     && terminal::types(cx, info.child, PI_MODEL_SELECT_KEY)
                     && let Some(draft) = cx.model[Atlas].draft.remove(&())
                 {
-                    let _ = copy_fallback(cx, draft.text, "the model selector opened");
+                    draft.payload.dropped(cx, "the model selector opened");
                 }
             }
         } else if now >= picker.deadline {
@@ -356,30 +402,30 @@ pub(super) fn due(cx: &mut Cx<'_>) {
     let same = current.as_ref().is_some_and(|i| i.tab == draft.tab && i.child == draft.child && i.launch_gen == draft.launch_gen);
     if !same {
         cx.model[Atlas].draft.remove(&());
-        let _ = copy_fallback(cx, draft.text, &format!("{name}'s pi started over"));
+        draft.payload.dropped(cx, &format!("{name}'s pi started over"));
         return;
     }
     let info = current.expect("same implies some");
     if is_waiting(cx.model, &info) {
         cx.model[Atlas].draft.remove(&());
-        let _ = copy_fallback(cx, draft.text, &format!("{name} is waiting for you"));
+        draft.payload.dropped(cx, &format!("{name} is waiting for you"));
         return;
     }
     if draft.ready {
         if terminal::stands(cx.model, info.child).is_some_and(|s| s.takes_pastes && s.is_read) {
             cx.model[Atlas].draft.remove(&());
-            if let Err(err) = try_paste_now(cx, info.child, &draft.text) {
-                let _ = copy_fallback(cx, draft.text, &err);
+            if let Err(err) = try_paste_now(cx, &info, &draft.payload) {
+                draft.payload.dropped(cx, &err);
             }
             return;
         }
         if now >= draft.deadline {
             cx.model[Atlas].draft.remove(&());
-            let _ = copy_fallback(cx, draft.text, &format!("{name}'s input does not take pasted text now"));
+            draft.payload.dropped(cx, &format!("{name}'s input does not take pasted text now"));
         }
     } else if now >= draft.deadline {
         cx.model[Atlas].draft.remove(&());
-        let _ = copy_fallback(cx, draft.text, &format!("{name}'s pi took too long to start"));
+        draft.payload.dropped(cx, &format!("{name}'s pi took too long to start"));
     }
 }
 
@@ -396,6 +442,7 @@ fn pick_on_running(cx: &mut Cx<'_>) -> Result<Done, Refusal> {
     let now = cx.now().mono;
     if info.status_seen {
         if terminal::types(cx, info.child, PI_MODEL_SELECT_KEY) {
+            drop_for_launch(cx, "the model selector opened");
             return Ok(Done {});
         }
         return Err(Refusal::new(ErrorCode::NotNow, format!("{name}'s terminal cannot take input right now.")));
@@ -408,22 +455,22 @@ fn pick_on_running(cx: &mut Cx<'_>) -> Result<Done, Refusal> {
 }
 
 /// Attempts `AtlasDraft` once Atlas is running (or arms `PendingDraft` / copies to clipboard).
-fn draft_on_running(cx: &mut Cx<'_>, text: String) -> AtlasDraftReply {
+fn draft_on_running(cx: &mut Cx<'_>, draft: Draft) -> Outcome<AtlasDraftReply> {
     focus_atlas_chat(cx);
     let name = atlas_name(cx.model);
     let Some(info) = main_launch(cx.model) else {
-        return copy_fallback(cx, text, &format!("{name}'s pi is not running"));
+        return draft.fallback(cx, &format!("{name}'s pi is not running"));
     };
     if is_waiting(cx.model, &info) {
-        return copy_fallback(cx, text, &format!("{name} is waiting for you"));
+        return draft.fallback(cx, &format!("{name} is waiting for you"));
     }
     let now = cx.now().mono;
     if !info.status_seen && now.since(info.started_at) < PICKER_WAIT {
         if let Some(prev) = cx.model[Atlas].draft.remove(&()) {
-            let _ = copy_fallback(cx, prev.text, "sent again before it went in");
+            prev.payload.dropped(cx, "sent again before it went in");
         }
-        cx.model[Atlas].draft.insert((), PendingDraft { tab: info.tab, child: info.child, launch_gen: info.launch_gen, text, deadline: info.started_at.after(PICKER_WAIT), ready: false });
-        return AtlasDraftReply { copied: false, why: None };
+        cx.model[Atlas].draft.insert((), PendingDraft { tab: info.tab, child: info.child, launch_gen: info.launch_gen, payload: draft, deadline: info.started_at.after(PICKER_WAIT), ready: false });
+        return Ok(AtlasDraftReply { copied: false, why: None }.into());
     }
     let stands = terminal::stands(cx.model, info.child);
     if !stands.is_some_and(|s| s.takes_pastes) && now.since(info.started_at) < PICKER_WAIT {
@@ -433,14 +480,14 @@ fn draft_on_running(cx: &mut Cx<'_>, text: String) -> AtlasDraftReply {
                 // Keep the already-running PASTE_WAIT deadline when sent again.
                 deadline = prev.deadline;
             }
-            let _ = copy_fallback(cx, prev.text, "sent again before it went in");
+            prev.payload.dropped(cx, "sent again before it went in");
         }
-        cx.model[Atlas].draft.insert((), PendingDraft { tab: info.tab, child: info.child, launch_gen: info.launch_gen, text, deadline, ready: true });
-        return AtlasDraftReply { copied: false, why: None };
+        cx.model[Atlas].draft.insert((), PendingDraft { tab: info.tab, child: info.child, launch_gen: info.launch_gen, payload: draft, deadline, ready: true });
+        return Ok(AtlasDraftReply { copied: false, why: None }.into());
     }
-    match try_paste_now(cx, info.child, &text) {
-        Ok(()) => AtlasDraftReply { copied: false, why: None },
-        Err(err) => copy_fallback(cx, text, &err),
+    match try_paste_now(cx, &info, &draft) {
+        Ok(()) => Ok(AtlasDraftReply { copied: false, why: None }.into()),
+        Err(err) => draft.fallback(cx, &err),
     }
 }
 
@@ -457,15 +504,15 @@ impl Step for PickAfterStart {
 
 #[derive(Debug, Clone, PartialEq)]
 struct DraftAfterStart {
-    text: String,
+    draft: Draft,
 }
 impl Step for DraftAfterStart {
     type Came = deckhand_protocol::command::desk::SessionReply;
     type Reply = AtlasDraftReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<AtlasDraftReply> {
         match came {
-            Ok(_) => Ok(draft_on_running(cx, self.text).into()),
-            Err(why) => Ok(copy_fallback(cx, self.text, why.message()).into()),
+            Ok(_) => draft_on_running(cx, self.draft),
+            Err(why) => self.draft.fallback(cx, why.message()),
         }
     }
 }
@@ -486,14 +533,11 @@ impl Handle<Atlas> for AtlasPickModel {
 impl Handle<Atlas> for AtlasDraft {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<AtlasDraftReply> {
         let facts = resolve_conversation(cx, &self.conversation)?;
-        let text = format!("{}\n", format_session_info(&facts));
-        if main_launch(cx.model).is_some() {
-            return Ok(draft_on_running(cx, text).into());
-        }
+        let draft = Draft { by: cx.caller.clone(), client: cx.client().expect("a request"), text: format!("{}\n", format_session_info(&facts)) };
         match start_atlas(cx) {
-            Ok(super::StartResult::Ready(_)) => Ok(draft_on_running(cx, text).into()),
-            Ok(super::StartResult::Wait(on_start)) => cx.wait(*on_start, DraftAfterStart { text }),
-            Err(why) => Ok(copy_fallback(cx, text, why.message()).into()),
+            Ok(super::StartResult::Ready(_)) => draft_on_running(cx, draft),
+            Ok(super::StartResult::Wait(on_start)) => cx.wait(*on_start, DraftAfterStart { draft }),
+            Err(why) => draft.fallback(cx, why.message()),
         }
     }
 }

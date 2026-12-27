@@ -594,6 +594,9 @@ impl Core {
                 step.go_on(cx, came)
             })
         };
+        // A lookup may have lost its last authorized waiter while the worker ran. Never discard
+        // the result of a write or action: its step must reconcile what happened.
+        let came = if !did && !never_left && of.is_none() { came.and_then(|value| self.waiter(step.is_for()).map(|()| value)) } else { came };
         let mut unit = go_on(self, came, never_left)?;
         if let Some(why) = unit.not_stored.take() {
             unit = go_on(self, Err(said(why)), false)?;
@@ -605,6 +608,28 @@ impl Core {
         let why = of.and_then(|id| self.life.request(id).cancelled).unwrap_or(GivenUp::Refused);
         self.leave(unit, of);
         refused.map_or(Ok(()), |said| self.news(None, |cx| step.given_up(cx, why, &said)))
+    }
+    /// Shared work needs at least one waiter that still wants and may have it.
+    fn waiter(&mut self, for_end: Option<on::EndOf>) -> Result<(), Refusal> {
+        if let Some(what) = for_end {
+            // (one of them is enough. A request is asked as if it left by itself)
+            let mut may = Err(not_wanted());
+            for (wait, of) in self.life.waits_for_end(&what) {
+                may = may.or_else(|_| {
+                    self.look(of, |cx| {
+                        if cx.asked.is_some() {
+                            cx.wanted().and_then(|()| cx.still())
+                        } else if cx.life.wait(wait).step.still(cx) {
+                            Ok(())
+                        } else {
+                            Err(not_wanted())
+                        }
+                    })
+                });
+            }
+            may?;
+        }
+        Ok(())
     }
     /// The one door. No job starts and nobody is called but through here, and all is asked just then: so much can have changed
     /// while something waited for its place. May whoever wants it still have it? Is there time? And if it does more than look:
@@ -621,24 +646,7 @@ impl Core {
             None if cx.life.wait(id).step.still(cx) => Ok(()),
             None => Err(not_wanted()),
         })?;
-        if let Some(what) = self.life.wait(id).step.is_for() {
-            // (one of them is enough. A request is asked as if it left by itself)
-            let mut may = Err(not_wanted());
-            for (wait, of) in self.life.waits_for_end(&what) {
-                may = may.or_else(|_| {
-                    self.look(of, |cx| {
-                        if cx.asked.is_some() {
-                            cx.still()
-                        } else if cx.life.wait(wait).step.still(cx) {
-                            Ok(())
-                        } else {
-                            Err(not_wanted())
-                        }
-                    })
-                });
-            }
-            may?;
-        }
+        self.waiter(self.life.wait(id).step.is_for())?;
         match effect {
             Effect::Looks => return Ok(()),
             Effect::Acts if self.unsynced || self.model.owes() => self.pay(Lasts::PowerCut)?,

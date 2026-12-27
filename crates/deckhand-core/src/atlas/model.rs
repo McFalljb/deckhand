@@ -24,13 +24,10 @@ pub fn validate_name(raw: &str) -> Result<Line, Refusal> {
     if trimmed.is_empty() {
         return Ok(Line::cleaned(DEFAULT_NAME));
     }
-    if trimmed.len() > NAME_MAX_BYTES {
-        return Err(bad(format!("Atlas's name can be at most {NAME_MAX_BYTES} bytes.")));
-    }
     if trimmed.chars().any(char::is_control) {
         return Err(bad("Atlas's name cannot contain control characters."));
     }
-    Ok(Line::cleaned(trimmed))
+    Ok(Line::cleaned(&trimmed[..trimmed.floor_char_boundary(NAME_MAX_BYTES)]))
 }
 
 /// Validates and normalizes `AtlasSetModel { model, thinking }`.

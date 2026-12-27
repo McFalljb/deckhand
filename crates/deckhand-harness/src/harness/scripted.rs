@@ -144,14 +144,28 @@ impl Harness for Scripted {
         assert_eq!([&applied.model, &applied.thinking].map(|it| it.as_ref().map(|(it, _)| it)), [chosen.model.as_ref(), chosen.thinking.as_ref()]);
         let named = |id: &ConversationId| id.local.as_str().to_string();
         let fresh = self.names.then(|| ConversationId::named(ready.fresh).expect("a UUID is one"));
-        let mut args = match &ready.wish.talk {
-            Talk::New => vec![],
-            Talk::GoesOn { conversation, .. } => vec!["--go-on".into(), named(conversation)],
-            Talk::CopyOf(conversation) => vec!["--copy".into(), named(conversation)],
+        let mut args = if let Some(atlas) = &ready.wish.atlas {
+            let mut args = vec!["--session-dir".into(), atlas.session_dir.told().into_string()];
+            if let Some(source) = &atlas.source {
+                let flag = if matches!(ready.wish.talk, Talk::CopyOf(_)) { "--fork" } else { "--session" };
+                args.extend([flag.into(), source.told().into_string()]);
+            }
+            if !matches!(ready.wish.talk, Talk::GoesOn { .. }) {
+                args.extend(["--session-id".into(), ready.fresh.into()]);
+            }
+            args.extend(atlas.extra_args.clone());
+            args
+        } else {
+            let mut args = match &ready.wish.talk {
+                Talk::New => vec![],
+                Talk::GoesOn { conversation, .. } => vec!["--go-on".into(), named(conversation)],
+                Talk::CopyOf(conversation) => vec!["--copy".into(), named(conversation)],
+            };
+            if let (Some(fresh), false) = (&fresh, matches!(ready.wish.talk, Talk::GoesOn { .. })) {
+                args.extend(["--new".into(), named(fresh)]);
+            }
+            args
         };
-        if let (Some(fresh), false) = (&fresh, matches!(ready.wish.talk, Talk::GoesOn { .. })) {
-            args.extend(["--new".into(), named(fresh)]);
-        }
         // Shares lets its program remember changes made during the conversation unless the caller chooses anew.
         let remembers = self.facts.harness == "shares" && matches!(ready.wish.talk, Talk::GoesOn { .. });
         for (flag, setting) in [("--model", &applied.model), ("--effort", &applied.thinking)] {

@@ -595,6 +595,14 @@ impl Cx<'_> {
             What::Call { to, what, .. } => {
                 let window = || self.model.engine.window().ok_or_else(links::no_window);
                 let link = match to {
+                    // A user's clipboard belongs to that client. Never redirect an explicit copy
+                    // to the host when a browser disconnects.
+                    To::Link(link) if matches!(what, CallWhat::CopyText(_)) => {
+                        if !matches!(self.model.engine.links.get(link).and_then(|it| it.caller.as_ref()), Some(Caller::UserHere {} | Caller::UserInBrowser { .. })) {
+                            return Err(Refusal::new(ErrorCode::Gone, "The clipboard isn't available any more."));
+                        }
+                        *link
+                    }
                     To::Link(link) if !what.is_for_window() => *link,
                     _ => window()?,
                 };

@@ -43,6 +43,10 @@ const TESTS: &[Tests] = &[
     jobs::TESTS,
 ];
 
+/// Those that are too long for every day: `scripts/check-rust.sh long` runs them, as those of other programs that say
+/// `#[ignore = "the same for long: …"]`.
+const LONG: &[Tests] = &[core::LONG_ONES, trials::LONG_ONES];
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
@@ -51,12 +55,11 @@ fn main() {
     }
     // as every test program is asked: `--list`, or for the tests with these words in their names, `--exact` for the names
     let has = |flag: &str| words.contains(&flag);
-    let all = TESTS.iter().copied().flatten();
-    if has("--ignored") {
-        return; // none is
-    }
+    let all = if has("--ignored") { LONG } else { TESTS }.iter().copied().flatten();
     if has("--list") {
-        all.for_each(|(name, _)| println!("{name}: test"));
+        // (without `--ignored` it is asked for all, those too)
+        let long = LONG.iter().copied().flatten().filter(|_| !has("--ignored"));
+        all.chain(long).for_each(|(name, _)| println!("{name}: test"));
         return;
     }
     let wanted: Vec<_> = words.iter().filter(|word| !word.starts_with("--")).collect();

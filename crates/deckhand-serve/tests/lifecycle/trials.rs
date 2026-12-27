@@ -46,7 +46,11 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_version_that_failed_is_tried_again_only_if_the_user_says_so", a_version_that_failed_is_tried_again_only_if_the_user_says_so),
     ("a_version_that_works_stays_whatever_becomes_of_it_later", a_version_that_works_stays_whatever_becomes_of_it_later),
     ("a_core_that_ends_as_it_is_told_has_used_up_no_chance", a_core_that_ends_as_it_is_told_has_used_up_no_chance),
-    ("one_that_cant_work_here_is_never_started", one_that_cant_work_here_is_never_started),
+    ("one_that_cant_work_here_is_never_started", || is_never_started(json!("no such library"), [1, 2], "`check` fails (1): no such library")),
+    ("one_that_stores_in_another_way_is_never_started", || is_never_started(json!({ "store": 2 }), [2, 2], "it stores things in another way")),
+    ("one_that_cant_take_over_is_never_started", || is_never_started(json!({ "goes_on": false }), [2, 2], "it can't take the place of a core that runs")),
+    ("one_that_cant_speak_with_the_holder_is_never_started", || is_never_started(json!({ "holder_wire": { "oldest": 900, "newest": 900 } }), [2, 2], "it can't speak with the session holder")),
+    ("one_that_was_changed_is_never_started", || is_never_started(Value::Null, [2, 2], "was changed")),
     ("while_nobody_can_count_the_current_one_serves", while_nobody_can_count_the_current_one_serves),
     ("what_is_chosen_while_a_core_begins_is_seen_when_it_serves", what_is_chosen_while_a_core_begins_is_seen_when_it_serves),
     ("without_a_holder_it_is_tried_and_with_one_that_hangs_it_isnt", without_a_holder_it_is_tried_and_with_one_that_hangs_it_isnt),
@@ -58,6 +62,8 @@ pub const TESTS: &[(&str, fn())] = &[
     #[cfg(target_os = "linux")]
     ("a_holder_started_by_the_core_before_is_still_reaped", a_holder_started_by_the_core_before_is_still_reaped),
 ];
+/// (It waits for as long as a version has to say whether it can work here.)
+pub const LONG_ONES: &[(&str, fn())] = &[("one_that_never_says_whether_it_can_work_here_is_never_started", || is_never_started(json!("waits"), [0, 0], "`check` takes longer than 10s"))];
 
 /// How long a new version may be silent, and has to go on, and how often it is asked, in milliseconds. (A good one is given
 /// longer: a busy machine is no fault of its own.)
@@ -323,33 +329,24 @@ fn a_core_that_ends_as_it_is_told_has_used_up_no_chance() {
 }
 
 /// What it says of itself, or that it doesn't say it, and how often it counts as tried after one start and after the next.
-fn one_that_cant_work_here_is_never_started() {
-    let all = [
-        (json!("no such library"), [1, 2], "`check` fails (1): no such library"),
-        (json!("waits"), [0, 0], "`check` takes longer than 10s"),
-        (json!({ "store": 2 }), [2, 2], "it stores things in another way"),
-        (json!({ "goes_on": false }), [2, 2], "it can't take the place of a core that runs"),
-        (json!({ "holder_wire": { "oldest": 900, "newest": 900 } }), [2, 2], "it can't speak with the session holder"),
-        (Value::Null, [2, 2], "was changed"),
-    ];
-    each_with_two(all, |(check, tries, sentence), rig, one, two| {
-        if check.is_null() {
-            damage(rig, two);
-        }
-        rig.play(json!({ "checks": { two: check } }));
-        for tries in tries {
-            let said = watches(rig, || rig.launch().unwrap());
-            assert_eq!((serves(rig).as_deref(), rig.links(), rig.trial()), (Some(one), [some(one), None, None], tried(two, tries)), "{sentence}: {said}");
-            let last = if tries == CHANCES { format!("version {two} didn't work here, so {one} serves") } else { format!("version {two} is on trial, but {one} serves this time") };
-            assert!(said.lines().last().unwrap().contains(&last), "{sentence}: {said}");
-            all_is_well(rig, &[1]);
-            end(rig);
-        }
-        let log = rig.log("core.log");
-        let why = log.lines().filter(|line| line.contains(two)).collect::<Vec<_>>();
-        assert!(why.len() == if tries[0] == CHANCES { 1 } else { 2 } && why.iter().all(|line| line.contains(sentence)), "one line each time, {sentence}: {log}");
-        assert!(starts(rig).iter().all(|(version, _)| version == one), "{sentence}");
-    });
+fn is_never_started(check: Value, tries: [u8; 2], sentence: &str) {
+    let (rig, one, two) = with_two();
+    if check.is_null() {
+        damage(&rig, &two);
+    }
+    rig.play(json!({ "checks": { &two: check } }));
+    for tries in tries {
+        let said = watches(&rig, || rig.launch().unwrap());
+        assert_eq!((serves(&rig).as_deref(), rig.links(), rig.trial()), (Some(&*one), [some(&one), None, None], tried(&two, tries)), "{sentence}: {said}");
+        let last = if tries == CHANCES { format!("version {two} didn't work here, so {one} serves") } else { format!("version {two} is on trial, but {one} serves this time") };
+        assert!(said.lines().last().unwrap().contains(&last), "{sentence}: {said}");
+        all_is_well(&rig, &[1]);
+        end(&rig);
+    }
+    let log = rig.log("core.log");
+    let why = log.lines().filter(|line| line.contains(&two)).collect::<Vec<_>>();
+    assert!(why.len() == if tries[0] == CHANCES { 1 } else { 2 } && why.iter().all(|line| line.contains(sentence)), "one line each time, {sentence}: {log}");
+    assert!(starts(&rig).iter().all(|(version, _)| *version == one), "{sentence}");
 }
 
 /// It says why, once, and nobody starts it again and again.

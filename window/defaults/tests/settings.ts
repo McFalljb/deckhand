@@ -1,10 +1,13 @@
-// Settings against a `deckhand` and a `deckhand-ui` that write down what they are told: closed it is
-// nothing, open it draws every page, and whatever is pressed sends commands the core has. The real runtime
-// loads it in `cargo test -p deckhand-shell` and `deckhand check`.
+// Settings' pages that are still on the old core, against a `deckhand` and a `deckhand-ui` that write down what they are
+// told. Its frame, its switches and the pages that moved are tested on the new one (settings_core.ts): here the frame gets
+// its views out of the old core's slices, and what it sends is written down as the old core's command (`viewsOf`,
+// `OLD`). All of this goes with the last page.
 
 import { expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { cx, element, failed, fresh, put, state } from "./settings_ui";
+export * from "./settings_ui";
 
 export const PANEL = `${ROOT}panels/settings`;
 export const FILES = readdirSync(PANEL).filter((name) => name.endsWith(".js"));
@@ -20,110 +23,11 @@ export const REGISTRY = [...read("../../src/core/settings_registry.odin").matchA
 
 // ---- the stand-ins ----
 
-export function element(component: string, args: any[]): any {
-  if (component === "SettingRow" && !args[2]?.drawn) throw new Error(`SettingRow ${args[0]} was given ${args[2]} for its control`); // as the real one
-  const drawn: Drawn = { component, args, calls: [] };
-  const self: any = new Proxy({}, {
-    get: (_, name) =>
-      name === "drawn" ? drawn : (...given: any[]) => {
-        drawn.calls.push({ name: String(name), args: given });
-        // as strict as the real one: elements, not lists in lists or what `cond &&` leaves
-        if (name === "on_close" && args[0]?.kind === "OverlayState") args[0].left = given[0];
-        for (const child of name === "child" ? given : name === "children" ? given[0] : []) if (!child?.drawn) throw new Error(`${component}.${String(name)} was given ${child}`);
-        if (name === "when" && given[0]) given[1](self);
-        return self;
-      },
-  });
-  return self;
-}
-
-export function state(kind: string, args: any[]) {
-  const initial = { InputState: args[1], TextAreaState: args[1], CodeEditorState: args[2], SelectState: args[2], InlineEditState: args[1] }[kind] ?? "";
-  const heard: Record<string, ((event: any, cx: any) => void)[]> = {};
-  const self: any = {
-    kind, args, focused: 0,
-    focus: () => void self.focused++,
-    options: kind === "SelectState" ? (args[0] ?? []).map((value: string, i: number) => ({ value, label: args[1]?.[i] ?? value })) : ([] as any[]),
-    current: initial,
-    fire: (event: string) => (heard[event] ?? []).forEach((handler) => handler({}, cx)),
-    value: () => self.current,
-    set_value(value: string) {
-      if (typeof value !== "string") throw new Error(`${kind} takes text, not ${typeof value}`);
-      // mirror real GPUI SelectState: unknown values not in options clear selection
-      if (kind === "SelectState" && !self.options.some((opt: any) => opt.value === value)) {
-        self.current = "";
-        return;
-      }
-      self.current = value;
-      self.fire("change");
-    },
-    set_options: (options: any[]) => void (self.options = options),
-    on: (event: string, handler: (event: any, cx: any) => void) => (heard[event] ??= []).push(handler) > 0,
-    ...(kind === "InlineEditState" && {
-      edit() {
-        if (layers.some((layer) => layer.owner === self)) return;
-        if (layers.at(-1)?.owner.kind === kind) layers.pop();
-        layers.push({ owner: self, dirty: false });
-      },
-      cancel: () => dismiss(self),
-      type: (text: string) => void (layers.find((layer) => layer.owner === self)!.dirty = text !== self.current),
-    }),
-  };
-  if (kind === "OverlayState") Object.defineProperties(self, Object.getOwnPropertyDescriptors(overlay(() => self)));
-  return self;
-}
-
-/** The window's layers, bottom first, and the one the user is asked about ("Discard changes?"): `overlay.rs` of deckhand-kit. */
-export let layers: { owner: any; dirty: boolean }[] = [];
-export let question: any = null;
-/** Takes out the layer of one owner, whatever it holds, and none over it; a question goes with the last draft it was about. */
-export function dismiss(owner: any) {
-  const at = layers.findIndex((layer) => layer.owner === owner);
-  if (at < 0) return;
-  layers.splice(at, 1);
-  const asked = layers.findIndex((layer) => layer.owner === question);
-  if (asked < 0 || !layers.slice(asked).some(({ dirty }) => dirty)) question = null;
-  queueMicrotask(() => owner.gone?.(false));
-}
-export function overlay(self: () => any) {
-  let open = false; // until it is told that it closed, which is after what runs now
-  const at = () => layers.findIndex((layer) => layer.owner === self());
-  const blocked = () => layers.slice(at() + 1).some(({ dirty }) => dirty);
-  const end = (committed: boolean) => {
-    question = null;
-    for (const { owner } of layers.splice(at()).reverse()) queueMicrotask(() => owner.gone?.(committed && owner === self()));
-    return true;
-  };
-  return {
-    get dirty() {
-      return layers[at()]?.dirty ?? false;
-    },
-    open() {
-      if (open) return;
-      open = true;
-      question = null;
-      layers.push({ owner: self(), dirty: false });
-    },
-    close: () => void (at() >= 0 && (layers[at()].dirty || blocked() ? (question = self()) : end(false))),
-    dismiss: () => dismiss(self()),
-    commit: () => at() >= 0 && !blocked() && end(true),
-    is_open: () => open,
-    set_dirty: (dirty: boolean) => void (at() >= 0 && (layers[at()].dirty = dirty)),
-    gone(committed: boolean) {
-      open = false;
-      self().left?.(committed, cx);
-    },
-  };
-}
-
-export let notified = 0;
-export let failed: any[] = [];
 /** What the Mac's folder chooser is answered with. */
 export let folder: string | null = null;
 export let sent: any[] = [];
 export let ran: string[] = [];
 export let toasts: any[][] = [];
-export let copied: string[] = [];
 /** What the window has measured, `undefined` where nothing does, and how often it was asked. */
 export let snapshot: any;
 export let measured = 0;
@@ -135,20 +39,72 @@ export function hold(type: string) {
   (held[type] ??= []).push(new Promise((done) => (answer = done)));
   return async (data?: any) => (answer(data), settle());
 }
-export const cx: any = {
-  notify: () => void notified++,
-  spawn: (work: (cx: any) => Promise<void>) => void work(cx).catch((error) => failed.push(error)),
-  sleep: () => new Promise((done) => setImmediate(done)),
-  write_to_clipboard: (text: string) => void copied.push(text),
-  timer: { after: (ms: number, run: () => void) => (timers.push({ ms, run }), { cancel: () => void (timers = timers.filter((one) => one.run !== run)) }) },
-};
-/** What waits for its time: a test says when that comes. */
-export let timers: { ms: number; run: () => void }[] = [];
 /** Lets everything that was started come to its end, and draws what comes of it: what is drawn is what hears that a layer closed. */
 export async function settle() {
   for (let turn = 0; turn < 3; turn++) await new Promise((done) => setImmediate(done));
   if (failed.length > 0) throw failed.shift();
   view.render(cx);
+}
+
+/** The views the frame reads, each out of the slices it has the same in. */
+const VIEWS: Record<string, [string[], (...slices: any[]) => any]> = {
+  settings: [["settings"], (s) => {
+    const value = (id: string) => s.items?.find((one: any) => one.id === id)?.value;
+    const named = {
+      theme: s.theme, appearance: s.appearance, reduce_motion: s.reduce_motion, dim_panes: s.dim_panes_off === undefined ? undefined : !s.dim_panes_off, keep_sessions: value("keep_sessions"), tidy_projects: value("tidy_projects"), atlas_notifications: value("agent_notify"),
+      notifications: s.notifications && { dock_badge: value("bell_dock"), ...Object.fromEntries(s.notifications.map(({ kind, bell, os, sound }: any) => [kind, { bell, system: os, sound }])) },
+    };
+    return {
+      settings: Object.entries(named).flatMap(([name, value]) => (value === undefined ? [] : [{ name, value }])),
+      choices: [["claude", "claude_skip_permissions"], ["codex", "codex_full_access"]].map(([harness, id]) => ({ harness, skips_permissions: value(id) })),
+      extensions: ["guardrails", "shell", "agents", "model-rules", "memory", "action-items"].map((extension) => ({ harness: "pi", extension, on: value(`pi_ext_${extension.replaceAll("-", "_")}`) })),
+      usage_sources: [{ harness: "claude", status_line: value("claude_usage_statusline"), background: value("claude_usage_background") }],
+      web: { on: s.web?.enabled, listening: s.web?.listening, browsers: (s.web?.devices ?? []).map(({ id, name }: any) => ({ device: id, name })), listen: s.web_listen && { address: s.web_listen } },
+      reachable: s.machines?.reachable, machines_on: s.machines?.enabled, memory_on: s.safety?.atlas_learns, memory_days: s.memory_fts_retention, plugins_on: s.safety?.mods_enabled, plugins_hide_rows: value("mod_allow_hide_rows"), job_pi: s.pi_path,
+    };
+  }],
+  status: [["settings"], (s) => ({ update: { state: s.updates?.offered ? "available" : "up_to_date", checks: s.updates && !s.updates.checks_off, later: false } })],
+  jobs: [["settings"], (s) => {
+    const { max_cost: run_usd, timeout: run_seconds, max_turns: run_turns, day: day_usd, week: week_usd, month: month_usd, concurrency: at_once, loop_calls: same_call, stall: silent_seconds, fail_pause: failures } = s.job_limits ?? {};
+    return { paused: s.items?.find((one: any) => one.id === "jobs_paused")?.value, limits: { run_usd, run_seconds, run_turns, day_usd, week_usd, month_usd, at_once, same_call, silent_seconds, failures } };
+  }],
+  atlas: [["settings"], (s) => ({ name: s.agent_name, last_change: s.undo?.change_id, model: s.items?.find((one: any) => one.id === "atlas_model")?.value })],
+  tools: [["settings"], (s) => ({ harnesses: [{ harness: "pi", models: (s.choices?.models ?? []).map(({ id }: any) => id) }] })],
+  navigation: [["navigation", "status"], (at = {}, status = {}) => ({ focus: [at.focus_widget, at.focus_target].filter(Boolean).join(":"), right_width: status.right_width })],
+  desk: [["navigation", "sessions", "tools"], (at = {}, sessions = {}, tools) => ({ left_tab: at.left_tab, atlas_open: at.home_open, session: tools?.project ? sessions.current : undefined, project: tools?.project?.id })],
+  sessions: [["sessions", "tools"], (sessions, tools) => Object.fromEntries((sessions.open ?? []).map(({ id, title }: any) => [id, { session: id, title, project: tools?.project?.id === CHATS ? undefined : tools?.project?.id }]))],
+  projects: [["workspaces"], ({ items = [] }) => Object.fromEntries(items.filter(({ group }: any) => group !== "chats").map((one: any) => [one.machine ? `${one.id}@${one.machine}` : one.id, { project: one.id, name: one.label || one.name, folder: one.cwd ?? "", missing: Boolean(one.missing), hidden: Boolean(one.hidden || one.tidied), dock: one.kind === "dry_dock" ? "dock" : undefined }]))],
+};
+let views: Record<string, any> = {};
+let derived: Record<string, any[]> = {};
+function viewsOf(state: any) {
+  for (const [name, [slices, make]] of Object.entries(VIEWS)) {
+    const given = slices.map((slice) => state[slice]);
+    if (derived[name]?.every((one, i) => Object.is(one, given[i]))) continue; // a view that did not move is the same object
+    derived[name] = given;
+    views = { ...views, [name]: given[0] === undefined ? undefined : make(...given) };
+  }
+  return views;
+}
+
+const on = (type: string) => ({ on }: any) => ({ type, on });
+/** What the frame and the switches send, as the old core has it. */
+const OLD: Record<string, (command: any) => any> = {
+  "view.focus": ({ widget }) => ({ type: "set_focus", widget }),
+  "ledger.undo": ({ what }) => ({ type: "ledger_undo", change_id: what.change }),
+  "setting.set": ({ setting: { name, value } }) => (name === "notifications" ? { type: "set_notifications", dock: value.dock_badge } : { type: name === "atlas_notifications" ? "set_notify" : `set_${name}`, on: value }),
+  "agent.extension": ({ extension: name, on }) => ({ type: "set_pi_extension", name, on }),
+  "agent.configure": ({ harness, set }) => ({ type: "set_claude_default_flags", harness, skip_permissions: set.on }),
+  "usage.set_sources": ({ status_line: statusline, background }) => ({ type: "set_claude_usage", ...(statusline === undefined ? { background } : { statusline }) }),
+  "plugin.set_enabled": on("set_mods_enabled"), "plugin.allow_hide_rows": on("set_mod_allow_hide_rows"), "memory.set_enabled": on("set_atlas_learns"), "job.pause": () => ({ type: "jobs_pause" }), "job.resume": () => ({ type: "jobs_resume" }),
+  "machine.set_enabled": on("set_remote_machines"), "machine.set_reachable": on("set_machines_reachable"), "web.set_access": on("set_web_access"), "update.set_check": on("set_update_check"),
+};
+/** An answer of the old core, as the frame is told of one. (An editor's own command still looks at `ok`.) */
+function ended(request: any, reply: any) {
+  if (reply?.ok === false) return { ...reply, end: "refused", refusal: { code: reply.needs_confirmation ? "declined" : "not_now", message: reply.error || "The core refused it" } };
+  const change = reply?.sync_change_id || reply?.change_id;
+  const more = { ...(change && { change }), ...(request.type === "ledger_undo" && { undone: [request.change_id] }), ...(reply?.expires_in && { until: Date.now() + reply.expires_in * 1000 }) };
+  return { ok: true, data: reply, created_id: reply?.created_id, end: "ok", reply: { ...reply, ...more } };
 }
 
 export let now: any = {};
@@ -160,6 +116,7 @@ export let telling = false;
 export function update(slices: any) {
   if (telling) throw new Error("a selector changes the store"); // those after it would then hear of an older state last
   now = { ...now, ...slices };
+  now.views = viewsOf(now);
   telling = true;
   try {
     for (const one of watches) {
@@ -178,13 +135,14 @@ export function focus(widget: string) {
   update({ navigation: { ...navigation, focus_widget, ...(focus_target && { focus_target }) } });
 }
 export const setUi = (partial: any) => update({ ui: { ...now.ui, ...partial } });
-export async function command(request: any) {
+export async function command(given: any) {
+  const request = OLD[given.type]?.(given) ?? given;
   sent.push(request);
   await null; // it is sent when what runs now is done
   const known = (await held[request.type]?.shift()) ?? replies[request.type];
   const reply = request.compare && known?.tools && !known.compare ? { ...known, compare: COMPARED(known.tools) } : known;
   if (request.type === "set_focus" && reply?.ok !== false && !reply?.told) focus(request.widget); // a change comes before the result (`told`: it came already)
-  return reply?.ok === false ? reply : { ok: true, data: reply, created_id: reply?.created_id };
+  return ended(request, reply);
 }
 
 export const WINDOW: Record<string, any> = {
@@ -211,7 +169,7 @@ export const WINDOW: Record<string, any> = {
   },
 };
 
-export const [{ default: Settings }, { PAGES, TABS, MORE, RETIRED, harnessState, index, placeFor, readLimit, search, stepText, LIMITS }, { WIDTHS }, { EDITOR_KEYS, SHORTCUTS }, { KINDS }, { profileChange }, { steps }] = await load(
+export const [{ default: Settings }, { PAGES, TABS, MORE, harnessState, index, placeFor, readLimit, search, stepText, LIMITS }, { WIDTHS }, { EDITOR_KEYS, SHORTCUTS }, { KINDS }, { profileChange }, { steps }] = await load(
   WINDOW,
   "panels/settings/main.js", "panels/settings/model.js", "panels/modals/chrome.js", "panels/settings/shortcuts.js", "panels/settings/library.js", "panels/settings/tools.js", "panels/settings/harnesses.js",
 );
@@ -414,11 +372,11 @@ export const at = (page: string, tab?: string) => () => view.set(cx, { page, ...
 export const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), ...["claude", "codex", "agy"].map((id) => ({ unfolded: `${id}-account-1` })), { unfolded: "pi-projects" }, { unfolded: "removed" }, { unfolded: "about" }, { unfolded: "tool-0" }, { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"] }, pairing: { code: "ABC-123", address: "http://mac:7433", ends: Date.now() + 1e9, known: ["d1"] }, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
 
 export async function start(core: any = CORE) {
-  [sent, ran, toasts, copied, failed, watches, layers, timers] = [[], [], [], [], [], [], [], []];
-  [replies, held, question] = [{ ...REPLIES }, {}, null];
+  fresh();
+  [sent, ran, toasts, watches] = [[], [], [], []];
+  [replies, held] = [{ ...REPLIES }, {}];
   [snapshot, measured] = [undefined, 0];
-  notified = 0;
-  now = core;
+  now = { ...core, views: viewsOf(core) };
   view = new Settings();
   view.init(undefined, cx);
   await settle();
@@ -448,16 +406,16 @@ export const TWO = { id: 2, label: "Two", harness: "claude" };
 
 /** What a test sets anew. (It reads them by their names.) */
 export const rig = {
-  set copied(value: typeof copied) { copied = value; },
+  set copied(value: typeof copied) { put({ copied: value }); },
   set folder(value: typeof folder) { folder = value; },
   set measured(value: typeof measured) { measured = value; },
-  set notified(value: typeof notified) { notified = value; },
-  set question(value: typeof question) { question = value; },
+  set notified(value: typeof notified) { put({ notified: value }); },
+  set question(value: typeof question) { put({ question: value }); },
   set ran(value: typeof ran) { ran = value; },
   set redrawn(value: typeof redrawn) { redrawn = value; },
   set sent(value: typeof sent) { sent = value; },
   set snapshot(value: typeof snapshot) { snapshot = value; },
-  set timers(value: typeof timers) { timers = value; },
+  set timers(value: typeof timers) { put({ timers: value }); },
   set toasts(value: typeof toasts) { toasts = value; },
   set view(value: typeof view) { view = value; },
   set watches(value: typeof watches) { watches = value; },

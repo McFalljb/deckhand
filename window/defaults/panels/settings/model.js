@@ -1,6 +1,9 @@
 // What Settings knows without drawing: its pages, where each setting is, what a search finds, and the names
-// people read.
-// `src/core/settings_registry.odin` owns the settings; the ids here are its own.
+// people read. The values are the core's (`Settings` and `SettingsView` of the protocol). What a setting is called and where
+// it is stands here, once.
+
+/** @typedef {import("../../lib/protocol.gen.js").SettingsView} SettingsView */
+/** @typedef {import("../../lib/store.js").PanelViews} Views */
 
 /**
  * The pages: id, label, icon, words that find it besides the settings on it, and the part of the list it is in.
@@ -33,12 +36,12 @@ export const TABS = {
   web: ["Web access", "Machines"],
 };
 
-/** Where each setting of the core's registry is: its page, and `.` its tab. A link to a setting opens that. */
+/** Where each setting is: its page, and `.` its tab. A link to a setting opens that. (One without `WORDS` is only linked to.) */
 const PLACES = Object.fromEntries(
   Object.entries({
     appearance: "appearance look text_size term_text reduce_motion dim_panes",
     layout: "edit_ui",
-    sessions: "keep_sessions separate_core tidy_projects main_folder subfolders chats_dir rescan refresh_shell_env reload_all_pi restart_all_claude setup",
+    sessions: "keep_sessions tidy_projects main_folder subfolders chats_dir rescan refresh_shell_env reload_all_pi restart_all_claude setup",
     "alerts.0": "notify_grid bell_dock agent_notify",
     "alerts.1": "shortcuts",
     "alerts.2": "update_checks",
@@ -50,12 +53,12 @@ const PLACES = Object.fromEntries(
     "harnesses.rules": "overlays",
     "tools.0": "skills",
     "tools.1": "claude_mcp",
-    "tools.2": "pi_ext_guardrails pi_ext_shell pi_ext_agents pi_ext_model_rules pi_ext_memory pi_ext_action_items claude_plugins codex_plugins",
+    "tools.2": "pi_ext_guardrails pi_ext_shell pi_ext_agents pi_ext_model_rules pi_ext_action_items claude_plugins codex_plugins",
     "tools.3": "crew",
     "tools.4": "mods_enabled mod_allow_hide_rows",
     project: "project_files",
     "atlas.0": "agent_name atlas_model",
-    "atlas.1": "atlas_learns prompt_recall_enabled memory_fts_retention_days",
+    "atlas.1": "atlas_learns memory_fts_retention_days",
     "atlas.2": "jobs_paused job_limits pi_path jobs",
     "safety.0": "permission_level safety control_token",
     "safety.1": "confirm_policy confirm_close",
@@ -63,6 +66,137 @@ const PLACES = Object.fromEntries(
     "web.1": "remote_machines machines machine_add machines_reachable",
   }).flatMap(([place, ids]) => ids.split(" ").map((id) => [id, place])),
 );
+
+/** What each is called, what is said of it, and more words that find it. */
+const WORDS = {
+  appearance: ["Appearance", "System follows macOS", "light dark system mode"],
+  look: ["Look", "The window, terminals and editor follow the look", "theme warm ghostty standard deckhand signature colour color"],
+  text_size: ["Text size", "Sidebar, tabs, menus and panels", "font small medium default large chrome"],
+  term_text: ["Terminal and editor text", "Also ⌘+, ⌘− and ⌘0", "font size zoom points pt bigger smaller actual"],
+  reduce_motion: ["Reduce motion", "", "animation fade slide"],
+  dim_panes: ["Dim inactive panes", "Split panes without the keyboard dim slightly", "split focus"],
+  update_checks: ["Check for updates automatically", "About once a day", "update version release deckhand"],
+  setup: ["Set up Deckhand…", "Coding agents, main folder, chats", "first run setup deckhand"],
+  shortcuts: ["Keyboard shortcuts", "", "keys shortcuts deckhand"],
+  control_token: ["Copy a control token", "For deckhand --ctl scripts", "token ctl script control deckhand"],
+  keep_sessions: ["Keep sessions running when Deckhand quits", "The session holder keeps them; reopening Deckhand takes them back", "quit quitting holder keep update"],
+  tidy_projects: ["Tidy project list", "Hide temp and missing folders, nest subfolders", "projects tidy hidden temp nest"],
+  main_folder: ["Main folder…", "jobs/, memory/, atlas/ and chats/ live here", "home folder notes vault folders"],
+  subfolders: ["Subfolders", "Each one default or yours", "jobs memory atlas chats folder custom reset folders"],
+  chats_dir: ["Chats folder…", "", "chats folder directory folders"],
+  permission_level: ["Permission level", "Strict, Balanced, or Free across Atlas, memory, skills, mods, and confirmations", "safety permissions permission level dial dials strict balanced free autonomy atlas mods memory skills"],
+  confirm_policy: ["Caller confirmation rules", "When Script, Control, and Panel callers ask before destructive actions", "safety confirm policy script control panel ask trusted auto delete restart library write"],
+  confirm_close: ["Close tab confirmation", "When closing a running tab asks first, per tab kind", "safety close confirm tab pi shell claude editor auto always never"],
+  rescan: ["Rescan sessions", "Look for projects and sessions again", "refresh stale"],
+  refresh_shell_env: ["Refresh shell environment", "Your login shell's PATH and variables, for new tabs", "env path login shell stale"],
+  reload_all_pi: ["Reload all pi tabs", "pi reads its settings again", "reload pi stale"],
+  restart_all_claude: ["Restart all Claude tabs", "Each resumes its conversation", "restart claude stale"],
+  notify_grid: ["Notify me about", "Bell, macOS notification and sound for each kind", "bell macos notification sound needs you waiting finished errors jobs tink alert"],
+  bell_dock: ["Badge the Dock icon", "Sessions that need you, on every machine", "dock badge count"],
+  agent_notify: ["Atlas's notifications", "macOS notifications from Atlas while Deckhand is in the background", "agent notifications"],
+  pi_status: ["pi", "Its version, Deckhand's integration and the recommended packages", "install update version recommended packages pi-subagents rpiv-todo checklist"],
+  pi_ext_guardrails: ["Guardrails", "Ask/block rules, secret redaction · pi tabs, not jobs · Next start", "extension redact secrets rules block ask"],
+  pi_ext_shell: ["Background shells", "Deckhand's shell extension: background shells, monitors, timers · Next start", "extension shell monitor timer bash_bg"],
+  pi_ext_agents: ["Bundled subagents", "worker, reviewer, researcher and simplifier subagents with workflow skills and prompts · Next start", "extension subagents worker reviewer researcher simplifier delegate review simplify research"],
+  pi_ext_model_rules: ["GPT model rules", "Short GPT-specific rules when a pi tab runs an OpenAI GPT model · Next start", "extension model rules gpt openai"],
+  pi_ext_action_items: ["Action items", "Non-blocking questions and choices the agent leaves for you in the right sidebar (action_item tool) · Next start", "extension action items questions choices sidebar"],
+  pi_default_flags: ["Default flags…", "Before a session's own flags, in the pi sessions you start", "flags default model provider thinking command line arguments"],
+  claude_status: ["Claude Code", "Its version and Deckhand's plugin", "claude install update version plugin checklist"],
+  claude_accounts: ["Add Claude account…", "Another Claude Code config folder (CLAUDE_CONFIG_DIR)", "accounts config folder default rename remove scan"],
+  claude_plugins: ["Plugins", "enabledPlugins in settings.json. Turn one on or off with /plugin in Claude Code; running tabs then offer Restart", "plugins marketplace enabledPlugins extensions"],
+  claude_mcp: ["MCP servers (user)", "Names and transports only. Add or remove them with `claude mcp`", "mcp servers tools user scope"],
+  claude_skip_permissions: ["Skip permissions in new tabs", "Claude acts without asking. Tabs you start only, never an agent's.", "claude dangerously flags default permissions"],
+  claude_usage_statusline: ["Show Claude usage (wraps your status line)", "Plan limits in the USAGE section from each tab's status line; yours still shows · Next start", "usage limits quota status line statusline 5h weekly rate"],
+  claude_usage_background: ["Check Claude usage in the background (starts claude briefly)", "While the USAGE section shows and no tab gave newer numbers; never a prompt", "usage limits quota background get_usage headless"],
+  claude_default_flags: ["Default flags…", "Before a tab's own flags, in the tabs you start", "claude flags default model permission mode mcp config command line arguments"],
+  codex_status: ["Codex", "Its version", "codex openai install update version checklist"],
+  codex_accounts: ["Add Codex account…", "Another Codex home (CODEX_HOME); sign in on Codex's screen in its first tab", "accounts codex home default rename remove login sign in"],
+  codex_plugins: ["Plugins", "Installed in plugins/cache, by folder name. Install or remove them in Codex", "codex plugins marketplace extensions"],
+  codex_full_access: ["Full access in new Codex tabs", "Codex acts without asking, outside its sandbox. Tabs you start only, never an agent's.", "codex dangerously bypass approvals sandbox flags default permissions"],
+  codex_default_flags: ["Default flags…", "Before a tab's own flags, in the tabs you start", "codex flags default model sandbox approval search profile command line arguments"],
+  agy_status: ["Antigravity", "Its version and Install agy…", "antigravity agy install update version checklist"],
+  agy_accounts: ["Add Antigravity account…", "An agy profile folder (its --gemini-dir), used in place; sign in from a pi tab with /antigravity login", "antigravity agy gemini google accounts profile default rename remove scan oauth enterprise gcp"],
+  agy_default_flags: ["Default flags…", "Before a tab's own flags, in the tabs you start", "antigravity agy flags default model command line arguments"],
+  copilot_status: ["Copilot", "Its version and Deckhand's plugin", "copilot github install update version plugin checklist"],
+  copilot_default_flags: ["Default flags…", "Before a tab's own flags, in the tabs you start", "copilot flags default model effort agent sandbox command line arguments"],
+  agent_name: ["Atlas name…", "Display name used in tabs, questions and notifications", "agent name rename atlas identity"],
+  atlas_model: ["Atlas's model…", "pi's model selector in Atlas's terminal", "agent model provider chat"],
+  atlas_learns: ["Agent memory", "Let agents read and write shared memory and skills across sessions", "agent memory skills"],
+  memory_fts_retention_days: ["Transcript search retention", "How many days of transcripts stay in the FTS5 index (30d, 90d, 365d, or Unlimited)", "memory fts retention days transcript history index"],
+  jobs_paused: ["Pause all jobs", "Kill switch: stop scheduled jobs from starting new runs (running ones finish)", "jobs pause resume kill switch schedule"],
+  pi_path: ["pi binary path for jobs…", "Custom pi executable for scheduled job runs (empty = pi on PATH)", "pi path binary executable jobs schedule"],
+  job_limits: ["Global job limits", "Cost, timeout, turns, daily/weekly/monthly spend, concurrency and loop/stall/fail stops", "jobs limits cost timeout turns spend day week month concurrency loop stall fail"],
+  jobs: ["Show jobs", "Atlas's scheduled jobs, their runs and limits", "jobs schedule limits pause cost"],
+  mods_enabled: ["Mods enabled", "Run approved extensions in Deckhand's sandboxed mod host", "mods extensions enabled"],
+  mod_allow_hide_rows: ["Mods may hide rows", "Allow approved mods to hide non-urgent sidebar and file rows", "mods hide rows sidebar files"],
+  remote_machines: ["Machines over SSH", "Off: no link to any machine; your list is kept", "machines remote ssh links"],
+  machines: ["Your machines", "Connect, log in, update, rename or remove", "machine remote ssh connect log in login update install rename remove"],
+  machine_add: ["Add a machine…", "user@host or a name from ~/.ssh/config", "machine new ssh remote host via jump"],
+  web_access: ["Web access", "Browsers you pair see and drive this machine's sessions, over plain HTTP. Asks first.", "web browser phone http remote access pair"],
+  web_listen: ["Listen address…", "Plain HTTP: use it over Tailscale, a VPN or an HTTPS proxy", "web browser address port listen tailscale http"],
+  web_pair: ["Pair a browser…", "A one-time code to type in the browser", "web browser phone pair code"],
+  web_devices: ["Paired browsers", "Revoke one to sign it out", "web browser paired revoke devices"],
+  machines_reachable: ["Allow other machines to connect to this Mac", "A machine you allow acts as you here. Asks first.", "machines reachable hub inbound connect"],
+};
+
+/**
+ * The setting that shows each of what `setting.set` changes, and each field of the core's view. One that the schema gains,
+ * loses or renames fails the typecheck here.
+ * @type {{ set: Record<import("../../lib/protocol.gen.js").SettingName, string>, view: Record<Exclude<keyof SettingsView, "settings">, string> }}
+ */
+export const SHOWN = {
+  set: {
+    theme: "look", appearance: "appearance", text_size: "text_size", terminal_text_size: "term_text", reduce_motion: "reduce_motion", dim_panes: "dim_panes",
+    keep_sessions: "keep_sessions", tidy_projects: "tidy_projects", atlas_notifications: "agent_notify", notifications: "notify_grid", close_confirm: "confirm_close", stall_minutes: "crew",
+  },
+  view: {
+    policy: "permission_level", accounts: "claude_accounts", choices: "claude_default_flags", choices_problem: "claude_default_flags", folders: "subfolders", extensions: "pi_ext_shell", usage_sources: "claude_usage_statusline",
+    web: "web_access", reachable: "machines_reachable", machines_on: "remote_machines", remote_panels: "machines", memory_on: "atlas_learns", memory_days: "memory_fts_retention_days", memory_links: "atlas_learns",
+    plugins_on: "mods_enabled", plugins_paused: "mods_enabled", plugins_hide_rows: "mod_allow_hide_rows", setup_done: "setup", job_pi: "pi_path",
+  },
+};
+
+/** The words of a setting: nothing for one there is none of. @returns {{ label?: string, hint?: string }} */
+export const described = (id) => (WORDS[id] ? { label: WORDS[id][0], hint: WORDS[id][1] } : {});
+
+/** @typedef {import("../../lib/protocol.gen.js").Setting} Setting */
+/**
+ * What `setting.set` has a setting at now. `undefined`: nothing was read yet, or this core doesn't have it.
+ */
+export const valueOf = /** @type {<N extends Setting["name"]>(view: SettingsView | undefined, name: N) => Extract<Setting, { name: N }>["value"] | undefined} */ (
+  (view, name) => view?.settings.find((one) => one.name === name)?.value
+);
+
+/**
+ * Why there is nothing to show, in words: "" when there is something. Empty isn't unknown.
+ * @param {unknown} view what it is a part of, `undefined` before that was read
+ * @param {unknown} value
+ * @param {string} [problem] why it couldn't be read
+ */
+export function lacking(view, value, problem = "") {
+  if (view === undefined || view === null) return "Not read yet";
+  if (problem) return "Could not be read";
+  if (value === undefined) return "Not available yet";
+  return Array.isArray(value) && value.length === 0 ? "None" : "";
+}
+
+/** Whether a command was done. @param {import("../../lib/store.js").Ended} ended */
+export const went = ({ end }) => end === "ok" || end === "done";
+
+const NOT_RUN = {
+  offline: "Deckhand is not connected, so nothing was done.",
+  link_lost: "The connection was lost before it was done.",
+  changed: "It changed meanwhile, so nothing was done. Look again.",
+  too_large: "That is too large to send.",
+  not_allowed: "That cannot be done from here.",
+};
+
+/** Why it wasn't, for the user to read: "" when they said no themselves. @param {import("../../lib/store.js").Ended} ended */
+export function whyNot(ended) {
+  if (ended.end === "refused") return ended.refusal.code === "declined" ? "" : ended.refusal.message;
+  if (ended.end === "not_run") return NOT_RUN[ended.why];
+  return ended.end === "unknown" ? "It may have been done or not: look before you do it again." : "";
+}
 
 /** Where a widget or a setting is: `{ page, tab }`, `tab` a number, or a harness's id; `undefined` for neither. */
 export function placeFor(target) {
@@ -125,9 +259,6 @@ export const MORE = [
   ["undo-last", "safety.3", "Undo the last change", "revert history"],
 ];
 
-/** Settings the core still names and moves back by itself: there is nothing to choose, so none is found or drawn. */
-export const RETIRED = ["separate_core"];
-
 /** The page's name, and its part's: `Harnesses › Codex`. */
 export function placeName(place) {
   const { page, tab } = placeFor(place) ?? { page: place.split(".")[0], tab: place.split(".")[1] };
@@ -137,8 +268,8 @@ export function placeName(place) {
 }
 
 /** Everything a search looks through: `{ id, place, label, hint, words }`. The pages and their parts have no `id`. */
-export function index(items = []) {
-  const settings = items.filter(({ id }) => PLACES[id] && !RETIRED.includes(id)).map(({ id, label, hint, keywords }) => ({ id, place: PLACES[id], label, hint: hint ?? "", words: keywords ?? "" }));
+export function index() {
+  const settings = Object.entries(WORDS).map(([id, [label, hint, words]]) => ({ id, place: PLACES[id], label, hint, words }));
   const more = MORE.map(([id, place, label, words]) => ({ id, place, label, hint: "", words }));
   const pages = PAGES.map(([id, label, , words]) => ({ id: "", place: id, label, hint: "", words }));
   const tabs = [...Object.entries(TABS).flatMap(([page, names]) => names.map((label, i) => ({ id: "", place: `${page}.${i}`, label, hint: "", words: "" }))), ...[...Object.keys(HARNESSES), "rules"].map((id) => ({ id: "", place: `harnesses.${id}`, label: id === "rules" ? "Setup rules" : harnessName(id), hint: "", words: "" }))];
@@ -256,17 +387,27 @@ export const when = (seconds) => (seconds ? new Date(seconds * 1000).toLocaleStr
 /** Facts on one line, without the empty ones. */
 export const facts = (...parts) => parts.filter(Boolean).join(" · ");
 
-/** The widgets that are Settings to the core (`settings_focus` in `src/core/commands.odin`), and the keyboard shortcuts, which are in it here; and what those that are a part of it point at. */
+/** The widgets that are Settings, and the keyboard shortcuts, which are in it here; and what those that are a part of it point at. */
 const WIDGETS = { settings: "", shortcuts: "shortcuts", settings_tools: "library", settings_crew: "crew", settings_mods: "mods_enabled", settings_instructions: "instructions" };
 
-/** The machines have a window of their own (`modals/machines.js`), though the core's focus on them is on a part of Settings. */
-const onMachines = ({ navigation: at }) => /^settings:(machines|machine_add)$/.test([at?.focus_widget, at?.focus_target].filter(Boolean).join(":"));
+/** The machines have a window of their own (`modals/machines.js`), though the focus on them is on a part of Settings. */
+const onMachines = (focus) => /^settings:(machines|machine_add)$/.test(focus);
 
-export const focused = (s) => Object.hasOwn(WIDGETS, s.navigation?.focus_widget ?? "") && !onMachines(s);
+/** What this window's focus is on: the widget, and `:` what it points at there. @param {{ views: Views }} s */
+export const focusOf = ({ views }) => views.navigation?.focus ?? "";
+const widgetOf = (s) => focusOf(s).split(":")[0];
+
+export const focused = (s) => Object.hasOwn(WIDGETS, widgetOf(s)) && !onMachines(focusOf(s));
 export const isOpen = (s) => s.ui?.settings_open === true || focused(s);
 
-/** The page or setting the core's focus points at; "" for none. */
-export const targetOf = (s) => (focused(s) ? WIDGETS[s.navigation.focus_widget] || s.navigation.focus_target || "" : "");
+/** The page or setting the focus points at; "" for none. */
+export const targetOf = (s) => (focused(s) ? WIDGETS[widgetOf(s)] || focusOf(s).split(":")[1] || "" : "");
+
+/** What Settings shows of the core's. @param {{ views: Views }} s */
+export const viewsOf = ({ views: { settings, status, jobs, atlas, navigation, desk, tools, projects } }) => ({ settings, status, jobs, atlas, navigation, desk, tools, projects });
+
+/** The project of the session on screen; without one, the one that is chosen. @param {{ views: Views }} s */
+export const projectOnScreen = ({ views: { desk, sessions } }) => (desk?.session ? sessions?.[desk.session]?.project : desk?.project);
 
 /** What Settings goes by to open, close and keep its controls: compared at each change of the store. */
 export const placeOf = (s) => ({
@@ -274,14 +415,12 @@ export const placeOf = (s) => ({
   focused: focused(s),
   /** A page the window asked for itself (`show_tools`): the core knows none of its own for it. */
   turned: s.ui?.settings_page ?? "",
-  widget: onMachines(s) ? "machines" : (s.navigation?.focus_widget ?? ""),
+  widget: onMachines(focusOf(s)) ? "machines" : widgetOf(s),
   target: targetOf(s),
-  tab: s.navigation?.left_tab,
-  home: s.navigation?.home_open === true,
+  tab: s.views.desk?.left_tab,
+  home: s.views.desk?.atlas_open === true,
   palette: s.ui?.palette_open === true,
-  settings: s.settings,
-  status: s.status,
-  projects: s.workspaces?.items,
+  views: viewsOf(s),
 });
 
 /**

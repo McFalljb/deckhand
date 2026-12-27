@@ -2,12 +2,15 @@
 
 import { BrandMark, Button, Card, Icon, Row, SegmentedControl, SettingRow, SettingsGroup, Stack, StatusPill, Switch, Tabs, Text } from "deckhand-ui";
 
+/** @typedef {import("gpui-kit").Element} Element */
+/** @typedef {import("gpui-kit").Context} Context */
+
 /** What there is of a list with lists in it: a kit element takes only elements. */
 export const present = (list) => list.flat(Infinity).filter(Boolean);
 
 // ---- the setting a search led to: marked, and its card first, for a page cannot be scrolled from here ----
 
-/** What a page is drawn with: the setting looked for, whether the card being made has it, that card, and the page's tabs. @type {{ id: string, found: boolean, card: any, tabs: any, dismiss: (cx: any) => void }} */
+/** What a page is drawn with: the setting looked for, whether the card being made has it, that card, and the page's tabs. @type {{ id: string, found: boolean, card: Element | null, tabs: Element | null, dismiss: (cx: Context) => void }} */
 let sought = { id: "", found: false, card: null, tabs: null, dismiss: () => {} };
 
 /** Draws a page. The card with the setting `id` comes first, or right under the tabs the page starts with. */

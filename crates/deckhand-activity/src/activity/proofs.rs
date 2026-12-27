@@ -634,6 +634,7 @@ fn an_answer_has_so_much_of_a_result_and_says_where_the_rest_is() {
     let mut team = Team::new();
     team.starts(1, new(1));
     team.starts(2, child_of(1, 2, true));
+    team.reports(2, &[now(true, &[])]);
     let has_file = |team: &mut Team, chars: usize| {
         team.reports(2, &[gives(&"x".repeat(chars))]);
         while team.desk.is_at_work("Results(") {

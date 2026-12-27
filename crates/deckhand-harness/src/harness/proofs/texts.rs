@@ -102,7 +102,8 @@ impl Seat {
         self.hook_of(None, conversation, facts);
     }
     fn hook_of(&mut self, began: Option<u64>, conversation: bool, facts: Vec<Fact>) {
-        let conversation = conversation.then(|| ConversationFact { conversation: talk(&format!("talk-{}", self.talk)), file: None, folder: None, resumed: Some(false), permission_mode: None, position: None });
+        let conversation =
+            conversation.then(|| ConversationFact { conversation: talk(&format!("talk-{}", self.talk)), file: None, folder: None, resumed: Some(false), permission_mode: None, position: None });
         let (child, began) = (self.child, began.map(|at| Serial::new(at).unwrap()));
         self.desk.does(|cx| _ = activity::saw(cx, agent(1), child, Seen { began, conversation, facts }));
     }

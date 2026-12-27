@@ -865,6 +865,8 @@ pub enum SurfacesEvent {
     },
     /// The user's own command, by something here. Its end is for [`Surfaces::ended`].
     Asks(Whose, Box<Command>),
+    /// The session took nothing of what the user typed or pasted in a terminal last.
+    NotTyped,
     /// The field of a page that has the keyboard now, as `view.focus` names it.
     Types(Option<&'static str>),
 }

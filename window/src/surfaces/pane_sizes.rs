@@ -5,7 +5,7 @@
 //! another font or scale; [`PaneSizes::link_began`] with each new link. What these make new, [`PaneSizes::tells`] gives, for `Session::panes`.
 
 use deckhand_protocol::command::Command;
-use deckhand_protocol::command::desk::StartSize;
+use deckhand_protocol::command::desk::{PaneContent, PaneSplit, StartSize};
 use deckhand_protocol::id::{PaneId, SplitId};
 use deckhand_protocol::message::{PaneRoom, PaneSize, Panes};
 use deckhand_protocol::view::{PaneNode, PaneSplitNode, SessionPanes};
@@ -98,6 +98,8 @@ pub fn wants_size(command: &mut Command) -> Option<(&mut Option<StartSize>, Opti
         Command::AgentResume(it) => (&mut it.size, None),
         Command::SessionOpen(it) => (&mut it.size, None),
         Command::WorktreeSession(it) => (&mut it.size, None),
+        // (the pane that it names is the one that is split)
+        Command::PaneSplit(PaneSplit { content: PaneContent::Shell(it), .. }) => (&mut it.size, None),
         _ => return None,
     };
     size.is_none().then_some((size, pane))
@@ -201,6 +203,25 @@ mod tests {
         screen.lays_out(&two());
         let all = screen.all(&[1]);
         assert_eq!(screen.sizes.starts_in(Some(id(2))), (all, StartSize::NotLaidOut));
+    }
+
+    #[test]
+    fn whatever_starts_a_program_wants_a_size_once() {
+        let split = |content: Value| json!({ "type": "pane.split", "direction": "right", "pane": "pane_1", "content": content });
+        for (command, wants) in [
+            // (the new shell is in a pane that comes with it, and not in the one that is split)
+            (split(json!({ "shell": {} })), Some(None)),
+            (split(json!({ "move": "tab_1" })), None),
+            (json!({ "type": "shell.open", "session": "ses_1", "pane": "pane_1" }), Some(Some(id(1)))),
+            (json!({ "type": "tab.focus", "tab": "tab_1" }), None),
+        ] {
+            let mut command: Command = serde_json::from_value(command.clone()).unwrap_or_else(|why| panic!("{command}: {why}"));
+            assert_eq!(wants_size(&mut command).map(|(_, pane)| pane), wants, "{command:?}");
+            if let Some((size, _)) = wants_size(&mut command) {
+                *size = Some(StartSize::NotLaidOut);
+            }
+            assert!(wants_size(&mut command).is_none(), "{command:?}: it has one");
+        }
     }
 
     #[test]

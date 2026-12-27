@@ -46,8 +46,8 @@ pub trait PageLink {
     fn reports(&self, news: TabNews) -> bool;
     /// What came of a [`BrowserTabs::call`], once.
     fn answers(&self, call: u64, answer: Final);
-    /// The user's own command. How it ended comes with the same number ([`BrowserTabs::ended`]).
-    fn asks(&self, ask: u64, command: Command);
+    /// The user's own command, in this tab if it was done in one. How it ended comes with the same number ([`BrowserTabs::ended`]).
+    fn asks(&self, tab: Option<Key>, ask: u64, command: Command);
     /// The field that has the keyboard, as `view.focus` names it, or none of a page's any more.
     fn types(&self, widget: Option<&'static str>);
 }
@@ -332,6 +332,7 @@ impl BrowserTabs {
         self.told.remove(&key.tab);
         self.typing.take_if(|(tab, _)| *tab == key);
         self.tell_typing();
+        self.refuse_popups(|popup| popup.opener == key, "the tab that opened it is closed");
         if let Some(view) = self.views.remove(&key.tab) {
             App::notify(cx, view.entity_id());
         }
@@ -421,11 +422,14 @@ impl BrowserTabs {
     }
 
     fn does(&mut self, call: u64, asked: &TabCall, by: &By, cx: &mut Context<Self>) -> Answer {
+        // (a download outlives its tab)
+        if let Command::BrowserDownload(it) = &asked.command {
+            return self.download(it, cx);
+        }
         let (pages, mut step) = self.split(cx);
         let page = pages.get_mut(&asked.tab).ok_or_else(|| Refusal::new(ErrorCode::Gone, "This browser tab isn't there any more."))?;
         match &asked.command {
             Command::BrowserOpen(it) => Self::open(page, &it.url, by, &step),
-            Command::BrowserDownload(it) => self.download(it, cx),
             command => page.command(command, by, call, &mut step),
         }
     }
@@ -476,10 +480,10 @@ impl BrowserTabs {
 
     // ---- what the window asks of the core ----
 
-    fn ask(&mut self, asked: Asked, command: Command) {
+    fn ask(&mut self, tab: Option<Key>, asked: Asked, command: Command) {
         self.next_ask += 1;
         self.asked.insert(self.next_ask, asked);
-        self.link.asks(self.next_ask, command);
+        self.link.asks(tab, self.next_ask, command);
     }
 
     /// A field of the tab's has the keyboard, or no more: that may be said after another one has it.
@@ -502,9 +506,12 @@ impl BrowserTabs {
         }
     }
 
-    /// A command of the user's, through the core, whose record it may change.
-    pub(crate) fn user_command(&mut self, command: Command) {
-        self.ask(Asked::Command, command);
+    /// A command of the user's in this tab, through the core, whose record it may change. One in a tab that went is for nobody: its
+    /// view can still be drawn, and its id be another's.
+    pub(crate) fn user_command(&mut self, key: Key, command: Command) {
+        if self.page(key).is_some() {
+            self.ask(Some(key), Asked::Command, command);
+        }
     }
 
     /// The comment bar's Add.
@@ -518,7 +525,7 @@ impl BrowserTabs {
         let Some(draft) = page.overlay.draft.take() else { return };
         let crop = draft.crop.map(|data| ImageData { mime: Line::cleaned("image/png"), data });
         let on = CommentOn::Tab(CommentOnTab { tab: key.tab, what: Line::cleaned(&draft.pick.what()), crop });
-        self.ask(Asked::Comment { tab: key, marker: draft.pick.marker() }, CommentAdd { on, text, session: None }.into());
+        self.ask(Some(key), Asked::Comment { tab: key, marker: draft.pick.marker() }, CommentAdd { on, text, session: None }.into());
         self.turn(cx);
     }
 
@@ -530,7 +537,7 @@ impl BrowserTabs {
             if let Some(comments) = self.comments.get_mut(&session) {
                 comments.stale = false;
             }
-            self.ask(Asked::Comments(session), CommentList { session: Some(session), tab: None }.into());
+            self.ask(None, Asked::Comments(session), CommentList { session: Some(session), tab: None }.into());
         }
     }
 
@@ -603,13 +610,17 @@ impl BrowserTabs {
     /// Those for which no tab came.
     fn drop_popups(&mut self, cx: &App) {
         let now = cx.background_executor().now();
-        for popup in self.popups.extract_if(.., |popup| popup.until <= now) {
-            eprintln!("[browser] popup refused: no tab was made for it");
-            self.engine.set_ring(popup.channel, None);
-            self.engine.close(popup.browser);
-        }
+        self.refuse_popups(|popup| popup.until <= now, "no tab was made for it");
         if let Some(until) = self.popups.iter().map(|popup| popup.until).min() {
             self.split(cx).1.due(until);
+        }
+    }
+
+    fn refuse_popups(&mut self, which: impl Fn(&Popup) -> bool, why: &str) {
+        for popup in self.popups.extract_if(.., |popup| which(popup)) {
+            eprintln!("[browser] popup refused: {why}");
+            self.engine.set_ring(popup.channel, None);
+            self.engine.close(popup.browser);
         }
     }
 

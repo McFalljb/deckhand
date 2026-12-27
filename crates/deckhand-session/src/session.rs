@@ -24,10 +24,11 @@ use deckhand_protocol::{
 };
 
 use crate::{
+    in_terminal::InTerminal,
     io::{Came, Door, Link, Piece, Wake},
     redial::Redial,
     requests::{End, Nonsense, Requests, WhyNot},
-    terminals::{InTerminal, Terminals},
+    terminals::Terminals,
 };
 
 /// So many messages about documents wait for an answer that came before them.

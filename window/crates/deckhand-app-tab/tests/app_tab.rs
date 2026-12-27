@@ -29,7 +29,7 @@ use deckhand_protocol::command::pages::{AppCall, AppInput, AppOpen, AppScreensho
 use deckhand_protocol::error::{Detail, ErrorCode, Refusal};
 use deckhand_protocol::hello::{FirstMessage, read_hello};
 use deckhand_protocol::id::{SessionId, TabId};
-use deckhand_protocol::message::{AppDoor, AppEnv, AppNews, Final, FromApp, TabCall, ToApp};
+use deckhand_protocol::message::{AppDoor, AppEnv, AppNews, AppStarts, Final, FromApp, TabCall, ToApp};
 use deckhand_protocol::text::{AppLine, Secret, Sha256};
 use deckhand_protocol::view::AppState;
 use deckhand_shown::tabs::Key;
@@ -88,7 +88,7 @@ impl Render for Shell {
 /// What the window says, in its order.
 #[allow(clippy::large_enum_variant, reason = "a few of a test's")]
 enum Said {
-    Starts,
+    Starts(AppStarts),
     Line(ToApp),
     Reports(AppNews),
     Answers(u64, Final),
@@ -108,9 +108,9 @@ impl Link {
     }
 }
 impl AppLink for Link {
-    fn starts(&self, tab: TabId) -> bool {
-        assert_eq!(tab, this().tab);
-        self.says(Said::Starts)
+    fn starts(&self, what: AppStarts) -> bool {
+        assert_eq!(what.tab, this().tab);
+        self.says(Said::Starts(what))
     }
     fn line(&self, line: ToApp) -> bool {
         self.says(Said::Line(line))
@@ -155,6 +155,8 @@ struct Desk {
     starts: u32,
     /// The environments wait here, while they are kept
     keeps_env: bool,
+    /// What is said to the app now is lost, as with a link that is cut
+    loses_lines: bool,
     kept: Vec<AppEnv>,
     /// What a connection said after another one had taken its place: nobody's any more
     late: Vec<String>,
@@ -234,6 +236,7 @@ impl Desk {
             app: None,
             starts: 0,
             keeps_env: false,
+            loses_lines: false,
             kept: Vec::new(),
             late: Vec::new(),
             calls: 0,
@@ -335,12 +338,12 @@ impl Desk {
 
     fn window_said(&mut self, said: Said) {
         match said {
-            Said::Starts => {
+            Said::Starts(AppStarts { tab, attempt }) => {
                 self.starts += 1;
                 let token = format!("token-{}", self.starts);
                 let env = [("DECKHAND_SOCKET", self.socket.display().to_string()), ("DECKHAND_TOKEN", token.clone()), ("DECKHAND_APP", "1".into())];
                 self.token = Some(token);
-                let env = AppEnv { tab: this().tab, env: env.map(|(name, value)| (name.to_string(), Secret::new(value))).into() };
+                let env = AppEnv { tab, attempt, env: env.map(|(name, value)| (name.to_string(), Secret::new(value))).into() };
                 if self.keeps_env {
                     self.kept.push(env);
                 } else {
@@ -348,7 +351,7 @@ impl Desk {
                 }
             }
             Said::Line(to) => {
-                if let Some((_, app)) = &mut self.app {
+                if let Some((_, app)) = self.app.as_mut().filter(|_| !self.loses_lines) {
                     let _ = app.write_all(format!("{}\n", to.line.as_str()).as_bytes());
                 }
             }
@@ -413,7 +416,7 @@ impl Desk {
     fn open_app(&mut self, argv: Vec<String>, title: &str, folder: PathBuf) {
         let launch = Launch { session: SessionId::here(3), title: title.into(), argv: argv.clone(), folder: Some(folder.clone()), by_agent: false };
         self.launch = Some(launch.clone());
-        self.tabs(|tabs, cx| tabs.comes(this(), launch, AppState::Starting, cx));
+        self.tabs(|tabs, cx| tabs.comes(this(), launch, true, cx));
         let opened = self.result(json!({ "type": "app.open", "app": { "kind": "one_off", "argv": argv, "folder": folder } }));
         assert_eq!(opened.read::<AppOpen>().unwrap().tab, this().tab);
     }
@@ -1176,6 +1179,7 @@ fn quitting_leaves_no_app_behind() {
 fn an_app_goes_on_through_another_link() {
     let mut desk = Desk::open();
     desk.start(&[]);
+    desk.until("its word that it runs", |desk| desk.news.as_ref().is_some_and(|news| news.state == AppState::Running));
     let (pids, news) = (desk.pids.clone(), desk.news.clone());
     let waits = desk.call(screenshot(None));
     desk.link.1.set(true);
@@ -1195,27 +1199,105 @@ fn an_app_goes_on_through_another_link() {
     desk.close();
 }
 
-// Its environment never comes; Restart; now that of the first try does, and then that of the second. One program starts, with the
-// second's token.
+// Its environment doesn't come in time; Restart. That of the first try comes before the second's, or never. One program starts, with
+// the second's token.
 #[test]
 fn a_late_environment_starts_nothing() {
+    for comes_late in [true, false] {
+        let mut desk = Desk::open();
+        desk.clock = None;
+        desk.keeps_env = true;
+        desk.open_app([fake_app().display().to_string()].into(), "sandbox", desk.dir.path().into());
+        desk.skip(9_999);
+        assert_eq!(desk.reported, [AppState::Starting]);
+        desk.skip(1);
+        assert_eq!(desk.reported, [AppState::Starting, AppState::FailedToStart]);
+        desk.result(json!({ "type": "app.restart", "tab": this().tab }));
+        desk.pump();
+        let [first, second] = std::mem::take(&mut desk.kept).try_into().unwrap();
+        if comes_late {
+            desk.tabs(|tabs, cx| tabs.env(first, cx));
+            desk.pump();
+            assert!(desk.pids.is_empty(), "nobody knows that token any more");
+        }
+        desk.tabs(|tabs, cx| tabs.env(second, cx));
+        assert!(desk.read(|v| v.pid().is_some()), "the first one came late: {comes_late}");
+        desk.clock = Some(Instant::now());
+        desk.until("its hello", |desk| desk.app.is_some());
+        assert_eq!((desk.pids.len(), desk.starts), (1, 2));
+        desk.close();
+    }
+}
+
+// The link is cut while an app that draws nothing is asked whether it is there, and the question is lost with it. On the next one it is
+// asked again, and answers.
+#[test]
+fn an_app_asked_as_the_link_was_cut_is_asked_again() {
     let mut desk = Desk::open();
+    desk.start(&["--freeze-after", "10"]);
+    desk.until("its last frame", |desk| desk.read(|v| v.surface().unwrap().ring().newest().is_some_and(|f| f.seq == 10)));
     desk.clock = None;
-    desk.keeps_env = true;
-    desk.open_app([fake_app().display().to_string()].into(), "sandbox", desk.dir.path().into());
-    desk.skip(9_999);
-    assert_eq!(desk.reported, [AppState::Starting]);
-    desk.skip(1);
-    assert_eq!(desk.reported, [AppState::Starting, AppState::FailedToStart]);
-    desk.result(json!({ "type": "app.restart", "tab": this().tab }));
+    desk.loses_lines = true;
+    desk.skip(2000);
+    desk.link.1.set(true);
+    desk.tabs(|tabs, cx| tabs.work_ends(this(), cx));
     desk.pump();
-    let [first, second] = std::mem::take(&mut desk.kept).try_into().unwrap();
-    desk.tabs(|tabs, cx| tabs.env(first, cx));
-    desk.pump();
-    assert!(desk.pids.is_empty(), "nobody knows that token any more");
-    desk.tabs(|tabs, cx| tabs.env(second, cx));
+    desk.link.1.set(false);
+    desk.loses_lines = false;
+    desk.tabs(|tabs, cx| tabs.tell_again(this(), true, cx));
+    desk.skip(3000);
+    desk.until("its answer", |desk| desk.status() == AppState::Stalled);
     desk.clock = Some(Instant::now());
-    desk.until("its hello", |desk| desk.app.is_some());
-    assert_eq!((desk.pids.len(), desk.starts), (1, 2));
     desk.close();
+}
+
+impl Desk {
+    /// Writes a comment on the square, up to its Enter.
+    fn comments(&mut self, text: &'static str) {
+        self.click(point(px(110.0), px(70.0)));
+        self.press(key("a", Some(text)));
+        assert_eq!(self.commented().as_deref(), Some("square"));
+        self.shot();
+        self.cx.update_window(self.window, |_, window, cx| window.dispatch_keystroke(key("enter", None), cx)).unwrap();
+    }
+    fn commented(&mut self) -> Option<String> {
+        self.read(|v| v.commenting_on().map(|on| on.label.clone()))
+    }
+}
+
+// The core has it, and the link is cut before that is heard: the session still says how it ended. Until then it can't be sent again.
+#[test]
+fn a_comment_is_sent_once_whatever_becomes_of_its_link() {
+    let mut desk = Desk::open();
+    desk.start(&[]);
+    desk.fix_square(100, 60);
+    assert!(matches!(desk.result(inspect(true)), Final::Ok(_)));
+    desk.comments("larger");
+    desk.until("the comment", |desk| desk.comments.len() == 1);
+    let (ask, _) = desk.comments.pop().unwrap();
+    desk.link.1.set(true);
+    desk.tabs(|tabs, cx| tabs.work_ends(this(), cx));
+    desk.link.1.set(false);
+    desk.tabs(|tabs, cx| tabs.tell_again(this(), true, cx));
+    desk.press(key("enter", None));
+    desk.click(point(px(400.0 - 30.0), px(300.0 - 20.0)));
+    assert_eq!((desk.comments.len(), desk.commented().as_deref()), (0, Some("square")), "it is on its way already");
+    desk.tabs(|tabs, cx| tabs.ended(this(), ask, Ok(()), cx));
+    assert_eq!(desk.commented(), None, "it is there");
+    desk.close();
+}
+
+// Its picture is still being made, and the window's last picture still has the view: its number can be another tab's by then.
+#[test]
+fn a_comment_of_a_tab_that_closes_goes_nowhere() {
+    let mut desk = Desk::open();
+    desk.start(&[]);
+    desk.fix_square(100, 60);
+    assert!(matches!(desk.result(inspect(true)), Final::Ok(_)));
+    desk.comments("larger");
+    let view = desk.view().unwrap();
+    desk.close_tab();
+    desk.gone();
+    drop(view);
+    assert_eq!(desk.comments.len(), 0);
 }

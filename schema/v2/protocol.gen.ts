@@ -1055,9 +1055,10 @@ export type AppChoice = { "kind": "listed" } & ListedApp | { "kind": "one_off" }
  */
 export type AppDoor = { service: Line, key: Secret, device: Count, fps: number, scale: number, };
 /**
- * What its program gets in its environment, the token of this start among it.
+ * What its program gets in its environment, the token of this start among it. `attempt`: the one of the `app.starts` that it
+ * answers. The window starts nothing with that of another: it can come late, and that token is no longer good.
  */
-export type AppEnv = { tab: TabId, env: { [key in string]: Secret }, };
+export type AppEnv = { tab: TabId, attempt: Count, env: { [key in string]: Secret }, };
 /**
  * The `data` of an app's error, as the app wrote it: its own code, a traceback.
  */
@@ -1098,9 +1099,9 @@ export type AppScreenshot = { tab: TabId, rect?: Rect, };
 export type AppScreenshotReply = { picture: ScreenshotReply, seq: Count, tick: Count, };
 /**
  * The window is about to start the program of an app tab, and waits for what that needs: `app.env`. What it then
- * knows of the program, it says in `tab.report`.
+ * knows of the program, it says in `tab.report`. `attempt`: which start of this tab's it is, by the window's own count.
  */
-export type AppStarts = { tab: TabId, };
+export type AppStarts = { tab: TabId, attempt: Count, };
 export type AppState = "starting" | "running" | "stalled" | "not_responding" | "exited" | "failed_to_start";
 /**
  * `folder`: where it was started, since the window starts it there again.

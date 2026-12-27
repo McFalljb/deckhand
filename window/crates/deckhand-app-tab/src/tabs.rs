@@ -12,8 +12,7 @@ use deckhand_protocol::command::desk::{CountReply, Done, TabReply};
 use deckhand_protocol::command::pages::{AppInput, AppInspect, AppOpen, AppRestart};
 use deckhand_protocol::error::{ErrorCode, Refusal};
 use deckhand_protocol::id::{SessionId, TabId};
-use deckhand_protocol::message::{AppEnv, AppNews, Final, FromApp, TabCall, ToApp};
-use deckhand_protocol::view::AppState;
+use deckhand_protocol::message::{AppEnv, AppNews, AppStarts, Final, FromApp, TabCall, ToApp};
 use deckhand_shown::tabs::Key;
 use gpui_kit::{App, AppContext as _, AsyncApp, Context, Entity, KeyBinding, NoAction};
 
@@ -33,8 +32,8 @@ const SHUTDOWN_GRACE: Duration = Duration::from_millis(300);
 
 /// The way to the core. All of it is called while a tab is being updated: nothing here calls back.
 pub trait AppLink {
-    /// A program is about to be started: its environment comes ([`AppTabs::env`]). `false`: there is no core to ask.
-    fn starts(&self, tab: TabId) -> bool;
+    /// A program is about to be started: its environment comes ([`AppTabs::env`]), with this number. `false`: there is no core to ask.
+    fn starts(&self, what: AppStarts) -> bool;
     /// A line for the program. `false`: no core passes it on.
     fn line(&self, line: ToApp) -> bool;
     /// How the program is.
@@ -141,12 +140,13 @@ impl AppTabs {
     }
 
     /// A tab that has a row. Whatever that says of its program, none runs here: that went with the window which had started it, or the
-    /// core is about to ask for it ([`AppTabs::call`]). Only that runs it, and the user's Restart, which comes the same way.
-    pub fn comes(&mut self, key: Key, launch: Launch, state: AppState, cx: &mut Context<Self>) {
+    /// core is about to ask for it ([`AppTabs::call`]): `starts` says whether it may be. Only that runs it, and the user's Restart, which
+    /// comes the same way.
+    pub fn comes(&mut self, key: Key, launch: Launch, starts: bool, cx: &mut Context<Self>) {
         let shared = self.shared.clone();
         let view = cx.new(|cx| AppTabView::new(key, launch, shared, cx));
         // (whoever is being started isn't told of as one that has ended)
-        if state != AppState::Starting {
+        if !starts {
             view.update(cx, |tab, _| tab.report());
         }
         self.tabs.insert(key.tab, view);
@@ -192,7 +192,7 @@ impl AppTabs {
     /// What the program that is about to be started gets in its environment.
     pub fn env(&mut self, env: AppEnv, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get(&env.tab) {
-            tab.update(cx, |tab, cx| tab.env_came(env.env, cx));
+            tab.update(cx, |tab, cx| tab.env_came(env, cx));
         }
     }
 

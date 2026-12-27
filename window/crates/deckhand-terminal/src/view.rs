@@ -130,8 +130,8 @@ struct Preedit {
 type Send = Box<dyn Fn(Outgoing)>;
 
 /// A terminal. Make one per tab with where to say what it says, tell it all that the session says of its tab
-/// ([`TerminalView::hears`]) and when its tab is on screen ([`TerminalView::set_visible`]): it attaches and detaches itself,
-/// also when it is dropped.
+/// ([`TerminalView::hears`]), when its tab is on screen ([`TerminalView::set_visible`]) and when that closes
+/// ([`TerminalView::close`]): it attaches and detaches itself, also when it is dropped.
 pub struct TerminalView {
     stream: TermStream,
     send: Send,
@@ -183,12 +183,8 @@ pub struct TerminalView {
 impl EventEmitter<TerminalEvent> for TerminalView {}
 
 impl Drop for TerminalView {
-    /// A pane that closes: nobody asks for its output any more.
     fn drop(&mut self) {
-        self.stream.detach();
-        for out in self.stream.take_outgoing() {
-            (self.send)(out);
-        }
+        self.close();
     }
 }
 
@@ -251,6 +247,14 @@ impl TerminalView {
             wakes: 0,
             _subscriptions: subscriptions,
         })
+    }
+
+    /// Its tab closed: it detaches, and says nothing more to the session, which can have another terminal for the same tab by now. (The
+    /// window's last picture still has this view for a while.)
+    pub fn close(&mut self) {
+        self.stream.detach();
+        let send = std::mem::replace(&mut self.send, Box::new(|_| {}));
+        self.stream.take_outgoing().into_iter().for_each(send);
     }
 
     // ---- the stream ----

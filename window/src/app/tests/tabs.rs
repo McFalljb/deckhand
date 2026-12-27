@@ -5,6 +5,7 @@ use deckhand_kit::KitThemeExt as _;
 use deckhand_protocol::frame::{Channel, Frame, Grid, SnapshotFormat};
 use deckhand_terminal::{FileLink, LinkTarget, StreamState, TermPalette, TerminalEvent, TerminalView};
 use gpui_kit::ClipboardItem;
+use gpui_kit::test::TestQueryExt as _;
 
 use super::*;
 
@@ -161,11 +162,11 @@ impl Story {
                 let command = json!({ "type": "app.open", "session": "ses_1", "app": { "kind": "one_off", "argv": self.argv, "folder": "/" } });
                 let answer = desk.calls(1003, json!({ "do": "tab", "tab": "tab_8", "by": { "kind": "user_here" }, "command": command }));
                 assert_eq!(answer["end"], "ok", "{answer}");
-                assert_eq!(desk.told_of("app.starts"), [json!({ "type": "app.starts", "tab": "tab_8" })]);
+                assert_eq!(desk.told_of("app.starts"), [json!({ "type": "app.starts", "tab": "tab_8", "attempt": 1 })]);
                 self.starts = true;
             }
             4 => {
-                desk.core.says(json!({ "type": "app.env", "tab": "tab_8", "env": { "PATH": "/usr/bin:/bin" } }));
+                desk.core.says(json!({ "type": "app.env", "tab": "tab_8", "attempt": 1, "env": { "PATH": "/usr/bin:/bin" } }));
                 desk.settle();
                 if std::mem::take(&mut self.starts) {
                     let until = Instant::now() + Duration::from_secs(20);
@@ -223,11 +224,22 @@ impl Desk {
 
 // Between any two lines: what the user has is what was there, nothing is started twice or by itself, and the next core hears of each
 // once, and is asked for the terminal. A start that the lost core had asked for is that one's: it is over.
+// (By day: before the program is started, as it waits for its environment, and as it runs beside a page.)
 #[test]
 #[cfg(target_os = "macos")]
 fn a_link_cut_between_any_two_lines_loses_no_page_and_starts_no_program_again() {
+    is_cut_after([2, 3, 8]);
+}
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "the same for long: after each line there is"]
+fn a_link_cut_after_each_line_loses_no_page_and_starts_no_program_again() {
+    is_cut_after(0..Story::LINES);
+}
+#[cfg(target_os = "macos")]
+fn is_cut_after(lines: impl IntoIterator<Item = usize>) {
     let _renderer = gpui_kit::platform::current_headless_renderer(); // the frames' device
-    for (cut, anew) in (0..Story::LINES).flat_map(|cut| [(cut, false), (cut, true)]) {
+    for (cut, anew) in lines.into_iter().flat_map(|cut| [(cut, false), (cut, true)]) {
         let mut story = Story::new();
         for n in 0..Story::LINES {
             story.line(n);
@@ -258,16 +270,144 @@ fn a_link_cut_between_any_two_lines_loses_no_page_and_starts_no_program_again() 
 #[cfg(target_os = "macos")]
 fn an_app_that_was_there_shows_that_it_ended_until_the_user_restarts_it() {
     let _renderer = gpui_kit::platform::current_headless_renderer();
-    for state in ["running", "exited", "not_responding"] {
+    for state in ["starting", "running", "exited", "not_responding"] {
         let mut desk = Desk::new(json!([]));
         let ran = desk._dirs[1].path().join("ran");
         let argv = ["/usr/bin/touch", ran.to_str().unwrap()];
-        desk.views(views_of(&[("tab_8", app_tab(state, &argv))]));
+        desk.other_store(views_of(&[("tab_8", app_tab(state, &argv))]));
         let told = desk.told_of("tab.report");
         assert_eq!(told.iter().map(|m| (&m["what"]["tab"], &m["what"]["state"])).collect::<Vec<_>>(), [(&json!("tab_8"), &json!("exited"))], "{state}");
         assert!(desk.told_of("app.starts").is_empty() && !ran.exists());
         let answer = desk.calls(1001, json!({ "do": "tab", "tab": "tab_8", "by": { "kind": "user_here" }, "command": { "type": "app.restart", "tab": "tab_8" } }));
         assert_eq!((&answer["end"], desk.told_of("app.starts").len(), ran.exists()), (&json!("ok"), 1, false), "it waits for its environment");
+    }
+}
+
+// ---- another store, whose tabs have the same numbers ----
+
+impl Desk {
+    /// The link is cut, and the next core has another store, with these views.
+    fn other_store(&mut self, views: Value) {
+        self.shown = of(self.shown.take(), views);
+        self.core.is_cut(&mut self.cx);
+        self.told.clear();
+        self.core.welcomes(2, &self.shown);
+        self.settle();
+    }
+    fn emits<E: 'static, T: gpui_kit::EventEmitter<E>>(&mut self, of: &Entity<T>, event: E) -> Vec<Value> {
+        self.cx.update(|cx| of.update(cx, |_, cx| cx.emit(event)));
+        self.settle()
+    }
+}
+
+// The window's last picture still has the terminal that went, up to the next one. Whenever that lets go of it, the one that has its
+// number by then stays attached.
+#[test]
+fn a_terminal_of_another_store_keeps_its_own_stream() {
+    let mut desk = Desk::new(json!([]));
+    desk.views(views_of(&[("tab_7", shell_tab())]));
+    desk.attaches(SEVEN, "one");
+    desk.other_store(json!({}));
+    let said: Vec<Value> = desk.told.iter().filter(|m| m["type"] == "terminal.attach" || m["type"] == "terminal.detach").map(|m| m["type"].clone()).collect();
+    assert_eq!(said, ["terminal.attach", "terminal.detach", "terminal.attach"], "the session's own for the one before, that goes, and the new one's");
+    desk.attaches(SEVEN, "two");
+}
+
+#[test]
+fn a_tab_of_another_store_gets_the_keyboard_that_the_one_with_its_number_had() {
+    let mut desk = Desk::new(json!([]));
+    desk.views(views_of(&[("tab_7", shell_tab())]));
+    assert!(desk.focused(7));
+    desk.other_store(json!({}));
+    assert!(desk.focused(7));
+}
+
+#[test]
+fn nothing_late_of_a_terminal_is_for_the_one_that_has_its_number_now() {
+    let mut desk = Desk::new(json!([]));
+    desk.views(views_of(&[("tab_7", shell_tab())]));
+    let find = |desk: &mut Desk| {
+        desk.tab(|s, window, cx| {
+            s.find_in_terminal(id(SEVEN), window, cx);
+            s.term_find(id(SEVEN)).unwrap().clone()
+        })
+    };
+    let (old, old_find) = (desk.terminal(SEVEN), find(&mut desk));
+    desk.other_store(json!({}));
+    assert_ne!(desk.terminal(SEVEN), old);
+    let new_find = find(&mut desk);
+    desk.told.clear();
+    let asked = desk.emits(&old, TerminalEvent::OpenLink { link: url("https://a.test"), in_tab: false });
+    desk.emits(&old, TerminalEvent::LinkMenu { link: url("https://a.test"), position: Point::default() });
+    desk.emits(&old_find, gpui_kit::DismissEvent);
+    let left = desk.tab(|s, _, _| (s.link_menu(id(SEVEN)).is_none(), s.term_find(id(SEVEN)) == Some(&new_find)));
+    desk.cx.update(|cx| old.update(cx, |t, cx| t.set_visible(true, cx)));
+    drop((old, old_find));
+    let said = desk.told_of("terminal.detach").len() + desk.told_of("terminal.attach").len();
+    assert_eq!((asked, left, said), (vec![], (true, true), 0));
+}
+
+// What the user does goes out a moment later: the core that has another tab with that number never hears of it.
+#[test]
+#[cfg(target_os = "macos")]
+fn what_is_asked_for_a_tab_is_never_asked_for_another() {
+    let _renderer = gpui_kit::platform::current_headless_renderer();
+    for goes in [false, true] {
+        let mut desk = Desk::new(json!([]));
+        desk.views(views_of(&[("tab_8", app_tab("exited", &["/bin/false"])), ("tab_7", shell_tab())]));
+        let (terminal, view) = (desk.terminal(SEVEN), desk.view.clone());
+        let restart = desk.cx.update_window(desk.handle, |_, window, _| window.elements().into_iter().find(|e| e.label() == Some("Restart")).expect("its button").bounds().center()).unwrap();
+        let shown = desk.shown.clone();
+        desk.cx
+            .update_window(desk.handle, |_, window, cx| {
+                for event in [
+                    MouseMoveEvent { position: restart, ..Default::default() }.to_platform_input(),
+                    MouseDownEvent { button: MouseButton::Left, position: restart, click_count: 1, ..Default::default() }.to_platform_input(),
+                    MouseUpEvent { button: MouseButton::Left, position: restart, click_count: 1, ..Default::default() }.to_platform_input(),
+                ] {
+                    window.dispatch_event(event, cx);
+                }
+                terminal.update(cx, |_, cx| cx.emit(TerminalEvent::OpenLink { link: url("https://a.test"), in_tab: true }));
+                cx.defer(move |cx| {
+                    if goes {
+                        view.update(cx, |v, cx| takes(v, shown, cx));
+                    }
+                });
+            })
+            .unwrap();
+        let mut asked: Vec<String> = desk.settle().iter().map(|it| it["type"].as_str().unwrap().to_owned()).collect();
+        asked.retain(|name| name != "view.focus");
+        assert_eq!(asked, if goes { vec![] } else { vec!["app.restart", "terminal.open_link"] }, "its store is another one by then: {goes}");
+    }
+}
+
+// ---- an agent ----
+
+// Its tab is there before its program is: the terminal comes once that runs, and nothing else of the tab moves.
+#[test]
+fn an_agents_terminal_comes_once_its_program_runs() {
+    let mut desk = Desk::new(json!([]));
+    desk.views(of(views_of(&[("tab_7", json!({ "kind": "agent", "agent": "agt_1" }))]), json!({ "agents": {} })));
+    let asked = desk.told_of("terminal.attach").pop().expect("it is on the screen");
+    desk.core.says(json!({ "type": "terminal.gone", "tab": SEVEN, "to": { "attach": asked["attach"] }, "refusal": { "code": "not_found", "message": "There is no terminal in tab_7." } }));
+    desk.settle();
+    let terminal = desk.terminal(SEVEN);
+    assert_eq!(desk.cx.read_entity(&terminal, |t, _| t.state()), StreamState::Closed);
+    let row = json!({ "agent": "agt_1", "harness": "pi", "role": "tab_agent", "activity": { "state": "idle" }, "placement": "host", "confinement": "none", "session": "ses_1", "tab": SEVEN });
+    desk.views(json!({ "agents": { "agt_1": row } }));
+    desk.attaches(SEVEN, "hello");
+}
+
+#[test]
+fn what_is_too_much_to_type_at_once_is_said() {
+    let mut desk = Desk::new(json!([]));
+    desk.views(views_of(&[("tab_7", shell_tab())]));
+    desk.attaches(SEVEN, "one");
+    let (terminal, before) = (desk.terminal(SEVEN), desk.toasts());
+    for (bytes, said) in [(1, 0), ((8 << 20) + 1, 1)] {
+        desk.cx.update(|cx| terminal.update(cx, |t, cx| t.input(&vec![b'x'; bytes], cx)));
+        desk.settle();
+        assert_eq!(desk.toasts(), before + said, "{bytes} bytes");
     }
 }
 
@@ -349,9 +489,10 @@ fn a_tab_that_moves_to_another_pane_stays_as_it_is() {
     assert!(!desk.tab(|s, _, _| s.is_seen(id(SEVEN))));
     desk.cx.simulate_window_visibility_change(desk.handle, WindowVisibility::Visible);
     attaches(&mut desk);
-    drop(terminal);
     desk.views(views_of(&[]));
-    assert_eq!(attaches(&mut desk), (0, 1));
+    assert_eq!(attaches(&mut desk), (0, 1), "at once, whoever still has its view");
+    drop(terminal);
+    assert_eq!(attaches(&mut desk), (0, 0), "and once");
 }
 
 #[test]

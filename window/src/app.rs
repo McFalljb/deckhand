@@ -27,6 +27,7 @@ use deckhand_protocol::settings::{Appearance as Look, Setting};
 use deckhand_protocol::text::Line;
 use deckhand_protocol::view::{MachineState, Mark, StartState, StartView, Views, ViewsDelta};
 use deckhand_shell::{DeckhandAssets, Origin, Shell, ShellEvent, ShellOptions, Watch};
+use deckhand_shown::tabs::Key;
 use deckhand_shown::{Askers, CoreIs, Moved as Differs, Step};
 use deckhand_wire::request::{Appearance, NotifyMeta};
 use deckhand_wire::watcher::Moved;
@@ -83,6 +84,7 @@ const WINDOW_MIN: (f32, f32) = (640.0, 480.0);
 const SEARCH_WORDS_MAX: usize = 200;
 const NO_CORE: &str = "Deckhand is not connected to its background core";
 pub(crate) const NOT_YET: &str = "This part of Deckhand can't talk to the new background core yet";
+const NOT_TYPED: &str = "Nothing of what you typed or pasted last got to the terminal: it is too much at once, or the program there isn't reading";
 /// So many recovered files open at once; the next time, the next ones.
 const RECOVERED_MAX: usize = 10;
 /// In the data dir once the user knows that the sessions run on.
@@ -291,7 +293,7 @@ pub struct DeckhandApp {
     pub surfaces: Option<Entity<Surfaces>>,
     places: Option<Rc<Places>>,
     /// the tab that got the keyboard last because the core said so
-    focused: Option<TabId>,
+    focused: Option<(TabId, Option<Key>)>,
     /// the order of ⌃Tab, and the way through it while ⌃ is held
     recent: RecentTabs,
     /// ⌃ is held: its list comes once this is over
@@ -556,6 +558,8 @@ impl DeckhandApp {
             SurfacesEvent::OpenPluginPane { .. } => this.toast(Tone::Danger, NOT_YET, cx),
             SurfacesEvent::Asks(whose, command) => this.command(Command::clone(command), After::Of(*whose), cx),
             SurfacesEvent::Types(widget) => this.command(ViewFocus { widget: Line::cleaned(widget.unwrap_or_default()) }, After::Of(Whose::Nobody), cx),
+            // (one for each key that is held down is no help)
+            SurfacesEvent::NotTyped => this.in_window(cx, |_, window, cx| Toast::new(Tone::Danger, NOT_TYPED).named("not-typed").show(window, cx)),
             SurfacesEvent::OpenUrl(url) => _ = this.machine.open_url(url, cx),
             SurfacesEvent::OpenFile(path) => this.machine.open_file(path, cx),
             SurfacesEvent::Reveal(path) => _ = this.machine.reveal(&path.to_string_lossy(), cx),
@@ -851,7 +855,9 @@ impl DeckhandApp {
     fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(surfaces) = &self.surfaces else { return };
         let tab = surfaces.read(cx).active_tab();
-        if tab == self.focused || surfaces.read(cx).is_covered() {
+        // (another store's tab can have the same id: it is as new as any other)
+        let front = tab.map(|tab| (tab, surfaces.read(cx).key(tab)));
+        if front == self.focused || surfaces.read(cx).is_covered() {
             return;
         }
         let Some(tab) = tab else {
@@ -861,7 +867,7 @@ impl DeckhandApp {
         if surfaces.read(cx).is_seen(tab)
             && let Some(focus) = surfaces.read(cx).focus_handle(tab, cx)
         {
-            let before = self.focused.replace(tab).and_then(|before| surfaces.read(cx).focus_handle(before, cx));
+            let before = std::mem::replace(&mut self.focused, front).and_then(|(before, _)| surfaces.read(cx).focus_handle(before, cx));
             // a change or a file is chosen in a list, whose arrow keys go on to the next one
             let in_a_list = deckhand_kit::list_has_focus(window) || surfaces.read(cx).is_changes(tab) && window.focused(cx).is_some_and(|now| before.is_none_or(|tab| !tab.contains(&now, window)));
             if !in_a_list {
@@ -872,7 +878,7 @@ impl DeckhandApp {
 
     /// The tab on screen gets the keyboard, whatever had it.
     fn focus_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(focus) = self.surfaces.as_ref().and_then(|surfaces| surfaces.read(cx).focus_handle(self.focused?, cx)) {
+        if let Some(focus) = self.surfaces.as_ref().and_then(|surfaces| surfaces.read(cx).focus_handle(self.focused?.0, cx)) {
             window.focus(&focus, cx);
         }
     }

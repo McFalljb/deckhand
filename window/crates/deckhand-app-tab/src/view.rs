@@ -14,7 +14,7 @@ use deckhand_protocol::command::agents::{CommentAdd, CommentOn, CommentOnTab, Im
 use deckhand_protocol::command::pages::{AppCall, AppCallReply, AppInspect, AppRestart, AppScreenshot, AppScreenshotReply, Rect as Part, ScreenshotReply};
 use deckhand_protocol::error::{ErrorCode, Refusal};
 use deckhand_protocol::json::Json;
-use deckhand_protocol::message::{AppDoor, AppNews, Final, ToApp};
+use deckhand_protocol::message::{AppDoor, AppEnv, AppNews, AppStarts, Final, ToApp};
 use deckhand_protocol::number::Count;
 use deckhand_protocol::text::{AppLine, FileArg, Line, Secret, Text};
 use deckhand_protocol::view::AppState;
@@ -148,8 +148,8 @@ pub struct AppTabView {
     events: Option<Task<()>>,
     /// its environment is asked for, until then
     waits_for_env: Option<Instant>,
-    /// so many of those that this link was asked for are still to come: only the last is this start's
-    envs_owed: u32,
+    /// the number of the last start, which that has too
+    attempt: Count,
     started_at: Instant,
     restarts: VecDeque<Instant>,
     output: Option<Output>,
@@ -232,7 +232,7 @@ impl AppTabView {
             process: None,
             events: None,
             waits_for_env: None,
-            envs_owed: 0,
+            attempt: Count::default(),
             started_at: cx.background_executor().now(),
             restarts: VecDeque::new(),
             output: None,
@@ -348,10 +348,10 @@ impl AppTabView {
         self.note(format!("starting: {}", self.launch.argv.join(" ")));
         self.open_ring(cx);
         self.status = AppState::Starting;
-        if !self.shared.link.starts(self.key.tab) {
+        self.attempt = self.attempt.plus(1);
+        if !self.shared.link.starts(AppStarts { tab: self.key.tab, attempt: self.attempt }) {
             return self.not_started("Deckhand's background core can't be reached", cx);
         }
-        self.envs_owed += 1;
         self.waits_for_env = Some(now + CALL_TIMEOUT);
         // (where it draws, the core knows before the program is there to ask)
         self.report();
@@ -385,10 +385,9 @@ impl AppTabView {
     }
 
     /// What this start's program gets in its environment, or that of a start before it, which nobody waits for any more.
-    pub(crate) fn env_came(&mut self, env: BTreeMap<String, Secret>, cx: &mut Context<Self>) {
-        self.envs_owed = self.envs_owed.saturating_sub(1);
-        if self.envs_owed == 0 && self.waits_for_env.take().is_some() {
-            self.spawn(&env, cx);
+    pub(crate) fn env_came(&mut self, env: AppEnv, cx: &mut Context<Self>) {
+        if env.attempt == self.attempt && self.waits_for_env.take().is_some() {
+            self.spawn(&env.env, cx);
         }
     }
 
@@ -520,6 +519,7 @@ impl AppTabView {
     pub(crate) fn close(&mut self, cx: &mut Context<Self>) -> Option<Process> {
         self.release_input();
         self.lets_go(|| Refusal::new(ErrorCode::Gone, "The tab was closed."));
+        self.draft = None; // (its picture can still be on its way, and whoever draws can still have this view)
         self.send_line(&wire::call_line("quit", "tab.quit", ""));
         (self.events, self.watch, self.timer, self.waits_for_env) = (None, None, None, None);
         self.slot = None;
@@ -539,14 +539,9 @@ impl AppTabView {
     /// The link that asked for them is lost.
     pub(crate) fn work_ends(&mut self, cx: &mut Context<Self>) {
         self.lets_go(|| gone("The link to the background core was lost."));
-        if let Some(draft) = &mut self.draft {
-            draft.sent = None; // (nobody says what became of it)
-        }
-        if self.envs_owed > 0 {
-            self.envs_owed = 0;
-            if self.waits_for_env.is_some() {
-                self.not_started("the link to Deckhand's background core was lost", cx);
-            }
+        // (a comment on its way stays so: whatever becomes of the link, its end is told)
+        if self.waits_for_env.is_some() {
+            self.not_started("the link to Deckhand's background core was lost", cx);
         }
         self.turn(cx);
         cx.notify();
@@ -603,6 +598,9 @@ impl AppTabView {
     }
 
     fn fail_pending(&mut self, why: impl Fn() -> Refusal) {
+        if let Some(ping) = &mut self.ping {
+            ping.wire = None; // (one of them: it is asked again)
+        }
         for call in self.pending.drain(..).filter_map(|p| p.call) {
             self.shared.link.answers(call, why().into());
         }
@@ -1561,7 +1559,7 @@ mod tests {
     }
 
     impl AppLink for Link {
-        fn starts(&self, tab: TabId) -> bool {
+        fn starts(&self, AppStarts { tab, .. }: AppStarts) -> bool {
             panic!("{tab} starts, and nobody said so")
         }
         fn line(&self, _: ToApp) -> bool {
@@ -1591,8 +1589,8 @@ mod tests {
         let launch = Launch { session: SessionId::here(1), title: "A".into(), argv: vec!["/usr/bin/false".into()], folder: Some("/".into()), by_agent: false };
         cx.update(|cx| {
             tabs.update(cx, |tabs, cx| {
-                tabs.comes(key(5), launch.clone(), AppState::Running, cx);
-                tabs.comes(key(6), launch, AppState::Starting, cx);
+                tabs.comes(key(5), launch.clone(), false, cx);
+                tabs.comes(key(6), launch, true, cx);
                 tabs.view(key(5).tab).unwrap().clone().update(cx, |tab, cx| {
                     let mut ring = FrameRing::local(5, cx).unwrap();
                     assert!(ring.resize(64, 48, 1.0));

@@ -14,8 +14,10 @@
 use std::collections::BTreeMap;
 
 use deckhand_protocol::{
+    activity::ActivityState,
+    agent::AgentRow,
     id::{AgentId, MachineId, StoreEpoch, TabId},
-    view::{ShellState, TabRow, TabShows, Views},
+    view::{AppState, ShellState, TabRow, TabShows, Views},
 };
 
 use crate::{CoreIs, Moved, Step};
@@ -39,7 +41,12 @@ pub enum Kind {
 impl Kind {
     /// `None`: a document, or a page of the panels'. Of another machine's tabs only the terminals are here.
     pub fn of(row: &TabRow) -> Option<Self> {
-        comes(row).map(|(comes, _)| comes.kind())
+        Some(match row.shows {
+            TabShows::Shell(_) | TabShows::Agent(_) => Self::Terminal,
+            TabShows::Browser(_) if row.tab.machine.is_none() => Self::Page,
+            TabShows::App(_) if row.tab.machine.is_none() => Self::App,
+            TabShows::Browser(_) | TabShows::App(_) | TabShows::Doc(_) | TabShows::Changes(_) | TabShows::Atlas(_) => return None,
+        })
     }
 }
 
@@ -69,15 +76,21 @@ pub enum Does {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Comes {
     Terminal,
-    Page { url: String },
-    App,
+    Page {
+        url: String,
+    },
+    /// `starts`: the core may be about to have it started. (One that starts as this core shows its tabs for the first time was started
+    /// by a window that is gone.)
+    App {
+        starts: bool,
+    },
 }
 impl Comes {
     fn kind(&self) -> Kind {
         match self {
             Self::Terminal => Kind::Terminal,
             Self::Page { .. } => Kind::Page,
-            Self::App => Kind::App,
+            Self::App { .. } => Kind::App,
         }
     }
 }
@@ -131,13 +144,14 @@ impl Tabs {
 
     /// The window shows `views` of `core` now, which are other by `step`. `is_live`: and that core hears by now what is said to it.
     pub fn shows(&mut self, core: CoreIs, step: &Step, views: &Views, is_live: bool) -> Vec<Does> {
-        if matches!(&step.moved, Moved::Part(moved) if moved.tabs.is_none()) {
+        // (whether something runs in an agent's tab, only the agent's row says)
+        if matches!(&step.moved, Moved::Part(moved) if moved.tabs.is_none() && moved.agents.is_none()) {
             return vec![];
         }
         let of = Some((core.machine, core.store));
         let anew = std::mem::replace(&mut self.of, of) != of;
         let rows = views.tabs.iter().flat_map(|tabs| tabs.0.values());
-        let now: BTreeMap<TabId, (Comes, Option<Program>)> = rows.filter_map(|row| Some((row.tab, comes(row)?))).collect();
+        let now: BTreeMap<TabId, (Comes, Option<Program>)> = rows.filter_map(|row| Some((row.tab, (comes(row, step.anew)?, program(row, views))))).collect();
         let mut does = vec![];
         self.all.retain(|tab, it| {
             let stays = !anew && now.get(tab).is_some_and(|(comes, _)| comes.kind() == it.kind);
@@ -211,15 +225,25 @@ impl Tabs {
     }
 }
 
-fn comes(row: &TabRow) -> Option<(Comes, Option<Program>)> {
-    let is_here = row.tab.machine.is_none();
+fn comes(row: &TabRow, anew: bool) -> Option<Comes> {
+    Kind::of(row)?;
     Some(match &row.shows {
-        TabShows::Shell(shell) => (Comes::Terminal, (!matches!(shell.state, ShellState::NotStarted | ShellState::Exited)).then_some(Program::Shell)),
-        TabShows::Agent(agent) => (Comes::Terminal, Some(Program::Agent(agent.agent))),
-        TabShows::Browser(page) if is_here => (Comes::Page { url: if page.url.is_empty() { BLANK.into() } else { page.url.clone() } }, None),
-        TabShows::App(_) if is_here => (Comes::App, None),
-        TabShows::Browser(_) | TabShows::App(_) | TabShows::Doc(_) | TabShows::Changes(_) | TabShows::Atlas(_) => return None,
+        TabShows::Browser(page) => Comes::Page { url: if page.url.is_empty() { BLANK.into() } else { page.url.clone() } },
+        TabShows::App(app) => Comes::App { starts: app.state == AppState::Starting && !anew },
+        _ => Comes::Terminal,
     })
+}
+/// What runs in this terminal. `None`: nothing does.
+fn program(row: &TabRow, views: &Views) -> Option<Program> {
+    match &row.shows {
+        TabShows::Shell(shell) => (!matches!(shell.state, ShellState::NotStarted | ShellState::Exited)).then_some(Program::Shell),
+        TabShows::Agent(shown) => {
+            // (its tab is there before its row is, and before anything runs in it)
+            let runs = |agent: &AgentRow| !matches!(agent.activity, ActivityState::NotStarted(_) | ActivityState::Exited(_));
+            views.agents.as_ref().is_none_or(|agents| agents.0.get(&shown.agent).is_some_and(runs)).then_some(Program::Agent(shown.agent))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

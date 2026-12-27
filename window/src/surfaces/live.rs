@@ -50,8 +50,9 @@ pub(super) struct ToCore {
     /// What the core asked for over this link and has no answer to, by a number of this window's.
     calls: RefCell<BTreeMap<u64, Called>>,
     last_call: std::cell::Cell<u64>,
-    /// The user's own commands go out as the window's others do, once whatever runs now is done.
-    events: Sender<SurfacesEvent>,
+    /// The user's own commands go out as the window's others do, once whatever runs now is done. If the tab that one is for went by then,
+    /// it doesn't.
+    events: Sender<(Option<Key>, SurfacesEvent)>,
 }
 
 /// Who hears how a command of the user's ended.
@@ -78,8 +79,8 @@ impl ToCore {
     fn reports(&self, what: TabNews) -> bool {
         self.tells(Tell::Report(TabReportMessage { what }))
     }
-    fn asks(&self, whose: Whose, command: impl Into<Command>) {
-        _ = self.events.try_send(SurfacesEvent::Asks(whose, Box::new(command.into())));
+    fn asks(&self, tab: Option<Key>, whose: Whose, command: impl Into<Command>) {
+        _ = self.events.try_send((tab, SurfacesEvent::Asks(whose, Box::new(command.into()))));
     }
     fn is_asked(&self, called: Called) -> u64 {
         let call = self.last_call.get() + 1;
@@ -97,8 +98,11 @@ impl ToCore {
         self.session(|session| match what {
             Outgoing::Attach => session.attach(tab),
             Outgoing::Detach => session.detach(tab),
-            // (what isn't taken now was typed after the end: the terminal says that it is over)
-            Outgoing::Types { by_itself, bytes } => _ = session.types(&tab, by_itself, &bytes),
+            Outgoing::Types { by_itself, bytes } => {
+                if !session.types(&tab, by_itself, &bytes) && !by_itself {
+                    _ = self.events.try_send((None, SurfacesEvent::NotTyped));
+                }
+            }
             Outgoing::Focus(gained) => session.focus(&tab, gained),
             Outgoing::Fits(grid) => session.fits(&tab, grid),
         });
@@ -108,8 +112,8 @@ impl ToCore {
 struct Way(Rc<ToCore>);
 
 impl AppLink for Way {
-    fn starts(&self, tab: TabId) -> bool {
-        self.0.tells(Tell::AppStarts(AppStarts { tab }))
+    fn starts(&self, what: AppStarts) -> bool {
+        self.0.tells(Tell::AppStarts(what))
     }
     fn line(&self, line: ToApp) -> bool {
         self.0.tells(Tell::App(line))
@@ -121,7 +125,7 @@ impl AppLink for Way {
         self.0.answers(call, answer);
     }
     fn asks(&self, tab: Key, ask: u64, command: Command) {
-        self.0.asks(Whose::App(tab, ask), command);
+        self.0.asks(Some(tab), Whose::App(tab, ask), command);
     }
 }
 
@@ -132,11 +136,11 @@ impl PageLink for Way {
     fn answers(&self, call: u64, answer: Final) {
         self.0.answers(call, answer);
     }
-    fn asks(&self, ask: u64, command: Command) {
-        self.0.asks(Whose::Page(ask), command);
+    fn asks(&self, tab: Option<Key>, ask: u64, command: Command) {
+        self.0.asks(tab, Whose::Page(ask), command);
     }
     fn types(&self, widget: Option<&'static str>) {
-        _ = self.0.events.try_send(SurfacesEvent::Types(widget));
+        _ = self.0.events.try_send((None, SurfacesEvent::Types(widget)));
     }
 }
 
@@ -186,10 +190,15 @@ pub(super) struct Live {
 
 impl Live {
     pub fn new(apps: AppTabsOptions, browser: BrowserTabsOptions, terminal: TerminalOptions, cx: &mut Context<Surfaces>) -> Self {
-        let (events, heard) = async_channel::unbounded();
+        let (events, heard) = async_channel::unbounded::<(Option<Key>, SurfacesEvent)>();
         cx.spawn(async move |this, cx| {
-            while let Ok(event) = heard.recv().await {
-                if this.update(cx, |_, cx| cx.emit(event)).is_err() {
+            while let Ok((tab, event)) = heard.recv().await {
+                let said = this.update(cx, |this: &mut Surfaces, cx| match event {
+                    // (another tab can have its number, and nobody is left to hear of this)
+                    SurfacesEvent::Asks(whose, _) if tab.is_some_and(|tab| !this.live.tabs.is_there(tab)) => this.ended(whose, Ok(None), cx),
+                    event => cx.emit(event),
+                });
+                if said.is_err() {
                     return;
                 }
             }
@@ -421,7 +430,7 @@ impl Surfaces {
             (Whose::Page(ask), end) => self.live.browsers.update(cx, |browsers, cx| browsers.ended(ask, end, cx)),
             (Whose::Place(line, column), Ok(reply)) => {
                 if let Some(FileShowReply { tab, .. }) = reply.and_then(|reply| reply.read().ok()) {
-                    self.live.to_core.asks(Whose::Click, DocGoto { tab, line, column: Some(column) });
+                    self.live.to_core.asks(None, Whose::Click, DocGoto { tab, line, column: Some(column) });
                 }
             }
             (Whose::Click | Whose::Place(..), Err(why)) => cx.emit(SurfacesEvent::Toast(why)),
@@ -456,29 +465,28 @@ impl Surfaces {
         let live = &mut self.live;
         for does in all {
             match does {
-                Does::Goes(key, kind) => {
-                    match kind {
-                        Kind::Terminal => {
-                            live.terminals.remove(&key.tab); // (its view detaches as it goes)
-                            live.finds.remove(&key.tab);
-                            live.link_menu.take_if(|menu| menu.tab == key.tab);
+                Does::Goes(key, kind) => match kind {
+                    Kind::Terminal => {
+                        if let Some(terminal) = live.terminals.remove(&key.tab) {
+                            terminal.update(cx, |terminal, _| terminal.close());
                         }
-                        Kind::Page => live.browsers.update(cx, |browsers, cx| browsers.close(key, cx)),
-                        Kind::App => {
-                            live.app_events.remove(&key.tab);
-                            live.apps.update(cx, |apps, cx| apps.close(key, cx));
-                        }
+                        live.finds.remove(&key.tab);
+                        live.link_menu.take_if(|menu| menu.tab == key.tab);
                     }
-                }
+                    Kind::Page => live.browsers.update(cx, |browsers, cx| browsers.close(key, cx)),
+                    Kind::App => {
+                        live.app_events.remove(&key.tab);
+                        live.apps.update(cx, |apps, cx| apps.close(key, cx));
+                    }
+                },
                 Does::Comes(_, Comes::Terminal) => {} // (its view is made when it is drawn)
                 Does::Comes(key, Comes::Page { url }) => {
                     let Some(is) = live.row(key.tab).map(|row| page_is(row, &live.views)) else { continue };
                     live.browsers.update(cx, |browsers, cx| browsers.comes(key, &url, is, cx));
                 }
-                Does::Comes(key, Comes::App) => {
-                    let Some(TabRow { shows: TabShows::App(app), .. }) = live.row(key.tab) else { continue };
-                    let (state, launch) = (app.state, live.row(key.tab).and_then(launch).expect("it is an app's"));
-                    live.apps.update(cx, |apps, cx| apps.comes(key, launch, state, cx));
+                Does::Comes(key, Comes::App { starts }) => {
+                    let Some(launch) = live.row(key.tab).and_then(launch) else { continue };
+                    live.apps.update(cx, |apps, cx| apps.comes(key, launch, starts, cx));
                 }
                 Does::Seen(key, seen) => {
                     if let Some(terminal) = live.terminals.get(&key.tab) {
@@ -596,6 +604,7 @@ impl Surfaces {
         if let Some(terminal) = self.live.terminals.get(&tab) {
             return terminal.clone();
         }
+        let key = self.live.tabs.key(tab).expect("whoever asks has looked");
         let folder = self.live.row(tab).and_then(|row| match &row.shows {
             TabShows::Shell(shell) if shell.folder.is_some() => shell.folder.as_ref(),
             _ => self.live.session(row.session)?.folder.as_ref(),
@@ -604,8 +613,8 @@ impl Surfaces {
         let to_core = self.live.to_core.clone();
         let terminal = cx.new(|cx| TerminalView::new(tab, options, move |out| to_core.of_terminal(tab, out), window, cx).expect("memory for a terminal"));
         cx.subscribe_in(&terminal, window, move |this, _, event, window, cx| match event {
-            TerminalEvent::OpenLink { link, in_tab } => this.open_terminal_link(tab, link, *in_tab, cx),
-            TerminalEvent::LinkMenu { link, position } => this.show_link_menu(tab, link, *position, window, cx),
+            TerminalEvent::OpenLink { link, in_tab } => this.open_terminal_link(key, link, *in_tab, cx),
+            TerminalEvent::LinkMenu { link, position } => this.show_link_menu(key, link, *position, window, cx),
             TerminalEvent::NotTyped { is_refused, .. } => cx.emit(SurfacesEvent::Toast(
                 if *is_refused { "The program in the terminal reads nothing more: what you typed last didn't get to it" } else { "What you typed last may not have got to the terminal" }.into(),
             )),
@@ -616,20 +625,27 @@ impl Surfaces {
             terminal.update(cx, |terminal, cx| terminal.set_visible(true, cx));
         }
         self.live.terminals.insert(tab, terminal.clone());
+        // it can take the keyboard now, also in a place that showed another one of its number (nobody hears of that while it is drawn)
+        let this = cx.weak_entity();
+        cx.defer(move |cx| drop(this.update(cx, |_, cx| cx.notify())));
         terminal
     }
 
     fn mount_app(&mut self, tab: TabId, cx: &mut Context<Self>) -> Option<Entity<deckhand_app_tab::AppTabView>> {
-        let view = self.live.apps.read(cx).view(tab)?.clone();
+        let (key, view) = (self.live.tabs.key(tab)?, self.live.apps.read(cx).view(tab)?.clone());
         self.live.app_events.entry(tab).or_insert_with(|| {
             cx.subscribe(&view, move |this, _, event, cx| match event {
-                AppTabEvent::OpenLog(path) => this.show_file(tab, path, None, cx),
+                AppTabEvent::OpenLog(path) => this.show_file(key, path, None, cx),
                 AppTabEvent::Failed(why) => cx.emit(SurfacesEvent::Toast(why.clone())),
             })
         });
         Some(view)
     }
 
+    /// Which one of all that ever had this id it is. `None`: a document, or none.
+    pub fn key(&self, tab: TabId) -> Option<Key> {
+        self.live.tabs.key(tab)
+    }
     pub(super) fn live_kind(&self, tab: TabId) -> Option<Kind> {
         self.live.tabs.kind(tab)
     }
@@ -711,10 +727,13 @@ impl Surfaces {
     }
     /// Opens it, or goes back to it.
     pub fn find_in_terminal(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(terminal) = self.terminal(tab).cloned() else { return };
+        let Some((key, terminal)) = self.live.tabs.key(tab).zip(self.terminal(tab).cloned()) else { return };
         let find = self.live.finds.entry(tab).or_insert_with(|| {
             let (find, focus) = (cx.new(|cx| TermFind::new(terminal.clone(), window, cx)), terminal.focus_handle(cx));
             cx.subscribe_in(&find, window, move |this, _, _: &DismissEvent, window, cx| {
+                if !this.live.tabs.is_there(key) {
+                    return;
+                }
                 this.live.finds.remove(&tab);
                 window.focus(&focus, cx);
                 cx.notify();
@@ -731,7 +750,7 @@ impl Surfaces {
     /// A clicked link of a tab in `session`. Whether a plugin is for it: then that has it.
     pub(super) fn plugin_takes(&mut self, link: &str, session: Option<SessionId>, cx: &mut Context<Self>) -> bool {
         match self.live.plugin_for(link, session) {
-            Some(Ok(call)) => self.live.to_core.asks(Whose::Click, call),
+            Some(Ok(call)) => self.live.to_core.asks(None, Whose::Click, call),
             Some(Err((plugin, pane))) => cx.emit(SurfacesEvent::OpenPluginPane { plugin, pane, session }),
             None => return false,
         }
@@ -742,21 +761,25 @@ impl Surfaces {
         self.live.row(tab).map(|row| row.session)
     }
 
-    fn open_terminal_link(&mut self, tab: TabId, link: &LinkTarget, in_tab: bool, cx: &mut Context<Self>) {
-        let session = self.session_of(tab);
+    /// (`key`: a view that is still drawn, or its menu, can ask for a tab that went)
+    fn open_terminal_link(&mut self, key: Key, link: &LinkTarget, in_tab: bool, cx: &mut Context<Self>) {
+        if !self.live.tabs.is_there(key) {
+            return;
+        }
+        let (tab, session) = (key.tab, self.session_of(key.tab));
         match link {
             LinkTarget::Url(url) if self.plugin_takes(url, session, cx) => {}
             LinkTarget::Url(url) => match WebAddress::new(url.as_str()) {
-                Ok(url) => self.live.to_core.asks(Whose::Click, TerminalOpenLink { tab, url, outside: Some(!in_tab) }),
+                Ok(url) => self.live.to_core.asks(Some(key), Whose::Click, TerminalOpenLink { tab, url, outside: Some(!in_tab) }),
                 Err(why) => cx.emit(SurfacesEvent::Toast(format!("This link can't be opened: {why}"))),
             },
             LinkTarget::File(file) if self.plugin_takes(&file.path.to_string_lossy(), session, cx) => {}
-            LinkTarget::File(file) => self.show_file(tab, &file.path, Some(file), cx),
+            LinkTarget::File(file) => self.show_file(key, &file.path, Some(file), cx),
         }
     }
 
     /// Shows a file beside the tab, at a link's place in it.
-    fn show_file(&self, tab: TabId, path: &std::path::Path, at: Option<&deckhand_terminal::FileLink>, cx: &mut Context<Self>) {
+    fn show_file(&self, key: Key, path: &std::path::Path, at: Option<&deckhand_terminal::FileLink>, cx: &mut Context<Self>) {
         let number = |n: Option<u32>| n.and_then(Positive::new);
         let line = number(at.and_then(|at| at.line));
         let anchor = at.and_then(|at| Heading::new(at.anchor.as_deref()?).ok()).filter(|_| line.is_none());
@@ -766,16 +789,19 @@ impl Surfaces {
         };
         // (`file.show` has no column)
         let whose = line.zip(number(at.and_then(|at| at.column))).map_or(Whose::Click, |(line, column)| Whose::Place(line, column));
-        self.live.to_core.asks(whose, FileShow { path, line, anchor, session: self.session_of(tab) });
+        self.live.to_core.asks(Some(key), whose, FileShow { path, line, anchor, session: self.session_of(key.tab) });
     }
 
-    fn show_link_menu(&mut self, tab: TabId, link: &LinkTarget, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.weak_entity();
-        let does = |label: &str, act: fn(&mut Self, TabId, &LinkTarget, &mut Context<Self>)| {
+    fn show_link_menu(&mut self, key: Key, link: &LinkTarget, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.live.tabs.is_there(key) {
+            return;
+        }
+        let (this, tab) = (cx.weak_entity(), key.tab);
+        let does = |label: &str, act: fn(&mut Self, Key, &LinkTarget, &mut Context<Self>)| {
             let (this, link) = (this.clone(), link.clone());
-            PopupMenuItem::new(label.to_owned()).on_click(move |_, _, cx| drop(this.update(cx, |this, cx| act(this, tab, &link, cx))))
+            PopupMenuItem::new(label.to_owned()).on_click(move |_, _, cx| drop(this.update(cx, |this, cx| act(this, key, &link, cx))))
         };
-        let copy: fn(&mut Self, TabId, &LinkTarget, &mut Context<Self>) = |_, _, link, cx| {
+        let copy: fn(&mut Self, Key, &LinkTarget, &mut Context<Self>) = |_, _, link, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(match link {
                 LinkTarget::Url(url) => url.clone(),
                 LinkTarget::File(f) => f.path.to_string_lossy().into_owned(),
@@ -785,9 +811,9 @@ impl Surfaces {
         let in_tab = tab.machine.is_none() && self.session_of(tab).is_some_and(|session| !self.live.is_atlas(session));
         let (shown, items) = match link {
             LinkTarget::Url(url) => {
-                let mut items = vec![does("Open link", |this, tab, link, cx| this.open_terminal_link(tab, link, false, cx))];
+                let mut items = vec![does("Open link", |this, key, link, cx| this.open_terminal_link(key, link, false, cx))];
                 if in_tab && !url.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("mailto:")) {
-                    items.push(does("Open in browser tab", |this, tab, link, cx| this.open_terminal_link(tab, link, true, cx)));
+                    items.push(does("Open in browser tab", |this, key, link, cx| this.open_terminal_link(key, link, true, cx)));
                 }
                 items.push(does("Copy link", copy));
                 (url.clone(), items)
@@ -795,12 +821,12 @@ impl Surfaces {
             LinkTarget::File(f) => {
                 let place = [f.line, f.column].into_iter().flatten().map(|n| format!(":{n}")).collect::<String>();
                 let items = vec![
-                    does("Open in Deckhand", |this, tab, link, cx| this.open_terminal_link(tab, link, false, cx)),
+                    does("Open in Deckhand", |this, key, link, cx| this.open_terminal_link(key, link, false, cx)),
                     does("Reveal in Finder", |this, _, link, _| {
                         if let LinkTarget::File(f) = link
                             && let Ok(path) = FileArg::new(f.path.to_string_lossy())
                         {
-                            this.live.to_core.asks(Whose::Click, FileRevealOutside { path });
+                            this.live.to_core.asks(None, Whose::Click, FileRevealOutside { path });
                         }
                     }),
                     does("Copy path", copy),

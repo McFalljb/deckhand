@@ -151,7 +151,7 @@ impl Window {
 
 #[test]
 fn whoever_does_as_it_is_told_has_every_tab_once_and_loses_nothing() {
-    plays(160);
+    plays(32);
 }
 #[test]
 #[ignore = "the same for long: many more histories"]
@@ -273,16 +273,21 @@ fn plays(cases: u32) {
 }
 
 #[test]
-fn an_app_that_comes_is_never_one_to_start() {
+fn an_app_that_comes_is_never_one_to_start_and_only_a_new_one_may_be_about_to() {
     let (mut shown, mut tabs) = (Shown::default(), Tabs::default());
     for (store, runs) in [(1, true), (2, false)] {
         let now = shows(&Rows::from([((1, false), What::App { runs })]));
         shown.came(core(1, store), None);
         let does = tabs.shows(core(1, store), &shown.step(core(1, store), &now).unwrap(), &now, true);
         let key = tabs.key(id(1, false)).unwrap();
-        assert_eq!(does.last(), Some(&Does::Comes(key, Comes::App)), "whatever its row says: only the core's own word starts it");
+        assert_eq!(does.last(), Some(&Does::Comes(key, Comes::App { starts: false })), "whatever its row says: only the core's own word starts it");
         assert_eq!(does.len() as u64, store, "the one of the store before goes first: {does:?}");
     }
+    let now = shows(&Rows::from([1, 2, 3].map(|n| ((n, false), What::App { runs: n == 2 }))));
+    shown.came(core(1, 2), None);
+    let does = tabs.shows(core(1, 2), &shown.step(core(1, 2), &now).unwrap(), &now, true);
+    let comes = |n, starts| Does::Comes(tabs.key(id(n, false)).unwrap(), Comes::App { starts });
+    assert_eq!(does, [comes(2, false), comes(3, true)]);
 }
 
 #[test]
@@ -296,4 +301,29 @@ fn a_terminal_is_attached_again_only_when_something_new_runs_in_it() {
     let shell = |runs| What::Shell { runs };
     let history = [shell(false), shell(true), shell(true), shell(false), shell(true), What::Agent(0), What::Agent(0), What::Agent(1)];
     assert_eq!(history.map(&mut again), [0, 1, 0, 0, 1, 1, 0, 1]);
+}
+
+// The core shows an agent's tab before anything runs in it: whoever attaches then hears that there is no terminal. From then on only the
+// agent's row moves.
+#[test]
+fn an_agents_terminal_is_attached_again_once_its_program_runs() {
+    let (mut shown, mut tabs) = (Shown::default(), Tabs::default());
+    let mut now = shows(&Rows::from([((1, false), What::Agent(0))]));
+    now.agents = Some(Default::default());
+    shown.came(core(1, 1), None);
+    tabs.shows(core(1, 1), &shown.step(core(1, 1), &now).unwrap(), &now, true);
+    let key = tabs.key(id(1, false)).unwrap();
+    let mut again = |state: Option<&str>| {
+        let row = |state| json!({ "agent": "agt_1", "harness": "pi", "role": "tab_agent", "activity": { "state": state, "since": 1, "outcome": { "result": "done", "warnings": [] } }, "placement": "host", "confinement": "none", "tab": "tab_1" });
+        let next = Views { agents: views(json!({ "agents": state.map(|state| ("agt_1".to_owned(), row(state))).into_iter().collect::<serde_json::Map<_, _>>() })).agents, ..now.clone() };
+        let moved = now.diff(&next)?;
+        assert!(moved.tabs.is_none(), "nothing of its tab moves");
+        shown.came(core(1, 1), Some(moved.into()));
+        now = next;
+        let does = tabs.shows(core(1, 1), &shown.step(core(1, 1), &now).unwrap(), &now, true);
+        assert!(does.iter().all(|does| *does == Does::AttachAgain(key)), "{does:?}");
+        Some(does.len())
+    };
+    let history = [Some("not_started"), Some("idle"), Some("unknown"), Some("exited"), Some("not_started"), Some("idle"), Some("exited"), Some("idle"), None, Some("idle")];
+    assert_eq!(history.map(&mut again), [0, 1, 0, 0, 0, 1, 0, 1, 0, 1].map(Some));
 }

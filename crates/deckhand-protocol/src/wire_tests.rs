@@ -401,7 +401,7 @@ fn a_line_of_an_apps_goes_through_as_it_is() {
     for (line, fits) in [("x".repeat(APP_LINE_BYTES_MAX as usize), true), ("x".repeat(APP_LINE_BYTES_MAX as usize + 1), false), ("{}\n{}".into(), false), ("{}\n".into(), false)] {
         assert_eq!((read_client(&message("app.line", &line)).is_ok(), read_core(&message("app.said", &line)).is_ok()), (fits, fits), "{line:.10}");
     }
-    let env = AppEnv { tab: TabId::here(9), env: [("DECKHAND_TOKEN".into(), Secret::new("hunter2"))].into() };
+    let env = AppEnv { tab: TabId::here(9), attempt: Count::from(1), env: [("DECKHAND_TOKEN".into(), Secret::new("hunter2"))].into() };
     assert!(!format!("{env:?}").contains("hunter2") && text(write(&CoreMessage::AppEnv(env))).contains("hunter2"), "it travels, and is never printed");
 }
 

@@ -134,7 +134,7 @@ impl BrowserView {
 
     /// A command of the user's about this tab.
     fn command(&self, command: impl Into<Command>, cx: &mut App) {
-        self.tabs.update(cx, |tabs, _| tabs.user_command(command.into()));
+        self.tabs.update(cx, |tabs, _| tabs.user_command(self.key, command.into()));
     }
 
     /// A button of a bar: a click right after the bars changed is not meant for it.

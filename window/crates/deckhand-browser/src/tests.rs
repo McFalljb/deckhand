@@ -210,7 +210,7 @@ impl PageLink for Link {
     fn answers(&self, call: u64, answer: Final) {
         self.said.borrow_mut().push(Said::Answers(call, answer));
     }
-    fn asks(&self, ask: u64, command: Command) {
+    fn asks(&self, _: Option<Key>, ask: u64, command: Command) {
         self.said.borrow_mut().push(Said::Asks(ask, command));
     }
     fn types(&self, widget: Option<&'static str>) {
@@ -510,7 +510,7 @@ fn nothing_late_reaches_the_tab_that_has_its_id_now() {
         t.set_visible(old, true, cx);
         t.is(old, late, cx);
         t.work_ends(old, cx);
-        t.user_command(command("back", 9, json!({})));
+        t.user_command(old, command("back", 9, json!({})));
         assert!(t.with(old, cx, |_, _| ()).is_none() && t.page(old).is_none());
         t.typing(old, "browser_url", true);
         t.close(old, cx);
@@ -518,6 +518,7 @@ fn nothing_late_reaches_the_tab_that_has_its_id_now() {
     let page = d.update(|t, _| t.page(key(9)).map(|p| (p.visible, p.title.clone())));
     assert_eq!(page, Some((false, "Kept".into())));
     assert!(d.log().is_empty() && !d.sent.borrow().iter().any(|said| matches!(said, Said::Types(_))));
+    assert_eq!(d.commands(), [], "what the user did in the one before is nothing for this one");
 }
 
 #[test]
@@ -924,6 +925,25 @@ fn a_popup_while_disconnected_holds_nothing_back() {
     assert_eq!(d.browser(11), Some(id));
 }
 
+// Its opener closes before its tab came, by the user or because the store is another: it closes too, and no tab with its address, in a
+// session with that number, gets its browser and what that said.
+#[test]
+fn a_popup_goes_with_the_tab_that_opened_it() {
+    let mut d = Desk::new(8);
+    d.open(9, "https://a.b");
+    d.open(8, "https://e.f");
+    let (id, other) = (popup(&mut d, 9, false), popup(&mut d, 8, false));
+    d.lose_the_core(&[8, 9]);
+    d.update(|t, cx| {
+        t.close(key(9), cx);
+        t.comes(Key { born: 2, ..key(9) }, "https://a.b", row(), cx);
+    });
+    assert_eq!((d.engine.live(id), d.engine.live(other)), (false, true), "only what it opened itself");
+    d.update(|t, cx| t.close(key(8), cx));
+    d.comes(10, "https://p.op");
+    assert_eq!((d.browser(10), d.engine.live(other)), (None, false));
+}
+
 // ---- the user's input, bars ----
 
 impl Desk {
@@ -1036,6 +1056,11 @@ fn a_download_no_click_asked_for_asks_the_user() {
     // it outlives its tab
     d.update(|t, cx| t.close(key(9), cx));
     assert!(d.update(|t, _| t.downloads().bar(key(9)).is_some()));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "x").unwrap();
+    for action in ["reveal", "clear"] {
+        d.does_download(4, action);
+    }
 }
 
 impl Desk {
@@ -1090,8 +1115,9 @@ fn a_picked_element_becomes_a_comment_with_a_marker() {
 #[test]
 fn a_failed_command_of_the_users_is_told() {
     let mut d = Desk::new(8);
+    d.comes(9, "https://a.b");
     for (end, told) in [(Ok(json!({})), 0), (Err("There is no such tab."), 1)] {
-        d.update(|t, _| t.user_command(command("back", 9, json!({}))));
+        d.update(|t, _| t.user_command(key(9), command("back", 9, json!({}))));
         let (ask, back) = d.commands().pop().unwrap();
         assert_eq!(back, json!({ "type": "browser.back", "tab": "tab_9" }));
         d.ended(ask, end);

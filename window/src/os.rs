@@ -165,7 +165,7 @@ pub struct About {
     pub core: String,
     pub session: u64,
     pub tab: u64,
-    /// The conversation in that tab then ([`crate::surfaces::Surfaces::conversation`]): the next one there
+    /// The conversation in that tab then: the next one there
     /// has questions with the same names.
     pub conversation: String,
     pub kind: String,

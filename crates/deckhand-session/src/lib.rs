@@ -45,13 +45,14 @@
 //! 6. The core's last word is heard, also if nothing could be sent any more. After `close_window` it never dials again.
 //! 7. The token goes to nobody that the [`Door`]'s check hasn't passed, and is read anew for each link.
 
+mod in_terminal;
 mod io;
 mod redial;
 mod requests;
 mod session;
 mod terminals;
 
+pub use in_terminal::InTerminal;
 pub use io::{Door, Waits};
 pub use requests::{End, WhyNot};
 pub use session::{Called, LinkIs, News, Over, Seen, Session, Tell};
-pub use terminals::InTerminal;

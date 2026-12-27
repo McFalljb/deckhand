@@ -1,7 +1,7 @@
 // Settings: skills, subagents and MCP servers. (What draws them: settings.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
-import { all, last, made } from "./load";
-import { at, begin, changes, CHATS, chosen, command, copied, CORE, cx, does, draw, EDIT, failed, field, fill, harness, hold, ids, named, open, overlay, press, PROFILE, profileChange, question, ran, replies, REPLIES, rig, SCENES, scope, sent, settings, settle, shell, start, sure, TABS, toasts, tool, update, view } from "./settings";
+import { last, all } from "./load";
+import { CORE, EDIT, PROFILE, REPLIES, TABS, at, begin, changes, chosen, command, copied, cx, does, draw, failed, field, fill, harness, hold, ids, named, open, press, profileChange, question, ran, replies, rig, scope, sent, settings, settle, start, sure, toasts, tool, update, view } from "./settings";
 beforeEach(begin);
 
 describe("what is changed", () => {
@@ -75,6 +75,31 @@ describe("what is changed", () => {
     expect([changes(), toasts.at(-1)?.[1]]).toEqual([[], "warning"]);
   });
 
+  test("the tools are found by name, agent and state", async () => {
+    await open("tools");
+    const shown = () => named("SettingRow").map(({ args }) => args[0]).filter((id) => /^skill-\d$/.test(id));
+    const cut = (state: string, harness = "", words = "") => (view.filters.state.set_value(state), view.filters.harness.set_value(harness), view.finder.set_value(words), shown());
+    expect(cut("all")).toEqual(["skill-0", "skill-1", "skill-2", "skill-3"]);
+    expect(cut("all", "", "/s/draft")).toEqual(["skill-1"]);
+    expect(cut("archived")).toEqual(["skill-2"]);
+    expect(cut("review")).toEqual(["skill-0"]);
+    expect(cut("all", "codex")).not.toContain("skill-3"); // Claude Code's own
+    expect(cut("local")).toEqual([]);
+    expect(named("Text", "None that the filters leave.").length).toBeGreaterThan(0);
+    await press("tools-clear");
+    expect(shown()).toHaveLength(4);
+  });
+
+  test("when the project of the tools goes, the library's are read", async () => {
+    await open("tools");
+    await scope("2");
+    rig.sent = [];
+    update({ workspaces: { ...CORE.workspaces, items: CORE.workspaces.items.slice(0, 1) } });
+    await settle();
+    expect(sent).toContainEqual({ type: "catalog_list", project_id: 0 });
+    expect(view.catalog.tools).toHaveLength(REPLIES.catalog_list.tools.length);
+  });
+
   test("a skill goes to the projects that are ticked, and none ticked is no answer", async () => {
     await open("tools");
     view.set(cx, { unfolded: "skill-0" });
@@ -143,7 +168,7 @@ describe("what is changed", () => {
     const local = ["mods-reload", "mods-pause", "mods_enabled-switch", ...["guardrails", "shell", "agents", "model_rules", "memory", "action_items"].map((name) => `pi_ext_${name}-switch`)];
     for (const scope of ["0", "1"] as const) {
       const off = new Set<string>();
-      for (let tab = 0; tab < TABS.tools.length; tab++) {
+      for (let tab = 0; tab < TABS.tools.indexOf("Project setups"); tab++) {
         for (const paused of [false, true]) {
           const show = async () => {
             await start({ ...CORE, settings: { ...settings, can_manage_tools: false, safety: { ...settings.safety, mods_paused: paused } } });
@@ -170,23 +195,6 @@ describe("what is changed", () => {
       }
       expect(local.filter((id) => !off.has(id))).toEqual([]);
     }
-    // nor is anything switched or added where they are on
-    const off = new Set<string>();
-    for (const [name, show] of SCENES.filter(([name]) => /^(library|project_tools)/.test(name))) {
-      for (const detail of [{}, { unfolded: "about" }]) {
-        await start({ ...CORE, settings: { ...settings, can_manage_tools: false } });
-        replies.catalog_list = { ...REPLIES.catalog_list, tools: [...REPLIES.catalog_list.tools, { ...tool("skill:other", "skills"), resolution: { ...tool("skill:other", "skills").resolution, on: false } }] };
-        await open("library");
-        show();
-        view.refresh();
-        await settle();
-        view.set(cx, detail);
-        for (const one of [...named("Switch"), ...named("Button"), ...named("IconButton")]) if (last(one, "disabled")) off.add(one.args[0]);
-        expect([name, named("Switch").filter((one) => !last(one, "disabled"))]).toEqual([name, []]);
-        expect([name, ids().filter((id) => /^(skill|profile)-\d/.test(id))]).toEqual([name, []]); // nothing to do with the tool itself
-      }
-    }
-    for (const id of ["default-on", "place-1-on", `place-${CHATS}-inherit`, "everywhere-on", "everywhere-inherit", "tool-1-add", "tools-policy-on", "tools-policy-inherit"]) expect([id, off.has(id)]).toEqual([id, true]);
   });
 
   test("a mod is approved in Deckhand's own prompt: here it says so, and shows the way", async () => {
@@ -231,5 +239,112 @@ describe("what is changed", () => {
     const same = { type: "subagent_profile_set", role: "worker", scope: "global", project_cwd: "", text: `${PROFILE.frontmatter}Do.`, expected_hash: "h1", expected_path: PROFILE.path };
     expect(profileChange(PROFILE, values)).toEqual(same);
     expect(profileChange(PROFILE, { ...values, harnesses: "", tools: "read, bash", mode: "read-only" })).toEqual({ ...same, mode: "read-only", harnesses: [""], tools: ["read", "bash"] });
+  });
+});
+
+describe("lists with much in them", () => {
+  const KINDS = ["skills", "prompts", "extensions", "subagents"];
+  const many = <T>(count: number, make: (i: number) => T) => Array.from({ length: count }, (_, i) => make(i));
+  /** `size` of all there is: 1 is 120 skills, 100 that were removed and 200 tools in the catalog, and as much of the rest. */
+  const load = (size = 1) => {
+    const [half, full] = [60 * size, 100 * size];
+    const skill = (i: number, more: any) => ({ id: `s${i}`, name: `s${i}`, status: "active", enabled: true, trusted: true, version: 1, path: `/s/s${i}/SKILL.md`, description: "Does", harness: "claude", projects: ["/code/one"], ...more });
+    replies.adoption_list = { adoptions: many(full, (i) => ({ id: `b${i}`, kind: i % 2 ? "skill_removed" : "native_skill_removed", source_path: `/s/lost${i}`, restored: false })) };
+    replies.catalog_list = {
+      ...REPLIES.catalog_list,
+      tools: many(200 * size, (i) => tool(["skill:s", "prompt:pi:p", "extension:e", "subagent:a"][i % 4] + (i >> 2), KINDS[i % 4])),
+    };
+    update({
+      workspaces: { selected: 1, items: [...CORE.workspaces.items, ...many(30, (i) => ({ id: 100 + i, name: `p${i}`, label: `p${i}`, group: "projects", cwd: `/code/p${i}` }))] },
+      settings: {
+        ...settings,
+        skills: [...many(half, (i) => skill(i, { source: "deckhand" })), ...many(half, (i) => skill(half + i, { source: "native" }))],
+        plugins: many(full, (i) => ({ harness: "claude", account: "", name: `p${i}`, enabled: true })),
+        mcp_servers: many(full, (i) => ({ harness: "claude", account: "", name: `m${i}`, transport: "stdio", origin: "/x" })),
+        subagent_profiles: many(half, (i) => ({ id: `a${i}`, name: `a${i}`, role: `a${i}`, scope: "global", path: `/a/a${i}.md`, hash: "h", project_cwd: "" })),
+        subagent_native: many(half, (i) => ({ name: `n${i}`, harness: "claude", scope: "global", path: `/n/n${i}.md` })),
+      },
+    });
+  };
+  /** Of each card, how many rows of a list it has. */
+  const listed = () => Object.fromEntries(named("SettingsGroup").map((card) => [card.args[0], card.calls.flatMap(({ args }) => args.flat()).filter((one) => one?.drawn?.component === "SettingRow" && /-\d+$/.test(one.drawn.args[0])).length]));
+  const PLACES = ["tools", "tools/MCP servers", "tools/Extensions & plugins", "tools/Subagents"];
+
+  test("shows no more than a page of any list, and one row for all that was removed", async () => {
+    load();
+    await open("tools");
+    expect(listed()).toMatchObject({ "Shared skills": 25, "In the agents' own folders": 25, Removed: 0, Prompts: 25 });
+    expect(named("SettingRow").filter(({ args }) => String(args[0]).startsWith("removed")).map(({ args }) => args[1])).toEqual(["Removed backups (100)"]);
+    await open("tools/MCP servers");
+    expect(listed()["Claude Code's MCP servers"]).toBe(25);
+    await open("tools/Extensions & plugins");
+    expect(listed()).toMatchObject({ Plugins: 25 });
+    await open("tools/Subagents");
+    expect(listed()).toMatchObject({ Subagents: 25, "In the agents' own folders": 25 });
+  });
+
+  test("shows more when asked, and starts again for another tab, project or filter", async () => {
+    load();
+    await open("tools");
+    const shown = () => listed()["Shared skills"];
+    const more = () => named("Button").filter(({ args }) => args[0] === "page-skills").map((one) => last(one, "label"))[0];
+    expect(more()).toBe("Show more (35 remaining)");
+    const RESETS: [string, () => any][] = [
+      ["a filter", async () => { view.filters.state.set_value("local"); last(named("Select", view.filters.state)[0], "on_change")("local", cx); }],
+      ["the filters gone", () => press("tools-clear")],
+      ["words", () => view.finder.set_value("s")],
+      ["a project", () => scope("1")],
+      ["a tab", async () => { view.turn(cx, { tab: 1 }); view.turn(cx, { tab: 0 }); }],
+      ["a page", async () => { view.show("web", cx); view.show("tools", cx); }],
+    ];
+    for (const [name, reset] of RESETS) {
+      await press("page-skills");
+      expect([name, shown(), more()]).toEqual([name, 50, "Show more (10 remaining)"]);
+      await reset();
+      await settle();
+      expect([name, shown()]).toEqual([name, 25]);
+    }
+    view.finder.set_value("");
+    await press("page-skills");
+    await press("page-skills");
+    expect([shown(), more()]).toEqual([60, undefined]); // all of them, each once
+    expect(new Set(ids()).size).toBe(ids().length);
+
+    await press("removed-more");
+    expect(listed().Removed).toBe(20);
+    expect(last(named("Button", "page-removed")[0], "label")).toBe("Show more (80 remaining)");
+    await press("page-removed");
+    expect(listed().Removed).toBe(40);
+    rig.sent = [];
+    await press("removed-39-restore");
+    expect(changes()).toEqual([{ type: "adoption_restore", id: "b39" }]);
+    await press("removed-more");
+    expect(listed().Removed).toBe(0);
+  });
+
+  test("a draw asks the window for no more, however much there is, and is quick", async () => {
+    /** Draws a place, and says how often a control was asked for its value, and how long the quickest of a few took. */
+    const cost = async (place: string, size: number) => {
+      await start();
+      load(size);
+      await open(place);
+      await scopeTo(place);
+      let asked = 0;
+      for (const one of [view.finder, view.projectSearch, view.scope, view.filters.state, view.filters.harness]) {
+        const { value } = one;
+        one.value = () => (asked++, value());
+      }
+      view.render(cx);
+      const reads = asked;
+      const took = Array.from({ length: 5 }, () => { const from = Bun.nanoseconds(); view.render(cx); return (Bun.nanoseconds() - from) / 1e6; });
+      return { reads, ms: Math.min(...took) };
+    };
+    const scopeTo = async (place: string) => { if (place.startsWith("tools")) await scope("1"); };
+    for (const place of PLACES) {
+      const [one, ten] = [await cost(place, 1), await cost(place, 10)];
+      expect([place, ten.reads]).toEqual([place, one.reads]);
+      expect([place, one.reads < 25]).toEqual([place, true]);
+      expect([place, one.ms < 20]).toEqual([place, true]);
+    }
   });
 });

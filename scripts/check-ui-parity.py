@@ -99,6 +99,7 @@ ALLOWED: dict[str, str] = {
     # v2's command does it, from the same place in Settings and in the Dry Docks
     "add_antigravity_account": "agent.account.add.",
     "add_claude_account": "agent.account.add.",
+    "catalog_set_activations": "library.tool_activate, with the place of each choice.",
     "dry_dock_add_resource": "dock.add_resource.",
     "dry_dock_create": "dock.create.",
     "dry_dock_recipe_save": "dock.recipe_save.",
@@ -113,7 +114,11 @@ ALLOWED: dict[str, str] = {
     "harness_overlay_remove": "agent.rule.reject, and agent.rule.remove.",
     "harness_overlay_set": "agent.rule.set.",
     "install_agy": "agent.install.",
+    "instruction_plan": "library.instruction_plan, and library.instruction_apply to write it.",
+    "instructions_adopt": "library.instructions_adopt.",
+    "instructions_set": "library.instructions_set.",
     "ledger_check": "ledger.check.",
+    "ledger_undo": "ledger.undo.",
     "proposal_approve": "proposal.approve.",
     "proposal_dismiss": "proposal.dismiss.",
     "remove_antigravity_account": "agent.account.remove.",
@@ -133,8 +138,13 @@ ALLOWED: dict[str, str] = {
     "memory_write": "memory.note, with the note that it replaces.",
     "remember": "memory.note.",
     "set_job_limits": "job.set_limits.",
+    "set_pi_extension": "agent.extension.",
     "set_prompt_recall": "Gone by plan: agents search the memory, and get pinned notes at their start.",
     "set_project_harness": "agent.configure, with the project as its place.",
+    "setup_template_apply": "library.template_apply.",
+    "setup_template_save": "library.template_save.",
+    "setup_template_sync": "library.template_sync.",
+    "setup_template_unlink": "library.template_unlink.",
 }
 
 

@@ -3,7 +3,7 @@
 // its views out of the old core's slices, and what it sends is written down as the old core's command (`viewsOf`,
 // `OLD`). All of this goes with the last page.
 
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 import { cx, element, failed, fresh, put, state } from "./settings_ui";
@@ -69,7 +69,7 @@ const VIEWS: Record<string, [string[], (...slices: any[]) => any]> = {
     return { paused: s.items?.find((one: any) => one.id === "jobs_paused")?.value, limits: { run_usd, run_seconds, run_turns, day_usd, week_usd, month_usd, at_once, same_call, silent_seconds, failures } };
   }],
   atlas: [["settings"], (s) => ({ name: s.agent_name, last_change: s.undo?.change_id, model: s.items?.find((one: any) => one.id === "atlas_model")?.value })],
-  tools: [["settings"], (s) => ({ harnesses: [{ harness: "pi", models: (s.choices?.models ?? []).map(({ id }: any) => id) }] })],
+  tools: [["settings"], (s) => ({ place: { default: true }, instruction_files: [], templates: [], links: [], harnesses: [{ harness: "pi", models: (s.choices?.models ?? []).map(({ id }: any) => id) }] })],
   navigation: [["navigation", "status"], (at = {}, status = {}) => ({ focus: [at.focus_widget, at.focus_target].filter(Boolean).join(":"), right_width: status.right_width })],
   desk: [["navigation", "sessions", "tools"], (at = {}, sessions = {}, tools) => ({ left_tab: at.left_tab, atlas_open: at.home_open, session: tools?.project ? sessions.current : undefined, project: tools?.project?.id })],
   sessions: [["sessions", "tools"], (sessions, tools) => Object.fromEntries((sessions.open ?? []).map(({ id, title }: any) => [id, { session: id, title, project: tools?.project?.id === CHATS ? undefined : tools?.project?.id }]))],
@@ -141,7 +141,7 @@ export async function command(given: any) {
   sent.push(request);
   await null; // it is sent when what runs now is done
   const known = (await held[request.type]?.shift()) ?? replies[request.type];
-  const reply = request.compare && known?.tools && !known.compare ? { ...known, compare: COMPARED(known.tools) } : known;
+  const reply = known;
   if (request.type === "set_focus" && reply?.ok !== false && !reply?.told) focus(request.widget); // a change comes before the result (`told`: it came already)
   return ended(request, reply);
 }
@@ -170,9 +170,9 @@ export const WINDOW: Record<string, any> = {
   },
 };
 
-export const [{ default: Settings }, { PAGES, TABS, MORE, index, placeFor, readLimit, search, stepText, LIMITS }, { WIDTHS }, { EDITOR_KEYS, SHORTCUTS }, { KINDS }, { profileChange }] = await load(
+export const [{ default: Settings }, { PAGES, TABS, MORE, index, placeFor, readLimit, search, stepText, LIMITS }, { WIDTHS }, { EDITOR_KEYS, SHORTCUTS }, { profileChange }] = await load(
   WINDOW,
-  "panels/settings/main.js", "panels/settings/model.js", "panels/modals/chrome.js", "panels/settings/shortcuts.js", "panels/settings/library.js", "panels/settings/tools.js",
+  "panels/settings/main.js", "panels/settings/model.js", "panels/modals/chrome.js", "panels/settings/shortcuts.js", "panels/settings/tools.js",
 );
 // ---- what the core shows ----
 
@@ -210,11 +210,6 @@ export const settings = {
 export const EDIT = { path: "/s/review/SKILL.md", hash: "h", version: 3, description: "Reviews", text: "1. Read\n2. Check\n", harnesses: [], projects: [] };
 export const PROFILE = { path: "/a/worker.md", role: "worker", scope: "global", project_cwd: "", text: "Work.", frontmatter: "---\nname: worker\n---\n", description: "Works", model: "", thinking: "high", mode: "writer", harnesses: ["pi"], tools: [], skills: [], mcp_servers: [], hash: "h1" };
 export const tool = (id: string, kind: string, source = "global") => ({ name: id, owner: "", origin: `/files/${id}`, version: "", local: false, locked: false, resolution: { id, kind, on: true, source, reason: "Because.", global: "on", workspace: "on" } });
-/** The core's own answer: `One` has the model rules by its own choice, and Chats the review. */
-export const COMPARED = (tools: any[]) => ({
-  workspaces: ["", "/chats", "/code/one"],
-  tools: tools.map(({ resolution: { id, on, source } }) => ({ id, global_on: on, differs: false, in: ["/chats", "/code/one"].map((cwd) => (`${cwd} ${id}` === "/chats skill:review" ? { on: !on, source: "workspace" } : { on, source })) })),
-});
 export const REPLIES = {
   atlas_overview: { paths: { mods_dir: "/home/me/.local/share/deckhand/mods" } },
   catalog_list: { managed_only_default: false, managed_only_here: "on", managed_only_effective: false, tools: [tool("skill:review", "skills"), tool("skill:draft", "skills", "lock"), tool("subagent:worker", "subagents"), tool("profile:project:mine", "subagents"), tool("prompt:pi:go", "prompts"), tool("extension:x", "extensions"), tool("extension:model-rules", "extensions", "workspace")] },
@@ -225,11 +220,7 @@ export const REPLIES = {
   skill_adopt: { dry_run: true, slug: "own", digest: "dg", file_count: 1, can_archive: true },
   skills_adopt_all: { dry_run: true, digest: "all", items: [{ slug: "own" }] },
   skill_verify: { name: "review", lint_ok: true, status: "ready", checks: [["bun", "test"]], checks_digest: "cd", commands_missing: [] },
-  instructions_get: { global: { text: "Be kind.", hash: "g" }, harnesses: { pi: { mode: "append", override_text: "Pi.", override_hash: "p" } } },
   prompt_create: { path: "/p/go.md" },
-  instruction_plan: { plans: [{ layers: [{ kind: "shared", path: "~/AGENTS.md", delivery: "managed", reason: "" }, { kind: "native_unmanaged", path: "/n/CLAUDE.md", delivery: "native", reason: "", digest: "nd" }], conflicts: ["Both name a style"], managed_text: "Be kind.", evidence: { status: "stale" } }], targets: [] },
-  instructions_adopt: { dry_run: true, source_path: "/n/CLAUDE.md", dest_path: "/d/claude.md", digest: "nd", conflict: true, can_archive: true },
-  setup_template_apply: { preview: { rev: 3, items: [{ id: "skill:review", mode: "on", status: "applies" }, { id: "extension:x", mode: "off", status: "blocked", reason: "policy" }] } },
   skills_trust_all: { trusted_count: 1, failed: [] },
   web_pair: { code: "ABC-123", expires_in: 300, until: 9, address: "http://mac:7433" },
   mod_check: { checked: 2, out_of_band: [] },
@@ -240,16 +231,6 @@ export const CORE = {
   status: { left_open: true, right_open: true, right_width: 320 },
   tools: {
     project: { id: 1, label: "One", harness: "claude", workspace: "/code/one" },
-    project_files: [{ name: "AGENTS.md", present: true, path: "/code/one/AGENTS.md", doc: 0, dirty: false }, { name: "CLAUDE.md", present: false, path: "/code/one/CLAUDE.md", doc: 0, dirty: false }],
-    plans: [{ harness: "claude", mode: "append", change_id: 77, evidence: "stale", layers: [{ kind: "harness_addition", bytes: 0 }] }, { harness: "pi", mode: "inherit", change_id: 0, layers: [] }],
-    templates: {
-      error: "",
-      items: [
-        { id: "t1", rev: 3, name: "Reviewer", harness: "claude", model: "opus", selections: [{ id: "skill:review", mode: "on" }, { id: "extension:x", mode: "off" }] },
-        { id: "t2", rev: 1, name: "Plain", harness: "pi", model: "", selections: [] },
-      ],
-      links: [{ project: 2, label: "Two", template: "t1", mode: "live", pinned_rev: 0, applied_rev: 2, preview: { rev: 3, items: [{ id: "skill:review", mode: "on", status: "applies" }, { id: "extension:x", mode: "off", status: "missing", reason: "not installed" }] } }],
-    },
   },
   workspaces: { selected: 1, items: [{ id: 1, name: "one", label: "One", group: "projects", cwd: "/code/one" }, { id: 2, name: "two", label: "Two", group: "projects", cwd: "/code/two" }, { id: CHATS, name: "chats", label: "Chats", group: "chats", cwd: "/chats" }] },
   sessions: { current: 9, open: [{ id: 9, title: "Fix the build", project: 1 }] },
@@ -323,27 +304,22 @@ export async function sure() {
   await settle();
 }
 /** What was sent, but for what the page reads for itself and where it has the core look. */
-export const changes = () => sent.filter(({ type }) => !["catalog_list", "adoption_list", "get_state", "agent.rule.list", "library.tools", "grant.list", "ledger.list", "set_focus"].includes(type));
+export const changes = () => sent.filter(({ type }) => !["catalog_list", "adoption_list", "get_state", "set_focus"].includes(type) && !type.includes("."));
 export const focuses = () => sent.filter(({ type }) => type === "set_focus").map(({ widget }) => widget);
 /** The user closes it: Escape, Cancel or a click outside. */
 export const shell = () => named("FormModal", view.shell);
 export const escape = async () => (view.shell.close(), await settle());
 
-/** The pages that are on the new core: settings_pages.test.ts, settings_harnesses.test.ts and settings_safety.test.ts have them. */
-export const MOVED = ["appearance", "layout", "sessions", "editor", "alerts", "harnesses", "project", "atlas", "safety"];
+/** The pages that are on the new core: settings_{pages,harnesses,safety,library}.test.ts have them, and the project setups. */
+export const MOVED = ["appearance", "layout", "sessions", "editor", "alerts", "harnesses", "project", "atlas", "safety", "library", "project_tools", "instructions"];
 /** The others and their tabs: how each is reached. */
 export const SCENES: [string, () => void][] = PAGES.filter(([page]: string[]) => !MOVED.includes(page)).flatMap(([page]: string[]) =>
-  page === "project_tools" ? KINDS.map(([, name]: string[], tab: number) => [`${page}: ${name}`, () => void view.set(cx, { page, tab })]) :
-  page === "library" ? [
-    ...KINDS.map(([, name]: string[], kind: number) => [`library: ${name}`, () => void view.set(cx, { page, by: "tool", kind, chosen: "" })]),
-    ...[0, 2, CHATS].map((placed) => [`library: place ${placed}`, () => void view.set(cx, { page, by: "place", kind: 0, placed })]),
-  ] :
-  (TABS[page] ?? [""]).map((name: string, tab: number) => [name ? `${page}: ${name}` : page, () => void view.set(cx, { page, tab })]),
+  (TABS[page] ?? [""]).filter((name: string) => name !== "Project setups").map((name: string, tab: number) => [name ? `${page}: ${name}` : page, () => void view.set(cx, { page, tab })]),
 );
 /** Goes to a page, and its tab by name. */
 export const at = (page: string, tab?: string) => () => view.set(cx, { page, tab: tab ? TABS[page].indexOf(tab) : 0 });
 /** What can be unfolded or shown on top of a page. */
-export const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), { unfolded: "removed" }, { unfolded: "about" }, { unfolded: "tool-0" }, { pairing: { code: "ABC-123", address: "http://mac:7433", ends: Date.now() + 1e9, known: ["d1"] }, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
+export const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), { unfolded: "removed" }, { pairing: { code: "ABC-123", address: "http://mac:7433", ends: Date.now() + 1e9, known: ["d1"] }}];
 
 export async function start(core: any = CORE) {
   fresh();

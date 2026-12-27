@@ -200,6 +200,31 @@ pub fn accounts(model: &Model, id: &HarnessId) -> Result<Vec<activity::Account>,
     Ok(all.into_iter().filter(|it| !it.is_gone).map(|it| activity::Account { folder: it.folder, name: deckhand_protocol::text::Line::cleaned(it.name.as_str()) }).collect())
 }
 
+/// Every root in the same order for history, usage and the memory index. A name never substitutes for an account folder.
+pub fn account_homes(model: &Model) -> Vec<(HarnessId, Option<activity::Account>, Place)> {
+    let mut roots = Vec::new();
+    for (name, home) in homes(model) {
+        let id = name.parse().expect("a harness name");
+        if of(model, &id).is_ok_and(|it| it.facts().accounts.is_some()) {
+            for account in accounts(model, &id).unwrap_or_default() {
+                roots.push((id.clone(), Some(account.clone()), account.folder));
+            }
+        } else {
+            roots.push((id, None, home));
+        }
+    }
+    roots
+}
+
+/// A new tab of a known conversation keeps the explicit model and harmless flags, never its old permissions.
+pub fn remembered(model: &Model, its: &Started) -> Option<Chosen> {
+    let adapter = of(model, &its.harness).ok().filter(|it| it.fresh_permissions())?;
+    let mut flags = flags::read(adapter.facts(), &its.chosen.flags).ok()?;
+    flags.retain(|it| !it.weakens());
+    let flags = flags::words(&flags);
+    Some(Chosen { flags, model: its.chosen.model.clone(), thinking: its.chosen.thinking.clone(), ..Chosen::default() })
+}
+
 /// Whether an agent needs what is offered of its harness, and whether only a new start helps it (`AgentNeed.restart`):
 /// its adapter says it.
 pub fn needs(model: &Model, agent: AgentId, offer: OfferKind) -> Option<bool> {

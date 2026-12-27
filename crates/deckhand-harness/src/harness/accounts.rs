@@ -888,9 +888,12 @@ pub(super) fn pick(model: &Model, harness: &'static dyn Harness, asks: &Asks<'_>
         (From::Said, (Account { name: named(&one.name), folder: one.folder.clone() }, Some(why), Some(one)))
     } else if let Some(it) = asks.before {
         let is_removed = || matches!(model[Harnesses].accounts.find(&(id.clone(), it.folder.clone())), Some(Err(_)) | Some(Ok(Listed { removed: true, .. })));
+        if is_removed() {
+            return Err(gone(&it.name));
+        }
         match chosen(it, gone(&it.name)) {
             // (the user's shell had it, and has another one since: a worker looks whether it is still there)
-            Err(why) if has.shared.is_none() && !is_removed() => (From::Before, (it.clone(), Some(why), None)),
+            Err(why) if has.shared.is_none() => (From::Before, (it.clone(), Some(why), None)),
             came => (From::Before, came?),
         }
     } else if let Some((project, it)) = asks.project {

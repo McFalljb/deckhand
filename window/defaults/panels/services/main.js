@@ -72,7 +72,8 @@ export function pageOf({ service, open }) {
   const machine = machineOf(service);
   if (!open || !machine) return open ? { type: "browser.open", url: open } : null;
   const [, port = "80", path] = open.match(/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?(?=[/?#]|$)(.*)$/) ?? [undefined, ""];
-  return port ? { type: "machine.open_page", machine, port: Number(port), ...(path && { path }) } : null;
+  const n = Number(port);
+  return port && n >= 1 && n <= 65535 ? { type: "machine.open_page", machine, port: n, ...(path && { path }) } : null;
 }
 
 /** What can be done with one now, and why it cannot be started. @param {Service} one @param {Read} v */
@@ -100,10 +101,10 @@ export function ordered(items, order = []) {
 }
 
 /** Puts what was read after what there is. @param {Log} log @param {import("../../lib/protocol.gen.js").ServiceLogsReply} reply */
-export function append(log, { text, from, next, gap }) {
+export function append(log, { text, from, next, after, gap }) {
   const lines = `${log.text ?? ""}${gap ? GAP : ""}${text}`.split("\n");
   const cut = lines.length > LINES + 1; // (the last one is what comes after the last line's end)
-  Object.assign(log, { text: (cut ? lines.slice(-LINES - 1) : lines).join("\n"), at: next, gap: log.gap || gap, part: log.part || cut || (log.text === null && from.offset > 0) });
+  Object.assign(log, { text: (cut ? lines.slice(-LINES - 1) : lines).join("\n"), at: after ?? next, gap: log.gap || gap, part: log.part || cut || (log.text === null && from.offset > 0) });
 }
 
 /** How it ended last. @param {Service} one */
@@ -224,10 +225,13 @@ export default class Services extends View {
   async read(log) {
     if (this.log !== log) return;
     let wait = FOLLOW_MS;
-    if (!isOffline(store.getState())) {
+    const s = store.getState();
+    if (!isOffline(s) && online(s.views, log.id)) {
       const ended = await command({ type: "service.logs", service: log.id, ...(log.at && { after: log.at }) });
       if (this.log !== log) return;
-      if (ended.end === "refused") return (log.error = whyNot(ended)), this.cx.notify();
+      if (ended.end === "refused" || (ended.end === "not_run" && !["offline", "link_lost"].includes(ended.why))) {
+        return (log.error = whyNot(ended) || "Its log couldn't be read."), this.cx.notify();
+      }
       if (ended.end === "ok") {
         const { reply } = ended;
         const news = log.text === null || reply.text !== "" || reply.gap;
@@ -263,8 +267,9 @@ export default class Services extends View {
   }
 
   save(cx) {
-    if (this.sending) return;
+    const v = this.state.value ?? read(store.getState());
     const { turn, edited } = this;
+    if (this.sending || !edited || !may(v, "service.save") || (edited.id && !online(v, edited.id))) return;
     const { id, hash } = edited;
     const toml = this.text.value();
     Object.assign(this, { sending: true, refusal: "" });
@@ -272,8 +277,10 @@ export default class Services extends View {
       const ended = await command({ type: "service.save", toml, ...(id && { service: id }), ...(hash && { hash }) });
       if (turn !== this.turn) return;
       this.sending = false;
-      cx.notify();
-      if (ended.end !== "ok") return (this.refusal = whyNot(ended));
+      if (ended.end !== "ok") {
+        this.refusal = whyNot(ended);
+        return cx.notify();
+      }
       const { service, note, hash: saved } = ended.reply;
       this.chosen = service;
       const more = this.text.value() !== toml;
@@ -282,6 +289,7 @@ export default class Services extends View {
       if (more) this.edited = { id: service, name: edited.name || service, text: toml, changed: false, hash: saved };
       else this.editor.commit();
       if (note) toast(`Saved. ${note}`, "warning");
+      cx.notify();
     });
     cx.notify();
   }
@@ -468,13 +476,14 @@ export default class Services extends View {
     const { id = "", name = "", changed = false } = this.edited ?? {};
     const doomed = this.doomed;
     const machine = machineIn(v, id)?.name;
+    const offline = v.offline || (id !== "" && !online(v, id));
     return [
       FormModal.new(this.editor, id ? `Edit ${name}${machine ? ` on ${machine}` : ""}` : "New service")
         .description("Saving approves exactly this text: Deckhand runs it as it is written, and asks again after any change.")
         .width(680)
         .submit_label("Save")
         .submitting(this.sending)
-        .submit_disabled(v.offline || !this.text.value().trim())
+        .submit_disabled(offline || !may(v, "service.save") || !this.text.value().trim())
         .on_submit((cx) => this.save(cx))
         .on_close((_, cx) => {
           this.turn++;
@@ -483,7 +492,7 @@ export default class Services extends View {
         })
         .when(changed, (el) => el.child(line("Its file changed outside Deckhand, and this is the new text. What you approved before runs until you save.", "warning")))
         .child(CodeEditor.new(this.text).label("service.toml").height(360))
-        .when(v.offline, (el) => el.child(line("Not connected: your text stays here.", "warning")))
+        .when(offline, (el) => el.child(line("Not connected: your text stays here.", "warning")))
         .when(this.refusal !== "", (el) => el.child(line(this.refusal, "danger"))),
       ConfirmModal.new(this.confirm, `Delete ${doomed ? nameOf(doomed) : ""}?`, "It stops, and its text, its logs and its record are removed.")
         .confirm_label("Delete service")

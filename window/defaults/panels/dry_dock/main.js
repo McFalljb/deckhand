@@ -9,7 +9,7 @@ import { shallow } from "../../lib/store.js";
 import { plural } from "../../lib/words.js";
 import { body, detail, frame, group, header, inside, railNote, railRow, railTitle, row, split, toolbar } from "../modals/chrome.js";
 import { browseButton } from "../modals/folder.js";
-import { about, byUse, inRow, isOffline, machineOf, may, note, send, shows, statusOf, titleOf } from "../modals/parts.js";
+import { about, byUse, inRow, isOffline, machineOf, may, note, online, send, shows, statusOf, titleOf } from "../modals/parts.js";
 import { went, whyNot } from "../settings/model.js";
 import { follow } from "../sidebar/act.js";
 import { matches } from "../sidebar/model.js";
@@ -327,7 +327,8 @@ export default class DryDocks extends View {
   }
 
   /** What a dock is up to, by its sessions. @param {Dock} dock @param {Session[]} sessions */
-  status({ project }, sessions) {
+  status({ dock, project }, sessions) {
+    if (!online(this.state.value, dock)) return StatusPill.new("neutral", "Offline");
     if (!project) return StatusPill.new("neutral", "Not open");
     if (!this.state.value.sessions) return StatusPill.new("neutral", "Not read yet");
     if (sessions.length === 0) return StatusPill.new("neutral", "No session");
@@ -366,19 +367,21 @@ export default class DryDocks extends View {
     const sessions = this.sessionsOf(dock);
     const [latest] = sessions;
     const template = resources.map((one) => one.resource);
-    const whole = resources.length > 0 && !machineOf(id); // (a path of another machine means nothing here)
+    const local = !machineOf(id); // (a path of another machine means nothing here)
+    const up = online(v, id);
+    const whole = resources.length > 0 && local;
     const tool = (key, icon, label, act, off = false) => Button.new(`${key}-${id}`).label(label).icon(icon).size("sm").disabled(off).on_click((_, cx) => act(cx));
     return detail(
       header(
         { id: "docks", icon: "dry-dock", title: name, about: about(v.offline, folder ?? ""), close: (cx) => this.leave(cx, () => {}) },
         resources.some((one) => one.live) && Badge.new("Live").tone("warning"),
-        Button.new(`open-${id}`).label("Open").icon("arrow-right").variant("primary").disabled(!may(v, dock.project ? "project.select" : "project.add")).on_click((_, cx) => this.open(cx, dock, latest)),
+        Button.new(`open-${id}`).label("Open").icon("arrow-right").variant("primary").disabled(!up || !may(v, dock.project ? "project.select" : "project.add")).on_click((_, cx) => this.open(cx, dock, latest)),
       ),
       toolbar(
-        tool("add", "plus", "Add a folder", (cx) => this.set(cx, { adding: this.adding ?? this.folder() }), this.adding !== null || resources.length >= MOST || !may(v, "dock.add_resource")),
+        tool("add", "plus", "Add a folder", (cx) => this.set(cx, { adding: this.adding ?? this.folder() }), !local || this.adding !== null || resources.length >= MOST || !may(v, "dock.add_resource")),
         tool("duplicate", "copy", "Duplicate", (cx) => this.startFrom(cx, { name: `${name} copy`, resources: template }), !whole),
         tool("template", "layout-dashboard", "Save as template", (cx) => this.saveTemplate(cx, name, "", template), !whole || !may(v, "dock.recipe_save") || this.busy.has("template")),
-        tool("reveal", "folder-open", "Reveal", () => void send({ type: "file.reveal_outside", path: folder }), !folder || !may(v, "file.reveal_outside")),
+        tool("reveal", "folder-open", "Reveal", () => void send({ type: "file.reveal_outside", path: folder }), !local || !folder || !may(v, "file.reveal_outside")),
       ),
       body("dock", [
         this.adding !== null && this.addFields(dock),
@@ -394,13 +397,14 @@ export default class DryDocks extends View {
     return row(
       { icon: Icon.new("square-terminal").ink("muted"), name: titleOf(s) },
       StatusPill.new(...statusOf(s)),
-      Button.new(key).label("Stop").size("sm").disabled(!may(this.state.value, "session.close") || this.busy.has(key)).on_click((_, cx) => this.act(cx, key, { type: "session.close", session: s.session })),
+      Button.new(key).label("Stop").size("sm").disabled(!online(this.state.value, dock) || !may(this.state.value, "session.close") || this.busy.has(key)).on_click((_, cx) => this.act(cx, key, { type: "session.close", session: s.session })),
     );
   }
 
   /** @param {Dock} dock @param {Docked} docked @param {Session} [latest] */
   resourceRow({ dock }, { resource: { alias, method, branch, source }, at, live, warning }, latest) {
     const v = this.state.value;
+    const local = !machineOf(dock);
     const key = `remove-${dock}-${alias}`;
     return Stack.new()
       .child(
@@ -415,7 +419,7 @@ export default class DryDocks extends View {
             Button.new(`changes-${dock}-${alias}`)
               .label("Changes")
               .size("sm")
-              .disabled(!may(v, "changes.open"))
+              .disabled(!local || !may(v, "changes.open"))
               .on_click((_, cx) =>
                 this.leave(cx, () => {
                   void send({ type: "changes.open", session: latest.session, path: at });
@@ -425,7 +429,7 @@ export default class DryDocks extends View {
           Button.new(key)
             .label(method === "symlink" ? "Unlink" : "Discard")
             .size("sm")
-            .disabled(!may(v, "dock.remove_resource") || this.busy.has(key))
+            .disabled(!local || !may(v, "dock.remove_resource") || this.busy.has(key))
             .on_click((_, cx) => this.act(cx, key, { type: "dock.remove_resource", dock, alias })),
         ),
       )
@@ -465,6 +469,7 @@ export default class DryDocks extends View {
 
   recipeRow(/** @type {Recipe} */ recipe) {
     const { recipe: id, name, description, resources } = recipe;
+    const local = !machineOf(id);
     const forget = (cx) => this.act(cx, id, { type: "dock.recipe_delete", recipe: id }, () => void (this.recipe === id && (this.recipe = null)));
     return railRow(
       {
@@ -473,9 +478,9 @@ export default class DryDocks extends View {
         about: description || resources.map((one) => one.alias).join(" / "),
         label: `Use the template ${name}`,
         selected: this.opened === "" && this.recipe === id,
-        go: (cx) => this.startFrom(cx, recipe, id),
+        go: (cx) => local && this.startFrom(cx, recipe, id),
       },
-      IconButton.new(`forget-${id}`, "delete", `Delete the template ${name}`).size("sm").disabled(!may(this.state.value, "dock.recipe_delete") || this.busy.has(id)).on_click(inRow(forget)),
+      IconButton.new(`forget-${id}`, "delete", `Delete the template ${name}`).size("sm").disabled(!local || !may(this.state.value, "dock.recipe_delete") || this.busy.has(id)).on_click(inRow(forget)),
     );
   }
 

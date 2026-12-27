@@ -368,6 +368,41 @@ describe("Services", () => {
     expect(ids()).toContain("service-start");
   });
 
+  test("a remote log pauses when its machine goes offline and resumes when it returns, and follows rotated after cursor", async () => {
+    await open({ services: THERE });
+    core.on(
+      "service.logs",
+      log(
+        { text: "one\n", next: at(4), after: at(0, "log2") },
+        { text: "two\n", from: at(0, "log2"), next: at(4, "log2") },
+        { text: "three\n", from: at(4, "log2"), next: at(10, "log2") },
+      ),
+    );
+    await press("service-logs");
+    expect(of("service.logs")).toEqual([
+      { type: "service.logs", service: FAR },
+      { type: "service.logs", service: FAR, after: at(0, "log2") },
+    ]);
+    await show({ workspaces: { ...SEEN.workspaces, machines: [machine(BOX, "box", "offline")] } });
+    await tick();
+    expect(of("service.logs")).toHaveLength(2);
+    await show({ workspaces: SEEN.workspaces });
+    await tick();
+    expect([of("service.logs").at(-1), said().includes("one\ntwo\nthree")]).toEqual([{ type: "service.logs", service: FAR, after: at(4, "log2") }, true]);
+    expect(pageOf({ service: FAR, open: "http://127.0.0.1:0/" })).toBeNull();
+    expect(pageOf({ service: FAR, open: "http://127.0.0.1:70000/" })).toBeNull();
+  });
+
+  test("the edit modal disables Save when its remote goes offline or service.save is disallowed", async () => {
+    await open({ services: THERE });
+    core.on("service.list", () => text("mine", undefined, THERE));
+    await press("service-edit");
+    await show({ workspaces: { ...SEEN.workspaces, machines: [machine(BOX, "box", "offline")] } });
+    expect([last(named("FormModal")[0], "submit_disabled"), said().includes("Not connected: your text stays here.")]).toEqual([true, true]);
+    await show({ workspaces: SEEN.workspaces, actions: { can: ["service.list"] } });
+    expect(last(named("FormModal")[0], "submit_disabled")).toBe(true);
+  });
+
   test("whatever is pressed is a command the protocol has, and no two controls or states are one", async () => {
     const { types, buttons } = await pressAll(async () => {
       await open({ services: { ...WEB, ...DB, ...THERE } });

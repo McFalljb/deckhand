@@ -441,6 +441,23 @@ describe("the Dry Docks", () => {
     expect(setupProblems("Fine", [fine])).toEqual({ hint: "", problems: [""] });
   });
 
+  test("a dock of another machine cannot be edited locally or opened while offline", async () => {
+    const FAR_DOCK = dock("dock_far@00000000000000a2", "Far", [docked("app", "worktree", { at: undefined })], { folder: undefined, project: "prj_9@00000000000000a2" });
+    const FAR_RECIPE = { recipe: "recipe_far@00000000000000a2", name: "Far template", resources: [{ alias: "app", method: "copy", source: "/remote/app" }] };
+    await begin({ workspaces: { ...SPACES, machines: [machine("00000000000000a2", "offline")], docks: [FAR_DOCK], recipes: [FULL, FAR_RECIPE] } });
+    await click("Far, 1 folder");
+    expect([
+      "add-dock_far@00000000000000a2",
+      "remove-dock_far@00000000000000a2-app",
+      "duplicate-dock_far@00000000000000a2",
+      "template-dock_far@00000000000000a2",
+      "reveal-dock_far@00000000000000a2",
+      "open-dock_far@00000000000000a2",
+      "forget-recipe_far@00000000000000a2",
+    ].every(isOff)).toBe(true);
+    expect(said()).toContain("Offline");
+  });
+
   test("whatever is pressed is a command the protocol has, and no two controls or states are one", async () => {
     const looks: [() => Promise<void>, string[]][] = [
       [async () => (await begin(), await use()), ["dock.create", "dock.recipe_delete", "dock.recipe_save"]],

@@ -35,6 +35,7 @@ use crate::{
     engine::Cx,
     limits::{NOTICE_POSTS_EVERY, NOTICES_MAX},
     model::{Model, place::Words},
+    settings::Settings,
     views::See,
 };
 
@@ -94,11 +95,19 @@ impl InFront {
 pub fn ring(cx: &mut Cx<'_>, notice: Notice) {
     assert!(notice.kind != NoticeKind::Agent || notice.by.is_some() || notice.harness.is_some(), "whose agent it is about decides who may see it");
     let its = &cx.model[Activity];
-    if notice.by.is_none() && its.in_front.iter().any(|(_, tab)| tab.shows(&notice)) {
+    let visible = notice.by.is_none() && its.in_front.iter().any(|(_, tab)| tab.shows(&notice));
+    if visible {
         return;
     }
+    let by = cx.model[Settings].notifies(notice.kind);
+    // A failed user action may have no other answer. It has neither a session nor a job of its own.
+    let failed = notice.kind == NoticeKind::Error && notice.by.is_none() && notice.session.is_none() && notice.tab.is_none() && notice.job.is_none() && notice.service.is_none();
     let now = cx.now();
     let notice = Notice { at: now.wall, read: false, title: short(&notice.title), summary: notice.summary.as_ref().map(short), ..notice };
+    if !by.bell && !failed {
+        cx.tell(News::Rang { id: None, notice: Box::new(notice), again: false });
+        return;
+    }
     let is_lately = |at: &Moment| now.mono.since(*at) < REPLACES;
     let lately = its.rang.iter().rev().filter(|(_, at)| is_lately(at)).filter_map(|(id, _)| Some((*id, its.notices.get(id)?)));
     // (whether it is the same, too)
@@ -118,7 +127,7 @@ pub fn ring(cx: &mut Cx<'_>, notice: Notice) {
         let told = row(&See { model: cx.model, who: &Caller::Script {}, client: None }, id, &notice);
         cx.rang(told);
     }
-    cx.tell(News::Rang { id, notice: Box::new(notice), again: last.is_some_and(|(_, is_the_same)| is_the_same) });
+    cx.tell(News::Rang { id: Some(id), notice: Box::new(notice), again: last.is_some_and(|(_, is_the_same)| is_the_same) });
 }
 /// The short form.
 pub fn post(cx: &mut Cx<'_>, kind: NoticeKind, title: &str, session: Option<SessionId>) {
@@ -134,7 +143,8 @@ pub fn posted(cx: &mut Cx<'_>, notice: Notice) -> Result<(), Refusal> {
     }
     lately.push((by.clone(), now));
     cx.model[Activity].posted.insert((), lately);
-    ring(cx, Notice { by: Some(by), ..notice });
+    let clean = |text: &Words| Words::new(&deckhand_files::secrets::hidden_in_a_prompt(text.told()));
+    ring(cx, Notice { title: clean(&notice.title), summary: notice.summary.as_ref().map(clean), by: Some(by), ..notice });
     Ok(())
 }
 /// Who posted one lately, and when.

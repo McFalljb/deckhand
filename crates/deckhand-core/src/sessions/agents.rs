@@ -14,12 +14,12 @@ use deckhand_protocol::{
     authority::{Is, Target, Verdict, decide},
     caller::{AgentRole, Caller, Placement},
     command::{
-        CommandName,
-        agents::{AgentPlace, AgentResume, AgentStart, AgentStarted, AgentStop, Ended},
+        Command, CommandName,
+        agents::{AgentPlace, AgentResume, AgentStart, AgentStarted, AgentStop, Ended, EndedConversation},
         desk::Done,
     },
     error::{ErrorCode, Refusal},
-    id::{AgentId, ProjectId, SessionId, TabId},
+    id::{AgentId, ConversationId, ProjectId, SessionId, TabId},
     policy::Reach,
     text::{FileArg, Line},
     view::{AgentNeed, AgentTab, Banner, BannerKind, NeedState},
@@ -27,7 +27,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Change, Front, Kind, Later, Sessions, Side, Tab, To, again, begin, change, children,
+    Change, Front, Kind, Later, Sessions, Side, Tab, To, again, begin, change, children, history,
     membership::not_now,
     no_session, no_tab,
     panes::{meant, own_session},
@@ -45,7 +45,7 @@ use crate::{
         on,
         tokens::Given,
     },
-    harness::{self, Chosen, Wish},
+    harness::{self, Chosen, Talk, Wish},
     launch::{self, Owner},
     model::{
         Model,
@@ -333,20 +333,98 @@ impl Handle<Sessions> for AgentStart {
     }
 }
 
-/// Which one goes on. It is in a tab here, or another agent's, and stays that. (A conversation that no agent here is in: S5 finds those on
-/// the disk.)
-fn which(it: &AgentResume, cx: &Cx<'_>) -> Result<AgentId, Refusal> {
-    let it = match &it.what {
-        Ended::Agent(it) => return find(cx, it.agent).and_then(|agent| is_ours(cx.model, agent).map(|()| agent)),
-        Ended::Conversation(it) => it,
-    };
-    let is_in_it = |agent: &AgentId| harness::started(cx.model, *agent).is_some_and(|its| its.conversation.as_ref() == Some(&it.conversation)) && activity::is_shown(&cx.see(), *agent);
-    let in_tabs = cx.model[Sessions].tabs.iter().filter_map(|(_, tab)| Some(tab.agent.as_ref()?.agent));
-    let none = || Refusal::new(ErrorCode::Unsupported, "No agent here has this conversation, and this Deckhand can't look for it on the disk yet.");
-    in_tabs.chain(children::all(cx.model)).find(is_in_it).ok_or_else(none)
+/// A previous agent keeps its own rights. An unopened conversation needs a new tab and a new agent, with its starter's bounds.
+enum Which {
+    Agent(AgentId),
+    Old(Box<Old>),
 }
-fn start_of(it: &AgentResume, cx: &Cx<'_>) -> Result<Start, Refusal> {
-    let (agent, anew) = (which(it, cx)?, it.anew == Some(true));
+struct Old {
+    id: ConversationId,
+    chat: history::Chat,
+    at: Where,
+}
+impl Old {
+    fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
+        harness::warns_of(cx.model, &self.chat.harness, &self.at.open.folder, self.chat.account.as_ref(), &self.id, self.chat.created, cx.caller.is_user())
+    }
+    fn begin(&self, cx: &mut Cx<'_>, it: &AgentResume) -> Outcome<AgentStarted> {
+        let account = self.chat.account.as_ref().map(|it| it.name.as_str().parse()).transpose().map_err(|_| history::missing())?;
+        let agent = cx.new_id();
+        let its = Its { agent, next: None, talked: true, key: None, whose: whose(cx) };
+        let title = self.chat.title.words(cx.model, &self.chat);
+        let tab = self.at.makes(cx, title.clone(), its)?;
+        let by = started_by(cx, &self.at);
+        let open = &self.at.open;
+        let talk = Talk::GoesOn { conversation: self.id.clone(), began: self.chat.created, or_new: false };
+        let chosen = Chosen { account, model: it.model.clone(), ..Chosen::default() };
+        let title = Some(Title { text: title, by_user: matches!(self.chat.title, super::titles::Title::User(_)) });
+        let new =
+            Wish { talk, title, chosen, prompt: it.prompt.clone(), by_hand: cx.caller.is_user(), ..plain(Owner::Tab(tab), agent, self.chat.harness.clone(), by, (open.folder.clone(), open.project)) };
+        Start { new: Some(Box::new(new)), size: it.size, ..Start::on(cx, agent) }.for_them(cx)
+    }
+}
+/// Check the actual working folder, not just the name supplied by a transcript. A moved project needs a fresh request.
+#[derive(Debug, Clone, PartialEq)]
+struct OpensChat {
+    harness: deckhand_protocol::text::HarnessId,
+    account: Option<activity::Account>,
+}
+impl Step for OpensChat {
+    type Came = Place;
+    type Reply = AgentStarted;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Place, Refusal>) -> Outcome<AgentStarted> {
+        let folder = came?;
+        let Command::AgentResume(it) = cx.asked() else { unreachable!() };
+        if let Which::Old(old) = which(it, cx)?
+            && old.at.open.folder == folder
+            && old.chat.harness == self.harness
+            && old.chat.account == self.account
+        {
+            return old.begin(cx, it);
+        }
+        Err(Refusal::new(ErrorCode::Stale, "The conversation or its folder changed. Open it again."))
+    }
+}
+fn which(it: &AgentResume, cx: &Cx<'_>) -> Result<Which, Refusal> {
+    let EndedConversation { conversation, account, session } = match &it.what {
+        Ended::Conversation(it) => it,
+        Ended::Agent(it) => {
+            let agent = find(cx, it.agent)?;
+            is_ours(cx.model, agent)?;
+            return Ok(Which::Agent(agent));
+        }
+    };
+    let matches = |agent: &AgentId| {
+        let just_opened = cx.request().is_some_and(|request| cx.model[Sessions].opening.get(agent) == Some(&request));
+        !just_opened && harness::started(cx.model, *agent).is_some_and(|its| its.conversation.as_ref() == Some(conversation))
+    };
+    let in_tabs = cx.model[Sessions].tabs.iter().filter_map(|(_, tab)| Some(tab.agent.as_ref()?.agent));
+    if let Some(agent) = in_tabs.chain(children::all(cx.model)).find(matches) {
+        let its = harness::started(cx.model, agent).expect("just found");
+        if !activity::is_shown(&cx.see(), agent) || account.as_ref().is_some_and(|asked| its.account.as_ref().is_none_or(|it| it.name.as_str() != asked.as_str())) {
+            return Err(history::missing());
+        }
+        return Ok(Which::Agent(agent));
+    }
+    let chat = history::find(&cx.see(), conversation)?;
+    if chat.gone || account.as_ref().is_some_and(|asked| chat.account.as_ref().is_none_or(|it| it.name.as_str() != asked.as_str())) {
+        return Err(history::missing());
+    }
+    if it.anew == Some(true) {
+        return Err(Refusal::new(ErrorCode::BadArguments, "Only an agent started for a result can begin anew."));
+    }
+    let folder = chat.folder(cx.model).clone();
+    let project = chat.project(cx.model);
+    let mut at = chat.at(&cx.see());
+    if let Some(session) = session {
+        let dest = Where::of(cx, Some(*session), None)?;
+        at = at.max(dest.at);
+    }
+    let open = OpenIn { folder, project, alone: project.is_none() };
+    Ok(Which::Old(Box::new(Old { id: conversation.clone(), chat: chat.clone(), at: Where { session: *session, open, at, named: None, beside: true } })))
+}
+fn start_of(agent: AgentId, it: &AgentResume, cx: &Cx<'_>) -> Result<Start, Refusal> {
+    let anew = it.anew == Some(true);
     if anew && !cx.model[Sessions].has_child(agent) {
         return Err(Refusal::new(ErrorCode::Unsupported, "Only an agent that another one started for a result begins anew. Start another one."));
     }
@@ -354,7 +432,12 @@ fn start_of(it: &AgentResume, cx: &Cx<'_>) -> Result<Start, Refusal> {
 }
 impl Handle<Sessions> for AgentResume {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        let agent = which(self, cx)?;
+        let agent = match which(self, cx)? {
+            Which::Agent(agent) => agent,
+            Which::Old(old) => {
+                return Ok(Target { harmless: self.prompt.is_none(), ..Target::new(old.at.at, Is::NewAgent { beside: true, started: false, other_account: old.chat.other_account(&cx.see()) }) });
+            }
+        };
         if tab_of(cx.model, agent).is_some_and(|tab| is_atlas(cx.model, tab)) && !cx.caller.is_user() {
             return Err(Refusal::new(ErrorCode::UserOnly, "Only the user has Atlas go on."));
         }
@@ -368,17 +451,31 @@ impl Handle<Sessions> for AgentResume {
         Ok(Target { harmless: !tells, ..activity::goes_on(&cx.see(), agent, false) })
     }
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
-        harness::warns(cx.model, &start_of(self, cx).ok()?.wish(cx).ok()?)
+        match which(self, cx).ok()? {
+            Which::Old(old) => old.warns(cx),
+            Which::Agent(agent) => harness::warns(cx.model, &start_of(agent, self, cx).ok()?.wish(cx).ok()?),
+        }
     }
     fn asks(&self, cx: &Cx<'_>) -> String {
-        let Ok(who) = which(self, cx) else { return CommandName::AgentResume.about().into() };
+        let who = match which(self, cx) {
+            Ok(Which::Agent(agent)) => agent.to_string(),
+            Ok(Which::Old(old)) => old.id.to_string(),
+            Err(_) => return CommandName::AgentResume.about().into(),
+        };
         self.prompt.as_ref().map_or_else(|| format!("Have {who} go on."), |prompt| format!("Have {who} go on, and tell it: {}", prompt.as_str()))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<AgentStarted> {
         if self.pick_model == Some(true) {
             return Err(Refusal::new(ErrorCode::Unsupported, "This Deckhand can't open its model chooser yet. Name the `model`."));
         }
-        let start = start_of(&self, cx)?;
+        let start = match which(&self, cx)? {
+            Which::Agent(agent) => start_of(agent, &self, cx)?,
+            Which::Old(old) => {
+                let within = workspace::bounds(cx.model, cx.caller, &old.at.open.folder, For::List)?;
+                let step = OpensChat { harness: old.chat.harness, account: old.chat.account };
+                return cx.wait(on::work(LooksIn { within, is_here: matches!(cx.caller, Caller::UserHere {}) }), step);
+            }
+        };
         is_at_it(cx.model, start.agent)?;
         start.for_them(cx)
     }

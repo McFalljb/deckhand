@@ -111,6 +111,12 @@ fn named(model: &Model, agent: AgentId, name: &Line) -> Option<(Count, Item)> {
     here(model, agent).find(|(_, item)| item.it.asked.item == *name).map(|(rev, item)| (rev, item.clone()))
 }
 
+/// Only an open question where the agent is now counts towards its tab's dot or a reply in a banner.
+pub(super) fn mark(cx: &mut Cx<'_>, agent: AgentId) {
+    let open = here(cx.model, agent).any(|(_, item)| matches!(item.it.state, ActionItemState::Open(_)));
+    crate::sessions::asks_by(cx, agent, open);
+}
+
 // ---- its agent
 
 /// What it asks, as it is kept. It is told what is too long, and nothing of it is cut: the user would answer half a question.
@@ -172,6 +178,7 @@ impl Handle<Mail> for ActionItemSet {
         before.iter().chain(&give_way).for_each(|rev| _ = its.items.remove(&(agent, *rev)));
         its.items.insert((agent, asker.last), Item { it, position: asker.position.clone(), told: false, given: false, over: None });
         its.askers.insert(agent, asker);
+        mark(cx, agent);
         Ok(Done {}.into())
     }
 }
@@ -185,6 +192,7 @@ impl Handle<Mail> for ActionItemWithdraw {
         }
         change(cx, agent, rev, |item| item.it.state = ActionItemState::Withdrawn(ItemWithdrawn {}));
         tidies(cx, agent, &[rev]);
+        mark(cx, agent);
         Ok(Done {}.into())
     }
 }
@@ -238,6 +246,7 @@ impl Handle<Mail> for ActionItemAnswer {
         let state = ActionItemState::Answered(ItemAnswered { chosen, rev: before.unwrap_or_default().plus(1), text, shortened: None, held: None });
         change(cx, agent, rev, |item| (item.it.state, item.told) = (state, false));
         tells(cx, agent);
+        mark(cx, agent);
         Ok(Done {}.into())
     }
 }
@@ -291,6 +300,7 @@ pub(super) fn is_at(cx: &mut Cx<'_>, agent: AgentId, position: &Line) {
     asker.position = Some(position.clone());
     cx.model[Mail].askers.insert(agent, asker);
     tells(cx, agent);
+    mark(cx, agent);
 }
 /// Another conversation runs in it: nobody there has asked any of this. (Its news went with the one before.)
 pub(super) fn ends(cx: &mut Cx<'_>, agent: AgentId) {
@@ -299,6 +309,7 @@ pub(super) fn ends(cx: &mut Cx<'_>, agent: AgentId) {
     if its.askers.get(&agent).is_some_and(|asker| asker.position.is_some()) {
         its.askers.change(&agent).expect("just seen").position = None;
     }
+    mark(cx, agent);
 }
 pub(super) fn forgotten(cx: &mut Cx<'_>, agent: AgentId) {
     ends(cx, agent);

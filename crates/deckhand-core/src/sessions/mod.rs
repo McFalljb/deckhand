@@ -12,6 +12,8 @@
 //!   and which tabs can be seen (`Sight::visible`). `Viewer::of` says who looks. `size_of` says how large a terminal is in a pane.
 //! - Who has something in a tab hears before it goes (`InTabs`), and `News::TabClosed` says that it has gone.
 //!
+//! - `conversations_in` takes the harnesses' folders. `history` and `transcripts` read the same scan, for viewers and the indexer.
+//! - `notice` hears what `activity` rings for, independently of the bell. Only the local window can receive a reply button.
 //! - `asks` is for whoever keeps what an agent asks its user beside its work: the tab has its mark by it. `sees_all` ends all that is unseen,
 //!   and `shows_atlas` brings Atlas before one client, or brings that one back.
 //!
@@ -35,14 +37,17 @@ mod attention;
 mod checkout;
 mod children;
 mod close;
+mod history;
 mod mark;
 mod membership;
+mod notice;
 mod panes;
 mod repair;
 mod shown;
 mod sidebar;
 mod sight;
 mod start;
+mod titles;
 mod tree;
 
 #[cfg(test)]
@@ -54,6 +59,7 @@ pub(crate) use agents::may_see_session;
 pub use arranged::navigation;
 pub use attention::attention;
 pub use close::{Closes, InTabs};
+pub use history::{Conversations, ConversationsIn, Transcript, conversations_in, history, transcripts};
 pub use mark::{Tabs, asks, sees_all};
 pub use membership::{Change, Front, Layout, Side, To, begin, change};
 pub(crate) use panes::meant;
@@ -71,10 +77,10 @@ use deckhand_protocol::{
     activity::Exit,
     caller::Placement,
     error::{ErrorCode, Refusal},
-    id::{AgentId, ClientId, ConversationId, PaneId, ProjectId, SessionId, TabId},
+    id::{AgentId, ClientId, ConversationId, PaneId, ProjectId, RequestId, SessionId, TabId},
     table::Table,
     text::{Text, Wall},
-    view::{ConversationRow, Mark, SessionRow, ShellState, ShellTab, TabRow, TabShows},
+    view::{Mark, SessionRow, ShellState, ShellTab, TabRow, TabShows},
 };
 use serde::{Deserialize, Serialize};
 
@@ -134,6 +140,16 @@ state! {
         unseen: Live<TabId, ()>,
         /// Something is open there that its agent asked beside its work.
         asking: Live<TabId, ()>,
+        pace: Live<(), notice::Paced>,
+        /// Until the answer to an open: its own new tab isn't another agent that it wanted resumed.
+        opening: Live<AgentId, RequestId>,
+        chats: Kept<ConversationId, history::Chat> = "sessions_history",
+        homes: Live<(), Vec<ConversationsIn>>,
+        reading: Live<(), workspace::Reading>,
+        /// The last scan, live report or Pi rename that saw this conversation.
+        read: Live<ConversationId, workspace::Reading>,
+        reported: Live<TabId, ConversationId>,
+        files: Live<(), std::sync::Arc<Vec<Transcript>>>,
         /// What `workspace` was told of each project.
         used: Live<ProjectId, workspace::Used>,
         pinned: Kept<sidebar::PinnedOf, Vec<sidebar::Listed>> = "sidebar_pinned",
@@ -361,6 +377,8 @@ impl Domain for Sessions {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         shown::hear(cx, news);
         mark::hear(cx, news);
+        notice::hear(cx, news);
+        history::hear(cx, news);
         start::hear(cx, news);
         children::hear(cx, news);
         again::hear(cx, news);
@@ -401,6 +419,13 @@ impl Domain for Sessions {
         if is_about_an_agent || is_about_a_program || is_about_a_client {
             shown::settle(cx);
         }
+    }
+}
+
+/// Whatever is still open that this agent asked beside its work, in its present conversation.
+pub fn asks_by(cx: &mut Cx<'_>, agent: AgentId, open: bool) {
+    if let Some(tab) = agents::tab_of(cx.model, agent) {
+        asks(cx, tab, open);
     }
 }
 
@@ -461,6 +486,7 @@ pub fn sessions(see: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
         let is_told = |tab: &TabId| agents::may_see(see, *tab);
         let tabs: Vec<_> = sessions.layout(id).ok()?.tabs.iter().map(|it| it.tab).filter(is_told).collect();
         let its = shown::main_agent(see.model, id).filter(|agent| activity::is_shown(see, *agent)).and_then(|agent| harness::started(see.model, agent));
+        let chat = its.and_then(|its| sessions.chats.get(its.conversation.as_ref()?).filter(|it| it.harness == its.harness && it.account == its.account));
         let works_in = session.works_in();
         let row = SessionRow {
             session: id,
@@ -468,7 +494,7 @@ pub fn sessions(see: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
             mark,
             unseen,
             placement: Placement::Host,
-            missing: false,
+            missing: chat.is_some_and(|it| it.gone),
             hidden: sidebar::is_hidden(see.model, id),
             main: tabs.iter().copied().find(|tab| sessions.tabs.get(tab).is_some_and(|tab| tab.stays)),
             active: sessions.sight(id, viewer).ok()?.in_front().filter(is_told),
@@ -478,7 +504,7 @@ pub fn sessions(see: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
             pinned: sidebar::pinned(see.model, id),
             project: works_in.and_then(|it| it.project),
             conversation: its.and_then(|its| its.conversation.clone()),
-            on_disk: None,
+            on_disk: chat.map(|it| !it.gone),
             folder: works_in.and_then(|it| see.file_of(&it.folder)),
             used: at.used(id),
         };
@@ -486,13 +512,10 @@ pub fn sessions(see: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
     };
     Some(Table(sessions.sessions.iter().filter(|(id, _)| agents::may_see_session(see, **id)).filter_map(|(id, session)| row(*id, session)).collect()))
 }
-pub fn history(_: &See<'_>) -> Option<Table<ConversationId, ConversationRow>> {
-    None
-}
 
 stubs! {
     Sessions;
-    desk: SessionOpen SessionClose ConversationInfo ConversationRename ConversationReceiveCopy ShellOpen ProjectForgetMissing WorktreeRemove WorktreeSession
+    desk: SessionOpen SessionClose ConversationReceiveCopy ShellOpen ProjectForgetMissing WorktreeRemove WorktreeSession
         TerminalSendText TerminalCopySelection;
     files: DockCreate;
 }

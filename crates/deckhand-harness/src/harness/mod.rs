@@ -58,7 +58,7 @@ pub use install::{InstallTabs, installer, installer_closed};
 pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
-pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, another_account, looks, restarts, start, warns};
+pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, another_account, looks, restarts, start, warns, warns_of};
 pub use started::{Started, begins, can, has_run, started, tell, writers, writes};
 
 use crate::{
@@ -185,6 +185,11 @@ impl Domain for Harnesses {
         accounts::check(model);
         install::check(model);
     }
+}
+
+/// The harnesses' own homes, whether their programs are installed here or not.
+pub fn homes(model: &Model) -> impl Iterator<Item = (&'static str, crate::model::place::Place)> + '_ {
+    adapter::all(model).iter().filter_map(|it| Some((it.facts().harness, model.engine.home()?.inside(it.facts().home)?)))
 }
 
 /// Whether an agent needs what is offered of its harness, and whether only a new start helps it (`AgentNeed.restart`):

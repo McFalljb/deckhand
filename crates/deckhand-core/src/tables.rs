@@ -227,6 +227,13 @@ pub(crate) const OF_ALL: Domains = Domains {
     },
 };
 
+#[cfg(test)]
+pub(crate) static WITH_PI: Domains = Domains {
+    commands: crate::probe::handlers,
+    above: Above { others: &[&ABOVE_FOLDERS, &ABOVE_LEDGER, &RULES_FOR_FILES, &ABOVE_AGENTS, &harness::AllAbove::new(&[&harness::scripted::PI])], ..OF_ALL.above },
+    ..OF_ALL
+};
+
 /// Every table that a domain asks for by its type is there, or the core stops where that one first asks.
 #[test]
 fn each_who_looks_up_is_given_its_table() {
@@ -241,7 +248,7 @@ fn each_who_looks_up_is_given_its_table() {
 }
 
 /// Whoever stands above `workspace` and knows something of its folders: what is kept for a project, and which conversations there are.
-const ABOVE_FOLDERS: workspace::AllAbove = workspace::AllAbove::new(&[&docs::InFolders, &sessions::InFolders]);
+const ABOVE_FOLDERS: workspace::AllAbove = workspace::AllAbove::new(&[&docs::InFolders, &sessions::InFolders, &sessions::Conversations]);
 
 /// Whoever stands above `ledger`, for the user's grants. Whose an agent is, `activity` knows. The user's accounts will be `harness`' (H3), and
 /// when a browser was paired `web` knows (W4-G). Until then there is no account to name, and no browser gives an agent more.

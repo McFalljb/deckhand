@@ -81,12 +81,12 @@ impl Hand {
     }
     /// As the window is told it.
     fn mark(&mut self, tab: TabId) -> (Mark, bool) {
-        assert_eq!(self.desk.hears(&mut self.window), []);
+        self.notices();
         let row = &self.window.views.views().tabs.as_ref().unwrap().0[&tab];
         (row.mark, row.unseen)
     }
     fn mark_of(&mut self, session: SessionId) -> Mark {
-        assert_eq!(self.desk.hears(&mut self.window), []);
+        self.notices();
         self.window.views.views().sessions.as_ref().unwrap().0[&session].mark
     }
     fn navigation(&mut self) -> NavigationView {
@@ -102,6 +102,7 @@ impl Hand {
         self.window.views.views().desk.clone().unwrap().session
     }
     fn marks_all(&mut self) -> u64 {
+        self.notices();
         self.desk.asks(&mut self.window, SessionMarkAllRead {});
         let CountReply { count } = self.desk.reply::<SessionMarkAllRead>(&mut self.window);
         count.get()

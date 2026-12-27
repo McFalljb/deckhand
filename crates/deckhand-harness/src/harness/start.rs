@@ -264,6 +264,11 @@ pub fn looks(cx: &Cx<'_>, wish: &Wish) -> Result<Looks, Refusal> {
 pub fn warns(model: &Model, wish: &Wish) -> Option<Warning> {
     Warning::all(doubts(model, wish).map(|(child, doubt)| Warning::new(&child.get(), doubt.words())))
 }
+/// The same before a new tab has an agent id. `agreed` is asked of the actual start once the user has decided.
+pub fn warns_of(model: &Model, harness: &HarnessId, folder: &Place, account: Option<&Account>, conversation: &ConversationId, began: Option<Wall>, by_hand: bool) -> Option<Warning> {
+    let others = started::writers_of(model, None, harness, folder, account, Some((conversation, began)));
+    Warning::all(open(others, by_hand).map(|(child, doubt)| Warning::new(&child.get(), doubt.words())))
+}
 /// What they have agreed to with that, for `Wish::warned`. **Only for the `run` of a command that has `warns`:** right before that it was
 /// compared with what they read. What comes up later isn't among it, and is refused.
 pub fn agreed(model: &Model, wish: &Wish) -> Vec<ChildKey> {
@@ -272,8 +277,9 @@ pub fn agreed(model: &Model, wish: &Wish) -> Vec<ChildKey> {
 fn doubts(model: &Model, wish: &Wish) -> impl Iterator<Item = (ChildKey, Doubt)> {
     // (where nobody can tell it could be any)
     let account = adapter::of(model, &wish.harness).and_then(|harness| choices::account(model, wish, harness)).ok().flatten().map(|it| it.account);
-    let Others { has_it, doubts, .. } = started::others(model, wish, account.as_ref(), None);
-    let by_hand = wish.by_hand;
+    open(started::others(model, wish, account.as_ref(), None), wish.by_hand)
+}
+fn open(Others { has_it, doubts, .. }: Others, by_hand: bool) -> impl Iterator<Item = (ChildKey, Doubt)> {
     doubts.into_iter().filter(move |(_, doubt)| has_it.is_none() && !is_enough_to_say(by_hand, *doubt))
 }
 /// Somebody who sits at it needn't agree to go on beside a program of which only the conversation isn't known. They hear of it.

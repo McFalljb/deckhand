@@ -56,13 +56,8 @@ pub use agents::{
 pub use asks::in_confirmations;
 pub use news::{Voice, bind_sender, can_tell, has_unread_news, held_up, is_held, revoke, says, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
 pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
-<<<<<<< HEAD
-pub use report::{AtItsStart, Follows, as_it_is_kept, flags_are_the_users, saw};
-pub use shown::{account_of, agents, event_for, find, goes_on, harness_of, in_tab, is_shown, is_tab_shown, is_taken_over, no_such_agent, runs_on, signed_in, starter, target};
-=======
 pub use report::{AtItsStart, Follows, Hooks, as_it_is_kept, flags_are_the_users, record, saw, screen};
 pub use shown::{account_of, agents, event_for, find, goes_on, harness_of, in_tab, is_shown, is_tab_shown, is_taken_over, no_such_agent, runs_on, starter, target};
->>>>>>> rust/w4-a-c1
 pub use wait::{Answer, Answered};
 pub use watch::{Tab, Tabs, more_comes, tab_changed, tab_went};
 
@@ -140,8 +135,10 @@ pub enum News {
     /// Something that it was to be told was taken back (`withdraw`, `revoke`). Whoever did that can have told it something else in the same
     /// unit, so only once that is done one can say whether anything is left for it to go on with.
     TakenBack(AgentId),
-    /// Something for a banner or a sound. `again`: the same thing rang for the same a moment ago.
-    Rang { id: NoticeId, notice: Box<Notice>, again: bool },
+    /// A turn failed, also if something else still runs and its dot stays the same.
+    FailedTurn { agent: AgentId, from: ActivityState },
+    /// Something for a banner or a sound. No id if it wasn't collected. `again`: the same thing rang for the same a moment ago.
+    Rang { id: Option<NoticeId>, notice: Box<Notice>, again: bool },
 }
 /// What it does for the engine.
 pub const FOR_ENGINE: above::Agents = above::Agents { in_tab, is_shown, is_tab_shown, event_for, asked, answered, news_seen };

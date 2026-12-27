@@ -131,6 +131,7 @@ pub(super) fn let_go(cx: &mut Cx<'_>, tab: TabId) {
     sessions.dots.remove(&tab);
     sessions.unseen.remove(&tab);
     sessions.asking.remove(&tab);
+    sessions.reported.remove(&tab);
 }
 
 /// An agent does something else.
@@ -214,5 +215,6 @@ pub(super) fn check(model: &Model) {
         assert_eq!((dot.mark, dot.waits_for), dot_now(model, *tab), "{tab} is something else than everybody was told");
     }
     let is_there = |tab: &TabId| sessions.tabs.get(tab).is_some();
+    assert!(sessions.reported.iter().all(|(tab, _)| is_there(tab)), "a closed tab still reports a conversation");
     assert!(sessions.dots.iter().map(|it| it.0).chain(sessions.unseen.iter().map(|it| it.0)).chain(sessions.asking.iter().map(|it| it.0)).all(is_there), "something is known of a tab that is gone");
 }

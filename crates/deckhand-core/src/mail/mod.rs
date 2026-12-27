@@ -59,6 +59,10 @@ pub enum News {}
 impl Domain for Mail {
     fn start(cx: &mut Cx<'_>) {
         ends::start(cx);
+        let agents: Vec<_> = cx.model[Mail].askers.iter().map(|(id, _)| *id).collect();
+        for agent in agents {
+            items::mark(cx, agent);
+        }
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         ends::next(model, now)

@@ -139,6 +139,8 @@ pub struct Reader {
     has_role: bool,
     about: About,
     titles: Titles,
+    #[serde(default)]
+    history: bool,
     origin: claude::Origin,
     /// Of Codex: whether a person has it. `None`: it hasn't begun as one of Codex's does.
     codex: Option<bool>,
@@ -172,6 +174,8 @@ pub struct Reader {
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 struct Titles {
     given: Option<Clean>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cleared: bool,
     asked: Option<Clean>,
     made: Option<Clean>,
     summary: Option<Clean>,
@@ -209,6 +213,7 @@ impl Reader {
             has_role: false,
             about: About { work, role: helper.and_then(|helper| helper.role.clone()), ..About::default() },
             titles: Titles::default(),
+            history: false,
             origin: claude::Origin::default(),
             codex: None,
             is_nameless: false,
@@ -227,13 +232,33 @@ impl Reader {
             now: written,
         }
     }
+    /// The history shows up to 200 whole bytes, including the text blocks after the first one. The index keeps only its short first line.
+    pub fn for_history(harness: Harness, written: i64) -> Self {
+        Self { history: true, ..Self::new(harness, written, None) }
+    }
+    /// In descending order: the latest name, first words and a goal or generated title. An empty name clears the first one only.
+    pub fn title_parts(&self) -> [Option<&Clean>; 3] {
+        let Titles { given, asked, made, summary, .. } = &self.titles;
+        [given.as_ref(), asked.as_ref(), made.as_ref().or(summary.as_ref())]
+    }
+    /// An explicit empty name also supersedes the title supplied at launch.
+    pub fn has_session_info(&self) -> bool {
+        self.titles.given.is_some() || self.titles.cleared
+    }
+    fn as_title(&self, text: &str) -> Option<Clean> {
+        if !self.history {
+            return as_title(text);
+        }
+        let text = crate::secrets::hidden_in_a_prompt(text.trim());
+        let one: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        Some(Clean::of(one.trim()).cut(200)).filter(|title| !title.is_empty())
+    }
     pub fn about(&self) -> &About {
         &self.about
     }
     /// The name that the user gave it, else the first thing they asked, else one that a program made. `None`: it has none.
     pub fn title(&self) -> Option<&Clean> {
-        let Titles { given, asked, made, summary } = &self.titles;
-        [given, asked, made, summary].into_iter().flatten().next()
+        self.title_parts().into_iter().flatten().next()
     }
     /// Whether it is a chat that a person has with their agent, or of a helper in one. Not what a program had over the SDK, or a file that is no
     /// chat. `None`: nobody can tell yet, or it looks like a program's so far, and a line that comes can change that.
@@ -276,9 +301,9 @@ impl Reader {
         self.goes_on(text(line, "timestamp"));
         self.with_model(text(line, "model"));
         match claude::line(line) {
-            claude::Line::OwnTitle(title) => self.titles.given = as_title(title),
-            claude::Line::Title(title) => self.titles.made = as_title(title),
-            claude::Line::Summary(title) => self.titles.summary = as_title(title),
+            claude::Line::OwnTitle(title) => self.titles.given = self.as_title(title),
+            claude::Line::Title(title) => self.titles.made = self.as_title(title),
+            claude::Line::Summary(title) => self.titles.summary = self.as_title(title),
             claude::Line::Message(message) => {
                 self.with_model(message.model);
                 self.took(message.id, message.usage);
@@ -373,14 +398,17 @@ impl Reader {
                 self.with_role(|| pi::role_of(line));
             }
             // (an empty one takes the name away again)
-            pi::Line::Name(name) => self.titles.given = as_title(name),
+            pi::Line::Name(name) => {
+                self.titles.given = self.as_title(name);
+                self.titles.cleared = self.titles.given.is_none();
+            }
             pi::Line::Model { provider, model: Some(model) } => {
                 self.with_model(Some(&full_model(provider, model)));
             }
             pi::Line::Custom { kind, data: Some(data) } => {
                 self.with_role(|| pi::role_of(data));
                 if kind == "pi-goal" && self.titles.made.is_none() {
-                    self.titles.made = object(data, "goal").and_then(|goal| text(goal, "objective")).and_then(as_title);
+                    self.titles.made = object(data, "goal").and_then(|goal| text(goal, "objective")).and_then(|text| self.as_title(text));
                 }
             }
             pi::Line::Instructions { role } => self.with_role(|| role),
@@ -430,7 +458,7 @@ impl Reader {
             self.is_interrupted = false;
             self.asks(text);
             if self.titles.asked.is_none() {
-                self.titles.asked = as_title(text);
+                self.titles.asked = self.as_title(text);
             }
         }
         self.about.turns += 1;

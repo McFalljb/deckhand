@@ -1,0 +1,2 @@
+["conv_build",{"harness":"pi","account":null,"file":"/w/chats/build.jsonl","folder":"/w/site","project":"prj_1","created":1700000000000,"changed":1700000001000,"model":"fast","title":{"first":"Build it"}}]
+["conv_plan",{"harness":"claude","account":null,"file":"/w/chats/plan.jsonl","folder":"/w/site","project":null,"created":null,"changed":1700000001000,"model":null,"title":{"user":"The plan"},"gone":true}]

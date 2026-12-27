@@ -104,38 +104,14 @@ ignore_without_reason = "deny"
 undocumented_unsafe_blocks = "deny"
 
 # Enough for a backtrace's lines, not for a debugger's variables: a smaller `target` in every worktree.
+# The core's packages aren't optimised: with opt-level 1 GitHub's Linux built our crates in 251 s instead of 101, and saved a fifth
+# of the tests' time, which is spread over several machines.
 [profile.dev]
 debug = "line-tables-only"
 
 # Tree-sitter with one line of ours: vendor/tree-sitter/VERSIONS says which, and when it can go.
 [patch.crates-io]
 tree-sitter = { path = "vendor/tree-sitter/rust" }
-
-# The core's tests go through very many orders of events: so they take 41% less of a computer's time, and building it takes no more.
-[profile.dev.package.deckhand-core]
-opt-level = 1
-[profile.dev.package.deckhand-engine]
-opt-level = 1
-[profile.dev.package.deckhand-settings]
-opt-level = 1
-[profile.dev.package.deckhand-policy]
-opt-level = 1
-[profile.dev.package.deckhand-terminal]
-opt-level = 1
-[profile.dev.package.deckhand-launch]
-opt-level = 1
-[profile.dev.package.deckhand-workspace]
-opt-level = 1
-[profile.dev.package.deckhand-ledger]
-opt-level = 1
-[profile.dev.package.deckhand-docs]
-opt-level = 1
-[profile.dev.package.deckhand-activity]
-opt-level = 1
-[profile.dev.package.deckhand-memory]
-opt-level = 1
-[profile.dev.package.deckhand-harness]
-opt-level = 1
 
 # Its tests say how long a text written to hurt may take, which says something only for optimised C and Rust.
 [profile.dev.package.deckhand-syntax]
@@ -162,6 +138,18 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.memchr]
 opt-level = 3
+# Most of what the random tests do is in these. They are compiled once, for all lanes. Not so our own crates: at 1 their tests take
+# less (deckhand-protocol's 37 s of a processor in place of 98), but each build of them four times as long (1030 s, not 255)
+[profile.dev.package.serde_json]
+opt-level = 3
+[profile.dev.package.serde_core]
+opt-level = 3
+[profile.dev.package.proptest]
+opt-level = 3
+[profile.dev.package.rand_chacha]
+opt-level = 3
+[profile.dev.package."rand_core@0.9.5"]
+opt-level = 3
 
 # The core and the holder catch a panic at their boundaries, so everything but the CLI unwinds. Cargo
 # can't set this for one package, so the CLI has a profile of its own:
@@ -179,3 +167,12 @@ panic = "abort"
 inherits = "release"
 debug-assertions = true
 overflow-checks = true
+
+# The long tests (scripts/check-rust.sh long): with the same assertions, but built in half the time
+[profile.long]
+inherits = "release"
+opt-level = 1
+debug-assertions = true
+overflow-checks = true
+codegen-units = 256
+lto = "off"

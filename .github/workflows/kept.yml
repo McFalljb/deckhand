@@ -1,0 +1,78 @@
+# What each branch's checks begin from: the trunk's build, made anew from nothing after each push to it, and
+# read by .github/scripts/kept.py. Nothing waits for it. Only the newest one is there: an older one goes when the next is up.
+name: Kept builds
+
+on:
+  push:
+    branches: [main, feat/rust-core]
+    paths: ["crates/**", "window/**", "vendor/**", "schema/**", "Cargo.*", ".cargo/**", "rust-toolchain.toml", "scripts/check-rust.sh", ".github/workflows/kept.yml", ".github/actions/**", ".github/scripts/kept.py"]
+  workflow_call: # ci.yml's `keep`: for a branch of its own, by hand
+
+permissions:
+  contents: read
+  actions: write # it removes the one before
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: kept-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # the same commands, features and variables as the job in ci.yml that begins from it, or cargo builds it all again
+        include:
+          - { name: linux, os: ubuntu-latest, folders: target, run: scripts/check-rust.sh links }
+          - { name: long, os: ubuntu-latest, folders: target, run: scripts/check-rust.sh long-pack && rm target/tests.tar.zst }
+          - { name: refused, os: ubuntu-latest, folders: target, run: scripts/check-rust.sh refused }
+          - { name: web, os: ubuntu-latest, folders: target, run: export CARGO_PROFILE_DEV_OPT_LEVEL=1; cargo build --locked -p deckhand-sim && cargo build --locked -p deckhand-client --example deckhand-bridge }
+          - { name: mac, os: macos-15, folders: target, run: BUILD_ONLY=1 scripts/check-rust.sh mac }
+          - { name: window-macOS-0, os: macos-15, folders: window/target, run: python3 tests/window.py --part 1/2 }
+          - { name: window-macOS-1, os: macos-15, folders: window/target target, run: python3 tests/window.py --part 2/2 }
+          - { name: scenes, os: macos-15, folders: window/target, run: unset DECKHAND_NO_CEF; scripts/fetch-cef.sh && python3 scripts/window_cargo.py build }
+          - { name: window-Linux-2, os: ubuntu-latest, folders: window/target, run: "cd window && cargo test --locked --no-run -p 'deckhand*'" }
+          - { name: window-Windows-3, os: windows-latest, folders: window/target target, run: "(cd window && cargo test --locked --no-run -p 'deckhand*') && .github/scripts/shared-crates.sh --no-run" }
+    name: kept (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      DECKHAND_NO_CEF: "1"
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld # ci.yml says why
+    steps:
+      - name: Line ends as they are committed
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
+        with:
+          odin: "false"
+          cef: ${{ matrix.name == 'scenes' }}
+          rust: ${{ contains(matrix.folders, 'window') }}
+          crates: ${{ !contains(matrix.folders, 'window') }}
+          kept: none
+      - name: Build
+        run: ${{ matrix.run }}
+      - name: Pack
+        run: python3 -I .github/scripts/kept.py pack ${{ matrix.name }} ${{ matrix.folders }}
+      - id: up
+        uses: actions/upload-artifact@v4
+        with:
+          name: kept-${{ matrix.name }}
+          path: kept/${{ matrix.name }}.tar.zst
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+      - name: The one before goes
+        continue-on-error: true
+        env: { GH_TOKEN: "${{ github.token }}", NAME: "kept-${{ matrix.name }}", NEW: "${{ steps.up.outputs.artifact-id }}" }
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=100" \
+            --jq ".artifacts[] | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id and .workflow_run.head_branch == \"$GITHUB_REF_NAME\" and .id < $NEW) | .id" |
+            while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done

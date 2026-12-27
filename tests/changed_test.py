@@ -33,6 +33,10 @@ class Changed(unittest.TestCase):
             "web/src/app/atlas_wire.gen.ts": {"hooks", "unit", "guards"},
             "build.sh": set(changed.JOBS),
             "vendor/sqlite/sqlite3.c": set(changed.JOBS),
+            "schema/smt/caps.json": {"guards"},
+            "tests/import-v1/make.py": {"guards", "runner-tests"},
+            "tests/readonly-corpus/words.txt": {"guards", "runner-tests"},
+            "schema/released-v1.json": {"hooks", "unit", "window", "wires", "guards"},
             "a/new/place.txt": {"hooks", "unit", "guards"},
         }.items():
             self.assertEqual(set(changed.jobs([file])), jobs, file)

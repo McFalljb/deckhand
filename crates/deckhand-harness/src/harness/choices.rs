@@ -375,6 +375,9 @@ fn with(model: &Model, it: &AgentConfigure) -> Result<(Choice, Choice), Refusal>
             if key.0.is_none() && facts.accounts.is_some_and(|it| it.shared.is_some()) {
                 return Err(Refusal::new(ErrorCode::Unsupported, format!("The accounts of {} have their default in a list that Pi has, too. Choose it with `agent.account.set_default`.", facts.name)));
             }
+            if let Some(one) = &one {
+                accounts::available(model, &key.1, &one.folder)?;
+            }
             is.account = one.map(|one| Account { name: Line::cleaned(one.name.as_str()), folder: one.folder });
         }
         HarnessSetting::Fallback(it) => is.fallback = flags::said(facts, it.model.as_ref(), None, &[])?.model,
@@ -518,6 +521,7 @@ impl Handle<Harnesses> for AgentConfigureReset {
                 return Err(Refusal::new(ErrorCode::Stale, "Something else was chosen there since."));
             }
             if let Some(account) = to.account.as_ref().filter(|it| now.account.as_ref() != Some(it)) {
+                accounts::available(cx.model, &at.1, &account.folder)?;
                 let all = accounts::all(cx.model, adapter::of(cx.model, &at.1)?)?;
                 if !all.iter().any(|it| it.folder == account.folder && !it.is_gone) {
                     return Err(Refusal::new(ErrorCode::Gone, format!("The account {} isn't there any more. Add it again first.", account.name)));

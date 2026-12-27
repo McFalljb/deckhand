@@ -695,3 +695,38 @@ fn an_agent_that_starts_one_on_another_account_is_known_to() {
     assert_eq!([is(&mut desk, Some("old")), is(&mut desk, Some("work"))], [false, false], "a name that isn't there starts nothing");
     ends(&mut desk, child);
 }
+
+#[test]
+fn removal_and_project_selection_exclude_each_other_until_the_worker_is_gone() {
+    for late in [false, true] {
+        let (mut desk, mut window) = a_project();
+        let choose = |desk: &mut Desk, name| desk.tries(|cx| sets("shares", here(), account(name)).run(cx).map(drop));
+        let remove = || AgentAccountRemove { harness: "shares".parse().unwrap(), account: name("work") };
+        files(&desk).put(LIST, r#"{"accounts":[{"name":"work","label":"Office","storage":"file"}]}"#);
+        looks_at_all(&mut desk);
+        choose(&mut desk, Some("Office")).unwrap();
+        assert_eq!(code(&does(&mut desk, &mut window, remove())), Some(ErrorCode::NotNow));
+        choose(&mut desk, None).unwrap();
+        let before = list(&desk);
+        desk.asks(&mut window, remove());
+        assert!(desk.is_at_work("Edits"));
+        assert_eq!(code(&choose(&mut desk, Some("Office"))), Some(ErrorCode::Busy));
+        if late {
+            desk.later(Duration::from_secs(16));
+            assert_eq!(code(&choose(&mut desk, Some("work"))), Some(ErrorCode::Busy));
+        } else {
+            files(&desk).put(format!("{LIST}.lock"), "{}");
+        }
+        desk.works("Edits");
+        desk.later(Duration::from_secs(1));
+        login::goes_on(&mut desk);
+        assert_eq!(list(&desk), before);
+        if !late {
+            files(&desk).delete(format!("{LIST}.lock"));
+        }
+        choose(&mut desk, Some("work")).unwrap();
+        choose(&mut desk, None).unwrap();
+        assert_eq!(code(&does(&mut desk, &mut window, remove())), None);
+        assert_eq!(code(&choose(&mut desk, Some("Office"))), Some(ErrorCode::NotFound));
+    }
+}

@@ -1239,6 +1239,52 @@ impl Handle<Harnesses> for AgentAccountRename {
         Ok(Done {}.into())
     }
 }
+#[derive(Debug, Clone, PartialEq)]
+struct Removing {
+    key: (HarnessId, Place),
+    operation: crate::engine::UnitNo,
+    place: Where,
+}
+impl Step for Removing {
+    type Came = Known;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Known, Refusal>) -> Outcome<Done> {
+        let known = came?;
+        assert_eq!(cx.model[Harnesses].removing.remove(&self.key), Some((self.operation, None)));
+        is_known(cx, &self.place, known);
+        Ok(Done {}.into())
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: crate::engine::GivenUp, _: &Refusal) {
+        let now = cx.now().mono;
+        if let Some((operation, at)) = cx.model[Harnesses].removing.change(&self.key)
+            && *operation == self.operation
+        {
+            *at = Some(now);
+        }
+    }
+}
+/// An unanswered worker can still write. Forget the old scan only once even a timed-out worker is through.
+pub(super) fn reconcile(cx: &mut Cx<'_>) {
+    let now = cx.now().mono;
+    let due: Vec<_> = cx.model[Harnesses].removing.iter().filter(|(_, (_, at))| at.is_some_and(|at| at <= now)).map(|(key, (op, _))| (key.clone(), *op)).collect();
+    for (key, op) in due {
+        if cx.is_at_work(|step: &Removing| step.operation == op && step.key == key) {
+            cx.model[Harnesses].removing.insert(key, (op, Some(now.after(Duration::from_secs(1)))));
+        } else {
+            cx.model[Harnesses].removing.remove(&key);
+            cx.model[Harnesses].seen.remove(&key.0);
+            if let Ok(harness) = adapter::of(cx.model, &key.0) {
+                scans(cx, harness);
+            }
+        }
+    }
+}
+pub(super) fn available(model: &Model, id: &HarnessId, folder: &Place) -> Result<(), Refusal> {
+    if model[Harnesses].removing.get(&(id.clone(), folder.clone())).is_some() {
+        return Err(Refusal::new(ErrorCode::Busy, "This account is being removed."));
+    }
+    Ok(())
+}
 impl Handle<Harnesses> for AgentAccountRemove {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let (harness, place) = shared(cx.model, &self.harness)?;
@@ -1257,7 +1303,11 @@ impl Handle<Harnesses> for AgentAccountRemove {
             }
             // (a folder that is gone needs no guard)
             let dir = (!one.is_gone).then(|| one.folder.clone());
-            return cx.wait(on::work(Edits { place: place.clone(), of: Some((name.clone(), one.folder, method)), edit: Edit::Remove(name, dir) }), Changed(place));
+            let key = (self.harness, one.folder.clone());
+            available(cx.model, &key.0, &key.1)?;
+            let operation = cx.unit();
+            cx.model[Harnesses].removing.insert(key.clone(), (operation, None));
+            return cx.wait(on::work(Edits { place: place.clone(), of: Some((name.clone(), one.folder, method)), edit: Edit::Remove(name, dir) }), Removing { key, operation, place });
         }
         change(cx, &self.harness, &one.folder, |row| (row.added, row.removed) = (false, true))?;
         let last = &mut cx.model[Harnesses].last;

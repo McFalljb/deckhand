@@ -97,6 +97,8 @@ state! {
         replaced: Kept<ChangeId, choices::Replaced> = "harness_choices_replaced",
         /// What they said of the folder of an account.
         accounts: Kept<(HarnessId, Place), accounts::Listed> = "harness_accounts",
+        /// While a shared profile is being removed, no project can choose it. A late worker keeps its fence.
+        removing: Live<(HarnessId, Place), (crate::engine::UnitNo, Option<Moment>)>,
         /// What they started last: in a project, and anywhere under `None`.
         last: Kept<(Option<ProjectId>, HarnessId), accounts::Used> = "harness_last",
         /// The accounts' folders as a worker saw them.
@@ -144,11 +146,12 @@ impl Domain for Harnesses {
         login::start(cx);
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
-        [composer::next(model, now), find::next(model)].into_iter().flatten().min()
+        [composer::next(model, now), find::next(model), model[Harnesses].removing.iter().filter_map(|(_, (_, at))| *at).min()].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {
         composer::due(cx);
         find::due(cx);
+        accounts::reconcile(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         composer::hear(cx, news);

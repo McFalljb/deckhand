@@ -41,10 +41,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, ProjectId},
     number::Count,
-    policy::{
-        AgentRights, Control, Decision, Level, Policies, Policy as Rules, PolicyAct, PolicyCapability, PolicyChange, PolicyControl, PolicyFollow, PolicyPreset, PolicyReach, PolicyScript, Reach,
-        StandingApproval, Stranded,
-    },
+    policy::{AgentRights, Control, Decision, Level, Policies, Policy as Rules, PolicyChange, PolicyFollow, PolicyPreset, Reach, StandingApproval, Stranded},
     view::{PolicyView, PolicyWithin, SettingsView, ViewName, Views},
     which::{Place, Yes},
 };
@@ -105,6 +102,11 @@ impl Policy {
     /// What holds where no project says otherwise.
     pub fn everywhere(&self) -> &Rules {
         &self.set().everywhere
+    }
+    /// Every level that holds somewhere: where no project says otherwise, and in each that does.
+    pub fn levels(&self) -> impl Iterator<Item = Level> {
+        let set = self.set();
+        [None].into_iter().chain(set.projects.iter().map(|own| Some(&own.project))).map(|place| set.within(place).level)
     }
     /// Where this core can't read what the user chose.
     fn unread(&self) -> BTreeSet<Option<ProjectId>> {
@@ -207,21 +209,30 @@ impl Policy {
         }
     }
 
-    /// The one choice that sets this place back to what held there before that change, **tried on what holds now** and not worked out from
-    /// what the change is about: a preset sets much at once. (In a project, what it had from everywhere can be a choice of its own then.)
-    fn back(&self, place: Option<&ProjectId>, before: &Policies, change: &PolicyChange) -> Back {
+    /// The one choice that sets this place back to what was chosen there before that change, **tried on what is chosen now** and not worked out
+    /// from what the change is about: a preset sets much at once. In a project not only what holds counts, but also which of that is its own:
+    /// the rest goes on following what holds everywhere.
+    fn back(&self, place: Option<&ProjectId>, before: &Policies) -> Back {
+        let (now, was, is) = (self.set(), its_own(before, place), its_own(self.set(), place));
         // (what nobody could read here is gone now. That no choice brings back)
-        let holds = |set: &Policies| set.unread == before.unread && set.within(place) == before.within(place);
-        let had_none = place.is_some_and(|project| before.projects.iter().all(|own| own.project != *project));
-        if self.set() == before || !had_none && !matches!(change, PolicyChange::Follow(_)) && holds(self.set()) {
+        if now.unread != before.unread {
+            return Back::ByNone;
+        }
+        if is == was {
             return Back::AsItWas;
         }
         let gives_back = |by: &PolicyChange| {
-            let mut set = self.set().clone();
-            set.change(place, by.clone()).is_ok() && holds(&set)
+            let mut set = now.clone();
+            set.change(place, by.clone()).is_ok() && its_own(&set, place) == was
         };
-        let follow = had_none.then_some(PolicyChange::Follow(PolicyFollow {}));
-        follow.into_iter().chain(like(change)).find(gives_back).map_or(Back::ByNone, Back::By)
+        // If one choice does it, it is one of these: to follow, the only thing that is otherwise, something that the project had chosen, or a
+        // preset.
+        let follow = PolicyChange::Follow(PolicyFollow {});
+        let otherwise = Some(was[0].unlike(&is[0])).filter(|all| all.len() == 1).into_iter().flatten();
+        let own = before.projects.iter().filter(|own| Some(&own.project) == place).flat_map(|own| own.changes.clone());
+        let roles = || [None].into_iter().chain(AgentRole::ALL.iter().copied().map(Some));
+        let presets = Level::ALL.iter().flat_map(|preset| roles().map(|role| PolicyChange::Preset(PolicyPreset { preset: *preset, role })));
+        [follow].into_iter().chain(otherwise).chain(own).chain(presets).find(gives_back).map_or(Back::ByNone, Back::By)
     }
     fn choose(&mut self, place: &Option<ProjectId>, change: PolicyChange) -> Result<(), Refusal> {
         change.fits(place.as_ref())?;
@@ -245,19 +256,19 @@ impl Policy {
     }
 }
 
-/// Every choice about the same as this one.
-fn like(change: &PolicyChange) -> Vec<PolicyChange> {
-    use PolicyChange as C;
-    match change.clone() {
-        C::Preset(it) => Level::ALL.iter().map(|preset| C::Preset(PolicyPreset { preset: *preset, ..it.clone() })).collect(),
-        C::Capability(it) => Decision::ALL.iter().map(|decision| C::Capability(PolicyCapability { decision: *decision, ..it.clone() })).collect(),
-        C::Act(it) => Decision::ALL.iter().map(|decision| C::Act(PolicyAct { decision: *decision, ..it.clone() })).collect(),
-        C::Control(it) => Control::ALL.iter().map(|control| C::Control(PolicyControl { control: *control, ..it.clone() })).collect(),
-        C::Reach(it) => Reach::ALL.iter().map(|reach| C::Reach(PolicyReach { reach: *reach, ..it.clone() })).collect(),
-        C::Script(it) => Decision::ALL.iter().map(|decision| C::Script(PolicyScript { decision: *decision, ..it.clone() })).collect(),
-        // (what the project had chosen itself is gone, and that can have been one preset)
-        C::Follow(_) => Level::ALL.iter().map(|preset| C::Preset(PolicyPreset { preset: *preset, role: None })).collect(),
+/// What is chosen at this place, so that two of these are the same just if nobody could ever tell the two places apart: of a project what it
+/// comes to on two sets of rules that have nothing in common. What it chose itself is the same on both, and all else follows them.
+fn its_own(set: &Policies, place: Option<&ProjectId>) -> Vec<Rules> {
+    if place.is_none() {
+        return vec![set.everywhere.clone()];
     }
+    let least = Rules::unread();
+    let mut most = Rules { level: Level::Free, ..least.clone() };
+    for role in most.roles.values_mut() {
+        (role.control, role.reach) = (Control::Deckhand, Reach::PairedMachines);
+        role.capabilities.values_mut().chain(role.acts.values_mut()).for_each(|decision| *decision = Decision::Allow);
+    }
+    [least, most].map(|everywhere| Policies { everywhere, unread: vec![], ..set.clone() }.within(place)).into()
 }
 
 /// What this agent may do now, whoever started it and whatever was changed since. `None`: nothing.
@@ -402,7 +413,7 @@ impl Handle<Policy> for PolicySet {
         cx.model[Policy].choose(&place, self.change.clone())?;
         // (most choices give one more and another less, so none is told apart)
         cx.lasts();
-        let back = cx.model[Policy].back(place.as_ref(), &before, &self.change);
+        let back = cx.model[Policy].back(place.as_ref(), &before);
         cx.tell(News::Set { set: self, before: before.within(place.as_ref()).into(), back });
         Ok(Done {}.into())
     }

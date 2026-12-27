@@ -1104,7 +1104,17 @@ fn a_choice_is_on_the_drive_before_it_is_answered() {
     assert!(desk.answer(&mut window) == Heard::Done && on_drive(&desk));
 }
 
-/// Whoever hears of a choice is told what held before, and the one choice that brings it back, if one does: chosen, it does.
+/// What holds at a place now, and in a project also once the user chose each preset for everywhere: so it shows what the project chose itself.
+fn sooner_or_later(set: &Policies, place: Option<&ProjectId>) -> Vec<Rules> {
+    let later = Level::ALL.iter().filter(|_| place.is_some()).map(|level| {
+        let mut set = set.clone();
+        set.change(None, preset(*level)).unwrap();
+        set.within(place)
+    });
+    [set.within(place)].into_iter().chain(later).collect()
+}
+/// Whoever hears of a choice is told what held before, and the one choice that brings it back, if one does: chosen, it does, also for whatever
+/// is chosen for everywhere later.
 #[test]
 fn a_choice_says_how_what_held_before_comes_back() {
     let act = |decision| PolicyChange::Act(PolicyAct { role: TAB, act: Act::Delete, decision });
@@ -1119,8 +1129,8 @@ fn a_choice_says_how_what_held_before_comes_back() {
     .concat();
     let mut seen = [0; 3];
     for place in [None, Some(project(1))] {
-        // Each choice after each two others.
-        for (first, second) in everything.iter().flat_map(|first| everything.iter().map(move |second| (first, second))) {
+        // Each choice after each two others. (The other way round those two come to the same, or the later one is all there is.)
+        for (first, second) in everything.iter().enumerate().flat_map(|(n, first)| everything[..=n].iter().map(move |second| (first, second))) {
             let mut policy = Policy::default();
             policy.work_out();
             drop(policy.choose(&place, first.clone()));
@@ -1133,19 +1143,24 @@ fn a_choice_says_how_what_held_before_comes_back() {
                 if now.choose(&place, change.clone()).is_err() {
                     continue;
                 }
-                let (holds, back) = (now.set().within(place.as_ref()), now.back(place.as_ref(), &before, change));
+                let was = sooner_or_later(&before, place.as_ref());
+                let (is, back) = (sooner_or_later(now.set(), place.as_ref()), now.back(place.as_ref(), &before));
                 seen[match &back {
                     Back::AsItWas => {
-                        assert_eq!(holds, before.within(place.as_ref()));
+                        assert_eq!(is, was, "{first:?}, {second:?}, {change:?}");
                         0
                     }
                     Back::By(by) => {
                         now.choose(&place, by.clone()).unwrap();
-                        assert_eq!(now.set().within(place.as_ref()), before.within(place.as_ref()), "{first:?}, {second:?}, {change:?}: {by:?}");
+                        assert_eq!(sooner_or_later(now.set(), place.as_ref()), was, "{first:?}, {second:?}, {change:?}: {by:?}");
                         1
                     }
                     Back::ByNone => {
-                        assert!(matches!(change, PolicyChange::Preset(_) | PolicyChange::Follow(_)), "{first:?}, {second:?}, {change:?}");
+                        for by in &everything {
+                            let mut set = now.set().clone();
+                            let is_back = set.change(place.as_ref(), by.clone()).is_ok() && set.within(place.as_ref()) == was[0] && sooner_or_later(&set, place.as_ref()) == was;
+                            assert!(!is_back, "{first:?}, {second:?}, {change:?}: {by:?}");
+                        }
                         2
                     }
                 }] += 1;
@@ -1164,7 +1179,49 @@ fn nothing_brings_back_what_nobody_could_read() {
             let policy = &mut cx.model[Policy];
             let before = policy.set().clone();
             policy.choose(&None, preset(Level::Free)).unwrap();
-            assert_eq!(policy.back(None, &before, &preset(Level::Free)), Back::ByNone);
+            assert_eq!(policy.back(None, &before), Back::ByNone);
         });
+    }
+}
+/// A project chose something for a while. Undone, it follows what holds everywhere again, and doesn't keep what that was at the time. If it has
+/// something else of its own, no single choice does that, and none is offered that would only seem to.
+#[test]
+fn what_a_project_chose_for_a_while_doesnt_stay_with_it() {
+    let writes = |decision| PolicyChange::Act(PolicyAct { role: TAB, act: Act::WriteSkill, decision });
+    for has_another in [false, true] {
+        let mut policy = Policy::default();
+        policy.work_out();
+        if has_another {
+            policy.choose(&Some(project(1)), files(TAB, Decision::Ask)).unwrap();
+        }
+        let before = policy.set().clone();
+        policy.choose(&Some(project(1)), writes(Decision::Deny)).unwrap();
+        let back = policy.back(Some(&project(1)), &before);
+        assert_eq!(back, if has_another { Back::ByNone } else { Back::By(PolicyChange::Follow(PolicyFollow {})) });
+        let Back::By(by) = back else { continue };
+        policy.choose(&Some(project(1)), by).unwrap();
+        policy.choose(&None, writes(Decision::Deny)).unwrap();
+        assert_eq!(policy.set().within(Some(&project(1))).roles[&TAB].acts[&Act::WriteSkill], Decision::Deny);
+    }
+}
+/// A project had chosen one thing of its own, whichever, and follows again. That one choice brings it back, also if just the same held
+/// everywhere at the time.
+#[test]
+fn the_one_thing_that_a_project_had_chosen_comes_back() {
+    for only in [
+        PolicyChange::Act(PolicyAct { role: TAB, act: Act::Delete, decision: Decision::Deny }),
+        PolicyChange::Act(PolicyAct { role: TAB, act: Act::WriteSkill, decision: Decision::Allow }),
+        files(TAB, Decision::Ask),
+        PolicyChange::Control(PolicyControl { role: TAB, control: Control::Deckhand }),
+        PolicyChange::Reach(PolicyReach { role: TAB, reach: Reach::OwnSession }),
+        PolicyChange::Preset(PolicyPreset { preset: Level::Free, role: Some(AgentRole::Job) }),
+        preset(Level::Strict),
+    ] {
+        let mut policy = Policy::default();
+        policy.work_out();
+        policy.choose(&Some(project(1)), only.clone()).unwrap();
+        let before = policy.set().clone();
+        policy.choose(&Some(project(1)), PolicyChange::Follow(PolicyFollow {})).unwrap();
+        assert_eq!(policy.back(Some(&project(1)), &before), Back::By(only));
     }
 }

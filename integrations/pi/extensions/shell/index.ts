@@ -46,6 +46,7 @@ import { StringDecoder } from "node:string_decoder";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { cleanLine } from "../../lib/core/line.ts";
 import type { Fact, TaskBeganFact } from "../../lib/core/shared/net/protocol.ts";
 import { loadedCommands, loadedTools } from "../../lib/claims.ts";
 import { checkCommand, redact, scratchEnv } from "../../lib/guardrails.ts";
@@ -562,7 +563,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	/** End a watch whose pattern ran out of time; a command the monitor started is stopped too. */
 	function failWatch(t: Task, w: Watch) {
 		const left = endWatch(t);
-		core?.report({ fact: "task_output", task: t.id, matched: [`Monitor ended: ${w.failed}`] });
+		core?.report({ fact: "task_output", task: t.id, matched: [cleanLine(`Monitor ended: ${w.failed}`)] });
 		if (w.owns) {
 			t.quiet = true;
 			stop(t, "stopped: monitor pattern too slow");
@@ -590,7 +591,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	function takePending(w: Watch, t: Task): string[] {
 		const lines = w.pending.splice(0);
 		if (core && (lines.length || w.skippedBytes)) {
-			const matched = lines.map((l) => l.replace(/[\x00-\x1f\x7f]/g, " "));
+			const matched = lines.map((l) => cleanLine(l));
 			if (w.skippedBytes) matched.push(`Skipped ${w.skippedBytes} bytes of output`);
 			if (w.notices + 1 === MAX_NOTICES) matched.push("Watch ended after 50 batches; the command keeps running.");
 			core.report({ fact: "task_output", task: t.id, matched, more_matched: w.skipped || undefined });
@@ -726,7 +727,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 			core.report({ fact: "task_ended", task: t.id, file: t.out,
 				exit: signal ? { signal: os.constants.signals[signal] } : { code: code! },
 				stopped: t.quiet, failed: !t.quiet && (!!t.reason || !!signal || code !== 0),
-				message: t.reason, warnings: [failed, leftover ? "Processes remain in the group; stop them with bg_control." : undefined].filter(Boolean) as string[],
+				message: t.reason && cleanLine(t.reason), warnings: [failed && cleanLine(failed), leftover ? "Processes remain in the group; stop them with bg_control." : undefined].filter(Boolean) as string[],
 				output: logTail(tails, t.out) });
 			refresh();
 			return;
@@ -1263,13 +1264,13 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 			}, ms);
 			item = { id, prompt, due: Date.now() + ms, timer };
 			wakes.set(id, item);
-			began = { task: id, kind: "timer", title: clip(prompt).replace(/\s/g, " "), timeout_ms: ms };
+			began = { task: id, kind: "timer", title: cleanLine(clip(prompt)), timeout_ms: ms };
 		} else {
 			if (typeof p.command !== "string" || !p.command.trim()) throw new Error("A command is required.");
 			const t = await start(p.command, p.folder, p.watch === undefined ? timeout : undefined, ctx, signal);
 			item = t;
 			if (p.watch !== undefined) watch(t, re, timeout, true);
-			began = { task: t.id, kind: p.detached ? "detached" : p.watch !== undefined ? "watch" : "command", title: clip(t.command).replace(/\s/g, " "), command: redact(t.command, true), pid: t.pid, elsewhere: p.elsewhere, timeout_ms: p.timeout_ms };
+			began = { task: t.id, kind: p.detached ? "detached" : p.watch !== undefined ? "watch" : "command", title: cleanLine(clip(t.command)), command: redact(t.command, true), pid: t.pid, elsewhere: p.elsewhere, timeout_ms: p.timeout_ms };
 		}
 		core.running.set(item.id, began);
 		refresh();

@@ -7,6 +7,7 @@ import path from "node:path";
 import * as sdk from "@earendil-works/pi-coding-agent";
 import { agentOf, type Pi } from "../../lib/core/agent.ts";
 import { No } from "../../lib/core/calls.ts";
+import { cleanLine } from "../../lib/core/line.ts";
 import { argumentsOf, commands, image, lineTool, waiting, wire } from "../../lib/core/tools.ts";
 import { nextStep, offered, OFFERED, PAGES, promptGuidelines, roleAlways, TOOLS } from "../../lib/core/shared/pi.gen.ts";
 import type { Fact, TaskBeganFact, Welcome } from "../../lib/core/shared/net/protocol.ts";
@@ -52,7 +53,8 @@ export default function core(pi: sdk.ExtensionAPI, opts: Options = {}) {
 	const running = new Map<string, TaskBeganFact>(), dialogs = new Map<string, string>();
 	const stopping = new AbortController(), attach = new Attacher();
 	const checked = new Map<string, string>();
-	const registered = new Set<string>(), disabled = new Set<string>(), lines = new Set<string>();
+	const registered = new Set<string>(), disabled = new Set<string>();
+	let lines = new Set<string>();
 	const current = () => !stopping.signal.aborted && (!conversation || conversation === ctx.sessionManager.getSessionId());
 	const env = (base?: NodeJS.ProcessEnv) => {
 		if (!current()) throw new Error("This Pi session has ended");
@@ -62,9 +64,10 @@ export default function core(pi: sdk.ExtensionAPI, opts: Options = {}) {
 	const owned = (name: string) => here(pi.getAllTools().find((t) => t.name === name)?.sourceInfo?.path);
 	const ours = (name: string) => registered.has(name) && owned(name);
 	const profile = { get shell() { return shellOn; }, has: (name: string) => ours(name) && active().includes(name), may: (cmd: string) => !!welcome?.commands.includes(cmd) };
-	const model = (): Fact[] => selected?.id ? [{ fact: "model", model: one(selected.id), provider: selected.provider, thinking }] : [];
+	const line = (s: unknown) => cleanLine(one(s));
+	const model = (): Fact[] => selected?.id ? [{ fact: "model", model: line(selected.id), provider: selected.provider && line(selected.provider), thinking: thinking && line(thinking) }] : [];
 	const todos = (): Fact => ({ fact: "todos", todos: todosFromBranch(ctx.sessionManager.getBranch()).tasks.filter((t) => t.status !== "deleted").map((t) => ({
-		text: one(t.subject), doing: t.activeForm ? one(t.activeForm) : undefined, state: t.status === "completed" ? "done" : t.status === "in_progress" ? "working" : "pending",
+		text: line(t.subject), doing: t.activeForm ? line(t.activeForm) : undefined, state: t.status === "completed" ? "done" : t.status === "in_progress" ? "working" : "pending",
 	})) });
 	const idle = () => ctx.isIdle() && !ctx.hasPendingMessages() && !dialogs.size && !turn && !compacting && !running.size;
 	const callbacks: Pi = {
@@ -73,8 +76,8 @@ export default function core(pi: sdk.ExtensionAPI, opts: Options = {}) {
 			if (!current() || state.is !== "live") return;
 			const changed = JSON.stringify(welcome?.commands) !== JSON.stringify(offer?.commands);
 			welcome = offer;
-			if (started && changed && !shellOn) void refreshLines().then(project);
-			if (started) project();
+			if (started && changed && !shellOn) void refreshLines();
+			else if (started) project();
 			if (ready) { pi.events.emit(MODE_EVENT, profile.may("panel.set")); sidebar.refresh(); }
 		},
 		retired() { news.abandon(); stopping.abort(); },
@@ -172,11 +175,26 @@ export default function core(pi: sdk.ExtensionAPI, opts: Options = {}) {
 	pi.registerCommand(RELOAD_COMMAND, { description: "Reload Pi for Deckhand", async handler(_, c) {
 		if (current()) try { await c.reload(); } catch (error) { reload?.(error); }
 	} });
+	function chapter() {
+		const file = ctx.sessionManager.getSessionFile();
+		return { conversation: `conv_${conversation}`, resumed: ctx.sessionManager.getBranch().length > 0, folder: ctx.cwd, ...(file && { file }) };
+	}
 	pi.on("session_start", async (_e, c) => {
 		ctx = c;
 		conversation = c.sessionManager.getSessionId();
 		selected = c.model;
 		thinking = pi.getThinkingLevel?.();
+		if (started) {
+			// A conversation switch keeps this extension and its already wrapped bash.
+			news.abandon();
+			attach.clear();
+			dialogs.clear();
+			checked.clear();
+			turn = compacting = false;
+			if (ready) loaded.conversation(chapter());
+			project();
+			return;
+		}
 		const builtin = pi.getAllTools().find((t) => t.name === "bash")?.sourceInfo?.source === "builtin";
 		shellOn = opts.shell !== false && builtin && active().includes("bash");
 		if (shellOn) {
@@ -195,27 +213,26 @@ export default function core(pi: sdk.ExtensionAPI, opts: Options = {}) {
 			else shellOn = false;
 		}
 		welcome = await loaded.offer(VERSION);
-		await refreshLines();
 		started = true;
-		project();
+		await refreshLines();
 	});
 	async function refreshLines() {
-		lines.clear();
-		const offer = welcome;
-		if (!shellOn && current() && welcome?.caller.kind === "agent" && welcome.caller.role !== "job" && !readOnly) {
+		const offer = welcome, next = new Set<string>();
+		if (!shellOn && current() && welcome?.caller.kind === "agent" && welcome.caller.role !== "job") {
 			try {
 				const result = await lineTool(ctx.cwd, env(), stopping.signal);
-				if (!current() || offer !== welcome) return;
-				for (const t of result.tools) if (t.name === "deckhand_read" || t.name === "deckhand_run") lines.add(t.name);
+				for (const t of result.tools) if (t.name === "deckhand_read" || (!readOnly && t.name === "deckhand_run")) next.add(t.name);
 			} catch { /* fail closed if the CLI isn't installed */ }
 		}
+		if (!current() || offer !== welcome) return;
+		lines = next;
+		project();
 	}
 	function begin() {
 		if (!started || !current() || ready) return;
 		ready = true;
 		project();
-		const file = ctx.sessionManager.getSessionFile();
-		loaded.ready({ conversation: `conv_${conversation}`, resumed: ctx.sessionManager.getBranch().length > 0, folder: ctx.cwd, ...(file && { file }) });
+		loaded.ready(chapter());
 		pi.events.emit(MODE_EVENT, profile.may("panel.set"));
 	}
 	pi.on("resources_discover", () => {
@@ -224,7 +241,8 @@ export default function core(pi: sdk.ExtensionAPI, opts: Options = {}) {
 		const off = launchOmissions();
 		if (off.has("*")) return;
 		const dir = path.join(integrationDir(), "lib/core/shared/pi");
-		const pages = (kind: "skills" | "prompts", prefix: string) => Object.entries(PAGES[kind]).filter(([name, needs]) => !off.has(prefix + name) && offered(needs, profile)).map(([name]) => path.join(dir, kind, name + (kind === "prompts" ? ".md" : "")));
+		const atlas = welcome?.caller.kind === "agent" && welcome.caller.role === "atlas";
+		const pages = (kind: "skills" | "prompts", prefix: string) => Object.entries(PAGES[kind]).filter(([name, needs]) => (name !== "deckhand-atlas" || atlas) && !off.has(prefix + name) && offered(needs, profile)).map(([name]) => path.join(dir, kind, name + (kind === "prompts" ? ".md" : "")));
 		return { skillPaths: [...pages("skills", "skill:"), ...managedSkillDirs()], promptPaths: pages("prompts", "prompt:pi:") };
 	});
 	pi.on("before_agent_start", async (e, c) => {
@@ -233,7 +251,7 @@ export default function core(pi: sdk.ExtensionAPI, opts: Options = {}) {
 		begin();
 		project();
 		turn = true;
-		const got = await loaded.report([{ fact: "turn_began", prompt: one(e.prompt) || undefined }], { takesNews: true });
+		const got = await loaded.report([{ fact: "turn_began", prompt: line(e.prompt) || undefined }], { takesNews: true });
 		if (!current()) return;
 		const sections = e.systemPromptOptions?.sections;
 		const body = [agent.context, opts.role && roleAlways(opts.role, profile)].filter(Boolean).join("\n\n");
@@ -258,7 +276,7 @@ export default function core(pi: sdk.ExtensionAPI, opts: Options = {}) {
 	pi.on("model_select", (e) => { selected = e.model; report(...model()); project(); });
 	pi.on("thinking_level_select", (e) => { thinking = e.level; report(...model()); });
 	pi.on("ui_prompt_start", (e) => {
-		const dialog = randomUUID(), question = one(e.title) || "Pi is waiting for input";
+		const dialog = randomUUID(), question = line(e.title) || "Pi is waiting for input";
 		dialogs.set(dialog, question);
 		report({ fact: "dialog_opened", dialog, question });
 	});
@@ -282,6 +300,9 @@ export default function core(pi: sdk.ExtensionAPI, opts: Options = {}) {
 		report({ fact: "turn_ended", how: interrupted ? "interrupted" : error ? "failed" : question ? "question" : "finished", result: last?.content.filter((c) => c.type === "text").map((c) => c.text).join("\n") }, todos());
 	});
 	pi.on("agent_settled", (e) => { if (e.aborted) news.abandon(); });
+	if (opts.shell === false) pi.on("tool_call", (e) => {
+		if (e.toolName === "bash" || e.toolName === "bash_bg") return { block: true, reason: "Shell tools are disabled for this session." };
+	});
 	if (opts.guardrails !== false || readOnly) guardrails(readOnly, {
 		forceReadOnly: readOnly, current, builtin: () => shellOn && owned("bash"),
 		checked: (id, command) => { if (readOnly) checked.set(id, command); },
@@ -292,7 +313,7 @@ export default function core(pi: sdk.ExtensionAPI, opts: Options = {}) {
 	panels(pi, { current, readOnly, open });
 	pi.on("session_shutdown", async (e) => {
 		if (!loaded.current()) return;
-		loaded.retires();
 		if (e.reason === "quit" || e.reason === "exit") await agent.ends();
+		else loaded.retires();
 	});
 }

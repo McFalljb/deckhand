@@ -11,7 +11,7 @@ import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
 import { agentOf, type Agent, type Loaded, type Pi, type Registry, type Tool } from "../../lib/core/agent.ts";
 import { readFrame, textOf, writeMessage } from "../../lib/core/shared/net/frames.ts";
-import type { ConversationFact, Fact, News, Refusal } from "../../lib/core/shared/net/protocol.ts";
+import type { AgentRole, ConversationFact, Fact, News, Refusal } from "../../lib/core/shared/net/protocol.ts";
 import { Cutter } from "../../lib/core/socket.ts";
 
 export const TOKEN = ["hunt", "er2"].join("");
@@ -120,6 +120,7 @@ export class Broken {
 	readonly links: { readonly socket: Socket; readonly heard: any[] }[] = [];
 	readonly path;
 	offers: string[] | null = null;
+	role: AgentRole = "tab_agent";
 	pongs = true;
 	reply: (command: any) => object = () => ({});
 	constructor(t: TestContext) {
@@ -138,7 +139,7 @@ export class Broken {
 				const it = JSON.parse(textOf((readFrame(bytes) as { bytes: Uint8Array }).bytes));
 				heard.push(it);
 				if (!this.offers) continue;
-				if (heard.length === 1) this.says({ type: "welcome", protocol: 2, core, store_epoch: "00000000000000e1", caller: { kind: "agent", agent: "agt_1", role: "tab" }, commands: this.offers }, socket);
+				if (heard.length === 1) this.says({ type: "welcome", protocol: 2, core, store_epoch: "00000000000000e1", caller: { kind: "agent", agent: "agt_1", role: this.role }, commands: this.offers }, socket);
 				if (it.type === "ping" && this.pongs) this.says({ type: "pong", n: it.n }, socket);
 				if (it.type === "command") this.says({ type: "result", id: it.id, serial: ++serial, needs: { epoch: 1, rev: 1 }, result: { state: "final", answer: { end: "ok", reply: this.reply(it.command) } } }, socket);
 			}

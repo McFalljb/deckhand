@@ -1,6 +1,6 @@
 import "./subagent-env.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { Broken, prompt, settle, TOKEN } from "./core/core.ts";
@@ -12,7 +12,7 @@ import { PANELS_EVENT, PANEL_ACTION_EVENT, RELOAD_COMMAND } from "../lib/protoco
 installPiStubs();
 const { default: load } = await import("../extensions/core/index.ts");
 const entry = path.resolve(import.meta.dirname, "../extensions/core/index.ts");
-const commands = ["help", "agent.resume", "agent.report", "agent.start", "agent.send", "agent.reply", "agent.status", "agent.stop", "wait", "ask_user", "browser.screenshot", "app.screenshot", "panel.set", "panel.remove", "comment.take"];
+const commands = ["help", "state.get", "agent.resume", "agent.report", "agent.start", "agent.send", "agent.reply", "agent.status", "agent.stop", "wait", "ask_user", "browser.screenshot", "app.screenshot", "panel.set", "panel.remove", "comment.take"];
 function standIn(t: TestContext) {
 	const server = new Broken(t), name = t.name;
 	server.offers = commands;
@@ -29,17 +29,17 @@ function standIn(t: TestContext) {
 	const calls = (type: string) => heard().filter((it) => it.command?.type === type).map((it) => it.command);
 	const facts = (kind: string) => calls("agent.report").flatMap((it) => it.facts).filter((it) => it.fact === kind);
 	const place = { pid: process.pid, socket: server.path, token: TOKEN };
-	const mount = async (options = {}, sessionId = "a") => {
+	const mount = async (options = {}, sessionId = "a", wrapBash = false) => {
 		const f = createFakePi({ sessionId }), api = f.api("core", entry), typed: any[] = [];
 		let active = ["bash", "read", "write", "edit"], hook;
 		const all = api.getAllTools;
 		api.getAllTools = () => [...all(), { name: "bash", sourceInfo: { source: "builtin" } }];
 		api.getActiveTools = () => [...active];
 		api.setActiveTools = (names: string[]) => { active = names; };
-		api.setBashSpawnHook = (fn) => { hook = fn; };
+		if (!wrapBash) api.setBashSpawnHook = (fn) => { hook = fn; };
 		api.sendUserMessage = (...args) => { typed.push(args); };
 		const register = api.registerTool;
-		api.registerTool = (tool) => { register(tool); active.push(tool.name); };
+		api.registerTool = (tool) => { register(tool); if (!active.includes(tool.name)) active.push(tool.name); };
 		f.ctx.model = { id: "gpt-5", provider: "openai" };
 		load(api, { name, place, ...options });
 		assert.equal(f.tools.size, 0);
@@ -96,6 +96,57 @@ test("offer before registration, final winners after startup, per-generation she
 	await waitUntil(() => heard().some((m) => m.type === "answer" && m.call === 2 && m.answer.end === "ok"));
 	assert.equal(calls("agent.report").filter((c) => c.conversation.resumed !== undefined).length, 1);
 	assert.match((await g.fire("before_agent_start", { systemPrompt: "base" })).find((r) => r?.systemPrompt).systemPrompt, /Managed instructions/);
+});
+
+for (const role of ["tab_agent", "atlas"]) test(`the Atlas skill follows the ${role} caller, not the launch profile`, async (t) => {
+	const { server, mount } = standIn(t);
+	if (role === "atlas") server.role = role;
+	const f = await mount({ role: role === "atlas" ? "reviewer" : "atlas" });
+	const pages = await f.begin();
+	assert.equal(pages.skillPaths.some((p) => p.endsWith("/deckhand-atlas")), role === "atlas");
+});
+
+test("a second session_start starts a fresh conversation on the same wrapped shell", async (t) => {
+	const { server, mount, calls, facts } = standIn(t), f = await mount({}, "first", true);
+	await f.begin();
+	const bash = f.tools.get("bash")!.tool;
+	await f.fire("before_agent_start", { prompt: "old" });
+	const input = (await f.fire("input", { source: "interactive", text: "old" }))[0];
+	await f.fire("ui_prompt_start", { title: "still there?" });
+	await f.fire("session_before_compact");
+	server.says({ type: "news", news: [{ seq: 1, at: 1, quiet: true, news: { kind: "left_out", count: 9 } }] });
+	await settle();
+	const reply = server.reply;
+	server.reply = (c) => c.conversation?.conversation === "conv_fork" && c.conversation.resumed ? { context: "Fork instructions" } : reply(c);
+	f.ctx.sessionManager.getSessionId = () => "fork";
+	f.branch.push({ type: "message" });
+	await f.fire("session_start", { reason: "fork" });
+	await f.fire("message_start", { message: { role: "user", content: input.text } });
+	const next = await f.fire("before_agent_start", { prompt: "new", systemPrompt: "base" });
+	const reports = calls("agent.report");
+	assert.equal(reports.at(-1).conversation.conversation, "conv_fork");
+	const start = reports.find((c) => c.conversation.conversation === "conv_fork" && c.conversation.resumed);
+	assert.deepEqual(start.facts[0], { fact: "now", turn: false, running: [], dialogs: [] });
+	assert.equal(facts("comments_taken").length, 0);
+	assert.equal(next.some((r) => r?.message), false);
+	assert.match(next.find((r) => r?.systemPrompt).systemPrompt, /Fork instructions/);
+	server.says({ type: "call", call: 1, what: prompt(1) });
+	await waitUntil(() => f.typed.length);
+	assert.ok(f.api.getActiveTools().includes("bg_shell"));
+	assert.equal(bash.spawnHook({ env: {} }).env.DECKHAND_TOKEN, TOKEN);
+});
+
+test("quit flushes the final turn while an earlier report is in flight", async (t) => {
+	const { mount, facts } = standIn(t), f = await mount();
+	await f.begin();
+	await f.fire("before_agent_start", { prompt: "last" });
+	// No socket turn between these events: the dialog report still awaits its answer.
+	await f.fire("ui_prompt_start", { title: "question" });
+	await f.fire("agent_end", { messages: [] });
+	await f.fire("session_shutdown", { reason: "quit" });
+	assert.equal(facts("dialog_opened").length, 1);
+	assert.equal(facts("turn_ended").length, 1);
+	assert.equal(agentOf(t.name), null);
 });
 
 test("native tools use catalogue arguments, comments wait for evidence, screenshots return pictures", async (t) => {
@@ -187,6 +238,37 @@ test("background command reports redacted matches before its exit, timer bounds 
 	assert.equal(facts("task_ended")[1].stopped, true);
 });
 
+test("unseen characters stay out of reports and native Line arguments, not multiline Text", async (t) => {
+	const { mount, calls, facts } = standIn(t), f = await mount();
+	await f.begin();
+	const hidden = "\ufeff\u200b\x07\x85\u00ad\u061c\u180e\u200f\u202e\u206f\ufffb\u{e0041}", dirty = `left${hidden}right`;
+	f.branch.push({ type: "custom", customType: "rpiv-todo-state", data: { tasks: [{ subject: dirty, activeForm: dirty, status: "in_progress", id: 1 }] } });
+	await f.fire("session_tree");
+	await f.fire("ui_prompt_start", { title: dirty });
+	await f.fire("before_agent_start", { prompt: dirty });
+	await f.tool("agent_start", { harness: "pi", title: dirty, prompt: "a\nb" });
+	await f.tool("ask_user", { question: "a\nb", options: [dirty, { label: "😀".repeat(513), about: dirty }] });
+	await f.tool("bg_shell", { command: `printf '${dirty}'`, watch: ".*" });
+	await waitUntil(() => facts("task_ended").length);
+	const todo = facts("todos").at(-1).todos[0], ask = calls("ask_user")[0], start = calls("agent.start")[0];
+	for (const line of [todo.text, todo.doing, facts("turn_began")[0].prompt, facts("dialog_opened")[0].question,
+		start.title, ask.options[0].label, ask.options[1].about, facts("task_began")[0].title, facts("task_output")[0].matched[0]]) {
+		assert.match(line, /left *right/);
+	}
+	assert.deepEqual([start.prompt, ask.question, ask.options[1].label], ["a\nb", "a\nb", "😀".repeat(512)]);
+});
+
+test("a timed-out monitor reports even an overlong pattern as a single bounded warning", async (t) => {
+	const { mount, facts } = standIn(t), f = await mount();
+	await f.begin();
+	t.mock.method(Atomics, "wait", () => "timed-out");
+	await f.tool("bg_shell", { command: "printf line", watch: "a".repeat(600) });
+	await waitUntil(() => facts("task_ended").length);
+	const warning = facts("task_ended")[0].warnings[0];
+	assert.match(warning, /^pattern \/a/);
+	assert.ok([...warning].length <= 512);
+});
+
 test("forced reviewer keeps restrictions after a claim; approval cannot authorize a changed or retired command", async (t) => {
 	const { mount } = standIn(t), f = await mount({ readOnly: true });
 	await f.begin();
@@ -215,16 +297,27 @@ test("forced reviewer keeps restrictions after a claim; approval cannot authoriz
 	await blocked(g, "bash", { command: "echo ok" });
 });
 
+test("panel ratios are sent as integer percentages, including zero", async (t) => {
+	const { mount, calls } = standIn(t), f = await mount();
+	await f.begin();
+	const rows = [0, 0.425, 1, undefined].map((progress) => ({ text: "usage", progress }));
+	f.events.emit(PANELS_EVENT, [{ panel: "progress", rows }]);
+	const sent = await waitUntil(() => calls("panel.set").find((it) => it.panel === "progress"));
+	assert.deepEqual(sent.rows.map((r) => r.progress), [0, 43, 100, undefined]);
+});
+
 test("panel claims clear only their panel and actions keep complete identifiers", async (t) => {
 	const { server, mount, heard, calls } = standIn(t), f = await mount();
 	f.branch.push({ type: "custom", customType: "rpiv-todo-state", data: { tasks: [{ subject: "test", status: "pending", id: 1 }] } });
 	await f.begin();
 	await f.fire("session_tree");
 	await waitUntil(() => calls("panel.set").some((it) => it.panel === "todos"));
-	const row = { id: "row", text: "x", actions: [{ id: "a".repeat(33), label: "bad" }, { id: "ok", label: "go" }] };
-	f.events.emit(PANELS_EVENT, [{ panel: "extra", title: "Third party", rows: [row] }]);
+	const row = { id: "row", text: "x", actions: [{ id: "a".repeat(33), label: "bad" }, { id: "\u200bok", label: "hidden" }, { id: "ok", label: "go" }] };
+	f.events.emit(PANELS_EVENT, [{ panel: "extra", title: "Third party", rows: [row, { ...row, id: "row\u200b" }] }]);
 	await waitUntil(() => calls("panel.set").some((it) => it.panel === "extra"));
-	assert.deepEqual(calls("panel.set").find((it) => it.panel === "extra").rows[0].actions, [{ id: "ok", label: "go" }]);
+	const [first, second] = calls("panel.set").find((it) => it.panel === "extra").rows;
+	assert.deepEqual(first.actions, [{ id: "ok", label: "go" }]);
+	assert.deepEqual([second.id, second.actions], ["line:1", undefined]);
 	f.events.on(PANEL_ACTION_EVENT, (req) => { req.handled = true; req.reply({ ok: true, data: { focus_tab_id: "tab_9" } }); });
 	server.says({ type: "call", call: 8, what: { do: "panel", panel: "extra", row: "row", press: 3, action: "ok" } });
 	await waitUntil(() => heard().some((it) => it.type === "answer" && it.call === 8 && it.answer.reply.tab === "tab_9"));
@@ -276,10 +369,8 @@ test("watching a live task starts at its current offset and timeout leaves the t
 	assert.match(facts("task_ended")[1].message, /monitor timed out/);
 });
 
-test("no-shell tools use only the restricted CLI with the executing agent's identity", async (t) => {
-	const { mount } = standIn(t);
-	const bin = path.join(process.env.TMPDIR!, "cli");
-	mkdirSync(bin);
+function stubCli(t: TestContext) {
+	const bin = mkdtempSync(path.join(process.env.TMPDIR!, "cli"));
 	const before = process.env.PATH;
 	t.after(() => { process.env.PATH = before; });
 	process.env.PATH = `${bin}:${before}`;
@@ -290,6 +381,46 @@ process.stdin.once("data", (chunk) => {
  const result = method === "tools/list" ? {tools:[{name:"deckhand_read"},{name:"deckhand_run"}]} : {content:[{type:"text",text:params.arguments.command}]};
  console.log(JSON.stringify({id:1,result}));
 });`, { mode: 0o700 });
+}
+
+test("read-only no-shell agents keep the read tool and Deckhand skill but not the run tool", async (t) => {
+	stubCli(t);
+	const { mount } = standIn(t), f = await mount({ shell: false, readOnly: true });
+	const pages = await f.begin();
+	assert.ok(f.api.getActiveTools().includes("deckhand_read"));
+	assert.ok(!f.tools.has("deckhand_run"));
+	assert.ok(pages.skillPaths.some((p) => p.endsWith("/deckhand")));
+});
+
+test("a changed no-shell offer never drops retained tools or sends a partial hello", async (t) => {
+	stubCli(t);
+	const { server, mount } = standIn(t), f = await mount({ shell: false });
+	await f.begin();
+	const before = server.links.length, changes = [], set = f.api.setActiveTools;
+	f.api.setActiveTools = (names) => { changes.push(names); set(names); };
+	server.offers = commands.filter((name) => name !== "agent.start");
+	server.lose();
+	await waitUntil(() => server.links.length >= before + 2 && server.link.heard[0]);
+	assert.equal(changes.length, 1);
+	for (const tools of [changes[0], server.link.heard[0].client.integration.tools]) {
+		assert.ok(!tools.includes("agent_start") && tools.includes("deckhand_read") && tools.includes("deckhand_run"));
+	}
+});
+
+test("no-shell blocks bash even if another extension enables it again", async (t) => {
+	stubCli(t);
+	const { mount } = standIn(t), f = await mount({ shell: false, guardrails: false });
+	await f.begin();
+	f.api.setActiveTools([...f.api.getActiveTools(), "bash", "bash_bg"]);
+	for (const toolName of ["bash", "bash_bg", "read"]) {
+		const results = await f.fire("tool_call", { toolName, input: { command: "echo hello" } });
+		assert.equal(results.some((r) => r?.block), toolName !== "read");
+	}
+});
+
+test("no-shell tools use only the restricted CLI with the executing agent's identity", async (t) => {
+	stubCli(t);
+	const { mount } = standIn(t);
 	const f = await mount({ shell: false });
 	await f.begin();
 	assert.equal(f.tools.has("bg_shell"), false);

@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { resolve } from "node:path";
 import type { CommandName, ImageData, Wait, WaitFor } from "./shared/net/protocol.ts";
+import { cleanLine } from "./line.ts";
 import { TOOLS } from "./shared/pi.gen.ts";
 
 export const commands: Record<string, CommandName> = {
@@ -18,7 +19,7 @@ export function argumentsOf(name: string, input: Args): Args {
 	for (const [key, value] of Object.entries(input)) {
 		const field = Object.hasOwn(aliases, key) ? aliases[key] : key;
 		if (!Object.hasOwn(schema.properties, field) || Object.hasOwn(args, field)) throw new Error(`Unknown or repeated argument: ${key}`);
-		args[field] = schema.properties[field].maxLength && typeof value === "string" ? value.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, " ") : value;
+		args[field] = schema.properties[field].maxLength && typeof value === "string" ? cleanLine(value, schema.properties[field].maxLength) : value;
 	}
 	return args;
 }
@@ -48,7 +49,8 @@ export function wire(name: string, args: Args, cwd: string): Args {
 			const { agent: to, images, ...other } = args;
 			return { ...other, to, images: images?.map((file: string) => image(file, cwd)) };
 		}
-		case "ask_user": return { ...args, options: args.options?.map((opt: unknown) => typeof opt === "string" ? { label: opt } : opt) };
+		case "ask_user": return { ...args, options: args.options?.map((opt: string | { label: string; about?: string }) => typeof opt === "string"
+			? { label: cleanLine(opt) } : { ...opt, label: cleanLine(opt.label), about: opt.about && cleanLine(opt.about) }) };
 		case "browser_screenshot":
 		case "app_screenshot": {
 			if (args.rect === undefined) return args;

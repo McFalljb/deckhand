@@ -6,10 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(unix)]
-use deckhand_files::read::{self, Links, Of};
 use deckhand_files::credentials::{self, Credentials};
 pub use deckhand_files::credentials::{Account, Agent, Places};
+#[cfg(unix)]
+use deckhand_files::read::{self, Links, Of};
 
 /// How the names of the files start that a replace writes beside the project's: one that is still there may
 /// have the only copy of a text.
@@ -234,6 +234,7 @@ mod tests {
         ] {
             assert!(!guard.hides(Path::new(path)), "{path}");
         }
+        assert!(guard.hides(Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"/p/\xff"))), "nobody could name it");
         for root in ["", "/", "/Users", "/Users/me", "/users/ME", "/Users/me/.ssh", "/p/.git", "rel"] {
             assert!(guard.refuses_root(Path::new(root)), "{root}");
         }
@@ -296,7 +297,8 @@ mod tests {
         let guard = guard(&home, None);
         let opens = |name: &str| guard.open(&project, &project.join(name), 1 << 20).is_some();
         assert!(opens("a.txt") && opens("in/b.txt") && opens("empty"));
-        for name in ["hard.txt", "soft.txt", "ssh/notes", "by/b.txt", "gone", "."] {
+        // (the last is `a.txt` on a disk that takes any case for the same: the one that was listed is meant)
+        for name in ["hard.txt", "soft.txt", "ssh/notes", "by/b.txt", "gone", ".", "A.TXT"] {
             assert!(!opens(name), "{name}");
         }
         assert!(guard.open(&project, &project.join("a.txt"), 3).is_none(), "larger than was asked for");
@@ -305,9 +307,11 @@ mod tests {
         std::fs::write(project.join(".env"), "KEY=1").unwrap();
         std::os::unix::fs::symlink(project.join(".env"), project.join("env.txt")).unwrap();
         assert_eq!((leads("a.txt"), leads("soft.txt"), leads("empty")), (Some(project.join("a.txt")), Some(project.join("a.txt")), Some(project.join("empty"))));
-        for name in ["hard.txt", "ssh/notes", ".env", "env.txt", "gone", "."] {
+        std::os::unix::fs::symlink(project.join("a.txt"), project.join(".env.local")).unwrap();
+        for name in ["hard.txt", "ssh/notes", ".env", "env.txt", ".env.local", "gone", "."] {
             assert_eq!(leads(name), None, "{name}");
         }
+        assert!(guard.withholds(&project.join("env.txt")) && !guard.withholds(&project.join("soft.txt")));
         assert!(guard.open_linked(&project.join("a.txt"), 3).is_none());
     }
 

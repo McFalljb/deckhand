@@ -169,6 +169,7 @@ fn each_agents_folder_shows_only_what_the_user_writes_there() {
         (".claude/settings.local.json", false),
         (".claude/projects/p/s.jsonl", true),
         (".codex/hooks.json", false),
+        (".codex/AGENTS.override.md", false),
         (".codex/version.json", true),
         ("misc/claude-backup/settings.local.json", false),
         ("misc/claude-backup/CLAUDE.md", false),
@@ -357,7 +358,18 @@ fn names_alone_tell_a_secret_in_a_project_and_in_a_package() {
 #[test]
 fn a_former_sign_in_folder_is_told_by_what_is_in_it() {
     let world = world();
-    for file in [".pi/agent/auth.json", ".pi/agent/sessions/s.jsonl", "old/codex/auth.json", "old/codex/config.toml", "proj/was/auth.json", "proj/was/sessions/s.jsonl", "proj/auth.json", ".gemini-old/oauth_creds.json"] {
+    for file in [
+        ".pi/agent/auth.json",
+        ".pi/agent/sessions/s.jsonl",
+        "old/codex/auth.json",
+        "old/codex/config.toml",
+        "proj/was/auth.json",
+        "proj/was/sessions/s.jsonl",
+        "proj/auth.json",
+        "proj/new/auth.json",
+        "proj/new/version.json",
+        ".gemini-old/oauth_creds.json",
+    ] {
         world.write(file);
     }
     let credentials = Credentials::new(&world.places());
@@ -366,6 +378,7 @@ fn a_former_sign_in_folder_is_told_by_what_is_in_it() {
         ("old/codex/config.toml", false),
         ("old/codex/prompts/p.md", false),
         ("proj/was/log/a.txt", true),
+        ("proj/new/log/a.txt", true),
         // one sign alone is any project's, and Pi's own folder has both, and rules of its own
         ("proj/src/a.rs", false),
         (".pi/agent/sessions/s.jsonl", false),

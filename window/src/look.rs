@@ -92,15 +92,15 @@ pub fn guard() -> Guard {
 }
 
 pub fn guard_of(env: &Env, data: PathBuf, [claude_accounts, codex_accounts]: Accounts) -> Guard {
-    let place = |name: &str| env.get(name).map(PathBuf::from);
+    let place = |said: Option<String>| said.map(PathBuf::from);
     let accounts = [(Agent::Claude, claude_accounts), (Agent::Codex, codex_accounts), (Agent::Antigravity, antigravity_accounts(&data))];
     Guard::new(&Places {
-        home: place("HOME"),
-        pi: place("PI_CODING_AGENT_DIR"),
-        claude: place("CLAUDE_CONFIG_DIR"),
-        codex: place("CODEX_HOME"),
-        copilot: place("COPILOT_HOME"),
-        config: place("XDG_CONFIG_HOME"),
+        home: place(env.get("HOME")),
+        pi: place(env.get("PI_CODING_AGENT_DIR")),
+        claude: place(env.get("CLAUDE_CONFIG_DIR")),
+        codex: place(env.get("CODEX_HOME")),
+        copilot: place(env.get("COPILOT_HOME")),
+        config: place(env.get("XDG_CONFIG_HOME")),
         data,
         accounts: accounts.into_iter().flat_map(|(agent, dirs)| dirs.into_iter().map(move |(dir, removed)| Account { agent, dir, removed })).collect(),
     })

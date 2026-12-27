@@ -246,7 +246,15 @@ impl Code {
         let lines = 1 + text.bytes().filter(|b| *b == b'\n').count();
         for symbol in &self.symbols {
             let name = &symbol.name;
-            if name.trim().is_empty() || name.len() > Symbol::NAME_BYTES || name.contains('\n') || symbol.line == 0 || symbol.end_line < symbol.line || symbol.end_line as usize > lines || !(symbol.line..=symbol.end_line).contains(&symbol.at.0) || symbol.at.1 == 0 {
+            if name.trim().is_empty()
+                || name.len() > Symbol::NAME_BYTES
+                || name.contains('\n')
+                || symbol.line == 0
+                || symbol.end_line < symbol.line
+                || symbol.end_line as usize > lines
+                || !(symbol.line..=symbol.end_line).contains(&symbol.at.0)
+                || symbol.at.1 == 0
+            {
                 return Err(format!("{symbol:?} in {lines} lines"));
             }
         }

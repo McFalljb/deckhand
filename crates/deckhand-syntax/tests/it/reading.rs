@@ -23,10 +23,7 @@ fn token_of(code: &Code, text: &str, words: &str) -> Token {
 #[test]
 fn a_symbol_says_where_its_name_is_and_what_it_is_in() {
     let told = |name: &str, text: &str| read(language(name), text).unwrap().symbols.iter().map(|s| format!("{} {}:{} {}", s.name, s.at.0, s.at.1, s.of)).collect::<Vec<_>>();
-    assert_eq!(
-        told("rust", "/* é */ impl Shape for A {\n    fn area() {}\n}\nmod m { mod n { fn f() {} } }\n"),
-        ["impl Shape for A 1:24 ", "area 2:8 Shape for A", "m 4:5 ", "n 4:13 m", "f 4:20 n"]
-    );
+    assert_eq!(told("rust", "/* é */ impl Shape for A {\n    fn area() {}\n}\nmod m { mod n { fn f() {} } }\n"), ["impl Shape for A 1:24 ", "area 2:8 Shape for A", "m 4:5 ", "n 4:13 m", "f 4:20 n"]);
     assert_eq!(told("c", "static char *\nf(int a) { return 0; }\n"), ["f 2:1 "]);
     assert_eq!(told("go", "package p\nfunc (t *T) Go() {}\n"), ["Go 2:13 (t *T)"]);
     assert_eq!(told("zig", "test \"it\" {}\n"), ["it 1:6 test"]);

@@ -58,7 +58,7 @@ domains! {
     docs: Docs [Workspace];
     activity: Activity [Settings Policy Terminals Launches];
     usage: Usage [Settings Activity];
-    memory: Memory [Settings Policy Workspace Ledger];
+    memory: Memory [Policy Workspace Ledger];
     library: Library [Policy Workspace Ledger Activity Memory];
     services: Services [Workspace Terminals Launches Activity Ledger];
     harness: Harnesses [Settings Policy Terminals Launches Workspace Ledger Activity Usage Memory Library];

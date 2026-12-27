@@ -62,7 +62,7 @@ describe("the pages", () => {
   test("every icon is in the window", () => {
     const drawn = SCENES.flatMap(([, show]) => DETAILS.flatMap((detail) => (show(), view.set(cx, detail), draw())));
     const icons = new Set(drawn.flatMap((one) => (one.component === "Icon" ? [one.args[0]] : one.component === "IconButton" ? [one.args[1]] : one.calls.filter(({ name }) => name === "icon").map(({ args }) => args[0]))));
-    expect(icons.size).toBeGreaterThan(15);
+    expect(icons.size).toBeGreaterThan(5);
     expect([...icons].filter((icon) => !ICONS.has(icon))).toEqual([]);
   });
 

@@ -1111,6 +1111,17 @@ fn r3_polish_legacy_journal_preserves_in_flight_and_held_slots() {
     assert!(journal.slots.iter().any(|s| s.id.to_string() == "req_0000000000000001_0000000000000007_2" && s.terminal.is_none()));
     let re = serde_json::to_string(&journal).unwrap();
     assert!(re.contains("\"slots\"") && !re.contains("\"resume\"") && !re.contains("\"held\""));
+
+    // Reversed completion order (req 2 finished before req 1): legacy migration preserves arrival order!
+    let reversed = r#"{"last_gen":4,"last_removed_clock":0,"resume":{"client_run":"0000000000000007","peer_epoch":"0000000000000001","next_seq":3,"received":2,"in_flight":[],"completed":[],"probes":[]},"held":[{"payload":{"final":{"id":"req_0000000000000001_0000000000000007_2","answer":{"end":"ok","reply":{}}}},"needs":{"epoch":"1","rev":2}},{"payload":{"final":{"id":"req_0000000000000001_0000000000000007_1","answer":{"end":"ok","reply":{}}}},"needs":{"epoch":"1","rev":3}}]}"#;
+    let journal: crate::machines::MachineJournal = serde_json::from_str(reversed).unwrap();
+    let ids: Vec<String> = journal.slots.iter().map(|s| s.id.to_string()).collect();
+    assert_eq!(ids, vec!["req_0000000000000001_0000000000000007_2", "req_0000000000000001_0000000000000007_1"]);
+    let peer = MachineId([0x43; 8]);
+    let mut resume = RequestResume::from_saved(peer, ClientId(0x99), journal.slots);
+    let released = resume.drain_covered(|_| true);
+    let released_ids: Vec<String> = released.released.iter().map(|r| r.id.to_string()).collect();
+    assert_eq!(released_ids, ids);
 }
 
 #[test]

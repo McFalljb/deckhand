@@ -157,9 +157,12 @@ pub struct Machines {
     seq: u64,
     /// History 1 (IMMUTABLE across the entire run): every `RequestId` ever allocated by `dispatch_on_link`.
     all_allocated_ids: BTreeSet<RequestId>,
-    /// History 1b (IMMUTABLE across hub rollbacks): every `RequestId` already delivered & acknowledged on peer B
-    /// in an earlier hub timeline (so peer B may legitimately discard it and answer `Unknown` after hub-only rollback).
-    ever_delivered: BTreeSet<RequestId>,
+    /// History 1b (IMMUTABLE across hub rollbacks): every `RequestId` whose terminal answer was acknowledged
+    /// via `Received` on peer B in any hub timeline (even while views were stalled before barrier release,
+    /// so peer B may legitimately discard it and answer `Unknown` after a hub-only rollback).
+    ever_acked_terminal: BTreeSet<RequestId>,
+    /// Terminal answers received on the active link whose `Received` ack is in flight to peer B.
+    pending_ack_terminals: Vec<(ConnGen, u64, RequestId)>,
     /// History 2 (checkpointed with hub store): surviving hub-snapshot obligations since last confirmed removal.
     obligations: BTreeMap<RequestId, String>,
     /// Requests whose final answer was delivered to hub A (at most once per hub timeline!).
@@ -208,6 +211,7 @@ impl Machines {
             self.peer_link = None;
             self.wire_a_to_b.clear();
             self.stalled_views.clear();
+            self.pending_ack_terminals.clear();
 
             if put_back_count > self.seen_put_back_count {
                 // `Ends::PutBack`: restore surviving obligations from the independent `copy_checkpoint`
@@ -316,7 +320,7 @@ impl Machines {
     fn apply_effects(&mut self, run: &mut Run, peer_id: MachineId, eff: deckhand_core::machines::LinkEffects, outbound: &mut Vec<deckhand_protocol::message::ClientMessage>) {
         for rel in eff.released {
             assert!(self.delivered.insert(rel.id), "duplicate delivery of {} across link/cut", rel.id);
-            self.ever_delivered.insert(rel.id);
+            self.ever_acked_terminal.insert(rel.id);
             let reply: ProjectReply = rel.answer.read::<ProjectAdd>().expect("delivered ProjectAdd reply must parse");
             assert_eq!(reply.project.machine, Some(peer_id), "delivered ProjectAdd reply must tag peer id");
             run.reached("remote result delivered through barrier");
@@ -390,6 +394,13 @@ impl Machines {
                     run.reached("view stream stalled");
                     continue;
                 }
+                if let Some((serial, id)) = match &msg {
+                    CoreMessage::Result(r) if matches!(r.result, deckhand_protocol::message::Said::Final(_)) => Some((r.serial.get(), r.id)),
+                    CoreMessage::Finished(f) => Some((f.serial.get(), f.id)),
+                    _ => None,
+                } {
+                    self.pending_ack_terminals.push((conn_gen, serial, id));
+                }
                 let mut result = None;
                 run.does(|cx| {
                     result = Some(on_core_message(cx, peer_id, conn_gen, msg, encoded));
@@ -402,6 +413,18 @@ impl Machines {
             }
             let Some(peer) = &mut self.peer else { break };
             for out in outbound {
+                if let deckhand_protocol::message::ClientMessage::Received(ref r) = out {
+                    let up_to = r.serial.get();
+                    let acked = &mut self.ever_acked_terminal;
+                    self.pending_ack_terminals.retain(|&(g, s, id)| {
+                        if g == conn_gen && s <= up_to {
+                            acked.insert(id);
+                            false
+                        } else {
+                            g == conn_gen
+                        }
+                    });
+                }
                 peer.desk.turn(Event::Said { link, bytes: write(&out) });
             }
         }
@@ -576,7 +599,7 @@ impl Lane for Machines {
                 for (req_id, path) in &self.obligations {
                     let delivered = self.delivered.contains(req_id);
                     let not_run = self.reconciled_not_run.contains(req_id);
-                    let discarded_after_hub_rollback = self.reconciled_unknown.contains(req_id) && self.ever_delivered.contains(req_id);
+                    let discarded_after_hub_rollback = self.reconciled_unknown.contains(req_id) && self.ever_acked_terminal.contains(req_id);
                     assert!(
                         delivered || not_run || discarded_after_hub_rollback,
                         "surviving obligation {req_id} ({path}) was neither delivered, NotRun, nor peer-discarded after hub rollback at rest"
@@ -788,6 +811,7 @@ impl Machines {
         }
         self.wire_a_to_b.clear();
         self.stalled_views.clear();
+        self.pending_ack_terminals.clear();
         run.does(|cx| {
             assert!(on_disconnect(cx, peer_id, conn_gen, MachineState::Offline, Some(line("sim cut")), None));
         });
@@ -824,6 +848,7 @@ impl Machines {
         self.peer_link = None;
         self.wire_a_to_b.clear();
         self.stalled_views.clear();
+        self.pending_ack_terminals.clear();
         if let Some(g) = conn_gen {
             run.does(|cx| {
                 let _ = on_disconnect(cx, peer_id, g, MachineState::Offline, Some(line("peer died")), None);
@@ -858,5 +883,47 @@ impl Machines {
         run.asks(crate::run::WINDOW, MachineRemove { machine: peer_id }, vec![Does::shared("machines", &peer_id, serde_json::Value::Null).loses("machines", &peer_id)]);
         self.pending_remove = Some(n);
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lane::{Dice, Lane};
+
+    #[test]
+    fn stalled_view_acked_terminal_then_hub_rollback_reconciles_unknown_cleanly() {
+        let mut run = Run::new(false);
+        let mut m = Machines::default();
+        let mut dice = Dice(42);
+        assert!(m.pair(&mut run, &mut dice).is_some());
+        assert!(m.connect(&mut run, &mut dice).is_some());
+        assert!(m.is_paired_on_both(&run));
+
+        // 1. Stall views and dispatch a remote ProjectAdd; snapshot hub A while obligation is outstanding.
+        m.stalling_views = true;
+        assert!(m.send_command(&mut run, &mut dice).is_some());
+        assert_eq!(m.obligations.len(), 1);
+        let req_id = *m.obligations.keys().next().unwrap();
+        {
+            let mut world = run.desk.there.0.borrow_mut();
+            let snap = world.store.clone();
+            world.copy = Some(snap);
+        }
+        m.sync_hub_lifecycle(&mut run);
+        assert!(m.copy_checkpoint.as_ref().is_some_and(|cp| cp.obligations.contains_key(&req_id)));
+
+        // 2. Peer executes and sends terminal; hub A acknowledges (`Received`) while terminal stays held behind stalled views.
+        assert!(m.deliver_one(&mut run));
+        m.peer.as_mut().unwrap().finish_looks();
+        assert!(m.pump_peer_to_hub(&mut run));
+        assert!(m.delivered.is_empty(), "terminal must remain held behind stalled views");
+        assert!(m.ever_acked_terminal.contains(&req_id), "Received ack to peer must record acknowledged terminal");
+
+        // 3. Roll back hub A alone (`Ends::PutBack`) to its outstanding-request snapshot; peer B legitimately discarded the acked result.
+        run.dies_now(Ends::PutBack, true);
+        run.look();
+        m.at_rest(&mut run);
+        assert!(m.reconciled_unknown.contains(&req_id), "peer B must report Unknown for the discarded acked result");
     }
 }

@@ -106,26 +106,34 @@ impl From<MachineJournalWire> for MachineJournal {
         if !wire.slots.is_empty() || (wire.resume.is_none() && wire.held.is_empty()) {
             return Self { last_gen: wire.last_gen, last_removed_clock: wire.last_removed_clock, slots: wire.slots };
         }
-        let mut by_id: BTreeMap<RequestId, SavedSlot> = BTreeMap::new();
-        if let Some(resume) = wire.resume {
-            for item in resume.in_flight {
-                by_id.entry(item.id).or_insert(SavedSlot { id: item.id, command: item.command, terminal: None });
-            }
-        }
+        let in_flight: Vec<LegacyInFlight> = wire.resume.map_or_else(Vec::new, |r| r.in_flight);
+        let commands: BTreeMap<RequestId, CommandName> = in_flight.iter().map(|item| (item.id, item.command)).collect();
+        let mut slots: Vec<SavedSlot> = Vec::new();
+        let mut seen: BTreeMap<RequestId, usize> = BTreeMap::new();
+        // Preserve exact arrival order of legacy held terminals!
         for held in wire.held {
-            match held.payload {
-                LegacyHeldPayload::Final { id, answer } => {
-                    let slot = by_id.entry(id).or_insert(SavedSlot { id, command: CommandName::RequestOutcome, terminal: None });
-                    slot.terminal = Some(TerminalOutcome::Final(answer));
+            let entry = match held.payload {
+                LegacyHeldPayload::Final { id, answer } => Some((id, TerminalOutcome::Final(answer))),
+                LegacyHeldPayload::Reconciled { target, outcome } if !matches!(outcome, RequestOutcomeReply::Running(_)) => Some((target, TerminalOutcome::Reconciled(outcome))),
+                LegacyHeldPayload::Pending {} | LegacyHeldPayload::NeedsConfirmation {} | LegacyHeldPayload::Reconciled { .. } => None,
+            };
+            if let Some((id, terminal)) = entry {
+                if let Some(&idx) = seen.get(&id) {
+                    slots[idx].terminal = Some(terminal);
+                } else {
+                    let command = commands.get(&id).copied().unwrap_or(CommandName::RequestOutcome);
+                    seen.insert(id, slots.len());
+                    slots.push(SavedSlot { id, command, terminal: Some(terminal) });
                 }
-                LegacyHeldPayload::Reconciled { target, outcome } if !matches!(outcome, RequestOutcomeReply::Running(_)) => {
-                    let slot = by_id.entry(target).or_insert(SavedSlot { id: target, command: CommandName::RequestOutcome, terminal: None });
-                    slot.terminal = Some(TerminalOutcome::Reconciled(outcome));
-                }
-                LegacyHeldPayload::Pending { .. } | LegacyHeldPayload::NeedsConfirmation { .. } | LegacyHeldPayload::Reconciled { .. } => {}
             }
         }
-        Self { last_gen: wire.last_gen, last_removed_clock: wire.last_removed_clock, slots: by_id.into_values().collect() }
+        for item in in_flight {
+            if let std::collections::btree_map::Entry::Vacant(e) = seen.entry(item.id) {
+                e.insert(slots.len());
+                slots.push(SavedSlot { id: item.id, command: item.command, terminal: None });
+            }
+        }
+        Self { last_gen: wire.last_gen, last_removed_clock: wire.last_removed_clock, slots }
     }
 }
 

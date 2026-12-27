@@ -1149,7 +1149,11 @@ impl DeckhandApp {
             Does::Reopen => {
                 let Some(surfaces) = &self.surfaces else { return };
                 for command in surfaces.update(cx, |s, _| s.reopen()) {
-                    self.command(command, After::Nothing, cx);
+                    let anew = if let Command::ShellOpen(it) = &command { it.folder.as_ref().map(|folder| format!("Reopened a new terminal in {folder}")) } else { None };
+                    self.asks(command, script.clone().unwrap_or(Origin::Bundled), After::Nothing, cx);
+                    if let Some(anew) = anew {
+                        self.toast(Tone::Info, anew, cx);
+                    }
                 }
                 self.update_menus(cx);
             }

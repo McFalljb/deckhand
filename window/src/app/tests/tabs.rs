@@ -533,6 +533,24 @@ fn the_last_tab_the_user_closed_comes_back() {
     assert_eq!(desk.press("shift-cmd-t"), [back]);
     assert_eq!(desk.run("reopen_closed_tab"), [json!({ "type": "browser.open", "url": "https://a.test/x", "session": "ses_1" })]);
     assert!(!can(&mut desk));
+    // what ran in a terminal is gone, which is said
+    shows(&mut desk, &[&others]);
+    closes(&mut desk, "tab_9", Origin::Bundled);
+    shows(&mut desk, &[]);
+    let before = desk.toasts();
+    assert_eq!(desk.run("reopen_closed_tab"), [json!({ "type": "shell.open", "session": "ses_1", "folder": "/w", "size": "not_laid_out" })]);
+    assert_eq!(desk.toasts(), before + 1);
+    // files, each as it was shown
+    for (kind, back) in [
+        (json!({ "kind": "doc", "view": "editor", "path": "/w/a.rs" }), json!({ "type": "file.open", "path": "/w/a.rs", "session": "ses_1" })),
+        (json!({ "kind": "doc", "view": "page", "path": "/w/a.md" }), json!({ "type": "doc.open_markdown", "path": "/w/a.md", "session": "ses_1" })),
+        (json!({ "kind": "changes", "root": "/w" }), json!({ "type": "changes.open", "path": "/w", "session": "ses_1" })),
+    ] {
+        shows(&mut desk, &[&("tab_9", kind)]);
+        closes(&mut desk, "tab_9", Origin::Bundled);
+        shows(&mut desk, &[]);
+        assert_eq!(desk.run("reopen_closed_tab"), [back]);
+    }
     // a close that wasn't done after all: another's close later isn't theirs
     shows(&mut desk, &[&one]);
     desk.runs("close_tab");

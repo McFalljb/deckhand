@@ -94,7 +94,12 @@ impl Work for Lists {
         let mut apps = Vec::new();
         let mut names = BTreeSet::new();
         for folder in self.folders {
-            for it in read(outside.files(), &folder)? {
+            // A malformed or unsafe declaration contributes no names, not a veto on other projects.
+            let entries = match read(outside.files(), &folder) {
+                Err(why) if why.code() == ErrorCode::BadArguments => continue,
+                other => other?,
+            };
+            for it in entries {
                 let name = Line::cleaned(&it.name);
                 if !name.as_str().trim().is_empty() && names.insert(name.as_str().to_owned()) {
                     apps.push(Declared { name, folder: folder.clone(), argv: it.argv, cwd: it.cwd });

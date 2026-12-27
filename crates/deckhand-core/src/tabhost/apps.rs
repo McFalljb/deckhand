@@ -44,7 +44,8 @@ pub struct App {
     launch: Launch,
     pub window: LinkId,
     pub attempt: Count,
-    pub expected: bool,
+    /// Explicit starts sent to the window but not yet seen. An interrupted call can still arrive before a retry.
+    pub expected: usize,
     pub start: Option<Start>,
     pub state: AppState,
     pub message: Option<Line>,
@@ -141,7 +142,7 @@ pub fn open(cx: &mut Cx<'_>, session: SessionId, launch: Launch, title: Option<L
             launch,
             window,
             attempt: Count::default(),
-            expected: true,
+            expected: 1,
             start: None,
             state: AppState::Starting,
             message: None,
@@ -183,16 +184,20 @@ impl Handle<TabHost> for AppRestart {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let tab = self.tab;
         let app = cx.model[TabHost].app(tab)?;
-        if app.expected || cx.waiting::<Opened>().any(|it| it.tab == tab) || cx.waiting::<Restarted>().any(|it| it.tab == tab) {
+        if cx.waiting::<Opened>().any(|it| it.tab == tab) || cx.waiting::<Restarted>().any(|it| it.tab == tab) {
             return Err(Refusal::new(ErrorCode::Busy, "This app is already starting."));
         }
         let attempt = app.attempt.plus(1);
         bridge::stop(cx, tab);
+        end_frame(cx, tab);
         let app = cx.model[TabHost].apps.change(&tab).expect("exists");
-        app.expected = true;
+        app.expected += 1;
         app.state = AppState::Starting;
         app.message = None;
-        app.exit = None;
+        // Keep an exit 75 until AppStarts: the window may already have sent its automatic start.
+        if app.exit != Some(Exit::Code(75)) {
+            app.exit = None;
+        }
         cx.wait(on::window(tab, self), Restarted { tab, attempt })
     }
 }
@@ -206,16 +211,21 @@ impl Step for Restarted {
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Done, Refusal>) -> Outcome<Done> {
         came?;
-        if cx.model[TabHost].app(self.tab)?.attempt != self.attempt {
+        let app = cx.model[TabHost].apps.change(&self.tab).ok_or_else(gone)?;
+        if app.attempt != self.attempt || app.start.is_none() {
             return Err(gone());
         }
+        // The window answers after sending its starts, including any earlier interrupted request.
+        app.expected = 0;
         Ok(Done {}.into())
     }
-    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
-        if cx.model[TabHost].app(self.tab).is_ok_and(|it| it.attempt <= self.attempt) {
-            bridge::stop(cx, self.tab);
-            let app = cx.model[TabHost].apps.change(&self.tab).expect("exists");
-            app.expected = false;
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        let Some(app) = cx.model[TabHost].apps.change(&self.tab) else { return };
+        // Losing the caller doesn't recall the window's call, nor revoke a start it already made.
+        if said.code() != ErrorCode::Interrupted {
+            app.expected = 0;
+        }
+        if app.attempt < self.attempt {
             app.state = AppState::FailedToStart;
         }
     }

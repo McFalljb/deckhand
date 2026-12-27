@@ -45,8 +45,9 @@ fn start<'a>(cx: &'a mut Cx<'_>, tab: TabId) -> Option<&'a mut Start> {
 pub fn starts(cx: &mut Cx<'_>, AppStarts { tab, attempt }: AppStarts) {
     let Ok(app) = cx.model[TabHost].app(tab) else { return };
     let window = app.window;
-    // The window also starts again itself on exit 75, at most three times in half a minute.
-    if (!app.expected && app.exit != Some(Exit::Code(75))) || app.attempt >= attempt || app.attempt.plus(1) != attempt || cx.model.engine.window() != Some(window) {
+    // Exit 75 can race a call already on its way to the window. Its automatic start doesn't spend the call's start.
+    let automatic = app.exit == Some(Exit::Code(75));
+    if app.start.is_some() || (app.expected == 0 && !automatic) || app.attempt >= attempt || app.attempt.plus(1) != attempt || cx.model.engine.window() != Some(window) {
         return;
     }
     let session = app.session;
@@ -55,7 +56,9 @@ pub fn starts(cx: &mut Cx<'_>, AppStarts { tab, attempt }: AppStarts) {
     assert!(app.start.is_none());
     app.start = Some(Start { token: tokens::hash(&secret), pid: None, door: None, link: None });
     app.attempt = attempt;
-    app.expected = false;
+    if !automatic {
+        app.expected -= 1;
+    }
     app.state = AppState::Starting;
     app.exit = None;
     app.message = None;
@@ -68,13 +71,13 @@ pub fn stop(cx: &mut Cx<'_>, tab: TabId) {
         tokens::take_back(cx, &start.token);
     }
     apps::end_calls(cx, tab);
-    apps::end_frame(cx, tab);
 }
 pub fn closed(cx: &mut Cx<'_>, tab: TabId) {
     if cx.model[TabHost].apps.get(&tab).is_none() {
         return;
     }
     stop(cx, tab);
+    apps::end_frame(cx, tab);
     cx.model[TabHost].apps.remove(&tab);
     cx.model[TabHost].topics.remove_each(|(of, _), _| *of == tab);
 }
@@ -85,13 +88,17 @@ pub fn report(cx: &mut Cx<'_>, it: AppNews) {
     if app.attempt != it.attempt || Some(app.window) != cx.model.engine.window() {
         return;
     }
-    let Some(run) = &app.start else { return };
-    if let Some(pid) = it.pid
-        && (pid == 0 || run.pid.is_some_and(|known| pid != known))
-    {
+    let ended = matches!(it.state, AppState::Exited | AppState::FailedToStart);
+    // A restart or a failed pid lookup can revoke the credentials before the window reports the exit.
+    if let Some(run) = &app.start {
+        if let Some(pid) = it.pid
+            && (pid == 0 || run.pid.is_some_and(|known| pid != known))
+        {
+            return;
+        }
+    } else if !ended || it.pid.is_some() || app.state == AppState::Exited || app.attempt.get() == 0 {
         return;
     }
-    let ended = matches!(it.state, AppState::Exited | AppState::FailedToStart);
     let app = cx.model[TabHost].apps.change(&tab).expect("its start");
     app.state = it.state;
     app.message = it.message;
@@ -297,7 +304,7 @@ pub fn check(model: &Model) {
         assert_eq!((row.session, row.kind), (app.session, Kind::App));
         assert!(app.topics <= TOPICS);
         if let Some(run) = &app.start {
-            assert!(!app.expected);
+            assert!(app.attempt.get() > 0 && app.exit.is_none());
             if let Some(link) = run.link {
                 assert!(run.door.is_some() && run.pid.is_some());
                 assert!(model.engine.links().any(|(id, it)| *id == link && it.caller == Some(Caller::App { tab: *tab })));

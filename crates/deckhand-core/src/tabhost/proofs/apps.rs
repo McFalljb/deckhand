@@ -176,11 +176,11 @@ fn only_a_regular_bounded_project_list_can_start_a_program() {
             "duplicate" => disk.put(path, r#"{"apps":[],"apps":[]}"#),
             _ => disk.put(path, "{"),
         }
-        assert!(p.apps(&mut who).is_err(), "{bad}");
+        assert!(p.apps(&mut who).unwrap().is_empty(), "{bad}");
         p.desk.asks(&mut who, listed("game"));
         assert_eq!(p.desk.answer(&mut who), Heard::Pending);
         p.desk.works("Resolve");
-        assert!(p.finish::<AppOpen>(&mut who).is_err(), "{bad}");
+        assert_eq!(p.finish::<AppOpen>(&mut who).unwrap_err().code(), NotFound, "{bad}");
         assert!(p.calls().is_empty());
     }
     let (mut p, mut who) = setup();
@@ -190,6 +190,18 @@ fn only_a_regular_bounded_project_list_can_start_a_program() {
     let apps = p.apps(&mut who).unwrap();
     assert_eq!(apps.len(), 1);
     assert_eq!(apps[0].argv, ["ok"]);
+}
+#[test]
+fn a_broken_ancestor_list_cannot_hide_an_inner_project() {
+    let (mut p, mut who) = setup();
+    adds(&mut p.desk, &mut p.window, "/work").unwrap();
+    adds(&mut p.desk, &mut p.window, ROOT).unwrap();
+    files(&p.desk).put("/work/.deckhand/apps.json", "{");
+    let rows = p.apps(&mut who).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name.as_str(), "game");
+    let (tab, _) = p.opened(&mut who, listed("game"));
+    assert_eq!(p.app(tab).argv, ["play", "--quiet"]);
 }
 #[test]
 fn the_original_launch_controls_restart_even_after_the_list_changes() {
@@ -309,6 +321,77 @@ fn no_late_pid_door_line_or_reply_can_reach_a_replacement() {
     assert_eq!(p.desk.lines(LinkId(73))[0]["result"]["ok"], false);
 }
 #[test]
+fn a_restart_racing_exit_75_cannot_acknowledge_the_superseded_attempt() {
+    let (mut p, mut who) = setup();
+    let tab = p.live(&mut who);
+    let call = p.asks(&mut who, AppRestart { tab }).unwrap();
+    p.news(tab, 1, json!({"state":"exited","exit":{"code":75}}));
+    let automatic = p.env(tab, 2);
+    p.news(tab, 2, json!({"state":"exited","exit":{"code":137}}));
+    p.starts(tab, 3);
+    p.answers(call, json!({}));
+    assert_eq!(p.finish::<AppRestart>(&mut who).unwrap_err().code(), Gone);
+    let said = p.desk.hears(&mut p.window);
+    let [CoreMessage::AppEnv(env)] = &said[..] else { panic!("{said:?}") };
+    assert_eq!(env.attempt, 3.into());
+    assert_ne!(env.env["DECKHAND_TOKEN"], automatic);
+    p.door(tab, 3);
+    p.pid(tab, 3);
+    p.desk.app_says_hello(LinkId(72), &env.env["DECKHAND_TOKEN"]);
+    assert_eq!(p.desk.lines(LinkId(72))[0]["result"]["ok"], true);
+}
+#[test]
+fn a_restart_already_sent_to_the_window_survives_its_callers_departure() {
+    for (disconnect, retry_before_start) in [(false, false), (true, true)] {
+        let (mut p, mut who) = setup();
+        let tab = p.live(&mut who);
+        let mut script = p.desk.program(Token { session: Some(session(1)), ..for_script() });
+        let request = p.desk.asks(&mut script, AppRestart { tab });
+        let call = p.call().0;
+        if disconnect {
+            p.desk.hangs_up(&script);
+        } else {
+            p.desk.asks(&mut script, RequestCancel { request });
+        }
+        p.desk.later(Duration::from_secs(71));
+        if !disconnect {
+            assert_eq!(p.desk.heard(&mut script), [Heard::Pending, Heard::Done, finished(Heard::Refused(Interrupted))]);
+        }
+        let retry = retry_before_start.then(|| p.asks(&mut who, AppRestart { tab }).unwrap());
+        p.env(tab, 2);
+        p.answers(call, json!({}));
+        let retry = retry.unwrap_or_else(|| p.asks(&mut who, AppRestart { tab }).unwrap());
+        p.news(tab, 2, json!({"state":"exited","exit":{"code":137}}));
+        p.env(tab, 3);
+        p.answers(retry, json!({}));
+        let result = p.finish::<AppRestart>(&mut who);
+        if retry_before_start {
+            assert_eq!(result.unwrap_err().code(), Gone);
+        } else {
+            result.unwrap();
+        }
+    }
+}
+#[test]
+fn exit_75_still_restarts_when_identifying_the_dead_process_fails() {
+    for exit_first in [false, true] {
+        let (mut p, mut who) = setup();
+        let (tab, old) = p.opened(&mut who, once());
+        p.news(tab, 1, json!({"pid":999}));
+        if !exit_first {
+            p.desk.works("Identify");
+        }
+        p.news(tab, 1, json!({"state":"exited","exit":{"code":75}}));
+        assert_ne!(p.env(tab, 2), old);
+        if exit_first {
+            p.desk.works("Identify");
+        }
+        p.pid(tab, 2);
+        p.desk.hears(&mut p.window);
+        assert_eq!(p.app(tab).state, AppState::Running);
+    }
+}
+#[test]
 fn calls_keep_raw_params_results_and_the_apps_own_error_fields() {
     use deckhand_protocol::error::{AppErrorDetail, Detail};
     let (mut p, mut who) = setup();
@@ -424,6 +507,25 @@ fn inspect_is_per_tab_and_only_box_lists_replace_what_the_window_draws() {
     assert_eq!(p.app(tab).inspected, Some(true));
     p.desk.asks(&mut who, AppEvents { tab, topic: SomeLine::new("boxes").unwrap(), after: None, limit: None });
     assert!(p.desk.reply::<AppEvents>(&mut who).events.is_empty());
+}
+#[test]
+fn an_exit_preserves_the_pending_picture_and_inspect_change() {
+    for state in [AppState::Exited, AppState::FailedToStart] {
+        let (mut p, mut who) = setup();
+        let tab = p.live(&mut who);
+        let mut owner = p.desk.program(for_script());
+        let shot = p.asks(&mut who, AppScreenshot { tab, rect: None }).unwrap();
+        let inspect = p.asks(&mut owner, AppInspect { tab, on: true }).unwrap();
+        p.news(tab, 1, json!({"state":state}));
+        p.answers(inspect, json!({}));
+        p.answers(shot, json!({"picture":{"path":"/shots/frame.png","width":2,"height":7,"scale":1.0,"bytes":123,"rect":{"x":0,"y":0,"w":2,"h":7},"on_screen":false},"seq":7,"tick":42}));
+        let picture = p.finish::<AppScreenshot>(&mut who);
+        let change = p.finish::<AppInspect>(&mut owner);
+        assert!(picture.is_ok() && change.is_ok(), "{picture:?} {change:?}");
+        assert_eq!(picture.unwrap().tick, 42.into());
+        p.desk.hears(&mut p.window);
+        assert_eq!((p.app(tab).state, p.app(tab).inspected), (state, Some(true)));
+    }
 }
 #[test]
 fn a_screenshot_has_a_whole_crop_and_a_bounded_reply_even_after_exit() {

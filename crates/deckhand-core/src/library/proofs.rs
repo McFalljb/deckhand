@@ -21,6 +21,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::AgentId,
     message::{CoreMessage, Finally, Finished, ResultMessage, Said},
+    policy::{Bounds, Reach},
     view::{LibraryView, ViewName},
 };
 
@@ -98,9 +99,12 @@ struct Is<'a> {
     harness: &'a str,
     account: Option<&'a str>,
     model: Option<&'a str>,
+    provider: Option<&'a str>,
     role: AgentRole,
+    /// No further than that, if the user said so.
+    reach: Option<Reach>,
 }
-const PI: Is<'_> = Is { harness: "pi", account: None, model: None, role: AgentRole::TabAgent };
+const PI: Is<'_> = Is { harness: "pi", account: None, model: None, provider: None, role: AgentRole::TabAgent, reach: None };
 fn an_agent(desk: &mut Desk, n: u64, project: Option<ProjectId>, is: &Is<'_>) -> Someone {
     let (agent, child) = (AgentId::here(n), ChildKey::new(n).unwrap());
     let new = activity::testing::new(n);
@@ -108,11 +112,11 @@ fn an_agent(desk: &mut Desk, n: u64, project: Option<ProjectId>, is: &Is<'_>) ->
     let known = activity::Known { account, ..new.known };
     let new = activity::New { role: is.role, harness: harness(is.harness), known, ..new };
     desk.does(|cx| {
-        policy::begins(cx, agent, Origin::new(StartedBy::User { role: is.role, asked: None }, project, Confinement::None, true)).unwrap();
+        policy::begins(cx, agent, Origin::new(StartedBy::User { role: is.role, asked: is.reach.map(|reach| Box::new(Bounds { reach, ..Bounds::none() })) }, project, Confinement::None, true)).unwrap();
         activity::comes(cx, agent, new);
         activity::began(cx, agent, child);
         if let Some(model) = is.model {
-            let model = Fact::Model(ModelFact { model: line(model), provider: None, thinking: None });
+            let model = Fact::Model(ModelFact { model: line(model), provider: is.provider.map(line), thinking: None });
             activity::saw(cx, agent, child, Seen { began: None, conversation: None, facts: vec![model] }).unwrap();
         }
     });

@@ -178,6 +178,48 @@ fn a_scope_that_a_command_says_is_the_one_that_its_file_has() {
         assert_eq!(refused(ToolScope { projects: NonEmpty::new(vec![ProjectId::here(99)]), ..nothing.clone() }), ErrorCode::NotFound);
         assert_eq!(refused(ToolScope { folders: NonEmpty::new(vec![folder("/")]), ..nothing.clone() }), ErrorCode::BadArguments);
         assert_eq!(refused(ToolScope { folders: NonEmpty::new(vec![folder("/w/a, b")]), ..nothing.clone() }), ErrorCode::BadArguments);
-        assert_eq!(refused(ToolScope { models: NonEmpty::new(vec![line("a,b")]), ..nothing }), ErrorCode::BadArguments);
+        assert_eq!(refused(ToolScope { models: NonEmpty::new(vec![line("a,b")]), ..nothing.clone() }), ErrorCode::BadArguments);
+
+        let agy = Scope::from_command(cx, &OrAll::This(ToolScope { harnesses: NonEmpty::new(vec![harness("agy"), harness("pi")]), ..nothing }), None).unwrap();
+        assert_eq!(agy.harnesses, [harness("antigravity"), harness("pi")]);
     });
+}
+/// Whatever a folder is called, everybody can be told of it, and what they send back means the same one. **Whoever is elsewhere learns its name
+/// and not where it is.**
+#[test]
+fn a_folder_that_is_no_project_comes_back_from_everywhere() {
+    let (mut desk, _) = a_desk();
+    let long = format!("/tmp/{}", "x".repeat(4_050));
+    for folders in ["/tmp/@design", "/tmp/one/notes, /tmp/two/notes, /tmp/@", "/tmp/@0123456789abcdef0123456789abcdef", &long, "/"] {
+        disk_has(&desk, folders);
+        let mut was = SkillSays::read(&format!("---\nname: a\nscope_projects: {folders}\n---\n"), &home()).scope.unwrap();
+        was.look(&mut files(&desk).files(), &workspace::mains_for_a_worker(desk.model()));
+        let (window, browser) = (desk.window(), desk.browser());
+        for (who, is_here) in [(&window, true), (&browser, false)] {
+            desk.does_as(who, |cx| {
+                let (told, others) = was.told(&cx.see(), None);
+                let text = serde_json::to_string(&told).unwrap();
+                assert_eq!((text.contains("/tmp"), others), (is_here && folders != "/", 0), "{text}");
+                let told: OrAll<ToolScope> = serde_json::from_str(&text).unwrap();
+                if folders != "/" {
+                    assert_eq!(Scope::from_command(cx, &told, Some(&was)).unwrap(), was, "{text}");
+                }
+                // (it means nothing but what the file has)
+                assert!(is_here || Scope::from_command(cx, &told, None).is_err());
+            });
+        }
+        // And the view that both have. (Nobody works in the last two.)
+        if [&*long, "/"].contains(&folders) {
+            continue;
+        }
+        files(&desk).put(skill_file("a"), a_skill("a", &format!("scope_projects: {folders}\n")));
+        for mut who in [window, browser] {
+            skills_of(&mut desk, &mut who);
+            desk.watch(&mut who, &[ViewName::Library]);
+            assert_eq!(view(&mut desk, &mut who).skills.len(), 1);
+        }
+    }
+}
+fn disk_has(desk: &Desk, folders: &str) {
+    folders.split(", ").filter(|it| *it != "/").for_each(|it| files(desk).folder(it));
 }

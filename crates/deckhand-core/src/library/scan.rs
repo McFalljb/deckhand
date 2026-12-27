@@ -9,7 +9,7 @@
 //! **What couldn't be read isn't gone.** Only what a whole look didn't see is. Of all else the last that was read stays, with the reason why it
 //! may be old (`unread`), and then nobody is started with it.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{cell::Cell, collections::BTreeMap, sync::Arc, time::Duration};
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
@@ -21,7 +21,7 @@ use deckhand_protocol::{
 };
 use sha2::Digest as _;
 
-use super::{Folders, Library, News, head, list};
+use super::{Folders, Library, News, ROLES, head, list};
 use crate::{
     engine::{
         Cx, Now, Outcome, Step, Unasked, UnitNo,
@@ -75,8 +75,15 @@ impl Places {
     }
     /// Whether what changed right in this folder can be something of these.
     fn hears_of(&self, folder: &Place) -> bool {
-        let is_in = |own: &Place| own.way_to(folder).is_some() || own.folder().as_ref() == Some(folder);
+        // (one on the way there can have come or gone, with all that is in it)
+        let is_on_the_way = |own: &Place| self.base.as_ref().is_some_and(|base| base.way_to(folder).is_some()) && folder.way_to(own).is_some();
+        let is_in = |own: &Place| own.way_to(folder).is_some() || own.folder().as_ref() == Some(folder) || is_on_the_way(own);
         self.skills.iter().chain(&self.profiles).any(is_in)
+    }
+    /// So many skills, profiles, and things of a harness's own there can be at most: as many as one look brings.
+    fn most(&self) -> [usize; 3] {
+        let (skills, profiles) = (self.skills.len(), self.profiles.len());
+        [ENTRIES_READ_MAX * skills, (PROFILES_MAX + ROLES.len()) * profiles, ENTRIES_READ_MAX * (skills + profiles)]
     }
 }
 
@@ -108,8 +115,9 @@ impl Stands {
     pub fn is_being_read(&self) -> bool {
         self.wanted || self.sent.is_some()
     }
-    pub fn is_looked_at(&self) -> bool {
-        self.looked.is_some()
+    /// A look is over that saw every change that anybody has told of.
+    pub fn is_fresh(&self) -> bool {
+        self.is_looked_at_since(self.changed)
     }
     /// A look that began then, or later, is over.
     fn is_looked_at_since(&self, unit: UnitNo) -> bool {
@@ -207,6 +215,8 @@ struct Entry {
     is_link: bool,
     /// The folder is really another one.
     under_link: bool,
+    /// Where it was found, without any link on the way.
+    real: Place,
 }
 struct Text {
     at: Place,
@@ -237,7 +247,7 @@ impl Work for Reads {
                 for entry in self.entries(outside.files(), &mut seen, folder, skill) {
                     let read = |files: &mut dyn Files| {
                         let real = files.at(&entry.at, Last::Followed)?.real;
-                        Ok(a_skill(files, &entry.at, true)?.map(|(text, beside)| a_native(text, beside, real, &entry)))
+                        Ok(a_skill(files, &entry.at, None)?.map(|(text, beside)| a_native(text, beside, real, &entry)))
                     };
                     let key = (NativeKind::Skill, entry.name.clone(), entry.at.clone());
                     saw(&mut seen.own, key, read(outside.files()));
@@ -246,7 +256,7 @@ impl Work for Reads {
             for folder in &self.places.profiles {
                 for entry in self.entries(outside.files(), &mut seen, folder, profile) {
                     let read = |text: Text| (text.at.clone(), text);
-                    let file = a_text(outside.files(), &entry.at, true).map(read).map(|(real, text)| Some(a_native(text, Beside::default(), real, &entry)));
+                    let file = a_text(outside.files(), &entry.at, None).map(read).map(|(real, text)| Some(a_native(text, Beside::default(), real, &entry)));
                     saw(&mut seen.own, (NativeKind::AgentProfile, entry.name.clone(), entry.at.clone()), file);
                 }
             }
@@ -257,7 +267,7 @@ impl Work for Reads {
         for folder in &self.places.skills {
             for entry in self.entries(outside.files(), &mut seen, folder, skill) {
                 let read = |files: &mut dyn Files| {
-                    let Some((text, beside)) = a_skill(files, &entry.at, false)? else { return Ok(None) };
+                    let Some((text, beside)) = a_skill(files, &entry.at, Some(&entry.real))? else { return Ok(None) };
                     let mut says = head::SkillSays::read(&text.text, &self.home);
                     says.scope.iter_mut().for_each(|scope| scope.look(files, &self.mains));
                     Ok(Some(a_file(text, says, beside)))
@@ -268,7 +278,7 @@ impl Work for Reads {
         for folder in &self.places.profiles {
             for entry in self.entries(outside.files(), &mut seen, folder, profile) {
                 let read = |files: &mut dyn Files| {
-                    let text = a_text(files, &entry.at, false)?;
+                    let text = a_text(files, &entry.at, entry.real.folder().as_ref())?;
                     let mut says = head::ProfileSays::read(&text.text, &entry.name, &self.home);
                     says.scope.iter_mut().for_each(|scope| scope.look(files, &self.mains));
                     Ok(Some(a_file(text, says, Beside::default())))
@@ -307,7 +317,8 @@ impl Reads {
             misses("There is a link on the way to this folder, and nothing is read through one.");
             return vec![];
         }
-        let entry = |it: &files::Entry| Some(Entry { name: name(it.way.text()?, it.is.kind)?, at: it.way.from(folder)?, is_link: it.is.kind == Kind::Link, under_link });
+        let entry =
+            |it: &files::Entry| Some(Entry { name: name(it.way.text()?, it.is.kind)?, at: it.way.from(folder)?, is_link: it.is.kind == Kind::Link, under_link, real: it.way.from(&list.item.at)? });
         let mut entries: Vec<_> = list.entries.iter().filter_map(entry).collect();
         entries.sort_by(|a, b| (&a.name, &a.at).cmp(&(&b.name, &b.at)));
         let most = if self.root == Root::Instructions || matches!(self.root, Root::Project(_)) { PROFILES_MAX } else { ENTRIES_READ_MAX };
@@ -330,10 +341,17 @@ fn list(files: &mut dyn Files, folder: &Place) -> Result<Option<Listed>, Refusal
     }
     files.list(folder, &Reach { entries: ENTRIES_MAX, depth: 0, enters: &|_| false }).map(Some)
 }
-/// The `SKILL.md` in this folder, and what is beside it. `None`: there is none.
-fn a_skill(files: &mut dyn Files, folder: &Place, through_links: bool) -> Result<Option<(Text, Beside)>, Refusal> {
+fn is_a_link(at: &Place) -> Refusal {
+    Refusal::new(ErrorCode::NotReadable, format!("{} is a link, and no skill or profile is read through one.", at.name()))
+}
+/// The `SKILL.md` in this folder, and what is beside it. `None`: there is none. `real`: where the folder was found, if nothing is read through
+/// a link.
+fn a_skill(files: &mut dyn Files, folder: &Place, real: Option<&Place>) -> Result<Option<(Text, Beside)>, Refusal> {
     const NAME: &str = "SKILL.md";
     let all = files.list(folder, &Reach { entries: BESIDE_MAX, depth: BESIDE_DEEP, enters: &|way| way.text() != Some(".git") })?;
+    if real.is_some_and(|real| all.item.at != *real) {
+        return Err(is_a_link(folder));
+    }
     let at = all.item.at.inside(NAME).expect("a name in it");
     if files.at(&at, Last::Itself)?.is.is_none() {
         return Ok(None);
@@ -343,12 +361,26 @@ fn a_skill(files: &mut dyn Files, folder: &Place, through_links: bool) -> Result
         (beside.count, beside.bytes) = (beside.count + 1, beside.bytes + it.is.size);
         beside.names.extend(it.way.text().filter(|_| beside.names.len() < BESIDE_NAMED).map(Into::into));
     }
-    Ok(Some((a_text(files, &at, through_links)?, beside)))
+    Ok(Some((a_text(files, &at, real)?, beside)))
 }
-fn a_text(files: &mut dyn Files, at: &Place, through_links: bool) -> Result<Text, Refusal> {
+/// `within`: the real folder that it has to be in, if nothing is read through a link. **What a link leads to can be anything,** so that is
+/// asked before the first byte is read, and once more of what was read: somebody can have put a link there in between.
+fn a_text(files: &mut dyn Files, at: &Place, within: Option<&Place>) -> Result<Text, Refusal> {
+    let is_elsewhere = |real: &Place| within.is_some_and(|within| real.folder().as_ref() != Some(within));
+    let secret = || Refusal::new(ErrorCode::CredentialsFile, format!("{} can hold a key or a password.", at.name()));
+    let found = files.at(at, if within.is_some() { Last::Itself } else { Last::Followed })?;
+    if within.is_some() && found.is.as_ref().is_some_and(|is| is.kind == Kind::Link) || is_elsewhere(&found.real) {
+        return Err(is_a_link(at));
+    }
+    if files.is_secret(at) || files.is_secret(&found.real) {
+        return Err(secret());
+    }
     let read = files.read(at, BYTES_MAX, Over::Refuse)?;
-    if !through_links && files.at(at, Last::Itself)?.is.is_some_and(|is| is.kind == Kind::Link) {
-        return Err(Refusal::new(ErrorCode::NotReadable, format!("{} is a link, and no skill or profile is read through one.", at.name())));
+    if is_elsewhere(&read.is.at) {
+        return Err(is_a_link(at));
+    }
+    if files.is_secret(&read.is.at) {
+        return Err(secret());
     }
     let hash = Sha256(sha2::Sha256::digest(&read.bytes).into());
     let text = String::from_utf8(read.bytes).map_err(|_| Refusal::new(ErrorCode::NotReadable, format!("{} is no text.", at.name())))?;
@@ -370,7 +402,7 @@ fn a_native(text: Text, beside: Beside, real: Place, entry: &Entry) -> File<Nati
 
 // ---- when
 
-/// So many are read at once: a disk that doesn't answer leaves the other workers to others.
+/// So many are read at once, wherever their roots lead by now: a disk that doesn't answer leaves the other workers to others.
 const AT_ONCE: usize = 2;
 /// How often what a user looks at is read again, for what other programs change.
 const AGAIN: Duration = Duration::from_secs(30);
@@ -386,13 +418,16 @@ pub fn viewed(model: &Model) -> Vec<Root> {
     all.dedup();
     all
 }
+pub fn is_there(model: &Model, root: &Root) -> bool {
+    Places::of(model, root).is_some()
+}
 /// Those that have to do with this project, or with none.
 pub fn roots(model: &Model, project: Option<ProjectId>) -> Vec<Root> {
     let own = model[Library].folders.iter().flat_map(|(_, all)| &all.own).map(|own| Root::Own(own.harness.clone(), own.folder()));
     let project = project.filter(|project| workspace::is_listed(model, *project).is_ok());
     let project = project.and_then(|project| workspace::main_of(model, project)).cloned().map(Root::Project);
     let all = [Root::Skills, Root::Instructions].into_iter().chain(project).chain(own);
-    all.filter(|root| Places::of(model, root).is_some()).collect()
+    all.filter(|root| is_there(model, root)).collect()
 }
 /// These are read from now on, whoever has read them before, as soon as there is a worker for them.
 pub fn want(cx: &mut Cx<'_>, roots: &[Root]) {
@@ -411,7 +446,7 @@ pub fn want(cx: &mut Cx<'_>, roots: &[Root]) {
 /// Whether each of them was looked at since then.
 pub fn are_read_since(model: &Model, roots: &[Root], unit: UnitNo) -> bool {
     let its = &model[Library].roots;
-    roots.iter().all(|root| Places::of(model, root).is_none() || its.get(root).is_some_and(|it| it.is_looked_at_since(unit)))
+    roots.iter().all(|root| !is_there(model, root) || its.get(root).is_some_and(|it| it.is_looked_at_since(unit)))
 }
 /// Something changed right in one of these folders, or may have.
 pub fn changed(cx: &mut Cx<'_>, folders: &[Place]) {
@@ -465,14 +500,30 @@ fn begin(cx: &mut Cx<'_>) {
     let Now { mono, .. } = cx.now();
     let now = cx.unit();
     let Some(home) = cx.model.engine.home().cloned() else { return };
-    let its = &cx.model[Library].roots;
-    let room = AT_ONCE.saturating_sub(its.iter().filter(|(_, it)| it.sent.is_some()).count());
-    let ready = its.iter().filter(|(_, it)| it.wanted && it.sent.is_none() && it.waits <= mono);
-    let next: Vec<_> = ready.take(room).map(|(root, it)| (root.clone(), it.places.clone(), it.since)).collect();
-    for (root, places, since) in next {
-        let reads = Reads { root: root.clone(), places, home: home.clone(), mains: workspace::mains_for_a_worker(cx.model) };
+    let its = &cx.model[Library];
+    let ready = its.roots.iter().filter(|(_, it)| it.wanted && it.sent.is_none() && it.waits <= mono);
+    let ready: Vec<_> = ready.map(|(root, it)| (root.clone(), it.places.clone(), it.since)).collect();
+    let mut room = AT_ONCE.saturating_sub(its.workers.iter().count());
+    // (one that didn't end in time is over for whoever waited, and has its place until its disk answers. Nobody hears of that)
+    let lost = Cell::new(0);
+    cx.is_at_work(|it: &Came| {
+        lost.set(lost.get() + usize::from(its.workers.get(&(it.root.clone(), it.sent)).is_none()));
+        false
+    });
+    for (root, places, since) in ready {
+        if room == 0 {
+            break;
+        }
+        // (nor does a root get two in one unit: nobody could tell what they bring apart)
+        let may = room > lost.get() && cx.model[Library].workers.get(&(root.clone(), now)).is_none();
         // (one whose disk still holds the last worker gets no other, unless it is elsewhere now)
-        let is_sent = !cx.is_at_work(|it: &Came| it.root == root && it.since == since) && cx.begin(on::work(reads), Came { root: root.clone(), since, sent: now }).is_ok();
+        let may = may && !cx.is_at_work(|it: &Came| it.root == root && it.since == since);
+        let reads = Reads { root: root.clone(), places, home: home.clone(), mains: workspace::mains_for_a_worker(cx.model) };
+        let is_sent = may && cx.begin(on::work(reads), Came { root: root.clone(), since, sent: now }).is_ok();
+        if is_sent {
+            cx.model[Library].workers.insert((root.clone(), now), ());
+            room -= 1;
+        }
         let it = cx.model[Library].roots.change(&root).expect("it was there just now");
         if is_sent { (it.wanted, it.sent) = (false, Some(now)) } else { it.waits = mono.after(NO_ROOM) }
     }
@@ -484,7 +535,7 @@ pub fn next(model: &Model) -> Option<Moment> {
     if its.viewed.get(&()).map_or(!viewed.is_empty(), |before| *before != viewed) {
         return Some(Moment(0));
     }
-    let is_full = its.roots.iter().filter(|(_, it)| it.sent.is_some()).count() >= AT_ONCE;
+    let is_full = its.workers.iter().count() >= AT_ONCE;
     let waiting = its.roots.iter().filter(|(_, it)| !is_full && it.wanted && it.sent.is_none()).map(|(_, it)| it.waits);
     let quiet = viewed.iter().filter_map(|root| its.roots.get(root)).filter(|it| !it.is_being_read());
     waiting.chain(quiet.filter_map(|it| it.looked).map(|(_, over)| over.after(AGAIN))).min()
@@ -511,6 +562,7 @@ impl Step for Came {
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Seen, Refusal>) -> Outcome<Done> {
         let Now { mono, wall } = cx.now();
+        cx.model[Library].workers.remove(&(self.root.clone(), self.sent));
         let it = cx.model[Library].roots.change(&self.root).filter(|it| it.since == self.since && it.sent == Some(self.sent));
         let Some(it) = it else {
             begin(cx);
@@ -527,7 +579,12 @@ impl Step for Came {
                 it.as_of = Some(wall);
             }
             it.missed = missed.is_some();
-            let holds = Contents { skills: taken(&it.holds.skills, seen.skills, missed), profiles: taken(&it.holds.profiles, seen.profiles, missed), own: taken(&it.holds.own, seen.own, missed) };
+            let [skills, profiles, own] = it.places.most();
+            let holds = Contents {
+                skills: taken(&it.holds.skills, seen.skills, missed, skills),
+                profiles: taken(&it.holds.profiles, seen.profiles, missed, profiles),
+                own: taken(&it.holds.own, seen.own, missed, own),
+            };
             if *it.holds != holds {
                 it.holds = Arc::new(holds);
             }
@@ -540,8 +597,9 @@ impl Step for Came {
     }
 }
 impl Unasked for Came {}
-/// What is known now. `missed`: why some can be there that aren't among these.
-fn taken<K: Ord + Clone, T>(before: &Those<K, T>, saw: Saw<K, T>, missed: Option<&Words>) -> Those<K, T> {
+/// What is known now. `missed`: why some can be there that aren't among these. Those stay as long as there is room for them beside what was
+/// seen: `most`. (Nobody is told that one is gone for that: `Stands::missed` says that nobody knows.)
+fn taken<K: Ord + Clone, T>(before: &Those<K, T>, saw: Saw<K, T>, missed: Option<&Words>, most: usize) -> Those<K, T> {
     let known = |name: &K| before.get(name).and_then(|known| known.file.clone());
     let mut now: Those<K, T> = saw
         .into_iter()
@@ -554,16 +612,18 @@ fn taken<K: Ord + Clone, T>(before: &Those<K, T>, saw: Saw<K, T>, missed: Option
         })
         .collect();
     if let Some(why) = missed {
-        for (name, known) in before {
-            now.entry(name.clone()).or_insert_with(|| Known { file: known.file.clone(), unread: Some(why.clone()) });
-        }
+        let unseen: Vec<_> = before.iter().filter(|(name, _)| !now.contains_key(name)).take(most.saturating_sub(now.len())).collect();
+        now.extend(unseen.into_iter().map(|(name, known)| (name.clone(), Known { file: known.file.clone(), unread: Some(why.clone()) })));
     }
     now
 }
 pub fn check(model: &Model) {
-    let its = &model[Library].roots;
-    assert!(its.iter().filter(|(_, it)| it.sent.is_some()).count() <= AT_ONCE, "the library has too many workers");
-    for (root, it) in its.iter() {
+    let its = &model[Library];
+    assert!(its.workers.iter().count() <= AT_ONCE, "the library has too many workers");
+    for (root, it) in its.roots.iter() {
+        assert!(it.sent.is_none_or(|sent| its.workers.get(&(root.clone(), sent)).is_some()), "{root:?}: a worker is awaited of which nobody knows");
+        let (holds, most) = ([it.holds.skills.len(), it.holds.profiles.len(), it.holds.own.len()], it.places.most());
+        assert!(holds.iter().zip(most).all(|(holds, most)| *holds <= most), "{root:?}: it holds {holds:?}, and {most:?} are the most");
         assert!(it.sent.is_none_or(|sent| sent >= it.since), "{root:?}: a worker is awaited that was sent somewhere else");
         assert!(it.is_being_read() || it.looked.is_some_and(|(sent, _)| sent >= it.changed), "{root:?}: something changed, and nobody looks");
         let is_known = |file: bool, unread: bool| assert!(file || unread, "{root:?}: there is something of which nobody knows anything");

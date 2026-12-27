@@ -128,6 +128,12 @@ pub fn as_it_is_kept(mut fact: Fact) -> Fact {
         Fact::Model(it) => {
             line(&mut it.model);
             [&mut it.provider, &mut it.thinking].into_iter().for_each(some_line);
+            // (a model is known by both, and one that names its provider already isn't told it twice)
+            if let Some(provider) = it.provider.as_ref().map(|it| it.as_str().trim()).filter(|it| !it.is_empty())
+                && !it.model.as_str().to_lowercase().starts_with(&format!("{}/", provider.to_lowercase()))
+            {
+                it.model = Line::cleaned(&format!("{provider}/{}", it.model));
+            }
         }
         Fact::DialogClosed(_) | Fact::Context(_) | Fact::Compacted(_) | Fact::Usage(_) | Fact::QuotaExhausted(_) | Fact::CommentsTaken(_) => {}
     }

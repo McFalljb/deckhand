@@ -80,7 +80,7 @@ pub fn starter(model: &Model, agent: AgentId) -> Option<AgentId> {
 pub fn is_taken_over(model: &Model, agent: AgentId) -> bool {
     model[Activity].agents.get(&agent).is_some_and(|row| row.taken_over)
 }
-/// The model that it runs on, as its harness said it last.
+/// The model that it runs on, as its harness said it last: `provider/name`, if it said a provider.
 pub fn runs_on(model: &Model, agent: AgentId) -> Option<Line> {
     model[Activity].doing.get(&agent)?.activity.model().cloned()
 }

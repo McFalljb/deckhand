@@ -546,6 +546,28 @@ fn a_timers_title_and_command_are_both_its_prompt() {
     assert!(!format!("{kept:?}").contains("hunter2"), "{kept:?}");
 }
 
+/// Pi says a model and its provider apart, and everybody hears of both: a model is paid for, and offered things, by its provider.
+#[test]
+fn a_model_is_known_with_its_provider() {
+    for (model, provider, want) in [
+        ("gemini-3-pro", Some("antigravity-work"), "antigravity-work/gemini-3-pro"),
+        ("antigravity-work/gemini-3-pro", Some("antigravity-work"), "antigravity-work/gemini-3-pro"),
+        ("anthropic/claude-opus-4-6", Some("openrouter"), "openrouter/anthropic/claude-opus-4-6"),
+        ("gemini-3-pro", Some(" "), "gemini-3-pro"),
+        ("gemini-3-pro", None, "gemini-3-pro"),
+    ] {
+        let mut team = Team::new();
+        team.starts(1, New { reporter: Reporter::Hooks, ..new(1) });
+        team.waits(1_000);
+        // (hearing it again changes nothing)
+        for at in [100, 200] {
+            team.hook(1, at, &[json!({ "fact": "model", "model": model, "provider": provider })]);
+            assert_eq!(runs_on(team.desk.model(), agent(1)).unwrap().as_str(), want);
+        }
+        assert_eq!(team.row(1).model.unwrap().as_str(), want);
+    }
+}
+
 /// A line is cut between two words before it comes here.
 #[test]
 fn a_word_boundary_can_still_be_inside_a_secret() {

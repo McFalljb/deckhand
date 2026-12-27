@@ -109,7 +109,8 @@ impl<'a> Head<'a> {
             Split::None if of == Of::Profile => return Ok(Self { raw, block: None }),
             Split::None => return Err("It has no head. It has to begin with a line `---`, and its name and description after that."),
             Split::Unclosed { .. } => return Err("Its head never ends. A line `---` has to come after it."),
-            Split::Closed { front, .. } if of == Of::Profile && !front.is_empty() && !frontmatter::has_key(front) => {
+            // (comments alone are a head that says nothing)
+            Split::Closed { front, .. } if of == Of::Profile && !frontmatter::has_key(front) && !front.lines().all(is_comment) => {
                 return Err("There is no `key: value` in its head.");
             }
             Split::Closed { header, front, body } => (header, front, body),
@@ -151,9 +152,11 @@ impl<'a> Head<'a> {
         let Some(word) = self.word(field)? else { return Ok(None) };
         frontmatter::parse_bool(&word).map(Some).ok_or_else(|| format!("`{}` has to be true or false", field.0[0]))
     }
-    /// Empty ones are left out. An empty list isn't none: `None`.
+    /// **All of it, or an error:** one that is left out can be a tool that nobody may have. An empty list isn't none: `None`.
     pub fn list(&self, field: Field) -> Result<Option<Vec<String>>, String> {
-        Ok(self.one(field)?.map(|(block, entry)| block.list(entry)))
+        let Some((block, entry)) = self.one(field)? else { return Ok(None) };
+        let list = block.list(entry).filter(|_| !block.has_stray_after(entry));
+        list.map(Some).ok_or_else(|| format!("`{}` is no list that can be read: write `[a, b]`, or each on a line of its own that begins with `- `", field.0[0]))
     }
     /// Whether a line follows it that says nothing by itself, and may have been a part of it.
     pub fn has_stray_after(&self, field: Field) -> bool {
@@ -213,8 +216,38 @@ impl<'a> Head<'a> {
             kept.iter().filter(|_| !is_text).for_each(|comment| out.push_str(comment));
             at = entry.lines.end;
         }
+        // (an empty line right behind the first fence would make a text of all of it: `BlankFirst::Rule`)
+        if block.plain.first().is_some_and(|line| !line.trim().is_empty()) {
+            let from = block.before.len();
+            let blank: usize = out[from..].split_inclusive('\n').take_while(|line| line.trim().is_empty()).map(str::len).sum();
+            out.replace_range(from..from + blank, "");
+        }
         if let Some(value) = value {
             writes(&mut out, field.0[0], "", end(block.before), value);
+        }
+        out + block.fence + block.body
+    }
+    /// The whole file for somebody who isn't to hear all that this field names: it says `value` in its place. **No comment of the head is told
+    /// then, and no line that says nothing:** they can name the same.
+    pub fn retold(&self, field: Field, value: &Value) -> String {
+        let Some(block) = &self.block else { return self.raw.into() };
+        let mut out = String::from(block.before);
+        for entry in &block.entries {
+            let is_text = block.block_text(entry).is_some();
+            for at in entry.lines.clone() {
+                let (line, is_first) = (block.plain[at], at == entry.lines.start);
+                let end = &block.lines[at][line.len()..];
+                if field.is(&entry.key) {
+                    let lines = if is_first { value.written(field.0[0], "") } else { vec![] };
+                    lines.iter().for_each(|line| out.extend([line.as_str(), end]));
+                } else if is_text && !is_first || line.trim().is_empty() {
+                    out.extend([line, end]);
+                } else if !is_comment(line) {
+                    let value = if is_first { value_at(line) } else { line.trim().trim_start_matches("- ") };
+                    let line = line.trim_end();
+                    out.extend([line.strip_suffix(comment(value)).unwrap_or(line), end]);
+                }
+            }
         }
         out + block.fence + block.body
     }
@@ -278,19 +311,20 @@ impl<'a> Block<'a> {
         let first = frontmatter::unquote(self.value(entry));
         Some(self.rest(entry).fold(first, |all, line| [all.trim(), line.trim()].join(" ").trim().into()))
     }
-    fn list(&self, entry: &Entry) -> Vec<String> {
+    /// `None`: there is something in it that is none of its items, so nobody can tell what they are.
+    fn list(&self, entry: &Entry) -> Option<Vec<String>> {
         let value = self.value(entry);
-        if !frontmatter::without_comment(value).is_empty() {
-            return frontmatter::list(value);
+        if frontmatter::without_comment(value).is_empty() {
+            return self.rest(entry).map(|line| frontmatter::whole_item(line.trim_start().strip_prefix("- ")?)).collect();
         }
-        frontmatter::block_list(&self.plain[..entry.lines.end], entry.lines.start + 1).0
+        frontmatter::whole_list(value).filter(|_| self.rest(entry).next().is_none())
     }
     /// Whether it says this already.
     fn says(&self, entry: &Entry, value: Option<&Value>) -> bool {
         match value {
             None => false,
             Some(Value::Text(text) | Value::Plain(text)) => self.text(entry).as_ref() == Some(text),
-            Some(Value::List(list)) => self.list(entry) == *list,
+            Some(Value::List(list)) => self.list(entry).as_ref() == Some(list),
             Some(Value::Names(names)) => self.rest(entry).next().is_none() && scope::names(&frontmatter::unquote(self.value(entry))) == *names,
         }
     }
@@ -407,7 +441,7 @@ impl SkillSays {
             version: words(Field::VERSION).parse().ok().filter(|version| *version > 0).unwrap_or(1),
             status,
             by_agent,
-            locked: is_locked(raw),
+            locked: is(Field::LOCKED).unwrap_or_else(|| is_locked(raw)),
             pinned: is(Field::PINNED) == Some(true),
             atlas_may_change: is(Field::ATLAS_MAY_CHANGE).unwrap_or(by_agent),
             evidence: words(Field::EVIDENCE),

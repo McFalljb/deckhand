@@ -545,3 +545,10 @@ fn deckhands_own_four_are_as_their_templates_say_and_what_was_asked_for_comes_fi
     assert_eq!((its.thinking, its.model), (fields.thinking.clone(), fields.model.clone()));
     assert_eq!((others.thinking, others.model), (Some(thinking.clone()), Some(model.clone())));
 }
+/// Whoever hands out a role says that it is one of Deckhand's, and not always what it may: then it only reads, whether it is known here or not.
+#[test]
+fn a_role_of_deckhands_only_writes_if_somebody_says_so() {
+    let reads = |role: &str, builtin| plainly(role, builtin, &ProfileFields::default(), &ALL).unwrap().bounds.confinement == Confinement::ReadOnly;
+    assert_eq!(["worker", "reviewer", "researcher", "simplifier", "explorer", "newer"].map(|role| reads(role, true)), [false, true, true, true, true, true]);
+    assert!(!reads("explorer", false), "one of the user's that only has the name");
+}

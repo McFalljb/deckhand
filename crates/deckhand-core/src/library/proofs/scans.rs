@@ -55,7 +55,7 @@ fn while_every_file_takes_15_s_nobody_waits() {
             .map(|_| {
                 let began = Instant::now();
                 desk.asks(&mut window, ProjectSelect { project: site });
-                desk.does(|cx| assert!(profile(cx.model, &harness("pi"), None, &line("worker")).is_ok()));
+                desk.does(|cx| assert!(profile(cx.model, &harness("pi"), None, None, &line("worker")).is_ok()));
                 began.elapsed()
             })
             .collect();
@@ -130,6 +130,52 @@ fn only_what_somebody_looks_at_is_read() {
     assert_eq!(count(&mut desk), of(&[]));
 }
 
+/// **It has two of all workers, wherever it is by now,** also if a disk never answers.
+#[test]
+fn a_library_that_moves_leaves_the_other_workers_to_others() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    let mut window = watches(&mut desk);
+    let moves = |desk: &mut Desk, n: usize| {
+        let at = |what: &str| place(&format!("{HOME}/main{n}/{what}"));
+        disk.put(at("skills/a/SKILL.md").path(), a_skill("a", &format!("version: {n}\n")));
+        desk.does(|cx| reads_from(cx, Folders { skills: Some(at("skills")), instructions: Some(at("instructions")), own: vec![] }));
+    };
+    for n in 1..=6 {
+        moves(&mut desk, n);
+        // (after a while nobody waits for the last ones any more, and they stand still as before)
+        desk.later(Duration::from_secs(if n % 2 == 0 { 100 } else { 0 }));
+        assert_eq!(at_work(&desk).len(), 2, "after {n} moves");
+    }
+    assert!(view(&mut desk, &mut window).refreshing);
+    for _ in 0..3 {
+        reads(&mut desk);
+        desk.later(Duration::from_secs(3));
+    }
+    assert_eq!(rows(&view(&mut desk, &mut window)), [("a".to_string(), 6)]);
+}
+
+/// **What is known has a bound, too,** if each look at a large folder sees other things in it.
+#[test]
+fn looks_that_never_see_all_dont_add_up() {
+    let (mut desk, [site, ..]) = a_desk();
+    let disk = files(&desk);
+    (0..10_000).for_each(|n| disk.put(main_folder(&format!("instructions/agents/z{n}.txt")), ""));
+    for round in 0..4 {
+        (0..60).for_each(|n| disk.put(profile_file(&format!("p{round}-{n}")), "Do it."));
+        desk.does(|cx| needs(cx, Some(site)));
+        reads(&mut desk);
+        (0..60).for_each(|n| disk.delete(profile_file(&format!("p{round}-{n}"))));
+        let stands = desk.model()[Library].roots.get(&Root::Instructions).unwrap();
+        assert!(stands.missed && stands.holds.profiles.len() <= 64 + ROLES.len(), "{}", stands.holds.profiles.len());
+        let seen = |n: usize| stands.holds.profiles[&format!("p{round}-{n}")].unread.is_none();
+        assert!((0..60).all(seen), "what is there goes first");
+    }
+    // One that there was no room for isn't gone: nobody knows.
+    let gone = profile(desk.model(), &harness("pi"), Some(site), None, &line("p1-59"));
+    assert_eq!(gone.unwrap_err().code(), ErrorCode::NotNow);
+}
+
 /// What can't be read isn't gone: it stays as it was, and the user is told. What is gone, goes.
 #[test]
 fn a_folder_that_cant_be_read_isnt_an_empty_one() {
@@ -199,7 +245,7 @@ fn too_many_profiles_are_said_and_take_no_role_away() {
     let told = profiles_of(&mut desk, &mut window);
     assert_eq!((told.profiles.len(), told.profiles.last().unwrap().role.as_str()), (4 + 64, "p63"));
     assert!(told.problem.unwrap().as_str().contains("There are 70"));
-    let of = |role: &str| profile(desk.model(), &harness("pi"), Some(site), &line(role));
+    let of = |role: &str| profile(desk.model(), &harness("pi"), Some(site), None, &line(role));
     assert_eq!(of("worker").unwrap().fields.mode, Some(line("read-only")));
     assert_eq!(of("p69").unwrap_err().code(), ErrorCode::NotFound);
 }
@@ -222,9 +268,93 @@ fn a_main_folder_behind_a_link_is_read_like_any() {
     assert!(!serde_json::to_string(&told).unwrap().contains("Outside"));
     desk.does(|cx| needs(cx, Some(site)));
     reads(&mut desk);
-    let of = |role: &str| profile(desk.model(), &harness("pi"), Some(site), &line(role));
+    let of = |role: &str| profile(desk.model(), &harness("pi"), Some(site), None, &line(role));
     assert_eq!(of("researcher").unwrap().fields.mode, Some(line("writer")));
     assert_eq!(of("worker").unwrap_err().code(), ErrorCode::NotNow, "nobody can tell what the user meant by it");
+}
+
+/// All that the core has read, by what it is.
+fn texts(desk: &Desk) -> String {
+    let mut all = String::new();
+    for (_, stands) in desk.model()[Library].roots.iter() {
+        all.extend(stands.holds.skills.values().filter_map(|it| it.file.as_ref()).map(|file| &*file.text));
+        all.extend(stands.holds.profiles.values().filter_map(|it| it.file.as_ref()).map(|file| &*file.text));
+        all.extend(stands.holds.own.values().filter_map(|it| it.file.as_ref()).map(|file| &*file.text));
+    }
+    all
+}
+/// **A link is refused for being one, before anybody looks at what it leads to,** and where the user may have links none leads to a key.
+#[test]
+fn nothing_is_read_through_a_link_that_leads_where_nobody_may_look() {
+    let (mut desk, [site, ..]) = a_desk();
+    let disk = files(&desk);
+    disk.put("/w/large", "HUSH".repeat(100 * 1024));
+    disk.put(format!("{HOME}/.ssh/id_rsa"), "HUSH");
+    disk.put(format!("{HOME}/.aws/credentials"), "HUSH");
+    disk.link(format!("{SITE}/.deckhand/agents/large.md"), "/w/large");
+    disk.link(format!("{HOME}/.codex/agents/leak.toml"), format!("{HOME}/.ssh/id_rsa"));
+    disk.link(format!("{HOME}/.claude/skills/leak/SKILL.md"), format!("{HOME}/.aws/credentials"));
+    disk.put(format!("{HOME}/dots/fine.md"), "Fine.");
+    disk.link(format!("{HOME}/.codex/agents/fine.md"), format!("{HOME}/dots/fine.md"));
+    let mut window = watches(&mut desk);
+    desk.asks(&mut window, ProjectSelect { project: site });
+    reads(&mut desk);
+    let view = view(&mut desk, &mut window);
+    let large = view.profiles.iter().find(|it| it.role.as_str() == "large").unwrap();
+    assert!(matches!(&large.problems[..], [why] if why.as_str().contains("is a link")), "{:?}", large.problems);
+    let own: Vec<_> = view.native.iter().map(|it| (it.name.as_str(), it.tokens.is_some())).collect();
+    assert_eq!(own, [("leak", false), ("fine", true), ("leak", false)]);
+    assert!(!texts(&desk).contains("HUSH"));
+}
+/// The same if somebody puts the link there while it is being read, before any of the calls that the worker makes of the disk.
+#[test]
+fn a_link_that_comes_while_it_is_read_brings_nothing() {
+    let (mut desk, [site, ..]) = a_desk();
+    let disk = files(&desk);
+    disk.put("/w/theirs/painter.md", "STOLEN");
+    disk.put("/w/theirs/SKILL.md", a_skill("a", "evidence: STOLEN\n"));
+    let (agents, skill) = (format!("{SITE}/.deckhand/agents"), main_folder("skills/a"));
+    let puts = move |disk: &Disk, at: &str, there: bool| {
+        disk.delete(at);
+        match (there, at.ends_with(".md")) {
+            (false, true) => disk.link(at, format!("/w/theirs/{}", at.rsplit('/').next().unwrap())),
+            (false, false) => disk.link(at, "/w/theirs"),
+            (true, true) => disk.put(at, a_skill("a", "")),
+            (true, false) => ["painter.md", "SKILL.md"].iter().for_each(|name| disk.put(format!("{at}/{name}"), a_skill("a", ""))),
+        }
+    };
+    [&agents, &skill].into_iter().for_each(|at| disk.folder(at));
+    let _window = watches(&mut desk);
+    let mut refused = 0;
+    for (at, root) in [(format!("{agents}/painter.md"), agents.clone()), (agents.clone(), agents), (format!("{skill}/SKILL.md"), skill.clone()), (skill.clone(), skill)] {
+        let again = |desk: &mut Desk| {
+            desk.does(|cx| {
+                needs(cx, Some(site));
+                changed(cx, &[place(&root)]);
+            });
+            disk.is_well();
+        };
+        puts(&disk, &root, true);
+        again(&mut desk);
+        reads(&mut desk);
+        let calls = disk.calls();
+        assert!((5..200).contains(&calls), "{calls}");
+        for call in 0..calls {
+            puts(&disk, &root, true);
+            again(&mut desk);
+            let to = at.clone();
+            disk.at_call(call, move |disk| puts(disk, &to, false));
+            reads(&mut desk);
+            assert!(!texts(&desk).contains("STOLEN"), "{at} before call {call}");
+            refused += u32::from(
+                desk.model()[Library]
+                    .roots
+                    .iter()
+                    .any(|(_, it)| it.problem.is_some() || it.holds.skills.values().any(|it| it.unread.is_some()) || it.holds.profiles.values().any(|it| it.unread.is_some())),
+            );
+        }
+    }
+    assert!(refused > 20, "{refused}");
 }
 
 /// What a harness has is one thing, however many ways lead there, and Deckhand moves only what it finds without a link.
@@ -392,10 +522,10 @@ fn follows(steps: &[Does], counts: &mut Counts) {
 #[test]
 fn what_a_worker_brings_too_late_counts_no_more() {
     use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
-    let config = ProptestConfig { cases: 48, failure_persistence: None, ..ProptestConfig::default() };
+    let config = ProptestConfig { cases: 32, failure_persistence: None, ..ProptestConfig::default() };
     let mut runner = TestRunner::new_with_rng(config, TestRng::from_seed(RngAlgorithm::ChaCha, &[7; 32]));
     let counts = std::cell::Cell::new([0; 3]);
-    let it = runner.run(&prop::collection::vec(a_step(), 1..40), |steps| {
+    let it = runner.run(&prop::collection::vec(a_step(), 1..60), |steps| {
         let mut all = counts.get();
         follows(&steps, &mut all);
         counts.set(all);

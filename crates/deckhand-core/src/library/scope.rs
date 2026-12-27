@@ -16,6 +16,7 @@ use deckhand_protocol::{
     text::{FileArg, HarnessId, Line},
     which::{Everything, OrAll, ThesePlaces, Yes},
 };
+use sha2::{Digest as _, Sha256};
 
 use super::head::{self, Field, Head, Value};
 use crate::{
@@ -74,11 +75,19 @@ impl Scope {
     /// **The one rule.** Each of the three that names something has to fit.
     pub fn holds(&self, who: &For) -> bool {
         self.is_for_place(who.place.as_ref())
-            && (self.harnesses.is_empty() || self.harnesses.iter().any(|it| who.harnesses.contains(it)))
+            && (self.harnesses.is_empty() || who.harnesses.iter().any(|it| self.is_for_harness(it)))
             && (self.models.is_empty() || who.model.as_ref().is_some_and(|model| self.models.iter().any(|it| fits(it.as_str(), model.as_str()))))
     }
     pub fn is_for_place(&self, place: Option<&Place>) -> bool {
         self.folders.is_empty() || place.is_some_and(|place| self.folders.iter().any(|it| it.has(place)))
+    }
+
+    pub fn is_for_harness(&self, harness: &HarnessId) -> bool {
+        self.harnesses.is_empty() || self.harnesses.contains(harness)
+    }
+    /// Whether anybody can say whose it is.
+    pub fn is_somebodys(&self) -> bool {
+        self.folders.is_empty() || self.folders.iter().any(|it| it.stands.is_some())
     }
 
     // ---- what a file says
@@ -98,7 +107,7 @@ impl Scope {
     }
     pub fn of_a_profile(head: &Head<'_>, home: &Place) -> Result<Self, String> {
         let [folders, harnesses] = [Field::FOLDERS, Field::HARNESSES].map(|field| match head.list(field)? {
-            Some(none) if none.is_empty() || head.has_stray_after(field) => Err(format!("`{}` names nothing that can be read", field.0[0])),
+            Some(none) if none.is_empty() => Err(format!("`{}` names nothing that can be read", field.0[0])),
             all => Ok(all.unwrap_or_default()),
         });
         Self::of(folders?, harnesses?, vec![], home)
@@ -137,6 +146,9 @@ impl Scope {
             Ok(same(&is_it).unwrap_or_else(|| Named { written: written(&at), at, stands }))
         };
         let folder = |folder: &FileArg| {
+            if let Some(it) = same(&|it| stands_for(&it.at) == *folder) {
+                return Ok(it);
+            }
             let at = cx.place(folder, None)?;
             if at.folder().is_none() {
                 return Err(Refusal::new(ErrorCode::BadArguments, "Everything is in `/`. Name a folder, or offer it everywhere."));
@@ -152,7 +164,9 @@ impl Scope {
         if let Some(bad) = models.iter().find(|it| plain(it.as_str()).is_empty() || it.as_str().contains([',', '[', ']', '{', '}'])) {
             return Err(Refusal::new(ErrorCode::BadArguments, format!("{bad} is no name of a model.")));
         }
-        Ok(Self { folders, harnesses: said.harnesses.clone().map(Into::into).unwrap_or_default(), models })
+        // (`agy` is Antigravity here, too)
+        let harnesses = said.harnesses.iter().flat_map(NonEmpty::as_slice).map(|it| head::harness(it.as_str()).unwrap_or_else(|| it.clone())).collect();
+        Ok(Self { folders, harnesses, models })
     }
     /// Each field of a skill's head that says it. `None`: without that field.
     pub fn in_a_skill(&self) -> [(Field, Option<Value>); 3] {
@@ -179,23 +193,31 @@ impl Scope {
         let places = ThesePlaces { projects: projects.try_into().ok(), folders: folders.try_into().ok() };
         places.check().is_ok().then_some(OrAll::This(places))
     }
+    /// The folders as a file would name them for this reader. `None`: they may hear of all that it names.
+    pub fn names_told(&self, see: &See<'_>, only: Option<&For>) -> Option<Vec<String>> {
+        let told = self.folders_told(only);
+        (told.len() < self.folders.len()).then(|| told.iter().map(|it| if see.is_elsewhere() { see.named(&it.at) } else { it.written.clone() }).collect())
+    }
     /// Whose it is, for a search. `only`: as in [`told`](Self::told).
     pub fn owners(&self, only: Option<&For>) -> Vec<Owner> {
         if self.folders.is_empty() {
             return vec![Owner::Everyone];
         }
+        self.folders_told(only).into_iter().map(|it| it.stands.clone().map_or(Owner::Unknown, Owner::Folder)).collect()
+    }
+    fn folders_told(&self, only: Option<&For>) -> Vec<&Named> {
         let is_told = |it: &&Named| only.is_none_or(|who| who.place.as_ref().is_some_and(|place| it.has(place)));
-        self.folders.iter().filter(is_told).map(|it| it.stands.clone().map_or(Owner::Unknown, Owner::Folder)).collect()
+        self.folders.iter().filter(is_told).collect()
     }
     fn places(&self, see: &See<'_>, only: Option<&For>) -> (Vec<ProjectId>, Vec<FileArg>, u32) {
-        let is_told = |it: &&Named| only.is_none_or(|who| who.place.as_ref().is_some_and(|place| it.has(place)));
-        let told: Vec<_> = self.folders.iter().filter(is_told).collect();
+        let told = self.folders_told(only);
         let (mut projects, mut folders) = (vec![], vec![]);
         for it in &told {
             match it.project(see.model) {
                 Some(project) if projects.contains(&project) => {}
                 Some(project) => projects.push(project),
-                None => folders.push(see.file(&it.at)),
+                None if see.is_elsewhere() => folders.push(see.file_of(&it.at).unwrap_or_else(|| stands_for(&it.at))),
+                None => folders.push(it.at.told().into()),
             }
         }
         (projects, folders, (self.folders.len() - told.len()) as u32)
@@ -214,6 +236,13 @@ impl Named {
         let same = workspace::mains(model).filter(|(project, main)| *main == stands && workspace::is_listed(model, *project).is_ok());
         same.map(|(project, _)| project).min_by_key(|project| (workspace::folder_of(model, *project).ok() != Some(stands), *project))
     }
+}
+/// What somebody elsewhere is given for a folder that nobody shows there: its name, behind digits that say which one it is and not where. It
+/// comes back in a command, and means the folder that the file names already ([`Scope::from_command`]). To all others it is none.
+fn stands_for(at: &Place) -> FileArg {
+    let which: String = Sha256::digest(at.path().as_os_str().as_encoded_bytes())[..16].iter().map(|byte| format!("{byte:02x}")).collect();
+    let with_name = if at.name().is_empty() { None } else { FileArg::new(format!("@{which}/{}", at.name())).ok() };
+    with_name.unwrap_or_else(|| FileArg::new(format!("@{which}")).expect("32 digits are a handle"))
 }
 pub fn everything<T>() -> OrAll<T> {
     OrAll::All(Everything { all: Yes })

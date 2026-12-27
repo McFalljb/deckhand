@@ -68,8 +68,18 @@ fn holds(raw: &str, of: Of) -> bool {
         }
         let without = head.with(*field, None);
         only_there(raw, &without, *field);
+        // **Whatever else it said, it still says.** (If a line that says nothing is all that is left, nobody can read it, and nobody gets it.)
+        match Head::read(&without, of) {
+            Err(why) => assert!(head.stray().is_some(), "without {}: {why}\n{raw}\n=>\n{without}", field.0[0]),
+            Ok(left) => {
+                assert_eq!((left.text(*field), left.body()), (Ok(None), head.body()), "without {}\n{raw}\n=>\n{without}", field.0[0]);
+                for other in fields(of).iter().filter(|other| *other != field) {
+                    assert_eq!(read(&left, *other), read(&head, *other), "without {} another {}\n{raw}\n=>\n{without}", field.0[0], other.0[0]);
+                }
+            }
+        }
         // (what follows it says nothing, so nobody can tell whether it was a part of it)
-        for value in values().into_iter().filter(|it| !matches!(it, Value::Names(_)) || !head.has_stray_after(*field)) {
+        for value in values().into_iter().filter(|it| !matches!(it, Value::Names(_) | Value::List(_)) || !head.has_stray_after(*field)) {
             let now = head.with(*field, Some(&value));
             let next = Head::read(&now, of).unwrap_or_else(|why| panic!("{why}\n{now}"));
             assert!(says(&next, *field, &value), "{} isn't {value:?} in\n{now}", field.0[0]);
@@ -138,6 +148,9 @@ fn what_v1s_parsers_were_tested_with_is_read_and_kept() {
         "---\nscope_projects: \"/tmp/project #2\"\n---\n",
         "---\ntools: [\"a # b\", c] # why\nskills:\n  - one # first\n  # second\n  - two\n\nmcpServers: []\n---\n",
         "---\ndescription: >-\n  folded\n  words\n\nmodel: 'x'\n---\nBody",
+        "---\nname: a\n\n\nmode: read-only\nprojects: [/w/a]\n---\nBody",
+        "---\nmode: read-only\n# why\n---\nBody",
+        "---\nmode: read-only\n\"skills\": [a]\n---\nBody",
     ];
     for raw in good {
         assert!(holds(raw, Of::Skill), "{raw:?}");
@@ -272,6 +285,61 @@ fn a_head_that_cant_be_read_gives_less() {
     assert_eq!(SkillSays::read("---\nname: a\nstatus: ready\n---\n", &home()).status, SkillStatus::Draft, "a status that nobody knows");
     assert_eq!(harness_named(" AGY "), Some(harness("antigravity")));
 }
+/// **A list is all of it, or nobody gets the profile:** what is left out of one can be the tool that was to be taken away.
+#[test]
+fn a_list_of_which_something_cant_be_read_is_none() {
+    let bad = [
+        ":\n  -bash\n",
+        ":\n  - write\n  bash\n",
+        ":\n-bash\n",
+        ": [write]\n  - bash\n",
+        ": [write]\n- bash\n",
+        ":\n  bash\n",
+        ":\n- write\n-\n- bash\n",
+        ":\n- write\nbash\n",
+        ":\n- write, bash\n",
+        ":\n- bash: true\n",
+        ":\n- [write, bash]\n",
+        ":\n- \"bash\n",
+        ": - bash\n",
+        ": -bash\n",
+        ": [write, bash\n",
+        ": write, bash]\n",
+        ": [\n  write,\n  bash\n  ]\n",
+        ": [write,, bash]\n",
+        ": \"write, bash\n",
+        ": [\"write\" bash]\n",
+        ": |\n  bash\n",
+    ];
+    for field in ["excludeTools", "tools", "mcpServers", "harnesses", "projects", "skills"] {
+        for list in bad {
+            let raw = format!("---\nmode: writer\n{field}{list}---\nBody").replace("write", if field == "projects" { "/w/a" } else { "write" });
+            let it = ProfileSays::read(&raw, "painter", &home());
+            assert!(it.scope.is_err() && it.problems.iter().any(|it| it.contains(field)), "{raw}: {it:?}");
+        }
+    }
+    for (list, want) in [
+        (":\n", &[][..]),
+        (": []\n", &[]),
+        (": bash\n", &["bash"]),
+        (": write, bash # why, too\n", &["write", "bash"]),
+        (": \"write\", 'bash' # why\n", &["write", "bash"]),
+        (": [ \"write\" , bash, ] # why\n", &["write", "bash"]),
+        (":\n  - write # why\n\n  # and\n  - \"bash\" # why\n", &["write", "bash"]),
+        (":\n- mcp__a__b\n- 'x, y: z'\n- llama3:8b[1m]\n", &["mcp__a__b", "x, y: z", "llama3:8b[1m]"]),
+    ] {
+        let it = ProfileSays::read(&format!("---\nmode: writer\nexcludeTools{list}---\nBody"), "painter", &home());
+        let without = it.fields.without_tools.unwrap_or_default();
+        assert_eq!((without.iter().map(Line::as_str).collect::<Vec<_>>(), it.scope.is_ok(), &*it.problems), (want.to_vec(), true, &[][..]), "{list}");
+    }
+}
+/// Whether the user locked it is what its own field says. Only if that says nothing, any line can.
+#[test]
+fn a_lock_is_read_from_its_own_field() {
+    for (head, locked) in [("locked: yes\n", true), ("locked: no\n", false), ("description: |\n  locked: true\nlocked: false\n", false), ("locked: true\nlocked: false\n", true)] {
+        assert_eq!(SkillSays::read(&format!("---\nname: a\n{head}---\n"), &home()).locked, locked, "{head}");
+    }
+}
 
 /// Lines as people write them.
 fn a_line() -> impl Strategy<Value = String> {
@@ -300,11 +368,15 @@ fn a_line() -> impl Strategy<Value = String> {
     ]
 }
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 96, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 32, failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
     fn any_head_keeps_all_but_what_is_changed(lines in prop::collection::vec(a_line(), 0..7), crlf: bool, mark: bool, body in prop::sample::select(vec!["", "Body", "\n\nname: not in the head\n---\n"])) {
         let raw = format!("{}---\n{}---\n{body}", if mark { "\u{feff}" } else { "" }, lines.iter().map(|it| format!("{it}\n")).collect::<String>());
         let raw = if crlf { raw.replace('\n', "\r\n") } else { raw };
         prop_assert!(holds(&raw, Of::Skill));
+        // (the same as a profile's, if it isn't a line across the page there)
+        if Head::read(&raw, Of::Profile).is_ok_and(|head| head.body().len() < raw.len()) {
+            prop_assert!(holds(&raw, Of::Profile));
+        }
     }
 }

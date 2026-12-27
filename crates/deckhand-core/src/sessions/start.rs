@@ -133,7 +133,12 @@ impl Start {
         };
         (wish.session, wish.warned) = (session, row.map_or(vec![], |row| row.warned.clone()));
         wish.size = self.starts_with(cx)?.map(|it| it.size);
-        let its = wish.chosen.profile.as_ref().map(|role| library::profile(cx.model, &wish.harness, wish.project, role)).transpose()?;
+        let starters = || {
+            let StartedBy::Agent { agent, .. } = &wish.by else { return None };
+            activity::harness_of(cx.model, *agent).filter(|(harness, _)| *harness == wish.harness).and_then(|_| activity::runs_on(cx.model, *agent))
+        };
+        let runs_on = wish.chosen.model.clone().filter(|name| !name.as_str().eq_ignore_ascii_case("inherit")).or_else(starters);
+        let its = wish.chosen.profile.as_ref().map(|role| library::profile(cx.model, &wish.harness, wish.project, runs_on.as_ref(), role)).transpose()?;
         harness::with_its_profile(cx.model, wish, its.as_ref().map(|its| Profile { role: &its.role, builtin: its.builtin, fields: &its.fields }))
     }
     fn starts_with(&self, cx: &Cx<'_>) -> Result<Option<terminal::StartsWith>, Refusal> {

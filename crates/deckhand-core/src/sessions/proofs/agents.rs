@@ -5,8 +5,8 @@ pub(crate) mod children;
 use std::time::Duration;
 
 use deckhand_protocol::{
-    activity::ActivityState,
-    agent::{AgentRef, ConversationFact, Fact},
+    activity::{ActivityState, Seen},
+    agent::{AgentRef, Confinement, ConversationFact, Fact, ModelFact},
     caller::{AgentRole, Caller},
     command::{
         Command,
@@ -385,6 +385,55 @@ fn one_that_the_user_starts_can_have_less() {
         hand.started();
         assert_eq!((level(&hand, &its.agent), writes(&hand)), (is, !reads), "it goes on");
     }
+}
+/// Pi on a model of Antigravity's starts with a profile that is for those, whether somebody chose the model or its starter runs on it.
+/// (No adapter of Pi's is there yet, so nothing but the profile can tell.)
+#[test]
+fn a_start_has_its_profile_for_the_model_that_it_will_run_on() {
+    use crate::{harness::Chosen, library};
+    let mut hand = Hand::new();
+    let place = |path: &str| Place::new(path).unwrap();
+    hand.desk.there.0.borrow().files.put("/home/ada/main/agents/for-agy.md", "---\nharnesses: [antigravity]\n---\nPaint.");
+    let line = |text: &str| Line::new(text).unwrap();
+    let [on_agy, on_google] = ["antigravity-work/gemini-3-pro", "google/gemini-3-pro"].map(line);
+    hand.desk.does(|cx| {
+        library::reads_from(cx, library::Folders { skills: None, instructions: Some(place("/home/ada/main")), own: vec![] });
+        library::needs(cx, None);
+        for (n, model) in [(71, &on_agy), (72, &on_google)] {
+            let (agent, child, new) = (AgentId::here(n), ChildKey::new(n).unwrap(), activity::testing::new(n));
+            policy::begins(cx, agent, policy::Origin::new(StartedBy::User { role: AgentRole::TabAgent, asked: None }, None, Confinement::None, true)).unwrap();
+            activity::comes(cx, agent, activity::New { harness: "pi".parse().unwrap(), ..new });
+            activity::began(cx, agent, child);
+            let model = Fact::Model(ModelFact { model: model.clone(), provider: None, thinking: None });
+            activity::saw(cx, agent, child, Seen { began: None, conversation: None, facts: vec![model] }).unwrap();
+        }
+    });
+    hand.desk.later(Duration::ZERO);
+    hand.desk.works("Reads { root");
+    hand.desk.does(|cx| {
+        let has_it = |model: Option<&Line>, starter: Option<u64>| {
+            let by = starter.map_or(StartedBy::User { role: AgentRole::TabAgent, asked: None }, |starter| StartedBy::Agent {
+                agent: AgentId::here(starter),
+                place: Reach::OwnSession,
+                beside: false,
+                for_job: false,
+                asked: None,
+            });
+            let agent = AgentId::here(70);
+            let plain = super::super::start::plain(launch::Owner::Agent(agent), agent, "pi".parse().unwrap(), by, (place("/home/ada"), None));
+            let chosen = Chosen { profile: Some(line("for-agy")), model: model.cloned(), ..Chosen::default() };
+            let new = Some(Box::new(harness::Wish { chosen, ..plain }));
+            let start = super::super::start::Start { tab: None, new, ..super::super::start::Start::on(cx, agent) };
+            match start.wish(cx).map(drop).map_err(|why| why.code()) {
+                Err(ErrorCode::NotFound) => false,
+                Ok(()) | Err(ErrorCode::Unsupported) => true,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!([Some(&on_agy), Some(&on_google), None].map(|model| has_it(model, None)), [true, false, false]);
+        assert_eq!([71, 72].map(|starter| has_it(None, Some(starter))), [true, false]);
+        assert!(has_it(Some(&line("inherit")), Some(71)) && !has_it(Some(&on_google), Some(71)), "what somebody chose comes first");
+    });
 }
 
 // ---- it goes on

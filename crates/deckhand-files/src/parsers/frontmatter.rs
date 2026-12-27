@@ -56,8 +56,10 @@ fn is_fence(line: &str) -> bool {
 /// Whether a block has a key at all: one without is text between two lines.
 pub fn has_key(front: &str) -> bool {
     front.lines().any(|line| {
+        // (a key can have quotes)
+        let line = line.trim_start_matches(['"', '\'']);
         let name = line.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-        line.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && name.trim_start_matches([' ', '\t']).starts_with(':')
+        line.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && name.trim_start_matches(['"', '\'', ' ', '\t']).starts_with(':')
     })
 }
 
@@ -226,6 +228,43 @@ pub fn list(value: &str) -> Vec<String> {
             items.push(item);
         }
     }
+}
+
+/// The same, for whoever may not miss one. `None`: something in it isn't one plain or quoted value, or would be left out, like a quote or a
+/// bracket that never ends, or nothing between two commas.
+pub fn whole_list(value: &str) -> Option<Vec<String>> {
+    let value = without_list_comment(value.trim());
+    let mut rest = if let Some(inner) = value.strip_prefix('[') { inner.strip_suffix(']')? } else { value }.trim();
+    let mut items = Vec::new();
+    while !rest.is_empty() {
+        let item;
+        if rest.starts_with(['"', '\'']) {
+            (item, rest) = quoted(rest, false).ok()?;
+            // (behind the last one there can be a comment)
+            rest = if ends(rest) { "" } else { rest.trim_start().strip_prefix(',')?.trim_start() };
+        } else {
+            let (raw, after) = rest.split_once(',').unwrap_or((rest, ""));
+            item = without_comment(raw).to_owned();
+            rest = if item == raw.trim() { after.trim_start() } else { "" };
+            is_plain(&item).then_some(())?;
+        }
+        (!item.is_empty()).then(|| items.push(item))?;
+    }
+    Some(items)
+}
+
+/// What follows the `- ` of a line in a list, by the same rule.
+pub fn whole_item(value: &str) -> Option<String> {
+    let (value, item) = (value.trim(), unquote(value));
+    // (one that only looks quoted stays as it is)
+    let is_whole = if value.starts_with(['"', '\'']) { item != value } else { is_plain(&item) };
+    (is_whole && !item.is_empty()).then_some(item)
+}
+
+/// Whether it is one value without quotes, and nothing that was to be more than one.
+fn is_plain(item: &str) -> bool {
+    let is_even = |open: char, close: char| item.matches(open).count() == item.matches(close).count();
+    !item.starts_with(['-', '[', '{', '|', '>', '"', '\'']) && is_even('[', ']') && is_even('{', '}') && !item.contains(',') && !item.contains(": ") && !item.ends_with(':')
 }
 
 /// The items of the `- …` lines from `start` on, and the line after them.

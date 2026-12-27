@@ -1,7 +1,10 @@
 //! What somebody is told. An agent's list is made of what is its own, so nothing in it can tell of anybody else's.
 
 use deckhand_protocol::{
-    command::library::{ProfileScope, SkillLint, SkillOrigin, SkillStatus},
+    command::{
+        desk::ProjectSelect,
+        library::{ProfileScope, SkillLint, SkillOrigin, SkillStatus},
+    },
     policy::Level,
     text::SomeText,
     which::OrAll,
@@ -18,7 +21,7 @@ fn list(status: Option<SkillStatus>, project: Option<ProjectId>, edit: Option<&s
 fn nothing_that_an_agent_is_told_comes_from_what_isnt_its_own() {
     let (mut desk, [site, site_fix, other]) = a_desk();
     let disk = files(&desk);
-    disk.put(skill_file("deploy"), a_skill("deploy", "scope_projects: /w/mono/site, /w/other, /srv/secret-client\n"));
+    disk.put(skill_file("deploy"), a_skill("deploy", "scope_projects: /w/mono/site, /w/other, /srv/secret-client # not /w/other\n# (/srv/secret-client pays)\n"));
     disk.put(skill_file("payroll"), a_skill("payroll", "scope_projects: /w/other\n"));
     disk.put(skill_file("for-codex"), a_skill("for-codex", "scope_harnesses: codex\n"));
     disk.put(skill_file("for-opus"), a_skill("for-opus", "scope_models: opus\n"));
@@ -64,10 +67,16 @@ fn nothing_that_an_agent_is_told_comes_from_what_isnt_its_own() {
         // One that is withheld is refused like one that isn't there.
         let whole = |desk: &mut Desk, agent: &mut Someone, name: &str| asks(desk, agent, list(None, None, Some(name))).map_err(|why| why.message().replace(name, "x"));
         assert_eq!(whole(&mut desk, &mut agent, "payroll"), whole(&mut desk, &mut agent, "nothing"));
-        assert!(whole(&mut desk, &mut agent, "deploy").unwrap().skills[0].text.as_ref().unwrap().as_str().contains("make deploy"));
+        let deploy = whole(&mut desk, &mut agent, "deploy").unwrap();
+        let text = deploy.skills[0].text.as_ref().unwrap().as_str();
+        assert_eq!(text, a_skill("deploy", "scope_projects: /w/mono/site\n"), "all of it, but for the names of others");
+        let all = serde_json::to_string(&deploy).unwrap();
+        assert!(!all.contains("/w/other") && !all.contains("secret-client"), "{all}");
         // The search finds what the list has, and no more.
         let caller = desk.caller(&agent).unwrap();
-        assert_eq!(for_search(desk.model(), &caller).iter().map(|it| it.skill.to_string()).collect::<Vec<_>>(), ["deploy", "for-opus"]);
+        let found = for_search(desk.model(), &caller);
+        assert_eq!(found.iter().map(|it| it.skill.to_string()).collect::<Vec<_>>(), ["deploy", "for-opus"]);
+        assert!(!found.iter().any(|it| it.text.contains("/w/other") || it.text.contains("secret-client")));
     }
     let mut pi = an_agent(&mut desk, 3, Some(other), &PI);
     let reply = skills_of(&mut desk, &mut pi);
@@ -100,14 +109,127 @@ fn a_pi_that_runs_on_antigravity_has_what_both_have() {
     disk.put(skill_file("for-agy"), a_skill("for-agy", "scope_harnesses: agy\n"));
     disk.put(skill_file("for-pi"), a_skill("for-pi", "scope_harnesses: pi\n"));
     disk.put(format!("{HOME}/.gemini/skills/for-agy/SKILL.md"), a_skill("for-agy", ""));
-    let mut on = |n, model| {
-        let mut agent = an_agent(&mut desk, n, Some(site), &Is { model, ..PI });
+    disk.put(profile_file("for-agy"), "---\nharnesses: [agy]\n---\n");
+    let mut on = |n, model, provider| {
+        let mut agent = an_agent(&mut desk, n, Some(site), &Is { model, provider, ..PI });
         let reply = skills_of(&mut desk, &mut agent);
         (names(&reply).join(" "), reply.native.len())
     };
-    assert_eq!(on(1, Some("antigravity-work/gemini-3-pro")), ("for-agy for-pi".into(), 1));
-    assert_eq!(on(2, Some("google/gemini-3-pro")), ("for-pi".into(), 0));
-    assert_eq!(on(3, None), ("for-pi".into(), 0));
+    assert_eq!(on(1, Some("antigravity-work/gemini-3-pro"), None), ("for-agy for-pi".into(), 1));
+    assert_eq!(on(2, Some("google/gemini-3-pro"), None), ("for-pi".into(), 0));
+    assert_eq!(on(3, None, None), ("for-pi".into(), 0));
+    // Pi says the two apart.
+    assert_eq!(on(4, Some("gemini-3-pro"), Some("antigravity-work")), ("for-agy for-pi".into(), 1));
+    assert_eq!(on(5, Some("antigravity-work/gemini-3-pro"), Some("antigravity-work")), ("for-agy for-pi".into(), 1));
+    assert_eq!(on(6, Some("gemini-3-pro"), Some("google")), ("for-pi".into(), 0));
+    // And a start of one has the profile that is for both.
+    desk.does(|cx| needs(cx, Some(site)));
+    reads(&mut desk);
+    let starts = |runs_on: Option<&str>| profile(desk.model(), &harness("pi"), Some(site), runs_on.map(line).as_ref(), &line("for-agy")).map(drop).map_err(|why| why.code());
+    assert_eq!([starts(Some("antigravity-work/gemini-3-pro")), starts(Some("google/gemini-3-pro")), starts(None)], [Ok(()), Err(ErrorCode::NotFound), Err(ErrorCode::NotFound)]);
+}
+
+/// A profile's text loses the same as a skill's, however its head is written.
+#[test]
+fn the_text_of_a_profile_names_no_folder_that_its_reader_isnt_told_of() {
+    let (mut desk, [site, ..]) = a_desk();
+    let head = |projects: &str, note: &str, inside: &str| {
+        format!("---\nname: Porter{note}\ndescription: |\n  # Carries\n\n  all\nprojects:{projects}\ntools:\n{inside}  - read{note}\nx-mine: 1\n---\n\n# Carry\n")
+    };
+    let raw = head("\n  - /w/other # /w/other\n  # /w/other\n  - /w/mono/site", " # with /w/other", "  # /w/other\n");
+    files(&desk).put(profile_file("porter"), &*raw);
+    let whole = |desk: &mut Desk, who: &mut Someone| {
+        let reply = asks(desk, who, AgentProfileList { edit: Some(line("porter")) }).unwrap();
+        reply.profiles[0].text.clone().unwrap().as_str().to_string()
+    };
+    let mut agent = an_agent(&mut desk, 1, Some(site), &PI);
+    assert_eq!(whole(&mut desk, &mut agent), head(" [/w/mono/site]", "", ""));
+    let mut window = desk.window();
+    assert_eq!(whole(&mut desk, &mut window), raw, "the user has their file");
+}
+
+/// Whose it is decides what each kind of caller has, as `memory::Sees` says it of skills.
+#[test]
+fn each_caller_has_what_the_memory_would_let_them_see() {
+    let (mut desk, [site, ..]) = a_desk();
+    let disk = files(&desk);
+    for (name, more) in [
+        ("all", ""),
+        ("for-codex", "scope_harnesses: codex\n"),
+        ("site", "scope_projects: /w/mono/site\n"),
+        ("half", "scope_projects: /w/mono/site, /w/gone\n"),
+        ("gone", "scope_projects: /w/gone\n"),
+        ("broken", "scope_projects: [oops\n"),
+    ] {
+        disk.put(skill_file(name), a_skill(name, more));
+    }
+    disk.put(format!("{SITE}/.deckhand/agents/painter.md"), "Paint.");
+    let has = |desk: &mut Desk, mut who: Someone| {
+        desk.asks(&mut who, ProjectSelect { project: site });
+        let has = names(&skills_of(desk, &mut who)).join(" ");
+        let caller = desk.caller(&who).unwrap();
+        let found = for_search(desk.model(), &caller);
+        assert_eq!(found.iter().map(|it| it.skill.to_string()).collect::<Vec<_>>().join(" "), has.replace("broken ", ""), "a search finds what the list has and somebody can read");
+        let is_unknown = found.iter().any(|it| it.owners.contains(&crate::memory::Owner::Unknown));
+        let named = asks(desk, &mut who, list(None, Some(site), None)).map(|it| it.skills.len()).map_err(|why| why.code());
+        (has, is_unknown, named, roles(&profiles_of(desk, &mut who)).contains(&"painter"))
+    };
+    let (window, browser, script) = (desk.window(), desk.browser(), desk.program(testing::for_script()));
+    let all = "all broken for-codex gone half site";
+    assert_eq!(has(&mut desk, window), (all.into(), true, Ok(6), true));
+    assert_eq!(has(&mut desk, browser), ("all for-codex half site".into(), false, Ok(4), true), "nobody can say whose the others are");
+    assert_eq!(has(&mut desk, script), ("all for-codex".into(), false, Err(ErrorCode::UserOnly), false));
+    // Atlas looks after all, as long as the user lets it.
+    for (n, reach, want) in [(1, None, all), (2, Some(Reach::SameProject), "all")] {
+        let agent = an_agent(&mut desk, n, None, &Is { role: AgentRole::Atlas, reach, ..PI });
+        assert_eq!(has(&mut desk, agent).0, want, "{reach:?}");
+    }
+}
+
+/// **A draft is in no list that an agent is given,** and in no search. Whoever has its name gets it.
+#[test]
+fn an_agent_finds_no_draft_and_can_ask_for_one() {
+    let (mut desk, [site, ..]) = a_desk();
+    let disk = files(&desk);
+    disk.put(skill_file("ready"), a_skill("ready", ""));
+    disk.put(skill_file("idea"), a_skill("idea", "status: draft\n"));
+    disk.put(format!("{HOME}/.pi/agent/skills/idea/SKILL.md"), a_skill("idea", ""));
+    let atlas = Is { role: AgentRole::Atlas, ..PI };
+    for (n, project, is) in [(1, Some(site), &PI), (2, None, &atlas)] {
+        let mut agent = an_agent(&mut desk, n, project, is);
+        desk.watch(&mut agent, &[ViewName::Library]);
+        let reply = skills_of(&mut desk, &mut agent);
+        assert_eq!(names(&reply), ["ready"]);
+        assert!(reply.native.iter().all(|it| !it.in_deckhand), "nor does anything else say that there is one");
+        let caller = desk.caller(&agent).unwrap();
+        assert_eq!(for_search(desk.model(), &caller).len(), 1);
+        assert_eq!(library(&crate::views::See { model: desk.model(), who: &caller, client: None }).unwrap().skills.len(), 1);
+        // (who looks after all can ask for all of them)
+        let drafts = asks(&mut desk, &mut agent, list(Some(SkillStatus::Draft), None, None)).unwrap();
+        assert_eq!(drafts.skills.len(), usize::from(is.role == AgentRole::Atlas));
+        let named = asks(&mut desk, &mut agent, list(None, None, Some("idea"))).unwrap();
+        assert!(named.skills[0].status == SkillStatus::Draft && named.skills[0].text.is_some());
+    }
+    let mut window = desk.window();
+    assert_eq!(names(&skills_of(&mut desk, &mut window)), ["idea", "ready"]);
+}
+
+/// **A browser gets what the window gets,** but for where things are: of two that only differ in that, each keeps its own.
+#[test]
+fn what_a_skill_hides_is_the_same_wherever_somebody_looks() {
+    let (mut desk, _) = a_desk();
+    let disk = files(&desk);
+    disk.put(skill_file("deploy"), a_skill("deploy", "scope_harnesses: claude\n"));
+    disk.put(profile_file("painter"), "---\nharnesses: [codex]\n---\n");
+    for folder in [".claude", ".codex"] {
+        disk.put(format!("{HOME}/{folder}/skills/deploy/SKILL.md"), a_skill("deploy", ""));
+        disk.put(format!("{HOME}/{folder}/agents/painter.md"), "Paint.");
+    }
+    for mut who in [desk.window(), desk.browser()] {
+        let all = [skills_of(&mut desk, &mut who).native, profiles_of(&mut desk, &mut who).native].concat();
+        let all: Vec<_> = all.iter().map(|it| (it.name.as_str(), it.harness.as_str(), it.shadows)).collect();
+        assert_eq!(all, [("deploy", "claude", Some(true)), ("deploy", "codex", Some(false)), ("painter", "claude", Some(false)), ("painter", "codex", Some(true))]);
+    }
 }
 
 /// Whose a skill or a profile is: Deckhand's, a starting point of the user's, or their own.
@@ -152,7 +274,7 @@ fn a_start_gets_the_profile_that_it_is_offered_or_none() {
     disk.put(profile_file("broken"), "---\nharnesses: []\n---\n");
     disk.put(profile_file("simplifier"), vec![b'-', 0xff, 0xfe]);
     let of = |desk: &Desk, harness: &str, project, role: &str| {
-        profile(desk.model(), &super::harness(harness), Some(project), &line(role)).map(|it| it.fields.mode.map_or(String::new(), Line::into_string)).map_err(|why| why.code())
+        profile(desk.model(), &super::harness(harness), Some(project), None, &line(role)).map(|it| it.fields.mode.map_or(String::new(), Line::into_string)).map_err(|why| why.code())
     };
     assert_eq!(of(&desk, "claude", site, "worker"), Err(ErrorCode::NotNow), "nobody has read them yet, and the user can have said something else");
     desk.does(|cx| needs(cx, Some(site)));
@@ -184,6 +306,96 @@ fn a_start_gets_the_profile_that_it_is_offered_or_none() {
     assert_eq!(of(&desk, "claude", site, "researcher"), Err(ErrorCode::NotNow));
     assert_eq!(of(&desk, "pi", site, "painter"), Err(ErrorCode::NotNow), "the last that was read starts nobody");
     assert_eq!(of(&desk, "claude", site, "painter"), ok("read-only"));
+}
+
+/// **What is known to be old starts nobody,** nor does anything as long as nobody can tell what the project itself says.
+#[test]
+fn a_start_waits_for_what_can_still_change_its_profile() {
+    let (mut desk, [site, ..]) = a_desk();
+    let disk = files(&desk);
+    let folder = place(&format!("{SITE}/.deckhand/agents"));
+    let of = |desk: &Desk, project, role: &str| profile(desk.model(), &harness("pi"), Some(project), None, &line(role)).map(|it| it.fields.mode.map(Line::into_string)).map_err(|why| why.code());
+    let reads_all = |desk: &mut Desk, project| {
+        desk.does(|cx| needs(cx, Some(project)));
+        reads(desk);
+    };
+    disk.put(profile_file("painter"), "---\nmode: writer\n---\n");
+    reads_all(&mut desk, site);
+    assert_eq!(of(&desk, site, "painter"), Ok(Some("writer".into())));
+    // Somebody says that something changed: the last look is over, and doesn't count any more. (A folder that comes with all that is in it
+    // is a change of the one above it.)
+    for (at, mode) in [(folder.clone(), "read-only"), (place(&format!("{SITE}/.deckhand")), "writer"), (place(SITE), "read-only")] {
+        disk.put(format!("{SITE}/.deckhand/agents/painter.md"), format!("---\nmode: {mode}\n---\n"));
+        desk.does(|cx| changed(cx, &[at]));
+        assert!(!are_ready(desk.model(), Some(site)));
+        assert_eq!(of(&desk, site, "painter"), Err(ErrorCode::NotNow));
+        assert!(of(&desk, site, "worker").is_ok(), "the user's own folder didn't change, and a project's is no role");
+        reads(&mut desk);
+        assert_eq!(of(&desk, site, "painter"), Ok(Some(mode.into())));
+    }
+    desk.does(|cx| changed(cx, &[place(&main_folder(""))]));
+    assert_eq!(of(&desk, site, "worker"), Err(ErrorCode::NotNow));
+    reads(&mut desk);
+
+    // One of which nobody can tell yet what stands for it.
+    let new = place("/w/new");
+    disk.put("/w/new/.deckhand/agents/painter.md", "---\nmode: read-only\n---\n");
+    desk.does(|cx| cx.model[workspace::Workspace].allow(new.clone(), true, false));
+    let new = workspace::project_at(desk.model(), &new).unwrap();
+    assert!(workspace::is_listed(desk.model(), new).is_ok() && workspace::main_of(desk.model(), new).is_none());
+    reads_all(&mut desk, new);
+    assert!(!are_ready(desk.model(), Some(new)));
+    assert_eq!([of(&desk, new, "painter"), of(&desk, new, "worker")], [Err(ErrorCode::NotNow), Err(ErrorCode::NotNow)]);
+}
+
+/// A role that is shown as one that only reads starts as one, whether its file says so or not, and whoever starts it knows the role or not.
+#[test]
+fn a_role_that_only_reads_starts_like_that() {
+    use crate::{
+        harness::{Chosen, Talk, Wish, with_its_profile},
+        launch::Owner,
+    };
+    let (mut desk, [site, ..]) = a_desk();
+    files(&desk).put(profile_file("explorer"), "Explore.");
+    files(&desk).put(profile_file("broken"), "---\nmode: writer\nexcludeTools:\n  -bash\n---\n");
+    let mut window = desk.window();
+    let rows = profiles_of(&mut desk, &mut window).profiles;
+    for row in &rows {
+        let role = row.role.clone();
+        let its = profile(desk.model(), &harness("scripted"), Some(site), None, &role);
+        if role.as_str() == "broken" {
+            assert_eq!(its.unwrap_err().code(), ErrorCode::NotNow, "nobody can tell what it was to do without");
+            continue;
+        }
+        let its = its.unwrap();
+        let agent = AgentId::here(9);
+        let wish = Wish {
+            agent,
+            owner: Owner::Agent(agent),
+            session: None,
+            harness: harness("scripted"),
+            by: StartedBy::User { role: AgentRole::TabAgent, asked: None },
+            by_hand: false,
+            gives_flags: false,
+            unwatched: false,
+            warned: vec![],
+            project: Some(site),
+            folder: place(SITE),
+            placement: deckhand_protocol::caller::Placement::Host,
+            title: None,
+            talk: Talk::New,
+            anew: false,
+            chosen: Chosen { profile: Some(role.clone()), ..Chosen::default() },
+            picked: None,
+            prompt: None,
+            tools: vec![],
+            size: None,
+        };
+        let its = crate::harness::Profile { role: &its.role, builtin: its.builtin, fields: &its.fields };
+        let picked = with_its_profile(desk.model(), wish, Some(its)).unwrap().picked.unwrap();
+        assert_eq!(picked.bounds.confinement == Confinement::ReadOnly, row.read_only, "{role}");
+    }
+    assert_eq!(rows.iter().filter(|it| it.read_only).count(), 4);
 }
 
 // ---- lint

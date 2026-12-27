@@ -30,14 +30,14 @@ mod scope;
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::library::ProfileFields,
-    error::Refusal,
+    error::{ErrorCode, Refusal},
     id::ProjectId,
     text::{HarnessId, Line},
 };
 
 use crate::{
     activity::Account,
-    engine::{Cx, Now, command::stubs},
+    engine::{Cx, Now, UnitNo, command::stubs},
     model::{self, Domain, Model, place::Place, rows::state},
     workspace,
 };
@@ -50,6 +50,8 @@ state! {
         /// Told: where all of it is.
         folders: Live<(), Folders>,
         roots: Live<Root, Stands>,
+        /// The workers that nobody has heard of yet, by what they read and when they were sent: also of a root that leads elsewhere by now.
+        workers: Live<(Root, UnitNo), ()>,
         /// Those that somebody has a view of.
         viewed: Live<(), Vec<Root>>,
     }
@@ -147,16 +149,19 @@ pub fn changed(cx: &mut Cx<'_>, folders: &[Place]) {
 
 /// Has read what a start in this project goes by, unless somebody is at it already.
 pub fn needs(cx: &mut Cx<'_>, project: Option<ProjectId>) {
-    let roots = for_a_start(cx.model, project);
+    let roots = for_a_start(cx.model, project).unwrap_or_else(|| vec![Root::Instructions]);
     let new: Vec<_> = roots.into_iter().filter(|root| cx.model[Library].roots.get(root).is_none_or(|it| !it.is_being_read())).collect();
     scan::want(cx, &new);
 }
-/// Whether that is over, as far as anybody can read it.
+/// Whether that is over, as far as anybody can read it. As long as nobody can tell what stands for the project (`workspace::main_of`), it
+/// isn't: ask [`needs`] again after `workspace::News::Stands`.
 pub fn are_ready(model: &Model, project: Option<ProjectId>) -> bool {
-    for_a_start(model, project).iter().all(|root| model[Library].roots.get(root).is_some_and(|it| !it.is_being_read()))
+    for_a_start(model, project).is_some_and(|roots| roots.iter().all(|root| model[Library].roots.get(root).is_some_and(|it| !it.is_being_read())))
 }
-fn for_a_start(model: &Model, project: Option<ProjectId>) -> Vec<Root> {
-    scan::roots(model, project).into_iter().filter(|root| matches!(root, Root::Instructions | Root::Project(_))).collect()
+/// `None`: nobody can tell yet what the project says for itself.
+fn for_a_start(model: &Model, project: Option<ProjectId>) -> Option<Vec<Root>> {
+    let own = project.map(|project| workspace::main_of(model, project).cloned().map(Root::Project).ok_or(())).transpose().ok()?;
+    Some([Root::Instructions].into_iter().chain(own).filter(|root| scan::is_there(model, root)).collect())
 }
 
 /// A profile, as it counts for this harness in this project.
@@ -167,9 +172,14 @@ pub struct Profile {
     pub builtin: bool,
     pub fields: ProfileFields,
 }
-/// The one that an agent starts with. It is one that this harness is offered in this project, or none.
-pub fn profile(model: &Model, harness: &HarnessId, project: Option<ProjectId>, role: &Line) -> Result<Profile, Refusal> {
-    list::for_a_start(model, &For::new(model, Some(harness), project, None, None), role)
+/// The one that an agent starts with. It is one that this harness is offered in this project, or none. `runs_on`: the model that it will have,
+/// as far as somebody has said, since Pi on one of Antigravity's is offered what that is. **`not_now`, as long as anything can change the
+/// answer** that somebody has yet to read: [`needs`].
+pub fn profile(model: &Model, harness: &HarnessId, project: Option<ProjectId>, runs_on: Option<&Line>, role: &Line) -> Result<Profile, Refusal> {
+    if project.is_some_and(|project| workspace::main_of(model, project).is_none()) {
+        return Err(Refusal::new(ErrorCode::NotNow, "Nobody can tell yet which profiles this project has. Try it again."));
+    }
+    list::for_a_start(model, &For::new(model, Some(harness), project, None, runs_on), role)
 }
 
 stubs! {

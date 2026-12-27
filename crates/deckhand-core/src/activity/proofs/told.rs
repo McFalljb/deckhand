@@ -833,6 +833,27 @@ fn a_word_to_a_child_goes_in_or_waits_or_is_refused() {
     }
 }
 
+/// Into a turn that runs goes a word of whoever started it, and a question of one that it started. What anybody else says waits for the next.
+#[test]
+fn only_its_starter_and_those_it_started_speak_into_its_turn() {
+    for (from, expects_reply, goes_in) in [(2, false, true), (2, true, true), (3, true, true), (3, false, false), (4, true, false), (4, false, false)] {
+        let mut team = Team::new();
+        team.starts(2, new(2));
+        team.starts(4, new(4));
+        team.is_made(1, 1, Level::Free, child_of(2, 1, false));
+        team.begins(1, KEY);
+        team.is_made(3, 1, Level::Free, child_of(1, 3, true));
+        team.has_an_integration_that(1, abilities(true));
+        team.reports(1, &[now(true, &[])]);
+        let NewsItem::Mail(mut mail) = a_word(0) else { unreachable!() };
+        (mail.from.agent, mail.expects_reply) = (agent(from), expects_reply);
+        team.desk.does(|cx| tell(cx, agent(1), NewsItem::Mail(mail), Voice::Wakes));
+        assert_eq!(notices(&mut team).len(), usize::from(goes_in), "from {from}, {expects_reply}");
+        team.reports(1, &[turn_ends("finished")]);
+        assert_eq!(notices(&mut team).len(), usize::from(!goes_in), "from {from}, {expects_reply}, once the turn is over");
+    }
+}
+
 // T2
 #[test]
 fn a_core_that_cannot_read_one_piece_never_confirms_it() {

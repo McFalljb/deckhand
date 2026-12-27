@@ -782,3 +782,27 @@ describe("the status bar", () => {
     expect(sent).toEqual([{ type: "holder.recover" }]);
   });
 });
+
+test("search's pinned filter keeps the first pinned project (pinned: 0) and attention mode groups offline sessions as Idle", async () => {
+  await update({
+    projects: {
+      prj_1: project("prj_1", "deckhand", { pinned: 0 }),
+      prj_2: project("prj_2", "website", { pinned: 1 }),
+    },
+  });
+  press("search-open");
+  press("search-filter-pinned");
+  expect(results()).toContain("deckhand");
+  expect(results()).toContain("website");
+  press("search-close");
+
+  await machines({
+    navigation: { ...defaults().navigation, sidebar: "attention" },
+    sessions: {
+      [at("ses_7", MINI)]: { ...SEEN.sessions[at("ses_7", MINI)], mark: "waiting", used: 90 },
+    },
+  });
+  const allTexts = texts();
+  expect(allTexts).toContain("Idle");
+  expect(allTexts).not.toContain("Needs you");
+});

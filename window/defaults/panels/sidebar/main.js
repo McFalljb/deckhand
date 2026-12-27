@@ -478,7 +478,7 @@ export default class Sidebar extends View {
     const filter = core ? at : (this.filters[key] ?? KIND_FILTER);
     if (!open.some((s) => core || filter.hidden || !s.hidden || isUrgent(s, at.online(s)))) return [];
     const fit = shownSessions({ ...at, ...filter, open });
-    const rows = core ? fit : ranked(fit, filter.sort).filter((s) => !filter.attention || needsUser(s, at.online(s)));
+    const rows = core ? fit : ranked(fit, filter.sort, [], at.online).filter((s) => !filter.attention || needsUser(s, at.online(s)));
     const waiting = rows.filter(at.waits);
     const change = (cx, more) => this.set(cx, { filters: { ...this.filters, [key]: { ...(this.filters[key] ?? KIND_FILTER), ...more } } });
     const entries = () => (core ? sessionsFilter(this, this.read()) : kindFilter(title, this.filters[key] ?? KIND_FILTER, change));
@@ -772,11 +772,11 @@ export default class Sidebar extends View {
     if (!this.searchModal.is_open()) return FormModal.new(this.searchModal, "Search").frameless();
     const at = { ...all, ...this.searchOnly };
     const scope = this.searchScope;
-    const { v, query, attention, running, waiting, pinned, hidden } = at;
+    const { v, query, attention, running, waiting, pinned: onlyPinned, hidden } = at;
     const active = isNarrowed(at) || hidden || query !== "" || scope !== 0;
     const want = (i) => scope === 0 || scope === i;
-    const open = want(1) ? ranked(shownSessions(at), v.navigation?.sort.sessions ?? "recent", v.navigation?.open).filter((s) => !attention || needsUser(s, at.online(s))) : [];
-    const projects = want(2) && !running && !waiting && !attention ? projectRows({ ...at, machine: "all", sort: at.v.navigation?.sort.projects }).filter(({ project }) => !pinned || project.pinned) : [];
+    const open = want(1) ? ranked(shownSessions(at), v.navigation?.sort.sessions ?? "recent", v.navigation?.open, at.online).filter((s) => !attention || needsUser(s, at.online(s))) : [];
+    const projects = want(2) && !running && !waiting && !attention ? projectRows({ ...at, machine: "all", sort: at.v.navigation?.sort.projects }).filter(({ project }) => !onlyPinned || pinned(project)) : [];
     const saved = want(3) || want(4)
       ? this.saved(at).filter(({ key }) => (key === "saved" && want(3)) || (key === "chats" && want(4)))
       : [];

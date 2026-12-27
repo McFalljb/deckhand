@@ -312,7 +312,7 @@ export default class Mods extends View {
     const allowed = () => {
       const { views } = store.getState();
       const now = views.plugins?.[mod.plugin]?.about;
-      return now && versionOf(now) === versionOf(mod) && runs(now, { enabled: views.settings?.plugins_on, paused: views.settings?.plugins_paused }) &&
+      return now && versionOf(now) === versionOf(mod) && runs(now, { enabled: views.settings?.plugins_on !== false, paused: views.settings?.plugins_paused === true }) &&
         (!machine || (views.settings?.machines_on && peer()?.state === "online" && peer().core === core)) && canSend("terminal.send_text");
     };
     if (session !== this.session.value || whyNoShell(mod, pane, session) || !allowed()) return;

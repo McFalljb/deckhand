@@ -92,14 +92,20 @@ export function machineTree({ open, places, machines, host }) {
   return [...tree.values()];
 }
 
-const tier = (s) => needsUser(s) ? 1 : s.unseen || s.mark === "unseen" ? 2 : isWorking(s) ? 3 : 4;
+const tier = (s, online = true) => !online ? 4 : needsUser(s, online) ? 1 : s.unseen || s.mark === "unseen" ? 2 : isWorking(s) ? 3 : 4;
 const byPin = (a, b) => (a.pinned ?? Infinity) - (b.pinned ?? Infinity);
-/** Prefer the core's ranks. Search also sees rows its list filters left out. */
-export function ranked(rows, by, order = []) {
+/**
+ * Prefer the core's ranks. Search also sees rows its list filters left out.
+ * @param {readonly SessionRow[]} rows
+ * @param {string} by
+ * @param {readonly string[]} [order]
+ * @param {(s: SessionRow) => boolean} [online]
+ */
+export function ranked(rows, by, order = [], online = () => true) {
   const rank = new Map(order.map((id, i) => [id, i]));
   const byRank = (s) => rank.get(s.session) ?? Infinity;
   const recent = (a, b) => (b.used ?? b.created) - (a.used ?? a.created);
-  const sort = { name: (a, b) => titleOf(a).localeCompare(titleOf(b)), created: (a, b) => b.created - a.created, attention: (a, b) => tier(a) - tier(b) || recent(a, b) }[by] ?? recent;
+  const sort = { name: (a, b) => titleOf(a).localeCompare(titleOf(b)), created: (a, b) => b.created - a.created, attention: (a, b) => tier(a, online(a)) - tier(b, online(b)) || recent(a, b) }[by] ?? recent;
   return rows.toSorted((a, b) => byRank(a) - byRank(b) || sort(a, b));
 }
 
@@ -111,17 +117,17 @@ const TIERS = [["needs", "Needs you"], ["finished", "Finished"], ["working", "Wo
  * The sessions of one machine in their groups: by what needs the user, or the pinned and then the others, by
  * their project or in one group. `project`: whose heading it is, to act on.
  * @param {readonly SessionRow[]} rows
- * @param {{ attention: boolean, sort: string, grouped: boolean, places: ReturnType<typeof placesOf>, prefix: string, v: import("../../lib/store.js").PanelViews }} how
+ * @param {{ attention: boolean, sort: string, grouped: boolean, places: ReturnType<typeof placesOf>, prefix: string, v: import("../../lib/store.js").PanelViews, online?: (s: SessionRow) => boolean }} how
  * @returns {Group[]}
  */
-export function groupsOf(rows, { attention, sort, grouped, places, prefix, v }) {
+export function groupsOf(rows, { attention, sort, grouped, places, prefix, v, online = () => true }) {
   const some = (groups) => groups.filter((group) => group.rows.length > 0);
   if (attention) {
-    const all = ranked(rows, "attention", v.navigation?.attention);
-    return some(TIERS.map(([key, title], i) => ({ key: prefix + key, title, rows: all.filter((s) => tier(s) === i + 1) })));
+    const all = ranked(rows, "attention", v.navigation?.attention, online);
+    return some(TIERS.map(([key, title], i) => ({ key: prefix + key, title, rows: all.filter((s) => tier(s, online(s)) === i + 1) })));
   }
   const groups = new Map();
-  for (const s of ranked(rows.filter((s) => !pinned(s)), sort, v.navigation?.open)) {
+  for (const s of ranked(rows.filter((s) => !pinned(s)), sort, v.navigation?.open, online)) {
     const place = places.get(s.project);
     const [key, title, project] = grouped ? [`project-${s.project}`, place?.name ?? "Project", place?.project] : ["active", "Active"];
     if (!groups.has(key)) groups.set(key, { key: prefix + key, title, rows: [], project });

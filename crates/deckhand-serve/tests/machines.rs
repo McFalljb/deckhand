@@ -60,7 +60,9 @@ fn ssh_only_accepts_a_single_destination_and_never_discloses_diagnostics() {
         assert_eq!(fs::read_to_string(home.path().join("target")).unwrap().trim(), want);
     }
     let pinned = fs::read_to_string(home.path().join("options")).unwrap();
-    for pin in ["BatchMode=yes", "StrictHostKeyChecking=yes", "UpdateHostKeys=no", "ForwardAgent=no", "PermitLocalCommand=no", "ClearAllForwardings=yes", "RequestTTY=no"] {
+    for pin in
+        ["BatchMode=yes", "StrictHostKeyChecking=yes", "ControlPath=none", "Tunnel=no", "UpdateHostKeys=no", "ForwardAgent=no", "PermitLocalCommand=no", "ClearAllForwardings=yes", "RequestTTY=no"]
+    {
         assert!(pinned.lines().any(|s| s == pin));
     }
 }
@@ -103,7 +105,8 @@ impl Edge for Probe {
     fn addresses(&self) -> Vec<std::net::SocketAddr> {
         vec![]
     }
-    fn direct(&self, peer: Identity, addresses: &[std::net::SocketAddr]) -> bool {
+    fn direct(&self, peer: Identity, addresses: &[std::net::SocketAddr], until: std::time::Instant, stop: &dyn Fn() -> bool) -> bool {
+        assert!(!stop() && until > std::time::Instant::now());
         assert_eq!(peer, identity(2));
         assert_eq!(addresses, ["127.0.0.1:7434".parse::<std::net::SocketAddr>().unwrap()]);
         self.0
@@ -259,7 +262,15 @@ fn remote_install_retries_a_partial_copy_and_repair_never_reinstalls() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
     let data = places::folders(home).unwrap().data;
-    let program = fake(home, r#"exec /bin/sh -c "$3""#);
+    // Change just the received copy, after the signed package has passed the hub's checks.
+    tool(
+        &home.join("head"),
+        r#"if test -e "$HOME/short"; then exec /usr/bin/head -c 8; fi
+/usr/bin/head "$@"
+if test -e "$HOME/extra"; then printf x; fi"#,
+    );
+    tool(&home.join("tar"), r#"echo unpack >"$HOME/unpacked"; exec /usr/bin/tar "$@""#);
+    let program = fake(home, r#"export PATH="$HOME:/usr/bin:/bin"; exec /bin/sh -c "$3""#);
     let version = "2.3.4".parse().unwrap();
     let target = Target::LinuxX86_64;
     let name = core_name(version, target);
@@ -314,6 +325,13 @@ esac"#
             check(version, bytes)
         })
     };
+    for fault in ["short", "extra"] {
+        fs::write(home.join(fault), []).unwrap();
+        assert!(attempt(None).is_err());
+        assert!(!home.join("unpacked").exists() && !home.join("actions").exists());
+        assert!(!fs::read_dir(places::data_v2(&data)).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".pair.")));
+        fs::remove_file(home.join(fault)).unwrap();
+    }
     fs::write(home.join("interrupt"), []).unwrap();
     assert!(attempt(None).is_err());
     assert!(!home.join("actions").exists());

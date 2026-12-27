@@ -69,36 +69,44 @@ fn world(data: &std::path::Path, marks: &Told) -> World<Nobody, Told> {
     }
 }
 
+pub(crate) fn core(data: &std::path::Path) -> Core {
+    make_core(data, &Told::default())
+}
+
+fn make_core(data: &std::path::Path, marks: &Told) -> Core {
+    let text = |text: &str| Line::new(text).unwrap();
+    let setup = Setup {
+        home: Place::new(data.to_str().unwrap()).unwrap(),
+        data: Place::new(data.to_str().unwrap()).unwrap(),
+        home_said: None,
+        name: text("desk"),
+        os: text("linux"),
+        arch: text("x86_64"),
+        version: None,
+        managed: false,
+        runs_without_login: true,
+        window: Sha256([7; 32]),
+        large_view: FRAME_BYTES_MAX as usize,
+        holder_needs: HOLDER_NEEDS,
+        began_with: BeganWith::default(),
+        installed: None,
+        failed_version: None,
+        is_tried: false,
+        gives_way: false,
+        temporary: vec![],
+        socket: Place::new(data.join("core.sock").to_str().unwrap()).unwrap(),
+        boot: "one".into(),
+    };
+    Core::start(Box::new(world(data, marks)), setup, &deckhand_core::ALL).unwrap()
+}
+
 #[test]
 fn a_core_starts_from_what_the_one_before_it_stored() {
     let data = tempfile::tempdir().unwrap();
     fs::create_dir(places::data_v2(data.path())).unwrap();
     let marks = Told::default();
-    let text = |text: &str| Line::new(text).unwrap();
     let start = || {
-        let setup = Setup {
-            home: Place::new("/home/ada").unwrap(),
-            data: Place::new("/home/ada/.local/share/deckhand").unwrap(),
-            home_said: None,
-            name: text("desk"),
-            os: text("linux"),
-            arch: text("x86_64"),
-            version: None,
-            managed: false,
-            runs_without_login: true,
-            window: Sha256([7; 32]),
-            large_view: FRAME_BYTES_MAX as usize,
-            holder_needs: HOLDER_NEEDS,
-            began_with: BeganWith::default(),
-            installed: None,
-            failed_version: None,
-            is_tried: false,
-            gives_way: false,
-            temporary: vec![],
-            socket: Place::new("/run/core.sock").unwrap(),
-            boot: "one".into(),
-        };
-        let mut core = Core::start(Box::new(world(data.path(), &marks)), setup, &deckhand_core::ALL).unwrap();
+        let mut core = make_core(data.path(), &marks);
         core.turn(Event::Deadline).unwrap();
         marks.0.take()
     };

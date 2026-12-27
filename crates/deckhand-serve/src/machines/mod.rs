@@ -6,11 +6,20 @@ pub mod ssh;
 
 use crate::launch::system::System;
 use deckhand_core::{
-    engine::{Broken, Core, Cx},
+    engine::{
+        Broken, Core, Cx,
+        io::{Found, Marked},
+    },
     machines::{self as records, PairCommit, PairHandle, PairOffer, PendingPair, PublicKey},
 };
-use deckhand_files::write::{Lasts, write_atomic};
-use deckhand_os::{fd, places, process, sock, wake::Waker};
+use deckhand_files::{
+    read::read_own,
+    write::{Lasts, write_atomic},
+};
+use deckhand_os::{
+    places, poll, process, sock,
+    wake::{self, Waker},
+};
 use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::MachineId,
@@ -30,7 +39,7 @@ use std::{
     io::{self, BufReader},
     net::SocketAddr,
     os::{
-        fd::{AsRawFd, OwnedFd},
+        fd::{AsFd, AsRawFd, OwnedFd},
         unix::fs::MetadataExt,
     },
     path::{Path, PathBuf},
@@ -40,7 +49,7 @@ use std::{
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,8 +62,13 @@ pub struct Identity {
 /// The edge owns the Ed25519 key and both transports. The probe must authenticate *this* key, not just test an open port.
 pub trait Edge: Send + Sync {
     fn public(&self) -> [u8; 32];
+    /// True only when this run created its first key, not on reload, replacement or recovery.
+    fn created_identity(&self) -> bool {
+        false
+    }
     fn addresses(&self) -> Vec<SocketAddr>;
-    fn direct(&self, peer: Identity, addresses: &[SocketAddr]) -> bool;
+    /// The pinned probe must stop at the deadline or cancellation, whichever comes first. Never select a cancelled connection.
+    fn direct(&self, peer: Identity, addresses: &[SocketAddr], until: Instant, stop: &dyn Fn() -> bool) -> bool;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +107,6 @@ struct Offer {
     peer: Identity,
     protocol: Protocol,
     offer: PairOffer,
-    first_install: bool,
     repair: bool,
 }
 #[derive(Serialize, Deserialize)]
@@ -164,7 +177,7 @@ pub fn pair(ssh: &mut Ssh, hub: &mut dyn Hub, local: Identity, pin: Option<Ident
     offer.initiator_addresses = lines(edge);
     let attempt = offer.initiator_attempt;
     hub.current()?;
-    let accepted: Option<Accepted> = ssh.exchange(&Offer { peer, protocol: PROTOCOL, offer, first_install: probe.identity.is_none(), repair: pin.is_some() })?;
+    let accepted: Option<Accepted> = ssh.exchange(&Offer { peer, protocol: PROTOCOL, offer, repair: pin.is_some() })?;
     let Accepted { protocol, commit } = accepted.ok_or(Failure::Refused)?;
     PROTOCOL.agree(protocol).map_err(|_| Failure::Unsupported)?;
     if (commit.responder_machine, commit.responder_key) != (peer.machine, peer.key) || commit.initiator_attempt != attempt || commit.responder_attempt == 0 {
@@ -178,7 +191,13 @@ pub fn pair(ssh: &mut Ssh, hub: &mut dyn Hub, local: Identity, pin: Option<Ident
         return Err(Failure::Refused);
     }
     hub.current()?;
-    if !edge.direct(peer, &addresses) {
+    let until = Instant::now() + Duration::from_secs(15);
+    let stop = || ssh.stopped() || Instant::now() >= until;
+    let connected = !stop() && edge.direct(peer, &addresses, until, &stop);
+    if ssh.stopped() {
+        return Err(Failure::Cancelled);
+    }
+    if !connected || Instant::now() >= until {
         return Err(Failure::Direct);
     }
     Ok(())
@@ -223,7 +242,8 @@ impl Hub for Attempt {
                 return records::ssh_current(cx.model, &handle);
             };
             let peer = handle.key.peer;
-            if records::is_enabled(cx.model)
+            if records::ssh_running(cx.model, handle.attempt)
+                && records::is_enabled(cx.model)
                 && records::record_of(cx.model, peer).is_some_and(|r| r.enabled)
                 && records::removal_rev_of(cx.model, peer) == rev
                 && records::pending_handle_of(cx.model, peer).is_none()
@@ -252,21 +272,22 @@ impl Hub for Attempt {
 }
 
 /// One SSH helper at the receiver. A cut before the final message leaves only an untrusted pending row.
-fn respond(writer: &Writer, edge: &dyn Edge, own: Identity, socket: OwnedFd) -> Result<(), Failure> {
-    let mut input = BufReader::new(ssh::Session::new(socket, 45));
+fn respond(writer: &Writer, edge: &dyn Edge, own: Identity, socket: OwnedFd, initial: &mut bool, stop: Arc<AtomicBool>) -> Result<(), Failure> {
+    let mut stream = ssh::Session::new(socket, 45);
+    stream.stop = Some(stop);
+    let mut input = BufReader::new(stream);
     send(input.get_mut(), &own)?;
-    let Offer { peer, protocol, offer, first_install, repair } = receive(&mut input)?;
+    let Offer { peer, protocol, offer, repair } = receive(&mut input)?;
     let hub = Identity { machine: offer.initiator_machine, key: offer.initiator_key };
     if peer != own || hub.key == own.key || hub.machine == own.machine || hub.key.0 == [0; 32] || offer.initiator_attempt == 0 || PROTOCOL.agree(protocol).is_err() {
         return Err(Failure::Identity);
     }
     endpoints(&offer.initiator_addresses)?;
     let addresses = lines(edge);
+    // This capability belongs to the authenticated connection, never to the peer's JSON or a later attempt.
+    let first_install = std::mem::take(initial) && !repair;
     let reply = writer.unit(move |cx| {
-        if first_install && !records::is_reachable(cx.model) {
-            records::accept_first_install(cx)?;
-        }
-        if !records::is_reachable(cx.model)
+        if !records::may_pair_here(cx.model, first_install)
             || (repair && records::removal_rev_of(cx.model, hub.machine) > 0 && records::record_of(cx.model, hub.machine).is_none() && records::pending_handle_of(cx.model, hub.machine).is_none())
         {
             return Err(Refusal::new(ErrorCode::NotAccepting, "This machine does not accept this pairing."));
@@ -280,14 +301,7 @@ fn respond(writer: &Writer, edge: &dyn Edge, own: Identity, socket: OwnedFd) -> 
     if confirm.peer != own || confirm.hub != hub || confirm.attempt != handle.attempt || confirm.revision != revision {
         return Err(Failure::Identity);
     }
-    let done = writer
-        .unit(move |cx| {
-            if !records::is_reachable(cx.model) {
-                return Err(Refusal::new(ErrorCode::NotAccepting, "This machine no longer accepts connections."));
-            }
-            records::commit_pair_remote(cx, &handle, revision)
-        })
-        .is_ok();
+    let done = writer.unit(move |cx| records::confirm_ssh(cx, &handle, revision, first_install)).is_ok();
     send(input.get_mut(), &done)
 }
 
@@ -309,9 +323,25 @@ pub fn pair_hub(run: &Path, data: &Path) -> Result<(), Failure> {
     if crate::versions::that_is_this(data).is_none() {
         return Err(Failure::Package);
     }
-    let socket = sock::connect(&places::run_v2(run).join(SOCKET))?;
+    let path = places::run_v2(run).join(SOCKET);
+    let socket = connect_pair(|| sock::connect(&path), Instant::now() + Duration::from_secs(2))?;
+    relay(socket, io::stdin().lock(), io::stdout().lock())
+}
+
+/// Only opening the socket can be repeated. Never retry a message whose result might have been lost.
+fn connect_pair(mut open: impl FnMut() -> io::Result<OwnedFd>, until: Instant) -> Result<OwnedFd, Failure> {
+    loop {
+        match open() {
+            Ok(socket) => return Ok(socket),
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
+            Err(_) => return Err(Failure::Offline),
+        }
+        let left = until.checked_duration_since(Instant::now()).ok_or(Failure::Offline)?;
+        thread::park_timeout(left.min(Duration::from_millis(20)));
+    }
+}
+fn relay(socket: OwnedFd, mut input: impl io::BufRead, mut out: impl io::Write) -> Result<(), Failure> {
     let mut remote = BufReader::new(ssh::Session::new(socket, 45));
-    let (mut input, mut out) = (io::stdin().lock(), io::stdout().lock());
     send(&mut out, &receive::<Identity>(&mut remote)?)?;
     send(remote.get_mut(), &receive::<Offer>(&mut input)?)?;
     let answer = receive::<Option<Accepted>>(&mut remote)?;
@@ -323,6 +353,68 @@ pub fn pair_hub(run: &Path, data: &Path) -> Result<(), Failure> {
     send(&mut out, &receive::<bool>(&mut remote)?)
 }
 
+/// Before loading SQLite: a missing settings row isn't proof that this is the first installation.
+pub(crate) fn new_install(system: &System, data: &Path, run: &Path, this: Option<&str>) -> bool {
+    if !matches!(system.manager, crate::launch::system::Manager::Systemd { .. }) || !system.own(data).is_ok_and(|(_, own)| own == run) {
+        return false;
+    }
+    let Ok(Some(choice)) = places::Cores::of(data).choice() else {
+        return false;
+    };
+    this == Some(&choice.current)
+        && choice.previous.is_none()
+        && choice.trial.is_none()
+        && choice.turned_away.is_none()
+        && ["core.db", "core.db-shm", "core.db-wal", "core.db-journal", "machine.public"]
+            .iter()
+            .all(|name| places::data_v2(data).join(name).symlink_metadata().is_err_and(|why| why.kind() == io::ErrorKind::NotFound))
+}
+
+/// A completed job wakes the writer; its owner joins it before handing the core's lock to another process.
+struct Job<T> {
+    done: Receiver<T>,
+    thread: thread::JoinHandle<()>,
+    stop: Arc<AtomicBool>,
+}
+impl<T: Send + 'static> Job<T> {
+    fn start(name: &str, wake: Waker, run: impl FnOnce(Arc<AtomicBool>) -> T + Send + 'static) -> io::Result<Self> {
+        let (tx, done) = mpsc::sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel = stop.clone();
+        let thread = thread::Builder::new().name(name.into()).spawn(move || {
+            let _ = tx.send(run(cancel));
+            wake.wake();
+        })?;
+        Ok(Self { done, thread, stop })
+    }
+    fn cancel(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+    fn end(self) {
+        self.cancel();
+        let _ = self.thread.join();
+    }
+}
+
+struct Listener {
+    _name: crate::link::SocketName,
+    wake: Waker,
+    thread: thread::JoinHandle<()>,
+}
+
+/// Interrupted accepts and peers that leave before accept completes aren't the end of the listener.
+fn accept_next(stop: &AtomicBool, mut next: impl FnMut() -> io::Result<OwnedFd>) -> io::Result<Option<OwnedFd>> {
+    while !stop.load(Ordering::Acquire) {
+        match next() {
+            Ok(socket) => return Ok(Some(socket)),
+            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
 /// Owned by a serving core. A test or another service manager supplies its own account, folders and programs.
 pub struct Service {
     system: System,
@@ -330,11 +422,13 @@ pub struct Service {
     run: PathBuf,
     edge: Option<Arc<dyn Edge>>,
     writer: Writer,
-    units: Receiver<Unit>,
+    units: Option<Receiver<Unit>>,
     requested: Option<bool>,
-    configuring: Option<Receiver<reach::Reach>>,
-    worker: Option<Receiver<()>>,
-    listener: Option<crate::link::SocketName>,
+    configuring: Option<Job<reach::Reach>>,
+    worker: Option<(u64, Job<()>)>,
+    prepared: bool,
+    initial: bool,
+    listener: Option<Listener>,
     stop: Arc<AtomicBool>,
 }
 impl Service {
@@ -346,136 +440,519 @@ impl Service {
             run: run.into(),
             edge,
             writer: Writer { send, wake },
-            units,
+            units: Some(units),
             requested: None,
             configuring: None,
             worker: None,
+            prepared: false,
+            initial: false,
             listener: None,
             stop: Arc::new(AtomicBool::new(false)),
         }
     }
-
-    /// Listen only in the private runtime folder. On restart an old socket isn't evidence of a live listener.
+    /// Called only after the receiver attests a new installation and a newly created key.
+    pub(crate) fn first_store(&mut self, found: &Found) {
+        self.initial = found.revision == 0 && found.rows.is_empty() && !found.may_lack && found.marked == Marked::Nothing;
+    }
+    /// Once per core, before the launcher can see core.sock. A failure is reported once, not retried on every turn.
+    pub(crate) fn prepare(&mut self, core: &mut Core) -> Result<(), Broken> {
+        if std::mem::replace(&mut self.prepared, true) {
+            return Ok(());
+        }
+        let Some(edge) = self.edge.clone() else { return Ok(()) };
+        let key = PublicKey(edge.public());
+        let own = core.try_unit(|cx| {
+            records::set_local_public_key(cx, key);
+            Ok(Identity { machine: cx.model.engine.machine(), key })
+        })?;
+        if !own.is_ok_and(|own| self.listen(own, edge).is_ok()) {
+            core.note("Deckhand could not open the private pairing socket.");
+        }
+        Ok(())
+    }
     fn listen(&mut self, own: Identity, edge: Arc<dyn Edge>) -> Result<(), Failure> {
         let path = places::run_v2(&self.run).join(SOCKET);
+        let file = places::data_v2(&self.data).join("machine.public");
         let mut public = serde_json::to_vec(&own).map_err(|_| Failure::Invalid)?;
         public.push(b'\n');
-        write_atomic(&places::data_v2(&self.data).join("machine.public"), &public, 0o600, Lasts::Crash).map_err(|_| Failure::Identity)?;
+        if read_own(&file, 512).map_err(|_| Failure::Identity)?.as_deref() != Some(&public) || file.symlink_metadata()?.mode() & 0o7777 != 0o600 {
+            write_atomic(&file, &public, 0o600, Lasts::Crash).map_err(|_| Failure::Identity)?;
+        }
         let (listener, name) = crate::link::pairing_socket(&path).map_err(|_| Failure::Offline)?;
-        fd::may_wait(&listener)?;
         let (writer, stop) = (self.writer.clone(), self.stop.clone());
-        thread::Builder::new().name("pair-hub".into()).spawn(move || {
-            while let Ok(socket) = sock::accept(&listener) {
+        let (wake, wakes) = wake::pair()?;
+        let mut initial = std::mem::take(&mut self.initial);
+        let thread = thread::Builder::new().name("pair-hub".into()).spawn(move || {
+            let wants = [listener.as_fd(), wakes.as_fd()].map(|fd| poll::Want { name: (), fd, read: true, write: false });
+            while !stop.load(Ordering::Acquire) && poll::wait(&wants, None).is_ok() {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                if from_ssh(&socket) {
-                    let _ = respond(&writer, edge.as_ref(), own, socket);
+                match accept_next(&stop, || sock::accept(&listener)) {
+                    Ok(Some(socket)) if from_ssh(&socket) => {
+                        let _ = respond(&writer, edge.as_ref(), own, socket, &mut initial, stop.clone());
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
                 }
             }
         })?;
-        self.listener = Some(name);
+        self.listener = Some(Listener { _name: name, wake, thread });
         Ok(())
     }
 
     fn startup(&mut self, core: &mut Core, on: bool) {
-        if let Some(rx) = &self.configuring {
-            match rx.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => return,
-                Ok(status) if on => {
-                    if let Some(why) = status.warning() {
-                        core.note(why);
-                    }
-                }
-                _ => {}
+        if let Some(job) = &self.configuring {
+            if self.requested != Some(on) {
+                job.cancel();
+                self.requested = None;
             }
-            self.configuring = None;
+            let status = match job.done.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return,
+                Ok(status) => status,
+                Err(_) => reach::Reach::NoUnit,
+            };
+            self.configuring.take().unwrap().end();
+            if self.requested == Some(on) {
+                if on || matches!(self.system.manager, crate::launch::system::Manager::Systemd { .. }) {
+                    core.learns(|setup| setup.runs_without_login = on && status == reach::Reach::Ready);
+                }
+                if on && let Some(why) = status.warning() {
+                    core.note(why);
+                }
+            }
         }
         if self.requested == Some(on) {
             return;
         }
         self.requested = Some(on);
-        let (system, data, wake) = (self.system.clone(), self.data.clone(), self.writer.wake.clone());
-        let (tx, rx) = mpsc::sync_channel(1);
-        self.configuring = Some(rx);
-        let _ = thread::Builder::new().name("machine startup".into()).spawn(move || {
-            let _ = tx.send(reach::configure(&system, &data, on));
-            wake.wake();
-        });
+        let (system, data) = (self.system.clone(), self.data.clone());
+        self.configuring = Job::start("machine startup", self.writer.wake.clone(), move |stop| reach::configure_until(&system, &data, on, &|| stop.load(Ordering::Acquire))).ok();
+        if self.configuring.is_none() {
+            core.note("Deckhand could not check startup after reboot.");
+        }
     }
 
-    /// Takes at most one pairing at a time. No SSH or service manager is ever waited for by the writer.
     pub fn poll(&mut self, core: &mut Core) -> Result<(), Broken> {
-        for work in self.units.try_iter().take(8) {
+        self.prepare(core)?;
+        for work in self.units.as_ref().unwrap().try_iter().take(8) {
             work(core)?;
         }
-        if self.worker.as_ref().is_some_and(|rx| !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty))) {
-            self.worker = None;
+        if self.worker.as_ref().is_some_and(|(_, job)| !matches!(job.done.try_recv(), Err(mpsc::TryRecvError::Empty))) {
+            self.worker.take().unwrap().1.end();
         }
         let Ok((here, on, job)) = core.try_unit(|cx| {
-            if self.listener.is_none()
-                && let Some(edge) = &self.edge
-            {
-                records::set_local_public_key(cx, PublicKey(edge.public()));
-            }
-            let job = if self.worker.is_none() { records::take_ssh(cx) } else { None };
+            let job = if let Some((attempt, running)) = &self.worker {
+                if !records::ssh_running(cx.model, *attempt) {
+                    running.cancel();
+                }
+                None
+            } else {
+                records::take_ssh(cx)
+            };
             Ok((cx.model.engine.machine(), records::is_reachable(cx.model), job))
         })?
         else {
             return Ok(());
         };
         self.startup(core, on);
-        let Some(edge) = self.edge.clone() else {
-            if let Some(job) = job {
-                let handle = PairHandle { key: job.key, attempt: job.attempt };
-                let _ = core.try_unit(|cx| records::ssh_stopped(cx, &handle, MachineState::Offline, "The machine identity is not available. Choose Repair to try again."))?;
-            }
-            return Ok(());
-        };
-        let local = Identity { machine: here, key: PublicKey(edge.public()) };
-        if self.listener.is_none() && self.listen(local, edge.clone()).is_err() {
-            core.note("Deckhand could not open the private pairing socket.");
-        }
         if let Some(job) = job {
-            let (tx, rx) = mpsc::sync_channel(1);
-            self.worker = Some(rx);
-            let (writer, stop) = (self.writer.clone(), self.stop.clone());
-            let _ = thread::Builder::new().name("machine SSH".into()).spawn(move || {
-                run_job(&writer, edge.as_ref(), local, job, &stop);
-                let _ = tx.send(());
-                writer.wake.wake();
-            });
+            let handle = PairHandle { key: job.key.clone(), attempt: job.attempt };
+            if let Some(edge) = self.edge.clone() {
+                let local = Identity { machine: here, key: PublicKey(edge.public()) };
+                self.launch_job(edge, local, job, PathBuf::from("ssh"));
+            }
+            if self.worker.is_none() {
+                let _ = core.try_unit(|cx| records::ssh_stopped(cx, &handle, MachineState::Offline, "Cannot start SSH pairing. Choose Repair to try again."))?;
+                self.writer.wake.wake();
+            }
         }
         Ok(())
+    }
+    fn launch_job(&mut self, edge: Arc<dyn Edge>, local: Identity, job: PendingPair, program: PathBuf) {
+        let writer = self.writer.clone();
+        let attempt = job.attempt;
+        if let Ok(task) = Job::start("machine SSH", writer.wake.clone(), move |stop| run_job(&writer, edge.as_ref(), local, job, stop, &program)) {
+            self.worker = Some((attempt, task));
+        }
     }
 }
 impl Drop for Service {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if self.listener.is_some() {
-            let path = places::run_v2(&self.run).join(SOCKET);
-            let _ = deckhand_os::sock::connect(&path);
+        // Wake jobs waiting on a writer reply as well as those blocked in a socket or child process.
+        drop(self.units.take());
+        if let Some(job) = &self.configuring {
+            job.cancel();
+        }
+        if let Some((_, job)) = &self.worker {
+            job.cancel();
+        }
+        if let Some(listener) = self.listener.take() {
+            listener.wake.wake();
+            let _ = listener.thread.join();
+        }
+        if let Some((_, job)) = self.worker.take() {
+            job.end();
+        }
+        if let Some(job) = self.configuring.take() {
+            job.end();
         }
     }
 }
 
-fn run_job(writer: &Writer, edge: &dyn Edge, local: Identity, job: PendingPair, stop: &AtomicBool) {
+fn run_job(writer: &Writer, edge: &dyn Edge, local: Identity, job: PendingPair, stop: Arc<AtomicBool>, program: &Path) {
     let pin = job.bound_peer().map(|(machine, key)| Identity { machine, key });
     let mut hub = Attempt { writer: writer.clone(), handle: PairHandle { key: job.key, attempt: job.attempt }, committed: None };
     let result = (|| {
         hub.current()?;
         let target = job.how.target().ok_or(Failure::Target)?;
-        let mut ssh = Ssh::open(Path::new("ssh"), target.as_str())?;
+        let mut ssh = Ssh::open(program, target.as_str())?;
+        ssh.stop_with(stop.clone());
         pair(&mut ssh, &mut hub, local, pin, edge, |target| Package::release(target, &|| stop.load(Ordering::Acquire)))
     })();
     let handle = hub.handle;
     if let Some(rev) = hub.committed {
-        let _ = writer.unit(move |cx| records::ssh_finished(cx, handle.key.peer, rev, result.err().map(Failure::problem)));
+        let _ = writer.unit(move |cx| records::ssh_finished(cx, &handle, rev, result.err().map(Failure::problem)));
     } else if let Err(why) = result {
         let (state, problem) = why.problem();
         let original = handle.clone();
         if writer.unit(move |cx| records::ssh_stopped(cx, &handle, state, problem)).is_err() && state == MachineState::NeedsLogin {
             let _ = writer.unit(move |cx| records::ssh_stopped(cx, &original, MachineState::Refused, "Open a local shell to log in, then choose Repair."));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{io::tests::core, launch::system::Manager};
+    use deckhand_os::wake;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    struct Local;
+    impl Edge for Local {
+        fn public(&self) -> [u8; 32] {
+            [2; 32]
+        }
+        fn addresses(&self) -> Vec<SocketAddr> {
+            Vec::new()
+        }
+        fn direct(&self, _: Identity, _: &[SocketAddr], _: Instant, _: &dyn Fn() -> bool) -> bool {
+            true
+        }
+    }
+    fn desk() -> (tempfile::TempDir, Core, Service, wake::Wakes) {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        fs::set_permissions(data, fs::Permissions::from_mode(0o700)).unwrap();
+        places::Cores::of(data).make().unwrap();
+        places::prepare_run(data).unwrap();
+        let system = System { manager: Manager::Launchd { launchctl: data.join("no-manager") }, account: None, ..System::here() };
+        let (wake, wakes) = wake::pair().unwrap();
+        let mut core = core(data);
+        core.learns(|setup| {
+            setup.managed = true;
+            setup.runs_without_login = false;
+        });
+        let service = Service::new(system, data, data, wake, Some(Arc::new(Local)));
+        (tmp, core, service, wakes)
+    }
+    fn run_one(service: &Service, core: &mut Core) {
+        let unit = service.units.as_ref().unwrap().recv_timeout(Duration::from_secs(1)).unwrap();
+        unit(core).unwrap();
+    }
+    fn offer(peer: Identity) -> Offer {
+        let offer = PairOffer {
+            initiator_machine: MachineId([1; 8]),
+            initiator_key: PublicKey([1; 32]),
+            initiator_attempt: 1,
+            initiator_name: Line::cleaned("local"),
+            initiator_addresses: vec![],
+            initiator_os: Line::cleaned("linux"),
+            initiator_arch: Line::cleaned("x86_64"),
+            initiator_version: None,
+            initiator_managed: true,
+            initiator_runs_without_login: Some(true),
+        };
+        Offer { peer, protocol: PROTOCOL, offer, repair: false }
+    }
+    #[test]
+    fn a_cut_before_confirmation_leaves_the_receiver_off() {
+        let (_tmp, mut core, service, _wakes) = desk();
+        let own = core.try_unit(|cx| Ok(Identity { machine: cx.model.engine.machine(), key: PublicKey(Local.public()) })).unwrap().unwrap();
+        let (a, b) = sock::pair().unwrap();
+        let writer = service.writer.clone();
+        let result = thread::spawn(move || respond(&writer, &Local, own, a, &mut true, Arc::new(AtomicBool::new(false))));
+        let mut app = BufReader::new(ssh::Session::new(b, 1));
+        let id = receive::<Identity>(&mut app).unwrap();
+        send(app.get_mut(), &offer(id)).unwrap();
+        run_one(&service, &mut core);
+        assert!(receive::<Option<Accepted>>(&mut app).unwrap().is_some());
+        drop(app);
+        assert!(result.join().unwrap().is_err());
+        assert!(!core.try_unit(|cx| Ok(records::is_reachable(cx.model))).unwrap().unwrap());
+    }
+    #[test]
+    fn a_blocked_listener_does_not_rewrite_its_identity_on_every_event() {
+        let (tmp, mut core, mut service, _wakes) = desk();
+        let path = places::run_v2(tmp.path()).join(SOCKET);
+        write_atomic(&path, b"foreign", 0o600, Lasts::Crash).unwrap();
+        service.poll(&mut core).unwrap();
+        let public = places::data_v2(tmp.path()).join("machine.public");
+        let was = fs::File::open(&public).unwrap();
+        service.poll(&mut core).unwrap();
+        assert_eq!(was.metadata().unwrap().ino(), public.metadata().unwrap().ino());
+        assert_eq!(fs::read(&path).unwrap(), b"foreign");
+    }
+    #[test]
+    fn a_cold_socket_can_appear_late_and_transient_accept_errors_are_not_fatal() {
+        let (tmp, mut core, mut service, _wakes) = desk();
+        let path = places::run_v2(tmp.path()).join(SOCKET);
+        assert_eq!(connect_pair(|| sock::connect(&path), Instant::now()).unwrap_err(), Failure::Offline);
+        let socket = connect_pair(
+            || {
+                let result = sock::connect(&path);
+                if result.is_err() {
+                    service.prepare(&mut core).unwrap();
+                }
+                result
+            },
+            Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap();
+        let mut errors = [io::ErrorKind::Interrupted, io::ErrorKind::ConnectionAborted, io::ErrorKind::WouldBlock].into_iter();
+        assert!(accept_next(&service.stop, || Err(errors.next().unwrap().into())).unwrap().is_none());
+        assert!(errors.next().is_none());
+        // This test process isn't an installed pair-hub. It gets no pairing response.
+        assert_eq!(receive::<Identity>(&mut BufReader::new(ssh::Session::new(socket, 1))).unwrap_err(), Failure::Invalid);
+        assert_eq!(pair_hub(tmp.path(), tmp.path()), Err(Failure::Package));
+        drop(service);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn only_a_matching_confirmation_through_the_relay_can_grant_access() {
+        let (_tmp, mut core, service, _wakes) = desk();
+        let own = core.try_unit(|cx| Ok(Identity { machine: cx.model.engine.machine(), key: PublicKey(Local.public()) })).unwrap().unwrap();
+        let hub = Identity { machine: MachineId([1; 8]), key: PublicKey([1; 32]) };
+        for (initial, correct) in [(true, false), (false, true), (true, true)] {
+            let (server, client) = sock::pair().unwrap();
+            let writer = service.writer.clone();
+            let responder = thread::spawn(move || {
+                let mut once = initial;
+                let result = respond(&writer, &Local, own, server, &mut once, Arc::new(AtomicBool::new(false)));
+                assert!(!once);
+                result
+            });
+            let (a, b) = sock::pair().unwrap();
+            let helper = thread::spawn(move || relay(client, BufReader::new(ssh::Session::new(a.try_clone().unwrap(), 2)), ssh::Session::new(a, 2)));
+            let mut app = BufReader::new(ssh::Session::new(b, 2));
+            assert_eq!(receive::<Identity>(&mut app).unwrap(), own);
+            let message = offer(own);
+            let mut claim = serde_json::to_value(&message).unwrap();
+            claim["first_install"] = true.into();
+            assert!(serde_json::from_value::<Offer>(claim).is_err());
+            send(app.get_mut(), &message).unwrap();
+            run_one(&service, &mut core);
+            let answer = receive::<Option<Accepted>>(&mut app).unwrap();
+            assert_eq!(answer.is_some(), initial);
+            assert!(!core.try_unit(|cx| Ok(records::is_reachable(cx.model))).unwrap().unwrap());
+            if let Some(Accepted { commit, .. }) = answer {
+                send(app.get_mut(), &Confirm { peer: own, hub, attempt: commit.responder_attempt + u64::from(!correct), revision: commit.responder_removal_rev }).unwrap();
+                if correct {
+                    run_one(&service, &mut core);
+                    assert!(receive::<bool>(&mut app).unwrap());
+                }
+            }
+            assert_eq!(responder.join().unwrap().is_ok(), correct);
+            assert_eq!(helper.join().unwrap().is_ok(), correct);
+            assert_eq!(core.try_unit(|cx| Ok(records::lets_in(cx.model, hub.machine).is_ok())).unwrap().unwrap(), initial && correct);
+        }
+    }
+
+    fn wait(wakes: &wake::Wakes) {
+        let want = poll::Want { name: (), fd: wakes.as_fd(), read: true, write: false };
+        assert!(!poll::wait(&[want], Some(Duration::from_secs(2))).unwrap().is_empty());
+        wakes.clear();
+    }
+    #[test]
+    fn cancellation_and_shutdown_reap_a_blocked_ssh_child() {
+        use deckhand_core::engine::Handle;
+        use deckhand_protocol::command::desk::{MachinePair, MachineRepair};
+        for cancel in [true, false] {
+            let (tmp, mut core, mut service, wakes) = desk();
+            service.prepare(&mut core).unwrap();
+            let peer = Identity { machine: MachineId([1; 8]), key: PublicKey([1; 32]) };
+            let program = tmp.path().join("ssh");
+            let script = format!(
+                r#"#!/bin/sh
+echo $$ > "${{0%/*}}/child"
+echo 'deckhand Linux x86_64'
+echo '{}'
+echo installed
+read -r launch
+read -r waiting
+"#,
+                serde_json::to_string(&peer).unwrap()
+            );
+            write_atomic(&program, script.as_bytes(), 0o700, Lasts::Crash).unwrap();
+            core.try_unit(|cx| MachinePair { target: Line::cleaned("example.invalid"), name: None }.run(cx).map(drop)).unwrap().unwrap();
+            let job = core.try_unit(|cx| Ok(records::take_ssh(cx).unwrap())).unwrap().unwrap();
+            let local = Identity { machine: job.key.local, key: PublicKey(Local.public()) };
+            service.launch_job(Arc::new(Local), local, job, program);
+            run_one(&service, &mut core); // worker checks that the request hasn't been cancelled
+            run_one(&service, &mut core); // binds the actual peer
+            run_one(&service, &mut core); // checks again before launch
+            let pid = rustix::process::Pid::from_raw(fs::read_to_string(tmp.path().join("child")).unwrap().trim().parse().unwrap()).unwrap();
+            assert!(process::born(pid).is_some());
+            if cancel {
+                core.try_unit(|cx| MachineRepair { machine: peer.machine, cancel: Some(true) }.run(cx).map(drop)).unwrap().unwrap();
+                for _ in 0..6 {
+                    service.poll(&mut core).unwrap();
+                    if service.worker.is_none() {
+                        break;
+                    }
+                    wait(&wakes);
+                }
+                assert!(service.worker.is_none() && process::born(pid).is_none());
+            }
+            drop(service);
+            assert!(process::born(pid).is_none());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn first_store_and_startup_are_decided_on_the_receiving_account() {
+        use crate::io::store::Store;
+        use crate::launch::systemd;
+        use deckhand_core::engine::io::Storage;
+        use deckhand_files::programs;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let places::Folders { data, run } = places::folders(home).unwrap();
+        let manager = home.join("manager");
+        write_atomic(&manager, b"#!/bin/sh\necho Linger=yes\n", 0o700, Lasts::Crash).unwrap();
+        let system = System {
+            account: Some(places::Account { home: home.into(), name: "test".into(), shell: "/bin/sh".into() }),
+            manager: Manager::Systemd { systemctl: manager.clone(), loginctl: manager, systemd_run: home.join("none") },
+            ..System::here()
+        };
+        let cores = places::Cores::of(&data);
+        cores.make().unwrap();
+        let current = "1-000000000000";
+        let choice = programs::links(cores.folder(), places::CHOICE, &[("current", format!("../{current}"))]).unwrap();
+        programs::switch(&cores.folder().join(places::CHOSEN), choice.as_ref()).unwrap();
+        let fresh = || new_install(&system, &data, &run, Some(current));
+        assert!(fresh());
+        assert!(!new_install(&system, &data, home, Some(current)) && !new_install(&system, &data, &run, None));
+        assert!(!Local.created_identity());
+        let (wake, wakes) = wake::pair().unwrap();
+        let mut service = Service::new(system.clone(), &data, &run, wake, None);
+        let mut found = Store::of(&data).load().unwrap();
+        assert!(!fresh());
+        service.first_store(&found);
+        assert!(service.initial);
+        found.marked = Marked::Unknown;
+        service.first_store(&found);
+        assert!(!service.initial);
+        found.marked = Marked::Nothing;
+        found.revision = 1;
+        service.first_store(&found);
+        assert!(!service.initial);
+        let mut core = core(&data);
+        core.learns(|setup| setup.runs_without_login = false);
+        let unit = systemd::unit_path(&system, home);
+        fs::create_dir_all(unit.parent().unwrap()).unwrap();
+        write_atomic(&unit, systemd::text_for(&run, &data).unwrap().as_bytes(), 0o644, Lasts::Crash).unwrap();
+        for on in [true, false] {
+            service.startup(&mut core, on);
+            wait(&wakes);
+            service.startup(&mut core, on);
+            assert_eq!(core.try_unit(|cx| Ok(cx.model.engine.setup().runs_without_login)).unwrap().unwrap(), on);
+            assert_eq!(fs::read_to_string(&unit).unwrap().contains("[Install]"), on);
+        }
+    }
+    #[test]
+    fn cancelling_after_commit_stops_the_pinned_dial() {
+        use deckhand_core::engine::Handle;
+        use deckhand_protocol::command::desk::{MachinePair, MachineRepair};
+        struct Dial {
+            peer: Identity,
+            began: AtomicBool,
+            cancelled: AtomicBool,
+            wake: Waker,
+        }
+        impl Edge for Dial {
+            fn public(&self) -> [u8; 32] {
+                Local.public()
+            }
+            fn addresses(&self) -> Vec<SocketAddr> {
+                vec![]
+            }
+            fn direct(&self, peer: Identity, _: &[SocketAddr], until: Instant, stop: &dyn Fn() -> bool) -> bool {
+                assert_eq!(peer, self.peer);
+                assert!(until > Instant::now() && until <= Instant::now() + Duration::from_secs(15));
+                self.began.store(true, Ordering::Release);
+                self.wake.wake();
+                let end = Instant::now() + Duration::from_secs(2);
+                while !stop() && Instant::now() < end {
+                    thread::park_timeout(Duration::from_millis(5));
+                }
+                self.cancelled.store(stop(), Ordering::Release);
+                false
+            }
+        }
+        let (tmp, mut core, mut service, wakes) = desk();
+        service.prepare(&mut core).unwrap();
+        core.try_unit(|cx| MachinePair { target: Line::cleaned("example.invalid"), name: None }.run(cx).map(drop)).unwrap().unwrap();
+        let job = core.try_unit(|cx| Ok(records::take_ssh(cx).unwrap())).unwrap().unwrap();
+        let (_other, mut there, _, _) = desk();
+        let peer = there.try_unit(|cx| Ok(Identity { machine: cx.model.engine.machine(), key: PublicKey([1; 32]) })).unwrap().unwrap();
+        let local = Identity { machine: job.key.local, key: PublicKey(Local.public()) };
+        let mut remote = offer(peer).offer;
+        remote.initiator_attempt = job.attempt;
+        remote.initiator_machine = local.machine;
+        remote.initiator_key = local.key;
+        let (_, commit) = there.try_unit(|cx| records::accept_pair_offer(cx, remote, peer.key, &[])).unwrap().unwrap();
+        let dial = Arc::new(Dial { peer, began: AtomicBool::new(false), cancelled: AtomicBool::new(false), wake: service.writer.wake.clone() });
+        let program = tmp.path().join("ssh");
+        let script = format!(
+            r#"#!/bin/sh
+echo 'deckhand Linux x86_64'
+echo '{id}'
+echo installed
+read -r launch
+echo '{id}'
+read -r offer
+echo '{}'
+read -r confirm
+echo true
+"#,
+            serde_json::to_string(&Accepted { protocol: PROTOCOL, commit }).unwrap(),
+            id = serde_json::to_string(&peer).unwrap()
+        );
+        write_atomic(&program, script.as_bytes(), 0o700, Lasts::Crash).unwrap();
+        service.launch_job(dial.clone(), local, job, program);
+        for _ in 0..16 {
+            wait(&wakes);
+            service.poll(&mut core).unwrap();
+            if dial.began.load(Ordering::Acquire) {
+                break;
+            }
+        }
+        assert!(dial.began.load(Ordering::Acquire));
+        core.try_unit(|cx| MachineRepair { machine: peer.machine, cancel: Some(true) }.run(cx).map(drop)).unwrap().unwrap();
+        service.poll(&mut core).unwrap();
+        for _ in 0..6 {
+            if service.worker.is_none() {
+                break;
+            }
+            wait(&wakes);
+            service.poll(&mut core).unwrap();
+        }
+        assert!(service.worker.is_none() && dial.cancelled.load(Ordering::Acquire));
+        assert!(core.try_unit(|cx| Ok(records::record_of(cx.model, peer.machine).is_some())).unwrap().unwrap());
     }
 }

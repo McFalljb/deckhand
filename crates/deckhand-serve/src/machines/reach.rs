@@ -36,6 +36,9 @@ impl Reach {
 
 /// Only this account's installed copy can have a login agent. Never install or enable one here.
 pub fn starts_at_login(system: &System, data: &Path) -> bool {
+    starts_until(system, data, &|| false)
+}
+fn starts_until(system: &System, data: &Path, stop: &dyn Fn() -> bool) -> bool {
     let Manager::Launchd { launchctl } = &system.manager else { return false };
     let Ok((home, _)) = system.own(data) else { return false };
     let path = home.join("Library/LaunchAgents/dev.deckhand.v2.login.plist");
@@ -43,15 +46,18 @@ pub fn starts_at_login(system: &System, data: &Path) -> bool {
         return false;
     }
     let name = format!("gui/{}/dev.deckhand.v2.login", rustix::process::getuid());
-    system.ask(launchctl, &["print".as_ref(), name.as_ref()], Instant::now() + Duration::from_secs(1)).is_ok()
+    system.ask_until(launchctl, &["print".as_ref(), name.as_ref()], Instant::now() + Duration::from_secs(1), stop).is_ok()
 }
 
 /// Run on a worker after the setting commits, and on each startup. Repeating a half-finished change repairs it.
 pub fn configure(system: &System, data: &Path, accepts: bool) -> Reach {
+    configure_until(system, data, accepts, &|| false)
+}
+pub(super) fn configure_until(system: &System, data: &Path, accepts: bool, stop: &dyn Fn() -> bool) -> Reach {
     let Manager::Systemd { systemctl, loginctl, .. } = &system.manager else {
         return if !accepts {
             Reach::Off
-        } else if starts_at_login(system, data) {
+        } else if starts_until(system, data, stop) {
             Reach::Ready
         } else {
             Reach::LoginOff
@@ -69,12 +75,15 @@ pub fn configure(system: &System, data: &Path, accepts: bool) -> Reach {
         return Reach::Off;
     }
     let until = Instant::now() + Duration::from_secs(20);
-    let ask = |args: &[&str]| systemd::systemctl_user(system, systemctl, args, until).is_ok();
+    let ask = |args: &[&str]| systemd::systemctl_until(system, systemctl, args, until, stop).is_ok();
     if !accepts && !ask(&["disable", system.names.unit]) {
         return Reach::NoUnit;
     }
     if accepts {
         unit.push_str(ACCEPT_LINKS);
+    }
+    if stop() {
+        return Reach::Off;
     }
     if unit.as_bytes() != old && write_atomic(&path, unit.as_bytes(), 0o644, Lasts::Crash).is_err() {
         return Reach::NoUnit;
@@ -88,5 +97,5 @@ pub fn configure(system: &System, data: &Path, accepts: bool) -> Reach {
     if !ask(&["enable", system.names.unit]) {
         return Reach::NoUnit;
     }
-    if matches!(systemd::enable_linger(system, loginctl, until).0, Linger::On) { Reach::Ready } else { Reach::LingerOff }
+    if matches!(systemd::enable_linger_until(system, loginctl, until, stop).0, Linger::On) { Reach::Ready } else { Reach::LingerOff }
 }

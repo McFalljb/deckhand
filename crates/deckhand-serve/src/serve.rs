@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use deckhand_core::{
@@ -34,16 +34,10 @@ use crate::{
     handover::{self, At, GivesWay, HEARS, Trial},
     holder::{self, First},
     io::{World, files::users_trash, logs, logs::Logs, store::Store, watch::Eyes, workers::Workers},
-    launch::{
-        system::{Manager, System},
-        systemd::{self, Linger},
-    },
+    launch::system::{Manager, System},
     link::{self, Around, End, Instead, Parts},
     versions::{VERSION, that_is_this},
 };
-
-/// So long the beginning of a core waits for systemd's word on what a logout ends.
-const LINGER_WAIT: Duration = Duration::from_secs(1);
 
 /// So many files a core may have open, if the system lets it: launchd begins with 256. As in v1.
 const FILES: u64 = 10_240;
@@ -84,6 +78,7 @@ pub fn serve_with_edge(system: &System, run: &Path, data: &Path, goes_on: bool, 
         let ends_well = || trial.iter().for_each(Trial::ends_well);
         let about = about(system, run, data, this.as_deref())?;
         let mut store = Store::of(data);
+        let fresh = !goes_on && edge.as_ref().is_some_and(|edge| edge.created_identity()) && crate::machines::new_install(system, data, run, this.as_deref());
         let found = store.load()?;
         let holder = holder::Link::new(holder::looks(system.clone(), run.into(), data.into(), this.clone(), files), links, to_watch(data, this.as_deref()), system.waits);
         let marked = match holder.first(waits, was_told_to_end, |most, want| links.wait(most, want)).map_err(|e| format!("nothing can be waited for: {e}"))? {
@@ -103,12 +98,17 @@ pub fn serve_with_edge(system: &System, run: &Path, data: &Path, goes_on: bool, 
         let trash = users_trash(home.as_deref());
         let workers = Workers::new(Places { home, data: data.into(), run: Some(run.into()), ..Places::default() }, trash, links.waker());
         let eyes = Eyes::new(links.waker(), logs::say);
-        let found = Some(Found { marked, ..found });
+        let mut service = crate::machines::Service::new(system.clone(), data, run, links.waker(), edge);
+        let found = Found { marked, ..found };
+        if fresh {
+            service.first_store(&found);
+        }
+        let found = Some(found);
         let world = World { store, found, workers: workers.clone(), logs: Logs::new(data, run), eyes: eyes.clone(), bus: links.clone(), holder: holder.clone() };
         let (ends, closes) = (workers.clone(), eyes.clone());
         let (limits, waker) = (system.trial, links.waker());
         let gives_way = Some(GivesWay { limits, run: run.into(), data: data.into(), this, holder: holder.clone(), workers: workers.clone(), waker, files, trial, at, answers: None });
-        let machines = Some(crate::machines::Service::new(system.clone(), data, run, links.waker(), edge));
+        let machines = Some(service);
         let ended = move || workers.take().or_else(|| eyes.take());
         Ok(Parts {
             io: Box::new(world),
@@ -197,7 +197,6 @@ fn about(system: &System, run: &Path, data: &Path, this: Option<&str>) -> Result
     let choice = Cores::of(data).choice().ok().flatten();
     let socket = run_v2(run).join(CORE_SOCKET);
     let socket = socket.to_str().ok_or_else(|| format!("{} isn't text", socket.display()))?;
-    let lingers = |loginctl: &Path| matches!(systemd::linger(system, loginctl, Instant::now() + LINGER_WAIT), Linger::On);
     Ok(Setup {
         home,
         data: own,
@@ -216,7 +215,8 @@ fn about(system: &System, run: &Path, data: &Path, this: Option<&str>) -> Result
         socket: Place::new(socket).map_err(|_| format!("{socket} can't be a socket"))?,
         boot: machine::this_start().map_err(|e| e.to_string())?,
         runs_without_login: match &system.manager {
-            Manager::Systemd { loginctl, .. } => lingers(loginctl),
+            // Linger alone cannot boot this core. The startup worker reports both the unit and linger.
+            Manager::Systemd { .. } => false,
             Manager::Launchd { .. } => crate::machines::reach::starts_at_login(system, data),
         },
         window: Sha256([0; 32]),

@@ -8,6 +8,10 @@ use std::{
     },
     path::Path,
     process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -23,6 +27,8 @@ const OPTIONS: &[&str] = &[
     "StrictHostKeyChecking=yes",
     "UpdateHostKeys=no",
     "ControlMaster=no",
+    "ControlPath=none",
+    "Tunnel=no",
     "ControlPersist=no",
     "ForkAfterAuthentication=no",
     "RequestTTY=no",
@@ -123,18 +129,25 @@ pub struct Ssh {
 pub(super) struct Session {
     socket: OwnedFd,
     until: Instant,
+    pub(super) stop: Option<Arc<AtomicBool>>,
 }
 impl Session {
     pub(super) fn new(socket: OwnedFd, seconds: u64) -> Self {
-        Self { socket, until: Instant::now() + Duration::from_secs(seconds) }
+        Self { socket, until: Instant::now() + Duration::from_secs(seconds), stop: None }
     }
     fn ready(&self, read: bool) -> io::Result<()> {
-        let left = self.until.checked_duration_since(Instant::now()).ok_or(io::ErrorKind::TimedOut)?;
+        let until = self.until.min(Instant::now() + Duration::from_secs(30));
         let want = poll::Want { name: (), fd: self.socket.as_fd(), read, write: !read };
-        if poll::wait(&[want], Some(left.min(Duration::from_secs(30))))?.is_empty() {
-            return Err(io::ErrorKind::TimedOut.into());
+        loop {
+            if self.stop.as_ref().is_some_and(|stop| stop.load(Ordering::Acquire)) {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            let left = until.checked_duration_since(Instant::now()).ok_or(io::ErrorKind::TimedOut)?;
+            let wait = if self.stop.is_some() { left.min(Duration::from_millis(50)) } else { left };
+            if !poll::wait(&[want], Some(wait))?.is_empty() {
+                return Ok(());
+            }
         }
-        Ok(())
     }
 }
 impl Read for Session {
@@ -200,6 +213,12 @@ impl Ssh {
         cmd.args(["--", target.as_str(), &format!("sh -c '{SCRIPT}'")]).process_group(0);
         let child = cmd.stdin(Stdio::from(b.try_clone()?)).stdout(Stdio::from(b)).stderr(Stdio::from(err)).spawn()?;
         Ok(Self { child, input: BufReader::new(Session::new(a, 240)), errors })
+    }
+    pub(super) fn stop_with(&mut self, stop: Arc<AtomicBool>) {
+        self.input.get_mut().stop = Some(stop);
+    }
+    pub(super) fn stopped(&self) -> bool {
+        self.input.get_ref().stop.as_ref().is_some_and(|stop| stop.load(Ordering::Acquire))
     }
     pub fn look(&mut self) -> Result<Probe, Failure> {
         let first = line(&mut self.input).map_err(|_| {

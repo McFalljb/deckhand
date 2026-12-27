@@ -228,6 +228,10 @@ pub fn serve(run: &Path, lock: File, make: impl FnOnce(&Links) -> Result<Parts, 
     let lives = |starts, mut ours: Ours| {
         let token = Secret::new(io.random().iter().map(|byte| format!("{byte:02x}")).collect::<String>());
         let mut core = Core::start(io, setup(tokens::hash(&token)), &deckhand_core::ALL)?;
+        // An installed helper may connect as soon as launch sees core.sock.
+        if let Some(machines) = &mut around.machines {
+            machines.prepare(&mut core).map_err(|Broken| "The machine pairing writer stopped.".to_string())?;
+        }
         ours.publish(&token)?;
         links.listen(Some(ours.listen()?));
         drop(starts);
@@ -236,6 +240,8 @@ pub fn serve(run: &Path, lock: File, make: impl FnOnce(&Links) -> Result<Parts, 
         }
         let lived = live(&mut core, &links, &mut around);
         links.listen(None);
+        // A handover can exec the next version. Stop and reap every pairing child before releasing either lock.
+        drop(around.machines.take());
         // (nobody waits for another one that is just starting there)
         match lock::take(run, Instant::now()) {
             Ok(Some(_lock)) => drop(ours),

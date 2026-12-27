@@ -88,8 +88,12 @@ pub(super) fn has_unit(system: &System, run: &Path, data: &Path) -> bool {
 }
 
 pub(crate) fn systemctl_user(system: &System, systemctl: &Path, words: &[&str], until: Instant) -> Result<String, String> {
+    systemctl_until(system, systemctl, words, until, &|| false)
+}
+
+pub(crate) fn systemctl_until(system: &System, systemctl: &Path, words: &[&str], until: Instant, stop: &dyn Fn() -> bool) -> Result<String, String> {
     let words: Vec<&OsStr> = ["--user", "--no-ask-password"].iter().chain(words).map(OsStr::new).collect();
-    system.ask(systemctl, &words, until)
+    system.ask_until(systemctl, &words, until, stop)
 }
 
 /// An error: systemd says that it didn't start it. If it did all the same, there is still one core. If it isn't started `again`
@@ -138,8 +142,11 @@ pub enum Linger {
 pub const LINGER_COMMAND: &str = "loginctl enable-linger";
 
 pub fn linger(system: &System, loginctl: &Path, until: Instant) -> Linger {
+    linger_until(system, loginctl, until, &|| false)
+}
+fn linger_until(system: &System, loginctl: &Path, until: Instant, stop: &dyn Fn() -> bool) -> Linger {
     let user = rustix::process::getuid().to_string();
-    match system.ask(loginctl, &["show-user".as_ref(), user.as_ref(), "--property=Linger".as_ref()], until) {
+    match system.ask_until(loginctl, &["show-user".as_ref(), user.as_ref(), "--property=Linger".as_ref()], until, stop) {
         Ok(said) if said.trim() == "Linger=yes" => Linger::On,
         Ok(said) if said.trim() == "Linger=no" => Linger::Off,
         Ok(said) => Linger::Unknown(format!("loginctl says {}", said.trim())),
@@ -153,18 +160,21 @@ pub fn linger(system: &System, loginctl: &Path, until: Instant) -> Linger {
 /// The user wants it. The system allows it or refuses; nobody is asked for a password. What counts is how it is then. If it is
 /// off, why that is.
 pub fn enable_linger(system: &System, loginctl: &Path, until: Instant) -> (Linger, String) {
-    let before = linger(system, loginctl, until);
+    enable_linger_until(system, loginctl, until, &|| false)
+}
+pub(crate) fn enable_linger_until(system: &System, loginctl: &Path, until: Instant, stop: &dyn Fn() -> bool) -> (Linger, String) {
+    let before = linger_until(system, loginctl, until, stop);
     if matches!(before, Linger::On | Linger::NoManager) {
         return (before, String::new());
     }
-    let done = system.ask(loginctl, &["--no-ask-password".as_ref(), "enable-linger".as_ref()], until);
+    let done = system.ask_until(loginctl, &["--no-ask-password".as_ref(), "enable-linger".as_ref()], until, stop);
     let is_refusal = |why: &String| ["authentication required", "denied", "authorized"].iter().any(|word| why.contains(word));
     let why = match done {
         Ok(_) => "the system says that it is done, and it isn't".into(),
         Err(why) if is_refusal(&why) => format!("the system doesn't allow it without a password. Turn it on yourself: {LINGER_COMMAND} ({why})"),
         Err(why) => format!("it couldn't be turned on: {why}"),
     };
-    (linger(system, loginctl, until), why)
+    (linger_until(system, loginctl, until, stop), why)
 }
 
 #[cfg(test)]

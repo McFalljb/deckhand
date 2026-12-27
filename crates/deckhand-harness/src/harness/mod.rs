@@ -58,7 +58,7 @@ pub use install::{InstallTabs, installer, installer_closed};
 pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
-pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, another_account, looks, restarts, start, warns, warns_of};
+pub use start::{AtlasLaunch, Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, another_account, looks, restarts, start, warns, warns_of};
 pub use started::{Started, begins, can, has_run, started, tell, writers, writes};
 
 use crate::{

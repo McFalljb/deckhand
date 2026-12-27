@@ -1,6 +1,7 @@
 //! What somebody is told by `help` and `state.get`, over the bytes of the messages. `bell` has whom an entry of the bell is for.
 
 mod bell;
+mod overview;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

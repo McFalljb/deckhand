@@ -132,6 +132,13 @@ impl Index {
     pub fn is_lost(&self) -> bool {
         self.is_lost
     }
+    /// How many indexed texts (chats, notes, skills, timelines) there are, and the byte size of `memory-index.db` on disk (0 if in-memory or absent).
+    pub fn stats(&self) -> Result<(u64, u64), Error> {
+        let chats: i64 = self.index.query_row("SELECT COUNT(*) FROM chat WHERE has_text = 1", [], |r| r.get(0))?;
+        let own: i64 = self.index.query_row("SELECT COUNT(*) FROM reading WHERE root IS NULL AND has_text = 1", [], |r| r.get(0))?;
+        let bytes = self.at.as_ref().and_then(|(folder, _)| std::fs::metadata(index_file(folder)).ok()).map_or(0, |meta| meta.len());
+        Ok(((chats.max(0) + own.max(0)) as u64, bytes))
+    }
 }
 fn index_file(folder: &Path) -> PathBuf {
     folder.join("memory-index.db")

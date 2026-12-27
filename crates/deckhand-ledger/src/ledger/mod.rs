@@ -502,4 +502,9 @@ pub fn proposed_by(model: &Model, change: ChangeId) -> Option<&ProposedBy> {
     model[Ledger].changes.get(&change)?.proposed.as_ref()
 }
 
+/// The latest change ID that `who` may hear of, if any.
+pub fn last_change(model: &Model, who: &Caller) -> Option<ChangeId> {
+    model[Ledger].changes.iter().rev().find(|(_, row)| hears_of(model, who, row)).map(|(id, _)| *id)
+}
+
 stubs! {}

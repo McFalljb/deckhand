@@ -2,6 +2,7 @@
 
 mod help;
 mod notices;
+mod overview;
 #[cfg(test)]
 mod proofs;
 mod state;
@@ -9,7 +10,7 @@ mod state;
 pub use notices::{bell, shows};
 
 use crate::{
-    engine::{above, command::stubs},
+    engine::above,
     model::{Domain, rows::state},
 };
 
@@ -22,8 +23,3 @@ impl Domain for Toolset {}
 
 /// What it does for the engine.
 pub const FOR_ENGINE: above::Bell = above::Bell { shows: |see, own, about| Box::new(shows(see, own, about)) };
-
-stubs! {
-    Toolset;
-    desk: AtlasOverview;
-}

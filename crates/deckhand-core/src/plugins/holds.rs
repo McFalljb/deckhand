@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 pub(super) struct Switches {
     pub on: bool,
     pub paused: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undo_brake: bool,
     pub hide: bool,
     pub since: Option<Wall>,
     epoch: Option<StoreEpoch>,
@@ -91,9 +93,14 @@ pub(super) fn pause(cx: &mut Cx<'_>, paused: bool) {
         stop_all(cx, false);
     } else {
         switches.since = Some(brakes::resume(cx));
+        switches.undo_brake = false;
     }
     switches.paused = paused;
     set(cx, switches);
+}
+pub(super) fn trip(cx: &mut Cx<'_>) {
+    stop_all(cx, false);
+    set(cx, Switches { paused: true, undo_brake: true, ..cx.model[Plugins].settings() });
 }
 fn audit(cx: &mut Cx<'_>, action: &str, what: &str) {
     ledger::chosen_for_good(cx, LedgerKind::Plugin, Line::cleaned(action), Line::cleaned(what));

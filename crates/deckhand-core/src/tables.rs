@@ -73,12 +73,12 @@ domains! {
     tabhost: TabHost [Workspace Terminals Activity Sessions];
     comments: Comments [Activity Harnesses Sessions];
     web: Web [Settings Activity];
-    atlas: Atlas [Settings Memory Ledger Harnesses Activity Sessions];
+    atlas: Atlas [Settings Policy Terminals Launches Workspace Memory Ledger Harnesses Activity Sessions];
     jobs: Jobs [Settings Policy Workspace Docs Terminals Launches Activity Ledger Harnesses Sessions Viewer Atlas];
     plugins: Plugins [Settings Policy Launches Ledger Services Activity Harnesses Sessions TabHost Jobs];
     updates: Updates [Settings Terminals Launches Docs Activity Services Sessions Jobs];
     machines: Machines [Settings Terminals Activity Harnesses Sessions TabHost Services Plugins Updates];
-    toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harnesses Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
+    toolset: Toolset [Policy Activity Memory Library Harnesses Atlas Jobs Plugins];
     #[cfg(any(test, feature = "sim"))]
     script: Probe [];
     #[cfg(test)]
@@ -126,7 +126,7 @@ views! {
     jobs Jobs: jobs::jobs;
     services Services: services::services;
     plugins Plugins: plugins::plugins;
-    atlas Atlas: atlas::atlas;
+    atlas Atlas shown: atlas::atlas;
     library Library: library::library;
     tools Tools: harness::tools;
     usage Usage: usage::usage;

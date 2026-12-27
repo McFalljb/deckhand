@@ -60,7 +60,10 @@ use crate::{
     activity::{self, Known, Title},
     engine::{
         Cx, Warning,
-        io::{Effect, Outside, Pool, Work, files::Id},
+        io::{
+            Effect, Outside, Pool, Work,
+            files::{Id, Kind, Last},
+        },
     },
     launch::{self, Env, For, LaunchPlan, Launches, Owner, Speaker, Speaks, Spec, not_now},
     model::{Model, place::Place, rows::Unread},
@@ -95,6 +98,8 @@ pub struct Wish {
     /// `None`: that of one that goes on stays.
     pub title: Option<Title>,
     pub talk: Talk,
+    /// Atlas has its own session store and prompt chain, independent of a project's conversations.
+    pub atlas: Option<Box<AtlasLaunch>>,
     /// It is there, and does everything once more in a new conversation: then that one is its starter's as well.
     pub anew: bool,
     pub chosen: Chosen,
@@ -105,6 +110,15 @@ pub struct Wish {
     pub tools: Vec<Line>,
     /// `None`: it has no terminal.
     pub size: Option<Size>,
+}
+#[derive(Clone, PartialEq)]
+pub struct AtlasLaunch {
+    pub session_dir: Place,
+    /// The verified file to resume or copy, not a name to look up in the adapter's usual store.
+    pub source: Option<Place>,
+    /// A retry writes the same copy, never a second one.
+    pub fork_id: Option<ConversationId>,
+    pub extra_args: Vec<String>,
 }
 #[derive(Clone, PartialEq)]
 pub enum Talk {
@@ -157,7 +171,11 @@ impl Wish {
     }
     /// The conversation that it wants to write into.
     pub(super) fn goes_on(&self) -> Option<(&ConversationId, Option<Wall>)> {
-        if let Talk::GoesOn { conversation, began, .. } = &self.talk { Some((conversation, *began)) } else { None }
+        match &self.talk {
+            Talk::GoesOn { conversation, began, .. } => Some((conversation, *began)),
+            Talk::CopyOf(_) => Some((self.atlas.as_ref()?.fork_id.as_ref()?, None)),
+            Talk::New => None,
+        }
     }
 }
 
@@ -209,6 +227,7 @@ pub struct Looks {
     /// What has to be so of the account right then.
     pub(super) sure: Option<Sure>,
     pub(super) conversation: Option<ConversationId>,
+    pub(super) source: Option<Place>,
     pub(super) folder: Place,
     /// As in the wish. If it has talked since, this was looked for as something else.
     pub(super) or_new: bool,
@@ -229,6 +248,7 @@ impl Looks {
         let or_new = matches!(wish.talk, Talk::GoesOn { or_new: true, .. });
         let sure = account.and_then(|it| it.sure.clone());
         let setup = model.engine.setup();
+        let source = wish.atlas.as_ref().and_then(|it| it.source.clone());
         Ok(Self {
             harness: *adapter,
             data: setup.data.clone(),
@@ -236,6 +256,7 @@ impl Looks {
             home,
             sure,
             conversation,
+            source,
             folder: wish.folder.clone(),
             or_new,
             places,
@@ -262,7 +283,16 @@ impl Work for Looks {
         {
             self.harness.check_installation(outside.files(), &self.data, self.installed.as_ref().map(Line::as_str))?;
         }
-        let conversation = self.conversation.as_ref().map(|it| self.harness.find(outside, &self.home, Which::One(it)));
+        let conversation = self.conversation.as_ref().map(|it| {
+            let Some(path) = &self.source else { return self.harness.find(outside, &self.home, Which::One(it)) };
+            match outside.files().at(path, Last::Itself) {
+                Ok(found) => {
+                    let them = found.is.filter(|thing| thing.kind == Kind::File).into_iter().map(|_| adapter::Conversation { conversation: it.clone(), folder: None, began: None }).collect();
+                    Found { them, whole: Ok(()) }
+                }
+                Err(why) => Found { them: vec![], whole: Err(why) },
+            }
+        });
         let works_in = WorksIn::look(outside.files(), &self.folder);
         Ok(Saw { looked: self, program, conversation, works_in })
     }
@@ -545,7 +575,7 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         confine,
         shell,
         tools: wish.picked.as_ref().map(|it| &it.tools),
-        fresh,
+        fresh: wish.atlas.as_ref().and_then(|it| it.fork_id.as_ref()).map_or(fresh, |id| id.local.as_str()),
         data: &looks.data,
         installed: looks.installed.as_ref().map(Line::as_str),
     })?;

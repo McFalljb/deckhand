@@ -416,6 +416,7 @@ fn a_role_that_only_reads_starts_like_that() {
             placement: deckhand_protocol::caller::Placement::Host,
             title: None,
             talk: Talk::New,
+            atlas: None,
             anew: false,
             use_default_for_now: false,
             chosen: Chosen { profile: Some(role.clone()), ..Chosen::default() },

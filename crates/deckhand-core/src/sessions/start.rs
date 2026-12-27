@@ -87,7 +87,30 @@ impl fmt::Debug for Start {
 pub(super) fn plain(owner: Owner, agent: AgentId, harness: HarnessId, by: StartedBy, (folder, project): (Place, Option<ProjectId>)) -> Wish {
     let (session, title, chosen, picked, prompt, size, warned, tools, by_hand, gives_flags, unwatched, anew) = Default::default();
     let (placement, talk, use_default_for_now) = (Placement::Host, Talk::New, false);
-    Wish { agent, owner, session, harness, by, by_hand, gives_flags, unwatched, use_default_for_now, warned, project, folder, placement, title, talk, anew, chosen, picked, prompt, tools, size }
+    Wish {
+        agent,
+        owner,
+        session,
+        harness,
+        by,
+        by_hand,
+        gives_flags,
+        unwatched,
+        use_default_for_now,
+        warned,
+        project,
+        folder,
+        placement,
+        title,
+        talk,
+        atlas: None,
+        anew,
+        chosen,
+        picked,
+        prompt,
+        tools,
+        size,
+    }
 }
 /// **A prompt for an agent that goes on is a message to it,** from everybody but the user. So whatever refuses that refuses this: that
 /// the user muted it, that it is Atlas on Strict, or that a plugin wasn't approved for it. (What the user is asked, the row of
@@ -206,20 +229,7 @@ impl Start {
     }
     fn began_in(&self, cx: &mut Cx<'_>, tab: TabId, child: ChildKey) {
         let with = self.starts_with(cx).ok().flatten();
-        terminal::starts_with(cx, child, with);
-        let sessions = &mut cx.model[Sessions];
-        let row = sessions.tabs.change(&tab).expect("its wish has read it");
-        let is_first = row.child().is_none();
-        if is_first {
-            row.child = Some(child.get())
-        } else {
-            row.agent.as_mut().expect("it is an agent's").next = Some(child)
-        }
-        sessions.resting.remove(&tab);
-        sessions.why.remove(&tab);
-        if is_first {
-            terminal::shows(cx, tab, Some(child), false);
-        }
+        atlas_tab_began(cx, tab, child, with);
     }
     /// Nothing comes of it, and nothing waits for it any more. (Whoever took it away has seen to the rest.)
     fn fails(&self, cx: &mut Cx<'_>, why: &Refusal) {
@@ -565,6 +575,24 @@ pub(super) fn has_go_on(cx: &mut Cx<'_>, tabs: Vec<TabId>) {
         }
     }
 }
+/// Wires a newly started program into an existing agent tab, keeping `child`/`next` and terminal visibility in sync.
+pub fn atlas_tab_began(cx: &mut Cx<'_>, tab: TabId, child: ChildKey, with: Option<terminal::StartsWith>) {
+    terminal::starts_with(cx, child, with);
+    let sessions = &mut cx.model[Sessions];
+    let row = sessions.tabs.change(&tab).expect("its wish has read it");
+    let is_first = row.child().is_none();
+    if is_first {
+        row.child = Some(child.get());
+    } else {
+        row.agent.as_mut().expect("it is an agent's").next = Some(child);
+    }
+    sessions.resting.remove(&tab);
+    sessions.why.remove(&tab);
+    if is_first {
+        terminal::shows(cx, tab, Some(child), false);
+    }
+}
+
 /// **The user opens this session once more,** which isn't only a look: what has ended in its main tab, or in one that they see, goes on.
 pub fn opens_again(cx: &mut Cx<'_>, session: SessionId) {
     let seen = in_view(cx, session);

@@ -76,6 +76,12 @@ pub struct Its {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) whose: Option<AgentId>,
 }
+impl Its {
+    /// A tab agent with no pending replacement or user key.
+    pub fn of(agent: AgentId) -> Self {
+        Self { agent, next: None, talked: false, key: None, whose: None }
+    }
+}
 pub(super) fn its(model: &Model, tab: TabId) -> Option<&Its> {
     model[Sessions].tab(tab).ok()?.agent.as_ref()
 }

@@ -141,7 +141,7 @@ pub(super) fn is_at_atlas(cx: &Cx<'_>) -> bool {
     has_atlas(cx.model, &at(cx.model, Viewer::of(&cx.see())))
 }
 /// The session that Atlas has, if there is one.
-pub(super) fn atlas(model: &Model) -> Option<SessionId> {
+pub fn atlas(model: &Model) -> Option<SessionId> {
     model[Sessions].sessions.iter().find(|(_, session)| session.is_atlas()).map(|(id, _)| *id)
 }
 
@@ -355,7 +355,7 @@ fn seen_now(model: &Model) -> Vec<InFront> {
     let conversation = |tab| agents::its(model, tab).and_then(|its| harness::started(model, its.agent)?.conversation.clone());
     all.into_iter().map(|(tab, session)| InFront { tab, session, conversation: conversation(tab) }).collect()
 }
-pub(super) fn is_seen(model: &Model, tab: TabId) -> bool {
+pub fn is_seen(model: &Model, tab: TabId) -> bool {
     in_front(model).into_iter().filter_map(|viewer| in_view(model, viewer)).any(|(_, tabs)| tabs.contains(&tab))
 }
 /// **What anybody sees may be another now, or how a tab is:** the bell hears what the user has in front of them, what has come before them is
@@ -365,7 +365,10 @@ pub(super) fn settle(cx: &mut Cx<'_>) {
     let was = cx.model[Sessions].seen.get(&()).cloned().unwrap_or_default();
     if was != now {
         let new = now.iter().filter(|it| was.iter().all(|other| other.tab != it.tab));
-        new.for_each(|it| _ = cx.model[Sessions].unseen.remove(&it.tab));
+        for it in new {
+            cx.model[Sessions].unseen.remove(&it.tab);
+            cx.tell(super::News::Saw(it.tab));
+        }
         cx.model[Sessions].seen.insert((), now.clone());
         activity::in_front(cx, now);
     }

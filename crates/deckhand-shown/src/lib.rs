@@ -32,6 +32,13 @@ pub struct CoreIs {
     pub store: StoreEpoch,
     pub epoch: Serial,
 }
+impl CoreIs {
+    /// For a picture of a window that has no core.
+    pub fn nobodys() -> Self {
+        let one = |text: &str| text.parse();
+        Self { machine: one("0000000000000000").expect("it is an id"), store: "0000000000000000".parse().expect("it is one"), epoch: Serial::new(1).expect("it is one") }
+    }
+}
 impl From<&Welcome> for CoreIs {
     fn from(welcome: &Welcome) -> Self {
         Self { machine: welcome.core.machine, store: welcome.store_epoch, epoch: welcome.core.epoch }
@@ -83,6 +90,10 @@ impl Shown {
     /// Whether anything was shown yet.
     pub fn has_views(&self) -> bool {
         self.core.is_some()
+    }
+    /// Whose it is.
+    pub fn core(&self) -> Option<CoreIs> {
+        self.core
     }
     pub fn live(&self) -> &Live {
         &self.live

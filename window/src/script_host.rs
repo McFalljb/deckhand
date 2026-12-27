@@ -13,8 +13,6 @@ use std::time::{Duration, Instant};
 use deckhand_core_client::env::{Env, Hook};
 use deckhand_terminal::StreamState;
 use deckhand_wire::facts::WindowFacts;
-use deckhand_wire::msg::{PROTOCOL_VERSION, out};
-use deckhand_wire::result::CommandResult;
 use deckhand_wire::{Frame, Kind};
 use gpui_kit::base::test_support::{self, ElementSnapshot};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -27,10 +25,9 @@ mod marks;
 mod panes;
 mod web;
 
-use crate::app::{DeckhandApp, WINDOW_SIZE};
+use crate::app::{DeckhandApp, NOT_YET, WINDOW_SIZE};
 use crate::autotest::{self, Driver, HostStep, Next, NodePoint, ScriptCaller, ScriptHost};
 
-const ID_PREFIX: &str = "autotest:";
 /// How long a step waits for the core's answer (SCRIPT_CORE_WAIT, src/autotest.odin).
 pub const CORE_WAIT: Duration = Duration::from_secs(20);
 /// Between two looks at what the core said.
@@ -66,7 +63,6 @@ pub struct Script {
     pumps: u64,
     last_id: u64,
     results: HashMap<u64, Value>,
-    finished: HashMap<u64, Value>,
 }
 
 impl Script {
@@ -78,13 +74,9 @@ impl Script {
         }
     }
 
-    /// A command's result, or the end of one that was pending; true: it was a script's command.
-    pub fn heard(&mut self, id: &str, result: &CommandResult, finished: bool) -> bool {
-        let Some(id) = id.strip_prefix(ID_PREFIX).and_then(|id| id.parse().ok()) else { return false };
-        let result = serde_json::to_string(result).expect("a result always encodes");
-        let result = serde_json::from_str(&result).expect("and it is JSON");
-        if finished { &mut self.finished } else { &mut self.results }.insert(id, result);
-        true
+    /// The one end of a step's command.
+    pub fn heard(&mut self, id: u64, end: Value) {
+        self.results.insert(id, end);
     }
 }
 
@@ -315,33 +307,17 @@ impl Desk<'_> {
         }
     }
 
-    /// Sends the message made with its id's text; that id.
-    fn send(&mut self, message: impl FnOnce(&str) -> String) -> u64 {
-        self.app.update(self.cx, |app, _| {
-            app.script.last_id += 1;
-            let id = app.script.last_id;
-            if !app.link.send(&message(&format!("{ID_PREFIX}{id}"))) {
-                app.script.results.insert(id, json!({ "ok": false, "error": "there is no link to the core" }));
-            }
-            id
-        })
-    }
-
+    /// The end of the command that was asked as `id`: `Ended` in window/defaults/lib/store.d.ts.
     fn result(&mut self, id: u64) -> Value {
-        self.until(|app| app.script.results.remove(&id)).unwrap_or_else(|| json!({ "ok": false, "error": "the core did not answer" }))
+        self.until(|app| app.script.results.remove(&id)).unwrap_or_else(|| json!({ "end": "not_run", "why": "the core did not answer" }))
     }
 
-    /// The core ends as it would in the user's own quit, confirmed; until its link is gone, the last of
-    /// it to go.
+    /// The core ends as it would in the user's own quit; until its link is gone, the last of it to go.
     fn quit_core(&mut self) {
         let quit = self.submit(ScriptCaller::Ui, &json!({ "type": "quit" }));
-        let mut result = self.result(quit);
-        if let Some(token) = result["needs_confirmation"]["token"].as_str() {
-            let quit = self.submit(ScriptCaller::Ui, &json!({ "type": "quit", "confirm": token }));
-            result = self.result(quit);
-        }
-        if result["ok"] != true {
-            return self.log(&format!("the core did not quit: {}", result["error"]));
+        let end = self.result(quit);
+        if end["end"] != "ok" {
+            return self.log(&format!("the core did not quit: {end}"));
         }
         self.until(|app| (!app.is_linked()).then_some(()));
     }
@@ -389,12 +365,11 @@ impl ScriptHost for Desk<'_> {
     }
 
     fn state(&mut self) -> Value {
-        let asked = self.submit(ScriptCaller::Script, &json!({ "type": "get_state" }));
-        self.result(asked)["data"].take()
+        serde_json::to_value(self.app.read(self.cx).shell().read(self.cx).views()).expect("views are JSON")
     }
 
     fn view(&mut self, selector: &str) -> Option<String> {
-        self.app.read(self.cx).shell().read(self.cx).views().get(selector).map(|view| view.text.clone())
+        self.state().get(selector).map(ToString::to_string)
     }
 
     fn screen_text(&mut self) -> String {
@@ -445,10 +420,10 @@ impl ScriptHost for Desk<'_> {
     }
 
     fn child_running(&mut self) -> bool {
-        let state = self.state();
-        let sessions = state["open_sessions"].as_array().into_iter().flatten();
-        let shown = self.app.read(self.cx).surfaces.as_ref().map_or(0, |s| s.read(self.cx).active_tab());
-        sessions.filter_map(|s| s["tabs"].as_array()).flatten().any(|tab| tab["id"] == shown && tab["status"] == "running")
+        use deckhand_protocol::view::{ShellState, TabShows};
+        let views = self.app.read(self.cx).shell().read(self.cx).views();
+        let shown = views.desk.as_ref().and_then(|desk| views.tabs.as_ref()?.0.get(&desk.tab?));
+        shown.is_some_and(|tab| matches!(&tab.shows, TabShows::Shell(shell) if shell.state != ShellState::Exited))
     }
 
     fn key(&mut self, keystroke: Keystroke) {
@@ -468,20 +443,17 @@ impl ScriptHost for Desk<'_> {
         }
     }
 
+    /// The window asks only as the user: who else asks has a link of its own.
     fn submit(&mut self, caller: ScriptCaller, command: &Value) -> u64 {
-        let caller = match caller {
-            ScriptCaller::Ui => None,
-            ScriptCaller::Script => Some(json!({ "kind": "script" })),
-            ScriptCaller::Control => Some(json!({ "kind": "control" })),
-            ScriptCaller::Panel(tab) => Some(json!({ "kind": "panel", "tab_id": tab })),
-        };
-        self.send(|id| {
-            let mut message = out::command(id, &command.to_string(), true, "");
-            if let Some(caller) = caller {
-                message.truncate(message.len() - 1); // its `}`
-                message.push_str(&format!(r#","as":{caller}}}"#));
+        self.app.update(self.cx, |app, cx| {
+            app.script.last_id += 1;
+            let id = app.script.last_id;
+            match serde_json::from_value(command.clone()) {
+                Ok(command) if matches!(caller, ScriptCaller::Ui) => app.plays(id, command, cx),
+                Ok(_) => app.script.heard(id, json!({ "end": "not_run", "why": NOT_YET })),
+                Err(why) => app.script.heard(id, json!({ "end": "not_run", "why": format!("{command}: {why}") })),
             }
-            message
+            id
         })
     }
 
@@ -489,8 +461,9 @@ impl ScriptHost for Desk<'_> {
         self.app.update(self.cx, |app, _| app.script.results.remove(&id))
     }
 
+    /// A command has only one end here.
     fn take_finished(&mut self, id: u64) -> Option<Value> {
-        self.app.update(self.cx, |app, _| app.script.finished.remove(&id))
+        self.take_result(id)
     }
 
     fn capture(&mut self, png: &Path) -> Result<(), String> {
@@ -536,7 +509,7 @@ impl ScriptHost for Desk<'_> {
             ("tree_dump", [name]) => return self.tree_dump(name),
             _ => {
                 let mut done = self.pane_step(verb, rest);
-                for more in [Self::web_step, Self::core_step] {
+                for more in [Self::web_step] {
                     if let HostStep::Unknown = done {
                         done = more(self, verb, rest);
                     }
@@ -619,19 +592,6 @@ fn is_plain(id: &str) -> bool {
 /// Its key path, by the ids a scene would name.
 fn path_of(node: &ElementSnapshot) -> String {
     node.path().iter().map(ToString::to_string).filter(|id| is_plain(id)).collect::<Vec<_>>().join("/")
-}
-
-impl Desk<'_> {
-    /// The core's own test steps.
-    fn core_step(&mut self, verb: &str, rest: &str) -> HostStep {
-        if !matches!(verb, "jobs_clock" | "detach_window" | "attach_window") {
-            return HostStep::Unknown;
-        }
-        let line = format!("{verb} {rest}");
-        let asked = self.send(|id| json!({ "v": PROTOCOL_VERSION, "type": "script.core", "id": id, "line": line.trim() }).to_string());
-        let result = self.result(asked);
-        if result["ok"] == true { HostStep::Done } else { HostStep::Failed(format!("{line}, in the core: {}", result["error"])) }
-    }
 }
 
 /// Shows the hidden app again, and leaves the keyboard where it is ([`App::activate`] would not).

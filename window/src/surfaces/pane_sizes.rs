@@ -42,18 +42,20 @@ enum Node {
 
 impl PaneSizes {
     /// These are to be on the screen from now on. If they are others than before, or stand in another way, **none has a size until
-    /// they are drawn so:** also one that was there had the room of before.
-    pub fn arranged<'a>(&mut self, shown: impl IntoIterator<Item = &'a SessionPanes>) {
+    /// they are drawn so:** also one that was there had the room of before. Whether they are: then they have to be drawn anew.
+    pub fn arranged<'a>(&mut self, shown: impl IntoIterator<Item = &'a SessionPanes>) -> bool {
         let layouts = shown.into_iter().flat_map(|it| [Some(&it.main), it.files.as_ref()]).flatten();
         let node = |node: &PaneNode| match node {
             PaneNode::Pane(leaf) => Node::Pane(leaf.pane, leaf.within),
             PaneNode::Split(split) => Node::Split(split.clone()),
         };
         let shown = layouts.map(|layout| Tree { nodes: layout.nodes.iter().map(node).collect(), zoomed: layout.zoomed }).collect();
-        if self.shown != shown {
+        let anew = self.shown != shown;
+        if anew {
             self.shown = shown;
             self.now.panes.clear();
         }
+        anew
     }
 
     /// Measures all of them anew, once they are drawn as they were `arranged`. `place`: the room that this very pane was drawn in, and `None` if it isn't on the screen:

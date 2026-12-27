@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use deckhand_wire::request::{Appearance, NotifyMeta};
-use deckhand_wire::skew::version_parse;
+use deckhand_wire::version::version_parse;
 use gpui_kit::{App, SharedString, SystemNotification, SystemNotificationAction};
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::{ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths};
@@ -29,7 +29,7 @@ const SECRET_MARKS: [&str; 2] = ["org.nspasteboard.ConcealedType", "org.nspasteb
 
 /// This app's release, "X.Y.Z", by the rule of the core's `core_version` (src/core/socket.odin): what
 /// scripts/release.sh wrote in the bundle's Info.plist. "": a development build, which is compared with
-/// nothing (deckhand_wire::skew) and leaves the core's window floor alone.
+/// nothing.
 pub fn app_version() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
     VERSION.get_or_init(|| {

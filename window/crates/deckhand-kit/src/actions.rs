@@ -321,7 +321,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("text_bigger", "Bigger text", C::Appearance, "cmd-+", "", "Appearance"),
     a("text_smaller", "Smaller text", C::Appearance, "cmd--", "", "Appearance"),
     a("text_reset", "Actual text size", C::Appearance, "cmd-0", "", "Appearance"),
-    a("markdown_edit", "Open in editor", C::Editor, "", "doc.open_markdown", "Markdown tabs"),
+    a("markdown_edit", "Open in editor", C::Editor, "", "file.open", "Markdown tabs"),
     a("files_reveal_active", "Reveal active file in Files", C::Files, "", "file_tree.reveal", "The Files tab"),
     a("files_collapse_all", "Collapse all folders", C::Files, "", "", "The Files tab"),
     a("files_refresh", "Refresh files", C::Files, "", "", "The Files tab"),

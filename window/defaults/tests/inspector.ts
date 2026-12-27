@@ -160,7 +160,7 @@ export const begin = () => {
   told = [];
   spawned = [];
   answer = { ok: true };
-  views = Object.fromEntries(["workspaces", "sessions", "tabs", "agents", "files", "usage", "settings", "desk", "navigation", "atlas", "mods", "notifications", "attention", "ui"].map((name) => [name, {}]));
+  views = Object.fromEntries(["workspaces", "sessions", "tabs", "agents", "files", "usage", "settings", "desk", "navigation", "atlas", "mods", "notifications", "attention", "ui", "views"].map((name) => [name, {}]));
   change({
     workspaces: { items: [{ id: "p1", label: "App" }] },
     sessions: { open: [SESSION, { id: 8, title: "Review", project: "p1" }] },

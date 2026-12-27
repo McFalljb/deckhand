@@ -85,11 +85,6 @@ impl RecentTabs {
         self.walk.as_ref().map(|walk| (walk.session, &walk.tabs[..], walk.at))
     }
 
-    #[cfg(test)]
-    pub fn order(&self) -> &[u64] {
-        &self.seen
-    }
-
     fn check(&self) {
         debug_assert!(self.walk.as_ref().is_none_or(|walk| walk.at < walk.tabs.len()));
         debug_assert!(self.seen.iter().enumerate().all(|(i, tab)| !self.seen[..i].contains(tab)), "a tab is in the order once");

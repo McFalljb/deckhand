@@ -19,15 +19,22 @@ const LINK = {
 };
 LINK.disconnected = LINK.offline;
 
+/** Why a command wasn't done, to be read: "" when it was, or when the user said no. @param {import("../../lib/store.js").Ended} ended */
+function whyNot(ended) {
+  if (ended.end === "refused") return ended.refusal.code === "declined" ? "" : ended.refusal.message;
+  if (ended.end === "unknown") return "It may have been done or not: look before you do it again.";
+  return ended.end === "not_run" ? "Deckhand could not do that. Try it again." : "";
+}
+
 export default class UpdateBar extends View {
   init() {
     this.core = watch((s) => s.ui.core, shallow);
-    this.holderLost = watch((s) => s.desk?.holder_lost === true);
-    this.offer = watch((s) => s.settings?.updates, shallow);
+    this.holderLost = watch((s) => s.views.status?.holder === "lost");
+    this.offer = watch((s) => s.views.status?.update);
     this.warnings = watch(
       (s) => ({
-        harnesses: s.settings?.project_harnesses_invalid ? "Project harness settings can't be read" : "",
-        notes: s.atlas?.notes_warning ?? "",
+        harnesses: s.views.settings?.choices_problem ? "Project harness settings can't be read" : "",
+        notes: s.views.atlas?.notes_problem ?? "",
       }),
       shallow,
     );
@@ -37,12 +44,12 @@ export default class UpdateBar extends View {
     this.sending = "";
   }
 
-  send(cx, /** @type {import("deckhand").Command} */ request) {
+  send(cx, /** @type {import("../../lib/store.js").PanelCommand} */ request) {
     this.sending = request.type;
     cx.notify();
     cx.spawn(async (cx) => {
-      const { ok, error, needs_confirmation } = await command(request);
-      if (!ok && !needs_confirmation) toast(error || "Deckhand could not do that", "danger");
+      const why = whyNot(await command(request));
+      if (why) toast(why, "danger");
       this.sending = "";
       cx.notify();
     });
@@ -50,7 +57,7 @@ export default class UpdateBar extends View {
 
   /**
    * A button that sends a command without arguments.
-   * @param {"holder_recover" | "update_download" | "update_install" | "update_later" | "update_skip"} type
+   * @param {"holder.recover" | "update.download" | "update.install" | "update.later" | "update.skip"} type
    * @param {string} label
    * @param {"primary" | "secondary" | "ghost"} variant
    */
@@ -86,24 +93,26 @@ export default class UpdateBar extends View {
 
   holder() {
     if (!this.holderLost.value) return [];
-    return [this.line({ tone: "warning", icon: "triangle-alert", title: "Session holder disconnected", detail: "New tabs stop when Deckhand's core does." }, [this.does("holder_recover", "Restart session holder", "primary")])];
+    return [this.line({ tone: "warning", icon: "triangle-alert", title: "Session holder disconnected", detail: "New tabs stop when Deckhand's core does." }, [this.does("holder.recover", "Restart session holder", "primary")])];
   }
 
-  /** `settings.updates`: `phase` is none, checking, downloading, ready, failed or installed. */
   updates() {
-    const { phase, latest, offered, dismissed, message, effects, can_install, cannot } = /** @type {any} */ (this.offer.value) ?? {};
-    const version = `Deckhand ${latest ?? ""}`.trim();
-    if (phase === "downloading") return [this.line({ tone: "info", icon: "arrow-down", title: `Downloading ${version}…` }, [])];
-    if (dismissed || !(offered || phase === "ready")) return [];
-    const later = this.does("update_later", "Later", "ghost").tooltip("Hide this until the next offer");
-    if (phase === "ready") {
-      const install = this.does("update_install", "Restart to Update", "primary");
-      if (can_install === false) install.disabled(true);
-      return [this.line({ tone: "success", icon: "circle-check", title: `${version} is ready`, detail: can_install === false ? cannot : effects }, [later, install])];
+    const update = this.offer.value;
+    if (!update) return [];
+    const { state, later, signed, version, problem, cannot, effects } = update;
+    const name = `Deckhand ${version ?? ""}`.trim();
+    if (state === "downloading") return [this.line({ tone: "info", icon: "arrow-down", title: `Downloading ${name}…` }, [])];
+    if (later || !["available", "ready", "failed"].includes(state)) return [];
+    const hide = this.does("update.later", "Later", "ghost").tooltip("Hide this until the next offer");
+    if (state === "ready") {
+      const install = this.does("update.install", "Restart to Update", "primary");
+      const may = signed && !cannot;
+      if (!may) install.disabled(true);
+      return [this.line({ tone: "success", icon: "circle-check", title: `${name} is ready`, detail: may ? effects : cannot || "It isn't signed by Deckhand" }, [hide, install])];
     }
-    const failed = phase === "failed";
-    const about = failed ? { tone: "danger", icon: "triangle-alert", title: "The update failed", detail: message } : { tone: "accent", icon: "arrow-down", title: `${version} is available` };
-    return [this.line(about, [this.does("update_skip", "Skip this version", "ghost"), later, this.does("update_download", failed ? "Retry" : "Download", "primary")])];
+    const failed = state === "failed";
+    const about = failed ? { tone: "danger", icon: "triangle-alert", title: "The update failed", detail: problem } : { tone: "accent", icon: "arrow-down", title: `${name} is available` };
+    return [this.line(about, [this.does("update.skip", "Skip this version", "ghost"), hide, this.does("update.download", failed ? "Retry" : "Download", "primary")])];
   }
 
   settings() {

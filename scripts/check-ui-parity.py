@@ -96,6 +96,8 @@ ALLOWED: dict[str, str] = {
     "set_memory_cross_project": "Replaced by set_project_memory_link, one project at a time.",
     "show_hidden": "The sidebar's eye sends set_filter with show_hidden.",
     "start_home": "Opening Atlas starts it (set_home).",
+    "agent_model_picker": "The action agent_model sends atlas.pick_model.",
+    "holder_recover": "The update bar sends holder.recover.",
 }
 
 
@@ -210,7 +212,7 @@ def kept(root):
     live, dead = live_panels(root)
     named = [js_names(*file) for file in live]
     sent, run = (set().union(*(names[i] for names in named)) for i in (0, 1))
-    does = rust_names([WINDOW / "host.rs", WINDOW / "app.rs"])
+    does = rust_names([WINDOW / "commands.rs", WINDOW / "app.rs"])
     leads = run | set(json.loads(Path("window/defaults/keys.json").read_text())) | rust_names([WINDOW / "menubar.rs"])
     return commands & (sent | rust_names(sorted(WINDOW.rglob("*.rs")))) | actions & does & leads, dead
 

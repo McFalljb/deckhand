@@ -125,6 +125,7 @@ similar = "2.7" # deckhand-editor's
 [target.'cfg(unix)'.dependencies]
 deckhand-os.workspace = true
 deckhand-session.workspace = true
+deckhand-shown.workspace = true
 deckhand-trust.workspace = true
 libc.workspace = true
 

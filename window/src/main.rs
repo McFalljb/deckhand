@@ -9,25 +9,31 @@
 mod app;
 #[cfg(feature = "test-hooks")]
 mod autotest;
+#[allow(dead_code, reason = "no tab is closed on the core's views yet (W2-I T4)")]
 mod closed_tabs;
+mod commands;
 mod editor_file;
 mod git;
 mod host;
+#[allow(dead_code, reason = "its sessions and comments aren't on the core's views yet")]
 mod inspect;
 mod look;
 mod menubar;
 #[cfg(all(test, target_os = "macos"))]
 mod metal_tests;
+#[allow(dead_code, reason = "what the core has this machine do isn't on its calls yet (W2-I T5)")]
 mod os;
 #[cfg(all(test, unix))]
 #[path = "../crates/tests/program.rs"]
 mod program;
+#[allow(dead_code, reason = "most questions aren't on the core's views yet (W2-I T2)")]
 mod protected;
 mod recent_tabs;
 mod rename;
 mod replace;
 #[cfg(all(feature = "test-hooks", unix))]
 mod script_host;
+#[allow(dead_code, reason = "the tabs' screens aren't on the core's views yet (W2-I T3, T4)")]
 mod surfaces;
 mod term_find;
 mod travel;
@@ -198,7 +204,6 @@ mod tests {
     fn the_script_host_is_built_on_unix_alone() {
         let (main, app) = (include_str!("main.rs"), include_str!("app.rs"));
         assert!(main.contains("#[cfg(all(feature = \"test-hooks\", unix))]\nmod script_host;"));
-        let (app, _) = app.split_once("\n#[cfg(test)]\nmod tests {").unwrap();
         let hooks = app.lines().filter(|line| line.trim().starts_with("#[cfg(") && line.contains("test-hooks"));
         assert!(hooks.clone().count() > 0 && hooks.clone().all(|line| line.contains("unix")), "{:?}", hooks.collect::<Vec<_>>());
     }

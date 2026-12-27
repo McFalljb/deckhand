@@ -35,7 +35,8 @@ impl Trust {
 }
 
 /// Where something on screen comes from, as the host knows it: never what a script says of itself.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// The later, the less it is trusted.
+#[derive(Clone, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum Origin {
     Bundled,
     UserOverride,
@@ -116,6 +117,11 @@ pub(crate) const NEVER: [CommandName; 17] = {
         C::BrowserDownload,
     ]
 };
+
+/// Whether no script may ever have it sent, by whatever way: only the user's own hand on the window's own screens does.
+pub fn is_never_a_scripts(name: CommandName) -> bool {
+    NEVER.contains(&name)
+}
 
 /// Why a script's request goes nowhere.
 #[derive(Clone, PartialEq, Debug)]

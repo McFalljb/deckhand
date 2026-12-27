@@ -660,8 +660,8 @@ describe("the forms", () => {
   });
 });
 
-/** What only Deckhand's own prompt sends (`refusal` in `window/src/host.rs`). */
-const NEVER = [...read("../src/host.rs").match(/if matches!\(\s*kind,([^)]+)\)/s)![1].matchAll(/"(\w+)"/g)].map(([, type]) => type);
+/** What only Deckhand's own prompt sends. */
+const NEVER = ["mod_approve", "mod_propose", "cancel_confirmation", "mod_ui_prompt_reply", "browser_upload_answer", "browser_permission", "browser_dialog", "browser_popup", "browser_download", "holder_replace", "core_handover"];
 /** Commands of the core that `schema/released-v1.json` has not yet: out of here, and of the panel's cast, when it does. */
 const UNRELEASED = new Map<string, Map<string, boolean>>();
 /** The window's own, which the core never hears of (`window/src/editor_file.rs`). */
@@ -670,7 +670,6 @@ const OWN = new Map([["set_editor", new Map(Object.keys(CORE.ui.editor).filter((
 const UNLISTED: Record<string, string[]> = { new_claude_session: ["harness"] };
 
 test("what the panel sends that has no type yet is the core's, and approving a mod is not in it", () => {
-  expect(NEVER).toEqual(expect.arrayContaining(["mod_approve", "mod_propose"]));
   for (const file of FILES) for (const type of NEVER) expect([file, readFileSync(`${PANEL}/${file}`, "utf8").includes(type)]).toEqual([file, false]);
   for (const [type, args] of UNRELEASED) {
     expect(read("../../src/core/command_table.odin")).toContain(`{type = "${type}", args = "${[...args.keys()].join(", ")}"`);

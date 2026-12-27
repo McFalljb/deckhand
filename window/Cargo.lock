@@ -1668,6 +1668,7 @@ dependencies = [
  "deckhand-protocol",
  "deckhand-session",
  "deckhand-shell",
+ "deckhand-shown",
  "deckhand-surfaces",
  "deckhand-terminal",
  "deckhand-trust",

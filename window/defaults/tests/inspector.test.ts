@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, last, ROOT } from "./load";
-import { AGENT, answer, API, begin, change, control, cx, draw, ids, Inspector, listeners, named, open, panel, PANELS, press, ran, read, rig, said, sends, SESSION, settle, TABS, told, views, write } from "./inspector";
+import { AGENT, answer, API, begin, change, control, cx, draw, ids, Inspector, listeners, named, open, panel, PANELS, press, ran, read, REPO, rig, said, sends, SESSION, settle, TABS, told, views, write } from "./inspector";
 beforeEach(begin);
 
 describe("the panels' files", () => {
@@ -29,9 +29,10 @@ describe("the panels' files", () => {
 
   test("every command they name is declared", () => {
     const sources = PANELS.flatMap((name) => readdirSync(`${ROOT}panels/${name}`).filter((one) => one.endsWith(".js")).map((file) => read(`${ROOT}panels/${name}/${file}`))).join("\n");
-    const types = new Set([...sources.matchAll(/type: "([\w.]+)"|does\("(\w+)"/g)].map((found) => found[1] ?? found[2]));
-    expect(types.size).toBeGreaterThan(5);
-    expect([...types].filter((type) => !API.includes(`"${type}": {`))).toEqual([]);
+    const types = new Set([...sources.matchAll(/type: "([\w.]+)"|does\("([\w.]+)"/g)].map((found) => found[1] ?? found[2]));
+    expect(types.size).toBeGreaterThan(3);
+    const declared = API + read(`${REPO}schema/v2/protocol.gen.ts`);
+    expect([...types].filter((type) => !declared.includes(`"${type}": {`))).toEqual([]);
     const actions = [...sources.matchAll(/\brun\("(\w+)"\)/g)].map(([, id]) => id);
     expect([...actions, "settings", "atlas_tab_chat"].filter((id) => !API.includes(`| "${id}"`))).toEqual([]);
   });

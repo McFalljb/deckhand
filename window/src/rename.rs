@@ -1,7 +1,7 @@
 //! A file or folder gets another name or place (`rename_path`) by a panel. Text that is not saved cannot go
 //! along: the core knows an open document by the file it was opened from, and gives its text up only with
 //! it, so a save after the move would write the old name again and leave the new one as it was. So a rename
-//! is refused while there is such text, as `{ok: false, error, unsaved: [the files]}`, and `save_and_rename`
+//! is refused while there is such text, with `unsaved_changes`, and `save_and_rename`
 //! ([`deckhand_shell::SAVE_AND_RENAME`]) saves them first.
 
 use std::{
@@ -12,8 +12,8 @@ use std::{
 
 use deckhand_editor::doc_sync::{OpEnd, SyncEvent};
 use deckhand_find::real_path;
+use deckhand_protocol::error::{ErrorCode, Refusal};
 use gpui_kit::{App, AppContext as _, AsyncApp, Entity, FutureExt as _};
-use serde_json::{Value, json};
 
 use crate::surfaces::Surfaces;
 
@@ -28,12 +28,12 @@ pub fn may_wait(surfaces: &Entity<Surfaces>, cx: &mut App) -> bool {
     !surfaces.read(cx).unsaved_files(cx).is_empty()
 }
 
-/// Nothing at `from` has unsaved text any more; or else the answer to who asked.
-pub async fn ready(surfaces: &Entity<Surfaces>, from: String, save: bool, cx: &mut AsyncApp) -> Result<(), Value> {
-    let refused = |why: String, files: &[String]| Err(json!({ "ok": false, "error": why, "unsaved": files }));
+/// Nothing at `from` has unsaved text any more; or else why it isn't moved.
+pub async fn ready(surfaces: &Entity<Surfaces>, from: String, save: bool, cx: &mut AsyncApp) -> Result<(), Refusal> {
+    let refused = |why: String| Err(Refusal::new(ErrorCode::UnsavedChanges, why));
     // (the core has the folder it starts from, and its own way with `..`)
     if !Path::new(&from).is_absolute() || Path::new(&from).components().any(|part| part == Component::ParentDir) {
-        return Err(json!({ "ok": false, "error": "Not renamed: say the whole path while a file has unsaved changes" }));
+        return refused("Not renamed: say the whole path while a file has unsaved changes".into());
     }
     let mut tried = HashSet::new();
     loop {
@@ -42,11 +42,11 @@ pub async fn ready(surfaces: &Entity<Surfaces>, from: String, save: bool, cx: &m
         let name = file.rsplit('/').next().unwrap_or(file);
         if !save {
             let more = if files.len() > 1 { format!(" and {} more", files.len() - 1) } else { String::new() };
-            return refused(format!("Not renamed: {name}{more} has unsaved changes. Save first."), &files);
+            return refused(format!("Not renamed: {name}{more} has unsaved changes. Save first."));
         }
         let saved = if tried.insert(file.clone()) { save_file(surfaces, file, cx).await } else { Err("it has unsaved changes again".into()) };
         if let Err(why) = saved {
-            return refused(format!("Not renamed: {name} could not be saved: {why}"), &files);
+            return refused(format!("Not renamed: {name} could not be saved: {why}"));
         }
     }
 }
@@ -105,11 +105,13 @@ async fn save_file(surfaces: &Entity<Surfaces>, file: &str, cx: &mut AsyncApp) -
 mod tests {
     use std::{fs, path::PathBuf};
 
+    use serde_json::json;
+
     use super::*;
     use crate::surfaces::tests::{Desk, Text, file};
 
     /// What becomes of a rename of `from`, while the core does what it is asked.
-    fn ask(desk: &mut Desk, from: &Path, save: bool) -> Result<(), Value> {
+    fn ask(desk: &mut Desk, from: &Path, save: bool) -> Result<(), Refusal> {
         let (surfaces, from) = (desk.surfaces.clone(), from.to_str().unwrap().to_owned());
         let asked = desk.cx.update(|cx| cx.spawn(async move |cx| ready(&surfaces, from, save, cx).await));
         for _ in 0..200 {
@@ -152,8 +154,8 @@ mod tests {
         }
         for (from, whose) in [("src/deep/a.txt", "link/deep/a.txt"), ("src", "link/deep/a.txt"), ("src/deep", "link/deep/a.txt"), ("kept.txt", "kept.txt")] {
             let said = ask(&mut desk, &root.join(from), false).unwrap_err();
-            assert_eq!(said["unsaved"], json!([name(whose)]), "{from}: once");
-            assert!(said["error"].as_str().unwrap().contains("txt has unsaved changes"), "{from}: {said}");
+            assert_eq!(said.code(), ErrorCode::UnsavedChanges);
+            assert!(said.message().contains(&format!("{} has unsaved changes", whose.rsplit('/').next().unwrap())), "{from}, once: {said:?}");
         }
         for unsure in [PathBuf::from("src"), root.join("gone/../src/deep/a.txt")] {
             assert!(ask(&mut desk, &unsure, true).is_err(), "nobody knows here which file the core makes of that: {unsure:?}");
@@ -170,7 +172,7 @@ mod tests {
         desk.types_in(&name("src/b.txt"));
         fs::write(root.join("src/b.txt"), "theirs\n").unwrap();
         let said = ask(&mut desk, &root.join("src"), true).unwrap_err();
-        assert!(said["error"].as_str().unwrap().contains("b.txt could not be saved: it changed on disk"), "{said}");
+        assert!(said.message().contains("b.txt could not be saved: it changed on disk"), "{said:?}");
         assert_eq!((fs::read_to_string(root.join("src/b.txt")).unwrap(), desk.dirty(&name("src/b.txt"))), ("theirs\n".into(), true));
     }
 }

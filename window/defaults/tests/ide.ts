@@ -1,4 +1,4 @@
-// The IDE drawer and the overlays, over the window's own store and a `deckhand-ui` that writes down
+// The IDE drawer, over the window's own store and a `deckhand-ui` that writes down
 // what it is told. Every command they send is held to the core's own list as it is sent. The real runtime
 // loads them in `cargo test -p deckhand-shell -- check` and `deckhand check`.
 
@@ -12,7 +12,7 @@ export const { applyViewDelta, applyViewFull, store } = unmoved(lib);
 export const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 export const DECKHAND = read("types/deckhand.d.ts") + read("tests/unmoved_types.d.ts");
 export const PROTOCOL = read("../../docs/PROTOCOL.md");
-export const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/explorer.js", "ide/ops.js", "ide/checkouts.js", "ide/git.js", "ide/git_model.js", "ide/history.js", "ide/search.js", "ide/outline.js", "ide/open.js", "overlays/main.js", "overlays/find.js", "overlays/model.js", "overlays/recent.js"];
+export const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/explorer.js", "ide/ops.js", "ide/checkouts.js", "ide/git.js", "ide/git_model.js", "ide/history.js", "ide/search.js", "ide/outline.js", "ide/open.js"];
 
 // ---- the core's commands ----
 
@@ -310,9 +310,9 @@ export const WINDOW = {
   },
 };
 
-export const [{ default: Ide }, { default: Overlays }, { changeGroups, folderOf, repoRoot, uncommitted }, { Ops }, { pathsToType }, model, { machineRows }, { EDITOR_KEYS }] = await load(
+export const [{ default: Ide }, { changeGroups, folderOf, repoRoot, uncommitted }, { Ops }, { pathsToType }] = await load(
   { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: WINDOW, "../../lib/store.js": lib },
-  "panels/ide/main.js", "panels/overlays/main.js", "panels/ide/model.js", "panels/ide/ops.js", "lib/paths.js", "panels/overlays/model.js", "panels/overlays/machines.js", "panels/settings/shortcuts.js",
+  "panels/ide/main.js", "panels/ide/model.js", "panels/ide/ops.js", "lib/paths.js",
 );
 
 export let view: any;

@@ -2,7 +2,7 @@
 // Each is a list for `Sidebar.openMenu`. An action the core does not allow here is shown, and is off.
 
 import { setUi, store, toast } from "deckhand";
-import { HARNESSES, defaultHarness, isTab, launch } from "../overlays/model.js";
+import { HARNESSES, defaultHarness, isTab, launch } from "../overlays/old.js";
 import { messageTo, sessionRefusal } from "../modals/agents.js";
 import { browse, placement, send, startIn } from "./act.js";
 import { FILTERS, NO_FILTER, SORTS, harness, machineCommand, pageOf, reasonOf, savedId, titleOf } from "./model.js";
@@ -60,7 +60,7 @@ export function starts(project) {
       .map(([id, name, icon]) => [id, name, icon, { type: id === "pi" ? "new_chat" : "new_claude_session", ...placement(project), ...(id !== "pi" && id !== "claude" && { harness: id }) }]);
   }
   const here = new Set((state.settings.harnesses ?? []).filter((one) => one.installed).map((one) => one.id));
-  return agents.filter(([id]) => here.has(id)).map(([id, name, icon]) => [id, name, icon, launch(state, project.id, id, "")]);
+  return agents.filter(([id]) => here.has(id)).map(([id, name, icon]) => [id, name, icon, launch(state, project.id, id)]);
 }
 
 /** The agents a chat can start with. */
@@ -73,7 +73,7 @@ export const chatStarts = () => {
 export function newChat() {
   const folder = chatsFolder();
   const state = store.getState();
-  const request = folder && launch(state, folder.id, defaultHarness(/** @type {any} */ (state.settings)), "");
+  const request = folder && launch(state, folder.id, defaultHarness(/** @type {any} */ (state.settings)));
   if (request) send(/** @type {any} */ (request));
   else toast(folder ? "No agent is installed for a chat" : "The Chats folder is not available", "danger");
 }

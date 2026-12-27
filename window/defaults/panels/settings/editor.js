@@ -4,7 +4,14 @@
 
 import { command, toast } from "deckhand";
 import { openFile } from "./files.js";
-import { button, group, line, pick, row, said, toggle, wide } from "./parts.js";
+import { lacking } from "./model.js";
+import { button, dim, group, line, pick, row, said, toggle, wide } from "./parts.js";
+
+/** @typedef {import("./main.js").default} Settings */
+/** @typedef {{ autosave: "off" | "pause" | "leave", trim_spaces: boolean, final_newline: boolean, wrap_code: boolean, wrap_markdown: boolean, line_numbers: boolean, indent_guides: boolean, hard_tabs: boolean, tab_size: number }} Editor */
+
+/** How the editors are, the file that says so, and what is wrong with it: nothing before the window said it. @param {Settings} v */
+export const editorOf = (v) => /** @type {(Editor & { path?: string, problem?: string }) | undefined} */ (v.editor.value);
 
 const AUTOSAVE = [["off", "Off"], ["pause", "After a pause"], ["leave", "On leaving the file"]];
 const CAREFUL = "It stops for a file that changed on disk, and leaves out files that may hold a secret.";
@@ -15,23 +22,27 @@ const WHEN = {
 };
 const WIDTHS = [2, 4, 8];
 
-/** Changes some settings. The window takes it from the press alone: it is sent before anything is waited for. */
+/** Changes some settings. The window takes it from the press alone: it is sent before anything is waited for. @param {Partial<Editor>} settings */
 function change(settings) {
-  const refused = (why) => toast(why || "The setting was not saved", "danger");
-  command(/** @type {any} */ ({ type: "set_editor", ...settings })).then(({ ok, error }) => ok || refused(error), (why) => refused(why?.message));
+  const refused = (/** @type {string} */ why) => toast(why || "The setting was not saved", "danger");
+  // (the window's own: neither core has it, so no list of commands does)
+  command(/** @type {import("deckhand").Command} */ (/** @type {unknown} */ ({ type: "set_editor", ...settings }))).then(({ ok, error }) => ok || refused(error), (why) => refused(why?.message));
 }
 
+/** @param {Settings} v */
 export function editor(v) {
-  const now = v.editor.value ?? {};
-  const { path, problem } = now;
-  const onOff = (id, label, hint) => row(id, label, hint, toggle(`${id}-toggle`, now[id], (on) => change({ [id]: on })));
-  const widths = WIDTHS.includes(now.tab_size) || !now.tab_size ? WIDTHS : [...WIDTHS, now.tab_size];
+  const now = editorOf(v);
+  const lacks = lacking(now, now);
+  const { path, problem, tab_size } = now ?? {};
+  const choose = (/** @type {Parameters<typeof pick>} */ ...given) => (lacks ? dim(lacks) : pick(...given));
+  const onOff = (/** @type {keyof Editor} */ id, /** @type {string} */ label, /** @type {string} */ hint) => row(id, label, hint, toggle(`${id}-toggle`, now?.[id], (on) => change({ [id]: on })));
+  const widths = WIDTHS.includes(tab_size) || !tab_size ? WIDTHS : [...WIDTHS, tab_size];
   return [
     problem && group("", "", said(problem, "danger"), path && wide(line(button("editor-file", "Open editor.json", (cx) => openFile(v, cx, path), { icon: "file" })))),
     group(
       "Saving",
       "",
-      row("autosave", "Autosave", WHEN[now.autosave] ?? "", pick("autosave-when", AUTOSAVE, now.autosave, (autosave) => change({ autosave }))),
+      row("autosave", "Autosave", WHEN[now?.autosave] ?? "", choose("autosave-when", AUTOSAVE, now?.autosave, (autosave) => change({ autosave }))),
       onOff("trim_spaces", "Trim spaces at line ends", "When you save, but not on autosave. Not in Markdown, where two of them break the line."),
       onOff("final_newline", "End the file with a new line", "When you save, but not on autosave."),
     ),
@@ -46,8 +57,8 @@ export function editor(v) {
     group(
       "Indent",
       "For files that do not show their own. A project's .editorconfig comes first, here and when you save.",
-      row("hard_tabs", "Indent with", "", pick("hard_tabs-with", [[false, "Spaces"], [true, "Tabs"]], now.hard_tabs, (hard_tabs) => change({ hard_tabs }))),
-      row("tab_size", "Tab size", "", pick("tab_size-width", widths.map((width) => [width, String(width)]), now.tab_size, (tab_size) => change({ tab_size }))),
+      row("hard_tabs", "Indent with", "", choose("hard_tabs-with", [[false, "Spaces"], [true, "Tabs"]], now?.hard_tabs, (hard_tabs) => change({ hard_tabs }))),
+      row("tab_size", "Tab size", "", choose("tab_size-width", widths.map((width) => [width, String(width)]), tab_size, (tab_size) => change({ tab_size }))),
     ),
   ];
 }

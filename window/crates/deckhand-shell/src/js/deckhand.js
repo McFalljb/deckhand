@@ -103,6 +103,9 @@ export function run(id) {
   host.run(String(id));
 }
 
+/** What `run` takes. A mod's is empty. */
+export const ACTIONS = Object.freeze(JSON.parse(host.actions()).map(Object.freeze));
+
 /** Changes the window's own `ui` slice, for every panel. */
 export function setUi(partial) {
   mergeUi(partial);
@@ -126,6 +129,11 @@ export async function pickFolder() {
 /** Puts files on the clipboard, as the Finder's Copy does. */
 export function copyFiles(paths) {
   host.copy_files(JSON.stringify(paths));
+}
+
+/** Puts a secret on the clipboard: no clipboard manager keeps it, and it is taken off again after a minute. */
+export function copySecret(text) {
+  host.copy_secret(String(text));
 }
 
 /** The files on the clipboard, wherever they were copied: their whole paths. */

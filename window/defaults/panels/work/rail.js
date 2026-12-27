@@ -3,7 +3,7 @@
 
 import { Icon, Panel, Row, Stack, Text, Tooltip } from "deckhand-ui";
 import { run } from "deckhand";
-import { agentsOf, clock, crewOf, crewState, currentSession, entriesOf, inFront, isDone, kindOf, panelKind, shellFacts, shellsOf } from "../inspector/model.js";
+import { agentsOf, clock, crewOf, crewState, currentSession, entriesOf, inFront, isDone, kindOf, panelKind, shellFacts, shellsOf } from "./rail_model.js";
 import { send } from "./send.js";
 
 const WIDTH = 48;

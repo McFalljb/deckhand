@@ -8,17 +8,18 @@ import { Badge, Button, Divider, EmptyState, FormModal, HeaderBar, Icon, IconBut
 export const WIDTHS = { settings: 1120, split: 960, report: 860, feed: 760, note: 560 };
 /** The list on the left: how wide it is, and how far it can be dragged. */
 export const RAIL = /** @type {const} */ ([264, 240, 340]);
+/** @typedef {(cx: import("gpui-kit").Context) => void} Does */
 /** As wide as a card of settings gets (`SettingsGroup`). */
 const COLUMN = 820;
 
-/** The dialog itself, its children from edge to edge. A cast, for types from before the kit had `frameless`. @returns {import("deckhand-ui").FormModalElement} */
-export const frame = (modal, name, /** @type {keyof typeof WIDTHS} */ kind) => /** @type {any} */ (FormModal.new(modal, name).width(WIDTHS[kind])).frameless();
+/** The dialog itself, its children from edge to edge. */
+export const frame = (modal, name, /** @type {keyof typeof WIDTHS} */ kind) => FormModal.new(modal, name).width(WIDTHS[kind]).frameless();
 
 const present = (all) => all.flat(Infinity).filter(Boolean);
 
 /**
  * The bar at the top: what it is about, what is done with that, and the way out.
- * @param {{ id: string, icon: string, title: string, about?: string, count?: number, close: (cx: any) => void }} what `count` is of what is in it
+ * @param {{ id: string, icon: string, title: string, about?: string, count?: number, close: Does }} what `count` is of what is in it
  */
 export const header = ({ id, icon, title, about = "", count = 0, close }, ...actions) =>
   HeaderBar.new().child(
@@ -56,7 +57,7 @@ export const railNote = (text) => Row.new().inset("sm", "xs").child(Text.new(tex
 
 /**
  * A thing in the list on the left.
- * @param {{ icon: string, name: string, about?: string, label?: string, selected?: boolean, disabled?: boolean, alert?: boolean, go: (cx: any) => void }} what `label`: what a screen reader says, `alert`: what is about it needs a look
+ * @param {{ icon: string, name: string, about?: string, label?: string, selected?: boolean, disabled?: boolean, alert?: boolean, go: Does }} what `label`: what a screen reader says, `alert`: what is about it needs a look
  */
 export const railRow = ({ icon, name, about = "", label = name, selected = false, disabled = false, alert = false, go }, ...marks) =>
   Row.new()
@@ -85,7 +86,7 @@ export const buttons = (...children) => Row.new().flex_wrap().spacing("sm").chil
 
 /**
  * A thing in a card: what it is, what is known of it, and what is done with it.
- * @param {{ icon?: any, name: string, about?: string, label?: string, strong?: boolean, quiet?: boolean, mono?: boolean, selected?: boolean, disabled?: boolean, go?: ((cx: any) => void) | null }} what
+ * @param {{ icon?: import("gpui-kit").Element, name: string, about?: string, label?: string, strong?: boolean, quiet?: boolean, mono?: boolean, selected?: boolean, disabled?: boolean, go?: Does | null }} what
  */
 export const row = ({ icon, name, about = "", label = name, strong = false, quiet = false, mono = false, selected = false, disabled = false, go }, ...marks) =>
   Row.new()
@@ -105,5 +106,5 @@ export const row = ({ icon, name, about = "", label = name, strong = false, quie
 /** More of a long list, once it is asked for. */
 export const more = (id, left, show) => left > 0 && Button.new(id).label(`Show more (${left})`).size("sm").variant("ghost").on_click((_, cx) => (show(), cx.notify()));
 
-/** What there is instead of a list with nothing in it. @param {any} [action] the button that gets the user on */
+/** What there is instead of a list with nothing in it. @param {import("deckhand-ui").ButtonElement} [action] the button that gets the user on */
 export const empty = (icon, title, text, action) => Stack.new().h(320).flex_none().child(EmptyState.new(title).icon(icon).description(text).when(!!action, (it) => it.action(action)));

@@ -92,12 +92,53 @@ ALLOWED: dict[str, str] = {
     "open": "Not an action: an argument of settings_files.",
     # another command does it
     "agent_model": "Settings > Harnesses > Atlas > Model (set_agent_model).",
-    "search_chats": "The sidebar's filter finds chats by title (set_filter), and Atlas > Memory finds what was said (memory_search).",
+    "search_chats": "The sidebar's filter finds chats by title (set_filter), and Atlas > Memory finds what was said (memory.search).",
     "set_memory_cross_project": "Replaced by set_project_memory_link, one project at a time.",
     "show_hidden": "The sidebar's eye sends set_filter with show_hidden.",
     "start_home": "Opening Atlas starts it (set_home).",
     "agent_model_picker": "The action agent_model sends atlas.pick_model.",
     "holder_recover": "The update bar sends holder.recover.",
+    # v2's command does it, from the same place in Settings and in the Dry Docks
+    "add_antigravity_account": "agent.account.add.",
+    "add_claude_account": "agent.account.add.",
+    "dry_dock_add_resource": "dock.add_resource.",
+    "dry_dock_create": "dock.create.",
+    "dry_dock_recipe_save": "dock.recipe_save.",
+    "dry_dock_remove_resource": "dock.remove_resource.",
+    "grant_create": "grant.create.",
+    "grant_narrow": "grant.narrow.",
+    "grant_pause": "grant.pause.",
+    "grant_resume": "grant.resume.",
+    "grant_revoke": "grant.revoke.",
+    "web_pair": "web.pair.",
+    "web_revoke": "web.revoke.",
+    "grant_undo_group": "grant.undo_group.",
+    "harness_overlay_approve": "agent.rule.approve.",
+    "harness_overlay_remove": "agent.rule.reject, and agent.rule.remove.",
+    "harness_overlay_set": "agent.rule.set.",
+    "install_agy": "agent.install.",
+    "ledger_check": "ledger.check.",
+    "proposal_approve": "proposal.approve.",
+    "proposal_dismiss": "proposal.dismiss.",
+    "remove_antigravity_account": "agent.account.remove.",
+    "remove_claude_account": "agent.account.remove.",
+    "rename_antigravity_account": "agent.account.rename.",
+    "rename_claude_account": "agent.account.rename.",
+    "reset_project_harnesses": "agent.configure_reset.",
+    "set_agent_model": "atlas.set_model.",
+    "set_antigravity_account_default": "agent.account.set_default.",
+    "set_claude_account_default": "agent.account.set_default.",
+    "set_close_confirm": "setting.set close_confirm, for each kind of tab and each harness.",
+    "set_confirm_policy": "policy.set: what is asked about, for each kind of agent and for scripts.",
+    "set_harness_model": "agent.configure.",
+    "memory_curate": "memory.pin, memory.lock, memory.move and memory.forget, for a note each.",
+    "memory_list": "memory.search with only notes, and no words.",
+    "memory_rebuild": "memory.rebuild.",
+    "memory_write": "memory.note, with the note that it replaces.",
+    "remember": "memory.note.",
+    "set_job_limits": "job.set_limits.",
+    "set_prompt_recall": "Gone by plan: agents search the memory, and get pinned notes at their start.",
+    "set_project_harness": "agent.configure, with the project as its place.",
 }
 
 
@@ -162,12 +203,13 @@ def lex_js(text):
 # the name of a part of the state ("pi_reload" is one too), and keeps nothing.
 COMMAND_AT = re.compile(r"""(?:\btype\s*:(?:[^,{};]*(?:[?:]|\|\|))?\s*\(?|\b(?:send|does)\()\s*$""")  # { type: "x" }, { type: a ? "x" : "y" }, and the helpers that take the type first
 ACTION_AT = re.compile(r"\b(?:run\((?:[^,()]*[?:])?|setting\(v,)\s*$")  # a setting's switch does what the action of its name did
-ROW_AT, LABEL = re.compile(r"\[\s*$"), re.compile(r'\s*,\s*"(\d+)"')  # ["rescan", "Rescan sessions", ...]: a row of the palette
+ROW_AT, LABEL = re.compile(r"\[\s*$"), re.compile(r'\s*,\s*"(\d+)"')  # ["rescan", "Rescan sessions", ...]: a row of a list
+PALETTE, PALETTE_ROW = re.compile(r"\bconst COMMANDS = \{.*?\n\};", re.S), re.compile(r'\b(\w+)\s*:\s*"\d+"')  # rescan: "more words": a row of the palette
 
 
 def js_names(code, strings):
     """(the commands that are sent, the actions that are run)."""
-    commands, actions = set(), set()
+    commands, actions = set(), {name for table in PALETTE.findall(code) for name in PALETTE_ROW.findall(table)}
     for m in re.finditer(r'"(\d+)"', code):
         name, before = strings[int(m.group(1))], code[max(0, m.start() - 200) : m.start()]
         label = LABEL.match(code, m.end())

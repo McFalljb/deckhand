@@ -98,9 +98,9 @@ pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, c
     autotest::spawn(driver, cx, move |driver, cx| {
         let next = tick(driver, window, &app, &data_dir, cx);
         if let Next::Quit { status, .. } = next {
-            #[cfg(target_os = "macos")]
-            crate::os::drop_the_clipboard();
             cx.shutdown(); // (GPUI's own quit has no exit status)
+            #[cfg(target_os = "macos")]
+            crate::os::drop_the_clipboard(); // (after that: a secret is taken off it as the app ends)
             std::process::exit(status);
         }
         next

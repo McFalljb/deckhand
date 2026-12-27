@@ -18,5 +18,5 @@ export function ago(seconds, now = Date.now() / 1000) {
   return `${Math.floor(minutes / 60 / 24)}d`;
 }
 
-export const HARNESS_ICONS = { pi: "pi", claude: "claude", codex: "codex", agy: "antigravity", copilot: "copilot" };
+export const HARNESS_ICONS = { pi: "pi", claude: "claude", codex: "codex", agy: "antigravity", antigravity: "antigravity", copilot: "copilot" };
 export const harnessIcon = (id) => HARNESS_ICONS[id] ?? "terminal";

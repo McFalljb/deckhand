@@ -1,53 +1,92 @@
-// The settings that are on or off: the command each sends, and where it is read when the core shows it
-// more directly than in its registry.
+// The settings that are on or off: where each stands in the core's views, and the command that changes it.
 
-import { facts, titled } from "./model.js";
+import { described, facts, lacking, titled, valueOf } from "./model.js";
 import { beside, row, toggle } from "./parts.js";
 
-/** @typedef {import("deckhand").Command} Command */
+/** @typedef {import("../../lib/protocol.gen.js").Command} Command */
+/** @typedef {ReturnType<typeof import("./model.js").viewsOf>} Shown */
 
-/** @param {string} name @returns {(on: boolean) => Command} */
-const extension = (name) => (on) => ({ type: "set_pi_extension", name, on });
+/**
+ * One of a view's: how it is in that, what is sent, and why it couldn't be read.
+ * @template {Exclude<keyof Shown, "offline">} V
+ * @param {V} view
+ * @param {(view: Shown[V]) => boolean | undefined} read
+ * @param {(on: boolean) => Command} request
+ * @param {(view: Shown[V]) => string | undefined} [problem]
+ */
+const of = (view, read, request, problem) => ({
+  request,
+  /** @param {Shown} views */
+  now: (views) => (views[view] ? read(views[view]) : undefined),
+  /** @param {Shown} views */
+  lacks: (views) => (views.offline ? "Not connected" : lacking(views[view], views[view] && read(views[view]), views[view] && problem?.(views[view]))),
+});
 
-/** @type {Record<string, [(on: boolean) => Command, ((s: any) => boolean | undefined)?]>} */
-const SWITCHES = {
-  reduce_motion: [(on) => ({ type: "set_reduce_motion", on }), (s) => s.reduce_motion],
-  dim_panes: [(on) => ({ type: "set_dim_panes", on }), (s) => (s.dim_panes_off === undefined ? undefined : !s.dim_panes_off)],
-  keep_sessions: [(on) => ({ type: "set_keep_sessions", on })],
-  tidy_projects: [(on) => ({ type: "set_tidy_projects", on })],
-  claude_skip_permissions: [(on) => ({ type: "set_claude_default_flags", harness: "claude", skip_permissions: on })],
-  codex_full_access: [(on) => ({ type: "set_claude_default_flags", harness: "codex", skip_permissions: on })],
-  claude_usage_statusline: [(on) => ({ type: "set_claude_usage", statusline: on })],
-  claude_usage_background: [(on) => ({ type: "set_claude_usage", background: on })],
-  pi_ext_guardrails: [extension("guardrails")],
-  pi_ext_shell: [extension("shell")],
-  pi_ext_agents: [extension("agents")],
-  pi_ext_model_rules: [extension("model-rules")],
-  pi_ext_memory: [extension("memory")],
-  pi_ext_action_items: [extension("action-items")],
-  mods_enabled: [(on) => ({ type: "set_mods_enabled", on }), (s) => s.safety?.mods_enabled],
-  mod_allow_hide_rows: [(on) => ({ type: "set_mod_allow_hide_rows", on })],
-  atlas_learns: [(on) => ({ type: "set_atlas_learns", on }), (s) => s.safety?.atlas_learns],
-  prompt_recall_enabled: [(on) => ({ type: "set_prompt_recall", on })],
-  jobs_paused: [(on) => (on ? { type: "jobs_pause" } : { type: "jobs_resume" })],
-  remote_machines: [(on) => ({ type: "set_remote_machines", on }), (s) => s.machines?.enabled],
-  machines_reachable: [(on) => ({ type: "set_machines_reachable", on }), (s) => s.machines?.reachable],
-  web_access: [(on) => ({ type: "set_web_access", on }), (s) => s.web?.enabled],
-  bell_dock: [(on) => ({ type: "set_notifications", dock: on })],
-  agent_notify: [(on) => ({ type: "set_notify", on })],
-  update_checks: [(on) => ({ type: "set_update_check", on }), (s) => (s.updates?.checks_off === undefined ? undefined : !s.updates.checks_off)],
+/** What `setting.set` has as on or off. @param {"reduce_motion" | "dim_panes" | "keep_sessions" | "tidy_projects" | "atlas_notifications"} name */
+const own = (name) => of("settings", (view) => valueOf(view, name), (value) => ({ type: "setting.set", setting: { name, value } }));
+
+/** An extension of Deckhand's for pi. @param {string} extension */
+const forPi = (extension) =>
+  of("settings", (view) => view.extensions.find((one) => one.harness === "pi" && one.extension === extension)?.on, (on) => ({ type: "agent.extension", harness: "pi", extension, on }));
+
+/** Whether a harness asks nobody, everywhere: not chosen is no. @param {string} harness */
+const unasked = (harness) =>
+  of(
+    "settings",
+    (view) => view.choices.find((one) => one.harness === harness && !one.project)?.skips_permissions ?? false,
+    (on) => ({ type: "agent.configure", harness, set: { kind: "skip_permissions", on }, place: { default: true } }),
+    (view) => view.choices_problem,
+  );
+
+/** Where Claude's usage is read. @param {"status_line" | "background"} way */
+const usage = (way) => of("settings", (view) => view.usage_sources.find((one) => one.harness === "claude")?.[way], (on) => ({ type: "usage.set_sources", harness: "claude", [way]: on }));
+
+export const SWITCHES = {
+  reduce_motion: own("reduce_motion"),
+  dim_panes: own("dim_panes"),
+  keep_sessions: own("keep_sessions"),
+  tidy_projects: own("tidy_projects"),
+  claude_skip_permissions: unasked("claude"),
+  codex_full_access: unasked("codex"),
+  claude_usage_statusline: usage("status_line"),
+  claude_usage_background: usage("background"),
+  pi_ext_guardrails: forPi("guardrails"),
+  pi_ext_shell: forPi("shell"),
+  pi_ext_agents: forPi("agents"),
+  pi_ext_model_rules: forPi("model-rules"),
+  pi_ext_memory: forPi("memory"), // (no core has it any more: it goes with its row in tools.js)
+  pi_ext_action_items: forPi("action-items"),
+  mods_enabled: of("settings", (view) => view.plugins_on, (on) => ({ type: "plugin.set_enabled", on })),
+  mod_allow_hide_rows: of("settings", (view) => view.plugins_hide_rows, (on) => ({ type: "plugin.allow_hide_rows", on })),
+  atlas_learns: of("settings", (view) => view.memory_on, (on) => ({ type: "memory.set_enabled", on })),
+  jobs_paused: of("jobs", (view) => view.paused, (on) => ({ type: on ? "job.pause" : "job.resume", which: { all: true } })),
+  remote_machines: of("settings", (view) => view.machines_on, (on) => ({ type: "machine.set_enabled", on })),
+  machines_reachable: of("settings", (view) => view.reachable, (on) => ({ type: "machine.set_reachable", on })),
+  web_access: of("settings", (view) => view.web.on, (on) => ({ type: "web.set_access", on })),
+  bell_dock: of("settings", (view) => valueOf(view, "notifications")?.dock_badge, (dock_badge) => ({ type: "setting.set", setting: { name: "notifications", value: { dock_badge } } })),
+  agent_notify: own("atlas_notifications"),
+  update_checks: of("status", (view) => view.update.checks, (on) => ({ type: "update.set_check", on })),
 };
+
+/** The switch that a refusal names by its command (`lift`): its setting, and what turns it on. @param {string} command */
+export function switchOf(command) {
+  const [id, found] = Object.entries(SWITCHES).find(([, { request }]) => request(true).type === command) ?? [];
+  return found && { id, on: found.request(true) };
+}
 
 /** The switch of a setting alone, for where its words are not a row's. */
 export function control(v, id, disabled = false) {
-  const [request, read] = SWITCHES[id];
-  return toggle(`${id}-switch`, read?.(v.s) ?? v.item(id).value, (on, cx) => v.do(cx, request(on)), disabled);
+  const { request, now, lacks } = SWITCHES[id];
+  return toggle(`${id}-switch`, now(v.views), (on, cx) => v.do(cx, request(on)), disabled || lacks(v.views) !== "");
 }
 
-/** A setting that is on or off, in the registry's words unless others are given. `source`: what decided it, after its hint. */
-export function setting(v, id, { label, hint, source = "", disabled = false, beside: more } = /** @type {{ label?: string, hint?: string, source?: string, disabled?: boolean, beside?: any }} */ ({})) {
-  const item = v.item(id);
-  const applies = facts(item.hint, item.badge);
-  const own = control(v, id, disabled);
-  return row(id, label ?? item.label ?? titled(id), facts(hint ?? applies, source), more ? beside(more, own) : own);
+/**
+ * A setting that is on or off, in its own words unless others are given; nothing for one there is no more. `source`: what
+ * decided it, after its hint.
+ */
+export function setting(v, id, { label, hint, source = "", disabled = false, beside: more } = /** @type {{ label?: string, hint?: string, source?: string, disabled?: boolean, beside?: import("gpui-kit").Element }} */ ({})) {
+  if (!SWITCHES[id]) return null;
+  const words = described(id);
+  const it = control(v, id, disabled);
+  return row(id, label ?? words.label ?? titled(id), facts(SWITCHES[id].lacks(v.views), hint ?? words.hint, source), more ? beside(more, it) : it);
 }

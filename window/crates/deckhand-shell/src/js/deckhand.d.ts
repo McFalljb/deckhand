@@ -29,6 +29,9 @@ declare module "deckhand" {
   /** Runs one of the window's actions, as its shortcut and its menu item do. Not for a mod. */
   export function run(id: ActionId): void;
 
+  /** Each of the window's actions: what it is called, and the key it has unless `keys.json` gives it another. For a mod there are none. */
+  export const ACTIONS: readonly { readonly id: ActionId; readonly label: string; readonly shortcut: string | null }[];
+
   /** Changes the `ui` slice of the store for every panel. `null` takes a field out. */
   export function setUi(partial: { readonly [field: string]: unknown }): void;
 
@@ -44,6 +47,12 @@ declare module "deckhand" {
 
   /** Puts files on the clipboard, as the Finder's Copy does: it pastes them, and a text field their paths. Not for a mod. */
   export function copyFiles(paths: readonly string[]): void;
+
+  /**
+   * Puts a secret on the clipboard, marked so that no clipboard manager shows or keeps it. After a minute it is taken off
+   * again, unless something else was copied since. Only when the user asks for it, as `pickFolder()`. Not for a mod.
+   */
+  export function copySecret(text: string): void;
 
   /** The files on the clipboard, those of `copyFiles()` or the Finder's: their whole paths, none when it holds other things. Not for a mod. */
   export function copiedFiles(): Promise<string[]>;

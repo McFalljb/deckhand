@@ -4,11 +4,14 @@ import { EmptyState, Button } from "deckhand-ui";
 import { run } from "deckhand";
 import { memoryLinks } from "./atlas.js";
 import { openFile } from "./files.js";
-import { projectChoices } from "./harnesses.js";
+import { pageId, projectChoices, shownOf } from "./harnesses.js";
 import { projectFiles } from "./instructions.js";
-import { counted } from "./library.js";
-import { HARNESSES, harnessName } from "./model.js";
+import { HARNESSES, facts, harnessName, held } from "./model.js";
 import { button, group, hero, lead, line, row, said, spot, wide } from "./parts.js";
+
+/** @typedef {import("./main.js").default} Settings */
+/** @typedef {import("../../lib/protocol.gen.js").ProjectId} ProjectId */
+/** @typedef {{ id: ProjectId, name: string, workspace: string }} Here */
 
 /** The project's own files of the agents, from its folder. */
 const FILES = [
@@ -17,13 +20,15 @@ const FILES = [
   ["project-claude-local", "claude", "Claude Code's, only yours: Git ignores it", ".claude/settings.local.json"],
 ];
 
-/** @returns {import("deckhand").Command} */
-const session = (harness, project_id) => (harness === "pi" ? { type: "new_chat", project_id } : /** @type {any} */ ({ type: "new_claude_session", project_id, ...(harness !== "claude" && { harness }) }));
-
-/** The project itself, and every agent that is here to start in it with one click, the last one first. */
-function start(v, { id, name, workspace }) {
-  const last = v.s.last_harness;
-  const here = (v.s.harnesses ?? []).filter((h) => HARNESSES[h.id] && h.installed).toSorted((a, b) => Number(b.id === last) - Number(a.id === last));
+/** The project itself, and every agent that is here to start in it with one click, the last one first. @param {Settings} v @param {Here} here */
+function start(v, { id: project, name, workspace }) {
+  const { start } = v.views;
+  const own = start?.projects.find((one) => one.project === project)?.rows ?? [];
+  const last = pageId(start?.last);
+  const here = Object.keys(HARNESSES)
+    .map((id) => ({ id, ...(own.find((one) => pageId(one.harness) === id) ?? shownOf(v, id).now) }))
+    .filter(({ state }) => state === "ready")
+    .toSorted((a, b) => Number(b.id === last) - Number(a.id === last));
   return group(
     "",
     "",
@@ -31,51 +36,61 @@ function start(v, { id, name, workspace }) {
     spot(
       "project-start",
       here.length === 0
-        ? said("No agent is installed here yet: Harnesses has the way.")
-        : wide(line(here.map((h, i) => button(`project-start-${h.id}-go`, `Start ${harnessName(h.id)}`, (cx) => v.do(cx, session(h.id, id), () => v.leave()), { icon: HARNESSES[h.id].icon, variant: i === 0 ? "primary" : "secondary" })))),
+        ? said(start ? "No agent is installed here yet: Harnesses has the way." : "Not read yet")
+        : wide(
+            line(
+              here.map((h, i) =>
+                button(`project-start-${h.id}-go`, `Start ${harnessName(h.id)}`, (cx) => v.do(cx, { type: "agent.start", harness: h.harness, place: { kind: "session", project } }, () => v.leave()), { icon: HARNESSES[h.id].icon, variant: i === 0 ? "primary" : "secondary", disabled: held(v) }),
+              ),
+            ),
+          ),
     ),
   );
 }
 
-function harnesses(v, { id }) {
-  const all = (v.s.harnesses ?? []).filter((h) => HARNESSES[h.id]).map((h) => [h, h.projects?.find((project) => project.project_id === id)]);
-  const known = all.filter(([, project]) => project);
-  return group(
+/** @param {Settings} v @param {Here} here */
+const harnesses = (v, here) =>
+  group(
     "Harness overrides",
     "What each agent starts with here, and what decided that.",
-    known.length === 0 && spot("project-harness-pi", said("Nothing is known of the agents here yet.")),
-    known.map(([h, project]) => projectChoices(v, h, project, `project-harness-${h.id}`, harnessName(h.id))),
+    Object.keys(HARNESSES).map((id) => projectChoices(v, shownOf(v, id), here, `project-harness-${id}`)),
   );
-}
 
+/** @param {Settings} v @param {Here} here */
 const files = (v, { workspace }) =>
   group(
     "Config files",
     "Each opens in an editor tab. One that is not there is made if you say so.",
     spot(
       "project_files",
-      workspace ? wide(line(FILES.map(([id, icon, hint, file]) => button(`${id}-open`, file, (cx) => openFile(v, cx, `${workspace}/${file}`, true), { icon, tip: hint })))) : said("Its files can be opened only at the Mac that Deckhand runs on."),
+      workspace
+        ? wide(line(FILES.map(([id, icon, hint, file]) => button(`${id}-open`, file, (cx) => openFile(v, cx, `${workspace}/${file}`, true), { icon, tip: hint, disabled: v.views.offline }))))
+        : said("Its files can be opened only at the Mac that Deckhand runs on."),
     ),
   );
 
-/** How many tools it has, and the way to them. */
-const tools = (v) =>
-  group(
+/** How many tools it has, and the way to them. @param {Settings} v @param {Here} here */
+function tools(v, { id }) {
+  const { tools, error } = v.projectTools?.project === id ? v.projectTools : {};
+  const own = tools?.filter(({ here }) => here !== "inherit").length;
+  return group(
     "Tools",
     "",
     row(
       "project-tools",
-      counted(v).said || (v.catalog?.error ?? "Reading them…"),
+      tools ? facts(`${tools.filter(({ on }) => on).length} on`, own > 0 && `${own} set here`) : (error ?? "Reading them…"),
       "Skills, subagents, prompts and extensions that agents have here.",
       button("project-tools-open", "Tools…", (cx) => v.show("project_tools", cx), { icon: "wrench" }),
     ),
   );
+}
 
+/** @param {Settings} v */
 export function project(v) {
   const here = v.planTarget;
-  if (!here.id) {
+  if (!v.projectOf(here.id)) {
     return [
-      EmptyState.new("Choose a project")
+      EmptyState.new(v.views.projects ? "Choose a project" : "Not read yet")
         .icon("folder-open")
         .description("Choose a project on the left, or start a session in one.")
         .action(Button.new("project-new-session").label("New session…").on_click(() => {
@@ -84,5 +99,5 @@ export function project(v) {
         })),
     ];
   }
-  return [lead(start(v, here)), tools(v), harnesses(v, here), files(v, here), projectFiles(v, "project-instructions"), memoryLinks(v, "project-memory")];
+  return [lead(start(v, here)), tools(v, here), harnesses(v, here), files(v, here), projectFiles(v, "project-instructions"), memoryLinks(v, "project-memory")];
 }

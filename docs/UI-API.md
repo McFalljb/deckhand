@@ -111,7 +111,8 @@ your own files by a relative path. There is no npm, no network and no file acces
 
 - `watch(selector)` in `init` draws the view again when what it returns changes, and only then.
 - `command(…)` sends a core command ([PROTOCOL.md](PROTOCOL.md)) as you and resolves once it ended:
-  look at `end`, which is `"ok"` when it was done. It never fails, and that you are asked first is no end. `run(id)` does what a shortcut does. `setUi({…})` changes the `ui` slice,
+  look at `end`, which is `"ok"` when it was done. It never fails, and that you are asked first is no end. `run(id)` does what a shortcut does, and `ACTIONS` lists each `id` with its `label` and its
+  first `shortcut` (for a mod it is empty). `setUi({…})` changes the `ui` slice,
   which every panel sees. None of them works in `render`. `run("undo_replace")`,
   `run("connect_again")`, `run("take_back")` and `run("restart_session_holder")` are only taken in the handler of a click, key or submit, before the first `await`. `replace(…)`, which writes to a
   project's files, is for Deckhand's own panels only.
@@ -335,7 +336,7 @@ you are:
 - It has a QuickJS runtime of its own with 64 MB, and 100 ms for a `render`, 250 ms for an event and
   500 ms to load. One stopped three times is not run again until its files change.
 - `action(id)` runs one of its own actions, as the mod, and only in the handler of your click, key
-  or submit, before the first `await`. `command`, `run`, `replace`, `toast`, `pickFolder`, `copyFiles`,
+  or submit, before the first `await`. `command`, `run`, `replace`, `toast`, `pickFolder`, `copyFiles`, `copySecret`,
   `copiedFiles`, `fileStamps`, `Surface`, `ModSlot`, dialogs, page shells, the file tree, the menu at the
   pointer, the clipboard and links are not for it.
 - It cannot take the keyboard, draw outside its pane or open anything over the window.

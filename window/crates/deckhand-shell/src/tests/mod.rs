@@ -35,6 +35,7 @@ struct FakeWindow {
     mounted: RefCell<Vec<SurfaceMount>>,
     choosers: RefCell<Vec<Chosen>>,
     copied: RefCell<Vec<String>>,
+    secrets: RefCell<Vec<String>>,
     looks: RefCell<Vec<(Value, Finds)>>,
     replaces: RefCell<Vec<Value>>,
     gits: RefCell<Vec<(Value, Finds)>>,
@@ -62,6 +63,10 @@ impl HostApi for FakeWindow {
 
     fn copy_files(&self, paths: Vec<String>, _: &mut App) {
         *self.copied.borrow_mut() = paths;
+    }
+
+    fn copy_secret(&self, text: String, _: &mut App) {
+        self.secrets.borrow_mut().push(text);
     }
 
     fn copied_files(&self, heard: Copied, _: &mut App) {
@@ -632,6 +637,18 @@ fn a_mod_does_not_hear_how_long_the_window_takes() {
 }
 
 #[test]
+fn panels_have_the_actions_by_their_words_and_a_mod_has_none() {
+    let source = panel("this.said = JSON.stringify(deckhand.ACTIONS);", "text(`has ${this.said}`)");
+    let user = in_slot("mine", "sidebar", &source);
+    let mut rig = Rig::new(&in_slot("own", "work", &panel("this.said = [deckhand.ACTIONS.length, JSON.stringify(deckhand.ACTIONS[0])].join();", "div().child(text(this.said)).child(deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' }))")), &user);
+    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    let (pane, own) = (rig.pane("tidy", "main"), rig.tree("own"));
+    assert!(pane.contains("has []"), "{pane}");
+    assert!(own.contains(&format!("{},", deckhand_kit::ACTIONS.len())) && own.contains("Search or run a command") && own.contains("cmd-k"), "{own}");
+    assert!(rig.tree("mine").contains("Search or run a command"), "the user's own may take the shipped palette's place");
+}
+
+#[test]
 fn a_folder_is_chosen_as_the_user_clicks_one_at_a_time() {
     let init = "this.said = []; this.ask = async (when) => { try { this.said.push(`${when} ${await deckhand.pickFolder()}`); } catch (e) { this.said.push(`${when} refused`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));";
     let body = "div().id('all').size_full().on_click(() => { this.ask('click'); this.ask('again'); Promise.resolve().then(() => this.ask('later')); }).child(text(this.said.join()))";
@@ -668,6 +685,26 @@ fn a_mod_asks_for_no_folder() {
     rig.settle();
     assert!(rig.pane("tidy", "main").contains("the mod tidy may not ask for a folder"), "{}", rig.pane("tidy", "main"));
     assert_eq!(rig.host.choosers.borrow().len(), 0);
+}
+
+#[test]
+fn a_secret_is_copied_as_the_user_clicks_and_never_by_a_mod() {
+    let init = "this.said = []; this.ask = (when) => { try { deckhand.copySecret(when); this.said.push(`${when} done`); } catch (e) { this.said.push(`${when} ${e}`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));";
+    let body = "div().id('all').size_full().on_click(() => { this.ask('click'); Promise.resolve().then(() => this.ask('later')); }).child(text(this.said.join()))";
+    let source = panel(init, body);
+    let clicked = |rig: &mut Rig| {
+        rig.cx.advance_clock(std::time::Duration::from_millis(100));
+        rig.settle();
+        rig.press(600., 400.);
+        rig.settle();
+        rig.host.secrets.take()
+    };
+    let mut rig = Rig::new(&in_slot("own", "work", &source), &[]);
+    assert_eq!(clicked(&mut rig), ["click"], "{}", rig.tree("own"));
+    let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
+    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    assert_eq!(clicked(&mut rig), [""; 0]);
+    assert!(rig.pane("tidy", "main").contains("a mod may not write the clipboard"), "{}", rig.pane("tidy", "main"));
 }
 
 /// What is asked of the files comes bit by bit, ends, and is let go of by whoever asked.
@@ -904,6 +941,34 @@ fn a_closed_shell_leaves_nothing_behind() {
     assert_eq!(cx.update(|cx| count(cx)), 0);
 }
 
+/// The shipped panel, with the modules it takes from others.
+fn shipped_overlays() -> Vec<(String, String)> {
+    let mut files = vec![("panels/overlays/panel.json".into(), fs::read_to_string(format!("{DEFAULTS}/panels/overlays/panel.json")).unwrap())];
+    for panel in ["overlays", "work", "modals", "ide", "sidebar", "settings"] {
+        for file in fs::read_dir(format!("{DEFAULTS}/panels/{panel}")).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|kind| kind == "js") && (panel == "overlays" || !path.ends_with("main.js")) {
+                files.push((format!("panels/{panel}/{}", path.file_name().unwrap().to_str().unwrap()), fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    files
+}
+
+// What the core says just after a draw runs what the panel left for then, and that is nobody's: no `notify` there draws.
+#[test]
+fn setup_offers_an_install_whatever_the_core_says_as_it_opens() {
+    let then = "store.setState((s) => ({ views: { ...s.views, start: { everywhere: [{ harness: 'claude', name: 'Claude Code', state: 'missing', install: { command: 'install-claude', update: false, runs_here: true } }], projects: [] } } }));";
+    let mut rig = Rig::new(&[shipped_overlays(), in_slot("own", "work", &after_a_draw(then)).to_vec()].concat(), &[]);
+    rig.full(json!({ "jobs": { "unread": 0 } }));
+    assert_eq!(rig.problems(), json!({}));
+    rig.update(|shell, _, cx| shell.set_ui(Map::from_iter([("welcome_open".to_string(), true.into())]), cx));
+    let install = "Button :label(registered) :size(registered) :loading(";
+    assert!(!rig.tree("overlays").contains(install), "{}", rig.tree("overlays"));
+    drawn_as_the_core_speaks(&mut rig);
+    let tree = rig.tree("overlays");
+    assert!(tree.contains(install), "Install, which alone can be busy: {tree}");
+}
 /// What `views` drew, and then the core says something before what they left for after the draw has run.
 fn drawn_as_the_core_speaks(rig: &mut Rig) {
     let shell = rig.shell.clone();

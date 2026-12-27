@@ -10,7 +10,7 @@ beforeEach(begin);
 describe("the panels' files", () => {
   test("each names its slot, which the layout has", () => {
     expect(JSON.parse(read("panels/ide/panel.json"))).toEqual({ slot: "ide", order: 0, not_yet: true });
-    expect(JSON.parse(read("panels/overlays/panel.json"))).toEqual({ slot: "overlays", order: 0, not_yet: true });
+    expect(JSON.parse(read("panels/overlays/panel.json"))).toEqual({ slot: "overlays", order: 0 });
     const layout = JSON.parse(read("layouts/main.json"));
     expect(JSON.stringify(layout.root)).toContain('{"slot":"ide","when":"ui.ide_open"');
     expect(layout.layers.at(-1)).toEqual({ slot: "overlays" });

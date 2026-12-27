@@ -3,15 +3,15 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, last, ROOT } from "./load";
-import { answers, Atlas, atlas, begin, cancel, choose, type Command, command, control, cx, draw, end, everything, hold, isClosed, job, jobs, Jobs, modal, named, notes, NOW, offers, open, page, panel, panels, press, read, redraws, rig, row, rows, running, sameIdTwice, sameStateTwice, sent, services, Services, settle, setUi, slice, sorted, state, TABLE, take, texts, toasts, UNTYPED, VIEWS, wrong } from "./jobs";
+import { answers, Atlas, atlas, begin, cancel, choose, type Command, command, control, cx, desk, draw, end, everything, hold, isClosed, job, jobs, Jobs, modal, named, notes, NOW, open, page, panel, press, read, redraws, rig, row, rows, running, sameIdTwice, sameStateTwice, sent, settle, setUi, slice, sorted, store, TABLE, take, texts, toasts, UNTYPED, VIEWS, wrong } from "./jobs";
 beforeEach(begin);
 afterEach(end);
 
 describe("the panels' files", () => {
-  for (const [name, order] of [["jobs", 40], ["services", 47], ["atlas", 50]] as const) {
+  for (const [name, order] of [["jobs", 40], ["atlas", 50]] as const) {
     test(`${name}: over the work area, beside the sidebar, and the kit's rules with no exception`, () => {
       const dir = `${ROOT}panels/${name}`;
-      expect(JSON.parse(read(`${dir}/panel.json`))).toEqual({ slot: "work", order, not_yet: true });
+      expect(JSON.parse(read(`${dir}/panel.json`))).toEqual({ slot: "work", order, ...(name === "jobs" ? { not_yet: true } : {}) });
       expect(read(`${ROOT}layouts/main.json`)).toContain('"work"');
       const scripts = readdirSync(dir).filter((file) => file.endsWith(".js"));
       expect(scripts).toContain("main.js");
@@ -31,7 +31,7 @@ describe("the panels' files", () => {
 });
 
 test("closed, each is an empty box, and asks the core for nothing", async () => {
-  for (const Panel of [Jobs, Services, Atlas]) {
+  for (const Panel of [Jobs, Atlas]) {
     for (const navigation of [{}, { focus_widget: "settings", left_tab: "sessions" }, { focus_widget: "palette" }]) {
       await open(Panel, { atlas_tab: "usage" }, { navigation });
       expect(isClosed()).toBe(true);
@@ -385,5 +385,60 @@ describe("Jobs", () => {
     await press("jobs-setup");
     panel.create(cx); // from the palette
     expect([take(), panel.form.overlay.is_open()]).toEqual([[{ type: "setup_sheet", open: true }, { type: "setup_sheet", open: true }], false]);
+  });
+});
+
+/** The part of Jobs. Atlas and Services are on the new core (atlas.test.ts, services.test.ts). */
+describe("Jobs, Services and Atlas over the same window", () => {
+  async function pages(ui: any = {}) {
+    const core = desk();
+    await open(Jobs, ui);
+    const seen = () => (isClosed() ? "" : "jobs");
+    return { core, seen };
+  }
+  const JOBS = { type: "set_left_tab", tab: "all_jobs", keep_layout: true };
+  const SERVICES = { type: "set_left_tab", tab: "services", keep_layout: true };
+  const SESSIONS = { type: "set_left_tab", tab: "sessions", keep_layout: true };
+
+  test("one takes the place of the other, and neither is left under a page of Atlas", async () => {
+    for (const [ui, way, there] of [[{ jobs_open: true }, SERVICES, "jobs"], [{}, JOBS, "jobs"], [{}, SERVICES, ""]] as const) {
+      const { core, seen } = await pages(ui);
+      if (!("jobs_open" in ui)) await core(way);
+      expect(seen()).toBe(there);
+      setUi({ atlas_open: true });
+      await core(SESSIONS); // what Atlas sends as it opens
+      expect([ui, seen(), !!store.getState().ui.jobs_open]).toEqual([ui, "", false]);
+      setUi({ atlas_open: false });
+      await core(way);
+      await core(way === JOBS ? SERVICES : JOBS);
+      expect(seen()).toBe(way === JOBS ? "" : "jobs");
+    }
+  });
+
+  test("Fleet and Usage are over Jobs, which stays as it is; Atlas's chat is not over it", async () => {
+    for (const widget of ["fleet", "usage"]) {
+      const { core, seen } = await pages({ jobs_open: true });
+      await core({ type: "set_focus", widget });
+      expect([widget, seen(), store.getState().ui.jobs_open]).toEqual([widget, "jobs", true]);
+    }
+    const { core, seen } = await pages({ jobs_open: true });
+    await core({ type: "set_focus", widget: "atlas:chat" });
+    expect([seen(), store.getState().ui.jobs_open]).toEqual(["", false]);
+  });
+
+  test("early Close on optimistic Jobs cancels set_left_tab and ignores intermediate all_jobs echo", async () => {
+    let finishCancel!: (v: any) => void;
+    answers.set_left_tab = () => new Promise((r) => (finishCancel = r));
+    await open(Jobs, { jobs_open: true, jobs_pending: true }, { navigation: { left_tab: "sessions" } });
+    expect(isClosed()).toBe(false);
+    await press("jobs-close");
+    expect(take()).toEqual([SESSIONS]);
+    // Core echoes the original optimistic all_jobs before our cancel runs
+    slice("navigation", { left_tab: "all_jobs" });
+    expect(isClosed()).toBe(true);
+    slice("navigation", { left_tab: "sessions" });
+    finishCancel({ ok: true });
+    await settle();
+    expect(isClosed()).toBe(true);
   });
 });

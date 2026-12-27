@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use deckhand_kit::Toast;
+use deckhand_kit::{ACTIONS, ActionSpec, Toast};
 use deckhand_protocol::text::Sha256;
 use gpui_kit::{AnyElement, AnyWindowHandle, App, AppContext as _, Entity, EntityId, IntoElement as _, Pixels, SharedString, Size, WeakEntity, Window};
 use gpui_shell::{
@@ -17,7 +17,7 @@ use gpui_shell::{
     anyhow::{self, Context as _},
     policy::Policy,
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::{
     components, inspect,
@@ -434,6 +434,11 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
             }
             Ok(HostValue::Null)
         });
+    let own_actions = !matches!(trust, Trust::Mod(_));
+    let module = module.function("actions", move |_| {
+        let row = |a: &ActionSpec| json!({ "id": a.id, "label": a.label, "shortcut": a.default_shortcut });
+        Ok(HostValue::Str(ACTIONS.iter().filter(|_| own_actions).map(row).collect::<Value>().to_string()))
+    });
     if let Trust::Mod(id) = trust {
         let (id, own, asks) = (id.clone(), id.clone(), id.clone());
         let module = ["copy_files", "copied_files", "file_stamps"].into_iter().fold(module, |module, name| {
@@ -442,6 +447,7 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
         });
         return module
             .function("pick_folder", move |_| Err(HostError::new(format!("the mod {asks} may not ask for a folder"))))
+            .function("copy_secret", |_| Err(HostError::new("a mod may not write the clipboard")))
             .function("toast", move |_| Err(HostError::new(format!("the mod {id} may not show a message as the window"))))
             .function("perf_snapshot", move |_| Err(HostError::new(format!("the mod {own} may not see how long the window takes"))));
     }
@@ -464,6 +470,13 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
     let module = module.function("copy_files", move |args| {
         let (paths, api) = (paths_of(args.string(0)?)?, to.api.clone());
         later(move |cx| api.copy_files(paths, cx))?;
+        Ok(HostValue::Null)
+    });
+    let to = link.clone();
+    let module = module.function("copy_secret", move |args| {
+        by_hand("copySecret()")?;
+        let (text, api) = (args.string(0)?.to_string(), to.api.clone());
+        later(move |cx| api.copy_secret(text, cx))?;
         Ok(HostValue::Null)
     });
     let to = link.clone();

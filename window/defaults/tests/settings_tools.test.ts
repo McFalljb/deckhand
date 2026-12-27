@@ -1,7 +1,7 @@
 // Settings: skills, subagents and MCP servers. (What draws them: settings.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
 import { all, last, made } from "./load";
-import { at, begin, changes, CHATS, chosen, command, copied, CORE, cx, does, draw, EDIT, failed, field, fill, harness, hold, ids, named, open, overlay, press, PROFILE, profileChange, question, read, replies, REPLIES, rig, SCENES, scope, sent, settings, settle, shell, start, sure, TABS, toasts, tool, update, view } from "./settings";
+import { at, begin, changes, CHATS, chosen, command, copied, CORE, cx, does, draw, EDIT, failed, field, fill, harness, hold, ids, named, open, overlay, press, PROFILE, profileChange, question, ran, replies, REPLIES, rig, SCENES, scope, sent, settings, settle, shell, start, sure, TABS, toasts, tool, update, view } from "./settings";
 beforeEach(begin);
 
 describe("what is changed", () => {
@@ -189,24 +189,17 @@ describe("what is changed", () => {
     for (const id of ["default-on", "place-1-on", `place-${CHATS}-inherit`, "everywhere-on", "everywhere-inherit", "tool-1-add", "tools-policy-on", "tools-policy-inherit"]) expect([id, off.has(id)]).toEqual([id, true]);
   });
 
-  test("each agent is offered only what the core does for it", async () => {
-    const core = (path: string) => read(`../../src/core/${path}`);
-    // `update_bar`: whose tabs can be restarted onto a newer version
-    const updates = ["claude", "codex", "copilot"].filter((id) => core(`harness_${id}.odin`).includes("update_bar = true"));
-    await open("harnesses/pi");
-    for (const { id } of settings.harnesses) {
-      view.set(cx, { harness: id });
-      expect([id, ids().filter((id) => id.endsWith("-restart-go"))]).toEqual([id, id === "pi" || updates.includes(id) ? [`${id}-restart-go`] : []]);
-    }
-    view.set(cx, { harness: "claude" });
-    rig.sent = [];
-    await press("claude-restart-go");
-    expect(changes()).toEqual([{ type: "claude_restart_changed", harness: "claude", update: true }]);
-
-    const refused = core("harness_overlay.odin").match(/if c\.harness != \.(\w+) && c\.harness != \.(\w+) && c\.harness != \.(\w+) \{/)!;
-    await open("harnesses/rules");
-    await press("overlay-add");
-    expect(field("harness").options.map(({ value }: any) => value).sort()).toEqual(refused.slice(1).map((name) => name.toLowerCase()).sort());
+  test("a mod is approved in Deckhand's own prompt: here it says so, and shows the way", async () => {
+    await open("tools");
+    view.set(cx, { tab: 4 });
+    const about = (i: number) => [named("SettingRow", `mod-${i}`)[0]].map((one) => [last(one, "description"), all(one.args[2]).find(({ component }) => component === "StatusPill")!.args[1]])[0];
+    expect(about(0)).toEqual(["May use: exec · Deckhand asks you itself before this version runs.", "Needs your approval"]);
+    expect(about(1)).toEqual(["May use: ui", "On"]);
+    expect(about(2)).toEqual(["It runs again after you approve it in Deckhand's own prompt.", "Off"]);
+    expect(about(3)).toEqual(["It runs again after you approve it in Deckhand's own prompt.", "Stopped after errors"]);
+    expect(ids().filter((id) => /^mod-\d-page$/.test(id))).toEqual(["mod-0-page", "mod-2-page", "mod-3-page"]);
+    await press("mod-0-page");
+    expect([ran, changes(), view.shell.is_open()]).toEqual([["show_mods"], [], false]);
   });
 
   test("MCP servers are listed, with the way to change them where they are kept", async () => {

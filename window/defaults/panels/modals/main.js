@@ -5,12 +5,13 @@
 import { View } from "gpui-kit";
 import { Stack } from "deckhand-ui";
 import { setUi, store } from "deckhand";
-import { follow, send } from "../sidebar/act.js";
+import { follow } from "../sidebar/act.js";
 import { Chats } from "./chats.js";
 import { Fleet } from "./fleet.js";
 import { Machines } from "./machines.js";
 import { Message } from "./message.js";
 import { Notifications } from "./notifications.js";
+import { send } from "./parts.js";
 import { Projects } from "./projects.js";
 import { Usage } from "./usage.js";
 
@@ -21,10 +22,9 @@ const NAMES = [...Object.keys(FOCUS), "message"];
 /** A focus that is on a part of one: the machines' form. */
 const PART = { "settings:machine_add": "settings:machines" };
 
-/** Who asks for one, a bit each: 1 is the field, 2 the core's focus, which has its target apart or in its name. */
+/** Who asks for one, a bit each: 1 is the field, 2 this window's focus as the core has it. @param {import("./parts.js").State} s @param {string} name */
 export function askers(s, name) {
-  const { focus_widget: widget, focus_target: target } = s.navigation;
-  const focus = [widget, target].filter(Boolean).join(":");
+  const focus = s.views.navigation?.focus ?? "";
   return (s.ui[`${name}_open`] === true ? 1 : 0) | ((PART[focus] ?? focus) === FOCUS[name] ? 2 : 0);
 }
 
@@ -49,9 +49,14 @@ export default class Modals extends View {
     }
   }
 
-  /** `read` while the dialog is open, else nothing: what a closed one has never draws this again. */
+  /**
+   * `read` while the dialog is open, else nothing: what a closed one has never draws this again.
+   * @template T
+   * @param {string} name
+   * @param {(s: import("./parts.js").State) => T} read
+   */
   whileOpen(name, read) {
-    return (s) => (this.open.has(name) || askers(s, name) > 0 ? read(s) : null);
+    return (/** @type {import("./parts.js").State} */ s) => (this.open.has(name) || askers(s, name) > 0 ? read(s) : null);
   }
 
   show(name) {
@@ -71,7 +76,7 @@ export default class Modals extends View {
     if ((asked & 1) || pending) setUi({ ...(asked & 1 ? { [`${name}_open`]: null } : {}), ...(pending ? { [`${name}_pending`]: null } : {}) });
     if ((asked & 2) || pending) {
       if (pending && !(asked & 2)) this.cancelling.add(name);
-      void send({ type: "set_focus", widget: "" }).finally(() => this.cancelling.delete(name));
+      void send({ type: "view.focus", widget: "" }).finally(() => this.cancelling.delete(name));
     }
   }
 

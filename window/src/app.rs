@@ -467,7 +467,17 @@ impl DeckhandApp {
             }
         });
         host.set_app(app.downgrade());
-        app.update(cx, |app, cx| app.follow_editor_file(cx));
+        app.update(cx, |app, cx| {
+            app.follow_editor_file(cx);
+            // its minute on the clipboard would end with nobody there to clear it: closing the last window lets the
+            // app go before the quit, and a quit does not
+            cx.on_release(|app, _| app.machine.forget_secret()).detach();
+            cx.on_app_quit(|app, _| {
+                app.machine.forget_secret();
+                async {}
+            })
+            .detach();
+        });
         let (keys, own) = (app.downgrade(), window.window_handle());
         // (what has the keyboard would take ⌃Tab too: a page, a terminal, an app)
         deckhand_kit::hear_keys_first(move |event, window, cx| window.window_handle() == own && keys.update(cx, |app, cx| app.take_key(event, cx)).unwrap_or(false), cx);

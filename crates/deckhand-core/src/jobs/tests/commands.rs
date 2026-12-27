@@ -828,3 +828,26 @@ fn job_stop_stops_running_job_even_after_note_is_deleted_or_broken() {
         assert_eq!(room.desk.model()[Jobs].runs.get(&run).unwrap().stop, Some(deckhand_protocol::command::automation::RunStatus::Stopped), "{kind}");
     }
 }
+
+/// Unbounded callers (`UserHere`, `AllLocal` agents) can create and save jobs targeting symlinked or not-yet-existing execution folders.
+#[test]
+fn unbounded_callers_can_create_and_save_symlinked_or_missing_execution_folders() {
+    let mut room = Room::new();
+    files(&room.desk).link("/w/alias", "/w/site");
+    for (name, folder) in [("linked", "/w/alias"), ("future", "/w/not-created-yet")] {
+        let created = room
+            .asks(JobCreate {
+                name: Some(Line::new(name).unwrap()),
+                schedule: Some(Line::new("manual").unwrap()),
+                prompt: Some(Text::new("Say hi.").unwrap()),
+                folder: Some(FileArg::new(folder).unwrap()),
+                owner: None,
+            })
+            .unwrap();
+        let job = created.job;
+        let shown = room.asks(JobList { unread_only: None, job: Some(job.clone()) }).unwrap().note.unwrap();
+        let next_folder = if folder == "/w/alias" { "/w/not-created-yet" } else { "/w/alias" };
+        let updated = shown.text.as_str().replace(folder, next_folder);
+        room.asks(JobSave { job: Some(job), hash: Some(shown.hash), text: Text::new(&updated).unwrap() }).unwrap();
+    }
+}

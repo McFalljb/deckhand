@@ -56,10 +56,15 @@ fn execution(model: &Model, caller: &Caller, old: Option<&Seen>, proposed: Optio
     let places = view::places(model);
     let mut folders = ExpectedFolders::default();
     let mut reach = Reach::OwnSession;
+    let bounded = matches!(caller, Caller::Agent { agent, .. } if policy::rights_of(model, agent).is_none_or(|r| r.reach() < Reach::AllLocal));
     let mut include = |named: Option<Place>, real: Option<&Place>| {
         let owner = real.and_then(|real| places.by_folder(real));
-        reach = reach.max(at_owner(model, caller, owner));
-        if let (Some(named), Some(real)) = (named, real) {
+        let at = at_owner(model, caller, owner);
+        reach = reach.max(at);
+        if bounded
+            && at < Reach::AllLocal
+            && let (Some(named), Some(real)) = (named, real)
+        {
             folders.0.push((named, real.clone()));
         }
     };

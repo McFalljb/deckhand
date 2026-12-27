@@ -1,5 +1,6 @@
 //! Both directions of both transports authenticate the very key exchanged at pairing (RFC 7250).
 use super::{PublicKey, bad};
+use deckhand_files::write::{Lasts, write_atomic};
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, Error, ServerConfig, SignatureScheme,
     client::{
@@ -17,8 +18,8 @@ use rustls::{
 };
 use std::{
     fmt,
-    fs::OpenOptions,
-    io::{self, Read, Write},
+    fs::{File, OpenOptions},
+    io::{self, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     sync::Arc,
@@ -52,11 +53,14 @@ impl fmt::Debug for Identity {
 impl Identity {
     /// Use the core's private data directory. Never silently replace a damaged or exposed identity.
     pub fn load_or_create(data: &Path) -> io::Result<Self> {
+        // Serialize the absence check and atomic publish without creating a second file of our own.
+        let directory = File::open(data)?;
+        directory.try_lock()?;
         let path = data.join("machine.pk8");
         let bytes = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) {
             Ok(file) => {
                 let meta = file.metadata()?;
-                if !meta.is_file() || meta.mode() & 0o7777 != 0o600 || meta.nlink() != 1 || meta.uid() != data.metadata()?.uid() {
+                if !meta.is_file() || meta.mode() & 0o7777 != 0o600 || meta.nlink() != 1 || meta.uid() != directory.metadata()?.uid() {
                     return Err(bad());
                 }
                 let mut bytes = Vec::new();
@@ -68,9 +72,7 @@ impl Identity {
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let key = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).map_err(|_| bad())?;
-                let mut out = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-                out.write_all(key.as_ref())?;
-                out.sync_data()?;
+                write_atomic(&path, key.as_ref(), 0o600, Lasts::PowerCut).map_err(io::Error::other)?;
                 key.as_ref().to_vec()
             }
             Err(e) => return Err(e),

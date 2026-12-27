@@ -135,7 +135,7 @@ async fn tcp_fallback_shuts_out_the_old_generation() {
 }
 
 #[tokio::test]
-#[ignore = "measures: 60 seconds of blackholed UDP and the next real QUIC retry"]
+#[ignore = "the same for long: 60 seconds of blackholed UDP and the next real QUIC retry"]
 async fn quic_blackout_for_one_minute() {
     use deckhand_serve::edge::quic::Health;
     timeout(Duration::from_secs(90), async {

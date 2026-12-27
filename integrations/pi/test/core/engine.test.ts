@@ -68,7 +68,7 @@ test("Rust accepts the extension's panel percentages and report lines on the wir
 	await engine.linked(2);
 	f.events.emit(PANELS_EVENT, [{ panel: "usage", rows: [{ text: "context", progress: 0.425 }] }]);
 	await f.fire("before_agent_start", { prompt: "left\ufeff\u200b\x07right" });
-	await settle();
+	await comes(() => engine.ran("panel.set").some((p) => p.panel === "usage") && engine.facts.some((fact) => fact.fact === "turn_began"));
 	const panel = engine.ran("panel.set").find((p) => p.panel === "usage");
 	const turn = engine.facts.find((fact) => fact.fact === "turn_began");
 	assert.deepEqual([panel?.rows[0].progress, turn?.prompt?.replaceAll(" ", "")], [43, "leftright"]);

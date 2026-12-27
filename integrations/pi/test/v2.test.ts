@@ -1,6 +1,6 @@
 import "./subagent-env.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { Broken, prompt, settle, TOKEN } from "./core/core.ts";
@@ -448,4 +448,40 @@ test("a foreground child cannot adopt its parent; simultaneous runners never sha
 		const env = pi.hook({ env: { DECKHAND_TOKEN: "parent", DECKHAND_CONTROL_TOKEN: "control" } }).env;
 		assert.deepEqual(env, { DECKHAND_TOKEN: key, DECKHAND_SOCKET: socket });
 	}
+});
+
+test("duplicate panel row ids are disambiguated on the wire and mapped back on click", async (t) => {
+	const { server, mount, calls, heard } = standIn(t), f = await mount();
+	await f.begin();
+	f.events.emit(PANELS_EVENT, [{ panel: "custom", rows: [{ id: "sh1", text: "sh1 running", clickable: true }, { id: "sh1", text: "  echo hi", clickable: true }] }]);
+	await waitUntil(() => calls("panel.set").some((it) => it.panel === "custom"));
+	const sent = calls("panel.set").findLast((it) => it.panel === "custom");
+	assert.deepEqual(sent.rows.map((r) => r.id), ["sh1", "sh1#2"]);
+	const seen = [];
+	f.events.on(PANEL_ACTION_EVENT, (req) => {
+		if (req.panel !== "custom") return;
+		seen.push(req.row);
+		req.handled = true;
+		req.reply({ ok: true, data: { focus_tab_id: "tab_7" } });
+	});
+	server.says({ type: "call", call: 19, what: { do: "panel", panel: "custom", row: "sh1#2", press: 4, action: "default" } });
+	await waitUntil(() => heard().some((it) => it.type === "answer" && it.call === 19 && it.answer?.reply?.tab === "tab_7"));
+	assert.deepEqual(seen, ["sh1"]);
+});
+
+test("noisy monitor output never exceeds Rust MATCHED_MAX (20) even with skip/cap notices", async (t) => {
+	const { mount, facts } = standIn(t), f = await mount();
+	await f.begin();
+	const task = await f.tool("bg_shell", { command: "exec sleep 30" });
+	const file = task.content[0].text.split("Output: ")[1];
+	await f.tool("bg_shell", { id: "task_1", watch: "hit", timeout_ms: 4000 });
+	truncateSync(file, (8 << 20) + 64 * 1024);
+	writeFileSync(file, "\n" + Array.from({ length: 25 }, (_, i) => `hit ${i}\n`).join(""), { flag: "a" });
+	await waitUntil(() => facts("task_output").length > 0);
+	const outputs = facts("task_output");
+	for (const out of outputs) {
+		assert.ok(out.matched.length <= 20, `matched exceeded 20: ${out.matched.length}`);
+	}
+	assert.ok(outputs.some((out) => out.matched.some((line) => line.startsWith("Skipped ")) && (out.more_matched ?? 0) > 0));
+	await f.tool("bg_control", { action: "stop", id: "task_1" });
 });

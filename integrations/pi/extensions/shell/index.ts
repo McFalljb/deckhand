@@ -591,10 +591,14 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	function takePending(w: Watch, t: Task): string[] {
 		const lines = w.pending.splice(0);
 		if (core && (lines.length || w.skippedBytes)) {
-			const matched = lines.map((l) => cleanLine(l));
-			if (w.skippedBytes) matched.push(`Skipped ${w.skippedBytes} bytes of output`);
-			if (w.notices + 1 === MAX_NOTICES) matched.push("Watch ended after 50 batches; the command keeps running.");
-			core.report({ fact: "task_output", task: t.id, matched, more_matched: w.skipped || undefined });
+			const extra: string[] = [];
+			if (w.skippedBytes) extra.push(`Skipped ${w.skippedBytes} bytes of output`);
+			if (w.notices + 1 === MAX_NOTICES) extra.push("Watch ended after 50 batches; the command keeps running.");
+			const keep = Math.max(0, MAX_BATCH - extra.length);
+			const dropped = Math.max(0, lines.length - keep);
+			const matched = [...lines.slice(0, keep).map((l) => cleanLine(l)), ...extra];
+			const more = w.skipped + dropped;
+			core.report({ fact: "task_output", task: t.id, matched, more_matched: more || undefined });
 		}
 		if (w.skipped) lines.push(`… ${w.skipped} more matching line${w.skipped === 1 ? "" : "s"} (see the output file)`);
 		if (w.skippedBytes) lines.push(`… ${w.skippedBytes} bytes skipped: output came faster than the monitor reads (see the output file)`);

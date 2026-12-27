@@ -257,7 +257,8 @@ export class Agent {
 	ready(of: ConversationFact): void {
 		if (this.loaded!.isReady) return;
 		this.loaded!.isReady = true;
-		this.conversation(this.conversationId === of.conversation ? { ...of, resumed: undefined } : of);
+		const { resumed: _, ...same } = of;
+		this.conversation(this.conversationId === of.conversation ? same : of);
 		this.stirs();
 		this.calls.begins(this.loaded!.pi);
 		this.offers();

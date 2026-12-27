@@ -37,10 +37,11 @@ deckhand-workspace.workspace = true
 hkdf.workspace = true
 jiff.workspace = true
 p256.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-toml_edit.workspace = true
+toml_edit = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 deckhand-activity = { workspace = true, features = ["testing"] }

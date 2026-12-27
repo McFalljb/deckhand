@@ -51,7 +51,7 @@ macro_rules! templates {
 }
 const SKILLS: &[Template] = templates!("skills": "deckhand" Everybody, "deckhand-atlas" Atlas, "adversarial-review" Pi, "delegate" Pi, "research" Pi, "simplify" Pi, "worktree-discipline" Pi);
 const PROMPTS: &[Template] = templates!("prompts": "delegate" Pi, "research" Pi, "review" Pi, "simplify" Pi);
-const ROLES: &[Template] = templates!("roles": "researcher" Role, "reviewer" Role, "simplifier" Role, "worker" Role);
+const ROLES: &[Template] = templates!("roles": "explorer" Role, "researcher" Role, "reviewer" Role, "simplifier" Role, "worker" Role);
 
 /// What stands between a role's own text, which the user can replace, and what holds whatever they write there.
 const ALWAYS: &str = "<!-- always -->\n";
@@ -69,7 +69,8 @@ pub(super) fn files() -> Files {
             ROLES.iter().for_each(|role| add(format!("lib/agent-defaults/{}.md", role.name), format!("{}{}", head(harness, role), told(harness, role, parts(role).0))));
         }
         if harness == Harness::Claude {
-            for role in ROLES {
+            // A native agents folder has no off switch. Don't install the opt-in role there.
+            for role in ROLES.iter().filter(|role| role.name != "explorer") {
                 let (own, always) = parts(role);
                 add(format!("agents/{}.md", role.name), format!("{}{}\n{}", head(harness, role), told(harness, role, own), told(harness, role, always)));
             }
@@ -94,7 +95,7 @@ fn head(harness: Harness, template: &Template) -> String {
     let whose = |line: &str| Harness::ALL.iter().find_map(|harness| Some((*harness, line.strip_prefix(harness.name())?.strip_prefix(' ')?.to_string())));
     let lines = split(template).0.lines().filter(|line| !line.starts_with(NEEDS)).filter_map(|line| match whose(line) {
         None => Some(line.to_string()),
-        Some((of, line)) => (of == harness).then_some(line),
+        Some((of, line)) => (of == harness).then(|| if line.starts_with("tools:") { told(harness, template, &line).trim_end().replace('`', "") } else { line }),
     });
     // (what lets an agent do without a question is for a page that every agent has)
     let unasked = if harness == Harness::Claude && template.of == For::Everybody { unasked() } else { vec![] };
@@ -202,11 +203,26 @@ pub(super) fn calls() -> Vec<(Tool, &'static str)> {
     names.filter_map(|piece| if let Piece::Names(Names::Call(tool, given)) = piece { Some((tool, given)) } else { None }).collect()
 }
 
+/// Role instructions travel with the desk, not with whoever happened to write them.
+fn portable(head: &str, text: &str) -> bool {
+    let fixed = ["openai", "anthropic", "gpt", "claude", "gemini", "codex", "opus", "sonnet", "deepseek", "qwen", "npx", "ctx7", "ssh", "rg", "cargo", "npm", "python"];
+    let text = format!("{}\n{text}", head.lines().filter(|line| !line.starts_with("claude tools:")).collect::<Vec<_>>().join("\n"));
+    let mut words = text.split(|c: char| !c.is_ascii_alphanumeric());
+    let mut programs = text.split('`').skip(1).step_by(2).filter_map(|code| code.split_whitespace().next());
+    head.lines().filter(|line| line.contains("model:") || line.contains("Models:")).eq(["pi model: inherit"])
+        && !["/Users/", "/home/", "~/", "$HOME", "${HOME}"].iter().any(|name| text.contains(name))
+        && !words.any(|word| fixed.contains(&word.to_ascii_lowercase().as_str()))
+        && programs.all(|first| matches!(first, "git" | "deckhand" | "No" | "VERDICT:" | "file:line" | "path" | "$DECKHAND_SCRATCH" | "keep-current" | "--deep" | "restore-keys"))
+}
+
 /// What is wrong with the texts: with a name in one, or a name that some of its readers haven't got.
 pub(super) fn problems() -> Vec<String> {
     let mut found = vec![];
     for (kind, template) in all() {
         let (head, text) = split(template);
+        if template.of == For::Role && !portable(head, text) {
+            found.push(format!("the role {} must inherit its model and not name a provider, a home or an outside program", template.name));
+        }
         let mut hold = |part: &str| {
             let wrong = of_text(part, About::Nothing, &[], Kind::Page);
             // (each text is a file for Pi, and there nothing is left out)
@@ -257,6 +273,15 @@ pub(super) fn hangs_on(text: &str, needed: &Needed) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_role_does_not_pick_a_model_home_or_outside_program() {
+        for bad in ["Use GPT-5", "via Anthropic", "in ~/work", "see /Users/a", "run `other --help`", "run `npx`"] {
+            assert!(!portable("pi model: inherit", bad), "{bad}");
+        }
+        assert!(!portable("pi model: mine", "Read."));
+        assert!(portable("pi model: inherit", "Read `git log`."));
+    }
 
     /// What a page has to say that it needs, and what it can name without that.
     #[test]

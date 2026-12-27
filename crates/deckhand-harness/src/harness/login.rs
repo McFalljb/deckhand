@@ -176,6 +176,8 @@ pub(super) fn read(said: &Looked) -> Answer {
     }
     let Some((_, rest)) = at_mark(&said.out) else { return if let Exit::Code(_) = said.exit { Answer::NoMark } else { Answer::BrokenOff } };
     let Some((all, _)) = at_mark(rest) else { return Answer::BrokenOff };
+    // `env -0` ends every record with NUL; trailing bytes before the closing mark (e.g. a DEBUG trap) cannot overwrite a variable.
+    let Some(all) = all.strip_suffix(&[0]) else { return Answer::BrokenOff };
     // (a name or a value that isn't text can't be passed on)
     let all = all.split(|it| *it == 0).filter_map(|entry| str::from_utf8(entry).ok()?.split_once('=')).filter(|(name, _)| !name.is_empty());
     let all: UsersOwn = all.map(|(name, is)| (name.into(), is.into())).collect();

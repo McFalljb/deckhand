@@ -186,6 +186,9 @@ pub fn again(cx: &mut Cx<'_>, harness: &HarnessId) {
     let asks = can_ask(cx.model);
     let Some(known) = cx.model[Harnesses].found.change(harness).filter(|known| known.now == Now::Certain) else { return };
     (known.now, known.round) = (Now::AtIt, known.round + 1);
+    if asks {
+        known.shell = Shell::Unclear;
+    }
     let round = known.round;
     looks(cx, adapter, Sent { round, wait: FIRST, asks });
 }

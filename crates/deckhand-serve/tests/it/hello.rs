@@ -1443,7 +1443,7 @@ fn the_program_serves_and_goes_on_after_it_was_killed() {
     let (its, begin) = (home.root.path().join("home"), Instant::now());
     let asked = || fs::read_to_string(its.join("asked")).unwrap_or_default();
     while !asked().contains('\n') {
-        assert!(begin.elapsed() < SOON, "it never asks its user's shell");
+        assert!(begin.elapsed() < Duration::from_secs(5), "it never asks its user's shell");
         thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(asked().lines().next(), its.to_str());

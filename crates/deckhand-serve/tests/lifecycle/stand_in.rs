@@ -136,7 +136,7 @@ pub fn system(data: &Path) -> System {
         _ if cfg!(target_os = "macos") => Manager::Launchd { launchctl: tool("launchctl") },
         _ => Manager::Systemd { systemctl: tool("systemctl"), systemd_run: tool("systemd-run"), loginctl: tool("loginctl") },
     };
-    let account = orders["home"].as_str().map(|home| Account { home: home.into(), name: "somebody".into(), shell: "/bin/sh".into() });
+    let account = orders["home"].as_str().map(|home| Account { home: home.into(), name: "somebody".into(), shell: tool("shell") });
     let [answers_within, goes_on, asks_every] =
         serde_json::from_value(orders["trial"].clone()).map_or([LIMITS.answers_within, LIMITS.goes_on, LIMITS.asks_every], |all: [u64; 3]| all.map(Duration::from_millis));
     let works_most = orders["works_most"].as_u64().map_or(LIMITS.works_most, Duration::from_millis);

@@ -146,6 +146,7 @@ fn only_what_stands_whole_between_the_marks_is_an_environment() {
     let more = Looked { exit: ok, out: whole.clone().into(), err: vec![], cut: true };
     assert!(matches!(read(&more), Answer::TooMuch));
     assert_eq!(says(&format!("{MARK}HOME=/x\0{MARK}"), ok), "broken off", "no environment is without a PATH");
+    assert_eq!(says(&format!("{MARK}PATH=/a\0PATH=/wrong{MARK}"), ok), "broken off", "a trailing record without its own NUL is rejected");
 }
 
 /// Nothing starts before that, by nobody's hand. Then a program has all of it, and no log, view or refusal has any.
@@ -393,7 +394,7 @@ fn the_shells_of_this_machine_say_it() {
                 let launch = look.launch();
                 let args: Vec<_> = launch.argv[1..].iter().map(OsStr::new).collect();
                 let env: Vec<_> = launch.env.iter().filter_map(|it| it.split_once('=')).map(|(name, is)| (name, OsStr::new(is))).collect();
-                let limits = RunLimits { time: Duration::from_secs(10), grace: Duration::ZERO, output: 1 << 20 };
+                let limits = RunLimits { time: Duration::from_secs(5), grace: Duration::ZERO, output: 1 << 20 };
                 let ended = program::look(Path::new(&launch.argv[0]), &args, &env, Path::new(&launch.cwd), limits, &|| false);
                 let ended = ended.map_err(|why| Refusal::new(ErrorCode::ProgramFailed, why.to_string()))?;
                 Ok(Looked { exit: ended.status.code().map_or(Exit::Signal(0), Exit::Code), out: ended.out, err: ended.err, cut: ended.cut })

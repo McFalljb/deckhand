@@ -310,14 +310,16 @@ fn a_report_never_takes_the_place_of_a_newer_one() {
         }
         let (row, page) = it.row(tab);
         assert_eq!((row.title.as_str(), page.url.as_str(), page.loading), ("title 3", "https://site.example/3", false), "{order:?}");
+        // Whoever else leaves takes no page along.
+        let script = it.desk.program(for_script());
+        it.desk.leaves(&script);
+        assert_eq!(it.row(tab).1.page, PageState::Open);
         // Another window counts from the beginning, also if the one before is still there when it comes.
-        let old = std::mem::replace(&mut it.window, it.desk.window_of(program(101)).unwrap());
+        it.window = it.desk.window_of(program(101)).unwrap();
         it.looks();
         assert_eq!(it.row(tab).1.page, PageState::Unloaded, "the page went with its window");
         it.says_as(1, tab, 1, "anew", page_at("https://site.example/new"));
         assert_eq!(it.row(tab).0.title.as_str(), "anew");
-        it.desk.leaves(&old);
-        assert_eq!(it.row(tab).1.page, PageState::Open, "the old one takes nothing of the new one's with it");
     }
 }
 
@@ -338,10 +340,15 @@ fn a_page_is_told_without_what_it_has_no_right_to_say() {
     assert_eq!(it.row(tab).1.url, "https://site.example/b");
     // What the page calls itself is in no sentence of Deckhand's, and in an answer its address has no name either.
     let mut agent = it.agent(1);
-    let call = it.asks(&mut agent, read(tab)).unwrap();
-    it.answers(call, text_of(&secret));
-    let said = format!("{:?}", it.desk.hears(&mut agent));
-    assert!(said.contains("what-it-says") && !said.contains(NAME), "{said}");
+    let row = json!({ "seq": 1, "method": "GET", "url": secret, "kind": "document", "done": true });
+    let network = json!({ "entries": [row], "next": 2, "recording": { "on": true, "began_now": false, "seconds": 300 } });
+    let answers = [(read(tab), text_of(&secret)), (click(tab), after(&secret, false)), (BrowserNetwork { tab, after: None, limit: None }.into(), network)];
+    for (command, reply) in answers {
+        let call = it.asks(&mut agent, command).unwrap();
+        it.answers(call, reply);
+        let said = format!("{:?}", it.desk.hears(&mut agent));
+        assert!(said.contains("https://site.example/a?q=1") && !said.contains(NAME), "{said}");
+    }
 }
 
 /// After a start the tab is there with its address, its title and who opened it. Nobody loads its page until somebody looks.

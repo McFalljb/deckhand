@@ -63,7 +63,7 @@ impl Page {
 /// What the window has said of it last. Its address stands in `Page`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Open {
-    /// The window's link: its reports are numbered for as long as that is there.
+    /// The window's link: its reports are numbered for as long as that is there. (An older window's is gone before a newer one says anything.)
     pub(super) link: LinkId,
     number: Count,
     pub document: Count,
@@ -74,8 +74,7 @@ pub fn report(cx: &mut Cx<'_>, it: PageNews) {
     let Some(link) = cx.model.engine.window() else { return };
     let its = &mut cx.model[TabHost];
     let Some(known) = its.pages.get(&it.tab) else { return };
-    let before = its.open.get(&it.tab).filter(|open| open.link == link);
-    if before.is_some_and(|open| it.number <= open.number) {
+    if its.open.get(&it.tab).is_some_and(|open| it.number <= open.number) {
         return;
     }
     let (mut page, mut now) = (it.page, known.clone());
@@ -157,6 +156,7 @@ pub fn check(model: &Model) {
         assert_eq!(told(page.address.told()), page.address.told(), "the address of {tab} isn't as anybody may be told it");
         assert!(model[Sessions].tab(*tab).map_or(true, |row| row.kind == Kind::Browser), "{tab} has a page, and isn't for one");
     }
+    assert!(its.open.iter().all(|(_, open)| Some(open.link) == model.engine.window()), "a page is open in a window that is gone");
     assert!(its.open.iter().all(|(tab, open)| its.pages.get(tab).is_some() && open.page.url.is_empty()), "a page is open in no tab");
 }
 

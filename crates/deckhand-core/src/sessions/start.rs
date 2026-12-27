@@ -207,6 +207,8 @@ impl Start {
     /// Nothing comes of it, and nothing waits for it any more. (Whoever took it away has seen to the rest.)
     fn fails(&self, cx: &mut Cx<'_>, why: &Refusal) {
         if self.is_on(cx.model).is_ok() {
+            let harness = self.new.as_ref().map(|wish| &wish.harness).or(harness::started(cx.model, self.agent).map(|its| &its.harness)).cloned();
+            harness.iter().for_each(|harness| harness::looks_again(cx, harness));
             cx.model[Sessions].going.remove(&self.agent);
             cx.model[Sessions].later.remove(&self.agent);
             fell(cx, self.agent, why);

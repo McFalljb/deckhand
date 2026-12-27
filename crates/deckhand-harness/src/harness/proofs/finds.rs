@@ -6,10 +6,13 @@ use deckhand_protocol::{activity::Exit, view::StartState};
 
 use super::{
     super::{find, manifest, node},
-    login::{a_core, a_user, began, goes_on, prints},
+    login::{MARK, a_core, a_user, began, goes_on, prints},
     *,
 };
-use crate::launch::Looked;
+use crate::{
+    engine::io::files::{Files, Last},
+    launch::Looked,
+};
 
 const NVM: &str = "/home/ada/.nvm";
 const FNM: &str = "/home/ada/.local/share/fnm";
@@ -87,11 +90,32 @@ fn nvm_is_read_from_the_disk() {
         ("round", "v22.3.0"),
         ("../../x", "v22.3.0"),
         ("", "v22.3.0"),
+        // (it says more than any version has)
+        ("20.1.0.5", "v22.3.0"),
     ] {
         is(default, should);
     }
     disk.mode(format!("{NVM}/versions/node"), 0);
     assert_eq!(by(&disk, "/usr/bin", &[], &Shell::HasNone), "Busy", "nobody may look into it");
+}
+
+/// A path has a most that it can be, and a variable can name a folder that comes close to that. What would be longer isn't there.
+#[test]
+fn a_folder_with_a_path_as_long_as_it_can_be_has_what_still_fits() {
+    let (old, new) = ("v20.1.0", "v4294967295.4294967295.4294967295");
+    for (left, fits) in [(5, vec![]), (13, vec![]), (17, vec![]), (18 + old.len(), vec![old]), (18 + new.len(), vec![old, new])] {
+        // (`/versions/node/` and `/bin` are 19 bytes, and 4096 is the most)
+        let root: String = (0..4096 - left - 1).map(|at| if at % 250 == 0 { '/' } else { 'a' }).collect();
+        let root = place(&root);
+        let disk = Disk::default();
+        let path = String::from(root.clone());
+        [old, new].iter().for_each(|version| disk.folder(format!("{path}/versions/node/{version}/bin")));
+        disk.put(format!("{path}/alias/default"), "20");
+        let (found, whole) = Keeps::Nvm.folders(&mut disk.files(), &root);
+        let found: Vec<String> = found.into_iter().map(String::from).collect();
+        assert_eq!((found, whole.is_ok()), (fits.iter().map(|version| format!("{path}/versions/node/{version}/bin")).collect(), true), "{left} bytes are left");
+        assert_eq!(Keeps::Fnm.folders(&mut disk.files(), &root).0, vec![], "{left}");
+    }
 }
 
 /// v1's `fnm_multishell_resolved`: the folder that fnm makes for a shell goes with it, so what is found is where that leads.
@@ -104,9 +128,24 @@ fn fnms_folder_of_one_shell_isnt_what_is_kept() {
     disk.folder(format!("{FNM}/aliases"));
     disk.link(format!("{FNM}/aliases/default"), installation("v20.0.0"));
     assert_eq!(by(&disk, "/usr/bin", &[], &Shell::HasNone), format!("{}/bin/scripted", installation("v20.0.0")));
+    let folders: Vec<String> = Keeps::Fnm.folders(&mut disk.files(), &place(FNM)).0.into_iter().map(String::from).collect();
+    assert_eq!(folders, ["v20.0.0", "v22.0.0"].map(|version| installation(version) + "/bin"), "the chosen one first, and once");
     disk.folder("/run/fnm_multishells");
     disk.link("/run/fnm_multishells/12_34", installation("v22.0.0"));
-    assert_eq!(by(&disk, "/run/fnm_multishells/12_34/bin", &[], &Shell::HasNone), format!("{}/bin/scripted", installation("v22.0.0")));
+    let link = "/run/fnm_multishells/12_34/bin";
+    assert_eq!(by(&disk, link, &[], &Shell::HasNone), format!("{}/bin/scripted", installation("v22.0.0")));
+
+    // Somebody says `fnm use` right after each look: what is found is still all of one version.
+    let mut other = ["v20.0.0", "v22.0.0"].into_iter().cycle();
+    let mut looks = |at: &Place| {
+        let found = disk.files().at(at, Last::Followed);
+        disk.delete("/run/fnm_multishells/12_34");
+        disk.link("/run/fnm_multishells/12_34", installation(other.next().unwrap()));
+        found
+    };
+    let (at, found) = find::stands(&mut looks, &place(&format!("{link}/scripted"))).unwrap().unwrap();
+    assert_eq!((String::from(at.clone()), &at), (format!("{}/bin/scripted", installation("v22.0.0")), &found.real));
+    assert_eq!(found.is.unwrap().id, disk.thing(&at).unwrap().id);
 }
 
 /// Whoever installs it, and how its release is known then. Nothing of it is run: there is nobody here who could.
@@ -178,7 +217,7 @@ fn a_program_is_started_with_the_node_beside_it() {
     assert_eq!(first("/usr/bin:/bin", "/n/bin/scripted").as_deref(), Some("/n/bin:/usr/bin:/bin"));
     assert_eq!(first("/usr/bin:/n/bin", "/n/bin/scripted").as_deref(), Some("/n/bin:/usr/bin:/n/bin"), "another Node before it doesn't count");
     assert_eq!((first("/n/bin:/bin", "/n/bin/scripted"), first("/bin", "/a:b/scripted")), (None, None));
-    assert_eq!(first("", "/n/bin/scripted").as_deref(), Some("/n/bin"));
+    assert_eq!(first("", "/n/bin/scripted").as_deref(), Some("/n/bin:/usr/bin:/bin:/usr/sbin:/sbin"), "the system's own programs are always on it");
 
     let mut desk = desk();
     let it = wish(1, Talk::New);
@@ -202,17 +241,19 @@ fn knows_of(shell: &'static str, says: Result<Looked, Refusal>) -> (Desk, Says, 
     let says = Rc::new(RefCell::new(says));
     let now = says.clone();
     let (desk, asked) =
-        a_core(
-            &began(shell),
-            move |launch| if launch.argv.last().is_some_and(|last| last.starts_with("command -v")) { now.borrow().clone() } else { Ok(prints(&[("PATH", "/home/ada/bin:/usr/bin")])) },
-        );
+        a_core(&began(shell), move |launch| if launch.argv.last().is_some_and(|last| last.contains("command -v")) { now.borrow().clone() } else { Ok(prints(&[("PATH", "/home/ada/bin:/usr/bin")])) });
     (desk, says, asked)
 }
 fn is_for_it(launch: &Launch) -> bool {
-    launch.argv.last().is_some_and(|last| last == "command -v scripted || exit 1")
+    launch.argv.last().is_some_and(|last| last.contains("$(command -v scripted)"))
 }
-fn says(exit: Exit, out: &str) -> Result<Looked, Refusal> {
-    Ok(Looked { exit, out: out.into(), err: b"noise".into() })
+/// What its files print, as they end it, and nothing of ours.
+fn prints_only(exit: Exit, out: &str) -> Result<Looked, Refusal> {
+    Ok(Looked { exit, out: out.into(), err: b"noise".into(), cut: false })
+}
+/// The same with an answer among it.
+fn says(is: &str, at: &str) -> Result<Looked, Refusal> {
+    prints_only(Exit::Code(0), &format!("/etc/welcome/scripted\n{MARK}{is}\0{at}\0/bye/scripted\n"))
 }
 fn known(desk: &Desk) -> Option<(Option<String>, Wall)> {
     installed(desk.model(), &"scripted".parse().unwrap()).map(|it| (it.program.map(|program| program.at.clone().into()), it.at))
@@ -225,20 +266,37 @@ fn times(asked: &login::Asked) -> usize {
     asked.borrow().iter().filter(|launch| is_for_it(launch)).count()
 }
 
-/// Only a path and `command -v`'s own no are answers.
+/// Only the path of that program and `command -v`'s own no are answers, and only behind the mark: what the files of the shell print, and
+/// how they end it, says nothing.
 #[test]
 fn what_the_shell_says_of_a_program_is_a_path_or_a_no() {
     let nowhere = Some(None);
     let odd = Some(Some("/odd/scripted".to_string()));
     let slow = || Err(Refusal::new(ErrorCode::Timeout, "It took too long."));
     for (n, (said, should)) in [
-        (says(Exit::Code(0), "Welcome!\n/odd/scripted\nbye\n"), odd.clone()),
-        (says(Exit::Code(1), "Welcome!\n"), nowhere.clone()),
+        (says("there", "/odd/scripted"), odd.clone()),
+        (says("none", ""), nowhere.clone()),
         // (a path at which nothing is: it was looked at)
-        (says(Exit::Code(0), "/gone/scripted\n"), nowhere),
-        (says(Exit::Code(0), "alias scripted=odd\n"), None),
-        (says(Exit::Code(127), ""), None),
-        (says(Exit::Signal(1), ""), None),
+        (says("there", "/gone/scripted"), nowhere.clone()),
+        // (its last file can end it as it wants)
+        (says("none", "").map(|said| Looked { exit: Exit::Code(1), ..said }), nowhere),
+        (says("there", "/odd/scripted").map(|said| Looked { exit: Exit::Signal(9), ..said }), odd),
+        // an alias, a function, another program, and what nobody says
+        (says("there", "alias scripted=odd"), None),
+        (says("there", "scripted"), None),
+        (says("there", "/odd/other"), None),
+        (says("there", ""), None),
+        (says("none", "/odd/scripted"), None),
+        (says("", ""), None),
+        // without the mark nobody has answered, whatever is printed and however it ends
+        (prints_only(Exit::Code(0), "/odd/scripted\n"), None),
+        (prints_only(Exit::Code(1), ""), None),
+        (prints_only(Exit::Code(127), ""), None),
+        (prints_only(Exit::Signal(1), ""), None),
+        // broken off, or more than counts
+        (prints_only(Exit::Code(0), &format!("{MARK}there\0/odd/scripted")), None),
+        (prints_only(Exit::Code(0), &format!("{MARK}none\0")), None),
+        (says("there", "/odd/scripted").map(|said| Looked { cut: true, ..said }), None),
         (slow(), None),
     ]
     .into_iter()
@@ -250,7 +308,8 @@ fn what_the_shell_says_of_a_program_is_a_path_or_a_no() {
         assert_eq!(known(&desk).map(|(at, _)| at), should, "answer {n}");
         assert_eq!(times(&asked), 1);
         let asked = asked.borrow().iter().find(|launch| is_for_it(launch)).unwrap().clone();
-        assert_eq!(asked.argv, ["/bin/zsh", "-l", "-c", "command -v scripted || exit 1"]);
+        assert_eq!(asked.argv[..3], ["/bin/zsh", "-l", "-c"]);
+        assert!(!asked.argv[3].contains(MARK.trim_matches('\0')), "a shell that prints what it runs would print a mark");
         assert!(asked.env.iter().any(|it| it.starts_with("PATH=/home/ada/bin:/usr/bin")));
     }
     // One with a language of its own isn't asked, and one that is found on the disk needs nobody.
@@ -288,7 +347,7 @@ fn whoever_couldnt_look_everywhere_tries_again_and_forgets_nothing() {
     }
     // Who asks for it anew begins with 15 s again, and an answer ends it.
     looks_for_it(&mut desk);
-    *now.borrow_mut() = says(Exit::Code(1), "");
+    *now.borrow_mut() = says("none", "");
     desk.later(Duration::from_secs(15));
     goes_on(&mut desk);
     let (at, when) = known(&desk).unwrap();
@@ -298,10 +357,56 @@ fn whoever_couldnt_look_everywhere_tries_again_and_forgets_nothing() {
     assert_eq!((desk.there.0.borrow().jobs.len(), times(&asked)), (0, before), "nobody looks again by themself");
 }
 
+/// Where something was found on the disk nobody has asked the shell. Once that is gone somebody does, as soon as a start came to nothing:
+/// else each one would be told for ever that the shell is still being asked.
+#[test]
+fn whoever_doesnt_find_it_any_more_has_it_looked_for_again() {
+    let (mut desk, now, asked) = knows_of("/bin/zsh", says("there", "/odd/scripted"));
+    let disk = desk.there.0.borrow().files.clone();
+    puts(&disk, "/usr/bin/scripted", RAN);
+    goes_on(&mut desk);
+    let it = wish(1, Talk::New);
+    let finds = |desk: &mut Desk| {
+        let looks = desk.tries(|cx| looks(cx, &it)).unwrap();
+        match looks.work(&mut a_worker(disk.files())).unwrap().program {
+            Sought::There(program) => program.at.into(),
+            Sought::NotThere => "nowhere".into(),
+            Sought::Unsure(why) => why.message().to_string(),
+        }
+    };
+    let again = |desk: &mut Desk| desk.does(|cx| looks_again(cx, &"scripted".parse().unwrap()));
+    // It is still there: a look at the disk is enough.
+    again(&mut desk);
+    goes_on(&mut desk);
+    assert_eq!((finds(&mut desk), times(&asked)), ("/usr/bin/scripted".into(), 0));
+
+    // It went elsewhere.
+    disk.delete("/usr/bin/scripted");
+    puts(&disk, "/odd/scripted", RAN);
+    assert!(finds(&mut desk).contains("still asking your login shell"));
+    again(&mut desk);
+    again(&mut desk);
+    goes_on(&mut desk);
+    assert_eq!((finds(&mut desk), known(&desk).unwrap().0.as_deref(), times(&asked)), ("/odd/scripted".into(), Some("/odd/scripted"), 1), "asked once");
+
+    // The place that the shell named is empty, too, and by now it names none.
+    disk.delete("/odd/scripted");
+    *now.borrow_mut() = says("none", "");
+    again(&mut desk);
+    goes_on(&mut desk);
+    assert_eq!((finds(&mut desk), known(&desk).unwrap().0, times(&asked)), ("nowhere".into(), None, 2));
+    assert!(desk.there.0.borrow().jobs.is_empty());
+
+    // Where nobody has looked yet there is nothing to look for again.
+    let mut early = super::desk();
+    again(&mut early);
+    assert!(early.there.0.borrow().jobs.is_empty());
+}
+
 /// Somebody installs it while it is looked for: what the earlier one says then is older than that, and counts no more.
 #[test]
 fn a_late_answer_of_an_earlier_look_says_nothing() {
-    let (mut desk, _, _) = knows_of("/bin/zsh", says(Exit::Code(1), ""));
+    let (mut desk, _, _) = knows_of("/bin/zsh", says("none", ""));
     goes_on(&mut desk);
     assert_eq!(known(&desk).unwrap().0, None);
     let slots = |desk: &Desk| desk.there.0.borrow().jobs.iter().filter(|(_, job)| format!("{job:?}").contains("scripted")).map(|(slot, _)| *slot).collect::<Vec<_>>();
@@ -323,7 +428,7 @@ fn a_late_answer_of_an_earlier_look_says_nothing() {
 /// What whoever wants to start one is shown.
 #[test]
 fn the_view_says_how_it_stands_with_each() {
-    let (mut desk, _, _) = knows_of("/bin/zsh", says(Exit::Code(1), ""));
+    let (mut desk, _, _) = knows_of("/bin/zsh", says("none", ""));
     let mut user = a_user(&mut desk);
     let mut shows = |desk: &mut Desk| {
         desk.hears(&mut user);

@@ -8,6 +8,7 @@
 //! | whoever wants something of one that runs | `can`, `tell` |
 //! | whoever has to know what one runs with | `started` |
 //! | whoever has to know whether a harness is there, and which release | `installed`; and `looks_anew` once somebody has installed one |
+//! | whoever's start came to nothing | `looks_again`, in its `given_up`: its program may be somewhere else by now |
 //! | an adapter, in a domain above | implements `Harness`, and is in the `AllAbove` that the core is given |
 //! | whoever has a text for one in a terminal | `give`, then `until_taken` or `News::Composed`. `may_give` says whether it could go at once, and `words_for` why not. Nobody else types there for somebody |
 //! | whoever shows them, or acts for the user | `in_tab`, `send_first`, `drop_all`; `take_back` for whoever gave one |
@@ -39,7 +40,7 @@ use deckhand_protocol::{
 
 pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Types, Way, Which};
 pub use composer::{Give, HeldId, How, What, drop_all, give, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
-pub use find::{Installed, anew as looks_anew, installed};
+pub use find::{Installed, again as looks_again, anew as looks_anew, installed};
 pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};

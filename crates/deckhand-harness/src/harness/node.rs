@@ -8,7 +8,7 @@ use deckhand_protocol::error::{ErrorCode, Refusal};
 
 use crate::{
     engine::io::files::{Files, Inside, Kind, Last, Over, Reach},
-    launch::not_now,
+    launch::{SYSTEMS_PATH, not_now},
     model::place::Place,
 };
 
@@ -82,17 +82,19 @@ impl Keeps {
             Self::Nvm => ("versions/node", None, "bin"),
             Self::Fnm => ("node-versions", at_folder(files, root.inside("aliases/default")), "installation/bin"),
         };
-        let versions = root.inside(versions).expect("in it");
+        // (a path has a most that it can be)
+        let Some(versions) = root.inside(versions) else { return (vec![], Ok(())) };
         let (mut all, whole) = versions_in(files, &versions);
         // (which one is the newest isn't said by the order of their names)
         all.sort_by(|a, b| b.cmp(a));
-        let mut found: Vec<_> = all.iter().filter_map(|(_, name)| versions.inside(&format!("{name}/{bin}"))).collect();
         if let (Self::Nvm, Some(wants)) = (self, nvms_default(files, root)) {
-            // (the others keep their order: a stable sort)
-            let first = all.iter().position(|(version, _)| wants.iter().zip(version).all(|(wants, is)| wants == is));
-            first.into_iter().for_each(|first| found[..=first].rotate_right(1));
+            // (the others keep their order)
+            let first = all.iter().position(|(version, _)| version.starts_with(&wants));
+            first.into_iter().for_each(|first| all[..=first].rotate_right(1));
         }
+        let mut found: Vec<_> = all.iter().filter_map(|(_, name)| versions.inside(&format!("{name}/{bin}"))).collect();
         if let Some(chosen) = chosen.and_then(|chosen| chosen.inside("bin")) {
+            found.retain(|it| *it != chosen);
             found.insert(0, chosen);
         }
         (found, whole)
@@ -146,9 +148,9 @@ pub(super) fn is_nothing(why: &Refusal) -> bool {
     matches!(why.code(), ErrorCode::NotFound | ErrorCode::WrongKind)
 }
 /// This `PATH` with the program's own folder before all others, so that it gets the Node that is beside it, and whoever starts it by its
-/// name from inside gets the same one.
+/// name from inside gets the same one. (An empty one stands for the system's own programs, and they stay on it.)
 pub(super) fn first_on(path: &str, program: &Place) -> Option<String> {
-    let folder: String = program.folder()?.into();
+    let (folder, path) = (String::from(program.folder()?), if path.is_empty() { SYSTEMS_PATH } else { path });
     // (such a folder can't be on one)
-    (!folder.contains(':') && path.split(':').next() != Some(&folder)).then(|| if path.is_empty() { folder.clone() } else { format!("{folder}:{path}") })
+    (!folder.contains(':') && path.split(':').next() != Some(&folder)).then(|| format!("{folder}:{path}"))
 }

@@ -58,7 +58,7 @@ fn after<'a>(path: &'a str, before: &str) -> Option<&'a str> {
 }
 /// What this begins with: `2.1.300/bin`, `0.163.0-aarch64-apple-darwin`, `1.0.119_1`. (What is said of a trial release behind its numbers
 /// doesn't count: it is taken for the release that it is to become.)
-pub(super) fn as_release(text: &str) -> Option<Release> {
+fn as_release(text: &str) -> Option<Release> {
     let end = text.find(|it: char| !it.is_ascii_digit() && it != '.').unwrap_or(text.len());
     Release::parse(&text[..end])
 }

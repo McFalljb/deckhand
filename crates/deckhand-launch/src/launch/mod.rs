@@ -45,7 +45,7 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use env::{Env, For, UsersOwn};
+pub use env::{Env, For, SYSTEMS_PATH, UsersOwn};
 pub use plan::{LaunchPlan, Program, Speaker, Speaks, Spec, ToRun};
 
 pub use crate::engine::io::{Look, Looked, Run, UsersGit};

@@ -1,18 +1,21 @@
 //! One run of a program with an end: in time, in output, and with everything that it started.
 
 use crate::acts::Gate;
-use process_wrap::std::{ChildWrapper, CommandWrap, ProcessGroup};
+use deckhand_os::start::Start;
+use process_wrap::std::{CommandWrap, ProcessGroup};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{Access, access},
     io::ioctl_fionbio,
-    process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid},
+    process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions, kill_process_group, waitid, waitpid},
 };
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     fmt,
-    io::{self, PipeReader, Read, Write},
-    os::unix::process::ExitStatusExt,
+    fs::File,
+    io::{self, PipeReader, PipeWriter, Read, Write},
+    os::{fd::AsFd, unix::process::ExitStatusExt},
     path::{Path, PathBuf},
     process::{ChildStdin, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
@@ -24,6 +27,8 @@ pub struct Ended {
     pub status: ExitStatus,
     pub out: Vec<u8>,
     pub err: Vec<u8>,
+    /// It said more than `out` has.
+    pub cut: bool,
 }
 
 /// How something came to its end that was begun. Whatever it says, a part of what it was to do can be done, or all of it.
@@ -172,7 +177,6 @@ impl From<io::Error> for RunError {
 /// A program that leads its own process group. Its number stays its own until it is waited for, which only happens
 /// after the whole group was killed ([`Self::finish`]), so no signal can reach a stranger.
 struct Running {
-    child: Box<dyn ChildWrapper>,
     pid: Pid,
     was_waited_for: bool,
 }
@@ -194,7 +198,13 @@ impl Running {
     fn finish(&mut self) -> io::Result<ExitStatus> {
         self.signal(Signal::KILL);
         self.was_waited_for = true;
-        self.child.wait()
+        loop {
+            match waitpid(Some(self.pid), WaitOptions::empty()) {
+                Ok(ended) => return Ok(ExitStatus::from_raw(ended.expect("it was waited for").1.as_raw())),
+                Err(rustix::io::Errno::INTR) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 }
 
@@ -264,26 +274,34 @@ pub fn run(command: Command, input: &[u8], limits: RunLimits, stop: &dyn Fn() ->
 /// The same for whoever can do something with the start of an output.
 pub fn ask(command: Command, input: &[u8], limits: RunLimits, stop: &dyn Fn() -> bool) -> Result<Answer, RunError> {
     let out = Heard { ends_it: true, ..Heard::start(limits.output) };
-    let whole = to_its_end(command, input, limits, [out, Heard::start(ERRORS)], stop)?;
+    let whole = to_its_end(in_a_group(command, input), input, limits, [out, Heard::start(ERRORS)], stop)?;
     // (also if it had just ended: whether it had, is chance)
     let code = if whole.heard[0].is_cut { None } else { Some(whole.by_itself()?.code().ok_or(RunError::Killed)?) };
     let [out, err] = whole.heard;
     Ok(Answer { code, out: out.bytes, errors: String::from_utf8_lossy(&err.bytes).into_owned() })
 }
 
-/// The same for whoever wants to know how it ended, whatever that is. More output than [`RunLimits::output`], on either side, is
-/// read and thrown away.
-pub fn look(command: Command, limits: RunLimits, stop: &dyn Fn() -> bool) -> Result<Ended, RunError> {
-    let whole = to_its_end(command, &[], limits, [Heard::start(limits.output), Heard::start(limits.output)], stop)?;
+/// The same for whoever wants to know how it ended, whatever that is. It has nothing to read, and no environment but this. More output
+/// than [`RunLimits::output`], on either side, is read and thrown away.
+///
+/// **It leads a session of its own, so it has no terminal.** An interactive shell takes the one that it finds: from ours, if this process
+/// was started in one, the system would stop it, and nobody would hear of that.
+pub fn look(program: &Path, arguments: &[&OsStr], environment: &[(&str, &OsStr)], folder: &Path, limits: RunLimits, stop: &dyn Fn() -> bool) -> Result<Ended, RunError> {
+    let nothing = File::open("/dev/null")?;
+    let begins = |out: PipeWriter, errors: PipeWriter| {
+        let start = Start { program, arguments, environment, folder, input: nothing.as_fd(), output: out.as_fd(), errors: errors.as_fd() };
+        Ok((start.alone()?, None))
+    };
+    let whole = to_its_end(begins, &[], limits, [Heard::start(limits.output), Heard::start(limits.output)], stop)?;
     let status = whole.by_itself()?;
     let [out, err] = whole.heard;
-    Ok(Ended { status, out: out.bytes, err: err.bytes })
+    Ok(Ended { status, cut: out.is_cut, out: out.bytes, err: err.bytes })
 }
 
 /// Runs a program that changes something, with `input` to read. **An error: it never began, and nothing was done.** Once it has begun,
 /// all that can be said is what became of it. Of its two outputs, which are one here, the last [`RunLimits::output`] bytes are kept.
 pub fn act(command: Command, input: &[u8], limits: RunLimits, stop: &dyn Fn() -> bool) -> io::Result<Ran> {
-    let Whole { status, ended_by, heard: [said] } = to_its_end(command, input, limits, [Heard::end(limits.output)], stop)?;
+    let Whole { status, ended_by, heard: [said] } = to_its_end(in_a_group(command, input), input, limits, [Heard::end(limits.output)], stop)?;
     let end = match ended_by {
         Some(EndedBy::Time) => End::TimeUp,
         Some(EndedBy::Caller) => End::Stopped,
@@ -334,8 +352,25 @@ impl<const OUTPUTS: usize> Whole<OUTPUTS> {
     }
 }
 
+/// Starts it with these two outputs, as the leader of a process group of its own. What it reads, if anything.
+type Begins = io::Result<(Pid, Option<ChildStdin>)>;
+fn in_a_group(mut command: Command, input: &[u8]) -> impl FnOnce(PipeWriter, PipeWriter) -> Begins {
+    command.stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() });
+    move |out, errors| {
+        command.stdout(out).stderr(errors);
+        let mut child = CommandWrap::from(command).wrap(ProcessGroup::leader()).spawn()?;
+        Ok((i32::try_from(child.id()).ok().and_then(Pid::from_raw).expect("the number of a program"), child.stdin().take()))
+    }
+}
+
 /// An error: it never began.
-fn to_its_end<const OUTPUTS: usize>(mut command: Command, input: &[u8], limits: RunLimits, mut heard: [Heard; OUTPUTS], stop: &dyn Fn() -> bool) -> io::Result<Whole<OUTPUTS>> {
+fn to_its_end<const OUTPUTS: usize>(
+    begins: impl FnOnce(PipeWriter, PipeWriter) -> Begins,
+    input: &[u8],
+    limits: RunLimits,
+    mut heard: [Heard; OUTPUTS],
+    stop: &dyn Fn() -> bool,
+) -> io::Result<Whole<OUTPUTS>> {
     let until = Instant::now().checked_add(limits.time);
     let mut outputs = Vec::with_capacity(OUTPUTS);
     let mut writers = Vec::with_capacity(OUTPUTS);
@@ -347,11 +382,8 @@ fn to_its_end<const OUTPUTS: usize>(mut command: Command, input: &[u8], limits: 
     }
     let errors = writers.pop().expect("it has an output");
     let out = writers.pop().map_or_else(|| errors.try_clone(), Ok)?;
-    command.stdin(Stdio::piped()).stdout(out).stderr(errors);
-    let mut child = CommandWrap::from(command).wrap(ProcessGroup::leader()).spawn()?;
-    let mut stdin = child.stdin().take();
-    let pid = i32::try_from(child.id()).ok().and_then(Pid::from_raw).expect("the number of a program");
-    let mut running = Running { child, pid, was_waited_for: false };
+    let (pid, mut stdin) = begins(out, errors)?;
+    let mut running = Running { pid, was_waited_for: false };
     let is_late = |until: Option<Instant>| until.is_some_and(|until| Instant::now() >= until);
     let ended_by = running.hear(input, &mut stdin, &mut outputs, &mut heard, &|| is_late(until), stop);
     if matches!(ended_by, Ok(Some(_))) {

@@ -499,7 +499,7 @@ impl Outside for Worker {
             return looks(look);
         }
         let said = look.launch().argv.join(" ");
-        Ok(Looked { exit: deckhand_protocol::activity::Exit::Code(0), out: said.into(), err: vec![] })
+        Ok(Looked { exit: deckhand_protocol::activity::Exit::Code(0), out: said.into(), err: vec![], cut: false })
     }
     fn run(&mut self, run: &Run) -> Result<git::Ran, Refusal> {
         if self.is_real { run.by(|run| system::run(run, &self.steps)) } else { self.answers().runs(&self.steps, run) }

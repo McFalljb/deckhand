@@ -58,6 +58,8 @@ pub struct Looked {
     pub exit: Exit,
     pub out: Vec<u8>,
     pub err: Vec<u8>,
+    /// It said more than `out` has: that is only the start of it.
+    pub cut: bool,
 }
 impl Work for Look {
     type Made = Looked;

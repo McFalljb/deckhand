@@ -1,10 +1,18 @@
 //! With shells of our own. Each ends by itself too, and what is left of it when a test fails is killed.
 
-use std::{cell::RefCell, fs, os::unix::process::CommandExt, path::Path, process::Child, sync::atomic::Ordering::Relaxed, thread};
+use std::{
+    cell::RefCell,
+    fs,
+    os::unix::process::CommandExt,
+    path::Path,
+    process::{Child, Command},
+    sync::atomic::Ordering::Relaxed,
+    thread,
+};
 
 use deckhand_holder_wire::launch::{Confinement, Role};
 use deckhand_os::process::is_taken;
-use rustix::process::{WaitOptions, waitpid};
+use rustix::process::{WaitOptions, getsid, waitpid};
 
 use super::*;
 
@@ -165,7 +173,10 @@ fn a_look_says_all_that_it_saw_and_leaves_nothing() {
     assert_eq!(see("kill -9 $$").exit, Exit::Signal(9));
     // more than counts, on both sides
     let seen = see("head -c 5000000 /dev/zero; head -c 5000000 /dev/zero >&2; exit 4");
-    assert_eq!((seen.exit, seen.out.len(), seen.err.len()), (Exit::Code(4), SAYS_MOST, SAYS_MOST));
+    assert_eq!((seen.exit, seen.out.len(), seen.err.len(), seen.cut), (Exit::Code(4), SAYS_MOST, SAYS_MOST, true));
+    // (what it says is wrong isn't its answer)
+    let seen = see("head -c 5000000 /dev/zero >&2; head -c 4194304 /dev/zero");
+    assert_eq!((seen.out.len(), seen.cut), (SAYS_MOST, false));
     // what it began, and left behind
     let left = see("(trap '' TERM; exec sleep 20) >&- 2>&- & echo $!");
     let pid: i32 = String::from_utf8(left.out).unwrap().trim().parse().unwrap();
@@ -174,16 +185,21 @@ fn a_look_says_all_that_it_saw_and_leaves_nothing() {
         assert!(begun.elapsed() < Duration::from_secs(10), "it still runs");
         sleep(Duration::from_millis(5));
     }
-    // it is stopped, whatever it thinks of that
+    // it leads a session of its own, so it finds no terminal that it could be stopped by. And it is stopped, whatever it thinks of that
     let path = folder.join("runs");
     let begun = Instant::now();
-    let stopped = thread::scope(|scope| {
-        scope.spawn(|| {
+    let (stopped, leads) = thread::scope(|scope| {
+        let looks = scope.spawn(|| {
             is_there(&path);
+            let pid = fs::read_to_string(&path).unwrap().trim().parse().ok().and_then(Pid::from_raw);
+            let leads = (pid, getsid(pid).ok(), getpgid(pid).ok());
             go.store(true, Relaxed);
+            leads
         });
-        look(&launch(&format!("trap '' TERM; echo > '{}'; {FOR_A_WHILE}", path.display()), &folder), &go)
+        let stopped = look(&launch(&format!("trap '' TERM; echo $$ > new; mv new '{}'; {FOR_A_WHILE}", path.display()), &folder), &go);
+        (stopped, looks.join().unwrap())
     });
+    assert!(leads.0.is_some() && leads.0 == leads.1 && leads.0 == leads.2, "{leads:?}");
     assert!(stopped.is_err_and(|why| why.code() == ErrorCode::Cancelled) && begun.elapsed() < Duration::from_secs(20));
     go.store(false, Relaxed);
     let mut none = launch("", &folder);

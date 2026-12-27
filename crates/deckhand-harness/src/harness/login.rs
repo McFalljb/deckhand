@@ -3,9 +3,9 @@
 //!
 //! | The shell | The first time | Later |
 //! |---|---|---|
-//! | says it whole, between two marks | that, over what the core began with | the same, for what starts from then on |
+//! | says it whole, between two marks, and no more than counts | that, over what the core began with | the same, for what starts from then on |
 //! | ends without a mark, as one does whose files `exec` another | it is asked once more, and reads only its login files | the same |
-//! | takes too long, or breaks off, or can't be run | what the core began with, and the usual folders that are there. `status` says why | nothing changes, and whoever asked is told why |
+//! | takes too long, says too much, breaks off, or can't be run | what the core began with, and the usual folders that are there. `status` says why | nothing changes, and whoever asked is told why |
 //!
 //! **Each environment has a number.** A worker looks for a program with one, and it is only started with that very one (`Looks`): so a
 //! program is never found by one `PATH` and started with another.
@@ -32,7 +32,7 @@ use crate::{
         },
         on,
     },
-    launch::{self, Env, For, Look, Looked, Spec, UsersOwn},
+    launch::{self, Env, For, Look, Looked, SYSTEMS_PATH, Spec, UsersOwn},
     model::{Model, place::Place},
 };
 
@@ -95,14 +95,15 @@ fn stays(began: &UsersOwn, answers: bool) -> UsersOwn {
     };
     began.iter().filter(|(name, _)| does(name)).map(|(name, is)| (name.clone(), is.clone())).collect()
 }
-/// The `PATH` is in the order of a terminal, and then comes what only the other one has.
+/// The `PATH` is in the order of a terminal, and then comes what only the other one has. If neither has any, it is the system's own.
 pub(super) fn together(began: &UsersOwn, said: Option<UsersOwn>) -> UsersOwn {
     let mut all = stays(began, said.is_some());
     let mut said = said.unwrap_or_default();
     said.retain(|name, _| rule(name).0);
     let paths = [&said, &all].map(|from| from.get(PATH).cloned().unwrap_or_default());
     all.extend(said);
-    all.insert(PATH.into(), path(paths.iter().flat_map(|path| path.split(':'))));
+    let both = path(paths.iter().flat_map(|path| path.split(':')));
+    all.insert(PATH.into(), if both.is_empty() { SYSTEMS_PATH.into() } else { both });
     all
 }
 const PATH: &str = "PATH";
@@ -117,15 +118,22 @@ fn path<'a>(folders: impl Iterator<Item = &'a str>) -> String {
 }
 /// Nobody has set it: only the system's own folders are on it.
 fn is_bare(path: &str) -> bool {
-    path.split(':').all(|folder| ["", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].contains(&folder))
+    path.split(':').all(|folder| folder.is_empty() || SYSTEMS_PATH.split(':').any(|it| it == folder))
 }
 
 // ---- asking the shell
 
-/// Stands before and after what the shell has. (A shell that prints which command it runs prints another text: `COMMAND` has it in two.)
-const MARK: &str = "__deckhand_asks_for_the_environment__";
-/// The program does it, not the shell: this has no text that is read differently somewhere, not in fish, csh or nu either.
-const COMMAND: &str = "printf '%s%s' __deckhand_asks _for_the_environment__; /usr/bin/env -0; printf '%s%s' __deckhand_asks _for_the_environment__";
+/// Stands before what a shell is asked for, and after what has no end of its own. **Between two zeros:** no variable has one in it, so
+/// none can say this in the middle of the answer, whatever is in it.
+const MARK: &[u8] = b"\0__deckhand_asks_for_it__\0";
+/// Has a shell say that. (One that prints which command it runs prints another text: here it is in two. `printf` does it, so that no
+/// shell reads any of this in a way of its own, not fish, csh or nu either.)
+pub(super) const SAYS_MARK: &str = r"printf '\000%s%s\000' __deckhand_asks _for_it__";
+/// What stands before the next mark, and what behind it.
+pub(super) fn at_mark(said: &[u8]) -> Option<(&[u8], &[u8])> {
+    let at = said.windows(MARK.len()).position(|it| it == MARK)?;
+    Some((&said[..at], &said[at + MARK.len()..]))
+}
 
 /// How it is asked.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -137,8 +145,8 @@ enum How {
 }
 impl How {
     fn args(self) -> Vec<String> {
-        let args: &[&str] = if self == Self::Interactive { &["-i", "-l", "-c", COMMAND] } else { &["-l", "-c", COMMAND] };
-        args.iter().map(|arg| arg.to_string()).collect()
+        let args: &[&str] = if self == Self::Interactive { &["-i", "-l", "-c"] } else { &["-l", "-c"] };
+        args.iter().map(|arg| arg.to_string()).chain([format!("{SAYS_MARK}; /usr/bin/env -0; {SAYS_MARK}")]).collect()
     }
 }
 /// (The run is told apart by its number, in its `Step`.)
@@ -158,15 +166,18 @@ pub(super) enum Answer {
     /// It ended by itself, and never came to our command.
     NoMark,
     BrokenOff,
+    /// More than counts. Whatever stands in the part that is there, nobody knows the rest.
+    TooMuch,
 }
 /// (What its files print stands before the first mark, or behind the second.)
 pub(super) fn read(said: &Looked) -> Answer {
-    let find = |text: &[u8]| text.windows(MARK.len()).position(|it| it == MARK.as_bytes());
-    let Some(from) = find(&said.out) else { return if let Exit::Code(_) = said.exit { Answer::NoMark } else { Answer::BrokenOff } };
-    let rest = &said.out[from + MARK.len()..];
-    let Some(to) = find(rest) else { return Answer::BrokenOff };
+    if said.cut {
+        return Answer::TooMuch;
+    }
+    let Some((_, rest)) = at_mark(&said.out) else { return if let Exit::Code(_) = said.exit { Answer::NoMark } else { Answer::BrokenOff } };
+    let Some((all, _)) = at_mark(rest) else { return Answer::BrokenOff };
     // (a name or a value that isn't text can't be passed on)
-    let all = rest[..to].split(|it| *it == 0).filter_map(|entry| str::from_utf8(entry).ok()?.split_once('=')).filter(|(name, _)| !name.is_empty());
+    let all = all.split(|it| *it == 0).filter_map(|entry| str::from_utf8(entry).ok()?.split_once('=')).filter(|(name, _)| !name.is_empty());
     let all: UsersOwn = all.map(|(name, is)| (name.into(), is.into())).collect();
     // (whatever has none didn't come from `env`)
     if all.contains_key(PATH) { Answer::Has(all) } else { Answer::BrokenOff }
@@ -193,21 +204,20 @@ fn login<'a>(cx: &'a mut Cx<'_>) -> &'a mut Login {
 
 pub(super) fn start(cx: &mut Cx<'_>) {
     if !began(cx.model).is_empty() {
-        begins(cx);
+        let _ = begins(cx);
     }
 }
-fn begins(cx: &mut Cx<'_>) {
+/// Which time this is. An error: it is over already, and `fails` has seen to all but whoever calls this.
+fn begins(cx: &mut Cx<'_>) -> Result<u64, Refusal> {
     let login = login(cx);
     assert!(!login.is_at_work, "one after the other");
     (login.asked, login.is_at_work, login.once_more) = (login.asked + 1, true, false);
     let run = login.asked;
-    asks(cx, run, How::Interactive);
+    asks(cx, run, How::Interactive).map(|()| run)
 }
-fn asks(cx: &mut Cx<'_>, run: u64, how: How) {
+fn asks(cx: &mut Cx<'_>, run: u64, how: How) -> Result<(), Refusal> {
     let begun = asking(cx, how).and_then(|look| cx.begin(on::work(Asks(look)), Asked { run, how }));
-    if let Err(why) = begun {
-        fails(cx, run, &why);
-    }
+    begun.inspect_err(|why| fails(cx, run, why))
 }
 fn asking(cx: &Cx<'_>, how: How) -> Result<Look, Refusal> {
     let program = shell(cx.model).ok_or_else(|| Refusal::new(ErrorCode::NotFound, "Deckhand doesn't know which shell is yours."))?;
@@ -229,18 +239,21 @@ impl Step for Asked {
         let came = match came {
             Ok(Answer::Has(said)) => Ok(said),
             Ok(Answer::NoMark) if self.how == How::Interactive => {
-                asks(cx, self.run, How::Login);
+                let _ = asks(cx, self.run, How::Login);
                 return Ok(Done {}.into());
             }
             Ok(Answer::NoMark) => failed("It ended without saying its environment."),
             Ok(Answer::BrokenOff) => failed("It broke off before it had said all of its environment."),
+            Ok(Answer::TooMuch) => failed("It said more than Deckhand reads."),
             Err(why) if why.code() == ErrorCode::Timeout => Err(Refusal::new(ErrorCode::Timeout, format!("It took longer than {} seconds.", Asks::AT_MOST.as_secs()))),
             Err(why) => Err(why),
         };
         match came {
             Ok(said) => {
+                // (its own: what this core began with can have more on it, and that isn't the user's doing)
+                let is_bare = is_bare(&said[PATH]);
                 let users = together(began(cx.model), Some(said));
-                has(cx, self.run, users, None);
+                has(cx, self.run, users, is_bare, None);
             }
             Err(why) => fails(cx, self.run, &why),
         }
@@ -255,18 +268,17 @@ fn fails(cx: &mut Cx<'_>, run: u64, why: &Refusal) {
     let why = format!("{name} didn't say your environment. {}", why.message());
     if number(cx.model) == 0 {
         let users = together(began(cx.model), None);
-        has(cx, run, users, Some(Line::cleaned(&format!("{why} Programs get what Deckhand was started with."))));
+        has(cx, run, users, true, Some(Line::cleaned(&format!("{why} Programs get what Deckhand was started with."))));
     } else {
         ends(cx, run, &Err(Refusal::new(ErrorCode::ProgramFailed, format!("{why} Programs get what they got before."))));
     }
 }
-/// If nobody has set the `PATH`, it gets the usual folders that are there first.
-fn has(cx: &mut Cx<'_>, run: u64, users: UsersOwn, why: Option<Line>) {
-    let said = &users[PATH];
-    // (what nobody could ask the shell for isn't said to be left out)
-    if why.is_none() && !is_bare(said) {
+/// `is_bare`: the shell has set no `PATH`, or didn't say it. Then it gets the usual folders that are there, behind what is on it.
+fn has(cx: &mut Cx<'_>, run: u64, users: UsersOwn, is_bare: bool, why: Option<Line>) {
+    if !is_bare {
         return gets(cx, run, users, why);
     }
+    let said = &users[PATH];
     let on: Vec<_> = said.split(':').filter_map(|folder| Place::new(folder).ok()).collect();
     let usual = node::USUAL.iter().flat_map(|it| it.places(&cx.model.engine.setup().home, |name| users.get(name).map(|is| &**is))).filter(|it| !on.contains(it)).collect();
     let step = Adds { run, users: BeganWith(users), why };
@@ -323,7 +335,7 @@ fn ends(cx: &mut Cx<'_>, run: u64, came: &Result<(), Refusal>) {
     let is_once_more = login.once_more;
     cx.end_of(&end(run), came);
     if is_once_more {
-        begins(cx);
+        let _ = begins(cx);
     }
 }
 fn end(run: u64) -> String {
@@ -347,15 +359,12 @@ impl Handle<Harnesses> for SetupRefreshShellEnv {
             return Err(Refusal::new(ErrorCode::Unsupported, "Deckhand doesn't know which shell is yours."));
         }
         let login = login(cx);
-        let run = login.asked + 1;
-        if login.is_at_work {
+        let run = if login.is_at_work {
             login.once_more = true;
+            login.asked + 1
         } else {
-            begins(cx);
-            if !self::login(cx).is_at_work {
-                return Err(launch::not_now("Too much is being done already for your login shell to be asked."));
-            }
-        }
+            begins(cx)?
+        };
         cx.wait(on::end_of::<()>(&end(run), WAIT), Refreshed)
     }
 }

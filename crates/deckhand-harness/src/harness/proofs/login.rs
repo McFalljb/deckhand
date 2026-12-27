@@ -2,9 +2,12 @@
 
 use std::{
     cell::{Cell, RefCell},
+    ffi::OsStr,
+    path::Path,
     rc::Rc,
 };
 
+use deckhand_files::program::{self, RunLimits};
 use deckhand_protocol::{
     activity::Exit,
     command::desk::SetupRefreshShellEnv,
@@ -31,9 +34,9 @@ pub fn all(of: &[(&str, &str)]) -> UsersOwn {
 /// As a shell prints it, with what its files print before and after.
 pub fn prints(of: &[(&str, &str)]) -> Looked {
     let all: String = of.iter().map(|(name, is)| format!("{name}={is}\0")).collect();
-    Looked { exit: Exit::Code(0), out: format!("Welcome!\n{MARK}{all}{MARK}bye\n").into(), err: b"oh no".into() }
+    Looked { exit: Exit::Code(0), out: format!("Welcome!\n{MARK}{all}{MARK}bye\n").into(), err: b"oh no".into(), cut: false }
 }
-const MARK: &str = "__deckhand_asks_for_the_environment__";
+pub const MARK: &str = "\0__deckhand_asks_for_it__\0";
 pub const BARE: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// As launchd starts a core of a user whose shell this is.
 pub fn began(shell: &str) -> Vec<(&str, &str)> {
@@ -95,7 +98,9 @@ fn the_shells_own_counts_and_what_says_who_somebody_is_never_does() {
         Some(&[("SSH_AUTH_SOCK", "/1p"), ("SAME", "v"), ("PWD", "/shell"), ("OLDPWD", "/x"), ("SHLVL", "3"), ("_", "env"), ("NEW", "1"), ("EMPTY", "x"), ("PATH", "/b:/a:/b")]),
         &[("SSH_AUTH_SOCK", "/1p"), ("SAME", "v"), ("ONLY", "i"), ("PWD", "/began"), ("NEW", "1"), ("EMPTY", "x"), ("PATH", "/b:/a:/usr/bin")],
     );
-    is(&[("HOME", "/h")], None, &[("HOME", "/h"), ("PATH", "")]);
+    // (a core can begin without one, or with an empty one: the system's own programs are always there)
+    is(&[("HOME", "/h")], None, &[("HOME", "/h"), ("PATH", BARE)]);
+    is(&[("PATH", "")], Some(&[("PATH", ":")]), &[("PATH", BARE)]);
     // Nobody's identity comes from either, whoever answers.
     let names = OURS.iter().chain(&CLAUDES).map(|name| name.replace('*', "X")).chain(["DECKHAND_ANY_TOKEN".into()]);
     let who: Vec<_> = names.collect();
@@ -116,10 +121,11 @@ fn the_shells_own_counts_and_what_says_who_somebody_is_never_does() {
 
 #[test]
 fn only_what_stands_whole_between_the_marks_is_an_environment() {
-    let says = |out: &str, exit| match read(&Looked { exit, out: out.into(), err: vec![] }) {
+    let says = |out: &str, exit| match read(&Looked { exit, out: out.into(), err: vec![], cut: false }) {
         Answer::Has(all) => all.into_iter().map(|(name, is)| format!("{name}={is}")).collect::<Vec<_>>().join("|"),
         Answer::NoMark => "no mark".into(),
         Answer::BrokenOff => "broken off".into(),
+        Answer::TooMuch => "too much".into(),
     };
     let ok = Exit::Code(0);
     let whole = format!("noise\n{MARK}PATH=/a:/b\0MULTI=a\nb=c\0EMPTY=\0NONE\0=x\0{MARK}");
@@ -132,6 +138,13 @@ fn only_what_stands_whole_between_the_marks_is_an_environment() {
         assert_eq!(is, if end < 6 + MARK.len() { "no mark" } else { "broken off" }, "cut at {end}");
     }
     assert_eq!(says("killed", Exit::Signal(9)), "broken off");
+    // The mark in a value, or printed by whoever repeats it, is none.
+    let word = MARK.trim_matches('\0');
+    let repeats = format!("{word}\n{MARK}A={word}\0B=x{word}\0PATH=/a\0LAST={word}\0{MARK}");
+    assert_eq!(says(&repeats, ok), format!("A={word}|B=x{word}|LAST={word}|PATH=/a"));
+    // More than counts is no answer, though a whole one stands in the part that is there.
+    let more = Looked { exit: ok, out: whole.clone().into(), err: vec![], cut: true };
+    assert!(matches!(read(&more), Answer::TooMuch));
     assert_eq!(says(&format!("{MARK}HOME=/x\0{MARK}"), ok), "broken off", "no environment is without a PATH");
 }
 
@@ -139,7 +152,11 @@ fn only_what_stands_whole_between_the_marks_is_an_environment() {
 #[test]
 fn a_core_asks_the_users_shell_first_of_all() {
     let (mut desk, asked) = a_core(&began("/bin/zsh"), |launch| {
-        if launch.argv[1] == "-i" { Ok(prints(&[("PATH", "/home/ada/bin:/usr/bin"), ("KEY", SECRET), ("KEPT", "after")])) } else { Ok(Looked { exit: Exit::Code(1), out: vec![], err: vec![] }) }
+        if launch.argv[1] == "-i" {
+            Ok(prints(&[("PATH", "/home/ada/bin:/usr/bin"), ("KEY", SECRET), ("KEPT", "after")]))
+        } else {
+            Ok(Looked { exit: Exit::Code(1), out: vec![], err: vec![], cut: false })
+        }
     });
     let mut user = a_user(&mut desk);
     let it = wish(1, Talk::New);
@@ -149,7 +166,7 @@ fn a_core_asks_the_users_shell_first_of_all() {
     goes_on(&mut desk);
     let was = asked.borrow()[0].clone();
     assert_eq!(was.argv[..4], ["/bin/zsh", "-i", "-l", "-c"]);
-    assert!(!was.argv[4].contains(MARK), "a shell that prints what it runs would print a mark");
+    assert!(!was.argv[4].contains(MARK.trim_matches('\0')), "a shell that prints what it runs would print a mark");
     assert_eq!(
         (&*was.cwd, was.env.iter().cloned().collect::<std::collections::BTreeSet<_>>()),
         ("/home/ada", began("/bin/zsh").iter().map(|(name, is)| format!("{name}={is}")).collect()),
@@ -171,12 +188,13 @@ fn a_core_asks_the_users_shell_first_of_all() {
 #[test]
 fn a_shell_that_doesnt_answer_is_no_empty_answer() {
     type Says = fn(&Launch) -> Result<Looked, Refusal>;
-    let cases: [(Says, usize, Result<(), &str>); 5] = [
+    let cases: [(Says, usize, Result<(), &str>); 6] = [
         // (it runs another shell in its place, and that one has no command)
-        (|launch| Ok(if launch.argv[1] == "-i" { Looked { exit: Exit::Code(0), out: vec![], err: vec![] } } else { prints(&[("PATH", "/profile")]) }), 2, Ok(())),
-        (|_| Ok(Looked { exit: Exit::Code(3), out: b"no".into(), err: vec![] }), 2, Err("It ended without saying its environment.")),
+        (|launch| Ok(if launch.argv[1] == "-i" { Looked { exit: Exit::Code(0), out: vec![], err: vec![], cut: false } } else { prints(&[("PATH", "/profile")]) }), 2, Ok(())),
+        (|_| Ok(Looked { exit: Exit::Code(3), out: b"no".into(), err: vec![], cut: false }), 2, Err("It ended without saying its environment.")),
         (|_| Ok(Looked { out: format!("{MARK}PATH=/half").into(), ..prints(&[]) }), 1, Err("It broke off before it had said all of its environment.")),
-        (|_| Ok(Looked { exit: Exit::Signal(1), out: vec![], err: vec![] }), 1, Err("It broke off before it had said all of its environment.")),
+        (|_| Ok(Looked { exit: Exit::Signal(1), out: vec![], err: vec![], cut: false }), 1, Err("It broke off before it had said all of its environment.")),
+        (|_| Ok(Looked { cut: true, ..prints(&[("PATH", "/half")]) }), 1, Err("It said more than Deckhand reads.")),
         (|_| Err(Refusal::new(ErrorCode::ProgramFailed, "zsh can't be run: no.")), 1, Err("zsh can't be run: no.")),
     ];
     for (says, times, comes) in cases {
@@ -184,7 +202,7 @@ fn a_shell_that_doesnt_answer_is_no_empty_answer() {
         ["/opt/homebrew/bin", "/home/ada/.volta/bin", "/usr/bin"].iter().for_each(|folder| desk.there.0.borrow().files.folder(folder));
         let user = a_user(&mut desk);
         goes_on(&mut desk);
-        let of_shell = asked.borrow().iter().filter(|launch| !launch.argv.last().unwrap().starts_with("command -v")).count();
+        let of_shell = asked.borrow().iter().filter(|launch| !launch.argv.last().unwrap().contains("command -v")).count();
         assert_eq!(of_shell, times, "{comes:?}");
         let why = problem(&desk, &user);
         match comes {
@@ -208,8 +226,12 @@ fn could(desk: &mut Desk, it: &Wish, saw: &Saw) -> Option<ErrorCode> {
 #[test]
 fn a_refresh_changes_all_or_nothing() {
     let says = Rc::new(RefCell::new(Some("/one")));
-    let now = says.clone();
-    let (mut desk, _) = a_core(&began("/bin/zsh"), move |_| now.borrow().map_or_else(|| Err(Refusal::new(ErrorCode::ProgramFailed, "No.")), |path| Ok(prints(&[("PATH", path)]))));
+    let bad = Rc::new(RefCell::new(None::<Looked>));
+    let (now, is_bad) = (says.clone(), bad.clone());
+    let (mut desk, _) = a_core(&began("/bin/zsh"), move |_| {
+        let good = || now.borrow().map_or_else(|| Err(Refusal::new(ErrorCode::ProgramFailed, "No.")), |path| Ok(prints(&[("PATH", path)])));
+        is_bad.borrow().clone().map_or_else(good, Ok)
+    });
     let mut user = a_user(&mut desk);
     let path = |of: &str| format!("{of}:{BARE}");
 
@@ -231,7 +253,16 @@ fn a_refresh_changes_all_or_nothing() {
     assert_eq!(could(&mut desk, &it, &old), Some(ErrorCode::Stale), "though it says the same");
     assert_eq!(answer(&mut desk, &mut user), Some(finished(Heard::Done)));
 
-    // It fails, or takes too long: whoever asked hears it, and all stays.
+    // It says too much, or half of it: whoever asked hears it, and all stays.
+    for (cut, end) in [(true, MARK), (false, "")] {
+        *bad.borrow_mut() = Some(Looked { cut, out: format!("{MARK}PATH=/half\0{end}").into(), ..prints(&[]) });
+        desk.asks(&mut user, SetupRefreshShellEnv {});
+        goes_on(&mut desk);
+        assert_eq!(answer(&mut desk, &mut user), Some(finished(Heard::Refused(ErrorCode::ProgramFailed))));
+        assert_eq!((problem(&desk, &user), has(&desk, "PATH"), number(desk.model())), (None, Some(&*path("/two")), 3));
+    }
+    *bad.borrow_mut() = None;
+    // The same if it fails, or takes too long.
     *says.borrow_mut() = None;
     for is_late in [false, true] {
         desk.asks(&mut user, SetupRefreshShellEnv {});
@@ -280,20 +311,78 @@ fn a_bare_path_gets_the_usual_folders() {
     let user = a_user(&mut desk);
     goes_on(&mut desk);
     assert_eq!((problem(&desk, &user), has(&desk, "PATH")), (None, Some(&*format!("{BARE}:/usr/local/bin:/home/ada/volta/bin"))));
+
+    // It is the shell's own that counts. A core can begin with more, as with a folder of Nix's by launchd: the user hasn't set that.
+    for (shells, usual) in [("/usr/bin:/bin", ":/usr/local/bin"), ("/mine:/usr/bin", "")] {
+        let mut began = began("/bin/sh");
+        began[1].1 = "/nix/bin:/usr/bin:/bin";
+        let (mut desk, _) = a_core(&began, move |_| Ok(prints(&[("PATH", shells)])));
+        desk.there.0.borrow().files.folder("/usr/local/bin");
+        goes_on(&mut desk);
+        let should = if usual.is_empty() { "/mine:/usr/bin:/nix/bin:/bin".into() } else { format!("/usr/bin:/bin:/nix/bin{usual}") };
+        assert_eq!(has(&desk, "PATH"), Some(&*should), "{shells}");
+    }
 }
 
-/// With the shells of this machine, in a home folder of its own: what their files set and print, and what `command -v` ends with.
+/// v1's `login_env_fix_from_claude_session` and `login_env_refresh_from_claude`: the shell would hand on what it is given, as if the user
+/// had set it.
+#[test]
+fn a_shell_isnt_told_of_the_claude_code_that_deckhand_was_started_from() {
+    let theirs = [("CLAUDE_CODE_CHILD_SESSION", "1"), ("CLAUDE_CONFIG_DIR", "/parent"), ("CLAUDE_EFFORT", "max"), ("ANTHROPIC_API_KEY", "k")];
+    // (without the first one nobody was, and then these are the user's own)
+    for (from, stay) in [(0, vec!["ANTHROPIC_API_KEY"]), (1, vec!["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "CLAUDE_EFFORT"])] {
+        let (mut desk, asked) = a_core(&[&began("/bin/zsh")[..], &theirs[from..]].concat(), |launch| {
+            // (as a shell does, it says all that it was given)
+            let given: Vec<_> = launch.env.iter().filter_map(|it| it.split_once('=')).collect();
+            Ok(prints(&given))
+        });
+        let mut user = a_user(&mut desk);
+        for time in ["at first", "later"] {
+            goes_on(&mut desk);
+            let was = asked.borrow().iter().find(|launch| launch.argv[1] == "-i").unwrap().env.clone();
+            let mut names: Vec<_> = was.iter().filter_map(|it| Some(it.split_once('=')?.0)).filter(|it| it.starts_with("CLAUDE") || it.starts_with("ANTHROPIC")).collect();
+            names.sort();
+            assert_eq!(names, stay, "{time}");
+            assert_eq!(has(&desk, "CLAUDE_CONFIG_DIR"), (from == 1).then_some("/parent"), "{time}");
+            asked.borrow_mut().clear();
+            desk.asks(&mut user, SetupRefreshShellEnv {});
+        }
+    }
+}
+
+/// Whoever wants it once more hears why it can't be done, and not that there is too much to do.
+#[test]
+fn a_shell_that_nobody_knows_is_said_to_be_that() {
+    for shell in ["", "zsh"] {
+        let mut began = began(shell);
+        began[1].1 = "";
+        let (mut desk, asked) = a_core(&began, |_| panic!("nobody can be asked"));
+        let mut user = a_user(&mut desk);
+        goes_on(&mut desk);
+        let was = (problem(&desk, &user), number(desk.model()));
+        assert!(was.0.as_ref().unwrap().contains("doesn't know which shell is yours") && was.1 == 1);
+        assert_eq!(has(&desk, "PATH"), Some(BARE), "the system's own programs are there all the same");
+        desk.asks(&mut user, SetupRefreshShellEnv {});
+        assert_eq!(answer(&mut desk, &mut user), Some(Heard::Refused(ErrorCode::NotFound)));
+        assert_eq!(((problem(&desk, &user), number(desk.model())), asked.borrow().len()), (was, 0));
+    }
+}
+
+/// With the shells of this machine, in a home folder of its own: what their files set and print, and how `command -v` answers. They run as
+/// a core runs them: without the terminal that this was started in, and killed if they take too long, or if this fails.
 #[test]
 fn the_shells_of_this_machine_say_it() {
     let mut were = 0;
-    for shell in ["/bin/zsh", "/bin/bash", "/bin/sh", "/bin/dash"].into_iter().filter(|shell| std::path::Path::new(shell).exists()) {
+    for shell in ["/bin/zsh", "/bin/bash", "/bin/sh", "/bin/dash"].into_iter().filter(|shell| Path::new(shell).exists()) {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
         let home = root.join("home/ada");
         let bin = home.join(".nvm/versions/node/v20.1.0/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let files = "echo Welcome\nexport PATH=\"$HOME/own:$PATH\" LINES_OF_IT='a\nb=c' KEPT=after\n";
+        // (paths too, and one of a program that is called like ours)
+        let files = "echo /etc/welcome/scripted\nexport PATH=\"$HOME/own:$PATH\" LINES_OF_IT='a\nb=c' KEPT=after SAYS_MARK=__deckhand_asks_for_it__\n";
         [".zshrc", ".bash_profile", ".profile"].iter().for_each(|file| std::fs::write(home.join(file), files).unwrap());
+        [".zlogout", ".bash_logout"].iter().for_each(|file| std::fs::write(home.join(file), "echo /bye/scripted\nexit 1\n").unwrap());
         let at = place(home.to_str().unwrap());
         let began = [("HOME", at.path().to_str().unwrap()), ("PATH", BARE), ("SHELL", shell), ("KEPT", "before")];
         let mut desk = Desk::with(Setup { data: at.inside("data").unwrap(), home: at.clone(), began_with: BeganWith(all(&began)), ..setup() });
@@ -302,10 +391,12 @@ fn the_shells_of_this_machine_say_it() {
             world.machine = Some((root.clone(), Default::default()));
             world.looks = Some(Rc::new(|look| {
                 let launch = look.launch();
-                let mut command = std::process::Command::new(&launch.argv[0]);
-                let env = launch.env.iter().filter_map(|it| it.split_once('='));
-                let ended = command.args(&launch.argv[1..]).env_clear().envs(env).current_dir(&launch.cwd).stdin(std::process::Stdio::null()).output().unwrap();
-                Ok(Looked { exit: ended.status.code().map_or(Exit::Signal(0), Exit::Code), out: ended.stdout, err: ended.stderr })
+                let args: Vec<_> = launch.argv[1..].iter().map(OsStr::new).collect();
+                let env: Vec<_> = launch.env.iter().filter_map(|it| it.split_once('=')).map(|(name, is)| (name, OsStr::new(is))).collect();
+                let limits = RunLimits { time: Duration::from_secs(10), grace: Duration::ZERO, output: 1 << 20 };
+                let ended = program::look(Path::new(&launch.argv[0]), &args, &env, Path::new(&launch.cwd), limits, &|| false);
+                let ended = ended.map_err(|why| Refusal::new(ErrorCode::ProgramFailed, why.to_string()))?;
+                Ok(Looked { exit: ended.status.code().map_or(Exit::Signal(0), Exit::Code), out: ended.out, err: ended.err, cut: ended.cut })
             }));
         }
         desk.attaches();
@@ -314,7 +405,7 @@ fn the_shells_of_this_machine_say_it() {
         let user = a_user(&mut desk);
         assert_eq!(problem(&desk, &user), None, "{shell}");
         assert!(has(&desk, "PATH").unwrap().starts_with(&format!("{}/own:", home.display())), "{shell}: {:?}", has(&desk, "PATH"));
-        assert_eq!((has(&desk, "LINES_OF_IT"), has(&desk, "KEPT")), (Some("a\nb=c"), Some("after")), "{shell}");
+        assert_eq!((has(&desk, "LINES_OF_IT"), has(&desk, "KEPT"), has(&desk, "SAYS_MARK")), (Some("a\nb=c"), Some("after"), Some("__deckhand_asks_for_it__")), "{shell}");
         let found = |desk: &Desk| installed(desk.model(), &"scripted".parse().unwrap()).expect("it is certain").program.map(|it| it.at.path().to_path_buf());
         assert_eq!(found(&desk), None, "{shell}");
         // (it would leave something if somebody ran it)

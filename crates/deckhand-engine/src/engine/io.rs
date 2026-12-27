@@ -384,9 +384,9 @@ pub trait Outside {
     /// The memory's databases. An error if they can't be opened. Only work in `Pool::Index`, which does one thing at a time, may ask for
     /// them: any other is a mistake of ours, and ends here.
     fn index(&mut self) -> Result<&mut Index, Refusal>;
-    /// Runs a program that only looks, to its end. It is in a process group of its own, and all of that is killed when it has
-    /// ended, or when the job should end before that: nothing of it stays. Of each of its outputs the first 4 MiB count,
-    /// and the rest is read and thrown away.
+    /// Runs a program that only looks, to its end. It leads a session of its own, without a terminal, and all of its process group is
+    /// killed when it has ended, or when the job should end before that: nothing of it stays. Of each of its outputs the first 4 MiB
+    /// count, and the rest is read and thrown away: `Looked::cut` says so.
     fn look(&mut self, look: &Look) -> Result<Looked, Refusal>;
     /// Runs a program that changes something and then ends, like a skill's own check: where, with what and for how long at most it was
     /// told. In a group of its own, as with `look`, which is ended at its end, however that comes. An error: it never began. All else

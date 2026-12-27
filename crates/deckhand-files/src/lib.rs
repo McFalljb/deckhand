@@ -40,5 +40,6 @@ pub mod tree;
 #[cfg(unix)]
 pub mod write;
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
+#[cfg(test)]
 mod syncs;

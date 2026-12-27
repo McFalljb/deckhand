@@ -7,16 +7,16 @@ use deckhand_protocol::{
     caller::AgentRole,
     command::{
         Command, CommandArgs,
-        desk::{ConfirmAccept, Direction, LeftTab, PaneContent, PaneSplit, SessionFocus, TabClose, TabFocus, TabMove, ViewLeftTab, WorkspaceOpen},
+        desk::{ConfirmAccept, Direction, DocDecision, LeftTab, PaneContent, PaneSplit, SessionFocus, TabClose, TabFocus, TabMove, UnsavedFate, ViewLeftTab, WorkspaceOpen},
         files::{
-            ChangeScope, ChangedFile, ChangesCommit, ChangesDiffFile, ChangesDiscard, ChangesList, ChangesListReply, ChangesOpen, ChangesSelect, ChangesStage, ChangesUnstage, CompareWith,
-            DocFollowLink, DocGoto, DocInTab, DocOpen, DocOpenMarkdown, DocScroll, DocTarget, DocViewSource, DocWrap, FileOpen, FileShow, FileTreeFilter, FileTreeReveal, GitState, SelectedChange,
-            Staged,
+            ChangeScope, ChangedFile, ChangesCommit, ChangesDiffFile, ChangesDiscard, ChangesList, ChangesListReply, ChangesOpen, ChangesSelect, ChangesStage, ChangesUnstage, CompareWith, DocChange,
+            DocEdit, DocFollowLink, DocGoto, DocInTab, DocOpen, DocOpenMarkdown, DocOpenReply, DocScroll, DocTarget, DocViewSource, DocWrap, FileOpen, FileShow, FileTreeFilter, FileTreeReveal,
+            GitState, SelectedChange, Staged,
         },
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, ProjectId, SessionId, TabId},
-    message::{CoreMessage, Finally, Finished, ResultMessage, Said},
+    message::{CallWhat, CoreMessage, Finally, Finished, ResultMessage, Said},
     number::Positive,
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyReach, Reach},
     text::{FileArg, Heading, Line, Text, WebAddress},
@@ -233,6 +233,15 @@ impl Machine {
         let pane = layout.pane_of(tab).unwrap();
         (layout.side_of(pane).unwrap(), pane)
     }
+    fn read(&mut self, tab: TabId) -> DocOpenReply {
+        self.desk.asks(&mut self.window, DocOpen { target: DocTarget::Tab(DocInTab { tab }), attach: Some(true), interactive: None });
+        self.works();
+        let answers = self.desk.hears_until(&mut self.window, |it| matches!(it, CoreMessage::Finished(_)));
+        let Some(CoreMessage::Finished(result)) = answers.last() else { panic!("{answers:?}") };
+        let opened = result.answer.clone().read::<DocOpen>().unwrap();
+        assert_eq!(self.desk.bytes(self.window.link, &opened.text), b"b\n");
+        opened
+    }
     fn active(&mut self) -> Option<TabId> {
         self.desk.hears(&mut self.window);
         self.window.views.views().desk.as_ref().unwrap().tab
@@ -268,7 +277,9 @@ fn only_the_user_moves_a_preview_to_files_with_its_place() {
     assert_eq!(it.location(in_files), it.location(editor));
     assert_eq!(it.desk.model()[super::Viewer].pages.get(&tab).unwrap().position.line, Positive::new(73));
     it.does(TabFocus { tab: other }).unwrap();
-    let again = it.asks(&mut agent, shown("plan.md")).0.unwrap();
+    let again = it.asks(&mut agent, FileShow { anchor: Some(Heading::new("plan").unwrap()), ..shown("plan.md") }).0.unwrap();
+    assert_eq!(it.desk.model()[super::Viewer].pages.get(&tab).unwrap().position.line, Positive::new(73));
+    assert!(!it.desk.hears(&mut it.window).iter().any(|it| matches!(it, CoreMessage::Call(call) if matches!(call.what, CallWhat::GoTo(_)))));
     assert!(again.already_open);
     assert_eq!(again.tab, tab);
     assert_eq!(it.location(tab), it.location(editor));
@@ -305,6 +316,7 @@ fn the_editor_keeps_its_document_and_position_but_a_replaced_preview_is_gone() {
     let mut it = Machine::new();
     it.watch();
     let first = it.does(FileOpen { preview: Some(true), ..file("a.txt") }).unwrap().tab;
+    it.read(first);
     let tab = it.does(FileOpen { preview: Some(true), line: Positive::new(8), column: Positive::new(2), ..file("sub/b.txt") }).unwrap().tab;
     assert_ne!(first, tab);
     assert_eq!(it.does(DocWrap { tab: first, on: true }).unwrap_err().code(), ErrorCode::NotFound);
@@ -313,12 +325,7 @@ fn the_editor_keeps_its_document_and_position_but_a_replaced_preview_is_gone() {
     it.does(DocWrap { tab, on: true }).unwrap();
     it.does(DocGoto { tab, line: Positive::new(11).unwrap(), column: None }).unwrap();
     assert_eq!((state(&it).position.line, state(&it).position.column, state(&it).wrap), (Positive::new(11), None, Some(true)));
-    it.desk.asks(&mut it.window, DocOpen { target: DocTarget::Tab(DocInTab { tab }), attach: Some(true), interactive: None });
-    it.works();
-    let answers = it.desk.hears_until(&mut it.window, |it| matches!(it, CoreMessage::Finished(_)));
-    let Some(CoreMessage::Finished(result)) = answers.last() else { panic!("{answers:?}") };
-    let opened = result.answer.clone().read::<DocOpen>().unwrap();
-    assert_eq!(it.desk.bytes(it.window.link, &opened.text), b"b\n");
+    let opened = it.read(tab);
     let was = state(&it);
     assert_eq!(it.does(file("sub/b.txt")).unwrap().tab, tab);
     assert_eq!(state(&it), was);
@@ -333,19 +340,19 @@ fn the_editor_keeps_its_document_and_position_but_a_replaced_preview_is_gone() {
 #[test]
 fn a_relative_link_stays_inside_the_folder_even_through_a_link_on_disk() {
     let mut it = Machine::new();
-    for name in ["plan.md", "more notes.md", "id_test", "../elsewhere.txt"] {
+    for name in ["plan.md", "more notes.md", "acp_token.json", "../elsewhere.txt"] {
         fs::write(it.root.join("w/site").join(name), "# Plan").unwrap();
     }
     std::os::unix::fs::symlink("../elsewhere.txt", it.root.join("w/site/away")).unwrap();
-    std::os::unix::fs::symlink("id_test", it.root.join("w/site/disguise")).unwrap();
+    std::os::unix::fs::symlink("acp_token.json", it.root.join("w/site/disguise")).unwrap();
     it.watch();
     let tab = it.does(markdown(SessionId::here(1))).unwrap().tab;
     let follow = |url: &str| DocFollowLink { tab, url: WebAddress::new(url).unwrap() };
-    for url in ["https://example.invalid", "data:text/plain,b", "%66ile%3A/a", "//somewhere", "../elsewhere.txt", "%2e%2e/elsewhere.txt", "away", "id_test", "disguise"] {
+    for url in ["https://example.invalid", "data:text/plain,b", "%66ile%3A/a", "//somewhere", "../elsewhere.txt", "%2e%2e/elsewhere.txt", "away", "acp_token.json", "disguise"] {
         assert!(it.does(follow(url)).is_err(), "{url}");
         assert_eq!(it.active(), Some(tab));
     }
-    assert_eq!(it.does(file("id_test")).unwrap_err().code(), ErrorCode::CredentialsFile);
+    assert_eq!(it.does(file("acp_token.json")).unwrap_err().code(), ErrorCode::CredentialsFile);
     assert_eq!(it.does(follow("#plan")).unwrap().tab, Some(tab));
     assert_eq!(it.desk.model()[super::Viewer].pages.get(&tab).unwrap().position.anchor, Some(Heading::new("plan").unwrap()));
     let next = it.does(follow("./more%20notes.md#plan")).unwrap().tab.unwrap();
@@ -504,4 +511,174 @@ fn the_ide_split_the_session_preview_and_atlas_keep_their_places() {
         assert_eq!(model[Sessions].sight(session, sessions::Viewer::Window).unwrap().shows(pane), Some(split));
         assert_eq!(model[super::Viewer].pages.get(&split).unwrap().position.line, Positive::new(27));
     }
+}
+
+#[test]
+fn background_open_in_an_empty_session_keeps_every_viewers_keyboard_visible() {
+    for by in ["user", "agent", "plugin"] {
+        let mut it = Machine::new();
+        it.watch();
+        let session = it.does(WorkspaceOpen { path: it.path("w/site") }).unwrap().session;
+        it.does(ViewLeftTab { tab: LeftTab::Sessions, keep_layout: None }).unwrap();
+        let mut browser = it.desk.browser();
+        it.desk.watch(&mut browser, &[ViewName::Desk]);
+        let open = FileOpen { session: Some(session), ..file("a.txt") };
+        let tab = match by {
+            "user" => it.does(FileOpen { background: Some(true), ..open }).unwrap().tab,
+            _ => {
+                let mut who = if by == "agent" { it.desk.agent(1, Level::Free) } else { it.desk.plugin("files", &[deckhand_protocol::plugin::PluginCapability::Focus]) };
+                it.asks(&mut who, open).0.unwrap().tab
+            }
+        };
+        it.desk.hears(&mut browser);
+        it.desk.hears(&mut it.window);
+        for who in [&it.window, &browser] {
+            let desk = who.views.views().desk.as_ref().unwrap();
+            assert_eq!((desk.left_tab, desk.session, desk.tab), (LeftTab::Sessions, Some(session), Some(tab)), "{by}");
+        }
+    }
+}
+
+#[test]
+fn a_dirty_preview_stays_unless_the_user_decides_about_that_revision() {
+    for fate in [None, Some(UnsavedFate::Discard), Some(UnsavedFate::Save)] {
+        let mut it = Machine::new();
+        it.watch();
+        let tab = it.does(FileOpen { preview: Some(true), ..file("a.txt") }).unwrap().tab;
+        let opened = it.read(tab);
+        let doc = opened.doc;
+        let changes = vec![DocChange { at: 0u32.into(), delete: 0u32.into(), insert: "edited ".into() }];
+        let rev = it.does(DocEdit { doc, base_rev: opened.rev, changes, group: None }).unwrap().rev;
+        if let Some(then) = fate {
+            let unsaved = Some(vec![DocDecision { doc, rev: opened.rev, then }]);
+            assert_eq!(it.does(FileOpen { preview: Some(true), unsaved, ..file("sub/b.txt") }).unwrap_err().code(), ErrorCode::UnsavedChanges);
+            assert_eq!(it.active(), Some(tab));
+        }
+        let unsaved = fate.map(|then| vec![DocDecision { doc, rev, then }]);
+        it.does(FileOpen { preview: Some(true), unsaved, ..file("sub/b.txt") }).unwrap();
+        let tabs = &it.window.views.views().tabs.as_ref().unwrap().0;
+        assert_eq!(tabs.get(&tab).map(|it| it.preview), fate.is_none().then_some(false));
+        assert_eq!(fs::read_to_string(it.root.join("w/site/a.txt")).unwrap(), if fate == Some(UnsavedFate::Save) { "edited b\n" } else { "b\n" });
+    }
+}
+
+#[test]
+fn private_files_are_for_the_local_user_but_sign_ins_are_for_nobody() {
+    let mut it = Machine::new();
+    let mut agent = it.desk.agent(1, Level::Free);
+    it.watch();
+    for path in [".env", ".env.example", "id_test", "acp_token.json"] {
+        fs::write(it.root.join("w/site").join(path), "example").unwrap();
+        let reveal = FileTreeReveal { path: Some(FileArg::new(path).unwrap()), tab: None };
+        assert_eq!(it.asks(&mut agent, file(path)).0.unwrap_err().code(), ErrorCode::CredentialsFile);
+        if path == "acp_token.json" {
+            assert_eq!(it.does(file(path)).unwrap_err().code(), ErrorCode::CredentialsFile);
+            assert_eq!(it.does(reveal).unwrap_err().code(), ErrorCode::CredentialsFile);
+        } else {
+            it.does(file(path)).unwrap();
+            it.does(reveal).unwrap();
+        }
+    }
+    for path in [".claude/CLAUDE.md", ".pi/agent/AGENTS.md"] {
+        let path = it.root.join(&HOME[1..]).join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "# Instructions").unwrap();
+        let tab = it.does(WorkspaceOpen { path: FileArg::new(path.to_str().unwrap()).unwrap() }).unwrap().tab.unwrap();
+        it.does(FileTreeReveal { tab: Some(tab), path: None }).unwrap();
+    }
+    for path in ["id_folder", "acp_token.json", &format!("{}/.claude", &HOME[1..])] {
+        fs::create_dir_all(it.root.join(path)).unwrap();
+        assert_eq!(it.does(WorkspaceOpen { path: it.path(path) }).unwrap_err().code(), ErrorCode::CredentialsFile);
+    }
+}
+
+#[test]
+fn the_guide_follows_headings_and_siblings_but_never_escapes_its_folder() {
+    let mut it = Machine::new();
+    let atlas = it.desk.model().engine.data().inside("atlas").unwrap();
+    fs::create_dir_all(atlas.path()).unwrap();
+    for name in ["GUIDE.md", "more.md", "../outside.md"] {
+        fs::write(atlas.path().join(name), "# Help").unwrap();
+    }
+    let tab = it.does(DocOpenMarkdown { path: None, ..markdown(SessionId::here(1)) }).unwrap().tab;
+    let follow = |url: &str| DocFollowLink { tab, url: WebAddress::new(url).unwrap() };
+    assert_eq!(it.does(follow("#help")).unwrap().tab, Some(tab));
+    assert_eq!(it.desk.model()[super::Viewer].pages.get(&tab).unwrap().position.anchor, Some(Heading::new("help").unwrap()));
+    assert_ne!(it.does(follow("more.md#help")).unwrap().tab.unwrap(), tab);
+    assert_eq!(it.does(follow("../outside.md")).unwrap_err().code(), ErrorCode::OutsideProject);
+}
+
+#[test]
+fn a_standalone_tree_is_the_windows_own_until_it_returns_to_a_project() {
+    let mut it = Machine::new();
+    it.session(3, "w/site", Some(it.site));
+    let mut script = it.desk.program(crate::engine::testing::for_script());
+    fs::create_dir(it.root.join("loose")).unwrap();
+    it.watch();
+    let loose = it.does(WorkspaceOpen { path: it.path("loose") }).unwrap().session;
+    it.does(FileTreeFilter { text: Line::new("keep").unwrap() }).unwrap();
+    let reveal = FileTreeReveal { path: Some(FileArg::new("sub/b.txt").unwrap()), tab: None };
+    assert_eq!(it.asks(&mut script, reveal).0.unwrap_err().code(), ErrorCode::NotNow);
+    it.desk.hears(&mut it.window);
+    assert_eq!(it.window.views.views().file_tree.as_ref().unwrap().filter.as_str(), "keep");
+    it.desk.restart(crate::engine::testing::Ends::Killed);
+    it.window = it.desk.window();
+    it.watch();
+    assert_eq!(it.window.views.views().file_tree.as_ref().unwrap().root, it.path("loose"));
+    it.does(SessionFocus { session: SessionId::here(3) }).unwrap();
+    assert_eq!(it.window.views.views().file_tree.as_ref().unwrap().root, it.path("w/site"));
+    it.does(SessionFocus { session: loose }).unwrap();
+    assert_eq!(it.window.views.views().file_tree.as_ref().unwrap().root, it.path("loose"));
+}
+
+#[test]
+fn a_workspace_open_outlives_the_session_that_happened_to_be_current() {
+    let mut it = Machine::new();
+    it.watch();
+    fs::create_dir(it.root.join("loose")).unwrap();
+    let current = it.does(WorkspaceOpen { path: it.path("w/site/a.txt") }).unwrap();
+    let path = it.path("loose");
+    it.desk.asks(&mut it.window, WorkspaceOpen { path });
+    let mut other = it.desk.browser();
+    it.desk.asks(&mut other, close(current.tab.unwrap()));
+    assert_eq!(it.desk.answer(&mut other), Heard::Done);
+    assert!(it.desk.model()[Sessions].session(current.session).is_err());
+    it.works();
+    assert_eq!(it.desk.heard(&mut it.window), [Heard::Pending, finished(Heard::Done)]);
+    assert_eq!(it.window.views.views().file_tree.as_ref().unwrap().root, it.path("loose"));
+}
+
+#[test]
+fn file_show_answers_a_panel_press_once_with_the_tab_it_opened() {
+    use crate::{
+        engine::testing::done,
+        mail::proofs::{has_an_agent, integration},
+    };
+    use deckhand_protocol::{
+        agent::IntegrationAbility,
+        command::agents::{PanelAction, PanelSet},
+    };
+    use serde_json::json;
+    let mut it = Machine::new();
+    it.desk.does(|cx| _ = cx.new_id::<deckhand_protocol::id::Tab>());
+    has_an_agent(&mut it.desk, 1);
+    let mut link = integration(&mut it.desk, 1, &[IntegrationAbility::Panels]);
+    it.watch();
+    let panel: PanelSet = serde_json::from_value(json!({"panel":"files", "rows":[{"id":"one", "text":"File", "opens":true}]})).unwrap();
+    it.asks(&mut link, panel).0.unwrap();
+    it.desk.hears(&mut it.window);
+    let TabShows::Agent(agent) = &it.window.views.views().tabs.as_ref().unwrap().0[&TabId::here(1)].shows else { panic!() };
+    let rev = agent.panels.as_ref().unwrap()[0].rev;
+    let action: PanelAction = serde_json::from_value(json!({"agent":"agt_1", "panel":"files", "rev":rev, "row":"one"})).unwrap();
+    it.desk.asks(&mut it.window, action);
+    let Some(CoreMessage::Call(call)) = it.desk.hears(&mut link).pop() else { panic!() };
+    let CallWhat::Panel(panel) = call.what else { panic!() };
+    let show = |path| FileShow { press: Some(panel.press), ..shown(path) };
+    let tab = it.asks(&mut link, show("a.txt")).0.unwrap().tab;
+    assert_eq!(it.asks(&mut link, show("sub/b.txt")).0.unwrap_err().code(), ErrorCode::Stale);
+    it.desk.answers(&link, call.call, done());
+    let Some(CoreMessage::Finished(result)) = it.desk.hears(&mut it.window).pop() else { panic!() };
+    assert_eq!(result.answer.read::<PanelAction>().unwrap().tab, Some(tab));
+    assert_eq!(it.asks(&mut link, show("a.txt")).0.unwrap_err().code(), ErrorCode::Stale);
+    assert_eq!(it.desk.model()[super::Viewer].pages.iter().count(), 1);
 }

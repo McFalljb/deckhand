@@ -177,6 +177,9 @@ fn comes_to(cx: &mut Cx<'_>, viewer: Viewer, was: &At, now: At) {
         arranged::leaves_atlas(cx, viewer);
     }
     is_at(cx, viewer, now);
+    if viewer == Viewer::Window && was.session != session {
+        workspace::window_focus(cx, session);
+    }
     if let Some(session) = session {
         cx.model[Sessions].has_own_place(session, viewer).expect("whoever brings it there has looked it up");
         has_keyboard(cx, viewer, session);
@@ -302,7 +305,8 @@ pub(super) fn follows(cx: &mut Cx<'_>, session: SessionId, had_files: bool) {
             && let shown_side = side(was.page, &layout, &sight)
             && keyboard != shown_side
         {
-            if !had_files && was.page == LeftTab::Files && shown_side == Side::Files {
+            // With no Main tabs even the Sessions page shows Files. Changing pages cannot bring Main into view.
+            if sight.in_front().is_none() || !had_files && was.page == LeftTab::Files && shown_side == Side::Files {
                 has_keyboard(cx, viewer, session);
             } else {
                 is_at(cx, viewer, At { page: if keyboard == Side::Files { LeftTab::Files } else { sessions_page() }, ..was });

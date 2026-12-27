@@ -80,7 +80,7 @@ pub(super) fn is_hidden(model: &Model, session: SessionId) -> bool {
 /// A folder that was opened by itself: it stands among the workspaces, and in no list of sessions.
 pub(super) fn is_only_a_folder(model: &Model, session: SessionId) -> bool {
     let has_none = |side| model[Sessions].layout(session).is_ok_and(|layout| layout.panes_of(side).all(|pane| layout.strip(pane).next().is_none()));
-    project_of(model, session).is_none() && has_none(Side::Main) && !has_none(Side::Files)
+    project_of(model, session).is_none() && (model[Sessions].session(session).is_ok_and(|row| row.files_only) || has_none(Side::Main) && !has_none(Side::Files))
 }
 
 /// What `workspace` has to know of each project: where work waits it stays on the list, and so do pinned ones.

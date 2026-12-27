@@ -501,6 +501,8 @@ pub(super) fn let_go(cx: &mut Cx<'_>, tab: TabId) {
 pub(super) fn begins(cx: &mut Cx<'_>) {
     let folders: Vec<_> = cx.model[Sessions].sessions.iter().filter_map(|(id, row)| Some((*id, row.works_in.clone()?))).collect();
     folders.into_iter().for_each(|(session, folder)| workspace::works_in(cx, session, Some(folder)));
+    let focused = shown::at(cx.model, Viewer::Window).session;
+    workspace::window_focus(cx, focused);
     let all: Vec<_> = cx.model[Sessions].tabs.iter().filter_map(|(tab, row)| Some((*tab, row.agent.as_ref()?.agent))).collect();
     for (tab, agent) in all {
         let start = harness::started(cx.model, agent).and_then(|its| cx.model[Launches].get(its.child));

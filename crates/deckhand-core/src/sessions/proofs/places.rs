@@ -881,3 +881,20 @@ fn the_column_has_every_session_but_atlass_and_a_mere_folders() {
     let navigation = user.navigation();
     assert_eq!((navigation.attention.unwrap().len(), navigation.waiting_filtered), (4, None));
 }
+
+#[test]
+fn follows_repairs_a_keyboard_left_on_empty_main_even_on_the_sessions_page() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let session = desk.tries(|cx| Ok(begin(cx, false))).unwrap();
+    desk.asks(&mut window, focus(session));
+    assert_eq!(desk.answer(&mut window), Heard::Done);
+    desk.does(|cx| {
+        opens_one(cx, session, 1, a_tab(session, Kind::Doc, false), Front::Behind);
+        // Simulate a background insertion that left the viewer's keyboard in its original pane.
+        let row = cx.model[Sessions].sessions.change(&session).unwrap();
+        row.shown.reverse();
+        shown::follows(cx, session, false);
+        assert_eq!(cx.model[Sessions].sight(session, Viewer::Window).unwrap().in_front(), Some(TabId::here(1)));
+    });
+}

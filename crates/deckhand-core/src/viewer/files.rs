@@ -6,11 +6,11 @@ use deckhand_protocol::{
     authority::Target,
     caller::Caller,
     command::{
-        desk::{Done, LeftTab, OpenedReply, SessionReply, TabReply, WorkspaceOpen},
+        desk::{DocDecision, Done, LeftTab, OpenedReply, SessionReply, TabReply, UnsavedFate, WorkspaceOpen},
         files::{CompareWith, DocFollowLink, DocOpenMarkdown, FileOpen, FileShow, FileShowReply, FileTreeReveal},
     },
     error::{ErrorCode, Refusal},
-    id::{SessionId, TabId},
+    id::{DocId, SessionId, TabId},
     number::Positive,
     text::{FileArg, FileKind, Heading},
     view::DocView,
@@ -32,7 +32,7 @@ use crate::{
     },
     mail,
     model::place::{Place, Words},
-    sessions::{self, Change, Closes, Front, Kind, Sessions, Side, Tab, To},
+    sessions::{self, Change, Closes, Front, Kind, Layout, Sessions, Side, Tab, To},
     tables::IN_TABS,
     workspace::{self, Bounds, For, OpenIn},
 };
@@ -78,7 +78,12 @@ impl Work for Look {
         if found.real.path().iter().any(|part| part.as_encoded_bytes().eq_ignore_ascii_case(b".git")) {
             return Err(Refusal::new(ErrorCode::OutsideProject, "What is in .git is git's own."));
         }
-        if [files.class(&self.named), files.class(&found.real), is.sign_in].iter().any(|class| *class != SignIn::No) {
+        let guarded = |class| match class {
+            SignIn::No => false,
+            SignIn::Private | SignIn::Agents => folder || !self.bounds.is_here(),
+            SignIn::Is | SignIn::Holds => true,
+        };
+        if [files.class(&self.named), files.class(&found.real), is.sign_in].into_iter().any(guarded) {
             return Err(Refusal::new(ErrorCode::CredentialsFile, "This may contain private credentials."));
         }
         Ok((found.real, folder))
@@ -144,7 +149,7 @@ struct Opening {
     was: Option<TabId>,
     view: DocView,
     position: Position,
-    preview: bool,
+    preview: Option<Vec<DocDecision>>,
     behind: bool,
     in_ide: bool,
 }
@@ -170,23 +175,30 @@ impl Opening {
         let was = to.session().and_then(|id| {
             cx.model[Viewer].pages.iter().find_map(|(tab, page)| (page.file == named && page.view == view && cx.model[Sessions].tab(*tab).is_ok_and(|row| row.session == id)).then_some(*tab))
         });
-        Self { to, root, named, was, view, position: Position::default(), preview: false, behind, in_ide }
+        Self { to, root, named, was, view, position: Position::default(), preview: None, behind, in_ide }
     }
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         target(cx, self.to.session(), &self.named)
     }
-    fn open(self, cx: &mut Cx<'_>, real: Place) -> Result<(TabReply, bool), Refusal> {
+    fn ready(&self, cx: &mut Cx<'_>, real: Place) -> Result<(SessionId, Side, Page), Refusal> {
         if self.was.is_some_and(|tab| cx.model[Viewer].pages.get(&tab).is_none_or(|page| page.file != real)) {
             return Err(stale());
         }
         self.root.way_to(&real).ok_or_else(outside)?;
         target(cx, self.to.session(), &real)?;
-        let session = self.to.ensure(cx)?;
+        let session = self.to.clone().ensure(cx)?;
         let row = cx.model[Sessions].session(session)?;
         let side = if row.is_atlas() || self.view == DocView::Page && !row.files_only && !self.in_ide { Side::Main } else { Side::Files };
         let page = Page { file: real, view: self.view, compared_with: None, source: false, wrap: None, position: Position::default() };
-        let (tab, already) = show(cx, session, side, page, self.preview, self.behind)?;
-        if self.position != Position::default() {
+        Ok((session, side, page))
+    }
+    fn open(self, cx: &mut Cx<'_>, real: Place) -> Result<(TabReply, bool), Refusal> {
+        let (session, side, page) = self.ready(cx, real)?;
+        self.place(cx, session, side, page)
+    }
+    fn place(self, cx: &mut Cx<'_>, session: SessionId, side: Side, page: Page) -> Result<(TabReply, bool), Refusal> {
+        let (tab, already) = show(cx, session, side, page, self.preview.is_some(), self.behind)?;
+        if !self.behind && self.position != Position::default() {
             self.position.go(cx, tab);
         }
         Ok((TabReply { session, tab }, already))
@@ -196,16 +208,77 @@ impl Step for Opening {
     type Came = (Place, bool);
     type Reply = TabReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<TabReply> {
-        Ok(self.open(cx, came?.0)?.0.into())
+        let (session, side, page) = self.ready(cx, came?.0)?;
+        let mut replace = None;
+        if let Some(decisions) = &self.preview
+            && let Some(tab) = previous(cx, session, side, &page)?
+        {
+            let closes = Closes { tabs: vec![tab], session: None, comments: None, after: cx.came_after() };
+            let mut keep = IN_TABS.iter().any(|it| !matches!(it.lost(cx, &closes), Ok(None)));
+            for doc in cx.model[Docs].unsaved_in(tab) {
+                if keep || !decisions.iter().any(|it| it.doc == doc) {
+                    keep = true;
+                    break;
+                }
+                let then = docs::decided(cx, doc, decisions)?;
+                let waits = match then {
+                    UnsavedFate::Save => docs::save(cx, doc).map(|()| true)?,
+                    UnsavedFate::Discard => docs::discard(cx, doc),
+                };
+                if waits {
+                    return cx.wait(on::word(docs::SAVE_WAIT), Saved { opening: self, doc, then });
+                }
+            }
+            replace = Some(if keep { Change::Keep(tab) } else { Change::Close(closes) });
+        }
+        // Add first: the last tab going away would close a Files session and its pane.
+        let (reply, _) = self.place(cx, session, side, page)?;
+        if let Some(change) = replace {
+            sessions::change(cx, session, change)?;
+        }
+        Ok(reply.into())
     }
+}
+
+/// We have not replaced any tab yet. Check both the file and the preview again after the save.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Saved {
+    opening: Opening,
+    pub doc: DocId,
+    then: UnsavedFate,
+}
+impl Step for Saved {
+    type Came = Result<(), Refusal>;
+    type Reply = TabReply;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<TabReply> {
+        let result = came?;
+        if self.then == UnsavedFate::Save {
+            result?;
+        }
+        cx.wait(on::work(Look::at(cx, &self.opening.named, false)?), self.opening)
+    }
+}
+
+fn existing(cx: &Cx<'_>, layout: &Layout, page: &Page) -> Option<TabId> {
+    cx.model[Viewer].pages.iter().find_map(|(tab, it)| (layout.member(*tab).is_some() && it.file == page.file && it.view == page.view && it.compared_with == page.compared_with).then_some(*tab))
+}
+/// A new preview takes the place of one in the user's destination pane. A reopen displaces nothing.
+fn previous(cx: &Cx<'_>, session: SessionId, side: Side, page: &Page) -> Result<Option<TabId>, Refusal> {
+    let layout = cx.model[Sessions].layout(session)?;
+    if existing(cx, &layout, page).is_some() {
+        return Ok(None);
+    }
+    let sight = cx.model[Sessions].sight(session, sessions::Viewer::of(&cx.see()))?;
+    let Some(pane) = sight.last_used(&layout, side) else { return Ok(None) };
+    Ok(layout.strip(pane).find(|tab| layout.member(*tab).is_some_and(|it| it.preview) && cx.model[Viewer].pages.get(tab).is_some()))
 }
 
 fn show(cx: &mut Cx<'_>, session: SessionId, side: Side, page: Page, preview: bool, behind: bool) -> Result<(TabId, bool), Refusal> {
     let layout = cx.model[Sessions].layout(session)?;
-    let found = cx.model[Viewer].pages.iter().find(|(tab, it)| layout.member(**tab).is_some() && it.file == page.file && it.view == page.view && it.compared_with == page.compared_with);
+    let found = existing(cx, &layout, &page);
     let front = if behind { Front::Behind } else { Front::Keys };
     let to = To::Side(side);
-    let (tab, already) = if let Some((&tab, _)) = found {
+    let (tab, already) = if let Some(tab) = found {
         let member = layout.member(tab).expect("just found");
         let (keep, was) = (member.preview && !preview, layout.side_of(member.pane));
         if !behind {
@@ -223,9 +296,6 @@ fn show(cx: &mut Cx<'_>, session: SessionId, side: Side, page: Page, preview: bo
         sessions::change(cx, session, Change::New { tab, row, to, front, preview })?;
         docs::shows(cx, tab, page.file.clone());
         cx.model[Viewer].pages.insert(tab, page);
-        if preview {
-            replace_preview(cx, session, tab)?;
-        }
         (tab, false)
     };
     if !behind {
@@ -237,16 +307,6 @@ fn show(cx: &mut Cx<'_>, session: SessionId, side: Side, page: Page, preview: bo
         }
     }
     Ok((tab, already))
-}
-/// Never drop text still in the window, or a comment. Such a preview becomes a kept tab instead.
-fn replace_preview(cx: &mut Cx<'_>, session: SessionId, new: TabId) -> Result<(), Refusal> {
-    let layout = cx.model[Sessions].layout(session)?;
-    let pane = layout.pane_of(new).expect("just opened");
-    let old = layout.strip(pane).find(|tab| *tab != new && layout.member(*tab).is_some_and(|it| it.preview) && cx.model[Viewer].pages.get(tab).is_some());
-    let Some(tab) = old else { return Ok(()) };
-    let closes = Closes { tabs: vec![tab], session: None, comments: None, after: cx.came_after() };
-    let keep = cx.model[Docs].is_shown_in(tab) || IN_TABS.iter().any(|it| !matches!(it.lost(cx, &closes), Ok(None)));
-    sessions::change(cx, session, if keep { Change::Keep(tab) } else { Change::Close(closes) })
 }
 
 impl Handle<Viewer> for FileOpen {
@@ -260,7 +320,9 @@ impl Handle<Viewer> for FileOpen {
         let mut it = Opening::new(cx, self.session, &self.path, Some(false))?;
         it.position = Position { line: self.line, column: self.column, anchor: None };
         it.behind |= self.background == Some(true);
-        it.preview = self.preview == Some(true) && !it.behind && cx.caller.is_user();
+        if self.preview == Some(true) && !it.behind && cx.caller.is_user() {
+            it.preview = Some(self.unsaved.unwrap_or_default());
+        }
         cx.wait(on::work(Look::at(cx, &it.named, false)?), it)
     }
 }
@@ -341,7 +403,11 @@ fn link(cx: &Cx<'_>, it: &DocFollowLink) -> Result<Opening, Refusal> {
     if name.starts_with(['/', '~']) || name.contains([':', '?', '\\']) || name.chars().any(deckhand_protocol::text::unseen) {
         return Err(bad("Only relative file links and headings open here."));
     }
-    let (to, root) = destination(cx, Some(session), &source.file)?;
+    let (to, root) = if cx.caller.is_user() && cx.model.engine.data().inside("atlas/GUIDE.md").as_ref() == Some(&source.file) {
+        (Where::Session(session), source.file.folder().ok_or_else(outside)?)
+    } else {
+        destination(cx, Some(session), &source.file)?
+    };
     if to.session() != Some(session) {
         return Err(stale());
     }
@@ -447,7 +513,9 @@ impl Step for Workspace {
     type Reply = SessionReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<SessionReply> {
         let (real, folder) = came?;
-        let (to, root) = match destination(cx, self.0, &real) {
+        // The session was only a hint, not a requested destination. It may have closed during the lookup.
+        let current = self.0.filter(|id| cx.model[Sessions].session(*id).is_ok());
+        let (to, root) = match destination(cx, current, &real) {
             Ok(found) => found,
             Err(why) if why.code() == ErrorCode::OutsideProject => {
                 let root = if folder { real.clone() } else { real.folder().ok_or_else(outside)? };

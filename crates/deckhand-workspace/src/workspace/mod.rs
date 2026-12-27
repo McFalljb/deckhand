@@ -569,6 +569,25 @@ pub fn project_for(model: &Model, who: &Caller, place: &Place) -> Option<OpenIn>
     };
     it.projects.iter().filter_map(holds).max_by_key(|(depth, _)| *depth).map(|(_, of)| of)
 }
+/// Follow a standalone folder into and out of focus, including when the window is restored.
+/// Other session switches leave the user's explicit project selection alone.
+pub fn window_focus(cx: &mut Cx<'_>, session: Option<SessionId>) {
+    let it = &mut cx.model[Workspace];
+    let of = session.and_then(|id| it.open.get(&id));
+    let alone = session.filter(|_| of.is_some_and(|of| of.alone));
+    if it.standalone.get(&()).copied() == alone {
+        return;
+    }
+    if let Some(id) = alone {
+        it.standalone.insert((), id);
+    } else {
+        if let Some(project) = of.and_then(|of| of.project).filter(|id| it.listed(*id).is_ok()) {
+            it.selected.insert(None, project);
+        }
+        it.standalone.remove(&());
+    }
+    tree::settle(cx);
+}
 /// Show the project or the folder that was opened by itself.
 pub fn shows_files(cx: &mut Cx<'_>, session: SessionId) {
     let Some(of) = cx.model[Workspace].open.get(&session).cloned() else { return };
@@ -576,8 +595,7 @@ pub fn shows_files(cx: &mut Cx<'_>, session: SessionId) {
         projects::selects(cx, project);
     } else if of.alone && matches!(cx.caller, Caller::UserHere {}) {
         opened_alone(cx, &of.folder);
-        cx.model[Workspace].standalone.insert((), session);
-        tree::settle(cx);
+        window_focus(cx, Some(session));
     }
 }
 /// The one that this viewer has chosen, or the first of the list.

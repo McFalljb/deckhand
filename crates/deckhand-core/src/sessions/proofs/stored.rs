@@ -539,3 +539,20 @@ fn a_script_in_an_unreadable_tab_is_still_in_its_session() {
     assert_eq!([closes(2), closes(8)], [Heard::Refused(ErrorCode::UserOnly), Heard::Done]);
     assert!(desk.model()[Sessions].layout(session).unwrap().member(tab(2)).is_some());
 }
+
+#[test]
+fn a_folder_is_not_a_session_even_before_its_first_tab_and_repairs_to_files() {
+    let mut desk = Desk::new();
+    let folder = OpenIn { folder: crate::model::place::Place::new("/w/loose").unwrap(), project: None, alone: true };
+    let session = desk.tries(|cx| Ok(files_session(cx, folder))).unwrap();
+    let empty_is_folder = sidebar::is_only_a_folder(desk.model(), session);
+    desk.does(|cx| opens_one(cx, session, 1, a_tab(session, Kind::Doc, false), Front::Keys));
+    let key = session.to_string();
+    let mut wrong = row(&desk, "sessions", &key);
+    wrong["layout"]["tabs"][0]["pane"] = wrong["layout"]["main"][0]["pane"]["id"].clone();
+    puts(&desk, "sessions", &key, &wrong);
+    desk.restart(Ends::Killed);
+    let layout = desk.model()[Sessions].layout(session).unwrap();
+    assert_eq!(layout.side_of(layout.pane_of(tab(1)).unwrap()), Some(Side::Files));
+    assert!(empty_is_folder && sidebar::is_only_a_folder(desk.model(), session));
+}

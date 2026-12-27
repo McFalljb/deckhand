@@ -141,6 +141,7 @@ impl Numbers for Cx<'_> {
 pub(super) struct Tabs {
     pub known: BTreeMap<TabId, What>,
     pub atlas: bool,
+    pub files_only: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct What {
@@ -161,6 +162,7 @@ impl Tabs {
     pub fn can_be_on(&self, tab: TabId, side: Side) -> bool {
         match (side, self.known.get(&tab)) {
             _ if self.atlas => side == Side::Main,
+            (Side::Main, _) if self.files_only => false,
             (Side::Files, Some(_)) => self.is_file(tab),
             (Side::Main, Some(it)) => it.kind != Kind::Changes,
             (_, None) => true,
@@ -168,13 +170,18 @@ impl Tabs {
     }
     /// The side for one whose place nobody knows.
     pub fn home(&self, tab: TabId) -> Side {
-        if self.is_file(tab) && !self.atlas { Side::Files } else { Side::Main }
+        if self.files_only || self.is_file(tab) && !self.atlas { Side::Files } else { Side::Main }
     }
     /// Whether it may go there from where it is, if it is anywhere.
     fn may_go(&self, tab: TabId, from: Option<Side>, to: Side, by_user: bool) -> Result<(), Refusal> {
         if !self.can_be_on(tab, to) {
-            let why =
-                if to == Side::Files { "Only files and changes are shown there, in the panes for files." } else { "Changes are shown in the panes for files, and not beside the session's agent." };
+            let why = if self.files_only {
+                "A Files session only has panes for files."
+            } else if to == Side::Files {
+                "Only files and changes are shown there, in the panes for files."
+            } else {
+                "Changes are shown in the panes for files, and not beside the session's agent."
+            };
             return Err(Refusal::new(ErrorCode::WrongKind, why));
         }
         if from.is_some_and(|from| from != to) && !by_user {
@@ -211,12 +218,8 @@ pub fn change(cx: &mut Cx<'_>, session: SessionId, mut change: Change) -> Result
     if let Change::New { tab, row, .. } = &change {
         tabs.known.insert(*tab, row.what());
     }
-    let sessions_files_only = sessions.session(session)?.files_only;
     let room = terminal::room_for(&cx.see());
     let now = was.after(&tabs, &change, by, room.as_ref(), cx)?;
-    if sessions_files_only && now.layout.panes_of(Side::Main).any(|pane| now.layout.strip(pane).next().is_some()) {
-        return Err(Refusal::new(ErrorCode::WrongKind, "A Files session only has panes for files."));
-    }
     if let Err(why) = now.check(&tabs) {
         panic!("{change:?} leaves {session} wrong: {why}\n{was:?}\n{now:?}");
     }
@@ -566,7 +569,7 @@ impl Sessions {
     pub(super) fn tabs_of(&self, session: SessionId) -> Tabs {
         let Some(row) = self.sessions.get(&session) else { return Tabs::default() };
         let own = |member: &Member| self.tabs.get(&member.tab).filter(|tab| tab.session == session).map(|tab| (member.tab, tab.what()));
-        Tabs { known: row.layout.tabs.iter().filter_map(own).collect(), atlas: row.atlas }
+        Tabs { known: row.layout.tabs.iter().filter_map(own).collect(), atlas: row.atlas, files_only: row.files_only }
     }
     /// Everybody's who has their own, and the asker's.
     fn sights(&self, session: SessionId, asker: Viewer) -> Vec<(Viewer, Sight)> {
@@ -609,6 +612,7 @@ impl Sessions {
     pub(super) fn check_layouts(model: &Model) {
         let (this, mut panes, mut splits) = (&model[Sessions], BTreeSet::new(), BTreeSet::new());
         for (id, session) in this.sessions.iter() {
+            assert!(!session.files_only || !session.atlas && session.unkept && session.works_in.is_some(), "{id} is not a Files session");
             assert_eq!(session.layout.check(&this.tabs_of(*id)), Ok(()), "{id}");
             assert_eq!(Sight { panes: session.shown.clone(), covers: Covers::default() }.check(&session.layout), Ok(()), "{id} as it is stored");
             let is_its = |member: &Member| this.tabs.find(&member.tab).is_some_and(|tab| tab.is_ok_and(|tab| tab.session == *id) || tab.is_err());

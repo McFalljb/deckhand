@@ -229,6 +229,10 @@ impl Docs {
     pub fn unsaved_revisions(&self) -> impl Iterator<Item = (DocId, Count)> {
         self.open.iter().filter(|(_, doc)| doc.is_unsaved()).map(|(id, doc)| (*id, doc.rev))
     }
+    /// A dirty preview stays even if another tab has the same document open.
+    pub fn unsaved_in(&self, tab: TabId) -> Vec<DocId> {
+        self.unsaved().filter(|id| self.who_has(*id).any(|(_, at)| at == Some(tab))).collect()
+    }
     pub fn is_shown_in(&self, tab: TabId) -> bool {
         self.open.iter().any(|(id, _)| self.who_has(*id).any(|(_, at)| at == Some(tab)))
     }

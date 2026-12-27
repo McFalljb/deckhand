@@ -168,7 +168,7 @@ fn looks(desk: &mut Desk) -> Someone {
     window
 }
 /// An agent of the user's in a tab.
-fn has_an_agent(desk: &mut Desk, n: u64) {
+pub(crate) fn has_an_agent(desk: &mut Desk, n: u64) {
     desk.may(n, Level::Free, None);
     desk.does(|cx| {
         activity::comes(cx, agent(n), activity::testing::new(n));
@@ -179,7 +179,7 @@ fn has_an_agent(desk: &mut Desk, n: u64) {
         sessions::change(cx, SessionId::here(n), sessions::Change::New { tab: tab(n), row, to, front: sessions::Front::Behind, preview: false }).unwrap();
     });
 }
-fn integration(desk: &mut Desk, n: u64, abilities: &[IntegrationAbility]) -> Someone {
+pub(crate) fn integration(desk: &mut Desk, n: u64, abilities: &[IntegrationAbility]) -> Someone {
     let mut given = None;
     desk.does(|cx| given = Some(tokens::give(cx, Token { good: always(), ..token(n) })));
     let integration = Integration { harness: "pi".parse().unwrap(), version: "1".parse().unwrap(), tools: vec![], abilities: abilities.to_vec(), failed: None };

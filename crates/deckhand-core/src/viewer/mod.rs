@@ -55,6 +55,9 @@ impl Domain for Viewer {
         }
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        if let Some(docs::News::Saved { doc, rev, .. }) = news.of() {
+            cx.end(&rev.clone().map(drop), |step: &files::Saved| step.doc == *doc);
+        }
         if let Some(sessions::News::TabClosed(tab)) = news.of() {
             cx.model[Viewer].pages.remove(tab);
             let of = cx.model[Viewer].changes.remove(tab);

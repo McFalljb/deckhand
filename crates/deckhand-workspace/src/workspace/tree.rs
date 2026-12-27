@@ -121,6 +121,9 @@ fn showing(model: &Model) -> BTreeSet<Viewer> {
 }
 /// Whose tree a command changes. Another machine has its own there.
 pub fn whose(cx: &Cx<'_>) -> Result<Viewer, Refusal> {
+    if viewer(cx.caller).is_none() && !is_here(cx.caller) && cx.model[Workspace].standalone.get(&()).is_some() {
+        return Err(no_project());
+    }
     let is_theirs = !matches!(cx.caller, Caller::UserElsewhere { .. });
     is_theirs.then(|| viewer(cx.caller)).ok_or_else(|| Refusal::new(ErrorCode::NotNow, "The window of another machine has trees of its own, and none here."))
 }
@@ -129,9 +132,13 @@ pub fn root<'a>(model: &'a Model, who: &Caller) -> Option<(&'a Place, &'a Place)
     if matches!(who, Caller::UserElsewhere { .. }) {
         return None;
     }
-    if is_here(who)
+    // A script or an agent shares the window's slot, not a second tree of the selected project.
+    if viewer(who).is_none()
         && let Some(id) = model[Workspace].standalone.get(&())
     {
+        if !is_here(who) {
+            return None;
+        }
         let root = super::worked_in(model, *id)?;
         return Some((root, root));
     }

@@ -336,7 +336,7 @@ fn remote_target_exceptions_are_closed() {
     use crate::engine::command::{Remote, remote, stays_here};
     use deckhand_protocol::command::CommandName::{self, *};
     for &name in CommandName::ALL {
-        assert_eq!(stays_here(name), matches!(name, ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink | ConversationResumeCopy));
+        assert_eq!(stays_here(name), matches!(name, ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink | ConversationResumeCopy | PluginApproveRemotePanel), "{name:?}");
     }
     for name in [SessionOpen, SessionMarkUnread, TabClose, PaneSplit, AgentStart, AgentResume, AgentSend, AgentInterrupt, ProjectAdd, ServiceSave, ServiceLogs, PluginApprove, PluginAction] {
         assert_eq!(remote(name), Remote::Pass);

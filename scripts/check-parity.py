@@ -80,7 +80,7 @@ PLAN = "docs/plans/rust-core-rewrite.md"
 RUNNER = "tests/parity"
 TRUNK = "feat/rust-core"
 # What a lane may not touch, because it would be judging itself; and what is told when it does.
-JUDGES = [INVENTORY, LOGIC, "scripts/check-parity.py", "scripts/parity_inventory.py"]
+JUDGES = [INVENTORY, LOGIC, "scripts/check-parity.py", "scripts/parity_inventory.py", "scripts/check-window-rows.py"]
 TOLD = [PLAN, RUNNER, "crates/deckhand-protocol/tests/v1", "crates/deckhand-sim/scenarios", "tests/fixtures.lock"]
 
 STATUSES = ("kept", "merged", "changed by plan", "legacy", "lost")
@@ -257,13 +257,18 @@ def written(root):
         if suite == "formal-smt":
             file = root / "tests/formal/smt/run.mjs"
             return file.is_file() and f"'{name.partition('::')[0]}'" in file.read_text()
-        if suite == WINDOW_ROWS or re.fullmatch(r"window/defaults/tests/\w+\.test\.ts", suite):
-            text, at = (root / suite).read_text() if (root / suite).is_file() else "", 0
-            for part in name.split(" > "):  # its groups, and then itself
-                if (at := text.find(part, at)) < 0:
-                    return False
-                at += len(part)
-            return True
+        if suite == WINDOW_ROWS:
+            kinds = re.search(r"^KINDS = \[(.*?)\]", (root / suite).read_text(), re.M | re.S) if (root / suite).is_file() else None
+            return bool(kinds) and f'"{name}"' in kinds[1]
+        if re.fullmatch(r"window/defaults/tests/\w+\.test\.ts", suite):
+            # its groups, in order, and then itself: each the whole text of a call that no comment holds
+            text = re.sub(r"(?ms)^\s*/\*.*?\*/", "", (root / suite).read_text()) if (root / suite).is_file() else ""
+            for m in re.finditer(r"""^[^/\n]*?\b(?:test|it|describe)(?:\.\w+)*\(\s*(["'`])((?:(?!\1)[^\\]|\\.)*)\1""", text, re.M):
+                said = re.sub(r"\\(.)", r"\1", m[2])
+                if said == name:
+                    return True
+                name = name.removeprefix(said + " > ")
+            return False
         if suite not in words:
             tops = ["window/src"] if suite == "deckhand" else [f"crates/{suite}", f"window/crates/{suite}"]
             words[suite] = code(f for top in tops for f in sorted((root / top).rglob("*.rs")))
@@ -755,7 +760,7 @@ CORE, WEB, SMT = "crates/deckhand-core/src/lib.rs", "web/tests/link.test.ts", "t
 PANEL, WINDOW = "window/defaults/tests/ide.test.ts", "window/src/app.rs"
 CODE = {CORE: "#[test]\nfn it_works() {}\n#[test]\nfn it_fails() {}\nsays! { not_yet 7; }\n", WEB: "test('it says so', () => {});\n", SMT: "const SUITES = [\n  ['scope', scope],\n];\n",
         PANEL: 'test("alone", () => {});\ndescribe("the tree", () => {\n  test("a file opens", () => {});\n});\n', WINDOW: "#[test]\nfn a_menu() {}\n",
-        WINDOW_ROWS: 'KINDS = ["shortcut"]\n', "window/defaults/lib/store.test.ts": 'test("alone", () => {});\n'}
+        WINDOW_ROWS: (REPO / WINDOW_ROWS).read_text(), "window/defaults/lib/store.test.ts": 'test("alone", () => {});\n'}
 A_CASE = '[[step]]\ndo = "stage it"\nsee = { "what is staged" = 1 }\n'
 A_STEP = "#stage it"
 RAN = """<testsuites><testsuite name="deckhand-core">
@@ -996,6 +1001,10 @@ def planted():
         ("a window test that was renamed", both(finished("v2:deckhand::app::a_menu", **excuse), edit(WINDOW, lambda s: s.replace("a_menu", "menus"))), {}, [("test.gone", "a_menu isn't in the code")]),
         ("a panel test that was renamed", both(finished(f"v2:{PANEL}::the tree > a file opens", **excuse), edit(PANEL, lambda s: s.replace("a file", "one"))), {}, [("test.gone", "a file opens isn't in the code")]),
         ("a panel test in another group", finished(f"v2:{PANEL}::the tree > alone", **excuse), {}, [("test.gone", "the tree > alone isn't in the code")]),
+        ("a panel test whose name only got longer", both(finished(f"v2:{PANEL}::alone", **excuse), edit(PANEL, lambda s: s.replace("alone", "alone (v2)"))), {}, [("test.gone", "ide.test.ts::alone isn't in the code")]),
+        ("a panel test that is a comment now", both(finished(f"v2:{PANEL}::alone", **excuse), edit(PANEL, lambda s: "// " + s)), {}, [("test.gone", "ide.test.ts::alone isn't in the code")]),
+        ("a panel test with quotes in its name", both(finished(f'v2:{PANEL}::says "no" > it\'s > so', **excuse), edit(PANEL, lambda s: s + """describe('says "no"', () => {\n  test("it\\'s > so", () => {});\n});\n""")), {}, []),
+        ("a kind that the window's check doesn't have", finished(f"v2:{WINDOW_ROWS}::close", **excuse), {}, [("test.gone", "::close isn't in the code")]),
         ("a test file that is none of the panels'", finished("v2:window/defaults/lib/store.test.ts::alone", **excuse), {}, [("test.gone", "store.test.ts::alone isn't in the code")]),
         ("a kept row whose test never ran on v1", finished(A_TEST, v1_cases=excuse["v1_cases"]), {}, [("test.v1-reason", "neither a pass on v1 nor the reason there is none")]),
         ("a blank for why it never ran on v1", finished(A_TEST, **{**excuse, "no_v1_pass": " "}), {}, [("test.v1-reason", "neither a pass on v1")]),
@@ -1054,6 +1063,7 @@ def planted():
         ("a lane that changes the inventory", in_lane(lambda t, p: item(p, first(p, lane="W3-B")).update(text="8")), lane, [("lane.judge", f"a lane can't change {INVENTORY}"), *USUAL]),
         ("a lane that freezes the inventory", in_lane(lambda t, p: setattr(p, "frozen", True)), lane, [("lane.judge", INVENTORY), ("lane.judge", LOGIC), *USUAL]),
         ("a lane that changes this script", in_lane(edit(JUDGES[2], lambda s: s + "\n")), lane, [("lane.judge", "a lane can't change scripts/check-parity.py"), *USUAL]),
+        ("a lane that changes the window's check", in_lane(edit(WINDOW_ROWS, lambda s: s + "\n")), lane, [("lane.judge", f"a lane can't change {WINDOW_ROWS}"), *USUAL]),
         ("a lane that adds a section to the plan", in_lane(both(edit(PLAN, lambda s: s + "\n### 3.99 What we did instead\n"), lambda t, p: behaviour(p).update(status="changed by plan", plan="§3.99"))), lane, [("plan.place", "§3.99 is no section"), ("told.file", f"changed: {PLAN}"), ("told.status", ""), *USUAL]),
         ("a lane that records passes itself", in_lane(edit(f"{RUNNER}/v1-passes.json", lambda s: s + "\n")), lane, [("told.file", "v1-passes.json"), *USUAL]),
         # the release

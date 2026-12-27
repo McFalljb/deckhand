@@ -76,7 +76,7 @@ fn send(cmd: AgentSend, cx: &mut Cx<'_>, propose: bool) -> Outcome<AgentSendRepl
         notice: None,
     };
     let mail = cx.new_id();
-    let ahead = admit(cx, mail, &m)?;
+    let ahead = admit(cx, mail, &m, true)?;
     message::change(cx, mail, m, if propose { Change::Propose } else { Change::Send });
     let state = message::get(cx.model, mail)?.state;
     let waits = activity::held_up(cx.model, reader, message::is(mail)).map(Line::cleaned);
@@ -89,7 +89,7 @@ impl Handle<Mail> for AgentMailApprove {
             m.pending(cx.now().wall)?;
             return Err(Refusal::new(ErrorCode::NotNow, "It isn't waiting for approval."));
         }
-        admit(cx, self.mail, &m)?;
+        admit(cx, self.mail, &m, false)?;
         message::change(cx, self.mail, m, Change::Send);
         Ok(Done {}.into())
     }
@@ -104,7 +104,7 @@ pub(super) fn still(model: &Model, end: &Sender) -> Result<Option<Place>, Refusa
     }
     Ok(folder)
 }
-fn admit(cx: &mut Cx<'_>, id: MailId, m: &Message) -> Result<u32, Refusal> {
+fn admit(cx: &mut Cx<'_>, id: MailId, m: &Message, charge_rate: bool) -> Result<u32, Refusal> {
     let (from, to, now) = (m.from.agent, m.to.agent, cx.now().wall);
     m.pending(now)?;
     ends::expire(cx);
@@ -149,7 +149,9 @@ fn admit(cx: &mut Cx<'_>, id: MailId, m: &Message) -> Result<u32, Refusal> {
             }
         }
     }
-    rate(cx, from, now)?;
+    if charge_rate {
+        rate(cx, from, now)?;
+    }
     Ok(unread.len() as u32)
 }
 /// Thousandths of a message, so even frequent sends keep the fraction of a second since the last one.

@@ -240,10 +240,12 @@ pub(crate) fn a_burst_then_one_more() {
                 let _ = deckhand_protocol::command::agents::AgentMailCancel { mail: it.mail }.run(cx).unwrap();
             }
         });
-        let args = json!({"mail":first});
-        assert_eq!(code(p.call(0, "agent.mail_approve", args.clone())), ErrorCode::RateLimited);
+        // Approving a previously proposed message does NOT re-charge the sender's rate bucket.
+        p.call(0, "agent.mail_approve", json!({"mail":first})).unwrap();
+        // The (burst + 1)-th send IS rate-limited until the bucket refills.
+        assert_eq!(code(p.propose(json!({"to":"agt_2","text":"one too many"}))), ErrorCode::RateLimited);
         p.desk.later(Duration::from_millis(ms));
-        p.call(0, "agent.mail_approve", args).unwrap();
+        p.propose(json!({"to":"agt_2","text":"after refill"})).unwrap();
     }
 }
 
@@ -259,8 +261,14 @@ fn quiet_until_woken_and_one_number_across_a_restart() {
     };
     let quiet = p.send(1, 2, false).unwrap();
     assert!(heard(&mut p).is_empty());
-    let watch = p.call(1, "agent.watch", json!({"agent":"agt_2","on":["finished"]})).unwrap();
-    assert_eq!(watch["already"], Value::Null);
+    // A quiet FYI never wakes an idle target on its own, so `agent.watch` for `finished` must not hang waiting on it.
+    let watch_quiet = p.call(1, "agent.watch", json!({"agent":"agt_2","on":["finished"]})).unwrap();
+    assert_ne!(watch_quiet["already"], Value::Null, "quiet mail must not block Finished watch");
+    // A waking message waiting for approval DOES hold `finished` until delivered.
+    let pending_wake = p.propose(json!({"to":"agt_2","text":"please wake","wake":true})).unwrap();
+    let watch_wake = p.call(1, "agent.watch", json!({"agent":"agt_2","on":["finished"]})).unwrap();
+    assert_eq!(watch_wake["already"], Value::Null, "waking mail must hold Finished watch");
+    p.call(0, "agent.mail_drop", json!({"mail":pending_wake})).unwrap();
     let question = p.send(1, 2, true).unwrap();
     let batch = heard(&mut p);
     assert_eq!(batch.len(), 2);
@@ -304,9 +312,13 @@ fn unsent_words_do_not_escape_through_a_hook() {
     p.desk.does(|cx| activity::ended(cx, agent(1)));
     assert_eq!(p.inbox(2)[0]["mail"], keep);
     assert_eq!(code(p.call(2, "agent.inbox", json!({"mail":unsent}))), ErrorCode::NotFound);
-    assert_eq!(hook(&mut p), Value::Null);
+    // `keep` is still unacked in flight (re-offered without `unsent`); dropping `keep` clears both inbox and hook.
+    let again = hook(&mut p);
+    assert_eq!(again.as_array().unwrap().len(), 1);
+    assert_eq!(again[0]["news"]["mail"], keep);
     p.call(0, "agent.mail_drop", json!({"mail":keep})).unwrap();
     assert!(p.inbox(2).is_empty());
+    assert_eq!(hook(&mut p), Value::Null);
 }
 
 #[test]
@@ -403,8 +415,10 @@ fn a_terminal_gets_one_fixed_line_behind_held_prompts() {
         activity::began(cx, agent(99), ChildKey::new(99).unwrap());
     });
     let mut writer = desk.program(token(99));
+    let mut sent_ids = Vec::new();
     for _ in 0..2 {
-        said(&mut desk, &mut writer, command("agent.send", json!({"to":to,"text":"Never type this", "wake":true}))).unwrap();
+        let reply = said(&mut desk, &mut writer, command("agent.send", json!({"to":to,"text":"Never type this", "wake":true}))).unwrap();
+        sent_ids.push(reply["mail"].clone());
         desk.later(Duration::ZERO);
     }
     desk.hears(&mut window);
@@ -413,7 +427,14 @@ fn a_terminal_gets_one_fixed_line_behind_held_prompts() {
     assert_eq!(held.len(), 2, "{row:?}");
     assert_eq!(held[0].text.as_str(), "Before");
     let line = held[1].text.as_str();
-    assert!(line.is_ascii() && line.contains("mail_") && !line.contains("Never type"));
+    assert!(line.is_ascii() && line.contains(sent_ids[0].as_str().unwrap()) && !line.contains("Never type"));
+    // Cancelling the first waking message takes back its terminal notice and immediately re-issues one for the second waiting mail.
+    said(&mut desk, &mut writer, command("agent.mail_cancel", json!({"mail":sent_ids[0]}))).unwrap();
+    desk.hears(&mut window);
+    let TabShows::Agent(row) = &window.views.views().tabs.as_ref().unwrap().0[&started.tab.unwrap()].shows else { panic!() };
+    let held = row.held.as_ref().unwrap();
+    assert_eq!(held.len(), 2, "second waiting mail must acquire a replacement terminal notice");
+    assert!(held[1].text.as_str().contains(sent_ids[1].as_str().unwrap()), "replacement notice must name second mail: {}", held[1].text.as_str());
     let drop = command("agent.held", json!({"agent":to,"action":"drop_all","revision":row.held_revision}));
     said(&mut desk, &mut window, drop.clone()).unwrap();
     assert_eq!(code(said(&mut desk, &mut window, drop)), ErrorCode::Stale);
@@ -528,4 +549,37 @@ fn a_receipt_for_a_pointer_is_not_a_read() {
     assert!(read["text"].as_str().unwrap().contains(&format!("\n{long}\n")));
     p.call(2, "agent.reply", json!({"mail":mail,"text":long})).unwrap();
     assert_eq!(p.call(1, "agent.inbox", json!({"mail":mail})).unwrap()["mail"][0]["text"], read["text"]);
+}
+
+#[test]
+fn in_flight_fyi_still_acks_to_read_after_sender_exit_or_mute() {
+    // 1. Sender exits after reader took an FYI (`Is::Given`) but before NewsSeen: NewsSeen still marks it Read and frees the unread slot.
+    let mut p = Peers::new(2);
+    let m1 = p.send(1, 2, false).unwrap();
+    let given = p.call(2, "wait", json!({})).unwrap()["news"][0].clone();
+    assert_eq!(given["news"]["mail"], m1);
+    p.desk.does(|cx| activity::ended(cx, agent(1)));
+    p.desk.says(&p.links[2], &ClientMessage::NewsSeen(NewsSeen { seq: serde_json::from_value(given["seq"].clone()).unwrap() }));
+    assert!(p.inbox(2).is_empty(), "in-flight FYI must transition to Read on NewsSeen after sender exit");
+
+    // 2. Reader is muted after taking an FYI (`Is::Given`) but before NewsSeen: NewsSeen still marks it Read and frees the unread slot.
+    let mut p2 = Peers::new(2);
+    let m2 = p2.send(1, 2, false).unwrap();
+    let given2 = p2.call(2, "wait", json!({})).unwrap()["news"][0].clone();
+    assert_eq!(given2["news"]["mail"], m2);
+    p2.mute(2, true);
+    p2.desk.says(&p2.links[2], &ClientMessage::NewsSeen(NewsSeen { seq: serde_json::from_value(given2["seq"].clone()).unwrap() }));
+    assert!(p2.inbox(2).is_empty(), "in-flight FYI must transition to Read on NewsSeen after mute");
+}
+
+#[test]
+fn sender_exit_revokes_unread_reply_news_before_resume() {
+    let mut p = Peers::new(2);
+    let long = "x".repeat(8 * 1024);
+    let mail = p.send(1, 2, true).unwrap();
+    p.call(2, "agent.reply", json!({"mail":mail,"text":long})).unwrap();
+    // Sender exits before consuming ReplyNews; ReplyNews must be revoked so a resumed run never receives a stale pointer.
+    p.desk.does(|cx| activity::ended(cx, agent(1)));
+    let mail_id: deckhand_protocol::id::MailId = serde_json::from_value(mail).unwrap();
+    assert!(!activity::is_held(p.desk.model(), agent(1), crate::mail::message::is_reply(mail_id)), "stale ReplyNews must be revoked when sender exits");
 }

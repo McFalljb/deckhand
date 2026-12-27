@@ -141,24 +141,37 @@ pub(super) fn change(cx: &mut Cx<'_>, id: MailId, mut m: Message, how: Change) {
     if let Change::Left(who) = how {
         m.left[usize::from(who == reader)] = true;
         if m.over.is_some() {
-            if let Some(held) = m.notice.filter(|held| held.0 == who) {
+            if who == sender && m.question {
+                activity::revoke(cx, sender, is_reply(id));
+            }
+            let took = m.notice.filter(|held| held.0 == who);
+            if let Some(held) = took {
                 harness::take_back(cx, held);
                 m.notice = None;
             }
             cx.model[Mail].messages.insert(id, m);
+            if let Some(held) = took {
+                ends::notice(cx, held.0);
+            }
             return;
         }
         how = Change::End(Reply::Without(NoReply::Gone));
     }
     assert!(m.over.is_none(), "a message ends once");
-    if let Some(held) = m.notice.take() {
+    let took_notice = m.notice.take();
+    if let Some(held) = took_notice {
         harness::take_back(cx, held);
     }
+    let mut keep_in_flight = false;
     if m.state == Queued && !m.paused && !matches!(how, Change::Shown) {
         // Once given out, it counts as delivered. A late receipt must not put it back on another link.
         if !activity::withdraw(cx, reader, is(id)) {
-            activity::revoke(cx, reader, is(id));
-            m.state = Delivered;
+            if matches!(how, Change::Pause) || (matches!(how, Change::End(_)) && sender_left && !m.question) {
+                keep_in_flight = true;
+            } else {
+                activity::revoke(cx, reader, is(id));
+                m.state = Delivered;
+            }
         }
     }
     m.paused = false;
@@ -169,10 +182,10 @@ pub(super) fn change(cx: &mut Cx<'_>, id: MailId, mut m: Message, how: Change) {
             activity::tell(cx, reader, NewsItem::Mail(word), if m.wake { Voice::Wakes } else { Voice::Quiet });
             m.state = Queued;
         }
-        Change::Pause => m.paused = m.state == Queued,
+        Change::Pause => m.paused = m.state == Queued && !keep_in_flight,
         Change::Shown if m.images.is_some() || !fits(&framed(&m.text)) => m.state = Delivered,
         Change::Shown | Change::Read => m.state = Read,
-        Change::End(_) if sender_left && !m.question && m.state == Delivered => {}
+        Change::End(_) if sender_left && !m.question && (keep_in_flight || m.state == Delivered) => {}
         Change::End(reply) => {
             m.state = match &reply {
                 Reply::Text(_) => Answered,
@@ -196,6 +209,9 @@ pub(super) fn change(cx: &mut Cx<'_>, id: MailId, mut m: Message, how: Change) {
     }
     cx.model[Mail].messages.insert(id, m);
     ends::comes(cx, reader);
+    if let Some(held) = took_notice {
+        ends::notice(cx, held.0);
+    }
     if over {
         ends::prune(cx);
     }

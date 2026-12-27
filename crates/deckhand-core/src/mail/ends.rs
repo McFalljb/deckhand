@@ -37,7 +37,7 @@ impl activity::Answered for Questions {
     }
 }
 pub(super) fn comes(cx: &mut Cx<'_>, reader: AgentId) {
-    let waits = cx.model[Mail].messages.iter().any(|(_, m)| m.to.agent == reader && matches!(m.state, AwaitingApproval | Queued) && !m.paused);
+    let waits = cx.model[Mail].messages.iter().any(|(_, m)| m.to.agent == reader && m.wake && matches!(m.state, AwaitingApproval | Queued) && !m.paused);
     activity::more_comes(cx, reader, "mail", waits);
 }
 pub(super) fn start(cx: &mut Cx<'_>) {
@@ -147,7 +147,7 @@ pub(super) fn composed(cx: &mut Cx<'_>, held: harness::HeldId) {
     }
 }
 /// Only a fixed line goes through the composer, behind any prompts. The hook or `wait` still has to take the news.
-fn notice(cx: &mut Cx<'_>, agent: AgentId) {
+pub(super) fn notice(cx: &mut Cx<'_>, agent: AgentId) {
     let all = &cx.model[Mail].messages;
     if all.iter().any(|(_, m)| m.notice.is_some_and(|held| held.0 == agent)) {
         return;

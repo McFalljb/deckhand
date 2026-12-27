@@ -11,7 +11,7 @@ use deckhand_protocol::{
     message::{CommandEvent, Event, EventPlace, Final, Happened, Missed, NoticePosted, WithRefusal, write},
     number::{Count, Serial},
     policy::Reach,
-    text::{HarnessId, Wall},
+    text::{HarnessId, Sha256, Wall},
     version::OrNew,
     view::NoticeRow,
 };
@@ -43,6 +43,8 @@ pub(super) struct Kept {
 /// nobody could tell whose it was.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct About {
+    /// A private event belongs to the credential issued to this run, even on replay.
+    pub(super) recipient: Option<Sha256>,
     tabs: Vec<TabId>,
     sessions: Vec<SessionId>,
     projects: Vec<ProjectId>,
@@ -69,9 +71,24 @@ impl Events {
     pub fn add(&mut self, about: About, client: Option<u64>, at: Wall, what: Happened) -> (Rc<Kept>, Vec<u8>) {
         self.last.seq = count(self.last.seq.get() + 1);
         let event = Event { place: self.last, at, what };
-        let line = write(&event);
-        self.bytes += line.len();
-        let kept = Rc::new(Kept { event, bytes: line.len(), client, about });
+        // Charge the full replay payload, but never send arguments or program output to the audit log.
+        let mut line = write(&event);
+        let bytes = line.len();
+        if matches!(event.what, Happened::PluginExecDone(_) | Happened::PluginAction(_)) {
+            let mut audit = event.clone();
+            match &mut audit.what {
+                Happened::PluginExecDone(done) => {
+                    done.status.stdout = None;
+                    done.status.stderr = None;
+                    done.status.refusal = done.status.refusal.take().map(|why| why.only_code());
+                }
+                Happened::PluginAction(action) => action.args = None,
+                _ => unreachable!(),
+            }
+            line = write(&audit);
+        }
+        self.bytes += bytes;
+        let kept = Rc::new(Kept { event, bytes, client, about });
         self.kept.push_back(kept.clone());
         while self.kept.len() > EVENTS_KEPT_MAX || self.bytes > EVENTS_KEPT_BYTES_MAX {
             self.bytes -= self.kept.pop_front().expect("they have bytes").bytes;
@@ -171,7 +188,7 @@ impl Kept {
         match &self.event.what {
             // these two are for one plugin, whether it listens or not
             Happened::PluginAction(deckhand_protocol::message::PluginActionEvent { plugin, .. }) | Happened::PluginExecDone(deckhand_protocol::message::PluginExecDone { plugin, .. }) => {
-                return reaches && matches!(who, Caller::Plugin { plugin: of } if of == plugin);
+                return reaches && link.token.is_some() && link.token == about.recipient && matches!(who, Caller::Plugin { plugin: of } if of == plugin);
             }
             _ => {}
         }
@@ -218,6 +235,9 @@ pub(super) fn of_command(asked: &Asked, answer: &Final) -> (About, Happened) {
 /// What everybody may know of a command: every id in it, and the numbers and the yes and no of its own fields. Never a text,
 /// for nobody can tell which of them is private, nor anything of what goes through to an app or a plugin.
 fn without_texts(command: &Command) -> Value {
+    if matches!(command, Command::PluginStore(_) | Command::PluginPromptReply(_) | Command::PluginAction(_)) {
+        return Value::Object(Default::default());
+    }
     let written = |command: &Command| serde_json::to_value(command).expect("a command is JSON");
     // An id is what is another text once each names another machine.
     let mut elsewhere = command.clone();

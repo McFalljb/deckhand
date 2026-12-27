@@ -181,6 +181,9 @@ pub struct World {
     pub guarded: Vec<Guarded>,
     /// The programs that are there, beside those that the holder ran.
     pub runs: BTreeSet<ProcessId>,
+    /// A made-up lifetime pipe. A weak reference never keeps a worker alive.
+    hosts: BTreeMap<ProcessId, std::sync::Weak<std::sync::Mutex<Vec<u8>>>>,
+    pub captures: VecDeque<Result<deckhand_files::program::Captured, Refusal>>,
     /// What a worker finds that looks at all of them.
     pub processes: Vec<Lives>,
     /// The system doesn't say which programs are there.
@@ -485,6 +488,21 @@ impl Log for There {
         world.effect = Some((effect, of));
     }
 }
+/// A simulated producer knows which single worker the test installed. As with a real
+/// completion, bind the event at emission, never when somebody asks to replay it.
+pub fn happened(cx: &mut Cx<'_>, what: Happened) {
+    let plugin = match &what {
+        Happened::PluginAction(it) => &it.plugin,
+        Happened::PluginExecDone(it) => &it.plugin,
+        _ => return cx.happened(what),
+    };
+    let caller = Caller::Plugin { plugin: plugin.clone() };
+    let keys: Vec<_> = cx.model.engine.tokens.iter().filter(|(_, token)| token.caller == caller).map(|(key, _)| *key).collect();
+    if let [key] = keys[..] {
+        cx.private_event(key, what);
+    }
+}
+
 /// In milliseconds.
 const DAY: i64 = 24 * 60 * 60 * 1000;
 struct Worker {
@@ -552,6 +570,17 @@ impl Outside for Worker {
     }
     fn run(&mut self, run: &Run) -> Result<git::Ran, Refusal> {
         if self.is_real { run.by(|run| system::run(run, &self.steps)) } else { self.answers().runs(&self.steps, run) }
+    }
+    fn plugin_host(&mut self) -> Result<PluginHost, Refusal> {
+        let mut world = self.there.0.borrow_mut();
+        let process = program(30000 + world.hosts.len() as u32);
+        let input = Arc::new(std::sync::Mutex::new(Vec::new()));
+        world.hosts.insert(process, Arc::downgrade(&input));
+        world.runs.insert(process);
+        Ok(PluginHost::new(process, input))
+    }
+    fn capture(&mut self, run: &Run, input: &[u8], most: usize) -> Result<deckhand_files::program::Captured, Refusal> {
+        if self.is_real { run.by(|run| system::capture(run, input, most, &self.steps)) } else { self.there.0.borrow_mut().captures.pop_front().expect("no scripted output") }
     }
     fn git(&mut self, git: &UsersGit, within: Duration) -> Box<dyn git::Git> {
         if self.is_real { Box::new(system::git(git.env().clone(), vec![], within, self.steps.clone())) } else { Box::new(self.answers().git(&self.steps)) }
@@ -1078,6 +1107,22 @@ impl Desk {
     pub fn may(&mut self, agent: u64, level: Level, reach: Option<Reach>) {
         let is_on = self.cast.is_on;
         self.does(|cx| is_on(cx, AgentId::here(agent), ProjectId::here(agent), level, probe::bounds(reach)));
+    }
+    pub fn plugin_hosts(&self) -> Vec<ProcessId> {
+        self.there.0.borrow().hosts.iter().filter_map(|(id, pipe)| pipe.upgrade().map(|_| *id)).collect()
+    }
+    fn settings_of(&self, process: ProcessId) -> deckhand_protocol::plugin::WorkerSettings {
+        let input = self.there.0.borrow().hosts[&process].upgrade().expect("live host");
+        let bytes = input.lock().unwrap();
+        deckhand_protocol::plugin::HostSettings::read(&bytes[4..]).unwrap().workers.remove(0)
+    }
+    pub fn worker_budget(&self, process: ProcessId) -> deckhand_protocol::plugin::WorkerBudget {
+        self.settings_of(process).budget
+    }
+    /// Connect as the worker that took these settings, through the real hello and token checks.
+    pub fn worker(&mut self, process: ProcessId) -> Result<Someone, Refusal> {
+        let worker = self.settings_of(process);
+        self.opens(Peer::Program { line: vec![process], ours: None }, Kind::Plugin(PluginHello { package: worker.package, token: worker.token }))
     }
     pub fn plugin(&mut self, name: &str, may: &[PluginCapability]) -> Someone {
         let (mut given, package) = (None, Sha256([5; 32]));

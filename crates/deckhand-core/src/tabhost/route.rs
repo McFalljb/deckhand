@@ -231,6 +231,31 @@ impl New {
     }
 }
 
+/// Install the tab before telling the window, like a popup. A second click while loading sees the same tab.
+pub fn plugin_page(cx: &mut Cx<'_>, plugin: deckhand_protocol::id::PluginId, url: &str, label: &str) -> Result<TabId, Refusal> {
+    has_window(cx)?;
+    if cx.model.engine.window().is_none() {
+        return Err(Refusal::new(ErrorCode::NoWindow, "Open a window first."));
+    }
+    let session = sessions::desk(&cx.see()).and_then(|desk| desk.session).or(cx.at().1).ok_or_else(|| Refusal::new(ErrorCode::NotNow, "Open a session first."))?;
+    let url = WebAddress::new(url).map_err(|_| Refusal::new(ErrorCode::BadArguments, "Invalid page."))?;
+    let mut page = Page::new(url.as_str(), &Caller::Plugin { plugin });
+    page.title = Words::new(label);
+    let existing = cx.model[TabHost]
+        .pages
+        .iter()
+        .find_map(|(tab, p)| (p.opened_by_plugin == page.opened_by_plugin && p.same_address(&page) && cx.model[Sessions].tab(*tab).is_ok_and(|t| t.session == session)).then_some(*tab));
+    if let Some(tab) = existing {
+        sessions::change(cx, session, Change::Show { tab, keys: true })?;
+        return Ok(tab);
+    }
+    let new = New::of(cx, session, &url);
+    let (asks, tab) = (new.asks(), new.tab);
+    new.opens(cx, page)?;
+    cx.begin(asks, Told(tab))?;
+    Ok(tab)
+}
+
 /// A page has opened another one, which is there already: its tab comes at once, beside the opener and in its session, whoever looks where.
 /// Then the window is told which tab that is, by the `browser.open` for each such report in their order.
 pub fn popup(cx: &mut Cx<'_>, it: &PopupNews) {

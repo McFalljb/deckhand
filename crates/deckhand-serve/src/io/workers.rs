@@ -16,7 +16,7 @@ use std::{
 
 use deckhand_core::{
     engine::io::{
-        Event, Guarded, Job, Lives, Outside, Pool, ProcessId, Slot,
+        Event, Guarded, Job, Lives, Outside, PluginHost, Pool, ProcessId, Slot,
         files::Files,
         git::{Git, Ran},
     },
@@ -288,6 +288,14 @@ impl Outside for Worker {
     fn run(&mut self, run: &Run) -> Result<Ran, Refusal> {
         run.by(|run| system::run(run, &self.going))
     }
+    fn capture(&mut self, run: &Run, input: &[u8], most: usize) -> Result<deckhand_files::program::Captured, Refusal> {
+        run.by(|run| system::capture(run, input, most, &self.going))
+    }
+    fn plugin_host(&mut self) -> Result<PluginHost, Refusal> {
+        let _busy = Busy::begin(&self.going.shared).ok_or_else(is_ending)?;
+        let core = std::env::current_exe().map_err(|_| Refusal::new(ErrorCode::ProgramFailed, "Cannot locate this core."))?;
+        start_plugin_host(&core)
+    }
     /// (`launch::start` puts nothing into a sandbox yet, so there is no guest that can write to a repository. Whoever builds that has
     /// `UsersGit` say which folders they can write to.)
     fn git(&mut self, git: &UsersGit, within: Duration) -> Box<dyn Git> {
@@ -306,6 +314,22 @@ impl Outside for Worker {
     fn cancelled(&self) -> bool {
         self.going.cancelled.load(Relaxed)
     }
+}
+
+/// Start the host shipped beside this core. It gets nothing from the environment or the holder.
+pub fn start_plugin_host(core: &std::path::Path) -> Result<PluginHost, Refusal> {
+    use std::process::{Command, Stdio};
+    let failed = || Refusal::new(ErrorCode::ProgramFailed, "Deckhand could not start its plugin host.");
+    let mut child = Command::new(core.with_file_name("deckhand-plugin-host")).env_clear().stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| failed())?;
+    let input = child.stdin.take().expect("piped");
+    let pid = child.id();
+    let started = deckhand_os::process::born(rustix::process::Pid::from_child(&child));
+    thread::Builder::new()
+        .spawn(move || {
+            let _ = child.wait();
+        })
+        .map_err(|_| failed())?;
+    Ok(PluginHost::new(ProcessId { pid, started: started.ok_or_else(failed)? }, Arc::new(Mutex::new(input))))
 }
 
 /// When the day began there. (Of a moment that no calendar has: the day in UTC.)

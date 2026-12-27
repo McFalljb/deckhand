@@ -395,6 +395,32 @@ pub trait Work: Debug + PartialEq + Send + 'static {
     const AT_MOST: Duration;
     fn work(self, outside: &mut dyn Outside) -> Result<Self::Made, Refusal>;
 }
+/// A plugin host belongs to this core, not the holder. Its only writer is dropped with the last handle.
+/// The worker sends settings only after the core has bound its credential to this exact process.
+#[derive(Clone)]
+pub struct PluginHost {
+    pub process: ProcessId,
+    input: Arc<std::sync::Mutex<dyn std::io::Write + Send>>,
+}
+impl PluginHost {
+    pub fn new(process: ProcessId, input: Arc<std::sync::Mutex<dyn std::io::Write + Send>>) -> Self {
+        Self { process, input }
+    }
+    pub fn configure(&self, bytes: &[u8]) -> Result<(), Refusal> {
+        self.input.lock().expect("one writer").write_all(bytes).map_err(|_| Refusal::new(deckhand_protocol::error::ErrorCode::ProgramFailed, "The plugin host did not take its settings."))
+    }
+}
+impl PartialEq for PluginHost {
+    fn eq(&self, other: &Self) -> bool {
+        self.process == other.process
+    }
+}
+impl Debug for PluginHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.process.fmt(f)
+    }
+}
+
 /// What a worker may use. A lane that needs something else of the world adds it here, so that the simulator can be it.
 pub trait Outside {
     /// The user's files and folders.
@@ -417,6 +443,10 @@ pub trait Outside {
     /// told. In a group of its own, as with `look`, which is ended at its end, however that comes. An error: it never began. All else
     /// is what became of it, and what it said last.
     fn run(&mut self, run: &Run) -> Result<Ran, Refusal>;
+    /// Like `run`, with stdin and independent limits on stdout and stderr.
+    fn capture(&mut self, run: &Run, input: &[u8], most: usize) -> Result<deckhand_files::program::Captured, Refusal>;
+    /// Starts only Deckhand's own worker host, with no settings yet.
+    fn plugin_host(&mut self) -> Result<PluginHost, Refusal>;
     /// The user's git, for so long from now on, in all.
     fn git(&mut self, git: &UsersGit, within: Duration) -> Box<dyn Git>;
     /// Ends this program and all of its process group: it is asked first, and what is there after 5 s is killed. Is this very

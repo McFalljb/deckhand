@@ -3307,13 +3307,14 @@ deckhand plugin style-set [FLAGS]
 
 Give a session's or file's row a colour, an icon or a place.
 
-  --session TEXT    The row of this session.
-  --path PATH       The row of this file.
-                    One of these is needed: `--session`, or `--path`.
-  --color TEXT      Its colour. Without it: it has the one that Deckhand gives it.
-  --icon TEXT       Its icon. Without it: it has the one that Deckhand gives it.
-  --order NUMBER    Its place: a lower number comes first. Without it: it stays where it is.
-  --hidden[=false]  The row isn't shown, if the user allows that. Without it: it is shown.
+  --session TEXT       The row of this session.
+  --conversation TEXT  The row of this conversation.
+  --path PATH          The row of this file.
+                       One of these is needed: `--session`, `--conversation`, or `--path`.
+  --color TEXT         Its colour. Without it: it has the one that Deckhand gives it.
+  --icon TEXT          Its icon. Without it: it has the one that Deckhand gives it.
+  --order NUMBER       Its place: a lower number comes first. Without it: it stays where it is.
+  --hidden[=false]     The row isn't shown, if the user allows that. Without it: it is shown.
 
 Example:
   deckhand plugin style-set --session ses_3 --color success
@@ -3326,7 +3327,7 @@ deckhand plugin style-clear [FLAGS]
 
 Take your own styles away: those that match, or all.
 
-  --of TEXT   Those of `session` rows, or of `file` rows.
+  --of TEXT   Those of `session`, `conversation` or `file` rows.
   --row TEXT  Those of one row: a session's id, or a file's whole path.
   --all       All that you gave.
               One of these is needed: `--of`, `--row` or both, or `--all`.

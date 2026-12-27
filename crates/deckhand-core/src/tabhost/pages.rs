@@ -55,6 +55,12 @@ impl Page {
         let opened_by_plugin = if let Caller::Plugin { plugin } = by { Some(plugin.clone()) } else { None };
         Self { address: Words::new(&told(address)), title: Words::new(""), opened_by, opened_by_plugin }
     }
+    /// A browser writes the slash of the root path even when the card left it out.
+    pub fn same_address(&self, other: &Self) -> bool {
+        let root = |s: &str| s.split_once("://").is_some_and(|(_, host)| !host.contains(['/', '?', '#']));
+        let (a, b) = (self.address.told(), other.address.told());
+        a == b || root(a) && b.strip_suffix('/') == Some(a) || root(b) && a.strip_suffix('/') == Some(b)
+    }
     /// A page without a title goes by its address.
     pub fn title(&self) -> &str {
         match (self.title.told(), self.address.told()) {
@@ -163,7 +169,10 @@ pub fn report(cx: &mut Cx<'_>, it: PageNews) {
     let (mut page, mut now) = (it.page, known.clone());
     // (one that isn't loaded can have no address to say, and is still at the one that it had)
     if !page.url.is_empty() {
-        (now.address, now.title) = (Words::new(&told(&page.url)), Words::new(Line::cleaned(&it.title).as_str()));
+        now.address = Words::new(&told(&page.url));
+        if now.opened_by_plugin.is_none() || now.title.told().is_empty() || !now.same_address(known) {
+            now.title = Words::new(Line::cleaned(&it.title).as_str());
+        }
     }
     page.url = String::new();
     page.popup.iter_mut().for_each(|popup| popup.url = told(&popup.url));

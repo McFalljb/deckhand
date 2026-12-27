@@ -614,7 +614,7 @@ impl StandIn {
         match read(what)? {
             Happened::Command(_) => wrong("the engine itself says that a command was done"),
             what => {
-                self.desk.does(|cx| cx.happened(what));
+                self.desk.does(|cx| crate::engine::testing::happened(cx, what));
                 Ok(())
             }
         }

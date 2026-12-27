@@ -49,7 +49,7 @@ PURE += [f"deckhand_files::secrets::{it}" for it in ("hidden", "last_lines", "Be
 PURE += [f"deckhand_files::{it}" for it in ("read::is_text", "credentials::is_secret_name", "tree::is_unfinished")]  # they look at a text or a name
 PURE += ["deckhand_files::credentials::SIGN_INS"]  # five names of files
 PURE += ["deckhand_files::git"]  # the same with the git that somebody gives them: only `system` makes one
-PURE += [f"deckhand_files::program::{it}" for it in ("AFTER", "Answer", "End", "Ran", "Run", "RunError")]
+PURE += [f"deckhand_files::program::{it}" for it in ("AFTER", "Answer", "Captured", "End", "Ran", "Run", "RunError")]
 # What a release is signed with. (Not `CoreArchive`: that unpacks.)
 PURE += [f"deckhand_release::{it}" for it in ("Asset", "CdHash", "Digest", "Manifest", "PublicKey", "Refused", "SIG_FILE_MAX", "Version", "app_name")]
 

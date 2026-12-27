@@ -242,7 +242,7 @@ fn what_happens_on_another_machine_is_for_whoever_reaches_there() {
             serde_json::json!({ "event": "plugin.exec_done", "plugin": "clock", "status": { "exec": format!("exec_1{machine}"), "state": "done" } }),
         ] {
             let of_a_plugin = what["event"] == "plugin.exec_done";
-            desk.does(|cx| cx.happened(serde_json::from_value(what.clone()).unwrap_or_else(|why| panic!("{what}: {why}"))));
+            desk.does(|cx| testing::happened(cx, serde_json::from_value(what.clone()).unwrap_or_else(|why| panic!("{what}: {why}"))));
             last += 1;
             let hear = [!of_a_plugin, !of_a_plugin && machine.is_empty(), !of_a_plugin && machine.is_empty(), !of_a_plugin, of_a_plugin && machine.is_empty()];
             for (client, hears) in all.iter_mut().zip(hear) {

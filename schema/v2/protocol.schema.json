@@ -21269,6 +21269,22 @@
       ],
       "type": "string"
     },
+    "DeskSurface": {
+      "description": "Agent and script contributions, for the user only. `DeskView.styles` merges all callers' styles at display time.",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/Caller"
+        },
+        "shown": {
+          "$ref": "#/$defs/PluginShown"
+        }
+      },
+      "required": [
+        "by",
+        "shown"
+      ],
+      "type": "object"
+    },
     "DeskView": {
       "properties": {
         "atlas_open": {
@@ -21305,6 +21321,24 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "styles": {
+          "items": {
+            "$ref": "#/$defs/PluginStyle"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "surfaces": {
+          "items": {
+            "$ref": "#/$defs/DeskSurface"
+          },
+          "type": [
+            "array",
+            "null"
           ]
         },
         "tab": {
@@ -48614,6 +48648,7 @@
     "StyledKind": {
       "enum": [
         "session",
+        "conversation",
         "file"
       ],
       "type": "string"
@@ -48634,6 +48669,23 @@
           "required": [
             "kind",
             "session"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "conversation": {
+              "$ref": "#/$defs/ConversationId"
+            },
+            "kind": {
+              "const": "conversation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "conversation"
           ],
           "type": "object"
         },

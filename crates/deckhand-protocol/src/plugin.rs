@@ -2,7 +2,7 @@
 //! A service's spec is here too, since a plugin can bring one.
 
 use crate::{
-    id::{MachineId, PluginId, SessionId},
+    id::{ConversationId, MachineId, PluginId, SessionId},
     json::{self, BadJson, Json},
     limits::{CLIENT_JSON, HOST_SETTINGS_BYTES_MAX},
     macros::{args, checked, choice, names, wire},
@@ -169,15 +169,17 @@ args! {
     pub struct PluginBar { id: Line, text: Line, on: OrAll<OneSession> ; tone: crate::command::agents::Tone, action: Line }
     pub struct PluginStyle { on: StyledRow ; color: Line, icon: Line, order: i32, hidden: bool }
     pub struct StyledSession { session: SessionId }
+    pub struct StyledConversation { conversation: ConversationId }
     pub struct StyledFile { path: String }
 }
 crate::macros::choice! {
-    pub enum StyledKind { Session, File }
+    pub enum StyledKind { Session, Conversation, File }
 }
 crate::macros::union! {
     "kind"
     pub enum StyledRow {
         Session(StyledSession) = "session",
+        Conversation(StyledConversation) = "conversation",
         File(StyledFile) = "file",
     }
 }

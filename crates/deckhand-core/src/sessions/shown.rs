@@ -493,6 +493,8 @@ pub fn desk(see: &See<'_>) -> Option<DeskView> {
     let session = at.session.filter(is_told);
     let tab = session.and_then(|session| sessions.sight(session, viewer).ok()?.in_front()).filter(|tab| agents::may_see(see, *tab));
     Some(DeskView {
+        surfaces: None,
+        styles: None,
         atlas_open: session.is_some_and(|session| is_atlas(see.model, session)),
         left_tab: at.page,
         project: workspace::selected(see.model, see.who),

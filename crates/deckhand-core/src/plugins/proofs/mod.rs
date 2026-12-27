@@ -1,4 +1,6 @@
 //! A user sees, approves and stops packages on the made-up disk, through the command gate.
+mod runtime;
+pub(crate) use runtime::{exec_bounds, exec_streams, prompt_bounds, store_bounds, strikes, surface_bounds, worker_budget};
 use std::{collections::BTreeMap, time::Duration};
 
 use crate::{
@@ -135,7 +137,9 @@ fn level(desk: &mut Desk, user: &mut Someone, preset: Level) {
     ask(desk, user, PolicySet { place: Place::Default(Yes), change: PolicyChange::Preset(PolicyPreset { preset, role: None }) }).unwrap();
 }
 fn running() -> (Desk, Someone, Sha256) {
-    let mut desk = Desk::new();
+    running_in(Desk::new())
+}
+fn running_in(mut desk: Desk) -> (Desk, Someone, Sha256) {
     let mut user = desk.window();
     let (fs, at) = disk(&desk);
     fs.put(at.path().join("plugin.toml"), A);
@@ -406,7 +410,7 @@ fn proposed_copy_goes_back_and_stays_off() {
     let again = ask(&mut desk, &mut agent, propose(B)).unwrap();
     assert_eq!(again.package, b);
     assert_eq!(crate::ledger::agent_changes(desk.model(), deckhand_protocol::command::library::LedgerKind::Plugin, Wall::at(0)).0, 2);
-    assert_eq!(ask(&mut desk, &mut user, PluginRevert { plugin: id(), restore_data: Some(true) }), Err(ErrorCode::Unsupported));
+    assert_eq!(desk.model()[Plugins].data.get(&id()).unwrap().saved.as_ref().unwrap().0, a);
     let revert = PluginRevert { plugin: id(), restore_data: None };
     let back = ask(&mut desk, &mut user, revert.clone()).unwrap();
     assert!(back.went_back && back.package == a && current(desk.model(), &id()).is_none());
@@ -623,4 +627,21 @@ fn undoing_approved_source_after_newer_proposal_stops_it_and_preserves_agent_fla
     assert!(current(desk.model(), &id()).is_none());
     let final_row = ask(&mut desk, &mut user, PluginList {}).unwrap().plugins.remove(0);
     assert_eq!(final_row.state, PluginState::Disabled);
+}
+
+#[test]
+pub(crate) fn metric_tail() {
+    let (mut d, mut user, _) = running();
+    let (fs, root) = disk(&d);
+    let log = d.model().engine.data().inside("v2/commands.log").unwrap();
+    let event = d.there.0.borrow().happened.iter().find(|s| s.contains("plugin.set_enabled")).unwrap().clone();
+    fs.put(log.path(), format!("{event}\n{}\n{event}\n{event}\n", " ".repeat(2 << 20)));
+    fs.put(root.path().join("plugin.toml"), A.replace("icon=", "metric='commands.plugin.set_enabled'\nicon="));
+    reload(&mut d, &mut user);
+    let metric = |d: &mut Desk, user: &mut Someone| ask(d, user, PluginList {}).unwrap().plugins.remove(0).promise.unwrap().now;
+    assert_eq!(metric(&mut d, &mut user), Some(2.));
+    fs.put(log.path(), format!("{event}\n"));
+    d.later(Duration::from_secs(5));
+    rests(&mut d);
+    assert_eq!(metric(&mut d, &mut user), Some(1.));
 }

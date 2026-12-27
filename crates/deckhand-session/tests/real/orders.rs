@@ -288,8 +288,16 @@ fn plays(steps: &[Step], large_view: u32) -> Result<Vec<&'static str>, String> {
 
 #[test]
 fn each_ends_once_nothing_is_done_twice_and_the_copy_is_the_cores() {
+    each_ends_once(25, &["done", "a lost link"]);
+}
+#[test]
+#[ignore = "the same for long: eight times as many histories"]
+fn each_ends_once_in_many_more_histories_too() {
+    each_ends_once(200, &["done", "refused", "not run", "unknown", "a lost link"]);
+}
+fn each_ends_once(cases: u32, comes: &[&str]) {
     let seen = RefCell::new(BTreeMap::<&str, u32>::new());
-    let mut runner = TestRunner::new(Config { cases: 200, max_shrink_iters: 200, failure_persistence: None, ..Config::default() });
+    let mut runner = TestRunner::new(Config { cases, max_shrink_iters: 200, failure_persistence: None, ..Config::default() });
     // (with few bytes in one message, the views come in pieces, too)
     let histories = (prop::collection::vec(step(), 1..40), prop_oneof![Just(3000_u32), Just(16 << 20)]);
     let played = runner.run(&histories, |(steps, large_view)| {
@@ -299,7 +307,7 @@ fn each_ends_once_nothing_is_done_twice_and_the_copy_is_the_cores() {
     played.unwrap_or_else(|why| panic!("{why}"));
     let seen = seen.into_inner();
     println!("{seen:?}");
-    for what in ["done", "refused", "not run", "unknown", "a lost link"] {
+    for what in comes {
         assert!(seen.contains_key(what), "{what} never came: {seen:?}");
     }
 }

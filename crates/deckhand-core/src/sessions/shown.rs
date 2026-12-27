@@ -261,7 +261,7 @@ fn next_after_close(model: &Model) -> Option<SessionId> {
     open.iter().rev().find(|id| !is_anothers(id)).or(open.last()).copied()
 }
 /// The agent that a session is for.
-pub(super) fn main_agent(model: &Model, session: SessionId) -> Option<deckhand_protocol::id::AgentId> {
+pub(crate) fn main_agent(model: &Model, session: SessionId) -> Option<deckhand_protocol::id::AgentId> {
     let sessions = &model[Sessions];
     let layout = sessions.layout(session).ok()?;
     layout.tabs.iter().filter_map(|it| sessions.tabs.get(&it.tab)).find(|tab| tab.stays && tab.agent.is_some())?.agent.as_ref().map(|its| its.agent)

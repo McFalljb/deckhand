@@ -1443,7 +1443,7 @@ export type CommentOnTab = { tab: TabId, what: Line, crop?: ImageData, };
 /**
  * A part of Deckhand's own window: what drew it, from which file, and where in the tree of components.
  */
-export type CommentOnWindow = { component: Line, drawn_by?: Line, file?: Line, path?: Line, role?: Line, label?: Line, visible?: boolean, props?: Json, client?: Line, width?: number, height?: number, };
+export type CommentOnWindow = { component: Line, drawn_by?: Line, file?: Line, path?: Line, role?: Line, label?: Line, visible?: Text, props?: Json, client?: Line, width?: number, height?: number, };
 export type CommentReply = { comment: CommentId, };
 export type CommentResolve = { comment: CommentId, resolved: boolean, };
 /**

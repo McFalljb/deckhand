@@ -50,8 +50,8 @@ use deckhand_protocol::{
 };
 
 pub use agents::{
-    Account, Known, New, Title, again, answered, asked, asks_there, began, comes, does, does_behind, ended, forgotten, is_at, is_ending, is_linked, is_there, known, mute, never_ran, prompted, stops,
-    taken_over, warned, was_read,
+    Account, Known, New, Title, again, answered, asked, asks_there, began, comes, does, does_behind, ended, forgotten, is_at, is_ending, is_linked, is_there, known, link, mute, never_ran, prompted,
+    stops, taken_over, warned, was_read,
 };
 pub use asks::in_confirmations;
 pub use news::{Voice, can_tell, has_unread_news, held_up, is_held, revoke, says, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};

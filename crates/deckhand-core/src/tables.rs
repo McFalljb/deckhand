@@ -71,7 +71,7 @@ domains! {
     mail: Mail [Workspace Activity Harnesses Sessions];
     viewer: Viewer [Workspace Docs Sessions];
     tabhost: TabHost [Workspace Terminals Activity Sessions];
-    comments: Comments [Docs Activity Harnesses Sessions TabHost];
+    comments: Comments [Activity Harnesses Sessions];
     web: Web [Docs Activity Sessions TabHost];
     atlas: Atlas [Settings Memory Ledger Harnesses Activity Sessions];
     jobs: Jobs [Settings Policy Workspace Docs Terminals Launches Activity Ledger Harnesses Sessions Viewer Atlas];

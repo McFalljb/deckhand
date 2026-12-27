@@ -283,6 +283,16 @@ impl Hand {
         said.pop().unwrap()
     }
 }
+/// A running terminal agent whose line is ready for a prompt, for users of the composer above sessions.
+pub(crate) fn ready_for_a_prompt() -> (Desk, Someone, AgentStarted, ChildKey) {
+    let mut hand = Hand::new();
+    let its = hand.talks();
+    let child = hand.child(its.agent);
+    hand.desk.later(Duration::from_millis(250));
+    hand.prints(child, "\x1b[?2004h");
+    (hand.desk, hand.window, its, child)
+}
+
 fn start(session: Option<SessionId>) -> AgentStart {
     let place = if session.is_some() { AgentPlace::Tab(AsTab { session, reason: None }) } else { AgentPlace::Session(AsSession { project: None }) };
     serde_json::from_value(json!({ "harness": "scripted", "place": place })).unwrap()

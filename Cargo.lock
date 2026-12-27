@@ -543,6 +543,7 @@ name = "deckhand-core"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "base64 0.23.1",
  "deckhand-activity",
  "deckhand-docs",
  "deckhand-engine",

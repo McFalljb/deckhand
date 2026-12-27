@@ -50,12 +50,15 @@ pub(crate) mod proofs;
 
 pub use again::Later;
 pub use agents::Its;
+pub(crate) use agents::may_see_session;
 pub use arranged::navigation;
 pub use attention::attention;
 pub use close::{Closes, InTabs};
 pub use mark::{Tabs, asks, sees_all};
 pub use membership::{Change, Front, Layout, Side, To, begin, change};
+pub(crate) use panes::meant;
 pub use panes::panes;
+pub(crate) use shown::main_agent;
 pub use shown::{desk, shows_atlas};
 pub use sidebar::in_projects;
 pub use sight::{Sight, Viewer};

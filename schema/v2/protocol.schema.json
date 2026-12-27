@@ -20022,9 +20022,13 @@
               ]
             },
             "visible": {
-              "type": [
-                "boolean",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "width": {

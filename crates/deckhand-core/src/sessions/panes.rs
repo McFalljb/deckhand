@@ -82,7 +82,7 @@ pub(super) fn own_session(cx: &Cx<'_>) -> Option<SessionId> {
     session.or_else(|| Some(*with(tab?)?.0))
 }
 /// The session of somebody who names none: the one they are in, or the one that they look at.
-pub(super) fn meant(cx: &Cx<'_>, session: Option<SessionId>) -> Result<SessionId, Refusal> {
+pub(crate) fn meant(cx: &Cx<'_>, session: Option<SessionId>) -> Result<SessionId, Refusal> {
     session.or_else(|| own_session(cx)).or_else(|| looks_at(cx)).ok_or_else(|| not_now("You have no session in front of you, so say which one."))
 }
 /// The session in which they are shown such a thing.

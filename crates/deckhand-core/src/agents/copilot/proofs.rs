@@ -12,29 +12,34 @@ use deckhand_protocol::{
     },
     error::{ErrorCode, Refusal},
     hello::{Client, ProgramHello},
+    id::{ConversationId, SkillId},
+    limits,
     message::CoreMessage,
-    text::{Secret, Text},
+    text::{Line, Secret, Text, Wall},
     view::HeldWhy,
 };
 use serde_json::{Value, json};
 
+use super::{Copilot, copilot_skills};
 use crate::{
     activity,
     engine::{
+        Setup,
         io::Peer,
-        testing::{Desk, Ends, Heard, Someone},
+        testing::{ALL, Desk, Ends, Heard, Someone, a_worker, disk::Disk, setup},
     },
-    harness::{self, Do},
+    harness::{self, Do, Harness, Which},
     launch,
+    model::place::Place,
     probe::Probe,
 };
 
 fn desk(release: &str) -> (Desk, Someone) {
-    let mut desk = Desk::new();
+    let mut desk = Desk::of(Setup { installed: None, ..setup() }, &ALL);
     desk.attaches();
     let bin = format!("/opt/Caskroom/copilot-cli/{release}");
     let disk = desk.there.0.borrow().files.clone();
-    let (cli, plugin) = super::installed(desk.model().engine.data()).unwrap();
+    let (cli, plugin) = super::installation(desk.model().engine.data(), None).unwrap();
     disk.put(&cli, "stand-in");
     disk.mode(cli, 0o755);
     disk.put(plugin.inside("plugin.json").unwrap(), "{}");
@@ -99,6 +104,7 @@ fn the_start_gives_hooks_and_mcp_only_to_this_program() {
     assert_eq!(arg("--session-id"), it.conversation.as_ref().unwrap().local.as_str());
     assert_eq!(env("DECKHAND_COPILOT_SESSION="), arg("--session-id"));
     assert!(arg("--plugin-dir").ends_with("/copilot") && !arg("--plugin-dir").starts_with(&home));
+    assert!(arg("--plugin-dir").contains("/v2/core/chosen/current/"));
     assert_eq!((arg("--model"), arg("--effort")), ("gpt-5", "high"));
     assert!(program.argv.iter().any(|word| word == "--no-auto-update"));
     let mcp: Value = serde_json::from_str(arg("--additional-mcp-config")).unwrap();
@@ -110,6 +116,28 @@ fn the_start_gives_hooks_and_mcp_only_to_this_program() {
     assert_eq!(disk.tree(&home), before);
     assert!(matches!(harness::can(desk.model(), it.agent, &Do::Interrupt), harness::Can::No(_)));
     assert_eq!(harness::started(desk.model(), it.agent).unwrap().confinement, Confinement::NotKnown);
+}
+
+#[test]
+fn a_trial_core_uses_its_own_cli_and_plugin_before_it_is_chosen() {
+    let (mut desk, mut user) = desk("1.0.119");
+    let disk = desk.there.0.borrow().files.clone();
+    let core = desk.model().engine.data().inside("v2/core").unwrap();
+    let current = core.inside("chosen/current").unwrap();
+    let trial = core.inside("V2").unwrap();
+    disk.rename(&current, &trial);
+    disk.folder(core.inside("V1").unwrap());
+    disk.link(current, core.inside("V1").unwrap());
+    desk.core.learns(|setup| {
+        setup.installed = Some(Line::new("V2").unwrap());
+        setup.is_tried = true;
+    });
+    asks(&mut desk, &mut user, start());
+    let (child, _) = runs(&mut desk, &mut user);
+    let launch = desk.there.0.borrow().holder.launch(child);
+    let prefix = format!("{}/", String::from(trial));
+    assert!(launch.argv.windows(2).any(|pair| pair[0] == "--plugin-dir" && pair[1].starts_with(&prefix)));
+    assert!(launch.env.iter().any(|entry| entry.starts_with(&format!("DECKHAND_CLI={prefix}"))));
 }
 
 // cli_test.odin:598–606,1013–1045 at the agent.report boundary. Substitute the id that the holder actually received.
@@ -134,6 +162,23 @@ fn hook(desk: &mut Desk, report: AgentReport) {
     desk.hangs_up(&cli);
     desk.later(Duration::from_millis(2));
 }
+#[test]
+fn a_turn_report_alone_marks_an_adopted_copilot_as_heard() {
+    let (mut desk, mut user) = desk("1.0.119");
+    asks(&mut desk, &mut user, start());
+    let (child, it) = runs(&mut desk, &mut user);
+    desk.restart(Ends::Killed);
+    desk.attaches();
+    desk.holder(|holder| {
+        holder.prints(child, b"\x1b[?2004h");
+        holder.reads_confirms()
+    });
+    desk.later(Duration::from_millis(300));
+    assert_eq!(harness::may_give(desk.model(), it.agent), Err(HeldWhy::Starting));
+    hook(&mut desk, reports(&it).pop().unwrap()); // turn_ended, without sessionStart
+    assert_eq!(harness::may_give(desk.model(), it.agent), Ok(()));
+}
+
 #[test]
 fn recorded_hooks_after_adoption_and_a_crash_between_any_two() {
     for cut in 0..4 {
@@ -248,18 +293,9 @@ fn flags_cannot_redirect_the_tab_its_hooks_or_its_account() {
 /// The malformed lines and managed/native names of copilot_memory_test.odin:313–357,443–462,498–535.
 #[test]
 fn old_chats_skip_bad_lines_and_count_each_managed_skill_once_per_session() {
-    use super::{Copilot, copilot_skills};
-    use crate::{
-        engine::testing::{a_worker, disk::Disk},
-        harness::{Harness, Which},
-        model::place::Place,
-    };
-    use deckhand_protocol::{
-        id::{ConversationId, SkillId},
-        limits,
-    };
     let disk = Disk::default();
-    let home = Place::new("/custom").unwrap();
+    disk.link("/copilot-home", "/custom");
+    let home = Place::new("/copilot-home").unwrap();
     let first = "aaaaaaaa-0000-4000-8000-000000000001";
     let second = "aaaaaaaa-0000-4000-8000-000000000002";
     let events = include_str!("../../../../deckhand-harness/src/harness/recorded/copilot/events.jsonl");
@@ -289,12 +325,19 @@ fn old_chats_skip_bad_lines_and_count_each_managed_skill_once_per_session() {
     for (chat, (name, folder)) in all.them.iter().zip([(first, "/w/first"), (second, "/w/second")]) {
         let id = ConversationId::named(name).unwrap();
         assert_eq!(chat.conversation, id);
+        assert_eq!(Copilot.find(&mut worker, &home, Which::One(&id)).them, std::slice::from_ref(chat));
         assert_eq!(chat.folder, Some(Place::new(folder).unwrap()));
         assert!(chat.began.is_some());
         for _ in 0..2 {
             assert_eq!(copilot_skills(&mut worker, &home, &id, &managed).unwrap(), [used.clone()].into());
         }
     }
+    let other = Place::new("/other").unwrap();
+    disk.link("/other/session-state", "/custom/session-state");
+    let id = &all.them[0].conversation;
+    assert!(Copilot.find(&mut worker, &other, Which::All).whole.is_err());
+    assert!(Copilot.find(&mut worker, &other, Which::One(id)).them.is_empty());
+    assert!(copilot_skills(&mut worker, &other, id, &managed).is_err());
     let nested = "aaaaaaaa-0000-4000-8000-000000000003";
     disk.put(format!("{}/nested/events.jsonl", where_is(nested)), events);
     assert_eq!(Copilot.find(&mut worker, &home, Which::All), all);
@@ -309,10 +352,42 @@ fn old_chats_skip_bad_lines_and_count_each_managed_skill_once_per_session() {
 }
 
 #[test]
+fn the_first_parseable_start_time_counts() {
+    let disk = Disk::default();
+    let home = Place::new("/custom").unwrap();
+    let id = ConversationId::named("aaaaaaaa-0000-4000-8000-000000000001").unwrap();
+    let mut worker = a_worker(disk.files());
+    for (timestamp, ms) in [("", 1000), ("not a date", 1000), ("1970-01-01T00:00:02Z", 2000)] {
+        let event = json!({"type":"session.start", "timestamp":timestamp, "data":{"startTime":"1970-01-01T00:00:01Z"}});
+        disk.put(format!("/custom/session-state/{}/events.jsonl", id.local.as_str()), event.to_string());
+        let found = Copilot.find(&mut worker, &home, Which::One(&id));
+        assert_eq!(found.them[0].began, Some(Wall::at(ms)), "{timestamp:?}");
+    }
+}
+
+#[test]
+fn a_cancel_stops_the_skill_scan_even_in_the_middle_of_a_line() {
+    let disk = Disk::default();
+    let home = Place::new("/custom").unwrap();
+    let id = ConversationId::named("aaaaaaaa-0000-4000-8000-000000000001").unwrap();
+    let path = format!("/custom/session-state/{}/events.jsonl", id.local.as_str());
+    let mut worker = a_worker(disk.files());
+    let mut scan = || copilot_skills(&mut worker, &home, &id, &Default::default());
+    disk.put(&path, "{}");
+    assert!(scan().unwrap().is_empty());
+    // A one-block scan ends with the read. Cancel at that same read in a longer scan.
+    let first_block = disk.calls();
+    disk.put(path, " ".repeat(1 << 20));
+    disk.at_call(first_block - 1, |disk| disk.steps().is_cancelled(true));
+    assert_eq!(scan().unwrap_err().code(), ErrorCode::Cancelled);
+    assert_eq!(disk.calls(), 2 * first_block);
+}
+
+#[test]
 fn missing_cli_or_plugin_refuses_before_launch() {
     for command in [true, false] {
         let (mut desk, mut user) = desk("1.0.119");
-        let (cli, plugin) = super::installed(desk.model().engine.data()).unwrap();
+        let (cli, plugin) = super::installation(desk.model().engine.data(), None).unwrap();
         desk.there.0.borrow().files.delete(if command { cli } else { plugin });
         asks(&mut desk, &mut user, start());
         assert_eq!(answer(&mut desk, &mut user).unwrap_err().code(), ErrorCode::NotInstalled);

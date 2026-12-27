@@ -35,14 +35,19 @@ fn path(base: &Place, name: &str) -> Result<Place, Refusal> {
 fn unread() -> Refusal {
     Refusal::new(ErrorCode::NotReadable, "This Copilot conversation couldn't be read safely.")
 }
-fn root(home: &Place) -> Result<Place, Refusal> {
-    path(home, transcript::Harness::Copilot.chats_in())
+fn cancelled() -> Refusal {
+    Refusal::new(ErrorCode::Cancelled, "Reading Copilot sessions was stopped.")
+}
+fn root(files: &mut dyn Files, home: &Place) -> Result<Place, Refusal> {
+    // Users can link their account folder, but nothing from session-state down.
+    let home = files.at(home, Last::Followed)?;
+    path(&home.real, transcript::Harness::Copilot.chats_in())
 }
 
 pub(super) fn find(outside: &mut dyn Outside, home: &Place, which: Which<'_>) -> Found {
     let mut them = vec![];
     let whole = (|| {
-        let root = root(home)?;
+        let root = root(outside.files(), home)?;
         if let Which::One(id) = which {
             uuid(id)?;
             match read(outside.files(), &root, id) {
@@ -61,7 +66,7 @@ pub(super) fn find(outside: &mut dyn Outside, home: &Place, which: Which<'_>) ->
         let mut whole = if page.more.is_some() { Err(Refusal::new(ErrorCode::TooLarge, "There are too many Copilot sessions to list at once.")) } else { Ok(()) };
         for (name, thing) in page.entries {
             if outside.cancelled() {
-                return Err(Refusal::new(ErrorCode::Cancelled, "Reading Copilot sessions was stopped."));
+                return Err(cancelled());
             }
             if thing.kind != Kind::Folder {
                 continue;
@@ -107,8 +112,8 @@ fn read(files: &mut dyn Files, root: &Place, id: &ConversationId) -> Result<Conv
             return Err(unread());
         }
         started = true;
-        let time = line.get("timestamp").and_then(|it| it.as_str()).or(start.time);
-        result.began = result.began.or_else(|| Some(Wall::at(time?.parse::<jiff::Timestamp>().ok()?.as_millisecond())));
+        let time = |text: &str| Some(Wall::at(text.parse::<jiff::Timestamp>().ok()?.as_millisecond()));
+        result.began = result.began.or_else(|| line.get("timestamp").and_then(|it| it.as_str()).and_then(time).or_else(|| start.time.and_then(time)));
         result.folder = start.folder.filter(|it| secrets::hidden(it) == *it).and_then(|it| Place::new(it).ok());
         Ok(result.folder.is_some())
     })?;
@@ -129,8 +134,12 @@ fn read(files: &mut dyn Files, root: &Place, id: &ConversationId) -> Result<Conv
 
 /// On a worker, for one session, with the actual files of the library's skills and exports. Re-indexing replaces the set.
 pub fn copilot_skills(outside: &mut dyn Outside, home: &Place, id: &ConversationId, managed: &BTreeMap<Place, SkillId>) -> Result<BTreeSet<SkillId>, Refusal> {
+    if outside.cancelled() {
+        return Err(cancelled());
+    }
     let files = outside.files();
-    let mut chat = open(files, &root(home)?, id, "events.jsonl")?;
+    let root = root(files, home)?;
+    let mut chat = open(files, &root, id, "events.jsonl")?;
     if chat.is()?.size > SKILL_SCAN as u64 {
         return Err(Refusal::new(ErrorCode::TooLarge, "This Copilot session is too large to count skill uses."));
     }
@@ -158,7 +167,10 @@ pub fn copilot_skills(outside: &mut dyn Outside, home: &Place, id: &Conversation
     drop(chat);
     let mut skills = BTreeSet::new();
     for at in used {
-        let found = files.at(&at, Last::Itself)?;
+        if outside.cancelled() {
+            return Err(cancelled());
+        }
+        let found = outside.files().at(&at, Last::Itself)?;
         if found.real == at && found.is.is_some_and(|thing| thing.kind == Kind::File && thing.names == 1) {
             skills.insert(managed[&at].clone());
         }
@@ -171,6 +183,9 @@ fn lines(chat: &mut dyn Chat, most: usize, mut visit: impl FnMut(&transcript::Ob
     let size = chat.is()?.size;
     let (mut line, mut skipped) = (vec![], false);
     for at in (0..most).step_by(BLOCK) {
+        if chat.cancelled() {
+            return Err(cancelled());
+        }
         let bytes = chat.part(at as u64, BLOCK)?;
         let last = at as u64 + bytes.len() as u64 >= size;
         for part in bytes.split_inclusive(|b| *b == b'\n') {

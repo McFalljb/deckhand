@@ -78,8 +78,8 @@ impl Harness for Copilot {
             models: Models::Any,
         }
     }
-    fn check_installation(&self, files: &mut dyn Files, data: &Place) -> Result<(), Refusal> {
-        let (cli, plugin) = installed(data)?;
+    fn check_installation(&self, files: &mut dyn Files, data: &Place, installed: Option<&str>) -> Result<(), Refusal> {
+        let (cli, plugin) = installation(data, installed)?;
         let missing = || Refusal::new(ErrorCode::NotInstalled, "Deckhand's CLI or Copilot plugin is missing. Reinstall Deckhand.");
         for (path, executable) in [(cli, true), (plugin.inside("plugin.json").ok_or_else(missing)?, false), (plugin.inside("hooks/hooks.json").ok_or_else(missing)?, false)] {
             let found = files.at(&path, Last::Itself).map_err(|_| missing())?;
@@ -99,7 +99,7 @@ impl Harness for Copilot {
         if !ready.shell || ready.tools.is_some_and(|it| it.only.is_some() || !it.without.is_empty() || matches!(it.servers, Some(OrAll::This(_)))) {
             return Err(Refusal::new(ErrorCode::CantNarrow, "Copilot can't be limited to the tools of this profile."));
         }
-        let (cli, plugin) = installed(ready.data)?;
+        let (cli, plugin) = installation(ready.data, ready.installed)?;
         let cli = String::from(cli);
         let flags = &ready.wish.chosen.flags;
         let shell = !flags.windows(2).any(|pair| pair == ["--deny-tool", "shell"]) && !flags.iter().any(|flag| flag == "--deny-tool=shell");
@@ -135,10 +135,11 @@ impl Harness for Copilot {
 }
 
 // The installed core includes both. Never search the project's PATH for the CLI that gets this program's token.
-fn installed(data: &Place) -> Result<(Place, Place), Refusal> {
+fn installation(data: &Place, installed: Option<&str>) -> Result<(Place, Place), Refusal> {
     let (cli, plugin) = if cfg!(target_os = "macos") { ("Deckhand Core.app/Contents/MacOS/deckhand", "Deckhand Core.app/Contents/Resources/integrations/copilot") } else { ("deckhand", "copilot") };
+    let folder = installed.unwrap_or("chosen/current");
     let at = |name: &str| {
-        data.inside(&format!("v2/core/chosen/current/{name}"))
+        data.inside(&format!("v2/core/{folder}/{name}"))
             .filter(|path| path.path().to_str().is_some_and(|it| !it.contains("${") && !it.contains(char::is_control)))
             .ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Copilot can't use this path to Deckhand's installation."))
     };

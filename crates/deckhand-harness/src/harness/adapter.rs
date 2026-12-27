@@ -44,7 +44,7 @@ pub trait Harness: Sync {
         Has { words: &[], tools: None, models: Models::Any }
     }
     /// Refuse a start that would silently lack its integration. Like `find`, this only looks, on a worker.
-    fn check_installation(&self, _files: &mut dyn Files, _data: &Place) -> Result<(), Refusal> {
+    fn check_installation(&self, _files: &mut dyn Files, _data: &Place, _installed: Option<&str>) -> Result<(), Refusal> {
         Ok(())
     }
     /// `home`: the folder of the account.
@@ -188,6 +188,8 @@ pub struct Ready<'a> {
     pub fresh: &'a str,
     /// Deckhand's data folder, where the installed core has its programs and integrations.
     pub data: &'a Place,
+    /// The running core's own installation folder, even while another version is chosen.
+    pub installed: Option<&'a str>,
 }
 pub struct Own {
     /// No secret is in them: every program of the user's can read them.

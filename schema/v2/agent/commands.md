@@ -3154,22 +3154,6 @@ Example:
   deckhand service list
 ```
 
-### deckhand service logs
-
-```text
-deckhand service logs <service> [FLAGS]
-
-Read a service's log.
-
-  <service>           A service's id, like `u/web`. Needed.
-  --after JSON        Where to go on: what the last answer ended with, or its `next` once more has come. `-` reads it from the input. Without it: the newest lines.
-  --max-bytes NUMBER  How much at most. Without it: 24 KB, as much as one answer has.
-  --log TEXT          `current`, or `previous` for the one before the last start. Without it: `current`.
-
-Example:
-  deckhand service logs u/web
-```
-
 ### deckhand service start
 
 ```text

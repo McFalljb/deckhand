@@ -540,6 +540,7 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("less", &[Elsewhere], "@local", "setup.open", SETUP),
     ("less", &[Here], "@paired_machines", "setup.open", SETUP),
     ("less", &[Atlas], "@local", "service.save", TRUST_ROOT),
+    ("less", &[Atlas], "@local", "service.logs", "Browsers, phones, agents, plugins and jobs stay refused"),
     ("less", &[Browser], "", "update.install", TRUST_ROOT),
     ("less", &[Elsewhere], "@local", "update.install", TRUST_ROOT),
     ("less", &[Here], "@paired_machines", "update.install", TRUST_ROOT),

@@ -379,7 +379,8 @@ pub const fn of(command: CommandName) -> Row {
 
         ServiceList | ServiceStop => workspace(Services, Deckhand),
         ServiceStart | ServiceRestart => workspace(Services, Deckhand).starts_programs(),
-        ServiceLogs => deckhand(WINDOWS, Services, Deckhand),
+        // (D10: raw logs are for this machine's window or a paired Mac's window only; browsers, agents, plugins and jobs stay refused)
+        ServiceLogs => user(WINDOWS).about(Deckhand),
         ServiceSave => trust_root(WINDOWS),
         ServiceDelete => deckhand(HERE, Services, Deckhand).act(Delete),
 

@@ -945,12 +945,6 @@ pub(super) const fn of(command: CommandName) -> Offer {
         JobOpen => gets!(Changes [JOB, must("part", Text, "`note`, `report` or `run_folder`").into("what")] "nightly report"),
 
         ServiceList => gets!(Reads [SERVICE.about("one, with its text").may("all of them, in short").placed()] ""),
-        ServiceLogs => gets!(Reads [
-            SERVICE,
-            may("after", Json, "where to go on: what the last answer ended with, or its `next` once more has come", "the newest lines"),
-            may("max_bytes", Number, "how much at most", "24 KB, as much as one answer has"),
-            may("log", Text, "`current`, or `previous` for the one before the last start", "`current`"),
-        ] "u/web").long().grows(),
         ServiceStart | ServiceStop | ServiceRestart => gets!(Changes [SERVICE] "u/web").or(&[E::Busy, E::NotNow]),
         ServiceDelete => gets!(Changes [SERVICE] "u/web").or(&[E::Busy]),
 
@@ -1010,7 +1004,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         BrowserAnswerDialog | BrowserAnswerPermission | BrowserAnswerPopup | BrowserAnswerUpload => Offer::Never,
         MemoryLock | MemorySetEnabled | MemoryExport | LedgerRecord | ProposalApprove | ProposalDismiss => Offer::Never,
         GrantCreate | GrantList | GrantPause | GrantResume | GrantRevoke | GrantNarrow | GrantUndoGroup => Offer::Never,
-        JobFollowUp | JobSetPiPath | JobSetLimits | ServiceSave => Offer::Never,
+        JobFollowUp | JobSetPiPath | JobSetLimits | ServiceLogs | ServiceSave => Offer::Never,
         PluginReload | PluginApprove | PluginApproveRemotePanel | PluginRevokeRemotePanel | PluginDisable | PluginRevert | PluginOpen | PluginSetEnabled | PluginPauseAll | PluginAllowHideRows => Offer::Never,
         PluginRegisterAction | PluginReport | PluginPrompt | PluginPromptReply | PluginExec | PluginExecStatus | PluginExecCancel => Offer::Never,
         PluginStore => Offer::Never,

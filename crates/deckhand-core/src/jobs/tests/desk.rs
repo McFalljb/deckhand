@@ -19,7 +19,7 @@ use super::super::{
     state::{Phase, Run},
 };
 use crate::{
-    engine::testing::{Desk, HOME, Someone},
+    engine::testing::{ALL, Cast, Desk, HOME, Someone, setup},
     launch,
     model::place::Place,
     workspace::testing::files,
@@ -63,8 +63,26 @@ impl Room {
         it.knows();
         it
     }
+    pub fn with_pi() -> Self {
+        static PI: Cast = Cast {
+            domains: &crate::tables::WITH_PI,
+            at_first: |desk| {
+                crate::docs::testing::finds_copies(desk);
+                if desk.is_at_work("Discover(") {
+                    desk.works("Discover(");
+                    desk.turns = 0;
+                }
+            },
+            ..ALL
+        };
+        let mut it = Self::from_desk(Desk::of(setup(), &PI));
+        it.knows();
+        it
+    }
     pub fn without_notes() -> Self {
-        let mut desk = Desk::new();
+        Self::from_desk(Desk::new())
+    }
+    fn from_desk(mut desk: Desk) -> Self {
         files(&desk).put("/etc/localtime", tzif("CET-1CEST,M3.5.0,M10.5.0/3"));
         files(&desk).folder(NOTES);
         files(&desk).folder("/w/site");

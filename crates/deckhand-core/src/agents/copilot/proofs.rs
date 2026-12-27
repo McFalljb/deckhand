@@ -26,7 +26,7 @@ use crate::{
     engine::{
         Setup,
         io::Peer,
-        testing::{ALL, Desk, Ends, Heard, Someone, a_worker, disk::Disk, setup},
+        testing::{ALL, Cast, Desk, Ends, Heard, Someone, a_worker, disk::Disk, setup},
     },
     harness::{self, Do, Harness, Which},
     launch,
@@ -35,7 +35,18 @@ use crate::{
 };
 
 fn desk(release: &str) -> (Desk, Someone) {
-    let mut desk = Desk::of(Setup { installed: None, ..setup() }, &ALL);
+    static COPILOT: Cast = Cast {
+        domains: &crate::tables::WITH_COPILOT,
+        at_first: |desk| {
+            crate::docs::testing::finds_copies(desk);
+            if desk.is_at_work("Discover(") {
+                desk.works("Discover(");
+                desk.turns = 0;
+            }
+        },
+        ..ALL
+    };
+    let mut desk = Desk::of(Setup { installed: None, ..setup() }, &COPILOT);
     desk.attaches();
     let bin = format!("/opt/Caskroom/copilot-cli/{release}");
     let disk = desk.there.0.borrow().files.clone();

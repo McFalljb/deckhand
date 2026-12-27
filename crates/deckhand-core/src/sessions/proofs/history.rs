@@ -182,6 +182,8 @@ fn only_the_user_here_can_copy_conversation_info() {
 fn live_pi(title: Option<Line>) -> (Hand, AgentStarted) {
     static PI: Cast = Cast { domains: &crate::tables::WITH_PI, ..ALL };
     let mut hand = Hand::with(Desk::of(setup(), &PI));
+    files(&hand.desk).put("/home/ada/bin/pi", "");
+    files(&hand.desk).mode("/home/ada/bin/pi", 0o755);
     hand.desk.watch(&mut hand.window, &[ViewName::History, ViewName::Tabs]);
     let it = hand.starts(AgentStart { harness: "pi".parse().unwrap(), title, ..start(None) });
     let mut link = hand.of(it.agent, it.session, it.tab);
@@ -378,6 +380,9 @@ fn a_checkpoint_resumes_after_the_newline_without_reading_the_middle() {
             let data = &self.bytes[start..self.bytes.len().min(start + most)];
             self.read += data.len();
             Ok(data.to_vec())
+        }
+        fn cancelled(&self) -> bool {
+            false
         }
     }
     let mut desk = Desk::new();

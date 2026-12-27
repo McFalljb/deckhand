@@ -52,7 +52,7 @@ const LOOK: Duration = Duration::from_secs(11);
 
 /// Attaches the scripted holder and installs fake executables so `sessions::open_handoff` launches cleanly.
 fn with_handoff_env() -> Room {
-    let mut room = Room::new();
+    let mut room = Room::with_pi();
     room.desk.attaches();
     files(&room.desk).put("/bin/pi", "");
     files(&room.desk).mode("/bin/pi", 0o755);

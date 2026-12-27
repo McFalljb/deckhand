@@ -21,7 +21,22 @@ pub const CLAUDES: [&str; 11] = [
 ];
 /// What Deckhand sets for its own. **Exactly these:** the user can have a `DECKHAND_…` of their own. (`tests/it/environment.rs` finds
 /// whoever sets one that isn't here.)
-pub const OURS: [&str; 6] = [SOCKET, TOKEN, "DECKHAND_CLI", "DECKHAND_COPILOT_SESSION", "DECKHAND_STATUSLINE_DEPTH", "DECKHAND_APP"];
+pub const OURS: [&str; 14] = [
+    SOCKET,
+    TOKEN,
+    "DECKHAND_CLI",
+    "DECKHAND_COPILOT_SESSION",
+    "DECKHAND_STATUSLINE_DEPTH",
+    "DECKHAND_APP",
+    "DECKHAND_JOB",
+    "DECKHAND_OUT",
+    "DECKHAND_PREV",
+    "DECKHAND_RUN",
+    "DECKHAND_RUN_DIR",
+    "DECKHAND_SCHEDULED_AT",
+    "DECKHAND_STEPS_DIR",
+    "PI_KIT_READONLY",
+];
 
 pub fn is_claudes(name: &str) -> bool {
     is_in(&CLAUDES, name)

@@ -171,8 +171,9 @@ impl Process for World {
             self.refused.send(slot).unwrap();
             return self.links.waker().wake();
         }
-        // (at its start a core looks for copies of unsaved text. Here nobody answers it, which holds nobody up)
-        assert!(format!("{job:?}").starts_with("Scans("), "nothing here has work to do: {job:?}");
+        // (at its start a core looks for copies of unsaved text and harness conversations. Here nobody answers it, which holds nobody up)
+        let job = format!("{job:?}");
+        assert!(job.starts_with("Scans(") || job.starts_with("Discover("), "nothing here has work to do: {job}");
     }
     fn cancel(&mut self, _: Slot) {}
     fn guards(&mut self, _: Vec<Guarded>) {}

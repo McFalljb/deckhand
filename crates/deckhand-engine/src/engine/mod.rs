@@ -613,7 +613,7 @@ impl Core {
         };
         // A lookup may have lost its last authorized waiter while the worker ran. Never discard
         // the result of a write or action: its step must reconcile what happened.
-        let came = if !did && !never_left && of.is_none() { came.and_then(|value| self.waiter(step.is_for()).map(|()| value)) } else { came };
+        let came = if !did && !never_left && of.is_none() { came.and_then(|value| self.waiter(step.is_for(), true).map(|()| value)) } else { came };
         let mut unit = go_on(self, came, never_left)?;
         if let Some(why) = unit.not_stored.take() {
             unit = go_on(self, Err(said(why)), false)?;
@@ -627,7 +627,7 @@ impl Core {
         refused.map_or(Ok(()), |said| self.news(None, |cx| step.given_up(cx, why, &said)))
     }
     /// Shared work needs at least one waiter that still wants and may have it.
-    fn waiter(&mut self, for_end: Option<on::EndOf>) -> Result<(), Refusal> {
+    fn waiter(&mut self, for_end: Option<on::EndOf>, may_look: bool) -> Result<(), Refusal> {
         if let Some(what) = for_end {
             // (one of them is enough. A request is asked as if it left by itself)
             let mut may = Err(not_wanted());
@@ -635,7 +635,7 @@ impl Core {
                 may = may.or_else(|_| {
                     self.look(of, |cx| {
                         if cx.asked.is_some() {
-                            cx.wanted().and_then(|()| cx.still())
+                            cx.wanted().and_then(|()| cx.still(may_look))
                         } else if cx.life.wait(wait).step.still(cx) {
                             Ok(())
                         } else {
@@ -663,7 +663,7 @@ impl Core {
             None if cx.life.wait(id).step.still(cx) => Ok(()),
             None => Err(not_wanted()),
         })?;
-        self.waiter(self.life.wait(id).step.is_for())?;
+        self.waiter(self.life.wait(id).step.is_for(), effect == Effect::Looks)?;
         match effect {
             Effect::Looks => return Ok(()),
             Effect::Acts if self.unsynced || self.model.owes() => self.pay(Lasts::PowerCut)?,

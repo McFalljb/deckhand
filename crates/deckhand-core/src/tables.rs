@@ -68,9 +68,9 @@ domains! {
     pi: Pi [Terminals Activity Usage Memory Harnesses];
     acp_harness: AcpHarness [Activity Harnesses Acp];
     sessions: Sessions [Settings Policy Workspace Docs Terminals Launches Activity Library Harnesses];
-    mail: Mail [Policy Workspace Activity Harnesses Sessions];
+    mail: Mail [Policy Activity Harnesses Sessions];
     viewer: Viewer [Workspace Docs Sessions Mail];
-    tabhost: TabHost [Workspace Terminals Activity Sessions];
+    tabhost: TabHost [Workspace Activity Sessions];
     comments: Comments [Activity Harnesses Sessions];
     web: Web [Settings Activity];
     atlas: Atlas [Settings Policy Terminals Launches Workspace Memory Ledger Harnesses Activity Sessions];
@@ -205,7 +205,12 @@ commands! {
 pub static ALL: Domains = OF_ALL;
 /// The same, and it does what a script says: `probe`.
 #[cfg(any(test, feature = "sim"))]
-pub static WITH_SCRIPTS: Domains = Domains { commands: crate::probe::handlers, ..OF_ALL };
+pub static WITH_SCRIPTS: Domains = Domains {
+    commands: crate::probe::handlers,
+    #[cfg(test)]
+    above: Above { others: &[&ABOVE_FOLDERS, &ABOVE_LEDGER, &RULES_FOR_FILES, &ABOVE_AGENTS, &ABOVE_USAGE, &TEST_HARNESS, &harness::InstallTabs(sessions::install_tab)], ..OF_ALL.above },
+    ..OF_ALL
+};
 pub(crate) const OF_ALL: Domains = Domains {
     parts: PARTS,
     commands: handlers,
@@ -231,7 +236,28 @@ pub(crate) const OF_ALL: Domains = Domains {
 #[cfg(test)]
 pub(crate) static WITH_PI: Domains = Domains {
     commands: crate::probe::handlers,
-    above: Above { others: &[&ABOVE_FOLDERS, &ABOVE_LEDGER, &RULES_FOR_FILES, &ABOVE_AGENTS, &harness::AllAbove::new(&[&harness::scripted::PI])], ..OF_ALL.above },
+    above: Above {
+        others: &[&ABOVE_FOLDERS, &ABOVE_LEDGER, &RULES_FOR_FILES, &ABOVE_AGENTS, &ABOVE_USAGE, &harness::AllAbove::new(&[&harness::scripted::PI]), &harness::InstallTabs(sessions::install_tab)],
+        ..OF_ALL.above
+    },
+    ..OF_ALL
+};
+
+#[cfg(test)]
+pub(crate) static WITH_COPILOT: Domains = Domains {
+    commands: crate::probe::handlers,
+    above: Above {
+        others: &[
+            &ABOVE_FOLDERS,
+            &ABOVE_LEDGER,
+            &RULES_FOR_FILES,
+            &ABOVE_AGENTS,
+            &ABOVE_USAGE,
+            &harness::AllAbove::new(&[&crate::agents::Copilot, &harness::scripted::NAMES, &harness::scripted::SILENT]),
+            &harness::InstallTabs(sessions::install_tab),
+        ],
+        ..OF_ALL.above
+    },
     ..OF_ALL
 };
 
@@ -296,13 +322,9 @@ const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[&crate::jobs::InNo
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];
 
 /// Whom Deckhand can start: each adapter of a coding agent's program. They stand above `harness`.
-const ADAPTERS: &[&dyn harness::Harness] = &[
-    #[cfg(test)]
-    &harness::scripted::NAMES,
-    #[cfg(test)]
-    &harness::scripted::PI,
-    #[cfg(test)]
-    &harness::scripted::SILENT,
-    &crate::agents::Copilot,
-];
+const ADAPTERS: &[&dyn harness::Harness] = &[&crate::agents::Copilot];
 const ABOVE_HARNESS: harness::AllAbove = harness::AllAbove::new(ADAPTERS);
+#[cfg(test)]
+const TEST_ADAPTERS: &[&dyn harness::Harness] = &[&harness::scripted::NAMES, &harness::scripted::SILENT];
+#[cfg(test)]
+const TEST_HARNESS: harness::AllAbove = harness::AllAbove::new(TEST_ADAPTERS);

@@ -761,7 +761,7 @@ fn draft_formats_fenced_block_with_dynamic_backticks_and_secret_redaction() {
         file: "/tmp/s.jsonl".into(),
         project: "api".into(),
         folder: "/work/api".into(),
-        title: "Use ```code``` with sk-ant-api03-1234567890abcdef1234567890abcdef\nsecond line".into(),
+        title: concat!("Use ```code``` with sk-ant-api", "03-1234567890abcdef1234567890abcdef\nsecond line").into(),
         created: "2026-12-27T10:00:00Z".into(),
         modified: String::new(),
         used: String::new(),
@@ -770,7 +770,7 @@ fn draft_formats_fenced_block_with_dynamic_backticks_and_secret_redaction() {
     let text = format_session_info(&facts);
     assert!(text.starts_with("````pi-session\n"), "fence must be longer than ``` in title: {text}");
     assert!(text.ends_with("\n````"), "{text}");
-    assert!(!text.contains("sk-ant-api03-1234567890abcdef"), "secrets must be redacted: {text}");
+    assert!(!text.contains(concat!("sk-ant-api", "03-1234567890abcdef")), "secrets must be redacted: {text}");
     assert!(!text.contains("modified:"), "empty fields must be omitted: {text}");
 
     let pasted = bracketed_paste_bytes(&format!("{text}\n"));

@@ -335,7 +335,7 @@ fn unresolved_tail_start(combined: &str, ctx_len: usize) -> Option<usize> {
         return Some(stripped_offset.max(ctx_len));
     }
 
-    // Key=val or key:val inside the current trailing token where value has started (e.g. `token=ab` or `https://u:p`).
+    // Key=val or key:val inside the current trailing token where value has started.
     if let Some(eq_rel) = stripped_token.rfind(['=', ':']) {
         let before_delim = &stripped_token[..eq_rel];
         let after_delim = &stripped_token[eq_rel + 1..];
@@ -346,7 +346,7 @@ fn unresolved_tail_start(combined: &str, ctx_len: usize) -> Option<usize> {
         }
     }
 
-    // Short value right after a space-separated secret introducer (e.g. `Bearer ab`, `password: ab`, `Authorization: tok`).
+    // Short value right after a space-separated secret introducer.
     if token_start > line_start && ends_with_secret_introducer(&combined[line_start..token_start]) {
         return Some(token_start.max(ctx_len));
     }

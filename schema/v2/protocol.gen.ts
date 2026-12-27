@@ -1348,7 +1348,7 @@ export type Capability = "app_tabs" | "workspace" | "browser" | "agents" | "file
  */
 export type Cell = number | string | null;
 export type ChangeId = `chg_${number}` | `chg_${number}@${string}`;
-export type ChangeReply = { change: ChangeId, };
+export type ChangeReply = { change?: ChangeId, proposal?: ProposalId, };
 export type ChangeRow = { file: ChangedFile, scope: ChangeScope, staged: Staged, binary: boolean, credential: boolean, added?: Count, removed?: Count, from?: string, };
 export type ChangeScope = "uncommitted" | "committed";
 /**
@@ -3038,7 +3038,7 @@ export type ProjectSelect = { project: ProjectId, };
 export type ProjectStart = { project: ProjectId, rows: Array<StartRow>, };
 export type PromptKind = "text" | "confirm" | "choice";
 export type PromptLine = string;
-export type PromptReply = { path: HostPath, change: ChangeId, };
+export type PromptReply = { path: HostPath, change?: ChangeId, proposal?: ProposalId, };
 /**
  * `title`: how the prompt begins, at most 64 bytes and without what is secret in it.
  */
@@ -3661,7 +3661,7 @@ export type TemplatePlace = { "chats": Yes } | { "project": ProjectId };
 /**
  * `links`: the places that follow it, or the one it is used in.
  */
-export type TemplateReply = { template: TemplateId, rev: number, change?: ChangeId, links?: Array<TemplateLink>, };
+export type TemplateReply = { template: TemplateId, rev: number, change?: ChangeId, proposal?: ProposalId, links?: Array<TemplateLink>, };
 /**
  * `rev` counts up with every edit. `model`: the harness's own without one.
  */

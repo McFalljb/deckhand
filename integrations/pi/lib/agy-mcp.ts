@@ -59,6 +59,7 @@ export const BRIDGE_PRIORITY_TOOLS: readonly string[] = [
 	"web_search",
 	"fetch_content",
 	"intercom",
+	"peer",
 ];
 
 const OMITTED_TOOLS_PREFIX = "Omitted tools (did not fit within the MCP schema budget): ";

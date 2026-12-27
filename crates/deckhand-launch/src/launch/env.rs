@@ -122,8 +122,8 @@ mod tests {
     /// The names once more. Nobody inherits one, also not who asks for it by name. What is nearly called so is the user's.
     #[test]
     fn who_a_program_is_and_where_it_runs_is_never_inherited() {
-        let deckhands = "SOCKET TOKEN CLI COPILOT_SESSION STATUSLINE_DEPTH APP";
-        let others = "CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH CLAUDE_PID CLAUDE_CODE_SSE_PORT CLAUDE_CODE_BRIDGE_SESSION_ID \
+        let deckhands = "SOCKET TOKEN CLI COPILOT_SESSION STATUSLINE_DEPTH APP JOB OUT PREV RUN RUN_DIR SCHEDULED_AT STEPS_DIR";
+        let others = "PI_KIT_READONLY CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH CLAUDE_PID CLAUDE_CODE_SSE_PORT CLAUDE_CODE_BRIDGE_SESSION_ID \
             CLAUDE_CODE_REMOTE_SESSION_ID CLAUDE_JOB_DIR";
         let exactly: Vec<_> = deckhands.split_whitespace().map(|name| format!("DECKHAND_{name}")).chain(others.split_whitespace().map(String::from)).collect();
         let begin_so = ["CLAUDE_CODE_SESSION_", "CLAUDE_CODE_MESSAGING_"];

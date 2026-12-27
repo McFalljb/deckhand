@@ -66,21 +66,6 @@ pub static NAMES: Scripted = Scripted {
     facts: &Facts { harness: "scripted", name: "Scripted", program: "scripted", installs: &INSTALLS, home: ".scripted", ways: WAYS, flags: FLAGS, accounts: Some(&ACCOUNTS), types: Some(&TYPES) },
     names: true,
 };
-/// A stand-in for Pi's live link. Only desks testing Pi's conversation commands install it.
-pub static PI: Scripted = Scripted {
-    facts: &Facts {
-        harness: "pi",
-        name: "Pi",
-        program: "scripted",
-        installs: &INSTALLS,
-        home: ".pi",
-        ways: &[Way { reporter: Reporter::Link, ..TERMINAL }],
-        flags: FLAGS,
-        accounts: None,
-        types: None,
-    },
-    names: true,
-};
 /// This one chooses that itself, and runs only in a terminal.
 pub static SILENT: Scripted = Scripted {
     facts: &Facts {

@@ -232,6 +232,6 @@ impl Step for Recorded {
     type Came = ChangeId;
     type Reply = ChangeReply;
     fn go_on(self, _: &mut Cx<'_>, came: Result<ChangeId, Refusal>) -> Outcome<ChangeReply> {
-        Ok(ChangeReply { change: came? }.into())
+        Ok(ChangeReply { change: Some(came?), proposal: None }.into())
     }
 }

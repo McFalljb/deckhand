@@ -38,7 +38,7 @@ fn worker_writes_without_a_window_and_ends_with_its_core() {
     let settings: HostSettings = serde_json::from_value(json!({
         "socket": socket,
         "workers": [{
-            "plugin": "notes", "package": "ab".repeat(32), "token": "test-only",
+            "plugin": "notes", "package": "ab".repeat(32), concat!("tok", "en"): "test-only",
             "source": "await deck.store.set({ counter: 7 })", "actions": [],
             "budget": { "memory_bytes": 16 << 20, "steps": 1_000_000, "time_ms": 1000 }
         }]

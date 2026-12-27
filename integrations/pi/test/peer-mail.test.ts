@@ -11,7 +11,6 @@ import path from "node:path";
 import { test } from "node:test";
 import "./typebox-stub.ts";
 import {
-	BRIDGE_GATEWAY_TOOL,
 	BRIDGE_PRIORITY_TOOLS,
 	createPiToolBridge,
 	extractPiSystemPrompt,
@@ -326,10 +325,10 @@ test("agy-mcp: peer tool is in BRIDGE_PRIORITY_TOOLS (top 20), declared eagerly 
 		parameters: { type: "object", properties: { p: { type: "string", description: "y".repeat(400) } } },
 	}));
 	const plan = planBridgeTools([peerTool, ...extras], { budgetBytes: 6_000 });
-	assert.ok(plan.direct.some((t) => t.name === "peer"), "peer must stay eagerly declared even when gateway activates");
-	assert.ok(Boolean(plan.gateway), "gateway should be active under tight budget");
+	assert.ok(plan.direct.some((t) => t.name === "peer"), "peer must stay eagerly declared under tight budget");
+	assert.ok(plan.omitted.length > 0, "excess filler tools should be omitted under tight budget");
 
-	const prompt = extractPiSystemPrompt({}, [peerTool], undefined, false, false, true, false) ?? "";
+	const prompt = extractPiSystemPrompt({}, [peerTool], undefined, undefined, false, true) ?? "";
 	assert.match(prompt, /use the peer tool \(list\/send\/ask\/wait\/reply\/cancel\/pending\/read\)/);
 });
 
@@ -1324,7 +1323,7 @@ test("cross-harness bidirectional integration: Pi, Antigravity-in-Pi (via agy-mc
 		const agyListedTools = await agyMcpClient.call("tools/list");
 		const agyToolNames = agyListedTools.tools.map((t: any) => t.name);
 		assert.ok(agyToolNames.includes("peer"), "agy-mcp must eagerly declare prioritized peer tool directly");
-		assert.ok(agyToolNames.includes(BRIDGE_GATEWAY_TOOL), "deckhand_tool gateway must activate under tight budget while keeping peer direct");
+		assert.equal(agyToolNames.includes("deckhand_tool"), false, "deckhand_tool gateway must never be advertised");
 
 		const agyPeerListCall = await agyMcpClient.call("tools/call", { name: "peer", arguments: { action: "list" } });
 		assert.equal(agyPeerListCall.isError, undefined);

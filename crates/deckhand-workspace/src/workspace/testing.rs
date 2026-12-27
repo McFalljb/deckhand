@@ -22,7 +22,7 @@ pub fn files(desk: &Desk) -> Disk {
 }
 /// Whoever looks at folders just now has finished.
 pub fn looks(desk: &mut Desk) {
-    while let Some(job) = ["Looks {", "Opens {"].into_iter().find(|job| desk.is_at_work(job)) {
+    while let Some(job) = ["Discover(", "ReadChats(", "Looks {", "Opens {"].into_iter().find(|job| desk.is_at_work(job)) {
         desk.works(job);
     }
 }

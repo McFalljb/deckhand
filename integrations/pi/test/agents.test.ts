@@ -390,14 +390,14 @@ test("registerDeckhandAgents, extensions/agents lifecycle, DECKHAND_PI_DIR resol
 	const minimalParent = extractPiSystemPrompt({}, [{ name: "browser_open" }])!;
 	assert.doesNotMatch(minimalParent, /deckhand\.reviewer|bash_bg|action_item/);
 
-	const childPrompt = extractPiSystemPrompt({}, [{ name: "bash_bg" }, { name: "monitor" }, { name: "wake_later" }, { name: "contact_supervisor" }, { name: "pi_tab_open" }, { name: "action_item" }, { name: "subagents_enable" }], undefined, false, true, true, true)!;
+	const childPrompt = extractPiSystemPrompt({}, [{ name: "bash_bg" }, { name: "monitor" }, { name: "wake_later" }, { name: "contact_supervisor" }, { name: "pi_tab_open" }, { name: "action_item" }, { name: "subagents_enable" }], undefined, undefined, true, true, true)!;
 	assert.match(childPrompt, /^\[Deckhand pi subagent\]/);
 	assert.match(childPrompt, /You are running as a Deckhand pi subagent\./);
 	assert.match(childPrompt, /Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session\./);
 	assert.doesNotMatch(childPrompt, /\[Deckhand pi session\]|You are running inside a Deckhand pi tab|prefer bash_bg \/ monitor \/ wake_later|built-in background run_command|spawning fresh isolated peer Pi tabs|right-sidebar action item|over built-in invoke_subagent/);
-	const researcherChild = extractPiSystemPrompt({}, [{ name: "web_search" }, { name: "contact_supervisor" }], undefined, false, true, true, true)!;
+	const researcherChild = extractPiSystemPrompt({}, [{ name: "web_search" }, { name: "contact_supervisor" }], undefined, undefined, true, true, true)!;
 	assert.match(researcherChild, /^\[Deckhand pi subagent\][\s\S]*web_search\/fetch_content/);
-	const zeroToolsChild = extractPiSystemPrompt({}, [], undefined, false, true, true, true)!;
+	const zeroToolsChild = extractPiSystemPrompt({}, [], undefined, undefined, true, true, true)!;
 	assert.match(zeroToolsChild, /^\[Deckhand pi subagent\][\s\S]*Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session\./);
 	assert.doesNotMatch(zeroToolsChild, /You are running inside a Deckhand pi tab/);
 });

@@ -474,7 +474,7 @@ impl Handle<Harnesses> for AgentConfigure {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ChangeReply> {
         let (at, (was, is)) = (key(&self), with(cx.model, &self)?);
         let what = names(&at, what_of(&self.set));
-        Ok(ChangeReply { change: puts(cx, "chosen", &what, vec![Was { at, was, is }], None) }.into())
+        Ok(ChangeReply { change: Some(puts(cx, "chosen", &what, vec![Was { at, was, is }], None)), proposal: None }.into())
     }
 }
 /// (For whoever names only an account.)
@@ -499,7 +499,7 @@ impl Handle<Harnesses> for AgentConfigureReset {
             let rows = rows.map(|(at, was)| Was { at: at.clone(), was: was.clone(), is: Choice::default() }).collect();
             // (one for everywhere, too: nobody could choose anew there)
             cx.model[Harnesses].choices.let_go_of(|_| true);
-            return Ok(ChangeReply { change: puts(cx, "started over", "the choices of all projects", rows, None) }.into());
+            return Ok(ChangeReply { change: Some(puts(cx, "started over", "the choices of all projects", rows, None)), proposal: None }.into());
         };
         ledger::can_go_back(cx.model, cx.caller, change)?;
         let Some(Replaced { rows }) = cx.model[Harnesses].replaced.get(&change).cloned() else { return Err(ledger::unknown(change)) };
@@ -527,7 +527,7 @@ impl Handle<Harnesses> for AgentConfigureReset {
         }
         // (the ledger tells an undo by what it is about)
         let what = if let [Was { at, was, is }] = &back[..] { names(at, one_of(was, is)) } else { "the choices of all projects".into() };
-        Ok(ChangeReply { change: puts(cx, "undone", &what, back, Some(change)) }.into())
+        Ok(ChangeReply { change: Some(puts(cx, "undone", &what, back, Some(change))), proposal: None }.into())
     }
 }
 fn one_of(was: &Choice, is: &Choice) -> &'static str {

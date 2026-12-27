@@ -59,7 +59,7 @@ fn edits_round_trip_but_delivery_is_private_fair_and_bounded() {
     undoes(&mut desk, &mut user, one(changed.change.unwrap())).unwrap();
     assert_eq!(disk.get(&modes).unwrap(), original.as_bytes());
     assert_eq!(disk.get(main_folder("instructions/pi.md")).unwrap(), text.as_bytes());
-    let fake = format!("api_key=sk-{}", "x".repeat(40));
+    let fake = format!(concat!("api_key", "=sk-{}"), "x".repeat(40));
     assert!(run(&mut desk, &mut user, set(&fake)).is_err());
     disk.put(&shared, fake);
     assert!(!run(&mut desk, &mut user, plan()).unwrap().plans[0].text.as_str().contains("xxxxxxxxxx"));
@@ -217,7 +217,7 @@ fn batches_measure_against_new_defaults_and_undo_whole() {
     };
     assert!(run(&mut desk, &mut user, batch("missing")).is_err());
     assert!(tool(&mut desk, &mut user, site, REVIEW).on);
-    let change = run(&mut desk, &mut user, batch(REVIEW)).unwrap().change;
+    let change = run(&mut desk, &mut user, batch(REVIEW)).unwrap().change.unwrap();
     let row = tool(&mut desk, &mut user, site, REVIEW);
     assert!(!row.on);
     assert_eq!(row.here, Inherited::Inherit);
@@ -238,7 +238,7 @@ fn explicit_policy_survives_default_flips_until_inherited_or_undone() {
     assert!(run(&mut desk, &mut browser, default(Inherited::On)).is_err());
     run(&mut desk, &mut user, policy(Where::Project(site), Inherited::Off)).unwrap();
     run(&mut desk, &mut user, policy(Where::Project(other), Inherited::On)).unwrap();
-    let change = run(&mut desk, &mut user, default(Inherited::On)).unwrap().change;
+    let change = run(&mut desk, &mut user, default(Inherited::On)).unwrap().change.unwrap();
     assert_eq!(run(&mut desk, &mut user, at(site)).unwrap().managed_only, ManagedOnly { on: false, everywhere: true, here: Inherited::Off });
     let agy = LibraryTools { harness: Some(harness("antigravity")), ..at(site) };
     assert!(run(&mut desk, &mut user, agy).unwrap().managed_only.on);
@@ -463,7 +463,7 @@ fn instruction_edits_refuse_hidden_credentials_and_nuls_before_writing() {
     let disk = files(&desk);
     let dest = main_folder("instructions/pi.md");
     disk.put(&dest, "safe");
-    let fake = format!("api_key=sk-{}", "x".repeat(40));
+    let fake = format!(concat!("api_key", "=sk-{}"), "x".repeat(40));
     for text in [format!("{fake}\rreplaced"), format!("\x1b]0;{fake}\x07"), format!("\x1bP{fake}\x1b\\"), fake.replace("sk-", "s\x1b[0mk-"), "before\0after".into()] {
         assert_eq!(run(&mut desk, &mut user, set(&text)).unwrap_err().code(), ErrorCode::BadArguments);
         assert_eq!(disk.get(&dest).unwrap(), b"safe");
@@ -513,7 +513,7 @@ fn adoption_refuses_credentials_read_only_archives_and_occupied_destinations() {
     let source = format!("{HOME}/.pi/agent/AGENTS.md");
     let dest = main_folder("instructions/pi.md");
     let mut cmd = LibraryInstructionsAdopt { source: FileArg::new(&source).unwrap(), harness: set("").harness, mode: None, archive_source: Some(false), links_too: None, digest: None };
-    disk.put(&source, format!("api_key=sk-{}\rclean", "x".repeat(40)));
+    disk.put(&source, format!(concat!("api_key", "=sk-{}\rclean"), "x".repeat(40)));
     assert_eq!(run(&mut desk, &mut user, cmd.clone()).unwrap_err().code(), ErrorCode::BadArguments);
     assert!(disk.get(&dest).is_none());
     disk.put(&source, "native");

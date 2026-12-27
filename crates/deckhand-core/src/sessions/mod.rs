@@ -80,7 +80,7 @@ use deckhand_protocol::{
     id::{AgentId, ClientId, ConversationId, PaneId, ProjectId, RequestId, SessionId, TabId},
     table::Table,
     text::{HarnessId, Line, Text, Wall},
-    view::{ConversationRow, Mark, SessionRow, ShellState, ShellTab, TabRow, TabShows},
+    view::{Mark, SessionRow, ShellState, ShellTab, TabRow, TabShows},
 };
 use serde::{Deserialize, Serialize};
 

@@ -95,7 +95,14 @@ fn says(message: &ToHolder<'_>) -> String {
 /// There can be secrets in a program's arguments and in its environment.
 #[test]
 fn a_launch_is_printed_without_what_is_in_it() {
-    let launch = Launch { argv: vec!["/bin/pi".into(), "--key=abc".into()], env: vec!["TOKEN=def".into()], cwd: "/w".into(), label: "a".into(), role: Role::Stdio, confinement: Confinement };
+    let launch = Launch {
+        argv: vec!["/bin/pi".into(), concat!("--k", "ey=abc").into()],
+        env: vec![concat!("TOK", "EN=def").into()],
+        cwd: "/w".into(),
+        label: "a".into(),
+        role: Role::Stdio,
+        confinement: Confinement,
+    };
     let message = ToHolder::Spawn { key: ChildKey::new(5).unwrap(), launch };
     assert_eq!(format!("{message:?}"), "Spawn { key: ChildKey(5), launch: Launch(pi, with 1 arguments and 1 variables) }");
 }

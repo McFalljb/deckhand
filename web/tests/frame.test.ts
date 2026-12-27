@@ -499,7 +499,7 @@ const NOT_HERE: { readonly [what: string]: string } = {
   "the page does it itself": "terminal.copy_selection terminal.open_link terminal.send_text view.focus view.layout view.panel view.panel_collapse view.sidebar view.fold view.expand_row view.sort view.filter view.left_tab view.page_detail doc.goto doc.wrap doc.scroll doc.open_markdown doc.view_source doc.follow_link file.copy_path comment.keep",
   "only the machine shows it": "tab.keep tab.move pane.split pane.close pane.focus pane.resize pane.equalize pane.zoom atlas.show atlas.pick_model atlas.set_model atlas.set_name atlas.overview quit update.check update.skip update.later update.download browser.open browser.navigate browser.back browser.forward browser.reload browser.stop browser.read browser.screenshot browser.wait browser.console browser.network browser.click browser.hover browser.type browser.press browser.scroll browser.select browser.upload browser.zoom browser.find browser.find_close browser.edit browser.devtools browser.stop_agent app.open app.restart app.input app.events app.call app.screenshot app.inspect grant.create grant.pause grant.resume grant.revoke grant.narrow grant.undo_group changes.discard",
   "agents and scripts": "memory.sql ledger.check skill.lint skill.record_use agent.profile.list library.instruction_plan library.tools library.template_apply library.template_sync library.adoptions file.show",
-  "nobody yet": "request.cancel",
+  "nobody yet": "request.cancel agent.interrupt",
   "package authors and the window's own plugin panes": "plugin.check plugin.propose plugin.revert plugin.open",
 };
 
@@ -544,7 +544,17 @@ const visits = (name: string, isPhone: boolean, views: Views, run: (it: OnScreen
     await run(it);
   });
 /** (The stand-in core counts what it did in the bell, also what a screen reads.) */
-const idOf = (hand: Hand, it: FakeElement) => `${hand.nameOf(it).replace(/\d+ not read/, "not read")} ${it.className}`;
+const formOf = (el: FakeElement): string => {
+  for (let cur = el.parentElement as FakeElement | null; cur; cur = cur.parentElement as FakeElement | null) {
+    if (cur.localName === "form") {
+      const label = cur.findAll((n) => n.localName === "input" || n.localName === "textarea")[0]?.getAttribute("aria-label");
+      return label ? `[${label}] ` : "";
+    }
+  }
+  return "";
+};
+const idOf = (hand: Hand, it: FakeElement) =>
+  `${formOf(it)}${hand.nameOf(it).replace(/\d+ not read/, "not read")} ${it.className}`;
 /** Presses the one with this id, and says what the core then heard. */
 async function presses({ hand, core }: OnScreen, id: string, what: string): Promise<CommandName[]> {
   const before = core.heard.length;

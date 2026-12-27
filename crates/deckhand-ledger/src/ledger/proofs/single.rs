@@ -957,7 +957,7 @@ fn what_is_recorded_can_be_had_again() {
 pub(super) fn records(desk: &mut Desk, who: &mut Someone, path: &str) -> Result<ChangeId, ErrorCode> {
     desk.asks(who, LedgerRecord { kind: LedgerKind::Skill, path: FileArg::new(path).unwrap(), why: None, summary: None });
     rests(desk);
-    answered(desk, who).unwrap().map(|answer| answer.read::<LedgerRecord>().unwrap().change)
+    answered(desk, who).unwrap().map(|answer| answer.read::<LedgerRecord>().unwrap().change.unwrap())
 }
 
 /// A folder isn't there yet, and two changes each want to make a file in it, by names that this disk takes for one. One of them has the place:
@@ -2200,7 +2200,7 @@ fn no_secret_that_somebody_tells_is_stored() {
     let line = |text: &str| Some(Line::cleaned(text));
     desk.asks(&mut user, LedgerRecord { kind: LedgerKind::Skill, path: FileArg::new("/w/a").unwrap(), why: line(&words(1)), summary: line(&words(3)) });
     rests(&mut desk);
-    let recorded = answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerRecord>().unwrap().change;
+    let recorded = answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerRecord>().unwrap().change.unwrap();
     let told = row(&mut desk, &mut user, recorded);
     assert!([told.why, told.summary].iter().all(|it| it.as_ref().is_some_and(|it| it.as_str().starts_with('x') && it.as_str().ends_with("for it"))));
     // (wherever the end of the text cuts it)

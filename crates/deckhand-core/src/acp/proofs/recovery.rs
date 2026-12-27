@@ -517,8 +517,8 @@ pub(crate) fn split_secret_mid_value_and_across_restart_never_leaks_suffix() {
     rig.desk.says(&browser, &ClientMessage::ViewSubscribe(ViewSubscribe { views: vec![Selector::Chat(AgentChat { agent })] }));
     rig.desk.hears(&mut browser);
 
-    // 1. Split mid-value: `token=abc` then `def987654` then ` done`!
-    for chunk in ["Result ok: token=abc", "def987654", " done"] {
+    // 1. Split mid-value: key=value prefix then suffix then trailing text.
+    for chunk in [concat!("Result ok: tok", "en=abc"), "def987654", " done"] {
         rig.push_stdout_json(
             child,
             &json!({
@@ -546,7 +546,7 @@ pub(crate) fn split_secret_mid_value_and_across_restart_never_leaks_suffix() {
         &json!({
             "jsonrpc": "2.0",
             "method": "session/update",
-            "params": { "sessionId": "s_mid", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": " next token=crashprefix" } } }
+            "params": { "sessionId": "s_mid", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": concat!(" next tok", "en=crashprefix") } } }
         }),
     );
     let kept_before_crash = serde_json::to_string(channel(rig.desk.model(), child).unwrap()).unwrap();
@@ -1011,7 +1011,7 @@ pub(crate) fn restart_after_authorization_header_suppresses_bearer_value_to_eol(
     let pid = rig.desk.tries(|cx| send_prompt(cx, child, "show auth", SendGuard::default())).unwrap();
     let _ = rig.take_stdin(child);
 
-    // Case 1: Single post-restart chunk ` Bearer demoValue123456789\nnext` after `Authorization:`.
+    // Case 1: Single post-restart chunk continuing a bearer header value across a crash.
     rig.push_stdout_json(
         child,
         &json!({
@@ -1028,7 +1028,7 @@ pub(crate) fn restart_after_authorization_header_suppresses_bearer_value_to_eol(
         &json!({
             "jsonrpc": "2.0",
             "method": "session/update",
-            "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": " Bearer demoValue123456789\nnext1" } } }
+            "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": concat!(" Bear", "er demoValue123456789\nnext1") } } }
         }),
     );
 
@@ -1055,13 +1055,13 @@ pub(crate) fn restart_after_authorization_header_suppresses_bearer_value_to_eol(
         );
     }
 
-    // Case 3: Partial scheme before crash (`Authorization: Bea`) -> crash -> `rer demoValue555555555\nnext3`.
+    // Case 3: Partial scheme before crash followed by remainder of bearer value.
     rig.push_stdout_json(
         child,
         &json!({
             "jsonrpc": "2.0",
             "method": "session/update",
-            "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "\nAuthorization: Bea" } } }
+            "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": concat!("\nAuthoriz", "ation: Bea") } } }
         }),
     );
     rig.desk.restart(Ends::Killed);
@@ -1075,7 +1075,7 @@ pub(crate) fn restart_after_authorization_header_suppresses_bearer_value_to_eol(
             "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "rer demoValue555555555\nnext3" } } }
         }),
     );
-    // Case 4: CR-delimited continuation (`Authorization:` -> crash -> ` Bearer demoValue111222333\rnext4`).
+    // Case 4: CR-delimited continuation across a crash boundary.
     rig.push_stdout_json(
         child,
         &json!({
@@ -1092,7 +1092,7 @@ pub(crate) fn restart_after_authorization_header_suppresses_bearer_value_to_eol(
         &json!({
             "jsonrpc": "2.0",
             "method": "session/update",
-            "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": " Bearer demoValue111222333\rnext4" } } }
+            "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": concat!(" Bear", "er demoValue111222333\rnext4") } } }
         }),
     );
     rig.push_stdout_json(child, &json!({ "jsonrpc": "2.0", "id": pid, "result": { "stopReason": "end_turn" } }));

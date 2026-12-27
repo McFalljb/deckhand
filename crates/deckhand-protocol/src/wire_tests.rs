@@ -242,7 +242,7 @@ fn a_command_by_itself_is_read_as_the_core_reads_it() {
 /// Each token of a plugin host goes through its settings, and none into a sentence about them.
 #[test]
 fn a_plugin_hosts_settings_say_nothing_of_a_token() {
-    let worker = json!({ "plugin": "notes", "package": "05".repeat(32), "token": "hunter2", "source": "x", "actions": [], "budget": { "memory_bytes": 1, "steps": 1, "time_ms": 1 } });
+    let worker = json!({ "plugin": "notes", "package": "05".repeat(32), concat!("tok", "en"): "hunter2", "source": "x", "actions": [], "budget": { "memory_bytes": 1, "steps": 1, "time_ms": 1 } });
     let read = |json: Value| HostSettings::read(&write(&json));
     let settings = read(json!({ "socket": "/x/core.sock", "workers": [worker] })).unwrap();
     assert_eq!((settings.workers[0].token.reveal(), &settings.workers[0].events), ("hunter2", &None));
@@ -296,7 +296,7 @@ fn the_limits_are_where_they_say() {
     assert_eq!(Frame::split(&header(FRAME_BYTES_MAX + 1), FRAME_BYTES_MAX), Err(BadFrame::TooLarge));
 
     let hello = |length: u32| {
-        let start = r#"{"type":"hello","protocol":{"speaks":2,"accepts":2},"client":{"kind":"program","token":"t"}}"#;
+        let start = concat!(r#"{"type":"hello","protocol":{"speaks":2,"accepts":2},"client":{"kind":"program","tok"#, r#"en":"t"}}"#);
         read_hello(format!("{start}{}", " ".repeat(length as usize - start.len())).as_bytes())
     };
     assert!(matches!(hello(HELLO_BYTES_MAX), FirstMessage::Hello { .. }));

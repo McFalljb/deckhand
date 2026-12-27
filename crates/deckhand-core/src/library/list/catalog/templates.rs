@@ -67,6 +67,34 @@ impl Handle<Library> for LibraryTemplateSave {
     fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
         Ok(library_item())
     }
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<TemplateReply> {
+        if let Some(p) = self.created_from {
+            listed(cx, &ToolPlace::Project(p))?;
+        }
+        let harness = supported(&self.harness)?;
+        let scope = OrAll::This(ToolScope { projects: None, folders: None, harnesses: NonEmpty::new(vec![harness]), models: None });
+        let name = self.name.clone();
+        let template = self.template.clone().unwrap_or_else(|| TemplateId::named("proposed").unwrap());
+        let proposal = ledger::propose(
+            cx,
+            Proposed {
+                kind: Line::new("template").unwrap(),
+                summary: Words::new(&format!("{} {name}", Self::NAME.about())),
+                why: None,
+                preview: None,
+                target: Some(Words::new(name.as_str())),
+                scope,
+                command: self.into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )?;
+        Ok(TemplateReply { template, rev: 0, change: None, proposal: Some(proposal), links: None }.into())
+    }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<TemplateReply> {
         load(cx, self)
     }
@@ -85,7 +113,7 @@ impl Action for LibraryTemplateSave {
             (templates.new_id(self.name.as_str())?, 1)
         };
         templates.rows.push(TemplateRow { template: template.clone(), rev, name: self.name, harness: supported(&self.harness)?, model: self.model, choices: self.choices.unwrap_or_default() });
-        let reply = TemplateReply { template, rev, links: None, change: None };
+        let reply = TemplateReply { template, rev, links: None, change: None, proposal: None };
         let on = ledger::change(cx, change(LedgerKind::Tools, "saved template", setup.parts(cx, false, true)?))?;
         cx.wait(on, Saved(reply))
     }
@@ -195,7 +223,7 @@ impl Setup {
             links.push(link);
         }
         let write = !preview && !links.is_empty();
-        let reply = TemplateReply { template: id, rev, change: None, links: Some(links) };
+        let reply = TemplateReply { template: id, rev, change: None, proposal: None, links: Some(links) };
         if !write {
             return Ok(reply.into());
         }
@@ -209,6 +237,34 @@ impl Handle<Library> for LibraryTemplateUnlink {
             super::super::can_see_project(cx, p)?;
         }
         Ok(library_item())
+    }
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<ChangeReply> {
+        let scope = match &self.place {
+            TemplatePlace::Project(p) => {
+                super::super::can_see_project(cx, *p)?;
+                OrAll::This(ToolScope { projects: NonEmpty::new(vec![*p]), folders: None, harnesses: None, models: None })
+            }
+            TemplatePlace::Chats(_) => OrAll::ALL,
+        };
+        let proposal = ledger::propose(
+            cx,
+            Proposed {
+                kind: Line::new("template").unwrap(),
+                summary: Words::new(Self::NAME.about()),
+                why: None,
+                preview: None,
+                target: None,
+                scope,
+                command: self.into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )?;
+        Ok(ChangeReply { change: None, proposal: Some(proposal) }.into())
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ChangeReply> {
         load(cx, self)

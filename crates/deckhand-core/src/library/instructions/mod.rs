@@ -4,20 +4,21 @@ use super::{Library, document::*, head, list, skill};
 use crate::{
     activity,
     engine::{Cx, Handle, Outcome, Step, on},
-    ledger::{self, Image, Part},
-    model::place::Place,
+    ledger::{self, Image, Part, Proposed},
+    model::place::{Place, Words},
     workspace,
 };
 use deckhand_files::secrets;
 use deckhand_protocol::{
+    activity::NonEmpty,
     authority::{Is, Target},
     caller::Caller,
-    command::library::*,
+    command::{CommandArgs, library::*},
     error::{ErrorCode, Refusal},
     id::{ChangeId, ProjectId},
     policy::Reach,
     text::{HarnessId, Line, Sha256, Text},
-    which::ForOneHarness,
+    which::{ForOneHarness, OrAll},
 };
 pub(super) use plan::{Preview, check};
 use serde_json::{Map, Value};
@@ -247,9 +248,42 @@ impl Edit {
         Ok(parts)
     }
 }
+fn instruction_scope(which: &InstructionTarget) -> (OrAll<ToolScope>, &str) {
+    match which {
+        InstructionTarget::Everyone(_) => (OrAll::ALL, "everyone"),
+        InstructionTarget::Harness(one) => (OrAll::This(ToolScope { projects: None, folders: None, harnesses: NonEmpty::new(vec![one.harness.clone()]), models: None }), one.harness.as_str()),
+    }
+}
 impl Handle<Library> for LibraryInstructionsSet {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, &self.harness)
+    }
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<InstructionReply> {
+        if self.mode.is_none() && self.text.is_none() {
+            return Err(bad("Give text or a mode."));
+        }
+        let edit = Edit::new(cx, &self.harness, self.mode)?;
+        let (scope, target_name) = instruction_scope(&self.harness);
+        let target_name = target_name.to_owned();
+        let proposal = ledger::propose(
+            cx,
+            Proposed {
+                kind: Line::new("instructions").unwrap(),
+                summary: Words::new(&format!("{} {target_name}", Self::NAME.about())),
+                why: None,
+                preview: None,
+                target: Some(Words::new(&target_name)),
+                scope,
+                command: self.into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )?;
+        Ok(InstructionReply { path: edit.at.told(), bytes: count(0), hash: None, mode: edit.mode, change: None, proposal: Some(proposal), backup: None }.into())
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<InstructionReply> {
         if self.mode.is_none() && self.text.is_none() {
@@ -303,6 +337,34 @@ impl Handle<Library> for LibraryInstructionsAdopt {
         let mut result = about(cx, &self.harness)?;
         result.harmless = self.digest.is_none();
         Ok(result)
+    }
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<AdoptReply> {
+        let edit = Edit::new(cx, &self.harness, self.mode)?;
+        let src = native(cx, &self)?;
+        if self.links_too == Some(true) || [edit.at.clone(), edit.modes.clone()].contains(&src.at) {
+            return Err(bad("This source cannot be moved or changed."));
+        }
+        let (scope, target_name) = instruction_scope(&self.harness);
+        let target_name = target_name.to_owned();
+        let proposal = ledger::propose(
+            cx,
+            Proposed {
+                kind: Line::new("instructions").unwrap(),
+                summary: Words::new(&format!("{} {target_name}", Self::NAME.about())),
+                why: None,
+                preview: None,
+                target: Some(Words::new(&target_name)),
+                scope,
+                command: self.into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )?;
+        Ok(AdoptReply { items: vec![], digest: Sha256([0; 32]), done: false, change: None, proposal: Some(proposal) }.into())
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<AdoptReply> {
         let edit = Edit::new(cx, &self.harness, self.mode)?;

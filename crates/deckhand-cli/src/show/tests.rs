@@ -137,6 +137,7 @@ impl Made {
             "Json" | "Typed" => self.value(&json!({}), field, depth),
             // (its fields have to fit each other)
             "ServiceSpec" => json!({ "name": "web", "argv": [self.words, "--now"], "ports": [8787], "open": "http://[::1]:8787/x", "health": "tcp:8787" }),
+            "ThesePlaces" => json!({ "projects": [format!("prj_{id}")] }),
             _ if of["type"] == "string" && of.get("pattern").is_some() => sample_of(of["pattern"].as_str().unwrap(), id).into(),
             _ => self.value(&of, field, depth),
         }

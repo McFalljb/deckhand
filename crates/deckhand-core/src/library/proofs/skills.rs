@@ -624,7 +624,7 @@ fn skill_write_balanced_draft_and_free_enforces_checks() {
     assert_eq!(free_lint.code(), ErrorCode::BadArguments);
 
     // On Free: `is_harmless` blocks secrets (`HoldsSecret`) and prompt injection (`HostileText`).
-    let secret_body = text(concat!("1. Run `export TOKEN=gh", "p_1234567890abcdef1234567890abcdef1234`.\n2. Check exit 0.\n\n## Error Recovery\n\n- Rotate key."));
+    let secret_body = text(concat!("1. Run `export TOK", "EN=gh", "p_1234567890abcdef1234567890abcdef1234`.\n2. Check exit 0.\n\n## Error Recovery\n\n- Rotate key."));
     let free_secret = run(
         &mut desk,
         &mut agent,

@@ -6,21 +6,23 @@ use super::super::{Library, Root, document::*, head, scan, scope::For};
 use super::{Asked, Reader, Theirs, held, natives, owns, profiles, skills};
 use crate::{
     engine::{Cx, Handle, Outcome, Step, UnitNo, on},
-    ledger::{self, Part},
-    model::place::Place,
+    ledger::{self, Part, Proposed},
+    model::place::{Place, Words},
     workspace,
 };
 use deckhand_protocol::{
+    activity::NonEmpty,
     authority::{Is, Target},
     command::{CommandArgs, library::*},
     error::{ErrorCode, Refusal},
     id::{ChangeId, ProjectId, TemplateId},
     policy::Reach,
     text::{HarnessId, Line, Sha256},
-    which::{Place as Where, TemplatePlace, ToolPlace, Yes},
+    which::{OrAll, Place as Where, TemplatePlace, ToolPlace, Yes},
 };
 use prompts::{Execution, Prompt, Prompts};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use templates::Templates;
 
 const DEFAULT: ToolPlace = ToolPlace::Default(Yes);
@@ -135,7 +137,7 @@ impl Step for Changed {
     type Came = ChangeId;
     type Reply = ChangeReply;
     fn go_on(self, _: &mut Cx<'_>, came: Result<ChangeId, Refusal>) -> Outcome<ChangeReply> {
-        Ok(ChangeReply { change: came? }.into())
+        Ok(ChangeReply { change: Some(came?), proposal: None }.into())
     }
 }
 
@@ -284,6 +286,39 @@ impl Action for LibraryToolPolicy {
 impl Handle<Library> for LibraryToolActivate {
     fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
         Ok(library_item())
+    }
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<ChangeReply> {
+        let mut projects = BTreeSet::new();
+        let mut broad = false;
+        for choice in self.choices.as_slice() {
+            match choice.place {
+                ToolPlace::Project(project) => {
+                    listed(cx, &ToolPlace::Project(project))?;
+                    projects.insert(project);
+                }
+                ToolPlace::Default(_) | ToolPlace::Chats(_) => broad = true,
+            }
+        }
+        let scope = if broad { OrAll::ALL } else { OrAll::This(ToolScope { projects: NonEmpty::new(projects.into_iter().collect()), folders: None, harnesses: None, models: None }) };
+        let proposal = ledger::propose(
+            cx,
+            Proposed {
+                kind: Line::new("tools").unwrap(),
+                summary: Words::new(Self::NAME.about()),
+                why: None,
+                preview: None,
+                target: None,
+                scope,
+                command: self.into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )?;
+        Ok(ChangeReply { change: None, proposal: Some(proposal) }.into())
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ChangeReply> {
         load(cx, self)

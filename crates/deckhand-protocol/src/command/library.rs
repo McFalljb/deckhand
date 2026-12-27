@@ -119,7 +119,7 @@ wire! {
     /// `truncated`: there are more rows than these. `chats_left_out`: there are more chats, or entries of timelines, than one query looks
     /// at, so a count can be too low.
     pub struct SqlReply { columns: Vec<String>, rows: Vec<Vec<Cell>>, truncated: bool, chats_left_out: bool ; tables: BTreeMap<String, Vec<String>> }
-    pub struct ChangeReply { change: ChangeId }
+    pub struct ChangeReply { ; change: ChangeId, proposal: ProposalId }
     /// `files`: so many were written.
     pub struct MemoryExportReply { files: Count }
 }
@@ -386,9 +386,9 @@ wire! {
     pub struct ToolStep { step: Line, outcome: Line }
     /// How a tool is in one place.
     pub struct ToolElsewhere { tool: Line, place: ToolPlace, on: bool, why: ToolRule ; reason: Line }
-    pub struct PromptReply { path: HostPath, change: ChangeId }
+    pub struct PromptReply { path: HostPath ; change: ChangeId, proposal: ProposalId }
     /// `links`: the places that follow it, or the one it is used in.
-    pub struct TemplateReply { template: TemplateId, rev: u32 ; change: ChangeId, links: Vec<TemplateLink> }
+    pub struct TemplateReply { template: TemplateId, rev: u32 ; change: ChangeId, proposal: ProposalId, links: Vec<TemplateLink> }
     /// `rev` counts up with every edit. `model`: the harness's own without one.
     pub struct TemplateRow { template: TemplateId, rev: u32, name: Line, harness: HarnessId, choices: Vec<ToolChoice> ; model: Line }
     /// A place that follows a template. `pinned_rev`: it keeps that revision. Without it, later edits reach it.

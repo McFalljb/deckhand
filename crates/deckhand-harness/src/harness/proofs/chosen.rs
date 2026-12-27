@@ -69,7 +69,7 @@ pub fn chooses(desk: &mut Desk, who: &mut Someone, place: At, set: HarnessSettin
         Heard::Asks(ask, _, Some(token)) => {
             desk.asks(who, ConfirmAccept { ask, token });
             let done = desk.hears(who).into_iter().find_map(|message| if let CoreMessage::Finished(Finished { answer, .. }) = message { Some(answer) } else { None });
-            done.expect("they agreed").read::<AgentConfigure>().unwrap().change
+            done.expect("they agreed").read::<AgentConfigure>().unwrap().change.unwrap()
         }
         Heard::Done => *desk.model()[Harnesses].replaced.iter().map(|(id, _)| id).max().unwrap(),
         other => panic!("{other:?}"),
@@ -462,7 +462,7 @@ fn a_change_goes_back_field_by_field_and_never_over_a_later_one() {
     // All projects at once, and back. What holds everywhere stays.
     chooses(&mut desk, &mut window, here(), model("small"));
     chooses(&mut desk, &mut window, EVERYWHERE, model("large"));
-    let all = does(&mut desk, &mut window, AgentConfigureReset { change: None }).unwrap().change;
+    let all = does(&mut desk, &mut window, AgentConfigureReset { change: None }).unwrap().change.unwrap();
     assert_eq!((its(&desk), choice(&desk, &user, None).unwrap().model), (None, Some(line("large"))));
     // (the ledger knows of no later change of all: that one of them was changed only this row says)
     let later = chooses(&mut desk, &mut window, here(), model("large"));

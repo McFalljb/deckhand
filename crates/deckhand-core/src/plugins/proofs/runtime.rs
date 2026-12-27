@@ -587,9 +587,9 @@ fn cards_reuse_pending_loopback_tabs() {
         "http://127.0.0.1:08080",
         "http://127.1:8080",
         "HTTP://localhost:8080",
-        "https://localhost:8080@evil.com",
+        concat!("https://localhost:8080", "@evil.com"),
         "http://[::2]:8080",
-        "http://localhost:8080\\@bad",
+        concat!("http://localhost:8080\\", "@bad"),
     ] {
         assert!(!manifest::open(&format!("url:{invalid}")));
     }

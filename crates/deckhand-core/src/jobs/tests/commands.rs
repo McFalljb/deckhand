@@ -468,7 +468,7 @@ fn authority_follows_execution_folder_and_rechecks_on_run_now() {
     assert_eq!(code(room.asked(&mut agent, JobSetEnabled { job: id("outside"), on: false })).unwrap_err(), ErrorCode::OutOfReach);
     assert_eq!(code(room.asked(&mut agent, JobPause { which: OrAll::This(OneJob { job: id("outside") }) })).unwrap_err(), ErrorCode::OutOfReach);
 
-    // JobRun fresh-scan re-authorization: cached as /w/p1, moved to /w/p2 on disk before scan.
+    // JobRun fresh-scan re-auth check: cached as /w/p1, moved to /w/p2 on disk before scan.
     room.has("moves", on("moves", "manual", "folder: /w/p1\n"));
     room.passes(LOOK);
     room.has("moves", on("moves", "manual", "folder: /w/p2\n"));

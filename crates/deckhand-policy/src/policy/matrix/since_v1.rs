@@ -50,6 +50,8 @@ const BY_HAND: &[ByHand] = {
     &[
         (Level::ALL, &[Atlas, Script], "atlas foreign muted other_account", "agent.stop", Ask, "it ends in a tab of the user's: closing one asks on every preset, as in v1"),
         (Level::ALL, &[Job], "atlas foreign muted", "agent.stop", Deny, "the same, and nobody is there to say yes to a job"),
+        (&[Strict], &[Tab], "foreign", "agent.interrupt", Ask, "§3.14 E: like agent.send, asks on Strict for another tab's agent"),
+        (&[Strict], &[Atlas, Job, Tab], "atlas", "agent.interrupt", Deny, "§3.14 E: on Strict, no agent can interrupt Atlas"),
         (&[Strict, Balanced], &[Atlas, Script], "beyond_author", "job.create job.save job.set_enabled job.set_owner", Ask, "D19: outside its author's limits it asks"),
         (&[Free], &[Atlas, Script], "beyond_author", "job.create job.save job.set_enabled job.set_owner", Allow, "D19: except on Free"),
         (Level::ALL, &[Plugin], "beyond_author", "job.create", Ask, "no preset is about plugins, so none lets one do it without a yes"),
@@ -109,7 +111,7 @@ pub(super) const ENDS: [(Who1, &str); 8] = [
     (Who1::Elsewhere, "done user_only"),
     (Who1::Atlas, "asked done muted not_found not_permitted proposed taken_over user_only"),
     (Who1::Job, "done muted not_found not_permitted out_of_reach taken_over unattended user_only"),
-    (Who1::Tab, "done muted not_found not_permitted out_of_reach proposed taken_over user_only"),
+    (Who1::Tab, "asked done muted not_found not_permitted out_of_reach proposed taken_over user_only"),
     (Who1::Script, "asked done not_permitted taken_over user_only"),
     (Who1::Plugin, "asked done taken_over user_only"),
 ];

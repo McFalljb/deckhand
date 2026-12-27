@@ -134,6 +134,33 @@ impl Handle<Library> for LibraryPromptCreate {
         destination(cx, self)?;
         Ok(library_item())
     }
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<PromptReply> {
+        let at = destination(cx, &self)?;
+        let scope = match &self.scope {
+            ProfileScope::Everywhere(_) => OrAll::ALL,
+            ProfileScope::Project(it) => OrAll::This(ToolScope { projects: NonEmpty::new(vec![it.project]), folders: None, harnesses: None, models: None }),
+        };
+        let name = self.name.clone();
+        let proposal = ledger::propose(
+            cx,
+            Proposed {
+                kind: Line::new("prompt").unwrap(),
+                summary: Words::new(&format!("{} {name}", Self::NAME.about())),
+                why: None,
+                preview: None,
+                target: Some(Words::new(name.as_str())),
+                scope,
+                command: self.into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )?;
+        Ok(PromptReply { path: at.told(), change: None, proposal: Some(proposal) }.into())
+    }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<PromptReply> {
         let at = destination(cx, &self)?;
         cx.wait(on::work(Read::managed(vec![at])), Create(self))
@@ -170,6 +197,6 @@ impl Step for Created {
     type Came = ChangeId;
     type Reply = PromptReply;
     fn go_on(self, _: &mut Cx<'_>, came: Result<ChangeId, Refusal>) -> Outcome<PromptReply> {
-        Ok(PromptReply { path: self.0.told(), change: came? }.into())
+        Ok(PromptReply { path: self.0.told(), change: Some(came?), proposal: None }.into())
     }
 }

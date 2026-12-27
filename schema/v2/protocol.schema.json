@@ -6176,12 +6176,26 @@
     "ChangeReply": {
       "properties": {
         "change": {
-          "$ref": "#/$defs/ChangeId"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "proposal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProposalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
-      "required": [
-        "change"
-      ],
       "type": "object"
     },
     "ChangeRow": {
@@ -37515,15 +37529,31 @@
     "PromptReply": {
       "properties": {
         "change": {
-          "$ref": "#/$defs/ChangeId"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "path": {
           "$ref": "#/$defs/HostPath"
+        },
+        "proposal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProposalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
-        "path",
-        "change"
+        "path"
       ],
       "type": "object"
     },
@@ -50028,6 +50058,16 @@
           "type": [
             "array",
             "null"
+          ]
+        },
+        "proposal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProposalId"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "rev": {

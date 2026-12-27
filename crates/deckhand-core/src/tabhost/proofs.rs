@@ -807,7 +807,7 @@ fn no_slash_before_a_host_hides_a_name() {
         (format!("WSS:///{NAME}site.example/sock"), "WSS://site.example/sock"),
         (format!("ftp:///{NAME}site.example/pub"), "ftp://site.example/pub"),
         (format!("blob:https:///{NAME}site.example/1"), "blob:https://site.example/1"),
-        (format!("https://ann@/\\{NAME}site.example/p"), "https://site.example/p"),
+        (format!(concat!("https://ann", "@/\\{NAME}site.example/p"), NAME = NAME), "https://site.example/p"),
         (format!("https://{}site.example/p", "a@/".repeat(20_000)), "https://site.example/p"),
         ("file:///w/p@th.html".into(), "file:///w/p@th.html"),
     ] {

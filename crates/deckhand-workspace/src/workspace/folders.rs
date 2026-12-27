@@ -224,7 +224,17 @@ pub fn begin(cx: &mut Cx<'_>, looks: Looks) -> Result<(), Refusal> {
 }
 /// Looks at all folders that somebody has. `ends`: the scan of that reading, which had this end.
 pub fn looks(cx: &mut Cx<'_>, ends: Option<(Reading, Result<(), Refusal>)>) -> Result<(), Refusal> {
-    let looks = Looks::at(cx, known(&cx.model[Workspace]), BTreeSet::new());
+    let folders = known(&cx.model[Workspace]);
+    if folders.is_empty()
+        && let Some((reading, end)) = ends
+    {
+        if let Some(scan) = cx.model[Workspace].scan.change(&()).filter(|scan| scan.reading == reading) {
+            scan.running = false;
+        }
+        cx.end(&end, |step: &Rescans| step.0 == reading);
+        return Ok(());
+    }
+    let looks = Looks::at(cx, folders, BTreeSet::new());
     cx.begin(on::work(looks.clone()), LooksAt { looks, all: true, ends })
 }
 #[derive(Debug, Clone, PartialEq)]

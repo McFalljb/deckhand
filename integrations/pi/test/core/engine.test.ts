@@ -146,7 +146,7 @@ test("a reload in the middle of a report, of calls, of commands and of news: the
 	const old = ready(agent, pi);
 	await engine.linked();
 	await engine.tells(1, 2);
-	await comes(() => pi.queue.length === 1);
+	await comes(() => pi.queue.length === 2, "both: what isn't confirmed yet holds back nothing newer");
 	await engine.asks(1, prompt(1));
 	await engine.asks(2, { do: "reload" });
 	await comes(() => pi.typed.length);

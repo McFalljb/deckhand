@@ -417,6 +417,10 @@ impl Domain for Ledger {
 
 // ---- what others ask
 
+/// The real places of a change, for whoever invalidates a cached read on `News::Changed`, including an undo.
+pub fn places_of(model: &Model, change: ChangeId) -> impl Iterator<Item = &Place> {
+    model[Ledger].changes.get(&change).into_iter().flat_map(|row| &row.parts).flat_map(Piece::places)
+}
 /// Whether this change is remembered, undone or not.
 pub fn is_there(model: &Model, change: ChangeId) -> bool {
     model[Ledger].changes.find(&change).is_some()

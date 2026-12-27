@@ -3105,7 +3105,7 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 		{"hooks/hooks.json", false, true},
 		{"skills/deckhand/SKILL.md", false, true},
 		{"bin/deckhand", true, true},
-		{"bin/pi-desk", true, true},
+		{"bin/pi-desk", true, false},
 	}
 
 	files := make([dynamic]Fsio_Stage_File, 0, len(bundled_specs) + len(SUBAGENT_ROLES), context.temp_allocator)

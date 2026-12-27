@@ -11,57 +11,61 @@ fresh() { rm -rf "$tmp/ui"; cp -R window/defaults/panels "$tmp/ui"; }
 check() { python3 -I scripts/check-ui-parity.py --ui "$tmp/ui" >"$tmp/out"; }
 fail() { echo "check-ui-parity: $1" >&2; cat "$tmp/out" >&2; exit 1; }
 drops() { check && fail "$1"; grep -q "DROPPED: $2 " "$tmp/out" || fail "$1 (another reason was given)"; }
-# machine_remove is sent by the sidebar's menus alone: another sender, in a panel or in the window's
-# own Rust, would keep it, and what is planted below would show nothing
+# files_refresh is exposed by the overlays palette alone: another panel sender or menu/key entry
+# would keep it, and what is planted below would show nothing
 : >"$tmp/out"
-grep -rl '"machine_remove"' window/defaults/panels window/src window/crates --include='*.js' --include='*.rs' | grep -vx window/defaults/panels/sidebar/menus.js >"$tmp/out" &&
-  fail "machine_remove has another sender now: plant the faults with a command that has one"
-drop_send() { sed 's/"machine_remove"/"machine_remove_x"/g' window/defaults/panels/sidebar/menus.js > "$tmp/ui/sidebar/menus.js"; }
+grep -rl '\bfiles_refresh\b' window/defaults/panels window/defaults/keys.json window/src/menubar.rs --include='*.js' --include='*.json' --include='*.rs' | grep -vx window/defaults/panels/overlays/model.js >"$tmp/out" &&
+  fail "files_refresh has another entry point now: plant the faults with an action that has one"
+drop_send() { sed 's/files_refresh:/files_refresh_x:/g' window/defaults/panels/overlays/model.js > "$tmp/ui/overlays/model.js"; }
 
 fresh; drop_send
-drops "a dropped machine_remove was not caught" machine_remove
+drops "a dropped files_refresh was not caught" files_refresh
 
 fresh; drop_send  # the name survives only in comments, as an id and as an icon
-printf '// { type: "machine_remove" }\n/* run("machine_remove") */\nButton.new("machine_remove").icon("machine_remove");\n' >> "$tmp/ui/sidebar/menus.js"
-drops "a comment, an id or an icon spelling machine_remove excused the drop" machine_remove
+printf '// { type: "files_refresh" }\n/* run("files_refresh") */\nButton.new("files_refresh").icon("files_refresh");\n' >> "$tmp/ui/overlays/model.js"
+drops "a comment, an id or an icon spelling files_refresh excused the drop" files_refresh
 
 fresh; drop_send  # moved into a file no panel loads
-printf 'export const send = { type: "machine_remove" };\n' > "$tmp/ui/sidebar/orphan.js"
-drops "an action moved to a file nothing loads was accepted" machine_remove
-grep -q "DEAD: sidebar/orphan.js" "$tmp/out" || fail "a file nothing loads was not named"
+printf 'export const go = () => run("files_refresh");\n' > "$tmp/ui/overlays/orphan.js"
+drops "an action moved to a file nothing loads was accepted" files_refresh
+grep -q "DEAD: overlays/orphan.js" "$tmp/out" || fail "a file nothing loads was not named"
 
 fresh; drop_send  # a folder without a panel.json is no panel
 mkdir "$tmp/ui/extra"
-printf 'export const send = { type: "machine_remove" };\n' > "$tmp/ui/extra/main.js"
-drops "an action in a folder without a panel.json was accepted" machine_remove
+printf 'export const go = () => run("files_refresh");\n' > "$tmp/ui/extra/main.js"
+drops "an action in a folder without a panel.json was accepted" files_refresh
 
-fresh  # a panel that is no longer one takes its actions along
-rm "$tmp/ui/ide/panel.json"
-drops "a panel without its panel.json was accepted" goto
+fresh; drop_send  # a panel that is no longer one takes its actions along
+printf 'export const go = () => run("files_refresh");\n' >> "$tmp/ui/overlays/main.js"
+rm "$tmp/ui/overlays/panel.json"
+drops "a panel without its panel.json was accepted" files_refresh
 
 fresh; drop_send  # moved into a file a panel imports: it is kept
-printf 'export const send = { type: "machine_remove" };\n' > "$tmp/ui/sidebar/more.js"
-printf 'import { send as more } from "./more.js";\n' >> "$tmp/ui/sidebar/main.js"
+printf 'export const go = () => run("files_refresh");\n' > "$tmp/ui/overlays/more.js"
+printf 'import { go as more } from "./more.js";\n' >> "$tmp/ui/overlays/main.js"
 check || fail "an action moved to a loaded file was reported as a drop"
 
-fresh  # single quotes are the same reference, and a // in a string is no comment
-sed "s/\"machine_remove\"/'machine_remove'/g; 1s|^|const PAGE = \"https://x\"; |" window/defaults/panels/sidebar/menus.js > "$tmp/ui/sidebar/menus.js"
+fresh; drop_send  # single quotes are the same reference, and a // in a string is no comment
+printf "const PAGE = \"https://x\"; export const go = () => run('files_refresh');\n" >> "$tmp/ui/overlays/model.js"
 check || fail "changing quote style was reported as a drop"
 
 fresh; drop_send  # as a key, as a selector and in what a string says
-cat >> "$tmp/ui/sidebar/menus.js" <<'JS'
-export const no = [{ machine_remove: 1 }, { "machine_remove": 1 }, (s) => s.machine_remove, (s) => s?.["machine_remove"], pick(s, ["machine_remove"])];
-export const said = [`{ type: "machine_remove" }`, '{ type: "machine_remove" }'];
+cat >> "$tmp/ui/overlays/model.js" <<'JS'
+export const no = [{ files_refresh: 1 }, { "files_refresh": 1 }, (s) => s.files_refresh, (s) => s?.["files_refresh"], pick(s, ["files_refresh"])];
+export const said = [`run("files_refresh")`, 'run("files_refresh")'];
 JS
-drops "a key, a selector or the words of a string excused the drop" machine_remove
+drops "a key, a selector or the words of a string excused the drop" files_refresh
 
 # an import that is only the words of a string, or a comment, loads nothing
 for words in 'const words = `&`;' "const words = '&';" '/* & */'; do
-  fresh
-  sed "s|^import { .* } from \"./menus.js\";|$words|" window/defaults/panels/sidebar/main.js > "$tmp/ui/sidebar/main.js"
-  grep -q 'from "./menus.js";' "$tmp/ui/sidebar/main.js" && grep -q 'const words\|/\*' "$tmp/ui/sidebar/main.js" || fail "the import was not quoted: this case shows nothing"
-  drops "an import in $words loaded its file" machine_remove
-  grep -q "DEAD: sidebar/menus.js" "$tmp/out" || fail "a file that only a string imports was not named"
+  fresh; drop_send
+  printf 'export const go = () => run("files_refresh");\n' > "$tmp/ui/overlays/only.js"
+  printf 'import { go } from "./only.js";\n' >> "$tmp/ui/overlays/main.js"
+  sed "s|^import { go } from \"./only.js\";|$words|" "$tmp/ui/overlays/main.js" > "$tmp/ui/overlays/main.js.new"
+  mv "$tmp/ui/overlays/main.js.new" "$tmp/ui/overlays/main.js"
+  grep -q 'from "./only.js";' "$tmp/ui/overlays/main.js" && grep -q 'const words\|/\*' "$tmp/ui/overlays/main.js" || fail "the import was not quoted: this case shows nothing"
+  drops "an import in $words loaded its file" files_refresh
+  grep -q "DEAD: overlays/only.js" "$tmp/out" || fail "a file that only a string imports was not named"
 done
 
 fresh  # what comes after a template in a template, or a quote in a regular expression, is still code

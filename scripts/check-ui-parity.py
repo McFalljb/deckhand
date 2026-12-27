@@ -33,7 +33,6 @@ WINDOW = Path("window/src")
 # What each of these did, and what does it now. The first group is not carried over whole: say so.
 ALLOWED: dict[str, str] = {
     # nothing the window's host or a panel can do yet
-    "atlas_tab_inbox": "Inbox in the bar over Atlas; while something waits there, its number is beside Atlas in the sidebar.",
     "agent_prompt": "Not carried over: the window's host has nothing to do for it. ATLAS.md is a file in the main folder's Atlas folder; open it from the Explorer.",
     # the Explorer reads, filters and keeps its tree itself, and does these from its list
     "explorer_page": "The Explorer reads each open folder whole (list_dir) and draws the rows in view: there are no pages.",
@@ -91,10 +90,8 @@ ALLOWED: dict[str, str] = {
     "folder": "Not an action: an argument of settings_files.",
     "open": "Not an action: an argument of settings_files.",
     # another command does it
-    "agent_model": "Settings > Harnesses > Atlas > Model (set_agent_model).",
     "search_chats": "The sidebar's filter finds chats by title (set_filter), and Atlas > Memory finds what was said (memory.search).",
     "set_memory_cross_project": "Replaced by set_project_memory_link, one project at a time.",
-    "show_hidden": "The sidebar's eye sends set_filter with show_hidden.",
     "start_home": "Opening Atlas starts it (set_home).",
     "agent_model_picker": "The action agent_model sends atlas.pick_model.",
     "holder_recover": "The update bar sends holder.recover.",
@@ -112,6 +109,8 @@ ALLOWED: dict[str, str] = {
     "goto": "doc.goto, or doc.scroll for a page.",
     "move_tab": "tab.move.",
     "rename_path": "file.move.",
+    "files_set_root": "file_tree.set_root.",
+    "worktree_session": "worktree.session.",
     "restore_path": "file.restore.",
     "send_text": "terminal.send_text.",
     "set_files_hide_ignored": "file_tree.hide_ignored.",

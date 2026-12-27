@@ -293,6 +293,10 @@ impl Desk {
             self.cx.advance_clock(now - std::mem::replace(clock, now));
         }
         self.cx.run_until_parked();
+        loop {
+            let Some(said) = self.link.0.borrow_mut().pop_front() else { break };
+            self.window_said(said);
+        }
         while let Ok(from_app) = self.from_apps.try_recv() {
             match from_app {
                 Heard::Closed(n) => {

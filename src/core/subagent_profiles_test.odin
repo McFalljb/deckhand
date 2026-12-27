@@ -122,7 +122,7 @@ subagent_claude_staged_plugin_and_reload :: proc(t: ^testing.T) {
 	bundled := fmt.tprintf("%s/integrations/claude-code", wd)
 	staged1 := claude_staged_plugin_dir(bundled, 0, context.temp_allocator)
 	testing.expect(t, strings.contains(staged1, "/harness-skills/claude-deckhand/"), staged1)
-	for f in ([]string{".claude-plugin/plugin.json", "hooks/hooks.json", "skills/deckhand/SKILL.md", "bin/pi-desk"}) do testing.expectf(t, os.exists(fmt.tprintf("%s/%s", staged1, f)), "%s staged", f)
+	for f in ([]string{".claude-plugin/plugin.json", "hooks/hooks.json", "skills/deckhand/SKILL.md", "bin/deckhand"}) do testing.expectf(t, os.exists(fmt.tprintf("%s/%s", staged1, f)), "%s staged", f)
 	bin_st: posix.stat_t
 	testing.expect_value(t, posix.stat(fmt.ctprintf("%s/bin/deckhand", staged1), &bin_st), posix.result.OK)
 	testing.expect(t, .IXUSR in bin_st.st_mode, "bin/deckhand is executable")

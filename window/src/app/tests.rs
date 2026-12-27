@@ -2008,9 +2008,12 @@ fn menu_items_that_once_did_nothing_do_something() {
     }
     assert_eq!(desk.run("show_tool_library"), [focus("settings_tools")]);
     assert_eq!(desk.run("show_project_settings"), [focus("settings:project_files")]);
-    // a project's tools are a page that only this window knows of: Settings opens on it
+    // a project's tools are a page that only this window knows of: Settings opens on it (and clears settings_page once consumed)
+    let mut bare = Desk::new(json!([[7, "shell_tab", {}]]));
+    assert_eq!(bare.run("show_tools"), [] as [Value; 0]);
+    assert_eq!((bare.ui("settings_open"), bare.ui("settings_page")), (json!(true), json!("project_tools")));
     assert_eq!(desk.run("show_tools"), [] as [Value; 0]);
-    assert_eq!((desk.ui("settings_open"), desk.ui("settings_page")), (json!(true), json!("project_tools")));
+    assert_eq!((desk.ui("settings_open"), desk.ui("settings_page")), (json!(true), Value::Null));
     // git is asked by the IDE panel, each time anew; a file's commits are of its own checkout
     for (n, (id, what)) in [("git_branches", "branches"), ("git_sync", "sync"), ("git_history", "history")].into_iter().enumerate() {
         assert_eq!((desk.run(id), desk.ui("ide_git_ask")), (vec![], json!({"what": what, "n": n + 1})));

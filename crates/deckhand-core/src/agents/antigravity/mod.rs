@@ -58,6 +58,7 @@ const FACTS: Facts = Facts {
             reporter: Reporter::Hooks,
             from: FLOOR,
             can: Cans {
+                goes_on: Can::No("Antigravity can't verify a terminal's previous conversation."),
                 copies: Can::No("Only an Antigravity chat can fork."),
                 first_prompt: TYPE,
                 prompt: TYPE,
@@ -101,9 +102,6 @@ impl Harness for Antigravity {
         };
         args.push("antigravity-acp".into());
         if ready.way.terminal {
-            if let Talk::GoesOn { conversation, .. } = &ready.wish.talk {
-                args.extend(["--conversation".into(), conversation.local.as_str().into()]);
-            }
             for (key, value) in [("--model", &ready.applied.model), ("--effort", &ready.applied.thinking)] {
                 if let Some((value, _)) = value {
                     if value.as_str().starts_with('-') || value.as_str().trim().is_empty() {
@@ -150,6 +148,7 @@ impl Harness for Antigravity {
     fn act(&self, cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal> {
         let it = harness::started(cx.model, agent).ok_or_else(harness::another_account)?;
         let child = it.child;
+        let interrupt = matches!(what, Do::Interrupt);
         match what {
             Do::Prompt(text) => {
                 let selection = acp::channel(cx.model, child).and_then(|c| c.antigravity.as_ref()).ok_or_else(harness::another_account)?;
@@ -160,7 +159,8 @@ impl Harness for Antigravity {
             Do::Interrupt => acp::cancel_turn(cx, child)?,
             _ => return Err(Refusal::new(ErrorCode::Unsupported, "Use Antigravity for this.")),
         }
-        Ok(on::end_of(&agent, Duration::from_secs(30)))
+        let turn = acp::channel(cx.model, child).and_then(|ch| ch.turn.as_ref()).ok_or_else(|| Refusal::new(ErrorCode::Interrupted, "Antigravity stopped."))?;
+        Ok(on::end_of(&acp::Antigravity::receipt(child, turn.seq, interrupt), Duration::from_secs(30)))
     }
 }
 

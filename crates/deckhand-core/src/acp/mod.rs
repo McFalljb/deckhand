@@ -61,6 +61,13 @@ pub struct Antigravity {
     pub last_answer: Option<[u8; 32]>,
 }
 
+impl Antigravity {
+    /// A late acceptance from an old program or its previous turn cannot satisfy another wait.
+    pub fn receipt(child: ChildKey, turn: u64, interrupt: bool) -> String {
+        format!("antigravity:{}:{turn}:{interrupt}", child.get())
+    }
+}
+
 /// Unknown records must not be mistaken for an absent previous writer.
 pub fn native_channels(model: &Model) -> Result<impl Iterator<Item = &Channel>, Refusal> {
     let all = &model[Acp].channels;

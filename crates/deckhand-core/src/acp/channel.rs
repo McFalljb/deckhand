@@ -1393,8 +1393,12 @@ pub(super) fn on_stdio_record(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRe
     let mut fx = SideEffects::default();
 
     // 1. Advance durable `stdin_accepted` and complete fully accepted server replies (recording ApprovedOnce ONLY now!).
-    if ch.antigravity.is_some() && ch.outbox.iter().any(|frame| matches!(frame.guard, Some(FrameGuard::Prompt { .. })) && frame.end() <= record.input.accepted) {
-        cx.end_of(&ch.agent, &Ok(()));
+    if ch.antigravity.is_some() {
+        for frame in ch.outbox.iter().take_while(|f| f.end() <= record.input.accepted) {
+            if let Some(FrameGuard::Prompt { turn, .. }) = frame.guard {
+                cx.end_of(&super::Antigravity::receipt(child, turn, false), &Ok(()));
+            }
+        }
     }
     let completed = ch.drop_accepted_outbox(record.input.accepted);
     for rid in completed {
@@ -2940,6 +2944,9 @@ fn apply_notification(cx: &mut Cx<'_>, ch: &mut Channel, method: &str, params: &
         return Ok(());
     }
 
+    if ch.antigravity.is_some() && (param_sid.is_none() || param_sid != ch.session_id.as_deref()) {
+        return Err(ChannelError::ProtocolViolation { detail: "Antigravity updated an unbound session.".into() });
+    }
     if let (Some(bound), Some(sid)) = (&ch.session_id, param_sid)
         && bound != sid
     {
@@ -3046,6 +3053,9 @@ fn apply_server_request(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, method: &s
                 return Err(ChannelError::ProtocolViolation { detail: "session/request_permission params must be an object".into() });
             };
             let param_sid = obj.get("sessionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            if ch.antigravity.is_some() && (param_sid.is_none() || param_sid != ch.session_id.as_deref()) {
+                return Err(ChannelError::ProtocolViolation { detail: "Antigravity updated an unbound session.".into() });
+            }
             if let (Some(bound), Some(sid)) = (&ch.session_id, param_sid)
                 && bound != sid
             {
@@ -3089,6 +3099,9 @@ fn apply_server_request(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, method: &s
         }
         "session/elicitation" => {
             let param_sid = params.get("sessionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            if ch.antigravity.is_some() && (param_sid.is_none() || param_sid != ch.session_id.as_deref()) {
+                return Err(ChannelError::ProtocolViolation { detail: "Antigravity updated an unbound session.".into() });
+            }
             if let (Some(bound), Some(sid)) = (&ch.session_id, param_sid)
                 && bound != sid
             {
@@ -3195,6 +3208,17 @@ fn apply_response(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, outcome: Result<
             ClientRequestKind::SetConfigOption { config_id, value } => {
                 if let Some(opts) = result.get("configOptions").and_then(Value::as_array) {
                     ch.session_config.apply_config_options(opts);
+                    if ch.antigravity.is_some() {
+                        if ch.session_config.options.get(&config_id).and_then(|o| o.current_value.as_ref()) != Some(&value) || ch.session_config.current_model.as_ref() != Some(&value) {
+                            return Err(ChannelError::ProtocolViolation { detail: "Antigravity selected a different model.".into() });
+                        }
+                        let model = Line::new(&value).map_err(|_| ChannelError::ProtocolViolation { detail: "Invalid model name.".into() })?;
+                        fx.seen.push((
+                            ch.agent,
+                            ch.child,
+                            Seen { began: None, conversation: None, facts: vec![Fact::Model(deckhand_protocol::agent::ModelFact { model, provider: None, thinking: None })] },
+                        ));
+                    }
                 } else if ch.antigravity.is_some() {
                     return Err(ChannelError::ProtocolViolation { detail: "Antigravity didn't confirm the selected model.".into() });
                 } else {
@@ -3287,6 +3311,7 @@ fn end_channel_with(cx: &mut Cx<'_>, mut ch: Channel, error: Option<ChannelError
     if let Some(err) = &error {
         ch.chat.push_note(now, &format!("ACP channel ended: {err:?}"));
     }
+    let antigravity = ch.antigravity.is_some();
     ch.state = ChannelState::Ended { error: error.clone() };
     cx.model[Acp].channels.insert(child, ch);
     cx.model[Acp].stdout_partials.remove(&child);
@@ -3302,6 +3327,11 @@ fn end_channel_with(cx: &mut Cx<'_>, mut ch: Channel, error: Option<ChannelError
         activity::answered(cx, agent, ask);
     }
     if let Some(turn) = had_turn {
+        if antigravity {
+            for interrupt in [true, false] {
+                cx.end_of::<()>(&super::Antigravity::receipt(child, turn.seq, interrupt), &Err(Refusal::new(ErrorCode::Interrupted, "Antigravity stopped.")));
+            }
+        }
         let how = if turn.cancelling { TurnEnd::Interrupted } else { TurnEnd::Failed };
         let msg = error.as_ref().map(|e| Line::cleaned(&format!("{e:?}")));
         let _ = activity::saw(cx, agent, child, Seen { began: None, conversation: None, facts: vec![Fact::TurnEnded(TurnEndedFact { how: Some(how), message: msg, result: None })] });
@@ -3350,6 +3380,18 @@ fn flush_outbox(cx: &mut Cx<'_>, child: ChildKey) {
         return;
     }
 
+    if let Some(selection) = &ch.antigravity
+        && ch.outbox.iter().any(|f| matches!(f.guard, Some(FrameGuard::Prompt { .. })))
+    {
+        let matches = crate::harness::started(cx.model, ch.agent).is_some_and(|it| {
+            it.child == ch.child && it.account.as_ref().is_some_and(|a| a.folder == selection.home) && it.conversation.as_ref().map(|id| id.local.as_str()) == ch.session_id.as_deref()
+        });
+        if !matches {
+            end_channel_with(cx, ch, Some(ChannelError::ProtocolViolation { detail: "Antigravity's account or conversation changed before delivery.".into() }));
+            launch::end(cx, child);
+            return;
+        }
+    }
     let mut told = cx.model[Acp].stdin_told.get(&child).copied().unwrap_or(ch.stdin_accepted).max(ch.stdin_accepted);
 
     // Revalidate any unaccepted (`frame.offset >= told && !prefix_confirmed`) guarded prompts right before offering byte 0.
@@ -3469,6 +3511,11 @@ pub(super) fn check(model: &Model) {
 
     for (key, ch) in acp.channels.iter() {
         assert_eq!(ch.child, *key, "channel key matches stored child");
+        if let Some(sel) = &ch.antigravity {
+            assert_eq!(ch.wire, WireMode::JsonRpc2);
+            assert!(!sel.bound || ch.session_id.is_some() && sel.model.is_some());
+            assert!(sel.last_answer.is_none() || sel.bound && ch.turn.is_none());
+        }
         assert!(ch.server_requests.len() <= ACP_PENDING_REQUESTS_MAX, "server_requests exceeds ACP_PENDING_REQUESTS_MAX");
         assert!(ch.client_requests.len() <= ACP_PENDING_REQUESTS_MAX, "client_requests exceeds ACP_PENDING_REQUESTS_MAX");
         assert!(ch.tool_calls.len() <= ACP_TOOL_CALLS_MAX, "tool_calls exceeds ACP_TOOL_CALLS_MAX");

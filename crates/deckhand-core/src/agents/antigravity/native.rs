@@ -108,10 +108,6 @@ pub(in crate::agents) fn hear(cx: &mut Cx<'_>, news: &News) {
     };
     let Some(ch) = acp::channel(cx.model, child) else { return };
     let Some(sel) = ch.antigravity.clone() else { return };
-    if let News::Ended { agent, .. } = news {
-        cx.end_of::<()>(agent, &Err(invalid()));
-        return;
-    }
     if !ch.is_open() {
         return;
     }
@@ -153,7 +149,11 @@ fn advance(cx: &mut Cx<'_>, child: ChildKey, selection: &Binding, news: &News) -
             }
         }
         News::SessionBound { session_id, .. } => bind(cx, child, selection, session_id)?,
-        News::TurnEnded { .. } => cx.end_of(&agent, &Ok(())),
+        News::TurnEnded { turn, how, .. } => {
+            let delivered = if *how == deckhand_protocol::agent::TurnEnd::Finished { Ok(()) } else { Err(Refusal::new(ErrorCode::Interrupted, "Antigravity didn't confirm prompt delivery.")) };
+            cx.end_of(&Binding::receipt(child, *turn, false), &delivered);
+            cx.end_of(&Binding::receipt(child, *turn, true), &Ok(()));
+        }
         _ => return Err(invalid()),
     }
     Ok(())

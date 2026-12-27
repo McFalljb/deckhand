@@ -22,6 +22,9 @@ impl Antigravity {
         if manifest_url != format!("{BASE}{name}.json") || manifest.len() > 16 << 10 || bytes.is_empty() || bytes.len() > 512 << 20 {
             return None;
         }
+        if manifest.iter().copied().find(|c| !c.is_ascii_whitespace()) != Some(b'{') {
+            return None;
+        }
         let m: Manifest = serde_json::from_slice(manifest).ok()?;
         let version = Release::parse(&m.version)?;
         let build = url.strip_prefix(DOWNLOAD)?.strip_prefix(&m.version)?.strip_prefix('-')?.strip_suffix(suffix)?;
@@ -36,7 +39,7 @@ impl Antigravity {
             return None;
         }
         let digest = Sha512::digest(bytes);
-        m.sha512.as_bytes().chunks_exact(2).zip(digest).all(|(pair, byte)| std::str::from_utf8(pair).ok().and_then(|s| u8::from_str_radix(s, 16).ok()) == Some(byte)).then_some(version)
+        m.sha512.as_bytes().as_chunks::<2>().0.iter().zip(digest).all(|(pair, byte)| std::str::from_utf8(pair).ok().and_then(|s| u8::from_str_radix(s, 16).ok()) == Some(byte)).then_some(version)
     }
     /// Check the bounded diagnostic output of successful strict Google Developer ID and Gatekeeper assessments.
     /// These strings alone are never permission to clear quarantine or install anything.

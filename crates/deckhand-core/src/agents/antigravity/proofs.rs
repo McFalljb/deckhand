@@ -24,6 +24,13 @@ const SID: &str = "8131fd52-86cf-4b67-8749-6c48b24b2921";
 const OTHER: &str = "ac575205-5123-4780-8546-3801ade9749c";
 const SERVER: &str = include_str!("../../../../deckhand-harness/src/harness/recorded/antigravity/server.jsonl");
 const HOOKS: &str = include_str!("../../../../deckhand-harness/src/harness/recorded/antigravity/hooks.jsonl");
+fn settle(desk: &mut Desk) {
+    for _ in 0..64 {
+        let Some(slot) = desk.there.0.borrow().jobs.keys().next().copied() else { return };
+        desk.works_in(slot, false);
+    }
+    assert!(desk.there.0.borrow().jobs.is_empty());
+}
 fn desk(release: &str, accounts: &str) -> Desk {
     static CAST: Cast = Cast {
         domains: &crate::tables::WITH_COPILOT,
@@ -38,10 +45,7 @@ fn desk(release: &str, accounts: &str) -> Desk {
     };
     let mut desk = Desk::of(Setup { installed: None, ..setup() }, &CAST);
     desk.attaches();
-    for _ in 0..64 {
-        let Some(slot) = desk.there.0.borrow().jobs.keys().next().copied() else { break };
-        desk.works_in(slot, false);
-    }
+    settle(&mut desk);
     let disk = desk.there.0.borrow().files.clone();
     let bin = format!("/opt/Caskroom/agy/{release}");
     let data = desk.model().engine.data();
@@ -58,10 +62,7 @@ fn desk(release: &str, accounts: &str) -> Desk {
         launch::users_environment(cx, [("PATH".into(), bin), ("HOME".into(), "/home/ada".into())].into());
         harness::looks_anew(cx);
     });
-    for _ in 0..64 {
-        let Some(slot) = desk.there.0.borrow().jobs.keys().next().copied() else { break };
-        desk.works_in(slot, false);
-    }
+    settle(&mut desk);
     desk
 }
 fn wish(n: u64, talk: Talk) -> Wish {
@@ -337,4 +338,45 @@ fn stop_without_an_authoritative_empty_task_list_does_not_end_subagents() {
     hook(&mut d, c, 1, 2);
     assert!(matches!(hook(&mut d, c, 1, 3), ActivityState::WaitingOnBackground(_)));
     assert!(matches!(hook(&mut d, c, 1, 4), ActivityState::Idle(_)));
+}
+
+#[test]
+fn no_unverified_authentication_or_unbounded_handshake() {
+    for bad in [None, Some(r#"{"jsonrpc":"2.0","id":2,"result":{"authenticated":false}}"#), Some(r#"{"jsonrpc":"2.0","id":2,"result":{"methodId":"another"}}"#)] {
+        let mut d = desk("1.5.18", "{}");
+        let c = launch_it(&mut d, &wish(1, Talk::New)).unwrap().child;
+        input(&mut d, c);
+        output(&mut d, c, record(0));
+        input(&mut d, c);
+        if let Some(line) = bad {
+            output(&mut d, c, line);
+        } else {
+            d.later(Duration::from_secs(30));
+        }
+        let ch = acp::channel(d.model(), c).unwrap();
+        assert!(ch.error().is_some() && ch.session_id.is_none());
+        assert!(launch::is_ending(d.model(), c));
+    }
+}
+#[test]
+fn terminal_pins_profile_and_flags_but_never_falls_back_or_sends_automatically() {
+    let mut d = desk("1.5.18", r#"{"accounts":[{"name":"work","dir":"/w/other","storage":"file"}],"defaultAccount":"work"}"#);
+    let mut w = wish(1, Talk::New);
+    w.size = Some(Size { columns: 80, rows: 24, width: 0, height: 0 });
+    w.chosen.flags = vec!["--gemini_dir".into(), "/w/else".into()];
+    assert!(launch_it(&mut d, &w).is_err());
+    w.chosen.flags = vec!["--model".into(), "sun".into(), "--effort".into(), "low".into()];
+    let disk = d.there.0.borrow().files.clone();
+    let before = disk.tree("/w/other");
+    let b = launch_it(&mut d, &w).unwrap();
+    let program = d.there.0.borrow().holder.launch(b.child);
+    assert!(b.warnings.iter().any(|v| v.as_str().contains("keychain")));
+    assert!(program.argv.ends_with(&["--gemini_dir", "/w/other", "--app_data_dir", "antigravity-acp", "--model", "sun", "--effort", "low"].map(String::from)));
+    assert!(program.env.iter().any(|e| e == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"));
+    assert_eq!(disk.tree("/w/other"), before);
+    assert!(prompt(&mut d, 1).is_err());
+    assert!(d.there.0.borrow().holder.got(b.child).0.is_empty());
+    let mut other = wish(2, resume());
+    other.size = w.size;
+    assert!(launch_it(&mut d, &other).is_err());
 }

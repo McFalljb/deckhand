@@ -2,6 +2,7 @@
 //! nowhere else. `scopes`: who is offered what. `lists`: what somebody is told, and that nothing in it tells of others. `scans`: nobody waits
 //! for a disk, and what a worker brings too late counts no more.
 
+mod delivery;
 mod heads;
 mod lists;
 mod profiles;

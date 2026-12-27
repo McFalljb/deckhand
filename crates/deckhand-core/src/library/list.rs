@@ -4,6 +4,8 @@
 //! taken out before anything is made of the rest. So nothing that is counted, compared or put together here can tell of it, but for one
 //! number: how many more projects a skill is for.
 
+mod catalog;
+
 use std::{collections::BTreeMap, sync::Arc};
 
 use deckhand_files::secrets;
@@ -312,7 +314,7 @@ fn profiles<'a>(reader: &Reader<'a>, edit: Option<&Line>) -> Vec<Profile<'a>> {
             }
         }
     }
-    all.retain(|it| reader.has(it.scope()) && reader.only().is_none_or(|who| for_a_start(reader.see.model, who, &Line::cleaned(it.role)).is_ok()));
+    all.retain(|it| reader.has(it.scope()) && reader.only().is_none_or(|who| for_owner(reader.see.model, who, reader.place(), &Line::cleaned(it.role)).is_ok()));
     if reader.only().is_some() {
         // (the project's own stands before the user's of the same name)
         let own: Vec<_> = all.iter().filter(|it| it.project.is_some()).map(|it| it.role).collect();
@@ -363,11 +365,14 @@ fn held(model: &Model, holds: &Contents, role: &str) -> bool {
 /// The profile that an agent of this harness starts with in this project. **What nobody can read right now starts nobody,** also in the place
 /// of one that it would go before: with the other one an agent could do more than the user lets it.
 pub fn for_a_start(model: &Model, who: &For, role: &Line) -> Result<super::Profile, Refusal> {
+    for_owner(model, who, who.place.as_ref(), role)
+}
+fn for_owner(model: &Model, who: &For, owner: Option<&Place>, role: &Line) -> Result<super::Profile, Refusal> {
     let not_now = |why: String| Refusal::new(ErrorCode::NotNow, why);
     let name = role.as_str();
     let ours = super::role(name);
     let is_ours = ours.is_some();
-    let project = who.place.clone().map(Root::Project).filter(|_| !is_ours);
+    let project = owner.cloned().map(Root::Project).filter(|_| !is_ours);
 
     for root in project.into_iter().chain([Root::Instructions]) {
         // (without a main folder, there is none of the user's)
@@ -433,10 +438,10 @@ impl NativeOne<'_> {
         all.map(shadow).collect()
     }
 }
-fn natives<'a>(reader: &Reader<'a>) -> Vec<NativeOne<'a>> {
+fn natives<'a>(reader: &Reader<'a>, include: impl Fn(&Own) -> bool) -> Vec<NativeOne<'a>> {
     let mut all: Vec<NativeOne<'a>> = vec![];
     let mut seen: BTreeMap<(NativeKind, &Place), usize> = BTreeMap::new();
-    for own in owns(reader.see.model).filter(|own| reader.has_own(own)) {
+    for own in owns(reader.see.model).filter(|own| reader.has_own(own) && include(own)) {
         let Some(holds) = reader.holds(&Root::Own(own.harness.clone(), own.folder())) else { continue };
         for ((kind, name, at), known) in &holds.own {
             let file = known.file.as_deref();
@@ -504,7 +509,7 @@ struct Lists {
 }
 fn lists(reader: &Reader<'_>, asks: &Asked<'_>) -> Lists {
     let see = &reader.see;
-    let (skills, profiles, natives) = (skills(reader, asks), profiles(reader, asks.role), natives(reader));
+    let (skills, profiles, natives) = (skills(reader, asks), profiles(reader, asks.role), natives(reader, |_| true));
     let skill_rows: Vec<_> = skills.iter().map(|it| skill_row(reader, it, &natives, asks.skill == Some(&it.id))).collect();
     let profile_rows: Vec<_> = profiles.iter().map(|it| profile_row(reader, it, &natives, asks.role.is_some_and(|role| role.as_str() == it.role))).collect();
     // (by what they are, and never by the rows: whoever is elsewhere is told no path, and then two are alike there)
@@ -584,6 +589,7 @@ pub fn answers(cx: &mut Cx<'_>) {
         let read: Vec<_> = cx.waiting::<Asks<C>>().filter(is_read).cloned().collect();
         cx.end::<Asks<C>>(&(), |it| read.contains(it));
     }
+    catalog::answers(cx);
     those::<SkillList>(cx);
     those::<AgentProfileList>(cx);
 }

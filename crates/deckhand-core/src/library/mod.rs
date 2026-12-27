@@ -8,6 +8,9 @@
 //! | `scope` | where something is offered. [`Scope::holds`] is the one rule: harness, project or folder, and model |
 //! | `lint` | whether a skill is good enough to be given to an agent |
 //! | `scan` | reads the folders, each by itself, and only those that somebody looks at or needs |
+//! | `document` | checked text reads for the editor, planner and catalog |
+//! | `instructions` | editing, adoption and per-harness plans with evidence |
+//! | `list::catalog` | resolved tools and the changes to choices, prompts and setup templates |
 //! | `profile` | the starting points and changes to the user's and projects' profiles |
 //! | `list` | what somebody is told: first what is theirs at all, then all else |
 //! | `skill` | a skill's life (`write`), trust in companion files (`trust`), and per-chat use counts (`uses`) |
@@ -19,8 +22,10 @@
 //! - **A search** has its skills from [`for_search`].
 //! - **Whoever writes a file of the library's** says so: [`changed`].
 
+mod document;
 #[cfg_attr(not(test), expect(dead_code, reason = "whoever changes a profile (C4) writes with it"))]
 mod head;
+mod instructions;
 mod lint;
 mod list;
 mod profile;
@@ -55,6 +60,8 @@ state! {
     pub struct Library {
         /// Told: where all of it is.
         folders: Live<(), Folders>,
+        /// Last instruction previews; a stale or evicted preview never authorizes a write.
+        previews: Live<(), Vec<instructions::Preview>>,
         roots: Live<Root, Stands>,
         /// The workers that nobody has heard of yet, by what they read and when they were sent: also of a root that leads elsewhere by now.
         workers: Live<(Root, UnitNo), ()>,
@@ -140,6 +147,7 @@ impl Domain for Library {
     fn check(model: &Model) {
         scan::check(model);
         skill::check(model);
+        instructions::check(model);
     }
 }
 
@@ -193,8 +201,5 @@ pub fn profile(model: &Model, harness: &HarnessId, project: Option<ProjectId>, r
 
 stubs! {
     Library;
-    library: SkillVerify SkillAdopt AgentProfileAdopt LibraryInstructions
-        LibraryInstructionsSet LibraryInstructionsAdopt LibraryInstructionPlan LibraryInstructionApply LibraryTools LibraryToolActivate LibraryToolPolicy
-        LibraryPromptCreate LibraryTemplateSave LibraryTemplateApply LibraryTemplateSync LibraryTemplateUnlink LibraryAdoptions LibraryAdoptionRestore
-        LibraryAdoptionPurge;
+    library: SkillVerify SkillAdopt AgentProfileAdopt LibraryAdoptions LibraryAdoptionRestore LibraryAdoptionPurge;
 }

@@ -21,10 +21,8 @@ mod trash;
 use std::{
     ffi::{OsStr, OsString},
     fmt,
-    fs::Metadata,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
 };
 
 /// Folders within folders, in every act: it has each of them open. What is deeper isn't on a list, which says that there is
@@ -44,26 +42,11 @@ pub use self::{
     trash::InTrash,
 };
 pub use crate::{
+    credentials::{Id, SignIn},
     read::{Over, ReadError},
     write::Sync,
 };
 use crate::{save::Saved, tree::is_unfinished, write::is_nonce};
-
-/// Which thing it is, whatever its name is now. One that is made later can have the same numbers, but was born later.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
-pub struct Id {
-    /// The disk. Only a copy gets from one to another.
-    pub dev: u64,
-    pub ino: u64,
-    /// In nanoseconds since 1970, or 0 where the disk doesn't say.
-    pub born: i64,
-}
-impl From<&Metadata> for Id {
-    fn from(it: &Metadata) -> Self {
-        let born = it.created().ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok());
-        Self { dev: it.dev(), ino: it.ino(), born: born.map_or(0, |since| since.as_nanos() as i64) }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
@@ -72,22 +55,6 @@ pub enum Kind {
     Link,
     /// A pipe, a socket or a device.
     Other,
-}
-
-/// What [`crate::credentials`] says of it. Of two names of a file, the later one here is the stricter.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
-pub enum SignIn {
-    No,
-    /// What the user wrote in an agent's own folder: a prompt, a setting. Whoever sits here may see it, and nobody else is told what it
-    /// says ([`Credentials::is_an_agents`](crate::credentials::Credentials::is_an_agents)).
-    Agents,
-    /// A key, or a file like `.env`. The same, and its text is kept nowhere else, too: in no crash journal
-    /// ([`Credentials::is_private`](crate::credentials::Credentials::is_private)).
-    Private,
-    /// A folder above such a place.
-    Holds,
-    /// It is one, or leads to one, or is private to an agent. Nobody reads or copies it here.
-    Is,
 }
 
 /// Something on a disk, as it was when somebody looked.

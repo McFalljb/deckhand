@@ -1,7 +1,9 @@
 //! Antigravity: `<its folder>/antigravity-cli/conversation_summaries.db`, a list of its chats with their titles, times and folders.
 //! What was said in them is in files of a form that nobody describes, so that isn't read.
 
-use super::{Clean, Harness, key};
+#[cfg(feature = "sqlite")]
+use super::key;
+use super::{Clean, Harness};
 
 /// A chat on the list.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -24,6 +26,7 @@ pub fn file_of(harness: Harness, chat: &str) -> &str {
 }
 
 /// `file:///Users/x/proj%20two`
+#[cfg(feature = "sqlite")]
 fn folder(uri: &str) -> Option<String> {
     let mut bytes = uri.strip_prefix("file://")?.bytes();
     let mut path = vec![];

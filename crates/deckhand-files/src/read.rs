@@ -201,7 +201,7 @@ fn open_at(dir: BorrowedFd, path: &OsStr, links: Links, of: Of) -> Result<Opened
     // (where the open file is can't be told once it is deleted: then there is no such file)
     let real = real_path(file.as_fd())?;
     match of {
-        Of::Anyone(credentials) if credentials.is_credential(&real) => return Err(ReadError::Credential),
+        Of::Anyone(credentials) if credentials.is_credential_file(&real) => return Err(ReadError::Credential),
         Of::Chat { root, .. } if !real.starts_with(root) => return Err(ReadError::Elsewhere),
         _ => {}
     }

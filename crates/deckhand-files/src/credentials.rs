@@ -16,7 +16,46 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use crate::acts::{Id, SignIn};
+/// Which thing it is, whatever its name is now. One that is made later can have the same numbers, but was born later.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Id {
+    /// The disk. Only a copy gets from one to another.
+    pub dev: u64,
+    pub ino: u64,
+    /// In nanoseconds since 1970, or 0 where the disk doesn't say.
+    pub born: i64,
+}
+#[cfg(unix)]
+impl From<&Metadata> for Id {
+    fn from(it: &Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        let born = it.created().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+        Self { dev: it.dev(), ino: it.ino(), born: born.map_or(0, |since| since.as_nanos() as i64) }
+    }
+}
+/// Nothing tells there which file one is. So where a sign-in is known, every file may be it.
+#[cfg(not(unix))]
+impl From<&Metadata> for Id {
+    fn from(_: &Metadata) -> Self {
+        Self { dev: 0, ino: 0, born: 0 }
+    }
+}
+
+/// What these rules say of a file. Of two names of a file, the later one here is the stricter.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
+pub enum SignIn {
+    No,
+    /// What the user wrote in an agent's own folder: a prompt, a setting. Whoever sits here may see it, and nobody else is told what it
+    /// says ([`Credentials::is_an_agents`]).
+    Agents,
+    /// A key, or a file like `.env`. The same, and its text is kept nowhere else, too: in no crash journal
+    /// ([`Credentials::is_private`]).
+    Private,
+    /// A folder above such a place.
+    Holds,
+    /// It is one, or leads to one, or is private to an agent. Nobody reads or copies it here.
+    Is,
+}
 
 /// Pi's sign-ins at the top of its folder, besides `cursor-sdk*.json` and `intercom/`.
 const PI_SIGN_INS: [&str; 4] = ["auth.json", "oauth.json", "mcp-auth.json", "models-store.json"];
@@ -53,8 +92,8 @@ pub enum Agent {
 }
 
 impl Agent {
-    /// Whether the user's own words are at `rel` (in lower case) in its folder.
-    fn shows(self, rel: &str) -> bool {
+    /// Whether the user's own words are at `rel` (in lower case) in its folder. A file isn't one of the folders with them.
+    fn shows(self, rel: &str, is_file: bool) -> bool {
         let (first, rest) = rel.split_once('/').unwrap_or((rel, ""));
         let (files, folders): (&[&str], &[&str]) = match self {
             Self::Pi => return !pi_hides(rel),
@@ -65,7 +104,7 @@ impl Agent {
                 return matches!(rel, "gemini.md" | "agents.md" | "config/skills.json") || rel.starts_with("config/skills/") || rel.starts_with("antigravity-cli/skills/");
             }
         };
-        folders.contains(&first) || (rest.is_empty() && files.contains(&first))
+        if rest.is_empty() { files.contains(&first) || (!is_file && folders.contains(&first)) } else { folders.contains(&first) }
     }
 
     /// The sign-in files in its folder.
@@ -74,14 +113,19 @@ impl Agent {
             Self::Pi => &PI_SIGN_INS,
             Self::Claude => &[".credentials.json", ".claude.json"],
             Self::Codex => &["auth.json"],
-            Self::Antigravity => &[ANTIGRAVITY_SIGN_IN],
+            Self::Antigravity => &[ANTIGRAVITY_SIGN_IN, "oauth_creds.json", "google_accounts.json"],
             Self::Copilot => &["config.json", "providers.json", "mcp-config.json", "permissions-config.json", "session-store.db"],
         }
     }
 
-    /// Whether `dir` holds its files.
+    /// Whether one of these files is in `dir`.
+    fn has(disk: &dyn Sees, dir: &Path, names: &[&str]) -> bool {
+        names.iter().any(|name| disk.file(&dir.join(name)).is_some())
+    }
+
+    /// Whether `dir`, which is said to be its folder, holds its files.
     fn marks(self, disk: &dyn Sees, dir: &Path) -> bool {
-        let has = |names: &[&str]| names.iter().any(|name| disk.file(&dir.join(name)).is_some());
+        let has = |names: &[&str]| Self::has(disk, dir, names);
         match self {
             Self::Codex => has(&["auth.json"]) || disk.is_folder(&dir.join("sessions")),
             Self::Antigravity => has(&[
@@ -91,6 +135,16 @@ impl Agent {
                 "antigravity/installation_id", // the Antigravity editor's
             ]),
             _ => has(self.sign_ins()),
+        }
+    }
+
+    /// Whether `dir`, of which nobody said anything, is its folder. `auth.json` is a common name, and would hide a project that has
+    /// one: Codex's folder has more.
+    fn is_told_by(self, disk: &dyn Sees, dir: &Path) -> bool {
+        match self {
+            Self::Claude | Self::Antigravity => self.marks(disk, dir),
+            Self::Codex => Self::has(disk, dir, &["auth.json"]) && (Self::has(disk, dir, &["config.toml", "version.json"]) || disk.is_folder(&dir.join("sessions"))),
+            Self::Pi | Self::Copilot => false,
         }
     }
 }
@@ -194,6 +248,7 @@ impl Credentials {
             dirs.push((home.join(usual), agent));
         }
         dirs.extend(said(&places.config).map(|dir| (dir.join(".copilot"), Agent::Copilot)));
+        dirs.push((home.join(".gemini"), Agent::Antigravity));
         let kept = places.accounts.iter().filter(|account| !account.removed || account.agent.marks(disk, &account.dir));
         dirs.extend(kept.map(|account| (account.dir.clone(), account.agent)));
 
@@ -206,7 +261,7 @@ impl Credentials {
             (&config, "gemini", Agent::Antigravity),
             (&profiles, "", Agent::Antigravity),
         ] {
-            dirs.extend(entries(parent, start).filter(|dir| agent.marks(disk, dir)).map(|dir| (dir, agent)));
+            dirs.extend(entries(parent, start).filter(|dir| agent.marks(disk, dir) || Agent::has(disk, dir, agent.sign_ins())).map(|dir| (dir, agent)));
         }
         dirs.retain(|(dir, _)| dir.is_absolute());
 
@@ -241,6 +296,15 @@ impl Credentials {
     /// Whether `path`, as it is written, is an agent's or Deckhand's sign-in, or private to an agent. A path
     /// that isn't absolute is.
     pub fn is_credential(&self, path: &Path) -> bool {
+        self.is_one(path, false)
+    }
+
+    /// The same of something that is known to be a file.
+    pub fn is_credential_file(&self, path: &Path) -> bool {
+        self.is_one(path, true)
+    }
+
+    fn is_one(&self, path: &Path, is_file: bool) -> bool {
         let path = clean(path);
         if !path.is_absolute() {
             return true;
@@ -251,8 +315,13 @@ impl Credentials {
             return true;
         }
         self.secrets.iter().any(|secret| is_in_or_at(&whole, secret))
-            || self.homes.iter().any(|home| under(&whole, &home.dir).is_some_and(|rel| !home.agent.shows(rel)))
-            || self.is_in_marked_folder(&path, &whole)
+            || self.homes.iter().any(|home| under(&whole, &home.dir).is_some_and(|rel| !home.agent.shows(rel, is_file)))
+            || self.is_in_marked_folder(&path, &whole, is_file)
+    }
+
+    /// Whether `folder` is the user's home folder or above it: far more than a project is there.
+    pub fn is_at_or_above_home(&self, folder: &Path) -> bool {
+        is_at_or_above(&lower(&clean(folder)), &self.user)
     }
 
     /// Whether there may be such a place in this folder: an agent's own folder is one, and all above it.
@@ -316,14 +385,14 @@ impl Credentials {
     }
 
     /// An account that nobody listed is told by its files: a copy of an agent's folder in a backup.
-    fn is_in_marked_folder(&self, path: &Path, whole: &str) -> bool {
+    fn is_in_marked_folder(&self, path: &Path, whole: &str, is_file: bool) -> bool {
         for dir in path.ancestors().skip(1) {
             let at = lower(dir);
             if is_at_or_above(&at, &self.user) {
                 return false;
             }
             // `~/.claude.json` is in a home folder, and that is no account
-            if !is_a_home(dir) && self.marks(dir).iter().any(|agent| under(whole, &at).is_some_and(|rel| !agent.shows(rel))) {
+            if !is_a_home(dir) && self.marks(dir).iter().any(|agent| under(whole, &at).is_some_and(|rel| !agent.shows(rel, is_file))) {
                 return true;
             }
         }
@@ -336,8 +405,10 @@ impl Credentials {
         if let Some(known) = kept().get(dir) {
             return known.clone();
         }
-        // not Codex's: its `auth.json` is a common name, and would hide a project that has one
-        let found: Arc<[Agent]> = [Agent::Claude, Agent::Antigravity].into_iter().filter(|agent| self.is_here && agent.marks(&ThisMachine, dir)).collect();
+        // (one that is known has rules of its own: Pi's has an `auth.json` and `sessions`, too)
+        let is_known = || self.homes.iter().any(|home| home.dir == lower(dir));
+        let is_one = |agent: &Agent| self.is_here && agent.is_told_by(&ThisMachine, dir) && !(*agent == Agent::Codex && is_known());
+        let found: Arc<[Agent]> = [Agent::Claude, Agent::Codex, Agent::Antigravity].into_iter().filter(is_one).collect();
         let mut kept = kept();
         if kept.len() < MARKS_KEPT {
             kept.insert(dir.into(), found.clone());

@@ -1007,7 +1007,7 @@ class CleanTests(unittest.TestCase):
         for brk in ("\n", "\r\n", "\r"):
             for raw, needle in (
                 (_join("before\nAuth", brk, "orization: Bear", "er ", "hdr_tok_head", brk, "hdr_tok_tail\n\nstatus: done\n"), "hdr_tok_tail"),
-                (_join("before\nAu", brk, "th", brk, "or", brk, "iza", brk, "tion: Bear", "er ", "hdr4_head", brk, "hdr4_tail\n\nstatus: done\n"), "hdr4_tail"),
+                (_join("before\nAu", brk, "th", brk, "or", brk, "iza", brk, "tion: ", "hdr4_head", brk, "hdr4_tail\n\nstatus: done\n"), "hdr4_tail"),
                 (_join("before\nX-Api-", brk, "Key: ", "xkey_split_head", brk, "xkey_split_tail\n\nstatus: done\n"), "xkey_split_tail"),
                 (_join("[12:34] API_", brk, "KEY=", "ts_split_head", brk, "ts_split_tail\n\nstatus: done\n"), "ts_split_tail"),
                 (_join("2026-12-27 12:34:56 A", brk, "P", brk, "I_", brk, "KEY=", "ts4_split_head", brk, "ts4_split_tail\n\nstatus: done\n"), "ts4_split_tail"),

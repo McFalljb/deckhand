@@ -13,7 +13,7 @@ pub mod symbols;
 mod time_budget;
 
 pub use files::list;
-pub use guard::{Guard, Places, is_secret_name, pi_dir, real_path, same_file};
+pub use guard::{Account, Agent, Guard, Places, is_secret_name, pi_dir, real_path, same_file};
 pub use replace::{Edit, Job, Plan, gate, stage};
 pub use search::{Found, Hit, Query, search};
 pub use symbols::{Symbol, symbols};

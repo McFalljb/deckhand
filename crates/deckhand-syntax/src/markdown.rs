@@ -301,7 +301,8 @@ fn section(node: Node, text: &str, front_end: usize, last_line: u32, outline: &m
         } else if let Some((name, level)) = heading(child, text)
             && child.start_byte() >= front_end
         {
-            outline.add(name, SymbolKind::Heading, lines(child).0, last_line, level - 1);
+            let line = lines(child).0;
+            outline.add(Symbol { name: name.into(), kind: SymbolKind::Heading, line, end_line: last_line, depth: level - 1, at: (line, 1), of: String::new() });
         }
     }
     Ok(())

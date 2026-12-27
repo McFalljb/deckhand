@@ -5,7 +5,7 @@ use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt, time::Duration};
 use deckhand_files::acts::{Id, Sync};
 
 use deckhand_protocol::{
-    command::desk::Done,
+    command::{desk::Done, files::DiskHasNothing},
     error::{ErrorCode, Refusal},
 };
 use sha2::Digest as _;
@@ -352,6 +352,40 @@ fn a_secret_is_told_by_its_place() {
     for path in ["/home/ada/.sshd", "/home/ada/.claude/skills/x/SKILL.md", "/w/.env", "/w/ssh/config"] {
         assert!(!is_secret(&mut files, path), "{path}");
     }
+}
+
+/// An agent's folders for the user's own words are shown. A file or a link to one that has such a name isn't, and none is made.
+#[test]
+fn a_file_with_the_name_of_an_agents_folder_is_a_sign_in() {
+    let (disk, folder) = (Disk::default(), Root::new());
+    for (path, text) in [("home/ada/.codex/skills", "text"), ("home/ada/.claude/rules/a.md", "text"), ("w/a.txt", "text")] {
+        disk.put(Path::new("/").join(path), text);
+        fs::create_dir_all(folder.1.join(path).parent().unwrap()).unwrap();
+        fs::write(folder.1.join(path), text).unwrap();
+    }
+    for (link, to) in [("home/ada/.claude/agents", "../../../w/a.txt"), ("w/link", "../home/ada/.codex/skills")] {
+        disk.link(Path::new("/").join(link), to);
+        std::os::unix::fs::symlink(to, folder.1.join(link)).unwrap();
+    }
+    let one = |files: &mut dyn Files, root: &Path| {
+        let at = |path: &str| Place::new(root.join(path).to_str().unwrap()).unwrap();
+        for (path, is) in [
+            ("home/ada/.codex/skills", SignIn::Is),
+            ("home/ada/.claude/agents", SignIn::Is),
+            ("w/link", SignIn::Is),
+            ("home/ada/.claude/rules", SignIn::Agents),
+            ("home/ada/.claude/rules/a.md", SignIn::Agents),
+            ("w/a.txt", SignIn::No),
+        ] {
+            assert_eq!(files.at(&at(path), Last::Itself).unwrap().is.unwrap().sign_in, is, "{path}");
+            assert_eq!(files.read(&at(path), 100, Over::Refuse).is_ok(), is != SignIn::Is && path != "home/ada/.claude/rules", "{path}");
+        }
+        let new = Save { to: at("home/ada/.claude/skills"), text: b"text"[..].into(), instead_of: OnDisk::Nothing(DiskHasNothing {}), within: None };
+        assert!(matches!(files.save(&new), Saved::Untouched(Why::Failed(_))));
+        assert_eq!(files.at(&new.to, Last::Itself).unwrap().is, None);
+    };
+    one(&mut disk.files(), "/".as_ref());
+    one(&mut real(&folder.1.join("home/ada"), &Steps::default()), &folder.1);
 }
 
 /// By hand, as others read it: <https://specifications.freedesktop.org/trash-spec/>.

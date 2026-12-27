@@ -6,6 +6,7 @@ mod heads;
 mod lists;
 mod scans;
 mod scopes;
+mod skills;
 
 use std::time::Duration;
 

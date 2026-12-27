@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What cargo built of the trunk, for every branch to begin from: without it a new branch compiles everything anew.
 
-    kept.py pack NAME FOLDER...   packs these build folders and cargo's downloads into kept/NAME.tar.zst (kept.yml uploads it as `kept-NAME`)
+    kept.py pack NAME FOLDER...   packs these build folders, cargo's downloads and Rust itself into kept/NAME.tar.zst (kept.yml uploads it as `kept-NAME`)
     kept.py get NAME              unpacks the newest one: this branch's own, else the trunk's. None there: nothing is lost but time
     kept.py old                   makes every source look old, for programs that came built from another machine
 
@@ -52,7 +52,8 @@ def pack(name, folders):
     Path(folders[0], TREE).write_text(json.dumps(tree()))
     # (whole paths: they are the same on each of GitHub's machines of one kind, and cargo's own notes have them too)
     ok = bash('name=$1; shift; what=(); for it in "$@"; do what+=("$PWD/$it"); done; '
-              'for it in "$HOME"/.cargo/registry/index "$HOME"/.cargo/registry/cache "$HOME"/.cargo/git/db; do [ ! -d "$it" ] || what+=("$it"); done; '
+              'rust=$(rustup show active-toolchain | cut -d" " -f1); '
+              'for it in "$HOME"/.cargo/registry/index "$HOME"/.cargo/registry/cache "$HOME"/.cargo/git/db "$HOME/.rustup/toolchains/$rust" "$HOME/.rustup/update-hashes/$rust"; do [ ! -e "$it" ] || what+=("$it"); done; '
               'tar --format=posix --exclude="*/target/nextest" --exclude="*/incremental" -cPf - "${what[@]}" | zstd -q -T0 -3 -o "kept/$name.tar.zst"; ls -l kept', name, *folders)
     return 0 if ok else 1
 

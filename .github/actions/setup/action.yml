@@ -34,7 +34,7 @@ runs:
     # while the caches come (a Mac: 8 s); the step "Rust" waits for it. Not on Windows, where what a step
     # leaves running may end with it
     - name: Rust (window/rust-toolchain.toml), begun
-      if: inputs.rust == 'true' && runner.os != 'Windows'
+      if: inputs.rust == 'true' && runner.os != 'Windows' && (inputs.kept == '' || inputs.kept == 'none')
       shell: bash
       run: |
         cd window
@@ -127,6 +127,16 @@ runs:
         # downloaded crate by its version), but not with other vendored sources: they all look old (below).
         # main itself starts afresh, or what is no longer used would pile up in its cache.
         restore-keys: ${{ github.ref != 'refs/heads/main' && format('window-v4-{0}-{1}-{2}{3}-{4}-', runner.os, runner.arch, env.DECKHAND_NO_CEF, env.WINDOW_PART, hashFiles('window/rust-toolchain.toml', 'window/vendor/**', 'window/crates/deckhand-shell/vendor/**', 'window/crates/*/build.rs', 'crates/ghostty-sys/build.rs', 'vendor/tree-sitter/grammars/**', 'vendor/tree-sitter/rust/**')) || '' }}
+    # (after the checkout, whose files it makes look old where the trunk's build had the same. Before Rust, which is in there too)
+    - name: What is built of the trunk
+      if: inputs.kept != ''
+      shell: bash
+      env: { GH_TOKEN: "${{ github.token }}", KEPT: "${{ inputs.kept }}" }
+      run: python3 -I .github/scripts/kept.py get "$KEPT"
+    - name: TRIAL every crate of ours is new
+      if: inputs.kept != '' && inputs.kept != 'none'
+      shell: bash
+      run: touch crates/*/src/lib.rs crates/*/src/main.rs window/crates/*/src/lib.rs window/src/main.rs 2>/dev/null || true
     - name: Rust (window/rust-toolchain.toml)
       if: inputs.rust == 'true'
       shell: bash
@@ -183,13 +193,6 @@ runs:
             get 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz cargo-deny
           fi
         fi
-    # (after the checkout, whose files it makes look old where the trunk's build had the same)
-    - name: What is built of the trunk
-      if: inputs.kept != ''
-      shell: bash
-      env: { GH_TOKEN: "${{ github.token }}", KEPT: "${{ inputs.kept }}" }
-      run: python3 -I .github/scripts/kept.py get "$KEPT"
-
     - name: Cache CEF
       if: inputs.cef == 'true'
       uses: actions/cache@v4

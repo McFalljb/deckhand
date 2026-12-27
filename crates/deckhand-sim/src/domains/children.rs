@@ -55,9 +55,10 @@ impl Lane for Children {
         "the user went on without knowing",
     ];
 
-    /// The core ends a program that the holder ran once: whatever became of the holder, nobody else's is ended.
+    /// The core ends a program that the holder ran once: whatever became of the holder, nobody else's is ended. And what terminals show it
+    /// keeps, reads back and removes by itself, in a folder that is only its own.
     fn claims(&mut self, run: &Run, left: &Left) -> bool {
-        run.desk.there.0.borrow().holder.ran.iter().any(|it| *left == Left::Job(format!("End({:?})", it.id())))
+        matches!(left, Left::Job(job) if job.starts_with("AtDrive(")) || run.desk.there.0.borrow().holder.ran.iter().any(|it| *left == Left::Job(format!("End({:?})", it.id())))
     }
     /// No program runs of which nothing is written down, and of none that runs somebody says that there is none.
     fn always(&mut self, run: &mut Run) {

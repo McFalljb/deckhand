@@ -870,11 +870,12 @@ export type AgentMute = { agent: AgentRef, muted: boolean, };
  */
 export type AgentNeed = { restart: boolean, state: NeedState, offer?: OfferKind, runs?: Line, };
 /**
+ * `run`: the run this news is about, as in `agent.status`.
  * `result_file`: all of a result that is too long for `agent.status`.
  * `unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.
  * `stalled`: it stands still in its turn, since then.
  */
-export type AgentNews = { agent: AgentId, title: Line, activity: ActivityState, result?: Text, result_file?: HostPath, unheard?: Line, stalled?: Wall, };
+export type AgentNews = { agent: AgentId, run: Positive, title: Line, activity: ActivityState, result?: Text, result_file?: HostPath, unheard?: Line, stalled?: Wall, };
 /**
  * `rev`: goes up with each change of it. `panel.action` says which one the user saw.
  */
@@ -969,9 +970,10 @@ export type AgentRights = { role: AgentRole, opens_tabs: boolean, bounds: Bounds
  */
 export type AgentRole = "atlas" | "tab_agent" | "job";
 /**
+ * `run`: which run of this agent, from one on.
  * `stalled`: one that an agent started stands still in its turn, since then.
  */
-export type AgentRow = { agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, stalled?: Wall, };
+export type AgentRow = { agent: AgentId, run: Positive, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, stalled?: Wall, };
 export type AgentRuleApprove = { rule: RuleId, };
 export type AgentRuleList = Record<symbol, never>;
 export type AgentRuleListReply = { rules: Array<AgentRuleRow>, };
@@ -2465,7 +2467,7 @@ export type NoPlanLimits = { paid_by: PaidBy, };
 /**
  * Why nobody answers a question to another agent.
  */
-export type NoReply = "expired" | "declined" | "gone";
+export type NoReply = "expired" | "declined" | "gone" | "cancelled";
 /**
  * Its tab is there again after a restart, and it starts when it is shown.
  */

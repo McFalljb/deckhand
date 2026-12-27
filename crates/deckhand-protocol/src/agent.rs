@@ -12,7 +12,7 @@ use crate::{
     json::{Fields, Object},
     limits::{MATCHED_MAX, WARNINGS_MAX},
     macros::{args, by_fields, checked, choice, one_of, union, wire},
-    number::{Count, TimerMs},
+    number::{Count, Positive, TimerMs},
     text::{HarnessId, HostPath, Line, Text, Wall},
 };
 
@@ -109,9 +109,10 @@ impl TaskKind {
 }
 
 wire! {
+    /// `run`: which run of this agent, from one on.
     /// `stalled`: one that an agent started stands still in its turn, since then.
     pub struct AgentRow {
-        agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement
+        agent: AgentId, run: Positive, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement
         ; tab: TabId, session: SessionId, conversation: ConversationId, parent: AgentId, title: Line, folder: HostPath, model: Line, thinking: Line,
           account: Line, muted: bool, context: ContextUse, tasks: Vec<TaskRow>, last_message: Line, stalled: Wall
     }
@@ -244,10 +245,11 @@ union! {
 
 wire! {
     pub struct TaskNews { task: TaskRow }
+    /// `run`: the run this news is about, as in `agent.status`.
     /// `result_file`: all of a result that is too long for `agent.status`.
     /// `unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.
     /// `stalled`: it stands still in its turn, since then.
-    pub struct AgentNews { agent: AgentId, title: Line, activity: ActivityState ; result: Text, result_file: HostPath, unheard: Line, stalled: Wall }
+    pub struct AgentNews { agent: AgentId, run: Positive, title: Line, activity: ActivityState ; result: Text, result_file: HostPath, unheard: Line, stalled: Wall }
     /// Lines of a task that runs, which its agent watches for. `more`: so many others there were.
     pub struct MatchedNews { task: TaskRow, lines: Vec<Line> ; more: Count }
     /// `images`: how many pictures there are. `agent.inbox` has them.
@@ -285,6 +287,8 @@ choice! {
         Declined,
         /// They have ended, or are in another conversation.
         Gone,
+        /// Whoever asked took it back.
+        Cancelled,
     }
 }
 one_of! {

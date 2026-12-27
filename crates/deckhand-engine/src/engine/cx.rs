@@ -299,6 +299,12 @@ pub struct Cx<'a> {
 }
 
 impl Cx<'_> {
+    pub fn still_authorized(&self, id: RequestId, who: &Caller) -> bool {
+        self.life.get(id).is_some_and(|request| {
+            let asked = &request.task().asked;
+            request.cancelled.is_none() && &asked.caller == who && asked.token.is_none_or(|key| self.model.engine.whose(&*self.io, &key, None).is_some_and(|(caller, _)| caller == who))
+        })
+    }
     pub fn now(&self) -> Now {
         self.now
     }

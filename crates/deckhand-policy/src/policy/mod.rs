@@ -360,10 +360,10 @@ fn given_less() -> Refusal {
 /// While the other machine can't be reached, its last word goes on counting for those that the agent started here (the user here can
 /// take it away at any time by their own settings). Whoever has the link says this with each new one *before* it passes anything on,
 /// and whenever something changed at home.
-pub fn visits(cx: &mut Cx<'_>, agent: &AgentId, rights: AgentRights) {
+pub fn visits(cx: &mut Cx<'_>, agent: &AgentId, rights: impl Into<Option<AgentRights>>) {
     let policy = &mut cx.model[Policy];
     if let Some(StartedBy::Elsewhere(at_home)) = policy.origins.change(agent).map(|origin| &mut origin.by) {
-        at_home.rights = Some(Box::new(rights));
+        at_home.rights = rights.into().map(Box::new);
         policy.work_out();
     }
 }

@@ -421,7 +421,9 @@ fn answered() -> Refusal {
 
 impl Handle<Own> for ConfirmAccept {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let Question { asked, seen, token, .. } = cx.model.engine.asks.remove(&self.ask).ok_or_else(answered)?;
+        let Some(Question { asked, seen, token, .. }) = cx.model.engine.asks.remove(&self.ask) else {
+            return (cx.model.above().machines.answer)(cx, self.ask, Some(self.token)).unwrap_or_else(|| Err(answered()));
+        };
         let right = tokens_match(self.token.reveal(), token.reveal());
         if !right || !may_answer(cx.caller.asker(&Given(cx.model)), asked.command.name(), &seen.about) {
             return Err(Refusal::new(ErrorCode::UserOnly, "Only somebody who was asked can agree to it."));
@@ -432,13 +434,15 @@ impl Handle<Own> for ConfirmAccept {
     }
 }
 /// (In the same time wherever they differ.)
-fn tokens_match(one: &str, other: &str) -> bool {
+pub fn tokens_match(one: &str, other: &str) -> bool {
     one.len() == other.len() && one.bytes().zip(other.bytes()).fold(0, |all, (a, b)| all | (a ^ b)) == 0
 }
 
 impl Handle<Own> for ConfirmCancel {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let question = cx.model.engine.asks.get(&self.ask).ok_or_else(answered)?;
+        let Some(question) = cx.model.engine.asks.get(&self.ask) else {
+            return (cx.model.above().machines.answer)(cx, self.ask, None).unwrap_or_else(|| Err(answered()));
+        };
         if !question.may_cancel(cx.model, cx.caller) {
             return Err(Refusal::new(ErrorCode::UserOnly, "This question isn't yours."));
         }

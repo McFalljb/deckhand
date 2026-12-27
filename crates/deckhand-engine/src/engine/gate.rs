@@ -42,7 +42,14 @@ pub(super) enum Whose<'a> {
 impl<'a> Whose<'a> {
     pub fn of(command: &'a Rc<Command>, handlers: fn(&Command) -> Box<dyn AnyCommand + '_>) -> Result<Self, Refusal> {
         // (first: what is done here may name things of two machines, like a copy that goes from one to the other)
-        if stays_here(command.name()) {
+        if let Command::ProjectAdd(add) = &**command
+            && let deckhand_protocol::command::desk::NewProject::Folder(folder) = &add.what
+            && let Some(machine) = folder.machine
+        {
+            return Ok(Self::Elsewhere(Elsewhere { machine, command: command.clone() }));
+        }
+        // Mirrored selections belong to this viewer, not to the local workspace tables.
+        if stays_here(command.name()) && !matches!(&**command, Command::ProjectSelect(_) | Command::SessionFocus(_)) {
             return Ok(Self::Ours(handlers(command)));
         }
         match machine_of(&mut (**command).clone()) {
@@ -120,6 +127,9 @@ impl<'a> Cx<'a> {
             Verdict::Ask => true,
             Verdict::Allow | Verdict::Granted => false,
         };
+        if matches!(asked.caller, Caller::Agent { agent, .. } if agent.machine.is_some()) && (asks || warning.is_some()) {
+            return Err(Refusal::new(ErrorCode::UserOnly, "The user must do this from the window."));
+        }
         // For a local agent, an `Ask` about a local `LibraryItem` (except `skill.verify`) or `agent.send` becomes a proposal.
         // Visiting remote agents (`agent.machine.is_some()`) never route into local proposals.
         // Even if `warns` is present, nobody is asked twice: the user sees any warning on approval.

@@ -118,7 +118,7 @@ views! {
     recoverable Recoverable: docs::recoverable;
     chat Chat shown: acp::chat;
     start Start: harness::in_start + machines::in_start;
-    confirmations Confirmations shown: engine::questions + activity::in_confirmations + plugins::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
+    confirmations Confirmations shown: engine::questions + activity::in_confirmations + acp::in_confirmations + plugins::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
     attention Attention shown: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
     notifications Notifications shown: toolset::bell;
     workspaces Workspaces: machines::workspaces + workspace::in_workspaces;
@@ -249,7 +249,7 @@ const ABOVE_LEDGER: ledger::Above =
 /// Whoever stands above `activity`. What an agent is told at its start: first the instructions of a harness that reads them from no file
 /// (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D). Who goes by where in its conversation it is: `mail`. Who
 /// keeps what it asked somebody else: `mail` (W4-E). Who has the tabs: `sessions`.
-const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[], &[&sessions::Tabs]);
+const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[], &[&sessions::Tabs]).with_asks(&[&crate::acp::Asks]);
 
 /// Whoever has rules for what a file may say, and stands above `docs`. Each is asked before a document is saved.
 const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[]);

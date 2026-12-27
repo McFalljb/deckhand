@@ -9,6 +9,7 @@
 //! | `lint` | whether a skill is good enough to be given to an agent |
 //! | `scan` | reads the folders, each by itself, and only those that somebody looks at or needs |
 //! | `list` | what somebody is told: first what is theirs at all, then all else |
+//! | `skill` | a skill's life (`write`), trust in companion files (`trust`), and per-chat use counts (`uses`) |
 //!
 //! **What others use** is in this file.
 //! - **Whoever keeps the main folder and the accounts** says where all of it is: [`reads_from`], again whenever that changes.
@@ -17,33 +18,35 @@
 //! - **A search** has its skills from [`for_search`].
 //! - **Whoever writes a file of the library's** says so: [`changed`].
 
-#[cfg_attr(not(test), expect(dead_code, reason = "whoever changes a skill (C2) or a profile (C4) writes with it"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "whoever changes a profile (C4) writes with it"))]
 mod head;
 mod lint;
 mod list;
 #[cfg(test)]
 mod proofs;
 mod scan;
-#[cfg_attr(not(test), expect(dead_code, reason = "the same"))]
 mod scope;
+mod skill;
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::library::ProfileFields,
     error::{ErrorCode, Refusal},
-    id::ProjectId,
-    text::{HarnessId, Line},
+    id::{ProjectId, SkillId},
+    text::{HarnessId, Line, Wall},
 };
 
 use crate::{
     activity::Account,
     engine::{Cx, Now, UnitNo, command::stubs},
+    ledger,
     model::{self, Domain, Model, place::Place, rows::state},
     workspace,
 };
 pub use list::{Searchable, for_search, library};
 use scan::{Root, Stands};
 use scope::For;
+pub use skill::{Trusted, Uses, VerifiedAsset, VerifiedAssets, load_trusted_assets, record_chat_uses};
 
 state! {
     pub struct Library {
@@ -54,6 +57,12 @@ state! {
         workers: Live<(Root, UnitNo), ()>,
         /// Those that somebody has a view of.
         viewed: Live<(), Vec<Root>>,
+        /// Trusted companion-file digests for managed skills.
+        skill_trust: Kept<SkillId, skill::Trusted> = "skill_trust",
+        /// Usage counters for managed skills, never written into `SKILL.md`.
+        skill_uses: Kept<SkillId, skill::Uses> = "skill_uses",
+        /// Bounded `(chat, skill)` deduplication rows so each skill counts at most once per chat.
+        skill_seen_chats: Kept<(String, SkillId), Wall> = "skill_seen_chats",
     }
 }
 /// Where the library is.
@@ -117,6 +126,16 @@ pub enum News {
 }
 impl Domain for Library {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        if let Some(ledger::News::Undone { .. }) = news.of::<ledger::News>() {
+            let mut places = Vec::new();
+            if let Some(folders) = cx.model[Library].folders.get(&()) {
+                places.extend(folders.skills.clone());
+                places.extend(folders.own.iter().flat_map(|own| own.skills.iter().cloned()));
+            }
+            if !places.is_empty() {
+                scan::changed(cx, &places);
+            }
+        }
         match news.of() {
             Some(workspace::News::OnDisk(folders)) => scan::changed(cx, folders),
             Some(workspace::News::Stands { .. }) => scan::stand_otherwise(cx),
@@ -131,6 +150,7 @@ impl Domain for Library {
     }
     fn check(model: &Model) {
         scan::check(model);
+        skill::check(model);
     }
 }
 
@@ -184,7 +204,7 @@ pub fn profile(model: &Model, harness: &HarnessId, project: Option<ProjectId>, r
 
 stubs! {
     Library;
-    library: SkillWrite SkillGraduate SkillScope SkillTrust SkillVerify SkillRemove SkillPurge SkillRecordUse SkillAdopt
+    library: SkillVerify SkillAdopt
         AgentProfileSet AgentProfileCreate AgentProfileClone AgentProfileRemove AgentProfileArchive AgentProfilePurge AgentProfileAdopt LibraryInstructions
         LibraryInstructionsSet LibraryInstructionsAdopt LibraryInstructionPlan LibraryInstructionApply LibraryTools LibraryToolActivate LibraryToolPolicy
         LibraryPromptCreate LibraryTemplateSave LibraryTemplateApply LibraryTemplateSync LibraryTemplateUnlink LibraryAdoptions LibraryAdoptionRestore

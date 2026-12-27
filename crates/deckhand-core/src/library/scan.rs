@@ -156,6 +156,10 @@ pub struct Beside {
     pub bytes: u64,
     /// Some of them, by their ways.
     pub names: Vec<String>,
+    /// Single SHA-256 over the sorted `(way, executable, bytes)` manifest for managed skills, if valid.
+    pub hash: Option<Sha256>,
+    /// Why the companion files beside a managed skill can't be trusted (symlink, hard link, credentials, over limit).
+    pub problem: Option<Words>,
 }
 impl<T: std::fmt::Debug> std::fmt::Debug for File<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -353,11 +357,17 @@ fn a_skill(files: &mut dyn Files, folder: &Place, real: Option<&Place>) -> Resul
     if files.at(&at, Last::Itself)?.is.is_none() {
         return Ok(None);
     }
-    let mut beside = Beside::default();
-    for it in all.entries.iter().filter(|it| it.is.kind == Kind::File && it.way.text() != Some(NAME)) {
-        (beside.count, beside.bytes) = (beside.count + 1, beside.bytes + it.is.size);
-        beside.names.extend(it.way.text().filter(|_| beside.names.len() < BESIDE_NAMED).map(Into::into));
-    }
+    let beside = match real {
+        Some(real_dir) => super::skill::trust::scan_beside(files, folder, real_dir),
+        None => {
+            let mut beside = Beside::default();
+            for it in all.entries.iter().filter(|it| it.is.kind == Kind::File && it.way.text() != Some(NAME)) {
+                (beside.count, beside.bytes) = (beside.count + 1, beside.bytes + it.is.size);
+                beside.names.extend(it.way.text().filter(|_| beside.names.len() < BESIDE_NAMED).map(Into::into));
+            }
+            beside
+        }
+    };
     Ok(Some((a_text(files, &at, real)?, beside)))
 }
 /// `within`: the real folder that it has to be in, if nothing is read through a link. **What a link leads to can be anything,** and somebody can
@@ -562,6 +572,7 @@ impl Step for Came {
             }
             it.missed = missed.is_some();
             let [skills, profiles, own] = it.places.most();
+            let prune = self.root == Root::Skills && seen.missed.is_none();
             let holds = Contents {
                 skills: taken(&it.holds.skills, seen.skills, missed, skills),
                 profiles: taken(&it.holds.profiles, seen.profiles, missed, profiles),
@@ -570,7 +581,11 @@ impl Step for Came {
             if *it.holds != holds {
                 it.holds = Arc::new(holds);
             }
+            let skills_present = prune.then(|| it.holds.clone());
             it.problem = seen.missed.take().or(seen.over);
+            if let Some(holds) = skills_present {
+                super::skill::trust::prune_missing(cx, &holds.skills);
+            }
             cx.tell(News::Read);
         }
         begin(cx);

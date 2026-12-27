@@ -14,8 +14,8 @@ use deckhand_protocol::{
     command::{
         CommandArgs,
         library::{
-            AgentProfileList, AgentProfileListReply, NativeKind, NativeRow, ProfileEverywhere, ProfileFields, ProfileInProject, ProfileRow, ProfileScope, Shadow, SkillFiles, SkillList,
-            SkillListReply, SkillOrigin, SkillRow, SkillStatus,
+            AgentProfileList, AgentProfileListReply, NativeKind, NativeRow, ProfileEverywhere, ProfileFields, ProfileInProject, ProfileRow, ProfileScope, Shadow, SkillList, SkillListReply,
+            SkillOrigin, SkillRow, SkillStatus,
         },
     },
     error::{ErrorCode, Refusal},
@@ -198,6 +198,8 @@ fn skill_row(reader: &Reader<'_>, it: &Skill<'_>, natives: &[NativeOne<'_>], who
     let told = it.scope().ok().map(|scope| scope.told(see, reader.only()));
     let shadowed_by: Vec<_> = natives.iter().filter(|native| it.is_shadowed_by(native)).flat_map(|native| native.shadows(see, |harness| it.is_for(harness))).collect();
     let beside = it.file.map(|file| &file.beside);
+    let (uses, last_used) = super::skill::uses::uses_of(see.model, &it.id);
+    let files = super::skill::trust::skill_files(see.model, &it.id, beside);
     SkillRow {
         skill: it.id.clone(),
         origin: if STARTING_SKILLS.contains(&it.name) { SkillOrigin::StartingPoint } else { SkillOrigin::User },
@@ -207,13 +209,12 @@ fn skill_row(reader: &Reader<'_>, it: &Skill<'_>, natives: &[NativeOne<'_>], who
         by_agent: is(|it| it.by_agent),
         locked: is(|it| it.locked),
         pinned: is(|it| it.pinned),
-        // (C2 counts uses, and says which files the user trusts)
-        uses: Count::default(),
-        files: SkillFiles { count: beside.map_or(0, |it| it.count), bytes: count(beside.map_or(0, |it| it.bytes)), trusted: false, changed: false, hash: None },
+        uses,
+        files,
         atlas_may_change: is(|it| it.atlas_may_change),
         other_projects: told.as_ref().map(|(_, others)| *others).filter(|others| *others > 0),
         scope: told.map(|(scope, _)| scope),
-        last_used: None,
+        last_used,
         path: it.file.and_then(|file| see.host(&file.at)),
         hash: it.file.map(|file| file.hash),
         text: it.file.filter(|_| whole).and_then(|file| Text::new(&*reader.text(file, it.scope(), Of::Skill, Field::SCOPE_FOLDERS)).ok()),

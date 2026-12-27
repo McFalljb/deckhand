@@ -272,6 +272,12 @@ impl Scripted {
         child.printed.extend_from_slice(bytes);
         child.keeps(most);
     }
+    /// It printed this, and a core that is gone by now was sent it.
+    pub fn was_sent(&mut self, key: ChildKey, bytes: &[u8]) {
+        self.prints(key, bytes);
+        let child = self.children.get_mut(&key).expect("it is there");
+        child.record.told = child.printed.len() as u64;
+    }
     /// How far the core has the output, for all of whom it has said so. What is there from then on.
     pub fn reads_confirms(&mut self) -> Vec<Vec<u8>> {
         let mut said = vec![];

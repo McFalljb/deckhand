@@ -307,6 +307,7 @@ pub fn types(cx: &mut Cx<'_>, child: ChildKey, text: &str) -> bool {
     cx.tell_holder(Sole(()), &ToHolder::Input { key: child, piece: Piece { offset, bytes: text.as_bytes() } }, Effect::Acts).expect("a piece fits");
     // (`screens` can't be undone, and this unit can)
     cx.model[Terminals].typed.insert(child, text.into());
+    cx.model[Terminals].has_key.insert((), ());
     true
 }
 /// What `types` has sent counts now, before anything else becomes of this child's input. Whoever looks is taken to where it shows.

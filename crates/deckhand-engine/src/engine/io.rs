@@ -381,6 +381,9 @@ pub trait Work: Debug + PartialEq + Send + 'static {
 pub trait Outside {
     /// The user's files and folders.
     fn files(&mut self) -> &mut dyn Files;
+    /// Puts a file of our own there, in place of the one before: that one stays if this fails. Nobody but the user can read it, and the folder
+    /// is made. It doesn't wait for the drive: only for what is worth nothing after a power cut.
+    fn puts_own(&mut self, at: &Place, bytes: &[u8]) -> Result<(), Refusal>;
     /// The memory's databases. An error if they can't be opened. Only work in `Pool::Index`, which does one thing at a time, may ask for
     /// them: any other is a mistake of ours, and ends here.
     fn index(&mut self) -> Result<&mut Index, Refusal>;

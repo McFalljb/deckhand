@@ -26,7 +26,7 @@ use std::{
 use deckhand_core::{
     engine::{
         Setup,
-        io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch},
+        io::{Chance, Clock, Event, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch},
         tokens::{self, Gets, Good, Token},
     },
     model::{place::Place, rows::Change},
@@ -82,6 +82,8 @@ struct World {
     rows: Arc<Mutex<Rows>>,
     revision: u64,
     notes: Arc<Mutex<Vec<String>>>,
+    /// What there is no drive for.
+    refused: mpsc::Sender<Slot>,
 }
 impl Clock for World {
     fn now(&self) -> Now {
@@ -149,7 +151,12 @@ impl Holder for World {
     }
 }
 impl Process for World {
-    fn start(&mut self, _: Slot, job: Box<dyn Job>) {
+    fn start(&mut self, slot: Slot, job: Box<dyn Job>) {
+        // (the screens that a core before this one has kept)
+        if format!("{job:?}").starts_with("AtDrive(") {
+            self.refused.send(slot).unwrap();
+            return self.links.waker().wake();
+        }
         // (at its start a core looks for copies of unsaved text. Here nobody answers it, which holds nobody up)
         assert!(format!("{job:?}").starts_with("Scans("), "nothing here has work to do: {job:?}");
     }
@@ -243,10 +250,12 @@ impl Home {
             begun(links);
             thread::sleep(self.starts_in);
             let text = |text: &str| Line::new(text).unwrap();
-            let (ended, lasts) = (Box::new(|| None), self.lasts.clone());
+            let (refused, slots) = mpsc::channel();
+            let no = || Err(Refusal::new(ErrorCode::Internal, "There is no drive here."));
+            let (ended, lasts) = (Box::new(move || slots.try_recv().ok().map(|slot| Event::Done { slot, made: no() })), self.lasts.clone());
             let holder = self.holder.clone().map(|looks| holder::Link::new(looks, links, None));
             Ok(Parts {
-                io: Box::new(World { links: links.clone(), holder: holder.clone(), rows: self.rows.clone(), revision: 0, notes: self.notes.clone() }),
+                io: Box::new(World { links: links.clone(), holder: holder.clone(), rows: self.rows.clone(), revision: 0, notes: self.notes.clone(), refused }),
                 setup: Box::new(move |window| Setup {
                     home: Place::new("/home/ada").unwrap(),
                     data: Place::new("/home/ada/.local/share/deckhand").unwrap(),
@@ -1164,8 +1173,8 @@ fn a_round_hears_the_holder_for_its_time_and_reads_on_when_that_is_done() {
     ToCore::Listed.put(&mut list).unwrap();
     there.write_all(&list).unwrap();
 
-    // Each round begins with this: the holder does what it can do just then.
-    there.write_all(&out).unwrap();
+    // Each round begins with this: the holder does what it can do just then. It says nothing before it was asked for all of them.
+    let mut asked = 0;
     let (mut waiting, mut read, mut answers, mut rounds) = (0, vec![], BTreeMap::<_, Vec<u8>>::new(), 0);
     let round = move || {
         A_LOOK.store(4, Ordering::SeqCst);
@@ -1175,8 +1184,15 @@ fn a_round_hears_the_holder_for_its_time_and_reads_on_when_that_is_done() {
         _ = there.read_to_end(&mut read);
         while let Some(count) = read.get(..HEADER_BYTES).map(|header| measure(header).unwrap()).filter(|count| read.len() >= *count) {
             let frame: Vec<_> = read.drain(..count).collect();
-            if let Ok(ToHolder::Input { key, piece }) = ToHolder::read(&deckhand_holder_wire::frame::Frame::parse(&frame, false).unwrap()) {
-                answers.entry(key).or_default().extend(piece.bytes);
+            match ToHolder::read(&deckhand_holder_wire::frame::Frame::parse(&frame, false).unwrap()) {
+                Ok(ToHolder::Input { key, piece }) => answers.entry(key).or_default().extend(piece.bytes),
+                Ok(ToHolder::Confirm { offset: 0, .. }) => {
+                    asked += 1;
+                    if asked == ALL {
+                        there.write_all(&out).unwrap();
+                    }
+                }
+                _ => {}
             }
         }
         assert!(answers.len() - before <= 1, "{} were heard in one round", answers.len() - before);

@@ -406,6 +406,10 @@ impl Cx<'_> {
     pub fn new_channel(&self) -> Channel {
         next_channel(self.last_channel)
     }
+    /// One line for the core's log: no secrets, no texts of the user's.
+    pub fn note(&mut self, line: &str) {
+        self.io.note(line);
+    }
     /// Whether this unit is about what the world did, so that nothing of it can be undone: nothing is to begin in it that must
     /// be on the drive first.
     pub fn has_happened(&self) -> bool {

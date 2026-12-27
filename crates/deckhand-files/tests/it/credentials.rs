@@ -327,6 +327,10 @@ fn keys_and_the_home_folders_secrets_are_told_by_their_place_and_name() {
         (".docker/config.json", true),
         (".config/gh/hosts.yml", true),
         ("Library/Keychains/login.db", true),
+        // what terminals show, wherever the run folder is
+        (".local/state/deckhand/run/v2/screens", true),
+        ("data/run/v2/screens/12.tried", true),
+        ("proj/v2/screens/12", false),
     ] {
         assert_eq!(credentials.is_secret_place(&world.home.join(name)), want, "{name}");
     }

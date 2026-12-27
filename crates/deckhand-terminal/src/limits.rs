@@ -29,6 +29,16 @@ deckhand_engine::limits! {
     /// more, those that have been away for longest are forgotten: they begin anew. One that is there doesn't go.
     TYPISTS_MAX: usize = 64, Wire DropOldest;
 
+    /// Output that a terminal has read since its last picture on the drive, in bytes. With so much there is another: half of what the holder
+    /// keeps, so that the two meet.
+    SCREEN_DUE: u64 = holder::OUTPUT_HELD_MAX as u64 / 2, Wire Replace;
+    /// A picture for the drive, in bytes, before it is packed. Of a larger one there is none, and the one before stays.
+    SCREEN_BYTES_MAX: usize = 64 << 20, Wire Refuse;
+
+    /// Between two pictures of one terminal for the drive, at least.
+    SCREEN_REST: Duration = Duration::from_secs(1), Wait Wait;
+    /// For the pictures that are missing when a core ends and its programs go on, all together. What isn't there by then is missing.
+    SCREENS_WAIT: Duration = Duration::from_secs(2), Wait GiveUp;
     /// Before a terminal's picture is tried again that couldn't be made. It doubles each time, up to the second one.
     PICTURE_AGAIN: Duration = Duration::from_millis(50), Wait Wait;
     PICTURE_AGAIN_MAX: Duration = Duration::from_secs(2), Wait Wait;

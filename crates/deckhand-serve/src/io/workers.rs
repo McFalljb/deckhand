@@ -22,6 +22,7 @@ use deckhand_core::{
     },
     launch::{Look, Looked, Run, UsersGit},
     limits,
+    model::place::Place,
 };
 use deckhand_files::{
     acts::{Acts, Gate},
@@ -224,6 +225,13 @@ impl Outside for Worker {
         let Going { shared, .. } = &self.going;
         // (made anew for each job: accounts come and go)
         self.files.get_or_insert_with(|| Acts { drive: System::new(&shared.places, shared.trash.clone()), gate: self.going.clone() })
+    }
+    fn puts_own(&mut self, at: &Place, bytes: &[u8]) -> Result<(), Refusal> {
+        let _busy = Busy::begin(&self.going.shared).ok_or_else(is_ending)?;
+        deckhand_files::write::own(at.path(), bytes).map_err(|why| Refusal::new(ErrorCode::DiskFull, format!("It can't be written: {why}.")))?;
+        #[cfg(target_os = "macos")]
+        at.folder().iter().for_each(|folder| crate::macos::is_left_out_of_backups(folder.path()));
+        Ok(())
     }
     fn index(&mut self) -> Result<&mut Index, Refusal> {
         assert_eq!(self.pool, Pool::Index, "only one job at a time has the memory's databases");

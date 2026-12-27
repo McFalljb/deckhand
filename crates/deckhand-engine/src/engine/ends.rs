@@ -16,7 +16,7 @@
 //! **Whether something is to be kept, the holder knows** (`above::Terminals::says_whether_to_keep`), and that is all that it goes by. That
 //! something couldn't be stored lets go of no program.
 
-use deckhand_holder_wire::message::Leave;
+use deckhand_holder_wire::{Moment, message::Leave};
 use deckhand_protocol::{
     command::desk::{DocDecision, UnsavedFate},
     error::{ErrorCode, Refusal},
@@ -136,6 +136,17 @@ impl Core {
             // (an error of this one's own: then the window only finds nobody here any more)
             let _ = self.news(None, |cx| _ = cx.begin(on::call(None, what), Closes));
         }
+    }
+    /// After [`Self::end`], if programs go on: what their terminals show is kept, and the next core shows it again. `Some`: ask again
+    /// once a job has ended, or then at the latest. (Nothing else is begun any more.)
+    pub fn keeps_screens(&mut self) -> Option<Moment> {
+        let goes_on = self.ending == Some(Ending::Successor) || self.ending != Some(Ending::StopAll) && self.keeps_sessions();
+        let mut until = None;
+        if goes_on {
+            // (an error is a mistake in there, and then the next core shows less)
+            let _ = self.news(None, |cx| until = (cx.model.above().terminals.keeps_screens)(cx));
+        }
+        until
     }
     /// Something has happened that the store lacks, or the holder is to be told of it only then.
     pub(super) fn is_owed_something(&self) -> bool {

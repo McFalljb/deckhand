@@ -912,6 +912,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "zstd",
 ]
 
 [[package]]

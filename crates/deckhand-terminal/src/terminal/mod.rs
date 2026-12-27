@@ -11,6 +11,8 @@
 //! **Whether a terminal is there says its row in `children`, and nothing else does.** `screens` is only its memory, and stays for one
 //! turn more: a command that lets it go can still be refused. So everybody asks `screen`.
 
+mod adopt;
+mod checkpoint;
 mod child;
 mod look;
 mod marks;
@@ -38,6 +40,7 @@ use deckhand_protocol::{
     settings::SettingName,
 };
 
+use adopt::{Arrived, Returns};
 use child::Child;
 use picture::{For, Later};
 use size::LaidOut;
@@ -69,6 +72,23 @@ state! {
         starts: Live<ChildKey, Option<StartsWith>>,
         /// Those that it has, and that somebody wants.
         children: Live<ChildKey, Child>,
+        /// Those that a core before this one had, and that aren't read back yet: `adopt`.
+        returns: Live<ChildKey, Returns>,
+        /// The one that was read back last, for its first turn. And the one whose file is still set aside, and whether that is good.
+        arrived: Live<(), Arrived>,
+        tried: Live<(), (ChildKey, bool)>,
+        /// A worker is at the pictures on the drive, and whether a core that ends waits for that: `checkpoint`.
+        at_drive: Live<(), bool>,
+        /// Whose files are to go.
+        litter: Live<ChildKey, ()>,
+        /// Those of others than this holder's children are gone.
+        swept: Live<(), Instance>,
+        /// The next picture for the drive isn't taken before that, nor in the first turn after a key. The last one failed.
+        kept_from: Live<(), Moment>,
+        has_key: Live<(), ()>,
+        cant_keep: Live<(), ()>,
+        /// This core ends, and waits no longer than that for the drive.
+        leaves_by: Live<(), Moment>,
         /// What `types` has sent, until it `counts`.
         typed: Live<ChildKey, String>,
         /// Whose output was read last, of those with some that waits.
@@ -186,6 +206,7 @@ pub const FOR_ENGINE: above::Terminals = above::Terminals {
     said_on,
     flows,
     panes,
+    keeps_screens: checkpoint::keeps_screens,
 };
 /// Says that it is `terminal` that speaks to the holder: nobody else can make one.
 pub struct Sole(());
@@ -219,6 +240,8 @@ pub fn attached(cx: &mut Cx<'_>, it: Attached) {
 pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: impl Fn(&Model, ChildKey) -> bool) {
     let is_gone = |key: &ChildKey| !all.iter().any(|(listed, ..)| listed == key);
     cx.model[Terminals].starts.remove_each(|key, _| is_gone(key));
+    let gone: Vec<_> = cx.model[Terminals].all().into_iter().chain(cx.model[Terminals].returns.iter().map(|(key, _)| *key)).filter(is_gone).collect();
+    gone.into_iter().for_each(|key| adopt::is_let_go(&mut cx.model[Terminals], key));
     cx.model[Terminals].children.remove_each(|key, _| is_gone(key));
     cx.model[Terminals].typed.remove_each(|key, _| is_gone(key));
     cx.model[Terminals].shown.remove_each(|_, shown| is_gone(&shown.child));
@@ -230,6 +253,7 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
         }
         tell_end(cx, *key, record);
     }
+    adopt::begins_next(cx);
 }
 pub fn holder_gone(cx: &mut Cx<'_>) {
     cx.model[Terminals].holder.remove(&());
@@ -290,6 +314,9 @@ fn exit(record: &ChildRecord) -> Option<Option<Exit>> {
 /// If it has ended, and all that it printed is read.
 fn tell_end(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
     let (Some(exit), Process::Ended { out_end, .. }) = (exit(record), &record.process) else { return };
+    if cx.model[Terminals].is_coming_back(child) {
+        return;
+    }
     // (of one that has no terminal here nobody reads any output)
     if cx.model[Terminals].children.get(&child).is_none() || *out_end <= cx.model[Terminals].read(child) {
         child::says_its_end(cx, child, exit);
@@ -344,13 +371,17 @@ pub fn starts_with(cx: &mut Cx<'_>, child: ChildKey, it: Option<StartsWith>) {
 pub fn is_let_go(cx: &mut Cx<'_>, child: ChildKey) {
     cx.model[Terminals].shown.remove_each(|_, shown| shown.child == child);
     cx.model[Terminals].starts.remove(&child);
+    adopt::is_let_go(&mut cx.model[Terminals], child);
     cx.model[Terminals].children.remove(&child);
     cx.model[Terminals].typed.remove(&child);
 }
 /// What is left to do, a part of it each turn.
 pub fn goes_on(cx: &mut Cx<'_>) {
-    child::goes_on(cx);
-    viewers::goes_on(cx);
+    adopt::places(cx);
+    adopt::begins_next(cx);
+    let has_time = !checkpoint::goes_on(cx);
+    child::goes_on(cx, has_time);
+    viewers::goes_on(cx, has_time);
 }
 
 /// What runs in a terminal in front of its shell. (Only a test says so yet.)
@@ -377,12 +408,17 @@ impl Terminals {
     }
     /// Those that have ended, as the holder said it last, and how: also if some of the output never came.
     pub fn ended(&self) -> impl Iterator<Item = (ChildKey, Option<Exit>)> {
-        self.children.iter().filter_map(|(key, child)| Some((*key, exit(&child.record)?)))
+        let all = self.children.iter().map(|(key, child)| (key, &child.record)).chain(self.returns.iter().map(|(key, it)| (key, &it.record)));
+        all.filter_map(|(key, record)| Some((*key, exit(record)?)))
+    }
+    /// Its program runs, and what it showed isn't here yet. Whoever draws its tab says so.
+    pub fn is_coming_back(&self, child: ChildKey) -> bool {
+        self.returns.get(&child).is_some()
     }
     /// When `goes_on` has something to do.
     pub fn work_at(&self) -> Option<Moment> {
-        let reads = !self.waits.is_empty() || !self.repaints.is_empty() || self.let_go().next().is_some();
-        if reads { Some(Moment(0)) } else { self.next_work() }
+        let reads = !self.waits.is_empty() || !self.repaints.is_empty() || self.let_go().next().is_some() || self.brings_back();
+        if reads { Some(Moment(0)) } else { self.next_work().into_iter().chain(self.next_picture()).min() }
     }
     /// Whether this client has said how large it shows the pane.
     pub fn shows_pane(&self, link: LinkId, pane: PaneId) -> bool {
@@ -453,6 +489,9 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::VIEWER_BEHIND_MAX => full::a_picture_takes_the_place_of_too_much_that_waits,
         W::OUTPUT_KEPT_MAX => full::whoever_comes_back_in_time_goes_on_where_it_was,
         W::PICTURE_AGAIN | W::PICTURE_AGAIN_MAX => full::a_picture_that_cant_be_made_is_tried_again,
+        W::SCREEN_DUE | W::SCREEN_REST => full::a_terminal_that_prints_much_is_kept_from_time_to_time,
+        W::SCREEN_BYTES_MAX => full::what_isnt_a_whole_picture_of_this_terminal_isnt_read,
+        W::SCREENS_WAIT => full::at_an_orderly_end_what_is_missing_is_kept_in_two_seconds,
         W::OUTPUT_WAITS_MAX => full::of_what_a_slow_terminal_hasnt_read_the_oldest_goes_and_it_says_so,
         W::PICTURE_FOR_BROWSER_MAX | W::PICTURE_FOR_MACHINE_MAX | W::PICTURE_FOR_WINDOW_MAX => full::a_picture_has_its_limit,
         W::INPUT_WAITS_MAX => full::a_program_that_doesnt_read_gets_no_paste_with_a_hole_in_it,
@@ -463,6 +502,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
 #[cfg(test)]
 mod full {
     pub(super) use super::{
+        checkpoint::tests::{a_terminal_that_prints_much_is_kept_from_time_to_time, at_an_orderly_end_what_is_missing_is_kept_in_two_seconds, what_isnt_a_whole_picture_of_this_terminal_isnt_read},
         child::tests::of_what_a_slow_terminal_hasnt_read_the_oldest_goes_and_it_says_so,
         picture::tests::a_picture_has_its_limit,
         typing::tests::{

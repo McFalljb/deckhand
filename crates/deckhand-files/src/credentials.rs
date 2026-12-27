@@ -284,6 +284,8 @@ impl Credentials {
             || SECRET_DOTFILES.contains(&name)
             || is_key(name)
             || whole.contains("/library/keychains/")
+            // (what terminals show: `terminal::checkpoint`. The run folder isn't in the data folder on every system)
+            || format!("{whole}/").contains("/run/v2/screens/")
             || self.user.iter().filter_map(|home| under(&whole, home)).any(|rel| SECRET_PLACES.iter().any(|place| is_in_or_at(rel, place)))
     }
 

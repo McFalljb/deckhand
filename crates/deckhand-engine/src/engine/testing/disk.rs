@@ -17,7 +17,7 @@ use std::{
 };
 
 use deckhand_files::{
-    acts::{Acts, Kind, Sync, Thing},
+    acts::{self, Acts, Gate as _, Kind, Sync, Thing},
     credentials::{Credentials, Places},
     system::{System, Trash},
 };
@@ -98,6 +98,18 @@ impl Disk {
         tree.drop_at(path.as_ref());
         let node = tree.new_in(folder, name, Holds::File(vec![]), 0o644, None);
         tree.set_text(node, text.into());
+    }
+    /// `Outside::puts_own`, as `deckhand_files::write::own` does it.
+    pub fn puts_own(&self, path: &Path, bytes: &[u8]) -> Result<(), acts::Errno> {
+        // (a core can be killed right before it)
+        self.steps.through(&mut || _ = self.steps.goes_on());
+        let tree = &mut *self.tree.borrow_mut();
+        tree.takes(bytes.len() as u64)?;
+        tree.make_folders(path.parent().expect("in a folder"))?;
+        tree.drop_at(path);
+        let node = tree.new_at(path, Holds::File(vec![]), 0o600, None);
+        tree.set_text(node, bytes.into());
+        Ok(())
     }
     pub fn folder(&self, path: impl AsRef<Path>) {
         self.tree.borrow_mut().folder_at(path.as_ref());

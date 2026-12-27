@@ -431,12 +431,27 @@ fn unreadable_agent_news_on_restart_neither_panics_nor_gives_its_slot_away() {
     team.desk.says(&other, &ClientMessage::NewsSeen(NewsSeen { seq }));
     let left = said(&mut team.desk, &mut other, command("action_item.list", json!({}))).unwrap()["items"].as_array().unwrap().len();
     assert_eq!(left, ITEMS_KEPT_MAX, "agt_2 prunes cleanly despite agt_1's unreadable row");
+    // Even if agt_2's acknowledged answer is a legacy row without `over`, agt_1's unreadable row does not make agt_2 treat it as waiting.
+    let blast_key = ("action_items".to_string(), format!("[\"agt_2\",{blast_rev}]"));
+    if let Some(raw) = team.desk.there.0.borrow_mut().store.get_mut(&blast_key) {
+        let mut row: Value = serde_json::from_str(raw).unwrap();
+        row.as_object_mut().unwrap().remove("over");
+        *raw = serde_json::to_string(&row).unwrap();
+    }
+    team.again(Ends::Killed);
+    assert!(team.seen_by(&mut team.window.clone()).action_items.is_some());
+    assert!(team.desk.hears(&mut team.window).is_empty());
+    let agt2_shown = {
+        let TabShows::Agent(it) = &team.window.views.views().tabs.as_ref().unwrap().0[&tab(2)].shows else { panic!("agt_2") };
+        it.action_items.clone()
+    };
+    assert!(agt2_shown.is_none(), "agt_2's legacy acknowledged answer stays over despite agt_1's unreadable agent_news");
     // Returning to the newer build that reads agt_1's row keeps both bounds intact for both agents.
     team.desk.there.0.borrow_mut().store.insert(key, saved);
     team.again(Ends::Killed);
     assert_eq!(team.told(), [(rev, "SQLite".into())]);
 
-    // Unreadable agent_told: returning to a held answer's branch does not drop delivery across downgrade -> upgrade.
+    // Unreadable agent_told: agent commands refuse CoreOutdated rather than operating on stale branch B, and upgrade restores delivery.
     let mut team = Team::new();
     team.is_at("a");
     team.turn(true);
@@ -448,6 +463,10 @@ fn unreadable_agent_news_on_restart_neither_panics_nor_gives_its_slot_away() {
     team.again(Ends::Killed);
     assert_eq!(code(team.user("action_item.answer", answer("held_q", held, json!({ "chosen": [0], "changes": 1 })))), ErrorCode::CoreOutdated);
     team.is_at("a");
+    assert_eq!(code(team.agent("action_item.list", json!({}))), ErrorCode::CoreOutdated);
+    assert_eq!(code(team.agent("action_item.set", json!({ "item": "other", "question": "Which?" }))), ErrorCode::CoreOutdated);
+    assert_eq!(code(team.agent("action_item.withdraw", json!({ "item": "held_q" }))), ErrorCode::CoreOutdated);
+    assert!(own(&mut team).action_items.is_none(), "agent's own state.get hides stale branch items while agent_told is unreadable");
     // Upgrade restores agent_told: check() holds and reporting branch "a" now delivers the held answer.
     match saved_told {
         Some(raw) => _ = team.desk.there.0.borrow_mut().store.insert(told_key, raw),

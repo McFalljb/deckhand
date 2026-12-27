@@ -143,6 +143,7 @@ fn is_answered() -> Refusal {
 impl Handle<Mail> for ActionItemSet {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let (agent, asked) = (in_its_tab(cx)?, checked(self)?);
+        activity::can_tell(cx.model, agent)?;
         let before = named(cx.model, agent, &asked.item);
         if let Some((_, item)) = &before {
             if item.it.asked == asked && !matches!(item.it.state, ActionItemState::Withdrawn(_)) {
@@ -177,6 +178,7 @@ impl Handle<Mail> for ActionItemSet {
 impl Handle<Mail> for ActionItemWithdraw {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let agent = in_its_tab(cx)?;
+        activity::can_tell(cx.model, agent)?;
         let (rev, item) = named(cx.model, agent, &self.item).ok_or_else(|| Refusal::new(ErrorCode::NotFound, "You haven't asked anything by this name."))?;
         if item.answer().is_some() {
             return Err(is_answered());
@@ -189,6 +191,7 @@ impl Handle<Mail> for ActionItemWithdraw {
 impl Handle<Mail> for ActionItemList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ActionItemListReply> {
         let agent = in_its_tab(cx)?;
+        activity::can_tell(cx.model, agent)?;
         let see = cx.see();
         Ok(ActionItemListReply { items: here(see.model, agent).filter_map(|(_, item)| for_reader(&see, agent, item)).collect() }.into())
     }
@@ -332,7 +335,7 @@ pub(super) fn shown(see: &See<'_>, agent: AgentId) -> Vec<ActionItem> {
 /// `None`: it is the agent itself that looks, and it asked that elsewhere. There it isn't told what the answer is, by whichever way.
 fn for_reader(see: &See<'_>, agent: AgentId, item: &Item) -> Option<ActionItem> {
     let is_itself = matches!(see.who, Caller::Agent { agent: own, .. } if *own == agent);
-    if is_itself && item.position.as_ref() != position(see.model, agent) {
+    if is_itself && (item.position.as_ref() != position(see.model, agent) || activity::can_tell(see.model, agent).is_err()) {
         return None;
     }
     let is_told = see.who.is_user() || is_itself;

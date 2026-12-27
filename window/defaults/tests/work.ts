@@ -70,7 +70,7 @@ export const split = (more: object = {}, actives: { [pane: number]: number } = {
   };
 };
 
-export const TABS = [agentTab(70, "Fix the release", {}, { mark: "working" }), shell(71), page(72, "localhost"), doc(73, "PLAN.md", "page"), doc(80, "main.odin"), doc(81, "logo.png", "image"), shell(90, "another session's", { session: "ses_8" }), agentTab(50, "Atlas", {}, { session: "ses_5", pinned: true })];
+export const TABS = [agentTab(70, "Fix the release", {}, { mark: "working" }), shell(71), page(72, "localhost"), doc(73, "PLAN.md", "page"), doc(80, "main.rs"), doc(81, "logo.png", "image"), shell(90, "another session's", { session: "ses_8" }), agentTab(50, "Atlas", {}, { session: "ses_5", pinned: true })];
 export const SESSION = session(7, "Fix the release", TABS.slice(0, 6).map((it) => it.tab), { project: "prj_2", conversation: "conv_abc", mark: "working", used: 9 });
 export const SEEN: { [view: string]: any } = {
   desk: { atlas_open: false, left_tab: "sessions", project: "prj_2", session: "ses_7", tab: "tab_70" },

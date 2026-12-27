@@ -64,6 +64,8 @@ describe("what a tab shows", () => {
     for (const [shows, surface] of kinds) expect([shows, model.surfaceKindOf({ shows })]).toEqual([shows, surface]);
     const every = read("types/deckhand.d.ts").match(/type SurfaceKind = (.*);/)![1].match(/\w+/g)!;
     expect(new Set(kinds.map(([, surface]) => surface).filter(Boolean))).toEqual(new Set(every));
+    const newer = all(work.surface(work.session.value, { shows: { kind: "of a newer core" }, title: "Board" }));
+    expect(newer.map((it) => [it.component, it.args[0], last(it, "description")])).toEqual([["EmptyState", "Board", "This tab has a page of its own."]]);
   });
 
   test("the surface is the tab's: its id, its kind and its session, as the core writes them", async () => {
@@ -234,7 +236,7 @@ describe("a folder that is no project", () => {
   const FOLDER = {
     desk: { atlas_open: false, left_tab: "files", session: "ses_9", tab: "tab_10", back_to: "ses_7" },
     sessions: { ...SEEN.sessions, ses_9: { ...session(9, "", ["tab_10"], { folder: "/me/scratch" }), main: undefined } },
-    tabs: { ...SEEN.tabs, tab_10: doc(10, "main.odin", "editor", { session: "ses_9" }) },
+    tabs: { ...SEEN.tabs, tab_10: doc(10, "main.rs", "editor", { session: "ses_9" }) },
     docs: by("doc", document_(10)),
     panes: { ses_9: { main: { nodes: [{ kind: "pane", pane: "pane_3", tabs: [] }], focused: "pane_3" }, files: { nodes: [{ kind: "pane", pane: "pane_4", tabs: ["tab_10"], active: "tab_10" }], focused: "pane_4" } } },
   };
@@ -261,6 +263,13 @@ describe("a folder that is no project", () => {
     expect(nothings()).toEqual(["No file is open"]);
     await press("empty-explorer");
     expect(inUi()).toEqual({ ide_open: true, ide_tab: "tree" });
+  });
+
+  test("does not stand for Atlas, or for nothing", async () => {
+    for (const desk of [{ ...FOLDER.desk, atlas_open: true }, { atlas_open: false, left_tab: "files" }]) {
+      await start({ ...FOLDER, desk, sessions: {}, atlas: { ...SEEN.atlas, session: undefined } });
+      expect([nothings(), named("Surface")]).toEqual([["Nothing is open"], []]);
+    }
   });
 });
 
@@ -484,6 +493,13 @@ describe("what can be done with a tab", () => {
     await four({}, [70]);
     await run("close");
     expect(took()).toEqual([]);
+    // one that can't be chosen any more does nothing, and has nothing to say about it
+    await four();
+    await menuOf(74);
+    setUi(OFF);
+    await settle();
+    await run("move-right");
+    expect([took(), toasted]).toEqual([[], []]);
   });
 
   test("closing others goes on past one that the user keeps, leaves out what is gone, and stops where something would be lost", async () => {
@@ -565,17 +581,17 @@ describe("the strip", () => {
 
   test("unsaved, preview and pinned are seen and said", async () => {
     await front(80);
-    const inside = () => all({ drawn: label("main.odin") });
-    const title = () => inside().find((it) => it.component === "Text" && it.args[0] === "main.odin")!;
-    const seen = () => [inside().some((it) => it.args[0] === "●"), title().calls.some((call) => call.name === "italic"), inside().some((it) => it.args[0] === "star-fill"), last(label("main.odin"), "label").replace(", in front", "")];
-    expect(seen()).toEqual([false, false, false, "main.odin"]);
+    const inside = () => all({ drawn: label("main.rs") });
+    const title = () => inside().find((it) => it.component === "Text" && it.args[0] === "main.rs")!;
+    const seen = () => [inside().some((it) => it.args[0] === "●"), title().calls.some((call) => call.name === "italic"), inside().some((it) => it.args[0] === "star-fill"), last(label("main.rs"), "label").replace(", in front", "")];
+    expect(seen()).toEqual([false, false, false, "main.rs"]);
     await change("docs", "doc_80", { rev: 2 });
-    expect(seen()).toEqual([true, false, false, "main.odin, unsaved changes"]);
+    expect(seen()).toEqual([true, false, false, "main.rs, unsaved changes"]);
     await change("docs", "doc_80", { rev: 2, saved: 2 });
     await showTab(80, { preview: true });
-    expect([seen(), last(title(), "ink")]).toEqual([[false, true, false, "main.odin, preview"], "secondary"]);
+    expect([seen(), last(title(), "ink")]).toEqual([[false, true, false, "main.rs, preview"], "secondary"]);
     await showTab(80, { preview: false, pinned: true });
-    expect(seen()).toEqual([false, false, true, "main.odin, pinned"]);
+    expect(seen()).toEqual([false, false, true, "main.rs, pinned"]);
   });
 
   test("what a tab wants of the user is said, in the core's one word for it", async () => {
@@ -924,12 +940,12 @@ describe("closing", () => {
 
   test("text that is in no file is saved or discarded, for the revision that was seen", async () => {
     await front(80);
-    await change("docs", "doc_80", { path: "/w/deckhand/src/main.odin", rev: 4, saved: 2 });
+    await change("docs", "doc_80", { path: "/w/deckhand/src/main.rs", rev: 4, saved: 2 });
     await change("docs", "doc_81", { rev: 9, saved: 1, tabs: ["tab_81"] }); // (another tab's, so nothing is asked of it)
     core.on("tab.close", ({ unsaved }) => (unsaved ? {} : refuse("unsaved_changes")));
     for (const [then, go] of [["save", () => submit(SAVE)], ["discard", () => press("close-drop")]] as const) {
       await press("close-tab_80");
-      expect([isOpen(), says("main.odin"), says("81"), toasted]).toEqual([true, true, false, []]);
+      expect([isOpen(), says("main.rs"), says("81"), toasted]).toEqual([true, true, false, []]);
       took();
       await go();
       expect([took(), isOpen()]).toEqual([[{ type: "tab.close", tab: "tab_80", unsaved: [{ doc: "doc_80", rev: 4, then }] }], false]);
@@ -952,9 +968,9 @@ describe("closing", () => {
   });
 
   test("text that this window doesn't see is not passed over in silence", async () => {
-    core.on("tab.close", () => refuse("unsaved_changes", "main.odin isn't saved."));
+    core.on("tab.close", () => refuse("unsaved_changes", "main.rs isn't saved."));
     await press("close-tab_71");
-    expect([isOpen(), toasted]).toEqual([false, [["main.odin isn't saved.", "danger"]]]);
+    expect([isOpen(), toasted]).toEqual([false, [["main.rs isn't saved.", "danger"]]]);
   });
 
   test("what a key or a menu of the window's closed is asked about here, also from before the panel was there", async () => {
@@ -1035,6 +1051,16 @@ describe("nothing on screen", () => {
     // it goes once one of them is on screen
     await show({ desk: { ...NONE.desk, session: "ses_3" } });
     expect(named("Section")).toEqual([]);
+  });
+
+  test("a card says how its session is, in one word", async () => {
+    const words = [["waiting", "Waiting"], ["error", "Error"], ["question", "Question"], ["unseen", "Unread"], ["working", "Running"], ["exited", "Exited"], ["quiet", "Idle"]];
+    for (const [mark, word] of words) {
+      await start({ ...DECK, sessions: by("session", session(3, "One", ["tab_30"], { project: "prj_2", mark })) });
+      expect([mark, named("StatusPill").map((it) => it.args[1]), last(label("One"), "label")]).toEqual([mark, [word], `One, deckhand, ${word}`]);
+    }
+    await start({ ...DECK, sessions: by("session", session(3, "One", ["tab_30"], { project: "prj_2", missing: true })) });
+    expect(last(label("One"), "label")).toBe("One, deckhand, Missing");
   });
 
   test("a card focuses, pins and closes its session, and a new one is at hand", async () => {

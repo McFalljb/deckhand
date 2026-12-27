@@ -60,6 +60,10 @@ describe("the rail, while the agent sidebar is shut", () => {
     }
     await run("all");
     expect(ran).toEqual(["notifications"]);
+    // each kind has its word, and one that only a newer core has is a notification all the same
+    const kinds = [["finished", "Finished"], ["waiting", "Needs you"], ["error", "Error"], ["exited", "Exited"], ["service", "Service"], ["plugin", "Mod"], ["agent", "Agent"], ["job", "Job finished", "finished"], ["job", "Job needs you", "needs_user"], ["job", "Job failed", "failed"], ["of a newer core", "Notification"]];
+    const rows = kinds.map(([kind, , ended], i) => ({ notice: `ntc_${i}`, kind, title: "", at: 100 - i, read: true, session: "ses_7", ...(ended && { ended }) }));
+    expect(rail.railNotices({ ...store.getState(), views: { ...store.getState().views, notifications: { unread: 0, rows } } }).map((one: any) => one.label)).toEqual([...kinds.map(([, word]) => word), "All notifications…"]);
     // none is not the same as not read yet
     for (const [notifications, words] of [[{ unread: 0, rows: [] }, "No notifications from this session"], [undefined, "Its notifications are not read yet"]] as const) {
       await start({ ...SHUT, notifications });

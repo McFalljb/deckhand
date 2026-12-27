@@ -16,9 +16,10 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
 use super::{
-    Memory, News, Owner,
+    Memory, News, Owner, Whose,
     note::{Note, writes},
     scan::on_one_line,
+    timeline,
 };
 use crate::{engine::Cx, model::Model};
 
@@ -30,22 +31,22 @@ const WITHIN_FROM: usize = 8;
 pub struct Forgotten {
     /// `None`: whoever's it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) owner: Option<Owner>,
+    pub(super) owner: Option<Whose>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    text: Option<Print>,
+    pub(super) text: Option<Print>,
     /// The note that it was: an import passes it over, whatever it says by then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    note: Option<NoteId>,
+    pub(super) note: Option<NoteId>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct Print {
+pub struct Print {
     bytes: u32,
     sum: u64,
     hash: Sha256,
 }
 impl Print {
     /// `None`: it is too short to count.
-    fn of(folded: &str) -> Option<Self> {
+    pub(super) fn of(folded: &str) -> Option<Self> {
         let bytes = folded.as_bytes();
         (bytes.len() >= COUNTS_FROM).then(|| Self { bytes: bytes.len() as u32, sum: bytes.iter().fold(0, |sum, byte| rolled(sum, *byte)), hash: Sha256(sha2::Sha256::digest(bytes).into()) })
     }
@@ -79,7 +80,7 @@ pub fn folded(text: &str) -> String {
 }
 
 /// Whether one of these is said here: as all of it, or within it.
-fn says_one_of(text: &str, prints: impl Iterator<Item = Print>) -> bool {
+pub(super) fn says_one_of(text: &str, prints: impl Iterator<Item = Print>) -> bool {
     let text = folded(text).into_bytes();
     let mut by_length: BTreeMap<usize, Vec<Print>> = BTreeMap::new();
     prints.for_each(|print| by_length.entry(print.bytes as usize).or_default().push(print));
@@ -90,8 +91,13 @@ fn says_one_of(text: &str, prints: impl Iterator<Item = Print>) -> bool {
 }
 impl Forgotten {
     /// For whom it was forgotten, and for whoever gets theirs or gives them their own.
-    fn counts_for(&self, owner: &Owner) -> bool {
-        self.owner.as_ref().is_none_or(|its| its.is_for(owner) || owner.is_for(its))
+    pub(super) fn counts_for(&self, whose: &Whose) -> bool {
+        self.owner.as_ref().is_none_or(|its| match (its, whose) {
+            (Whose::Of(its), Whose::Of(owner)) => its.is_for(owner) || owner.is_for(its),
+            // (of the others' Atlas can read, but its timeline is its own)
+            (Whose::Of(its), Whose::Atlas) => *its == Owner::Everyone,
+            (Whose::Atlas, whose) => *whose == Whose::Atlas,
+        })
     }
 }
 impl Memory {
@@ -103,7 +109,7 @@ impl Memory {
     /// Whether this very text of theirs was forgotten.
     pub(super) fn is_forgotten(&self, owner: &Owner, text: &str) -> bool {
         let print = Print::of(&folded(text));
-        print.is_some() && self.forgotten.iter().any(|(_, it)| it.text == print && it.owner.as_ref().is_none_or(|its| its == owner))
+        print.is_some() && self.forgotten.iter().any(|(_, it)| it.text == print && it.owner.as_ref().is_none_or(|its| matches!(its, Whose::Of(its) if its == owner)))
     }
     pub(super) fn is_forgotten_note(&self, note: &NoteId) -> bool {
         self.forgotten.iter().any(|(_, it)| it.note.as_ref() == Some(note))
@@ -114,23 +120,24 @@ impl Memory {
 
 /// **The one place that says whether a text may be written down as theirs:** for a note, a move, an undo, an import and a timeline. Refused is
 /// what somebody would find again for whom it was forgotten, also within a longer text.
-pub fn may_be_saved(model: &Model, owner: &Owner, text: &str) -> Result<(), Refusal> {
+pub fn may_be_saved(model: &Model, whose: &Whose, text: &str) -> Result<(), Refusal> {
     let all = model[Memory].is_readable()?.forgotten.iter();
-    if says_one_of(text, all.filter(|(_, it)| it.counts_for(owner)).filter_map(|(_, it)| it.text)) {
+    if says_one_of(text, all.filter(|(_, it)| it.counts_for(whose)).filter_map(|(_, it)| it.text)) {
         return Err(Refusal::new(ErrorCode::Forgotten, "The user has had this forgotten, or something that this text says again. Only undoing that brings it back."));
     }
     Ok(())
 }
 /// Whether what was forgotten by this change ([`News::Forgotten`]) is said again in a text of theirs.
-pub fn is_forgotten_by(model: &Model, change: ChangeId, owner: &Owner, text: &str) -> bool {
-    model[Memory].forgotten.get(&change).filter(|it| it.counts_for(owner)).is_some_and(|it| says_one_of(text, it.text.into_iter()))
+pub fn is_forgotten_by(model: &Model, change: ChangeId, whose: &Whose, text: &str) -> bool {
+    model[Memory].forgotten.get(&change).filter(|it| it.counts_for(whose)).is_some_and(|it| says_one_of(text, it.text.into_iter()))
 }
 /// Takes this note away, for good. In this very unit nobody finds it any more, and nobody can save it again. `undoes`: the undo that had
 /// brought it back.
 pub(super) fn forgets(cx: &mut Cx<'_>, id: &NoteId, note: &Note, undoes: Option<ChangeId>) -> ChangeId {
     let change = writes(cx, "forgotten", id, None, undoes, false);
-    let row = Forgotten { owner: Some(note.owner.clone()), text: Print::of(&folded(&note.text)), note: Some(id.clone()) };
+    let row = Forgotten { owner: Some(Whose::Of(note.owner.clone())), text: Print::of(&folded(&note.text)), note: Some(id.clone()) };
     cx.model[Memory].forgotten.insert(change, row);
+    timeline::forget::forgotten(cx, change);
     cx.tell(News::Forgotten(change));
     change
 }
@@ -149,6 +156,7 @@ pub fn brings_forgotten(cx: &mut Cx<'_>, text: &str, note: Option<NoteId>) {
     // (it has a number of its own, as if somebody had just done it)
     let number = cx.new_id();
     cx.model[Memory].forgotten.insert(number, row);
+    timeline::forget::forgotten(cx, number);
     cx.tell(News::Forgotten(number));
 }
 

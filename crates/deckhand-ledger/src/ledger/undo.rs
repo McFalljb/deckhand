@@ -147,6 +147,7 @@ pub(super) fn why_not(model: &Model, id: ChangeId) -> Option<Refusal> {
             let first = covering(model, id).map_or("How isn't known here any more.".into(), |by| format!("Undo {by} first."));
             (ErrorCode::Stale, format!("The same was changed again since. {first}"))
         }
+        Stands::Done if matches!(row.parts[..], [Piece::Choice { back: None, .. }]) => (ErrorCode::Gone, "Nothing undoes this.".into()),
         Stands::Done if !is_known && !is_choice => (ErrorCode::Gone, "What was there before isn't kept.".into()),
         Stands::Done => return None,
     };
@@ -365,7 +366,7 @@ impl Undoes {
             let begun = match row {
                 Some(row) if row.is_under_way() => again(cx, id).map(|on| (None, on)),
                 Some(Row { stands: Stands::Done, parts, .. }) if matches!(parts[..], [Piece::Choice { .. }]) && why_not(cx.model, id).is_none() => {
-                    let [Piece::Choice { back, .. }] = &parts[..] else { unreachable!("just looked") };
+                    let [Piece::Choice { back: Some(back), .. }] = &parts[..] else { unreachable!("just looked") };
                     let back = (**back).clone();
                     return cx.wait(on::command(back), ByCommand(Self { by: None, ..self }, cx.unit()));
                 }

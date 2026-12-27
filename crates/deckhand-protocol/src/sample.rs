@@ -9,7 +9,7 @@ use crate::{
     command::{
         automation::{PluginPropose, ServiceSave, StyleMatch},
         files::{DocEdit, DocImage, FileSearch, FileShow},
-        library::{AgentProfileCreate, SkillGraduate, SkillOp, SkillScope, SkillWrite, ToolScope},
+        library::{AgentProfileCreate, MemoryTimeline, SkillGraduate, SkillOp, SkillScope, SkillWrite, ToolScope},
         pages::{AppCall, AppInput, BrowserPress, BrowserScroll, BrowserType, OneOffApp, Point, Rect},
     },
     frame::Grid,
@@ -104,6 +104,11 @@ impl Rect {
 impl Point {
     pub fn mended(self) -> Self {
         self
+    }
+}
+impl MemoryTimeline {
+    pub fn mended(self) -> Self {
+        if self.check().is_ok() { self } else { Self { timeline: None, project: None, pending: None, ..self } }
     }
 }
 impl FileSearch {

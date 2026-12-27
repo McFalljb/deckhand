@@ -314,6 +314,10 @@ const NEVER: &[Rule] = &[
     (UserOnly, "§3.16 C, §3.14: what is remembered, and what every agent is told, is changed by this machine's own agents", |it| {
         it.is_far() && matches!(it.row().act, Some(Act::WriteNote | Act::CurateNotes | Act::Customise))
     }),
+    (UserOnly, "§3.16 C: nobody reads a timeline from another machine, its user neither", |it| it.is_far() && it.command == CommandName::MemoryTimeline),
+    (UserOnly, "§3.16 G: `memory forget-block` (the user and Atlas)", |it| {
+        it.command == CommandName::MemoryForgetBlock && matches!(it.of.sender, Sender::Agent(AgentRole::TabAgent | AgentRole::Job))
+    }),
     (UserOnly, "§3.13: who looks after Deckhand itself does so on their own machine", |it| it.is_far() && matches!(it.row().agents, Agents::May { control: Control::Deckhand, .. })),
     (UserOnly, "§3.7: what reaches the user when they don't look, and what counts everywhere, only they set", |it| {
         matches!(it.is, Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } | Is::HarnessSetting { guarded: true, .. })
@@ -352,6 +356,7 @@ const NEVER: &[Rule] = &[
 const TAKES: &[Rule] = &[
     (SwitchedOff, "§3.3: a switch that is off", |it| it.off),
     (NotPermitted, "on `Strict`, no agent can message Atlas", |it| !it.is_script() && it.is_atlas() && it.row().act == Some(Act::MessageAgent) && it.level() == Level::Strict),
+    (NotPermitted, "§3.16 G: on `Strict` nobody but the user sums up a timeline", |it| !it.is_script() && it.command == CommandName::MemoryNap && it.level() == Level::Strict),
     (NotPermitted, "areas: `Deny`", |it| !it.is_script() && it.area() == Decision::Deny),
     (NotPermitted, "changes: `Deny`", |it| it.of_act() == Decision::Deny),
     (NotPermitted, "control: what it may handle there", |it| !it.is_script() && it.takes() > it.control()),

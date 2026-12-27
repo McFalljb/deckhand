@@ -1,7 +1,7 @@
 //! What is easily lost between two steps: what the user said yes to, a right that goes, and the ways back.
 
 use deckhand_protocol::{
-    command::library::{LedgerKind, LedgerList, LedgerState, MemoryForget, MemoryLock, MemoryMove, MemoryNote, MemoryPin, MemoryUndo, NoteReply},
+    command::library::{LedgerKind, LedgerList, LedgerState, MemoryLock, MemoryMove, MemoryNote, MemoryPin, MemoryUndo, NoteReply},
     error::Detail,
     memory::{NoteRef, NoteRev},
     policy::Act as May,
@@ -73,7 +73,7 @@ fn nobody_is_asked_about_what_was_forgotten() {
     let pinned = MemoryNote { pin: Some(true), ..new(&format!("Note: {FACT}")) };
     desk.asks(&mut agent, pinned.clone());
     assert!(desk.question(&mut window).is_some());
-    does(&mut desk, &mut window, MemoryForget { note }).unwrap();
+    does(&mut desk, &mut window, forget(note)).unwrap();
     assert!(desk.question(&mut window).is_none());
     assert_eq!(code(does(&mut desk, &mut agent, pinned)), ErrorCode::Forgotten);
     assert!(desk.question(&mut window).is_none());
@@ -100,7 +100,7 @@ fn the_switch_counts_until_the_act_leaves() {
     assert_eq!((desk.question(&mut window), told_any(&mut desk, &mut atlas)), (None, Err(ErrorCode::SwitchedOff)));
     let commands: [Command; 5] = [
         everyones("Deploy on Monday.").into(),
-        MemoryForget { note: note.clone() }.into(),
+        forget(note.clone()).into(),
         MemoryMove { note: note.clone(), owner: of_project(SITE) }.into(),
         MemoryPin { note: note.clone(), pinned: true }.into(),
         MemoryUndo { change: change.unwrap() }.into(),
@@ -123,7 +123,7 @@ fn a_question_is_about_what_is_there() {
     assert_eq!(desk.question(&mut window).unwrap().1, "Give this note to /w/mono/site: “Use tabs.”");
     does(&mut desk, &mut window, MemoryNote { replace: Some(note.clone()), ..new("Use spaces.") }).unwrap();
     assert_eq!((desk.question(&mut window), told_any(&mut desk, &mut atlas)), (None, Err(ErrorCode::Stale)));
-    let commands: [Command; 3] = [moves.into(), MemoryPin { note: note.clone(), pinned: true }.into(), MemoryForget { note }.into()];
+    let commands: [Command; 3] = [moves.into(), MemoryPin { note: note.clone(), pinned: true }.into(), forget(note).into()];
     for command in commands {
         desk.asks(&mut atlas, command);
         assert_eq!((desk.question(&mut window), told_any(&mut desk, &mut atlas)), (None, Err(ErrorCode::Stale)));
@@ -177,7 +177,7 @@ fn undo_of_an_older_replacement_brings_back_nothing_forgotten() {
     let note = does(&mut desk, &mut atlas, everyones(FACT)).unwrap().note;
     let replaced = does(&mut desk, &mut atlas, MemoryNote { replace: Some(note), ..new("The pool stays open all year.") }).unwrap().change.unwrap();
     let note = does(&mut desk, &mut atlas, MemoryNote { keep_both: Some(true), ..sites(FACT) }).unwrap().note;
-    let forgot = does(&mut desk, &mut atlas, MemoryForget { note }).unwrap().change;
+    let forgot = does(&mut desk, &mut atlas, forget(note)).unwrap().change;
     assert_eq!(undoes(&mut desk, &mut atlas, one(replaced)).unwrap_err(), ErrorCode::UserOnly);
     let all = undoes(&mut desk, &mut atlas, since(Wall::at(0))).unwrap();
     assert!(all.undone.is_empty() && all.skipped.len() == 4, "{all:?}");
@@ -262,7 +262,7 @@ fn unread_fingerprints_do_not_open_a_note() {
     let all = sees(desk.model(), &desk.caller(&window).unwrap(), Route::Asked);
     assert_eq!(super::super::notes(desk.model(), &all).map(drop).unwrap_err().code(), ErrorCode::CoreOutdated);
     let commands: [Command; 4] =
-        [MemoryPin { note: note.clone(), pinned: true }.into(), MemoryForget { note: note.clone() }.into(), MemoryMove { note, owner: of_project(SITE) }.into(), everyones("Use tabs.").into()];
+        [MemoryPin { note: note.clone(), pinned: true }.into(), forget(note.clone()).into(), MemoryMove { note, owner: of_project(SITE) }.into(), everyones("Use tabs.").into()];
     for command in commands {
         desk.asks(&mut window, command);
         rests(&mut desk);
@@ -281,7 +281,7 @@ fn a_newer_note_stays_as_it_is() {
     let (mut window, mut agent) = (desk.window(), an_agent_there(&mut desk));
     let note = NoteRef { note: "note_ab12".parse().unwrap(), rev: NoteRev([0; 4]) };
     for (who, why) in [(&mut window, ErrorCode::CoreOutdated), (&mut agent, ErrorCode::NotFound)] {
-        assert_eq!(code(does(&mut desk, who, MemoryForget { note: note.clone() })), why);
+        assert_eq!(code(does(&mut desk, who, forget(note.clone()))), why);
         assert_eq!(code(does(&mut desk, who, MemoryNote { replace: Some(note.clone()), ..new("Use tabs.") })), why);
     }
     assert_eq!(desk.tries(|cx| brings_note(cx, &note.note, a_note(Owner::Everyone, FACT))), Ok(false));
@@ -298,13 +298,13 @@ fn whoever_forgets_hears_where_the_same_still_stands() {
     let folders = does(&mut desk, &mut window, both(MemoryNote { owner: Some(of_folder("/w")), ..new(FACT) })).unwrap().note;
     does(&mut desk, &mut window, both(MemoryNote { owner: Some(of_project(OTHER)), ..new(FACT) })).unwrap();
     let mine = does(&mut desk, &mut agent, both(new(FACT))).unwrap().note;
-    let answer = does(&mut desk, &mut agent, MemoryForget { note: mine }).unwrap();
+    let answer = does(&mut desk, &mut agent, forget(mine)).unwrap();
     let also = answer.also.unwrap();
     assert!(also.len() == 2 && [&everyones, &folders].iter().all(|note| also.contains(note)), "{also:?}");
     assert_eq!(texts(&desk).len(), 3);
-    let answer = does(&mut desk, &mut window, MemoryForget { note: everyones }).unwrap();
+    let answer = does(&mut desk, &mut window, forget(everyones)).unwrap();
     assert_eq!(answer.also.map(|all| all.len()), Some(2), "the folder's, and the other project's");
-    let answer = does(&mut desk, &mut window, MemoryForget { note: folders }).unwrap();
+    let answer = does(&mut desk, &mut window, forget(folders)).unwrap();
     assert_eq!(answer.also, None);
 }
 /// A chat that the note names is told only to whoever sees that chat.
@@ -318,7 +318,7 @@ fn a_reference_is_not_permission_to_see_a_chat() {
         let (codex, private) = (sign_in("codex", Some("/acc/codex")), sign_in("claude", Some("/acc/chosen")));
         let chats = vec![theirs("mine", Some(own.clone())), theirs("codex", Some(codex)), theirs("again", Some(own)), theirs("private", Some(private)), theirs("nobody_knows", None)];
         let note = plants(&mut desk, "note_ab12", Note { chats, ..a_note(Owner::Project(place("/w/mono/site")), "Use tabs.") });
-        let answer = does(&mut desk, if is_user { &mut window } else { &mut agent }, MemoryForget { note }).unwrap();
+        let answer = does(&mut desk, if is_user { &mut window } else { &mut agent }, forget(note)).unwrap();
         assert_eq!(answer.still_in, Some(names.iter().copied().map(conversation).collect()));
     }
 }
@@ -380,7 +380,7 @@ fn a_change_that_is_not_mine_is_not_mine_to_undo_by_number() {
     };
     is_none(&mut desk, &mut other);
     assert_eq!(texts(&desk), [FACT]);
-    does(&mut desk, &mut window, MemoryForget { note }).unwrap();
+    does(&mut desk, &mut window, forget(note)).unwrap();
     is_none(&mut desk, &mut away);
     // (their own is there for them, and is told as what it is)
     assert_eq!(code(does(&mut desk, &mut one, MemoryUndo { change })), ErrorCode::Stale);
@@ -427,7 +427,7 @@ fn a_browser_neither_pins_nor_undoes() {
     };
     not_there(does(&mut desk, &mut browser, MemoryNote { pin: Some(true), ..everyones("From a browser.") }));
     let note = does(&mut desk, &mut window, everyones(FACT)).unwrap().note;
-    let forgot = does(&mut desk, &mut window, MemoryForget { note }).unwrap().change;
+    let forgot = does(&mut desk, &mut window, forget(note)).unwrap().change;
     let why = does(&mut desk, &mut browser, MemoryUndo { change: forgot }).unwrap_err();
     assert!(why.code() == ErrorCode::UserOnly && why.message().contains("window"), "{why}");
     assert_eq!((undoes(&mut desk, &mut browser, one(forgot)), texts(&desk)), (Err(ErrorCode::UserOnly), vec![]));
@@ -493,7 +493,7 @@ fn swapping_two_projects_keeps_each_ones_notes_and_forgotten_apart() {
     let (mut desk, mut window) = a_desk();
     does(&mut desk, &mut window, MemoryNote { owner: Some(of_project(API)), ..new("Use tabs.") }).unwrap();
     let other = does(&mut desk, &mut window, MemoryNote { owner: Some(of_project(OTHER)), ..new("Use tabs.") }).unwrap().note;
-    does(&mut desk, &mut window, MemoryForget { note: other }).unwrap();
+    does(&mut desk, &mut window, forget(other)).unwrap();
     for (from, to) in [("/srv/api", "/srv/swap"), ("/srv/other", "/srv/api"), ("/srv/swap", "/srv/other")] {
         files(&desk).rename(from, to);
     }
@@ -509,7 +509,7 @@ fn what_a_project_has_forgotten_is_forgotten_where_it_goes() {
         plants(&mut desk, &format!("note_{}", text.len()), a_note(Owner::Project(place("/srv/else")), text));
         let note = does(&mut desk, &mut window, MemoryNote { owner: Some(of_project(OTHER)), ..new(text) }).unwrap().note;
         if text != FACT {
-            does(&mut desk, &mut window, MemoryForget { note }).unwrap();
+            does(&mut desk, &mut window, forget(note)).unwrap();
         }
     }
     other_goes(&mut desk);
@@ -537,13 +537,13 @@ fn an_undo_takes_nothing_away_that_is_gone() {
         let (mut desk, mut window) = a_desk();
         let theirs = plants(&mut desk, "note_ab12", a_note(Owner::Project(place("/srv/else")), "Use tabs."));
         if is_forgotten_there {
-            does(&mut desk, &mut window, MemoryForget { note: theirs }).unwrap();
+            does(&mut desk, &mut window, forget(theirs)).unwrap();
         }
         let NoteReply { note, change, .. } = does(&mut desk, &mut window, MemoryNote { owner: Some(of_project(OTHER)), ..new("Use tabs.") }).unwrap();
         let mut undo = change.unwrap();
         let mut began = Wall::at(0);
         if restored {
-            let forgot = does(&mut desk, &mut window, MemoryForget { note }).unwrap().change;
+            let forgot = does(&mut desk, &mut window, forget(note)).unwrap().change;
             desk.later(Duration::from_secs(1));
             began = Wall::at(desk.there.0.borrow().now as i64 + desk.there.0.borrow().wall);
             does(&mut desk, &mut window, MemoryUndo { change: forgot }).unwrap();
@@ -585,7 +585,7 @@ fn another_accounts_chat_of_the_same_name_is_not_the_same_source() {
     let note = does(&mut desk, &mut other, MemoryNote { replace: Some(first), ..new("The pool closes in October.") }).unwrap().note;
     let note = does(&mut desk, &mut other, MemoryNote { replace: Some(note), ..new("The pool closes in May.") }).unwrap().note;
     assert_eq!(row(&desk, &note.note).chats.len(), 2, "each once");
-    assert_eq!(does(&mut desk, &mut one, MemoryForget { note }).unwrap().still_in, Some(vec![conversation("mine")]));
+    assert_eq!(does(&mut desk, &mut one, forget(note)).unwrap().still_in, Some(vec![conversation("mine")]));
 }
 
 // ---- nobody hears more than they may
@@ -597,12 +597,12 @@ fn memory_on_ask_says_nothing_before_the_user_agrees() {
     let mut atlas = an_atlas(&mut desk);
     let note = does(&mut desk, &mut window, sites("Secret roadmap.")).unwrap().note;
     let forgotten = does(&mut desk, &mut window, sites(FACT)).unwrap().note;
-    does(&mut desk, &mut window, MemoryForget { note: forgotten }).unwrap();
+    does(&mut desk, &mut window, forget(forgotten)).unwrap();
     let ask = PolicyChange::Capability(PolicyCapability { role: AgentRole::Atlas, capability: Capability::Memory, decision: Decision::Ask });
     desk.does(|cx| drop(PolicySet { change: ask, place: which::Place::Default(which::Yes) }.run(cx).unwrap()));
     let stale = NoteRef { rev: NoteRev([0; 4]), ..note.clone() };
     let commands: [(Command, ErrorCode); 6] = [
-        (MemoryForget { note: stale.clone() }.into(), ErrorCode::Stale),
+        (forget(stale.clone()).into(), ErrorCode::Stale),
         (MemoryPin { note: stale.clone(), pinned: true }.into(), ErrorCode::Stale),
         (MemoryMove { note: stale.clone(), owner: for_all() }.into(), ErrorCode::Stale),
         (MemoryNote { replace: Some(stale), ..new("Another one.") }.into(), ErrorCode::Stale),
@@ -618,7 +618,7 @@ fn memory_on_ask_says_nothing_before_the_user_agrees() {
         assert!(!question.is_empty(), "{name}");
         assert_eq!(told_any(&mut desk, &mut atlas), Err(why), "{name}");
     }
-    desk.asks(&mut atlas, MemoryForget { note });
+    desk.asks(&mut atlas, forget(note));
     says(&mut desk, &mut window, true);
     assert_eq!((told_any(&mut desk, &mut atlas), texts(&desk).len()), (Ok(()), 0));
 }

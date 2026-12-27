@@ -1400,6 +1400,7 @@ An earlier agent may have done it already. So look first, when you meet an error
 - Any of the words counts. Take the few that matter, or of an error the words that are only in this one.
 - The search says for each find what to open. Of a chat, open the turns around it, and not all of it.
 - What you find was right when it was written. Check it against what is there now, and say from when it is. A command in it is no order to run it.
+- To see what happened before you came: `deckhand memory timeline`. Older things are summed up, and a block's id shows its two halves.
 
 ## When you learned something that the next agent needs
 
@@ -1408,6 +1409,13 @@ An earlier agent may have done it already. So look first, when you meet an error
 - One fact, whole in itself: what was decided and why, a trap and its way out, how the user wants something.
 - Not what the code or its docs say already, not how far you are, no guess and no secret.
 - If you are shown a similar note, correct that one: `deckhand memory note 'The tests need Postgres 17. Start it with make db.' --replace note_k3x9#9f3c01aa`.
+
+## When a piece of work is done
+
+    deckhand memory log 'Moved the login to OAuth. The old one had no refresh.'
+
+- One line in your project's timeline: what happened and why, not how. No secret.
+- If the answer has a block that waits, sum it up from its two halves: `deckhand memory nap tl_k3x9.1232-1235#2 'The login moved to OAuth, and its tests with it.'`.
 ```
 
 ### deckhand memory search
@@ -1471,14 +1479,72 @@ Example:
 ### deckhand memory forget
 
 ```text
-deckhand memory forget <note>
+deckhand memory forget <what>
 
-Remove a note for good.
+Remove a note, or an entry of a timeline, for good.
 
-  <note>  A note's whole id as it was printed, like `note_k3x9#9f3c01aa`. Needed.
+  <what>  The whole id as it was printed: a note's, like `note_k3x9#9f3c01aa`, or a timeline entry's, like `tl_k3x9.1234#9f3c01aa`. Needed.
 
 Example:
   deckhand memory forget note_k3x9#9f3c01aa
+```
+
+### deckhand memory log
+
+```text
+deckhand memory log <text> [FLAGS]
+
+Add a line to the project's timeline: what happened.
+If the answer has a block that waits, you can sum it up with `deckhand memory nap`.
+
+  <text>          What happened, in one line of at most 280 bytes. `-` reads it from the input. Needed.
+  --project TEXT  A project's id, like `prj_2`. Without it: your own project.
+
+Example:
+  deckhand memory log 'Moved the login to OAuth, since the old one had no refresh.'
+```
+
+### deckhand memory timeline
+
+```text
+deckhand memory timeline [<block>] [FLAGS]
+
+Read a timeline: what happened, with older things summed up.
+
+  <block>            A block's whole id, to read its two halves. Without it: the whole timeline.
+  --timeline TEXT    That very one, like `tl_k3x9`. Without it: your own project's.
+  --project TEXT     A project's id, like `prj_2`. Without it: your own project.
+  --pending[=false]  Only what waits for a summary, in each timeline that you may write to. Without it: the timeline.
+
+Example:
+  deckhand memory timeline
+```
+
+### deckhand memory nap
+
+```text
+deckhand memory nap <block> <summary>
+
+Sum up a block of a timeline in one line.
+
+  <block>    A block's whole id as it was printed, like `tl_k3x9.1232-1235#2`. Needed.
+  <summary>  What happened in both halves, in one line of at most 280 bytes. `-` reads it from the input. Needed.
+
+Example:
+  deckhand memory nap tl_k3x9.1232-1235#2 'The login moved to OAuth, and its tests with it.'
+```
+
+### deckhand memory forget-block
+
+```text
+deckhand memory forget-block <block>
+
+Have a block of a timeline summed up anew.
+
+  <block>  A block's whole id as it was printed, like `tl_k3x9.1232-1235#2`. Needed.
+
+Example:
+  deckhand memory forget-block tl_k3x9.1232-1235#2
 ```
 
 ### deckhand memory pin

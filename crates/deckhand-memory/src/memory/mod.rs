@@ -13,6 +13,8 @@
 //!   is asked with `finds`.
 //! - **Notes** are rows, and the store is all the truth there is. `notes` has all that somebody sees; what isn't in it is forgotten, or was never
 //!   said. An index follows by each one's `version`. What each pinned one takes at a start is `takes_at_start`, and `owner_told` says whose a note is.
+//! - **Timelines** are what happened, entry by entry. `timelines`, `entries`, `block` and `cover` tell what somebody sees of them, and `brings` takes in one
+//!   that was elsewhere. An entry, like a note, is what the store says now: read it anew before it is shown.
 //! - **Whoever writes something else down for later agents** asks first: whether its text may be there at all (`a_text`), whether it says
 //!   something that was forgotten (`may_be_saved`), and whether agents may write any more today (`is_within_the_day`). `News::Forgotten` comes with
 //!   each forgetting, and `is_forgotten_by` says whether a text says that.
@@ -27,6 +29,7 @@ mod note;
 #[cfg(test)]
 mod proofs;
 mod scan;
+mod timeline;
 
 use std::collections::BTreeSet;
 
@@ -37,7 +40,7 @@ use deckhand_protocol::{
         desk::Done,
         library::{MemorySetEnabled, MemorySetRetention},
     },
-    id::{AgentId, ChangeId, ConversationId, NoteId},
+    id::{AgentId, ChangeId, ConversationId, NoteId, TimelineId},
     view::{SettingsView, ViewName, Views},
 };
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
@@ -54,7 +57,7 @@ use crate::{
     views::See,
     workspace,
 };
-pub use access::{Act, Chat, Owner, Row, Sees, SignIn, Those, What};
+pub use access::{Act, Chat, Owner, Row, Sees, SignIn, Those, What, Whose};
 use access::{At, Route, Who};
 pub use forget::{Forgotten, brings_forgotten, is_forgotten_by, may_be_saved};
 pub use index::{LINE_MAX, chats_are_in, finds, has_more, indexed, searched};
@@ -62,6 +65,7 @@ pub use links::in_projects;
 use links::{Link, Pair};
 pub use note::{Author, From, Note, Replaced, Source, brings_note, is_within_the_day, notes, takes_at_start, told as owner_told};
 pub use scan::a_text;
+pub use timeline::{Block, Cover, Entry, Span, Timeline, block, brings, cover, entries, timelines};
 
 state! {
     pub struct Memory {
@@ -77,6 +81,12 @@ state! {
         decided: Kept<(), ChangeId> = "notes_decided",
         /// What was forgotten, by the change that did it.
         forgotten: Kept<ChangeId, Forgotten> = "forgotten_notes",
+        timelines: Kept<TimelineId, Timeline> = "timelines",
+        /// By the timeline and the number, and blocks also by their width.
+        entries: Far<String, Entry> = "far/entries",
+        blocks: Far<String, Block> = "far/blocks",
+        /// What each change of an entry did.
+        entries_went: Kept<ChangeId, timeline::forget::Went> = "entries_went",
 
         /// Told: the sign-in that the user has chosen for each harness.
         chosen: Live<SignIn, ()>,
@@ -84,6 +94,7 @@ state! {
         runs: Live<AgentId, RunsAs>,
         /// How it stands with the index.
         index: Live<(), index::Builds>,
+        looking: Live<(), timeline::forget::Looking>,
     }
 }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -123,8 +134,8 @@ pub enum News {
 }
 impl Domain for Memory {
     commands! {
-        MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemoryUndo MemorySql MemoryRebuild MemorySetEnabled
-        MemorySetRetention MemoryLinkProjects ConversationSearch
+        MemorySearch MemoryOpen MemoryNote MemoryLog MemoryTimeline MemoryNap MemoryForget MemoryForgetBlock MemoryPin MemoryLock MemoryMove MemoryUndo
+        MemorySql MemoryRebuild MemorySetEnabled MemorySetRetention MemoryLinkProjects ConversationSearch
     }
     fn view(view: ViewName, see: &See<'_>, into: &mut Views) {
         match view {
@@ -143,24 +154,28 @@ impl Domain for Memory {
             // (what a change replaced stays as long as that can be undone)
             let over: Vec<_> = cx.model[Memory].replaced.iter().map(|(id, _)| *id).filter(|id| !ledger::is_there(cx.model, *id)).collect();
             over.iter().for_each(|id| drop(cx.model[Memory].replaced.remove(id)));
+            timeline::forget::ledger_changed(cx);
         }
         let Some(news) = news.of() else { return };
         if let workspace::News::Stands { went } = news {
             let now = cx.new_id();
             cx.model[Memory].go_along(went, now);
+            timeline::forget::go_along(&mut cx.model[Memory], went);
             index::go_along(cx, went);
         }
         links::tells(cx);
     }
-    fn next(model: &Model, _: Now) -> Option<Moment> {
-        index::next(&model[Memory])
+    fn next(model: &Model, now: Now) -> Option<Moment> {
+        [index::next(&model[Memory]), timeline::forget::next(&model[Memory], now)].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {
         index::due(cx);
+        timeline::forget::due(cx);
     }
     fn check(model: &Model) {
         links::check(model);
         note::check(model);
+        timeline::check(model);
     }
 }
 

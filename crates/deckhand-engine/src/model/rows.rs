@@ -18,6 +18,7 @@ use std::{
     ops::{Deref, DerefMut, RangeBounds},
 };
 
+use deckhand_files::sqlite::rows::FAR;
 use deckhand_protocol::error::{ErrorCode, Refusal};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -186,6 +187,100 @@ pub struct Loose<K, V> {
     seen: Cell<bool>,
 }
 
+/// A table in the store of which nothing is in memory: for one that can have millions of rows, like the entries of ten years. **Take it only if
+/// `Kept` would be too much,** and you need a few rows at a time, by keys that you know: no more than some hundred in one unit
+/// (`limits::FAR_READS_MAX`), whose time that takes. Nobody can go over all of it, and no view can show it. How many there are, and which one
+/// is the next, stands in a `Kept` row beside it. A table is one or the other.
+///
+/// What a unit writes here is stored with it, or not at all, as with `Kept`. It is read with `Cx::read`.
+pub struct Far<K, V> {
+    name: &'static str,
+    /// Since the last `settle`. `None`: it goes.
+    now: BTreeMap<K, Option<V>>,
+    /// What the store has otherwise, because it couldn't be written.
+    owed: BTreeMap<K, Option<V>>,
+    generation: u64,
+    seen: Cell<bool>,
+}
+impl<K, V> Far<K, V> {
+    pub fn named(name: &'static str) -> Self {
+        assert!(name.starts_with(FAR), "{name}: the store would read all of it at the start");
+        Self { name, now: BTreeMap::new(), owed: BTreeMap::new(), generation: 0, seen: Cell::new(false) }
+    }
+    pub(crate) fn name(&self) -> &'static str {
+        self.name
+    }
+}
+impl<K: Ord, V: Clone> Far<K, V> {
+    fn put(&mut self, key: K, row: Option<V>) {
+        self.generation += 1;
+        self.now.insert(key, row);
+    }
+    pub fn insert(&mut self, key: K, row: V) {
+        self.put(key, Some(row));
+    }
+    pub fn remove(&mut self, key: K) {
+        self.put(key, None);
+    }
+    /// `None`: the store has it as it is.
+    pub(crate) fn find(&self, key: &K) -> Option<Option<V>> {
+        self.seen.set(true);
+        self.now.get(key).or_else(|| self.owed.get(key)).cloned()
+    }
+}
+impl<K, V: DeserializeOwned> Far<K, V> {
+    pub(crate) fn parsed(&self, row: &str) -> Result<V, Refusal> {
+        serde_json::from_str(row).map_err(|_| Refusal::new(ErrorCode::CoreOutdated, format!("A newer Deckhand wrote something of its {}, and this one can't read it.", self.name)))
+    }
+}
+impl<K: Ord + Serialize + DeserializeOwned, V: Clone + Serialize + DeserializeOwned> Table for Far<K, V> {
+    fn kept(&self) -> Option<&'static str> {
+        Some(self.name)
+    }
+    fn generation(&self) -> u64 {
+        self.generation
+    }
+    fn take_seen(&self) -> bool {
+        self.seen.replace(false)
+    }
+    fn touched(&self) -> bool {
+        !self.now.is_empty()
+    }
+    fn changes(&self, to: &mut Vec<Change>) -> Result<(), Refusal> {
+        to.extend(self.now.iter().map(|(key, row)| Change { table: self.name, key: json(key), row: row.as_ref().map(json) }));
+        Ok(())
+    }
+    fn settle(&mut self) {
+        self.now.clear();
+    }
+    fn owe(&mut self) {
+        self.owed.append(&mut self.now);
+    }
+    fn owed(&self, to: &mut Vec<Change>) {
+        to.extend(self.owed.iter().map(|(key, row)| Change { table: self.name, key: json(key), row: row.as_ref().map(json) }));
+    }
+    fn paid(&mut self) {
+        self.owed.clear();
+    }
+    fn undo(&mut self) {
+        self.now.clear();
+    }
+    /// (Only whether it could be read: no row stays here.)
+    fn load(&mut self, key: &str, row: &str) -> bool {
+        serde_json::from_str::<K>(key).is_ok() && self.parsed(row).is_ok()
+    }
+    /// (It knows of none.)
+    #[cfg(any(test, feature = "testing"))]
+    fn loses_a_row(&mut self) -> bool {
+        self.generation += 1;
+        false
+    }
+    #[cfg(any(test, feature = "testing"))]
+    fn read_for_test(&self) {
+        self.seen.set(true);
+    }
+}
+
 /// There is a row, and this core can't read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unread;
@@ -200,6 +295,7 @@ impl<K: Ord + Clone + Serialize, V: Clone + PartialEq> Kept<K, V> {
 }
 impl<K, V> Kept<K, V> {
     pub fn named(name: &'static str) -> Self {
+        assert!(!name.starts_with(FAR), "{name}: the store never reads it at the start");
         Self { name, rows: Rows::default(), unread: BTreeSet::new(), let_go: BTreeSet::new(), owed: BTreeSet::new() }
     }
 }
@@ -326,7 +422,7 @@ macro_rules! the_same_for_both {
     };
 }
 
-fn json(value: &impl Serialize) -> String {
+pub(crate) fn json(value: &impl Serialize) -> String {
     serde_json::to_string(value).expect("a row is JSON")
 }
 
@@ -401,7 +497,7 @@ pub trait State: Default + 'static {
     fn each_table_mut(&mut self, see: &mut dyn FnMut(&mut dyn Table));
 }
 
-/// Declares a domain's state: `Kept`, `Live` and `Loose` tables. A `Kept` one has a name in the store, which never changes. Beside it stands
+/// Declares a domain's state: `Kept`, `Far`, `Live` and `Loose` tables. A `Kept` or a `Far` one has a name in the store, which never changes. Beside it stands
 /// the domain's `enum News`, an empty one if it tells nothing: `cx.tell` takes that and nothing else.
 #[macro_export]
 macro_rules! state {
@@ -427,6 +523,7 @@ macro_rules! state {
         }
     };
     (@new Kept $name:literal) => { $crate::model::rows::Kept::named($name) };
+    (@new Far $name:literal) => { $crate::model::rows::Far::named($name) };
     (@new Live) => { $crate::model::rows::Live::default() };
     (@new Loose) => { $crate::model::rows::Loose::default() };
 }

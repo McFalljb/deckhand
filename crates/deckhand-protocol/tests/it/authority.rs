@@ -759,6 +759,9 @@ fn nobody_gets_past_what_confines_them() {
         MemoryForget,
         MemoryPin,
         MemoryMove,
+        MemoryLog,
+        MemoryNap,
+        MemoryForgetBlock,
         MemoryUndo,
         MemorySetRetention,
         MemoryLinkProjects,
@@ -932,6 +935,19 @@ fn a_link_is_for_reading() {
         if *level > Level::Strict {
             assert!(far.iter().all(|far| ask(&rights_on(*level, AgentRole::Atlas), MemoryNote, new(*far)) == Verdict::Allow));
         }
+    }
+}
+/// §3.16 G, whatever is set besides: with all of Deckhand to look after, too, and where notes are allowed on Strict.
+#[test]
+fn only_atlas_opens_a_block_and_on_strict_no_agent_sums_one_up() {
+    for (level, role) in Level::ALL.iter().flat_map(|level| AgentRole::ALL.iter().map(move |role| (*level, *role))) {
+        let agent = started(&same_everywhere(level, Decision::Allow, Decision::Allow, Control::Deckhand, Reach::AllLocal), role);
+        for at in [Reach::OwnSession, Reach::SameProject, Reach::AllLocal] {
+            let [block, nap, log] = [MemoryForgetBlock, MemoryNap, MemoryLog].map(|command| code(&ask(&agent, command, Target::new(at, Is::Shared))));
+            assert_eq!(block, (role != AgentRole::Atlas).then_some(ErrorCode::UserOnly), "{level:?} {role:?}");
+            assert_eq!((nap, log), ((level == Level::Strict).then_some(ErrorCode::NotPermitted), None), "{level:?} {role:?}");
+        }
+        assert_eq!((offers(Asker::Agent(&agent), MemoryForgetBlock), offers(Asker::Agent(&agent), MemoryNap)), (role == AgentRole::Atlas, level != Level::Strict));
     }
 }
 fn rights_on(level: Level, role: AgentRole) -> AgentRights {
@@ -1413,7 +1429,7 @@ fn a_running_agent_follows_the_settings() {
 fn a_job_isnt_an_agent_like_others() {
     let [atlas, tab, job] = [AgentRole::Atlas, AgentRole::TabAgent, AgentRole::Job].map(|role| everything(role, Level::Free));
     assert!(job.is_within(&tab) && job.is_within(&atlas) && tab.is_within(&atlas));
-    assert!(!tab.is_within(&job) && !atlas.is_within(&job));
+    assert!(!tab.is_within(&job) && !atlas.is_within(&job) && !atlas.is_within(&tab));
 }
 
 // ---- the settings themselves

@@ -95,6 +95,7 @@ NEVER_RUN = """
 1 crates/deckhand-ledger/src/ledger/proofs/single.rs
 1 crates/deckhand-ledger/src/ledger/proofs/whole.rs
 2 crates/deckhand-release/tests/it/published.rs
+1 crates/deckhand-serve/src/io/store.rs
 1 crates/deckhand-serve/src/macos/trash.rs
 1 crates/deckhand-terminal/src/terminal/vt/tests/harm.rs
 1 crates/deckhand-terminal/src/terminal/vt/tests.rs

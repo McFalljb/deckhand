@@ -31,6 +31,7 @@ use deckhand_core::{
     },
     model::{place::Place, rows::Change},
 };
+use deckhand_files::sqlite::rows::FAR;
 use deckhand_holder_wire::{
     ChildKey, Instance, Moment,
     frame::measure,
@@ -98,8 +99,12 @@ impl Chance for World {
 }
 impl Storage for World {
     fn load(&mut self) -> Result<Found, String> {
-        let rows = self.rows.lock().unwrap().iter().map(|((table, key), row)| Stored { table: table.clone(), key: key.clone(), row: row.clone() }).collect();
+        let rows =
+            self.rows.lock().unwrap().iter().filter(|((table, _), _)| !table.starts_with(FAR)).map(|((table, key), row)| Stored { table: table.clone(), key: key.clone(), row: row.clone() }).collect();
         Ok(Found { rows, ..Found::default() })
+    }
+    fn row(&self, table: &str, key: &str) -> Result<Option<String>, Refusal> {
+        Ok(self.rows.lock().unwrap().get(&(table.into(), key.into())).cloned())
     }
     fn commit(&mut self, changes: &[Change], _: Lasts) -> Result<u64, Refusal> {
         let mut rows = self.rows.lock().unwrap();

@@ -6,7 +6,7 @@ use deckhand_protocol::{
         desk::ConfirmCancel,
         library::{LedgerList, LedgerUndo, MemoryForget, MemoryLock, MemoryMove, MemoryNote, MemoryPin, MemoryUndo, NoteOwner, NoteReply, OwnedByEveryone, OwnedByFolder, OwnedByProject},
     },
-    memory::{NoteRef, NoteRev},
+    memory::{NoteOrEntry, NoteRef, NoteRev},
     message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
 };
 
@@ -64,6 +64,9 @@ pub fn code<T: std::fmt::Debug>(answer: Result<T, Refusal>) -> ErrorCode {
 }
 pub fn new(text: &str) -> MemoryNote {
     MemoryNote { text: text.parse().unwrap(), replace: None, keep_both: None, error: None, pin: None, owner: None }
+}
+pub fn forget(note: NoteRef) -> MemoryForget {
+    MemoryForget { what: NoteOrEntry::Note(note) }
 }
 pub fn for_all() -> NoteOwner {
     NoteOwner::Everyone(OwnedByEveryone {})
@@ -154,7 +157,7 @@ fn a_note_is_its_owners_with_who_wrote_it() {
     assert_eq!((&new_one.note.note, new_one.note != note), (&note.note, true));
     assert_eq!(row(&desk, &note.note), Note { text: "Use bun.".into(), version: new_one.change.unwrap(), ..first });
     // (an old name changes nothing, and what is there now is told)
-    let stale = does(&mut desk, &mut agent, MemoryForget { note: note.clone() }).unwrap_err();
+    let stale = does(&mut desk, &mut agent, forget(note.clone())).unwrap_err();
     assert!(stale.code() == ErrorCode::Stale && stale.message().contains("“Use bun.”") && stale.message().contains(&new_one.note.to_string()), "{stale}");
 
     let (folder, shop) = (Owner::Folder(place("/w")), Owner::Project(place("/w/mono/shop")));
@@ -220,8 +223,8 @@ fn what_was_forgotten_is_never_found_and_never_saved_again() {
     let before = row(&desk, &note.note);
     let sites = |desk: &Desk| rows(desk).any(|(_, it)| it.owner == before.owner);
 
-    let forgot = does(&mut desk, &mut agent, MemoryForget { note: note.clone() }).unwrap();
-    assert_eq!((forgot.note, forgot.still_in, forgot.also), (note.note.clone(), Some(vec![conversation("mine")]), None));
+    let forgot = does(&mut desk, &mut agent, forget(note.clone())).unwrap();
+    assert_eq!((forgot.note, forgot.still_in, forgot.also), (Some(note.note.clone()), Some(vec![conversation("mine")]), None));
 
     let isnt = |desk: &mut Desk, agent: &mut Someone| {
         assert!(!sites(desk));
@@ -229,8 +232,8 @@ fn what_was_forgotten_is_never_found_and_never_saved_again() {
             for command in [new(again), MemoryNote { error: Some(again.parse().unwrap()), ..new("Fine.") }] {
                 assert_eq!(code(does(desk, agent, command)), ErrorCode::Forgotten, "{again}");
             }
-            assert!(is_forgotten_by(desk.model(), forgot.change, &before.owner, again), "{again}");
-            assert!(!is_forgotten_by(desk.model(), change.unwrap(), &before.owner, again) && !is_forgotten_by(desk.model(), forgot.change, &Owner::Unknown, again));
+            assert!(is_forgotten_by(desk.model(), forgot.change, &Whose::Of(before.owner.clone()), again), "{again}");
+            assert!(!is_forgotten_by(desk.model(), change.unwrap(), &Whose::Of(before.owner.clone()), again) && !is_forgotten_by(desk.model(), forgot.change, &Whose::Of(Owner::Unknown), again));
         }
     };
     isnt(&mut desk, &mut agent);
@@ -268,7 +271,7 @@ fn it_is_forgotten_wholly_or_not_at_all() {
             let (mut desk, mut window) = a_desk();
             let note = does(&mut desk, &mut window, MemoryNote { owner: owner(), ..new("Ada is on leave until May.") }).unwrap().note;
             desk.there.0.borrow_mut().lives = Some(lives);
-            desk.asks(&mut window, MemoryForget { note });
+            desk.asks(&mut window, forget(note));
             // (what it had said by then is true)
             let was_told = told::<MemoryForget>(&mut desk, &mut window).is_some();
             desk.restart(ends);
@@ -285,10 +288,10 @@ fn it_is_forgotten_wholly_or_not_at_all() {
     let (mut desk, mut window) = a_desk();
     let note = does(&mut desk, &mut window, MemoryNote { owner: owner(), ..new("Ada is on leave until May.") }).unwrap().note;
     desk.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full."));
-    assert_eq!(code(does(&mut desk, &mut window, MemoryForget { note: note.clone() })), ErrorCode::DiskFull);
+    assert_eq!(code(does(&mut desk, &mut window, forget(note.clone()))), ErrorCode::DiskFull);
     desk.there.0.borrow_mut().trouble = None;
     assert_eq!((texts(&desk).len(), desk.model()[Memory].forgotten.iter().count()), (1, 0));
-    does(&mut desk, &mut window, MemoryForget { note }).unwrap();
+    does(&mut desk, &mut window, forget(note)).unwrap();
 }
 
 /// What was forgotten elsewhere is brought in first, and then no note comes in with it, by its text or by its id, and one that is there goes.
@@ -384,7 +387,7 @@ fn a_lock_is_the_users_here() {
     }
     // (a browser forgets nothing)
     for (who, why) in [(&mut agent, ErrorCode::Locked), (&mut atlas, ErrorCode::Locked), (&mut browser, ErrorCode::UserOnly)] {
-        assert_eq!(code(does(&mut desk, who, MemoryForget { note: note.clone() })), why);
+        assert_eq!(code(does(&mut desk, who, forget(note.clone()))), why);
     }
     // An undo of all since then leaves what is the user's, and says so.
     desk.asks(&mut atlas, LedgerUndo { what: since(Wall::at(0)) });
@@ -395,7 +398,7 @@ fn a_lock_is_the_users_here() {
     let undone = told::<LedgerUndo>(&mut desk, &mut atlas).unwrap().unwrap();
     assert!(undone.undone.is_empty() && format!("{undone:?}").contains("This is the user's to undo."), "{undone:?}");
     assert_eq!(row(&desk, &note.note), before);
-    does(&mut desk, &mut window, MemoryForget { note }).unwrap();
+    does(&mut desk, &mut window, forget(note)).unwrap();
     assert_eq!(texts(&desk).len(), 0);
 }
 
@@ -414,7 +417,7 @@ fn a_note_goes_to_another_owner_as_a_whole() {
     let moved = does(&mut desk, &mut atlas, MemoryMove { note: note.clone(), owner: for_all() }).unwrap();
     assert_eq!((moved.owner, found(&desk)), (for_all(), vec![(Owner::Everyone, "Use tabs.".into())]));
     assert_eq!(code(does(&mut desk, &mut atlas, MemoryMove { note: moved.note.clone(), owner: for_all() })), ErrorCode::AlreadyDone);
-    assert_eq!(code(does(&mut desk, &mut agent, MemoryForget { note: moved.note.clone() })), ErrorCode::UserOnly, "they see it, and it isn't theirs");
+    assert_eq!(code(does(&mut desk, &mut agent, forget(moved.note.clone()))), ErrorCode::UserOnly, "they see it, and it isn't theirs");
     let pinned = does(&mut desk, &mut window, MemoryPin { note: moved.note, pinned: true }).unwrap().note;
     assert_eq!(code(does(&mut desk, &mut atlas, MemoryMove { note: pinned.clone(), owner: of_project(SHOP) })), ErrorCode::NotNow);
     does(&mut desk, &mut window, MemoryMove { note: pinned, owner: of_project(SHOP) }).unwrap();
@@ -436,7 +439,7 @@ fn notes_go_along_with_their_project() {
     let owner = || Some(of_project(OTHER));
     does(&mut desk, &mut window, MemoryNote { owner: owner(), ..new("Use tabs.") }).unwrap();
     let note = does(&mut desk, &mut window, MemoryNote { owner: owner(), ..new("Ada is on leave until May.") }).unwrap().note;
-    does(&mut desk, &mut window, MemoryForget { note }).unwrap();
+    does(&mut desk, &mut window, forget(note)).unwrap();
     other_goes(&mut desk);
     assert_eq!(found(&desk), [(Owner::Project(place("/srv/else")), "Use tabs.".into())]);
     assert_eq!(code(does(&mut desk, &mut window, MemoryNote { owner: owner(), ..new("Ada is on leave until May.") })), ErrorCode::Forgotten);
@@ -531,7 +534,7 @@ pub fn there_are_so_many_notes_at_most() {
     let one = saves(&mut desk, &mut window, of_project(OTHER)).unwrap().note;
     assert_eq!(code(saves(&mut desk, &mut window, of_project(SHOP))), ErrorCode::NoRoom);
     does(&mut desk, &mut window, MemoryPin { note: one, pinned: true }).unwrap();
-    does(&mut desk, &mut window, MemoryForget { note: last }).unwrap();
+    does(&mut desk, &mut window, forget(last)).unwrap();
     saves(&mut desk, &mut window, of_project(SHOP)).unwrap();
 }
 
@@ -574,6 +577,6 @@ fn it_is_off_for_agents_and_not_for_the_user() {
     let mut agent = an_agent_there(&mut desk);
     let note = does(&mut desk, &mut agent, new("Use tabs.")).unwrap().note;
     assert!(does(&mut desk, &mut window, MemorySetEnabled { on: false }).is_ok());
-    assert!(does(&mut desk, &mut agent, new("One more.")).is_err() && does(&mut desk, &mut agent, MemoryForget { note: note.clone() }).is_err());
-    does(&mut desk, &mut window, MemoryForget { note }).unwrap();
+    assert!(does(&mut desk, &mut agent, new("One more.")).is_err() && does(&mut desk, &mut agent, forget(note.clone())).is_err());
+    does(&mut desk, &mut window, forget(note)).unwrap();
 }

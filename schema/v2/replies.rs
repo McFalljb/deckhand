@@ -252,6 +252,10 @@ pub static REPLIES: &[&Is] = &[
     &MemoryOpenReply, // memory.open
     &NoteReply, // memory.note
     &ForgetReply, // memory.forget
+    &LogReply, // memory.log
+    &TimelineReply, // memory.timeline
+    &NapReply, // memory.nap
+    &ForgetBlockReply, // memory.forget_block
     &NoteReply, // memory.pin
     &NoteReply, // memory.lock
     &NoteReply, // memory.move
@@ -476,7 +480,8 @@ pub static FileFindReply: Is = Record(&[must("loading", &Truth), must("more", &N
 pub static FileListReply: Is = Record(&[must("entries", &List(&FileEntry)), must("git_pending", &Truth), may("more", &Number), must("path", &Text(Others)), may("problem", &Text(Others))]);
 pub static FileShowReply: Is = Record(&[must("already_open", &Truth), must("path", &Text(Others)), must("session", &Ident("session")), must("shown_as", &Choice), must("tab", &Ident("tab"))]);
 pub static FileTrashReply: Is = Record(&[must("failed", &List(&PathProblem)), must("trashed", &List(&TrashedFile))]);
-pub static ForgetReply: Is = Record(&[may("also", &List(&Ident(""))), must("change", &Ident("change")), must("note", &Ident("note")), may("still_in", &List(&Ident("conversation")))]);
+pub static ForgetBlockReply: Is = Record(&[must("block", &Text(Others)), must("change", &Ident("change")), must("waiting", &Number)]);
+pub static ForgetReply: Is = Record(&[may("also", &List(&Ident(""))), must("change", &Ident("change")), may("entries", &Text(Others)), may("note", &Ident("note")), may("still_in", &List(&Ident("conversation")))]);
 pub static GrantGroupRow: Is = Record(&[must("changes", &Number), must("grant", &Ident("grant")), must("group", &Ident("change")), must("last", &Moment), must("opened", &Moment), must("state", &Choice), must("target", &Text(Others))]);
 pub static GrantReply: Is = Record(&[must("grant", &Ident("grant"))]);
 pub static GrantRow: Is = Record(&[must("actions", &List(&Choice)), must("created", &Moment), may("ended", &Moment), must("grant", &Ident("grant")), must("harness", &Ident("")), may("last_used", &Moment), must("lasts", &Choice), must("profile", &Text(Others)), must("state", &Choice), must("targets", &List(&Text(Others)))]);
@@ -516,6 +521,7 @@ pub static Lift: Is = Record(&[must("also", &List(&SettingRef)), may("capability
 pub static LineRange: Is = Record(&[must("from", &Number), must("to", &Number)]);
 pub static LinkRow: Is = Record(&[must("link", &Text(Others)), must("to", &Text(Others))]);
 pub static LintReply: Is = Record(&[must("problems", &List(&Text(Others)))]);
+pub static LogReply: Is = Record(&[must("entry", &Text(Others)), may("nap", &NapTask)]);
 pub static Lost: Is = Record(&[]);
 pub static MachineReply: Is = Record(&[must("machine", &Ident("")), may("tab", &Ident("tab"))]);
 pub static MachineRow: Is = Record(&[may("address", &Text(Others)), must("arch", &Text(Others)), may("can_update", &Truth), may("core", &Text(Others)), may("doing", &Text(Others)), must("machine", &Ident("")), must("name", &Text(Others)), must("os", &Text(Others)), may("problem", &Text(Others)), may("said", &Text(Others)), may("seen", &Moment), may("starts_at_login", &Truth), must("state", &Choice), may("version", &Text(Others))]);
@@ -532,6 +538,8 @@ pub static MemoryOpenReply: Is = Record(&[may("after", &Text(Deckhand)), must("d
 pub static MemorySearchReply: Is = Record(&[may("after", &Text(Deckhand)), must("hits", &List(&MemoryHit)), may("indexed", &Number), may("nowhere", &List(&Text(Others)))]);
 pub static ModelSum: Is = Record(&[must("tokens", &Number), must("usd", &Number)]);
 pub static ModelUsage: Is = Record(&[must("model", &Text(Others)), must("month", &ModelSum), must("today", &ModelSum), must("week", &ModelSum)]);
+pub static NapReply: Is = Record(&[may("nap", &NapTask)]);
+pub static NapTask: Is = Record(&[must("block", &Text(Others)), must("halves", &List(&TimelineLine))]);
 pub static NativeRow: Is = Record(&[may("account", &Text(Others)), may("also", &List(&Ident(""))), must("can_archive", &Truth), may("can_remove", &Truth), may("description", &Text(Others)), may("files", &List(&Text(Others))), may("format", &Text(Others)), must("harness", &Ident("")), must("in_deckhand", &Truth), may("is_link", &Truth), must("kind", &Choice), may("links", &List(&Text(Others))), must("name", &Text(Others)), may("on", &Truth), may("path", &Text(Others)), may("project", &Ident("project")), may("shadows", &Truth), may("tokens", &Number), may("transport", &Text(Others)), may("under_link", &Truth)]);
 pub static NeedingYouReply: Is = Record(&[may("session", &Ident("session")), may("tab", &Ident("tab"))]);
 pub static NeedsUser: Is = Record(&[must("ask", &Ident("ask")), may("waits_for", &Choice)]);
@@ -667,6 +675,9 @@ pub static TemplateLink: Is = Record(&[must("applied", &List(&Text(Others))), mu
 pub static TemplatePlace: Is = Record(&[may("chats", &Truth), may("project", &Ident("project"))]);
 pub static TemplateReply: Is = Record(&[may("change", &Ident("change")), may("links", &List(&TemplateLink)), must("rev", &Number), must("template", &Ident("template"))]);
 pub static TimeNews: Is = Record(&[]);
+pub static TimelineLine: Is = Record(&[may("at", &Moment), may("block", &Text(Others)), may("entry", &Text(Others)), must("kind", &Choice), must("text", &Text(Others))]);
+pub static TimelineReply: Is = Record(&[must("lines", &List(&TimelineLine)), may("nap", &NapTask), may("older", &List(&Ident("timeline"))), may("owner", &NoteOwner), may("timeline", &Ident("timeline")), may("waiting", &List(&TimelineWaiting))]);
+pub static TimelineWaiting: Is = Record(&[must("blocks", &Number), may("nap", &NapTask), may("owner", &NoteOwner), must("timeline", &Ident("timeline"))]);
 pub static Todo: Is = Record(&[may("doing", &Text(Others)), must("state", &Choice), must("text", &Text(Others))]);
 pub static ToolChoice: Is = Record(&[must("set", &Choice), must("tool", &Text(Others))]);
 pub static ToolElsewhere: Is = Record(&[must("on", &Truth), must("place", &ToolPlace), may("reason", &Text(Others)), must("tool", &Text(Others)), must("why", &Choice)]);

@@ -206,7 +206,7 @@ pub struct Stored {
 /// What a store holds, and how it was found.
 #[derive(Debug, Default)]
 pub struct Found {
-    /// Every row, as `commit` was given it.
+    /// Every row, as `commit` was given it, but for those of a [`crate::model::rows::Far`].
     pub rows: Vec<Stored>,
     /// Of the last commit that is in it.
     pub revision: u64,
@@ -269,6 +269,8 @@ pub trait Chance {
 pub trait Storage {
     /// An error if there is a store and it can't be read. Never as if there were none.
     fn load(&mut self) -> Result<Found, String>;
+    /// The text of one row, as the last commit has it: of a table that `load` leaves out. `None`: there is none. An error: nobody can tell.
+    fn row(&self, table: &str, key: &str) -> Result<Option<String>, Refusal>;
     /// All of it or nothing. The store's new revision. `PowerCut` is for this and for every commit before it, and can come
     /// without a change: then the drive only has to have the others.
     fn commit(&mut self, changes: &[Change], lasts: Lasts) -> Result<u64, Refusal>;

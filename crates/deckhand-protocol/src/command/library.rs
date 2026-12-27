@@ -6,9 +6,9 @@ use super::{CommandName, agents::Applies};
 use crate::{
     activity::NonEmpty,
     caller::Caller,
-    id::{AdoptionId, AgentId, ChangeId, ConversationId, GrantId, NoteId, PluginId, ProjectId, ProposalId, RejectionId, SkillId, TemplateId},
+    id::{AdoptionId, AgentId, ChangeId, ConversationId, GrantId, NoteId, PluginId, ProjectId, ProposalId, RejectionId, SkillId, TemplateId, TimelineId},
     macros::{args, checked, choice, union, wire},
-    memory::{MemoryRef, NoteRef},
+    memory::{BlockRef, EntryRef, MemoryRef, NoteOrEntry, NoteRef},
     number::{Count, Positive},
     text::{FileArg, HarnessId, HostPath, Line, Sha256, SomeLine, SomeText, Text, Wall},
     version::OrNew,
@@ -23,7 +23,13 @@ args! {
     /// `error`: the exact error this answers. `pin`: at every start. `keep_both`: a similar one stays. Without `owner` it
     /// is the caller's own project's, and never everyone's.
     pub struct MemoryNote { text: SomeText ; replace: NoteRef, keep_both: bool, error: Text, pin: bool, owner: NoteOwner }
-    pub struct MemoryForget { note: NoteRef }
+    pub struct MemoryForget { what: NoteOrEntry }
+    /// One line of at most 280 bytes. Without `project`: the caller's own, and of the user and Atlas it is Atlas's.
+    pub struct MemoryLog { text: SomeText ; project: ProjectId }
+    /// `summary`: one line of at most 280 bytes, made from the two halves that the block was told with.
+    pub struct MemoryNap { block: BlockRef, summary: SomeText }
+    /// That block and all above it are summed up anew. No entry changes.
+    pub struct MemoryForgetBlock { block: BlockRef }
     pub struct MemoryPin { note: NoteRef, pinned: bool }
     pub struct MemoryLock { note: NoteRef, locked: bool }
     pub struct MemoryMove { note: NoteRef, owner: NoteOwner }
@@ -43,9 +49,29 @@ args! {
     pub struct OwnedByFolder { folder: FileArg }
     pub struct OwnerUnknown {}
 }
+checked! {
+    /// At most one of these. `block`: its two halves, as they are now. `timeline`: that very one, like an older one of a project. `pending`:
+    /// which ones wait for a summary, of all that the caller may write to. Without any: as with `memory.log`.
+    pub struct MemoryTimeline { ; block: BlockRef, timeline: TimelineId, project: ProjectId, pending: bool }
+}
+impl MemoryTimeline {
+    pub fn check(&self) -> Result<(), &'static str> {
+        let said = [self.block.is_some(), self.timeline.is_some(), self.project.is_some(), self.pending == Some(true)];
+        if said.into_iter().filter(|it| *it).count() > 1 { Err("say only one of `block`, `timeline`, `project` and `pending`") } else { Ok(()) }
+    }
+}
 choice! {
     pub enum MemoryKind { Notes, Chats, Skills }
     pub enum Speaker { User, Agent, Tool }
+    pub enum LineKind {
+        Entry,
+        /// Of a block.
+        Summary,
+        /// Its block has no summary yet, so this is its first and its last entry.
+        Preview,
+        /// An entry whose text was forgotten.
+        Forgotten,
+    }
 }
 union! {
     "kind"
@@ -71,7 +97,21 @@ wire! {
     pub struct NoteRow { note: NoteRef, text: Text, date: Wall, owner: NoteOwner, author: Caller, pinned: bool, locked: bool ; owner_name: Line, chats: Vec<ConversationId>, error: Text }
     pub struct NoteReply { note: NoteRef, owner: NoteOwner ; change: ChangeId }
     /// The chat where it was said stays, and this says which. `also`: other notes that say the same to some of the same agents. They stay.
-    pub struct ForgetReply { note: NoteId, change: ChangeId ; still_in: Vec<ConversationId>, also: Vec<NoteRef> }
+    /// `note`: that it was, if it wasn't an entry of a timeline. `entries`: what becomes of entries that say the same.
+    pub struct ForgetReply { change: ChangeId ; note: NoteId, still_in: Vec<ConversationId>, also: Vec<NoteRef>, entries: Line }
+    /// `nap`: the block that is summed up next, if one waits and the caller may do that.
+    pub struct LogReply { entry: EntryRef ; nap: NapTask }
+    pub struct NapReply { ; nap: NapTask }
+    pub struct NapTask { block: BlockRef, halves: Vec<TimelineLine> }
+    /// An `entry`, or a `block`. `at`: of an entry.
+    pub struct TimelineLine { kind: LineKind, text: String ; entry: EntryRef, block: BlockRef, at: Wall }
+    /// `lines`: the oldest first. Without `timeline` there is none yet. Without `owner` it is Atlas's. `older`: others of the same project, from before
+    /// two folders became one. They can be read, and nobody adds to them. `waiting`: for `pending`.
+    pub struct TimelineReply { lines: Vec<TimelineLine> ; timeline: TimelineId, owner: NoteOwner, nap: NapTask, older: Vec<TimelineId>, waiting: Vec<TimelineWaiting> }
+    /// `blocks`: so many wait. Of the first twenty timelines with their `nap`.
+    pub struct TimelineWaiting { timeline: TimelineId, blocks: u32 ; owner: NoteOwner, nap: NapTask }
+    /// `block`: as it is named from now on. `waiting`: so many were taken back, with those above it.
+    pub struct ForgetBlockReply { block: BlockRef, waiting: u32, change: ChangeId }
     /// `truncated`: there are more rows than these. `chats_left_out`: there are more chats than one query looks at, so a count
     /// can be too low.
     pub struct SqlReply { columns: Vec<String>, rows: Vec<Vec<Cell>>, truncated: bool, chats_left_out: bool ; tables: BTreeMap<String, Vec<String>> }

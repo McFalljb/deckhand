@@ -12,14 +12,14 @@ pub mod testing {
             above::Above,
             command::{AnyCommand, by},
         },
-        launch::Launches,
+        launch::Wanted,
         model::{Domains, Part},
         settings::{self, Settings},
         terminal::{self, Terminals},
     };
 
     static DOMAINS: Domains = Domains {
-        parts: &[Part::of::<Settings>(), Part::of::<Terminals>(), Part::of::<Launches>(), Part::of::<probe::Probe>()],
+        parts: &[Part::of::<Settings>(), Part::of::<Terminals>(), Part::of::<Wanted>(), Part::of::<probe::Probe>()],
         commands,
         views: probe::view,
         names_agents: probe::names_agents,

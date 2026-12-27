@@ -1,0 +1,352 @@
+//! Remote terminals: the hub consumes the actual frames of a second core with a simulated holder.
+
+use std::{collections::VecDeque, time::Duration};
+
+use deckhand_holder_wire::{
+    ChildKey,
+    launch::{Role, Size},
+};
+use deckhand_protocol::{
+    caller::Placement,
+    command::pages::BrowserOpen,
+    error::ErrorCode,
+    frame::{Frame, Grid, SnapshotFormat},
+    hello::write_hello,
+    id::{SessionId, TabId},
+    message::{ClientMessage, CoreMessage, FromCore, PictureFormat, TerminalAttached, TerminalTo, read_core, write},
+    text::WebAddress,
+    view::MachineState,
+};
+
+use super::TwoCores;
+use crate::{
+    engine::{
+        io::{Event, OnChannel, Peer},
+        outbox::Sending,
+        testing::{Heard, for_script},
+        tokens::Token,
+    },
+    launch::{self, LaunchPlan},
+    machines::{TERMINAL_CREDIT_MAX, TerminalChange, TerminalOutput, TerminalReceipt, TerminalStream, adopt_connection, close_terminal, link_state, on_core_message, open_terminal},
+    sessions, terminal,
+};
+
+const GRID: Grid = Grid { cols: 80, rows: 24, width: 640, height: 384 };
+
+fn pair() -> TwoCores {
+    let mut world = TwoCores::new();
+    world.pair_both_and_reach();
+    world.b.attaches();
+    world.b.does(|cx| launch::users_environment(cx, [].into()));
+    world.connect_a_to_b();
+    world
+}
+
+fn shell(w: &mut TwoCores, n: u64) -> ChildKey {
+    let tab = TabId::here(n);
+    let size = Size { columns: 80, rows: 24, width: 640, height: 384 };
+    let child =
+        w.b.tries(|cx| {
+            let plan = LaunchPlan { spec: launch::testing::spec(), role: Role::Terminal(size), placement: Placement::Host, speaks: None };
+            let key = launch::testing::launch(cx, &format!("child.{n}"), plan)?;
+            sessions::put(cx, tab, SessionId::here(1), "Shell", Some(key.get()));
+            terminal::starts_with(cx, key, None);
+            Ok(key)
+        })
+        .unwrap();
+    w.b.holder(|h| h.reads_all());
+    w.b.holder(|h| vec![h.starts(child)]);
+    w.b.holder(|h| h.reads_confirms());
+    w.b.does(|cx| terminal::shows(cx, tab, Some(child), false));
+    w.b.later(Duration::ZERO);
+    child
+}
+
+fn print(w: &mut TwoCores, child: ChildKey, bytes: &[u8]) {
+    w.b.holder(|h| {
+        h.prints(child, bytes);
+        h.sends(child)
+    });
+    w.b.later(Duration::ZERO);
+}
+
+fn send(w: &mut TwoCores, frame: Frame<'_>) {
+    let (channel, said) = OnChannel::of(&frame).unwrap();
+    w.b.turn(Event::OnChannel { link: w.b_link_for_a.unwrap(), channel, said });
+    w.b.holder(|h| h.reads_all());
+}
+
+fn next(w: &mut TwoCores) -> Result<TerminalChange, Vec<u8>> {
+    let link = w.b_link_for_a.unwrap();
+    loop {
+        w.b.later(Duration::ZERO);
+        let message = match w.b.takes(link).expect("peer has output") {
+            Sending::Message(bytes) => bytes,
+            Sending::Frame(bytes) => return Err(bytes),
+            Sending::Stream(..) => panic!("unexpected file"),
+        };
+        let FromCore::Message(msg) = read_core(&message).unwrap() else { panic!() };
+        assert!(!matches!(msg, CoreMessage::Call(_)), "the hub is not a window on the other machine");
+        let effects = w.a.tries(|cx| on_core_message(cx, w.id_b, w.a_to_b_gen.unwrap(), msg, message.len()).map_err(|why| why.0)).unwrap();
+        for out in effects.send {
+            w.b.turn(Event::Said { link, bytes: write(&out) });
+        }
+        if let Some(change) = effects.terminal {
+            return Ok(change);
+        }
+    }
+}
+
+fn attach(w: &mut TwoCores, n: u64) -> TerminalStream {
+    let ask = w.a.tries(|cx| open_terminal(cx, TabId::on(w.id_b, n))).unwrap();
+    assert_eq!(ask.formats, [PictureFormat::Vt]);
+    w.b.turn(Event::Said { link: w.b_link_for_a.unwrap(), bytes: write(&ClientMessage::TerminalAttach(ask)) });
+    let TerminalChange::Attached { stream, .. } = next(w).unwrap() else { panic!() };
+    let bytes = next(w).unwrap_err();
+    let TerminalOutput::Show { frame: Frame::Snapshot { format: SnapshotFormat::Vt, .. }, through, credit: None } = receive(w, stream, &bytes) else { panic!() };
+    assert_eq!(draw(w, through), 0);
+    stream
+}
+
+fn receive<'a>(w: &mut TwoCores, stream: TerminalStream, bytes: &'a [u8]) -> TerminalOutput<'a> {
+    w.a.tries(|cx| Ok(stream.receive(cx, bytes))).unwrap()
+}
+
+fn draw(w: &mut TwoCores, through: TerminalReceipt) -> u32 {
+    let credit = w.a.tries(|cx| Ok(through.drawn(cx))).unwrap();
+    let Some(credit) = credit else { return 0 };
+    let frame = credit.frame(w.a.model()).unwrap();
+    let Frame::Credit { bytes, .. } = frame else { panic!() };
+    send(w, frame);
+    bytes
+}
+
+fn reconnect(w: &mut TwoCores) -> TerminalChange {
+    let (generation, hello) = w.a.tries(|cx| adopt_connection(cx, w.id_b)).unwrap();
+    w.a_to_b_gen = Some(generation);
+    let link = w.b.connects(&Peer::Machine { machine: w.id_a });
+    w.b_link_for_a = Some(link);
+    w.b.turn(Event::Said { link, bytes: write_hello(&hello) });
+    next(w).unwrap()
+}
+
+#[test]
+fn remote_terms_types_resizes_resumes_and_drops_input_for_a_replacement() {
+    let mut w = pair();
+    let child = shell(&mut w, 1);
+    w.b.leaves(&w.win_b);
+    let mut script = w.b.program(Token { session: Some(SessionId::here(1)), ..for_script() });
+    w.b.asks(&mut script, BrowserOpen { url: WebAddress::new("https://site.example/").unwrap(), session: None });
+    assert_eq!(w.b.answer(&mut script), Heard::Refused(ErrorCode::BrowserNotHere));
+    let first = attach(&mut w, 1);
+    let grid = Grid { cols: 100, rows: 30, ..GRID };
+    let resize = first.resize(w.a.model(), grid).unwrap();
+    let focus = first.focus(w.a.model(), true).unwrap();
+    send(&mut w, resize);
+    send(&mut w, focus);
+    let key = w.a.tries(|cx| first.typed(cx, true, b"key")).unwrap().unwrap();
+    let frame = key.frame(w.a.model()).unwrap();
+    send(&mut w, frame);
+    send(&mut w, frame);
+    {
+        let world = w.b.there.0.borrow();
+        let (typed, sizes) = world.holder.got(child);
+        assert_eq!(typed, b"key");
+        assert_eq!(sizes.last().unwrap().columns, 100);
+    }
+    // OSC 52 stays terminal output. It never becomes a clipboard request on the hub.
+    const OUTPUT: &[u8] = b"\x1b]52;c;aGk=\x07echo";
+    print(&mut w, child, OUTPUT);
+    let mut resized = false;
+    let pending = loop {
+        let bytes = next(&mut w).unwrap_err();
+        match receive(&mut w, first, &bytes) {
+            TerminalOutput::Show { frame: Frame::Resize { grid: g, .. }, .. } => resized = g == grid,
+            TerminalOutput::Show { frame: Frame::Data { bytes: OUTPUT, .. }, through, .. } => break through,
+            TerminalOutput::Ignored => (),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(resized);
+    assert!(!w.a.hears(&mut w.win_a).iter().any(|it| matches!(it, CoreMessage::Call(_))));
+    w.cut_a_to_b();
+    assert_eq!(link_state(w.a.model(), w.id_b), Some(MachineState::Offline));
+    assert!(key.frame(w.a.model()).is_none());
+    assert!(w.a.tries(|cx| first.typed(cx, true, b"back")).unwrap().is_none());
+    let TerminalChange::Attached { stream, replay, dropped: None, .. } = reconnect(&mut w) else { panic!() };
+    assert_eq!(link_state(w.a.model(), w.id_b), Some(MachineState::Online));
+    let through = loop {
+        let bytes = next(&mut w).unwrap_err();
+        assert!(matches!(receive(&mut w, first, &bytes), TerminalOutput::Ignored));
+        match receive(&mut w, stream, &bytes) {
+            TerminalOutput::Show { frame: Frame::Data { offset: 0, bytes: OUTPUT, .. }, through, .. } => break through,
+            TerminalOutput::Show { frame: Frame::Resize { grid: g, .. }, .. } if g == grid => (),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(draw(&mut w, pending), 0);
+    assert_eq!(draw(&mut w, through) as usize, OUTPUT.len());
+    assert_eq!(replay.len(), 1);
+    let frame = replay[0].frame(w.a.model()).unwrap();
+    send(&mut w, frame);
+    assert_eq!(w.b.there.0.borrow().holder.got(child).0, b"keyback");
+    w.cut_a_to_b();
+    w.a.tries(|cx| stream.typed(cx, true, b"old")).unwrap();
+    let replacement = shell(&mut w, 1);
+    let TerminalChange::Attached { stream: new, replay, dropped: Some(why), .. } = reconnect(&mut w) else { panic!() };
+    assert!(replay.is_empty());
+    assert_eq!(why.code(), ErrorCode::Stale);
+    assert_eq!(w.a.tries(|cx| stream.typed(cx, true, b"late")).unwrap_err().code(), ErrorCode::Stale);
+    assert!(w.b.there.0.borrow().holder.got(replacement).0.is_empty());
+    let detach = w.a.tries(|cx| Ok(close_terminal(cx, TabId::on(w.id_b, 1)))).unwrap().unwrap();
+    w.b.turn(Event::Said { link: w.b_link_for_a.unwrap(), bytes: write(&ClientMessage::TerminalDetach(detach)) });
+    assert!(!new.is_current(w.a.model()));
+}
+
+#[test]
+fn slow_link_full_flood_window_does_not_delay_echo() {
+    let mut w = pair();
+    let flood = shell(&mut w, 1);
+    let quiet = shell(&mut w, 2);
+    let stalled = attach(&mut w, 1);
+    let interactive = attach(&mut w, 2);
+    print(&mut w, flood, &vec![0; 2 * TERMINAL_CREDIT_MAX as usize]);
+    let mut held = 0;
+    let mut backlog = VecDeque::new();
+    while held < TERMINAL_CREDIT_MAX as usize {
+        let frame = next(&mut w).unwrap_err();
+        let TerminalOutput::Show { frame: Frame::Data { bytes, .. }, through, credit: None } = receive(&mut w, stalled, &frame) else { panic!() };
+        held += bytes.len();
+        backlog.push_back(through);
+    }
+    assert_eq!(held, TERMINAL_CREDIT_MAX as usize);
+    // One return frame per tick. First the flood is stalled; then it competes for the link at one frame per key.
+    for (i, key) in b"abcdefghijklmnop".iter().enumerate() {
+        let granted = if i < 8 { 0 } else { draw(&mut w, backlog.pop_front().unwrap()) };
+        print(&mut w, flood, &[0; 4096]);
+        let input = w.a.tries(|cx| interactive.typed(cx, true, &[*key])).unwrap().unwrap();
+        let frame = input.frame(w.a.model()).unwrap();
+        send(&mut w, frame);
+        let echo = *w.b.there.0.borrow().holder.got(quiet).0.last().unwrap();
+        print(&mut w, quiet, &[echo]);
+        if i >= 8 {
+            let flood = next(&mut w).unwrap_err();
+            let TerminalOutput::Show { frame: Frame::Data { bytes, .. }, through, .. } = receive(&mut w, stalled, &flood) else { panic!() };
+            assert_eq!(bytes.len(), granted as usize);
+            backlog.push_back(through);
+        }
+        let ack = next(&mut w).unwrap_err();
+        assert!(matches!(receive(&mut w, interactive, &ack), TerminalOutput::Ignored));
+        let frame = next(&mut w).unwrap_err();
+        let TerminalOutput::Show { frame: Frame::Data { bytes, .. }, through, .. } = receive(&mut w, interactive, &frame) else { panic!() };
+        assert_eq!(bytes, &[*key]);
+        assert_eq!(draw(&mut w, through), 1);
+    }
+    let bytes = draw(&mut w, backlog.pop_back().unwrap());
+    assert_eq!(bytes, TERMINAL_CREDIT_MAX);
+    let frame = next(&mut w).unwrap_err();
+    assert!(matches!(receive(&mut w, stalled, &frame), TerminalOutput::Show { frame: Frame::Data { .. }, .. }));
+}
+
+fn encoded(frame: Frame<'_>) -> Vec<u8> {
+    let mut wire = vec![];
+    frame.write(&mut wire);
+    wire
+}
+
+#[test]
+fn discarded_bytes_are_credited_once_to_their_attachment_and_gaps_resume_at_the_viewer() {
+    let mut w = pair();
+    shell(&mut w, 1);
+    let stream = attach(&mut w, 1);
+    let channel = stream.channel();
+    let data = |offset| encoded(Frame::Data { channel, offset, bytes: b"abcd" });
+    let TerminalOutput::Show { through: old, .. } = receive(&mut w, stream, &data(0)) else { panic!() };
+    let TerminalOutput::Credit(late) = receive(&mut w, stream, &data(0)) else { panic!() };
+    let TerminalOutput::Show { frame: Frame::Data { offset: 4, bytes: b"cd", .. }, credit: Some(overlap), .. } = receive(&mut w, stream, &data(2)) else { panic!() };
+    assert_eq!(overlap.frame(w.a.model()), Some(Frame::Credit { channel, bytes: 2 }));
+    let picture = encoded(Frame::Snapshot { channel, grid: GRID, offset: 10, format: SnapshotFormat::Vt, bytes: b"snapshot" });
+    let TerminalOutput::Show { through, credit: Some(replaced), .. } = receive(&mut w, stream, &picture) else { panic!() };
+    assert_eq!(replaced.frame(w.a.model()), Some(Frame::Credit { channel, bytes: 6 }));
+    assert!(w.a.tries(|cx| Ok(old.discarded(cx))).unwrap().is_none());
+    assert_eq!(draw(&mut w, through), 0);
+    let TerminalOutput::Show { through, .. } = receive(&mut w, stream, &data(10)) else { panic!() };
+    assert_eq!(draw(&mut w, old), 0);
+    assert_eq!(draw(&mut w, through), 4);
+    assert_eq!(draw(&mut w, through), 0);
+    let TerminalOutput::Resync(ask) = receive(&mut w, stream, &data(15)) else { panic!() };
+    assert_eq!(ask.have.unwrap().offset.get(), 14);
+    assert!(!stream.is_current(w.a.model()));
+    assert!(late.frame(w.a.model()).is_none());
+    // The viewer lost a frame after it had reached the hub. The new link has none of its credit.
+    let TerminalChange::Attached { stream: current, .. } = reconnect(&mut w) else { panic!() };
+    let bytes = next(&mut w).unwrap_err();
+    let TerminalOutput::Show { frame: Frame::Snapshot { .. }, through, credit: None } = receive(&mut w, current, &bytes) else { panic!() };
+    let retry = w.a.tries(|cx| Ok(through.discarded(cx))).unwrap().unwrap();
+    assert_eq!(retry.have.unwrap().offset.get(), 14);
+    assert_eq!(draw(&mut w, through), 0);
+}
+
+#[test]
+fn bad_terminal_stream_ends_alone() {
+    let mut w = pair();
+    shell(&mut w, 1);
+    shell(&mut w, 2);
+    let other = attach(&mut w, 2);
+    for case in 0..8 {
+        let stream = attach(&mut w, 1);
+        let channel = stream.channel();
+        let picture = |format, bytes: &[u8]| encoded(Frame::Snapshot { channel, grid: GRID, offset: 0, format, bytes });
+        let wire = match case {
+            0 => picture(SnapshotFormat::Ghostty, b"no"),
+            1 => picture(SnapshotFormat::Vt, &vec![0; (2 << 20) + 1]),
+            2 => encoded(Frame::Resize { channel, offset: 0, grid: Grid { cols: u16::MAX, ..GRID } }),
+            3 => encoded(Frame::Credit { channel, bytes: u32::MAX }),
+            4 => encoded(Frame::Data { channel, offset: u64::MAX, bytes: b"x" }),
+            5 => vec![255; 9],
+            6 => {
+                let wire = picture(SnapshotFormat::Vt, b"screen");
+                for _ in 1..4 {
+                    assert!(matches!(receive(&mut w, stream, &wire), TerminalOutput::Show { .. }));
+                }
+                wire
+            }
+            _ => {
+                for offset in 0..4 {
+                    let part = encoded(Frame::Data { channel, offset: offset * 65536, bytes: &[0; 65536] });
+                    assert!(matches!(receive(&mut w, stream, &part), TerminalOutput::Show { .. }));
+                }
+                encoded(Frame::Data { channel, offset: 0, bytes: b"x" })
+            }
+        };
+        assert!(matches!(receive(&mut w, stream, &wire), TerminalOutput::Broken(_)));
+        assert!(!stream.is_current(w.a.model()));
+        assert!(other.is_current(w.a.model()));
+        w.a.does(|cx| {
+            close_terminal(cx, stream.tab());
+        });
+    }
+    let ask = w.a.tries(|cx| open_terminal(cx, TabId::on(w.id_b, 1))).unwrap();
+    let mut reply = TerminalAttached {
+        tab: ask.tab,
+        to: TerminalTo::Attach(ask.attach),
+        channel: other.channel(),
+        run: "test".into(),
+        input: 0u32.into(),
+        refused: 0u32.into(),
+        output: 0u32.into(),
+        grid: GRID,
+        takes: true,
+    };
+    for tab in [TabId::on(w.id_a, 1), ask.tab] {
+        reply.tab = tab;
+        let msg = CoreMessage::TerminalAttached(reply.clone());
+        let effects = w.a.tries(|cx| on_core_message(cx, w.id_b, w.a_to_b_gen.unwrap(), msg, 200).map_err(|why| why.0)).unwrap();
+        if tab == ask.tab {
+            assert!(matches!(effects.terminal, Some(TerminalChange::Gone { .. })));
+        } else {
+            assert!(effects.ignored);
+        }
+        assert!(other.is_current(w.a.model()));
+    }
+}

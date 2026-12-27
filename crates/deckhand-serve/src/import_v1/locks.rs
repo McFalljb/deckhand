@@ -75,13 +75,19 @@ impl Locks {
         for place in places {
             let root = &place.folders.data;
             let Some(number) = this.roots[root] else { continue };
-            if seen.contains(&number) { continue; }
+            if seen.contains(&number) {
+                continue;
+            }
             seen.push(number);
             let real = root.canonicalize()?;
             for dir in [real.clone(), real.join("v2")] {
-                if id(&dir)?.is_none() { continue; }
+                if id(&dir)?.is_none() {
+                    continue;
+                }
                 let file = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(&dir)?;
-                if !exclusive(&file)? { return Err(io::Error::other("a switch or v2 core is already running")); }
+                if !exclusive(&file)? {
+                    return Err(io::Error::other("a switch or v2 core is already running"));
+                }
                 this.files.insert(dir, file);
             }
         }
@@ -90,10 +96,14 @@ impl Locks {
     }
 
     pub(super) fn verify(&self, places: &[Places; 2]) -> io::Result<()> {
-        if self.roots != folders(places)? { return Err(io::Error::other("a data folder changed")); }
+        if self.roots != folders(places)? {
+            return Err(io::Error::other("a data folder changed"));
+        }
         for (path, file) in &self.files {
             let m = file.metadata()?;
-            if id(path)? != Some((m.dev(), m.ino())) { return Err(io::Error::other(format!("replaced: {}", path.display()))); }
+            if id(path)? != Some((m.dev(), m.ino())) {
+                return Err(io::Error::other(format!("replaced: {}", path.display())));
+            }
         }
         Ok(())
     }
@@ -101,18 +111,26 @@ impl Locks {
     pub(super) fn take(&mut self, places: &[Places; 2], name: &str) -> io::Result<()> {
         self.verify(places)?;
         for (root, number) in &self.roots {
-            if number.is_none() { continue; }
+            if number.is_none() {
+                continue;
+            }
             let path = root.canonicalize()?.join(name);
-            if self.files.contains_key(&path) { continue; }
+            if self.files.contains_key(&path) {
+                continue;
+            }
             let file = open(&path, true)?.ok_or_else(|| io::Error::other("lost lock"))?;
-            if !exclusive(&file)? { return Err(io::Error::other(format!("still running: {}", path.display()))); }
+            if !exclusive(&file)? {
+                return Err(io::Error::other(format!("still running: {}", path.display())));
+            }
             self.files.insert(path, file);
         }
         self.verify(places)
     }
 
     pub(super) fn moved(&mut self, from: &Path, to: &Path) {
-        if let Some(file) = self.files.remove(from) { self.files.insert(to.into(), file); }
+        if let Some(file) = self.files.remove(from) {
+            self.files.insert(to.into(), file);
+        }
     }
 
     /// Pass these same open descriptions on, without re-opening or downgrading them.

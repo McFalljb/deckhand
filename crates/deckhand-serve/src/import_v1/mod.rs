@@ -1,11 +1,16 @@
 //! Brings v1's data over, once. The only code that knows a v1 name or format.
 
+mod backup;
 pub mod chats;
 #[cfg(test)]
 mod chats_tests;
 pub mod locks;
 pub mod look;
+pub mod publish;
 pub mod read;
+pub mod stop;
+pub mod switch;
+pub use switch::may_start_core;
 pub mod rights;
 #[cfg(test)]
 mod rights_tests;
@@ -34,7 +39,18 @@ impl Places {
         if let Some(what) = cfg!(any(test, debug_assertions)).then(|| places.real_one(is_real)).flatten() {
             panic!("a build for tests was handed {what} of the user who runs it: only a release may see that");
         }
+        if let Ok(scratch) = scratch.canonicalize() {
+            for source in [&places.folders.data, &places.folders.run] {
+                assert!(!source.canonicalize().is_ok_and(|root| scratch.starts_with(&root) || root.starts_with(scratch.join("v1-database"))), "database scratch must be separate from v1");
+            }
+        }
         places
+    }
+
+    fn drive(&self) -> deckhand_files::system::System {
+        use deckhand_files::system::{System, Trash};
+        let paths = deckhand_files::credentials::Places { home: Some(self.home.clone()), data: self.folders.data.clone(), run: Some(self.folders.run.clone()), ..Default::default() };
+        System::new(&paths, Trash::Folder(self.scratch.clone()))
     }
 
     /// Which of these is the real one of the user who runs this.
@@ -99,17 +115,25 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let ok = temp.path();
         let make = |[home, data, run, scratch]: [&Path; 4], processes| Places::new(home, Folders { data: data.into(), run: run.into() }, processes, scratch);
-        make([ok; 4], vec![(4242, 7)]);
+        let scratch = ok.join("scratch");
+        make([ok, ok, ok, &scratch], vec![(4242, 7)]);
         let link = ok.join("link");
         std::os::unix::fs::symlink(home, &link).unwrap();
-        for path in [home.to_owned(), home.join("Library/Application Support/Deckhand"), home.join(".local/share/deckhand"), home.join(".local/state/deckhand/run"), link.join("missing"), ok.join("../../outside")] {
+        for path in [
+            home.to_owned(),
+            home.join("Library/Application Support/Deckhand"),
+            home.join(".local/share/deckhand"),
+            home.join(".local/state/deckhand/run"),
+            link.join("missing"),
+            ok.join("../../outside"),
+        ] {
             for index in 0..4 {
-                let mut names = [ok; 4];
+                let mut names = [ok, ok, ok, &scratch];
                 names[index] = &path;
                 assert!(std::panic::catch_unwind(|| make(names, vec![])).is_err(), "{index}: {}", path.display());
             }
         }
-        assert!(std::panic::catch_unwind(|| make([ok; 4], vec![(1, 0)])).is_err());
+        assert!(std::panic::catch_unwind(|| make([ok, ok, ok, &scratch], vec![(1, 0)])).is_err());
     }
 }
 

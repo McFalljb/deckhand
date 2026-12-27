@@ -51,6 +51,10 @@ impl Drop for Copied {
 
 impl Database {
     pub fn of(path: &Path, scratch: &Path) -> Result<Self, Not> {
+        super::super::safe(scratch);
+        if super::is_real(path) {
+            return Err(Not::Readable("outside the test folder".into()));
+        }
         let not_made = |why: std::io::Error| Not::Readable(format!("a copy of it can't be made in {}: {why}", scratch.display()));
         let copied = Copied::new(scratch).map_err(not_made)?;
         // (the index of the log, `-shm`, is made anew)
@@ -75,6 +79,16 @@ impl Database {
         }
         let open = sqlite::open_copy(&files[0][1]).map_err(|why| Not::Readable(why.to_string()))?;
         Ok(Self { open, _copy: copied })
+    }
+
+    /// A standalone database as well as the byte-exact copy with its journal.
+    pub fn backup(&self, path: &Path) -> rusqlite::Result<()> {
+        let mut copy = Connection::open(path)?;
+        let backup = rusqlite::backup::Backup::new(&self.open, &mut copy)?;
+        match backup.step(-1)? {
+            rusqlite::backup::StepResult::Done => Ok(()),
+            _ => Err(rusqlite::Error::InvalidQuery),
+        }
     }
 
     /// Says so if SQLite finds a fault in it. What can be read is read all the same.

@@ -3,7 +3,7 @@
 //!
 //! What a store says isn't judged here. But whatever can't be read is named, and never the same as nothing.
 
-mod database;
+pub(super) mod database;
 mod fields;
 pub mod jobs;
 pub mod ledger;

@@ -56,7 +56,7 @@ pub fn read(folder: &Path) -> Found<Notes> {
         user: file("USER.md"),
         recall: {
             let recall = folder.join("recall");
-            each_own(&recall, |name| name.to_ascii_lowercase().ends_with(".md") && !recall.join(name).is_dir(), notes)
+            each_own(&recall, |name| name.to_ascii_lowercase().ends_with(".md") && (super::is_real(&recall.join(name)) || !recall.join(name).is_dir()), notes)
         },
         archive: here(|at| {
             let archive = notes(&folder.join("ARCHIVE.md"), at)?;

@@ -203,7 +203,8 @@ impl Work for LookForUse {
 
 #[derive(Debug, Clone, PartialEq)]
 struct RecordUseStep {
-    cmd: SkillRecordUse,
+    skill: SkillId,
+    chat: Option<String>,
 }
 
 impl Handle<Library> for SkillRecordUse {
@@ -218,7 +219,8 @@ impl Handle<Library> for SkillRecordUse {
             return Err(Refusal::new(ErrorCode::Busy, format!("A change of {} isn't over yet.", self.skill)));
         }
         let work = LookForUse { root, skill: self.skill.clone(), home: home_or_root(cx.model) };
-        cx.wait(on::work(work), RecordUseStep { cmd: self })
+        let chat = chat_key_for_caller(cx.model, cx.caller);
+        cx.wait(on::work(work), RecordUseStep { skill: self.skill, chat })
     }
 }
 
@@ -229,13 +231,12 @@ impl Step for RecordUseStep {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<LookedUse, Refusal>) -> Outcome<Done> {
         let looked = came?;
         if ledger::is_open(cx.model, &looked.dir) || ledger::is_open(cx.model, &looked.file) {
-            return Err(Refusal::new(ErrorCode::Busy, format!("A change of {} isn't over yet.", self.cmd.skill)));
+            return Err(Refusal::new(ErrorCode::Busy, format!("A change of {} isn't over yet.", self.skill)));
         }
         if looked.status == SkillStatus::Archived {
-            return Err(Refusal::new(ErrorCode::NotNow, format!("Skill {} is archived and its uses aren't counted.", self.cmd.skill)));
+            return Err(Refusal::new(ErrorCode::NotNow, format!("Skill {} is archived and its uses aren't counted.", self.skill)));
         }
-        let chat = chat_key_for_caller(cx.model, cx.caller);
-        record_once(cx, chat.as_deref(), &self.cmd.skill);
+        record_once(cx, self.chat.as_deref(), &self.skill);
         Ok(Done {}.into())
     }
 }

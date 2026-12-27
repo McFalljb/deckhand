@@ -1672,8 +1672,8 @@ Add, change or archive a skill.
   --locked[=false]       Keep agents from changing it. Without it: it stays as it is.
   --evidence TEXT        What showed that it is needed. `-` reads it from the input. Without it: the user sees none.
   --why TEXT             Why, in one sentence, for the user. Without it: the record has no reason.
-  --version NUMBER       The version you saw, so that nobody's edit is lost. Without it: say the `--hash`: `update` and `archive` need one of the two.
-  --hash TEXT            The hash of the text you changed, so that nobody's edit is lost. Without it: say the `--version`: `update` and `archive` need one of the two.
+  --version NUMBER       The version you saw, so that nobody's edit is lost. Without it: say the `--hash`: `update`, `archive` and `unarchive` need one of the two.
+  --hash TEXT            The hash of the text you changed, so that nobody's edit is lost. Without it: say the `--version`: `update`, `archive` and `unarchive` need one of the two.
 
 Example:
   deckhand skill write add deploy --description 'Put the site online' --body 'Run `make deploy`.' --projects prj_2

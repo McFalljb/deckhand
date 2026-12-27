@@ -179,7 +179,7 @@ impl SkillWrite {
     pub fn check(&self) -> Result<(), &'static str> {
         match self.op {
             SkillOp::Add if self.scope.is_none() => Err("say where a new skill is offered: a `scope`"),
-            SkillOp::Update | SkillOp::Archive if self.version.is_none() && self.hash.is_none() => Err(WHICH_TEXT),
+            SkillOp::Update | SkillOp::Archive | SkillOp::Unarchive if self.version.is_none() && self.hash.is_none() => Err(WHICH_TEXT),
             _ => Ok(()),
         }
     }

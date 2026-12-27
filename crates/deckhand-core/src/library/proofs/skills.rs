@@ -109,6 +109,99 @@ fn file_exists(desk: &Desk, path: &str) -> bool {
     files(desk).get(path).is_some()
 }
 
+#[test]
+fn skill_purge_refuses_a_newer_snapshot() {
+    let start = || {
+        let (mut desk, _) = a_desk();
+        let mut window = desk.window();
+        let disk = files(&desk);
+        disk.put(skill_file("old"), a_skill("old", "version: 1\nstatus: archived\n"));
+        disk.put(main_folder("skills/old/notes.txt"), "before");
+        desk.asks(&mut window, SkillPurge { skill: skill_id("old"), version: Some(pos(1)) });
+        let it = desk
+            .hears(&mut window)
+            .into_iter()
+            .find_map(|msg| match msg {
+                CoreMessage::Result(ResultMessage { result: Said::NeedsConfirmation(it), .. }) => Some(it),
+                _ => None,
+            })
+            .unwrap();
+        desk.asks(&mut window, ConfirmAccept { ask: it.ask, token: it.token.expect("local user token") });
+        desk.hears(&mut window);
+        assert!(desk.is_at_work("LookManagedRemove"));
+        disk.is_well();
+        (desk, window, disk)
+    };
+    let (mut desk, _, disk) = start();
+    desk.works("LookManagedRemove");
+    let calls = disk.calls();
+    assert!(calls > 0);
+    // An editor saves an active version before any call of the look, or just after the look.
+    let active = a_skill("old", "version: 2\nstatus: active\n");
+    for call in 0..=calls {
+        let (mut desk, mut window, disk) = start();
+        let new = active.clone();
+        disk.at_call(call, move |d| d.put_anew(skill_file("old"), new));
+        rests(&mut desk);
+        let result = answer::<SkillPurge>(&mut desk, &mut window).unwrap();
+        assert!(matches!(result.unwrap_err().code(), ErrorCode::NotNow | ErrorCode::Stale), "call {call}");
+        assert_eq!(read_disk(&desk, &skill_file("old")).as_ref(), Some(&active), "call {call}");
+    }
+    let (mut desk, mut window, disk) = start();
+    desk.works("LookManagedRemove");
+    disk.put(main_folder("skills/old/notes.txt"), "after");
+    rests(&mut desk);
+    assert_eq!(answer::<SkillPurge>(&mut desk, &mut window).unwrap().unwrap_err().code(), ErrorCode::Stale);
+    assert_eq!(read_disk(&desk, &main_folder("skills/old/notes.txt")).as_deref(), Some("after"));
+    assert!(file_exists(&desk, &skill_file("old")));
+}
+
+#[test]
+fn skill_native_remove_requires_a_skill_folder() {
+    let (mut desk, _) = a_desk();
+    let mut window = desk.window();
+    let dir = format!("{HOME}/.claude/skills/ordinary");
+    let notes = format!("{dir}/notes.txt");
+    files(&desk).put(&notes, "keep me");
+    let result = run(&mut desk, &mut window, SkillRemove { skill: skill_id("ordinary"), native: Some(FileArg::new(dir).unwrap()), version: None, links_too: None });
+    assert_eq!(result.unwrap_err().code(), ErrorCode::NotFound);
+    assert_eq!(read_disk(&desk, &notes).as_deref(), Some("keep me"));
+}
+
+#[test]
+fn skill_edit_refreshes_view_through_linked_main() {
+    let (mut desk, _) = a_desk();
+    let disk = files(&desk);
+    disk.rename(main_folder(""), "/real/notes");
+    disk.link(main_folder(""), "/real/notes");
+    disk.put("/real/notes/skills/a/SKILL.md", a_skill("a", ""));
+    let mut window = desk.window();
+    desk.watch(&mut window, &[ViewName::Library]);
+    reads(&mut desk);
+    assert_eq!(view(&mut desk, &mut window).skills[0].version, 1);
+    let saved = run(&mut desk, &mut window, SkillGraduate { skill: skill_id("a"), version: Some(pos(1)), hash: None, pinned: Some(true), why: None }).unwrap();
+    assert_eq!(saved.version, 2);
+    assert_eq!(view(&mut desk, &mut window).skills[0].version, saved.version);
+}
+
+#[test]
+fn skill_truncated_scan_preserves_unseen_trust() {
+    let (mut desk, _) = a_desk();
+    let mut window = desk.window();
+    let disk = files(&desk);
+    disk.put(skill_file("z"), a_skill("z", ""));
+    disk.put(main_folder("skills/z/file"), "ok");
+    run(&mut desk, &mut window, SkillTrust { which: OrAll::This(OneSkill { skill: skill_id("z") }), files: None }).unwrap();
+    for i in 0..1_000 {
+        disk.folder(main_folder(&format!("skills/a{i}")));
+    }
+    let truncated = skills_of(&mut desk, &mut window);
+    assert!(truncated.problem.is_some() && truncated.skills.is_empty());
+    disk.delete(main_folder("skills/a0"));
+    let whole = skills_of(&mut desk, &mut window);
+    assert!(whole.problem.is_none() && whole.skills[0].files.trusted);
+}
+
 /// Full lifecycle (`add`, `update`, `archive`, `unarchive`, `graduate`, `scope`), lossless frontmatter preservation,
 /// CAS (`version`/`hash`), `DECKHANDS_OWN` refusal vs `STARTING_SKILLS` editable, and stale metadata cleanup on `add`.
 #[test]
@@ -264,6 +357,11 @@ fn skill_write_lifecycle_lossless_cas_and_ownership() {
     // Graduating an archived skill is refused.
     let grad_arch = run(&mut desk, &mut window, SkillGraduate { skill: skill_id("deploy"), version: Some(pos(4)), hash: None, pinned: None, why: None }).unwrap_err();
     assert_eq!(grad_arch.code(), ErrorCode::NotNow);
+
+    let no_cas = SkillWrite { skill: skill_id("deploy"), op: SkillOp::Unarchive, description: None, body: None, version: None, hash: None, scope: None, locked: None, evidence: None, why: None };
+    assert!(no_cas.check().is_err());
+    desk.does(|cx| assert!(matches!(no_cas.run(cx), Err(why) if why.code() == ErrorCode::BadArguments)));
+    assert_eq!(read_disk(&desk, &skill_file("deploy")).unwrap(), after_arch);
 
     // Unarchive restores Active (v4 -> v5); unarchiving again is refused (`NotNow`).
     let unarch = run(
@@ -607,17 +705,30 @@ fn skill_remove_reversible_native_guards_and_purge_irreversible() {
     let _ = run(&mut desk, &mut window, SkillTrust { which: OrAll::This(OneSkill { skill: skill_id("temp-skill") }), files: None }).unwrap();
     let _ = run(&mut desk, &mut window, SkillRecordUse { skill: skill_id("temp-skill"), version: None, asked_by_user: Some(true) }).unwrap();
 
+    let skill = skill_id("temp-skill");
+    let _ = skills_of(&mut desk, &mut window);
+    desk.does(|cx| assert_eq!(record_chat_uses(cx, "original", std::slice::from_ref(&skill)), 1));
+    let approved = desk.model()[Library].skill_trust.get(&skill).unwrap().clone();
+    let uses = desk.model()[Library].skill_uses.get(&skill).unwrap().clone();
     let removed = run(&mut desk, &mut window, SkillRemove { skill: skill_id("temp-skill"), native: None, version: Some(pos(1)), links_too: None }).unwrap();
     assert!(removed.done);
     let change = removed.change.expect("remove records a ledger change");
     assert!(!file_exists(&desk, &skill_file("temp-skill")));
     assert!(!file_exists(&desk, &main_folder("skills/temp-skill/scripts/run.sh")));
 
-    // `ledger.undo` restores BOTH SKILL.md and companion files!
+    assert!(!names(&skills_of(&mut desk, &mut window)).contains(&skill.to_string()));
+    // Undo restores the files, their approval, usage and chat deduplication even across a full scan.
     let undone = undoes(&mut desk, &mut window, one(change)).unwrap();
     assert_eq!(undone.undone, vec![change]);
     assert!(file_exists(&desk, &skill_file("temp-skill")));
     assert!(file_exists(&desk, &main_folder("skills/temp-skill/scripts/run.sh")));
+
+    let restored = skills_of(&mut desk, &mut window);
+    let row = restored.skills.iter().find(|row| row.skill == skill).unwrap();
+    assert!(row.files.trusted);
+    assert_eq!(desk.model()[Library].skill_trust.get(&skill), Some(&approved));
+    assert_eq!(desk.model()[Library].skill_uses.get(&skill), Some(&uses));
+    desk.does(|cx| assert_eq!(record_chat_uses(cx, "original", std::slice::from_ref(&skill)), 0));
 
     // `SkillPurge`: warns; refuses active skill; refuses wrong version; purges archived skill irreversibly.
     let (warning, active_purge) = run_with_confirm(&mut desk, &mut window, SkillPurge { skill: skill_id("temp-skill"), version: None }, true);
@@ -641,6 +752,7 @@ fn skill_remove_reversible_native_guards_and_purge_irreversible() {
     assert!(!file_exists(&desk, &skill_file("temp-skill")));
     assert!(desk.model()[Library].skill_trust.get(&skill_id("temp-skill")).is_none());
     assert!(desk.model()[Library].skill_uses.get(&skill_id("temp-skill")).is_none());
+    assert!(desk.model()[Library].skill_seen_chats.is_empty());
     // Ledger backup was cleared (`is_kept: false`), so the purge change is NOT undoable!
     let ledger_rows = run(&mut desk, &mut window, LedgerList { kind: Some(deckhand_protocol::command::library::LedgerKind::Skill), limit: None, after: None }).unwrap();
     let purge_row = ledger_rows.changes.iter().find(|r| r.action.as_str() == "purged").expect("purge recorded in ledger");
@@ -724,12 +836,22 @@ fn skill_trust_hash_bounds_security_toctou_and_pruning() {
     assert_eq!((row2.files.trusted, row2.files.changed, row2.files.hash), (true, false, Some(h1)));
 
     // One-read `load_trusted_assets` returns the exact hashed bytes and executable flags!
+    disk.is_well();
     let loaded = load_trusted_assets(&mut disk.files(), &dir, &dir, desk.model()[Library].skill_trust.get(&skill_id("helper"))).expect("trusted assets loaded");
+    assert_eq!(disk.reads(), loaded.files.len());
     assert_eq!(loaded.hash, h1);
     assert_eq!(loaded.files.len(), 2);
+    assert_eq!(&*loaded.files[0].bytes, b"# Guide\n");
+    assert_eq!(&*loaded.files[1].bytes, b"print('ok')\n");
     assert_eq!(loaded.files[0].way, "references/secret-scanning.md");
     assert_eq!(loaded.files[1].way, "scripts/tokenize.py");
     assert!(!loaded.files[1].executable);
+
+    let original = main_folder("skills/helper/scripts/tokenize.py");
+    let renamed = main_folder("skills/helper/scripts/renamed1.py");
+    disk.rename(&original, &renamed);
+    assert!(load_trusted_assets(&mut disk.files(), &dir, &dir, desk.model()[Library].skill_trust.get(&skill_id("helper"))).is_none());
+    disk.rename(&renamed, &original);
 
     // Flip executable bit (0o644 -> 0o755): hash changes, trusted=false, changed=true, `load_trusted_assets` returns None!
     disk.mode(main_folder("skills/helper/scripts/tokenize.py"), 0o755);
@@ -888,6 +1010,19 @@ fn skill_uses_dedup_no_file_edit_no_auto_graduate_and_seam() {
     assert_eq!((added_first, added_dup), (1, 0));
     assert_eq!(desk.model()[Library].skill_uses.get(&skill_id("draft-skill")).unwrap().count, 4);
 
+    // The use belongs to the conversation that made the request, even if the next chat starts before the worker finishes.
+    let command = SkillRecordUse { skill: skill_id("draft-skill"), version: None, asked_by_user: None };
+    desk.asks(&mut agent1, command.clone());
+    assert!(desk.is_at_work("LookForUse"));
+    desk.does(|cx| {
+        activity::saw(cx, AgentId::here(1), ChildKey::new(1).unwrap(), Seen { began: None, conversation: Some(conv_fact("conv_next")), facts: vec![] }).unwrap();
+    });
+    rests(&mut desk);
+    answer::<SkillRecordUse>(&mut desk, &mut agent1).unwrap().unwrap();
+    assert_eq!(desk.model()[Library].skill_uses.get(&skill_id("draft-skill")).unwrap().count, 4);
+    run(&mut desk, &mut agent1, command).unwrap();
+    assert_eq!(desk.model()[Library].skill_uses.get(&skill_id("draft-skill")).unwrap().count, 5);
+
     // Fresh `op=add` after deletion clears any leftover usage count so a new skill starts at 0.
     files(&desk).delete(main_folder("skills/draft-skill"));
     run(
@@ -908,7 +1043,26 @@ fn skill_uses_dedup_no_file_edit_no_auto_graduate_and_seam() {
     )
     .unwrap();
     assert!(desk.model()[Library].skill_uses.get(&skill_id("draft-skill")).is_none(), "fresh add must clear stale uses");
-    assert!(desk.model()[Library].skill_seen_chats.len() <= SEEN_CHATS_MAX);
+    assert!(desk.model()[Library].skill_seen_chats.is_empty());
+}
+
+#[test]
+fn skill_uses_evict_oldest_chat_at_capacity() {
+    let (mut desk, _) = a_desk();
+    let mut window = desk.window();
+    files(&desk).put(skill_file("a"), a_skill("a", ""));
+    let _ = skills_of(&mut desk, &mut window);
+    let skills = [skill_id("a")];
+    desk.does(|cx| assert_eq!(record_chat_uses(cx, "z-oldest", &skills), 1));
+    desk.later(Duration::from_secs(1));
+    desk.does(|cx| {
+        for i in 0..SEEN_CHATS_MAX {
+            assert_eq!(record_chat_uses(cx, &format!("chat-{i}"), &skills), 1);
+        }
+        assert_eq!(cx.model[Library].skill_seen_chats.len(), SEEN_CHATS_MAX);
+        assert_eq!(record_chat_uses(cx, "chat-0", &skills), 0);
+        assert_eq!(record_chat_uses(cx, "z-oldest", &skills), 1);
+    });
 }
 
 /// Grants integration (`ledger::covers` + `GrantCreate`) and non-blocking worker turns (#635).
@@ -1052,17 +1206,19 @@ proptest! {
     ) {
         prop_assume!(body_a != body_b);
         let dir = Place::new("/w/s").unwrap();
-        let make = |body: &[u8], exec: bool| {
+        let make = |name: &str, body: &[u8], exec: bool| {
             let d = Disk::default();
             d.put("/w/s/SKILL.md", "---\nname: s\ndescription: d\n---\n");
-            let p = format!("/w/s/{name_a}");
+            let p = format!("/w/s/{name}");
             d.put(&p, body.to_vec());
             d.mode(&p, if exec { 0o755 } else { 0o644 });
             scan_assets(&mut d.files(), &dir, &dir).unwrap().unwrap().hash
         };
-        let h_a = make(&body_a, exec_a);
-        let h_b = make(&body_b, exec_a);
-        let h_exec = make(&body_a, !exec_a);
+        let h_a = make(&name_a, &body_a, exec_a);
+        let h_b = make(&name_a, &body_b, exec_a);
+        let h_exec = make(&name_a, &body_a, !exec_a);
+        let other = if name_a.starts_with('a') { "b" } else { "a" };
+        prop_assert_ne!(h_a, make(&format!("{other}{}", &name_a[1..]), &body_a, exec_a));
         prop_assert_ne!(h_a, h_b);
         prop_assert_ne!(h_a, h_exec);
     }

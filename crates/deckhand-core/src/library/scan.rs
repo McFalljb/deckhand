@@ -202,6 +202,8 @@ struct Reads {
 }
 #[derive(Default)]
 struct Seen {
+    /// The physical managed root, for comparison with removals held by the ledger.
+    skill_root: Option<Place>,
     skills: Saw<String, head::SkillSays>,
     profiles: Saw<String, head::ProfileSays>,
     own: Saw<(NativeKind, String, Place), Native>,
@@ -310,6 +312,9 @@ impl Reads {
                 return vec![];
             }
         };
+        if self.root == Root::Skills {
+            seen.skill_root = Some(list.item.at.clone());
+        }
         if list.inside != Inside::All {
             misses("There is so much in this folder that not all of it was read.");
         }
@@ -572,7 +577,7 @@ impl Step for Came {
             }
             it.missed = missed.is_some();
             let [skills, profiles, own] = it.places.most();
-            let prune = self.root == Root::Skills && seen.missed.is_none();
+            let prune = self.root == Root::Skills && seen.missed.is_none() && seen.over.is_none();
             let holds = Contents {
                 skills: taken(&it.holds.skills, seen.skills, missed, skills),
                 profiles: taken(&it.holds.profiles, seen.profiles, missed, profiles),
@@ -584,7 +589,7 @@ impl Step for Came {
             let skills_present = prune.then(|| it.holds.clone());
             it.problem = seen.missed.take().or(seen.over);
             if let Some(holds) = skills_present {
-                super::skill::trust::prune_missing(cx, &holds.skills);
+                super::skill::trust::prune_missing(cx, &holds.skills, seen.skill_root);
             }
             cx.tell(News::Read);
         }

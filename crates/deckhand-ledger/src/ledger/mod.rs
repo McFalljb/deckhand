@@ -63,7 +63,7 @@ use serde::{Deserialize, Serialize};
 pub use change::{Change, Part, change, chosen, chosen_for_good, is_open};
 pub use grants::{Above, Item, change_item, chosen_item, covers};
 pub use groups::undo_group;
-pub use image::{Image, Seen, look};
+pub use image::{Image, Seen, look, look_folder_with_file};
 pub use undo::{undo, unknown};
 
 use crate::{
@@ -424,6 +424,15 @@ pub fn is_there(model: &Model, change: ChangeId) -> bool {
 pub fn can_go_back(model: &Model, who: &Caller, change: ChangeId) -> Result<(), Refusal> {
     let is_heard = model[Ledger].changes.get(&change).is_some_and(|row| hears_of(model, who, row));
     if is_heard { undo::why_not(model, change).map_or(Ok(()), Err) } else { Err(unknown(change)) }
+}
+/// Folders absent because of a change still in effect, whose contents the ledger keeps for undo.
+pub fn removed_folders(model: &Model, kind: LedgerKind) -> impl Iterator<Item = &Place> {
+    model[Ledger].changes.iter().filter(move |(_, row)| row.kind == kind && row.kept.is_some()).flat_map(|(_, row)| {
+        row.in_effect().filter_map(|n| match &row.parts[n as usize] {
+            Piece::Whole { at, was: Image::Folder(_), is: Image::Nothing, .. } => Some(at),
+            _ => None,
+        })
+    })
 }
 /// How many changes of this kind agents and programs have made since then. What was undone counts, and an undo doesn't.
 pub fn made_since(model: &Model, kind: LedgerKind, since: Wall) -> usize {

@@ -234,6 +234,7 @@ impl Handle<Library> for SkillWrite {
     }
 
     fn run(self, cx: &mut Cx<'_>) -> Outcome<SkillReply> {
+        self.check().map_err(|why| Refusal::new(ErrorCode::BadArguments, why))?;
         let name = refuse_deckhands_own(&self.skill)?;
         let local_user = is_local_user(cx.caller);
         if self.locked.is_some() && !local_user {
@@ -674,7 +675,6 @@ struct LookedRemove {
     dir: Place,
     parts: Vec<(Place, Image)>,
     notify: Vec<Place>,
-    is_managed: bool,
 }
 
 impl Work for LookManagedRemove {
@@ -704,16 +704,8 @@ impl Work for LookManagedRemove {
             return Err(Refusal::new(ErrorCode::NotFound, format!("There is no skill {}.", self.skill)));
         }
         let real_dir = found_dir.real;
-        let md = real_dir.inside("SKILL.md").expect("SKILL.md inside dir");
-        let found_md = files.at(&md, Last::Itself)?;
-        let Some(md_is) = found_md.is else {
-            return Err(Refusal::new(ErrorCode::NotFound, format!("There is no skill {}.", self.skill)));
-        };
-        if md_is.kind == Kind::Link {
-            return Err(Refusal::new(ErrorCode::NotReadable, format!("{}/SKILL.md is a link.", self.skill)));
-        }
-        let read_md = files.read_to_remember(&md, Some(&real_dir), SKILL_READ_MAX)?;
-        let text = String::from_utf8(read_md.bytes).map_err(|_| Refusal::new(ErrorCode::NotReadable, format!("{}/SKILL.md isn't text.", self.skill)))?;
+        let (image, bytes) = ledger::look_folder_with_file(files, &real_dir, "SKILL.md", SKILL_READ_MAX)?;
+        let text = String::from_utf8(bytes).map_err(|_| Refusal::new(ErrorCode::NotReadable, format!("{}/SKILL.md isn't text.", self.skill)))?;
 
         // Check lock BEFORE parsing frontmatter: corrupt/unclosed/BOM locked skills are ALWAYS refused.
         if head::is_locked(&text) {
@@ -741,8 +733,7 @@ impl Work for LookManagedRemove {
             return Err(Refusal::new(ErrorCode::NotReadable, format!("Skill {} has an unreadable head.", self.skill)));
         }
 
-        let seen = ledger::look(files, &real_dir, Last::Itself)?;
-        Ok(LookedRemove { dir: seen.at.clone(), parts: vec![(seen.at.clone(), seen.image)], notify: vec![real_dir], is_managed: true })
+        Ok(LookedRemove { dir: real_dir.clone(), parts: vec![(real_dir.clone(), image)], notify: vec![real_dir, self.root] })
     }
 }
 
@@ -817,8 +808,16 @@ impl Work for LookNativeRemove {
             return Err(Refusal::new(ErrorCode::WrongKind, "Native skill target must be a skill folder or symlink."));
         }
 
-        let seen = ledger::look(files, &found.real, Last::Itself)?;
-        let mut parts = vec![(seen.at.clone(), seen.image)];
+        let image = if is.kind == Kind::Folder {
+            ledger::look_folder_with_file(files, &found.real, "SKILL.md", SKILL_READ_MAX)?.0
+        } else {
+            let seen = ledger::look(files, &found.real, Last::Itself)?;
+            if !matches!(seen.image, Image::Link(_)) || seen.at != found.real {
+                return Err(Refusal::new(ErrorCode::Stale, "The native skill link changed."));
+            }
+            seen.image
+        };
+        let mut parts = vec![(found.real.clone(), image)];
         let mut notify = vec![real_parent];
 
         // If removing a real directory with `links_too`, also remove alias symlinks in writable native roots.
@@ -827,12 +826,14 @@ impl Work for LookNativeRemove {
                 let Ok(list) = files.list(root, &ListReach { entries: 1_000, depth: 0, enters: &|_| false }) else { continue };
                 for entry in list.entries.iter().filter(|e| e.is.kind == Kind::Link) {
                     let Some(alias) = entry.way.from(root) else { continue };
-                    if alias == seen.at {
+                    if alias == found.real {
                         continue;
                     }
                     let Ok(followed) = files.at(&alias, Last::Followed) else { continue };
-                    if followed.real == seen.at
+                    if followed.real == found.real
                         && let Ok(alias_seen) = ledger::look(files, &alias, Last::Itself)
+                        && alias_seen.at == alias
+                        && matches!(alias_seen.image, Image::Link(_))
                         && !parts.iter().any(|(at, _)| *at == alias_seen.at)
                     {
                         parts.push((alias_seen.at, alias_seen.image));
@@ -844,7 +845,7 @@ impl Work for LookNativeRemove {
             }
         }
 
-        Ok(LookedRemove { dir: seen.at, parts, notify, is_managed: false })
+        Ok(LookedRemove { dir: found.real, parts, notify })
     }
 }
 
@@ -860,7 +861,6 @@ struct RemoveCommitStep {
     links_removed: Vec<Place>,
     digest: Sha256,
     notify: Vec<Place>,
-    is_managed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -947,7 +947,7 @@ impl Step for RemoveLookStep {
         let parts = looked.parts.into_iter().map(|(at, was)| Part::Whole { at, was, to: None }).collect();
         let change = Change { kind: LedgerKind::Skill, action: Line::cleaned("removed"), summary: Some(Words::new(&summary)), why: None, parts, is_kept: true };
         let on = ledger::change_item(cx, &skill_item(&self.skill), change)?;
-        cx.wait(on, RemoveCommitStep { skill: self.skill, source: looked.dir, links_removed, digest, notify: looked.notify, is_managed: looked.is_managed })
+        cx.wait(on, RemoveCommitStep { skill: self.skill, source: looked.dir, links_removed, digest, notify: looked.notify })
     }
 }
 
@@ -957,9 +957,6 @@ impl Step for RemoveCommitStep {
 
     fn go_on(self, cx: &mut Cx<'_>, came: Result<ChangeId, Refusal>) -> Outcome<AdoptReply> {
         let change = came?;
-        if self.is_managed {
-            clear_metadata(cx, &self.skill);
-        }
         notify_all_changed(cx, &self.notify);
         let see = cx.see();
         let items = see

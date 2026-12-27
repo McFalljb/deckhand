@@ -25,6 +25,7 @@ type Does = Box<dyn FnOnce(&Disk)>;
 #[derive(Default)]
 pub(super) struct Breaks {
     calls: usize,
+    reads: usize,
     others: Vec<(usize, Does)>,
     /// The first one that fails, and how many do.
     fails: Option<(usize, usize)>,
@@ -42,6 +43,10 @@ impl Disk {
     /// How many calls there were since all was well.
     pub fn calls(&self) -> usize {
         self.breaks.borrow().calls
+    }
+    /// Whole-file reads since all was well, not counting directory listings or metadata.
+    pub fn reads(&self) -> usize {
+        self.breaks.borrow().reads
     }
     /// After so many calls from now on so many fail.
     pub fn fails(&self, after: usize, times: usize) {
@@ -283,10 +288,12 @@ impl Drive for Disk {
     }
 
     fn read_whole(&mut self, path: &Path, most: usize, over: Over) -> Result<Whole, ReadError> {
+        self.breaks.borrow_mut().reads += 1;
         let tree = self.looks()?;
         tree.whole(tree.open_file(path, true)?, most, over)
     }
     fn read_to_remember(&mut self, path: &Path, within: Option<&Path>, most: usize) -> Result<Whole, ReadError> {
+        self.breaks.borrow_mut().reads += 1;
         let tree = self.looks()?;
         tree.whole(tree.open_to_remember(path, within)?, most, Over::Refuse)
     }

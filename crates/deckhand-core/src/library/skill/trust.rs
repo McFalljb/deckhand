@@ -7,7 +7,11 @@
 //! - Every file is read ONCE via `Files::read_to_remember` (open handle + `within`, `O_NOFOLLOW`), and
 //!   [`load_trusted_assets`] hands back those exact hashed bytes so later export never reads the disk a second time.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use deckhand_protocol::{
     authority::{Is, Target},
@@ -106,10 +110,16 @@ fn is_extra_credential_name(name: &str, is_dir: bool) -> bool {
     )
 }
 
-/// Scan and hash all companion files beside `SKILL.md` in ONE read per file.
-///
-/// Returns `Ok(None)` when there are no companion files beside `SKILL.md`.
-pub fn scan_assets(files: &mut dyn Files, folder: &Place, real: &Place) -> Result<Option<VerifiedAssets>, Refusal> {
+/// What a trust worker keeps per skill, regardless of the size of its files.
+struct Manifest {
+    hash: Sha256,
+    count: u32,
+    bytes: u64,
+}
+
+/// Hash the sorted `(way, executable, file_sha256)` manifest one file at a time.
+/// Only the export reader keeps the file bytes; the list reader keeps just names.
+fn scan_manifest(files: &mut dyn Files, folder: &Place, real: &Place, mut visit: impl FnMut(&str, Vec<u8>, bool, Sha256)) -> Result<Option<Manifest>, Refusal> {
     let found_dir = files.at(folder, Last::Itself)?;
     let Some(dir_is) = found_dir.is else {
         return Err(Refusal::new(ErrorCode::NotFound, format!("Folder {} isn't there.", folder.name())));
@@ -121,13 +131,16 @@ pub fn scan_assets(files: &mut dyn Files, folder: &Place, real: &Place) -> Resul
         return Err(Refusal::new(ErrorCode::WrongKind, format!("{} isn't a folder.", folder.name())));
     }
 
-    let list = files.list(real, &ListReach { entries: LIST_ENTRIES_MAX, depth: ASSETS_MAX_DEPTH, enters: &|_| true })?;
+    let mut list = files.list(real, &ListReach { entries: LIST_ENTRIES_MAX, depth: ASSETS_MAX_DEPTH, enters: &|_| true })?;
     if list.item.at != *real {
         return Err(Refusal::new(ErrorCode::NotReadable, format!("{} changed to a link while reading its files.", folder.name())));
     }
     check_inside(list.inside, folder.name())?;
 
-    let mut verified_files = Vec::new();
+    list.entries.sort_by(|a, b| a.way.text().cmp(&b.way.text()));
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(ASSETS_DOMAIN);
+    let mut count = 0;
     let mut total_bytes: usize = 0;
 
     for entry in &list.entries {
@@ -173,7 +186,7 @@ pub fn scan_assets(files: &mut dyn Files, folder: &Place, real: &Place) -> Resul
                 if files.class(&at) >= SignIn::Private || is_extra_credential_name(basename, false) {
                     return Err(Refusal::new(ErrorCode::CredentialsFile, format!("File {way_str} looks like a credential or sign-in file and isn't allowed beside a skill.")));
                 }
-                if verified_files.len() >= ASSETS_MAX_FILES {
+                if count >= ASSETS_MAX_FILES {
                     return Err(Refusal::new(ErrorCode::TooLarge, format!("Skill {} has more than {ASSETS_MAX_FILES} companion files.", folder.name())));
                 }
                 let remaining = ASSETS_MAX_BYTES.saturating_sub(total_bytes);
@@ -195,18 +208,17 @@ pub fn scan_assets(files: &mut dyn Files, folder: &Place, real: &Place) -> Resul
                 total_bytes += read.bytes.len();
                 let file_hash = Sha256(sha2::Sha256::digest(&read.bytes).into());
                 let executable = (read.is.is.mode & 0o100) != 0;
-                verified_files.push(VerifiedAsset { way: way_str.into(), bytes: read.bytes.into(), executable, hash: file_hash });
+                hasher.update((way_str.len() as u64).to_be_bytes());
+                hasher.update(way_str.as_bytes());
+                hasher.update([u8::from(executable)]);
+                hasher.update(file_hash.0);
+                count += 1;
+                visit(way_str, read.bytes, executable, file_hash);
             }
         }
     }
 
-    if verified_files.is_empty() {
-        return Ok(None);
-    }
-
-    verified_files.sort_by(|a, b| a.way.as_bytes().cmp(b.way.as_bytes()));
-    let hash = manifest_hash(&verified_files);
-    Ok(Some(VerifiedAssets { hash, count: verified_files.len() as u32, bytes: total_bytes as u64, files: verified_files }))
+    Ok((count > 0).then(|| Manifest { hash: Sha256(hasher.finalize().into()), count: count as u32, bytes: total_bytes as u64 }))
 }
 
 fn check_inside(inside: Inside, skill_name: &str) -> Result<(), Refusal> {
@@ -218,18 +230,13 @@ fn check_inside(inside: Inside, skill_name: &str) -> Result<(), Refusal> {
     }
 }
 
-/// Deterministic SHA-256 over the sorted `(way, executable, file_sha256)` manifest.
-fn manifest_hash(files: &[VerifiedAsset]) -> Sha256 {
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(ASSETS_DOMAIN);
-    for file in files {
-        let way = file.way.as_bytes();
-        hasher.update((way.len() as u64).to_be_bytes());
-        hasher.update(way);
-        hasher.update([u8::from(file.executable)]);
-        hasher.update(file.hash.0);
-    }
-    Sha256(hasher.finalize().into())
+/// Collect the exact bytes hashed in this pass, never a second read of those paths.
+pub fn scan_assets(files: &mut dyn Files, folder: &Place, real: &Place) -> Result<Option<VerifiedAssets>, Refusal> {
+    let mut assets = Vec::new();
+    let manifest = scan_manifest(files, folder, real, |way, bytes, executable, hash| {
+        assets.push(VerifiedAsset { way: way.into(), bytes: bytes.into(), executable, hash });
+    })?;
+    Ok(manifest.map(|Manifest { hash, count, bytes }| VerifiedAssets { hash, count, bytes, files: assets }))
 }
 
 /// Deterministic SHA-256 over a sorted batch of `(skill, manifest_hash)` pairs for `skill.trust` with `all: true`.
@@ -259,11 +266,14 @@ pub fn load_trusted_assets(files: &mut dyn Files, folder: &Place, real: &Place, 
 
 /// Summary of companion files beside a managed skill, produced by `scan.rs` on its worker thread.
 pub(crate) fn scan_beside(files: &mut dyn Files, folder: &Place, real: &Place) -> Beside {
-    match scan_assets(files, folder, real) {
-        Ok(None) => Beside::default(),
-        Ok(Some(verified)) => {
-            Beside { count: verified.count, bytes: verified.bytes, names: verified.files.iter().take(BESIDE_NAMED).map(|it| it.way.clone()).collect(), hash: Some(verified.hash), problem: None }
+    let mut names = Vec::new();
+    match scan_manifest(files, folder, real, |way, _, _, _| {
+        if names.len() < BESIDE_NAMED {
+            names.push(way.into());
         }
+    }) {
+        Ok(None) => Beside::default(),
+        Ok(Some(Manifest { hash, count, bytes })) => Beside { count, bytes, names, hash: Some(hash), problem: None },
         Err(why) => {
             // Keep best-effort visibility into non-empty companion files, with hash=None so it is never trusted.
             let mut beside = Beside { problem: Some(Words::new(why.message())), ..Beside::default() };
@@ -310,12 +320,13 @@ pub(crate) fn skill_files(model: &Model, skill: &SkillId, beside: Option<&Beside
 }
 
 /// Prune stored trust entries ONLY for skills confirmed absent by a complete `Root::Skills` scan
-/// (and never while an open ledger change holds the skill folder).
+/// (and never while an open change or an undoable removal holds the skill folder).
 ///
 /// A skill with unreadable or malformed `SKILL.md` stays in `present`, so mid-edit syntax errors
 /// never erase trust.
-pub(crate) fn prune_missing(cx: &mut Cx<'_>, present: &BTreeMap<String, Known<head::SkillSays>>) {
-    let root = cx.model[Library].folders.get(&()).and_then(|folders| folders.skills.clone());
+pub(crate) fn prune_missing(cx: &mut Cx<'_>, present: &BTreeMap<String, Known<head::SkillSays>>, real_root: Option<Place>) {
+    let root = real_root.or_else(|| skills_root(cx.model).ok());
+    let removed: BTreeSet<_> = ledger::removed_folders(cx.model, LedgerKind::Skill).collect();
     let missing: Vec<SkillId> = cx.model[Library]
         .skill_trust
         .iter()
@@ -324,8 +335,7 @@ pub(crate) fn prune_missing(cx: &mut Cx<'_>, present: &BTreeMap<String, Known<he
             if present.contains_key(id.local.as_str()) {
                 return false;
             }
-            let open = root.as_ref().and_then(|r| r.inside(id.local.as_str())).is_some_and(|dir| ledger::is_open(cx.model, &dir));
-            !open
+            root.as_ref().and_then(|r| r.inside(id.local.as_str())).is_some_and(|dir| !removed.contains(&dir) && !ledger::is_open(cx.model, &dir))
         })
         .collect();
     for id in missing {
@@ -350,8 +360,8 @@ struct ScanTrust {
 }
 
 enum ScannedTrust {
-    One { skill: SkillId, dir: Place, verified: VerifiedAssets },
-    All { valid: Vec<(SkillId, Place, VerifiedAssets)>, failed: Vec<(SkillId, String)> },
+    One { skill: SkillId, dir: Place, verified: Manifest },
+    All { valid: Vec<(SkillId, Place, Manifest)>, failed: Vec<(SkillId, String)> },
 }
 
 impl Work for ScanTrust {
@@ -402,7 +412,8 @@ impl Work for ScanTrust {
                 if says.status == SkillStatus::Archived {
                     return Err(Refusal::new(ErrorCode::NotNow, format!("Skill {skill} is archived.")));
                 }
-                let verified = scan_assets(files, &dir, &found_dir.real)?.ok_or_else(|| Refusal::new(ErrorCode::NotNow, format!("Skill {skill} has no companion files to trust.")))?;
+                let verified =
+                    scan_manifest(files, &dir, &found_dir.real, |_, _, _, _| {})?.ok_or_else(|| Refusal::new(ErrorCode::NotNow, format!("Skill {skill} has no companion files to trust.")))?;
                 Ok(ScannedTrust::One { skill, dir: found_dir.real, verified })
             }
             TrustWhich::All => {
@@ -445,7 +456,7 @@ impl Work for ScanTrust {
                     if says.status == SkillStatus::Archived {
                         continue;
                     }
-                    match scan_assets(files, &dir, &found_dir.real) {
+                    match scan_manifest(files, &dir, &found_dir.real, |_, _, _, _| {}) {
                         Ok(None) => {}
                         Ok(Some(verified)) => {
                             let already = self.current_trust.get(&skill).is_some_and(|t| t.hash == verified.hash && t.count == verified.count);
@@ -561,5 +572,27 @@ pub(super) fn check(model: &Model) {
         assert!(!is_deckhands_own(skill), "Deckhand's own skill {skill} must not have stored trust");
         assert!(trusted.count > 0 && (trusted.count as usize) <= ASSETS_MAX_FILES, "trusted count out of bounds for {skill}: {}", trusted.count);
         assert!((trusted.bytes as usize) <= ASSETS_MAX_BYTES, "trusted bytes out of bounds for {skill}: {}", trusted.bytes);
+    }
+}
+
+#[test]
+fn batch_trust_returns_only_fixed_size_metadata() {
+    use crate::engine::testing::{a_worker, disk::Disk};
+
+    fn metadata_only<T>(_: &T) {
+        assert!(!std::mem::needs_drop::<T>(), "the worker result must not own file buffers");
+    }
+    let disk = Disk::default();
+    for name in ["one", "two"] {
+        disk.put(format!("/w/{name}/SKILL.md"), format!("---\nname: {name}\ndescription: d\n---\n"));
+        disk.put(format!("/w/{name}/data"), vec![0; ASSETS_MAX_BYTES]);
+    }
+    let root = Place::new("/w").unwrap();
+    let work = ScanTrust { root: root.clone(), home: root, which: TrustWhich::All, current_trust: BTreeMap::new() };
+    let ScannedTrust::All { valid, .. } = work.work(&mut a_worker(disk.files())).unwrap() else { unreachable!() };
+    assert_eq!(valid.len(), 2);
+    for (_, _, summary) in valid {
+        assert_eq!(summary.bytes, ASSETS_MAX_BYTES as u64);
+        metadata_only(&summary);
     }
 }

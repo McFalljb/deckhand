@@ -101,10 +101,12 @@ pub(super) fn notify_skill_changed(cx: &mut Cx<'_>, skill_dir: &Place) {
     if let Some(parent) = skill_dir.folder() {
         places.push(parent);
     }
+    // Scanner roots keep the configured path even when the main folder is a link.
+    places.extend(skills_root(cx.model).ok());
     scan::changed(cx, &places);
 }
 
-/// Clear all stored trust and usage metadata for a skill (on purge, remove, or fresh `op=add`).
+/// Clear all stored trust and usage metadata for a skill (on purge or fresh `op=add`, never an undoable removal).
 pub(super) fn clear_metadata(cx: &mut Cx<'_>, skill: &SkillId) {
     cx.model[Library].skill_trust.remove(skill);
     uses::clear_for_skill(cx, skill);

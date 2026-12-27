@@ -24,9 +24,13 @@ describe("the files", () => {
   });
 
   test("what a capability allows is said in the words of the window's own prompt", () => {
-    const prompt = [...read(`${REPO}window/src/protected.rs`).matchAll(/^        "(\w+)" => \("([^"]+)", (true|false)\),$/gm)];
-    expect(prompt).toHaveLength(9);
-    for (const [, name, text, warns] of prompt) expect([name, ...model.capability(name === "harness_overlay" ? "harness_rules" : name)]).toEqual([name, text, warns === "true"]);
+    const prompt = [...read(`${REPO}window/src/protected.rs`).matchAll(/^        Cap::(\w+) => \("([^"]+)", (true|false)\),$/gm)];
+    expect(prompt).toHaveLength(10);
+    const snake = (s: string) => s.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase();
+    for (const [, cap, text, warns] of prompt) {
+      const name = snake(cap);
+      expect([name, ...model.capability(name)]).toEqual([name, text, warns === "true"]);
+    }
     const names = read(`${REPO}schema/v2/protocol.gen.ts`).match(/export type PluginCapability = ([^;]+);/)![1].match(/\w+/g)!;
     expect(names.filter((name) => model.capability(name)[0].startsWith("This window does not know"))).toEqual([]);
     expect(model.capability("time_travel")).toEqual(["This window does not know what this allows", true]);

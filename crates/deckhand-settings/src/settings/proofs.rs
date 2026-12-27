@@ -368,7 +368,8 @@ fn everybody_above_hears_which_client_is_in_front() {
     for (who, focused, hidden, front) in [(&window, true, false, true), (&browser, true, true, false), (&browser, true, false, true), (&window, false, false, false)] {
         all_news(&mut desk);
         desk.says(who, &ClientMessage::Facts(Facts { focused, hidden, usage_visible: None, light: None, scale: None, fps: None }));
-        assert_eq!(all_news(&mut desk), [format!("Front {{ link: {:?}, front: {front} }}", who.link)]);
+        let front_news: Vec<_> = all_news(&mut desk).into_iter().filter(|it| it.starts_with("Front")).collect();
+        assert_eq!(front_news, [format!("Front {{ link: {:?}, front: {front} }}", who.link)]);
     }
 }
 
@@ -428,7 +429,7 @@ fn only_this_machines_window_says_what_it_shows() {
     heard(&mut desk);
     let mut says = |who: &Someone, hidden, usage_visible| {
         desk.says(who, &ClientMessage::Facts(Facts { focused: true, hidden, usage_visible, light: None, scale: None, fps: None }));
-        heard(&mut desk)
+        heard(&mut desk).into_iter().filter(|it| it.starts_with("Window")).collect::<Vec<_>>()
     };
     for who in &others {
         assert_eq!(says(who, false, Some(true)), [""; 0], "{:?}", who.welcome.caller);

@@ -136,7 +136,8 @@ fn everybody_is_told_and_counts_what_is_for_them() {
     desk.does(|cx| (1..3).for_each(|n| policy::forgotten(cx, &AgentId::here(n))));
     reads(&mut desk, &mut all, &[&everything, &everything[4..6], &everything[4..6]]);
     desk.restart(Ends::Killed);
-    all[..3].iter_mut().for_each(|it| desk.comes_back(it));
+    all[..2].iter_mut().for_each(|it| desk.comes_back(it));
+    all[2] = plugin(&mut desk, "notes");
     reads(&mut desk, &mut all, &[&everything, &everything[4..6], &everything[4..6]]);
 }
 

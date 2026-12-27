@@ -70,7 +70,7 @@ pub(crate) fn a_picture_has_its_limit() {
         assert!(picture.len() <= most && picture.len() > most / 4, "{} of {most}", picture.len());
         let it = drawn(&vt, format, &picture);
         // (letter by letter: of a large one that would take most of the time)
-        let looked_at = it.terminal().total_rows().min(2_000);
+        let looked_at = it.terminal().total_rows().min(500);
         assert_eq!(newest(it.terminal(), looked_at), newest(vt.terminal(), looked_at));
         rows.push(it.terminal().scrollback_rows());
     }

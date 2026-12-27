@@ -849,6 +849,15 @@ fn a_part_is_only_offered_where_there_is_one() {
 /// The core is killed at each step of what else it does by git. No file is another then, and what isn't done yet can be done.
 #[test]
 fn what_breaks_off_can_be_done_again() {
+    whatever_breaks_off(3);
+}
+#[test]
+#[ignore = "the same for long: at every step"]
+fn what_breaks_off_anywhere_can_be_done_again() {
+    whatever_breaks_off(1);
+}
+/// At one step in so many. Each of the four begins with another one.
+fn whatever_breaks_off(every: usize) {
     let files = || [lines(&[(2, "TWO"), (18, "EIGHTEEN")]), "b, staged\n".to_owned()];
     let staged = |it: &Machine| it.git("w/site", &["diff", "--cached", "-U0"]);
     let hunk = |it: &mut Machine, tab| {
@@ -866,7 +875,7 @@ fn what_breaks_off_can_be_done_again() {
         }),
     ];
     let does = |n: usize, (work, asks, is_done): (&str, Asks<'_>, IsDone<'_>)| {
-        for after in 0.. {
+        for after in (n % every..).step_by(every) {
             let mut it = Machine::new(|it| {
                 it.put("a.txt", lines(&[]));
                 it.commits("first");

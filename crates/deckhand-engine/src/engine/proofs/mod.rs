@@ -18,7 +18,7 @@ use std::time::Duration;
 use deckhand_protocol::{
     command::{
         Command, CommandName,
-        desk::{ConfirmAccept, ConfirmCancel, RequestCancel, RequestOutcome, RequestOutcomeReply},
+        desk::{ConfirmAccept, ConfirmCancel, RequestCancel},
     },
     policy::{Level, Reach},
     text::Secret,

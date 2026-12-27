@@ -6,9 +6,9 @@ use deckhand_protocol::{
     command::{
         Command,
         desk::{
-            AtlasShow, DetailPage, LeftTab, PaneContent, PaneSplit, PaneZoom, PinProject, PinSession, Pinnable, SessionFocus, SessionHide, SessionMarkUnread, SessionPin, SessionShowNone,
-            SidebarSection, SidebarView, SortBy, TabFocus, ViewExpandRow, ViewFilter, ViewFocus, ViewFold, ViewLayout, ViewLeftTab, ViewPageDetail, ViewPanel, ViewPanelCollapse, ViewSidebar,
-            ViewSort,
+            AtlasShow, DetailPage, LeftTab, PaneContent, PaneFocus, PaneSplit, PaneZoom, PinProject, PinSession, Pinnable, SessionFocus, SessionHide, SessionMarkAllRead, SessionMarkUnread,
+            SessionNextNeedingYou, SessionPin, SessionShowNone, SidebarSection, SidebarView, SortBy, TabFocus, ViewExpandRow, ViewFilter, ViewFocus, ViewFold, ViewLayout, ViewLeftTab, ViewPageDetail,
+            ViewPanel, ViewPanelCollapse, ViewSidebar, ViewSort,
         },
     },
     message::{ClientMessage, CoreMessage, EventsSubscribe, Facts, Happened},
@@ -184,6 +184,21 @@ fn a_script_and_an_agent_bring_only_the_window_somewhere() {
     assert_eq!(user.hears(focus(SessionId::here(99))), Refused(ErrorCode::NotFound));
 }
 
+/// Whoever goes to a tab or a pane of another session is in that session, with the keyboard in that pane.
+#[test]
+fn a_tab_or_a_pane_brings_its_session() {
+    let mut user = User::new();
+    user.says(PaneSplit { direction: Direction::Right, content: PaneContent::Move(tab(3)), pane: None, focus: None });
+    let there = pane_of(&user.desk, 1);
+    for command in [Command::from(PaneFocus { pane: Some(there), step: None }), TabFocus { tab: tab(3) }.into()] {
+        user.says(focus(user.all[1]));
+        assert_eq!((user.here().0, user.shows().desk.unwrap().tab), (Some(2), Some(tab(4))));
+        let should = if matches!(command, Command::TabFocus(_)) { tab(3) } else { tab(2) };
+        user.says(command);
+        assert_eq!((user.here().0, user.shows().desk.unwrap().tab), (Some(1), Some(should)));
+    }
+}
+
 /// `session.focused` is about this machine's window, once for each change.
 #[test]
 fn others_hear_where_the_window_goes_and_not_a_browser() {
@@ -353,7 +368,11 @@ fn seen_is_what_somebody_in_front_has_before_them() {
     assert_eq!(sees(&mut user, None), [2, 3]);
     user.says(PaneZoom { pane: Some(hidden), zoom: Some(true) });
     assert_eq!(sees(&mut user, None), [3]);
+    // (what it covers is seen as soon as it doesn't any more. 3, marked while it was before them, stays so)
+    user.is_in_front(None, true, false);
+    user.marks_all();
     user.says(PaneZoom { pane: Some(hidden), zoom: Some(false) });
+    assert_eq!(user.unseen(), [1, 3, 4, 5, 9]);
     user.says(page(LeftTab::Docks));
     assert_eq!(sees(&mut user, None), Vec::<u64>::new());
     user.says(page(Files));
@@ -399,6 +418,34 @@ fn what_comes_before_them_is_seen_and_what_they_mark_there_stays() {
     assert_eq!(user.hears(unread(one, Some(tab(4)), true)), Refused(ErrorCode::NotFound));
 }
 
+/// The tabs that the user has opened beside Atlas's own count as those of any session, for the next one that needs them and for the bell's
+/// *Mark all*. Its own conversation doesn't, since the drawer says how that is. Nobody else is led there.
+#[test]
+fn atlass_other_tabs_need_the_user_as_any_do() {
+    let mut user = User::new();
+    let atlas = user.atlas;
+    user.desk.does(|cx| opens_one(cx, atlas, 10, a_tab(atlas, Kind::Shell, false), Front::Behind));
+    let next = |user: &mut User, who: Option<&mut Someone>| {
+        let who = who.unwrap_or(&mut user.window);
+        user.desk.asks(who, SessionNextNeedingYou { back: None });
+        let reply = user.desk.reply::<SessionNextNeedingYou>(who);
+        (reply.session, reply.tab)
+    };
+    let unread = |tab| SessionMarkUnread { session: atlas, unread: true, tab: Some(tab) };
+    user.says(unread(tab(9)));
+    assert_eq!(next(&mut user, None), (None, None));
+    user.says(unread(tab(10)));
+    let mut script = user.desk.program(for_script());
+    assert_eq!((next(&mut user, Some(&mut script)), user.here().0), ((None, None), Some(1)));
+    assert_eq!((next(&mut user, None), user.here().0), ((Some(atlas), Some(tab(10))), Some(0)));
+
+    user.marks_all();
+    user.desk.asks(&mut script, SessionMarkAllRead {});
+    assert_eq!((user.desk.answer(&mut script), user.unseen()), (Refused(ErrorCode::UserOnly), vec![1, 2, 3, 4, 5, 9, 10]));
+    user.desk.asks(&mut user.window, SessionMarkAllRead {});
+    assert_eq!((user.desk.reply::<SessionMarkAllRead>(&mut user.window).count.get(), user.unseen()), (4, vec![]));
+}
+
 // ---- how each has arranged their window
 
 fn layout(left_width: Option<u32>, right_open: Option<bool>) -> ViewLayout {
@@ -413,6 +460,12 @@ fn each_arranges_their_own_window() {
     for (asked, is) in [(1, 200), (333, 333), (9999, 480)] {
         user.says(layout(Some(asked), None));
         assert_eq!(user.navigation().left_width, is);
+    }
+    // (a page comes with its column, unless they say that this stays as it is)
+    for (keep_layout, open) in [(Some(true), false), (None, true)] {
+        user.says(ViewLayout { left_open: Some(false), ..layout(None, None) });
+        user.says(ViewLeftTab { tab: LeftTab::Tools, keep_layout });
+        assert_eq!((user.here().2, user.navigation().left_open), (LeftTab::Tools, open));
     }
     let (usage, todos) = (Line::cleaned("usage"), Line::cleaned("todos"));
     user.says(layout(None, Some(false)));
@@ -445,6 +498,12 @@ fn each_arranges_their_own_window() {
     assert_eq!(user.hears(ViewPanel { panel: Line::cleaned(""), open: true }), Refused(ErrorCode::BadArguments));
     user.says(ViewPanel { panel: usage, open: false });
     assert_eq!(user.navigation().panels, Some(vec![todos]));
+    // Neither a list nor what they look for grows without an end: the oldest one goes.
+    let nth = |n: u32| Line::cleaned(&format!("p{n}"));
+    (0..70).for_each(|n| user.says(ViewPanelCollapse { panel: nth(n), collapsed: true }));
+    assert_eq!(user.navigation().collapsed_panels, Some((6..70).map(nth).collect()));
+    user.says(ViewFilter { text: Some(Line::cleaned(&"x".repeat(500))), running: None, waiting: None, pinned: None, show_hidden: None });
+    assert_eq!(user.navigation().filter.unwrap().text.as_str().len(), 200);
 }
 
 /// Only the user's own hand opens what takes their keys. A script may turn to what only shows something, and its field is there then.
@@ -454,9 +513,10 @@ fn a_script_opens_nothing_that_takes_the_users_keys() {
     let mut script = user.desk.program(for_script());
     let to = |widget: &str| ViewFocus { widget: Line::cleaned(widget) };
     for (widget, may) in [("palette", false), ("settings", false), ("setup", false), ("rename_session", false), ("sidebar_filter", true), ("files_filter", true), ("", true)] {
-        user.says(layout(None, None));
+        user.says(ViewLayout { left_open: Some(false), ..layout(None, None) });
         user.desk.asks(&mut script, to(widget));
         assert_eq!(user.desk.answer(&mut script) == Done, may, "{widget}");
+        assert_eq!(user.navigation().left_open, widget.ends_with("filter"), "{widget}");
         if widget == "files_filter" {
             assert_eq!(user.here().2, Files);
         }

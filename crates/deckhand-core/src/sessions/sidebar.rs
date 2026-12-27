@@ -93,10 +93,9 @@ pub(super) fn used(model: &Model) -> BTreeMap<ProjectId, Used> {
             all.entry(*project).or_default().pinned = Some(u32::try_from(at).expect("they are few"));
         }
     }
-    for (tab, dot) in sessions.dots.iter().filter(|(_, dot)| matches!(dot.mark, Mark::Waiting | Mark::Question)) {
+    for (tab, _) in sessions.dots.iter().filter(|(_, dot)| matches!(dot.mark, Mark::Waiting | Mark::Question)) {
         let project = sessions.tabs.get(tab).and_then(|tab| project_of(model, tab.session));
         project.into_iter().for_each(|project| all.entry(project).or_default().waits = true);
-        _ = dot;
     }
     all
 }

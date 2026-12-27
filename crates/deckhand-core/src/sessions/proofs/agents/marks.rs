@@ -7,8 +7,8 @@ use deckhand_protocol::{
     command::{
         agents::AgentWatch,
         desk::{
-            AtlasShow, CountReply, NoticeKind, NoticeList, PinProject, PinSession, Pinnable, ProjectSelect, SessionFocus, SessionHide, SessionMarkAllRead, SessionNextNeedingYou, SessionShowNone,
-            ViewFilter,
+            AtlasShow, CountReply, NoticeKind, NoticeList, PaneContent, PaneSplit, PinProject, PinSession, Pinnable, ProjectSelect, SessionFocus, SessionHide, SessionMarkAllRead,
+            SessionNextNeedingYou, SessionShowNone, ViewFilter,
         },
     },
     id::{AskId, TaskId},
@@ -307,6 +307,9 @@ fn next_one_that_needs_me_brings_the_tab() {
     hand.ends_with(unseen.agent, "finished");
     hand.ends_with(fails.agent, "failed");
     hand.stands_at_a_question(waits.agent);
+    // (the one that failed is in a pane without the keyboard)
+    assert_eq!(hand.asks(focus(fails.session.unwrap())), Done);
+    assert_eq!(hand.asks(PaneSplit { direction: Direction::Right, content: PaneContent::Move(beside.tab.unwrap()), pane: None, focus: None }), Done);
     assert_eq!(hand.asks(focus(quiet.session.unwrap())), Done);
     let mut go = |back| {
         hand.desk.asks(&mut hand.window, SessionNextNeedingYou { back });
@@ -343,7 +346,9 @@ fn waiting_work_shows_through_whatever_is_hidden_or_filtered() {
     hand.stands_at_a_question(its.agent);
     // (the filter takes it out of the list of the chosen project's sessions, and that says how many)
     for (chosen, many) in [(project, Some(1)), (docs, None)] {
+        let at = hand.session();
         assert_eq!(hand.asks(ProjectSelect { project: chosen }), Done);
+        assert_eq!(hand.session(), at, "to look through the projects leads nowhere");
         let now = hand.navigation();
         assert_eq!((now.open, now.projects, now.attention, now.waiting_filtered), (Some(vec![session]), Some(vec![project]), Some(vec![session]), many));
     }

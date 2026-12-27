@@ -1,5 +1,5 @@
 //! Pi's bundled Deckhand integration: manifest loading, optional extension choices,
-//! content-hash stamping, `core/current` link resolution, minimum-version gate, and
+//! content-hash stamping, `core/chosen/current` link resolution, minimum-version gate, and
 //! reload-vs-restart needs.
 //!
 //! Nothing is ever written to Pi's own settings: Deckhand passes `-e <dir>/extensions/<name>`
@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     command::agents::OfferKind,
     error::{ErrorCode, Refusal},
@@ -36,9 +37,10 @@ pub const PI_MIN_VERSION: Release = Release { major: 1, minor: 4, patch: 0 };
 pub const EXTENSIONS_MAX: usize = 64;
 /// The skill Atlas receives from the bundled integration.
 pub const ATLAS_SKILL: &str = "deckhand-desk";
-/// Folder name holding installed core versions (`<data>/core/<version>-<sha12>`).
+/// Folder name holding installed core versions (`<data>/v2/core/<version>-<sha12>`).
 const CORE_VERSIONS_DIR: &str = "core";
-const CORE_CURRENT: &str = "current";
+const CORE_CHOSEN: &str = "chosen";
+const CORE_CURRENT: &str = "chosen/current";
 const MANIFEST_BYTES_MAX: usize = 1 << 20;
 const STAMP_FILE_BYTES_MAX: usize = 4 << 20;
 const STAMP_DEPTH_MAX: usize = 8;
@@ -55,9 +57,9 @@ pub enum Origin {
     Unknown,
     /// Development, bare build, or test folder.
     Other,
-    /// `<data>/core/<version>-<sha12>/...` directly (not `current`).
+    /// `<data>/v2/core/<version>-<sha12>/...` directly (trial core, previous core, or non-current).
     Version,
-    /// `<data>/core/current/...`: `/reload` picks up the new version after update.
+    /// `<data>/v2/core/chosen/current/...`: `/reload` picks up the new version after update.
     Link,
 }
 
@@ -74,15 +76,15 @@ pub struct LoadedExtension {
 pub struct Integration {
     /// Real folder of this core's bundled integration.
     pub dir: Place,
-    /// Path passed to Pi (`<data>/core/current/...` when on `Link`, else `dir`).
+    /// Path passed to Pi (`<data>/v2/core/chosen/current/...` when on `Link`, else `dir`).
     pub given: Place,
     pub origin: Origin,
     pub build: u64,
     /// Non-zero FNV-1a content digest of the integration files.
     pub stamp: u64,
-    /// Manifest entries whose extension directory exists on disk, in manifest order.
+    /// Manifest entries whose real (non-symlink) extension directory exists on disk, in manifest order.
     pub extensions: Vec<LoadedExtension>,
-    /// Whether `<dir>/skills/deckhand-desk/SKILL.md` exists as a regular file.
+    /// Whether `<dir>/skills/deckhand-desk/SKILL.md` exists as a regular non-symlink file.
     pub has_atlas_skill: bool,
 }
 
@@ -96,13 +98,16 @@ pub struct Started {
     /// Non-zero FNV-1a digest of `-e` extension names in order.
     #[serde(default)]
     pub names: u64,
-    /// Content stamp of the integration folder at start.
+    /// Content stamp of the integration folder at start or last reload.
     #[serde(default)]
     pub stamp: u64,
     #[serde(default)]
     pub origin: Origin,
     #[serde(default)]
     pub build: u64,
+    /// Child process key that this baseline belongs to, so a restart always refreshes the baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child: Option<u64>,
 }
 
 /// The resolved extension load list for one Pi start.
@@ -143,24 +148,24 @@ pub fn is_version_too_old(version: Option<Release>) -> bool {
 
 /// Parses the 12-hex-digit build suffix from `<version>-<sha12>`.
 pub fn core_key_build(key: &str) -> Option<u64> {
-    let suffix = key.strip_suffix(|_| false).unwrap_or(key);
-    if suffix.len() < 14 {
+    if key.len() < 14 {
         return None;
     }
-    let sep = suffix.len() - 13;
-    if suffix.as_bytes()[sep] != b'-' {
+    let sep = key.len() - 13;
+    if key.as_bytes()[sep] != b'-' {
         return None;
     }
-    let hex = &suffix[sep + 1..];
+    let hex = &key[sep + 1..];
     if !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return None;
     }
     u64::from_str_radix(hex, 16).ok().filter(|&b| b != 0)
 }
 
-/// Resolves whether `dir` lives inside an installed `<data>/core/<version>-<sha12>/...` folder
-/// and rewrites it through `core/current/...` when `current_target` points at this version.
-pub fn resolve_link(dir: &Place, current_target: Option<&str>) -> (Place, Origin, u64) {
+/// Resolves whether `dir` lives inside an installed `<data>/v2/core/<version>-<sha12>/...` folder
+/// and rewrites it through `core/chosen/current/...` when `current_target` points at this version
+/// and this core is NOT a trial core (`!is_tried`).
+pub fn resolve_link(dir: &Place, current_target: Option<&str>, is_tried: bool) -> (Place, Origin, u64) {
     let dir_str = dir.path().to_str().unwrap_or("");
     let mut cur = dir.clone();
     for _ in 0..12 {
@@ -171,50 +176,83 @@ pub fn resolve_link(dir: &Place, current_target: Option<&str>) -> (Place, Origin
             break;
         }
         let cur_str = cur.path().to_str().unwrap_or("");
-        if parent.name() == CORE_VERSIONS_DIR {
-            let name = cur.name();
-            if name == CORE_CURRENT {
-                if let Some(build) = current_target.and_then(core_key_build) {
-                    return (dir.clone(), Origin::Link, build);
-                }
-            } else if let Some(build) = core_key_build(name) {
-                if current_target == Some(name)
-                    && let Some(rest) = dir_str.strip_prefix(cur_str)
-                {
-                    let rel = rest.trim_start_matches('/');
-                    let linked = parent.inside(CORE_CURRENT).and_then(|base| if rel.is_empty() { Some(base) } else { base.inside(rel) });
-                    if let Some(linked) = linked {
-                        return (linked, Origin::Link, build);
-                    }
-                }
-                return (dir.clone(), Origin::Version, build);
+        // Already under `<...>/core/chosen/current/...`
+        if cur.name() == "current"
+            && parent.name() == CORE_CHOSEN
+            && let Some(core_dir) = parent.folder()
+            && core_dir.name() == CORE_VERSIONS_DIR
+        {
+            if !is_tried && let Some(build) = current_target.and_then(core_key_build) {
+                return (dir.clone(), Origin::Link, build);
             }
+            if let Some(target) = current_target
+                && let Some(build) = core_key_build(target)
+                && let Some(rest) = dir_str.strip_prefix(cur_str)
+            {
+                let rel = rest.trim_start_matches('/');
+                let pinned = core_dir.inside(target).and_then(|base| if rel.is_empty() { Some(base) } else { base.inside(rel) });
+                if let Some(pinned) = pinned {
+                    return (pinned, Origin::Version, build);
+                }
+            }
+            return (dir.clone(), Origin::Other, 0);
+        }
+        if parent.name() == CORE_VERSIONS_DIR
+            && let Some(build) = core_key_build(cur.name())
+        {
+            let name = cur.name();
+            if !is_tried
+                && current_target == Some(name)
+                && let Some(rest) = dir_str.strip_prefix(cur_str)
+            {
+                let rel = rest.trim_start_matches('/');
+                let linked = parent.inside(CORE_CURRENT).and_then(|base| if rel.is_empty() { Some(base) } else { base.inside(rel) });
+                if let Some(linked) = linked {
+                    return (linked, Origin::Link, build);
+                }
+            }
+            return (dir.clone(), Origin::Version, build);
         }
         cur = parent;
     }
     (dir.clone(), Origin::Other, 0)
 }
 
+fn is_real_folder(files: &mut dyn Files, path: &Place) -> bool {
+    files.at(path, Last::Itself).ok().and_then(|f| f.is).is_some_and(|it| it.kind == Kind::Folder)
+}
+
+fn is_real_file(files: &mut dyn Files, path: &Place) -> bool {
+    files.at(path, Last::Itself).ok().and_then(|f| f.is).is_some_and(|it| it.kind == Kind::File)
+}
+
 /// Reads and validates a bundled Pi integration folder using `Outside::files()`.
-pub fn load_integration(files: &mut dyn Files, dir: &Place, current_target: Option<&str>) -> Option<Integration> {
+/// Rejects symlinked integration roots, manifests, extension roots, extension directories, and skills.
+pub fn load_integration(files: &mut dyn Files, dir: &Place, current_target: Option<&str>, is_tried: bool) -> Option<Integration> {
+    if !is_real_folder(files, dir) {
+        return None;
+    }
     let manifest_path = dir.inside("extensions.json")?;
-    let manifest_found = files.at(&manifest_path, Last::Followed).ok()?;
-    if !manifest_found.is.is_some_and(|it| it.kind == Kind::File) {
+    if !is_real_file(files, &manifest_path) {
         return None;
     }
     let read = files.read(&manifest_path, MANIFEST_BYTES_MAX, Over::Refuse).ok()?;
     let raw: RawManifest = json::read(&read.bytes, limits::JSON).ok()?;
+
+    let exts_root = dir.inside("extensions")?;
+    if !is_real_folder(files, &exts_root) {
+        return None;
+    }
 
     let mut extensions = Vec::new();
     for entry in raw.extensions {
         if !is_plain_name(&entry.name) {
             continue;
         }
-        let Some(ext_dir) = dir.inside(&format!("extensions/{}", entry.name)) else {
+        let Some(ext_dir) = exts_root.inside(&entry.name) else {
             continue;
         };
-        let is_dir = files.at(&ext_dir, Last::Followed).ok().and_then(|f| f.is).is_some_and(|it| it.kind == Kind::Folder);
-        if !is_dir {
+        if !is_real_folder(files, &ext_dir) {
             continue;
         }
         let Ok(name) = Line::new(&entry.name) else {
@@ -223,12 +261,59 @@ pub fn load_integration(files: &mut dyn Files, dir: &Place, current_target: Opti
         extensions.push(LoadedExtension { name, required: entry.required, default_on: entry.default_on, does: Line::cleaned(&entry.does) });
     }
 
-    let has_atlas_skill =
-        dir.inside(&format!("skills/{ATLAS_SKILL}/SKILL.md")).and_then(|path| files.at(&path, Last::Followed).ok()).and_then(|found| found.is).is_some_and(|it| it.kind == Kind::File);
+    let has_atlas_skill = dir.inside("skills").is_some_and(|s| is_real_folder(files, &s))
+        && dir.inside(&format!("skills/{ATLAS_SKILL}")).is_some_and(|s| is_real_folder(files, &s))
+        && dir.inside(&format!("skills/{ATLAS_SKILL}/SKILL.md")).is_some_and(|p| is_real_file(files, &p));
 
     let stamp = content_stamp(files, dir);
-    let (given, origin, build) = resolve_link(dir, current_target);
+    let (given, origin, build) = resolve_link(dir, current_target, is_tried);
     Some(Integration { dir: dir.clone(), given, origin, build, stamp, extensions, has_atlas_skill })
+}
+
+/// Discovers and loads the bundled Pi integration from the installed core layout
+/// (`<data>/v2/core/<version>-<sha12>/...` with `chosen/current` resolution) or bare/dev folders.
+pub fn discover_integration(files: &mut dyn Files, data: &Place, os: &str, installed: Option<&str>, bundled: Option<&Place>, is_tried: bool) -> Option<Integration> {
+    let mut candidates: Vec<(Place, Option<String>)> = Vec::new();
+
+    if let Some(ver) = installed {
+        let cores_dir = data.inside("v2/core");
+        let current_target = cores_dir.as_ref().and_then(|c| c.inside(CORE_CURRENT)).and_then(|link| {
+            let found = files.at(&link, Last::Followed).ok()?;
+            found.is.is_some_and(|it| it.kind == Kind::Folder).then(|| found.real.name().to_owned()).filter(|name| core_key_build(name).is_some())
+        });
+        let rels: [&str; 3] = if os == "macos" {
+            ["Deckhand Core.app/Contents/Resources/integrations/pi", "integrations/pi", "pi"]
+        } else {
+            ["pi", "integrations/pi", "Deckhand Core.app/Contents/Resources/integrations/pi"]
+        };
+        if let Some(ver_dir) = cores_dir.and_then(|c| c.inside(ver)) {
+            for rel in rels {
+                if let Some(dir) = ver_dir.inside(rel) {
+                    candidates.push((dir, current_target.clone()));
+                }
+            }
+        }
+    }
+
+    if let Some(root) = bundled {
+        if let Some(dir) = root.inside("pi") {
+            candidates.push((dir, None));
+        }
+        candidates.push((root.clone(), None));
+    }
+
+    for rel in ["v2/integrations/pi", "integrations/pi"] {
+        if let Some(dir) = data.inside(rel) {
+            candidates.push((dir, None));
+        }
+    }
+
+    for (dir, current_target) in candidates {
+        if let Some(integ) = load_integration(files, &dir, current_target.as_deref(), is_tried) {
+            return Some(integ);
+        }
+    }
+    None
 }
 
 /// Computes the `-e` arguments, optional-extension bitmask, and ordered extension-name digest
@@ -282,13 +367,21 @@ pub fn adopt_needs(saved: &Started, now_origin: Origin, now_build: u64, now_stam
     }
 }
 
-/// Paths watched inside the integration folder so edits trigger reload offers.
+/// Folders watched inside the integration directory so edits to `extensions.json`, `extensions/`,
+/// or `lib/` trigger live reload offers via `workspace::watch_for`.
 pub fn watch_folders(integration: &Integration) -> Vec<Place> {
-    ["extensions", "lib", "extensions.json"].into_iter().filter_map(|rel| integration.dir.inside(rel)).collect()
+    let mut out = vec![integration.dir.clone()];
+    for rel in ["extensions", "lib"] {
+        if let Some(sub) = integration.dir.inside(rel) {
+            out.push(sub);
+        }
+    }
+    out
 }
 
-/// Stores the loaded integration in `Pi`'s live state.
+/// Stores the loaded integration in `Pi`'s live state and updates watcher registrations.
 pub fn set_integration(cx: &mut Cx<'_>, integration: Option<Integration>) {
+    cx.model[Pi].integration_loaded.insert((), true);
     match integration {
         Some(it) => {
             cx.model[Pi].integration.insert((), it);
@@ -297,6 +390,7 @@ pub fn set_integration(cx: &mut Cx<'_>, integration: Option<Integration>) {
             cx.model[Pi].integration.remove(&());
         }
     }
+    super::sync_watches(cx);
 }
 
 /// Current saved optional extension overrides as a plain map.
@@ -306,13 +400,35 @@ pub(super) fn choices_map(model: &Model) -> BTreeMap<Line, bool> {
 
 /// Records what a Pi agent started with so `needs` works across restarts.
 pub fn record_start(cx: &mut Cx<'_>, agent: AgentId, version: Option<Release>) {
+    let child = harness::started(cx.model, agent).map(|s| s.child);
+    record_start_child(cx, agent, version, child);
+}
+
+pub(super) fn record_start_child(cx: &mut Cx<'_>, agent: AgentId, version: Option<Release>, child: Option<ChildKey>) {
     let Some(integration) = cx.model[Pi].integration.get(&()).cloned() else {
         return;
     };
     let choices = choices_map(cx.model);
     let list = load_list(&integration, &choices, version);
-    let row = Started { extras: list.extras, names: list.names, stamp: integration.stamp, origin: integration.origin, build: integration.build };
+    let row = Started { extras: list.extras, names: list.names, stamp: integration.stamp, origin: integration.origin, build: integration.build, child: child.map(ChildKey::get) };
     cx.model[Pi].started.insert(agent, row);
+}
+
+/// Refreshes the saved integration stamp/build baseline after a successful `/reload`.
+pub(super) fn record_reload(cx: &mut Cx<'_>, agent: AgentId) {
+    let Some(integration) = cx.model[Pi].integration.get(&()).cloned() else {
+        return;
+    };
+    if let Some(saved) = cx.model[Pi].started.change(&agent) {
+        saved.stamp = integration.stamp;
+        if saved.origin == Origin::Link && integration.origin == Origin::Link {
+            saved.build = integration.build;
+        }
+    } else if let Some(started) = harness::started(cx.model, agent)
+        && started.harness.as_str() == "pi"
+    {
+        record_start_child(cx, agent, started.program.version, Some(started.child));
+    }
 }
 
 pub(super) fn on_gone(cx: &mut Cx<'_>, agent: AgentId) {
@@ -339,11 +455,15 @@ pub(super) fn set_extension(cx: &mut Cx<'_>, extension: &Line, on: bool) -> Resu
     if !is_plain_name(extension.as_str()) {
         return Err(Refusal::new(ErrorCode::BadArguments, "Not an optional Pi extension."));
     }
-    if let Some(integration) = cx.model[Pi].integration.get(&()) {
-        let known = integration.extensions.iter().any(|ext| !ext.required && ext.name == *extension);
-        if !known {
-            return Err(Refusal::new(ErrorCode::BadArguments, format!("{extension} is not an optional Pi extension of this Deckhand.")));
+    let Some(integration) = cx.model[Pi].integration.get(&()) else {
+        if cx.model[Pi].integration_loaded.get(&()).is_some() {
+            return Err(Refusal::new(ErrorCode::Unsupported, "Pi's bundled integration isn't available."));
         }
+        return Err(Refusal::new(ErrorCode::NotNow, "Pi's bundled integration hasn't loaded yet."));
+    };
+    let known = integration.extensions.iter().any(|ext| !ext.required && ext.name == *extension);
+    if !known {
+        return Err(Refusal::new(ErrorCode::BadArguments, format!("{extension} is not an optional Pi extension of this Deckhand.")));
     }
     if let Some(&was) = cx.model[Pi].extensions.get(extension) {
         if was == on {
@@ -430,6 +550,9 @@ fn non_zero(h: u64) -> u64 {
 }
 
 fn hash_file(files: &mut dyn Files, h: &mut u64, rel: &str, path: &Place) {
+    if !is_real_file(files, path) {
+        return;
+    }
     let Ok(read) = files.read(path, STAMP_FILE_BYTES_MAX, Over::Refuse) else {
         return;
     };
@@ -443,6 +566,9 @@ fn hash_tree(files: &mut dyn Files, h: &mut u64, root: &Place, sub: &str) {
     let Some(dir) = root.inside(sub) else {
         return;
     };
+    if !is_real_folder(files, &dir) {
+        return;
+    }
     let reach = Reach {
         entries: STAMP_ENTRIES_MAX,
         depth: STAMP_DEPTH_MAX,

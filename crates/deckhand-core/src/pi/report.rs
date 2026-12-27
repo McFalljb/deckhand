@@ -23,7 +23,7 @@ use crate::{
         Cx, On, Outcome, Step, Unasked,
         io::{
             Outside,
-            files::{Files, Inside, Kind, Last, Over, Reach},
+            files::{Files, Inside, Kind, Last, Reach},
         },
         on,
     },
@@ -51,8 +51,9 @@ const HANDOFF_NAMESPACE: [u8; 16] = [0x3f, 0x81, 0x5c, 0x02, 0x9e, 0x47, 0x4b, 0
 
 // ---- conversation discovery (`Harness::find`)
 
-/// Looks for Pi conversations under `<home>/sessions` without following symlinks on transcript
-/// files and skipping hidden or secret-named files.
+/// Looks for Pi conversations under `<home>/sessions` without following symlinks on the
+/// `sessions` root or transcript files, reading through the opened-file `Files::chat` boundary,
+/// and skipping hidden or secret-named files.
 pub(super) fn find_conversations(outside: &mut dyn Outside, home: &Place, which: Which<'_>) -> Found {
     find_conversations_in(outside.files(), home, which)
 }
@@ -61,15 +62,16 @@ pub(super) fn find_conversations_in(files: &mut dyn Files, home: &Place, which: 
     let Some(sessions_dir) = home.inside(TranscriptHarness::Pi.chats_in()) else {
         return Found { them: vec![], whole: Ok(()) };
     };
-    match files.at(&sessions_dir, Last::Followed) {
+    // Never follow a symlinked `sessions` root.
+    let sessions_real = match files.at(&sessions_dir, Last::Itself) {
         Err(why) if matches!(why.code(), ErrorCode::NotFound | ErrorCode::WrongKind) => return Found { them: vec![], whole: Ok(()) },
         Err(why) => return Found { them: vec![], whole: Err(why) },
         Ok(found) if found.is.as_ref().is_none_or(|it| it.kind != Kind::Folder) => return Found { them: vec![], whole: Ok(()) },
-        Ok(_) => {}
-    }
+        Ok(found) => found.real,
+    };
 
     let reach = Reach { entries: SESSIONS_SCAN_MAX, depth: 2, enters: &|way| way.text().is_some_and(|w| TranscriptHarness::Pi.enters(w)) };
-    let listed = match files.list(&sessions_dir, &reach) {
+    let listed = match files.list(&sessions_real, &reach) {
         Ok(listed) => listed,
         Err(why) if matches!(why.code(), ErrorCode::NotFound | ErrorCode::WrongKind) => return Found { them: vec![], whole: Ok(()) },
         Err(why) => return Found { them: vec![], whole: Err(why) },
@@ -95,10 +97,10 @@ pub(super) fn find_conversations_in(files: &mut dyn Files, home: &Place, which: 
         {
             continue;
         }
-        let Some(file_path) = sessions_dir.inside(way) else {
+        let Some(file_path) = sessions_real.inside(way) else {
             continue;
         };
-        match read_conversation_header(files, &file_path, &named.conversation) {
+        match read_conversation_header(files, &file_path, &sessions_real, &named.conversation) {
             Ok(Some(conv)) => {
                 if let Which::One(wanted) = which {
                     if conv.conversation == *wanted {
@@ -120,17 +122,16 @@ pub(super) fn find_conversations_in(files: &mut dyn Files, home: &Place, which: 
     Found { them, whole }
 }
 
-fn read_conversation_header(files: &mut dyn Files, file_path: &Place, fallback_id: &str) -> Result<Option<Conversation>, Refusal> {
-    // Never follow symlinks on the transcript file itself.
-    let found = files.at(file_path, Last::Itself)?;
-    let Some(info) = found.is else {
-        return Ok(None);
+fn read_conversation_header(files: &mut dyn Files, file_path: &Place, sessions_root: &Place, fallback_id: &str) -> Result<Option<Conversation>, Refusal> {
+    // Open through `Files::chat` so symlink rejection, root containment, and secret filtering
+    // are enforced atomically on the opened file handle.
+    let mut chat = match files.chat(file_path, sessions_root) {
+        Ok(chat) => chat,
+        Err(why) if matches!(why.code(), ErrorCode::NotFound | ErrorCode::WrongKind | ErrorCode::NoAccess) => return Ok(None),
+        Err(why) => return Err(why),
     };
-    if info.kind != Kind::File {
-        return Ok(None);
-    }
-    let read = files.read(file_path, HEADER_READ_MAX, Over::Head)?;
-    let first_line = read.bytes.split(|&b| b == b'\n').next().unwrap_or(&[]);
+    let bytes = chat.part(0, HEADER_READ_MAX)?;
+    let first_line = bytes.split(|&b| b == b'\n').next().unwrap_or(&[]);
     let first_line = first_line.strip_suffix(b"\r").unwrap_or(first_line);
     let Some(obj) = parse(first_line) else {
         return Ok(None);
@@ -144,7 +145,7 @@ fn read_conversation_header(files: &mut dyn Files, file_path: &Place, fallback_i
     };
     let folder = hdr.folder.and_then(|p| Place::new(p).ok());
     let began = hdr.time.and_then(|ts| ts.parse::<jiff::Timestamp>().ok()).map(|ts| Wall::at(ts.as_millisecond()));
-    Ok(Some(Conversation { conversation, folder, began }))
+    Ok(Some(Conversation { conversation, folder, began, file: Some(file_path.clone()) }))
 }
 
 // ---- Pi conversation rename
@@ -195,7 +196,8 @@ pub fn is_rename_offered(model: &Model, agent: AgentId) -> bool {
 }
 
 /// Executes `Do::Rename(title)` over Pi's bridge (`CallWhat::SetTitle`).
-/// Updates the agent's title in `activity` **only** when the bridge reports success.
+/// Updates the agent's title in `activity` **only** when the bridge reports success AND the agent
+/// is still in the same conversation.
 pub(super) fn act_rename(cx: &mut Cx<'_>, agent: AgentId, title: Line) -> Result<On<()>, Refusal> {
     let clean = validate_rename(title.as_str())?;
     if agent.machine.is_some() || is_atlas(cx.model, agent) {
@@ -213,35 +215,47 @@ pub(super) fn act_rename(cx: &mut Cx<'_>, agent: AgentId, title: Line) -> Result
         return Err(Refusal::new(ErrorCode::NotNow, "Pi is busy: rename it once it is idle."));
     }
 
+    let (conversation, conv_gen) = super::current_conversation(cx.model, agent);
     let nonce = cx.nonce();
     let key = format!("pi:rename:{agent}:{nonce}");
-    cx.begin(on::call(Some(link), CallWhat::SetTitle(SetTitle { title: clean.clone() })), Renamed { agent, title: clean, key: key.clone() })?;
+    cx.begin(on::call(Some(link), CallWhat::SetTitle(SetTitle { title: clean.clone() })), Renamed { agent, conversation, conv_gen, title: clean, key: key.clone() })?;
     Ok(on::end_of::<()>(&key, RENAME_CALL_WAIT))
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct Renamed {
     agent: AgentId,
+    conversation: Option<ConversationId>,
+    conv_gen: u64,
     title: Line,
     key: String,
+}
+impl Renamed {
+    fn same_conversation(&self, model: &Model) -> bool {
+        activity::is_there(model, self.agent) && super::current_conversation(model, self.agent) == (self.conversation.clone(), self.conv_gen)
+    }
 }
 impl Step for Renamed {
     type Came = Done;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Done, Refusal>) -> Outcome<Done> {
-        // Critical invariant: update title/listing ONLY when the bridge succeeded.
-        if came.is_ok() && activity::is_there(cx.model, self.agent) {
-            let title = self.title.clone();
-            activity::known(cx, self.agent, |its| its.title = Some(Title { text: Words::new(title.as_str()), by_user: true }));
-        }
-        let res = came.map(|Done {}| ());
+        let res = if !self.same_conversation(cx.model) {
+            Err(Refusal::new(ErrorCode::Cancelled, "The agent switched to another conversation."))
+        } else {
+            // Critical invariant: update title/listing ONLY when the bridge succeeded for the SAME conversation.
+            if came.is_ok() {
+                let title = self.title.clone();
+                activity::known(cx, self.agent, |its| its.title = Some(Title { text: Words::new(title.as_str()), by_user: true }));
+            }
+            came.map(|Done {}| ())
+        };
         cx.end_of(&self.key, &res);
         Ok(Done {}.into())
     }
 }
 impl Unasked for Renamed {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        activity::is_there(cx.model, self.agent)
+        self.same_conversation(cx.model)
     }
 }
 

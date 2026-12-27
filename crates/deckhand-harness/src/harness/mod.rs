@@ -59,7 +59,7 @@ pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
 pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, another_account, looks, restarts, start, warns};
-pub use started::{Started, begins, can, has_run, started, tell, writers, writes};
+pub use started::{Started, begins, can, first_pending, has_run, set_first_pending, started, tell, tell_first, writers, writes};
 
 use crate::{
     activity,
@@ -106,6 +106,8 @@ state! {
         /// The installer and its output, including while the core is away.
         installer: Kept<(), install::Run> = "installer",
         folders: Kept<(), folders::Choices> = "folder_choices",
+        /// Agents that still have an undelivered initial prompt waiting in `sessions.first`.
+        first_pending: Live<AgentId, ()>,
         sheet: Live<(), ()>,
     }
 }

@@ -213,6 +213,7 @@ fn goes(cx: &mut Cx<'_>, agent: AgentId) {
         sessions.children.let_go_of(|it| it == Some(&agent));
         sessions.first.remove(&agent);
         sessions.tries.remove(&agent);
+        harness::set_first_pending(cx, agent, false);
         // (somebody may just be having it go on)
         drops(cx, agent, &Refusal::new(ErrorCode::Gone, FOR_NOBODY));
     }

@@ -56,6 +56,9 @@ struct Hand {
 impl Hand {
     fn new() -> Self {
         let mut desk = Desk::new();
+        while desk.is_at_work("LoadPi") {
+            desk.works("LoadPi");
+        }
         desk.attaches();
         {
             let world = desk.there.0.borrow();
@@ -78,6 +81,9 @@ impl Hand {
     /// The next core, with what the holder has.
     fn again(&mut self, how: Ends) {
         self.desk.restart(how);
+        while self.desk.is_at_work("LoadPi") {
+            self.desk.works("LoadPi");
+        }
         self.desk.attaches();
         self.knows();
         self.window = looks(&mut self.desk);
@@ -259,8 +265,12 @@ impl Hand {
             self.desk.there.0.borrow().files.put(format!("/home/ada/.scripted-{it}/signed-in"), "");
         }
         self.desk.does(harness::looks_anew);
-        while self.desk.is_at_work("Scans(") {
-            self.desk.works("Scans(");
+        while self.desk.is_at_work("Scans(") || self.desk.is_at_work("OnDisk") {
+            if self.desk.is_at_work("Scans(") {
+                self.desk.works("Scans(");
+            } else {
+                self.desk.works("OnDisk");
+            }
         }
     }
     fn has_silent(&mut self) {

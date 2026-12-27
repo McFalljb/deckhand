@@ -181,6 +181,28 @@ fn began_with(account: &Account, given: impl Iterator<Item = (OsString, OsString
     let all = given.chain(own.map(|(name, is)| (name.into(), is)));
     BeganWith(all.filter_map(|(name, is)| Some((name.into_string().ok()?, is.into_string().ok()?))).collect())
 }
+/// Bundled integrations root beside the running executable (for bare/dev builds or app bundles).
+fn bundled_integrations() -> Option<Place> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let dir = exe.parent()?;
+    // macOS bundle: .../Contents/MacOS/deckhand-core-serve -> .../Contents/Resources/integrations
+    if let Some(contents) = dir.parent().filter(|p| dir.file_name().is_some_and(|n| n == "MacOS") && p.file_name().is_some_and(|n| n == "Contents")) {
+        let res = contents.join("Resources/integrations");
+        if res.is_dir() {
+            return res.to_str().and_then(|s| Place::new(s).ok());
+        }
+    }
+    // Bare/Linux layout: pi/ right beside the executable, or integrations/ beside it.
+    if dir.join("pi/extensions.json").is_file() {
+        return dir.to_str().and_then(|s| Place::new(s).ok());
+    }
+    let beside = dir.join("integrations");
+    if beside.is_dir() {
+        return beside.to_str().and_then(|s| Place::new(s).ok());
+    }
+    None
+}
+
 /// What a core says of itself. (Its window's token isn't made yet.)
 fn about(system: &System, run: &Path, data: &Path, this: Option<&str>) -> Result<Setup, String> {
     let account = system.account.as_ref().ok_or("the system has no account for this user, so nobody knows where their files are")?;
@@ -206,6 +228,7 @@ fn about(system: &System, run: &Path, data: &Path, this: Option<&str>) -> Result
         is_tried: choice.zip(this).is_some_and(|(choice, this)| choice.is_tried(this)),
         gives_way: false,
         installed: this.map(Line::cleaned),
+        integrations: bundled_integrations(),
         temporary: temporary(std::env::temp_dir()),
         socket: Place::new(socket).map_err(|_| format!("{socket} can't be a socket"))?,
         boot: machine::this_start().map_err(|e| e.to_string())?,

@@ -188,6 +188,9 @@ impl Start {
         sessions.later.remove(&self.agent);
         sessions.tries.remove(&self.agent);
         begun.prompt.iter().for_each(|prompt| _ = sessions.first.insert(self.agent, prompt.clone()));
+        if begun.prompt.is_some() {
+            harness::set_first_pending(cx, self.agent, true);
+        }
         if let Some(tab) = self.tab {
             self.began_in(cx, tab, begun.child);
         }
@@ -487,6 +490,7 @@ pub(super) fn let_go(cx: &mut Cx<'_>, tab: TabId) {
     sessions.resting.remove(&tab);
     sessions.why.remove(&tab);
     sessions.typed.remove(&tab);
+    harness::set_first_pending(cx, its.agent, false);
     [row.child(), its.next].into_iter().flatten().for_each(|child| launch::let_go(cx, child));
     terminal::shows(cx, tab, None, false);
     if activity::is_there(cx.model, its.agent) {

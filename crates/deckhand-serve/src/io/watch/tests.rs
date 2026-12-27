@@ -306,6 +306,7 @@ impl Lives {
             holder_needs: HOLDER_NEEDS,
             began_with: BeganWith::default(),
             installed: None,
+            integrations: None,
             temporary: vec![],
             socket: place(&data.join("core.sock")),
             boot: "one".into(),

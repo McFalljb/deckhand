@@ -2,17 +2,18 @@
 //!
 //! Front door:
 //! - [`PI`] / [`PiAdapter`]: the [`harness::Harness`] adapter registered in `ADAPTERS`.
-//! - [`Pi`]: domain state (`pi_extensions`, `pi_started`, `pi_deliveries` kept across restarts;
-//!   loaded integration, prompt pipeline, and model catalog live).
-//! - [`extension`]: manifest loading, content-hash stamping, `core/current` link resolution,
-//!   minimum-version gate (`>= 1.4.0`), optional extension toggle, and reload-vs-restart needs.
+//! - [`Pi`]: domain state (`pi_extensions`, `pi_started`, `pi_deliveries`, `pi_prompts` kept across
+//!   restarts; loaded integration, prompt pipeline, and model catalog live).
+//! - [`extension`]: manifest loading, content-hash stamping, `core/chosen/current` link resolution,
+//!   trial-core pinning, minimum-version gate (`>= 1.4.0`), optional extension toggle, and
+//!   reload-vs-restart needs.
 //! - [`models`]: thinking-level splitting (preserving colon tags like `ollama/llama3:8b`),
 //!   JSON5 `settings.json` reading, `pi --list-models` parsing, and priority merge.
-//! - [`prompts`]: bridge readiness (`Fact::Now` required), serialized prompt delivery,
-//!   single-outcome settlement (`Ran` / `Refused` / `NeverBegan`), slash-command parking, and
-//!   `Interrupt` / `Reload` bridge calls.
-//! - [`report`]: transcript discovery (`Harness::find`), live conversation rename (`SetTitle`),
-//!   and deterministic UUIDv8 handoff copy identity.
+//! - [`prompts`]: bridge readiness (`Fact::Now` required), serialized prompt delivery, durable
+//!   crash recovery (`GivePrompt` same-delivery retry), single-outcome settlement
+//!   (`Ran` / `Refused` / `NeverBegan`), slash-command parking, and `Interrupt` / `Reload` calls.
+//! - [`report`]: no-symlink transcript discovery (`Harness::find` via `Files::chat`), live
+//!   conversation-bound rename (`SetTitle`), and deterministic UUIDv8 handoff copy identity.
 
 mod extension;
 mod models;
@@ -21,40 +22,51 @@ mod prompts;
 mod proofs;
 mod report;
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     activity::Reporter,
     agent::Confinement,
     caller::AgentRole,
-    command::agents::OfferKind,
+    command::{agents::OfferKind, desk::Done},
     error::{ErrorCode, Refusal},
     id::{AgentId, ConversationId},
     number::{Count, Positive},
-    text::Line,
+    text::{Line, Text},
     view::ExtensionRow,
     which::OrAll,
 };
 
 use crate::{
     activity,
-    engine::{Cx, Now, On, io::Outside},
+    engine::{
+        Cx, Now, On, Outcome, Step, Unasked,
+        io::{Effect, Outside, Pool, Work},
+        on,
+    },
     harness::{self, Can, Cans, Do, Facts, Folder, Found, Harness, Has, Installs, Keeps, Models, Own, Ready, Talk, Way, Which},
-    model::{self, Domain, Model, rows::state},
+    launch,
+    model::{self, Domain, Model, place::Place, rows::state},
     policy::StartedBy,
+    workspace,
 };
 
 pub use extension::{
-    ATLAS_SKILL, EXTENSIONS_MAX, Integration, LoadList, LoadedExtension, Origin, PI_MIN_VERSION, Started, adopt_needs, core_key_build, is_plain_name, is_version_too_old, load_integration, load_list,
-    record_start, resolve_link, set_integration, watch_folders,
+    ATLAS_SKILL, EXTENSIONS_MAX, Integration, LoadList, LoadedExtension, Origin, PI_MIN_VERSION, Started, adopt_needs, core_key_build, discover_integration, is_plain_name, is_version_too_old,
+    load_integration, load_list, record_start, resolve_link, set_integration, watch_folders,
 };
 pub use models::{
-    Catalog, MODEL_ID_MAX, MODELS_PARSE_MAX, MODELS_WIRE_MAX, ModelEntry, SettingsModels, THINKING_LEVELS, is_valid_model_id, is_valid_thinking, join_model, merge_models, parse_list_models,
+    Catalog, MODEL_ID_MAX, MODELS_PARSE_MAX, MODELS_WIRE_MAX, ModelEntry, SettingsModels, THINKING_LEVELS, catalog, is_valid_model_id, is_valid_thinking, join_model, merge_models, parse_list_models,
     parse_settings_models, read_settings_models, split_model,
 };
 pub use prompts::{BOOT_WAIT, PromptOutcome, PromptState, START_WAIT, park_prompt, prompt_state};
 pub use report::{PI_NAME_MAX, handoff_copy_id, handoff_copy_uuid, is_rename_offered, validate_rename};
+
+const LOAD_PI_WAIT: Duration = Duration::from_secs(10);
 
 state! {
     pub struct Pi {
@@ -64,12 +76,18 @@ state! {
         started: Kept<AgentId, extension::Started> = "pi_started",
         /// Monotonic per-agent prompt delivery counter (persisted across restarts).
         deliveries: Kept<AgentId, Count> = "pi_deliveries",
+        /// Durable active/parked prompt delivery obligations across core crash/restart.
+        kept_prompts: Kept<AgentId, prompts::KeptPrompts> = "pi_prompts",
         /// Currently loaded bundled Pi integration metadata (folder, manifest, content stamp).
         integration: Live<(), extension::Integration>,
+        /// Whether at least one production integration load pass has completed.
+        integration_loaded: Live<(), bool>,
         /// Per-agent bridge prompt delivery pipeline.
         prompts: Live<AgentId, prompts::AgentPrompts>,
         /// Cached local and CLI model lists.
         models: Live<(), models::Catalog>,
+        /// Tracked conversation identity and `Apart` generation per agent (for conversation-bound rename).
+        conversations: Live<AgentId, (Option<ConversationId>, u64)>,
     }
 }
 
@@ -87,18 +105,38 @@ impl Domain for Pi {
         for agent in stale_started {
             cx.model[Pi].started.remove(&agent);
         }
-        let stale_deliveries: Vec<AgentId> = cx.model[Pi].deliveries.iter().map(|(a, _)| *a).filter(|a| !activity::is_there(cx.model, *a)).collect();
-        for agent in stale_deliveries {
-            cx.model[Pi].deliveries.remove(&agent);
-        }
+        prompts::start(cx);
+        begin_load_pi(cx);
     }
 
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        if let Some(launch::News::Runs { child, .. }) = news.of() {
+            if let Some(launch::Speaker::Agent(agent)) = cx.model[launch::Launches].get(*child).and_then(|s| s.speaker)
+                && let Some(started) = harness::started(cx.model, agent)
+                && started.child == *child
+                && started.harness.as_str() == "pi"
+            {
+                let version = started.program.version;
+                extension::record_start_child(cx, agent, version, Some(*child));
+            }
+            return;
+        }
+        if let Some(workspace::News::OnDisk(folders)) = news.of() {
+            let watched = pi_watch_set(cx.model);
+            if folders.iter().any(|f| watched.contains(f) || watched.iter().any(|w| w.way_to(f).is_some())) {
+                begin_load_pi(cx);
+            }
+            return;
+        }
         let Some(it) = news.of::<activity::News>() else {
             return;
         };
         match it {
             activity::News::Saw { agent, seen } => {
+                if let Some(conv) = &seen.conversation {
+                    let conv_gen = cx.model[Pi].conversations.get(agent).map_or(0, |(_, g)| *g);
+                    cx.model[Pi].conversations.insert(*agent, (Some(conv.conversation.clone()), conv_gen));
+                }
                 ensure_started_recorded(cx, *agent);
                 prompts::on_saw(cx, *agent, seen);
             }
@@ -107,9 +145,12 @@ impl Domain for Pi {
                 prompts::on_activity_changed(cx, *agent, to);
             }
             activity::News::Apart(agent) => {
+                let next_gen = cx.model[Pi].conversations.get(agent).map_or(1, |(_, g)| g.saturating_add(1));
+                cx.model[Pi].conversations.insert(*agent, (None, next_gen));
                 prompts::on_apart(cx, *agent);
             }
             activity::News::Gone(agent) => {
+                cx.model[Pi].conversations.remove(agent);
                 prompts::on_gone(cx, *agent);
                 extension::on_gone(cx, *agent);
             }
@@ -118,11 +159,12 @@ impl Domain for Pi {
     }
 
     fn next(model: &Model, now: Now) -> Option<Moment> {
-        prompts::next(model, now)
+        [prompts::next(model, now), models::next(model, now)].into_iter().flatten().min()
     }
 
     fn due(cx: &mut Cx<'_>) {
         prompts::due(cx);
+        models::maybe_refresh_cli_models(cx);
     }
 
     fn check(model: &Model) {
@@ -132,15 +174,118 @@ impl Domain for Pi {
     }
 }
 
-fn ensure_started_recorded(cx: &mut Cx<'_>, agent: AgentId) {
-    if cx.model[Pi].started.get(&agent).is_some() {
+/// Returns the agent's current tracked `(Option<ConversationId>, conv_gen)`.
+pub(super) fn current_conversation(model: &Model, agent: AgentId) -> (Option<ConversationId>, u64) {
+    if let Some((conv, conv_gen)) = model[Pi].conversations.get(&agent) {
+        let resolved = conv.clone().or_else(|| harness::started(model, agent).and_then(|s| s.conversation.clone()));
+        return (resolved, *conv_gen);
+    }
+    let resolved = harness::started(model, agent).and_then(|s| s.conversation.clone());
+    (resolved, 0)
+}
+
+fn pi_home_dir(model: &Model) -> Option<Place> {
+    model.engine.home()?.inside(PI_FACTS.home)
+}
+
+fn pi_watch_set(model: &Model) -> BTreeSet<Place> {
+    let mut set = BTreeSet::new();
+    if let Some(integ) = model[Pi].integration.get(&()) {
+        for folder in extension::watch_folders(integ) {
+            set.insert(folder);
+        }
+    }
+    if let Some(home) = pi_home_dir(model) {
+        set.insert(home);
+    }
+    set
+}
+
+pub(super) fn sync_watches(cx: &mut Cx<'_>) {
+    workspace::watch_for(cx, "pi", pi_watch_set(cx.model));
+}
+
+fn begin_load_pi(cx: &mut Cx<'_>) {
+    if cx.waiting::<PiLoaded>().next().is_some() {
         return;
     }
+    let setup = cx.model.engine.setup();
+    let work = LoadPi {
+        data: setup.data.clone(),
+        os: setup.os.as_str().to_owned(),
+        installed: setup.installed.as_ref().map(|v| v.as_str().to_owned()),
+        bundled: setup.integrations.clone(),
+        is_tried: setup.is_tried,
+        pi_home: pi_home_dir(cx.model),
+    };
+    let _ = cx.begin(on::work(work), PiLoaded);
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct LoadPi {
+    data: Place,
+    os: String,
+    installed: Option<String>,
+    bundled: Option<Place>,
+    is_tried: bool,
+    pi_home: Option<Place>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct PiDiskData {
+    integration: Option<extension::Integration>,
+    local_models: Option<models::SettingsModels>,
+}
+
+impl Work for LoadPi {
+    type Made = PiDiskData;
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Looks;
+    const AT_MOST: Duration = LOAD_PI_WAIT;
+    fn work(self, outside: &mut dyn Outside) -> Result<PiDiskData, Refusal> {
+        let files = outside.files();
+        let integration = extension::discover_integration(files, &self.data, &self.os, self.installed.as_deref(), self.bundled.as_ref(), self.is_tried);
+        let local_models = self.pi_home.as_ref().and_then(|home| models::read_settings_models(files, home));
+        Ok(PiDiskData { integration, local_models })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct PiLoaded;
+impl Step for PiLoaded {
+    type Came = PiDiskData;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<PiDiskData, Refusal>) -> Outcome<Done> {
+        if let Ok(data) = came {
+            extension::set_integration(cx, data.integration);
+            if let Some(local) = data.local_models {
+                models::set_local_models(cx, local);
+            }
+            models::maybe_refresh_cli_models(cx);
+        }
+        Ok(Done {}.into())
+    }
+}
+impl Unasked for PiLoaded {
+    fn still(&self, _cx: &Cx<'_>) -> bool {
+        true
+    }
+}
+
+fn ensure_started_recorded(cx: &mut Cx<'_>, agent: AgentId) {
     let Some(started) = harness::started(cx.model, agent) else {
         return;
     };
-    if started.harness.as_str() == "pi" {
-        extension::record_start(cx, agent, started.program.version);
+    if started.harness.as_str() != "pi" {
+        return;
+    }
+    let current_child = started.child;
+    let needs_record = match cx.model[Pi].started.get(&agent) {
+        None => true,
+        Some(saved) => saved.child.is_some_and(|prev| prev != current_child.get()),
+    };
+    if needs_record {
+        extension::record_start_child(cx, agent, started.program.version, Some(current_child));
     }
 }
 
@@ -153,7 +298,7 @@ pub static PI: PiAdapter = PiAdapter;
 
 const PI_INSTALLS: Installs = Installs {
     folders: &[
-        Folder { var: Some("PI_CODING_AGENT_DIR"), at: &[], inside: "bin", keeps: Keeps::Programs },
+        Folder { var: Some("PI_CODING_AGENT_DIR"), at: &[".pi/agent"], inside: "bin", keeps: Keeps::Programs },
         Folder { var: None, at: &[".local/bin", ".npm-global/bin"], inside: "", keeps: Keeps::Programs },
     ],
     npm: Some("@earendil-works/pi-coding-agent"),
@@ -204,7 +349,8 @@ impl Harness for PiAdapter {
             args.extend(loaded.args);
         }
 
-        // 2. Conversation selection (`--session-id`, and `--fork` for copies).
+        // 2. Conversation selection (`--session <file>` when resuming a discovered transcript,
+        //    `--session-id` for new chats, and `--fork` + `--session-id` for copies).
         let conversation = match &ready.wish.talk {
             Talk::New => {
                 let conv = ConversationId::named(ready.fresh).expect("a fresh UUID is a valid conversation id");
@@ -212,7 +358,11 @@ impl Harness for PiAdapter {
                 Some(conv)
             }
             Talk::GoesOn { conversation, .. } => {
-                args.extend(["--session-id".into(), conversation.local.as_str().into()]);
+                if let Some(file) = ready.conversation_file {
+                    args.extend(["--session".into(), String::from(file.clone())]);
+                } else {
+                    args.extend(["--session-id".into(), conversation.local.as_str().into()]);
+                }
                 Some(conversation.clone())
             }
             Talk::CopyOf(source) => {
@@ -274,6 +424,10 @@ impl Harness for PiAdapter {
         }
     }
 
+    fn first_prompt(&self, cx: &mut Cx<'_>, agent: AgentId, text: Text) -> Result<On<()>, Refusal> {
+        prompts::act_first_prompt(cx, agent, text)
+    }
+
     fn needs(&self, model: &Model, agent: AgentId, offer: OfferKind) -> Option<bool> {
         extension::needs(model, agent, offer)
     }
@@ -287,6 +441,16 @@ impl Harness for PiAdapter {
     }
 }
 
+fn push_allowed_tools(args: &mut Vec<String>, allowed: &[&str]) {
+    if allowed.is_empty() {
+        // Never omit tool restrictions when a profile/confinement intersection is empty:
+        // omitting `--tools` would silently restore Pi's default write and shell tools.
+        args.push("--no-tools".into());
+    } else {
+        args.extend(["--tools".into(), allowed.join(",")]);
+    }
+}
+
 fn apply_confinement(args: &mut Vec<String>, ready: &Ready<'_>) -> (Confinement, bool) {
     if matches!(ready.confine, Confinement::ReadOnly | Confinement::NotKnown) {
         let mut allowed: Vec<&str> = READ_ONLY_TOOLS.to_vec();
@@ -296,9 +460,7 @@ fn apply_confinement(args: &mut Vec<String>, ready: &Ready<'_>) -> (Confinement,
             }
             allowed.retain(|t| !tools.without.contains(*t));
         }
-        if !allowed.is_empty() {
-            args.extend(["--tools".into(), allowed.join(",")]);
-        }
+        push_allowed_tools(args, &allowed);
         args.extend(["--exclude-tools".into(), "mcp__*".into(), "--no-mcp".into()]);
         return (Confinement::ReadOnly, false);
     }
@@ -306,15 +468,11 @@ fn apply_confinement(args: &mut Vec<String>, ready: &Ready<'_>) -> (Confinement,
     if let Some(tools) = ready.tools {
         let shell = if let Some(only) = &tools.only {
             let allowed: Vec<&str> = only.iter().map(String::as_str).filter(|t| !tools.without.contains(*t) && (ready.shell || *t != "bash")).collect();
-            if !allowed.is_empty() {
-                args.extend(["--tools".into(), allowed.join(",")]);
-            }
+            push_allowed_tools(args, &allowed);
             ready.shell && allowed.contains(&"bash")
         } else if !ready.shell {
             let allowed: Vec<&str> = NO_SHELL_TOOLS.iter().copied().filter(|t| !tools.without.contains(*t)).collect();
-            if !allowed.is_empty() {
-                args.extend(["--tools".into(), allowed.join(",")]);
-            }
+            push_allowed_tools(args, &allowed);
             false
         } else if !tools.without.is_empty() {
             let excluded: Vec<&str> = tools.without.iter().map(String::as_str).collect();

@@ -45,6 +45,10 @@ pub trait Harness: Sync {
     /// Only `tell` calls it, and has asked before whether that can be. What came of it comes. For one that is at work by then, and can
     /// only do it later, that is `not_now`: every other refusal lasts.
     fn act(&self, cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal>;
+    /// Delivers an agent's held startup prompt (`sessions.first`) ahead of any later parked prompt.
+    fn first_prompt(&self, cx: &mut Cx<'_>, agent: AgentId, text: Text) -> Result<On<()>, Refusal> {
+        self.act(cx, agent, Do::Prompt(text))
+    }
     /// Whether an agent of its harness needs this, and whether only a new start helps it. **A stand-in:** whoever sees that files or
     /// versions change says it.
     #[allow(unused_variables, reason = "the names say what each is given")]
@@ -182,6 +186,8 @@ pub struct Ready<'a> {
     pub account: Option<&'a Account>,
     /// What it is given with the start. (One that it takes only later isn't here.)
     pub prompt: Option<&'a Text>,
+    /// The discovered transcript file on disk when resuming an existing conversation (`Talk::GoesOn`).
+    pub conversation_file: Option<&'a Place>,
     /// It is to be kept from this, and is to have no shell if that says so. If the harness can't, the adapter needn't say it: what it
     /// says in `Own` is compared.
     pub confine: Confinement,
@@ -232,6 +238,8 @@ pub struct Conversation {
     /// Where its agent worked.
     pub folder: Option<Place>,
     pub began: Option<Wall>,
+    /// Transcript file on disk, when discovered (`--session <file>`).
+    pub file: Option<Place>,
 }
 
 /// All that a core knows.

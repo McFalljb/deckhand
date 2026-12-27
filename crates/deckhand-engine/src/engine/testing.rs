@@ -685,6 +685,7 @@ pub fn setup() -> Setup {
         arch: text("x86_64"),
         version: None,
         installed: Some(text("1.0-0123456789ab")),
+        integrations: None,
         failed_version: None,
         is_tried: false,
         gives_way: false,

@@ -509,6 +509,7 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         (confine, shell) = (confine.max(before.confinement).min(Confinement::ReadOnly), shell && before.shell);
     }
     let wish = &now;
+    let conversation_file = on_disk.and_then(|found| found.them.first()?.file.as_ref());
     let mut own = adapter.plan(&Ready {
         model: see.model,
         wish,
@@ -517,6 +518,7 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         program,
         account: asked.settled.account.as_ref().map(|it| &it.account),
         prompt,
+        conversation_file,
         confine,
         shell,
         tools: wish.picked.as_ref().map(|it| &it.tools),

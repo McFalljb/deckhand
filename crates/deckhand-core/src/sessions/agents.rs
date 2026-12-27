@@ -448,6 +448,7 @@ pub(super) fn ends(cx: &mut Cx<'_>, agent: AgentId, by: &Caller, why: Option<&st
         drops(cx, agent, &cancelled());
         looks_no_more(cx, agent);
         cx.model[Sessions].first.remove(&agent);
+        harness::set_first_pending(cx, agent, false);
         if !programs.is_empty() {
             activity::stops(cx, agent, by.clone(), why.map(Line::cleaned));
         } else if was_starting {

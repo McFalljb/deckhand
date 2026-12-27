@@ -291,6 +291,7 @@ impl Home {
                     arch: text("x86_64"),
                     version: None,
                     installed: None,
+                    integrations: None,
                     failed_version: None,
                     is_tried: false,
                     gives_way: false,

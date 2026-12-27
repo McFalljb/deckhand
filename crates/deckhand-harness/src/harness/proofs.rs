@@ -100,7 +100,7 @@ fn saw(major: u32, wish: &Wish) -> Saw {
     let program = Program { at: place("/home/ada/bin/scripted"), is, version: Some(Release { major, minor: 0, patch: 0 }) };
     let them = match &wish.talk {
         Talk::New => vec![],
-        Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) => vec![Conversation { conversation: conversation.clone(), folder: None, began: None }],
+        Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) => vec![Conversation { conversation: conversation.clone(), folder: None, began: None, file: None }],
     };
     Saw { looked: looked(wish), program: Sought::There(program), conversation: Some(Found { them, whole: Ok(()) }), works_in: WorksIn::named(&wish.folder) }
 }

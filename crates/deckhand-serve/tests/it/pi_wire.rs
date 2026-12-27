@@ -25,7 +25,7 @@ use deckhand_core::{
     },
     model::{place::Place, rows::Change},
 };
-use deckhand_files::sqlite::rows::FAR;
+use deckhand_files::{credentials::Places, sqlite::rows::FAR, system::Trash};
 use deckhand_holder_wire::Moment;
 use deckhand_os::{places, poll, process, sock, wake::Waker};
 use deckhand_protocol::{
@@ -42,15 +42,20 @@ use deckhand_protocol::{
     hello::{Client as Kind, ClientRun, Hello, IntegrationHello, Welcome, WindowHello, write_hello},
     id::{AgentId, ClientId, RequestId},
     limits::FRAME_BYTES_MAX,
-    message::{Answer, Call, CallWhat, ClientMessage, CoreMessage, Final, FromCore, GivePrompt, Request, Said, read_core, write},
+    message::{Answer, Call, CallWhat, ClientMessage, CoreMessage, Final, FromCore, GivePrompt, Ping, Request, Said, ViewSubscribe, read_core, write},
     number::Count,
     text::{HarnessId, Line, Secret, Wall},
     version::PROTOCOL,
+    view::{OneView, Replica, Selector, ViewName},
 };
-use deckhand_serve::link::{Around, ByteStream, Door, End, Links, Parts, serve, the_lock};
+use deckhand_serve::{
+    io::workers::Workers,
+    link::{Around, ByteStream, Door, End, Links, Parts, serve, the_lock},
+};
 use serde_json::json;
 
-const SOON: Duration = Duration::from_secs(30);
+/// Bounded timeout for synchronous wire handshakes and responses.
+const SOON: Duration = Duration::from_secs(5);
 static BEGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
 static RUNS: AtomicU64 = AtomicU64::new(100);
 
@@ -62,6 +67,7 @@ type Rows = BTreeMap<(String, String), String>;
 
 struct World {
     links: Links,
+    workers: Workers,
     rows: Arc<Mutex<Rows>>,
     revision: u64,
 }
@@ -132,9 +138,15 @@ impl Holder for World {
     }
 }
 impl Process for World {
-    fn start(&mut self, _: Slot, _: Box<dyn Job>) {}
-    fn cancel(&mut self, _: Slot) {}
-    fn guards(&mut self, _: Vec<Guarded>) {}
+    fn start(&mut self, slot: Slot, job: Box<dyn Job>) {
+        self.workers.start(slot, job);
+    }
+    fn cancel(&mut self, slot: Slot) {
+        self.workers.cancel(slot);
+    }
+    fn guards(&mut self, all: Vec<Guarded>) {
+        self.workers.guards(all);
+    }
     fn own_file(&self, _: &Place, _: usize) -> Result<Option<Vec<u8>>, Refusal> {
         Ok(None)
     }
@@ -152,6 +164,7 @@ impl Log for World {
 
 struct Home {
     _root: tempfile::TempDir,
+    home: PathBuf,
     run: PathBuf,
     data: PathBuf,
     rows: Arc<Mutex<Rows>>,
@@ -159,10 +172,24 @@ struct Home {
 
 impl Home {
     fn new() -> Self {
-        let root = tempfile::Builder::new().prefix("dhpi").tempdir_in(fs::canonicalize("/tmp").unwrap()).unwrap();
-        let [run, data] = ["run", "data"].map(|name| root.path().join(name));
+        let root = tempfile::Builder::new().prefix("dhpi").tempdir().unwrap();
+        let [home, run, data] = ["home", "run", "data"].map(|name| root.path().join(name));
+        fs::create_dir(&home).unwrap();
         fs::create_dir(&data).unwrap();
-        Self { _root: root, run, data, rows: Arc::default() }
+
+        // Seed bundled Pi integration so production boot loads & validates against the real manifest.
+        let integ = data.join("v2/integrations/pi");
+        fs::create_dir_all(integ.join("extensions/deckhand")).unwrap();
+        fs::create_dir_all(integ.join("extensions/voice-input")).unwrap();
+        fs::write(
+            integ.join("extensions.json"),
+            r#"{"extensions":[{"name":"deckhand","required":true,"default":true,"does":"Core bridge"},{"name":"voice-input","required":false,"default":false,"does":"Voice input"}]}"#,
+        )
+        .unwrap();
+        fs::write(integ.join("extensions/deckhand/index.ts"), "export default 1;").unwrap();
+        fs::write(integ.join("extensions/voice-input/index.ts"), "export default 2;").unwrap();
+
+        Self { _root: root, home, run, data, rows: Arc::default() }
     }
 
     fn place(&self) -> PathBuf {
@@ -274,35 +301,44 @@ impl Home {
 
     fn start(&self) -> RunningCore {
         let (to, began) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let is_over = stop.clone();
+        let home_dir = self.home.clone();
         let run = self.run.clone();
         let data = self.data.clone();
         let rows = self.rows.clone();
-        let socket = self.socket();
+        let socket_path = self.socket();
 
         let thread = thread::spawn(move || {
             let lock = the_lock(&data, Duration::from_millis(500))?.expect("lock free");
             serve(&run, lock, |links| {
                 links.set_last_words(Duration::from_millis(500));
                 to.send((links.door(), links.waker())).unwrap();
+                let workers = Workers::new(Places { home: Some(home_dir.clone()), data: data.clone(), run: Some(run.clone()), ..Places::default() }, Trash::Folder(data.join("Trash")), links.waker());
+                let ends = workers.clone();
+                let mut ready = Some(ready_tx);
                 let text = |s: &str| Line::new(s).unwrap();
+                let home_place = Place::new(home_dir.to_str().unwrap()).unwrap();
+                let data_place = Place::new(data.to_str().unwrap()).unwrap();
+                let sock_place = Place::new(socket_path.to_str().unwrap()).unwrap();
                 Ok(Parts {
-                    io: Box::new(World { links: links.clone(), rows, revision: 0 }),
+                    io: Box::new(World { links: links.clone(), workers: workers.clone(), rows, revision: 0 }),
                     setup: Box::new(move |window| Setup {
-                        home: Place::new("/fake/home").unwrap(),
-                        data: Place::new("/fake/data").unwrap(),
+                        home: home_place,
+                        data: data_place,
                         home_said: None,
                         name: text("pi-wire"),
                         os: text("linux"),
                         arch: text("x86_64"),
                         version: None,
                         installed: None,
+                        integrations: None,
                         failed_version: None,
                         is_tried: false,
                         gives_way: false,
                         temporary: vec![],
-                        socket: Place::new("/run/core.sock").unwrap(),
+                        socket: sock_place,
                         boot: "pi-wire".into(),
                         managed: false,
                         runs_without_login: true,
@@ -311,18 +347,27 @@ impl Home {
                         holder_needs: HOLDER_NEEDS,
                         began_with: BeganWith::default(),
                     }),
-                    around: Around { now: mono, ended: Box::new(|| None), is_told_to_end: Box::new(move || is_over.load(Ordering::SeqCst)), gives_way: None, holder: None },
-                    last: Box::new(|_| true),
+                    around: Around {
+                        now: mono,
+                        ended: Box::new(move || {
+                            // `ended` is first called inside `live()`, AFTER `links.listen` and `window.token` publish.
+                            if let Some(tx) = ready.take() {
+                                let _ = tx.send(());
+                            }
+                            workers.take()
+                        }),
+                        is_told_to_end: Box::new(move || is_over.load(Ordering::SeqCst)),
+                        gives_way: None,
+                        holder: None,
+                    },
+                    last: Box::new(move |within| ends.end(within)),
                 })
             })
         });
 
-        let (door, waker) = began.recv().expect("core starts");
-        let t0 = Instant::now();
-        while sock::connect(&socket).is_err() {
-            assert!(t0.elapsed() < SOON, "core never listened");
-            thread::sleep(Duration::from_millis(2));
-        }
+        let (door, waker) = began.recv_timeout(SOON).expect("core starts");
+        // Deterministic event-driven readiness: unblocks the instant `live()` begins listening.
+        ready_rx.recv_timeout(SOON).expect("core began listening");
         RunningCore { stop, door, waker, thread: Some(thread) }
     }
 }
@@ -361,6 +406,7 @@ struct WireClient {
     bytes: Vec<u8>,
     calls: VecDeque<Call>,
     seq: u64,
+    ping_seq: u64,
     run: u64,
 }
 impl WireClient {
@@ -371,7 +417,7 @@ impl WireClient {
         for end in [&write, &read] {
             rustix::io::ioctl_fionbio(end, false).unwrap();
         }
-        Self { write, read, bytes: vec![], calls: VecDeque::new(), seq: 0, run: RUNS.fetch_add(1, Ordering::SeqCst) }
+        Self { write, read, bytes: vec![], calls: VecDeque::new(), seq: 0, ping_seq: 0, run: RUNS.fetch_add(1, Ordering::SeqCst) }
     }
 
     fn connect_window(core: &RunningCore) -> Self {
@@ -383,7 +429,7 @@ impl WireClient {
         for end in [&write, &read] {
             rustix::io::ioctl_fionbio(end, false).unwrap();
         }
-        Self { write, read, bytes: vec![], calls: VecDeque::new(), seq: 0, run: RUNS.fetch_add(1, Ordering::SeqCst) }
+        Self { write, read, bytes: vec![], calls: VecDeque::new(), seq: 0, ping_seq: 0, run: RUNS.fetch_add(1, Ordering::SeqCst) }
     }
 
     fn send_raw(&mut self, message: &[u8]) {
@@ -433,6 +479,42 @@ impl WireClient {
                 Ok(n) => self.bytes.extend_from_slice(&buf[..n]),
                 Err(e) if e.kind() == ErrorKind::ConnectionReset => return None,
                 Err(e) => panic!("read failed: {e}"),
+            }
+        }
+    }
+
+    /// Deterministic FIFO round-trip barrier: sends `Ping` and waits for `Pong`, asserting that
+    /// ZERO `CoreMessage::Call` frames arrived ahead of `Pong`.
+    fn assert_no_call_before_pong(&mut self) {
+        assert!(self.calls.is_empty(), "unexpected buffered call before Ping: {:?}", self.calls);
+        self.ping_seq += 1;
+        let n = Count::new(self.ping_seq).unwrap();
+        self.say(&ClientMessage::Ping(Ping { n }));
+        loop {
+            match self.recv(SOON).expect("pong response") {
+                CoreMessage::Pong(p) if p.n == n => return,
+                CoreMessage::Call(call) => panic!("unexpected Call arrived before readiness: {call:?}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Subscribes to `ViewName::Settings` and blocks until Pi's bundled extension appears in the view
+    /// (deterministic event-driven wait for `LoadPi` completion, zero sleeps).
+    fn wait_for_pi_extension_loaded(&mut self, ext_name: &str) {
+        self.say(&ClientMessage::ViewSubscribe(ViewSubscribe { views: vec![Selector::View(OneView { view: ViewName::Settings })] }));
+        let mut replica = Replica::default();
+        let deadline = Instant::now() + SOON;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let msg = self.recv(left).expect("Settings view update with loaded Pi extension");
+            match msg {
+                CoreMessage::ViewFull(full) => replica.full(full),
+                CoreMessage::ViewDelta(delta) => replica.delta(delta).unwrap(),
+                _ => continue,
+            }
+            if replica.views().settings.as_ref().is_some_and(|s| s.extensions.iter().any(|e| e.extension.as_str() == ext_name)) {
+                return;
             }
         }
     }
@@ -500,8 +582,10 @@ fn pi_wire_readiness_first_prompt_and_turn_lifecycle() {
         integration: pi_integration(vec![IntegrationAbility::Prompt, IntegrationAbility::Interrupt, IntegrationAbility::Reload, IntegrationAbility::Rename]),
     }));
 
-    // Link alone is NOT readiness: no prompt may leave before `Fact::Now`.
-    assert!(bridge.recv(Duration::from_millis(80)).is_none(), "no prompt may arrive before Fact::Now");
+    // Link alone is NOT readiness: deterministic FIFO barrier proves no prompt leaves before `Fact::Now`.
+    let st_pre = window.ask(&win_welcome, AgentStatus { agent: AgentRef::Agent(agent), tail: None });
+    assert!(matches!(window.wait_final(st_pre), Final::Ok(_)));
+    bridge.assert_no_call_before_pong();
 
     // Report `Fact::Now(turn: false)` -> core immediately dispatches the held first prompt over the real socket.
     let report_id = bridge.ask(&bridge_welcome, AgentReport { facts: vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] })], conversation: None, began: None, takes_news: None });
@@ -584,9 +668,17 @@ fn pi_wire_extension_choice_persists_across_core_restart() {
         let mut core = home.start();
         let mut window = WireClient::connect_window(&core);
         let win_welcome = window.hello(Kind::Window(WindowHello { token: home.window_token() }));
+        window.wait_for_pi_extension_loaded("voice-input");
 
         let req = window.ask(&win_welcome, AgentExtension { harness: HarnessId::new("pi").unwrap(), extension: Line::new("voice-input").unwrap(), on: true });
         assert!(matches!(window.wait_final(req), Final::Ok(_)));
+
+        // Unknown extension is refused against the real loaded manifest.
+        let bad = window.ask(&win_welcome, AgentExtension { harness: HarnessId::new("pi").unwrap(), extension: Line::new("not-in-manifest").unwrap(), on: true });
+        match window.wait_final(bad) {
+            Final::Refused(r) => assert_eq!(r.refusal.code(), ErrorCode::BadArguments),
+            other => panic!("expected BadArguments for unknown extension, got {other:?}"),
+        }
 
         // Non-user agent caller is refused with `UserOnly`.
         let mut bridge = WireClient::connect(&home);

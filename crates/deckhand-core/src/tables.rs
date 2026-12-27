@@ -65,7 +65,7 @@ domains! {
     acp: Acp [Terminals Launches Activity Harnesses];
     claude: Claude [Terminals Activity Usage Memory Harnesses];
     agents: Agents [Terminals Activity Usage Memory Harnesses Acp];
-    pi: Pi [Policy Activity Harnesses];
+    pi: Pi [Policy Launches Workspace Activity Harnesses];
     acp_harness: AcpHarness [Activity Harnesses Acp];
     sessions: Sessions [Settings Policy Workspace Docs Terminals Launches Activity Library Harnesses];
     mail: Mail [Workspace Activity Harnesses Sessions];

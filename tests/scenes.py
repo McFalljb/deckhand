@@ -7,20 +7,14 @@ Which scenes (tests/scenes.txt lists them, with their areas, tags and typical ti
   --required        the required ones (what CI runs on main)
   --pr-smoke        the quick non-CEF subset of required scenes (what CI runs on native PRs)
   --changed [BASE]  the scenes whose areas hold a file changed since BASE (default: main's merge
-                    base), committed or not, plus the smoke scenes. An @core file (state.odin,
-                    commands.odin...) adds the required scenes and the scenes whose area names
-                    its changed lines mention (browser_..., claude_...); a large @core change
-                    (over CORE_MAX_LINES lines) or an @all file (the build, the script engine,
-                    this runner) runs everything
+                    base), committed or not, plus smoke. @core adds required scenes; @all runs everything.
   --area PATH       the scenes whose areas cover PATH (a file, or a folder prefix such as src/native)
   --shard I/N       of those, shard I of N (balanced by the typical times)
   --ci              leave out the scenes tagged noci
 
-The cores and holders a scene leaves running are killed after it (core_sweep).
-
-It builds once (./build.sh and ./build.sh fake-app; skipped when both are newer than every file
-they are built from; --build to build anyway, --no-build to skip: each scene still refuses a stale
-build/deckhand), runs -j scenes at a time (scenes that share a lock tag one at a time,
+Cargo builds the Rust programs once. Each attempt has a private home, a launch record
+(build/scenes/<name>.launch.json) and its own cleanup guard. A scene marked `waits PIECE`
+is counted but never started. Runs -j scenes at a time (one at a time per lock,
 --cef-jobs Chromium scenes at a time), retries a failed scene once and reports it as FLAKY if
 the retry passes, then prints a table: result, time, log. Each scene stops at its first failed
 check or wait (DECKHAND_SCRIPT_FAIL_FAST=1; --no-fail-fast to run every line) and is killed after
@@ -34,15 +28,21 @@ Other commands: --list (the scenes and why they would run), --check-map (every s
 some scene's areas, in @all or in @unit; every area glob matches a file).
 """
 import argparse
+import ctypes
+import errno
 import fnmatch
+import hashlib
 import json
 import os
+from pathlib import Path
 import re
+import secrets
+import select as io_select
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
@@ -55,7 +55,7 @@ TAGS = {"smoke", "pr-smoke", "cef", "alone", "noci", "idle"} | set(LOCKS)
 TIERS = ("required", "full", "manual", "paid")
 GHA = os.environ.get("GITHUB_ACTIONS") == "true"
 IDLE_JOBS = 2  # idle scenes at a time, beside the -j others
-# The memory budget (total RSS of the runner's process group, as a memory guard counts it): what a
+# The memory budget (total RSS of the attempts' process groups): what a
 # scene grows to (a busy Chromium scene 0.6-1.1 GB, an idle one ~0.6, any other ~0.17), and for
 # how long after its start it may still be growing (counted at that size meanwhile)
 MEM_NEED = {"cef": 1.0 * 2**30, "idle": 0.6 * 2**30, "other": 0.2 * 2**30}
@@ -63,8 +63,8 @@ MEM_YOUNG = 20.0
 # a scene is killed after max(TIMEOUT_MIN, TIMEOUT_X * its typical time) (--timeout: one for all)
 # (SCENE_TIMEOUT_X: CI's slower runners use more)
 TIMEOUT_X, TIMEOUT_MIN = float(os.environ.get("SCENE_TIMEOUT_X", "3")), 120
-# an @core change of more lines than this runs everything (a refactor, not an edit)
-CORE_MAX_LINES = 300
+PROGRAMS = {"window": "deckhand", "core": "deckhand-core-serve", "holder": "deckhand-core",
+            "cli": "deckhand-cli", "fake_app": "deckhand-fake-app"}
 
 
 class Scene:
@@ -72,6 +72,7 @@ class Scene:
         self.name, self.tier, self.tags, self.secs, self.areas = name, tier, tags, secs, areas
         self.command = command or f"tests/scripts/{name}.sh"
         self.why = ""
+        self.waits = ""
 
     def covers(self, path):
         return any(fnmatch.fnmatchcase(path, a) for a in self.areas)
@@ -92,10 +93,20 @@ def load():
                 continue
             if tier not in TIERS:
                 sys.exit(f"scenes.txt:{n}: {name}: tier {tier!r} is not one of {', '.join(TIERS)}")
-            tagset = {t for t in tags.replace(",", " ").split()}
-            if tagset - TAGS:
-                sys.exit(f"scenes.txt:{n}: {name}: unknown tags {', '.join(sorted(tagset - TAGS))}")
-            scenes.append(Scene(name, tier, tagset, float(secs or 30), areas.split(), command))
+            tags = tags.replace(",", " ").split()
+            piece = ""
+            if "waits" in tags:
+                i = tags.index("waits")
+                if i + 1 == len(tags) or not re.fullmatch(r"[A-Z][A-Za-z0-9.-]*", tags[i + 1]):
+                    sys.exit(f"scenes.txt:{n}: {name}: waits needs a piece name")
+                piece = tags[i + 1]
+                del tags[i:i + 2]
+            unknown = set(tags) - TAGS
+            if unknown:
+                sys.exit(f"scenes.txt:{n}: {name}: unknown tags {', '.join(sorted(unknown))}")
+            scene = Scene(name, tier, set(tags), float(secs or 30), areas.split(), command)
+            scene.waits = piece
+            scenes.append(scene)
     names = [s.name for s in scenes]
     dup = {x for x in names if names.count(x) > 1}
     if dup:
@@ -122,186 +133,11 @@ def changed_files(base):
     return base, sorted(files)
 
 
-CASE_RE = re.compile(r"^\s*case\s+([^:]+):")
-PROC_RE = re.compile(r"^\s*(\w+)\s*::\s*(?:proc|struct|enum|union)\b")
-# Overly generic single-word stems that appear across unrelated core edits (e.g. `file_path`,
-# `frame`, `title`, `pane` in the window's files); scenes using these files are still selected
-# directly whenever those files change, just not via incidental mentions in @core diffs.
-GENERIC_STEMS = frozenset({
-    "file", "home", "frame", "frames", "change", "pane", "title", "action",
-    "actions", "term", "socket", "state", "toast", "tab", "row", "text",
-    "view", "line", "path", "dir", "name", "list", "menu", "mode", "open",
-    "close", "copy", "drop", "edit", "save", "load", "send", "read", "run",
-    "wait", "time", "size", "type", "kind", "info", "data", "core",
-    "main", "app", "ui", "log", "err", "cmd", "key", "pos", "box",
-    "bar", "win",
-})
+SOURCE = ("crates/", "src/", "window/", "examples/", "tests/scripts/", "integrations/", "tools/")
 
 
-def strip_comment(line):
-    """Strip a `//` line comment outside double-quoted or backtick strings."""
-    out, i, n, q = [], 0, len(line), None
-    while i < n:
-        c = line[i]
-        if q:
-            out.append(c)
-            if c == "\\" and q != "`" and i + 1 < n:
-                out.append(line[i + 1])
-                i += 2
-                continue
-            if c == q:
-                q = None
-            i += 1
-        elif c in ('"', "`"):
-            q = c
-            out.append(c)
-            i += 1
-        elif c == "/" and i + 1 < n and line[i + 1] == "/":
-            break
-        else:
-            out.append(c)
-            i += 1
-    return "".join(out)
-
-
-def _narrow_pair(old, new, seps=";?"):
-    """For a 1-line edit, keep only the clause(s) around the changed span so adding one item to
-    a one-line dispatch/ternary does not mention unrelated siblings on the same line."""
-    i, n = 0, min(len(old), len(new))
-    while i < n and old[i] == new[i]:
-        i += 1
-    j = 0
-    while j < n - i and old[len(old) - 1 - j] == new[len(new) - 1 - j]:
-        j += 1
-
-    def slice_clause(s, lo, hi):
-        while lo > 0 and s[lo - 1] not in seps:
-            lo -= 1
-        while hi < len(s) and s[hi] not in seps:
-            hi += 1
-        return s[lo:hi]
-
-    a, b = slice_clause(old, i, len(old) - j), slice_clause(new, i, len(new) - j)
-    if not re.search(r"[A-Za-z_][A-Za-z0-9_]*", a + " " + b):
-        return old, new
-    return a, b
-
-
-def enclosing_names(lines, lineno, skip_self_case=False):
-    """The case labels and the proc (or type) around line lineno (1-based) of a file's lines,
-    lower-case: an edit in a command's body names its command (case Worktree_Remove:).
-    Stops at top-level `}` and skips `case` labels inside already-closed nested blocks."""
-    names, case_seen, closed_indent = [], False, None
-    for i, ln in enumerate(reversed(lines[:max(0, lineno)])):
-        s = ln.lstrip()
-        if not s or s.startswith("//"):
-            continue
-        indent = len(ln) - len(s)
-        if i > 0 and s.startswith("}"):
-            if indent == 0:
-                break
-            closed_indent = indent if closed_indent is None else min(closed_indent, indent)
-            continue
-        m = CASE_RE.match(ln)
-        if m and not case_seen and (closed_indent is None or indent < closed_indent):
-            if not (i == 0 and skip_self_case):
-                names += [w.strip().lower() for w in m.group(1).split(",") if w.strip()]
-            case_seen = True
-            continue
-        m = PROC_RE.match(ln)
-        if m:
-            names.append(m.group(1).lower())
-            break
-    return names
-
-
-def core_changes(base, files):
-    """The changed lines (added or removed, lower-case, comments stripped) of these files since
-    base, with the names of the cases and procs they are in, and the number of changed lines."""
-    out, n = [], 0
-    for f in files:
-        try:
-            diff = git("diff", "-U0", base, "--", f)
-        except subprocess.CalledProcessError:
-            diff = ""
-        path = os.path.join(ROOT, f)
-        try:
-            lines = open(path, errors="replace").read().split("\n")
-        except OSError:
-            lines = []
-        if not diff.strip() and lines:  # untracked: all of it
-            diff = "\n".join("+" + ln for ln in lines)
-        dels, adds, hline = [], [], None
-
-        def flush_hunk():
-            if not dels and not adds and hline is None:
-                return
-            case_label_edit = False
-            if len(dels) == 1 and len(adds) == 1:
-                md, ma = CASE_RE.match(dels[0]), CASE_RE.match(adds[0])
-                if md and ma and dels[0][md.end():] == adds[0][ma.end():]:
-                    case_label_edit = True
-                    a, b = _narrow_pair(dels[0], adds[0], seps=",;:{}")
-                else:
-                    a, b = _narrow_pair(dels[0], adds[0])
-                out.append(a.lower())
-                out.append(b.lower())
-            else:
-                for x in dels + adds:
-                    out.append(x.lower())
-            if hline is not None:
-                out.extend(enclosing_names(lines, hline, skip_self_case=case_label_edit))
-            dels.clear()
-            adds.clear()
-
-        for ln in diff.splitlines():
-            m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", ln)
-            if m:
-                flush_hunk()
-                hline = int(m.group(1))
-            elif ln.startswith("-") and not ln.startswith("---"):
-                dels.append(strip_comment(ln[1:]))
-                n += 1
-            elif ln.startswith("+") and not ln.startswith("+++"):
-                adds.append(strip_comment(ln[1:]))
-                n += 1
-        flush_hunk()
-    return "\n".join(out), n
-
-
-def core_pick(s, text):
-    """The first of s's area names that text mentions, or None."""
-    return next((m for m in area_stems(s) if mentions(text, m)), None)
-
-
-def area_stems(s):
-    """What a scene's src/ areas are called in code: src/browser*.odin -> browser, src/app_tab.odin
-    -> app_tab; generic/short single-word stems left out."""
-    stems = []
-    for g in s.areas:
-        if not g.startswith("src/") or g.startswith("src/native/"):
-            continue
-        b = os.path.basename(g).split(".")[0].rstrip("*_")
-        if b.startswith("ui_"):
-            b = b[3:]
-        if len(b) < 4 or "*" in b:
-            continue
-        if b in GENERIC_STEMS:
-            continue
-        if b not in stems:
-            stems.append(b)
-    return stems
-
-
-def mentions(text, stem):
-    """stem matches a whole identifier or an underscore-delimited identifier token (`stem`,
-    `stem_...`, `..._stem`, e.g. claude in new_claude_session, worktree in worktree_remove),
-    singular or plural (unless the singular is a generic stem), never a bare substring (pane
-    does not match panel_action)."""
-    forms = {stem}
-    if stem.endswith("s") and len(stem) > 4 and stem[:-1] not in GENERIC_STEMS:
-        forms.add(stem[:-1])
-    return any(re.search(r"(?<![a-z0-9])" + re.escape(f) + r"(?![a-z0-9])", text) for f in forms)
+def matches(path, areas):
+    return any(fnmatch.fnmatchcase(path, g) or g.startswith(path.rstrip("/") + "/") for g in areas)
 
 
 def select(a, scenes, special):
@@ -310,7 +146,7 @@ def select(a, scenes, special):
         s.why = ""
     if a.names:
         out = []
-        for n in a.names:
+        for n in dict.fromkeys(a.names):
             s = by_name.get(n)
             if not s:
                 sys.exit(f"scenes: no scene {n!r} in tests/scenes.txt (--list shows them)")
@@ -322,41 +158,26 @@ def select(a, scenes, special):
         else:
             base, files = changed_files(a.changed or None)
             label = f"changed since {base[:12]}"
-        everything = [f for f in files if any(fnmatch.fnmatchcase(f, g) for g in special.get("@all", []))]
-        core = [f for f in files if f not in everything and any(fnmatch.fnmatchcase(f, g) for g in special.get("@core", []))]
-        core_why = {}  # scene name -> why an @core change selects it
-        if core and not everything:
-            if a.area:
-                everything = [core[0]]
-            else:
-                text, n = core_changes(base, core)
-                if n > CORE_MAX_LINES:
-                    everything = [f"{core[0]} ({n} lines changed in core files)"]
-                else:
-                    for s in scenes:
-                        if s.tier == "required":
-                            core_why[s.name] = f"{core[0]} (required)"
-                        else:
-                            stem = core_pick(s, text)
-                            if stem:
-                                core_why[s.name] = f"{core[0]} mentions {stem}"
+        files = [f for f in files if not f.endswith(".odin")]
+        everything = [f for f in files if matches(f, special.get("@all", []))]
+        core = [f for f in files if matches(f, special.get("@core", []))]
         out = []
         for s in scenes:
             if s.tier not in ("required", "full"):
                 continue
-            hits = [f for f in files if s.covers(f) or any(g.startswith(f.rstrip("/") + "/") for g in s.areas)]
+            hits = [f for f in files if matches(f, s.areas)]
             if everything:
                 s.why = f"{everything[0]} (every scene)"
             elif hits:
                 s.why = hits[0] + (f" +{len(hits) - 1}" if len(hits) > 1 else "")
-            elif s.name in core_why:
-                s.why = core_why[s.name]
+            elif core and s.tier == "required":
+                s.why = f"{core[0]} (required)"
             elif "smoke" in s.tags and not a.area:
                 s.why = "smoke"
             if s.why:
                 out.append(s)
-        unmapped = [f for f in files if f.startswith(("src/", "window/", "examples/", "tests/scripts/", "integrations/", "tools/"))
-                    and not any(s.covers(f) or any(g.startswith(f.rstrip("/") + "/") for g in s.areas) for s in scenes)
+        unmapped = [f for f in files if f.startswith(SOURCE)
+                    and not any(matches(f, s.areas) for s in scenes)
                     and not any(fnmatch.fnmatchcase(f, g) for g in special.get("@all", []) + special.get("@core", []) + special.get("@unit", []))]
         print(f"scenes: {label}: {len(files)} files", file=sys.stderr)
         if unmapped:
@@ -372,6 +193,7 @@ def select(a, scenes, special):
     if paid:
         sys.exit(f"scenes: {', '.join(paid)} start a real pi on paid models: never from this runner "
                  "(docs/DEVELOPING.md, \"Test mode and scenes\")")
+    out = [s for s in out if not s.waits]
     if a.shard:
         i, n = (int(x) for x in a.shard.split("/"))
         if not 1 <= i <= n:
@@ -387,8 +209,7 @@ def select(a, scenes, special):
 
 def check_map(scenes, special):
     tracked = git("ls-files").split()
-    src = [f for f in tracked if f.startswith(("src/", "window/", "examples/", "integrations/", "tools/", "tests/scripts/"))
-           and not f.endswith((".md",))]
+    src = [f for f in tracked if f.startswith(SOURCE) and not f.endswith((".md", ".odin"))]
     globs = special.get("@all", []) + special.get("@core", []) + special.get("@unit", [])
     bad = 0
     for f in src:
@@ -399,7 +220,7 @@ def check_map(scenes, special):
             bad += 1
     for s in scenes:
         for g in s.areas:
-            if not any(fnmatch.fnmatchcase(f, g) for f in tracked):
+            if not g.endswith(".odin") and not any(fnmatch.fnmatchcase(f, g) for f in tracked):
                 print(f"{s.name}: area {g} matches no file")
                 bad += 1
         cmd = s.command.split()
@@ -418,148 +239,217 @@ def check_map(scenes, special):
     return bad == 0
 
 
-def scene_core(cmd, root=ROOT):
-    """(--run dir, --data dir) when cmd is a background core or session holder of a scene's: this
-    checkout's program, with its data under build/ (a scene's build/<name>/..., test mode's
-    build/test-data). None otherwise: a Deckhand the developer runs from this checkout's build
-    (./build.sh run) keeps its own data dir, and its core and holder are never the runner's to kill."""
-    m = re.search(r"deckhand-core(?:-serve)? (?:serve|hold) --run (.+?) --data (.+?)(?: --|$)", cmd)
-    if not m or root not in cmd:
-        return None
-    run, data = m.group(1), m.group(2)
-    if not os.path.normpath(os.path.join(root, data)).startswith(os.path.join(root, "build") + os.sep):
-        return None
-    return run, data
+def build():
+    """Take paths from these builds, never from a previous run or the user's PATH."""
+    programs = {}
+    for window in (False, True):
+        cargo = [sys.executable, "-B", "scripts/window_cargo.py"]
+        if not window:
+            cargo.extend(["--manifest", "Cargo.toml"])
+        cargo.extend(["build", "--locked", "--bins", "--message-format=json-render-diagnostics", "-j", "6"])
+        for package in (["deckhand"] if window else ["deckhand-serve", "deckhand-holder", "deckhand-cli", "deckhand-fake-app"]):
+            cargo.extend(["-p", package])
+        output = subprocess.run(cargo, cwd=ROOT, stdout=subprocess.PIPE, check=True, text=True).stdout
+        for line in output.splitlines():
+            item = json.loads(line)
+            if item.get("reason") != "compiler-artifact" or not item.get("executable"):
+                continue
+            for role, name in PROGRAMS.items():
+                if item["target"]["name"] == name and (role == "window") == window:
+                    path = Path(item["executable"]).resolve(strict=True)
+                    if Path(ROOT).resolve() not in path.parents or not os.access(path, os.X_OK):
+                        raise ValueError(f"not an executable in this checkout: {path}")
+                    programs[role] = {"source": str(path), "sha256": sha256(path)}
+    if programs.keys() != PROGRAMS.keys():
+        raise ValueError(f"missing Cargo programs: {sorted(PROGRAMS.keys() - programs.keys())}")
+    return programs
 
 
-def core_procs():
-    """This checkout's scenes' background cores and session holders (deckhand-core-serve serve,
-    deckhand-core hold; scene_core): {pid: (their --run dir, --data dir)}. Started with setsid,
-    they leave the runner's process group."""
-    out = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True).stdout
-    found = {}
-    for line in out.splitlines():
-        pid, _, cmd = line.strip().partition(" ")
-        if (dirs := scene_core(cmd)) is not None:
-            found[int(pid)] = dirs
-    return found
+def refuse_external_dirs():
+    for key in ("DECKHAND_DATA_DIR", "DECKHAND_RUNTIME_DIR"):
+        if key in os.environ:
+            raise ValueError(f"refusing external {key}: each scene needs its own folders")
 
 
-def core_sweep(scene=None, rt_dir=None):
-    """Kills the cores and holders a scene left (its data under build/<name>, or build/test-data
-    for a scene that holds that lock, one at a time; or a runtime dir the scene removed or this
-    attempt's short rt_dir), or, with no scene, all of them; returns how many. A core runs on
-    after its window quits (as with the user's)."""
-    n = 0
-    dirs = [scene.name] + (["test-data"] if "test-data" in scene.tags else []) if scene else []
-    mine = [os.path.join(ROOT, "build", d) for d in dirs]
-    rt_dirs = {rt_dir, os.path.realpath(rt_dir)} if rt_dir else set()
-    for pid, (run, data) in core_procs().items():
-        in_rt = any(run == d or run.startswith(d + "/") for d in rt_dirs)
-        if scene and os.path.isdir(run) and not in_rt and not any(data == d or data.startswith(d + "/") for d in mine):
-            continue
-        try:
-            os.kill(pid, signal.SIGKILL)
-            n += 1
-        except ProcessLookupError:
-            pass
-    return n
+def save(path, record):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(record, indent=2) + "\n")
+    tmp.replace(path)
 
 
-def kill_tree(p, fh):
-    """Find descendants while the child is unreaped. Always stop and reap the child itself."""
-    try:
-        out = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True,
-                             check=True, timeout=2).stdout
-        children = {}
-        for line in out.splitlines():
-            pid, parent = map(int, line.split())
-            if pid > 1 and pid != p.pid:
-                children.setdefault(parent, []).append(pid)
-        tree = [p.pid]
-        for pid in tree:
-            tree.extend(children.get(pid, ()))
-        for pid in reversed(tree[1:]):
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def prepare(programs, command, deadline):
+    base = Path("/tmp", "dks-" + secrets.token_hex(6))
+    record = {"argv": shlex.split(command), "deadline": deadline, "processes": [], "programs": {}}
+    for folder in ("home", "data", "run", "tmp"):
+        record[folder] = str(base / folder)
+    for role, program in programs.items():
+        record["programs"][role] = dict(program, path=str(base / PROGRAMS[role]))
+    return record
+
+
+MAC = sys.platform == "darwin"
+LIBC = ctypes.CDLL(None, use_errno=True)
+
+
+def birth(pid):
+    if MAC:
+        # proc_bsdinfo ends with a timeval (seconds, microseconds).
+        info = (ctypes.c_uint64 * 17)()
+        size = ctypes.sizeof(info)
+        if LIBC.proc_pidinfo(pid, 3, 0, info, size) != size:  # PROC_PIDTBSDINFO
+            err = ctypes.get_errno()
+            if err == errno.ESRCH:
+                raise ProcessLookupError(pid)
+            raise OSError(err, os.strerror(err))
+        return info[-2] * 1_000_000 + info[-1]
+    # Linux reports ticks from boot. The command in parentheses can itself contain spaces or ')'.
+    return int(Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()[19])
+
+
+def guard_command():
+    argv = [sys.executable, "-I", "-B", os.path.abspath(__file__), "--guard"]
+    if MAC:
+        # A separate sandbox per attempt. Even a recycled pid outside it cannot be signalled.
+        policy = "(version 1)(allow default)(deny signal)(allow signal (target same-sandbox))"
+        argv = ["/usr/bin/sandbox-exec", "-p", policy, *argv]
+    return argv
+
+
+def owned():
+    """After the script exits, even children that called setsid belong to this guard."""
+    if not MAC:
+        # Adopted orphans, not any other process on the machine. Reap before checking for more.
+        while True:
             try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            except OSError as e:
-                fh.write(f"\n# scenes.py: could not kill descendant {pid}: {e}\n")
-    except (OSError, subprocess.SubprocessError, ValueError) as e:
-        fh.write(f"\n# scenes.py: descendant cleanup incomplete: {e}\n")
-    finally:
-        try:
-            p.kill()
-        finally:
-            p.wait(timeout=2)
-
-
-# What ./build.sh and ./build.sh fake-app build from (build.sh, bundle-app.sh, the #load-ed files;
-# tests/scripts/fresh-build.sh checks most of it too): the build is skipped when every file here is
-# older than the output and the list of files is the one the last build saw (a deleted or renamed
-# file changes it: build/<output>.inputs)
-APP_INPUTS = ["src", "window/Cargo.toml", "window/Cargo.lock", "window/rust-toolchain.toml", "window/src", "window/crates",
-              "window/vendor", "window/defaults", "tools/deckhand-cli", "tools/deckhand-mod-host", "integrations/claude-code", "integrations/pi/extensions",
-              "integrations/pi/lib", "integrations/pi/skills", "integrations/pi/prompts", "integrations/pi/rules",
-              "integrations/pi/extensions.json",
-              "integrations/pi/package.json", "integrations/pi/README.md", "build.sh", "scripts/bundle-app.sh", "scripts/sign.sh",
-              "scripts/fetch-cef.sh", "scripts/check-minos.sh", "scripts/check-linked-libs.sh", "window/build.rs", "window/link", "scripts/cache-archive.sh",
-              "scripts/build-sqlite.sh", "scripts/build-quickjs.sh", "scripts/build-zstd.sh", "scripts/build-tree-sitter.sh", "scripts/build-web.sh", "scripts/entitlements",
-              "assets", "vendor", "web/src", "web/tools", "web/build.mjs", "web/index.html", "web/package.json",
-              "web/package-lock.json", "docs/GUIDE.md", "docs/PROTOCOL.md", "tests/markdown"]
-FAKE_APP_INPUTS = ["tests/fake-app", "src/native/frames_macos.m", "scripts/check-minos.sh", "build.sh"]
-
-
-def input_files(inputs):
-    """Every file under inputs (relative paths, sorted; *_test.odin left out: not in the binary)."""
-    out = []
-    for top in inputs:
-        path = os.path.join(ROOT, top)
-        if os.path.isfile(path):
-            out.append(top)
+                if not os.waitpid(-1, os.WNOHANG)[0]:
+                    break
+            except ChildProcessError:
+                return []
+        children = Path(f"/proc/self/task/{os.getpid()}/children").read_text().split()
+        if not children:
+            raise RuntimeError("a child is missing from the process list")
+        return list(map(int, children))
+    pids = (ctypes.c_int * 65536)()
+    size = LIBC.proc_listpids(4, os.getuid(), pids, ctypes.sizeof(pids))  # PROC_UID_ONLY
+    if not 0 < size < ctypes.sizeof(pids):
+        raise OSError("incomplete process list")
+    ours = []
+    for pid in pids[:size // ctypes.sizeof(ctypes.c_int)]:
+        if pid <= 1 or pid == os.getpid():
             continue
-        for d, dirs, fs in os.walk(path):
-            dirs[:] = [x for x in dirs if x != ".git"]
-            out += [os.path.relpath(os.path.join(d, f), ROOT) for f in fs
-                    if not f.endswith("_test.odin") and f != ".DS_Store"]
-    return sorted(out)
-
-
-def list_file(out):
-    return os.path.join(ROOT, "build", os.path.basename(out) + ".inputs")
-
-
-def stale_input(out, inputs):
-    """Why out needs building: the first input newer than it, a changed file list, or no out; ""
-    when out is fresh."""
-    try:
-        built = os.stat(os.path.join(ROOT, out)).st_mtime
-    except OSError:
-        return f"no {out}"
-    files = input_files(inputs)
-    try:
-        with open(list_file(out)) as fh:
-            last = fh.read().split("\n")
-    except OSError:
-        last = None
-    if last != files:
-        return "its list of source files changed" if last is not None else "no record of its sources"
-    for f in files:
         try:
-            if os.stat(os.path.join(ROOT, f)).st_mtime > built:
-                return f
-        except OSError:
-            return f
-    return ""
+            os.kill(pid, 0)  # permission check only: the kernel permits only this sandbox's children
+        except (ProcessLookupError, PermissionError):
+            continue
+        try:
+            birth(pid)  # a zombie also passes kill(0), but has no live task
+        except ProcessLookupError:
+            continue
+        ours.append(pid)
+    return ours
 
 
-def record_inputs(out, inputs):
+def clean(path, record):
+    until = time.monotonic() + 2
+    while True:
+        children = owned()
+        if not children:
+            return
+        for pid in children:
+            try:
+                process = {"pid": pid, "birth": birth(pid)}
+                if process not in record["processes"]:
+                    record["processes"].append(process)
+                    save(path, record)
+                if birth(pid) == process["birth"]:
+                    os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, FileNotFoundError):
+                pass
+        if time.monotonic() >= until:
+            raise TimeoutError("descendants still running")
+        io_select.select([], [], [], 0.01)
+
+
+# The scene cannot exec until the guard has written its birth. Its alarm survives exec.
+START = """import os, signal, sys, time
+left = float(sys.argv[1]) - time.monotonic()
+if left <= 0:
+    sys.exit(124)
+signal.setitimer(signal.ITIMER_REAL, left)
+if os.read(0, 1) != b'!':
+    sys.exit(125)
+os.execvp(sys.argv[2], sys.argv[2:])
+"""
+
+
+def guard():
+    """Own a single attempt independently of the scheduler. EOF means it died, even by SIGKILL."""
+    if MAC:
+        try:
+            os.kill(os.getppid(), 0)
+        except PermissionError:
+            pass
+        else:
+            raise RuntimeError("missing signal sandbox")
+    elif LIBC.prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
+        raise OSError("could not adopt descendants")
+    path = Path(os.environ["DECKHAND_SCENE_RECORD"])
+    signal.alarm(5)  # a scheduler blocked before sending its record cannot strand the guard
+    record = json.loads(sys.stdin.buffer.readline())
+    signal.alarm(0)
+    base = Path(record["home"]).parent
+    if not re.fullmatch(r"/tmp/dks-[0-9a-f]{12}", str(base)):
+        raise ValueError("outside attempt folder")
+    # Only the guard creates and removes this tree. A killed scheduler cannot leak it.
+    base.mkdir(mode=0o700)
     try:
-        with open(list_file(out), "w") as fh:
-            fh.write("\n".join(input_files(inputs)))
-    except OSError:
-        pass
+        for folder in ("home", "data", "run", "tmp"):
+            if record[folder] != str(base / folder):
+                raise ValueError(f"outside {folder} folder")
+            (base / folder).mkdir(mode=0o700)
+        for role, program in record["programs"].items():
+            dest = base / PROGRAMS[role]
+            shutil.copy2(program["source"], dest)
+            if str(dest) != program["path"] or sha256(dest) != program["sha256"]:
+                raise ValueError(f"{role} changed since the build")
+        return run_child(path, record)
+    finally:
+        shutil.rmtree(base)
+
+
+def run_child(path, record):
+    deadline = record["deadline"]
+    record["processes"].append({"pid": os.getpid(), "birth": birth(os.getpid())})
+    save(path, record)
+    if io_select.select([0], [], [], 0)[0] or time.monotonic() >= deadline:
+        return 124
+    child = subprocess.Popen([sys.executable, "-I", "-c", START, str(deadline), *record["argv"]], stdin=subprocess.PIPE)
+    try:
+        record["processes"].append({"pid": child.pid, "birth": birth(child.pid)})
+        save(path, record)
+        child.stdin.write(b"!")
+        child.stdin.close()
+        while child.poll() is None:
+            left = deadline - time.monotonic()
+            if left <= 0 or io_select.select([0], [], [], min(left, 0.02))[0]:
+                return 124
+        if child.returncode in (124, -signal.SIGALRM) or time.monotonic() >= deadline:
+            return 124
+        # Keep a script failure distinct from the guard itself crashing (Python exits 1).
+        return 0 if child.returncode == 0 else 10
+    finally:
+        if child.poll() is None:
+            child.kill()  # direct, unreaped child; this pid cannot have been reused
+            child.wait(timeout=2)
+        clean(path, record)
 
 
 def mem_need(s):
@@ -579,9 +469,11 @@ def last_step(name):
 
 class Runner:
     def __init__(self, scenes, jobs, cef_jobs, retries, timeout, mem_budget=0, fail_fast=True, last=None, budget=0.0,
-                 fresh_checked=False):
-        self.pending = list(scenes)
-        self.fresh_checked = fresh_checked  # runner already checked/built build/deckhand once
+                 programs=None):
+        self.pending = [s for s in scenes if not s.waits]
+        refuse_external_dirs()
+        self.programs = programs or {}
+        self.groups = set()
         self.budget, self.t0 = budget, time.monotonic()  # seconds for the whole run (0: none)
         self.jobs, self.cef_jobs, self.retries, self.timeout = jobs, cef_jobs, retries, timeout
         self.fail_fast, self.last = fail_fast, last or {}
@@ -628,65 +520,57 @@ class Runner:
         own = self.timeout or max(TIMEOUT_MIN, TIMEOUT_X * max(s.secs, self.last.get(s.name, 0)))
         step = os.path.join(LOGS, name + ".step")
         log = os.path.join(LOGS, name + ".log")
-        rt_dir = None
-        try:
-            if not os.environ.get("DECKHAND_RUNTIME_DIR"):
-                rt_dir = tempfile.mkdtemp(prefix="dks-", dir="/tmp")
-            env = dict(os.environ, DECKHAND_SCRIPT_STEP=step, DECKHAND_SCRIPT_FAIL_FAST="1" if self.fail_fast else "0")
-            if self.fresh_checked:
-                env["DECKHAND_FRESH_CHECKED"] = "1"
-            else:
-                env.pop("DECKHAND_FRESH_CHECKED", None)
-            if rt_dir:
-                env["DECKHAND_RUNTIME_DIR"] = rt_dir
-            core_sweep(s)  # an earlier attempt's
-            # Dispatch and setup (especially core_sweep) can exhaust the budget.
-            if self.remaining() <= 0:
-                return None, 0
-            try:
-                os.remove(step)
-            except FileNotFoundError:
-                pass
-            with open(log, "w") as fh:
-                fh.write(f"# {s.name}: {s.command}   (started {time.strftime('%H:%M:%S')}, load {os.getloadavg()[0]:.1f}, "
-                         f"timeout {min(own, self.remaining()):.3g} s)\n")
-                fh.flush()
+        path = Path(LOGS, name + ".launch.json")
+        deadline = t0 + min(own, self.remaining())
+        record = prepare(self.programs, s.command, deadline)
+        env = {"HOME": record["home"], "CFFIXED_USER_HOME": record["home"], "TMPDIR": record["tmp"],
+               "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh", "DECKHAND_DATA_DIR": record["data"],
+               "DECKHAND_RUNTIME_DIR": record["run"], "DECKHAND_SCENE_RECORD": str(path),
+               "DECKHAND_SCRIPT_STEP": step, "DECKHAND_SCRIPT_FAIL_FAST": "1" if self.fail_fast else "0"}
+        for role, program in record["programs"].items():
+            env["DECKHAND_" + role.upper()] = program["path"]
+        if self.remaining() <= 0:
+            return None, 0
+        Path(step).unlink(missing_ok=True)
+        with open(log, "w") as fh:
+            fh.write(f"# {s.name}: {s.command}   (started {time.strftime('%H:%M:%S')}, load {os.getloadavg()[0]:.1f}, "
+                     f"timeout {min(own, self.remaining()):.3g} s)\n")
+            fh.flush()
+            save(path, record)
+            with self.cv:
                 if self.remaining() <= 0:
-                    try:
-                        os.remove(log)
-                    except FileNotFoundError:
-                        pass
+                    os.remove(log)
                     return None, 0
-                # in the runner's process group: whatever stops or limits the runner (a CI timeout,
-                # a memory guard) reaches the scenes too
-                p = subprocess.Popen(["/bin/sh", "-c", "exec " + s.command], cwd=ROOT, stdout=fh,
-                                     stderr=subprocess.STDOUT, env=env)
-                try:
-                    timeout = max(0, min(own, self.remaining()))  # launching also took time
-                    rc = p.wait(timeout)
-                except subprocess.TimeoutExpired:
-                    rc = None
-                finally:
+                p = subprocess.Popen(guard_command(), cwd=ROOT, env=env, stdin=subprocess.PIPE, bufsize=0,
+                                     stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+                self.groups.add(p.pid)
+            rc = None
+            try:
+                message = json.dumps(record).encode() + b"\n"
+                if p.stdin.write(message) != len(message):
+                    raise OSError("incomplete launch record")
+                rc = p.wait(timeout=max(0, deadline - time.monotonic()) + 5)
+            finally:
+                with self.cv:
+                    self.groups.discard(p.pid)
+                    if rc not in (0, 10, 124):
+                        self.unconfirmed.add(s.name)
+                p.stdin.close()
+                if p.poll() is None:
                     try:
-                        if p.returncode is None:
-                            kill_tree(p, fh)
-                    finally:
-                        if p.returncode is None:
-                            self.unconfirmed.add(s.name)
-                        secs = time.monotonic() - t0
-                        if core_sweep(s, rt_dir):
-                            fh.write("\n# scenes.py: killed the background cores and holders it left running\n")
-                if rc is None:
-                    rc = 124
-                    fh.write(f"\n# scenes.py: killed after {secs:.2f} s (wait limit {timeout:.3g} s, "
-                             f"{'the run budget (--max-minutes)' if self.budget and timeout < own else '--timeout' if self.timeout else f'{TIMEOUT_X:g}x its typical time, at least {TIMEOUT_MIN} s'})\n"
-                             f"# last script step: {last_step(name) or '(none: before the app ran a script line)'}\n")
-                if rc != 0 and rc != 124 and last_step(name):
-                    fh.write(f"\n# last script step: {last_step(name)}\n")
-                fh.write(f"\n# {s.name}: exit {rc} after {secs:.1f} s (load {os.getloadavg()[0]:.1f})\n")
-        finally:
-            if rt_dir:
-                shutil.rmtree(rt_dir, ignore_errors=True)
+                        p.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+                        p.wait(timeout=2)
+            secs = time.monotonic() - t0
+            if rc == 10:
+                rc = 1
+            if rc == 124:
+                why = "the run budget" if deadline < t0 + own else "the scene timeout"
+                fh.write(f"\n# scenes.py: killed after {secs:.2f} s ({why})\n")
+            if rc and last_step(name):
+                fh.write(f"\n# last script step: {last_step(name)}\n")
+            fh.write(f"\n# {s.name}: exit {rc} after {secs:.1f} s (load {os.getloadavg()[0]:.1f})\n")
         return rc, secs
 
     def not_run(self, s):
@@ -744,11 +628,17 @@ class Runner:
             print(f"[{done}/{total}] {result:5} {s.name} {sum(times):.0f}s{extra}", flush=True)
 
     def sample_memory(self):
-        """The peak total RSS of the runner's process group (every scene's processes)."""
-        pg = os.getpgrp()
+        """Peak total RSS across the active attempts' process groups."""
         while not self.finished:
-            out = subprocess.run(["ps", "-axo", "pgid=,rss="], capture_output=True, text=True).stdout
-            kb = sum(int(r) for g, r in (l.split() for l in out.splitlines() if l.strip()) if int(g) == pg)
+            try:
+                out = subprocess.run(["/bin/ps", "-axo", "pgid=,rss="], capture_output=True, text=True,
+                                     timeout=2, check=True).stdout
+            except (OSError, subprocess.SubprocessError):
+                # No reading: admit only one scene at a time until the next sample.
+                self.rss = self.mem_budget
+                time.sleep(0.5)
+                continue
+            kb = sum(int(r) for g, r in (l.split() for l in out.splitlines() if l.strip()) if int(g) in self.groups)
             self.rss = kb * 1024
             self.peak_rss = max(self.peak_rss, self.rss)
             time.sleep(0.5)
@@ -789,7 +679,7 @@ class Runner:
 
 def main():
     # the fixtures' file modes as on CI (a umask of 077 makes every file 0600, and Deckhand takes a
-    # private file in pi's agent folder for a sign-in: settings_credential); fresh-build.sh too
+    # private file in pi's agent folder for a sign-in)
     os.umask(0o022)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("names", nargs="*")
@@ -817,8 +707,6 @@ def main():
                     "the summary prints before a CI job's timeout (SCENE_MAX_MINUTES; default 0: none)")
     ap.add_argument("--no-fail-fast", action="store_true", help="run every script line after a failure "
                     "(DECKHAND_SCRIPT_FAIL_FAST=0): to see all of a script's failures at once")
-    ap.add_argument("--no-build", action="store_true")
-    ap.add_argument("--build", action="store_true", help="build even when build/deckhand and build/fake-app look fresh")
     ap.add_argument("--strict", action="store_true", help="a flaky scene fails the run")
     ap.add_argument("--soft-tier", choices=TIERS, help="a failed scene of this tier is a warning, "
                     "not a failure (the nightly run's not-yet-required scenes)")
@@ -832,37 +720,32 @@ def main():
     if not (a.names or a.all or a.required or a.pr_smoke or a.changed is not None or a.area):
         ap.error("name scenes, or use --all, --required, --pr-smoke, --changed or --area (--list shows them)")
     chosen = select(a, scenes, special)
+    waiting = [f"{s.name} ({s.waits})" for s in scenes if s.waits]
+    waits = f"{len(waiting)} waits" + (": " + ", ".join(waiting) if waiting else "")
     try:
-        last = json.load(open(TIMES))
+        last = json.loads(Path(TIMES).read_text())
     except (OSError, ValueError):
         last = {}
     chosen.sort(key=lambda s: (-last.get(s.name, s.secs), s.name))  # longest first
     if a.list:
         for s in chosen:
             print(f"{s.name:20} {s.tier:9} {','.join(sorted(s.tags)) or '-':22} {s.secs:5.0f}s  {s.why}")
-        print(f"{len(chosen)} scenes, {sum(s.secs for s in chosen) / 60:.1f} min serial")
+        print(f"{len(chosen)} scenes, {sum(s.secs for s in chosen) / 60:.1f} min serial; {waits}")
         return
     if not chosen:
-        print("scenes: nothing to run")
+        summary = f"scenes: nothing to run; {waits}"
+        print(summary)
+        os.makedirs(LOGS, exist_ok=True)
+        Path(LOGS, "summary.txt").write_text(summary + "\n")
         return
     cpus = os.cpu_count() or 2
     jobs = a.j or (8 if cpus >= 10 else 4 if cpus >= 8 else 2)
     a.cef_jobs = a.cef_jobs or (3 if cpus >= 10 else 1)
-    if not a.no_build:
-        b0 = time.monotonic()
-        builds = (("./build.sh", "build/deckhand", APP_INPUTS), ("./build.sh fake-app", "build/fake-app", FAKE_APP_INPUTS))
-        stale = [(cmd, out, ins, why) for cmd, out, ins in builds for why in [stale_input(out, ins)] if why or a.build]
-        for cmd, out, ins, why in stale:
-            files_before = input_files(ins)
-            if subprocess.run(cmd.split(), stdout=subprocess.DEVNULL if not GHA else None).returncode != 0:
-                sys.exit(f"scenes: {cmd} failed")
-            if input_files(ins) == files_before:  # nothing came or went during the build
-                record_inputs(out, ins)
-        stale = [(cmd, why) for cmd, _, _, why in stale]
-        if stale:
-            print(f"scenes: built in {time.monotonic() - b0:.0f} s ({'; '.join(c + ': ' + (w or '--build') for c, w in stale)})")
-        else:
-            print("scenes: build/deckhand and build/fake-app are newer than their sources: not rebuilt (--build to)")
+    try:
+        refuse_external_dirs()
+        programs = build()
+    except (OSError, ValueError, subprocess.CalledProcessError) as e:
+        sys.exit(f"scenes: {e}")
     os.makedirs(LOGS, exist_ok=True)
     for s in chosen:
         for f in (s.name + ".log", s.name + ".1.log"):
@@ -875,18 +758,16 @@ def main():
           f"{a.mem_gb:g} GB), load {load0:.1f}", flush=True)
     t0 = time.monotonic()
     r = Runner(chosen, jobs, a.cef_jobs, a.retries, a.timeout, int(a.mem_gb * 2**30), not a.no_fail_fast, last,
-               a.max_minutes * 60, fresh_checked=not a.no_build)
+               a.max_minutes * 60, programs=programs)
     r.run()
     wall = time.monotonic() - t0
-    if core_sweep():
-        print("scenes: killed background cores or holders still running after the run")
 
     times = dict(last)
     for name, res in r.results.items():
         if res["result"] == "pass":
             times[name] = round(res["times"][0], 1)
     try:
-        json.dump(times, open(TIMES, "w"), indent=0, sort_keys=True)
+        Path(TIMES).write_text(json.dumps(times, indent=0, sort_keys=True))
     except OSError:
         pass
     rows = [f"{'scene':20} {'result':6} {'secs':>6}  log"]
@@ -907,6 +788,7 @@ def main():
     serial = sum(sum(x["times"]) for x in r.results.values())
     rows.append(f"{len(r.order)} scenes in {wall / 60:.1f} min ({serial / 60:.1f} min of scene time, {jobs} at a time; "
                 f"load {load0:.1f} -> {os.getloadavg()[0]:.1f}; peak memory {r.peak_rss / 2**30:.1f} GB)")
+    rows.append(waits)
     if flaky:
         rows.append("FLAKY (failed, then passed on the retry; first log: <scene>.1.log): " + " ".join(flaky))
     if hard:
@@ -943,4 +825,12 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--guard"]:
+        try:
+            status = guard()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            status = 125
+        sys.exit(status)
     main()

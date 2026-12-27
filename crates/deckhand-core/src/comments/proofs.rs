@@ -529,6 +529,25 @@ fn a_path_is_no_crop_and_a_link_cannot_redirect_a_copy() {
     assert!(taken.images.is_none() && taken.text.unwrap().as_str().contains("image missing"));
     assert_eq!(disk.get(victim).unwrap(), b"keep me");
     assert_eq!(disk.tree("/w").len(), 1);
+
+    // A symlinked data folder (e.g. /tmp -> /private/tmp on macOS) still exports images privately under real_data/apps/shots (0700/0600).
+    let (mut desk2, mut user2, mut agent2) = setup();
+    let data = desk2.model().engine.data().clone();
+    let disk2 = desk2.there.0.borrow().files.clone();
+    disk2.put("/real/data/.keep", "");
+    disk2.link(data.path(), "/real/data");
+    add(&mut desk2, &mut user2, with_picture(12), "through linked data");
+    desk2.asks(&mut agent2, CommentTake { max: None });
+    assert_eq!(desk2.answer(&mut agent2), Pending);
+    desk2.works("Pictures");
+    let [CoreMessage::Finished(it)] = &desk2.hears(&mut agent2)[..] else { panic!() };
+    let taken = it.answer.clone().read::<CommentTake>().unwrap();
+    let exported = taken.images.expect("image exported through linked data");
+    assert_eq!(exported.len(), 1);
+    assert!(exported[0].path.as_str().starts_with("/real/data/apps/shots/comment-"));
+    assert_eq!(disk2.thing("/real/data/apps").unwrap().mode & 0o777, 0o700);
+    assert_eq!(disk2.thing("/real/data/apps/shots").unwrap().mode & 0o777, 0o700);
+    assert_eq!(disk2.thing(exported[0].path.as_str()).unwrap().mode & 0o777, 0o600);
 }
 
 #[test]

@@ -8,7 +8,7 @@ use crate::{
         Cx, GivenUp, Handle, LinkId, On, Outcome, Step, Unasked, UnitNo,
         io::{
             Effect, Outside, Pool, Work,
-            files::{Last, New, NewFile, folders_above},
+            files::{Kind, Last, New, NewFile, NewFolder, folders_above},
         },
         links, on,
     },
@@ -255,10 +255,13 @@ impl Unasked for Ticket {
 
 /// The hook needs files that outlive the comments themselves. Write a new, private file, never over an existing one.
 #[derive(PartialEq)]
-struct Pictures(Vec<(CommentId, Place, Arc<[u8]>)>);
+struct Pictures {
+    data: Place,
+    files: Vec<(CommentId, String, Arc<[u8]>)>,
+}
 impl std::fmt::Debug for Pictures {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Pictures({})", self.0.len())
+        write!(f, "Pictures({})", self.files.len())
     }
 }
 impl Work for Pictures {
@@ -268,15 +271,39 @@ impl Work for Pictures {
     const AT_MOST: Duration = CALL_WAIT;
     fn work(self, outside: &mut dyn Outside) -> Result<Self::Made, Refusal> {
         let files = outside.files();
+        let Ok(found_data) = files.at(&self.data, Last::Followed) else { return Ok(vec![]) };
+        if found_data.is.as_ref().is_some_and(|it| it.kind != Kind::Folder) {
+            return Ok(vec![]);
+        }
+        let real_data = found_data.real;
+        if found_data.is.is_none() {
+            let Ok(()) = folders_above(files, &real_data).1 else { return Ok(vec![]) };
+            if files.make(&real_data, &New::Folder(NewFolder { mode: 0o700, files: vec![] })).is_err() {
+                return Ok(vec![]);
+            }
+        }
+        let (Some(apps), Some(shots)) = (real_data.inside("apps"), real_data.inside("apps/shots")) else {
+            return Ok(vec![]);
+        };
+        for dir in [&apps, &shots] {
+            match files.at(dir, Last::Itself) {
+                Ok(found) if found.is.is_none() => {
+                    if files.make(dir, &New::Folder(NewFolder { mode: 0o700, files: vec![] })).is_err() {
+                        return Ok(vec![]);
+                    }
+                }
+                Ok(found) if found.is.as_ref().is_some_and(|it| it.kind == Kind::Folder) && found.real == *dir => {}
+                _ => return Ok(vec![]),
+            }
+        }
         Ok(self
-            .0
+            .files
             .into_iter()
-            .filter_map(|(id, path, text)| {
-                let folder = path.folder()?;
-                if files.at(&folder, Last::Followed).ok()?.real != folder {
+            .filter_map(|(id, name, text)| {
+                let path = shots.inside(&name)?;
+                if path.told().as_str().contains(['\n', '\r']) {
                     return None;
                 }
-                folders_above(files, &path).1.ok()?;
                 files.make(&path, &New::File(NewFile { text, mode: 0o600 })).ok()?;
                 Some((id, path))
             })
@@ -383,18 +410,20 @@ impl Handle<Comments> for CommentTake {
         let offer = Offer { id, agent, via: Via::Hook(link), refs, until };
         let step = Taken { ticket, limit: self.max.unwrap_or(u32::MAX) as usize, more: 0 };
         let mut pictures_to_make = vec![];
+        let mut paths = vec![];
         let notes = cx.model[Comments].of(session).filter(|it| !it.row.resolved && offer.refs.contains(&(it.row.comment, it.rev)));
         pictures(true, notes, |comment, number, bytes| {
-            let Some(path) = cx.model.engine.data().inside(&format!("apps/shots/comment-{id}-{number}.png")) else {
+            let name = format!("comment-{id}-{number}.png");
+            let Some(path) = cx.model.engine.data().inside(&format!("apps/shots/{name}")) else {
                 return false;
             };
             if path.told().as_str().contains(['\n', '\r']) {
                 return false;
             }
-            pictures_to_make.push((comment, path, bytes.clone()));
+            paths.push((comment, path));
+            pictures_to_make.push((comment, name, bytes.clone()));
             true
         });
-        let paths: Vec<_> = pictures_to_make.iter().map(|(id, path, _)| (*id, path.clone())).collect();
         let (reply, refs) = step.group(cx.model, &offer, &paths);
         if refs.is_empty() {
             cx.model[Comments].offers.remove(&session);
@@ -406,7 +435,8 @@ impl Handle<Comments> for CommentTake {
         if pictures_to_make.is_empty() {
             return Ok(reply.into());
         }
-        cx.wait(on::work(Pictures(pictures_to_make)), Taken { more: reply.more, ..step })
+        let work = Pictures { data: cx.model.engine.data().clone(), files: pictures_to_make };
+        cx.wait(on::work(work), Taken { more: reply.more, ..step })
     }
 }
 

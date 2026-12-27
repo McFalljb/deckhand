@@ -229,7 +229,7 @@ pub(crate) fn package_bounds() {
     }
     let text = format!("{A}{}", " ".repeat((64 << 10) - A.len()));
     assert!(good(make(&text)) && !good(make(&(text + " "))));
-    for path in ["../file", "/path", "a/./b", "a//b", "a/b/c/d/e/f/g/h", "worker/main.js"] {
+    for path in ["../file", "/path", "a/./b", "a//b", "a/b/c/d/e/f/g/h", "worker/main.js", "a\nb", "a\rb", "a\x1bb"] {
         let mut files = make(A);
         files.insert(path.into(), String::new());
         assert!(!good(files));
@@ -255,9 +255,17 @@ fn hashes_all_files_and_rejects_smuggling() {
     fs.link(&file, &moved);
     assert!(check().last_error.is_some());
     fs.delete(&file);
+    fs.name(&moved, &file);
+    assert!(check().last_error.is_some());
+    fs.delete(&file);
     fs.pipe(&file);
     assert!(check().last_error.is_some());
     assert_eq!(ask(&mut desk, &mut user, PluginList {}).unwrap().plugins[0].package, a);
+    // Symlink at the package folder itself is rejected.
+    fs.delete(root.path());
+    fs.put("/outside/plugin.toml", A);
+    fs.link(root.path(), "/outside");
+    assert!(ask(&mut desk, &mut user, PluginCheck {}).unwrap().plugins[0].last_error.is_some());
 }
 
 #[test]
@@ -398,6 +406,7 @@ fn proposed_copy_goes_back_and_stays_off() {
     let again = ask(&mut desk, &mut agent, propose(B)).unwrap();
     assert_eq!(again.package, b);
     assert_eq!(crate::ledger::agent_changes(desk.model(), deckhand_protocol::command::library::LedgerKind::Plugin, Wall::at(0)).0, 2);
+    assert_eq!(ask(&mut desk, &mut user, PluginRevert { plugin: id(), restore_data: Some(true) }), Err(ErrorCode::Unsupported));
     let revert = PluginRevert { plugin: id(), restore_data: None };
     let back = ask(&mut desk, &mut user, revert.clone()).unwrap();
     assert!(back.went_back && back.package == a && current(desk.model(), &id()).is_none());
@@ -532,4 +541,86 @@ fn a_stop_overtakes_publication_and_a_restart_checks_the_copy() {
     desk.restart(Ends::Killed);
     rests(&mut desk);
     assert!(current(desk.model(), &id()).is_none());
+}
+
+#[test]
+fn paused_and_corrupt_block_agent_auto_approval() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let mut agent = desk.agent(1, Level::Free);
+    ask(&mut desk, &mut user, PluginSetEnabled { on: true }).unwrap();
+    level(&mut desk, &mut user, Level::Free);
+    ask(&mut desk, &mut user, PluginPauseAll { paused: true }).unwrap();
+    let proposed = ask(&mut desk, &mut agent, propose(A)).unwrap();
+    assert_eq!(proposed.current, None);
+    assert!(current(desk.model(), &id()).is_none());
+    // Resuming after a paused proposal must not start it without explicit review.
+    ask(&mut desk, &mut user, PluginPauseAll { paused: false }).unwrap();
+    let row = ask(&mut desk, &mut user, PluginList {}).unwrap().plugins.remove(0);
+    assert_eq!((row.state, row.approved), (PluginState::WaitingForReview, None));
+    assert!(current(desk.model(), &id()).is_none());
+
+    // Corrupt persisted row sets paused fail-closed and also blocks auto-approval.
+    let (mut desk, _, _) = running();
+    desk.there.0.borrow_mut().store.insert(("plugins".into(), "\"corrupt\"".into()), "{}".into());
+    desk.restart(Ends::Killed);
+    rests(&mut desk);
+    let mut user = desk.window();
+    let mut agent = desk.agent(1, Level::Free);
+    level(&mut desk, &mut user, Level::Free);
+    let other = PluginId::named("second").unwrap();
+    let p = ask(&mut desk, &mut agent, PluginPropose { plugin: other.clone(), ..propose(&A.replace("sample", "second")) }).unwrap();
+    assert_eq!(p.current, None);
+    assert!(current(desk.model(), &other).is_none());
+}
+
+#[test]
+fn executable_file_seals_owner_only_and_hashes_any_exec_bit() {
+    let (mut desk, mut user, _) = running();
+    let (fs, root) = disk(&desk);
+    let script = root.path().join("bin/run.sh");
+    fs.put(&script, "#!/bin/sh\necho hi\n");
+    fs.mode(&script, 0o755);
+    let hash_755 = reload(&mut desk, &mut user).plugins[0].package;
+    ask(&mut desk, &mut user, approve(hash_755)).unwrap();
+    assert_eq!(current(desk.model(), &id()).unwrap().package, hash_755);
+    let copy = package::copy(desk.model().engine.data(), &id(), hash_755).unwrap();
+    assert_eq!(fs.thing(copy.path().join("bin/run.sh")).unwrap().mode & 0o777, 0o500);
+    assert_eq!(fs.thing(copy.path().join("plugin.toml")).unwrap().mode & 0o777, 0o400);
+    // Owner-only exec keeps the same hash as 0755; clearing all exec bits changes the hash.
+    fs.mode(&script, 0o700);
+    assert_eq!(ask(&mut desk, &mut user, PluginCheck {}).unwrap().plugins[0].package, hash_755);
+    fs.mode(&script, 0o644);
+    assert_ne!(ask(&mut desk, &mut user, PluginCheck {}).unwrap().plugins[0].package, hash_755);
+}
+
+#[test]
+fn undoing_approved_source_after_newer_proposal_stops_it_and_preserves_agent_flag() {
+    use crate::ledger::testing::{one, undoes};
+    use deckhand_protocol::command::library::{LedgerKind, LedgerList};
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let mut agent = desk.agent(1, Level::Free);
+    ask(&mut desk, &mut user, PluginSetEnabled { on: true }).unwrap();
+    level(&mut desk, &mut user, Level::Balanced);
+    let first = ask(&mut desk, &mut agent, propose(A)).unwrap();
+    assert_eq!(first.state, PluginState::Running);
+    assert_eq!(current(desk.model(), &id()).unwrap().package, first.package);
+    let second = ask(&mut desk, &mut agent, propose(B)).unwrap();
+    assert_eq!(second.state, PluginState::WaitingForReview);
+    let history = ask(&mut desk, &mut user, LedgerList { kind: Some(LedgerKind::Plugin), limit: None, after: None }).unwrap();
+    let proposed: Vec<_> = history.changes.iter().filter(|c| c.action.as_str() == "proposed").map(|c| c.change).collect();
+    assert_eq!(proposed.len(), 2);
+    let c2 = proposed[0];
+    let c1 = proposed[1];
+    // Undoing newer waiting proposal c2 keeps A running and preserves by_agent across reload.
+    undoes(&mut desk, &mut user, one(c2)).unwrap();
+    assert_eq!(current(desk.model(), &id()).unwrap().package, first.package);
+    let after_reload = reload(&mut desk, &mut user).plugins.remove(0);
+    assert_eq!(after_reload.by_agent, Some(true));
+    // Undoing c1 stops and holds A even though row.source was cleared by c2's undo.
+    undoes(&mut desk, &mut user, one(c1)).unwrap();
+    assert!(current(desk.model(), &id()).is_none());
+    let final_row = ask(&mut desk, &mut user, PluginList {}).unwrap().plugins.remove(0);
+    assert_eq!(final_row.state, PluginState::Disabled);
 }

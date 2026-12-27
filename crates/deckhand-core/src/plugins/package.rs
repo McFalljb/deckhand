@@ -71,12 +71,16 @@ impl Package {
             if path.len() > 4096 || path.split('/').count() > PLUGIN_DEPTH_MAX + 1 || file.text.len() > limit(path) {
                 return Err(large());
             }
-            if path.contains(['\\', '\0']) || path.split('/').any(|part| matches!(part, "" | "." | "..")) || path.match_indices('/').any(|(n, _)| files.contains_key(&path[..n])) {
+            if path.contains('\\')
+                || path.contains(char::is_control)
+                || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+                || path.match_indices('/').any(|(n, _)| files.contains_key(&path[..n]))
+            {
                 return Err(bad("Invalid package path."));
             }
             digest.update((path.len() as u64).to_be_bytes());
             digest.update(path.as_bytes());
-            digest.update((file.mode & 0o111).to_be_bytes());
+            digest.update([u8::from(file.mode & 0o111 != 0)]);
             digest.update((file.text.len() as u64).to_be_bytes());
             digest.update(&file.text);
         }
@@ -105,7 +109,7 @@ impl Package {
             .into_iter()
             .map(|(path, mut file)| {
                 if sealed {
-                    file.mode = 0o400 | (file.mode & 0o111);
+                    file.mode = if file.mode & 0o111 != 0 { 0o500 } else { 0o400 };
                 }
                 (Way::new(path).expect("checked"), file)
             })

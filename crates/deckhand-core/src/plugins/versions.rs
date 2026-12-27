@@ -77,6 +77,8 @@ impl Record {
     }
     pub(super) fn written(&self, hash: Sha256) -> bool {
         self.source.is_some_and(|(_, h)| h == hash)
+            || self.approved.as_ref().is_some_and(|a| a.source.is_some() && a.version.hash == hash)
+            || self.previous.as_ref().is_some_and(|a| a.source.is_some() && a.version.hash == hash)
     }
     fn base(&self) -> Option<Sha256> {
         self.waiting.as_ref().map(|v| v.hash).or_else(|| self.approved_hash())
@@ -98,7 +100,7 @@ fn accepts(cx: &Cx<'_>, id: &PluginId, row: &Record) -> bool {
         return false;
     };
     let allows = |level| brakes::admits(level, row.approved.as_ref().map(|a| &a.version), version);
-    row.agent && row.hold.is_none() && level.is_some_and(allows) && allows(cx.model[Policy].everywhere().level) && brakes::room(cx.model, id)
+    !cx.model[Plugins].settings().paused && row.agent && row.hold.is_none() && level.is_some_and(allows) && allows(cx.model[Policy].everywhere().level) && brakes::room(cx.model, id)
 }
 
 impl Handle<Plugins> for PluginApprove {
@@ -353,12 +355,19 @@ fn back(cx: &mut Cx<'_>, id: &PluginId) {
 }
 /// A source undo never lifts a hold, nor does an unrelated undo affect a run.
 pub(super) fn undone(cx: &mut Cx<'_>, change: ChangeId) {
-    let Some((id, hash)) = cx.model[Plugins].records.iter().find_map(|(id, row)| row.source.filter(|(n, _)| *n == change).map(|(_, hash)| (id.clone(), hash))) else {
+    let found = cx.model[Plugins].records.iter().find_map(|(id, row)| {
+        let matches_source = row.source.filter(|(n, _)| *n == change).map(|(_, hash)| hash);
+        let matches_approved = row.approved.as_ref().filter(|a| a.source == Some(change)).map(|a| a.version.hash);
+        matches_source.or(matches_approved).map(|hash| (id.clone(), hash, matches_source.is_some(), matches_approved.is_some()))
+    });
+    let Some((id, hash, is_source, is_approved)) = found else {
         return;
     };
     let row = cx.model[Plugins].records.change(&id).expect("known");
-    row.source = None;
-    if row.approved_hash() == Some(hash) {
+    if is_source {
+        row.source = None;
+    }
+    if is_approved || row.approved_hash() == Some(hash) {
         back(cx, &id);
     } else if row.base() == Some(hash) {
         row.waiting = None;

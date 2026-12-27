@@ -42,6 +42,8 @@ args! {
     /// prompt, model and folder, in a new conversation. Without a prompt it is told to go on where it stopped.
     pub struct AgentResume { what: Ended ; prompt: Text, model: Line, pick_model: bool, size: StartSize, anew: bool }
     pub struct AgentStop { agent: AgentRef }
+    /// Ends the agent's current turn and leaves the agent running.
+    pub struct AgentInterrupt { agent: AgentRef }
     /// Ends one that runs, and starts it anew where it was. One that has ended goes on with `agent.resume`.
     /// `losing_work`: it was seen to be at work. Scripts and plugins restart several at once and no certain one, and the user
     /// is asked each time.

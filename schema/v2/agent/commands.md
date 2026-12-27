@@ -178,6 +178,19 @@ Example:
   deckhand agent stop agt_5
 ```
 
+### deckhand agent interrupt
+
+```text
+deckhand agent interrupt <agent>
+
+End an agent's current turn without stopping the agent.
+
+  <agent>  An agent: its id, like `agt_5`, its tab, `parent` or `atlas`. Needed.
+
+Example:
+  deckhand agent interrupt agt_5
+```
+
 ### deckhand agent restart
 
 ```text

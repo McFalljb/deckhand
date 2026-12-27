@@ -420,6 +420,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             .native()
             .or(&[E::TakenOver, E::AlreadyDone])
             .know(&["End an agent with {agent.stop} only if its work isn't wanted any more. One that is done doesn't have to be ended."]),
+        AgentInterrupt => gets!(Changes [AGENT] "agt_5").or(&[E::Unsupported]),
         AgentRestart => gets!(Changes [
             ONE_AGENT,
             OF_HARNESS,

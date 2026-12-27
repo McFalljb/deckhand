@@ -50,10 +50,10 @@ use deckhand_protocol::{
 };
 
 pub use agents::{
-    Account, Known, New, Title, again, answered, asked, asks_there, began, comes, does, does_behind, ended, forgotten, is_at, is_ending, is_linked, is_there, known, mute, never_ran, prompted, stops,
-    taken_over, warned, was_read,
+    Account, Known, New, Title, again, answered, asked, asks_there, began, comes, does, does_behind, ended, forgotten, interrupt_link, is_at, is_ending, is_linked, is_there, known, mute, never_ran,
+    prompted, stops, taken_over, warned, was_read,
 };
-pub use asks::in_confirmations;
+pub use asks::{AskHandler, in_confirmations};
 pub use news::{Voice, can_tell, has_unread_news, held_up, is_held, revoke, says, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
 pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
 pub use report::{AtItsStart, Follows, as_it_is_kept, flags_are_the_users, saw};
@@ -196,6 +196,7 @@ pub struct AllAbove {
     follow: &'static [&'static dyn Follows],
     answered: &'static [&'static dyn Answered],
     tabs: &'static [&'static dyn Tabs],
+    asks: &'static [&'static dyn AskHandler],
 }
 impl AllAbove {
     pub const fn new(
@@ -204,7 +205,11 @@ impl AllAbove {
         answered: &'static [&'static dyn Answered],
         tabs: &'static [&'static dyn Tabs],
     ) -> Self {
-        Self { told_at_start, follow, answered, tabs }
+        Self { told_at_start, follow, answered, tabs, asks: &[] }
+    }
+    pub const fn with_asks(mut self, asks: &'static [&'static dyn AskHandler]) -> Self {
+        self.asks = asks;
+        self
     }
 }
 fn above(model: &Model) -> &'static AllAbove {

@@ -116,7 +116,7 @@ views! {
     history History: sessions::history;
     docs Docs: docs::docs;
     recoverable Recoverable: docs::recoverable;
-    chat Chat: acp::chat;
+    chat Chat shown: acp::chat;
     start Start: harness::in_start + machines::in_start;
     confirmations Confirmations shown: engine::questions + activity::in_confirmations + plugins::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
     attention Attention shown: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
@@ -173,6 +173,7 @@ commands! {
     harness: AgentInstall AgentConfigure AgentConfigureReset AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
         AgentRuleRemove AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault AgentReloadLater AgentDismissBanner SetupOpen
         SetupRefreshShellEnv FolderSet;
+    acp: AgentInterrupt;
     sessions: SessionOpen SessionFocus SessionShowNone SessionNextNeedingYou SessionClose SessionHide SessionPin SessionMarkUnread ConversationInfo
         ConversationRename ConversationReceiveCopy ShellOpen TabClose TabFocus TabKeep TabMove PaneSplit PaneClose PaneFocus PaneResize PaneEqualize PaneZoom
         ViewFocus ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab ViewPageDetail AgentStart AgentResume AgentStop

@@ -20,4 +20,6 @@ pub fn chat(_: &See<'_>) -> Option<Table<AgentId, Table<Serial, ChatItem>>> {
 }
 
 stubs! {
-Acp;}
+    Acp;
+    agents: AgentInterrupt;
+}

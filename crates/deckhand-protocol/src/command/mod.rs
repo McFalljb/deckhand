@@ -412,6 +412,8 @@ commands! {
     "agent.resume" AgentResume -> AgentStarted;
     #[doc = "End an agent."]
     "agent.stop" AgentStop -> Done;
+    #[doc = "End an agent's current turn without stopping the agent."]
+    "agent.interrupt" AgentInterrupt -> Done;
     #[doc = "Start agents again on the same conversation."]
     "agent.restart" AgentRestart -> AgentSetReply;
     #[doc = "Have agents read their changed settings, once they are idle."]

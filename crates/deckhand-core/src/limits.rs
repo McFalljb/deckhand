@@ -22,6 +22,15 @@ deckhand_engine::limits! {
     ITEM_CONTEXT_BYTES_MAX: usize = 8 << 10, Wire Refuse;
     /// What the user writes to such a question, or to a row of an agent's panel.
     ANSWER_BYTES_MAX: usize = 4 << 10, Wire Refuse;
+    /// Comments per session. When full the oldest resolved one goes first, or the new one is refused.
+    COMMENTS_MAX: usize = 20, Wire Refuse;
+    /// The user's words, and the one-line name of what they picked, in UTF-8 bytes.
+    COMMENT_TEXT_BYTES_MAX: usize = 2000, Wire Replace;
+    COMMENT_LABEL_BYTES_MAX: usize = 600, Wire Replace;
+    /// Pictures in one delivery. The text always goes, even if the picture doesn't.
+    COMMENT_IMAGES_MAX: usize = 8, Wire Replace;
+    COMMENT_IMAGE_BYTES_MAX: usize = 2 << 20, Wire Replace;
+
     /// Panels of one agent.
     PANELS_MAX: usize = 16, Wire Refuse;
     /// Rows in all of them together. The rest is left out, and a last one says how many that are.

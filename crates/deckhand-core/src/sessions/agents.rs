@@ -90,7 +90,7 @@ pub(super) fn may_see(see: &See<'_>, tab: TabId) -> bool {
     row.agent.as_ref().map_or_else(|| !is_atlas(see.model, tab) || may_see_atlas(see), |its| activity::is_shown(see, its.agent))
 }
 /// A session is there for whoever may see one of its tabs, if it has any.
-pub(super) fn may_see_session(see: &See<'_>, session: SessionId) -> bool {
+pub(crate) fn may_see_session(see: &See<'_>, session: SessionId) -> bool {
     let sessions = &see.model[Sessions];
     let is_there = || !sessions.session(session).is_ok_and(|session| session.is_atlas()) || may_see_atlas(see);
     sessions.layout(session).is_ok_and(|layout| if layout.tabs.is_empty() { is_there() } else { layout.tabs.iter().any(|it| may_see(see, it.tab)) })

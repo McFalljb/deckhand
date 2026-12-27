@@ -523,7 +523,11 @@ pub fn is_there(model: &Model, agent: AgentId) -> bool {
 }
 /// Whether its integration has a link now, and has said over it how everything is.
 pub fn is_linked(model: &Model, agent: AgentId) -> bool {
-    model[Activity].doing.get(&agent).is_some_and(|doing| doing.link.is_some())
+    link(model, agent).is_some()
+}
+/// The one integration that currently speaks for this agent. A previous link may still be open.
+pub fn link(model: &Model, agent: AgentId) -> Option<LinkId> {
+    model[Activity].doing.get(&agent)?.link
 }
 
 // ---- what is said of it

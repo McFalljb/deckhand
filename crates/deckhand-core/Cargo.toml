@@ -19,6 +19,7 @@ sim = ["deckhand-activity/testing", "deckhand-docs/testing", "deckhand-engine/te
 
 [dependencies]
 aes-gcm.workspace = true
+base64.workspace = true
 deckhand-activity.workspace = true
 deckhand-docs.workspace = true
 deckhand-engine.workspace = true

@@ -7,7 +7,7 @@ use deckhand_protocol::{
     plugin::{RestartPolicy, ServiceSpec, StartPolicy},
 };
 
-mod toml;
+use crate::toml;
 
 fn read(text: &str) -> Result<ServiceSpec, String> {
     serde_json::from_value(toml::read(text)?).map_err(|why| why.to_string())

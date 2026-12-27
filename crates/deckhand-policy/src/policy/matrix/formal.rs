@@ -1,6 +1,6 @@
 //! The files that the proofs of `tests/formal` read, put to a running core: whoever is in them is started, asks at the gate, and
 //! gets what the file says. So a proof holds of what happens. (That a file is what the generator writes now is the protocol's own
-//! test, `tests/generated.rs`.)
+//! test, `tests/it/generated.rs`.)
 
 use deckhand_protocol::{
     authority::Is,

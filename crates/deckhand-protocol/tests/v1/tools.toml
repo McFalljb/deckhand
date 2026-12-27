@@ -1,4 +1,4 @@
-# What became of everything v1 gave an agent to call (`tools.txt`), with each argument. `tests/v1_tools.rs` reads both.
+# What became of everything v1 gave an agent to call (`tools.txt`), with each argument. `tests/it/v1_tools.rs` reads both.
 #
 #   what = ["cli click", …]     the names in v1
 #   into = ["browser.click"]    who does it now: a command that agents get, `deckhand do` as `do`, or a tool as `bg_shell`

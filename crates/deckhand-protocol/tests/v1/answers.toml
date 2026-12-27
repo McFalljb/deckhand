@@ -1,4 +1,4 @@
-# What became of every argument, answer and refusal of v1 (`list.txt`). `tests/v1_commands.rs` reads both.
+# What became of every argument, answer and refusal of v1 (`list.txt`). `tests/it/v1_commands.rs` reads both.
 #
 # Which command of v2 does a command's work is said once, in docs/plans/rust-core-parity.toml. A field that has the
 # same name there needs no line here, nor has one of a command whose row there is `legacy`: that row has the reason.

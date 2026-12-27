@@ -17,7 +17,7 @@ mod compound;
 mod formal;
 mod rules;
 mod since_v1;
-#[path = "../../../../deckhand-protocol/tests/v1/mod.rs"]
+#[path = "../../../../deckhand-protocol/tests/it/v1/mod.rs"]
 #[allow(dead_code, reason = "the protocol's tests read the rest")]
 pub mod v1;
 

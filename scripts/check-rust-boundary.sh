@@ -90,7 +90,7 @@ uses v1-names 'workspace\.json|machines\.json|PI_DESK_|pi-desk' '
 # the module where Rust looks for it.)
 uses modules '#!?\[[^]]*path *= *"[^"]*"' '
 1 crates/deckhand-policy/src/policy/matrix/mod.rs
-1 crates/deckhand-protocol/tests/v1/mod.rs
+1 crates/deckhand-protocol/tests/it/v1/mod.rs
 ' 'crates/*.rs'
 
 for file in $(find crates/*/src -name '*.rs' | grep -vE '^crates/[^/]*/src/((lib|main)\.rs|bin/[^/]*\.rs)$' | sort); do

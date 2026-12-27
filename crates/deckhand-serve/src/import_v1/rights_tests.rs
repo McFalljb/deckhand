@@ -1,5 +1,5 @@
 //! What becomes of each of v1's settings, for every value of each. That nobody may more than v1 let them, the comparison with v1's
-//! own lists says (`deckhand-protocol`, `tests/v1_authority.rs`).
+//! own lists says (`deckhand-protocol`, `tests/it/v1_authority.rs`).
 
 use std::collections::BTreeSet;
 

@@ -17,7 +17,7 @@ use deckhand_protocol::{
 use serde_json::{Value, json};
 
 /// What the import makes of v1's settings.
-#[path = "../../../deckhand-serve/src/import_v1/rights.rs"]
+#[path = "../../../../deckhand-serve/src/import_v1/rights.rs"]
 #[allow(dead_code, reason = "the core's tests read the rest")]
 pub mod rights;
 use rights::{Class, Mode, Settings, Who};

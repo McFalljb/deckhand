@@ -21,7 +21,7 @@ use deckhand_protocol::{
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
-mod toml;
+use crate::toml;
 
 type Fields = BTreeSet<String>;
 

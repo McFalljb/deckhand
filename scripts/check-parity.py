@@ -81,7 +81,7 @@ RUNNER = "tests/parity"
 TRUNK = "feat/rust-core"
 # What a lane may not touch, because it would be judging itself; and what is told when it does.
 JUDGES = [INVENTORY, LOGIC, "scripts/check-parity.py", "scripts/parity_inventory.py"]
-TOLD = [PLAN, RUNNER, "crates/deckhand-protocol/tests/v1", "crates/deckhand-sim/scenarios", "tests/fixtures.lock"]
+TOLD = [PLAN, RUNNER, "crates/deckhand-protocol/tests/v1", "crates/deckhand-protocol/tests/it/v1", "crates/deckhand-sim/scenarios", "tests/fixtures.lock"]
 
 STATUSES = ("kept", "merged", "changed by plan", "legacy", "lost")
 FIELDS = {"id", "status", "lane", "v2", "into", "plan", "reason", "proposed", "progress", "test",

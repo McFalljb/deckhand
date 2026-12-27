@@ -29,7 +29,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashSet, VecDeque},
+    collections::VecDeque,
     ops::Range,
     rc::Rc,
     sync::Arc,
@@ -37,13 +37,28 @@ use std::{
 };
 
 use deckhand_kit::theme::{ActiveTheme, DEFAULT_THEME, DeckhandTheme, Palette, ThemeAppearance, ThemeRegistry};
+use deckhand_protocol::{
+    authority::AcceptToken,
+    caller::Caller,
+    command::{
+        Command,
+        automation::{PluginApprove, PluginDisable, PluginPromptReply, PluginRevert, PromptKind},
+        desk::{ConfirmAccept, ConfirmCancel, Quit},
+    },
+    id::AskId,
+    plugin::PluginCapability as Cap,
+    text::{PROMPT_BYTES_MAX, PromptLine},
+    version::OrNew,
+    which::{OnePlugin, OrAll},
+};
+use deckhand_shown::questions::{Question, Review as ModReview, Ticket};
 use gpui_kit::{
     AnyElement, AnyView, App, BackGestureEvent, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FileDropEvent, FocusHandle, Focusable, FontWeight, Hitbox,
     HitboxBehavior, Hsla, KeyDownEvent, KeyUpEvent, Keystroke, LongPressEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent,
     MousePressureEvent, MouseUpEvent, PinchEvent, Pixels, Point, PromptLevel, PromptResponse, Role, ScrollEvent, ScrollHandle, Subscription, TouchDragEvent, UTF16Selection, WeakEntity, Window,
     canvas, deferred, div, point, prelude::*, px,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::inspect::InspectUi;
 
@@ -57,10 +72,8 @@ const RESET_REPEAT: Duration = Duration::from_secs(1);
 pub const DEFERRED_ROUNDS: usize = 10;
 const CARD_WIDTH: f32 = 540.;
 const MARGIN: f32 = 16.;
-/// A mod's question and its placeholder, in characters (src/core/mod_host.odin's MOD_PROMPT_TEXT_MAX).
+/// A mod's question and its placeholder, in characters.
 const MOD_PROMPT_TEXT_MAX: usize = 240;
-/// What the user types for a mod, in bytes (MOD_ARGS_MAX).
-const TYPED_MAX: usize = 64 << 10;
 const ITEM_HEIGHT: f32 = 28.;
 const LIST_HEIGHT: f32 = 10. * ITEM_HEIGHT;
 
@@ -74,14 +87,15 @@ pub enum Origin {
     /// A mod, by its id.
     Mod(String),
     /// Another machine, by its host name.
-    #[allow(dead_code)] // no panel comes from one yet
     Remote(String),
+    Caller(String),
 }
 
 impl Origin {
     pub fn label(&self) -> String {
         match self {
             Self::Bundled => "Bundled".into(),
+            Self::Caller(who) => one_line(who),
             Self::UserOverride => "User Override".into(),
             Self::Mod(id) => format!("Third-Party Mod: {}", one_line(id)),
             Self::Remote(host) => format!("Remote: {}", one_line(host)),
@@ -89,146 +103,24 @@ impl Origin {
     }
 }
 
-/// Who sent a command, as the core authenticated it.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Asker {
-    /// Its kind on the wire (`control`, `mod`, `panel`...).
-    pub kind: String,
-    /// Kind `mod`: which one. Empty when the source does not say.
-    pub mod_id: String,
-}
-
-impl Asker {
-    /// The state stream's `Caller` object, or the kind alone, as `get_state` and the attention view
-    /// have it. `None` for a caller nobody set.
-    fn from_json(v: &Value) -> Option<Self> {
-        let text = |key: &str| v.get(key).and_then(Value::as_str);
-        let kind = v.as_str().or_else(|| text("kind")).filter(|kind| !matches!(*kind, "" | "none"))?;
-        Some(Self { kind: kind.into(), mod_id: text("mod_id").unwrap_or_default().into() })
-    }
-
-    fn text(&self) -> String {
-        match self.kind.as_str() {
-            "ui" => "You, in Deckhand".into(),
-            "control" => "An agent or script with a control token".into(),
-            "panel" => "An agent in one of your tabs".into(),
-            "mod" if !self.mod_id.is_empty() => format!("The mod {}", one_line(&self.mod_id)),
-            "mod" => "A mod".into(),
-            "script" => "A script".into(),
-            "app" => "An app tab".into(),
-            "tab_host" => "A web page or app tab".into(),
-            other => one_line(other),
-        }
-    }
-}
-
-/// A command the core parked until the user confirms it.
+/// A question as the core authenticated it, with this window's own attribution where it applies.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Confirmation {
-    /// The core's stable id. `confirmation.parked` has none: take it from the state stream's
-    /// `pending_confirmations`, or the `attention` view.
-    pub id: u64,
-    /// The core's question, shown whole.
-    pub summary: String,
-    /// Who asked, when the source has it.
-    pub caller: Option<Asker>,
-    /// The command's class (`delete`, `tab_close`...).
-    pub class: String,
-    pub origin: Origin,
+    ticket: Ticket,
+    id: AskId,
+    summary: String,
+    caller: String,
+    class: String,
+    origin: Origin,
+    token: Option<AcceptToken>,
+    may_cancel: bool,
 }
 
-impl Confirmation {
-    /// One entry of the state's `pending_confirmations` or the attention view's `confirmations`.
-    /// A mod the core names as the caller is the origin, whatever `origin` is.
-    pub fn from_json(v: &Value, origin: Origin) -> Option<Self> {
-        let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
-        let caller = v.get("caller").and_then(Asker::from_json);
-        let origin = match &caller {
-            Some(asker) if asker.kind == "mod" && !asker.mod_id.is_empty() => Origin::Mod(asker.mod_id.clone()),
-            _ => origin,
-        };
-        Some(Self { id: v.get("id")?.as_u64().filter(|id| *id != 0)?, summary: text("summary")?, caller, class: text("class").unwrap_or_default(), origin })
-    }
-}
-
-/// A mod's version waiting for the user's approval, or the approved one of a mod that is held.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct ModReview {
-    pub id: String,
-    pub version: String,
-    /// The hash of the bytes under review: approving sends it, so a version that replaced them on
-    /// disk meanwhile is refused by the core.
-    pub hash: String,
-    pub made_by_agent: bool,
-    /// What the waiting version asks for, by wire name.
-    pub capabilities: Vec<String>,
-    /// What the approved version has; `None` when none is approved.
-    pub approved: Option<Vec<String>>,
-    /// `mod_revert` has an earlier version to go back to.
-    pub has_previous: bool,
-    /// Why the mod is off, when the user asks to turn it on again.
-    pub held: Option<String>,
-}
-
-impl ModReview {
-    /// What turning on the mod the user names is about: of a held one its approved version, else the one
-    /// that waits. `None`: neither is there.
-    pub fn asked_for(v: &Value) -> Option<Self> {
-        let text = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default();
-        let held = match text("hold") {
-            "" | "none" => return Self::from_json(v),
-            "blamed" if !text("last_error").is_empty() => format!("Deckhand turned it off after it kept failing: {}", text("last_error")),
-            "blamed" => "Deckhand turned it off after it kept failing".into(),
-            _ => "You turned it off, or rejected or reverted it".into(),
-        };
-        let (hash, approved) = (text("hash"), text("approved_hash"));
-        if approved.is_empty() {
-            return Some(Self { held: Some(held), ..Self::from_json(v)? });
-        }
-        let caps = names(v, "caps")?;
-        // the other facts are the waiting version's while there is one
-        let known = hash == approved;
-        Some(Self {
-            id: Some(text("id")).filter(|id| !id.is_empty())?.into(),
-            version: if known { text("version").into() } else { String::new() },
-            hash: approved.into(),
-            made_by_agent: known && text("created_by") == "agent",
-            capabilities: caps.clone(),
-            approved: Some(caps),
-            has_previous: false,
-            held: Some(held),
-        })
-    }
-
-    /// One mod of `mod_list` or the mods view; `None` when no version of it waits.
-    pub fn from_json(v: &Value) -> Option<Self> {
-        let text = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
-        let (id, hash, approved_hash) = (text("id"), text("hash"), text("approved_hash"));
-        if id.is_empty() || hash.is_empty() || hash == approved_hash {
-            return None;
-        }
-        Some(Self {
-            id,
-            version: text("version"),
-            hash,
-            made_by_agent: text("created_by") == "agent",
-            capabilities: names(v, "pending_caps")?,
-            approved: if approved_hash.is_empty() { None } else { Some(names(v, "caps")?) },
-            has_previous: v.get("has_previous").and_then(Value::as_bool).unwrap_or(false),
-            held: None,
-        })
-    }
-}
-
-/// A list of names, if it is one whole.
-fn names(v: &Value, key: &str) -> Option<Vec<String>> {
-    v.get(key)?.as_array()?.iter().map(|name| name.as_str().map(str::to_string)).collect()
-}
-
-/// What a mod's worker asks the user (`mod_ui_prompt`), as the state's `mod_prompt` has it.
+/// A plugin can ask for text, a choice, or a yes without any text input.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ModPrompt {
-    pub request_id: u64,
+    ticket: Ticket,
+    request_id: AskId,
     pub mod_id: String,
     pub prompt: String,
     pub wants: Wants,
@@ -236,22 +128,12 @@ pub struct ModPrompt {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Wants {
+    Confirm,
     Text { placeholder: String },
     OneOf(Vec<String>),
 }
 
 impl ModPrompt {
-    /// `None`: nothing is asked.
-    pub fn from_json(v: &Value) -> Option<Self> {
-        let text = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
-        let wants = match text("kind").as_str() {
-            "input" => Wants::Text { placeholder: text("placeholder") },
-            "pick" => Wants::OneOf(names(v, "items").filter(|items| !items.is_empty())?),
-            _ => return None,
-        };
-        Some(Self { request_id: v.get("request_id")?.as_u64().filter(|id| *id != 0)?, mod_id: text("mod_id"), prompt: text("prompt"), wants })
-    }
-
     /// The items to pick from, by their index, that every word of `filter` is in.
     fn matching(&self, filter: &str) -> Vec<usize> {
         let Wants::OneOf(items) = &self.wants else { return Vec::new() };
@@ -318,7 +200,7 @@ impl CoreQuestion {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Prompt {
     Confirmation(Confirmation),
-    ModReview(ModReview),
+    ModReview(Ticket, ModReview),
     ModPrompt(ModPrompt),
     Quit(QuitNotice),
     Core(CoreQuestion),
@@ -327,9 +209,9 @@ pub enum Prompt {
 /// What makes two prompts the same question.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PromptKey {
-    Confirmation(u64),
+    Confirmation(AskId),
     ModReview(String),
-    ModPrompt(u64),
+    ModPrompt(AskId),
     Quit,
     Core(std::mem::Discriminant<CoreQuestion>),
 }
@@ -348,10 +230,71 @@ pub enum Choice {
 }
 
 impl Prompt {
+    pub fn of(ticket: Ticket, what: &Question, origin: Origin) -> Self {
+        match what {
+            Question::Confirm(id, by, ask) => {
+                let caller = match by {
+                    Caller::UserHere {} => origin.label(),
+                    Caller::UserInBrowser { device } => format!("Paired browser {device}"),
+                    Caller::UserElsewhere { machine } => format!("User on {machine}"),
+                    Caller::Plugin { plugin } => format!("The plugin {plugin}"),
+                    Caller::Agent { agent, .. } => format!("Agent {agent}"),
+                    Caller::Sandboxed { session, .. } => format!("Sandboxed agent in {session}"),
+                    Caller::Script {} => "A script".into(),
+                    Caller::App { tab } => format!("App in {tab}"),
+                    Caller::TabHost { tab } => format!("Page or app in {tab}"),
+                    Caller::Core {} => "Deckhand's core".into(),
+                };
+                let origin = match by {
+                    Caller::Plugin { plugin } => Origin::Mod(plugin.to_string()),
+                    Caller::UserElsewhere { machine } => Origin::Remote(machine.to_string()),
+                    Caller::UserHere {} => origin,
+                    _ => Origin::Caller(caller.clone()),
+                };
+                let class = match &ask.command {
+                    OrNew::Known(name) => name.as_str().to_owned(),
+                    OrNew::New(name) => name.clone(),
+                };
+                let mut summary = ask.summary.to_string();
+                if let Some(detail) = &ask.detail {
+                    summary.push('\n');
+                    summary.push_str(detail.as_str());
+                }
+                Self::Confirmation(Confirmation { ticket, id: *id, summary, caller, class, origin, token: ask.token.clone(), may_cancel: ask.may_cancel })
+            }
+            Question::Plugin(id, ask) => {
+                let wants = match ask.wants {
+                    PromptKind::Confirm => Wants::Confirm,
+                    PromptKind::Text => Wants::Text { placeholder: ask.placeholder.as_ref().map(ToString::to_string).unwrap_or_default() },
+                    PromptKind::Choice => Wants::OneOf(ask.items.iter().flatten().map(ToString::to_string).collect()),
+                };
+                Self::ModPrompt(ModPrompt { ticket, request_id: *id, mod_id: ask.plugin.to_string(), prompt: ask.question.to_string(), wants })
+            }
+            Question::Review(m) => Self::ModReview(ticket, m.clone()),
+        }
+    }
+    pub fn ticket(&self) -> Option<Ticket> {
+        match self {
+            Self::Confirmation(c) => Some(c.ticket),
+            Self::ModPrompt(p) => Some(p.ticket),
+            Self::ModReview(t, _) => Some(*t),
+            Self::Quit(_) | Self::Core(_) => None,
+        }
+    }
+    fn input(&self) -> Option<&ModPrompt> {
+        if let Self::ModPrompt(p) = self
+            && p.wants != Wants::Confirm
+        {
+            Some(p)
+        } else {
+            None
+        }
+    }
+
     pub fn key(&self) -> PromptKey {
         match self {
             Self::Confirmation(c) => PromptKey::Confirmation(c.id),
-            Self::ModReview(m) => PromptKey::ModReview(m.id.clone()),
+            Self::ModReview(_, m) => PromptKey::ModReview(m.id.to_string()),
             Self::ModPrompt(p) => PromptKey::ModPrompt(p.request_id),
             Self::Quit(_) => PromptKey::Quit,
             Self::Core(q) => PromptKey::Core(std::mem::discriminant(q)),
@@ -361,8 +304,8 @@ impl Prompt {
     fn title(&self) -> String {
         match self {
             Self::Confirmation(_) => "Confirm this action?".into(),
-            Self::ModReview(m) if m.held.is_some() && m.approved.is_some() => format!("Turn the mod {} on again?", one_line(&m.id)),
-            Self::ModReview(m) => format!("Approve the mod {}?", one_line(&m.id)),
+            Self::ModReview(_, m) if m.held.is_some() && m.approved.is_some() => format!("Turn the mod {} on again?", one_line(&m.id.to_string())),
+            Self::ModReview(_, m) => format!("Approve the mod {}?", one_line(&m.id.to_string())),
             Self::ModPrompt(p) => format!("[mod:{}] {}", short(&p.mod_id), short(&p.prompt)),
             Self::Quit(q) if q.loses_work() => "Close with unsaved changes?".into(),
             Self::Quit(_) => "Close Deckhand's window?".into(),
@@ -371,10 +314,10 @@ impl Prompt {
         }
     }
 
-    fn origin(&self) -> Origin {
+    pub(crate) fn origin(&self) -> Origin {
         match self {
             Self::Confirmation(c) => c.origin.clone(),
-            Self::ModReview(m) => Origin::Mod(m.id.clone()),
+            Self::ModReview(_, m) => Origin::Mod(m.id.to_string()),
             Self::ModPrompt(p) => Origin::Mod(p.mod_id.clone()),
             Self::Quit(_) | Self::Core(_) => Origin::Bundled,
         }
@@ -383,7 +326,8 @@ impl Prompt {
     /// What must be on screen whatever else the prompt says: it is never in the part that scrolls.
     fn pinned_warning(&self) -> Option<&'static str> {
         match self {
-            Self::ModReview(m) if m.capabilities.iter().any(|c| c == "exec") => capability_text("exec").map(|(text, _)| text),
+            Self::ModReview(_, m) if m.capabilities.contains(&Cap::Exec) => Some(capability_text(Cap::Exec).0),
+            Self::ModReview(_, m) if m.capabilities.contains(&Cap::Service) => Some(capability_text(Cap::Service).0),
             _ => None,
         }
     }
@@ -391,19 +335,23 @@ impl Prompt {
     /// The buttons, in order. The first is always [`Choice::Cancel`].
     fn choices(&self) -> Vec<(Choice, &'static str)> {
         match self {
-            Self::Confirmation(_) => vec![(Choice::Cancel, "Cancel"), (Choice::Approve, "Approve")],
-            Self::ModReview(m) => {
+            Self::Confirmation(c) => {
+                let mut choices = vec![(Choice::Cancel, if c.may_cancel { "Cancel" } else { "Dismiss" })];
+                if c.token.is_some() {
+                    choices.push((Choice::Approve, "Approve"));
+                }
+                choices
+            }
+            Self::ModReview(_, m) => {
                 let mut choices = vec![(Choice::Cancel, if m.held.is_some() { "Keep It Off" } else { "Reject" })];
                 if m.has_previous {
                     choices.push((Choice::Revert, "Revert"));
                 }
-                // what cannot be described cannot be approved here
-                if m.capabilities.iter().all(|c| capability_text(c).is_some()) {
-                    choices.push((Choice::Approve, "Approve This Version"));
-                }
+                choices.push((Choice::Approve, "Approve This Version"));
                 choices
             }
             Self::ModPrompt(p) => match p.wants {
+                Wants::Confirm => vec![(Choice::Cancel, "Cancel"), (Choice::Approve, "Yes")],
                 Wants::Text { .. } => vec![(Choice::Cancel, "Cancel"), (Choice::Approve, "OK")],
                 Wants::OneOf(_) => vec![(Choice::Cancel, "Cancel")],
             },
@@ -442,25 +390,22 @@ impl QuitNotice {
     }
 }
 
-/// What a capability lets a mod do (`src/core/mod_caller.odin`'s `Mod_Cap`), and whether it is a
-/// warning. `None`: a newer core's, which this window cannot describe.
-pub fn capability_text(name: &str) -> Option<(&'static str, bool)> {
-    Some(match name {
-        "display" => ("Can change how Deckhand looks and is laid out", false),
-        "read_state" => ("Can read your projects, sessions and Atlas's memory", false),
-        "focus" => ("Can switch which session, tab or pane is shown", false),
-        "send_text" => ("Can type into your terminals and send prompts to your agents", true),
-        "run_process" => ("Can open and close sessions and tabs, and run or stop jobs", true),
-        "file_write" => ("Can create, change, move and delete files in your projects", true),
-        "network" => ("Can open web pages, and read and act on them in browser tabs", true),
-        "harness_overlay" => ("Can change the rules your agents follow", true),
-        "exec" => ("Can run any command on this Mac", true),
-        _ => return None,
-    })
+/// Exhaustive over the protocol: adding a capability needs a description here first.
+fn capability_text(name: Cap) -> (&'static str, bool) {
+    match name {
+        Cap::Display => ("Can change how Deckhand looks and is laid out", false),
+        Cap::ReadState => ("Can read your projects, sessions and Atlas's memory", false),
+        Cap::Focus => ("Can switch which session, tab or pane is shown", false),
+        Cap::SendText => ("Can type into your terminals and send prompts to your agents", true),
+        Cap::RunProcess => ("Can open and close sessions and tabs, and run or stop jobs", true),
+        Cap::FileWrite => ("Can create, change, move and delete files in your projects", true),
+        Cap::Network => ("Can open web pages, and read and act on them in browser tabs", true),
+        Cap::HarnessRules => ("Can change the rules your agents follow", true),
+        Cap::Exec => ("Can run any command on this Mac", true),
+        Cap::Service => ("Can keep a program running on this Mac", true),
+    }
 }
 
-/// `text` as written, with every character that would be invisible, or would reorder the ones
-/// around it, spelled out: what the user reads is what is there.
 fn visible_text(text: &str, allow_newline: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -515,30 +460,30 @@ impl Answer {
         self.choice
     }
 
-    /// The core command that carries it out. `None` where the host acts itself: an approved
-    /// confirmation (it re-sends the parked command with its token), a window that closes or stays, a
-    /// core there is no link to,
-    /// and a rejected update of a mod whose approved version goes on running.
-    pub fn command(&self) -> Option<Value> {
-        match (&self.prompt, self.choice) {
-            (Prompt::Confirmation(c), Choice::Cancel) => Some(json!({"type": "cancel_confirmation", "id": c.id})),
-            (Prompt::ModReview(m), Choice::Approve) => Some(json!({"type": "mod_approve", "id": m.id, "hash": m.hash})),
-            (Prompt::ModReview(m), Choice::Revert) => Some(json!({"type": "mod_revert", "id": m.id})),
-            (Prompt::ModReview(m), Choice::Cancel) if m.approved.is_none() && m.held.is_none() => Some(json!({"type": "mod_disable", "id": m.id})),
+    /// Keep submitted text until delivery is known. A filter is never a reply.
+    pub fn reply(&self) -> Option<String> {
+        (self.choice == Choice::Approve && !self.typed.is_empty() && matches!(&self.prompt, Prompt::ModPrompt(ModPrompt { wants: Wants::Text { .. }, .. }))).then(|| self.typed.clone())
+    }
+
+    /// A grant always names the exact question or package reviewed, never a command supplied by a panel.
+    pub fn command(&self) -> Option<Command> {
+        Some(match (&self.prompt, self.choice) {
+            (Prompt::Confirmation(c), Choice::Approve) => ConfirmAccept { ask: c.id, token: c.token.clone()? }.into(),
+            (Prompt::Confirmation(c), Choice::Cancel) if c.may_cancel => ConfirmCancel { ask: c.id }.into(),
+            (Prompt::ModReview(_, m), Choice::Approve) => PluginApprove { plugin: m.id.clone(), package: m.hash }.into(),
+            (Prompt::ModReview(_, m), Choice::Revert) => PluginRevert { plugin: m.id.clone(), restore_data: None }.into(),
+            (Prompt::ModReview(_, m), Choice::Cancel) if m.approved.is_none() && m.held.is_none() => PluginDisable { which: OrAll::This(OnePlugin { plugin: m.id.clone() }) }.into(),
             (Prompt::ModPrompt(p), choice) => {
-                let mut reply = json!({"type": "mod_ui_prompt_reply", "request_id": p.request_id, "accepted": choice != Choice::Cancel});
-                match (choice, &p.wants) {
-                    (Choice::Approve, _) => reply["value"] = self.typed.as_str().into(),
-                    (Choice::Item(i), Wants::OneOf(items)) => reply["value"] = items.get(i)?.as_str().into(),
-                    _ => {}
-                }
-                Some(reply)
+                let value = match (choice, &p.wants) {
+                    (Choice::Approve, Wants::Text { .. }) => Some(PromptLine::new(&self.typed).expect("bounded one-line input")),
+                    (Choice::Item(i), Wants::OneOf(items)) => Some(PromptLine::new(items.get(i)?).expect("a Line fits a PromptLine")),
+                    _ => None,
+                };
+                PluginPromptReply { prompt: p.request_id, accepted: choice != Choice::Cancel, value }.into()
             }
-            (Prompt::Quit(_), Choice::StopAll) => Some(json!({"type": "quit", "stop_sessions": true})),
-            (Prompt::Core(CoreQuestion::OtherHolder { .. }), choice) => Some(json!({"type": "holder_replace", "stop": choice == Choice::Approve})),
-            (Prompt::Core(CoreQuestion::GoBack { .. }), Choice::Approve) => Some(json!({"type": "core_handover", "to": "previous"})),
-            _ => None,
-        }
+            (Prompt::Quit(_), Choice::StopAll) => Quit { stop_sessions: Some(true), unsaved: None }.into(),
+            _ => return None,
+        })
     }
 }
 
@@ -578,7 +523,7 @@ struct Pending {
 /// What the last drawing of the prompt recorded.
 struct Painted {
     serial: u64,
-    first_drawn: Instant,
+    first_drawn: Option<Instant>,
     bounds: Bounds<Pixels>,
     mask: Bounds<Pixels>,
     hitbox: Hitbox,
@@ -608,15 +553,31 @@ struct Typed {
 
 impl Typed {
     /// One line: a line break is a space, and no other control character goes in.
-    fn insert(&mut self, text: &str) {
-        self.marked.clear();
-        for c in text.replace("\r\n", " ").chars().map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c }).filter(|c| !c.is_control()) {
-            if self.text.len() + c.len_utf8() > TYPED_MAX {
+    fn line(&self, text: &str) -> String {
+        let mut line = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            let c = match c {
+                '\r' => {
+                    chars.next_if_eq(&'\n');
+                    ' '
+                }
+                '\n' | '\t' | '\u{2028}' | '\u{2029}' => ' ',
+                c if c.is_control() => continue,
+                c => c,
+            };
+            if self.text.len() + line.len() + c.len_utf8() > PROMPT_BYTES_MAX {
                 break;
             }
-            self.text.insert(self.caret, c);
-            self.caret += c.len_utf8();
+            line.push(c);
         }
+        line
+    }
+    fn insert(&mut self, text: &str) {
+        self.marked.clear();
+        let line = self.line(text);
+        self.text.insert_str(self.caret, &line);
+        self.caret += line.len();
     }
 
     fn before(&self) -> usize {
@@ -657,10 +618,10 @@ pub struct ProtectedHostLayer {
     /// The first is on screen. A new one waits its turn: it never replaces what is being read.
     queue: VecDeque<Pending>,
     last_serial: u64,
-    /// Confirmations answered here that the core may still list.
-    answered: HashSet<u64>,
     selected: usize,
     typed: Typed,
+    /// A reconnect hides the prompt, not the reply. Only this ticket can take it back.
+    paused: Option<(Ticket, Typed)>,
     hovered: Option<Choice>,
     /// The mouse went down on this button of this prompt, once it could be answered.
     pressed: Option<(u64, Choice)>,
@@ -709,9 +670,9 @@ impl ProtectedHostLayer {
             labels: Vec::new(),
             queue: VecDeque::new(),
             last_serial: 0,
-            answered: HashSet::new(),
             selected: 0,
             typed: Typed::default(),
+            paused: None,
             hovered: None,
             pressed: None,
             key_taken: false,
@@ -781,33 +742,42 @@ impl ProtectedHostLayer {
         self.shown_changed(window, cx);
     }
 
-    /// The confirmations the core has parked now, all of them. One just answered here stays away
-    /// while the core still lists it ([`Self::answer_failed`] brings it back).
-    pub fn sync_confirmations(&mut self, confirmations: Vec<Confirmation>, window: &mut Window, cx: &mut Context<Self>) {
-        let listed: HashSet<u64> = confirmations.iter().map(|c| c.id).collect();
-        self.answered.retain(|id| listed.contains(id));
-        self.queue.retain(|p| !matches!(&p.prompt, Prompt::Confirmation(c) if !listed.contains(&c.id)));
-        for c in confirmations {
-            if !self.answered.contains(&c.id) {
-                self.open(Prompt::Confirmation(c), window, cx);
+    /// Reconcile only the core's questions, preserving local prompts, queue order and unchanged input.
+    pub fn sync(&mut self, mut prompts: Vec<Prompt>, reconnecting: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        if let Some(Prompt::ModPrompt(p)) = self.queue.front().map(|first| &first.prompt)
+            && matches!(p.wants, Wants::Text { .. })
+            && !self.typed.text.is_empty()
+            && !prompts.iter().any(|q| q.ticket() == Some(p.ticket))
+        {
+            self.paused = Some((p.ticket, std::mem::take(&mut self.typed)));
+        }
+        if let Some((ticket, _)) = &self.paused
+            && let Some(i) = prompts.iter().position(|p| p.ticket() == Some(*ticket))
+        {
+            prompts[..=i].rotate_right(1);
+        }
+
+        let n = self.queue.len();
+        self.queue.retain(|p| p.prompt.ticket().is_none() || prompts.iter().any(|q| q.key() == p.prompt.key()));
+        if n != self.queue.len() {
+            self.shown_changed(window, cx);
+        }
+        for prompt in prompts {
+            self.open(prompt, window, cx);
+        }
+        if !reconnecting && let Some((ticket, mut typed)) = self.paused.take() {
+            if !self.queue.iter().any(|entry| entry.prompt.ticket() == Some(ticket)) {
+                return Some(typed.text);
+            }
+            if self.queue.front().and_then(|first| first.prompt.ticket()) == Some(ticket) {
+                typed.marked.clear();
+                typed.touched = false;
+                self.typed = typed;
+            } else {
+                self.paused = Some((ticket, typed));
             }
         }
-        self.shown_changed(window, cx);
-    }
-
-    /// What a mod asks now, if any does: the core has one such question at a time.
-    pub fn sync_mod_prompt(&mut self, prompt: Option<ModPrompt>, window: &mut Window, cx: &mut Context<Self>) {
-        let id = prompt.as_ref().map(|p| p.request_id);
-        self.queue.retain(|p| !matches!(&p.prompt, Prompt::ModPrompt(p) if Some(p.request_id) != id));
-        match prompt {
-            Some(prompt) => self.open(Prompt::ModPrompt(prompt), window, cx),
-            None => self.shown_changed(window, cx),
-        }
-    }
-
-    /// The answer to this confirmation did not reach the core: the next sync asks again.
-    pub fn answer_failed(&mut self, id: u64) {
-        self.answered.remove(&id);
+        None
     }
 
     /// Called each time the layer itself is drawn: not when only a view in it is.
@@ -877,6 +847,14 @@ impl ProtectedHostLayer {
         if self.painted.borrow().as_ref().map(|p| p.serial) != serial {
             (self.selected, self.hovered, self.pressed) = (0, None, None);
             self.typed = Typed::default();
+            if let Some((ticket, _)) = &self.paused
+                && self.queue.front().and_then(|first| first.prompt.ticket()) == Some(*ticket)
+                && let Some((_, mut typed)) = self.paused.take()
+            {
+                typed.marked.clear();
+                typed.touched = false;
+                self.typed = typed;
+            }
             self.scroll.set_offset(Point::default());
         }
         match (serial, self.overlay.upgrade()) {
@@ -925,7 +903,7 @@ impl ProtectedHostLayer {
     fn armed(&self, cx: &App) -> Option<&Pending> {
         let current = self.queue.front()?;
         let painted = self.painted.borrow();
-        let drawn = painted.as_ref().filter(|p| p.serial == current.serial)?.first_drawn;
+        let drawn = painted.as_ref().filter(|p| p.serial == current.serial)?.first_drawn?;
         (cx.background_executor().now().duration_since(drawn) >= ARM_DELAY).then_some(current)
     }
 
@@ -955,6 +933,7 @@ impl ProtectedHostLayer {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.pressed = None;
         let hovered = self.button_at(event.position);
         if self.hovered != hovered {
             self.hovered = hovered;
@@ -963,6 +942,7 @@ impl ProtectedHostLayer {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.pressed = None;
         self.scroll_by(event.delta.pixel_delta(px(20.)).y, cx);
     }
 
@@ -992,7 +972,7 @@ impl ProtectedHostLayer {
         // A key held since before the prompt came up, or too early for it, was not meant for it: it
         // must not even move the selection.
         let Some(current) = self.armed(cx).filter(|_| !event.is_held || self.typed.touched) else { return };
-        if let Prompt::ModPrompt(prompt) = &current.prompt {
+        if let Some(prompt) = current.prompt.input() {
             let prompt = prompt.clone();
             return self.on_prompt_key(&prompt, event, window, cx);
         }
@@ -1086,7 +1066,7 @@ impl ProtectedHostLayer {
 
     /// What an input method does to the text of a [`ModPrompt`], once it takes any.
     fn compose(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Typed)) {
-        if self.armed(cx).is_some_and(|p| matches!(p.prompt, Prompt::ModPrompt(_))) {
+        if self.armed(cx).is_some_and(|p| p.prompt.input().is_some()) {
             let was = self.typed.text.len();
             change(&mut self.typed);
             if self.typed.text.len() != was {
@@ -1098,7 +1078,7 @@ impl ProtectedHostLayer {
 
     /// The one way a prompt is answered, called only for the two input events above.
     fn answer(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
-        if self.armed(cx).is_none_or(|p| !p.prompt.takes(choice)) {
+        if !self.typed.marked.is_empty() || self.armed(cx).is_none_or(|p| !p.prompt.takes(choice)) {
             return;
         }
         // Saying no is always safe; anything else needs the user to have seen what they say yes to.
@@ -1110,9 +1090,6 @@ impl ProtectedHostLayer {
             return;
         }
         let Some(Pending { prompt, .. }) = self.queue.pop_front() else { return };
-        if let Prompt::Confirmation(c) = &prompt {
-            self.answered.insert(c.id);
-        }
         let typed = std::mem::take(&mut self.typed).text;
         cx.emit(ProtectedEvent::Answered(Answer { prompt, choice, typed }));
         self.shown_changed(window, cx);
@@ -1167,7 +1144,7 @@ impl Render for ProtectedHostLayer {
                 gate(&layer, window, ProtectedHostLayer::on_mouse_move);
                 gate(&layer, window, ProtectedHostLayer::on_scroll);
                 gate::<MousePressureEvent>(&layer, window, |_, _, _, _| {});
-                gate::<MouseExitEvent>(&layer, window, |_, _, _, _| {});
+                gate::<MouseExitEvent>(&layer, window, |layer, _, _, _| layer.pressed = None);
                 gate::<PinchEvent>(&layer, window, |_, _, _, _| {});
                 gate::<LongPressEvent>(&layer, window, |_, _, _, _| {});
                 gate::<TouchDragEvent>(&layer, window, |_, _, _, _| {});
@@ -1215,7 +1192,7 @@ pub fn origin_badge(origin: &Origin, palette: &Palette) -> impl IntoElement + us
     let (ink, tint) = match origin {
         Origin::Bundled => (palette.status.success, palette.status.success_subtle),
         Origin::UserOverride => (palette.status.info, palette.status.info_subtle),
-        Origin::Mod(_) => (palette.status.warning, palette.status.warning_subtle),
+        Origin::Mod(_) | Origin::Caller(_) => (palette.status.warning, palette.status.warning_subtle),
         Origin::Remote(_) => (palette.accent.text, palette.accent.subtle),
     };
     // the tint is see-through: over a ground of its own, so a panel cannot show through and hide it
@@ -1263,7 +1240,7 @@ impl EntityInputHandler for ProtectedOverlay {
     }
 
     fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) {
-        self.layer.update(cx, |layer, cx| layer.compose(cx, |typed| typed.marked = text.into())).ok();
+        self.layer.update(cx, |layer, cx| layer.compose(cx, |typed| typed.marked = typed.line(text))).ok();
     }
 
     fn bounds_for_range(&mut self, _: Range<usize>, field: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
@@ -1290,7 +1267,7 @@ impl Render for ProtectedOverlay {
         let (serial, armed) = (*serial, layer_state.armed(cx).is_some());
         let painted = &layer_state.painted;
 
-        let asked = if let Prompt::ModPrompt(p) = prompt { Some(p) } else { None };
+        let asked = prompt.input();
         let buttons = prompt.choices().into_iter().enumerate().map(|(i, (choice, label))| {
             let (selected, hovered, pressed) =
                 (if asked.is_some() { choice == Choice::Approve } else { i == layer_state.selected }, layer_state.hovered == Some(choice), layer_state.pressed == Some((serial, choice)));
@@ -1337,32 +1314,42 @@ impl Render for ProtectedOverlay {
 
         let guard = {
             let (painted, layer) = (painted.clone(), self.layer.clone());
-            on_prepaint(move |bounds, window, cx| {
-                let now = cx.background_executor().now();
-                let hitbox = window.insert_hitbox(bounds, HitboxBehavior::BlockMouse);
-                let mut painted = painted.borrow_mut();
-                let first_drawn = painted.as_ref().filter(|p| p.serial == serial).map(|p| p.first_drawn);
-                *painted = Some(Painted {
-                    serial,
-                    first_drawn: first_drawn.unwrap_or(now),
-                    bounds,
-                    mask: window.content_mask().bounds,
-                    hitbox,
-                    card: Bounds::default(),
-                    warning: None,
-                    more: false,
-                    buttons: Vec::new(),
-                    items: Vec::new(),
-                });
-                if first_drawn.is_none() {
-                    // the buttons light up when they start to work
-                    cx.spawn(async move |cx| {
-                        cx.background_executor().timer(ARM_DELAY).await;
-                        layer.update(cx, |_, cx| cx.notify()).ok();
-                    })
-                    .detach();
-                }
-            })
+            let record = painted.clone();
+            canvas(
+                move |bounds, window, _| {
+                    let hitbox = window.insert_hitbox(bounds, HitboxBehavior::BlockMouse);
+                    let mut painted = painted.borrow_mut();
+                    let first_drawn = painted.as_ref().filter(|p| p.serial == serial).and_then(|p| p.first_drawn);
+                    *painted = Some(Painted {
+                        serial,
+                        first_drawn,
+                        bounds,
+                        mask: window.content_mask().bounds,
+                        hitbox,
+                        card: Bounds::default(),
+                        warning: None,
+                        more: false,
+                        buttons: Vec::new(),
+                        items: Vec::new(),
+                    });
+                },
+                move |_, _, _, cx| {
+                    let mut painted = record.borrow_mut();
+                    if let Some(p) = painted.as_mut().filter(|p| p.serial == serial && p.first_drawn.is_none()) {
+                        p.first_drawn = Some(cx.background_executor().now());
+                        // the buttons light up when they start to work
+                        cx.spawn(async move |cx| {
+                            cx.background_executor().timer(ARM_DELAY).await;
+                            layer.update(cx, |_, cx| cx.notify()).ok();
+                        })
+                        .detach();
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
         };
         let record_card = painted.clone();
         let warning = prompt.pinned_warning().map(|text| {
@@ -1411,6 +1398,7 @@ impl Render for ProtectedOverlay {
             let (typed, (entity, focus)) = (&layer_state.typed, (cx.entity(), self.focus.clone()));
             let (label, hint) = match &p.wants {
                 Wants::Text { placeholder } => (short(&p.prompt), short(placeholder)),
+                Wants::Confirm => unreachable!("no input field"),
                 Wants::OneOf(_) => ("Filter".into(), "Type to filter".into()),
             };
             let (before, after) = typed.text.split_at(typed.caret);
@@ -1563,23 +1551,23 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
     match prompt {
         Prompt::Confirmation(c) => column
             .child(div().w_full().p(px(10.)).rounded(px(6.)).bg(palette.bg.base.hsla()).child(deckhand_kit::read(visible(&c.summary))))
-            .child(fact("Asked by", c.caller.as_ref().map_or_else(|| "As the question says".into(), Asker::text)))
+            .child(fact("Asked by", one_line(&c.caller)))
             .when(!c.class.is_empty(), |el| el.child(fact("Kind", one_line(&c.class).replace('_', " ")))),
-        Prompt::ModReview(m) => {
+        Prompt::ModReview(_, m) => {
             // the worst first
-            let mut names: Vec<&String> = m.capabilities.iter().collect();
-            names.sort_by_key(|name| (*name != "exec", capability_text(name).is_some_and(|(_, warns)| !warns)));
+            let mut names = m.capabilities.clone();
+            names.sort_by_key(|name| (*name != Cap::Exec, !capability_text(*name).1));
             let caps = names.into_iter().map(|name| {
-                let (text, warns) = capability_text(name).unwrap_or(("This version of Deckhand does not know what this allows: update Deckhand to approve it", true));
-                let new = m.approved.as_ref().is_some_and(|approved| !approved.contains(name));
-                let ink = if name == "exec" {
+                let (text, warns) = capability_text(name);
+                let new = m.approved.as_ref().is_some_and(|approved| !approved.contains(&name));
+                let ink = if name == Cap::Exec {
                     palette.status.danger
                 } else if warns {
                     palette.status.warning
                 } else {
                     palette.text.primary
                 };
-                let id = format!("{}{}", one_line(name), if new { " · new" } else { "" });
+                let id = format!("{name:?}{}", if new { " · new" } else { "" });
                 div().w_full().child(div().text_color(ink.hsla()).child(deckhand_kit::read(text))).child(div().text_size(px(11.)).text_color(secondary).child(id))
             });
             let version = if m.version.is_empty() { "The one you approved".into() } else { one_line(&m.version) };
@@ -1587,7 +1575,7 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
                 .children(m.held.as_ref().map(|why| fact("It is off", one_line(why))))
                 .child(fact("Version", version))
                 .when(!m.version.is_empty(), |el| el.child(fact("Made by", if m.made_by_agent { "An agent" } else { "You, or someone you got it from" }.into())))
-                .child(fact("Hash", one_line(&m.hash)).font_family(look.typography.mono_family.clone()).text_size(px(11.)))
+                .child(fact("Hash", m.hash.to_string()).font_family(look.typography.mono_family.clone()).text_size(px(11.)))
                 .child(div().pt(px(6.)).font_weight(FontWeight::MEDIUM).child(if m.capabilities.is_empty() { "It asks for nothing." } else { "It asks for:" }))
                 .children(caps)
         }
@@ -1602,7 +1590,8 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use serde_json::json;
+    use std::collections::HashSet;
 
     use gpui_kit::{AnyWindowHandle, Entity, HeadlessAppContext, InputEvent, KeyBinding, NoopTextSystem, WindowBounds, WindowOptions, actions, rgb, size};
 
@@ -1777,7 +1766,7 @@ mod tests {
 
         /// The commands of what was answered since the last call.
         fn commands(&mut self) -> Vec<Option<Value>> {
-            self.events.borrow_mut().drain(..).filter_map(|e| if let ProtectedEvent::Answered(a) = e { Some(a.command()) } else { None }).collect()
+            self.events.borrow_mut().drain(..).filter_map(|e| if let ProtectedEvent::Answered(a) = e { Some(a.command().map(|c| serde_json::to_value(c).unwrap())) } else { None }).collect()
         }
 
         fn resize(&mut self, width: f32, height: f32) {
@@ -1822,9 +1811,12 @@ mod tests {
 
     fn confirmation(id: u64) -> Confirmation {
         Confirmation {
-            id,
+            ticket: Ticket(id),
+            id: AskId::here(id),
+            token: Some(serde_json::from_value(json!("f".repeat(32))).unwrap()),
+            may_cancel: true,
             summary: "Mod tidy asks: move ~/notes to the Trash?".into(),
-            caller: Some(Asker { kind: "mod".into(), mod_id: "tidy".into() }),
+            caller: "The plugin tidy".into(),
             class: "delete".into(),
             origin: Origin::Mod("tidy".into()),
         }
@@ -1832,24 +1824,24 @@ mod tests {
 
     fn review() -> ModReview {
         ModReview {
-            id: "tidy".into(),
+            id: "tidy".parse().unwrap(),
             version: "1.2".into(),
-            hash: "ab".repeat(32),
+            hash: "ab".repeat(32).parse().unwrap(),
             made_by_agent: true,
-            capabilities: vec!["display".into(), "exec".into()],
-            approved: Some(vec!["display".into()]),
+            capabilities: vec![Cap::Display, Cap::Exec],
+            approved: Some(vec![Cap::Display]),
             has_previous: true,
             held: None,
         }
     }
 
     fn mod_prompt(wants: Wants) -> Prompt {
-        Prompt::ModPrompt(ModPrompt { request_id: 9, mod_id: "tidy".into(), prompt: "Which branch?".into(), wants })
+        Prompt::ModPrompt(ModPrompt { ticket: Ticket(9), request_id: AskId::here(9), mod_id: "tidy".into(), prompt: "Which branch?".into(), wants })
     }
 
     fn prompts() -> [Prompt; 4] {
         let typed = mod_prompt(Wants::Text { placeholder: "main".into() });
-        [Prompt::Confirmation(confirmation(7)), Prompt::ModReview(review()), typed, Prompt::Quit(QuitNotice { sessions_run_on: true, ..Default::default() })]
+        [Prompt::Confirmation(confirmation(7)), Prompt::ModReview(Ticket(1), review()), typed, Prompt::Quit(QuitNotice { sessions_run_on: true, ..Default::default() })]
     }
 
     #[test]
@@ -1903,7 +1895,7 @@ mod tests {
             (&["right", "right", "enter"], Choice::Approve),
         ] {
             let mut rig = rig(false);
-            rig.open(Prompt::ModReview(review()));
+            rig.open(Prompt::ModReview(Ticket(1), review()));
             rig.arm();
             for key in keys {
                 rig.key(key);
@@ -1919,7 +1911,7 @@ mod tests {
         for key in ["right", "left", "tab", "shift-tab", "down", "pagedown"] {
             let mut rig = rig_in(HeadlessAppContext::new(Arc::new(NoopTextSystem::new())), false, true, (640., 240.));
             rig.key_down(key, true);
-            rig.open(Prompt::ModReview(ModReview { has_previous: false, ..review() }));
+            rig.open(Prompt::ModReview(Ticket(1), ModReview { has_previous: false, ..review() }));
             assert!(rig.painted(|p| p.more), "there is something to scroll");
             let state = |rig: &mut Rig| rig.with(|l, _, _| (l.selected, l.scroll.offset().y));
             for held in [true, false, true] {
@@ -1960,6 +1952,9 @@ mod tests {
             rig.down(from);
             rig.up(to);
         }
+        rig.down(approve);
+        rig.send(MouseMoveEvent { position: cancel, pressed_button: Some(MouseButton::Left), ..Default::default() });
+        rig.up(approve);
         // a held key, and Enter with a modifier
         for key in ["enter", "escape", "space"] {
             rig.key_down(key, true);
@@ -1976,14 +1971,14 @@ mod tests {
         assert_eq!(rig.answers(), [], "a changed question is a new one");
         rig.arm();
         rig.click(approve);
-        assert_eq!(rig.answers(), [(PromptKey::Confirmation(1), Choice::Approve)]);
+        assert_eq!(rig.answers(), [(PromptKey::Confirmation(AskId::here(1)), Choice::Approve)]);
     }
 
     /// No action, by any name GPUI can build one from, answers a prompt.
     #[test]
     fn no_action_answers_a_prompt() {
         let mut rig = rig(false);
-        rig.open(Prompt::ModReview(review()));
+        rig.open(Prompt::ModReview(Ticket(1), review()));
         rig.arm();
         let mut tried = 0;
         for name in rig.cx.update(|cx| cx.all_action_names().to_vec()) {
@@ -2043,7 +2038,7 @@ mod tests {
         assert_eq!(rig.answers(), [], "it was off the screen: shown afresh");
         rig.arm();
         rig.click(approve);
-        assert_eq!(rig.answers(), [(PromptKey::Confirmation(1), Choice::Approve)]);
+        assert_eq!(rig.answers(), [(PromptKey::Confirmation(AskId::here(1)), Choice::Approve)]);
     }
 
     #[test]
@@ -2107,7 +2102,7 @@ mod tests {
     #[test]
     fn what_is_not_wholly_on_screen_is_not_granted() {
         let mut rig = rig_in(HeadlessAppContext::new(Arc::new(NoopTextSystem::new())), false, true, (200., 60.));
-        rig.open(Prompt::ModReview(review()));
+        rig.open(Prompt::ModReview(Ticket(1), review()));
         rig.arm();
         assert_eq!(rig.check(), Err(Breach::OffScreen));
         rig.key("shift-tab");
@@ -2121,26 +2116,25 @@ mod tests {
     fn questions_wait_their_turn_and_follow_the_core() {
         let mut rig = rig(false);
         let shown = |rig: &mut Rig| rig.with(|l, _, _| l.current().map(Prompt::key));
-        let sync = |rig: &mut Rig, ids: &[u64]| rig.with(|l, window, cx| l.sync_confirmations(ids.iter().map(|id| confirmation(*id)).collect(), window, cx));
+        let sync = |rig: &mut Rig, ids: &[u64]| rig.with(|l, window, cx| l.sync(ids.iter().map(|id| Prompt::Confirmation(confirmation(*id))).collect(), false, window, cx));
         sync(&mut rig, &[1, 2]);
         rig.open(Prompt::Quit(QuitNotice::default()));
         rig.arm();
         sync(&mut rig, &[1, 2, 3]);
-        assert_eq!(shown(&mut rig), Some(PromptKey::Confirmation(1)), "a new one never takes the place of what is read");
+        assert_eq!(shown(&mut rig), Some(PromptKey::Confirmation(AskId::here(1))), "a new one never takes the place of what is read");
         rig.key("escape");
-        assert_eq!(rig.answers(), [(PromptKey::Confirmation(1), Choice::Cancel)], "the same again did not start it afresh");
+        assert_eq!(rig.answers(), [(PromptKey::Confirmation(AskId::here(1)), Choice::Cancel)], "the same again did not start it afresh");
         rig.key("escape");
         assert_eq!(rig.answers(), [], "the next one has its own delay");
-        sync(&mut rig, &[1, 2, 3]);
-        assert_eq!(shown(&mut rig), Some(PromptKey::Confirmation(2)));
+        sync(&mut rig, &[2, 3]);
+        assert_eq!(shown(&mut rig), Some(PromptKey::Confirmation(AskId::here(2))));
         // 2 was answered on another machine; 1's answer got lost
-        rig.with(|l, _, _| l.answer_failed(1));
         sync(&mut rig, &[1, 3]);
         assert_eq!(shown(&mut rig), Some(PromptKey::Quit));
         rig.with(|l, window, cx| l.dismiss(&PromptKey::Quit, window, cx));
-        assert_eq!(shown(&mut rig), Some(PromptKey::Confirmation(3)));
+        assert_eq!(shown(&mut rig), Some(PromptKey::Confirmation(AskId::here(3))));
         sync(&mut rig, &[1]);
-        assert_eq!(shown(&mut rig), Some(PromptKey::Confirmation(1)));
+        assert_eq!(shown(&mut rig), Some(PromptKey::Confirmation(AskId::here(1))));
         sync(&mut rig, &[]);
         assert_eq!(shown(&mut rig), None);
         assert!(!rig.with(|_, window, _| window.has_active_prompt()));
@@ -2247,11 +2241,9 @@ mod tests {
     /// without scrolling however long the list is.
     #[test]
     fn a_mods_own_words_cannot_hide_what_it_may_do() {
-        let core = ["display", "read_state", "focus", "send_text", "run_process", "file_write", "network", "harness_overlay", "exec"];
         let drawn = |version: &str| {
-            let mod_row = json!({"id": "tidy", "version": version, "created_by": "agent", "hash": "b", "approved_hash": "", "caps": [], "pending_caps": core});
             let mut rig = rig_in(HeadlessAppContext::new(Arc::new(NoopTextSystem::new())), false, true, (640., 300.));
-            rig.open(Prompt::ModReview(ModReview::from_json(&mod_row).unwrap()));
+            rig.open(Prompt::ModReview(Ticket(1), ModReview { version: version.to_owned(), capabilities: Cap::ALL.to_vec(), ..review() }));
             assert_eq!(rig.check(), Ok(()));
             let (card, warning, buttons) = rig.painted(|p| (p.card, p.warning.expect("it may run any command"), p.buttons.clone()));
             let (body, hidden) = rig.with(|l, _, _| (l.scroll.bounds(), l.scroll.max_offset().y));
@@ -2263,78 +2255,36 @@ mod tests {
         assert_eq!(drawn(&hostile), drawn("1.0 9"));
 
         assert_eq!(one_line(" 1.0\n\r\n\t\u{b}\u{85}\u{2028} beta\u{202e}\0 "), r"1.0 beta\u{202e}");
-        assert_eq!(Prompt::ModReview(ModReview { id: "ti\n\ndy".into(), ..review() }).title(), "Approve the mod ti dy?");
         assert_eq!(Origin::Mod("ti\n\ndy".into()).label(), "Third-Party Mod: ti dy");
-        let pinned = |capabilities: &[&str]| Prompt::ModReview(ModReview { capabilities: capabilities.iter().map(|c| c.to_string()).collect(), ..review() }).pinned_warning();
-        assert_eq!([pinned(&core), pinned(&["network"])], [Some("Can run any command on this Mac"), None]);
+        let pinned = |capabilities: &[Cap]| Prompt::ModReview(Ticket(1), ModReview { capabilities: capabilities.to_vec(), ..review() }).pinned_warning();
+        assert_eq!([pinned(Cap::ALL), pinned(&[Cap::Network])], [Some("Can run any command on this Mac"), None]);
+        assert!(pinned(&[Cap::Service]).is_some());
     }
 
-    /// The state stream's entry (`state_wire.odin`): the caller is an object, with the mod's id as
-    /// the core bound it to the token.
     #[test]
     fn a_mods_confirmation_names_the_mod_the_core_authenticated() {
-        let parked = json!({
-            "token": "tok-1", "summary": "Mod tidy asks: move ~/notes to the Trash?", "key": "",
-            "command": {"type": "delete_path", "path": "/Users/me/notes"}, "class": "delete",
-            "caller": {"kind": "mod", "tab_id": 0, "claude": false, "hub": false, "web": false, "web_device": 0, "mod_id": "tidy", "mod_caps": ["file_write"], "mod_token_id": 4, "job_run": 0},
-            "id": 7
-        });
-        // the fields are the released schema's
-        let schema: Value = serde_json::from_str(include_str!("../../schema/released-v1.json")).unwrap();
-        fn find<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
-            match v {
-                Value::Object(map) => map.get(name).filter(|t| t["kind"] == "struct").or_else(|| map.values().find_map(|v| find(v, name))),
-                Value::Array(list) => list.iter().find_map(|v| find(v, name)),
-                _ => None,
-            }
-        }
-        for (name, sent) in [("Pending_Confirmation", &parked), ("Caller", &parked["caller"])] {
-            let fields: HashSet<&str> = find(&schema, name).unwrap()["fields"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
-            assert_eq!(sent.as_object().unwrap().keys().map(String::as_str).collect::<HashSet<_>>(), fields, "{name}");
-        }
-
-        let read = |v: &Value| Confirmation::from_json(v, Origin::Bundled).unwrap();
-        assert_eq!(read(&parked), confirmation(7), "whatever origin the host guessed");
-        assert_eq!(read(&parked).origin.label(), "Third-Party Mod: tidy");
-        let asked_by = |caller: Value| {
-            let mut v = parked.clone();
-            v["caller"] = caller;
-            let c = read(&v);
-            (c.caller.map(|asker| asker.text()), c.origin)
+        let read = |by| {
+            let ask = serde_json::from_value(json!({"command":"agent.account.add","summary":"Sign in?","may_cancel":true})).unwrap();
+            Prompt::of(Ticket(1), &Question::Confirm(AskId::here(1), by, ask), Origin::UserOverride)
         };
-        for (caller, text) in [
-            (json!({"kind": "panel", "tab_id": 3, "claude": true, "mod_id": ""}), Some("An agent in one of your tabs")),
-            (json!({"kind": "control", "mod_id": "bundled"}), Some("An agent or script with a control token")),
-            (json!({"kind": "mod", "mod_id": ""}), Some("A mod")),
-            (json!("mod"), Some("A mod")),
-            (json!("control"), Some("An agent or script with a control token")),
-            (json!({"kind": "none"}), None),
-            (Value::Null, None),
-        ] {
-            assert_eq!(asked_by(caller.clone()), (text.map(str::to_string), Origin::Bundled), "{caller}");
-        }
-        assert_eq!(asked_by(parked["caller"].clone()), (Some("The mod tidy".into()), Origin::Mod("tidy".into())));
+        let plugin = read(Caller::Plugin { plugin: "tidy".parse().unwrap() });
+        assert_eq!(plugin.origin().label(), "Third-Party Mod: tidy");
+        assert_eq!(plugin.choices(), [(Choice::Cancel, "Cancel")], "no token");
+        assert_eq!(read(Caller::UserHere {}).origin(), Origin::UserOverride);
+        assert_eq!(read(Caller::Script {}).origin().label(), "A script");
     }
 
     #[test]
     fn every_capability_of_the_core_is_described_and_an_unknown_one_cannot_be_approved() {
-        let core = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/core/mod_caller.odin")).unwrap();
-        let body = core.split_once("Mod_Cap :: enum u8 {").unwrap().1.split_once('}').unwrap().0;
-        let names: Vec<String> = body.lines().filter_map(|l| l.split(',').next().map(str::trim).filter(|n| !n.is_empty())).map(str::to_lowercase).collect();
-        assert!(names.len() >= 9, "{names:?}");
-        for name in &names {
-            assert!(capability_text(name).is_some(), "{name} has no text");
+        for &cap in Cap::ALL {
+            assert!(!capability_text(cap).0.is_empty());
         }
-        let (exec, warns) = capability_text("exec").unwrap();
-        assert!(warns && core.contains(&format!("return \"{exec}\"")), "the core's own warning, word for word");
-
-        let choices = |m: ModReview| Prompt::ModReview(m).choices().into_iter().map(|(c, _)| c).collect::<Vec<_>>();
-        assert_eq!(choices(review()), [Choice::Cancel, Choice::Revert, Choice::Approve]);
-        assert_eq!(choices(ModReview { capabilities: vec!["telepathy".into()], has_previous: false, ..review() }), [Choice::Cancel]);
+        assert!(serde_json::from_value::<Cap>(json!("telepathy")).is_err());
+        assert_eq!(Prompt::ModReview(Ticket(1), review()).choices().into_iter().map(|(c, _)| c).collect::<Vec<_>>(), [Choice::Cancel, Choice::Revert, Choice::Approve]);
     }
 
     fn reply(accepted: bool, value: Option<&str>) -> Option<Value> {
-        let mut reply = json!({"type": "mod_ui_prompt_reply", "request_id": 9, "accepted": accepted});
+        let mut reply = json!({"type": "plugin.prompt_reply", "prompt": "ask_9", "accepted": accepted});
         if let Some(value) = value {
             reply["value"] = value.into();
         }
@@ -2403,7 +2353,7 @@ mod tests {
     #[test]
     fn an_input_method_types_into_a_mods_prompt_only() {
         let mut rig = rig(false);
-        let ime = |rig: &mut Rig, mark: bool, text: &'static str| {
+        let ime = |rig: &mut Rig, mark: bool, text: &str| {
             let overlay = rig.with(|l, _, _| l.overlay.upgrade().unwrap());
             rig.cx
                 .update_window(rig.window, |_, window, cx| {
@@ -2418,11 +2368,15 @@ mod tests {
         rig.arm();
         rig.types("ab");
         rig.key("left");
+        let marked = ime(&mut rig, true, &"日\n".repeat(20000)).1;
+        assert!(marked.len() <= PROMPT_BYTES_MAX - 2 && !marked.contains('\n'));
+        rig.key("enter");
+        assert!(rig.commands().is_empty());
         assert_eq!(ime(&mut rig, true, "に"), ("ab".into(), "に".into()));
         assert_eq!(ime(&mut rig, false, "日"), ("a日b".into(), String::new()));
         rig.key("enter");
         assert_eq!(rig.commands(), [reply(true, Some("a日b"))]);
-        rig.open(Prompt::ModReview(review()));
+        rig.open(Prompt::ModReview(Ticket(1), review()));
         rig.arm();
         assert_eq!(ime(&mut rig, false, "x"), Default::default(), "nothing is typed there");
     }
@@ -2490,68 +2444,49 @@ mod tests {
 
     #[test]
     fn what_a_mod_asks_is_named_after_the_mod_on_one_line() {
-        let state = json!({"request_id": 9, "mod_id": "ti\ndy", "kind": "input", "prompt": "Allow\r\n\n\u{202e}all\u{7}?", "placeholder": "", "items": []});
-        let read = |key: &str, value: Value| {
-            let mut v = state.clone();
-            v[key] = value;
-            ModPrompt::from_json(&v)
-        };
-        let asked = Prompt::ModPrompt(ModPrompt::from_json(&state).unwrap());
+        let asked = Prompt::ModPrompt(ModPrompt { ticket: Ticket(9), request_id: AskId::here(9), mod_id: "ti\ndy".into(), prompt: "Allow\r\n\n\u{202e}all\u{7}?".into(), wants: Wants::Confirm });
         assert_eq!((asked.title().as_str(), asked.origin().label().as_str()), (r"[mod:ti dy] Allow \u{202e}all ?", "Third-Party Mod: ti dy"));
-        assert_eq!(asked.key(), PromptKey::ModPrompt(9));
-        for (key, value) in [("request_id", json!(0)), ("kind", json!("none")), ("kind", json!("confirm")), ("kind", json!("pick"))] {
-            assert_eq!(read(key, value.clone()), None, "{key} {value}");
-        }
-        let picks = json!({"request_id": 9, "mod_id": "tidy", "kind": "pick", "prompt": "Which branch?", "placeholder": "", "items": ["a", "b"]});
-        assert_eq!(ModPrompt::from_json(&picks).map(Prompt::ModPrompt), Some(mod_prompt(Wants::OneOf(vec!["a".into(), "b".into()]))));
+        assert_eq!(asked.key(), PromptKey::ModPrompt(AskId::here(9)));
 
         // however long it is, it can be answered in the least window
         let mut rig = rig(false);
         let long = "W".repeat(5000);
-        rig.open(Prompt::ModPrompt(ModPrompt { request_id: 9, mod_id: "tidy".into(), prompt: long.clone(), wants: Wants::OneOf(vec![long; 64]) }));
+        rig.open(Prompt::ModPrompt(ModPrompt { ticket: Ticket(9), request_id: AskId::here(9), mod_id: "tidy".into(), prompt: long.clone(), wants: Wants::OneOf(vec![long; 64]) }));
         assert_eq!(rig.check(), Ok(()));
     }
 
     #[test]
     fn a_held_mod_is_turned_on_again_as_the_user_approved_it() {
-        let held = json!({"id": "tidy", "version": "2.0", "created_by": "agent", "hold": "blamed", "last_error": "boom", "hash": "b", "approved_hash": "a", "has_previous": true, "caps": ["display"], "pending_caps": ["display", "exec"]});
-        let of = |changes: Value| {
-            let mut v = held.clone();
-            v.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
-            ModReview::asked_for(&v)
+        let of = |state: &str, approved: &str| {
+            let row = json!({"plugin":"tidy","name":"Tidy","version":"2.0","state":state,"package":"b".repeat(64),"approved":approved.repeat(64),"capabilities":["display"],"asks_for":["display","exec"],"errors":3,"last_error":"boom","by_agent":true});
+            ModReview::of(&serde_json::from_value(row).unwrap())
         };
-        let command = |m: &ModReview, choice| Answer { prompt: Prompt::ModReview(m.clone()), choice, typed: String::new() }.command();
-        // another version waits: it is neither what runs nor what is said here
-        let m = of(json!({})).unwrap();
-        assert_eq!((m.hash.as_str(), m.version.as_str(), &m.capabilities, m.has_previous), ("a", "", &vec!["display".to_string()], false));
+        let m = of("quarantined", "a").unwrap();
+        assert_eq!((m.hash.to_string(), m.version.as_str(), &m.capabilities, m.has_previous), ("a".repeat(64), "", &vec![Cap::Display], false));
         assert!(m.held.as_ref().unwrap().contains("boom"));
-        assert_eq!(command(&m, Choice::Approve), Some(json!({"type": "mod_approve", "id": "tidy", "hash": "a"})));
-        assert_eq!(command(&m, Choice::Cancel), None, "it stays as it is");
-        assert_eq!(Prompt::ModReview(m).title(), "Turn the mod tidy on again?");
-
-        let m = of(json!({"hash": "a", "hold": "disabled"})).unwrap();
+        let p = Prompt::ModReview(Ticket(1), m);
+        assert_eq!(p.title(), "Turn the mod tidy on again?");
+        assert_eq!(command(p.clone(), Choice::Approve), Some(json!({"type":"plugin.approve","plugin":"tidy","package":"a".repeat(64)})));
+        assert_eq!(command(p, Choice::Cancel), None);
+        let m = of("disabled", "b").unwrap();
         assert_eq!((m.version.as_str(), m.made_by_agent), ("2.0", true));
-        // never approved: the one that waits
-        let m = of(json!({"approved_hash": ""})).unwrap();
-        assert_eq!((m.hash.as_str(), &m.approved, m.capabilities.len(), command(&m, Choice::Cancel)), ("b", &None, 2, None));
-        assert_eq!(Prompt::ModReview(m).title(), "Approve the mod tidy?");
-        // not held: what the window asks by itself, or nothing
-        assert_eq!(of(json!({"hold": "none"})), ModReview::from_json(&held));
-        for nothing in [json!({"hold": "none", "hash": "a"}), json!({"hash": "", "approved_hash": ""}), json!({"caps": null}), json!({"id": ""})] {
-            assert_eq!(of(nothing.clone()), None, "{nothing}");
-        }
+        assert_eq!(of("running", "b"), None);
+    }
+
+    fn command(prompt: Prompt, choice: Choice) -> Option<Value> {
+        Answer { prompt, choice, typed: String::new() }.command().map(|c| serde_json::to_value(c).unwrap())
     }
 
     #[test]
     fn answers_carry_the_reviewed_version() {
-        let command = |prompt: Prompt, choice| Answer { prompt, choice, typed: String::new() }.command();
-        let m = review();
-        assert_eq!(command(Prompt::ModReview(m.clone()), Choice::Approve), Some(json!({"type": "mod_approve", "id": "tidy", "hash": m.hash})));
-        assert_eq!(command(Prompt::ModReview(m.clone()), Choice::Revert), Some(json!({"type": "mod_revert", "id": "tidy"})));
-        assert_eq!(command(Prompt::ModReview(m.clone()), Choice::Cancel), None, "its approved version runs on");
-        assert_eq!(command(Prompt::ModReview(ModReview { approved: None, ..m }), Choice::Cancel), Some(json!({"type": "mod_disable", "id": "tidy"})));
-        assert_eq!(command(Prompt::Confirmation(confirmation(4)), Choice::Cancel), Some(json!({"type": "cancel_confirmation", "id": 4})));
-        assert_eq!(command(Prompt::Confirmation(confirmation(4)), Choice::Approve), None);
+        let p = Prompt::ModReview(Ticket(1), review());
+        assert_eq!(command(p.clone(), Choice::Approve), Some(json!({"type":"plugin.approve","plugin":"tidy","package":review().hash})));
+        assert_eq!(command(p.clone(), Choice::Revert), Some(json!({"type":"plugin.revert","plugin":"tidy"})));
+        assert_eq!(command(p, Choice::Cancel), None);
+        assert_eq!(command(Prompt::ModReview(Ticket(1), ModReview { approved: None, ..review() }), Choice::Cancel), Some(json!({"type":"plugin.disable","which":{"plugin":"tidy"}})));
+        let p = Prompt::Confirmation(confirmation(4));
+        assert_eq!(command(p.clone(), Choice::Cancel), Some(json!({"type":"confirm.cancel","ask":"ask_4"})));
+        assert_eq!(command(p, Choice::Approve), Some(json!({"type":"confirm.accept","ask":"ask_4","token":"f".repeat(32)})));
         assert_eq!(command(Prompt::Quit(QuitNotice::default()), Choice::StopAll), Some(json!({"type": "quit", "stop_sessions": true})));
     }
 
@@ -2575,17 +2510,21 @@ mod tests {
 
     #[test]
     fn prompts_are_read_from_the_cores_json() {
-        let parked = json!({"summary": "Close it?", "caller": "control", "class": "tab_close", "id": 9, "command": {"close_tab": {"tab_id": 3}}});
-        let read = Confirmation::from_json(&parked, Origin::Bundled).unwrap();
-        assert_eq!((read.id, read.summary.as_str(), read.caller.map(|c| c.kind).as_deref(), read.class.as_str()), (9, "Close it?", Some("control"), "tab_close"));
-        assert_eq!(Confirmation::from_json(&json!({"id": 9, "class": "delete"}), Origin::Bundled), None, "no question, no prompt");
-
-        let waiting = json!({"id": "tidy", "version": "1.2", "created_by": "agent", "hash": "b", "approved_hash": "a", "has_previous": true, "caps": ["display"], "pending_caps": ["display", "exec"]});
-        assert_eq!(ModReview::from_json(&waiting), Some(ModReview { hash: "b".into(), ..review() }));
-        for (key, value) in [("approved_hash", json!("b")), ("pending_caps", json!(["exec", 3])), ("hash", json!(""))] {
-            let mut v = waiting.clone();
-            v[key] = value;
-            assert_eq!(ModReview::from_json(&v), None, "{key}");
+        let mut rig = rig(false);
+        let make = |wants: &str| {
+            let p = serde_json::from_value(json!({"plugin":"tidy","question":"Allow?","wants":wants})).unwrap();
+            Prompt::of(Ticket(1), &Question::Plugin(AskId::here(9), p), Origin::Bundled)
+        };
+        assert!(make("text").input().is_some());
+        assert!(make("confirm").input().is_none());
+        for (keys, yes) in [(&["enter"][..], false), (&["right", "enter"], true)] {
+            rig.open(make("confirm"));
+            rig.arm();
+            rig.types("x");
+            for key in keys {
+                rig.key(key);
+            }
+            assert_eq!(rig.commands(), [reply(yes, None)]);
         }
     }
 

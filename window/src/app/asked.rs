@@ -2,7 +2,6 @@
 //! screens show what it did.
 
 use deckhand_protocol::command::CommandName;
-use deckhand_protocol::command::desk::ConfirmCancel;
 use deckhand_protocol::error::{ErrorCode, Refusal};
 use deckhand_protocol::id::{AskId, RequestId, StoreEpoch};
 #[cfg(unix)]
@@ -24,6 +23,10 @@ pub(crate) enum After {
     Opened([&'static str; 2]),
     /// The project of the folder that Deckhand was started with.
     Launch { dir: String, claude: bool },
+    /// The user answered in protected chrome.
+    Decision { ticket: Ticket, text: Option<String> },
+    /// A notification answer stays here for Copy Reply until delivery is known.
+    Reply { text: String, working: bool },
     /// A script waits for its end, by this number of its own.
     Script(u64),
     /// The same of a scene's.
@@ -93,19 +96,69 @@ impl DeckhandApp {
         None
     }
 
-    /// The user has to agree first, so it isn't over: whoever asked goes on waiting. No question can be shown yet (W2-I T2), and
-    /// nobody could ever answer it: it is let go, and by that the command ends.
+    /// The promise still waits for `finished`. Even if the view came first, it now names its script.
     pub(super) fn is_asked(&mut self, id: RequestId, ask: AskId, cx: &mut Context<Self>) {
         self.askers.is_asked(id, ask);
         let Some(asked) = self.asked.get_mut(&id) else { return };
-        let name = asked.name.as_str();
         heard(asked, &self.shell, cx);
-        self.toast(Tone::Warning, format!("Deckhand needs your yes for `{name}`, and can't ask for it yet. Nothing was done."), cx);
-        self.sends(ConfirmCancel { ask }.into());
+        self.show_questions(cx);
+    }
+
+    fn question(&self, ticket: Ticket, what: &Question) -> Prompt {
+        let who = match what {
+            Question::Confirm(id, ..) => self.askers.whose(*id).cloned().map(origin_of).unwrap_or_else(|| crate::protected::Origin::Caller("This window (source unknown)".into())),
+            _ => crate::protected::Origin::Bundled,
+        };
+        Prompt::of(ticket, what, who)
+    }
+
+    pub(super) fn decide(&mut self, answer: &Answer, cx: &mut Context<Self>) {
+        let Some(ticket) = answer.prompt().ticket() else { return };
+        let current = self.questions.offers().any(|(t, q)| t == ticket && &self.question(t, q) == answer.prompt());
+        let text = answer.reply();
+        if !self.is_live() || !current || !self.questions.sent(ticket) {
+            if let Some(text) = text {
+                self.reply_failed(text, "The question changed or closed.", cx);
+            }
+            self.show_questions(cx);
+            return;
+        }
+        match answer.command() {
+            Some(command) => self.command(command, After::Decision { ticket, text }, cx),
+            None => self.questions.dismiss(ticket),
+        }
+    }
+
+    /// No queued draw can restore a question that has since ended or changed hands.
+    pub(super) fn show_questions(&self, cx: &mut Context<Self>) {
+        self.in_window(cx, |this, window, cx| {
+            let prompts = this.questions.offers().filter(|_| this.is_live()).map(|(t, q)| this.question(t, q)).collect();
+            let waits = matches!(this.connection, ConnectionState::Reconnecting(_));
+            if let Ok(Some(text)) = this.layer.update(cx, |layer, cx| layer.sync(prompts, waits, window, cx)) {
+                this.reply_failed(text, "The plugin's question changed or closed.", cx);
+            }
+            this.follow_deciding(cx);
+        });
+    }
+
+    /// The panel can request a review by name. No description or answer from it counts.
+    pub fn review(&mut self, request: u64, name: &Value, cx: &mut Context<Self>) {
+        if self.is_live()
+            && let Some(id) = name.as_str().and_then(|s| s.parse().ok())
+            && self.questions.request(id, self.shell.read(cx).views())
+        {
+            self.show_questions(cx);
+            self.ends(request, deckhand_shell::End::Ok(json!({})), cx);
+        } else {
+            self.ends(request, refused(ErrorCode::NotNow, "No version of that plugin is waiting for review."), cx);
+        }
     }
 
     pub(super) fn has_ended(&mut self, id: RequestId, end: End, cx: &mut Context<Self>) {
         self.askers.ended(id);
+        if self.questions.offers().next().is_some() {
+            self.show_questions(cx);
+        }
         let Some(mut asked) = self.asked.remove(&id) else { return };
         if !matches!(end, End::NotRun(_) | End::Unknown(None)) {
             heard(&mut asked, &self.shell, cx);
@@ -126,6 +179,21 @@ impl DeckhandApp {
             self.with_tabs(cx, |tabs, _, _| tabs.close_cancelled(tab));
         }
         match asked.after {
+            After::Reply { text, working } => {
+                return match why {
+                    Some(why) => self.reply_failed(text, &why, cx),
+                    None => self.toast(Tone::Success, if working { "Reply queued for the end of the turn" } else { "Reply sent" }, cx),
+                };
+            }
+            After::Decision { ticket, text } => {
+                if let Some(why) = &why {
+                    self.questions.failed(ticket);
+                    self.show_questions(cx);
+                    if let Some(text) = text {
+                        return self.reply_failed(text, why, cx);
+                    }
+                }
+            }
             After::Of(whose) => {
                 let end = why.map_or(Ok(if let End::Done { reply, .. } = end { Some(reply) } else { None }), Err);
                 self.with_tabs(cx, |tabs, _, cx| tabs.ended(whose, end, cx));

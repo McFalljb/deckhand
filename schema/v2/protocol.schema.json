@@ -3900,11 +3900,15 @@
         },
         "question": {
           "$ref": "#/$defs/Line"
+        },
+        "wants": {
+          "$ref": "#/$defs/PromptKind"
         }
       },
       "required": [
         "plugin",
-        "question"
+        "question",
+        "wants"
       ],
       "type": "object"
     },
@@ -17546,7 +17550,7 @@
             "value": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Line"
+                  "$ref": "#/$defs/PromptLine"
                 },
                 {
                   "type": "null"
@@ -35389,7 +35393,7 @@
         "value": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/PromptLine"
             },
             {
               "type": "null"
@@ -35414,7 +35418,7 @@
         "value": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/PromptLine"
             },
             {
               "type": "null"
@@ -37180,6 +37184,11 @@
         "confirm",
         "choice"
       ],
+      "type": "string"
+    },
+    "PromptLine": {
+      "maxLength": 65536,
+      "pattern": "^[^\\x00-\\x1f\\x7f]*$",
       "type": "string"
     },
     "PromptReply": {

@@ -13,6 +13,7 @@ use super::stand_in::{Core, Window};
 use super::*;
 use crate::protected::PromptKey;
 
+mod protected;
 mod tabs;
 
 // ---- windows ----
@@ -456,20 +457,27 @@ fn middle() -> Point<Pixels> {
     gpui_kit::point(px(WINDOW_MIN.0 / 2.0), px(WINDOW_MIN.1 / 2.0))
 }
 
-// A question isn't an end: the promise waits for what comes of it. Nobody can be asked yet, so it is let go, and no script hears of
-// the question's token.
+// A question is not an end. Only the protected screen sees its token.
 #[test]
 fn a_question_does_not_end_a_panels_command() {
     let mut desk = Desk::drawn(json!([]), &asking(json!({ "type": "session.close", "session": "ses_1" })));
     desk.settle();
     click(&mut desk.cx, desk.handle, middle());
     let asked = desk.hears().into_iter().find(|m| m["command"]["type"] == "session.close").expect("the panel's command");
-    desk.core.answers(&asked, json!({ "state": "needs_confirmation", "ask": "ask_1", "summary": "Close it?", "may_cancel": true, "token": "f".repeat(32) }));
-    let cancel = desk.hears().into_iter().find(|m| m["type"] == "command").expect("nobody can answer it");
+    let token = "f".repeat(32);
+    let question = json!({ "kind": "confirm", "command": "session.close", "summary": "Close it?", "may_cancel": true, "token": token });
+    desk.views(json!({ "confirmations": { "ask_1": { "ask": "ask_1", "by": {"kind": "user_here"}, "at": 1, "asked": question } } }));
+    assert!(prompt(&desk.cx, &desk.view).is_some());
+    assert!(!desk.cx.read_entity(&desk.view, |v, cx| v.shell.read(cx).state().to_string().contains(&token)));
+    desk.core.answers(&asked, json!({ "state": "needs_confirmation", "ask": "ask_1", "summary": "Close it?", "may_cancel": true, "token": token }));
+    assert!(desk.hears().iter().all(|m| m["type"] != "command"));
+    answer(&mut desk.cx, desk.handle, &desk.view, Choice::Cancel);
+    let cancel = desk.hears().into_iter().find(|m| m["type"] == "command").expect("the user's answer");
     assert_eq!(cancel["command"], json!({ "type": "confirm.cancel", "ask": "ask_1" }));
     draw(&mut desk.cx, desk.handle);
     assert_eq!(desk.ui("ended"), Value::Null, "it isn't over");
     assert_eq!(desk.cx.read_entity(&desk.view, |v, _| v.askers.whose("ask_1".parse().unwrap()).cloned()), Some(Origin::UserOverride));
+    desk.views(json!({ "confirmations": {} }));
     desk.core.ends(&cancel, json!({ "end": "ok", "reply": {} }));
     desk.hears();
     draw(&mut desk.cx, desk.handle);

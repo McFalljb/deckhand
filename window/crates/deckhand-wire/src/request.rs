@@ -22,20 +22,6 @@ crate::wire_enum! {
     pub enum Appearance { System = "system", Light = "light", Dark = "dark" }
 }
 
-/// Optional rich notification metadata (platform.odin's Notify_Meta; grow-only).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct NotifyMeta {
-    pub front: bool,
-    pub session_id: u64,
-    pub tab_id: u64,
-    /// "waiting", "finished", "error", "exited", "job", "atlas", "info"
-    pub kind: String,
-    pub action_item_id: String,
-    pub action_item_rev: u64,
-    pub job_id: String,
-}
-
 /// Window_Request, as much of it as the files need.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

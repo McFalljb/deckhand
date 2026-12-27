@@ -42,6 +42,7 @@ use deckhand_protocol::{
 
 use adopt::{Arrived, Returns};
 use child::Child;
+pub use marks::Prompt;
 use picture::{For, Later};
 use size::LaidOut;
 pub use size::{StartsWith, room_for, size_for};
@@ -428,6 +429,26 @@ impl Terminals {
     /// Whether this client has said how large it shows the pane.
     pub fn shows_pane(&self, link: LinkId, pane: PaneId) -> bool {
         self.panes.get(&link).is_some_and(|it| it.sizes.contains_key(&pane))
+    }
+    /// What its shell last said of its prompt (OSC 133). `None` if it never said, or has no screen.
+    pub fn prompt(&self, child: ChildKey) -> Option<Prompt> {
+        self.screen(child)?.vt.marks().prompt()
+    }
+    /// The folder its program last named (OSC 7), on this machine.
+    pub fn folder(&self, child: ChildKey, host: &str) -> Option<deckhand_protocol::text::HostPath> {
+        self.screen(child)?.vt.folder(host)
+    }
+    /// Whether this tab currently shows a terminal.
+    pub fn has_tab(&self, tab: TabId) -> bool {
+        self.shown.get(&tab).is_some()
+    }
+    /// Whether this child is still starting in the holder.
+    pub fn is_starting(&self, child: ChildKey) -> bool {
+        self.starts.get(&child).is_some()
+    }
+    /// Whether this child's process is currently running in the holder.
+    pub fn is_live(&self, child: ChildKey) -> bool {
+        self.children.get(&child).is_some_and(|c| c.record.process == Process::Running)
     }
     pub fn running(&self, child: ChildKey) -> Option<&str> {
         self.fronts.get(&child)?.program.as_deref()

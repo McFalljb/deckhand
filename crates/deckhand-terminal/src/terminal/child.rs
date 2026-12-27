@@ -231,7 +231,7 @@ fn reads(cx: &mut Cx<'_>, key: ChildKey) {
     let now = cx.now().wall;
     let status = |vt: &Vt| {
         use deckhand_protocol::view::ReportedState::*;
-        (vt.terminal().dec_mode(2004) == Some(true), [Working, Waiting, Idle, Done, Error].map(|state| vt.marks().says(state)))
+        (vt.terminal().dec_mode(2004) == Some(true), vt.marks().prompt(), vt.terminal().pwd(), [Working, Waiting, Idle, Done, Error].map(|state| vt.marks().says(state)))
     };
     let before = status(&cx.model[Terminals].screen(key).expect("it is there").vt);
     let Child { told, record, .. } = cx.model[Terminals].children.get(&key).expect("whoever asks has looked").clone();

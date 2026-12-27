@@ -5,9 +5,11 @@ mod every;
 mod hands;
 mod history;
 mod notice;
+mod open;
 mod orders;
 mod places;
 mod rooms;
+mod shell;
 mod stored;
 
 use std::collections::BTreeSet;

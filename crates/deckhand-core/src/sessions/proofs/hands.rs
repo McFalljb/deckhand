@@ -152,9 +152,6 @@ fn a_tab_is_split_off_to_any_side() {
     let first = many.pane(1);
     (2..=12).for_each(|id| assert_eq!(many.hears(splits(Some(first), Direction::Right, id)), Done));
     assert_eq!(many.looks().matches('[').count(), 12);
-    // S2 opens the shell. Until then it says so, and not that it's done.
-    let now = many.looks();
-    many.says(PaneSplit { direction: Direction::Right, content: PaneContent::Shell(NewShell { size: None }), pane: Some(first), focus: None }, Refused(ErrorCode::Unsupported), &now);
 }
 
 #[test]

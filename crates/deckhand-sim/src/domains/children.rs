@@ -104,7 +104,7 @@ impl Lane for Children {
     }
     /// Whoever is told that it never ran is told the truth, and each program was asked for.
     fn at_rest(&mut self, run: &mut Run) {
-        let ran: Vec<_> = run.desk.there.0.borrow().holder.ran.iter().map(|it| it.launch.argv.last().expect("a program").clone()).collect();
+        let ran: Vec<_> = run.desk.there.0.borrow().holder.ran.iter().filter_map(|it| it.launch.argv.last().filter(|name| name.starts_with("child.")).cloned()).collect();
         for (n, name) in &self.names {
             // (whoever said no themselves doesn't send it again)
             let never_ran = run.judge.book[*n].refused().is_some_and(|code| !matches!(code, ErrorCode::Interrupted | ErrorCode::Cancelled | ErrorCode::Declined));

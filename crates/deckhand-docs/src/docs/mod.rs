@@ -246,7 +246,11 @@ impl Docs {
     /// Those that nobody has open any more once this tab is closed, if their text isn't saved. (For a moment there can be two:
     /// the tab shows another file, and somebody still has the one before.)
     pub fn lost_with(&self, tab: TabId) -> Vec<DocId> {
-        let only_there = |id: DocId| self.is_had(id) && self.who_has(id).all(|(_, at)| at == Some(tab));
+        self.lost_with_tabs(&[tab])
+    }
+    /// Those that nobody has open any more once all of these tabs are closed, if their text isn't saved.
+    pub fn lost_with_tabs(&self, tabs: &[TabId]) -> Vec<DocId> {
+        let only_there = |id: DocId| self.is_had(id) && self.who_has(id).all(|(_, at)| at.is_some_and(|tab| tabs.contains(&tab)));
         self.open.iter().filter(|(id, doc)| doc.is_unsaved() && only_there(**id)).map(|(id, _)| *id).collect()
     }
     /// Those with text that isn't in their files.

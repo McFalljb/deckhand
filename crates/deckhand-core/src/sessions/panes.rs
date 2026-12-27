@@ -5,10 +5,7 @@ use std::borrow::Cow;
 use deckhand_protocol::{
     authority::{Is, Target},
     caller::Caller,
-    command::{
-        CommandArgs,
-        desk::{Done, PaneClose, PaneContent, PaneEqualize, PaneFocus, PaneReply, PaneResize, PaneSplit, PaneZoom, TabFocus, TabKeep, TabMove},
-    },
+    command::desk::{Done, PaneClose, PaneContent, PaneEqualize, PaneFocus, PaneReply, PaneResize, PaneSplit, PaneZoom, TabFocus, TabKeep, TabMove},
     error::{ErrorCode, Refusal},
     id::{PaneId, SessionId, SplitId, TabId},
     policy::Reach,
@@ -19,10 +16,10 @@ use deckhand_protocol::{
 use super::{
     Change, Front, Layout, Sessions, Side, Sight, To, Viewer, agents, change,
     membership::{no_such, not_now},
-    no_session, project_of, shown,
+    no_session, project_of, shell, shown,
 };
 use crate::{
-    engine::{Cx, Handle, Outcome, command::not_built},
+    engine::{Cx, Handle, Outcome},
     views::See,
 };
 
@@ -113,7 +110,7 @@ fn looks_at(cx: &Cx<'_>) -> Option<SessionId> {
     shown::at(cx.model, Viewer::of(&cx.see())).session.filter(|session| agents::may_see_session(&cx.see(), *session))
 }
 /// This client shows that session from now on, on the side where the keyboard is. An agent that arranges tabs brings nobody there.
-fn looks_there(cx: &mut Cx<'_>, session: SessionId) -> Result<(), Refusal> {
+pub(super) fn looks_there(cx: &mut Cx<'_>, session: SessionId) -> Result<(), Refusal> {
     if !matches!(cx.caller, Caller::Agent { .. } | Caller::Sandboxed { .. }) {
         let side = layout(cx, session)?.side_of(sight(cx, session)?.keyboard());
         shown::goes_to(cx, session, side);
@@ -124,7 +121,7 @@ fn looks_there(cx: &mut Cx<'_>, session: SessionId) -> Result<(), Refusal> {
 /// How far to the front something comes that is moved. `keys`: whether it is to have the keyboard, if somebody says. Only the user's
 /// own hand, or their script, brings it there: an agent leaves them where they are, and a plugin that may move a tab may not have the
 /// leave to take their keyboard.
-fn front(cx: &Cx<'_>, keys: Option<bool>) -> Front {
+pub(super) fn front(cx: &Cx<'_>, keys: Option<bool>) -> Front {
     match cx.caller {
         _ if keys == Some(false) => Front::Beside,
         by if !by.is_user() && !matches!(by, Caller::Script {}) => Front::Behind,
@@ -201,8 +198,9 @@ impl Handle<Sessions> for PaneSplit {
             PaneContent::Shell(_) if layout(cx, session)?.side_of(pane) == Some(Side::Files) => {
                 return Err(Refusal::new(ErrorCode::WrongKind, "A shell opens beside the session's agent, and not among its files. Split this pane with one of them."));
             }
-            // **A stand-in:** S2 opens the shell, with `Change::New` and this very `to`.
-            PaneContent::Shell(_) => return Err(not_built(Self::NAME)),
+            PaneContent::Shell(new_shell) => {
+                return shell::split(cx, session, pane, self.direction, front, new_shell.size);
+            }
         };
         change(cx, session, Change::Move { tab, to, front })?;
         if front == Front::Keys {

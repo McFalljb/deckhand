@@ -342,6 +342,11 @@ pub fn words(why: HeldWhy) -> &'static str {
     }
 }
 /// `held`, `held_why` and `held_revision`. The texts are only for the user, without their secrets.
+/// How many unsent texts wait in this agent's composer.
+pub fn held_count(model: &Model, agent: AgentId) -> usize {
+    model[Harnesses].held.iter().filter(|(id, _)| id.0 == agent).count()
+}
+
 pub fn in_tab(see: &See<'_>, mut tab: AgentTab) -> AgentTab {
     tab.held_why = may(see.model, tab.agent).err();
     let shows = |(_, held): (HeldId, &Held)| {

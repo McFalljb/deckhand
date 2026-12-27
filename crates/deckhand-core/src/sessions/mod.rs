@@ -41,8 +41,10 @@ mod history;
 mod mark;
 mod membership;
 mod notice;
+mod open;
 mod panes;
 mod repair;
+mod shell;
 mod shown;
 mod sidebar;
 mod sight;
@@ -62,6 +64,7 @@ pub use close::{Closes, InTabs};
 pub use history::{Conversations, ConversationsIn, Transcript, conversations_in, history, transcripts};
 pub use mark::{Tabs, asks, sees_all};
 pub use membership::{Change, Front, Layout, Side, To, begin, change};
+pub use open::{begin_open, finish_open};
 pub(crate) use panes::meant;
 pub use panes::panes;
 pub(crate) use shown::main_agent;
@@ -73,6 +76,8 @@ pub use start::opens_again;
 use std::borrow::Cow;
 
 use deckhand_holder_wire::{ChildKey, Moment};
+#[cfg(test)]
+use deckhand_protocol::view::ShellState;
 use deckhand_protocol::{
     activity::Exit,
     caller::Placement,
@@ -80,7 +85,7 @@ use deckhand_protocol::{
     id::{AgentId, ClientId, ConversationId, PaneId, ProjectId, RequestId, SessionId, TabId},
     table::Table,
     text::{Text, Wall},
-    view::{Mark, SessionRow, ShellState, ShellTab, TabRow, TabShows},
+    view::{Mark, SessionRow, TabRow, TabShows},
 };
 use serde::{Deserialize, Serialize};
 
@@ -111,6 +116,10 @@ state! {
         sights: Live<(SessionId, ClientId), Sight>,
         /// Which start is at it for an agent, from its first moment until the holder is told. No two are for the same.
         going: Live<AgentId, UnitNo>,
+        /// Shell tabs whose start is in flight, from tab creation until the holder reports the process ran.
+        shell_going: Live<TabId, UnitNo>,
+        /// In-flight opens into a session, keeping an empty file-only session alive until they finish or time out.
+        pending_opens: Live<SessionId, Vec<(UnitNo, Moment)>>,
         /// Those that ran until this core began, and don't any more: whether the user has looked at them since. Then they go on.
         resting: Live<TabId, bool>,
         /// Why it couldn't go on.
@@ -242,6 +251,9 @@ impl workspace::Above for InFolders {
             tab.child().is_some_and(|child| launch::may_run(model, child) != launch::MayRun::No) && workspace::worked_in(model, tab.session).is_some_and(|at| folder.way_to(at).is_some())
         })
     }
+    fn open_dock_session(&self, cx: &mut Cx<'_>, project: ProjectId, folder: &model::place::Place) -> Option<SessionId> {
+        Some(open::open_dock_session(cx, project, folder.clone()))
+    }
 }
 
 fn no_session(session: SessionId) -> Refusal {
@@ -346,19 +358,21 @@ impl Domain for Sessions {
         shown::begins(cx);
         mark::begins(cx);
         start::begins(cx);
+        shell::begins(cx);
         children::begins(cx);
         again::begins(cx);
         shown::settle(cx);
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         let rested = start::rested(model).next().map(|_| now.mono);
-        [rested, again::next(model, now), children::next(model)].into_iter().flatten().min()
+        [rested, again::next(model, now), children::next(model), open::next(model)].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {
         let rested = start::rested(cx.model).collect();
         start::has_go_on(cx, rested);
         again::due(cx);
         children::due(cx);
+        open::due(cx);
     }
     fn check(model: &Model) {
         Self::check_layouts(model);
@@ -380,6 +394,7 @@ impl Domain for Sessions {
         notice::hear(cx, news);
         history::hear(cx, news);
         start::hear(cx, news);
+        shell::hear(cx, news);
         children::hear(cx, news);
         again::hear(cx, news);
         // A new holder has no terminal left to report Exited for a shell from the previous one.
@@ -389,6 +404,7 @@ impl Domain for Sessions {
             _ => None,
         };
         if let Some((tab, child, exit)) = ended
+            && cx.model[Sessions].shell_going.get(&tab).is_none()
             && cx.model[Sessions].tab(tab).is_ok_and(|row| row.kind == Kind::Shell && row.child() == Some(child))
         {
             cx.model[Sessions].exits.insert(tab, exit);
@@ -444,9 +460,7 @@ pub fn works_in(cx: &mut Cx<'_>, session: SessionId, folder: OpenIn) {
 pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
     let sessions = &see.model[Sessions];
     let row = |id: TabId, tab: &Tab, session: &Session| {
-        let exit = sessions.exits.get(&id).copied();
-        let state = if exit.is_some() { ShellState::Exited } else { ShellState::Running };
-        let shell = || TabShows::Shell(ShellTab { state, folder: None, program: None, exit: exit.flatten() });
+        let shell = || TabShows::Shell(shell::shown(see, id));
         let shows = tab.agent.as_ref().map_or_else(shell, |its| TabShows::Agent(agents::shown(see, id, its)));
         TabRow {
             tab: id,
@@ -515,7 +529,5 @@ pub fn sessions(see: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
 
 stubs! {
     Sessions;
-    desk: SessionOpen SessionClose ConversationReceiveCopy ShellOpen ProjectForgetMissing WorktreeRemove WorktreeSession
-        TerminalSendText TerminalCopySelection;
-    files: DockCreate;
+    desk: ConversationReceiveCopy;
 }

@@ -320,6 +320,10 @@ pub trait Above: Sync {
     fn unsaved_in(&self, _: &Cx<'_>, _: &Place) -> Option<Warning> {
         None
     }
+    /// Opens a session for a newly created dock project when `dock.create` asked to `open` it.
+    fn open_dock_session(&self, _: &mut Cx<'_>, _: ProjectId, _: &Place) -> Option<SessionId> {
+        None
+    }
 }
 
 /// One of `engine::above::Above::others`. Whoever puts a core together makes it, and only this domain sees who is in it.

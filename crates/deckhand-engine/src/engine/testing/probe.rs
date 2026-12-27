@@ -366,7 +366,7 @@ impl AnyCommand for Script {
 /// Every command that is a script, in place of the domain that has it: for `Domains::commands`.
 pub fn is_a_script(command: &Command) -> Option<Box<dyn AnyCommand>> {
     match command {
-        Command::TerminalSendText(_) => Some(Box::new(Script)),
+        Command::TerminalSendText(it) if it.submit.is_none() && it.generated.is_none() && it.tab == TabId::here(1) => Some(Box::new(Script)),
         Command::SkillScope(_) => Some(Box::new(Granted)),
         _ => None,
     }

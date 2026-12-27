@@ -198,9 +198,10 @@ pub fn begin(cx: &mut Cx<'_>, atlas: bool) -> SessionId {
 pub fn change(cx: &mut Cx<'_>, session: SessionId, mut change: Change) -> Result<(), Refusal> {
     let sessions = &cx.model[Sessions];
     sessions.is_of(session, &change);
-    // (one that is there only for a start goes with the last of its tabs, whoever closes that)
+    // (one that is there only for a start goes with the last of its tabs, whoever closes that — unless an open into it is still in flight)
     if let Change::Close(closes) = &mut change
         && sessions.session(session)?.unkept
+        && !super::open::has_pending(cx.model, session)
         && sessions.session(session)?.layout.tabs.iter().all(|it| closes.tabs.contains(&it.tab))
     {
         closes.session = Some(session);
@@ -295,11 +296,15 @@ impl Whole {
 /// Those that have something in these tabs hear of it, and then the tabs are gone.
 fn let_go(cx: &mut Cx<'_>, closes: &Closes) {
     IN_TABS.iter().for_each(|it| it.let_go(cx, closes));
-    closes.session.iter().for_each(|session| sidebar::closes(cx, *session));
+    closes.session.iter().for_each(|session| {
+        super::open::clear_pending(cx, *session);
+        sidebar::closes(cx, *session);
+    });
     for tab in &closes.tabs {
         docs::let_go(cx, *tab);
         mark::let_go(cx, *tab);
         start::let_go(cx, *tab);
+        super::shell::let_go(cx, *tab);
         harness::installer_closed(cx, *tab);
         cx.model[Sessions].tabs.remove(tab);
         cx.model[Sessions].exits.remove(tab);

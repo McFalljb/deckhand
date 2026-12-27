@@ -225,9 +225,9 @@ fn there(it: &AgentStart, cx: &Cx<'_>) -> Option<AgentStarted> {
 }
 /// Looks where the folder leads in which somebody wants an agent to work, and whether they may have it there.
 #[derive(Debug, Clone, PartialEq)]
-struct LooksIn {
-    within: Bounds,
-    is_here: bool,
+pub(super) struct LooksIn {
+    pub(super) within: Bounds,
+    pub(super) is_here: bool,
 }
 impl Work for LooksIn {
     type Made = Place;
@@ -348,6 +348,9 @@ impl Old {
         harness::warns_of(cx.model, &self.chat.harness, &self.at.open.folder, self.chat.account.as_ref(), &self.id, self.chat.created, cx.caller.is_user())
     }
     fn begin(&self, cx: &mut Cx<'_>, it: &AgentResume) -> Outcome<AgentStarted> {
+        self.start(cx, it.model.clone(), it.prompt.clone(), it.size)?.for_them(cx)
+    }
+    fn start(&self, cx: &mut Cx<'_>, model: Option<Line>, prompt: Option<deckhand_protocol::text::Text>, size: Option<deckhand_protocol::command::desk::StartSize>) -> Result<Start, Refusal> {
         let account = self.chat.account.as_ref().map(|it| it.name.as_str().parse()).transpose().map_err(|_| history::missing())?;
         let agent = cx.new_id();
         let its = Its { agent, next: None, talked: true, key: None, whose: whose(cx) };
@@ -356,12 +359,53 @@ impl Old {
         let by = started_by(cx, &self.at);
         let open = &self.at.open;
         let talk = Talk::GoesOn { conversation: self.id.clone(), began: self.chat.created, or_new: false };
-        let chosen = Chosen { account, model: it.model.clone(), ..Chosen::default() };
+        let chosen = Chosen { account, model, ..Chosen::default() };
         let title = Some(Title { text: title, by_user: matches!(self.chat.title, super::titles::Title::User(_)) });
-        let new =
-            Wish { talk, title, chosen, prompt: it.prompt.clone(), by_hand: cx.caller.is_user(), ..plain(Owner::Tab(tab), agent, self.chat.harness.clone(), by, (open.folder.clone(), open.project)) };
-        Start { new: Some(Box::new(new)), size: it.size, ..Start::on(cx, agent) }.for_them(cx)
+        let new = Wish { talk, title, chosen, prompt, by_hand: cx.caller.is_user(), ..plain(Owner::Tab(tab), agent, self.chat.harness.clone(), by, (open.folder.clone(), open.project)) };
+        Ok(Start { new: Some(Box::new(new)), size, ..Start::on(cx, agent) })
     }
+}
+
+/// Starts a history conversation in a new session, returning `SessionReply` once the program runs.
+pub(super) fn open_history_session(
+    cx: &mut Cx<'_>,
+    id: ConversationId,
+    chat: history::Chat,
+    project_hint: Option<ProjectId>,
+    size: Option<deckhand_protocol::command::desk::StartSize>,
+) -> Outcome<deckhand_protocol::command::desk::SessionReply> {
+    let folder = chat.folder(cx.model).clone();
+    let project = chat.project(cx.model).or(project_hint);
+    let at = chat.at(&cx.see());
+    let open = OpenIn { folder, project, alone: project.is_none() };
+    let old = Old { id, chat, at: Where { session: None, open, at, named: None, beside: true } };
+    old.start(cx, None, None, size)?.for_session(cx)
+}
+
+/// Starts a new session in a project's checkout (worktree), returning `SessionReply` once the program runs.
+pub(super) fn start_worktree_session(
+    cx: &mut Cx<'_>,
+    project: ProjectId,
+    folder: Place,
+    harness: deckhand_protocol::text::HarnessId,
+    use_default_for_now: bool,
+    size: Option<deckhand_protocol::command::desk::StartSize>,
+) -> Outcome<deckhand_protocol::command::desk::SessionReply> {
+    let own = whose(cx).and_then(|agent| policy::origin(cx.model, &agent)?.project);
+    let at = Where { session: None, open: OpenIn { folder: folder.clone(), project: Some(project), alone: false }, at: policy::between(cx.model, own, Some(project)), named: None, beside: true };
+    let by = started_by(cx, &at);
+    let agent = cx.new_id();
+    let its = Its { agent, next: None, talked: false, key: None, whose: whose(cx) };
+    let tab = at.makes(cx, Words::new(harness.as_str()), its)?;
+    let by_hand = cx.caller.is_user();
+    let new = Wish {
+        by_hand,
+        gives_flags: by_hand || *cx.caller == (Caller::Script {}),
+        use_default_for_now,
+        placement: Placement::Host,
+        ..plain(Owner::Tab(tab), agent, harness, by, (folder, Some(project)))
+    };
+    Start { new: Some(Box::new(new)), size, ..Start::on(cx, agent) }.for_session(cx)
 }
 /// Check the actual working folder, not just the name supplied by a transcript. A moved project needs a fresh request.
 #[derive(Debug, Clone, PartialEq)]

@@ -96,6 +96,9 @@ impl Viewer {
     pub fn child(&self) -> Option<ChildKey> {
         Some(self.of.as_ref()?.child)
     }
+    pub(super) fn tab(&self) -> TabId {
+        self.tab
+    }
 }
 /// What can go to a viewer now.
 enum Owed {
@@ -131,7 +134,7 @@ impl Terminals {
     /// and was told that it can't, or may no more.
     fn is_behind_its_tab(&self, viewer: &Viewer) -> bool {
         let is_told = |shown: &Shown| Some(shown.child) == viewer.child() && viewer.of.as_ref().is_some_and(|told| if told.takes { self.may_touch(viewer) } else { !self.takes_from(viewer) });
-        self.shown.get(&viewer.tab).is_none_or(|shown| !is_told(shown) && self.screen(shown.child).is_some())
+        self.shown.get(&viewer.tab).is_none_or(|shown| !is_told(shown) && self.screen(shown.child).is_some() && !self.is_coming_back(shown.child))
     }
     /// What there is for it at this moment, if its link has room.
     fn owes(&self, viewer: &Viewer, now: Moment) -> Option<Owed> {
@@ -356,6 +359,7 @@ fn typed(cx: &mut Cx<'_>, at: At, by_user: bool, offset: u64, bytes: &[u8]) {
             let sent_off = typing::is_sent_off(bytes).then(|| typing.end());
             terminals.told(at).credit += new;
             if by_user && new > 0 {
+                cx.model[Terminals].has_key.insert((), ());
                 // (the program hears of the size before the key)
                 size::takes_over(cx, at);
                 cx.tell(News::Typed { child, by: who, sent_off });
@@ -502,14 +506,14 @@ pub(super) fn is_shown_anew(cx: &mut Cx<'_>, child: ChildKey) {
 }
 
 /// What is left to do, a part of it each turn: whoever doesn't know what its tab shows is told, and one picture is made, for
-/// whoever has waited longest.
-pub fn goes_on(cx: &mut Cx<'_>) {
+/// whoever has waited longest. `has_time`: for that.
+pub fn goes_on(cx: &mut Cx<'_>, has_time: bool) {
     let terminals = &cx.model[Terminals];
     let behind: Vec<_> = terminals.viewers.iter().filter(|(_, it)| terminals.is_behind_its_tab(it)).map(|(at, _)| *at).collect();
     behind.into_iter().for_each(|at| tell(cx, at));
     let now = cx.now().mono;
     let waits = cx.model[Terminals].need_pictures().filter(|(when, ..)| *when <= now).map(|(_, since, at)| (since, at)).min();
-    let Some((_, at)) = waits.filter(|(_, (link, _))| has_room(cx, *link)) else { return };
+    let Some((_, at)) = waits.filter(|(_, (link, _))| has_time && has_room(cx, *link)) else { return };
     sends_picture(cx, at);
     let rest = now.after(2 * cx.took());
     cx.model[Terminals].pictures_from.insert((), rest);

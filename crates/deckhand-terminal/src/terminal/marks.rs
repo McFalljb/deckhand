@@ -9,6 +9,7 @@ use deckhand_protocol::{
     text::{HostPath, Line, Wall},
     view::ReportedState,
 };
+use serde::{Deserialize, Serialize};
 
 /// As many as the protocol lets a terminal keep. One more takes the place of the one that was said longest ago.
 pub const RECORDS_MAX: usize = 256;
@@ -18,7 +19,8 @@ const TITLE_BYTES_MAX: usize = 128;
 const MESSAGE_BYTES_MAX: usize = 256;
 
 /// One thing that a program is at. What it didn't say is empty.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Record {
     /// `build/test` is a part of `build`, and every one is a part of the empty one, which is the program itself.
     pub id: Line,
@@ -34,7 +36,7 @@ pub struct Record {
 }
 
 /// What a shell last said of its prompt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Prompt {
     Shown,
     /// A command was sent off. A shell that says only when it shows a prompt never says this one: whoever wants to know
@@ -42,7 +44,8 @@ pub enum Prompt {
     Left,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Marks {
     records: Vec<Record>,
     said: u64,
@@ -125,15 +128,21 @@ impl Marks {
         self.prompt.replace(now) != Some(now)
     }
 
+    /// What is so of all marks that were ever made here. Those that come from the drive are asked this.
+    pub(super) fn holds(&self) -> bool {
+        let is_one = |(at, it): (usize, &Record)| {
+            let bytes = [&it.id, &it.app, &it.title, &it.message].map(|text| text.as_str().len());
+            it.said <= self.said
+                && self.records[..at].iter().all(|other| other.id != it.id && other.said != it.said)
+                && bytes.iter().zip([ID_BYTES_MAX, APP_BYTES_MAX, TITLE_BYTES_MAX, MESSAGE_BYTES_MAX]).all(|(bytes, most)| *bytes <= most)
+                && (it.waits_for.is_none() || it.state == ReportedState::Waiting)
+                && it.per_cent.is_none_or(|it| it <= 100)
+        };
+        self.records.len() <= RECORDS_MAX && self.records.iter().enumerate().all(is_one)
+    }
     #[cfg(test)]
     pub(super) fn check(&self) {
-        assert!(self.records.len() <= RECORDS_MAX);
-        for (at, it) in self.records.iter().enumerate() {
-            assert!(it.said <= self.said && self.records[..at].iter().all(|other| other.id != it.id && other.said != it.said));
-            let bytes = [&it.id, &it.app, &it.title, &it.message].map(|text| text.as_str().len());
-            assert!(bytes.iter().zip([ID_BYTES_MAX, APP_BYTES_MAX, TITLE_BYTES_MAX, MESSAGE_BYTES_MAX]).all(|(bytes, most)| *bytes <= most));
-            assert!(it.waits_for.is_none() || it.state == ReportedState::Waiting);
-        }
+        assert!(self.holds(), "{self:?}");
     }
 }
 

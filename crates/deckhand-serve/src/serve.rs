@@ -96,7 +96,7 @@ pub fn serve(system: &System, run: &Path, data: &Path, goes_on: bool) -> Result<
         let home = system.account.as_ref().map(|account| account.home.clone());
         // (where else a harness keeps its sign-in, only the user's shell knows, which nobody has asked yet)
         let trash = users_trash(home.as_deref());
-        let workers = Workers::new(Places { home, data: data.into(), ..Places::default() }, trash, links.waker());
+        let workers = Workers::new(Places { home, data: data.into(), run: Some(run.into()), ..Places::default() }, trash, links.waker());
         let eyes = Eyes::new(links.waker(), logs::say);
         let found = Some(Found { marked, ..found });
         let world = World { store, found, workers: workers.clone(), logs: Logs::new(data, run), eyes: eyes.clone(), bus: links.clone(), holder: holder.clone() };

@@ -195,6 +195,8 @@ pub struct World {
     pub is_dead: bool,
     /// If a core is killed in the middle of a job, the power goes with it.
     pub loses_power: bool,
+    /// A test does itself what the terminals have at the drive. Else it is done in the turn that began it, and what follows from that.
+    pub screens_wait: bool,
     /// What the last one that was killed was just about to do.
     pub died_at: Option<&'static str>,
     /// An older store that somebody can put back.
@@ -489,6 +491,10 @@ impl Outside for Worker {
     fn files(&mut self) -> &mut dyn files::Files {
         &mut **self.files.get_or_insert_with(|| Box::new(self.disk.files()))
     }
+    fn puts_own(&mut self, at: &Place, bytes: &[u8]) -> Result<(), Refusal> {
+        let put = if self.is_real { deckhand_files::write::own(at.path(), bytes).is_ok() } else { self.disk.puts_own(at.path(), bytes).is_ok() };
+        put.then_some(()).ok_or_else(|| Refusal::new(ErrorCode::DiskFull, "There is no room."))
+    }
     /// The real one, in memory. The world keeps it, also when a core is killed.
     fn index(&mut self) -> Result<&mut Index, Refusal> {
         assert_eq!(self.pool, Pool::Index, "only one job at a time has the memory's databases");
@@ -761,7 +767,7 @@ impl Desk {
     /// Its files are real ones, in this folder. The store and all else is made up as ever.
     pub fn of_this_machine(root: &Path, cast: &'static Cast) -> Self {
         let home = Place::new(root.join(&HOME[1..]).to_str().expect("a folder for tests")).unwrap();
-        let desk = Self::of(Setup { data: home.inside(".local/share/deckhand").unwrap(), home, ..setup() }, cast);
+        let desk = Self::of(Setup { data: home.inside(".local/share/deckhand").unwrap(), socket: home.inside("run/v2/core.sock").unwrap(), home, ..setup() }, cast);
         desk.there.0.borrow_mut().machine = Some((root.into(), disk::Steps::default()));
         desk
     }
@@ -834,6 +840,20 @@ impl Desk {
         self.turns += 1;
         self.core.turn(event).unwrap();
         self.check();
+        self.brings_screens();
+    }
+    fn brings_screens(&mut self) {
+        const JOB: &str = "AtDrive(";
+        if self.there.0.borrow().screens_wait || !self.is_at_work(JOB) {
+            return;
+        }
+        let brings = self.is_at_work("AtDrive(ReadBack");
+        self.works(JOB);
+        if brings {
+            // (only news puts a screen in its place)
+            self.happens(self.model().above().terminals.goes_on);
+            self.brings_screens();
+        }
     }
     /// Something that the world does to the model, in a turn of its own.
     pub fn does(&mut self, what: impl FnOnce(&mut Cx<'_>)) {
@@ -924,11 +944,12 @@ impl Desk {
             let (job, cancelled) = (world.jobs.remove(&slot).expect("it runs"), world.cancelled.remove(&slot));
             (job, cancelled && !through, world.files.clone(), world.machine.clone(), world.trouble.is_some())
         };
-        disk.works(cancelled, is_full);
+        let at = Clock::now(&self.there).wall;
+        disk.works(cancelled, is_full, at);
         let (is_real, steps) = (machine.is_some(), machine.as_ref().map_or_else(|| disk.steps().clone(), |it| it.1.clone()));
         let files = machine.map(|(root, steps)| Box::new(disk::real(&root.join(&HOME[1..]), &steps)) as Box<dyn files::Files>);
         let made = disk::until_killed(|| job.run(&mut Worker { pool: slot.pool, there: self.there.clone(), steps, disk: disk.clone(), files, index: None, is_real }));
-        disk.works(false, false);
+        disk.works(false, false, at);
         let Some(made) = made else {
             let loses_power = self.there.0.borrow().loses_power;
             self.restart(if loses_power { Ends::PowerCut } else { Ends::Killed });
@@ -946,7 +967,11 @@ impl Desk {
     // ---- the session holder
     /// The core gets a link to it, and hears what it has.
     pub fn attaches(&mut self) {
-        let attached = self.there.0.borrow_mut().holder.attaches();
+        let attached = {
+            let world = &mut *self.there.0.borrow_mut();
+            world.holder.now = world.now;
+            world.holder.attaches()
+        };
         self.turn(Event::Holder(FromHolder::Attached(attached)));
     }
     /// The link goes, and so many of the frames on it still arrive.
@@ -962,7 +987,8 @@ impl Desk {
     /// The holder does something, and the core hears each of its frames if there is a link. (Else the next list says it.)
     pub fn holder(&mut self, does: impl FnOnce(&mut holder::Scripted) -> Vec<Vec<u8>>) {
         let (said, linked) = {
-            let holder = &mut self.there.0.borrow_mut().holder;
+            let World { holder, now, .. } = &mut *self.there.0.borrow_mut();
+            holder.now = *now;
             (does(holder), holder.linked)
         };
         said.into_iter().filter(|_| linked).for_each(|frame| self.turn(Event::Holder(FromHolder::Said(frame))));

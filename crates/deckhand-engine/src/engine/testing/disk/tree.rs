@@ -41,7 +41,7 @@ pub(super) struct Tree {
     /// How far each sync went.
     pub syncs: Vec<Sync>,
     /// Goes on with each change.
-    now: i64,
+    pub now: i64,
     /// As it was when the job began.
     pub credentials: Rc<Credentials>,
     /// So often anything on it may have been changed.

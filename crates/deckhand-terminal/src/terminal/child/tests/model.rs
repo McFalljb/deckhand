@@ -144,6 +144,10 @@ impl Run<'_> {
     fn is_listed(&mut self, it: &Attached) {
         for of in 0..2 {
             let key = self.key(of);
+            // (nothing of it is there yet, so it begins with what this list says)
+            if self.stage.desk.model()[Terminals].returns.get(&key).is_some() {
+                self.programs[of].heard = None;
+            }
             let Some((.., record)) = it.children.iter().find(|(child, ..)| *child == key).filter(|_| !self.programs[of].is_closed) else {
                 self.programs[of].heard = None;
                 continue;
@@ -238,6 +242,7 @@ impl Run<'_> {
             program.was_over = is_over;
             if let Some(heard) = &program.heard
                 && nothing_waits
+                && terminals.returns.get(&key).is_none()
             {
                 let [core, model] = [&self.stage.screen(n).vt, &heard.vt].map(|vt| emulator::newest(vt.terminal(), 20));
                 emulator::assert_lines(&core, &model, "what it shows");
@@ -300,6 +305,10 @@ impl Run<'_> {
                 if !self.stage.desk.model()[Terminals].waits.is_empty() {
                     (self.saw)(7);
                 }
+                // (what a core has died over isn't read back, which has tests of its own: `adopt`)
+                let disk = self.stage.desk.there.0.borrow().files.clone();
+                let tried = [0, 1].map(|of| format!("/run/deckhand/screens/{}.tried", self.key(of).get()));
+                tried.iter().filter(|it| disk.get(it).is_some()).for_each(|it| disk.delete(it));
                 self.stage.desk.restart(crate::engine::testing::Ends::Killed);
                 self.programs.iter_mut().for_each(|program| program.heard = None);
             }

@@ -309,6 +309,9 @@ impl Core {
                     Goes::Step { of, step, came, did, never_left } => self.go_on(of, &*step, came, did, never_left)?,
                 }
             }
+            if self.life.is_over() {
+                return Ok(());
+            }
             if !self.end_questions()? && !self.end_tokens()? && !self.let_apps_in()? {
                 return self.let_go_of_too_many();
             }
@@ -316,8 +319,10 @@ impl Core {
     }
     fn take(&mut self, event: Event) -> Ran {
         // Once it is stored that this core ends, it begins nothing any more. Whoever asks for something hears nothing, and asks the
-        // next one. What has happened counts still, and is told to whoever waits for it.
-        if self.ending.is_some() && matches!(event, Event::Opened { .. } | Event::Said { .. } | Event::Deadline) {
+        // next one. What has happened counts still, and is told to whoever waits for it: until its last turn is over (`Core::end`). From then
+        // on it only hears of its jobs, and `Life` has none go on but those for the end.
+        let is_too_late = matches!(event, Event::Opened { .. } | Event::Said { .. } | Event::OnDisk(_) | Event::Deadline);
+        if self.ending.is_some() && is_too_late || self.life.is_over() && !matches!(event, Event::Done { .. }) {
             return Ok(());
         }
         match event {
@@ -632,7 +637,8 @@ impl Core {
         match effect {
             Effect::Looks => return Ok(()),
             Effect::Acts if self.unsynced || self.model.owes() => self.pay(Lasts::PowerCut)?,
-            Effect::Writes if self.model.owes() => self.pay(Lasts::Crash)?,
+            // (nothing is stored after the end: that was tried in the last turn)
+            Effect::Writes if self.model.owes() && !self.life.is_over() => self.pay(Lasts::Crash)?,
             Effect::Writes | Effect::Acts => {}
         }
         self.life.acts(id);
@@ -643,7 +649,7 @@ impl Core {
     fn start_jobs(&mut self, pool: Pool) {
         while let Some(wait) = self.life.next_job(pool) {
             match self.may_leave(wait) {
-                Ok(()) => self.life.start(pool, self.io.now().mono, &mut *self.io),
+                Ok(()) => self.life.start(pool, wait, self.io.now().mono, &mut *self.io),
                 Err(why) => self.life.refused(wait, why),
             }
         }

@@ -169,6 +169,8 @@ pub(super) struct Life {
     line: VecDeque<Next>,
     /// Counts waits and jobs of this run of the core. A call has the number of its wait.
     last: u64,
+    /// The core has had its last turn: only what is for the end is begun, and goes on. All else stays as it stands.
+    is_over: bool,
 }
 
 // ---- requests
@@ -290,12 +292,23 @@ impl Life {
     pub fn is_needed(&self) -> bool {
         !self.requests.is_empty() || self.waits.values().any(|wait| wait.effect > Effect::Looks)
     }
+    pub fn ends(&mut self) {
+        self.is_over = true;
+    }
+    pub fn is_over(&self) -> bool {
+        self.is_over
+    }
+    /// Whether what this wait is for is still begun, and its step still done.
+    fn goes_on(&self, wait: u64) -> bool {
+        !self.is_over || self.waits[&wait].step.is_for_the_end()
+    }
     pub fn has_line(&self) -> bool {
         !self.line.is_empty()
     }
     /// What goes on now. After a cancel, what only looked doesn't say what it saw: its step hears of the cancel instead.
     pub fn next(&mut self) -> Option<Goes> {
-        let id = match self.line.pop_front()? {
+        let at = self.line.iter().position(|next| if let Next::Step(wait) = next { self.goes_on(*wait) } else { !self.is_over })?;
+        let id = match self.line.remove(at)? {
             Next::Command(id) => return Some(Goes::Command(id)),
             Next::Step(id) => id,
         };
@@ -466,20 +479,23 @@ impl Life {
     /// Whether there is a place or room in the queue for one more job, beside `more` others.
     pub fn has_room(&self, pool: Pool, more: usize) -> bool {
         let (places, queue) = workers(pool);
-        let taken = self.workers.get(&pool).map_or(0, |workers| workers.places.iter().flatten().count() + workers.queue.len());
+        let queued = |workers: &Workers| workers.queue.iter().filter(|(wait, _)| self.goes_on(*wait)).count();
+        let taken = self.workers.get(&pool).map_or(0, |workers| workers.places.iter().flatten().count() + queued(workers));
         taken + more < places + queue
     }
     /// The job that is the next to start, if there is a place for it.
     pub fn next_job(&mut self, pool: Pool) -> Option<u64> {
         let workers = self.workers.get_mut(&pool)?;
         workers.places.resize(crate::limits::workers(pool).0, None);
-        workers.places.iter().any(Option::is_none).then(|| workers.queue.front().map(|(wait, _)| *wait))?
+        let workers = workers.places.iter().any(Option::is_none).then(|| &self.workers[&pool])?;
+        workers.queue.iter().map(|(wait, _)| *wait).find(|wait| self.goes_on(*wait))
     }
-    /// Starts `next_job`. Its time begins now.
-    pub fn start(&mut self, pool: Pool, now: Moment, io: &mut dyn Io) {
+    /// Starts this one: `next_job`. Its time begins now.
+    pub fn start(&mut self, pool: Pool, id: u64, now: Moment, io: &mut dyn Io) {
         let workers = self.workers.get_mut(&pool).expect("it has a queue");
         let at = workers.places.iter().position(Option::is_none).expect("there is a place");
-        let (id, job) = workers.queue.pop_front().expect("there is a next one");
+        let next = workers.queue.iter().position(|(wait, _)| *wait == id).expect("it is queued");
+        let (_, job) = workers.queue.remove(next).expect("just there");
         self.last += 1;
         let slot = Slot { pool, at, generation: self.last };
         let wait = self.waits.get_mut(&id).expect("what is queued is waited for");
@@ -550,7 +566,7 @@ impl Life {
             let (places, queue) = crate::limits::workers(*pool);
             assert!(workers.places.len() <= places && workers.queue.len() <= queue + places, "more jobs than there is room for");
             assert!(workers.queue.iter().all(|(id, _)| self.waits.contains_key(id)), "a job that nobody waits for");
-            assert!(workers.queue.is_empty() || workers.places.iter().all(Option::is_some), "a job waits beside a free place");
+            assert!(workers.places.iter().all(Option::is_some) || !workers.queue.iter().any(|(id, _)| self.goes_on(*id)), "a job waits beside a free place");
         }
     }
     /// For the test of `check`.

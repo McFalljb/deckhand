@@ -9,12 +9,12 @@ use std::{
 };
 
 use deckhand_core::engine::io::{PortBusy, ProcessId, RUN_LOCK_FD, ServiceProcess, ServiceSignal};
-use deckhand_os::process::{self, Life, has_fd_file, life, process_name, signal as send_signal, signal_group};
+use deckhand_os::process::{self, Life, has_fd_flock, life, process_name, signal_fd_flock_holder, signal_verified, tcp_listen_ports};
 use deckhand_protocol::error::Refusal;
 use rustix::{
     fs::{FlockOperation, Mode, OFlags, flock, fstat, open},
     io::Errno,
-    process::{Pid, getpgid},
+    process::Pid,
 };
 
 /// Briefly poll after `SIGKILL` so fast exits report `GroupGone` without waiting a full retry interval.
@@ -44,10 +44,50 @@ pub fn port_owner(port: u16) -> PortBusy {
     if let Some(found) = linux_port_owner(port) {
         return found;
     }
+    #[cfg(target_os = "macos")]
+    if let Some(found) = macos_port_owner(port) {
+        return found;
+    }
     if tcp_probe(port, Duration::from_millis(150)) {
         return PortBusy::Held { pid: None, name: None, every_interface: false };
     }
     PortBusy::Free
+}
+
+/// Checks whether any declared `port` is currently listened on by a process belonging to this service
+/// (a surviving member of `leader`'s process group or a live `RUN_LOCK_FD` exclusive flock holder).
+/// An unrelated program listening on the same port returns `false`.
+pub fn service_port_held(lock: &Path, leader: Option<ProcessId>, ports: &[u16]) -> bool {
+    if ports.is_empty() {
+        return false;
+    }
+    let my_pid = std::process::id();
+    let lock_id = match check_lock(lock) {
+        LockState::Held { dev, ino } => Some((dev, ino)),
+        LockState::Free | LockState::Uncertain => None,
+    };
+    let Ok(all) = process::all() else {
+        return false;
+    };
+    // If a different process has already reused `leader.pid` (different `born`), no group member of `leader` can exist.
+    let leader_reused = leader.is_some_and(|l| all.iter().any(|p| p.pid == l.pid && (l.started == 0 || p.born != l.started)));
+    for p in all {
+        if p.pid <= 1 || p.pid == my_pid {
+            continue;
+        }
+        let Some(pid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw) else {
+            continue;
+        };
+        let in_own_group = !leader_reused && leader.is_some_and(|l| l.pid > 1 && l.started != 0 && p.group == l.pid && p.born >= l.started);
+        let holds_lock = lock_id.is_some_and(|(dev, ino)| has_fd_flock(pid, RUN_LOCK_FD, dev, ino));
+        if !in_own_group && !holds_lock {
+            continue;
+        }
+        if tcp_listen_ports(pid).iter().any(|(listen_port, _)| ports.contains(listen_port)) {
+            return true;
+        }
+    }
+    false
 }
 
 enum LockState {
@@ -109,11 +149,11 @@ pub fn inspect(lock: &Path, leader: Option<ProcessId>) -> Result<ServiceProcess,
     Ok(ServiceProcess { leader_alive, lock_held, uncertain, signaled: 0, held_by })
 }
 
-/// Rechecks ownership immediately before each signal and signals only verified owned targets:
-/// - While `leader` still lives with its exact recorded start time, signals its process group.
-/// - While `run.lock` is held, signals live non-zombie processes holding fd `RUN_LOCK_FD` (100)
-///   on that exact `(dev, ino)` (rechecked right before each `kill(2)`).
-/// - Never signals a low-fd reader, a stranger reusing a pgid, PID 1, or this process.
+/// Rechecks ownership immediately before each identity-bound signal and signals only verified owned targets:
+/// - While `leader` still lives with its exact recorded start time, signals its process group via `signal_verified`.
+/// - While `run.lock` is held, signals live non-zombie processes holding an inherited exclusive `flock` at
+///   `RUN_LOCK_FD` (100) on that exact `(dev, ino)` via `signal_fd_flock_holder`.
+/// - Never signals a low-fd reader, an unlocked fd-100 opener, a stranger reusing a pgid, PID 1, or this process.
 pub fn signal(lock: &Path, leader: Option<ProcessId>, sig: ServiceSignal) -> Result<ServiceProcess, Refusal> {
     let raw_sig = match sig {
         ServiceSignal::Term => libc::SIGTERM,
@@ -127,20 +167,16 @@ pub fn signal(lock: &Path, leader: Option<ProcessId>, sig: ServiceSignal) -> Res
 
     if leader_alive
         && let (Some(lpid), Some(leader_id)) = (leader_pid, leader)
-        && life(lpid, leader_id.started) == Life::Runs
+        && signal_verified(lpid, leader_id.started, raw_sig, true).is_ok()
     {
-        // Only signal the process group if the verified leader still leads its own group.
-        let sent = if getpgid(Some(lpid)).ok() == Some(lpid) { signal_group(lpid, raw_sig) } else { send_signal(lpid, raw_sig) };
-        if sent.is_ok() {
-            signaled += 1;
-        }
+        signaled += 1;
     }
 
     if let LockState::Held { dev, ino } = lock_state
         && let Ok(all) = process::all()
     {
         for p in all {
-            if p.pid <= 1 || p.pid == my_pid {
+            if p.pid <= 1 || p.pid == my_pid || p.born == 0 {
                 continue;
             }
             if leader_alive && leader.is_some_and(|l| p.group == l.pid) {
@@ -149,14 +185,14 @@ pub fn signal(lock: &Path, leader: Option<ProcessId>, sig: ServiceSignal) -> Res
             let Some(pid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw) else {
                 continue;
             };
-            // Verify live identity and inherited lock fd 100 right before signaling.
-            if !has_fd_file(pid, RUN_LOCK_FD, dev, ino) {
+            // Verify inherited exclusive flock at fd 100 on the exact lock `(dev, ino)` before signaling.
+            if !has_fd_flock(pid, RUN_LOCK_FD, dev, ino) {
                 continue;
             }
             if !matches!(check_lock(lock), LockState::Held { dev: d2, ino: i2 } if d2 == dev && i2 == ino) {
                 break;
             }
-            if life(pid, p.born) == Life::Runs && has_fd_file(pid, RUN_LOCK_FD, dev, ino) && send_signal(pid, raw_sig).is_ok() {
+            if signal_fd_flock_holder(pid, p.born, RUN_LOCK_FD, dev, ino, raw_sig).is_ok() {
                 signaled += 1;
             }
         }
@@ -189,7 +225,7 @@ fn describe_holder(leader_pid: Option<Pid>, leader_alive: bool, lock_id: Option<
                     continue;
                 }
                 if let Some(pid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw)
-                    && has_fd_file(pid, RUN_LOCK_FD, dev, ino)
+                    && has_fd_flock(pid, RUN_LOCK_FD, dev, ino)
                 {
                     let name = process_name(pid).unwrap_or_else(|| "an unknown program".into());
                     return Some(format!("its run lock can't be freed: held by {name} (pid {})", p.pid));
@@ -254,6 +290,20 @@ fn linux_port_owner(port: u16) -> Option<PortBusy> {
     Some(PortBusy::Held { pid: None, name: None, every_interface })
 }
 
+#[cfg(target_os = "macos")]
+fn macos_port_owner(port: u16) -> Option<PortBusy> {
+    let all = process::all().ok()?;
+    for p in all {
+        let Some(pid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw) else {
+            continue;
+        };
+        if let Some(&(_, every_interface)) = tcp_listen_ports(pid).iter().find(|(lp, _)| *lp == port) {
+            return Some(PortBusy::Held { pid: Some(p.pid), name: process_name(pid), every_interface });
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -295,12 +345,19 @@ mod tests {
         let stranger_pid = stranger.0.id();
 
         // Spawn a low-fd reader holding run.lock open on fd 3 (NOT fd 100) without flock: must NEVER be signalled.
+        // Print `ready\n` AFTER opening fd 3 so synchronization is deterministic (no wall-clock sleep!).
         // `exec` replaces `sh` directly with `sleep` so killing the child leaves zero grandchild processes.
-        let reader_cmd = format!("exec 3<'{lock_str}'; exec /bin/sleep 15");
+        let reader_cmd = format!("exec 3<'{lock_str}'; printf 'ready\\n'; exec /bin/sleep 15");
         let _touch = std::fs::File::create(&lock_path).unwrap();
         let mut reader =
-            Guard(Command::new("/bin/sh").args(["-c", &reader_cmd]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
+            Guard(Command::new("/bin/sh").args(["-c", &reader_cmd]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
         let reader_pid = reader.0.id();
+        {
+            use std::io::{BufRead, BufReader};
+            let mut line = String::new();
+            BufReader::new(reader.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "ready");
+        }
 
         // Spawn a process that holds flock on run.lock at fd 100 (inherited lock holder) in its own session!
         // Uses python3 to open, flock, dup2 to fd 100, and sleep up to 15s (self-terminating).
@@ -324,9 +381,6 @@ mod tests {
             rdr.read_line(&mut line).unwrap();
             assert_eq!(line.trim(), "ready");
         }
-
-        // Wait briefly for reader to open fd 3.
-        sleep(Duration::from_millis(80));
 
         // Inspect with no leader (leader exited): lock must be reported held!
         let before = inspect(&lock_path, None).unwrap();
@@ -355,5 +409,95 @@ mod tests {
         let ext_sig = signal(&lock_path, None, ServiceSignal::Kill).unwrap();
         assert_eq!(ext_sig.signaled, 0, "low-fd flock holder must never be signalled");
         assert!(ext_sig.lock_held);
+    }
+
+    #[test]
+    fn p0_3_signal_spares_unlocked_fd100_opener_on_same_lock_inode() {
+        use std::io::{BufRead, BufReader};
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("run.lock");
+        let lock_str = lock_path.to_str().unwrap().to_owned();
+
+        // Real daemon holding flock(LOCK_EX) on run.lock at fd 100.
+        let daemon_script = format!(
+            "import os, fcntl, time, sys\n\
+             fd = os.open({lock_str:?}, os.O_RDWR | os.O_CREAT, 0o600)\n\
+             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n\
+             os.dup2(fd, {RUN_LOCK_FD})\n\
+             if fd != {RUN_LOCK_FD}: os.close(fd)\n\
+             os.setsid()\n\
+             sys.stdout.write('ready\\n'); sys.stdout.flush()\n\
+             time.sleep(15)\n"
+        );
+        let mut daemon =
+            Guard(Command::new("python3").args(["-c", &daemon_script]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
+        {
+            let mut line = String::new();
+            BufReader::new(daemon.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "ready");
+        }
+
+        // Unrelated process that opens the EXACT SAME lock inode at fd 100 WITHOUT holding the flock!
+        let impostor_script = format!(
+            "import os, time, sys\n\
+             fd = os.open({lock_str:?}, os.O_RDONLY)\n\
+             os.dup2(fd, {RUN_LOCK_FD})\n\
+             if fd != {RUN_LOCK_FD}: os.close(fd)\n\
+             sys.stdout.write('ready\\n'); sys.stdout.flush()\n\
+             time.sleep(15)\n"
+        );
+        let mut impostor =
+            Guard(Command::new("python3").args(["-c", &impostor_script]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
+        {
+            let mut line = String::new();
+            BufReader::new(impostor.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "ready");
+        }
+
+        // Signal Kill: MUST kill ONLY the real flock holder and SPARE the unlocked fd-100 opener!
+        let after = signal(&lock_path, None, ServiceSignal::Kill).unwrap();
+        assert_eq!(after.signaled, 1, "only the real flock holder may be signalled: {after:?}");
+        let _ = daemon.0.wait();
+        assert!(impostor.0.try_wait().unwrap().is_none(), "unlocked fd-100 opener must NEVER be signalled");
+    }
+
+    #[test]
+    fn service_port_held_distinguishes_owned_daemon_from_unrelated_listener() {
+        use std::io::{BufRead, BufReader};
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("run.lock");
+        let lock_str = lock_path.to_str().unwrap().to_owned();
+
+        // 1. An unrelated process (our own test process!) listens on a TCP port -> service_port_held MUST be false!
+        let unrelated = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let unrelated_port = unrelated.local_addr().unwrap().port();
+        assert!(!service_port_held(&lock_path, None, &[unrelated_port]), "unrelated TCP listener must not count as owned daemon");
+
+        // 2. A daemon child holding flock at fd 100 listens on a TCP port -> service_port_held MUST be true!
+        let script = format!(
+            "import os, fcntl, socket, sys, time\n\
+             fd = os.open({lock_str:?}, os.O_RDWR | os.O_CREAT, 0o600)\n\
+             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n\
+             os.dup2(fd, {RUN_LOCK_FD})\n\
+             if fd != {RUN_LOCK_FD}: os.close(fd)\n\
+             os.setsid()\n\
+             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n\
+             s.bind(('127.0.0.1', 0))\n\
+             s.listen(1)\n\
+             sys.stdout.write(f'{{s.getsockname()[1]}}\\n'); sys.stdout.flush()\n\
+             time.sleep(15)\n"
+        );
+        let mut daemon =
+            Guard(Command::new("python3").args(["-c", &script]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
+        let daemon_port: u16 = {
+            let mut line = String::new();
+            BufReader::new(daemon.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            line.trim().parse().unwrap()
+        };
+        assert!(service_port_held(&lock_path, None, &[daemon_port]), "fd-100 flock holder listening on port must report owned");
+        assert!(!service_port_held(&lock_path, None, &[unrelated_port]), "unrelated listener must remain false even while daemon runs");
+        drop(unrelated);
     }
 }

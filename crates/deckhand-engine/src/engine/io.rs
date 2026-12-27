@@ -431,6 +431,9 @@ pub trait Outside {
     fn tcp_probe(&mut self, port: u16, timeout: Duration) -> bool;
     /// Checks whether a local TCP `port` is currently held by a listening process (reported, never reclaimed).
     fn port_owner(&mut self, port: u16) -> PortBusy;
+    /// Checks whether any declared `port` is currently listened on by a process belonging to this service
+    /// (its own process group or an inherited `RUN_LOCK_FD` flock holder), never an unrelated program.
+    fn service_port_held(&mut self, lock: &Place, leader: Option<ProcessId>, ports: &[u16]) -> bool;
     /// Inspects a service's `run.lock` and recorded leader without sending any signal.
     fn service_inspect(&mut self, lock: &Place, leader: Option<ProcessId>) -> Result<ServiceProcess, Refusal>;
     /// Rechecks ownership right before each signal and signals only verified owned targets (the leader's group

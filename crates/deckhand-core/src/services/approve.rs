@@ -357,9 +357,20 @@ pub fn check(model: &Model) {
     for (id, _) in model[Services].draining.iter() {
         assert!(saving.get(id).is_some(), "draining reservation {id} missing from saving");
     }
+    for (id, _) in model[Services].deleting_drain.iter() {
+        assert!(model[Services].deleting.get(id).is_some(), "deleting_drain reservation {id} missing from deleting");
+    }
     for (id, _) in model[Services].observed.iter() {
         assert!(services.get(id).is_some(), "observed state for unknown service {id}");
     }
+}
+
+pub(super) fn is_deleting(model: &Model, id: &ServiceId) -> bool {
+    model[Services].deleting.get(id).is_some()
+        || model[Services]
+            .runtime
+            .get(id)
+            .is_some_and(|rt| rt.machine.pending_delete || rt.machine.deleted || (rt.machine.status == super::run::Status::Stopping && rt.machine.intent == super::run::StopIntent::Delete))
 }
 
 fn in_flight_creates(model: &Model) -> usize {
@@ -578,6 +589,9 @@ pub fn approve_plugin_service(cx: &mut Cx<'_>, plugin: PluginId, slug: &str, tom
     if cx.model[Services].saving.get(&id).is_some() {
         return Err(Refusal::new(ErrorCode::Busy, format!("Service {id} is already being saved. Try again.")));
     }
+    if is_deleting(cx.model, &id) {
+        return Err(Refusal::new(ErrorCode::Busy, format!("Service {id} is being deleted.")));
+    }
     let existing = lookup(cx.model, &id)?;
     if existing.is_none() && total_count(cx.model) + in_flight_creates(cx.model) >= SERVICES_MAX {
         return Err(Refusal::new(ErrorCode::NoRoom, format!("At most {SERVICES_MAX} services.")));
@@ -785,6 +799,9 @@ fn validate_save_target(model: &Model, service: Option<&ServiceId>, expected_has
             if model[Services].saving.get(id).is_some() {
                 return Err(Refusal::new(ErrorCode::Busy, format!("Service {id} is already being saved. Try again.")));
             }
+            if is_deleting(model, id) {
+                return Err(Refusal::new(ErrorCode::Busy, format!("Service {id} is being deleted.")));
+            }
             let rec = lookup(model, id)?.ok_or_else(|| not_found(id))?;
             if !matches!(rec.owner, Owner::User) {
                 return Err(Refusal::new(ErrorCode::WrongKind, format!("Service {id} belongs to a plugin and is approved with its plugin.")));
@@ -812,7 +829,8 @@ fn known_user_slugs(model: &Model) -> BTreeSet<String> {
     let readable = services.iter().filter(|&(_, rec)| matches!(rec.owner, Owner::User)).map(|(_, rec)| rec.slug.clone());
     let unread = services.unread().filter_map(|id| id.local.as_str().strip_prefix("u/").map(str::to_owned));
     let saving = model[Services].saving.iter().filter_map(|(id, _)| id.local.as_str().strip_prefix("u/").map(str::to_owned));
-    readable.chain(unread).chain(saving).collect()
+    let deleting = model[Services].deleting.iter().filter_map(|(id, _)| id.local.as_str().strip_prefix("u/").map(str::to_owned));
+    readable.chain(unread).chain(saving).chain(deleting).collect()
 }
 
 fn missing_program_message(command: &CommandLine) -> String {

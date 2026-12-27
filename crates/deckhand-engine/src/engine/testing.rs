@@ -144,6 +144,8 @@ pub struct ServiceWorld {
     pub signals: Vec<(String, u32, ServiceSignal)>,
     /// Leaders that ignore `SIGTERM` (must be force-killed with `SIGKILL`).
     pub ignores_term: BTreeSet<ProcessId>,
+    /// Holder service children that explicitly closed fd 100 (`run.lock`) while still running.
+    pub closed_lock_fd: BTreeSet<ChildKey>,
 }
 
 /// Synthetic process group and `run.lock` state for one service.
@@ -616,6 +618,10 @@ impl Outside for Worker {
     fn port_owner(&mut self, port: u16) -> PortBusy {
         self.there.0.borrow().services.port_owners.get(&port).cloned().unwrap_or(PortBusy::Free)
     }
+    fn service_port_held(&mut self, lock: &Place, leader: Option<ProcessId>, ports: &[u16]) -> bool {
+        let world = self.there.0.borrow();
+        synthetic_service_port_held(&world, lock.told().as_str(), leader, ports)
+    }
     fn service_inspect(&mut self, lock: &Place, leader: Option<ProcessId>) -> Result<ServiceProcess, Refusal> {
         let world = self.there.0.borrow();
         Ok(synthetic_service_inspect(&world, lock.told().as_str(), leader))
@@ -638,6 +644,22 @@ impl Worker {
     }
 }
 
+fn synthetic_service_port_held(world: &World, lock_path: &str, leader: Option<ProcessId>, ports: &[u16]) -> bool {
+    let entry = world.services.locks.get(lock_path);
+    for &port in ports {
+        let Some(PortBusy::Held { pid: Some(owner_pid), .. }) = world.services.port_owners.get(&port) else {
+            continue;
+        };
+        let owned_in_entry = entry.is_some_and(|e| e.processes.iter().any(|p| !p.stranger && p.id.pid == *owner_pid && (p.holds_lock_fd || leader.is_some_and(|l| l.pid > 1 && p.group == l.pid))));
+        let owned_in_holder =
+            world.holder.ran.iter().any(|r| r.runs && r.id().pid == *owner_pid && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path));
+        if owned_in_entry || owned_in_holder {
+            return true;
+        }
+    }
+    false
+}
+
 fn synthetic_service_inspect(world: &World, lock_path: &str, leader: Option<ProcessId>) -> ServiceProcess {
     if world.cant_tell || world.services.uncertain.contains(lock_path) {
         return ServiceProcess { leader_alive: false, lock_held: false, uncertain: true, signaled: 0, held_by: Some("process state could not be verified".into()) };
@@ -646,7 +668,11 @@ fn synthetic_service_inspect(world: &World, lock_path: &str, leader: Option<Proc
     let leader_in_holder = leader.is_some_and(|l| l.pid > 1 && l.started != 0 && world.holder.is_there(l));
     let leader_in_entry = leader.is_some_and(|l| l.pid > 1 && l.started != 0 && entry.is_some_and(|e| e.processes.iter().any(|p| p.id == l)));
     let leader_alive = leader_in_holder || leader_in_entry;
-    let holder_holds_lock = world.holder.ran.iter().any(|r| r.runs && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path));
+    let holder_holds_lock = world
+        .holder
+        .ran
+        .iter()
+        .any(|r| r.runs && !world.services.closed_lock_fd.contains(&r.key) && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path));
     let fd_holder = entry.and_then(|e| e.processes.iter().find(|p| p.holds_lock_fd));
     let external = entry.and_then(|e| e.external_lock_holder.as_ref());
     let lock_held = holder_holds_lock || fd_holder.is_some() || external.is_some();
@@ -713,7 +739,12 @@ fn synthetic_service_signal(world: &mut World, lock_path: &str, leader: Option<P
             .holder
             .ran
             .iter()
-            .filter(|r| r.runs && Some(r.id()) != leader && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path))
+            .filter(|r| {
+                r.runs
+                    && !world.services.closed_lock_fd.contains(&r.key)
+                    && Some(r.id()) != leader
+                    && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path)
+            })
             .map(|r| r.id())
             .collect();
         for pid in matching_holder {

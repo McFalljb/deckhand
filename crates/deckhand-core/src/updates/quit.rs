@@ -29,6 +29,7 @@ use crate::{
     engine::{Cx, GivenUp, Handle, Outcome, Step, Unasked, Warning, ends, io::ProcessId, on},
     launch,
     model::Model,
+    services,
     sessions::{self, Kind, Sessions},
     settings::Settings,
     views::See,
@@ -163,8 +164,22 @@ impl Leaving {
             }
         }
         match self.then {
-            Then::Quit => ends::quit(cx, &self.unsaved)?,
-            Then::StopAll => ends::stop_all(cx, &self.unsaved)?,
+            Then::Quit => {
+                if !cx.model[Settings].keeps_sessions() {
+                    services::stop_all(cx);
+                    if services::is_stopping(cx.model) {
+                        return cx.wait(on::word(services::STOP_ALL_WAIT), ServicesStopped { leaving: self });
+                    }
+                }
+                ends::quit(cx, &self.unsaved)?;
+            }
+            Then::StopAll => {
+                services::stop_all(cx);
+                if services::is_stopping(cx.model) {
+                    return cx.wait(on::word(services::STOP_ALL_WAIT), ServicesStopped { leaving: self });
+                }
+                ends::stop_all(cx, &self.unsaved)?;
+            }
             Then::Install { window, cdhash } => {
                 let now = exchange::could(cx)?;
                 if now.window != window || now.ready.cdhash != cdhash {
@@ -242,4 +257,24 @@ impl Step for Saved {
 }
 pub(super) fn text_saved(cx: &mut Cx<'_>, doc: DocId, how: Result<(), Refusal>) {
     cx.end(&how, |step: &Saved| step.doc == doc);
+}
+/// Managed services finished stopping (or hit their hard 12-second budget) during `Quit` / `StopAll`.
+#[derive(Debug, Clone, PartialEq)]
+struct ServicesStopped {
+    leaving: Leaving,
+}
+impl Step for ServicesStopped {
+    type Came = ();
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, _: Result<(), Refusal>) -> Outcome<Done> {
+        match self.leaving.then {
+            Then::Quit => ends::quit(cx, &self.leaving.unsaved)?,
+            Then::StopAll => ends::stop_all(cx, &self.leaving.unsaved)?,
+            Then::Install { .. } => unreachable!("install never waits for services"),
+        }
+        Ok(Done {}.into())
+    }
+}
+pub(super) fn services_stopped(cx: &mut Cx<'_>) {
+    cx.end(&(), |_: &ServicesStopped| true);
 }

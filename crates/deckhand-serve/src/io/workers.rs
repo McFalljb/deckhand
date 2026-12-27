@@ -306,6 +306,9 @@ impl Outside for Worker {
     fn port_owner(&mut self, port: u16) -> PortBusy {
         super::service::port_owner(port)
     }
+    fn service_port_held(&mut self, lock: &Place, leader: Option<ProcessId>, ports: &[u16]) -> bool {
+        super::service::service_port_held(lock.path(), leader, ports)
+    }
     fn service_inspect(&mut self, lock: &Place, leader: Option<ProcessId>) -> Result<ServiceProcess, Refusal> {
         super::service::inspect(lock.path(), leader)
     }

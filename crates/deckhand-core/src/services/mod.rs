@@ -18,8 +18,8 @@ use deckhand_protocol::{command::automation::ServiceRow, id::ServiceId, table::T
 
 pub use self::{
     approve::{Approved, Observed, Owner, Record, approve_plugin_service, hash_short, lookup, port_conflict, record_disk_look, reserved_ports, row_for, spec_hash, total_count},
-    health::backoff_ms,
-    owns::{may_run, member_ours},
+    health::{STOP_ALL_WAIT, backoff_ms},
+    owns::{may_run, member_ours, signal_target_ours},
     run::{Claim, Effects, Event, Facts, HolderState, Life, LifePhase, Machine, StartReason, Status, StepRefusal, StopIntent, Why, is_stopping, stop_all, stop_plugin_services},
     spec::{
         CommandLine, ExternalPortOwner, Image, ParsedSpec, PortConflict, SERVICES_MAX, Secrets, SpecRead, capture_spec_image, from_spec, launch_argv, launch_env, lock_path, log_path, parse, parse_id,
@@ -60,6 +60,10 @@ state! {
         booted: Live<(), bool>,
         /// Shared hard deadline for `stop_all` during graceful core shutdown (12 s budget).
         stop_all_deadline: Live<(), Moment>,
+        /// In-flight `service.delete` reservations blocking concurrent starts, saves, and duplicate deletes.
+        deleting: Live<ServiceId, ()>,
+        /// Abandoned `service.delete` reservations waiting for `DeleteFilesWork` to finish before release.
+        deleting_drain: Live<ServiceId, Moment>,
     }
 }
 
@@ -69,6 +73,8 @@ pub enum News {
     Saved { service: ServiceId, hash: Sha256, fresh: bool },
     /// A user service's `service.toml` on disk flipped between matching and differing from its approved hash.
     Changed { service: ServiceId, changed: bool },
+    /// Every managed service finished stopping (or hit the hard 12-second `StopAll` budget).
+    AllStopped,
 }
 
 impl Domain for Services {

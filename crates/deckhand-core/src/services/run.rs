@@ -53,6 +53,8 @@ use super::{
 
 /// Maximum wait for `service.delete` while stopping a running service before deleting files.
 const DELETE_STOP_WAIT: Duration = Duration::from_secs(20);
+/// Recheck interval while draining an abandoned `DeleteFilesWork` worker.
+const DELETE_DRAIN_AGAIN: Duration = Duration::from_secs(1);
 
 // ---- pure supervisor state machine
 
@@ -214,6 +216,8 @@ pub enum Event {
     Delete,
     /// `Quit Deckhand and Stop All Sessions`: stops every service without setting `stopped_by_user`.
     StopAll,
+    /// Hard 12-second `StopAll` budget expired: stop looping `KILL` for inaccessible survivors while keeping durable tracking.
+    StopAllTimeout,
     /// User/plugin approved a spec with compact digest `hash`.
     Saved {
         hash: u64,
@@ -306,6 +310,8 @@ pub struct Machine {
     pub deleted: bool,
     /// Persists delete intent across `Away` or crash until the instance is proven gone.
     pub pending_delete: bool,
+    /// Persists an in-progress restart/recover intent across crash or `Away` until reclaimed or superseded.
+    pub pending_restart: bool,
     pub restart: RestartPolicy,
     pub start: StartPolicy,
     pub health: bool,
@@ -348,6 +354,7 @@ impl Machine {
             changed: false,
             deleted: false,
             pending_delete: false,
+            pending_restart: false,
             restart,
             start,
             health,
@@ -424,6 +431,7 @@ impl Machine {
                 }
             }
             Event::Stop | Event::StopAll => {
+                self.pending_restart = false;
                 if matches!(ev, Event::Stop) {
                     self.stopped_by_user = true;
                 }
@@ -445,8 +453,21 @@ impl Machine {
                     }
                 }
             }
+            Event::StopAllTimeout => {
+                self.pending_restart = false;
+                if self.status == Status::Stopping {
+                    if self.live {
+                        // Survivor still lives after the 12 s budget: stop looping KILL but keep `live` tracked.
+                        self.settle(Status::Away);
+                    } else {
+                        // Leader gone but lock still held by an inaccessible external holder: keep `prev` tracked.
+                        self.settle(Status::Stopped);
+                    }
+                }
+            }
             Event::Delete => {
                 self.pending_delete = true;
+                self.pending_restart = false;
                 if self.spawning {
                     self.generation = self.generation.wrapping_add(1);
                     self.spawning = false;
@@ -497,6 +518,7 @@ impl Machine {
                 self.changed = !matches;
             }
             Event::Boot { claim } => {
+                let want_start = self.status == Status::Waiting;
                 self.backoff_at = None;
                 self.start_deadline = None;
                 self.kill_at = None;
@@ -521,14 +543,20 @@ impl Machine {
                         self.live = false;
                         self.prev = true;
                         self.prev_gen = self.generation;
+                        let resume_start = (want_start || self.pending_restart) && !self.stopped_by_user;
+                        self.pending_restart = false;
                         if self.pending_delete {
                             fx = fx.union(self.stop_begin(StopIntent::Delete, now, Why::None)).union(Effects::CLEANUP);
+                        } else if resume_start {
+                            fx = fx.union(self.try_start(f));
                         } else {
                             fx = fx.union(self.policy(f));
                         }
                     }
                     Claim::None => {
                         self.live = false;
+                        let resume_start = (want_start || self.pending_restart) && !self.stopped_by_user;
+                        self.pending_restart = false;
                         if self.pending_delete {
                             if self.prev {
                                 fx = fx.union(self.stop_begin(StopIntent::Delete, now, Why::None)).union(Effects::CLEANUP);
@@ -537,6 +565,8 @@ impl Machine {
                                 self.deleted = true;
                                 fx = fx.union(Effects::REMOVE);
                             }
+                        } else if resume_start {
+                            fx = fx.union(self.try_start(f));
                         } else {
                             fx = fx.union(self.policy(f));
                         }
@@ -547,6 +577,7 @@ impl Machine {
                 if !self.spawning || generation != self.generation {
                     return Ok(Effects::NONE);
                 }
+                self.pending_restart = false;
                 self.spawning = false;
                 self.live = true;
                 self.inst_hash = hash;
@@ -786,13 +817,21 @@ impl Machine {
         self.up(now);
         self.health_at = Some(now);
         if self.pending_delete {
+            self.pending_restart = false;
             return self.stop_begin(StopIntent::Delete, now, Why::None);
         }
         if self.stopped_by_user {
+            self.pending_restart = false;
             return self.stop_begin(StopIntent::Stop, now, Why::None);
         }
         if self.inst_hash != self.approved {
+            self.pending_restart = false;
             return self.stop_begin(StopIntent::Replace, now, Why::None);
+        }
+        if self.pending_restart {
+            self.pending_restart = false;
+            self.again = true;
+            return self.stop_begin(StopIntent::Restart, now, Why::None);
         }
         Effects::NONE
     }
@@ -924,6 +963,9 @@ impl Machine {
             }
             if self.spawning {
                 return Err("stopped_by_user service cannot be spawning");
+            }
+            if self.pending_restart {
+                return Err("stopped_by_user service cannot have pending_restart");
             }
         }
         match self.status {
@@ -1109,6 +1151,7 @@ impl Runtime {
             if same_boot {
                 machine.live = life.child.is_some() || life.leader.is_some();
                 machine.prev = life.prev_pending;
+                machine.pending_restart = !rec.stopped_by_user && matches!(life.intent, StopIntent::Restart | StopIntent::Recover);
                 if machine.live {
                     // Fail closed until the holder attaches and confirms or proves dead ("in doubt it is away").
                     machine.status = Status::Away;
@@ -1213,6 +1256,9 @@ pub(crate) fn start(cx: &mut Cx<'_>) {
 
 pub(crate) fn next(model: &Model, now: Now) -> Option<Moment> {
     let mut earliest = model[Services].stop_all_deadline.get(&()).copied();
+    for (_, &at) in model[Services].deleting_drain.iter() {
+        earliest = Some(earliest.map_or(at, |cur| cur.min(at)));
+    }
     let holder_up = model[Terminals].holder().is_some();
     let env_ready = env_is_ready(model);
     for (_, rt) in model[Services].runtime.iter() {
@@ -1233,6 +1279,13 @@ pub(crate) fn next(model: &Model, now: Now) -> Option<Moment> {
 pub(crate) fn due(cx: &mut Cx<'_>) {
     let now_mono = cx.now().mono;
     let now = now_ms(now_mono);
+    for id in cx.model[Services].deleting_drain.remove_each(|_, at| *at <= now_mono) {
+        if cx.is_at_work(|step: &AfterDeleteFiles| step.service == id) {
+            cx.model[Services].deleting_drain.insert(id, now_mono.after(DELETE_DRAIN_AGAIN));
+        } else {
+            release_delete_reservation(cx, &id);
+        }
+    }
     if let Some(&deadline) = cx.model[Services].stop_all_deadline.get(&())
         && now_mono.0 >= deadline.0
     {
@@ -1240,9 +1293,10 @@ pub(crate) fn due(cx: &mut Cx<'_>) {
         let ids: Vec<ServiceId> = cx.model[Services].runtime.iter().map(|(id, _)| id.clone()).collect();
         for id in ids {
             if cx.model[Services].runtime.get(&id).is_some_and(|rt| !rt.unread_life && rt.machine.status == Status::Stopping) {
-                let _ = dispatch_event(cx, &id, Event::Tick);
+                let _ = dispatch_event(cx, &id, Event::StopAllTimeout);
             }
         }
+        cx.tell(News::AllStopped);
     }
     let ids: Vec<ServiceId> = cx.model[Services].runtime.iter().map(|(id, _)| id.clone()).collect();
     let holder_up = cx.model[Terminals].holder().is_some();
@@ -1263,7 +1317,7 @@ pub(crate) fn due(cx: &mut Cx<'_>) {
 }
 
 pub(crate) fn keeps_awake(model: &Model) -> bool {
-    if model[Services].draining.iter().next().is_some() || model[Services].lives.has_unread() {
+    if model[Services].draining.iter().next().is_some() || model[Services].deleting_drain.iter().next().is_some() || model[Services].lives.has_unread() {
         return true;
     }
     model[Services].runtime.iter().any(|(_, rt)| {
@@ -1306,6 +1360,7 @@ pub(crate) fn hear(cx: &mut Cx<'_>, news: &ModelNews) {
         match snews {
             News::Saved { service, hash, fresh } => on_saved(cx, service, *hash, *fresh),
             News::Changed { service, changed } => on_file_changed(cx, service, *changed),
+            News::AllStopped => {}
         }
     }
 }
@@ -1337,6 +1392,7 @@ pub(crate) fn check(model: &Model) {
 /// so `start = "deckhand"` and `start = "login"` services start again with the next core.
 pub fn stop_all(cx: &mut Cx<'_>) {
     let deadline = cx.now().mono.after(std::time::Duration::from_millis(STOP_ALL_BUDGET_MS));
+    let deadline_ms = now_ms(deadline);
     cx.model[Services].stop_all_deadline.insert((), deadline);
     let ids: Vec<ServiceId> = cx.model[Services].services.iter().map(|(id, _)| id.clone()).collect();
     for id in ids {
@@ -1346,11 +1402,14 @@ pub fn stop_all(cx: &mut Cx<'_>) {
         if let Some(mut rt) = cx.model[Services].runtime.get(&id).cloned()
             && !rt.unread_life
             && rt.machine.status == Status::Stopping
-            && rt.machine.kill_at.is_some_and(|at| at > deadline.0)
+            && rt.machine.kill_at.is_some_and(|at| at > deadline_ms)
         {
-            rt.machine.kill_at = Some(deadline.0);
+            rt.machine.kill_at = Some(deadline_ms);
             cx.model[Services].runtime.insert(id, rt);
         }
+    }
+    if !is_stopping(cx.model) {
+        cx.model[Services].stop_all_deadline.remove(&());
     }
 }
 
@@ -1396,6 +1455,8 @@ impl Handle<Services> for ServiceStop {
         let _ = lookup_writable(cx.model, &self.service)?;
         ensure_runtime(cx, &self.service);
         dispatch_event(cx, &self.service, Event::Stop)?;
+        // Acknowledged user Stop must survive power cut so the next core never auto-starts it again.
+        cx.lasts();
         Ok(state_reply(cx.model, &self.service).into())
     }
 }
@@ -1427,13 +1488,20 @@ impl Handle<Services> for ServiceDelete {
         if !matches!(rec.owner, Owner::User) {
             return Err(Refusal::new(ErrorCode::WrongKind, format!("Service {} belongs to a plugin and is removed with its plugin.", self.service)));
         }
+        if cx.model[Services].deleting.get(&self.service).is_some() {
+            return Err(Refusal::new(ErrorCode::Busy, format!("Service {} is already being deleted.", self.service)));
+        }
         ensure_runtime(cx, &self.service);
         let rt = cx.model[Services].runtime.get(&self.service).expect("just ensured");
         if rt.machine.status == Status::Away {
             return Err(Refusal::new(ErrorCode::Busy, format!("Service {}'s session holder isn't answering, so it can't be deleted right now.", self.service)));
         }
-        if rt.machine.live || rt.machine.prev || rt.machine.status == Status::Stopping {
-            dispatch_event(cx, &self.service, Event::Delete)?;
+        let need_stop = rt.machine.live || rt.machine.prev || rt.machine.status == Status::Stopping;
+        // Reserve immediately against concurrent `ServiceStart`, `ServiceRestart`, `ServiceSave`, and duplicate deletes,
+        // and always dispatch `Event::Delete` so idle and pre-spawning (`spawning = true`) services are cancelled/fenced.
+        cx.model[Services].deleting.insert(self.service.clone(), ());
+        dispatch_event(cx, &self.service, Event::Delete)?;
+        if need_stop {
             return cx.wait(on::word(DELETE_STOP_WAIT), AfterDeleteStop { service: self.service });
         }
         start_delete_files(cx, self.service, rec.slug)
@@ -1445,6 +1513,27 @@ fn start_delete_files(cx: &mut Cx<'_>, service: ServiceId, slug: String) -> Outc
     let lock = spec::lock_path(&data, &slug).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Invalid service slug."))?;
     let leader = cx.model[Services].lives.get(&service).and_then(|l| l.leader.or(l.prev_leader));
     cx.wait(on::work(DeleteFilesWork { data, slug, lock, leader }), AfterDeleteFiles { service })
+}
+
+fn release_delete_reservation(cx: &mut Cx<'_>, service: &ServiceId) {
+    cx.model[Services].deleting.remove(service);
+    cx.model[Services].deleting_drain.remove(service);
+    if let Some(mut rt) = cx.model[Services].runtime.get(service).cloned()
+        && !rt.machine.live
+        && !rt.machine.prev
+        && rt.machine.status != Status::Stopping
+    {
+        rt.machine.deleted = false;
+        rt.machine.pending_delete = false;
+        cx.model[Services].runtime.insert(service.clone(), rt);
+    }
+    if let Some(mut life) = cx.model[Services].lives.get(service).cloned()
+        && life.intent == StopIntent::Delete
+        && cx.model[Services].runtime.get(service).is_none_or(|rt| !rt.machine.pending_delete)
+    {
+        life.intent = StopIntent::None;
+        cx.model[Services].lives.insert(service.clone(), life);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1459,9 +1548,17 @@ impl Step for AfterDeleteStop {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
         came?;
         let Some(rec) = lookup(cx.model, &self.service)?.cloned() else {
+            cx.model[Services].deleting.remove(&self.service);
+            cx.model[Services].deleting_drain.remove(&self.service);
             return Ok(Done {}.into());
         };
         start_delete_files(cx, self.service, rec.slug)
+    }
+
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
+        if !cx.is_at_work(|step: &AfterDeleteFiles| step.service == self.service) {
+            release_delete_reservation(cx, &self.service);
+        }
     }
 }
 
@@ -1480,6 +1577,8 @@ impl Step for AfterDeleteFiles {
                 if let Some(child) = cx.model[Services].lives.get(&self.service).and_then(|l| l.child) {
                     launch::let_go(cx, child);
                 }
+                cx.model[Services].deleting.remove(&self.service);
+                cx.model[Services].deleting_drain.remove(&self.service);
                 cx.model[Services].services.remove(&self.service);
                 cx.model[Services].lives.remove(&self.service);
                 cx.model[Services].observed.remove(&self.service);
@@ -1490,15 +1589,10 @@ impl Step for AfterDeleteFiles {
             }
             DeleteOutcome::Held(holder_note) => {
                 // Keep the record, folder, and lock intact; show who holds the lock on the card.
+                release_delete_reservation(cx, &self.service);
                 if let Some(mut rt) = cx.model[Services].runtime.get(&self.service).cloned() {
-                    rt.machine.deleted = false;
-                    rt.machine.pending_delete = false;
                     rt.lock_note = Some(Words::new(&holder_note));
                     cx.model[Services].runtime.insert(self.service.clone(), rt);
-                }
-                if let Some(mut life) = cx.model[Services].lives.get(&self.service).cloned() {
-                    life.intent = StopIntent::None;
-                    cx.model[Services].lives.insert(self.service.clone(), life);
                 }
                 Err(Refusal::new(ErrorCode::Busy, holder_note))
             }
@@ -1506,10 +1600,12 @@ impl Step for AfterDeleteFiles {
     }
 
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
-        if let Some(mut rt) = cx.model[Services].runtime.get(&self.service).cloned() {
-            rt.machine.deleted = false;
-            rt.machine.pending_delete = false;
-            cx.model[Services].runtime.insert(self.service.clone(), rt);
+        // Keep the reservation held while an abandoned `DeleteFilesWork` worker is still running; `due` drains it.
+        if cx.is_at_work(|step: &AfterDeleteFiles| step.service == self.service) {
+            let at = cx.now().mono.after(DELETE_DRAIN_AGAIN);
+            cx.model[Services].deleting_drain.insert(self.service.clone(), at);
+        } else {
+            release_delete_reservation(cx, &self.service);
         }
     }
 }
@@ -1575,7 +1671,13 @@ fn on_holder_attached(cx: &mut Cx<'_>, holder: Instance, children: &[(ChildKey, 
                 }
                 children.iter().find(|(k, kind, rec)| *k == ck && *kind == Kind::Service && matches!(terminal::fate(rec), Fate::Starting | Fate::Ran(_)))
             });
-            if matched.is_some() {
+            if let Some((_, _, rec)) = matched {
+                if let Fate::Ran(pid) = terminal::fate(rec)
+                    && let Some(mut updated) = cx.model[Services].lives.get(&id).cloned()
+                {
+                    updated.leader = Some(pid);
+                    cx.model[Services].lives.insert(id.clone(), updated);
+                }
                 let _ = dispatch_event(cx, &id, Event::HolderBack);
             } else {
                 if let Some(old_child) = life.and_then(|l| l.child)
@@ -1683,10 +1785,13 @@ fn on_launch_over(cx: &mut Cx<'_>, id: &ServiceId, child: ChildKey, exit: Option
     if check_daemon
         && let Some(rec) = cx.model[Services].services.get(id)
         && !rec.spec().ports.is_empty()
+        && let Some(lock) = spec::lock_path(cx.model.engine.data(), &rec.slug)
     {
         let ports = rec.spec().ports;
-        let _ = cx.begin(on::work(ExitPortCheckWork { ports }), AfterExitPortCheck { service: id.clone(), generation, exit });
-        return;
+        let leader = life.leader;
+        if cx.begin(on::work(ExitPortCheckWork { lock, leader, ports }), AfterExitPortCheck { service: id.clone(), generation, exit }).is_ok() {
+            return;
+        }
     }
     finish_launch_over(cx, id, generation, exit, false);
 }
@@ -1821,6 +1926,10 @@ fn dispatch_event(cx: &mut Cx<'_>, id: &ServiceId, ev: Event) -> Result<(), Refu
     if fx.contains(Effects::REMOVE) {
         cx.end(&(), |step: &AfterDeleteStop| step.service == *id);
     }
+    if cx.model[Services].stop_all_deadline.get(&()).is_some() && !is_stopping(cx.model) {
+        cx.model[Services].stop_all_deadline.remove(&());
+        cx.tell(News::AllStopped);
+    }
     Ok(())
 }
 
@@ -1859,7 +1968,13 @@ fn sync_durable(cx: &mut Cx<'_>, id: &ServiceId, m: &Machine, health: ServiceHea
     life.approved_hash = rec.approved.hash();
     life.reason = reason;
     life.phase = LifePhase::from(m.status);
-    life.intent = if m.pending_delete { StopIntent::Delete } else { m.intent };
+    life.intent = if m.pending_delete {
+        StopIntent::Delete
+    } else if m.pending_restart && m.intent == StopIntent::None {
+        StopIntent::Restart
+    } else {
+        m.intent
+    };
     life.prev_pending = m.prev;
     if !m.prev {
         life.prev_leader = None;
@@ -1907,7 +2022,19 @@ fn queue_pre_spawn(cx: &mut Cx<'_>, id: &ServiceId, generation: u64) {
         return;
     };
     let work = PreSpawnWork { data, slug: rec.slug, owner: rec.owner, approved_program: rec.approved.program().clone(), approved_hash: rec.approved.hash(), cwd, ports: parsed.ports, lock };
-    let _ = cx.begin(on::work(work), AfterPreSpawn { service: id.clone(), generation, expected_hash: rec.approved.hash() });
+    if cx.begin(on::work(work), AfterPreSpawn { service: id.clone(), generation, expected_hash: rec.approved.hash() }).is_err() {
+        // Worker queue refused (`QueueFull`): back off cleanly for 1 s without burning crash-loop budget.
+        if let Some(mut rt) = cx.model[Services].runtime.get(id).cloned()
+            && rt.machine.spawning
+            && rt.machine.generation == generation
+        {
+            rt.machine.spawning = false;
+            rt.machine.settle(Status::Backoff);
+            rt.machine.backoff_at = Some(now_ms(cx.now().mono).saturating_add(CLEANUP_RETRY_MS));
+            assert_eq!(rt.machine.check(), Ok(()));
+            cx.model[Services].runtime.insert(id.clone(), rt);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2044,7 +2171,17 @@ impl Step for AfterPreSpawn {
         Ok(Done {}.into())
     }
 }
-impl Unasked for AfterPreSpawn {}
+impl Unasked for AfterPreSpawn {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        let Some(rt) = cx.model[Services].runtime.get(&self.service) else {
+            return false;
+        };
+        let Some(rec) = cx.model[Services].services.get(&self.service) else {
+            return false;
+        };
+        !rt.unread_life && rt.machine.spawning && rt.machine.generation == self.generation && rec.approved.hash() == self.expected_hash
+    }
+}
 
 fn queue_signal(cx: &mut Cx<'_>, id: &ServiceId, generation: u64, signal: ServiceSignal, is_cleanup: bool) {
     let Some(rec) = cx.model[Services].services.get(id) else {
@@ -2053,20 +2190,22 @@ fn queue_signal(cx: &mut Cx<'_>, id: &ServiceId, generation: u64, signal: Servic
     let Some(lock) = spec::lock_path(cx.model.engine.data(), &rec.slug) else {
         return;
     };
+    if is_cleanup && cx.model[Services].runtime.get(id).is_some_and(|rt| rt.cleanup_in_flight) {
+        return;
+    }
     let life = cx.model[Services].lives.get(id);
     let leader = if is_cleanup { life.and_then(|l| l.prev_leader) } else { life.and_then(|l| l.leader.or(l.prev_leader)) };
-    if let Some(mut rt) = cx.model[Services].runtime.get(id).cloned() {
+    let step = AfterSignal { service: id.clone(), generation, leader, signal, is_cleanup };
+    if cx.begin(on::work(SignalWork { lock, leader, signal }), step).is_ok()
+        && let Some(mut rt) = cx.model[Services].runtime.get(id).cloned()
+    {
         if is_cleanup {
-            if rt.cleanup_in_flight {
-                return;
-            }
             rt.cleanup_in_flight = true;
         } else {
             rt.signal_in_flight = true;
         }
         cx.model[Services].runtime.insert(id.clone(), rt);
     }
-    let _ = cx.begin(on::work(SignalWork { lock, leader, signal }), AfterSignal { service: id.clone(), generation, signal, is_cleanup });
 }
 
 fn queue_cleanup(cx: &mut Cx<'_>, id: &ServiceId, prev_gen: u64) {
@@ -2077,6 +2216,7 @@ fn queue_cleanup(cx: &mut Cx<'_>, id: &ServiceId, prev_gen: u64) {
 struct AfterSignal {
     service: ServiceId,
     generation: u64,
+    leader: Option<ProcessId>,
     signal: ServiceSignal,
     is_cleanup: bool,
 }
@@ -2089,10 +2229,12 @@ impl Step for AfterSignal {
         let Some(mut rt) = cx.model[Services].runtime.get(&self.service).cloned() else {
             return Ok(Done {}.into());
         };
+        let still_running = cx.is_at_work(|s: &AfterSignal| s.service == self.service && s.is_cleanup == self.is_cleanup)
+            || cx.is_queued(|s: &AfterSignal| s.service == self.service && s.is_cleanup == self.is_cleanup);
         if self.is_cleanup {
-            rt.cleanup_in_flight = false;
+            rt.cleanup_in_flight = still_running;
         } else {
-            rt.signal_in_flight = false;
+            rt.signal_in_flight = still_running;
         }
         if rt.unread_life {
             cx.model[Services].runtime.insert(self.service, rt);
@@ -2106,7 +2248,11 @@ impl Step for AfterSignal {
             if let Some(held) = proc_state.held_by {
                 rt.lock_note = Some(Words::new(&held));
             }
-            cx.model[Services].runtime.insert(self.service, rt);
+            let recheck = rt.machine.status == Status::Stopping && !rt.machine.live && rt.machine.prev && self.signal == ServiceSignal::Term;
+            cx.model[Services].runtime.insert(self.service.clone(), rt);
+            if recheck {
+                queue_inspect(cx, &self.service);
+            }
             return Ok(Done {}.into());
         }
         rt.lock_note = None;
@@ -2116,8 +2262,9 @@ impl Step for AfterSignal {
         let prev_gen = rt.machine.prev_gen;
         cx.model[Services].runtime.insert(self.service.clone(), rt);
 
-        // If `SIGKILL` proved nothing runs and the holder did not report exit (e.g. holder hung/dead), settle live -> exited.
-        if !self.is_cleanup && is_live && self.generation == cur_gen {
+        // If signal proved nothing runs and the holder did not report exit (e.g. holder hung/dead), settle live -> exited.
+        // Never settle an unknown-leader live instance (`self.leader.is_none()`): a free lock alone does not prove it dead.
+        if !self.is_cleanup && is_live && self.generation == cur_gen && self.leader.is_some() {
             let exit = Some(Exit::Signal(if self.signal == ServiceSignal::Kill { 9 } else { 15 }));
             if let Some(mut life) = cx.model[Services].lives.get(&self.service).cloned() {
                 if let Some(child) = life.child.take() {
@@ -2130,13 +2277,32 @@ impl Step for AfterSignal {
         }
         let now_prev = cx.model[Services].runtime.get(&self.service).is_some_and(|r| r.machine.prev);
         let target_prev_gen = cx.model[Services].runtime.get(&self.service).map_or(prev_gen, |r| r.machine.prev_gen);
-        if (is_prev || now_prev) && (self.is_cleanup && self.generation == target_prev_gen || !self.is_cleanup) {
-            let _ = dispatch_event(cx, &self.service, Event::GroupGone { generation: target_prev_gen });
+        // Bind `GroupGone` strictly to `self.generation == target_prev_gen` so a late signal never clears a newer fence.
+        if (is_prev || now_prev) && self.generation == target_prev_gen {
+            let _ = dispatch_event(cx, &self.service, Event::GroupGone { generation: self.generation });
         }
         Ok(Done {}.into())
     }
 }
-impl Unasked for AfterSignal {}
+impl Unasked for AfterSignal {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        let Some(rt) = cx.model[Services].runtime.get(&self.service) else {
+            return false;
+        };
+        if rt.unread_life {
+            return false;
+        }
+        let life = cx.model[Services].lives.get(&self.service);
+        if self.is_cleanup {
+            return rt.machine.prev && rt.machine.prev_gen == self.generation && life.and_then(|l| l.prev_leader) == self.leader;
+        }
+        if rt.machine.status != Status::Stopping {
+            return false;
+        }
+        (rt.machine.live && rt.machine.generation == self.generation && life.and_then(|l| l.leader) == self.leader)
+            || (!rt.machine.live && rt.machine.prev && rt.machine.prev_gen == self.generation && life.and_then(|l| l.prev_leader) == self.leader)
+    }
+}
 
 fn queue_probe(cx: &mut Cx<'_>, id: &ServiceId, generation: u64) {
     let Some(rec) = cx.model[Services].services.get(id) else {
@@ -2152,9 +2318,13 @@ fn queue_probe(cx: &mut Cx<'_>, id: &ServiceId, generation: u64) {
         return;
     }
     let timeout = if rt.machine.status == Status::Starting { PROBE_STARTING_TIMEOUT } else { PROBE_RUNNING_TIMEOUT };
-    rt.probe_in_flight = true;
+    if cx.begin(on::work(HealthProbeWork { port, timeout }), AfterProbe { service: id.clone(), generation }).is_ok() {
+        rt.probe_in_flight = true;
+    } else {
+        // Network pool refused (`QueueFull`): keep `probe_in_flight = false` and retry promptly instead of stranding probes.
+        rt.machine.health_at = Some(now_ms(cx.now().mono).saturating_add(PROBE_STARTING_MS));
+    }
     cx.model[Services].runtime.insert(id.clone(), rt);
-    let _ = cx.begin(on::work(HealthProbeWork { port, timeout }), AfterProbe { service: id.clone(), generation });
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2213,15 +2383,24 @@ pub(crate) fn queue_inspect(cx: &mut Cx<'_>, id: &ServiceId) {
     let Some(lock) = spec::lock_path(cx.model.engine.data(), &rec.slug) else {
         return;
     };
+    let Some(rt) = cx.model[Services].runtime.get(id) else {
+        return;
+    };
     let leader = cx.model[Services].lives.get(id).and_then(|l| l.leader.or(l.prev_leader));
-    let generation = cx.model[Services].runtime.get(id).map_or(0, |rt| rt.machine.generation);
-    let _ = cx.begin(on::work(InspectWork { lock, leader }), AfterInspect { service: id.clone(), generation });
+    // An `Away` service whose leader PID was never delivered by `Runs` CANNOT be proved dead from a free lock alone
+    // (the child may have closed fd 100 or not started yet): stay safely `Away` until the holder accounts for it.
+    if rt.machine.status == Status::Away && leader.is_none() {
+        return;
+    }
+    let generation = rt.machine.generation;
+    let _ = cx.begin(on::work(InspectWork { lock, leader }), AfterInspect { service: id.clone(), generation, checked_leader: leader });
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct AfterInspect {
     service: ServiceId,
     generation: u64,
+    checked_leader: Option<ProcessId>,
 }
 
 impl Step for AfterInspect {
@@ -2241,17 +2420,43 @@ impl Step for AfterInspect {
         // Only act when proven completely gone (`!may_run`); in doubt it stays Away / Stopping!
         if !proc_state.may_run() {
             if rt.machine.status == Status::Away {
+                // Only convert `Away -> HolderGone/GroupGone` when a concrete leader PID was verified dead too.
+                if self.checked_leader.is_none() {
+                    return Ok(Done {}.into());
+                }
+                if let Some(mut life) = cx.model[Services].lives.get(&self.service).cloned() {
+                    if let Some(child) = life.child.take() {
+                        launch::let_go(cx, child);
+                    }
+                    life.leader = None;
+                    life.prev_leader = None;
+                    cx.model[Services].lives.insert(self.service.clone(), life);
+                }
                 let _ = dispatch_event(cx, &self.service, Event::HolderGone);
                 let _ = dispatch_event(cx, &self.service, Event::GroupGone { generation: self.generation });
             } else if rt.machine.status == Status::Stopping && !rt.machine.live && rt.machine.prev {
                 let prev_gen = rt.machine.prev_gen;
+                // Do not open the gate to a replacement generation while a signal worker for `prev_gen` is already executing!
+                if cx.is_at_work(|s: &AfterSignal| s.service == self.service && s.generation == prev_gen) {
+                    return Ok(Done {}.into());
+                }
                 let _ = dispatch_event(cx, &self.service, Event::GroupGone { generation: prev_gen });
             }
         }
         Ok(Done {}.into())
     }
 }
-impl Unasked for AfterInspect {}
+impl Unasked for AfterInspect {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        let Some(rt) = cx.model[Services].runtime.get(&self.service) else {
+            return false;
+        };
+        if rt.unread_life || rt.machine.generation != self.generation {
+            return false;
+        }
+        (rt.machine.status == Status::Away && self.checked_leader.is_some()) || (rt.machine.status == Status::Stopping && !rt.machine.live && rt.machine.prev)
+    }
+}
 
 // ---- helpers
 

@@ -34,6 +34,27 @@ pub const fn member_ours(leader_alive: bool, holds_lock_at_100: bool) -> bool {
     leader_alive || holds_lock_at_100
 }
 
+/// Pure production signal-target rule: returns `true` iff a live process `(proc_pid, proc_born, proc_group)`
+/// may be signalled for a service whose recorded leader is `leader` (alive iff `leader_alive`) and whose
+/// `run.lock` exclusive `flock` is held by this process at `RUN_LOCK_FD` iff `holds_flock_100`.
+/// Never selects PID 1, a process with unknown birth time, a stranger reusing a dead leader's group,
+/// a low-fd reader, or an unrelated process that opened `run.lock` at fd 100 without holding its flock.
+pub const fn signal_target_ours(proc_pid: u32, proc_born: u64, proc_group: u32, leader: Option<(u32, u64)>, leader_alive: bool, holds_flock_100: bool) -> bool {
+    if proc_pid <= 1 || proc_born == 0 {
+        return false;
+    }
+    if holds_flock_100 {
+        return true;
+    }
+    if !leader_alive {
+        return false;
+    }
+    match leader {
+        Some((lpid, lborn)) if lpid > 1 && lborn != 0 => (proc_pid == lpid && proc_born == lborn) || (proc_group == lpid && proc_pid != lpid),
+        _ => false,
+    }
+}
+
 /// Fail-closed check for whether a previous instance may still be running (no second start, no `GroupGone`).
 pub const fn may_run(leader_alive: bool, lock_held: bool, uncertain: bool) -> bool {
     leader_alive || lock_held || uncertain
@@ -198,20 +219,41 @@ impl Work for DeleteFilesWork {
             let note = proc_state.held_by.unwrap_or_else(|| "its run lock is still held".into());
             return Ok(DeleteOutcome::Held(note));
         }
-        let Some(dir) = spec::service_dir(&self.data, &self.slug) else {
+        if !spec::slug_ok(&self.slug) {
+            return Err(Refusal::new(ErrorCode::BadArguments, "Invalid service slug."));
+        }
+        // Verify the managed `<data>/services` parent itself is a real folder (never follow a symlink!).
+        let root = spec::services_dir(&self.data);
+        let root_real = match outside.files().at(&root, Last::Itself)? {
+            Found { is: None, .. } => return Ok(DeleteOutcome::Removed),
+            Found { real, is: Some(thing) } if thing.kind == Kind::Folder => real,
+            Found { is: Some(thing), .. } if thing.kind == Kind::Link => {
+                return Err(Refusal::new(ErrorCode::WrongKind, "The services folder is a symbolic link and cannot be removed."));
+            }
+            Found { is: Some(_), .. } => {
+                return Err(Refusal::new(ErrorCode::WrongKind, "The services path is not a folder."));
+            }
+        };
+        let Some(dir) = root_real.inside(&self.slug) else {
             return Err(Refusal::new(ErrorCode::BadArguments, "Invalid service slug."));
         };
-        match outside.files().at(&dir, Last::Itself)? {
+        let (dir_real, dir_thing) = match outside.files().at(&dir, Last::Itself)? {
             Found { is: None, .. } => return Ok(DeleteOutcome::Removed),
-            Found { is: Some(thing), .. } if thing.kind == Kind::Folder => {}
+            Found { real, is: Some(thing) } if thing.kind == Kind::Folder => (real, thing),
             Found { is: Some(thing), .. } if thing.kind == Kind::Link => {
                 return Err(Refusal::new(ErrorCode::WrongKind, "The service folder is a symbolic link and cannot be removed."));
             }
             Found { is: Some(_), .. } => {
                 return Err(Refusal::new(ErrorCode::WrongKind, "The service path is not a folder."));
             }
+        };
+        if dir_real.folder().as_ref() != Some(&root_real) {
+            return Err(Refusal::new(ErrorCode::WrongKind, "The service folder resolved outside the managed services folder."));
         }
-        let listed = outside.files().list(&dir, &Reach { entries: 128, depth: 8, enters: &|_| true })?;
+        let listed = outside.files().list(&dir_real, &Reach { entries: 128, depth: 8, enters: &|_| true })?;
+        if listed.item.at != dir_real || listed.item.is.id != dir_thing.id || listed.item.is.kind != Kind::Folder {
+            return Err(Refusal::new(ErrorCode::Stale, "The service folder changed while deleting. Try again."));
+        }
         match outside.files().remove(&listed) {
             Ok(()) => Ok(DeleteOutcome::Removed),
             Err(NotDone { why: Hitch::Missing, .. }) => Ok(DeleteOutcome::Removed),

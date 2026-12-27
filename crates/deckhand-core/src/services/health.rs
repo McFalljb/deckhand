@@ -10,7 +10,10 @@ use std::time::Duration;
 
 use deckhand_protocol::error::Refusal;
 
-use crate::engine::io::{Effect, Outside, Pool, PortBusy, Work};
+use crate::{
+    engine::io::{Effect, Outside, Pool, PortBusy, ProcessId, Work},
+    model::place::Place,
+};
 
 /// Longest a service stays in `Starting` before recovery (`StartTimeout`).
 pub const START_TIMEOUT_MS: u64 = 60_000;
@@ -20,6 +23,8 @@ pub const ALIVE_MS: u64 = 3_000;
 pub const STOP_GRACE_MS: u64 = 10_000;
 /// Shared budget for `StopAll` (SIGTERM, then SIGKILL at 10 s, finishing within 12 s).
 pub const STOP_ALL_BUDGET_MS: u64 = 12_000;
+/// Safety wait bound for `updates::quit` waiting on `services::stop_all` (above the 12 s service budget).
+pub const STOP_ALL_WAIT: Duration = Duration::from_secs(15);
 /// After `SIGKILL`, re-check and signal owned remnants every 2 s until proven gone.
 pub const KILL_AGAIN_MS: u64 = 2_000;
 /// Health check cadence while `Starting`.
@@ -81,9 +86,12 @@ impl Work for HealthProbeWork {
     }
 }
 
-/// Checks whether any declared port of a service is still listening right after an early exit 0 (daemonization check).
+/// Checks whether any declared port of a service is still listened on by a process belonging to this service
+/// (its own process group or inherited `run.lock` flock holder) right after an early exit 0 (daemonization check).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExitPortCheckWork {
+    pub lock: Place,
+    pub leader: Option<ProcessId>,
     pub ports: Vec<u16>,
 }
 
@@ -94,11 +102,6 @@ impl Work for ExitPortCheckWork {
     const AT_MOST: Duration = Duration::from_secs(5);
 
     fn work(self, outside: &mut dyn Outside) -> Result<bool, Refusal> {
-        for port in self.ports {
-            if matches!(outside.port_owner(port), PortBusy::Held { .. }) || outside.tcp_probe(port, Duration::from_millis(150)) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(outside.service_port_held(&self.lock, self.leader, &self.ports))
     }
 }

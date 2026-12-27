@@ -279,12 +279,12 @@ fn render_sanitized_range(text: &str, start: usize, end: usize, found: &[secrets
 
 fn find_suppression_boundary(s: &str) -> Option<usize> {
     if let Some(pos) = s.find("-----END ")
-        && let Some(end_rel) = s[pos..].find("-----")
+        && let Some(end_rel) = s[pos + "-----END ".len()..].find("-----")
     {
-        let after = pos + end_rel + 5;
+        let after = pos + "-----END ".len() + end_rel + 5;
         return Some(after.min(s.len()));
     }
-    s.find(|c: char| c.is_ascii_whitespace())
+    s.find(['\n', '\r'])
 }
 
 fn ends_with_secret_introducer(ctx: &str) -> bool {

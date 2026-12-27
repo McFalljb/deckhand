@@ -27,7 +27,7 @@ use crate::{
         tokens::{self, Token},
     },
     launch,
-    limits::{ACP_CANCEL_GRACE, ACP_CHAT_ITEMS_MAX},
+    limits::{ACP_CANCEL_GRACE, ACP_CHAT_ITEMS_MAX, ACP_OUTBOX_BYTES_MAX},
 };
 
 #[test]
@@ -561,7 +561,7 @@ pub(crate) fn split_secret_mid_value_and_across_restart_never_leaks_suffix() {
         &json!({
             "jsonrpc": "2.0",
             "method": "session/update",
-            "params": { "sessionId": "s_mid", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "crashsuffix999 after" } } }
+            "params": { "sessionId": "s_mid", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "crashsuffix999\nafter" } } }
         }),
     );
     rig.push_stdout_json(child, &json!({ "jsonrpc": "2.0", "id": pid, "result": { "stopReason": "end_turn" } }));
@@ -959,7 +959,7 @@ pub(crate) fn restart_after_secret_introducer_colon_suppresses_space_separated_v
         &json!({
             "jsonrpc": "2.0",
             "method": "session/update",
-            "params": { "sessionId": "s_colon", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": " secret123 next" } } }
+            "params": { "sessionId": "s_colon", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": " secret123\nnext" } } }
         }),
     );
 
@@ -972,7 +972,7 @@ pub(crate) fn restart_after_secret_introducer_colon_suppresses_space_separated_v
     assert!(!turn_text.contains("secret123"), "turn result must suppress space-separated secret after restart: {turn_text}");
     assert!(turn_text.contains("next"), "non-secret text after value must appear in turn result: {turn_text}");
 
-    // Also verify multi-chunk separating horizontal whitespace (`password:` -> crash -> `  \t` -> `pw456 done`).
+    // Also verify multi-chunk separating horizontal whitespace (`password:` -> crash -> `  \t` -> `pw456\ndone`).
     rig.push_stdout_json(
         child,
         &json!({
@@ -985,7 +985,7 @@ pub(crate) fn restart_after_secret_introducer_colon_suppresses_space_separated_v
     rig.desk.attaches();
     rig.desk.holder(|h| h.reads_all());
 
-    for chunk in ["  \t", "pw456 done"] {
+    for chunk in ["  \t", "pw456\ndone"] {
         rig.push_stdout_json(
             child,
             &json!({
@@ -1001,6 +1001,217 @@ pub(crate) fn restart_after_secret_introducer_colon_suppresses_space_separated_v
     assert!(!kept.contains("secret123"), "persisted channel must never contain secret123: {kept}");
     assert!(!kept.contains("pw456"), "persisted channel must never contain pw456: {kept}");
     assert!(kept.contains("next") && kept.contains("done"), "non-secret text must survive: {kept}");
+}
+
+#[test]
+pub(crate) fn restart_after_authorization_header_suppresses_bearer_value_to_eol() {
+    let mut rig = AcpRig::new();
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy::default());
+    rig.handshake(child, "s_auth");
+    let pid = rig.desk.tries(|cx| send_prompt(cx, child, "show auth", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    // Case 1: Single post-restart chunk ` Bearer demoValue123456789\nnext` after `Authorization:`.
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Authorization:" } } }
+        }),
+    );
+    rig.desk.restart(Ends::Killed);
+    rig.desk.attaches();
+    rig.desk.holder(|h| h.reads_all());
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": " Bearer demoValue123456789\nnext1" } } }
+        }),
+    );
+
+    // Case 2: Chunk-split post-restart ` Bearer` then ` demoValue987654321\nnext2`.
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "\nAuthorization:" } } }
+        }),
+    );
+    rig.desk.restart(Ends::Killed);
+    rig.desk.attaches();
+    rig.desk.holder(|h| h.reads_all());
+    for chunk in [" Bearer", " demoValue987654321\nnext2"] {
+        rig.push_stdout_json(
+            child,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": chunk } } }
+            }),
+        );
+    }
+
+    // Case 3: Partial scheme before crash (`Authorization: Bea`) -> crash -> `rer demoValue555555555\nnext3`.
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "\nAuthorization: Bea" } } }
+        }),
+    );
+    rig.desk.restart(Ends::Killed);
+    rig.desk.attaches();
+    rig.desk.holder(|h| h.reads_all());
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s_auth", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "rer demoValue555555555\nnext3" } } }
+        }),
+    );
+    rig.push_stdout_json(child, &json!({ "jsonrpc": "2.0", "id": pid, "result": { "stopReason": "end_turn" } }));
+
+    let ch = channel(rig.desk.model(), child).unwrap();
+    let kept = serde_json::to_string(ch).unwrap();
+    for secret in ["demoValue123456789", "demoValue987654321", "demoValue555555555"] {
+        assert!(!kept.contains(secret), "multi-token auth secret {secret} leaked after restart: {kept}");
+    }
+    for ok in ["next1", "next2", "next3"] {
+        assert!(kept.contains(ok), "post-newline non-secret text {ok} must survive: {kept}");
+    }
+}
+
+#[test]
+pub(crate) fn blocked_sibling_reply_does_not_clear_another_requests_verified_dispatch() {
+    let mut rig = AcpRig::new();
+    {
+        let world = rig.desk.there.0.borrow();
+        world.files.put("/work/a.txt", "safe a");
+        world.files.put("/work/b.txt", "safe b");
+    }
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy { mode: PermissionMode::AllowKnown, work_dir: Some("/work".into()), ..Default::default() });
+    rig.handshake(child, "s_cap");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, child, "two approvals", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    // Queue a large custom request to leave only ~2 KiB free in the 4 MiB outbox.
+    let pad = "p".repeat(ACP_OUTBOX_BYTES_MAX - 2048);
+    let _ = rig.desk.tries(|cx| send_custom_request(cx, child, "pad", json!({ "p": pad }))).unwrap();
+
+    // Request 1 (sorted before Request 2) has a 4 KiB optionId that does NOT fit remaining outbox room;
+    // Request 2 has a small optionId that DOES fit. Inject both before draining `CheckPermissionPaths`
+    // so we observe the exact disk-check count and prove req 2 never enters a re-check loop.
+    let big_opt = format!("allow-{}", "a".repeat(4096));
+    let mut both_lines = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "s_cap",
+            "toolCall": { "toolCallId": "tc_1", "kind": "read", "locations": [{ "path": "/work/a.txt" }] },
+            "options": [
+                { "optionId": big_opt, "name": "Allow once", "kind": "allow_once" },
+                { "optionId": "reject-1", "name": "Reject", "kind": "reject_once" }
+            ]
+        }
+    }))
+    .unwrap();
+    both_lines.push(b'\n');
+    both_lines.extend_from_slice(
+        &serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_cap",
+                "toolCall": { "toolCallId": "tc_2", "kind": "read", "locations": [{ "path": "/work/b.txt" }] },
+                "options": [
+                    { "optionId": "allow-2", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "reject-2", "name": "Reject", "kind": "reject_once" }
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+    both_lines.push(b'\n');
+    rig.desk.holder(|h| {
+        h.prints(child, &both_lines);
+        let mut frames = h.reads_all();
+        frames.extend(h.sends(child));
+        frames
+    });
+
+    // Exactly two disk checks run (one per request): req 1 stays in ReplyDue because it doesn't fit,
+    // while req 2 keeps its verified clearance and transitions directly into AwaitingAcceptance without looping!
+    let mut steps = 0usize;
+    while rig.desk.is_at_work("CheckPermissionPaths") {
+        steps += 1;
+        assert!(steps <= 2, "req 2 must not re-enter a disk-check loop because req 1 did not fit outbox");
+        rig.desk.works("CheckPermissionPaths");
+    }
+    assert_eq!(steps, 2, "each request should verify once");
+
+    let ch = channel(rig.desk.model(), child).unwrap();
+    assert!(matches!(ch.server_requests.get(&RpcId::Int(1)).map(|r| &r.phase), Some(ServerRequestPhase::ReplyDue { .. })), "oversized sibling req 1 stays durably in ReplyDue");
+    assert!(
+        matches!(ch.server_requests.get(&RpcId::Int(2)).map(|r| &r.phase), Some(ServerRequestPhase::AwaitingAcceptance { .. })),
+        "fitting sibling req 2 must advance to AwaitingAcceptance without losing verified_dispatch"
+    );
+
+    // Once holder drains the padding frame, req 1 re-verifies on disk and dispatches cleanly too.
+    let mut sent = rig.take_stdin(child);
+    rig.drain_path_checks();
+    sent.extend(rig.take_stdin(child));
+    assert!(sent.iter().any(|m| m["id"] == 2 && m["result"]["outcome"]["optionId"] == "allow-2"), "req 2 approval must be delivered");
+    assert!(sent.iter().any(|m| m["id"] == 1 && m["result"]["outcome"]["optionId"] == big_opt), "req 1 approval must deliver once room frees");
+    assert!(channel(rig.desk.model(), child).unwrap().server_requests.is_empty());
+}
+
+#[test]
+pub(crate) fn oversized_rpc_id_reply_closes_channel_instead_of_hanging_peer() {
+    let mut rig = AcpRig::new();
+    let (_, child) = rig.spawn(1, WireMode::JsonRpc2, PermissionPolicy { mode: PermissionMode::Ask, work_dir: Some("/work".into()), ..Default::default() });
+    rig.handshake(child, "s_huge_id");
+    let _ = rig.desk.tries(|cx| send_prompt(cx, child, "huge id", SendGuard::default())).unwrap();
+    let _ = rig.take_stdin(child);
+
+    // Valid incoming request (< 16 MiB line limit) whose string RPC ID alone exceeds the 4 MiB outbox cap,
+    // so even a minimal cancellation response cannot fit in the outbox.
+    let huge_id = "z".repeat(ACP_OUTBOX_BYTES_MAX + 128);
+    rig.push_stdout_json(
+        child,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": huge_id,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s_huge_id",
+                "toolCall": { "toolCallId": "tc_huge", "kind": "read", "locations": [{ "path": "/work/a.txt" }] },
+                "options": [
+                    { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+                ]
+            }
+        }),
+    );
+
+    let ask = rig.only_ask(child);
+    rig.desk.tries(|cx| decline_permission(cx, ask)).unwrap();
+
+    let ch = channel(rig.desk.model(), child).unwrap();
+    assert!(
+        matches!(ch.state, ChannelState::Ended { error: Some(ChannelError::WriteQueueFull { limit }) } if limit == ACP_OUTBOX_BYTES_MAX),
+        "unsendable oversized cancel reply must fail channel closed with WriteQueueFull instead of hanging peer: {:?}",
+        ch.state
+    );
+    assert!(ch.server_requests.is_empty());
+    assert!(ch.decisions.iter().any(|d| d.request_id == RpcId::Str(huge_id.clone()) && d.verdict == DecisionVerdict::Cancelled));
 }
 
 #[derive(Debug, Clone)]

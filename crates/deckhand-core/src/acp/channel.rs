@@ -615,6 +615,16 @@ fn clear_verified_dispatch(cx: &mut Cx<'_>, child: ChildKey) {
     cx.model[Acp].verified_dispatch.remove(&child);
 }
 
+fn clear_verified_dispatch_for(cx: &mut Cx<'_>, child: ChildKey, req_id: &RpcId) {
+    let Some(mut map) = cx.model[Acp].verified_dispatch.remove(&child) else {
+        return;
+    };
+    map.remove(req_id);
+    if !map.is_empty() {
+        cx.model[Acp].verified_dispatch.insert(child, map);
+    }
+}
+
 // ---- public front-door operations (re-exported from acp/mod.rs)
 
 pub fn channel(model: &Model, child: ChildKey) -> Option<&Channel> {
@@ -1424,7 +1434,7 @@ pub(super) fn on_stdio_record(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRe
     let in_turn = ch.turn.is_some();
     cx.model[Acp].channels.insert(child, ch);
     flush_side_effects(cx, fx);
-    if matches!(activity::does(cx.model, agent), Some((ActivityState::Unknown(_), _))) {
+    if cx.model[Acp].channels.get(&child).is_some_and(Channel::is_open) && matches!(activity::does(cx.model, agent), Some((ActivityState::Unknown(_), _))) {
         let _ = activity::saw(cx, agent, child, Seen { began: None, conversation: None, facts: vec![Fact::Now(NowFact { turn: in_turn, running: vec![], dialogs: vec![] })] });
     }
     let _ = terminal::stdio_confirm(cx, child, confirm);
@@ -2342,9 +2352,12 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                         let reply = QueuedReply::ApprovePermission { binding, option_id, source, detail };
                         let frame = permissions::encode_queued_reply(ch.wire, &req_id, &reply);
                         if frame.len() > ACP_OUTBOX_BYTES_MAX {
-                            clear_verified_dispatch(cx, ch.child);
-                            handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "approval reply exceeds outbox limit");
+                            clear_verified_dispatch_for(cx, ch.child, &req_id);
+                            let fatal = handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "approval reply exceeds outbox limit", fx);
                             mutated = true;
+                            if fatal {
+                                break;
+                            }
                             continue;
                         }
                         // Do not enqueue, schedule, or consume live verification while outbox lacks room,
@@ -2352,7 +2365,7 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                         let outbox_has_room = ch.outbox_bytes().saturating_add(frame.len()) <= ACP_OUTBOX_BYTES_MAX;
                         let can_offer_now = outbox_has_room && cx.model[Acp].paused_input.get(&ch.child).is_none() && cx.holder_has_room();
                         if !can_offer_now {
-                            clear_verified_dispatch(cx, ch.child);
+                            clear_verified_dispatch_for(cx, ch.child, &req_id);
                             continue;
                         }
                         if !resolved_paths.is_empty() {
@@ -2401,7 +2414,10 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                         };
                         let frame = permissions::encode_queued_reply(ch.wire, &req_id, &neg);
                         if frame.len() > ACP_OUTBOX_BYTES_MAX {
-                            handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "refusal reply exceeds outbox limit");
+                            if handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "refusal reply exceeds outbox limit", fx) {
+                                mutated = true;
+                                break;
+                            }
                         } else if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
                             set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply: neg, frame_offset, frame_end, invalidated: false });
                         } else {
@@ -2419,7 +2435,10 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                         };
                         let frame = permissions::encode_queued_reply(ch.wire, &req_id, &neg);
                         if frame.len() > ACP_OUTBOX_BYTES_MAX {
-                            handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "cancellation reply exceeds outbox limit");
+                            if handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "cancellation reply exceeds outbox limit", fx) {
+                                mutated = true;
+                                break;
+                            }
                         } else if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
                             set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply: neg, frame_offset, frame_end, invalidated: false });
                         } else {
@@ -2444,8 +2463,11 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                     let reply = QueuedReply::AnswerQuestion { option_id, label, action_rev, fingerprint };
                     let frame = permissions::encode_queued_reply(ch.wire, &req_id, &reply);
                     if frame.len() > ACP_OUTBOX_BYTES_MAX {
-                        handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "question reply exceeds outbox limit");
+                        let fatal = handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "question reply exceeds outbox limit", fx);
                         mutated = true;
+                        if fatal {
+                            break;
+                        }
                     } else if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
                         set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply, frame_offset, frame_end, invalidated: false });
                         mutated = true;
@@ -2460,7 +2482,10 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                     };
                     let frame = permissions::encode_queued_reply(ch.wire, &req_id, &neg);
                     if frame.len() > ACP_OUTBOX_BYTES_MAX {
-                        handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "question cancellation exceeds outbox limit");
+                        if handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "question cancellation exceeds outbox limit", fx) {
+                            mutated = true;
+                            break;
+                        }
                     } else if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
                         set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply: neg, frame_offset, frame_end, invalidated: false });
                     } else {
@@ -2473,8 +2498,11 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
             reply @ (QueuedReply::RefuseOrCancelPermission { .. } | QueuedReply::AnswerElicitation { .. }) => {
                 let frame = permissions::encode_queued_reply(ch.wire, &req_id, &reply);
                 if frame.len() > ACP_OUTBOX_BYTES_MAX {
-                    handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "response exceeds outbox limit");
+                    let fatal = handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "response exceeds outbox limit", fx);
                     mutated = true;
+                    if fatal {
+                        break;
+                    }
                 } else if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
                     set_request_phase(ch, &req_id, now, ServerRequestPhase::AwaitingAcceptance { reply, frame_offset, frame_end, invalidated: false });
                     mutated = true;
@@ -2486,8 +2514,9 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
 }
 
 /// Replaces an encoded `ReplyDue` frame that exceeds the 4 MiB `ACP_OUTBOX_BYTES_MAX` hard cap with a minimal
-/// cancellation frame (or drops + records cancellation if even the minimal cancel frame exceeds 4 MiB).
-fn handle_oversized_reply(ch: &mut Channel, req_id: &RpcId, is_elicitation: bool, now: Wall, detail: &str) {
+/// cancellation frame, or records cancellation and requests fatal channel termination if even the minimal
+/// cancel frame cannot fit in the 4 MiB outbox (preventing the peer from hanging forever without a reply).
+fn handle_oversized_reply(ch: &mut Channel, req_id: &RpcId, is_elicitation: bool, now: Wall, detail: &str, fx: &mut SideEffects) -> bool {
     let cancel_reply = if is_elicitation {
         QueuedReply::AnswerElicitation { answer: ElicitationAnswer::Cancel, verdict: DecisionVerdict::Cancelled, source: DecisionSource::Policy, detail: detail.to_owned(), decision_recorded: false }
     } else {
@@ -2498,10 +2527,14 @@ fn handle_oversized_reply(ch: &mut Channel, req_id: &RpcId, is_elicitation: bool
         if let Some(removed) = ch.server_requests.remove(req_id) {
             ch.record_decision(cancel_reply.to_decision_record(req_id.clone(), removed.session_id, removed.turn, removed.tool_call_id, now));
         }
+        fx.fatal_error.get_or_insert((ch.child, ChannelError::WriteQueueFull { limit: ACP_OUTBOX_BYTES_MAX }));
+        true
     } else if let Ok((frame_offset, frame_end)) = ch.enqueue_bytes(cancel_frame, Some(FrameGuard::ServerReply { request_id: req_id.clone() })) {
         set_request_phase(ch, req_id, now, ServerRequestPhase::AwaitingAcceptance { reply: cancel_reply, frame_offset, frame_end, invalidated: false });
+        false
     } else {
         set_request_phase(ch, req_id, now, ServerRequestPhase::ReplyDue { reply: cancel_reply });
+        false
     }
 }
 
@@ -2790,6 +2823,7 @@ struct SideEffects {
     news: Vec<News>,
     clear_cancel_deadline: Option<ChildKey>,
     path_checks: Vec<PendingPathCheck>,
+    fatal_error: Option<(ChildKey, ChannelError)>,
 }
 
 impl SideEffects {
@@ -2821,6 +2855,15 @@ fn flush_side_effects(cx: &mut Cx<'_>, effects: SideEffects) {
     }
     for item in effects.news {
         cx.tell(item);
+    }
+    if let Some((child, err)) = effects.fatal_error {
+        if let Some(ch) = cx.model[Acp].channels.get(&child).cloned()
+            && ch.is_open()
+        {
+            end_channel_with(cx, ch, Some(err));
+            launch::end(cx, child);
+        }
+        return;
     }
     for check in effects.path_checks {
         schedule_path_check(cx, check.check_key, check.paths);
@@ -3268,6 +3311,11 @@ fn flush_outbox(cx: &mut Cx<'_>, child: ChildKey) {
     // Drain any durable `ReplyDue` responses now that outbox may have capacity.
     if drain_due_replies(cx, &mut ch, now, home.as_deref(), &mut fx) {
         mutated = true;
+    }
+    if fx.fatal_error.is_some() {
+        cx.model[Acp].channels.insert(child, ch);
+        flush_side_effects(cx, fx);
+        return;
     }
 
     let mut told = cx.model[Acp].stdin_told.get(&child).copied().unwrap_or(ch.stdin_accepted).max(ch.stdin_accepted);

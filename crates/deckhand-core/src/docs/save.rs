@@ -20,7 +20,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Docs, News, about,
+    AllRules, Docs, News, about,
     change::may_write,
     disk::{Look, has, hash_of, look},
     gone_since, journal, open, recover,
@@ -31,7 +31,6 @@ use crate::{
         io::{Effect, Outside, Pool, Save, Work, files::Last},
         on,
     },
-    tables::RULES_FOR_FILES,
     workspace::For,
 };
 
@@ -58,7 +57,7 @@ fn begin(cx: &mut Cx<'_>, id: DocId, replacing: Option<OnDisk>) -> Result<(), Re
         _ => {}
     }
     let (rev, text) = (doc.rev, doc.text.bytes());
-    for rule in RULES_FOR_FILES {
+    for rule in cx.model.given::<AllRules>().0 {
         rule.may_say(cx, &doc.opened.real, &text)?;
     }
     let hash = hash_of(&text);

@@ -8,7 +8,7 @@ use std::{
 };
 
 use deckhand_protocol::{
-    command::files::{CompareWith, DiskState, DocCompare, DocKeep, DocRecover, DocRecoverReply, DocReload, DocSave, DocSaveReply, DocStateReply, RecoverAction},
+    command::files::{CompareWith, DiskState, DocCompare, DocKeep, DocRecover, DocRecoverReply, DocReload, DocSave, DocSaveReply, DocState, DocStateReply, RecoverAction},
     stream::Streamed,
     text::Wall,
     view::{RecoverableRow, Recovery},

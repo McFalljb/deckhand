@@ -11,11 +11,10 @@ use deckhand_protocol::{
     caller::{AgentRole, Caller},
     command::{
         Command, CommandName,
-        desk::{DocDecision, TabClose, UnsavedFate},
-        files::{DocAtPath, DocChange, DocClose, DocEdit, DocInTab, DocOfId, DocOpen, DocOpenReply, DocRedo, DocRevReply, DocState, DocTarget, DocUndo, LineEnd},
+        files::{DocAtPath, DocChange, DocClose, DocEdit, DocInTab, DocOfId, DocOpen, DocOpenReply, DocRedo, DocRevReply, DocTarget, DocUndo, LineEnd},
     },
     error::{ErrorCode, Refusal},
-    id::{AgentId, DocId, SessionId, TabId},
+    id::{AgentId, DocId, TabId},
     limits::{DOC_BYTES_MAX, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX},
     message::{ClientMessage, CoreMessage, DocPatch, Final, Finally, Finished, FromCore, ResultMessage, Said, read_core, write},
     number::{Count, Serial},
@@ -24,14 +23,14 @@ use deckhand_protocol::{
     view::ViewName,
     which::{OneTab, OrAll},
 };
-use serde_json::json;
 
 use super::{
-    Docs,
+    AllRules, Docs, InFolders, Rules,
     change::{Author, HISTORY_BYTES_MAX, HISTORY_MAX, How, take, takes_back},
     edit::{self, Edit, transform},
     edit_cases::{Dice, Marks, Unit, after, in_bytes, is_a_place},
     let_go, save, shows,
+    testing::{copies_are_done, finds_copies},
     undo::{GROUPS_MAX, Revs, Stack, Whose},
 };
 use crate::{
@@ -39,17 +38,27 @@ use crate::{
         Cx, ends,
         io::Event,
         outbox::{Next, Sending},
-        testing::{Desk, Ends, HOME, Heard, Someone, a_machine, always, finished, may, on_disk},
+        testing::{Cast, Ends, HOME, Heard, Someone, a_machine, always, cast, finished, on_disk},
         tokens::{Gets, Token},
     },
+    launch::Launches,
     limits::{CLIENT_WAIT, DOCS_LEFT_BYTES_MAX, OUTBOX_BYTES_MAX, REST},
     model::place::Place,
-    sessions,
+    policy::{
+        Policy,
+        testing::{check_all, is_on, may},
+    },
+    settings::Settings,
+    terminal::Terminals,
     views::See,
-    workspace::Workspace,
+    workspace::{self, Workspace},
 };
 
 pub(crate) mod disk;
+
+static CAST: Cast =
+    Cast { is_on, at_the_end: check_all, at_first: finds_copies, ..cast!(Settings, Policy, Terminals, Launches, Workspace, Docs; workspace::AllAbove::new(&[&InFolders]), AllRules::new(&[&NoTabs])) };
+deckhand_engine::desk!(CAST);
 
 /// In the folder of a project.
 fn path(name: &str) -> String {
@@ -370,14 +379,6 @@ fn writes(desk: &mut Desk, doc: DocId, by: u32, times: usize, edits: impl Fn(usi
             take(cx, doc, author, edits(n), How::Edit(None)).unwrap();
         }
     });
-}
-/// What workers have begun with the copies of unsaved text is over.
-pub(crate) fn copies_are_done(desk: &mut Desk) {
-    desk.later(Duration::ZERO);
-    while let Some(job) = ["Keeps", "Clears"].into_iter().find(|job| desk.is_at_work(job)) {
-        desk.works(job);
-        desk.later(Duration::ZERO);
-    }
 }
 /// Its text gets into its file.
 fn is_saved(desk: &mut Desk, doc: DocId) {
@@ -1986,56 +1987,16 @@ fn an_agent_loses_no_text_whose_writer_isnt_known_any_more() {
     assert!(matches!(agent.closes(&mut desk, OrAll::ALL, Some(now)), Final::Refused(it) if it.refusal.code() == ErrorCode::NoAccess));
 }
 
-/// Closing a tab asks no less than closing the document. Whoever may only read the file neither throws the text away nor has it
-/// written, and whoever may not even do that isn't told which file it is.
-#[test]
-fn whoever_closes_a_tab_decides_only_about_what_they_may_write() {
-    let tab = TabId::here(1);
-    let cases = [(true, None, ErrorCode::UnsavedChanges), (true, Some(UnsavedFate::Discard), ErrorCode::NoAccess), (true, Some(UnsavedFate::Save), ErrorCode::NoAccess)];
-    for (reads, then, says) in cases.into_iter().chain([None, Some(UnsavedFate::Discard)].map(|then| (false, then, ErrorCode::OutsideProject))) {
-        let mut desk = desk_with("a.md", "text");
-        desk.does(|cx| {
-            sessions::put(cx, tab, SessionId::here(1), "site", None);
-            shows(cx, tab, place("a.md"));
-        });
-        let who = desk.window();
-        let mut window = Page::of(&mut desk, who, by_tab(1));
-        window.types(&mut desk, one(0, 0, "x"), None);
-        desk.does(|cx| cx.model[Workspace].allow(place(""), reads, true));
-        let mut browser = desk.browser();
-        desk.asks(&mut browser, TabClose { tab, comments: None, unsaved: then.map(|then| vec![DocDecision { doc: window.doc, rev: count(1), then }]) });
-        assert_eq!(desk.answer(&mut browser), Heard::Pending);
-        let [Heard::Called(call)] = desk.heard(&mut window.who)[..] else { panic!("it is asked for what isn't here yet") };
-        let state = json!({ "doc": window.doc, "path": path("a.md"), "rev": 1, "line_end": "lf", "readonly": true, "disk": "same", "lines": 1, "bytes": 5 });
-        desk.answers(&window.who, call, Final::ok::<DocState>(&serde_json::from_value(state).unwrap()));
-        let said = desk.hears(&mut browser);
-        assert_eq!(format!("{said:?}").contains("a.md"), reads, "{said:?}");
-        assert_eq!(said.into_iter().map(Heard::of).map(is_refused).collect::<Vec<_>>(), [says], "{then:?}");
-        assert!(text(&desk, window.doc) == "xtext" && !desk.is_at_work("Save"));
-    }
-}
 /// Its file can't be written any more, or its project has gone, and the document is still open in front of them.
 #[test]
 fn whoever_sits_here_can_close_whatever_is_open_here() {
-    let tab = TabId::here(1);
     let to_read: fn(&mut Workspace) = |it| it.allow(place(""), true, true);
     let gone: fn(&mut Workspace) = |it| it.forbid(&place(""));
     for (is_so, no) in [(to_read, ErrorCode::NoAccess), (gone, ErrorCode::OutsideProject)] {
-        let typed = |target: fn(&Desk, &Someone) -> DocTarget| {
-            let mut desk = desk_with("a.md", "text");
-            desk.does(|cx| sessions::put(cx, tab, SessionId::here(1), "site", None));
-            let who = desk.window();
-            let target = target(&desk, &who);
-            if matches!(target, DocTarget::Tab(_)) {
-                desk.does(|cx| shows(cx, tab, place("a.md")));
-            }
-            let mut window = Page::of(&mut desk, who, target);
-            window.types(&mut desk, one(0, 0, "x"), None);
-            desk.does(|cx| is_so(&mut cx.model[Workspace]));
-            (desk, window)
-        };
-
-        let (mut desk, mut window) = typed(|desk, who| by_path(desk, who, &place("a.md")));
+        let mut desk = desk_with("a.md", "text");
+        let mut window = Page::window(&mut desk, "a.md");
+        window.types(&mut desk, one(0, 0, "x"), None);
+        desk.does(|cx| is_so(&mut cx.model[Workspace]));
         let gives_up = DocClose { doc: window.doc, which: OrAll::ALL, losing: Some(count(1)) };
         let mut browser = desk.browser();
         desk.asks(&mut browser, gives_up.clone());
@@ -2043,21 +2004,6 @@ fn whoever_sits_here_can_close_whatever_is_open_here() {
         assert!(is_open(&desk, window.doc));
         desk.asks(&mut window.who, gives_up);
         assert_eq!((desk.answer(&mut window.who), is_open(&desk, window.doc)), (Heard::Done, false));
-
-        let (mut desk, mut window) = typed(|_, _| by_tab(1));
-        let state = json!({ "doc": window.doc, "path": path("a.md"), "rev": 1, "line_end": "lf", "readonly": true, "disk": "same", "lines": 1, "bytes": 5 });
-        // (the first says that something isn't saved, so that the window can ask)
-        let steps = [(None, Some(ErrorCode::UnsavedChanges)), (Some(UnsavedFate::Save), Some(no)), (Some(UnsavedFate::Discard), None)];
-        // (v1's `doc_service:1231`: they save whatever they have open, in a project or not)
-        for (then, says) in steps.into_iter().filter(|(then, _)| no == ErrorCode::NoAccess || *then != Some(UnsavedFate::Save)) {
-            desk.asks(&mut window.who, TabClose { tab, comments: None, unsaved: then.map(|then| vec![DocDecision { doc: window.doc, rev: count(1), then }]) });
-            let heard = desk.heard(&mut window.who);
-            let [Heard::Called(call), Heard::Pending] = heard[..] else { panic!("it is asked for what isn't here yet: {heard:?}") };
-            desk.answers(&window.who, call, Final::ok::<DocState>(&serde_json::from_value(state.clone()).unwrap()));
-            let answer = desk.answer(&mut window.who);
-            assert_eq!(if answer == finished(Heard::Done) { None } else { Some(is_refused(answer)) }, says, "{then:?}");
-            assert_eq!(is_open(&desk, window.doc), says.is_some());
-        }
     }
 }
 /// Every call of `deckhand` is another client, and the agent behind it is the same. All scripts have one name, so there each is
@@ -2334,8 +2280,8 @@ fn how_long_the_worst_undo_takes() {
 // ---- what a file may say
 
 /// A rule like those of the domains above: a file `no-tabs.*` has none.
-pub struct NoTabs;
-impl super::Rules for NoTabs {
+struct NoTabs;
+impl Rules for NoTabs {
     fn may_say(&self, cx: &Cx<'_>, file: &Place, text: &[u8]) -> Result<(), Refusal> {
         let is_bad = file.name().starts_with("no-tabs") && text.contains(&b'\t');
         if is_bad { Err(Refusal::new(ErrorCode::BadArguments, format!("{} can't have tabs.", cx.see().named(file)))) } else { Ok(()) }

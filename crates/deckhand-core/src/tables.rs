@@ -221,7 +221,7 @@ pub(crate) const OF_ALL: Domains = Domains {
         browsers: web::FOR_ENGINE,
         machines: machines::FOR_ENGINE,
         bell: toolset::FOR_ENGINE,
-        others: &[&ABOVE_FOLDERS],
+        others: &[&ABOVE_FOLDERS, &RULES_FOR_FILES],
     },
 };
 
@@ -230,16 +230,14 @@ pub(crate) const OF_ALL: Domains = Domains {
 fn each_who_looks_up_is_given_its_table() {
     let model = crate::model::Model::new(&ALL);
     let _: &workspace::AllAbove = model.given();
+    let _: &docs::AllRules = model.given();
 }
 
 /// Whoever stands above `workspace` and knows something of its folders: what is kept for a project, and which conversations there are.
 const ABOVE_FOLDERS: workspace::AllAbove = workspace::AllAbove::new(&[&docs::InFolders]);
 
 /// Whoever has rules for what a file may say, and stands above `docs`. Each is asked before a document is saved.
-pub(crate) const RULES_FOR_FILES: &[&dyn docs::Rules] = &[
-    #[cfg(test)]
-    &docs::proofs::NoTabs,
-];
+const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[]);
 
 /// Whoever has something in a tab that would go with it, and stands above `sessions`. Each is asked before one closes.
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];

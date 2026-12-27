@@ -78,9 +78,9 @@ const deckhand = {
   pickFolder: async () => own.folder,
   Surface: { new: (...args: any[]) => element("Surface", args) },
 };
-export const [{ default: Settings }, model, { SWITCHES, control, setting }, { SHORTCUTS, EDITOR_KEYS }, { WIDTHS }] = await load(
+export const [{ default: Settings }, model, { SWITCHES, control, setting }, { SHORTCUTS, EDITOR_KEYS }, { WIDTHS }, { openFile }] = await load(
   { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand },
-  "panels/settings/main.js", "panels/settings/model.js", "panels/settings/switches.js", "panels/settings/shortcuts.js", "panels/modals/chrome.js",
+  "panels/settings/main.js", "panels/settings/model.js", "panels/settings/switches.js", "panels/settings/shortcuts.js", "panels/modals/chrome.js", "panels/settings/files.js",
 );
 
 /** Some of what is seen, changed; a field with `undefined` is gone. */

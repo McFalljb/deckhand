@@ -42,7 +42,7 @@ export function openFile(v, cx, path, make = false) {
         submit: "Create file",
         fields: [],
         run: () => ({ type: "file.create", path }),
-        then: (/** @type {import("../../lib/protocol.gen.js").PathReply} */ made, cx) => openFile(v, cx, made.path, make),
+        then: (/** @type {Partial<import("../../lib/protocol.gen.js").PathReply>} */ made, cx) => openFile(v, cx, made.path ?? path, make),
       });
       return true;
     },

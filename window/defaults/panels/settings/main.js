@@ -667,6 +667,7 @@ export default class Settings extends View {
   async send(cx, requests, reads = false) {
     const changes = !reads && !requests.every((request) => looks(request));
     this.sending += Number(changes);
+    if (changes) cx.notify();
     /** @type {Ended} */
     let ended = { end: "done" };
     for (const request of requests) {

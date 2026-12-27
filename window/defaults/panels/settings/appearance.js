@@ -121,13 +121,14 @@ function telemetry(v) {
 export function layout(v) {
   const { navigation } = v.views;
   const right = navigation?.right_open;
+  const width = lacking(navigation, navigation?.right_width);
   const set = (/** @type {import("../../lib/protocol.gen.js").ViewLayout} */ request) => (/** @type {Context} */ cx) => v.do(cx, { type: "view.layout", ...request });
   return [
     group(
       "Workspace columns",
       "",
       row("inspector", "Inspector", facts(lacking(navigation, right), "A session's details and tools, beside your work."), toggle("inspector-toggle", right, (right_open, cx) => set({ right_open })(cx))),
-      row("inspector-width", "Inspector width", "Or drag its edge.", Select.new(v.selects.width).label("Inspector width").w(120).on_change((width, cx) => void set({ right_width: Number(width) })(cx))),
+      row("inspector-width", "Inspector width", "Or drag its edge.", width ? dim(width) : Select.new(v.selects.width).label("Inspector width").w(120).on_change((width, cx) => void set({ right_width: Number(width) })(cx))),
       row("inspector-reset", "Reset the Inspector", `Shown, ${INSPECTOR} px wide. The rest of the window stays as it is.`, button("inspector-reset-go", "Reset Inspector", set({ right_open: true, right_width: INSPECTOR }))),
       row(
         "layout-reset",

@@ -26,6 +26,7 @@ const noticesOf = ({ views: { settings } }) => valueOf(settings, "notifications"
 /** Changes how the user hears of some kinds. What is said of a kind is all there is of it, so the rest is said again. @param {Settings} v @param {Context} cx @param {(kind: keyof typeof KINDS) => Partial<NotifyBy>} change */
 function hear(v, cx, change, kinds = EACH) {
   const now = noticesOf(v);
+  if (!now || v.sending > 0 || v.views.offline) return;
   return v.do(cx, { type: "setting.set", setting: { name: "notifications", value: Object.fromEntries(kinds.map((kind) => [kind, { ...now[kind], ...change(kind) }])) } });
 }
 
@@ -38,28 +39,32 @@ const cells = (what, list, desk, sound) =>
     .children([[list, 88], [desk, 150], [sound, 130]].map(([cell, width]) => Row.new().flex_none().w(width).child(cell)));
 
 /** Every kind of notification on one line: whether it is listed, when macOS shows it, and what it sounds like. @param {Settings} v */
-const grid = (v) => [
-  cells([dim("When")], dim("In Deckhand"), dim("macOS"), dim("Sound")),
-  EACH.map((kind) => {
-    const [label, hint] = KINDS[kind];
-    const now = noticesOf(v)?.[kind];
-    const choice = (/** @type {"os" | "sound"} */ way, /** @type {string} */ name, /** @type {(value: string) => Partial<NotifyBy>} */ change) =>
-      now ? Select.new(v.selects[`${way}_${kind}`]).label(`${label}: ${name}`).w_full().on_change((value, cx) => void hear(v, cx, () => change(value), [kind])) : Text.new("");
-    const one = cells(
-      [Text.new(label).weight("medium"), dim(facts(lacking(v.views.settings, now), hint))],
-      toggle(`bell-${kind}-on`, now?.bell, (bell, cx) => hear(v, cx, () => ({ bell }), [kind])),
-      choice("os", "macOS notification", (system) => ({ system: /** @type {NotifyBy["system"]} */ (system) })),
-      choice("sound", "sound", (sound) => ({ sound: /** @type {NotifyBy["sound"]} */ (sound) })),
-    );
-    return kind === "finished" ? spot("notify_grid", spot("sound-finished", one)) : one;
-  }),
-];
+const grid = (v) => {
+  const busy = v.sending > 0 || v.views.offline;
+  return [
+    cells([dim("When")], dim("In Deckhand"), dim("macOS"), dim("Sound")),
+    EACH.map((kind) => {
+      const [label, hint] = KINDS[kind];
+      const now = noticesOf(v)?.[kind];
+      const choice = (/** @type {"os" | "sound"} */ way, /** @type {string} */ name, /** @type {(value: string) => Partial<NotifyBy>} */ change) =>
+        now ? Select.new(v.selects[`${way}_${kind}`]).label(`${label}: ${name}`).w_full().disabled(busy).on_change((value, cx) => void hear(v, cx, () => change(value), [kind])) : Text.new("");
+      const one = cells(
+        [Text.new(label).weight("medium"), dim(facts(lacking(v.views.settings, now), hint))],
+        toggle(`bell-${kind}-on`, now?.bell, (bell, cx) => hear(v, cx, () => ({ bell }), [kind]), busy),
+        choice("os", "macOS notification", (system) => ({ system: /** @type {NotifyBy["system"]} */ (system) })),
+        choice("sound", "sound", (sound) => ({ sound: /** @type {NotifyBy["sound"]} */ (sound) })),
+      );
+      return kind === "finished" ? spot("notify_grid", spot("sound-finished", one)) : one;
+    }),
+  ];
+};
 
 /** @param {Settings} v */
 function notifications(v) {
   const unread = !EACH.every((kind) => noticesOf(v)?.[kind]);
+  const busy = v.sending > 0 || v.views.offline;
   const every = (/** @type {string} */ id, /** @type {string} */ label, /** @type {(kind: keyof typeof KINDS) => NotifyBy["system"]} */ system) =>
-    button(id, label, (cx) => hear(v, cx, (kind) => ({ system: system(kind) })), { variant: "ghost", disabled: unread });
+    button(id, label, (cx) => hear(v, cx, (kind) => ({ system: system(kind) })), { variant: "ghost", disabled: unread || busy });
   return [
     group(
       "What you hear of",

@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { all, type Drawn, last, ROOT, STATES } from "./load";
-import { changes, copied, core, cx, draw, escape, field, fill, LATER, model, named, old, open, own, press, ran, refuse, SEEN, settle, setUi, show, start, store, SWITCHES, toasts, view } from "./settings_core";
+import { changes, copied, core, cx, draw, escape, field, fill, LATER, model, named, old, open, openFile, own, press, ran, refuse, SEEN, settle, setUi, show, start, store, SWITCHES, toasts, view } from "./settings_core";
 const { index, placeFor, TABS } = model;
 
 /** The editors, as the window keeps them. */
@@ -103,6 +103,18 @@ describe("what is changed", () => {
       await press("editor-file");
       expect([toasts.map(([words]) => words), view.shell.is_open(), view.form]).toEqual([[said], true, null]);
     }
+    // when creation is offered, it creates and opens the file — even when the reply has no path (already_done)
+    for (const [reply, opened] of [[() => ({ path: "/code/one/REAL.md" }), "/code/one/REAL.md"], [() => refuse("already_done"), "/code/one/NEW.md"]] as const) {
+      await open("editor");
+      let created = false;
+      core.on("file.open", () => (created ? { tab: "tab_1", session: "ses_1" } : refuse("not_found", "missing")));
+      core.on("file.create", () => ((created = true), reply()));
+      openFile(view, cx, "/code/one/NEW.md", true);
+      await settle();
+      expect(view.form?.title).toBe("Create NEW.md?");
+      await fill({});
+      expect([changes(), view.shell.is_open()]).toEqual([[{ type: "file.open", path: "/code/one/NEW.md" }, { type: "file.create", path: "/code/one/NEW.md" }, { type: "file.open", path: opened }], false]);
+    }
   });
 
   test("the layout and the window's own files", async () => {
@@ -200,6 +212,20 @@ describe("what is changed", () => {
     await does("alerts", () => press("os-all-default"), every("background", "never")); // as the core has them at first
     const first = readFileSync(`${ROOT}../../crates/deckhand-protocol/src/settings.rs`, "utf8");
     expect([...first.matchAll(/^\s+(\w+): by\(NotifyWhen::(\w+),/gm)].map(([, kind, system]) => [kind, system.toLowerCase()])).toEqual([["finished", "never"], ["waiting", "background"], ["errors", "background"], ["jobs", "background"]]);
+    // while one change is still in flight, the notification controls wait so a second change cannot revert the first
+    await open("alerts");
+    core.on("setting.set", () => LATER);
+    last(named("Switch", "bell-errors-on")[0], "on_change")(false, cx);
+    await settle();
+    expect([
+      last(named("Switch", "bell-errors-on")[0], "disabled"),
+      last(named("Select", view.selects.os_errors)[0], "disabled"),
+      last(named("Button", "os-all-off")[0], "disabled"),
+    ]).toEqual([true, true, true]);
+    last(named("Select", view.selects.os_errors)[0], "on_change")("always", cx);
+    core.finish(core.running("setting.set"), {});
+    await settle();
+    expect([changes().length, last(named("Switch", "bell-errors-on")[0], "disabled")]).toEqual([1, false]);
 
     const update = async (update: object) => (show({ status: { update: { checks: true, later: false, signed: true, ...update } } }), await open("alerts/Updates"));
     const offers = () => ids().filter((id) => /^update-(skip|later|download|install)$/.test(id));
@@ -278,10 +304,11 @@ describe("the pages of these", () => {
 
   test("before anything is read they say so: nothing is shown as chosen, off or empty", async () => {
     await start(NOTHING);
-    for (const [scene, unread] of [["appearance", 4], ["editor", 3], ["sessions", 5], ["alerts/Updates", 0]] as const) {
+    for (const [scene, unread] of [["appearance", 4], ["layout", 1], ["editor", 3], ["sessions", 5], ["alerts/Updates", 0]] as const) {
       await open(scene);
       expect([scene, named("SegmentedControl"), texts().filter((text) => text === "Not read yet").length]).toEqual([scene, [], unread]);
       expect(named("Switch").filter((one) => !last(one, "disabled"))).toEqual([]);
+      if (scene === "layout") expect(named("Select")).toEqual([]);
     }
     expect([named("StatusPill")[0].args[1], last(named("Button", "update-check")[0], "disabled")]).toEqual(["Not read yet", true]);
     await open("appearance");

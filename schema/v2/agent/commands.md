@@ -2927,10 +2927,11 @@ Work that is done by itself, and what came of it.
 ### deckhand job list
 
 ```text
-deckhand job list [FLAGS]
+deckhand job list [<job>] [FLAGS]
 
 List the jobs.
 
+  <job>                  A job's id, the name of its note. Without it: all of them.
   --unread-only[=false]  Only jobs with a run the user hasn't read. Without it: all of them.
 
 Example:

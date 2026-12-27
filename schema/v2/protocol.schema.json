@@ -16265,6 +16265,16 @@
           "additionalProperties": false,
           "description": "List the jobs.",
           "properties": {
+            "job": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/JobId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "type": {
               "const": "job.list",
               "type": "string"
@@ -27478,7 +27488,18 @@
     },
     "JobList": {
       "additionalProperties": false,
+      "description": "With `job`: only that one, with the text of its note.",
       "properties": {
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "unread_only": {
           "type": [
             "boolean",
@@ -27489,6 +27510,7 @@
       "type": "object"
     },
     "JobListReply": {
+      "description": "`note`: of the one that was asked for. Only for the user at this machine's window.",
       "properties": {
         "broken": {
           "items": {
@@ -27511,6 +27533,16 @@
             "$ref": "#/$defs/JobRow"
           },
           "type": "array"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobText"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "paused": {
           "type": "boolean"
@@ -28229,6 +28261,22 @@
       },
       "required": [
         "which"
+      ],
+      "type": "object"
+    },
+    "JobText": {
+      "description": "A job's note, byte for byte, with the line ends that it has. `hash`: of those bytes, as `JobSave` wants it.",
+      "properties": {
+        "hash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "text": {
+          "$ref": "#/$defs/Text"
+        }
+      },
+      "required": [
+        "text",
+        "hash"
       ],
       "type": "object"
     },

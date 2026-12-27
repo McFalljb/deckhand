@@ -34,7 +34,7 @@ const NAMES_NOTHING: &str = "\
     file_tree.expand file_tree.collapse_all file_tree.set_root file_tree.filter file_tree.hide_ignored file_tree.page doc.recover dock.list \
     memory.sql memory.rebuild memory.set_enabled memory.set_retention skill.lint \
     library.instructions library.instructions_set library.instructions_adopt library.adoptions ledger.check ledger.record \
-    proposal.list proposal.rejected grant.create grant.list job.list job.set_pi_path job.set_limits \
+    proposal.list proposal.rejected grant.create grant.list job.set_pi_path job.set_limits \
     plugin.list plugin.check plugin.revoke_remote_panel plugin.set_enabled plugin.pause_all plugin.allow_hide_rows plugin.register_action \
     plugin.prompt plugin.exec plugin.style_clear plugin.store";
 /// These name something there, and are about what is shown here.

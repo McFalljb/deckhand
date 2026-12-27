@@ -172,7 +172,9 @@ fn what_is_offered_is_what_it_may() {
     let askers: Vec<_> = user.into_iter().chain(plugins).chain(rights.iter().map(Asker::Agent)).chain(scripts.iter().map(Asker::Script)).collect();
     let (mut told, mut kept, mut words) = (0, 0, BTreeSet::new());
     for command in CommandName::ALL {
-        let targets = targets(*command, Reach::ALL);
+        let mut targets = targets(*command, Reach::ALL);
+        // (a job that is only switched off gets nothing, whatever its note says)
+        targets.retain(|it| *command != JobSetEnabled || !it.harmless || it.is != Is::JobText { beyond_author: true });
         for asker in &askers {
             let said: Vec<_> = targets.iter().map(|target| decide(*asker, *command, target)).filter(|it| !matches!(it, Verdict::Refuse(_))).collect();
             let (may, asked) = (!said.is_empty(), said.iter().filter(|it| **it == Verdict::Ask).count());
@@ -660,7 +662,7 @@ fn a_switch_that_is_off_is_named_with_the_rest() {
 fn a_job_that_can_do_more_than_its_author_asks_except_on_free() {
     let job = |beyond_author| Target::new(Reach::OwnSession, Is::JobText { beyond_author });
     for (level, verdict) in [(Level::Strict, Verdict::Ask), (Level::Balanced, Verdict::Ask), (Level::Free, Verdict::Allow)] {
-        for command in [JobCreate, JobSave] {
+        for command in [JobCreate, JobSave, JobSetEnabled, JobSetOwner] {
             assert_eq!(ask(&everything(AgentRole::Atlas, level), command, job(true)), verdict);
             assert_eq!(ask(&everything(AgentRole::Atlas, level), command, job(false)), Verdict::Allow);
         }
@@ -709,7 +711,7 @@ fn a_job_neither_writes_runs_nor_deletes_and_is_never_left_waiting() {
         }
     }
     let about_a_job = CommandName::ALL.iter().copied().filter(|command| row(*command).about == About::Job).collect::<BTreeSet<_>>();
-    assert_eq!(about_a_job, BTreeSet::from([JobRun, JobStop, JobPause, JobResume, JobMarkRead, JobSetEnabled, JobTrash, JobSetOwner]));
+    assert_eq!(about_a_job, BTreeSet::from([JobRun, JobStop, JobPause, JobResume, JobMarkRead, JobTrash]));
     let file = |harmless| Target { harmless, ..Target::new(Reach::OwnSession, Is::Thing { started: false, taken_over: false }) };
     assert_eq!(BOTH.map(|harmless| code(&ask(&everything(AgentRole::Job, Level::Free), FileTrash, file(harmless)))), [Some(ErrorCode::UserOnly); 2]);
 }
@@ -822,8 +824,8 @@ fn nobody_gets_past_what_confines_them() {
         let is = [AppRestart, AppOpen].map(|command| on_an_app(command, confinement, shell, listed));
         assert_eq!(is, [again, opens].map(|may| (!may).then_some(ErrorCode::UserOnly)), "{confinement:?}, shell: {shell}, listed: {listed}");
     }
-    // To switch a job off starts nothing, and is asked about like switching it on.
-    let job = |harmless| Target { harmless, ..Target::new(Reach::AllLocal, Is::Job) };
+    // To switch a job off starts nothing, and is asked about like switching on one that can't do more than its author.
+    let job = |harmless| Target { harmless, ..Target::new(Reach::AllLocal, Is::JobText { beyond_author: false }) };
     let sandboxed = |level| bounded(rights_on(level, AgentRole::Atlas), |it| it.confinement = Confinement::Sandboxed);
     assert_eq!([true, false].map(|off| code(&ask(&sandboxed(Level::Balanced), JobSetEnabled, job(off)))), [None, Some(ErrorCode::UserOnly)]);
     assert_eq!([true, false].map(|off| ask(&rights_on(Level::Strict, AgentRole::Atlas), JobSetEnabled, job(off))), [Verdict::Ask, Verdict::Ask]);

@@ -916,7 +916,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         ProposalRestore => gets!(Changes [must("rejection", Text, "its id, starting with `rej_`")] "rej_81a4"),
 
         // Jobs, services and plugins
-        JobList => gets!(Reads [on("unread_only", "only jobs with a run the user hasn't read", "all of them")] ""),
+        JobList => gets!(Reads [JOB.may("all of them").placed(), on("unread_only", "only jobs with a run the user hasn't read", "all of them")] ""),
         JobRuns => gets!(Reads [JOB, limit("10")] "nightly --limit 5"),
         JobReport => gets!(Reads [JOB, RUN.may("the last one")] "nightly").long(),
         JobRun => gets!(Changes [JOB] "nightly").or(JOBS),

@@ -2080,8 +2080,14 @@ export type JobEnd = "finished" | "needs_user" | "failed";
 export type JobFinished = { job: JobId, name: Line, run: RunRow, };
 export type JobFollowUp = { job: JobId, run?: RunId, };
 export type JobId = string;
-export type JobList = { unread_only?: boolean, };
-export type JobListReply = { jobs: Array<JobRow>, broken: Array<BrokenNote>, paused: boolean, unread: Count, folder?: HostPath, };
+/**
+ * With `job`: only that one, with the text of its note.
+ */
+export type JobList = { unread_only?: boolean, job?: JobId, };
+/**
+ * `note`: of the one that was asked for. Only for the user at this machine's window.
+ */
+export type JobListReply = { jobs: Array<JobRow>, broken: Array<BrokenNote>, paused: boolean, unread: Count, folder?: HostPath, note?: JobText, };
 /**
  * `run`: only that one. `handled`: the open points, too.
  */
@@ -2134,6 +2140,10 @@ export type JobSetLimits = { run_usd?: number, run_seconds?: number, run_turns?:
 export type JobSetOwner = { job: JobId, owner?: JobOwner, };
 export type JobSetPiPath = { path?: HostPath, };
 export type JobStop = { which: OrAll<OneJob>, };
+/**
+ * A job's note, byte for byte, with the line ends that it has. `hash`: of those bytes, as `JobSave` wants it.
+ */
+export type JobText = { text: Text, hash: Sha256, };
 export type JobTrash = { job: JobId, };
 export type JobsView = { jobs: Array<JobRow>, broken: Array<BrokenNote>, paused: boolean, unread: Count, limits: JobSetLimits, no_folder?: boolean, limit_reached?: boolean, };
 export type Json = unknown;

@@ -49,6 +49,16 @@ pub fn hidden(text: &str) -> Cow<'_, str> {
     if found.is_empty() { text } else { Cow::Owned(replaced(&text, 0, &found)) }
 }
 
+/// The same, and these parts of the text as well, whatever they are. The text is one without escapes ([`plain`]): a secret of a known
+/// shape is looked for in it as it was, because a word in the place of a part would break the shape around it.
+pub fn hidden_with_parts(text: &str, parts: impl IntoIterator<Item = Range<usize>>) -> String {
+    let mut all = found(text);
+    all.extend(parts.into_iter().map(|at| Found { at, kind: Kind::Plain }));
+    let first = replaced(text, 0, &merged(text, all));
+    let more = found(&first);
+    if more.is_empty() { first } else { replaced(&first, 0, &more) }
+}
+
 /// [`hidden`], and mail addresses, too: for what Deckhand keeps of somebody's chats and notes, or gives a model of them. As in v1,
 /// also what only looks like one, such as `git@example.com`.
 pub fn hidden_with_addresses(text: &str) -> Cow<'_, str> {
@@ -92,6 +102,10 @@ fn found_by<'a>(text: &str, rules: impl Iterator<Item = &'a Rule>) -> Vec<Found>
     for rule in rules {
         rule.look(text, &mut all);
     }
+    merged(text, all)
+}
+/// In order, and one for those that overlap.
+fn merged(text: &str, mut all: Vec<Found>) -> Vec<Found> {
     all.sort_by_key(|it| it.at.start);
     all.dedup_by(|next, last| {
         let overlap = next.at.start < last.at.end;

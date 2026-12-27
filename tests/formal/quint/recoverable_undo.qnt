@@ -4,14 +4,12 @@
 // proposal id is permanently removed from pending-proposals.json and is never
 // re-approvable even after ledger Undo restores original bytes on disk).
 //
-// Modeled from:
-//   - src/core/ledger.odin                  (Available -> Restoring -> Held -> Released,
-//                                            ledger_execute_group:
-//                                            publish Restoring -> restore disk bytes ->
-//                                            publish Held -> publish Released;
-//                                            apply_ledger_undo serial stop-on-first-error)
-//   - src/core/pending_proposals.odin       (proposal_approve_apply: one-shot proposal id
-//                                            consumption never revived by restored bytes)
+// Modeled for Deckhand's Rust ledger undo & one-shot proposal consumption:
+//   - crates/deckhand-ledger/src/ledger/undo.rs         (serial undo, stop-on-first-error)
+//   - crates/deckhand-ledger/src/ledger/work.rs         (prepare / act / back crash-safe file writes)
+//   - crates/deckhand-ledger/src/ledger/proofs/trace.rs (the_undo_trace_replays: replays
+//                                                        tests/formal/traces/recoverable_undo.itf.json)
+//   - crates/deckhand-core/src/library/                 (one-shot proposal approval consumption)
 
 module recoverable_undo {
   val GROUPS: Set[int] = Set(1, 2, 3)
@@ -78,7 +76,7 @@ module recoverable_undo {
     },
   }
 
-  // Phase 1 (ledger.odin): Persist durable Restoring phase BEFORE touching target files.
+  // Phase 1 (crates/deckhand-ledger/src/ledger/work.rs): Persist durable Restoring phase BEFORE touching target files.
   action beginRestore(g: int): bool = all {
     not(st.crashed), st.batchActive, not(st.batchHalted),
     g == st.batchCursor, g.in(GROUPS),
@@ -92,7 +90,7 @@ module recoverable_undo {
     },
   }
 
-  // Phase 2a (ledger.odin): Restore original bytes on disk while phase is STILL
+  // Phase 2a (crates/deckhand-ledger/src/ledger/work.rs): Restore original bytes on disk while phase is STILL
   // "Restoring" (non-atomic window before durable Held receipt: crashProcess can strike here!).
   // Restoring "before" bytes NEVER revives the consumed proposal id.
   action restoreDiskBytes(g: int): bool = all {
@@ -109,7 +107,7 @@ module recoverable_undo {
     },
   }
 
-  // Phase 2b (ledger.odin:3436-3438): Confirm restored target bytes and durably persist Held receipt.
+  // Phase 2b (crates/deckhand-ledger/src/ledger/work.rs): Confirm restored target bytes and durably persist Held receipt.
   action commitHeldReceipt(g: int): bool = all {
     not(st.crashed), st.batchActive, not(st.batchHalted),
     g == st.batchCursor, g.in(GROUPS),
@@ -140,7 +138,7 @@ module recoverable_undo {
     },
   }
 
-  // Phase 3 (ledger.odin:3449): Finalize Held -> Released (single-finalization, advances serial cursor).
+  // Phase 3 (crates/deckhand-ledger/src/ledger/undo.rs): Finalize Held -> Released (single-finalization, advances serial cursor).
   action finalizeRelease(g: int): bool = all {
     not(st.crashed), st.batchActive, not(st.batchHalted),
     g == st.batchCursor, g.in(GROUPS),

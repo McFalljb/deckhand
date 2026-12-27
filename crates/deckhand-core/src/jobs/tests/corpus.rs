@@ -46,7 +46,7 @@ fn cases() -> Vec<Case> {
 
 #[test]
 fn it_writes_what_the_window_writes() {
-    let (mut unlisted, mut saved, mut untouched, mut filled, mut empty_handoffs) = (0, 0, 0, 0, 0);
+    let (mut unlisted, mut saved, mut untouched, mut filled) = (0, 0, 0, 0);
     for (nth, Case { note, listed: edited }) in cases().into_iter().enumerate() {
         let Some(case) = edited else {
             assert!(Form::read(&note).is_err(), "{nth}: it can't be listed\n{note}");
@@ -60,11 +60,8 @@ fn it_writes_what_the_window_writes() {
         assert_eq!(form.written(&note).unwrap(), case.out, "{nth}: of\n{note}");
         (untouched, filled) = (untouched + usize::from(case.untouched), filled + usize::from(case.filled));
 
-        // An empty Handoff that nobody touched: the window can't say so before, and the core refuses it.
         let why = form.write(&note).err();
-        let is_empty_handoff = case.untouched && case.ok && why.as_ref().is_some_and(|why| why.contains("has nothing in it"));
-        empty_handoffs += usize::from(is_empty_handoff);
-        assert_eq!(why.is_none(), case.ok && !is_empty_handoff, "{nth}: {why:?}\n{}", case.out);
+        assert_eq!(why.is_none(), case.ok, "{nth}: {why:?}\n{}", case.out);
         if why.is_some() {
             continue;
         }
@@ -74,5 +71,4 @@ fn it_writes_what_the_window_writes() {
         assert_eq!(runs, should, "{nth}: what runs");
     }
     assert!(unlisted == 19 && saved > 50 && untouched > 0 && filled > 0, "{unlisted} {saved} {untouched} {filled}");
-    assert_eq!(empty_handoffs, 0);
 }

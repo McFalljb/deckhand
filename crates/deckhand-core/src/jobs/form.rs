@@ -15,7 +15,7 @@ use jiff::civil::Date;
 
 use super::{
     Secrets,
-    edit::{cant_be, line_end, set, with_runs},
+    edit::{cant_be, line_end, set, that_fits, with_runs},
     note::{Note, STEPS_MAX, Section, Sections, fences, is_plain, parts, sections, title_at},
     owner::Places,
 };
@@ -66,7 +66,7 @@ impl Form {
             steps.sort_by_key(|step| step.kind);
         }
         let summary = if let Some(Value::Text(summary)) = front.remove("summary") { summary } else { String::new() };
-        let name = title_at(&lines).map_or(summary, |at| lines[at][2..].trim().into());
+        let name = title_at(&lines).map_or(&*summary, |at| &lines[at][2..]).trim().into();
         let says_something = |value: &Value| !matches!(value, Value::Text(text) if text.is_empty()) && !matches!(value, Value::List(all) if all.is_empty());
         let values = KEYS.split(' ').filter_map(|key| Some((key, front.remove(key).filter(says_something)?))).collect();
         Ok(Self { name, values, steps })
@@ -82,12 +82,17 @@ impl Form {
         if self.steps.iter().any(|step| step.text.trim().is_empty() && !idles(step)) {
             return Err("a step has nothing in it: write what it says or runs, or take it out".into());
         }
+        // (whoever takes a lone `\r` for the end of a line, as the window does, could read a step after it. One that the note has stays)
+        let lines = |text: &str| text.trim().split('\n').map(|line| line.trim_end_matches('\r')).collect::<Vec<_>>().join("\n");
+        let stays = |step: &Listed| was.iter().any(|was| (was.from, was.kind, was.text.trim()) == (step.from, step.kind, step.text.trim()));
+        if self.steps.iter().any(|step| !stays(step) && lines(&step.text).contains('\r')) {
+            return Err("a step has a carriage return within a line: end its lines with a line feed".into());
+        }
         let text = self.written(note)?;
         let now = Note::read(&text, "");
         if let Some(why) = now.why_broken() {
             return Err(why.into());
         }
-        let lines = |text: &str| text.trim().split('\n').map(|line| line.trim_end_matches('\r')).collect::<Vec<_>>().join("\n");
         let listed = self.steps.iter().filter(|step| !step.text.trim().is_empty()).map(|step| (step.kind, step.name.trim(), lines(&step.text)));
         if !now.steps.iter().map(|step| (step.kind, &*step.name, step.text.clone())).eq(listed) {
             let why = "its steps wouldn't run as they are listed: no step can hold a line like ## Script or, in a Script, ```, and a Script without a name runs before the Prompt";
@@ -122,7 +127,7 @@ impl Form {
         }
         let mut text = note[..note.len() - body.len()].to_owned() + &lines.join("\n");
         // (a summary that only repeated the name follows it)
-        if is_renamed && front?.get("summary") == Some(&Value::Text(old.name)) {
+        if is_renamed && matches!(front?.get("summary"), Some(Value::Text(summary)) if summary.trim() == old.name) {
             text = set(&text, "summary", Some(&Value::Text(name.into())))?;
         }
         for key in KEYS.split(' ').filter(|key| self.values.get(key) != old.values.get(key)) {
@@ -260,7 +265,7 @@ fn section(put: &Put<'_>, span: Option<&Section>, says_check: bool, lines: &[&st
 /// The note that `job.create` makes. It is switched on, and runs by itself only if it says when.
 pub fn create(wish: &JobCreate, places: &Places, id: &JobId, date: Date, secrets: &Secrets) -> Result<String, Refusal> {
     let text = |line: &Option<Line>| line.as_ref().map(|line| line.as_str().trim()).filter(|line| !line.is_empty()).map(String::from);
-    let name = Line::cleaned(&text(&wish.name).unwrap_or_else(|| "New job".into())).cut(NAME_BYTES_MAX);
+    let name = secrets.line(&text(&wish.name).unwrap_or_else(|| "New job".into())).cut(NAME_BYTES_MAX);
     let no_owner = || Refusal::new(ErrorCode::NotFound, "There is no such project, or that owner has no folder yet.");
     let owner = wish.owner.as_ref().map(|owner| places.for_project(owner).zip(places.folder_of(owner)).ok_or_else(no_owner)).transpose()?;
     let folder = wish.folder.as_ref().map(ToString::to_string).or_else(|| Some(owner.as_ref()?.1.clone())).unwrap_or_else(|| "~".into());
@@ -279,7 +284,7 @@ pub fn create(wish: &JobCreate, places: &Places, id: &JobId, date: Date, secrets
         values: values.into_iter().filter_map(|(key, value)| Some((key, Value::Text(value?)))).collect(),
         steps: vec![Listed { kind: StepKind::Prompt, name: String::new(), text: prompt.into(), from: None }],
     };
-    form.new_note(id, date).map_err(|why| cant_be(&why, secrets))
+    form.new_note(id, date).map_err(|why| cant_be(&why, secrets)).and_then(that_fits)
 }
 impl Form {
     pub fn new_note(&self, id: &JobId, date: Date) -> Result<String, String> {

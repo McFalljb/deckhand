@@ -21,6 +21,20 @@ fn text(value: &str) -> Value {
 
 const SECRET: &str = "hunter2-and-more";
 
+/// So many cases by day. A long test says more with `PROPTEST_CASES`.
+fn by_day(few: u32) -> u32 {
+    match ProptestConfig::default().cases {
+        256 => few,
+        many => many,
+    }
+}
+#[test]
+#[ignore = "the same for long: many more notes"]
+fn each_at_length() {
+    let done = std::process::Command::new(std::env::current_exe().unwrap()).arg("jobs::tests::").env("PROPTEST_CASES", "2000").status().unwrap();
+    assert!(done.success(), "{done}");
+}
+
 /// Notes as people write them, with either line end: comments, keys in any order, quotes, prose, steps and runs.
 fn notes() -> impl Strategy<Value = String> {
     let front = [
@@ -40,6 +54,8 @@ fn notes() -> impl Strategy<Value = String> {
         "status: active",
         "run_agent: always",
         "summary: A job",
+        "summary: ' Nightly '",
+        "aliases: old\u{a0} # who",
     ];
     let steps = [
         "Prose.\n",
@@ -58,8 +74,9 @@ fn notes() -> impl Strategy<Value = String> {
         lines.into_iter().filter(|line| line.is_empty() || line.starts_with('#') || seen.insert(key(line))).map(|line| format!("{line}\n")).collect::<String>()
     });
     let body = proptest::collection::vec(select(steps.to_vec()), 0..5).prop_map(|steps| steps.concat());
-    (front, body, any::<bool>(), any::<bool>()).prop_map(|(front, body, is_windows, has_end)| {
-        let note = format!("---\nid: a1\n{front}---\n# A job\n\n{body}");
+    let title = select(vec!["# A job\n\n", ""]);
+    (front, title, body, any::<bool>(), any::<bool>()).prop_map(|(front, title, body, is_windows, has_end)| {
+        let note = format!("---\nid: a1\n{front}---\n{title}{body}");
         let note = if has_end { note } else { note.trim_end_matches('\n').into() };
         if is_windows { note.replace('\n', "\r\n") } else { note }
     })
@@ -73,6 +90,7 @@ fn running() -> impl Strategy<Value = String> {
         select(vec!["", "folder: ~/x"]),
         select(vec!["", "schedule: every 1h", "schedule: every 2h"]),
         select(vec!["", "script_env: [A]", "script_env: [A, B]"]),
+        select(vec!["", "run_agent: always"]),
     ];
     let all = ["## Prompt: a\nhi\n", "## Prompt: b\nho\n## Recent runs\n- one\n", "## Script: c\n```\nls\n```\n", "## Script: d\n```\nrm\n```\n"];
     let steps = proptest::sample::subsequence(all.to_vec(), 1..4).prop_shuffle();

@@ -225,7 +225,35 @@ fn a_secret_is_hidden_before_anything_is_cut() {
     assert!(!told.contains("hunter") && told.contains("is no setting") && told.contains(&long), "{told}");
 }
 
+#[test]
+fn each_line_of_a_value_is_hidden_wherever_it_ends() {
+    let word = concat!("[REDA", "CTED]");
+    for value in ["first-value\rsecond-value", "first-value\r\nsecond-value", "first-value\nsecond-value", "\rfirst-value\r\r  second-value\r"] {
+        let secrets = Secrets::new([value]);
+        for line in ["first-value", "second-value"] {
+            assert_eq!(secrets.hide(&format!("it said {line}.")), format!("it said {word}."), "of {value:?}");
+        }
+    }
+    // White space is no secret, and what is said twice is looked for once.
+    let secrets = Secrets::new(["a-key\n    \nits-end", "    ", "\n\n\n\n"]);
+    assert_eq!(secrets.hide("if so:\n    this\n\n\n\n    \nits-end"), format!("if so:\n    this\n\n\n\n    \n{word}"));
+    assert_eq!(format!("{:?}", Secrets::new(["same", "same", "same\nsame", " same"])), "Secrets(3)");
+}
+
+#[test]
+fn a_value_in_a_token_doesnt_break_its_shape() {
+    let word = concat!("[REDA", "CTED]");
+    let secrets = Secrets::new(["prod", "1234", "é-é-é"]);
+    let token = concat!("gh", "p_prod1234567890abcdef");
+    assert_eq!(secrets.hide(&format!("in prod with {token}, then")), format!("in {word} with {word}, then"));
+    assert_eq!(secrets.hide(&format!("{token}-prod.")), format!("{word}."));
+    // One that begins before a token or ends after it is hidden with it.
+    assert_eq!(Secrets::new([&*format!("x {}", &token[..9]), "cdef y"]).hide(&format!("a x {token} y b")), format!("a {word} b"));
+    assert_eq!(secrets.hide("é-é-é-é é-é"), format!("{word} é-é"), "each place where it begins");
+}
+
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(by_day(32)))]
     #[test]
     fn no_part_of_a_secret_is_left(before in ".{0,12}", after in ".{0,12}", secret in "[!-~]{4,12}", other in "[!-~]{4,12}") {
         let secrets = Secrets::new([&*secret, &*other]);

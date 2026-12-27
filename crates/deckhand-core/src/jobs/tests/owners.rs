@@ -104,6 +104,7 @@ fn a_new_job_of_theirs_runs_in_their_folder() {
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(by_day(32)))]
     /// Whose it is by its folder is somebody whose folder it is in, and nobody's is deeper.
     #[test]
     fn a_folder_belongs_to_the_deepest(way in proptest::collection::vec(proptest::sample::select(vec!["home", "ada", "work", "api", "srv", "old", "main", "atlas"]), 0..5)) {

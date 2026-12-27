@@ -11,7 +11,7 @@ mod owner;
 #[cfg(test)]
 mod tests;
 
-use std::fmt;
+use std::{collections::BTreeSet, fmt, ops::Range};
 
 use deckhand_files::secrets;
 use deckhand_protocol::{
@@ -61,35 +61,21 @@ pub fn hash_of(note: &str) -> Sha256 {
 
 /// What a job's scripts get of Deckhand's environment (`script_env`). A value is hidden whole, and each line of it alone.
 #[derive(Default)]
-pub struct Secrets(Vec<String>);
+pub struct Secrets(BTreeSet<String>);
 /// A shorter one is in every other word.
 const SECRET_BYTES_MIN: usize = 4;
 
 impl Secrets {
     pub fn new<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
-        let parts = |value: &str| {
-            let value = as_seen(value);
-            let lines = value.split(['\r', '\n']).flat_map(|line| [line, line.trim()]);
-            std::iter::once(&*value).chain(lines).filter(|part| part.len() >= SECRET_BYTES_MIN).map(String::from).collect::<Vec<_>>()
-        };
-        Self(values.into_iter().flat_map(parts).collect())
+        // (its lines first: of one that is drawn again after a `\r`, only the last is seen)
+        let lines = |value: &'a str| std::iter::once(value).chain(value.split(['\r', '\n'])).map(as_seen);
+        let parts = values.into_iter().flat_map(lines).flat_map(|line| [line.trim().to_owned(), line]);
+        Self(parts.filter(|part| part.len() >= SECRET_BYTES_MIN && !part.trim().is_empty()).collect())
     }
     /// The whole text without them, and without what else looks like a secret. Cut it afterwards, never before.
     pub fn hide(&self, text: &str) -> String {
         let text = as_seen(text);
-        let starts = |secret: &str| text.char_indices().map(|(at, _)| at).filter(|at| text[*at..].starts_with(secret)).collect::<Vec<_>>();
-        let mut found: Vec<_> = self.0.iter().flat_map(|secret| starts(secret).into_iter().map(|at| (at, at + secret.len()))).collect();
-        found.sort_unstable();
-        let (mut out, mut shown) = (String::new(), 0);
-        for (start, end) in found {
-            if start >= shown {
-                out += &text[shown..start];
-                // (in two parts, so that nobody who looks for what was hidden finds this)
-                out += concat!("[REDA", "CTED]");
-            }
-            shown = shown.max(end);
-        }
-        secrets::hidden(&(out + &text[shown..])).into_owned()
+        secrets::hidden_with_parts(&text, self.0.iter().flat_map(|secret| places(&text, secret)))
     }
     pub fn line(&self, text: &str) -> Line {
         Line::cleaned(&self.hide(text))
@@ -99,6 +85,16 @@ impl fmt::Debug for Secrets {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Secrets({})", self.0.len())
     }
+}
+/// Each place where it begins, also within another one.
+fn places<'a>(text: &'a str, secret: &'a str) -> impl Iterator<Item = Range<usize>> {
+    let first = secret.chars().next().map_or(1, char::len_utf8);
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let at = from + text[from..].find(secret)?;
+        from = at + first;
+        Some(at..at + secret.len())
+    })
 }
 /// Without what nobody sees: a secret with such a character in it would be one again as soon as somebody takes that away.
 fn as_seen(text: &str) -> String {

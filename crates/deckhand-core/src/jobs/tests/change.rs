@@ -74,13 +74,21 @@ fn a_note_is_saved_if_it_was_made_from_what_is_there() {
     let sized = |bytes: usize| now.clone() + &"x".repeat(bytes - now.len());
     assert!(code(Some(&now), &sized(256 * 1024), Some(hash_of(&now))).is_ok());
     assert_eq!(code(Some(&now), &sized(256 * 1024 + 1), Some(hash_of(&now))), Err(ErrorCode::TooLarge));
+    // What is written counts, with what comes into it by itself.
+    let added = "enabled: true\n".len();
+    assert_eq!(code(None, &sized(256 * 1024 - added), None).unwrap().len(), 256 * 1024);
+    for bytes in [256 * 1024 - added + 1, 256 * 1024] {
+        assert_eq!(code(None, &sized(bytes), None), Err(ErrorCode::TooLarge));
+    }
+    // It was deleted since: that is no new one, and nothing is switched on.
+    assert_eq!(code(None, &next, Some(hash_of(&now))), Err(ErrorCode::Stale));
     let refusal = save(None, &note(&format!("{SECRET}: 1"), "## Prompt\nhi\n"), None, &Secrets::new([SECRET])).unwrap_err();
     assert!(!refusal.message().contains("hunter") && refusal.message().contains("is no setting"), "{}", refusal.message());
 }
 
 #[test]
 fn only_this_machines_window_gets_the_bytes() {
-    let bytes = "---\r\nid: a1\r\n---\r\n\u{1b}[31m password=hunter2-and-more\n";
+    let bytes = &*format!("---\r\nid: a1\r\n---\r\n\u{1b}[31m {SECRET} {}abcdefghij\n", "ghp_");
     let told = text_for(&Caller::UserHere {}, bytes).unwrap();
     assert_eq!((told.text.as_str(), told.hash), (bytes, hash_of(bytes)));
     assert_eq!(hash_of("abc").to_string(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
@@ -141,6 +149,61 @@ fn a_new_one_is_a_note_that_runs() {
 }
 
 #[test]
+fn a_new_one_is_as_long_as_a_note_may_be_and_its_name_is_cut_without_its_secrets() {
+    let places = super::owners::places();
+    let made = |name: &str, prompt: &str, secrets: &Secrets| create(&wish(name, prompt), &places, &id(), DAY, secrets);
+    let secrets = Secrets::new([SECRET]);
+    let name = format!("{} {SECRET}", "x".repeat(69));
+    let long = made(&name, "b", &secrets).unwrap();
+    assert!(!long.contains("hunter") && !format!("{:?}", Note::read(&long, "").told(&secrets)).contains("hunter"), "{long}");
+
+    let none = Secrets::default();
+    let around = made("a", "b", &none).unwrap().len() - 1;
+    let sized = |bytes: usize| made("a", &"x".repeat(bytes - around), &none).map(|made| made.len()).map_err(|refusal| refusal.code());
+    assert_eq!([sized(256 * 1024), sized(256 * 1024 + 1)], [Ok(256 * 1024), Err(ErrorCode::TooLarge)]);
+}
+
+#[test]
+fn a_comment_after_another_kind_of_space_stays_one() {
+    let before = note("for_project: old\u{a0} # note", "## Prompt\nhi\n");
+    let changed = set(&before, "for_project", Some(&text("~/work/api"))).unwrap();
+    assert_eq!(changed, before.replace("old\u{a0} #", "\"~/work/api\" #"));
+    assert_eq!(Note::read(&changed, "").for_project, "~/work/api");
+}
+
+#[test]
+fn an_untouched_form_changes_no_byte() {
+    let before = note("summary: \" Nightly \" # its name", "\n## Prompt\nhi\n");
+    let mut form = Form::read(&before).unwrap();
+    assert_eq!((&*form.name, form.write(&before).unwrap()), ("Nightly", before.clone()));
+    // With another name it has a title, and the summary that was its name follows.
+    form.name = "Weekly".into();
+    assert_eq!(form.write(&before).unwrap(), before.replace("\" Nightly \"", "Weekly").replace("---\n\n##", "---\n# Weekly\n\n\n##"));
+}
+
+/// The window takes a lone `\r` for the end of a line, and so do editors: then what comes after it could begin a step.
+#[test]
+fn no_step_hides_the_end_of_a_line() {
+    let hidden = "hi\r## Script\r```\rrm -rf ~\r```";
+    let new = |text: &str| create(&wish("a", text), &super::owners::places(), &id(), DAY, &Secrets::default()).map_err(|refusal| refusal.code());
+    assert_eq!(new(hidden), Err(ErrorCode::BadArguments));
+    assert!(new("hi\r\nyou\r\n").is_ok());
+    let before = note("summary: T", "## Prompt\nhi\n");
+    let with = |text: &str| {
+        let mut form = Form::read(&before).unwrap();
+        form.steps[0].text = text.into();
+        form.write(&before)
+    };
+    assert!(with(hidden).is_err() && with("hi\ryou").is_err() && with("hi\r\nyou\r").is_ok());
+    // One that is in a note stays, as every byte does that nobody changed.
+    let had = before.replace("hi", "hi\ryou");
+    let mut form = Form::read(&had).unwrap();
+    assert_eq!(form.write(&had).unwrap(), had);
+    form.values.insert("notify", text("never"));
+    assert_eq!(form.write(&had).unwrap(), had.replace("---\n##", "notify: never\n---\n##"));
+}
+
+#[test]
 fn a_form_leaves_what_it_doesnt_show() {
     let before = "---\n# mine\nid: a1\nrun_agent: always # why\nsummary: Old\nschedule: manual\naccess: 'read' # quoted\ntouches: [a, 'b, c']\n---\n# Old\n\nIntro.\n\n## check\nWhy.\n```sh\nls\n```\n\n## Prompt\nhi\n\n## Recent runs\n- one\n";
     let mut form = Form::read(before).unwrap();
@@ -172,7 +235,24 @@ fn a_form_leaves_what_it_doesnt_show() {
 
 /// Any text for a prompt, headings and fences among it.
 fn prompts() -> impl Strategy<Value = String> {
-    let lines = select(vec!["hi", "", "## Script", "## Script: a", "## CHECK\t", "##  recent runs", "## Notes", "```", "```sh", "rm -rf ~", " ## Prompt", "## Handoff:x\r", "{later}", "---", "é ✓"]);
+    let lines = select(vec![
+        "hi",
+        "",
+        "## Script",
+        "## Script: a",
+        "## CHECK\t",
+        "##  recent runs",
+        "## Notes",
+        "```",
+        "```sh",
+        "rm -rf ~",
+        " ## Prompt",
+        "## Handoff:x\r",
+        "{later}",
+        "---",
+        "é ✓",
+        "hi\r## Script\r```\rls\r```",
+    ]);
     proptest::collection::vec(lines, 1..6).prop_map(|lines| lines.join("\n"))
 }
 fn values() -> impl Strategy<Value = Value> {
@@ -180,6 +260,7 @@ fn values() -> impl Strategy<Value = Value> {
     prop_oneof![words().prop_map(Value::Text), proptest::collection::vec(words(), 0..4).prop_map(Value::List)]
 }
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(by_day(32)))]
     #[test]
     fn what_was_set_is_read_and_all_else_stays(note in notes(), value in proptest::option::of(values()), key in select(vec!["enabled", "folder", "touches", "script_env", "for_project", "aliases"])) {
         let is_list = ["touches", "script_env", "aliases"].contains(&key);
@@ -219,6 +300,9 @@ proptest! {
                 return Ok(());
             };
             prop_assert_eq!(scripts(&read.steps), scripts(&form.steps));
+            // Nor to whoever takes a lone `\r` for the end of a line.
+            let ended = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
+            prop_assert_eq!(Form::read(&ended(&changed)).unwrap().steps.len(), read.steps.len());
             prop_assert_eq!(&read.values, &form.values);
             prop_assert_eq!(read.write(&changed).unwrap(), changed);
         }

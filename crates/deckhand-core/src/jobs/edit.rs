@@ -57,12 +57,13 @@ fn written(key: &str, value: &Value) -> String {
         }
     }
 }
-/// The comment after a line's value, with the space before it: what can go, and the line still says the same.
+/// The comment after a line's value, with the space before it: what can go, and the line still says the same. Any other kind of space
+/// belongs to the value.
 fn comment(line: &str) -> &str {
     let whole = frontmatter::parse_flat(line);
     let is_comment = |at: &usize| line[..*at].ends_with([' ', '\t']) && frontmatter::parse_flat(&line[..*at]) == whole;
     let at = line.match_indices('#').map(|(at, _)| at).find(is_comment);
-    at.map_or("", |at| &line[line[..at].trim_end().len()..])
+    at.map_or("", |at| &line[line[..at].trim_end_matches([' ', '\t']).len()..])
 }
 
 /// The note with these as its last runs, the newest first. Only Deckhand writes that section.
@@ -85,15 +86,13 @@ pub fn with_runs(note: &str, runs: &[Line]) -> String {
 }
 
 /// What `job.save` writes: `new`, if it can run and was made from what the note says now. Without `old` it is a new note, and is
-/// switched on.
+/// switched on; one that was made from a note is none.
 pub fn save(old: Option<&str>, new: &str, made_from: Option<Sha256>, secrets: &Secrets) -> Result<String, Refusal> {
-    if new.len() > NOTE_BYTES_MAX {
-        return Err(Refusal::new(ErrorCode::TooLarge, "A job's note has at most 256 KiB."));
-    }
-    if old.is_some_and(|old| made_from != Some(hash_of(old))) {
-        return Err(Refusal::new(ErrorCode::Stale, "The note was changed since it was opened."));
+    if made_from != old.map(hash_of) {
+        return Err(Refusal::new(ErrorCode::Stale, "The note was changed or deleted since it was opened."));
     }
     let new = if old.is_none() { set(new, "enabled", Some(&Value::Text("true".into()))).map_err(|why| cant_be(&why, secrets))? } else { new.into() };
+    let new = that_fits(new)?;
     let note = Note::read(&new, "");
     if let Some(why) = note.why_broken() {
         return Err(cant_be(why, secrets));
@@ -105,6 +104,10 @@ pub fn save(old: Option<&str>, new: &str, made_from: Option<Sha256>, secrets: &S
     Ok(new)
 }
 
+/// The note as it is written, with all that came into it by itself.
+pub(super) fn that_fits(note: String) -> Result<String, Refusal> {
+    if note.len() > NOTE_BYTES_MAX { Err(Refusal::new(ErrorCode::TooLarge, "A job's note has at most 256 KiB.")) } else { Ok(note) }
+}
 /// Such a note isn't written.
 pub(super) fn cant_be(why: &str, secrets: &Secrets) -> Refusal {
     Refusal::new(ErrorCode::BadArguments, format!("The job can't be saved like this: {}", secrets.line(why)))
@@ -121,7 +124,7 @@ pub enum Grew {
     Variables,
     Access,
     Enabled,
-    /// It starts at other times.
+    /// It starts at other times, or its agent runs also when its script found nothing new.
     When,
     Where,
     /// It may take longer, cost more, or open more sessions.
@@ -158,7 +161,7 @@ pub fn judge(old: Option<&str>, new: &str) -> Judged {
         (Grew::Variables, now.script_env.iter().any(|name| !was.script_env.contains(name))),
         (Grew::Access, now.access > was.access),
         (Grew::Enabled, now.enabled && !was.enabled),
-        (Grew::When, now.schedule != Some(Schedule::Manual) && starts(&now) != starts(&was)),
+        (Grew::When, now.runs_unchanged && !was.runs_unchanged || now.schedule != Some(Schedule::Manual) && starts(&now) != starts(&was)),
         (Grew::Where, now.folder != was.folder),
         (Grew::Limits, usd || limits.into_iter().any(|(was, now)| is_more(was, now))),
         (Grew::Steps, !is_in::<Step>(&now.steps, &was.steps)),

@@ -67,6 +67,9 @@ fn each_way_to_more_has_a_name() {
         (("", HI), ("schedule: every 2h", HI), vec![When], vec![]),
         (("schedule: every 2h", HI), ("schedule: every 1h", HI), vec![When], vec![When]),
         (("schedule: every 2h\nhours: 9-17", HI), ("schedule: every 2h", HI), vec![When], vec![When]),
+        // (its agent runs, and costs, also when its script found nothing new: that is more whoever starts it)
+        (("run_agent: changed", SCRIPT), ("run_agent: always", SCRIPT), vec![When], vec![]),
+        (("schedule: every 2h\nrun_agent: changed", SCRIPT), ("run_agent: always", SCRIPT), vec![When], vec![When]),
         (("", HI), ("folder: ~/x", HI), vec![Where], vec![Where]),
         (("max_cost: 1", HI), ("max_cost: 2", HI), vec![Limits], vec![]),
         (("timeout: 5m", HI), ("timeout: 1h", HI), vec![Limits], vec![]),
@@ -89,6 +92,7 @@ fn each_way_to_more_has_a_name() {
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(by_day(32)))]
     /// Nobody gets around it by way of a third text.
     #[test]
     fn two_steps_give_no_more_than_was_told(a in running(), b in running(), c in running()) {

@@ -131,6 +131,22 @@ describe("who has what", () => {
     expect([on("place-prj_2-on"), on("place-prj_1-on"), old]).toEqual([true, false, []]);
   });
 
+  test("only the actions offered now can undo or open a tool's file", async () => {
+    await review();
+    await flip("place-prj_1-on", false);
+    await go("Prompts");
+    await press("tool-more");
+    expect([off("undo"), off("tool-open")]).toEqual([false, false]);
+    show({ actions: { can: LOOKS } });
+    await settle();
+    expect([off("undo"), off("tool-open")]).toEqual([true, false]);
+    show({ actions: { can: LOOKS.filter((command) => command !== "file.open") } });
+    await settle();
+    expect(off("tool-open")).toBe(true);
+    await go("MCP servers");
+    expect(off("mcp_server-0-open")).toBe(true);
+  });
+
   test("all of the places at once: only what differs is sent, in one change with one Undo", async () => {
     await review();
     await flip("place-prj_1-on", false);

@@ -84,6 +84,9 @@ impl Request {
 
 /// `command({type: "review_mod", id})`: the window asks the user whether a mod that is held may run again.
 pub const REVIEW_MOD: &str = "review_mod";
+/// `command({type: "review_remote_panel", machine, plugin, package})`: only the window may ask about
+/// showing this version of a remote panel. The host returns Unsupported until it has the native prompt.
+pub const REVIEW_REMOTE_PANEL: &str = "review_remote_panel";
 /// `command({type: "set_editor", ...})`: some of the editor's settings, which the window keeps itself
 /// (`editor.json`; what they are now is `ui.editor`).
 pub const SET_EDITOR: &str = "set_editor";
@@ -91,7 +94,7 @@ pub const SET_EDITOR: &str = "set_editor";
 /// unsaved text there. The answer to one it refused for that.
 pub const SAVE_AND_RENAME: &str = "save_and_rename";
 /// What `command` takes besides the core's commands.
-pub const WINDOWS_OWN: [&str; 3] = [REVIEW_MOD, SET_EDITOR, SAVE_AND_RENAME];
+pub const WINDOWS_OWN: [&str; 4] = [REVIEW_MOD, REVIEW_REMOTE_PANEL, SET_EDITOR, SAVE_AND_RENAME];
 
 /// `NeverFromAPanel` in `window/defaults/lib/store.d.ts`, which says why: what answers for the user, and what the window says for
 /// itself. Neither a panel of Deckhand's nor one of the user's can send it, whatever its types say.
@@ -203,7 +206,7 @@ pub(crate) fn gate(trust: &Trust, call: Call, by_hand: bool) -> Result<Request, 
         (Trust::Bundled | Trust::User, Call::Command(command)) => {
             let origin = trust.origin();
             let name = command["type"].as_str().unwrap_or_default();
-            // one puts a prompt over everything, the others write files, or say what is written to them without a press
+            // Reviews put a prompt over everything; the others write files or say what is written to them.
             if WINDOWS_OWN.contains(&name) {
                 return if by_hand { Ok(Request::OfTheWindow { origin, command: command.clone() }) } else { Err(No::not_allowed()) };
             }

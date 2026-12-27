@@ -4,8 +4,8 @@
 import { Card, Icon, Row, Stack, Text } from "deckhand-ui";
 import { run, toast } from "deckhand";
 import { pageId } from "./harnesses.js";
-import { HARNESSES, TABS, facts, harnessName, held, lacking, plural, titled, when } from "./model.js";
-import { beside, block, button, columns, dim, group, line, note, option, paged, parts, pick, pill, row, said, slim, spot, wide } from "./parts.js";
+import { HARNESSES, TABS, facts, harnessName, lacking, plural, titled, when } from "./model.js";
+import { act, beside, block, button, columns, dim, group, line, note, option, paged, parts, pick, pill, row, said, slim, spot, wide } from "./parts.js";
 
 /** @typedef {import("./main.js").default} Settings */
 /** @typedef {import("gpui-kit").Context} Context */
@@ -184,11 +184,9 @@ function lostTo(at, { preset, role }) {
 const projectName = (v, project) => (!v.views.projects ? UNREAD : v.views.projects[project]?.name ?? "A project that is gone");
 
 /** Sends a change, unless the one before it isn't there yet, or nothing can be sent. @param {Settings} v @param {Context} cx @param {Command} command @param {import("./main.js").Then} [then] */
-const send = (v, cx, command, then) => void (held(v) || v.do(cx, command, then));
-/** A button that changes something: not while it can't be sent, nor before the change before it is there. @param {Settings} v @param {string} id @param {string} label @param {(cx: Context) => unknown} on */
-const act = (v, id, label, on, more = /** @type {Parameters<typeof button>[3]} */ ({})) => button(id, label, on, { ...more, disabled: more.disabled || held(v) });
+const send = (v, cx, command, then) => void (v.may(command.type) && v.do(cx, command, then));
 /** One of some values. Only words while it isn't known, or can't be changed. @param {Settings} v @param {string} id @param {string[][]} options @param {string | undefined} now @param {(value: string) => Command} change */
-const choose = (v, id, options, now, change) => (now === undefined || held(v) ? dim(now === undefined ? lacking(v.views.settings, now) : options.find(([own]) => own === now)?.[1] ?? titled(now)) : pick(id, options, now, (value, cx) => send(v, cx, change(value))));
+const choose = (v, id, options, now, change) => (now === undefined || !v.may(change(now).type) ? dim(now === undefined ? lacking(v.views.settings, now) : options.find(([own]) => own === now)?.[1] ?? titled(now)) : pick(id, options, now, (value, cx) => send(v, cx, change(value))));
 const labels = (/** @type {Record<string, [string, ...unknown[]]>} */ words) => Object.entries(words).map(([id, [label]]) => [id, label]);
 const decide = Object.entries(DECISIONS);
 
@@ -196,7 +194,7 @@ const decide = Object.entries(DECISIONS);
 
 /** Asks before a preset is chosen, for one role or for all: it takes other choices away. @param {Settings} v @param {Context} cx @param {Here} at @param {Level} preset @param {AgentRole} [role] */
 function askPreset(v, cx, at, preset, role) {
-  if (held(v) || !at.policy) return;
+  if (!v.may("policy.set") || !at.policy) return;
   const set = /** @type {PolicySet} */ ({ change: { kind: "preset", preset, ...(role && { role }) }, place: at.place });
   const [label, means] = LEVELS[preset];
   const where = at.project ? ` in ${projectName(v, at.project)}` : "";
@@ -213,7 +211,7 @@ function askPreset(v, cx, at, preset, role) {
 /** The three presets beside each other. What was chosen besides is no fourth one. The one that is on can be chosen too: it takes back what was set otherwise since. @param {Settings} v @param {Here} at */
 function levels(v, at) {
   const own = at.policy && !at.unread ? besides(at, at.level) : [];
-  const free = at.policy && !held(v);
+  const free = at.policy && v.may("policy.set");
   return [
     columns(
       220,
@@ -247,7 +245,7 @@ function role(v, at, id) {
       `${id}-preset`,
       "Preset",
       "All of what is below, at once.",
-      beside(pill(at.unread ? ["warning", "Could not be read"] : name === "custom" ? ["info", "Custom"] : ["neutral", name ? LEVELS[name][0] : lacking(v.views.settings, name)]), LEVEL_IDS.map((level) => act(v, `${id}-preset-${level}`, LEVELS[level][0], (cx) => askPreset(v, cx, at, level, id), { ...quiet, disabled: !at.policy }))),
+      beside(pill(at.unread ? ["warning", "Could not be read"] : name === "custom" ? ["info", "Custom"] : ["neutral", name ? LEVELS[name][0] : lacking(v.views.settings, name)]), LEVEL_IDS.map((level) => act(v, "policy.set", `${id}-preset-${level}`, LEVELS[level][0], (cx) => askPreset(v, cx, at, level, id), { ...quiet, disabled: !at.policy }))),
     ),
     spot("policy-reach", row(`${id}-reach`, "Reach", own ? REACHES[own.reach][1] : "", choose(v, `${id}-reach-pick`, labels(REACHES), own?.reach, (reach) => set({ kind: "reach", reach })))),
     spot("policy-control", row(`${id}-control`, "What it may handle", own ? CONTROLS[own.control][1] : "", choose(v, `${id}-control-pick`, labels(CONTROLS), own?.control, (control) => set({ kind: "control", control })))),
@@ -270,13 +268,13 @@ function scripts(v, at) {
     "Programs that use deckhand --ctl. They belong to no project.",
     row("confirm_policy", "Changes by scripts", own ? `${plural(ACT_IDS.filter((id) => own[id] === "ask").length, "kind")} asked about` : lacking(v.views.settings, own), button("scripts-show", open ? "Hide" : "Show", (cx) => v.unfold("scripts", cx), quiet)),
     open && ACT_IDS.map((id) => row(`script-act-${id}`, ACTS[id][0], ACTS[id][1], choose(v, `script-act-${id}-pick`, decide, own && (own[id] ?? "deny"), (decision) => /** @type {Command} */ ({ type: "policy.set", change: { kind: "script", act: id, decision }, place: { default: true } })))),
-    row("control_token", "Copy a control token", "It goes to the clipboard and is not shown.", act(v, "control-token-copy", "Copy token", (cx) => send(v, cx, { type: "token.copy_control" }, () => toast("Copied", "success")))),
+    row("control_token", "Copy a control token", "It goes to the clipboard and is not shown.", act(v, "token.copy_control", "control-token-copy", "Copy token", (cx) => send(v, cx, { type: "token.copy_control" }, () => toast("Copied", "success")))),
   );
 }
 
 /** Gives a project the policy of every project again. @param {Settings} v @param {string} id @param {ProjectId} project */
 const follow = (v, id, project) =>
-  act(v, id, "Follow every project", (cx) => {
+  act(v, "policy.set", id, "Follow every project", (cx) => {
     const set = /** @type {PolicySet} */ ({ change: { kind: "follow" }, place: { project } });
     v.confirm(cx, { title: `Have ${projectName(v, project)} follow every project?`, get message() { return loses(v, set); }, label: "Follow", command: { type: "policy.set", ...set } });
   }, quiet);
@@ -359,9 +357,9 @@ function approvals(v) {
       "What you approve of in a project, in your own words. Every session there is told.",
       said(`${TOLD} Deckhand doesn't check a git push, so an agent can push with or without one.`, "warning"),
       set?.approvals.map(({ id, project, text, role, granted_at }) =>
-        row(`approval-${id}`, text, facts(projectName(v, project), role ? ROLES[role][0] : "Every agent", when(granted_at / 1000)), act(v, `approval-${id}-revoke`, "Revoke", (cx) => send(v, cx, { type: "standing_approval.revoke", approval: id }), quiet)),
+        row(`approval-${id}`, text, facts(projectName(v, project), role ? ROLES[role][0] : "Every agent", when(granted_at / 1000)), act(v, "standing_approval.revoke", `approval-${id}-revoke`, "Revoke", (cx) => send(v, cx, { type: "standing_approval.revoke", approval: id }), quiet)),
       ),
-      row("approval-new", set ? (set.approvals.length > 0 ? "Another approval" : "None yet") : lacking(v.views.settings, set), "", act(v, "approval-add", "New approval…", (cx) => askApproval(v, cx), { disabled: !set })),
+      row("approval-new", set ? (set.approvals.length > 0 ? "Another approval" : "None yet") : lacking(v.views.settings, set), "", act(v, "standing_approval.add", "approval-add", "New approval…", (cx) => askApproval(v, cx), { disabled: !set })),
     ),
     group(
       "When you close a tab",
@@ -400,7 +398,7 @@ function grantRow(v, { grant, harness, profile, actions, targets, lasts, state, 
   const id = `grant-${i}`;
   const live = ["active", "paused", "suspended"].includes(state);
   const open = v.unfolded === id;
-  const does = (/** @type {"pause" | "resume" | "revoke"} */ what) => act(v, `${id}-${what}`, titled(what), (cx) => send(v, cx, { type: `grant.${what}`, grant }), quiet);
+  const does = (/** @type {"pause" | "resume" | "revoke"} */ what) => act(v, `grant.${what}`, `${id}-${what}`, titled(what), (cx) => send(v, cx, { type: `grant.${what}`, grant }), quiet);
   return [
     row(
       id,
@@ -412,7 +410,7 @@ function grantRow(v, { grant, harness, profile, actions, targets, lasts, state, 
       live &&
       wide(
         note("Take one away. It cannot be given back to this grant."),
-        line(actions.map((action) => act(v, `${id}-less-${action}`, `Not ${ACTIONS[action] ?? titled(action)}`, (cx) => send(v, cx, { type: "grant.narrow", grant, actions: /** @type {[GrantAction]} */ (actions.filter((own) => own !== action)) }), { ...quiet, disabled: actions.length < 2 }))),
+        line(actions.map((action) => act(v, "grant.narrow", `${id}-less-${action}`, `Not ${ACTIONS[action] ?? titled(action)}`, (cx) => send(v, cx, { type: "grant.narrow", grant, actions: /** @type {[GrantAction]} */ (actions.filter((own) => own !== action)) }), { ...quiet, disabled: actions.length < 2 }))),
       ),
   ];
 }
@@ -470,7 +468,7 @@ function access(v) {
       grants?.length === 0 && !problem && said("No agent has been given access."),
       grants?.map((grant, i) => grantRow(v, grant, i)),
       propose_only && said(`Agents only propose now: ${propose_only}`, "warning"),
-      row("grant-new", "Give access", "", act(v, "grant-add", "New grant…", (cx) => askGrant(v, cx), { disabled: !grants })),
+      row("grant-new", "Give access", "", act(v, "grant.create", "grant-add", "New grant…", (cx) => askGrant(v, cx), { disabled: !grants })),
     ),
     groups.length > 0 &&
       group(
@@ -481,7 +479,7 @@ function access(v) {
             `saves-${i}`,
             goal(v, target),
             facts(author(grant), plural(changes, "save"), when(last / 1000)),
-            state === "undone" ? pill(["neutral", "Undone"]) : beside(state === "conflict" && pill(["warning", "Changed since"]), act(v, `saves-${i}-undo`, "Undo", (cx) => send(v, cx, { type: "grant.undo_group", group }, undid))),
+            state === "undone" ? pill(["neutral", "Undone"]) : beside(state === "conflict" && pill(["warning", "Changed since"]), act(v, "grant.undo_group", `saves-${i}-undo`, "Undo", (cx) => send(v, cx, { type: "grant.undo_group", group }, undid))),
           ),
         ),
       ),
@@ -504,11 +502,11 @@ function history(v) {
   return group(
     "Undo",
     "",
-    row("undo-last", "Your last change here", v.undoable ? (last ? what(last) : "It can be undone.") : "Nothing that can be undone.", act(v, "undo-last-go", "Undo", (cx) => v.undo(cx), { disabled: !v.undoable })),
+    row("undo-last", "Your last change here", v.undoable ? (last ? what(last) : "It can be undone.") : "Nothing that can be undone.", act(v, "ledger.undo", "undo-last-go", "Undo", (cx) => v.undo(cx), { disabled: !v.undoable })),
     missing(v.history, unreadable),
     recovered && said(`An older record was taken: ${recovered}`, "warning"),
     changes && !unreadable && undoable.length === 0 && said("No other change can be undone."),
-    undoable.map((one) => row(`change-${one.change}`, what(one), facts(maker(one.by), when(one.at / 1000)), act(v, `change-${one.change}-undo`, "Undo", (cx) => send(v, cx, { type: "ledger.undo", what: { kind: "change", change: one.change } }, undid), quiet))),
+    undoable.map((one) => row(`change-${one.change}`, what(one), facts(maker(one.by), when(one.at / 1000)), act(v, "ledger.undo", `change-${one.change}-undo`, "Undo", (cx) => send(v, cx, { type: "ledger.undo", what: { kind: "change", change: one.change } }, undid), quiet))),
     row("history-all", "Every change", "", button("history-open", "Open history", () => (v.leave(), run("atlas_tab_history_safety")), quiet)),
   );
 }

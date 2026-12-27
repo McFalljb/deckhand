@@ -523,7 +523,8 @@ export class Explorer {
     const places = placesIn(paths, folder, names, copy);
     const clashes = places.filter((one) => one.clash);
     const answer = clashes.length > 0 ? await this.askClash(clashes, places.length, folder) : "keep";
-    if (!answer) return [];
+    // The checkout on screen can change before the tree has refreshed.
+    if (!answer || this.root !== root || this.ide.root() !== root) return [];
     const there = new Map(names.map((name) => [sameName(name), `${folder}/${name}`]));
     if (answer === "replace") {
       const old = clashes.map((one) => there.get(sameName(baseName(one.to)))).filter(Boolean);
@@ -550,6 +551,14 @@ export class Explorer {
     if (answer === "replace") await this.ops.putBack(root, wanted.slice(placed.length).flatMap((one) => there.get(sameName(baseName(one.to))) ?? []));
     await this.shown(placed);
     return placed;
+  }
+
+  dismissQuestions() {
+    this.clash?.answer("");
+    this.unsaved?.answer(null);
+    this.clash = this.unsaved = null;
+    this.asking.dismiss();
+    this.saving.dismiss();
   }
 
   /** Asks once for all of them. @returns {Promise<"keep" | "replace" | "skip" | "">} */
@@ -818,11 +827,16 @@ export class Explorer {
       this.answerClash(answer, cx);
     };
     const { files = [], renames = true, go, answer } = this.unsaved ?? {};
+    const save = (yes) => {
+      if (!answer || this.unsaved?.answer !== answer) return;
+      this.unsaved = null;
+      answer(yes ? go() : null);
+    };
     return [
       ConfirmModal.new(this.saving, files.length === 1 ? `${baseName(files[0])} has unsaved changes` : `${files.length} files have unsaved changes`, "Text that is not saved cannot go along.")
         .confirm_label(renames ? "Save and rename" : "Save and move")
-        .on_confirm(() => answer?.(go()))
-        .on_close((yes) => void (!yes && answer?.(null))),
+        .on_confirm(() => save(true))
+        .on_close((yes) => void (!yes && save(false))),
       ContextMenu.new(this.menu).on_run((id, cx) => void this.items.find((item) => item.id === id)?.on(cx)),
       FormModal.new(this.asking, one ? `${names} is in ${where} already` : `${clashes.length} names are in ${where} already`)
         .child(Text.new(`${one ? "" : `${names}${clashes.length > 3 ? ` and ${clashes.length - 3} more` : ""}. `}What is replaced goes to the Trash.`).ink("muted").wrap())

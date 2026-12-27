@@ -499,6 +499,24 @@ describe("the page", () => {
     expect(named("SettingsGroup", "Could not be read").length).toBe(1);
   });
 
+  test("only the actions offered now can change Safety", async () => {
+    await begin(FULL);
+    for (const scene of SCENES) {
+      await reach(scene);
+      const offered = live();
+      show({ actions: { can: ["view.focus"] } });
+      await settle();
+      expect([scene, offered.length > 0, live()]).toEqual([scene, true, []]);
+      show({ actions: SEEN.actions });
+      await settle();
+      expect(live()).toEqual(offered);
+    }
+    await open("safety/Agent access");
+    show({ actions: { can: ["view.focus", "grant.pause"] } });
+    await settle();
+    expect(live()).toEqual(["grant-0-pause"]);
+  });
+
   test("while the core is not connected, or has not answered, it shows what holds and nothing can be changed", async () => {
     await begin(FULL);
     for (const scene of SCENES) {

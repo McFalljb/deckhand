@@ -457,6 +457,25 @@ describe("the pages of these", () => {
     expect(named("SettingRow", "overlay-new")[0].args[1]).toBe("No overlays yet");
   });
 
+  test("only the actions offered now can change harnesses, the project, Atlas or jobs", async () => {
+    choosing({ harness: "claude", project: "prj_1", account: "Work", model: "m" });
+    for (const scene of SCENES) {
+      await open(scene);
+      if (scene.startsWith("harnesses/")) view.set(cx, { unfolded: `${scene.slice(10)}-account-1` });
+      const offered = live();
+      show({ actions: { can: ["view.focus"] } });
+      await settle();
+      expect([scene, offered.length > 0, live()]).toEqual([scene, true, []]);
+      show({ actions: SEEN.actions });
+      await settle();
+      expect(live()).toEqual(offered);
+    }
+    await open("project");
+    show({ actions: { can: ["view.focus", "agent.start"] } });
+    await settle();
+    expect([disabled("project-start-claude-go"), disabled("project-harness-claude-set"), disabled("project-pi-settings-open")]).toEqual([false, true, true]);
+  });
+
   test("while the core is not connected, or has not answered, nothing can be changed", async () => {
     choosing({ harness: "claude", project: "prj_1", account: "Work", model: "m" });
     for (const scene of SCENES) {

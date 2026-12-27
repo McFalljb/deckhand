@@ -98,8 +98,8 @@ export class Tree {
     if (gen !== this.gen || ignored !== this.ignored) return;
     const data = ended.end === "ok" ? ended.reply : undefined;
     const error = data ? data.problem ?? "" : whyNot(ended) || "The folder could not be read";
-    const closed = error && path !== this.root && this.open.delete(path);
     const folder = { entries: data?.entries ?? [], error };
+    const closed = error && !folder.entries.length && path !== this.root && this.open.delete(path);
     const same = isSame(folder, this.folders.get(path));
     this.folders.set(path, folder);
     if (closed || !same) this.changed();

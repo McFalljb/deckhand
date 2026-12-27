@@ -62,11 +62,12 @@ export default class Ide extends View {
       const { ide_open, ide_root, ide_tab, ide_note, ide_commit } = s.ui;
       const { root } = checkout(s);
       const now = `${ide_open === true} ${root}`;
-      // a menu is of one checkout, and so is a name that is being written, while the drawer is open
+      // Menus, questions and unfinished names belong to one checkout.
       if (now !== shown) {
         this.checkouts.leave();
         this.commits?.stop(); // (the first time there is none yet)
         this.explorer.dropNaming();
+        this.explorer.dismissQuestions();
       }
       const moved = sessionOn(s) !== session;
       [shown, session] = [now, sessionOn(s)];
@@ -408,7 +409,7 @@ export default class Ide extends View {
   }
 
   /** Has git do one thing at a time; the answer comes when it is done. Whether it was.
-   * @param {{ type: "changes.stage" | "changes.unstage" | "changes.discard", file: import("../../lib/protocol.gen.js").ChangedFile } | { type: "changes.commit", message: string }} request */
+   * @param {{ type: "changes.stage" | "changes.unstage" | "changes.discard", trash?: boolean, file: import("../../lib/protocol.gen.js").ChangedFile } | { type: "changes.commit", message: string }} request */
   async git(what, request) {
     if (this.busy || !can(request.type)) return false;
     const root = this.at.value.root;
@@ -441,6 +442,8 @@ export default class Ide extends View {
     const [tone, letter] = statusBadge(file.status);
     const key = `${group}:${file.status}:${file.path}`;
     const { path, status } = file;
+    // Git cannot restore a file at a new name. Only then may the core put it in the Trash.
+    const trash = status === "untracked" || status === "added" || status === "renamed";
     const act = (id, icon, label, what, request) =>
       IconButton.new(`${id}:${key}`, icon, `${label} ${path}`)
         .size("sm")
@@ -474,7 +477,7 @@ export default class Ide extends View {
       .when(file.removed > 0 && !file.binary, (row) => row.child(Text.new(`-${file.removed}`).size("xs").ink("danger").mono()))
       .when(group === "staged", (row) => row.child(act("unstage", "minus", "Unstage", "unstage", { type: "changes.unstage" })))
       .when(group === "unstaged" || group === "untracked", (row) =>
-        row.child(act("revert", "undo-2", "Revert", "revert", { type: "changes.discard" })).child(act("stage", "plus", "Stage", "stage", { type: "changes.stage" })),
+        row.child(act("revert", "undo-2", "Revert", "revert", { type: "changes.discard", ...(trash && { trash }) })).child(act("stage", "plus", "Stage", "stage", { type: "changes.stage" })),
       );
   }
 

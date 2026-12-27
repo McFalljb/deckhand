@@ -835,6 +835,7 @@ fn a_panel_copies_files_and_asks_which_they_are_and_a_mod_does_not() {
 fn a_panel_does_what_is_the_windows_own_only_as_the_user_clicks() {
     let asked = [
         json!({ "type": "review_mod", "id": "tidy" }),
+        json!({ "type": "review_remote_panel", "machine": "00000000000000a2", "plugin": "board", "package": "11".repeat(32) }),
         json!({ "type": "set_editor", "autosave": "pause" }),
         json!({ "type": "save_and_rename", "from": "/a", "to": "/b" }),
         json!({ "type": "agent.install", "harness": "claude", "action": "install" }),

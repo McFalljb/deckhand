@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import type { AdoptReply, AdoptionsReply, ToolsReply, AdoptRow, CommandName, NativeRow, ProfileRow, SkillRow } from "../../../schema/v2/protocol.gen.js";
 import { all, type Drawn, last, ROOT, STATES } from "./load";
-import { changes as asked, copied, core, cx, draw, escape, field, fill, focus, LATER, model, named, old, open, press, ran, redrawn, refuse, SEEN, sent, settle, setUi, show, start, sure, toasts, view } from "./settings_core";
+import { changes as asked, copied, core, cx, draw, escape, field, fill, focus, LATER, model, named, old, open, press, ran, redrawn, refuse, SEEN, sent, settle, setUi, show, start, sure, toasts, view, WINDOW_ANSWERS } from "./settings_core";
 const { index, TABS } = model;
 
 const H = (letter: string) => letter.repeat(64);
@@ -882,7 +882,7 @@ describe("the whole page", () => {
 
 test("no file of Settings reads the old core or sends it anything, but for what the window itself does", () => {
   const panel = `${ROOT}panels/settings`;
-  const own = ["review_remote_panel", "set_editor"];
+  const own = Object.keys(WINDOW_ANSWERS);
   const never = new Set([...readFileSync(`${ROOT}lib/store.d.ts`, "utf8").match(/export type NeverFromAPanel =([^;]*);/)![1].matchAll(/"([^"]+)"/g)].map(([, name]) => name));
   for (const file of readdirSync(panel).filter((name) => name.endsWith(".js"))) {
     const code = readFileSync(`${panel}/${file}`, "utf8").replace(/\/\*[^]*?\*\/|^\s*\/\/.*$/gm, "");

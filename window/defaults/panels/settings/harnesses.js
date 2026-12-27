@@ -3,8 +3,8 @@
 
 import { Icon, IconButton, Row, Stack, Text } from "deckhand-ui";
 import { toast } from "deckhand";
-import { HARNESSES, SIGN_IN, described, effortOf, facts, harnessName, held, plural, titled } from "./model.js";
-import { beside, button, columns, dim, group, hero, lead, line, note, option, pill, row, said, spot, toggle, wide } from "./parts.js";
+import { HARNESSES, SIGN_IN, described, effortOf, facts, harnessName, plural, titled } from "./model.js";
+import { act, beside, button, columns, dim, group, hero, lead, line, note, option, pill, row, said, spot, toggle, wide } from "./parts.js";
 import { SWITCHES, setting } from "./switches.js";
 
 /** @typedef {import("./main.js").default} Settings */
@@ -32,8 +32,6 @@ export const pageId = (/** @type {string} */ harness) => (harness === "antigravi
 /** What there is without the empty ones: a field that is left out is the default. */
 const given = (/** @type {Record<string, string>} */ values) => Object.fromEntries(Object.entries(values).filter(([, value]) => value));
 
-/** A button that changes something: not while it can't be sent, nor before the change before it is there. @param {Settings} v @param {string} id @param {string} label @param {(cx: Context) => unknown} on */
-const act = (v, id, label, on, more = /** @type {Parameters<typeof button>[3]} */ ({})) => button(id, label, on, { ...more, disabled: more.disabled || held(v) });
 
 /** All that the core shows of a harness, by its id here. What was not read yet is `undefined`. @param {Settings} v @param {string} id */
 export function shownOf({ views: { settings, start, tools, usage, status } }, id) {
@@ -127,7 +125,7 @@ function skips(v, id) {
   const { label, hint } = described(id);
   const { request, now, lacks } = SWITCHES[id];
   const turn = (/** @type {boolean} */ on, /** @type {Context} */ cx) => (on ? v.confirm(cx, { title: `${label}?`, message: `${WARNS} Tabs you start only, never an agent's.`, label: "Never ask", command: request(true) }) : v.do(cx, request(false)));
-  return row(id, label, facts(lacks(v.views), hint), toggle(`${id}-switch`, now(v.views), turn, held(v) || lacks(v.views) !== ""));
+  return row(id, label, facts(lacks(v.views), hint), toggle(`${id}-switch`, now(v.views), turn, !v.may(request(true).type) || lacks(v.views) !== ""));
 }
 
 // ---- accounts ----
@@ -215,7 +213,7 @@ function accountRow(v, h, { account, method, models, problem, folder, signed_in,
       facts(method, models > 0 && plural(models, "model"), problem, !can_remove && "Your shell's account, which stays", own.length > 0 && `${plural(own.length, "project")} ${own.length === 1 ? "has" : "have"} it chosen`),
       beside(
         problem ? pill(["danger", "Unavailable"]) : signed_in !== undefined && pill(signed_in ? ["neutral", "Signed in"] : ["warning", "Signed out"]),
-        is_default ? pill(["success", "In use"]) : act(v, `${id}-use`, "Use", (cx) => v.do(cx, { type: "agent.account.set_default", harness, account }), gone),
+        is_default ? pill(["success", "In use"]) : act(v, "agent.account.set_default", `${id}-use`, "Use", (cx) => v.do(cx, { type: "agent.account.set_default", harness, account }), gone),
         button(`${id}-more`, open ? "Less" : "More", (cx) => v.unfold(id, cx), quiet),
       ),
     ),
@@ -224,20 +222,20 @@ function accountRow(v, h, { account, method, models, problem, folder, signed_in,
         folder && Text.new(folder).size("sm").ink("muted").mono().truncate(),
         last.length > 0 && note(`Used last in ${last.map(({ project }) => projectName(v, project)).join(", ")}.`),
         line(
-          h.id !== "agy" && act(v, `${id}-sign-in`, "Sign in…", (cx) => startWith(v, cx, h, account, SIGN_IN[h.id]), gone),
-          act(v, `${id}-start`, "Start tab with this account", (cx) => startWith(v, cx, h, account), gone),
+          h.id !== "agy" && act(v, "agent.start", `${id}-sign-in`, "Sign in…", (cx) => startWith(v, cx, h, account, SIGN_IN[h.id]), gone),
+          act(v, "agent.start", `${id}-start`, "Start tab with this account", (cx) => startWith(v, cx, h, account), gone),
           h.id === "agy" &&
             button(`${id}-login`, `Copy ${login}`, (cx) => {
               cx.write_to_clipboard(login);
               toast("Copied: paste it in a pi tab to sign in");
             }),
-          folder && !problem && act(v, `${id}-reveal`, "Reveal in Finder", (cx) => v.do(cx, { type: "file.reveal_outside", path: folder }), quiet),
-          act(v, `${id}-rename`, "Rename…", rename, quiet),
-          can_remove && act(v, `${id}-remove`, "Remove…", remove, { ...quiet, disabled: own.length > 0 || Boolean(h.problem) }), // (whose it is isn't known then)
+          folder && !problem && act(v, "file.reveal_outside", `${id}-reveal`, "Reveal in Finder", (cx) => v.do(cx, { type: "file.reveal_outside", path: folder }), quiet),
+          act(v, "agent.account.rename", `${id}-rename`, "Rename…", rename, quiet),
+          can_remove && act(v, "agent.account.remove", `${id}-remove`, "Remove…", remove, { ...quiet, disabled: own.length > 0 || Boolean(h.problem) }), // (whose it is isn't known then)
         ),
         can_remove && own.length > 0 && note("These projects have it chosen. Give them the default first, then it can be removed.", "warning"),
-        own.map(({ project }) => line(Text.new(projectName(v, project)).flex_1().min_w_0().truncate(), act(v, `${id}-free-${project}`, "Use default", (cx) => free(v, cx, h, project, ["account"]), quiet))),
-        own.length > 1 && line(act(v, `${id}-free-all`, "Use default in all of them", (cx) => v.do(cx, own.flatMap((one) => configure(h, { project: one.project }, one, { account: "" }))))),
+        own.map(({ project }) => line(Text.new(projectName(v, project)).flex_1().min_w_0().truncate(), act(v, "agent.configure", `${id}-free-${project}`, "Use default", (cx) => free(v, cx, h, project, ["account"]), quiet))),
+        own.length > 1 && line(act(v, "agent.configure", `${id}-free-all`, "Use default in all of them", (cx) => v.do(cx, own.flatMap((one) => configure(h, { project: one.project }, one, { account: "" }))))),
       ),
   ];
 }
@@ -248,7 +246,7 @@ const accounts = (v, h) =>
     "Accounts",
     "New sessions start with the one in use, unless their project chose another.",
     h.accounts ? h.accounts.map((account, i) => accountRow(v, h, account, i)) : said(UNREAD),
-    spot(`${h.id}_accounts`, row(`${h.id}-account-new`, "Another account", "Deckhand keeps its folder and its name, never a password.", act(v, `${h.id}-account-add`, "Add account…", (cx) => askAccount(v, cx, h.id), { disabled: !h.accounts }))),
+    spot(`${h.id}_accounts`, row(`${h.id}-account-new`, "Another account", "Deckhand keeps its folder and its name, never a password.", act(v, "agent.account.add", `${h.id}-account-add`, "Add account…", (cx) => askAccount(v, cx, h.id), { disabled: !h.accounts }))),
   );
 
 // ---- how a harness starts ----
@@ -310,10 +308,10 @@ function starts(v, h) {
   return group(
     "Defaults",
     "For new tabs of every project. The ones that run keep what they started with.",
-    row(`${h.id}-model`, `Model and ${effortOf(h.id).toLowerCase()}`, everywhere ? facts(model || "Its own default model", thinking && `${effortOf(h.id)}: ${titled(thinking)}`, fallback && `Then ${fallback}`) : UNREAD, act(v, `${h.id}-model-set`, "Change…", (cx) => askModel(v, cx, h), { disabled: !everywhere })),
-    spot(`${h.id}_default_flags`, row(`${h.id}-flags`, "Launch options", !everywhere ? UNREAD : flags > 0 ? `${plural(flags, "option")} saved` : "None", act(v, `${h.id}-flags-set`, "Set…", (cx) => askFlags(v, cx, h), { disabled: !everywhere }))),
+    row(`${h.id}-model`, `Model and ${effortOf(h.id).toLowerCase()}`, everywhere ? facts(model || "Its own default model", thinking && `${effortOf(h.id)}: ${titled(thinking)}`, fallback && `Then ${fallback}`) : UNREAD, act(v, "agent.configure", `${h.id}-model-set`, "Change…", (cx) => askModel(v, cx, h), { disabled: !everywhere })),
+    spot(`${h.id}_default_flags`, row(`${h.id}-flags`, "Launch options", !everywhere ? UNREAD : flags > 0 ? `${plural(flags, "option")} saved` : "None", act(v, "agent.configure", `${h.id}-flags-set`, "Set…", (cx) => askFlags(v, cx, h), { disabled: !everywhere }))),
     id && skips(v, id),
-    h.id === "claude" && [setting(v, "claude_usage_statusline", { disabled: held(v) }), setting(v, "claude_usage_background", { disabled: held(v) })],
+    h.id === "claude" && [setting(v, "claude_usage_statusline"), setting(v, "claude_usage_background")],
   );
 }
 
@@ -366,7 +364,7 @@ export function projectChoices(v, h, project, id) {
       id,
       harnessName(h.id),
       why || (has ? "Has choices of its own." : "Follows the defaults."),
-      beside(!why && has && act(v, `${id}-reset`, "Reset", (cx) => freeAll(v, cx, h, own), quiet), act(v, `${id}-set`, "Change…", (cx) => askProject(v, cx, h, project), { disabled: why !== "" })),
+      beside(!why && has && act(v, "agent.configure", `${id}-reset`, "Reset", (cx) => freeAll(v, cx, h, own), quiet), act(v, "agent.configure", `${id}-set`, "Change…", (cx) => askProject(v, cx, h, project), { disabled: why !== "" })),
     ),
     !why &&
       wide(
@@ -376,7 +374,7 @@ export function projectChoices(v, h, project, id) {
             dim(name).w(120).flex_none(),
             Text.new(value || none).size("sm").flex_1().min_w_0(),
             pill([source === "This project" ? "info" : "neutral", source]),
-            chose(own, field) && act(v, `${id}-${field}-default`, "Use default", (cx) => free(v, cx, h, project.id, [field]), quiet),
+            chose(own, field) && act(v, "agent.configure", `${id}-${field}-default`, "Use default", (cx) => free(v, cx, h, project.id, [field]), quiet),
           );
         }),
       ),
@@ -401,7 +399,7 @@ function projects(v, h) {
         ownOf(choice),
         v.projectOf(choice.project)
           ? button(`${id}-open`, "Open", (cx) => v.pickProject(choice.project, cx), { tip: `Settings of ${name}` })
-          : act(v, `${id}-reset`, "Reset", (cx) => freeAll(v, cx, h, choice), quiet),
+          : act(v, "agent.configure", `${id}-reset`, "Reset", (cx) => freeAll(v, cx, h, choice), quiet),
       );
     }),
     row(`${h.id}-projects`, why || (own.length > 0 ? "Another project" : "None yet"), "", beside(first && button(`${h.id}-projects-open`, "Project settings…", (cx) => v.pickProject(first.id, cx), quiet))),
@@ -435,10 +433,10 @@ function setUp(v, h) {
     hero(
       `${harness}_status`,
       { icon: HARNESSES[harness].icon, title: harnessName(harness), about: now ? facts(version && `Version ${version}`, h.usage?.plan, now.account && `Account: ${now.account}`, install?.copy) : stateOf(v, h)[1] },
-      IconButton.new(`${harness}-again`, "refresh-cw", "Check again").disabled(held(v)).on_click((_, cx) => void v.do(cx, { type: "project.rescan" })),
+      IconButton.new(`${harness}-again`, "refresh-cw", "Check again").disabled(!v.may("project.rescan")).on_click((_, cx) => void v.do(cx, { type: "project.rescan" })),
       install?.runs_here &&
-        act(v, `${harness}-install-go`, `${install.update ? "Update" : "Install"} ${harness}…`, (cx) => v.do(cx, { type: "agent.install", harness: h.harness, action: install.update ? "update" : "install", item: install.item, target: install.target, command: install.command }, () => v.leave()), { variant: "primary", tip: `Runs in a tab: ${install.command}` }),
-      h.newer && act(v, `${harness}-restart-go`, "Restart tabs", (cx) => v.do(cx, { type: "agent.restart", which: { kind: "changed", harness: h.harness, offer: "version" } }), { tip: "After an update: restarts the tabs that run an older one" }),
+        act(v, "agent.install", `${harness}-install-go`, `${install.update ? "Update" : "Install"} ${harness}…`, (cx) => v.do(cx, { type: "agent.install", harness: h.harness, action: install.update ? "update" : "install", item: install.item, target: install.target, command: install.command }, () => v.leave()), { variant: "primary", tip: `Runs in a tab: ${install.command}` }),
+      h.newer && act(v, "agent.restart", `${harness}-restart-go`, "Restart tabs", (cx) => v.do(cx, { type: "agent.restart", which: { kind: "changed", harness: h.harness, offer: "version" } }), { tip: "After an update: restarts the tabs that run an older one" }),
     ),
     steps(h).map(([step, text, command]) =>
       row(`${harness}-step-${step}`, text, command, beside(command && button(`${harness}-step-${step}-copy`, "Copy command", (cx) => cx.write_to_clipboard(command)), pill(["warning", "To do"]))),
@@ -482,9 +480,9 @@ function ruleRow(v, rule, i) {
     facts(min_version && `At least ${min_version}`, runs_install && `Install: ${runs_install}`, runs_update && `Update: ${runs_update}`, ...status.map(({ pattern, means }) => `“${pattern}” means ${means}`), why, whose(rule.by)),
     beside(
       pill(pending ? ["warning", "Waiting for you"] : ["success", "Active"]),
-      pending && [act(v, `${id}-approve`, "Approve", send("approve")), act(v, `${id}-reject`, "Reject", send("reject"), quiet)],
-      act(v, `${id}-template`, "Use as template…", (cx) => askRule(v, cx, rule), quiet),
-      act(v, `${id}-remove`, "Remove", send("remove"), quiet),
+      pending && [act(v, "agent.rule.approve", `${id}-approve`, "Approve", send("approve")), act(v, "agent.rule.reject", `${id}-reject`, "Reject", send("reject"), quiet)],
+      act(v, "agent.rule.set", `${id}-template`, "Use as template…", (cx) => askRule(v, cx, rule), quiet),
+      act(v, "agent.rule.remove", `${id}-remove`, "Remove", send("remove"), quiet),
     ),
   );
 }
@@ -496,7 +494,7 @@ function rules(v) {
     "Setup rules",
     "Mods and agents can propose how an agent is installed or updated: an overlay. None is used before you approve it.",
     all?.map((rule, i) => ruleRow(v, rule, i)),
-    spot("overlays", row("overlay-new", !all ? (v.rules?.error ?? UNREAD) : all.length > 0 ? "Another overlay" : "No overlays yet", "", button("overlay-add", "New overlay…", (cx) => askRule(v, cx), { disabled: held(v) }))),
+    spot("overlays", row("overlay-new", !all ? (v.rules?.error ?? UNREAD) : all.length > 0 ? "Another overlay" : "No overlays yet", "", act(v, "agent.rule.set", "overlay-add", "New overlay…", (cx) => askRule(v, cx)))),
   );
 }
 
@@ -551,7 +549,7 @@ export function harnesses(v) {
       group(
         "The projects' choices cannot be read",
         facts(v.views.settings.choices_problem, "Projects follow the choices for every project"),
-        row("project-harnesses", "Start over", "Every project then follows the defaults. You can undo it.", button("project-harnesses-reset", "Reset them", (cx) => v.do(cx, { type: "agent.configure_reset" }), { disabled: held(v) })),
+        row("project-harnesses", "Start over", "Every project then follows the defaults. You can undo it.", act(v, "agent.configure_reset", "project-harnesses-reset", "Reset them", (cx) => v.do(cx, { type: "agent.configure_reset" }))),
       ),
     tab === RULES ? rules(v) : agent(),
     tab !== RULES && waits === 0 && toRules(v, waits),

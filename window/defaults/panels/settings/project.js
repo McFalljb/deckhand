@@ -6,7 +6,7 @@ import { memoryLinks } from "./atlas.js";
 import { openFile } from "./files.js";
 import { pageId, projectChoices, shownOf } from "./harnesses.js";
 import { projectFiles } from "./instructions.js";
-import { HARNESSES, facts, harnessName, held } from "./model.js";
+import { HARNESSES, facts, harnessName } from "./model.js";
 import { button, group, hero, lead, line, row, said, spot, wide } from "./parts.js";
 
 /** @typedef {import("./main.js").default} Settings */
@@ -40,7 +40,7 @@ function start(v, { id: project, name, workspace }) {
         : wide(
             line(
               here.map((h, i) =>
-                button(`project-start-${h.id}-go`, `Start ${harnessName(h.id)}`, (cx) => v.do(cx, { type: "agent.start", harness: h.harness, place: { kind: "session", project } }, () => v.leave()), { icon: HARNESSES[h.id].icon, variant: i === 0 ? "primary" : "secondary", disabled: held(v) }),
+                button(`project-start-${h.id}-go`, `Start ${harnessName(h.id)}`, (cx) => v.do(cx, { type: "agent.start", harness: h.harness, place: { kind: "session", project } }, () => v.leave()), { icon: HARNESSES[h.id].icon, variant: i === 0 ? "primary" : "secondary", disabled: !v.may("agent.start") }),
               ),
             ),
           ),
@@ -64,7 +64,7 @@ const files = (v, { workspace }) =>
     spot(
       "project_files",
       workspace
-        ? wide(line(FILES.map(([id, icon, hint, file]) => button(`${id}-open`, file, (cx) => openFile(v, cx, `${workspace}/${file}`, true), { icon, tip: hint, disabled: v.views.offline }))))
+        ? wide(line(FILES.map(([id, icon, hint, file]) => button(`${id}-open`, file, (cx) => openFile(v, cx, `${workspace}/${file}`, true), { icon, tip: hint, disabled: !v.may("file.open") }))))
         : said("Its files can be opened only at the Mac that Deckhand runs on."),
     ),
   );

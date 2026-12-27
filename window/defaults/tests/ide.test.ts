@@ -195,6 +195,14 @@ describe("the explorer's tree", () => {
     await settle();
   });
 
+  test("a partly readable folder stays open and says what went wrong", async () => {
+    await open();
+    answers["file.list"] = ({ path }) => ({ path, git_pending: false, entries: DIRS[path], problem: "Some names could not be read" });
+    await click("src");
+    expect(listed()).toContain("main.rs");
+    expect(toasts.at(-1)).toEqual(["src: Some names could not be read", "warning"]);
+  });
+
   test("a folder that cannot be read stays shut, and says why", async () => {
     await open();
     answers["file.list"] = () => (refuse("not_now", "Can't open: permission denied"));
@@ -1539,6 +1547,33 @@ describe("the explorer's files", () => {
       expect(changes()).toEqual([{ type: "file.copy", from: "/Users/me/Desktop/pic.png", to: `${REPO}/docs/pic.png` }]);
     });
 
+    test("another checkout dismisses a clash, even if Replace was just pressed", async () => {
+      for (const pressed of [true, false]) {
+        await open(["docs/", "docs/a.rs", "a.rs"]);
+        await drop([`${REPO}/a.rs`], "docs");
+        expect(view.explorer.asking.is_open()).toBe(true);
+        if (pressed) press("clash-replace");
+        setUi({ ide_root: "/work/site" });
+        await settle();
+        expect([pressed, view.explorer.asking.is_open(), changes()]).toEqual([pressed, false, []]);
+      }
+    });
+
+    test("another checkout dismisses Save and move and a late yes saves nothing", async () => {
+      await open();
+      answers["file.move"] = () => refuse("unsaved_changes", "Not moved");
+      answers.save_and_rename = () => refuse("not_now", "Too late");
+      await drop([`${REPO}/README.md`], "docs");
+      const { saving } = view.explorer;
+      expect(saving.is_open()).toBe(true);
+      const yes = last(named("ConfirmModal", saving)[0], "on_confirm");
+      setUi({ ide_root: "/work/site" });
+      await settle();
+      yes(cx);
+      await settle();
+      expect([saving.is_open(), of("save_and_rename")]).toEqual([false, []]);
+    });
+
     test("names that are taken are asked about once, for all of them", async () => {
       const say = { keep: () => last(named("FormModal")[0], "on_submit")(cx), replace: () => press("clash-replace"), skip: () => press("clash-skip"), leave: () => view.explorer.asking.leave() };
       const wanted: Record<string, any> = {
@@ -2148,12 +2183,21 @@ describe("the changes", () => {
     expect(sent).toEqual([
       { type: "changes.unstage", tab: "tab_30", file: { path: "src/a.rs", state: "modified" } },
       { type: "changes.stage", tab: "tab_30", file: { path: "src/gone.rs", state: "deleted" } },
-      { type: "changes.discard", tab: "tab_30", file: { path: "new.md", state: "untracked" } },
+      { type: "changes.discard", tab: "tab_30", file: { path: "new.md", state: "untracked" }, trash: true },
     ]);
     expect(core.asks()).toHaveLength(1);
     core.userAnswers(core.asks()[0], false);
     await settle();
     expect(toasts).toEqual([]);
+  });
+
+  test("revert allows Trash for new names, not for ordinary edits or deletions", async () => {
+    await open({ ...FILES, changes: [...CHANGED, change("add.rs", "added", { staged: "partly" }), change("to.rs", "renamed", { staged: "partly", from: "from.rs" })] });
+    for (const id of ["added:add.rs", "renamed:to.rs", "modified:src/a.rs", "deleted:src/gone.rs"]) {
+      press(`revert:unstaged:${id}`);
+      await settle();
+    }
+    expect(of("changes.discard").map(({ file, trash }) => [file.state, trash ?? false])).toEqual([["added", true], ["renamed", true], ["modified", false], ["deleted", false]]);
   });
 
   test("offline or denied actions keep the list and draft, even for a stale press", async () => {

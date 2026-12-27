@@ -8,7 +8,7 @@ import { Button, EmptyState, Icon, IconButton, Row, SearchInput, SegmentedContro
 import { body, detail, header, railRow, split, toolbar } from "../modals/chrome.js";
 import { openFile } from "./files.js";
 import { pageId } from "./harnesses.js";
-import { TABS, barred, described, facts, harnessName, held, titled } from "./model.js";
+import { TABS, barred, described, facts, harnessName, titled } from "./model.js";
 import { beside, button, group, line, note, paged, pill, present, row, said, sighted, spot, toggle, wide } from "./parts.js";
 import { MCP } from "./tools.js";
 
@@ -272,7 +272,7 @@ export function libraryRail(v) {
 const bar = (v, what, ...actions) =>
   header(
     { id: "settings", ...what, close: () => v.shell.close() },
-    v.undoable && IconButton.new("undo", "undo-2", "Undo last change").disabled(held(v)).on_click((_, cx) => void v.undo(cx)),
+    v.undoable && IconButton.new("undo", "undo-2", "Undo last change").disabled(!v.may("ledger.undo")).on_click((_, cx) => void v.undo(cx)),
     actions,
   );
 
@@ -386,7 +386,7 @@ function details(v, { row, about }) {
         line(button("skill-edit", "Edit…", (cx) => edit(v, cx, "Skills & prompts", skill.skill))),
       ),
     profiles.map((profile, i) => profileOf(v, profile, i)),
-    !skill && profiles.length === 0 && wide(note(facts(row.owner && `From ${row.owner}`, row.origin || about)), row.origin?.startsWith("/") && line(button("tool-open", "Open its file", (cx) => openFile(v, cx, row.origin), { disabled: held(v) }))),
+    !skill && profiles.length === 0 && wide(note(facts(row.owner && `From ${row.owner}`, row.origin || about)), row.origin?.startsWith("/") && line(button("tool-open", "Open its file", (cx) => openFile(v, cx, row.origin), { disabled: !v.may("file.open") }))),
     wide(note(facts(because(row), titled(row.next_step)))),
   );
 }
@@ -411,7 +411,7 @@ function toolPage(v, kind, entry) {
       .label(label)
       .size("sm")
       .variant("ghost")
-      .disabled(held(v) || !command)
+      .disabled(!command || !v.may(command.type))
       .when(why !== "", (it) => it.tooltip(why))
       .on_click((_, cx) => void v.sweep(cx, row.tool, () => everywhere(v, row.tool, set).command));
   };
@@ -448,7 +448,7 @@ function outsidePage(v, kind, { id, name, about, native: { harness, path, on } }
         "",
         "",
         kind === MCP_KIND
-          ? row(id, `${agent}'s own`, `${agent} has it in every project, and only it changes that.`, beside(path && button(`${id}-open`, "Open its file", (cx) => openFile(v, cx, path), { disabled: held(v) }), remove && button(`${id}-remove`, "Copy remove command", (cx) => cx.write_to_clipboard(remove.replace("<name>", name)), { variant: "ghost" })))
+          ? row(id, `${agent}'s own`, `${agent} has it in every project, and only it changes that.`, beside(path && button(`${id}-open`, "Open its file", (cx) => openFile(v, cx, path), { disabled: !v.may("file.open") }), remove && button(`${id}-remove`, "Copy remove command", (cx) => cx.write_to_clipboard(remove.replace("<name>", name)), { variant: "ghost" })))
           : row(id, `${stateOf(on)} in ${agent}`, harness === "claude" ? "The same in every project. Change it with /plugin in a Claude Code tab." : `The same in every project. Change it in ${agent}'s own settings.`, beside()),
       ),
     ]),

@@ -1,0 +1,139 @@
+//! Views built from the machines domain: `workspaces`, `in_start`, and `in_settings`.
+//!
+//! No private key, raw path of another machine, or local-only address/stderr ever leaks to
+//! browsers, other machines, or remote agents (`See::here`).
+
+use deckhand_protocol::{
+    caller::Caller,
+    text::{HarnessId, Line},
+    view::{MachineRow, MachineStart, MachineState, SettingsView, StartRow, StartState, StartView, WorkspacesView},
+};
+
+use super::{
+    Machines,
+    pairing::PairSide,
+    record::{Record, name_key},
+};
+use crate::views::See;
+
+/// Builds `WorkspacesView` with `here` (this machine) and all paired / initiator-pending machines.
+///
+/// `workspace::in_workspaces` fills in `recent` (and docks/recipes) afterwards.
+pub fn workspaces(see: &See<'_>) -> Option<WorkspacesView> {
+    let here = local_row(see);
+    let state = &see.model[Machines];
+    let enabled = state.is_enabled();
+
+    let mut rows: Vec<MachineRow> = state.records.iter().map(|(_, record)| record_row(see, record, state.links.get(&record.machine), enabled)).collect();
+
+    // Show in-progress initiator pairings so the user sees "Pairing…" and can remove/cancel them.
+    for (key, pair) in state.pending.iter() {
+        if pair.side != PairSide::Initiator || state.records.get(&key.peer).is_some() {
+            continue;
+        }
+        rows.push(MachineRow {
+            machine: key.peer,
+            name: pair.name.clone(),
+            state: MachineState::Connecting,
+            os: pair.os.clone().unwrap_or_else(|| Line::new("").expect("empty")),
+            arch: pair.arch.clone().unwrap_or_else(|| Line::new("").expect("empty")),
+            version: pair.version.clone(),
+            problem: None,
+            said: None,
+            address: pair.how.target().and_then(|t| see.here(t.clone())),
+            doing: Some(Line::new("Pairing…").expect("static line")),
+            core: None,
+            can_update: None,
+            starts_at_login: pair.runs_without_login,
+            seen: Some(pair.created),
+        });
+    }
+
+    rows.sort_by(|a, b| name_key(a.name.as_str()).cmp(&name_key(b.name.as_str())).then_with(|| a.machine.cmp(&b.machine)));
+
+    Some(WorkspacesView { here, machines: rows, order: vec![], recent: vec![], docks: vec![], recipes: vec![] })
+}
+
+/// Fills in `StartView.machines` for online paired machines (when `machines_on` is enabled).
+///
+/// Never exposes a machine's own paired peers to another machine (`Caller::UserElsewhere`), preventing
+/// third-machine transit leaks across mirrored views. Until a machine's mirrored checklist arrives (R4),
+/// offers `pi` as its default fallback (`before/W4-G.md` §1).
+pub fn in_start(see: &See<'_>, view: &mut StartView) {
+    let state = &see.model[Machines];
+    if !state.is_enabled() || matches!(see.who, Caller::UserElsewhere { .. }) {
+        view.machines = None;
+        return;
+    }
+    let mut machines = Vec::new();
+    for (id, _) in state.records.iter() {
+        let Some(link) = state.links.get(id) else { continue };
+        if !matches!(link.state, MachineState::Online | MachineState::Stale) {
+            continue;
+        }
+        let rows = link.views().and_then(|v| v.start.as_ref()).filter(|s| !s.everywhere.is_empty()).map_or_else(default_remote_start_rows, |s| s.everywhere.clone());
+        machines.push(MachineStart { machine: *id, rows });
+    }
+    if !machines.is_empty() {
+        view.machines = Some(machines);
+    }
+}
+
+/// Fills in `SettingsView.machines_on` and `SettingsView.reachable`.
+pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
+    let state = &see.model[Machines];
+    view.machines_on = state.is_enabled();
+    view.reachable = state.is_reachable();
+}
+
+fn local_row(see: &See<'_>) -> MachineRow {
+    let own = &see.model.engine;
+    let setup = own.setup();
+    MachineRow {
+        machine: own.machine(),
+        name: setup.name.clone(),
+        state: MachineState::Here,
+        os: setup.os.clone(),
+        arch: setup.arch.clone(),
+        version: setup.version.clone(),
+        problem: None,
+        said: None,
+        address: None,
+        doing: None,
+        core: Some(Line::cleaned(&own.run().get().to_string())),
+        can_update: None,
+        starts_at_login: Some(setup.runs_without_login),
+        seen: None,
+    }
+}
+
+fn record_row(see: &See<'_>, record: &Record, link: Option<&super::link::LiveLink>, enabled: bool) -> MachineRow {
+    let state = if !enabled || !record.enabled { MachineState::Offline } else { link.map_or(MachineState::Offline, |l| l.state) };
+    let os = link.and_then(|l| l.remote_core.as_ref().map(|c| c.os.clone())).filter(|s| !s.as_str().is_empty()).unwrap_or_else(|| record.os.clone());
+    let arch = link.and_then(|l| l.remote_core.as_ref().map(|c| c.arch.clone())).filter(|s| !s.as_str().is_empty()).unwrap_or_else(|| record.arch.clone());
+    let version = link.and_then(|l| l.remote_core.as_ref().and_then(|c| c.version.clone())).or_else(|| record.version.clone());
+    let core = link.and_then(|l| l.remote_core.as_ref().map(|c| Line::cleaned(&c.epoch.get().to_string())));
+    let starts_at_login = link.and_then(|l| l.remote_core.as_ref().and_then(|c| c.runs_without_login)).or(record.runs_without_login);
+    let address = record.how.target().or_else(|| record.addresses.first()).and_then(|addr| see.here(addr.clone()));
+    let problem = link.and_then(|l| l.problem.clone());
+    let said = link.and_then(|l| l.said.clone()).and_then(|text| see.here(text));
+    let doing = link.and_then(|l| l.doing.clone()).or_else(|| record.update.as_ref().map(|u| u.stage.clone()).filter(|s| !s.as_str().is_empty()));
+    let seen = link.and_then(|l| l.since);
+    let can_update = (state == MachineState::NeedsUpdate).then_some(record.managed);
+
+    MachineRow { machine: record.machine, name: record.name.clone(), state, os, arch, version, problem, said, address, doing, core, can_update, starts_at_login, seen }
+}
+
+fn default_remote_start_rows() -> Vec<StartRow> {
+    vec![StartRow {
+        harness: HarnessId::new("pi").expect("pi is a valid harness id"),
+        name: Line::new("Pi").expect("Pi"),
+        state: StartState::Ready,
+        account: None,
+        accounts: None,
+        model: None,
+        needs: None,
+        skips_permissions: None,
+        install: None,
+    }]
+}

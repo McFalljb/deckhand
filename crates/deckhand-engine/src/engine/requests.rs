@@ -194,6 +194,14 @@ impl Own {
     pub fn epoch(&self) -> StoreEpoch {
         self.store.get(&()).expect("a core has a store").epoch
     }
+    /// This machine's own identity, chosen once when its store began.
+    pub fn machine(&self) -> MachineId {
+        self.store.get(&()).expect("a core has a store").machine
+    }
+    /// This run of the core, counted up at each start.
+    pub fn run(&self) -> Serial {
+        self.store.get(&()).expect("a core has a store").run
+    }
     /// A request that is over needn't be kept any longer.
     pub(super) fn let_go(&mut self, ids: &[RequestId]) {
         for id in ids {

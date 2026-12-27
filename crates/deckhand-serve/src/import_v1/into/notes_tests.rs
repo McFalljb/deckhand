@@ -233,7 +233,7 @@ fn forgotten_locked_holds_notes_and_timelines_and_imports_nothing() {
 
     let prev = root.join("previous");
     import_into_stage(&places, &read::read(&places), &prev, None).unwrap();
-    fs::set_permissions(&forgotten_path, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&forgotten_path, fs::Permissions::from_mode(0o000)).unwrap();
     let v1 = read::read(&places);
     let stage = root.join("stage");
     let report = import_into_stage(&places, &v1, &stage, Some(&prev)).unwrap();
@@ -699,7 +699,7 @@ fn an_inaccessible_store_is_not_an_absent_store() {
     let prev = root.join("previous");
     import_into_stage(&places, &v1, &prev, Some(&root.join("absent"))).unwrap();
     let _restore = ChmodRestore(vec![(prev.clone(), 0o700)]);
-    fs::set_permissions(&prev, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&prev, fs::Permissions::from_mode(0o000)).unwrap();
     assert!(import_into_stage(&places, &v1, &root.join("stage"), Some(&prev)).is_err());
 }
 
@@ -710,19 +710,21 @@ fn superseded_pins_stay_in_history_only_on_return_from_v1() {
     let places = notes_fixture(&root);
     let user = root.join("home/deckhand/memory/USER.md");
     let pin = "- [kind:fact] Previous pin. <!-- ^mem_12340000 -->";
-    fs::write(&user, format!("{pin}\n")).unwrap();
+    fs::write(&user, format!("{pin}\n- [kind:fact] Edited separately. <!-- ^mem_12340003 -->\n")).unwrap();
     let prev = root.join("previous");
     import_into_stage(&places, &read::read(&places), &prev, None).unwrap();
     let end = " (superseded by ^mem_12340002 on 2026-12-26)\n";
     fs::write(&user, format!("- [kind:fact] Legacy. <!-- ^mem_12340001 -->{end}- [kind:fact] New pin. <!-- ^mem_12340002 -->\n")).unwrap();
-    fs::write(user.with_file_name("ARCHIVE.md"), format!("{pin}{end}")).unwrap();
+    fs::write(user.with_file_name("ARCHIVE.md"), format!("{pin}{end}- [kind:fact] Retired. <!-- ^mem_12340003 -->{end}")).unwrap();
     let stage = root.join("stage");
     import_into_stage(&places, &read::read(&places), &stage, Some(&prev)).unwrap();
     let (notes, history, _) = open_stage_notes(&places, &stage);
     assert!(notes[&v1_note_id("mem_12340002").unwrap()].pinned);
-    for id in ["mem_12340000", "mem_12340001"].map(|raw| v1_note_id(raw).unwrap()) {
+    for id in ["mem_12340000", "mem_12340001", "mem_12340003"].map(|raw| v1_note_id(raw).unwrap()) {
         assert!(!notes.contains_key(&id) && history.contains_key(&id), "{id}");
     }
+    assert!(history.values().any(|row| row.text == "Edited separately."));
+    assert!(history.values().any(|row| row.text == "Retired."));
 }
 
 #[test]
@@ -731,12 +733,19 @@ fn forgotten_short_text_cannot_hide_behind_unresolved_references() {
     let root = temp.path().canonicalize().unwrap();
     let places = notes_fixture(&root);
     let folder = root.join("home/deckhand/memory");
-    fs::write(folder.join("FORGOTTEN.md"), "- alpha (2026-12-26, ^mem_12340000)\n").unwrap();
     fs::write(folder.join("USER.md"), "- [kind:fact refs:sess_1234567812345678] alpha <!-- ^mem_12340001 -->\n").unwrap();
     fs::write(folder.join("ARCHIVE.md"), "- [kind:fact refs:sess_1234567812345678] alpha <!-- ^mem_12340002 --> (archived 2026-12-26)\n").unwrap();
-    let report = import_into_stage(&places, &read::read(&places), &root.join("stage"), None).unwrap();
+    let previous = root.join("previous");
+    let first = import_into_stage(&places, &read::read(&places), &previous, None).unwrap();
+    assert_eq!((first.notes_imported, first.history_imported), (1, 1));
+    fs::write(folder.join("FORGOTTEN.md"), "- alpha (2026-12-26, ^mem_12340000)\n").unwrap();
+    let report = import_into_stage(&places, &read::read(&places), &root.join("stage"), Some(&previous)).unwrap();
+    assert_eq!(report.notes_imported, 0);
     assert_eq!(report.notes_skipped_forgotten, 2);
     assert_eq!(report.history_imported, 0);
+    carry_forgotten(&places, &read::read(&places), &previous.join("core.db")).unwrap();
+    let (notes, history, _) = open_stage_notes(&places, &previous);
+    assert!(notes.is_empty() && history.is_empty());
 }
 
 #[test]

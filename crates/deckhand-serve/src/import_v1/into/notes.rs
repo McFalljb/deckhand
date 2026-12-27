@@ -46,7 +46,7 @@ use crate::import_v1::backup::check_private;
 use crate::import_v1::chats::{self, Chat};
 use crate::import_v1::read::{
     Lost, Not, V1,
-    notes::{Note as V1Note, Notes as V1Notes},
+    notes::{self as v1_notes, Note as V1Note, Notes as V1Notes},
     timelines::{self as v1_tl, Timeline as V1Timeline},
 };
 use crate::import_v1::{Places, safe};
@@ -175,18 +175,16 @@ pub fn import_into_stage(places: &Places, v1: &V1, stage: &Path, previous_v2: Op
                 return Ok(());
             }
             if notes_allowed {
-                for entry in &v1_forgotten {
-                    let note_id = entry.id.as_deref().and_then(v1_note_id);
-                    memory::brings_forgotten(cx, &entry.text, note_id);
-                }
+                let texts = prev.notes.iter().map(|(_, n)| &n.text).chain(prev.history.iter().map(|(_, n)| &n.text));
+                let translated = forgotten_with_refs(&v1_forgotten, texts);
+                bring_forgotten(cx, &v1_forgotten, translated);
                 report.forgotten_from_v1 = v1_forgotten.len();
             }
 
             // 2. Restore previous v2 active notes & history (filtered by the combined forgotten table).
             if !prev.notes.is_empty() {
                 if let Ok(found) = &v1.notes {
-                    let retired: BTreeSet<_> = all_notes(&found.it).filter(|n| is_superseded(&n.end)).filter_map(|n| v1_note_id(&n.id)).collect();
-                    prev.notes.retain(|(id, _)| !retired.contains(id));
+                    prev.retire_superseded(&found.it);
                 }
                 let outcomes = memory::brings_notes(cx, prev.notes)?;
                 for outcome in outcomes {
@@ -268,10 +266,11 @@ pub fn carry_forgotten(places: &Places, v1: &V1, v2_store: &Path) -> io::Result<
     let unit = core
         .try_unit(|cx| {
             cx.lasts();
-            for entry in entries {
-                let note_id = entry.id.as_deref().and_then(v1_note_id);
-                memory::brings_forgotten(cx, &entry.text, note_id);
-            }
+            let sees = memory::unasked(cx.model, &Caller::UserHere {});
+            let notes = memory::notes(cx.model, &sees)?.map(|(_, n)| &n.text);
+            let history = memory::history(cx.model, &sees)?.map(|(_, n)| &n.text);
+            let translated = forgotten_with_refs(entries, notes.chain(history));
+            bring_forgotten(cx, entries, translated);
             Ok(())
         })
         .map_err(|_| io::Error::other("offline core broke while carrying forgotten prints"))?;
@@ -282,6 +281,22 @@ pub fn carry_forgotten(places: &Places, v1: &V1, v2_store: &Path) -> io::Result<
     Ok(out)
 }
 
+// An earlier import may already have appended an unresolved reference. Its short original text
+// still counts as an exact match, not a substring of the decorated text.
+fn forgotten_with_refs<'a>(entries: &[v1_notes::Forgotten], texts: impl Iterator<Item = &'a String>) -> BTreeSet<String> {
+    let forgotten: BTreeSet<_> = entries.iter().map(|e| &e.text).filter(|s| s.len() >= 3).collect();
+    texts.filter(|text| text.strip_suffix(')').and_then(|s| s.rsplit_once(" (ref: sess_")).is_some_and(|(body, _)| forgotten.contains(&v1_notes::folded(body)))).cloned().collect()
+}
+
+fn bring_forgotten(cx: &mut deckhand_core::engine::Cx<'_>, entries: &[v1_notes::Forgotten], translated: BTreeSet<String>) {
+    for entry in entries {
+        memory::brings_forgotten(cx, &entry.text, entry.id.as_deref().and_then(v1_note_id));
+    }
+    for text in translated {
+        memory::brings_forgotten(cx, &text, None);
+    }
+}
+
 // ---- previous v2 inspection (read-only via scratch copy)
 
 #[derive(Default)]
@@ -289,6 +304,28 @@ struct PreviousV2 {
     forgotten: Vec<Forgotten>,
     notes: Vec<(NoteId, Note)>,
     history: Vec<(NoteId, Archived)>,
+}
+
+impl PreviousV2 {
+    fn retire_superseded(&mut self, notes: &V1Notes) {
+        let mut retired = BTreeMap::new();
+        for note in all_notes(notes).filter(|n| is_superseded(&n.end)) {
+            if let Some(id) = v1_note_id(&note.id) {
+                retired.insert(memory::changed_note_id(&id, &note.text), note);
+                retired.insert(id, note);
+            }
+        }
+        self.notes.retain(|(id, old)| {
+            let Some(note) = retired.get(id) else { return true };
+            // A different edit made in the other store must not be discarded with the old pin.
+            if old.text != note.text {
+                let archived =
+                    Archived { owner: old.owner.clone(), text: old.text.clone(), at: old.at, by: old.by.clone(), error: old.error.clone(), chats: old.chats.clone(), why: Some(note.end.clone()) };
+                self.history.push((memory::changed_note_id(id, &old.text), archived));
+            }
+            false
+        });
+    }
 }
 
 fn present(path: &Path) -> io::Result<bool> {

@@ -121,7 +121,8 @@ pub static PI: Flags = {
         flag("--list-models", None, EXITS),
         short("--help", 'h', None, EXITS),
         short("--version", 'v', None, EXITS),
-        flag("--api-key", One, Never("Every program of yours could read the key.")),
+        // (its name is last: what follows it looks like a key to `deckhand_files::secrets`)
+        Flag { value: One, means: Never("Every program of yours could read the key."), short: Option::None, name: "--api-key" },
         flag("--no-tools", None, Never("Deckhand's own tools would be gone.")),
     ];
     Flags { these: F, others: false, joins: false, thinks: &["off", "minimal", "low", "medium", "high", "xhigh"], never_asks: Option::None }

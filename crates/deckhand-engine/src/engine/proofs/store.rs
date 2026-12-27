@@ -119,3 +119,100 @@ fn no_change_is_missed_whichever_table_it_is_in() {
     desk.core.news(None, |cx| probe::does(cx, "loose screen x; set a 1; live b 2")).unwrap();
     assert_eq!(desk.core.model.follows_each_change(), ["probe"]);
 }
+
+/// What is only in the store is there with its unit, or not at all, whatever becomes of that: in every order of five things. A unit writes a
+/// row that is in memory, too, so the two always say the same.
+#[test]
+fn a_far_row_is_there_with_its_unit_or_not_at_all() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Then {
+        Done,
+        /// And it is on the drive.
+        Lasts,
+        Refused,
+        /// The disk is full, and somebody wanted it.
+        Full,
+        /// The same, and it has happened.
+        Owed,
+        Ends(Ends),
+    }
+    const ALL: [Then; 7] = [Then::Done, Then::Lasts, Then::Refused, Then::Full, Then::Owed, Then::Ends(Ends::Killed), Then::Ends(Ends::PowerCut)];
+    const LONG: u32 = 4;
+    fn there(cx: &Cx<'_>) -> [Option<String>; 2] {
+        [Probe::read_far(cx, "a").unwrap(), cx.model[Probe].row("a").map(String::from)]
+    }
+    let mut lost = 0;
+    for nth in 0..ALL.len().pow(LONG) {
+        let order: Vec<_> = (0..LONG).map(|at| ALL[nth / ALL.len().pow(at) % ALL.len()]).collect();
+        let mut desk = Desk::new();
+        // What it says, the store has, and the drive.
+        let [mut now, mut stored, mut on_drive] = [const { None::<usize> }; 3];
+        for (n, then) in order.iter().enumerate() {
+            let is_full = matches!(then, Then::Full | Then::Owed);
+            desk.there.0.borrow_mut().trouble = is_full.then(full);
+            let write = |cx: &mut Cx<'_>| {
+                // (each other time it goes)
+                let row = (n % 2 == 0).then(|| n.to_string());
+                match &row {
+                    Some(row) => cx.model[Probe].far().insert("a".into(), row.clone()),
+                    None => cx.model[Probe].far().remove("a".into()),
+                }
+                if let Some(row) = &row {
+                    cx.model[Probe].set("a", row)
+                } else {
+                    cx.model[Probe].unset("a")
+                }
+                assert_eq!(there(cx), [row.clone(), row], "a unit reads what it has written");
+            };
+            let is_there = (n % 2 == 0).then_some(n);
+            match then {
+                Then::Done | Then::Lasts => {
+                    desk.does(|cx| {
+                        write(cx);
+                        if *then == Then::Lasts {
+                            cx.lasts();
+                        }
+                    });
+                    (now, stored) = (is_there, is_there);
+                    on_drive = if *then == Then::Lasts { is_there } else { on_drive };
+                }
+                Then::Refused | Then::Full => {
+                    let refused = desk.tries(|cx| {
+                        write(cx);
+                        if *then == Then::Full { Ok(()) } else { Err(full()) }
+                    });
+                    assert_eq!(refused.is_ok(), *then == Then::Full, "what the unit itself said");
+                }
+                Then::Owed => {
+                    desk.happens(write);
+                    now = is_there;
+                }
+                Then::Ends(how) => {
+                    lost += usize::from(now != stored || *how == Ends::PowerCut && stored != on_drive);
+                    desk.restart(*how);
+                    stored = if *how == Ends::PowerCut { on_drive } else { stored };
+                    now = stored;
+                }
+            }
+            desk.there.0.borrow_mut().trouble = None;
+            desk.does(|cx| assert_eq!(there(cx), [now.map(|n| n.to_string()), now.map(|n| n.to_string())], "{order:?}, {n}"));
+        }
+    }
+    assert!(lost > 100, "{lost}");
+}
+
+/// Whoever took that for *nothing there* would write over it. The core goes on, and reads it once it can.
+#[test]
+fn a_far_row_that_cant_be_read_is_said_to_be_that() {
+    let mut desk = Desk::new();
+    desk.does(|cx| cx.model[Probe].far().insert("a".into(), "1".into()));
+    desk.there.0.borrow_mut().store.insert(("far/probe".into(), "\"b\"".into()), "{\"new\":1}".into());
+    desk.restart(Ends::Killed);
+    assert!(desk.there.0.borrow().notes.is_empty(), "the start doesn't look");
+    let reads = |desk: &mut Desk, key: &str| desk.tries(|cx| Probe::read_far(cx, key)).map_err(|why| why.code());
+    assert_eq!([reads(&mut desk, "a"), reads(&mut desk, "b"), reads(&mut desk, "c")], [Ok(Some("1".into())), Err(ErrorCode::CoreOutdated), Ok(None)]);
+    desk.there.0.borrow_mut().is_broken = true;
+    assert_eq!([reads(&mut desk, "a"), reads(&mut desk, "c")], [Err(ErrorCode::NoAccess), Err(ErrorCode::NoAccess)]);
+    desk.there.0.borrow_mut().is_broken = false;
+    assert_eq!(reads(&mut desk, "a"), Ok(Some("1".into())));
+}

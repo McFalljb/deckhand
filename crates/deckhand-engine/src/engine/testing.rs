@@ -38,7 +38,7 @@ use deckhand_protocol::{
     view::{OneView, Replica, Selector, ViewName},
 };
 
-use deckhand_files::sqlite::memory::Index;
+use deckhand_files::sqlite::{memory::Index, rows::FAR};
 use sha2::Digest as _;
 
 use super::{
@@ -142,6 +142,8 @@ pub struct World {
     /// What the holder says of the store when a core begins.
     pub marked_before: Marked,
     pub unreadable: bool,
+    /// A row that is asked for alone can't be read: a page of the file is broken.
+    pub is_broken: bool,
     pub revision: u64,
     /// The last commit that the holder was told of.
     marked: u64,
@@ -257,7 +259,15 @@ impl Storage for There {
             return Err("it isn't a store".into());
         }
         let row = |((table, key), row): (&(String, String), &String)| Stored { table: table.clone(), key: key.clone(), row: row.clone() };
-        Ok(Found { rows: world.store.iter().map(row).collect(), revision: world.revision, may_lack: world.may_lack, marked: world.marked_before })
+        let is_near = |it: &(&(String, String), &String)| !it.0.0.starts_with(FAR);
+        Ok(Found { rows: world.store.iter().filter(is_near).map(row).collect(), revision: world.revision, may_lack: world.may_lack, marked: world.marked_before })
+    }
+    fn row(&self, table: &str, key: &str) -> Result<Option<String>, Refusal> {
+        let world = self.0.borrow();
+        if world.is_broken {
+            return Err(Refusal::new(ErrorCode::NoAccess, "Deckhand's store can't be read."));
+        }
+        Ok(world.store.get(&(table.into(), key.into())).cloned())
     }
     fn commit(&mut self, changes: &[Change], lasts: Lasts) -> Result<u64, Refusal> {
         let mut world = self.0.borrow_mut();

@@ -10,6 +10,8 @@ use std::{
     time::Duration,
 };
 
+use serde::{Serialize, de::DeserializeOwned};
+
 use deckhand_holder_wire::{
     ChildKey,
     launch::{Launch, Role},
@@ -43,7 +45,12 @@ use super::{
     requests::Asked,
 };
 use crate::{
-    model::{IsNews, Model, News, place::Place},
+    limits::FAR_READS_MAX,
+    model::{
+        IsNews, Model, News,
+        place::Place,
+        rows::{Far, json},
+    },
     views::See,
 };
 
@@ -223,6 +230,8 @@ pub(super) struct Turn {
     pub lasts: bool,
     /// The core ends after it: `ends`.
     pub ends: Option<Ending>,
+    /// How many rows it has read: `Cx::read`.
+    pub reads: Cell<usize>,
 }
 impl Turn {
     fn all_begun(&self) -> impl Iterator<Item = &Begun> {
@@ -338,6 +347,17 @@ impl Cx<'_> {
     /// What the caller means by a path. `base`: the folder of their session.
     pub fn place(&self, arg: &FileArg, base: Option<&Place>) -> Result<Place, Refusal> {
         self.see().place(arg, base)
+    }
+    /// A row that isn't in the model, as this unit has it by now. `None`: there is none. **Refused, nobody can tell:** the disk is broken, or
+    /// a newer Deckhand wrote it. Then nothing may be decided as if there were none. Read before you write over one.
+    pub fn read<K: Ord + Serialize, V: Clone + DeserializeOwned>(&self, table: &Far<K, V>, key: &K) -> Result<Option<V>, Refusal> {
+        table.find(key).map_or_else(|| self.read_store(table.name(), &json(key))?.map(|row| table.parsed(&row)).transpose(), Ok)
+    }
+    fn read_store(&self, table: &str, key: &str) -> Result<Option<String>, Refusal> {
+        if self.turn.reads.replace(self.turn.reads.get() + 1) >= FAR_READS_MAX {
+            return Err(Refusal::new(ErrorCode::TooLarge, "This would read too much of Deckhand's store at once."));
+        }
+        self.io.row(table, key)
     }
     /// One that was never used, and never will be again.
     pub fn new_id<K: Kind<Local = Seq>>(&mut self) -> Id<K> {

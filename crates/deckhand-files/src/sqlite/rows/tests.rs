@@ -8,14 +8,16 @@ use std::{collections::BTreeMap, fs};
 
 fn open(path: &Path, start: &str) -> Result<Rows, OpenError> {
     let (rows, all) = Rows::open(path, start)?;
-    assert!(all == Rows::load(&rows.connection).unwrap());
+    assert!(all.iter().map(|[table, key, row]| ((table.clone(), key.clone()), row.clone())).eq(map(&rows).into_iter().filter(|((table, _), _)| !table.starts_with(FAR))));
     Ok(rows)
 }
 
 type Map = BTreeMap<(String, String), String>;
 
+/// All that there is, also what is far.
 fn map(rows: &Rows) -> Map {
-    Rows::load(&rows.connection).unwrap().into_iter().map(|[table, key, row]| ((table, key), row)).collect()
+    let mut all = rows.connection.prepare(r#"SELECT "table", key, row FROM rows"#).unwrap();
+    all.query_map([], |row| Ok(((row.get(0)?, row.get(1)?), row.get(2)?))).unwrap().collect::<Result<_, _>>().unwrap()
 }
 
 /// One of a few keys, and how long its text is, if it gets one.
@@ -224,7 +226,7 @@ impl Told {
 }
 
 fn key_of(key: u8) -> (String, String) {
-    (["tabs", "requests"][usize::from(key % 2)].into(), format!("\"{key}\""))
+    (["tabs", "requests", "far/entries"][usize::from(key % 3)].into(), format!("\"{key}\""))
 }
 fn text(key: u8, length: u16) -> String {
     format!("{key}:{length}:{}", "é".repeat(usize::from(length)))
@@ -583,12 +585,22 @@ fn a_damaged_store_is_refused_or_right_and_stays_as_it_is() {
     // (somebody's empty database)
     Connection::open(&other).unwrap().execute_batch("PRAGMA journal_mode = wal; CREATE TABLE a (n); DROP TABLE a").unwrap();
     all.push(("it has no tables".into(), [fs::read(&other).unwrap(), vec![]]));
-    let mut refused = 0;
+    let (mut refused, mut far_refused) = (0, 0);
     for (what, bytes) in &all {
         fs::write(&path, &bytes[0]).unwrap();
         fs::write(&log, &bytes[1]).unwrap();
-        match open(&path, "1") {
-            Ok(rows) => assert!(map(&rows) == whole, "{what}, and nobody says so"),
+        match Rows::open(&path, "1") {
+            Ok((rows, near)) => {
+                assert!(near.len() == whole.keys().filter(|(table, _)| !table.starts_with(FAR)).count(), "{what}, and nobody says so");
+                assert!(near.into_iter().all(|[table, key, row]| whole.get(&(table, key)) == Some(&row)), "{what}, and nobody says so");
+                // (one that is far is right, or whoever asks hears that it can't be read: never that it isn't there)
+                for ((table, key), row) in whole.iter().filter(|((table, _), _)| table.starts_with(FAR)) {
+                    match rows.row(table, key) {
+                        Ok(found) => assert!(found.as_ref() == Some(row), "{what}, and nobody says so of {key}"),
+                        Err(_) => far_refused += 1,
+                    }
+                }
+            }
             Err(why) => {
                 assert!(matches!(why, OpenError::Damaged), "{what}: {why}");
                 assert!([fs::read(&path).unwrap(), fs::read(&log).unwrap()] == *bytes, "{what}: it was changed");
@@ -596,7 +608,7 @@ fn a_damaged_store_is_refused_or_right_and_stays_as_it_is() {
             }
         }
     }
-    assert!(refused > pages / 2 + 4 && refused < all.len(), "{refused} of {}", all.len());
+    assert!(refused > 4 && refused < all.len() && far_refused > 0, "{refused} of {}, and {far_refused} far ones", all.len());
     [&path, &log].into_iter().zip(&good).for_each(|(path, good)| fs::write(path, good).unwrap());
     assert!(map(&open(&path, "1").unwrap()) == whole, "and it is all there when the damage is gone");
 }

@@ -491,6 +491,30 @@ fn what_was_undone_comes_back_and_is_summed_up_anew() {
     assert_eq!(lines(&mut desk, &mut window).0, ["-", "-"]);
 }
 
+/// Two forgettings are undone, the second before anybody has looked through the timeline for the first. Another entry that says what the second one does
+/// comes back all the same, and the summary that was made without it goes.
+#[test]
+fn what_two_undos_at_once_bring_back_is_all_there() {
+    let (mut desk, mut window) = a_desk();
+    // (so many that a look takes some steps)
+    let texts: Vec<_> = (0..20).map(|n| if n == 0 { "Again: Entry 10.".to_string() } else { format!("Entry {n}.") }).collect();
+    let entries: Vec<_> = texts.iter().map(|text| does(&mut desk, &mut window, log_in(SITE, text)).unwrap().entry).collect();
+    let [ten, last] = [10, 19].map(|n| {
+        let change = does(&mut desk, &mut window, forget_entry(&entries[n])).unwrap().change;
+        looked_through(&mut desk);
+        change
+    });
+    let NapTask { block, halves } = reads(&mut desk, &mut window, of(SITE)).nap.unwrap();
+    assert_eq!((block.first(), told_as(&halves)), (0, vec!["-".to_string(), texts[1].clone()]));
+    does(&mut desk, &mut window, nap(&block, "Only the second.")).unwrap();
+    undoes(&mut desk, &mut window, one(last)).unwrap();
+    undoes(&mut desk, &mut window, one(ten)).unwrap();
+    assert!(is_looking(&desk));
+    looked_through(&mut desk);
+    let next = reads(&mut desk, &mut window, of(SITE)).nap.unwrap();
+    assert_eq!((next.block.first(), next.block.rev, told_as(&next.halves)), (0, block.rev + 1, texts[..2].to_vec()));
+}
+
 /// An entry is forgotten and comes back, and then somebody saves a note that says just that. To forget the entry again would forget the note, too, and
 /// nobody has said that.
 #[test]

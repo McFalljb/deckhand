@@ -1217,7 +1217,7 @@ proptest! {
     /// Any mutation to a companion file's name, bytes, or executable bit produces a distinct manifest hash.
     #[test]
     fn prop_companion_file_mutations_always_change_hash(
-        name_a in "[a-z][a-z0-9_-]{0,12}\\.txt",
+        name_a in "[a-z][a-z0-9_-]{0,12}",
         body_a in proptest::collection::vec(any::<u8>(), 0..64),
         body_b in proptest::collection::vec(any::<u8>(), 0..64),
         exec_a in any::<bool>(),
@@ -1227,7 +1227,8 @@ proptest! {
         let make = |name: &str, body: &[u8], exec: bool| {
             let d = Disk::default();
             d.put("/w/s/SKILL.md", "---\nname: s\ndescription: d\n---\n");
-            let p = format!("/w/s/{name}");
+            // Keep both names eligible for a manifest, even when the generated stem starts with id_ or contains token.
+            let p = format!("/w/s/asset-{name}.md");
             d.put(&p, body.to_vec());
             d.mode(&p, if exec { 0o755 } else { 0o644 });
             scan_assets(&mut d.files(), &dir, &dir).unwrap().unwrap().hash

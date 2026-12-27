@@ -23,14 +23,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
-from rust_source import PUB, blank, end_of, read
+from rust_source import PUB, blank, end_of, packages, read
 
 CRATES = Path("crates")
 CORE = CRATES / "deckhand-core/src"
 ENGINE = CRATES / "deckhand-engine/src"
 # The engine, and each domain that has a package of its own. In all of them a part stands where it would in deckhand-core.
-SPLIT = sorted(it for it in CRATES.glob("deckhand-*/src") if it == ENGINE or re.search(
-    rf"^pub use {it.parent.name.replace('-', '_')} as \w+;", (CORE / "lib.rs").read_text(encoding="utf-8"), re.M))
+SPLIT = [CRATES / name / "src" for name in packages()]
 PACKAGES = {it.parent.name.replace("-", "_"): it.parent.name.removeprefix("deckhand-") for it in SPLIT}
 # What the core may use of our other crates: it is data, or works only on what it is given. All else may read, write, lock,
 # connect or start something, and so may whatever is new.

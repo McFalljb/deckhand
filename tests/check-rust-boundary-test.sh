@@ -17,7 +17,7 @@ wrong() { echo "check-rust-boundary-test: FAILED: $1"; failed=1; }
 core="$T/domains/crates/deckhand-core/src" # (`settings` and the engine stand in packages of their own, as in the real one)
 small_core() {
   rm -rf "$T/domains"; mkdir -p "$core"/{engine,docs,activity,sessions,web} "$T"/domains/crates/deckhand-{engine/src/engine,settings/src/settings}
-  echo 'pub use deckhand_settings as settings;' > "$core/lib.rs"
+  printf 'pub use deckhand_engine::{model, views};\npub use deckhand_settings as settings;\n' > "$core/lib.rs"
   echo 'mod settings; pub use settings::*;' > "$core/../../deckhand-settings/src/lib.rs"
   echo 'pub struct Cx;' > "$core/../../deckhand-engine/src/engine/mod.rs"
   cat > "$core/tables.rs" <<'RUST'
@@ -236,6 +236,7 @@ const SAID: &str = "std::fs::copy(a, b)";
 RUST
 echo 'fn f(it: &str) { it.parse::<jiff::ZonedDateTime>() }' >> crates/deckhand-settings/src/settings/mod.rs
 sed -i.bak 's/waitid/waits/' window/src/git/run.rs
+rm crates/deckhand-terminal/clippy.toml crates/deckhand-policy/clippy.toml; echo 'disallowed-methods = []' > crates/deckhand-policy/clippy.toml
 echo more >> tests/readonly-corpus/words.txt; rm tests/import-v1/box.py
 sed -i.bak '/^\[lints\]$/,/^workspace/d' crates/deckhand-os/Cargo.toml
 sed -i.bak 's/^deckhand-core\.workspace = true$/deckhand-core = { workspace = true, features = ["sim"] }/' crates/deckhand-serve/Cargo.toml
@@ -264,6 +265,8 @@ modules: listed in this script, but not so any more: 1 crates/deckhand-policy/sr
 modules: crates/deckhand-core/src/forgotten/mod.rs is declared in none of: crates/deckhand-core/src/lib.rs crates/deckhand-core/src/main.rs
 modules: crates/deckhand-core/src/jobs/mod.rs is declared in none of: crates/deckhand-core/src/lib.rs crates/deckhand-core/src/main.rs
 modules: crates/deckhand-serve/src/edge/forgotten.rs is declared in none of: crates/deckhand-serve/src/edge/mod.rs crates/deckhand-serve/src/edge.rs
+clippy: crates/deckhand-policy/clippy.toml isn't a link to ../deckhand-core/clippy.toml
+clippy: crates/deckhand-terminal/clippy.toml isn't a link to ../deckhand-core/clippy.toml
 domains: crates/deckhand-settings/src/settings/mod.rs: \`settings\` uses \`toolset\`, which comes after it in \`domains!\` (tables.rs)
 raw-read: $EDGE has 1, $LIST says 0
 file-acts: $EDGE has 1, $LIST says 0
@@ -288,11 +291,9 @@ crate() { # FOLDER NAME
   printf '[package]\nname = "%s"\nversion = "0.0.0"\nedition = "2024"\n' "$2" > "$T/lint/$1/$2/Cargo.toml"
 }
 for at in . window; do printf '[workspace]\nresolver = "3"\nmembers = ["crates/*"]\nexclude = ["window"]\n' > "$T/lint/$at/Cargo.toml"; done
-crate crates deckhand-core; crate crates deckhand-serve; crate window/crates deckhand-app-tab
+crate crates deckhand-core; crate crates deckhand-engine; crate crates deckhand-serve; crate window/crates deckhand-app-tab
 cp "$ROOT/crates/deckhand-core/clippy.toml" "$T/lint/crates/deckhand-core/"
-for part in engine settings policy terminal; do # (each package has to have its own: Clippy reads only the one beside the manifest)
-  cmp -s "$ROOT/crates/deckhand-core/clippy.toml" "$ROOT/crates/deckhand-$part/clippy.toml" || wrong "deckhand-$part/clippy.toml isn't the core's"
-done
+cp -P "$ROOT/crates/deckhand-engine/clippy.toml" "$T/lint/crates/deckhand-engine/" # (a link: Clippy goes along it)
 lint() { # FOLDER CRATE BODY MESSAGE: Clippy says MESSAGE, or nothing when it is empty
   echo "pub fn planted() { $3 }" > "$T/lint/$1/crates/$2/src/lib.rs"
   local got passed=1; got=$(cd "$T/lint/$1" && CARGO_TARGET_DIR="$T/lint/target" cargo clippy --quiet --offline -p "$2" -- -D warnings 2>&1) || passed=
@@ -305,6 +306,7 @@ fork='disallowed method `std::os::unix::process::CommandExt::pre_exec`'
 lint . deckhand-core "$CALL" "$fork|disallowed type \`std::process::Command\`"
 lint . deckhand-serve "$CALL" "$fork"
 lint window deckhand-app-tab "$CALL" "$fork"
+lint . deckhand-engine 'let _ = std::fs::read("x");' 'disallowed method `std::fs::read`'
 while IFS='|' read -r body said; do
   lint . deckhand-core "$body" "$said"
   lint . deckhand-serve "$body" ""

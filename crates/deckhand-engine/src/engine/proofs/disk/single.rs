@@ -198,12 +198,19 @@ fn an_exchange_is_all_or_nothing_on_both_disks() {
         fs::create_dir(root.join("w").join(name)).unwrap();
         fs::write(root.join("w").join(name).join("a"), text).unwrap();
     }
+    struct Side<'a> {
+        files: Box<dyn Files>,
+        steps: &'a Steps,
+        root: &'a Path,
+        read: &'a dyn Fn() -> [String; 2],
+        replaces: Box<dyn FnOnce()>,
+    }
     let steps = Steps::default();
-    let sides: [(Box<dyn Files>, &Steps, &Path, &dyn Fn() -> [String; 2], Box<dyn FnOnce()>); 2] = [
-        (Box::new(made_up.files()), made_up.steps(), Path::new("/"), &read_made_up, Box::new(replaces_made_up)),
-        (Box::new(real(&root.join("home/ada"), &steps)), &steps, &root, &read_real, Box::new(replaces_real)),
+    let sides = [
+        Side { files: Box::new(made_up.files()), steps: made_up.steps(), root: Path::new("/"), read: &read_made_up, replaces: Box::new(replaces_made_up) },
+        Side { files: Box::new(real(&root.join("home/ada"), &steps)), steps: &steps, root: &root, read: &read_real, replaces: Box::new(replaces_real) },
     ];
-    for (mut files, steps, root, read, replaces) in sides {
+    for Side { mut files, steps, root, read, replaces } in sides {
         let at = |files: &mut dyn Files, name: &str| {
             let Found { real, is } = files.at(&Place::new(root.join("w").join(name).to_str().unwrap()).unwrap(), Last::Itself).unwrap();
             Item { at: real, is: is.unwrap() }

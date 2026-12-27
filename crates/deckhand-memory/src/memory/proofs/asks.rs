@@ -898,6 +898,8 @@ fn no_way_tells_a_key_or_an_address() {
     has_chats(&mut desk, &[own]);
     let note = plants(&mut desk, "note_a1", Note { error: Some(text.clone()), ..a_note(Owner::Everyone, &text) });
     brought(&mut desk, "tl_a1", site(), &[text.clone(), text.clone()]).unwrap();
+    // (the key begins on one page and ends on the next)
+    let text = format!("{}{text}", "a ".repeat((PAGE_BYTES_MAX - 20) / 2));
     let skill = db::Own { id: "deploy".into(), version: "1".into(), owner: db::Owner::Everyone, title: address.into(), text, at: 10, note: None };
     desk.there.0.borrow_mut().index.as_mut().unwrap().takes_own("skills", &[skill]).unwrap();
     let entry = MemoryRef::Entry(EntryRef { timeline: "tl_a1".parse().unwrap(), number: 0, rev: NoteRev([0; 4]) });
@@ -906,7 +908,11 @@ fn no_way_tells_a_key_or_an_address() {
         heard.push(format!("{:?}", does(&mut desk, &mut window, search).unwrap()));
     }
     for what in [with_tools(&turns("long", 1, 1)), open(&chat("long")), open(&MemoryRef::Note(note.note, None)), open(&entry), open(&MemoryRef::Skill("deploy".parse().unwrap()))] {
-        heard.push(format!("{:?}", does(&mut desk, &mut window, what).unwrap()));
+        let page = does(&mut desk, &mut window, what.clone()).unwrap();
+        heard.push(format!("{page:?}"));
+        if page.after.is_some() {
+            heard.push(format!("{:?}", does(&mut desk, &mut window, MemoryOpen { after: page.after, ..what }).unwrap()));
+        }
     }
     let pieces = |table: &str, column: &str| format!("SELECT instr({column}, 'ada@') || instr({column}, 'ghp') || instr({column}, 'marker') FROM {table}");
     for (table, column) in [("events", "body"), ("notes", "text"), ("notes", "error"), ("timeline_entries", "text")] {
@@ -919,7 +925,7 @@ fn no_way_tells_a_key_or_an_address() {
     heard.extend(disk.tree("/home/ada/out").iter().map(|line| String::from_utf8(disk.get(format!("/home/ada/out/{}", line.split(' ').next().unwrap())).unwrap_or_default()).unwrap()));
     assert!(heard.iter().filter(|it| it.contains("REDACTED EMAIL")).count() > 8, "{heard:#?}");
     for told in heard {
-        assert!(!told.contains(&key[4..]) && !told.contains("ada@mail"), "{told}");
+        assert!(!told.contains(&key[4..14]) && !told.contains(&key[30..]) && !told.contains("ada@mail"), "{told}");
     }
 }
 /// The chats that a note names are only told to whoever sees these.

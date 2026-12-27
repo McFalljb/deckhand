@@ -122,10 +122,12 @@ impl Question for MemoryOpen {
     }
 }
 fn a_skill(id: &SkillId, name: &str, text: &str, after: usize) -> Result<MemoryOpenReply, Refusal> {
+    // (cut only then: a key over the end of a page would be found on neither)
+    let text = tells(text);
     let rest = text.get(after..).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "`after` is what the page before gave."))?;
     let upto = rest.floor_char_boundary(PAGE_BYTES_MAX);
     let after = (upto < rest.len()).then(|| Line::cleaned(&(after + upto).to_string()));
-    Ok(MemoryOpenReply { after, ..opened(MemoryRef::Skill(id.clone()), name, tells(&rest[..upto]), Wall::at(0)) })
+    Ok(MemoryOpenReply { after, ..opened(MemoryRef::Skill(id.clone()), name, rest[..upto].to_owned(), Wall::at(0)) })
 }
 
 /// The title and the time were what the index said of it.

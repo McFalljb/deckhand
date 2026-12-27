@@ -322,8 +322,9 @@ fn is_known(cx: &mut Cx<'_>, of: &Where, known: Known) {
     if let Some(Ok(list)) = &known.list {
         cx.model[Harnesses].lists.insert(id.clone(), list.clone());
     }
-    cx.model[Harnesses].seen.insert(id, known);
+    cx.model[Harnesses].seen.insert(id.clone(), known);
     tells(cx);
+    cx.tell(super::News::Accounts(id));
 }
 /// **Nobody reads an account's folder as files, and nothing in it is a project.** (The one that the user's own shell has can be one: it is
 /// as they made it.) What the user added and removed is in the store or in Antigravity's list, so a core says it before its first job: see
@@ -1134,6 +1135,7 @@ fn change(cx: &mut Cx<'_>, id: &HarnessId, folder: &Place, to: impl FnOnce(&mut 
     };
     to(&mut row);
     rows.insert(key, row);
+    cx.tell(super::News::Accounts(id.clone()));
     cx.lasts();
     Ok(())
 }

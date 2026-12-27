@@ -139,6 +139,9 @@ fn never_asks([project, everywhere]: [&Choice; 2]) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Applied {
+    /// As the program started, including the user's settings of that moment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<Line>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<(Line, From)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,13 +190,15 @@ pub(super) fn settles(see: &See<'_>, wish: &Wish, harness: &'static dyn Harness)
         _ => (vec![], ""),
     };
     let is_bare = wish.unwatched && own.others.iter().any(Given::weakens);
-    let theirs = if is_bare { &[][..] } else { &own.others };
+    // Keep the original choices, but never grant permission from history or from a script.
+    let fresh = harness.fresh_permissions() && !(by_hand && wish.gives_flags);
+    let theirs: Vec<_> = own.others.iter().filter(|flag| !is_bare && (!fresh || !flag.weakens())).cloned().collect();
     let mut falls = |why: Refusal| {
         warnings.push(Line::cleaned(&format!("The flags that are saved for {} in {whose} were left out. {}", facts.name, why.message())));
         theirs.to_vec()
     };
     let saved = flags::to_save(facts, &saved).map(|all| all.into_iter().filter(|it| by_hand || it.is_safe()).collect::<Vec<_>>());
-    let mut flags = saved.and_then(|saved| flags::merged(facts, &saved, theirs)).unwrap_or_else(&mut falls);
+    let mut flags = saved.and_then(|saved| flags::merged(facts, &saved, &theirs)).unwrap_or_else(&mut falls);
     if by_hand && never_asks(places) {
         flags::never_asks(facts, &mut flags);
     }

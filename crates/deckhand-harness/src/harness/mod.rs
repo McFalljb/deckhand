@@ -48,7 +48,7 @@ use deckhand_protocol::{
 };
 
 pub use accounts::{ANTIGRAVITY as ANTIGRAVITYS_ACCOUNTS, Accounts, CLAUDE as CLAUDES_ACCOUNTS, CODEX as CODEXS_ACCOUNTS, From};
-pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Found, Harness, Own, Ready, Types, Way, Which};
+pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Found, Harness, Lists, Own, Preparation, Prepared, Ready, Types, Way, Which, of};
 pub use choices::{Applied, account_for, asks_for, is_another_account};
 pub use composer::{Give, HeldId, How, What, drop_all, give, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
 pub use find::{Installed, installed};
@@ -111,6 +111,8 @@ state! {
 }
 #[derive(Debug)]
 pub enum News {
+    /// The folders of this harness were looked at, or its list changed.
+    Accounts(HarnessId),
     /// What became of a text that `give` took.
     Composed { held: HeldId, how: How },
     /// The user doesn't want this just now: `AgentReloadLater`.
@@ -190,6 +192,12 @@ impl Domain for Harnesses {
 /// The harnesses' own homes, whether their programs are installed here or not.
 pub fn homes(model: &Model) -> impl Iterator<Item = (&'static str, crate::model::place::Place)> + '_ {
     adapter::all(model).iter().filter_map(|it| Some((it.facts().harness, model.engine.home()?.inside(it.facts().home)?)))
+}
+
+/// Current account roots, with their names. A removed account never becomes the default here.
+pub fn accounts(model: &Model, id: &HarnessId) -> Result<Vec<activity::Account>, deckhand_protocol::error::Refusal> {
+    let all = accounts::all(model, adapter::of(model, id)?)?;
+    Ok(all.into_iter().filter(|it| !it.is_gone).map(|it| activity::Account { folder: it.folder, name: deckhand_protocol::text::Line::cleaned(it.name.as_str()) }).collect())
 }
 
 /// Whether an agent needs what is offered of its harness, and whether only a new start helps it (`AgentNeed.restart`):

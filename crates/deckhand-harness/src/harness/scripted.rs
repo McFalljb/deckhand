@@ -193,7 +193,7 @@ impl Harness for Scripted {
             Ok(_) => {
                 let text = files.read(&at, 100, Over::Refuse).expect("it was just there").bytes;
                 let began = str::from_utf8(&text).unwrap().parse().ok().map(Wall::at);
-                Found { them: vec![Conversation { conversation: conversation.clone(), folder: None, began }], whole: Ok(()) }
+                Found { them: vec![Conversation { conversation: conversation.clone(), file: None, folder: None, began }], whole: Ok(()) }
             }
         }
     }

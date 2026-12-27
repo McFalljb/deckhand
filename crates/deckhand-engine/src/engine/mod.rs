@@ -206,6 +206,8 @@ pub struct Core {
     held: Vec<ForHolder>,
     /// Tokens whose programs have ended, though nobody has said so. They are taken back at the end of the turn.
     ended: Vec<Sha256>,
+    /// Callers whose client runs are permanently revoked and must be forgotten immediately.
+    forgotten: Vec<Caller>,
     /// The drive doesn't have all commits yet.
     unsynced: bool,
     /// Until then nothing is begun that nobody asked for, nor written again.
@@ -256,6 +258,7 @@ impl Core {
             unit: UnitNo::default(),
             held: vec![],
             ended: vec![],
+            forgotten: vec![],
             // (what the core before this one stored, the drive may lack)
             unsynced: true,
             not_before: Moment(0),
@@ -312,7 +315,7 @@ impl Core {
             if self.life.is_over() {
                 return Ok(());
             }
-            if !self.end_questions()? && !self.end_tokens()? && !self.let_apps_in()? {
+            if !self.end_questions()? && !self.end_tokens()? && !self.forget_callers()? && !self.let_apps_in()? {
                 return self.let_go_of_too_many();
             }
         }
@@ -695,6 +698,8 @@ impl Core {
             None => came.unwrap_or_else(|| Err(unit.told.as_ref().err().cloned().expect("mistake refused"))),
         };
         self.leave(unit, None);
+        self.go_on_with_all()?;
+        self.look_whether_it_rests();
         Ok(result)
     }
     /// What somebody wants, or what is due. All of it is done, stored and shown, or none of it.
@@ -846,6 +851,7 @@ impl Core {
         for (link, why) in turn.ended {
             self.cut(link, why);
         }
+        self.forgotten.extend(turn.forgotten);
         if let Some(id) = of {
             match told {
                 Ok(Told::Reply(answer)) => self.over(id, answer),

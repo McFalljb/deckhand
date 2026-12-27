@@ -455,6 +455,19 @@ impl Core {
         let too_many = away.len().saturating_sub(CLIENTS_AWAY_MAX);
         self.forget(away[..too_many].iter().map(|(_, client)| *client).collect())
     }
+    /// Disposes of client runs whose callers were permanently revoked, immediately sending `links::News::Left`.
+    pub(super) fn forget_callers(&mut self) -> Result<bool, Broken> {
+        let callers = std::mem::take(&mut self.forgotten);
+        if callers.is_empty() {
+            return Ok(false);
+        }
+        let gone: BTreeSet<u64> = self.clients.0.iter().filter(|(id, client)| callers.contains(&client.of.caller) && self.model.engine.link_of(**id).is_none()).map(|(id, _)| *id).collect();
+        if gone.is_empty() {
+            return Ok(false);
+        }
+        self.forget(gone)?;
+        Ok(true)
+    }
     /// These runs of clients don't come back. Their questions go, what they wait for ends, and their answers aren't kept.
     pub(super) fn forget(&mut self, gone: BTreeSet<u64>) -> Ran {
         if gone.is_empty() {

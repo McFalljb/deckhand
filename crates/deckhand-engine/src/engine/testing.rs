@@ -886,6 +886,10 @@ impl Desk {
         self.check();
         came.expect("what the test does or claims in here is wrong")
     }
+    /// Whether the engine still retains watched-client state for `client`.
+    pub fn has_client(&self, client: u64) -> bool {
+        self.core.clients.0.contains_key(&client)
+    }
     /// Runs `what` through [`Core::try_unit`], returning `Err(not_stored)` if the durable commit fails.
     pub fn commits<T>(&mut self, what: impl FnOnce(&mut Cx<'_>) -> Result<T, Refusal>) -> Result<T, Refusal> {
         let mut is_through = false;

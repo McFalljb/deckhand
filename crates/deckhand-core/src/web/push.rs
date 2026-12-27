@@ -12,7 +12,7 @@ use std::{
 use aes_gcm::{Aes128Gcm, KeyInit as _, aead::AeadInOut as _};
 use deckhand_protocol::{
     command::desk::NoticeKind,
-    error::Refusal,
+    error::{ErrorCode, Refusal},
     id::DeviceId,
     settings::NotifyWhen,
     text::{Line, Secret, Wall},
@@ -398,11 +398,14 @@ fn generate_p256_secret(cx: &mut Cx<'_>) -> SecretKey {
     }
 }
 
-fn ensure_vapid(cx: &mut Cx<'_>) -> VapidKey {
+fn ensure_vapid(cx: &mut Cx<'_>) -> Option<VapidKey> {
     if let Some(existing) = cx.model[Web].push_vapid.get(&()).cloned()
         && validate_vapid_key(&existing).is_some()
     {
-        return existing;
+        return Some(existing);
+    }
+    if cx.model[Web].push_vapid.has_unread() {
+        return None;
     }
     let secret = generate_p256_secret(cx);
     let priv_bytes = secret.to_bytes();
@@ -410,7 +413,11 @@ fn ensure_vapid(cx: &mut Cx<'_>) -> VapidKey {
     let key = VapidKey { private_key: Secret::new(b64url_encode(priv_bytes.as_slice())), public_key: b64url_encode(pub_point.as_bytes()) };
     cx.model[Web].push_vapid.insert((), key.clone());
     cx.lasts();
-    key
+    Some(key)
+}
+
+fn vapid_unreadable() -> Refusal {
+    Refusal::new(ErrorCode::CoreOutdated, "Web Push settings were written by a newer Deckhand.")
 }
 
 /// Builds RFC 8292 `Authorization` header value: `vapid t=<es256_jwt>, k=<pub_b64url>`.
@@ -502,7 +509,7 @@ pub fn encrypt_aes128gcm(ua_pub_bytes: &[u8; 65], auth_secret: &[u8; 16], plaint
 
 /// `GET /api/push/config` (caller must have already verified BOTH cookie + page key).
 pub fn push_config_for(cx: &mut Cx<'_>, device: &DeviceId) -> Result<PushConfig, Refusal> {
-    let vapid = ensure_vapid(cx);
+    let vapid = ensure_vapid(cx).ok_or_else(vapid_unreadable)?;
     let count = cx.model[Web].push_subs.iter().filter(|(_, sub)| sub.device == *device).count();
     Ok(PushConfig { vapid_public_key: vapid.public_key, subscribed: count > 0, count })
 }
@@ -533,7 +540,7 @@ pub fn push_subscribe(cx: &mut Cx<'_>, device: &DeviceId, endpoint: &str, p256dh
         if existing_sub.device != *device && dev_count >= PUSH_PER_DEVICE_MAX {
             return Ok(SubscribeOutcome::TooManyForDevice);
         }
-        let _ = ensure_vapid(cx);
+        ensure_vapid(cx).ok_or_else(vapid_unreadable)?;
         let new_rev = next_rev(cx);
         cx.model[Web]
             .push_subs
@@ -546,7 +553,7 @@ pub fn push_subscribe(cx: &mut Cx<'_>, device: &DeviceId, endpoint: &str, p256dh
         if total_count >= PUSH_SUBS_MAX {
             return Ok(SubscribeOutcome::TooManyTotal);
         }
-        let _ = ensure_vapid(cx);
+        ensure_vapid(cx).ok_or_else(vapid_unreadable)?;
         let (new_id, new_rev) = next_id_and_rev(cx);
         cx.model[Web]
             .push_subs
@@ -610,10 +617,10 @@ pub(super) fn push_prune_orphans_if_clean(cx: &mut Cx<'_>) -> usize {
 // ---- Notification preference filtering & target routing ----
 
 /// Computes `(tag, url)` for a tapped push notification:
-/// session target first (`/#s/<local>`), jobs home second (`/#`), otherwise Deck (`/#deck`).
+/// session target first (`/#s/<session>`), jobs home second (`/#`), otherwise Deck (`/#deck`).
 pub fn push_target(notice: &Notice) -> (String, String) {
     if let Some(session) = notice.session {
-        return (format!("deckhand-s-{}", session.local), format!("/#s/{}", session.local));
+        return (format!("deckhand-s-{session}"), format!("/#s/{session}"));
     }
     if notice.job.is_some() || notice.kind == NoticeKind::Job {
         return ("deckhand-jobs".to_string(), "/#".to_string());
@@ -693,7 +700,11 @@ fn enqueue_payload(cx: &mut Cx<'_>, payload: PushPayload, only_device: Option<&D
     if targets.is_empty() {
         return 0;
     }
-    let _ = ensure_vapid(cx);
+    // If the persisted VAPID row is unreadable (`Kept::unread`), skip push delivery cleanly
+    // without touching `push_vapid` so the originating notice unit never rolls back.
+    if ensure_vapid(cx).is_none() {
+        return 0;
+    }
     let mut queue = cx.model[Web].push_queue.get(&()).cloned().unwrap_or_default();
     let mut queued = 0usize;
     for (device, sub_id, rev) in targets {

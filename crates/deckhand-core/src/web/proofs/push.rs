@@ -6,10 +6,11 @@
 use aes_gcm::{Aes128Gcm, KeyInit as _, aead::AeadInOut as _};
 use deckhand_protocol::{
     command::desk::{Done, NoticeKind, SettingSet},
-    id::{JobId, SessionId},
+    error::ErrorCode,
+    id::{JobId, MachineId, SessionId},
     settings::{NoticeSound, NotificationSettings, NotifyBy, NotifyWhen, Setting},
     text::Wall,
-    view::JobEnd,
+    view::{JobEnd, ViewName},
 };
 use hkdf::Hkdf;
 use p256::{
@@ -26,9 +27,9 @@ use crate::{
     engine::testing::Ends,
     model::place::Words,
     web::{
-        PUSH_ENDPOINT_MAX, PUSH_JWT_TTL_SECS, PUSH_PER_DEVICE_MAX, PUSH_QUEUE_MAX, PUSH_RECORD_SIZE, PUSH_SUBS_MAX, PUSH_VAPID_SUBJECT, SubscribeOutcome, TestPushOutcome, Web, b64url_decode,
-        b64url_encode, encrypt_aes128gcm, notify_push, push_config_for, push_delivery_result, push_queue_len, push_subscribe, push_take_dispatch, push_target, push_test, push_unsubscribe,
-        validate_endpoint_origin, validate_subscriber_keys, vapid_auth_header,
+        DEVICE_IDLE_SECS, PUSH_ENDPOINT_MAX, PUSH_JWT_TTL_SECS, PUSH_PER_DEVICE_MAX, PUSH_QUEUE_MAX, PUSH_RECORD_SIZE, PUSH_SUBS_MAX, PUSH_VAPID_SUBJECT, SubscribeOutcome, TestPushOutcome, Web,
+        b64url_decode, b64url_encode, encrypt_aes128gcm, notify_push, push_config_for, push_delivery_result, push_queue_len, push_subscribe, push_take_dispatch, push_target, push_test,
+        push_unsubscribe, touch_last_seen, validate_endpoint_origin, validate_subscriber_keys, vapid_auth_header,
     },
 };
 
@@ -247,6 +248,118 @@ fn push_first_vapid_key_and_first_subscription_survive_restart_together() {
 }
 
 #[test]
+fn push_failed_commit_rolls_back_first_subscription_and_vapid_cleanly() {
+    let mut w = WebDesk::new();
+    w.enable_web();
+    let creds = w.pair_browser("iPhone");
+    assert!(w.desk.model()[Web].push_vapid.get(&()).is_none());
+    assert!(w.desk.model()[Web].push_subs.is_empty());
+    assert!(w.desk.model()[Web].push_seq.get(&()).is_none());
+
+    let (_, _, _, p256_b64, auth_b64) = make_ua_keys(10);
+    let ep = "https://web.push.apple.com/rollback-first-sub";
+
+    // Commit failure during first push subscription creation must roll back cleanly:
+    // no half-created subscription, VAPID key, or sequence counter!
+    w.desk.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full."));
+    let err = w.desk.commits(|cx| push_subscribe(cx, &creds.device, ep, &p256_b64, &auth_b64)).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::DiskFull);
+    assert!(w.desk.model()[Web].push_vapid.get(&()).is_none(), "VAPID key rolled back");
+    assert!(w.desk.model()[Web].push_subs.is_empty(), "subscription rolled back");
+    assert!(w.desk.model()[Web].push_seq.get(&()).is_none(), "push_seq rolled back");
+
+    // Once disk recovers, first subscribe succeeds cleanly and persists across restart.
+    w.desk.there.0.borrow_mut().trouble = None;
+    let out = w.desk.commits(|cx| push_subscribe(cx, &creds.device, ep, &p256_b64, &auth_b64)).unwrap();
+    assert!(matches!(out, SubscribeOutcome::Subscribed { id: 1, rev: 1, count: 1 }));
+    let pub_key = w.desk.model()[Web].push_vapid.get(&()).unwrap().public_key.clone();
+    w.restart(Ends::PowerCut);
+    assert_eq!(w.desk.model()[Web].push_vapid.get(&()).unwrap().public_key, pub_key);
+    assert_eq!(w.desk.model()[Web].push_subs.len(), 1);
+}
+
+#[test]
+fn push_startup_clean_store_prunes_orphaned_subscriptions_and_expired_devices() {
+    let mut w = WebDesk::new();
+    w.enable_web();
+    let live = w.pair_browser("Live Phone");
+    let orphan = w.pair_browser("Orphan Phone");
+    let expired_dev = w.pair_browser("Expired Phone");
+    let (_, _, _, p256, auth) = make_ua_keys(12);
+    assert!(matches!(w.desk.commits(|cx| push_subscribe(cx, &live.device, "https://fcm.googleapis.com/fcm/send/live-clean", &p256, &auth)).unwrap(), SubscribeOutcome::Subscribed { .. }));
+    assert!(matches!(w.desk.commits(|cx| push_subscribe(cx, &orphan.device, "https://fcm.googleapis.com/fcm/send/orphan-clean", &p256, &auth)).unwrap(), SubscribeOutcome::Subscribed { .. }));
+    assert!(matches!(w.desk.commits(|cx| push_subscribe(cx, &expired_dev.device, "https://fcm.googleapis.com/fcm/send/expired-clean", &p256, &auth)).unwrap(), SubscribeOutcome::Subscribed { .. }));
+    assert_eq!(w.desk.model()[Web].push_subs.len(), 3);
+
+    // Advance wall clock past 60 days while keeping `live` fresh so `expired_dev` expires on startup,
+    // and cleanly remove `orphan` from `web_devices` (no unread rows) so its subscription is orphaned.
+    w.desk.there.0.borrow_mut().wall += (DEVICE_IDLE_SECS - 60) * 1000;
+    assert!(w.desk.commits(|cx| Ok(touch_last_seen(cx, &live.device))).unwrap());
+    w.desk.there.0.borrow_mut().wall += 120 * 1000;
+    {
+        let mut world = w.desk.there.0.borrow_mut();
+        let orphan_key = serde_json::to_string(&orphan.device).unwrap();
+        world.store.remove(&("web_devices".into(), orphan_key.clone()));
+        world.on_drive.remove(&("web_devices".into(), orphan_key));
+    }
+
+    w.restart(Ends::Killed);
+    assert!(!w.desk.model()[Web].devices.has_unread(), "device store loaded cleanly");
+    assert_eq!(w.desk.model()[Web].devices.len(), 1, "expired device pruned on startup");
+    assert!(w.desk.model()[Web].devices.get(&live.device).is_some());
+    assert_eq!(w.desk.model()[Web].push_subs.len(), 1, "clean startup prunes orphaned and expired subscriptions");
+    assert_eq!(w.desk.model()[Web].push_subs.iter().next().unwrap().1.device, live.device);
+
+    // Pruning persists across a second restart.
+    w.restart(Ends::Killed);
+    assert_eq!(w.desk.model()[Web].push_subs.len(), 1);
+    assert_eq!(w.desk.model()[Web].push_subs.iter().next().unwrap().1.device, live.device);
+}
+
+#[test]
+fn push_unreadable_vapid_row_does_not_roll_back_eligible_notices_and_fails_closed() {
+    let mut w = WebDesk::new();
+    w.enable_web();
+    let live = w.pair_browser("Phone");
+    let (_, _, _, p256, auth) = make_ua_keys(13);
+    assert!(matches!(w.desk.commits(|cx| push_subscribe(cx, &live.device, "https://fcm.googleapis.com/fcm/send/unread-vapid", &p256, &auth)).unwrap(), SubscribeOutcome::Subscribed { .. }));
+
+    // Replace the persisted VAPID row with a future/unreadable payload so it lands in `Kept::unread`.
+    {
+        let mut world = w.desk.there.0.borrow_mut();
+        let bad = r#"{"future_vapid_v2":true}"#.to_string();
+        world.store.insert(("web_push_vapid".into(), "null".into()), bad.clone());
+        world.on_drive.insert(("web_push_vapid".into(), "null".into()), bad);
+    }
+    w.restart(Ends::PowerCut);
+    w.desk.watch(&mut w.window, &[ViewName::Settings, ViewName::Confirmations, ViewName::Notifications]);
+    assert!(w.desk.model()[Web].push_vapid.has_unread());
+    assert_eq!(w.desk.model()[Web].push_subs.len(), 1);
+
+    // An eligible notice MUST commit cleanly (NOT roll back with CoreOutdated) while push fails closed!
+    w.set_window_front(false, false);
+    w.desk
+        .commits(|cx| {
+            activity::post(cx, NoticeKind::Waiting, "Build needs input", Some(SessionId::here(9)));
+            Ok(())
+        })
+        .expect("eligible notice commits cleanly despite unread VAPID row");
+
+    let _ = w.desk.hears(&mut w.window);
+    let bell = w.window.views.views().notifications.as_ref().expect("notifications view");
+    assert!(bell.rows.iter().any(|row| row.title.as_str() == "Build needs input"), "notice committed to bell");
+    assert_eq!(push_queue_len(w.desk.model()), 0, "push fails closed while VAPID row is unread");
+    assert!(w.desk.commits(|cx| Ok(push_take_dispatch(cx))).unwrap().is_none());
+    assert!(w.desk.model()[Web].push_vapid.has_unread(), "unread VAPID row left untouched");
+
+    // Push setup endpoints also fail closed with CoreOutdated rather than trying to overwrite unread VAPID.
+    let cfg_err = w.desk.commits(|cx| push_config_for(cx, &live.device)).unwrap_err();
+    assert_eq!(cfg_err.code(), ErrorCode::CoreOutdated);
+    let sub_err = w.desk.commits(|cx| push_subscribe(cx, &live.device, "https://fcm.googleapis.com/fcm/send/new", &p256, &auth)).unwrap_err();
+    assert_eq!(sub_err.code(), ErrorCode::CoreOutdated);
+}
+
+#[test]
 fn push_partial_device_store_recovery_retains_uncertain_subscriptions_without_sending() {
     let mut w = WebDesk::new();
     w.enable_web();
@@ -415,7 +528,7 @@ fn push_queue_64_bound_drops_oldest() {
     let plain = decrypt_aes128gcm(&ua_priv, &ua_pub, &auth, &first.encrypted_body).expect("decrypt");
     let json: serde_json::Value = serde_json::from_slice(&plain).unwrap();
     assert_eq!(json["title"], "Task 6", "oldest 6 were dropped");
-    assert_eq!(json["url"], "/#s/7");
+    assert_eq!(json["url"], "/#s/ses_7");
 }
 
 #[test]
@@ -426,9 +539,15 @@ fn push_notification_preference_filtering_and_target_routing() {
     let (ua_priv, ua_pub, auth, p256_b64, auth_b64) = make_ua_keys(40);
     assert!(matches!(w.desk.commits(|cx| push_subscribe(cx, &d1.device, "https://fcm.googleapis.com/fcm/send/pref", &p256_b64, &auth_b64)).unwrap(), SubscribeOutcome::Subscribed { .. }));
 
-    // Target routing priority: session > job > Deck.
-    assert_eq!(push_target(&Notice { session: Some(SessionId::here(42)), ..Notice::new(NoticeKind::Waiting, "A") }), ("deckhand-s-42".into(), "/#s/42".into()));
-    assert_eq!(push_target(&Notice { session: Some(SessionId::here(7)), job: Some(JobId::named("nightly").unwrap()), ..Notice::new(NoticeKind::Job, "B") }), ("deckhand-s-7".into(), "/#s/7".into()));
+    // Target routing priority: session > job > Deck, matching v2 `web/src/page/app/routes.ts`
+    // (`/#s/ses_<n>` for local and `/#s/ses_<n>@<machine16>` for remote sessions).
+    assert_eq!(push_target(&Notice { session: Some(SessionId::here(42)), ..Notice::new(NoticeKind::Waiting, "A") }), ("deckhand-s-ses_42".into(), "/#s/ses_42".into()));
+    assert_eq!(
+        push_target(&Notice { session: Some(SessionId::here(7)), job: Some(JobId::named("nightly").unwrap()), ..Notice::new(NoticeKind::Job, "B") }),
+        ("deckhand-s-ses_7".into(), "/#s/ses_7".into())
+    );
+    let remote = SessionId::on(MachineId([0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]), 7);
+    assert_eq!(push_target(&Notice { session: Some(remote), ..Notice::new(NoticeKind::Waiting, "Remote") }), ("deckhand-s-ses_7@0123456789abcdef".into(), "/#s/ses_7@0123456789abcdef".into()));
     assert_eq!(push_target(&Notice { job: Some(JobId::named("nightly").unwrap()), ended: Some(JobEnd::Failed), ..Notice::new(NoticeKind::Job, "C") }), ("deckhand-jobs".into(), "/#".into()));
     assert_eq!(push_target(&Notice::new(NoticeKind::Job, "D")), ("deckhand-jobs".into(), "/#".into()));
     assert_eq!(push_target(&Notice::new(NoticeKind::Waiting, "E")), ("deckhand-deck".into(), "/#deck".into()));
@@ -486,7 +605,7 @@ fn push_notification_preference_filtering_and_target_routing() {
     let disp = w.desk.commits(|cx| Ok(push_take_dispatch(cx))).unwrap().expect("always push");
     let plain = decrypt_aes128gcm(&ua_priv, &ua_pub, &auth, &disp.encrypted_body).expect("decrypt");
     let json: serde_json::Value = serde_json::from_slice(&plain).unwrap();
-    assert_eq!(json["url"], "/#s/12");
+    assert_eq!(json["url"], "/#s/ses_12");
 
     // 4. Setting Waiting to Never suppresses push even when window is in background.
     let _: Done = w

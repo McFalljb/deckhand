@@ -283,10 +283,17 @@ impl Handle<Web> for WebSetListen {
         }
         cfg.listen = Some(self.at);
         cx.model[Web].config.insert((), cfg);
+        // Clear any previously-reported listener address until the listener rebinds to the new setting.
+        cx.model[Web].listener.insert((), ListenerState::default());
         cx.lasts();
         cx.tell(News::ListenChanged);
         Ok(Done {}.into())
     }
+}
+
+/// Builds a `SwitchedOff` refusal naming the `web.set_access` switch that lifts it.
+pub(super) fn switched_off(message: &str) -> Refusal {
+    Refusal::liftable(Liftable::SwitchedOff, message, Lift { setting: SettingRef::Switch(SwitchSetting { command: CommandName::WebSetAccess }), also: vec![], capability: None })
 }
 
 impl Handle<Web> for WebPair {
@@ -294,11 +301,7 @@ impl Handle<Web> for WebPair {
         let now = cx.now();
         cx.model[Web].last_wall.insert((), now.wall);
         if !is_on(cx.model) {
-            return Err(Refusal::liftable(
-                Liftable::SwitchedOff,
-                "Turn on Web access first.",
-                Lift { setting: SettingRef::Switch(SwitchSetting { command: CommandName::WebSetAccess }), also: vec![], capability: None },
-            ));
+            return Err(switched_off("Turn on Web access first."));
         }
         let (code, until) = pair::open_code(cx);
         let address = cx.model[Web].listener.get(&()).and_then(|l| l.listening.then(|| l.address.clone()).flatten()).unwrap_or_else(|| Line::cleaned(&effective_listen_address(cx.model)));

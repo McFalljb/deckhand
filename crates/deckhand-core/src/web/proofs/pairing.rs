@@ -6,6 +6,7 @@ use std::time::Duration;
 use deckhand_protocol::{
     command::desk::{Done, ListenAt, WebDevices, WebDevicesReply, WebPair, WebRevoke, WebSetAccess, WebSetListen},
     error::ErrorCode,
+    id::ClientId,
     message::CoreMessage,
     policy::Level,
     text::{Line, Secret, SocketAddress, Wall},
@@ -53,20 +54,23 @@ fn web_access_confirmation_and_off_preserves_devices_while_voiding_code_and_clos
     assert!(!is_on(w.desk.model()));
     assert!(!<Web as crate::model::Domain>::keeps_awake(w.desk.model(), w.now()));
 
-    // Turning OFF invalidated the active pairing code, closed live browser links, and preserved paired devices!
+    // Turning OFF invalidated the active pairing code, closed live browser links with SwitchedOff
+    // (so the browser preserves its pairing key), and preserved paired devices!
     assert!(w.window_settings().web.pairing.is_none());
     let last = w.desk.last_words(browser.link);
-    assert!(last.iter().any(|m| matches!(m, CoreMessage::Refused(r) if r.refusal.code() == ErrorCode::NotAccepting)));
+    assert!(last.iter().any(|m| matches!(m, CoreMessage::Refused(r) if r.refusal.code() == ErrorCode::SwitchedOff)));
     assert_eq!(w.desk.caller(&browser), None);
 
     let devices: WebDevicesReply = w.run_cmd_window(WebDevices {}).expect("list devices");
     assert_eq!(devices.devices.len(), 1);
     assert_eq!(devices.devices[0].device, creds.device);
 
-    // Neither old code redemption nor browser reconnect works while off.
+    // Neither old code redemption nor browser reconnect works while off; a paired browser racing hello
+    // while off also gets SwitchedOff so it keeps its key, while an unknown browser gets NotAccepting.
     let outcome = w.desk.commits(|cx| pair_redeem(cx, pending.code.reveal(), "Late")).unwrap();
     assert_eq!(outcome, PairOutcome::NoCode);
-    assert!(w.connect_browser(&creds.device, &creds.key).is_err());
+    assert_eq!(w.connect_browser(&creds.device, &creds.key).err().expect("refused while off").code(), ErrorCode::SwitchedOff);
+    assert_eq!(w.connect_browser(&"dev_unknown01".parse().unwrap(), &creds.key).err().expect("unknown device refused").code(), ErrorCode::NotAccepting);
 
     // Turning back ON restores access for the preserved paired device (still no old pairing code).
     w.enable_web();
@@ -236,21 +240,41 @@ fn revoke_and_unpair_end_every_link_of_target_device_and_never_another_device() 
     let c1 = w.pair_browser("Phone");
     let c2 = w.pair_browser("Tablet");
 
-    // Two concurrent tabs/links on c1, one link on c2.
-    let link_c1_a = w.connect_browser(&c1.device, &c1.key).expect("c1 tab A");
-    let link_c1_b = w.connect_browser(&c1.device, &c1.key).expect("c1 tab B");
-    let link_c2 = w.connect_browser(&c2.device, &c2.key).expect("c2 tab");
+    // Two concurrent tabs/links on c1 (watching views), one already-disconnected watched client on c1,
+    // and one live watched link on c2.
+    let mut link_c1_a = w.connect_browser(&c1.device, &c1.key).expect("c1 tab A");
+    let mut link_c1_b = w.connect_browser(&c1.device, &c1.key).expect("c1 tab B");
+    let mut link_c1_away = w.connect_browser(&c1.device, &c1.key).expect("c1 away tab");
+    let mut link_c2 = w.connect_browser(&c2.device, &c2.key).expect("c2 tab");
+    for client in [&mut link_c1_a, &mut link_c1_b, &mut link_c1_away, &mut link_c2] {
+        w.desk.watch(client, &[ViewName::Desk, ViewName::Navigation]);
+    }
+    w.desk.leaves(&link_c1_away);
+    for run in [link_c1_a.run, link_c1_b.run, link_c1_away.run, link_c2.run] {
+        assert!(w.desk.model().keeps_for(ClientId(run)), "watched browser keeps viewer state before revoke");
+        assert!(w.desk.has_client(run), "engine tracks watched client before revoke");
+    }
 
     // Also add push subscriptions for both devices.
     let (_, _, _, p256, auth) = make_ua_keys(1);
     assert!(matches!(w.desk.commits(|cx| push_subscribe(cx, &c1.device, "https://fcm.googleapis.com/fcm/send/c1", &p256, &auth)).unwrap(), SubscribeOutcome::Subscribed { .. }));
     assert!(matches!(w.desk.commits(|cx| push_subscribe(cx, &c2.device, "https://web.push.apple.com/c2", &p256, &auth)).unwrap(), SubscribeOutcome::Subscribed { .. }));
 
-    // Revoking c1 ends BOTH c1 links and clears c1's push sub, while c2's link and sub stay untouched!
+    // Revoking c1 ends BOTH c1 links, immediately disposes retained viewer state & engine watched-client
+    // state for every c1 client (live or away), and clears c1's push sub, while c2 stays untouched!
     let _: Done = w.run_cmd_window(WebRevoke { device: c1.device.clone() }).expect("revoke c1");
     assert_eq!(w.desk.caller(&link_c1_a), None);
     assert_eq!(w.desk.caller(&link_c1_b), None);
+    for run in [link_c1_a.run, link_c1_b.run, link_c1_away.run] {
+        assert!(!w.desk.model().keeps_for(ClientId(run)), "revoked browser viewer state must be disposed immediately");
+        assert!(!w.desk.has_client(run), "revoked browser watched client must not linger for an hour");
+    }
+    // Subsequent transport close events for the ended links must remain clean and idempotent.
+    w.desk.leaves(&link_c1_a);
+    w.desk.leaves(&link_c1_b);
     assert!(w.desk.caller(&link_c2).is_some(), "other device's link must stay alive");
+    assert!(w.desk.model().keeps_for(ClientId(link_c2.run)), "other device's viewer state must stay alive");
+    assert!(w.desk.has_client(link_c2.run), "other device's client must stay tracked");
     assert_eq!(w.desk.model()[Web].push_subs.len(), 1);
     assert_eq!(w.desk.model()[Web].push_subs.iter().next().unwrap().1.device, c2.device);
 
@@ -261,9 +285,11 @@ fn revoke_and_unpair_end_every_link_of_target_device_and_never_another_device() 
     let err = w.run_cmd_window::<Done>(WebRevoke { device: c1.device.clone() }).unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound);
 
-    // Unpairing c2 via HTTP ends c2's link and removes c2's push sub.
+    // Unpairing c2 via HTTP ends c2's link, immediately disposes its viewer & client state, and removes its push sub.
     assert_eq!(w.desk.commits(|cx| unpair(cx, Some(&c2.cookie), Some(&c2.key))).unwrap(), UnpairOutcome::Cleared { revoked: Some(c2.device.clone()) });
     assert_eq!(w.desk.caller(&link_c2), None);
+    assert!(!w.desk.model().keeps_for(ClientId(link_c2.run)), "unpaired browser viewer state must be disposed immediately");
+    assert!(!w.desk.has_client(link_c2.run), "unpaired browser watched client must not linger");
     assert!(w.desk.model()[Web].push_subs.is_empty());
 }
 
@@ -272,32 +298,49 @@ fn failed_store_commit_rolls_back_pairing_and_revoke_without_leaking_credentials
     let mut w = WebDesk::new();
     w.enable_web();
     let existing = w.pair_browser("Existing");
-    let link = w.connect_browser(&existing.device, &existing.key).expect("existing connects");
+    let mut link = w.connect_browser(&existing.device, &existing.key).expect("existing connects");
+    w.desk.watch(&mut link, &[ViewName::Desk, ViewName::Navigation]);
+    assert!(w.desk.model().keeps_for(ClientId(link.run)));
     let pending = w.run_cmd_window::<WebPairReply>(WebPair {}).expect("code opened");
 
-    // Inject disk failure: pair_redeem MUST NOT return credentials, and device MUST NOT be stored.
+    // Inject disk failure: pair_redeem MUST NOT return credentials, MUST NOT store the device,
+    // and MUST NOT consume the pairing code.
     w.desk.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full."));
     let pair_err = w.desk.commits(|cx| pair_redeem(cx, pending.code.reveal(), "NewPhone")).unwrap_err();
     assert_eq!(pair_err.code(), ErrorCode::DiskFull);
     assert_eq!(w.desk.model()[Web].devices.len(), 1, "failed pairing rolled back");
+    assert!(w.window_settings().web.pairing.is_some(), "pairing code preserved after failed commit");
 
-    // WebRevoke on failing disk MUST NOT acknowledge success and MUST NOT drop the device or link!
+    // WebRevoke on failing disk MUST NOT acknowledge success and MUST NOT drop device, link, or viewer state!
     let revoke_err = w.run_cmd_window::<Done>(WebRevoke { device: existing.device.clone() }).unwrap_err();
     assert_eq!(revoke_err.code(), ErrorCode::DiskFull);
     assert!(w.desk.model()[Web].devices.get(&existing.device).is_some(), "failed revoke rolled back");
     assert!(w.desk.caller(&link).is_some(), "link stays live when durable revoke failed");
+    assert!(w.desk.model().keeps_for(ClientId(link.run)), "viewer state stays live when durable revoke failed");
+    assert!(w.desk.has_client(link.run), "watched client stays tracked when durable revoke failed");
 
     // HTTP unpair on failing disk also refuses and rolls back!
     let unpair_err = w.desk.commits(|cx| unpair(cx, Some(&existing.cookie), Some(&existing.key))).unwrap_err();
     assert_eq!(unpair_err.code(), ErrorCode::DiskFull);
     assert!(w.desk.model()[Web].devices.get(&existing.device).is_some());
+    assert!(w.desk.model().keeps_for(ClientId(link.run)));
 
-    // Once disk recovers, durable revoke succeeds and persists across restart!
+    // Once disk recovers, retrying the SAME pairing code succeeds (proving it was not consumed),
+    // and durable revoke succeeds and persists across restart!
     w.desk.there.0.borrow_mut().trouble = None;
+    let retried = w.desk.commits(|cx| pair_redeem(cx, pending.code.reveal(), "NewPhone")).expect("retry same code succeeds");
+    let PairOutcome::Paired(new_creds) = retried else { panic!("expected Paired on retry, got {retried:?}") };
+    assert_eq!(w.desk.model()[Web].devices.len(), 2);
+    assert!(lets_in(w.desk.model(), &new_creds.device, &new_creds.key).is_ok());
+    assert_eq!(w.desk.commits(|cx| pair_redeem(cx, pending.code.reveal(), "Replay")).unwrap(), PairOutcome::NoCode);
+
     let _: Done = w.run_cmd_window(WebRevoke { device: existing.device.clone() }).expect("revoke succeeds");
-    assert!(w.desk.model()[Web].devices.is_empty());
+    assert!(w.desk.model()[Web].devices.get(&existing.device).is_none());
+    assert!(!w.desk.model().keeps_for(ClientId(link.run)));
+    assert!(!w.desk.has_client(link.run));
     w.restart(Ends::PowerCut);
-    assert!(w.desk.model()[Web].devices.is_empty());
+    assert!(w.desk.model()[Web].devices.get(&existing.device).is_none());
+    assert!(w.desk.model()[Web].devices.get(&new_creds.device).is_some());
 }
 
 #[test]
@@ -392,6 +435,46 @@ fn settings_view_redacts_listen_address_pairing_and_browsers_from_non_local_call
     // Setting AllInterfaces restores default 0.0.0.0:7433.
     let _: Done = w.run_cmd_window(WebSetListen { at: ListenAt::AllInterfaces(Yes) }).unwrap();
     assert_eq!(effective_listen_address(w.desk.model()), WEB_LISTEN_DEFAULT);
+}
+
+#[test]
+fn changing_listen_address_clears_stale_listener_before_web_pair() {
+    let mut w = WebDesk::new();
+    w.enable_web();
+    let addr_a = ListenAt::Address(SocketAddress::new("100.64.0.1:7433").unwrap());
+    let addr_b = ListenAt::Address(SocketAddress::new("100.64.0.2:8443").unwrap());
+
+    let _: Done = w.run_cmd_window(WebSetListen { at: addr_a }).unwrap();
+    w.desk.does(|cx| {
+        report_listener(cx, true, Some(Line::cleaned("100.64.0.1:7433")), Some(Words::new("stale note")));
+    });
+    let pair_a = w.run_cmd_window::<WebPairReply>(WebPair {}).unwrap();
+    assert_eq!(pair_a.address.as_str(), "100.64.0.1:7433");
+    assert!(w.window_settings().web.listening);
+
+    // Changing listen address to B clears stale listener A immediately so WebPair never returns A.
+    let _: Done = w.run_cmd_window(WebSetListen { at: addr_b }).unwrap();
+    let view_between = w.window_settings().web;
+    assert!(!view_between.listening, "stale listening flag cleared while waiting for B");
+    assert_eq!(view_between.address, None, "stale listener address cleared while waiting for B");
+    assert_eq!(view_between.problem, None, "stale listener problem cleared while waiting for B");
+
+    let pair_b_pending = w.run_cmd_window::<WebPairReply>(WebPair {}).unwrap();
+    assert_eq!(pair_b_pending.address.as_str(), "100.64.0.2:8443", "WebPair must use new listen address B, not stale A");
+
+    // Once listener B binds and reports, SettingsView and WebPair reflect B as listening.
+    w.desk.does(|cx| {
+        report_listener(cx, true, Some(Line::cleaned("100.64.0.2:8443")), None);
+    });
+    assert!(w.window_settings().web.listening);
+    let pair_b_live = w.run_cmd_window::<WebPairReply>(WebPair {}).unwrap();
+    assert_eq!(pair_b_live.address.as_str(), "100.64.0.2:8443");
+
+    // Switching back to AllInterfaces also clears B immediately so WebPair returns WEB_LISTEN_DEFAULT.
+    let _: Done = w.run_cmd_window(WebSetListen { at: ListenAt::AllInterfaces(Yes) }).unwrap();
+    assert!(!w.window_settings().web.listening);
+    let pair_default = w.run_cmd_window::<WebPairReply>(WebPair {}).unwrap();
+    assert_eq!(pair_default.address.as_str(), WEB_LISTEN_DEFAULT);
 }
 
 proptest! {

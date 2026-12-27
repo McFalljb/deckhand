@@ -13,7 +13,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
-use super::{News, Web, is_on, push};
+use super::{News, Web, is_on, push, switched_off};
 use crate::{
     engine::{Cx, LinkId, links::Link},
     model::Model,
@@ -146,7 +146,7 @@ pub fn lets_in_at(model: &Model, device: &DeviceId, key: &Secret, now: Wall) -> 
 
 fn lets_in_opt_now(model: &Model, device: &DeviceId, key: &Secret, now: Option<Wall>) -> Result<(), Refusal> {
     let refuse = || Err(Refusal::new(ErrorCode::NotAccepting, "This browser isn't paired with this Deckhand."));
-    if !is_on(model) || !is_hex64(key.reveal()) {
+    if !is_hex64(key.reveal()) {
         return refuse();
     }
     let Some(dev) = model[Web].devices.get(device) else {
@@ -158,7 +158,13 @@ fn lets_in_opt_now(model: &Model, device: &DeviceId, key: &Secret, now: Option<W
         return refuse();
     }
     let key_hash = sha256_secret(key);
-    if ct_eq(&key_hash.0, &dev.key_hash.0) { Ok(()) } else { refuse() }
+    if !ct_eq(&key_hash.0, &dev.key_hash.0) {
+        return refuse();
+    }
+    if !is_on(model) {
+        return Err(switched_off("Web access is turned off."));
+    }
+    Ok(())
 }
 
 /// Constant-time verification of a device's page key (without checking `is_on` or expiry).
@@ -279,19 +285,22 @@ fn is_device_link(link: &Link, device: &DeviceId) -> bool {
     matches!(&link.caller, Some(Caller::UserInBrowser { device: d }) if d == device)
 }
 
-/// Ends every live link belonging to `device` (and NEVER another device's link).
+/// Ends every live link belonging to `device` (and NEVER another device's link)
+/// and immediately disposes of its retained client/viewer state (`links::News::Left`).
 pub(super) fn close_device_links(cx: &mut Cx<'_>, device: &DeviceId, reason: &str) {
     let links: Vec<LinkId> = cx.model.engine.links().filter(|(_, link)| is_device_link(link, device)).map(|(id, _)| *id).collect();
     let why = Refusal::new(ErrorCode::NotAccepting, reason);
     for link in links {
         cx.end_link(link, why.clone());
     }
+    cx.forget_caller(Caller::UserInBrowser { device: device.clone() });
 }
 
 /// Ends every live browser link (used when Web access is switched off).
+/// Sends `SwitchedOff` so paired browsers stop without deleting their stored pairing key.
 pub(super) fn close_all_browser_links(cx: &mut Cx<'_>, reason: &str) {
     let links: Vec<LinkId> = cx.model.engine.links().filter(|(_, link)| matches!(link.caller, Some(Caller::UserInBrowser { .. }))).map(|(id, _)| *id).collect();
-    let why = Refusal::new(ErrorCode::NotAccepting, reason);
+    let why = switched_off(reason);
     for link in links {
         cx.end_link(link, why.clone());
     }

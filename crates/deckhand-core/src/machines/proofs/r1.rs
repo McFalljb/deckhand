@@ -192,9 +192,18 @@ fn late_login_and_late_commit_never_undo_a_later_removal_even_across_restart() {
 
     // Even after core A restarts, the durable removal tombstone blocks the late login!
     cores.a.restart(Ends::Killed);
+    cores.win_a = cores.a.window();
     assert_eq!(removal_rev_of(cores.a.model(), cores.id_b), login_rev + 1);
     assert_eq!(cores.a.tries(|cx| complete_login(cx, cores.id_b, login_rev)).unwrap_err().code(), ErrorCode::Gone);
     assert!(record_of(cores.a.model(), cores.id_b).is_none());
+
+    // Even if the user later RE-PAIRS B (so B's Record exists again!), the stale pre-removal login
+    // from `login_rev` is STILL blocked by the durable removal revision tombstone!
+    cores.b.asks(&mut cores.win_b, MachineRemove { machine: cores.id_a });
+    confirm_ok(&mut cores.b, &mut cores.win_b);
+    cores.pair_both();
+    assert!(record_of(cores.a.model(), cores.id_b).is_some());
+    assert_eq!(cores.a.tries(|cx| complete_login(cx, cores.id_b, login_rev)).unwrap_err().code(), ErrorCode::Gone);
 }
 
 #[test]

@@ -310,7 +310,7 @@ The list, and the four rules for two that seem to need each other, are in plan Â
 4. **Nobody passes on what is another domain's,** with `pub use` or `pub type`. Whoever needs it takes it from there.
 5. **A handler, and its stub, is in the folder of the domain** that has the command in `commands!`.
 6. **Of our other crates only data, and what works on nothing but what it is given.** `PURE` in the script lists it; add what else is like that. For the rest a `Work` asks its `Outside`. (Clippy says the same of the standard library.)
-7. **What the engine and the views ask of you** is a function in your `FOR_ENGINE` (`engine/above.rs`), never your name. Only `launch` may start a program, and only `terminal` speaks to the holder: the script looks that nobody else says so of a type of theirs.
+7. **What the engine and the views ask of you** is a function in your `FOR_ENGINE` (`engine/above.rs`), never your name. **What you ask of those above you** is a table whose type is your own, like `workspace::AllAbove`: the top names it in `Above::others`, a test's core likewise (if only an empty one), and `model.above().of::<AllAbove>()` finds it. Only `launch` may start a program, and only `terminal` speaks to the holder: the script looks that nobody else says so of a type of theirs.
 8. **Tests may name anybody.** What is under `#[cfg(test)]` isn't looked at, and doesn't count as a use.
 
 ## 4. What lasts

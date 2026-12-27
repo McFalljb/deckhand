@@ -26,11 +26,13 @@ mod git;
 mod listing;
 mod projects;
 #[cfg(test)]
-pub(crate) mod proofs;
+mod proofs;
 mod roots;
 mod rounds;
 mod says;
 mod stage;
+#[cfg(test)]
+pub mod testing;
 mod tidy;
 mod tree;
 
@@ -265,7 +267,7 @@ impl Domain for Workspace {
     }
 }
 
-/// What stands above this domain and knows something of its folders. `tables::ABOVE_FOLDERS` names each.
+/// What stands above this domain and knows something of its folders. A core is given all of them at its start: `AllAbove`.
 pub trait Above: Sync {
     /// Reads anew which conversations there are, of all harnesses, and tells `seen_all` in the end, also if it couldn't. `false`: that
     /// isn't for this one to do.
@@ -280,6 +282,12 @@ pub trait Above: Sync {
     fn unsaved_in(&self, _: &Cx<'_>, _: &Place) -> Option<Warning> {
         None
     }
+}
+
+/// One of `engine::above::Above::others`.
+pub struct AllAbove(pub &'static [&'static dyn Above]);
+fn above(model: &Model) -> impl Iterator<Item = &'static dyn Above> + use<> {
+    model.above().of::<AllAbove>().0.iter().copied()
 }
 
 // ---- what others tell
@@ -475,7 +483,7 @@ pub fn one_checkout(model: &Model, folder: &Place) -> Option<OneCheckout> {
 }
 /// What would be lost with a folder that is taken off a list, for the question to the user.
 pub fn unsaved_in(cx: &Cx<'_>, folder: &Place) -> Option<Warning> {
-    Warning::all(crate::tables::ABOVE_FOLDERS.iter().filter_map(|it| it.unsaved_in(cx, folder)))
+    Warning::all(above(cx.model).filter_map(|it| it.unsaved_in(cx, folder)))
 }
 
 impl Workspace {
@@ -536,30 +544,6 @@ pub fn file_tree(see: &See<'_>) -> Option<FileTreeView> {
 /// The recent folders and the Dry Docks.
 pub fn in_workspaces(see: &See<'_>, view: &mut WorkspacesView) {
     view.recent = folders::recent(see);
-}
-
-/// Projects as a test has them.
-#[cfg(test)]
-impl Workspace {
-    /// This folder is one, or isn't for `others` than the user who sits here. `readonly`: nobody changes anything there.
-    pub(crate) fn allow(&mut self, folder: Place, others: bool, readonly: bool) {
-        self.forbid(&folder);
-        if others {
-            let next = self.projects.iter().last().map_or(1_000, |(id, _)| id.local.get() + 1);
-            self.projects.insert(ProjectId::here(next), Project::at(folder.clone()));
-        }
-        if readonly {
-            self.own.insert((Held::ReadOnly, folder), ());
-        }
-    }
-    pub(crate) fn knows_session(&self, session: SessionId) -> bool {
-        self.open.get(&session).is_some()
-    }
-    /// As if its project had been removed.
-    pub(crate) fn forbid(&mut self, folder: &Place) {
-        self.projects.remove_each(|_, it| it.folder == *folder);
-        self.own.remove(&(Held::ReadOnly, folder.clone()));
-    }
 }
 
 stubs! {

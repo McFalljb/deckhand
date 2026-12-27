@@ -2,7 +2,7 @@
 //!
 //! `within` has who gets where, by every way to write a path. `orders` has every short history of a project, and how long a list of
 //! many takes. `trees` has what somebody sees of the files. `seen` has two who look while folders
-//! become others. `real` has what git itself makes, on this machine's disk.
+//! become others. `real` has what git itself makes, on this machine's disk. `world` is the core that all of them have.
 
 mod changes;
 mod discard;
@@ -13,8 +13,9 @@ mod real;
 mod review_a;
 mod review_b;
 mod seen;
-pub(crate) mod trees;
+mod trees;
 mod within;
+mod world;
 
 use std::time::Duration;
 
@@ -29,7 +30,7 @@ use deckhand_protocol::{
         files::FileTreeSetRoot,
     },
     error::{ErrorCode, Refusal},
-    id::{AgentId, DocId, ProjectId, SessionId, TabId},
+    id::{AgentId, ProjectId, SessionId, TabId},
     message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyReach, Reach},
     settings::Setting,
@@ -37,61 +38,26 @@ use deckhand_protocol::{
     view::{ProjectRow, ViewName},
 };
 
-use super::{GitSays, Held, OpenIn, Seen, Used, Workspace, folders, tidy};
+use super::{
+    GitSays, Held, OpenIn, Seen, Used, Workspace, folders,
+    testing::{adds, checkout, does, files, looks, projects, repository},
+    tidy,
+};
 use crate::{
-    docs::Docs,
     engine::{
         Cx,
-        testing::{Desk, Ends, HOME, Heard, Someone, disk::Disk, finished, for_agent, is_on, may, on_disk},
+        testing::{Ends, HOME, Heard, Someone, disk::Disk, finished, for_agent},
         tokens::Token,
     },
     limits::{CHECKOUTS_MAX, RECENT_FOLDERS_MAX, TREE_ROOTS_MAX},
     model::place::Place,
+    policy::testing::{is_on, may},
     views::See,
 };
+use world::{Desk, READS, UNSAVED};
 
 fn place(path: &str) -> Place {
     Place::new(path).unwrap()
-}
-pub(crate) fn files(desk: &Desk) -> Disk {
-    desk.there.0.borrow().files.clone()
-}
-/// Whoever looks at folders just now has finished.
-pub(crate) fn looks(desk: &mut Desk) {
-    while let Some(job) = ["Looks {", "Opens {"].into_iter().find(|job| desk.is_at_work(job)) {
-        desk.works(job);
-    }
-}
-/// What a command came to, once the workers are through. (What is looked at again so soon is put off.)
-fn does<C: deckhand_protocol::command::CommandArgs + Into<Command>>(desk: &mut Desk, who: &mut Someone, command: C) -> Result<C::Reply, ErrorCode> {
-    desk.hears(who);
-    desk.asks(who, command);
-    let mut answers: Vec<Final> = vec![];
-    for _ in 0..3 {
-        looks(desk);
-        answers.extend(desk.hears(who).into_iter().filter_map(|message| match message {
-            CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) | CoreMessage::Finished(Finished { answer, .. }) => Some(answer),
-            _ => None,
-        }));
-        if !answers.is_empty() {
-            break;
-        }
-        desk.later(Duration::from_secs(2));
-    }
-    let [answer] = &answers[..] else { panic!("no answer, or two: {answers:?}") };
-    answer.clone().read::<C>().map_err(|why| why.code())
-}
-pub(crate) fn adds(desk: &mut Desk, who: &mut Someone, folder: &str) -> Result<ProjectId, ErrorCode> {
-    let what = NewProject::Folder(FolderProject { folder: FileArg::new(folder).unwrap(), machine: None });
-    does(desk, who, ProjectAdd { what }).map(|it| it.project)
-}
-/// Each folder is there, and is a project that the user added, in a window that is new. (The one before is over then.)
-pub(crate) fn projects<const N: usize>(desk: &mut Desk, all: [&str; N]) -> [ProjectId; N] {
-    let mut window = desk.window();
-    all.map(|folder| {
-        files(desk).folder(folder);
-        adds(desk, &mut window, folder).unwrap()
-    })
 }
 fn rows(desk: &Desk) -> Vec<ProjectRow> {
     super::projects::rows(&See { model: desk.model(), who: &Caller::UserHere {}, client: None }).0.into_values().collect()
@@ -125,22 +91,6 @@ fn works(desk: &mut Desk, session: u64, folder: &str, project: Option<ProjectId>
     let it = OpenIn { folder: place(folder), project, alone: project.is_none() };
     desk.does(|cx| super::works_in(cx, SessionId::here(session), Some(it)));
     looks(desk);
-}
-/// What git makes: a repository, and other checkouts of it, each on a branch with its folder's name.
-pub(crate) fn repository(disk: &Disk, main: &str, others: &[&str]) {
-    disk.put(format!("{main}/.git/HEAD"), "ref: refs/heads/main\n");
-    disk.put(format!("{main}/a.txt"), "a");
-    for other in others {
-        checkout(disk, main, other, other.rsplit('/').next().unwrap());
-    }
-}
-fn checkout(disk: &Disk, main: &str, folder: &str, name: &str) {
-    let own = format!("{main}/.git/worktrees/{name}");
-    disk.put(format!("{folder}/.git"), format!("gitdir: {own}\n"));
-    disk.put(format!("{folder}/a.txt"), "a");
-    disk.put(format!("{own}/gitdir"), format!("{folder}/.git\n"));
-    disk.put(format!("{own}/commondir"), "../..\n");
-    disk.put(format!("{own}/HEAD"), format!("ref: refs/heads/{name}\n"));
 }
 fn arg(path: &str) -> FileArg {
     FileArg::new(path).unwrap()
@@ -390,18 +340,6 @@ fn one_scan_runs_at_a_time() {
     assert!(!desk.is_at_work("Looks {"), "an agent isn't somebody who comes to look");
     desk.browser();
     assert!(desk.is_at_work("Looks {"));
-}
-/// Who reads the conversations, until W3-B does: it finds one in this folder, if a test says so.
-pub(crate) struct FirstReader;
-thread_local! {
-    static READS: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
-}
-impl super::Above for FirstReader {
-    fn reads_again(&self, cx: &mut Cx<'_>, reading: super::Reading) -> bool {
-        let Some(folder) = READS.get() else { return false };
-        super::seen_all(cx, reading, vec![seen_at(folder, 5)], Ok(())).unwrap();
-        true
-    }
 }
 /// First discovery must call the reader.
 #[test]
@@ -681,7 +619,7 @@ fn a_list_that_isnt_tidied_shows_what_was_found() {
 
 /// v1's `recent_folders_reach_owned_views` and its bound.
 #[test]
-pub(crate) fn the_first_recent_folder_goes_when_there_are_too_many() {
+fn the_first_recent_folder_goes_when_there_are_too_many() {
     let mut desk = Desk::new();
     let folder = |n: usize| format!("/w/alone/{n:02}");
     for n in 0..=RECENT_FOLDERS_MAX {
@@ -702,16 +640,15 @@ pub(crate) fn the_first_recent_folder_goes_when_there_are_too_many() {
     assert_eq!(recent(&desk), [""; 0]);
     assert_eq!(super::project_at(desk.model(), &place("/w/alone")), Some(all));
 }
+/// What is lost with it, whoever has that says: `Above::unsaved_in`.
 #[test]
 fn a_recent_folder_is_forgotten_and_its_unsaved_text_is_named_first() {
     let mut desk = Desk::new();
-    files(&desk).put("/w/alone/a.md", "text");
+    files(&desk).folder("/w/alone");
     desk.does(|cx| super::opened_alone(cx, &place("/w/alone")));
     looks(&mut desk);
     let mut window = desk.window();
-    let (doc, tab) = (DocId::here(7), TabId::here(1));
-    desk.does(|cx| cx.model[Docs].put(doc, place("/w/alone/a.md"), "mine", 3, on_disk(None), tab));
-    desk.hears(&mut window);
+    UNSAVED.set(Some("/w/alone/a.md"));
     desk.asks(&mut window, WorkspaceForget { path: arg("/w/alone") });
     let [Heard::Asks(ask, says, Some(token))] = &desk.heard(&mut window)[..] else { panic!("it asks") };
     assert!(says.contains("a.md has changes that aren't saved"), "{says}");
@@ -719,8 +656,10 @@ fn a_recent_folder_is_forgotten_and_its_unsaved_text_is_named_first() {
     assert!(desk.model()[Workspace].recent.get(&place("/w/alone")).is_some());
     desk.asks(&mut window, ConfirmAccept { ask, token });
     desk.hears(&mut window);
-    assert!(desk.model()[Workspace].recent.get(&place("/w/alone")).is_none() && desk.model()[Docs].lost_with(tab) == [doc], "the text is still open");
+    assert!(desk.model()[Workspace].recent.get(&place("/w/alone")).is_none());
     // Without any it goes at once, and one that isn't there is forgotten already.
+    UNSAVED.set(None);
+    desk.does(|cx| super::opened_alone(cx, &place("/w/alone")));
     for _ in 0..2 {
         assert!(does(&mut desk, &mut window, WorkspaceForget { path: arg("/w/alone") }).is_ok());
     }
@@ -903,7 +842,7 @@ fn a_tree_shows_only_another_checkout_of_its_own_repository() {
     }
 }
 #[test]
-pub(crate) fn of_too_many_trees_the_first_shows_its_own_folder_again() {
+fn of_too_many_trees_the_first_shows_its_own_folder_again() {
     let mut desk = Desk::new();
     let disk = files(&desk);
     let mut window = desk.window();
@@ -919,7 +858,7 @@ pub(crate) fn of_too_many_trees_the_first_shows_its_own_folder_again() {
     assert_eq!([root(0), root(1)], [place(&site(0).0), place(&site(1).1)]);
 }
 #[test]
-pub(crate) fn of_a_repository_only_so_many_checkouts_are_known() {
+fn of_a_repository_only_so_many_checkouts_are_known() {
     let mut desk = Desk::new();
     let others: Vec<_> = (0..CHECKOUTS_MAX + 5).map(|n| format!("/w/fix-{n:02}")).collect();
     repository(&files(&desk), "/w/site", &others.iter().map(String::as_str).collect::<Vec<_>>());
@@ -929,3 +868,16 @@ pub(crate) fn of_a_repository_only_so_many_checkouts_are_known() {
     assert_eq!((reply.worktrees.len(), reply.worktrees[0].main), (CHECKOUTS_MAX, true), "the main one is always there");
     assert!(reply.problem.unwrap().as_str().contains("more checkouts than are shown"));
 }
+
+/// Whoever adds a limit names the test that shows what happens when it is full, each package its own.
+/// (`scripts/check-rust-domains.py` wants every one of them named.)
+const _: fn(crate::limits::Which) -> Option<fn()> = |of| {
+    use crate::limits::Which as W;
+    Some(match of {
+        W::CHECKOUTS_MAX => of_a_repository_only_so_many_checkouts_are_known,
+        W::RECENT_FOLDERS_MAX => the_first_recent_folder_goes_when_there_are_too_many,
+        W::TREE_ROOTS_MAX => of_too_many_trees_the_first_shows_its_own_folder_again,
+        W::FOLDERS_OPEN_MAX => trees::a_tree_is_kept_and_has_a_bound,
+        _ => return None,
+    })
+};

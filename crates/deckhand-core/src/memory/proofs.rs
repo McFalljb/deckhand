@@ -40,7 +40,7 @@ use crate::{
     policy::{Origin, StartedBy},
     probe::Probe,
     workspace::Workspace,
-    workspace::proofs::{adds, files, looks, projects, repository},
+    workspace::testing::{adds, files, looks, projects, repository},
 };
 
 fn place(path: &str) -> Place {

@@ -2,6 +2,7 @@
 //! the core gets at its start (`Domains::above`). **What stands behind each here is for a test's core without that domain** (`NOBODY`): it
 //! shows nobody, and allows nothing. The program's names every one, or it doesn't compile.
 
+use std::any::{Any, type_name};
 #[cfg(any(test, feature = "testing"))]
 use std::sync::LazyLock;
 
@@ -39,10 +40,14 @@ pub trait SpeaksForTerminals {}
 macro_rules! above {
     ($( $(#[$about:meta])* $group:ident: $Group:ident { $( $(#[$m:meta])* fn $name:ident$(<$life:lifetime>)?($($arg:ident: $t:ty),*) $(-> $r:ty)? { $($nobody:tt)* } )* } )*) => {
         #[derive(Clone, Copy)]
-        pub struct Above { $( $(#[$about])* pub $group: $Group ),* }
+        pub struct Above {
+            $( $(#[$about])* pub $group: $Group, )*
+            /// What a domain itself asks of those above it: each a table whose type is that domain's, so the engine knows none of them (`of`).
+            pub others: &'static [&'static (dyn Any + Sync)],
+        }
         #[cfg(any(test, feature = "testing"))]
         impl Above {
-            pub const NOBODY: Self = Self { $( $group: $Group::NOBODY ),* };
+            pub const NOBODY: Self = Self { $( $group: $Group::NOBODY, )* others: &[] };
         }
         $(
             $(#[$about])*
@@ -146,6 +151,14 @@ above! {
     bell: Bell {
         /// Which of its entries a reader in this session is shown.
         fn shows<'a>(see: See<'a>, own: Option<SessionId>, about: Reach) -> Box<dyn Fn(&NoticeRow) -> bool + 'a> { Box::new(|_| false) }
+    }
+}
+impl Above {
+    /// The table of this type. A core with a domain that asks has one, if only an empty one: else it stops at its start, and doesn't go on
+    /// without whoever should have been asked.
+    pub fn of<T: Any>(&self) -> &'static T {
+        let is = |it: &&'static (dyn Any + Sync)| (*it as &dyn Any).downcast_ref();
+        self.others.iter().find_map(is).unwrap_or_else(|| panic!("this core was put together without {}: `Above::others`", type_name::<T>()))
     }
 }
 #[cfg(any(test, feature = "testing"))]

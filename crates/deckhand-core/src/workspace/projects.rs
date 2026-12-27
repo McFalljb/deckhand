@@ -20,7 +20,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Held, Looked, News, Reading, Seen, Talked, Workspace,
+    Held, Looked, News, Reading, Seen, Talked, Workspace, above,
     folders::{self, Found},
     roots::viewer,
     tidy, tree,
@@ -29,7 +29,6 @@ use crate::{
     engine::{Cx, Handle, Outcome, Step, io::files::Id, on},
     model::{Model, place::Place},
     policy, settings,
-    tables::ABOVE_FOLDERS,
     views::See,
 };
 
@@ -277,7 +276,7 @@ pub fn stand(cx: &mut Cx<'_>, went: Option<Vec<(Place, Place)>>) {
 fn is_wanted(model: &Model, id: ProjectId, project: &Project) -> bool {
     let it = &model[Workspace];
     let is_decided = project.by_hand || project.name.is_some() || project.hidden || project.dock.is_some();
-    is_decided || it.used.get(&id).is_some_and(|it| it.pinned.is_some() || it.waits) || it.is_open(id) || policy::knows(model, id) || ABOVE_FOLDERS.iter().any(|above| above.needs(model, id))
+    is_decided || it.used.get(&id).is_some_and(|it| it.pinned.is_some() || it.waits) || it.is_open(id) || policy::knows(model, id) || above(model).any(|it| it.needs(model, id))
 }
 fn goes(cx: &mut Cx<'_>, id: ProjectId) {
     let it = &mut cx.model[Workspace];

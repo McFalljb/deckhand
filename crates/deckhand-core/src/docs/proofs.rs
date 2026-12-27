@@ -1,5 +1,7 @@
 //! What a document promises to everybody who has it open.
 
+mod folders;
+
 use std::{
     sync::Arc,
     time::{Duration, Instant},

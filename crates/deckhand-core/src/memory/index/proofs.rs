@@ -20,7 +20,7 @@ use crate::{
     memory,
     workspace::{
         Held, OpenIn,
-        proofs::{looks as looks_at_folders, projects, repository},
+        testing::{looks as looks_at_folders, projects, repository},
     },
 };
 

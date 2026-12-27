@@ -71,6 +71,7 @@ pub struct Opened {
 pub struct Looks {
     of: Option<Place>,
     page: u32,
+    reveal: Option<Place>,
     filter: String,
     search: String,
 }
@@ -120,6 +121,9 @@ fn showing(model: &Model) -> BTreeSet<Viewer> {
 }
 /// Whose tree a command changes. Another machine has its own there.
 pub fn whose(cx: &Cx<'_>) -> Result<Viewer, Refusal> {
+    if viewer(cx.caller).is_none() && !is_here(cx.caller) && cx.model[Workspace].standalone.get(&()).is_some() {
+        return Err(no_project());
+    }
     let is_theirs = !matches!(cx.caller, Caller::UserElsewhere { .. });
     is_theirs.then(|| viewer(cx.caller)).ok_or_else(|| Refusal::new(ErrorCode::NotNow, "The window of another machine has trees of its own, and none here."))
 }
@@ -127,6 +131,16 @@ pub fn whose(cx: &Cx<'_>) -> Result<Viewer, Refusal> {
 pub fn root<'a>(model: &'a Model, who: &Caller) -> Option<(&'a Place, &'a Place)> {
     if matches!(who, Caller::UserElsewhere { .. }) {
         return None;
+    }
+    // A script or an agent shares the window's slot, not a second tree of the selected project.
+    if viewer(who).is_none()
+        && let Some(id) = model[Workspace].standalone.get(&())
+    {
+        if !is_here(who) {
+            return None;
+        }
+        let root = super::worked_in(model, *id)?;
+        return Some((root, root));
     }
     let base = super::folder_of(model, super::selected(model, who)?).ok()?;
     Some((base, super::tree_root(model, who, base)))
@@ -322,7 +336,13 @@ pub fn view(see: &See<'_>) -> Option<FileTreeView> {
     let looks = it.looks.get(&viewer).cloned().unwrap_or_default();
     let walk = Walk::of(see.model, see.who, root);
     let found = it.hunts.get(&(viewer.clone(), What::Names)).filter(|_| !looks.filter.is_empty() && !walk.folders[0].leads_away);
-    let (page, tree) = found.map_or_else(|| rows(see, &walk, looks.page), |hunt| filtered(see, root, hunt, looks.page));
+    // The page is known only once the listings have come back.
+    let revealed = looks.reveal.as_ref().and_then(|file| {
+        let folder = file.folder()?;
+        walk.rows.iter().position(|row| walk.folders[row.folder].at == folder && &*row.entry.name == file.name())
+    });
+    let page = revealed.map_or(looks.page, |index| (index / PAGE) as u32);
+    let (page, tree) = found.map_or_else(|| rows(see, &walk, page), |hunt| filtered(see, root, hunt, looks.page));
     Some(FileTreeView {
         root: see.file(root),
         checkouts: checkouts::rows(see, base),
@@ -444,14 +464,39 @@ impl Step for Opens {
 }
 /// In the caller's tree with this root, or closes it.
 fn opens(cx: &mut Cx<'_>, root: &Place, place: &Place, is_open: bool) -> Outcome<Done> {
-    let (whose, way) = (viewer(cx.caller), root.way_to(place).expect("it is in there"));
+    let way = root.way_to(place).expect("it is in there");
+    folders(cx, root, &[way], is_open);
+    settle(cx);
+    // (whoever opens it wants to see what is there now)
+    again(cx, |it| is_open && it == place);
+    Ok(Done {}.into())
+}
+/// Open the ancestors together, after the caller has checked the file on disk.
+pub fn reveal(cx: &mut Cx<'_>, file: Place) -> Outcome<Done> {
+    let root = root(cx.model, cx.caller).ok_or_else(no_project)?.1.clone();
+    let way = root.way_to(&file).ok_or_else(|| Refusal::new(ErrorCode::OutsideProject, "This isn't in the tree that is shown."))?;
+    let parents: Vec<_> = way.match_indices('/').map(|(at, _)| &way[..at]).collect();
+    if parents.len() > FOLDERS_OPEN_MAX {
+        return Err(Refusal::new(ErrorCode::TooLarge, "The file is too deep in this tree."));
+    }
+    folders(cx, &root, &parents, true);
+    looks(cx, |it| {
+        it.filter.clear();
+        it.reveal = Some(file);
+        it.page = 0;
+    })
+}
+fn folders(cx: &mut Cx<'_>, root: &Place, ways: &[&str], is_open: bool) {
+    let whose = viewer(cx.caller);
     let opened = &mut cx.model[Workspace].opened;
     let last = opened.iter().map(|(_, it)| it.at.get()).max().unwrap_or_default();
     let key = (whose.clone(), root.clone());
     let mut folders = opened.get(&key).map_or(vec![], |it| it.folders.clone());
-    if folders.iter().any(|it| it == way) != is_open {
-        folders.retain(|it| it != way);
-        folders.extend(is_open.then(|| way.into()));
+    if ways.iter().any(|way| folders.iter().any(|it| it == way) != is_open) {
+        folders.retain(|it| !ways.contains(&it.as_str()));
+        if is_open {
+            folders.extend(ways.iter().map(|way| (*way).to_owned()));
+        }
         folders.drain(..folders.len().saturating_sub(FOLDERS_OPEN_MAX));
         if folders.is_empty() {
             opened.remove(&key);
@@ -463,10 +508,6 @@ fn opens(cx: &mut Cx<'_>, root: &Place, place: &Place, is_open: bool) -> Outcome
             opened.remove(trees.values().next().expect("there are some"));
         }
     }
-    settle(cx);
-    // (whoever opens it wants to see what is there now)
-    again(cx, |it| is_open && it == place);
-    Ok(Done {}.into())
 }
 impl Handle<Workspace> for FileTreeCollapseAll {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
@@ -523,6 +564,7 @@ fn looks(cx: &mut Cx<'_>, change: impl FnOnce(&mut Looks)) -> Outcome<Done> {
     let all = &mut cx.model[Workspace].looks;
     let mut it = all.get(&whose).cloned().unwrap_or_default();
     it.at(root.as_ref());
+    it.reveal = None;
     change(&mut it);
     all.insert(whose, it);
     settle(cx);

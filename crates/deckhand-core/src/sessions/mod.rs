@@ -64,8 +64,8 @@ pub use mark::{Tabs, asks, sees_all};
 pub use membership::{Change, Front, Layout, Side, To, begin, change};
 pub(crate) use panes::meant;
 pub use panes::panes;
-pub(crate) use shown::main_agent;
 pub use shown::{desk, shows_atlas};
+pub(crate) use shown::{goes_to, main_agent};
 pub use sidebar::in_projects;
 pub use sight::{Sight, Viewer};
 pub use start::opens_again;
@@ -170,6 +170,9 @@ pub struct Session {
     /// Atlas's own. It has no side for files, and only the user arranges it.
     #[serde(default)]
     atlas: bool,
+    /// A project or a folder opened for its files, with no program of its own.
+    #[serde(default)]
+    pub(crate) files_only: bool,
     /// Where it works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     works_in: Option<OpenIn>,
@@ -185,7 +188,7 @@ pub struct Session {
 }
 impl Session {
     fn empty(atlas: bool, pane: PaneId) -> Self {
-        Self { atlas, works_in: None, unkept: false, created: None, layout: Layout::empty(pane), shown: vec![Shown { pane, tab: None }] }
+        Self { atlas, files_only: false, works_in: None, unkept: false, created: None, layout: Layout::empty(pane), shown: vec![Shown { pane, tab: None }] }
     }
     pub fn is_atlas(&self) -> bool {
         self.atlas
@@ -432,6 +435,18 @@ pub fn asks_by(cx: &mut Cx<'_>, agent: AgentId, open: bool) {
 /// The project that a session is in.
 pub fn project_of(model: &Model, session: SessionId) -> Option<ProjectId> {
     model[Sessions].sessions.get(&session)?.works_in.as_ref()?.project
+}
+/// Only after the folder or file was found: two opening at once share one session and no failure leaves an empty one.
+pub(crate) fn files_session(cx: &mut Cx<'_>, folder: OpenIn) -> SessionId {
+    if let Some((id, _)) = cx.model[Sessions].sessions.iter().find(|(_, row)| row.files_only && row.works_in() == Some(&folder)) {
+        return *id;
+    }
+    let id = begin(cx, false);
+    let row = cx.model[Sessions].sessions.change(&id).expect("just made");
+    row.files_only = true;
+    row.unkept = true; // the last tab closes it
+    works_in(cx, id, folder);
+    id
 }
 /// A session works there from now on.
 pub fn works_in(cx: &mut Cx<'_>, session: SessionId, folder: OpenIn) {

@@ -149,7 +149,7 @@ pub(super) fn atlas(model: &Model) -> Option<SessionId> {
 ///
 /// **Only the user's own hand takes them away from Atlas, or from a page that covers all.** Whatever else would is behind it: Back leads
 /// there then.
-pub(super) fn goes_to(cx: &mut Cx<'_>, session: SessionId, side: Option<Side>) {
+pub(crate) fn goes_to(cx: &mut Cx<'_>, session: SessionId, side: Option<Side>) {
     let (viewer, by_user, now) = (Viewer::of(&cx.see()), cx.caller.is_user(), cx.now().wall);
     let was = at(cx.model, viewer).into_owned();
     let (to_atlas, from_atlas) = (is_atlas(cx.model, session), has_atlas(cx.model, &was));
@@ -177,6 +177,9 @@ fn comes_to(cx: &mut Cx<'_>, viewer: Viewer, was: &At, now: At) {
         arranged::leaves_atlas(cx, viewer);
     }
     is_at(cx, viewer, now);
+    if viewer == Viewer::Window && was.session != session {
+        workspace::window_focus(cx, session);
+    }
     if let Some(session) = session {
         cx.model[Sessions].has_own_place(session, viewer).expect("whoever brings it there has looked it up");
         has_keyboard(cx, viewer, session);
@@ -302,7 +305,8 @@ pub(super) fn follows(cx: &mut Cx<'_>, session: SessionId, had_files: bool) {
             && let shown_side = side(was.page, &layout, &sight)
             && keyboard != shown_side
         {
-            if !had_files && was.page == LeftTab::Files && shown_side == Side::Files {
+            // With no Main tabs even the Sessions page shows Files. Changing pages cannot bring Main into view.
+            if sight.in_front().is_none() || !had_files && was.page == LeftTab::Files && shown_side == Side::Files {
                 has_keyboard(cx, viewer, session);
             } else {
                 is_at(cx, viewer, At { page: if keyboard == Side::Files { LeftTab::Files } else { sessions_page() }, ..was });

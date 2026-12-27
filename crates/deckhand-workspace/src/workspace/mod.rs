@@ -52,6 +52,7 @@ pub use self::{
     diff::{let_go as closes_changes, looks_at as looks_at_changes, select as select_change},
     docks::make_dock,
     stage::{Does, commit, discard, discard_loses, may_discard, stage},
+    tree::{reveal, root as shown_tree},
     worktrees::{clean_up, make_checkout, remove_checkout},
 };
 
@@ -94,6 +95,8 @@ state! {
         selected: Kept<Option<DeviceId>, ProjectId> = "selected_projects",
         /// The checkout that somebody's Files tree shows instead of a project's or a session's own folder.
         trees: Kept<(Option<DeviceId>, Place), Shown> = "file_tree_roots",
+        /// A folder opened on this machine instead of a project. Never shown to a browser.
+        standalone: Live<(), SessionId>,
         /// Which folders are open in a tree, by its root.
         opened: Kept<(Option<DeviceId>, Place), tree::Opened> = "file_tree_opened",
         /// Whose trees leave out what git ignores.
@@ -345,6 +348,10 @@ pub fn works_in(cx: &mut Cx<'_>, session: SessionId, folder: Option<OpenIn>) {
         }
         None => {
             cx.model[Workspace].open.remove(&session);
+            if cx.model[Workspace].standalone.get(&()) == Some(&session) {
+                cx.model[Workspace].standalone.remove(&());
+                tree::settle(cx);
+            }
         }
     }
 }
@@ -567,6 +574,46 @@ pub fn chats(model: &Model) -> Option<&Place> {
 /// The project that has this very folder.
 pub fn project_at(model: &Model, folder: &Place) -> Option<ProjectId> {
     model[Workspace].project_at(folder)
+}
+/// The deepest listed project holding this path, including its chosen checkout.
+pub fn project_for(model: &Model, who: &Caller, place: &Place) -> Option<OpenIn> {
+    let it = &model[Workspace];
+    let holds = |(id, project): (&ProjectId, &Project)| {
+        let folder = &project.folder;
+        let root = [folder, tree_root(model, who, folder)].into_iter().filter(|root| root.way_to(place).is_some()).max()?;
+        it.listed(*id).ok()?;
+        Some((root.path().as_os_str().len(), OpenIn { folder: folder.clone(), project: Some(*id), alone: false }))
+    };
+    it.projects.iter().filter_map(holds).max_by_key(|(depth, _)| *depth).map(|(_, of)| of)
+}
+/// Follow a standalone folder into and out of focus, including when the window is restored.
+/// Other session switches leave the user's explicit project selection alone.
+pub fn window_focus(cx: &mut Cx<'_>, session: Option<SessionId>) {
+    let it = &mut cx.model[Workspace];
+    let of = session.and_then(|id| it.open.get(&id));
+    let alone = session.filter(|_| of.is_some_and(|of| of.alone));
+    if it.standalone.get(&()).copied() == alone {
+        return;
+    }
+    if let Some(id) = alone {
+        it.standalone.insert((), id);
+    } else {
+        if let Some(project) = of.and_then(|of| of.project).filter(|id| it.listed(*id).is_ok()) {
+            it.selected.insert(None, project);
+        }
+        it.standalone.remove(&());
+    }
+    tree::settle(cx);
+}
+/// Show the project or the folder that was opened by itself.
+pub fn shows_files(cx: &mut Cx<'_>, session: SessionId) {
+    let Some(of) = cx.model[Workspace].open.get(&session).cloned() else { return };
+    if let Some(project) = of.project.filter(|id| is_listed(cx.model, *id).is_ok()) {
+        projects::selects(cx, project);
+    } else if of.alone && matches!(cx.caller, Caller::UserHere {}) {
+        opened_alone(cx, &of.folder);
+        window_focus(cx, Some(session));
+    }
 }
 /// The one that this viewer has chosen, or the first of the list.
 pub fn selected(model: &Model, who: &Caller) -> Option<ProjectId> {

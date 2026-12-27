@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use deckhand_protocol::id::{PaneId, SessionId, SplitId, TabId};
 
 use super::{
-    Session, Sessions,
+    Session, Sessions, Side,
     membership::{Layout, Member, Numbers, Tabs},
     sight::{Shown, Sight},
     tree::Tree,
@@ -16,10 +16,15 @@ use crate::engine::Cx;
 
 pub(super) fn repair(cx: &mut Cx<'_>) {
     let sessions = &cx.model[Sessions];
-    let mut tabs: BTreeMap<SessionId, Tabs> = sessions.sessions.iter().map(|(id, row)| (*id, Tabs { atlas: row.atlas, ..Tabs::default() })).collect();
+    let mut tabs: BTreeMap<SessionId, Tabs> =
+        sessions.sessions.iter().map(|(id, row)| (*id, Tabs { atlas: row.atlas, files_only: row.files_only && !row.atlas && row.works_in.is_some(), ..Tabs::default() })).collect();
     sessions.tabs.iter().for_each(|(id, tab)| _ = tabs.entry(tab.session).or_default().known.insert(*id, tab.what()));
     let mut all = All { unread: sessions.tabs.unread().collect(), ..All::default() };
-    for (id, tabs) in tabs {
+    for (id, mut tabs) in tabs {
+        // A program needs a Main pane: repair the flag, never discard the program.
+        if tabs.files_only && tabs.known.keys().any(|tab| !tabs.can_be_on(*tab, Side::Files)) {
+            tabs.files_only = false;
+        }
         // (what a newer core wrote keeps its tabs, and this one shows none of it)
         let Ok(stored) = cx.model[Sessions].sessions.find(&id).transpose() else { continue };
         let stored = stored.cloned();
@@ -78,7 +83,7 @@ impl All {
         }
         let (right, mut sight) = (now.clone().without_empty_panes(), seen(&now));
         sight.settle(&now, &right);
-        Session { layout: right, shown: sight.panes, ..was.clone() }
+        Session { layout: right, shown: sight.panes, files_only: tabs.files_only, unkept: tabs.files_only || was.unkept, ..was.clone() }
     }
     /// The panes of a side as they are stored, but for a number that another one has, or that wasn't given out yet. If they are no
     /// tree, they are one pane from now on.

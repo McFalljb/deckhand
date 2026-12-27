@@ -367,8 +367,11 @@ impl Step for Adds {
     }
 }
 /// (The window of another machine chooses among its own: here nothing moves for it.)
-fn selects(cx: &mut Cx<'_>, project: ProjectId) {
+pub(super) fn selects(cx: &mut Cx<'_>, project: ProjectId) {
     if !matches!(cx.caller, Caller::UserElsewhere { .. }) {
+        if viewer(cx.caller).is_none() {
+            cx.model[Workspace].standalone.remove(&());
+        }
         cx.model[Workspace].selected.insert(viewer(cx.caller), project);
     }
     tree::settle(cx);

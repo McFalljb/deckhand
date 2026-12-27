@@ -257,12 +257,20 @@ impl Docs {
     pub fn unsaved_revisions(&self) -> impl Iterator<Item = (DocId, Count)> {
         self.open.iter().filter(|(_, doc)| doc.is_unsaved()).map(|(id, doc)| (*id, doc.rev))
     }
+    /// A dirty preview stays even if another tab has the same document open.
+    pub fn unsaved_in(&self, tab: TabId) -> Vec<DocId> {
+        self.unsaved().filter(|id| self.who_has(*id).any(|(_, at)| at == Some(tab))).collect()
+    }
     pub fn is_shown_in(&self, tab: TabId) -> bool {
         self.open.iter().any(|(id, _)| self.who_has(*id).any(|(_, at)| at == Some(tab)))
     }
 
     fn doc(&self, id: DocId) -> Result<&Doc, Refusal> {
         self.open.get(&id).ok_or_else(|| Refusal::new(ErrorCode::NotFound, "This document isn't open. Open it with `attach`."))
+    }
+    /// The document that a tab shows, once a client has opened its text.
+    pub fn in_tab(&self, tab: TabId) -> Option<DocId> {
+        self.at(self.shown.get(&tab)?)
     }
     fn at(&self, place: &Place) -> Option<DocId> {
         self.open.iter().find(|(_, doc)| doc.place == *place).map(|(id, _)| *id)

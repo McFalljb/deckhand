@@ -2,31 +2,45 @@
 //! are this window's own. Which there are, and what has to be done for them, [`deckhand_shown::tabs`] works out of each step of the
 //! views and of where the panels have them. This does it, and carries what they say to the core and back.
 
+#[cfg(unix)]
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+#[cfg(unix)]
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use async_channel::Sender;
 use deckhand_app_tab::{AppLink, AppTabEvent, AppTabs, AppTabsOptions, Launch};
-use deckhand_browser::{BrowserTabs, BrowserTabsEvent, BrowserTabsOptions, PageIs, PageLink, Who};
+#[cfg(unix)]
+use deckhand_browser::Who;
+use deckhand_browser::{BrowserTabs, BrowserTabsEvent, BrowserTabsOptions, PageIs, PageLink};
 use deckhand_kit::KitThemeExt as _;
+#[cfg(unix)]
 use deckhand_protocol::caller::Caller;
 use deckhand_protocol::command::Command;
 use deckhand_protocol::command::automation::{PluginAction, PluginState};
-use deckhand_protocol::command::desk::{Done, TerminalCopySelection, TerminalOpenLink};
+#[cfg(unix)]
+use deckhand_protocol::command::desk::{Done, TerminalCopySelection};
+use deckhand_protocol::command::desk::TerminalOpenLink;
 use deckhand_protocol::command::files::{DocGoto, FileRevealOutside, FileShow, FileShowReply};
+#[cfg(unix)]
 use deckhand_protocol::error::{ErrorCode, Refusal};
 use deckhand_protocol::id::{PaneId, PluginId, SessionId, TabId};
 use deckhand_protocol::json::Typed;
-use deckhand_protocol::message::{AppNews, AppStarts, CallWhat, CoreMessage, Final, TabCall, TabNews, TabReportMessage, ToApp};
+#[cfg(unix)]
+use deckhand_protocol::message::{CallWhat, TabCall, TabReportMessage};
+use deckhand_protocol::message::{AppNews, AppStarts, CoreMessage, Final, TabNews, ToApp};
 use deckhand_protocol::number::Positive;
 use deckhand_protocol::settings::Setting;
 use deckhand_protocol::text::{FileArg, Heading, Line, WebAddress};
 use deckhand_protocol::view::{PaneNode, SessionRow, TabRow, TabShows, Views};
-use deckhand_session::{Called, InTerminal, Session, Tell};
+use deckhand_session::InTerminal;
+#[cfg(unix)]
+use deckhand_session::{Called, Session, Tell};
 use deckhand_shown::tabs::{Comes, Does, Key, Kind, Tabs};
 use deckhand_shown::{CoreIs, Moved, Step};
+#[cfg(unix)]
 use deckhand_terminal::grid::Metrics;
 use deckhand_terminal::{LinkPattern, LinkTarget, Outgoing, TermFont, TermPalette, TerminalEvent, TerminalOptions, TerminalView, link_label};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -46,9 +60,12 @@ const LINK_MENU_MAX: usize = 56;
 
 /// Everything here says what it has to say by this, also in the middle of an update of its own.
 pub(super) struct ToCore {
+    #[cfg(unix)]
     session: OnceCell<Rc<RefCell<Session>>>,
     /// What the core asked for over this link and has no answer to, by a number of this window's.
+    #[cfg(unix)]
     calls: RefCell<BTreeMap<u64, Called>>,
+    #[cfg(unix)]
     last_call: std::cell::Cell<u64>,
     /// The user's own commands go out as the window's others do, once whatever runs now is done. If the tab that one is for went by then,
     /// it doesn't.
@@ -70,18 +87,29 @@ pub enum Whose {
 }
 
 impl ToCore {
+    #[cfg(unix)]
     fn session<T>(&self, says: impl FnOnce(&mut Session) -> T) -> Option<T> {
         self.session.get().map(|session| says(&mut session.borrow_mut()))
     }
+    #[cfg(unix)]
     fn tells(&self, what: Tell) -> bool {
         self.session(|session| session.tell(what)).unwrap_or(false)
     }
     fn reports(&self, what: TabNews) -> bool {
-        self.tells(Tell::Report(TabReportMessage { what }))
+        #[cfg(unix)]
+        {
+            self.tells(Tell::Report(TabReportMessage { what }))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = what;
+            false
+        }
     }
     fn asks(&self, tab: Option<Key>, whose: Whose, command: impl Into<Command>) {
         _ = self.events.try_send((tab, SurfacesEvent::Asks(whose, Box::new(command.into()))));
     }
+    #[cfg(unix)]
     fn is_asked(&self, called: Called) -> u64 {
         let call = self.last_call.get() + 1;
         self.last_call.set(call);
@@ -90,11 +118,15 @@ impl ToCore {
     }
     /// Of a call from the link before nobody hears.
     fn answers(&self, call: u64, answer: Final) {
+        #[cfg(unix)]
         if let Some(called) = self.calls.borrow_mut().remove(&call) {
             self.session(|session| session.answer(called, answer));
         }
+        #[cfg(not(unix))]
+        let _ = (call, answer);
     }
     fn of_terminal(&self, tab: TabId, what: Outgoing) {
+        #[cfg(unix)]
         self.session(|session| match what {
             Outgoing::Attach => session.attach(tab),
             Outgoing::Detach => session.detach(tab),
@@ -106,6 +138,8 @@ impl ToCore {
             Outgoing::Focus(gained) => session.focus(&tab, gained),
             Outgoing::Fits(grid) => session.fits(&tab, grid),
         });
+        #[cfg(not(unix))]
+        let _ = (tab, what);
     }
 }
 
@@ -113,10 +147,26 @@ struct Way(Rc<ToCore>);
 
 impl AppLink for Way {
     fn starts(&self, what: AppStarts) -> bool {
-        self.0.tells(Tell::AppStarts(what))
+        #[cfg(unix)]
+        {
+            self.0.tells(Tell::AppStarts(what))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = what;
+            false
+        }
     }
     fn line(&self, line: ToApp) -> bool {
-        self.0.tells(Tell::App(line))
+        #[cfg(unix)]
+        {
+            self.0.tells(Tell::App(line))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = line;
+            false
+        }
     }
     fn reports(&self, news: AppNews) -> bool {
         self.0.reports(TabNews::App(news))
@@ -204,7 +254,15 @@ impl Live {
             }
         })
         .detach();
-        let to_core = Rc::new(ToCore { session: OnceCell::new(), calls: RefCell::default(), last_call: 0.into(), events });
+        let to_core = Rc::new(ToCore {
+            #[cfg(unix)]
+            session: OnceCell::new(),
+            #[cfg(unix)]
+            calls: RefCell::default(),
+            #[cfg(unix)]
+            last_call: 0.into(),
+            events,
+        });
         let apps = cx.new(|cx| AppTabs::new(Way(to_core.clone()), apps, cx));
         let browsers = cx.new(|cx| BrowserTabs::new(Way(to_core.clone()), browser, cx));
         let _events = cx.subscribe(&browsers, |_, _, event, cx| {
@@ -326,6 +384,7 @@ fn reopens(row: &TabRow, session: Option<SessionId>, views: &Views) -> Option<Co
 // ---- what the core says ----
 
 impl Surfaces {
+    #[cfg(unix)]
     pub fn has_core(&mut self, session: Rc<RefCell<Session>>) {
         assert!(self.live.to_core.session.set(session).is_ok(), "a window has one session");
     }
@@ -360,6 +419,7 @@ impl Surfaces {
 
     /// The link is live, after the step for its views; or there is none any more.
     pub fn link_is(&mut self, core: Option<CoreIs>, cx: &mut Context<Self>) {
+        #[cfg(unix)]
         self.live.to_core.calls.borrow_mut().clear(); // nobody waits for them
         let same_core = core.is_none() || self.live.core == core;
         self.live.core = core.or(self.live.core);
@@ -393,6 +453,7 @@ impl Surfaces {
     }
 
     /// The core asks for something, which is answered now or later. Back comes what isn't a page's, an app's or a terminal's to do.
+    #[cfg(unix)]
     pub fn is_asked(&mut self, called: Called, views: &Views, cx: &mut Context<Self>) -> Option<Called> {
         let live = &self.live;
         match &called.what {
@@ -441,6 +502,7 @@ impl Surfaces {
 
 impl Live {
     /// Whoever asks, as the user knows them.
+    #[cfg(unix)]
     fn who(&self, by: &Caller, views: &Views) -> Who {
         let named = |name: String| Who { name, ..Who::default() };
         match by {

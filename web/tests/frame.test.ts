@@ -109,7 +109,9 @@ test("without a link the last views stay, and nothing can be done; each reason h
     assert.deepEqual([isInert(), hand.dialog("Notifications"), hand.buttons("Try again").length], [true, null, 1]);
     core.isDown = false;
     await hand.press("Try again");
-    assert.deepEqual([isInert(), hand.buttons("Try again").length], [false, 0]);
+    assert.deepEqual([hand.dialog("Notifications") !== null, hand.buttons("Try again").length], [true, 0]);
+    await hand.press("Close");
+    assert.equal(isInert(), false);
 
     core.endLinks(refused("switched_off", "Web access is switched off."));
     await hand.pass(60_000);

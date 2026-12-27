@@ -10,7 +10,7 @@ use deckhand_protocol::command::agents::Tone as Said;
 use deckhand_protocol::error::{ErrorCode, Refusal};
 use deckhand_protocol::message::{CallWhat, CoreMessage, Facts, PaneRoom};
 use deckhand_protocol::text::Line;
-use deckhand_session::{Door, LinkIs, News, Over, Seen, Session, Waits};
+use deckhand_session::{Door, InTerminal, LinkIs, News, Over, Seen, Session, Waits};
 use deckhand_trust::core_peer_check;
 
 use super::*;
@@ -136,8 +136,8 @@ impl DeckhandApp {
             let Some(news) = news else { return self.tells(heard, cx) };
             match news {
                 News::Views(seen) => {
-                    // (keep wire order: e.g. `terminal.gone` before the agent-ready delta that re-attaches it)
-                    if !heard.is_empty() {
+                    // (keep wire order: `terminal.gone` before the agent-ready delta that re-attaches it; batch other news so one views step runs)
+                    if heard.iter().any(|news| matches!(news, News::Terminal(_, InTerminal::Gone(_)))) {
                         self.tells(std::mem::take(&mut heard), cx);
                     }
                     self.snapshot.fulls += u64::from(matches!(seen, Seen::All));

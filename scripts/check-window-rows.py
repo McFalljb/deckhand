@@ -283,8 +283,8 @@ TAKEN = [  # (what, [(file, its text, what stands there then)], the rows that ar
     ("an action, a notice and a setting", [
         (ACTIONS, r'(?m)^    a\("add_cursor_above".*\n', ""),
         ("window/defaults/panels/atlas/log.js", r'toast\(`\$\{plural\(undone', 'say(`${plural(undone'),
-        (MODEL, r'(?m)^.*"skill-new", "tools\.0", "Write a skill".*\n', "")],
-     ["window_action:add_cursor_above", "notice:window/defaults/panels/atlas/log.js:Log:*", "settings_page:tools.0/skill-new"]),
+        (MODEL, r'"Skills & prompts"', '"Skills"')],
+     ["window_action:add_cursor_above", "notice:window/defaults/panels/atlas/log.js:Log:*", "settings_page:tools.0"]),
     ("a shortcut that is another", [("window/defaults/keys.json", r'"attention_view": "[^"]*"', '"attention_view": "alt-9"')], ["shortcut:keys:attention_view"]),
     ("a menu's word", [(MENUS, "About Deckhand", "About")], ["menu_item:about-about-deckhand"]),
     ("a button's word", [(FORM, '"Discard changes"', '"Discard"')], ["confirm:*:discard-changes", "control:window/defaults/panels/jobs/main.js:*"]),

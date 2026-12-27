@@ -13,7 +13,7 @@ use deckhand_protocol::{
     text::Line,
 };
 
-use super::{Ledger, Piece, Row, Stands, change::is_at_work, hears_of, undo};
+use super::{Ledger, Piece, ProposedBy, Row, Stands, change::is_at_work, hears_of, undo};
 use crate::{
     engine::{Cx, Handle, Outcome},
     model::place::{Place, Words},
@@ -80,7 +80,7 @@ fn listed(see: &See<'_>, change: ChangeId, row: &Row, undoable: bool) -> LedgerR
         // (it says what somebody had there, and nobody elsewhere needs it)
         before: before.and_then(|before| see.here(before)),
         why: line(&row.why),
-        summary: line(&open(row).or_else(|| theirs(row))).or_else(|| line(&row.summary)).filter(|_| !is_choice || matches!(see.who, Caller::UserHere {})),
+        summary: summary_with_proposer(line(&open(row).or_else(|| theirs(row))).or_else(|| line(&row.summary)), row.proposed.as_ref(), !is_choice || matches!(see.who, Caller::UserHere {})),
         group: row.group.filter(|group| see.model[Ledger].groups.get(group).is_some()),
         undone_with: None,
     }
@@ -106,4 +106,18 @@ fn subject(row: &Row, named: impl Fn(&Place) -> String) -> Line {
     };
     let more = row.parts.len() - 1;
     Line::cleaned(&if more == 0 { one } else { format!("{one} and {more} more") })
+}
+fn summary_with_proposer(summary: Option<Line>, proposed: Option<&ProposedBy>, shown: bool) -> Option<Line> {
+    if !shown {
+        return None;
+    }
+    let Some(proposed) = proposed else { return summary };
+    let who = match &proposed.caller {
+        Caller::Agent { agent, .. } => agent.to_string(),
+        _ => "an agent".into(),
+    };
+    Some(match summary {
+        Some(text) => Line::cleaned(&format!("{text} (proposed by {who})")),
+        None => Line::cleaned(&format!("Proposed by {who}")),
+    })
 }

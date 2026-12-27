@@ -352,10 +352,11 @@ fn listens_since(desk: &Desk, seq: u64) -> EventsSubscribe {
 }
 
 /// The change belongs to the undo group of the grant that answered for the user, and not of one that nobody needed.
+/// Without a grant on Balanced, an agent's ask about a library item proposes instead of asking a question.
 #[test]
 fn a_handler_knows_that_a_grant_answered() {
     let write: Command = serde_json::from_str(r#"{"type":"skill.scope","skill":"tidy","scope":{"all":true}}"#).unwrap();
-    for (level, granted, want) in [(Level::Balanced, true, "true"), (Level::Balanced, false, "false"), (Level::Free, true, "false")] {
+    for (level, granted, want, proposed) in [(Level::Balanced, true, "true", None), (Level::Balanced, false, "false", Some("1")), (Level::Free, true, "false", None)] {
         let mut desk = Desk::new();
         let (mut window, mut agent) = (desk.window(), desk.agent(1, level));
         if granted {
@@ -363,12 +364,9 @@ fn a_handler_knows_that_a_grant_answered() {
         }
         desk.asks(&mut agent, write.clone());
         desk.heard(&mut agent);
-        let question = desk.question(&mut window);
-        assert_eq!(question.is_some(), level == Level::Balanced && !granted);
-        if let Some((ask, _, token)) = question {
-            desk.asks(&mut window, ConfirmAccept { ask, token });
-        }
+        assert!(desk.question(&mut window).is_none(), "library item asks propose instead of opening a question");
         desk.works("skill");
+        assert_eq!(row(&desk, "proposed").as_deref(), proposed, "{level:?} {granted}");
         assert_eq!([row(&desk, "at first"), row(&desk, "then")], [Some(want.into()), Some(want.into())], "{level:?} {granted}");
     }
 }

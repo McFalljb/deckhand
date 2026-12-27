@@ -4,7 +4,8 @@
 use std::rc::Rc;
 
 use deckhand_protocol::{
-    authority::{Target, Verdict, decide_losing},
+    authority::{Is, Target, Verdict, decide_losing},
+    caller::Caller,
     command::Command,
     error::{ErrorCode, Refusal},
     id::machine_of,
@@ -12,7 +13,7 @@ use deckhand_protocol::{
 
 use super::{
     Cx,
-    command::{AnyCommand, Elsewhere, stays_here},
+    command::{AnyCommand, Elsewhere, proposes, stays_here},
     life::Task,
     tokens::Given,
 };
@@ -58,17 +59,27 @@ impl<'a> Whose<'a> {
     }
 }
 
+/// What the gate decides before a command runs.
+pub(super) enum May {
+    /// It may run now.
+    Run,
+    /// An agent asked about a library item: record a proposal instead of running or asking a question.
+    Propose,
+    /// The user has to agree first.
+    Ask(Seen, String),
+}
+
 impl<'a> Cx<'a> {
-    /// What the user has to agree to before this request is done, and how it is put to them. `None`: it may be done.
-    pub(super) fn may(&mut self) -> Result<Option<(Seen, String)>, Refusal> {
+    /// What has to happen before this request is done: run, propose, or ask the user.
+    pub(super) fn may(&mut self) -> Result<May, Refusal> {
         let request = self.life.request(self.asked.expect("a request").id);
         if request.part.is_some() {
             // What it is a part of has to be right still, too.
-            agreed(self.may_do(&request.whole)?)?;
+            agreed(self.may_do(&request.whole)?, request.whole.proposed)?;
         }
         self.may_do(request.task())
     }
-    fn may_do(&mut self, task: &'a Task) -> Result<Option<(Seen, String)>, Refusal> {
+    fn may_do(&mut self, task: &'a Task) -> Result<May, Refusal> {
         let asked = &task.asked;
         self.asked = Some(asked);
         // (whoever only hung up has theirs still)
@@ -88,17 +99,22 @@ impl<'a> Cx<'a> {
             Verdict::Ask => true,
             Verdict::Allow | Verdict::Granted => false,
         };
+        // For an agent, an `Ask` about a local `LibraryItem` becomes a proposal (except `skill.verify`).
+        // Even if `warns` is present, nobody is asked twice: the user sees any warning on approval.
+        if asks && matches!(asked.caller, Caller::Agent { .. }) && matches!(whose, Whose::Ours(_)) && proposes(asked.command.name()) && matches!(about.is, Is::LibraryItem { .. }) {
+            return Ok(May::Propose);
+        }
         // (Also if it isn't what they agreed to any more. Sent anew it would be done without a question, so none is asked here.)
         if warning.is_none() && !asks {
-            return Ok(None);
+            return Ok(May::Run);
         }
         let (lost, loses) = warning.map_or_else(Default::default, |warning| (warning.what, format!(" {}", warning.words)));
         let seen = Seen { about, words: command.asks(self), lost };
         if task.agreed.as_ref().is_some_and(|agreed| agreed.covers(&seen)) {
-            return Ok(None);
+            return Ok(May::Run);
         }
         let words = format!("{}{loses}", seen.words);
-        Ok(Some((seen, words)))
+        Ok(May::Ask(seen, words))
     }
     /// Whether whoever sent it still wants it. Without that nothing of it begins.
     pub(super) fn wanted(&self) -> Result<(), Refusal> {
@@ -109,13 +125,17 @@ impl<'a> Cx<'a> {
     }
     /// Whether what has begun may go on. Nobody is asked any more.
     pub(super) fn still(&mut self) -> Result<(), Refusal> {
-        agreed(self.may()?)
+        let may = self.may()?;
+        let proposed = self.life.request(self.asked.expect("a request").id).task().proposed;
+        agreed(may, proposed)
     }
 }
 /// What has begun asks nobody any more.
-fn agreed(asks: Option<(Seen, String)>) -> Result<(), Refusal> {
-    match asks {
-        None => Ok(()),
-        Some((_, words)) => Err(Refusal::new(ErrorCode::Stale, format!("Meanwhile it isn't what was agreed to any more. {words}"))),
+fn agreed(may: May, proposed: bool) -> Result<(), Refusal> {
+    match may {
+        May::Run => Ok(()),
+        May::Propose if proposed => Ok(()),
+        May::Propose => Err(Refusal::new(ErrorCode::Stale, "Meanwhile this has to be proposed to the user.")),
+        May::Ask(_, words) => Err(Refusal::new(ErrorCode::Stale, format!("Meanwhile it isn't what was agreed to any more. {words}"))),
     }
 }

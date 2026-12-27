@@ -34,6 +34,17 @@ deckhand_engine::limits! {
     /// So long after it was paired a browser can give an agent more.
     PAIRED_LATELY: Duration = Duration::from_secs(10 * 60), Wait GiveUp;
 
+    /// A proposed command, in bytes as it is stored.
+    PROPOSAL_COMMAND_BYTES_MAX: usize = 64 << 10, Wire Refuse;
+    /// Proposals waiting in the Inbox. With more, no new one is accepted until the user decides.
+    PROPOSALS_MAX: usize = 200, Wire Refuse;
+    /// All waiting proposals together, in bytes as they are stored.
+    PROPOSALS_BYTES_MAX: usize = 2 << 20, Wire Refuse;
+    /// Dismissed proposals remembered so they aren't proposed again. With more the oldest goes.
+    REJECTIONS_MAX: usize = 500, Wire DropOldest;
+    /// All remembered dismissals together, in bytes as they are stored.
+    REJECTIONS_BYTES_MAX: usize = 1 << 20, Wire DropOldest;
+
     /// For a change of files, from its first look to its end or all the way back. Each of its jobs has a time of its own.
     CHANGE_WAIT: Duration = Duration::from_secs(10 * 60), Wait GiveUp;
     /// After a change couldn't go back, or its folder couldn't go, before the core tries that again by itself.

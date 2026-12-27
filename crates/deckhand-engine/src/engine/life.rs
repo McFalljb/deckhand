@@ -60,6 +60,8 @@ pub(super) struct Task {
     pub agreed: Option<Seen>,
     /// It waits for something, or has.
     has_begun: bool,
+    /// It entered `Handle::propose` instead of `Handle::run`.
+    pub proposed: bool,
 }
 #[derive(Debug)]
 pub(super) struct Part {
@@ -184,7 +186,8 @@ impl Life {
     /// It is done at once, before what stands in the line.
     pub fn let_in(&mut self, asked: Asked) {
         let id = asked.id;
-        let before = self.requests.insert(id, Living { whole: Task { asked, agreed: None, has_begun: false }, part: None, at: At::Next, cancelled: None, told: false, did: false, why: None });
+        let before =
+            self.requests.insert(id, Living { whole: Task { asked, agreed: None, has_begun: false, proposed: false }, part: None, at: At::Next, cancelled: None, told: false, did: false, why: None });
         assert!(before.is_none(), "{id} is here already");
     }
     pub fn get(&self, id: RequestId) -> Option<&Living> {
@@ -212,6 +215,11 @@ impl Life {
         let task = request.part.as_mut().map_or(&mut request.whole, |part| &mut part.task);
         (task.agreed, request.at) = (Some(to), At::Next);
         self.line.push_back(Next::Command(id));
+    }
+    /// This task entered `Handle::propose` instead of `Handle::run`.
+    pub fn proposed(&mut self, id: RequestId) {
+        let request = self.change(id);
+        request.part.as_mut().map_or(&mut request.whole, |part| &mut part.task).proposed = true;
     }
     /// Whether this is its first `result`.
     pub fn has_result_now(&mut self, id: RequestId) -> bool {
@@ -362,7 +370,7 @@ impl Life {
         let request = self.change(id);
         // (the user decided about what was there when the whole came)
         let Asked { caller, token, after, .. } = request.whole.asked.clone();
-        request.part = Some(Part { task: Task { asked: Asked::new(model, id, caller, token, command, after), agreed: None, has_begun: false }, wait, did: false });
+        request.part = Some(Part { task: Task { asked: Asked::new(model, id, caller, token, command, after), agreed: None, has_begun: false, proposed: false }, wait, did: false });
         self.line.push_back(Next::Command(id));
     }
     /// The one end of each wait.

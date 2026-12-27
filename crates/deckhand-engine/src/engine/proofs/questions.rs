@@ -288,3 +288,289 @@ fn whoever_is_told_that_they_may_decline_gets_past_the_gate() {
     );
     assert!(each.iter().all(|times| *times > 10), "{each:?}");
 }
+
+/// Prove first (a): each of Allow, Granted, Ask, Deny across agent, script, browser, and window gives a proposal
+/// in the exact one case (agent + Ask on a library item other than `skill.verify`).
+#[test]
+fn only_an_agents_ask_about_a_library_item_becomes_a_proposal() {
+    use crate::{
+        engine::{
+            Handle, Outcome, Step, Warning,
+            command::commands,
+            on,
+            testing::{Cast, cast, setup},
+        },
+        model::{Domain, rows::state},
+    };
+    use deckhand_protocol::{
+        authority::{Is, Target},
+        command::library::{CheckState, SkillOp, SkillReply, SkillStatus, SkillVerify, SkillVerifyReply, SkillWrite},
+        id::{AgentId, ProjectId},
+        policy::{Act, Control, Decision, Policies, Policy, PolicyAct, PolicyChange, PolicyControl, PolicyScript},
+        text::Sha256,
+        which::OrAll,
+    };
+
+    state! {
+        pub struct GateProbe {
+            did: Live<(), String>,
+        }
+    }
+    #[allow(dead_code)]
+    pub enum News {}
+    impl Domain for GateProbe {
+        commands! { SkillWrite SkillVerify }
+    }
+    #[derive(Debug, Clone, PartialEq)]
+    struct AfterLook(&'static str);
+    impl Step for AfterLook {
+        type Came = String;
+        type Reply = SkillReply;
+        fn go_on(self, cx: &mut crate::engine::Cx<'_>, came: Result<String, Refusal>) -> Outcome<SkillReply> {
+            came?;
+            cx.model[GateProbe].did.insert((), self.0.into());
+            Ok(SkillReply { skill: "tidy".parse().unwrap(), version: 1, status: SkillStatus::Active, change: None, proposal: None }.into())
+        }
+    }
+    impl Handle<GateProbe> for SkillWrite {
+        fn about(&self, cx: &crate::engine::Cx<'_>) -> Result<Target, Refusal> {
+            Ok(Target::new(Reach::OwnSession, Is::LibraryItem { granted: cx.model[Probe].row("grant").is_some() }))
+        }
+        fn warns(&self, cx: &crate::engine::Cx<'_>) -> Option<Warning> {
+            let lost = cx.model[Probe].row("lost")?;
+            Some(Warning::new(&lost, format!("{lost} would be lost.")))
+        }
+        fn propose(self, cx: &mut crate::engine::Cx<'_>) -> Outcome<SkillReply> {
+            if let Some(job) = cx.model[Probe].row("propose_look").map(String::from) {
+                return cx.wait(on::work(probe::Looks(job)), AfterLook("proposed"));
+            }
+            cx.model[GateProbe].did.insert((), "proposed".into());
+            Ok(SkillReply { skill: self.skill, version: 1, status: SkillStatus::Active, change: None, proposal: None }.into())
+        }
+        fn run(self, cx: &mut crate::engine::Cx<'_>) -> Outcome<SkillReply> {
+            if let Some(job) = cx.model[Probe].row("run_look").map(String::from) {
+                return cx.wait(on::work(probe::Looks(job)), AfterLook("ran"));
+            }
+            cx.model[GateProbe].did.insert((), "ran".into());
+            Ok(SkillReply { skill: self.skill, version: 1, status: SkillStatus::Active, change: None, proposal: None }.into())
+        }
+    }
+    // `SkillVerify` intentionally omits `propose` — proves compile-time exemption and that default never runs.
+    impl Handle<GateProbe> for SkillVerify {
+        fn about(&self, cx: &crate::engine::Cx<'_>) -> Result<Target, Refusal> {
+            Ok(Target::new(Reach::OwnSession, Is::LibraryItem { granted: cx.model[Probe].row("grant").is_some() }))
+        }
+        fn run(self, cx: &mut crate::engine::Cx<'_>) -> Outcome<SkillVerifyReply> {
+            cx.model[GateProbe].did.insert((), "ran".into());
+            Ok(SkillVerifyReply { problems: vec![], checks: vec![], digest: Sha256([0; 32]), state: CheckState::Passed, found: None, missing: None, last: None }.into())
+        }
+    }
+    static CAST: Cast = cast!(GateProbe);
+    let did = |desk: &Desk| desk.model()[GateProbe].did.get(&()).cloned();
+
+    let write: Command =
+        SkillWrite { skill: "tidy".parse().unwrap(), op: SkillOp::Add, description: None, body: None, version: None, hash: None, scope: Some(OrAll::ALL), locked: None, evidence: None, why: None }
+            .into();
+    let scope_here_only: Command = serde_json::from_str(r#"{"type":"skill.scope","skill":"tidy","scope":{"all":true}}"#).unwrap();
+
+    #[derive(Clone, Copy, Debug)]
+    enum Gate {
+        Allow,
+        Granted,
+        Ask,
+        Deny,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Who {
+        Agent,
+        Script,
+        Browser,
+        Window,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum GateOutcome {
+        Ran,
+        Proposed,
+        Asked,
+        Refused,
+    }
+
+    let mut proposals = 0;
+    for who in [Who::Agent, Who::Script, Who::Browser, Who::Window] {
+        for gate in [Gate::Allow, Gate::Granted, Gate::Ask, Gate::Deny] {
+            let mut desk = Desk::of(setup(), &CAST);
+            let mut window = desk.window();
+            if matches!(gate, Gate::Granted) {
+                desk.does(|cx| cx.model[Probe].set("grant", "1"));
+            }
+            let (mut caller, command) = match who {
+                Who::Agent => {
+                    let level = match gate {
+                        Gate::Allow => Level::Free,
+                        Gate::Granted | Gate::Ask => Level::Balanced,
+                        Gate::Deny => Level::Strict,
+                    };
+                    let extra = match gate {
+                        Gate::Allow => vec![],
+                        Gate::Granted | Gate::Ask => vec![PolicyChange::Act(PolicyAct { role: deckhand_protocol::caller::AgentRole::TabAgent, act: Act::WriteSkill, decision: Decision::Ask })],
+                        Gate::Deny => vec![PolicyChange::Act(PolicyAct { role: deckhand_protocol::caller::AgentRole::TabAgent, act: Act::WriteSkill, decision: Decision::Deny })],
+                    };
+                    let agent = desk.agent(1, level);
+                    if !extra.is_empty() {
+                        desk.does(|cx| probe::is_on(cx, AgentId::here(1), ProjectId::here(1), level, [probe::bounds(None), extra].concat()));
+                    }
+                    (agent, write.clone())
+                }
+                Who::Script => {
+                    let decision = match gate {
+                        Gate::Allow => Decision::Allow,
+                        Gate::Granted | Gate::Ask => Decision::Ask,
+                        Gate::Deny => Decision::Deny,
+                    };
+                    let mut policies = Policies::new(Policy::preset(Level::Balanced));
+                    let _ = policies.change(None, PolicyChange::Script(PolicyScript { act: Act::WriteSkill, decision }));
+                    let policy = policies.within(None);
+                    desk.does(|cx| cx.model[Probe].policy(policy));
+                    (desk.program(testing::for_script()), write.clone())
+                }
+                Who::Browser => {
+                    let mut cmd = write.clone();
+                    match gate {
+                        Gate::Allow | Gate::Granted => {}
+                        Gate::Ask => desk.does(|cx| cx.model[Probe].set("lost", "local edits")),
+                        Gate::Deny => cmd = scope_here_only.clone(),
+                    }
+                    (desk.browser(), cmd)
+                }
+                Who::Window => {
+                    let mut cmd = write.clone();
+                    match gate {
+                        Gate::Allow | Gate::Granted => {}
+                        Gate::Ask => desk.does(|cx| cx.model[Probe].set("lost", "local edits")),
+                        Gate::Deny => {
+                            desk.does(|cx| cx.model[Probe].set("paired", "1"));
+                            cmd = scope_here_only.clone();
+                        }
+                    }
+                    (window.clone(), cmd)
+                }
+            };
+            desk.asks(&mut caller, command);
+            let ans = desk.answer(&mut caller);
+            let has_ask = !desk.model().engine.asks.is_empty();
+            let got = match (did(&desk).as_deref(), has_ask, ans) {
+                (Some("ran"), false, Done) => GateOutcome::Ran,
+                (Some("proposed"), false, Done) => GateOutcome::Proposed,
+                (None, true, Asks(..)) => GateOutcome::Asked,
+                (None, false, Refused(_)) => GateOutcome::Refused,
+                other => panic!("unexpected for {who:?}/{gate:?}: {other:?}"),
+            };
+            let want = match (who, gate) {
+                (Who::Agent, Gate::Ask) => GateOutcome::Proposed,
+                (Who::Agent, Gate::Allow | Gate::Granted) => GateOutcome::Ran,
+                (Who::Script, Gate::Allow) => GateOutcome::Ran,
+                (Who::Script, Gate::Ask | Gate::Granted) => GateOutcome::Asked,
+                (Who::Browser | Who::Window, Gate::Allow | Gate::Granted) => GateOutcome::Ran,
+                (Who::Browser | Who::Window, Gate::Ask) => GateOutcome::Asked,
+                (_, Gate::Deny) => GateOutcome::Refused,
+            };
+            assert_eq!(got, want, "{who:?} under {gate:?}");
+            if got == GateOutcome::Proposed {
+                proposals += 1;
+            }
+            let _ = &mut window;
+        }
+    }
+    assert_eq!(proposals, 1, "proposal must occur in the exact one case (agent + Ask)");
+
+    // `skill.verify` is about a LibraryItem, yet stays a question (never proposes).
+    {
+        let mut desk = Desk::of(setup(), &CAST);
+        let mut window = desk.window();
+        let mut agent = desk.agent(1, Level::Balanced);
+        desk.does(|cx| {
+            probe::is_on(
+                cx,
+                AgentId::here(1),
+                ProjectId::here(1),
+                Level::Balanced,
+                vec![PolicyChange::Control(PolicyControl { role: deckhand_protocol::caller::AgentRole::TabAgent, control: Control::Deckhand })],
+            )
+        });
+        let verify: Command = SkillVerify { skill: "tidy".parse().unwrap(), project: None, run: None, checks: None }.into();
+        desk.asks(&mut agent, verify);
+        let ans = desk.answer(&mut agent);
+        assert!(matches!(ans, Asks(..)), "skill.verify must stay a question: {ans:?}");
+        assert_eq!(did(&desk), None);
+        let (ask, _, token) = desk.question(&mut window).expect("question shown to user");
+        desk.asks(&mut window, ConfirmAccept { ask, token });
+        assert_eq!((desk.answer(&mut window), desk.answer(&mut agent)), (Done, finished(Done)));
+        assert_eq!(did(&desk).as_deref(), Some("ran"));
+    }
+
+    // Warning + Ask for an agent on a proposing LibraryItem becomes a proposal directly (nobody is asked twice).
+    {
+        let mut desk = Desk::of(setup(), &CAST);
+        let mut agent = desk.agent(1, Level::Balanced);
+        desk.does(|cx| {
+            probe::is_on(
+                cx,
+                AgentId::here(1),
+                ProjectId::here(1),
+                Level::Balanced,
+                [probe::bounds(None), vec![PolicyChange::Act(PolicyAct { role: deckhand_protocol::caller::AgentRole::TabAgent, act: Act::WriteSkill, decision: Decision::Ask })]].concat(),
+            );
+            cx.model[Probe].set("lost", "local edits");
+        });
+        desk.asks(&mut agent, write.clone());
+        assert_eq!(desk.answer(&mut agent), Done);
+        assert!(desk.model().engine.asks.is_empty(), "nobody is asked twice");
+        assert_eq!(did(&desk).as_deref(), Some("proposed"));
+    }
+
+    // Async `propose` waits on a worker and succeeds while Ask holds, refuses if tightened to Deny;
+    // conversely, an async `run` refuses with Stale if policy tightens from Allow to Ask mid-flight.
+    {
+        let ask_skill = || [probe::bounds(None), vec![PolicyChange::Act(PolicyAct { role: deckhand_protocol::caller::AgentRole::TabAgent, act: Act::WriteSkill, decision: Decision::Ask })]].concat();
+        let mut desk = Desk::of(setup(), &CAST);
+        let mut agent = desk.agent(1, Level::Balanced);
+        desk.does(|cx| {
+            probe::is_on(cx, AgentId::here(1), ProjectId::here(1), Level::Balanced, ask_skill());
+            cx.model[Probe].set("propose_look", "p");
+        });
+        desk.asks(&mut agent, write.clone());
+        assert_eq!(desk.answer(&mut agent), Pending);
+        desk.works("p");
+        assert_eq!(desk.answer(&mut agent), finished(Done));
+        assert_eq!(did(&desk).as_deref(), Some("proposed"));
+
+        // Tightened to Deny mid-propose -> refused.
+        desk.does(|cx| _ = cx.model[GateProbe].did.remove(&()));
+        desk.asks(&mut agent, write.clone());
+        assert_eq!(desk.answer(&mut agent), Pending);
+        desk.does(|cx| {
+            probe::is_on(
+                cx,
+                AgentId::here(1),
+                ProjectId::here(1),
+                Level::Strict,
+                vec![PolicyChange::Act(PolicyAct { role: deckhand_protocol::caller::AgentRole::TabAgent, act: Act::WriteSkill, decision: Decision::Deny })],
+            )
+        });
+        desk.works("p");
+        assert!(matches!(desk.answer(&mut agent), Finished(ref how) if matches!(**how, Refused(_))));
+        assert_eq!(did(&desk), None);
+
+        // Normal `run` tightened from Allow to Ask mid-flight -> Stale (never silently proposes or finishes).
+        desk.does(|cx| {
+            probe::is_on(cx, AgentId::here(1), ProjectId::here(1), Level::Free, probe::bounds(None));
+            cx.model[Probe].set("run_look", "r");
+        });
+        desk.asks(&mut agent, write);
+        assert_eq!(desk.answer(&mut agent), Pending);
+        desk.does(|cx| probe::is_on(cx, AgentId::here(1), ProjectId::here(1), Level::Balanced, ask_skill()));
+        desk.works("r");
+        assert_eq!(desk.answer(&mut agent), finished(Refused(ErrorCode::Stale)));
+        assert_eq!(did(&desk), None);
+    }
+}

@@ -85,6 +85,12 @@ pub const fn stays_here(command: CommandName) -> bool {
     matches!(command, ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink | ConversationResumeCopy)
 }
 
+/// Whether an agent's `Ask` about this command becomes a proposal instead of a question.
+/// Every command about a library item does, except `skill.verify`, which stays a question.
+pub const fn proposes(command: CommandName) -> bool {
+    matches!(row(command).about, About::LibraryItem) && !matches!(command, CommandName::SkillVerify)
+}
+
 /// What a domain writes for each of its commands. **`Of` is that domain, by its state:** `impl Handle<Settings> for SettingSet`. (Both the
 /// command and this are of another package, so without it no domain could.)
 pub trait Handle<Of>: CommandArgs {
@@ -105,6 +111,12 @@ pub trait Handle<Of>: CommandArgs {
     fn asks(&self, _: &Cx<'_>) -> String {
         Self::NAME.about().into()
     }
+    /// An agent wasn't allowed to do this at once, and it is about a library item: record a proposal in the user's Inbox
+    /// instead of running or asking a question. Left out where the command never proposes; elsewhere it doesn't build without.
+    fn propose(self, _: &mut Cx<'_>) -> Outcome<Self::Reply> {
+        const { assert!(!proposes(Self::NAME), "this command is about a library item: write `propose`") };
+        Err(Refusal::new(ErrorCode::Internal, "This command doesn't propose."))
+    }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Self::Reply>;
 }
 
@@ -119,6 +131,7 @@ pub trait AnyCommand {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal>;
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning>;
     fn asks(&self, cx: &Cx<'_>) -> String;
+    fn propose(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal>;
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal>;
 }
 /// This command, as its domain has it.
@@ -135,6 +148,9 @@ impl<C: Handle<Of>, Of> AnyCommand for By<'_, C, Of> {
     }
     fn asks(&self, cx: &Cx<'_>) -> String {
         Handle::asks(self.0, cx)
+    }
+    fn propose(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
+        Handle::propose(self.0.clone(), cx).map(told)
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
         Handle::run(self.0.clone(), cx).map(told)
@@ -173,6 +189,9 @@ macro_rules! stubs {
     (@each $of:ident; $( $module:ident $command:ident )*) => { $(
         impl $crate::engine::Handle<$of> for deckhand_protocol::command::$module::$command {
             fn about(&self, _: &$crate::engine::Cx<'_>) -> Result<deckhand_protocol::authority::Target, deckhand_protocol::error::Refusal> {
+                Err($crate::engine::command::not_built(<Self as deckhand_protocol::command::CommandArgs>::NAME))
+            }
+            fn propose(self, _: &mut $crate::engine::Cx<'_>) -> $crate::engine::Outcome<Self::Reply> {
                 Err($crate::engine::command::not_built(<Self as deckhand_protocol::command::CommandArgs>::NAME))
             }
             fn run(self, _: &mut $crate::engine::Cx<'_>) -> $crate::engine::Outcome<Self::Reply> {
@@ -223,6 +242,9 @@ impl AnyCommand for Elsewhere {
     }
     fn asks(&self, _: &Cx<'_>) -> String {
         self.command.name().about().into()
+    }
+    fn propose(&self, _: &mut Cx<'_>) -> Result<Told, Refusal> {
+        Err(Refusal::new(ErrorCode::Internal, "A command for another machine doesn't propose here."))
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
         (cx.model.above().machines.pass_on)(cx, self.machine, &self.command).map(told)

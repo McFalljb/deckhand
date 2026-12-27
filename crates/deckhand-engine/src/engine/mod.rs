@@ -73,7 +73,7 @@ use command::Told;
 use cx::{AnyStep, Begun, Came, Decided, ForClient, ForHolder, Turn};
 use ends::Ending;
 use events::{About, Events};
-use gate::Whose;
+use gate::{May, Whose};
 use io::{Effect, Found, FromHolder, Lasts, Mark, OnChannel, Peer, Pool, Sent};
 use life::{At, Goes, Leaves, Life, Living};
 use links::{Client, Clients, Link, News};
@@ -568,8 +568,12 @@ impl Core {
     /// The command of a request, or of its part, from its beginning.
     fn does(&mut self, id: RequestId) -> Ran {
         self.unit(Some(id), |cx| match cx.wanted().and_then(|()| cx.may()).map_err(|why| cx.because(why))? {
-            None => Whose::of(&cx.asked.expect("a request").command, cx.model.domains().commands)?.it().run(cx),
-            Some((seen, words)) => cx.ask(seen, words).map_err(|why| cx.because(why)),
+            May::Run => Whose::of(&cx.asked.expect("a request").command, cx.model.domains().commands)?.it().run(cx),
+            May::Propose => {
+                cx.turn.proposed = true;
+                Whose::of(&cx.asked.expect("a request").command, cx.model.domains().commands)?.it().propose(cx)
+            }
+            May::Ask(seen, words) => cx.ask(seen, words).map_err(|why| cx.because(why)),
         })
     }
     /// The step after a wait. Who may what, and what it is about, is looked at again. `did`: what it waited for did something. `never_left`:
@@ -825,6 +829,9 @@ impl Core {
             }
         }
         self.publish(turn.events, of);
+        if let Some(id) = of.filter(|_| turn.proposed) {
+            self.life.proposed(id);
+        }
         self.begin(turn.waiting, turn.begun, of);
         for (link, why) in turn.ended {
             self.cut(link, why);

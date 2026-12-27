@@ -40,7 +40,9 @@ mod line;
 mod list;
 #[cfg(test)]
 mod proofs;
+mod propose;
 mod purge;
+mod rejected;
 mod spot;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -52,11 +54,10 @@ use std::{collections::BTreeMap, os::unix::ffi::OsStrExt};
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     caller::{AgentRole, Caller},
-    command::{Command, library::LedgerKind},
+    command::{Command, CommandName, library::LedgerKind},
     error::Refusal,
-    id::{ChangeId, GrantId, RequestId},
+    id::{ChangeId, GrantId, ProposalId, RejectionId, RequestId},
     text::{Line, Sha256, Wall},
-    view::AttentionView,
 };
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +65,7 @@ pub use change::{Change, Part, change, chosen, chosen_for_good, is_open};
 pub use grants::{Above, Item, change_item, chosen_item, covers};
 pub use groups::undo_group;
 pub use image::{Image, Seen, look};
+pub use propose::{ProposalDecision, Proposed, ProposedBy, in_attention, proposals, propose};
 pub use undo::{undo, unknown};
 
 use crate::{
@@ -78,7 +80,6 @@ use crate::{
         rows::state,
     },
     policy,
-    views::See,
 };
 use line::Stood;
 use spot::Known;
@@ -108,6 +109,12 @@ state! {
         open: Live<(GrantId, Item), groups::Open>,
         /// Told: agents hear of changes of notes now.
         notes_are_heard: Live<(), ()>,
+        /// Proposals from agents waiting for the user in the Inbox.
+        proposals: Kept<ProposalId, propose::Proposal> = "proposals",
+        /// Proposals the user turned down with *remember*.
+        rejections: Kept<RejectionId, rejected::Rejection> = "rejections",
+        /// Proposals whose change finished in this core, until `ProposalApprove` replies.
+        approved: Live<ProposalId, ChangeId>,
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -159,6 +166,12 @@ struct Row {
     /// Once it is done: the group that it belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group: Option<ChangeId>,
+    /// Who proposed this change, if it came from an approved proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proposed: Option<ProposedBy>,
+    /// Which proposal this change came from, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proposal: Option<ProposalId>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -385,6 +398,8 @@ pub enum News {
     Undone { change: ChangeId, by: Option<ChangeId> },
     /// Too much of what was changed under this grant was undone. It answers nobody until the user lets it go on.
     Suspended(GrantId),
+    /// The user approved or dismissed a waiting proposal.
+    Decided { proposal: ProposalId, command: CommandName, proposed_by: ProposedBy, by: Caller, decision: ProposalDecision },
 }
 impl Domain for Ledger {
     commands! {
@@ -410,6 +425,8 @@ impl Domain for Ledger {
         change::check(model);
         grants::check(model);
         groups::check(model);
+        propose::check(model);
+        rejected::check(model);
     }
 }
 
@@ -442,10 +459,9 @@ pub fn notes_are_heard(cx: &mut Cx<'_>, yes: bool) {
     _ = if yes { told.insert((), ()) } else { told.remove(&()) };
 }
 
-/// How many proposals wait.
-pub fn in_attention(_: &See<'_>, _: &mut AttentionView) {}
-
-stubs! {
-    Ledger;
-    library: ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore;
+/// Who proposed this change, if it came from an approved proposal.
+pub fn proposed_by(model: &Model, change: ChangeId) -> Option<&ProposedBy> {
+    model[Ledger].changes.get(&change)?.proposed.as_ref()
 }
+
+stubs! {}

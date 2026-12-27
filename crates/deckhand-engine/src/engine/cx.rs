@@ -238,6 +238,8 @@ pub(super) struct Turn {
     pub is_noticed: bool,
     /// See `Cx::lasts`.
     pub lasts: bool,
+    /// This unit entered `Handle::propose` instead of `Handle::run`.
+    pub proposed: bool,
     /// The core ends after it: `ends`.
     pub ends: Option<Ending>,
     /// How many rows it has read: `Cx::read`.

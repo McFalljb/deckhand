@@ -2,12 +2,13 @@
 //! one, and whoever puts the core together names it in `AllAbove`.
 //!
 //! **What is so for every start of a harness is data (`Facts`). What it can't do is a value there, with its reason in words,** and
-//! whoever wants it is refused with that before anything has begun. Five things are done by functions, and each has one caller:
+//! whoever wants it is refused with that before anything has begun. Six things are done by functions, and each has one caller:
 //!
 //! | | | Asked by |
 //! |---|---|---|
 //! | `facts` | what is always so | everybody here |
 //! | `plan` | the arguments of one start. It is pure: the same is always the same | `start`, `restarts` |
+//! | `check_installation` | whether the parts of Deckhand that it needs are there | `looks`, on a worker |
 //! | `find` | which conversations are on the disk. It only looks, on a worker | `looks`; the history (`sessions`) |
 //! | `act` | gives a prompt, interrupts, reloads. It acts, once | `tell` |
 //! | `needs` | whether one of its agents needs what is offered | `needs` in `mod.rs` |
@@ -27,7 +28,10 @@ use deckhand_protocol::{
 use super::{Accounts, Applied, Flags, Has, Installs, Models, Program, Tools, Wish};
 use crate::{
     activity::Account,
-    engine::{Cx, On, io::Outside},
+    engine::{
+        Cx, On,
+        io::{Outside, files::Files},
+    },
     model::{Model, place::Place},
 };
 
@@ -38,6 +42,10 @@ pub trait Harness: Sync {
     /// Which tools and models it has, for what profiles say of them. (Until its adapter says that, nobody can tell.)
     fn has(&self) -> Has<'static> {
         Has { words: &[], tools: None, models: Models::Any }
+    }
+    /// Refuse a start that would silently lack its integration. Like `find`, this only looks, on a worker.
+    fn check_installation(&self, _files: &mut dyn Files, _data: &Place) -> Result<(), Refusal> {
+        Ok(())
     }
     /// `home`: the folder of the account.
     fn find(&self, outside: &mut dyn Outside, home: &Place, which: Which<'_>) -> Found;
@@ -178,6 +186,8 @@ pub struct Ready<'a> {
     pub tools: Option<&'a Tools>,
     /// A name for a conversation that nobody ever had, for a harness that lets others choose it: a UUID.
     pub fresh: &'a str,
+    /// Deckhand's data folder, where the installed core has its programs and integrations.
+    pub data: &'a Place,
 }
 pub struct Own {
     /// No secret is in them: every program of the user's can read them.

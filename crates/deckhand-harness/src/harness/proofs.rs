@@ -113,6 +113,7 @@ fn looked(wish: &Wish) -> Looks {
     };
     Looks {
         harness,
+        data: crate::engine::testing::setup().data,
         home: place(&format!("/home/ada/.{}", wish.harness)),
         sure: None,
         conversation,

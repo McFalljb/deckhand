@@ -72,9 +72,9 @@ pub const LONG_ONES: &[(&str, fn())] = &[
 
 /// How long a new version may be silent, and has to go on, and how often it is asked, in milliseconds. (A good one is given
 /// longer: a busy machine is no fault of its own.)
-pub const SHORT: [u64; 3] = [1000, 3000, 20];
+pub const SHORT: [u64; 3] = [1000, 3000, 150];
 /// Whoever wants to see it on trial, or to do something meanwhile, has it wait for that (`serves when told`).
-pub const PATIENT: [u64; 3] = [30_000, 300, 20];
+pub const PATIENT: [u64; 3] = [30_000, 300, 100];
 /// It never comes to its minute in a test.
 pub const LONG_TRIAL: [u64; 3] = [30_000, 600_000, 200];
 
@@ -504,7 +504,7 @@ fn a_working_version_is_remembered_when_the_disk_recovers() {
 /// For longer than it may be silent. As a machine that sleeps, or a virtual one that its host has stopped.
 fn a_core_that_stood_still_didnt_hang() {
     let (rig, _, two) = with_two();
-    rig.play(json!({ "cores": { &two: "serves, and stands still" }, "trial": [SHORT[0], 700, 20] }));
+    rig.play(json!({ "cores": { &two: "serves, and stands still" }, "trial": [SHORT[0], 700, SHORT[2]] }));
     watches(&rig, || {
         std::thread::scope(|scope| {
             let launch = scope.spawn(|| rig.launch().unwrap());

@@ -13,8 +13,6 @@ mod single;
 mod trace;
 mod whole;
 
-pub use single::*;
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -150,3 +148,15 @@ pub fn is_at_rest(desk: &Desk) {
     let needed: BTreeSet<_> = ledger.changes.iter().filter_map(|(_, row)| row.kept.clone()).collect();
     assert_eq!(kept(desk), needed);
 }
+
+/// Whoever adds a limit names the test that shows what happens when it is full, each package its own.
+/// (`scripts/check-rust-domains.py` wants every one of them named.)
+const _: fn(crate::limits::Which) -> fn() = |of| {
+    use crate::limits::Which as W;
+    match of {
+        W::CHANGES_KEPT_MAX | W::LAST_CHANGES_MAX => single::of_too_many_changes_the_oldest_goes_with_what_was_kept,
+        W::PARTS_MAX | W::KEPT_TEXT_BYTES_MAX | W::HASHED_FILE_BYTES_MAX | W::FOLDER_BYTES_MAX | W::FOLDER_ENTRIES_MAX | W::FOLDER_DEPTH_MAX => single::what_is_too_large_to_be_kept_isnt_changed,
+        W::CHANGE_WAIT => single::whoever_waits_too_long_doesnt_have_it,
+        W::BACK_AGAIN => single::what_cant_go_back_is_tried_again,
+    }
+};

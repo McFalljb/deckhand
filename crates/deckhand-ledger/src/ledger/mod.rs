@@ -36,10 +36,10 @@ mod image;
 mod line;
 mod list;
 #[cfg(test)]
-pub(crate) mod proofs;
+mod proofs;
 mod purge;
 mod spot;
-#[cfg(any(test, feature = "sim"))]
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod undo;
 mod work;

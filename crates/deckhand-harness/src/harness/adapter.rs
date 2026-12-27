@@ -22,6 +22,7 @@ use deckhand_protocol::{
     id::{AgentId, ConversationId},
     text::{HarnessId, Line, Text, Wall},
     version::Release,
+    view::ExtensionRow,
 };
 
 use super::{Accounts, Applied, Flags, Has, Installs, Models, Program, Tools, Wish};
@@ -49,6 +50,16 @@ pub trait Harness: Sync {
     #[allow(unused_variables, reason = "the names say what each is given")]
     fn needs(&self, model: &Model, agent: AgentId, offer: OfferKind) -> Option<bool> {
         None
+    }
+    /// Optional Deckhand extensions this harness offers, in manifest order, for `SettingsView`.
+    #[allow(unused_variables, reason = "the names say what each is given")]
+    fn extensions(&self, model: &Model) -> Vec<ExtensionRow> {
+        vec![]
+    }
+    /// Turns one optional Deckhand extension on or off (`agent.extension`).
+    #[allow(unused_variables, reason = "the names say what each is given")]
+    fn set_extension(&self, cx: &mut Cx<'_>, extension: &Line, on: bool) -> Result<(), Refusal> {
+        Err(Refusal::new(ErrorCode::Unsupported, format!("{} has no optional Deckhand extensions.", self.facts().name)))
     }
 }
 /// (There is one of each harness.)
@@ -158,6 +169,7 @@ impl Can {
 
 /// What an adapter goes by: the wish, and what was found and decided about it.
 pub struct Ready<'a> {
+    pub model: &'a Model,
     /// With the model, how much it thinks and the flags that all of that comes to.
     pub wish: &'a Wish,
     /// Who said the first two of these. **What is `From::Before` nobody has said now:** an agent that goes on can have another model by then

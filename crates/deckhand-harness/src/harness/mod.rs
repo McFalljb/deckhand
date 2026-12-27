@@ -39,7 +39,7 @@ mod started;
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::{
-        agents::{AgentReloadLater, OfferKind},
+        agents::{AgentExtension, AgentReloadLater, OfferKind},
         desk::Done,
     },
     id::{AgentId, ChangeId, ProjectId},
@@ -199,6 +199,12 @@ impl Handle<Harnesses> for AgentReloadLater {
         Ok(Done {}.into())
     }
 }
+impl Handle<Harnesses> for AgentExtension {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        adapter::of(cx.model, &self.harness)?.set_extension(cx, &self.extension, self.on)?;
+        Ok(Done {}.into())
+    }
+}
 
 /// **Everything is looked for once more:** each harness's program, and its accounts.
 pub fn looks_anew(cx: &mut Cx<'_>) {
@@ -230,6 +236,6 @@ pub fn in_status(see: &See<'_>, status: &mut StatusView) {
 
 stubs! {
     Harnesses;
-    agents: AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
+    agents: AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
         AgentRuleRemove AgentDismissBanner;
 }

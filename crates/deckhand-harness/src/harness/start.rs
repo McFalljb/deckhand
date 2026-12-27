@@ -510,6 +510,7 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
     }
     let wish = &now;
     let mut own = adapter.plan(&Ready {
+        model: see.model,
         wish,
         applied: &applied,
         way,

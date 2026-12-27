@@ -106,7 +106,7 @@ impl Window {
     }
     pub fn nobody_dials(&mut self) -> bool {
         self.cx.run_until_parked();
-        let ended = self.cx.read_entity(&self.view, |v, _| v.core.as_ref().is_some_and(|c| matches!(c.session.link(), LinkIs::Ended(_))));
+        let ended = self.cx.read_entity(&self.view, |v, _| v.core.as_ref().is_some_and(|c| matches!(c.session.borrow().link(), LinkIs::Ended(_))));
         ended && self.listener.accept().is_err_and(|e| e.kind() == ErrorKind::WouldBlock)
     }
     /// The next message. `None`: the window has hung up.
@@ -233,6 +233,12 @@ impl Core {
     pub fn says(&mut self, message: Value) {
         self.peer.says(message);
     }
+    /// A frame of a stream.
+    pub fn streams(&mut self, frame: &Frame) {
+        let mut bytes = vec![];
+        frame.write(&mut bytes);
+        self.peer.link.write_all(&bytes).unwrap();
+    }
     /// Everything that the window has said by now, and it has heard everything from here.
     pub fn hears(&mut self, cx: &mut HeadlessAppContext) -> Vec<Value> {
         self.calls += 1;
@@ -261,16 +267,19 @@ impl Core {
     }
 }
 impl Peer {
-    /// The next message, if all of it is here.
+    /// The next message, if all of it is here. (What the window says in a stream is the session's, and tried there.)
     fn has(&mut self) -> Option<Value> {
         let mut piece = [0; 4096];
         while let Ok(bytes @ 1..) = self.link.read(&mut piece) {
             self.came.extend_from_slice(&piece[..bytes]);
         }
-        let (frame, length) = Frame::split(&self.came, FRAME_BYTES_MAX).unwrap()?;
-        let Frame::Message(message) = frame else { panic!("{frame:?}") };
-        let message = serde_json::from_slice(message).unwrap();
-        self.came.drain(..length);
-        Some(message)
+        loop {
+            let (frame, length) = Frame::split(&self.came, FRAME_BYTES_MAX).unwrap()?;
+            let message = if let Frame::Message(message) = frame { Some(serde_json::from_slice(message).unwrap()) } else { None };
+            self.came.drain(..length);
+            if message.is_some() {
+                return message;
+            }
+        }
     }
 }

@@ -66,8 +66,8 @@ impl Desk<'_> {
     /// The terminal that pane SLOT shows; "": the one with the keyboard.
     fn terminal_of(&mut self, slot: &str) -> Result<Entity<TerminalView>, String> {
         let surfaces = self.app.read(self.cx).surfaces.clone().ok_or("the window shows no tabs yet")?;
-        let tab = if slot.is_empty() { surfaces.read(self.cx).active_tab() } else { self.pane(slot)?["active_tab"].as_u64().unwrap_or(0) };
-        surfaces.read(self.cx).terminal(tab).cloned().ok_or_else(|| format!("pane {slot:?} shows no terminal"))
+        let tab = if slot.is_empty() { surfaces.read(self.cx).active_tab() } else { self.pane(slot)?["active_tab"].as_str().and_then(|tab| tab.parse().ok()) };
+        tab.and_then(|tab| surfaces.read(self.cx).terminal(tab)).cloned().ok_or_else(|| format!("pane {slot:?} shows no terminal"))
     }
 
     fn in_pane<T>(&mut self, slot: &str, read: impl FnOnce(&TerminalView) -> T) -> Result<T, String> {

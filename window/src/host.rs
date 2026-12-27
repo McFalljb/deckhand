@@ -1,8 +1,7 @@
 //! What the shell's panels get from the window: the tabs' own views in the places they leave for them
 //! ([`SurfaceHost`]), the core's link and the actions ([`HostApi`]); and what command an action is.
 
-use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -11,7 +10,7 @@ use deckhand_kit::{ActionSpec, KitThemeExt as _};
 use deckhand_protocol::command::Command;
 use deckhand_protocol::command::files::FileMove;
 use deckhand_protocol::error::{ErrorCode, Refusal};
-use deckhand_protocol::id::PaneId;
+use deckhand_protocol::id::{PaneId, SessionId, TabId};
 use deckhand_shell::{Chosen, Copied, End, Finds, HostApi, Origin, Request, SAVE_AND_RENAME, SET_EDITOR, SurfaceHost, SurfaceKind, SurfaceMount};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, AnyView, App, Bounds, Context, Entity, EntityId, PathPromptOptions, Pixels, SharedString, Size, WeakEntity, Window, anchored, canvas, deferred, div, px};
@@ -169,16 +168,20 @@ impl SurfaceHost for Host {
             });
             return div().size_full().child(surfaces.update(cx, |s, cx| s.mount_commit(of, cx))).into_any_element();
         }
-        let number = |key: &str| req.props[key].as_u64().unwrap_or(0);
-        let wants = Wants { tab: Some(number("tab_id")).filter(|id| *id != 0).unwrap_or(number("tab")), session: number("session") };
+        // (what is written there and is no tab's id is of no tab, and not of the one in front)
+        let wants = match (&req.props["tab"], &req.props["session"]) {
+            (Value::Null, Value::Null) => Wants::Front,
+            (Value::Null, session) => session.as_str().and_then(|id| id.parse().ok()).map_or(Wants::Nothing, Wants::FrontOf),
+            (tab, _) => tab.as_str().and_then(|id| id.parse().ok()).map_or(Wants::Nothing, Wants::Tab),
+        };
         let place = window.use_keyed_state(req.id.clone(), cx, |_, cx| {
             cx.observe(&places.surfaces, |_, _, cx| cx.notify()).detach();
             cx.on_release(|place: &mut Place, cx| {
-                place.show(0, cx);
+                place.show(None, cx);
                 place.is_of(None, cx);
             })
             .detach();
-            Place { id: cx.entity_id(), places, wants, shown: 0, pane: None }
+            Place { id: cx.entity_id(), places, wants, shown: None, pane: None }
         });
         let pane = req.props["pane"].as_str().and_then(|pane| pane.parse().ok());
         // (it is drawn right after this)
@@ -198,31 +201,17 @@ fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
 /// How much of a pane without the keyboard its ground covers: its text stays readable.
 const DIM: f32 = 0.25;
 
-/// Which tabs are in a place of some panel now.
+/// The places that the panels have for tabs. Which tab is in which, [`Surfaces::placed`] hears.
 pub struct Places {
     surfaces: Entity<Surfaces>,
-    /// by tab: in how many
-    shown: RefCell<BTreeMap<u64, usize>>,
-    /// where they were last drawn
-    at: RefCell<BTreeMap<u64, Bounds<Pixels>>>,
     /// The panes, each with the place that it is drawn in and where that was last: whatever it shows. For a moment one can be in two
     /// places, when another tab came into it. The place that came last is where it is.
     panes: RefCell<Vec<(PaneId, EntityId, Bounds<Pixels>)>>,
-    window_visible: Cell<bool>,
 }
 
 impl Places {
-    pub fn new(surfaces: Entity<Surfaces>, window_visible: bool) -> Self {
-        Self { surfaces, shown: RefCell::default(), at: RefCell::default(), panes: RefCell::default(), window_visible: Cell::new(window_visible) }
-    }
-
-    pub fn has(&self, tab: u64) -> bool {
-        self.window_visible.get() && self.shown.borrow().contains_key(&tab)
-    }
-
-    /// Where this tab is in the window, while some panel shows it.
-    pub fn bounds(&self, tab: u64) -> Option<Bounds<Pixels>> {
-        self.at.borrow().get(&tab).copied()
+    pub fn new(surfaces: Entity<Surfaces>) -> Self {
+        Self { surfaces, panes: RefCell::default() }
     }
 
     /// The room that this very pane was drawn in.
@@ -250,63 +239,21 @@ impl Places {
         self.tell(cx);
     }
 
-    fn drawn(&self, tab: u64, bounds: Bounds<Pixels>, cx: &mut App) {
-        if self.at.borrow_mut().insert(tab, bounds) != Some(bounds) {
-            self.tell(cx);
-        }
-    }
-
     fn tell(&self, cx: &mut App) {
         let surfaces = self.surfaces.clone();
         cx.defer(move |cx| surfaces.update(cx, |_, cx| cx.emit(SurfacesEvent::Placed))); // not in the middle of a draw
     }
-
-    /// A tab in a hidden window is not on screen.
-    pub fn set_window_visible(&self, visible: bool, cx: &mut App) {
-        if self.window_visible.replace(visible) != visible {
-            let tabs: Vec<u64> = self.shown.borrow().keys().copied().collect();
-            self.surfaces.update(cx, |s, cx| tabs.into_iter().for_each(|tab| s.set_visible(tab, visible, cx)));
-        }
-    }
-
-    fn moved(&self, from: u64, to: u64, cx: &mut App) {
-        let (mut left, mut came) = (false, false);
-        {
-            let mut shown = self.shown.borrow_mut();
-            if to != 0 {
-                let count = shown.entry(to).or_default();
-                came = *count == 0;
-                *count += 1;
-            }
-            if let Some(count) = shown.get_mut(&from) {
-                *count -= 1;
-                left = *count == 0;
-            }
-            shown.retain(|_, count| *count > 0);
-        }
-        if left {
-            self.at.borrow_mut().remove(&from);
-            self.tell(cx);
-        }
-        let visible = self.window_visible.get();
-        self.surfaces.update(cx, |s, cx| {
-            if left {
-                s.set_visible(from, false, cx);
-            }
-            if came {
-                s.set_visible(to, visible, cx);
-                cx.notify(); // it can take the keyboard now
-            }
-        });
-    }
 }
 
-/// The tab a panel asked for: by its id, else the one with the focus in that session (0: the session
-/// on screen).
+/// The tab a panel asked for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Wants {
-    tab: u64,
-    session: u64,
+enum Wants {
+    Tab(TabId),
+    /// The one in front in this session.
+    FrontOf(SessionId),
+    /// The one that has the keyboard.
+    Front,
+    Nothing,
 }
 
 /// One place of a panel's, while the panel draws it.
@@ -314,8 +261,7 @@ struct Place {
     id: EntityId,
     places: Rc<Places>,
     wants: Wants,
-    /// 0: none
-    shown: u64,
+    shown: Option<TabId>,
     /// The pane that this place is all of.
     pane: Option<PaneId>,
 }
@@ -330,32 +276,32 @@ impl Place {
         }
     }
 
-    fn show(&mut self, tab: u64, cx: &mut App) {
-        let was = std::mem::replace(&mut self.shown, tab);
-        if was != tab {
-            let places = self.places.clone();
-            cx.defer(move |cx| places.moved(was, tab, cx)); // not in the middle of a draw
+    fn show(&mut self, tab: Option<TabId>, cx: &mut App) {
+        if std::mem::replace(&mut self.shown, tab) != tab {
+            let (surfaces, place) = (self.places.surfaces.clone(), self.id.as_u64());
+            cx.defer(move |cx| surfaces.update(cx, |s, cx| s.placed(place, tab, cx))); // not in the middle of a draw
         }
     }
 }
 
 impl Render for Place {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (surfaces, wants) = (self.places.surfaces.clone(), self.wants);
-        let tab = match (wants, surfaces.read(cx)) {
-            (Wants { tab: 0, session: 0 }, s) => s.active_tab(),
-            (Wants { tab: 0, session }, s) => s.session_tab(session),
-            (Wants { tab, .. }, _) => tab,
+        let surfaces = self.places.surfaces.clone();
+        let tab = match self.wants {
+            Wants::Tab(tab) => Some(tab),
+            Wants::FrontOf(session) => surfaces.read(cx).session_tab(session),
+            Wants::Front => surfaces.read(cx).active_tab(),
+            Wants::Nothing => None,
         };
-        let view: Option<AnyView> = surfaces.update(cx, |s, cx| s.mount(tab, window, cx));
-        self.show(if view.is_some() { tab } else { 0 }, cx);
+        let shown: Option<(TabId, AnyView)> = tab.and_then(|tab| Some((tab, surfaces.update(cx, |s, cx| s.mount_tab(tab, window, cx))?)));
+        self.show(shown.as_ref().map(|(tab, _)| *tab), cx);
         // (also of a pane whose tab isn't drawn: its size is that of what starts there)
         let measured = self.pane.map(|pane| {
             let (places, id) = (self.places.clone(), self.id);
             canvas(move |bounds, _, cx| places.pane_drawn(pane, id, bounds, cx), |_, _, _, _| {}).absolute().inset_0().size_full()
         });
-        let Some(view) = view else {
-            let why = if tab == 0 { "No tab is open here" } else { "This tab cannot be shown here" };
+        let Some((tab, view)) = shown else {
+            let why = tab.map_or("No tab is open here", |tab| surfaces.read(cx).why_not(tab));
             return div().relative().size_full().children(measured).child(note(why, cx)).into_any_element();
         };
         let why = surfaces.read(cx).diff_note(tab).map(str::to_owned);
@@ -364,14 +310,11 @@ impl Render for Place {
         let why = why.map(|why| div().flex_none().p(px(8.)).text_size(px(cx.kit().typography().sm)).text_color(cx.kit().palette().text.muted.hsla()).child(why));
         // (a veil that no click hears of)
         let veil = surfaces.read(cx).is_dimmed(tab).then(|| div().absolute().inset_0().bg(cx.kit().palette().bg.base.hsla().opacity(DIM)));
-        let places = self.places.clone();
-        let place = canvas(move |bounds, _, cx| places.drawn(tab, bounds, cx), |_, _, _, _| {}).absolute().inset_0().size_full();
         div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .child(place)
             .children(measured)
             .children(why)
             .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(view).children(find).children(veil).children(menu))

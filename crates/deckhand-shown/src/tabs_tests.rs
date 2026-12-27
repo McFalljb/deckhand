@@ -64,9 +64,11 @@ enum Line {
     /// The core has this app started, if the window has one there.
     Starts(u8),
     /// The link is cut here, and the next one's core is the same, was started anew, or is another one.
+    /// `early`: its views come before it is live, so that nothing said by then gets there.
     Cut {
         epoch: u64,
         store: u64,
+        early: bool,
     },
     Place(u64, Option<(u8, bool)>),
     /// A pane moves: its place goes before the new one comes, or after.
@@ -80,19 +82,19 @@ enum Line {
 }
 fn what() -> impl Strategy<Value = What> {
     prop_oneof![
-        any::<bool>().prop_map(|runs| What::Shell { runs }),
-        (0..2u8).prop_map(What::Agent),
-        any::<bool>().prop_map(|blank| What::Page { blank }),
-        any::<bool>().prop_map(|runs| What::App { runs }),
-        Just(What::Doc),
+        1 => any::<bool>().prop_map(|runs| What::Shell { runs }),
+        1 => (0..2u8).prop_map(What::Agent),
+        1 => any::<bool>().prop_map(|blank| What::Page { blank }),
+        3 => any::<bool>().prop_map(|runs| What::App { runs }),
+        1 => Just(What::Doc),
     ]
 }
 fn line() -> impl Strategy<Value = Line> {
     let mirrored = || proptest::bool::weighted(0.2);
     prop_oneof![
         6 => (1..5u8, mirrored(), proptest::option::weighted(0.8, what())).prop_map(|(n, is_mirrored, what)| Line::Row(n, is_mirrored, what)),
-        2 => (1..5u8).prop_map(Line::Starts),
-        2 => (prop_oneof![3 => Just(0), 1 => Just(1)], proptest::bool::weighted(0.1)).prop_map(|(epoch, store)| Line::Cut { epoch, store: store.into() }),
+        4 => (1..5u8).prop_map(Line::Starts),
+        2 => (0..2u64, proptest::bool::weighted(0.1), any::<bool>()).prop_map(|(epoch, store, early)| Line::Cut { epoch, store: store.into(), early }),
         3 => (1..4u64, proptest::option::weighted(0.7, (1..5u8, mirrored()))).prop_map(|(place, tab)| Line::Place(place, tab)),
         2 => (1..4u64, 1..4u64, any::<bool>()).prop_map(|(from, to, gap)| Line::Moves { from, to, gap }),
         1 => any::<bool>().prop_map(Line::Hidden),
@@ -110,6 +112,7 @@ struct Window {
     told: BTreeSet<Key>,
     /// Those whose work the core waits for.
     works: BTreeSet<Key>,
+    is_live: bool,
 }
 impl Window {
     fn does(&mut self, all: Vec<Does>) -> Result<(), TestCaseError> {
@@ -124,7 +127,9 @@ impl Window {
                 Does::Comes(key, comes) => {
                     prop_assert!(self.has.keys().all(|has| has.tab != key.tab), "two of one id");
                     prop_assert!(!matches!(&comes, Comes::Page { url } if url.is_empty()), "an address that is none");
-                    self.told.insert(key);
+                    if self.is_live || comes == Comes::Terminal {
+                        self.told.insert(key);
+                    }
                     prop_assert_eq!(self.has.insert(key, (comes, false)), None);
                 }
                 Does::Seen(key, seen) => {
@@ -137,7 +142,7 @@ impl Window {
                     self.works.remove(&key);
                     self.told.remove(&key);
                 }
-                Does::TellAgain(key) => _ = self.told.insert(key),
+                Does::TellAgain(key) => prop_assert!(self.told.insert(key), "it is said twice"),
             }
         }
         Ok(())
@@ -146,7 +151,7 @@ impl Window {
 
 #[test]
 fn whoever_does_as_it_is_told_has_every_tab_once_and_loses_nothing() {
-    plays(48);
+    plays(160);
 }
 #[test]
 #[ignore = "the same for long: many more histories"]
@@ -164,12 +169,13 @@ fn plays(cases: u32) {
             let (mut places, mut hidden, mut ever) = (BTreeMap::<u64, TabId>::new(), false, BTreeSet::<Key>::new());
             let steps = |shown: &mut Shown, tabs: &mut Tabs, window: &mut Window, core: CoreIs, now: &Views| -> Result<(), TestCaseError> {
                 if let Some(step) = shown.step(core, now) {
-                    window.does(tabs.shows(core, &step, now))?;
+                    window.does(tabs.shows(core, &step, now, window.is_live))?;
                 }
                 Ok(())
             };
             shown.came(core(1, 1), None);
             steps(&mut shown, &mut tabs, &mut window, core(1, 1), &now)?;
+            window.is_live = true;
             window.does(tabs.link_is(true))?;
             for line in history.into_iter().chain([Line::Looks]) {
                 let runs = window.runs.clone();
@@ -195,13 +201,16 @@ fn plays(cases: u32) {
                         }
                         continue;
                     }
-                    Line::Cut { epoch, store } => {
+                    Line::Cut { epoch, store, early } => {
+                        window.is_live = false;
                         window.does(tabs.link_is(false))?;
                         prop_assert_eq!(&window.runs, &runs, "a lost link ends no program");
                         prop_assert!(window.works.is_empty() && window.told.iter().all(|key| tabs.kind(key.tab) == Some(Kind::Terminal)));
                         is = (is.0 + epoch, is.1 + store);
                         shown.came(core(is.0, is.1), None);
+                        window.is_live = !early;
                         steps(&mut shown, &mut tabs, &mut window, core(is.0, is.1), &now)?;
+                        window.is_live = true;
                         window.does(tabs.link_is(true))?;
                         prop_assert_eq!(&window.told, &window.has.keys().copied().collect(), "the next core hears of each");
                         prop_assert!(store == 0 || window.runs.is_empty(), "another store's program");
@@ -269,7 +278,7 @@ fn an_app_that_comes_is_never_one_to_start() {
     for (store, runs) in [(1, true), (2, false)] {
         let now = shows(&Rows::from([((1, false), What::App { runs })]));
         shown.came(core(1, store), None);
-        let does = tabs.shows(core(1, store), &shown.step(core(1, store), &now).unwrap(), &now);
+        let does = tabs.shows(core(1, store), &shown.step(core(1, store), &now).unwrap(), &now, true);
         let key = tabs.key(id(1, false)).unwrap();
         assert_eq!(does.last(), Some(&Does::Comes(key, Comes::App)), "whatever its row says: only the core's own word starts it");
         assert_eq!(does.len() as u64, store, "the one of the store before goes first: {does:?}");
@@ -282,7 +291,7 @@ fn a_terminal_is_attached_again_only_when_something_new_runs_in_it() {
     let mut again = |what| {
         let now = shows(&Rows::from([((1, false), what)]));
         shown.came(core(1, 1), None);
-        shown.step(core(1, 1), &now).map_or(0, |step| tabs.shows(core(1, 1), &step, &now).iter().filter(|does| matches!(does, Does::AttachAgain(_))).count())
+        shown.step(core(1, 1), &now).map_or(0, |step| tabs.shows(core(1, 1), &step, &now, true).iter().filter(|does| matches!(does, Does::AttachAgain(_))).count())
     };
     let shell = |runs| What::Shell { runs };
     let history = [shell(false), shell(true), shell(true), shell(false), shell(true), What::Agent(0), What::Agent(0), What::Agent(1)];

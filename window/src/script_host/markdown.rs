@@ -28,7 +28,7 @@ impl Desk<'_> {
     fn markdown(&mut self) -> Result<Entity<MarkdownView>, String> {
         let surfaces = self.app.read(self.cx).surfaces.clone().ok_or("the window shows no tabs yet")?;
         let surfaces = surfaces.read(self.cx);
-        surfaces.markdown(surfaces.active_tab()).cloned().ok_or_else(|| "no Markdown tab is in front".into())
+        surfaces.active_tab().and_then(|tab| surfaces.markdown(tab)).cloned().ok_or_else(|| "no Markdown tab is in front".into())
     }
 
     /// Where the preview on screen shows TEXT: the middle of its first line.

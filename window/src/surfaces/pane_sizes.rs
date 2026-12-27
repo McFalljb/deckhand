@@ -4,10 +4,9 @@
 //! [`PaneSizes::arranged`] with each new view of the panes; [`PaneSizes::laid_out`] once that is drawn, also if no pane moved, and at
 //! another font or scale; [`PaneSizes::link_began`] with each new link. What these make new, [`PaneSizes::tells`] gives, for `Session::panes`.
 
+use deckhand_protocol::command::Command;
 use deckhand_protocol::command::desk::StartSize;
-use deckhand_protocol::frame::Grid;
 use deckhand_protocol::id::{PaneId, SplitId};
-use deckhand_protocol::limits::{COLUMNS_MAX, ROWS_MAX};
 use deckhand_protocol::message::{PaneRoom, PaneSize, Panes};
 use deckhand_protocol::view::{PaneNode, PaneSplitNode, SessionPanes};
 use deckhand_terminal::grid::Metrics;
@@ -63,7 +62,7 @@ impl PaneSizes {
     /// of before. `padding`: around a terminal's cells. `room`: as in [`Panes`].
     pub fn laid_out(&mut self, place: impl Fn(PaneId) -> Option<Size<Pixels>>, metrics: &Metrics, padding: Pixels, room: Option<PaneRoom>) {
         let leaves = self.shown.iter().flat_map(|tree| &tree.nodes).filter_map(|node| if let Node::Pane(pane, _) = node { Some(*pane) } else { None });
-        let panes = leaves.filter_map(|pane| Some(PaneSize { pane, grid: grid(place(pane)?, metrics, padding)? })).collect();
+        let panes = leaves.filter_map(|pane| Some(PaneSize { pane, grid: metrics.fits(place(pane)?, padding)? })).collect();
         self.now = Panes { panes, room };
     }
 
@@ -84,7 +83,6 @@ impl PaneSizes {
     /// For a command that starts a program in this pane, or in one that comes with it (`None`): the size to put into it, and what
     /// has to be told **before** it.
     #[must_use = "the first counts as told"]
-    #[cfg_attr(not(test), expect(dead_code, reason = "no command of the window's starts a program over v2 yet (W2-I T4)"))]
     pub fn starts_in(&mut self, pane: Option<PaneId>) -> (Option<Panes>, StartSize) {
         let its = self.now.panes.iter().find(|it| Some(it.pane) == pane);
         let size = its.map_or(StartSize::NotLaidOut, |it| StartSize::Pane(it.grid));
@@ -92,12 +90,17 @@ impl PaneSizes {
     }
 }
 
-/// `None`: no terminal fits in there.
-fn grid(room: Size<Pixels>, metrics: &Metrics, padding: Pixels) -> Option<Grid> {
-    let (cols, rows) = metrics.fits(room, padding)?;
-    let (cols, rows) = (cols.min(COLUMNS_MAX), rows.min(ROWS_MAX));
-    let pixels = |cells: u16, cell: Pixels| (f32::from(cells) * f32::from(cell) * metrics.scale).round() as u16;
-    Some(Grid { cols, rows, width: pixels(cols, metrics.cell_w), height: pixels(rows, metrics.cell_h) })
+/// Where the size goes of a command that starts a program, and the pane that it names. `None`: it starts none, or has one.
+pub fn wants_size(command: &mut Command) -> Option<(&mut Option<StartSize>, Option<PaneId>)> {
+    let (size, pane) = match command {
+        Command::ShellOpen(it) => (&mut it.size, it.pane),
+        Command::AgentStart(it) => (&mut it.size, None),
+        Command::AgentResume(it) => (&mut it.size, None),
+        Command::SessionOpen(it) => (&mut it.size, None),
+        Command::WorktreeSession(it) => (&mut it.size, None),
+        _ => return None,
+    };
+    size.is_none().then_some((size, pane))
 }
 
 #[cfg(test)]
@@ -105,6 +108,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    use deckhand_protocol::frame::Grid;
     use deckhand_terminal::TermFont;
     use gpui_kit::{HeadlessAppContext, NoopTextSystem, px, size};
     use serde_json::{Value, json};

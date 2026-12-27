@@ -63,7 +63,7 @@ pub enum Does {
     AttachAgain(Key),
     /// Nobody waits any more for what the core had this page or app do.
     WorkEnds(Key),
-    /// This link's core has heard nothing of this page or app.
+    /// This link's core has heard nothing of this page or app. (Of one that `Comes` while the link is live it hears by that.)
     TellAgain(Key),
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +89,8 @@ struct Tab {
     program: Option<Program>,
     /// As it was said last.
     seen: bool,
+    /// This link's core hears of it.
+    is_heard: bool,
 }
 
 /// What the window holds.
@@ -101,7 +103,6 @@ pub struct Tabs {
     /// Each place that shows a tab, by a number of the window's.
     places: BTreeMap<u64, TabId>,
     hidden: bool,
-    linked: bool,
 }
 
 impl Tabs {
@@ -120,12 +121,16 @@ impl Tabs {
     pub fn is_seen(&self, tab: TabId) -> bool {
         !self.hidden && self.is_placed(tab)
     }
+    /// Every tab that the user can see.
+    pub fn seen(&self) -> impl Iterator<Item = TabId> {
+        self.places.values().copied().filter(|_| !self.hidden)
+    }
     pub fn is_placed(&self, tab: TabId) -> bool {
         self.places.values().any(|it| *it == tab)
     }
 
-    /// The window shows `views` of `core` now, which are other by `step`.
-    pub fn shows(&mut self, core: CoreIs, step: &Step, views: &Views) -> Vec<Does> {
+    /// The window shows `views` of `core` now, which are other by `step`. `is_live`: and that core hears by now what is said to it.
+    pub fn shows(&mut self, core: CoreIs, step: &Step, views: &Views, is_live: bool) -> Vec<Does> {
         if matches!(&step.moved, Moved::Part(moved) if moved.tabs.is_none()) {
             return vec![];
         }
@@ -149,7 +154,7 @@ impl Tabs {
                 continue;
             }
             self.born += 1;
-            self.all.insert(tab, Tab { born: self.born, kind: comes.kind(), program, seen: false });
+            self.all.insert(tab, Tab { born: self.born, kind: comes.kind(), program, seen: false, is_heard: is_live });
             does.push(Does::Comes(Key { tab, born: self.born }, comes));
         }
         self.sees(&mut does);
@@ -189,11 +194,9 @@ impl Tabs {
 
     /// A link is live, after the step for its views, or it is lost.
     pub fn link_is(&mut self, live: bool) -> Vec<Does> {
-        if std::mem::replace(&mut self.linked, live) == live {
-            return vec![];
-        }
-        let hosted = self.all.iter().filter(|(_, it)| it.kind != Kind::Terminal).map(|(tab, it)| Key { tab: *tab, born: it.born });
-        hosted.map(|key| if live { Does::TellAgain(key) } else { Does::WorkEnds(key) }).collect()
+        let hosted = self.all.iter_mut().filter(|(_, it)| it.kind != Kind::Terminal);
+        let moved = hosted.filter_map(|(tab, it)| (std::mem::replace(&mut it.is_heard, live) != live).then_some(Key { tab: *tab, born: it.born }));
+        moved.map(|key| if live { Does::TellAgain(key) } else { Does::WorkEnds(key) }).collect()
     }
 
     /// Whether this is what there is in `views`. For tests.

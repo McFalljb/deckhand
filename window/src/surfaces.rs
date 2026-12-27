@@ -1,12 +1,10 @@
-//! What a tab shows, whatever its kind: terminals, files (editor, Markdown, diff, image), app tabs
-//! and browser tabs, made on demand and fed from the core's link.
+//! What a tab shows, whatever its kind: terminals, app tabs and browser tabs ([`live`]), and files (editor, Markdown, diff, image).
 //!
-//! One [`Surfaces`] a window. Its owner connects the [`CoreLink`] everything goes out through, then
-//! says so ([`Surfaces::on_link_up`], [`Surfaces::on_link_lost`]); gives it every message and frame of
-//! the link ([`Surfaces::handle_core_msg`], [`Surfaces::on_frame`]); puts [`Surfaces::mount`]'s view
-//! in a pane; and says which tabs are on screen ([`Surfaces::set_visible`]). Which tabs there are is
-//! the core's to say: its State stream (`state.full`, `state.delta`) restores them and closes them
-//! here.
+//! One [`Surfaces`] a window. Its owner tells it what the core says ([`Surfaces::shows`], [`Surfaces::link_is`], ...) and where the
+//! panels have which tab ([`Surfaces::placed`]), and puts [`Surfaces::mount_tab`]'s view there.
+//!
+//! The files aren't on the core's views yet (W2-I T3). They still speak the old core's protocol over a [`CoreLink`] that no window
+//! connects, by State messages of its own and with tabs by their bare numbers: until then [`Surfaces::why_not`] says so.
 
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -15,8 +13,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use deckhand_app_tab::{AppLink, AppTabEvent, AppTabView, AppTabs, AppTabsOptions, Launch};
-use deckhand_browser::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOptions, BrowserView, CommentRecord, SessionRecord, TabRecord};
+use deckhand_app_tab::AppTabsOptions;
+use deckhand_browser::BrowserTabsOptions;
 use deckhand_core_client::env::Env;
 use deckhand_editor::blame::{Blame, BlameCommit, Blames};
 use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
@@ -28,25 +26,24 @@ use deckhand_editor::image_view::ImageView;
 use deckhand_editor::local_images::LocalImages;
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
 use deckhand_find::{Symbol, same_file, symbols};
-use deckhand_kit::{ActiveTheme, CodeCommand, KitThemeExt as _};
+use deckhand_kit::{ActiveTheme, CodeCommand};
+use deckhand_protocol::command::Command;
+use deckhand_protocol::id::{CommentId, PluginId, SessionId, TabId};
+use deckhand_protocol::text::Line;
 use deckhand_shell::Finds;
-use deckhand_surfaces::FrameService;
-use deckhand_terminal::{LinkPattern, LinkTarget, Outgoing, StreamState, TermFont, TermPalette, TerminalEvent, TerminalOptions, TerminalView, grid::Metrics, link_label};
+use deckhand_shown::tabs::Kind;
+use deckhand_terminal::TerminalOptions;
 use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::facts::{MdFacts, TabFacts, WindowFacts};
-use deckhand_wire::msg::{PROTOCOL_VERSION, out};
-use deckhand_wire::request::{WindowOp, WindowReply, WindowRequest};
+use deckhand_wire::msg::out;
+use deckhand_wire::request::{WindowOp, WindowRequest};
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::watcher::{CoreFolders, Folders, FsWatcher, Moved};
-use deckhand_wire::{CoreMsg, Frame, OwnedFrame, Transport};
+use deckhand_wire::{CoreMsg, Transport};
 use gpui_kit::base::text::editor_host::{BlockNode, LinkMark, Paragraph, parse_markdown};
 use gpui_kit::component::input::{Rope, RopeExt as _};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyView, AnyWindowHandle, App, Bounds, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Modifiers, Pixels, Point, Size, Subscription, Task, WeakEntity, Window,
-    px,
-};
+use gpui_kit::{AnyView, AnyWindowHandle, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task, WeakEntity, Window};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
@@ -54,37 +51,27 @@ use serde_json::{Value, json};
 use similar::TextDiff;
 
 use crate::TEST_HOOKS;
-use crate::closed_tabs::{self, Closed, ClosedTabs};
+use crate::app::NOT_YET;
 use crate::git::{self, Half, Head};
-use crate::host::AtlasFolder;
 use crate::look;
-use crate::term_find::TermFind;
 use crate::travel::{Spot, Travel};
 use crate::watch::FileWatch;
 
-// (T4 of the move to v2 puts what `starts_in` gives into its commands; `Surfaces::term_fit` goes then)
+mod live;
 #[cfg_attr(not(unix), expect(dead_code, reason = "the link is Unix's"))]
 pub mod pane_sizes;
+
+use live::Live;
+pub use live::Whose;
 
 /// The editors' keys. Once, after `gpui_kit::init` and `deckhand_kit::init`.
 pub fn init(cx: &mut App) {
     deckhand_editor::init(cx);
 }
 
-pub fn metal_device_registry_id() -> u64 {
-    #[cfg(target_os = "macos")]
-    {
-        gpui_platform_apple::deckhand_metal::metal_handles().map_or(0, |h| h.device_registry_id)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        0
-    }
-}
+// ---- the way out, for the files ----
 
-// ---- the way out ----
-
-/// The window's side of the core's link, shared by everything that sends. A send only queues for
+/// The window's side of the old core's link, shared by everything that sends. A send only queues for
 /// the link's writer: it may come from the middle of any update.
 #[derive(Default)]
 pub struct CoreLink {
@@ -145,12 +132,6 @@ impl CoreLink {
         self.transport.borrow().as_ref().is_some_and(|t| t.send_json(message).is_ok())
     }
 
-    fn send_frame(&self, out: &Outgoing) {
-        if let Some(t) = &*self.transport.borrow() {
-            let _ = t.send(out.channel, out.kind, &out.payload); // a link that ended says so itself
-        }
-    }
-
     pub fn facts(&self) -> Ref<'_, WindowFacts> {
         self.facts.borrow()
     }
@@ -166,21 +147,6 @@ impl CoreLink {
 }
 
 struct Way(Rc<CoreLink>);
-
-impl AppLink for Way {
-    fn send(&self, message: String) {
-        self.0.send(&message);
-    }
-    fn frame_service(&self, service: &FrameService) {
-        self.0.set_facts(|f| (f.frames_service, f.frames_device) = (service.name.clone(), service.device));
-    }
-}
-
-impl BrowserLink for Way {
-    fn send(&self, message: String) {
-        self.0.send(&message);
-    }
-}
 
 impl DocSink for Way {
     fn send(&self, id: &str, command: &DocCommand) -> bool {
@@ -208,14 +174,9 @@ struct StateMsg {
 struct SessionRow {
     id: u64,
     machine: u64,
-    title: String,
-    /// "files": the session of a project's files alone
-    agent: String,
     /// Atlas's
     home: bool,
     cwd: PathBuf,
-    /// pi's own id of the conversation in its pi tab, which `/resume` changes
-    pi_session_id: String,
     active_tab: u64,
     comments: Vec<CommentRow>,
 }
@@ -224,11 +185,8 @@ struct SessionRow {
 #[serde(default)]
 struct CommentRow {
     id: u64,
-    source: String,
-    tab_id: u64,
     what: String,
     text: String,
-    crop: String,
     resolved: bool,
 }
 
@@ -294,32 +252,6 @@ struct LiveSection {
 #[serde(default)]
 struct CoreLiveRow {
     watch: BTreeSet<PathBuf>,
-    harness: InstallRun,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct SettingsSection {
-    settings: SettingsRow,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct SettingsRow {
-    agent_name: String,
-    /// as the core has it: they are dimmed unless the user turned that off
-    dim_panes_off: bool,
-    /// what the session holder has runs on without the core
-    keep_sessions: bool,
-    home_dir: String,
-    folders: FoldersRow,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct FoldersRow {
-    /// the user's own place for it, "" in the main folder
-    atlas: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -329,46 +261,17 @@ struct DocsSection {
     docs_recoverable: Vec<Recoverable>,
 }
 
-/// The install or update of an agent that Setup shows. Its terminal is no tab's.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct InstallRun {
-    /// 0: there is none
-    pub term_id: u64,
-    pub item: String,
-    pub status: String,
-    exit: ExitRow,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-struct ExitRow {
-    code: i64,
-}
-
-impl InstallRun {
-    /// `ui.harness_run`, for the panel.
-    pub fn as_ui(&self) -> Value {
-        if self.term_id == 0 { Value::Null } else { json!({ "term_id": self.term_id, "item": self.item, "status": self.status, "code": self.exit.code }) }
-    }
-}
-
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct TabRow {
     id: u64,
     machine: u64,
-    title: String,
     cwd: String,
-    pane: u64,
-    has_term: bool,
     /// a union: its one variant's name and fields
     kind: Option<BTreeMap<String, KindRow>>,
-    live: LiveRow,
     agent: String,
     question: bool,
     waiting: bool,
-    status: String,
 }
 
 /// The fields of every kind that are needed here.
@@ -377,30 +280,8 @@ struct TabRow {
 struct KindRow {
     path: String,
     view: String,
-    url: String,
-    opened_by_name: String,
-    argv: Vec<String>,
-    cwd: String,
     /// a Markdown tab shows its source
     source: bool,
-    /// an agent's own id of its conversation
-    session_id: String,
-    /// a claude_tab that runs Codex
-    codex: bool,
-    /// a Changes tab's checkout
-    root: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-struct LiveRow {
-    app_connected: bool,
-    pid: i64,
-    held_term: u64,
-    /// the session holder keeps its program
-    held: bool,
-    /// the core knows that the prompt holds text of the user's
-    claude_typed: bool,
 }
 
 /// What shows a tab.
@@ -418,6 +299,16 @@ pub enum SurfaceKind {
     Other,
 }
 
+impl From<Kind> for SurfaceKind {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Terminal => Self::Terminal,
+            Kind::Page => Self::Browser,
+            Kind::App => Self::App,
+        }
+    }
+}
+
 impl TabRow {
     fn kind(&self) -> (&str, Option<&KindRow>) {
         self.kind.as_ref().and_then(|k| k.first_key_value()).map_or(("", None), |(name, fields)| (name, Some(fields)))
@@ -426,10 +317,6 @@ impl TabRow {
     fn surface(&self) -> SurfaceKind {
         let (name, fields) = self.kind();
         match name {
-            // (an agent's kinds: claude_tab carries Codex too, agy_tab and copilot_tab are their own)
-            "pi_tab" | "shell_tab" | "agent_tab" | "claude_tab" | "agy_tab" | "copilot_tab" => SurfaceKind::Terminal,
-            "browser_tab" => SurfaceKind::Browser,
-            "app_tab" => SurfaceKind::App,
             "markdown_tab" => SurfaceKind::Markdown,
             "changes_tab" => SurfaceKind::Diff,
             "editor_tab" => match fields {
@@ -439,34 +326,6 @@ impl TabRow {
             },
             _ => SurfaceKind::Other,
         }
-    }
-
-    /// An agent's other than pi: one the core types messages for (its `Agent_Tab`).
-    fn takes_messages(&self) -> bool {
-        matches!(self.kind().0, "agent_tab" | "claude_tab" | "agy_tab" | "copilot_tab")
-    }
-
-    /// The command that opens it again after it closed, without its session. None: nothing does.
-    fn reopens(&self) -> Option<Value> {
-        let (name, fields) = self.kind();
-        let fields = fields?;
-        let resumes = |harness: &str| (!fields.session_id.is_empty()).then(|| json!({ "type": "new_claude_tab", "cwd": self.cwd, "resume": fields.session_id, "harness": harness }));
-        match name {
-            "shell_tab" => Some(json!({ "type": "new_shell_tab", "cwd": self.cwd })),
-            "editor_tab" if !fields.path.is_empty() => Some(json!({ "type": "open_file", "path": fields.path })),
-            "markdown_tab" => Some(json!({ "type": "markdown_open", "path": fields.path })),
-            "browser_tab" => closed_tabs::page(&fields.url),
-            "changes_tab" => Some(json!({ "type": "changes_open", "path": fields.root })),
-            "claude_tab" => resumes(if fields.codex { "codex" } else { "claude" }),
-            "agy_tab" => resumes("agy"),
-            "copilot_tab" => resumes("copilot"),
-            _ => None,
-        }
-    }
-
-    /// Changes when the core has another terminal for the tab.
-    fn program(&self) -> (bool, i64, u64) {
-        (self.has_term, self.live.pid, self.live.held_term)
     }
 }
 
@@ -530,26 +389,11 @@ impl Replica {
     fn local(&self) -> impl Iterator<Item = (&SessionRow, &TabRow)> {
         self.all().filter(|(s, t)| s.machine == 0 && t.machine == 0)
     }
+}
 
-    fn browser_sessions(&self) -> Vec<SessionRecord> {
-        let session = |s: &SessionRow| {
-            let tabs = self.tabs.get(&s.id).map_or(&[][..], Vec::as_slice);
-            let browser = |t: &TabRow| {
-                let (_, fields) = t.kind();
-                let fields = fields.filter(|_| t.surface() == SurfaceKind::Browser)?;
-                Some(TabRecord { tab_id: t.id, title: t.title.clone(), url: fields.url.clone(), opened_by: fields.opened_by_name.clone() })
-            };
-            let comment = |c: &CommentRow| CommentRecord { id: c.id, tab_id: c.tab_id, source: c.source.clone(), what: c.what.clone(), text: c.text.clone(), has_crop: !c.crop.is_empty() };
-            SessionRecord {
-                id: s.id,
-                title: s.title.clone(),
-                tabs: tabs.iter().filter_map(browser).collect(),
-                panes: tabs.iter().map(|t| (t.id, t.pane)).collect(),
-                comments: s.comments.iter().map(comment).collect(),
-            }
-        };
-        self.sessions.iter().filter(|s| s.machine == 0).map(session).collect()
-    }
+/// The number by which the files' own State has the tab.
+fn file_tab(tab: TabId) -> Option<u64> {
+    tab.machine.is_none().then(|| tab.local.get())
 }
 
 fn read<T: DeserializeOwned>(name: &str, section: &RawValue) -> Option<T> {
@@ -990,8 +834,6 @@ pub struct CommitFile {
 const STAYS: Duration = Duration::from_millis(150);
 /// A file's symbols are read this long after a change of it.
 const READS: Duration = Duration::from_millis(200);
-/// Of a link's address, at the top of its menu.
-const LINK_MENU_MAX: usize = 56;
 
 pub enum SurfacesEvent {
     Toast(String),
@@ -1001,15 +843,13 @@ pub enum SurfacesEvent {
     Run(&'static str),
     /// A comment's marker on a page was clicked: it is edited in its session's list.
     EditComment {
-        tab_id: u64,
-        comment_id: u64,
+        tab: TabId,
+        comment: CommentId,
     },
     /// For the user's default browser, a file's own app and the Finder ([`crate::os::Machine`]).
     OpenUrl(String),
     OpenFile(PathBuf),
     Reveal(PathBuf),
-    /// Setup's install started, ended or was closed.
-    Install(InstallRun),
     /// Files came or went in the folders of what is open, or git's own did.
     Moved(Moved),
     /// The user wants to see a commit, that wrote a line of the file at `path`.
@@ -1017,41 +857,22 @@ pub enum SurfacesEvent {
         path: PathBuf,
         commit: BlameCommit,
     },
-    /// A clicked link is for this pane of a mod (its row in `contributes.panes`).
-    OpenModPane {
-        mod_id: String,
-        pane: Value,
-        session: u64,
+    /// A clicked link is for this pane of a plugin.
+    OpenPluginPane {
+        plugin: PluginId,
+        pane: Line,
+        session: Option<SessionId>,
     },
-}
-
-/// One of a running mod's `[[link_handlers]]`.
-struct LinkHandler {
-    mod_id: String,
-    pattern: LinkPattern,
-    opens: Opens,
-}
-
-#[derive(Clone)]
-enum Opens {
-    Action(String),
-    Pane(Value),
+    /// The user's own command, by something here. Its end is for [`Surfaces::ended`].
+    Asks(Whose, Box<Command>),
+    /// The field of a page that has the keyboard now, as `view.focus` names it.
+    Types(Option<&'static str>),
 }
 
 pub struct Surfaces {
-    /// in the order they are tried
-    link_handlers: Vec<LinkHandler>,
-    /// something is over the panes
-    covered: bool,
+    live: Live,
     link: Rc<CoreLink>,
     docs: Entity<DocStore>,
-    apps: Entity<AppTabs>,
-    browsers: Entity<BrowserTabs>,
-    terminals: HashMap<u64, Entity<TerminalView>>,
-    install: InstallRun,
-    /// the find bars that are open, by their terminals' tabs
-    finds: HashMap<u64, Entity<TermFind>>,
-    closed: ClosedTabs,
     files: HashMap<u64, Mounted>,
     diffs: HashMap<u64, Entity<DiffView>>,
     changes: HashMap<u64, ChangesDiff>,
@@ -1084,17 +905,12 @@ pub struct Surfaces {
     /// those this core asked for
     asked_folders: BTreeSet<PathBuf>,
     hunks: HunkWishes,
-    app_events: HashMap<u64, Subscription>,
     goto: HashMap<u64, Goto>,
     travel: Travel,
     /// the caret is where it is once it stays there
     noting: Option<Task<()>>,
     /// who wants to know a tab's symbols, now and as they change
     symbols_for: Vec<(u64, Finds)>,
-    /// the menu of a link in this terminal, and where it is
-    link_menu: Option<(u64, Entity<PopupMenu>, Point<Pixels>)>,
-    /// by the command that shows a file: the line and the column in it to go to
-    columns: HashMap<String, (usize, usize)>,
     /// the core's commands that are not answered yet
     calls: Vec<Call>,
     /// the document command whose reply's events are being heard
@@ -1105,19 +921,15 @@ pub struct Surfaces {
     state: Replica,
     /// the tabs State last listed: one that is no longer there closed
     listed: BTreeSet<u64>,
-    terminal: TerminalOptions,
-    dim_panes: bool,
-    keep_sessions: bool,
-    atlas_folder: AtlasFolder,
     online: bool,
     next_command: u64,
-    _events: [Subscription; 2],
+    _events: Subscription,
 }
 
 impl EventEmitter<SurfacesEvent> for Surfaces {}
 
 impl Surfaces {
-    /// With no core yet: [`Self::on_link_up`] when there is one.
+    /// With no core yet: [`Self::has_core`] when there is one.
     pub fn new(link: Rc<CoreLink>, options: SurfacesOptions, cx: &mut Context<Self>) -> Self {
         let (tell, heard) = async_channel::unbounded();
         let folders = CoreFolders::new(options.browser.home.clone(), move |moved| _ = tell.try_send(moved));
@@ -1130,38 +942,19 @@ impl Surfaces {
         })
         .detach();
         let docs = cx.new(|_| DocStore::new(Way(link.clone())));
-        let apps = cx.new(|cx| AppTabs::new(Way(link.clone()), options.apps, cx));
-        let browsers = cx.new(|cx| BrowserTabs::new(Way(link.clone()), options.browser, cx));
-        let _events = [
-            cx.subscribe(&docs, |this, _, event, cx| match event {
-                StoreEvent::Unsaved(paths) => {
-                    this.link.set_facts(|f| f.unsaved.clone_from(paths));
-                    cx.notify(); // (Save all is there, or not)
-                }
-                StoreEvent::Recover(doc, what) => this.recover(doc, *what, cx),
-            }),
-            cx.subscribe(&browsers, |_, _, event, cx| {
-                cx.emit(match event {
-                    BrowserTabsEvent::Toast(text) => SurfacesEvent::Toast(text.clone()),
-                    BrowserTabsEvent::EditComment { tab_id, comment_id } => SurfacesEvent::EditComment { tab_id: *tab_id, comment_id: *comment_id },
-                    BrowserTabsEvent::OpenUrl(url) => SurfacesEvent::OpenUrl(url.clone()),
-                    BrowserTabsEvent::OpenFile(path) => SurfacesEvent::OpenFile(path.clone()),
-                    BrowserTabsEvent::Reveal(path) => SurfacesEvent::Reveal(path.clone()),
-                });
-            }),
-        ];
+        let live = Live::new(options.apps, options.browser, options.terminal, cx);
+        let _events = cx.subscribe(&docs, |this, _, event, cx| match event {
+            StoreEvent::Unsaved(paths) => {
+                this.link.set_facts(|f| f.unsaved.clone_from(paths));
+                cx.notify(); // (Save all is there, or not)
+            }
+            StoreEvent::Recover(doc, what) => this.recover(doc, *what, cx),
+        });
         cx.observe_global::<ActiveTheme>(Self::follow_look).detach();
         let mut this = Self {
-            link_handlers: Vec::new(),
-            covered: false,
+            live,
             link,
             docs,
-            apps,
-            browsers,
-            terminals: HashMap::new(),
-            install: InstallRun::default(),
-            finds: HashMap::new(),
-            closed: ClosedTabs::default(),
             files: HashMap::new(),
             diffs: HashMap::new(),
             changes: HashMap::new(),
@@ -1181,23 +974,16 @@ impl Surfaces {
             folders,
             asked_folders: BTreeSet::new(),
             hunks: HunkWishes::default(),
-            app_events: HashMap::new(),
             goto: HashMap::new(),
             travel: Travel::default(),
             noting: None,
             symbols_for: Vec::new(),
-            link_menu: None,
-            columns: HashMap::new(),
             calls: Vec::new(),
             replied: None,
             window: None,
             visible: HashSet::new(),
             state: Replica::default(),
             listed: BTreeSet::new(),
-            terminal: options.terminal,
-            dim_panes: false,
-            keep_sessions: false,
-            atlas_folder: AtlasFolder::default(),
             online: false,
             next_command: 1,
             _events,
@@ -1206,14 +992,7 @@ impl Surfaces {
         this
     }
 
-    /// What window.facts say of the surfaces; the other fields are the window's own.
-    pub fn window_facts(&self, cx: &App) -> WindowFacts {
-        let facts = self.link.facts();
-        let device = if facts.frames_device == 0 { metal_device_registry_id() } else { facts.frames_device };
-        WindowFacts { frames_service: facts.frames_service.clone(), frames_device: device, unsaved: self.docs.read(cx).unsaved().to_vec(), ..Default::default() }
-    }
-
-    // ---- the link ----
+    // ---- the files' own link ----
 
     /// The [`CoreLink`] has a core: State is asked for, and everything on screen goes on.
     /// `same_core`: the process that ran before the link was lost.
@@ -1226,14 +1005,9 @@ impl Surfaces {
         self.link.send(&out::state_subscribe());
         self.folders.connect(self.link.transport.borrow().clone());
         self.docs.update(cx, |d, cx| d.link_up(same_core, cx)); // (every document changes: its tabs' facts go out)
-        self.browsers.update(cx, |b, cx| b.link_up(cx));
-        self.apps.update(cx, |a, cx| a.link_up(cx));
-        for terminal in self.terminals.values() {
-            terminal.update(cx, |t, cx| t.connected(cx));
-        }
     }
 
-    /// Unsaved text, pages and running apps stay; the next core's State says which tabs do.
+    /// Unsaved text stays; the next core's State says which tabs do.
     pub fn on_link_lost(&mut self, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.online) {
             return;
@@ -1254,45 +1028,6 @@ impl Surfaces {
             self.fill_diff(*tab_id, cx);
         }
         self.docs.update(cx, |d, cx| d.link_lost(cx));
-        self.browsers.update(cx, |b, cx| b.link_lost(cx));
-        // (the next core's State has it, if it still runs: Setup does not wait for that)
-        self.set_install(InstallRun::default(), cx);
-        for terminal in self.terminals.values() {
-            terminal.update(cx, |t, cx| t.disconnected(cx));
-        }
-    }
-
-    /// What the mods that run are for among links: of each `mods.ui_bundle`, which has what the user
-    /// approved and nothing of a mod that is off.
-    pub fn set_link_handlers(&mut self, bundle: &Value) {
-        let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
-        self.link_handlers.clear();
-        for one in list(&bundle["mods"]) {
-            let (Some(mod_id), panes) = (one["id"].as_str(), list(&one["contributes"]["panes"])) else { continue };
-            for handler in list(&one["contributes"]["link_handlers"]) {
-                let text = |key: &str| handler[key].as_str().filter(|text| !text.is_empty());
-                let opens = match (text("action"), text("pane")) {
-                    (Some(action), _) => Some(Opens::Action(action.into())),
-                    (None, pane) => pane.and_then(|id| panes.iter().find(|pane| pane["id"] == id)).cloned().map(Opens::Pane),
-                };
-                // (one this window cannot read is for no link)
-                if let (Some(pattern), Some(opens)) = (text("pattern").and_then(LinkPattern::new), opens) {
-                    self.link_handlers.push(LinkHandler { mod_id: mod_id.into(), pattern, opens });
-                }
-            }
-        }
-    }
-
-    /// A clicked link of a tab: the first handler it matches has it, else it is opened by `command`.
-    /// That command's id then.
-    fn open_link(&mut self, tab_id: u64, link: &str, command: Value, cx: &mut Context<Self>) -> Option<String> {
-        let found = self.link_handlers.iter().find(|h| h.pattern.is_in(link)).map(|h| (h.mod_id.clone(), h.opens.clone()));
-        match found {
-            Some((mod_id, Opens::Action(action))) => drop(self.command(json!({ "type": "mod.action", "mod_id": mod_id, "action_id": action }))),
-            Some((mod_id, Opens::Pane(pane))) => cx.emit(SurfacesEvent::OpenModPane { mod_id, pane, session: self.state.session_of(tab_id) }),
-            None => return Some(self.command(command)),
-        }
-        None
     }
 
     /// The user's command (a click on a surface). A refusal is a toast. Its message's id.
@@ -1301,12 +1036,6 @@ impl Surfaces {
         self.next_command += 1;
         self.link.send(&out::command(&id, &command.to_string(), true, ""));
         id
-    }
-
-    /// A frame of a terminal's channel. False: nobody's (its view just went).
-    pub fn on_frame(&mut self, frame: &OwnedFrame, cx: &mut Context<Self>) -> bool {
-        let frame = Frame { channel: frame.channel, kind: frame.kind, payload: &frame.payload };
-        self.terminals.values().any(|t| t.update(cx, |t, cx| t.on_frame(&frame, cx)))
     }
 
     /// A message of the core's. True: it was a surface's, and is dealt with; the owner still answers
@@ -1321,18 +1050,9 @@ impl Surfaces {
                 self.docs.update(cx, |d, cx| d.on_patch(patch, cx));
                 true
             }
-            CoreMsg::Term { kind, text } => {
-                self.on_term(kind, text, cx);
-                true
-            }
             // (its end comes later, with this id: app.rs sees to that)
             CoreMsg::Result { id, result, .. } if result.pending && id.starts_with(ID_PREFIX) => true,
             CoreMsg::Result { id, result, .. } | CoreMsg::Finished { id, result, .. } if id.starts_with(ID_PREFIX) => {
-                if let Some((line, column)) = self.columns.remove(id)
-                    && result.ok
-                {
-                    self.go_to(result.created_id, Goto { line, column, anchor: String::new() }, cx);
-                }
                 if let Some(file) = self.files.values_mut().find(|f| f.unsaved == Unsaved::Told(id.clone())) {
                     file.unsaved = Unsaved::Known;
                 } else if let Some(doc) = self.recovering.remove(id).filter(|_| result.ok) {
@@ -1345,53 +1065,18 @@ impl Surfaces {
                 }
                 true
             }
-            CoreMsg::Result { id, result, .. } | CoreMsg::Finished { id, result, .. } => {
-                self.on_doc_result(id, result, cx) || self.apps.update(cx, |a, cx| a.message(msg, cx)) || self.browsers.update(cx, |b, cx| b.message(msg, cx))
-            }
+            CoreMsg::Result { id, result, .. } | CoreMsg::Finished { id, result, .. } => self.on_doc_result(id, result, cx),
             CoreMsg::TabHostCall { id, tab_id, caller, command, .. } => {
-                if !self.apps.update(cx, |a, cx| a.message(msg, cx))
-                    && !self.browsers.update(cx, |b, cx| b.message(msg, cx))
-                    && let Some((result, changed)) = self.tab_host(id, *tab_id, caller.kind == "ui", command, cx)
-                {
+                if let Some((result, changed)) = self.tab_host(id, *tab_id, caller.kind == "ui", command, cx) {
                     self.answer(id, &result, changed);
                 }
                 true
             }
             CoreMsg::WindowRequest { request, .. } => {
-                self.on_request(request, msg, cx);
+                self.on_request(request, cx);
                 false
             }
             _ => false,
-        }
-    }
-
-    /// A message [`CoreMsg::parse`] refused. A tab host call is answered all the same: the core waits
-    /// for it.
-    pub fn on_unreadable(&self, text: &str, why: &str) {
-        eprintln!("Deckhand: a message of the core's cannot be read: {why}");
-        let msg: Value = serde_json::from_str(text).unwrap_or_default();
-        if msg["type"] == "tab_host.call"
-            && let Some(id) = msg["id"].as_str().filter(|id| !id.is_empty())
-        {
-            self.link.send(&out::tab_host_finished(id, &CommandResult::fail(format!("the window cannot read the call: {why}")), false, false, 0));
-        }
-    }
-
-    fn on_term(&mut self, kind: &str, text: &str, cx: &mut Context<Self>) {
-        #[derive(Default, Deserialize)]
-        #[serde(default)]
-        struct Attached {
-            channel: u64,
-            error: Option<String>,
-        }
-        if self.terminals.values().any(|t| t.update(cx, |t, cx| t.on_json(text, cx))) || kind != "term.attached" {
-            return;
-        }
-        // the answer to a view that went before it came: the core streams to nobody until it is told
-        if let Ok(Attached { channel, error: None }) = serde_json::from_str(text)
-            && channel != 0
-        {
-            self.link.send(&json!({ "v": PROTOCOL_VERSION, "type": "term.detach", "channel": channel }).to_string());
         }
     }
 
@@ -1433,15 +1118,6 @@ impl Surfaces {
             "goto_line" => {
                 self.go_to(number("tab_id"), goto, cx);
                 (CommandResult::ok(), false)
-            }
-            // ⇧⌘-click on a terminal's link: a browser tab in the terminal's session
-            "terminal_link" if new_tab == 0 || !self.browsers.read(cx).available() => {
-                let data = serde_json::value::to_raw_value(&json!({ "code": "no_browser" })).ok();
-                (CommandResult { data, ..CommandResult::fail("no browser here") }, false)
-            }
-            "terminal_link" => {
-                self.browsers.update(cx, |b, cx| b.restore(new_tab, 0, &text("url"), cx));
-                opened()
             }
             "request_cancel" => (CommandResult::fail("no running request with that id"), false),
             _ => (CommandResult::fail(format!("this window cannot do that yet: {name}")), false),
@@ -1800,14 +1476,10 @@ impl Surfaces {
         }));
     }
 
-    fn on_request(&mut self, request: &WindowRequest, msg: &CoreMsg, cx: &mut Context<Self>) {
+    fn on_request(&mut self, request: &WindowRequest, cx: &mut Context<Self>) {
         let tab_id = request.tab_id;
         match request.op {
-            WindowOp::AppBoxes => {
-                self.apps.update(cx, |a, cx| a.message(msg, cx));
-            }
             WindowOp::ViewOpen | WindowOp::ViewGoto => {
-                self.browsers.update(cx, |b, cx| b.message(msg, cx));
                 self.go_to(tab_id, Goto { line: usize::try_from(request.line).unwrap_or(0), column: 1, anchor: request.anchor.clone() }, cx);
             }
             WindowOp::WatchFolder => {
@@ -1822,39 +1494,6 @@ impl Surfaces {
         }
     }
 
-    /// The answer to a window.request that is a surface's to give. None: the owner's.
-    pub fn window_request(&self, request: &WindowRequest, cx: &mut App) -> Option<WindowReply> {
-        match request.op {
-            WindowOp::CopySelection => Some(WindowReply { ok: self.terminals.get(&request.tab_id)?.update(cx, |t, cx| t.copy(cx)), ..Default::default() }),
-            _ => None,
-        }
-    }
-
-    /// A terminal's cells on a screen of this scale, and the room around them.
-    #[cfg(unix)]
-    pub fn cells(&self, scale: f32, cx: &App) -> (Metrics, Pixels) {
-        (Metrics::at(&self.terminal.font, cx.text_system(), scale), self.terminal.padding)
-    }
-
-    /// The grid a tab's terminal starts with: the core asks before its program runs, and so mostly before it says
-    /// that there is such a tab. That one comes to the pane with the focus. `at`: where a tab is drawn; `one`:
-    /// the room for the tab of a session that has no other.
-    pub fn term_fit(&self, tab_id: u64, scale: f32, at: impl Fn(u64) -> Option<Bounds<Pixels>>, one: Option<Size<Pixels>>, cx: &App) -> Option<WindowReply> {
-        let metrics = Metrics::at(&self.terminal.font, cx.text_system(), scale);
-        let pane_of = |tab_id: u64| {
-            let (session, tab) = self.state.all().find(|(_, t)| t.id == tab_id)?;
-            self.state.all().filter(|(s, t)| (s.id, t.pane) == (session.id, tab.pane)).find_map(|(_, t)| at(t.id)).map(|at| at.size)
-        };
-        // (one that is not on screen keeps the size it has)
-        let has = || self.terminals.get(&tab_id)?.read(cx).terminal().map(|t| (t.cols(), t.rows()));
-        let (cols, rows) = match pane_of(tab_id) {
-            None if let Some(has) = has() => has,
-            room => metrics.fits(room.or_else(|| pane_of(self.active_tab())).or(one)?, self.terminal.padding)?,
-        };
-        let cell = [metrics.cell_w, metrics.cell_h].map(|v| f32::from(v) * metrics.scale);
-        Some(WindowReply { ok: true, cols, rows, cell, ..Default::default() })
-    }
-
     // ---- State ----
 
     fn on_state(&mut self, full: bool, text: &str, cx: &mut Context<Self>) {
@@ -1865,7 +1504,6 @@ impl Surfaces {
         if full {
             self.state = Replica::default();
         }
-        let programs: HashMap<u64, _> = self.state.all().map(|(_, t)| (t.id, t.program())).collect();
         let mut tabs = full;
         for (name, section) in if full { &msg.state } else { &msg.sections } {
             match name.as_str() {
@@ -1883,18 +1521,9 @@ impl Surfaces {
                     let Some(ProjectsSection { projects, selected_project }) = read(name, section) else { continue };
                     self.state.project = projects.into_iter().find(|p| p.id == selected_project && p.machine == 0).map(|p| p.cwd);
                 }
-                "settings" => {
-                    let Some(SettingsSection { settings }) = read(name, section) else { continue };
-                    self.browsers.update(cx, |b, cx| b.set_agent_name(&settings.agent_name, cx));
-                    self.dim_panes = !settings.dim_panes_off;
-                    self.keep_sessions = settings.keep_sessions;
-                    self.atlas_folder = AtlasFolder { own: settings.folders.atlas, main: settings.home_dir };
-                }
                 "live" => {
-                    let Some(LiveSection { live: CoreLiveRow { watch, harness } }) = read(name, section) else { continue };
+                    let Some(LiveSection { live: CoreLiveRow { watch } }) = read(name, section) else { continue };
                     self.state.config = watch;
-                    // (none is said in words of its own)
-                    self.set_install(if harness.term_id == 0 { InstallRun::default() } else { harness }, cx);
                 }
                 "docs" => {
                     let Some(rows) = read::<DocsSection>(name, section) else { continue };
@@ -1914,24 +1543,14 @@ impl Surfaces {
                 }
             }
         }
-        let shown = self.active_tab();
+        let shown = self.front_file();
         self.finding_commit.take_if(|(tab, _)| *tab != shown); // the user went on
         if tabs {
-            self.sync_tabs(&programs, cx);
+            self.sync_tabs(cx);
             self.note_soon(cx);
         }
         self.watch_folders();
         cx.notify();
-    }
-
-    fn set_install(&mut self, run: InstallRun, cx: &mut Context<Self>) {
-        if run.term_id != self.install.term_id {
-            self.terminals.remove(&self.install.term_id);
-        }
-        if run != self.install {
-            self.install = run.clone();
-            cx.emit(SurfacesEvent::Install(run));
-        }
     }
 
     /// The core hears of what changes in the folders it asked for, in those of what is open (it asks only when
@@ -1944,46 +1563,25 @@ impl Surfaces {
     }
 
     /// The tabs are State's: new ones are there to be shown, gone ones close.
-    fn sync_tabs(&mut self, programs: &HashMap<u64, (bool, i64, u64)>, cx: &mut Context<Self>) {
+    fn sync_tabs(&mut self, cx: &mut Context<Self>) {
         let now: BTreeSet<u64> = self.state.all().map(|(_, t)| t.id).collect();
         for tab_id in std::mem::replace(&mut self.listed, now.clone()).difference(&now) {
             self.drop_tab(*tab_id, false, cx); // nobody was asked: the core keeps unsaved text
-            self.closed.gone(*tab_id);
         }
         // (another core may have another tab by the same id)
         self.diffs.retain(|tab_id, _| self.state.tab(*tab_id).is_some_and(|t| t.kind().0 == "changes_tab"));
-        self.browsers.update(cx, |b, cx| {
-            b.set_sessions(self.state.browser_sessions(), cx);
-            b.set_current_session(self.state.current);
-        });
-        self.apps.update(cx, |apps, cx| {
-            for (s, t) in self.state.local().filter(|(_, t)| t.surface() == SurfaceKind::App) {
-                let fields = t.kind().1.cloned().unwrap_or_default();
-                // (who opened it is not in State: it counts as the user's)
-                apps.restore(Launch { tab_id: t.id, session: s.id, title: t.title.clone(), argv: fields.argv, cwd: fields.cwd.into(), by_agent: false }, cx);
-                apps.set_connected(t.id, t.live.app_connected, cx);
-            }
-        });
-        for (tab_id, terminal) in &self.terminals {
-            // another program in a tab whose terminal had ended
-            if let Some(t) = self.state.tab(*tab_id)
-                && t.has_term
-                && programs.get(tab_id) != Some(&t.program())
-                && self.online
-                && terminal.read(cx).state() == StreamState::Closed
-            {
-                terminal.update(cx, |t, cx| t.connected(cx));
-            }
-        }
     }
 
-    /// What shows the tab. None: State has no such tab.
-    pub fn kind(&self, tab_id: u64) -> Option<SurfaceKind> {
-        self.state.tab(tab_id).map(TabRow::surface)
+    /// What shows the tab. `None`: there is none, or nothing here does.
+    pub fn kind(&self, tab: TabId) -> Option<SurfaceKind> {
+        self.live_kind(tab).map(Into::into).or_else(|| self.state.tab(file_tab(tab)?).map(TabRow::surface))
     }
 
     /// The file of this Mac that a tab shows.
-    pub fn file_path(&self, tab_id: u64) -> Option<&str> {
+    pub fn file_path(&self, tab: TabId) -> Option<&str> {
+        self.path_of(file_tab(tab)?)
+    }
+    fn path_of(&self, tab_id: u64) -> Option<&str> {
         self.state.tab(tab_id).filter(|tab| tab.machine == 0)?.kind().1.map(|fields| fields.path.as_str()).filter(|path| !path.is_empty())
     }
 
@@ -2006,93 +1604,10 @@ impl Surfaces {
         }
     }
 
-    /// The tab that has the user's focus in the session on screen (0: none).
-    /// The agent's own id of the conversation in a tab. "": not known.
-    pub fn conversation(&self, tab_id: u64) -> &str {
-        let Some((session, tab)) = self.state.all().find(|(_, t)| t.id == tab_id) else { return "" };
-        match tab.kind() {
-            ("pi_tab", _) => &session.pi_session_id,
-            (_, fields) => fields.map_or("", |fields| &fields.session_id),
-        }
-    }
-
-    /// How many programs of this Mac end with the core (`quit_would_stop`, src/core/state.odin).
-    pub fn ends_with_core(&self) -> usize {
-        let runs = |t: &TabRow| t.status == "running" && matches!(t.surface(), SurfaceKind::Terminal | SurfaceKind::App);
-        self.state.local().filter(|(_, t)| runs(t) && !(self.keep_sessions && t.live.held)).count()
-    }
-
-    pub fn active_tab(&self) -> u64 {
-        self.session_tab(if self.state.home_open { self.state.home } else { self.state.current })
-    }
-
-    /// The session on screen and its tabs, those of its IDE too, as they stand; without the pages of Atlas's.
-    pub fn on_screen(&self) -> (u64, Vec<u64>) {
+    /// The tab in front in the files' own State. 0: none.
+    fn front_file(&self) -> u64 {
         let session = if self.state.home_open { self.state.home } else { self.state.current };
-        let tabs = self.state.tabs.get(&session).into_iter().flatten().filter(|tab| tab.kind().0 != "atlas_view_tab");
-        (session, tabs.map(|tab| tab.id).collect())
-    }
-
-    pub fn has_tab(&self, tab_id: u64) -> bool {
-        self.listed.contains(&tab_id)
-    }
-
-    /// The panes of the session on screen, each with those of its tabs that `at` has a place for.
-    pub fn pane_places<T>(&self, at: impl Fn(u64) -> Option<T>) -> (u64, BTreeMap<u64, Option<T>>) {
-        let session = if self.state.home_open { self.state.home } else { self.state.current };
-        let mut panes = BTreeMap::new();
-        for (_, tab) in self.state.local().filter(|(s, t)| s.id == session && t.pane != 0) {
-            let place = panes.entry(tab.pane).or_insert(None);
-            *place = place.take().or_else(|| at(tab.id));
-        }
-        (session, panes)
-    }
-
-    /// Whether the tab is in a pane without the keyboard, and such a pane is to look it.
-    pub fn is_dimmed(&self, tab_id: u64) -> bool {
-        self.dim_panes && self.state.tab(self.active_tab()).zip(self.state.tab(tab_id)).is_some_and(|(active, tab)| active.pane != tab.pane)
-    }
-
-    /// Where Atlas's prompt may be.
-    pub fn atlas_folder(&self) -> &AtlasFolder {
-        &self.atlas_folder
-    }
-
-    /// The same in one session.
-    pub fn session_tab(&self, session: u64) -> u64 {
         self.state.sessions.iter().find(|s| s.id == session).map_or(0, |s| s.active_tab)
-    }
-
-    // ---- tabs the user closes ----
-
-    /// The user closes this tab: once it is gone they can have it back.
-    pub fn closing(&mut self, tab_id: u64) {
-        let row = self.state.local().find(|(_, t)| t.id == tab_id);
-        if let Some((session, tab, open)) = row.and_then(|(s, t)| Some((s, t, t.reopens()?))) {
-            let file = matches!(tab.kind().0, "editor_tab" | "markdown_tab");
-            self.closed.closing(Closed { tab_id, session: session.id, open, outlives: session.agent == "files" && file });
-        }
-    }
-
-    /// They were asked, and it stays.
-    pub fn close_cancelled(&mut self, tab_id: u64) {
-        self.closed.cancelled(tab_id);
-    }
-
-    /// A close modal outside the protected layer (unsent comments) was cancelled.
-    pub fn close_cancelled_all(&mut self) {
-        self.closed.cancelled_all();
-    }
-
-    pub fn can_reopen(&self) -> bool {
-        self.closed.any(|id| self.state.sessions.iter().any(|s| s.id == id))
-    }
-
-    /// The commands that open the tab closed last again.
-    pub fn reopen(&mut self) -> Vec<Value> {
-        let state = &self.state;
-        let on_screen = if state.home_open { state.home } else { state.current };
-        self.closed.reopen(on_screen, |id| state.sessions.iter().any(|s| s.id == id)).unwrap_or_default()
     }
 
     // ---- what the menus do in a tab ----
@@ -2189,10 +1704,11 @@ impl Surfaces {
     /// Runs `command` in the editor of the tab's file, wherever the keyboard is. The user goes on in the
     /// editor, so it comes up (a Markdown tab may show its preview) and takes the keyboard; not for a save.
     /// A preview and a diff have a find of their own.
-    pub fn in_editor(&mut self, tab_id: u64, command: CodeCommand, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn in_editor(&mut self, tab: TabId, command: CodeCommand, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((_, diff, _)) = &self.commit {
             return diff.update(cx, |v, cx| if command == CodeCommand::Find { v.find(window, cx) } else { v.find_step(command == CodeCommand::FindPrevious, window, cx) });
         }
+        let Some(tab_id) = file_tab(tab) else { return };
         let _ = self.mount(tab_id, window, cx);
         let view = self.files.get(&tab_id).map(|m| m.view.clone());
         let back = command == CodeCommand::FindPrevious;
@@ -2225,7 +1741,8 @@ impl Surfaces {
     }
 
     /// The diff in the tab.
-    pub fn diff(&self, tab_id: u64) -> Option<&Entity<DiffView>> {
+    pub fn diff(&self, tab: TabId) -> Option<&Entity<DiffView>> {
+        let tab_id = file_tab(tab)?;
         match self.files.get(&tab_id).map(|m| &m.view) {
             Some(FileView::Compare(view, _)) => Some(view),
             _ => self.diffs.get(&tab_id),
@@ -2233,91 +1750,41 @@ impl Surfaces {
     }
 
     /// What is selected in the tab's editor.
-    pub fn selected_text(&self, tab_id: u64, cx: &App) -> String {
-        self.files.get(&tab_id).and_then(|m| m.view.code(cx)).map(|code| code.read(cx).selected_text(cx)).unwrap_or_default()
-    }
-
-    /// The find bar over a terminal that is open.
-    pub fn term_find(&self, tab_id: u64) -> Option<&Entity<TermFind>> {
-        self.finds.get(&tab_id)
-    }
-
-    /// Opens it, or goes back to it.
-    pub fn find_in_terminal(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(terminal) = self.terminals.get(&tab_id).cloned() else { return };
-        let find = self.finds.entry(tab_id).or_insert_with(|| {
-            let (find, focus) = (cx.new(|cx| TermFind::new(terminal.clone(), window, cx)), terminal.focus_handle(cx));
-            cx.subscribe_in(&find, window, move |this, _, _: &DismissEvent, window, cx| {
-                this.finds.remove(&tab_id);
-                window.focus(&focus, cx);
-                cx.notify();
-            })
-            .detach();
-            find
-        });
-        find.clone().update(cx, |find, cx| find.show(window, cx));
-        cx.notify();
-    }
-
-    // ---- looks ----
-
-    /// The terminals draw with colours and a font of their own: the look's as it is now, whichever part of
-    /// it changed. (Editors and panels read it as they draw.)
-    fn follow_look(&mut self, cx: &mut Context<Self>) {
-        let kit = cx.kit();
-        let palette = TermPalette::of(kit.palette());
-        let font = TermFont { family: kit.typography().mono_family.clone(), size: px(kit.typography().mono), ..self.terminal.font.clone() };
-        if self.terminal.palette != palette {
-            self.terminal.palette = palette;
-            for terminal in self.terminals.values() {
-                terminal.update(cx, |t, cx| t.set_palette(self.terminal.palette.clone(), cx));
-            }
-        }
-        if self.terminal.font != font {
-            self.terminal.font = font;
-            for terminal in self.terminals.values() {
-                terminal.update(cx, |t, cx| t.set_font(self.terminal.font.clone(), cx));
-            }
-            cx.emit(SurfacesEvent::Placed);
-        }
-    }
-
-    /// The window's screen: its maximum frames per second, and its scale.
-    pub fn set_display(&mut self, fps: u32, scale: f32, cx: &mut Context<Self>) {
-        self.apps.update(cx, |a, cx| a.set_display(fps, scale, cx));
+    pub fn selected_text(&self, tab: TabId, cx: &App) -> String {
+        file_tab(tab).and_then(|tab| self.files.get(&tab)).and_then(|m| m.view.code(cx)).map(|code| code.read(cx).selected_text(cx)).unwrap_or_default()
     }
 
     /// What the core's requests change here.
     #[cfg(test)]
     pub fn traces(&self) -> String {
         // (by their views: a tab that is let go of while it is on screen is made anew)
-        let terminals = self.terminals.iter().map(|(tab, view)| (tab, Some(view.entity_id())));
         let files = self.files.iter().map(|(tab, file)| match &file.view {
             FileView::Editor(view) => (tab, Some(view.entity_id())),
             FileView::Markdown(view) => (tab, Some(view.entity_id())),
             FileView::Image(_) | FileView::Compare(..) => (tab, None),
         });
-        format!("{:?} {:?} {:?}", terminals.chain(files).collect::<BTreeMap<_, _>>(), self.goto.keys().collect::<BTreeSet<_>>(), self.asked_folders)
+        format!("{:?} {:?} {:?}", files.collect::<BTreeMap<_, _>>(), self.goto.keys().collect::<BTreeSet<_>>(), self.asked_folders)
     }
 
     #[cfg(test)]
     pub fn app_display(&self, cx: &App) -> (u32, f32) {
-        self.apps.read(cx).display()
+        self.live.apps.read(cx).display()
     }
 
     // ---- views ----
 
-    /// The tab's view, by its kind in State. None: not a surface, or one this window can't show.
+    /// The tab's view. `None`: this window has none for it, and [`Self::why_not`].
+    pub fn mount_tab(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyView> {
+        self.window = Some(window.window_handle());
+        self.mount_live(tab, window, cx).or_else(|| self.mount(file_tab(tab)?, window, cx))
+    }
+    /// The view of a file's tab, as the files' own State has it.
     pub fn mount(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyView> {
         self.window = Some(window.window_handle());
-        if tab_id != 0 && tab_id == self.install.term_id {
-            return Some(self.mount_terminal(tab_id, window, cx).into());
-        }
         let row = self.state.tab(tab_id)?;
         let (path, compared) = row.kind().1.map(|f| (f.path.clone(), f.view.strip_prefix("diff_").map(str::to_owned))).unwrap_or_default();
         let (kind, local) = (row.surface(), self.state.local().any(|(_, t)| t.id == tab_id));
         Some(match kind {
-            SurfaceKind::Terminal => self.mount_terminal(tab_id, window, cx).into(),
             _ if !local => return None,
             SurfaceKind::Editor => self.mount_editor(&path, tab_id, window, cx).into(),
             SurfaceKind::Markdown => self.mount_markdown(&path, tab_id, window, cx).into(),
@@ -2326,113 +1793,8 @@ impl Surfaces {
                 Some(against) => self.mount_comparison(&path, &against, tab_id, cx).into(),
                 None => self.mount_diff(tab_id, cx).into(),
             },
-            SurfaceKind::App => self.mount_app_tab(tab_id, cx)?.into(),
-            SurfaceKind::Browser => self.mount_browser_tab(tab_id, cx)?.into(),
-            SurfaceKind::Other => return None,
+            SurfaceKind::Terminal | SurfaceKind::App | SurfaceKind::Browser | SurfaceKind::Other => return None,
         })
-    }
-
-    /// The tab's terminal: its own copy of the core's, attached while the tab is visible.
-    pub fn mount_terminal(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) -> Entity<TerminalView> {
-        if let Some(terminal) = self.terminals.get(&tab_id) {
-            return terminal.clone();
-        }
-        let row = self.state.tab(tab_id);
-        let options = TerminalOptions { local: row.is_none_or(|t| t.machine == 0), cwd: row.map(|t| t.cwd.clone()).filter(|c| !c.is_empty()).map(PathBuf::from), ..self.terminal.clone() };
-        let link = self.link.clone();
-        let terminal = cx.new(|cx| TerminalView::new(tab_id, options, move |out| link.send_frame(&out), window, cx).expect("memory for a terminal"));
-        cx.subscribe_in(&terminal, window, move |this, _, event, window, cx| match event {
-            TerminalEvent::OpenLink { link, in_tab } => this.open_terminal_link(tab_id, link, *in_tab, cx),
-            TerminalEvent::LinkMenu { link, position } => this.show_link_menu(tab_id, link, *position, window, cx),
-            TerminalEvent::Typed => this.tell_typed(tab_id),
-            _ => {}
-        })
-        .detach();
-        if self.visible.contains(&tab_id) {
-            terminal.update(cx, |t, cx| t.set_visible(true, cx));
-        }
-        self.terminals.insert(tab_id, terminal.clone());
-        terminal
-    }
-
-    /// The user writes in an agent's prompt: the core puts no message of its own into it, and no Enter
-    /// after one, until it is sent. Said until State has it, and so again after each prompt.
-    fn tell_typed(&self, tab_id: u64) {
-        let row = self.state.tab(tab_id);
-        if row.is_some_and(|t| t.machine == 0 && t.takes_messages() && !t.live.claude_typed) {
-            self.link.send(&out::window_command("", &WindowCommand::ClaudeTyped { tab_id }, true));
-        }
-    }
-
-    fn open_terminal_link(&mut self, tab_id: u64, link: &LinkTarget, in_tab: bool, cx: &mut Context<Self>) {
-        match link {
-            LinkTarget::Url(url) => drop(self.open_link(tab_id, url, json!({ "type": "terminal_link", "tab_id": tab_id, "url": url, "external": !in_tab }), cx)),
-            LinkTarget::File(f) => {
-                let show = json!({ "type": "show_file", "path": f.path, "line": f.line.unwrap_or(0), "anchor": f.anchor.as_deref().unwrap_or_default(), "session": self.state.session_of(tab_id) });
-                let asked = self.open_link(tab_id, &f.path.to_string_lossy(), show, cx);
-                // (show_file has no column)
-                if let (Some(id), Some(line), Some(column)) = (asked, f.line, f.column) {
-                    self.columns.insert(id, (line as usize, column as usize));
-                }
-            }
-        }
-    }
-
-    fn show_link_menu(&mut self, tab_id: u64, link: &LinkTarget, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.weak_entity();
-        let does = |label: &str, act: fn(&mut Self, u64, &LinkTarget, &mut Context<Self>)| {
-            let (this, link) = (this.clone(), link.clone());
-            PopupMenuItem::new(label.to_owned()).on_click(move |_, _, cx| drop(this.update(cx, |this, cx| act(this, tab_id, &link, cx))))
-        };
-        let copy: fn(&mut Self, u64, &LinkTarget, &mut Context<Self>) = |_, _, link, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(match link {
-                LinkTarget::Url(url) => url.clone(),
-                LinkTarget::File(f) => f.path.to_string_lossy().into_owned(),
-            }))
-        };
-        // (Atlas has no browser tabs, and another machine's are in its own window)
-        let in_tab = tab_id != 0 && self.state.local().any(|(s, t)| t.id == tab_id && s.id != self.state.home);
-        let (shown, items) = match link {
-            LinkTarget::Url(url) => {
-                let mut items = vec![does("Open link", |this, tab, link, cx| this.open_terminal_link(tab, link, false, cx))];
-                if in_tab && !url.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("mailto:")) {
-                    items.push(does("Open in browser tab", |this, tab, link, cx| this.open_terminal_link(tab, link, true, cx)));
-                }
-                items.push(does("Copy link", copy));
-                (url.clone(), items)
-            }
-            LinkTarget::File(f) => {
-                let place = [f.line, f.column].into_iter().flatten().map(|n| format!(":{n}")).collect::<String>();
-                let items = vec![
-                    does("Open in Deckhand", |this, tab, link, cx| this.open_terminal_link(tab, link, false, cx)),
-                    does("Reveal in Finder", |this, _, link, _| {
-                        if let LinkTarget::File(f) = link {
-                            this.command(json!({ "type": "reveal_in_finder", "path": f.path }));
-                        }
-                    }),
-                    does("Copy path", copy),
-                ];
-                (format!("{}{place}", f.path.display()), items)
-            }
-        };
-        let menu = PopupMenu::build(window, cx, |menu, _, _| items.into_iter().fold(menu.label(link_label(&shown, LINK_MENU_MAX)).separator(), PopupMenu::item));
-        window.focus(&menu.focus_handle(cx), cx);
-        cx.subscribe_in(&menu, window, move |this, closed, _: &DismissEvent, window, cx| {
-            if this.link_menu.take_if(|(_, menu, _)| menu == closed).is_some()
-                && let Some(focus) = this.focus_handle(tab_id, cx)
-            {
-                window.focus(&focus, cx);
-            }
-            cx.notify();
-        })
-        .detach();
-        self.link_menu = Some((tab_id, menu, position));
-        cx.notify();
-    }
-
-    /// The menu of a link that is open over this terminal, and where, in the window.
-    pub fn link_menu(&self, tab_id: u64) -> Option<(Entity<PopupMenu>, Point<Pixels>)> {
-        self.link_menu.as_ref().filter(|(tab, ..)| *tab == tab_id).map(|(_, menu, at)| (menu.clone(), *at))
     }
 
     fn file(&self, path: &str, tab_id: u64) -> Option<&FileView> {
@@ -2568,7 +1930,7 @@ impl Surfaces {
                 EditorEvent::Stage { base, text, mark } => this.stage(tab_id, base.clone(), text.clone(), mark.clone(), cx),
                 EditorEvent::Blame => this.read_blame(tab_id, cx),
                 EditorEvent::Commit(commit) => {
-                    if let Some(path) = this.file_path(tab_id).map(PathBuf::from) {
+                    if let Some(path) = this.path_of(tab_id).map(PathBuf::from) {
                         cx.emit(SurfacesEvent::Commit { path, commit: commit.clone() });
                     }
                 }
@@ -2765,7 +2127,8 @@ impl Surfaces {
     }
 
     /// Finds the commit that wrote the line the caret is in, whether the editor shows it or not.
-    pub fn show_commit(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+    pub fn show_commit(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        let Some(tab_id) = file_tab(tab) else { return };
         let Some(Mounted { path, view, .. }) = self.files.get(&tab_id) else { return };
         let Some(code) = view.code(cx) else { return };
         let (path, row) = (PathBuf::from(path), code.read(cx).cursor(cx).0 - 1);
@@ -2823,8 +2186,8 @@ impl Surfaces {
     }
 
     /// The diff that is on screen: a commit's, over the tabs, or the one in the tab.
-    pub fn front_diff(&self, tab_id: u64) -> Option<&Entity<DiffView>> {
-        self.commit.as_ref().map(|(_, view, _)| view).or_else(|| self.diff(tab_id))
+    pub fn front_diff(&self, tab: TabId) -> Option<&Entity<DiffView>> {
+        self.commit.as_ref().map(|(_, view, _)| view).or_else(|| self.diff(tab))
     }
 
     pub fn shows_commit(&self) -> bool {
@@ -2949,7 +2312,11 @@ impl Surfaces {
         let view = cx.new(|cx| MarkdownView::new(doc.clone(), window, cx));
         cx.subscribe(&view, move |this, _, event, cx| match event {
             // the core asks back what it is (markdown_follow)
-            MarkdownEvent::LinkClicked(url) => drop(this.open_link(tab_id, url, json!({ "type": "markdown_link", "tab_id": tab_id, "url": url.as_str() }), cx)),
+            MarkdownEvent::LinkClicked(url) => {
+                if !this.plugin_takes(url, None, cx) {
+                    this.command(json!({ "type": "markdown_link", "tab_id": tab_id, "url": url.as_str() }));
+                }
+            }
             MarkdownEvent::ModeChanged(mode) => {
                 let source = *mode == MarkdownMode::Source;
                 if let Some(file) = this.files.get_mut(&tab_id)
@@ -2960,7 +2327,7 @@ impl Surfaces {
             }
             MarkdownEvent::Edit => drop(this.command(json!({ "type": "markdown_open", "tab": tab_id }))),
             MarkdownEvent::Reveal => {
-                if let Some(path) = this.file_path(tab_id).map(str::to_owned) {
+                if let Some(path) = this.path_of(tab_id).map(str::to_owned) {
                     this.command(json!({ "type": "reveal_in_finder", "path": path }));
                 }
             }
@@ -3028,8 +2395,8 @@ impl Surfaces {
         cx.notify();
     }
 
-    pub fn is_changes(&self, tab_id: u64) -> bool {
-        self.state.tab(tab_id).is_some_and(|t| t.kind().0 == "changes_tab")
+    pub fn is_changes(&self, tab: TabId) -> bool {
+        file_tab(tab).and_then(|tab| self.state.tab(tab)).is_some_and(|t| t.kind().0 == "changes_tab")
     }
 
     /// A Changes tab's diff ([`Self::set_changes`]).
@@ -3050,8 +2417,8 @@ impl Surfaces {
     }
 
     /// Why a tab's diff is not all there is, or an older one, to show over it.
-    pub fn diff_note(&self, tab_id: u64) -> Option<&str> {
-        self.diff_notes.get(&tab_id).map(String::as_str)
+    pub fn diff_note(&self, tab: TabId) -> Option<&str> {
+        self.diff_notes.get(&file_tab(tab)?).map(String::as_str)
     }
 
     fn fill_diff(&self, tab_id: u64, cx: &mut Context<Self>) {
@@ -3141,82 +2508,19 @@ impl Surfaces {
         self.next_hunk_wish(cx);
     }
 
-    /// None: the core has no such app tab.
-    pub fn mount_app_tab(&mut self, tab_id: u64, cx: &mut Context<Self>) -> Option<Entity<AppTabView>> {
-        let view = self.apps.read(cx).view(tab_id)?.clone();
-        self.app_events.entry(tab_id).or_insert_with(|| {
-            cx.subscribe(&view, move |this, _, event, cx| match event {
-                AppTabEvent::OpenLog(path) => {
-                    this.command(json!({ "type": "show_file", "path": path, "session": this.state.session_of(tab_id) }));
-                }
-                AppTabEvent::Failed(why) => cx.emit(SurfacesEvent::Toast(why.clone())),
-            })
-        });
-        Some(view)
-    }
-
-    /// None: the core has no such browser tab.
-    pub fn mount_browser_tab(&self, tab_id: u64, cx: &App) -> Option<Entity<BrowserView>> {
-        self.browsers.read(cx).view(tab_id).cloned()
-    }
-
     #[cfg(all(feature = "test-hooks", unix))]
-    pub fn markdown(&self, tab_id: u64) -> Option<&Entity<MarkdownView>> {
-        match &self.files.get(&tab_id)?.view {
+    pub fn markdown(&self, tab: TabId) -> Option<&Entity<MarkdownView>> {
+        match &self.files.get(&file_tab(tab)?)?.view {
             FileView::Markdown(view) => Some(view),
             _ => None,
         }
     }
 
-    /// A terminal on screen shows its links while ⌘ is held, also when the keyboard is elsewhere.
-    pub fn modifiers_changed(&self, now: Modifiers, cx: &mut Context<Self>) {
-        for terminal in self.visible.iter().filter_map(|tab| self.terminals.get(tab)) {
-            terminal.update(cx, |t, cx| t.modifiers_changed(now, cx));
-        }
-    }
-
-    pub fn terminal(&self, tab_id: u64) -> Option<&Entity<TerminalView>> {
-        self.terminals.get(&tab_id)
-    }
-
-    /// The tabs of open sessions whose terminal the core has.
-    #[cfg(all(feature = "test-hooks", unix))]
-    pub fn terminal_tabs(&self) -> Vec<u64> {
-        self.state.all().filter(|(_, t)| t.has_term && t.surface() == SurfaceKind::Terminal).map(|(_, t)| t.id).collect()
-    }
-
-    /// The terminal of one of them, for a scene script, and whether it is on screen. Off screen its copy
-    /// would soon be frozen ([`TerminalView::set_visible`]): it is attached again for that while.
-    #[cfg(all(feature = "test-hooks", unix))]
-    pub fn watch_terminal(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) -> (Entity<TerminalView>, bool) {
-        let (terminal, on_screen) = (self.mount_terminal(tab_id, window, cx), self.visible.contains(&tab_id));
-        if self.online && !on_screen && terminal.read(cx).state() == StreamState::Detached {
-            terminal.update(cx, |t, cx| {
-                t.set_visible(true, cx);
-                t.set_visible(false, cx);
-            });
-        }
-        (terminal, on_screen)
-    }
-
-    /// A scene script's app: the one on screen, else the last one opened.
-    #[cfg(all(feature = "test-hooks", unix))]
-    pub fn script_app(&self, cx: &App) -> Option<Entity<AppTabView>> {
-        let apps = self.apps.read(cx);
-        let last = || self.state.local().map(|(_, t)| t.id).filter_map(|id| apps.view(id).map(|view| (id, view))).max_by_key(|(id, _)| *id);
-        apps.view(self.active_tab()).or_else(|| last().map(|(_, view)| view)).cloned()
-    }
-
-    #[cfg(all(feature = "test-hooks", unix))]
-    pub fn script_browsers(&self) -> &Entity<BrowserTabs> {
-        &self.browsers
-    }
-
     /// Where a mounted tab takes the keyboard.
-    pub fn focus_handle(&self, tab_id: u64, cx: &App) -> Option<FocusHandle> {
-        if let Some(terminal) = self.terminals.get(&tab_id) {
-            return Some(terminal.focus_handle(cx));
-        }
+    pub fn focus_handle(&self, tab: TabId, cx: &App) -> Option<FocusHandle> {
+        self.live_focus(tab, cx).or_else(|| self.file_focus(file_tab(tab)?, cx))
+    }
+    fn file_focus(&self, tab_id: u64, cx: &App) -> Option<FocusHandle> {
         if let Some(Mounted { view, .. }) = self.files.get(&tab_id) {
             return Some(match view {
                 FileView::Editor(v) => v.focus_handle(cx),
@@ -3225,12 +2529,10 @@ impl Surfaces {
                 FileView::Compare(v, _) => v.focus_handle(cx),
             });
         }
-        let app = || self.apps.read(cx).view(tab_id).map(|v| v.focus_handle(cx));
-        let browser = || self.browsers.read(cx).view(tab_id).map(|v| v.focus_handle(cx));
-        self.diffs.get(&tab_id).map(|v| v.focus_handle(cx)).or_else(app).or_else(browser)
+        self.diffs.get(&tab_id).map(|v| v.focus_handle(cx))
     }
 
-    /// The tab came on screen, or left it: what is not seen streams, paints and is asked nothing.
+    /// The file's tab came on screen, or left it.
     pub fn set_visible(&mut self, tab_id: u64, visible: bool, cx: &mut Context<Self>) {
         if visible {
             if self.bases.get(&tab_id).is_some_and(|of| of.stale) {
@@ -3243,23 +2545,6 @@ impl Surfaces {
         } else {
             self.visible.remove(&tab_id)
         };
-        if let Some(terminal) = self.terminals.get(&tab_id) {
-            terminal.update(cx, |t, cx| t.set_visible(visible, cx));
-        }
-        if let Some(app) = self.apps.read(cx).view(tab_id).cloned() {
-            app.update(cx, |a, cx| a.set_visible(visible, cx));
-        }
-        self.browsers.update(cx, |b, cx| b.set_visible(tab_id, visible, cx));
-    }
-
-    /// A dialog, a menu or another layer is over the panes: no page gets input.
-    pub fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
-        self.covered = covered;
-        self.browsers.update(cx, |b, cx| b.set_covered(covered, cx));
-    }
-
-    pub fn is_covered(&self) -> bool {
-        self.covered
     }
 
     /// The core closed the tab. What was not saved in it goes only if the core knew of it, and so
@@ -3277,18 +2562,12 @@ impl Surfaces {
         {
             cx.emit(SurfacesEvent::Toast(format!("{path} closed with unsaved changes. They are kept: open it again to save or discard them")));
         }
-        self.terminals.remove(&tab_id); // (its view detaches as it goes; see on_term)
-        self.finds.remove(&tab_id);
         self.unmount_file(tab_id, discard, cx);
         self.diffs.remove(&tab_id);
         self.changes.remove(&tab_id);
-        self.app_events.remove(&tab_id);
         self.goto.remove(&tab_id);
         self.symbols_for.retain(|(tab, _)| *tab != tab_id); // (which ends what they wait for)
-        self.link_menu.take_if(|(tab, ..)| *tab == tab_id);
         self.visible.remove(&tab_id);
-        self.apps.update(cx, |a, cx| a.close(tab_id, cx));
-        self.browsers.update(cx, |b, cx| b.close(tab_id, cx));
         cx.notify();
     }
 
@@ -3346,7 +2625,7 @@ impl Surfaces {
     }
 
     fn note_spot(&mut self, cx: &mut Context<Self>) {
-        let tab_id = self.active_tab();
+        let tab_id = self.front_file();
         let Some(Mounted { path, view, doc: Some((doc, _)), .. }) = self.files.get(&tab_id).filter(|_| !self.goto.contains_key(&tab_id)) else { return };
         if !doc.read(cx).sync().is_open() {
             return;
@@ -3380,7 +2659,7 @@ impl Surfaces {
         self.show_travels(cx);
         if self.state.tab(tab_id).is_some() {
             self.go_to(tab_id, Goto { line, column, anchor: String::new() }, cx);
-            return (tab_id != self.active_tab()).then(|| json!({ "type": "focus_tab", "tab_id": tab_id }));
+            return (tab_id != self.front_file()).then(|| json!({ "type": "focus_tab", "tab_id": tab_id }));
         }
         // its tab closed, and maybe its session
         let session = if self.state.sessions.iter().any(|s| s.id == session) { session } else { 0 };
@@ -3394,7 +2673,7 @@ impl Surfaces {
     /// The files the user was in, the last first; the one on screen, which is where they are, at the end.
     pub fn recent_files(&self) -> Vec<String> {
         let mut recent = self.travel.recent().to_vec();
-        if self.files.get(&self.active_tab()).is_some_and(|f| recent.first() == Some(&f.path)) {
+        if self.files.get(&self.front_file()).is_some_and(|f| recent.first() == Some(&f.path)) {
             recent.rotate_left(1);
         }
         recent
@@ -3477,7 +2756,7 @@ impl Surfaces {
     /// Tells `to` what the tab's file has in it, now if that is known and whenever it changes, and which of
     /// them the caret is in. 0: the tab on screen.
     pub fn follow_symbols(&mut self, tab_id: u64, to: Finds, cx: &App) {
-        let tab_id = if tab_id == 0 { self.active_tab() } else { tab_id };
+        let tab_id = if tab_id == 0 { self.front_file() } else { tab_id };
         let has_text = match self.files.get(&tab_id) {
             Some(file) => matches!(file.view, FileView::Editor(_) | FileView::Markdown(_)),
             // (it is not on screen yet)
@@ -3554,10 +2833,9 @@ pub mod tests {
 
     use deckhand_editor::doc_store::COMPARE_MAX;
     use deckhand_editor::ops::Op;
-    use deckhand_wire::Kind;
     use deckhand_wire::doc::DocOp;
     use deckhand_wire::transport::Options;
-    use gpui_kit::{AnyWindowHandle, HeadlessAppContext, NoopTextSystem, Render, WindowBounds, WindowOptions, div, size};
+    use gpui_kit::{AnyWindowHandle, Bounds, HeadlessAppContext, NoopTextSystem, Render, WindowBounds, WindowOptions, div, px, size};
 
     use super::*;
 
@@ -3699,13 +2977,7 @@ pub mod tests {
 
         pub fn hear(&mut self, message: Value) -> bool {
             let text = message.to_string();
-            self.with(|s, _, cx| match CoreMsg::parse(&text) {
-                Ok(msg) => s.handle_core_msg(&msg, cx),
-                Err(why) => {
-                    s.on_unreadable(&text, &why);
-                    true
-                }
-            })
+            self.with(|s, _, cx| s.handle_core_msg(&CoreMsg::parse(&text).unwrap(), cx))
         }
 
         /// State of one session, 10, on screen, with these tabs.
@@ -3924,6 +3196,10 @@ pub mod tests {
     /// A Markdown file for [`Desk::serve`].
     const NOTES: &str = "# Notes\n\nSee [the site](https://a.test/x), [**more** here](b.md#sub%20part) and [ref].\n\n## Later\n\n[top](#notes) [gone](#nowhere) [app](foo:bar) [no](missing.md)\n\n[ref]: mailto:me@a.test\n";
 
+    fn tab(id: u64) -> TabId {
+        TabId::here(id)
+    }
+
     fn markdown(id: u64, path: &str) -> Value {
         json!({"id": id, "machine": 0, "kind": {"markdown_tab": {"path": path}}, "title": "m", "pane": 1})
     }
@@ -3981,182 +3257,41 @@ pub mod tests {
         desk.with(|s, _, _| assert_eq!(s.config_watch.as_ref().map(|watch| watch.paths().len()), Some(0)));
     }
 
-    // A view that goes while its attach is unanswered can't detach a channel it never heard of.
     #[test]
-    fn an_attach_answered_after_its_view_went_is_detached() {
+    fn state_says_which_files_tabs_there_are_and_what_shows_them() {
         let mut desk = Desk::new();
-        let attach = |desk: &mut Desk| {
-            desk.state(json!([shell(7)]));
-            desk.with(|s, window, cx| {
-                s.set_visible(7, true, cx);
-                s.mount(7, window, cx).unwrap();
-            });
-            let sent = desk.sent();
-            assert_eq!(types(&sent), ["term.attach"]);
-            sent[0]["id"].clone()
-        };
-        let attached = |id: &Value, channel: u64| json!({"type": "term.attached", "id": id, "tab_id": 7, "channel": channel, "offset": 0});
-        let detached = |sent: Vec<Value>| sent.iter().filter(|m| m["type"] == "term.detach").map(|m| m["channel"].as_u64().unwrap()).collect::<Vec<_>>();
-
-        // the user closes the tab, or State has it no more
-        for (channel, by_state) in [(3, false), (4, true)] {
-            let id = attach(&mut desk);
-            if by_state {
-                desk.state(json!([shell(8)]))
-            } else {
-                desk.with(|s, _, cx| s.close_tab(7, cx))
-            }
-            assert_eq!(detached(desk.sent()), [0u64; 0], "it has no channel yet");
-            desk.hear(attached(&id, channel));
-            assert_eq!(detached(desk.sent()), [channel]);
-        }
-        // no channel was opened: nothing to say
-        let id = attach(&mut desk);
-        desk.with(|s, _, cx| s.close_tab(7, cx));
-        desk.hear(json!({"type": "term.attached", "id": id, "tab_id": 7, "error": "no such terminal"}));
-        assert!(desk.sent().is_empty());
-        // one that is there keeps its channel, takes its frames, and detaches as it goes
-        let id = attach(&mut desk);
-        desk.hear(attached(&id, 5));
-        assert!(detached(desk.sent()).is_empty());
-        let data = |channel| OwnedFrame { channel, kind: Kind::Data as u8, payload: b"hi".to_vec() };
-        assert_eq!(desk.with(|s, _, cx| [s.on_frame(&data(5), cx), s.on_frame(&data(6), cx)]), [true, false]);
-        desk.with(|s, _, cx| s.close_tab(7, cx));
-        assert_eq!(detached(desk.sent()), [5]);
-        // a tab mounted again before the first answer came keeps the second only
-        let first = attach(&mut desk);
-        desk.with(|s, _, cx| s.close_tab(7, cx));
-        let second = attach(&mut desk);
-        desk.hear(attached(&first, 6));
-        desk.hear(attached(&second, 9));
-        assert_eq!(detached(desk.sent()), [6]);
-    }
-
-    #[test]
-    fn terminals_attach_again_on_a_new_link_and_to_a_new_program() {
-        let mut desk = Desk::new();
-        desk.state(json!([shell(7)]));
-        let terminal = desk.with(|s, window, cx| {
-            s.set_visible(7, true, cx);
-            s.mount_terminal(7, window, cx)
-        });
-        let id = desk.sent()[0]["id"].clone();
-        desk.hear(json!({"type": "term.attached", "id": id, "tab_id": 7, "channel": 5}));
-        desk.lost();
-        desk.up(true);
-        let sent = desk.sent();
-        assert_eq!(types(&sent), ["state.subscribe", "term.attach"]);
-
-        desk.hear(json!({"type": "term.attached", "id": sent[1]["id"], "tab_id": 7, "channel": 1}));
-        desk.with(|s, _, cx| s.on_frame(&OwnedFrame { channel: 1, kind: Kind::Close as u8, payload: Vec::new() }, cx));
-        assert_eq!(desk.cx.read_entity(&terminal, |t, _| t.state()), StreamState::Closed);
-        desk.sent();
-        desk.hear(json!({"type": "state.delta", "version": 2, "sections": {"tabs:10": [shell(7)]}}));
-        assert!(desk.sent().is_empty(), "the same program");
-        let mut other = shell(7);
-        other["live"]["pid"] = json!(101);
-        desk.hear(json!({"type": "state.delta", "version": 3, "sections": {"tabs:10": [other]}}));
-        assert_eq!(types(&desk.sent()), ["term.attach"], "restarted");
-    }
-
-    #[test]
-    fn the_install_that_setup_shows_has_a_terminal_until_it_is_closed() {
-        let mut desk = Desk::new();
-        desk.state(json!([shell(7)]));
-        let told = Rc::new(RefCell::new(Vec::new()));
-        let log = told.clone();
-        let surfaces = desk.surfaces.clone();
-        desk.cx.update(|cx| {
-            cx.subscribe(&surfaces, move |_, event, _| {
-                if let SurfacesEvent::Install(run) = event {
-                    log.borrow_mut().push(run.as_ui());
-                }
-            })
-            .detach()
-        });
-        let hear = |desk: &mut Desk, version: u64, harness: Value| {
-            desk.hear(json!({"type": "state.delta", "version": version, "sections": {"live": {"live": {"harness": harness, "machine": "here"}}}}));
-            told.take()
-        };
-        let run = |status: &str, code: i64| json!({"term_id": 88, "item": "claude", "action": "update", "command": "claude update", "status": status, "exit": {"known": code != 0, "code": code, "signal": 0}});
-        let none = json!({"term_id": 0, "item": "", "action": "none", "command": "", "status": "none", "exit": {"known": false, "code": 0, "signal": 0}});
-        let mounts = |desk: &mut Desk| desk.with(|s, window, cx| s.mount(88, window, cx).is_some());
-        assert!(hear(&mut desk, 2, none.clone()).is_empty() && !mounts(&mut desk));
-        assert_eq!(hear(&mut desk, 3, run("running", 0)), [json!({"term_id": 88, "item": "claude", "status": "running", "code": 0})]);
-        assert!(mounts(&mut desk));
-        desk.sent();
-        desk.with(|s, _, cx| s.set_visible(88, true, cx));
-        let sent = desk.sent();
-        assert_eq!((types(&sent), &sent[0]["tab_id"]), (vec!["term.attach"], &json!(88)));
-        assert!(hear(&mut desk, 4, run("running", 0)).is_empty(), "nothing else");
-        assert_eq!(hear(&mut desk, 5, run("failed", 3))[0]["code"], 3);
-        assert!(mounts(&mut desk), "its output stays");
-        assert_eq!(hear(&mut desk, 6, none), [Value::Null]);
-        assert!(!mounts(&mut desk) && desk.with(|s, _, _| s.terminal(88).is_none()));
-        // without a core nobody waits for one, and the next says whether it still runs
-        assert_eq!(hear(&mut desk, 7, run("running", 0)).len(), 1);
-        desk.lost();
-        assert_eq!(told.take(), [Value::Null]);
-        assert!(!mounts(&mut desk));
-        desk.up(true);
-        assert_eq!(hear(&mut desk, 8, run("running", 0))[0]["status"], "running");
-    }
-
-    #[test]
-    fn state_says_which_tabs_there_are_and_what_shows_them() {
-        let mut desk = Desk::new();
-        let agent = |id, kind: &str| json!({"id": id, "machine": 0, "kind": {kind: {}}, "pane": 1});
         let tabs = json!([
-            agent(1, "pi_tab"), shell(2), agent(3, "claude_tab"), agent(4, "agy_tab"), agent(5, "copilot_tab"),
             file(6, "/p/a.rs", "file"), file(7, "/p/a.PNG", "file"), file(8, "/p/a.rs", "diff_head"),
             {"id": 9, "kind": {"changes_tab": {"root": "/p"}}}, {"id": 11, "kind": {"markdown_tab": {"path": "/p/a.md"}}},
-            {"id": 12, "kind": {"browser_tab": {"url": "https://a.test"}}, "title": "A", "pane": 2},
-            {"id": 13, "kind": {"app_tab": {"argv": ["/bin/false"], "cwd": "/p", "app_status": "exited", "exit_code": 1}}},
             {"id": 14, "kind": {"atlas_view_tab": {"view": "jobs"}}}, {"id": 15, "kind": null}, {"id": 16, "kind": {"tab_of_a_newer_core": {}}}
         ]);
         desk.state(tabs.clone());
         use SurfaceKind::*;
-        let want = [
-            (1, Terminal),
-            (2, Terminal),
-            (3, Terminal),
-            (4, Terminal),
-            (5, Terminal),
-            (6, Editor),
-            (7, Image),
-            (8, Diff),
-            (9, Diff),
-            (11, Markdown),
-            (12, Browser),
-            (13, App),
-            (14, Other),
-            (15, Other),
-            (16, Other),
-        ];
+        let want = [(6, Editor), (7, Image), (8, Diff), (9, Diff), (11, Markdown), (14, Other), (15, Other), (16, Other)];
         for (id, kind) in want {
             let (known, mounted) = desk.with(|s, window, cx| {
                 let view = s.mount(id, window, cx);
                 assert_eq!(view, s.mount(id, window, cx), "tab {id}: one view");
-                assert_eq!(view.is_some(), s.focus_handle(id, cx).is_some(), "tab {id}");
-                (s.kind(id), view.is_some())
+                assert_eq!(view.is_some(), s.focus_handle(tab(id), cx).is_some(), "tab {id}");
+                (s.kind(tab(id)), view.is_some())
             });
             assert_eq!((known, mounted), (Some(kind), kind != Other), "tab {id}");
         }
-        assert_eq!(desk.with(|s, window, cx| (s.active_tab(), s.kind(99), s.mount(99, window, cx))), (1, None, None));
+        assert_eq!(desk.with(|s, window, cx| (s.front_file(), s.kind(tab(99)), s.mount_tab(tab(99), window, cx))), (6, None, None));
 
-        // a hub's mirror of another machine: its terminals only
+        // a hub's mirror of another machine: none of its files
         let mut away = tabs.clone();
         away.as_array_mut().unwrap().iter_mut().for_each(|t| t["machine"] = json!(2));
         desk.state(json!([]));
         desk.state(away);
-        for (id, kind) in want {
-            assert_eq!(desk.with(|s, window, cx| s.mount(id, window, cx).is_some()), kind == Terminal, "tab {id}");
+        for (id, _) in want {
+            assert!(desk.with(|s, window, cx| s.mount_tab(tab(id), window, cx).is_none()), "tab {id}");
         }
         // a session that closed: its section is null
         desk.hear(json!({"type": "state.delta", "version": 2, "sections": {"sessions": {"open_sessions": []}, "tabs:10": null}}));
         desk.with(|s, window, cx| {
-            assert!(s.terminals.is_empty() && s.files.is_empty() && s.diffs.is_empty() && s.app_events.is_empty());
-            assert_eq!((s.active_tab(), s.mount(1, window, cx)), (0, None));
+            assert!(s.files.is_empty() && s.diffs.is_empty());
+            assert_eq!((s.front_file(), s.mount_tab(tab(6), window, cx)), (0, None));
         });
     }
 
@@ -4196,7 +3331,7 @@ pub mod tests {
 
         for same_core in [true, false] {
             desk.lost();
-            assert_eq!(desk.with(|s, _, cx| s.window_facts(cx).unsaved), ["/p/a.rs"]);
+            assert_eq!(desk.with(|s, _, _| s.link.facts().unsaved.clone()), ["/p/a.rs"]);
             desk.up(same_core);
             desk.link.set_facts(|_| {});
             assert_eq!(facts(&mut desk), [json!(["/p/a.rs"])], "a new link's core is told");
@@ -4297,27 +3432,7 @@ pub mod tests {
     fn every_tab_host_call_is_answered_once() {
         let mut desk = Desk::new();
         desk.state(json!([shell(1), file(6, "/p/a.rs", "file")]));
-        let calls = [
-            "open_file",
-            "markdown_open",
-            "markdown_scroll",
-            "goto_line",
-            "diff_file",
-            "terminal_link",
-            "request_cancel",
-            "changes_open",
-            "browser_open",
-            "browser_navigate",
-            "browser_read",
-            "browser_click",
-            "browser_tabs",
-            "new_app_tab",
-            "app_restart",
-            "app_input",
-            "app_call",
-            "app_screenshot",
-            "a_command_of_a_newer_core",
-        ];
+        let calls = ["open_file", "markdown_open", "markdown_scroll", "goto_line", "diff_file", "request_cancel", "changes_open", "a_command_of_a_newer_core"];
         for name in calls {
             for tab_id in [0, 20] {
                 desk.hear(json!({"type": "tab_host.call", "id": "h", "request_id": 4, "tab_id": tab_id, "caller": {"kind": "ui"}, "command": {name: {"tab_id": 6}}}));
@@ -4335,11 +3450,6 @@ pub mod tests {
             assert_eq!(answer["result"]["ok"], true, "{name}: {answer}");
             let answer = desk.call(json!({name: {"tab_id": 99}}));
             assert_eq!(answer["result"]["ok"], false, "{name}: {answer}");
-        }
-        for unreadable in [json!({"type": "tab_host.call", "id": "h", "command": {"goto_line": {}}}), json!({"type": "tab_host.call", "id": "h", "caller": {"kind": "ui"}, "command": 5})] {
-            desk.hear(unreadable);
-            let sent = desk.sent();
-            assert_eq!((sent.len(), &sent[0]["id"], &sent[0]["result"]["ok"]), (1, &json!("h"), &json!(false)));
         }
     }
 
@@ -4585,7 +3695,7 @@ pub mod tests {
             tab_facts(&desk.serve(), 11).iter().map(|f| f["md"]["matches"].as_i64().unwrap()).collect::<Vec<_>>()
         };
         desk.serve();
-        desk.with(|s, window, cx| s.in_editor(11, CodeCommand::Find, window, cx));
+        desk.with(|s, window, cx| s.in_editor(tab(11), CodeCommand::Find, window, cx));
         assert_eq!(matches(&mut desk), [0]);
         for (typed, found) in [("e", vec![11]), ("zzz", vec![0])] {
             desk.with(|_, window, cx| gpui_kit::test::TestWindowExt::input(window, typed, cx));
@@ -4601,10 +3711,10 @@ pub mod tests {
         let dir = desk.dir.path().canonicalize().unwrap();
         let path = dir.join("a.md").to_string_lossy().into_owned();
         std::fs::write(dir.join("b.md"), "x").unwrap();
-        desk.state(json!([shell(1), markdown(11, &path)]));
+        desk.state(json!([file(1, "/p/a.png", "file"), markdown(11, &path)]));
         let keyboard = desk.with(|s, window, cx| {
             s.mount(1, window, cx);
-            let handle = s.focus_handle(1, cx).unwrap();
+            let handle = s.focus_handle(tab(1), cx).unwrap();
             window.focus(&handle, cx);
             handle
         });
@@ -4759,7 +3869,7 @@ pub mod tests {
         };
         let kind = |message: &Value| message["command"]["type"].as_str().unwrap().to_owned();
         let (failed, saved) = (|why: &str| json!({"ok": false, "error": why}), json!({"ok": true, "data": {"saved_rev": 2}}));
-        let note = |desk: &mut Desk| desk.with(|s, _, _| s.diff_note(8).map(str::to_owned));
+        let note = |desk: &mut Desk| desk.with(|s, _, _| s.diff_note(tab(8)).map(str::to_owned));
 
         // the comparison fails, and the save behind it goes on
         ask(&mut desk, "c", compare.clone());
@@ -4828,16 +3938,16 @@ pub mod tests {
     /// on screen stays.
     #[test]
     fn a_menus_save_needs_no_focus() {
-        for (path, tab) in [("/p/a.txt", file(7, "/p/a.txt", "file")), ("/p/a.md", markdown(7, "/p/a.md"))] {
+        for (path, row) in [("/p/a.txt", file(7, "/p/a.txt", "file")), ("/p/a.md", markdown(7, "/p/a.md"))] {
             let mut desk = Desk::new();
-            desk.state(json!([tab]));
+            desk.state(json!([row]));
             desk.show(7);
             desk.serve();
             desk.types_in(path);
             desk.serve();
             assert!(desk.dirty(path), "{path}");
             desk.with(|_, window, cx| window.blur(cx));
-            desk.with(|s, window, cx| s.in_editor(7, CodeCommand::Save, window, cx));
+            desk.with(|s, window, cx| s.in_editor(tab(7), CodeCommand::Save, window, cx));
             assert!(desk.serve().iter().any(|m| m["command"]["type"] == "doc_save"), "{path}");
             assert!(!desk.dirty(path) && desk.texts.values().all(|d| d.saved == d.rev && d.text.to_string().starts_with("zero ")), "{path}");
             desk.with(|s, window, cx| {
@@ -4969,37 +4079,6 @@ pub mod tests {
         }
     }
 
-    // Another link's core has none of an app tab's facts, though nothing of a still one changes.
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn an_app_tabs_facts_go_out_again_on_a_new_link() {
-        let _renderer = gpui_kit::platform::current_headless_renderer(); // the frames' device
-        let mut desk = Desk::new();
-        // (it starts once the core gave a token: no program runs)
-        desk.hear(
-            json!({"type": "tab_host.call", "id": "h", "tab_id": 13, "caller": {"kind": "ui"}, "command": {"new_app_tab": {"session": 10, "title": "A", "argv": ["/usr/bin/false"], "cwd": "/"}}}),
-        );
-        let first = tab_facts(&desk.sent(), 13).pop().expect("its facts");
-        assert!(first["frames_key"].as_str().is_some_and(|k| !k.is_empty()) && first["app"].is_object(), "{first}");
-        for same_core in [true, false] {
-            desk.lost();
-            desk.up(same_core);
-            assert_eq!(tab_facts(&desk.sent(), 13), std::slice::from_ref(&first), "hidden, and as it was");
-        }
-    }
-
-    #[test]
-    fn the_users_browser_comments_are_the_session_theirs_is() {
-        let mut desk = Desk::new();
-        let comment = json!({"id": 3, "source": "browser", "tab_id": 12, "what": "area", "text": "wide", "crop": ""});
-        let sessions = json!({"open_sessions": [{"id": 10, "machine": 0, "title": "s", "active_tab": 7, "comments": [comment]}], "current_session": 10, "home": 0});
-        let tabs = json!([shell(7), {"id": 12, "kind": {"browser_tab": {"url": "https://a.test"}}, "title": "A", "pane": 2}]);
-        desk.hear(json!({"type": "state.full", "version": 1, "state": {"sessions": sessions, "view": {"home_open": false}, "tabs:10": tabs}}));
-        desk.with(|s, _, cx| s.set_visible(7, true, cx));
-        let answer = desk.call(json!({"browser_comments": {}}));
-        assert_eq!((&answer["result"]["ok"], &answer["result"]["data"]["comments"][0]["text"]), (&json!(true), &json!("wide")), "{answer}");
-    }
-
     #[test]
     fn a_comparison_asks_for_the_other_text_and_the_bars_compare_opens_one() {
         let mut desk = Desk::new();
@@ -5027,7 +4106,7 @@ pub mod tests {
         let asked = desk.commands().remove(0);
         desk.answer(&asked, json!({"ok": true, "data": {"against": "disk", "text": "x".repeat(COMPARE_MAX)}}));
         desk.cx.run_until_parked();
-        assert!(desk.with(|s, _, _| s.diff_note(8).map(str::to_owned)).unwrap().contains("first 4 MB"));
+        assert!(desk.with(|s, _, _| s.diff_note(tab(8)).map(str::to_owned)).unwrap().contains("first 4 MB"));
 
         // the bar's button, in the file's own tab
         let doc = desk.with(|s, _, cx| s.docs.read(cx).get("/p/a.rs", cx).unwrap());
@@ -5045,7 +4124,7 @@ pub mod tests {
         let again = desk.commands().remove(0);
         assert_eq!(again["command"]["type"], "doc_compare");
         desk.answer(&again, json!({"ok": false, "error": "the file is gone"}));
-        assert_eq!(desk.with(|s, _, _| s.diff_note(8).map(str::to_owned)).as_deref(), Some("the file is gone"));
+        assert_eq!(desk.with(|s, _, _| s.diff_note(tab(8)).map(str::to_owned)).as_deref(), Some("the file is gone"));
     }
 
     // The core refuses to compare with HEAD (docs/PROTOCOL.md, doc_compare): the window reads it.
@@ -5129,16 +4208,16 @@ pub mod tests {
         // the commit of the line, whether it shows or not
         desk.with(|s, _, cx| s.toggle_blame(Blames::Line, cx));
         assert_eq!(said(&mut desk), None);
-        desk.with(|s, _, cx| s.show_commit(6, cx));
+        desk.with(|s, _, cx| s.show_commit(tab(6), cx));
         assert_eq!(*commits.borrow(), [first]);
         caret(&mut desk, 1);
-        desk.with(|s, _, cx| s.show_commit(6, cx));
+        desk.with(|s, _, cx| s.show_commit(tab(6), cx));
         assert_eq!((commits.borrow().len(), desk.toasts.borrow().clone()), (1, vec!["This line is not committed yet".to_owned()]));
         // who is in another tab by then went on, or closed this one
         caret(&mut desk, 2);
         let home = |open: bool| json!({"sections": {"view": {"home_open": open}}}).to_string();
         desk.with(|s, _, cx| {
-            s.show_commit(6, cx);
+            s.show_commit(tab(6), cx);
             s.on_state(false, &home(true), cx);
         });
         desk.with(|s, _, cx| s.on_state(false, &home(false), cx));
@@ -5147,7 +4226,7 @@ pub mod tests {
         desk.with(|s, _, cx| {
             s.toggle_blame(Blames::Line, cx);
             s.read_blame(6, cx);
-            s.show_commit(6, cx);
+            s.show_commit(tab(6), cx);
             assert!(s.blaming.contains_key(&6));
             s.unmount_file(6, false, cx);
             assert!(s.blaming.is_empty());
@@ -5167,10 +4246,10 @@ pub mod tests {
             let mut desk = Desk::new();
             desk.state(json!([file(6, &path, "file")]));
             desk.with(|s, window, cx| s.mount_editor(&path, 6, window, cx));
-            desk.with(|s, _, cx| s.show_commit(6, cx));
+            desk.with(|s, _, cx| s.show_commit(tab(6), cx));
             let open = desk.commands().remove(0);
             desk.answer(&open, opened(3, "one\n"));
-            desk.with(|s, _, cx| s.show_commit(6, cx));
+            desk.with(|s, _, cx| s.show_commit(tab(6), cx));
             let said = desk.toasts.borrow().clone();
             assert!(said.len() == 2 && said[0].contains("still being read") && said[1].contains(why), "{path}: {said:?}");
         }
@@ -5193,12 +4272,12 @@ pub mod tests {
             desk.cx.read_entity(&view, |v, _| (v.hunks().len(), v.message().unwrap_or_default().to_owned()))
         };
         assert_eq!(shown(&mut desk, "a.rs"), (1, String::new()));
-        assert!(desk.with(|s, _, _| s.shows_commit() && s.front_diff(0).is_some()));
+        assert!(desk.with(|s, _, _| s.shows_commit() && s.front_diff(tab(7)).is_some()));
         let (hunks, why) = shown(&mut desk, ".env");
         assert!(hunks == 0 && why.contains("credentials"), "{why}");
         assert!(desk.commands().is_empty(), "the core has no part in it");
         desk.with(|s, _, _| s.unmount_commit());
-        assert!(desk.with(|s, _, _| s.front_diff(0).is_none()));
+        assert!(desk.with(|s, _, _| s.front_diff(tab(7)).is_none()));
     }
 
     #[test]
@@ -5287,27 +4366,6 @@ pub mod tests {
         assert!(desk.with(|s, _, _| s.bases.is_empty()));
     }
 
-    // The core puts no message, and no Enter, into a prompt the user is writing in: it hears of the writing until
-    // its State says so, and again once that prompt was sent. Of an agent of this Mac's only.
-    #[test]
-    fn the_core_hears_that_an_agents_prompt_is_written_in() {
-        let mut desk = Desk::new();
-        let tab = |id: u64, machine: u64, kind: &str, typed: bool| json!({"id": id, "machine": machine, "kind": {kind: {}}, "has_term": true, "live": {"pid": 100, "claude_typed": typed}});
-        let kinds = [(7, 0, "claude_tab"), (8, 0, "agy_tab"), (9, 0, "copilot_tab"), (11, 0, "agent_tab"), (12, 0, "shell_tab"), (13, 0, "pi_tab"), (14, 2, "claude_tab")];
-        let mut write = |typed: bool| -> Vec<u64> {
-            desk.state(kinds.iter().map(|&(id, machine, kind)| tab(id, machine, kind, typed)).collect());
-            for (id, ..) in kinds {
-                let terminal = desk.with(|s, window, cx| s.mount_terminal(id, window, cx));
-                desk.cx.update(|cx| terminal.update(cx, |_, cx| cx.emit(TerminalEvent::Typed)));
-            }
-            let sent = desk.sent().into_iter().filter(|m| m["type"] == "window.command");
-            sent.map(|m| m["command"]["claude_typed"]["tab_id"].as_u64().expect("nothing else")).collect()
-        };
-        assert_eq!(write(false), [7, 8, 9, 11]);
-        assert_eq!(write(true), [0; 0], "the core knows");
-        assert_eq!(write(false), [7, 8, 9, 11], "the next prompt");
-    }
-
     // The core watches no folder itself: it hears of what changes in those it asked for, in those of what is
     // open here and where agents have their settings, on each link, and nothing of another machine's.
     #[test]
@@ -5362,52 +4420,6 @@ pub mod tests {
         assert!(files("two").iter().all(|f| told.contains(f)), "{told:?}");
     }
 
-    // The first handler that a link matches has it, whatever tab it is in; else it opens as ever.
-    #[test]
-    fn a_link_goes_to_the_mod_that_is_for_it() {
-        let mut desk = Desk::new();
-        let path = desk.dir.path().join("a.md").to_string_lossy().into_owned();
-        desk.state(json!([{"id": 11, "kind": {"markdown_tab": {"path": path}}}, shell(7)]));
-        let opened = Rc::<RefCell<Vec<Value>>>::default();
-        let heard = opened.clone();
-        let surfaces = desk.surfaces.clone();
-        desk.cx.update(|cx| {
-            cx.subscribe(&surfaces, move |_, event, _| {
-                if let SurfacesEvent::OpenModPane { mod_id, pane, session } = event {
-                    heard.borrow_mut().push(json!([mod_id, pane["id"], session]));
-                }
-            })
-            .detach();
-        });
-        let click = |desk: &mut Desk, url: &str| {
-            let (terminal, markdown) = desk.with(|s, window, cx| (s.mount_terminal(7, window, cx), s.mount_markdown(&path, 11, window, cx)));
-            desk.sent();
-            desk.cx.update(|cx| {
-                terminal.update(cx, |_, cx| cx.emit(TerminalEvent::OpenLink { link: LinkTarget::Url(url.into()), in_tab: false }));
-                markdown.update(cx, |_, cx| cx.emit(MarkdownEvent::LinkClicked(url.to_owned().into())));
-            });
-            desk.cx.run_until_parked();
-            (desk.commands().into_iter().map(|m| m["command"].clone()).collect::<Vec<_>>(), opened.take())
-        };
-        let bundle = |mods: Value| json!({"v": 1, "type": "mods.ui_bundle", "mods": mods});
-        let adds = |id: &str, handlers: Value| json!({"id": id, "contributes": {"panes": [{"id": "log", "kind": "gpui"}], "link_handlers": handlers}});
-        let mods = json!([
-            {"id": "plain"},
-            adds("bad", json!([{"id": "a", "pattern": "(", "action": "x"}, {"id": "b", "pattern": r"(\w{100}){100}", "action": "x"}, {"id": "c", "pattern": "x(?=y)", "action": "x"}, {"id": "d", "pattern": "test", "pane": "gone"}, {"id": "e", "pattern": "test"}])),
-            adds("tidy", json!([{"id": "pr", "pattern": r"^https://git\.test/pull/\d+$", "action": "fetch"}, {"id": "all", "pattern": "git.test", "action": "", "pane": "log"}])),
-            adds("late", json!([{"id": "pr", "pattern": "pull", "action": "never"}])),
-        ]);
-        desk.with(|s, _, _| s.set_link_handlers(&bundle(mods)));
-        let action = json!({"type": "mod.action", "mod_id": "tidy", "action_id": "fetch"});
-        let as_ever = |url: &str| vec![json!({"type": "terminal_link", "tab_id": 7, "url": url, "external": true}), json!({"type": "markdown_link", "tab_id": 11, "url": url})];
-        assert_eq!(click(&mut desk, "https://git.test/pull/12"), (vec![action.clone(), action], vec![]));
-        assert_eq!(click(&mut desk, "https://git.test/log"), (vec![], vec![json!(["tidy", "log", 10]), json!(["tidy", "log", 10])]));
-        assert_eq!(click(&mut desk, "https://a.test"), (as_ever("https://a.test"), vec![]), "none is for it, nor any that cannot be read");
-        // they are no longer running
-        desk.with(|s, _, _| s.set_link_handlers(&bundle(json!([]))));
-        assert_eq!(click(&mut desk, "https://git.test/pull/12"), (as_ever("https://git.test/pull/12"), vec![]));
-    }
-
     #[test]
     fn a_changes_tab_shows_the_change_that_is_chosen() {
         let mut desk = Desk::new();
@@ -5419,7 +4431,7 @@ pub mod tests {
             desk.with(|s, _, cx| {
                 let v = view.read(cx);
                 let added = v.hunks().iter().flat_map(|h| h.patch.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).map(str::to_owned)).collect();
-                (added, v.message().map(str::to_owned), s.diff_note(9).map(str::to_owned))
+                (added, v.message().map(str::to_owned), s.diff_note(tab(9)).map(str::to_owned))
             })
         };
         let says = |desk: &mut Desk, changes: Value| {
@@ -5473,7 +4485,7 @@ pub mod tests {
         let seen = |desk: &mut Desk| {
             desk.with(|s, _, cx| {
                 let view = s.mount_diff(9, cx);
-                (view.read(cx).hunks().len(), view.read(cx).message().map(str::to_owned), s.diff_note(9).map(str::to_owned))
+                (view.read(cx).hunks().len(), view.read(cx).message().map(str::to_owned), s.diff_note(tab(9)).map(str::to_owned))
             })
         };
         for same_core in [true, false] {
@@ -5492,7 +4504,7 @@ pub mod tests {
         desk.state(json!([shell(9)]));
         desk.with(|s, window, cx| {
             s.mount(9, window, cx);
-            assert!(s.diff_note(9).is_none() && s.diffs.is_empty());
+            assert!(s.diff_note(tab(9)).is_none() && s.diffs.is_empty());
         });
     }
 
@@ -5696,105 +4708,16 @@ pub mod tests {
         assert!(desk.with(|s, _, _| s.files.contains_key(&11)), "it did not move");
         ask(&mut desk, json!({"op": "view_moved", "tab_id": 11, "path": "/p/b.md"}));
         assert!(!desk.with(|s, _, _| s.files.contains_key(&11)));
-
-        // no terminal, no selection; another op is the owner's
-        let answer = |desk: &mut Desk, op: &str| {
-            let request: WindowRequest = serde_json::from_value(json!({"op": op, "tab_id": 7})).unwrap();
-            desk.with(|s, _, cx| s.window_request(&request, cx).map(|r| r.ok))
-        };
-        assert_eq!(answer(&mut desk, "copy_selection"), None);
-        desk.with(|s, window, cx| drop(s.mount(7, window, cx)));
-        assert_eq!(["copy_selection", "term_fit", "open_url"].map(|op| answer(&mut desk, op)), [Some(false), None, None]);
-        ask(&mut desk, json!({"op": "view_drop", "tab_id": 7}));
-        assert!(desk.with(|s, _, _| s.terminals.is_empty()));
     }
 
     #[test]
-    fn the_users_clicks_go_to_the_core() {
+    fn a_clicked_link_of_a_document_goes_to_the_core() {
         let mut desk = Desk::new();
-        desk.state(json!([shell(7), {"id": 11, "kind": {"markdown_tab": {"path": "/p/a.md"}}}]));
-        let (terminal, markdown) = desk.with(|s, window, cx| (s.mount_terminal(7, window, cx), s.mount_markdown("/p/a.md", 11, window, cx)));
+        desk.state(json!([markdown(11, "/p/a.md")]));
+        let markdown = desk.with(|s, window, cx| s.mount_markdown("/p/a.md", 11, window, cx));
         desk.sent();
-        let url = LinkTarget::Url("https://a.test".into());
-        let place = LinkTarget::File(deckhand_terminal::FileLink { path: "/p/x.rs".into(), line: Some(4), column: Some(7), anchor: None });
-        desk.cx.update(|cx| {
-            terminal.update(cx, |_, cx| {
-                cx.emit(TerminalEvent::OpenLink { link: url.clone(), in_tab: false });
-                cx.emit(TerminalEvent::OpenLink { link: url, in_tab: true });
-                cx.emit(TerminalEvent::OpenLink { link: place, in_tab: false });
-            });
-            markdown.update(cx, |_, cx| cx.emit(MarkdownEvent::LinkClicked("b.md".into())));
-        });
-        let sent: Vec<Value> = desk.commands().into_iter().map(|m| m["command"].clone()).collect();
-        assert_eq!(
-            sent,
-            [
-                json!({"type": "terminal_link", "tab_id": 7, "url": "https://a.test", "external": true}),
-                json!({"type": "terminal_link", "tab_id": 7, "url": "https://a.test", "external": false}),
-                json!({"type": "show_file", "path": "/p/x.rs", "line": 4, "anchor": "", "session": 10}),
-                json!({"type": "markdown_link", "tab_id": 11, "url": "b.md"}),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_files_link_goes_to_its_column() {
-        let mut desk = Desk::new();
-        desk.state(json!([shell(7)]));
-        let terminal = desk.with(|s, window, cx| s.mount_terminal(7, window, cx));
-        for (column, then) in [(Some(9), Some((4, 9))), (None, None)] {
-            let link = LinkTarget::File(deckhand_terminal::FileLink { path: "/p/x.rs".into(), line: Some(4), column, anchor: None });
-            desk.cx.update(|cx| terminal.update(cx, |_, cx| cx.emit(TerminalEvent::OpenLink { link, in_tab: false })));
-            let show = desk.commands().remove(0);
-            assert_eq!(show["command"]["type"], "show_file");
-            desk.answer(&show, json!({"ok": true, "created_id": 21}));
-            assert_eq!(desk.with(|s, _, _| s.goto.remove(&21).map(|to| (to.line, to.column))), then);
-        }
-    }
-
-    #[test]
-    fn a_link_has_a_menu() {
-        let mut desk = Desk::new();
-        desk.state(json!([shell(7)]));
-        desk.show(7);
-        let terminal = desk.with(|s, window, cx| s.mount_terminal(7, window, cx));
-        let url = LinkTarget::Url("https://a.test/x".into());
-        let file = LinkTarget::File(deckhand_terminal::FileLink { path: "/p/x.rs".into(), line: Some(4), column: None, anchor: None });
-        let to_url = |external: bool| json!({"type": "terminal_link", "tab_id": 7, "url": "https://a.test/x", "external": external});
-        let show = json!({"type": "show_file", "path": "/p/x.rs", "line": 4, "anchor": "", "session": 10});
-        // which of its items is chosen: what is sent, or copied
-        for (link, item, sent, copied) in [
-            (&url, 1, Some(to_url(true)), None),
-            (&url, 2, Some(to_url(false)), None),
-            (&url, 3, None, Some("https://a.test/x")),
-            (&file, 1, Some(show), None),
-            (&file, 2, Some(json!({"type": "reveal_in_finder", "path": "/p/x.rs"})), None),
-            (&file, 3, None, Some("/p/x.rs")),
-        ] {
-            desk.cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(String::new())));
-            desk.cx.update(|cx| terminal.update(cx, |_, cx| cx.emit(TerminalEvent::LinkMenu { link: link.clone(), position: Point::default() })));
-            desk.cx.run_until_parked();
-            let (menu, _) = desk.with(|s, _, _| s.link_menu(7)).expect("it is open");
-            desk.root.clone().update(&mut desk.cx, |r, cx| {
-                r.0 = Some(menu.into());
-                cx.notify();
-            });
-            for key in std::iter::once("").chain(std::iter::repeat_n("down", item)).chain(["enter"]) {
-                desk.cx
-                    .update_window(desk.window, |_, window, cx| {
-                        window.draw(cx).clear(cx);
-                        if !key.is_empty() {
-                            window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
-                        }
-                    })
-                    .unwrap();
-                desk.cx.run_until_parked();
-            }
-            assert!(desk.with(|s, _, _| s.link_menu(7)).is_none(), "it closed");
-            let commands: Vec<Value> = desk.commands().into_iter().map(|m| m["command"].clone()).collect();
-            let clip = desk.cx.update(|cx| cx.read_from_clipboard()).and_then(|c| c.text()).filter(|text| !text.is_empty());
-            assert_eq!((commands, clip.as_deref()), (sent.into_iter().collect(), copied), "{link:?} {item}");
-        }
+        desk.cx.update(|cx| markdown.update(cx, |_, cx| cx.emit(MarkdownEvent::LinkClicked("b.md".into()))));
+        assert_eq!(desk.commands().remove(0)["command"], json!({"type": "markdown_link", "tab_id": 11, "url": "b.md"}));
     }
 
     #[test]
@@ -5909,7 +4832,7 @@ pub mod tests {
         let (a, b) = (file(11, "/p/a.txt", "file"), file(12, "/p/b.txt", "file"));
         let on = |desk: &mut Desk, tabs: Value| {
             desk.state(tabs);
-            let (tab, path) = desk.with(|s, _, _| (s.active_tab(), s.state.tab(s.active_tab()).unwrap().kind().1.unwrap().path.clone()));
+            let (tab, path) = desk.with(|s, _, _| (s.front_file(), s.state.tab(s.front_file()).unwrap().kind().1.unwrap().path.clone()));
             desk.with(|s, window, cx| s.mount_editor(&path, tab, window, cx));
             desk.serve();
             desk.cx.advance_clock(STAYS);
@@ -5929,84 +4852,5 @@ pub mod tests {
         on(&mut desk, json!([a]));
         assert_eq!(go(&mut desk, false), Some(json!({"type": "open_file", "path": "/p/b.txt", "line": 1, "col": 1, "session": 10})));
         assert_eq!(go(&mut desk, false), None, "there is no more");
-    }
-
-    #[test]
-    fn terminals_that_are_open_follow_every_change_of_the_look() {
-        use deckhand_kit::{DeckhandTheme, ThemeAppearance, apply_theme, set_preferences};
-        let mut desk = Desk::new();
-        desk.state(json!([shell(7), shell(8)]));
-        let open = desk.with(|s, window, cx| s.mount_terminal(7, window, cx));
-        let on_screen = |cx: &App, terminal: &Entity<TerminalView>| {
-            let options = terminal.read(cx).options();
-            let kit = cx.kit();
-            assert_eq!(options.palette, TermPalette::of(kit.palette()));
-            assert_eq!((&options.font.family, f32::from(options.font.size)), (&kit.typography().mono_family, kit.typography().mono));
-            (options.palette.clone(), f32::from(options.font.size))
-        };
-        let mut after = |change: &dyn Fn(&mut App)| {
-            desk.with(|_, _, cx| change(cx));
-            desk.cx.update(|cx| on_screen(cx, &open))
-        };
-        let (dark, size) = after(&|_| {});
-        assert_eq!((dark.is_light(), size), (false, 14.0));
-        assert!(after(&|cx| apply_theme("warm", ThemeAppearance::Light, cx)).0.is_light());
-        assert_eq!(after(&|cx| set_preferences(|p| p.code_size = 20.0, cx)).1, 20.0);
-        // the user edits the look on screen: it has the same name and appearance
-        let edited = after(&|cx| {
-            let mut theme = DeckhandTheme::clone(&cx.kit().theme);
-            theme.light.terminal.bg = theme.light.terminal.ansi[15];
-            theme.light.terminal.ansi[1] = theme.light.terminal.ansi[2];
-            cx.global_mut::<ActiveTheme>().theme = Arc::new(theme);
-        });
-        assert_eq!(edited.0.ansi[1], edited.0.ansi[2]);
-        // one that opens later
-        let later = desk.with(|s, window, cx| s.mount_terminal(8, window, cx));
-        assert_eq!(desk.cx.update(|cx| on_screen(cx, &later)), edited);
-    }
-
-    /// `settings.dim_panes_off`: a pane without the keyboard is dimmed, never what shares the pane that has it.
-    #[test]
-    fn a_pane_without_the_keyboard_is_dimmed_when_the_user_wants_it() {
-        let mut desk = Desk::new();
-        let in_pane = |id: u64, pane: u64| {
-            let mut tab = shell(id);
-            tab["pane"] = pane.into();
-            tab
-        };
-        desk.state(json!([in_pane(7, 1), in_pane(8, 1), in_pane(9, 2)]));
-        let active = desk.with(|s, _, _| s.active_tab());
-        assert_eq!(active, 7);
-        let mut dimmed = |on: bool| {
-            desk.hear(json!({"type": "state.delta", "version": 2, "sections": {"settings": {"settings": {"dim_panes_off": !on}}}}));
-            desk.with(|s, _, _| [7, 8, 9, 99].map(|tab| s.is_dimmed(tab)))
-        };
-        assert_eq!(dimmed(true), [false, false, true, false]);
-        assert_eq!(dimmed(false), [false; 4]);
-    }
-
-    /// `state.delta` as the core writes it (`wire_write` of `Settings`, src/core/state_wire.odin): what is
-    /// off is said to be off, and a folder is a path, "" while it is in the main one.
-    #[test]
-    fn the_settings_are_read_as_the_core_writes_them() {
-        let mut desk = Desk::new();
-        let mut tab = shell(8);
-        tab["pane"] = 2.into();
-        desk.state(json!([shell(7), tab]));
-        // a page Deckhand's agent opened says who that is
-        let caller = json!({"kind": "control"});
-        desk.hear(json!({"type": "tab_host.call", "id": "h1", "request_id": 0, "tab_id": 12, "caller": caller, "command": {"browser_open": {"session": 10, "url": "https://a.test"}}}));
-        desk.sent();
-        let mut hear = |off: bool, name: &str, atlas: &str| {
-            let text = format!(
-                r#"{{"type":"state.delta","version":2,"sections":{{"settings":{{"settings":{{"confirm":{{}},"theme":"graphite","term_text_pt":0,"reduce_motion":false,"dim_panes_off":{off},"agent_name":"{name}","bell_off":[],"home_dir":"/n","folders":{{"jobs":"","memory":"","atlas":"{atlas}","chats":""}},"jobs_paused":false}}}}}}}}"#
-            );
-            desk.hear(serde_json::from_str(&text).unwrap());
-            let named = desk.sent().iter().any(|m| m["type"] == "window.tab_facts" && m.to_string().contains(&format!(r#""who":"{name}""#)));
-            desk.with(|s, _, _| (s.is_dimmed(8), named, s.atlas_folder().clone()))
-        };
-        let folder = |own: &str| AtlasFolder { own: own.into(), main: "/n".into() };
-        assert_eq!(hear(false, "Pilot", "/custom/atlas"), (true, true, folder("/custom/atlas")));
-        assert_eq!(hear(true, "Mate", ""), (false, true, folder("")));
     }
 }

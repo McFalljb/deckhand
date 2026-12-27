@@ -1,20 +1,23 @@
 //! The tabs the user closed by hand, for Reopen closed tab (⇧⌘T): in this window's memory only, never
-//! saved or sent. A close counts once the tab is gone: one that asked first and was cancelled is
-//! forgotten. (src/closed_tabs.odin was the Odin window's.)
+//! saved or sent. A close counts once the tab is gone: one that wasn't done after all is forgotten.
 
-use serde_json::{Value, json};
+use deckhand_protocol::command::Command;
+use deckhand_protocol::command::desk::SessionFocus;
+use deckhand_protocol::command::pages::BrowserOpen;
+use deckhand_protocol::id::{SessionId, TabId};
+use deckhand_protocol::text::WebAddress;
 
 const CLOSED_MAX: usize = 10;
 
 /// A tab as it was when its close was asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Closed {
-    pub tab_id: u64,
-    pub session: u64,
-    /// The command that opens it again, in `session`.
-    pub open: Value,
-    /// Its session closes with its last tab (a Files session): it opens without one then.
-    pub outlives: bool,
+    pub tab: TabId,
+    pub session: SessionId,
+    /// Opens it again, in `session`.
+    pub opens: Command,
+    /// The same once that session is gone. `None`: nothing does.
+    pub alone: Option<Command>,
 }
 
 #[derive(Default)]
@@ -27,46 +30,38 @@ pub struct ClosedTabs {
 
 impl ClosedTabs {
     /// The user closes a tab. Asking again is still one.
-    pub fn closing(&mut self, tab: Closed) {
-        self.cancelled(tab.tab_id);
-        self.closing.push(tab);
+    pub fn closing(&mut self, closed: Closed) {
+        self.cancelled(closed.tab);
+        self.closing.push(closed);
     }
 
     /// Its close was not to be: the tab stays.
-    pub fn cancelled(&mut self, tab_id: u64) {
-        self.closing.retain(|t| t.tab_id != tab_id);
+    pub fn cancelled(&mut self, tab: TabId) {
+        self.closing.retain(|it| it.tab != tab);
     }
 
-    /// Any pending close was called off (e.g. unsent-comments modal cancelled).
-    pub fn cancelled_all(&mut self) {
-        self.closing.clear();
-    }
-
-    /// The core has the tab no more.
-    pub fn gone(&mut self, tab_id: u64) {
-        if let Some(at) = self.closing.iter().position(|t| t.tab_id == tab_id) {
-            self.closed.push(self.closing.remove(at));
-            let old = self.closed.len().saturating_sub(CLOSED_MAX);
-            self.closed.drain(..old);
-        }
+    /// The tabs that the core still has.
+    pub fn keep(&mut self, is_there: impl Fn(TabId) -> bool) {
+        self.closed.extend(self.closing.extract_if(.., |it| !is_there(it.tab)));
+        let old = self.closed.len().saturating_sub(CLOSED_MAX);
+        self.closed.drain(..old);
     }
 
     /// Whether one of them can open again, `there` being which sessions are.
-    pub fn any(&self, there: impl Fn(u64) -> bool) -> bool {
-        self.closed.iter().any(|t| t.outlives || there(t.session))
+    pub fn any(&self, there: impl Fn(SessionId) -> bool) -> bool {
+        self.closed.iter().any(|it| it.alone.is_some() || there(it.session))
     }
 
     /// The last one that can, and what opens it: its session comes to the front first, unless it is
     /// `current`. Those closed after it cannot, and are forgotten.
-    pub fn reopen(&mut self, current: u64, there: impl Fn(u64) -> bool) -> Option<Vec<Value>> {
-        while let Some(Closed { session, mut open, outlives, .. }) = self.closed.pop() {
+    pub fn reopen(&mut self, current: Option<SessionId>, there: impl Fn(SessionId) -> bool) -> Option<Vec<Command>> {
+        while let Some(Closed { session, opens, alone, .. }) = self.closed.pop() {
             if there(session) {
-                open["session"] = session.into();
-                let front = (session != current).then(|| json!({ "type": "focus_session", "session": session }));
-                return Some(front.into_iter().chain([open]).collect());
+                let front = (Some(session) != current).then(|| SessionFocus { session }.into());
+                return Some(front.into_iter().chain([opens]).collect());
             }
-            if outlives {
-                return Some(vec![open]);
+            if let Some(alone) = alone {
+                return Some(vec![alone]);
             }
         }
         None
@@ -75,22 +70,30 @@ impl ClosedTabs {
 
 /// What opens a browser tab at this address again. None: a blank page, or one of this Mac's loopback,
 /// which may be another machine's page whose connection ended with its tab.
-pub fn page(url: &str) -> Option<Value> {
+pub fn page(url: &str, session: SessionId) -> Option<Command> {
     let host = url.split_once("://").map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default());
     let host = host.map(|host| host.rsplit('@').next().unwrap_or_default()).map(|host| host.split(':').next().unwrap_or_default());
-    (!matches!(url, "" | "about:blank") && host != Some("127.0.0.1")).then(|| json!({ "type": "browser_open", "url": url }))
+    let url = WebAddress::new(url).ok().filter(|_| !matches!(url, "" | "about:blank") && host != Some("127.0.0.1"))?;
+    Some(BrowserOpen { url, session: Some(session) }.into())
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
-    fn tab(tab_id: u64, session: u64) -> Closed {
-        Closed { tab_id, session, open: json!({ "type": "open_file", "path": format!("/{tab_id}") }), outlives: false }
+    fn opens(tab: u64, session: Option<u64>) -> Command {
+        crate::commands::command(json!({ "type": "file.open", "path": format!("/{tab}"), "session": session.map(session_id) }))
     }
-
-    fn opens(tab_id: u64, session: u64) -> Value {
-        json!({ "type": "open_file", "path": format!("/{tab_id}"), "session": session })
+    fn session_id(n: u64) -> SessionId {
+        SessionId::here(n)
+    }
+    fn tab(tab: u64, session: u64) -> Closed {
+        Closed { tab: TabId::here(tab), session: session_id(session), opens: opens(tab, Some(session)), alone: None }
+    }
+    fn front(session: u64) -> Command {
+        SessionFocus { session: session_id(session) }.into()
     }
 
     #[test]
@@ -99,30 +102,29 @@ mod tests {
         for id in [1, 2, 2, 3, 4] {
             tabs.closing(tab(id, 7));
         }
+        tabs.keep(|_| true);
         assert!(!tabs.any(|_| true), "none is gone yet");
-        tabs.cancelled(3);
-        for id in [1, 2, 3, 4, 5] {
-            tabs.gone(id); // (5: not the user's own close)
-        }
-        assert!(tabs.any(|s| s == 7) && !tabs.any(|_| false));
-        assert_eq!(tabs.reopen(7, |_| true), Some(vec![opens(4, 7)]));
-        assert_eq!(tabs.reopen(1, |_| true), Some(vec![json!({ "type": "focus_session", "session": 7 }), opens(2, 7)]), "its session comes to the front");
-        assert_eq!(tabs.reopen(7, |_| true), Some(vec![opens(1, 7)]), "once, however often it was asked");
-        assert_eq!(tabs.reopen(7, |_| true), None);
+        tabs.cancelled(TabId::here(3u64));
+        tabs.keep(|_| false);
+        let seven = Some(session_id(7));
+        assert!(tabs.any(|s| s == session_id(7)) && !tabs.any(|_| false));
+        assert_eq!(tabs.reopen(seven, |_| true), Some(vec![opens(4, Some(7))]));
+        assert_eq!(tabs.reopen(None, |_| true), Some(vec![front(7), opens(2, Some(7))]), "its session comes to the front");
+        assert_eq!(tabs.reopen(seven, |_| true), Some(vec![opens(1, Some(7))]), "once, however often it was asked");
+        assert_eq!(tabs.reopen(seven, |_| true), None);
     }
 
     #[test]
     fn a_tab_whose_session_closed_is_passed_over() {
         let mut tabs = ClosedTabs::default();
-        for one in [tab(1, 7), tab(2, 8), Closed { outlives: true, ..tab(3, 9) }] {
-            let id = one.tab_id;
+        for one in [tab(1, 7), tab(2, 8), Closed { alone: Some(opens(3, None)), ..tab(3, 9) }] {
             tabs.closing(one);
-            tabs.gone(id);
+            tabs.keep(|_| false);
         }
-        let there = |session| session == 7;
-        assert_eq!(tabs.reopen(7, there), Some(vec![json!({ "type": "open_file", "path": "/3" })]), "a Files session's file opens by its project");
-        assert_eq!(tabs.reopen(7, there), Some(vec![opens(1, 7)]));
-        assert_eq!(tabs.reopen(7, there), None);
+        let (seven, there) = (Some(session_id(7)), |session| session == session_id(7));
+        assert_eq!(tabs.reopen(seven, there), Some(vec![opens(3, None)]), "a Files session's file opens by its project");
+        assert_eq!(tabs.reopen(seven, there), Some(vec![opens(1, Some(7))]));
+        assert_eq!(tabs.reopen(seven, there), None);
     }
 
     #[test]
@@ -130,22 +132,19 @@ mod tests {
         let mut tabs = ClosedTabs::default();
         for id in 1..=CLOSED_MAX as u64 + 3 {
             tabs.closing(tab(id, 7));
-            tabs.gone(id);
+            tabs.keep(|_| false);
         }
-        let mut opened = 0;
-        while tabs.reopen(7, |_| true).is_some() {
-            opened += 1;
-        }
+        let opened = std::iter::from_fn(|| tabs.reopen(Some(session_id(7)), |_| true)).count();
         assert_eq!(opened, CLOSED_MAX);
     }
 
     #[test]
     fn a_page_that_may_be_another_machines_does_not_open_again() {
         for url in ["", "about:blank", "http://127.0.0.1:8080/x", "https://127.0.0.1/", "http://me@127.0.0.1", "http://127.0.0.1?x"] {
-            assert_eq!(page(url), None, "{url}");
+            assert_eq!(page(url, session_id(7)), None, "{url}");
         }
         for url in ["https://a.test/127.0.0.1", "http://localhost:3000", "https://127.0.0.1.test/"] {
-            assert_eq!(page(url).unwrap()["url"], url);
+            assert!(matches!(page(url, session_id(7)), Some(Command::BrowserOpen(it)) if it.url.as_str() == url && it.session == Some(session_id(7))), "{url}");
         }
     }
 }

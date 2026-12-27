@@ -8,12 +8,16 @@ use deckhand_protocol::id::{AskId, RequestId, StoreEpoch};
 use deckhand_session::{End, LinkIs, WhyNot};
 
 use super::*;
+#[cfg(unix)]
+use crate::surfaces::pane_sizes;
 
 /// What a command was sent for, beside what it does.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum After {
     /// Only that it wasn't done is said.
     Nothing,
+    /// Something in a tab asked for it, and hears how it ended.
+    Of(Whose),
     /// It is shown already ([`optimistic_open`]): if it isn't done, it is closed again.
     Opened([&'static str; 2]),
     /// The project of the folder that Deckhand was started with.
@@ -35,6 +39,8 @@ pub(super) struct Asked {
     at: Instant,
     /// The core answered, though its end may still come.
     answered: bool,
+    /// The tab that the user closes by it.
+    closes: Option<TabId>,
 }
 
 impl DeckhandApp {
@@ -58,7 +64,11 @@ impl DeckhandApp {
 
     pub(super) fn asks(&mut self, command: Command, by: deckhand_shell::Origin, after: After, cx: &mut Context<Self>) {
         let given_up = ends_core(&command) && self.job_form(cx).given_up;
-        let mut asked = Asked { after, name: command.name(), given_up, store: None, at: Instant::now(), answered: false };
+        let closes = if let (Command::TabClose(it), false) = (&command, matches!(by, deckhand_shell::Origin::Mod(_))) { Some(it.tab) } else { None };
+        if let Some(tab) = closes {
+            self.with_tabs(cx, |tabs, views, _| tabs.closing(tab, views));
+        }
+        let mut asked = Asked { after, name: command.name(), given_up, store: None, at: Instant::now(), answered: false, closes };
         let Some(id) = self.sends(command) else { return self.is_over(asked, End::NotRun(WhyNot::Offline), cx) };
         asked.store = Some(id.epoch);
         self.askers.asks(id, by);
@@ -66,8 +76,15 @@ impl DeckhandApp {
         self.follow_deciding(cx);
     }
     #[cfg(unix)]
-    fn sends(&mut self, command: Command) -> Option<RequestId> {
-        Some(self.core.as_mut()?.session.ask(command))
+    fn sends(&mut self, mut command: Command) -> Option<RequestId> {
+        let shows_tabs = self.surfaces.is_some();
+        let core = self.core.as_mut()?;
+        if let Some((size, pane)) = pane_sizes::wants_size(&mut command).filter(|_| shows_tabs) {
+            let (first, its) = core.sizes.starts_in(pane);
+            *size = Some(its);
+            first.into_iter().for_each(|panes| core.session.borrow_mut().panes(panes));
+        }
+        Some(core.session.borrow_mut().ask(command))
     }
     #[cfg(not(unix))]
     fn sends(&mut self, _: Command) -> Option<RequestId> {
@@ -103,7 +120,15 @@ impl DeckhandApp {
         if asked.given_up && why.is_some() {
             self.draft_counts(cx);
         }
+        if let Some(tab) = asked.closes.filter(|_| why.is_some()) {
+            self.with_tabs(cx, |tabs, _, _| tabs.close_cancelled(tab));
+        }
         match asked.after {
+            After::Of(whose) => {
+                let end = why.map_or(Ok(if let End::Done { reply, .. } = end { Some(reply) } else { None }), Err);
+                self.with_tabs(cx, |tabs, _, cx| tabs.ended(whose, end, cx));
+                return;
+            }
             After::Script(request) => return self.ends(request, end, cx),
             #[cfg(all(feature = "test-hooks", unix))]
             After::Scene(id) => return self.script.heard(id, deckhand_shell::End::from(end).json(asked.name.as_str())),
@@ -138,7 +163,7 @@ impl DeckhandApp {
 
     /// What Deckhand was started with goes on as far as it can now.
     pub(super) fn launch_goes_on(&mut self, cx: &mut Context<Self>) {
-        if !self.is_live() || self.core.as_ref().is_some_and(|core| *core.session.link() != LinkIs::Live) {
+        if !self.is_live() || self.core.as_ref().is_some_and(|core| *core.session.borrow().link() != LinkIs::Live) {
             return;
         }
         let now = self.shell.read(cx).shown().core().map(|core| core.store);

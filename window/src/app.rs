@@ -19,19 +19,20 @@ use deckhand_editor::code_editor::is_markdown;
 use deckhand_editor::diff_view::DiffView;
 use deckhand_editor::settings::EditorSettings;
 use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, ThemeRegistry, Toast, Tone};
+use deckhand_protocol::command::desk::{TabFocus, ViewFocus};
 use deckhand_protocol::command::{Command, CommandName};
 use deckhand_protocol::error::ErrorCode;
-use deckhand_protocol::id::{ProjectId, RequestId, SessionId, StoreEpoch};
+use deckhand_protocol::id::{ProjectId, RequestId, SessionId, StoreEpoch, TabId};
 use deckhand_protocol::settings::{Appearance as Look, Setting};
+use deckhand_protocol::text::Line;
 use deckhand_protocol::view::{MachineState, Mark, StartState, StartView, Views, ViewsDelta};
 use deckhand_shell::{DeckhandAssets, Origin, Shell, ShellEvent, ShellOptions, Watch};
 use deckhand_shown::{Askers, CoreIs, Moved as Differs, Step};
-use deckhand_wire::facts::{PaneFact, WindowFacts};
 use deckhand_wire::request::{Appearance, NotifyMeta};
 use deckhand_wire::watcher::Moved;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, Keystroke, KeystrokeEvent, Modifiers, Pixels, SharedString, SystemNotificationResponse, Task, WeakEntity, Window,
+    AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, Keystroke, KeystrokeEvent, Modifiers, SharedString, SystemNotificationResponse, Task, WeakEntity, Window,
     WindowAppearance, WindowBounds, WindowOptions, px, size,
 };
 use serde_json::{Value, json};
@@ -46,7 +47,7 @@ use crate::os::{self, Machine};
 use crate::protected::{Answer, Choice, CoreQuestion, OriginLabel, Prompt, ProtectedEvent, ProtectedHostLayer, QuitNotice};
 use crate::recent_tabs::{self, Press, RecentTabs};
 use crate::replace::Outcome;
-use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
+use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, Whose};
 use crate::watch::FileWatch;
 
 mod asked;
@@ -243,6 +244,18 @@ enum Does {
     UserFile(String),
 }
 
+/// What the window knows of itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seen {
+    /// It has the keyboard.
+    pub active: bool,
+    /// Hidden, minimised or covered.
+    pub hidden: bool,
+    pub scale: f32,
+    /// The most frames a second its screen shows.
+    pub fps: u32,
+}
+
 /// The window's state beside what it shows. Its root view, the [`ProtectedHostLayer`] around the
 /// [`Shell`], keeps it: they go together.
 pub struct DeckhandApp {
@@ -264,9 +277,10 @@ pub struct DeckhandApp {
     /// how often a comment's marker on a page was clicked
     comment_asks: u64,
     /// where the file is whose commits are asked for
-    placing: Option<(u64, Task<()>)>,
+    placing: Option<(Option<TabId>, Task<()>)>,
     launch: Launch,
-    /// What the window knows of itself, and what the tabs' screens speak until they are moved: no window connects it
+    seen: Seen,
+    /// What the files' tabs speak until they are moved (W2-I T3): no window connects it.
     pub link: Rc<CoreLink>,
     window: AnyWindowHandle,
     shell: Entity<Shell>,
@@ -277,7 +291,7 @@ pub struct DeckhandApp {
     pub surfaces: Option<Entity<Surfaces>>,
     places: Option<Rc<Places>>,
     /// the tab that got the keyboard last because the core said so
-    focused: u64,
+    focused: Option<TabId>,
     /// the order of ⌃Tab, and the way through it while ⌃ is held
     recent: RecentTabs,
     /// ⌃ is held: its list comes once this is over
@@ -346,7 +360,6 @@ impl DeckhandApp {
     /// app's own UI files.
     fn open(launch: Launch, setup: Setup, window: &mut Window, cx: &mut App) -> anyhow::Result<(Entity<Self>, Entity<ProtectedHostLayer>)> {
         let link = Rc::new(CoreLink::default());
-        link.set_facts(|f| *f = window_facts(window, cx));
         let host = Rc::new(Host::new());
         let shell = Shell::open(setup.shell, host.clone(), window, cx)?;
         let layer = cx.new(|cx| ProtectedHostLayer::new(shell.clone(), window, cx));
@@ -426,6 +439,7 @@ impl DeckhandApp {
                 ending: None,
                 search_steps: 0,
                 launch,
+                seen: seen(window, cx),
                 link,
                 window: window.window_handle(),
                 shell: shell.clone(),
@@ -434,7 +448,7 @@ impl DeckhandApp {
                 host: host.clone(),
                 surfaces: None,
                 places: None,
-                focused: 0,
+                focused: None,
                 recent: RecentTabs::default(),
                 holding: None,
                 listing: false,
@@ -537,20 +551,23 @@ impl DeckhandApp {
             SurfacesEvent::Toast(text) => this.toast(Tone::Danger, text.clone(), cx),
             SurfacesEvent::Run(id) => this.run_action(deckhand_kit::action(id).expect("it is in ACTIONS"), None, cx),
             SurfacesEvent::Moved(moved) => this.files_moved(*moved, false, cx),
-            SurfacesEvent::Install(run) => this.set_ui("harness_run", run.as_ui(), cx),
             SurfacesEvent::Commit { path, commit } => this.show_history(path.clone(), Some(commit.clone()), cx),
-            SurfacesEvent::OpenModPane { .. } => this.toast(Tone::Danger, NOT_YET, cx),
+            // (no pane of a plugin's is drawn on the core's views yet)
+            SurfacesEvent::OpenPluginPane { .. } => this.toast(Tone::Danger, NOT_YET, cx),
+            SurfacesEvent::Asks(whose, command) => this.command(Command::clone(command), After::Of(*whose), cx),
+            SurfacesEvent::Types(widget) => this.command(ViewFocus { widget: Line::cleaned(widget.unwrap_or_default()) }, After::Of(Whose::Nobody), cx),
             SurfacesEvent::OpenUrl(url) => _ = this.machine.open_url(url, cx),
             SurfacesEvent::OpenFile(path) => this.machine.open_file(path, cx),
             SurfacesEvent::Reveal(path) => _ = this.machine.reveal(&path.to_string_lossy(), cx),
             // it is edited in the session's list (work/notices.js), which goes to its tab first
-            SurfacesEvent::EditComment { tab_id, comment_id } => {
+            SurfacesEvent::EditComment { tab, comment } => {
                 this.comment_asks += 1;
-                this.set_ui("comment_ask", json!({ "tab_id": tab_id, "comment_id": comment_id, "n": this.comment_asks }), cx);
+                this.set_ui("comment_ask", json!({ "tab_id": tab, "comment_id": comment, "n": this.comment_asks }), cx);
             }
         })
         .detach();
-        let places = Rc::new(Places::new(surfaces.clone(), window.is_visible()));
+        surfaces.update(cx, |s, cx| s.window_is(!window.is_visible(), cx));
+        let places = Rc::new(Places::new(surfaces.clone()));
         self.host.set_places(places.clone());
         self.inspect.update(cx, |inspect, cx| inspect.set_surfaces(surfaces.clone(), cx));
         (self.surfaces, self.places) = (Some(surfaces), Some(places));
@@ -641,7 +658,7 @@ impl DeckhandApp {
     /// The reply did not arrive: that is said also to who does not look at the window, and the text is there
     /// to be copied.
     fn reply_failed(&mut self, text: String, why: &str, cx: &mut Context<Self>) {
-        self.machine.notify("Reply not sent", why, &NotifyMeta::default(), "", self.link.facts().active, cx);
+        self.machine.notify("Reply not sent", why, &NotifyMeta::default(), "", self.seen.active, cx);
         let (said, this) = (format!("Reply not sent: {why}"), cx.weak_entity());
         self.in_window(cx, move |_, window, cx| {
             let copy = move |_: &mut Window, cx: &mut App| drop(this.update(cx, |this, cx| this.machine.clipboard_set(&text, cx)));
@@ -727,16 +744,16 @@ impl DeckhandApp {
     /// The user sees the tab that has the keyboard: it is the one used last. One that opens behind it, or
     /// while the window is not in front, is not.
     fn follow_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(surfaces), Some(places)) = (&self.surfaces, &self.places) else { return };
+        let Some(surfaces) = &self.surfaces else { return };
         let surfaces = surfaces.read(cx);
         self.recent.keep(|tab| surfaces.has_tab(tab));
         let looked_at = window.is_window_active() && !surfaces.is_covered();
-        let (session, tab) = (surfaces.on_screen().0, surfaces.active_tab());
-        if looked_at && tab != 0 && places.has(tab) {
+        let session = surfaces.on_screen().map(|(session, _)| session);
+        if let Some(tab) = surfaces.active_tab().filter(|tab| looked_at && surfaces.is_seen(*tab)) {
             self.recent.saw(tab);
         }
         match self.recent.walk() {
-            Some((own, ..)) if looked_at && own == session => self.list_recent(cx), // (one of them may have closed)
+            Some((own, ..)) if looked_at && Some(own) == session => self.list_recent(cx), // (one of them may have closed)
             _ => self.end_walk(cx),
         }
     }
@@ -777,8 +794,8 @@ impl DeckhandApp {
         if surfaces.is_covered() {
             return true; // (the menu's own shortcut would switch the tab behind the dialog)
         }
-        let (session, tabs) = surfaces.on_screen();
-        if self.recent.begin(session, &tabs, surfaces.active_tab(), back) {
+        let Some(((session, tabs), now)) = surfaces.on_screen().zip(surfaces.active_tab()) else { return true };
+        if self.recent.begin(session, &tabs, now, back) {
             let held = cx.background_executor().timer(HOLD);
             self.holding = Some(cx.spawn(async move |this, cx| {
                 held.await;
@@ -821,11 +838,10 @@ impl DeckhandApp {
     fn go_to_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = self.recent.choose();
         self.end_walk(cx);
-        let now = self.surfaces.as_ref().map_or(0, |surfaces| surfaces.read(cx).active_tab());
-        if let Some(tab) = chosen.filter(|tab| *tab != now) {
+        let now = self.active_tab(cx);
+        if let Some(tab) = chosen.filter(|tab| Some(*tab) != now) {
             self.focus_tab(window, cx); // (from a list, where the keyboard would stay)
-            debug_assert_ne!(tab, 0);
-            self.toast(Tone::Danger, NOT_YET, cx); // (W2-I T4 gives the tabs the core's ids)
+            self.command(TabFocus { tab }, After::Nothing, cx);
         }
     }
 
@@ -833,17 +849,19 @@ impl DeckhandApp {
 
     /// A tab the core gives the focus gets the keyboard, once it is on screen and nothing is over it.
     fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(surfaces), Some(places)) = (&self.surfaces, &self.places) else { return };
+        let Some(surfaces) = &self.surfaces else { return };
         let tab = surfaces.read(cx).active_tab();
         if tab == self.focused || surfaces.read(cx).is_covered() {
             return;
         }
-        if tab == 0 {
-            self.focused = 0;
-        } else if places.has(tab)
+        let Some(tab) = tab else {
+            self.focused = None;
+            return;
+        };
+        if surfaces.read(cx).is_seen(tab)
             && let Some(focus) = surfaces.read(cx).focus_handle(tab, cx)
         {
-            let before = surfaces.read(cx).focus_handle(std::mem::replace(&mut self.focused, tab), cx);
+            let before = self.focused.replace(tab).and_then(|before| surfaces.read(cx).focus_handle(before, cx));
             // a change or a file is chosen in a list, whose arrow keys go on to the next one
             let in_a_list = deckhand_kit::list_has_focus(window) || surfaces.read(cx).is_changes(tab) && window.focused(cx).is_some_and(|now| before.is_none_or(|tab| !tab.contains(&now, window)));
             if !in_a_list {
@@ -854,7 +872,7 @@ impl DeckhandApp {
 
     /// The tab on screen gets the keyboard, whatever had it.
     fn focus_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(focus) = self.surfaces.as_ref().and_then(|surfaces| surfaces.read(cx).focus_handle(self.focused, cx)) {
+        if let Some(focus) = self.surfaces.as_ref().and_then(|surfaces| surfaces.read(cx).focus_handle(self.focused?, cx)) {
             window.focus(&focus, cx);
         }
     }
@@ -941,7 +959,7 @@ impl DeckhandApp {
     }
 
     fn does(&self, id: &str, now: Now, cx: &App) -> Option<Does> {
-        let shown = self.surfaces.as_ref().map(|s| s.read(cx)).and_then(|s| Some((s, s.active_tab(), s.kind(s.active_tab())?)));
+        let shown = self.surfaces.as_ref().map(|s| s.read(cx)).and_then(|s| Some((s, s.active_tab()?, s.kind(s.active_tab()?)?)));
         // (also where there is no tab under it)
         let commit = self.surfaces.as_ref().is_some_and(|s| s.read(cx).shows_commit());
         let kind = if commit { Some(SurfaceKind::Diff) } else { shown.as_ref().map(|(_, _, kind)| *kind) };
@@ -965,7 +983,7 @@ impl DeckhandApp {
             "reopen_closed_tab" => return self.surfaces.as_ref()?.read(cx).can_reopen().then_some(Does::Reopen),
             "recent_tab" => {
                 let surfaces = self.surfaces.as_ref()?.read(cx);
-                return (self.is_live() && !surfaces.is_covered() && surfaces.on_screen().1.len() > 1).then_some(Does::Recent);
+                return (self.is_live() && !surfaces.is_covered() && surfaces.on_screen().is_some_and(|(_, tabs)| tabs.len() > 1)).then_some(Does::Recent);
             }
             "next_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, _, cx| d.next_hunk(cx))),
             "prev_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, _, cx| d.previous_hunk(cx))),
@@ -1118,7 +1136,7 @@ impl DeckhandApp {
                 }
             }
             Does::Browser(act) => self.in_tab(cx, move |surfaces, tab, window, cx| {
-                if let Some(browser) = surfaces.mount_browser_tab(tab, cx) {
+                if let Some(browser) = surfaces.browser(tab, cx) {
                     browser.update(cx, |b, cx| act(b, window, cx));
                 }
             }),
@@ -1130,16 +1148,17 @@ impl DeckhandApp {
             Does::TermFind => self.in_tab(cx, Surfaces::find_in_terminal),
             Does::Reopen => {
                 let Some(surfaces) = &self.surfaces else { return };
-                if !surfaces.update(cx, |s, _| s.reopen()).is_empty() {
-                    self.toast(Tone::Danger, NOT_YET, cx);
+                for command in surfaces.update(cx, |s, _| s.reopen()) {
+                    self.command(command, After::Nothing, cx);
                 }
                 self.update_menus(cx);
             }
             // (chosen where there is nothing to hold: the menu, the palette)
             Does::Recent => self.in_window(cx, |this, window, cx| {
                 let Some(surfaces) = this.surfaces.as_ref().map(|surfaces| surfaces.read(cx)).filter(|surfaces| !surfaces.is_covered()) else { return };
-                let (session, tabs) = surfaces.on_screen();
-                if this.recent.begin(session, &tabs, surfaces.active_tab(), false) {
+                if let Some(((session, tabs), now)) = surfaces.on_screen().zip(surfaces.active_tab())
+                    && this.recent.begin(session, &tabs, now, false)
+                {
                     this.go_to_recent(window, cx);
                 }
             }),
@@ -1186,7 +1205,7 @@ impl DeckhandApp {
             Does::Prompts(_) | Does::Match(_) => {
                 let Some(surfaces) = &self.surfaces else { return };
                 let surfaces = surfaces.read(cx);
-                let Some(terminal) = surfaces.terminal(surfaces.active_tab()).cloned() else { return };
+                let Some(terminal) = surfaces.active_tab().and_then(|tab| surfaces.terminal(tab)).cloned() else { return };
                 terminal.update(cx, |terminal, cx| match does {
                     Does::Prompts(by) => terminal.scroll_by_prompts(by, cx),
                     Does::Match(forward) => terminal.step_search(forward, cx),
@@ -1198,7 +1217,7 @@ impl DeckhandApp {
 
     /// What is selected in the editor on screen, to look for in the project; no mod hears of it.
     fn selected_words(&self, script: &Option<Origin>, cx: &App) -> Option<String> {
-        let words = self.surfaces.as_ref().map(|s| s.read(cx)).map(|s| s.selected_text(s.active_tab(), cx)).unwrap_or_default();
+        let words = self.surfaces.as_ref().map(|s| s.read(cx)).and_then(|s| Some(s.selected_text(s.active_tab()?, cx))).unwrap_or_default();
         Some(words).filter(|words| !matches!(script, Some(Origin::Mod(_))) && !words.trim().is_empty() && !words.contains('\n') && words.len() <= SEARCH_WORDS_MAX)
     }
 
@@ -1251,8 +1270,14 @@ impl DeckhandApp {
         }
     }
 
-    fn active_tab(&self, cx: &App) -> u64 {
-        self.surfaces.as_ref().map_or(0, |surfaces| surfaces.read(cx).active_tab())
+    /// The tabs, and the views as the window shows them.
+    fn with_tabs<T>(&self, cx: &mut Context<Self>, does: impl FnOnce(&mut Surfaces, &Views, &mut Context<Surfaces>) -> T) -> Option<T> {
+        let surfaces = self.surfaces.clone()?;
+        Some(self.shell.update(cx, |shell, cx| surfaces.update(cx, |surfaces, cx| does(surfaces, shell.views(), cx))))
+    }
+
+    fn active_tab(&self, cx: &App) -> Option<TabId> {
+        self.surfaces.as_ref()?.read(cx).active_tab()
     }
 
     /// The commits of the file at `path`, and one of them. What was asked for last is shown.
@@ -1271,10 +1296,10 @@ impl DeckhandApp {
     }
 
     /// Runs `act` for the tab on screen, once whatever runs now is done.
-    fn in_tab(&self, cx: &mut Context<Self>, act: impl FnOnce(&mut Surfaces, u64, &mut Window, &mut Context<Surfaces>) + 'static) {
+    fn in_tab(&self, cx: &mut Context<Self>, act: impl FnOnce(&mut Surfaces, TabId, &mut Window, &mut Context<Surfaces>) + 'static) {
         self.in_window(cx, move |this, window, cx| {
-            if let Some(surfaces) = this.surfaces.clone() {
-                surfaces.update(cx, |s, cx| act(s, s.active_tab(), window, cx));
+            if let Some((surfaces, tab)) = this.surfaces.clone().zip(this.active_tab(cx)) {
+                surfaces.update(cx, |s, cx| act(s, tab, window, cx));
             }
         });
     }
@@ -1524,24 +1549,19 @@ impl DeckhandApp {
     }
 
     pub fn window_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut facts = window_facts(window, cx);
+        #[cfg_attr(not(all(feature = "test-hooks", unix)), expect(unused_mut, reason = "only a scene says it otherwise"))]
+        let mut now = seen(window, cx);
         #[cfg(all(feature = "test-hooks", unix))]
-        self.script.set_seen(&mut facts);
-        let visible = !facts.hidden;
+        self.script.set_seen(&mut now);
+        let before = std::mem::replace(&mut self.seen, now);
         if let Some(surfaces) = &self.surfaces {
-            let theirs = surfaces.read(cx).window_facts(cx);
-            (facts.frames_service, facts.frames_device, facts.unsaved) = (theirs.frames_service, theirs.frames_device, theirs.unsaved);
-            surfaces.update(cx, |s, cx| s.set_display(display_fps(window, cx), facts.scale, cx));
+            surfaces.update(cx, |s, cx| {
+                s.set_display(now.fps, now.scale, cx);
+                s.window_is(now.hidden, cx);
+            });
         }
-        self.lay_out(&mut facts, cx);
-        let scale_changed = (self.link.facts().scale - facts.scale).abs() > f32::EPSILON;
-        self.link.set_facts(|f| *f = facts);
-        #[cfg(unix)]
-        if scale_changed {
-            self.measure_panes(cx);
-        }
-        if let Some(places) = &self.places {
-            places.set_window_visible(visible, cx);
+        if (before.scale - now.scale).abs() > f32::EPSILON {
+            self.tell_panes(cx);
         }
         self.tell_facts(cx);
         self.follow_focus(window, cx);
@@ -1552,21 +1572,6 @@ impl DeckhandApp {
     fn tell_panes(&mut self, cx: &App) {
         #[cfg(unix)]
         self.measure_panes(cx);
-        let mut facts = self.link.facts().clone();
-        self.lay_out(&mut facts, cx);
-        self.link.set_facts(|f| *f = facts);
-    }
-
-    /// A pane that is not on screen (another is zoomed) has no place.
-    fn lay_out(&self, facts: &mut WindowFacts, cx: &App) {
-        let scale = facts.scale;
-        if let Some(size) = self.shell.read(cx).work_size() {
-            facts.centre = [f32::from(size.width) * scale, f32::from(size.height) * scale, scale];
-        }
-        let (Some(surfaces), Some(places)) = (&self.surfaces, &self.places) else { return };
-        let (session, panes) = surfaces.read(cx).pane_places(|tab| places.bounds(tab));
-        let px = |at: Bounds<Pixels>| [at.origin.x, at.origin.y, at.size.width, at.size.height].map(|v| f32::from(v) * scale);
-        facts.panes = panes.into_iter().map(|(pane, at)| PaneFact { session, pane, rect: at.map(px).unwrap_or_default(), ..Default::default() }).collect();
     }
 
     /// Tells the core what only this window knows of itself, if that is another.
@@ -1618,7 +1623,7 @@ impl DeckhandApp {
         }
         self.draft_counts(cx);
         if let Some(surfaces) = &self.surfaces {
-            surfaces.update(cx, |s, cx| s.on_link_lost(cx));
+            surfaces.update(cx, |s, cx| s.link_is(None, cx));
         }
         self.follow_deciding(cx);
         self.in_window(cx, |this, window, cx| drop(this.layer.update(cx, |layer, cx| layer.dismiss_core(window, cx))));
@@ -1721,22 +1726,8 @@ fn display_fps(window: &Window, cx: &App) -> u32 {
     window.refresh_interval(cx).map_or(DISPLAY_FPS, |every| (1.0 / every.as_secs_f64()).round() as u32)
 }
 
-/// What only the window knows. The whole content is the panes' area until they are drawn
-/// ([`DeckhandApp::lay_out`]).
-fn window_facts(window: &Window, cx: &App) -> WindowFacts {
-    let scale = window.scale_factor();
-    let content = window.viewport_size();
-    WindowFacts {
-        active: window.is_window_active(),
-        dpi: scale,
-        fps: display_fps(window, cx).into(),
-        scale,
-        frames_device: metal_device_registry_id(),
-        centre: [f32::from(content.width) * scale, f32::from(content.height) * scale, scale],
-        exe: std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-        hidden: !window.is_visible(), // hidden, minimised or covered
-        ..Default::default()
-    }
+fn seen(window: &Window, cx: &App) -> Seen {
+    Seen { active: window.is_window_active(), hidden: !window.is_visible(), scale: window.scale_factor(), fps: display_fps(window, cx) }
 }
 
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();

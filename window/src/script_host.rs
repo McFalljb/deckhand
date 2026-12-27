@@ -12,8 +12,6 @@ use std::time::{Duration, Instant};
 
 use deckhand_core_client::env::{Env, Hook};
 use deckhand_terminal::StreamState;
-use deckhand_wire::facts::WindowFacts;
-use deckhand_wire::{Frame, Kind};
 use gpui_kit::base::test_support::{self, ElementSnapshot};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, Entity, Keystroke, Modifiers, MouseButton, Pixels, PlatformInput, Point, WeakEntity, Window, px, size};
@@ -68,9 +66,9 @@ pub struct Script {
 impl Script {
     /// While a script plays, the window is in front and shown until a step says otherwise, whatever
     /// covers it on this screen: tabs off screen have no terminal to read.
-    pub fn set_seen(&self, facts: &mut WindowFacts) {
+    pub fn set_seen(&self, now: &mut crate::app::Seen) {
         if let Some(Seen { active, hidden }) = self.seen {
-            (facts.active, facts.hidden) = (active, hidden);
+            (now.active, now.hidden) = (active, hidden);
         }
     }
 
@@ -210,9 +208,9 @@ impl Desk<'_> {
             let hash = |tab| {
                 let (terminal, on_screen) = surfaces.update(cx, |s, cx| s.watch_terminal(tab, window, cx));
                 terminal.update(cx, |t, cx| {
-                    // off screen it reads on when a frame comes: an empty one
+                    // (off screen it reads on only when something comes)
                     for _ in 0..500 {
-                        if on_screen || !t.stream().has_work() || !t.on_frame(&Frame { channel: t.channel(), kind: Kind::Data as u8, payload: &[] }, cx) {
+                        if on_screen || !t.reads_on(cx) {
                             break;
                         }
                     }
@@ -244,7 +242,7 @@ impl Desk<'_> {
         let most = Duration::from_millis(number(1).unwrap_or(5000.) as u64);
         let app = self.app.read(self.cx).surfaces.as_ref().and_then(|s| s.read(self.cx).script_app(self.cx));
         let Some(app) = app else { return self.wait(most, Err(format!("{verb}: no app tab"))) };
-        let (status, shown) = (app.read(self.cx).status().name(), app.read(self.cx).surface().map_or(0, |s| s.ring().presented()));
+        let (status, shown) = (serde_json::to_value(app.read(self.cx).status()).expect("a word"), app.read(self.cx).surface().map_or(0, |s| s.ring().presented()));
         match (verb, args) {
             ("app_waitframe", _) => {
                 let until = self.now() + most;
@@ -252,7 +250,7 @@ impl Desk<'_> {
                 let want = from + number(0).unwrap_or(1.) as u64;
                 self.wait(most, if shown >= want { Ok(()) } else { Err(format!("app_waitframe: {shown} frames shown, want {want} ({status})")) })
             }
-            ("app_waitstatus", [want, ..]) => self.wait(most, if status == *want { Ok(()) } else { Err(format!("app_waitstatus: got {status}, want {want}")) }),
+            ("app_waitstatus", [want, ..]) => self.wait(most, if status == **want { Ok(()) } else { Err(format!("app_waitstatus: got {status}, want {want}")) }),
             ("assert_app_pixel", [_, _, want]) => {
                 let (Some(x), Some(y), Ok(want)) = (number(0), number(1), u32::from_str_radix(want, 16)) else { return HostStep::Failed("assert_app_pixel X Y RRGGBB".into()) };
                 let pixel = app.read(self.cx).surface().and_then(|slot| {
@@ -375,10 +373,8 @@ impl ScriptHost for Desk<'_> {
     fn screen_text(&mut self) -> String {
         self.request_frame(); // it is read as it is drawn
         let Some(surfaces) = self.app.read(self.cx).surfaces.clone() else { return String::new() };
-        let tab = surfaces.read(self.cx).active_tab();
-        if !surfaces.read(self.cx).terminal_tabs().contains(&tab) {
-            return String::new();
-        }
+        let front = surfaces.read(self.cx).active_tab();
+        let Some(tab) = front.filter(|tab| surfaces.read(self.cx).terminal_tabs().contains(tab)) else { return String::new() };
         let watched = self.in_window(|window, cx| surfaces.update(cx, |s, cx| s.watch_terminal(tab, window, cx)));
         let terminal = watched.as_ref().and_then(|(t, _)| t.read(self.cx).terminal());
         terminal.and_then(|t| t.unwrapped_text().ok()).map(|text| String::from_utf8_lossy(&text).into_owned()).unwrap_or_default()
@@ -436,7 +432,7 @@ impl ScriptHost for Desk<'_> {
 
     fn paste(&mut self, text: &str) {
         let surfaces = self.app.read(self.cx).surfaces.clone();
-        let terminal = surfaces.and_then(|s| s.read(self.cx).terminal(s.read(self.cx).active_tab()).cloned());
+        let terminal = surfaces.and_then(|s| s.read(self.cx).terminal(s.read(self.cx).active_tab()?).cloned());
         match terminal {
             Some(terminal) => terminal.update(self.cx, |terminal, cx| terminal.paste_text(text, false, cx)),
             None => drop(self.in_window(|window, cx| window.input(text, cx))),

@@ -9,6 +9,7 @@
 //! `annot_assert what|what_not N TEXT` (comment N's label), `annot_assert crop N W H` (its picture, in logical px).
 
 use deckhand_browser::BrowserTabs;
+use deckhand_protocol::id::TabId;
 use deckhand_surfaces::testing;
 use gpui_kit::{Modifiers, MouseButton, MouseExitEvent, ScrollDelta, ScrollEvent, point};
 
@@ -25,9 +26,9 @@ impl Desk<'_> {
     }
 
     /// The browser tabs, and which of them a step is about.
-    fn page(&self) -> Result<(Entity<BrowserTabs>, u64), String> {
+    fn page(&self) -> Result<(Entity<BrowserTabs>, TabId), String> {
         let browsers = self.browsers().ok_or("the window shows no tabs yet")?;
-        let front = self.app.read(self.cx).surfaces.as_ref().map_or(0, |s| s.read(self.cx).active_tab());
+        let front = self.app.read(self.cx).surfaces.as_ref().and_then(|s| s.read(self.cx).active_tab());
         let tab = browsers.read(self.cx).script_tab(front).ok_or("no browser tab is on screen")?;
         Ok((browsers, tab))
     }
@@ -76,7 +77,7 @@ impl Desk<'_> {
             }
             "web_mark" => {
                 let Some(browsers) = self.browsers() else { return HostStep::Failed("web_mark: the window shows no tabs yet".into()) };
-                let pumps = browsers.read(self.cx).script_stats(0).pumps;
+                let pumps = browsers.read(self.cx).script_stats(None).pumps;
                 browsers.update(self.cx, |tabs, _| tabs.script_mark());
                 self.app.update(self.cx, |app, _| app.script.pumps = pumps);
             }
@@ -85,7 +86,7 @@ impl Desk<'_> {
                     Ok(page) => page,
                     Err(why) => return HostStep::Failed(why),
                 };
-                let s = browsers.read(self.cx).script_stats(tab);
+                let s = browsers.read(self.cx).script_stats(Some(tab));
                 let path = if s.gpu > 0 { "OnAcceleratedPaint" } else { "OnPaint" };
                 println!(
                     "[browser] stats: paint path {path} (gpu frames {}, cpu frames {}, dropped {}); first paint {:.0} ms after its browser; pumps {}",
@@ -156,7 +157,7 @@ impl Desk<'_> {
     fn web_assert(&mut self, what: &str, want: &str) -> Result<String, String> {
         self.request_frame();
         let (want, tab) = match want.rsplit_once("tab=") {
-            Some((want, tab)) => (want.trim_end(), Some(tab.parse::<u64>().map_err(|_| format!("no tab {tab:?}"))?)),
+            Some((want, tab)) => (want.trim_end(), Some(tab.parse::<TabId>().map_err(|_| format!("no tab {tab:?}"))?)),
             None => (want, None),
         };
         let browsers = self.browsers().ok_or("the window shows no tabs yet")?;
@@ -167,7 +168,7 @@ impl Desk<'_> {
                 return if tabs == 0 && left == Default::default() { Ok("no page, frame or channel is left".into()) } else { Err(format!("{tabs} pages, and {left:?} of their frames are left")) };
             }
             "inflight_writes" => testing::inflight_writes().to_string(),
-            "pumps_max" => return most(browsers.read(self.cx).script_stats(0).pumps - self.app.read(self.cx).script.pumps),
+            "pumps_max" => return most(browsers.read(self.cx).script_stats(None).pumps - self.app.read(self.cx).script.pumps),
             _ => {
                 let (fact, limited) = what.strip_suffix("_max").map_or((what, false), |fact| (fact, true));
                 let tab = tab.map_or_else(|| self.page().map(|(_, tab)| tab), Ok)?;

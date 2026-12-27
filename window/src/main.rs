@@ -9,7 +9,6 @@
 mod app;
 #[cfg(feature = "test-hooks")]
 mod autotest;
-#[allow(dead_code, reason = "no tab is closed on the core's views yet (W2-I T4)")]
 mod closed_tabs;
 mod commands;
 mod editor_file;
@@ -33,7 +32,7 @@ mod rename;
 mod replace;
 #[cfg(all(feature = "test-hooks", unix))]
 mod script_host;
-#[allow(dead_code, reason = "the tabs' screens aren't on the core's views yet (W2-I T3, T4)")]
+#[allow(dead_code, reason = "the files' tabs aren't on the core's views yet (W2-I T3)")]
 mod surfaces;
 mod term_find;
 mod travel;

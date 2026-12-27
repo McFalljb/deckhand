@@ -2,7 +2,7 @@
 //! does ([`crate::Desk`]); then the [`Session`] dials, and comes back by itself after a loss.
 //!
 //! What the core says goes to whoever shows it, in its order: an end comes after the step ([`Shell::step`]) that shows what it
-//! speaks of. For all that is here at once there is one step, however often the views moved in between. The tabs' screens aren't
+//! speaks of. For all that is here at once there is one step, however often the views moved in between. The files' tabs aren't
 //! moved to it yet: they show nothing of the core's, and what is asked of them is refused with [`NOT_YET`].
 
 use deckhand_os::places::{self, Choice as ChosenCores};
@@ -24,8 +24,9 @@ pub(super) const STRIP: f64 = 36.0;
 
 pub(super) struct Core {
     desk: Arc<Desk>,
-    pub(super) session: Session,
-    sizes: PaneSizes,
+    /// The tabs speak with it by themselves. Nobody keeps it borrowed while a tab, or the shell, does something.
+    pub(super) session: Rc<RefCell<Session>>,
+    pub(super) sizes: PaneSizes,
     /// What it was told of this window.
     facts: Option<Facts>,
     /// What was chosen when the user was asked whether to go back to the core before it.
@@ -61,7 +62,10 @@ impl DeckhandApp {
     pub(super) fn has_core(&mut self, desk: Desk, door: Door, cx: &mut Context<Self>) {
         let (wake, woken) = async_channel::bounded(1);
         let wakes = wake.clone();
-        let session = Session::new(door, move || _ = wakes.try_send(()));
+        let session = Rc::new(RefCell::new(Session::new(door, move || _ = wakes.try_send(()))));
+        if let Some(surfaces) = &self.surfaces {
+            surfaces.update(cx, |s, _| s.has_core(session.clone()));
+        }
         let follows = cx.spawn(async move |this, cx| while woken.recv().await.is_ok() && this.update(cx, |app, cx| app.takes_news(cx)).is_ok() {});
         self.core = Some(Core { desk: desk.into(), session, sizes: PaneSizes::default(), facts: None, shown: None, wake, _follows: follows, _starts: None });
         self.starts_core(None, cx);
@@ -108,7 +112,7 @@ impl DeckhandApp {
         // (it tells each later link the last ones by itself)
         core.sizes.link_began();
         core.tells_sizes();
-        core.session.start();
+        core.session.borrow_mut().start();
     }
 
     /// Once for each time that no core comes up, whatever came of it.
@@ -128,11 +132,12 @@ impl DeckhandApp {
         let mut heard = vec![];
         for _ in 0..NEWS_AT_ONCE {
             let Some(core) = &mut self.core else { return };
-            let Some(news) = core.session.news() else { return self.tells(heard, cx) };
+            let news = core.session.borrow_mut().news();
+            let Some(news) = news else { return self.tells(heard, cx) };
             match news {
                 News::Views(seen) => {
                     self.snapshot.fulls += u64::from(matches!(seen, Seen::All));
-                    let its = CoreIs::from(core.session.welcome().expect("whoever sent them was welcomed"));
+                    let its = CoreIs::from(core.session.borrow().welcome().expect("whoever sent them was welcomed"));
                     let moved = if let Seen::Moved(moved) = seen { Some(moved) } else { None };
                     self.shell.update(cx, |shell, _| shell.came(its, moved));
                 }
@@ -162,16 +167,21 @@ impl DeckhandApp {
                     self.toast(tone, it.text.to_string(), cx);
                 }
                 News::Call(called) => {
+                    let mut left = Some(called);
+                    self.with_tabs(cx, |tabs, views, cx| left = left.take().and_then(|called| tabs.is_asked(called, views, cx)));
+                    let Some(called) = left else { continue };
                     // (what `close_window` asks for comes with the end of the link)
                     let why = if let CallWhat::CloseWindow(_) = called.what { "Deckhand's window closes once the core is gone." } else { NOT_YET };
-                    if let Some(core) = &mut self.core {
-                        core.session.answer(called, Refusal::new(ErrorCode::Unsupported, why).into());
+                    if let Some(core) = &self.core {
+                        core.session.borrow_mut().answer(called, Refusal::new(ErrorCode::Unsupported, why).into());
                     }
                 }
                 News::Asks { id, ask } => self.is_asked(id, ask, cx),
                 News::Ended { id, end } => self.has_ended(id, end, cx),
+                News::Terminal(tab, what) => _ = self.with_tabs(cx, |tabs, _, cx| tabs.in_terminal(tab, what, cx)),
+                News::Says(what) => _ = self.with_tabs(cx, |tabs, _, cx| tabs.is_told(what, cx)),
                 // of what this window hasn't asked for
-                News::Terminal(..) | News::Doc(_) | News::Says(_) => {}
+                News::Doc(_) => {}
                 News::Views(_) | News::Link(_) => unreachable!("they are taken in at once"),
             }
         }
@@ -181,14 +191,20 @@ impl DeckhandApp {
         match is {
             LinkIs::Starting => {}
             LinkIs::Live => {
-                let core = &self.core.as_ref().expect("it said so").session.welcome().expect("it is live").core;
-                let info = CoreInfo { version: core.version.as_ref().map(ToString::to_string).unwrap_or_default(), core_id: core.epoch.to_string() };
+                let session = self.core.as_ref().expect("it said so").session.clone();
+                let (info, its) = {
+                    let session = session.borrow();
+                    let welcome = session.welcome().expect("it is live");
+                    let core = &welcome.core;
+                    (CoreInfo { version: core.version.as_ref().map(ToString::to_string).unwrap_or_default(), core_id: core.epoch.to_string() }, CoreIs::from(welcome))
+                };
                 if TEST_HOOKS {
                     eprintln!("deckhand: connected core_version={} core={}", info.version, info.core_id);
                 }
                 self.offered_previous = false;
                 self.machine.core.clone_from(&info.core_id);
                 self.set_connection(ConnectionState::Connected(info), cx);
+                self.with_tabs(cx, |tabs, _, cx| tabs.link_is(Some(its), cx));
                 self.dress(cx); // (without a link nothing waits for the user, and the views can be the same ones as before)
                 self.launch_goes_on(cx);
             }
@@ -215,12 +231,16 @@ impl DeckhandApp {
     /// The window shows the views as they are now, however often they moved since it did.
     fn shows(&mut self, cx: &mut Context<Self>) {
         let Some(core) = &mut self.core else { return };
-        let (Some(views), Some(welcome)) = (core.session.views(), core.session.welcome()) else { return };
-        let Some(step) = self.shell.update(cx, |shell, cx| shell.step(CoreIs::from(welcome), views, cx)) else { return };
+        let session = core.session.borrow();
+        let (Some(views), Some(welcome)) = (session.views(), session.welcome()) else { return };
+        let (its, is_live) = (CoreIs::from(welcome), *session.link() == LinkIs::Live);
+        let Some(step) = self.shell.update(cx, |shell, cx| shell.step(its, views, cx)) else { return };
         self.snapshot = CoreSnapshot::of(views, self.snapshot.fulls);
         let shown = views.desk.as_ref().and_then(|desk| desk.session).and_then(|session| views.panes.as_ref()?.0.get(&session));
         let anew = core.sizes.arranged(shown);
+        drop(session);
         core.tells_sizes();
+        self.with_tabs(cx, |tabs, views, cx| tabs.shows(its, &step, views, is_live, cx));
         if let Some(places) = self.places.as_ref().filter(|_| anew) {
             places.draw_panes_anew(cx);
         }
@@ -233,19 +253,18 @@ impl DeckhandApp {
 
     /// Only what is another than it was told: the window asks at each frame's work.
     pub(super) fn says_facts(&mut self, cx: &App) {
-        let its = self.link.facts();
+        let its = self.seen;
         let usage_visible = !its.hidden && self.shell.read(cx).usage_open();
-        let facts = Facts { focused: its.active, hidden: its.hidden, usage_visible: Some(usage_visible), light: Some(self.system_light), scale: Some(f64::from(its.scale)), fps: Some(its.fps as u32) };
-        drop(its);
+        let facts = Facts { focused: its.active, hidden: its.hidden, usage_visible: Some(usage_visible), light: Some(self.system_light), scale: Some(f64::from(its.scale)), fps: Some(its.fps) };
         let Some(core) = self.core.as_mut().filter(|core| core.facts.as_ref() != Some(&facts)) else { return };
-        core.session.facts(facts.clone());
+        core.session.borrow_mut().facts(facts.clone());
         core.facts = Some(facts);
     }
 
     /// Measures the panes as they are drawn now, and tells the core what is new of that.
     pub(super) fn measure_panes(&mut self, cx: &App) {
         let (Some(core), Some(surfaces)) = (&mut self.core, &self.surfaces) else { return };
-        let (metrics, padding) = surfaces.read(cx).cells(self.link.facts().scale, cx);
+        let (metrics, padding) = surfaces.read(cx).cells(self.seen.scale, cx);
         let around = f64::from(f32::from(padding)) * 2.0;
         let room = self.shell.read(cx).room_of_one().map(|one| PaneRoom {
             width: f32::from(one.width) as u32,
@@ -264,7 +283,7 @@ impl DeckhandApp {
 impl Core {
     fn tells_sizes(&mut self) {
         if let Some(panes) = self.sizes.tells() {
-            self.session.panes(panes);
+            self.session.borrow_mut().panes(panes);
         }
     }
 }

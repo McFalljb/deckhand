@@ -108,5 +108,5 @@ echo "ok: the copy that isn't signed is refused: $(sed -n 's/^deckhand: disconne
 
 mkdir -p "$ROOT/build"
 window signed shot --attach "$ROOT/build/window-signed-attach.png" > "$R/shot.log" 2>&1 || { echo "FAILED: no picture:"; cat "$R/shot.log"; exit 1; }
-grep -q 'fulls=1, .*workspaces=0, sessions=0' "$R/shot.log" || { echo "FAILED: it shows something else:"; cat "$R/shot.log"; exit 1; }
+grep -q 'fulls=1, .*projects=0, sessions=0' "$R/shot.log" || { echo "FAILED: it shows something else:"; cat "$R/shot.log"; exit 1; }
 echo "ok: $(tail -1 "$R/shot.log")"

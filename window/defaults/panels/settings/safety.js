@@ -419,11 +419,12 @@ function grantRow(v, { grant, harness, profile, actions, targets, lasts, state, 
 
 /** Parses comma- or line-separated `kind:name` grant targets. @param {string} raw */
 const parseTargets = (raw) => [...new Set(raw.split(/[,\n]/).map((s) => s.trim()).filter(Boolean))];
-/** Checks that named grant targets are well-formed and include at least one concrete item (not only a project). @param {string} raw */
+/** Checks that named grant targets are well-formed concrete items (project scope comes solely from the selector). @param {string} raw */
 function badTargets(raw) {
   const items = parseTargets(raw);
+  if (items.length === 0) return "Name at least one item, such as skill:tidy.";
   if (items.some((one) => !/^[^:\s]+:.+$/.test(one))) return "Each target is kind:name, such as skill:tidy.";
-  if (!items.some((one) => !one.startsWith("project:"))) return "Name at least one item, such as skill:tidy.";
+  if (items.some((one) => one.startsWith("project:"))) return "Choose the project above; list only named items here, such as skill:tidy.";
   return "";
 }
 
@@ -441,7 +442,7 @@ const askGrant = (v, cx) =>
       { key: "lasts", label: "How long", kind: "choice", value: "until_revoked", options: Object.entries(LASTS) },
     ],
     check: ({ project, targets }) => gone(v, project) || badTargets(targets),
-    run: ({ harness, project, actions, targets, lasts }) => /** @type {Command} */ ({ type: "grant.create", harness, profile: "default", actions: /** @type {[GrantAction]} */ (actions.split("\n")), targets: /** @type {[string]} */ ([`project:${project}`, ...parseTargets(targets).filter((one) => one !== `project:${project}`)]), lasts }),
+    run: ({ harness, project, actions, targets, lasts }) => /** @type {Command} */ ({ type: "grant.create", harness, profile: "default", actions: /** @type {[GrantAction]} */ (actions.split("\n")), targets: /** @type {[string]} */ ([`project:${project}`, ...parseTargets(targets)]), lasts }),
   });
 
 /** Says what came of an undo. (Without a reply it was done already.) @param {Partial<UndoReply>} reply */

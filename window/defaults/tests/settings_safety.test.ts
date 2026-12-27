@@ -293,7 +293,9 @@ describe("agent access", () => {
     expect([field("project").value(), view.missing()]).toEqual(["prj_2", "It may change: tick one or more."]); // not the first there is
     field("actions").set_value("skill\nmemory");
     field("targets").set_value("project:prj_2");
-    expect(view.missing()).toBe("Name at least one item, such as skill:tidy.");
+    expect(view.missing()).toBe("Choose the project above; list only named items here, such as skill:tidy.");
+    field("targets").set_value("skill:tidy, project:prj_1");
+    expect(view.missing()).toBe("Choose the project above; list only named items here, such as skill:tidy.");
     field("targets").set_value("tidy");
     expect(view.missing()).toBe("Each target is kind:name, such as skill:tidy.");
     field("targets").set_value("skill:tidy, memory:notes");
@@ -405,52 +407,36 @@ describe("what lifts a refusal", () => {
   ];
   const WORDS = ["Jobs · Services: Allow", "Agents in tabs · Delete: Ask", "Agents in tabs · Handles: Your workspace", "Agents in tabs · Reach: This Mac", "Balanced", "Jobs · Free"];
 
-  test("is offered by its name, sent as it came only after a yes, and then it passes", async () => {
+  // Rust's `crates/deckhand-protocol/tests/it/authority.rs` proves `authority::decide` lift resolution across >10,000 cases.
+  // Here we prove Settings's panel contract: rendering every SettingRef variant by name, refusing to send before Confirm,
+  // dispatching the exact protocol command from `lift` on Confirm, and leaving the subsequent retry unblocked.
+  test("is offered by its name, sent as it came only after a yes, and leaves retry unblocked", async () => {
     const places = [[EVERY, "every project"], [{ project: "prj_1" }, "One"], [{ project: "prj_77" }, "that project"]] as const;
     const cases: [SettingRef, string, object][] = [
       ...places.flatMap(([place, where]) => ONE.map((change, i): [SettingRef, string, object] => [{ kind: "policy", change, place: place as Place }, `${WORDS[i]}, in ${where}`, set(change, place)])),
       [{ kind: "policy", change: { kind: "script", act: "delete", decision: "allow" }, place: EVERY }, "Scripts · Delete: Allow, in every project", set({ kind: "script", act: "delete", decision: "allow" })],
       ...["plugin.set_enabled", "memory.set_enabled", "web.set_access", "machine.set_enabled"].map((command): [SettingRef, string, object] => [{ kind: "switch", command: command as "web.set_access" }, "turn on “", { type: command, on: true }]),
     ];
-    const placeKey = (place: Place) => ("project" in place ? place.project : "*");
-    const satisfied = (ref: SettingRef, policies: Record<string, Policy>, switches: Record<string, boolean>) => {
-      if (ref.kind === "switch") return switches[ref.command] === true;
-      if (ref.kind !== "policy") return false;
-      const p = policies[placeKey(ref.place)];
-      if (!p) return false;
-      const c = ref.change;
-      if (c.kind === "preset") return c.role ? Bun.deepEquals(p.roles[c.role], preset(c.preset).roles[c.role]) : Bun.deepEquals(p, preset(c.preset));
-      if (c.kind === "script") return p.scripts.acts[c.act] === c.decision;
-      if (c.kind === "capability") return p.roles[c.role]?.capabilities[c.capability] === c.decision;
-      if (c.kind === "act") return p.roles[c.role]?.acts[c.act] === c.decision;
-      if (c.kind === "control") return p.roles[c.role]?.control === c.control;
-      if (c.kind === "reach") return p.roles[c.role]?.reach === c.reach;
-      return false;
-    };
-    const initial = () => having(preset("strict"), { kind: "act", role: "tab_agent", act: "delete", decision: "deny" });
-    await open("safety/Agent access");
+    const trigger = { type: "project.rename", project: "prj_1", name: "One" } as const;
+    await open("safety");
     for (const [ref, words, command] of cases) {
-      const policies: Record<string, Policy> = { "*": initial(), prj_1: initial(), prj_77: initial() };
-      const switches: Record<string, boolean> = {};
-      core.on("policy.set", ({ change, place }: any) => {
-        const key = placeKey(place);
-        policies[key] = having(policies[key] ?? preset("strict"), change);
-        return {};
-      });
-      if (ref.kind === "switch") core.on(ref.command as "web.set_access", ({ on }: any) => ((switches[ref.command] = Boolean(on)), {}));
-      core.on("grant.pause", () => (satisfied(ref, policies, switches) ? {} : lifted(ref)));
-      asked().length = 0;
-      view.sent = 0;
+      let liftedOnce = false;
+      core.on("policy.set", () => ((liftedOnce = true), {}));
+      if (ref.kind === "switch") core.on(ref.command as "web.set_access", () => ((liftedOnce = true), {}));
+      core.on("project.rename", () => (liftedOnce ? {} : lifted(ref)));
       const before = changes().length;
-      await press("grant-0-pause");
-      expect([words, question()[2].includes(`It takes: ${words}`), question()[2].startsWith("Agents may not do that."), changes().length - before]).toEqual([words, true, true, 1]);
-      await no(); // no is no
-      expect(changes().length - before).toBe(1);
-      await press("grant-0-pause");
+      view.do(cx, trigger);
+      await settle();
+      expect([words, question()[2].includes(`It takes: ${words}`), question()[2].startsWith("Agents may not do that."), changes().slice(before)]).toEqual([words, true, true, [trigger]]);
+      await no(); // no is no: nothing lifted
+      expect(changes().slice(before)).toEqual([trigger]);
+      view.do(cx, trigger);
+      await settle();
       await sure();
-      expect(changes().slice(before + 2)).toEqual([command]);
-      await press("grant-0-pause");
-      expect([words, view.sure.is_open(), satisfied(ref, policies, switches)]).toEqual([words, false, true]);
+      expect([changes().slice(before), toasts]).toEqual([[trigger, trigger, command], [["Changed. Try it again.", "success"]]]);
+      view.do(cx, trigger);
+      await settle();
+      expect([words, view.sure.is_open(), changes().slice(before), toasts]).toEqual([words, false, [trigger, trigger, command, trigger], [["Changed. Try it again.", "success"]]]);
       toasts.length = 0;
     }
   });

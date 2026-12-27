@@ -1,9 +1,9 @@
 //! Saved grants: what the user lets one agent change in the library without asking them each time.
 //!
 //! **A grant answers a question and nothing else.** What may be done at all, `authority` says first: a no stays one, and on Strict no grant
-//! answers. Whether one does, is one rule, `GrantFacts::answers`. It is asked before a change begins, before each step of whoever wants it,
-//! and once more in the unit in which its first file is written ([`answers_still`]). So what the user takes away counts from then on. What is
-//! written by then is written to its end: half a change helps nobody, and it can be undone.
+//! answers. Whether one does, is one rule, `GrantFacts::answers`. The engine asks for it before a change begins, before each of its steps and
+//! before anything leaves for a worker. So what the user takes away counts from then on, also for a change that has begun: nothing more of
+//! it is written.
 //!
 //! **Whose it is:** an agent is its harness and the folder of its account, as whoever started it knows them (`Above::whose`), and never what
 //! it says of itself. Everybody without an account of their own has the same one, so for that a grant names a project.
@@ -28,7 +28,7 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Change, Ledger, Row, change::wants, groups};
+use super::{Change, Ledger, change::wants, groups};
 use crate::{
     engine::{Cx, Handle, On, Outcome},
     limits::{GRANT_TARGETS_MAX, GRANTS_MAX, PAIRED_LATELY},
@@ -160,16 +160,13 @@ pub(super) struct Who {
 }
 impl Who {
     fn of(cx: &Cx<'_>) -> Option<Self> {
-        Self::by(cx.model, cx.caller, cx.request())
-    }
-    fn by(model: &Model, caller: &Caller, request: Option<RequestId>) -> Option<Self> {
         // (a grant is for the agents of this machine. What somebody elsewhere has their agent do here isn't among it)
-        let Caller::Agent { agent, .. } = caller else { return None };
+        let Caller::Agent { agent, .. } = cx.caller else { return None };
         if agent.machine.is_some() {
             return None;
         }
-        let (harness, account) = (model.given::<Above>().whose)(model, agent)?;
-        Some(Self { request, harness, account, project: policy::origin(model, agent)?.project })
+        let (harness, account) = (cx.model.given::<Above>().whose)(cx.model, agent)?;
+        Some(Self { request: cx.request(), harness, account, project: policy::origin(cx.model, agent)?.project })
     }
 }
 pub(super) fn facts(model: &Model, (id, grant): (&GrantId, &Grant), who: &Who, item: &Item) -> GrantFacts {
@@ -201,13 +198,6 @@ fn answering<'a>(cx: &'a Cx<'_>, item: &'a Item) -> impl Iterator<Item = (&'a Gr
 /// them, if whoever asks now wants to change this.
 pub fn covers(cx: &Cx<'_>, item: &Item) -> bool {
     answering(cx, item).next().is_some()
-}
-/// Whether the grant under which this change was begun answers for it now. (One without needs none.)
-pub(super) fn answers_still(model: &Model, change: ChangeId, row: &Row) -> bool {
-    let (Some(under), Some(by)) = (&row.under, &row.by) else { return true };
-    let Some(grant) = model[Ledger].grants.get(&under.grant) else { return false };
-    let taker = model[Ledger].takers.get(&under.grant).filter(|_| grant.taken == Some(change)).copied();
-    Who::by(model, by, taker).is_some_and(|who| facts(model, (&under.grant, grant), &who, &under.item).answers())
 }
 /// Begins a change of something in the library, as [`change`](super::change) does. If a grant has answered for the user ([`Cx::granted`]), the
 /// change belongs to that grant's group. One for one time is taken with it, and until its request is over it answers for that alone.

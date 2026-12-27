@@ -385,9 +385,6 @@ fn prepared(cx: &mut Cx<'_>, id: ChangeId, ready: Ready) -> Result<(), Refusal> 
     if !cx.is_awaited::<ChangeId>(&id) {
         return Err(not_wanted());
     }
-    if !grants::answers_still(cx.model, id, &draft.row) {
-        return Err(Refusal::new(ErrorCode::Stale, "What the user had granted was taken back in the meantime."));
-    }
     // (only now is it known which things they really are)
     let its = [Some(id), draft.settles].into_iter().flatten().collect::<Vec<_>>();
     is_free(cx.model, &its, ready.pieces.iter().flat_map(Piece::places), &ready.known)?;

@@ -108,6 +108,8 @@ cef = ["deckhand-browser/cef"]
 anyhow.workspace = true
 async-channel = "2.5"
 deckhand-protocol.workspace = true
+deckhand-session.workspace = true
+deckhand-shown.workspace = true
 deckhand-wire.workspace = true
 deckhand-core-client.workspace = true
 deckhand-app-tab.workspace = true
@@ -126,8 +128,6 @@ similar = "2.7" # deckhand-editor's
 
 [target.'cfg(unix)'.dependencies]
 deckhand-os.workspace = true
-deckhand-session.workspace = true
-deckhand-shown.workspace = true
 deckhand-trust.workspace = true
 libc.workspace = true
 

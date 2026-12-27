@@ -44,14 +44,55 @@
 //!    more. Then only [`Session::start`] dials.
 //! 6. The core's last word is heard, also if nothing could be sent any more. After `close_window` it never dials again.
 //! 7. The token goes to nobody that the [`Door`]'s check hasn't passed, and is read anew for each link.
+//!
+//! Elsewhere than on Unix only [`End`] and [`WhyNot`] are there, for the window's shell.
 
+#[cfg(unix)]
 mod io;
+#[cfg(unix)]
 mod redial;
+#[cfg(unix)]
 mod requests;
+#[cfg(unix)]
 mod session;
+#[cfg(unix)]
 mod terminals;
 
+use deckhand_protocol::{error::Refusal, json::Typed};
+
+#[cfg(unix)]
 pub use io::{Door, Waits};
-pub use requests::{End, WhyNot};
+#[cfg(unix)]
 pub use session::{Called, LinkIs, News, Over, Seen, Session, Tell};
+#[cfg(unix)]
 pub use terminals::InTerminal;
+
+/// How a command ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum End {
+    /// `texts`: what the reply only names, by its field there: a document's text, an image. `None`: it was lost on the way, and
+    /// never comes again. Ask anew for it.
+    Done {
+        reply: Typed,
+        texts: Vec<(&'static str, Option<Vec<u8>>)>,
+    },
+    /// It is done, by this or before it, and its answer isn't there any more.
+    AlreadyDone,
+    Refused(Refusal),
+    /// It did nothing, and never will.
+    NotRun(WhyNot),
+    /// It may have been done, all or in part. Show that, and never send it again without the user.
+    Unknown(Option<Refusal>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyNot {
+    /// The link isn't live.
+    Offline,
+    /// It is larger than the core takes.
+    TooLarge,
+    /// Too many wait already.
+    TooMany,
+    /// It was a yes or a no to a question, and its link was lost before the core had it.
+    LinkLost,
+}

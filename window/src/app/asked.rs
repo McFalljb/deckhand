@@ -5,7 +5,9 @@ use deckhand_protocol::command::CommandName;
 use deckhand_protocol::command::desk::ConfirmCancel;
 use deckhand_protocol::error::{ErrorCode, Refusal};
 use deckhand_protocol::id::{AskId, RequestId, StoreEpoch};
-use deckhand_session::{End, LinkIs, WhyNot};
+#[cfg(unix)]
+use deckhand_session::LinkIs;
+use deckhand_session::{End, WhyNot};
 
 use super::*;
 
@@ -138,7 +140,11 @@ impl DeckhandApp {
 
     /// What Deckhand was started with goes on as far as it can now.
     pub(super) fn launch_goes_on(&mut self, cx: &mut Context<Self>) {
-        if !self.is_live() || self.core.as_ref().is_some_and(|core| *core.session.link() != LinkIs::Live) {
+        #[cfg(unix)]
+        if self.core.as_ref().is_some_and(|core| *core.session.link() != LinkIs::Live) {
+            return;
+        }
+        if !self.is_live() {
             return;
         }
         let now = self.shell.read(cx).shown().core().map(|core| core.store);

@@ -23,6 +23,7 @@ use deckhand_protocol::{
 };
 use serde::Deserialize;
 
+pub(crate) use crate::{End, WhyNot};
 use crate::{
     io::{Link, Piece},
     session::News,
@@ -33,35 +34,6 @@ use crate::{
 const ASKED_MAX: usize = 64;
 /// They are kept until they end, for they may have to be sent again.
 const ASKED_BYTES_MAX: usize = 32 << 20;
-
-/// How a command ended.
-#[derive(Debug, Clone, PartialEq)]
-pub enum End {
-    /// `texts`: what the reply only names, by its field there: a document's text, an image. `None`: it was lost on the way, and
-    /// never comes again. Ask anew for it.
-    Done {
-        reply: Typed,
-        texts: Vec<(&'static str, Option<Vec<u8>>)>,
-    },
-    /// It is done, by this or before it, and its answer isn't there any more.
-    AlreadyDone,
-    Refused(Refusal),
-    /// It did nothing, and never will.
-    NotRun(WhyNot),
-    /// It may have been done, all or in part. Show that, and never send it again without the user.
-    Unknown(Option<Refusal>),
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WhyNot {
-    /// The link isn't live.
-    Offline,
-    /// It is larger than the core takes.
-    TooLarge,
-    /// Too many wait already.
-    TooMany,
-    /// It was a yes or a no to a question, and its link was lost before the core had it.
-    LinkLost,
-}
 
 /// What the core knows of a request, as far as this side can tell.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -187,7 +187,7 @@ function startWith(v, cx, { id, harness }, account, said = "") {
 }
 
 /** @param {Settings} v @param {ProjectId} project */
-const projectName = (v, project) => v.views.projects?.[project]?.name ?? "A project that is gone";
+const projectName = (v, project) => (!v.views.projects ? UNREAD : v.views.projects[project]?.name ?? "A project that is gone");
 
 /** @param {Settings} v @param {Harness} h @param {AccountRow} one @param {number} i */
 function accountRow(v, h, { account, method, models, problem, folder, signed_in, can_remove, is_default }, i) {
@@ -277,13 +277,14 @@ const changedOf = (values, before) => Object.fromEntries(Object.entries(values).
 
 /** The model, the thinking and the fallback of every project. @param {Settings} v @param {Context} cx @param {Harness} h */
 function askModel(v, cx, h) {
-  const before = textsOf(h.everywhere);
+  let before = textsOf(h.everywhere);
   v.ask(cx, {
     title: `${harnessName(h.id)}'s default model`,
     description: "For every project that has no choice of its own.",
     submit: "Save",
     fields: modelFields(h, before, { model: "Its own default", thinking: "Its own default", fallback: "None" }),
     run: (values) => configure(h, { default: true }, shownOf(v, h.id).everywhere, changedOf(values, before)),
+    saved: (values) => (before = { ...before, ...values }),
   });
 }
 
@@ -331,7 +332,7 @@ function comesFrom(h, own, field) {
 /** Asks for a project's own choices, each as it is now; empty follows the default. Only what was changed is sent. @param {Settings} v @param {Context} cx @param {Harness} h @param {{ id: ProjectId, name: string }} project */
 function askProject(v, cx, h, { id: project, name }) {
   const own = choiceOf(v, h.id, project);
-  const before = textsOf(own);
+  let before = textsOf(own);
   const follow = (/** @type {Chosen} */ field, none = "its own") => `Use default (${comesFrom(h, own && { harness: own.harness, last_account: own.last_account }, field)[0] || none})`;
   const gone = before.account !== "" && !h.accounts.some(({ account }) => account === before.account);
   const lost = (/** @type {string} */ account) => gone && account === before.account ? true : Boolean(h.accounts.find((one) => one.account === account)?.problem);
@@ -351,6 +352,7 @@ function askProject(v, cx, h, { id: project, name }) {
     check: ({ account }) => (account && account !== before.account && lost(account) ? "That account's folder is gone: choose another." : ""),
     warn: (values) => warnOf(h.id, values),
     run: (values) => configure(h, { project }, choiceOf(v, h.id, project), changedOf(values, before)),
+    saved: (values) => (before = { ...before, ...values }),
   });
 }
 
@@ -383,7 +385,7 @@ export function projectChoices(v, h, project, id) {
 
 /** The projects a harness starts otherwise in. Each is changed in its own settings; one that has none there is only given back the default. @param {Settings} v @param {Harness} h */
 function projects(v, h) {
-  const why = !h.projects ? UNREAD : h.problem ? "Could not be read" : "";
+  const why = !h.projects || !v.views.projects ? UNREAD : h.problem ? "Could not be read" : "";
   const own = why ? [] : h.projects.filter((choice) => choseAny(h.id, choice));
   const ownOf = (/** @type {HarnessChoice} */ choice) => facts(...fieldsOf(h.id).filter(([field]) => chose(choice, field)).map(([field, name]) => `${name}: ${comesFrom(h, choice, field)[0]}`));
   const first = v.projectOf(v.current.id) ?? v.localProjects()[0];

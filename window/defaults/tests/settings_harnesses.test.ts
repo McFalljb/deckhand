@@ -210,6 +210,20 @@ describe("what is changed", () => {
     await fill({ skip_permissions: "no", thinking: "max", model: "haiku" });
     expect(changes()).toEqual([configure("claude", { kind: "model", model: "haiku", thinking: "max" }, place), configure("claude", { kind: "skip_permissions", on: false }, place)]);
     await does("project", async () => (await press("project-harness-codex-set"), await fill({ account: "Work" })), configure("codex", { kind: "account", account: "Work" }, place));
+    // pi's own project choices are edited and reset cleanly, and an intermediate save updates the comparison baseline
+    await does("project", async () => (await press("project-harness-pi-set"), await fill({ model: "a/model" })), configure("pi", { kind: "model", model: "a/model" }, place));
+    choosing({ harness: "pi", project: "prj_1", model: "a/model" });
+    await open("project");
+    await press("project-harness-pi-set");
+    core.on("agent.configure", () => LATER);
+    await fill({ model: "c/model" });
+    field("model").set_value("a/model"); // user edits back to original value while first save is in flight
+    choosing({ harness: "pi", project: "prj_1", model: "c/model" });
+    core.finish(core.running("agent.configure"), { change: "chg_2" });
+    await settle();
+    core.on("agent.configure", () => ({ change: "chg_3" }));
+    await fill({ model: "a/model" });
+    expect(changes().at(-1)).toEqual(configure("pi", { kind: "model", model: "a/model" }, place));
     // an account whose folder is gone cannot be chosen
     show({ settings: { accounts: [...accounts("claude"), { harness: "claude", account: "Lost", is_default: false, can_remove: true, problem: "Its folder is gone" }] } });
     await open("project");
@@ -235,6 +249,11 @@ describe("what is changed", () => {
     expect(named("SettingRow", "claude-projects")[0].args[1]).toBe("Could not be read");
     await open("project");
     expect([hint("project-harness-claude"), disabled("project-harness-claude-set")]).toEqual(["Could not be read", true]);
+    // if settings arrive before projects, overrides wait as unread rather than offering Reset for a "gone" project
+    await begin({ projects: undefined });
+    choosing({ harness: "claude", project: "prj_1", model: "m" });
+    await open("harnesses/claude");
+    expect([named("SettingRow", "claude-projects")[0].args[1], ids().filter((id) => /^claude-project-/.test(id))]).toEqual(["Not read yet", []]);
   });
 
   test("each agent is offered only what the core does for it", async () => {
@@ -270,8 +289,12 @@ describe("what is changed", () => {
     expect([at()[0] > at()[1], named("Badge")]).toEqual([true, []]);
     await press("harness-rules");
     expect([view.harness, ids().includes("overlay-add")]).toEqual(["rules", true]);
-    // the list of pages says that one waits, whichever is opened first
-    await begin();
+    // the list of pages says that one waits, whichever is opened first — and refreshes when reopened after closing
+    await begin({}, []);
+    await open("appearance");
+    expect(named("Badge").map(({ args }) => args[0])).not.toContain("1");
+    await escape();
+    core.on("agent.rule.list", () => ({ rules: [RULE] }));
     await open("appearance");
     expect(named("Badge").map(({ args }) => args[0])).toContain("1");
   });
@@ -360,7 +383,10 @@ describe("what is changed", () => {
     await does("atlas/Memory", () => select("retention", "0"), { type: "memory.set_retention", days: 0 });
     await does("atlas/Memory", () => flip("atlas_learns-switch", false), { type: "memory.set_enabled", on: false });
     await does("atlas/Jobs", () => flip("jobs_paused-switch", true), { type: "job.pause", which: { all: true } });
-    for (const [id, field] of Object.entries(model.LIMIT)) await does("atlas/Jobs", () => save(id, "7"), { type: "job.set_limits", [field as string]: 7 });
+    for (const [id, field] of [
+      ["max_cost", "run_usd"], ["timeout", "run_seconds"], ["max_turns", "run_turns"], ["day", "day_usd"], ["week", "week_usd"],
+      ["month", "month_usd"], ["concurrency", "at_once"], ["loop_calls", "same_call"], ["stall", "silent_seconds"], ["fail_pause", "failures"],
+    ] as const) await does("atlas/Jobs", () => save(id, "7"), { type: "job.set_limits", [field]: 7 });
     await does("atlas/Jobs", () => save("pi_path", " /usr/bin/pi "), { type: "job.set_pi_path", path: "/usr/bin/pi" });
     await does("atlas/Jobs", () => save("pi_path", ""), { type: "job.set_pi_path" });
     // what can't be is said, and the row goes back
@@ -418,6 +444,10 @@ describe("the pages of these", () => {
       expect([scene, unread.length > 0, named("Select"), live().filter((id) => !["overlay-add", "project-new-session"].includes(id) && !/-again$/.test(id))]).toEqual([scene, true, [], []]);
     }
     expect(pills()).not.toContain("Installed");
+    // unread with projects present: project-harness-pi is shown as Not read yet and disabled
+    await begin({ ...NOTHING, projects: SEEN.projects, sessions: SEEN.sessions, desk: SEEN.desk, start: undefined, tools: undefined, usage: undefined });
+    await open("project");
+    expect([hint("project-harness-pi"), disabled("project-harness-pi-set")]).toEqual(["Not read yet", true]);
     // read, and there is none
     await begin({ settings: { ...SETTINGS, accounts: [], memory_links: [] } }, []);
     await open("harnesses/claude");
@@ -446,6 +476,14 @@ describe("the pages of these", () => {
     core.finish(core.running("agent.configure"), { change: "chg_1" });
     await settle();
     expect([changes().length, disabled("project-harness-claude-set")]).toEqual([1, false]);
+    // inline edits in Atlas/Jobs also wait while a save is in flight
+    await open("atlas/Jobs");
+    core.on("job.set_limits", () => LATER);
+    await save("day", "9");
+    expect(named("InlineEditRow")).toEqual([]);
+    core.finish(core.running("job.set_limits"), {});
+    await settle();
+    expect(named("InlineEditRow").length).toBeGreaterThan(0);
   });
 
   test("a refusal stays with its form, a late one leaves what was typed since, and a no is none", async () => {

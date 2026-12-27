@@ -39,7 +39,7 @@ import { web } from "./web.js";
 /** @typedef {import("gpui-kit").Element} Element */
 /** @typedef {Record<string, string>} Values */
 /** A field of a form. `folder`: its text is a folder of this Mac, which can be chosen too. Of `many`, several of `options` can be ticked: its value is theirs, a line to each. @typedef {{ key: string, label: string, hint?: string, value?: string, kind?: "text" | "choice" | "area" | "many", options?: string[][], optional?: boolean, folder?: boolean, when?: (values: Values) => boolean }} Field */
-/** @typedef {{ title: string, description?: string, submit: string, fields: Field[], run: (values: Values) => Command | Command[], check?: (values: Values) => string, warn?: (values: Values) => string, then?: Then }} Form */
+/** @typedef {{ title: string, description?: string, submit: string, fields: Field[], run: (values: Values) => Command | Command[], saved?: (values: Values) => void, check?: (values: Values) => string, warn?: (values: Values) => string, then?: Then }} Form */
 /** @typedef {{ title: string, message: string, label: string, command: Command | Command[], then?: Then }} Question */
 
 /** @type {Record<string, (v: Settings) => unknown[]>} */
@@ -454,7 +454,7 @@ export default class Settings extends View {
     // the core gathers what the pages show (models, skills, plugins, subagents) only while it has its focus here
     if (turned) this.point("settings", true);
     else if (now.widget === "shortcuts" || (opens && (this.pointed ?? (focused(s) ? "settings" : "")) === "")) this.point("settings");
-    if (opens || was !== this.where) this.refresh();
+    if (opens || was !== this.where) this.refresh(opens);
   }
 
   /**
@@ -717,8 +717,8 @@ export default class Settings extends View {
   }
 
   /** Reads again what the store does not have, for the page that shows it. What it gives back ends when the tools are read. */
-  refresh() {
-    if (!this.shell.is_open()) return;
+  refresh(opens = false) {
+    if (!this.up || !this.shell.is_open()) return;
     const { page, project } = this;
     let tools;
     if (["tools", "library", "project_tools"].includes(page)) {
@@ -733,7 +733,7 @@ export default class Settings extends View {
     if (page === "tools" && this.manages) this.read({ type: "adoption_list" }, (backups) => (this.backups = backups));
     if (page === "safety") this.read({ type: "grant_list" }, (access) => (this.access = access));
     if (page === "project" && this.projectOf(project)) this.read({ type: "library.tools", place: { project } }, (tools) => (this.projectTools = { ...tools, project }));
-    if (page === "harnesses" || !this.rules) this.read({ type: "agent.rule.list" }, (rules) => (this.rules = rules)); // (the list of pages says how many wait)
+    if (opens || page === "harnesses") this.read({ type: "agent.rule.list" }, (rules) => (this.rules = rules)); // (the list of pages says how many wait)
     if (page === "layout") this.perf = measured();
     return tools;
   }
@@ -879,6 +879,7 @@ export default class Settings extends View {
       // what comes back is about what was sent: what was typed since stays, and is not what is wrong
       const same = shallow(values, this.values());
       if (went(ended)) {
+        form.saved?.(values);
         if (same) {
           this.dialog.commit();
           form.then?.(ended.end === "ok" ? ended.reply : {}, cx); // (it may open something else, or leave)

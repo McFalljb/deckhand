@@ -13,10 +13,11 @@ import { setting } from "./switches.js";
 const UNREAD = "Not read yet";
 
 /** A value that is edited in place, by its `row`. What was not read, or cannot be sent, is only shown: an empty one would be saved over what there is. @param {Settings} v @param {string} key @param {string} label @param {unknown} view @param {import("gpui-kit").Element} row */
-const edit = (v, key, label, view, row) => (view && !v.views.offline ? row : line(dim(label).flex_1().min_w_0(), dim(view ? v.edits[key].value() || "Not set" : UNREAD)));
+const edit = (v, key, label, view, row) => (view && !held(v) ? row : line(dim(label).flex_1().min_w_0(), dim(view ? v.edits[key].value() || "Not set" : UNREAD)));
 
 /** Saves a limit that was edited, or says why it cannot be that. @param {Settings} v @param {Context} cx @param {string} id @param {string} text */
 function saveLimit(v, cx, id, text) {
+  if (held(v)) return;
   const [number, problem] = readLimit(id, text);
   if (problem) {
     toast(`${LIMITS[id][0]}: ${problem}`, "danger");
@@ -26,6 +27,7 @@ function saveLimit(v, cx, id, text) {
 
 /** The pi that runs jobs: the core takes a whole path. @param {Settings} v @param {Context} cx @param {string} path */
 function savePi(v, cx, path) {
+  if (held(v)) return;
   if (path && !path.startsWith("/")) {
     toast("pi for jobs: the whole path is needed, from its first /.", "danger");
     v.edits.pi_path.set_value(v.views.settings?.job_pi ?? "");
@@ -87,7 +89,7 @@ function who(v) {
   return group(
     "Identity and model",
     "Atlas is the agent that knows every project.",
-    spot("agent_name", wide(edit(v, "agent_name", "Atlas's name", atlas, InlineEditRow.new(v.edits.agent_name).on_save((name, cx) => void v.do(cx, { type: "atlas.set_name", name: name.trim() }))))),
+    spot("agent_name", wide(edit(v, "agent_name", "Atlas's name", atlas, InlineEditRow.new(v.edits.agent_name).on_save((name, cx) => { if (!held(v)) void v.do(cx, { type: "atlas.set_name", name: name.trim() }); })))),
     row("atlas_model", "Model", "For Atlas and the jobs that name none.", atlas ? Select.new(v.selects.model).label("Atlas's model").w(260).disabled(held(v)).on_change((model, cx) => void v.do(cx, { type: "atlas.set_model", ...(model && { model }), ...(atlas.thinking && { thinking: atlas.thinking }) })) : dim(UNREAD)),
     row("atlas-prompt", "Prompt", "ATLAS.md: what Atlas is told at each start.", button("atlas-prompt-edit", "Edit Atlas's prompt", () => openOwn(v, "agent_prompt"))),
   );

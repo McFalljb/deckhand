@@ -51,8 +51,9 @@ use vt::Vt;
 
 use crate::{
     engine::{
-        Cx, LinkId, above,
-        command::stubs,
+        Cx, LinkId,
+        above::{self, ForEngine},
+        command::{commands, stubs},
         io::{Effect, ProcessId},
         links,
     },
@@ -147,6 +148,8 @@ pub enum Fate {
     },
 }
 impl Domain for Terminals {
+    const FOR_ENGINE: ForEngine = ForEngine::Terminals(FOR_ENGINE);
+    commands! { HolderReplace HolderRecover HolderRestart }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         if let Some(links::News::Went(link)) = news.of() {
             viewers::went(cx, *link);

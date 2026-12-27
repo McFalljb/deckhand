@@ -53,11 +53,10 @@ use crate::{
         command::{AnyCommand, Told, stays_here, told},
         io::{Lasts, Peer, Storage as _},
         on,
-        testing::{Cast, Desk, Ends, Heard, OF_POLICY, Someone, a_machine, always, check_all, commands, done, is_on, program, setup},
+        testing::{CAST, Cast, Desk, Ends, Heard, Someone, a_machine, always, commands, done, program, setup},
         tokens::{self, Gets, Token},
     },
     model::{Domains, rows::Change},
-    probe,
 };
 
 /// What the store has if the user gave every role this, everywhere or in a project.
@@ -100,12 +99,12 @@ thread_local! {
     static PLAYS: RefCell<BTreeMap<CommandName, Play>> = const { RefCell::new(BTreeMap::new()) };
 }
 /// What the test says of a command, for as long as it says something. Every other is the core's own.
-static PLAYED: Cast = Cast { domains: &DOMAINS, is_on, says: probe::says, at_the_end: check_all };
-static DOMAINS: Domains = Domains { commands: handlers, ..OF_POLICY };
+static PLAYED: Cast = Cast { domains: &DOMAINS, ..CAST };
+static DOMAINS: Domains = Domains { commands: handlers, ..*CAST.domains };
 /// (What it does is read from the command that is done.)
 struct Played;
 fn handlers(command: &Command) -> Box<dyn AnyCommand + '_> {
-    if PLAYS.with_borrow(|plays| plays.contains_key(&command.name())) { Box::new(Played) } else { commands(command) }
+    if PLAYS.with_borrow(|plays| plays.contains_key(&command.name())) { Box::new(Played) } else { (CAST.domains.commands)(command) }
 }
 fn play<T>(command: &Command, look: impl FnOnce(&mut Play) -> T) -> T {
     PLAYS.with_borrow_mut(|plays| look(plays.get_mut(&command.name()).expect("it is played")))

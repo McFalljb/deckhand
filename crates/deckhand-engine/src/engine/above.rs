@@ -28,6 +28,8 @@ use super::{
     Cx, LinkId, Outcome,
     io::{OnChannel, Where},
 };
+#[cfg(any(test, feature = "testing"))]
+use crate::model::Part;
 use crate::{model::Model, views::See};
 
 /// Whoever starts programs, and lets go of them. **Only `launch` has a type that is this** (`scripts/check-rust-domains.py`), and nobody
@@ -43,7 +45,22 @@ macro_rules! above {
         #[cfg(any(test, feature = "testing"))]
         impl Above {
             pub const NOBODY: Self = Self { $( $group: $Group::NOBODY ),* };
+            /// The same, but for what these do.
+            pub const fn with(mut self, parts: &[Part]) -> Self {
+                let mut n = 0;
+                while n < parts.len() {
+                    match parts[n].for_engine {
+                        ForEngine::Nothing => {}
+                        $( ForEngine::$Group(it) => self.$group = it, )*
+                    }
+                    n += 1;
+                }
+                self
+            }
         }
+        /// What one domain does of it: `Domain::FOR_ENGINE`.
+        #[derive(Clone, Copy)]
+        pub enum ForEngine { Nothing, $( $Group($Group) ),* }
         $(
             $(#[$about])*
             #[derive(Clone, Copy)]

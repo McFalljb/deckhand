@@ -33,17 +33,9 @@ use super::{
     },
     *,
 };
-use crate::model::Part;
 
 /// The engine alone, and whoever does what a script says.
-static CAST: Cast = Cast { domains: &DOMAINS, is_on: probe::is_on, says: probe::says, at_the_end: |_| {} };
-static DOMAINS: Domains = Domains {
-    parts: &[Part::of::<Probe>()],
-    commands: |command| probe::command(command).unwrap_or(Box::new(probe::Nobodys)),
-    views: probe::view,
-    names_agents: probe::names_agents,
-    above: probe::ABOVE,
-};
+static CAST: Cast = cast!();
 desk!(CAST);
 
 fn row(desk: &Desk, key: &str) -> Option<String> {

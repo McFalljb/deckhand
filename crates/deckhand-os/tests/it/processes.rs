@@ -12,9 +12,8 @@ use deckhand_os::poll;
 use deckhand_os::process::{self, Ends, Exit, Life, born, group_cpu, group_life, hold_back, let_through, life, line, program, reap};
 use deckhand_os::start::Start;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
-use started::Guard;
 
-mod started;
+use crate::started::Guard;
 
 const SOON: Option<Duration> = Some(Duration::from_secs(20));
 
@@ -304,7 +303,7 @@ fn a_stream_on_descriptor_zero_is_not_overwritten_by_input() {
     let file = folder.path().join("out");
     let both = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&file).unwrap();
     let done = Command::new(std::env::current_exe().unwrap())
-        .args(["a_stream_on_descriptor_zero_is_not_overwritten_by_input", "--exact", "--test-threads=1"])
+        .args(["processes::a_stream_on_descriptor_zero_is_not_overwritten_by_input", "--exact", "--test-threads=1"])
         .env(CHILD, "1")
         .stdin(Stdio::from(both))
         .output()

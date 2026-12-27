@@ -93,8 +93,8 @@ export function ActionItems({ tab, shows }: { tab: TabId; shows: AgentTab }) {
           key={`${asked.item} ${rev}`}
           of={{ agent, tab, item: asked.item, rev }}
           asks={{ ...asked, free_text }}
-          note={state.state === "answered" ? "Answered: it goes when its turn ends" : undefined}
-          send={(page, draft) => page.run("action_item.answer", { agent, item: asked.item, rev, ...says(draft) })}
+          note={state.state !== "answered" ? undefined : state.held ? "Answered: it goes when the agent is back where it asked" : "Answered: it goes when its turn ends"}
+          send={(page, draft) => page.run("action_item.answer", { agent, item: asked.item, rev, ...(state.state === "answered" ? { changes: state.rev } : {}), ...says(draft) })}
         />
       ) : <p key={`${asked.item} ${rev}`} class="whitespace-pre-wrap break-words text-md">{asked.question}</p>)}
     </>

@@ -30,8 +30,9 @@ args! {
 checked! {
     /// In the checkout this client shows. An empty text clears the results.
     pub struct FileSearch { text: Text }
-    /// Beside the user's view, for an agent that wants to show something.
-    pub struct FileShow { path: FileArg ; line: Positive, anchor: Heading, session: SessionId }
+    /// Beside the user's view, for an agent that wants to show something. `press`: the press of a row in its panel (`UsePanel`) that this
+    /// file is for, so whoever pressed is taken to it. That is good for one file, and until that call is answered: then it is `stale`.
+    pub struct FileShow { path: FileArg ; line: Positive, anchor: Heading, session: SessionId, press: Count }
 }
 impl FileSearch {
     pub fn check(&self) -> Result<(), &'static str> {

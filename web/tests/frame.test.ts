@@ -307,7 +307,7 @@ const EVERY: { readonly [name: string]: (it: OnScreen) => Promise<unknown> } = {
   memory: async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Memory")),
   "what was changed": async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Log")),
   settings: ({ hand }) => hand.press("Settings"),
-  "an action": async ({ hand, core }) => (core.show({ tabs: { ...desk().tabs, tab_10: tab("tab_10", "ses_1", agentIn(1, { panels: [{ panel: "p", title: "P", rows: [{ id: "r", text: "R", actions: [{ id: "a", label: "Act" }] }] }] })) } }), await hand.press(/^Session 1/)),
+  "an action": async ({ hand, core }) => (core.show({ tabs: { ...desk().tabs, tab_10: tab("tab_10", "ses_1", agentIn(1, { panels: [{ panel: "p", title: "P", rev: 7, rows: [{ id: "r", text: "R", actions: [{ id: "a", label: "Act" }] }] }] })) } }), await hand.press(/^Session 1/)),
 };
 /** Every command that a browser may send: where it is sent from the page, or what has it. */
 const HERE: { readonly [where: string]: readonly CommandName[] } = {

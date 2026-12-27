@@ -130,7 +130,11 @@ args! {
 
     /// Which conversation a report is of (`AgentReport`). `resumed`: said when one begins or goes on, and whether it had been there
     /// before. **Then it is another stretch for its agent, also with the id it had:** a `/clear` can keep that.
-    pub struct ConversationFact { conversation: ConversationId ; file: HostPath, folder: HostPath, resumed: bool, permission_mode: Line }
+    ///
+    /// `position`: for a harness whose conversation is a tree, where in it its agent is: one word of the integration's own, another one
+    /// for each branch, and the earlier one again once the user goes back there. The core only looks whether two are the same. Whoever has
+    /// a tree says it in each report that names the conversation, and at once when the user goes elsewhere. Left out, it is as before.
+    pub struct ConversationFact { conversation: ConversationId ; file: HostPath, folder: HostPath, resumed: bool, permission_mode: Line, position: Line }
     pub struct ModelFact { model: Line ; provider: Line, thinking: Line }
     pub struct TurnBeganFact { ; prompt: Line }
     /// `result`: what a run that was started for one gave, once it is known to be valid. With one it is done, whatever

@@ -457,7 +457,8 @@ wire! {
     pub struct SetTitle { title: Line }
     pub struct ReloadSettings {}
     pub struct InterruptTurn {}
-    pub struct UsePanel { panel: Line, row: Line ; action: Line, text: Text }
+    /// `press`: a number that no other has. An integration that opens a file for it says it in `file.show`, before it answers this.
+    pub struct UsePanel { panel: Line, row: Line, press: Count ; action: Line, text: Text }
 }
 union! {
     "do"

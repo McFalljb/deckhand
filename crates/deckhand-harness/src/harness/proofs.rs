@@ -166,7 +166,7 @@ fn closes(desk: &mut Desk, n: u64) {
 }
 /// The integration of agent `n` names the conversation that it is in.
 fn says(desk: &mut Desk, n: u64, child: ChildKey, name: &str) {
-    let conversation = Some(ConversationFact { conversation: talk(name), file: None, folder: None, resumed: Some(true), permission_mode: None });
+    let conversation = Some(ConversationFact { conversation: talk(name), file: None, folder: None, resumed: Some(true), permission_mode: None, position: None });
     let seen = Seen { began: None, conversation, facts: vec![] };
     desk.does(|cx| drop(activity::saw(cx, agent(n), child, seen).unwrap()));
 }

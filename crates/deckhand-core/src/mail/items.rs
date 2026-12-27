@@ -1,0 +1,323 @@
+//! What an agent asks its user without waiting for it: it leaves the question, goes on, and hears the answer once there is one.
+//!
+//! | What happens | The question | Its agent |
+//! |---|---|---|
+//! | the agent asks | is open, with a revision that none has had | |
+//! | it asks the same again, by the same name | stays, with its answer | |
+//! | it asks something else by that name | is another one, and open | |
+//! | the same, and the answer is on its way | stays | is refused: `already_answered` |
+//! | it takes it back | is withdrawn, or `already_answered` | |
+//! | the user answers, or changes the answer | has an answer, with a revision of its own | is told |
+//! | the agent goes elsewhere in the tree of its conversation | isn't shown there. An answer that nobody was given yet is held | is told once it is back |
+//! | another conversation begins in it, or it is gone for good | goes | |
+//!
+//! **An answer is for one question:** whoever gives it says the revision that they saw. And whoever changes one says which.
+//!
+//! **What the agent wrote and what the user answered are two things,** also in what the agent is told: its own words stand in `asked`, and the
+//! user's in `state`. Nobody but the two is told what the answer is.
+//!
+//! How far an answer is on its way, `activity` knows, and nobody writes that down here a second time: only whether it was put among the
+//! news of its agent at all.
+
+use std::collections::BTreeSet;
+
+use deckhand_protocol::{
+    agent::{ItemNews, NewsItem},
+    caller::Caller,
+    command::{
+        agents::{
+            ActionItem, ActionItemAnswer, ActionItemList, ActionItemListReply, ActionItemSet, ActionItemState, ActionItemWithdraw, ItemAnswered, ItemOpen, ItemWithdrawn, OPTIONS_MAX, may_write,
+        },
+        desk::Done,
+    },
+    error::{ErrorCode, Refusal},
+    id::AgentId,
+    number::Count,
+    text::{Line, Text},
+};
+use serde::{Deserialize, Serialize};
+
+use super::{Mail, cleaned, find, in_its_tab, is_name, line, next, refuse};
+use crate::{
+    activity::{self, Voice},
+    engine::{Cx, Handle, Outcome},
+    limits::{ANSWER_BYTES_MAX, ITEM_ABOUT_BYTES_MAX, ITEM_CONTEXT_BYTES_MAX, ITEM_LINE_BYTES_MAX, ITEM_NAME_BYTES_MAX, ITEMS_KEPT_MAX, ITEMS_MAX},
+    model::Model,
+    views::See,
+};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Item {
+    /// Its state never says `held`: that is worked out for whoever looks.
+    it: ActionItem,
+    /// Where in its conversation the agent was when it asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    position: Option<Line>,
+    /// The answer that there is was put among the agent's news.
+    #[serde(default)]
+    told: bool,
+}
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Asker {
+    /// The revision of its last question. It stays when that goes, so that none is used twice.
+    last: Count,
+    /// Where in its conversation it is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    position: Option<Line>,
+}
+impl Item {
+    fn answer(&self) -> Option<&ItemAnswered> {
+        if let ActionItemState::Answered(it) = &self.it.state { Some(it) } else { None }
+    }
+    /// There is an answer, and the agent hasn't been given it.
+    fn is_on_its_way(&self, model: &Model, agent: AgentId) -> bool {
+        self.answer().is_some() && (!self.told || activity::held_up(model, agent, is(self.it.rev)).is_some())
+    }
+    /// Somebody still has to do something about it: the user, or whoever takes the answer there.
+    fn is_live(&self, model: &Model, agent: AgentId) -> bool {
+        matches!(self.it.state, ActionItemState::Open(_)) || self.is_on_its_way(model, agent)
+    }
+}
+fn is(rev: Count) -> impl Fn(&NewsItem) -> bool {
+    move |news| matches!(news, NewsItem::Item(it) if it.item.rev == rev)
+}
+/// All of an agent's, the oldest first.
+fn all(model: &Model, agent: AgentId) -> impl DoubleEndedIterator<Item = (Count, &Item)> {
+    model[Mail].items.range((agent, Count::default())..=(agent, Count::MAX)).map(|((_, rev), item)| (*rev, item))
+}
+fn position(model: &Model, agent: AgentId) -> Option<&Line> {
+    model[Mail].askers.get(&agent)?.position.as_ref()
+}
+/// Those of the place where it is now.
+fn here(model: &Model, agent: AgentId) -> impl DoubleEndedIterator<Item = (Count, &Item)> {
+    all(model, agent).filter(move |(_, item)| item.position.as_ref() == position(model, agent))
+}
+fn named(model: &Model, agent: AgentId, name: &Line) -> Option<(Count, Item)> {
+    here(model, agent).find(|(_, item)| item.it.asked.item == *name).map(|(rev, item)| (rev, item.clone()))
+}
+
+// ---- its agent
+
+/// What it asks, as it is kept. It is told what is too long, and nothing of it is cut: the user would answer half a question.
+fn checked(mut it: ActionItemSet) -> Result<ActionItemSet, Refusal> {
+    let fits = |what: &str, text: &str, most: usize| if text.len() > most { refuse(format!("{what} is too long: {most} bytes at most.")) } else { Ok(()) };
+    let says = |what: &str, it: &mut Line, most: usize| {
+        fits(what, it.as_str(), most)?;
+        *it = line(it);
+        if it.as_str().is_empty() { refuse(format!("{what} says nothing.")) } else { Ok(()) }
+    };
+    if !is_name(&it.item, ITEM_NAME_BYTES_MAX, "-_") {
+        return refuse(format!("`item` is a short name for the question: at most {ITEM_NAME_BYTES_MAX} letters, digits, - and _."));
+    }
+    says("The question", &mut it.question, ITEM_LINE_BYTES_MAX)?;
+    if it.options.as_ref().is_some_and(|options| options.len() > OPTIONS_MAX) {
+        return refuse(format!("A question has at most {OPTIONS_MAX} options."));
+    }
+    for option in it.options.iter_mut().flatten() {
+        says("An option's label", &mut option.label, ITEM_LINE_BYTES_MAX)?;
+        option.about.iter_mut().try_for_each(|about| fits("What is said about an option", about.as_str(), ITEM_ABOUT_BYTES_MAX).map(|()| *about = line(about)))?;
+    }
+    for (what, text, most) in [("`context`", &mut it.context, ITEM_CONTEXT_BYTES_MAX), ("`otherwise`", &mut it.otherwise, ITEM_ABOUT_BYTES_MAX)] {
+        text.iter_mut().try_for_each(|text| fits(what, text.as_str(), most).map(|()| *text = Text::new(cleaned(text.as_str())).expect("it is short")))?;
+    }
+    Ok(it)
+}
+fn is_answered() -> Refusal {
+    Refusal::new(ErrorCode::AlreadyAnswered, "The user has answered this already, and you are told the answer. Go by that first.")
+}
+impl Handle<Mail> for ActionItemSet {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let (agent, asked) = (in_its_tab(cx)?, checked(self)?);
+        let before = named(cx.model, agent, &asked.item);
+        if let Some((_, item)) = &before {
+            if item.it.asked == asked && !matches!(item.it.state, ActionItemState::Withdrawn(_)) {
+                return Ok(Done {}.into());
+            }
+            if item.is_on_its_way(cx.model, agent) {
+                return Err(is_answered());
+            }
+        }
+        let before = before.map(|(rev, _)| rev);
+        if here(cx.model, agent).filter(|(rev, item)| Some(*rev) != before && item.is_live(cx.model, agent)).count() >= ITEMS_MAX {
+            return Err(Refusal::new(ErrorCode::QueueFull, format!("The user has {ITEMS_MAX} of your questions already. Take back what isn't needed any more, with action_item.withdraw.")));
+        }
+        let now = cx.now();
+        let its = &mut cx.model[Mail];
+        let mut asker = its.askers.get(&agent).cloned().unwrap_or_default();
+        asker.last = next(asker.last, now);
+        let free_text = may_write(asked.options.as_deref(), asked.only_options);
+        let it = ActionItem { asked, rev: asker.last, state: ActionItemState::Open(ItemOpen {}), free_text };
+        before.iter().for_each(|rev| _ = its.items.remove(&(agent, *rev)));
+        its.items.insert((agent, asker.last), Item { it, position: asker.position.clone(), told: false });
+        its.askers.insert(agent, asker);
+        tidies(cx, agent);
+        Ok(Done {}.into())
+    }
+}
+impl Handle<Mail> for ActionItemWithdraw {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let agent = in_its_tab(cx)?;
+        let (rev, item) = named(cx.model, agent, &self.item).ok_or_else(|| Refusal::new(ErrorCode::NotFound, "You haven't asked anything by this name."))?;
+        if item.answer().is_some() {
+            return Err(is_answered());
+        }
+        change(cx, agent, rev, |item| item.it.state = ActionItemState::Withdrawn(ItemWithdrawn {}));
+        tidies(cx, agent);
+        Ok(Done {}.into())
+    }
+}
+impl Handle<Mail> for ActionItemList {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<ActionItemListReply> {
+        let agent = in_its_tab(cx)?;
+        let see = cx.see();
+        Ok(ActionItemListReply { items: here(see.model, agent).map(|(_, item)| for_reader(&see, agent, item)).collect() }.into())
+    }
+}
+
+// ---- the user
+
+/// What they say to it, if it can be said to this. (An option that they name twice counts once.)
+fn takes(it: &ActionItem, chosen: Vec<u32>, text: Option<Text>) -> Result<(Vec<Line>, Option<Text>), Refusal> {
+    let options = it.asked.options.as_deref().unwrap_or_default();
+    let places: BTreeSet<_> = chosen.into_iter().collect();
+    // (in the words of whoever asked, and in their order)
+    let Some(chosen) = places.into_iter().map(|place| Some(options.get(place as usize)?.label.clone())).collect::<Option<Vec<_>>>() else {
+        return refuse("That isn't the place of one of the options.");
+    };
+    let text = text.filter(|text| !text.as_str().trim().is_empty());
+    match (chosen.len(), &text) {
+        (0, None) => refuse("Choose an option, or write an answer."),
+        (2.., _) if it.asked.several != Some(true) => refuse("Only one of the options can be chosen."),
+        (_, Some(_)) if !it.free_text => refuse("The agent wants one of its options."),
+        (_, Some(text)) if text.as_str().len() > ANSWER_BYTES_MAX => refuse(format!("The answer is too long: {ANSWER_BYTES_MAX} bytes at most.")),
+        _ => Ok((chosen, text)),
+    }
+}
+impl Handle<Mail> for ActionItemAnswer {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let Self { agent, item: name, rev, changes, chosen, text } = self;
+        let agent = find(cx, agent)?;
+        let is_as_seen = |item: &&Item| item.it.asked.item == name && !matches!(item.it.state, ActionItemState::Withdrawn(_));
+        let item = cx.model[Mail].items.get(&(agent, rev)).filter(is_as_seen);
+        let item = item.ok_or_else(|| Refusal::new(ErrorCode::Stale, "The agent has changed this question or taken it back, so your answer wasn't sent."))?;
+        let before = item.answer().map(|it| it.rev);
+        if changes != before {
+            return Err(match changes {
+                None => Refusal::new(ErrorCode::AlreadyAnswered, "This was answered already."),
+                Some(_) => Refusal::new(ErrorCode::Stale, "The answer that this one was to change is another by now."),
+            });
+        }
+        let (chosen, text) = takes(&item.it, chosen.unwrap_or_default(), text)?;
+        let state = ActionItemState::Answered(ItemAnswered { chosen, rev: before.unwrap_or_default().plus(1), text, shortened: None, held: None });
+        // (one that nobody was given yet: only the new one is told)
+        activity::withdraw(cx, agent, is(rev));
+        change(cx, agent, rev, |item| (item.it.state, item.told) = (state, false));
+        tells(cx, agent);
+        tidies(cx, agent);
+        Ok(Done {}.into())
+    }
+}
+
+// ---- what becomes of them
+
+fn change(cx: &mut Cx<'_>, agent: AgentId, rev: Count, change: impl FnOnce(&mut Item)) {
+    change(cx.model[Mail].items.change(&(agent, rev)).expect("just seen"));
+}
+/// Whatever was answered where it is now, and it wasn't told yet.
+fn tells(cx: &mut Cx<'_>, agent: AgentId) {
+    let new: Vec<_> = here(cx.model, agent).filter(|(_, item)| item.answer().is_some() && !item.told).map(|(rev, item)| (rev, item.it.clone())).collect();
+    for (rev, item) in new {
+        change(cx, agent, rev, |item| item.told = true);
+        activity::tell(cx, agent, NewsItem::Item(ItemNews { item }), Voice::Wakes);
+    }
+}
+/// Its integration says where in the conversation it is.
+pub(super) fn is_at(cx: &mut Cx<'_>, agent: AgentId, position: &Line) {
+    // (of one whose row this core can't read nothing is known, and nothing is written over it)
+    let mut asker = match cx.model[Mail].askers.find(&agent) {
+        Some(Ok(asker)) => asker.clone(),
+        Some(Err(_)) => return,
+        None => Asker::default(),
+    };
+    if asker.position.as_ref() == Some(position) {
+        return;
+    }
+    let told: Vec<_> = here(cx.model, agent).filter(|(_, item)| item.told).map(|(rev, _)| rev).collect();
+    for rev in told {
+        if activity::withdraw(cx, agent, is(rev)) {
+            change(cx, agent, rev, |item| item.told = false);
+        }
+    }
+    asker.position = Some(position.clone());
+    cx.model[Mail].askers.insert(agent, asker);
+    tells(cx, agent);
+    tidies(cx, agent);
+}
+/// Another conversation runs in it: nobody there has asked any of this. (Its news went with the one before.)
+pub(super) fn ends(cx: &mut Cx<'_>, agent: AgentId) {
+    let its = &mut cx.model[Mail];
+    its.items.remove_each(|(whose, _), _| *whose == agent);
+    if its.askers.get(&agent).is_some_and(|asker| asker.position.is_some()) {
+        its.askers.change(&agent).expect("just seen").position = None;
+    }
+}
+pub(super) fn forgotten(cx: &mut Cx<'_>, agent: AgentId) {
+    ends(cx, agent);
+    let its = &mut cx.model[Mail];
+    its.askers.remove(&agent);
+    its.askers.let_go_of(|of| of == Some(&agent));
+    its.items.let_go_of(|key| key.is_some_and(|(of, _)| *of == agent));
+}
+/// Of those that nobody has to do anything about where the agent is now, the oldest go.
+fn tidies(cx: &mut Cx<'_>, agent: AgentId) {
+    let model = &*cx.model;
+    let is_done = |item: &Item| item.position.as_ref() != position(model, agent) || !item.is_live(model, agent);
+    let done: Vec<_> = all(model, agent).filter(|(_, item)| is_done(item)).map(|(rev, _)| rev).collect();
+    let too_many = done.len().saturating_sub(ITEMS_KEPT_MAX);
+    done.into_iter().take(too_many).for_each(|rev| _ = cx.model[Mail].items.remove(&(agent, rev)));
+}
+
+// ---- who is told what
+
+/// Those that are open where the agent is, and every answer that it doesn't have yet.
+pub(super) fn shown(see: &See<'_>, agent: AgentId) -> Vec<ActionItem> {
+    let at = position(see.model, agent);
+    let is_shown = |item: &Item| item.is_live(see.model, agent) && (item.position.as_ref() == at || item.answer().is_some());
+    all(see.model, agent).filter(|(_, item)| is_shown(item)).map(|(_, item)| for_reader(see, agent, item)).collect()
+}
+fn for_reader(see: &See<'_>, agent: AgentId, item: &Item) -> ActionItem {
+    let mut it = item.it.clone();
+    let is_told = see.who.is_user() || matches!(see.who, Caller::Agent { agent: own, .. } if *own == agent);
+    if let ActionItemState::Answered(answer) = &mut it.state {
+        answer.held = (!item.told).then_some(true);
+        if !is_told {
+            (answer.chosen, answer.text) = (vec![], None);
+        }
+    }
+    let mut shown = see.all(it.clone());
+    if let (ActionItemState::Answered(shown), ActionItemState::Answered(whole)) = (&mut shown.state, &it.state) {
+        shown.shortened = (shown.text != whole.text).then_some(true);
+    }
+    shown
+}
+
+pub(super) fn check(model: &Model) {
+    let its = &model[Mail];
+    let mut names = BTreeSet::new();
+    for ((agent, rev), item) in its.items.iter() {
+        let Some(asker) = its.askers.get(agent) else {
+            assert!(its.askers.has_unread(), "{agent} has asked something, and nobody knows of it");
+            continue;
+        };
+        assert!(item.it.rev == *rev && *rev <= asker.last, "a question of {agent} has the revision {rev}, and its last one {}", asker.last);
+        assert!(names.insert((agent, &item.position, &item.it.asked.item)), "{agent} has two questions of one name in one place");
+        let is_here = item.position == asker.position;
+        assert!(!item.told || item.answer().is_some(), "{agent} was told an answer that nobody gave");
+        assert!(item.told || item.answer().is_none() || !is_here, "{agent} is where it asked, and isn't told the answer");
+    }
+    for (agent, _) in its.askers.iter() {
+        assert!(activity::is_there(model, *agent), "{agent} is gone, and what it asked is still there");
+        assert!(all(model, *agent).count() <= ITEMS_MAX + ITEMS_KEPT_MAX, "there are more questions of {agent} than are kept");
+        assert!(here(model, *agent).filter(|(_, item)| matches!(item.it.state, ActionItemState::Open(_))).count() <= ITEMS_MAX, "{agent} asks too much at once");
+    }
+}

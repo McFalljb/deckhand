@@ -410,7 +410,8 @@ wire! {
     /// `maybe_there`: it was typed there, and nobody knows whether its agent has it: it can still stand in the line. It isn't sent
     /// again unless the user says so.
     pub struct HeldText { text: Text, at: Wall, from: Caller, maybe_there: bool }
-    pub struct AgentPanel { panel: Line, title: Line, rows: Vec<PanelRow> }
+    /// `rev`: goes up with each change of it. `panel.action` says which one the user saw.
+    pub struct AgentPanel { panel: Line, title: Line, rev: Count, rows: Vec<PanelRow> }
     /// What is wrong with this agent alone, one at a time: what keeps it from working comes first.
     pub struct Banner { kind: BannerKind, text: Line ; until: Wall }
     /// `restart`: only `agent.restart` helps, else `agent.reload` is enough. That is each agent's own: after an update of

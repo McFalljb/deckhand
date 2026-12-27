@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Command, Views } from "../src/net/protocol.ts";
+import type { ActionItemState, Command, Views } from "../src/net/protocol.ts";
 import { LATER, refuse } from "./core.ts";
 import { agentIn, asked, at, bell, crashed, desk, keyed, LINUX, needs, onScreen, SAY_MORE, tab, type Hand } from "./desk.ts";
 import { FakeEvent } from "./fakedom.ts";
@@ -68,6 +68,20 @@ test("an answer that is refused, or of which nobody knows, says so and is still 
     assert.equal(browser.wires.length, 2);
     assert.match(hand.text, /Nobody can tell whether that was done: have a look\./);
     assert.deepEqual([answers(), hand.field("Your answer to Say more").value], [2, "because"]);
+  });
+});
+
+test("an answer that is still on its way can be changed, and says which one it takes the place of", async () => {
+  await onScreen({ isPhone: true }, async ({ hand, core }) => {
+    for (const held of [false, true]) {
+      const state: ActionItemState = { state: "answered", chosen: [], rev: 3, text: "no", ...(held ? { held } : {}) };
+      core.show({ tabs: { ...desk().tabs, tab_30: tab("tab_30", "ses_3", agentIn(3, { action_items: [{ ...SAY_MORE, state }] })) } });
+      await hand.pass();
+      assert.match(hand.text, held ? /when the agent is back where it asked/ : /when its turn ends/);
+      await hand.types("Your answer to Say more", "yes");
+      await hand.sends("Your answer to Say more");
+      assert.deepEqual(hand.last(), { type: "action_item.answer", agent: "agt_3", item: "more", rev: 1, changes: 3, chosen: [], text: "yes" });
+    }
   });
 });
 
@@ -316,8 +330,8 @@ test("beside the work stands what its agent says, and an action that wants words
     await hand.press(/^Session 1/);
     assert.ok(isSorted(order(hand.text, "Agent", "pi · m", "Tasks", "Build", "Stop it")));
     await hand.press("Stop it");
-    assert.deepEqual(hand.last(), { type: "panel.action", agent: "agt_1", panel: "tasks", row: "r1", action: "stop" });
-    const shows = agentIn(1, { panels: [{ panel: "tasks", title: "Tasks", rows: [{ id: "r1", text: "Build", actions: [{ id: "tell", label: "Tell it", prompt: "What?" }] }] }] });
+    assert.deepEqual(hand.last(), { type: "panel.action", agent: "agt_1", panel: "tasks", rev: 7, row: "r1", action: "stop" });
+    const shows = agentIn(1, { panels: [{ panel: "tasks", title: "Tasks", rev: 7, rows: [{ id: "r1", text: "Build", actions: [{ id: "tell", label: "Tell it", prompt: "What?" }] }] }] });
     core.show({ tabs: { ...desk().tabs, tab_10: tab("tab_10", "ses_1", shows) } });
     await hand.pass();
     const n = hand.sent().length, answers = [null, "faster"];
@@ -325,7 +339,7 @@ test("beside the work stands what its agent says, and an action that wants words
     await hand.press("Tell it");
     assert.equal(hand.sent().length, n, "the user thought better of it");
     await hand.press("Tell it");
-    assert.deepEqual(hand.last(), { type: "panel.action", agent: "agt_1", panel: "tasks", row: "r1", action: "tell", text: "faster" });
+    assert.deepEqual(hand.last(), { type: "panel.action", agent: "agt_1", panel: "tasks", rev: 7, row: "r1", action: "tell", text: "faster" });
   });
 });
 

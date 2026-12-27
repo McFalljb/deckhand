@@ -758,13 +758,15 @@ export type AccountSetting = { account?: AccountName, };
  */
 export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
 /**
- * `rev`: the core counts it up with each change of what is `asked`. `free_text`: the user may write an answer of their own.
+ * `rev`: of what is `asked`. The core gives each question of an agent one that none has had before, and a changed one is another
+ * question. `free_text`: the user may write an answer of their own.
  */
 export type ActionItem = { asked: ActionItemSet, rev: Count, state: ActionItemState, free_text: boolean, };
 /**
- * `rev`: of the item the user saw, so an answer to an older one is refused. `chosen`: as in `ask.answer`.
+ * `rev`: of the item the user saw, so an answer to an older one is refused. `chosen`: as in `ask.answer`. `changes`: the revision of
+ * the answer that this one takes the place of (`ItemAnswered`). Without it only an item that has none is answered.
  */
-export type ActionItemAnswer = { agent: AgentRef, item: Line, rev?: Count, chosen?: Array<number>, text?: Text, };
+export type ActionItemAnswer = { agent: AgentRef, item: Line, rev: Count, changes?: Count, chosen?: Array<number>, text?: Text, };
 /**
  * The caller's own.
  */
@@ -865,7 +867,10 @@ export type AgentNeed = { restart: boolean, state: NeedState, offer?: OfferKind,
  * `stalled`: it stands still in its turn, since then.
  */
 export type AgentNews = { agent: AgentId, title: Line, activity: ActivityState, result?: Text, result_file?: HostPath, unheard?: Line, stalled?: Wall, };
-export type AgentPanel = { panel: Line, title: Line, rows: Array<PanelRow>, };
+/**
+ * `rev`: goes up with each change of it. `panel.action` says which one the user saw.
+ */
+export type AgentPanel = { panel: Line, title: Line, rev: Count, rows: Array<PanelRow>, };
 export type AgentPlace = { "kind": "child" } & AsChild | { "kind": "tab" } & AsTab | { "kind": "session" } & AsSession;
 /**
  * `all`: every one that isn't in Deckhand yet.
@@ -1466,8 +1471,12 @@ export type Control = "own_work" | "workspace" | "deckhand";
 /**
  * Which conversation a report is of (`AgentReport`). `resumed`: said when one begins or goes on, and whether it had been there
  * before. **Then it is another stretch for its agent, also with the id it had:** a `/clear` can keep that.
+ *
+ * `position`: for a harness whose conversation is a tree, where in it its agent is: one word of the integration's own, another one
+ * for each branch, and the earlier one again once the user goes back there. The core only looks whether two are the same. Whoever has
+ * a tree says it in each report that names the conversation, and at once when the user goes elsewhere. Left out, it is as before.
  */
-export type ConversationFact = { conversation: ConversationId, file?: HostPath, folder?: HostPath, resumed?: boolean, permission_mode?: Line, };
+export type ConversationFact = { conversation: ConversationId, file?: HostPath, folder?: HostPath, resumed?: boolean, permission_mode?: Line, position?: Line, };
 export type ConversationId = `conv_${string}` | `conv_${string}@${string}`;
 export type ConversationInfo = { conversation: ConversationId, copy?: boolean, };
 /**
@@ -1808,9 +1817,10 @@ export type FileRows = { rows: Array<FileRow>, pages: number, loading: boolean, 
  */
 export type FileSearch = { text: Text, };
 /**
- * Beside the user's view, for an agent that wants to show something.
+ * Beside the user's view, for an agent that wants to show something. `press`: the press of a row in its panel (`UsePanel`) that this
+ * file is for, so whoever pressed is taken to it. That is good for one file, and until that call is answered: then it is `stale`.
  */
-export type FileShow = { path: FileArg, line?: Positive, anchor?: Heading, session?: SessionId, };
+export type FileShow = { path: FileArg, line?: Positive, anchor?: Heading, session?: SessionId, press?: Count, };
 export type FileShowReply = { tab: TabId, session: SessionId, path: FileArg, shown_as: DocView, already_open: boolean, };
 export type FileTrash = { paths: Array<FileArg>, };
 export type FileTrashReply = { trashed: Array<TrashedFile>, failed: Array<PathProblem>, };
@@ -2046,10 +2056,11 @@ export type IntegrationAbility = "prompt" | "notices" | "steer" | "reload" | "re
 export type IntegrationHello = { token: Secret, integration: Integration, };
 export type InterruptTurn = Record<symbol, never>;
 /**
- * A plugin is told that it was answered and not what: `chosen` is empty then, and there is no `text`. `shortened`:
- * paths in `text` were cut for whoever reads it here, so it is nothing to edit.
+ * Only the user and the agent itself are told what the answer is: for everybody else `chosen` is empty, and there is no `text`.
+ * `rev`: of the answer, from 1 on for each question. `shortened`: paths in `text` were cut for whoever reads it here, so it is nothing
+ * to edit. `held`: the agent is elsewhere in the tree of its conversation, and gets it once it is back where it asked.
  */
-export type ItemAnswered = { chosen: Array<Line>, text?: Text, shortened?: boolean, };
+export type ItemAnswered = { chosen: Array<Line>, rev: Count, text?: Text, shortened?: boolean, held?: boolean, };
 /**
  * The user answered a question that didn't wait (`action_item.set`).
  */
@@ -2597,9 +2608,10 @@ export type PaneSplitNode = { split: SplitId, side_by_side: boolean, per_mille: 
 export type PaneStep = "left" | "right" | "up" | "down" | "next" | "previous";
 export type PaneZoom = { pane?: PaneId, zoom?: boolean, };
 /**
- * `row` and `action`: by the ids the panel gave them.
+ * `row` and `action`: by the ids the panel gave them. `rev`: of the panel that the user saw (`AgentPanel`). If what they pressed is
+ * another by now, or isn't there any more, this is refused as `stale`. Without `action`: a click on a row that `opens`.
  */
-export type PanelAction = { agent: AgentRef, panel: Line, row: Line, action?: Line, text?: Text, };
+export type PanelAction = { agent: AgentRef, panel: Line, rev: Count, row: Line, action?: Line, text?: Text, };
 /**
  * `tab`: which one to show now.
  */
@@ -3710,7 +3722,10 @@ export type UsageSum = { tokens: Count, turns: Count, usd: number, };
  * `roles`: what subagents and the others used, on every account.
  */
 export type UsageView = { rows: Array<UsageRow>, roles: Array<RoleUsage>, };
-export type UsePanel = { panel: Line, row: Line, action?: Line, text?: Text, };
+/**
+ * `press`: a number that no other has. An integration that opens a file for it says it in `file.show`, before it answers this.
+ */
+export type UsePanel = { panel: Line, row: Line, press: Count, action?: Line, text?: Text, };
 /**
  * Whether the project uses this harness for new sessions.
  */

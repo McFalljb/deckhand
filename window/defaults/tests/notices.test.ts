@@ -193,7 +193,7 @@ describe("the notices", () => {
       });
       expect([says("2 comments not sent yet"), has("comments-send-tab")]).toEqual([true, false]);
 
-      // Late delete from session A must not re-read and blank session B's comments
+      // Late delete and late save from session A must not re-read and blank session B's comments
       await start({ sessions: { ...SEEN.sessions, ses_7: { ...SEEN.sessions.ses_7, unsent_comments: 2 }, ses_8: session(8, "Other", ["tab_90"], { unsent_comments: 1 }) } }, {}, () => {
         core.on("comment.list", ({ session: s }) => ({ comments: s === "ses_7" ? ROWS : [comment(9, "B note", { session: "ses_8", source: "window" })] }));
       });
@@ -204,9 +204,24 @@ describe("the notices", () => {
       const [del] = core.runningAll("comment.delete");
       await show({ desk: { ...SEEN.desk, session: "ses_8", tab: "tab_90" } });
       expect(says("B note")).toBe(true);
+      const afterSwitchDel = sent.length;
       core.finish(del, {});
       await settle();
+      expect([says("B note"), sent.slice(afterSwitchDel).some((c) => c.type === "comment.list")]).toEqual([true, false]);
+
+      await show({ desk: SEEN.desk });
+      await press("comment-edit-com_5");
+      text().set_value("Updated A");
+      core.on("comment.edit", () => LATER);
+      start_("comment-save");
+      await settle();
+      const [edit] = core.runningAll("comment.edit");
+      await show({ desk: { ...SEEN.desk, session: "ses_8", tab: "tab_90" } });
       expect(says("B note")).toBe(true);
+      const afterSwitchEdit = sent.length;
+      core.finish(edit, {});
+      await settle();
+      expect([says("B note"), sent.slice(afterSwitchEdit).some((c) => c.type === "comment.list")]).toEqual([true, false]);
 
       // Follow-up read after delete/edit is skipped when comment.list is not allowed
       await show({ desk: SEEN.desk });
@@ -223,9 +238,11 @@ describe("the notices", () => {
       await ask({ comment: "com_5", n: 2 });
       const [first, second] = core.runningAll("tab.focus");
       core.finish(second, {});
+      await settle();
+      const afterSecond = list();
       core.finish(first, {});
       await settle();
-      expect([text().value(), inUi()]).toEqual(["Review layout", {}]);
+      expect([list(), text().value(), inUi()]).toEqual([afterSecond, "Review layout", {}]);
     });
 
     test("are listed when asked for, sent now, and deleted", async () => {

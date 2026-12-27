@@ -149,7 +149,8 @@ fn a_profile_with_a_mistake_is_found() {
     let pi = PI.tools();
     assert_eq!(of_tools(PI, &pi), [""; 0]);
     let with = |tool: Tool| of_tools(PI, &[&pi[..], &[tool]].concat()).join("\n");
-    assert!(with(Tool::Command(BrowserClick)).contains("pi: 13 tools, and 12 are the most"));
+    let more: Vec<_> = pi.iter().copied().chain([Tool::Command(BrowserClick); TOOLS_MAX]).take(TOOLS_MAX + 1).collect();
+    assert!(of_tools(PI, &more).join("\n").contains("pi: 13 tools, and 12 are the most"));
     // One that is neither a command that agents have nor one of the harness's own.
     assert!(with(Tool::Command(PolicySet)).contains("policy_set: a tool is a command that agents may use, or one of the harness's own"));
     assert!(with(Tool::Command(PanelSet)).contains("panel_set: a tool is a command that agents may use"));

@@ -77,9 +77,9 @@ export function Changes(props: { readonly tab: TabId; readonly root: FileArg; re
   const openEpoch = useStore(reviewWorkOf(core), (s) => s.openEpoch);
   const openChanges = useStore(reviewWorkOf(core), (s) => s.openChanges);
 
-  // Changes-only view signal: refreshes `changes.list` when core publishes updated changes, without refetching on unrelated view updates.
+  // Changes-only view signal: refreshes `changes.list` when core publishes updated changes, without refetching on unrelated view updates or `ft.loading` flips.
   const changesSignal = useMemo(
-    () => (ft ? JSON.stringify([ft.changes, ft.loading, ft.problem, ft.default_branch]) : ""),
+    () => (ft ? JSON.stringify([ft.changes, ft.problem, ft.default_branch]) : ""),
     [ft],
   );
   const [listTick, setListTick] = useState(0);
@@ -423,13 +423,13 @@ function ChangeDetail(props: {
   const isDeleted = row.file.state === "deleted";
   // Only an untracked file may show its disk text in place of a missing diff (never staged, added, modified, or committed).
   const isUntrackedOnly = row.file.state === "untracked" && row.staged === "none" && row.scope === "uncommitted";
-  const isSelectableText = !row.binary && !row.credential && !isDeleted && !isUntrackedOnly;
+  const isSelectableText = !row.binary && !row.credential;
   const isSelected = props.selectionStatus === "confirmed" && sameSelected(props.selected, props.entry);
   const isDiffPending = isSelectableText && (
     props.selectionStatus === "requesting" || props.selectionStatus === "stale" || (isSelected && Boolean(props.diff?.loading))
   );
   // Single ready diff derived from confirmed selection, matching entry/side, and completed loading.
-  const readyDiff = !isDeleted && !row.binary && !row.credential && isSelected && props.diff && !props.diff.loading
+  const readyDiff = isSelectableText && isSelected && props.diff && !props.diff.loading
     ? props.diff
     : null;
 

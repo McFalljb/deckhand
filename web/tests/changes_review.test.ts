@@ -941,3 +941,86 @@ test("Changes ACCEPTANCE: Open file is disabled before selection confirmation an
     assert.deepEqual(hand.last(), { type: "file.open", path: `${ROOT_A}/unstaged.ts`, session: "ses_1" });
   });
 });
+
+test("Changes REGRESSION: ft.loading flips do not refetch changes.list; deleted file renders diff/comments/hunks; loading untracked waits before UntrackedDiff", async () => {
+  const DEL_DIFF = "diff --git a/gone.ts b/gone.ts\n--- a/gone.ts\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-old one\n-old two\n";
+  const UNTRACKED_DIFF = "diff --git a/new.ts b/new.ts\n--- /dev/null\n+++ b/new.ts\n@@ -0,0 +1,2 @@\n+from core\n+second line\n";
+  let listCalls = 0;
+  await mountChanges(
+    {
+      views: { file_tree: fileTree() },
+      init: (core) => {
+        core.on("changes.list", () => {
+          listCalls++;
+          return { root: ROOT_A, loading: false, files: fileTree().changes, truncated: false, branch: "main" };
+        });
+      },
+    },
+    async ({ core, hand }) => {
+      core.on("comment.add", () => ({ comment: "com_77" }));
+      core.on("doc.open", () => ({ doc: "doc_77", rev: 1, line_end: "lf", readonly: false, serial: "1", oldest_base: 0, saved: 1, text: large("disk fallback\n") }));
+      core.on("doc.close", () => ({ closed: true }));
+
+      // 1. Repeated ft.loading flips must NOT trigger extra changes.list calls.
+      const callsBeforeFlip = listCalls;
+      core.show({ file_tree: fileTree({ loading: true }) });
+      await hand.pass();
+      core.show({ file_tree: fileTree({ loading: false }) });
+      await hand.pass();
+      core.show({ file_tree: fileTree({ loading: true }) });
+      await hand.pass();
+      assert.equal(listCalls, callsBeforeFlip, "ft.loading toggles must not refetch changes.list");
+
+      // 2. Deleted file with a real core deletion diff renders diff, old-line comment, and Stage hunk — without Open file.
+      await hand.press(/^gone\.ts/);
+      core.show({
+        file_tree: fileTree({
+          selected: { file: { path: "gone.ts", state: "deleted" }, scope: "uncommitted", staged: false },
+          diff: { text: DEL_DIFF, loading: false },
+        }),
+      });
+      await hand.pass();
+      assert.match(hand.text, /old one/);
+      assert.equal(hand.buttons("Open file").length, 0, "deleted file must not offer Open file");
+      assert.equal(hand.buttons(/^Stage hunk/).length, 1, "deleted file diff must allow Stage hunk");
+      await hand.press("Comment on old line 1");
+      await hand.types("Line comment", "Why remove old one?");
+      await hand.press("Add comment");
+      assert.deepEqual(hand.sent().filter((c) => c.type === "comment.add").at(-1), {
+        type: "comment.add",
+        on: { kind: "code", tab: "tab_13", path: "gone.ts", line: 1, hunk: "@@ -1,2 +0,0 @@" },
+        text: "Why remove old one?",
+        session: "ses_1",
+      });
+
+      // 3. Untracked file with pending selection or loading diff waits ("Reading the diff…") and does NOT call doc.open.
+      core.on("changes.select", () => LATER);
+      await hand.press(/^new\.ts/);
+      const selReq = core.running("changes.select");
+      assert.match(hand.text, /Reading the diff…/);
+      assert.equal(hand.sent().filter((c) => c.type === "doc.open").length, 0, "must not call doc.open while changes.select is pending");
+
+      core.show({
+        file_tree: fileTree({
+          selected: { file: { path: "new.ts", state: "untracked" }, scope: "uncommitted", staged: false },
+          diff: { text: "", loading: true },
+        }),
+      });
+      core.finish(selReq, {});
+      await hand.pass();
+      assert.match(hand.text, /Reading the diff…/);
+      assert.equal(hand.sent().filter((c) => c.type === "doc.open").length, 0, "must not call doc.open while core diff is loading");
+
+      // Once core supplies the real diff, render it directly without falling back to doc.open.
+      core.show({
+        file_tree: fileTree({
+          selected: { file: { path: "new.ts", state: "untracked" }, scope: "uncommitted", staged: false },
+          diff: { text: UNTRACKED_DIFF, loading: false },
+        }),
+      });
+      await hand.pass();
+      assert.match(hand.text, /from core/);
+      assert.equal(hand.sent().filter((c) => c.type === "doc.open").length, 0, "must not call doc.open when core supplies the untracked diff");
+    },
+  );
+});

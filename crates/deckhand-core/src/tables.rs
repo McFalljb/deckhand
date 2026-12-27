@@ -234,6 +234,24 @@ pub(crate) static WITH_PI: Domains = Domains {
     ..OF_ALL
 };
 
+#[cfg(test)]
+pub(crate) static WITH_CLAUDE: Domains = Domains {
+    commands: crate::probe::handlers,
+    above: Above {
+        others: &[
+            &ABOVE_FOLDERS,
+            &ABOVE_LEDGER,
+            &RULES_FOR_FILES,
+            &ABOVE_AGENTS,
+            &ABOVE_USAGE,
+            &harness::AllAbove::new(&[&crate::claude::StandIn, &harness::scripted::NAMES, &harness::scripted::SILENT]),
+            &harness::InstallTabs(sessions::install_tab),
+        ],
+        ..OF_ALL.above
+    },
+    ..OF_ALL
+};
+
 /// Every table that a domain asks for by its type is there, or the core stops where that one first asks.
 #[test]
 fn each_who_looks_up_is_given_its_table() {
@@ -277,8 +295,6 @@ pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];
 
 /// Whom Deckhand can start: each adapter of a coding agent's program. They stand above `harness`.
 const ADAPTERS: &[&dyn harness::Harness] = &[
-    #[cfg(test)]
-    &crate::claude::StandIn,
     #[cfg(test)]
     &harness::scripted::NAMES,
     #[cfg(test)]

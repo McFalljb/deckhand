@@ -1094,11 +1094,9 @@ fn skill_grants_and_non_blocking_workers() {
     files(&desk).put(skill_file("deploy"), a_skill("deploy", "created_by: agent\n"));
     files(&desk).put(main_folder("skills/deploy/run.sh"), "echo ok\n");
 
-    // Without a grant on Balanced, `SkillScope` asks the user (NeedsConfirmation).
-    desk.hears(&mut agent);
-    desk.asks(&mut agent, SkillScope { skill: skill_id("deploy"), scope: Some(all_scope()), atlas_may_change: None, version: Some(pos(1)), hash: None });
-    let heard = desk.hears(&mut agent);
-    assert!(heard.iter().any(|m| matches!(m, CoreMessage::Result(ResultMessage { result: Said::NeedsConfirmation(_), .. }))), "without a grant on Balanced, SkillScope must ask");
+    // Without a grant on Balanced, `SkillScope` creates a proposal instead of running directly.
+    let proposed = run(&mut desk, &mut agent, SkillScope { skill: skill_id("deploy"), scope: Some(all_scope()), atlas_may_change: None, version: Some(pos(1)), hash: None }).unwrap();
+    assert!(proposed.proposal.is_some(), "without a grant on Balanced, SkillScope must propose");
 
     // Create a saved session grant for `skill:deploy`.
     let grant = run(
@@ -1122,17 +1120,13 @@ fn skill_grants_and_non_blocking_workers() {
     assert_eq!(trusted.trusted, vec![skill_id("deploy")]);
 
     // A single-skill grant NEVER covers `SkillTrust { which: OrAll::All }`!
-    desk.hears(&mut agent);
-    desk.asks(&mut agent, SkillTrust { which: OrAll::ALL, files: None });
-    let all_heard = desk.hears(&mut agent);
-    assert!(all_heard.iter().any(|m| matches!(m, CoreMessage::Result(ResultMessage { result: Said::NeedsConfirmation(_), .. }))), "single-skill grant must NOT cover trusting all skills");
+    let all_res = run(&mut desk, &mut agent, SkillTrust { which: OrAll::ALL, files: Some(deckhand_protocol::text::Sha256([0; 32])) }).unwrap();
+    assert!(all_res.proposal.is_some() && all_res.trusted.is_empty(), "single-skill grant must NOT cover trusting all skills");
 
     // Revoking the grant stops subsequent unasked calls.
     run(&mut desk, &mut window, GrantRevoke { grant: grant.grant }).unwrap();
-    desk.hears(&mut agent);
-    desk.asks(&mut agent, SkillScope { skill: skill_id("deploy"), scope: Some(all_scope()), atlas_may_change: None, version: Some(pos(2)), hash: None });
-    let after_revoke = desk.hears(&mut agent);
-    assert!(after_revoke.iter().any(|m| matches!(m, CoreMessage::Result(ResultMessage { result: Said::NeedsConfirmation(_), .. }))));
+    let after_revoke = run(&mut desk, &mut agent, SkillScope { skill: skill_id("deploy"), scope: Some(all_scope()), atlas_may_change: None, version: Some(pos(2)), hash: None }).unwrap();
+    assert!(after_revoke.proposal.is_some(), "after grant revoke, SkillScope on Balanced must propose");
 
     // Non-blocking (#635): while a `SkillWrite` worker is in flight, other turns keep answering immediately!
     desk.hears(&mut window);

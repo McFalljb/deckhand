@@ -118,7 +118,7 @@ fn views(rows: &Rows) -> Value {
             3 => json!({ "tab": own, "session": session(n), "title": line(size), "mark": "quiet", "unseen": false, "placement": "host", "preview": false, "pinned": false,
                 "shows": { "kind": "agent", "agent": format!("agt_{n}"), "held": vec![json!({ "text": text(size), "at": 0, "from": { "kind": "user_here" }, "maybe_there": false }); size.list] } }),
             4 => {
-                json!({ "agent": own, "harness": "pi", "role": "tab_agent", "activity": { "state": "idle" }, "placement": "host", "confinement": "none", "session": session(n), "tab": id(3, n), "title": line(size),
+                json!({ "agent": own, "run": 1, "harness": "pi", "role": "tab_agent", "activity": { "state": "idle" }, "placement": "host", "confinement": "none", "session": session(n), "tab": id(3, n), "title": line(size),
                 "tasks": vec![json!({ "task": "task_1", "kind": "command", "title": line(size), "started": 0, "last_output": text(size) }); size.list] })
             }
             _ => json!({ "machine": own, "name": line(size), "state": "online", "os": "linux", "arch": "arm64", "said": text(size) }),

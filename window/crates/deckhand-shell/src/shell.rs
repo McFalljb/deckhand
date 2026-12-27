@@ -939,7 +939,7 @@ impl Shell {
         let jobs_dismissed = self.is_on("ui.jobs_dismissed");
         (!jobs_dismissed && focus.starts_with("jobs"))
             || (focus != "atlas:chat" && ["services", "atlas"].iter().any(|page| focus.starts_with(page)))
-            || ["ui.jobs_open", "ui.mods_open", "ui.atlas_open"].into_iter().any(|path| self.is_on(path))
+            || ["ui.jobs_open", "ui.plugins_open", "ui.atlas_open"].into_iter().any(|path| self.is_on(path))
             || matches!(self.left_tab(), Some(LeftTab::Services | LeftTab::Plugins))
             || (!jobs_dismissed && matches!(self.left_tab(), Some(LeftTab::Jobs | LeftTab::AllJobs)))
     }
@@ -960,11 +960,11 @@ impl Shell {
             // what was just asked for, what the core says, and what a button opened: a page that goes takes its
             // `ui` flag along a moment later
             (self.is_on("ui.jobs_pending"), "show_jobs"),
-            (self.is_on("ui.mods_pending"), "show_mods"),
+            (self.is_on("ui.plugins_pending"), "show_mods"),
             (!jobs_dismissed && matches!(left, Some(LeftTab::Jobs | LeftTab::AllJobs)), "show_jobs"),
             (left == Some(LeftTab::Plugins), "show_mods"),
             ((!jobs_dismissed && focus.starts_with("jobs")) || self.is_on("ui.jobs_open"), "show_jobs"),
-            (self.is_on("ui.mods_open"), "show_mods"),
+            (self.is_on("ui.plugins_open"), "show_mods"),
         ]
         .into_iter()
         .find(|(shown, _)| *shown)

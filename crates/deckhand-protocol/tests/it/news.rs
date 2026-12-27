@@ -714,7 +714,7 @@ fn a_wait_is_ended_by_what_it_is_for() {
         }
         item(news)
     };
-    let agent = |agent: &str| item(json!({ "kind": "agent", "agent": agent, "title": "a", "activity": { "state": "idle" } }));
+    let agent = |agent: &str| item(json!({ "kind": "agent", "agent": agent, "run": 1, "title": "a", "activity": { "state": "idle" } }));
     let watch = |what: Value| item(json!({ "kind": "watch", "what": what, "title": "a" }));
     // (the line of a child among its starter's tasks is that agent, and this one's own is of nobody else)
     let who = |wait: &WaitFor| match wait {

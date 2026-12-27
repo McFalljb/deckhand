@@ -14,7 +14,7 @@ import { machineOf } from "../overlays/model.js";
 /** @typedef {"neutral" | "accent" | "info" | "success" | "warning" | "danger"} Tone */
 
 /** Whether the page is asked for: by a panel, or by the left column. @param {State} s */
-export const isOpen = ({ ui, views }) => ui.mods_open === true || views.desk?.left_tab === "plugins";
+export const isOpen = ({ ui, views }) => ui.plugins_open === true || views.desk?.left_tab === "plugins";
 
 /** The focuses that are a page of their own: Settings and its parts, Jobs, and Atlas with its pages. */
 const PAGES = /^(settings\w*|jobs|atlas|fleet|services|usage)(:|$)/;

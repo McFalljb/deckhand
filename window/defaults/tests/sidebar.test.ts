@@ -287,12 +287,12 @@ describe("the sidebar's sessions", () => {
     expect(listed()).toContain("Shell, Browser, Idle");
   });
   test("a click on one shows it, and starts it again if its agent has exited", async () => {
-    setUi({ mods_open: true, mods_pending: true });
+    setUi({ plugins_open: true, plugins_pending: true });
     await update({ agents: { agt_10: agent(10, "pi", { activity: { state: "exited", outcome: { result: "done", warnings: [] } } }) } });
     core.on("agent.resume", () => ({ agent: "agt_10" }));
     click(first);
     await settled();
-    expect([sent, ui().mods_open]).toEqual([[{ type: "view.left_tab", tab: "sessions", keep_layout: true }, { type: "session.focus", session: "ses_1" }, { type: "agent.resume", what: { kind: "agent", agent: "agt_10" } }], false]);
+    expect([sent, ui().plugins_open]).toEqual([[{ type: "view.left_tab", tab: "sessions", keep_layout: true }, { type: "session.focus", session: "ses_1" }, { type: "agent.resume", what: { kind: "agent", agent: "agt_10" } }], false]);
   });
   test("a right click anywhere on one opens the menu of its ⋯", () => {
     press("more-session-ses_1");
@@ -718,7 +718,7 @@ describe("retained clicks and replies", () => {
     for (const actions of [null, { can: [] }]) {
       await update({ actions }); focus({}, cx); page({}, cx);
     }
-    expect([sent, ui().mods_open]).toEqual([[], undefined]);
+    expect([sent, ui().plugins_open]).toEqual([[], undefined]);
     await update({ actions: { can: CAN } });
     click(first);
     expect(lastSent()).toEqual({ type: "session.focus", session: "ses_1" });

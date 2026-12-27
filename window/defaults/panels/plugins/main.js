@@ -1,5 +1,5 @@
 // The Mods page: every mod there is, what it may do and what it adds, over the work area. It is open while
-// `ui.mods_open` is set or the left column is on it. Approving a version is not among what it does: the
+// `ui.plugins_open` is set or the left column is on it. Approving a version is not among what it does: the
 // window asks for that itself, in a prompt no script can answer.
 
 import { View, div } from "gpui-kit";
@@ -82,9 +82,9 @@ export default class Mods extends View {
 
     let place = placeOf(store.getState());
     watch((s) => {
-      if (s.ui.mods_open === true) this.cancelling = false;
-      if (s.views.desk?.left_tab === "plugins" && !this.cancelling && s.ui.mods_pending === true) {
-        Promise.resolve().then(() => setUi({ mods_pending: null }));
+      if (s.ui.plugins_open === true) this.cancelling = false;
+      if (s.views.desk?.left_tab === "plugins" && !this.cancelling && s.ui.plugins_pending === true) {
+        Promise.resolve().then(() => setUi({ plugins_pending: null }));
       }
       const was = place;
       place = placeOf(s);
@@ -198,14 +198,14 @@ export default class Mods extends View {
     this.asked = null;
     if (this.question.is_open()) this.question.dismiss();
     // not from within a selector: the watches after it would hear of the changes in the wrong order
-    if (store.getState().ui.mods_open) Promise.resolve().then(() => setUi({ mods_open: false }));
+    if (store.getState().ui.plugins_open) Promise.resolve().then(() => setUi({ plugins_open: false }));
   }
 
   close() {
     const { ui, views } = store.getState();
     const isLeft = views.desk?.left_tab === "plugins";
-    const pending = ui.mods_pending === true;
-    setUi({ mods_open: false, ...(pending ? { mods_pending: null } : {}) });
+    const pending = ui.plugins_pending === true;
+    setUi({ plugins_open: false, ...(pending ? { plugins_pending: null } : {}) });
     if ((isLeft || pending) && canSend("view.left_tab")) {
       if (pending && !isLeft) this.cancelling = true;
       void send({ type: "view.left_tab", tab: "sessions", keep_layout: true }).finally(() => {

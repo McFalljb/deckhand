@@ -50,6 +50,7 @@ fn answer(room: &mut Room, who: Who, command: &Command, about: Target) -> &'stat
     match room.sends(who, command, about) {
         End::Refused(_) => "refuse",
         End::Done => "allow",
+        End::Proposed => "ask",
         End::Asked => {
             room.says_no();
             "ask"

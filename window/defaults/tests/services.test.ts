@@ -74,7 +74,7 @@ describe("Services", () => {
 
   test("Mods or a page of Atlas that was just asked for is not under it", async () => {
     await open();
-    for (const flag of ["mods_open", "jobs_open", "atlas_open"]) {
+    for (const flag of ["plugins_open", "jobs_open", "atlas_open"]) {
       setUi({ [flag]: true });
       expect([flag, isClosed()]).toEqual([flag, true]);
       setUi({ [flag]: false });

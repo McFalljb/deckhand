@@ -1900,7 +1900,7 @@ fn optimistic_open(command: &Command) -> Option<[&'static str; 2]> {
         },
         Command::ViewLeftTab(it) => match it.tab {
             LeftTab::AllJobs | LeftTab::Jobs => Some(["jobs_open", "jobs_pending"]),
-            LeftTab::Plugins => Some(["mods_open", "mods_pending"]),
+            LeftTab::Plugins => Some(["plugins_open", "plugins_pending"]),
             _ => None,
         },
         _ => None,

@@ -91,9 +91,10 @@ pub const fn stays_here(command: CommandName) -> bool {
 }
 
 /// Whether an agent's `Ask` about this command becomes a proposal instead of a question.
-/// Every command about a library item does, except `skill.verify`, which stays a question.
+/// Every command about a library item does (except `skill.verify`, which stays a question),
+/// and `agent.send` holds the message awaiting approval as its own proposal.
 pub const fn proposes(command: CommandName) -> bool {
-    matches!(row(command).about, About::LibraryItem) && !matches!(command, CommandName::SkillVerify)
+    (matches!(row(command).about, About::LibraryItem) && !matches!(command, CommandName::SkillVerify)) || matches!(command, CommandName::AgentSend)
 }
 
 /// What a domain writes for each of its commands. **`Of` is that domain, by its state:** `impl Handle<Settings> for SettingSet`. (Both the

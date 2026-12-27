@@ -114,7 +114,7 @@ function endOf({ exit, last_exit: end }) {
 }
 
 /** Whether the core asks for it, and no other page was asked for since, which the core has not told of yet. @param {State} s */
-export const isOpen = ({ views: { desk, navigation }, ui }) => (desk?.left_tab === "services" || navigation?.focus === "services") && ![ui.jobs_open, ui.mods_open, ui.atlas_open].includes(true);
+export const isOpen = ({ views: { desk, navigation }, ui }) => (desk?.left_tab === "services" || navigation?.focus === "services") && ![ui.jobs_open, ui.plugins_open, ui.atlas_open].includes(true);
 
 export default class Services extends View {
   init(_, cx) {

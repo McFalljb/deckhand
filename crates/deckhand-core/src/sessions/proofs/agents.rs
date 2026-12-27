@@ -176,6 +176,9 @@ impl Hand {
     /// Its integration says that a turn began, or is over.
     pub(super) fn turn(&mut self, agent: AgentId, begins: bool) {
         self.desk.later(Duration::from_millis(5));
+        self.turn_now(agent, begins);
+    }
+    pub(super) fn turn_now(&mut self, agent: AgentId, begins: bool) {
         let fact = if begins { json!({ "fact": "turn_began", "prompt": "Go" }) } else { json!({ "fact": "turn_ended", "how": "finished" }) };
         let its = harness::started(self.desk.model(), agent).unwrap().clone();
         let conversation = Some(ConversationFact { conversation: its.conversation.unwrap(), file: None, folder: None, resumed: None, permission_mode: None, position: None });
@@ -215,6 +218,9 @@ impl Hand {
     /// Its integration reports these.
     pub(super) fn says(&mut self, agent: AgentId, facts: serde_json::Value) {
         self.desk.later(Duration::from_millis(5));
+        self.says_now(agent, facts);
+    }
+    pub(super) fn says_now(&mut self, agent: AgentId, facts: serde_json::Value) {
         let (child, facts) = (self.child(agent), serde_json::from_value(facts).unwrap());
         self.desk.does(|cx| drop(activity::saw(cx, agent, child, deckhand_protocol::activity::Seen { began: None, conversation: None, facts }).unwrap()));
     }
@@ -1841,8 +1847,12 @@ impl Hand {
                 return;
             }
             (Now::Turn(begins), Some(it)) if harness::started(self.desk.model(), it.2).is_some() && self.speaks(it.2) => {
-                self.turn(it.2, begins);
-                return self.is_kept(it.2);
+                self.desk.later(Duration::from_millis(5));
+                if harness::started(self.desk.model(), it.2).is_some() && self.speaks(it.2) {
+                    self.turn_now(it.2, begins);
+                    self.is_kept(it.2);
+                }
+                return;
             }
             (Now::Looks, _) => {
                 let all: Vec<_> = self.desk.there.0.borrow().jobs.keys().copied().collect();

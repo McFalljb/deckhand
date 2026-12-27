@@ -54,7 +54,7 @@ const placeOf = (s) => ({
   wants: wanted(s),
   front: frontOf(s),
   asked: s.ui.atlas_open === true,
-  mods: s.ui.mods_open === true,
+  mods: s.ui.plugins_open === true,
   session: s.views.desk?.session ?? "",
   tab: String(s.ui.atlas_tab),
 });

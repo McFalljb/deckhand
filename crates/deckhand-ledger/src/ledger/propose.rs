@@ -244,7 +244,7 @@ pub(super) struct Approving {
 
 /// Records a proposal in the user's Inbox, or returns the existing card if the same one already waits.
 pub fn propose(cx: &mut Cx<'_>, what: Proposed) -> Result<ProposalId, Refusal> {
-    if !proposes(what.command.name()) {
+    if !library_proposes(what.command.name()) {
         return Err(Refusal::new(ErrorCode::WrongKind, "Only library changes can be proposed."));
     }
     if matches!(cx.caller, Caller::Agent { agent, .. } if agent.machine.is_some()) {
@@ -581,11 +581,16 @@ impl Reviewed {
     }
 }
 
+/// Commands that become a library proposal in the ledger (`agent.send` holds mail via `mail::admit::propose_send` instead).
+pub(super) const fn library_proposes(command: CommandName) -> bool {
+    proposes(command) && !matches!(command, CommandName::AgentSend)
+}
+
 /// Single fail-closed authority over an executable proposal `Command`:
 /// checks that it is a local, proposable library command whose every mutable source and destructive effect is pinned,
 /// and derives the required displayed `scope` and expected `preview` directly from the canonical executable command.
 pub(super) fn review(command: &Command) -> Result<Reviewed, &'static str> {
-    if !proposes(command.name()) {
+    if !library_proposes(command.name()) {
         return Err("stored proposal command is not a library proposal");
     }
     if has_remote_machine(command) {

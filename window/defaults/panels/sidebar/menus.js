@@ -1,5 +1,6 @@
 // The menu owns its targets for as long as it is open, including any prompt it opens.
 import { setUi, store, toast } from "deckhand";
+import { messageTo } from "../modals/agents.js";
 import { startsIn } from "../modals/parts.js";
 import { CHATS, defaultHarness, launch, machineOf, went } from "../overlays/model.js";
 import { openPage, rename } from "../overlays/machines.js";
@@ -159,7 +160,7 @@ export function sessionMenu(view, at, s) {
     ...under(titleOf(s), [
       ["why", reasonOf(s, at.online(s)), () => {}, { off: true }],
       ...conversation(view, s),
-      agent && ["message", "Message…", () => setUi({ message_open: true, message_to: { session } }), { off: !canSend("agent.send") || agent.activity.state === "exited" }],
+      agent && ["message", "Message…", () => setUi(messageTo({ session })), { off: !canSend("agent.send") || agent.activity.state === "exited" }],
       pin(what, s), ...moves.filter(([, , index]) => index >= 0 && index < n).map(([id, label, index]) => action(id, label, { type: "session.pin", what, pinned: true, index })),
       active && action(s.unseen ? "read" : "unread", s.unseen ? "Mark as read" : "Mark as unread", { type: "session.mark_unread", session, unread: !s.unseen, ...(!s.unseen && { tab: active }) }),
       agent && ["restart", "Restart session", () => { if (store.getState().views.agents?.[agent.agent] === agent) void send(restart); }, { off: !canSend(restart.type) }],

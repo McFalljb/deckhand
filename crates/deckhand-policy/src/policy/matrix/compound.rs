@@ -89,7 +89,7 @@ fn what_is_passed_on(on: usize) {
             counts.add(who, &end);
             let now = match end {
                 End::Refused(_) => Decision::Deny,
-                End::Asked => Decision::Ask,
+                End::Asked | End::Proposed => Decision::Ask,
                 End::Done => Decision::Allow,
             };
             assert_eq!(now, right(*who), "{name} from {who:?}, {:?}: {end:?}", settings.level);
@@ -134,6 +134,9 @@ fn a_template_that_is_saved_and_written_out_takes_both_permissions() {
                     End::Asked => {
                         asked += 1;
                         room.is_answered(command, &[WINDOW]);
+                    }
+                    End::Proposed => {
+                        asked += 1;
                     }
                     End::Done => {}
                     End::Refused(it) => panic!("{it:?}"),

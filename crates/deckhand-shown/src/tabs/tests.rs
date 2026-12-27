@@ -328,7 +328,7 @@ fn an_agents_terminal_is_attached_again_once_its_program_runs() {
     tabs.shows(core(1, 1), &shown.step(core(1, 1), &now).unwrap(), &now, true);
     let key = tabs.key(id(1, false)).unwrap();
     let mut again = |state: Option<&str>| {
-        let row = |state| json!({ "agent": "agt_1", "harness": "pi", "role": "tab_agent", "activity": { "state": state, "since": 1, "outcome": { "result": "done", "warnings": [] } }, "placement": "host", "confinement": "none", "tab": "tab_1" });
+        let row = |state| json!({ "agent": "agt_1", "run": 1, "harness": "pi", "role": "tab_agent", "activity": { "state": state, "since": 1, "outcome": { "result": "done", "warnings": [] } }, "placement": "host", "confinement": "none", "tab": "tab_1" });
         let next = Views { agents: views(json!({ "agents": state.map(|state| ("agt_1".to_owned(), row(state))).into_iter().collect::<serde_json::Map<_, _>>() })).agents, ..now.clone() };
         let moved = now.diff(&next)?;
         assert!(moved.tabs.is_none(), "nothing of its tab moves");

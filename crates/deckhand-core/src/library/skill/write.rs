@@ -12,11 +12,12 @@ use deckhand_protocol::{
     authority::Target,
     caller::Caller,
     command::{
+        Command, CommandArgs,
         desk::{Done, NoticeKind},
         library::{AdoptReply, AdoptRow, LedgerKind, SkillGraduate, SkillOp, SkillPurge, SkillRemove, SkillReply, SkillScope, SkillStatus, SkillWrite, ToolScope},
     },
     error::{ErrorCode, Refusal},
-    id::{ChangeId, SkillId},
+    id::{ChangeId, ProposalId, SkillId},
     number::Positive,
     policy::Level,
     text::{Line, Sha256},
@@ -42,7 +43,7 @@ use crate::{
         },
         on,
     },
-    ledger::{self, Change, Image, Part, Seen},
+    ledger::{self, Change, Image, Part, Proposed, Seen},
     memory,
     model::place::{Place, Words},
     policy,
@@ -228,9 +229,48 @@ struct WriteCommitStep {
     announce_draft: bool,
 }
 
+fn propose_skill(cx: &mut Cx<'_>, skill: &SkillId, summary: String, why: Option<&str>, scope: OrAll<ToolScope>, cmd: Command) -> Result<ProposalId, Refusal> {
+    ledger::propose(
+        cx,
+        Proposed {
+            kind: Line::new("skill").unwrap(),
+            summary: Words::new(&summary),
+            why: why.map(Words::new),
+            preview: None,
+            target: Some(Words::new(skill.local.as_str())),
+            scope,
+            command: cmd,
+            signature: None,
+            similar_to: None,
+            room: None,
+            locked: false,
+            conversation: None,
+            plugin: None,
+        },
+    )
+}
+
 impl Handle<Library> for SkillWrite {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about_skill(cx, &self.skill)
+    }
+
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<SkillReply> {
+        self.check().map_err(|why| Refusal::new(ErrorCode::BadArguments, why))?;
+        refuse_deckhands_own(&self.skill)?;
+        if self.locked.is_some() && !is_local_user(cx.caller) {
+            return Err(Refusal::new(ErrorCode::UserOnly, "Only the user at this machine can lock or unlock a skill."));
+        }
+        if let Some(scope) = &self.scope {
+            check_scope_caller(cx, scope)?;
+        }
+        let skill = self.skill.clone();
+        let version = self.version.map_or(0, |v| v.get());
+        let summary = format!("{} {skill}", Self::NAME.about());
+        let why = self.why.as_ref().map(|w| w.as_str().to_owned());
+        let scope = self.scope.clone().unwrap_or(OrAll::ALL);
+        let proposal = propose_skill(cx, &skill, summary, why.as_deref(), scope, self.into())?;
+        Ok(SkillReply { skill, version, status: SkillStatus::Draft, change: None, proposal: Some(proposal) }.into())
     }
 
     fn run(self, cx: &mut Cx<'_>) -> Outcome<SkillReply> {
@@ -504,6 +544,16 @@ impl Handle<Library> for SkillGraduate {
         about_skill(cx, &self.skill)
     }
 
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<SkillReply> {
+        refuse_deckhands_own(&self.skill)?;
+        let skill = self.skill.clone();
+        let version = self.version.map_or(0, |v| v.get());
+        let summary = format!("{} {skill}", Self::NAME.about());
+        let why = self.why.as_ref().map(|w| w.as_str().to_owned());
+        let proposal = propose_skill(cx, &skill, summary, why.as_deref(), OrAll::ALL, self.into())?;
+        Ok(SkillReply { skill, version, status: SkillStatus::Active, change: None, proposal: Some(proposal) }.into())
+    }
+
     fn run(self, cx: &mut Cx<'_>) -> Outcome<SkillReply> {
         let name = refuse_deckhands_own(&self.skill)?;
         let root = skills_root(cx.model)?;
@@ -586,6 +636,22 @@ struct ScopeLookStep {
 impl Handle<Library> for SkillScope {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about_skill(cx, &self.skill)
+    }
+
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<SkillReply> {
+        refuse_deckhands_own(&self.skill)?;
+        if self.atlas_may_change.is_some() && !is_local_user(cx.caller) {
+            return Err(Refusal::new(ErrorCode::UserOnly, "Only the user at this machine can change whether Atlas may edit a skill."));
+        }
+        if let Some(scope) = &self.scope {
+            check_scope_caller(cx, scope)?;
+        }
+        let skill = self.skill.clone();
+        let version = self.version.map_or(0, |v| v.get());
+        let summary = format!("{} {skill}", Self::NAME.about());
+        let scope = self.scope.clone().unwrap_or(OrAll::ALL);
+        let proposal = propose_skill(cx, &skill, summary, None, scope, self.into())?;
+        Ok(SkillReply { skill, version, status: SkillStatus::Active, change: None, proposal: Some(proposal) }.into())
     }
 
     fn run(self, cx: &mut Cx<'_>) -> Outcome<SkillReply> {
@@ -885,6 +951,14 @@ impl Handle<Library> for SkillRemove {
         about_skill(cx, &self.skill)
     }
 
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<AdoptReply> {
+        refuse_deckhands_own(&self.skill)?;
+        let skill = self.skill.clone();
+        let summary = format!("{} {skill}", Self::NAME.about());
+        let proposal = propose_skill(cx, &skill, summary, None, OrAll::ALL, self.into())?;
+        Ok(AdoptReply { items: vec![], digest: Sha256([0; 32]), done: false, change: None, proposal: Some(proposal) }.into())
+    }
+
     fn run(self, cx: &mut Cx<'_>) -> Outcome<AdoptReply> {
         if let Some(native_arg) = &self.native {
             let target = cx.place(native_arg, None)?;
@@ -922,6 +996,14 @@ impl Handle<Library> for SkillPurge {
 
     fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
         Some(Warning::new(&self.skill, format!("Permanently delete archived skill {} and its backups? This can't be undone.", self.skill)))
+    }
+
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        refuse_deckhands_own(&self.skill)?;
+        let skill = self.skill.clone();
+        let summary = format!("{} {skill}", Self::NAME.about());
+        propose_skill(cx, &skill, summary, None, OrAll::ALL, self.into())?;
+        Ok(Done {}.into())
     }
 
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {

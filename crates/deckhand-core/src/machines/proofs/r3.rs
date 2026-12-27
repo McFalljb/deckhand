@@ -670,7 +670,8 @@ fn incoming_boundary_enforces_ids_all_four_path_replies_and_nested_job_host_path
     // 4. `ViewGate` rejects `start.machines`, local `FileArg`, AND nested job `last.blocked[].folder` / `last.opened[].folder`
     // in FULL, LARGE, and DELTA views!
     let mut gate = ViewGate::new(peer, ConnGen::FIRST);
-    let bad_start = Views { start: Some(StartView { everywhere: vec![], projects: vec![], machines: Some(vec![MachineStart { machine: third, rows: vec![] }]), last: None }), ..Views::default() };
+    let bad_start =
+        Views { start: Some(StartView { everywhere: vec![], projects: vec![], machines: Some(vec![MachineStart { machine: third, rows: vec![] }]), last: None, installer: None }), ..Views::default() };
     assert_eq!(gate.take_full(ConnGen::FIRST, ViewFull { at: rev(1, 1), views: bad_start }, 128, now), GateAction::Skip);
 
     let secret_host = HostPath::new("/Users/victim/private").unwrap();

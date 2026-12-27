@@ -87,7 +87,7 @@ export const tab = (n: number, title: string, { shows = {}, ...more }: any = {},
   tab: where(`tab_${n}`), session: where(`ses_${Math.floor(n / 10)}`), title, mark: "quiet", unseen: false, placement: "host", preview: false, pinned: false, shows: { kind: "agent", agent: where(`agt_${n}`), ...shows }, ...more,
 });
 export const agent = (n: number, harness: string, more: object = {}, where = (id: string) => id) => ({
-  agent: where(`agt_${n}`), harness, role: "tab_agent", activity: { state: "idle" }, placement: "host", confinement: "none", tab: where(`tab_${n}`), session: where(`ses_${Math.floor(n / 10)}`), ...more,
+  agent: where(`agt_${n}`), run: 1, harness, role: "tab_agent", activity: { state: "idle" }, placement: "host", confinement: "none", tab: where(`tab_${n}`), session: where(`ses_${Math.floor(n / 10)}`), ...more,
 });
 export const conversation = (n: number, title: string, more: object = {}) => ({ conversation: `conv_${n}`, harness: "pi", title, changed: NOW - HOUR, hidden: false, gone: false, ...more });
 export const checkout = (path: string, branch: string, work: object = {}, more: object = {}) => ({ path, main: path === "/me/deckhand", can_remove: true, git: { bare: false, detached: false, locked: false, missing: false, forgettable: false, branch }, work: { changed: 0, merged: false, ...work }, ...more });

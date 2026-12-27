@@ -92,7 +92,7 @@ export const [{ default: Mods }, model] = await load(
     "deckhand-ui": { ...make(COMPONENTS, element), ...make(["InputState", "SelectState", "OverlayState"], (kind, args) => new State(kind, args)) },
     deckhand: { ...make(["ModSlot"], element), ACTIONS: [], watch, setUi, command: asks, toast: (text: string) => void toasts.push(text), get store() { return on.store; } },
   },
-  "panels/mods/main.js", "panels/mods/model.js",
+  "panels/plugins/main.js", "panels/plugins/model.js",
 );
 
 /** Some of what is seen, changed: a view keeps what isn't named, but `plugins` is all there are. `undefined` takes a view away. */
@@ -128,7 +128,7 @@ export async function start(views: { [view: string]: any } = {}) {
 /** And opened by a panel, unless the left column has it open. */
 export async function open(views: { [view: string]: any } = {}) {
   await start(views);
-  if (views.desk?.left_tab !== "plugins") setUi({ mods_open: true });
+  if (views.desk?.left_tab !== "plugins") setUi({ plugins_open: true });
   await settle();
 }
 export const of = (type: string) => sent.filter((one) => one.type === type);

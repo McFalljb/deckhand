@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { Core } from "../../net/core.ts";
 import { textOf } from "../../net/frames.ts";
-import type { FileArg, FileRow, FileRows, RecoverableRow, SessionId, TrashedFile } from "../../net/protocol.ts";
+import type { FileArg, FileRow, FileRows, RecoverableRow, SessionId, TrashId, TrashedFile } from "../../net/protocol.ts";
 import { Badge, Button, Card, FIELD, Section } from "../../ui/kit.tsx";
 import { usePage, useViews } from "../app/context.ts";
 import { TwoTexts } from "../doc/Disk.tsx";
@@ -24,7 +24,7 @@ export interface FileClipboard {
 export interface TrashBatch {
   readonly id: number;
   readonly root: FileArg;
-  readonly items: readonly TrashedFile[];
+  readonly items: readonly (TrashedFile & { readonly trash: TrashId })[];
 }
 export interface FileWorkState {
   readonly gen: number;
@@ -226,8 +226,11 @@ export function FileActionBar(props: {
     const ended = await page.run("file.trash", { paths });
     if (work.getState().gen !== gen || ended.end !== "ok") return;
     const { trashed, failed } = ended.reply;
+    const restorable = trashed.filter((it): it is TrashedFile & { readonly trash: TrashId } => it.trash !== undefined);
     if (trashed.length) {
-      work.setState((s) => (s.gen !== gen ? s : { ...s, nextId: s.nextId + 1, lastTrashed: { id: s.nextId, root: trashRoot, items: trashed } }));
+      if (restorable.length) {
+        work.setState((s) => (s.gen !== gen ? s : { ...s, nextId: s.nextId + 1, lastTrashed: { id: s.nextId, root: trashRoot, items: restorable } }));
+      }
       if (!deadRef.current && rootRef.current === trashRoot) {
         const gone = new Set(trashed.map((it) => it.path));
         props.onSelect(paths.filter((p) => !gone.has(p)));
@@ -243,7 +246,7 @@ export function FileActionBar(props: {
     const { gen } = work.getState();
     const activeBatch = lastTrashed;
     const items = [...activeBatch.items];
-    const failed: { readonly item: TrashedFile; readonly why: string }[] = [];
+    const failed: { readonly item: TrashedFile & { readonly trash: TrashId }; readonly why: string }[] = [];
     let okCount = 0;
     for (const item of items) {
       if (work.getState().gen !== gen) return;

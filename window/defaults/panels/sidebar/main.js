@@ -11,7 +11,7 @@ import { Info, Prompt } from "./dialogs.js";
 import { agentIn, harnessName, iconOf, isAtlas, machineOf, runsIn, shows } from "../modals/parts.js";
 import { repair } from "../overlays/machines.js";
 import { went } from "../overlays/model.js";
-import { isCandidate } from "../mods/model.js";
+import { isCandidate } from "../plugins/model.js";
 import { folderMenu, kindFilter, machineMenu, newFolder, newMenu, newProject, projectMenu, projectsFilter, savedMenu, sessionMenu, sessionsFilter, startIn } from "./menus.js";
 import {
   FILTERS, KINDS, NO_FILTER, ago, branchOf, filterLabel, gitNotes, groupsOf, harness, isAsking, isNarrowed, isUrgent, isWaiting, machineAction, pinned, machineTone, machineTree, markOf, needsUser,
@@ -287,9 +287,9 @@ export default class Sidebar extends View {
   focusSession(s) {
     if (!current(s) || !canSend("session.focus")) return;
     const { ui } = store.getState();
-    if (ui.jobs_open || ui.mods_open || ui.atlas_open || ui.jobs_pending || ui.mods_pending) {
-      setUi({ jobs_open: false, mods_open: false, atlas_open: false, jobs_pending: null, mods_pending: null });
-      if (ui.jobs_pending || ui.mods_pending) void send({ type: "view.left_tab", tab: "sessions", keep_layout: true });
+    if (ui.jobs_open || ui.plugins_open || ui.atlas_open || ui.jobs_pending || ui.plugins_pending) {
+      setUi({ jobs_open: false, plugins_open: false, atlas_open: false, jobs_pending: null, plugins_pending: null });
+      if (ui.jobs_pending || ui.plugins_pending) void send({ type: "view.left_tab", tab: "sessions", keep_layout: true });
     }
     const session = s.session;
     const agent = s.agent;
@@ -961,9 +961,9 @@ export default class Sidebar extends View {
     const left = this.leftTab.value;
     const page = (tab) => () => {
       if (!canSend("view.left_tab")) return;
-      if (tab === "all_jobs") setUi({ jobs_open: true, jobs_pending: true, mods_open: false, atlas_open: false });
-      else if (tab === "plugins") setUi({ mods_open: true, mods_pending: true, jobs_open: false, atlas_open: false });
-      else if (tab === "services") setUi({ jobs_open: false, mods_open: false, atlas_open: false });
+      if (tab === "all_jobs") setUi({ jobs_open: true, jobs_pending: true, plugins_open: false, atlas_open: false });
+      else if (tab === "plugins") setUi({ plugins_open: true, plugins_pending: true, jobs_open: false, atlas_open: false });
+      else if (tab === "services") setUi({ jobs_open: false, plugins_open: false, atlas_open: false });
       void send({ type: "view.left_tab", tab, keep_layout: true });
     };
     const docks = (at.v.workspaces?.docks ?? []).length;

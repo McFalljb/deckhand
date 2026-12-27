@@ -84,6 +84,8 @@ struct Play {
     lost: Option<&'static str>,
     /// Each that was done, as it was sent.
     ran: Vec<Command>,
+    /// It proposed instead of running.
+    proposed: bool,
     /// It ran because a grant of the user's answered.
     granted: bool,
     /// It has this one done, and is over when that is.
@@ -91,7 +93,7 @@ struct Play {
 }
 impl From<Target> for Play {
     fn from(about: Target) -> Self {
-        Self { about, lost: None, ran: vec![], granted: false, part: None }
+        Self { about, lost: None, ran: vec![], proposed: false, granted: false, part: None }
     }
 }
 thread_local! {
@@ -118,6 +120,10 @@ impl AnyCommand for Played {
     }
     fn asks(&self, cx: &Cx<'_>) -> String {
         cx.asked().name().about().into()
+    }
+    fn propose(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
+        play(cx.asked(), |it| it.proposed = true);
+        Ok(Told::Reply(done()))
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
         play(cx.asked(), |it| (it.ran.push(cx.asked().clone()), it.granted = cx.granted()));
@@ -153,6 +159,7 @@ enum How {
 enum End {
     Refused(Refusal),
     Asked,
+    Proposed,
     Done,
 }
 /// A core, and everybody who is connected to it.
@@ -248,15 +255,21 @@ impl Room {
         self.desk.hears(&mut self.all[who])
     }
     /// Somebody sends a command that is about this.
-    fn sends(&mut self, who: Who, command: &Command, play: impl Into<Play>) -> End {
+    fn sends(&mut self, who: Who, command: &Command, played: impl Into<Play>) -> End {
         let name = command.name();
         PLAYS.with_borrow_mut(|plays| {
             plays.clear();
-            plays.insert(name, play.into());
+            plays.insert(name, played.into());
         });
         let end = match &self.asks(who, command)[..] {
             [CoreMessage::Result(ResultMessage { result, .. })] => match result {
-                Said::Final(Finally { answer: Final::Ok(_) }) => End::Done,
+                Said::Final(Finally { answer: Final::Ok(_) }) => {
+                    if play(command, |it| it.proposed) {
+                        End::Proposed
+                    } else {
+                        End::Done
+                    }
+                }
                 Said::Final(Finally { answer: Final::Refused(refused) }) => End::Refused(refused.refusal.clone()),
                 Said::NeedsConfirmation(_) => End::Asked,
                 other => panic!("{name}: {other:?}"),
@@ -276,7 +289,13 @@ impl Room {
         let end = match &self.asks(who, whole)[..] {
             [CoreMessage::Result(ResultMessage { result: Said::Pending(_), .. }), rest @ ..] => match rest {
                 [] => End::Asked,
-                [CoreMessage::Finished(Finished { answer: Final::Ok(_), .. })] => End::Done,
+                [CoreMessage::Finished(Finished { answer: Final::Ok(_), .. })] => {
+                    if play(command, |it| it.proposed) {
+                        End::Proposed
+                    } else {
+                        End::Done
+                    }
+                }
                 [CoreMessage::Finished(Finished { answer: Final::Refused(refused), .. })] => End::Refused(refused.refusal.clone()),
                 other => panic!("{}: {other:?}", command.name()),
             },
@@ -403,6 +422,7 @@ impl Counts {
         let how = match end {
             End::Refused(refusal) => format!("{}", refusal.code()),
             End::Asked => "asked".into(),
+            End::Proposed => "proposed".into(),
             End::Done => "done".into(),
         };
         *self.0.entry((format!("{who:?}"), how)).or_default() += 1;

@@ -120,14 +120,14 @@ impl<'a> Cx<'a> {
             Verdict::Ask => true,
             Verdict::Allow | Verdict::Granted => false,
         };
-        // For a local agent, an `Ask` about a local `LibraryItem` becomes a proposal (except `skill.verify`).
+        // For a local agent, an `Ask` about a local `LibraryItem` (except `skill.verify`) or `agent.send` becomes a proposal.
         // Visiting remote agents (`agent.machine.is_some()`) never route into local proposals.
         // Even if `warns` is present, nobody is asked twice: the user sees any warning on approval.
         if asks
             && matches!(asked.caller, Caller::Agent { agent, .. } if agent.machine.is_none())
             && matches!(whose, Whose::Ours(_))
             && proposes(asked.command.name())
-            && matches!(about.is, Is::LibraryItem { .. })
+            && (matches!(about.is, Is::LibraryItem { .. }) || asked.command.name() == deckhand_protocol::command::CommandName::AgentSend)
         {
             return Ok(May::Propose);
         }

@@ -33,13 +33,14 @@ export const METHOD_NAMES = ["Worktree", "Copy", "Symlink"];
 /** What each way means for the folder it comes from. @type {Record<Method, string>} */
 export const EXPLAINED = {
   worktree: "A separate checkout. Its branches, commits and stashes are in the original repository.",
+  clone: "A separate clone of the repository, independent from the original.",
   copy: "A snapshot of the folder, without Git history or sign-in files.",
   symlink: "The original folder itself, not a copy: every edit reaches it.",
 };
 
 const hasBranch = (/** @type {Method} */ method) => method === "worktree";
 /** Whether work in the dock reaches the original. */
-const isLive = (/** @type {Method} */ method) => method !== "copy";
+const isLive = (/** @type {Method} */ method) => method !== "copy" && method !== "clone";
 
 /** How many folders a dock can have. */
 export const MOST = 32;

@@ -107,7 +107,7 @@ test("a reply stays with its agent across sheets and refusals, and a late yes cl
 
 test("Tabs and the inspector show activity, child agents, tasks, todos, questions and Read", async () => {
   const agent = { ...desk().agents!.agt_1!, last_message: "short", activity: { state: "waiting_on_background", what: ["task_1"] }, tasks: [{ task: "task_1", title: "Compile", kind: "command", started: 1 }], context: { used: 21, window: 90, estimated: false, at: 1 } } satisfies NonNullable<Views["agents"]>["agt_1"];
-  const views: Views = { agents: { agt_1: agent, agt_2: { ...desk().agents!.agt_2!, parent: "agt_1", title: "Helper" } }, tabs: { tab_10: tab("tab_10", "ses_1", agentIn(1, { todos: [{ state: "working", text: "Check docs" }], action_items: [SAY_MORE], banner: { kind: "silent", text: "No report" } })) } };
+  const views: Views = { agents: { agt_1: agent, agt_2: { ...desk().agents!.agt_2!, parent: "agt_1", title: "Helper" } }, tabs: { tab_10: tab("tab_10", "ses_1", agentIn(1, { todos: [{ state: "working", text: "Check docs" }], action_items: [SAY_MORE], banner: { kind: "silent", text: "No report", revision: "1" } })) } };
   for (const isPhone of [true, false]) await onScreen({ isPhone, views }, async ({ hand, core }) => {
     core.on("agent.status", () => ({ agent, tail: [{ turn: 1, speaker: "agent", text: "**complete**\n\nresponse" }, { turn: 2, speaker: "tool", text: "irrelevant" }] }));
     await hand.press(/^Session 1/);

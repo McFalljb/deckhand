@@ -107,9 +107,9 @@ pub(super) const ENDS: [(Who1, &str); 8] = [
     (Who1::Here, "done user_only"),
     (Who1::Browser, "asked done user_only"),
     (Who1::Elsewhere, "done user_only"),
-    (Who1::Atlas, "asked done muted not_found not_permitted taken_over user_only"),
+    (Who1::Atlas, "asked done muted not_found not_permitted proposed taken_over user_only"),
     (Who1::Job, "done muted not_found not_permitted out_of_reach taken_over unattended user_only"),
-    (Who1::Tab, "asked done muted not_found not_permitted out_of_reach taken_over user_only"),
+    (Who1::Tab, "done muted not_found not_permitted out_of_reach proposed taken_over user_only"),
     (Who1::Script, "asked done not_permitted taken_over user_only"),
     (Who1::Plugin, "asked done taken_over user_only"),
 ];
@@ -159,7 +159,7 @@ fn each(what: &str, how: How, settings: &[Settings], mut cases: Vec<[usize; 4]>)
             counts.add(&case.who, &end);
             let now = match end {
                 End::Refused(_) => Decision::Deny,
-                End::Asked => Decision::Ask,
+                End::Asked | End::Proposed => Decision::Ask,
                 End::Done => Decision::Allow,
             };
             let right = match case.right(&v1, case.who) {
@@ -281,7 +281,7 @@ fn who_is_asked_before_agents_start_anew_is_as_it_was() {
             let at = |is| Target::new(Reach::SameProject, is);
             let is = |end: &End| match end {
                 End::Refused(_) => Decision::Deny,
-                End::Asked => Decision::Ask,
+                End::Asked | End::Proposed => Decision::Ask,
                 End::Done => Decision::Allow,
             };
             let ended = Target { harmless: true, ..at(Is::NewAgent { beside: true, started: false, other_account: false }) };
@@ -289,8 +289,9 @@ fn who_is_asked_before_agents_start_anew_is_as_it_was() {
             // (with a prompt it is told something, and v1 had none there: that is a message)
             let told = Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false };
             let [message, prompt] = [(CommandName::AgentSend, at(told)), (CommandName::AgentResume, Target { harmless: false, ..ended })].map(|(command, about)| {
-                let end = is(&room.sends(sender, &commands[&command], about));
-                if end == Decision::Ask {
+                let raw = room.sends(sender, &commands[&command], about);
+                let end = is(&raw);
+                if raw == End::Asked {
                     room.says_no();
                 }
                 end

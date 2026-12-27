@@ -402,7 +402,7 @@ fn an_agents_terminal_comes_once_its_program_runs() {
             let terminal = desk.terminal(SEVEN);
             assert_eq!(desk.cx.read_entity(&terminal, |t, _| t.state()), StreamState::Closed);
         }
-        let row = json!({ "agent": "agt_1", "harness": "pi", "role": "tab_agent", "activity": { "state": "idle" }, "placement": "host", "confinement": "none", "session": "ses_1", "tab": SEVEN });
+        let row = json!({ "agent": "agt_1", "run": 1, "harness": "pi", "role": "tab_agent", "activity": { "state": "idle" }, "placement": "host", "confinement": "none", "session": "ses_1", "tab": SEVEN });
         desk.shown = of(desk.shown.take(), json!({ "agents": { "agt_1": row } }));
         desk.core.shows(&desk.shown);
         desk.settle();
@@ -712,7 +712,7 @@ fn the_last_tab_the_user_closed_comes_back() {
     let (one, two, others) = (("tab_7", page_tab("https://a.test/x")), ("tab_8", json!({ "kind": "agent", "agent": "agt_1" })), ("tab_9", shell_tab()));
     let mut desk = Desk::new(json!([]));
     let agent = json!({
-        "agent": "agt_1", "harness": "codex", "role": "tab_agent", "activity": { "state": "idle" }, "placement": "host", "confinement": "none", "session": "ses_1", "tab": "tab_8", "conversation": "conv_0123"
+        "agent": "agt_1", "run": 1, "harness": "codex", "role": "tab_agent", "activity": { "state": "idle" }, "placement": "host", "confinement": "none", "session": "ses_1", "tab": "tab_8", "conversation": "conv_0123"
     });
     desk.shown["agents"] = json!({ "agt_1": agent });
     let shows = |desk: &mut Desk, tabs: &[&(&str, Value)]| drop(desk.views(views_of(&tabs.iter().map(|it| (*it).clone()).collect::<Vec<_>>())));

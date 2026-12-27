@@ -205,7 +205,7 @@ restore             | required | pr-smoke,smoke        |   23 | src/core/titles.
 run-home            | full     | test-data             |   15 | src/core/home.odin window/defaults/panels/work/* src/core/agent.odin tests/scripts/run.sh tests/scripts/home.txt | tests/scripts/run.sh tests/scripts/home.txt
 sign-dr             | full     |                       |    2 | src/trust/* scripts/sign.sh tests/sign-dr/* tests/scripts/sign-dr.sh
 settings            | required |                       |   20 | src/core/settings_files.odin src/core/settings_registry.odin src/core/files.odin window/defaults/panels/settings/* tests/scripts/settings.* src/core/ui_files_core.odin
-mods-page           | full     |                       |   15 | src/core/mod_open.odin window/defaults/panels/mods/* window/defaults/panels/sidebar/* src/core/mod_host.odin tests/scripts/mods-page.*
+mods-page           | full     |                       |   15 | src/core/mod_open.odin window/defaults/panels/plugins/* window/defaults/panels/sidebar/* src/core/mod_host.odin tests/scripts/mods-page.*
 setup               | required |                       |   21 | src/core/folders.odin src/core/claude_accounts.odin window/defaults/panels/jobs/* tests/scripts/setup* tests/scripts/fake-pi-json.py src/core/ui_setup_core.odin
 sidebar             | full     |                       |   35 | src/core/sidebar.odin window/defaults/panels/sidebar/* src/core/titles.odin window/defaults/assets/* src/core/icons_core.odin tests/scripts/sidebar* src/core/ui_sidebar_core.odin
 subagents-v2        | full     |                       |   20 | src/core/subagent_profiles.odin src/core/subagent_frontmatter.odin src/core/subagent_export.odin src/parsers/frontmatter.odin tests/scripts/subagents-v2.*

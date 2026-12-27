@@ -300,7 +300,7 @@ describe("Inbox", () => {
   test("not read, not readable, and nothing there are three things", async () => {
     core.on("agent.rule.list", () => refuse("internal"));
     await open("inbox", { atlas: undefined, library: { refreshing: true }, plugins: undefined, attention: undefined, settings: undefined });
-    expect([says("Not read yet: proposals, skills, mods."), texts().includes("Nothing waits for you"), control("atlas-restart"), texts().filter((text) => text === "Not read yet").length]).toEqual([true, false, undefined, 2]);
+    expect([says("Not read yet: proposals, skills, plugins."), texts().includes("Nothing waits for you"), control("atlas-restart"), texts().filter((text) => text === "Not read yet").length]).toEqual([true, false, undefined, 2]);
     const none = { atlas: { proposals: [] }, library: { skills: [], refreshing: false }, plugins: undefined, attention: { proposals: 0 } };
     await open("inbox", { ...none, atlas: { proposals: [], proposals_problem: "proposals.json is cut off." } });
     expect([texts().includes("The proposals could not be read: proposals.json is cut off."), texts().includes("Nothing waits for you")]).toEqual([true, false]);
@@ -496,7 +496,7 @@ describe("Activity & Audit", () => {
     // Mods are not sent away from under it
     await open("memory");
     take();
-    setUi({ mods_open: true });
+    setUi({ plugins_open: true });
     await settle();
     expect([take(), asked()]).toEqual([[], false]);
     // a regular session leaves it, and one that is first told of does not

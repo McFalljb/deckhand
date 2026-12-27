@@ -76,7 +76,7 @@ impl DeckhandApp {
         }
         let n = &about.notice;
         let close_pages = |shell: &Entity<Shell>, cx: &mut Context<Self>| {
-            let pages = ["settings_open", "jobs_open", "mods_open", "atlas_open"].map(|page| (page.to_owned(), false.into()));
+            let pages = ["settings_open", "jobs_open", "plugins_open", "atlas_open"].map(|page| (page.to_owned(), false.into()));
             shell.update(cx, |shell, cx| shell.set_ui(pages.into_iter().collect(), cx));
         };
         let Some(session) = n.session else {

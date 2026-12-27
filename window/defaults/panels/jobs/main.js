@@ -156,7 +156,7 @@ export default class Jobs extends View {
       s.views.desk?.session ?? "",
       s.ui.atlas_open === true,
       s.ui.jobs_open === true,
-      s.ui.mods_open === true,
+      s.ui.plugins_open === true,
     ].join(" ");
     let followKey = followOf(store.getState());
     this.follow();
@@ -274,7 +274,7 @@ export default class Jobs extends View {
       left,
       home: state.views.desk?.atlas_open === true,
       atlas: state.ui.atlas_open === true,
-      mods: state.ui.mods_open === true,
+      mods: state.ui.plugins_open === true,
       session: state.views.desk?.session ?? "",
     };
     this.was = now;

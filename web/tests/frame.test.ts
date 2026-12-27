@@ -368,7 +368,7 @@ const EVERY: { readonly [name: string]: (it: OnScreen) => Promise<unknown> } = {
   "what was changed": async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Log")),
   settings: ({ hand }) => hand.press("Settings"),
   "agent chat": async ({ hand, core, isPhone }) => {
-    core.show({ chat: { agt_1: {} }, tabs: { ...desk().tabs, tab_10: tab("tab_10", "ses_1", agentIn(1, { banner: { kind: "silent", text: "Not reporting" } })) } });
+    core.show({ chat: { agt_1: {} }, tabs: { ...desk().tabs, tab_10: tab("tab_10", "ses_1", agentIn(1, { banner: { kind: "silent", text: "Not reporting", revision: "1" } })) } });
     await hand.press(/^Session 1/);
     if (isPhone) await hand.press(/^Tabs,/);
   },
@@ -410,7 +410,7 @@ const NOT_HERE: { readonly [what: string]: string } = {
   "the link": "request.outcome",
   "the views say it": "state.get help wait notice.list agent.list agent.held agent.capabilities agent.rule.list doc.state file.list dock.list job.list browser.tabs app.list proposal.list proposal.rejected grant.list",
   "the page does it itself": "terminal.copy_selection terminal.open_link terminal.send_text view.focus view.layout view.panel view.panel_collapse view.sidebar view.fold view.expand_row view.sort view.filter view.left_tab view.page_detail doc.goto doc.wrap doc.scroll doc.open_markdown doc.view_source doc.follow_link file.copy_path comment.keep",
-  "only the machine shows it": "tab.keep tab.move pane.split pane.close pane.focus pane.resize pane.equalize pane.zoom atlas.show atlas.pick_model atlas.set_model atlas.set_name atlas.overview setup.open quit update.check update.skip update.later update.download browser.open browser.navigate browser.back browser.forward browser.reload browser.stop browser.read browser.screenshot browser.wait browser.console browser.network browser.click browser.hover browser.type browser.press browser.scroll browser.select browser.upload browser.zoom browser.find browser.find_close browser.edit browser.devtools browser.stop_agent app.open app.restart app.input app.events app.call app.screenshot app.inspect grant.create grant.pause grant.resume grant.revoke grant.narrow grant.undo_group changes.discard",
+  "only the machine shows it": "tab.keep tab.move pane.split pane.close pane.focus pane.resize pane.equalize pane.zoom atlas.show atlas.pick_model atlas.set_model atlas.set_name atlas.overview quit update.check update.skip update.later update.download browser.open browser.navigate browser.back browser.forward browser.reload browser.stop browser.read browser.screenshot browser.wait browser.console browser.network browser.click browser.hover browser.type browser.press browser.scroll browser.select browser.upload browser.zoom browser.find browser.find_close browser.edit browser.devtools browser.stop_agent app.open app.restart app.input app.events app.call app.screenshot app.inspect grant.create grant.pause grant.resume grant.revoke grant.narrow grant.undo_group changes.discard",
   "agents and scripts": "memory.sql ledger.check skill.list skill.lint skill.record_use agent.profile.list library.instruction_plan library.tools library.template_apply library.template_sync library.adoptions file.show",
   "nobody yet": "request.cancel",
   "package authors and the window's own plugin panes": "plugin.check plugin.propose plugin.revert plugin.open",

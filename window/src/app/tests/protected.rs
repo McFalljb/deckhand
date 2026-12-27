@@ -68,7 +68,7 @@ fn a_panel_may_request_review_but_cannot_choose_the_package_or_approve_it() {
 fn a_notification_waits_for_the_views_and_never_leaves_a_draft() {
     let mut desk = Desk::new(json!([]));
     let agent =
-        json!({"agent":"agt_1","harness":"pi","role":"tab_agent","activity":{"state":"working"},"placement":"host","confinement":"none","session":"ses_1","tab":"tab_7","conversation":"conv_first"});
+        json!({"agent":"agt_1","run":1,"harness":"pi","role":"tab_agent","activity":{"state":"working"},"placement":"host","confinement":"none","session":"ses_1","tab":"tab_7","conversation":"conv_first"});
     let tab = tab("tab_7", json!({"kind":"agent","agent":"agt_1","action_items":[{"asked":{"item":"q|1","question":"Which?"},"state":{"state":"open"},"rev":2,"free_text":true}]}));
     desk.views(json!({"tabs":{"tab_7":tab},"agents":{"agt_1":agent}}));
     let notice = json!({"kind":"waiting","title":"Waiting","body":"Which?","shown":true,"in_front":true,"sound":"none","session":"ses_1","tab":"tab_7","agent":"agt_1","item":"q|1","rev":2});

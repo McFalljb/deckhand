@@ -27,8 +27,8 @@ export function Agent({ tab, shows, showActionItems = true }: { tab: TabRow; sho
   return <>
     <Section title="Agent" end={<MarkBadge mark={tab.mark} />}>
       {row ? <Details row={row} /> : <Empty>Starting…</Empty>}
-      {banner && <div key={banner.text} class="flex flex-wrap items-center gap-2 px-3 text-md text-warning">
-        {banner.text}<Run command="agent.dismiss_banner" args={{ agent: agent as `agt_${string}` }}>Dismiss banner</Run>
+      {banner && <div key={`${banner.kind}:${banner.revision ?? ""}:${banner.text}`} class="flex flex-wrap items-center gap-2 px-3 text-md text-warning">
+        {banner.text}{banner.revision !== undefined && <Run command="agent.dismiss_banner" args={{ agent: agent as `agt_${string}`, kind: banner.kind, revision: banner.revision }}>Dismiss banner</Run>}
       </div>}
     </Section>
     {showActionItems && shows.action_items?.length ? <Section title="Action items"><div class="flex flex-col gap-3 px-3"><ActionItems tab={tab.tab} shows={shows} /></div></Section> : null}

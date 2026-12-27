@@ -15,7 +15,10 @@ use std::{
 
 use deckhand_protocol::{
     authority::{Is, Target},
-    command::library::{LedgerKind, SkillFiles, SkillProblem, SkillStatus, SkillTrust, SkillsTrusted},
+    command::{
+        CommandArgs,
+        library::{LedgerKind, SkillFiles, SkillProblem, SkillStatus, SkillTrust, SkillsTrusted},
+    },
     error::{ErrorCode, Refusal},
     id::SkillId,
     number::Count,
@@ -486,6 +489,39 @@ impl Handle<Library> for SkillTrust {
             OrAll::This(OneSkill { skill }) => about_skill(cx, skill),
             OrAll::All(_) => Ok(Target::new(Reach::OwnSession, Is::LibraryItem { granted: false })),
         }
+    }
+
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<SkillsTrusted> {
+        let target = match &self.which {
+            OrAll::This(OneSkill { skill }) => {
+                refuse_deckhands_own(skill)?;
+                Some(crate::model::place::Words::new(skill.local.as_str()))
+            }
+            OrAll::All(_) => None,
+        };
+        let summary = match &self.which {
+            OrAll::This(OneSkill { skill }) => format!("{} {skill}", Self::NAME.about()),
+            OrAll::All(_) => Self::NAME.about().into(),
+        };
+        let proposal = crate::ledger::propose(
+            cx,
+            crate::ledger::Proposed {
+                kind: Line::new("skill").unwrap(),
+                summary: crate::model::place::Words::new(&summary),
+                why: None,
+                preview: None,
+                target,
+                scope: OrAll::ALL,
+                command: self.into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )?;
+        Ok(SkillsTrusted { trusted: vec![], failed: vec![], proposal: Some(proposal) }.into())
     }
 
     fn run(self, cx: &mut Cx<'_>) -> Outcome<SkillsTrusted> {

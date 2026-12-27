@@ -265,7 +265,7 @@ pub fn warns(model: &Model, wish: &Wish) -> Option<Warning> {
     Warning::all(doubts(model, wish).map(|(child, doubt)| Warning::new(&child.get(), doubt.words())))
 }
 /// The same before a new tab has an agent id. `agreed` is asked of the actual start once the user has decided.
-pub fn warns_of(model: &Model, harness: &HarnessId, folder: &Place, account: Option<&Account>, conversation: &ConversationId, began: Option<Wall>, by_hand: bool) -> Option<Warning> {
+pub fn warns_of(model: &Model, harness: &HarnessId, folder: &Place, account: Option<&activity::Account>, conversation: &ConversationId, began: Option<Wall>, by_hand: bool) -> Option<Warning> {
     let others = started::writers_of(model, None, harness, folder, account, Some((conversation, began)));
     Warning::all(open(others, by_hand).map(|(child, doubt)| Warning::new(&child.get(), doubt.words())))
 }

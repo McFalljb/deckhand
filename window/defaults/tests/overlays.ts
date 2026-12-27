@@ -89,7 +89,7 @@ export const REPO = "/work/deckhand";
 export const project = (id: string, name: string, more: object = {}) => ({ project: id, name, folder: `/work/${name}`, repository: true, temporary: false, ...quiet, ...more });
 export const session = (n: number, title: string, more: object = {}) => ({ session: `ses_${n}`, title, placement: "host", tabs: [`tab_${n}0`], main: `tab_${n}0`, active: `tab_${n}0`, created: 1, unsent_comments: 0, project: "prj_1", ...quiet, ...more });
 export const tab = (n: number, shows: object, more: object = {}) => ({ tab: `tab_${n}`, session: `ses_${Math.floor(n / 10) || 1}`, title: `Tab ${n}`, mark: "quiet", unseen: false, placement: "host", preview: false, pinned: false, shows, ...more }) as unknown as TabRow;
-const agent = (n: number, harness: string) => ({ agent: `agt_${n}`, harness, role: "tab_agent", activity: { state: "idle" }, placement: "host", confinement: "none", tab: `tab_${n}0`, session: `ses_${n}` });
+const agent = (n: number, harness: string) => ({ agent: `agt_${n}`, run: 1, harness, role: "tab_agent", activity: { state: "idle" }, placement: "host", confinement: "none", tab: `tab_${n}0`, session: `ses_${n}` });
 export const STARTS = [
   { harness: "pi", name: "pi", state: "ready", model: "opus" },
   { harness: "claude", name: "Claude Code", state: "ready", account: "Work", model: "sonnet" },

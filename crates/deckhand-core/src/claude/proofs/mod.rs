@@ -27,7 +27,7 @@ use crate::{
     engine::{
         Cx, On,
         io::Outside,
-        testing::{Desk, Ends, Heard, Someone, always},
+        testing::{ALL, Cast, Desk, Ends, Heard, Someone, always, setup},
         tokens::{Gets, Token},
     },
     harness::{self, scripted::NAMES},
@@ -66,7 +66,8 @@ impl Tab {
         Self::at("2.1.295")
     }
     fn at(version: &str) -> Self {
-        let mut desk = Desk::new();
+        static CLAUDE: Cast = Cast { domains: &crate::tables::WITH_CLAUDE, ..ALL };
+        let mut desk = Desk::of(setup(), &CLAUDE);
         desk.attaches();
         {
             let disk = &desk.there.0.borrow().files;

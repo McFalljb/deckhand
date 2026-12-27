@@ -322,7 +322,7 @@ mod tests {
     fn a_reply_only_goes_to_the_same_open_question() {
         let raw = json!({
             "sessions":{"ses_1":{"session":"ses_1","title":"", "mark":"quiet","unseen":false,"placement":"host","missing":false,"hidden":false,"tabs":["tab_1"],"created":1,"unsent_comments":0}},
-            "agents":{"agt_1":{"agent":"agt_1","harness":"pi","role":"tab_agent","activity":{"state":"working"},"placement":"host","confinement":"none","session":"ses_1","tab":"tab_1","conversation":"conv_old"}},
+            "agents":{"agt_1":{"agent":"agt_1","run":1,"harness":"pi","role":"tab_agent","activity":{"state":"working"},"placement":"host","confinement":"none","session":"ses_1","tab":"tab_1","conversation":"conv_old"}},
             "tabs":{"tab_1":{"tab":"tab_1","session":"ses_1","title":"","mark":"quiet","unseen":false,"placement":"host","preview":false,"pinned":false,
                 "shows":{"kind":"agent","agent":"agt_1","action_items":[{"asked":{"item":"q|1","question":"Which?"},"state":{"state":"open"},"rev":2,"free_text":true}]}}}
         });

@@ -14,7 +14,7 @@ use deckhand_protocol::{
     authority::{Is, Target, Verdict, decide},
     caller::{AgentRole, Caller, Placement},
     command::{
-        Command, CommandName,
+        CommandName,
         agents::{AgentPlace, AgentResume, AgentStart, AgentStarted, AgentStop, Ended, EndedConversation},
         desk::Done,
     },
@@ -366,6 +366,7 @@ impl Old {
 /// Check the actual working folder, not just the name supplied by a transcript. A moved project needs a fresh request.
 #[derive(Debug, Clone, PartialEq)]
 struct OpensChat {
+    it: AgentResume,
     harness: deckhand_protocol::text::HarnessId,
     account: Option<activity::Account>,
 }
@@ -374,13 +375,12 @@ impl Step for OpensChat {
     type Reply = AgentStarted;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Place, Refusal>) -> Outcome<AgentStarted> {
         let folder = came?;
-        let Command::AgentResume(it) = cx.asked() else { unreachable!() };
-        if let Which::Old(old) = which(it, cx)?
+        if let Which::Old(old) = which(&self.it, cx)?
             && old.at.open.folder == folder
             && old.chat.harness == self.harness
             && old.chat.account == self.account
         {
-            return old.begin(cx, it);
+            return old.begin(cx, &self.it);
         }
         Err(Refusal::new(ErrorCode::Stale, "The conversation or its folder changed. Open it again."))
     }
@@ -472,7 +472,7 @@ impl Handle<Sessions> for AgentResume {
             Which::Agent(agent) => start_of(agent, &self, cx)?,
             Which::Old(old) => {
                 let within = workspace::bounds(cx.model, cx.caller, &old.at.open.folder, For::List)?;
-                let step = OpensChat { harness: old.chat.harness, account: old.chat.account };
+                let step = OpensChat { it: self, harness: old.chat.harness, account: old.chat.account };
                 return cx.wait(on::work(LooksIn { within, is_here: matches!(cx.caller, Caller::UserHere {}) }), step);
             }
         };

@@ -991,7 +991,7 @@ fn a_page_covers_the_tabs_while_it_is_open() {
     };
     to(&mut cx, "sessions", "", false);
     assert!(!covered(&mut cx));
-    for page in ["settings_open", "jobs_open", "atlas_open", "mods_open"] {
+    for page in ["settings_open", "jobs_open", "atlas_open", "plugins_open"] {
         for open in [true, false] {
             cx.update(|cx| view.update(cx, |v, cx| v.set_ui(page, open.into(), cx)));
             assert_eq!(covered(&mut cx), open, "{page}");

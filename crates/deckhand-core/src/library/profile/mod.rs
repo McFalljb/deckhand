@@ -14,21 +14,26 @@ use crate::{
         io::files::{New, NewFile},
         on,
     },
-    ledger::{self, Change, Image, Part},
-    model::{Model, place::Place},
+    ledger::{self, Change, Image, Part, Proposed},
+    model::{
+        Model,
+        place::{Place, Words},
+    },
     workspace,
 };
 use deckhand_protocol::{
+    activity::NonEmpty,
     authority::{Is, Target},
     command::{
-        CommandArgs,
+        Command, CommandArgs,
         desk::Done,
-        library::{AgentProfileArchive, AgentProfileClone, AgentProfileCreate, AgentProfilePurge, AgentProfileRemove, AgentProfileSet, GrantAction, LedgerKind, ProfileReply, ProfileScope},
+        library::{AgentProfileArchive, AgentProfileClone, AgentProfileCreate, AgentProfilePurge, AgentProfileRemove, AgentProfileSet, GrantAction, LedgerKind, ProfileReply, ProfileScope, ToolScope},
     },
     error::{ErrorCode, Refusal},
     id::ChangeId,
     policy::Reach,
     text::{Line, Sha256},
+    which::OrAll,
 };
 pub(super) use text::{ROLES, fields, role, templates};
 
@@ -157,6 +162,34 @@ macro_rules! handles {
             }
             fn asks(&self, _: &Cx<'_>) -> String {
                 format!("{} {}", Self::NAME.about(), self.role)
+            }
+            fn propose(self, cx: &mut Cx<'_>) -> Outcome<ProfileReply> {
+                let where_at = Where::of(cx, &self.role, &self.scope)?;
+                let scope = match &self.scope {
+                    ProfileScope::Everywhere(_) => OrAll::ALL,
+                    ProfileScope::Project(it) => OrAll::This(ToolScope { projects: NonEmpty::new(vec![it.project]), folders: None, harnesses: None, models: None }),
+                };
+                let role = self.role.clone();
+                let cmd: Command = self.into();
+                ledger::propose(
+                    cx,
+                    Proposed {
+                        kind: Line::new("agent_profile").unwrap(),
+                        summary: Words::new(&format!("{} {role}", Self::NAME.about())),
+                        why: None,
+                        preview: None,
+                        target: Some(Words::new(role.as_str())),
+                        scope,
+                        command: cmd,
+                        signature: None,
+                        similar_to: None,
+                        room: None,
+                        locked: false,
+                        conversation: None,
+                        plugin: None,
+                    },
+                )?;
+                Ok(ProfileReply { role, path: where_at.folder.told(), hash: None, change: None }.into())
             }
             fn run(self, cx: &mut Cx<'_>) -> Outcome<ProfileReply> {
                 prepare(cx, self.role.clone(), self.scope.clone(), Edit::$kind(self))
@@ -356,6 +389,34 @@ impl Handle<Library> for AgentProfilePurge {
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
         let copy = purge(cx, self).ok()?;
         Some(Warning::new(&copy, format!("Delete archived {} permanently. You cannot undo this.", self.role)))
+    }
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        Where::of(cx, &self.role, &self.scope)?;
+        let scope = match &self.scope {
+            ProfileScope::Everywhere(_) => OrAll::ALL,
+            ProfileScope::Project(it) => OrAll::This(ToolScope { projects: NonEmpty::new(vec![it.project]), folders: None, harnesses: None, models: None }),
+        };
+        let role = self.role.clone();
+        let cmd: Command = self.into();
+        ledger::propose(
+            cx,
+            Proposed {
+                kind: Line::new("agent_profile").unwrap(),
+                summary: Words::new(&format!("{} {role}", Self::NAME.about())),
+                why: None,
+                preview: None,
+                target: Some(Words::new(role.as_str())),
+                scope,
+                command: cmd,
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )?;
+        Ok(Done {}.into())
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let (at, hash) = match purge(cx, &self) {

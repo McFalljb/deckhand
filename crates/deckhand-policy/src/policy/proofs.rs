@@ -657,9 +657,61 @@ fn tries(desk: &mut Desk, agent: AgentId, origin: &Origin) -> Result<(), ErrorCo
 /// nothing of it waits.
 #[test]
 fn a_job_is_told_no_where_others_ask() {
-    let write: Command = serde_json::from_str(r#"{"type":"skill.scope","skill":"tidy","scope":{"all":true}}"#).unwrap();
+    use crate::engine::{
+        Warning,
+        command::{AnyCommand, Told, told},
+        io::{Effect, Outside, Pool, Work},
+        on,
+    };
+    use deckhand_protocol::authority::{Is, Target};
+    #[derive(Debug, PartialEq)]
+    struct LookMemory;
+    impl Work for LookMemory {
+        type Made = ();
+        const POOL: Pool = Pool::Files;
+        const EFFECT: Effect = Effect::Looks;
+        const AT_MOST: std::time::Duration = std::time::Duration::from_secs(10);
+        fn work(self, _: &mut dyn Outside) -> Result<(), Refusal> {
+            Ok(())
+        }
+    }
+    #[derive(Debug, Clone, PartialEq)]
+    struct LookedMemory;
+    impl crate::engine::Step for LookedMemory {
+        type Came = ();
+        type Reply = deckhand_protocol::command::desk::Done;
+        fn go_on(self, _: &mut Cx<'_>, came: Result<(), Refusal>) -> crate::engine::Outcome<Self::Reply> {
+            came?;
+            Ok(deckhand_protocol::command::desk::Done {}.into())
+        }
+    }
+    struct OwnWork;
+    impl AnyCommand for OwnWork {
+        fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
+            Ok(Target::new(Reach::OwnSession, Is::Shared))
+        }
+        fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
+            None
+        }
+        fn asks(&self, _: &Cx<'_>) -> String {
+            "Pin it?".into()
+        }
+        fn propose(&self, _: &mut Cx<'_>) -> Result<Told, Refusal> {
+            Err(Refusal::new(ErrorCode::Internal, "OwnWork doesn't propose."))
+        }
+        fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
+            cx.wait(on::work(LookMemory), LookedMemory).map(told)
+        }
+    }
+    fn commands(command: &Command) -> Box<dyn AnyCommand + '_> {
+        if matches!(command, Command::MemoryPin(_)) { Box::new(OwnWork) } else { (crate::engine::testing::CAST.domains.commands)(command) }
+    }
+    static DOMAINS: crate::model::Domains = crate::model::Domains { commands, ..*crate::engine::testing::CAST.domains };
+    static LOCAL: Cast = Cast { domains: &DOMAINS, ..crate::engine::testing::CAST };
+
+    let write: Command = serde_json::from_str(r#"{"type":"memory.pin","note":"note_k1#9f3c01aa","pinned":true}"#).unwrap();
     for role in [TAB, AgentRole::Job] {
-        let mut desk = Desk::new();
+        let mut desk = Desk::of(setup(), &LOCAL);
         let mut window = desk.window();
         desk.asks(&mut window, choose(None, preset(Level::Free)));
         desk.does(|cx| begins(cx, agent(1), by_user(role, 1)).unwrap());

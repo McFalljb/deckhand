@@ -208,6 +208,7 @@ export async function begin(views: object = defaults()) {
   core.on("worktree.session", () => ({ session: "ses_8" }));
   core.on("agent.start", () => ({ session: "ses_8", tab: "tab_80", agent: "agt_80" }));
   core.on("agent.restart", () => ({ now: [], once_idle: [], cant: [] }));
+  core.on("file.copy_path", ({ path }) => ({ text: path }));
   show(Sidebar);
 }
 

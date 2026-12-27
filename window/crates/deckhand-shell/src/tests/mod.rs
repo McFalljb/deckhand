@@ -545,7 +545,7 @@ fn a_page_over_the_window_is_told_of_as_it_comes_and_goes() {
     let nothing = at("sessions", "", false);
     assert!(!open(&mut rig, nothing.clone(), json!({})).0);
     assert_eq!(open(&mut rig, nothing.clone(), json!({})), (false, 0));
-    for ui in ["settings_open", "jobs_open", "atlas_open", "mods_open"] {
+    for ui in ["settings_open", "jobs_open", "atlas_open", "plugins_open"] {
         assert_eq!(open(&mut rig, nothing.clone(), json!({ ui: true })), (true, 1), "{ui}");
         assert_eq!(open(&mut rig, nothing.clone(), json!({ ui: false })), (false, 1), "{ui}");
     }

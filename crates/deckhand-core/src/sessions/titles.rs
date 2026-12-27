@@ -175,7 +175,7 @@ pub(super) fn sync(cx: &mut Cx<'_>, id: &ConversationId) {
     let words = chat.title.words(cx.model, chat);
     let Some((tab, agent)) = history::live(cx.model, id) else { return };
     let Some(its) = harness::started(cx.model, agent) else { return };
-    if its.harness != chat.harness || its.account != chat.account {
+    if its.harness != chat.harness || its.account.as_ref().zip(chat.account.as_ref()).is_some_and(|(a, b)| a.folder != b.folder) {
         return;
     }
     let named = matches!(chat.title, Title::User(_));
@@ -219,7 +219,8 @@ impl Handle<Sessions> for ConversationRename {
         let id = self.conversation;
         if chat.harness.as_str() == "pi" {
             let (_, agent) = history::live(cx.model, &id).ok_or_else(|| Refusal::new(ErrorCode::NotNow, "Open this conversation in Pi before renaming it."))?;
-            let Some(its) = harness::started(cx.model, agent).filter(|it| it.harness == chat.harness && it.account == chat.account) else {
+            let Some(its) = harness::started(cx.model, agent).filter(|it| it.harness == chat.harness && !it.account.as_ref().zip(chat.account.as_ref()).is_some_and(|(a, b)| a.folder != b.folder))
+            else {
                 return Err(history::missing());
             };
             let child = its.child;

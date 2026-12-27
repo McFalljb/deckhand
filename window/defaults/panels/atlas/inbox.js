@@ -104,7 +104,7 @@ export class Inbox {
     const found = this.waiting();
     const undo = atlas?.last_change === this.undo && this.undo;
     const problems = [atlas?.proposals_problem && `The proposals could not be read: ${atlas.proposals_problem}`, rules?.problem && `The setup rules could not be read: ${rules.problem}`].filter(Boolean);
-    const unread = [!atlas && "proposals", (!library || library.refreshing) && "skills", !plugins && "mods", !rules?.reply && !rules?.problem && "setup rules"].filter(Boolean);
+    const unread = [!atlas && "proposals", (!library || library.refreshing) && "skills", !plugins && "plugins", !rules?.reply && !rules?.problem && "setup rules"].filter(Boolean);
     const groups = this.groups(found);
     const page = div().size_full().track_focus(this.keys);
     page.on_key_down((event, cx) => this.key(event, cx));

@@ -105,8 +105,11 @@ impl Hand {
     }
     /// Another conversation begins in it.
     fn clears(&mut self, agent: AgentId, name: &str) {
-        let (new, program) = (json!({ "conversation": name, "resumed": false }), self.child(agent));
         self.desk.later(Duration::from_millis(5));
+        self.clears_now(agent, name);
+    }
+    fn clears_now(&mut self, agent: AgentId, name: &str) {
+        let (new, program) = (json!({ "conversation": name, "resumed": false }), self.child(agent));
         let seen = deckhand_protocol::activity::Seen { began: None, conversation: serde_json::from_value(new).unwrap(), facts: vec![] };
         self.desk.does(|cx| drop(activity::saw(cx, agent, program, seen).unwrap()));
     }
@@ -164,7 +167,8 @@ fn stopped(outcome: &Outcome) -> Option<(Caller, Option<String>)> {
 
 #[test]
 fn restarting_claude_with_only_a_child_has_no_trailing_task_count() {
-    let mut hand = Hand::new();
+    static CLAUDE: crate::engine::testing::Cast = crate::engine::testing::Cast { domains: &crate::tables::WITH_CLAUDE, ..crate::engine::testing::ALL };
+    let mut hand = Hand::with(Desk::of(crate::engine::testing::setup(), &CLAUDE));
     hand.allows(Level::Free);
     let parent = hand.starts(AgentStart { harness: serde_json::from_value(json!("claude")).unwrap(), ..start(None) });
     hand.turn(parent.agent, true);
@@ -1287,7 +1291,10 @@ fn any_order(steps: &[(Goes, u8)]) {
         // (nobody is told in the middle of a turn that somebody has ended)
         for tab in hand.talkers() {
             if harness::started(hand.desk.model(), tab).is_some() && hand.speaks(tab) {
-                hand.turn(tab, false);
+                hand.desk.later(Duration::from_millis(5));
+                if harness::started(hand.desk.model(), tab).is_some() && hand.speaks(tab) {
+                    hand.turn_now(tab, false);
+                }
             }
         }
         judge.looks(&mut hand);
@@ -1372,8 +1379,11 @@ impl Hand {
                     json!([{ "fact": "now", "turn": true, "running": [], "dialogs": [] }])
                 };
                 if let Some(it) = runs.filter(|it| self.speaks(*it)) {
-                    self.says(it, fact);
-                    self.is_kept(it);
+                    self.desk.later(Duration::from_millis(5));
+                    if harness::started(self.desk.model(), it).is_some() && self.speaks(it) {
+                        self.says_now(it, fact);
+                        self.is_kept(it);
+                    }
                 }
                 return;
             }
@@ -1387,8 +1397,11 @@ impl Hand {
             }
             (Goes::Clears, _) => {
                 if let Some(it) = (!tabs.is_empty()).then(|| tabs[nth % tabs.len()].2).filter(|it| self.speaks(*it)) {
-                    judge.talks += 1;
-                    self.clears(it, &format!("conv_other{}", judge.talks));
+                    self.desk.later(Duration::from_millis(5));
+                    if harness::started(self.desk.model(), it).is_some() && self.speaks(it) {
+                        judge.talks += 1;
+                        self.clears_now(it, &format!("conv_other{}", judge.talks));
+                    }
                 }
                 return;
             }

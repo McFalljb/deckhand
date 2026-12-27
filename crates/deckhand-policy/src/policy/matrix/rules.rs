@@ -521,12 +521,12 @@ fn each(what: &str, cases: impl Iterator<Item = Case>, with_lifts: bool) -> Coun
             let right = case.right();
             let is = match &end {
                 End::Refused(it) => matches!(&right, Right::Refused { with, lifts } if with.contains(&it.code()) && *lifts == it.lift().is_some()),
-                End::Asked => right == Right::Asked,
+                End::Asked | End::Proposed => right == Right::Asked,
                 End::Done => right == Right::Done { granted: play(command, |it| it.granted) },
             };
             assert!(is, "{case:#?} ends with {end:?}, and right is {right:?}");
             match end {
-                End::Done => {}
+                End::Done | End::Proposed => {}
                 End::Asked => room.is_answered(command, &[WINDOW]),
                 End::Refused(refusal) => {
                     // (the same refusal is lifted the same way, whatever it was about)
@@ -643,7 +643,7 @@ macro_rules! senders {
 }
 senders! {
     what_the_plan_says_happens_to_atlas Sender::Agent(AgentRole::Atlas), "asked done muted not_found not_permitted out_of_reach switched_off taken_over user_only";
-    what_the_plan_says_happens_to_the_agent_of_a_tab Sender::Agent(AgentRole::TabAgent), "asked done given_less muted not_found not_permitted out_of_reach switched_off taken_over user_only";
+    what_the_plan_says_happens_to_the_agent_of_a_tab Sender::Agent(AgentRole::TabAgent), "asked done given_less muted not_found not_permitted out_of_reach proposed switched_off taken_over user_only";
     what_the_plan_says_happens_to_the_agent_of_a_job Sender::Agent(AgentRole::Job), "done given_less muted not_found not_permitted out_of_reach switched_off taken_over unattended user_only";
     what_the_plan_says_happens_to_a_script Sender::Script, "asked done not_permitted switched_off taken_over user_only";
 }

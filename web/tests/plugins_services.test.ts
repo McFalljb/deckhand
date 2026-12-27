@@ -61,7 +61,7 @@ test("row hiding is opt-in and never hides a session needing the user in a secon
 
 test("a browser can pause plugins and turn one off; questions stay at your Mac", async () => {
   await onScreen({ views, isPhone: true }, async ({ hand, core }) => {
-    core.show({ confirmations: { ask_1004: asked("ask_1004", { kind: "plugin", plugin: "timer", question: "How long?" }) }, attention: { rows: [needs(1, { ask: "ask_1004" })], proposals: 0, mail: 0 } });
+    core.show({ confirmations: { ask_1004: asked("ask_1004", { kind: "plugin", plugin: "timer", question: "How long?", wants: "text" }) }, attention: { rows: [needs(1, { ask: "ask_1004" })], proposals: 0, mail: 0 } });
     await hand.pass();
     assert.match(hand.text, /How long\? · Answer at your Mac/);
     core.on("plugin.disable", () => ({ warnings: [] }));

@@ -249,7 +249,7 @@ impl Tries {
 fn how_far_it_gets(end: &End) -> u8 {
     match end {
         End::Refused(_) => 0,
-        End::Asked => 1,
+        End::Asked | End::Proposed => 1,
         End::Done => 2,
     }
 }

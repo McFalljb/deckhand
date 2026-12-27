@@ -14,7 +14,7 @@ export { copied, timers } from "./settings_ui";
 
 const row = { mark: "quiet", unseen: false, placement: "host" };
 export const tab = (id: string, shows: object, more: object = {}) => ({ [id]: { tab: id, session: "ses_1", title: id, preview: false, pinned: false, shows, ...row, ...more } });
-export const agent = (id: string, more: object = {}) => ({ [id]: { agent: id, harness: "claude", role: "tab_agent", activity: { state: "idle" }, placement: "host", confinement: "none", ...more } });
+export const agent = (id: string, more: object = {}) => ({ [id]: { agent: id, run: 1, harness: "claude", role: "tab_agent", activity: { state: "idle" }, placement: "host", confinement: "none", ...more } });
 export const session = (id: string, tabs: string[], more: object = {}) => ({ [id]: { session: id, title: "Fix the parser", missing: false, hidden: false, tabs, created: 1, unsent_comments: 0, project: "prj_1", active: tabs[0], ...row, ...more } });
 export const project = (id: string, more: object = {}) => ({ [id]: { project: id, name: "App", folder: "/code/app", repository: true, temporary: false, missing: false, hidden: false, mark: "quiet", unseen: false, ...more } });
 export const machine = (id: string, more: object = {}) => ({ machine: id, name: "Studio", state: "online", os: "macos", arch: "aarch64", ...more });

@@ -37,6 +37,9 @@ impl Handle<Mail> for AgentSend {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<AgentSendReply> {
         send(self, cx, false)
     }
+    fn propose(self, cx: &mut Cx<'_>) -> Outcome<AgentSendReply> {
+        propose_send(self, cx)
+    }
 }
 /// The gate's `Ask` path. The message itself is the one question put to the user.
 pub fn propose_send(cmd: AgentSend, cx: &mut Cx<'_>) -> Outcome<AgentSendReply> {

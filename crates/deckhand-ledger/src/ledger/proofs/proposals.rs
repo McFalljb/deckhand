@@ -35,7 +35,7 @@ use super::*;
 use crate::{
     engine::{
         Cx, Handle, Outcome, Step, Warning,
-        command::{commands, proposes},
+        command::commands,
         io::files::{New, NewFile},
         testing::{Cast, Desk, Ends, Heard, Someone, always, cast, for_agent, setup},
         tokens::{Gets, Token},
@@ -606,7 +606,7 @@ fn what_was_proposed_is_done_to_the_byte_or_refused_with_conflict() {
         assert!(review(cmd).is_err(), "unpinnable command without digest must be rejected by review: {:?}", cmd.name());
         assert!(covered.insert(cmd.name()), "duplicate classification: {:?}", cmd.name());
     }
-    let expected: BTreeSet<CommandName> = CommandName::ALL.iter().copied().filter(|name| proposes(*name)).collect();
+    let expected: BTreeSet<CommandName> = CommandName::ALL.iter().copied().filter(|name| crate::ledger::propose::library_proposes(*name)).collect();
     assert_eq!(covered, expected, "every proposing command must be classified by review");
 }
 

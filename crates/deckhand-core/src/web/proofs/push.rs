@@ -236,6 +236,11 @@ fn push_first_vapid_key_and_first_subscription_survive_restart_together() {
     w.restart(Ends::PowerCut);
     assert_eq!(w.desk.model()[Web].push_vapid.get(&()).unwrap().public_key, pub_before);
     assert_eq!(w.desk.model()[Web].push_subs.len(), 1);
+    // Drain any post-recovery notice (e.g. plugins paused after recovery) before testing `push_test`.
+    let _ = w.desk.commits(|cx| {
+        while push_take_dispatch(cx).is_some() {}
+        Ok(())
+    });
 
     // Test push after restart dispatches and decrypts with the same subscriber keys.
     assert_eq!(w.desk.commits(|cx| push_test(cx, &creds.device)).unwrap(), TestPushOutcome::Queued(1));
@@ -382,6 +387,11 @@ fn push_partial_device_store_recovery_retains_uncertain_subscriptions_without_se
     // Uncertain subscription MUST be retained in push_subs (NOT pruned!), while live device still works.
     assert!(w.desk.model()[Web].devices.has_unread());
     assert_eq!(w.desk.model()[Web].push_subs.len(), 2, "partial recovery retains uncertain subscription");
+    // Drain any post-recovery notice (e.g. plugins paused after recovery) before firing the waiting notice.
+    let _ = w.desk.commits(|cx| {
+        while push_take_dispatch(cx).is_some() {}
+        Ok(())
+    });
 
     // Firing a notice sends ONLY to `live` and NEVER sends to `uncertain`!
     w.set_window_front(false, false);

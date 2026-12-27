@@ -483,6 +483,10 @@ fn no_link_leads_into_the_first_versions_folder() {
         fs::create_dir_all(root.join("real/data")).unwrap();
         symlink(to, root.join(link)).unwrap();
     };
+    // The input packages aren't changed by the installs; build and sign them once across the four layouts.
+    let packages = Rig::new();
+    let one = packages.package("one");
+    let three = packages.package("three");
     for (link, to, works) in [("data/v2", ".", false), ("data/v2/core", "../core", false), ("above", "real", true), ("data", "real/data", true)] {
         let rig = Rig::with(|root| {
             if works {
@@ -490,8 +494,7 @@ fn no_link_leads_into_the_first_versions_folder() {
             }
             if link == "above" { (root.join("above/data"), root.join("above/data/run")) } else { plain(root) }
         });
-        let packages = ["one", "two", "three"].map(|mark| rig.package(mark));
-        packages[..2].iter().for_each(|package| drop(rig.install(package)));
+        rig.has(&["one", "two"]);
         let v1s = rig.data.join("core");
         fs::rename(rig.data.join("v2/core"), &v1s).unwrap();
         fs::remove_dir(rig.data.join("v2")).unwrap();
@@ -506,16 +509,16 @@ fn no_link_leads_into_the_first_versions_folder() {
             assert!(works == done.is_ok() && (works || done.as_ref().unwrap_err().contains("and no link")), "{link}: {what}: {done:?}");
             stays(what);
         };
-        refused("install", said(rig.ask(&packages[2], &["install"])));
-        refused("launch", said(rig.ask(&packages[2], &["launch"])));
+        refused("install", said(rig.ask(&three, &["install"])));
+        refused("launch", said(rig.ask(&three, &["launch"])));
         assert_eq!(rig.starts().len(), usize::from(works), "{link}");
         refused(
             "use-previous",
             if works {
-                rig.install(&packages[0]);
+                rig.install(&one);
                 rig.use_previous()
             } else {
-                said(rig.ask(&packages[2], &["use-previous"]))
+                said(rig.ask(&three, &["use-previous"]))
             },
         );
         refused("remove", remove_unused(&rig.data, &Users { processes: &[], children: &[] }).map(|removed| removed.join(" ")));

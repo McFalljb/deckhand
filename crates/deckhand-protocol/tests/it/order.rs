@@ -214,13 +214,20 @@ fn each_moment(words: &[Word], look: &mut impl FnMut(&[u64])) {
 /// harness can say of a name, also one that is used again, in every order.
 #[test]
 fn a_task_runs_if_it_does() {
-    const LONG: u32 = 5;
+    a_task_runs(4);
+}
+#[test]
+#[ignore = "the same for long: with one word more"]
+fn a_task_runs_if_it_does_with_one_word_more_too() {
+    a_task_runs(5);
+}
+fn a_task_runs(long: u32) {
     let looked = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|threads| {
         for (kind, first) in ["subagent", "command"].into_iter().flat_map(|kind| WORDS.map(|first| (kind, first))) {
             let looked = &looked;
             threads.spawn(move || {
-                for (long, n) in (0..LONG).flat_map(|long| (0..6_usize.pow(long)).map(move |n| (long, n))) {
+                for (long, n) in (0..long).flat_map(|long| (0..6_usize.pow(long)).map(move |n| (long, n))) {
                     let words: Vec<_> = std::iter::once(first).chain((0..long).map(|digit| WORDS[n / 6_usize.pow(digit) % 6])).collect();
                     let Some((over, runs)) = truth(&words, kind == "subagent") else { continue };
                     let said: Vec<_> = words.iter().map(|word| word.said(kind)).collect();
@@ -442,9 +449,21 @@ fn names(said: &[&Said]) -> Vec<String> {
     said.iter().map(|said| said.fact.to_string()).collect()
 }
 
-/// Every story that depends on the order does so for a reason that is named, and each reason is one of some story.
+/// Every story that depends on the order does so for a reason that is named. In the long one each reason is one of some story, too.
 #[test]
 fn only_what_is_named_depends_on_the_order() {
+    let needed = only_named(&[(of_everything(), 3)]);
+    // (what needs a word more has its turn in the long one)
+    assert!(needed.iter().filter(|needed| **needed > 0).count() > WEAK.len() / 2, "{needed:?}");
+}
+#[test]
+#[ignore = "the same for long: with one word more on a turn"]
+fn only_what_is_named_depends_on_the_order_with_one_word_more_too() {
+    let needed = only_named(&[(of_everything(), 3), (of_turns(), 4)]);
+    WEAK.iter().zip(needed).for_each(|((why, ..), needed)| assert!(needed > 0, "nothing depends on this: {why}"));
+}
+/// Every story of so many of these words. How often each reason was needed.
+fn only_named(all: &[(Vec<Said>, usize)]) -> [usize; WEAK.len()] {
     let (unnamed, needed) = (Mutex::new(BTreeMap::new()), Mutex::new([0; WEAK.len()]));
     let stories = |of: &[Said], long| {
         each_story(of, long, |said| {
@@ -467,12 +486,11 @@ fn only_what_is_named_depends_on_the_order() {
             });
         });
     };
-    stories(&of_turns(), 4);
-    stories(&of_everything(), 3);
+    all.iter().for_each(|(of, long)| stories(of, *long));
     let (unnamed, needed) = (unnamed.into_inner().unwrap(), needed.into_inner().unwrap());
     unnamed.iter().take(5).for_each(|(names, why)| println!("{names:#?} {why}"));
     assert_eq!(unnamed.len(), 0, "stories that depend on the order, and nobody says why");
-    WEAK.iter().zip(needed).for_each(|((why, ..), needed)| assert!(needed > 0, "nothing depends on this: {why}"));
+    needed
 }
 
 #[test]
@@ -514,8 +532,16 @@ fn of_conversations() -> Vec<Said> {
 /// program's. The same start said twice is one start. (Each hook names the conversation that it is of, as Claude's do.)
 #[test]
 fn another_conversation_begins_with_nothing() {
+    another_begins(3);
+}
+#[test]
+#[ignore = "the same for long: with one word more"]
+fn another_conversation_begins_with_nothing_with_one_word_more_too() {
+    another_begins(4);
+}
+fn another_begins(long: usize) {
     let unlike = Mutex::new(BTreeMap::new());
-    each_story(&of_conversations(), 4, |said| {
+    each_story(&of_conversations(), long, |said| {
         // Said by hand: what comes before the first that is named is of that one, too. Another id is another one, and so is the same that
         // begins again.
         let first = said.iter().find(|said| said.fact["fact"] == "conversation").map(|said| said.fact["conversation"].clone());

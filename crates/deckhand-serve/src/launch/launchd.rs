@@ -151,6 +151,7 @@ mod tests {
             is_left_over: login::is_left_over,
             limit: Duration::from_secs(5),
             trial: crate::handover::LIMITS,
+            waits: crate::launch::system::WAITS,
         };
         let run = Path::new("/r");
         let [ours, elsewhere] = [run, Path::new("/r2")].map(|run| family(V2.core_jobs, run));

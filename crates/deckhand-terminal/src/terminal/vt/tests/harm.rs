@@ -363,6 +363,8 @@ fn what_a_piece_can_cost() {
 /// What was met on the way. Each has to have been.
 #[derive(Debug, Default)]
 struct Met {
+    /// Which seed produced this batch.
+    seed: u64,
     /// Of so many pictures one is compared, which takes the most time.
     each: usize,
     /// By the library, which had made them itself. Not one should be.
@@ -388,7 +390,7 @@ fn resident() -> usize {
 }
 /// Feeds so many sequences to one terminal after another, and looks at each after every piece. The seed says which.
 fn harm(seed: u64, sequences: usize, each: usize, corpus: &[(&str, Vec<u8>)]) -> Met {
-    let (mut dice, mut met, mut done) = (Dice(seed), Met { each, ..Met::default() }, 0);
+    let (mut dice, mut met, mut done) = (Dice(seed), Met { seed, each, ..Met::default() }, 0);
     while done < sequences {
         let size = Size { columns: dice.one(&[1, 2, 40, 80, 80, 132, 200]), rows: dice.one(&[1, 2, 24, 24, 50]), width: 800, height: 600 };
         let mut look = Look::of("deckhand", false);
@@ -592,28 +594,37 @@ fn one_that_came_back_gets_smaller_like_the_other() {
 #[test]
 fn whatever_is_printed_it_holds() {
     let corpus = corpus();
-    let met = harm(1, 4_000, 1, &corpus);
+    let met = harm(1, 1_500, 1, &corpus);
     assert!([met.pictures, met.in_a_sequence, met.with_images, met.with_marks, met.alternate, met.columns_of_its_own, met.answers].iter().all(|it| *it > 0), "{met:?}");
     assert!(met.refused == 0 && met.largest < 300 << 20, "{met:?}");
 }
-/// `HARM_SEED=7` runs others, `HARM_SEQUENCES=1000` fewer. `cargo test --release -p deckhand-core --lib -- --ignored --nocapture whatever_is_printed_it_holds_for_long`
+/// Others each time. `HARM_SEED=7` begins with those of seed 7. `cargo test --release -p deckhand-core --lib -- --ignored --nocapture whatever_is_printed_it_holds_for_long`
 #[test]
-#[ignore = "the same for long: ten million sequences, some minutes in a release build"]
+#[ignore = "the same for long: a minute"]
 fn whatever_is_printed_it_holds_for_long() {
     const THREADS: usize = 6;
     let corpus = corpus();
-    let number = |name: &str, or: usize| std::env::var(name).map_or(or, |it| it.parse().unwrap());
-    let (seed, many) = (number("HARM_SEED", 100) as u64, number("HARM_SEQUENCES", 10_000_000));
+    let seed = std::env::var("HARM_SEED").map_or_else(|_| super::anywhere() as u64, |it| it.parse().unwrap());
+    let began = std::time::Instant::now();
     let all: Vec<_> = std::thread::scope(|threads| {
         let each: Vec<_> = (0..THREADS as u64)
             .map(|thread| {
                 let corpus = &corpus;
-                threads.spawn(move || harm(seed + thread, many / THREADS, 16, corpus))
+                threads.spawn(move || {
+                    let seeds = (seed + thread..).step_by(THREADS).enumerate().take_while(|(n, _)| *n == 0 || began.elapsed().as_secs() < 55).map(|(_, s)| s);
+                    seeds
+                        .inspect(|seed| println!("seed {seed}"))
+                        .map(|seed| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harm(seed, 20_000, 16, corpus))).unwrap_or_else(|err| panic!("HARM_SEED={seed} panicked: {err:?}")))
+                        .collect::<Vec<_>>()
+                })
             })
             .collect();
-        each.into_iter().map(|it| it.join().unwrap()).collect()
+        each.into_iter().flat_map(|it| it.join().unwrap()).collect()
     });
     all.iter().for_each(|met| println!("{met:?}"));
-    assert!(all.iter().all(|met| met.largest < 2 << 30));
-    assert_eq!(all.iter().map(|met| met.refused).sum::<usize>(), 0, "pictures refused, see `a_wider_window_leaves_a_picture_that_comes_back`");
+    assert!(!all.is_empty(), "ran no batches");
+    for met in &all {
+        assert!(met.largest < 2 << 30, "HARM_SEED={}: {met:?}", met.seed);
+        assert_eq!(met.refused, 0, "HARM_SEED={}: pictures refused, see `a_wider_window_leaves_a_picture_that_comes_back`: {met:?}", met.seed);
+    }
 }

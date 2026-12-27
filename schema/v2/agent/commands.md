@@ -126,12 +126,12 @@ Start an agent: a child of yours, a tab, or a session of its own.
 What `deckhand agent start` starts knows nothing of your conversation, so its prompt says all it needs and what to answer. Check what it claims before you rely on it.
 
   <harness>        `pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed.
-  <prompt>         What it is to do, with all it has to know. `-` reads it from the input. Without it: it waits for a message.
+  <prompt>         What it is to do, with all it has to know. A `child` has to have one. `-` reads it from the input. Without it: one in a tab waits for a message.
   --place TEXT     `child`: yours, beside your work. `tab`: a tab of its own. `session`: a session of its own. Without it: `child`.
   --reason TEXT    Why the user should see a tab. Only with `--place` `tab`, else refused. Without it: a `tab` is refused.
   --session TEXT   The session it opens in. Only with `--place` `tab`, else refused. Without it: your own session.
   --project TEXT   The new session's project. Only with `--place` `session`, else refused. Without it: a chat, in no project.
-  --key TEXT       Your own name for it: the same again gives you the agent that already runs. Without it: each call starts another one.
+  --key TEXT       Your own name for it: the same again gives you that agent, and a `child` also once it has ended. Without it: each call starts another one.
   --title TEXT     A title of a few words. Without it: the beginning of the prompt.
   --profile TEXT   An agent profile's name, like `reviewer`. Without it: an agent without a profile.
   --model TEXT     A model, as its harness names it. Without it: the profile's, or the harness's own.
@@ -151,13 +151,14 @@ deckhand agent resume [<agent>] [<prompt>] [FLAGS]
 Go on with an agent that has ended, or with an old conversation.
 
   <agent>               One that has ended, like `agt_5`. It stays what it was: yours, in its place, with its rights.
-  <prompt>              What it is to do now. `-` reads it from the input. Without it: it waits for a message.
+  <prompt>              What it is to do now. `-` reads it from the input. Without it: a `child` goes on where it stopped, and any other waits for a message.
   --conversation TEXT   An old conversation instead, by its id, which starts with `conv_`.
                         One of these is needed: `<agent>` or `--conversation`.
   --session TEXT        The session it opens in. Only with `--conversation`, else refused. Without it: a session of its own.
   --account TEXT        An account of the harness, by its name in Deckhand. Only with `--conversation`, else refused. Without it: the account it was with.
   --model TEXT          A model, as its harness names it. Without it: the model it had.
   --pick-model[=false]  Open its model chooser once it is up. Without it: it goes on with its model.
+  --anew[=false]        A `child` of yours does what you started it for once more, in a new conversation. Without it: it goes on in its conversation.
 
 Example:
   deckhand agent resume agt_5 'The tests fail now. Repair what you changed.'

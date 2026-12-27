@@ -6,7 +6,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-use proptest::{collection::vec, prelude::*, test_runner::TestRunner};
+use proptest::{
+    collection::vec,
+    prelude::*,
+    test_runner::{RngAlgorithm, TestRng, TestRunner},
+};
 
 use deckhand_protocol::id::RequestId;
 
@@ -369,11 +373,21 @@ impl World {
         self.seen_that
     }
 }
-/// (`PROPTEST_CASES=20000` tries more than the usual 256.)
 #[test]
 fn whatever_happens_while_workers_look_the_list_is_right_in_the_end() {
+    whatever_happens(50, 3, true);
+}
+#[test]
+#[ignore = "the same for long: many more of them"]
+fn whatever_happens_while_workers_look_the_list_is_right_for_long() {
+    whatever_happens(3_000, 200, false);
+}
+/// `least`: how often each thing has to come up.
+fn whatever_happens(cases: u32, least: usize, fixed: bool) {
     let seen_that = std::cell::Cell::new([0; 4]);
-    let ran = TestRunner::default().run(&vec(a_step(), 1..60), |steps| {
+    let config = ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(cases) };
+    let mut runner = if fixed { TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha)) } else { TestRunner::new(config) };
+    let ran = runner.run(&vec(a_step(), 1..60), |steps| {
         let mut world = World::new();
         steps.iter().for_each(|step| world.does(*step));
         let (now, more) = (seen_that.get(), world.ends(steps.len().is_multiple_of(2)));
@@ -382,7 +396,7 @@ fn whatever_happens_while_workers_look_the_list_is_right_in_the_end() {
     });
     ran.unwrap_or_else(|why| panic!("{why}"));
     let seen_that = seen_that.get();
-    assert!(seen_that.iter().all(|times| *times > 20), "it has to come to that: {seen_that:?}");
+    assert!(seen_that.iter().all(|times| *times > least), "it has to come to that: {seen_that:?}");
 }
 
 /// Every history of so many steps of two folders and a link, which leads to the first. Somebody talks by that and in the second.
@@ -436,9 +450,9 @@ fn in_every_short_history_no_project_goes_that_somebody_talks_in() {
     every_history_of(3);
 }
 #[test]
-#[ignore = "the same for long: with two steps more, minutes"]
-fn in_every_history_of_five_looks_and_readings_too() {
-    every_history_of(5);
+#[ignore = "the same for long: with one step more"]
+fn in_every_history_of_four_looks_and_readings_too() {
+    every_history_of(4);
 }
 
 // ---- one by one

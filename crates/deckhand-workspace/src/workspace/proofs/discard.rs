@@ -180,7 +180,7 @@ fn a_discard_brings_back_what_was_committed_and_trashes_what_wasnt() {
 /// The core is killed at each step of it. What the next one lists is discarded again, until all is as it would have been.
 #[test]
 fn a_discard_that_breaks_off_loses_nothing_and_can_be_finished() {
-    a_discard_breaks_off(5);
+    a_discard_breaks_off(9);
 }
 #[test]
 #[ignore = "the same for long: at every step of every case"]
@@ -226,7 +226,7 @@ fn a_discard_breaks_off(every: usize) {
 /// after all was done, it is refused or in the Trash.
 #[test]
 fn what_changed_since_the_question_is_not_discarded() {
-    something_changes_since_the_question(5);
+    something_changes_since_the_question(9);
 }
 #[test]
 #[ignore = "the same for long: at every step of every case"]

@@ -215,11 +215,12 @@ args! {
     /// `all`: every one that isn't in Deckhand yet.
     pub struct AgentProfileAdopt { which: OrAll<FromSource>, scope: ProfileScope ; role: Line, archive_source: bool }
     /// `harnesses`, `projects`: whose agents can start it, and where. `tools`: `all` is whatever its harness gives it. In
-    /// what the core sends, one of these three that isn't there is `all`. An empty list of the others is none.
+    /// what the core sends, one of these three that isn't there is `all`. An empty list of the others is none. `may_start_agents`: one that
+    /// an agent starts may start others itself. Without it, it can't.
     #[derive(Default)]
     pub struct ProfileFields {
         ; description: Line, mode: Line, model: Line, thinking: Line, fallback_models: Vec<Line>, other_provider: bool, tools: OrAll<TheseTools>, without_tools: Vec<Line>,
-          skills: Vec<SkillId>, mcp_servers: Vec<Line>, harnesses: OrAll<TheseHarnesses>, projects: OrAll<TheseProjects>, background: bool, timeout_ms: Count
+          skills: Vec<SkillId>, mcp_servers: Vec<Line>, harnesses: OrAll<TheseHarnesses>, projects: OrAll<TheseProjects>, background: bool, timeout_ms: Count, may_start_agents: bool
     }
     pub struct ProfileEverywhere {}
     pub struct ProfileInProject { project: ProjectId }

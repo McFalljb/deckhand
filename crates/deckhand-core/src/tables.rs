@@ -81,8 +81,10 @@ domains! {
     toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harnesses Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
     #[cfg(any(test, feature = "sim"))]
     script: Probe [];
+    #[cfg(test)]
+    scripted: Script [];
     #[cfg(any(test, feature = "sim"))]
-    probe: Owners [Settings Terminals Launches Ledger Activity Memory Harnesses];
+    probe: Owners [Terminals Launches Ledger Activity];
 }
 
 macro_rules! views {
@@ -221,7 +223,7 @@ pub(crate) const OF_ALL: Domains = Domains {
         browsers: web::FOR_ENGINE,
         machines: machines::FOR_ENGINE,
         bell: toolset::FOR_ENGINE,
-        others: &[&ABOVE_FOLDERS],
+        others: &[&ABOVE_FOLDERS, &RULES_FOR_FILES, &ABOVE_AGENTS, &ABOVE_HARNESS],
     },
 };
 
@@ -230,41 +232,30 @@ pub(crate) const OF_ALL: Domains = Domains {
 fn each_who_looks_up_is_given_its_table() {
     let model = crate::model::Model::new(&ALL);
     let _: &workspace::AllAbove = model.given();
+    let _: &docs::AllRules = model.given();
+    let _: &activity::AllAbove = model.given();
+    let _: &harness::AllAbove = model.given();
 }
 
 /// Whoever stands above `workspace` and knows something of its folders: what is kept for a project, and which conversations there are.
 const ABOVE_FOLDERS: workspace::AllAbove = workspace::AllAbove::new(&[&docs::InFolders]);
 
+/// Whoever stands above `activity`. What an agent is told at its start: first the instructions of a harness that reads them from no file
+/// (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D). Who keeps what it asked somebody else: `mail` (W4-E). Who has
+/// the tabs: `sessions`.
+const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[], &[]);
+
 /// Whoever has rules for what a file may say, and stands above `docs`. Each is asked before a document is saved.
-pub(crate) const RULES_FOR_FILES: &[&dyn docs::Rules] = &[
-    #[cfg(test)]
-    &docs::proofs::NoTabs,
-];
+const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[]);
 
 /// Whoever has something in a tab that would go with it, and stands above `sessions`. Each is asked before one closes.
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];
 
-/// Whoever stands above `activity` and has something to tell an agent at its start, in the order in which it is told it: first the
-/// instructions of a harness that reads them from no file (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D).
-pub(crate) const TOLD_AT_START: &[&dyn activity::AtItsStart] = &[];
-
-/// Whoever stands above `activity` and keeps what an agent asked somebody else, so that it can wait for the answer: `mail` (W4-E).
-pub(crate) const ANSWERED_ABOVE: &[&dyn activity::Answered] = &[
-    #[cfg(any(test, feature = "sim"))]
-    &crate::probe::Above,
-];
-
-/// Whoever stands above `activity` and has the tabs, so that it can watch one without an agent: `sessions`.
-pub(crate) const TABS: &[&dyn activity::Tabs] = &[
-    #[cfg(any(test, feature = "sim"))]
-    &crate::probe::Above,
-];
-
-/// Whom Deckhand can start: each adapter of a coding agent's program. They stand above `harness`, which asks here for the one that a
-/// wish names.
-pub(crate) const ADAPTERS: &[&dyn harness::Harness] = &[
+/// Whom Deckhand can start: each adapter of a coding agent's program. They stand above `harness`.
+const ADAPTERS: &[&dyn harness::Harness] = &[
     #[cfg(test)]
     &harness::scripted::NAMES,
     #[cfg(test)]
     &harness::scripted::SILENT,
 ];
+const ABOVE_HARNESS: harness::AllAbove = harness::AllAbove::new(ADAPTERS);

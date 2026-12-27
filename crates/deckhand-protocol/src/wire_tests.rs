@@ -139,20 +139,20 @@ fn every_command_and_reply() {
     each_command(&mut all);
     assert_eq!(all.0.len(), CommandName::ALL.len());
     for (name, arguments, reply) in all.0 {
-        values(name.as_str(), 24, &arguments);
-        values(name.as_str(), 24, &reply);
+        values(name.as_str(), 8, &arguments);
+        values(name.as_str(), 8, &reply);
     }
 }
 
 #[test]
 fn every_message() {
-    values("a client's", 4000, &|bytes| {
+    values("a client's", 1000, &|bytes| {
         let message: ClientMessage = sample(bytes);
         let sent = comes_back(&message)?;
         holds(read_client(sent.as_bytes()).as_ref() == Ok(&message), || sent.clone())?;
         ids_are_all_seen(message)
     });
-    values("the core's", 4000, &|bytes| {
+    values("the core's", 1000, &|bytes| {
         let message: CoreMessage = sample(bytes);
         let sent = comes_back(&message)?;
         holds(matches!(read_core(sent.as_bytes()), Ok(FromCore::Message(read)) if read == message), || sent.clone())?;

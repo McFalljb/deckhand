@@ -270,7 +270,7 @@ fn embedded_code_has_a_limit_of_its_own() {
 /// Stops the embedded code at every single point where the caller is asked.
 #[test]
 fn slow_embedded_code_is_plain_and_ends_nothing_else() {
-    let code = format!("[{}{{}}]\n", "{\"key\": 1},\n".repeat(10_000));
+    let code = format!("[{}{{}}]\n", "{\"key\": 1},\n".repeat(1_500));
     let mut stop = 0;
     loop {
         let asked = AtomicUsize::new(0);

@@ -15,19 +15,23 @@ workspace = true
 
 [features]
 # The made-up world and the scripts of the tests with all domains, for `deckhand-sim`, which nobody ships: see deckhand-engine.
-sim = ["deckhand-engine/testing", "deckhand-launch/testing", "deckhand-policy/testing", "deckhand-terminal/testing", "deckhand-workspace/testing"]
+sim = ["deckhand-activity/testing", "deckhand-docs/testing", "deckhand-engine/testing", "deckhand-harness/testing", "deckhand-launch/testing", "deckhand-ledger/testing", "deckhand-policy/testing", "deckhand-terminal/testing", "deckhand-workspace/testing"]
 
 [dependencies]
 aes-gcm.workspace = true
+deckhand-activity.workspace = true
+deckhand-docs.workspace = true
 deckhand-engine.workspace = true
 deckhand-files.workspace = true
+deckhand-harness.workspace = true
 deckhand-holder-wire.workspace = true
 deckhand-launch.workspace = true
+deckhand-ledger.workspace = true
+deckhand-memory.workspace = true
 deckhand-policy.workspace = true
 deckhand-protocol.workspace = true
 deckhand-release.workspace = true
 deckhand-settings.workspace = true
-deckhand-syntax.workspace = true
 deckhand-terminal.workspace = true
 deckhand-workspace.workspace = true
 hkdf.workspace = true
@@ -39,13 +43,16 @@ sha2.workspace = true
 toml_edit.workspace = true
 
 [dev-dependencies]
+deckhand-activity = { workspace = true, features = ["testing"] }
+deckhand-docs = { workspace = true, features = ["testing"] }
 deckhand-engine = { workspace = true, features = ["testing"] }
+deckhand-harness = { workspace = true, features = ["testing"] }
 deckhand-launch = { workspace = true, features = ["testing"] }
+deckhand-ledger = { workspace = true, features = ["testing"] }
 deckhand-policy = { workspace = true, features = ["testing"] }
 deckhand-terminal = { workspace = true, features = ["testing"] }
 deckhand-workspace = { workspace = true, features = ["testing"] }
 ghostty-sys.workspace = true
-itf.workspace = true
 proptest.workspace = true
 rustix.workspace = true
 tempfile.workspace = true

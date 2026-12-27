@@ -736,8 +736,21 @@ fn words() -> impl Strategy<Value = String> {
 /// Colours, a title, a link and a character that nobody sees.
 const UNSEEN: [&str; 7] = ["\x1b[31m", "\x1b[0m", "\x1b[1;38;5;200m", "\x1b(B", "\x1b]0;title\x07", "\x1b]8;;https://a.example\x1b\\", "\0"];
 
+/// So many cases by day. A long test says more with `PROPTEST_CASES`.
+fn by_day(few: u32) -> u32 {
+    match ProptestConfig::default().cases {
+        256 => few,
+        many => many,
+    }
+}
+#[test]
+#[ignore = "the same for long: sixteen times as many texts"]
+fn each_at_length() {
+    let done = std::process::Command::new(std::env::current_exe().unwrap()).arg("secrets::tests::").env("PROPTEST_CASES", "4096").status().unwrap();
+    assert!(done.success(), "{done}");
+}
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 2048, max_global_rejects: 4096, failure_persistence: None, ..Default::default() })]
+    #![proptest_config(ProptestConfig { cases: by_day(256), max_global_rejects: 4096, failure_persistence: None, ..Default::default() })]
 
     #[test]
     fn a_secret_is_found_wherever_it_stands(parts in prop::collection::vec((words(), a_secret()), 1..4), end in words()) {
@@ -986,9 +999,9 @@ fn cpu_time() -> Duration {
     rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime).try_into().unwrap()
 }
 
-/// The time for 1 MiB of this. A second and a third try, if the first took more than `limit`.
-fn time_for(piece: &str, limit: Duration) -> Duration {
-    let text = piece.repeat((1 << 20) / piece.len());
+/// The time for so many bytes of this. A second and a third try, if the first took more than `limit`.
+fn time_for(piece: &str, bytes: usize, limit: Duration) -> Duration {
+    let text = piece.repeat(bytes / piece.len());
     let once = || {
         let start = cpu_time();
         let out = hidden(&text).len();
@@ -1006,12 +1019,20 @@ const LOG: &str = "2026-12-25T10:00:00Z INFO  deckhand_core::engine: turn 4711 t
 fn an_ordinary_mebibyte_takes_no_time() {
     found(LOG); // (makes the patterns ready)
     let limit = Duration::from_millis(50);
-    let time = time_for(LOG, limit);
+    let time = time_for(LOG, 1 << 20, limit);
     assert!(time <= limit, "{time:?}");
 }
 
 #[test]
+fn no_text_takes_long() {
+    none_takes_long(1 << 16, Duration::from_millis(32));
+}
+#[test]
+#[ignore = "the same for long: a mebibyte of each"]
 fn no_text_of_a_mebibyte_takes_long() {
+    none_takes_long(1 << 20, Duration::from_millis(500));
+}
+fn none_takes_long(bytes: usize, limit: Duration) {
     #[rustfmt::skip]
     let hostile = [
         "a", "token", "token=", "password: ", "password:password:", "secret=\"", "--token ", "--token --token=", "curl ", "curl -u ", "curl ';", "mysql \"';", "mysql -p", "://", "://a:", "://a:b@", "://a:80/",
@@ -1022,7 +1043,6 @@ fn no_text_of_a_mebibyte_takes_long() {
         "Cookie: a; ", "Cookie: a=b, c; ", "Cookie: a=$A; ", "\"Cookie: \"a=", "docker -a ", "docker login ", "aws --a b ", "curl -s", "curl -sSu", "TOKEN=a' ", "TOKEN=a\" '", "token:\\n",
     ];
     found(LOG);
-    let limit = Duration::from_millis(500);
     // (on lines of its own, and all on one)
     let pieces = hostile.into_iter().flat_map(|piece| [piece.to_owned(), format!("{piece}\n")]);
     // (one with something hidden in it is read again, but not all of it)
@@ -1030,7 +1050,7 @@ fn no_text_of_a_mebibyte_takes_long() {
     // (and so is a long row of the same sign)
     let marked = marked.into_iter().chain([r"\", "'", "(", "[", "<", "$(", "-"].map(|sign| format!("TOKEN=a{}\n", sign.repeat(1 << 14))));
     let pieces = pieces.chain(marked).chain(["]ghp_aaaaaaaa ".to_owned(), format!("{PLAIN}ghp_aaaaaaaa"), format!("TOKEN={PLAIN}")]);
-    let slow: Vec<_> = pieces.map(|piece| (time_for(&piece, limit), piece.chars().take(150).collect::<String>())).filter(|(time, _)| *time > limit).collect();
+    let slow: Vec<_> = pieces.map(|piece| (time_for(&piece, bytes, limit), piece.chars().take(150).collect::<String>())).filter(|(time, _)| *time > limit).collect();
     assert!(slow.is_empty(), "{slow:?}");
 }
 
@@ -1250,7 +1270,7 @@ fn an_open_quote_is_looked_for_once() {
     let text = format!("\"{}", piece.repeat((super::MOST - 1) / piece.len()));
     found(LOG);
     let limit = Duration::from_millis(500);
-    let time = time_for(&text, limit);
+    let time = time_for(&text, 1 << 20, limit);
     assert!(time <= limit, "{time:?}");
 }
 

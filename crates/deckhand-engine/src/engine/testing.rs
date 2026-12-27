@@ -634,6 +634,7 @@ pub fn setup() -> Setup {
         runs_without_login: true,
         window: tokens::hash(&Secret::new(WINDOW)),
         large_view: FRAME_BYTES_MAX as usize,
+        holder_needs: HOLDER_NEEDS,
     }
 }
 /// What a core in a test is put together of: a domain's own has only that one and those that it uses.
@@ -939,10 +940,13 @@ impl Desk {
         self.there.0.borrow_mut().holder.dies();
         self.turn(Event::Holder(FromHolder::Gone));
     }
-    /// The holder does something, and the core hears each of its frames.
+    /// The holder does something, and the core hears each of its frames if there is a link. (Else the next list says it.)
     pub fn holder(&mut self, does: impl FnOnce(&mut holder::Scripted) -> Vec<Vec<u8>>) {
-        let said = does(&mut self.there.0.borrow_mut().holder);
-        said.into_iter().for_each(|frame| self.turn(Event::Holder(FromHolder::Said(frame))));
+        let (said, linked) = {
+            let holder = &mut self.there.0.borrow_mut().holder;
+            (does(holder), holder.linked)
+        };
+        said.into_iter().filter(|_| linked).for_each(|frame| self.turn(Event::Holder(FromHolder::Said(frame))));
     }
 
     // ---- clients

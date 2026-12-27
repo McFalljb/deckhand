@@ -29,10 +29,10 @@ fn the_catalogue_agrees_with_the_commands() {
 }
 
 #[test]
-fn pi_has_twelve_tools() {
+fn pi_has_eleven_tools() {
     let pi: BTreeSet<_> = PI.tools().into_iter().map(Tool::name).collect();
     let nine = ["agent_reply", "agent_send", "agent_start", "agent_status", "agent_stop", "app_screenshot", "ask_user", "browser_screenshot", "wait"];
-    assert_eq!(pi, nine.into_iter().chain(["bg_shell", "bg_control", "workflow"]).map(String::from).collect());
+    assert_eq!(pi, nine.into_iter().chain(["bg_shell", "bg_control"]).map(String::from).collect());
 }
 const PI: Profile = Profile { harness: Harness::Pi, shell: true };
 
@@ -149,7 +149,8 @@ fn a_profile_with_a_mistake_is_found() {
     let pi = PI.tools();
     assert_eq!(of_tools(PI, &pi), [""; 0]);
     let with = |tool: Tool| of_tools(PI, &[&pi[..], &[tool]].concat()).join("\n");
-    assert!(with(Tool::Command(BrowserClick)).contains("pi: 13 tools, and 12 are the most"));
+    let more: Vec<_> = pi.iter().copied().chain([Tool::Command(BrowserClick); TOOLS_MAX]).take(TOOLS_MAX + 1).collect();
+    assert!(of_tools(PI, &more).join("\n").contains("pi: 13 tools, and 12 are the most"));
     // One that is neither a command that agents have nor one of the harness's own.
     assert!(with(Tool::Command(PolicySet)).contains("policy_set: a tool is a command that agents may use, or one of the harness's own"));
     assert!(with(Tool::Command(PanelSet)).contains("panel_set: a tool is a command that agents may use"));
@@ -201,13 +202,15 @@ fn a_command_that_can_start_a_program_is_marked() {
 fn a_next_step_is_one_its_reader_can_take() {
     let (mut named, mut asked) = (0, 0);
     let all: Vec<_> = commands().map(|(command, _)| command).collect();
-    // All that its harness can have, nothing at all, and all but one. Each of them may use everything, or nothing that a step names.
-    let lists = |profile: Profile| {
+    // All that its harness can have, nothing at all, and all but one: with each code some of these, others with the next. Each of them
+    // may use everything, or nothing that a step names.
+    let lists = |nth: usize, profile: Profile| {
         let given = profile.tools();
-        let but_one = given.iter().map(|without| profile.offered(|tool| tool != *without)).collect::<Vec<_>>();
+        let but_one = given.iter().skip(nth % 7).step_by(7).map(|without| profile.offered(|tool| tool != *without)).collect::<Vec<_>>();
         [given, vec![]].into_iter().chain(but_one).flat_map(|given| [(given.clone(), true), (given, false)])
     };
-    for (code, profile, (given, may)) in ErrorCode::ALL.iter().flat_map(|code| Profile::all().flat_map(move |profile| lists(profile).map(move |given| (*code, profile, given)))) {
+    for (code, profile, (given, may)) in ErrorCode::ALL.iter().enumerate().flat_map(|(nth, code)| Profile::all().flat_map(move |profile| lists(nth, profile).map(move |given| (*code, profile, given))))
+    {
         let step = code.next_step();
         let may: Vec<_> = all.iter().filter(|command| may || !step.commands().contains(command)).copied().collect();
         let text = Agent { profile, given: &given, may: &may }.next_step(code);

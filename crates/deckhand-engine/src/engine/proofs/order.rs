@@ -257,23 +257,21 @@ mod every_order {
         outcomes
     }
 
-    /// How many things come between. (With 4 it takes half a minute, and is for whoever changes the engine.)
-    const MOST: usize = 3;
-
-    fn each(first: usize) {
-        fn look(then: &mut Vec<Then>, ends: &mut std::collections::BTreeSet<(usize, &'static str)>) {
+    /// `most`: how many things come between.
+    fn each(first: usize, most: usize) {
+        fn look(most: usize, then: &mut Vec<Then>, ends: &mut std::collections::BTreeSet<(usize, &'static str)>) {
             let ended = std::panic::catch_unwind(|| holds(then)).unwrap_or_else(|_| panic!("in this order: {then:?}"));
             ends.extend(ended.into_iter().enumerate());
             for next in ALL {
-                if then.len() < MOST {
+                if then.len() < most {
                     then.push(next);
-                    look(then, ends);
+                    look(most, then, ends);
                     then.pop();
                 }
             }
         }
         let mut ends = Default::default();
-        ALL.into_iter().skip(first).step_by(4).for_each(|it| look(&mut vec![it], &mut ends));
+        ALL.into_iter().skip(first).step_by(4).for_each(|it| look(most, &mut vec![it], &mut ends));
         // It got to every end that there is. (The fourth begins with what keeps the first request from being done.)
         for end in [(0, if first == 3 { "not run" } else { "done" }), (0, "not run"), (1, "done"), (1, "not run"), (2, "done"), (2, "unknown")] {
             assert!(ends.contains(&end), "{end:?} never came: {ends:?}");
@@ -281,18 +279,23 @@ mod every_order {
     }
     #[test]
     fn a() {
-        each(0);
+        each(0, 2);
     }
     #[test]
     fn b() {
-        each(1);
+        each(1, 2);
     }
     #[test]
     fn c() {
-        each(2);
+        each(2, 2);
     }
     #[test]
     fn d() {
-        each(3);
+        each(3, 2);
+    }
+    #[test]
+    #[ignore = "the same for long: with two more"]
+    fn of_four() {
+        std::thread::scope(|threads| (0..4).for_each(|first| drop(threads.spawn(move || each(first, 4)))));
     }
 }

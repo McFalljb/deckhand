@@ -1079,9 +1079,14 @@ mod tests {
         assert!(client.covers(large.at) && client.views() == &views);
         assert!(client.large(large.at, &bytes[1..]).is_err());
 
-        let mut most = [b"{}".as_slice(), &vec![b' '; VIEWS_BYTES_MAX as usize - 1]].concat();
+        let most = [b"{}".as_slice(), &vec![b' '; VIEWS_BYTES_MAX as usize - 1]].concat();
         assert!(client.large(rev(2, 6), &most).is_err() && !client.covers(rev(2, 6)), "one byte too many");
-        most.pop();
+    }
+    #[test]
+    #[ignore = "the same for long: with as much as there may be"]
+    fn everything_can_be_as_large_as_its_limit() {
+        let mut client = Replica::default();
+        let most = [b"{}".as_slice(), &vec![b' '; VIEWS_BYTES_MAX as usize - 2]].concat();
         client.large(rev(2, 6), &most).unwrap();
         assert!(client.covers(rev(2, 6)));
     }

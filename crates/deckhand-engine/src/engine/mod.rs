@@ -27,6 +27,7 @@ use std::{
     collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
+    time::Duration,
 };
 
 use deckhand_holder_wire::{
@@ -116,6 +117,10 @@ struct Store {
     machine: MachineId,
 }
 
+/// The time that a session holder gets to end a program that it was told to let go of, before anybody else does. It hangs a terminal up,
+/// and kills what is there 5 s later.
+pub const HOLDER_NEEDS: Duration = Duration::from_secs(10);
+
 /// What the core is told of itself and its machine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setup {
@@ -149,6 +154,8 @@ pub struct Setup {
     pub window: Sha256,
     /// Views of more bytes come beside their message. `FRAME_BYTES_MAX`: only a test has less, to get there with little.
     pub large_view: usize,
+    /// [`HOLDER_NEEDS`]. Only a test has less.
+    pub holder_needs: Duration,
 }
 
 /// The core can't go on: something that did a part of what it should broke off. The next one starts from the last commit.
@@ -745,7 +752,7 @@ impl Core {
     /// Stores what was changed, before anything that does as much leaves. An error: it is undone.
     fn store(&mut self, effect: Effect, if_not: IfNotStored) -> Result<(), Refusal> {
         let (mut changes, mut can) = (vec![], Ok(()));
-        self.model.each_table(&mut |table| {
+        self.model.each_open(&mut |table| {
             if can.is_ok() {
                 can = table.changes(&mut changes);
             }
@@ -1102,6 +1109,9 @@ impl Own {
     }
     pub fn boot(&self) -> &str {
         &self.setup().boot
+    }
+    pub fn holder_needs(&self) -> Duration {
+        self.setup().holder_needs
     }
     /// By both its names.
     pub fn homes(&self) -> [Option<&Place>; 2] {

@@ -459,6 +459,7 @@ fn silence_ends_when_it_was_said_to() {
         (peer.hears(), peer.hears())
     });
     let mut client = waits.client();
+    client.cancels_within(Duration::from_millis(200));
     assert_eq!(client.call(close(1), in_ms(300)).unwrap_err(), Unanswered { fate: Fate::Unknown, why: Why::Late });
     drop(client);
     let (cancel, end) = waits.serves.join().unwrap();
@@ -491,6 +492,7 @@ fn a_core_that_never_stops_talking_holds_nobody_up() {
         floods(&mut peer, &toast());
     });
     let mut client = calls.client();
+    client.cancels_within(Duration::from_millis(200));
     let before = Instant::now();
     assert_eq!(client.call(close(1), in_ms(50)).unwrap_err(), Unanswered { fate: Fate::Unknown, why: Why::Late });
     assert_eq!(client.next_event(in_ms(50)), Ok(None));
@@ -570,9 +572,17 @@ fn an_end_that_was_faster_than_the_cancel_counts() {
 /// On a machine with too much to do a hello can take its time. How long, whoever calls says, and nobody else.
 #[test]
 fn a_core_that_is_slow_to_welcome_is_waited_for() {
-    let server = server(|next| {
+    is_slow_to_welcome(600);
+}
+#[test]
+#[ignore = "the same for long: as slow as one that has much to do"]
+fn a_core_that_is_very_slow_to_welcome_is_waited_for() {
+    is_slow_to_welcome(5200);
+}
+fn is_slow_to_welcome(ms: u64) {
+    let server = server(move |next| {
         let mut peer = next();
-        thread::sleep(Duration::from_millis(5200));
+        thread::sleep(Duration::from_millis(ms));
         peer.welcomes(script());
     });
     assert!(Client::connect(server.place(), soon()).is_ok());

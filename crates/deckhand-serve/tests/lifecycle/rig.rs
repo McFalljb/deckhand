@@ -9,7 +9,7 @@ use std::fmt::Write;
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -19,10 +19,12 @@ use std::time::{Duration, Instant};
 
 use deckhand_os::places::{self, Cores};
 use deckhand_os::process::{self, Life};
-use deckhand_os::sock;
+use deckhand_os::{lock, sock};
 use deckhand_serve::versions::trial::{Step, does};
 use rustix::process::Pid;
 use serde_json::{Value, json};
+
+use crate::stand_in::orders;
 
 /// What is still to come after this never comes. No test waits for less, or measures who is faster.
 pub const SOON: Duration = Duration::from_secs(50);
@@ -55,6 +57,12 @@ impl Rig {
         })
     }
     pub fn with(place: impl FnOnce(&Path) -> (PathBuf, PathBuf)) -> Self {
+        // In memory, if there is much of it: a disk has to write down each program that is installed, and nothing here is about a
+        // power cut. (Not everywhere may a program be started from there)
+        #[cfg(target_os = "linux")]
+        if rustix::fs::statvfs("/dev/shm").is_ok_and(|about| is_good_for_programs(&about)) {
+            return Self::within("/dev/shm".into(), place);
+        }
         // a socket's path has to be short, and on macOS the usual folder's isn't
         Self::within(Some(std::env::temp_dir()).filter(|path| path.as_os_str().len() < 25).unwrap_or_else(|| "/tmp".into()), place)
     }
@@ -68,7 +76,8 @@ impl Rig {
         let mut guard = Command::new(std::env::current_exe().unwrap()).arg("guard").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().unwrap();
         guard.stdin.as_mut().unwrap().write_all(root.path().as_os_str().as_bytes()).unwrap();
         let rig = Self { root, home, data, run, guard };
-        rig.play(json!({ "home": rig.home, "family": rig.family(), "core": "runs", "manager": "none", "left_over": [], "limit": LIMIT.as_millis() as u64 }));
+        rig.play(json!({ "home": rig.home, "family": rig.family(), "core": "runs", "manager": "none", "left_over": [], "limit": LIMIT.as_millis() as u64, "waits": { "link": 20, "in_the_way": 50, "written_down": 20, "other": 300, "asks": 50, "knocks": 300, "ends": 500 } }));
+        rig.holder_waits(json!({}));
         rig
     }
 
@@ -91,28 +100,38 @@ impl Rig {
         fs::rename(new, self.orders()).unwrap();
     }
 
+    /// For how many milliseconds a holder that begins from now on waits for these (`deckhand_holder::Waits`). It starts a core again at
+    /// once, waits a moment for another one that ends, and for all else as long as the released one.
+    pub fn holder_waits(&self, mut waits: Value) {
+        for (name, wait) in [("again", 20), ("other", 300)] {
+            waits.as_object_mut().unwrap().entry(name).or_insert(wait.into());
+        }
+        fs::write(self.data.join("holder-waits.json"), waits.to_string()).unwrap();
+    }
+    /// All of them wait as long as the released ones.
+    pub fn waits_as_released(&self) {
+        fs::remove_file(self.data.join("holder-waits.json")).unwrap();
+        self.play(json!({ "waits": null }));
+    }
+    /// Changes how many milliseconds a core and a launch wait for these (`launch::system::Waits`).
+    pub fn waits(&self, changes: Value) {
+        let mut all = orders(&self.data)["waits"].clone();
+        all.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
+        self.play(json!({ "waits": all }));
+    }
+
     /// What a release has: this program as the core's, and the real holder. `mark` makes it another version. Its command is the
     /// program that is returned.
     pub fn package(&self, mark: &str) -> PathBuf {
         let folder = self.root.path().join(format!("package {mark}"));
-        let [core, holder] = [(std::env::current_exe().unwrap(), "slim core"), (holder(), "slim holder")].map(|(program, name)| self.slim(&program, name));
+        let [core, holder] = [std::env::current_exe().unwrap(), holder()].map(|program| slim(&program));
         package(&folder, mark, &core, &holder)
     }
 
     /// The same with a session holder that is played, too: `holder` in the orders says how.
     pub fn package_with_no_holder(&self) -> PathBuf {
-        let core = self.slim(&std::env::current_exe().unwrap(), "slim core");
+        let core = slim(&std::env::current_exe().unwrap());
         package(&self.root.path().join("package played"), "played", &core, &core)
-    }
-
-    /// A program without what only a debugger reads: each launch reads all of it.
-    fn slim(&self, program: &Path, name: &str) -> PathBuf {
-        let slim = self.root.path().join(name);
-        if !slim.exists() {
-            let done = Command::new("strip").args(["-S", "-o"]).args([&slim, program]).output().expect("whoever can link has this");
-            assert!(done.status.success(), "{done:?}");
-        }
-        slim
     }
 
     pub fn install(&self, package: &Path) -> String {
@@ -122,6 +141,24 @@ impl Rig {
         let version = core.strip_prefix(self.cores().folder()).unwrap().iter().next().unwrap().to_str().unwrap().to_owned();
         assert_eq!(core, self.cores().program(&version, places::CORE));
         version
+    }
+    /// As if these had been installed here, one after the other: their versions. Nothing is read or checked for that, so whatever is
+    /// about an install does it itself. What is there already stays, and so do its processes.
+    pub fn has(&self, marks: &[&str]) -> Vec<String> {
+        let made = installed_once(marks);
+        let cores = self.cores();
+        cores.make().unwrap();
+        for entry in fs::read_dir(made.join("core")).unwrap() {
+            let entry = entry.unwrap();
+            let to = cores.folder().join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() && !to.exists() {
+                copy_folder(&entry.path(), &to);
+            }
+        }
+        let new = cores.folder().with_extension("new");
+        symlink(fs::read_link(made.join("core").join(places::CHOSEN)).unwrap(), &new).unwrap();
+        fs::rename(new, cores.folder().join(places::CHOSEN)).unwrap();
+        fs::read_to_string(made.join("versions")).unwrap().lines().map(str::to_owned).collect()
     }
     /// Runs one of the commands for this place, to its end.
     pub fn ask(&self, program: &Path, words: &[&str]) -> Output {
@@ -287,9 +324,14 @@ impl Rig {
 
     pub fn wait_until(&self, what: &str, mut is_so: impl FnMut() -> bool) {
         let start = Instant::now();
-        while !is_so() {
+        loop {
+            let look = Instant::now();
+            if is_so() {
+                break;
+            }
             assert!(start.elapsed() < SOON, "never: {what}\n{:?}\n{}\n{}", self.processes(), self.log("holder.log"), self.log("core.log"));
-            std::thread::sleep(Duration::from_millis(5));
+            // (some looks go through all that runs on this machine, and those that are waited for need its time too)
+            std::thread::sleep(Duration::from_millis(5).max(look.elapsed() * 2));
         }
     }
     pub fn kill(&self, pid: Pid) {
@@ -317,6 +359,12 @@ impl Drop for Rig {
     }
 }
 
+/// Whether so many programs fit in there, and can be started from there.
+#[cfg(target_os = "linux")]
+pub fn is_good_for_programs(about: &rustix::fs::StatVfs) -> bool {
+    about.f_bavail * about.f_frsize > 4 << 30 && !about.f_flag.contains(rustix::fs::StatVfsMountFlags::NOEXEC)
+}
+
 /// For a program that is played, until the test has written this. (It doesn't outlive a test that failed.)
 pub fn wait_for(path: &Path) {
     let begin = Instant::now();
@@ -326,7 +374,7 @@ pub fn wait_for(path: &Path) {
 }
 
 fn family(place: &Path) -> String {
-    format!("dev.deckhand.test.{}", place.file_name().unwrap().to_str().unwrap().trim_start_matches("dh"))
+    format!("dev.deckhand.test.{}", place.file_name().unwrap().to_str().unwrap().strip_prefix("dh").unwrap())
 }
 
 /// `guard`: what is said to it is a place, and the end of that is the test's.
@@ -377,7 +425,72 @@ fn listed() -> Vec<(Pid, String)> {
     };
     fs::read_dir("/proc").unwrap().filter_map(of_one).collect()
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn listed() -> Vec<(Pid, String)> {
+    // SAFETY: `getuid` has no preconditions.
+    let my_uid = unsafe { libc::getuid() };
+    let mut raw = vec![0 as libc::c_int; 256];
+    let count = loop {
+        // SAFETY: `raw` is writable up to its byte length.
+        let n = unsafe { libc::proc_listallpids(raw.as_mut_ptr().cast(), std::mem::size_of_val(&raw[..]) as libc::c_int) };
+        assert!(n > 0, "proc_listallpids failed: {}", std::io::Error::last_os_error());
+        let n = n as usize;
+        if n < raw.len() {
+            break n;
+        }
+        raw.resize(2 * n, 0);
+    };
+    static ARGMAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let argmax = *ARGMAX.get_or_init(|| {
+        let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+        let mut max: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>();
+        // SAFETY: `mib` has 2 elements and `max` is a writable `c_int`.
+        let rc = unsafe { libc::sysctl(mib.as_mut_ptr(), 2, (&raw mut max).cast(), &mut len, std::ptr::null_mut(), 0) };
+        if rc == 0 && max > 0 { max as usize } else { 1024 * 1024 }
+    });
+    let mut buf = vec![0_u8; argmax];
+    let mut out = Vec::new();
+    for &pid in &raw[..count] {
+        let Some(typed) = Pid::from_raw(pid) else { continue };
+        // SAFETY: `proc_bsdshortinfo` is plain integer fields; kernel fills at most `size_of` bytes.
+        let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+        let info_len = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+        // SAFETY: `info` is writable up to `info_len` bytes, matching `PROC_PIDT_SHORTBSDINFO`.
+        let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, (&raw mut info).cast(), info_len) };
+        if got != info_len || info.pbsi_uid != my_uid || info.pbsi_status == libc::SZOMB {
+            continue;
+        }
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        let mut len = buf.len();
+        // SAFETY: `mib` has 3 elements and `buf` has `len` writable bytes.
+        let rc = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+        if rc != 0 || len < 4 {
+            continue;
+        }
+        let argc = i32::from_ne_bytes(buf[..4].try_into().unwrap()).max(0) as usize;
+        let slice = &buf[4..len];
+        let Some(after_exec) = slice.iter().position(|&b| b == 0) else { continue };
+        let mut pos = after_exec;
+        while pos < slice.len() && slice[pos] == 0 {
+            pos += 1;
+        }
+        let mut args = Vec::with_capacity(argc.min(64));
+        for _ in 0..argc {
+            if pos >= slice.len() {
+                break;
+            }
+            let end = slice[pos..].iter().position(|&b| b == 0).map_or(slice.len(), |off| pos + off);
+            args.push(String::from_utf8_lossy(&slice[pos..end]));
+            pos = end + 1;
+        }
+        if !args.is_empty() {
+            out.push((typed, args.join(" ")));
+        }
+    }
+    out
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn listed() -> Vec<(Pid, String)> {
     let listed = Command::new("/bin/ps").args(["-A", "-ww", "-o", "pid=,stat=,args="]).output().unwrap();
     assert!(listed.status.success(), "{}, {}", listed.status, String::from_utf8_lossy(&listed.stderr));
@@ -400,13 +513,82 @@ pub fn holder() -> PathBuf {
     holder
 }
 
+/// A program without what only a debugger reads: each launch reads all of it. It is made once for all tests, beside the program that it
+/// is of.
+fn slim(program: &Path) -> PathBuf {
+    let made = |path: &Path| fs::metadata(path).and_then(|about| about.modified());
+    let slim = program.with_extension("slim");
+    let one = fs::File::create(program.with_extension("slim-lock")).unwrap();
+    assert!(lock::wait_for(&one, Instant::now() + SOON).unwrap());
+    if !made(&slim).is_ok_and(|its| its > made(program).unwrap()) {
+        let new = program.with_extension("slim-new");
+        let mut command = Command::new("strip");
+        if !cfg!(target_os = "macos") {
+            command.arg("-s");
+        }
+        let done = command.arg("-o").args([&new, program]).output().expect("whoever can link has this");
+        assert!(done.status.success(), "{done:?}");
+        fs::rename(new, &slim).unwrap();
+    }
+    slim
+}
+
+/// What is there after these were installed one after the other, and the versions. It is made once for all tests, by real installs,
+/// beside the program that it is of: each reads all of a program several times.
+fn installed_once(marks: &[&str]) -> PathBuf {
+    let program = std::env::current_exe().unwrap();
+    let newest = [program.clone(), holder()].map(|program| fs::metadata(slim(&program)).unwrap().modified().unwrap()).into_iter().max();
+    let made = program.with_extension(format!("has-{}", marks.join("-")));
+    let one = fs::File::create(program.with_extension("has-lock")).unwrap();
+    assert!(lock::wait_for(&one, Instant::now() + SOON).unwrap());
+    if fs::metadata(made.join("versions")).and_then(|about| about.modified()).ok() <= newest {
+        let _ = fs::remove_dir_all(&made);
+        fs::create_dir(&made).unwrap();
+        let rig = Rig::new();
+        let versions = marks.iter().map(|mark| rig.install(&rig.package(mark))).collect::<Vec<_>>();
+        copy_folder(rig.cores().folder(), &made.join("core"));
+        fs::write(made.join("versions"), versions.join("\n")).unwrap(); // (the last: whoever is killed before has made nothing)
+    }
+    made
+}
+/// On APFS, cloning a stripped test binary avoids writing ~90 MB per install while still giving each copy its own inode.
+fn copy_file(from: &Path, to: &Path) {
+    #[cfg(target_os = "macos")]
+    if let (Ok(src), Ok(dst)) = (std::ffi::CString::new(from.as_os_str().as_bytes()), std::ffi::CString::new(to.as_os_str().as_bytes())) {
+        // SAFETY: both pointers are valid NUL-terminated C strings.
+        if unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), 0) } == 0 {
+            return;
+        }
+    }
+    fs::copy(from, to).unwrap();
+}
+/// With its links and permissions.
+fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let (kind, from, to) = (entry.file_type().unwrap(), entry.path(), to.join(entry.file_name()));
+        if kind.is_symlink() {
+            symlink(fs::read_link(from).unwrap(), to).unwrap();
+        } else if kind.is_dir() {
+            copy_folder(&from, &to);
+        } else {
+            copy_file(&from, &to);
+        }
+    }
+    fs::set_permissions(to, fs::metadata(from).unwrap().permissions()).unwrap();
+}
+
 /// A folder as a release has it. Returns the core's program in it.
 pub fn package(folder: &Path, mark: &str, core: &Path, holder: &Path) -> PathBuf {
     let programs = if cfg!(target_os = "macos") { folder.join("Deckhand Core.app/Contents/MacOS") } else { folder.into() };
     let others = if cfg!(target_os = "macos") { folder.join("Deckhand Core.app/Contents/Resources/integrations") } else { folder.into() };
     fs::create_dir_all(&programs).unwrap();
     // never over a file that is there: macOS would forget whose a program is that runs from it
-    let put = |from: &Path, name: &str| fs::copy(from, programs.join(name)).map(|_| fs::set_permissions(programs.join(name), PermissionsExt::from_mode(0o755)).unwrap()).unwrap();
+    let put = |from: &Path, name: &str| {
+        copy_file(from, &programs.join(name));
+        fs::set_permissions(programs.join(name), PermissionsExt::from_mode(0o755)).unwrap();
+    };
     put(core, places::CORE);
     put(holder, places::HOLDER);
     for name in ["deckhand", "deckhand-plugin-host"] {
@@ -446,8 +628,11 @@ pub fn picture(folder: &Path) -> BTreeMap<PathBuf, String> {
             if about.is_symlink() {
                 write!(said, " -> {}", fs::read_link(&path).unwrap().display()).unwrap();
             } else if about.is_file() {
-                let text = fs::read(&path).unwrap();
-                write!(said, " {} {}", text.len(), deckhand_release::Digest::of(&text[..]).unwrap().sha256()).unwrap();
+                write!(said, " {}", about.len()).unwrap();
+                // (a program isn't read: whoever writes to it changes its time)
+                if about.len() < 1 << 20 {
+                    write!(said, " {}", deckhand_release::Digest::of(&fs::read(&path).unwrap()[..]).unwrap().sha256()).unwrap();
+                }
             } else if about.is_dir() {
                 folders.push(path.clone());
             }

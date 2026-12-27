@@ -2,8 +2,6 @@
 //! programs got what was typed, once and in order, and nothing that was refused, and their questions were answered once. And
 //! whoever types next sets the size, whatever was before.
 
-use deckhand_holder_wire::limits::OUTPUT_HELD_MAX;
-
 use super::*;
 
 /// The first number of each is whose: a page's, or a program's.
@@ -134,28 +132,31 @@ fn comes(stage: &mut Stage, pages: &mut [Page; PAGES], who: usize) {
     }
 }
 
-/// How much each program asked, of what reaches anybody: what one prints while no core is there the holder keeps up to its limit,
-/// and lets go of the oldest, as in v1.
+/// How much each program asked, of what reached the core: while nobody takes what one prints, the holder keeps it up to its limit and
+/// lets go of the oldest, as in v1.
 #[derive(Default)]
 struct Asked {
     count: [usize; 2],
-    /// Of each that was asked while no core was there: how much was printed since, itself included.
-    away: [Vec<usize>; 2],
+    /// Where each question stands in the output that the holder hasn't passed on.
+    waits: [VecDeque<u64>; 2],
 }
 impl Asked {
     fn prints(&mut self, stage: &mut Stage, of: usize, bytes: &[u8]) {
+        let n = of as u64 + 1;
         if bytes == QUESTION.as_bytes() {
             self.count[of] += 1;
-            self.away[of].extend((!stage.desk.there.0.borrow().holder.linked).then_some(0));
+            self.waits[of].push_back(stage.desk.there.0.borrow().holder.printed(stage.key(n)).len() as u64);
         }
-        self.away[of].iter_mut().for_each(|since| *since += bytes.len());
-        stage.prints(of as u64 + 1, bytes);
+        stage.prints(n, bytes);
     }
-    fn holder_comes(&mut self, stage: &mut Stage) {
-        for (count, away) in self.count.iter_mut().zip(&mut self.away) {
-            *count -= away.drain(..).filter(|since| *since > OUTPUT_HELD_MAX).count();
+    /// After each step. (What is gone was never passed on: that is done first.)
+    fn looks(&mut self, stage: &Stage) {
+        for (n, (count, waits)) in (1..).zip(self.count.iter_mut().zip(&mut self.waits)) {
+            let of = stage.desk.there.0.borrow_mut().holder.record(stage.key(n));
+            while let Some(at) = waits.pop_front_if(|at| *at < of.output_base.max(of.told)) {
+                *count -= usize::from(at < of.output_base);
+            }
         }
-        stage.desk.attaches();
     }
 }
 
@@ -256,14 +257,15 @@ fn run(acts: &[Act], seen: &mut Seen) {
                 saw(HAS_TO_HAPPEN[3], usize::from(stage.desk.there.0.borrow().holder.unread() > arrive));
                 stage.desk.cuts(arrive);
             }
-            Act::HolderComes if !is_linked(&stage) => asked.holder_comes(&mut stage),
+            Act::HolderComes if !is_linked(&stage) => stage.desk.attaches(),
             _ => {}
         }
+        asked.looks(&stage);
     }
 
     // Everybody comes back, looks, and reads all.
     if !is_linked(&stage) {
-        asked.holder_comes(&mut stage);
+        stage.desk.attaches();
     }
     for (on, shown) in shown.iter_mut().enumerate().filter(|(_, shown)| shown.is_none()) {
         *shown = Some(on);
@@ -290,6 +292,8 @@ fn run(acts: &[Act], seen: &mut Seen) {
         }
     }
     all_read(&mut stage, &mut pages);
+    asked.looks(&stage);
+    assert!(asked.waits.iter().all(VecDeque::is_empty), "the holder has passed on all that it kept");
 
     let of = |who: usize| shown[TABS[who]].expect("each shows one") as u64 + 1;
     for (who, page) in pages.iter().enumerate() {
@@ -321,8 +325,8 @@ fn run(acts: &[Act], seen: &mut Seen) {
         }
     }
     for (n, (got, asked)) in got.iter().zip(asked.count).enumerate() {
-        // (unless there is no room for it, nor for word of the keyboard: the program doesn't read)
-        let (answers, unanswered) = (got.matches('R').count(), stage.screen(n as u64 + 1).unanswered as usize);
+        // (unless there is no room for it, as word of the keyboard has none: the program doesn't read. An answer has six bytes or more)
+        let (answers, unanswered) = (got.matches('R').count(), stage.screen(n as u64 + 1).unanswered / 6);
         assert!(answers <= asked && asked <= answers + unanswered, "each question has one answer, whoever looks: {answers} of {asked}");
         saw(HAS_TO_HAPPEN[4], got.matches("\x1b[I").count() + got.matches("\x1b[O").count());
         saw(HAS_TO_HAPPEN[5], asked);
@@ -344,35 +348,47 @@ fn run(acts: &[Act], seen: &mut Seen) {
 fn cases(count: u32) -> ProptestConfig {
     ProptestConfig { failure_persistence: None, max_shrink_iters: 2000, ..ProptestConfig::with_cases(count) }
 }
-fn runs(mut runner: TestRunner) -> Seen {
+/// After `enough` of them it goes on only as long as something hasn't happened yet.
+fn runs(mut runner: TestRunner, enough: usize) -> Seen {
+    let count = std::cell::Cell::new(0);
     let seen = std::cell::RefCell::new(Seen::new());
     runner
         .run(&prop::collection::vec(act(), 1..120), |acts| {
-            run(&acts, &mut seen.borrow_mut());
+            count.set(count.get() + 1);
+            if count.get() <= enough || !HAS_TO_HAPPEN.iter().all(|what| seen.borrow().get(what).is_some_and(|times| *times > 0)) {
+                run(&acts, &mut seen.borrow_mut());
+            }
             Ok(())
         })
         .unwrap_or_else(|why| panic!("{why}"));
     seen.into_inner()
 }
-/// Always the same ones, so that it doesn't depend on luck what they reach.
+/// Always the same ones, so that it doesn't depend on luck what they reach. (With this seed they reach all of it soon.)
 #[test]
 fn whoever_looks_sees_the_same_and_what_they_type_arrives_once() {
-    let mut seen = runs(TestRunner::new_with_rng(cases(150), TestRng::deterministic_rng(RngAlgorithm::ChaCha)));
-    // (the long one found this: a question that the holder has let go of when a core is there again)
-    run(&[Act::HolderGoes(0), Act::Prints(0, PRINTED.iter().position(|it| *it == QUESTION).unwrap()), Act::Floods(0, 20)], &mut seen);
+    let mut seen = runs(TestRunner::new_with_rng(cases(100), TestRng::from_seed(RngAlgorithm::ChaCha, &[5; 32])), 10);
+    // (the long one found these: a question that the holder lets go of before a core is there again, or before that has said from where
+    // on it wants the output, and two that come at once when there is no room for an answer)
+    let asks = |of| Act::Prints(of, PRINTED.iter().position(|it| *it == QUESTION).unwrap());
+    run(&[Act::HolderGoes(0), asks(0), Act::Floods(0, 20)], &mut seen);
+    run(&[Act::HolderGoes(0), asks(1), Act::HolderComes, Act::Floods(1, 20)], &mut seen);
+    run(&[Act::HolderGoes(0), asks(1), asks(1), Act::Fills(1, Some(0)), Act::HolderComes], &mut seen);
     for what in HAS_TO_HAPPEN {
         assert!(seen.get(what).is_some_and(|times| *times > 0), "never: {what}. {seen:?}");
     }
 }
 #[test]
-#[ignore = "the same for long: other ones each time, eight minutes"]
+#[ignore = "the same for long: other ones each time, a minute"]
 fn whoever_looks_sees_the_same_for_long() {
-    const CASES: u32 = 100;
+    const CASES: u32 = 20;
     let began = std::time::Instant::now();
     let (mut count, mut seen) = (0, Seen::new());
-    while began.elapsed().as_secs() < 8 * 60 {
-        runs(TestRunner::new(cases(CASES))).into_iter().for_each(|(what, times)| *seen.entry(what).or_default() += times);
+    loop {
+        runs(TestRunner::new(cases(CASES)), usize::MAX).into_iter().for_each(|(what, times)| *seen.entry(what).or_default() += times);
         count += CASES;
+        if began.elapsed().as_secs() >= 55 {
+            break;
+        }
     }
     println!("{count} of them: {seen:?}");
 }

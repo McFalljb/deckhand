@@ -98,6 +98,9 @@ impl Rows {
     /// place, and one of them could give its name to what the other has only begun. The core has the lock on its folder before
     /// it opens anything there, so nothing here looks out for that.
     pub fn open(path: &Path, start: &str) -> Result<(Self, Vec<[String; 3]>), OpenError> {
+        Self::open_within(path, start, WAIT)
+    }
+    fn open_within(path: &Path, start: &str, wait: Duration) -> Result<(Self, Vec<[String; 3]>), OpenError> {
         let path = &without_links(path)?;
         let log = beside(path, "-wal");
         let has_log = length(&log)?.is_some_and(|length| length > 0);
@@ -118,7 +121,7 @@ impl Rows {
         }
         // (before it is open, and only then: whoever closes the file gives up all locks that this program has on it)
         let in_file = if has_log { without_log(path) } else { None };
-        let connection = connect(path, &SCHEMA, WAIT, true)?;
+        let connection = connect(path, &SCHEMA, wait, true)?;
         // (one without a table isn't a new one either)
         let said = connection
             .query_row("SELECT id, revision, since, start, file FROM store", [], |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?)));

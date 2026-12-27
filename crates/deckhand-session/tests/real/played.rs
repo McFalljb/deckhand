@@ -268,7 +268,7 @@ fn the_token_goes_only_to_whom_the_check_passes_and_is_read_anew() {
 fn a_core_that_says_nothing_is_dead_after_a_while() {
     let core = Listens::new();
     let ms = Duration::from_millis;
-    let waits = Waits { welcome: ms(100), live: ms(100), quiet: ms(100), pong: ms(1500), again: ms(1), tries: 100 };
+    let waits = Waits { welcome: ms(100), live: ms(100), quiet: ms(100), pong: ms(600), again: ms(1), tries: 100 };
     let mut window = Window::new(Door { waits, ..core.place.door() });
     thread::scope(|scope| {
         scope.spawn(|| {
@@ -287,7 +287,7 @@ fn a_core_that_says_nothing_is_dead_after_a_while() {
             }
             peer.hears_a("ping");
             // (that is no answer)
-            for n in 0..30 {
+            for n in 0..15 {
                 peer.says(toast(n));
                 thread::sleep(ms(20));
             }

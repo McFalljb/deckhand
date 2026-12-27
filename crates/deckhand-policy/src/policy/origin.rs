@@ -30,8 +30,12 @@ pub struct Origin {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum StartedBy {
-    /// The user, or Deckhand itself. It has what is set for its role.
-    User { role: AgentRole },
+    /// The user, or Deckhand itself. It has what is set for its role, and of that no more than was `asked` (its profile only reads).
+    User {
+        role: AgentRole,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<Box<Bounds>>,
+    },
     /// Another agent, and it never has more than that one. `place`: `OwnSession` if it is in that one's own session, and
     /// `PairedMachines` if it is on another machine. Whatever else this says, how far their projects are from each other is asked each
     /// time (`between`). The rest is as in `Starting`.
@@ -60,9 +64,13 @@ impl Origin {
         Self { by, project, confinement, shell, forgotten: false }
     }
     /// The same agent goes on, and `now` says where and how. It stays whose it was, whoever has it go on: else a restart would
-    /// make a child somebody that the user started. `starters`: the project of whoever started it. A session is in one project.
+    /// make a child somebody that the user started. What was asked for it is what `now` says: its profile can be another one by now.
+    /// `starters`: the project of whoever started it. A session is in one project.
     pub(super) fn goes_on(&self, now: &Self, starters: Option<ProjectId>) -> Self {
         let mut goes_on = Self { by: self.by.clone(), forgotten: self.forgotten, ..now.clone() };
+        if let (StartedBy::Agent { asked, .. }, StartedBy::Agent { asked: now, .. }) | (StartedBy::User { asked, .. }, StartedBy::User { asked: now, .. }) = (&mut goes_on.by, &now.by) {
+            asked.clone_from(now);
+        }
         // (how far it is from somebody else says nothing)
         let said = if let StartedBy::Agent { agent, place, .. } = &now.by { self.parent().filter(|it| *it == agent).map(|_| *place) } else { None };
         if said.is_some() || self.project != now.project {
@@ -92,7 +100,10 @@ impl Origin {
     pub(super) fn rights(&self, parent: Option<&Standing>, place: Reach, set: &Policies) -> Option<Standing> {
         let (project, confinement, shell) = (self.project.as_ref(), self.confinement, self.shell);
         match &self.by {
-            StartedBy::User { role } => set.rights(project, *role, confinement, shell).map(Ok),
+            StartedBy::User { role, asked } => {
+                let less = |it: AgentRights| if let Some(asked) = asked { AgentRights { bounds: it.bounds.both(asked), ..it } } else { it };
+                set.rights(project, *role, confinement, shell).map(|it| Ok(less(it)))
+            }
             StartedBy::Agent { beside, for_job, asked, .. } => {
                 let starting = Starting { place, beside: *beside, for_job: *for_job, policies: set, project, confinement, shell, asked: asked.as_deref() };
                 Some(match parent? {

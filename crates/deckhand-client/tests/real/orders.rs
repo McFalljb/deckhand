@@ -251,14 +251,22 @@ fn whatever_is_lost_it_ends_as_it_has_to() {
     for (does, losses, what, lost) in cases {
         let step = Step { does, losses };
         // (time enough that it surely left, on a busy machine too)
-        assert_eq!(check(std::slice::from_ref(&step), 2000).unwrap_or_else(|why| panic!("{why}")), [(what, lost)], "{step:?}");
+        assert_eq!(check(std::slice::from_ref(&step), 600).unwrap_or_else(|why| panic!("{why}")), [(what, lost)], "{step:?}");
     }
 }
 
 #[test]
 fn each_ends_once_and_nothing_is_done_twice() {
+    any_orders(12);
+}
+#[test]
+#[ignore = "the same for long: many more of them"]
+fn each_ends_once_and_nothing_is_done_twice_at_length() {
+    any_orders(400);
+}
+fn any_orders(cases: u32) {
     let seen = RefCell::new(BTreeMap::<String, u32>::new());
-    let mut runner = TestRunner::new(Config { cases: 150, max_shrink_iters: 60, failure_persistence: None, ..Config::default() });
+    let mut runner = TestRunner::new(Config { cases, max_shrink_iters: 60, failure_persistence: None, ..Config::default() });
     let checked = runner.run(&prop::collection::vec(step(), 1..6), |steps| {
         for (what, lost) in check(&steps, 60).map_err(TestCaseError::fail)? {
             lost.iter().map(|it| format!("{it:?}")).chain([what.into()]).for_each(|it| *seen.borrow_mut().entry(it).or_default() += 1);

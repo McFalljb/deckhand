@@ -242,8 +242,21 @@ mod tests {
             1 => (few(), any::<bool>()).prop_map(|(before, was_asked)| Now::Forgets { before, was_asked }),
         ]
     }
+    /// So many cases by day. A long test says more with `PROPTEST_CASES`.
+    fn by_day(few: u32) -> u32 {
+        match ProptestConfig::default().cases {
+            256 => few,
+            many => many,
+        }
+    }
+    #[test]
+    #[ignore = "the same for long: many more histories"]
+    fn each_at_length() {
+        let done = std::process::Command::new(std::env::current_exe().unwrap()).arg("events::tests::").env("PROPTEST_CASES", "2000").status().unwrap();
+        assert!(done.success(), "{done}");
+    }
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(128))]
+        #![proptest_config(ProptestConfig::with_cases(by_day(32)))]
         #[test]
         fn each_is_heard_once_and_in_its_order_or_said_to_be_missed(all in prop::collection::vec(now(), 1..12), late in (0..4u64, 0..4u64)) {
             let (mut events, mut core) = (Events::default(), Core::default());

@@ -235,7 +235,21 @@ mod tests {
         (all, None)
     }
 
+    /// So many cases by day. A long test says more with `PROPTEST_CASES`.
+    fn by_day(few: u32) -> u32 {
+        match ProptestConfig::default().cases {
+            256 => few,
+            many => many,
+        }
+    }
+    #[test]
+    #[ignore = "the same for long: many more messages"]
+    fn each_at_length() {
+        let done = std::process::Command::new(std::env::current_exe().unwrap()).arg("link::wire::tests::").env("PROPTEST_CASES", "4000").status().unwrap();
+        assert!(done.success(), "{done}");
+    }
     proptest! {
+        #![proptest_config(ProptestConfig { cases: by_day(64), ..ProptestConfig::default() })]
         #[test]
         fn any_pieces_give_the_same_messages(items in prop::collection::vec(item(), 0..12), has_frames: bool, breaks: bool, sizes in prop::collection::vec(1..50usize, 1..6)) {
             let (mut bytes, mut want) = (vec![], vec![]);

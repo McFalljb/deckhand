@@ -546,7 +546,8 @@ impl Bounds {
         let reach = self.reach.carried_to(place);
         (Self { reach: reach.unwrap_or(Reach::OwnSession), ..self }, reach.is_some())
     }
-    fn both(&self, other: &Self) -> Self {
+    /// The least of both.
+    pub fn both(&self, other: &Self) -> Self {
         Self {
             level: self.level.min(other.level),
             control: self.control.min(other.control),

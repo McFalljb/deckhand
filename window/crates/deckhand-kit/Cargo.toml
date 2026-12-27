@@ -15,6 +15,9 @@ regex = "1"
 # the one gpui-component parses with
 tree-sitter = "0.27"
 
+[dev-dependencies]
+deckhand-protocol.workspace = true
+
 # The headless tests' text system: the platform's own may only be made on the main thread.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui-fast-apple.workspace = true

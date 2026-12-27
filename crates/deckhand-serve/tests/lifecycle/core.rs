@@ -45,9 +45,10 @@ use crate::{
 
 pub const TESTS: &[(&str, fn())] = &[
     ("a_test_that_is_killed_leaves_nothing", a_test_that_is_killed_leaves_nothing),
-    ("a_store_that_was_put_back_says_of_nothing_that_it_never_ran", a_store_that_was_put_back_says_of_nothing_that_it_never_ran),
-    ("no_core_comes_back_after_a_clean_end_and_one_does_after_each_kill", no_core_comes_back_after_a_clean_end_and_one_does_after_each_kill),
-    ("a_holder_that_hangs_isnt_an_empty_one", a_holder_that_hangs_isnt_an_empty_one),
+    // (in this one a copy is put back and a log is cut, and there are programs that ran and that never did)
+    ("a_store_that_was_put_back_says_of_nothing_that_it_never_ran", || _ = a_history(&installed(), 1, 10)),
+    ("no_core_comes_back_after_a_clean_end_and_one_does_after_each_kill", || clean_ends_and_kills(&installed(), true, 3)),
+    ("a_holder_that_hangs_isnt_an_empty_one", || a_holder_that_hangs_isnt_an_empty_one(false)),
     ("a_holder_that_is_gone_is_replaced", a_holder_that_is_gone_is_replaced),
     ("a_core_that_stood_still_finds_its_holder_again", a_core_that_stood_still_finds_its_holder_again),
     ("with_nothing_to_be_kept_no_program_outlives_its_core", with_nothing_to_be_kept_no_program_outlives_its_core),
@@ -56,7 +57,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("what_the_holder_was_told_last_counts", || drop(what_the_holder_was_told_last_counts())),
     ("what_ran_and_nobody_stored_is_over_for_the_next_core", what_ran_and_nobody_stored_is_over_for_the_next_core),
     // (one in which all happens, and nobody waits long)
-    ("in_any_order_the_core_that_was_launched_last_is_the_one", || in_any_order_the_core_that_was_launched_last_is_the_one(270..=270, 1)),
+    ("in_any_order_the_core_that_was_launched_last_is_the_one", || in_any_order_the_core_that_was_launched_last_is_the_one(270..=270, 1, false)),
     #[cfg(target_os = "linux")]
     ("a_core_that_ends_while_somebody_launches_is_no_core_that_runs", a_core_that_ends_while_somebody_launches_is_no_core_that_runs),
     #[cfg(target_os = "linux")]
@@ -67,20 +68,32 @@ pub const TESTS: &[(&str, fn())] = &[
     ("at_rest_nothing_wakes_a_core_but_its_ping", at_rest_nothing_wakes_a_core_but_its_ping),
 ];
 pub const LONG_ONES: &[(&str, fn())] = &[
-    ("in_any_order_the_core_that_was_launched_last_is_the_one_for_long", || in_any_order_the_core_that_was_launched_last_is_the_one(1..=HOLDERS, HISTORIES)),
+    ("a_store_that_was_put_back_says_of_nothing_that_it_never_ran_for_long", a_store_that_was_put_back_says_of_nothing_that_it_never_ran),
+    ("no_core_comes_back_after_a_clean_end_and_one_does_after_each_kill_for_long", no_core_comes_back_after_a_clean_end_and_one_does_after_each_kill),
+    ("a_holder_that_hangs_is_given_up_and_found_again", || a_holder_that_hangs_isnt_an_empty_one(true)),
+    ("in_any_order_the_core_that_was_launched_last_is_the_one_for_long", || in_any_order_the_core_that_was_launched_last_is_the_one(1..=HOLDERS, HISTORIES, true)),
     ("whatever_the_holder_does_a_core_serves_in_time", whatever_the_holder_does_a_core_serves_in_time),
     ("whoever_is_awaited_finds_all_and_if_nobody_comes_all_ends", whoever_is_awaited_finds_all_and_if_nobody_comes_all_ends),
 ];
+/// By day one kill at a step of each kind (`steps::one_of_each`), and for long one at each step.
+#[cfg(target_os = "linux")]
+pub const KILLED_AT_SOME_STEPS: &[(&str, fn())] = &[
+    ("killed_at_some_steps_beside_a_holder", || killed_at_any_step(true, false)),
+    ("killed_at_some_steps_without_a_holder", || killed_at_any_step(false, false)),
+    ("killed_at_some_steps_of_the_first_chance", || crate::trials::killed_at_any_step_on_trial(0, None)),
+    ("killed_at_some_steps_of_the_last_chance", || crate::trials::killed_at_any_step_on_trial(1, None)),
+    ("killed_at_some_steps_of_giving_way", || crate::gives_way::killed_at_any_step_of_giving_way(None)),
+];
 #[cfg(target_os = "linux")]
 pub const KILLED_AT_EACH_STEP: &[(&str, fn())] = &[
-    ("killed_at_any_step_beside_a_holder", || killed_at_any_step(true)),
-    ("killed_at_any_step_without_a_holder", || killed_at_any_step(false)),
-    ("killed_at_any_step_of_the_first_chance_1", || crate::trials::killed_at_any_step_on_trial(0, 0)),
-    ("killed_at_any_step_of_the_first_chance_2", || crate::trials::killed_at_any_step_on_trial(0, 2)),
-    ("killed_at_any_step_of_the_last_chance_1", || crate::trials::killed_at_any_step_on_trial(1, 0)),
-    ("killed_at_any_step_of_the_last_chance_2", || crate::trials::killed_at_any_step_on_trial(1, 2)),
-    ("killed_at_any_step_of_giving_way_1", || crate::gives_way::killed_at_any_step_of_giving_way(0)),
-    ("killed_at_any_step_of_giving_way_2", || crate::gives_way::killed_at_any_step_of_giving_way(1)),
+    ("killed_at_any_step_beside_a_holder", || killed_at_any_step(true, true)),
+    ("killed_at_any_step_without_a_holder", || killed_at_any_step(false, true)),
+    ("killed_at_any_step_of_the_first_chance_1", || crate::trials::killed_at_any_step_on_trial(0, Some(0))),
+    ("killed_at_any_step_of_the_first_chance_2", || crate::trials::killed_at_any_step_on_trial(0, Some(2))),
+    ("killed_at_any_step_of_the_last_chance_1", || crate::trials::killed_at_any_step_on_trial(1, Some(0))),
+    ("killed_at_any_step_of_the_last_chance_2", || crate::trials::killed_at_any_step_on_trial(1, Some(2))),
+    ("killed_at_any_step_of_giving_way_1", || crate::gives_way::killed_at_any_step_of_giving_way(Some(0))),
+    ("killed_at_any_step_of_giving_way_2", || crate::gives_way::killed_at_any_step_of_giving_way(Some(1))),
 ];
 
 /// How many holders a test takes that does the same again and again. Fewer on macOS: there each commit that has to survive a power
@@ -150,7 +163,7 @@ fn attachments(rig: &Rig) -> usize {
 pub fn installed() -> Rig {
     let rig = Rig::new();
     rig.play(json!({ "core": "serves" }));
-    rig.install(&rig.package("one"));
+    rig.has(&["one"]);
     rig
 }
 /// Where a core was, and has ended.
@@ -401,7 +414,7 @@ fn a_store_that_was_put_back_says_of_nothing_that_it_never_ran() {
     let mut sometimes = Sometimes::default();
     std::thread::scope(|scope| {
         let rigs: Vec<_> = (1..=HOLDERS).map(|seed| (seed, installed())).collect();
-        let all: Vec<_> = rigs.into_iter().map(|(seed, rig)| scope.spawn(move || a_history(&rig, seed))).collect();
+        let all: Vec<_> = rigs.into_iter().map(|(seed, rig)| scope.spawn(move || a_history(&rig, seed, 30))).collect();
         for one in all {
             let its = one.join().unwrap();
             sometimes.never_arrived += its.never_arrived;
@@ -417,17 +430,18 @@ fn a_store_that_was_put_back_says_of_nothing_that_it_never_ran() {
     let Sometimes { never_arrived, ran_and_nobody_knows, put_back, cut, new_epochs, untouched, let_go_of } = sometimes;
     assert!(HOLDERS < 10 || [never_arrived, ran_and_nobody_knows, put_back, cut, new_epochs, untouched, let_go_of].iter().all(|count| *count > 0), "it goes through all");
 }
-fn a_history(rig: &Rig, seed: u64) -> Sometimes {
+fn a_history(rig: &Rig, seed: u64, acts: u32) -> Sometimes {
     has_a_holder(rig);
     let (mut chance, mut seen_so_far) = (Chance(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)), Sometimes::default());
     let holder = rig.holder();
     // (the holder goes if it has nothing for ten seconds)
     Played::new(rig).begins(1, LONG);
+    rig.wait_until("it ran", || ran(rig).contains(&1));
 
     let (mut next, mut has_run, mut held) = (2, BTreeSet::from([1]), BTreeSet::from([1]));
     let (mut copy, mut is_touched) = (None, false);
     let all_of = |rig: &Rig| files(rig).map(|file| fs::read(file).ok());
-    for act in 0..30 {
+    for act in 0..acts {
         // (whoever comes after somebody has touched the store is a real core, which looks. The one that is played doesn't)
         let which = if is_touched { 9 + chance.below(3) } else { chance.below(14) };
         let at = format!("history {seed}, act {act} ({which})");
@@ -440,6 +454,7 @@ fn a_history(rig: &Rig, seed: u64) -> Sometimes {
                     copy = Some(all_of(rig));
                 }
                 core.starts(next, if which == 1 { SHORT } else { LONG });
+                rig.wait_until("it ran", || ran(rig).contains(&next));
                 held.insert(next);
                 has_run.insert(next);
                 next += 1;
@@ -528,9 +543,9 @@ fn a_history(rig: &Rig, seed: u64) -> Sometimes {
 
 // ---- (b) killed at each step
 
-/// From its first step to its goodbye. The next core finds one holder, and all that ran runs.
+/// From its first step to its goodbye, or at one of each kind. The next core finds one holder, and all that ran runs.
 #[cfg(target_os = "linux")]
-fn killed_at_any_step(has_holder: bool) {
+fn killed_at_any_step(has_holder: bool, at_each: bool) {
     let rig = with_a_holder();
     let children: &[u64] = if has_holder { &[1, 2, 3] } else { &[] };
     if has_holder {
@@ -539,11 +554,10 @@ fn killed_at_any_step(has_holder: bool) {
         core.leaves(Leave::Stay);
     }
     let holder = has_holder.then(|| rig.holder());
-    for step in 0.. {
+    let killed_before = |step| {
         if !has_holder {
             rig.kill(rig.holder());
         }
-        assert!(step < 400, "it never comes to its end");
         rig.play(json!({ "core": "serves once" }));
         let program = rig.cores().program(places::CURRENT, places::CORE);
         let whole = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), step, false);
@@ -556,12 +570,18 @@ fn killed_at_any_step(has_holder: bool) {
         assert!(holder.is_none_or(|holder| rig.holder() == holder), "killed before step {step}: another holder");
         let known = seen(&rig).starts;
         assert!(known.keys().eq(children) && known.values().all(|row| row["how"].get("Runs").is_some()), "killed before step {step}: {known:?}");
-        if whole.is_some() {
-            println!("{step} steps");
-            assert!(step > 30, "{step}");
-            return;
-        }
         end(&rig);
+        whole
+    };
+    if at_each {
+        let steps = (0..400).find(|step| killed_before(*step).is_some()).expect("it comes to its end");
+        println!("{steps} steps");
+        assert!(steps > 30, "{steps}");
+    } else {
+        let some = crate::steps::one_of_each(&killed_before(usize::MAX).unwrap());
+        assert!(some.len() >= 4, "{some:?}");
+        // (every other kind, and the others are those of the same test without a holder)
+        some.into_iter().skip(usize::from(!has_holder)).step_by(2).for_each(|step| drop(killed_before(step)));
     }
 }
 
@@ -572,11 +592,20 @@ fn killed_at_any_step(has_holder: bool) {
 fn no_core_comes_back_after_a_clean_end_and_one_does_after_each_kill() {
     std::thread::scope(|scope| {
         let rigs: Vec<_> = (0..HOLDERS).map(|n| (n, installed())).collect();
-        let all: Vec<_> = rigs.into_iter().map(|(n, rig)| scope.spawn(move || clean_ends_and_kills(&rig, n % 2 == 0))).collect();
+        let all: Vec<_> = rigs
+            .into_iter()
+            .map(|(n, rig)| {
+                scope.spawn(move || {
+                    rig.waits_as_released();
+                    clean_ends_and_kills(&rig, n % 2 == 0, 10);
+                })
+            })
+            .collect();
         all.into_iter().for_each(|one| one.join().unwrap());
     });
 }
-fn clean_ends_and_kills(rig: &Rig, has_child: bool) {
+/// Every fifth end is a kill, from the third one on.
+fn clean_ends_and_kills(rig: &Rig, has_child: bool, ends: usize) {
     has_a_holder(rig);
     let children: &[u64] = if has_child { &[1] } else { &[] };
     if has_child {
@@ -587,10 +616,10 @@ fn clean_ends_and_kills(rig: &Rig, has_child: bool) {
     let holder = rig.holder();
     let started_again = || rig.log("holder.log").matches("started the core again").count();
     let mut starts = 1;
-    for n in 0..10 {
+    for n in 0..ends {
         let core = Core::settled(rig);
         starts += 1;
-        if n % 5 == 4 {
+        if n % 5 == 2 {
             let (killed, before) = (core.pid(), started_again());
             core.killed();
             rig.wait_until("the holder starts one", || started_again() == before + 1);
@@ -604,9 +633,9 @@ fn clean_ends_and_kills(rig: &Rig, has_child: bool) {
         assert!(!answers(rig) && !places::run_v2(&rig.run).join(places::CORE_SOCKET).exists());
         assert_eq!(running(rig).len(), children.len());
     }
-    // (one that was taken for a crash is started again after a second or two)
-    std::thread::sleep(Duration::from_millis(2500));
-    assert_eq!((rig.starts().len(), started_again()), (starts, 2), "{}", rig.log("holder.log"));
+    // (one that was taken for a crash is started again after a second or two, or at once: `Rig::holder_waits`)
+    std::thread::sleep(Duration::from_millis(if ends > 5 { 2500 } else { 100 }));
+    assert_eq!((rig.starts().len(), started_again()), (starts, ends.div_ceil(5)), "{}", rig.log("holder.log"));
     // (one with nothing to do ends after ten seconds, and a slow machine takes those)
     let holders = rig.running("hold");
     assert!(rig.running("serve").is_empty() && (holders == [holder] || holders.is_empty() && !has_child), "{holders:?}");
@@ -615,8 +644,10 @@ fn clean_ends_and_kills(rig: &Rig, has_child: bool) {
 // ---- a holder that hangs, or is gone
 
 /// The core serves, says so, starts none beside it, and finds it once it answers.
-fn a_holder_that_hangs_isnt_an_empty_one() {
+/// `gives_up`: only after twelve seconds without a word, and looks for it anew.
+fn a_holder_that_hangs_isnt_an_empty_one(gives_up: bool) {
     let rig = with_a_holder();
+    rig.waits(json!({ "holder": 100 }));
     let mut core = Played::new(&rig);
     core.begins(1, LONG);
     core.writes_down(2); // (and nobody hears of it)
@@ -627,7 +658,9 @@ fn a_holder_that_hangs_isnt_an_empty_one() {
     let core = Core::new(&rig);
     rig.wait_until("it serves", || answers(&rig));
     assert_eq!((rig.holder(), attachments(&rig)), (holder, attached));
-    rig.wait_until("it says so", || rig.log("core.log").contains("no link to the session holder: it doesn't answer"));
+    if gives_up {
+        rig.wait_until("it says so", || rig.log("core.log").contains("no link to the session holder: it doesn't answer"));
+    }
     process::signal(holder, libc::SIGCONT).unwrap();
     rig.wait_until("it finds it", || attachments(&rig) > attached);
     all_is_well(&rig, &[1]);
@@ -660,7 +693,10 @@ fn a_holder_that_is_gone_is_replaced() {
 
 /// For so long that the holder takes it for dead, and has another one started: but whoever launches it sees that there is one.
 fn a_core_that_stood_still_finds_its_holder_again() {
-    let rig = with_a_holder();
+    let rig = installed();
+    rig.waits(json!({ "ping": 20 }));
+    rig.holder_waits(json!({ "silence": 500 }));
+    has_a_holder(&rig);
     let mut core = Played::new(&rig);
     core.begins(1, LONG);
     core.leaves(Leave::Stay);
@@ -668,7 +704,7 @@ fn a_core_that_stood_still_finds_its_holder_again() {
     let core = Core::settled(&rig);
     let told = |what: &str| rig.log("holder.log").matches(what).count();
     let attached = told("a core attached");
-    rig.play(json!({ "limit": 3000 })); // (as long as a launch waits for a word of the one that is there)
+    rig.play(json!({ "limit": 200 })); // (as long as a launch waits for a word of the one that is there)
     process::signal(core.pid(), libc::SIGSTOP).unwrap();
     rig.wait_until("the holder wants another one", || rig.log("core.log").contains("the core runs already"));
     process::signal(core.pid(), libc::SIGCONT).unwrap();
@@ -762,6 +798,7 @@ impl Between {
 fn nothing_of_a_core_outlives_its_lock() {
     for loses_it_before in [true, false] {
         let rig = with_a_holder();
+        rig.waits(json!({ "goodbye": if loses_it_before { 5000 } else { 200 } }));
         let mut core = Played::new(&rig);
         core.keeps(false);
         core.leaves(Leave::Stay);
@@ -781,7 +818,7 @@ fn nothing_of_a_core_outlives_its_lock() {
         next.begins(42, LONG);
         between.cuts();
         assert!(older.told_to_end().success());
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(Duration::from_millis(100));
         assert_eq!(running(&rig), BTreeSet::from([42]), "{}", rig.log("holder.log"));
         next.is_heard();
         let mark = seen(&rig).mark;
@@ -801,11 +838,12 @@ fn nothing_of_a_core_outlives_its_lock() {
 fn a_core_that_is_told_to_end_before_it_began_leaves_as_any_other() {
     for goes_on_in_time in [true, false] {
         let rig = with_a_holder();
+        rig.waits(json!({ "goodbye": if goes_on_in_time { 5000 } else { 200 } }));
         let holder = rig.holder();
         let watched = Core::settled(&rig);
         process::signal(holder, libc::SIGSTOP).unwrap();
         watched.killed();
-        let (mut tries, mut time) = (0, Duration::from_millis(500));
+        let (mut tries, mut time) = (0, Duration::from_millis(100));
         let took = loop {
             tries += 1;
             let mut core = Core::new(&rig);
@@ -814,7 +852,7 @@ fn a_core_that_is_told_to_end_before_it_began_leaves_as_any_other() {
             std::thread::sleep(time);
             let begin = Instant::now();
             process::signal(core.pid(), libc::SIGTERM).unwrap();
-            std::thread::sleep(Duration::from_millis(if goes_on_in_time { 3000 } else { 100 }));
+            std::thread::sleep(Duration::from_millis(if goes_on_in_time { 200 } else { 50 }));
             if core.0.try_wait().unwrap().is_some_and(|status| status.signal() == Some(libc::SIGTERM)) {
                 assert!(tries < 5, "{time:?} after it has the lock it doesn't listen to a signal yet: {}", rig.log("core.log"));
                 time *= 2;
@@ -831,7 +869,7 @@ fn a_core_that_is_told_to_end_before_it_began_leaves_as_any_other() {
         assert_eq!(rig.log("core.log").contains(NOT_HEARD), !goes_on_in_time, "after {took:?}: {}", rig.log("core.log"));
         process::signal(holder, libc::SIGCONT).unwrap();
         if goes_on_in_time {
-            std::thread::sleep(Duration::from_millis(2500));
+            std::thread::sleep(Duration::from_millis(100));
             assert_eq!((rig.starts().len(), rig.running("serve")), (2 + tries, vec![]), "{}", rig.log("holder.log"));
         }
     }
@@ -843,7 +881,7 @@ fn a_core_that_is_told_to_end_before_it_began_leaves_as_any_other() {
 /// is closed and opened at once: the next one is another core, and the program runs on.
 ///
 /// And whoever is told by a launch that a core runs finds that one, unless it began to end after that.
-fn in_any_order_the_core_that_was_launched_last_is_the_one(seeds: std::ops::RangeInclusive<u64>, histories: u64) {
+fn in_any_order_the_core_that_was_launched_last_is_the_one(seeds: std::ops::RangeInclusive<u64>, histories: u64, is_slow: bool) {
     let mut rigs = vec![];
     for seed in seeds {
         #[cfg(target_os = "linux")]
@@ -852,10 +890,13 @@ fn in_any_order_the_core_that_was_launched_last_is_the_one(seeds: std::ops::Rang
         let rig = Rig::new();
         rig.play(json!({ "core": "serves", "unit": "notices late" }));
         rig.install(&rig.package("one"));
+        if is_slow {
+            rig.waits_as_released();
+        }
         rigs.push((seed, rig));
     }
     std::thread::scope(|scope| {
-        let all: Vec<_> = rigs.into_iter().map(|(seed, rig)| scope.spawn(move || orders(&rig, seed, histories))).collect();
+        let all: Vec<_> = rigs.into_iter().map(|(seed, rig)| scope.spawn(move || orders(&rig, seed, histories, is_slow))).collect();
         all.into_iter().for_each(|one| one.join().unwrap());
     });
 }
@@ -875,7 +916,9 @@ fn watches(rig: &Rig, cores: &std::sync::Weak<std::sync::Mutex<BTreeMap<i32, Opt
         there.map(|core| cores.entry(core).or_insert(None));
     }
 }
-fn orders(rig: &Rig, seed: u64, histories: u64) {
+fn orders(rig: &Rig, seed: u64, histories: u64, is_slow: bool) {
+    // (the longest is longer than a holder waits before it starts a core again)
+    let pauses = if is_slow { [0, 20, 200, 1500] } else { [0, 5, 20, 100] };
     let mut chance = Chance(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
     let tell = |word, signal| rig.running(word).into_iter().for_each(|it| drop(process::signal(it, signal)));
     // (nobody else has the store then)
@@ -910,7 +953,7 @@ fn orders(rig: &Rig, seed: u64, histories: u64) {
                     4 => tell("hold", libc::SIGSTOP),
                     _ => tell("hold", libc::SIGCONT),
                 }
-                std::thread::sleep(Duration::from_millis([0, 20, 200, 1500][chance.below(4) as usize]));
+                std::thread::sleep(Duration::from_millis(pauses[chance.below(4) as usize]));
             }
             tell("hold", libc::SIGCONT);
             let said: Vec<_> = launches.into_iter().map(|launch| launch.join().unwrap()).collect();
@@ -930,7 +973,7 @@ fn orders(rig: &Rig, seed: u64, histories: u64) {
         let mut last = Played::new(rig);
         last.keeps(true);
         last.begins(n, LONG);
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(Duration::from_millis(pauses[3]));
         assert!(running(rig).contains(&n), "{at}: an older core has ended it. {}", rig.log("holder.log"));
         last.is_heard();
         last.leaves(Leave::Stay);
@@ -1033,7 +1076,7 @@ fn a_core_that_ends_while_somebody_launches_is_no_core_that_runs() {
     process::signal(core.pid(), libc::SIGTERM).unwrap();
     let said = std::thread::scope(|scope| {
         let launch = scope.spawn(|| rig.launch().unwrap());
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(100));
         process::signal(core.pid(), libc::SIGCONT).unwrap();
         launch.join().unwrap()
     });
@@ -1121,6 +1164,7 @@ fn a_holder_that_hears_of_it_only_with_the_goodbye_keeps_nothing() {
     core.begins(1, LONG);
     core.leaves(Leave::Stay);
     let holder = rig.holder();
+    rig.waits(json!({ "holder": 200 }));
     process::signal(holder, libc::SIGSTOP).unwrap();
     let core = Core::new(&rig);
     rig.wait_until("it serves", || answers(&rig));
@@ -1158,12 +1202,14 @@ fn programs_may_open_as_many_files_as_before() {
     assert_eq!(fs::read_to_string(rig.root.path().join("files")).unwrap().trim(), "777");
 }
 
-/// With a holder and a program, and nobody else: the question whether the holder is there every five seconds, and its answer. (That
-/// neither is a turn of the core is proved in `holder::tests`.)
+/// With a holder and a program, and nobody else: the question whether the holder is there, and its answer. (That neither is a turn of the
+/// core is proved in `holder::tests`.)
 #[cfg(target_os = "linux")]
 fn at_rest_nothing_wakes_a_core_but_its_ping() {
-    const SECONDS: u64 = 20;
+    const PING: Duration = Duration::from_millis(100);
+    const PINGS: u32 = 5;
     let rig = with_a_holder();
+    rig.waits(json!({ "ping": PING.as_millis() as u64 }));
     let mut core = Played::new(&rig);
     core.begins(1, LONG);
     core.leaves(Leave::Stay);
@@ -1171,20 +1217,14 @@ fn at_rest_nothing_wakes_a_core_but_its_ping() {
     // (its first thread is the loop)
     let slept = || {
         let status = fs::read_to_string(format!("/proc/{0}/task/{0}/status", core.pid())).unwrap();
-        status.lines().find_map(|line| line.strip_prefix("voluntary_ctxt_switches:")).unwrap().trim().parse::<u64>().unwrap()
+        status.lines().find_map(|line| line.strip_prefix("voluntary_ctxt_switches:")).unwrap().trim().parse::<u32>().unwrap()
     };
     // (how long a start takes is the machine's: up to 45 wakes in more than a second on a busy one)
-    let mut last = (slept(), Instant::now());
-    rig.wait_until("its start is over", || {
-        if slept() != last.0 {
-            last = (slept(), Instant::now());
-        }
-        last.1.elapsed() > Duration::from_secs(3)
+    rig.wait_until("it is at rest", || {
+        let (before, stored, begin) = (slept(), files(&rig).map(|file| fs::read(file).ok()), Instant::now());
+        std::thread::sleep(PING * PINGS);
+        let (wakes, pings) = (slept() - before, (begin.elapsed().as_millis() / PING.as_millis()) as u32);
+        println!("{wakes} wakes in the time of {pings} pings");
+        (1..=2 * (pings + 1)).contains(&wakes) && stored == files(&rig).map(|file| fs::read(file).ok())
     });
-    let (before, stored) = (slept(), files(&rig).map(|file| fs::read(file).ok()));
-    std::thread::sleep(Duration::from_secs(SECONDS));
-    let wakes = slept() - before;
-    println!("{wakes} wakes in {SECONDS} s");
-    assert!((1..=2 * (SECONDS / 5 + 1)).contains(&wakes), "{wakes}");
-    assert!(stored == files(&rig).map(|file| fs::read(file).ok()), "nothing is stored");
 }

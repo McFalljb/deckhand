@@ -494,6 +494,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
+name = "deckhand-activity"
+version = "0.1.0"
+dependencies = [
+ "deckhand-engine",
+ "deckhand-files",
+ "deckhand-holder-wire",
+ "deckhand-launch",
+ "deckhand-policy",
+ "deckhand-protocol",
+ "deckhand-settings",
+ "deckhand-terminal",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "deckhand-cli"
 version = "0.1.0"
 dependencies = [
@@ -526,20 +543,23 @@ name = "deckhand-core"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "deckhand-activity",
+ "deckhand-docs",
  "deckhand-engine",
  "deckhand-files",
+ "deckhand-harness",
  "deckhand-holder-wire",
  "deckhand-launch",
+ "deckhand-ledger",
+ "deckhand-memory",
  "deckhand-policy",
  "deckhand-protocol",
  "deckhand-release",
  "deckhand-settings",
- "deckhand-syntax",
  "deckhand-terminal",
  "deckhand-workspace",
  "ghostty-sys",
  "hkdf",
- "itf",
  "jiff 1.1.1",
  "p256",
  "proptest",
@@ -549,6 +569,27 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml_edit",
+]
+
+[[package]]
+name = "deckhand-docs"
+version = "0.1.0"
+dependencies = [
+ "deckhand-engine",
+ "deckhand-files",
+ "deckhand-holder-wire",
+ "deckhand-launch",
+ "deckhand-policy",
+ "deckhand-protocol",
+ "deckhand-settings",
+ "deckhand-syntax",
+ "deckhand-terminal",
+ "deckhand-workspace",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]
@@ -598,6 +639,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckhand-harness"
+version = "0.1.0"
+dependencies = [
+ "deckhand-activity",
+ "deckhand-engine",
+ "deckhand-files",
+ "deckhand-holder-wire",
+ "deckhand-launch",
+ "deckhand-policy",
+ "deckhand-protocol",
+ "deckhand-settings",
+ "deckhand-terminal",
+ "deckhand-workspace",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "deckhand-holder"
 version = "0.1.0"
 dependencies = [
@@ -636,6 +696,45 @@ dependencies = [
  "deckhand-terminal",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "deckhand-ledger"
+version = "0.1.0"
+dependencies = [
+ "deckhand-engine",
+ "deckhand-files",
+ "deckhand-holder-wire",
+ "deckhand-policy",
+ "deckhand-protocol",
+ "itf",
+ "jiff 1.1.1",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "deckhand-memory"
+version = "0.1.0"
+dependencies = [
+ "deckhand-engine",
+ "deckhand-files",
+ "deckhand-holder-wire",
+ "deckhand-launch",
+ "deckhand-ledger",
+ "deckhand-policy",
+ "deckhand-protocol",
+ "deckhand-settings",
+ "deckhand-terminal",
+ "deckhand-workspace",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

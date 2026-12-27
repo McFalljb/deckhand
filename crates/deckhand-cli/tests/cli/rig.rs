@@ -17,6 +17,8 @@ use tempfile::TempDir;
 /// What is still to come after this never comes. No test waits for less, or measures who is faster.
 pub const SOON: Duration = Duration::from_secs(20);
 pub const TOKEN: &str = "hunter2";
+/// A hook and a status line wait so many times less (`edge::patience`): for a test of what they do when nobody answers.
+pub const HURRY: &str = "DECKHAND_TEST_HURRY";
 
 /// A folder with the core's socket in it, and `work`, where lines are typed.
 pub struct Desk {
@@ -220,7 +222,7 @@ impl Core {
         self.said.clear();
         let (mut sent, mut is_open) = (vec![], false);
         loop {
-            while self.said.is_empty() && !self.hears(Duration::from_millis(100)) {
+            while self.said.is_empty() && !self.hears(Duration::from_millis(5)) {
                 // (it can't end before the bridge has said that there is a link: its hello has to be answered)
                 if runs.began.elapsed() > SOON || !is_open && runs.child.try_wait().unwrap().is_some() {
                     return (sent, runs.ends());

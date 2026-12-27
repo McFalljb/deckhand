@@ -20,7 +20,7 @@ use deckhand_os::{lock, poll, sock};
 use deckhand_serve::command::{Wish, obey};
 use deckhand_serve::handover::{LIMITS, Limits, NOT_YET, Trial};
 use deckhand_serve::launch;
-use deckhand_serve::launch::system::{Manager, Names, System};
+use deckhand_serve::launch::system::{Manager, Names, System, WAITS, Waits};
 #[cfg(target_os = "linux")]
 use deckhand_serve::versions::trial::Step;
 use deckhand_serve::versions::{Users, that_is_this};
@@ -117,7 +117,7 @@ fn command(words: &[&str], data: Option<PathBuf>) -> ExitCode {
     obey(&wish, &system(&data))
 }
 
-fn orders(data: &Path) -> Value {
+pub fn orders(data: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(data.join("stand-in.json")).unwrap()).unwrap()
 }
 
@@ -140,7 +140,22 @@ pub fn system(data: &Path) -> System {
     let [answers_within, goes_on, asks_every] =
         serde_json::from_value(orders["trial"].clone()).map_or([LIMITS.answers_within, LIMITS.goes_on, LIMITS.asks_every], |all: [u64; 3]| all.map(Duration::from_millis));
     let works_most = orders["works_most"].as_u64().map_or(LIMITS.works_most, Duration::from_millis);
-    System { names, account, manager, is_left_over, limit: Duration::from_millis(orders["limit"].as_u64().unwrap()), trial: Limits { answers_within, goes_on, asks_every, works_most } }
+    let wait = |name: &str, real: Duration| orders["waits"][name].as_u64().map_or(real, Duration::from_millis);
+    let waits = Waits {
+        holder: wait("holder", WAITS.holder),
+        link: wait("link", WAITS.link),
+        ping: wait("ping", WAITS.ping),
+        goodbye: wait("goodbye", WAITS.goodbye),
+        in_the_way: wait("in_the_way", WAITS.in_the_way),
+        written_down: wait("written_down", WAITS.written_down),
+        other: wait("other", WAITS.other),
+        asks: wait("asks", WAITS.asks),
+        system: wait("system", WAITS.system),
+        knocks: wait("knocks", WAITS.knocks),
+        ends: wait("ends", WAITS.ends),
+        lets_go: wait("lets_go", WAITS.lets_go),
+    };
+    System { names, account, manager, is_left_over, limit: Duration::from_millis(orders["limit"].as_u64().unwrap()), trial: Limits { answers_within, goes_on, asks_every, works_most }, waits }
 }
 
 /// The test says whose login has ended.
@@ -209,7 +224,7 @@ fn serve(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
     }
     // as every core does, before anything that takes long
     Cores::of(data).make().unwrap();
-    let _lock = if goes_on { None } else { Some(lock::be_the_one(&places::data_v2(data)).unwrap().unwrap_or_else(|| ended(data, lock::THERE_IS_ONE.into()))) };
+    let _lock = if goes_on { None } else { Some(lock::take(&places::data_v2(data), Instant::now() + system(data).waits.other).unwrap().unwrap_or_else(|| ended(data, lock::THERE_IS_ONE.into()))) };
     match how.as_str() {
         "runs" => {}
         // (nobody can start it before the test has done what it wants to do meanwhile)
@@ -218,7 +233,10 @@ fn serve(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
             std::thread::sleep(crate::rig::SOON);
         },
         // before it listens, and somebody judges it
-        "is judged, and hangs" => {
+        "is judged, and hangs" | "is judged when told, and hangs" => {
+            if how == "is judged when told, and hangs" {
+                is_told_to_go_on(data);
+            }
             let _trial = Trial::begins(&system(data), run, data, that_is_this(data), goes_on).unwrap();
             loop {
                 std::thread::sleep(crate::rig::SOON);
@@ -230,7 +248,7 @@ fn serve(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
     // SAFETY: the handler only sets a flag.
     unsafe { libc::signal(libc::SIGTERM, told as libc::sighandler_t) };
     let say_it = &mut |line: String| println!("{line}");
-    if matches!(launch::reach_holder(run, say_it), Ok(None)) {
+    if matches!(launch::reach_holder(&system(data), run, say_it), Ok(None)) {
         launch::start_holder(&system(data), run, data, that_is_this(data), None, Instant::now() + crate::rig::SOON, say_it).unwrap();
     }
     let place = places::run_v2(run);
@@ -261,12 +279,24 @@ fn serve(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
     }
 }
 
+/// It has been counted, and nothing else happens before the test has done what it wants to do meanwhile: no clock runs until then.
+fn is_told_to_go_on(data: &Path) {
+    // SAFETY: a system call without conditions. (The version before this one has set an alarm for as long as this one may be silent)
+    unsafe { libc::alarm(ALARM) };
+    crate::rig::wait_for(&data.join("go-on"));
+}
+
 /// The real core, and what goes wrong with it (`crate::trials`):
+/// - `serves when told`: only then it begins.
 /// - `serves once`: it is told to end as soon as it answers.
 /// - `serves without an account`: it says itself why it can't go on.
 /// - `serves, and hangs`, once somebody can come in: to it, and not to another one.
+/// - `serves, and stands still`: the same, but its whole process is stopped, and has written that down (`stands-still`).
 fn serve_really(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
     let how = how(data);
+    if how == "serves when told" {
+        is_told_to_go_on(data);
+    }
     // so many it may open at its beginning, and the core has that raised
     if let Some(files) = orders(data)["files"].as_u64().filter(|_| !goes_on) {
         setrlimit(Resource::Nofile, rustix::process::Rlimit { current: Some(files), ..getrlimit(Resource::Nofile) }).unwrap();
@@ -276,17 +306,23 @@ fn serve_really(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
     let socket = places::run_v2(run).join(places::CORE_SOCKET);
     // SAFETY: a system call without conditions.
     let first = unsafe { libc::pthread_self() } as usize;
-    if how == "serves once" || how == "serves, and hangs" {
+    if ["serves once", "serves, and hangs", "serves, and stands still"].contains(&&*how) {
+        let stands_still = data.join("stands-still");
         std::thread::spawn(move || {
             // (one that is started beside another core never serves, and nothing goes wrong with it)
             let is_this_one = |link: OwnedFd| deckhand_trust::peer_read_token(link.as_raw_fd()).0.pid == rustix::process::getpid().as_raw_nonzero().get();
             while !sock::connect(&socket).is_ok_and(is_this_one) {
                 std::thread::sleep(Duration::from_millis(2));
             }
+            if how == "serves, and stands still" {
+                std::fs::write(stands_still, "").unwrap();
+            }
             // SAFETY: system calls without conditions; the first thread is there for as long as the process is.
             unsafe {
                 if how == "serves once" {
                     libc::kill(libc::getpid(), libc::SIGTERM)
+                } else if how == "serves, and stands still" {
+                    libc::kill(libc::getpid(), libc::SIGSTOP)
                 } else {
                     let hangs: extern "C" fn(libc::c_int) = hangs;
                     libc::signal(libc::SIGUSR1, hangs as libc::sighandler_t);
@@ -313,7 +349,7 @@ fn hold(run: &Path, data: &Path) -> ! {
         exit(7)
     }
     let place = places::run_v2(run);
-    let Some(_lock) = lock::be_the_one(&place).unwrap() else { exit(lock::THERE_IS_ONE.into()) };
+    let Some(_lock) = lock::take(&place, Instant::now() + system(data).waits.other).unwrap() else { exit(lock::THERE_IS_ONE.into()) };
     let listener = (how != "never listens").then(|| sock::listen(&place.join(format!("holder-{:08x}.sock", std::process::id()))).unwrap());
     // each link, when it said its hello, and whether it was let in
     let mut links: Vec<(Framed, Option<Instant>, bool)> = vec![];

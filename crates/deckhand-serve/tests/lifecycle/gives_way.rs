@@ -59,7 +59,7 @@ pub const TESTS: &[(&str, fn())] = &[
 ];
 
 /// It prints a number after the other, a few at a time, for longer than any test. (Each `sleep` is a program that the machine has to start.)
-const NUMBERS: &str = r#"echo "$0" >> "$1/ran"; n=0; while [ $n -lt 66000 ]; do for i in 1 2 3 4 5; do n=$((n+1)); echo $n; done; sleep 0.1; done"#;
+const NUMBERS: &str = r#"echo "$0" >> "$1/ran"; n=0; while [ $n -lt 66000 ]; do for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do n=$((n+1)); echo $n; done; sleep 0.1; done"#;
 /// The one who is connected.
 const TOKEN: &str = "a token of a test";
 
@@ -139,6 +139,7 @@ fn no_rows(_: &Rig) -> Vec<Row> {
 fn serving(keeps: bool, orders: Value, rows: &dyn Fn(&Rig) -> Vec<Row>) -> (Rig, String, String) {
     let rig = installed();
     rig.play(json!({ "trial": LONG_TRIAL, "files": FILES }));
+    rig.waits(["goodbye", "lets_go"].into_iter().filter_map(|wait| Some((wait.to_owned(), orders.get(wait)?.clone()))).collect::<serde_json::Map<_, _>>().into());
     rig.play(orders);
     rig.launch().unwrap();
     end(&rig);
@@ -153,7 +154,7 @@ fn serving(keeps: bool, orders: Value, rows: &dyn Fn(&Rig) -> Vec<Row>) -> (Rig,
     core.stores(&own.into_iter().chain(rows(&rig)).map(|(table, key, row)| (table, key, Some(row))).collect::<Vec<_>>());
     core.leaves(Leave::Stay);
     rig.launch().unwrap();
-    let two = rig.install(&rig.package("two"));
+    let two = rig.has(&["one", "two"]).remove(1);
     assert_eq!((rig.links(), rig.trial(), serves(&rig)), ([some(&one), None, None], tried(&two, 0), some(&one)));
     (rig, one, two)
 }
@@ -214,12 +215,16 @@ fn becomes_it(what: &str, rig: &Rig, one: &str, two: &str) {
     is_as_launched("becomes it", &all[1], last);
 
     // What runs is kept also if the new one crashes before anybody knows whether it works, whatever the user has set
-    rig.play(json!({ "trial": PATIENT }));
+    // (its last look is awaited below, so the file has to be gone before that: it can't be written down that it works until then)
+    rig.play(json!({ "cores": { two: "serves when told" }, "trial": PATIENT }));
     rig.kill(core);
     rig.wait_until("the holder starts one", || rig.trial() == tried(two, 2));
+    let install = lock::take(rig.cores().folder(), Instant::now() + SOON).unwrap().unwrap();
+    fs::write(rig.data.join("go-on"), "").unwrap();
     waits_for(rig, two);
     all_is_well(rig, &[1]);
     fs::remove_file(places::run_v2(&rig.run).join(NOT_YET)).unwrap();
+    drop(install);
     rig.wait_until("it is known that it works", || rig.trial().is_none());
     assert_eq!((serves(rig).as_deref(), rig.links()), (Some(two), [some(two), some(one), None]));
     if what != NOTHING_IS_KEPT {
@@ -269,7 +274,7 @@ fn leaves_the_one_before(how: &str, rig: &Rig, one: &str, two: &str) {
 /// the next one comes, whatever the holder has heard by then. (On a Mac it passes over what it reads only now, since whoever wrote that is
 /// another program: so it takes that for a crash, and has a core started, which finds the lock taken.)
 fn a_holder_that_stands_still_ends_nothing() {
-    let (rig, one, two) = serving(false, json!({}), &no_rows);
+    let (rig, one, two) = serving(false, json!({ "goodbye": 1000 }), &no_rows);
     let (core, holder) = (rig.core(), rig.holder());
     let named = || rig.log("holder.log").matches("without a word, this is started").count();
     rig.wait_until("the holder watches over it", || named() >= 2);
@@ -360,16 +365,16 @@ fn nobody_takes_over_while_text_isnt_saved() {
 }
 
 /// What a worker is in the middle of could be half of a file, so that is waited for in any case. What is still to begin is waited for only
-/// so long, and then it is for the next core. (Here workers end programs that no holder has any more, eight at a time, and those don't
-/// listen: so each takes five seconds.)
+/// so long, and then it is for the next core. (Here workers end programs that no holder has any more, eight at a time, and those take
+/// 400 ms to end. The first of them wait until somebody has seen that.)
 fn what_a_worker_does_is_waited_for_and_the_rest_isnt() {
-    const DEAF: &str = r#"trap 'echo "$0" >> "$1/told"' TERM; for n in $(seq 660); do sleep 1; done"#;
+    const SLOW: &str = r#"trap 'echo "$0" >> "$1/told"; while [ ! -e "$1/may-end" ]; do sleep 0.05; done; sleep 0.4; exit' TERM; for n in $(seq 660); do sleep 1; done"#;
     const ALL: u32 = 40;
-    let (rig, _, two) = serving(true, json!({ "works_most": 6000 }), &|rig| {
+    let (rig, _, two) = serving(true, json!({ "works_most": 800, "lets_go": 20 }), &|rig| {
         let boot = deckhand_os::machine::this_start().unwrap();
         let row = |n| {
             let mut program = Command::new("/bin/sh")
-                .args(["-c", DEAF, &format!("deaf {n}")])
+                .args(["-c", SLOW, &format!("slow {n}")])
                 .arg(rig.root.path())
                 .process_group(0)
                 .stdin(Stdio::null())
@@ -389,6 +394,9 @@ fn what_a_worker_does_is_waited_for_and_the_rest_isnt() {
     let said = watches(&rig, || rig.launch().unwrap());
     assert!(said.contains(&format!(". version {two} hasn't taken over yet: this one is still at work")), "{said}");
     assert_eq!((rig.core(), rig.trial()), (core, tried(&two, 0)));
+    // (the next core leaves the rest alone for as long as the released one, so nobody takes its work for this one's)
+    rig.waits(json!({ "lets_go": 10_000 }));
+    fs::write(rig.root.path().join("may-end"), "").unwrap();
     let still_there = || rig.processes().into_iter().filter(|(_, arguments)| told().iter().any(|its| arguments.contains(its))).count();
     rig.wait_until("it takes over", || rig.trial() == tried(&two, 1));
     assert_eq!(still_there(), 0, "it is in the middle of something");
@@ -408,7 +416,7 @@ fn whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts() {
     let (core, package) = (rig.core(), rig.package("one"));
     let asks_only_two = |is_repaired: bool| {
         let said = std::thread::scope(|scope| {
-            let launch = scope.spawn(|| rig.launch_within(Duration::from_secs(5)).unwrap());
+            let launch = scope.spawn(|| rig.launch_within(Duration::from_millis(500)).unwrap());
             rig.wait_until("its check runs", || !asked(&rig).is_empty());
             if is_repaired {
                 damage(&rig, &one);
@@ -457,11 +465,11 @@ fn an_answer_belongs_to_its_question() {
     let place = places::run_v2(&rig.run);
     fs::write(place.join(NOT_YET), "\n").unwrap();
     fs::set_permissions(&place, PermissionsExt::from_mode(0o500)).unwrap();
-    let said = rig.launch_within(Duration::from_secs(4));
+    let said = rig.launch_within(Duration::from_millis(300));
     fs::set_permissions(&place, PermissionsExt::from_mode(0o700)).unwrap();
     assert!(said.as_ref().is_ok_and(|said| said.contains("It doesn't say yet") && said.contains(NOT_YET)), "{said:?}");
 
-    rig.launch_within(Duration::from_secs(1)).unwrap();
+    rig.launch_within(Duration::from_millis(300)).unwrap();
     assert_eq!(not_yet(&rig).as_deref(), Some(""), "nobody knows yet");
     let (mut first, mut said) = (fs::File::open(place.join(NOT_YET)).unwrap(), String::new());
     fs::write(place.join("another"), "").unwrap();
@@ -485,12 +493,16 @@ fn a_launch_doesnt_undo_a_stop() {
         // (nobody comes further than to this check, or than to this lock)
         rig.play(json!({ "checks": { if when == "asks" { &two } else { "nobody" }: "waits" } }));
         let starts_here = (when != "asks").then(|| lock::take(&rig.run, Instant::now()).unwrap().unwrap());
+        // (a core that ended on its way to another version may have become that one by the end of this)
+        let within = Duration::from_millis(if when == "counts" && cfg!(target_os = "linux") { 3000 } else { 8000 });
         let why = std::thread::scope(|scope| {
-            let launch = scope.spawn(|| rig.launch_within(Duration::from_secs(8)));
-            rig.wait_until("it is so far", || if when == "asks" { asked(&rig).len() == 1 } else { rig.trial() == tried(&two, 1) });
-            // (one that gives way counts the next one's try and ends: for a moment there is none)
-            rig.wait_until("one runs", || rig.running("serve").len() == 1);
-            process::signal(rig.core(), libc::SIGTERM).unwrap();
+            let launch = scope.spawn(|| rig.launch_within(within));
+            rig.wait_until("it is so far", || if when == "asks" { asked(&rig).len() == 1 } else { rig.trial() == tried(&two, 1) && rig.starts().len() == starts });
+            // (one that gives way counts the next one's try and ends: wait for the single live core and signal it without a gap)
+            rig.wait_until("one runs and takes SIGTERM", || {
+                let cores = rig.running("serve");
+                matches!(cores[..], [core] if process::signal(core, libc::SIGTERM).is_ok())
+            });
             drop(starts_here);
             launch.join().unwrap().unwrap_err()
         });
@@ -501,9 +513,9 @@ fn a_launch_doesnt_undo_a_stop() {
 
 /// Every other step of a core that serves, until it becomes the one on trial: from its last one or the one before that on, backwards, up
 /// to where it hadn't begun to serve. (What the one on trial does then, the first chance has seen.) It is one of a version that isn't
-/// chosen, so it looks as soon as it serves.
+/// chosen, so it looks as soon as it serves. `skips`: whether it begins with the last one. `None`: one step of each kind.
 #[cfg(target_os = "linux")]
-pub fn killed_at_any_step_of_giving_way(skips: usize) {
+pub fn killed_at_any_step_of_giving_way(skips: Option<usize>) {
     let rig = installed();
     rig.play(json!({ "trial": LONG_TRIAL }));
     rig.launch().unwrap();
@@ -518,7 +530,7 @@ pub fn killed_at_any_step_of_giving_way(skips: usize) {
     let killed_before = |step| {
         crate::steps::was_tried(&rig, 0);
         let mut core = rig.command(&rig.cores().program(&three, places::CORE), &["serve", "--run", rig.run.to_str().unwrap()]);
-        let whole = crate::steps::kill_before(&mut core, step, true).map(|steps| steps.len());
+        let whole = crate::steps::kill_before(&mut core, step, true);
         let seen = (whole, rig.trial(), socket.exists());
         rig.launch().unwrap_or_else(|why| panic!("killed before step {step}: {why}"));
         waits_for(&rig, &two);
@@ -529,16 +541,18 @@ pub fn killed_at_any_step_of_giving_way(skips: usize) {
     };
     let (all, trial, _) = killed_before(usize::MAX);
     assert_eq!(trial, tried(&two, 1), "it has become the other one");
+    let all = all.unwrap();
+    let steps: Vec<_> = skips.map_or_else(|| crate::steps::one_of_each(&all), |skips| (0..all.len()).rev().skip(skips).step_by(2).collect());
     let (mut has_served, mut counted, mut kills) = (false, 0, 0);
-    for step in (0..all.unwrap()).rev().skip(skips).step_by(2) {
+    for step in steps {
         let (_, trial, serves) = killed_before(step);
         assert!([tried(&two, 0), tried(&two, 1)].contains(&trial), "killed before step {step}: {trial:?}");
-        if has_served && !serves {
+        if has_served && !serves && skips.is_some() {
             break;
         }
         (has_served, counted, kills) = (has_served || serves, counted + usize::from(trial == tried(&two, 1)), kills + 1);
     }
     println!("states: {kills} kills, {counted} after it was counted");
-    assert!(has_served && counted > 5 && kills - counted > 5, "{kills} {counted}");
+    assert!(has_served && (skips.is_none() || counted > 5 && kills - counted > 5), "{kills} {counted}");
     assert_eq!(crate::core::ran(&rig), [1]);
 }

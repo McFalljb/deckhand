@@ -29,7 +29,7 @@ type Tests = &'static [(&'static str, fn())];
 const TESTS: &[Tests] = &[
     core::TESTS,
     #[cfg(target_os = "linux")]
-    core::KILLED_AT_EACH_STEP,
+    core::KILLED_AT_SOME_STEPS,
     installs::TESTS,
     launches::TESTS,
     logs::TESTS,
@@ -45,7 +45,14 @@ const TESTS: &[Tests] = &[
 
 /// Those that are too long for every day: `scripts/check-rust.sh long` runs them, as those of other programs that say
 /// `#[ignore = "the same for long: …"]`.
-const LONG: &[Tests] = &[core::LONG_ONES, trials::LONG_ONES];
+const LONG: &[Tests] = &[
+    core::LONG_ONES,
+    #[cfg(target_os = "linux")]
+    core::KILLED_AT_EACH_STEP,
+    trials::LONG_ONES,
+    #[cfg(target_os = "linux")]
+    steps::LONG_ONES,
+];
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();

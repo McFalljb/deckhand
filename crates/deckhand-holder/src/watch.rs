@@ -1,13 +1,11 @@
 //! The watch over the core: whether one that is gone is started again, when, and when no more. It knows no link and
 //! starts nothing itself.
 
-use std::time::Duration;
-
 use deckhand_holder_wire::Moment;
 use deckhand_holder_wire::record::Supervision;
 use deckhand_holder_wire::state;
 
-use crate::habits::{CORE_WAIT, FAILURES_MAX, HEALTHY};
+use crate::habits::{FAILURES_MAX, HEALTHY, Waits};
 
 #[derive(Debug)]
 pub(crate) struct Watch {
@@ -17,14 +15,15 @@ pub(crate) struct Watch {
     attached: Option<Moment>,
     /// A holder that took over from a failed upgrade watches nothing: it can't check a program before it starts it.
     off: bool,
+    waits: Waits,
 }
 
 impl Watch {
-    pub fn new(known: state::Watch) -> Self {
-        Self { known, attached: None, off: false }
+    pub fn new(known: state::Watch, waits: Waits) -> Self {
+        Self { known, attached: None, off: false, waits }
     }
-    pub fn off() -> Self {
-        Self { known: state::Watch { gave_up: true, ..Default::default() }, attached: None, off: true }
+    pub fn off(waits: Waits) -> Self {
+        Self { known: state::Watch { gave_up: true, ..Default::default() }, attached: None, off: true, waits }
     }
 
     pub fn is_attached(&self) -> bool {
@@ -80,12 +79,12 @@ impl Watch {
     fn failed(&mut self, now: Moment) {
         self.known.failures = self.known.failures.saturating_add(1);
         self.known.gave_up |= self.known.failures >= FAILURES_MAX;
-        self.known.start_at = (!self.known.gave_up).then(|| now.after(Duration::from_secs(1 << (self.known.failures - 1))));
+        self.known.start_at = (!self.known.gave_up).then(|| now.after(self.waits.again * (1 << (self.known.failures - 1))));
     }
 
     /// Whether one that was awaited has just failed to come.
     pub fn missed(&mut self, now: Moment) -> bool {
-        let missed = self.known.awaited_since.is_some_and(|since| since.after(CORE_WAIT) <= now);
+        let missed = self.known.awaited_since.is_some_and(|since| since.after(self.waits.core) <= now);
         if missed {
             self.known.awaited_since = None;
             self.failed(now);
@@ -108,7 +107,7 @@ impl Watch {
         self.next_deadline().is_some()
     }
     pub fn next_deadline(&self) -> Option<Moment> {
-        self.known.start_at.or(self.known.awaited_since.map(|since| since.after(CORE_WAIT)))
+        self.known.start_at.or(self.known.awaited_since.map(|since| since.after(self.waits.core)))
     }
 
     pub fn record(&mut self, now: Moment, previous: bool) -> Supervision {

@@ -710,16 +710,25 @@ fn what_changes_on_the_disk_is_read_once_and_only_for_whoever_looks() {
 /// again, in any order. Then the index is as it was, and the file never changed.
 #[test]
 fn hunks_go_into_the_index_and_out_again_in_any_order() {
+    hunks_go(1);
+}
+#[test]
+#[ignore = "the same for long: with more texts"]
+fn hunks_of_many_texts_go_into_the_index_and_out_again() {
+    hunks_go(10);
+}
+/// With so many texts for each kind of file.
+fn hunks_go(texts: u32) {
     // (beside each other: each has a machine of its own)
     let parts: usize = std::thread::scope(|scope| {
-        let all = [(false, false), (false, true), (true, false), (true, true)].map(|(windows, ends)| scope.spawn(move || hunks_go_in_and_out(windows, ends)));
+        let all = [(false, false), (false, true), (true, false), (true, true)].map(|(windows, ends)| scope.spawn(move || hunks_go_in_and_out(windows, ends, texts)));
         all.into_iter().map(|it| it.join().unwrap_or_else(|why| std::panic::resume_unwind(why))).sum()
     });
-    // (some 48 on the average, and by chance as few as 30)
-    assert!(parts > 15, "{parts}");
+    // (some 16 on the average with one text)
+    assert!(parts > 2 * texts as usize, "{parts}");
 }
 /// How many did.
-fn hunks_go_in_and_out(windows: bool, ends: bool) -> usize {
+fn hunks_go_in_and_out(windows: bool, ends: bool, cases: u32) -> usize {
     use proptest::{collection::vec, prelude::*, test_runner::TestRunner};
     let mut it = Machine::new(|it| {
         it.put("a.txt", "a\n");
@@ -730,7 +739,7 @@ fn hunks_go_in_and_out(windows: bool, ends: bool) -> usize {
     // (each line of 30: 0 to 7 leave it, and the others drop it, change it, or put one before it)
     let texts = (vec(0..11u8, 30), vec(any::<prop::sample::Index>(), 24));
     let (it, parts) = (std::cell::RefCell::new(it), std::cell::Cell::new(0));
-    let config = ProptestConfig { cases: 3, failure_persistence: None, ..ProptestConfig::default() };
+    let config = ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() };
     let ran = TestRunner::new(config).run(&texts, |(changes, picks)| {
         let it = &mut *it.borrow_mut();
         let end = if windows { "\r\n" } else { "\n" };
@@ -849,6 +858,15 @@ fn a_part_is_only_offered_where_there_is_one() {
 /// The core is killed at each step of what else it does by git. No file is another then, and what isn't done yet can be done.
 #[test]
 fn what_breaks_off_can_be_done_again() {
+    whatever_breaks_off(3);
+}
+#[test]
+#[ignore = "the same for long: at every step"]
+fn what_breaks_off_anywhere_can_be_done_again() {
+    whatever_breaks_off(1);
+}
+/// At one step in so many. Each of the four begins with another one.
+fn whatever_breaks_off(every: usize) {
     let files = || [lines(&[(2, "TWO"), (18, "EIGHTEEN")]), "b, staged\n".to_owned()];
     let staged = |it: &Machine| it.git("w/site", &["diff", "--cached", "-U0"]);
     let hunk = |it: &mut Machine, tab| {
@@ -866,7 +884,7 @@ fn what_breaks_off_can_be_done_again() {
         }),
     ];
     let does = |n: usize, (work, asks, is_done): (&str, Asks<'_>, IsDone<'_>)| {
-        for after in 0.. {
+        for after in (n % every..).step_by(every) {
             let mut it = Machine::new(|it| {
                 it.put("a.txt", lines(&[]));
                 it.commits("first");

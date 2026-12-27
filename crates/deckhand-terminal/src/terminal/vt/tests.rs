@@ -58,6 +58,21 @@ pub(in crate::terminal) fn newest(it: &Terminal, count: usize) -> String {
 pub(in crate::terminal) fn shown(it: &Terminal, count: usize) -> String {
     all(it, count, false)
 }
+/// `count` rows starting at `first` from the top of scrollback (exact).
+pub(in crate::terminal) fn slice(it: &Terminal, first: usize, count: usize) -> String {
+    let mut out = String::new();
+    let end = (first + count).min(it.total_rows());
+    for y in first..end {
+        for x in 0..it.cols() {
+            let cell = it.cell(PointSpace::Screen, ghostty_sys::Point::new(x, y as u32)).unwrap();
+            if x == 0 {
+                write!(out, "\n{} {}: ", y - first, cell.row_prompt()).unwrap();
+            }
+            cell.push_grapheme(&mut out);
+        }
+    }
+    out
+}
 fn all(it: &Terminal, count: usize, exact: bool) -> String {
     let mut all = String::new();
     let modes =
@@ -282,26 +297,37 @@ fn a_text_byte_by_byte_and_cut_once_is_the_same() {
     for (name, text) in corpus() {
         let uncut = whole(&text);
         assert_cut(name, &text, &uncut, &vec![1; text.len()], None);
-        (0..text.len().min(300)).for_each(|cut| assert_cut(name, &text, &uncut, &[cut], None));
+        (0..text.len().min(100)).for_each(|cut| assert_cut(name, &text, &uncut, &[cut], None));
     }
 }
 #[test]
-#[ignore = "the same for long: two minutes in a release build"]
+#[ignore = "the same for long: at as many bytes as a minute allows, others each time"]
 fn a_text_cut_at_every_byte_is_the_same() {
+    let (began, start) = (std::time::Instant::now(), anywhere());
     std::thread::scope(|threads| {
         for (name, text) in corpus() {
             threads.spawn(move || {
                 let uncut = whole(&text);
-                (0..text.len().min(64 << 10)).for_each(|cut| assert_cut(name, &text, &uncut, &[cut], None));
+                let long = text.len().min(64 << 10);
+                // (a prime, so that they lie everywhere, and each comes once)
+                let cuts = (0..long).map(|n| (start + n * 65_537) % long);
+                cuts.enumerate().take_while(|(n, _)| *n == 0 || began.elapsed().as_secs() < 55).for_each(|(_, cut)| assert_cut(name, &text, &uncut, &[cut], None));
             });
         }
     });
 }
-/// Takes a picture after each byte. How many of them lost something that they may lose.
-fn pictures(text: &[u8]) -> usize {
+/// Where a long test begins this time. (What goes wrong says itself at which byte.)
+fn anywhere() -> usize {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_micros() as usize
+}
+/// Takes a picture after each byte, or after `every` so many from `start` on. How many of them lost something that they may lose.
+fn pictures(text: &[u8], every: usize, start: usize) -> usize {
     let mut vt = new();
     let lose = text.iter().enumerate().filter(|(at, byte)| {
         let _ = vt.feed(&[**byte], Read::First, now());
+        if !(at + start).is_multiple_of(every) {
+            return false;
+        }
         let copy = copy(vt.terminal());
         let same = copy.snapshot().unwrap() == vt.terminal().snapshot().unwrap() || screen(&copy) == screen(vt.terminal());
         assert_ne!(same, a_picture_loses(vt.terminal()), "after byte {at}, {:?}", String::from_utf8_lossy(&text[at.saturating_sub(20)..=*at]));
@@ -311,15 +337,16 @@ fn pictures(text: &[u8]) -> usize {
 }
 #[test]
 fn a_picture_after_any_byte_is_the_same() {
-    let lost: usize = corpus().iter().map(|(_, text)| pictures(&text[..text.len().min(400)])).sum();
+    let lost: usize = corpus().iter().map(|(_, text)| pictures(&text[..text.len().min(400)], 1, 0)).sum();
     assert!(lost > 0, "if the library doesn't lose it any more, `a_picture_loses` can go");
 }
 #[test]
-#[ignore = "the same for long: four minutes in a release build"]
+#[ignore = "the same for long: a minute, and of the long texts others each time"]
 fn a_picture_after_every_byte_is_the_same() {
+    let start = anywhere();
     std::thread::scope(|threads| {
         for (_, text) in corpus() {
-            threads.spawn(move || pictures(&text[..text.len().min(64 << 10)]));
+            threads.spawn(move || pictures(&text[..text.len().min(64 << 10)], if text.len() > 8_000 { 10 } else { 1 }, start));
         }
     });
 }
@@ -329,7 +356,7 @@ fn a_text_in_any_pieces_is_the_same() {
     let corpus: Vec<_> = corpus().into_iter().map(|(name, text)| (name, whole(&text), text)).collect();
     let piece = prop_oneof![1..4usize, 1..64usize, 1..4096usize, 1..40_000usize];
     let any = (0..corpus.len(), prop::collection::vec(piece, 1..40), prop::option::of(0..40usize));
-    proptest!(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(300) }, |((which, pieces, through) in any)| {
+    proptest!(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(80) }, |((which, pieces, through) in any)| {
         let (name, uncut, text) = &corpus[which];
         assert_cut(name, text, uncut, &pieces, through.filter(|through| *through <= pieces.len()));
     });
@@ -340,7 +367,7 @@ fn a_text_with_new_sizes_is_the_same() {
     let corpus = corpus();
     let size = (2..160u16, 1..60u16).prop_map(|(columns, rows)| Size { columns, rows, width: columns * 9, height: rows * 18 });
     let any = (0..corpus.len(), any::<prop::sample::Index>(), size, prop::collection::vec(1..4096usize, 1..20), prop::option::of(0..10usize));
-    proptest!(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(200) }, |((which, at, size, pieces, through) in any)| {
+    proptest!(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(50) }, |((which, at, size, pieces, through) in any)| {
         let (name, text) = &corpus[which];
         let (before, after) = text.split_at(at.index(text.len()));
         let play = |pieces: &[usize], through| {

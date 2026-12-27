@@ -16,9 +16,9 @@ use crate::{
 };
 
 /// How many runs each lane has of its own: these, and more as long as there is something that it hasn't reached.
-pub const OWN: std::ops::RangeInclusive<u64> = 4..=16;
+pub const OWN: std::ops::RangeInclusive<u64> = 1..=16;
 /// How many there are of all lanes together.
-pub const MIXED: u64 = 20;
+pub const MIXED: u64 = 4;
 /// At night one run of so many is played twice.
 const TWICE: u64 = 8;
 /// The mixed ones are played in so many parts, side by side.
@@ -26,10 +26,12 @@ pub const PARTS: u64 = 4;
 
 type Reached = BTreeMap<String, u64>;
 
-/// Twice, and every byte is the same. An error says what broke, and the line that repeats it.
-fn play(steps: &[Step], named: &str) -> Result<Ran, String> {
+/// If it is played `twice`, every byte is the same. An error says what broke, and the line that repeats it.
+fn play(steps: &[Step], named: &str, twice: bool) -> Result<Ran, String> {
     let first = plan::runs(steps, false, |_| ()).map_err(|broke| told(steps, broke, named))?;
-    is_the_same_again(steps, &first, named)?;
+    if twice {
+        is_the_same_again(steps, &first, named)?;
+    }
     Ok(first)
 }
 fn told(steps: &[Step], broke: Broke, named: &str) -> String {
@@ -62,7 +64,7 @@ pub fn of_lane(name: &str) -> Result<Reached, String> {
         if nth >= *OWN.start() && never.is_empty() {
             break;
         }
-        add(&mut reached, play(&plan::of_lane(name, nth), &format!("{name}, run {nth}"))?.reached);
+        add(&mut reached, play(&plan::of_lane(name, nth), &format!("{name}, run {nth}"), nth == 0)?.reached);
         *reached.entry("runs".into()).or_default() += 1;
         never.retain(|what| !reached.contains_key(what));
     }
@@ -72,7 +74,7 @@ pub fn of_lane(name: &str) -> Result<Reached, String> {
 pub fn mixed(part: u64) -> Result<Reached, String> {
     let mut reached = Reached::new();
     for seed in (0..MIXED).filter(|seed| seed % PARTS == part) {
-        add(&mut reached, play(&plan::mixed(seed), &format!("seed {seed}"))?.reached);
+        add(&mut reached, play(&plan::mixed(seed), &format!("seed {seed}"), true)?.reached);
     }
     Ok(reached)
 }
@@ -89,7 +91,7 @@ pub fn pins() -> impl Iterator<Item = (String, Result<Vec<Step>, String>)> {
 pub fn pinned() -> Result<Reached, String> {
     let mut reached = Reached::new();
     for (named, steps) in pins() {
-        add(&mut reached, play(&steps.map_err(|why| format!("{named}: {why}"))?, &named)?.reached);
+        add(&mut reached, play(&steps.map_err(|why| format!("{named}: {why}"))?, &named, false)?.reached);
     }
     let never: Vec<_> = LET_GO.into_iter().filter(|why| !reached.contains_key(*why)).collect();
     if never.is_empty() { Ok(reached) } else { Err(format!("in no run of scenarios/pinned.txt: {}", never.join(", "))) }

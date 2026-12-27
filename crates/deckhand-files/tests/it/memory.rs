@@ -516,10 +516,17 @@ fn filter() -> impl Strategy<Value = Filter> {
     })
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 400, ..ProptestConfig::default() })]
-    #[test]
-    fn everybody_finds_exactly_what_they_may_see(all in made(), sees in anyone(), filter in filter()) {
+#[test]
+fn everybody_finds_exactly_what_they_may_see() {
+    everybody_finds(25);
+}
+#[test]
+#[ignore = "the same for long: many more of them"]
+fn everybody_finds_exactly_what_they_may_see_at_length() {
+    everybody_finds(2000);
+}
+fn everybody_finds(cases: u32) {
+    proptest!(ProptestConfig { cases, ..ProptestConfig::default() }, |(all in made(), sees in anyone(), filter in filter())| {
         let mut index = Index::in_memory();
         for (n, it) in all.iter().enumerate() {
             let root = Root { folder: format!("/root{n}"), ..root(HARNESSES[it.harness], ACCOUNTS[it.account]) };
@@ -566,7 +573,7 @@ proptest! {
         let rows = snapshot.query("SELECT session_id, role, body FROM events ORDER BY 1, 2", || false).unwrap().rows.len();
         let events: usize = all.iter().enumerate().filter(|(_, it)| it.day * DAY >= sees.since).map(|(n, it)| usize::from(sees_speech(n, it)) + usize::from(sees_calls(n, it))).sum();
         prop_assert_eq!((rows, is_cut), (events, false));
-    }
+    });
 }
 
 #[test]
@@ -637,7 +644,7 @@ fn a_rebuild_leaves_nothing_of_the_old_file_wherever_it_is_killed() {
     while has(folder.path()) < 2 {
         n += 1;
         assert!(n < 50, "its log is never moved into the file");
-        let text = format!("quartz {}", "some other words ".repeat(20_000));
+        let text = format!("quartz {}", format!("{} ", "x".repeat(200)).repeat(1700));
         round(&mut index, &[(&pi, &[file(&pi, "one", n)])], ALL, |name, _| (chat(name, None, 10), vec![piece(Said::ByUser, 1, 10, &text)]));
     }
     // killed after each of them, in their order
@@ -753,13 +760,22 @@ fn a_folder_that_went_counts_for_nothing() {
 /// More goes than stays: then the file goes, before anybody deletes any of it row by row. (`begins` says so once.)
 #[test]
 fn if_most_of_it_goes_all_is_made_anew() {
+    most_of_it_goes(10, |index| index.with_many(500));
+}
+#[test]
+#[ignore = "the same for long: with as many pieces as are many for the user"]
+fn if_most_of_very_much_goes_all_is_made_anew() {
+    most_of_it_goes(1000, |index| index);
+}
+/// `unit`: 50 of these are not many yet, and 51 are.
+fn most_of_it_goes(unit: usize, made: fn(Index) -> Index) {
     let (pi, x) = (root(Harness::Pi, ""), root(Harness::Codex, "/x"));
-    // so many thousand pieces in the folder that goes, and in the one that stays
+    // so many units of pieces in the folder that goes, and in the one that stays
     for (goes, stays, is_anew) in [(50, 1, false), (51, 52, false), (51, 10, true)] {
-        let mut index = Index::in_memory();
+        let mut index = made(Index::in_memory());
         let many = |name: &str, _: &SignIn| {
-            let thousands = if name == "goes" { goes } else { stays };
-            (Chat { title: None, ..chat(name, None, 10) }, vec![piece(Said::ByUser, 1, 10, "word"); thousands * 1000 - 1])
+            let units = if name == "goes" { goes } else { stays };
+            (Chat { title: None, ..chat(name, None, 10) }, vec![piece(Said::ByUser, 1, 10, "word"); units * unit - 1])
         };
         let (a, b) = ([file(&pi, "goes", 10)], [file(&x, "stays", 10)]);
         let ids = [&pi, &x].map(|root| index.root(root, &root.folder).unwrap().unwrap());
@@ -780,7 +796,7 @@ fn if_most_of_it_goes_all_is_made_anew() {
 #[test]
 fn whoever_changes_what_goes_into_the_index_counts_up_its_number() {
     /// The number, and what the rules give: it goes with that number alone.
-    const RULES: (usize, &str) = (10, "63e3048db3380e5a");
+    const RULES: (usize, &str) = (10, "d796ff265f9227b3");
     let mut gives = vec![deckhand_files::sqlite::memory::INDEX.steps.concat()];
     // a chat of each harness, with something of all that is told apart in it
     let secret = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");

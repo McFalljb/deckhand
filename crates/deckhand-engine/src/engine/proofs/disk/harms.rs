@@ -17,7 +17,7 @@ use self::judge::{Case, World};
 use super::*;
 
 /// Histories, on each of the threads.
-const HISTORIES: u32 = 500;
+const HISTORIES: u32 = 50;
 
 fn history(all: &History, reached: &mut Reached) -> Result<(), TestCaseError> {
     let disk = Disk::default();
@@ -107,22 +107,32 @@ fn nothing_is_lost_and_the_answer_is_true_whatever_happens() {
     many(Some(HISTORIES));
 }
 #[test]
-#[ignore = "the same for long: as many as PROPTEST_CASES says"]
+#[ignore = "the same for long: others each time, a minute"]
 fn nothing_is_lost_for_long() {
     many(None);
 }
 fn many(histories: Option<u32>) {
-    let reached = random(true, histories, history);
-    println!("{reached:#?}");
     let acts = ACTS.iter().chain(&["Remove", "Save"]).flat_map(|act| ["done", "not"].map(|how| format!("{act} {how}")));
     let came = ["something went", "something has another place", "killed with something half done", "made what was asked for", "copied"];
-    all_reached(&reached, acts.chain(OTHERS.iter().chain(&["AtCall", "Stops", "Fails", "DiesAnywhere"]).chain(&came).map(|what| (*what).into())));
+    let wanted: Vec<_> = acts.chain(OTHERS.iter().chain(&["AtCall", "Stops", "Fails", "DiesAnywhere"]).chain(&came).map(|what| (*what).into())).collect();
+    let reached = random(true, histories, &wanted, history);
+    println!("{reached:#?}");
+    all_reached(&reached, wanted);
 }
 
-/// Each act on small things, and each of what can happen, at each place where it can: one thing at a time, so that whatever goes
-/// wrong has one reason.
+/// Each act on small things, and each of what can happen, at some of the places where it can: one thing at a time, so that whatever
+/// goes wrong has one reason.
 #[test]
 fn each_thing_that_can_happen_at_each_place_does_no_harm() {
+    each_thing_that_can_happen(9);
+}
+#[test]
+#[ignore = "the same for long: at every place"]
+fn each_thing_that_can_happen_at_every_single_place_does_no_harm() {
+    each_thing_that_can_happen(1);
+}
+/// At one place in so many, others from one thing to the next.
+fn each_thing_that_can_happen(every: usize) {
     let new = || PathBuf::from("/w/c");
     // (three pieces, only where it is asked for: it takes long)
     let large = "0123456789abcdef".repeat(150_000);
@@ -240,10 +250,13 @@ fn each_thing_that_can_happen_at_each_place_does_no_harm() {
         Act::Trash(_) | Act::BringBack(_) => vec![(None, None), (None, Some(true)), (None, Some(false))],
         _ => vec![(None, None)],
     };
-    let all: Vec<_> = acts.iter().flat_map(|act| happens(act.0, &act.1).into_iter().flat_map(move |what| worlds(&act.1).into_iter().map(move |world| (act, what.clone(), world)))).collect();
+    let all: Vec<_> =
+        acts.iter().flat_map(|act| happens(act.0, &act.1).into_iter().flat_map(move |what| worlds(&act.1).into_iter().map(move |world| (act, what.clone(), world)))).enumerate().collect();
     let wrong = Wrong::default();
-    let reached = each(&all, |((looks, act), what, (ignores_case, systems_trash)), reached| {
-        for after in 0.. {
+    let reached = each(&all, |(nth, ((looks, act), what, (ignores_case, systems_trash))), reached| {
+        // (seldom does it matter where another disk comes)
+        let every = if matches!(what, Meanwhile::AtCall(Other::Mount(_))) { 1 } else { every };
+        for after in (nth % every..).step_by(every) {
             let does = |before, act, meanwhile| Does { before, looks: looks.into(), act, meanwhile };
             let meanwhile = vec![(after, what.clone())];
             let steps = match act {
@@ -277,7 +290,7 @@ fn what_others_put_into_what_is_being_made_stays() {
     let all: Vec<_> = acts.iter().flat_map(|act| within.iter().map(move |other| (act, other))).collect();
     let wrong = Wrong::default();
     let reached = each(&all, |(act, other), reached| {
-        let then = |at| [(at, put("/w/c", "theirs"))].into_iter().chain((at..40).map(|after| (after, Other::Delete("/w/c".into()))));
+        let then = |at| [(at, put("/w/c", "theirs"))].into_iter().chain((at + at % 4..40).step_by(4).map(|after| (after, Other::Delete("/w/c".into()))));
         for (at, (after, then)) in (0..60).flat_map(|at| then(at).map(move |then| (at, then))) {
             let meanwhile = vec![(at, Meanwhile::AtCall((*other).clone())), (after, Meanwhile::AtCall(then.clone()))];
             let steps = vec![Does { before: vec![put("/w/a/b/c", "two")], looks: "/w/a".into(), act: (*act).clone(), meanwhile }];

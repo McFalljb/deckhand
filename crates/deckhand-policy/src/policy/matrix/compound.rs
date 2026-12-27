@@ -44,6 +44,15 @@ const DONE_HERE: [CommandName; 5] = [CommandName::ProjectSelect, CommandName::Se
 /// doesn't know of it, it takes for what takes the most.
 #[test]
 fn what_is_passed_on_passes_this_sides_rules_first() {
+    what_is_passed_on(1);
+}
+#[test]
+#[ignore = "the same for long: each on every preset"]
+fn what_is_passed_on_passes_this_sides_rules_first_on_every_preset() {
+    what_is_passed_on(Level::ALL.len());
+}
+/// On so many presets each: on another one than the command before it.
+fn what_is_passed_on(on: usize) {
     let v1 = v1();
     let machines = |command: &Command| {
         let mut all = vec![];
@@ -61,9 +70,10 @@ fn what_is_passed_on_passes_this_sides_rules_first() {
     assert_eq!(names(&nothing), CommandName::ALL.iter().copied().filter(names_nothing).collect::<Vec<_>>());
     assert_eq!(names(&here), DONE_HERE);
     let mut counts = Counts::default();
-    for settings in &presets() {
+    for (nth, settings) in presets().iter().enumerate() {
         let (mut room, senders) = everybody(settings);
-        for (command, ((who, _), sender)) in far.iter().flat_map(|command| ENDS.iter().zip(senders).map(move |sender| (command, sender))) {
+        let some = far.iter().enumerate().filter(|(n, _)| (n + nth) % Level::ALL.len() < on).map(|(_, command)| command);
+        for (command, ((who, _), sender)) in some.flat_map(|command| ENDS.iter().zip(senders).map(move |sender| (command, sender))) {
             let name = command.name();
             let right = |who| {
                 let of = |about| Case { settings, command: name, about, who }.right(&v1, who);
@@ -142,7 +152,7 @@ fn a_template_that_is_saved_and_written_out_takes_both_permissions() {
 #[test]
 fn each_start_of_a_workflow_is_asked_about_by_itself() {
     let mut room = Room::new(&[]);
-    room.desk.does(|cx| begins(cx, agent(1), Origin::new(StartedBy::User { role: AgentRole::TabAgent }, Some(project(1)), Confinement::None, true)).unwrap());
+    room.desk.does(|cx| begins(cx, agent(1), Origin::new(StartedBy::User { role: AgentRole::TabAgent, asked: None }, Some(project(1)), Confinement::None, true)).unwrap());
     let sender = room.agent(1, AgentRole::TabAgent);
     let asks = PolicyChange::Capability(PolicyCapability { role: AgentRole::TabAgent, capability: Capability::Agents, decision: Decision::Ask });
     room.sets(PolicySet { change: asks, place: Place::Default(Yes) });
@@ -188,7 +198,7 @@ fn the_approver_gets_the_acceptance_and_the_sender_gets_the_result() {
     let mut room = Room::new(&[]);
     let role = AgentRole::TabAgent;
     room.desk.does(|cx| {
-        begins(cx, agent(1), Origin::new(StartedBy::User { role }, Some(project(1)), Confinement::None, true)).unwrap();
+        begins(cx, agent(1), Origin::new(StartedBy::User { role, asked: None }, Some(project(1)), Confinement::None, true)).unwrap();
     });
     let sender = room.agent(1, role);
     room.sets(PolicySet { place: Place::Default(Yes), change: PolicyChange::Capability(PolicyCapability { role, capability: Capability::Agents, decision: Decision::Ask }) });

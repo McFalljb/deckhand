@@ -1,0 +1,2 @@
+["agt_4",{"its":{"agent":"agt_4","talked":true,"key":"tests","whose":"agt_1"},"prompt":"Look at the tests","model":"large","may_start_agents":true,"at_most":1800000,"spent":60000,"since":1000}]
+["agt_5",{"its":{"agent":"agt_5","whose":"agt_1"},"prompt":"Build it"}]

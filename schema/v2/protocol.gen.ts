@@ -860,10 +860,11 @@ export type AgentMute = { agent: AgentRef, muted: boolean, };
  */
 export type AgentNeed = { restart: boolean, state: NeedState, offer?: OfferKind, runs?: Line, };
 /**
+ * `result_file`: all of a result that is too long for `agent.status`.
  * `unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.
  * `stalled`: it stands still in its turn, since then.
  */
-export type AgentNews = { agent: AgentId, title: Line, activity: ActivityState, result?: Text, unheard?: Line, stalled?: Wall, };
+export type AgentNews = { agent: AgentId, title: Line, activity: ActivityState, result?: Text, result_file?: HostPath, unheard?: Line, stalled?: Wall, };
 export type AgentPanel = { panel: Line, title: Line, rows: Array<PanelRow>, };
 export type AgentPlace = { "kind": "child" } & AsChild | { "kind": "tab" } & AsTab | { "kind": "session" } & AsSession;
 /**
@@ -936,9 +937,10 @@ export type AgentRequest = { id: RequestId, agent: AgentId, rights: AgentRights,
 export type AgentRestart = { which: AgentSet, losing_work?: boolean, };
 /**
  * `prompt`: what it is to do now. Without one it waits for a message. `model`: another one than it had. `pick_model`: its
- * model chooser opens once it is up.
+ * model chooser opens once it is up. `anew`: a subagent does what it was started for once more, from the beginning: with its first
+ * prompt, model and folder, in a new conversation. Without a prompt it is told to go on where it stopped.
  */
-export type AgentResume = { what: Ended, prompt?: Text, model?: Line, pick_model?: boolean, size?: StartSize, };
+export type AgentResume = { what: Ended, prompt?: Text, model?: Line, pick_model?: boolean, size?: StartSize, anew?: boolean, };
 /**
  * What one running agent may do, as the machine it runs on worked it out: the least of all of these.
  * `bounds`: what no setting of this machine changes, since whoever started it chose so, or its own machine says
@@ -989,21 +991,25 @@ export type AgentSet = { "kind": "one" } & OneAgent | { "kind": "changed" } & Ch
  */
 export type AgentSetReply = { now: Array<AgentId>, once_idle: Array<AgentId>, cant: Array<AgentId>, };
 /**
- * `key`: the caller's own name for this agent. The same key again gives the one already running. `flags`: from the user
+ * `key`: the caller's own name for this agent. The same key again gives the one already running, and of the caller's own
+ * subagents also one that has ended, as long as `agent.status` knows it (`already_running` is false then). `flags`: from the user
  * and their scripts. An agent that gives any is refused (`user_only`): with them a harness starts other programs, and
  * asks less. `use_default_for_now`: if what the project chose can't be read (`choices_unreadable`), this one start does
  * without it. Nothing else is passed by that: not an account that is gone (`project_choice_gone`).
  */
 export type AgentStart = { harness: HarnessId, place: AgentPlace, key?: Line, title?: Line, prompt?: Text, profile?: Line, model?: Line, thinking?: Line, account?: AccountName, folder?: FileArg, flags?: Array<string>, rights?: Bounds, placement?: Placement, required_tools?: Array<Line>, launch_revision?: Line, use_default_for_now?: boolean, size?: StartSize, };
+/**
+ * `already_running`: there was one with this `key`. If it is false, that one has ended: `agent.status` has its result.
+ */
 export type AgentStarted = { agent: AgentId, tab?: TabId, session?: SessionId, conversation?: ConversationId, already_running?: boolean, warnings?: Array<Line>, };
 /**
  * `tail`: how many of the last entries of its conversation to add, for whoever wants to see what it did.
  */
 export type AgentStatus = { agent: AgentRef, tail?: number, };
 /**
- * `tail`: the oldest first.
+ * `tail`: the oldest first. `result_file`: all of a `result` that is too long to stand here.
  */
-export type AgentStatusReply = { agent: AgentRow, result?: Text, tail?: Array<SaidRow>, };
+export type AgentStatusReply = { agent: AgentRow, result?: Text, tail?: Array<SaidRow>, result_file?: HostPath, };
 export type AgentStop = { agent: AgentRef, };
 /**
  * `held_why`: what the texts in `held` wait for, and one that came now would. `held_revision`: of that list, for `agent.held`.
@@ -1103,7 +1109,8 @@ export type AppTab = { state: AppState, argv: Array<string>, folder?: FileArg, m
 export type Appearance = "system" | "light" | "dark";
 export type Applies = "never" | "live" | "on_reload" | "on_restart" | "next_start";
 /**
- * A subagent of the caller.
+ * A subagent of the caller: it works for its result, and ends with that. It ends with the caller, too, but not with only the
+ * caller's program. At most 16 run at once, and of those that may write one in each checkout.
  */
 export type AsChild = Record<symbol, never>;
 /**
@@ -2866,9 +2873,10 @@ export type PressReply = { page: PageAfter, pressed: number, };
 export type ProfileEverywhere = Record<symbol, never>;
 /**
  * `harnesses`, `projects`: whose agents can start it, and where. `tools`: `all` is whatever its harness gives it. In
- * what the core sends, one of these three that isn't there is `all`. An empty list of the others is none.
+ * what the core sends, one of these three that isn't there is `all`. An empty list of the others is none. `may_start_agents`: one that
+ * an agent starts may start others itself. Without it, it can't.
  */
-export type ProfileFields = { description?: Line, mode?: Line, model?: Line, thinking?: Line, fallback_models?: Array<Line>, other_provider?: boolean, tools?: OrAll<TheseTools>, without_tools?: Array<Line>, skills?: Array<SkillId>, mcp_servers?: Array<Line>, harnesses?: OrAll<TheseHarnesses>, projects?: OrAll<TheseProjects>, background?: boolean, timeout_ms?: Count, };
+export type ProfileFields = { description?: Line, mode?: Line, model?: Line, thinking?: Line, fallback_models?: Array<Line>, other_provider?: boolean, tools?: OrAll<TheseTools>, without_tools?: Array<Line>, skills?: Array<SkillId>, mcp_servers?: Array<Line>, harnesses?: OrAll<TheseHarnesses>, projects?: OrAll<TheseProjects>, background?: boolean, timeout_ms?: Count, may_start_agents?: boolean, };
 export type ProfileInProject = { project: ProjectId, };
 export type ProfileReply = { role: Line, path: HostPath, hash?: Sha256, change?: ChangeId, };
 /**
@@ -3198,11 +3206,11 @@ export type SetTitle = { title: Line, };
 /**
  * A setting and its new value.
  */
-export type Setting = { "name": "theme", "value": Line } | { "name": "appearance", "value": Appearance } | { "name": "text_size", "value": TextSize } | { "name": "terminal_text_size", "value": number } | { "name": "reduce_motion", "value": boolean } | { "name": "dim_panes", "value": boolean } | { "name": "keep_sessions", "value": boolean } | { "name": "tidy_projects", "value": boolean } | { "name": "atlas_notifications", "value": boolean } | { "name": "notifications", "value": NotificationSettings } | { "name": "close_confirm", "value": CloseConfirm } | { "name": "stall_minutes", "value": number };
+export type Setting = { "name": "theme", "value": Line } | { "name": "appearance", "value": Appearance } | { "name": "text_size", "value": TextSize } | { "name": "terminal_text_size", "value": number } | { "name": "reduce_motion", "value": boolean } | { "name": "dim_panes", "value": boolean } | { "name": "keep_sessions", "value": boolean } | { "name": "tidy_projects", "value": boolean } | { "name": "atlas_notifications", "value": boolean } | { "name": "notifications", "value": NotificationSettings } | { "name": "close_confirm", "value": CloseConfirm } | { "name": "stall_minutes", "value": number } | { "name": "subagent_hours", "value": number };
 /**
  * The settings that `setting.set` changes.
  */
-export type SettingName = "theme" | "appearance" | "text_size" | "terminal_text_size" | "reduce_motion" | "dim_panes" | "keep_sessions" | "tidy_projects" | "atlas_notifications" | "notifications" | "close_confirm" | "stall_minutes";
+export type SettingName = "theme" | "appearance" | "text_size" | "terminal_text_size" | "reduce_motion" | "dim_panes" | "keep_sessions" | "tidy_projects" | "atlas_notifications" | "notifications" | "close_confirm" | "stall_minutes" | "subagent_hours";
 /**
  * A setting that can lift a refusal. Each names something that exists, so a client can offer it as a
  * button.
@@ -3372,9 +3380,9 @@ export type StatusRule = { pattern: Line, means: Line, };
 export type StatusView = { version: Line, holder: HolderState, update: UpdateView, offers: Array<HarnessOffer>, holder_sessions?: Count, not_saved?: Line, failed_version?: Line, shell_env_problem?: Line, watch?: OnlyHere<Array<HostPath>>, };
 export type StepKind = "script" | "prompt" | "follow_up" | "handoff";
 /**
- * Without `by` it was somebody whom the caller may not see.
+ * Without `by` it was somebody whom the caller may not see. `why`: if that isn't simply that they wanted it.
  */
-export type Stopped = { by?: Caller, };
+export type Stopped = { by?: Caller, why?: Line, };
 export type StoreEpoch = string;
 export type StoreReply = { values: { [key in string]: StoredValue }, };
 /**

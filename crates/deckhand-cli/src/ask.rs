@@ -33,7 +33,9 @@ pub fn connect(until: Instant) -> Result<Client, Why> {
 /// The reply, if there is one, and all is over by then: also that a core which doesn't answer is told that nobody waits any more.
 pub fn reply_by<C: CommandArgs>(core: &mut Client, command: C, until: Instant) -> Option<C::Reply> {
     const REST: Duration = Duration::from_millis(50);
-    if let Ok(Answer::Done(done)) = core.call(command, until - CANCEL_WAIT - REST) { Some(done.reply) } else { None }
+    let cancel = edge::patience(CANCEL_WAIT);
+    core.cancels_within(cancel);
+    if let Ok(Answer::Done(done)) = core.call(command, until - cancel - edge::patience(REST)) { Some(done.reply) } else { None }
 }
 /// `command`: what it types into a page is hidden, too.
 pub fn hidden(command: Option<&Command>) -> Hidden {

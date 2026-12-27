@@ -3,7 +3,7 @@
 //! login_env}.odin and main.odin:
 //!
 //! - [`args`]: the command line (`--ctl`, `--fresh`, `--claude DIR`, `DIR`, `shot`, `check`).
-//! - [`ctl`]: `deckhand --ctl`, a control socket's client.
+//! - [`ctl`]: `deckhand --ctl`, a control socket's client; [`ctl::run_v2`] is v2's.
 //! - [`env`]: the environment and the test hooks it reads.
 //! - [`paths`]: the data and runtime dirs, core.sock, the window token, the installed cores.
 //! - [`gate`]: whether the window may begin at all; [`programs`]: the check, `install`, `launch` and `use-previous` of the core

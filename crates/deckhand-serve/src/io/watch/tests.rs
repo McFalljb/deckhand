@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, fs, os::unix::fs::symlink, rc::Rc};
 
-use deckhand_core::engine::{Core, Setup, io::*, tokens};
+use deckhand_core::engine::{Core, HOLDER_NEEDS, Setup, io::*, tokens};
 use deckhand_files::{credentials::Places, system::Trash};
 use deckhand_holder_wire::Moment;
 use deckhand_os::{machine, places, wake};
@@ -29,7 +29,8 @@ use crate::io::{HolderLink, World, logs::Logs, store::Store, workers::Workers};
 /// Longer than anything here takes on a busy machine.
 const SOON: Duration = Duration::from_secs(30);
 /// Long enough for whatever might still come.
-const A_WHILE: Duration = Duration::from_millis(700);
+const A_WHILE: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 700 } else { 120 });
+const SHORT_GAP: Duration = Duration::from_millis(20);
 
 fn folder() -> (tempfile::TempDir, PathBuf) {
     let folder = tempfile::tempdir().unwrap();
@@ -46,7 +47,7 @@ struct Looks {
 impl Looks {
     fn at(folders: &[&Path]) -> Self {
         let (waker, wakes) = wake::pair().unwrap();
-        let mut looks = Self { eyes: Eyes::new(waker, |_| {}), wakes };
+        let mut looks = Self { eyes: Eyes::with_gap(SHORT_GAP, waker, |_| {}), wakes };
         looks.goes(folders);
         looks
     }
@@ -106,7 +107,7 @@ fn nothing_of_it_is_left_once_it_has_ended() {
     // (this one can't be watched, and saying that takes as long as the test wants)
     fs::create_dir(at.join("closed")).unwrap();
     fs::set_permissions(at.join("closed"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
-    let (is_held_up, mut eyes) = (IS_HELD_UP.lock().unwrap(), Eyes::new(wake::pair().unwrap().0, |_| drop(IS_HELD_UP.lock().unwrap())));
+    let (is_held_up, mut eyes) = (IS_HELD_UP.lock().unwrap(), Eyes::with_gap(SHORT_GAP, wake::pair().unwrap().0, |_| drop(IS_HELD_UP.lock().unwrap())));
     eyes.watches(&BTreeSet::from([place(&at), place(&at.join("closed"))]));
     while threads() < 2 {}
     assert!(!eyes.end(Duration::ZERO) && !eyes.end(A_WHILE) && threads() == 2, "it is in the middle of something");
@@ -198,8 +199,11 @@ fn what_cant_be_watched_harms_nobody() {
     looks.hears(&one);
     // Two that wait for one and the same are both waited for: nothing is built anew for them each time that somebody looks.
     looks.eyes.watches(&["gone/a", "gone/b"].map(|way| place(&at.join(way))).into());
-    looks.rests();
-    assert!(!looks.eyes.0.now().lacks());
+    let begin = Instant::now();
+    while looks.eyes.0.now().lacks() {
+        assert!(begin.elapsed() < SOON, "one of them isn't waited for");
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 /// Where it would be can't be read, so nothing would tell of it: then it is tried again when somebody looks again.
 #[cfg(target_os = "linux")]
@@ -283,7 +287,7 @@ impl Lives {
         let (waker, wakes) = wake::pair().unwrap();
         let (window, token) = (Window::default(), Secret::new("the window's"));
         let workers = Workers::new(Places { home: Some(home.into()), data: data.clone(), ..Places::default() }, Trash::Folder(home.join("Trash")), waker.clone());
-        let eyes = Eyes::new(waker, |_| {});
+        let eyes = Eyes::with_gap(SHORT_GAP, waker, |_| {});
         let logs = Logs::new(&data, &data.join("run"));
         let world = World { store: Store::of(&data), found: None, workers: workers.clone(), logs, eyes: eyes.clone(), bus: window.clone(), holder: NoHolder };
         let text = |text: &str| Line::new(text).unwrap();
@@ -299,6 +303,7 @@ impl Lives {
             runs_without_login: true,
             window: tokens::hash(&token),
             large_view: FRAME_BYTES_MAX as usize,
+            holder_needs: HOLDER_NEEDS,
             installed: None,
             temporary: vec![],
             socket: place(&data.join("core.sock")),
@@ -390,7 +395,7 @@ fn a_window_sees_what_changes_and_a_build_keeps_nobody_busy() {
     let burst = |lives: &mut Lives, name: &'static str| {
         let (hints, began, before) = (lives.hints, Instant::now(), used());
         let target = site.join("target");
-        let writes = thread::spawn(move || (0..10_000).for_each(|n| fs::write(target.join(format!("{name}{n}")), "x").unwrap()));
+        let writes = thread::spawn(move || (0..2_000).for_each(|n| fs::write(target.join(format!("{name}{n}")), "x").unwrap()));
         while !writes.is_finished() {
             lives.round();
         }
@@ -402,10 +407,10 @@ fn a_window_sees_what_changes_and_a_build_keeps_nobody_busy() {
     lives.asks(FileTreeExpand { path: FileArg::new(site.join("target").to_str().unwrap()).unwrap(), expanded: true });
     lives.lives_for(A_WHILE);
     let (open_hints, open, took) = burst(&mut lives, "b");
-    println!("10,000 files: {hints} hints and {idle:?} of the loop where nobody looks, {open_hints} and {open:?} in an open folder, in {took:?}");
+    println!("2,000 files: {hints} hints and {idle:?} of the loop where nobody looks, {open_hints} and {open:?} in an open folder, in {took:?}");
     // (the folder itself is changed by what comes into it, as macOS tells it)
     assert!(hints <= 1 + cfg!(target_os = "macos") as usize * 20, "{hints} hints of what nobody shows");
-    assert!(open_hints as u128 <= took.as_millis() / GAP.as_millis() + 2, "{open_hints} hints in {took:?}");
+    assert!(open_hints as u128 <= took.as_millis() / SHORT_GAP.as_millis() + 2, "{open_hints} hints in {took:?}");
     assert!(open_hints > 0);
 }
 

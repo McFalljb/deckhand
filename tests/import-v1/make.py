@@ -2,6 +2,7 @@
 """A synthetic v1 data folder for the v2 importer. README.md says what is in it.
 
   make.py OUT [--root ROOT] [--now SECONDS] [--variant NAME]   writes OUT/data, OUT/home and OUT/expected.json
+  make.py OUT --each NAME…                                     the same for each of these, in OUT/NAME
   make.py --list                                               the broken variants, and what each is for
   make.py --check [--only NAME…]                               the fixture against the plan, v1's source and v1 itself
   make.py --self-test                                          --check finds planted faults
@@ -289,6 +290,7 @@ def main():
     p.add_argument("--root")
     p.add_argument("--now", type=int, default=whole.NOW)
     p.add_argument("--variant", default="", choices=["", *broken.VARIANTS], metavar="NAME")
+    p.add_argument("--each", nargs="+", default=[], choices=[*broken.VARIANTS], metavar="NAME")
     for flag in ("--list", "--check", "--self-test"):
         p.add_argument(flag, action="store_true")
     p.add_argument("--only", nargs="+", default=[], choices=[*broken.VARIANTS], metavar="NAME")
@@ -306,13 +308,16 @@ def main():
         import selftest
         return selftest.main(a.v1, not a.no_v1)
     elif a.out:
-        out = os.path.abspath(a.out)
-        if os.path.exists(f"{out}/data") or os.path.exists(f"{out}/home"):
-            p.error(f"{out} already has a fixture")
-        os.makedirs(out, exist_ok=True)
-        build(out, a.root or out, a.now, a.variant)
-        with open(f"{out}/expected.json", "w", encoding="utf-8") as f:
-            json.dump(expected(a.root or out, a.now, a.variant), f, indent=1, ensure_ascii=False)
+        if a.each and (a.root or a.variant):
+            p.error("--each goes with neither --root nor --variant")
+        for name in a.each or [None]:
+            out, variant = (os.path.abspath(a.out), a.variant) if name is None else (os.path.abspath(f"{a.out}/{name}"), name)
+            if os.path.exists(f"{out}/data") or os.path.exists(f"{out}/home"):
+                p.error(f"{out} already has a fixture")
+            os.makedirs(out, exist_ok=True)
+            build(out, a.root or out, a.now, variant)
+            with open(f"{out}/expected.json", "w", encoding="utf-8") as f:
+                json.dump(expected(a.root or out, a.now, variant), f, indent=1, ensure_ascii=False)
     else:
         p.print_usage()
         return 1

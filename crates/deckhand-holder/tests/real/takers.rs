@@ -38,11 +38,15 @@ struct Giver {
 impl Giver {
     /// The other one has begun, and said that it takes.
     fn new() -> Self {
-        Self::with_memory(None)
+        Self::waiting(10_000, None)
     }
-    /// So many bytes, on Linux: macOS refuses a limit that is less than what its libraries take.
-    fn with_memory(most: Option<u64>) -> Self {
+    fn with_memory(most: u64) -> Self {
+        Self::waiting(10_000, Some(most))
+    }
+    /// `handoff`: so many milliseconds the other one waits for each step (`deckhand_holder::Waits`). `most`: so many bytes, on Linux: macOS refuses a limit that is less than what its libraries take.
+    fn waiting(handoff: u64, most: Option<u64>) -> Self {
         let folder = folder();
+        std::fs::write(folder.path().join("data/holder-waits.json"), format!(r#"{{"handoff": {handoff}}}"#)).unwrap();
         let text = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
         std::fs::create_dir(folder.path().join("run/v2")).unwrap();
         std::fs::set_permissions(folder.path().join("run/v2"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
@@ -138,10 +142,10 @@ fn the_new_one_serves_only_after_the_last_word() {
     it.ends();
 
     // it lives and says nothing: it may have taken everything back
-    let mut it = Giver::new();
+    let mut it = Giver::waiting(300, None);
     it.give_all();
     let waited = it.ends();
-    assert!((9..12).contains(&waited.as_secs()), "{waited:?}");
+    assert!((200..3000).contains(&waited.as_millis()), "{waited:?}");
 }
 
 fn what_isnt_a_holders_state_is_refused() {
@@ -177,7 +181,7 @@ fn what_isnt_a_holders_state_is_refused() {
 
 /// A length that isn't true, or no memory for one that is.
 fn a_state_that_there_is_no_room_for_is_an_error() {
-    let mut it = Giver::with_memory(Some(512 << 20));
+    let mut it = Giver::with_memory(512 << 20);
     it.say(&Give { descriptors: 0, state: STATE_MAX }.to_bytes(), &[]);
     it.link = None;
     it.ends();

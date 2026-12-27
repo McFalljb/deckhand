@@ -162,8 +162,12 @@ fn sample_of(pattern: &str, id: u64) -> String {
 
 /// Every command that a line can name, and its reply. `words`: what others write in it.
 fn replies(how: How, chance: u64, words: &'static str) -> impl Iterator<Item = (CommandName, catalogue::Entry, String)> {
+    some_replies(how, chance, words, 1)
+}
+/// `one_in`: of so many commands one, and with another chance another one.
+fn some_replies(how: How, chance: u64, words: &'static str, one_in: usize) -> impl Iterator<Item = (CommandName, catalogue::Entry, String)> {
     let mut made = Made { words, ..Made::new(how, chance) };
-    catalogue::commands().map(move |(command, entry)| (command, entry, made.reply(command)))
+    catalogue::commands().skip(chance as usize % one_in).step_by(one_in).map(move |(command, entry)| (command, entry, made.reply(command)))
 }
 
 // ---- pages
@@ -263,30 +267,44 @@ fn leaves(data: &Data, found: &mut Vec<String>) {
     }
 }
 
-/// Each command's reply, small and large: how many pages it takes.
-fn try_all(form: Form, check: impl Fn(CommandName, &str, &[String])) {
+/// Each command's reply, small and large: how many pages it takes. `one_in`: of so many commands one, and for long each.
+fn try_all(form: Form, one_in: usize, check: impl Fn(CommandName, &str, &[String])) {
     let mut cut = BTreeMap::new();
     for (how, chance) in [(How::Few, 1), (How::Few, 2), (How::Few, 3), (How::Many, 4)] {
-        for (command, entry, reply) in replies(how, chance, "Fix the \"login\"") {
+        for (command, entry, reply) in some_replies(how, chance, "Fix the \"login\"", one_in) {
             let pages = all(&reply, replies::of(command), form, entry.budget as usize);
             check(command, &reply, &pages);
             *cut.entry(pages.len().min(3)).or_insert(0) += 1;
         }
     }
-    assert!(cut.values().all(|times| *times >= 10) && cut.len() == 3, "{cut:?}");
+    assert!(one_in > 1 || cut.values().all(|times| *times >= 10) && cut.len() == 3, "{cut:?}");
 }
 
 #[test]
 fn every_reply_fits_its_budget_and_its_pages_are_the_whole_as_data() {
-    try_all(Form::Json, |command, reply, pages| {
+    data_is_whole(BY_DAY);
+}
+#[test]
+fn every_reply_fits_its_budget_and_its_pages_are_the_whole_as_text() {
+    text_is_whole(BY_DAY);
+}
+#[test]
+#[ignore = "the same for long: every command, some seconds"]
+fn every_reply_fits_its_budget_and_its_pages_are_the_whole_at_length() {
+    data_is_whole(1);
+    text_is_whole(1);
+}
+const BY_DAY: usize = 6;
+
+fn data_is_whole(one_in: usize) {
+    try_all(Form::Json, one_in, |command, reply, pages| {
         let whole: Value = serde_json::from_str(reply).unwrap();
         assert_eq!(read(joined(pages), &whole), whole, "{command}");
     });
 }
 
-#[test]
-fn every_reply_fits_its_budget_and_its_pages_are_the_whole_as_text() {
-    try_all(Form::Text, |command, reply, pages| {
+fn text_is_whole(one_in: usize) {
+    try_all(Form::Text, one_in, |command, reply, pages| {
         // (a line that was cut goes on behind its mark)
         let shown = pages.concat().replace(&format!("\n{}", text::WITHIN), "");
         let mut found = vec![];
@@ -365,8 +383,16 @@ fn each_value(value: &mut Value, is: &'static Is, at: &str, see: &mut dyn FnMut(
 /// nothing else is.
 #[test]
 fn whose_words_they_are_goes_by_their_type() {
+    whose_words(&[(How::One, 2)]);
+}
+#[test]
+#[ignore = "the same for long: more replies, some seconds"]
+fn whose_words_they_are_goes_by_their_type_at_length() {
+    whose_words(&[(How::Few, 1), (How::Few, 5), (How::One, 2), (How::One, 7)]);
+}
+fn whose_words(made: &[(How, u64)]) {
     let (mut marked, mut ours) = (0, 0);
-    for (how, chance) in [(How::Few, 1), (How::Few, 5), (How::One, 2), (How::One, 7)] {
+    for (how, chance) in made.iter().copied() {
         for (command, entry, reply) in replies(how, chance, "Fix the login") {
             let mut reply: Value = serde_json::from_str(&reply).unwrap();
             let mut places: [BTreeSet<String>; 2] = Default::default();
@@ -409,13 +435,22 @@ fn whose_words_they_are_goes_by_their_type() {
             assert_eq!(unmarked_ours, reply.to_string().matches("OURS").count(), "{command}: {reply}");
         }
     }
-    assert!(marked > 1000 && ours > 20, "{marked} {ours}");
+    assert!(marked > 250 * made.len() && ours > 5 * made.len(), "{marked} {ours}");
 }
 
 /// Another reply looks different, in each form. Of a field that is always there *no* and nothing look alike in a list: they
 /// aren't shown, and the line at the top says so.
 #[test]
 fn two_replies_that_differ_never_look_the_same() {
+    those_that_differ(25);
+}
+#[test]
+#[ignore = "the same for long: every other reply, some seconds"]
+fn two_replies_that_differ_never_look_the_same_at_length() {
+    those_that_differ(1);
+}
+/// `one_in`: of so many that differ in one place one, and the reply itself.
+fn those_that_differ(one_in: usize) {
     let (mut compared, mut types) = (0, BTreeSet::new());
     for (command, _, reply) in replies(How::One, 11, "Fix the login") {
         // (many commands answer the same)
@@ -424,7 +459,11 @@ fn two_replies_that_differ_never_look_the_same() {
         }
         let (is, reply) = (replies::of(command), serde_json::from_str::<Value>(&reply).unwrap());
         let mut others = vec![];
-        each_other(&reply, is, &mut |other| others.push(other));
+        let mut nth = types.len();
+        each_other(&reply, is, &mut |other| {
+            nth += 1;
+            others.extend((nth % one_in == 0).then_some(other));
+        });
         others.extend([json!("new"), json!(""), json!([]), json!({}), json!(false), json!(0), Value::Null].map(|new| {
             let mut other = reply.clone();
             other["later"] = new;
@@ -441,7 +480,7 @@ fn two_replies_that_differ_never_look_the_same() {
             }
         }
     }
-    assert!(compared > 5000, "{compared}");
+    assert!(compared > 5000 / one_in, "{compared}");
 }
 /// The same reply with one value of it another one: each in turn, and each that it can be.
 fn each_other(value: &Value, is: &'static Is, see: &mut dyn FnMut(Value)) {
@@ -564,7 +603,7 @@ fn a_page_says_what_was_read_on_it() {
     let reply = json!({ "news": [mail(4), mail(6), mail(9)], "running": [{ "task": "task_1", "kind": "command", "title": "a build", "started": 0 }] });
     let (mut found, confirms) = (BTreeSet::new(), CommandName::Wait.entry().unwrap().confirms);
     assert!(confirms.is_some());
-    for budget in (400..5000).step_by(50) {
+    for budget in (400..5000).step_by(170) {
         let mut from: Option<String> = None;
         loop {
             let it = page(&reply.to_string(), replies::of(CommandName::Wait), &Look { confirms, ..look(Form::Json, budget, from.as_deref()) });

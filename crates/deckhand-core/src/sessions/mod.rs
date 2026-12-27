@@ -15,11 +15,17 @@
 //! **An agent in a tab** is started, goes on and ends with its commands (`agents`), and starts again or reloads (`again`). Whoever writes
 //! into a conversation, `harness` decides. `start` has what a start is, and `opens_again` is for whoever opens a session once more.
 //!
+//! **One that another agent starts for a result** has no tab, and all of that is the same for it. What is its own `children` has: how many there
+//! are at once, how long they may be at work, and that none runs on for nobody. `checkout` holds that one of them writes in a checkout, and
+//! `results` has the files with what is too long for an answer.
+//!
 //! `membership` holds which tab is where, `sight` what each viewer has in front of them, `tree` how panes share their room, `repair`
 //! puts right what was stored, `panes` has the commands, and `close` has what it takes until a tab can go.
 
 mod again;
 mod agents;
+mod checkout;
+mod children;
 mod close;
 mod membership;
 mod panes;
@@ -29,7 +35,7 @@ mod start;
 mod tree;
 
 #[cfg(test)]
-mod proofs;
+pub(crate) mod proofs;
 
 pub use again::Later;
 pub use agents::Its;
@@ -91,6 +97,8 @@ state! {
         tries: Live<AgentId, Moment>,
         /// What an agent is to do first, and couldn't be given with its start.
         first: Kept<AgentId, Text> = "agents_first",
+        /// Those that an agent started for a result.
+        children: Kept<AgentId, children::Child> = "agent_children",
     }
 }
 #[derive(Debug, Clone)]
@@ -179,6 +187,10 @@ impl Sessions {
     pub fn tab(&self, tab: TabId) -> Result<&Tab, Refusal> {
         self.tabs.get(&tab).filter(|tab| self.sessions.get(&tab.session).is_some()).ok_or_else(|| no_tab(tab))
     }
+    /// Whether this agent works for the one that started it, also if this core can't read what is known of that.
+    pub fn has_child(&self, agent: AgentId) -> bool {
+        self.children.find(&agent).is_some()
+    }
     /// The session that has this pane.
     pub fn with_pane(&self, pane: PaneId) -> Result<SessionId, Refusal> {
         let found = self.sessions.iter().find(|(_, session)| session.layout.side_of(pane).is_some());
@@ -245,26 +257,31 @@ impl Domain for Sessions {
     fn start(cx: &mut Cx<'_>) {
         repair::repair(cx);
         start::begins(cx);
+        children::begins(cx);
         again::begins(cx);
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         let rested = start::rested(model).next().map(|_| now.mono);
-        rested.or_else(|| again::next(model, now))
+        [rested, again::next(model, now), children::next(model)].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {
         let rested = start::rested(cx.model).collect();
         start::has_go_on(cx, rested);
         again::due(cx);
+        children::due(cx);
     }
     fn check(model: &Model) {
         Self::check_layouts(model);
         agents::check(model);
+        children::check(model);
+        checkout::check(model);
     }
     fn keeps_for(&self, client: ClientId) -> bool {
         self.sights.iter().any(|((_, of), _)| *of == client)
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         start::hear(cx, news);
+        children::hear(cx, news);
         again::hear(cx, news);
         if let Some(terminal::News::Exited { child, exit }) = news.of() {
             let sessions = &mut cx.model[Sessions];

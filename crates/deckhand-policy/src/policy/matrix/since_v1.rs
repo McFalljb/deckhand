@@ -126,7 +126,7 @@ pub(super) fn everybody(settings: &Settings) -> (Room, [Who; ENDS.len()]) {
     let mut room = Room::with_users(&[imported(&saved(settings))]);
     room.desk.does(|cx| {
         for (n, role) in (1..).zip(AgentRole::ALL) {
-            begins(cx, agent(n), Origin::new(StartedBy::User { role: *role }, Some(project(1)), Confinement::None, true)).unwrap();
+            begins(cx, agent(n), Origin::new(StartedBy::User { role: *role, asked: None }, Some(project(1)), Confinement::None, true)).unwrap();
         }
     });
     let all = ENDS.map(|(who, _)| match who {
@@ -245,10 +245,20 @@ fn what_a_tab_shows_sends_nothing() {
 /// What the user approves of is done as if they had sent it, and so is whatever else is done for somebody by something they sent.
 #[test]
 fn a_part_of_something_is_judged_like_what_is_sent() {
+    a_part_of_something(5);
+}
+#[test]
+#[ignore = "the same for long: every pair"]
+fn every_part_of_something_is_judged_like_what_is_sent() {
+    a_part_of_something(1);
+}
+/// One case in so many.
+fn a_part_of_something(every: usize) {
     let settings = presets();
     let what = what();
     let mut cases = every_pair([what.len(), ENDS.len(), Reach::ALL.len(), settings.len()]);
     cases.retain(|[it, ..]| ![CommandName::Help, CommandName::ProposalApprove].contains(&what[*it].0));
+    let cases = cases.into_iter().step_by(every).collect();
     each("since v1, as a part", How::AsAPart, &settings, cases);
 }
 

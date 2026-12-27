@@ -429,7 +429,7 @@ impl Settings {
     /// Lets the sender in, whoever started them.
     fn comes(&self, room: &mut Room, area: Option<Capability>, act: Option<Act>) -> Who {
         let Sender::Agent(role) = self.sender else { return room.comes(Caller::Script {}, Gets::Nothing) };
-        let from_user = Origin::new(StartedBy::User { role }, Some(project(1)), self.confinement, self.shell);
+        let from_user = Origin::new(StartedBy::User { role, asked: None }, Some(project(1)), self.confinement, self.shell);
         if self.from == From::User {
             room.desk.does(|cx| begins(cx, agent(1), from_user).unwrap());
             return room.agent(1, role);
@@ -624,16 +624,16 @@ impl Axes {
     }
 }
 
-/// Every pair, and each way it can end for this sender. (What can't come up is as wrong as what is missing.)
-fn every_pair_from(sender: Sender, ends: &str) {
-    let cases = Axes::new(1).pairs(false).into_iter().filter(|case| case.of.sender == sender);
-    let counts = each("the plan, every pair", cases, true);
+/// A part of all pairs, and each way it can end for this sender. (What can't come up is as wrong as what is missing.)
+fn some_pairs_from(sender: Sender, ends: &str) {
+    let cases = Axes::new(1).pairs(false).into_iter().filter(|case| case.of.sender == sender).step_by(5);
+    let counts = each("the plan, one pair in five", cases, true);
     assert_eq!(counts.of(&sender).keys().copied().collect::<Vec<_>>().join(" "), ends);
 }
 macro_rules! senders {
     ($($name:ident $sender:expr, $ends:literal;)*) => {
         const SENDERS: &[Sender] = &[$($sender),*];
-        $( #[test] fn $name() { every_pair_from($sender, $ends); } )*
+        $( #[test] fn $name() { some_pairs_from($sender, $ends); } )*
     };
 }
 senders! {
@@ -643,7 +643,12 @@ senders! {
     what_the_plan_says_happens_to_a_script Sender::Script, "asked done not_permitted switched_off taken_over user_only";
 }
 
-/// Each sentence decides something by itself in the cases of an ordinary run, and there is no kind of anything that none of them
+#[test]
+#[ignore = "the same for long: every pair"]
+fn what_the_plan_says_happens_to_everybody() {
+    each("the plan, every pair", Axes::new(1).pairs(false).into_iter(), true);
+}
+/// Each sentence decides something by itself in the cases of these runs, and there is no kind of anything that none of them
 /// is about. So whoever adds an area, a kind of change, a role or a distance hears of it here.
 #[test]
 fn each_sentence_of_the_plan_decides_something() {
@@ -714,7 +719,7 @@ fn the_whole(part: usize) {
     let [what, sender, level, area, act, control, reach, ..] = sizes;
     // (in this order each part has some of everything)
     let settings = [reach, control, sender, level, area, act];
-    let settings = (0..settings.iter().product()).filter(|n| n % 8 == part).map(|n| place(n, settings));
+    let settings = (0..settings.iter().product()).filter(|n| n % 13 == part).map(|n| place(n, settings));
     let cases = settings.flat_map(|of| (0..what * Reach::ALL.len()).map(move |n| (of, n))).map(|([reach, control, sender, level, area, act], n)| {
         let mut at = [0; AXES];
         at[..7].copy_from_slice(&[n / Reach::ALL.len(), sender, level, area, act, control, reach]);
@@ -731,13 +736,13 @@ fn the_whole(part: usize) {
 macro_rules! parts {
     ($($name:ident $part:literal)*) => { $(
         #[test]
-        #[ignore = "the same for long: the whole, in eight parts, minutes each"]
+        #[ignore = "the same for long: the whole, in parts of less than a minute each"]
         fn $name() {
             the_whole($part);
         }
     )* };
 }
-parts! { the_whole_1 0 the_whole_2 1 the_whole_3 2 the_whole_4 3 the_whole_5 4 the_whole_6 5 the_whole_7 6 the_whole_8 7 }
+parts! { the_whole_1 0 the_whole_2 1 the_whole_3 2 the_whole_4 3 the_whole_5 4 the_whole_6 5 the_whole_7 6 the_whole_8 7 the_whole_9 8 the_whole_10 9 the_whole_11 10 the_whole_12 11 the_whole_13 12 }
 
 #[test]
 fn workspace_ask_covers_restart_session_and_desk_show() {
@@ -747,7 +752,7 @@ fn workspace_ask_covers_restart_session_and_desk_show() {
     let mut room = Room::new(&[chosen(None, &to)]);
     let role = AgentRole::Atlas;
     room.desk.does(|cx| {
-        begins(cx, agent(1), Origin::new(StartedBy::User { role }, Some(project(1)), Confinement::None, true)).unwrap();
+        begins(cx, agent(1), Origin::new(StartedBy::User { role, asked: None }, Some(project(1)), Confinement::None, true)).unwrap();
     });
     let who = room.agent(1, role);
     for (name, is) in [(CommandName::AgentRestart, Is::Restart { several: false, other_account: false }), (CommandName::FileShow, Is::Thing { started: false, taken_over: false })] {

@@ -14,9 +14,14 @@ wrong() { echo "check-rust-boundary-test: FAILED: $1"; failed=1; }
 
 # ---- what the domains of the core use of each other: a small core of the test's own, so that no lane's work changes it
 
-core="$T/domains/crates/deckhand-core/src" # (`settings` and the engine stand in packages of their own, as in the real one)
-small_core() {
-  rm -rf "$T/domains"; mkdir -p "$core"/{engine,docs,activity,sessions,web} "$T"/domains/crates/deckhand-{engine/src/engine,settings/src/settings}
+# (Each case is a tree of its own, `$T/domains/N`, with what is planted in it. One Python then checks them all: to start one for each
+# took longer than what they do)
+cases=0
+small_core() { # the next case, with nothing wrong yet. (`settings` and the engine stand in packages of their own, as in the real one)
+  cases=$((cases + 1))
+  core="$T/domains/$cases/crates/deckhand-core/src"
+  [ $cases = 1 ] || { cp -R "$T/domains/1" "$T/domains/$cases"; return; }
+  mkdir -p "$core"/{engine,docs,activity,sessions,web} "$T"/domains/1/crates/deckhand-{engine/src/engine,settings/src/settings}
   printf 'pub use deckhand_engine::{model, views};\npub use deckhand_settings as settings;\n' > "$core/lib.rs"
   echo 'mod settings; pub use settings::*;' > "$core/../../deckhand-settings/src/lib.rs"
   echo 'pub struct Cx;' > "$core/../../deckhand-engine/src/engine/mod.rs"
@@ -44,11 +49,9 @@ RUST
   echo 'use crate::{activity::Activity, docs}; fn hear(cx: &mut Cx<'"'_'"'>, news: &News) { if let Some(docs::News::Saved) = news.of() { cx.model[Activity].post() } }' > "$core/sessions/mod.rs"
   printf 'use crate::docs;\nstubs! {}\n' > "$core/web/mod.rs" # (half built: it will use `sessions`)
 }
-refusals() { (cd "$T/domains" && python3 -I "$ROOT/scripts/check-rust-domains.py" 2>&1) || true; }
-refuses() { # WHAT, what is said of it, as `rule: the first words`, or nothing
-  local got; got=$(refusals | sed 's/^check-rust-boundary: \([a-z-]*: \)[^ ]*: /\1/; /^    /d; s/`//g; s/,.*//')
-  [ "$got" = "$2" ] || wrong "domains: $1: said \"$got\", not \"$2\""
-}
+whats=() saids=() tells=()
+refuses() { whats[cases]=$1 saids[cases]=$2; } # WHAT, what is said of this case, as `rule: the first words`, or nothing
+says_to() { tells[cases]="${tells[cases]:-}$1"$'\n'; } # each refusal says what to do
 small_core
 refuses "nothing wrong" ""
 while IFS=@ read -r file code said; do
@@ -119,26 +122,41 @@ ROWS
 # a line that isn't used, once the domain is built. What only its tests use doesn't count
 small_core; echo '#[cfg(test)] mod tests { use crate::sessions; }' >> "$core/web/mod.rs"
 refuses "half built" ""
+small_core; echo '#[cfg(test)] mod tests { use crate::sessions; }' >> "$core/web/mod.rs"
 sed -i.bak '/^stubs/d' "$core/web/mod.rs"
 refuses "built" "unused: web doesn't use sessions"
-# each refusal says what to do
-says_to() { [[ "$(refusals)" == *"$1"* ]] || wrong "domains: nobody is told \"$1\""; }
 says_to "Take that off its line."
 small_core; echo 'use crate::{docs, sessions};' >> "$core/activity/mod.rs"
 says_to "Add it to that line"
 says_to "Let \`sessions\` call \`activity\`"
+refuses "a lower one uses two above it" $'domains: activity uses docs\ndomains: activity uses sessions'
+python3 -I - "$ROOT/scripts/check-rust-domains.py" "$T/domains" $cases <<'PY'
+import contextlib, os, pathlib, runpy, sys
+script, trees, cases = sys.argv[1], pathlib.Path(sys.argv[2]), int(sys.argv[3])
+for case in range(1, cases + 1):
+    os.chdir(trees / str(case))
+    with open("said", "w") as said, contextlib.redirect_stdout(said), contextlib.suppress(SystemExit):
+        runpy.run_path(script)
+PY
+for case in $(seq $cases); do
+  all=$(cat "$T/domains/$case/said")
+  got=$(sed 's/^check-rust-boundary: \([a-z-]*: \)[^ ]*: /\1/; /^    /d; s/`//g; s/,.*//' <<<"$all")
+  [ "$got" = "${saids[case]}" ] || wrong "domains: ${whats[case]}: said \"$got\", not \"${saids[case]}\""
+  while read -r told; do [[ "$all" == *"$told"* ]] || wrong "domains: nobody is told \"$told\""; done <<<"${tells[case]:-}"
+done
 [ "${1:-}" != domains ] || { [ $failed != 0 ] || echo "check-rust-boundary-test: domains ok"; exit $failed; }
 
 # ---- the boundary check, on a copy
 
-copy() {
-  rm -rf "$T/tree"; mkdir -p "$T/tree/window" "$T/tree/vendor/tree-sitter" "$T/tree/tests"
+copy() { # (once: what is planted before the last case is all in manifests, and `fresh` takes that back)
+  mkdir -p "$T/tree/window" "$T/tree/vendor/tree-sitter" "$T/tree/tests"
   cp -R "$ROOT/tests/fixtures.lock" "$ROOT/tests/readonly-corpus" "$ROOT/tests/import-v1" "$T/tree/tests/"
   cp -R "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" "$ROOT/rust-toolchain.toml" "$ROOT/crates" "$T/tree/"
   cp -R "$ROOT/vendor/tree-sitter/rust" "$T/tree/vendor/tree-sitter/" # (the root Cargo.toml's [patch] names it)
   cp "$ROOT/window/Cargo.lock" "$T/tree/window/"
   (cd "$ROOT/window" && find src crates \( -name target -o -name vendor -o -name node_modules \) -prune -o -name '*.rs' -print | tar -cf - -T -) | tar -xf - -C "$T/tree/window"
 }
+fresh() { (cd "$ROOT" && tar -cf - Cargo.toml Cargo.lock crates/*/Cargo.toml) | tar -xf - -C "$T/tree"; }
 says() { # WHAT, the lines the check must say, and no other (but for the number of a line)
   local got; got=$("$ROOT/scripts/check-rust-boundary.sh" "$T/tree" 2>&1) && [ -n "$2" ] && wrong "$1: the check passed"
   got=$(sed -n 's/^\(check-rust-boundary: .*\.rs\):[0-9]*:/\1:/; s/^check-rust-boundary: //p; s/^\(error: [a-z ]*\).*/\1/p' <<<"$got" | grep -vx ok | sort || true)
@@ -156,28 +174,34 @@ relock() { (cd "$T/tree" && cargo update --quiet --offline --workspace); }
 copy
 says "this tree" ""
 
-# every way to need a crate counts
-while IFS='|' read -r name kind extra; do
-  copy; needs deckhand-fake-app "$name" "$kind" "$extra"; relock
-  says "$name in [$kind] $extra" "tokio: deckhand-fake-app leads to it"
-done <<'ROWS'
-tokio|dependencies|
-mio|build-dependencies|
-quinn-udp|target.'cfg(windows)'.dependencies|
-hyper|dependencies|optional = true
-ROWS
+# every way to need a crate counts. (Each in a program that nothing else needs, so that each has a line of its own)
+needs deckhand-fake-app tokio
+needs deckhand-plugin-host mio build-dependencies
+needs deckhand-cli quinn-udp "target.'cfg(windows)'.dependencies"
+needs deckhand-sim hyper dependencies 'optional = true'
+relock
+says "tokio in four ways" "\
+tokio: deckhand-cli leads to it
+tokio: deckhand-fake-app leads to it
+tokio: deckhand-plugin-host leads to it
+tokio: deckhand-sim leads to it"
 # so does a feature of a shared crate that only deckhand-serve turns on: the core is built with it too
-copy
+fresh
 needs deckhand-protocol tokio dependencies 'optional = true'
 sed -i.bak 's/^deckhand-protocol\.workspace = true$/deckhand-protocol = { workspace = true, features = ["planted-tokio"] }/' "$T/tree/crates/deckhand-serve/Cargo.toml"
 relock
 says "a feature that deckhand-serve turns on" "\
+tokio: deckhand-activity leads to it
 tokio: deckhand-cli leads to it
 tokio: deckhand-client leads to it
 tokio: deckhand-core leads to it
+tokio: deckhand-docs leads to it
 tokio: deckhand-engine leads to it
 tokio: deckhand-fake-app leads to it
+tokio: deckhand-harness leads to it
 tokio: deckhand-launch leads to it
+tokio: deckhand-ledger leads to it
+tokio: deckhand-memory leads to it
 tokio: deckhand-plugin-host leads to it
 tokio: deckhand-policy leads to it
 tokio: deckhand-protocol leads to it
@@ -187,7 +211,7 @@ tokio: deckhand-sim leads to it
 tokio: deckhand-terminal leads to it
 tokio: deckhand-workspace leads to it"
 
-copy
+fresh
 ours deckhand-trust deckhand-core
 relock
 says "a leaf crate that depends on the core" "\
@@ -201,11 +225,11 @@ sqlite: deckhand-holder leads to it
 sqlite: deckhand-session leads to it
 sqlite: deckhand-trust leads to it"
 # (a leaf crate that the core itself uses would make a circle, which cargo refuses)
-copy
+fresh
 ours deckhand-files deckhand-core
 says "a circle" "error: cyclic package dependency"
 
-copy
+fresh
 needs deckhand-cli rusqlite
 needs deckhand-cli objc2-app-kit "target.'cfg(target_os = \"macos\")'.dependencies"
 needs deckhand-sim gpui-fast
@@ -218,7 +242,7 @@ cd "$T/tree"
 mkdir crates/deckhand-core/src/forgotten window/defaults
 echo '//! In a folder that nobody declares.' > crates/deckhand-core/src/forgotten/mod.rs
 echo '//! Beside modules that are declared.' > crates/deckhand-serve/src/edge/forgotten.rs
-sed -i.bak '/^pub mod jobs;$/d; s/^pub mod ledger;$/#[path = "other.inc"]\n&/' crates/deckhand-core/src/lib.rs
+sed -i.bak '/^pub mod jobs;$/d; s/^pub mod web;$/#[path = "other.inc"]\n&/' crates/deckhand-core/src/lib.rs
 echo '#[path = "elsewhere.rs"] mod elsewhere;' >> crates/deckhand-policy/src/policy/matrix/mod.rs # which has one already
 echo 'use crate::toolset;' >> crates/deckhand-settings/src/settings/mod.rs
 echo 'const OLD: &str = "machines.json";' > crates/deckhand-core/src/other.inc
@@ -297,22 +321,18 @@ for at in . window; do printf '[workspace]\nresolver = "3"\nmembers = ["crates/*
 crate crates deckhand-core; crate crates deckhand-engine; crate crates deckhand-serve; crate window/crates deckhand-app-tab
 cp "$ROOT/crates/deckhand-core/clippy.toml" "$T/lint/crates/deckhand-core/"
 cp -P "$ROOT/crates/deckhand-engine/clippy.toml" "$T/lint/crates/deckhand-engine/" # (a link: Clippy goes along it)
-lint() { # FOLDER CRATE BODY MESSAGE: Clippy says MESSAGE, or nothing when it is empty
-  echo "pub fn planted() { $3 }" > "$T/lint/$1/crates/$2/src/lib.rs"
-  local got passed=1; got=$(cd "$T/lint/$1" && CARGO_TARGET_DIR="$T/lint/target" cargo clippy --quiet --offline -p "$2" -- -D warnings 2>&1) || passed=
-  [ -z "$4" ] && [ -z "$passed" ] && wrong "clippy on $2: $3: $got"
-  got=$(sed -n 's/^error: use of a //p' <<<"$got" | sort -u | paste -sd'|' -)
-  [ "$got" = "$4" ] || wrong "clippy on $2: $3 said \"$got\", not \"$4\""
+lint() { # FOLDER CRATE BODIES MESSAGES: of each line of BODIES Clippy says what MESSAGES has for its number, as `N message`, and nothing else
+  awk '{print "pub fn planted_" NR "() { " $0 " }"}' <<<"$3" > "$T/lint/$1/crates/$2/src/lib.rs"
+  local got all; all=$(cd "$T/lint/$1" && CARGO_TARGET_DIR="$T/lint/target" cargo clippy --quiet --offline --message-format short -p "$2" -- -D warnings 2>&1) || true
+  got=$(sed -n 's/^.*lib\.rs:\([0-9]*\):[0-9]*: error: use of a \(disallowed [a-z]* `[^`]*`\).*/\1 \2/p' <<<"$all" | sort -u)
+  [ "$got" = "$(sort -u <<<"$4")" ] || { wrong "clippy on $2. Not as expected (<: expected, >: said):"; diff <(sort -u <<<"$4") <(echo "$got") || true; }
+  got=$(grep error <<<"$all" | grep -vE 'error: use of a disallowed |^error: could not compile ' || true); [ -z "$got" ] || wrong "clippy on $2: $got"
 }
 CALL='use std::os::unix::process::CommandExt as _; let mut c = std::process::Command::new("x"); /* SAFETY: planted */ unsafe { c.pre_exec(|| Ok(())); }'
 fork='disallowed method `std::os::unix::process::CommandExt::pre_exec`'
-lint . deckhand-core "$CALL" "$fork|disallowed type \`std::process::Command\`"
-lint . deckhand-serve "$CALL" "$fork"
-lint window deckhand-app-tab "$CALL" "$fork"
-lint . deckhand-engine 'let _ = std::fs::read("x");' 'disallowed method `std::fs::read`'
+bodies=$CALL messages="1 $fork"$'\n''1 disallowed type `std::process::Command`' n=1
 while IFS='|' read -r body said; do
-  lint . deckhand-core "$body" "$said"
-  lint . deckhand-serve "$body" ""
+  n=$((n + 1)) bodies+=$'\n'$body messages+=$'\n'"$n $said"
 done <<'ROWS'
 let _ = std::fs::read("x");|disallowed method `std::fs::read`
 let _ = std::path::Path::new("x").exists();|disallowed method `std::path::Path::exists`
@@ -331,6 +351,10 @@ let _ = std::io::stderr();|disallowed method `std::io::stderr`
 let _ = std::io::pipe();|disallowed method `std::io::pipe`
 println!("x");|disallowed macro `std::println`
 ROWS
+lint . deckhand-core "$bodies" "$messages"
+lint . deckhand-serve "$bodies" "1 $fork"
+lint window deckhand-app-tab "$CALL" "1 $fork"
+lint . deckhand-engine 'let _ = std::fs::read("x");' '1 disallowed method `std::fs::read`'
 
 # ---- panic = "abort" is for the CLI alone
 

@@ -1,5 +1,7 @@
 //! Agents in tabs, as the user, a script and another agent start, end and start them again. The programs are the made-up holder's.
 
+pub(crate) mod children;
+
 use std::time::Duration;
 
 use deckhand_protocol::{
@@ -30,7 +32,11 @@ use crate::{
         testing::{finished, for_script},
         tokens::{Gets, Token},
     },
-    harness, launch,
+    harness::{
+        self,
+        scripted::{set_needs, set_told, told},
+    },
+    launch,
     launch::MayRun,
     model::place::Place,
     policy::{self, StartedBy},
@@ -205,6 +211,10 @@ impl Hand {
     fn has(&self, agent: AgentId) -> bool {
         launch::may_run(self.desk.model(), self.child(agent)) == MayRun::Yes
     }
+    /// The same, and nobody has heard yet that it is over.
+    fn speaks(&self, agent: AgentId) -> bool {
+        self.has(agent) && !matches!(activity::does(self.desk.model(), agent), None | Some((ActivityState::Exited(_), _)))
+    }
     fn shown(&mut self, tab: TabId) -> Option<AgentTab> {
         assert!(self.desk.hears(&mut self.window).is_empty());
         let TabShows::Agent(it) = &self.window.views.views().tabs.as_ref().unwrap().0.get(&tab)?.shows else { panic!("not an agent's") };
@@ -256,7 +266,7 @@ fn one(agent: AgentId) -> OneAgent {
     OneAgent { agent: AgentRef::Agent(agent) }
 }
 fn resume(agent: AgentId) -> AgentResume {
-    AgentResume { what: Ended::Agent(one(agent)), prompt: None, model: None, pick_model: None, size: None }
+    AgentResume { what: Ended::Agent(one(agent)), prompt: None, model: None, pick_model: None, size: None, anew: None }
 }
 fn restart(agent: AgentId) -> AgentRestart {
     AgentRestart { which: AgentSet::One(one(agent)), losing_work: None }
@@ -351,10 +361,30 @@ fn the_same_key_gives_the_same_agent() {
     hand.looked();
     hand.runs();
     assert_eq!(hand.desk.answer(&mut agent), finished(Done));
-    // An agent gives no flags, and only an agent gives less than it has.
+    // An agent gives no flags.
     let flags = Some(vec!["--fast".to_string()]);
     assert_eq!(hand.said(&mut agent, AgentStart { flags, ..start(its.session) }), Refused(ErrorCode::UserOnly));
-    assert_eq!(hand.asks(AgentStart { rights: Some(deckhand_protocol::policy::Bounds::none()), ..start(None) }), Refused(ErrorCode::CantNarrow));
+}
+/// The user gives one less than theirs have, by its profile or by hand, and it has no more when it goes on.
+#[test]
+fn one_that_the_user_starts_can_have_less() {
+    use deckhand_protocol::policy::Bounds;
+    let mut hand = Hand::new();
+    hand.allows(Level::Free);
+    let level = |hand: &Hand, agent: &AgentId| policy::rights_of(hand.desk.model(), agent).unwrap().bounds.level;
+    let by_hand = AgentStart { rights: Some(Bounds { level: Level::Strict, ..Bounds::none() }), ..start(None) };
+    for (start, is) in [(start(None), Level::Free), (by_hand, Level::Strict), (AgentStart { profile: Some(Line::new("researcher").unwrap()), ..start(None) }, Level::Free)] {
+        let reads = start.profile.is_some();
+        let its = hand.starts(start);
+        let writes = |hand: &Hand| harness::writers(hand.desk.model()).any(|(agent, ..)| agent == its.agent);
+        assert_eq!((level(&hand, &its.agent), writes(&hand)), (is, !reads));
+        hand.exits(its.agent);
+        assert_eq!(hand.asks(resume(its.agent)), Pending);
+        hand.looked();
+        hand.runs();
+        hand.started();
+        assert_eq!((level(&hand, &its.agent), writes(&hand)), (is, !reads), "it goes on");
+    }
 }
 
 // ---- it goes on
@@ -616,7 +646,7 @@ fn the_users_no_leaves_nothing_behind() {
         for (offer, goes) in [(OfferKind::Version, true), (OfferKind::Files, false)] {
             let mut hand = Hand::new();
             let its = hand.talks();
-            hand.desk.does(|cx| cx.model[Probe].set(&format!("needs Version {}", its.agent), "restart"));
+            hand.desk.does(|cx| set_needs(cx, its.agent, OfferKind::Version, true));
             hand.turn(its.agent, true);
             let changed = AgentRestart { which: AgentSet::Changed(ChangedAgents { harness: "scripted".parse().unwrap(), offer: OfferKind::Version }), losing_work: None };
             assert_eq!(hand.asks(changed), Done);
@@ -662,21 +692,21 @@ fn it_reads_its_settings_once_it_is_idle() {
     let [idle, busy, old] = [(); 3].map(|()| hand.talks().agent);
     hand.turn(busy, true);
     hand.desk.does(|cx| {
-        [idle, busy].iter().for_each(|agent| cx.model[Probe].set(&format!("needs Files {agent}"), "reload"));
-        cx.model[Probe].set(&format!("needs Files {old}"), "restart");
+        [idle, busy].iter().for_each(|agent| set_needs(cx, *agent, OfferKind::Files, false));
+        set_needs(cx, old, OfferKind::Files, true);
     });
     let reload = |offer| AgentReload { which: AgentSet::Changed(ChangedAgents { harness: "scripted".parse().unwrap(), offer }) };
     hand.desk.asks(&mut hand.window, reload(OfferKind::Files));
     let reply = hand.desk.reply::<AgentReload>(&mut hand.window);
     assert_eq!((reply.now, reply.once_idle, reply.cant), (vec![idle], vec![busy], vec![old]));
-    let told = |hand: &Hand| hand.desk.model()[Probe].row("told").unwrap().to_string();
+    let told = |hand: &Hand| told(hand.desk.model()).unwrap().to_string();
     assert_eq!(told(&hand), format!("{idle} reloads"));
     hand.turn(busy, false);
     hand.desk.later(Duration::ZERO);
     assert_eq!(told(&hand), format!("{busy} reloads"));
     // It is on its way, so its row is there and it isn't told twice. One that had begun a turn by then says so, and waits for the next time.
     assert!(hand.waits(busy).is_some());
-    hand.desk.does(|cx| cx.model[Probe].set("told", "nothing"));
+    hand.desk.does(|cx| set_told(cx, "nothing"));
     hand.desk.later(Duration::from_millis(500));
     assert_eq!(told(&hand), "nothing");
     hand.answers(busy, Err(ErrorCode::NotNow));
@@ -686,7 +716,7 @@ fn it_reads_its_settings_once_it_is_idle() {
     hand.answers(busy, Err(ErrorCode::Busy));
     assert!(hand.waits(busy).is_none());
     assert_eq!(hand.asks(reload(OfferKind::Tools)), Refused(ErrorCode::NotFound));
-    hand.desk.does(|cx| [idle, busy].iter().for_each(|agent| cx.model[Probe].set(&format!("needs Files {agent}"), "restart")));
+    hand.desk.does(|cx| [idle, busy].iter().for_each(|agent| set_needs(cx, *agent, OfferKind::Files, true)));
     assert_eq!(hand.asks(reload(OfferKind::Files)), Refused(ErrorCode::WrongKind));
 }
 
@@ -761,7 +791,7 @@ fn a_prompt_that_had_to_wait_is_given_once() {
     let its = hand.talks();
     hand.desk.does(|cx| _ = cx.model[Sessions].first.insert(its.agent, text("Build it")));
     hand.desk.later(Duration::ZERO);
-    let told = hand.desk.model()[Probe].row("told").unwrap().to_string();
+    let told = told(hand.desk.model()).unwrap().to_string();
     assert_eq!(told, format!("{} is given Build it", its.agent));
     assert!(hand.desk.model()[Sessions].first.is_empty() && does_nothing(&hand, its.agent), "its program takes no paste yet");
     // It is typed as any other text, and the agent counts as at work once its program has Enter.
@@ -1113,7 +1143,7 @@ fn a_prompt_with_which_it_goes_on_is_never_freer_than_a_message() {
     }
     all.push(("parent".into(), parent));
     let job = AgentId::here(990);
-    hand.desk.does(|cx| policy::begins(cx, job, policy::Origin::new(StartedBy::User { role: AgentRole::Job }, None, deckhand_protocol::agent::Confinement::None, true)).unwrap());
+    hand.desk.does(|cx| policy::begins(cx, job, policy::Origin::new(StartedBy::User { role: AgentRole::Job, asked: None }, None, deckhand_protocol::agent::Confinement::None, true)).unwrap());
     let elsewhere = AgentId::on(deckhand_protocol::id::MachineId([7; 8]), 1_u64);
     let nobodys = [
         Caller::Agent { agent: job, role: AgentRole::Job },
@@ -1401,7 +1431,7 @@ fn a_queued_reload_does_not_keep_rights_that_were_taken_away() {
     assert_eq!(hand.asks(PolicySet { change, place: which::Place::Default(which::Yes) }), Done);
     hand.turn(its.agent, false);
     hand.desk.later(Duration::ZERO);
-    assert!(hand.desk.model()[Probe].row("told").is_none());
+    assert!(told(hand.desk.model()).is_none());
     assert!(hand.waits(its.agent).is_none());
 }
 
@@ -1490,13 +1520,13 @@ fn a_reload_already_sent_is_not_sent_again_after_a_crash() {
     let mut hand = Hand::new();
     let its = hand.talks();
     assert_eq!(hand.asks(AgentReload { which: all_of_them() }), Done);
-    assert_eq!(hand.desk.model()[Probe].row("told").unwrap(), format!("{} reloads", its.agent));
-    hand.desk.does(|cx| cx.model[Probe].set("told", "already delivered"));
+    assert_eq!(told(hand.desk.model()).unwrap(), format!("{} reloads", its.agent));
+    hand.desk.does(|cx| set_told(cx, "already delivered"));
     hand.again(Ends::Killed);
     hand.turn(its.agent, true);
     hand.turn(its.agent, false);
     hand.desk.later(Duration::ZERO);
-    assert_eq!(hand.desk.model()[Probe].row("told"), Some("already delivered"));
+    assert_eq!(told(hand.desk.model()), Some("already delivered"));
     assert!(hand.waits(its.agent).is_none());
 }
 
@@ -1658,21 +1688,22 @@ fn comes_to_rest(steps: &[(Now, u8)], can_start: bool) {
         assert!(!hand.has(agent) || talks.insert(hand.conversation(agent)), "{tab} is a second one in its conversation");
     }
 }
+/// Whoever asks agrees to what they are asked.
+fn asks(desk: &mut Desk, who: &mut Someone, command: Command) -> deckhand_protocol::id::RequestId {
+    let id = desk.asks(who, command);
+    for said in desk.heard(who) {
+        if let Asks(ask, _, Some(token)) = said {
+            desk.asks(who, ConfirmAccept { ask, token });
+        }
+    }
+    id
+}
 impl Hand {
     fn steps(&mut self, agent: &mut Someone, asked: &mut (Option<deckhand_protocol::id::RequestId>, Option<deckhand_protocol::id::RequestId>), step: Now, which: u8) {
         let tabs: Vec<_> = self.desk.model()[Sessions].tabs.iter().map(|(id, row)| (*id, row.session, row.agent.as_ref().unwrap().agent)).collect();
         let its = (!tabs.is_empty()).then(|| tabs[usize::from(which) / 2 % tabs.len()]);
         // (half of all is the user's, and half another agent's)
         let who = if which.is_multiple_of(2) { &mut self.window } else { &mut *agent };
-        let asks = |desk: &mut Desk, who: &mut Someone, command: Command| {
-            let id = desk.asks(who, command);
-            for said in desk.heard(who) {
-                if let Asks(ask, _, Some(token)) = said {
-                    desk.asks(who, ConfirmAccept { ask, token });
-                }
-            }
-            id
-        };
         let command: Command = match (step, its) {
             (Now::Starts { beside, waits }, _) => {
                 let size = waits.then_some(deckhand_protocol::command::desk::StartSize::NotLaidOut);
@@ -1699,7 +1730,7 @@ impl Hand {
                 self.window = looks(&mut self.desk);
                 return;
             }
-            (Now::Turn(begins), Some(it)) if harness::started(self.desk.model(), it.2).is_some() && self.has(it.2) => {
+            (Now::Turn(begins), Some(it)) if harness::started(self.desk.model(), it.2).is_some() && self.speaks(it.2) => {
                 self.turn(it.2, begins);
                 return self.is_kept(it.2);
             }

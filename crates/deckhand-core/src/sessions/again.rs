@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Sessions,
-    agents::{self, is_theirs_to_end, its, named, tab_of},
+    agents::{self, is_ours, is_theirs_to_end, its_of},
     start::{Start, can_start, cancelled, drops, is_starting},
 };
 use crate::{
@@ -111,7 +111,7 @@ pub(super) fn still_runs(model: &Model, agent: AgentId) -> bool {
 fn is_ready(model: &Model, agent: AgentId, now: Wall) -> bool {
     let (sessions, row) = (&model[Sessions], model[Sessions].later.get(&agent));
     let is_free = match row {
-        Some(row) if row.begun => row.restarts && !still_runs(model, agent),
+        Some(row) if row.begun => row.restarts && !still_runs(model, agent) && !activity::is_ending(model, agent),
         Some(row) if row.loses => true,
         _ => is_idle(model, agent, now),
     };
@@ -156,8 +156,7 @@ fn comes(cx: &mut Cx<'_>, agent: AgentId) -> Came {
     }
     let row = row.expect("something waits for it");
     if row.restarts {
-        let tab = tab_of(cx.model, agent).expect("what waits goes with its tab");
-        return Start { no: row.made, by: row.by, ..Start::on(cx, tab, agent) }.by_itself(cx).map(|()| true);
+        return Start { no: row.made, by: row.by, ..Start::on(cx, agent) }.by_itself(cx).map(|()| true);
     }
     if let Err(why) = may(cx.model, agent, &row).and_then(|()| tells(cx, agent, Do::Reload, Some(row.made))) {
         return reloaded(cx, agent, row.made, Err(why));
@@ -229,7 +228,7 @@ pub(super) fn begins(cx: &mut Cx<'_>) {
 }
 /// Nothing waits for an agent that has ended, but its next program. (One that was just being looked for comes all the same.)
 fn sweeps(cx: &mut Cx<'_>) {
-    let over = |(agent, row): (&AgentId, &Later)| (tab_of(cx.model, *agent).is_none() || !row.is_between() && !still_runs(cx.model, *agent)).then_some(*agent);
+    let over = |(agent, row): (&AgentId, &Later)| (is_ours(cx.model, *agent).is_err() || !row.is_between() && !still_runs(cx.model, *agent)).then_some(*agent);
     let all: Vec<_> = cx.model[Sessions].later.iter().filter_map(over).collect();
     for agent in all {
         let sessions = &mut cx.model[Sessions];
@@ -266,7 +265,8 @@ fn meant(cx: &Cx<'_>, which: &AgentSet) -> Result<Vec<AgentId>, Refusal> {
     let (harness, offer, does) = match which {
         AgentSet::One(it) => {
             let agent = agents::find(cx, it.agent)?;
-            is_theirs_to_end(cx, Some(named(cx, agent)?), false)?;
+            is_ours(cx.model, agent)?;
+            is_theirs_to_end(cx, agent, false)?;
             runs(cx.model, agent)?;
             return Ok(vec![agent]);
         }
@@ -278,8 +278,8 @@ fn meant(cx: &Cx<'_>, which: &AgentSet) -> Result<Vec<AgentId>, Refusal> {
         let needs = offer.is_none_or(|offer| harness::needs(cx.model, agent, offer).is_some());
         is_its && needs && runs(cx.model, agent).is_ok() && activity::is_shown(&cx.see(), agent)
     };
-    let agents = cx.model[Sessions].tabs.iter().filter_map(|(tab, row)| Some((*tab, row.agent.as_ref()?.agent)));
-    let all: Vec<_> = agents.filter(|(tab, agent)| is_theirs_to_end(cx, Some(*tab), false).is_ok() && is_meant(*agent)).map(|(_, agent)| agent).collect();
+    let agents = cx.model[Sessions].tabs.iter().filter_map(|(_, row)| Some(row.agent.as_ref()?.agent));
+    let all: Vec<_> = agents.filter(|agent| is_theirs_to_end(cx, *agent, false).is_ok() && is_meant(*agent)).collect();
     if all.is_empty() { Err(Refusal::new(ErrorCode::NotFound, format!("No agent of {harness} {does}."))) } else { Ok(all) }
 }
 fn runs(model: &Model, agent: AgentId) -> Result<(), Refusal> {
@@ -301,7 +301,7 @@ fn words(cx: &Cx<'_>, which: &AgentSet, does: &str) -> String {
 }
 /// It was at work, and its harness hasn't said in which conversation: started again it would lose that one.
 fn would_forget(model: &Model, agent: AgentId) -> bool {
-    let talked = tab_of(model, agent).and_then(|tab| its(model, tab)).is_some_and(|its| its.talked);
+    let talked = its_of(model, agent).is_some_and(|its| its.talked);
     talked && harness::started(model, agent).is_none_or(|its| its.conversation.is_none())
 }
 /// The wish of the command that runs. (It runs, so where the user has to be asked they have said yes.)
@@ -328,7 +328,7 @@ fn sorted(all: Vec<(AgentId, Came)>) -> Outcome<AgentSetReply> {
 }
 /// As its row will have it start: nobody sits at it by then, so every doubt is one that the user has to agree to now.
 fn wish(cx: &Cx<'_>, agent: AgentId) -> Result<Wish, Refusal> {
-    Ok(Wish { by_hand: false, ..Start::on(cx, named(cx, agent)?, agent).wish(cx)? })
+    Ok(Wish { by_hand: false, ..Start::on(cx, agent).wish(cx)? })
 }
 /// Whether one that is at work isn't waited for.
 fn at_once(it: &AgentRestart, cx: &Cx<'_>) -> bool {

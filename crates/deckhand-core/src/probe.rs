@@ -58,7 +58,11 @@ impl Domain for Owners {
             cx.model[Probe].adds("holder", &format!("{news:?}"));
         }
         if let Some(news) = news.of() {
-            let is_an_agents = |model: &Model, whose: &Owner| matches!(whose, Owner::Tab(tab) if model[Sessions].tab(*tab).is_ok_and(|tab| tab.agent.is_some()));
+            let is_an_agents = |model: &Model, whose: &Owner| match whose {
+                Owner::Tab(tab) => model[Sessions].tab(*tab).is_ok_and(|tab| tab.agent.is_some()),
+                Owner::Agent(agent) => model[Sessions].has_child(*agent),
+                _ => false,
+            };
             launched(cx, news, is_an_agents);
         }
         if let Some(news) = news.of::<ledger::News>() {

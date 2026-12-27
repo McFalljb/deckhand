@@ -588,7 +588,7 @@ impl StandIn {
     }
     /// This agent's program runs: what it reports and waits for is the core's own from now on.
     pub fn runs(&mut self, agent: AgentId) {
-        let known = Known { tab: Some(TabId::here(agent.local)), session: None, placement: Placement::Host, account: None, folder: None, title: None };
+        let known = Known { tab: Some(TabId::here(agent.local)), session: None, placement: Placement::Host, account: None, folder: None, title: None, result_file: None };
         let new = New { role: AgentRole::TabAgent, harness: "pi".parse().expect("it is one"), parent: None, reporter: Reporter::Link, answers: false, known };
         self.desk.does(|cx| activity::comes(cx, agent, new));
         self.desk.does(|cx| activity::began(cx, agent, ChildKey::new(agent.local.get()).expect("from 1 on")));

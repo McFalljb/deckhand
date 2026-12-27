@@ -44,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Activity, News, asks,
     news::{self, By, Voice, tell},
-    shown, stall, watch,
+    results, shown, stall, watch,
 };
 use crate::{
     engine::{Cx, LinkId, Now, links},
@@ -79,6 +79,9 @@ pub struct Known {
     pub account: Option<Account>,
     pub folder: Option<Place>,
     pub title: Option<Title>,
+    /// All that its last run gave, if that is long and there is a file of it (`results`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_file: Option<Place>,
 }
 impl Known {
     /// A conversation is often called what its first prompt began with.
@@ -170,6 +173,8 @@ pub(super) struct Doing {
     asked: Option<AskId>,
     /// All that its program printed was read, though it isn't over yet.
     was_read: bool,
+    /// Its result is being written to this file.
+    pub(super) writes: Option<Place>,
     /// So long somebody may still read what it printed.
     until: Option<Moment>,
 }
@@ -209,7 +214,11 @@ impl Agent {
 impl Doing {
     fn new(activity: activity::Activity, now: Now) -> Self {
         let is = activity.state(now.wall, &[]);
-        Self { activity, is, since: now.wall, heard: now.wall, link: None, shows_notices: false, steers: false, asked: None, was_read: false, until: None }
+        Self { activity, is, since: now.wall, heard: now.wall, link: None, shows_notices: false, steers: false, asked: None, was_read: false, writes: None, until: None }
+    }
+    /// Its result is still to come, or is being written.
+    fn waits(&self) -> bool {
+        self.activity.answers() && !self.activity.has_result() && !self.was_read || self.writes.is_some()
     }
     /// Its program runs, or starts.
     pub(super) fn runs(&self) -> bool {
@@ -359,12 +368,20 @@ pub fn comes(cx: &mut Cx<'_>, agent: AgentId, new: New) {
     }
 }
 /// It is to go on: somebody resumes it, or its tab is there again with a new core. **It stays who it is,** with its conversation and
-/// whoever started it. If it had ended, it is `NotStarted` until `began`, and nothing of its last run counts any more.
-pub fn again(cx: &mut Cx<'_>, agent: AgentId, known: Known) {
-    reads_no_more(cx, agent);
+/// whoever started it. If it had ended, it is `NotStarted` until `began`, and nothing of its last run counts any more. `anew`: it is to do
+/// it all once more, in another conversation. That is wanted, so it stays its starter's, and what was for the one before goes.
+pub fn again(cx: &mut Cx<'_>, agent: AgentId, known: Known, anew: bool) {
+    if anew {
+        ended(cx, agent)
+    } else {
+        reads_no_more(cx, agent)
+    }
     self::known(cx, agent, |its| *its = known);
     if !cx.model[Activity].runs(agent) {
-        happens(cx, agent, Report::GoesOn);
+        happens(cx, agent, Report::GoesOn { anew });
+    }
+    if anew {
+        leaves(cx, agent, u64::MAX);
     }
 }
 /// This child is its program from now on: in the unit of `launch::start`. If it takes the place of one that runs, in the unit in
@@ -393,16 +410,23 @@ pub fn began(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey) {
         looks(cx, parent);
     }
 }
-/// Somebody ends it. How that went, `launch` says.
-pub fn stops(cx: &mut Cx<'_>, agent: AgentId, by: Caller) {
+/// Somebody ends it, and `why`, if whoever started it is to know. How that went, `launch` says.
+pub fn stops(cx: &mut Cx<'_>, agent: AgentId, by: Caller, why: Option<Line>) {
     if let Some(Program::Runs(_)) = cx.model[Activity].program(agent) {
-        happens(cx, agent, Report::Stopping { by });
+        happens(cx, agent, Report::Stopping { by, why });
+    }
+}
+/// This start of one without a tab came to nothing, for certain. (Of one in a tab that is heard here.) `tells`: whoever started it doesn't
+/// hear that already as the answer to what they asked for.
+pub fn never_ran(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, why: &Refusal, tells: bool) {
+    if cx.model[Activity].program(agent) == Some(Program::Runs(child)) {
+        settles(cx, agent, Report::NeverRan(Failed { code: why.code(), message: Some(Line::cleaned(why.message())) }), tells);
     }
 }
 /// Its program was let go of (`launch::let_go`), so nobody will hear how it ended, nor will a result come that was on its way.
 pub fn ended(cx: &mut Cx<'_>, agent: AgentId) {
     match cx.model[Activity].program(agent) {
-        Some(Program::Runs(_)) => settles(cx, agent, Report::Ended { exit: None }),
+        Some(Program::Runs(_)) => settles(cx, agent, Report::Ended { exit: None }, true),
         _ => reads_no_more(cx, agent),
     }
 }
@@ -419,6 +443,7 @@ pub fn forgotten(cx: &mut Cx<'_>, agent: AgentId) {
         its.doing.remove(&agent);
         its.results.remove(&agent);
         news::forgotten(cx, agent);
+        results::goes(cx, agent);
         policy::forgotten(cx, &agent);
         cx.tell(News::Gone(agent));
     }
@@ -447,10 +472,9 @@ pub fn warned(cx: &mut Cx<'_>, agent: AgentId, of: Line) {
 }
 /// Whoever reads what this child prints is at its end: nothing more comes.
 pub fn was_read(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey) {
-    match cx.model[Activity].program(agent) {
-        Some(Program::Over(its, _)) if its == child => reads_no_more(cx, agent),
-        Some(Program::Runs(its)) if its == child => cx.model[Activity].change_doing(agent, |doing| doing.was_read = true),
-        _ => {}
+    if cx.model[Activity].agents.get(&agent).and_then(Agent::child) == Some(child) {
+        cx.model[Activity].change_doing(agent, |doing| doing.was_read = true);
+        rests(cx, agent);
     }
 }
 /// It is somewhere else now, or is called otherwise.
@@ -484,6 +508,15 @@ pub fn does_behind(model: &Model, agent: AgentId, now: Wall) -> Option<ActivityS
     Some(its.doing.get(&agent)?.activity.state_behind(now, &its.held(agent)))
 }
 
+/// Whether the end of this run is still to be told: it runs, or what it gave is still being read or written. Of one that this core can't read
+/// nobody knows, so it is.
+pub fn is_at(model: &Model, agent: AgentId, child: ChildKey) -> bool {
+    model[Activity].agents.find(&agent).is_some_and(|row| row.map_or(true, |row| row.child() == Some(child)))
+}
+/// Its program is over, and that isn't told yet: what it gave is still being read or written. Whoever has it go on now would lose that.
+pub fn is_ending(model: &Model, agent: AgentId) -> bool {
+    matches!(model[Activity].program(agent), Some(Program::Over(..)))
+}
 /// Whether there is a record of it, also one that this core can't read.
 pub fn is_there(model: &Model, agent: AgentId) -> bool {
     model[Activity].agents.get(&agent).is_some() || model[Activity].agents.unread().any(|it| it == agent)
@@ -576,6 +609,10 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<D
     let its = &mut cx.model[Activity];
     if let Some(result) = gives {
         its.results.insert(agent, result.into_string().into());
+        its.change(agent, |row| row.known.result_file = None);
+        // (one that it gave before in this run counts for nothing now, and neither does the file of that)
+        its.change_doing(agent, |doing| doing.writes = None);
+        results::comes(cx, agent);
     } else if !has_result && its.results.get(&agent).is_some() {
         its.results.remove(&agent);
     }
@@ -604,7 +641,7 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<D
     looks(cx, agent);
     if has_result {
         // (whatever else it printed)
-        reads_no_more(cx, agent);
+        rests(cx, agent);
     }
     Ok(Did { is_edge, tasks })
 }
@@ -698,8 +735,8 @@ fn tells_of(cx: &mut Cx<'_>, parent: AgentId, agent: AgentId) -> bool {
     let Some(activity) = its.doing.get(&agent).map(|doing| doing.is.clone()) else { return false };
     if shown::is_shown_to(cx.model, parent, agent) {
         let unheard = news::unheard(its, agent, parent).filter(|_| matches!(activity, ActivityState::Exited(_)));
-        let stalled = its.agents.get(&agent).and_then(|row| row.stalled);
-        let news = AgentNews { agent, title: its.title(agent), activity: shown::state_to(cx.model, parent, activity), result: its.result(agent), unheard, stalled };
+        let (stalled, result_file) = (its.agents.get(&agent).and_then(|row| row.stalled), results::file_for(cx.model, parent, agent));
+        let news = AgentNews { agent, title: its.title(agent), activity: shown::state_to(cx.model, parent, activity), result: its.result(agent), result_file, unheard, stalled };
         tell(cx, parent, NewsItem::Agent(news), Voice::Wakes);
     } else if let ActivityState::Exited(_) = activity {
         tell(cx, parent, NewsItem::Watch(WatchNews { what: Watched::Agent(agent), title: None, happened: Some(WatchedFor::Exited), result: None }), Voice::Wakes);
@@ -711,10 +748,24 @@ fn tells_of(cx: &mut Cx<'_>, parent: AgentId, agent: AgentId) -> bool {
 
 // ---- how it ends
 
-/// What it printed last isn't read any longer, if it is still being read.
+/// What it printed last isn't read any longer, if it is still being read, nor is its result written.
 fn reads_no_more(cx: &mut Cx<'_>, agent: AgentId) {
     if let Some(Program::Over(_, exit)) = cx.model[Activity].program(agent) {
-        settles(cx, agent, Report::Ended { exit });
+        settles(cx, agent, Report::Ended { exit }, true);
+    }
+}
+/// Its program is over, if it is, and so is all that is waited for besides: its result, and the file of that.
+fn rests(cx: &mut Cx<'_>, agent: AgentId) {
+    if cx.model[Activity].doing.get(&agent).is_some_and(|doing| !doing.waits()) {
+        reads_no_more(cx, agent);
+    }
+}
+/// Its result is written there, or can't be. (Nobody hears of a file that isn't waited for any more, and it goes with the agent's record.)
+pub(super) fn is_written(cx: &mut Cx<'_>, agent: AgentId, to: Place, well: bool) {
+    if cx.model[Activity].doing.get(&agent).is_some_and(|doing| doing.writes.as_ref() == Some(&to)) {
+        cx.model[Activity].change_doing(agent, |doing| doing.writes = None);
+        cx.model[Activity].change(agent, |row| row.known.result_file = well.then_some(to));
+        rests(cx, agent);
     }
 }
 /// Its program is over, or another one took its place: nobody is there any more for what that waited for.
@@ -724,7 +775,7 @@ fn waits_no_more(cx: &mut Cx<'_>, agent: AgentId) {
     asks::end(cx, agent, "The agent that asked has ended.");
 }
 /// Nothing more comes of its program. **Only now it is over for everybody,** and whoever started it hears how it ended.
-fn settles(cx: &mut Cx<'_>, agent: AgentId, over: Report) {
+fn settles(cx: &mut Cx<'_>, agent: AgentId, over: Report, tells: bool) {
     let now = cx.now().wall;
     let its = &mut cx.model[Activity];
     let parent = its.parent(agent);
@@ -732,7 +783,7 @@ fn settles(cx: &mut Cx<'_>, agent: AgentId, over: Report) {
     let nth = |its: &Activity, child: AgentId| its.agents.get(&child).and_then(|row| row.ended).map(|(_, nth)| nth);
     let last = siblings.iter().filter_map(|child| nth(its, *child)).max();
     its.change(agent, |row| (row.program, row.ended) = (None, Some((now, last.unwrap_or_default() + 1))));
-    its.change_doing(agent, |doing| (doing.link, doing.until) = (None, None));
+    its.change_doing(agent, |doing| (doing.link, doing.writes, doing.until) = (None, None, None));
     if its.children(agent).any(|child| its.holds(child)) {
         // (it isn't named: not everybody who reads this may know of it. And it is said now, since an end that was told stays)
         happens(cx, agent, Report::Warned(Line::cleaned("An agent that it started is still running.")));
@@ -742,7 +793,9 @@ fn settles(cx: &mut Cx<'_>, agent: AgentId, over: Report) {
     cx.model[Activity].change(agent, |row| row.owes = false);
     let Some(parent) = parent else { return is_left(cx, agent) };
     looks(cx, parent);
-    let _ = tells_of(cx, parent, agent);
+    if tells {
+        tells_of(cx, parent, agent);
+    }
     let its = &cx.model[Activity];
     let mut old: Vec<_> = siblings.into_iter().filter(|child| its.is_only_kept(*child)).collect();
     old.sort_by_key(|child| nth(its, *child));
@@ -768,12 +821,16 @@ fn begins_anew(cx: &mut Cx<'_>, agent: AgentId, since: u64) {
         looks(cx, parent);
         tell(cx, parent, NewsItem::Watch(WatchNews { what: Watched::Agent(agent), title, happened: None, result: None }), Voice::Wakes);
     }
+    leaves(cx, agent, since);
+    cx.tell(News::Apart(agent));
+}
+/// Whoever worked for its conversation before that moment doesn't any more, and what it was still to be told then goes.
+fn leaves(cx: &mut Cx<'_>, agent: AgentId, since: u64) {
     let its = &cx.model[Activity];
     // (one that it started since then is its own: the hook that says it came late)
     let before: Vec<_> = its.children(agent).filter(|child| its.starter(*child).is_some_and(|starter| starter.since < since)).collect();
     before.into_iter().for_each(|child| is_apart(cx, child));
     news::dropped(cx, agent);
-    cx.tell(News::Apart(agent));
 }
 /// It has nothing to do any more with whoever started it.
 fn is_apart(cx: &mut Cx<'_>, agent: AgentId) {
@@ -828,16 +885,16 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
             let until = cx.now().mono.after(RESULT_WAIT);
             let its = &mut cx.model[Activity];
             let doing = its.doing.get(&agent).expect("it has both");
-            if is_read_above(owner) && doing.activity.answers() && !doing.activity.has_result() && !doing.was_read {
+            if is_read_above(owner) && doing.waits() {
                 its.change(agent, |row| row.program = Some(Program::Over(*child, *exit)));
                 its.change_doing(agent, |doing| doing.until = Some(until));
             } else {
-                settles(cx, agent, Report::Ended { exit: *exit });
+                settles(cx, agent, Report::Ended { exit: *exit }, true);
             }
         }
-        Some(launch::News::Failed { child, why, .. }) => {
+        Some(launch::News::Failed { child, owner, why }) if !is_read_above(owner) => {
             if let Some(agent) = whose(child) {
-                settles(cx, agent, Report::NeverRan(Failed { code: why.code(), message: Some(Line::cleaned(why.message())) }));
+                never_ran(cx, agent, *child, why, true);
             }
         }
         _ => {}
@@ -876,6 +933,7 @@ pub(super) fn check(model: &Model) {
         assert!(!(row.whose == Whose::Apart && its.is_only_kept(*agent)), "{agent} is kept for nobody");
         assert!(row.program.is_none() || row.ended.is_none(), "{agent} has ended, and runs");
         assert!(row.stalled.is_none() || may_stand_still(&doing.is), "{agent} stands still, and is {:?}", doing.is);
+        assert!(row.program.is_some() || doing.writes.is_none(), "whoever started {agent} was told that it ended, and its result is still being written");
     }
     let mut children = std::collections::BTreeMap::<AgentId, std::collections::BTreeSet<AgentId>>::new();
     for (agent, _) in its.agents.iter() {

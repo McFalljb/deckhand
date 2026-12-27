@@ -35,6 +35,10 @@ pub(super) fn shortened(all: &str, chars: usize, more: &str) -> Text {
     let text = if first.len() == all.len() { all.into() } else { format!("{first}…\n(This is only the beginning: {more}.)") };
     Text::new(text).expect("it is hardly longer than what it was made of, and that was one")
 }
+/// The same in so many bytes.
+pub(super) fn begins_in(all: &str, bytes: usize, more: &str) -> Text {
+    shortened(all, count(all.chars(), bytes - 200), more)
+}
 /// How it begins and how it ends, if it is longer than that, and that something is left out.
 pub(super) fn both_ends(text: &str, most: usize) -> Text {
     let is_whole = count(text.chars(), most) == text.chars().count();
@@ -111,7 +115,7 @@ fn cut(line: &mut Line, chars: usize) {
     }
 }
 fn long_texts(what: &mut NewsItem) -> Vec<Long<'_>> {
-    const THERE: &str = "agent.status has all of it, as long as that agent is there";
+    const THERE: &str = "agent.status has more of it, as long as that agent is there";
     const YOURS: &str = "agent.status of yourself has all that Deckhand keeps";
     const INBOX: &str = "agent.inbox has all of it";
     const ITEMS: &str = "action_item.list has all of it";

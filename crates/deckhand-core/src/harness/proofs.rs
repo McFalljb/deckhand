@@ -33,6 +33,7 @@ use crate::{
     model::place::{Place, Words},
     policy::{self, StartedBy},
     probe::{self, Probe},
+    workspace::WorksIn,
 };
 
 fn agent(n: u64) -> AgentId {
@@ -59,7 +60,7 @@ fn wish(n: u64, talk: Talk) -> Wish {
         owner: Owner::Tab(TabId::here(n)),
         session: Some(SessionId::here(n)),
         harness: "scripted".parse().unwrap(),
-        by: StartedBy::User { role: AgentRole::TabAgent },
+        by: StartedBy::User { role: AgentRole::TabAgent, asked: None },
         by_hand: false,
         gives_flags: false,
         unwatched: false,
@@ -69,7 +70,9 @@ fn wish(n: u64, talk: Talk) -> Wish {
         placement: Placement::Host,
         title: None,
         talk,
+        anew: false,
         chosen: Chosen::default(),
+        picked: None,
         prompt: None,
         tools: vec![],
         size: Some(SIZE),
@@ -85,12 +88,20 @@ fn saw(major: u32, wish: &Wish) -> Saw {
         Talk::New => vec![],
         Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) => vec![Conversation { conversation: conversation.clone(), folder: None, began: None }],
     };
-    Saw { looked: looked(wish), program: Sought::There(program), conversation: Some(Found { them, whole: Ok(()) }) }
+    Saw { looked: looked(wish), program: Sought::There(program), conversation: Some(Found { them, whole: Ok(()) }), works_in: WorksIn::named(&wish.folder) }
 }
 fn looked(wish: &Wish) -> Looks {
     let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
     let path = ["/home/ada/bin", "/usr/bin"].map(place).into();
-    Looks { harness: wish.harness.clone(), home: place(&format!("/home/ada/.{}", wish.harness)), conversation, or_new: matches!(wish.talk, Talk::GoesOn { or_new: true, .. }), path, own: None }
+    Looks {
+        harness: wish.harness.clone(),
+        home: place(&format!("/home/ada/.{}", wish.harness)),
+        conversation,
+        folder: wish.folder.clone(),
+        or_new: matches!(wish.talk, Talk::GoesOn { or_new: true, .. }),
+        path,
+        own: None,
+    }
 }
 /// The same, and it was looked for just now.
 fn now(cx: &Cx<'_>, it: &Wish, saw: &Saw) -> Saw {
@@ -183,11 +194,12 @@ fn a_wish_is_refused_before_anything_of_it_has_begun() {
     let mut it = wish(2, goes_on("taken"));
     it.by = StartedBy::Agent { agent: agent(9), place: Reach::OwnSession, beside: false, for_job: false, asked: None };
     it.chosen = Chosen { thinking: Some(line("high")), account: Some("work".parse().unwrap()), flags: vec!["--fast".into(), "--go-on=a secret".into()], ..Chosen::default() };
-    it.tools = ["deckhand_ask", "workflow", "bg_shell", "its_own"].map(line).into();
+    it.tools = ["deckhand_ask", "bg_control", "bg_shell", "its_own"].map(line).into();
     let mut seen = Saw {
         looked: looked(&it),
         program: Sought::Unsure(Refusal::new(ErrorCode::Busy, "Not everywhere.")),
         conversation: Some(Found { them: vec![], whole: Err(Refusal::new(ErrorCode::NoAccess, "It can't be read.")) }),
+        works_in: WorksIn::named(&it.folder),
     };
     (it.harness, it.placement) = ("gemini".parse().unwrap(), Placement::Sandbox(SandboxId::new(1u64)));
     let old = |major| if let Sought::There(program) = saw(major, &wish(2, Talk::New)).program { Sought::There(program) } else { unreachable!() };
@@ -207,8 +219,8 @@ fn a_wish_is_refused_before_anything_of_it_has_begun() {
         (ErrorCode::NotInstalled, false, "0.0.0 is too old: Deckhand can start 1.0.0", Box::new(|_, seen| seen.program = old(2))),
         (ErrorCode::NoAccess, false, "can't be read", Box::new(|_, seen| seen.conversation.as_mut().unwrap().whole = Ok(()))),
         (ErrorCode::Gone, false, "isn't there any more", Box::new(|it, seen| *seen = saw(2, it))),
-        (ErrorCode::GivenLess, false, "may not start one there", Box::new(|it, _| it.by = StartedBy::User { role: AgentRole::TabAgent })),
-        (ErrorCode::MissingTools, false, "doesn't have bg_shell, workflow.", Box::new(|it, _| it.tools.retain(|tool| tool.as_str().contains('_') && !tool.as_str().starts_with("bg")))),
+        (ErrorCode::GivenLess, false, "may not start one there", Box::new(|it, _| it.by = StartedBy::User { role: AgentRole::TabAgent, asked: None })),
+        (ErrorCode::MissingTools, false, "doesn't have bg_shell, bg_control.", Box::new(|it, _| it.tools.retain(|tool| tool.as_str().contains('_') && !tool.as_str().starts_with("bg")))),
         (ErrorCode::Busy, false, "can't start one just now", Box::new(|_, _| {})),
     ];
     for (why, is_known, words, mend) in steps {
@@ -269,7 +281,7 @@ fn a_wish_becomes_a_program_that_is_known_everywhere() {
     // It goes on: the same agent, still its parent's, and called as before.
     ends(&mut desk, begun.child);
     let chosen = Chosen { flags: vec!["--ask-nothing".into()], ..Chosen::default() };
-    let again = Wish { title: None, prompt: None, chosen, by_hand: false, talk: goes_on(&is_called), by: StartedBy::User { role: AgentRole::TabAgent }, ..it };
+    let again = Wish { title: None, prompt: None, chosen, by_hand: false, talk: goes_on(&is_called), by: StartedBy::User { role: AgentRole::TabAgent, asked: None }, ..it };
     let next = runs(&mut desk, &again);
     assert_eq!(last(&desk).argv, ["/home/ada/bin/scripted", "--go-on", &is_called, "--ask-nothing"], "what it had stays its own");
     let mut title = None;
@@ -383,7 +395,7 @@ fn what_couldnt_be_looked_at_isnt_gone() {
     };
     let it = wish(1, goes_on("one"));
     let nothing = sees(&mut desk, &it);
-    assert_eq!(nothing, Saw { looked: looked(&it), program: Sought::NotThere, conversation: Some(Found { them: vec![], whole: Ok(()) }) });
+    assert_eq!(nothing, Saw { looked: looked(&it), program: Sought::NotThere, conversation: Some(Found { them: vec![], whole: Ok(()) }), works_in: WorksIn::named(&it.folder) });
     // (neither a folder nor a file that nobody can run is a program, and what stands nowhere in particular isn't looked at)
     disk.folder("/home/ada/bin/scripted");
     disk.put("/w/bin/scripted", "");
@@ -868,7 +880,7 @@ fn weakening_flags_and_user_env_are_refused_for_agents_and_jobs() {
     // A job, and whoever it starts, never gets the user's environment.
     let has_theirs = |desk: &Desk| last(desk).env.iter().any(|it| it == "EDITOR=vi");
     assert!(has_theirs(&desk));
-    runs(&mut desk, &Wish { by: StartedBy::User { role: AgentRole::Job }, ..wish(3, Talk::New) });
+    runs(&mut desk, &Wish { by: StartedBy::User { role: AgentRole::Job, asked: None }, ..wish(3, Talk::New) });
     assert!(!has_theirs(&desk));
     runs(&mut desk, &Wish { by: StartedBy::Agent { agent: agent(3), place: Reach::SameProject, beside: false, for_job: false, asked: None }, ..wish(4, Talk::New) });
     assert!(!has_theirs(&desk));

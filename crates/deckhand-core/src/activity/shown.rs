@@ -28,9 +28,14 @@ use deckhand_protocol::{
     text::Line,
 };
 
-use super::{Activity, Known, fits::shortened, watch};
+use super::{
+    Activity, Known,
+    fits::{begins_in, shortened},
+    results, watch,
+};
 use crate::{
     engine::{Cx, Handle, Outcome, tokens::Given},
+    limits::RESULT_BYTES_MAX,
     model::{Model, place::Place},
     policy,
     views::{See, may_look},
@@ -65,6 +70,19 @@ pub fn find(see: &See<'_>, which: AgentRef) -> Result<AgentId, Refusal> {
 }
 fn is_atlas(its: &Activity, agent: AgentId) -> bool {
     its.doing.get(&agent).is_some_and(|doing| doing.activity.role() == AgentRole::Atlas)
+}
+/// Whoever started it, as long as they have to do with each other. `None`: the user did, or whoever it was is gone for good, or has begun
+/// another conversation. (That only their program is over changes nothing here, nor that this core can't read what is written of them.)
+pub fn starter(model: &Model, agent: AgentId) -> Option<AgentId> {
+    model[Activity].children.iter().find(|(_, all)| all.contains(&agent)).map(|(starter, _)| *starter)
+}
+/// The user has typed in its tab: it is theirs since then.
+pub fn is_taken_over(model: &Model, agent: AgentId) -> bool {
+    model[Activity].agents.get(&agent).is_some_and(|row| row.taken_over)
+}
+/// The model that it runs on, as its harness said it last.
+pub fn runs_on(model: &Model, agent: AgentId) -> Option<Line> {
+    model[Activity].doing.get(&agent)?.activity.model().cloned()
 }
 /// What a command is about that is about this agent, for whoever asks. **Every command that names one asks here.**
 pub fn target(see: &See<'_>, agent: AgentId) -> Target {
@@ -162,7 +180,7 @@ pub fn agents(see: &See<'_>) -> Option<Table<AgentId, AgentRow>> {
 fn row(see: &See<'_>, agent: AgentId, whole: bool) -> Option<AgentRow> {
     let its = &see.model[Activity];
     let (row, doing) = its.agents.get(&agent).zip(its.doing.get(&agent))?;
-    let Known { tab, session, placement, account, folder, title } = &row.known;
+    let Known { tab, session, placement, account, folder, title, .. } = &row.known;
     let activity = &doing.activity;
     let folder = activity.folder().and_then(|folder| Place::new(folder.as_str()).ok()).or_else(|| folder.clone());
     let mut state = doing.is.clone();
@@ -224,7 +242,7 @@ fn outcome_for(see: &See<'_>, outcome: &mut Ending, is_hidden: bool) {
     match outcome {
         Ending::Done(it) if !is_told => it.warnings.clear(),
         Ending::Failed(it) if !is_told => it.message = None,
-        Ending::Stopped(it) => it.by = it.by.take().filter(|by| see.knows(by)),
+        Ending::Stopped(it) => (it.by, it.why) = (it.by.take().filter(|by| see.knows(by)), it.why.take().filter(|_| is_told)),
         _ => {}
     }
 }
@@ -249,8 +267,10 @@ impl Handle<Activity> for AgentStatus {
         if self.tail.is_some_and(|tail| tail > 0) {
             return Err(Refusal::new(ErrorCode::Unsupported, "This Deckhand can't read the conversation of an agent yet. Ask without `tail`."));
         }
-        let result = see.all(cx.model[Activity].result(agent).filter(|_| is_told_all(&see)));
-        Ok(AgentStatusReply { agent: row(&see, agent, true).ok_or_else(no_such_agent)?, result, tail: None }.into())
+        let result_file = results::file_of(&see, agent);
+        let more = if result_file.is_some() { "the file in `result_file` has all of it" } else { "there is no file with the rest" };
+        let result = cx.model[Activity].results.get(&agent).filter(|_| is_told_all(&see)).map(|all| begins_in(all.as_str(), RESULT_BYTES_MAX, more));
+        Ok(AgentStatusReply { agent: row(&see, agent, true).ok_or_else(no_such_agent)?, result: see.all(result), tail: None, result_file }.into())
     }
 }
 impl Handle<Activity> for AgentList {

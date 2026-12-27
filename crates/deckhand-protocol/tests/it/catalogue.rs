@@ -29,10 +29,10 @@ fn the_catalogue_agrees_with_the_commands() {
 }
 
 #[test]
-fn pi_has_twelve_tools() {
+fn pi_has_eleven_tools() {
     let pi: BTreeSet<_> = PI.tools().into_iter().map(Tool::name).collect();
     let nine = ["agent_reply", "agent_send", "agent_start", "agent_status", "agent_stop", "app_screenshot", "ask_user", "browser_screenshot", "wait"];
-    assert_eq!(pi, nine.into_iter().chain(["bg_shell", "bg_control", "workflow"]).map(String::from).collect());
+    assert_eq!(pi, nine.into_iter().chain(["bg_shell", "bg_control"]).map(String::from).collect());
 }
 const PI: Profile = Profile { harness: Harness::Pi, shell: true };
 

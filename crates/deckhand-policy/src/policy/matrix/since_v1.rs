@@ -126,7 +126,7 @@ pub(super) fn everybody(settings: &Settings) -> (Room, [Who; ENDS.len()]) {
     let mut room = Room::with_users(&[imported(&saved(settings))]);
     room.desk.does(|cx| {
         for (n, role) in (1..).zip(AgentRole::ALL) {
-            begins(cx, agent(n), Origin::new(StartedBy::User { role: *role }, Some(project(1)), Confinement::None, true)).unwrap();
+            begins(cx, agent(n), Origin::new(StartedBy::User { role: *role, asked: None }, Some(project(1)), Confinement::None, true)).unwrap();
         }
     });
     let all = ENDS.map(|(who, _)| match who {

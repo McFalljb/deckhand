@@ -90,7 +90,7 @@ fn looks_again(desk: &mut Desk) {
 fn begins(cx: &mut Cx<'_>, agent: AgentId, role: AgentRole, at: Option<u64>, confinement: Confinement) -> Caller {
     // (it goes on after a restart, and nobody has to say anything of its rights then)
     if policy::rights_of(cx.model, &agent).is_none() {
-        policy::begins(cx, agent, Origin::new(StartedBy::User { role }, at.map(project), confinement, true)).unwrap();
+        policy::begins(cx, agent, Origin::new(StartedBy::User { role, asked: None }, at.map(project), confinement, true)).unwrap();
     }
     runs(cx, agent);
     Caller::Agent { agent, role }

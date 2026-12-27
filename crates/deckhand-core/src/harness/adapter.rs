@@ -22,7 +22,7 @@ use deckhand_protocol::{
     version::Release,
 };
 
-use super::{Program, Wish};
+use super::{Has, Models, Program, Tools, Wish};
 use crate::{
     activity::Account,
     engine::{Cx, On, io::Outside},
@@ -34,6 +34,10 @@ pub trait Harness: Sync {
     fn facts(&self) -> &'static Facts;
     /// All that is this harness's own of a start. The program, its folder and its token aren't: `start` adds them.
     fn plan(&self, ready: &Ready<'_>) -> Result<Own, Refusal>;
+    /// Which tools and models it has, for what profiles say of them. (Until its adapter says that, nobody can tell.)
+    fn has(&self) -> Has<'static> {
+        Has { words: &[], tools: None, models: Models::Any }
+    }
     /// `home`: the folder of the account.
     fn find(&self, outside: &mut dyn Outside, home: &Place, which: Which<'_>) -> Found;
     /// Only `tell` calls it, and has asked before whether that can be. What came of it comes. For one that is at work by then, and can
@@ -151,6 +155,8 @@ pub struct Ready<'a> {
     /// says in `Own` is compared.
     pub confine: Confinement,
     pub shell: bool,
+    /// Which tools it gets, by its profile. `None`: whatever it has. (What the two above take away isn't here.)
+    pub tools: Option<&'a Tools>,
     /// A name for a conversation that nobody ever had, for a harness that lets others choose it: a UUID.
     pub fresh: &'a str,
 }

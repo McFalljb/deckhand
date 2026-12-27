@@ -81,7 +81,7 @@ pub fn launched(cx: &mut Cx<'_>, news: &News, is_anothers: fn(&Model, &Owner) ->
     let has = |(name, row): &(&String, &String)| (name.starts_with("child.") || name.starts_with("next.")) && **row == child.get().to_string();
     let Some(name) = rows.iter().find(has).map(|(name, _)| name.clone()) else {
         // (what the news before this one said had it let go of, or it is another domain's)
-        return assert!(is_anothers(cx.model, whose) || cx.model[Launches].get(child).is_none(), "nobody has it, and it isn't let go of");
+        return assert!(is_anothers(cx.model, whose) || cx.model[Launches].get(child).is_none(), "nobody has {child:?} of {whose:?}, and it isn't let go of: {news:?}");
     };
     assert_eq!(*whose, owner(&name), "news of {name} for somebody else");
     let goes = match (news, name.strip_prefix("next.")) {

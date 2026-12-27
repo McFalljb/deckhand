@@ -240,9 +240,10 @@ union! {
 
 wire! {
     pub struct TaskNews { task: TaskRow }
+    /// `result_file`: all of a result that is too long for `agent.status`.
     /// `unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.
     /// `stalled`: it stands still in its turn, since then.
-    pub struct AgentNews { agent: AgentId, title: Line, activity: ActivityState ; result: Text, unheard: Line, stalled: Wall }
+    pub struct AgentNews { agent: AgentId, title: Line, activity: ActivityState ; result: Text, result_file: HostPath, unheard: Line, stalled: Wall }
     /// Lines of a task that runs, which its agent watches for. `more`: so many others there were.
     pub struct MatchedNews { task: TaskRow, lines: Vec<Line> ; more: Count }
     /// `images`: how many pictures there are. `agent.inbox` has them.

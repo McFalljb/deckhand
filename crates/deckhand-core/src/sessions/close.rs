@@ -14,7 +14,7 @@ use deckhand_protocol::{
     policy::Reach,
 };
 
-use super::{Change, Kind, Sessions, agents, change, panes::own_session};
+use super::{Change, Kind, Sessions, agents, change, children, panes::own_session};
 use crate::{
     activity,
     docs::{self, Docs},
@@ -58,7 +58,8 @@ fn lost(it: &TabClose, cx: &Cx<'_>) -> Result<Option<Warning>, Refusal> {
     let tab = agents::tab(cx, it.tab)?;
     let program = tab.child().and_then(|child| cx.model[Terminals].running(child));
     let program = program.map(|program| Warning::new(&(tab.child, program), format!("{program} still runs in {}, and ends with it.", tab.title.told())));
-    let agent = tab.agent.as_ref().and_then(|its| agents::loses(cx, its.agent));
+    let agent = tab.agent.as_ref().map(|its| its.agent);
+    let agent = agent.into_iter().flat_map(|agent| [agents::loses(cx, agent), children::end_with(cx.model, agent)]).flatten();
     Ok(Warning::all(program.into_iter().chain(agent).chain(lost_above(cx, &closes(it, cx))?)))
 }
 
@@ -300,7 +301,7 @@ mod tests {
                 assert_eq!(desk.answer(&mut window), Done);
             }
             desk.does(|cx| {
-                policy::begins(cx, AgentId::here(1), Origin::new(StartedBy::User { role }, None, Confinement::None, true)).unwrap();
+                policy::begins(cx, AgentId::here(1), Origin::new(StartedBy::User { role, asked: None }, None, Confinement::None, true)).unwrap();
                 cx.model[Terminals].put(child(), "npm");
                 sessions::put(cx, TabId::here(TAB), SessionId::here(1), "site", runs.then_some(5));
             });

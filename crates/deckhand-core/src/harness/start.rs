@@ -38,13 +38,14 @@ use deckhand_protocol::{
     catalogue::tools::{self, Profile, Tool},
     error::{Detail, ErrorCode, HeldDetail, Refusal},
     id::{AgentId, ConversationId, ProjectId, SessionId, TabId},
+    policy::Bounds,
     text::{AccountName, HarnessId, Line, Text, Wall},
     version::Release,
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Harnesses,
+    Harnesses, Picked,
     adapter::{self, Can, Facts, Found, Harness, Own, Ready, Way, Which},
     composer,
     started::{self, Doubt, Others, Row, Started},
@@ -62,6 +63,7 @@ use crate::{
     model::{Model, place::Place, rows::Unread},
     policy::{self, Origin, StartedBy},
     views::See,
+    workspace::WorksIn,
 };
 
 #[derive(Clone, PartialEq)]
@@ -88,7 +90,11 @@ pub struct Wish {
     /// `None`: that of one that goes on stays.
     pub title: Option<Title>,
     pub talk: Talk,
+    /// It is there, and does everything once more in a new conversation: then that one is its starter's as well.
+    pub anew: bool,
     pub chosen: Chosen,
+    /// What its profile makes of that: `pick::on`.
+    pub picked: Option<Picked>,
     pub prompt: Option<Text>,
     /// Without these it isn't started.
     pub tools: Vec<Line>,
@@ -122,6 +128,9 @@ pub struct Chosen {
     /// Word by word. There can be a secret in them: **what stands behind a flag is for the user at this machine alone.**
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flags: Vec<String>,
+    /// No more than this, whatever its profile says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rights: Option<Box<Bounds>>,
 }
 /// (Neither tells its prompt or its flags: this ends in logs.)
 impl fmt::Debug for Wish {
@@ -161,6 +170,8 @@ pub struct Saw {
     pub program: Sought,
     /// If it is to go on with one, or with a copy.
     pub conversation: Option<Found>,
+    /// The checkout that its folder is in.
+    pub works_in: WorksIn,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sought {
@@ -186,6 +197,7 @@ pub struct Looks {
     /// The folder of the account.
     pub(super) home: Place,
     pub(super) conversation: Option<ConversationId>,
+    pub(super) folder: Place,
     /// As in the wish. If it has talked since, this was looked for as something else.
     pub(super) or_new: bool,
     /// The folders on the user's `PATH`.
@@ -202,7 +214,7 @@ impl Looks {
         let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
         let own = model[Harnesses].started.get(&wish.agent).and_then(Row::last).map(|its| (its.child, its.conversation.clone()));
         let or_new = matches!(wish.talk, Talk::GoesOn { or_new: true, .. });
-        Ok(Self { harness: wish.harness.clone(), home, conversation, or_new, path, own })
+        Ok(Self { harness: wish.harness.clone(), home, conversation, folder: wish.folder.clone(), or_new, path, own })
     }
 }
 impl Work for Looks {
@@ -214,7 +226,8 @@ impl Work for Looks {
         let adapter = adapter::of(&self.harness)?;
         let program = find_program(outside.files(), &self.path, adapter.facts());
         let conversation = self.conversation.as_ref().map(|it| adapter.find(outside, &self.home, Which::One(it)));
-        Ok(Saw { looked: self, program, conversation })
+        let works_in = WorksIn::look(outside.files(), &self.folder);
+        Ok(Saw { looked: self, program, conversation, works_in })
     }
 }
 /// The first on the user's `PATH`, as in their shell. (H2 looks where version managers keep it, too, and finds out which release it is.)
@@ -280,9 +293,9 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
     policy::begins(cx, agent, Origin::new(wish.by.clone(), wish.project, own.confinement, own.shell))?;
     let mut title = wish.title.clone();
     activity::known(cx, agent, |its| title = title.take().or(its.title.clone()));
-    let known = Known { tab: wish.tab(), session: wish.session, placement: wish.placement, account: account.clone(), folder: Some(wish.folder.clone()), title };
+    let known = Known { tab: wish.tab(), session: wish.session, placement: wish.placement, account: account.clone(), folder: Some(wish.folder.clone()), title, result_file: None };
     if activity::does(cx.model, agent).is_some() {
-        activity::again(cx, agent, known);
+        activity::again(cx, agent, known, wish.anew);
     } else {
         let role = policy::rights_of(cx.model, &agent).expect("they have just begun").role;
         let parent = if let StartedBy::Agent { agent, .. } = wish.by { Some(agent) } else { None };
@@ -302,6 +315,7 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
         program,
         account,
         folder: wish.folder.clone(),
+        works_in: Some(saw.works_in.clone()),
         conversation: own.conversation,
         reported: false,
         epoch: cx.model.engine.epoch(),
@@ -324,7 +338,7 @@ pub fn restarts(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Option<ChildK
     let Planned { plan, asked, .. } = plan(&cx.see(), wish, saw, &fresh)?;
     launch::could(cx, plan)?;
     if let Some(child) = asked.others.own {
-        activity::stops(cx, wish.agent, cx.caller.clone());
+        activity::stops(cx, wish.agent, cx.caller.clone(), None);
         launch::end(cx, child);
     }
     Ok(asked.others.own)
@@ -445,6 +459,19 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         asked.warnings.push(Line::cleaned(&format!("Deckhand can't tell which release of {} this is.", facts.name)));
     }
     let mut now = wish.clone();
+    if let Some(picked) = &wish.picked {
+        asked.warnings.extend(picked.warnings.iter().cloned());
+        // (what somebody said themselves was asked above. What only the profile says it does without, if it has to)
+        let can = |can: Can, is: &Option<Line>, said: &Option<Line>, warnings: &mut Vec<Line>| {
+            let is = is.clone().filter(|_| can == Can::Yes);
+            if let (None, None, Can::No(words)) = (&is, said, can) {
+                warnings.push(Line::cleaned(words));
+            }
+            is
+        };
+        now.chosen.model = can(way.can.model, &picked.model, &wish.chosen.model, &mut asked.warnings);
+        now.chosen.thinking = can(way.can.thinking, &picked.thinking, &wish.chosen.thinking, &mut asked.warnings);
+    }
     if !matches!(wish.talk, Talk::New) {
         let found = on_disk.expect("a worker has looked for it");
         if found.them.is_empty() {
@@ -466,7 +493,7 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         }
     }
     let wish = &now;
-    let mut own = adapter.plan(&Ready { wish, way, program, account: asked.account.as_ref(), prompt, confine, shell, fresh })?;
+    let mut own = adapter.plan(&Ready { wish, way, program, account: asked.account.as_ref(), prompt, confine, shell, tools: wish.picked.as_ref().map(|it| &it.tools), fresh })?;
     if !keeps(own.confinement, confine) || own.shell && !shell {
         return Err(Refusal::new(ErrorCode::CantNarrow, format!("{} can't be kept to less than it has, and this one was to have less.", facts.name)));
     }
@@ -487,7 +514,7 @@ fn said(Release { major, minor, patch }: Release) -> String {
 }
 /// Whether a program that is confined like `is` can do no more than one that was to be confined like `to`. If nobody knows what
 /// whoever starts it is kept from, that counts as read-only. If nobody knows it of the program, that keeps it from nothing.
-fn keeps(is: Confinement, to: Confinement) -> bool {
+pub(super) fn keeps(is: Confinement, to: Confinement) -> bool {
     to == Confinement::None || is != Confinement::NotKnown && is >= to.min(Confinement::ReadOnly)
 }
 /// Those of Deckhand's own tools that this harness isn't given. (Which ones really came, and what the harness has itself, only its

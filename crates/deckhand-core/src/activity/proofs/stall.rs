@@ -327,7 +327,7 @@ fn the_bell_tells_no_other_agent_of_a_child_without_a_tab() {
         team.desk.does(|cx| testing::may(cx, 3, Level::Free, Some(Reach::AllLocal)));
         let role = AgentRole::Atlas;
         team.desk.does(|cx| {
-            policy::begins(cx, agent(9), Origin::new(StartedBy::User { role }, None, Confinement::None, true)).unwrap();
+            policy::begins(cx, agent(9), Origin::new(StartedBy::User { role, asked: None }, None, Confinement::None, true)).unwrap();
             comes(cx, agent(9), New { role, ..new(9) });
         });
         let atlas = Token { caller: Caller::Agent { agent: agent(9), role }, ..testing::for_agent(9) };

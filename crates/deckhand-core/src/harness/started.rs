@@ -44,6 +44,7 @@ use crate::{
         Model,
         place::{Place, Words},
     },
+    workspace::WorksIn,
 };
 
 /// Of one agent. Each that is there reserves its conversation. **If a newer core knows of one more, this one can't read the row,** and
@@ -79,6 +80,9 @@ pub struct Started {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<Account>,
     pub folder: Place,
+    /// The checkout that this was in when it started. `None`: nobody looked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub works_in: Option<WorksIn>,
     /// As its integration said it last (`reported`), or as it was started. `None`: nobody knows it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<ConversationId>,
@@ -97,6 +101,19 @@ pub fn started(model: &Model, agent: AgentId) -> Option<&Started> {
     model[Harnesses].started.get(&agent)?.runs.as_ref()
 }
 
+/// **Every program of an agent's that may run and write,** with what it was started with: also one of which nobody can tell whether it
+/// still runs. (Of one without a record nobody knows where it is.)
+pub fn writers(model: &Model) -> impl Iterator<Item = (AgentId, &Started, MayRun)> {
+    let its = |(child, _, may_run)| {
+        let found = model[Harnesses].started.iter().find_map(|(agent, row)| Some((*agent, row.all().find(|its| its.child == child)?)));
+        found.filter(|(_, its)| writes(its.confinement)).map(|(agent, its)| (agent, its, may_run))
+    };
+    launch::agents(model).into_iter().filter_map(its)
+}
+/// Whether a program that is confined like that can change a file.
+pub fn writes(is: Confinement) -> bool {
+    !start::keeps(is, Confinement::ReadOnly)
+}
 /// The program that it is about to run with: from its start until that runs.
 pub fn begins(model: &Model, agent: AgentId) -> Option<ChildKey> {
     model[Harnesses].started.get(&agent)?.begins.as_ref().map(|its| its.child)

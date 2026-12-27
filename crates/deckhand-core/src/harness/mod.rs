@@ -35,9 +35,9 @@ use deckhand_protocol::{
 
 pub use adapter::{Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Types, Way, Which};
 pub use composer::{Give, HeldId, How, What, drop_all, give, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
-pub use pick::{Has, Models, Picked, Profile, Tools, Wants, pick};
+pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
 pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, looks, restarts, start, warns};
-pub use started::{Started, begins, can, has_run, started, tell};
+pub use started::{Started, begins, can, has_run, started, tell, writers, writes};
 
 use crate::{
     activity,

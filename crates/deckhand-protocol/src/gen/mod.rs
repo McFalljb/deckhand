@@ -35,6 +35,7 @@ fn files() -> Files {
         ("commands.schema.json", schema::alone()),
         ("protocol.gen.ts", typescript::protocol()),
         ("deckhand.d.ts", typescript::plugin_sdk()),
+        ("deckhand-worker.d.ts", typescript::plugin_worker()),
         ("replies.rs", replies::table()),
     ];
     let agent = agent::files().into_iter().map(|(name, text)| (format!("agent/{name}"), text));

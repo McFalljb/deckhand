@@ -2,6 +2,16 @@
 // cargo run -p deckhand-protocol --features export --bin deckhand-gen
 
 declare module "deckhand" {
+  export type DeckhandState = Pick<import("../../window/defaults/lib/store.js").DeckhandState, "ui" | "mods"> & {
+    readonly views: Pick<PluginViews, "projects" | "sessions" | "tabs" | "panes" | "docs" | "jobs" | "desk" | "navigation"> & {
+      readonly plugins?: Readonly<Partial<Record<PluginId, { readonly data: Readonly<Record<string, StoredValue>> }>>>;
+    };
+  };
+  export const store: import("../../window/defaults/lib/store.js").Store<DeckhandState>;
+  export function watch<T>(selector: (state: DeckhandState) => T, equality?: (a: T, b: T) => boolean): { readonly value: T };
+  /** One of this plugin's actions, in a click, key or submit handler before the first await. */
+  export function action(id: string): Promise<import("../../window/defaults/lib/store.js").Ended<"plugin.action">>;
+
   /** What the desk shows, for a plugin with the capability `read_state`. */
   export interface PluginViews {
     /** The projects. */

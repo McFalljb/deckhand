@@ -479,13 +479,7 @@ fn what_was_undone_comes_back_and_is_summed_up_anew() {
 
     // Once the ledger lets go of it, nobody has the text any more. (It keeps the last change of each thing apart from all others, so both are filled.)
     assert!(is_stored(&desk, "Ada"));
-    desk.does(|cx| {
-        for n in 0..1_200 {
-            crate::ledger::chosen(cx, deckhand_protocol::command::library::LedgerKind::Prompt, Line::cleaned("chosen"), Line::cleaned(&format!("{}", n.min(600))), None, |change| {
-                MemoryUndo { change }.into()
-            });
-        }
-    });
+    prunes(&mut desk);
     looked_through(&mut desk);
     assert!(!is_stored(&desk, "Ada"));
     assert_eq!(lines(&mut desk, &mut window).0, ["-", "-"]);
@@ -910,4 +904,41 @@ fn in_some_order(seed: u64, steps: usize) -> [usize; 4] {
         }
     }
     came
+}
+
+fn prunes(desk: &mut Desk) {
+    desk.does(|cx| {
+        for n in 0..1_200 {
+            crate::ledger::chosen(cx, deckhand_protocol::command::library::LedgerKind::Prompt, Line::cleaned("chosen"), Line::cleaned(&format!("{}", n.min(600))), None, |change| {
+                MemoryUndo { change }.into()
+            });
+        }
+    });
+}
+
+#[test]
+fn a_short_entry_stays_forgotten_after_its_change_goes() {
+    let (mut desk, mut window) = a_desk();
+    let entry = does(&mut desk, &mut window, log_in(SITE, "ok")).unwrap().entry;
+    let query = super::asks::sql("SELECT text FROM timeline_entries");
+    assert_eq!(does(&mut desk, &mut window, query.clone()).unwrap().rows.len(), 1);
+    does(&mut desk, &mut window, forget_entry(&entry)).unwrap();
+    prunes(&mut desk);
+    looked_through(&mut desk);
+    assert!(does(&mut desk, &mut window, query).unwrap().rows.is_empty());
+    assert_eq!(does(&mut desk, &mut window, super::asks::search("ok")).unwrap().nowhere, Some(vec![Line::cleaned("ok")]));
+}
+
+#[test]
+fn neither_a_line_nor_a_nap_names_an_address() {
+    let (mut desk, mut window) = a_desk();
+    let address = "ada@mail.example.org";
+    for text in [address, "two", "three", "four"] {
+        does(&mut desk, &mut window, log(text)).unwrap();
+    }
+    let reply = reads(&mut desk, &mut window, whole());
+    assert!(!format!("{reply:?}").contains(address));
+    let task = does(&mut desk, &mut window, nap(&reply.nap.unwrap().block, address)).unwrap().nap.unwrap();
+    let task = does(&mut desk, &mut window, nap(&task.block, "others")).unwrap().nap.unwrap();
+    assert_eq!(task.halves[0].text, "[REDACTED EMAIL]");
 }

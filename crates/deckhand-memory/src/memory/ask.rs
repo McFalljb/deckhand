@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use deckhand_engine::limits::FAR_READS_MAX;
 use deckhand_files::{
     secrets::hidden_with_addresses,
     sqlite::{
@@ -30,6 +31,7 @@ use super::{
     forget::{Print, says_one_of},
     index::{self, Failed, in_index},
     note::rev_of,
+    sql::BLOCKS_MAX,
     timeline,
 };
 use crate::{
@@ -42,7 +44,7 @@ use crate::{
 };
 
 /// So many entries are read from the store at a time, for an index that lacks them.
-const ENTRIES: u32 = if cfg!(test) { 8 } else { 1000 };
+pub(super) const ENTRIES: u32 = if cfg!(test) { 8 } else { FAR_READS_MAX as u32 };
 
 /// **All that is told of memory goes through here:** no key and no mail address is told, wherever it stands. (That it is
 /// data and no order, whoever shows it says: `WRITTEN_BY` of the protocol.)
@@ -65,20 +67,26 @@ pub(super) struct Stands {
     of: String,
     notes: BTreeMap<String, String>,
     timelines: BTreeMap<String, db::Timeline>,
+    revisions: BTreeMap<TimelineId, u64>,
     days: u32,
 }
 impl Stands {
     fn now(model: &Model) -> Result<Self, Refusal> {
         let memory = model[Memory].is_readable()?;
         let notes = memory.notes.iter().map(|(id, note)| (id.to_string(), note.version.to_string())).collect();
-        let timelines = memory.timelines.iter().map(|(id, it)| (id.to_string(), db::Timeline { length: it.length, gone_by: it.gone_by(model).map(|change| change.to_string()).collect() }));
-        Ok(Self { of: model.engine.epoch().to_string(), notes, timelines: timelines.collect(), days: memory.days() })
+        let timelines = memory.timelines.iter().map(|(id, it)| (id.to_string(), db::Timeline { length: it.length, gone_by: it.gone_by(model, id).map(|change| change.to_string()).collect() }));
+        let revisions = memory.timelines.iter().map(|(id, it)| (id.clone(), it.revisions)).collect();
+        Ok(Self { revisions, of: model.engine.epoch().to_string(), notes, timelines: timelines.collect(), days: memory.days() })
     }
     /// Whether all that was so is so still. There can be more by now.
     fn is_still(&self, now: &Self) -> bool {
         let is_as_long = now.days == self.days || now.days == 0 || self.days != 0 && now.days > self.days;
         let is_there = |(id, it): (&String, &db::Timeline)| now.timelines.get(id).is_some_and(|now| now.length >= it.length && now.gone_by.is_subset(&it.gone_by));
-        self.of == now.of && is_as_long && self.notes.iter().all(|(id, version)| now.notes.get(id) == Some(version)) && self.timelines.iter().all(is_there)
+        self.of == now.of
+            && is_as_long
+            && self.revisions.iter().all(|(id, rev)| now.revisions.get(id) == Some(rev))
+            && self.notes.iter().all(|(id, version)| now.notes.get(id) == Some(version))
+            && self.timelines.iter().all(is_there)
     }
 }
 /// What was so as somebody asked.
@@ -108,7 +116,13 @@ pub(super) fn asks<Q: Question>(cx: &mut Cx<'_>, question: Q) -> Outcome<Q::Repl
 }
 fn waits<Q: Question>(cx: &mut Cx<'_>, question: Q, is_again: bool, brings: Brings) -> Outcome<Q::Reply> {
     let before = Before::now(cx, is_again)?;
-    let ask = question.ask(cx, &before.sees)?;
+    let mut ask = question.ask(cx, &before.sees)?;
+    // Reading entries can take this unit's whole budget. In that case the worker asks back for summaries.
+    if let Ask::Sql { blocks, .. } = &mut ask
+        && brings.entries.is_empty()
+    {
+        blocks.1 = timeline::summaries(cx, &before.sees, &mut blocks.0, BLOCKS_MAX)?;
+    }
     cx.wait(on::work(Asks { stands: before.stands.clone(), brings, ask }), Waits { question, before })
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -121,17 +135,28 @@ impl<Q: Question> Step for Waits<Q> {
     type Reply = Q::Reply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Came, Refusal>) -> Outcome<Q::Reply> {
         let Self { question, before } = self;
+        if !before.holds(cx)? {
+            return before.again(cx, question);
+        }
         match came? {
             Came::Lacks(lacks) => {
-                let brings = Brings::of(cx, lacks);
+                let brings = Brings::of(cx, lacks)?;
                 waits(cx, question, before.is_again, brings)
             }
             Came::WasBroken => {
                 index::is_empty_now(cx);
                 before.again(cx, question)
             }
-            Came::Got(got) if before.holds(cx)? => question.answer(cx, before, got),
-            Came::Got(_) => before.again(cx, question),
+            Came::Blocks(mut ask) => {
+                let Ask::Sql { blocks, .. } = &mut *ask else { unreachable!("only SQL reads blocks") };
+                // The order is newest first. Don't resume at an offset if entries were appended in the meantime.
+                if !blocks.0.is_empty() && before.stands.timelines != Stands::now(cx.model)?.timelines {
+                    return before.again(cx, question);
+                }
+                blocks.1 = timeline::summaries(cx, &before.sees, &mut blocks.0, BLOCKS_MAX)?;
+                cx.wait(on::work(Asks { stands: before.stands.clone(), brings: Brings::default(), ask: *ask }), Self { question, before })
+            }
+            Came::Got(got) => question.answer(cx, before, got),
         }
     }
 }
@@ -143,12 +168,19 @@ type Entries = Vec<(u32, i64, String)>;
 struct Brings {
     notes: Vec<db::Own>,
     /// Of these timelines what says one of these, and these entries.
-    goes: Vec<(String, Vec<Print>, BTreeSet<u32>)>,
+    goes: Vec<Goes>,
     /// Of a timeline, those from one entry up to another.
     entries: Vec<(String, (u32, u32), Entries)>,
 }
+#[derive(Debug, PartialEq)]
+struct Goes {
+    id: String,
+    changes: BTreeSet<String>,
+    prints: Vec<Print>,
+    numbers: BTreeSet<u32>,
+}
 impl Brings {
-    fn of(cx: &Cx<'_>, lacks: Lacks) -> Self {
+    fn of(cx: &Cx<'_>, lacks: Lacks) -> Result<Self, Refusal> {
         let memory = &cx.model[Memory];
         let note = |id: &String| {
             let note = memory.notes.get(&id.parse().ok()?)?;
@@ -156,10 +188,10 @@ impl Brings {
             let title = note.error.clone().unwrap_or_default();
             Some(db::Own { id: id.clone(), version: note.version.to_string(), owner: in_index(&note.owner), title, text: note.text.clone(), at: note.at.ms() / 1000, note: Some(facts) })
         };
-        let goes = |(id, changes): &(String, BTreeSet<String>)| {
-            let changes: Vec<ChangeId> = changes.iter().filter_map(|change| change.parse().ok()).collect();
-            let (prints, numbers) = timeline::forget::gone(cx.model, &id.parse().ok()?, &changes);
-            Some((id.clone(), prints, numbers))
+        let goes = |(id, changes): (String, BTreeSet<String>)| {
+            let applied: Vec<ChangeId> = changes.iter().map(|change| change.parse().expect("a change of ours")).collect();
+            let (prints, numbers) = timeline::forget::gone(cx.model, &id.parse().expect("a timeline of ours"), &applied);
+            Goes { id, changes, prints, numbers }
         };
         let mut room = ENTRIES;
         let mut entries = vec![];
@@ -168,12 +200,11 @@ impl Brings {
             if let Some((of, it)) = of.and_then(|of| Some((memory.timelines.get(&of)?, of))).map(|(it, of)| (of, it)).filter(|_| room > 0) {
                 let upto = it.length.min(from + room);
                 room -= upto - from;
-                // (one that can't be read is told by nobody)
-                let read = (*from..upto).filter_map(|number| timeline::entries(cx, &Sees::everything(), &of, number, 1).ok()?.pop());
-                entries.push((id.clone(), (*from, upto), read.map(|(number, entry)| (number, entry.at.ms() / 1000, entry.text)).collect()));
+                let read = timeline::entries(cx, &Sees::everything(), &of, *from, upto - from)?;
+                entries.push((id.clone(), (*from, upto), read.into_iter().map(|(number, entry)| (number, entry.at.ms() / 1000, entry.text)).collect()));
             }
         }
-        Self { notes: lacks.notes.iter().filter_map(note).collect(), goes: lacks.gone_by.iter().filter_map(goes).collect(), entries }
+        Ok(Self { notes: lacks.notes.iter().filter_map(note).collect(), goes: lacks.gone_by.into_iter().map(goes).collect(), entries })
     }
 }
 
@@ -239,10 +270,12 @@ pub(super) enum Got {
     Entries(Vec<(String, u32, i64, String)>),
     Tables(BTreeMap<String, Vec<String>>),
     /// And whether there was more than was looked at.
-    Rows(Answer, bool),
+    Rows(Result<Answer, Refusal>, bool),
 }
 enum Came {
     Lacks(Lacks),
+    /// The index is up to date. Read the next batch of summaries in a fresh unit.
+    Blocks(Box<Ask>),
     /// The index was damaged. There is a new one, with nothing in it.
     WasBroken,
     Got(Got),
@@ -270,8 +303,8 @@ impl Asks {
             let now = |id: &String| stands.timelines.get(id).cloned().unwrap_or_default();
             index.takes_own(&stands.of, &brings.notes)?;
             // (first what goes: what comes is as it is after that)
-            for (id, prints, numbers) in &brings.goes {
-                index.entries_go(&stands.of, id, &now(id), |number, text| numbers.contains(&number) || says_one_of(text, prints.iter().copied()))?;
+            for Goes { id, changes, prints, numbers } in &brings.goes {
+                index.entries_go(&stands.of, id, changes, |number, text| numbers.contains(&number) || says_one_of(text, prints.iter().copied()))?;
             }
             for (id, upto, entries) in &brings.entries {
                 index.takes_entries(&stands.of, id, &now(id), entries, *upto)?;
@@ -294,9 +327,10 @@ impl Asks {
             Ask::Skill { sees, id } => Got::Skill(index.skill(&sees, &id)?),
             Ask::Entries { sees } => Got::Entries(index.entries(&sees)?),
             Ask::Tables => Got::Tables(index.tables()?),
+            Ask::Sql { ref blocks, .. } if blocks.1 && blocks.0.len() < BLOCKS_MAX => return Ok(Came::Blocks(Box::new(ask))),
             Ask::Sql { sees, query, only, most, blocks, limits } => {
                 let (mut copy, is_cut) = index.snapshot(&sees, only.as_deref(), most, &blocks.0, limits)?;
-                Got::Rows(copy.query(&query, || false).map_err(|why| refused(&why))?, is_cut || blocks.1)
+                Got::Rows(copy.query(&query, || false).map_err(|why| refused(&why)), is_cut || blocks.1)
             }
         }))
     }

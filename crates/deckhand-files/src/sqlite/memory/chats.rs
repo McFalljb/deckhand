@@ -447,6 +447,7 @@ impl Index {
                 "two chats have one name",
                 "SELECT 1 FROM reading JOIN root ON root.id = reading.root WHERE tag IS NOT NULL GROUP BY tag HAVING count(DISTINCT harness || account || '/' || conversation) > 1".into(),
             ),
+            ("parts of one timeline disagree", "SELECT 1 FROM reading WHERE timeline IS NOT NULL GROUP BY timeline HAVING min(reader) <> max(reader) OR min(at) <> max(at)".into()),
             ("a chat is there twice", "SELECT 1 FROM chat GROUP BY tag HAVING count(*) > 1".into()),
             ("a piece is of no reading", format!("SELECT 1 FROM piece WHERE {reading} NOT IN (SELECT id FROM reading WHERE has_text UNION ALL SELECT reading FROM gone)")),
             ("a text is there and goes", "SELECT 1 FROM gone JOIN reading ON reading.id = gone.reading WHERE has_text".into()),

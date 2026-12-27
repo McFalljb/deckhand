@@ -790,7 +790,7 @@ fn if_most_of_it_goes_all_is_made_anew() {
 #[test]
 fn whoever_changes_what_goes_into_the_index_counts_up_its_number() {
     /// The number, and what the rules give: it goes with that number alone.
-    const RULES: (usize, &str) = (11, "308584da8cf8655e");
+    const RULES: (usize, &str) = (12, "308584da8cf8655e");
     let mut gives = vec![deckhand_files::sqlite::memory::INDEX.steps.concat()];
     // a chat of each harness, with something of all that is told apart in it
     let secret = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");
@@ -892,21 +892,23 @@ impl Rows {
         self.gone.values().any(|gone| *gone == word)
     }
     /// Until the index lacks nothing, some entries at a time. How often it was asked.
-    fn follow(&self, index: &mut Index) -> usize {
+    fn follow(&mut self, index: &mut Index, mut during: Option<(u64, usize)>) -> usize {
         let of = format!("store{}", self.of);
         let notes = self.notes.iter().map(|(id, (version, _))| (id.clone(), version.to_string())).collect();
-        let timelines = if self.entries.is_empty() { [].into() } else { [("tl_1".to_owned(), self.timeline())].into() };
         for n in 1.. {
+            let timelines = if self.entries.is_empty() { [].into() } else { [("tl_1".to_owned(), self.timeline())].into() };
             let lacks = index.follows(&of, &notes, &timelines).unwrap();
             index.check().unwrap();
-            if lacks == Default::default() {
+            if let Some((change, word)) = during.take() {
+                self.gone.insert(change, word);
+            } else if lacks == Default::default() {
                 return n;
             }
             let brings: Vec<_> = lacks.notes.iter().map(|id| note(id, self.notes[id].0, project("p"), WORDS[self.notes[id].1])).collect();
             index.takes_own(&of, &brings).unwrap();
             for (id, changes) in &lacks.gone_by {
                 let gone: Vec<_> = changes.iter().map(|change| WORDS[self.gone[&change.parse().unwrap()]]).collect();
-                index.entries_go(&of, id, &self.timeline(), |_, text| gone.contains(&text)).unwrap();
+                index.entries_go(&of, id, changes, |_, text| gone.contains(&text)).unwrap();
             }
             for (id, from) in &lacks.entries {
                 let upto = (*from + 2).min(self.entries.len() as u32);
@@ -933,53 +935,71 @@ enum Happens {
     OlderStore,
     Rebuilt,
     Asked,
+    DuringSync(usize),
 }
 
+fn changes() -> impl Strategy<Value = Vec<Happens>> {
+    prop::collection::vec(
+        prop_oneof![
+            3 => (0..3usize, 0..3usize).prop_map(|(n, word)| Happens::Note(n, word)),
+            1 => (0..3usize).prop_map(Happens::NoteGoes),
+            4 => (0..3usize).prop_map(Happens::Entry),
+            2 => (0..3usize).prop_map(Happens::Forgotten),
+            1 => Just(Happens::Undone),
+            1 => Just(Happens::OlderStore),
+            1 => Just(Happens::Rebuilt),
+            3 => Just(Happens::Asked),
+            2 => (0..3usize).prop_map(Happens::DuringSync),
+        ],
+        1..20,
+    )
+}
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+    #[test]
+    fn the_index_follows_the_cores_rows(all in changes()) { follows(all)?; }
+}
 proptest! {
     #![proptest_config(ProptestConfig { cases: 150, ..ProptestConfig::default() })]
-    /// Whatever happens to them, and whenever it is asked: it finds what there is then, and nothing else.
     #[test]
-    fn the_index_follows_the_cores_rows(all in prop::collection::vec(prop_oneof![
-        3 => (0..3usize, 0..3usize).prop_map(|(n, word)| Happens::Note(n, word)),
-        1 => (0..3usize).prop_map(Happens::NoteGoes),
-        4 => (0..3usize).prop_map(Happens::Entry),
-        2 => (0..3usize).prop_map(Happens::Forgotten),
-        1 => Just(Happens::Undone),
-        1 => Just(Happens::OlderStore),
-        1 => Just(Happens::Rebuilt),
-        3 => Just(Happens::Asked),
-    ], 1..20)) {
-        let (mut index, mut rows, mut change) = (Index::in_memory(), Rows::default(), 0);
-        let mut before = vec![rows.clone()];
-        for it in all.into_iter().chain([Happens::Asked]) {
-            change += 1;
-            match it {
-                Happens::Note(n, word) => _ = rows.notes.insert(format!("note_{n}"), (change, word)),
-                Happens::NoteGoes(n) => _ = rows.notes.remove(&format!("note_{n}")),
-                Happens::Entry(word) => rows.entries.push(word),
-                Happens::Forgotten(word) => _ = rows.gone.insert(change, word),
-                Happens::Undone => _ = rows.gone.pop_last(),
-                // (its changes get the same numbers again, for others: only its name says that it is another)
-                Happens::OlderStore => {
-                    rows = Rows { of: rows.of + 1, ..before[before.len() / 2].clone() };
-                    change = rows.notes.values().map(|it| it.0).chain(rows.gone.keys().copied()).max().unwrap_or(0);
-                }
-                Happens::Rebuilt => index.begin_again().unwrap(),
-                Happens::Asked => {
-                    rows.follow(&mut index);
-                    for (word, text) in WORDS.iter().enumerate() {
-                        let hits = index.search(&Sees::everything(), &[text], &Filter::default(), 0, 100).unwrap();
-                        let mut notes: Vec<_> = hits.iter().filter(|hit| hit.what == What::Note).map(|hit| hit.id.clone().unwrap()).collect();
-                        let mut entries: Vec<_> = hits.iter().filter(|hit| hit.what == What::Entry).map(|hit| hit.turn).collect();
-                        notes.sort();
-                        entries.sort_unstable();
-                        prop_assert_eq!((notes, entries), rows.has(word));
-                    }
+    #[ignore = "the same for long: more changes during a sync"]
+    fn the_index_follows_the_cores_rows_for_long(all in changes()) { follows(all)?; }
+}
+/// Whatever happens to them, and whenever it is asked: it finds what there is then, and nothing else.
+fn follows(all: Vec<Happens>) -> Result<(), TestCaseError> {
+    let (mut index, mut rows, mut change) = (Index::in_memory(), Rows::default(), 0);
+    let mut before = vec![rows.clone()];
+    let race = [Happens::Entry(0), Happens::Entry(1), Happens::Asked, Happens::Forgotten(0), Happens::DuringSync(1)];
+    for it in all.into_iter().chain(race).chain([Happens::Asked]) {
+        change += 1;
+        match it {
+            Happens::Note(n, word) => _ = rows.notes.insert(format!("note_{n}"), (change, word)),
+            Happens::NoteGoes(n) => _ = rows.notes.remove(&format!("note_{n}")),
+            Happens::Entry(word) => rows.entries.push(word),
+            Happens::Forgotten(word) => _ = rows.gone.insert(change, word),
+            Happens::Undone => _ = rows.gone.pop_last(),
+            // (its changes get the same numbers again, for others: only its name says that it is another)
+            Happens::OlderStore => {
+                rows = Rows { of: rows.of + 1, ..before[before.len() / 2].clone() };
+                change = rows.notes.values().map(|it| it.0).chain(rows.gone.keys().copied()).max().unwrap_or(0);
+            }
+            Happens::Rebuilt => index.begin_again().unwrap(),
+            Happens::Asked | Happens::DuringSync(_) => {
+                let during = if let Happens::DuringSync(word) = it { Some((change, word)) } else { None };
+                rows.follow(&mut index, during);
+                for (word, text) in WORDS.iter().enumerate() {
+                    let hits = index.search(&Sees::everything(), &[text], &Filter::default(), 0, 100).unwrap();
+                    let mut notes: Vec<_> = hits.iter().filter(|hit| hit.what == What::Note).map(|hit| hit.id.clone().unwrap()).collect();
+                    let mut entries: Vec<_> = hits.iter().filter(|hit| hit.what == What::Entry).map(|hit| hit.turn).collect();
+                    notes.sort();
+                    entries.sort_unstable();
+                    prop_assert_eq!((notes, entries), rows.has(word));
                 }
             }
-            before.push(rows.clone());
         }
+        before.push(rows.clone());
     }
+    Ok(())
 }
 
 /// Notes, skills and entries go by whose they are, in each question.
@@ -1048,7 +1068,8 @@ fn what_is_typed_finds_chats_by_all_of_the_words() {
     let names: Vec<String> = (0..60).map(|n| format!("c{n}")).chain(["elsewhere", "tool", "half", "helper"].map(String::from)).collect();
     let mut files: Vec<_> = names.iter().map(|name| file(&pi, name, 10)).collect();
     files.last_mut().unwrap().parent = Some(files[0].path.clone());
-    round(&mut index, &[(&pi, &files)], ALL, |name, _| {
+    let other = root(Harness::Pi, "/second");
+    round(&mut index, &[(&pi, &files), (&other, &[file(&other, "c59", 10)])], ALL, |name, _| {
         let folder = if name == "elsewhere" { "/chats/site" } else { "/chats" };
         let pieces = match name {
             "tool" => vec![piece(Said::ByUser, 1, 1, "alpha"), piece(Said::Call, 1, 1, "alpha beta")],
@@ -1095,4 +1116,16 @@ fn a_chat_that_nobody_has_read_is_on_the_list() {
     assert_eq!((list(&index, &all), list(&index, &theirs)), (vec![("old".into(), 10), ("new".into(), 5)], vec![("new".into(), 5)]));
     index.begins(std::slice::from_ref(&pi), &ALL, false).unwrap();
     assert_eq!(list(&index, &all), [("new".into(), 5)], "the next round says anew which there are");
+}
+
+#[test]
+fn a_new_part_cannot_speak_for_its_predecessor() {
+    let mut index = Index::in_memory();
+    let split = (1 << 18) - 1;
+    let old = Timeline { length: split, gone_by: ["10".into()].into() };
+    let now = Timeline { length: split + 1, gone_by: ["20".into()].into() };
+    index.takes_entries("store", "tl", &old, &[(0, 10, "stale".into())], (0, split)).unwrap();
+    index.takes_entries("store", "tl", &now, &[(split, 11, "new".into())], (split, split + 1)).unwrap();
+    let lacks = index.follows("store", &Default::default(), &[("tl".into(), now)].into()).unwrap();
+    assert_eq!(lacks.entries, [("tl".to_owned(), 0)]);
 }

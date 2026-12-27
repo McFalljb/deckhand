@@ -62,7 +62,7 @@ fn lines(all: &[Value]) -> String {
     all.iter().map(|line| format!("{line}\n")).collect()
 }
 /// As zstd writes what it can't make smaller: a window of 2 MiB, and blocks with their length and whether each is the last.
-fn packed(text: &[u8]) -> Vec<u8> {
+pub(in crate::memory) fn packed(text: &[u8]) -> Vec<u8> {
     let parts: Vec<&[u8]> = if text.is_empty() { vec![text] } else { text.chunks(1 << 17).collect() };
     let block = |(n, part): (usize, &&[u8])| [&(part.len() << 3 | usize::from(n + 1 == parts.len())).to_le_bytes()[..3], part].concat();
     let blocks = parts.iter().enumerate().flat_map(block);

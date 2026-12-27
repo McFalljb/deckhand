@@ -4,7 +4,7 @@
 //! that is built anew, or of an older copy of the store, comes to the same.
 
 use super::{Error, Index, Owner, What, chats::owner_in, number::Number};
-use crate::{secrets::hidden, transcript::PIECE};
+use crate::{secrets::hidden_with_addresses, transcript::PIECE};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,7 +71,8 @@ impl Index {
         lacks.notes = notes.keys().filter(|id| !had.contains(*id)).cloned().collect();
 
         let known = {
-            let mut own = change.prepare_cached("SELECT timeline, max(at), max(reader) FROM reading WHERE timeline IS NOT NULL GROUP BY timeline")?;
+            let mut own =
+                change.prepare_cached("SELECT timeline, max(at), iif(min(at) = max(at) AND min(reader) = max(reader), min(reader), '') FROM reading WHERE timeline IS NOT NULL GROUP BY timeline")?;
             own.query_map([], |row| Ok((row.get::<_, String>(0)?, (row.get::<_, u32>(1)?, row.get::<_, String>(2)?))))?.collect::<Result<BTreeMap<_, _>, _>>()?
         };
         for (id, (at, reader)) in &known {
@@ -103,7 +104,8 @@ impl Index {
             let owner = owner_in(store, &it.owner)?;
             let owner: [u8; 8] = store.prepare_cached("SELECT tag FROM owner WHERE id = ?1")?.query_row([owner], |row| row.get(0))?;
             let what = if it.note.is_some() { What::Note } else { What::Skill };
-            let text = hidden(&it.text);
+            let text = hidden_with_addresses(&it.text);
+            let title = hidden_with_addresses(&it.title);
             // (a note is one piece, however long it is)
             let parts: Vec<_> = if it.note.is_some() { vec![text.into_owned()] } else { crate::transcript::Clean::of(&text).in_parts(PIECE).map(|part| part.to_string()).collect() };
             let sql = "INSERT INTO reading (owner, path, disk, file, size, modified, at, ends, is_end, has_text, pieces, reader) VALUES (?1, ?2, 0, 0, 0, 0, 0, x'', 1, 1, ?3, ?4) RETURNING id";
@@ -111,10 +113,10 @@ impl Index {
             for (part, place) in parts.iter().zip(1..Number::PLACES) {
                 let piece = Number { reading, place, what }.id();
                 let sql = "INSERT INTO piece (id, at, title, body) VALUES (?1, ?2, ?3, ?4)";
-                change.prepare_cached(sql)?.execute(params![piece, it.at, hidden(&it.title), part])?;
+                change.prepare_cached(sql)?.execute(params![piece, it.at, title, part])?;
                 if let Some(NoteFacts { revision, is_pinned, is_locked }) = &it.note {
                     let sql = "INSERT INTO note (piece, id, revision, is_pinned, is_locked, error) VALUES (?1, ?2, ?3, ?4, ?5, nullif(?6, ''))";
-                    change.prepare_cached(sql)?.execute(params![piece, it.id, revision, is_pinned, is_locked, hidden(&it.title)])?;
+                    change.prepare_cached(sql)?.execute(params![piece, it.id, revision, is_pinned, is_locked, title])?;
                 }
             }
         }
@@ -125,11 +127,12 @@ impl Index {
     /// time and its text. `now`: as [`Index::follows`] was told. If the index is another one by now, nothing goes in.
     pub fn takes_entries(&mut self, of: &str, timeline: &str, now: &Timeline, all: &[(u32, i64, String)], (from, upto): (u32, u32)) -> Result<(), Error> {
         let change = self.index.transaction()?;
-        let at: Option<u32> = change.prepare_cached("SELECT max(at) FROM reading WHERE timeline = ?1")?.query_row([timeline], |row| row.get(0))?;
-        if at.unwrap_or(0) != from {
+        let reader = serde_json::Value::from_iter([of].into_iter().chain(now.gone_by.iter().map(String::as_str))).to_string();
+        // All parts must have reached exactly this point in this store, including any forgets applied since the request.
+        let sql = "SELECT coalesce(min(at = ?2 AND reader = ?3), ?2 = 0) FROM reading WHERE timeline = ?1";
+        if !change.prepare_cached(sql)?.query_row(params![timeline, from, reader], |row| row.get::<_, bool>(0))? {
             return Ok(());
         }
-        let reader = serde_json::Value::from_iter([of].into_iter().chain(now.gone_by.iter().map(String::as_str))).to_string();
         let mut readings = BTreeMap::new();
         // (also if there is none left in it: then it is known up to there)
         for part in all.iter().map(|it| it.0).chain(upto.checked_sub(1)).map(|number| Number::of_entry(number).0) {
@@ -144,32 +147,47 @@ impl Index {
         for (number, at, text) in all {
             let (part, place) = Number::of_entry(*number);
             let reading = readings[&part];
-            change.prepare_cached("INSERT INTO piece (id, at, body) VALUES (?1, ?2, ?3)")?.execute(params![Number { reading, place, what: What::Entry }.id(), at, hidden(text)])?;
+            change.prepare_cached("INSERT INTO piece (id, at, body) VALUES (?1, ?2, ?3)")?.execute(params![Number { reading, place, what: What::Entry }.id(), at, hidden_with_addresses(text)])?;
             change.prepare_cached("UPDATE reading SET pieces = pieces + 1 WHERE id = ?1")?.execute([reading])?;
         }
         change.prepare_cached("UPDATE reading SET at = ?2 WHERE timeline = ?1")?.execute(params![timeline, upto])?;
         Ok(change.commit()?)
     }
-    /// The entries of a timeline that say something that was forgotten go. From then on it is as `now` says.
-    pub fn entries_go(&mut self, of: &str, timeline: &str, now: &Timeline, says: impl Fn(u32, &str) -> bool) -> Result<(), Error> {
+    /// The entries of a timeline that say something that was forgotten go. Only the changes actually compared are marked as applied.
+    pub fn entries_go(&mut self, of: &str, timeline: &str, changes: &BTreeSet<String>, says: impl Fn(u32, &str) -> bool) -> Result<(), Error> {
         let change = self.index.transaction()?;
+        let reader: Option<String> =
+            change.prepare_cached("SELECT min(reader) FROM reading WHERE timeline = ?1 HAVING min(reader) = max(reader)")?.query_row([timeline], |row| row.get(0)).optional()?;
+        let Some(mut applied) = reader.and_then(|reader| gone_by(of, &reader)) else { return Ok(()) };
+        applied.extend(changes.iter().cloned());
         let sql = format!("SELECT piece.id, reading.path, body FROM reading JOIN piece ON piece.id BETWEEN reading.id {0} AND (reading.id {0}) + ?2 WHERE timeline = ?1", Number::BEGINS);
         let mut gone = vec![];
+        let mut must_read = false;
         {
             let mut all = change.prepare_cached(&sql)?;
             let mut all = all.query(params![timeline, Number::all_of(0)[1]])?;
             while let Some(row) = all.next()? {
                 let number = Number::of(row.get(0)?);
-                if says(number.entry(part(timeline, row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?)), row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?) {
+                let text = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
+                // A print is of the original text. If the index has only a redaction, read the timeline anew from the store.
+                if text.contains("[REDACTED") {
+                    must_read = true;
+                    break;
+                }
+                if says(number.entry(part(timeline, row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?)), text) {
                     gone.push(number);
                 }
             }
+        }
+        if must_read {
+            change.prepare_cached("DELETE FROM reading WHERE timeline = ?1")?.execute([timeline])?;
+            return Ok(change.commit()?);
         }
         for number in gone {
             change.prepare_cached("DELETE FROM piece WHERE id = ?1")?.execute([number.id()])?;
             change.prepare_cached("UPDATE reading SET pieces = pieces - 1 WHERE id = ?1")?.execute([number.reading])?;
         }
-        let reader = serde_json::Value::from_iter([of].into_iter().chain(now.gone_by.iter().map(String::as_str))).to_string();
+        let reader = serde_json::Value::from_iter([of].into_iter().chain(applied.iter().map(String::as_str))).to_string();
         change.prepare_cached("UPDATE reading SET reader = ?2 WHERE timeline = ?1")?.execute(params![timeline, reader])?;
         Ok(change.commit()?)
     }

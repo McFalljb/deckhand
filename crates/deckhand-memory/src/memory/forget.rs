@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use deckhand_protocol::{
     error::{ErrorCode, Refusal},
-    id::{ChangeId, NoteId},
+    id::{ChangeId, NoteId, TimelineId},
     text::Sha256,
 };
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,9 @@ pub struct Forgotten {
     /// The note that it was: an import passes it over, whatever it says by then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) note: Option<NoteId>,
+    /// Still identifies an entry too short for a print, even after its undo has left the ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) entry: Option<(TimelineId, u32)>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Print {
@@ -135,7 +138,7 @@ pub fn is_forgotten_by(model: &Model, change: ChangeId, whose: &Whose, text: &st
 /// brought it back.
 pub(super) fn forgets(cx: &mut Cx<'_>, id: &NoteId, note: &Note, undoes: Option<ChangeId>) -> ChangeId {
     let change = writes(cx, "forgotten", id, None, undoes, false);
-    let row = Forgotten { owner: Some(Whose::Of(note.owner.clone())), text: Print::of(&folded(&note.text)), note: Some(id.clone()) };
+    let row = Forgotten { owner: Some(Whose::Of(note.owner.clone())), text: Print::of(&folded(&note.text)), note: Some(id.clone()), entry: None };
     cx.model[Memory].forgotten.insert(change, row);
     timeline::forget::forgotten(cx, change);
     cx.tell(News::Forgotten(change));
@@ -144,7 +147,7 @@ pub(super) fn forgets(cx: &mut Cx<'_>, id: &NoteId, note: &Note, undoes: Option<
 /// This is forgotten for everybody, by whoever brings notes in: its text, the note that it was, or both. That comes before the first note, and
 /// takes away what says it by then.
 pub fn brings_forgotten(cx: &mut Cx<'_>, text: &str, note: Option<NoteId>) {
-    let row = Forgotten { owner: None, text: Print::of(&folded(text)), note };
+    let row = Forgotten { owner: None, text: Print::of(&folded(text)), note, entry: None };
     if row.text.is_none() && row.note.is_none() || cx.model[Memory].forgotten.iter().any(|(_, it)| *it == row) {
         return;
     }

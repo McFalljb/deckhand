@@ -192,6 +192,9 @@ impl Work for Reads {
     fn work(self, outside: &mut dyn Outside) -> Result<Page, Refusal> {
         let (mut page, mut place, mut bytes, mut last) = (Page::default(), 0, 0, None);
         pieces(outside, &self.file, &self.conversation, |piece| {
+            if !self.tools && piece.what == Said::Call {
+                return true;
+            }
             let (at, is) = (place, (piece.turn, piece.what));
             place += 1;
             let begins = last != Some(is) || piece.what == Said::Call;
@@ -199,7 +202,7 @@ impl Work for Reads {
             if self.turns.is_some_and(|turns| piece.turn > turns.last()) {
                 return false;
             }
-            let is_wanted = at >= self.after && self.turns.is_none_or(|turns| piece.turn >= turns.first()) && (self.tools || piece.what != Said::Call);
+            let is_wanted = at >= self.after && self.turns.is_none_or(|turns| piece.turn >= turns.first());
             if !is_wanted || self.turns.is_none() && !begins {
                 return true;
             }

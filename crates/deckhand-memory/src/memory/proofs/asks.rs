@@ -5,10 +5,10 @@ use deckhand_protocol::{
     command::{
         CommandArgs,
         desk::{ConversationSearch, ConversationSearchReply},
-        library::{Cell, MemoryExport, MemoryHit, MemoryKind, MemoryNote, MemoryOpen, MemoryOpenReply, MemoryRebuild, MemorySearch, MemorySearchReply, MemorySql, SqlReply},
+        library::{Cell, MemoryExport, MemoryForgetBlock, MemoryHit, MemoryKind, MemoryNote, MemoryOpen, MemoryOpenReply, MemoryRebuild, MemorySearch, MemorySearchReply, MemorySql, SqlReply},
     },
     id::SkillId,
-    memory::{EntryRef, MemoryRef, NoteRev, Turns},
+    memory::{BlockRef, EntryRef, MemoryRef, NoteRev, Turns},
     message::{CoreMessage, Finally, Finished, ResultMessage, Said as Told},
     number::{Count, Positive},
     text::Line,
@@ -42,7 +42,7 @@ fn open(what: &MemoryRef) -> MemoryOpen {
 fn with_tools(what: &MemoryRef) -> MemoryOpen {
     MemoryOpen { tools: Some(true), ..open(what) }
 }
-fn sql(query: &str) -> MemorySql {
+pub(super) fn sql(query: &str) -> MemorySql {
     MemorySql { query: Some(query.parse().unwrap()), conversation: None, limit: Positive::new(1000) }
 }
 fn typed(words: &str, project: Option<ProjectId>) -> ConversationSearch {
@@ -441,12 +441,14 @@ fn every_way(which: usize) {
                 assert_eq!((library.in_texts(&column(&reply)), reply.truncated, reply.chats_left_out), (no_skills, false, false), "{name}: a query");
                 may_query.insert(case.name);
             }
+            desk.does(|cx| workspace::holds(cx, [(workspace::Held::Chats, place("/w/mono/site"))]));
             if let Ok(reply) = asks_with_a_yes(&mut desk, &mut window, &mut who, typed("marker", Some(project(SITE)))) {
                 assert!(["the user here", "a browser", "the user of another machine"].contains(&case.name), "{name}");
                 let hits: BTreeSet<_> = reply.hits.into_iter().collect();
                 let theirs = library.all.iter().filter(|it| it.name.starts_with("speech") && it.name.ends_with(": its project") && should.contains(&*it.name));
                 assert_eq!(hits, theirs.map(|it| if let MemoryRef::Chat(chat, _) = &it.open { chat.clone() } else { panic!("a chat") }).collect(), "{name}: old chats");
             }
+            desk.does(|cx| workspace::holds(cx, []));
         }
     }
     let all: BTreeSet<_> = cases().into_iter().skip(which).step_by(PARTS).map(|case| case.name).collect();
@@ -641,6 +643,7 @@ fn what_never_stays_is_refused_without_a_word_of_it() {
 #[test]
 fn an_answer_that_nobody_took_isnt_kept() {
     let (mut desk, mut window, mut agent) = a_shop();
+    desk.does(|cx| workspace::holds(cx, [(workspace::Held::Chats, place("/w/mono/shop"))]));
     let commands: [Command; 2] = [search(CANARY).into(), open(&turns("shopchat", 1, 1)).into()];
     for (who, commands) in [(&mut agent, Vec::from(commands)), (&mut window, vec![sql("SELECT body FROM events").into(), typed(CANARY, Some(project(SHOP))).into()])] {
         let asked = commands.len();
@@ -802,7 +805,10 @@ fn whoever_asks_brings_what_the_index_lacks() {
     // what sums them up is read in the timeline and by a query, and found by no search
     let reply = does(&mut desk, &mut window, search("Sum")).unwrap();
     assert_eq!((reply.hits.len(), reply.nowhere), (0, Some(vec![Line::cleaned("Sum")])));
-    assert!(column_of(&mut desk, &mut window, "SELECT summary FROM timeline_blocks").iter().all(|it| it.starts_with("Sum of ")));
+    let summaries = column_of(&mut desk, &mut window, "SELECT summary FROM timeline_blocks");
+    assert_eq!(summaries.len(), 20);
+    assert!(summaries.iter().all(|it| it.starts_with("Sum of ")));
+    assert_eq!(summaries.iter().collect::<BTreeSet<_>>().len(), 20);
     desk.there.0.borrow().index.as_ref().unwrap().is_spoiled();
     // (a chat is there again once it is read)
     let reply = meanwhile(&mut desk, &mut window, search("marker 7")).unwrap();
@@ -927,7 +933,8 @@ fn no_way_tells_a_key_or_an_address() {
     desk.there.0.borrow_mut().index.as_mut().unwrap().takes_own("skills", &[skill]).unwrap();
     let entry = MemoryRef::Entry(EntryRef { timeline: "tl_a1".parse().unwrap(), number: 0, rev: NoteRev([0; 4]) });
     let mut heard = vec![];
-    for search in [search("marker"), search(""), search(key), search(address)] {
+    assert!(does(&mut desk, &mut window, search(address)).unwrap().hits.is_empty());
+    for search in [search("marker"), search(""), search(key)] {
         heard.push(format!("{:?}", does(&mut desk, &mut window, search).unwrap()));
     }
     for what in [with_tools(&turns("long", 1, 1)), open(&chat("long")), open(&MemoryRef::Note(note.note, None)), open(&entry), open(&MemoryRef::Skill("deploy".parse().unwrap()))] {
@@ -1093,13 +1100,20 @@ fn a_query_from(who: fn(&mut Desk) -> Someone) {
     has_chats(&mut desk, &chats);
     plants(&mut desk, "note_a1", a_note(Owner::Unknown, "a note of nobody's"));
     plants(&mut desk, "note_a2", a_note(Owner::Everyone, "a note of everyone's"));
+    plants(&mut desk, "note_a3", a_note(Owner::Folder(place("/w/private/ada@mail.example.org")), "a folder note"));
     does(&mut desk, &mut window, log_in(SITE, "an entry")).unwrap();
     let all = "SELECT body FROM events UNION ALL SELECT text FROM notes UNION ALL SELECT text FROM timeline_entries ORDER BY 1";
     let mut who = who(&mut desk);
     let mut query = |who: &mut Someone, query: &str| column(&does(&mut desk, who, sql(query)).unwrap());
     let everything = query(&mut window, all);
-    assert!(everything.len() == 7, "{everything:?}");
-    assert_eq!(query(&mut who, all), ["a note of everyone's", "said in chosen"]);
+    assert!(everything.len() == 8, "{everything:?}");
+    assert_eq!(query(&mut who, all), ["a folder note", "a note of everyone's", "said in chosen"]);
+    assert_eq!(query(&mut who, "SELECT project || ':' || coalesce(account, '') FROM sessions"), ["site:"]);
+    assert_eq!(query(&mut who, "SELECT instr(project, '/w/') + instr(coalesce(account,''), 'chosen') FROM sessions"), ["0"]);
+    assert_eq!(query(&mut who, "SELECT folder FROM notes WHERE owner='folder'"), ["[REDACTED EMAIL]"]);
+    for user in [&mut window, &mut who] {
+        assert_eq!(query(user, "SELECT instr(folder, 'ada@') FROM notes WHERE owner='folder'"), ["0"]);
+    }
     assert_eq!(query(&mut who, "SELECT count(*) FROM sessions WHERE tool_calls IS NULL AND failed_calls IS NULL AND outcome IS NULL AND ended_in_error IS NULL"), ["1"]);
     assert_eq!(query(&mut who, "SELECT count(*) FROM sessions"), ["1"]);
 }
@@ -1136,7 +1150,10 @@ fn what_is_typed_finds_old_chats_of_that_folder() {
         assert_eq!(serial, Count::from(7u32));
         hits.iter().map(|it| it.local.to_string()).collect::<BTreeSet<_>>()
     };
+    desk.does(|cx| workspace::holds(cx, [(workspace::Held::Chats, place("/w/mono/site"))]));
     let site = Some(project(SITE));
+    assert_eq!(find(&mut desk, &mut window, "beta alpha", None), ["both", "otheraccount"].map(String::from).into());
+    assert!(does(&mut desk, &mut window, typed("alpha", Some(project(SHOP)))).is_err());
     assert_eq!(find(&mut desk, &mut window, "beta alpha", site), ["both", "otheraccount"].map(String::from).into());
     assert_eq!(find(&mut desk, &mut window, "tooled", site), BTreeSet::new());
     let mut browser = desk.browser();
@@ -1328,4 +1345,126 @@ fn what_was_put_in_a_chats_place_is_never_read() {
         let why = does(&mut desk, &mut window, open(&turns(name, 1, 1))).unwrap_err();
         assert!(!why.message().contains("secret") && !why.message().contains("/srv/keys"), "{name}: {why}");
     }
+}
+
+#[test]
+fn two_forgets_during_one_sync_take_both_entries() {
+    let (mut desk, mut window) = a_desk();
+    let [first, second] = ["first", "second"].map(|text| does(&mut desk, &mut window, log_in(SITE, text)).unwrap().entry);
+    let query = sql("SELECT text FROM timeline_entries");
+    assert_eq!(does(&mut desk, &mut window, query.clone()).unwrap().rows.len(), 2);
+    does_at_once(&mut desk, &mut window, forget_entry(&first)).unwrap();
+    desk.asks(&mut window, query.clone());
+    does_at_once(&mut desk, &mut window, forget_entry(&second)).unwrap();
+    rests(&mut desk);
+    assert!(told::<MemorySql>(&mut desk, &mut window).unwrap().unwrap().rows.is_empty());
+    assert!(does(&mut desk, &mut window, query).unwrap().rows.is_empty());
+}
+
+#[test]
+fn a_summary_forgotten_during_a_query_is_not_told() {
+    let (mut desk, mut window) = a_desk();
+    brought(&mut desk, "tl_a1", site(), &["one".into(), "two".into()]).unwrap();
+    let query = sql("SELECT summary FROM timeline_blocks WHERE summary IS NOT NULL");
+    assert_eq!(does(&mut desk, &mut window, query.clone()).unwrap().rows.len(), 1);
+    desk.asks(&mut window, query);
+    let block = BlockRef::new("tl_a1".parse().unwrap(), 0, 2, 3).unwrap();
+    does_at_once(&mut desk, &mut window, MemoryForgetBlock { block }).unwrap();
+    rests(&mut desk);
+    assert!(told::<MemorySql>(&mut desk, &mut window).unwrap().unwrap().rows.is_empty());
+}
+
+#[test]
+fn a_query_error_about_a_forgotten_row_is_not_told() {
+    let (mut desk, mut window) = a_desk();
+    let note = does(&mut desk, &mut window, MemoryNote { owner: Some(for_all()), ..new(CANARY) }).unwrap().note;
+    let query = sql("SELECT json_extract('{}', text) FROM notes");
+    assert!(does(&mut desk, &mut window, query.clone()).unwrap_err().message().contains(CANARY));
+    desk.asks(&mut window, query);
+    does_at_once(&mut desk, &mut window, forget(note)).unwrap();
+    rests(&mut desk);
+    assert!(told::<MemorySql>(&mut desk, &mut window).unwrap().unwrap().rows.is_empty());
+}
+
+#[test]
+fn a_query_error_is_kept_without_its_row() {
+    let (mut desk, mut window) = a_desk();
+    does(&mut desk, &mut window, MemoryNote { owner: Some(for_all()), ..new(CANARY) }).unwrap();
+    desk.asks(&mut window, sql("SELECT json_extract('{}', text) FROM notes"));
+    rests(&mut desk);
+    desk.leaves(&window);
+    desk.comes_back(&mut window);
+    let why = told::<MemorySql>(&mut desk, &mut window).unwrap().unwrap_err();
+    assert!(why.code() == ErrorCode::BadArguments && !why.message().contains(CANARY), "{why}");
+    assert!(desk.there.0.borrow().store.iter().all(|(key, row)| key.0 == "notes" || !row.contains(CANARY)));
+}
+
+#[test]
+fn a_queued_export_writes_no_forgotten_note() {
+    let (mut desk, mut window) = a_desk();
+    let note = does(&mut desk, &mut window, MemoryNote { owner: Some(for_all()), ..new(CANARY) }).unwrap().note;
+    desk.does(|cx| {
+        for n in 0..deckhand_engine::limits::workers(crate::engine::io::Pool::Files).0 {
+            crate::probe::begin_to_save(cx, &format!("/w/busy{n}"), "x").unwrap();
+        }
+    });
+    desk.asks(&mut window, MemoryExport { folder: "/w/out".parse().unwrap() });
+    while desk.is_at_work("Asks") {
+        desk.works("Asks");
+    }
+    assert!(!desk.is_at_work("Writes"));
+    does_at_once(&mut desk, &mut window, forget(note)).unwrap();
+    rests(&mut desk);
+    assert!(files(&desk).get("/w/out/everyone.md").is_none());
+    assert!(told::<MemoryExport>(&mut desk, &mut window).unwrap().is_err());
+}
+
+#[test]
+fn unreadable_entries_and_summaries_are_not_cached_as_absent() {
+    for broken in ["tl_a1.0000000001", "tl_a1.0000000000.2"] {
+        let (mut desk, mut window) = a_desk();
+        brought(&mut desk, "tl_a1", site(), &["one".into(), "two".into()]).unwrap();
+        desk.there.0.borrow_mut().broken = Some(broken);
+        let query = sql("SELECT summary FROM timeline_blocks UNION ALL SELECT text FROM timeline_entries ORDER BY 1");
+        let failed = does(&mut desk, &mut window, query.clone());
+        desk.there.0.borrow_mut().broken = None;
+        assert_eq!(column(&does(&mut desk, &mut window, query).unwrap()), ["Sum of 0-1", "one", "two"]);
+        assert!(failed.is_err(), "{broken}: {failed:?}");
+    }
+}
+
+#[test]
+fn hidden_calls_do_not_count_in_a_prose_cursor() {
+    let (mut desk, _) = a_desk();
+    let long = answers(&"words ".repeat(9000));
+    let chats = [a_chat(&desk, "plain", vec![asks_for("Start"), long.clone()]), a_chat(&desk, "tools", vec![asks_for("Start"), ran("./a", "Error: hidden", true), long])];
+    has_chats(&mut desk, &chats);
+    let mut browser = desk.browser();
+    let [plain, tools] = ["plain", "tools"].map(|name| does(&mut desk, &mut browser, open(&turns(name, 1, 2))).unwrap());
+    assert!(plain.after.is_some());
+    assert_eq!(plain.text, tools.text);
+    assert_eq!(plain.after, tools.after);
+}
+
+#[test]
+fn different_reset_times_are_one_session_error() {
+    let (mut desk, mut window) = a_desk();
+    for hour in [12, 18] {
+        let name = format!("limited{hour}");
+        let chat = ChatFile { harness: Harness::Pi, ..a_chat(&desk, &name, vec![asks_for("Try")]).0 };
+        let error =
+            json!({"type":"message", "timestamp":iso(chat.at), "message":{"role":"assistant", "stopReason":"error", "errorMessage":format!("API quota exceeded, resets at {hour}:00"), "content":[]}});
+        files(&desk).put(format!("/pi/sessions/--w--/2026-12-01T10_limited{hour}.jsonl"), format!("{}{error}\n", chat.text()));
+    }
+    has_chats(&mut desk, &[]);
+    assert_eq!(column_of(&mut desk, &mut window, "SELECT end_error_sig FROM sessions GROUP BY end_error_sig HAVING count(DISTINCT end_error) = 2"), ["session:rate_limit"]);
+}
+
+#[test]
+fn a_packed_chat_opens_across_blocks() {
+    let (mut desk, mut window) = a_desk();
+    let text = ChatFile { harness: Harness::Codex, ..a_chat(&desk, "packed", vec![asks_for(&"padding ".repeat(20000)), answers("After the first compressed block.")]).0 }.text();
+    files(&desk).put("/acc/codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-packed.jsonl.zst", index::proofs::packed(text.as_bytes()));
+    has_chats(&mut desk, &[]);
+    assert_eq!(does(&mut desk, &mut window, open(&turns("packed", 2, 2))).unwrap().text, "[2 agent]\nAfter the first compressed block.");
 }

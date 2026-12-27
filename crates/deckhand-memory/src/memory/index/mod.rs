@@ -17,7 +17,7 @@
 pub(super) mod chat;
 mod look;
 #[cfg(test)]
-mod proofs;
+pub(super) mod proofs;
 
 use std::{
     cmp::Reverse,
@@ -160,6 +160,7 @@ pub fn finds(model: &Model, now: Now, sees: &Sees) -> db::Sees {
     let Sees { notes, skills, nobodys, speech, calls, sign_ins, own, changes: _, changes_locked: _, timelines, logs: _, naps: _, curates: _ } = sees;
     let owners = |those| all_of(those, |owner| Some(in_index(owner)));
     db::Sees {
+        labels: Some(BTreeMap::new()),
         notes: owners(notes),
         skills: owners(skills),
         nobodys: *nobodys,

@@ -57,6 +57,53 @@ pub struct Work {
     pub end_error: Option<Clean>,
 }
 
+impl Work {
+    /// Group equivalent session endings without the provider's reset time, file names or varying numbers.
+    pub(crate) fn end_error_sig(&self) -> Option<String> {
+        let error = self.end_error.as_ref()?.to_lowercase();
+        if error.contains("[redacted") {
+            return Some("<secret_redacted>".into());
+        }
+        let has = |words: &[&str]| words.iter().any(|word| error.contains(word));
+        let family = if has(&["rate_limit", "rate limit", "quota exceeded", "usage limit", "hit your limit", "too many requests", "http 429", "status 429"]) {
+            "rate_limit"
+        } else if error.contains("read-only session") && error.contains("mutating commands") {
+            "read_only_blocked"
+        } else if error.contains("blocked:") && error.contains("sleep") {
+            "blocked_sleep"
+        } else if has(&["modulenotfounderror:", "importerror:"]) {
+            "python_import_error"
+        } else if error.contains("sed:") && error.contains("invalid command code") {
+            "sed_invalid_command"
+        } else if has(&["text not found", "could not find the exact text", "old_string not found", "could not find edits["]) {
+            return Some("edit:text_not_found".into());
+        } else if has(&["clang: error:", "undefined symbols for architecture", "ld: symbol(s) not found"]) {
+            "compiler_linker_error"
+        } else if has(&["enoent", "no such file or directory", "file does not exist"]) {
+            "enoent"
+        } else if has(&["command timed out", "timed out after"]) {
+            "timeout"
+        } else if error.contains("working directory") && error.contains("no longer exists") {
+            "cwd_missing"
+        } else {
+            let words = error
+                .split_whitespace()
+                .map(|word| {
+                    if word.contains('/') {
+                        "<path>"
+                    } else if word.starts_with(|c: char| c.is_ascii_digit()) {
+                        "<n>"
+                    } else {
+                        word
+                    }
+                })
+                .collect::<Vec<_>>();
+            return Some(format!("session:{}", words.join(" ").trim_end_matches('.')));
+        };
+        Some(format!("session:{family}"))
+    }
+}
+
 /// A thing in a chat, as it stands there: **with its secrets.** Who keeps or shows any of it makes it [`Clean`].
 #[derive(Clone, PartialEq, Debug)]
 pub struct Part<'a> {

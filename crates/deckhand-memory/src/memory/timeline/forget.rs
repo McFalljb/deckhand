@@ -78,8 +78,9 @@ impl Timeline {
         takes.filter_map(|(change, _)| Some((*change, model[Memory].forgotten.get(change)?.text?)))
     }
     /// By which changes something may be gone from it: those that count for it, and those that hold an entry.
-    pub(in crate::memory) fn gone_by<'a>(&'a self, model: &'a Model) -> impl Iterator<Item = ChangeId> + 'a {
-        let count = model[Memory].forgotten.iter().filter(|(_, it)| it.text.is_some() && it.counts_for(&self.owner)).map(|(change, _)| *change);
+    pub(in crate::memory) fn gone_by<'a>(&'a self, model: &'a Model, id: &'a TimelineId) -> impl Iterator<Item = ChangeId> + 'a {
+        let count =
+            model[Memory].forgotten.iter().filter(move |(_, it)| it.entry.as_ref().is_some_and(|(of, _)| of == id) || it.text.is_some() && it.counts_for(&self.owner)).map(|(change, _)| *change);
         count.chain(self.holds.iter().copied())
     }
     /// Entries still go or come back.
@@ -107,8 +108,8 @@ pub(in crate::memory) fn forgotten(cx: &mut Cx<'_>, change: ChangeId) {
 /// What these changes took out of a timeline: whatever says one of these, and these entries.
 pub(in crate::memory) fn gone(model: &Model, id: &TimelineId, changes: &[ChangeId]) -> (Vec<Print>, BTreeSet<u32>) {
     let memory = &model[Memory];
-    let named = changes.iter().filter_map(|change| memory.entries_went.get(change)).filter(|went| went.timeline == *id && !went.is_back);
-    (changes.iter().filter_map(|change| memory.forgotten.get(change)?.text).collect(), named.map(|went| went.number).collect())
+    let named = changes.iter().filter_map(|change| memory.forgotten.get(change)?.entry.as_ref()).filter(|(of, _)| of == id);
+    (changes.iter().filter_map(|change| memory.forgotten.get(change)?.text).collect(), named.map(|(_, number)| *number).collect())
 }
 /// It was undone.
 pub(in crate::memory) fn remembered(cx: &mut Cx<'_>, change: ChangeId) {
@@ -192,7 +193,7 @@ fn writes(cx: &mut Cx<'_>, action: &str, went: Went, undoes: Option<ChangeId>) -
 fn goes(cx: &mut Cx<'_>, id: &TimelineId, number: u32, undoes: Option<ChangeId>) -> Result<ChangeId, Refusal> {
     let (mut it, mut entry) = (cx.model[Memory].timelines.get(id).expect("just found").clone(), read_entry(cx, id, number)?);
     let change = writes(cx, "forgotten", Went { timeline: id.clone(), number, is_back: false }, undoes);
-    let row = Forgotten { owner: Some(it.owner.clone()), text: Print::of(&folded(&entry.text)), note: None };
+    let row = Forgotten { owner: Some(it.owner.clone()), text: Print::of(&folded(&entry.text)), note: None, entry: Some((id.clone(), number)) };
     entry.gone_by.insert(change);
     opens(cx, id, &mut it, [Span::entry(number)])?;
     // (it holds this one, and others are still to be looked for)

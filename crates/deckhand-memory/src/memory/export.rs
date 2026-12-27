@@ -6,6 +6,7 @@ use deckhand_protocol::{
     authority::{Is, Target},
     command::library::{MemoryExport, MemoryExportReply},
     error::{ErrorCode, Refusal},
+    id::RequestId,
     number::Count,
 };
 use sha2::Digest;
@@ -51,7 +52,7 @@ impl Question for MemoryExport {
             (name, format!("# {title}\n{}{}", part("Notes", notes), part("Timeline", entries)))
         });
         let folder = Place::new(self.folder.as_str()).map_err(|why| Refusal::new(ErrorCode::BadArguments, why.to_string()))?;
-        cx.wait(on::work(Writes { folder, files: files.collect() }), Wrote {})
+        cx.wait(on::work(Writes { folder, files: files.collect() }), Wrote { request: cx.request(), before })
     }
 }
 /// The file of an owner. (Two folders can have one name.)
@@ -117,7 +118,10 @@ impl Work for Writes {
     }
 }
 #[derive(Debug, Clone, PartialEq)]
-struct Wrote {}
+struct Wrote {
+    request: Option<RequestId>,
+    before: Before,
+}
 impl Step for Wrote {
     type Came = usize;
     type Reply = MemoryExportReply;
@@ -127,6 +131,12 @@ impl Step for Wrote {
 }
 impl Handle<Memory> for MemoryExport {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        // The file job can have waited in its queue since the Markdown was made. The engine asks again just before it leaves.
+        if let Some(wrote) = cx.waiting::<Wrote>().find(|it| it.request == cx.request())
+            && !wrote.before.holds(cx)?
+        {
+            return Err(Refusal::new(ErrorCode::Busy, "Memory changed while the export waited. Ask again."));
+        }
         about::<Self>(cx, Is::Itself, |_| Ok(()))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<MemoryExportReply> {

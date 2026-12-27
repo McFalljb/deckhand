@@ -26,6 +26,8 @@ use std::{
 /// What somebody may see, worked out once: `memory::Sees` of the core, as a query takes it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Sees {
+    /// For a remote SQL snapshot, the only folder labels it may contain. No sign-in directory goes into such a copy.
+    pub labels: Option<BTreeMap<String, String>>,
     /// Whose notes.
     pub notes: Those<Owner>,
     pub skills: Those<Owner>,
@@ -69,11 +71,22 @@ impl SignIn {
 }
 impl Sees {
     pub fn everything() -> Self {
-        Self { notes: Those::All, skills: Those::All, nobodys: true, speech: Those::All, calls: Those::All, sign_ins: Those::All, own: None, timelines: Those::All, since: i64::MIN }
+        Self { labels: None, notes: Those::All, skills: Those::All, nobodys: true, speech: Those::All, calls: Those::All, sign_ins: Those::All, own: None, timelines: Those::All, since: i64::MIN }
     }
     pub fn nothing() -> Self {
         let none = || Those::These(vec![]);
-        Self { notes: none(), skills: none(), nobodys: false, speech: none(), calls: none(), sign_ins: Those::These(vec![]), own: None, timelines: Those::These(vec![]), since: i64::MAX }
+        Self {
+            labels: Some(BTreeMap::new()),
+            notes: none(),
+            skills: none(),
+            nobodys: false,
+            speech: none(),
+            calls: none(),
+            sign_ins: Those::These(vec![]),
+            own: None,
+            timelines: Those::These(vec![]),
+            since: i64::MAX,
+        }
     }
 }
 
@@ -451,7 +464,8 @@ impl Index {
         which.and(Where::new(format!("folder = ? AND {HAS_TEXT}"), [folder.to_owned().into(), sees.since.into()]));
         let said = format!("id IN (SELECT rowid {} FROM words WHERE words MATCH ? AND rowid {} = {})", Number::READING, Number::WHAT, What::Speech as i64);
         which.and(Where::new(said, [words.into()]));
-        which.sql += " ORDER BY ended DESC, tag LIMIT ?";
+        // One conversation may be in several accounts. Select its newest matching copy before limiting the list.
+        which.sql += " GROUP BY conversation ORDER BY max(ended) DESC, conversation LIMIT ?";
         which.values.push(i64::try_from(most).unwrap_or(i64::MAX).into());
         Ok(self.listings(which, &theirs)?.into_iter().map(|it| it.is).collect())
     }
@@ -590,24 +604,34 @@ impl Index {
         let snapshot = Snapshot::new(TABLES, &["sessions", "events", "notes", "timeline_entries", "timeline_blocks"], limits, |copy| {
             let mut session = copy.prepare(
                 "INSERT INTO sessions (session_id, harness, project, account, model, title, agent_role, parent_session_id, date, duration_ms, turn_count, tool_calls, failed_calls, max_err_streak, interrupts,
-                   input_tokens, output_tokens, cache_read_tokens, cost_usd, max_identical_call_streak, failed_then_succeeded, repeated_prompts, compaction_count, user_wait_gaps, user_wait_ms, outcome, end_error)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime(?9, 'unixepoch'), ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19 / 1e6, ?20, ?21, ?22, ?23, ?24, ?25 * 1000, ?26, ?27)",
+                   input_tokens, output_tokens, cache_read_tokens, cost_usd, max_identical_call_streak, failed_then_succeeded, repeated_prompts, compaction_count, user_wait_gaps, user_wait_ms, outcome, end_error, end_error_sig)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime(?9, 'unixepoch'), ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19 / 1e6, ?20, ?21, ?22, ?23, ?24, ?25 * 1000, ?26, ?27, ?28)",
             )?;
             let mut event = copy.prepare("INSERT INTO events VALUES (?1, ?2, ?3, ?4, datetime(?5, 'unixepoch'), ?6)")?;
+            // SQL can inspect every byte inserted. Never fall back to the path if a remote label is missing.
+            let folder = |path: &str| {
+                let label = match &sees.labels {
+                    Some(labels) => labels.get(path)?,
+                    None => path,
+                };
+                Some(hidden_with_addresses(label).into_owned())
+            };
             let mut names = BTreeSet::new();
             for Known { tag, reading, is: chat } in &chats {
                 // (the newest of a name has it, and another one with its tag)
                 // (as `memory.open` takes it)
-                let mut name = format!("conv_{}", chat.conversation);
+                let mut name = hidden_with_addresses(&format!("conv_{}", chat.conversation)).into_owned();
                 if !names.insert(&chat.conversation) {
                     name += &format!("~{:016x}", u64::from_be_bytes(*tag));
                 }
                 let harness = chat.sign_in.harness.name();
                 let project = chat.owner.as_ref().and_then(|owner| owner.parts().1);
-                let text = |text: &str| Value::from(text.to_owned());
-                let mut its = vec![text(&name), text(harness), project.map(text).into(), text(chat.sign_in.account()), text(&bare_model(&chat.model)), chat.title.as_deref().map(text).into()];
-                its.extend([text(&chat.role), chat.parent.as_ref().map(|it| format!("conv_{it}")).into(), chat.ended.into(), ((chat.ended - chat.started) * 1000).into(), chat.turns.into()]);
+                let text = |text: &str| Value::from(hidden_with_addresses(text).into_owned());
+                let account = sees.labels.is_none().then(|| text(chat.sign_in.account()));
+                let mut its = vec![text(&name), text(harness), project.and_then(folder).into(), account.into(), text(&bare_model(&chat.model)), chat.title.as_deref().map(text).into()];
+                its.extend([text(&chat.role), chat.parent.as_ref().map(|it| text(&format!("conv_{it}"))).into(), chat.ended.into(), ((chat.ended - chat.started) * 1000).into(), chat.turns.into()]);
                 its.extend(values(chat.work.as_ref().unwrap_or(&Work::default())));
+                its.push(chat.work.as_ref().and_then(Work::end_error_sig).into());
                 session.execute(params_from_iter(its))?;
                 let [first, last] = Number::all_of(*reading);
                 let mut rows = pieces_of.query(params![first, last, chat.work.is_some(), reading, sees.since])?;
@@ -618,7 +642,7 @@ impl Index {
             let mut note = copy.prepare("INSERT INTO notes VALUES (?1, ?2, ?3, datetime(?4, 'unixepoch'), ?5, ?6, ?7, ?8)")?;
             for it in &notes {
                 let (kind, path) = it.owner.as_ref().unwrap_or(&Owner::Unknown).parts();
-                note.execute(params![it.id, kind, path, it.at, it.text, it.error, it.is_pinned, it.is_locked])?;
+                note.execute(params![it.id, kind, path.and_then(folder), it.at, it.text, it.error, it.is_pinned, it.is_locked])?;
             }
             let mut entry = copy.prepare("INSERT INTO timeline_entries VALUES (?1, ?2, datetime(?3, 'unixepoch'), ?4)")?;
             for it in entries.iter().take(most.entries) {
@@ -707,7 +731,7 @@ CREATE TABLE sessions (
   is_subagent INTEGER AS (parent_session_id IS NOT NULL) STORED, date TEXT, duration_ms INTEGER, turn_count INTEGER,
   tool_calls INTEGER, failed_calls INTEGER, max_err_streak INTEGER, max_identical_call_streak INTEGER, failed_then_succeeded INTEGER,
   interrupts INTEGER, repeated_prompts INTEGER, compaction_count INTEGER, user_wait_gaps INTEGER, user_wait_ms INTEGER,
-  outcome TEXT, ended_in_error INTEGER AS (CASE WHEN tool_calls IS NULL THEN NULL ELSE outcome IS 'error' END) STORED, end_error TEXT,
+  outcome TEXT, ended_in_error INTEGER AS (CASE WHEN tool_calls IS NULL THEN NULL ELSE outcome IS 'error' END) STORED, end_error TEXT, end_error_sig TEXT,
   input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cost_usd REAL
 );
 CREATE TABLE events (session_id TEXT, harness TEXT, seq INTEGER, role TEXT, date TEXT, body TEXT);

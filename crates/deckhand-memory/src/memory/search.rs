@@ -1,7 +1,5 @@
 //! `memory.search`: what was said, decided, tried or fixed, by its words; and what is typed into the search of old chats, which is another thing.
 
-use std::collections::BTreeSet;
-
 use deckhand_files::{
     sqlite::memory::{self as db, Hit, Listing},
     transcript::Harness,
@@ -223,18 +221,16 @@ impl Question for ConversationSearch {
         if words.is_empty() || self.serial.get() == 0 {
             return Err(Refusal::new(ErrorCode::BadArguments, "Say what to look for, and count each search from 1 on."));
         }
-        let folder = match self.project {
-            Some(project) => Some(workspace::is_listed(cx.model, project).and_then(|()| workspace::folder_of(cx.model, project))?),
-            None => workspace::chats(cx.model),
-        };
-        let folder = folder.cloned().ok_or_else(|| Refusal::new(ErrorCode::NotNow, "There is no folder for chats yet."))?;
-        Ok(Ask::Typed { sees: finds(cx.model, cx.now(), sees), folder: folder.into(), words, most: TYPED_MAX })
+        let folder = workspace::chats(cx.model).ok_or_else(|| Refusal::new(ErrorCode::NotNow, "There is no folder for chats yet."))?;
+        // The Chats folder itself isn't on the list of ordinary projects.
+        if self.project.is_some() && self.project != workspace::project_at(cx.model, folder) {
+            return Err(Refusal::new(ErrorCode::BadArguments, "Only the Chats folder can be searched here."));
+        }
+        Ok(Ask::Typed { sees: finds(cx.model, cx.now(), sees), folder: folder.clone().into(), words, most: TYPED_MAX })
     }
     fn answer(self, _: &mut Cx<'_>, _: Before, got: Got) -> Outcome<ConversationSearchReply> {
         let Got::Chats(chats) = got else { unreachable!("chats were asked for") };
-        // (two accounts can have one of the same name)
-        let mut had = BTreeSet::new();
-        let hits = chats.iter().filter_map(|chat| ConversationId::named(&chat.conversation).ok()).filter(|id| had.insert(id.clone())).collect();
+        let hits = chats.iter().filter_map(|chat| ConversationId::named(&chat.conversation).ok()).collect();
         Ok(ConversationSearchReply { serial: self.serial, hits }.into())
     }
 }

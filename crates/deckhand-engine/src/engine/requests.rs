@@ -98,10 +98,12 @@ fn tells_texts(command: CommandName) -> bool {
     use CommandName::*;
     matches!(command, MemorySearch | MemoryOpen | MemorySql | ConversationSearch | MemoryTimeline | MemoryLog | MemoryNap | MemoryForget)
 }
-/// It is refused with the text of a note: with what that says by now, or with another one that says the same.
+/// A refusal can quote a note or a value from the SQL snapshot (for instance, a bad JSON path).
 fn quotes(command: CommandName, why: &Refusal) -> bool {
     use CommandName::*;
-    matches!(command, MemoryNote | MemoryForget | MemoryPin | MemoryLock | MemoryMove | MemoryUndo) && matches!(why.code(), ErrorCode::Stale | ErrorCode::SimilarExists | ErrorCode::AlreadyExists)
+    command == MemorySql
+        || matches!(command, MemoryNote | MemoryForget | MemoryPin | MemoryLock | MemoryMove | MemoryUndo)
+            && matches!(why.code(), ErrorCode::Stale | ErrorCode::SimilarExists | ErrorCode::AlreadyExists)
 }
 /// What whoever comes back for this answer is told instead, if they don't get the same again.
 pub(super) fn instead_of(command: CommandName, answer: &Final) -> Option<Final> {

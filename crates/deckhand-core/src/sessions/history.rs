@@ -66,20 +66,30 @@ pub fn transcripts(model: &Model) -> Option<&[Transcript]> {
 pub struct Conversations;
 impl workspace::Above for Conversations {
     fn reads_again(&self, cx: &mut Cx<'_>, reading: Reading) -> bool {
-        let roots = cx.model[Sessions].homes.get(&()).cloned().unwrap_or_else(|| {
-            harness::homes(cx.model)
-                .filter_map(|(name, home)| {
-                    let format = Harness::named(name)?;
-                    Some(ConversationsIn { harness: name.parse().ok()?, account: None, folder: home.inside(format.chats_in())?, format })
-                })
-                .collect()
-        });
+        let roots = cx.model[Sessions].homes.get(&()).cloned().unwrap_or_else(|| homes(cx.model));
         if roots.is_empty() {
             return false;
         }
         scan(cx, reading, roots);
         true
     }
+}
+fn homes(model: &Model) -> Vec<ConversationsIn> {
+    let mut roots = Vec::new();
+    for (name, home) in harness::homes(model) {
+        let Some(format) = Harness::named(name) else { continue };
+        let harness: HarnessId = name.parse().expect("a harness name");
+        let accounts = if harness::of(model, &harness).is_ok_and(|it| it.facts().accounts.is_some()) {
+            harness::accounts(model, &harness).unwrap_or_default().into_iter().map(Some).collect()
+        } else {
+            vec![None]
+        };
+        for account in accounts {
+            let Some(folder) = account.as_ref().map_or(&home, |it| &it.folder).inside(format.chats_in()) else { continue };
+            roots.push(ConversationsIn { harness: harness.clone(), account, folder, format });
+        }
+    }
+    roots
 }
 /// All account folders, when the harnesses have found them or the user has changed one.
 pub fn conversations_in(cx: &mut Cx<'_>, roots: Vec<ConversationsIn>) {
@@ -100,6 +110,14 @@ fn scan(cx: &mut Cx<'_>, reading: Reading, roots: Vec<ConversationsIn>) {
 
 /// The project is known only after `workspace` has verified the conversation's folder. Its id follows a move.
 pub(super) fn hear(cx: &mut Cx<'_>, news: &crate::model::News) {
+    if let Some(harness::News::Accounts(id)) = news.of()
+        && Harness::named(id.as_str()).is_some()
+    {
+        let roots = homes(cx.model);
+        if cx.model[Sessions].homes.get(&()) != Some(&roots) {
+            conversations_in(cx, roots);
+        }
+    }
     if let Some(workspace::News::Added(project)) = news.of()
         && let Ok(folder) = workspace::folder_of(cx.model, *project).cloned()
     {
@@ -121,7 +139,7 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &crate::model::News) {
         Some(_) => return, // Not ours to change, or stored by a newer core.
         None => None,
     };
-    let register = fact.file.is_some() && old.is_none_or(|chat| chat.gone);
+    let register = fact.file.is_some() && old.is_none_or(|chat| chat.gone && chat.harness.as_str() != "claude");
     let retry = old.is_some_and(|chat| chat.cursor.is_none()) && cx.model[Sessions].reported.get(&tab) != Some(id);
     let found = (register || retry).then(|| workspace::Seen { folder: its.folder.clone(), oldest: Some(its.began), newest: Some(cx.now().wall) });
     if register {
@@ -181,6 +199,9 @@ pub(super) struct Chat {
     cursor: Option<Box<Cursor>>,
 }
 impl Chat {
+    pub fn verified(&self) -> bool {
+        self.harness.as_str() != "claude" || self.cursor.is_some()
+    }
     pub fn pi_named(&self) -> bool {
         self.harness.as_str() == "pi" && self.cursor.as_ref().is_some_and(|it| it.reader().has_session_info())
     }
@@ -288,7 +309,7 @@ impl ConversationsIn {
         {
             return Err(invalid());
         }
-        if !found.is.is_some_and(|it| it.kind == Kind::Folder) {
+        if (self.format == Harness::Claude && found.real != self.folder) || !found.is.is_some_and(|it| it.kind == Kind::Folder) {
             return Err(invalid());
         }
         self.folder = found.real;
@@ -442,6 +463,9 @@ impl Transcript {
             Place::new(&folder).ok()
         };
         let Some(folder) = about.folder.as_deref().and_then(|folder| Place::new(folder).ok()).or_else(beside) else { return Ok(()) };
+        if format == Harness::Claude && about.conversation.as_ref() != Some(&named.conversation) {
+            return Ok(());
+        }
         let Ok(id) = ConversationId::named(about.conversation.as_deref().unwrap_or(&named.conversation)) else { return Ok(()) };
         let mut chat = row(folder, Title::from(reader), is.written);
         chat.created = about.started.map(|s| Wall::at(s.saturating_mul(1000)));
@@ -479,10 +503,20 @@ fn accept(cx: &mut Cx<'_>, reading: Reading, id: ConversationId, mut chat: Chat)
     if cx.model[Sessions].read.get(&id) > Some(&reading) {
         return;
     }
+    // An id alone is not evidence that an account, file or project moved. A renamed account stays the same folder.
+    if let Some(old) = cx.model[Sessions].chats.get(&id)
+        && (old.harness.as_str() == "claude" || chat.harness.as_str() == "claude")
+        && (old.harness != chat.harness
+            || old.account.as_ref().map(|it| &it.folder) != chat.account.as_ref().map(|it| &it.folder)
+            || old.folder != chat.folder
+            || old.cursor.is_some() && old.file != chat.file)
+    {
+        return;
+    }
     let previous = cx.model[Sessions].read.insert(id.clone(), reading);
     if let Some(old) = cx.model[Sessions].chats.find(&id) {
         let Ok(old) = old else { return };
-        let same = old.account == chat.account && old.harness == chat.harness;
+        let same = old.account.as_ref().map(|it| &it.folder) == chat.account.as_ref().map(|it| &it.folder) && old.harness == chat.harness;
         if previous == Some(reading) {
             let size = |chat: &Chat| chat.cursor.as_ref().map_or(0, |it| it.size());
             let better = if same { size(old) > size(&chat) } else { old.changed >= chat.changed };

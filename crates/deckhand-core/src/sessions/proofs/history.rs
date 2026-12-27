@@ -413,3 +413,33 @@ fn a_checkpoint_resumes_after_the_newline_without_reading_the_middle() {
     let seen = desk.there.0.borrow_mut().seen.take().unwrap();
     assert!(!seen.saw.iter().any(|it| matches!(it,Saw::Commit{changes,..} if changes.iter().any(|ch|ch.table=="sessions_history"))));
 }
+
+#[test]
+fn claude_history_never_repoints_a_verified_file() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.watch(&mut window, &[ViewName::History]);
+    let disk = files(&desk);
+    let root = ConversationsIn { format: Harness::Claude, ..root("claude") };
+    let text = |id: &str, cwd: &str| format!("{{\"type\":\"user\",\"sessionId\":\"{id}\",\"cwd\":\"{cwd}\",\"message\":{{\"role\":\"user\",\"content\":\"First\"}}}}\n");
+    disk.put(FILE, text("other", "/work/a-b"));
+    scan(&mut desk, root.clone());
+    desk.hears(&mut window);
+    assert!(window.views.views().history.as_ref().unwrap().0.is_empty());
+    disk.put(FILE, text("one", "/work/a-b"));
+    scan(&mut desk, root.clone());
+    assert_eq!(row(&mut desk, &mut window).title.as_str(), "First");
+    desk.asks(&mut window, rename("Named"));
+    assert_eq!(desk.answer(&mut window), Heard::Done);
+    disk.put(FILE, text("one", "/work/a/b"));
+    disk.put("/accounts/main/sessions/other/one.jsonl", text("one", "/work/a-b"));
+    scan(&mut desk, root.clone());
+    let old = row(&mut desk, &mut window);
+    assert!(old.gone);
+    assert_eq!(old.title.as_str(), "Named");
+    disk.put(FILE, text("one", "/work/a-b"));
+    scan(&mut desk, root);
+    let restored = row(&mut desk, &mut window);
+    assert!(!restored.gone);
+    assert_eq!(restored.title.as_str(), "Named");
+}

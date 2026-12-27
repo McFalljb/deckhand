@@ -31,7 +31,11 @@ use deckhand_files::{
 };
 use deckhand_holder_wire::launch::Launch;
 use deckhand_os::wake::Waker;
-use deckhand_protocol::error::{ErrorCode, Refusal};
+use deckhand_protocol::{
+    error::{ErrorCode, Refusal},
+    text::Wall,
+};
+use jiff::{Timestamp, tz::TimeZone};
 
 use super::{memory::Memory, programs};
 
@@ -250,9 +254,19 @@ impl Outside for Worker {
     fn processes(&mut self) -> Result<Vec<Lives>, Refusal> {
         programs::all()
     }
+    fn midnight(&self, at: Wall) -> Wall {
+        midnight(TimeZone::system(), at)
+    }
     fn cancelled(&self) -> bool {
         self.going.cancelled.load(Relaxed)
     }
+}
+
+/// When the day began there. (Of a moment that no calendar has: the day in UTC.)
+fn midnight(zone: TimeZone, at: Wall) -> Wall {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let began = Timestamp::from_millisecond(at.ms()).ok().and_then(|at| at.to_zoned_datetime(zone).start_of_day().ok());
+    Wall::at(began.map_or(at.ms().div_euclid(DAY) * DAY, |began| began.timestamp().as_millisecond()))
 }
 
 /// Somebody writes something of the user's, or a program runs for them that nobody else would end, until this is dropped.

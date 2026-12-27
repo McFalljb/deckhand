@@ -16,7 +16,7 @@ use super::*;
 use crate::engine::testing::{
     Desk, Ends,
     Heard::{self, Done as Did, Refused},
-    Someone, for_script, may,
+    Someone, a_machine, for_script, may,
 };
 use crate::probe::Probe;
 
@@ -43,8 +43,11 @@ fn shown(desk: &mut Desk, who: &mut Someone) -> Vec<Setting> {
     desk.hears(who);
     who.views.views().settings.as_ref().unwrap().settings.0.clone()
 }
-/// What the domains that listen heard since this was last asked.
+/// What the domains that listen heard since this was last asked, but not what a window says of itself.
 fn news(desk: &mut Desk) -> Vec<String> {
+    heard(desk).into_iter().filter(|it| !it.starts_with("Window")).collect()
+}
+fn heard(desk: &mut Desk) -> Vec<String> {
     let heard = desk.model()[Probe].live("settings").unwrap_or_default().lines().filter(|line| !line.is_empty()).map(String::from).collect();
     desk.does(|cx| cx.model[Probe].set_live("settings", ""));
     heard
@@ -399,6 +402,24 @@ fn whether_the_system_is_light_now_goes_before_what_a_later_version_wrote() {
         says(&mut desk, &window, light);
         assert_eq!(desk.model()[Settings].colours().1, light);
         assert!(stored(&desk).contains(&("system_light".into(), "null".into(), light.to_string())), "{light}: {:?}", stored(&desk));
+    }
+}
+
+/// What is done only while somebody sees it on this machine goes by this. A page elsewhere, or whoever has no page, starts nothing here.
+#[test]
+fn only_this_machines_window_says_what_it_shows() {
+    let (mut desk, window) = a_desk();
+    let others = [desk.browser(), desk.pairs(a_machine()).unwrap(), desk.program(for_script())];
+    heard(&mut desk);
+    let mut says = |who: &Someone, hidden, usage_visible| {
+        desk.says(who, &ClientMessage::Facts(Facts { focused: true, hidden, usage_visible, light: None, scale: None, fps: None }));
+        heard(&mut desk)
+    };
+    for who in &others {
+        assert_eq!(says(who, false, Some(true)), [""; 0], "{:?}", who.welcome.caller);
+    }
+    for (hidden, usage, shows_usage) in [(false, Some(true), true), (true, Some(true), true), (false, Some(false), false), (false, None, false)] {
+        assert_eq!(says(&window, hidden, usage), [format!("Window {{ link: {:?}, hidden: {hidden}, shows_usage: {shows_usage} }}", window.link)]);
     }
 }
 

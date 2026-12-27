@@ -25,11 +25,11 @@ use deckhand_protocol::{
     news::Is as HowFar,
     policy::Reach,
     table::Table,
-    text::Line,
+    text::{HarnessId, Line},
 };
 
 use super::{
-    Activity, Known,
+    Account, Activity, Known,
     fits::{begins_in, shortened},
     results, watch,
 };
@@ -83,6 +83,11 @@ pub fn is_taken_over(model: &Model, agent: AgentId) -> bool {
 /// The model that it runs on, as its harness said it last.
 pub fn runs_on(model: &Model, agent: AgentId) -> Option<Line> {
     model[Activity].doing.get(&agent)?.activity.model().cloned()
+}
+/// Its harness, and the account that it runs with. `None` in there: the harness's own home.
+pub fn signed_in(model: &Model, agent: AgentId) -> Option<(&HarnessId, Option<&Account>)> {
+    let its = &model[Activity];
+    Some((its.doing.get(&agent)?.activity.harness(), its.agents.get(&agent)?.known.account.as_ref()))
 }
 /// What a command is about that is about this agent, for whoever asks. **Every command that names one asks here.**
 pub fn target(see: &See<'_>, agent: AgentId) -> Target {

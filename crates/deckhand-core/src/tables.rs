@@ -14,7 +14,7 @@ use crate::{
     },
     harness, launch, machines,
     model::{Domains, Part},
-    policy, sessions, settings, tabhost, terminal, toolset,
+    policy, sessions, settings, tabhost, terminal, toolset, usage,
     views::See,
     web, workspace,
 };
@@ -223,7 +223,7 @@ pub(crate) const OF_ALL: Domains = Domains {
         browsers: web::FOR_ENGINE,
         machines: machines::FOR_ENGINE,
         bell: toolset::FOR_ENGINE,
-        others: &[&ABOVE_FOLDERS, &RULES_FOR_FILES, &ABOVE_AGENTS, &ABOVE_HARNESS],
+        others: &[&ABOVE_FOLDERS, &RULES_FOR_FILES, &ABOVE_AGENTS, &ABOVE_USAGE, &ABOVE_HARNESS],
     },
 };
 
@@ -234,6 +234,7 @@ fn each_who_looks_up_is_given_its_table() {
     let _: &workspace::AllAbove = model.given();
     let _: &docs::AllRules = model.given();
     let _: &activity::AllAbove = model.given();
+    let _: &usage::AllAbove = model.given();
     let _: &harness::AllAbove = model.given();
 }
 
@@ -244,6 +245,15 @@ const ABOVE_FOLDERS: workspace::AllAbove = workspace::AllAbove::new(&[&docs::InF
 /// (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D). Who keeps what it asked somebody else: `mail` (W4-E). Who has
 /// the tabs: `sessions`.
 const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[], &[]);
+
+/// How each harness is asked how much of its plan is used: its adapter knows (`claude`, W4-A; `agents`, W4-B). They stand above `usage`,
+/// which says when.
+const ABOVE_USAGE: usage::AllAbove = usage::AllAbove::new(&[
+    #[cfg(test)]
+    &usage::testing::CLAUDE,
+    #[cfg(test)]
+    &usage::testing::CODEX,
+]);
 
 /// Whoever has rules for what a file may say, and stands above `docs`. Each is asked before a document is saved.
 const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[]);

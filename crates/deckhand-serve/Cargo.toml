@@ -31,6 +31,7 @@ deckhand-release.workspace = true
 deckhand-trust.workspace = true
 hyper-util.workspace = true
 hyper.workspace = true
+jiff.workspace = true
 libc.workspace = true
 notify.workspace = true
 process-wrap.workspace = true

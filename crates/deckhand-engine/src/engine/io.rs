@@ -400,6 +400,8 @@ pub trait Outside {
     fn end(&mut self, program: ProcessId) -> Result<(), Refusal>;
     /// Every process that lives, in one look. An error: one of them can't be looked at at all, so nobody knows whose it is.
     fn processes(&mut self) -> Result<Vec<Lives>, Refusal>;
+    /// When the day began that this moment is in, where the user is. (Their time zone can change, and a day can have 23 hours or 25.)
+    fn midnight(&self, at: Wall) -> Wall;
     /// Whether it should end: ask often.
     fn cancelled(&self) -> bool;
 }

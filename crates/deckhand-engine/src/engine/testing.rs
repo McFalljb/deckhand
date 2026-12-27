@@ -134,6 +134,8 @@ pub struct World {
     pub ticks: u64,
     /// How far the clock on the wall is ahead of that, or behind. Somebody can set it.
     pub wall: i64,
+    /// How far the user's days are ahead of those in UTC, in milliseconds.
+    pub zone: i64,
     pub store: Table,
     /// What of it survives a power cut.
     pub on_drive: Table,
@@ -452,6 +454,8 @@ impl Log for There {
         world.effect = Some((effect, of));
     }
 }
+/// In milliseconds.
+const DAY: i64 = 24 * 60 * 60 * 1000;
 struct Worker {
     pool: Pool,
     there: There,
@@ -511,6 +515,10 @@ impl Outside for Worker {
     fn processes(&mut self) -> Result<Vec<Lives>, Refusal> {
         let world = self.there.0.borrow();
         if world.cant_tell { Err(Refusal::new(ErrorCode::Busy, "Nobody can tell which are there.")) } else { Ok(world.processes.clone()) }
+    }
+    fn midnight(&self, at: Wall) -> Wall {
+        let zone = self.there.0.borrow().zone;
+        Wall::at((at.ms() + zone).div_euclid(DAY) * DAY - zone)
     }
     fn cancelled(&self) -> bool {
         self.steps.is_stopped()

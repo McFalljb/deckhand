@@ -56,7 +56,7 @@ pub use asks::in_confirmations;
 pub use news::{Voice, held_up, says, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
 pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
 pub use report::{AtItsStart, as_it_is_kept, flags_are_the_users, saw};
-pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, is_tab_shown, is_taken_over, no_such_agent, runs_on, starter, target};
+pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, is_tab_shown, is_taken_over, no_such_agent, runs_on, signed_in, starter, target};
 pub use wait::{Answer, Answered};
 pub use watch::{Tab, Tabs, more_comes, tab_changed, tab_went};
 

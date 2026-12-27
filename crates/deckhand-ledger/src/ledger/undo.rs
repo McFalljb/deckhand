@@ -135,12 +135,20 @@ fn covering(model: &Model, id: ChangeId) -> Option<ChangeId> {
     }
     Some(top)
 }
+/// Of all parts that lie over this one, the newest that is in effect: what it left is what is there now. `None`: nobody knows that any more.
+/// (Found by what they are about, for one in the middle can be forgotten by now.)
+pub(super) fn on_top(model: &Model, (id, n): Part) -> Option<Part> {
+    let row = |id: &ChangeId| model[Ledger].changes.get(id).expect("it is in effect");
+    let part = &row(&id).parts[n as usize];
+    let lies_over = |(by, n): &Part| *by > id && row(by).as_before.is_none_or(|before| before < id) && row(by).parts[*n as usize].covers(part);
+    in_effect(model).into_iter().rev().find(lies_over)
+}
 /// Why this change can't be undone. What is on the disk only a worker can tell.
 pub(super) fn why_not(model: &Model, id: ChangeId) -> Option<Refusal> {
     let Some(row) = model[Ledger].changes.get(&id) else { return Some(unknown(id)) };
     let is_choice = matches!(row.parts[..], [Piece::Choice { back: Some(_), .. }]);
     let is_known_back = !matches!(row.parts[..], [Piece::Choice { back: None, .. }]);
-    let is_known = row.kept.is_some() && !row.parts.iter().all(|part| matches!(part, Piece::Whole { was, is, .. } if was == is));
+    let is_known = row.kept.is_some() && !row.parts.iter().all(Piece::is_unknown_before);
     let (code, why) = match &row.stands {
         Stands::UnderWay { .. } => return None,
         Stands::Undone { .. } => (ErrorCode::AlreadyDone, "It is undone already.".into()),

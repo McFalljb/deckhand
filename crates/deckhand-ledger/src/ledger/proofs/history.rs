@@ -6,6 +6,7 @@ use deckhand_protocol::{
 
 use super::*;
 use crate::{
+    engine::testing::{a_machine, for_script},
     ledger::Stands,
     policy::{Policy, testing::all_set},
 };
@@ -86,4 +87,27 @@ fn only_what_was_chosen_is_in_the_ledger_and_only_the_user_undoes_it() {
     desk.asks(&mut agent, LedgerUndo { what: one(id) });
     assert!(matches!(answered(&mut desk, &mut agent), Some(Err(_))));
     assert_eq!((desk.model()[Policy].everywhere().level, changes(&desk).pop().unwrap().1.stands), (Level::Strict, Stands::Done));
+}
+/// What the user chose, and what that was before, only this machine's own window is told, as in the settings. Everybody else hears that they
+/// chose something, and where.
+#[test]
+fn only_the_users_own_window_is_told_what_they_chose() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let place = Where::Default(Yes);
+    for change in [deletes(Decision::Deny), PolicyChange::Reach(PolicyReach { role: AgentRole::TabAgent, reach: Reach::OwnSession }), preset(Level::Free)] {
+        sets(&mut desk, &mut user, &place, change).unwrap();
+    }
+    let told = list(&mut desk, &mut user);
+    let words: Vec<_> = told.changes.iter().map(|row| row.summary.as_ref().expect("the user is told").as_str().to_string()).collect();
+    assert!(words.len() == 3 && words[0].contains("delete for tab agent: deny") && words[2].contains("delete for tab agent: deny"), "{words:?}");
+    let others = [desk.browser(), desk.pairs(a_machine()).unwrap(), desk.program(for_script()), desk.agent(1, Level::Free)];
+    for mut other in others {
+        let who = desk.caller(&other).unwrap();
+        let heard = list(&mut desk, &mut other);
+        let of_these: Vec<_> = heard.changes.iter().filter(|row| told.changes.iter().any(|its| its.change == row.change)).collect();
+        assert!(of_these.len() == 3 && of_these.iter().all(|row| row.summary.is_none() && row.why.is_none() && row.before.is_none()), "{who:?}: {of_these:?}");
+        let all = serde_json::to_string(&heard).unwrap();
+        assert!(!["deny", "own session", "preset"].iter().any(|word| all.contains(word)), "{who:?}: {all}");
+    }
 }

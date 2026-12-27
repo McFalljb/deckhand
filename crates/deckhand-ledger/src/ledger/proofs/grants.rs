@@ -14,7 +14,7 @@ use deckhand_protocol::{
         },
     },
     id::GrantId,
-    policy::{Act, Capability, Decision, PolicyAct, PolicyCapability, PolicyPreset},
+    policy::{Act, Capability, Decision, PolicyAct, PolicyCapability, PolicyFollow, PolicyPreset},
     text::{HarnessId, Text},
     which,
 };
@@ -34,7 +34,7 @@ use crate::{
         testing::says,
         undo_group,
     },
-    limits::{GRANT_TARGETS_MAX, GRANTS_MAX, GROUP_IDLE, GROUPS_MAX, PAIRED_LATELY},
+    limits::{GRANT_TARGETS_MAX, GRANTS_MAX, GROUPS_MAX},
     model::{Domain, rows::state},
     policy::{
         Policy,
@@ -55,8 +55,8 @@ impl Domain for Shelf {
 fn item(skill: &str) -> Item {
     Item::new(GrantAction::Skill, skill).unwrap()
 }
-/// `body`: `a>b` is what the skill's file is to say instead, and `choose` something that is only in the store. `description`: `looks` first, or
-/// does it `twice`.
+/// `body`: `a>b` is what the skill's file is to say instead, and `choose` something that is only in the store. `description`: `looks` first, does
+/// it `twice`, or in `two files`, the skill's own and one beside it.
 impl Handle<Shelf> for SkillWrite {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         Ok(Target::new(Reach::OwnSession, Is::LibraryItem { granted: covers(cx, &item(&self.skill.to_string())) }))
@@ -75,7 +75,11 @@ fn writes(cx: &mut Cx<'_>, it: SkillWrite) -> Outcome<SkillReply> {
     };
     let new = |text: &str| (text != "-").then(|| New::File(NewFile { text: text.as_bytes().into(), mode: 0o644 }));
     let was = new(was).map_or(Image::Nothing, |new| Image::of_new(&new));
-    let parts = vec![Part::Whole { at: Place::new(&format!("/w/{}", it.skill)).unwrap(), was, to: new(to) }];
+    let mut files = vec![format!("/w/{}", it.skill)];
+    if it.description.as_ref().is_some_and(|it| it.as_str() == "two files") {
+        files.push(format!("/w/{}.more", it.skill));
+    }
+    let parts = files.iter().map(|at| Part::Whole { at: Place::new(at).unwrap(), was, to: new(to) }).collect();
     let on = change_item(cx, &item, Change { kind: LedgerKind::Skill, action, summary: None, why: None, parts, is_kept: true })?;
     cx.wait(on, Wrote(it))
 }
@@ -170,6 +174,12 @@ impl Room {
     fn list(&mut self) -> GrantsReply {
         self.tries(GrantList { ended_too: Some(true) }).unwrap()
     }
+    /// The grants and the groups that are listed for whoever doesn't ask for those that are over.
+    fn lists(&mut self) -> (Vec<GrantId>, Vec<ChangeId>) {
+        let [unsaid, said] = [None, Some(false)].map(|ended_too| self.tries(GrantList { ended_too }).unwrap());
+        assert_eq!(unsaid, said);
+        (unsaid.grants.into_iter().map(|row| row.grant).collect(), unsaid.groups.into_iter().map(|row| row.group).collect())
+    }
     fn grant(&mut self, id: &GrantId) -> GrantRow {
         self.list().grants.into_iter().find(|row| row.grant == *id).expect("it is listed")
     }
@@ -193,6 +203,9 @@ fn who_asks(desk: &mut Desk, n: u64) -> Someone {
     let agent = desk.agent(n, Level::Balanced);
     desk.does(|cx| drop(PolicySet { change: act(AgentRole::TabAgent, Decision::Ask), place: project(n) }.run(cx).unwrap()));
     agent
+}
+fn grant_of(targets: &[&str]) -> GrantCreate {
+    grant("default", targets, GrantLasts::Once)
 }
 fn grant(profile: &str, targets: &[&str], lasts: GrantLasts) -> GrantCreate {
     let targets = NonEmpty::new(targets.iter().map(|it| Line::new(*it).unwrap()).collect()).unwrap();
@@ -467,7 +480,8 @@ pub fn a_browser_gives_only_just_after_it_was_paired() {
     let mut browser = room.desk.browser();
     let mut now = 0;
     room.desk.does(|cx| now = cx.now().wall.ms());
-    let late = PAIRED_LATELY.as_millis() as i64;
+    // (ten minutes, as the user is told)
+    let late = 600_000;
     for (paired, is_let) in [(Some(now), true), (Some(now - late), true), (Some(now - late - 1), false), (Some(now + 1_000), false), (None, false)] {
         room.desk.does(|cx| match paired {
             Some(at) => cx.model[Probe].set("paired", &at.to_string()),
@@ -509,8 +523,9 @@ pub fn of_too_many_grants_the_oldest_that_is_over_goes() {
 fn one_for_one_time_answers_once() {
     let mut room = Room::new();
     let id = room.grants(GrantLasts::Once, &["skill:tidy", "project:prj_1"]);
+    assert_eq!(room.lists().0, [id.clone()]);
     assert_eq!(room.writes(first("looks", skill("tidy", "->a"))), End::Done);
-    assert_eq!(room.grant(&id).state, GrantState::Used);
+    assert_eq!((room.grant(&id).state, room.lists().0), (GrantState::Used, vec![]));
     assert_eq!(room.writes(skill("tidy", "a>b")), End::Asked);
     for command in [GrantResume { grant: id.clone() }.into(), Command::from(GrantRevoke { grant: id.clone() })] {
         room.desk.asks(&mut room.user, command);
@@ -603,6 +618,73 @@ fn one_for_one_time_comes_back_with_its_change() {
         }
     }
 }
+/// A change goes by the grant under which it was begun. If the user takes that away before all of it is written, nothing of it stays, whatever
+/// else would let it by then: another grant, one that they gave instead, or that they aren't asked any more. That is for the next change.
+#[test]
+fn a_change_goes_by_its_own_grant_and_by_no_other() {
+    for (takes, now, then) in ["revoked", "paused", "narrowed"]
+        .into_iter()
+        .flat_map(|takes| ["is looked at", "waits for its place", "is half written"].map(|now| (takes, now)))
+        .flat_map(|(takes, now)| ["another", "one instead", "free"].map(|then| (takes, now, then)))
+    {
+        let case = format!("{takes} while it {now}, and then {then}");
+        let mut room = Room::new();
+        let its_own = room.grants(GrantLasts::Once, &["skill:tidy", "skill:other", "project:prj_1"]);
+        room.desk.later(Duration::from_secs(1));
+        let again = ["skill:tidy", "skill:more", "project:prj_1"];
+        let mut others = (then == "another").then(|| room.grants(GrantLasts::Once, &again));
+        // (of one file nothing at all is written. Of two the first one goes back)
+        let it = || if now == "is half written" { first("two files", skill("tidy", "->a")) } else { skill("tidy", "->a") };
+        room.desk.asks(&mut room.agent, it());
+        if now == "waits for its place" {
+            let mut other = room.desk.agent(9, Level::Free);
+            for n in 0..6 {
+                room.desk.runs(&mut other, &format!("change /w/{n}:->x"));
+            }
+        }
+        if now != "is looked at" {
+            room.desk.works("Prepare(");
+            assert_eq!(room.desk.is_at_work("Act("), now == "is half written", "{case}");
+        }
+        assert_eq!(room.listed_now(&its_own), GrantState::Used, "{case}");
+        let grant = its_own.clone();
+        match takes {
+            "revoked" => room.tries_now(GrantRevoke { grant }),
+            "paused" => room.tries_now(GrantPause { grant }),
+            _ => room.tries_now(GrantNarrow { grant, actions: None, targets: NonEmpty::new(vec![Line::new("skill:other").unwrap(), Line::new("project:prj_1").unwrap()]) }),
+        }
+        match then {
+            "one instead" => {
+                room.desk.asks(&mut room.user, grant_of(&again));
+                others = Some(answered(&mut room.desk, &mut room.user).unwrap().unwrap().read::<GrantCreate>().unwrap().grant);
+            }
+            "free" => room.tries_now(PolicySet { change: PolicyChange::Preset(PolicyPreset { preset: Level::Free, role: None }), place: project(1) }),
+            _ => {}
+        }
+        if now == "is looked at" {
+            room.desk.works("Prepare(");
+            assert!(groups_of(&room.desk).is_empty(), "{case}: it isn't even written down");
+        }
+        rests(&mut room.desk);
+        let files = |room: &Room| ["/w/tidy", "/w/tidy.more"].map(|at| text(&room.desk, at));
+        assert_eq!((answered(&mut room.desk, &mut room.agent), files(&room)), (Some(Err(ErrorCode::Stale)), ["-".into(), "-".into()]), "{case}");
+        let state = if takes == "revoked" {
+            GrantState::Revoked
+        } else if takes == "paused" {
+            GrantState::Paused
+        } else {
+            GrantState::Active
+        };
+        let is = room.grant(&its_own);
+        assert_eq!((is.state, is.last_used, room.groups()), (state, None, vec![]), "{case}");
+        assert!(others.iter().all(|other| room.listed_now(other) == GrantState::Active), "{case}");
+        // The other one is there for one change, and that is in a group of its own.
+        assert_eq!((room.writes(it()), files(&room)), (End::Done, ["a".into(), if now == "is half written" { "a" } else { "-" }.into()]), "{case}");
+        let groups: Vec<_> = room.list().groups.into_iter().map(|row| row.grant).collect();
+        assert_eq!(groups, others.iter().cloned().collect::<Vec<_>>(), "{case}");
+        assert_eq!(room.writes(skill("tidy", "a>b")), if then == "free" { End::Done } else { End::Asked }, "{case}");
+    }
+}
 /// What the user takes away counts at once: also for an agent that has begun, before it writes.
 #[test]
 fn whoever_has_begun_is_asked_again_once_it_was_taken_away() {
@@ -657,6 +739,8 @@ fn one_for_a_session_ends_with_the_core() {
     room.restarts(Ends::Killed);
     let states = [&ids[0], &ids[1], &ids[2], &paused].map(|id| room.grant(id).state);
     assert_eq!(states, [GrantState::Expired, GrantState::Paused, GrantState::Active, GrantState::Expired]);
+    let (listed, _) = room.lists();
+    assert_eq!([&ids[0], &ids[1], &ids[2], &paused].map(|id| listed.contains(id)), [false, true, true, false]);
     assert_eq!(room.tries(GrantResume { grant: paused }), Err(ErrorCode::AlreadyDone));
 }
 
@@ -726,6 +810,43 @@ fn every_life(steps: u32) {
         }
     }
     assert_eq!(seen.len(), 5, "{seen:?}");
+}
+
+/// Wherever a grant is, however it came there: what each thing that the user does with it makes of it, and whether it answers then.
+#[test]
+fn from_each_state_of_a_grant_the_user_gets_to_the_right_one() {
+    use GrantState::{Active, Expired, Paused, Revoked, Suspended, Used};
+    let over = Err(ErrorCode::AlreadyDone);
+    for (from, pauses, resumes, narrows, revokes) in [
+        (Active, Ok(Paused), Ok(Active), Ok(Active), Ok(Revoked)),
+        (Paused, Ok(Paused), Ok(Active), Ok(Paused), Ok(Revoked)),
+        (Suspended, Err(ErrorCode::NotNow), Ok(Active), Ok(Suspended), Ok(Revoked)),
+        (Used, over, over, over, over),
+        (Expired, over, over, over, over),
+        (Revoked, over, over, over, over),
+    ] {
+        for (does, to) in [pauses, resumes, narrows, revokes].into_iter().enumerate() {
+            let mut room = Room::new();
+            let grant = room.grants(GrantLasts::UntilRevoked, &["skill:tidy", "project:prj_1"]);
+            room.desk.does(|cx| {
+                let mut row = serde_json::to_value(cx.model[Ledger].grants.get(&grant).unwrap()).unwrap();
+                row["state"] = serde_json::to_value(from).unwrap();
+                if to == over {
+                    row["ended"] = serde_json::json!(0);
+                }
+                cx.model[Ledger].grants.insert(grant.clone(), serde_json::from_value(row).unwrap());
+            });
+            let id = grant.clone();
+            let done = match does {
+                0 => room.tries(GrantPause { grant }),
+                1 => room.tries(GrantResume { grant }),
+                2 => room.tries(GrantNarrow { grant, actions: None, targets: None }),
+                _ => room.tries(GrantRevoke { grant }),
+            };
+            assert_eq!((done.map(drop), room.grant(&id).state), (to.map(drop), to.unwrap_or(from)), "{from:?} {does}");
+            assert_eq!(room.writes(skill("tidy", "choose")), if to == Ok(Active) { End::Done } else { End::Asked }, "{from:?} {does}");
+        }
+    }
 }
 
 // ---- less of it
@@ -800,8 +921,10 @@ fn twenty_saves_are_one_undo() {
     let group = groups_of(&room.desk)[0].unwrap();
     assert_eq!(room.groups(), [(GrantGroupState::Open, 20)]);
     let all: Vec<_> = changes(&room.desk).into_iter().filter(|(_, row)| row.group == Some(group)).map(|(id, _)| id).rev().collect();
+    assert_eq!(room.lists().1, [group]);
     let undone = room.undoes(group).unwrap();
     assert_eq!((undone.undone, undone.skipped, undone.conflict, undone.suspended), (all, vec![], None, None));
+    assert_eq!(room.lists().1, []);
     assert_eq!((text(&room.desk, "/w/tidy"), room.groups()), ("0".into(), vec![(GrantGroupState::Undone, 20)]));
     assert_eq!(room.undoes(group), Err(ErrorCode::AlreadyDone));
     // What comes next is another one.
@@ -825,8 +948,9 @@ pub fn a_run_of_changes_is_one_group() {
     };
     let idles = |by: Duration| move |room: &mut Room, _: &GrantId| room.desk.later(by);
     assert!(last_is_joined(&|_, _| {}));
-    assert!(last_is_joined(&idles(GROUP_IDLE)));
-    assert!(!last_is_joined(&idles(GROUP_IDLE + Duration::from_millis(1))));
+    // (half an hour, as the user is told)
+    assert!(last_is_joined(&idles(Duration::from_secs(1_800))));
+    assert!(!last_is_joined(&idles(Duration::from_millis(1_800_001))));
     assert!(last_is_joined(&|room, _| assert_eq!(room.writes(skill("other", "->a")), End::Done)), "about something else");
     assert!(last_is_joined(&|room, id| {
         room.tries(GrantPause { grant: id.clone() }).unwrap();
@@ -855,8 +979,10 @@ fn a_grant_that_is_taken_back_undoes_nothing() {
     let only = NonEmpty::new(vec![Line::new("skill:other").unwrap(), Line::new("project:prj_1").unwrap()]);
     room.tries(GrantNarrow { grant: id.clone(), actions: None, targets: only }).unwrap();
     assert_eq!(room.groups(), [(GrantGroupState::Closed, 1), (GrantGroupState::Open, 1)]);
-    room.tries(GrantRevoke { grant: id }).unwrap();
-    assert_eq!(room.groups(), [(GrantGroupState::Closed, 1); 2]);
+    assert_eq!(room.lists().0, [id.clone()]);
+    room.tries(GrantRevoke { grant: id.clone() }).unwrap();
+    assert_eq!((room.lists().0, room.grant(&id).state), (vec![], GrantState::Revoked));
+    assert_eq!((room.groups(), room.lists().1.len()), (vec![(GrantGroupState::Closed, 1); 2], 2));
     assert_eq!((text(&room.desk, "/w/tidy"), text(&room.desk, "/w/other")), ("a".into(), "a".into()));
     let group = groups_of(&room.desk)[0].unwrap();
     assert_eq!(room.undoes(group).unwrap().undone, [group]);
@@ -872,7 +998,9 @@ fn an_undo_of_a_group_writes_over_nobody() {
         assert_eq!((room.writes(skill("tidy", "0>1")), room.writes(skill("tidy", "1>2"))), (End::Done, End::Done));
         let group = groups_of(&room.desk)[0].unwrap();
         if is_here {
-            runs(&mut room.desk, &mut room.user, "change /w/tidy:2>u").unwrap();
+            // (twice: what counts is what is there now, and by whom)
+            runs(&mut room.desk, &mut room.user, "change /w/tidy:2>v").unwrap();
+            runs(&mut room.desk, &mut room.user, "change /w/tidy:v>u").unwrap();
             assert_eq!(room.groups(), [(GrantGroupState::Conflict, 2)]);
         } else {
             puts(&room.desk, "/w/tidy", "u");
@@ -882,16 +1010,71 @@ fn an_undo_of_a_group_writes_over_nobody() {
         let hash = |text: &str| Image::of_text(text.as_bytes()).hash();
         assert_eq!((conflict.target.as_str(), conflict.before, conflict.by_agent, conflict.now), ("skill:tidy", hash("0"), hash("2"), hash("u")), "{is_here}");
         assert_eq!((reply.undone, reply.suspended, text(&room.desk, "/w/tidy")), (vec![], None, "u".into()));
+        assert!(!is_here || conflict.why.as_str().contains(&format!("by {}.", last(&room.desk))), "{}", conflict.why);
         assert!(!room.groups().contains(&(GrantGroupState::Undone, 2)));
         // Once that is as it was, all of it goes back.
         if is_here {
-            let theirs = last(&room.desk);
-            undoes(&mut room.desk, &mut room.user, one(theirs)).unwrap();
+            let theirs = changes(&room.desk).into_iter().rev().map(|(id, _)| id).take(2).collect::<Vec<_>>();
+            theirs.into_iter().for_each(|theirs| drop(undoes(&mut room.desk, &mut room.user, one(theirs)).unwrap()));
         } else {
             puts(&room.desk, "/w/tidy", "2");
         }
         assert_eq!(room.undoes(group).unwrap().undone.len(), 2, "{is_here}");
         assert_eq!(text(&room.desk, "/w/tidy"), "0");
+    }
+}
+/// The first that somebody changed after it can be forgotten by now, and others changed something else of it later. It says what is in that
+/// very place, and which change to undo.
+#[test]
+fn an_undo_of_a_group_names_what_is_there_now() {
+    let mut room = Room::new();
+    ["/w/tidy", "/w/tidy.more"].iter().for_each(|at| puts(&room.desk, at, "0"));
+    room.grants(GrantLasts::UntilRevoked, &["skill:tidy", "project:prj_1"]);
+    assert_eq!(room.writes(first("two files", skill("tidy", "0>1"))), End::Done);
+    let group = groups_of(&room.desk)[0].unwrap();
+    let theirs: Vec<_> = ["change /w/tidy:1>2", "change /w/tidy:2>3", "change /w/tidy.more:1>m"]
+        .iter()
+        .map(|script| {
+            runs(&mut room.desk, &mut room.user, script).unwrap();
+            last(&room.desk)
+        })
+        .collect();
+    let says = |room: &mut Room| {
+        let conflict = room.undoes(group).unwrap().conflict.expect("they would lose something");
+        let named: Vec<_> = theirs.iter().map(|id| conflict.why.as_str().contains(&format!("by {id}."))).collect();
+        assert_eq!((conflict.now, named), (Image::of_text(b"3").hash(), vec![false, true, false]), "{}", conflict.why);
+    };
+    says(&mut room);
+    undoes(&mut room.desk, &mut room.user, one(theirs[2])).unwrap();
+    room.desk.does(|cx| (0..=crate::limits::CHANGES_KEPT_MAX).for_each(|n| probe::does(cx, &format!("choose x {n}"))));
+    rests(&mut room.desk);
+    assert_eq!([group, theirs[0], theirs[1]].map(|id| ledger(&room.desk).changes.get(&id).is_some()), [true, false, true]);
+    says(&mut room);
+}
+/// Whoever saves what is there already has changed nothing, and is in nobody's way: neither in that of the group's undo nor of a single one.
+#[test]
+fn a_save_that_changed_nothing_goes_back_like_any_other() {
+    for is_group in [true, false] {
+        let mut room = Room::new();
+        puts(&room.desk, "/w/tidy", "0");
+        room.grants(GrantLasts::UntilRevoked, &["skill:tidy", "project:prj_1"]);
+        for body in ["0>0", "0>1", "1>1", "1>1"] {
+            assert_eq!(room.writes(skill("tidy", body)), End::Done);
+        }
+        let all: Vec<_> = changes(&room.desk).into_iter().filter(|(_, row)| row.group.is_some()).map(|(id, _)| id).rev().collect();
+        let group = groups_of(&room.desk)[0].unwrap();
+        assert_eq!((all.len(), room.groups()), (4, vec![(GrantGroupState::Open, 4)]));
+        if is_group {
+            // (what was there before the first of them is known, though that one changed nothing)
+            puts(&room.desk, "/w/tidy", "u");
+            assert_eq!(room.undoes(group).unwrap().conflict.unwrap().before, Image::of_text(b"0").hash());
+            puts(&room.desk, "/w/tidy", "1");
+            assert_eq!(room.undoes(group).unwrap().undone, all);
+        } else {
+            all.iter().for_each(|id| assert_eq!(undoes(&mut room.desk, &mut room.user, one(*id)).unwrap().undone, [*id]));
+        }
+        assert_eq!((text(&room.desk, "/w/tidy"), room.groups()), ("0".into(), vec![(GrantGroupState::Undone, 4)]));
+        is_at_rest(&room.desk);
     }
 }
 /// Undone one by one, it is undone with the last of them. If one of its changes is forgotten, it says that, and undoes nothing.
@@ -996,13 +1179,47 @@ fn a_grant_whose_work_is_undone_again_and_again_is_held() {
         }
     }
 }
-/// The words for the user: on Strict no grant answers, and the list says so.
+/// Once the user let it go on, only what comes then can hold it again: also if they go on undoing what was there before.
+#[test]
+fn a_grant_that_goes_on_is_judged_by_what_comes_then() {
+    let mut room = Room::new();
+    let names: Vec<_> = (0..20).map(|n| format!("s{n}")).collect();
+    let targets: Vec<_> = names.iter().map(|name| format!("skill:{name}")).chain(["project:prj_1".into()]).collect();
+    let id = room.grants(GrantLasts::UntilRevoked, &targets.iter().map(String::as_str).collect::<Vec<_>>());
+    let writes = |room: &mut Room, names: &[String]| -> Vec<ChangeId> {
+        names.iter().for_each(|name| assert_eq!(room.writes(skill(name, "choose")), End::Done));
+        groups_of(&room.desk).into_iter().flatten().rev().take(names.len()).collect()
+    };
+    let undoes = |room: &mut Room, groups: &[ChangeId]| -> Vec<bool> { groups.iter().map(|group| room.undoes(*group).unwrap().suspended.is_some()).collect() };
+    let old = writes(&mut room, &names[..10]);
+    assert_eq!(undoes(&mut room, &old[..5]), [false; 5]);
+    // (held by the user in between, it isn't counted anew)
+    room.tries(GrantPause { grant: id.clone() }).unwrap();
+    room.tries(GrantResume { grant: id.clone() }).unwrap();
+    assert_eq!((undoes(&mut room, &old[5..6]), room.grant(&id).state), (vec![true], GrantState::Suspended));
+    room.tries(GrantResume { grant: id.clone() }).unwrap();
+    let new = writes(&mut room, &names[10..]);
+    assert_eq!((undoes(&mut room, &old[6..]), undoes(&mut room, &new[..2])), (vec![false; 4], vec![false; 2]));
+    assert_eq!(room.grant(&id).state, GrantState::Active);
+    assert_eq!((undoes(&mut room, &new[2..6]), room.grant(&id).state), (vec![false, false, false, true], GrantState::Suspended));
+}
+/// The words for the user: on Strict no grant answers, and the list says so. Unless a project is on another level: there they do.
 #[test]
 fn the_list_says_when_no_grant_counts() {
     let mut room = Room::new();
-    assert_eq!(room.list().propose_only, None);
-    room.tries(PolicySet { change: PolicyChange::Preset(PolicyPreset { preset: Level::Strict, role: None }), place: which::Place::Default(which::Yes) }).unwrap();
-    assert!(room.list().propose_only.is_some());
+    room.grants(GrantLasts::UntilRevoked, &["skill:tidy", "project:prj_1"]);
+    let preset = |preset| PolicyChange::Preset(PolicyPreset { preset, role: None });
+    let everywhere = || which::Place::Default(which::Yes);
+    for (place, change, is_said, end) in [
+        (everywhere(), preset(Level::Balanced), false, End::Done),
+        (everywhere(), preset(Level::Strict), false, End::Done),
+        (project(1), preset(Level::Strict), true, End::Refused(ErrorCode::NotPermitted)),
+        (project(1), PolicyChange::Follow(PolicyFollow {}), true, End::Refused(ErrorCode::NotPermitted)),
+        (everywhere(), preset(Level::Balanced), false, End::Done),
+    ] {
+        room.tries(PolicySet { change: change.clone(), place }).unwrap();
+        assert_eq!((room.list().propose_only.is_some(), room.writes(skill("tidy", "choose"))), (is_said, end), "{change:?}");
+    }
 }
 impl Room {
     /// How it stands, and no worker ends for that.

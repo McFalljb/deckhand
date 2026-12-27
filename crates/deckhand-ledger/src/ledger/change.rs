@@ -385,6 +385,7 @@ fn prepared(cx: &mut Cx<'_>, id: ChangeId, ready: Ready) -> Result<(), Refusal> 
     if !cx.is_awaited::<ChangeId>(&id) {
         return Err(not_wanted());
     }
+    grants::answers_still(cx.model, id, &draft.row)?;
     // (only now is it known which things they really are)
     let its = [Some(id), draft.settles].into_iter().flatten().collect::<Vec<_>>();
     is_free(cx.model, &its, ready.pieces.iter().flat_map(Piece::places), &ready.known)?;
@@ -441,6 +442,9 @@ fn is_over(cx: &mut Cx<'_>, id: ChangeId) {
     cx.end_of(&id, &Ok(id));
 }
 impl Unasked for Acting {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        self.is_granted_still(cx).is_ok()
+    }
     fn is_for(&self) -> Option<on::EndOf> {
         Some(on::EndOf::of::<ChangeId>(&self.order.change))
     }
@@ -462,7 +466,7 @@ impl Step for Acting {
             // The row said that it begins, and it never did. So nobody touches its place.
             Err(why) if cx.never_left() => {
                 came_to(cx, id, part, None);
-                Err(why)
+                Err(self.is_granted_still(cx).err().unwrap_or(why))
             }
             // Nobody knows what became of it, or the store doesn't take that. So what the row says holds: it has begun.
             Err(why) => Err(why),
@@ -472,7 +476,13 @@ impl Step for Acting {
     }
 }
 impl Acting {
+    /// Asked before each part, for the user can have taken it back while the one before was written.
+    fn is_granted_still(&self, cx: &Cx<'_>) -> Result<(), Refusal> {
+        let id = self.order.change;
+        grants::answers_still(cx.model, id, cx.model[Ledger].changes.get(&id).expect("it is under way"))
+    }
     fn goes_on(self, cx: &mut Cx<'_>) -> Result<(), Refusal> {
+        let still = self.is_granted_still(cx);
         let Self { order, ready, part } = self;
         let (id, next) = (order.change, part + 1);
         if !cx.is_awaited::<ChangeId>(&id) {
@@ -481,6 +491,7 @@ impl Acting {
         if next as usize == ready.pieces.len() {
             is_done(cx, id);
         } else {
+            still?;
             does(cx, order, ready, next)?;
             came_to(cx, id, next, Some(Came::Begun));
         }

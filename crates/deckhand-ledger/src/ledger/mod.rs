@@ -228,7 +228,7 @@ struct Left {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Piece {
-    /// All of what is at a place. If it `was` as it `is`, nobody knows what was there before.
+    /// All of what is at a place. If it was only [`Seen`](How::Seen), and `was` as it `is`, nobody knows what was there before.
     Whole {
         at: Place,
         was: Image,
@@ -296,11 +296,15 @@ impl Piece {
             Self::Choice { .. } => &[],
         }
     }
+    /// Nobody knows what was there before. (Whoever saves the same text once more knows it: that is a change like any other.)
+    fn is_unknown_before(&self) -> bool {
+        matches!(self, Self::Whole { was, is, how: How::Seen, .. } if was == is)
+    }
     /// What it was before, if anything was there, and what it is since. For whoever is told of numbers.
     fn hashes(&self) -> (Option<Sha256>, Sha256) {
         let none = Image::Nothing.hash();
         match self {
-            Self::Whole { was, is, .. } => ((*was != Image::Nothing && was != is).then(|| was.hash()), is.hash()),
+            Self::Whole { was, is, .. } => ((*was != Image::Nothing && !self.is_unknown_before()).then(|| was.hash()), is.hash()),
             Self::Line { was, is, .. } => (*was, is.unwrap_or(none)),
             Self::Moved { .. } | Self::Choice { .. } => (None, none),
         }

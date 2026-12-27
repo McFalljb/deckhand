@@ -1419,7 +1419,8 @@ impl Judge {
         assert!(files.windows(2).all(|two| two[0] != two[1]), "two documents of one file");
     }
 }
-fn in_any_order(part: u32, desk: impl Fn() -> Desk) {
+/// So many of the usual number of orders, each on a desk of its own. What happened in them: `all_happened`.
+fn in_any_order(part: u32, desk: impl Fn() -> Desk) -> BTreeSet<&'static str> {
     let reached = RefCell::new(BTreeSet::new());
     let config = ProptestConfig { cases: ProptestConfig::default().cases / part, failure_persistence: None, ..ProptestConfig::default() };
     let done = TestRunner::new(config).run(&prop::collection::vec(does(), 1..40), |all| {
@@ -1430,14 +1431,23 @@ fn in_any_order(part: u32, desk: impl Fn() -> Desk) {
         Ok(())
     });
     done.unwrap_or_else(|why| panic!("{why}"));
-    // (these are too rare for each run: the next test is about them)
-    reached.borrow_mut().retain(|it| !["bared", "in the Trash"].contains(it));
+    reached.into_inner()
+}
+fn all_happened(mut reached: BTreeSet<&'static str>) {
+    // (these are too rare for each run: `a_power_cut_takes_only_what_was_given_up` is about them)
+    reached.retain(|it| !["bared", "in the Trash"].contains(it));
     let all = ["began again", "closed", "hung", "killed in the middle", "quit", "restored", "saved", "saved for now", "trashed", "written meanwhile"];
-    assert_eq!(reached.into_inner(), all.into());
+    assert_eq!(reached, all.into());
 }
 #[test]
 fn what_was_typed_two_seconds_ago_is_there_whatever_happens() {
-    in_any_order(2, || desk_with("a.md", ""));
+    // (beside each other: each has a disk of its own)
+    let half = || in_any_order(4, || desk_with("a.md", ""));
+    let reached = std::thread::scope(|scope| {
+        let halves = [half; 2].map(|half| scope.spawn(half));
+        halves.into_iter().flat_map(|it| it.join().unwrap_or_else(|why| std::panic::resume_unwind(why))).collect()
+    });
+    all_happened(reached);
 }
 /// What the judge lets go, and nothing beside it.
 #[test]
@@ -1469,7 +1479,7 @@ fn a_power_cut_takes_only_what_was_given_up() {
 fn it_is_there_on_this_machines_own_disk_too() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
-    in_any_order(4, || {
+    let reached = in_any_order(4, || {
         let _ = std::fs::set_permissions(root.join(&path("")[1..]), std::fs::Permissions::from_mode(0o755));
         for folder in [&HOME[1..], "w"] {
             let _ = std::fs::remove_dir_all(root.join(folder));
@@ -1479,4 +1489,5 @@ fn it_is_there_on_this_machines_own_disk_too() {
         }
         Desk::on_this_machine(&root)
     });
+    all_happened(reached);
 }

@@ -1426,13 +1426,15 @@ fn for_long(seed: u64, steps: usize, any: bool, seen: &mut [usize; 8]) {
 }
 #[test]
 fn three_people_can_type_for_a_long_time() {
-    for any in [false, true] {
+    let types = |any: bool| {
         let mut seen = [0; 8];
         (0..6).for_each(|seed| for_long(seed, 150, any, &mut seen));
         // (many short ones find what a few long ones don't)
         (1_800..1_900).for_each(|seed| for_long(seed, 12, any, &mut seen));
         assert!(seen.iter().enumerate().all(|(n, seen)| *seen > 10 || n == 6 && !any), "{seen:?}");
-    }
+    };
+    // (beside each other: each has cores of its own)
+    std::thread::scope(|scope| [false, true].into_iter().for_each(|any| _ = scope.spawn(move || types(any))));
 }
 #[test]
 #[ignore = "the same for long: some minutes"]

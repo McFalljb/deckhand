@@ -303,7 +303,16 @@ impl Credentials {
         if used.is_empty() || used.iter().any(|dir| left_by_pi.contains(dir)) {
             left_by_pi.clear();
         }
-        Self { homes, left_by_pi, secrets: hidden.iter().filter(|path| path.is_absolute()).flat_map(|path| both(path)).collect(), ids, user, data: both(&places.data), marks: Mutex::default(), is_here: false }
+        Self {
+            homes,
+            left_by_pi,
+            secrets: hidden.iter().filter(|path| path.is_absolute()).flat_map(|path| both(path)).collect(),
+            ids,
+            user,
+            data: both(&places.data),
+            marks: Mutex::default(),
+            is_here: false,
+        }
     }
 
     /// Whether `path`, as it is written, is an agent's or Deckhand's sign-in, or private to an agent. A path

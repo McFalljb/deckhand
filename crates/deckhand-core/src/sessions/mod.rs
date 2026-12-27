@@ -59,7 +59,7 @@ pub use membership::{Change, Front, Layout, Side, To, begin, change};
 pub(crate) use panes::meant;
 pub use panes::panes;
 pub(crate) use shown::main_agent;
-pub use shown::{desk, shows_atlas};
+pub use shown::{atlas_agent, desk, shows_atlas};
 pub use sidebar::in_projects;
 pub use sight::{Sight, Viewer};
 pub use start::opens_again;
@@ -69,11 +69,11 @@ use std::borrow::Cow;
 use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::Exit,
-    caller::Placement,
+    caller::{AgentRole, Caller, Placement},
     error::{ErrorCode, Refusal},
     id::{AgentId, ClientId, ConversationId, PaneId, ProjectId, SessionId, TabId},
     table::Table,
-    text::{Text, Wall},
+    text::{HarnessId, Line, Text, Wall},
     view::{ConversationRow, Mark, SessionRow, ShellState, ShellTab, TabRow, TabShows},
 };
 use serde::{Deserialize, Serialize};
@@ -87,7 +87,12 @@ use crate::{
     activity, docs,
     engine::{Cx, LinkId, Now, UnitNo, above, command::stubs, links},
     harness, launch,
-    model::{self, Domain, Model, place::Words, rows::state},
+    model::{
+        self, Domain, Model,
+        place::{Place, Words},
+        rows::state,
+    },
+    policy::StartedBy,
     settings, terminal,
     views::See,
     workspace::{self, OpenIn},
@@ -266,6 +271,92 @@ impl Sessions {
         }
         Ok(())
     }
+}
+
+/// A provisional session opened in the background for a job handoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandoffSession {
+    pub session: SessionId,
+    pub tab: TabId,
+    pub agent: AgentId,
+}
+
+/// Opens a new non-focused provisional session and starts its harness agent in the background.
+/// Never moves the user's focus or selected project.
+pub fn open_handoff(cx: &mut Cx<'_>, project: Option<ProjectId>, folder: Place, harness_id: HarnessId, title: &str, model_name: Option<Line>, key: Option<Line>) -> Result<HandoffSession, Refusal> {
+    let session = begin(cx, false);
+    cx.model[Sessions].sessions.change(&session).expect("just begun").unkept = true;
+    works_in(cx, session, OpenIn { folder: folder.clone(), project, alone: project.is_none() });
+    let tab = cx.new_id();
+    let agent = cx.new_id();
+    let clean_title = Words::new(title);
+    let its = Its { agent, next: None, talked: false, key, whose: None };
+    let row = Tab { session, title: clean_title.clone(), child: None, kind: Kind::Agent, stays: true, agent: Some(its) };
+    change(cx, session, Change::New { tab, row, to: To::Side(Side::Main), front: Front::Behind, preview: false })?;
+    let by = StartedBy::User { role: AgentRole::TabAgent, asked: None };
+    let mut wish = start::plain(launch::Owner::Tab(tab), agent, harness_id, by, (folder, project));
+    wish.title = Some(activity::Title { text: clean_title, by_user: false });
+    wish.chosen.model = model_name;
+    let start = start::Start { tab: Some(tab), agent, no: cx.unit(), by: Caller::Core {}, new: Some(Box::new(wish)), prompt: None, model: None, size: None, anew: false, again: false };
+    start.by_itself(cx)?;
+    Ok(HandoffSession { session, tab, agent })
+}
+
+/// Whether the user has interacted with (focused, visited, typed in, or taken over) a provisional handoff session.
+pub fn is_handoff_touched(model: &Model, session: SessionId, tab: TabId, agent: AgentId) -> bool {
+    shown::was_visited(model, session) || model[Sessions].typed.get(&tab).is_some() || activity::is_taken_over(model, agent)
+}
+
+/// Closes an untouched provisional handoff session and ends its agent cleanly.
+/// Returns `true` if the session was still open and closed.
+pub fn close_handoff(cx: &mut Cx<'_>, session: SessionId) -> bool {
+    if cx.model[Sessions].session(session).is_err() {
+        return false;
+    }
+    let tabs: Vec<TabId> = cx.model[Sessions].tabs.iter().filter(|(_, tab)| tab.session == session).map(|(id, _)| *id).collect();
+    let tab_agents: Vec<AgentId> = tabs.iter().filter_map(|tab| cx.model[Sessions].tabs.get(tab)?.agent.as_ref().map(|its| its.agent)).collect();
+    for agent in tab_agents {
+        agents::ends(cx, agent, &Caller::Core {}, Some("Handoff timed out"));
+    }
+    if cx.model[Sessions].session(session).is_err() {
+        return true;
+    }
+    let remaining: Vec<TabId> = cx.model[Sessions].tabs.iter().filter(|(_, tab)| tab.session == session).map(|(id, _)| *id).collect();
+    let closes = Closes { tabs: remaining, session: Some(session), comments: None, after: cx.unit() };
+    change(cx, session, Change::Close(closes)).is_ok()
+}
+
+/// Whether a session is still open or any open tab's agent currently holds `conversation`.
+pub fn has_open_session_or_conversation(model: &Model, session: Option<SessionId>, conversation: Option<&ConversationId>) -> bool {
+    if let Some(session) = session
+        && model[Sessions].session(session).is_ok()
+    {
+        return true;
+    }
+    if let Some(conv) = conversation {
+        return model[Sessions].tabs.iter().any(|(_, tab)| tab.agent.as_ref().and_then(|its| harness::started(model, its.agent)).and_then(|started| started.conversation.as_ref()) == Some(conv));
+    }
+    false
+}
+
+/// Returns the conversation ID currently associated with an agent, if started.
+pub fn session_conversation(model: &Model, agent: AgentId) -> Option<ConversationId> {
+    harness::started(model, agent).and_then(|started| started.conversation.clone())
+}
+
+/// Opens a document tab showing `file` in the caller's current session (creating a session if none is active) and brings it to focus.
+pub fn open_doc_tab(cx: &mut Cx<'_>, file: Place, title: &str) -> Result<TabId, Refusal> {
+    let session = match shown::current_session(cx).filter(|id| cx.model[Sessions].session(*id).is_ok()) {
+        Some(session) => session,
+        None => begin(cx, false),
+    };
+    let side = if cx.model[Sessions].session(session)?.is_atlas() { Side::Main } else { Side::Files };
+    let tab = cx.new_id();
+    let row = Tab { session, title: Words::new(title), child: None, kind: Kind::Doc, stays: false, agent: None };
+    change(cx, session, Change::New { tab, row, to: To::Side(side), front: Front::Keys, preview: false })?;
+    docs::shows(cx, tab, file);
+    shown::goes_to(cx, session, Some(side));
+    Ok(tab)
 }
 
 /// The private terminal for an install. It can be the very first tab, before any project exists.

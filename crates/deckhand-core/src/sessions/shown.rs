@@ -260,6 +260,22 @@ fn next_after_close(model: &Model) -> Option<SessionId> {
     let is_anothers = |id: &&SessionId| main_agent(model, **id).is_some_and(|agent| mark::is_anothers(model, agent));
     open.iter().rev().find(|id| !is_anothers(id)).or(open.last()).copied()
 }
+/// The agent that Atlas's session is for, if Atlas has a session and an agent.
+pub fn atlas_agent(model: &Model) -> Option<deckhand_protocol::id::AgentId> {
+    main_agent(model, atlas(model)?)
+}
+/// Whether any viewer has visited or currently shows this session.
+pub(super) fn was_visited(model: &Model, session: SessionId) -> bool {
+    viewers(model).into_iter().any(|viewer| {
+        let place = at(model, viewer);
+        place.session == Some(session) || place.visited(session).is_some()
+    })
+}
+/// The session that this viewer currently shows, if any.
+pub(super) fn current_session(cx: &Cx<'_>) -> Option<SessionId> {
+    at(cx.model, Viewer::of(&cx.see())).session
+}
+
 /// The agent that a session is for.
 pub(crate) fn main_agent(model: &Model, session: SessionId) -> Option<deckhand_protocol::id::AgentId> {
     let sessions = &model[Sessions];

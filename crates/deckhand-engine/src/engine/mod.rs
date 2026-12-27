@@ -206,6 +206,8 @@ pub struct Core {
     held: Vec<ForHolder>,
     /// Tokens whose programs have ended, though nobody has said so. They are taken back at the end of the turn.
     ended: Vec<Sha256>,
+    /// Observational news of job-agent commands to deliver once the command's unit has settled.
+    job_commands: Vec<links::News>,
     /// The drive doesn't have all commits yet.
     unsynced: bool,
     /// Until then nothing is begun that nobody asked for, nor written again.
@@ -258,6 +260,7 @@ impl Core {
             unit: UnitNo::default(),
             held: vec![],
             ended: vec![],
+            job_commands: vec![],
             // (what the core before this one stored, the drive may lack)
             unsynced: true,
             not_before: Moment(0),
@@ -317,7 +320,7 @@ impl Core {
             if self.life.is_over() {
                 return Ok(());
             }
-            if !self.end_questions()? && !self.end_tokens()? && !self.let_apps_in()? {
+            if !self.end_questions()? && !self.end_tokens()? && !self.tell_job_commands()? && !self.let_apps_in()? {
                 return self.let_go_of_too_many();
             }
         }
@@ -685,6 +688,15 @@ impl Core {
         self.news(None, |cx| ended.iter().for_each(|token| tokens::take_back(cx, token)))?;
         Ok(true)
     }
+    /// Delivers observational news of job-agent commands. Whether there were any.
+    fn tell_job_commands(&mut self) -> Result<bool, Broken> {
+        let notes = std::mem::take(&mut self.job_commands);
+        if notes.is_empty() {
+            return Ok(false);
+        }
+        self.news(None, |cx| notes.into_iter().for_each(|news| cx.tell(news)))?;
+        Ok(true)
+    }
 
     // ---- a unit
     /// What somebody wants, or what is due. All of it is done, stored and shown, or none of it.
@@ -855,7 +867,13 @@ impl Core {
                     self.life.asks(id, ask);
                     self.not_yet(id);
                 }
-                Ok(Told::Later) => self.not_yet(id),
+                Ok(Told::Later) => {
+                    if let Caller::Agent { agent, role: deckhand_protocol::caller::AgentRole::Job } = self.life.request(id).task().asked.caller {
+                        let command = self.life.request(id).task().asked.command.name();
+                        self.job_commands.push(links::News::JobCommand { agent, command, refusal: None, reply: None });
+                    }
+                    self.not_yet(id);
+                }
             }
         }
         self.ending = self.ending.or(turn.ends);
@@ -894,6 +912,13 @@ impl Core {
     /// A request has its end, or its part has: that is stored, or owed. Now it is said.
     fn over(&mut self, id: RequestId, answer: Final) {
         let asked = self.life.request(id).task().asked.clone();
+        if let Caller::Agent { agent, role: deckhand_protocol::caller::AgentRole::Job } = asked.caller {
+            let (refusal, reply) = match &answer {
+                Final::Ok(with) => (None, Some(with.reply.clone())),
+                Final::Refused(err) => (Some((err.refusal.code(), err.refusal.message().to_owned())), None),
+            };
+            self.job_commands.push(links::News::JobCommand { agent, command: asked.command.name(), refusal, reply });
+        }
         if events::is_told(asked.command.name()) {
             self.publish(vec![events::of_command(&asked, &answer)], Some(id));
         }

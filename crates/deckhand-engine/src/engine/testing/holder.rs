@@ -307,6 +307,13 @@ impl Scripted {
         let pieces = child.printed[from as usize..].chunks(16 << 10);
         pieces.scan(from, |offset, bytes| Some(frame(&ToCore::Output { key, piece: Piece { offset: std::mem::replace(offset, *offset + bytes.len() as u64), bytes } }))).collect()
     }
+    /// Sends stderr bytes for a `Kind::Stdio` child as real `ToCore::Errors` frames.
+    pub fn sends_err(&mut self, key: ChildKey, offset: u64, bytes: &[u8]) -> Vec<Vec<u8>> {
+        if !self.linked {
+            return vec![];
+        }
+        bytes.chunks(16 << 10).scan(offset, |at, chunk| Some(frame(&ToCore::Errors { key, piece: Piece { offset: std::mem::replace(at, *at + chunk.len() as u64), bytes: chunk } }))).collect()
+    }
     /// Who has printed something that the core there waits for.
     pub fn unsent(&self) -> Vec<ChildKey> {
         self.children.iter().filter(|(_, child)| self.linked && child.sent.is_some_and(|sent| sent < child.printed.len() as u64)).map(|(key, _)| *key).collect()

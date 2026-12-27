@@ -125,6 +125,26 @@ fn about(cx: &Cx<'_>, id: ProjectId) -> Result<Target, Refusal> {
     Ok(Target::new(if is_own { Reach::SameProject } else { Reach::AllLocal }, Is::Thing { started: false, taken_over: false }))
 }
 
+/// Ensures a folder is listed as a project without changing any viewer's selected project.
+/// Refuses folders owned by Deckhand itself (chats or harness account directories).
+pub fn ensure_listed(cx: &mut Cx<'_>, folder: &Place) -> Result<ProjectId, Refusal> {
+    if let Some(id) = cx.model[Workspace].listed_at(folder) {
+        return Ok(id);
+    }
+    let it = &cx.model[Workspace];
+    if it.is_where_chats_run(folder) {
+        return Err(Refusal::new(ErrorCode::WrongKind, "Chats run in that folder. They have their own place in the list."));
+    }
+    if it.own.iter().any(|((of, own), ())| *of == Held::Account && own.way_to(folder).is_some()) {
+        return Err(Refusal::new(ErrorCode::NoAccess, "That folder belongs to a harness: its sign-ins and conversations are in there."));
+    }
+    let id = at(cx, folder);
+    change(cx, id, |project| (project.by_hand, project.hidden, project.forgotten) = (true, false, false))?;
+    folders::is_project_now(cx, folder);
+    settle(cx);
+    Ok(id)
+}
+
 /// The project at this real folder. If there is none, there is now.
 fn at(cx: &mut Cx<'_>, folder: &Place) -> ProjectId {
     if let Some(id) = cx.model[Workspace].project_at(folder) {

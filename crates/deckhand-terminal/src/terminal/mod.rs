@@ -153,6 +153,12 @@ pub enum News {
     Accepted(ChildKey),
     /// This client has said how large its panes are: `size_for`.
     Panes(LinkId),
+    /// Output on stdout of a child that has no terminal here (`Kind::Stdio`).
+    StdioOutput { child: ChildKey, offset: u64, bytes: Box<[u8]> },
+    /// Output on stderr of a child that has no terminal here (`Kind::Stdio`).
+    StdioErrors { child: ChildKey, offset: u64, bytes: Box<[u8]> },
+    /// The holder's record for a `Kind::Stdio` child (on attach or child update).
+    StdioRecord { child: ChildKey, record: ChildRecord },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
@@ -245,8 +251,11 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
     cx.model[Terminals].children.remove_each(|key, _| is_gone(key));
     cx.model[Terminals].typed.remove_each(|key, _| is_gone(key));
     cx.model[Terminals].shown.remove_each(|_, shown| is_gone(&shown.child));
-    for (key, _, record) in all {
+    for (key, kind, record) in all {
         if wants(cx.model, *key) {
+            if *kind == Kind::Stdio {
+                cx.tell(News::StdioRecord { child: *key, record: record.clone() });
+            }
             child::listed(cx, *key, record);
             size::stands(cx, *key, record.size);
             input_stands(cx, *key, record);
@@ -269,19 +278,37 @@ pub fn holder_has_room(cx: &mut Cx<'_>) {
 }
 pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
     match said {
-        ToCore::Child { key, record, .. } => {
+        ToCore::Child { key, kind, record } => {
             cx.tell(News::Started { child: key, fate: fate(&record) });
+            if kind == Kind::Stdio {
+                cx.tell(News::StdioRecord { child: key, record: record.clone() });
+            }
             child::said(cx, key, &record);
             input_stands(cx, key, &record);
             tell_end(cx, key, &record);
         }
-        ToCore::Output { key, piece } => child::printed(cx, key, piece),
+        ToCore::Output { key, piece } => {
+            if cx.model[Terminals].children.get(&key).is_none() {
+                cx.tell(News::StdioOutput { child: key, offset: piece.offset, bytes: piece.bytes.into() });
+            } else {
+                child::printed(cx, key, piece);
+            }
+        }
+        ToCore::Errors { key, piece } => {
+            cx.tell(News::StdioErrors { child: key, offset: piece.offset, bytes: piece.bytes.into() });
+        }
         ToCore::Refused { key: Some(key), code: Code::InputFull | Code::Gap, .. } => {
             stops_listening(cx, key);
         }
         // (also of one that it was asked something else about: whoever waits for its start knows)
         ToCore::Refused { key: Some(key), code, .. } => cx.tell(News::Refused { child: key, code }),
         _ => {}
+    }
+}
+/// Tells the holder how far a `Kind::Stdio` child's stdout has been consumed, releasing holder buffer space.
+pub fn confirm_stdio(cx: &mut Cx<'_>, child: ChildKey, offset: u64) {
+    if cx.model[Terminals].holder().is_some() {
+        cx.tell_holder(Sole(()), &ToHolder::Confirm { key: child, offset }, Effect::Looks).expect("it always fits");
     }
 }
 fn stops_listening(cx: &mut Cx<'_>, child: ChildKey) {

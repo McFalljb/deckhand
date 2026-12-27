@@ -76,6 +76,7 @@ use crate::{
 };
 pub use checkouts::OneCheckout;
 use projects::Project;
+pub use projects::ensure_listed;
 pub use roots::{Bounds, For, Opened, Reached, Root, bounds, reach, reach_opened};
 
 state! {

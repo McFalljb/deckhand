@@ -46,6 +46,7 @@ for step in "${@:-fmt clippy test shipped deny cli links boundary}"; do
         # (what some of them start: see `test`)
         # shellcheck disable=SC2086
         cargo build --locked --profile sim --all-features --bins $packages -p deckhand-holder -p deckhand-sim
+        cargo build --locked --profile sim --all-features -p deckhand-client --examples
         # shellcheck disable=SC2086
         cargo nextest run --locked --cargo-profile sim --profile long --all-features $packages --run-ignored only \
           ${LONG_PART:+--partition "count:$LONG_PART"} -E "not ($others)" ;;

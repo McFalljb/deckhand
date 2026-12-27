@@ -6,8 +6,8 @@ use deckhand_protocol::environment::OURS;
 
 /// Each with the place that sets it, and how.
 const SET: [(&str, &str, &str); 5] = [
-    ("DECKHAND_SOCKET", "crates/deckhand-core/src/launch/mod.rs", "(environment::SOCKET, "),
-    ("DECKHAND_TOKEN", "crates/deckhand-core/src/launch/mod.rs", "(environment::TOKEN, "),
+    ("DECKHAND_SOCKET", "crates/deckhand-launch/src/launch/mod.rs", "(environment::SOCKET, "),
+    ("DECKHAND_TOKEN", "crates/deckhand-launch/src/launch/mod.rs", "(environment::TOKEN, "),
     ("DECKHAND_STATUSLINE_DEPTH", "crates/deckhand-cli/src/statusline.rs", ".env(DEPTH, "),
     ("DECKHAND_APP", "window/crates/deckhand-app-tab/src/wire.rs", "[(\"DECKHAND_APP\", \"1\")]"),
     ("DECKHAND_GUI_LAUNCH", "window/crates/deckhand-core-client/src/launch.rs", "insert(\"DECKHAND_GUI_LAUNCH\""),
@@ -69,7 +69,7 @@ fn what_deckhand_sets_is_what_nobody_inherits() {
         named(&root, &its, &mut found);
     }
     found.retain(|(_, file)| file != SWITCHES);
-    // (the core sets its two by the names of `environment.rs`)
-    let known = SET.iter().map(|(name, file, _)| (*name, *file)).filter(|(_, file)| !file.starts_with("crates/deckhand-core/")).chain(READ);
+    // (a launch sets its two by the names of `environment.rs`)
+    let known = SET.iter().map(|(name, file, _)| (*name, *file)).filter(|(_, file)| !file.starts_with("crates/deckhand-launch/")).chain(READ);
     assert_eq!(found, known.map(|(name, file)| (name.to_owned(), file.to_owned())).collect(), "somebody sets or reads another one, or one elsewhere");
 }

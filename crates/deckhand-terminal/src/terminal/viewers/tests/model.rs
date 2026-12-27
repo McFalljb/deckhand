@@ -2,6 +2,8 @@
 //! programs got what was typed, once and in order, and nothing that was refused, and their questions were answered once. And
 //! whoever types next sets the size, whatever was before.
 
+use deckhand_holder_wire::limits::OUTPUT_HELD_MAX;
+
 use super::*;
 
 /// The first number of each is whose: a page's, or a program's.
@@ -132,6 +134,31 @@ fn comes(stage: &mut Stage, pages: &mut [Page; PAGES], who: usize) {
     }
 }
 
+/// How much each program asked, of what reaches anybody: what one prints while no core is there the holder keeps up to its limit,
+/// and lets go of the oldest, as in v1.
+#[derive(Default)]
+struct Asked {
+    count: [usize; 2],
+    /// Of each that was asked while no core was there: how much was printed since, itself included.
+    away: [Vec<usize>; 2],
+}
+impl Asked {
+    fn prints(&mut self, stage: &mut Stage, of: usize, bytes: &[u8]) {
+        if bytes == QUESTION.as_bytes() {
+            self.count[of] += 1;
+            self.away[of].extend((!stage.desk.there.0.borrow().holder.linked).then_some(0));
+        }
+        self.away[of].iter_mut().for_each(|since| *since += bytes.len());
+        stage.prints(of as u64 + 1, bytes);
+    }
+    fn holder_comes(&mut self, stage: &mut Stage) {
+        for (count, away) in self.count.iter_mut().zip(&mut self.away) {
+            *count -= away.drain(..).filter(|since| *since > OUTPUT_HELD_MAX).count();
+        }
+        stage.desk.attaches();
+    }
+}
+
 fn fills(stage: &mut Stage, of: usize, room: Option<usize>) {
     let child = stage.key(of as u64 + 1);
     stage.desk.happens(|cx| cx.model[Terminals].screens.get_mut(&child).unwrap().typing.fills(FILLS, room));
@@ -146,8 +173,8 @@ fn run(acts: &[Act], seen: &mut Seen) {
     let mut pages = [window, Page::browser(&mut stage, 1), Page::machine(&mut stage, 1), second];
     // Each page's words, in their order.
     let mut typed: [Vec<String>; PAGES] = Default::default();
-    // What each tab shows, and how much was asked by each program.
-    let (mut shown, mut asked, mut count) = ([Some(0), Some(1)], [0, 0], 0);
+    // What each tab shows, and what was asked by each program.
+    let (mut shown, mut asked, mut count) = ([Some(0), Some(1)], Asked::default(), 0);
     let is_linked = |stage: &Stage| stage.desk.there.0.borrow().holder.linked;
     let is_full = |stage: &Stage, page: &Page| stage.desk.there.0.borrow().links.get(&page.who.link).is_some_and(|link| !link.flows(0));
     let mut saw = |what, times: usize| *seen.entry(what).or_default() += times;
@@ -155,19 +182,16 @@ fn run(acts: &[Act], seen: &mut Seen) {
     settle(&mut stage, &mut pages.each_mut());
     for act in acts.iter().cloned() {
         match act {
-            Act::Prints(of, which) => {
-                asked[of] += usize::from(PRINTED[which] == QUESTION);
-                stage.prints(of as u64 + 1, PRINTED[which].as_bytes());
-            }
+            Act::Prints(of, which) => asked.prints(&mut stage, of, PRINTED[which].as_bytes()),
             Act::Floods(of, thousands) => {
                 let lines: String = (0..thousands * 1000).map(|n| format!("{n} {}\r\n", "flood ".repeat(12))).collect();
-                stage.prints(of as u64 + 1, lines.as_bytes());
+                asked.prints(&mut stage, of, lines.as_bytes());
             }
             Act::Anew(of) => {
                 let n = of as u64 + 1;
                 saw(HAS_TO_HAPPEN[8], pages.iter().zip(TABS).filter(|(page, on)| page.vt.is_some() && shown[*on] == Some(of)).count());
                 stage.makes_anew(n);
-                stage.prints(n, b"made anew\r\n");
+                asked.prints(&mut stage, of, b"made anew\r\n");
             }
             Act::Attaches(who) if pages[who].is_here => pages[who].attaches(),
             Act::Detaches(who) if pages[who].is_here => pages[who].detaches(),
@@ -232,14 +256,14 @@ fn run(acts: &[Act], seen: &mut Seen) {
                 saw(HAS_TO_HAPPEN[3], usize::from(stage.desk.there.0.borrow().holder.unread() > arrive));
                 stage.desk.cuts(arrive);
             }
-            Act::HolderComes if !is_linked(&stage) => stage.desk.attaches(),
+            Act::HolderComes if !is_linked(&stage) => asked.holder_comes(&mut stage),
             _ => {}
         }
     }
 
     // Everybody comes back, looks, and reads all.
     if !is_linked(&stage) {
-        stage.desk.attaches();
+        asked.holder_comes(&mut stage);
     }
     for (on, shown) in shown.iter_mut().enumerate().filter(|(_, shown)| shown.is_none()) {
         *shown = Some(on);
@@ -296,7 +320,7 @@ fn run(acts: &[Act], seen: &mut Seen) {
             }
         }
     }
-    for (n, (got, asked)) in got.iter().zip(asked).enumerate() {
+    for (n, (got, asked)) in got.iter().zip(asked.count).enumerate() {
         // (unless there is no room for it, nor for word of the keyboard: the program doesn't read)
         let (answers, unanswered) = (got.matches('R').count(), stage.screen(n as u64 + 1).unanswered as usize);
         assert!(answers <= asked && asked <= answers + unanswered, "each question has one answer, whoever looks: {answers} of {asked}");
@@ -333,7 +357,9 @@ fn runs(mut runner: TestRunner) -> Seen {
 /// Always the same ones, so that it doesn't depend on luck what they reach.
 #[test]
 fn whoever_looks_sees_the_same_and_what_they_type_arrives_once() {
-    let seen = runs(TestRunner::new_with_rng(cases(150), TestRng::deterministic_rng(RngAlgorithm::ChaCha)));
+    let mut seen = runs(TestRunner::new_with_rng(cases(150), TestRng::deterministic_rng(RngAlgorithm::ChaCha)));
+    // (the long one found this: a question that the holder has let go of when a core is there again)
+    run(&[Act::HolderGoes(0), Act::Prints(0, PRINTED.iter().position(|it| *it == QUESTION).unwrap()), Act::Floods(0, 20)], &mut seen);
     for what in HAS_TO_HAPPEN {
         assert!(seen.get(what).is_some_and(|times| *times > 0), "never: {what}. {seen:?}");
     }

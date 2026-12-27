@@ -272,7 +272,7 @@
 {"call":{"harness":true,"key":"review","prompt":"Review the diff of this branch. List only real bugs."},"how":"a yes","refused":null},
 {"call":{"harness":"claude","key":"review"},"how":"left out","refused":null},
 {"call":{"harness":"claude","key":"review","prompt":null},"how":"nothing","refused":null},
-{"call":{"harness":"claude","key":"review","prompt":{"no":[]}},"how":"something else","refused":"`prompt` is a text: what it is to do, with all it has to know."},
+{"call":{"harness":"claude","key":"review","prompt":{"no":[]}},"how":"something else","refused":"`prompt` is a text: what it is to do, with all it has to know. A `child` has to have one."},
 {"call":{"harness":"claude","key":"review","prompt":"a text"},"how":"a text","refused":null},
 {"call":{"harness":"claude","key":"review","prompt":"{rust}"},"how":"a text","refused":null},
 {"call":{"harness":"claude","key":"review","prompt":"{\"rust\": 1}"},"how":"a text","refused":null},

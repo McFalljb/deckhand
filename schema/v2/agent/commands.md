@@ -126,7 +126,7 @@ Start an agent: a child of yours, a tab, or a session of its own.
 What `deckhand agent start` starts knows nothing of your conversation, so its prompt says all it needs and what to answer. Check what it claims before you rely on it.
 
   <harness>        `pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed.
-  <prompt>         What it is to do, with all it has to know. `-` reads it from the input. Without it: it waits for a message.
+  <prompt>         What it is to do, with all it has to know. A `child` has to have one. `-` reads it from the input. Without it: one in a tab waits for a message.
   --place TEXT     `child`: yours, beside your work. `tab`: a tab of its own. `session`: a session of its own. Without it: `child`.
   --reason TEXT    Why the user should see a tab. Only with `--place` `tab`, else refused. Without it: a `tab` is refused.
   --session TEXT   The session it opens in. Only with `--place` `tab`, else refused. Without it: your own session.

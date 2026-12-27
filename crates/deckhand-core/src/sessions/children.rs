@@ -69,18 +69,14 @@ pub struct Child {
     since: Option<(String, Moment)>,
 }
 
-/// What is known of it. `None`: it is no such agent, or this core can't read it. **That one is an agent's all the same** (`has_child`): whoever
-/// only wants to know which there are asks `all`, and whatever its row would allow it hasn't.
-fn row(model: &Model, agent: AgentId) -> Option<&Child> {
-    model.sessions.children.get(&agent)
-}
+/// All that there are. **One whose row this core can't read is one, too** (`has_child`): whatever that would allow it hasn't.
 pub(super) fn all(model: &Model) -> impl Iterator<Item = AgentId> {
     model.sessions.children.iter().map(|(agent, _)| *agent).chain(model.sessions.children.unread())
 }
 /// Whoever started it. (`activity` knows of it only once it was started.)
 pub(super) fn starter(model: &Model, agent: AgentId) -> Option<AgentId> {
     if activity::does(model, agent).is_none() {
-        return row(model, agent)?.its.whose;
+        return model.sessions.children.get(&agent)?.its.whose;
     }
     activity::starter(model, agent).filter(|_| model.sessions.has_child(agent))
 }
@@ -104,17 +100,12 @@ pub(super) fn of(model: &Model, agent: AgentId) -> Vec<AgentId> {
 /// What ends with an agent, for whoever is about to end it for good.
 pub(super) fn end_with(model: &Model, agent: AgentId) -> Option<Warning> {
     let all = of(model, agent);
-    let words = match all.len() {
-        0 => return None,
-        1 => "An agent that it started is at work, and ends with it.".into(),
-        many => format!("{many} agents that it started are at work, and end with it."),
-    };
-    Some(Warning::new(&all, words))
+    let words = if all.len() == 1 { "An agent that it started is at work, and ends with it.".into() } else { format!("{} agents that it started are at work, and end with it.", all.len()) };
+    (!all.is_empty()).then(|| Warning::new(&all, words))
 }
-/// The session of whoever started it, or of whoever started that one.
+/// That of its tab, or of the tab of whoever started it, or of whoever started that one.
 pub(super) fn session_of(model: &Model, agent: AgentId) -> Option<SessionId> {
-    let tab = tab_of(model, first_starter(model, agent))?;
-    model.sessions.tab(tab).ok().map(|tab| tab.session)
+    Some(model.sessions.tab(tab_of(model, first_starter(model, agent))?).ok()?.session)
 }
 
 // ---- one that is to start
@@ -123,7 +114,7 @@ pub(super) fn session_of(model: &Model, agent: AgentId) -> Option<SessionId> {
 pub(super) fn beside(cx: &Cx<'_>, starter: Option<AgentId>) -> Result<Where, Refusal> {
     let model = &*cx.model;
     let starter = starter.ok_or_else(|| Refusal::new(ErrorCode::WrongKind, "Only an agent has agents that work for it. Give this one a place of its own."))?;
-    let session = tab_of(model, starter).map_or_else(|| session_of(model, starter), |tab| Some(model.sessions.tab(tab).ok()?.session)).or_else(|| super::panes::own_session(cx));
+    let session = session_of(model, starter).or_else(|| super::panes::own_session(cx));
     let theirs = || model.sessions.session(session?).ok()?.works_in().map(|it| it.folder.clone());
     let folder = harness::started(model, starter).map(|its| its.folder.clone()).or_else(theirs);
     let folder = folder.ok_or_else(|| not_now("Deckhand doesn't know in which folder you work. Say in which `folder` it is to work."))?;
@@ -133,7 +124,7 @@ pub(super) fn beside(cx: &Cx<'_>, starter: Option<AgentId>) -> Result<Where, Ref
 /// Whether whoever asks may have agents start at all.
 pub(super) fn may_start(cx: &Cx<'_>, who: Option<AgentId>) -> Result<(), Refusal> {
     match who.filter(|who| cx.model.sessions.has_child(*who)) {
-        Some(who) if row(cx.model, who).is_none_or(|its| !its.may_start_agents) => Err(Refusal::new(
+        Some(who) if cx.model.sessions.children.get(&who).is_none_or(|its| !its.may_start_agents) => Err(Refusal::new(
             ErrorCode::GivenLess,
             "An agent that another one started for a result starts none itself, unless its profile says so. Do it yourself, or say in your result what is left.",
         )),
@@ -142,19 +133,15 @@ pub(super) fn may_start(cx: &Cx<'_>, who: Option<AgentId>) -> Result<(), Refusal
 }
 /// Its row, **before anybody else knows of it.**
 pub(super) fn comes(cx: &mut Cx<'_>, its: Its, prompt: Text, model: Option<Line>) {
-    let (agent, may_start_agents, at_most, spent, since) = (its.agent, false, None, 0, None);
-    cx.model.sessions.children.insert(agent, Child { its, prompt, model, may_start_agents, at_most, spent, since });
+    cx.model.sessions.children.insert(its.agent, Child { its, prompt, model, may_start_agents: false, at_most: None, spent: 0, since: None });
 }
 /// **Whoever started it handles it, and the user:** no other agent, none that works beside it, and not itself. What Atlas may, and a program
 /// of the user's, `authority` says. (Of one in a tab this says nothing.)
 pub(super) fn is_theirs(cx: &Cx<'_>, agent: AgentId) -> Result<(), Refusal> {
     match cx.caller {
-        Caller::Agent { agent: own, role } if *role != AgentRole::Atlas && cx.model.sessions.has_child(agent) => {
-            if *own == agent {
-                return Err(not_now("This is you yourself."));
-            }
-            let is_its = starter(cx.model, agent) == Some(*own);
-            if is_its { Ok(()) } else { Err(Refusal::new(ErrorCode::UserOnly, "It works for another agent. Only that one handles it, and the user.")) }
+        Caller::Agent { agent: own, role } if *role != AgentRole::Atlas && cx.model.sessions.has_child(agent) && starter(cx.model, agent) != Some(*own) => {
+            let others = || Refusal::new(ErrorCode::UserOnly, "It works for another agent. Only that one handles it, and the user.");
+            Err(if *own == agent { not_now("This is you yourself.") } else { others() })
         }
         _ => Ok(()),
     }
@@ -165,7 +152,7 @@ pub(super) fn has_room(cx: &Cx<'_>, agent: AgentId) -> Result<(), Refusal> {
     if !model.sessions.has_child(agent) {
         return Ok(());
     }
-    if row(model, agent).is_none() {
+    if model.sessions.children.get(&agent).is_none() {
         return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what this agent is for, and this one can't read it."));
     }
     if activity::does(model, agent).is_some() && starter(model, agent).is_none() {
@@ -186,7 +173,7 @@ fn at_work(model: &Model, first: AgentId) -> impl Iterator<Item = AgentId> {
 /// What it is told, and with which model, now that it goes on: it does nothing without a prompt, and ends with the turn. `anew`: it has nothing yet that it
 /// could go on with, or isn't to.
 pub(super) fn is_told(model: &Model, start: &Start, anew: bool) -> Option<(Text, Option<Line>)> {
-    let its = row(model, start.agent)?;
+    let its = model.sessions.children.get(&start.agent)?;
     let first = || if anew { its.prompt.clone() } else { Text::new(GOES_ON).expect("it is one") };
     Some((start.prompt.clone().unwrap_or_else(first), its.model.clone().filter(|_| start.anew)))
 }
@@ -274,7 +261,7 @@ fn is_at_work(model: &Model, agent: AgentId) -> bool {
 fn counts(cx: &mut Cx<'_>, agent: AgentId) {
     let (now, is_at_work) = (cx.now().mono, is_at_work(cx.model, agent));
     let boot = cx.model.engine.boot();
-    let Some(since) = row(cx.model, agent).map(|its| its.since.clone()) else { return };
+    let Some(since) = cx.model.sessions.children.get(&agent).map(|its| its.since.clone()) else { return };
     let is_counted = since.as_ref().is_some_and(|since| since.0 == boot);
     if is_counted != is_at_work || since.is_some() != is_at_work {
         let new = is_at_work.then(|| (boot.to_string(), now));
@@ -298,7 +285,7 @@ pub(super) fn due(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
     let late: Vec<_> = times(cx.model).filter(|(_, at)| *at <= now).map(|(agent, _)| agent).collect();
     for agent in late {
-        let minutes = row(cx.model, agent).map_or(0, |its| at_most(cx.model, its).as_secs().div_ceil(60));
+        let minutes = cx.model.sessions.children.get(&agent).map_or(0, |its| at_most(cx.model, its).as_secs().div_ceil(60));
         ends(cx, agent, &Caller::Core {}, Some(&format!("Its time was over: {minutes} min at work. It goes on with `agent.resume`.")));
     }
 }

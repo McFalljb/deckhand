@@ -8,7 +8,12 @@
 
 use std::{sync::Arc, time::Duration};
 
-use deckhand_protocol::{command::desk::Done, error::{ErrorCode, Refusal}, id::AgentId, text::HostPath};
+use deckhand_protocol::{
+    command::desk::Done,
+    error::{ErrorCode, Refusal},
+    id::AgentId,
+    text::HostPath,
+};
 
 use super::{
     agents::{self, Said},
@@ -49,7 +54,7 @@ pub(super) fn comes(cx: &mut Cx<'_>, agent: AgentId) {
     let is_begun = cx.begin(on::work(Results::Writes(to.clone(), text)), Then::Names(agent, to.clone())).is_ok();
     let its = &mut cx.model.activity;
     its.files.insert(agent, ());
-    its.doing.change(&agent).into_iter().for_each(|doing| doing.writes = Some(to.clone()).filter(|_| is_begun));
+    its.doing.change(&agent).into_iter().for_each(|doing| doing.writes = is_begun.then(|| to.clone()));
 }
 /// Its record is gone. (What can't be removed the next core tries once more.)
 pub(super) fn goes(cx: &mut Cx<'_>, agent: AgentId) {

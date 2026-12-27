@@ -141,7 +141,7 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
           "type": "string"
         },
         "prompt": {
-          "description": "What it is to do, with all it has to know. Without it: it waits for a message.",
+          "description": "What it is to do, with all it has to know. A `child` has to have one. Without it: one in a tab waits for a message.",
           "type": "string"
         },
         "place": {

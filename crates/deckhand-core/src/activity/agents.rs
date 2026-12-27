@@ -363,7 +363,11 @@ pub fn comes(cx: &mut Cx<'_>, agent: AgentId, new: New) {
 /// whoever started it. If it had ended, it is `NotStarted` until `began`, and nothing of its last run counts any more. `anew`: it is to do
 /// it all once more, in another conversation. That is wanted, so it stays its starter's, and what was for the one before goes.
 pub fn again(cx: &mut Cx<'_>, agent: AgentId, known: Known, anew: bool) {
-    if anew { ended(cx, agent) } else { reads_no_more(cx, agent) }
+    if anew {
+        ended(cx, agent)
+    } else {
+        reads_no_more(cx, agent)
+    }
     self::known(cx, agent, |its| *its = known);
     if !cx.model.activity.runs(agent) {
         happens(cx, agent, Report::GoesOn { anew });
@@ -659,13 +663,8 @@ fn tells_of(cx: &mut Cx<'_>, parent: AgentId, agent: AgentId) -> bool {
     let its = &cx.model.activity;
     let Some(activity) = its.doing.get(&agent).map(|doing| doing.is.clone()) else { return false };
     if shown::is_shown_to(cx.model, parent, agent) {
-        let news = AgentNews {
-            agent,
-            title: its.title(agent),
-            activity: shown::state_to(cx.model, parent, activity),
-            result: its.result(agent),
-            result_file: results::file_for(cx.model, parent, agent),
-        };
+        let news =
+            AgentNews { agent, title: its.title(agent), activity: shown::state_to(cx.model, parent, activity), result: its.result(agent), result_file: results::file_for(cx.model, parent, agent) };
         tell(cx, parent, NewsItem::Agent(news), Voice::Wakes);
     } else if let ActivityState::Exited(_) = activity {
         tell(cx, parent, NewsItem::Watch(WatchNews { what: Watched::Agent(agent), title: None, happened: Some(WatchedFor::Exited), result: None }), Voice::Wakes);
@@ -693,7 +692,7 @@ fn rests(cx: &mut Cx<'_>, agent: AgentId) {
 pub(super) fn is_written(cx: &mut Cx<'_>, agent: AgentId, to: Place, well: bool) {
     if cx.model.activity.doing.get(&agent).is_some_and(|doing| doing.writes.as_ref() == Some(&to)) {
         cx.model.activity.change_doing(agent, |doing| doing.writes = None);
-        cx.model.activity.change(agent, |row| row.known.result_file = Some(to).filter(|_| well));
+        cx.model.activity.change(agent, |row| row.known.result_file = well.then_some(to));
         rests(cx, agent);
     }
 }

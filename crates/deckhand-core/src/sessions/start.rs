@@ -364,8 +364,7 @@ pub(super) fn asks_for(cx: &Cx<'_>, child: ChildKey) -> Option<Caller> {
     cx.waiting::<Began>().find(|step| step.child == child).map(|step| step.start.by.clone())
 }
 pub(super) fn is_there(cx: &Cx<'_>, agent: AgentId, runs: bool) -> AgentStarted {
-    let tab = tab_of(cx.model, agent);
-    let session = tab.map_or_else(|| children::session_of(cx.model, agent), |tab| Some(cx.model.sessions.tab(tab).ok()?.session));
+    let (tab, session) = (tab_of(cx.model, agent), children::session_of(cx.model, agent));
     let conversation = harness::started(cx.model, agent).and_then(|its| its.conversation.clone());
     AgentStarted { agent, tab, session, conversation, already_running: Some(runs), warnings: None }
 }

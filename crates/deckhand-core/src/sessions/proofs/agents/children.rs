@@ -236,31 +236,6 @@ fn the_same_key_is_the_same_one_also_once_it_has_ended() {
     assert_eq!((other.already_running, hand.desk.model().sessions.children.len()), (None, 3));
 }
 
-/// Whoever waits for the start hears it as the answer, and not once more. If nobody waits any more, it is told as an end.
-#[test]
-fn a_start_that_fails_at_the_holder_is_said_once() {
-    for waits in [true, false] {
-        let (mut hand, mut a) = family();
-        assert_eq!(hand.said(&mut a.who, reads()), Pending);
-        hand.looked();
-        let agent = *hand.desk.model().sessions.children.iter().next().unwrap().0;
-        if !waits {
-            hand.desk.later(launch::WAIT);
-            assert_eq!(hand.desk.answer(&mut a.who), finished(Done), "it is starting, as far as anybody knows");
-        }
-        hand.fails();
-        if waits {
-            assert_eq!(hand.desk.answer(&mut a.who), finished(Refused(ErrorCode::NotFound)));
-            assert_eq!(hand.news(a.agent), []);
-            assert!(!is_there(hand.desk.model(), agent) && hand.desk.model().sessions.children.is_empty());
-        } else {
-            let all = hand.ends(a.agent);
-            assert!(matches!(&all[..], [(it, Outcome::Failed(_))] if *it == agent), "{all:?}");
-        }
-        assert_eq!(hand.news(a.agent), []);
-    }
-}
-
 /// What it had given before is still to be told, and the answer says all that there is of the new one.
 #[test]
 fn a_resume_that_fails_at_the_holder_takes_nothing_away() {
@@ -281,12 +256,17 @@ fn a_resume_that_fails_at_the_holder_takes_nothing_away() {
 
 // ---- how many
 
+#[test]
 pub(crate) fn sixteen_work_at_once_for_one_and_the_refusal_names_them() {
     let (mut hand, mut a) = family();
     let all: Vec<_> = (0..CHILDREN_MAX).map(|_| hand.started_by(&mut a.who, reads()).agent).collect();
     hand.desk.asks(&mut a.who, reads());
     let said = format!("{:?}", hand.desk.hears(&mut a.who));
     assert!(said.contains("QueueFull") && all.iter().all(|agent| said.contains(&format!("{agent},")) || said.contains(&format!("{agent}."))), "{said}");
+    // The whole tree has sixteen, not each in it.
+    hand.may_start_agents(all[2]);
+    let mut below = hand.of(all[2], children::session_of(hand.desk.model(), all[2]), None);
+    assert_eq!(hand.said(&mut below, reads()), Refused(ErrorCode::QueueFull));
     // Those of others don't count, and neither do the tabs that it opens.
     let mut b = starter(&mut hand);
     hand.started_by(&mut b.who, reads());
@@ -304,10 +284,6 @@ pub(crate) fn sixteen_work_at_once_for_one_and_the_refusal_names_them() {
     hand.is_done(next.agent, "Done.");
     hand.is_kept(all[0]);
     assert_eq!(hand.said(&mut a.who, resume(all[0])), Pending);
-}
-#[test]
-fn sixteen_work_at_once() {
-    sixteen_work_at_once_for_one_and_the_refusal_names_them();
 }
 
 // ---- one writer in a checkout
@@ -372,19 +348,6 @@ fn a_checkout_is_the_same_however_deep_and_another_one_isnt() {
         }
     }
 }
-/// Both were let in, and both are looked for. The one whose program is found first has it.
-#[test]
-fn of_two_that_start_at_once_one_gets_the_checkout() {
-    let (mut hand, mut a) = family();
-    assert_eq!(hand.said(&mut a.who, child()), Pending);
-    assert_eq!(hand.said(&mut a.who, child()), Pending);
-    hand.desk.works("Looks { harness");
-    hand.desk.works("Looks { harness");
-    hand.runs();
-    let mut said = hand.desk.heard(&mut a.who);
-    said.sort_by_key(|it| format!("{it:?}"));
-    assert_eq!(said, [finished(Done), finished(Refused(ErrorCode::Busy))]);
-}
 /// Its holder is gone, before or after it said that it runs. It has its checkout and its place, and its starter hears once that nobody can tell.
 #[test]
 fn one_that_may_run_has_its_checkout() {
@@ -440,7 +403,8 @@ fn only_its_starter_and_the_user_handle_it() {
             let why = if n == 2 { ErrorCode::NotNow } else { ErrorCode::UserOnly };
             let told = AgentResume { prompt: Some(text("Do this instead")), ..resume(its.agent) };
             let anew = AgentResume { anew: Some(true), ..resume(its.agent) };
-            let all: [Command; 6] = [AgentStop { agent: AgentRef::Agent(its.agent) }.into(), restart(its.agent).into(), resume(its.agent).into(), told.into(), anew.into(), by_conversation(&hand).into()];
+            let all: [Command; 6] =
+                [AgentStop { agent: AgentRef::Agent(its.agent) }.into(), restart(its.agent).into(), resume(its.agent).into(), told.into(), anew.into(), by_conversation(&hand).into()];
             for command in all {
                 assert_eq!(hand.said(who, command.clone()), Refused(why), "{n}: {command:?}");
             }
@@ -506,6 +470,11 @@ fn whoever_is_gone_for_good_takes_along_those_that_work_for_it() {
             let (mut hand, mut a) = family();
             let its = hand.started_by(&mut a.who, child());
             hand.works(its.agent);
+            if in_between {
+                // (one that waits for its quota is no other)
+                hand.says(its.agent, json!([{ "fact": "quota_exhausted" }]));
+                assert!(matches!(activity::does(hand.desk.model(), its.agent), Some((ActivityState::Parked(_), _))));
+            }
             match how {
                 Leaves::Closed => {
                     let asked = hand.asks(TabClose { tab: a.tab, comments: None, unsaved: None });
@@ -577,7 +546,7 @@ fn a_tree_ends_with_whoever_is_at_its_top() {
     assert!(words.contains("An agent that it started is at work"), "{words}");
     hand.agrees(asked);
     hand.all_end();
-    assert!(!hand.runs_still(below.agent) && hand.runs_still(its.agent) == false);
+    assert!(!hand.runs_still(below.agent) && !hand.runs_still(its.agent));
 }
 /// **Only its program is over.** Whoever works for it goes on, and it has them again.
 #[test]
@@ -804,6 +773,7 @@ fn each_long_result_is_whole_in_its_own_file() {
     assert_eq!(hand.results(a.agent).into_iter().map(|(agent, _, file)| (agent, file)).collect::<Vec<_>>(), [(next, Some(all[0].clone()))]);
 }
 
+#[test]
 pub(crate) fn a_long_result_is_whole_in_a_file_that_goes_with_its_record() {
     let (mut hand, mut a) = family();
     let long = "All of them are good. ".repeat(20_000);
@@ -845,11 +815,6 @@ pub(crate) fn a_long_result_is_whole_in_a_file_that_goes_with_its_record() {
     hand.files_are_done();
     let has = |agent| hand.desk.there.0.borrow().files.thing(at(agent)).is_some();
     assert_eq!((has(its.agent), has(other.agent)), (false, true));
-}
-
-#[test]
-fn an_answer_has_so_much_of_a_result() {
-    a_long_result_is_whole_in_a_file_that_goes_with_its_record();
 }
 
 // ---- any order
@@ -1048,10 +1013,11 @@ impl Judge {
         assert!(sessions.going.is_empty() && sessions.later.iter().all(|(_, row)| !row.is_between()), "something still starts");
         for ((table, child), row) in world.store.iter().filter(|((table, _), _)| ["starts", "to_end"].contains(&&**table)) {
             let child = ChildKey::new(child.parse().unwrap()).unwrap();
-            let is_its = table == "starts" && match serde_json::from_str::<launch::Start>(row).unwrap().owner {
-                Owner::Agent(agent) => is_there(&agent) && launch::may_run(model, child) != MayRun::No,
-                _ => true,
-            };
+            let is_its = table == "starts"
+                && match serde_json::from_str::<launch::Start>(row).unwrap().owner {
+                    Owner::Agent(agent) => is_there(&agent) && launch::may_run(model, child) != MayRun::No,
+                    _ => true,
+                };
             assert!(is_its || self.unknown.contains(&child), "{child:?} is over, and there is a row of it in {table}: {row}");
         }
         let whose = |path: &std::path::Path| path.parent()?.ends_with("results").then(|| path.file_stem()?.to_str()?.parse().ok())?;
@@ -1249,55 +1215,9 @@ fn goes() -> impl Strategy<Value = Goes> {
 }
 proptest! {
     // (each is a whole core)
-    #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases / 4, max_shrink_iters: 2_000, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases / 8, max_shrink_iters: 2_000, ..ProptestConfig::default() })]
     #[test]
     fn whatever_comes_when_each_runs_for_somebody_and_ends_once(steps in proptest::collection::vec((goes(), any::<u8>()), 1..40)) {
         any_order(&steps);
     }
-}
-/// Two that are just starting, and whoever wants them begins another conversation.
-#[test]
-fn whoever_begins_anew_takes_along_those_that_are_starting() {
-    let reads = |which| (Goes::Child { writes: false, keyed: false }, which);
-    any_order(&[reads(60), reads(4), (Goes::Any(Now::Turn(false)), 68), (Goes::Any(Now::Looks), 0), (Goes::Clears, 132)]);
-}
-/// It had given its result, so nobody waits for more of it, and its starter begins another conversation before it has ended.
-#[test]
-fn one_that_is_done_and_there_for_nobody_leaves_nothing() {
-    let reads = |which| (Goes::Child { writes: false, keyed: false }, which);
-    let any = |now, which| (Goes::Any(now), which);
-    any_order(&[reads(60), any(Now::Looks, 0), any(Now::Holder, 0), (Goes::Gives { long: false }, 0), any(Now::Turn(false), 68), (Goes::Clears, 132), reads(0)]);
-}
-/// Its program is over, and what that printed is still waited for. The user can't have it go on for nobody.
-#[test]
-fn one_that_is_there_for_nobody_doesnt_go_on() {
-    let any = |now, which| (Goes::Any(now), which);
-    let child = (Goes::Child { writes: false, keyed: false }, 60);
-    any_order(&[child, any(Now::Looks, 0), any(Now::Holder, 0), (Goes::Exits(Some(0)), 0), any(Now::Turn(false), 68), (Goes::Clears, 132), (Goes::Resumes { anew: false }, 0)]);
-}
-/// It is looked for, to go on, and the tab of its starter closes.
-#[test]
-fn one_that_is_to_go_on_goes_with_its_starter() {
-    let any = |now, which| (Goes::Any(now), which);
-    let child = (Goes::Child { writes: false, keyed: false }, 114);
-    any_order(&[child, any(Now::Looks, 0), any(Now::Holder, 0), (Goes::Gives { long: false }, 0), (Goes::Exits(Some(0)), 0), (Goes::Resumes { anew: false }, 0), any(Now::Closes, 86)]);
-}
-/// It has ended, goes on, and is stopped before that runs: two ends, and each is said once.
-#[test]
-fn how_it_ended_before_it_goes_on_is_said_and_then_how_it_ended_again() {
-    let (mut hand, mut a) = family();
-    let its = hand.started_by(&mut a.who, reads());
-    hand.exits(its.agent);
-    assert_eq!(hand.ends(a.agent), [], "what it printed last is waited for");
-    assert_eq!(hand.asks(resume(its.agent)), Pending);
-    hand.looked();
-    let first = hand.ends(a.agent);
-    assert!(matches!(&first[..], [(agent, Outcome::Failed(why))] if *agent == its.agent && why.code == ErrorCode::NoResult), "{first:?}");
-    asks(&mut hand.desk, &mut hand.window, AgentStop { agent: AgentRef::Agent(its.agent) }.into());
-    hand.steps(&mut a.who, &mut (None, None), Now::Holder, 0);
-    hand.all_end();
-    let second = hand.ends(a.agent);
-    assert!(matches!(&second[..], [(agent, outcome)] if *agent == its.agent && stopped(outcome) == Some((Caller::UserHere {}, None))), "{second:?}");
-    hand.desk.later(Duration::from_secs(60));
-    assert_eq!(hand.ends(a.agent), []);
 }

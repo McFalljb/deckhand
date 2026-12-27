@@ -16,6 +16,7 @@ use deckhand_protocol::{
     text::Wall,
     version::Release,
 };
+use serde_json::{Map, Value};
 
 pub use self::programs::{BeganWith, Look, Looked, Run, UsersGit, UsersOwn};
 use self::{
@@ -381,6 +382,10 @@ pub trait Work: Debug + PartialEq + Send + 'static {
 pub trait Outside {
     /// The user's files and folders.
     fn files(&mut self) -> &mut dyn Files;
+    /// Changes the list of the user's Antigravity accounts, which Pi's extension changes, too: under the lock that both take, so `change`
+    /// is given what is there by then, and nothing that somebody else wrote is lost. It says whether there is anything to write. An error:
+    /// nothing was. `busy`: the other one is at it, and `change` wasn't asked.
+    fn accounts(&mut self, file: &Place, change: &mut dyn FnMut(&mut Map<String, Value>) -> bool) -> Result<(), Refusal>;
     /// The memory's databases. An error if they can't be opened. Only work in `Pool::Index`, which does one thing at a time, may ask for
     /// them: any other is a mistake of ours, and ends here.
     fn index(&mut self) -> Result<&mut Index, Refusal>;

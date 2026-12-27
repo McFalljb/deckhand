@@ -647,6 +647,7 @@ dependencies = [
  "deckhand-files",
  "deckhand-holder-wire",
  "deckhand-launch",
+ "deckhand-ledger",
  "deckhand-policy",
  "deckhand-protocol",
  "deckhand-settings",

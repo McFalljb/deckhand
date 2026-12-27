@@ -11,7 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use deckhand_core::{
@@ -22,16 +22,20 @@ use deckhand_core::{
     },
     launch::{Look, Looked, Run, UsersGit},
     limits,
+    model::place::Place,
 };
 use deckhand_files::{
+    accounts::{self, AccountsError},
     acts::{Acts, Gate},
     credentials::Places,
+    lock::LockError,
     sqlite::memory::Index,
     system::{self, System, Trash},
 };
 use deckhand_holder_wire::launch::Launch;
 use deckhand_os::wake::Waker;
 use deckhand_protocol::error::{ErrorCode, Refusal};
+use serde_json::{Map, Value};
 
 use super::{memory::Memory, programs};
 
@@ -224,6 +228,17 @@ impl Outside for Worker {
         let Going { shared, .. } = &self.going;
         // (made anew for each job: accounts come and go)
         self.files.get_or_insert_with(|| Acts { drive: System::new(&shared.places, shared.trash.clone()), gate: self.going.clone() })
+    }
+    fn accounts(&mut self, file: &Place, change: &mut dyn FnMut(&mut Map<String, Value>) -> bool) -> Result<(), Refusal> {
+        let _busy = Busy::begin(&self.going.shared).ok_or_else(is_ending)?;
+        accounts::update(file.path(), limits::ACCOUNTS_BYTES_MAX, SystemTime::now(), change).map_err(|why| {
+            let code = match why {
+                AccountsError::Lock(LockError::Held(_)) => ErrorCode::Busy,
+                AccountsError::Read(_) | AccountsError::NotAnObject => ErrorCode::NotReadable,
+                AccountsError::Lock(LockError::Io(_)) | AccountsError::Write(_) => ErrorCode::NoAccess,
+            };
+            Refusal::new(code, format!("The list of Antigravity accounts wasn't changed: {why}."))
+        })
     }
     fn index(&mut self) -> Result<&mut Index, Refusal> {
         assert_eq!(self.pool, Pool::Index, "only one job at a time has the memory's databases");

@@ -781,6 +781,7 @@
     },
     "AgentAccountAdd": {
       "additionalProperties": false,
+      "description": "`name`: only for Antigravity, and needed there without a `folder`, for a new profile: the name that stays whatever it is\ncalled. Its folder and Pi's provider go by it, so it is short, in lower case, of letters, digits and `-`.",
       "properties": {
         "folder": {
           "anyOf": [
@@ -796,6 +797,16 @@
           "$ref": "#/$defs/HarnessId"
         },
         "label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
           "anyOf": [
             {
               "$ref": "#/$defs/AccountName"
@@ -976,7 +987,19 @@
     },
     "AgentConfigureReset": {
       "additionalProperties": false,
-      "description": "Every project's own choices go back to the defaults.",
+      "description": "Every project's own choices go back to the defaults. With `change`: instead, what that change of `agent.configure`, or of this,\nhad set is as it was before. `ledger.undo` has it done.",
+      "properties": {
+        "change": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
       "type": "object"
     },
     "AgentDismissBanner": {
@@ -10568,6 +10591,16 @@
                 }
               ]
             },
+            "name": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AccountName"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "sign_in": {
               "anyOf": [
                 {
@@ -10727,6 +10760,16 @@
           "additionalProperties": false,
           "description": "Take back every project's own choices.",
           "properties": {
+            "change": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChangeId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "type": {
               "const": "agent.configure_reset",
               "type": "string"

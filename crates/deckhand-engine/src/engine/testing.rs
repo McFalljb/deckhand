@@ -39,6 +39,7 @@ use deckhand_protocol::{
 };
 
 use deckhand_files::sqlite::memory::Index;
+use serde_json::{Map, Value};
 use sha2::Digest as _;
 
 use super::{
@@ -48,7 +49,7 @@ use super::{
     tokens::*,
     *,
 };
-use crate::model::rows::Change;
+use crate::model::{place::Place, rows::Change};
 use probe::{Probe, Say, a_script};
 
 /// Folders that nobody elsewhere may be told of: the user's own, and others.
@@ -478,6 +479,20 @@ impl Drop for Worker {
 impl Outside for Worker {
     fn files(&mut self) -> &mut dyn files::Files {
         &mut **self.files.get_or_insert_with(|| Box::new(self.disk.files()))
+    }
+    /// (Somebody has the lock as long as a file has its name.)
+    fn accounts(&mut self, file: &Place, change: &mut dyn FnMut(&mut Map<String, Value>) -> bool) -> Result<(), Refusal> {
+        let lock = file.folder().and_then(|folder| folder.inside(&format!("{}.lock", file.name()))).expect("it is in a folder");
+        if self.files().at(&lock, files::Last::Itself)?.is.is_some() {
+            return Err(Refusal::new(ErrorCode::Busy, "Somebody else is changing the list of accounts."));
+        }
+        let is_there = self.files().at(file, files::Last::Followed)?.is.is_some();
+        let text = if is_there { self.files().read(file, crate::limits::ACCOUNTS_BYTES_MAX, files::Over::Refuse)?.bytes } else { b"{}".into() };
+        let mut all = serde_json::from_slice(&text).map_err(|_| Refusal::new(ErrorCode::NotReadable, "The list of accounts is no list."))?;
+        if change(&mut all) {
+            self.disk.put(file.path(), serde_json::to_vec_pretty(&all).expect("JSON"));
+        }
+        Ok(())
     }
     /// The real one, in memory. The world keeps it, also when a core is killed.
     fn index(&mut self) -> Result<&mut Index, Refusal> {

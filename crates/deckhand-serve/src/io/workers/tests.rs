@@ -248,6 +248,30 @@ fn what_goes_into_the_trash_comes_back() {
 }
 
 /// Tries every other act that changes something.
+/// Pi's extension has the same file, and takes the same lock.
+#[test]
+fn a_list_of_accounts_is_changed_as_it_is_by_then_and_never_while_pi_is_at_it() {
+    let home = tempfile::tempdir().unwrap();
+    let (workers, wakes) = workers(home.path());
+    let list = home.path().join("data/antigravity/accounts.json");
+    let adds = |name: &'static str| {
+        let file = Place::new(list.to_str().unwrap()).unwrap();
+        does(&workers, &wakes, move |outside| {
+            let mut change = |all: &mut Map<String, Value>| all.insert(name.into(), true.into()).is_none();
+            outside.accounts(&file, &mut change).map_err(|why| why.code())
+        })
+    };
+    assert_eq!(adds("one"), Ok(()));
+    let lock = list.with_file_name("accounts.json.lock");
+    fs::write(&lock, format!(r#"{{"pid":{}}}"#, std::os::unix::process::parent_id())).unwrap();
+    assert_eq!(adds("two"), Err(ErrorCode::Busy));
+    fs::remove_file(&lock).unwrap();
+    fs::write(&list, r#"{"pis":1,"one":true}"#).unwrap();
+    assert_eq!(adds("two"), Ok(()));
+    let now: Value = serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+    assert_eq!((&now["pis"], &now["one"], &now["two"]), (&Value::from(1), &Value::from(true), &Value::from(true)));
+}
+
 fn changes_nothing(files: &mut dyn Files, there: &Place) -> Vec<Option<Hitch>> {
     let to = there.folder().unwrap().inside("to").unwrap();
     let item = Item { at: there.clone(), is: files.at(there, Last::Itself).unwrap().is.unwrap() };

@@ -15,13 +15,13 @@ describe("the files", () => {
     expect(read(`${ROOT}layouts/main.json`)).toContain('"slot": "work"');
   });
 
-  for (const file of readdirSync(`${ROOT}panels/mods`).filter((one) => one.endsWith(".js"))) {
-    test(`${file} keeps to the kit, and names no approval`, () => {
+  test("each keeps to the kit, and names no approval", () => {
+    for (const file of readdirSync(`${ROOT}panels/mods`).filter((one) => one.endsWith(".js"))) {
       const source = read(`${ROOT}panels/mods/${file}`);
       expect(lint(source, file)).toEqual([]);
       expect(source).not.toMatch(/kit-lint-allow|plugin\.(approve|propose|prompt_reply)|confirm\.|["'`]mod_/);
-    });
-  }
+    }
+  });
 
   test("what a capability allows is said in the words of the window's own prompt", () => {
     const prompt = [...read(`${REPO}window/src/protected.rs`).matchAll(/^        "(\w+)" => \("([^"]+)", (true|false)\),$/gm)];
@@ -227,7 +227,7 @@ describe("a mod", () => {
     const warned = named("Text").filter((one) => last(one, "ink") === "warning").map((one) => one.args[0]);
     expect(warned).toEqual(["Can run any command on this Mac"]);
     press("mod-copy-path");
-    expect(copied).toEqual([`${FOLDER}/git`]);
+    expect([copied, toasts]).toEqual([[`${FOLDER}/git`], ["Path copied"]]);
   });
 
   test("a quarantined one has its error and what brings it back", async () => {
@@ -436,6 +436,28 @@ describe("what can be done", () => {
     await settle();
     expect([of("plugin.reload").length, last(button("mod-reload"), "loading"), toasts]).toEqual([1, false, ["It may have been done or not: look before you do it again."]]);
   });
+
+  test("every button there is sends what the protocol has, and says nothing of its own that failed", async () => {
+    const pressed = new Set<string>();
+    const everything = [...ITEMS, { ...GIT, plugin: "opens", name: "Opens", open: "url:http://127.0.0.1:8787/" }];
+    for (const views of [{ plugins: seen(...everything) }, { plugins: seen(GIT), settings: { plugins_on: false } }, { plugins: seen(GIT), settings: { plugins_paused: true } }, { plugins: {} }]) {
+      await open(views);
+      for (const name of rows().length > 0 ? rows() : [""]) {
+        const ids = () => (setUi({ mods_open: true }), name && choose(name), draw().filter((one) => ["Button", "IconButton"].includes(one.component) && !last(one, "disabled")).map((one) => one.args[0]));
+        for (const id of ids()) {
+          ids();
+          press(id);
+          if (view.question.is_open()) (view.question.close(), confirm());
+          await settle(); // (the engine refuses a command that can't be, and that fails here)
+        }
+      }
+      expect(toasts.filter((text) => !/^(Asked|Press Return|Path copied)/.test(text))).toEqual([]);
+      for (const { type } of sent) pressed.add(type);
+    }
+    expect([...pressed].sort()).toEqual([
+      "atlas.overview", "plugin.action", "plugin.check", "plugin.disable", "plugin.open", "plugin.pause_all", "plugin.reload", "plugin.revert", "plugin.set_enabled", "review_mod", "shell.open", "terminal.send_text", "workspace.open",
+    ]);
+  });
 });
 
 describe("what a mod adds", () => {
@@ -516,10 +538,10 @@ describe("what a mod adds", () => {
 describe("the keyboard", () => {
   const key = (keystroke: string) => draw().flatMap((one) => one.calls).filter((call) => call.name === "on_key_down").forEach((call) => call.args[0]({ keystroke }, cx));
 
-  for (const [who, opens] of [["the core", () => show({ desk: { left_tab: "plugins" } })], ["a panel", () => setUi({ mods_open: true })]] as const) {
-    test(`goes to the search when ${who} opens the page, and once`, async () => {
+  test("goes to the search when the core or a panel opens the page, and once", async () => {
+    for (const [who, opens] of [["the core", () => show({ desk: { left_tab: "plugins" } })], ["a panel", () => setUi({ mods_open: true })]] as const) {
       await start();
-      expect(focused).toBeUndefined();
+      expect([who, focused]).toEqual([who, undefined]);
       opens();
       await settle();
       expect(focused).toBe(view.search);
@@ -527,8 +549,8 @@ describe("the keyboard", () => {
       show({ plugins: seen({ ...GIT, package: HASH("x") }) });
       await settle();
       expect(focused).toBe("a filter");
-    });
-  }
+    }
+  });
 
   test("goes to the page itself while there is no search, which is where its keys are heard", async () => {
     await open({ plugins: {} });
@@ -581,8 +603,8 @@ describe("the window goes on to something else", () => {
     "Jobs, by a panel": () => setUi({ jobs_open: true }),
     "Atlas, by a panel": () => setUi({ atlas_open: true }),
   };
-  for (const [name, goes] of Object.entries(ELSEWHERE)) {
-    test(`${name} closes a page that a panel opened, and its question`, async () => {
+  test("another page closes one that a panel opened, and its question", async () => {
+    for (const [name, goes] of Object.entries(ELSEWHERE)) {
       await open();
       choose("Git Tools");
       press("mod-disable");
@@ -590,15 +612,15 @@ describe("the window goes on to something else", () => {
       over.open();
       goes();
       await settle();
-      expect([view.question.is_open(), over.is_open()]).toEqual([false, true]);
+      expect([name, view.question.is_open(), over.is_open()]).toEqual([name, false, true]);
       expect(ui().mods_open).toBe(false);
       expect(shown).toHaveLength(1);
       // and it can be opened over that again
       setUi({ mods_open: true });
       await settle();
       expect([pages(), ui().mods_open]).toEqual([1, true]);
-    });
-  }
+    }
+  });
 
   test("the core's own column going back to the sessions closes it too", async () => {
     await open({ desk: { left_tab: "plugins" } });

@@ -223,5 +223,4 @@ fn comes(row: &TabRow) -> Option<(Comes, Option<Program>)> {
 }
 
 #[cfg(test)]
-#[path = "tabs_tests.rs"]
 mod tests;

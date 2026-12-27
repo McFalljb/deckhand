@@ -191,6 +191,8 @@ fn prepare(cx: &mut Cx<'_>, name: Line, scope: ProfileScope, edit: Edit) -> Outc
 pub(super) fn answers(cx: &mut Cx<'_>) {
     let ready: Vec<_> = cx.waiting::<Preparing>().filter(|it| scan::are_read_since(cx.model, &it.roots, it.since)).map(|it| it.since).collect();
     cx.end::<Preparing>(&(), |it| ready.contains(&it.since));
+    let cold: Vec<_> = cx.waiting::<ColdPurge>().filter(|it| scan::are_read_since(cx.model, std::slice::from_ref(&it.root), it.since)).map(|it| it.since).collect();
+    cx.end::<ColdPurge>(&(), |it| cold.contains(&it.since));
 }
 impl Step for Preparing {
     type Came = ();
@@ -208,6 +210,7 @@ impl Step for Preparing {
         let builtin = role(name.as_str());
         let mut changes = vec![];
         let mut to = there.active.clone();
+        let mut from = file;
         let (action, text) = match self.edit {
             Edit::Create(request) => {
                 if file.is_some() || builtin.is_some() || archived.is_some() {
@@ -276,6 +279,7 @@ impl Step for Preparing {
             }
             Edit::Archive(request) => {
                 let (source, destination) = if request.archived { (file, archived) } else { (archived, file) };
+                from = source;
                 if destination.is_some() {
                     return Err(occupied());
                 }
@@ -302,7 +306,7 @@ impl Step for Preparing {
         let was = image(target);
         let mut reply = ProfileReply { role: name.clone(), path: to.told(), hash: None, change: None };
         if let Some(text) = &text {
-            text::check(cx, name.as_str(), text, file.map(|it| &it.says))?;
+            text::check(cx, name.as_str(), text, from.map(|it| &it.says))?;
             reply.hash = Some(Image::of_text(text.as_bytes()).hash());
         } else if was == Image::Nothing {
             return Ok(reply.into());
@@ -354,10 +358,35 @@ impl Handle<Library> for AgentProfilePurge {
         Some(Warning::new(&copy, format!("Delete archived {} permanently. You cannot undo this.", self.role)))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let (at, hash) = purge(cx, &self)?;
+        let (at, hash) = match purge(cx, &self) {
+            Ok(found) => found,
+            Err(why) => {
+                if let Ok(where_at) = Where::of(cx, &self.role, &self.scope)
+                    && cx.model[Library].roots.get(&where_at.root).is_none()
+                {
+                    scan::want(cx, std::slice::from_ref(&where_at.root));
+                    let since = cx.unit();
+                    return cx.wait(on::word(scan::ANSWERS_IN), ColdPurge { root: where_at.root, since });
+                }
+                return Err(why);
+            }
+        };
         let part = Part::Direct { at, was: Image::File(hash), to: None };
         let on = ledger::change_item(cx, &item(&self.role, &self.scope)?, change("purged", vec![part], false))?;
         cx.wait(on, Purged)
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+struct ColdPurge {
+    root: Root,
+    since: UnitNo,
+}
+impl Step for ColdPurge {
+    type Came = ();
+    type Reply = Done;
+    fn go_on(self, _: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
+        came?;
+        Err(unread())
     }
 }
 #[derive(Debug, Clone, PartialEq)]

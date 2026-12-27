@@ -454,7 +454,7 @@ pub fn changed(cx: &mut Cx<'_>, folders: &[Place]) {
 pub fn profiles_changed(cx: &mut Cx<'_>, change: ChangeId) {
     let places: Vec<_> = ledger::places_of(cx.model, change).cloned().collect();
     if !places.is_empty() {
-        marks(cx, |it| it.holds.agents.as_ref().is_some_and(|dir| places.iter().any(|at| dir.way_to(at).is_some() || at.way_to(dir).is_some())));
+        marks(cx, |it| places.iter().any(|at| it.places.hears_of(at) || it.holds.agents.as_ref().is_some_and(|dir| dir.way_to(at).is_some() || at.way_to(dir).is_some())));
     }
 }
 /// What stands for a folder can be another one now, and each file can name it.
@@ -587,7 +587,7 @@ impl Step for Came {
             let [skills, profiles, own] = it.places.most();
             let holds = Contents {
                 skills: taken(&it.holds.skills, seen.skills, missed, skills),
-                agents: seen.agents,
+                agents: seen.agents.or_else(|| missed.and_then(|_| it.holds.agents.clone())),
                 profiles: taken(&it.holds.profiles, seen.profiles, missed, profiles),
                 archived: taken(&it.holds.archived, seen.archived, missed, profiles),
                 own: taken(&it.holds.own, seen.own, missed, own),

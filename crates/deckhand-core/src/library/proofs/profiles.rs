@@ -240,3 +240,47 @@ fn no_link_below_the_main_folder_or_late_edit_can_redirect_a_save() {
     }
     assert_eq!(disk.get("/w/outside").unwrap(), before);
 }
+
+#[test]
+fn archived_problem_restores_cold_purge_scans_and_archive_undo_keeps_ledger_consistent() {
+    use deckhand_protocol::command::library::LedgerCheck;
+    let (mut desk, _) = a_desk();
+    let mut user = desk.window();
+    desk.watch(&mut user, &[ViewName::Confirmations]);
+    let disk = files(&desk);
+    // 1. A profile with a pre-existing tolerated frontmatter problem can be archived and restored.
+    disk.put(profile_file("quirky"), "---\nmode: writr\n---\nKeep me.\n");
+    write(&mut desk, &mut user, archive("quirky", true)).unwrap();
+    write(&mut desk, &mut user, archive("quirky", false)).unwrap();
+    assert_eq!(saved(&desk, "quirky"), "---\nmode: writr\n---\nKeep me.\n");
+    // 2. Archive -> restore -> archive -> undo archive keeps prior restore covered (no false LedgerCheck external change).
+    disk.put(profile_file("art"), "Mine.");
+    let c1 = write(&mut desk, &mut user, archive("art", true)).unwrap().change.unwrap();
+    let c2 = write(&mut desk, &mut user, archive("art", false)).unwrap().change.unwrap();
+    let c3 = write(&mut desk, &mut user, archive("art", true)).unwrap().change.unwrap();
+    assert_ne!(c1, c3);
+    undoes(&mut desk, &mut user, one(c3)).unwrap();
+    assert_eq!(saved(&desk, "art"), "Mine.");
+    assert_eq!(saved(&desk, ".archived/art"), "Mine.");
+    desk.asks(&mut user, LedgerCheck { kind: None, path: None });
+    rests(&mut desk);
+    let checked = answer::<LedgerCheck>(&mut desk, &mut user).unwrap().unwrap();
+    assert!(checked.changed_outside.is_empty(), "retained archive must not look externally modified: {:?}", checked.changed_outside);
+    assert!(undoes(&mut desk, &mut user, one(c2)).is_err(), "earlier restore must remain covered by undo of second archive");
+    // 3. Cold AgentProfilePurge before any list triggers a scan so the next attempt warns and purges.
+    let (mut cold, _) = a_desk();
+    let mut u2 = cold.window();
+    cold.watch(&mut u2, &[ViewName::Confirmations]);
+    files(&cold).put(profile_file(".archived/gone"), "Old.");
+    cold.asks(&mut u2, AgentProfilePurge { role: line("gone"), scope: ALL });
+    rests(&mut cold);
+    assert_eq!(answer::<AgentProfilePurge>(&mut cold, &mut u2).unwrap().unwrap_err().code(), ErrorCode::Stale);
+    cold.asks(&mut u2, AgentProfilePurge { role: line("gone"), scope: ALL });
+    cold.hears(&mut u2);
+    let (&ask, question) = u2.views.views().confirmations.as_ref().unwrap().0.iter().next().unwrap();
+    let Asked::Confirm(it) = &question.asked else { panic!() };
+    let accept = ConfirmAccept { ask, token: it.token.clone().unwrap() };
+    cold.asks(&mut u2, accept);
+    rests(&mut cold);
+    assert!(files(&cold).get(profile_file(".archived/gone")).is_none());
+}

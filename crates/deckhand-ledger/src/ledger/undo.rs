@@ -92,17 +92,18 @@ pub(super) fn covered(model: &Model) -> Vec<(Part, ChangeId)> {
     let mut way: Vec<(&[u8], u32, Option<u32>)> = vec![];
     let mut covered = vec![];
     for (own, (id, row)) in rows.iter().enumerate().rev().filter(|(_, (_, row))| row.stands == Stands::Done) {
-        let (own, since) = (own as u32, row.as_before.map_or(0, |before| rows.partition_point(|(id, _)| **id < before) as u32));
-        let says = |most: &mut Reaches| {
-            if since < most.0 {
-                *most = (since, own);
-            }
-        };
+        let (own, row_since) = (own as u32, row.as_before.map_or(0, |before| rows.partition_point(|(id, _)| **id < before) as u32));
         // (what this one has just said itself doesn't count: no change lies over itself)
         let lies_over = |(since, by): Reaches| (since <= own && by != own).then_some(by);
         let mut last = None;
         way.clear();
         for (n, part) in (0..).zip(&row.parts) {
+            let since = if matches!(part, Piece::Whole { how: How::Archived, .. }) { 0 } else { row_since };
+            let says = |most: &mut Reaches| {
+                if since < most.0 {
+                    *most = (since, own);
+                }
+            };
             let mut over = None;
             for (outer, name) in part.subjects() {
                 if last != Some(outer) {
@@ -114,6 +115,11 @@ pub(super) fn covered(model: &Model) -> Vec<(Part, ChangeId)> {
                         let (n, [this, within]) = tree.at(outer, name);
                         says(within);
                         way.push((name, n, above.or(lies_over(*this))));
+                    }
+                }
+                if since < row_since {
+                    for &(_, n, _) in &way {
+                        says(&mut tree.over[n as usize][1]);
                     }
                 }
                 let (_, outer, above) = *way.last().expect("a way has a beginning");
@@ -140,7 +146,10 @@ fn covering(model: &Model, id: ChangeId) -> Option<ChangeId> {
 pub(super) fn on_top(model: &Model, (id, n): Part) -> Option<Part> {
     let row = |id: &ChangeId| model[Ledger].changes.get(id).expect("it is in effect");
     let part = &row(&id).parts[n as usize];
-    let lies_over = |(by, n): &Part| *by > id && row(by).as_before.is_none_or(|before| before < id) && row(by).parts[*n as usize].covers(part);
+    let lies_over = |(by, n): &Part| {
+        let other = &row(by).parts[*n as usize];
+        *by > id && (row(by).as_before.is_none_or(|before| before < id) || matches!(other, Piece::Whole { how: How::Archived, .. })) && other.covers(part)
+    };
     in_effect(model).into_iter().rev().find(lies_over)
 }
 /// Why this change can't be undone. What is on the disk only a worker can tell.
@@ -204,12 +213,17 @@ fn begins(cx: &mut Cx<'_>, id: ChangeId) -> Result<(ChangeId, On<ChangeId>), Ref
         let (kept, undoes) = (kept_at(&folder, n, part), ours(Some(&folder), &row, n).map(|(_, ours)| ours));
         match part.clone() {
             Piece::Whole { at, was, is, how, .. } => {
-                let to = match was {
-                    Image::Nothing => To::Nothing,
-                    Image::File(hash) if how != How::Moved => To::Text(kept, hash),
-                    was => To::Kept(kept, was),
+                let (to, route) = if how == How::Archived {
+                    (To::Stay(is), Route::Archive)
+                } else {
+                    let to = match was {
+                        Image::Nothing => To::Nothing,
+                        Image::File(hash) if how != How::Moved => To::Text(kept, hash),
+                        was => To::Kept(kept, was),
+                    };
+                    (to, Route::Direct)
                 };
-                Todo::Whole { at, was: is, to, undoes, route: Route::Direct }
+                Todo::Whole { at, was: is, to, undoes, route }
             }
             Piece::Line { at, was, is, stood, .. } => Todo::Line { at, was: is, to: was.map(|was| Text::Kept(kept, was)), stood, undoes },
             Piece::Moved { from, to, id, kind, .. } => Todo::Move { from: to, is: Moves::Itself(id, kind), to: from },
@@ -217,9 +231,8 @@ fn begins(cx: &mut Cx<'_>, id: ChangeId) -> Result<(ChangeId, On<ChangeId>), Ref
         }
     };
     // (the last one first: each finds what it left)
-    let goes_back = |n: &u32| !matches!(row.parts[*n as usize], Piece::Whole { how: How::Archived, .. });
-    let todo = (0..row.parts.len() as u32).rev().filter(goes_back).map(back).collect();
-    let mut tidies: Vec<_> = row.parts.iter().flat_map(Piece::folders).cloned().collect();
+    let todo = (0..row.parts.len() as u32).rev().map(back).collect();
+    let mut tidies: Vec<_> = row.parts.iter().filter(|part| !matches!(part, Piece::Whole { how: How::Archived, .. })).flat_map(Piece::folders).cloned().collect();
     tidies.sort();
     tidies.dedup();
     let undoing = Row { undoes: Some(id), summary: row.summary.clone(), ..Row::new(cx, row.kind, "undone") };

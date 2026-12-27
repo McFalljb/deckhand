@@ -29,6 +29,6 @@ serde.workspace = true
 [dev-dependencies]
 deckhand-engine = { workspace = true, features = ["testing"] }
 deckhand-policy = { workspace = true, features = ["testing"] }
-deckhand-settings = { workspace = true, features = ["testing"] }
+deckhand-settings.workspace = true
 deckhand-terminal = { workspace = true, features = ["testing"] }
 serde_json.workspace = true

@@ -10,7 +10,7 @@ pub mod testing {
     use crate::{
         engine::{Cx, testing::probe::Word},
         launch::{self, Launches},
-        model::{Domain, News, rows::state},
+        model::{self, Domain, rows::state},
         policy::Policy,
         terminal::Terminals,
     };
@@ -19,8 +19,10 @@ pub mod testing {
         /// It owns what a test has started.
         pub struct Owners {}
     }
+    #[allow(dead_code, reason = "it tells nothing")]
+    pub enum News {}
     impl Domain for Owners {
-        fn hear(cx: &mut Cx<'_>, news: &News) {
+        fn hear(cx: &mut Cx<'_>, news: &model::News) {
             if let Some(news) = news.of() {
                 launch::testing::launched(cx, news, |_, _| false);
             }

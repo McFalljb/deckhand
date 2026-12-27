@@ -225,3 +225,10 @@ fn what_an_agent_may_do_moves_with_its_rights() {
     }
     assert_eq!(sent(&desk, window.link), users, "for the user nothing has changed");
 }
+
+/// Another package's tests can turn `testing` on for a core that has no scripts.
+#[test]
+fn a_core_without_scripts_stands_in_for_nobody() {
+    static BARE: Domains = Domains { parts: &[], ..*CAST.domains };
+    assert!(!probe::stands_in(&Model::new(&BARE)));
+}

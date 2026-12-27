@@ -222,7 +222,7 @@ pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
 /// The core is one for the tests of its clients (`deckhand-sim stand-in`): `live` has this.
 pub const STANDS_IN: &str = "stand-in";
 pub fn stands_in(model: &Model) -> bool {
-    model[Probe].live(STANDS_IN).is_some()
+    model.has(Probe) && model[Probe].live(STANDS_IN).is_some()
 }
 
 // ---- in place of the domains above the engine, for a core without them

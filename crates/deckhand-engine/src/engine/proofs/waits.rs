@@ -517,3 +517,15 @@ fn a_stored_command_has_a_first_look_of_its_own() {
     assert_eq!(row(&desk, "ran"), None);
     assert_eq!(desk.heard(&mut window), [Pending, finished(Refused(ErrorCode::NotFound))]);
 }
+
+/// For the tests above: a request that waits for the user's yes doesn't seem to wait for what another one does.
+#[test]
+fn what_a_request_waits_with_is_its_own_step() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    let waits = desk.runs(&mut agent, "wait");
+    desk.does(|cx| cx.model[Probe].set("lost", "x"));
+    let asks = desk.runs(&mut agent, "set a 1");
+    let of = |id| desk.core.waits_with(id, |_: &probe::Rest<String>| true);
+    assert_eq!((of(waits), of(asks)), (Some(CommandName::TerminalSendText), None));
+}

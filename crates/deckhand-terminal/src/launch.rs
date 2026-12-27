@@ -9,7 +9,7 @@ use deckhand_holder_wire::{
 
 use crate::{
     engine::{Cx, above::StartsPrograms},
-    model::{Domain, Model, News, rows::state},
+    model::{self, Domain, Model, rows::state},
     probe::Probe,
     terminal::{self, Fate, News as T},
 };
@@ -19,6 +19,8 @@ state! {
         children: Kept<ChildKey, ()> = "wanted",
     }
 }
+#[allow(dead_code, reason = "it tells nothing")]
+pub enum News {}
 struct Sole;
 impl StartsPrograms for Sole {}
 
@@ -40,7 +42,7 @@ pub fn let_go(cx: &mut Cx<'_>, child: ChildKey) {
     }
 }
 impl Domain for Wanted {
-    fn hear(cx: &mut Cx<'_>, news: &News) {
+    fn hear(cx: &mut Cx<'_>, news: &model::News) {
         let Some(news) = news.of::<T>() else { return };
         cx.model[Probe].adds("holder", &format!("{news:?}"));
         match news {

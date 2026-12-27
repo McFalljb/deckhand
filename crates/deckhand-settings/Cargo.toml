@@ -13,10 +13,6 @@ doctest = false
 [lints]
 workspace = true
 
-[features]
-# For the tests of the packages above it, too: see deckhand-engine.
-testing = ["deckhand-engine/testing"]
-
 [dependencies]
 deckhand-engine.workspace = true
 deckhand-protocol.workspace = true

@@ -1,6 +1,9 @@
 //! **What the engine and the views ask of the domains,** which they can't name: each a function that one of them gives, in a table that
 //! the core gets at its start (`Domains::above`). **What stands behind each here is for a test's core without that domain** (`NOBODY`): it
 //! shows nobody, and allows nothing. The program's names every one, or it doesn't compile.
+//!
+//! **Something goes in here only if the engine itself has to ask or tell it. What domains have for each other never does.** It is no news
+//! either: a function says who has to do it, and nothing compiles until somebody does, but news that nobody hears is missed without a word.
 
 use std::any::Any;
 #[cfg(any(test, feature = "testing"))]

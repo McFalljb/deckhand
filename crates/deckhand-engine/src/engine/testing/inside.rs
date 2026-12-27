@@ -3,14 +3,19 @@
 use std::time::Duration;
 
 use deckhand_protocol::{
-    command::{CommandName, desk::Done as Did},
-    error::Refusal,
-    id::{AskId, RequestId},
+    caller::{AgentRole, Caller},
+    command::{
+        CommandName,
+        desk::{Done as Did, RequestOutcome, RequestOutcomeReply},
+    },
+    error::{ErrorCode, Refusal},
+    id::{AgentId, AskId, RequestId},
+    message::{CoreMessage, Finally, ResultMessage, Said},
     number::Serial,
     text::Secret,
 };
 
-use super::Desk;
+use super::{Desk, Someone, probe::Probe};
 use crate::{
     engine::{
         Core, Cx, LinkId, Outcome, Step, Unasked,
@@ -52,6 +57,30 @@ pub fn backlog(d: &mut Desk) {
     wake(d, 0);
 }
 
+/// What a script has set: a row of `Probe`'s.
+pub fn row(desk: &Desk, key: &str) -> Option<String> {
+    desk.model()[Probe].row(key).map(String::from)
+}
+/// How a request stands, as its client is told when it asks.
+pub fn outcome(desk: &mut Desk, client: &mut Someone, of: RequestId) -> &'static str {
+    desk.asks(client, RequestOutcome { request: of });
+    let said = desk.hears(client).pop().unwrap();
+    let CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) = said else { panic!("{said:?}") };
+    match answer.read::<RequestOutcome>().unwrap() {
+        RequestOutcomeReply::Running(_) => "running",
+        RequestOutcomeReply::Done(_) => "done",
+        RequestOutcomeReply::Refused(_) => "refused",
+        RequestOutcomeReply::NotRun(_) => "not run",
+        RequestOutcomeReply::Unknown(_) => "unknown",
+    }
+}
+pub fn full() -> Refusal {
+    Refusal::new(ErrorCode::DiskFull, "The disk is full.")
+}
+pub fn an_agent() -> Caller {
+    Caller::Agent { agent: AgentId::here(1), role: AgentRole::TabAgent }
+}
+
 /// Who has this token.
 pub fn token<'m>(model: &'m Model, it: &Secret) -> Option<&'m Token> {
     model.engine.tokens.get(&tokens::hash(it))
@@ -82,9 +111,9 @@ impl Core {
             At::Next => IsAt::Next,
         }
     }
-    /// The command of a request that isn't over, if a step like this waits.
+    /// The command of a request that isn't over, if a step of it like this waits.
     pub fn waits_with<S: Step>(&self, request: RequestId, is_it: impl Fn(&S) -> bool) -> Option<CommandName> {
-        let waits = self.life.with::<S>().any(|(_, step)| is_it(step));
+        let waits = self.life.with::<S>().any(|(wait, step)| self.life.wait(wait).of == Some(request) && is_it(step));
         self.life.get(request).filter(|_| waits).map(|it| it.whole.asked.command.name())
     }
     /// What counts the runs of a core over one store.

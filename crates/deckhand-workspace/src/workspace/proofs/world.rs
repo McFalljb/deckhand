@@ -61,6 +61,8 @@ state! {
         of: Kept<TabId, InCheckout> = "changes_tabs",
     }
 }
+#[allow(dead_code, reason = "it tells nothing")]
+pub enum News {}
 impl Domain for ChangesTabs {
     commands! { ChangesOpen ChangesList ChangesSelect ChangesStage ChangesUnstage ChangesDiscard ChangesCommit TabClose }
 }

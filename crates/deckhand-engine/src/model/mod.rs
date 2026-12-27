@@ -70,10 +70,13 @@ pub trait Domain: State {
     }
 }
 
+/// The `News` of a domain, or of the engine's links: `state!` says it of the one beside it.
+#[diagnostic::on_unimplemented(message = "`{Self}` is no domain's news, so nobody would hear it", note = "tell the `News` that stands beside the domain's `state!`")]
+pub trait IsNews: Any {}
 /// What a domain, or the engine's links, tells those that use it: `if let Some(settings::News::Colours) = news.of()`.
 pub struct News(Box<dyn Any>);
 impl News {
-    pub fn new(news: impl Any) -> Self {
+    pub fn new(news: impl IsNews) -> Self {
         Self(Box::new(news))
     }
     pub fn of<N: Any>(&self) -> Option<&N> {
@@ -193,6 +196,11 @@ impl Model {
     }
     fn slot_mut(&mut self, state: TypeId) -> Option<&mut dyn Any> {
         self.at.get(&state).map(|at| &mut *self.slots[*at] as &mut dyn Any)
+    }
+    /// Whether this core has it at all: a package's tests can turn `testing` on for a core without `Probe`.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn has<S: Domain>(&self, _: Key<S>) -> bool {
+        self.slot(TypeId::of::<S>()).is_some()
     }
     pub(crate) fn domains(&self) -> &'static Domains {
         self.domains

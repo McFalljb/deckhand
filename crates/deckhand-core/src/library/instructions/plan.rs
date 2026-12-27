@@ -98,7 +98,7 @@ impl Sources {
         let base = inside(cx.model.engine.data(), &format!("v2/instruction-plans/{h}"))?;
         Ok(Self { layers, modes: overrides(cx)?, to: inside(&base, &format!("{name}.md"))?, receipt: inside(&base, &format!("{name}.sha256"))? })
     }
-    fn read(&self, h: &HarnessId) -> Read {
+    fn read(&self) -> Read {
         let mut managed = vec![self.modes.clone(), self.to.clone(), self.receipt.clone()];
         let mut native = vec![];
         let mut project = None;
@@ -106,7 +106,7 @@ impl Sources {
             if *kind == LayerKind::Project {
                 project = at.folder();
             }
-            if is_native(*kind, h) {
+            if matches!(*kind, LayerKind::Native | LayerKind::Project) {
                 native.push(at.clone());
             } else {
                 managed.push(at.clone());
@@ -201,7 +201,7 @@ impl Plans {
     fn next(mut self, cx: &mut Cx<'_>) -> Outcome<InstructionPlanReply> {
         let Some(h) = self.remaining.pop() else { return Ok(InstructionPlanReply { plans: self.rows }.into()) };
         let sources = Sources::new(cx, self.project, &h)?;
-        cx.wait(on::work(sources.read(&h)), Looking(self, h, sources))
+        cx.wait(on::work(sources.read()), Looking(self, h, sources))
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -266,7 +266,7 @@ impl Step for Applied {
             Ok(id) => {
                 row.change = Some(id);
                 row.written = Some(cx.now().wall);
-                return cx.wait(on::work(self.1.read(&row.harness)), Verified(self.0, self.1));
+                return cx.wait(on::work(self.1.read()), Verified(self.0, self.1));
             }
             Err(why) => row.failed = Some(Line::cleaned(why.message())),
         }

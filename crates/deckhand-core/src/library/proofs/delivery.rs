@@ -657,7 +657,13 @@ fn native_project_links_are_read_only_within_the_project() {
     let cmd = LibraryInstructionPlan { project: Some(site), ..plan() };
     let row = run(&mut desk, &mut user, cmd.clone()).unwrap().plans.remove(0);
     assert!(row.text.as_str().is_empty() && row.layers.iter().any(|l| l.kind == LayerKind::Project && l.delivery == Delivery::Native));
+    disk.put(format!("{SITE}/rules.md"), "project-only");
+    let claude = run(&mut desk, &mut user, LibraryInstructionPlan { harness: Some(harness("claude")), ..cmd.clone() }).unwrap().plans.remove(0);
+    assert!(claude.text.as_str().contains("project-only") && claude.layers.iter().any(|l| l.kind == LayerKind::Project && l.delivery == Delivery::Managed));
     disk.put(format!("{OTHER}/private.md"), "private");
     disk.link(format!("{SITE}/AGENTS.override.md"), format!("{OTHER}/private.md"));
-    assert_eq!(run(&mut desk, &mut user, LibraryInstructionPlan { harness: Some(harness("codex")), ..cmd }).unwrap_err().code(), ErrorCode::NotReadable);
+    assert_eq!(run(&mut desk, &mut user, LibraryInstructionPlan { harness: Some(harness("codex")), ..cmd.clone() }).unwrap_err().code(), ErrorCode::NotReadable);
+    disk.delete(format!("{SITE}/AGENTS.md"));
+    disk.link(format!("{SITE}/AGENTS.md"), format!("{OTHER}/private.md"));
+    assert_eq!(run(&mut desk, &mut user, LibraryInstructionPlan { harness: Some(harness("claude")), ..cmd }).unwrap_err().code(), ErrorCode::NotReadable);
 }

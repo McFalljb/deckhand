@@ -514,7 +514,7 @@ export class Explorer {
     }
     if (!can(copy ? "file.copy" : "file.move")) return [];
     const ended = await this.ide.send({ type: "file.list", path: folder, ignored: true });
-    if (ended.end !== "ok" || this.root !== root) return [];
+    if (ended.end !== "ok" || this.root !== root || this.ide.root() !== root) return [];
     if (ended.reply.problem || ended.reply.more) {
       toast(ended.reply.problem || "Not all names could be read", "warning");
       return [];

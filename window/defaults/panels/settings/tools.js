@@ -226,7 +226,7 @@ function prompts(v, now) {
         `prompts-${i}`,
         name,
         facts(owner, origin),
-        beside(project && pill(["neutral", "Project only"]), origin?.startsWith("/") && button(`prompts-${i}-open`, "Open", (cx) => openFile(v, cx, origin), { ...quiet, disabled: held(v) })),
+        beside(project && pill(["neutral", "Project only"]), origin?.startsWith("/") && button(`prompts-${i}-open`, "Open", (cx) => openFile(v, cx, origin), { ...quiet, disabled: !v.may("file.open") })),
       ),
     ),
     spot("prompt-new", row("prompt-add-row", "New prompt", "", button("prompt-add", "Write a prompt…", (cx) => askPrompt(v, cx), { disabled: !v.may("library.prompt_create") }))),
@@ -571,7 +571,7 @@ function mcp(v, now) {
       `Kept in ${agent}'s own settings, which only it changes.`,
       own.length === 0 && none(now, "None.", unread(v, servers)),
       paged(v, `mcp-${harness}`, own, ([{ name, account, path, transport }, i]) =>
-        row(`mcp-${i}`, name, facts(account, path), beside(pill(["neutral", transport || "Server"]), path && button(`mcp-${i}-open`, "Open its file", (cx) => openFile(v, cx, path), { ...quiet, disabled: held(v) }))),
+        row(`mcp-${i}`, name, facts(account, path), beside(pill(["neutral", transport || "Server"]), path && button(`mcp-${i}-open`, "Open its file", (cx) => openFile(v, cx, path), { ...quiet, disabled: !v.may("file.open") }))),
       ),
       MCP[harness] &&
         spot(harness === "claude" && "claude_mcp", row(

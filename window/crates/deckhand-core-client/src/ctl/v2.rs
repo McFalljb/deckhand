@@ -243,16 +243,17 @@ impl Talk<'_> {
                 (format!(r#"{{"type":"command","id":"{id}","command":{text}}}"#), Some(id))
             }
         };
+        let after = self.welcome.as_ref().and_then(|w| w.again).map_or_default(|a| a.up_to);
         self.send(message.as_bytes(), until)?;
         let Some(id) = id else { return Ok(true) };
         loop {
             let answer = match self.hear(until)?.ok_or_else(|| format!("no answer to argument {n} in time"))? {
-                FromCore::Message(CoreMessage::Result(it)) if it.id == id => match it.result {
+                FromCore::Message(CoreMessage::Result(it)) if it.id == id && it.serial > after => match it.result {
                     Said::Final(it) => it.answer,
                     // (its `finished` follows)
                     Said::Pending(_) | Said::NeedsConfirmation(_) => continue,
                 },
-                FromCore::Message(CoreMessage::Finished(it)) if it.id == id => it.answer,
+                FromCore::Message(CoreMessage::Finished(it)) if it.id == id && it.serial > after => it.answer,
                 _ => continue,
             };
             return Ok(matches!(answer, Final::Ok(_)));

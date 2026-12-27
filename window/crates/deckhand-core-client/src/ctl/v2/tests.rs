@@ -111,11 +111,18 @@ impl Core {
         while begin.elapsed() < 2 * SOON && self.is_heard(&tick(1)) {}
     }
     fn welcomes(&mut self) -> Vec<u8> {
+        self.welcomes_again(None)
+    }
+    fn welcomes_again(&mut self, up_to: Option<u64>) -> Vec<u8> {
         let hello = self.hears_bytes().unwrap();
         let FirstMessage::Hello { hello: said, .. } = read_hello(&hello) else { panic!("no hello") };
         assert!(matches!(said.client, Client::Program(ProgramHello { token }) if token.reveal() == "hunter2") && said.run.is_some());
         let core = json!({ "machine": "0123456789abcdef", "name": "x", "epoch": "1", "os": "x", "arch": "x", "managed": false });
-        self.says(json!({ "type": "welcome", "protocol": 2, "core": core, "store_epoch": "0000000000000001", "caller": { "kind": "script" }, "commands": ["tab.close"] }));
+        let mut msg = json!({ "type": "welcome", "protocol": 2, "core": core, "store_epoch": "0000000000000001", "caller": { "kind": "script" }, "commands": ["tab.close"] });
+        if let Some(up_to) = up_to {
+            msg["again"] = json!({ "after": 0, "up_to": up_to });
+        }
+        self.says(msg);
         hello
     }
     fn answers(&mut self, to: &Value, result: Value) -> Value {
@@ -224,6 +231,20 @@ fn a_whole_request_is_sent_as_it_is_by_the_run_that_its_id_names() {
         let did = place.ctl(args, None, &mut never);
         assert!(did.code == 1 && did.err.lines().count() == 1 && did.out.is_empty(), "{args:?}: {}", did.err);
     }
+
+    // a replayed answer up to `welcome.again.up_to` is printed but never mistaken for the new retry's reply
+    let place = Place::new();
+    let _core = place.core("core.sock", move |core| {
+        core.welcomes_again(Some(1));
+        let replayed = json!({ "id": ids[0] });
+        core.answers(&replayed, json!({ "state": "final", "answer": refused() }));
+        let retry = core.hears();
+        core.answers(&retry, json!({ "state": "final", "answer": done() }));
+    });
+    let did = place.ctl(&[&whole(ids[0])], None, &mut never);
+    assert_eq!((did.code, did.out.len(), did.err.as_str()), (0, 2, ""), "old replay refused, new retry succeeded");
+    assert_eq!(did.out[0]["serial"], json!(1));
+    assert_eq!(did.out[1]["serial"], json!(2));
 }
 
 #[test]

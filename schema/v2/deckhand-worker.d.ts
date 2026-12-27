@@ -48,6 +48,7 @@ type WorkerCommand =
   | "setting.set"
   | "agent.start"
   | "agent.resume"
+  | "agent.interrupt"
   | "agent.restart"
   | "agent.reload"
   | "agent.send"

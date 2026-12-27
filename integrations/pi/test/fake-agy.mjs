@@ -1037,8 +1037,9 @@ function serve() {
 			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `deny-list:${JSON.stringify({ path: p ?? null, body })}` } });
 			return end("end_turn", FAKE_USAGE);
 		}
-		// mcp-call: <toolName> <jsonArgs> (one or more lines; multiple lines run concurrently in one batch)
-		const mcpLines = said.split("\n").map((l) => /^mcp-call:\s*(\S+)\s*(.*)$/.exec(l.trim())).filter(Boolean);
+		// mcp-call: <toolName> <jsonArgs> (concurrent batch) or mcp-seq: <toolName> <jsonArgs> (sequential within one turn)
+		const mcpSeq = said.split("\n").map((l) => /^mcp-seq:\s*(\S+)\s*(.*)$/.exec(l.trim())).filter(Boolean);
+		const mcpLines = mcpSeq.length ? mcpSeq : said.split("\n").map((l) => /^mcp-call:\s*(\S+)\s*(.*)$/.exec(l.trim())).filter(Boolean);
 		if (mcpLines.length) {
 			const client = [...s.mcpClients.values()][0];
 			const serverName = [...s.mcpClients.keys()][0] ?? "deckhand-pi";
@@ -1051,24 +1052,28 @@ function serve() {
 				{ optionId: "once", name: "Allow", kind: "allow_once" },
 				{ optionId: "deny", name: "Deny", kind: "reject_once" },
 			];
-			const results = await Promise.all(
-				mcpLines.map(async ([, toolName, rawArgs], idx) => {
-					const args = rawArgs ? JSON.parse(rawArgs) : {};
-					const toolCallId = `call_mcp_${idx}`;
-					const tc = { toolCallId, title: `MCP Tool ${toolName}?`, kind: "other", status: "pending", rawInput: { ServerName: serverName, ToolName: toolName, Arguments: args } };
-					update(sid, { sessionUpdate: "tool_call", ...tc });
-					const perm = await ask("session/request_permission", { sessionId: sid, toolCall: tc, options: opts });
-					if (perm?.outcome?.optionId !== "once") {
-						update(sid, { sessionUpdate: "tool_call_update", toolCallId, status: "failed" });
-						return `${toolName}:DENIED`;
-					}
-					const res = await client.req("tools/call", { name: toolName, arguments: args });
-					update(sid, { sessionUpdate: "tool_call_update", toolCallId, status: res?.isError ? "failed" : "completed" });
-					const texts = (res?.content ?? []).filter((b) => b.type === "text").map((b) => b.text).join("|");
-					const imgs = (res?.content ?? []).filter((b) => b.type === "image").length;
-					return `${toolName}:${res?.isError ? "ERR:" : ""}${texts}${imgs ? `[+${imgs}img]` : ""}`;
-				}),
-			);
+			const runOne = async ([, toolName, rawArgs], idx) => {
+				const args = rawArgs ? JSON.parse(rawArgs) : {};
+				const toolCallId = `call_mcp_${idx}`;
+				const tc = { toolCallId, title: `MCP Tool ${toolName}?`, kind: "other", status: "pending", rawInput: { ServerName: serverName, ToolName: toolName, Arguments: args } };
+				update(sid, { sessionUpdate: "tool_call", ...tc });
+				const perm = await ask("session/request_permission", { sessionId: sid, toolCall: tc, options: opts });
+				if (perm?.outcome?.optionId !== "once") {
+					update(sid, { sessionUpdate: "tool_call_update", toolCallId, status: "failed" });
+					return `${toolName}:DENIED`;
+				}
+				const res = await client.req("tools/call", { name: toolName, arguments: args });
+				update(sid, { sessionUpdate: "tool_call_update", toolCallId, status: res?.isError ? "failed" : "completed" });
+				const texts = (res?.content ?? []).filter((b) => b.type === "text").map((b) => b.text).join("|");
+				const imgs = (res?.content ?? []).filter((b) => b.type === "image").length;
+				return `${toolName}:${res?.isError ? "ERR:" : ""}${texts}${imgs ? `[+${imgs}img]` : ""}`;
+			};
+			const results = [];
+			if (mcpSeq.length) {
+				for (let i = 0; i < mcpLines.length; i++) results.push(await runOne(mcpLines[i], i));
+			} else {
+				results.push(...(await Promise.all(mcpLines.map(runOne))));
+			}
 			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `mcp-results: ${results.join(" ; ")}` } });
 			return end("end_turn", FAKE_USAGE ?? { inputTokens: 500, outputTokens: 40, cachedReadTokens: 100 });
 		}

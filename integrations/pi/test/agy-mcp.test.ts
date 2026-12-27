@@ -1630,35 +1630,31 @@ test("deferred tools (direct execution without 13th tool), hiddenDeclarations, a
 		async ({ provider, readLog }) => {
 			const toolSearchDef: PiToolDef = { name: "tool_search", description: "Search deferred tools", parameters: { type: "object", properties: { query: { type: "string" } } } };
 			const intercomDef: PiToolDef = { name: "intercom", description: "Intercom", parameters: { type: "object", properties: { msg: { type: "string" } } } };
-			const m1: any[] = [userMsg('mcp-call: tool_search {"query":"intercom"}')];
+			const m1: any[] = [userMsg('mcp-seq: tool_search {"query":"intercom"}\nmcp-seq: intercom {"msg":"hello"}')];
 			const leg1 = await drive(provider.streamSimple(MODEL, { tools: [toolSearchDef], messages: m1 }, { sessionId: "ext-late-act" }));
 			assert.equal(leg1.msg.stopReason, "toolUse", leg1.msg.errorMessage);
 			assert.deepEqual(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER)?.tools, ["tool_search"]);
 			const searchCall = toolCallsOf(leg1.msg)[0];
 			assert.equal(searchCall.name, "tool_search");
 
-			// Pi executes tool_search, adds intercom via toolsAdded delta, and resumes the parked turn
+			// Pi executes tool_search, adds intercom via toolsAdded delta, and resumes the SAME parked turn;
+			// the resumed turn immediately calls intercom before any ordinary turn boundary occurs.
 			const deltaAdded = { role: "system", content: "", toolsAdded: [intercomDef] };
 			const m1Resumed = [...m1, leg1.msg, toolResultMsg(searchCall.id, "tool_search", "activated intercom"), deltaAdded];
-			const t1Done = await drive(provider.streamSimple(MODEL, { tools: [toolSearchDef], messages: m1Resumed }, { sessionId: "ext-late-act" }));
-			assert.equal(t1Done.msg.stopReason, "stop", t1Done.msg.errorMessage);
-
-			// Next turn calls intercom by its real name via normal parked toolUse -> toolResult
-			const m2 = [...m1Resumed, t1Done.msg, userMsg('mcp-call: intercom {"msg":"hello"}')];
-			const leg2 = await drive(provider.streamSimple(MODEL, { tools: [toolSearchDef], messages: m2 }, { sessionId: "ext-late-act" }));
+			const leg2 = await drive(provider.streamSimple(MODEL, { tools: [toolSearchDef], messages: m1Resumed }, { sessionId: "ext-late-act" }));
 			assert.equal(leg2.msg.stopReason, "toolUse", leg2.msg.errorMessage);
 			const intercomCall = toolCallsOf(leg2.msg)[0];
 			assert.equal(intercomCall.name, "intercom");
 			assert.deepEqual(intercomCall.arguments, { msg: "hello" });
-			const t2Done = await drive(
+			const t1Done = await drive(
 				provider.streamSimple(
 					MODEL,
-					{ tools: [toolSearchDef], messages: [...m2, leg2.msg, toolResultMsg(intercomCall.id, "intercom", "sent:hello")] },
+					{ tools: [toolSearchDef], messages: [...m1Resumed, leg2.msg, toolResultMsg(intercomCall.id, "intercom", "sent:hello")] },
 					{ sessionId: "ext-late-act" },
 				),
 			);
-			assert.equal(t2Done.msg.stopReason, "stop", t2Done.msg.errorMessage);
-			assert.equal(textOf(t2Done.msg), "mcp-results: intercom:sent:hello");
+			assert.equal(t1Done.msg.stopReason, "stop", t1Done.msg.errorMessage);
+			assert.equal(textOf(t1Done.msg), "mcp-results: tool_search:activated intercom ; intercom:sent:hello");
 			W.hit("late_activation_delta");
 		},
 	);
@@ -1667,14 +1663,20 @@ test("deferred tools (direct execution without 13th tool), hiddenDeclarations, a
 	//       without blocking on waitForRefresh: a fresh initialize handshake never names a tool as both
 	//       available and omitted, and preserves launch-time deckhandFirstHook guidance
 	let capturedParkedBridge: Awaited<ReturnType<typeof createPiToolBridge>> | undefined;
+	let parkedWaitForRefreshCalls = 0;
 	const rParkedBudget = rig(
 		{ FAKE_AGY_IGNORE_LIST_CHANGED: "1" },
 		{
-			listChangedWaitMs: 2_000,
 			launch: () => ({ deckhandFirstHook: true }),
 			createBridge: async (tools, cb, opts) => {
-				capturedParkedBridge = await createPiToolBridge(tools, cb, opts);
-				return capturedParkedBridge;
+				const bridge = await createPiToolBridge(tools, cb, opts);
+				const origWait = bridge.waitForRefresh.bind(bridge);
+				bridge.waitForRefresh = (...args) => {
+					parkedWaitForRefreshCalls++;
+					return origWait(...args);
+				};
+				capturedParkedBridge = bridge;
+				return bridge;
 			},
 		},
 	);
@@ -1705,7 +1707,7 @@ test("deferred tools (direct execution without 13th tool), hiddenDeclarations, a
 		// Parked resumption adds enough tools to push zz_victim out of the 32 KB schema budget
 		const fillerTools = Array.from({ length: 32 }, (_, i) => syntheticTool(`pad_${String(i).padStart(2, "0")}`, 1_100));
 		const sysOverflow = { role: "system", content: "", toolsAdded: fillerTools };
-		const resumeStart = Date.now();
+		const waitCallsBefore = parkedWaitForRefreshCalls;
 		const resumed = await drive(
 			rParkedBudget.ag.provider.streamSimple(
 				MODEL,
@@ -1713,9 +1715,8 @@ test("deferred tools (direct execution without 13th tool), hiddenDeclarations, a
 				{ sessionId: "parked-budget" },
 			),
 		);
-		const resumeElapsed = Date.now() - resumeStart;
 		assert.equal(resumed.msg.stopReason, "stop", resumed.msg.errorMessage);
-		assert.ok(resumeElapsed < 1_000, `parked resumption must be non-blocking (took ${resumeElapsed}ms vs listChangedWaitMs=2000)`);
+		assert.equal(parkedWaitForRefreshCalls, waitCallsBefore, "parked resumption must not invoke waitForRefresh");
 
 		// Fresh MCP initialize handshake after parked resumption must agree with tools/list:
 		// never name any tool as both available and omitted, and preserve deckhandFirstHook guidance

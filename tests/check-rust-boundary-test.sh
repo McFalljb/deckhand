@@ -175,6 +175,7 @@ says "a feature that deckhand-serve turns on" "\
 tokio: deckhand-cli leads to it
 tokio: deckhand-client leads to it
 tokio: deckhand-core leads to it
+tokio: deckhand-docs leads to it
 tokio: deckhand-engine leads to it
 tokio: deckhand-fake-app leads to it
 tokio: deckhand-launch leads to it

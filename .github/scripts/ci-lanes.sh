@@ -44,7 +44,7 @@ elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
       # the core that the web client's tests talk to (`deckhand-sim stand-in`, and Pi's link to it over a socket:
       # `deckhand-bridge`): the crates it is built from, and what cargo builds them by (tests/window_test.py keeps this true)
       case "$path" in
-        crates/deckhand-sim/*|crates/deckhand-client/*|crates/deckhand-core/*|crates/deckhand-engine/*|crates/deckhand-files/*|crates/deckhand-holder/*|crates/deckhand-holder-wire/*|crates/deckhand-launch/*|crates/deckhand-ledger/*|crates/deckhand-os/*|crates/deckhand-policy/*|crates/deckhand-protocol/*|crates/deckhand-release/*|crates/deckhand-settings/*|crates/deckhand-syntax/*|crates/deckhand-terminal/*|crates/deckhand-trust/*|crates/deckhand-workspace/*|crates/ghostty-sys/*|Cargo.toml|Cargo.lock|.cargo/*|rust-toolchain.toml) web=true ;;
+        crates/deckhand-sim/*|crates/deckhand-client/*|crates/deckhand-core/*|crates/deckhand-docs/*|crates/deckhand-engine/*|crates/deckhand-files/*|crates/deckhand-holder/*|crates/deckhand-holder-wire/*|crates/deckhand-launch/*|crates/deckhand-ledger/*|crates/deckhand-os/*|crates/deckhand-policy/*|crates/deckhand-protocol/*|crates/deckhand-release/*|crates/deckhand-settings/*|crates/deckhand-syntax/*|crates/deckhand-terminal/*|crates/deckhand-trust/*|crates/deckhand-workspace/*|crates/ghostty-sys/*|Cargo.toml|Cargo.lock|.cargo/*|rust-toolchain.toml) web=true ;;
       esac
       case "$path" in
         # a crate that the window is built with too (its lockfile names it) counts as the window's own

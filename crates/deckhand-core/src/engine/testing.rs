@@ -7,6 +7,7 @@ pub use deckhand_engine::engine::testing::*;
 pub use deckhand_policy::testing::{check_all, is_on, may};
 
 use crate::{
+    docs::testing::finds_copies,
     engine::Core,
     launch::{self, UsersGit},
     tables::WITH_SCRIPTS,
@@ -15,11 +16,6 @@ use crate::{
 pub static ALL: Cast = Cast { domains: &WITH_SCRIPTS, is_on, says: crate::probe::says, at_the_end: check_all, at_first: finds_copies };
 made_up::desk!(crate::engine::testing::ALL);
 
-/// Each core reads first of all which copies of unsaved text there are (`docs`). No other test is to wait for that.
-fn finds_copies(desk: &mut made_up::Desk) {
-    desk.works("Scans(Place");
-    desk.turns = 0;
-}
 pub fn start(there: &There) -> Result<Core, String> {
     made_up::start(there, setup(), &ALL)
 }

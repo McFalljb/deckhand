@@ -12,13 +12,6 @@ deckhand_engine::limits! {
     ENDED_AGENTS_KEPT_MAX: usize = 32, Wire DropOldest;
     /// What `agent.status` gives of a result, in bytes. All of a longer one is in the file that it names.
     RESULT_BYTES_MAX: usize = 256 << 10, Wire DropOldest;
-    /// Documents that are saved and that nobody has open any more, with their history, in bytes. They are kept for a client that
-    /// can still come back. One with text that isn't saved is never touched, and doesn't count.
-    DOCS_LEFT_BYTES_MAX: usize = 64 << 20, Wire DropOldest;
-    /// A text that isn't saved and that is still kept for after a crash, in bytes. (v1: `JOURNAL_DOC_MAX`)
-    COPY_BYTES_MAX: usize = 8 << 20, Wire Refuse;
-    /// All those copies together. None that somebody can still want makes room for another. (v1: `JOURNAL_TOTAL_MAX`)
-    COPIES_BYTES_MAX: u64 = 64 << 20, Wire Refuse;
     /// Pieces of news that wait for one agent. With one more the oldest goes that owes it no answer, and one piece in its place says how many
     /// did. What the user or somebody else has answered, and what expects an answer, never goes: of those there are as many as
     /// `ASKS_PER_CALLER_MAX` and the limits of mail allow (16 unread for one agent, 64 open questions).
@@ -50,6 +43,4 @@ deckhand_engine::limits! {
     FOR_USER_MAX: Duration = Duration::from_secs(deckhand_protocol::catalogue::FOR_USER as u64), Wait GiveUp;
     /// For a result that was still being read when its agent ended, before that counts as failed.
     RESULT_WAIT: Duration = Duration::from_secs(5), Wait GiveUp;
-    /// A copy whose file is gone, from its folder that is still there. (v1: `JOURNAL_RETENTION`)
-    COPY_WAIT: Duration = Duration::from_secs(14 * 24 * 60 * 60), Wait GiveUp;
 }

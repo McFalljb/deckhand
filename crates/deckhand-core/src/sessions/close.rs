@@ -343,6 +343,62 @@ mod tests {
         assert_eq!(desk.model()[Docs].lost_with(TabId::here(TAB)), [DocId::here(1)]);
     }
 
+    /// `xtext` is typed in a tab whose file has `text`, and then this becomes of its project.
+    fn typed(is_so: impl FnOnce(&mut Workspace)) -> (Desk, Someone) {
+        let mut desk = Desk::new();
+        desk.there.0.borrow().files.put(FILE, "text");
+        desk.does(|cx| sessions::put(cx, TabId::here(TAB), SessionId::here(1), "site", None));
+        types(&mut desk, "xtext", 1);
+        desk.does(|cx| is_so(&mut cx.model[Workspace]));
+        let window = desk.window();
+        (desk, window)
+    }
+    fn decides(desk: &mut Desk, who: &mut Someone, then: Option<UnsavedFate>) {
+        let unsaved = then.map(|then| vec![DocDecision { doc: DocId::here(1), rev: 1.into(), then }]);
+        desk.asks(who, TabClose { tab: TabId::here(TAB), comments: None, unsaved });
+    }
+    /// Closing a tab asks no less than closing the document. Whoever may only read the file neither throws the text away nor has it
+    /// written, and whoever may not even do that isn't told which file it is.
+    #[test]
+    fn whoever_closes_a_tab_decides_only_about_what_they_may_write() {
+        let cases = [(true, None, ErrorCode::UnsavedChanges), (true, Some(UnsavedFate::Discard), ErrorCode::NoAccess), (true, Some(UnsavedFate::Save), ErrorCode::NoAccess)];
+        for (reads, then, says) in cases.into_iter().chain([None, Some(UnsavedFate::Discard)].map(|then| (false, then, ErrorCode::OutsideProject))) {
+            let (mut desk, mut window) = typed(|it| it.allow(Place::new("/w").unwrap(), reads, true));
+            let mut browser = desk.browser();
+            decides(&mut desk, &mut browser, then);
+            assert_eq!(desk.answer(&mut browser), Pending);
+            let [Called(call)] = desk.heard(&mut window)[..] else { panic!("it is asked for what isn't here yet") };
+            answers(&mut desk, &window, call);
+            let said = desk.hears(&mut browser);
+            assert_eq!(format!("{said:?}").contains("a.md"), reads, "{said:?}");
+            assert_eq!(said.into_iter().map(crate::engine::testing::Heard::of).collect::<Vec<_>>(), [finished(Refused(says))], "{then:?}");
+            assert!(desk.model()[Docs].lost_with(TabId::here(TAB)) == [DocId::here(1)] && !desk.is_at_work("Save"));
+            desk.does(|cx| docs::save(cx, DocId::here(1)).unwrap());
+            desk.works("Save");
+            assert_eq!(file(&desk), "xtext", "it is as it was");
+        }
+    }
+    /// The file in it can't be written any more, or its project has gone.
+    #[test]
+    fn whoever_sits_here_can_close_every_tab_here() {
+        let to_read: fn(&mut Workspace) = |it| it.allow(Place::new("/w").unwrap(), true, true);
+        let gone: fn(&mut Workspace) = |it| it.forbid(&Place::new("/w").unwrap());
+        for (is_so, no) in [(to_read, Some(ErrorCode::NoAccess)), (gone, None)] {
+            let (mut desk, mut window) = typed(is_so);
+            // (the first says that something isn't saved, so that the window can ask. They save whatever they have open, in a project or not)
+            let saves = no.map(|no| (Some(UnsavedFate::Save), Some(no)));
+            let steps = [Some((None, Some(ErrorCode::UnsavedChanges))), saves, Some((Some(UnsavedFate::Discard), None))];
+            for (then, says) in steps.into_iter().flatten() {
+                decides(&mut desk, &mut window, then);
+                let heard = desk.heard(&mut window);
+                let [Called(call), Pending] = heard[..] else { panic!("it is asked for what isn't here yet: {heard:?}") };
+                answers(&mut desk, &window, call);
+                assert_eq!(desk.answer(&mut window), finished(says.map_or(Done, Refused)), "{then:?}");
+                assert_eq!((is_open(&desk).0, desk.model()[Docs].is_shown_in(TabId::here(TAB))), (says.is_some(), says.is_some()));
+            }
+        }
+    }
+
     fn closes_with(desk: &mut Desk, who: &mut Someone, comments: Option<CommentsFate>) -> Vec<crate::engine::testing::Heard> {
         desk.asks(who, TabClose { tab: TabId::here(TAB), comments, unsaved: None });
         desk.heard(who)

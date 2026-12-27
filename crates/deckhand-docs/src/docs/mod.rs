@@ -13,9 +13,11 @@ mod journal;
 mod open;
 mod patch;
 #[cfg(test)]
-pub(crate) mod proofs;
+mod proofs;
 mod recover;
 mod save;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod text;
 mod undo;
 
@@ -37,14 +39,15 @@ use deckhand_protocol::{
     policy::Reach,
     table::Table,
     text::{Line, Sha256},
-    view::{DocRow, Recovery},
+    view::{DocRow, Recovery, ViewName, Views},
 };
 use deckhand_syntax::Language;
 
 use crate::{
     engine::{
-        Cx, Now, UnitNo, Warning, above,
-        command::stubs,
+        Cx, Now, UnitNo, Warning,
+        above::{self, ForEngine},
+        command::{commands, stubs},
         io::{LinkId, files::SignIn},
         links,
     },
@@ -86,6 +89,15 @@ pub enum News {
 /// What it does for the engine.
 pub const FOR_ENGINE: above::Texts = above::Texts { unsaved: |model| model[Docs].unsaved().collect(), decided };
 impl Domain for Docs {
+    const FOR_ENGINE: ForEngine = ForEngine::Texts(FOR_ENGINE);
+    commands! { DocOpen DocEdit DocSave DocReload DocKeep DocCompare DocUndo DocRedo DocClose DocRecover DocImage DocState }
+    fn view(view: ViewName, see: &See<'_>, into: &mut Views) {
+        match view {
+            ViewName::Docs => into.docs = docs(see),
+            ViewName::Recoverable => into.recoverable = recoverable(see),
+            _ => {}
+        }
+    }
     fn start(cx: &mut Cx<'_>) {
         recover::scan(cx);
     }
@@ -280,14 +292,6 @@ impl Docs {
             assert!(!view.interactive || typed_in.insert((id, link), tab).is_none(), "{link:?} types in two views of {id}");
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn put(&mut self, id: DocId, place: Place, text: &str, rev: u32, disk: OnDisk, tab: TabId) {
-        let saving = self.open.get(&id).and_then(|doc| doc.saving);
-        self.shown.insert(tab, place.clone());
-        let doc = Doc::new(place, Text::new(text), rev.into(), LineEnd::Lf, disk);
-        self.open.insert(id, Doc { saved: None, saving, journal: journal::Journal::waiting(), ..doc });
-    }
 }
 
 /// Which file a tab shows, as whoever makes the tab knows. `doc.open` finds it by that.
@@ -355,10 +359,18 @@ impl workspace::Above for InFolders {
     }
 }
 
-/// Whoever has rules for what a file may say, and stands above `docs`: job notes, a harness's settings. `tables::RULES_FOR_FILES` names each.
+/// Whoever has rules for what a file may say, and stands above `docs`: job notes, a harness's settings. A core is given all of them at its
+/// start: `AllRules`.
 pub trait Rules: Sync {
     /// `Err`: this text isn't saved there, and why. The place is the real one.
     fn may_say(&self, cx: &Cx<'_>, file: &Place, text: &[u8]) -> Result<(), Refusal>;
+}
+/// One of `engine::above::Above::others`. Whoever puts a core together makes it, and only this domain sees who is in it.
+pub struct AllRules(&'static [&'static dyn Rules]);
+impl AllRules {
+    pub const fn new(all: &'static [&'static dyn Rules]) -> Self {
+        Self(all)
+    }
 }
 
 /// A tab is gone, and with it every document that only it showed. Whoever closes it has asked about `lost_with` before.

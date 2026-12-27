@@ -14,7 +14,6 @@ pub mod agents;
 pub mod atlas;
 pub mod claude;
 pub mod comments;
-pub mod docs;
 pub mod engine;
 pub mod harness;
 pub mod jobs;
@@ -37,6 +36,7 @@ pub mod usage;
 pub mod viewer;
 pub mod web;
 
+pub use deckhand_docs as docs;
 #[cfg(any(test, feature = "sim"))]
 use deckhand_engine::engine::testing::probe as script;
 pub use deckhand_engine::{HAS_TESTING, model, views};

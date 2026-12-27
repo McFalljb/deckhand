@@ -474,6 +474,33 @@ fn a_killed_program_leaves(most: usize) -> (usize, usize) {
     };
     every_way(&all, most, goes, ends)
 }
+/// What asks the system can hang, and it keeps its worker's place until it is back.
+#[test]
+fn a_look_that_hangs_takes_no_place_from_whoever_ends_a_program() {
+    let mut team = a_child();
+    team.reports(1, &[begins_as(BUILD, &json!({}))]);
+    team.waits(1);
+    team.works_all();
+    team.waits(60_000);
+    let looks = team.looks();
+    assert!(team.desk.is_at_work("Look"));
+    team.waits(20 * 60_000);
+    assert_eq!(team.looks(), looks, "one more, and the last isn't back yet");
+    team.ends(1, Some(Exit::Signal(9)));
+    team.waits(1);
+    assert!(team.desk.is_at_work("End("), "what it left running is ended");
+
+    // Once it is back, the next one comes.
+    team.starts(3, child_of(2, 3, true));
+    team.desk.does(|cx| launch::testing::runs_as(cx, 98, ChildKey::new(3).unwrap(), id(FOREIGN)));
+    team.reports(3, &[now(true, &[])]);
+    team.waits(2 * 60_000);
+    assert_eq!(team.looks(), looks);
+    team.desk.works("Look");
+    team.waits(30_000);
+    assert_eq!(team.looks(), looks + 1);
+}
+
 /// In one report a command begins and ends, and another one begins that is called the same.
 #[test]
 fn a_name_used_again_in_one_report_has_the_new_program() {

@@ -696,25 +696,13 @@ fn nobody_is_ended_before_the_holder_was_heard() {
 
 // ---- its time
 
-/// So much time passes, and whoever looks whether it stands still does that soon. (A look that never comes back keeps its place, and whoever is
-/// to end a program needs one, too.)
-fn passes(hand: &mut Hand, time: Duration) {
-    const EACH: Duration = Duration::from_secs(60);
-    for _ in 0..time.as_secs() / EACH.as_secs() {
-        hand.desk.later(EACH);
-        while hand.desk.is_at_work("Look") {
-            hand.desk.works("Look");
-        }
-    }
-    hand.desk.later(Duration::from_secs(time.as_secs() % EACH.as_secs()));
-}
 #[test]
 fn its_time_at_work_is_over_once_and_it_goes_on_with_a_new_one() {
     const HOUR: Duration = Duration::from_secs(3600);
     let (mut hand, mut a) = family();
     let its = hand.started_by(&mut a.who, child());
     hand.works(its.agent);
-    passes(&mut hand, 4 * HOUR);
+    hand.desk.later(4 * HOUR);
     // It waits for the user, which isn't its work, and a core comes in between.
     hand.says(its.agent, json!([{ "fact": "dialog_opened", "dialog": "d", "question": "May it?", "waits_for": "permission" }]));
     hand.desk.later(20 * HOUR);
@@ -725,9 +713,9 @@ fn its_time_at_work_is_over_once_and_it_goes_on_with_a_new_one() {
     assert!(hand.has(its.agent) && !hand.desk.is_at_work("End("));
     hand.says(its.agent, json!([{ "fact": "dialog_closed", "dialog": "d" }]));
     hand.works(its.agent);
-    passes(&mut hand, HOUR);
+    hand.desk.later(HOUR);
     assert!(!hand.desk.is_at_work("End("));
-    passes(&mut hand, HOUR + Duration::from_secs(1));
+    hand.desk.later(HOUR + Duration::from_secs(1));
     hand.all_end();
     assert!(!hand.runs_still(its.agent));
     let ends: Vec<_> = hand.ends(a.agent).into_iter().filter_map(|(agent, outcome)| Some((agent, stopped(&outcome)?))).collect();
@@ -741,7 +729,7 @@ fn its_time_at_work_is_over_once_and_it_goes_on_with_a_new_one() {
     hand.looked();
     hand.runs();
     hand.works(its.agent);
-    passes(&mut hand, HOUR - Duration::from_secs(1));
+    hand.desk.later(HOUR - Duration::from_secs(1));
     assert!(!hand.desk.is_at_work("End("));
     hand.desk.later(Duration::from_secs(2));
     assert!(hand.desk.is_at_work("End("));

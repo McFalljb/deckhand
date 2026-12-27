@@ -11,7 +11,8 @@
 //!
 //! One look is for everything that is due, and there is none as long as nothing is. The first comes once something was quiet for a minute.
 //! What a look can't tell, one process that is there and wasn't before, or a time that is less than before: all of that is no evidence. A look
-//! that failed says nothing at all.
+//! that failed says nothing at all. One that hangs is given up, and keeps its worker's place until it is back: until then there is no other,
+//! or they would take all the places, and no program could be ended.
 //!
 //! Its owner is told once, and so is the bell. Only once something happened in it is it told again.
 //!
@@ -52,7 +53,7 @@ use crate::{
 
 /// So long something is quiet before anybody looks.
 const SETTLES: Duration = Duration::from_secs(60);
-/// There was no place for a look, or it failed.
+/// There was no place for a look, it failed, or the last one isn't back.
 const AGAIN: Duration = Duration::from_secs(30);
 
 /// The process that a task is.
@@ -185,8 +186,8 @@ pub(super) fn next(model: &Model, now: Now) -> Option<Moment> {
 pub(super) fn due(cx: &mut Cx<'_>, now: Now) {
     if next(cx.model, now).is_some_and(|at| at <= now.mono) {
         let named = cx.model[Activity].programs.iter().filter(|(_, it)| it.program.is().is_none()).map(|(key, _)| *key).collect();
-        let begun = cx.begin(on::work(Look), Looked { named });
-        cx.model[Activity].looks.insert((), if begun.is_ok() { Looks::Now } else { Looks::Again(now.mono.after(AGAIN)) });
+        let is_begun = !cx.is_at_work::<Looked>(|_| true) && cx.begin(on::work(Look), Looked { named }).is_ok();
+        cx.model[Activity].looks.insert((), if is_begun { Looks::Now } else { Looks::Again(now.mono.after(AGAIN)) });
     }
 }
 

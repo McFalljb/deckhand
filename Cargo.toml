@@ -42,12 +42,14 @@ ghostty-sys = { path = "crates/ghostty-sys" }
 
 # the network edge: only deckhand-serve may use these (scripts/check-rust-boundary.sh)
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+futures-io = "0.3.34"
+ring = "0.17.14"
 hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["service", "tokio"] }
 # (platform-verifier is off: peers' keys are pinned)
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
-tokio = { version = "~1.53.4", features = ["io-util", "net", "rt", "sync", "time"] } # the LTS line
+tokio = { version = "~1.53.4", features = ["io-util", "macros", "net", "rt", "sync", "time"] } # the LTS line
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "handshake"] } # axum's
 yamux = "0.14.1"

@@ -1,0 +1,12 @@
+{
+  "wire": 1,
+  "alpn": "deckhand-update/1",
+  "transport": "TLS 1.3, pinned Ed25519 raw public keys, no resumption or early data; raw TCP or one client QUIC bidirectional stream",
+  "header": "kind u8, JSON bytes u32 BE, strict JSON object; no unknown fields or kinds",
+  "sequence": "both HELLO; client FIN or OFFER + exactly bytes of raw archive + FIN; server RESULT for an offer then FIN. Refusal may precede body. No other messages.",
+  "kinds": [
+    {"name":"HELLO", "kind":1, "max":256, "frozen":true, "fields":{"key":"32 u8, TLS peer", "version":"release X.Y.Z or null", "os":"linux|macos", "arch":"x86_64|arm64", "managed":"bool"}},
+    {"name":"OFFER", "kind":2, "max":8192, "frozen":true, "fields":{"name":"canonical core archive basename", "bytes":"1..268435456", "sig":"release signature file, 1..4096 UTF-8 bytes"}},
+    {"name":"RESULT", "kind":3, "max":256, "frozen":true, "fields":{"status":"accepted|refused", "reason":"only for refused: unmanaged|unknown_version|target_mismatch|not_newer|too_large|bad_offer|busy|storage_error"}}
+  ]
+}

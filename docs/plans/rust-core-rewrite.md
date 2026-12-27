@@ -1545,6 +1545,8 @@ These are the parts nobody has proven yet. Each belongs to something v2 must hav
 | U8 | W4-F | **Login agent and services without a terminal.** Does the agent start the core after a real logout, a reboot and an update? Is a service reliably found and stopped after its holder is killed? | Real Mac with a self-signed build; a service that daemonises, one that ignores `SIGHUP` | Ship `start = deckhand` only; give services a terminal again, as v1 does |
 | U3 | W4-G | **QUIC on real networks.** Pinned raw public keys with quinn; Wi-Fi to Ethernet to Tailscale; sleep; UDP blocked. Does macOS's Local Network permission or firewall prompt for a launchd-started core? | Two real machines, one terminal flooding while another echoes keys | Self-signed certificates with the same pinning; a guided permission step in pairing |
 
+**U3, loopback on Linux.** With RFC 7250 raw Ed25519 keys, the same QUIC link survived a relay changing its source port and delivered 192 KiB in 10 ms while the relay dropped every twentieth packet. With UDP blocked for 60 s, the link was stale at the 3.2 s observation, TCP with yamux answered at 5.007 s, and a periodic QUIC retry carried control again at 60.027 s. These are observations, not latency targets. `machines::quic_migrates_and_recovers_under_five_percent_loss` and `machines::quic_blackout_for_one_minute` exercise transport, not terminal resume. Still to try by hand: physical network changes, sleep and macOS permission prompts.
+
 ### Already answered
 
 **U1 Size** (2026-12-23, `rust/w1-d`, stub at `0075dbe23`; Linux x86-64, stripped release build)

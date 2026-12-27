@@ -634,6 +634,7 @@ pub fn setup() -> Setup {
         runs_without_login: true,
         window: tokens::hash(&Secret::new(WINDOW)),
         large_view: FRAME_BYTES_MAX as usize,
+        holder_needs: HOLDER_NEEDS,
     }
 }
 /// What a core in a test is put together of: a domain's own has only that one and those that it uses.

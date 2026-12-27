@@ -25,12 +25,14 @@ type Path = Vec<u8>;
 struct Search {
     scope: Scope,
     opening: &'static [Act],
-    /// By day with everything else, and for long, which is where all that it `sees` is asked for.
+    /// By day with everything else, and for long.
     quick: usize,
     deep: usize,
     /// In every so many states: whether all still comes to its end from there.
     sample: u64,
     sees: Vec<Sometimes>,
+    /// Those of them that no order of `quick` acts leads to: only the search for long has to see them.
+    later: &'static [Sometimes],
 }
 impl Search {
     /// The same on macOS, where nothing counts that a dead core left unread.
@@ -126,9 +128,9 @@ fn search(search: &Search, depth: usize) {
     let sometimes = sometimes.into_inner().unwrap();
     let states = seen.into_inner().unwrap().len();
     println!("{depth} acts: {states} states in {} steps and {:?}, {} of them brought to their end; seen: {sometimes:?}", steps.into_inner(), begun.elapsed(), finished.into_inner());
-    // (the short ones by day come to few of them)
-    for what in search.sees.iter().filter(|_| depth >= search.deep) {
-        assert!(sometimes.contains(what), "never seen: {what:?}");
+    for what in &search.sees {
+        let is_later = depth <= search.quick && search.later.contains(what);
+        assert!(sometimes.contains(what) != is_later, "{}: {what:?}", if is_later { "seen by day too, so it isn't one for `later`" } else { "never seen" });
     }
 }
 
@@ -226,6 +228,7 @@ fn owners() -> Search {
             LockCameBack,
             SilentCoreDropped,
         ],
+        later: &[],
     }
 }
 /// One child and all its streams, from its start to its end.
@@ -238,6 +241,7 @@ fn streams() -> Search {
         deep: 7,
         sample: 8,
         sees: vec![WordsOfADeadCoreDone, Refused(23), OutputFull, InputFull, UpgradeWithNewsUnread, RefusedUpgradeWithNewsUnread, EndedWithOutputUnread, ForeignOutputLeft],
+        later: &[Refused(23), InputFull],
     }
 }
 /// Two children of different kinds: how they start, end, and are released, and the end of everything.
@@ -250,6 +254,7 @@ fn lives() -> Search {
         deep: 9,
         sample: 8,
         sees: vec![Refused(4), StartFailed, KilledForBeingLate, RanJustBefore, ReleasedWhileItRan, EndedAll, Idle],
+        later: &[],
     }
 }
 
@@ -273,6 +278,7 @@ fn unkept() -> Search {
         deep: 6,
         sample: 4,
         sees: vec![EndedWithTheirCore, KilledAfterTheirCore, FoundUnkept, FoundEnded, Successor, SuccessorNeverCame, TwoCoresAtOnce],
+        later: &[],
     }
 }
 
@@ -286,6 +292,7 @@ fn late() -> Search {
         deep: 8,
         sample: 4,
         sees: vec![HeardInTheLastTurn, LetInInTheLastTurn, Successor, SuccessorNeverCame, FoundUnkept, TwoCoresAtOnce],
+        later: &[],
     }
 }
 
@@ -300,6 +307,7 @@ fn rude() -> Search {
         sample: 4,
         // with the others: every code but NO_ROOM, which takes more children than fit in here
         sees: vec![Refused(1), Refused(5), Refused(6), Refused(16), Refused(17), Refused(18), Refused(19), Refused(20), Refused(22), Refused(24), Refused(25)],
+        later: &[],
     }
 }
 

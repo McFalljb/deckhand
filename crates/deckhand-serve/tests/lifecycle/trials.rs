@@ -70,12 +70,11 @@ pub const LONG_ONES: &[(&str, fn())] = &[
 
 /// How long a new version may be silent, and has to go on, and how often it is asked, in milliseconds. (A good one is given
 /// longer: a busy machine is no fault of its own.)
-pub const SHORT: [u64; 3] = [300, 3000, 20];
+pub const SHORT: [u64; 3] = [1000, 3000, 20];
+/// Whoever wants to see it on trial, or to do something meanwhile, has it wait for that (`serves when told`).
 pub const PATIENT: [u64; 3] = [30_000, 300, 20];
 /// It never comes to its minute in a test.
 pub const LONG_TRIAL: [u64; 3] = [30_000, 600_000, 200];
-/// For one that has to serve before it hangs.
-pub const SERVES_FIRST: [u64; 3] = [1000, 3000, 20];
 
 /// How many files a core is given at its beginning, right after it has noted down how it was started. It has that raised for itself,
 /// and not for the one that it becomes.
@@ -188,9 +187,7 @@ pub fn each<T: Send, const N: usize>(all: [T; N], makes: impl Fn(&T) -> (Rig, St
 /// the user's one launch asks for a core.
 fn leaves_the_one_before(how: &str, rig: &Rig, one: &str, two: &str) {
     let is_killed = how == "is killed";
-    rig.play(
-        json!({ "cores": { two: if is_killed { "serves" } else { how } }, "trial": if is_killed { LONG_TRIAL } else if how == "serves, and hangs" { SERVES_FIRST } else { SHORT }, "files": FILES }),
-    );
+    rig.play(json!({ "cores": { two: if is_killed { "serves" } else { how } }, "trial": if is_killed { LONG_TRIAL } else { SHORT }, "files": FILES }));
     let launched = watches(rig, || {
         let launched = std::thread::scope(|scope| {
             let launch = scope.spawn(|| rig.launch());
@@ -443,11 +440,19 @@ fn if_the_current_one_cant_start_the_one_on_trial_does_without_it() {
     each_with_two(all, |what, rig, one, two| {
         // (it has been started once before)
         let how = if what == "it ends twice" { "ends until start 4" } else { "ends" };
-        rig.play(json!({ "cores": { one: how }, "trial": PATIENT, "checks": if what.contains("go on") { json!({ two: { "store": 2 } }) } else { json!({}) } }));
+        rig.play(json!({ "cores": { one: how, two: "serves when told" }, "trial": PATIENT, "checks": if what.contains("go on") { json!({ two: { "store": 2 } }) } else { json!({}) } }));
         if what == "it is damaged" {
             damage(rig, one);
         }
-        let launched = rig.ask(&std::env::current_exe().unwrap(), &["launch"]);
+        let comes = !what.contains("go on");
+        let launched = std::thread::scope(|scope| {
+            let launch = scope.spawn(|| rig.ask(&std::env::current_exe().unwrap(), &["launch"]));
+            if comes {
+                rig.wait_until("it is counted", || rig.trial() == tried(two, 1));
+                fs::write(rig.data.join("go-on"), "").unwrap();
+            }
+            launch.join().unwrap()
+        });
         let said = String::from_utf8([launched.stdout, launched.stderr].concat()).unwrap();
         let order = starts(rig)[1..].iter().map(|(version, _)| version.clone()).collect::<Vec<_>>();
         let last = rig.starts().last().unwrap()["goes_on"] == json!(true);
@@ -458,11 +463,10 @@ fn if_the_current_one_cant_start_the_one_on_trial_does_without_it() {
             _ => (vec![one, one, one], "couldn't read what it stores", false),
         };
         assert!(order == wanted && last == goes_on && said.contains(sentence), "{what}: {order:?} {said}");
-        assert_eq!(launched.status.success(), wanted.contains(&two), "{what}: {said}");
-        if !wanted.contains(&two) {
+        assert_eq!((launched.status.success(), wanted.contains(&two)), (comes, comes), "{what}: {said}");
+        if !comes {
             return assert_eq!((rig.links(), rig.trial()), ([some(one), None, None], tried(two, 0)), "{what}");
         }
-        assert_eq!(rig.trial(), tried(two, 1), "{what}: a start of it is one, whoever starts it");
         rig.wait_until("it is known that it works", || rig.trial().is_none());
         all_is_well(rig, &[1]);
         assert_eq!((serves(rig).as_deref(), rig.links()), (Some(two), [some(two), some(one), None]), "{what}");
@@ -472,11 +476,16 @@ fn if_the_current_one_cant_start_the_one_on_trial_does_without_it() {
 /// It goes on, and what nobody could write down is written then.
 fn a_working_version_is_remembered_when_the_disk_recovers() {
     let (rig, _, two) = with_two();
-    rig.play(json!({ "trial": PATIENT }));
-    rig.launch().unwrap();
-    assert_eq!(rig.trial(), tried(&two, 1));
+    rig.play(json!({ "cores": { &two: "serves when told" }, "trial": PATIENT }));
     let folder = rig.cores().folder().to_owned();
-    fs::set_permissions(&folder, PermissionsExt::from_mode(0o500)).unwrap();
+    std::thread::scope(|scope| {
+        let launch = scope.spawn(|| rig.launch().unwrap());
+        rig.wait_for_starts(3);
+        assert_eq!(rig.trial(), tried(&two, 1));
+        fs::set_permissions(&folder, PermissionsExt::from_mode(0o500)).unwrap();
+        fs::write(rig.data.join("go-on"), "").unwrap();
+        launch.join().unwrap();
+    });
     rig.wait_until("it has tried it twice", || rig.log("core.log").matches("works, but that can't be written down yet").count() >= 2);
     assert_eq!(rig.trial(), tried(&two, 1));
     fs::set_permissions(&folder, PermissionsExt::from_mode(0o700)).unwrap();
@@ -488,16 +497,22 @@ fn a_working_version_is_remembered_when_the_disk_recovers() {
 /// For longer than it may be silent. As a machine that sleeps, or a virtual one that its host has stopped.
 fn a_core_that_stood_still_didnt_hang() {
     let (rig, _, two) = with_two();
-    rig.play(json!({ "trial": [400, 700, 20] }));
+    rig.play(json!({ "cores": { &two: "serves, and stands still" }, "trial": [SHORT[0], 700, 20] }));
     watches(&rig, || {
-        rig.launch().unwrap();
-        let core = rig.core();
-        process::signal(core, libc::SIGSTOP).unwrap();
-        assert_eq!(rig.trial(), tried(&two, 1), "nobody knows yet");
-        std::thread::sleep(Duration::from_millis(600));
-        process::signal(core, libc::SIGCONT).unwrap();
-        rig.wait_until("it is known that it works", || rig.trial().is_none());
-        assert_eq!((rig.core(), serves(&rig)), (core, some(&two)));
+        std::thread::scope(|scope| {
+            let launch = scope.spawn(|| rig.launch().unwrap());
+            rig.wait_until("it stands still", || rig.data.join("stands-still").exists());
+            let core = rig.core();
+            assert_eq!(rig.trial(), tried(&two, 1), "nobody knows yet");
+            std::thread::sleep(Duration::from_millis(SHORT[0] + 200));
+            rig.wait_until("it is known that it works", || {
+                // (again and again: it writes that down a moment before it is so)
+                process::signal(core, libc::SIGCONT).unwrap();
+                rig.trial().is_none()
+            });
+            assert_eq!((rig.core(), serves(&rig)), (core, some(&two)));
+            launch.join().unwrap();
+        });
     });
 }
 
@@ -506,7 +521,7 @@ fn a_core_that_stood_still_didnt_hang() {
 /// core before it. So that one waited until the holder watched.
 fn another_cores_answer_says_nothing_of_this_one() {
     let (rig, _, two) = with_two();
-    rig.play(json!({ "cores": { &two: "is judged, and hangs" }, "trial": SHORT }));
+    rig.play(json!({ "cores": { &two: "is judged when told, and hangs" }, "trial": SHORT }));
     rig.kill(rig.holder());
     let mut core = Core::new(&rig);
     rig.wait_until("it is counted", || rig.trial() == tried(&two, 1));
@@ -516,6 +531,7 @@ fn another_cores_answer_says_nothing_of_this_one() {
     let other = sock::listen(&places::run_v2(&rig.run).join(places::CORE_SOCKET)).unwrap();
     let mut no = serde_json::to_vec(&CoreMessage::Refused(Refused { protocol: PROTOCOL, refusal: Refusal::new(ErrorCode::UnknownToken, "Not here.") })).unwrap();
     no.push(b'\n');
+    fs::write(rig.data.join("go-on"), "").unwrap();
     let mut asked = vec![];
     rig.wait_until("it is ended", || {
         // (whoever has seen whose answer it would be is gone by then)
@@ -525,7 +541,7 @@ fn another_cores_answer_says_nothing_of_this_one() {
     assert_eq!((core.waited(SOON).code(), rig.trial()), (Some(1), tried(&two, 1)), "{}", rig.log("core.log"));
     // (macOS doesn't show whoever has hung up before they were let in)
     assert!(!asked.is_empty() || cfg!(target_os = "macos"), "it asks there");
-    assert!(rig.log("core.log").contains("hasn't answered for 300ms, so it is ended"), "{}", rig.log("core.log"));
+    assert!(rig.log("core.log").contains("hasn't answered for 1s, so it is ended"), "{}", rig.log("core.log"));
     drop(other);
     process::signal(holder, libc::SIGCONT).unwrap();
     rig.wait_until("the holder starts the next one", || rig.trial() == tried(&two, 2));

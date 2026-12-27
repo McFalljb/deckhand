@@ -191,3 +191,21 @@ fn kind_of(entry: &mut tar::Entry<impl Read>, path: &str) -> io::Result<Kind> {
 fn refuse(why: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The limit itself, with as much as nobody packs in a test of every day. (`entries_are_bounded` does, for long.)
+    #[test]
+    fn one_entry_more_than_allowed_is_refused() {
+        let archive = CoreArchive { bytes: &[], top: "top", version: "1.2.3".parse().expect("a version") };
+        let mut seen: HashMap<_, _> = (2..MAX_ENTRIES).map(|n| (format!("top/{n}"), Kind::File { mode: 0o644 })).collect();
+        seen.insert("top".to_owned(), Kind::Folder);
+        let mut place = |path: &str, kind| archive.place(path.into(), kind, &seen).map(|path| _ = seen.insert(path, kind)).map_err(|e| e.to_string());
+        assert_eq!(place("top/last", Kind::File { mode: 0o644 }), Ok(()));
+        for kind in [Kind::Folder, Kind::File { mode: 0o644 }] {
+            assert_eq!(place("top/more", kind), Err("\"top/more\" in the archive is one entry more than the 200000 allowed".to_owned()));
+        }
+    }
+}

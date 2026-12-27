@@ -22,6 +22,7 @@ use crate::stand_in::system;
 
 pub const TESTS: &[(&str, fn())] = &[
     ("whatever_is_killed_the_next_one_does_the_right_thing", || whatever_is_killed_the_next_one_does_the_right_thing(1)),
+    ("whatever_is_killed_in_a_trial_or_on_the_way_back_the_next_one_does_the_right_thing", whatever_is_killed_in_a_trial_or_on_the_way_back_the_next_one_does_the_right_thing),
     ("a_launcher_that_is_killed_at_some_steps_leaves_nothing_in_the_way", || a_launcher_that_is_killed_leaves_nothing_in_the_way(false)),
     ("a_core_that_is_killed_at_some_steps_has_stored_what_it_said", || a_core_that_is_killed_has_stored_what_it_said(5)),
 ];
@@ -378,6 +379,29 @@ fn whatever_is_killed_the_next_one_does_the_right_thing(deepest: usize) {
     }
     println!("{} states, {} kills, {} times something followed, {} acts seen not done and done", known.len(), seen.kills, seen.next, seen.both);
     assert!(if deepest < 3 { seen.both > 1 } else { known.len() >= 9 && seen.both > 10 && seen.removed > 10 });
+}
+
+/// By day: what so few acts don't lead to (above). A version is on trial, and starts, stays or is left; and one that has worked is left for
+/// the one before it.
+fn whatever_is_killed_in_a_trial_or_on_the_way_back_the_next_one_does_the_right_thing() {
+    let (all, mut seen) = (Orders::new(), Seen { copied: true, ..Seen::default() });
+    all.set("nothing");
+    let mut leads_to = |act: &[Act], what: State, killed: &[Act]| {
+        act.iter().for_each(|act| assert!(all.act(*act), "{act:?}"));
+        assert_eq!(all.state(), what);
+        all.keep("before");
+        for act in killed {
+            let both = seen.both;
+            all.is_killed_at_any_step(what, *act, &mut seen);
+            assert_eq!(seen.both, both + 1, "{what:?}, {act:?}: it was seen not done and done");
+        }
+        all.set("before");
+    };
+    let versions = [Now::Whole, Now::Whole, Now::Gone];
+    let on_trial = State { links: [Some(0), None, None], trial: Some((1, 0)), versions };
+    leads_to(&[Act::Install(0), Act::Install(1)], on_trial, &[Act::Starts, Act::Works, Act::UsePrevious]);
+    leads_to(&[Act::Starts, Act::Works], State { links: [Some(1), Some(0), None], trial: None, versions }, &[Act::UsePrevious]);
+    println!("{} kills, {} times something followed", seen.kills, seen.next);
 }
 
 pub fn is_rename(step: &Step) -> bool {

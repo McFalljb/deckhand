@@ -50,7 +50,6 @@ const LONG: &[Tests] = &[
     #[cfg(target_os = "linux")]
     core::KILLED_AT_EACH_STEP,
     trials::LONG_ONES,
-    gives_way::LONG_ONES,
     #[cfg(target_os = "linux")]
     steps::LONG_ONES,
 ];

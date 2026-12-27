@@ -43,7 +43,7 @@ use crate::{
     core::{Played, all_is_well, end, installed, nothing_runs},
     installs::damage,
     rig::{Rig, SOON},
-    trials::{FILES, LONG_TRIAL, PATIENT, SERVES_FIRST, each, is_as_launched, serves, some, starts, tried, waits_for, watches},
+    trials::{FILES, LONG_TRIAL, PATIENT, SHORT, each, is_as_launched, serves, some, starts, tried, waits_for, watches},
 };
 
 pub const TESTS: &[(&str, fn())] = &[
@@ -52,13 +52,11 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_holder_that_stands_still_ends_nothing", a_holder_that_stands_still_ends_nothing),
     ("one_that_cant_take_over_leaves_the_core_alone", one_that_cant_take_over_leaves_the_core_alone),
     ("nobody_takes_over_while_text_isnt_saved", nobody_takes_over_while_text_isnt_saved),
+    ("what_a_worker_does_is_waited_for_and_the_rest_isnt", what_a_worker_does_is_waited_for_and_the_rest_isnt),
     ("whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts", whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts),
     ("an_answer_belongs_to_its_question", an_answer_belongs_to_its_question),
     ("a_launch_doesnt_undo_a_stop", a_launch_doesnt_undo_a_stop),
 ];
-
-/// (A core that begins gives a holder ten seconds to end what is to end, and only then its workers are at it.)
-pub const LONG_ONES: &[(&str, fn())] = &[("what_a_worker_does_is_waited_for_and_the_rest_isnt", what_a_worker_does_is_waited_for_and_the_rest_isnt)];
 
 /// It prints a number after the other, a few at a time, for longer than any test. (Each `sleep` is a program that the machine has to start.)
 const NUMBERS: &str = r#"echo "$0" >> "$1/ran"; n=0; while [ $n -lt 66000 ]; do for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do n=$((n+1)); echo $n; done; sleep 0.1; done"#;
@@ -141,7 +139,7 @@ fn no_rows(_: &Rig) -> Vec<Row> {
 fn serving(keeps: bool, orders: Value, rows: &dyn Fn(&Rig) -> Vec<Row>) -> (Rig, String, String) {
     let rig = installed();
     rig.play(json!({ "trial": LONG_TRIAL, "files": FILES }));
-    rig.waits(orders.get("goodbye").map_or(json!({}), |most| json!({ "goodbye": most })));
+    rig.waits(["goodbye", "lets_go"].into_iter().filter_map(|wait| Some((wait.to_owned(), orders.get(wait)?.clone()))).collect::<serde_json::Map<_, _>>().into());
     rig.play(orders);
     rig.launch().unwrap();
     end(&rig);
@@ -217,14 +215,16 @@ fn becomes_it(what: &str, rig: &Rig, one: &str, two: &str) {
     is_as_launched("becomes it", &all[1], last);
 
     // What runs is kept also if the new one crashes before anybody knows whether it works, whatever the user has set
-    // (where its last look is awaited below, the file has to be gone before that, also on a busy machine)
-    let goes_on = if what == NOTHING_IS_KEPT { 3000 } else { PATIENT[1] };
-    rig.play(json!({ "trial": [PATIENT[0], goes_on, PATIENT[2]] }));
+    // (its last look is awaited below, so the file has to be gone before that: it can't be written down that it works until then)
+    rig.play(json!({ "cores": { two: "serves when told" }, "trial": PATIENT }));
     rig.kill(core);
     rig.wait_until("the holder starts one", || rig.trial() == tried(two, 2));
+    let install = lock::take(rig.cores().folder(), Instant::now() + SOON).unwrap().unwrap();
+    fs::write(rig.data.join("go-on"), "").unwrap();
     waits_for(rig, two);
     all_is_well(rig, &[1]);
     fs::remove_file(places::run_v2(&rig.run).join(NOT_YET)).unwrap();
+    drop(install);
     rig.wait_until("it is known that it works", || rig.trial().is_none());
     assert_eq!((serves(rig).as_deref(), rig.links()), (Some(two), [some(two), some(one), None]));
     if what != NOTHING_IS_KEPT {
@@ -253,7 +253,7 @@ fn becomes_it(what: &str, rig: &Rig, one: &str, two: &str) {
 /// asked for it starts nobody any more.
 fn leaves_the_one_before(how: &str, rig: &Rig, one: &str, two: &str) {
     let does = how.trim_end_matches(NOTHING_IS_KEPT).trim_end_matches(", and ");
-    rig.play(json!({ "cores": { two: does }, "trial": SERVES_FIRST }));
+    rig.play(json!({ "cores": { two: does }, "trial": SHORT }));
     let holder = rig.holder();
     let said = watches(rig, || {
         let said = rig.launch().unwrap();
@@ -366,11 +366,11 @@ fn nobody_takes_over_while_text_isnt_saved() {
 
 /// What a worker is in the middle of could be half of a file, so that is waited for in any case. What is still to begin is waited for only
 /// so long, and then it is for the next core. (Here workers end programs that no holder has any more, eight at a time, and those take
-/// 400 ms to end.)
+/// 400 ms to end. The first of them wait until somebody has seen that.)
 fn what_a_worker_does_is_waited_for_and_the_rest_isnt() {
-    const SLOW: &str = r#"trap 'echo "$0" >> "$1/told"; sleep 0.4; exit' TERM; for n in $(seq 660); do sleep 1; done"#;
+    const SLOW: &str = r#"trap 'echo "$0" >> "$1/told"; while [ ! -e "$1/may-end" ]; do sleep 0.05; done; sleep 0.4; exit' TERM; for n in $(seq 660); do sleep 1; done"#;
     const ALL: u32 = 40;
-    let (rig, _, two) = serving(true, json!({ "works_most": 800 }), &|rig| {
+    let (rig, _, two) = serving(true, json!({ "works_most": 800, "lets_go": 20 }), &|rig| {
         let boot = deckhand_os::machine::this_start().unwrap();
         let row = |n| {
             let mut program = Command::new("/bin/sh")
@@ -394,6 +394,9 @@ fn what_a_worker_does_is_waited_for_and_the_rest_isnt() {
     let said = watches(&rig, || rig.launch().unwrap());
     assert!(said.contains(&format!(". version {two} hasn't taken over yet: this one is still at work")), "{said}");
     assert_eq!((rig.core(), rig.trial()), (core, tried(&two, 0)));
+    // (the next core leaves the rest alone for as long as the released one, so nobody takes its work for this one's)
+    rig.waits(json!({ "lets_go": 10_000 }));
+    fs::write(rig.root.path().join("may-end"), "").unwrap();
     let still_there = || rig.processes().into_iter().filter(|(_, arguments)| told().iter().any(|its| arguments.contains(its))).count();
     rig.wait_until("it takes over", || rig.trial() == tried(&two, 1));
     assert_eq!(still_there(), 0, "it is in the middle of something");

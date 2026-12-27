@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, fs, os::unix::fs::symlink, rc::Rc};
 
-use deckhand_core::engine::{Core, Setup, io::*, tokens};
+use deckhand_core::engine::{Core, HOLDER_NEEDS, Setup, io::*, tokens};
 use deckhand_files::{credentials::Places, system::Trash};
 use deckhand_holder_wire::Moment;
 use deckhand_os::{machine, places, wake};
@@ -303,6 +303,7 @@ impl Lives {
             runs_without_login: true,
             window: tokens::hash(&token),
             large_view: FRAME_BYTES_MAX as usize,
+            holder_needs: HOLDER_NEEDS,
             installed: None,
             temporary: vec![],
             socket: place(&data.join("core.sock")),

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use deckhand_core::engine::HOLDER_NEEDS;
 use deckhand_files::program::{Output, RunLimits, run};
 use deckhand_holder_wire::limits::PING_EVERY;
 use deckhand_os::lock;
@@ -84,6 +85,8 @@ pub struct Waits {
     pub knocks: Duration,
     /// A process that is of no use to anybody, to end by itself.
     pub ends: Duration,
+    /// The session holder, to end what it lets go of: [`HOLDER_NEEDS`].
+    pub lets_go: Duration,
 }
 pub const WAITS: Waits = Waits {
     holder: holder::FIRST,
@@ -97,6 +100,7 @@ pub const WAITS: Waits = Waits {
     system: super::SYSTEM_WAIT,
     knocks: Duration::from_secs(2),
     ends: Duration::from_secs(4),
+    lets_go: HOLDER_NEEDS,
 };
 
 /// What the system's programs may take, each time.

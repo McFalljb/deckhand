@@ -58,9 +58,9 @@ impl Rig {
     }
     pub fn with(place: impl FnOnce(&Path) -> (PathBuf, PathBuf)) -> Self {
         // In memory, if there is much of it: a disk has to write down each program that is installed, and nothing here is about a
-        // power cut
+        // power cut. (Not everywhere may a program be started from there)
         #[cfg(target_os = "linux")]
-        if rustix::fs::statvfs("/dev/shm").is_ok_and(|about| about.f_bavail * about.f_frsize > 4 << 30) {
+        if rustix::fs::statvfs("/dev/shm").is_ok_and(|about| is_good_for_programs(&about)) {
             return Self::within("/dev/shm".into(), place);
         }
         // a socket's path has to be short, and on macOS the usual folder's isn't
@@ -357,6 +357,12 @@ impl Drop for Rig {
         let _ = self.guard.kill();
         let _ = self.guard.wait();
     }
+}
+
+/// Whether so many programs fit in there, and can be started from there.
+#[cfg(target_os = "linux")]
+pub fn is_good_for_programs(about: &rustix::fs::StatVfs) -> bool {
+    about.f_bavail * about.f_frsize > 4 << 30 && !about.f_flag.contains(rustix::fs::StatVfsMountFlags::NOEXEC)
 }
 
 /// For a program that is played, until the test has written this. (It doesn't outlive a test that failed.)

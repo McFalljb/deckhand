@@ -25,7 +25,7 @@ use std::{
 
 use deckhand_core::{
     engine::{
-        Setup,
+        HOLDER_NEEDS, Setup,
         io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch},
         tokens::{self, Gets, Good, Token},
     },
@@ -268,6 +268,7 @@ impl Home {
                     runs_without_login: true,
                     window,
                     large_view: FRAME_BYTES_MAX as usize,
+                    holder_needs: HOLDER_NEEDS,
                 }),
                 around: Around { now: mono, ended, is_told_to_end: is_over, gives_way: None, holder },
                 last: Box::new(move |within| {
@@ -846,22 +847,24 @@ fn what_was_answered_is_heard_when_the_core_ends() {
 
 /// Nobody can hold a place without saying who they are, and it costs nobody else any time.
 #[test]
-#[ignore = "the same for long: it waits for a limit of the core's, which that has a test of"]
 fn whoever_says_nothing_is_told_to_go() {
     let home = Home::new();
     let token = home.script();
-    let _core = home.core();
-    let begin = Instant::now();
+    let core = home.core();
+    let begin = mono();
     let mut silent = Client::at(&home, false);
     let mut slow = Client::at(&home, true);
     slow.write(&[0]); // the first byte of a frame
     let mut other = Client::at(&home, true);
     other.hello(program(&token)).unwrap();
+    // (the other one came last and was heard, so both are waited for by now: nearly all of that time passes at once)
+    AHEAD.fetch_add((deckhand_core::limits::HELLO_WAIT - Duration::from_millis(300)).as_millis() as u64, Ordering::SeqCst);
+    core.waker.wake();
     for client in [&mut silent, &mut slow] {
         // (whatever it is told, it is over)
         while client.hears().is_some() {}
     }
-    let took = begin.elapsed();
+    let took = mono().since(begin);
     assert!((deckhand_core::limits::HELLO_WAIT..deckhand_core::limits::HELLO_WAIT * 4).contains(&took), "{took:?}");
     other.is_there(1);
 }

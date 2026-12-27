@@ -38,8 +38,6 @@ use crate::{
     terminal::Terminals,
 };
 
-/// The holder hangs a terminal up, and kills what is there 5 s later.
-const HOLDER_NEEDS: Duration = Duration::from_secs(10);
 /// It couldn't be ended, or there was no place for the work.
 const AGAIN: Duration = Duration::from_secs(30);
 
@@ -83,7 +81,7 @@ pub enum Ending {
 /// This start isn't wanted any more, or its holder doesn't have it. `released`: that one was just told to let go of it.
 pub(super) fn add(cx: &mut Cx<'_>, child: ChildKey, start: &Start, released: bool) {
     if !matches!(start.owner, Owner::Service(_)) {
-        ends(cx, child, start, if released { HOLDER_NEEDS } else { Duration::ZERO });
+        ends(cx, child, start, if released { cx.model.engine.holder_needs() } else { Duration::ZERO });
     }
 }
 /// `so_long`: somebody else has this time to end it, if it is known which process it is.
@@ -130,6 +128,10 @@ fn waits(cx: &mut Cx<'_>, child: ChildKey, so_long: Duration) {
     let until = in_a_while(cx, so_long);
     stands(cx, child, until);
 }
+/// Its holder gets the time that it needs to end it.
+fn let_go(cx: &mut Cx<'_>, child: ChildKey) {
+    waits(cx, child, cx.model.engine.holder_needs());
+}
 /// Nobody has to end it any more.
 pub(super) fn forget(cx: &mut Cx<'_>, child: ChildKey) {
     cx.model[Launches].to_end.remove(&child);
@@ -153,7 +155,7 @@ pub(super) fn said(cx: &mut Cx<'_>, child: ChildKey, fate: Fate) {
             // (one that has an owner was only to end: nobody has told the holder to let go of it)
             let is_let_go = written(cx.model, child).0.is_none();
             let which = Which::Is { program, boot: Some(cx.model.engine.boot().into()) };
-            let ending = in_a_while(cx, if is_let_go { HOLDER_NEEDS } else { Duration::ZERO });
+            let ending = in_a_while(cx, if is_let_go { cx.model.engine.holder_needs() } else { Duration::ZERO });
             writes(cx, child, ToEnd { which, speaker }, ending);
         }
     }
@@ -161,7 +163,7 @@ pub(super) fn said(cx: &mut Cx<'_>, child: ChildKey, fate: Fate) {
 /// It has no such child. So it never had it, or has read that it is to let go of it.
 pub(super) fn has_none(cx: &mut Cx<'_>, child: ChildKey) {
     match cx.model[Launches].endings.get(&child) {
-        Some(Ending::NotSaid) => waits(cx, child, HOLDER_NEEDS),
+        Some(Ending::NotSaid) => let_go(cx, child),
         Some(Ending::Asked) => gone(cx, child),
         _ => {}
     }
@@ -178,7 +180,7 @@ pub(super) fn listed(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<Chil
                 said(cx, child, *fate);
                 is_asked(cx, child);
             }
-            None => waits(cx, child, HOLDER_NEEDS),
+            None => let_go(cx, child),
         }
     }
 }
@@ -204,7 +206,7 @@ pub(super) fn start(cx: &mut Cx<'_>) {
         let now = cx.model.engine.boot().to_string();
         match which {
             Which::Is { boot: Some(boot), .. } | Which::NotSaid { boot, .. } if boot != now => forget(cx, child),
-            Which::Is { boot: Some(_), .. } => waits(cx, child, HOLDER_NEEDS),
+            Which::Is { boot: Some(_), .. } => let_go(cx, child),
             // (its number can be somebody else's by now, and nothing is ended by a guess. The machine's next start settles it)
             Which::Is { boot: None, .. } => {
                 writes(cx, child, ToEnd { which: Which::NotSaid { holder: None, boot: now }, speaker }, Ending::NobodyKnows);

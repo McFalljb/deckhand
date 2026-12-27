@@ -203,6 +203,7 @@ fn about(system: &System, run: &Path, data: &Path, this: Option<&str>) -> Result
         runs_without_login: matches!(&system.manager, Manager::Systemd { loginctl, .. } if lingers(loginctl)),
         window: Sha256([0; 32]),
         large_view: FRAME_BYTES_MAX as usize,
+        holder_needs: system.waits.lets_go,
     })
 }
 

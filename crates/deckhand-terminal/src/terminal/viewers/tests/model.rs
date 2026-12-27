@@ -339,7 +339,7 @@ fn whoever_looks_sees_the_same_and_what_they_type_arrives_once() {
     }
 }
 #[test]
-#[ignore = "other ones each time, for eight minutes: in a release build"]
+#[ignore = "the same for long: other ones each time, eight minutes"]
 fn whoever_looks_sees_the_same_for_long() {
     const CASES: u32 = 100;
     let began = std::time::Instant::now();

@@ -778,7 +778,7 @@ pub(crate) fn what_a_piece_promises_is_there() {
 /// `cargo nextest run --release --run-ignored only --no-capture -p deckhand-core what_a_lot_of_news_costs`: 32 agents with as much as can
 /// wait for one. Beside each the same with none, which is the engine's and this test's own world.
 #[test]
-#[ignore = "it says something only for an optimized build on a quiet machine"]
+#[ignore = "measures: says something only for an optimized build on a quiet machine"]
 fn what_a_lot_of_news_costs() {
     use std::time::Instant;
     for each in [0, crate::limits::NEWS_WAITING_MAX] {

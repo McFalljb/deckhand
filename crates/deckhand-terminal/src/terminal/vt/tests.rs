@@ -286,7 +286,7 @@ fn a_text_byte_by_byte_and_cut_once_is_the_same() {
     }
 }
 #[test]
-#[ignore = "two minutes in a release build"]
+#[ignore = "the same for long: two minutes in a release build"]
 fn a_text_cut_at_every_byte_is_the_same() {
     std::thread::scope(|threads| {
         for (name, text) in corpus() {
@@ -315,7 +315,7 @@ fn a_picture_after_any_byte_is_the_same() {
     assert!(lost > 0, "if the library doesn't lose it any more, `a_picture_loses` can go");
 }
 #[test]
-#[ignore = "four minutes in a release build"]
+#[ignore = "the same for long: four minutes in a release build"]
 fn a_picture_after_every_byte_is_the_same() {
     std::thread::scope(|threads| {
         for (_, text) in corpus() {
@@ -691,7 +691,7 @@ fn a_family_is_one_character() {
 /// `cargo test --release -p deckhand-core --lib -- --ignored --nocapture what_a_text_costs`
 /// Beside the bare library with v1's bounds and its pieces of up to 4 MiB: v1 has the same library.
 #[test]
-#[ignore = "it measures, and says nothing in a debug build"]
+#[ignore = "measures: says nothing in a debug build"]
 fn what_a_text_costs() {
     let many = |line: &dyn Fn(usize) -> String| (0..).map(line).scan(0, |all, line| (*all < MUCH).then(|| *all += line.len()).map(|()| line)).collect::<String>().into_bytes();
     const MUCH: usize = 64 << 20;

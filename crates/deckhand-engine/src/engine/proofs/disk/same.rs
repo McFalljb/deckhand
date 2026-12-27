@@ -374,7 +374,7 @@ fn the_made_up_disk_does_what_this_machines_does() {
     many(Some(HISTORIES));
 }
 #[test]
-#[ignore = "as many as PROPTEST_CASES says"]
+#[ignore = "the same for long: as many as PROPTEST_CASES says"]
 fn the_two_say_the_same_for_long() {
     many(None);
 }

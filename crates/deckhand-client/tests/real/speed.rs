@@ -26,7 +26,7 @@ fn times(count: usize, mut each: impl FnMut()) -> [Duration; 2] {
 }
 
 #[test]
-#[ignore = "it only measures"]
+#[ignore = "measures: how fast calls are"]
 fn speed() {
     let mut core = Core::new();
     core.plans(CLOSE, done());
@@ -43,11 +43,11 @@ fn speed() {
 }
 /// What a hook does, as a program of its own: where the core is, its environment says.
 #[test]
-#[ignore = "`speed` starts it"]
+#[ignore = "measures: `speed` starts it"]
 fn one_call() {
     let mut client = Client::connect(Place::of_this_program(None).unwrap(), soon()).unwrap();
     assert!(matches!(client.call(close(1), soon()), Ok(Answer::Done(_))));
 }
 #[test]
-#[ignore = "`speed` starts it"]
+#[ignore = "measures: `speed` starts it"]
 fn nothing() {}

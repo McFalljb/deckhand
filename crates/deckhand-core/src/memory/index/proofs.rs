@@ -417,7 +417,7 @@ proptest! {
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
-    #[ignore = "as many as PROPTEST_CASES says"]
+    #[ignore = "the same for long: as many as PROPTEST_CASES says"]
     fn the_same_many_times(all in prop::collection::vec(does(), 1..80)) {
         comes_to_the_same(&all)?;
     }
@@ -1326,7 +1326,7 @@ proptest! {
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
-    #[ignore = "as many as PROPTEST_CASES says"]
+    #[ignore = "the same for long: as many as PROPTEST_CASES says"]
     fn the_same_over_long_histories(all in changes(400)) {
         has_one_mark(&all)?;
     }

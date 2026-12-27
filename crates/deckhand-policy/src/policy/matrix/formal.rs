@@ -177,7 +177,7 @@ fn what_the_proofs_read_of_each_limit_is_what_a_child_has() {
     assert_eq!(each_limit(true), 246 + 108 + 21);
 }
 #[test]
-#[ignore = "the other values for how far they get: a minute"]
+#[ignore = "the same for long: the other values for how far they get, a minute"]
 fn all_that_the_proofs_read_of_each_limit_is_what_a_child_has() {
     assert_eq!(each_limit(false), 996 - 375);
 }
@@ -282,7 +282,7 @@ fn what_the_proofs_read_of_the_table_is_what_happens() {
     assert!(looked.len() == 3 && looked.values().all(|times| *times > 15), "{looked:?}");
 }
 #[test]
-#[ignore = "the other 627: half a minute"]
+#[ignore = "the same for long: the other 627, half a minute"]
 fn all_that_the_proofs_read_of_the_table_is_what_happens() {
     assert!(of_the_table(false).values().sum::<usize>() > 617);
 }

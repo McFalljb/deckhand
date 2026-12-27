@@ -444,17 +444,17 @@ fn what_a_visitor_holds_back_its_child_and_its_childs_child_lack() {
     }
 }
 #[test]
-#[ignore = "some thousand worlds: minutes"]
+#[ignore = "the same for long: some thousand worlds, minutes"]
 fn nobody_may_more_after_four_steps() {
     each_order((agent(1), ATLAS), &[], 4);
 }
 #[test]
-#[ignore = "some thousand worlds: minutes"]
+#[ignore = "the same for long: some thousand worlds, minutes"]
 fn nor_from_a_visitor_after_four_steps() {
     each_order((visitor(), ATLAS), &[], 4);
 }
 #[test]
-#[ignore = "some thousand worlds: minutes"]
+#[ignore = "the same for long: some thousand worlds, minutes"]
 fn nor_from_the_agent_of_a_tab_after_four_steps() {
     each_order((agent(1), TAB), &[], 4);
 }

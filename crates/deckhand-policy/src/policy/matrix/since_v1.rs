@@ -189,17 +189,17 @@ fn what_v1_let_each_caller_do_is_what_happens() {
     }
 }
 #[test]
-#[ignore = "the rest of them: half a minute"]
+#[ignore = "the same for long: the rest of them, half a minute"]
 fn all_of_it_on_strict() {
     all_of_it(0);
 }
 #[test]
-#[ignore = "the rest of them: half a minute"]
+#[ignore = "the same for long: the rest of them, half a minute"]
 fn all_of_it_on_balanced() {
     all_of_it(1);
 }
 #[test]
-#[ignore = "the rest of them: half a minute"]
+#[ignore = "the same for long: the rest of them, half a minute"]
 fn all_of_it_on_free() {
     all_of_it(2);
 }
@@ -211,7 +211,7 @@ fn all_of_it(level: usize) {
 }
 /// Every command with each of the settings that v1 could have: 144 that make a difference somewhere.
 #[test]
-#[ignore = "90,000 cases: a minute"]
+#[ignore = "the same for long: 90,000 cases, a minute"]
 fn no_setting_of_v1s_gives_anybody_more() {
     let settings = all_settings();
     each("since v1, by hand", How::ByItself, &settings, every_pair([what().len(), ENDS.len(), Reach::ALL.len(), settings.len()]));

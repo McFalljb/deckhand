@@ -436,7 +436,7 @@ fn in_every_short_history_no_project_goes_that_somebody_talks_in() {
     every_history_of(3);
 }
 #[test]
-#[ignore = "the same with two steps more: minutes"]
+#[ignore = "the same for long: with two steps more, minutes"]
 fn in_every_history_of_five_looks_and_readings_too() {
     every_history_of(5);
 }

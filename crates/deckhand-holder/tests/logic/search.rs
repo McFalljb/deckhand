@@ -341,32 +341,32 @@ fn deeply(s: fn() -> Search) {
     }
 }
 #[test]
-#[ignore = "some minutes in a release build"]
+#[ignore = "the same for long: some minutes in a release build"]
 fn deep_owners() {
     deeply(owners);
 }
 #[test]
-#[ignore = "some minutes in a release build"]
+#[ignore = "the same for long: some minutes in a release build"]
 fn deep_streams() {
     deeply(streams);
 }
 #[test]
-#[ignore = "some minutes in a release build"]
+#[ignore = "the same for long: some minutes in a release build"]
 fn deep_lives() {
     deeply(lives);
 }
 #[test]
-#[ignore = "some minutes in a release build"]
+#[ignore = "the same for long: some minutes in a release build"]
 fn deep_unkept() {
     deeply(unkept);
 }
 #[test]
-#[ignore = "some minutes in a release build"]
+#[ignore = "the same for long: some minutes in a release build"]
 fn deep_late() {
     deeply(late);
 }
 #[test]
-#[ignore = "some minutes in a release build"]
+#[ignore = "the same for long: some minutes in a release build"]
 fn deep_mistakes() {
     deeply(rude);
 }
@@ -409,7 +409,7 @@ fn long_runs() {
 }
 /// `cargo test --release -p deckhand-holder --test logic -- --ignored --nocapture many`
 #[test]
-#[ignore = "some minutes in a release build"]
+#[ignore = "the same for long: some minutes in a release build"]
 fn many_long_runs() {
     use Sometimes::*;
     run_long(5000, &[WordsOfADeadCoreDone, WordsOfADeadCoreLost, OlderCoreHeardOut, InputFull, OutputFull, OutputLost, RefusedUpgradeWithNewsUnread, RanJustBefore]);

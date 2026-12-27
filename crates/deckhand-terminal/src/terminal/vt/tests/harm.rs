@@ -327,7 +327,7 @@ fn worked() -> u64 {
 
 /// `cargo test --release -p deckhand-core --lib -- --ignored --nocapture what_a_piece_can_cost`
 #[test]
-#[ignore = "it measures"]
+#[ignore = "measures: what a piece can cost"]
 fn what_a_piece_can_cost() {
     let mut all = Vec::new();
     let mut cost = |what: String, before: &[u8], one: &str| {
@@ -598,7 +598,7 @@ fn whatever_is_printed_it_holds() {
 }
 /// `HARM_SEED=7` runs others, `HARM_SEQUENCES=1000` fewer. `cargo test --release -p deckhand-core --lib -- --ignored --nocapture whatever_is_printed_it_holds_for_long`
 #[test]
-#[ignore = "ten million sequences: some minutes in a release build"]
+#[ignore = "the same for long: ten million sequences, some minutes in a release build"]
 fn whatever_is_printed_it_holds_for_long() {
     const THREADS: usize = 6;
     let corpus = corpus();

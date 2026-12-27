@@ -571,11 +571,11 @@ fn all_reached(reached: &Reached, wanted: impl IntoIterator<Item = String>) {
     assert!(missing.is_empty(), "{missing:?} never happened: {reached:#?}");
 }
 
-/// So many histories on each thread. `None`: as many as `PROPTEST_CASES` says. It prints its seed: with that as `PROPTEST_RNG_SEED`
+/// So many histories on each thread. `None`: eight times as many as `PROPTEST_CASES` says, or there are fewer than on every day. It prints its seed: with that as `PROPTEST_RNG_SEED`
 /// they are the same ones again.
 fn random(is_made_up: bool, histories_each: Option<u32>, one: impl Fn(&History, &mut Reached) -> Result<(), TestCaseError> + Sync) -> Reached {
     let config = ProptestConfig { failure_persistence: None, max_shrink_time: 40_000, ..ProptestConfig::default() };
-    let cases = histories_each.unwrap_or(config.cases);
+    let cases = histories_each.unwrap_or(config.cases * 8);
     let seed = if let RngSeed::Fixed(seed) = config.rng_seed { seed } else { RandomState::new().hash_one(()) };
     println!("PROPTEST_RNG_SEED={seed}, {THREADS} times {cases} histories");
     on_threads(|thread| {

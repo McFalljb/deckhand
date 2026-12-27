@@ -823,7 +823,7 @@ fn whatever_is_damaged_nothing_is_missing_in_silence() {
 }
 
 #[test]
-#[ignore = "a minute or more"]
+#[ignore = "the same for long: a minute or more"]
 fn whatever_is_damaged_nothing_is_missing_in_silence_at_length() {
     damaged_at_random(50_000);
 }

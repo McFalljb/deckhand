@@ -179,7 +179,7 @@ fn in_every_short_history_a_project_stays_the_one_that_it_is() {
     every_history_of(&FORGOTTEN, 3);
 }
 #[test]
-#[ignore = "the same with one step more: half a minute"]
+#[ignore = "the same for long: with one step more, half a minute"]
 fn in_every_history_of_five_steps_too() {
     every_history_of(&[], 5);
     every_history_of(&FORGOTTEN, 4);
@@ -189,7 +189,7 @@ fn in_every_history_of_five_steps_too() {
 /// projects, a third of them repositories and the rest in groups, from a command that names one of them anew until the window has
 /// its changed row.
 #[test]
-#[ignore = "it says something only for an optimized build on a quiet machine"]
+#[ignore = "measures: says something only for an optimized build on a quiet machine"]
 fn how_long_a_list_of_many_takes() {
     let mut desk = Desk::new();
     let folder = |n: usize| if n.is_multiple_of(3) { format!("/w/g{:02}/p{n:04}", n / 30) } else { format!("/w/g{:02}/s/p{n:04}", n / 30) };

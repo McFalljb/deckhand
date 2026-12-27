@@ -407,7 +407,7 @@ fn whatever_is_lost_a_terminal_shows_what_was_heard_and_answers_once() {
     runs(0, 60);
 }
 #[test]
-#[ignore = "the same with four other seeds and twenty times as many cases each: in a release build"]
+#[ignore = "the same for long: with four other seeds and twenty times as many cases each"]
 fn whatever_is_lost_with_other_seeds() {
     (1..=4).for_each(|seed| runs(seed, 1200));
 }

@@ -162,7 +162,7 @@ fn a_picture_in_text_goes_on_as_the_terminal_does() {
     goes_on_for(TestRunner::new_with_rng(cases(400), TestRng::deterministic_rng(RngAlgorithm::ChaCha)));
 }
 #[test]
-#[ignore = "other ones each time, for long: some minutes in a release build"]
+#[ignore = "the same for long: other ones each time, some minutes in a release build"]
 fn a_picture_in_text_goes_on_for_long() {
     goes_on_for(TestRunner::new(cases(50_000)));
 }

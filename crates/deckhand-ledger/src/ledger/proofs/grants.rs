@@ -523,7 +523,7 @@ pub fn of_too_many_grants_the_oldest_that_is_over_goes() {
 fn one_for_one_time_answers_once() {
     let mut room = Room::new();
     let id = room.grants(GrantLasts::Once, &["skill:tidy", "project:prj_1"]);
-    assert_eq!(room.lists().0, [id.clone()]);
+    assert_eq!(room.lists().0, std::slice::from_ref(&id));
     assert_eq!(room.writes(first("looks", skill("tidy", "->a"))), End::Done);
     assert_eq!((room.grant(&id).state, room.lists().0), (GrantState::Used, vec![]));
     assert_eq!(room.writes(skill("tidy", "a>b")), End::Asked);
@@ -979,7 +979,7 @@ fn a_grant_that_is_taken_back_undoes_nothing() {
     let only = NonEmpty::new(vec![Line::new("skill:other").unwrap(), Line::new("project:prj_1").unwrap()]);
     room.tries(GrantNarrow { grant: id.clone(), actions: None, targets: only }).unwrap();
     assert_eq!(room.groups(), [(GrantGroupState::Closed, 1), (GrantGroupState::Open, 1)]);
-    assert_eq!(room.lists().0, [id.clone()]);
+    assert_eq!(room.lists().0, std::slice::from_ref(&id));
     room.tries(GrantRevoke { grant: id.clone() }).unwrap();
     assert_eq!((room.lists().0, room.grant(&id).state), (vec![], GrantState::Revoked));
     assert_eq!((room.groups(), room.lists().1.len()), (vec![(GrantGroupState::Closed, 1); 2], 2));

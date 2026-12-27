@@ -61,7 +61,7 @@ fn listed(see: &See<'_>, change: ChangeId, row: &Row, undoable: bool) -> LedgerR
     let (before, hash) = row.parts[0].hashes();
     let line = |words: &Option<Words>| words.as_ref().map(|words| see.line(words));
     // (what the user chose for agents, and what that was before, only this machine's own window is told: as in the settings)
-    let is_only_here = matches!(row.parts[..], [Piece::Choice { .. }]);
+    let is_choice = matches!(row.parts[..], [Piece::Choice { .. }]);
     let its: Vec<_> = row.parts.iter().flat_map(Piece::places).collect();
     // (and where something of it is that nobody meant to be there)
     let astray = row.came().filter_map(|(_, came)| came.at()).filter(|at| !its.contains(at));
@@ -80,7 +80,7 @@ fn listed(see: &See<'_>, change: ChangeId, row: &Row, undoable: bool) -> LedgerR
         // (it says what somebody had there, and nobody elsewhere needs it)
         before: before.and_then(|before| see.here(before)),
         why: line(&row.why),
-        summary: line(&open(row).or_else(|| theirs(row))).or_else(|| line(&row.summary)).filter(|_| !is_only_here || matches!(see.who, Caller::UserHere {})),
+        summary: line(&open(row).or_else(|| theirs(row))).or_else(|| line(&row.summary)).filter(|_| !is_choice || matches!(see.who, Caller::UserHere {})),
         group: row.group.filter(|group| see.model[Ledger].groups.get(group).is_some()),
         undone_with: None,
     }

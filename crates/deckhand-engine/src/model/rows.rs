@@ -263,7 +263,7 @@ impl<K, V> Table for Loose<K, V> {
     fn undo(&mut self) {}
     #[cfg(any(test, feature = "testing"))]
     fn loses_a_row(&mut self) -> bool {
-        self.pop_first();
+        _ = self.deref_mut();
         true
     }
 }

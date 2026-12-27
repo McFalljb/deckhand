@@ -69,3 +69,18 @@ fn a_text_that_isnt_saved_is_named_before_its_folder_goes_off_a_list() {
     assert!(matches!(desk.hears(&mut window).last(), Some(CoreMessage::Finished(_) | CoreMessage::Result(_))));
     assert_eq!(desk.model()[Docs].lost_with(tab), [doc], "the text is still open");
 }
+
+#[test]
+fn a_moved_folder_takes_open_documents_and_their_watches_along() {
+    let mut desk = Desk::new();
+    let (doc, tab) = (DocId::here(7), TabId::here(1));
+    let (from, to) = (Place::new("/w/before").unwrap(), Place::new("/w/after").unwrap());
+    let new = to.inside("a").unwrap();
+    desk.does(|cx| cx.model[Docs].put(doc, from.inside("a").unwrap(), "mine", 3, on_disk(None), tab));
+    desk.does(|cx| cx.tell(workspace::News::Moved { from: from.clone(), to }));
+    desk.does(|cx| {
+        assert!(workspace::unsaved_in(cx, &from).is_none());
+        assert!(workspace::unsaved_in(cx, &new).is_some());
+        assert_eq!(cx.model[Docs].doc(doc).unwrap().opened.real, new);
+    });
+}

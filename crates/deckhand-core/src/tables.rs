@@ -238,7 +238,7 @@ fn each_who_looks_up_is_given_its_table() {
 }
 
 /// Whoever stands above `workspace` and knows something of its folders: what is kept for a project, and which conversations there are.
-const ABOVE_FOLDERS: workspace::AllAbove = workspace::AllAbove::new(&[&docs::InFolders]);
+const ABOVE_FOLDERS: workspace::AllAbove = workspace::AllAbove::new(&[&docs::InFolders, &sessions::InFolders]);
 
 /// Whoever stands above `ledger`, for the user's grants. Whose an agent is, `activity` knows. The user's accounts will be `harness`' (H3), and
 /// when a browser was paired `web` knows (W4-G). Until then there is no account to name, and no browser gives an agent more.

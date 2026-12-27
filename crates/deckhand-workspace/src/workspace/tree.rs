@@ -540,3 +540,20 @@ pub fn check(model: &Model) {
     assert!(it.looks.iter().all(|(viewer, it)| it.of.as_ref() == root(model, &caller(viewer)).map(|(_, root)| root)), "somebody does something with a tree that they don't see");
     assert!(it.opened.iter().all(|(_, it)| (1..=FOLDERS_OPEN_MAX).contains(&it.folders.len())), "too much is open, or nothing");
 }
+
+/// Expanded folders keep their relative places under a renamed folder, for every viewer.
+pub fn moved(cx: &mut Cx<'_>, from: &Place, to: &Place) {
+    let opened = &mut cx.model[Workspace].opened;
+    opened.change_each(|(_, root), it| {
+        it.folders.retain_mut(|way| {
+            let Some(old) = root.inside(way) else { return false };
+            let Some(rest) = from.way_to(&old) else { return true };
+            let Some(new) = to.inside(rest) else { return false };
+            let Some(relative) = root.way_to(&new) else { return false };
+            *way = relative.into();
+            true
+        });
+    });
+    opened.remove_each(|_, it| it.folders.is_empty());
+    settle(cx);
+}

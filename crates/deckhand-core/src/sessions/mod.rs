@@ -215,6 +215,16 @@ impl Tab {
     }
 }
 
+/// Programs that may still be using a folder, including a holder whose state isn't known.
+pub struct InFolders;
+impl workspace::Above for InFolders {
+    fn running_in(&self, model: &Model, folder: &model::place::Place) -> bool {
+        model[Sessions].tabs.iter().any(|(_, tab)| {
+            tab.child().is_some_and(|child| launch::may_run(model, child) != launch::MayRun::No) && workspace::worked_in(model, tab.session).is_some_and(|at| folder.way_to(at).is_some())
+        })
+    }
+}
+
 fn no_session(session: SessionId) -> Refusal {
     Refusal::new(ErrorCode::NotFound, format!("There is no {session}."))
 }

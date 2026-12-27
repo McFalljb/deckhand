@@ -4,6 +4,7 @@
 //! many takes. `trees` has what somebody sees of the files. `seen` has two who look while folders
 //! become others. `real` has what git itself makes, on this machine's disk. `world` is the core that all of them have.
 
+mod actions;
 mod changes;
 mod discard;
 mod finds;
@@ -883,6 +884,7 @@ fn of_a_repository_only_so_many_checkouts_are_known() {
 const _: fn(crate::limits::Which) -> fn() = |of| {
     use crate::limits::Which as W;
     match of {
+        W::RESTORE_MAX => actions::only_the_last_two_hundred_items_of_this_run_come_back,
         W::CHECKOUTS_MAX => of_a_repository_only_so_many_checkouts_are_known,
         W::RECENT_FOLDERS_MAX => the_first_recent_folder_goes_when_there_are_too_many,
         W::TREE_ROOTS_MAX => of_too_many_trees_the_first_shows_its_own_folder_again,

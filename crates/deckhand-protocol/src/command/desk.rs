@@ -29,7 +29,7 @@ wire! {
     pub struct PaneReply { pane: PaneId ; tab: TabId }
     /// `tab`: the one it opened, if it opened one.
     pub struct OpenedReply { ; tab: TabId }
-    pub struct CountReply { count: Count }
+    pub struct CountReply { count: Count ; failures: Vec<Line> }
     pub struct PathReply { path: FileArg }
     pub struct TextReply { text: Text }
 }

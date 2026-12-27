@@ -421,7 +421,7 @@ impl Handle<Jobs> for JobStop {
         for run in &runs {
             admit::stops(cx, run, RunStatus::Stopped);
         }
-        Ok(CountReply { count: Count::from(runs.len() as u32) }.into())
+        Ok(CountReply { count: Count::from(runs.len() as u32), failures: None }.into())
     }
 }
 

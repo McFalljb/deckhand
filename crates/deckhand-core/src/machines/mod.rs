@@ -1045,7 +1045,7 @@ impl Handle<Machines> for MachineConnect {
 impl Handle<Machines> for SessionMarkAllRead {
     /// (Of the sessions here. Those of the other machines R4/R5 adds on top of this front door.)
     fn run(self, cx: &mut Cx<'_>) -> Outcome<CountReply> {
-        Ok(CountReply { count: sessions::sees_all(cx).into() }.into())
+        Ok(CountReply { count: sessions::sees_all(cx).into(), failures: None }.into())
     }
 }
 

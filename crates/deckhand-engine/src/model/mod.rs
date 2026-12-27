@@ -149,7 +149,7 @@ impl<D: Domain> Slot for D {
     }
 }
 /// It in the model. A turn goes only over the tables of those that somebody has opened, so **nobody gets a state to change but by `open`,
-/// or to read but by `look`**, and `Model::check` holds that.
+/// or to read but by `look`**, and `check_tables` holds that.
 struct Held {
     state: Box<dyn Slot>,
     /// The place of its first table among all.
@@ -300,6 +300,11 @@ impl Model {
         self.slots.iter().any(|slot| slot.look().keeps_some(client))
     }
     pub fn check(&self) {
+        self.check_tables();
+        self.domains.parts.iter().for_each(|part| (part.check)(self));
+    }
+    /// That no table is missed by what goes only over some of them.
+    fn check_tables(&self) {
         for slot in &self.slots {
             slot.state.each_of_its(&mut |table| {
                 assert!(slot.is_open || !table.touched(), "{:?} was changed, and nobody opened its domain: that is never stored", table.kept());
@@ -310,7 +315,6 @@ impl Model {
         self.each_table(&mut |table| now.push(table.generation()));
         assert_eq!(now, self.generations, "a table was changed, and no view would know");
         assert_eq!(self.owes, !self.all_owed().is_empty(), "the store lacks something, and nobody knows");
-        self.domains.parts.iter().for_each(|part| (part.check)(self));
     }
     pub fn is_touched(&self) -> bool {
         let mut is_touched = false;

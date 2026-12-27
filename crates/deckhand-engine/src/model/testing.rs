@@ -21,15 +21,15 @@ impl Model {
                 self.undo();
                 assert_eq!((self.is_touched(), self.changes()), (!can_undo, vec![]), "{what}: undone, but for what the world did");
                 self.settle();
-                self.check();
+                self.check_tables();
                 assert_ne!(self.generations[place], before, "{what}: shown");
                 assert_eq!((self.changes_one(state, nth), self.changes()), (had_row, changes.clone()), "{what}: the same row was there again");
                 self.owe();
                 self.settle();
-                self.check();
+                self.check_tables();
                 assert_eq!((self.owes(), self.owed()), (is_stored, changes), "{what}: owed");
                 self.paid();
-                self.check();
+                self.check_tables();
                 assert!(!self.is_touched() && !self.owes(), "{what}: stored");
                 stored.extend(kept.filter(|_| is_stored));
             }

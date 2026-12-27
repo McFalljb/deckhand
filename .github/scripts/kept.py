@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 OLD = 1577836800  # 2020-01-01
@@ -42,9 +43,23 @@ def look_old(was):
     print(f"kept: {len(now) - len(same)} of {len(now)} files are new or changed: {' '.join(sorted(now.keys() - set(same))[:20])}")
 
 
-def bash(script, *args):
+def bash(script, *args, **how):
     """(bash's own paths and tar also on Windows, whose own `bash` is another thing: hence `which`)"""
-    return subprocess.run([shutil.which("bash"), "-c", f"set -euo pipefail; {script}", "kept", *args]).returncode == 0
+    return subprocess.run([shutil.which("bash"), "-c", f"set -euo pipefail; {script}", "kept", *args], **how).returncode == 0
+
+
+def unpack(archive):
+    """The one file in this zip, which isn't compressed again, is a .tar.zst: its bytes go to zstd (Git's bash on Windows has no unzip)."""
+    with zipfile.ZipFile(archive) as it:
+        entry = it.infolist()[0]
+        if len(it.infolist()) != 1 or entry.compress_type != zipfile.ZIP_STORED:
+            return False
+    with open(archive, "rb") as file:
+        file.seek(entry.header_offset + 26)  # (its own header's end: 30 bytes, then a name and more, each as long as is said here)
+        lengths = file.read(4)
+        start = entry.header_offset + 30 + int.from_bytes(lengths[:2], "little") + int.from_bytes(lengths[2:], "little")
+        os.lseek(file.fileno(), start, os.SEEK_SET)
+        return bash('head -c "$1" | zstd -dq | tar -xPf -', str(entry.file_size), stdin=file)
 
 
 def pack(name, folders):
@@ -74,8 +89,12 @@ def get(name):
         print(f"kept: there is no kept-{name}: everything is built from nothing")
         return 0
     print(f"kept: {found['size_in_bytes'] / 1e6:.0f} MB of {branch}, {found['workflow_run']['head_sha'][:9]}, {found['created_at']}", flush=True)
-    if not bash('gh api "$1" > "$RUNNER_TEMP/kept.zip"; unzip -p "$RUNNER_TEMP/kept.zip" | zstd -dq | tar -xPf -; rm "$RUNNER_TEMP/kept.zip"', f"repos/{repository}/actions/artifacts/{found['id']}/zip"):
+    archive = Path(os.environ["RUNNER_TEMP"], "kept.zip")
+    with open(archive, "wb") as file:
+        came = subprocess.run(["gh", "api", f"repos/{repository}/actions/artifacts/{found['id']}/zip"], stdout=file).returncode == 0
+    if not (came and unpack(archive)):
         print("::warning::kept: it didn't unpack. What is there of it cargo checks, and builds the rest")
+    archive.unlink()
     trees = [it for it in (Path("target", TREE), Path("window/target", TREE)) if it.exists()]
     if trees:
         look_old(json.loads(trees[0].read_text()))

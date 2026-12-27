@@ -2,10 +2,10 @@
 
 use std::{
     fs,
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
-    process::Command,
 };
+#[cfg(unix)]
+use std::{os::unix::fs::symlink, process::Command};
 
 use deckhand_protocol::{
     r#gen::{FOLDER, Files, make, stale, write},
@@ -22,7 +22,7 @@ pub fn committed(folder: &str) -> Files {
             if path.is_dir() {
                 left.push(path);
             } else {
-                let name = path.strip_prefix(&folder).unwrap().to_str().unwrap().to_string();
+                let name = path.strip_prefix(&folder).unwrap().to_str().unwrap().replace('\\', "/");
                 files.insert(name, fs::read_to_string(&path).unwrap());
             }
         }
@@ -79,7 +79,7 @@ fn a_commands_schemas_stand_in_one_line_and_need_no_other() {
 fn a_hand_edit_a_missing_file_and_a_strange_one_are_found() {
     let (folder, files) = (tempfile::tempdir().unwrap(), files());
     let folder = folder.path();
-    let left = || stale(folder, &files).unwrap().iter().map(|path| path.strip_prefix(folder).unwrap().to_str().unwrap().to_string()).collect::<Vec<_>>();
+    let left = || stale(folder, &files).unwrap().iter().map(|path| path.strip_prefix(folder).unwrap().to_str().unwrap().replace('\\', "/")).collect::<Vec<_>>();
     assert_eq!(left().len(), files.len());
     write(folder, &files).unwrap();
     assert_eq!(left(), [""; 0]);
@@ -105,11 +105,12 @@ fn a_hand_edit_a_missing_file_and_a_strange_one_are_found() {
 
 /// A link is replaced and never followed, a pipe is named without being opened, and where something is in the way nothing
 /// is written at all.
+#[cfg(unix)]
 #[test]
 fn only_plain_files_are_read_and_written() {
     let (there, elsewhere, files) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), files());
     let folder = there.path();
-    let left = || stale(folder, &files).unwrap().iter().map(|path| path.strip_prefix(folder).unwrap().to_str().unwrap().to_string()).collect::<Vec<_>>();
+    let left = || stale(folder, &files).unwrap().iter().map(|path| path.strip_prefix(folder).unwrap().to_str().unwrap().replace('\\', "/")).collect::<Vec<_>>();
     write(folder, &files).unwrap();
     let (theirs, linked) = (elsewhere.path().join("theirs"), folder.join("agent/mcp/claude.json"));
     // (with the same text, so only what it is can give it away)

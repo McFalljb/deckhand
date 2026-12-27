@@ -133,6 +133,18 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.memchr]
 opt-level = 3
+# Most of what the random tests do is in these. They are compiled once, for all lanes. Not so our own crates: at 1 their tests take
+# less (deckhand-protocol's 37 s of a processor in place of 98), but each build of them four times as long (1030 s, not 255)
+[profile.dev.package.serde_json]
+opt-level = 3
+[profile.dev.package.serde_core]
+opt-level = 3
+[profile.dev.package.proptest]
+opt-level = 3
+[profile.dev.package.rand_chacha]
+opt-level = 3
+[profile.dev.package."rand_core@0.9.5"]
+opt-level = 3
 
 # The core and the holder catch a panic at their boundaries, so everything but the CLI unwinds. Cargo
 # can't set this for one package, so the CLI has a profile of its own:

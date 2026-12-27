@@ -109,7 +109,7 @@ views! {
     // `Shown::check` holds that, after each turn of every test, and that one without this word names none to anybody. So whoever
     // puts the first agent into a view writes it here. Still to come are `chat`, `jobs` and `atlas`, and what names those tabs.
     projects Projects: workspace::projects + sessions::in_projects + memory::in_projects;
-    sessions Sessions shown: sessions::sessions + comments::in_sessions;
+    sessions Sessions shown: sessions::sessions + comments::in_sessions + plugins::in_sessions;
     tabs Tabs shown: sessions::tabs + mail::in_tabs + tabhost::in_tabs;
     panes Panes shown: sessions::panes;
     agents Agents shown: activity::agents;
@@ -122,7 +122,7 @@ views! {
     attention Attention shown: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
     notifications Notifications shown: toolset::bell;
     workspaces Workspaces: machines::workspaces + workspace::in_workspaces;
-    file_tree FileTree: workspace::file_tree + workspace::changes_in_file_tree;
+    file_tree FileTree: workspace::file_tree + workspace::changes_in_file_tree + plugins::in_file_tree;
     jobs Jobs: jobs::jobs;
     services Services: services::services;
     plugins Plugins: plugins::plugins;
@@ -133,7 +133,7 @@ views! {
     settings Settings: settings::settings + policy::in_settings + harness::in_settings + usage::in_settings + memory::in_settings + web::in_settings + jobs::in_settings
         + plugins::in_settings + machines::in_settings;
     status Status: updates::status + engine::in_status + harness::in_status;
-    desk Desk shown: sessions::desk;
+    desk Desk shown: sessions::desk + plugins::in_desk;
     navigation Navigation: sessions::navigation;
     client Client shown: views::client;
     actions Actions: views::actions;

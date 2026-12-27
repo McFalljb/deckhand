@@ -40,6 +40,13 @@ pub fn git<G: Gate>(env: Arc<BTreeMap<String, String>>, guests: Vec<PathBuf>, wi
 
 /// Runs a program that changes something. **An error: it never began, and nothing was done.** It reads nothing.
 pub fn run(run: &Run, gate: &impl Gate) -> Result<Ran, RunError> {
+    with_command(run, SAID, gate, |command, limits| act(command, b"", limits, &|| gate.is_stopped()))
+}
+/// A job with input and separate, independently bounded stdout and stderr.
+pub fn capture(run: &Run, input: &[u8], most: usize, gate: &impl Gate) -> Result<crate::program::Captured, RunError> {
+    with_command(run, most, gate, |command, limits| crate::program::capture(command, input, limits, &|| gate.is_stopped()))
+}
+fn with_command<T>(run: &Run, most: usize, gate: &impl Gate, mut execute: impl FnMut(Command, crate::program::RunLimits) -> io::Result<T>) -> Result<T, RunError> {
     let program = if run.program.contains('/') { Some(run.program.clone().into()) } else { on_path(&run.program, run.env.get("PATH").map_or("", String::as_str)) };
     let program = program.ok_or_else(|| RunError::Io(io::ErrorKind::NotFound.into()))?;
     let mut command = Command::new(program);
@@ -47,7 +54,7 @@ pub fn run(run: &Run, gate: &impl Gate) -> Result<Ran, RunError> {
     let (until, mut command, mut ran) = (until(run.within), Some(command), Err(RunError::Stopped));
     gate.through(&mut || {
         if let Some(command) = command.take() {
-            ran = begin(gate, until, SAID).and_then(|limits| Ok(act(command, b"", limits, &|| gate.is_stopped())?));
+            ran = begin(gate, until, most).and_then(|limits| Ok(execute(command, limits)?));
         }
     });
     ran

@@ -22,6 +22,7 @@ use crate::{
 };
 
 pub use pages::in_tabs;
+pub use route::plugin_page;
 
 state! {
     pub struct TabHost {

@@ -46,6 +46,31 @@ deckhand_engine::limits! {
     PLUGIN_EVENTS_MAX: usize = 32, Wire Refuse;
     PLUGIN_PANES_MAX: usize = 16, Wire Refuse;
     PLUGIN_LINKS_MAX: usize = 32, Wire Refuse;
+    /// Per surface owner, across all sessions.
+    PLUGIN_BARS_MAX: usize = 4, Wire Refuse;
+    PLUGIN_BAR_BYTES_MAX: usize = 160, Wire Refuse;
+    PLUGIN_STYLES_MAX: usize = 128, Wire Refuse;
+    PLUGIN_ORDER_MAX: i32 = 1000, Wire Replace;
+    PLUGIN_CHOICES_MAX: usize = 64, Wire Refuse;
+    PLUGIN_GESTURE_MS: u32 = 30_000, Wait Refuse;
+    PLUGIN_PROMPT_MS_MAX: u32 = 60_000, Wait GiveUp;
+    /// Per local plugin. Store size includes keys and JSON punctuation.
+    PLUGIN_KEYS_MAX: usize = 256, Wire Refuse;
+    PLUGIN_VALUE_MAX: usize = 64 << 10, Wire Refuse;
+    PLUGIN_STORE_MAX: usize = 256 << 10, Wire Refuse;
+    PLUGIN_LOG_MAX: usize = 2 << 20, Wire DropOldest;
+    PLUGIN_WORKER_MEMORY: u32 = 16 << 20, Workers GiveUp;
+    PLUGIN_WORKER_STEPS: u32 = 1_000_000, Workers GiveUp;
+    PLUGIN_WORKER_MS: u32 = 1000, Wait GiveUp;
+    PLUGIN_STRIKES: u32 = 3, Workers GiveUp;
+    PLUGIN_EXECS_MAX: usize = 4, Workers Wait;
+    PLUGIN_QUEUE_MAX: usize = 64, Workers Refuse;
+    PLUGIN_RESULTS_MAX: usize = 8, Wire DropOldest;
+    PLUGIN_RESULT_MS: u64 = 600_000, Wait DropOldest;
+    PLUGIN_EXEC_MS_MAX: u64 = 86_400_000, Wait GiveUp;
+    PLUGIN_STREAM_MAX: usize = 1 << 20, Wire Replace;
+    PLUGIN_ENV_NAME_MAX: usize = 128, Wire Refuse;
+    PLUGIN_ENV_MAX: usize = 64, Wire Refuse;
     /// Active packages made by agents outside Free.
     AGENT_PLUGINS_MAX: usize = 128, Workers Refuse;
 }

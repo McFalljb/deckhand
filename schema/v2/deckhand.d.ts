@@ -233,7 +233,11 @@ declare module "deckhand" {
    * What happens when an agent uses a capability. In order: a later one allows more.
    */
   export type Decision = "deny" | "ask" | "allow";
-  export type DeskView = { atlas_open: boolean, left_tab: LeftTab, project?: ProjectId, session?: SessionId, tab?: TabId, back_to?: SessionId, };
+  /**
+   * Agent and script contributions, for the user only. `DeskView.styles` merges all callers' styles at display time.
+   */
+  export type DeskSurface = { by: Caller, shown: PluginShown, };
+  export type DeskView = { atlas_open: boolean, left_tab: LeftTab, project?: ProjectId, session?: SessionId, tab?: TabId, back_to?: SessionId, surfaces?: Array<DeskSurface>, styles?: Array<PluginStyle>, };
   /**
    * What a client needs besides the sentence, to offer a way on.
    */
@@ -897,8 +901,9 @@ declare module "deckhand" {
    * A value in a plugin's store: any JSON but `null`, which is how one is taken out.
    */
   export type StoredValue = unknown;
+  export type StyledConversation = { conversation: ConversationId, };
   export type StyledFile = { path: string, };
-  export type StyledRow = { "kind": "session" } & StyledSession | { "kind": "file" } & StyledFile;
+  export type StyledRow = { "kind": "session" } & StyledSession | { "kind": "conversation" } & StyledConversation | { "kind": "file" } & StyledFile;
   export type StyledSession = { session: SessionId, };
   /**
    * At most 32 `warnings`.

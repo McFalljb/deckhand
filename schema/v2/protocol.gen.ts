@@ -1552,7 +1552,11 @@ export type Decision = "deny" | "ask" | "allow";
  * How a harness gets it: from Deckhand, by itself, or not at all.
  */
 export type Delivery = "managed" | "native" | "excluded";
-export type DeskView = { atlas_open: boolean, left_tab: LeftTab, project?: ProjectId, session?: SessionId, tab?: TabId, back_to?: SessionId, };
+/**
+ * Agent and script contributions, for the user only. `DeskView.styles` merges all callers' styles at display time.
+ */
+export type DeskSurface = { by: Caller, shown: PluginShown, };
+export type DeskView = { atlas_open: boolean, left_tab: LeftTab, project?: ProjectId, session?: SessionId, tab?: TabId, back_to?: SessionId, surfaces?: Array<DeskSurface>, styles?: Array<PluginStyle>, };
 /**
  * What a client needs besides the sentence, to offer a way on.
  */
@@ -3515,9 +3519,10 @@ export type Streamed = { channel: number, bytes: Count, hash: Sha256, };
  * Of these rows, of the row with this id (a session's id, or a file's path), or both.
  */
 export type StyleMatch = { kind?: StyledKind, id?: string, };
+export type StyledConversation = { conversation: ConversationId, };
 export type StyledFile = { path: string, };
-export type StyledKind = "session" | "file";
-export type StyledRow = { "kind": "session" } & StyledSession | { "kind": "file" } & StyledFile;
+export type StyledKind = "session" | "conversation" | "file";
+export type StyledRow = { "kind": "session" } & StyledSession | { "kind": "conversation" } & StyledConversation | { "kind": "file" } & StyledFile;
 export type StyledSession = { session: SessionId, };
 /**
  * A subagent is asked for and has no id yet: what is said here is of the next task of this type to begin, or

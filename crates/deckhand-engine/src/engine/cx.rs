@@ -408,6 +408,17 @@ impl Cx<'_> {
     pub fn rang(&mut self, it: NoticeRow) {
         self.turn.events.push(About::of_notice(self.model, it));
     }
+    /// Credential, not just the caller name, for run-private work and responses.
+    pub fn credential(&self) -> Option<Sha256> {
+        self.token
+    }
+    /// Only this worker may hear the event, now or later.
+    pub fn private_event(&mut self, recipient: Sha256, what: Happened) {
+        assert!(matches!(what, Happened::PluginAction(_) | Happened::PluginExecDone(_)));
+        let mut about = About::of(self.model, &what);
+        about.recipient = Some(recipient);
+        self.turn.events.push((about, what));
+    }
     /// To one client, after its views.
     pub fn send(&mut self, link: LinkId, message: CoreMessage) {
         let who = self.model.engine.links.get(&link).and_then(|link| link.caller.as_ref());

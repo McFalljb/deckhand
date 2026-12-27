@@ -302,13 +302,27 @@ pub fn look(program: &Path, arguments: &[&OsStr], environment: &[(&str, &OsStr)]
 /// all that can be said is what became of it. Of its two outputs, which are one here, the last [`RunLimits::output`] bytes are kept.
 pub fn act(command: Command, input: &[u8], limits: RunLimits, stop: &dyn Fn() -> bool) -> io::Result<Ran> {
     let Whole { status, ended_by, heard: [said] } = to_its_end(in_a_group(command, input), input, limits, [Heard::end(limits.output)], stop)?;
-    let end = match ended_by {
+    Ok(Ran { end: end(status, ended_by), said: said.bytes, cut: said.is_cut })
+}
+
+/// Like `act`, with the first bounded piece of each stream kept separately, even at timeout.
+pub struct Captured {
+    pub end: End,
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+    pub cut: bool,
+}
+pub(crate) fn capture(command: Command, input: &[u8], limits: RunLimits, stop: &dyn Fn() -> bool) -> io::Result<Captured> {
+    let Whole { status, ended_by, heard: [out, err] } = to_its_end(in_a_group(command, input), input, limits, [Heard::start(limits.output), Heard::start(limits.output)], stop)?;
+    Ok(Captured { end: end(status, ended_by), out: out.bytes, err: err.bytes, cut: out.is_cut || err.is_cut })
+}
+fn end(status: ExitStatus, ended_by: Option<EndedBy>) -> End {
+    match ended_by {
         Some(EndedBy::Time) => End::TimeUp,
         Some(EndedBy::Caller) => End::Stopped,
         // (one that couldn't be heard any more was killed, and that is a signal. Here nobody has ever heard enough)
         None | Some(EndedBy::Enough | EndedBy::Deafness(_)) => status.code().map_or_else(|| End::Signal(status.signal().unwrap_or_default()), End::Code),
-    };
-    Ok(Ran { end, said: said.bytes, cut: said.is_cut })
+    }
 }
 
 /// The first program of this name on a `PATH`. A folder on it that isn't a whole path is passed over: which one that is depends on

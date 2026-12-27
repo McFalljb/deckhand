@@ -832,7 +832,9 @@ choice! {
 
 // ---- one client's own
 wire! {
-    pub struct DeskView { atlas_open: bool, left_tab: LeftTab ; project: ProjectId, session: SessionId, tab: TabId, back_to: SessionId }
+    pub struct DeskView { atlas_open: bool, left_tab: LeftTab ; project: ProjectId, session: SessionId, tab: TabId, back_to: SessionId, surfaces: Vec<DeskSurface>, styles: Vec<crate::plugin::PluginStyle> }
+    /// Agent and script contributions, for the user only. `DeskView.styles` merges all callers' styles at display time.
+    pub struct DeskSurface { by: Caller, shown: PluginShown }
     /// `drawer`: Atlas's.
     pub struct NavigationView {
         left_open: bool, right_open: bool, left_width: u32, right_width: u32, drawer_width: u32, drawer_pinned: bool, sidebar: SidebarView, folded: Vec<SidebarSection>, sort: BTreeMap<SidebarSection, SortBy>

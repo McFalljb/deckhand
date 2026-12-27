@@ -197,7 +197,7 @@ const WHICH_DRAFT: &str = "{--version}, or {--hash}";
 const WAIT_ENDS: &str = "anything you started ends it";
 const BAR: Arg = must("bar", Line, "your own name for the line, like `build`");
 const BAR_ON: &str = "{--session}, or {--all}";
-const STYLED: &str = "{--session}, or {--path}";
+const STYLED: &str = "{--session}, {--conversation}, or {--path}";
 const STYLES: &str = "{--of}, {--row} or both, or {--all}";
 const PLUGIN_PACKAGE: Arg = must("package", Text, "the hash of the plugin's package, from the list of the plugins");
 
@@ -983,6 +983,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         ] "build --session ses_3"),
         PluginStyleSet => gets!(Changes [
             SESSION.about("the row of this session").into("style.on.session").kind("session").one_of(STYLED),
+            CONVERSATION.about("the row of this conversation").into("style.on.conversation").kind("conversation").one_of(STYLED),
             PATH.about("the row of this file").into("style.on.path").kind("file").one_of(STYLED),
             must("color", Line, "its colour").may("it has the one that Deckhand gives it").into("style.color"),
             must("icon", Line, "its icon").may("it has the one that Deckhand gives it").into("style.icon"),
@@ -990,7 +991,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             on("hidden", "the row isn't shown, if the user allows that", "it is shown").into("style.hidden"),
         ] "--session ses_3 --color success"),
         PluginStyleClear => gets!(Changes [
-            must("of", Text, "those of `session` rows, or of `file` rows").into("which.match.kind").one_of(STYLES),
+            must("of", Text, "those of `session`, `conversation` or `file` rows").into("which.match.kind").one_of(STYLES),
             must("row", Text, "those of one row: a session's id, or a file's whole path").into("which.match.id").one_of(STYLES),
             ALL.about("all that you gave").one_of(STYLES),
         ] "--of session"),

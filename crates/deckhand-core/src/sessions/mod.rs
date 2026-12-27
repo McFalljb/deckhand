@@ -443,6 +443,16 @@ fn title(model: &Model, session: SessionId) -> Words {
     let folder = || row.works_in.as_ref().map_or("New session", |it| it.folder.name());
     tabs().find(|tab| tab.stays).or_else(|| tabs().next()).map_or_else(|| Words::new(folder()), |tab| tab.title.clone())
 }
+/// Total elapsed time across open tabs in a status, without exposing any tab contents.
+pub fn status_ms(model: &Model, status: Mark, now: Wall) -> f64 {
+    model[Sessions]
+        .dots
+        .iter()
+        .filter(|(_, dot)| dot.mark == status || (status == Mark::Waiting && dot.mark == Mark::Question))
+        .filter_map(|(_, dot)| dot.since)
+        .map(|since| (now.ms() - since.ms()).max(0) as f64)
+        .sum()
+}
 /// All that are open, Atlas's with them. In which order the left column has them stands in `view.navigation`.
 pub fn sessions(see: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
     let (viewer, sessions, at) = (Viewer::of(see), &see.model[Sessions], shown::at(see.model, Viewer::of(see)));

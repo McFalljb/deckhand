@@ -60,6 +60,10 @@ pub use io::{Event, Io, LinkId, Now};
 pub use on::On;
 pub use requests::{in_status, questions};
 
+/// An ordinary call that a worker completed. No arguments or answers enter usage accounting.
+pub struct PluginCommand(pub deckhand_protocol::command::CommandName);
+impl crate::model::IsNews for PluginCommand {}
+
 use crate::{
     limits::{self, CLIENT_WAIT, REST, UNITS_PER_TURN_MAX, WRITE_AGAIN},
     model::{
@@ -732,6 +736,12 @@ impl Core {
         self.unit.0 += 1;
         let ran = self.with(of, by, &mut turn, |cx| {
             let told = run(cx);
+            if matches!(told, Ok(Told::Reply(Final::Ok(_))))
+                && matches!(cx.caller, Caller::Plugin { .. })
+                && let Some(asked) = cx.asked
+            {
+                cx.tell(PluginCommand(asked.command.name()));
+            }
             while let Some(news) = cx.turn.news.pop_front() {
                 cx.model.domains().parts.iter().for_each(|part| (part.hear)(cx, &news));
             }
@@ -755,11 +765,12 @@ impl Core {
         // What ends counts whatever the disk says: it was refused, somebody said no, or nobody wants it any more.
         let ends = told.is_err() || turn.decided.iter().any(|it| matches!(it, Decided::Over(..) | Decided::Cancelled(..)));
         // An emergency stop takes effect even with a full disk. Never extend this to a resume, a wait or a single approval.
-        use deckhand_protocol::{command::Command, which::OrAll};
+        use deckhand_protocol::command::{Command, automation::PluginRunEnd};
         let emergency = matches!(told, Ok(Told::Reply(_)))
             && of.is_some_and(|id| match &*self.life.request(id).task().asked.command {
                 Command::PluginPauseAll(stop) => stop.paused,
-                Command::PluginDisable(stop) => matches!(stop.which, OrAll::All(_)),
+                Command::PluginDisable(_) => true,
+                Command::PluginReport(report) => matches!(report.ended, PluginRunEnd::Failed(_)),
                 _ => false,
             });
         let not_stored = self.store(turn.effect(), if ends || emergency { IfNotStored::Owed } else { if_not }).err();

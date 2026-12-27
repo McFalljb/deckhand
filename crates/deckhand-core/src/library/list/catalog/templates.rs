@@ -125,15 +125,21 @@ impl Handle<Library> for LibraryTemplateSync {
         load(cx, self)
     }
 }
-fn following(t: &Templates, id: &TemplateId) -> Vec<(TemplatePlace, bool)> {
-    t.links.iter().filter(|l| !l.pinned && l.template == *id).map(|l| (l.place.clone(), false)).collect()
+// Keep dormant links at their old revision until the project returns or the user unlinks it.
+fn following(cx: &Cx<'_>, t: &Templates, id: &TemplateId) -> Vec<(TemplatePlace, bool)> {
+    t.links
+        .iter()
+        .filter(|l| !l.pinned && l.template == *id)
+        .filter(|l| !matches!(l.place, TemplatePlace::Project(p) if workspace::is_listed(cx.model, p).is_err()))
+        .map(|l| (l.place.clone(), false))
+        .collect()
 }
 impl Action for LibraryTemplateSync {
-    fn places(&self, _: &Cx<'_>, templates: &Templates) -> Result<Vec<ToolPlace>, Refusal> {
-        Ok(following(templates, &self.template).iter().map(|(at, _)| tool_place(at)).collect())
+    fn places(&self, cx: &Cx<'_>, templates: &Templates) -> Result<Vec<ToolPlace>, Refusal> {
+        Ok(following(cx, templates, &self.template).iter().map(|(at, _)| tool_place(at)).collect())
     }
     fn finish(self, cx: &mut Cx<'_>, setup: Setup) -> Outcome<TemplateReply> {
-        let places = following(&setup.templates, &self.template);
+        let places = following(cx, &setup.templates, &self.template);
         setup.apply(cx, self.template, places, self.preview == Some(true))
     }
 }
@@ -199,7 +205,9 @@ impl Setup {
 }
 impl Handle<Library> for LibraryTemplateUnlink {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        listed(cx, &tool_place(&self.place))?;
+        if let TemplatePlace::Project(p) = self.place {
+            super::super::can_see_project(cx, p)?;
+        }
         Ok(library_item())
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ChangeReply> {

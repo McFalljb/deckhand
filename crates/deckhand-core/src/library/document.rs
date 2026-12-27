@@ -44,6 +44,8 @@ pub(super) struct Document {
     pub text: String,
     pub hash: Option<Sha256>,
     pub written: Option<Wall>,
+    pub is_link: bool,
+    pub under_link: bool,
 }
 impl std::fmt::Debug for Document {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -51,23 +53,38 @@ impl std::fmt::Debug for Document {
     }
 }
 impl Document {
-    pub fn read(files: &mut dyn Files, at: Place) -> Result<Self, Refusal> {
+    fn read(files: &mut dyn Files, at: Place, native: bool, project: Option<&Place>) -> Result<Self, Refusal> {
         let found = files.at(&at, Last::Itself)?;
-        if found.real != at || files.is_secret(&at) || found.is.as_ref().is_some_and(|it| it.kind != Kind::File || it.names != 1) {
+        let is_link = found.is.as_ref().is_some_and(|it| it.kind == Kind::Link);
+        let under_link = found.real != at;
+        if !native && (is_link || under_link) || files.is_secret(&at) {
             return Err(Refusal::new(ErrorCode::NotReadable, "Expected a regular library file without links."));
         }
-        if found.is.is_none() {
-            return Ok(Self { at, text: String::new(), hash: None, written: None });
+        // Only native discovery may resolve links. Open the checked target without following a second redirect.
+        let found = if is_link { files.at(&at, Last::Followed)? } else { found };
+        if project.is_some_and(|root| root.way_to(&at).is_some() && root.way_to(&found.real).is_none()) {
+            return Err(Refusal::new(ErrorCode::NotReadable, "A project instruction link leads outside the project."));
         }
-        let read = files.read_to_remember(&at, at.folder().as_ref(), 1024 * 1024)?;
-        if read.is.at != at || read.is.is.names != 1 || read.cut {
+        let Some(item) = found.is else {
+            return Ok(Self { at, text: String::new(), hash: None, written: None, is_link, under_link });
+        };
+        let real = found.real;
+        if item.kind != Kind::File || item.names != 1 || files.is_secret(&real) {
+            return Err(Refusal::new(ErrorCode::NotReadable, "Expected a regular library file."));
+        }
+        let read = files.read_to_remember(&real, real.folder().as_ref(), 1024 * 1024)?;
+        if read.is.at != real || read.is.is.names != 1 || read.cut {
             return Err(stale());
         }
         let hash = Some(Image::of_text(&read.bytes).hash());
         let text = String::from_utf8(read.bytes).map_err(|_| bad("Expected UTF-8 text."))?;
-        Ok(Self { at, text, hash, written: Some(Wall::at(read.is.is.written / 1_000_000)) })
+        Ok(Self { at, text, hash, written: Some(Wall::at(read.is.is.written / 1_000_000)), is_link, under_link })
+    }
+    pub fn linked(&self) -> bool {
+        self.is_link || self.under_link
     }
     pub fn part(&self, text: Option<&str>) -> Part {
+        assert!(!self.linked(), "a linked source is read-only");
         Part::Direct { at: self.at.clone(), was: self.hash.map_or(Image::Nothing, Image::File), to: text.map(|t| New::File(NewFile { text: t.as_bytes().into(), mode: 0o600 })) }
     }
     pub fn json<T: serde::de::DeserializeOwned + Default>(&self) -> Result<T, Refusal> {
@@ -77,8 +94,14 @@ impl Document {
         serde_json::from_str(&self.text).map_err(|_| Refusal::new(ErrorCode::NotReadable, format!("Cannot read {}. It was left alone.", self.at.name())))
     }
 }
+/// Managed files first (never follow a link), then native sources. Project links must stay in the checkout.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Read(pub Vec<Place>);
+pub(super) struct Read(pub Vec<Place>, pub Vec<Place>, pub Option<Place>);
+impl Read {
+    pub fn managed(files: Vec<Place>) -> Self {
+        Self(files, vec![], None)
+    }
+}
 pub(super) type Documents = BTreeMap<Place, Document>;
 impl Work for Read {
     type Made = Documents;
@@ -87,17 +110,19 @@ impl Work for Read {
     const AT_MOST: Duration = Duration::from_secs(30);
     fn work(self, outside: &mut dyn Outside) -> Result<Documents, Refusal> {
         let mut bytes = 0;
-        self.0
-            .into_iter()
-            .map(|at| {
-                let doc = Document::read(outside.files(), at.clone())?;
+        let mut docs = Documents::new();
+        for (paths, native) in [(self.0, false), (self.1, true)] {
+            for at in paths {
+                let std::collections::btree_map::Entry::Vacant(entry) = docs.entry(at) else { continue };
+                let doc = Document::read(outside.files(), entry.key().clone(), native, self.2.as_ref())?;
                 bytes += doc.text.len();
                 if bytes > 4 * 1024 * 1024 {
                     return Err(Refusal::new(ErrorCode::TooLarge, "Too much library text to read at once."));
                 }
-                Ok((at, doc))
-            })
-            .collect()
+                entry.insert(doc);
+            }
+        }
+        Ok(docs)
     }
 }
 pub(super) fn unheld(cx: &Cx<'_>, docs: &Documents) -> Result<(), Refusal> {

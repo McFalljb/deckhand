@@ -149,7 +149,7 @@ trait Action: CommandArgs + Clone + PartialEq + std::fmt::Debug + 'static {
 #[derive(Clone, Debug, PartialEq)]
 struct Load<C>(C);
 fn load<C: Action>(cx: &mut Cx<'_>, cmd: C) -> Outcome<C::Reply> {
-    cx.wait(on::work(Read(paths(cx)?.into())), Load(cmd))
+    cx.wait(on::work(Read::managed(paths(cx)?.into())), Load(cmd))
 }
 impl<C: Action> Step for Load<C> {
     type Came = Documents;
@@ -222,7 +222,7 @@ impl<C: Action> Step for Gather<C> {
     type Reply = C::Reply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<C::Reply> {
         came?;
-        cx.wait(on::work(prompts::Check(self.inventory.prompts.clone(), Read(paths(cx)?.into()), self.inventory.execution.clone())), Found(self))
+        cx.wait(on::work(prompts::Check(self.inventory.prompts.clone(), Read::managed(paths(cx)?.into()), self.inventory.execution.clone())), Found(self))
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -265,13 +265,15 @@ impl Action for LibraryToolPolicy {
         let c = &mut setup.catalog;
         match self.place {
             Where::Default(_) => {
+                if self.managed_only == Inherited::Inherit {
+                    return Err(bad("The default policy must be on or off."));
+                }
                 c.managed_only = self.managed_only == Inherited::On;
-                c.policies.retain(|(_, m)| (*m == Inherited::On) != c.managed_only);
             }
             Where::Project(p) => {
                 listed(cx, &ToolPlace::Project(p))?;
                 c.policies.retain(|(id, _)| *id != p);
-                if self.managed_only != Inherited::Inherit && (self.managed_only == Inherited::On) != c.managed_only {
+                if self.managed_only != Inherited::Inherit {
                     c.policies.push((p, self.managed_only));
                 }
             }

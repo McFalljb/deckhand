@@ -65,6 +65,9 @@ struct Sources {
     to: Place,
     receipt: Place,
 }
+fn is_native(kind: LayerKind, h: &HarnessId) -> bool {
+    kind == LayerKind::Native || kind == LayerKind::Project && matches!(key(h), "pi" | "codex")
+}
 impl Sources {
     fn new(cx: &Cx<'_>, project: Option<ProjectId>, h: &HarnessId) -> Result<Self, Refusal> {
         let mut layers = vec![];
@@ -72,7 +75,7 @@ impl Sources {
             layers.push((LayerKind::Native, n.at));
         }
         let shared = (LayerKind::Shared, file(cx, None)?);
-        let reads_project = matches!(key(h), "pi" | "codex");
+        let reads_project = is_native(LayerKind::Project, h);
         if let Some(project) = project {
             let root = workspace::folder_of(cx.model, project)?;
             let names: &[&str] = match key(h) {
@@ -95,8 +98,21 @@ impl Sources {
         let base = inside(cx.model.engine.data(), &format!("v2/instruction-plans/{h}"))?;
         Ok(Self { layers, modes: overrides(cx)?, to: inside(&base, &format!("{name}.md"))?, receipt: inside(&base, &format!("{name}.sha256"))? })
     }
-    fn read(&self) -> Read {
-        Read(self.layers.iter().map(|(_, at)| at).chain([&self.modes, &self.to, &self.receipt]).cloned().collect())
+    fn read(&self, h: &HarnessId) -> Read {
+        let mut managed = vec![self.modes.clone(), self.to.clone(), self.receipt.clone()];
+        let mut native = vec![];
+        let mut project = None;
+        for (kind, at) in &self.layers {
+            if *kind == LayerKind::Project {
+                project = at.folder();
+            }
+            if is_native(*kind, h) {
+                native.push(at.clone());
+            } else {
+                managed.push(at.clone());
+            }
+        }
+        Read(managed, native, project)
     }
     fn resolve(&self, cx: &Cx<'_>, docs: &Documents, h: &HarnessId) -> Result<(InstructionPlanRow, String), Refusal> {
         let mode = mode(&docs[&self.modes], h, &docs[&file(cx, Some(h))?].text)?;
@@ -107,7 +123,7 @@ impl Sources {
         for (kind, at) in &self.layers {
             let doc = &docs[at];
             let mut delivery = Delivery::Excluded;
-            let native = *kind == LayerKind::Native || *kind == LayerKind::Project && matches!(key(h), "pi" | "codex");
+            let native = is_native(*kind, h);
             let reason = if doc.text.trim().is_empty() {
                 if *kind == LayerKind::Harness && mode == InstructionMode::Replace {
                     conflicts.push(Line::cleaned("Replace has no addition."));
@@ -185,7 +201,7 @@ impl Plans {
     fn next(mut self, cx: &mut Cx<'_>) -> Outcome<InstructionPlanReply> {
         let Some(h) = self.remaining.pop() else { return Ok(InstructionPlanReply { plans: self.rows }.into()) };
         let sources = Sources::new(cx, self.project, &h)?;
-        cx.wait(on::work(sources.read()), Looking(self, h, sources))
+        cx.wait(on::work(sources.read(&h)), Looking(self, h, sources))
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -250,7 +266,7 @@ impl Step for Applied {
             Ok(id) => {
                 row.change = Some(id);
                 row.written = Some(cx.now().wall);
-                return cx.wait(on::work(self.1.read()), Verified(self.0, self.1));
+                return cx.wait(on::work(self.1.read(&row.harness)), Verified(self.0, self.1));
             }
             Err(why) => row.failed = Some(Line::cleaned(why.message())),
         }
@@ -299,4 +315,13 @@ impl Handle<Library> for LibraryInstructionApply {
         };
         Plans::start(cx, project, h, true)
     }
+}
+
+#[test]
+fn the_core_and_window_plan_from_the_same_native_files() {
+    let (mut desk, _) = crate::library::proofs::a_desk();
+    let user = desk.window();
+    let sources = |cx: &mut Cx<'_>| Sources::new(cx, None, &harness("claude").unwrap());
+    let core = desk.tries(sources).unwrap();
+    desk.does_as(&user, |cx| assert_eq!(sources(cx).unwrap(), core));
 }

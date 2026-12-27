@@ -2,7 +2,7 @@
 use super::*;
 use crate::ledger::testing::{one, rests, undoes};
 use deckhand_protocol::{
-    command::library::*,
+    command::{desk::ProjectRescan, library::*},
     text::{FileArg, Text},
     which::{ForOneHarness, OrAll, Place as Where, TemplatePlace, ToolPlace, Yes},
 };
@@ -223,12 +223,35 @@ fn batches_measure_against_new_defaults_and_undo_whole() {
     assert_eq!(row.here, Inherited::Inherit);
     undoes(&mut desk, &mut user, one(change)).unwrap();
     assert!(tool(&mut desk, &mut user, site, REVIEW).on);
-    let policy = |place| LibraryToolPolicy { managed_only: Inherited::On, place };
+    files(&desk).put(skill_file("guarded"), a_skill("guarded", "locked: true\n"));
+    assert_eq!(run(&mut desk, &mut user, activate(local, "skill:guarded", Inherited::Off)).unwrap_err().code(), ErrorCode::Locked);
+    assert!(tool(&mut desk, &mut user, site, "skill:guarded").on);
+}
+#[test]
+fn explicit_policy_survives_default_flips_until_inherited_or_undone() {
+    let (mut desk, [site, other, ..]) = a_desk();
+    let mut user = desk.window();
     let mut browser = desk.browser();
-    assert!(run(&mut desk, &mut browser, policy(Where::Default(Yes))).is_err());
-    run(&mut desk, &mut user, policy(Where::Project(site))).unwrap();
-    run(&mut desk, &mut user, policy(Where::Default(Yes))).unwrap();
-    assert_eq!(run(&mut desk, &mut user, tools(local)).unwrap().managed_only, ManagedOnly { on: true, everywhere: true, here: Inherited::Inherit });
+    let policy = |place, managed_only| LibraryToolPolicy { managed_only, place };
+    let default = |set| policy(Where::Default(Yes), set);
+    let at = |p| tools(ToolPlace::Project(p));
+    assert!(run(&mut desk, &mut browser, default(Inherited::On)).is_err());
+    run(&mut desk, &mut user, policy(Where::Project(site), Inherited::Off)).unwrap();
+    run(&mut desk, &mut user, policy(Where::Project(other), Inherited::On)).unwrap();
+    let change = run(&mut desk, &mut user, default(Inherited::On)).unwrap().change;
+    assert_eq!(run(&mut desk, &mut user, at(site)).unwrap().managed_only, ManagedOnly { on: false, everywhere: true, here: Inherited::Off });
+    let agy = LibraryTools { harness: Some(harness("antigravity")), ..at(site) };
+    assert!(run(&mut desk, &mut user, agy).unwrap().managed_only.on);
+    assert_eq!(run(&mut desk, &mut user, at(other)).unwrap().managed_only.here, Inherited::On);
+    assert_eq!(run(&mut desk, &mut user, default(Inherited::Inherit)).unwrap_err().code(), ErrorCode::BadArguments);
+    assert!(run(&mut desk, &mut user, at(site)).unwrap().managed_only.everywhere);
+    undoes(&mut desk, &mut user, one(change)).unwrap();
+    assert_eq!(run(&mut desk, &mut user, at(other)).unwrap().managed_only, ManagedOnly { on: true, everywhere: false, here: Inherited::On });
+    run(&mut desk, &mut user, default(Inherited::On)).unwrap();
+    run(&mut desk, &mut user, default(Inherited::Off)).unwrap();
+    assert!(run(&mut desk, &mut user, at(other)).unwrap().managed_only.on);
+    run(&mut desk, &mut user, policy(Where::Project(other), Inherited::Inherit)).unwrap();
+    assert!(!run(&mut desk, &mut user, at(other)).unwrap().managed_only.on);
 }
 #[test]
 fn template_overrides_repin_unlink_and_grouped_undo() {
@@ -431,4 +454,210 @@ fn a_source_edit_during_install_is_not_reported_as_current() {
     assert!(row.change.is_some() && !row.up_to_date && row.stale.is_some());
     assert_eq!(disk.get(row.to.unwrap().as_str()).unwrap(), b"before");
     assert_eq!(disk.get(&shared).unwrap(), b"after");
+}
+
+#[test]
+fn instruction_edits_refuse_hidden_credentials_and_nuls_before_writing() {
+    let (mut desk, _) = a_desk();
+    let mut user = desk.window();
+    let disk = files(&desk);
+    let dest = main_folder("instructions/pi.md");
+    disk.put(&dest, "safe");
+    let fake = format!("api_key=sk-{}", "x".repeat(40));
+    for text in [format!("{fake}\rreplaced"), format!("\x1b]0;{fake}\x07"), format!("\x1bP{fake}\x1b\\"), fake.replace("sk-", "s\x1b[0mk-"), "before\0after".into()] {
+        assert_eq!(run(&mut desk, &mut user, set(&text)).unwrap_err().code(), ErrorCode::BadArguments);
+        assert_eq!(disk.get(&dest).unwrap(), b"safe");
+    }
+}
+
+#[test]
+fn unmanaged_instruction_links_are_copy_only_and_still_count_as_native() {
+    for parent in [false, true] {
+        let (mut desk, _) = a_desk();
+        let mut user = desk.window();
+        let disk = files(&desk);
+        let dir = format!("{HOME}/.pi/agent");
+        let source = format!("{dir}/AGENTS.md");
+        let dest = main_folder("instructions/pi.md");
+        disk.put("/dotfiles/AGENTS.md", "native");
+        if parent {
+            disk.link(&dir, "/dotfiles");
+        } else {
+            disk.link(&source, "/dotfiles/AGENTS.md");
+        }
+        let inventory = run(&mut desk, &mut user, LibraryInstructions {}).unwrap();
+        let row = &inventory.native[0];
+        assert!(!row.can_archive);
+        assert_eq!(row.is_link, Some(!parent));
+        assert_eq!(row.under_link, Some(parent));
+        let mut cmd = LibraryInstructionsAdopt { source: FileArg::new(&source).unwrap(), harness: set("").harness, mode: None, archive_source: Some(true), links_too: None, digest: None };
+        assert_eq!(run(&mut desk, &mut user, cmd.clone()).unwrap_err().code(), ErrorCode::BadArguments);
+        cmd.archive_source = Some(false);
+        let preview = run(&mut desk, &mut user, cmd.clone()).unwrap();
+        assert!(!preview.items[0].can_archive);
+        cmd.digest = Some(preview.digest);
+        let copied = run(&mut desk, &mut user, cmd).unwrap();
+        assert!(copied.done && !copied.items[0].archived);
+        assert_eq!(disk.get(&dest).unwrap(), b"native");
+        assert_eq!(disk.get(&source).unwrap(), b"native");
+        let delivery = run(&mut desk, &mut user, plan()).unwrap().plans.remove(0);
+        assert!(delivery.text.as_str().is_empty() && delivery.layers.iter().any(|l| l.delivery == Delivery::Native));
+    }
+}
+
+#[test]
+fn adoption_refuses_credentials_read_only_archives_and_occupied_destinations() {
+    let (mut desk, _) = a_desk();
+    let mut user = desk.window();
+    let disk = files(&desk);
+    let source = format!("{HOME}/.pi/agent/AGENTS.md");
+    let dest = main_folder("instructions/pi.md");
+    let mut cmd = LibraryInstructionsAdopt { source: FileArg::new(&source).unwrap(), harness: set("").harness, mode: None, archive_source: Some(false), links_too: None, digest: None };
+    disk.put(&source, format!("api_key=sk-{}\rclean", "x".repeat(40)));
+    assert_eq!(run(&mut desk, &mut user, cmd.clone()).unwrap_err().code(), ErrorCode::BadArguments);
+    assert!(disk.get(&dest).is_none());
+    disk.put(&source, "native");
+    let mut folders = the_folders();
+    folders.own.iter_mut().find(|o| o.harness == harness("pi")).unwrap().can_change = false;
+    desk.does(|cx| reads_from(cx, folders));
+    cmd.archive_source = Some(true);
+    assert_eq!(run(&mut desk, &mut user, cmd.clone()).unwrap_err().code(), ErrorCode::BadArguments);
+    cmd.archive_source = Some(false);
+    disk.put(&dest, "occupied");
+    let preview = run(&mut desk, &mut user, cmd.clone()).unwrap();
+    assert!(preview.items[0].skipped.is_some() && !preview.items[0].can_archive);
+    cmd.digest = Some(preview.digest);
+    assert_eq!(run(&mut desk, &mut user, cmd).unwrap_err().code(), ErrorCode::AlreadyExists);
+    assert_eq!(disk.get(&source).unwrap(), b"native");
+    assert_eq!(disk.get(&dest).unwrap(), b"occupied");
+}
+
+#[test]
+fn managed_instruction_links_are_never_read_or_written() {
+    for parent in [false, true] {
+        let (mut desk, _) = a_desk();
+        let mut user = desk.window();
+        let disk = files(&desk);
+        disk.put("/elsewhere/pi.md", "original");
+        if parent {
+            disk.link(main_folder("instructions"), "/elsewhere");
+        } else {
+            disk.link(main_folder("instructions/pi.md"), "/elsewhere/pi.md");
+        }
+        assert_eq!(run(&mut desk, &mut user, LibraryInstructions {}).unwrap_err().code(), ErrorCode::NotReadable);
+        assert_eq!(run(&mut desk, &mut user, plan()).unwrap_err().code(), ErrorCode::NotReadable);
+        assert_eq!(run(&mut desk, &mut user, set("edited")).unwrap_err().code(), ErrorCode::NotReadable);
+        assert_eq!(disk.get("/elsewhere/pi.md").unwrap(), b"original");
+    }
+}
+
+#[test]
+fn native_prompt_links_are_skipped_but_managed_prompt_links_refuse_writes() {
+    let (mut desk, [site, ..]) = a_desk();
+    let mut user = desk.window();
+    let disk = files(&desk);
+    disk.put("/dotfiles/hidden.md", "private");
+    disk.link(format!("{HOME}/.pi/agent/prompts"), "/dotfiles");
+    disk.put(format!("{SITE}/.pi/prompts/local.md"), "local");
+    let rows = run(&mut desk, &mut user, tools(ToolPlace::Project(site))).unwrap().tools;
+    assert!(rows.iter().any(|r| r.tool == line("prompt:pi:local")));
+    assert!(!rows.iter().any(|r| r.tool == line("prompt:pi:hidden")));
+    disk.link(main_folder("instructions/prompts"), "/dotfiles");
+    let cmd = LibraryPromptCreate { harness: harness("pi"), name: line("new"), scope: ProfileScope::Everywhere(ProfileEverywhere {}), from: None };
+    assert_eq!(run(&mut desk, &mut user, cmd).unwrap_err().code(), ErrorCode::NotReadable);
+    assert!(disk.get("/dotfiles/new.md").is_none());
+}
+
+#[test]
+fn native_instructions_follow_library_visibility_not_the_callers_harness() {
+    let (mut desk, _) = a_desk();
+    let disk = files(&desk);
+    disk.put(format!("{HOME}/.claude/CLAUDE.md"), "same");
+    disk.put(main_folder("instructions/CLAUDE.md"), "same");
+    let mut atlas = an_agent(&mut desk, 1, None, &Is { role: AgentRole::Atlas, ..PI });
+    let mut limited = an_agent(&mut desk, 2, None, &Is { role: AgentRole::Atlas, reach: Some(Reach::SameProject), ..PI });
+    assert!(run(&mut desk, &mut limited, LibraryInstructions {}).unwrap().native.is_empty());
+    let rows = run(&mut desk, &mut atlas, LibraryInstructions {}).unwrap().native;
+    assert!(rows.iter().any(|r| r.harness == harness("claude") && r.in_deckhand));
+    let claude = LibraryInstructionPlan { project: None, harness: Some(harness("claude")) };
+    let row = run(&mut desk, &mut atlas, claude).unwrap().plans.remove(0);
+    assert!(row.text.as_str().is_empty() && row.layers.iter().any(|l| l.delivery == Delivery::Native));
+}
+
+#[test]
+fn a_browser_preview_does_not_authorize_the_window() {
+    let (mut desk, _) = a_desk();
+    let mut user = desk.window();
+    let mut browser = desk.browser();
+    run(&mut desk, &mut browser, plan()).unwrap();
+    let apply = LibraryInstructionApply { place: Where::Default(Yes), which: OrAll::This(pi()) };
+    assert_eq!(run(&mut desk, &mut user, apply).unwrap_err().code(), ErrorCode::Stale);
+}
+
+#[test]
+fn only_the_latest_128_previews_remain() {
+    let (mut desk, _) = a_desk();
+    let folders: [String; 25] = std::array::from_fn(|i| format!("/w/p{i}"));
+    let ids = projects(&mut desk, folders.each_ref().map(String::as_str));
+    let mut user = desk.window();
+    let apply = |h| LibraryInstructionApply { place: Where::Default(Yes), which: OrAll::This(ForOneHarness { harness: harness(h) }) };
+    for h in ["pi", "claude", "codex"] {
+        run(&mut desk, &mut user, LibraryInstructionPlan { harness: Some(harness(h)), project: None }).unwrap();
+    }
+    for p in ids {
+        let rows = run(&mut desk, &mut user, LibraryInstructionPlan { project: Some(p), harness: None }).unwrap().plans;
+        assert_eq!(rows.len(), 5);
+        assert!(rows.iter().all(|row| row.failed.is_none()));
+    }
+    run(&mut desk, &mut user, LibraryInstructionPlan { harness: Some(harness("copilot")), project: None }).unwrap();
+    assert_eq!(run(&mut desk, &mut user, apply("pi")).unwrap_err().code(), ErrorCode::Stale);
+    assert!(run(&mut desk, &mut user, apply("claude")).unwrap().plans[0].up_to_date);
+}
+
+#[test]
+fn sync_skips_an_unlisted_project_and_its_link_can_still_be_removed() {
+    let (mut desk, [site, _, other]) = a_desk();
+    let mut user = desk.window();
+    let save =
+        |template, set| LibraryTemplateSave { template, name: line("Review"), harness: harness("pi"), model: None, created_from: None, choices: Some(vec![ToolChoice { tool: line(REVIEW), set }]) };
+    let template = run(&mut desk, &mut user, save(None, Inherited::Off)).unwrap().template;
+    let apply = |p| LibraryTemplateApply { place: TemplatePlace::Project(p), template: template.clone(), preview: None, pinned: false };
+    for p in [other, site] {
+        run(&mut desk, &mut user, apply(p)).unwrap();
+    }
+    run(&mut desk, &mut user, save(Some(template.clone()), Inherited::On)).unwrap();
+    files(&desk).delete(OTHER);
+    workspace::testing::does(&mut desk, &mut user, ProjectRescan {}).unwrap();
+    desk.does(|cx| assert_eq!(workspace::forget_missing(cx, Some(&[other])), [other]));
+    assert!(run(&mut desk, &mut user, apply(other)).is_err());
+    let sync = |preview| LibraryTemplateSync { template: template.clone(), preview: Some(preview) };
+    let preview = run(&mut desk, &mut user, sync(true)).unwrap();
+    assert!(!tool(&mut desk, &mut user, site, REVIEW).on);
+    let synced = run(&mut desk, &mut user, sync(false)).unwrap();
+    assert_eq!(preview.links, synced.links);
+    let links = synced.links.unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].place, TemplatePlace::Project(site));
+    assert!(tool(&mut desk, &mut user, site, REVIEW).on);
+    run(&mut desk, &mut user, LibraryTemplateUnlink { place: TemplatePlace::Project(other) }).unwrap();
+    files(&desk).folder(OTHER);
+    assert_eq!(workspace::testing::adds(&mut desk, &mut user, OTHER).unwrap(), other);
+    let row = tool(&mut desk, &mut user, other, REVIEW);
+    assert!(!row.on && row.why == Some(ToolRule::Project));
+}
+
+#[test]
+fn native_project_links_are_read_only_within_the_project() {
+    let (mut desk, [site, ..]) = a_desk();
+    let mut user = desk.window();
+    let disk = files(&desk);
+    disk.put(format!("{SITE}/rules.md"), "shared");
+    disk.link(format!("{SITE}/AGENTS.md"), "rules.md");
+    disk.put(main_folder("instructions/AGENTS.md"), "shared");
+    let cmd = LibraryInstructionPlan { project: Some(site), ..plan() };
+    let row = run(&mut desk, &mut user, cmd.clone()).unwrap().plans.remove(0);
+    assert!(row.text.as_str().is_empty() && row.layers.iter().any(|l| l.kind == LayerKind::Project && l.delivery == Delivery::Native));
+    disk.put(format!("{OTHER}/private.md"), "private");
+    disk.link(format!("{SITE}/AGENTS.override.md"), format!("{OTHER}/private.md"));
+    assert_eq!(run(&mut desk, &mut user, LibraryInstructionPlan { harness: Some(harness("codex")), ..cmd }).unwrap_err().code(), ErrorCode::NotReadable);
 }

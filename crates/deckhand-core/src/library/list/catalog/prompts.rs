@@ -93,10 +93,11 @@ impl Work for Check {
         }
         for (project, native, dir) in dirs {
             let found = files.at(&dir, Last::Itself)?;
-            if found.is.is_none() {
+            let Some(item) = found.is else { continue };
+            if native.is_some() && (found.real != dir || item.kind == Kind::Link) {
                 continue;
             }
-            if found.real != dir || found.is.is_some_and(|it| it.kind != Kind::Folder) {
+            if found.real != dir || item.kind != Kind::Folder {
                 return Err(bad("Unsafe prompt folder."));
             }
             let listed = files.list(&dir, &Depth { entries: 1024, depth: 0, enters: &|_| false })?;
@@ -135,7 +136,7 @@ impl Handle<Library> for LibraryPromptCreate {
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<PromptReply> {
         let at = destination(cx, &self)?;
-        cx.wait(on::work(Read(vec![at])), Create(self))
+        cx.wait(on::work(Read::managed(vec![at])), Create(self))
     }
 }
 #[derive(Debug, Clone, PartialEq)]

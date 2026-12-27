@@ -79,7 +79,7 @@ fn the_folders() -> Folders {
     Folders { skills: Some(place(&main_folder("skills"))), instructions: Some(place(&main_folder("instructions"))), own }
 }
 /// Three projects: one in a repository, the same in a worktree of that, and another. The library's folders are known, and nobody has looked.
-fn a_desk() -> (Desk, [ProjectId; 3]) {
+pub(super) fn a_desk() -> (Desk, [ProjectId; 3]) {
     let mut desk = Desk::new();
     let disk = files(&desk);
     repository(&disk, "/w/mono", &["/w/mono-fix"]);

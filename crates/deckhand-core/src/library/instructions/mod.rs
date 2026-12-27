@@ -1,6 +1,6 @@
 //! The editor reads the original bytes. Only delivery redacts and budgets text.
 mod plan;
-use super::{Library, document::*, head, list};
+use super::{Library, document::*, head, list, skill};
 use crate::{
     activity,
     engine::{Cx, Handle, Outcome, Step, on},
@@ -64,12 +64,13 @@ struct Native {
     account: Option<Line>,
     can_archive: bool,
 }
-/// Derive candidates only from registered accounts. An agent cannot enumerate another account.
+/// Derive candidates only from registered accounts. Only a caller with full access can enumerate other accounts.
 fn natives(cx: &Cx<'_>) -> Result<Vec<Native>, Refusal> {
     let mut all = vec![];
+    let all_accounts = skill::is_user_or_core(cx.caller) || skill::is_local_atlas(cx.model, cx.caller);
     let own = if let Caller::Agent { agent, .. } = cx.caller { activity::harness_of(cx.model, *agent) } else { None };
     for root in cx.model[Library].folders.iter().flat_map(|(_, f)| &f.own) {
-        if !cx.caller.is_user() && !own.as_ref().is_some_and(|(h, a)| h == &root.harness && a == &root.account) {
+        if !all_accounts && !own.as_ref().is_some_and(|(h, a)| h == &root.harness && a == &root.account) {
             continue;
         }
         let Ok(h) = harness(root.harness.as_str()) else { continue };
@@ -114,15 +115,13 @@ impl Editor {
         for name in HARNESSES {
             files.push(file(cx, Some(&harness(name)?))?);
         }
-        let native = natives(cx)?;
-        files.extend(native.iter().map(|n| n.at.clone()));
-        Ok(Self { files, native })
+        Ok(Self { files, native: natives(cx)? })
     }
 }
 impl Handle<Library> for LibraryInstructions {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<InstructionsReply> {
         let edit = Editor::new(cx)?;
-        cx.wait(on::work(Read(edit.files.clone())), edit)
+        cx.wait(on::work(Read(edit.files.clone(), edit.native.iter().map(|n| n.at.clone()).collect(), None)), edit)
     }
 }
 impl Step for Editor {
@@ -185,12 +184,12 @@ impl Step for Editor {
                 name: Line::cleaned(n.at.name()),
                 harness: n.harness.clone(),
                 in_deckhand: [shared.hash, docs[&file(cx, Some(&n.harness))?].hash].contains(&doc.hash),
-                can_archive: n.can_archive,
+                can_archive: n.can_archive && !doc.linked(),
                 path: see.host(&n.at),
                 description: None,
                 account: n.account,
-                is_link: None,
-                under_link: None,
+                is_link: Some(doc.is_link),
+                under_link: Some(doc.under_link),
                 can_remove: None,
                 also: None,
                 files: None,
@@ -234,8 +233,8 @@ impl Edit {
         }
         let mut parts = vec![];
         if let Some(text) = text {
-            if text.len() > 256 * 1024 || !secrets::found(&secrets::plain(text)).is_empty() {
-                return Err(bad("Keep instructions below 256 KiB and remove credentials."));
+            if text.len() > 256 * 1024 || text.contains('\0') || !secrets::found(text).is_empty() || !secrets::found(&secrets::plain(text)).is_empty() {
+                return Err(bad("Keep instructions below 256 KiB and remove credentials and NUL bytes."));
             }
             parts.push(docs[&self.at].part(Some(text)));
         }
@@ -257,7 +256,7 @@ impl Handle<Library> for LibraryInstructionsSet {
             return Err(bad("Give text or a mode."));
         }
         let edit = Edit::new(cx, &self.harness, self.mode)?;
-        cx.wait(on::work(Read(vec![edit.at.clone(), edit.modes.clone()])), Setting(edit, self))
+        cx.wait(on::work(Read::managed(vec![edit.at.clone(), edit.modes.clone()])), Setting(edit, self))
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -308,10 +307,10 @@ impl Handle<Library> for LibraryInstructionsAdopt {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<AdoptReply> {
         let edit = Edit::new(cx, &self.harness, self.mode)?;
         let src = native(cx, &self)?;
-        if self.links_too == Some(true) || self.archive_source == Some(true) && !src.can_archive || [edit.at.clone(), edit.modes.clone()].contains(&src.at) {
+        if self.links_too == Some(true) || [edit.at.clone(), edit.modes.clone()].contains(&src.at) {
             return Err(bad("This source cannot be moved or changed."));
         }
-        cx.wait(on::work(Read(vec![edit.at.clone(), edit.modes.clone(), src.at.clone()])), Adopting(edit, src, self))
+        cx.wait(on::work(Read(vec![edit.at.clone(), edit.modes.clone()], vec![src.at.clone()], None)), Adopting(edit, src, self))
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -327,6 +326,10 @@ impl Step for Adopting {
             return Err(stale());
         }
         let archive = cmd.archive_source == Some(true);
+        let can_archive = src.can_archive && !from.linked();
+        if archive && !can_archive {
+            return Err(bad("This source cannot be moved or changed."));
+        }
         let digest = Image::of_text(format!("{}:{:?}:{archive}", evidence([from, &docs[&edit.at], &docs[&edit.modes]]), edit.mode).as_bytes()).hash();
         if cmd.digest.is_some_and(|old| old != digest) {
             return Err(stale());
@@ -337,7 +340,7 @@ impl Step for Adopting {
             name: Line::cleaned(src.at.name()),
             source: src.at.told(),
             to: edit.at.told(),
-            can_archive: src.can_archive,
+            can_archive,
             archived: false,
             harness: Some(src.harness),
             account: src.account,
@@ -345,7 +348,7 @@ impl Step for Adopting {
             description: None,
             files: None,
             files_trusted: None,
-            under_link: None,
+            under_link: Some(from.under_link),
             skipped: occupied.then(|| Line::cleaned("The destination already has instructions.")),
             failed: None,
             backup: None,

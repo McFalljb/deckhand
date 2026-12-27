@@ -56,6 +56,7 @@ pub(super) fn handoff(cx: &mut Cx<'_>, id: &PluginId) {
 pub(super) fn approved(cx: &mut Cx<'_>, id: &PluginId) {
     let row = cx.model[Plugins].records.change(id).expect("approved");
     row.strikes = 0;
+    cx.model[Plugins].retry.remove(id);
     if current(cx.model, id).is_none() {
         cx.model[Plugins].retiring.remove(id);
     }
@@ -68,6 +69,7 @@ pub(super) fn stopped(cx: &mut Cx<'_>, run: &Run) {
     state.starting.remove_each(|_, starting| starting == run);
     if !replacement {
         state.retiring.remove(id);
+        state.retry.remove(id);
     }
     if let Some((_, used)) = state.dirty.remove(id) {
         state.metrics.insert(id.clone(), used);
@@ -78,12 +80,16 @@ fn wants(model: &Model, id: &PluginId) -> bool {
 }
 pub(super) fn next(model: &Model, now: Now) -> Option<Moment> {
     let state = &model[Plugins];
-    let launch = state.records.iter().any(|(id, _)| wants(model, id) && current(model, id).is_some() && state.hosts.get(id).is_none() && state.starting.get(id).is_none());
+    let launch = state
+        .records
+        .iter()
+        .any(|(id, _)| wants(model, id) && current(model, id).is_some() && state.hosts.get(id).is_none() && state.starting.get(id).is_none() && state.retry.get(id).is_none_or(|at| *at <= now.mono));
     if launch {
         return Some(now.mono);
     }
+    let retries = state.retry.iter().filter(|(id, _)| wants(model, id) && current(model, id).is_some() && state.hosts.get(id).is_none() && state.starting.get(id).is_none()).map(|(_, at)| *at);
     let metrics = live_metrics(state).next().map(|_| state.measures.get(&()).map_or(now.mono, |at| at.mono.after(Duration::from_secs(5))));
-    state.hosts.iter().map(|(_, a)| a.check).chain(state.dirty.iter().map(|(_, d)| d.0)).chain(metrics).min()
+    state.hosts.iter().map(|(_, a)| a.check).chain(state.dirty.iter().map(|(_, d)| d.0)).chain(retries).chain(metrics).min()
 }
 pub(super) fn due(cx: &mut Cx<'_>) {
     let time = cx.now();
@@ -113,11 +119,16 @@ pub(super) fn due(cx: &mut Cx<'_>) {
         }
     }
     let state = &cx.model[Plugins];
-    let starts: Vec<_> =
-        state.records.iter().filter(|(id, _)| wants(cx.model, id) && state.hosts.get(id).is_none() && state.starting.get(id).is_none()).filter_map(|(id, _)| current(cx.model, id)).collect();
+    let starts: Vec<_> = state
+        .records
+        .iter()
+        .filter(|(id, _)| wants(cx.model, id) && state.hosts.get(id).is_none() && state.starting.get(id).is_none() && state.retry.get(id).is_none_or(|at| *at <= now))
+        .filter_map(|(id, _)| current(cx.model, id))
+        .collect();
     for run in starts {
         let start = Launch { data: cx.model.engine.data().clone(), run: run.clone() };
         if cx.begin(on::work(start), Runs(run.clone())).is_ok() {
+            cx.model[Plugins].retry.remove(&run.plugin);
             cx.model[Plugins].starting.insert(run.plugin.clone(), run);
         } else {
             // The shared process pool is full. Leave this run due; that is not a broken package.
@@ -198,9 +209,13 @@ impl Step for Runs {
         Ok(Done {}.into())
     }
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
-        let starting = &mut cx.model[Plugins].starting;
-        if starting.get(&self.0.plugin) == Some(&self.0) {
-            starting.remove(&self.0.plugin);
+        let id = &self.0.plugin;
+        if cx.model[Plugins].starting.get(id) == Some(&self.0) {
+            cx.model[Plugins].starting.remove(id);
+            if current(cx.model, id).as_ref() == Some(&self.0) {
+                let until = cx.now().mono.after(Duration::from_secs(5));
+                cx.model[Plugins].retry.insert(id.clone(), until);
+            }
         }
     }
 }
@@ -239,6 +254,10 @@ impl Step for Ready {
         if cx.model[Plugins].hosts.get(id).is_some_and(|host| host.run == self.0) {
             cx.model[Plugins].hosts.remove(id);
             holds::retire(cx, id);
+            if current(cx.model, id).is_some() {
+                let until = cx.now().mono.after(Duration::from_secs(5));
+                cx.model[Plugins].retry.insert(id.clone(), until);
+            }
         }
     }
 }

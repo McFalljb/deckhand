@@ -430,12 +430,40 @@ fn a_busy_launch_retries_but_a_changed_package_does_not() {
     let mut d = launching();
     refuse_job(&mut d, Refusal::new(ErrorCode::Busy, "busy"));
     assert_eq!(private(&d).about.state, PluginState::Running);
+    // Transient launch failure must back off rather than spin at 0 ms.
     d.later(Duration::ZERO);
+    assert!(!d.is_at_work("Launch"));
+    d.later(Duration::from_secs(5));
+    assert!(d.is_at_work("Launch"));
     let at = package::copy(d.model().engine.data(), &id(), private(&d).about.package).unwrap();
     disk(&d).0.put(at.path().join("worker/main.js"), "changed()");
     d.works("Launch");
     assert_eq!(private(&d).about.state, PluginState::Broken);
     assert!(d.plugin_hosts().is_empty());
+}
+#[test]
+fn program_failed_during_launch_and_configure_backs_off() {
+    let mut d = launching();
+    refuse_job(&mut d, Refusal::new(ErrorCode::ProgramFailed, "spawn failed"));
+    assert_eq!(private(&d).about.state, PluginState::Running);
+    d.later(Duration::ZERO);
+    assert!(!d.is_at_work("Launch"), "launch failure must wait for retry cooldown");
+    d.later(Duration::from_secs(4));
+    assert!(!d.is_at_work("Launch"));
+    d.later(Duration::from_secs(1));
+    assert!(d.is_at_work("Launch"));
+
+    // Launch succeeds, then Configure fails with ProgramFailed: host retires and retries only after 5 s.
+    d.works("Launch");
+    assert!(d.is_at_work("Configure"));
+    refuse_job(&mut d, Refusal::new(ErrorCode::ProgramFailed, "broken pipe"));
+    assert!(d.plugin_hosts().is_empty());
+    d.later(Duration::ZERO);
+    assert!(!d.is_at_work("Launch"), "configure failure must wait for retry cooldown");
+    d.later(Duration::from_secs(5));
+    assert!(d.is_at_work("Launch"));
+    rests(&mut d);
+    connected(&mut d);
 }
 #[test]
 fn disk_full_during_configure_retires_the_unconfigured_host() {

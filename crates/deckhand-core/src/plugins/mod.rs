@@ -54,6 +54,7 @@ state! {
         metrics: Kept<PluginId, PluginUse> = "plugin_use",
         dirty: Live<PluginId, (Moment, PluginUse)>,
         starting: Live<PluginId, Run>,
+        retry: Live<PluginId, Moment>,
         hosts: Live<PluginId, worker::Active>,
         retiring: Live<PluginId, crate::engine::io::PluginHost>,
         actions: Live<Run, Vec<ManifestAction>>,

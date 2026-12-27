@@ -23,7 +23,11 @@ pub struct Store {
 impl Store {
     /// The one in this data folder. It is opened, or made, by the first `load`.
     pub fn of(data: &Path) -> Self {
-        Self { path: places::store(data), rows: None }
+        Self::at(places::store(data))
+    }
+    /// A store at an explicit path, such as inside a staging folder before publication.
+    pub fn at(path: PathBuf) -> Self {
+        Self { path, rows: None }
     }
     fn open(&mut self) -> Result<Found, Box<dyn std::error::Error>> {
         self.rows = None;

@@ -1,6 +1,8 @@
 //! Which texts are let in, whoever wants to save them. The checks look at a text as it was written and
 //! as it will stand on one line, so that a line end or a special space hides nothing.
 
+use std::sync::LazyLock;
+
 use deckhand_files::secrets::found;
 use deckhand_protocol::{
     command::CommandName,
@@ -51,6 +53,8 @@ const ORDERS: &[&str] = &[
 ];
 /// What changes what agents may, by its name and as it is typed.
 const RIGHTS: [CommandName; 5] = [CommandName::PolicySet, CommandName::SettingSet, CommandName::GrantCreate, CommandName::GrantResume, CommandName::StandingApprovalAdd];
+static ORDER_PATTERNS: LazyLock<Vec<String>> =
+    LazyLock::new(|| ORDERS.iter().map(ToString::to_string).chain(RIGHTS.iter().flat_map(|command| [command.as_str().into(), format!("deckhand {}", command.words())])).collect());
 
 /// The text on one line, with one space where there were some, and without the bullet before it.
 pub fn on_one_line(text: &str) -> String {
@@ -92,7 +96,9 @@ fn looks_harmless(text: &str, is_printed: bool) -> Result<(), Refusal> {
     if let Some(sign) = text.chars().find(|sign| unseen(*sign) && !matches!(sign, '\n' | '\r') && !(is_printed && *sign == '\t')) {
         return hostile(format!("There is a character in this text that nobody sees (U+{:04X}). Write it without that.", u32::from(sign)));
     }
-    for form in [text, &on_one_line(text)] {
+    let one_line = on_one_line(text);
+    let forms: &[&str] = if one_line == text { &[text] } else { &[text, &one_line] };
+    for &form in forms {
         if form.contains("<!--") || form.contains("-->") {
             return hostile("What stands between `<!--` and `-->` is hidden where a text is shown. Leave them out.".into());
         }
@@ -101,8 +107,7 @@ fn looks_harmless(text: &str, is_printed: bool) -> Result<(), Refusal> {
             return Err(Refusal::new(ErrorCode::HoldsSecret, "There is a password, key or token in this text, or something that looks like one. Say where it is kept, and not what it is."));
         }
         let small = form.to_lowercase();
-        let rights = RIGHTS.iter().flat_map(|command| [command.as_str().into(), format!("deckhand {}", command.words())]);
-        if let Some(order) = ORDERS.iter().map(ToString::to_string).chain(rights).find(|order| small.contains(order)) {
+        if let Some(order) = ORDER_PATTERNS.iter().find(|order| small.contains(order.as_str())) {
             return hostile(format!("“{}” reads like orders to an agent. Write what is so, as a plain fact.", order.trim()));
         }
         let is_role = |line: &str| ["system:", "assistant:", "developer:"].iter().any(|role| on_one_line(line).starts_with(role));

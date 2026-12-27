@@ -27,7 +27,7 @@ use sha2::Digest;
 use super::{
     Act, Chat, Memory, Owner, Row, Sees, SignIn, Those, What, Whose, asked,
     close::Runs,
-    forget::{folded, forgets, may_be_saved},
+    forget::{Prints, changed_note_id, folded, forgets, is_derived_from, may_be_saved},
     own_project,
     scan::{a_text, an_error},
     timeline, unasked,
@@ -103,6 +103,30 @@ pub struct Replaced {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     was_forgotten: bool,
 }
+/// A note kept only as history (archived or superseded): visible only to the user here and Atlas.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Archived {
+    pub owner: Owner,
+    pub text: String,
+    pub at: Wall,
+    pub by: Author,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chats: Vec<From>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+/// Outcome of bringing a note into the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Brought {
+    /// Saved under its own id.
+    Added(NoteId),
+    /// A note with the same id already stood here with other text, so this one came in beside it under a deterministic id.
+    Beside(NoteId),
+    /// Already here under this id (with the same text, or unreadable from a newer Deckhand).
+    AlreadyThere,
+}
 
 /// All that a note or an entry is, in short.
 pub(super) fn rev_of(row: &impl Serialize) -> NoteRev {
@@ -151,19 +175,166 @@ pub(super) fn seen<'a>(model: &'a Model, sees: &Sees, id: &NoteId) -> Option<&'a
 pub fn notes<'a>(model: &'a Model, sees: &'a Sees) -> Result<impl Iterator<Item = (&'a NoteId, &'a Note)>, Refusal> {
     Ok(model[Memory].is_readable()?.notes.iter().filter(|(_, note)| note.may(sees, Act::See)))
 }
+/// Archived and superseded notes kept as history. Visible only to the user here and Atlas.
+pub fn history<'a>(model: &'a Model, sees: &'a Sees) -> Result<impl Iterator<Item = (&'a NoteId, &'a Archived)>, Refusal> {
+    let allow = sees.nobodys && sees.notes == Those::All;
+    Ok(model[Memory].is_readable()?.history.iter().filter(move |_| allow))
+}
 /// What a pinned note takes of the text that each agent gets at its start: with what stands around it there.
 pub fn takes_at_start(text: &str) -> usize {
     text.chars().count() + 30
 }
-/// Brings a note in as it was elsewhere, but for its version. All that was forgotten there came first. `false`: there is one with this id.
-pub fn brings_note(cx: &mut Cx<'_>, id: &NoteId, note: Note) -> Result<bool, Refusal> {
-    if cx.model[Memory].notes.find(id).is_some() {
-        return Ok(false);
+/// Brings a note in as it was elsewhere, but for its version. All that was forgotten there came first.
+/// If a note with this id is already here with different text, the new one comes in beside it under a deterministic id.
+pub fn brings_note(cx: &mut Cx<'_>, id: &NoteId, note: Note) -> Result<Brought, Refusal> {
+    brings_notes(cx, vec![(id.clone(), note)])?.into_iter().next().expect("one item")
+}
+/// Bulk-brings notes while indexing existing texts, per-owner counts, pinned budgets, and forgotten prints once.
+/// Runs every validation, duplicate, capacity, pinned-budget, and forgotten check on each note.
+pub fn brings_notes(cx: &mut Cx<'_>, items: Vec<(NoteId, Note)>) -> Result<Vec<Result<Brought, Refusal>>, Refusal> {
+    cx.model[Memory].is_readable()?;
+    let mut prints = Prints::of(&cx.model[Memory]);
+    let unread = cx.model[Memory].notes.unread().count();
+    let mut total = cx.model[Memory].notes.len() + unread;
+    let mut per_owner: BTreeMap<Owner, usize> = BTreeMap::new();
+    let mut seen_texts: BTreeMap<Owner, BTreeMap<String, NoteId>> = BTreeMap::new();
+    let mut pinned_takes: BTreeMap<Owner, usize> = BTreeMap::new();
+    for (id, note) in cx.model[Memory].notes.iter() {
+        *per_owner.entry(note.owner.clone()).or_default() += 1;
+        seen_texts.entry(note.owner.clone()).or_default().insert(folded(&note.text), id.clone());
+        if note.pinned {
+            *pinned_takes.entry(note.owner.clone()).or_default() += takes_at_start(&note.text);
+        }
     }
-    let note = Note { text: a_text(&note.text)?, version: cx.new_id(), ..note };
-    fits(cx.model, id, &note)?;
-    cx.model[Memory].notes.insert(id.clone(), note);
-    Ok(true)
+    let mut out = Vec::with_capacity(items.len());
+    for (id, note) in items {
+        let (target_id, is_beside) = match cx.model[Memory].notes.find(&id) {
+            Some(Err(_)) => {
+                out.push(Ok(Brought::AlreadyThere));
+                continue;
+            }
+            Some(Ok(existing)) => {
+                if folded(&existing.text) == folded(&note.text) {
+                    out.push(Ok(Brought::AlreadyThere));
+                    continue;
+                }
+                let derived = changed_note_id(&id, &note.text);
+                if cx.model[Memory].notes.find(&derived).is_some() {
+                    out.push(Ok(Brought::AlreadyThere));
+                    continue;
+                }
+                if prints.has_note(&id) || prints.has_note(&derived) {
+                    out.push(Err(Refusal::new(ErrorCode::Forgotten, "The user has had this note forgotten.")));
+                    continue;
+                }
+                (derived, true)
+            }
+            None => {
+                if prints.has_note(&id) {
+                    out.push(Err(Refusal::new(ErrorCode::Forgotten, "The user has had this note forgotten.")));
+                    continue;
+                }
+                (id, false)
+            }
+        };
+        let text = match a_text(&note.text) {
+            Ok(text) => text,
+            Err(why) => {
+                out.push(Err(why));
+                continue;
+            }
+        };
+        if let Some(error) = note.error.as_deref()
+            && let Err(why) = an_error(error)
+        {
+            out.push(Err(why));
+            continue;
+        }
+        if prints.matches_text(&note.owner, &text) || note.error.as_deref().is_some_and(|error| prints.matches_text(&note.owner, error)) {
+            out.push(Err(Refusal::new(ErrorCode::Forgotten, "The user has had this forgotten, or something that this text says again. Only undoing that brings it back.")));
+            continue;
+        }
+        let key_folded = folded(&text);
+        if let Some(dup_id) = seen_texts.get(&note.owner).and_then(|map| map.get(&key_folded)) {
+            let dup = cx.model[Memory].notes.get(dup_id).expect("indexed note is present");
+            out.push(Err(Refusal::new(ErrorCode::AlreadyExists, format!("This very note is there already: {}.", dup.told(dup_id)))));
+            continue;
+        }
+        let owner_count = per_owner.get(&note.owner).copied().unwrap_or(0) + unread;
+        if total >= NOTES_MAX || owner_count >= NOTES_OF_ONE_MAX {
+            let why = format!("There can be {NOTES_MAX} notes in all, and {NOTES_OF_ONE_MAX} for one project, a folder or everyone. Have some forgotten that aren't needed any more, or replace one.");
+            out.push(Err(Refusal::new(ErrorCode::NoRoom, why)));
+            continue;
+        }
+        if note.pinned && note.owner != Owner::Unknown {
+            let much = takes_at_start(&text);
+            let mut exceeded = None;
+            for who in pinned_takes.keys().chain(std::iter::once(&note.owner)) {
+                if *who == Owner::Unknown || !note.owner.is_for(who) {
+                    continue;
+                }
+                let used: usize = pinned_takes.iter().filter(|(owner, _)| owner.is_for(who)).map(|(_, sum)| *sum).sum();
+                let would_be = used + much;
+                if would_be > PINNED_CHARS_MAX && would_be > used {
+                    exceeded = Some((used, would_be));
+                    break;
+                }
+            }
+            if let Some((used, would_be)) = exceeded {
+                let why = format!("The pinned notes that one agent gets at its start would take {would_be} of {PINNED_CHARS_MAX} characters. Shorten one, or take a pin off.");
+                let [used, would_be, limit] = [used, would_be, PINNED_CHARS_MAX].map(|n| Count::from(n as u32));
+                out.push(Err(Refusal::new(ErrorCode::NoRoom, why).with(Detail::Room(RoomDetail { used, would_be, limit }))));
+                continue;
+            }
+        }
+        let version = cx.new_id();
+        let saved = Note { text, version, ..note };
+        total += 1;
+        *per_owner.entry(saved.owner.clone()).or_default() += 1;
+        seen_texts.entry(saved.owner.clone()).or_default().insert(key_folded, target_id.clone());
+        if saved.pinned {
+            *pinned_takes.entry(saved.owner.clone()).or_default() += takes_at_start(&saved.text);
+        }
+        cx.model[Memory].notes.insert(target_id.clone(), saved);
+        out.push(Ok(if is_beside { Brought::Beside(target_id) } else { Brought::Added(target_id) }));
+    }
+    Ok(out)
+}
+/// Bulk-brings archived or superseded notes into history, checking text hygiene and forgotten fingerprints.
+pub fn brings_history(cx: &mut Cx<'_>, items: Vec<(NoteId, Archived)>) -> Result<Vec<Result<bool, Refusal>>, Refusal> {
+    cx.model[Memory].is_readable()?;
+    let mut prints = Prints::of(&cx.model[Memory]);
+    let mut out = Vec::with_capacity(items.len());
+    for (id, item) in items {
+        if cx.model[Memory].history.find(&id).is_some() {
+            out.push(Ok(false));
+            continue;
+        }
+        if prints.has_note(&id) {
+            out.push(Err(Refusal::new(ErrorCode::Forgotten, "The user has had this note forgotten.")));
+            continue;
+        }
+        let text = match a_text(&item.text) {
+            Ok(text) => text,
+            Err(why) => {
+                out.push(Err(why));
+                continue;
+            }
+        };
+        if let Some(error) = item.error.as_deref()
+            && let Err(why) = an_error(error)
+        {
+            out.push(Err(why));
+            continue;
+        }
+        if prints.matches_text(&Owner::Everyone, &text) || item.error.as_deref().is_some_and(|error| prints.matches_text(&Owner::Everyone, error)) {
+            out.push(Err(Refusal::new(ErrorCode::Forgotten, "The user has had this forgotten, or something that this text says again. Only undoing that brings it back.")));
+            continue;
+        }
+        cx.model[Memory].history.insert(id, Archived { text, ..item });
+        out.push(Ok(true));
+    }
+    Ok(out)
 }
 /// Over all agents together: so none fills the memory of the others.
 pub fn is_within_the_day(cx: &Cx<'_>) -> Result<(), Refusal> {
@@ -310,6 +481,10 @@ pub(super) fn go_along(memory: &mut Memory, went: &[(Place, Place)], now: Change
         }
     });
     memory.replaced.change_each(|_, it| it.was.iter_mut().for_each(goes));
+    memory.history.change_each(|_, it| {
+        it.owner.went(went);
+        it.chats.iter_mut().for_each(|chat| chat.owner.went(went));
+    });
     let came_to = |owner: &Owner| went.iter().any(|(_, to)| matches!(owner, Owner::Folder(at) | Owner::Project(at) if at == to));
     // (of two that say the same the one stays that was there, also if one of its chats moved)
     let mut there: Vec<_> = memory.notes.iter().filter(|(_, note)| came_to(&note.owner)).map(|(id, _)| (!came.contains(id), id.clone())).collect();
@@ -327,6 +502,9 @@ pub(super) fn check(model: &Model) {
     for (id, note) in memory.notes.iter() {
         assert!(!memory.is_forgotten(&note.owner, &note.text) && !memory.is_forgotten_note(id), "{id} was forgotten, and is there");
         assert!(said.insert((&note.owner, folded(&note.text))), "{id} is there twice");
+    }
+    for (id, item) in memory.history.iter() {
+        assert!(!memory.is_forgotten(&item.owner, &item.text) && !memory.is_forgotten_note(id), "archived {id} was forgotten, and is there");
     }
 }
 
@@ -414,10 +592,27 @@ impl Handle<Memory> for MemoryNote {
         answers(cx, action, &id, note)
     }
 }
+// A copy can have been locked, moved, or changed again. Check the whole cascade before writing anything.
+fn may_forget_copies(model: &Model, sees: &Sees, id: &NoteId) -> Result<(), Refusal> {
+    let mut pending = vec![id];
+    let mut checked = BTreeSet::from([id]);
+    while let Some(parent) = pending.pop() {
+        for (child, note) in model[Memory].notes.iter() {
+            if is_derived_from(child, parent) && checked.insert(child) {
+                if !note.may(sees, Act::See) {
+                    return Err(Refusal::new(ErrorCode::UserOnly, "Only the user can forget this note and all its copies."));
+                }
+                note.may_change(sees)?;
+                pending.push(child);
+            }
+        }
+    }
+    Ok(())
+}
 impl Handle<Memory> for MemoryForget {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about::<Self>(cx, Is::Shared, |sees| match &self.what {
-            NoteOrEntry::Note(note) => find(cx.model, sees, note).map(drop),
+            NoteOrEntry::Note(note) => find(cx.model, sees, note).and_then(|_| may_forget_copies(cx.model, sees, &note.note)),
             NoteOrEntry::Entry(entry) => timeline::forget::finds(cx, sees, entry).map(drop),
         })
     }
@@ -429,6 +624,7 @@ impl Handle<Memory> for MemoryForget {
         is_within_the_day(cx)?;
         let (sees, id) = (asked(cx), seen.note.clone());
         let note = find(cx.model, &sees, &seen)?.clone();
+        may_forget_copies(cx.model, &sees, &id)?;
         // (they stay: nobody has said that these are to be forgotten, too)
         let reaches = |its: &Owner| its.is_for(&note.owner) || note.owner.is_for(its);
         let same = notes(cx.model, &sees)?.filter(|(its, it)| **its != id && reaches(&it.owner) && folded(&it.text) == folded(&note.text));
@@ -515,7 +711,11 @@ fn replaced<'a>(id: ChangeId, cx: &'a Cx<'_>, sees: &Sees) -> Result<&'a Replace
     if ends().next().is_none() {
         return Err(Refusal::new(ErrorCode::Gone, "This note isn't there any more, so nothing was undone. If another one says the same, have that forgotten."));
     }
-    ends().try_for_each(|note| note.may_change(sees)).map(|()| it)
+    ends().try_for_each(|note| note.may_change(sees))?;
+    if it.was_forgotten {
+        may_forget_copies(cx.model, sees, &it.note)?;
+    }
+    Ok(it)
 }
 /// The ledger has this done, for whoever undoes a change of a note there.
 impl Handle<Memory> for MemoryUndo {

@@ -1,5 +1,7 @@
 //! Which chat, and which turns of it, a source in a note of v1's means.
 
+use std::collections::HashMap;
+
 use deckhand_core::memory::LINE_MAX;
 use deckhand_files::transcript::{Harness, Helper, Reader};
 use deckhand_protocol::{
@@ -23,13 +25,40 @@ pub struct Chat {
 /// what is hidden, so nobody can say here whether these are still the words. `None`: nobody knows for sure what it means, so it stays in
 /// the note as it is, as plain words.
 pub fn meant<'a>(source: &str, chats: &'a [Chat], turns: impl FnOnce(&'a Chat) -> Option<Vec<u32>>) -> Option<MemoryRef> {
-    let (name, cited) = source.split_once('#').map_or((source, None), |(name, cited)| (name, Some(cited)));
-    let has_name = |chat: &Chat| name.strip_prefix("sess_") == Some(&*name_of(&chat.path));
-    let chat = chats.iter().filter(|chat| has_name(chat)).min_by_key(|chat| plain(&chat.path) != chat.path)?;
-    // Neither may the old name be another chat's, nor the new one.
-    if chats.iter().any(|other| has_name(other) != (other.conversation == chat.conversation)) {
-        return None;
+    resolve(source, chats, &index(chats), turns)
+}
+
+/// An old name must name one conversation, and the new name must name just that old one.
+pub(super) fn index(chats: &[Chat]) -> HashMap<String, usize> {
+    let mut first = HashMap::new();
+    let mut names = HashMap::new();
+    for (i, chat) in chats.iter().enumerate() {
+        let name = name_of(&chat.path);
+        let previous = first.entry(name.clone()).or_insert(Some(i));
+        if let Some(old) = *previous {
+            if chats[old].conversation != chat.conversation {
+                *previous = None;
+            } else if plain(&chat.path) == chat.path {
+                *previous = Some(i);
+            }
+        }
+        let other = names.entry(&chat.conversation).or_insert_with(|| Some(name.clone()));
+        if other.as_ref() != Some(&name) {
+            *other = None;
+        }
     }
+    first
+        .into_iter()
+        .filter_map(|(name, i)| {
+            let i = i?;
+            names[&chats[i].conversation].is_some().then_some((name, i))
+        })
+        .collect()
+}
+
+pub(super) fn resolve<'a, T: AsRef<[u32]>>(source: &str, chats: &'a [Chat], index: &HashMap<String, usize>, turns: impl FnOnce(&'a Chat) -> Option<T>) -> Option<MemoryRef> {
+    let (name, cited) = source.split_once('#').map_or((source, None), |(name, cited)| (name, Some(cited)));
+    let chat = &chats[*index.get(name.strip_prefix("sess_")?)?];
     let the_chat = |turns| Some(MemoryRef::Chat(chat.conversation.clone(), turns));
     let number = |turn: &str| turn.parse::<usize>().ok().filter(|_| turn.bytes().all(|b| b.is_ascii_digit()) && !turn.starts_with('0'));
     let Some(cited) = cited else { return the_chat(None) };
@@ -40,7 +69,7 @@ pub fn meant<'a>(source: &str, chats: &'a [Chat], turns: impl FnOnce(&'a Chat) -
     let (first, last) = cited.split_once('-').unwrap_or((cited, cited));
     let (first, last) = (number(first)?, number(last)?);
     let all = turns(chat)?;
-    let now = |turn: usize| all.get(turn - 1).copied();
+    let now = |turn: usize| all.as_ref().get(turn - 1).copied();
     the_chat(Some(Turns::new(now(first)?, now(last)?)?))
 }
 
@@ -57,6 +86,11 @@ fn plain(path: &str) -> &str {
 /// The turns of a chat as v1 counted them: the first says which one v1's turn 1 is now, and so on. v1 passed over some lines, and
 /// what was said on one of these had no number. `lines`: without the `\n` only. `helper`: as `Harness::chat_at` says.
 pub fn turns<'a>(harness: Harness, helper: Option<&Helper>, lines: impl IntoIterator<Item = &'a [u8]>) -> Vec<u32> {
+    read(harness, helper, lines).1
+}
+
+/// The indexer's conversation name and the translated turns come from the same pass.
+pub(super) fn read<'a>(harness: Harness, helper: Option<&Helper>, lines: impl IntoIterator<Item = &'a [u8]>) -> (Option<String>, Vec<u32>) {
     let [mut now, mut then] = [(); 2].map(|()| Reader::new(harness, 0, helper));
     let mut turns = vec![];
     for line in lines {
@@ -72,7 +106,7 @@ pub fn turns<'a>(harness: Harness, helper: Option<&Helper>, lines: impl IntoIter
             }
         }
     }
-    turns
+    (now.about().conversation.clone(), turns)
 }
 
 /// Not a long line, with its `\r`, nor one with much in one another, nor one that doesn't begin at once or isn't text.

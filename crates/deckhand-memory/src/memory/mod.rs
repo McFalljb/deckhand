@@ -61,13 +61,13 @@ use crate::{
 };
 pub use access::{Act, Chat, Owner, Row, Sees, SignIn, Those, What, Whose, gets_to_its_project, looks_after_all};
 use access::{At, Route, Who};
-pub use forget::{Forgotten, brings_forgotten, is_forgotten_by, may_be_saved};
+pub use forget::{Forgotten, brings_forgotten, brings_forgotten_row, changed_note_id, forgotten, is_forgotten_by, may_be_saved};
 pub use index::{LINE_MAX, chats_are_in, finds, has_more, indexed, is_indexing, searched};
 pub use links::in_projects;
 use links::{Link, Pair};
-pub use note::{Author, From, Note, Replaced, Source, brings_note, is_within_the_day, notes, takes_at_start, told as owner_told};
+pub use note::{Archived, Author, Brought, From, Note, Replaced, Source, brings_history, brings_note, brings_notes, history, is_within_the_day, notes, takes_at_start, told as owner_told};
 pub use scan::{a_text, is_harmless};
-pub use timeline::{Block, Cover, Entry, Span, Timeline, block, brings, cover, entries, timelines};
+pub use timeline::{Block, Cover, Entry, Span, Timeline, block, brings, cover, entries, key as timeline_key, timelines};
 
 state! {
     pub struct Memory {
@@ -77,6 +77,8 @@ state! {
         /// What the next round of the index has to do first.
         owed: Kept<(), index::Owed> = "memory_index",
         notes: Kept<NoteId, Note> = "notes",
+        /// Archived and superseded notes kept as history, visible only to the user here and Atlas.
+        history: Kept<NoteId, Archived> = "notes_history",
         /// What each change of a note replaced.
         replaced: Kept<ChangeId, Replaced> = "notes_replaced",
         /// The last thing that the user decided about any note, or was asked about.

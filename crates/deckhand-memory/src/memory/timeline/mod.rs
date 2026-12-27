@@ -69,6 +69,9 @@ pub struct Timeline {
 pub struct Entry {
     pub at: Wall,
     pub by: Author,
+    /// The name the writer used, even when no local agent has that name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<From>,
     /// On one line, and `scan` has let it in.
@@ -78,7 +81,7 @@ pub struct Entry {
     agents: u32,
     /// It was forgotten by these changes, and nobody is told its text as long as there is one.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    gone_by: BTreeSet<ChangeId>,
+    pub(super) gone_by: BTreeSet<ChangeId>,
 }
 /// A block, as it is stored. One without a row waits, and nobody has ever summed it up.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -90,11 +93,12 @@ pub struct Block {
 }
 impl Entry {
     pub fn new(at: Wall, by: Author, chat: Option<From>, text: String) -> Self {
-        Self { at, by, chat, text, agents: 0, gone_by: BTreeSet::new() }
+        Self { at, by, actor: None, chat, text, agents: 0, gone_by: BTreeSet::new() }
     }
 }
 
-pub(super) fn key(id: &TimelineId, it: Span) -> String {
+/// Storage key for an entry (`width == 1`) or summary block (`width > 1`) in the far tables.
+pub fn key(id: &TimelineId, it: Span) -> String {
     if it.width == 1 { format!("{id}.{:010}", it.first) } else { format!("{id}.{:010}.{}", it.first, it.width) }
 }
 fn lost(it: impl std::fmt::Display) -> Refusal {

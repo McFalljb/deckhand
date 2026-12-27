@@ -104,10 +104,58 @@ fn bytes(path: &Path) -> io::Result<Vec<u8>> {
     })
 }
 
+/// Resolve all roots v1 searches for notes, atlas and skills, from `workspace.json`.
+pub(super) fn search_roots(v1: &V1) -> io::Result<Vec<PathBuf>> {
+    let workspace = match &v1.workspace {
+        Ok(w) if !w.lost.iter().any(|l| l.what.starts_with("settings.folders") || matches!(&*l.what, "settings" | "settings.home_dir" | "settings.notes_dir")) => Some(&w.it),
+        Err(Not::Missing) => None,
+        _ => return Err(io::Error::other("workspace.json: cannot establish the search roots")),
+    };
+    let mut roots = vec![];
+    if let Some(w) = workspace {
+        let main = Path::new(&w.settings.home_dir);
+        let folders = &w.settings.folders;
+        for configured in [&folders.memory, &folders.atlas] {
+            if !configured.is_empty() {
+                roots.push(resolved(Path::new(configured))?);
+            }
+        }
+        if !main.as_os_str().is_empty() {
+            for part in ["memory", "atlas", "skills"] {
+                roots.push(resolved(&main.join(part))?);
+            }
+        }
+    }
+    Ok(roots)
+}
+
+/// Verify that `v2`, `backups`, every `v2.kept-*`, and each `extra` destination lie outside every resolved v1 search root.
+pub(super) fn check_private(place: &Places, v1: &V1, extra: &[&Path]) -> io::Result<()> {
+    let roots = search_roots(v1)?;
+    let check = |dir: &Path| -> io::Result<()> {
+        let real = resolved(dir)?;
+        if roots.iter().any(|root| real.starts_with(root) || root.starts_with(&real)) {
+            return Err(io::Error::other(format!("v1 searches a private destination: {}", dir.display())));
+        }
+        Ok(())
+    };
+    let data = &place.folders.data;
+    for kept in names(data)?.iter().filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("v2.kept-")) {
+        check(kept)?;
+    }
+    for dir in ["backups", "v2", "v2/notes"] {
+        check(&data.join(dir))?;
+    }
+    for dir in extra {
+        check(dir)?;
+    }
+    Ok(())
+}
+
 impl Snapshot {
     pub fn of(place: &Places, v1: &V1) -> io::Result<Self> {
         let data = &place.folders.data;
-        let mut this = Self { excluded: EXCLUDED.iter().map(PathBuf::from).collect(), ..Self::default() };
+        let mut this = Self { excluded: EXCLUDED.iter().map(PathBuf::from).collect(), search: search_roots(v1)?, ..Self::default() };
         let workspace = match &v1.workspace {
             Ok(w) if !w.lost.iter().any(|l| l.what.starts_with("settings.folders") || matches!(&*l.what, "settings" | "settings.home_dir" | "settings.notes_dir")) => Some(&w.it),
             Err(Not::Missing) => None,
@@ -116,13 +164,7 @@ impl Snapshot {
         if let Some(w) = workspace {
             let main = Path::new(&w.settings.home_dir);
             let folders = &w.settings.folders;
-            if !folders.memory.is_empty() {
-                this.search.push(resolved(Path::new(&folders.memory))?);
-            }
             if !main.as_os_str().is_empty() {
-                for part in ["memory", "atlas", "skills"] {
-                    this.search.push(resolved(&main.join(part))?);
-                }
                 this.add(&resolved(&main.join("memory"))?, Path::new("notes"), 0)?;
             }
             if !folders.jobs.is_empty() || !main.as_os_str().is_empty() {

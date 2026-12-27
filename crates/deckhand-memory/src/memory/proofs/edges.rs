@@ -284,7 +284,7 @@ fn a_newer_note_stays_as_it_is() {
         assert_eq!(code(does(&mut desk, who, forget(note.clone()))), why);
         assert_eq!(code(does(&mut desk, who, MemoryNote { replace: Some(note.clone()), ..new("Use tabs.") })), why);
     }
-    assert_eq!(desk.tries(|cx| brings_note(cx, &note.note, a_note(Owner::Everyone, FACT))), Ok(false));
+    assert_eq!(desk.tries(|cx| brings_note(cx, &note.note, a_note(Owner::Everyone, FACT))), Ok(Brought::AlreadyThere));
     does(&mut desk, &mut window, everyones("Use tabs.")).unwrap();
     assert_eq!(desk.there.0.borrow().store[&newer.0], newer.1);
 }
@@ -690,7 +690,8 @@ fn a_pin_of_nobodys_takes_no_room() {
     let (mut desk, mut window) = a_desk();
     for n in 0..4 {
         let note = Note { pinned: true, ..a_note(Owner::Unknown, &format!("{n}{}", "a".repeat(900))) };
-        assert_eq!(desk.tries(|cx| brings_note(cx, &format!("note_a{n}").parse().unwrap(), note)), Ok(true));
+        let id: NoteId = format!("note_a{n}").parse().unwrap();
+        assert_eq!(desk.tries(|cx| brings_note(cx, &id, note)), Ok(Brought::Added(id.clone())));
     }
     does(&mut desk, &mut window, MemoryNote { pin: Some(true), ..everyones("Use tabs.") }).unwrap();
 }

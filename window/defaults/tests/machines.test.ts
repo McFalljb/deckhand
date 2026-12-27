@@ -76,8 +76,8 @@ describe("the machines", () => {
     expect(question()[1]).toContain("Its key may have changed");
     await change((v) => (v.workspaces.machines = v.workspaces.machines.filter(({ machine }: any) => machine !== id(2))));
     expect([question(), page().sure.is_open(), page().repairing, open()]).toEqual([undefined, false, "", ["Machines"]]);
-    await having(ROWS);
-    await press(`machines-repair-${id(2)}`);
+    // a second invalidated repair prompt in the same mounted panel without an intervening store update still closes
+    await press(`machines-repair-${id(5)}`);
     await change((v) => (v.settings.machines_on = false));
     expect([question(), page().sure.is_open(), page().repairing, nothings()]).toEqual([undefined, false, "", ["Machines are off"]]);
     await change((v) => (v.settings.machines_on = true));

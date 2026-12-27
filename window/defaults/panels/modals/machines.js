@@ -43,7 +43,7 @@ export class Machines {
     this.sure = OverlayState.new("modal");
     /** The machine that is to be paired again, once the user says so. @type {MachineRow["machine"] | ""} */
     this.repairing = "";
-    follow((s) => this.repairing !== "" && !repairable(s.views, this.repairing), (gone) => gone && this.unasked());
+    follow((s) => (this.repairing !== "" && !repairable(s.views, this.repairing) ? Symbol() : null), (gone) => gone && this.unasked());
     /** What is drawn beside the dialog, for Enter there is not the dialog's. */
     this.prompt = { draw: () => [this.ask.draw(), ...this.question()] };
     /** The machines that something is sent for. */

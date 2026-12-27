@@ -65,8 +65,13 @@ export default class Overlays extends View {
     this.question = null;
     /** The machine it asks about instead, to pair it again: by how that is while it asks (`questionNow`). @type {import("./machines.js").MachineRow["machine"] | ""} */
     this.repairing = "";
-    follow((s) => (this.repairing ? repairable(s.views, this.repairing) ?? "gone" : ""), (one) => {
-      if (one !== "gone") return;
+    const canRepair = (s, id) => {
+      const one = repairable(s.views, id);
+      return one && may({ offline: isOffline(s.ui), actions: s.views.actions }, "machine.repair") ? one : null;
+    };
+    this.canRepair = canRepair;
+    follow((s) => (this.repairing && !canRepair(s, this.repairing) ? Symbol() : null), (gone) => {
+      if (!gone) return;
       this.repairing = "";
       this.sure.dismiss();
     });
@@ -295,12 +300,11 @@ export default class Overlays extends View {
   /** What `sure` asks now. */
   questionNow() {
     if (!this.repairing) return this.question;
-    const one = repairable(store.getState().views, this.repairing);
+    const one = this.canRepair(store.getState(), this.repairing);
     if (!one) return null;
     const { command, ...question } = repair(one);
     const act = () => {
-      const s = store.getState();
-      if (repairable(s.views, one.machine) && may({ offline: isOffline(s.ui), actions: s.views.actions }, command.type)) void send(command);
+      if (this.canRepair(store.getState(), one.machine)) void send(command);
     };
     return { ...question, act };
   }

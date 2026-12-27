@@ -327,14 +327,13 @@ describe("the palette", () => {
         await settle();
         expect([layer.is_open(), named("ConfirmModal"), view.repairing]).toEqual([false, [], ""]);
       }
-      // a yes when it cannot be sent any more is none
+      // losing the link or the right to repair closes the prompt so no stale button stays enabled
       for (const hold of [() => setUi({ core: { state: "reconnecting" } }), () => show({ actions: { can: ["machine.connect"] } })]) {
         await ask();
+        const [{ args: [layer] }] = [asked()!];
         hold();
         await settle();
-        last(asked(), "on_confirm")(cx);
-        await settle();
-        expect([sent, toasts]).toEqual([[], []]);
+        expect([layer.is_open(), named("ConfirmModal"), view.repairing, sent, toasts]).toEqual([false, [], "", [], []]);
       }
     });
   });

@@ -198,7 +198,7 @@ impl Opening {
     }
     fn place(self, cx: &mut Cx<'_>, session: SessionId, side: Side, page: Page) -> Result<(TabReply, bool), Refusal> {
         let (tab, already) = show(cx, session, side, page, self.preview.is_some(), self.behind)?;
-        if !self.behind && self.position != Position::default() {
+        if (!self.behind || !already) && self.position != Position::default() {
             self.position.go(cx, tab);
         }
         Ok((TabReply { session, tab }, already))
@@ -403,8 +403,11 @@ fn link(cx: &Cx<'_>, it: &DocFollowLink) -> Result<Opening, Refusal> {
     if name.starts_with(['/', '~']) || name.contains([':', '?', '\\']) || name.chars().any(deckhand_protocol::text::unseen) {
         return Err(bad("Only relative file links and headings open here."));
     }
-    let (to, root) = if cx.caller.is_user() && cx.model.engine.data().inside("atlas/GUIDE.md").as_ref() == Some(&source.file) {
-        (Where::Session(session), source.file.folder().ok_or_else(outside)?)
+    let (to, root) = if cx.caller.is_user()
+        && let Some(atlas) = cx.model.engine.data().inside("atlas")
+        && atlas.way_to(&source.file).is_some()
+    {
+        (Where::Session(session), atlas)
     } else {
         destination(cx, Some(session), &source.file)?
     };

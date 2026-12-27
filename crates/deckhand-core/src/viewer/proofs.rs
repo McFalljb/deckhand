@@ -604,7 +604,11 @@ fn the_guide_follows_headings_and_siblings_but_never_escapes_its_folder() {
     let follow = |url: &str| DocFollowLink { tab, url: WebAddress::new(url).unwrap() };
     assert_eq!(it.does(follow("#help")).unwrap().tab, Some(tab));
     assert_eq!(it.desk.model()[super::Viewer].pages.get(&tab).unwrap().position.anchor, Some(Heading::new("help").unwrap()));
-    assert_ne!(it.does(follow("more.md#help")).unwrap().tab.unwrap(), tab);
+    let more = it.does(follow("more.md#help")).unwrap().tab.unwrap();
+    assert_ne!(more, tab);
+    assert_eq!(it.does(DocFollowLink { tab: more, url: WebAddress::new("#help").unwrap() }).unwrap().tab, Some(more));
+    assert_eq!(it.does(DocFollowLink { tab: more, url: WebAddress::new("GUIDE.md").unwrap() }).unwrap().tab, Some(tab));
+    assert_eq!(it.does(DocFollowLink { tab: more, url: WebAddress::new("../outside.md").unwrap() }).unwrap_err().code(), ErrorCode::OutsideProject);
     assert_eq!(it.does(follow("../outside.md")).unwrap_err().code(), ErrorCode::OutsideProject);
 }
 
@@ -673,12 +677,17 @@ fn file_show_answers_a_panel_press_once_with_the_tab_it_opened() {
     it.desk.asks(&mut it.window, action);
     let Some(CoreMessage::Call(call)) = it.desk.hears(&mut link).pop() else { panic!() };
     let CallWhat::Panel(panel) = call.what else { panic!() };
-    let show = |path| FileShow { press: Some(panel.press), ..shown(path) };
+    let show = |path| FileShow { press: Some(panel.press), line: Some(Positive::new(7).unwrap()), ..shown(path) };
     let tab = it.asks(&mut link, show("a.txt")).0.unwrap().tab;
+    assert_eq!(it.desk.model()[super::Viewer].pages.get(&tab).unwrap().position.line, Some(Positive::new(7).unwrap()));
     assert_eq!(it.asks(&mut link, show("sub/b.txt")).0.unwrap_err().code(), ErrorCode::Stale);
     it.desk.answers(&link, call.call, done());
     let Some(CoreMessage::Finished(result)) = it.desk.hears(&mut it.window).pop() else { panic!() };
     assert_eq!(result.answer.read::<PanelAction>().unwrap().tab, Some(tab));
     assert_eq!(it.asks(&mut link, show("a.txt")).0.unwrap_err().code(), ErrorCode::Stale);
+    // A later background `FileShow` on the already-open tab does not jump the user's position.
+    let second = it.asks(&mut link, FileShow { line: Some(Positive::new(99).unwrap()), ..shown("a.txt") }).0.unwrap().tab;
+    assert_eq!(second, tab);
+    assert_eq!(it.desk.model()[super::Viewer].pages.get(&tab).unwrap().position.line, Some(Positive::new(7).unwrap()));
     assert_eq!(it.desk.model()[super::Viewer].pages.iter().count(), 1);
 }

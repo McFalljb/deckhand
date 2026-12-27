@@ -366,11 +366,11 @@ fn whoever_may_see_nothing_gets_nothing_from_any_question() {
             _ => snapshots.clone().sum(),
         })
     };
-    // (whoever adds a question adds it here)
+    // (whoever adds a question adds it here. `tables` only says which columns there are)
     let source = include_str!("../../src/sqlite/memory/ask.rs");
     let questions: Vec<&str> =
         source.split("    pub fn ").skip(1).filter(|it| it.contains("(&self")).filter_map(|it| it.split_once("(&self").filter(|(name, _)| !name.contains('('))).map(|it| it.0).collect();
-    assert_eq!(questions, everything);
+    assert_eq!(questions.into_iter().filter(|name| *name != "tables").collect::<Vec<_>>(), everything);
 
     assert_eq!(asks(&Sees::nothing()), [0; 11]);
     // neither does a chat of one's own open anything if nobody has it, or if it is a project's

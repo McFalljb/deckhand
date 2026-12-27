@@ -3,10 +3,7 @@
 //!
 //! An address and a title are the page's own words, so here they lose what they may not have before anybody is told them.
 
-use std::{
-    net::{Ipv4Addr, Ipv6Addr},
-    ops::Range,
-};
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use deckhand_protocol::{
     caller::Caller,
@@ -17,8 +14,8 @@ use deckhand_protocol::{
     message::PageNews,
     number::Count,
     table::Table,
-    text::{Line, WebAddress, unseen},
-    view::{BrowserTab, TabRow, TabShows},
+    text::{FileArg, FileKind, Line, WebAddress, unseen},
+    view::{BrowserTab, PageAsks, TabRow, TabShows},
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +23,10 @@ use super::TabHost;
 use crate::{
     activity,
     engine::{Cx, LinkId},
-    model::{Model, place::Words},
+    model::{
+        Model,
+        place::{Place, Words},
+    },
     sessions::{Kind, Sessions},
     views::See,
 };
@@ -65,17 +65,41 @@ impl Page {
 pub struct Open {
     /// The window's link: its reports are numbered for as long as that is there. (An older window's is gone before a newer one says anything.)
     pub(super) link: LinkId,
-    number: Count,
-    pub document: Count,
+    pub(super) number: Count,
+    /// The last report by which the user had the page and hadn't before, or the other way round.
+    pub(super) handed: Count,
+    /// The last one that was there, if any was yet.
+    document: Option<Count>,
+    /// How many have been there, with that one.
+    documents: u64,
     pub page: BrowserTab,
+}
+impl Open {
+    fn is_loaded(page: &BrowserTab) -> bool {
+        !matches!(page.page, PageState::Unloaded | PageState::Waiting)
+    }
+    pub fn documents(&self) -> u64 {
+        self.documents
+    }
+    /// Which one somebody means who asks now: the one that is there, or else the next, which is loaded for them.
+    pub fn meant(open: Option<&Self>) -> u64 {
+        open.map_or(1, |open| if Self::is_loaded(&open.page) { open.documents } else { open.documents + 1 })
+    }
 }
 /// The window says how a page is. Of two reports the one with the higher number counts, whichever came last.
 pub fn report(cx: &mut Cx<'_>, it: PageNews) {
     let Some(link) = cx.model.engine.window() else { return };
     let its = &mut cx.model[TabHost];
     let Some(known) = its.pages.get(&it.tab) else { return };
-    if its.open.get(&it.tab).is_some_and(|open| it.number <= open.number) {
+    let before = its.open.get(&it.tab);
+    if before.is_some_and(|open| it.number <= open.number) {
         return;
+    }
+    let had = before.is_some_and(|open| open.page.taken_over == Some(true));
+    let handed = if had == (it.page.taken_over == Some(true)) { before.map_or(Count::default(), |open| open.handed) } else { it.number };
+    let (mut document, mut documents) = before.map_or((None, 0), |open| (open.document, open.documents));
+    if Open::is_loaded(&it.page) && document != Some(it.document) {
+        (document, documents) = (Some(it.document), documents + 1);
     }
     let (mut page, mut now) = (it.page, known.clone());
     // (one that isn't loaded can have no address to say, and is still at the one that it had)
@@ -87,7 +111,7 @@ pub fn report(cx: &mut Cx<'_>, it: PageNews) {
     if now != *known {
         its.pages.insert(it.tab, now);
     }
-    its.open.insert(it.tab, Open { link, number: it.number, document: it.document, page });
+    its.open.insert(it.tab, Open { link, number: it.number, handed, document, documents, page });
 }
 
 /// What each browser tab shows, for whoever looks.
@@ -110,7 +134,25 @@ fn shown(see: &See<'_>, tab: TabId, page: &Page, session: SessionId) -> BrowserT
     if !hears_of_files(see, session) {
         shown.downloads.iter_mut().flatten().for_each(|download| download.path = None);
     }
-    see.all(shown)
+    // (the name of a file can look like something else that a path may be)
+    let files = if let Some(PageAsks::Upload(it)) = &mut shown.asks { std::mem::take(&mut it.files) } else { vec![] };
+    let mut shown = see.all(shown);
+    if let Some(PageAsks::Upload(it)) = &mut shown.asks {
+        it.files = files.iter().map(|file| file_for(see, file)).collect();
+    }
+    shown
+}
+/// A path of the window's, for this reader: whoever isn't here gets its handle, or else its name.
+pub fn file_for(see: &See<'_>, file: &FileArg) -> FileArg {
+    if !see.is_elsewhere() || matches!(file.kind(), FileKind::Handle { .. }) {
+        return file.clone();
+    }
+    let name = || {
+        let name = file.as_str().trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+        // (one that begins with `@` would be a handle)
+        FileArg::new(name).or_else(|_| FileArg::new(format!("./{name}"))).unwrap_or_else(|_| FileArg::new(".").expect("a path"))
+    };
+    Place::new(file.as_str()).ok().and_then(|place| see.file_of(&place)).unwrap_or_else(name)
 }
 fn unloaded() -> BrowserTab {
     BrowserTab {
@@ -173,7 +215,9 @@ pub fn typed(text: &str) -> Result<WebAddress, Refusal> {
     let whole = match text.split_once("://") {
         _ if text.eq_ignore_ascii_case(BLANK) => BLANK.into(),
         Some((scheme, rest)) if scheme.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => match scheme.to_ascii_lowercase().as_str() {
-            "http" | "https" | "file" if !rest.is_empty() => text.into(),
+            // (a browser passes over more slashes, and would find a host where none is seen here)
+            "http" | "https" if !rest[..host_end(rest)].rsplit('@').next().unwrap_or_default().is_empty() => text.into(),
+            "file" if !rest.is_empty() => text.into(),
             "http" | "https" | "file" => return Err(none()),
             _ => return Err(not_opened()),
         },
@@ -213,9 +257,9 @@ fn scheme_for(text: &str) -> Option<&'static str> {
         let is_name = last.chars().count() >= 2 && !last.contains(|c: char| c.is_ascii_digit()) && !before.starts_with('.') && !before.is_empty();
         return (is_name && host.chars().all(|c| plain(c) || c == '.')).then_some("https");
     }
-    // One word is a machine in the same network, if a port or a path says that it is one.
+    // One word is a machine in the same network, if a port or a path says that it is one. (`why?` is a question.)
     let is_machine = host.is_ascii() && host.chars().all(plain) && !host.starts_with('-') && !host.ends_with('-') && (1..=63).contains(&host.len());
-    (is_machine && (port.is_some() || end < text.len())).then_some("http")
+    (is_machine && (port.is_some() || text[end..].starts_with('/'))).then_some("http")
 }
 /// An address as anybody may be told it, and as it is stored: without a name and a password, and without what can't be seen. Its query stays,
 /// or the page couldn't come back. One that is too long comes down to whose it is.
@@ -226,19 +270,34 @@ pub fn told(url: &str) -> String {
 }
 /// Whose page it is: two of one origin may read each other. All files are one.
 pub fn origin(url: &str) -> String {
-    let url = nameless(url);
-    let end = host_of(&url).map_or_else(|| url.find(':').map_or(url.len(), |at| at + 1), |host| host.end);
-    url[..end].to_lowercase()
+    let whose = match parts(url) {
+        Some((scheme, rest)) => [scheme, "//", &rest[..host_end(rest)]].concat(),
+        None => url[..url.find(':').map_or(url.len(), |at| at + 1)].into(),
+    };
+    whose.to_lowercase()
 }
 fn nameless(url: &str) -> String {
-    let host = host_of(url).unwrap_or(0..0);
-    let name = url[host.clone()].rfind('@').map_or(0, |at| at + 1);
-    [&url[..host.start], &url[host.start + name..]].concat()
+    parts(url).map_or_else(|| url.into(), |(scheme, rest)| [scheme, "//", rest].concat())
 }
-/// Where the host stands, with a name before it and a port behind it.
-fn host_of(url: &str) -> Option<Range<usize>> {
-    let start = url.find("://")? + 3;
-    Some(start..url[start..].find(['/', '\\', '?', '#']).map_or(url.len(), |end| start + end))
+/// What stands before the slashes (`https:`), and all from the host on, without a name before it. For a page on the web a browser takes
+/// any number of slashes there, also none, and `\` for one: whatever it takes for a host is one here, too.
+fn parts(url: &str) -> Option<(&str, &str)> {
+    let has = |at: usize, scheme: &str| url.get(at..at + scheme.len()).is_some_and(|it| it.eq_ignore_ascii_case(scheme));
+    let at = if has(0, "blob:") { "blob:".len() } else { 0 };
+    let web = ["http:", "https:"].into_iter().find(|scheme| has(at, scheme));
+    let (scheme, rest) = url.split_at(web.map(|scheme| at + scheme.len()).or_else(|| Some(url.find("://")? + 1))?);
+    let to_host = |rest: &str| rest.len() - rest.trim_start_matches(['/', '\\']).len();
+    let mut rest = &rest[if web.is_some() { to_host(rest) } else { 2 }..];
+    // (behind a name there can be more slashes, and then another one)
+    while let Some(name) = rest[..host_end(rest)].rfind('@') {
+        rest = &rest[name + 1..];
+        rest = &rest[if web.is_some() { to_host(rest) } else { 0 }..];
+    }
+    Some((scheme, rest))
+}
+/// Where a host ends that something begins with, with the port behind it.
+fn host_end(rest: &str) -> usize {
+    rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())
 }
 pub fn is_file(url: &str) -> bool {
     url.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))

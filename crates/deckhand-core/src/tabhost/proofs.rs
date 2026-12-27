@@ -4,33 +4,36 @@
 use std::time::Duration;
 
 use deckhand_protocol::{
-    caller::Caller,
+    caller::{AgentRole, Caller},
     command::{
-        Command,
-        desk::{RequestCancel, TabClose, TabFocus, TerminalOpenLink},
+        Command, CommandName, Replied,
+        desk::{AnsweredRequest, ConfirmAccept, RequestCancel, RequestOutcome, RequestOutcomeReply, TabClose, TabFocus, TerminalOpenLink},
         pages::*,
     },
     error::{
         ErrorCode::{self, *},
         Refusal,
     },
-    id::{AgentId, DownloadId, Session, SessionId, TabId},
-    message::{CallWhat, ClientMessage, CoreMessage, Final},
+    id::{AgentId, DownloadId, ProjectId, Session, SessionId, TabId},
+    message::{CallWhat, ClientMessage, CoreMessage, Final, Happened},
     number::Count,
-    policy::{Level, Reach},
+    policy::{Capability, Decision, Level, PolicyCapability, PolicyChange, Reach},
     text::{Text, WebAddress},
-    view::{BrowserTab, TabRow, TabShows, ViewName},
+    version::OrNew,
+    view::{BrowserTab, PageAsks, TabRow, TabShows, ViewName},
     which::OrAll,
 };
 use serde_json::{Value, json};
 
-use super::pages::{told, typed};
+use super::pages::{origin, told, typed};
 use crate::{
     engine::{
-        testing::{Desk, Ends, Heard, Someone, finished, for_agent, for_script, program},
+        testing::{Desk, Ends, Heard, Someone, a_machine, finished, for_agent, for_script, is_on, program},
         tokens::Token,
     },
+    model::place::Place,
     sessions::{self, Sessions, Viewer},
+    workspace::OpenIn,
 };
 
 const NAME: &str = concat!("ann", ":", "pass-1", "@");
@@ -64,6 +67,13 @@ fn read(tab: TabId) -> Command {
 fn click(tab: TabId) -> Command {
     BrowserClick { tab, at: Target::Point(Point { x: 1.0, y: 1.0 }), button: None, double: None, modifiers: None }.into()
 }
+fn logs(tab: TabId) -> [(Command, Value); 2] {
+    let of = |row: Value| json!({ "entries": [row], "next": 2, "recording": { "on": true, "began_now": false, "seconds": 300 } });
+    [
+        (BrowserConsole { tab, after: None, limit: None }.into(), of(json!({ "seq": 1, "level": "info", "text": "what-it-says" }))),
+        (BrowserNetwork { tab, after: None, limit: None }.into(), of(json!({ "seq": 1, "method": "GET", "url": "https://site.example/what-it-says", "kind": "fetch", "done": true }))),
+    ]
+}
 fn wait(tab: TabId) -> Command {
     BrowserWait { tab, until: PageEvent::Loaded(LoadedEvent {}), timeout_ms: None }.into()
 }
@@ -96,7 +106,6 @@ impl Pages {
         let called = |message| match message {
             CoreMessage::Call(call) => match call.what {
                 CallWhat::Tab(it) => (call.call, it.tab, it.command),
-                CallWhat::OpenOutside(it) => (call.call, tab(0), BrowserOpen { url: it.url, session: None }.into()),
                 other => panic!("{other:?}"),
             },
             other => panic!("{other:?}"),
@@ -284,6 +293,16 @@ fn what_the_user_has_is_refused_with_the_word_for_it() {
             assert_eq!(it.users(command)[0], Heard::Pending, "{said}, by the user");
         }
     }
+    // Nor does anybody but the user open a file as a page.
+    let mut it = Pages::new();
+    let (mut agent, tab) = (it.agent(2), it.opens(2, site));
+    let mut script = it.desk.program(Token { session: Some(session(2)), ..for_script() });
+    for url in ["file:///w/notes.html", "FILE:///w/notes.html"].map(at) {
+        for command in [Command::from(BrowserOpen { url: url.clone(), session: None }), BrowserNavigate { tab, url: url.clone() }.into()] {
+            assert_eq!([&mut agent, &mut script].map(|who| it.asks(who, command.clone())), [Err(PageNotAllowed); 2], "{command:?}");
+        }
+        assert_eq!(it.users(BrowserNavigate { tab, url })[0], Heard::Pending);
+    }
     // A field for a password only the window knows, and its word for it reaches whoever asked. Nobody says the text again.
     let mut it = Pages::new();
     let (mut agent, tab) = (it.agent(2), it.opens(2, site));
@@ -453,7 +472,10 @@ fn a_command_finds_its_page_and_only_its_user() {
     let mut it = Pages::new();
     let download = json!({ "download": "dl_1", "name": "a.zip", "received": 1, "done": true, "path": "/w/secret-place/a.zip" });
     let tab = it.opens(1, "https://site.example/");
-    it.says(tab, 1, "", page("file:///w/secret-place/x.html", json!({ "can_go_back": true, "can_go_forward": false, "downloads": [download] })));
+    let at_file = |back: bool| page("file:///w/secret-place/x.html", json!({ "can_go_back": back, "can_go_forward": !back, "downloads": [download] }));
+    it.says(tab, 1, "", at_file(false));
+    assert_eq!((it.user_does(BrowserForward { tab }, json!({})), it.users(BrowserBack { tab })), (Heard::Done, vec![Heard::Refused(NotNow)]));
+    it.says(tab, 1, "", at_file(true));
     assert_eq!((it.user_does(BrowserBack { tab }, json!({})), it.users(BrowserForward { tab })), (Heard::Done, vec![Heard::Refused(NotNow)]));
     let of = |n: u64| BrowserDownload { download: DownloadId::here(n), action: DownloadAction::Reveal };
     assert_eq!((it.user_does(of(1), json!({})), it.users(of(2))), (Heard::Done, vec![Heard::Refused(NotFound)]));
@@ -476,6 +498,25 @@ fn a_command_finds_its_page_and_only_its_user() {
     it.desk.may(2, Level::Free, Some(Reach::AllLocal));
     let mut agent = it.desk.program(Token { session: Some(session(2)), ..for_agent(2) });
     assert_eq!((it.asks(&mut agent, open.clone()), it.users(open)[0].clone()), (Err(UserOnly), Heard::Pending));
+    // Its own agent opens pages there and uses them. Nobody else's does, however far that reaches.
+    it.desk.may(3, Level::Free, Some(Reach::OwnSession));
+    let mut its_own = it.desk.program(Token { session: atlas, ..for_agent(3) });
+    let call = it.asks(&mut its_own, BrowserOpen { url: at("site.example"), session: None }).unwrap();
+    it.answers(call, json!({ "tab": "tab_1", "session": "ses_1" }));
+    assert_eq!(it.desk.answer(&mut its_own), finished(Heard::Done));
+    let there = it.rows().into_iter().find(|row| Some(row.session) == atlas).unwrap().tab;
+    it.says(there, 1, "", page_at("https://site.example/"));
+    for (command, reply) in agents_commands(there) {
+        assert_eq!(it.asks(&mut agent, command.clone()), Err(UserOnly), "{command:?}");
+        let call = it.asks(&mut its_own, command.clone()).unwrap();
+        it.answers(call, reply);
+        assert_eq!(it.desk.answer(&mut its_own), finished(Heard::Done), "{command:?}");
+    }
+}
+/// What an agent may do with a page.
+fn agents_commands(tab: TabId) -> Vec<(Command, Value)> {
+    // (from `zoom` on they are the user's)
+    each_command(tab).into_iter().take_while(|(command, _)| command["type"] != "browser.zoom").map(|(command, reply)| (serde_json::from_value(command).unwrap(), reply)).collect()
 }
 
 /// What is asked of a page, as it is, and what the window answers if it isn't only that it was done.
@@ -568,20 +609,36 @@ fn pages_need_the_window_of_this_machine() {
 fn what_is_read_is_the_readers_alone() {
     let mut it = Pages::new();
     let (mut agent, mut other, tab) = (it.agent(2), it.agent(1), it.opens(2, "https://site.example/"));
-    it.desk.says(&other, &ClientMessage::EventsSubscribe(serde_json::from_value(json!({})).unwrap()));
+    let mut listener = it.desk.program(for_script());
+    it.desk.says(&listener, &ClientMessage::EventsSubscribe(serde_json::from_value(json!({})).unwrap()));
     let call = it.asks(&mut agent, read(tab)).unwrap();
     it.answers(call, text_of("https://site.example/"));
     assert_eq!(it.desk.answer(&mut agent), finished(Heard::Done));
-    let entries = json!({ "entries": [{ "seq": 1, "level": "info", "text": "what-it-says" }], "next": 2, "recording": { "on": true, "began_now": false, "seconds": 300 } });
-    let call = it.asks(&mut agent, BrowserConsole { tab, after: None, limit: None }).unwrap();
-    it.answers(call, entries);
-    assert_eq!(it.desk.answer(&mut agent), finished(Heard::Done));
-    // Nor does anybody hear what stands in an address that somebody goes to.
-    it.users(BrowserNavigate { tab, url: at(&format!("https://{NAME}site.example/?code=c0de")) });
-    let heard = format!("{:?}{:?}", it.desk.hears(&mut other), it.window.views.views());
-    assert!(["what-it-says", NAME, "c0de"].iter().all(|text| !heard.contains(text)) && !format!("{:?}", it.desk.there.0.borrow().store).contains("what-it-says"), "{heard}");
-    // Another session's page isn't for this agent at all.
-    assert_eq!(it.asks(&mut other, read(tab)), Err(OutOfReach));
+    for (command, reply) in logs(tab) {
+        let call = it.asks(&mut agent, command).unwrap();
+        it.answers(call, reply);
+        assert_eq!(it.desk.answer(&mut agent), finished(Heard::Done));
+    }
+    // Nor does anybody hear what stands in an address that somebody goes to: only that they went, and in which tab.
+    let secret = at(&format!("https://{NAME}site.example/?code=c0de"));
+    assert_eq!(it.user_does(BrowserNavigate { tab, url: secret.clone() }, json!({})), Heard::Done);
+    assert_eq!(it.user_does(BrowserOpen { url: secret, session: Some(session(1)) }, json!({ "tab": "tab_1", "session": "ses_1" })), Heard::Done);
+    let events = it.desk.hears(&mut listener);
+    let went = |name: CommandName| events.iter().any(|it| matches!(it, CoreMessage::Event(it) if matches!(&it.what, Happened::Command(it) if it.command == OrNew::Known(name) && it.ok)));
+    assert!(went(CommandName::BrowserNavigate) && went(CommandName::BrowserOpen), "{events:?}");
+    let log = it.desk.there.0.borrow().happened.join("\n");
+    assert!(log.contains("browser.navigate") && log.contains("browser.open"), "{log}");
+    for told in [format!("{events:?}"), log] {
+        assert!(["what-it-says", NAME, "c0de"].iter().all(|text| !told.contains(text)), "{told}");
+    }
+    // (the tab that it opened is at that address)
+    for kept in [format!("{:?}", it.window.views.views()), format!("{:?}", it.desk.there.0.borrow().store)] {
+        assert!(kept.contains("c0de") && ["what-it-says", NAME].iter().all(|text| !kept.contains(text)), "{kept}");
+    }
+    // Another session's page isn't for this agent at all, whatever it would do with it.
+    for (command, _) in agents_commands(tab) {
+        assert_eq!(it.asks(&mut other, command.clone()), Err(OutOfReach), "{command:?}");
+    }
     it.desk.asks(&mut other, BrowserTabs { which: Some(OrAll::ALL) });
     assert_eq!(it.desk.answer(&mut other), Heard::Refused(OutOfReach));
     // Which of its logs are kept, the window says.
@@ -590,30 +647,69 @@ fn what_is_read_is_the_readers_alone() {
     assert_eq!(it.desk.reply::<BrowserTabs>(&mut agent).tabs[0].recording, [PageLog::Console]);
 }
 
-/// (whose, the link, whether the user wants it outside, and where it goes: a tab beside, the user's own browser, or nowhere)
+/// (whose, the link, whether the user wants it outside, and where it goes: a tab beside, the user's own browser with this address, or nowhere)
 #[test]
 fn a_terminals_link_opens_where_it_can_do_no_harm() {
-    let far: TabId = "tab_5@0707070707070707".parse().unwrap();
-    let site = "https://site.example/";
-    for (from, url, outside, end) in [
-        (tab(92), site, false, Ok(true)),
-        (tab(92), site, true, Ok(false)),
-        (tab(92), "mailto:ann@site.example", false, Ok(false)),
-        (far, site, false, Ok(false)),
-        (tab(92), "javascript:alert(1)", false, Err(PageNotAllowed)),
-        (tab(92), "file:///w/a.html", false, Err(PageNotAllowed)),
+    enum Goes {
+        Beside,
+        Outside(&'static str),
+        Nowhere(ErrorCode),
+    }
+    use Goes::*;
+    let (far, atlas): (TabId, _) = ("tab_5@0707070707070707".parse().unwrap(), tab(93));
+    let (site, named) = ("https://site.example/", format!(" https://{NAME}site.example/a?q=1 "));
+    let hidden = format!("https:///{NAME}site.example/");
+    for (from, url, outside, goes) in [
+        (tab(92), site, false, Beside),
+        (tab(92), site, true, Outside(site)),
+        (tab(92), &named, true, Outside("https://site.example/a?q=1")),
+        (far, site, false, Outside(site)),
+        (far, &named, false, Outside("https://site.example/a?q=1")),
+        (atlas, &named, false, Outside("https://site.example/a?q=1")),
+        (tab(92), "mailto:ann@site.example", false, Outside("mailto:ann@site.example")),
+        (far, " mailto:ann@site.example ", false, Outside("mailto:ann@site.example")),
+        (tab(92), "javascript:alert(1)", false, Nowhere(PageNotAllowed)),
+        (tab(92), "file:///w/a.html", false, Nowhere(PageNotAllowed)),
+        (far, "https://", false, Nowhere(BadArguments)),
+        (far, "https://a b", false, Nowhere(BadArguments)),
+        (far, &hidden, false, Nowhere(BadArguments)),
+        (tab(92), "https://a b", true, Nowhere(BadArguments)),
     ] {
         let mut it = Pages::new();
-        let said = it.users(TerminalOpenLink { tab: from, url: at(url), outside: Some(outside) });
-        let Ok(is_tab) = end else {
-            assert_eq!(said, [Heard::Refused(end.unwrap_err())], "{url}");
+        it.desk.does(|cx| {
+            for _ in 0..2 {
+                cx.new_id::<Session>();
+            }
+            let session = sessions::begin(cx, true);
+            sessions::put(cx, atlas, session, "sh", None);
+        });
+        let mut window = it.window.clone();
+        it.desk.asks(&mut window, TerminalOpenLink { tab: from, url: at(url), outside: Some(outside) });
+        let mut said = it.desk.hears(&mut window);
+        it.window = window;
+        if let Nowhere(code) = goes {
+            assert_eq!(said.drain(..).map(Heard::of).collect::<Vec<_>>(), [Heard::Refused(code)], "{url}");
             continue;
+        }
+        let call = said.into_iter().find_map(|it| if let CoreMessage::Call(call) = it { Some(call) } else { None }).unwrap();
+        let sessions = if let Outside(want) = goes {
+            assert!(matches!(&call.what, CallWhat::OpenOutside(asked) if asked.url.as_str() == want), "{from} {url}: {call:?}");
+            it.answers(call.call, json!({}));
+            vec![]
+        } else {
+            it.answers(call.call, json!({ "tab": "tab_1", "session": "ses_1" }));
+            vec![session(2)]
         };
-        let [Heard::Pending, Heard::Called(call)] = said[..] else { panic!("{said:?}") };
-        it.answers(call, if is_tab { json!({ "tab": "tab_1", "session": "ses_1" }) } else { json!({}) });
         it.desk.hears(&mut it.window);
-        assert_eq!(it.rows().iter().map(|row| row.session).collect::<Vec<_>>(), if is_tab { vec![session(2)] } else { vec![] }, "{from} {url} {outside}");
+        assert_eq!(it.rows().iter().map(|row| row.session).collect::<Vec<_>>(), sessions, "{from} {url} {outside}");
     }
+    // A window without a browser: then the user's own gets it.
+    let mut it = Pages::new();
+    let said = it.users(TerminalOpenLink { tab: tab(92), url: at(&named), outside: None });
+    let [Heard::Pending, Heard::Called(call)] = said[..] else { panic!("{said:?}") };
+    it.refuses(call, Unsupported);
+    let said = it.desk.hears(&mut it.window);
+    assert!(matches!(&said[..], [CoreMessage::Call(call)] if matches!(&call.what, CallWhat::OpenOutside(asked) if asked.url.as_str() == "https://site.example/a?q=1")), "{said:?}");
 }
 
 /// v1's cases, and what they missed.
@@ -639,12 +735,32 @@ fn what_somebody_types_becomes_an_address() {
         ("100.101.102.103:3001", "http://100.101.102.103:3001"),
         ("NUC:3001/x", "http://NUC:3001/x"),
         ("nuc/", "http://nuc/"),
+        ("nuc/?a", "http://nuc/?a"),
+        ("nuc:3001?a#b", "http://nuc:3001?a#b"),
     ] {
         assert_eq!(typed(text).unwrap().as_str(), want, "{text}");
     }
     let named = format!("{NAME}site.example");
-    let refused =
-        ["how to bake bread", "word", "a.b1", "a.c", ".site.example", "site.example.", "host:port", "host:123456", "-nuc:3001", "nu_c:3001", "nuc:", "[::1", "1.2.3.4x", "https://", "un_der.example"];
+    let refused = [
+        "how to bake bread",
+        "word",
+        "a.b1",
+        "a.c",
+        ".site.example",
+        "site.example.",
+        "host:port",
+        "host:123456",
+        "-nuc:3001",
+        "nu_c:3001",
+        "nuc:",
+        "[::1",
+        "1.2.3.4x",
+        "https://",
+        "un_der.example",
+        "why?",
+        "c#",
+        "why?not/this",
+    ];
     let schemes = ["javascript:alert(1)", "data:text/html,x", "about:config", "chrome://settings", "ftp://site.example", "view-source:https://site.example"];
     for text in refused.into_iter().chain(schemes).chain([&*named, "127.0.0.1@evil.example", "https://si\u{202e}te.example"]) {
         assert!(typed(text).is_err(), "{text}");
@@ -668,5 +784,231 @@ fn an_address_is_told_without_a_name_and_a_password() {
     ];
     for (url, want) in cases {
         assert_eq!(told(&url), want, "{}", &url[..url.len().min(80)]);
+    }
+}
+
+/// However a browser would find it, a name before the host is none that anybody is told.
+#[test]
+fn no_slash_before_a_host_hides_a_name() {
+    for before in ["https://", "https:///", "https:////", "https://\\", "https:\\/", "https:/", "https:"] {
+        let url = format!("{before}{NAME}site.example/p?q=1");
+        assert_eq!((told(&url).as_str(), origin(&url).as_str()), ("https://site.example/p?q=1", "https://site.example"), "{url}");
+        assert_ne!(origin(&url), origin(&format!("{before}other.example/p")));
+        assert_eq!(typed(&url).is_ok(), before == "https://", "{url}");
+    }
+    for (url, want) in [
+        (format!("HTTP:///{NAME}site.example"), "HTTP://site.example"),
+        (format!("blob:https:///{NAME}site.example/1"), "blob:https://site.example/1"),
+        (format!("https://ann@/\\{NAME}site.example/p"), "https://site.example/p"),
+        (format!("https://{}site.example/p", "a@/".repeat(20_000)), "https://site.example/p"),
+        ("file:///w/p@th.html".into(), "file:///w/p@th.html"),
+    ] {
+        assert_eq!((told(&url).as_str(), told(want).as_str()), (want, want));
+    }
+    // Neither is it stored, shown, nor said again.
+    let mut it = Pages::new();
+    let (mut agent, tab) = (it.agent(2), it.opens(2, "https://site.example/"));
+    let secret = format!("https:///{NAME}site.example/p?q=1");
+    assert_eq!(it.asks(&mut agent, BrowserOpen { url: at(&secret), session: None }), Err(BadArguments));
+    it.says(tab, 1, "", page(&secret, json!({ "popup": { "ask": "ask_1", "url": secret } })));
+    let page = it.row(tab).1;
+    assert_eq!((page.url.as_str(), page.popup.unwrap().url.as_str()), ("https://site.example/p?q=1", "https://site.example/p?q=1"));
+    let call = it.asks(&mut agent, read(tab)).unwrap();
+    it.answers(call, text_of(&secret));
+    let said = format!("{:?}{:?}", it.desk.hears(&mut agent), it.desk.there.0.borrow().store);
+    assert!(said.contains("https://site.example/p?q=1") && !said.contains(NAME), "{said}");
+}
+
+/// Whoever isn't here is told no folders, whatever a file is called. (`@` begins what stands for a folder.)
+#[test]
+fn whoever_isnt_here_sees_the_files_of_an_upload_by_their_names() {
+    let mut it = Pages::new();
+    let tab = it.opens(1, "https://site.example/");
+    let work = Place::new("/home/ada/work").unwrap();
+    it.desk.does(|cx| cx.show_folder(&work));
+    let mut others = [it.desk.browser(), it.desk.pairs(a_machine()).unwrap()];
+    others.iter_mut().for_each(|other| it.desk.watch(other, &[ViewName::Tabs]));
+    let files = ["/tmp/@report.pdf", "/tmp/a report.pdf", "/home/ada/work/@a.md", "~/@b.md", &format!("/{}", "@".repeat(4_095))];
+    it.says(tab, 1, "", page("https://site.example/", json!({ "asks": { "asks": "upload", "ask": "ask_1", "files": files, "by": "an agent", "origin": "https://site.example" } })));
+    let shown = |tabs: &Someone| {
+        let TabShows::Browser(page) = &tabs.views.views().tabs.as_ref().unwrap().0[&tab].shows else { panic!() };
+        let Some(PageAsks::Upload(it)) = &page.asks else { panic!() };
+        it.files.iter().map(|file| file.as_str().to_string()).collect::<Vec<_>>()
+    };
+    for other in &mut others {
+        it.desk.hears(other);
+        let shown = shown(other);
+        assert_eq!([&shown[0], &shown[1], &shown[3], &shown[4]], ["./@report.pdf", "a report.pdf", "./@b.md", "."]);
+        assert!(shown[2].starts_with('@') && shown[2].ends_with("/@a.md") && !shown[2].contains("work"), "{shown:?}");
+    }
+    assert_eq!(it.calls(), []);
+    assert_eq!(shown(&it.window), files);
+}
+
+/// The window gets whole paths, of what the caller means by theirs. Whoever isn't here can name only what they were shown.
+#[test]
+fn files_for_a_page_are_those_that_the_caller_means() {
+    let mut it = Pages::new();
+    let (mut agent, tab) = (it.agent(1), it.opens(1, "https://site.example/"));
+    let work = Place::new("/home/ada/work").unwrap();
+    it.desk.does(|cx| sessions::works_in(cx, session(1), OpenIn { folder: work.clone(), project: None, alone: false }));
+    it.desk.does(|cx| cx.show_folder(&work));
+    let uploads = |paths: &[&str]| serde_json::from_value::<Command>(json!({ "type": "browser.upload", "tab": tab, "selector": "a", "paths": paths })).unwrap();
+    let handle = it.desk.model().engine.handle(&work.inside("b.md").unwrap()).unwrap();
+    let goes = |it: &mut Pages, who: &mut Someone, paths: &[&str]| {
+        it.desk.asks(who, uploads(paths));
+        match it.desk.answer(who) {
+            Heard::Pending => Ok(it.call().2),
+            Heard::Refused(code) => Err(code),
+            other => panic!("{other:?}"),
+        }
+    };
+    let whole = ["/home/ada/work/build/report.pdf", "/home/ada/a.md", "/srv/c.md", "/home/ada/work/b.md"];
+    assert_eq!(goes(&mut it, &mut agent, &["build/report.pdf", "~/a.md", "/srv/x/../c.md", &handle]), Ok(uploads(&whole)));
+    assert_eq!(goes(&mut it, &mut agent, &["a.md", "../../../etc/passwd"]), Err(NotFound));
+    for mut other in [it.desk.browser(), it.desk.pairs(a_machine()).unwrap()] {
+        assert_eq!(goes(&mut it, &mut other, &[&handle, "build/report.pdf"]), Ok(uploads(&[whole[3], whole[0]])));
+        for path in ["/home/ada/work/b.md", "~/a.md", "/etc/passwd"] {
+            assert_eq!(goes(&mut it, &mut other, &[&handle, path]), Err(NotFound), "{path}");
+        }
+    }
+}
+
+/// Which pages come before the answer: to a tab whose page isn't loaded, or by what somebody does there.
+#[test]
+fn an_answer_is_of_the_page_that_was_loaded_for_it() {
+    const HERE: &str = "https://site.example/a";
+    const OTHER: &str = "https://other.example/a";
+    const THIRD: &str = "https://third.example/a";
+    let restored = |it: &mut Pages, _: TabId| {
+        it.desk.restart(Ends::Killed);
+        it.window = it.desk.window();
+        it.looks();
+    };
+    let let_go = |it: &mut Pages, tab: TabId| it.says(tab, 1, "", page(HERE, json!({ "page": "unloaded" })));
+    let stays = |_: &mut Pages, _: TabId| {};
+    type Before<'a> = &'a dyn Fn(&mut Pages, TabId);
+    type Case<'a> = (Before<'a>, fn(TabId) -> Command, &'a [(u32, &'a str)], Value, bool);
+    let cases: [Case; 14] = [
+        (&restored, read, &[(5, HERE)], text_of(HERE), true),
+        (&restored, read, &[(5, HERE), (5, HERE)], text_of(HERE), true),
+        (&restored, read, &[(5, HERE), (6, HERE)], text_of(HERE), false),
+        (&restored, read, &[], text_of(HERE), false),
+        (&let_go, read, &[(2, HERE)], text_of(HERE), true),
+        (&let_go, read, &[(2, HERE), (3, HERE)], text_of(HERE), false),
+        (&restored, click, &[(5, HERE), (6, OTHER)], after(OTHER, true), true),
+        (&restored, click, &[(5, HERE), (6, OTHER), (7, OTHER)], after(OTHER, true), false),
+        (&stays, click, &[], after(OTHER, true), true),
+        (&stays, click, &[(1, HERE)], after(HERE, true), true),
+        (&stays, click, &[(2, OTHER)], after(OTHER, true), true),
+        (&stays, click, &[(2, THIRD)], after(OTHER, true), false),
+        (&stays, click, &[(2, OTHER), (3, THIRD)], after(OTHER, true), false),
+        (&stays, click, &[(2, OTHER), (3, OTHER)], after(OTHER, true), false),
+    ];
+    for (n, (before, command, come, reply, counts)) in cases.into_iter().enumerate() {
+        let mut it = Pages::new();
+        let tab = it.opens(2, HERE);
+        before(&mut it, tab);
+        let mut agent = it.agent(2);
+        let call = it.asks(&mut agent, command(tab)).unwrap();
+        come.iter().for_each(|(document, url)| it.says(tab, *document, "", page_at(url)));
+        it.answers(call, reply);
+        assert_eq!(it.desk.answer(&mut agent), finished(if counts { Heard::Done } else { Heard::Refused(PageChanged) }), "case {n}");
+    }
+}
+
+/// (what the user does, what the window says before it answers that, and whether they have the page then)
+#[test]
+fn what_the_window_says_later_of_who_has_the_page_holds() {
+    for (on, said, has) in [
+        (false, vec![], false),
+        (false, vec![true], true),
+        (false, vec![false], false),
+        (false, vec![false, true], true),
+        (true, vec![], true),
+        // (from before it heard of it)
+        (true, vec![false], true),
+        (true, vec![true], true),
+        (true, vec![true, false], false),
+    ] {
+        let mut it = Pages::new();
+        let (mut agent, tab) = (it.agent(2), it.opens(2, "https://site.example/"));
+        let taken = |on: bool| page("https://site.example/", json!({ "taken_over": on }));
+        it.says(tab, 1, "", taken(!on));
+        let [Heard::Pending, Heard::Called(call)] = it.users(BrowserTakeOver { tab, on })[..] else { panic!() };
+        said.iter().for_each(|on| it.says(tab, 1, "", taken(*on)));
+        it.answers(call, json!({}));
+        it.desk.hears(&mut it.window);
+        assert_eq!((it.row(tab).1.taken_over, it.asks(&mut agent, read(tab)).err()), (Some(has), has.then_some(UserHasControl)), "{on} {said:?}");
+    }
+}
+
+/// What a page may open, the one that comes after it may not.
+#[test]
+fn a_blocked_page_opens_only_from_the_one_that_asked_for_it() {
+    const FILE: &str = "file:///w/index.html";
+    const SITE: &str = "https://site.example/";
+    for (opener, opens, then, comes) in [
+        (FILE, "file:///w/a.html", Some((1, FILE)), true),
+        (FILE, "file:///w/a.html", Some((2, SITE)), false),
+        (FILE, "file:///w/a.html", Some((2, FILE)), false),
+        (SITE, "https://popup.example/", None, true),
+        (SITE, "https://popup.example/", Some((2, "https://other.example/")), false),
+    ] {
+        let mut it = Pages::new();
+        let tab = it.opens(1, opener);
+        it.says(tab, 1, "", page(opener, json!({ "popup": { "ask": "ask_1", "url": opens } })));
+        let said = it.users(BrowserAnswerPopup { tab, ask: "ask_1".parse().unwrap(), open: true });
+        let [Heard::Pending, Heard::Called(call)] = said[..] else { panic!("{said:?}") };
+        if let Some((document, url)) = then {
+            it.says(tab, document, "", page_at(url));
+        }
+        it.answers(call, json!({}));
+        let end = finished(if comes { Heard::Done } else { Heard::Refused(Gone) });
+        assert_eq!((it.desk.heard(&mut it.window), it.rows().len()), (vec![end], if comes { 2 } else { 1 }), "{opener} {then:?}");
+    }
+}
+
+/// Where a script comes from is an address like any other.
+#[test]
+fn a_log_is_told_without_names_and_folders() {
+    let mut it = Pages::new();
+    let tab = it.opens(1, "https://site.example/");
+    let row = |source: &str| json!({ "seq": 1, "level": "info", "text": "said", "source": source });
+    let sources = [&format!("https://{NAME}site.example/app.js?v=1"), "file:///home/ada/secret-place/app.js", ""].map(row);
+    let reply = json!({ "entries": sources, "next": 2, "recording": { "on": true, "began_now": false, "seconds": 300 } });
+    for (mut who, file) in [(it.agent(1), "file:///home/ada/secret-place/app.js"), (it.desk.browser(), "file:app.js")] {
+        let call = it.asks(&mut who, BrowserConsole { tab, after: None, limit: None }).unwrap();
+        it.answers(call, reply.clone());
+        let CoreMessage::Finished(end) = it.desk.hears(&mut who).remove(0) else { panic!() };
+        let told: Vec<_> = end.answer.read::<BrowserConsole>().unwrap().entries.into_iter().map(|row| row.source.unwrap()).collect();
+        assert_eq!(told, ["https://site.example/app.js?v=1", file, ""]);
+    }
+}
+
+/// Also once the user had to agree to it: a request that somebody agreed to is written down, and what a page says is not.
+#[test]
+fn what_is_read_after_a_yes_is_written_down_nowhere() {
+    let mut it = Pages::new();
+    let tab = it.opens(2, "https://site.example/");
+    it.agent(2);
+    let asks = PolicyChange::Capability(PolicyCapability { role: AgentRole::TabAgent, capability: Capability::Browser, decision: Decision::Ask });
+    it.desk.does(|cx| is_on(cx, AgentId::here(2), ProjectId::here(2), Level::Free, vec![asks]));
+    let mut agent = it.desk.program(Token { session: Some(session(2)), tab: Some(self::tab(92)), ..for_agent(2) });
+    it.desk.watch(&mut it.window, &[ViewName::Tabs, ViewName::Panes, ViewName::Confirmations]);
+    for (command, reply) in [(read(tab), text_of("https://site.example/"))].into_iter().chain(logs(tab)) {
+        let request = it.desk.asks(&mut agent, command.clone());
+        assert!(matches!(it.desk.answer(&mut agent), Heard::Asks(..)), "{command:?}");
+        let (ask, _, token) = it.desk.question(&mut it.window).unwrap();
+        let said = it.users(ConfirmAccept { ask, token });
+        let [Heard::Done, Heard::Called(call)] = said[..] else { panic!("{said:?}") };
+        it.answers(call, reply);
+        let said = format!("{:?}", it.desk.hears(&mut agent));
+        assert!(said.contains("what-it-says"), "whoever asked has it: {said}");
+        it.desk.asks(&mut agent, RequestOutcome { request });
+        let outcome = it.desk.reply::<RequestOutcome>(&mut agent);
+        assert!(matches!(&outcome, RequestOutcomeReply::Done(AnsweredRequest { answer }) if matches!(**answer, Replied::Untold(_))), "{outcome:?}");
+        let store = format!("{:?}", it.desk.there.0.borrow().store);
+        assert!(store.contains(&request.to_string()) && !store.contains("what-it-says"), "{store}");
     }
 }

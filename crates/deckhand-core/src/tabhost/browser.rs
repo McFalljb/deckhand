@@ -16,6 +16,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AskId, TabId},
     message::{CallWhat, OpenOutside},
+    number::Count,
     policy::Reach,
     text::WebAddress,
     view::PageAsks,
@@ -25,12 +26,13 @@ use deckhand_protocol::{
 use super::{
     TabHost,
     pages::{self, Page},
-    route::{self, Does, New, OfPage},
+    route::{self, Asked, Does, New, OfPage},
 };
 use crate::{
     engine::{Cx, Handle, Outcome, Step, on},
     model::place::{Place, Words},
     sessions::{Kind, Sessions, Side, Viewer},
+    workspace,
 };
 
 /// What is asked of the window as it is. `|cx, tab, reply|`: what the core notes of the answer.
@@ -75,10 +77,10 @@ of_page! {
     BrowserScreenshot: about_tab Looks, |cx, _tab, it| {
         if let (true, Ok(place)) = (cx.see().is_elsewhere(), Place::new(it.path.as_str())) {
             place.folder().iter().for_each(|folder| cx.show_folder(folder));
-            it.path = cx.see().file(&place);
+            it.path = pages::file_for(&cx.see(), &it.path);
         }
     };
-    BrowserConsole: about_tab Looks;
+    BrowserConsole: about_tab Looks, |cx, _tab, it| it.entries.iter_mut().filter_map(|row| row.source.as_mut()).for_each(|source| *source = pages::told_to(&cx.see(), source));
     BrowserNetwork: about_tab Looks, |cx, _tab, it| it.entries.iter_mut().for_each(|row| row.url = pages::told_to(&cx.see(), &row.url));
 
     BrowserClick: about_tab Acts, at |it| after(&it.page), |cx, _tab, it| cleans(cx, &mut it.page);
@@ -87,7 +89,7 @@ of_page! {
     BrowserPress: about_tab Acts, at |it| after(&it.page), |cx, _tab, it| cleans(cx, &mut it.page);
     BrowserScroll: about_tab Acts, at |it| after(&it.page), |cx, _tab, it| cleans(cx, &mut it.page);
     BrowserSelect: about_tab Acts, at |it| after(&it.page), |cx, _tab, it| cleans(cx, &mut it.page);
-    BrowserUpload: about_tab Acts, at |it| after(&it.page), |cx, _tab, it| cleans(cx, &mut it.page);
+    BrowserUpload: itself Acts, at |it| after(&it.page), |cx, _tab, it| cleans(cx, &mut it.page);
 
     BrowserZoom: its_user Turns;
     BrowserFind: its_user Turns;
@@ -102,6 +104,20 @@ fn after(page: &PageAfter) -> (&str, bool) {
 }
 fn cleans(cx: &Cx<'_>, page: &mut PageAfter) {
     page.url = pages::told_to(&cx.see(), &page.url);
+}
+
+/// The window gets whole paths. One that begins nowhere is in the folder of the caller's session, and for whoever is in none in that of
+/// the tab's.
+impl Handle<TabHost> for BrowserUpload {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        route::about_tab(cx, self.tab)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Self::Reply> {
+        let session = cx.at().1.unwrap_or(route::tab(cx, self.tab)?.session);
+        let base = workspace::worked_in(cx.model, session);
+        let paths = self.paths.as_slice().iter().map(|path| Ok(cx.place(path, base)?.told().into())).collect::<Result<Vec<_>, Refusal>>()?;
+        route::asks(cx, Self { paths: paths.try_into().expect("there was one"), ..self })
+    }
 }
 
 // ---- where a page goes
@@ -216,19 +232,28 @@ impl Handle<TabHost> for BrowserTakeOver {
         route::its_user(cx, self.tab)
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        cx.wait(on::window(self.tab, self.clone()), Takes(self))
+        let since = cx.model[TabHost].open.get(&self.tab).map_or(Count::default(), |open| open.number);
+        cx.wait(on::window(self.tab, self.clone()), Takes { tab: self.tab, on: self.on, since })
     }
 }
 #[derive(Debug, Clone, PartialEq)]
-struct Takes(BrowserTakeOver);
+struct Takes {
+    tab: TabId,
+    on: bool,
+    /// The last report before that.
+    since: Count,
+}
 impl Step for Takes {
     type Came = Done;
     type Reply = Done;
-    /// It counts from here on, and not only once the window says how the page is.
+    /// It counts from here on, and not only once the window says how the page is. What it has said since is newer: also that the user still
+    /// has it, or again. Only that nobody has it yet can be from before it heard of this.
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Done, Refusal>) -> Outcome<Done> {
         came?;
-        if let Some(open) = cx.model[TabHost].open.change(&self.0.tab) {
-            open.page.taken_over = Some(self.0.on);
+        if let Some(open) = cx.model[TabHost].open.change(&self.tab)
+            && self.since >= if self.on { open.handed } else { open.number }
+        {
+            open.page.taken_over = Some(self.on);
         }
         Ok(Done {}.into())
     }
@@ -307,21 +332,22 @@ impl Handle<TabHost> for BrowserAnswerPopup {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<PopupReply> {
         awaits(cx, self.tab, self.clone())?;
         if !self.open {
-            return cx.wait(on::window(self.tab, self.clone()), Popup { opener: self.tab, ask: self.ask, new: None });
+            return cx.wait(on::window(self.tab, self.clone()), Popup { opener: self.tab, ask: self.ask, opens: None });
         }
         let asked = cx.model[TabHost].open.get(&self.tab).and_then(|open| open.page.popup.clone()).expect("it was just looked at");
         let address = route::popup_address(cx, self.tab, &asked.url).ok_or_else(pages::not_opened)?;
         let session = route::tab(cx, self.tab)?.session;
         let new = New { beside: Some(self.tab), ..New::of(cx, session, &address) };
-        cx.wait(on::window(new.tab, self.clone()), Popup { opener: self.tab, ask: self.ask, new: Some(new) })
+        let from = Asked::now(cx, self.tab, Does::Looks)?;
+        cx.wait(on::window(new.tab, self.clone()), Popup { opener: self.tab, ask: self.ask, opens: Some((from, new)) })
     }
 }
-/// `new`: the tab that the window has put its page into.
+/// `opens`: the page that asked for it, and the tab that the window has put the new one into.
 #[derive(Debug, Clone, PartialEq)]
 struct Popup {
     opener: TabId,
     ask: AskId,
-    new: Option<New>,
+    opens: Option<(Asked, New)>,
 }
 impl Step for Popup {
     type Came = PopupReply;
@@ -331,8 +357,10 @@ impl Step for Popup {
         if let Some(open) = cx.model[TabHost].open.change(&self.opener) {
             open.page.popup.take_if(|popup| popup.ask == self.ask);
         }
-        let tab = self.new.as_ref().map(|new| new.tab);
-        if let Some(new) = self.new {
+        let tab = self.opens.as_ref().map(|(_, new)| new.tab);
+        if let Some((from, new)) = self.opens {
+            // (what one page may open, the next one may not)
+            from.counts(cx, None).map_err(|_| Refusal::new(ErrorCode::Gone, "The page that asked for it isn't there any more."))?;
             let page = Page::new(&new.address, cx.caller);
             new.opens(cx, page)?;
         }
@@ -358,14 +386,17 @@ impl Handle<TabHost> for TerminalOpenLink {
         if !is_mail && !has("http://") && !has("https://") {
             return Err(Refusal::new(ErrorCode::PageNotAllowed, "A terminal's links open only with http, https and mailto."));
         }
+        let url = if is_mail { WebAddress::new(url).expect("a part of one") } else { pages::typed(url)? };
+        // (whoever printed it gives nobody's name to another program)
+        let outside = if is_mail { url.clone() } else { WebAddress::new(pages::told(url.as_str())).expect("it is no longer") };
         let session = if self.tab.machine.is_none() { Some(cx.model[Sessions].tab(self.tab)?.session) } else { None };
         let session = session.filter(|session| cx.model[Sessions].session(*session).is_ok_and(|it| !it.is_atlas()));
         match session.filter(|_| !is_mail && self.outside != Some(true)) {
             Some(session) => {
-                let new = New::of(cx, session, &pages::typed(url)?);
-                cx.wait(new.asks(), Link { new, url: self.url })
+                let new = New::of(cx, session, &url);
+                cx.wait(new.asks(), Link { new, outside })
             }
-            None => goes_outside(cx, self.url),
+            None => goes_outside(cx, outside),
         }
     }
 }
@@ -375,7 +406,8 @@ fn goes_outside(cx: &mut Cx<'_>, url: WebAddress) -> Outcome<Done> {
 #[derive(Debug, Clone, PartialEq)]
 struct Link {
     new: New,
-    url: WebAddress,
+    /// For the user's own browser.
+    outside: WebAddress,
 }
 impl Step for Link {
     type Came = TabReply;
@@ -383,7 +415,7 @@ impl Step for Link {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<TabReply, Refusal>) -> Outcome<Done> {
         match came {
             // (a window that was built without a browser)
-            Err(why) if why.code() == ErrorCode::Unsupported => goes_outside(cx, self.url),
+            Err(why) if why.code() == ErrorCode::Unsupported => goes_outside(cx, self.outside),
             Err(why) => Err(why),
             Ok(_) => {
                 let page = Page::new(&self.new.address, &Caller::Core {});

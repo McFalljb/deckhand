@@ -278,6 +278,9 @@ impl Hand {
             self.desk.there.0.borrow().files.put(format!("/home/ada/.scripted-{it}/signed-in"), "");
         }
         self.desk.does(harness::looks_anew);
+        while self.desk.is_at_work("OnDisk {") {
+            self.desk.works("OnDisk {");
+        }
         while self.desk.is_at_work("Scans(") {
             self.desk.works("Scans(");
         }
@@ -2064,4 +2067,131 @@ fn a_yes_to_an_agent_on_another_account_is_for_that_very_account() {
     hand.runs();
     let runs = hand.desk.there.0.borrow().holder.ran.last().unwrap().launch.env.clone();
     assert!(runs.contains(&"SCRIPTED_HOME=/home/ada/.scripted-play".into()), "{runs:?}");
+}
+
+#[test]
+fn claude_restart_checks_the_file_before_ending_and_drops_the_old_permission_grant() {
+    let mut hand = Hand::new();
+    let disk = workspace::testing::files(&hand.desk);
+    let program = "/home/ada/bin/claude";
+    let install = |version: &str| {
+        let path = format!("/apps/claude/versions/{version}");
+        disk.put(&path, "");
+        disk.mode(&path, 0o755);
+        disk.link(program, path);
+    };
+    install("2.1.295");
+    let flags = ["--dangerously-skip-permissions", "--verbose", "--agents={}"].map(String::from);
+    let it = hand.starts(AgentStart { harness: "claude".parse().unwrap(), flags: Some(flags.to_vec()), ..start(None) });
+    let old = hand.child(it.agent);
+    let initial = hand.desk.there.0.borrow().holder.launch(old);
+    assert!(flags.iter().all(|flag| initial.argv.contains(flag)));
+    assert_eq!(initial.argv.iter().filter(|it| it.starts_with("--agents")).count(), 1);
+    let id = hand.conversation(it.agent);
+    let file = format!("/home/ada/.claude/projects/-home-ada-chats/{id}.jsonl");
+    let say = |cwd: &str| disk.put(&file, format!("{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"Go\"}},\"sessionId\":\"{id}\",\"cwd\":\"{cwd}\"}}\n"));
+    hand.turn(it.agent, true);
+    hand.turn(it.agent, false);
+    disk.delete(program);
+    install("2.1.296");
+    hand.desk.does(harness::looks_anew);
+    while hand.desk.is_at_work("OnDisk {") {
+        hand.desk.works("OnDisk {");
+    }
+    assert_eq!(harness::needs(hand.desk.model(), it.agent, OfferKind::Version), Some(true));
+    hand.desk.watch(&mut hand.window, &[ViewName::Tabs, ViewName::Status]);
+    let offered = |hand: &Hand| hand.window.views.views().status.as_ref().unwrap().offers.clone();
+    assert!(!offered(&hand)[0].later);
+    assert_eq!(hand.asks(AgentReloadLater { harness: "claude".parse().unwrap(), offer: OfferKind::Version }), Done);
+    assert!(offered(&hand)[0].later);
+    say("/home/ada-chats");
+    assert_eq!(hand.asks(restart(it.agent)), Done);
+    hand.looked();
+    assert!(hand.has(it.agent) && hand.waits(it.agent).is_none());
+    say(&initial.cwd);
+    assert_eq!(hand.asks(restart(it.agent)), Done);
+    hand.looked();
+    assert_eq!(hand.desk.there.0.borrow().holder.starting().len(), 0);
+    assert!(hand.waits(it.agent).is_some(), "{:?}", hand.why(it.tab.unwrap()));
+    hand.ends_as_told();
+    hand.looked();
+    let new = hand.runs();
+    let resumed = hand.desk.there.0.borrow().holder.launch(new);
+    assert!(resumed.argv.windows(2).any(|pair| pair == ["--resume", &file]));
+    assert!(!resumed.argv.contains(&flags[0]) && resumed.argv.contains(&flags[1]));
+    assert_eq!(harness::needs(hand.desk.model(), it.agent, OfferKind::Version), None);
+    assert_eq!(harness::started(hand.desk.model(), it.agent).unwrap().chosen.flags, flags);
+}
+
+#[test]
+fn claude_does_not_take_a_script_or_a_hook_for_the_users_permission() {
+    let mut hand = Hand::new();
+    let disk = workspace::testing::files(&hand.desk);
+    disk.put("/home/ada/bin/claude", "");
+    disk.mode("/home/ada/bin/claude", 0o755);
+    let claude = |flag: &str| AgentStart { harness: "claude".parse().unwrap(), flags: Some(vec![flag.into()]), ..start(None) };
+    let mut script = hand.desk.program(for_script());
+    for flag in ["--permission-mode=dontAsk", "--dangerously-skip-permissions", "--permission-mode=bypassPermissions", "--settings={}"] {
+        let _ = hand.started_by(&mut script, claude(flag));
+        assert!(!hand.argv().contains(&flag.to_string()));
+    }
+    for (flag, floor) in [("--permission-mode=plan", false), ("--dangerously-skip-permissions", true)] {
+        let it = hand.starts(claude(flag));
+        for (id, mode) in [("one", "auto"), ("two", "default"), ("two", "plan")] {
+            let child = hand.child(it.agent);
+            hand.desk.later(Duration::from_millis(2));
+            let fact = ConversationFact { conversation: ConversationId::named(id).unwrap(), permission_mode: Some(Line::cleaned(mode)), file: None, folder: None, resumed: Some(true), position: None };
+            hand.desk.does(|cx| drop(activity::saw(cx, it.agent, child, Seen { began: None, conversation: Some(fact), facts: vec![] }).unwrap()));
+            let panels = hand.shown(it.tab.unwrap()).unwrap().panels.unwrap_or_default();
+            let label = panels.iter().find(|it| it.panel.as_str() == "permissions").map(|it| it.rows[0].text.as_str());
+            assert_eq!(
+                label,
+                if floor {
+                    Some("Bypass permissions")
+                } else {
+                    match mode {
+                        "plan" => Some("Plan"),
+                        "auto" => Some("auto"),
+                        _ => None,
+                    }
+                }
+            );
+        }
+        hand.exits(it.agent);
+    }
+}
+
+#[test]
+fn claude_restores_only_when_the_user_looks_not_when_an_agent_changes_tabs() {
+    let mut hand = Hand::new();
+    let disk = workspace::testing::files(&hand.desk);
+    disk.put("/home/ada/bin/claude", "");
+    disk.mode("/home/ada/bin/claude", 0o755);
+    let it = hand.starts(AgentStart { harness: "claude".parse().unwrap(), flags: Some(vec!["--dangerously-skip-permissions".into()]), ..start(None) });
+    let session = it.session.unwrap();
+    let id = hand.conversation(it.agent);
+    disk.put(
+        format!("/home/ada/.claude/projects/chats/{id}.jsonl"),
+        format!("{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"Go\"}},\"sessionId\":\"{id}\",\"cwd\":\"/home/ada/chats\"}}\n"),
+    );
+    hand.turn(it.agent, true);
+    hand.turn(it.agent, false);
+    hand.reboots();
+    let agent = hand.agent(None, Level::Free);
+    let other = hand.desk.tries(|cx| Ok(opens(cx, [888]))).unwrap();
+    hand.desk.does_as(&agent, |cx| {
+        opens_one(cx, session, 881, a_tab(session, Kind::Doc, false), Front::Behind);
+        opens_one(cx, session, 882, a_tab(session, Kind::Shell, false), Front::Behind);
+        let closes = Closes { tabs: vec![tab(888)], session: Some(other), comments: None, after: cx.unit() };
+        change(cx, other, Change::Close(closes)).unwrap();
+        opens_again(cx, session);
+    });
+    hand.desk.later(Duration::from_secs(10));
+    assert!(!hand.is_looking() && !hand.has(it.agent));
+    hand.looks_at(it.tab.unwrap());
+    hand.looked();
+    hand.runs();
+    assert!(hand.has(it.agent));
+    assert!(hand.argv().contains(&"--resume".into()));
+    assert!(!hand.argv().contains(&"--dangerously-skip-permissions".into()));
 }

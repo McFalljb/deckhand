@@ -571,3 +571,135 @@ fn answered_dialogs_reject_replays_and_startup_answers_never_fabricate_a_turn() 
     assert!(!it.row().unseen);
     assert!(it.window.views.views().notifications.as_ref().unwrap().rows.is_empty());
 }
+
+#[test]
+fn only_the_launch_changes_and_the_users_agents_and_status_line_win() {
+    use crate::engine::testing::{a_worker, disk::Disk};
+    use crate::harness::Harness;
+    let disk = Disk::default();
+    let mut worker = a_worker(disk.files());
+    let home = Place::new("/acct").unwrap();
+    let folder = Place::new("/work").unwrap();
+    let (cli, plugin, managed) = if cfg!(target_os = "macos") {
+        ("/app/Deckhand Core.app/Contents/MacOS/deckhand", "/app/Deckhand Core.app/Contents/Resources/integrations/claude-code", "/Library/Application Support/ClaudeCode/managed-settings.json")
+    } else {
+        ("/app/deckhand", "/app/claude-code", "/etc/claude/managed-settings.json")
+    };
+    disk.put(cli, "");
+    disk.mode(cli, 0o755);
+    disk.put(format!("{plugin}/.claude-plugin/plugin.json"), "{}");
+    disk.put(format!("{plugin}/agents/worker.md"), "---\ndescription: Builds\ntools: Edit, Read\n---\nWork");
+    let settings = json!({"statusLine":{"type":"command","command":"footer","padding":7}}).to_string();
+    disk.put("/acct/settings.json", &*settings);
+    let mut prepare = |args: &[&str]| {
+        let options = harness::Preparation { flags: args.iter().map(|it| it.to_string()).collect(), installation: Place::new("/app").ok(), status_line: true, restricted: false };
+        super::Code.prepare(&mut worker, &home, &folder, &options)
+    };
+    let wrapped = prepare(&["--settings", r#"{"theme":"dark"}"#]);
+    assert!(wrapped.warnings.is_empty());
+    let value = |key| -> Value { serde_json::from_str(&wrapped.flags.windows(2).find(|pair| pair[0] == key).unwrap()[1]).unwrap() };
+    assert_eq!(value("--settings")["theme"], "dark");
+    assert_eq!(value("--settings")["statusLine"]["padding"], 7);
+    assert_eq!(value("--agents")["worker"]["tools"], json!(["Edit", "Read"]));
+    assert_eq!(wrapped.sets[crate::usage::USERS_FOOTER].as_deref(), Some("footer"));
+    for own in ["broken", "{", "[]", "file.json", r#"{"statusLine":{}}"#, r#"{"disableAllHooks":true}"#] {
+        let theirs = prepare(&["--agents={}", "--settings", own]);
+        assert_eq!(&theirs.flags[..3], &["--agents={}", "--settings", own]);
+        assert_eq!(theirs.flags.len(), 5);
+        assert!(!theirs.warnings.is_empty());
+    }
+    disk.put(managed, r#"{"allowManagedHooksOnly":true}"#);
+    let theirs = prepare(&["--agents", "{}"]);
+    assert_eq!(theirs.flags, ["--agents", "{}", "--plugin-dir", plugin]);
+    assert!(theirs.warnings[0].as_str().contains("Managed"));
+    assert_eq!(disk.get("/acct/settings.json").unwrap(), settings.as_bytes());
+}
+
+#[test]
+fn claude_lists_only_switches_names_and_transports() {
+    use crate::engine::testing::{a_worker, disk::Disk};
+    use crate::harness::Harness;
+    let disk = Disk::default();
+    disk.put("/acct/settings.json", r#"{"enabledPlugins":{"yes@local":true,"no":false,"ignore":1}}"#);
+    disk.put("/acct/.mcp.json", r#"{"mcpServers":{"a":{"command":"private"},"b":{"type":"HTTP","url":"private"},"c":{"type":"two words"},"d":false},"projects":{"private":{}}}"#);
+    let lists = super::Code.lists(&mut a_worker(disk.files()), &Place::new("/acct").unwrap()).unwrap();
+    assert_eq!(lists.plugins, [("yes@local".into(), true), ("no".into(), false)].into());
+    assert_eq!(lists.servers, [("a".into(), Some("stdio".into())), ("b".into(), Some("http".into())), ("c".into(), None)].into());
+    let harness::Models::These(models) = super::Code.has().models else { panic!() };
+    assert!(models.iter().any(|model| model.as_str() == "sonnet"));
+}
+
+#[test]
+fn claude_lookup_rechecks_identity_and_refuses_ambiguous_or_linked_files() {
+    use crate::engine::testing::{a_worker, disk::Disk};
+    use crate::harness::Harness;
+    let disk = Disk::default();
+    let home = Place::new("/acct").unwrap();
+    let id = deckhand_protocol::id::ConversationId::named("one").unwrap();
+    let find = || super::Code.find(&mut a_worker(disk.files()), &home, harness::Which::One(&id));
+    let file = "/acct/projects/-work-a-b/one.jsonl";
+    let other = "/acct/projects/other/one.jsonl";
+    let text = "{\"sessionId\":\"one\",\"cwd\":\"/work/a-b\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Go\"}}\n";
+    disk.put(file, text);
+    let first = find();
+    assert_eq!(first.whole, Ok(()));
+    assert_eq!(first.them[0].file, Place::new(file).ok());
+    assert_eq!(first.them[0].folder, Place::new("/work/a-b").ok());
+    disk.put(other, text);
+    assert!(find().them.is_empty());
+    disk.delete(other);
+    for invalid in [text.trim().into(), text.replace("one", "two"), text.replace("\"type\"", "\"isSidechain\":true,\"type\""), text.replace("cwd", "where")] {
+        disk.put(file, invalid);
+        assert!(find().them.is_empty());
+    }
+    disk.delete(file);
+    disk.put("/outside", text);
+    disk.link(file, "/outside");
+    assert!(find().them.is_empty());
+    disk.delete(file);
+    disk.put(file, text);
+    disk.rename("/acct/projects", "/elsewhere");
+    disk.link("/acct/projects", "/elsewhere");
+    assert!(find().them.is_empty());
+}
+
+#[test]
+fn claude_accounts_need_no_readable_sign_in_and_removal_keeps_the_guard() {
+    use deckhand_protocol::command::agents::{AgentAccountRemove, AgentAccountRename};
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.watch(&mut window, &[ViewName::Settings]);
+    let home = setup().home;
+    let folder = home.inside(".claude-work").unwrap();
+    let marker = folder.inside(".credentials.json").unwrap();
+    let disk = workspace::testing::files(&desk);
+    disk.put(marker.path(), "");
+    disk.mode(marker.path(), 0);
+    let before = disk.thing(marker.path()).unwrap();
+    desk.does(|cx| {
+        launch::users_environment(cx, [("HOME".into(), home.into()), ("PATH".into(), "/programs".into())].into());
+        harness::looks_anew(cx);
+    });
+    for job in ["OnDisk {", "Scans("] {
+        while desk.is_at_work(job) {
+            desk.works(job);
+        }
+    }
+    desk.hears(&mut window);
+    let rows = &window.views.views().settings.as_ref().unwrap().accounts;
+    let work = rows.iter().find(|it| it.harness.as_str() == "claude" && it.account.as_str() == "Work").unwrap();
+    assert_eq!(work.signed_in, Some(true));
+    let harness = work.harness.clone();
+    let account = work.account.clone();
+    let label = "Other".parse().unwrap();
+    desk.asks(&mut window, AgentAccountRename { harness: harness.clone(), account, label });
+    assert_eq!(desk.answer(&mut window), Heard::Done);
+    desk.asks(&mut window, AgentAccountRemove { harness: harness.clone(), account: "Other".parse().unwrap() });
+    assert_eq!(desk.answer(&mut window), Heard::Done);
+    assert!(!harness::accounts(desk.model(), &harness).unwrap().iter().any(|it| it.folder == folder));
+    for _ in 0..2 {
+        assert!(desk.there.0.borrow().guarded.iter().any(|it| it.folder == folder && it.removed));
+        assert!(disk.thing(marker.path()).is_some_and(|it| before.is_still(&it)));
+        desk.restart(Ends::Killed);
+    }
+}

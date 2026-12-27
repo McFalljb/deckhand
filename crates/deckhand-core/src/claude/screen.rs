@@ -30,16 +30,22 @@ const OSC: Release = Release { major: 2, minor: 1, patch: 295 };
 pub(super) struct Run {
     child: ChildKey,
     hooks: Hooks,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<(u64, Line)>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Hooks {
+    Unheard,
     Grace(Moment),
     Heard,
     Silent,
     Dismissed,
 }
 impl Run {
+    pub(super) fn mode(&self, child: ChildKey) -> Option<&str> {
+        self.mode.as_ref().filter(|_| self.child == child).map(|(_, it)| it.as_str())
+    }
     pub(super) fn due(&self) -> Option<Moment> {
         if let Hooks::Grace(due) = self.hooks { Some(due) } else { None }
     }
@@ -56,23 +62,37 @@ pub(super) fn word(model: &Model, child: ChildKey) -> Screen {
 }
 pub(super) fn changed(cx: &mut Cx<'_>, child: ChildKey) {
     let Some(agent) = activity::screen(cx, child, |model, agent| report::ours(model, agent).then(|| word(model, child))) else { return };
-    if cx.model[Claude].runs.get(&agent).is_some_and(|run| run.child == child) {
+    if cx.model[Claude].runs.get(&agent).is_some_and(|run| run.child == child && run.hooks != Hooks::Unheard) {
         return;
     }
     let up = terminal::stands(cx.model, child).is_some_and(|it| it.takes_pastes || !it.waits && (it.is_idle || it.works || it.finished));
     if up {
         let hooks = Hooks::Grace(cx.now().mono.after(GRACE));
-        cx.model[Claude].runs.insert(agent, Run { child, hooks });
+        let mode = cx.model[Claude].runs.get(&agent).filter(|run| run.child == child).and_then(|run| run.mode.clone());
+        cx.model[Claude].runs.insert(agent, Run { child, hooks, mode });
     }
 }
 pub(super) fn heard(cx: &mut Cx<'_>, agent: AgentId, seen: &Seen) {
-    if !seen.facts.iter().any(|fact| matches!(fact, Fact::TurnBegan(_) | Fact::TurnEnded(_) | Fact::DialogOpened(_))) {
+    let spoke = seen.facts.iter().any(|fact| matches!(fact, Fact::TurnBegan(_) | Fact::TurnEnded(_) | Fact::DialogOpened(_)));
+    let mode = seen.conversation.as_ref().and_then(|it| it.permission_mode.as_ref()).filter(|it| super::mode::valid(it));
+    if !spoke && mode.is_none() {
         return;
     }
     let Some(child) = harness::started(cx.model, agent).map(|it| it.child) else { return };
-    let heard = Run { child, hooks: Hooks::Heard };
-    if cx.model[Claude].runs.get(&agent) != Some(&heard) {
-        cx.model[Claude].runs.insert(agent, heard);
+    let before = cx.model[Claude].runs.get(&agent).filter(|it| it.child == child);
+    let mut run = before.cloned().unwrap_or(Run { child, hooks: Hooks::Unheard, mode: None });
+    if spoke {
+        run.hooks = Hooks::Heard;
+    }
+    let now = cx.now().mono.0;
+    let at = seen.began.map_or(now, |it| it.get().min(now));
+    if let Some(mode) = mode
+        && run.mode.as_ref().is_none_or(|(was, _)| *was < at)
+    {
+        run.mode = Some((at, mode.clone()));
+    }
+    if before != Some(&run) {
+        cx.model[Claude].runs.insert(agent, run);
     }
 }
 pub(super) fn due(cx: &mut Cx<'_>) {

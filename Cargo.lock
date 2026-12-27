@@ -526,6 +526,7 @@ name = "deckhand-core"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "deckhand-docs",
  "deckhand-engine",
  "deckhand-files",
  "deckhand-holder-wire",
@@ -534,7 +535,6 @@ dependencies = [
  "deckhand-protocol",
  "deckhand-release",
  "deckhand-settings",
- "deckhand-syntax",
  "deckhand-terminal",
  "deckhand-workspace",
  "ghostty-sys",
@@ -549,6 +549,27 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml_edit",
+]
+
+[[package]]
+name = "deckhand-docs"
+version = "0.1.0"
+dependencies = [
+ "deckhand-engine",
+ "deckhand-files",
+ "deckhand-holder-wire",
+ "deckhand-launch",
+ "deckhand-policy",
+ "deckhand-protocol",
+ "deckhand-settings",
+ "deckhand-syntax",
+ "deckhand-terminal",
+ "deckhand-workspace",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

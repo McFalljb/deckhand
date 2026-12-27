@@ -13,10 +13,10 @@ mod journal;
 mod open;
 mod patch;
 #[cfg(test)]
-pub(crate) mod proofs;
+mod proofs;
 mod recover;
 mod save;
-#[cfg(any(test, feature = "sim"))]
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod text;
 mod undo;

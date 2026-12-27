@@ -231,7 +231,7 @@ fn what_was_typed_is_on_the_drive_soon_and_is_there_after_a_crash() {
 
 /// Whoever wants to end this core knows whether anything would be lost, and unsaved text alone holds no core up.
 #[test]
-pub(crate) fn what_isnt_kept_says_why_and_holds_the_core_up() {
+pub(super) fn what_isnt_kept_says_why_and_holds_the_core_up() {
     let recovery = |desk: &Desk, who: &Someone| {
         let docs = crate::docs::docs(&See { model: desk.model(), who: &desk.caller(who).unwrap(), client: None }).unwrap();
         docs.0.into_values().next().unwrap().recovery
@@ -339,7 +339,7 @@ fn a_core_that_ends_between_two_copies_offers_the_last() {
 // ---- what is offered
 
 #[test]
-pub(crate) fn what_becomes_of_a_copy_says_its_file() {
+pub(super) fn what_becomes_of_a_copy_says_its_file() {
     type Does = fn(&mut Desk);
     let elsewhere: Does = |desk| desk.there.0.borrow().files.rename(format!("{HOME}/site"), "/w/elsewhere");
     type Says = Option<(bool, bool)>;
@@ -1463,7 +1463,7 @@ fn a_power_cut_takes_only_what_was_given_up() {
     }
 }
 /// The same with this machine's own disk, which syncs for each copy: so only by hand, and never on somebody's Mac.
-/// `cargo nextest run --run-ignored only -p deckhand-core on_this_machines_own_disk_too`
+/// `cargo nextest run --run-ignored only -p deckhand-docs on_this_machines_own_disk_too`
 #[test]
 #[ignore = "needs: a disk that may sync thousands of times, so never somebody's Mac"]
 fn it_is_there_on_this_machines_own_disk_too() {

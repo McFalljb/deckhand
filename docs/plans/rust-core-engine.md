@@ -2,7 +2,7 @@
 
 How `deckhand-core` works, and what a lane writes to add a domain (plan [§3.1–3.3](rust-core-rewrite.md#31-two-workspaces)). The code here is shortened from code that runs. Its proofs go from the bytes of a message to those of the answer: `engine/proofs/`.
 
-It is several packages. `deckhand-engine` has the engine, the model, the views and the limits, and names no domain. `settings`, `policy`, `terminal`, `launch` and `workspace` are packages of their own on top of it, `deckhand-core` has the other domains, and passes all of it on under the same paths (`crate::policy` is `policy` wherever it stands).
+It is several packages. `deckhand-engine` has the engine, the model, the views and the limits, and names no domain. `settings`, `policy`, `terminal`, `launch`, `workspace` and `docs` are packages of their own on top of it, `deckhand-core` has the other domains, and passes all of it on under the same paths (`crate::policy` is `policy` wherever it stands).
 
 ## 1. Adding a domain
 What a lane does, in ten lines:
@@ -326,7 +326,7 @@ The list, and the four rules for two that seem to need each other, are in plan �
 4. **Nobody passes on what is another domain's,** with `pub use` or `pub type`. Whoever needs it takes it from there.
 5. **A handler, and its stub, is in the folder of the domain** that has the command in `commands!`.
 6. **Of our other crates only data, and what works on nothing but what it is given.** `PURE` in the script lists it; add what else is like that. For the rest a `Work` asks its `Outside`. (Clippy says the same of the standard library.)
-7. **What the engine and the views ask of you** is a function in your `FOR_ENGINE` (`engine/above.rs`), never your name. **What you ask of those above you** is a table whose type is your own, like `workspace::AllAbove`: the top names it in `Above::others`, a test's core likewise (if only an empty one), and `model.given::<AllAbove>()` finds it. `each_who_looks_up_is_given_its_table` (`tables.rs`) has a line for each. Only `launch` may start a program, and only `terminal` speaks to the holder: the script looks that nobody else names what says so, not even in an import.
+7. **What the engine and the views ask of you** is a function in your `FOR_ENGINE` (`engine/above.rs`), never your name. **What you ask of those above you** is a table whose type is your own, like `workspace::AllAbove` or `docs::AllRules`: the top names it in `Above::others`, a test's core likewise (if only an empty one), and `model.given::<AllAbove>()` finds it. `each_who_looks_up_is_given_its_table` (`tables.rs`) has a line for each. Only `launch` may start a program, and only `terminal` speaks to the holder: the script looks that nobody else names what says so, not even in an import.
 8. **Tests may name anybody.** What is under `#[cfg(test)]` isn't looked at, and doesn't count as a use.
 
 ## 4. What lasts

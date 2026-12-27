@@ -1,5 +1,5 @@
 // A batch of edits in the page (src/page/doc/edits.ts, text.ts, difference.ts) is what the core makes of one: its own cases
-// are played here (crates/deckhand-core/src/docs/edit_cases.rs makes them, and holds the file to its rule). The rest are laws
+// are played here (crates/deckhand-docs/src/docs/edit_cases.rs makes them, and holds the file to its rule). The rest are laws
 // for any text at all, with letters of one to four bytes, accents and both line ends.
 
 import assert from "node:assert/strict";

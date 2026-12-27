@@ -54,7 +54,7 @@ use crate::{
     workspace::{self, Workspace},
 };
 
-pub(crate) mod disk;
+mod disk;
 
 static CAST: Cast =
     Cast { is_on, at_the_end: check_all, at_first: finds_copies, ..cast!(Settings, Policy, Terminals, Launches, Workspace, Docs; workspace::AllAbove::new(&[&InFolders]), AllRules::new(&[&NoTabs])) };
@@ -2155,7 +2155,7 @@ fn the_view_says_which_documents_are_open() {
 
 // ---- how long it takes
 
-/// `cargo nextest run --release --run-ignored only --no-capture -p deckhand-core how_long_a_key_takes`: from the message to the
+/// `cargo nextest run --release --run-ignored only --no-capture -p deckhand-docs how_long_a_key_takes`: from the message to the
 /// core until all has left, with a long history, a full pile, and somebody else who is told of it. Beside it a command that
 /// changes nothing: that much is the engine's, and this test's own world, which reads each message once more.
 #[test]
@@ -2287,3 +2287,14 @@ impl Rules for NoTabs {
         if is_bad { Err(Refusal::new(ErrorCode::BadArguments, format!("{} can't have tabs.", cx.see().named(file)))) } else { Ok(()) }
     }
 }
+
+/// Whoever adds a limit names the test that shows what happens when it is full, each package its own.
+/// (`scripts/check-rust-domains.py` wants every one of them named.)
+const _: fn(crate::limits::Which) -> fn() = |of| {
+    use crate::limits::Which as W;
+    match of {
+        W::DOCS_LEFT_BYTES_MAX => of_the_documents_left_the_first_goes,
+        W::COPY_BYTES_MAX | W::COPIES_BYTES_MAX => disk::what_isnt_kept_says_why_and_holds_the_core_up,
+        W::COPY_WAIT => disk::what_becomes_of_a_copy_says_its_file,
+    }
+};

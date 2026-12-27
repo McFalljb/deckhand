@@ -140,7 +140,7 @@ pub fn folder(model: &Model) -> Place {
     model.engine.data().inside("v2/recovery").expect("a folder in ours")
 }
 
-#[cfg(any(test, feature = "sim"))]
+#[cfg(any(test, feature = "testing"))]
 impl Journal {
     pub fn waiting() -> Self {
         Self { waits: Some(Waits::default()), ..Self::default() }

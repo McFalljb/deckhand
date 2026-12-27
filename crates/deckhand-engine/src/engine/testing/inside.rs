@@ -82,9 +82,9 @@ impl Core {
             At::Next => IsAt::Next,
         }
     }
-    /// The command of a request that isn't over, if a step like this waits.
+    /// The command of a request that isn't over, if a step of it like this waits.
     pub fn waits_with<S: Step>(&self, request: RequestId, is_it: impl Fn(&S) -> bool) -> Option<CommandName> {
-        let waits = self.life.with::<S>().any(|(_, step)| is_it(step));
+        let waits = self.life.with::<S>().any(|(wait, step)| self.life.wait(wait).of == Some(request) && is_it(step));
         self.life.get(request).filter(|_| waits).map(|it| it.whole.asked.command.name())
     }
     /// What counts the runs of a core over one store.

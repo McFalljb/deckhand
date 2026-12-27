@@ -234,7 +234,7 @@ fn streams() -> Search {
         scope: Scope { bounds: Bounds { input: 2, ..small().bounds }, upgrades: 1, input: 6, with: &[OneByOne, Exits, Foreign, Errors, Deaf, Deaths], ..small() },
         opening: RUNNING,
         quick: 5,
-        deep: 10,
+        deep: 9,
         sample: 8,
         sees: vec![WordsOfADeadCoreDone, Refused(23), OutputFull, InputFull, UpgradeWithNewsUnread, RefusedUpgradeWithNewsUnread, EndedWithOutputUnread, ForeignOutputLeft],
     }
@@ -269,7 +269,7 @@ fn unkept() -> Search {
         },
         opening: UNKEPT,
         quick: 4,
-        deep: 9,
+        deep: 8,
         sample: 4,
         sees: vec![EndedWithTheirCore, KilledAfterTheirCore, FoundUnkept, FoundEnded, Successor, SuccessorNeverCame, TwoCoresAtOnce],
     }

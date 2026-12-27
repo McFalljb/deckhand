@@ -435,7 +435,7 @@ mod tests {
         }
         let mut found = Find(vec![]);
         each_command(&mut found);
-        assert_eq!(found.0, [CommandName::RequestOutcome, CommandName::StateGet]);
+        assert_eq!(found.0, [CommandName::StateGet, CommandName::RequestOutcome]);
     }
 
     /// A new command whose reply names something beside it has to stand here. Else its text would pass by.

@@ -68,7 +68,8 @@ pub struct Window {
     pub news: Vec<News>,
     pub screen: Screen,
 }
-/// What a window shows: it goes by the steps alone, and makes one before it hears of anything else (window/src/app/link.rs).
+/// What a window shows: it goes by the steps alone, and makes one for all that is there at once, but for each link its own
+/// (window/src/app/link.rs).
 #[derive(Default)]
 pub struct Screen {
     shown: Shown,
@@ -123,7 +124,9 @@ impl Window {
                 let core = CoreIs::from(self.session.welcome().expect("whoever sent them was welcomed"));
                 self.screen.shown.came(core, if let Seen::Moved(moved) = seen { Some(moved) } else { None });
             } else {
-                self.screen.steps(&self.session);
+                if matches!(news, News::Link(_)) {
+                    self.screen.steps(&self.session);
+                }
                 self.news.push(news);
             }
         }

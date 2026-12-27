@@ -7,10 +7,10 @@ deckhand_engine::limits! {
     /// Agents that work at once for one that no agent started for a result, those included that their own start, if they may.
     CHILDREN_MAX: usize = 16, Workers Refuse;
 
-    /// Questions that one agent leaves for its user where it is in its conversation, and all whose answer it hasn't been shown, wherever it
-    /// asked them.
+    /// Questions of one agent that wait, wherever in its conversation it asked them: open ones, and those whose answer it hasn't been shown.
+    /// Open ones from elsewhere give way to a new one.
     ITEMS_MAX: usize = 20, Wire Refuse;
-    /// The others of an agent: withdrawn, answered and told, or asked elsewhere in the tree of its conversation and not answered.
+    /// Those of an agent that are over: withdrawn, or it was shown the answer.
     ITEMS_KEPT_MAX: usize = 50, Wire DropOldest;
     /// The name that an agent gives such a question, in bytes.
     ITEM_NAME_BYTES_MAX: usize = 32, Wire Refuse;

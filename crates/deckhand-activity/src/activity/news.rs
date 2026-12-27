@@ -146,14 +146,14 @@ pub fn is_held(model: &Model, agent: AgentId, which: impl Fn(&NewsItem) -> bool)
 pub fn withdraw(cx: &mut Cx<'_>, agent: AgentId, which: impl Fn(&NewsItem) -> bool) -> bool {
     let was_there = changes(cx, agent, |queue, its| queue.withdraw(its, which)).flatten().is_some();
     // (now it can be one that has nothing left to do)
-    watch::looks(cx, agent, None);
+    cx.tell(Tells::TakenBack(agent));
     was_there
 }
 /// None of these is for where the agent is now in its conversation. Nobody is told them there, over whichever link, nor by a `wait` among the
 /// last ones. They come back as they were: whoever told them says them again once the agent is where they are for (`Follows`).
 pub fn revoke(cx: &mut Cx<'_>, agent: AgentId, which: impl Fn(&NewsItem) -> bool) -> Vec<Piece> {
     let gone = changes(cx, agent, |queue, its| queue.revoke(its, which)).unwrap_or_default();
-    watch::looks(cx, agent, None);
+    cx.tell(Tells::TakenBack(agent));
     gone
 }
 /// The agent at the other end of this link was shown its news. (A number that it was never given says nothing, and nobody waits for an
@@ -228,7 +228,10 @@ pub(super) fn went(cx: &mut Cx<'_>, link: LinkId) {
     all.into_iter().for_each(|agent| broke(cx, agent, By::Link(link)));
 }
 pub(super) fn is_shown(cx: &mut Cx<'_>, agent: AgentId, by: By, upto: Count) -> Result<(), NeverGiven> {
-    changes(cx, agent, |queue, its| queue.seen(its, &by, upto)).unwrap_or(Err(NeverGiven))
+    changes(cx, agent, |queue, its| queue.seen(its, &by, upto)).unwrap_or(Err(NeverGiven))?;
+    // (nobody looks whether it is done now: the turn that begins with that can be said to begin only after this)
+    cx.tell(Tells::Shown(agent));
+    Ok(())
 }
 
 /// **What somebody says to this agent itself:** a word of whoever started it, a question of one that it started, or what came of a question of

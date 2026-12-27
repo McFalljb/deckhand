@@ -128,6 +128,11 @@ pub enum News {
     /// ended (`was_shown`, `wasnt_shown`) and something is left. **That is a fact with a time:** ask what it `does` right before you do
     /// anything about it.
     Untold(AgentId),
+    /// It says that it was shown news, up to some piece. How far each is now, `is_held` knows.
+    Shown(AgentId),
+    /// Something that it was to be told was taken back (`withdraw`, `revoke`). Whoever did that can have told it something else in the same
+    /// unit, so only once that is done one can say whether anything is left for it to go on with.
+    TakenBack(AgentId),
     /// Something for a banner or a sound. `again`: the same thing rang for the same a moment ago.
     Rang { id: NoticeId, notice: Box<Notice>, again: bool },
 }
@@ -155,6 +160,9 @@ impl Domain for Activity {
         agents::hear(cx, news);
         if let Some(links::News::Went(link)) = news.of() {
             news::went(cx, *link);
+        }
+        if let Some(News::TakenBack(agent)) = news.of() {
+            watch::looks(cx, *agent, None);
         }
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {

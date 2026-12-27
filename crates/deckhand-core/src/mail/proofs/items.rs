@@ -1,7 +1,7 @@
 //! **An answer reaches whoever asked, once, where they asked it, and nobody else.** Beside a few orders by hand, many made-up ones against
 //! a list that a reader keeps (`every_order`).
 
-use deckhand_protocol::plugin::PluginCapability;
+use deckhand_protocol::{plugin::PluginCapability, policy::Reach};
 use proptest::prelude::*;
 
 use super::*;
@@ -18,6 +18,11 @@ fn rev_of(team: &mut Team, name: &str) -> u64 {
 }
 fn listed(team: &mut Team) -> Vec<Value> {
     team.agent("action_item.list", json!({})).unwrap()["items"].as_array().unwrap().clone()
+}
+/// Its tab, as it finds that itself on the desk.
+fn own(team: &mut Team) -> AgentTab {
+    let all = team.agent("state.get", json!({ "select": { "kind": "agent", "agent": "agt_1" } })).unwrap();
+    serde_json::from_value(all["tabs"][0]["shows"].clone()).unwrap()
 }
 fn answer(name: &str, rev: u64, more: Value) -> Value {
     let mut all = json!({ "agent": "agt_1", "item": name, "rev": rev });
@@ -234,7 +239,7 @@ fn an_answer_that_was_given_isnt_told_elsewhere() {
     // It goes elsewhere, and nobody knows whether it has shown that.
     team.is_at("b");
     assert_eq!((team.given(), waits(&mut team), team.given()), (vec![], [0, 0], vec![]), "{LEFT}");
-    assert_eq!(seen(&team.shown()), [of("given", "held: SQLite")]);
+    assert_eq!((seen(&team.shown()), seen(&own(&mut team))), (vec![of("given", "held: SQLite")], vec![]), "{LEFT}, and it doesn't find it on the desk");
     // Its link breaks, and it is there again: still elsewhere.
     let old = team.link.clone();
     team.desk.hangs_up(&old);
@@ -248,6 +253,7 @@ fn an_answer_that_was_given_isnt_told_elsewhere() {
     assert_eq!(seen(&team.shown()), [of("given", "held: SQLite")]);
     team.turn(true);
     team.is_at("a");
+    assert_eq!(seen(&own(&mut team)), [of("given", "SQLite")], "here it is its own");
     assert_eq!(code(team.user("action_item.answer", change)), ErrorCode::AlreadyAnswered, "also while it waits there once more");
     team.turn(false);
     assert_eq!((team.told(), seen(&team.shown())), (vec![(given, "SQLite".into())], vec![]));
@@ -301,6 +307,128 @@ fn an_answer_that_waits_elsewhere_counts_and_is_never_dropped() {
     assert_eq!(team.told(), held);
     team.is_at("b");
     team.agent("action_item.set", more).unwrap();
+}
+/// Twenty wait, wherever it asked them. An open question from elsewhere gives way to a new one, the oldest first. An answer never does.
+#[test]
+fn twenty_wait_in_all_the_places_together() {
+    let mut team = Team::new();
+    team.is_at("a");
+    team.turn(true);
+    let there: Vec<_> = (0..ITEMS_MAX).map(|n| (format!("q{n}"), asks(&mut team, &format!("q{n}"), "Which one?"))).collect();
+    team.is_at("b");
+    let here = asks(&mut team, "here", "Which one here?");
+    team.user("action_item.answer", answer("here", here, json!({ "chosen": [1] }))).unwrap();
+    team.is_at("a");
+    let wants: Vec<_> = there[1..].iter().map(|(name, _)| of(name, "open")).chain([of("here", "held: Postgres")]).collect();
+    assert_eq!(seen(&team.shown()), wants, "the oldest gave way");
+    // All that wait have an answer by now, and nobody was shown one: nothing gives way.
+    team.is_at("b");
+    for (name, rev) in &there[1..] {
+        team.user("action_item.answer", answer(name, *rev, json!({ "chosen": [0] }))).unwrap();
+    }
+    assert_eq!(code(team.agent("action_item.set", json!({ "item": "more", "question": "And this?" }))), ErrorCode::QueueFull);
+    assert_eq!(team.shown().action_items.unwrap().len(), ITEMS_MAX);
+    team.turn(false);
+    assert_eq!(team.told(), [(here, "Postgres".into())]);
+    team.is_at("a");
+    assert_eq!(team.told(), there[1..].iter().map(|(_, rev)| (*rev, "SQLite".into())).collect::<Vec<_>>());
+}
+/// Of those that are over the last fifty are kept, also when the last one is over only once it says that it was shown the answer.
+#[test]
+fn one_that_is_over_once_it_was_shown_takes_the_place_of_the_oldest() {
+    for says_with_wait in [false, true] {
+        let mut team = Team::new();
+        for n in 0..ITEMS_KEPT_MAX {
+            asks(&mut team, &format!("old{n}"), "Which one?");
+            team.agent("action_item.withdraw", json!({ "item": format!("old{n}") })).unwrap();
+        }
+        let rev = asks(&mut team, "last", "Which one?");
+        team.user("action_item.answer", answer("last", rev, json!({ "chosen": [0] }))).unwrap();
+        assert_eq!((team.given().len(), listed(&mut team).len()), (1, ITEMS_KEPT_MAX + 1), "nobody knows yet whether it has it");
+        if says_with_wait {
+            let seen = team.had;
+            team.agent("wait", json!({ "seen": seen })).unwrap();
+        } else {
+            team.has_shown();
+        }
+        let left = listed(&mut team);
+        assert_eq!((left.len(), &left[0]["asked"]["item"], &left[ITEMS_KEPT_MAX - 1]["asked"]["item"]), (ITEMS_KEPT_MAX, &json!("old1"), &json!("last")));
+    }
+}
+/// Whoever watches it hears that it is done when it is, and not in the moment in which one answer takes the place of another.
+#[test]
+fn it_isnt_done_while_an_answer_is_about_to_come() {
+    for how in ["it goes where another waits", "it says so with the end of its turn", "the user changes one that waits"] {
+        let mut team = Team::new();
+        has_an_agent(&mut team.desk, 2);
+        team.desk.may(2, Level::Free, Some(Reach::AllLocal));
+        let mut other = integration(&mut team.desk, 2, &ABILITIES);
+        team.desk.does(|cx| activity::began(cx, agent(2), ChildKey::new(200).unwrap()));
+        said(&mut team.desk, &mut other, command("agent.report", json!({ "facts": [{ "fact": "now", "turn": false, "running": [], "dialogs": [] }] }))).unwrap();
+        let watches = |team: &mut Team, other: &mut Someone| {
+            let reply = said(&mut team.desk, other, command("agent.watch", json!({ "agent": "agt_1", "on": ["finished"] }))).unwrap();
+            assert_eq!(reply["already"], Value::Null, "{how}: it isn't done yet");
+        };
+        let hears = |team: &mut Team, other: &mut Someone| {
+            team.desk.later(Duration::ZERO);
+            let news = team.desk.hears(other).into_iter().filter_map(|it| if let CoreMessage::News(it) = it { Some(it.news) } else { None }).flatten();
+            news.map(|it| serde_json::to_value(&it.news).unwrap()["happened"].clone()).collect::<Vec<_>>()
+        };
+        team.is_at("b");
+        let there = asks(&mut team, "there", "Which one there?");
+        team.is_at("a");
+        let here = asks(&mut team, "here", "Which one here?");
+        let last = if how == "the user changes one that waits" {
+            // (nothing takes it there by itself, so it is still to be told)
+            let old = std::mem::replace(&mut team.link, integration(&mut team.desk, 1, &[IntegrationAbility::Panels]));
+            team.desk.hangs_up(&old);
+            team.reports(json!([{ "fact": "now", "turn": false, "running": [], "dialogs": [] }]), Some(json!({ "conversation": "conv_one", "position": "a" })));
+            team.user("action_item.answer", answer("here", here, json!({ "chosen": [1] }))).unwrap();
+            watches(&mut team, &mut other);
+            team.user("action_item.answer", answer("here", here, json!({ "chosen": [0], "changes": 1 }))).unwrap();
+            here
+        } else {
+            team.user("action_item.answer", answer("there", there, json!({ "chosen": [0] }))).unwrap();
+            if how == "it goes where another waits" {
+                team.user("action_item.answer", answer("here", here, json!({ "chosen": [1] }))).unwrap();
+                assert_eq!(team.given().len(), 1, "and it doesn't say that it was shown it");
+                watches(&mut team, &mut other);
+                team.is_at("b");
+            } else {
+                team.turn(true);
+                watches(&mut team, &mut other);
+                team.reports(json!([{ "fact": "turn_ended", "how": "finished" }]), Some(json!({ "conversation": "conv_one", "position": "b" })));
+            }
+            there
+        };
+        assert_eq!(hears(&mut team, &mut other), Vec::<Value>::new(), "{how}: it has an answer to go on with");
+        // It goes on with that, and then it is done.
+        team.given();
+        team.turn(true);
+        let told = team.agent("wait", json!({})).unwrap()["news"].take();
+        let item = &told[0]["news"]["item"];
+        assert_eq!((&item["rev"], answer_in(item), &told[1]), (&json!(last), "SQLite".into(), &Value::Null), "{how}");
+        team.agent("wait", json!({ "seen": told[0]["seq"] })).unwrap();
+        assert_eq!(hears(&mut team, &mut other), Vec::<Value>::new(), "{how}: it is at work");
+        team.turn(false);
+        assert_eq!(hears(&mut team, &mut other), [json!("finished")], "{how}");
+    }
+}
+/// One that is to do it all once more has another conversation, and hasn't asked anything there.
+#[test]
+fn one_that_begins_anew_has_asked_nothing() {
+    let mut team = Team::new();
+    team.is_at("a");
+    let (open, given) = (asks(&mut team, "open", "Which one?"), asks(&mut team, "given", "Which other?"));
+    team.user("action_item.answer", answer("given", given, json!({ "chosen": [0] }))).unwrap();
+    assert_eq!(team.given().len(), 1);
+    team.desk.does(|cx| activity::again(cx, agent(1), activity::testing::new(1).known, true));
+    assert_eq!((team.desk.model()[Mail].items.len(), seen(&team.shown())), (0, vec![]));
+    team.begins();
+    assert!(asks(&mut team, "open", "Which one?") > open);
+    // Where it says first that it is, it asked that.
+    team.is_at("b");
+    assert_eq!(seen(&own(&mut team)), [of("open", "open")]);
 }
 /// As long as nobody says that the agent was shown an answer, it can come again: the question is still that one.
 #[test]
@@ -506,7 +634,11 @@ fn is_right(steps: Vec<Do>) -> Result<(), TestCaseError> {
         let mut wants: Vec<_> = all.iter().filter(|it| it.is_on_its_way() || it.answers.is_empty() && !it.withdrawn && it.place == place).map(|it| it.rev).collect();
         wants.sort_unstable();
         let shown: Vec<_> = team.shown().action_items.into_iter().flatten().map(|it| it.rev.get()).collect();
-        prop_assert_eq!(shown, wants);
+        prop_assert_eq!(&shown, &wants);
+        // It finds those itself that are of the place where it is, and no other.
+        wants.retain(|rev| all.iter().any(|it| it.rev == *rev && it.place == place));
+        let found: Vec<_> = own(&mut team).action_items.into_iter().flatten().map(|it| it.rev.get()).collect();
+        prop_assert_eq!(found, wants);
     }
     Ok(())
 }

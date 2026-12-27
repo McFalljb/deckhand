@@ -389,8 +389,8 @@ Each is in the `limits.rs` of its package (`limits!`), with its class and what h
 | News that waits for one agent | 500 pieces | the oldest goes that owes it no answer, and it is told how many did |
 | What one task gave, as long as a piece of news names it | 256 KiB | its beginning and its end stay |
 | Agents and tabs that one agent watches | 20 | `queue_full` |
-| Questions that an agent leaves for its user (`action_item.set`), where it is in its conversation | 20, those included whose answer it hasn't been shown, wherever it asked them | `queue_full` |
-| Those of them that are over, or were asked elsewhere in the tree of its conversation and have no answer | 50 | the oldest goes |
+| Questions that an agent leaves for its user (`action_item.set`), wherever in its conversation it asked them | 20 that are open or whose answer it hasn't been shown | the oldest open one that it asked elsewhere in its conversation goes; `queue_full` if there is none |
+| Those of them that are over: withdrawn, or it was shown the answer | 50 | the oldest goes |
 | Panels of one agent | 16, with 200 rows in all | `queue_full`; the rows that are left out, a last one counts |
 | Notices that a plugin, an agent or all scripts post | one in 5 s | `rate_limited` |
 | Units in one turn | 1,000 | the next turn goes on at once |

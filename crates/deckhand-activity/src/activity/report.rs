@@ -70,9 +70,6 @@ fn sees(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Result<
     let mut seen = Seen { facts: seen.facts.into_iter().map(as_it_is_kept).collect(), ..seen };
     seen.conversation.iter_mut().filter_map(|it| it.permission_mode.as_mut()).for_each(line);
     let did = agents::hears(cx, agent, Report::Saw(seen.clone()))?;
-    if let Some(position) = seen.conversation.as_ref().and_then(|it| it.position.as_ref()) {
-        is_at(cx, agent, Some(position));
-    }
     stall::saw(cx, agent, &seen.facts);
     let begins = seen.conversation.as_ref().is_some_and(|it| it.resumed.is_some()) || seen.facts.iter().any(|fact| matches!(fact, Fact::Compacted(_)));
     cx.tell(News::Saw { agent, seen });

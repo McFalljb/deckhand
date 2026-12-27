@@ -1803,6 +1803,7 @@ dependencies = [
 name = "deckhand-kit"
 version = "0.1.0"
 dependencies = [
+ "deckhand-protocol",
  "gpui-fast-apple",
  "gpui-kit",
  "regex",

@@ -53,18 +53,24 @@ fn a_program_is_told_of_less_than_the_user() {
     let job = Notice { job: Some("nightly".parse().unwrap()), ended: Some(JobEnd::Finished), summary: Some(Words::new("3 keys")), ..Notice::new(NoticeKind::Job, "nightly") };
     rings(&mut desk, job);
     rings(&mut desk, Notice { summary: Some(Words::new("why")), ..Notice::new(NoticeKind::Error, "failed") });
+    let events = |desk: &mut Desk, who: &mut Someone| -> Vec<_> {
+        desk.hears(who)
+            .into_iter()
+            .filter(|m| !matches!(m,CoreMessage::Call(deckhand_protocol::message::Call {what:deckhand_protocol::message::CallWhat::Notify(_),..}) if who.welcome.caller.is_user()))
+            .collect()
+    };
     let summaries = |all: Vec<CoreMessage>| -> Vec<_> {
         let posted = all.into_iter().map(|it| if let CoreMessage::Event(it) = it { it.what } else { panic!("{it:?}") });
         posted.map(|it| if let Happened::NoticePosted(it) = it { it.summary.map(|it| it.to_string()) } else { panic!("{it:?}") }).collect()
     };
     for (it, why) in [(&mut window, Some("why")), (&mut notes, None), (&mut agent, Some("why")), (&mut script, Some("why"))] {
-        assert_eq!(summaries(desk.hears(it)), [None, why.map(String::from)]);
+        assert_eq!(summaries(events(&mut desk, it)), [None, why.map(String::from)]);
     }
     desk.asks(&mut clock, NoticePost { summary: Some(Line::new("all of it").unwrap()), kind: Some(PostedKind::Waiting), ..posts("from Deckhand") });
     assert_eq!(desk.answer(&mut clock), Heard::Done);
     for it in [&mut window, &mut notes, &mut agent, &mut script] {
         // (but that somebody sent the command)
-        let said = desk.hears(it);
+        let said = events(&mut desk, it);
         assert!(said.iter().all(|it| matches!(it, CoreMessage::Event(it) if matches!(it.what, Happened::Command(_)))), "{said:?}");
     }
     let told = |reply: NoticeListReply| (reply.unread.get(), reply.notices.into_iter().map(|row| (row.title.to_string(), row.summary.map(|it| it.to_string()), row.by)).collect::<Vec<_>>());

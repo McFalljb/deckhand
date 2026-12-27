@@ -178,6 +178,18 @@ impl Start {
     }
     /// It may, just now: nobody else writes where it is to. Then its last program ends, or its next one begins.
     fn may(&self, cx: &Cx<'_>, wish: &Wish, saw: &Saw) -> Result<(), Refusal> {
+        if self.new.is_some()
+            && let Talk::GoesOn { conversation, .. } = &wish.talk
+        {
+            let chat = super::history::find(&cx.see(), conversation)?;
+            let changed = chat.folder(cx.model) != &wish.folder || chat.harness != wish.harness || chat.project(cx.model) != wish.project;
+            let different =
+                saw.conversation.as_ref().is_some_and(|found| found.them.iter().any(|it| it.conversation != *conversation || it.folder.as_ref().is_some_and(|folder| *folder != wish.folder)));
+            let another_account = chat.account.as_ref().map(|account| account.name.as_str()) != wish.chosen.account.as_ref().map(|name| name.as_str());
+            if chat.gone || changed || different || another_account {
+                return Err(Refusal::new(ErrorCode::Stale, "The conversation moved while it was being opened."));
+            }
+        }
         checkout::is_free(cx, wish, &saw.works_in)
     }
     /// The holder is told to start it.
@@ -308,6 +320,12 @@ impl Step for Theirs {
             Err(why) => return start.once_more(why)?.for_them(cx),
         };
         start.began(cx, &wish, &begun);
+        if start.new.is_some()
+            && matches!(wish.talk, Talk::GoesOn { .. })
+            && let Some(request) = cx.request()
+        {
+            cx.model[Sessions].opening.insert(start.agent, request);
+        }
         let warnings = begun.warnings.into_iter().chain(shares).collect();
         cx.wait(on::word(launch::WAIT), Began { start: Start { new: None, prompt: None, ..start }, child: begun.child, warnings })
     }
@@ -370,8 +388,12 @@ impl Step for Began {
     type Reply = AgentStarted;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<AgentStarted> {
         came.unwrap_or(Ok(()))?;
+        cx.model[Sessions].opening.remove(&self.start.agent);
         let warnings = Some(self.warnings).filter(|all| !all.is_empty());
         Ok(AgentStarted { warnings, already_running: None, ..is_there(cx, self.start.agent, true) }.into())
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
+        cx.model[Sessions].opening.remove(&self.start.agent);
     }
 }
 /// Who waits to hear whether this program runs.

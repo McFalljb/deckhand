@@ -46,6 +46,12 @@ state! {
 #[derive(Debug)]
 pub enum News {}
 impl Domain for Mail {
+    fn start(cx: &mut Cx<'_>) {
+        let agents: Vec<_> = cx.model[Mail].askers.iter().map(|(id, _)| *id).collect();
+        for agent in agents {
+            items::mark(cx, agent);
+        }
+    }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         if let Some(activity::News::Gone(agent)) = news.of() {
             items::forgotten(cx, *agent);

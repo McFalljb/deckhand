@@ -49,12 +49,12 @@ use Heard::{Asks, Done, Pending, Refused};
 
 const PROGRAM: &str = "/home/ada/bin/scripted";
 
-struct Hand {
-    desk: Desk,
-    window: Someone,
+pub(super) struct Hand {
+    pub(super) desk: Desk,
+    pub(super) window: Someone,
 }
 impl Hand {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut desk = Desk::new();
         desk.attaches();
         {
@@ -91,9 +91,20 @@ impl Hand {
         self.desk.runs(&mut self.window, "act build");
         self.again(Ends::PowerCut);
     }
-    fn asks(&mut self, command: impl Into<Command>) -> Heard {
+    fn notices(&mut self) {
+        for message in self.desk.hears(&mut self.window) {
+            assert!(matches!(message, CoreMessage::Call(deckhand_protocol::message::Call { what: deckhand_protocol::message::CallWhat::Notify(_), .. })), "{message:?}");
+        }
+    }
+    pub(super) fn asks(&mut self, command: impl Into<Command>) -> Heard {
         self.desk.asks(&mut self.window, command);
-        let mut said = self.desk.heard(&mut self.window);
+        let mut said: Vec<_> = self
+            .desk
+            .hears(&mut self.window)
+            .into_iter()
+            .filter(|m| !matches!(m, CoreMessage::Call(deckhand_protocol::message::Call { what: deckhand_protocol::message::CallWhat::Notify(_), .. })))
+            .map(Heard::of)
+            .collect();
         assert_eq!(said.len(), 1, "{said:?}");
         said.pop().unwrap()
     }
@@ -103,7 +114,7 @@ impl Hand {
         self.desk.heard(&mut self.window)
     }
     /// A worker looks where the folder leads, if somebody named one, and then for the program and the conversation.
-    fn looked(&mut self) {
+    pub(super) fn looked(&mut self) {
         if self.desk.is_at_work("LooksIn {") {
             self.desk.works("LooksIn {");
             if !self.is_looking() {
@@ -124,7 +135,7 @@ impl Hand {
         self.desk.is_at_work("Looks { harness")
     }
     /// The program that the holder was told to start runs.
-    fn runs(&mut self) -> ChildKey {
+    pub(super) fn runs(&mut self) -> ChildKey {
         self.desk.holder(|holder| holder.reads_all());
         let all = self.desk.there.0.borrow().holder.starting();
         assert_eq!(all.len(), 1, "{all:?}, {:?}", self.desk.hears(&mut self.window));
@@ -132,21 +143,21 @@ impl Hand {
         all[0]
     }
     /// The user starts one, and it runs.
-    fn starts(&mut self, start: AgentStart) -> AgentStarted {
+    pub(super) fn starts(&mut self, start: AgentStart) -> AgentStarted {
         assert_eq!(self.asks(start), Pending);
         self.looked();
         self.runs();
         self.started()
     }
     /// The answer to a start.
-    fn started(&mut self) -> AgentStarted {
+    pub(super) fn started(&mut self) -> AgentStarted {
         match &mut self.desk.hears(&mut self.window)[..] {
             [CoreMessage::Finished(Finished { answer, .. })] => answer.clone().read::<AgentStart>().unwrap(),
             other => panic!("{other:?}"),
         }
     }
     /// One that has talked, and whose conversation is on the disk.
-    fn talks(&mut self) -> AgentStarted {
+    pub(super) fn talks(&mut self) -> AgentStarted {
         let its = self.starts(start(None));
         self.turn(its.agent, true);
         self.turn(its.agent, false);
@@ -161,7 +172,7 @@ impl Hand {
         harness::started(self.desk.model(), agent).unwrap().conversation.as_ref().unwrap().local.as_str().into()
     }
     /// Its integration says that a turn began, or is over.
-    fn turn(&mut self, agent: AgentId, begins: bool) {
+    pub(super) fn turn(&mut self, agent: AgentId, begins: bool) {
         self.desk.later(Duration::from_millis(5));
         let fact = if begins { json!({ "fact": "turn_began", "prompt": "Go" }) } else { json!({ "fact": "turn_ended", "how": "finished" }) };
         let its = harness::started(self.desk.model(), agent).unwrap().clone();
@@ -189,7 +200,7 @@ impl Hand {
             said.into_iter().chain(holder.sends(child)).collect()
         });
     }
-    fn child(&self, agent: AgentId) -> ChildKey {
+    pub(super) fn child(&self, agent: AgentId) -> ChildKey {
         harness::started(self.desk.model(), agent).unwrap().child
     }
     /// The harness's answer to what it was told.
@@ -200,7 +211,7 @@ impl Hand {
         self.desk.model()[Sessions].later.get(&agent).cloned()
     }
     /// Its integration reports these.
-    fn says(&mut self, agent: AgentId, facts: serde_json::Value) {
+    pub(super) fn says(&mut self, agent: AgentId, facts: serde_json::Value) {
         self.desk.later(Duration::from_millis(5));
         let (child, facts) = (self.child(agent), serde_json::from_value(facts).unwrap());
         self.desk.does(|cx| drop(activity::saw(cx, agent, child, deckhand_protocol::activity::Seen { began: None, conversation: None, facts }).unwrap()));
@@ -232,7 +243,7 @@ impl Hand {
         self.desk.there.0.borrow().holder.ran.last().unwrap().launch.argv.clone()
     }
     /// Another agent of the user's, on this level, which handles the whole workspace: in this session, or in one of its own.
-    fn agent(&mut self, session: Option<SessionId>, level: Level) -> Someone {
+    pub(super) fn agent(&mut self, session: Option<SessionId>, level: Level) -> Someone {
         self.allows(level);
         let its = self.starts(start(session));
         self.of(its.agent, its.session, its.tab)
@@ -253,17 +264,17 @@ impl Hand {
         let change = PolicyChange::Control(PolicyControl { role: AgentRole::TabAgent, control: Control::Deckhand });
         assert_eq!(self.asks(PolicySet { change, place: which::Place::Default(which::Yes) }), Done);
     }
-    fn of(&mut self, agent: AgentId, session: Option<SessionId>, tab: Option<TabId>) -> Someone {
+    pub(super) fn of(&mut self, agent: AgentId, session: Option<SessionId>, tab: Option<TabId>) -> Someone {
         self.desk.program(Token { caller: Caller::Agent { agent, role: AgentRole::TabAgent }, gets: Gets::Nothing, tab, session, good: crate::engine::testing::always() })
     }
-    fn said(&mut self, who: &mut Someone, command: impl Into<Command>) -> Heard {
+    pub(super) fn said(&mut self, who: &mut Someone, command: impl Into<Command>) -> Heard {
         self.desk.asks(who, command);
         let mut said = self.desk.heard(who);
         assert_eq!(said.len(), 1, "{said:?}");
         said.pop().unwrap()
     }
 }
-fn start(session: Option<SessionId>) -> AgentStart {
+pub(super) fn start(session: Option<SessionId>) -> AgentStart {
     let place = if session.is_some() { AgentPlace::Tab(AsTab { session, reason: None }) } else { AgentPlace::Session(AsSession { project: None }) };
     serde_json::from_value(json!({ "harness": "scripted", "place": place })).unwrap()
 }
@@ -1438,6 +1449,7 @@ fn a_notice_about_an_agent_is_for_those_who_may_see_it() {
     assert_eq!(hand.asks(AgentReload { which: AgentSet::One(one(its.agent)) }), Done);
     // (its harness never answers)
     hand.desk.later(Duration::from_secs(2));
+    hand.notices();
     let sees = |desk: &mut Desk, who: &mut Someone| {
         desk.asks(who, NoticeList { limit: None, after: None });
         desk.reply::<NoticeList>(who).notices.iter().any(|row| row.tab == its.tab)

@@ -337,10 +337,9 @@ fn meant(cx: &Cx<'_>, what: &Pinnable, is_new: bool) -> Result<Listed, Refusal> 
             Ok(Listed::Project(it.project))
         }
         Pinnable::Session(it) => cx.model[Sessions].session(it.session).map(|_| as_listed(cx.model, it.session)),
-        // (S5 knows those that aren't open)
         Pinnable::Conversation(it) => {
             let is_open = || cx.model[Sessions].sessions.iter().any(|(session, _)| conversation_of(cx.model, *session).as_ref() == Some(&it.conversation));
-            if is_new && !is_open() {
+            if is_new && !is_open() && super::history::find(&cx.see(), &it.conversation).is_err() {
                 return Err(Refusal::new(ErrorCode::NotFound, format!("There is no {}.", it.conversation)));
             }
             Ok(Listed::Conversation(it.conversation.clone()))

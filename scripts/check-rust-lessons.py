@@ -82,7 +82,8 @@ RULES = [
 # Tests that don't run by themselves: longer ones of a kind that does, and what measures.
 IGNORED = """
 3 crates/deckhand-client/tests/real/speed.rs
-1 crates/deckhand-core/src/activity/proofs/told.rs
+1 crates/deckhand-core/src/activity/proofs/stall.rs
+2 crates/deckhand-core/src/activity/proofs/told.rs
 1 crates/deckhand-core/src/docs/edit_cases.rs
 4 crates/deckhand-core/src/docs/proofs.rs
 1 crates/deckhand-core/src/docs/proofs/disk.rs

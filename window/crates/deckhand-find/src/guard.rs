@@ -51,7 +51,7 @@ impl Guard {
         cfg!(not(unix))
             || path.to_str().is_none()
             || is_secret_name(path)
-            || path.file_name().is_none_or(|name| name.to_string_lossy().starts_with(BESIDE))
+            || path.file_name().is_none_or(|name| name.to_string_lossy().to_lowercase().starts_with(BESIDE))
             || is_gits(path)
             || self.0.is_secret_place(path)
             || self.0.is_credential_file(path)
@@ -195,6 +195,8 @@ mod tests {
             "/p/.npmrc",
             "/p/.git/config",
             "/p/sub/.git",
+            "/p/.deckhand-replace-12-3",
+            "/p/.Deckhand-Replace-12-3",
             "/Users/me/.ssh/config",
             "/Users/me/.aws/x",
             "/Users/me/.docker/config.json",
@@ -313,6 +315,27 @@ mod tests {
         }
         assert!(guard.withholds(&project.join("env.txt")) && !guard.withholds(&project.join("soft.txt")));
         assert!(guard.open_linked(&project.join("a.txt"), 3).is_none());
+    }
+
+    /// Whoever gives a sign-in's file another date of birth, such as a backup that is put back, makes no other file of it.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_sign_in_that_gets_another_birth_is_still_one() {
+        use std::{fs::FileTimes, os::macos::fs::FileTimesExt as _, time::Duration};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (sign_in, link) = (root.join("me/.codex/auth.json"), root.join("p/notes.txt"));
+        for file in [&sign_in, &link] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&sign_in, "token").unwrap();
+        std::fs::hard_link(&sign_in, &link).unwrap();
+        let guard = guard(&root.join("me"), None);
+        let born = || link.metadata().unwrap().created().unwrap();
+        let was = born();
+        File::options().write(true).open(&sign_in).unwrap().set_times(FileTimes::new().set_created(was - Duration::from_secs(1_000))).unwrap();
+        assert_ne!(born(), was);
+        assert!(guard.withholds(&link) && guard.open_linked(&link, 100).is_none() && guard.open(&root.join("p"), &link, 100).is_none());
     }
 
     #[cfg(unix)]

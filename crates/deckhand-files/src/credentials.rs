@@ -33,6 +33,13 @@ impl From<&Metadata> for Id {
         Self { dev: it.dev(), ino: it.ino(), born: born.map_or(0, |since| since.as_nanos() as i64) }
     }
 }
+impl Id {
+    /// By what a sign-in's file is known. On a Mac anyone can give a file another date of birth, and no other file gets its number
+    /// later: there the numbers alone say it. Linux gives a number again, and nobody can change a birth.
+    fn of_sign_in(self) -> Self {
+        Self { born: if cfg!(target_vendor = "apple") { 0 } else { self.born }, ..self }
+    }
+}
 /// Nothing tells there which file one is. So where a sign-in is known, every file may be it.
 #[cfg(not(unix))]
 impl From<&Metadata> for Id {
@@ -218,9 +225,11 @@ pub struct Credentials {
     /// Deckhand's data folder, the same.
     data: Vec<String>,
     homes: Vec<Home>,
+    /// Pi's usual folder, if Pi is told to use another.
+    left_by_pi: Vec<String>,
     /// Refused whole, with what is in them.
     secrets: Vec<String>,
-    /// Which the sign-in files are.
+    /// Which the sign-in files are ([`Id::of_sign_in`]).
     ids: HashSet<Id>,
     marks: Mutex<HashMap<PathBuf, Arc<[Agent]>>>,
     /// Whether the paths are this machine's: [`Credentials::on`].
@@ -289,8 +298,12 @@ impl Credentials {
         let homes = dirs.iter().flat_map(|(dir, agent)| both(dir).into_iter().map(|dir| Home { dir, agent: *agent }));
         // one that is the home folder, or above it, would hide everything. Pi's rules hide only secrets there
         let homes = homes.filter(|home| home.agent == Agent::Pi || !is_at_or_above(&home.dir, &user)).collect();
-        let ids = sign_ins.iter().filter_map(|file| disk.file(file)).collect();
-        Self { homes, secrets: hidden.iter().filter(|path| path.is_absolute()).flat_map(|path| both(path)).collect(), ids, user, data: both(&places.data), marks: Mutex::default(), is_here: false }
+        let ids = sign_ins.iter().filter_map(|file| disk.file(file)).map(Id::of_sign_in).collect();
+        let (used, mut left_by_pi) = (said(&places.pi).map_or(vec![], |dir| both(&dir)), both(&home.join(".pi/agent")));
+        if used.is_empty() || used.iter().any(|dir| left_by_pi.contains(dir)) {
+            left_by_pi.clear();
+        }
+        Self { homes, left_by_pi, secrets: hidden.iter().filter(|path| path.is_absolute()).flat_map(|path| both(path)).collect(), ids, user, data: both(&places.data), marks: Mutex::default(), is_here: false }
     }
 
     /// Whether `path`, as it is written, is an agent's or Deckhand's sign-in, or private to an agent. A path
@@ -335,13 +348,15 @@ impl Credentials {
     /// of one that is made later, or is deeper in such a folder, or is only private, such as a chat, isn't told: who can
     /// make one could read the file anyway.
     pub fn is_sign_in(&self, file: Id) -> bool {
-        self.ids.contains(&file)
+        self.ids.contains(&file.of_sign_in())
     }
 
     /// Whether the file at `path` is refused: by this name, by the one a link leads to, or as another name of
     /// a sign-in. To read it, use [`crate::read::open`], which asks the open file.
     pub fn refuses(&self, path: &Path) -> bool {
-        self.is_credential(path) || path.canonicalize().is_ok_and(|real| self.is_credential(&real)) || path.metadata().is_ok_and(|file| self.is_sign_in(Id::from(&file)))
+        let about = path.metadata().ok();
+        let is_file = about.as_ref().is_some_and(Metadata::is_file);
+        self.is_one(path, is_file) || path.canonicalize().is_ok_and(|real| self.is_one(&real, is_file)) || about.is_some_and(|file| self.is_sign_in(Id::from(&file)))
     }
 
     /// Whether `path` is a key, a keychain or in a folder of secrets under the home folder. For what shows a
@@ -405,8 +420,9 @@ impl Credentials {
         if let Some(known) = kept().get(dir) {
             return known.clone();
         }
-        // (one that is known has rules of its own: Pi's has an `auth.json` and `sessions`, too)
-        let is_known = || self.homes.iter().any(|home| home.dir == lower(dir));
+        // (one that is known has rules of its own: Pi's has an `auth.json` and `sessions`, too. Those are for the one that Pi uses)
+        let at = lower(dir);
+        let is_known = || self.homes.iter().any(|home| home.dir == at) && !self.left_by_pi.contains(&at);
         let is_one = |agent: &Agent| self.is_here && agent.is_told_by(&ThisMachine, dir) && !(*agent == Agent::Codex && is_known());
         let found: Arc<[Agent]> = [Agent::Claude, Agent::Codex, Agent::Antigravity].into_iter().filter(is_one).collect();
         let mut kept = kept();

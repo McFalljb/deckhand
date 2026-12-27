@@ -157,8 +157,9 @@ pub struct Contents {
 
 /// Opens the file at `path` to read it. It never waits, not for a pipe either.
 pub fn open(path: &Path, links: Links, of: Of) -> Result<Opened, ReadError> {
+    // (whatever is there: a link isn't followed from such a name, and nobody makes a file that can't be read)
     if let Of::Anyone(credentials) = of
-        && credentials.is_credential(path)
+        && credentials.is_credential_file(path)
     {
         return Err(ReadError::Credential);
     }

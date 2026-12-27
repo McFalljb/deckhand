@@ -205,8 +205,11 @@ impl Tree {
     }
     pub fn thing(&self, node: u64, path: &Path) -> Thing {
         let about = &self.nodes[&node].about;
-        let is_one = |path: &Path, node| self.credentials.is_credential(path) || self.is_sign_in(node);
-        let is_ones_name = || self.real(path).is_some_and(|real| self.credentials.is_credential(&real));
+        // (of a link, what it leads to)
+        let is_file = about.kind == Kind::File || about.link.is_some() && self.file(path).is_some();
+        let is_ones = |path: &Path| if is_file { self.credentials.is_credential_file(path) } else { self.credentials.is_credential(path) };
+        let is_one = |path: &Path, node| is_ones(path) || self.is_sign_in(node);
+        let is_ones_name = || self.real(path).is_some_and(|real| is_ones(&real));
         let leads = || about.link.is_some() && (is_ones_name() || self.walk(path, true, false).is_ok_and(|(_, node)| self.is_sign_in(node)));
         let sign_in = match about.kind {
             _ if is_one(path, node) || leads() => SignIn::Is,
@@ -351,11 +354,11 @@ impl Tree {
         node == folder || matches!(&self.nodes[&folder].holds, Holds::Folder { names, .. } if names.values().any(|inner| self.is_in(node, *inner)))
     }
     pub fn open_file(&self, path: &Path, follows: bool) -> Result<(PathBuf, u64), ReadError> {
-        if self.credentials.is_credential(path) {
+        if self.credentials.is_credential_file(path) {
             return Err(ReadError::Credential);
         }
         let (real, node) = self.open_any(path, follows)?;
-        if self.credentials.is_credential(&real) { Err(ReadError::Credential) } else { Ok((real, node)) }
+        if self.credentials.is_credential_file(&real) { Err(ReadError::Credential) } else { Ok((real, node)) }
     }
     pub fn open_chat(&self, path: &Path, root: &Path) -> Result<(PathBuf, u64), ReadError> {
         let (real, node) = self.open_any(path, false)?;

@@ -9,6 +9,7 @@ use std::{
 use deckhand_files::{
     credentials::{Account, Agent, Credentials, Places, is_secret_folder, is_secret_in_package, is_secret_name},
     read::{Links, Of, Over, ReadError, open},
+    save::{Saved, look, save},
 };
 
 struct World {
@@ -394,6 +395,23 @@ fn a_former_sign_in_folder_is_told_by_what_is_in_it() {
     assert!(Credentials::new(&world.places()).is_credential(&world.home.join("proj/moved/history.jsonl")));
 }
 
+/// Pi's folder has rules of its own while Pi uses it, by whatever name. One that Pi left behind is told by what is in it.
+#[test]
+fn a_pi_folder_that_is_no_longer_used_is_guarded() {
+    let world = world();
+    let left = world.write(".pi/agent/sessions/s.jsonl");
+    for file in [".pi/agent/auth.json", "new/auth.json", "new/sessions/s.jsonl"] {
+        world.write(file);
+    }
+    symlink(world.home.join(".pi/agent"), world.home.join("link")).unwrap();
+    for (said, is_left) in [(None, false), (Some("~/.pi/agent"), false), (Some("~/link"), false), (Some("not/whole"), false), (Some("~/new"), true)] {
+        let credentials = Credentials::new(&Places { pi: said.map(Into::into), ..world.places() });
+        assert_eq!((credentials.is_credential(&left), refused(&left, &credentials)), (is_left, is_left), "{said:?}");
+        assert_eq!(credentials.is_credential(&world.home.join("new/sessions/s.jsonl")), !is_left, "{said:?}");
+        assert!(credentials.is_credential(&world.home.join(".pi/agent/mcp-auth.json")), "{said:?}");
+    }
+}
+
 /// The folders for the user's own words are shown. A file that has the name of one is an agent's.
 #[test]
 fn a_file_is_none_of_the_folders_that_are_shown() {
@@ -401,6 +419,21 @@ fn a_file_is_none_of_the_folders_that_are_shown() {
     let file = world.write(".claude/agents");
     let credentials = Credentials::new(&world.places());
     assert!(!credentials.is_credential(&file) && credentials.is_credential_file(&file) && refused(&file, &credentials));
+    assert!(credentials.refuses(&file) && !credentials.refuses(&world.home.join(".claude")));
+    // nor is a link that has such a name, or that leads to one
+    let (text, by_name, leads) = (world.write("proj/a.txt"), world.home.join(".claude/skills"), world.home.join("proj/link"));
+    symlink(&text, &by_name).unwrap();
+    symlink(&file, &leads).unwrap();
+    for link in [&by_name, &leads] {
+        assert!(credentials.refuses(link) && refused(link, &credentials), "{}", link.display());
+    }
+    // and none is made that nobody could read then
+    let new = world.home.join(".claude/commands");
+    assert!(matches!(look(&new, &credentials, 100), Err(ReadError::Credential)) && !new.exists());
+    let inside = world.home.join(".claude/rules/a.md");
+    fs::create_dir(inside.parent().unwrap()).unwrap();
+    assert!(matches!(save(look(&inside, &credentials, 100).unwrap(), b"the text", 0o666), Saved::Saved(_) | Saved::NotKept(..)));
+    assert!(!refused(&inside, &credentials) && !credentials.refuses(inside.parent().unwrap()));
     assert!(!credentials.is_credential_file(&world.home.join(".claude/agents/a.md")) && !credentials.is_credential_file(&world.home.join(".claude/CLAUDE.md")));
 }
 

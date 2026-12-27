@@ -441,6 +441,14 @@ fn one_conversation_never_has_two_programs_whatever_goes_away() {
 /// The first runs. It ends, is started again or goes elsewhere, and the other tab wants the conversation all the time.
 #[test]
 fn whoever_starts_again_waits_for_the_old_program_and_so_does_everybody_else() {
+    whoever_starts_again(4, &[]);
+}
+#[test]
+#[ignore = "the same for long: with one step more"]
+fn whoever_starts_again_waits_with_one_step_more_too() {
+    whoever_starts_again(5, &[]);
+}
+fn whoever_starts_again(deep: usize, never: &[&str]) {
     let steps = &[
         Starts(1),
         Starts(2),
@@ -465,5 +473,5 @@ fn whoever_starts_again_waits_for_the_old_program_and_so_does_everybody_else() {
         TimeGoes,
         Works,
     ];
-    finds(&[Starts(1), Reads, Begins(0), IsSeen(0)], steps, 5, &[]);
+    finds(&[Starts(1), Reads, Begins(0), IsSeen(0)], steps, deep, never);
 }

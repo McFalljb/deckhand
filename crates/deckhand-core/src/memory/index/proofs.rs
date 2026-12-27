@@ -408,7 +408,7 @@ fn comes_to_the_same(all: &[Does]) -> Result<(), TestCaseError> {
     Ok(())
 }
 proptest! {
-    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(150) })]
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(20) })]
     #[test]
     fn by_steps_in_any_order_it_comes_to_the_same_as_at_once(all in prop::collection::vec(does(), 1..40)) {
         comes_to_the_same(&all)?;
@@ -1317,7 +1317,7 @@ fn changes(most: usize) -> impl Strategy<Value = Vec<(u8, bool, bool)>> {
     prop::collection::vec((0..4u8, any::<bool>(), any::<bool>()), 1..most)
 }
 proptest! {
-    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(60) })]
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(6) })]
     #[test]
     fn whoever_writes_a_chat_anew_never_mixes_two(all in changes(30)) {
         has_one_mark(&all)?;

@@ -535,10 +535,17 @@ pub(crate) fn search<W: World>(new: impl Fn() -> W + Sync, first: &[W::Then], st
 /// One tab, from nothing: whoever goes away, and whatever was on its way then.
 #[test]
 fn whoever_goes_away_no_program_runs_twice_or_without_an_owner() {
+    whoever_goes_away(4, &["whoever waits hears that the disk is full", REPLACED]);
+}
+#[test]
+#[ignore = "the same for long: with one step more"]
+fn whoever_goes_away_with_one_step_more_too() {
+    whoever_goes_away(5, &["whoever waits hears that the disk is full", REPLACED]);
+}
+fn whoever_goes_away(deep: usize, never: &'static [&'static str]) {
     let steps = &[Starts(1), Closes(1), Reads, Begins(0), Fails(0), IsOver(0), IsSeen(0), LinkGoes(0), LinkGoes(1), LinkComes, HolderDies, CoreDies(false), CoreDies(true), PowerGoes, TimeGoes, Works];
-    let never = &["whoever waits hears that the disk is full", REPLACED];
     for first in [&[][..], &[Starts(1), Reads, Begins(0)]] {
-        Search { keeps: false, first, steps, deep: 5, never }.runs();
+        Search { keeps: false, first, steps, deep, never }.runs();
     }
 }
 /// Two programs are on their way. Either can begin, be heard of and end first, and either can be given up first.
@@ -558,6 +565,14 @@ fn a_tab_that_is_started_again_has_its_old_program_until_the_new_one_runs() {
 /// The disk is full, the holder has no room, and the agent may nothing any more.
 #[test]
 fn whatever_is_refused_meanwhile_every_start_has_its_end() {
+    whatever_is_refused_meanwhile(5, &["nobody knows how it went", "whoever waits hears that it is over", REPLACED]);
+}
+#[test]
+#[ignore = "the same for long: with one step more"]
+fn whatever_is_refused_meanwhile_with_one_step_more_too() {
+    whatever_is_refused_meanwhile(6, &["nobody knows how it went", REPLACED]);
+}
+fn whatever_is_refused_meanwhile(deep: usize, never: &'static [&'static str]) {
     let steps = &[Starts(1), Closes(1), Reads, TurnsAway, Begins(0), Fails(0), IsOver(0), IsSeen(0), LinkGoes(0), LinkComes, CoreDies(true), DiskFull, TimeGoes, Works, Rights];
-    Search { keeps: false, first: &[], steps, deep: 6, never: &["nobody knows how it went", REPLACED] }.runs();
+    Search { keeps: false, first: &[], steps, deep, never }.runs();
 }

@@ -200,7 +200,15 @@ impl Where {
         };
         let (is_there, real) = is(Some(folder.clone()), &[Kind::Folder]);
         let mut has_one = |all: &[&str]| all.iter().any(|way| is(folder.inside(way), &[Kind::File, Kind::Folder]).0 == Some(true));
-        let (is_marked, has_sign_in) = (has_one(self.has().marks), has_one(self.has().sign_ins));
+        let is_marked = has_one(self.has().marks);
+        let has_sign_in = if self.has().shared.is_some() {
+            self.has()
+                .sign_ins
+                .iter()
+                .any(|name| folder.inside(name).is_some_and(|at| files.at(&at, Last::Itself).is_ok_and(|found| found.real == at && found.is.is_some_and(|it| it.kind == Kind::File))))
+        } else {
+            has_one(self.has().sign_ins)
+        };
         Seen { folder: folder.clone(), real: real.unwrap_or_else(|| folder.clone()), is_there, is_marked, has_sign_in, is_beside }
     }
     fn look(&self, outside: &mut dyn Outside) -> Result<Known, Refusal> {
@@ -435,10 +443,37 @@ impl List {
         Refusal::new(ErrorCode::NotReadable, format!("The list of Antigravity's accounts can't be read: {why}"))
     }
     fn parse(bytes: &[u8]) -> Result<Self, Refusal> {
-        if bytes.trim_ascii().is_empty() {
-            return Ok(Self::default());
+        let bad = || Self::trouble("it isn't a valid JSON object. Repair it, or remove it.");
+        deckhand_protocol::json::check_quietly(bytes, deckhand_protocol::limits::JSON).map_err(|_| bad())?;
+        Self::checked(&serde_json::from_slice(bytes).map_err(|_| bad())?)
+    }
+    /// Unknown keys belong to the extension. A damaged selection must never become the default.
+    fn checked(map: &Map<String, Value>) -> Result<Self, Refusal> {
+        let list = Self::of(map);
+        let bad = || Self::trouble("repair the account list before changing or using it.");
+        if let Some(entries) = map.get(LIST) {
+            let rows = entries.as_array().ok_or_else(bad)?;
+            if rows.len() != list.entries.len() {
+                return Err(bad());
+            }
+            let mut folders = BTreeSet::new();
+            for (row, entry) in rows.iter().zip(&list.entries) {
+                if ["method", "storage", "dir", "source", "label", "gcpProject", "gcpLocation"].iter().any(|key| row.get(key).is_some_and(|v| !v.is_string()))
+                    || row["name"] != entry.name
+                    || !METHODS.iter().any(|(id, _)| *id == entry.method)
+                    || !matches!(entry.storage.as_str(), "" | "file" | "keyring")
+                    || row.get("dir").is_some() && entry.dir.as_ref().is_none_or(|dir| !folders.insert(dir))
+                {
+                    return Err(bad());
+                }
+            }
         }
-        serde_json::from_slice(bytes).map(|map| Self::of(&map)).map_err(|_| Self::trouble("it isn't a JSON object. Repair it, or remove it."))
+        if map.get(REMOVED).is_some_and(|v| v.as_array().is_none_or(|dirs| dirs.len() != list.removed.len()))
+            || map.get(CHOSEN).is_some_and(|v| v.as_str().is_none_or(|name| name != DEFAULT && !list.entries.iter().any(|it| it.name == name)))
+        {
+            return Err(bad());
+        }
+        Ok(list)
     }
     /// (What Deckhand doesn't understand it leaves out here, and keeps in the file.)
     fn of(map: &Map<String, Value>) -> Self {
@@ -497,7 +532,7 @@ impl Where {
                 ));
             }
         }
-        let is_gone = |it: &&Entry| it.source == "found" && !it.is_marked() && it.dir.as_ref().is_some_and(|dir| known.is_gone(dir));
+        let is_gone = |it: &&Entry| list.default.as_ref() != Some(&it.name) && it.source == "found" && !it.is_marked() && it.dir.as_ref().is_some_and(|dir| known.is_gone(dir));
         Sync { adds, drops: list.entries.iter().filter(is_gone).filter_map(|it| Some((it.name.clone(), it.dir.clone()?))).collect() }
     }
 }
@@ -548,7 +583,8 @@ impl Edit {
         match self {
             Self::Sync(Sync { adds, drops }) => {
                 // (whoever uses the keychain stays, folder or not: the next one would get that sign-in)
-                let goes = |it: &Entry| it.source == "found" && !it.is_marked() && drops.iter().any(|(name, dir)| it.name == *name && it.dir.as_ref() == Some(dir));
+                let goes =
+                    |it: &Entry| now.default.as_ref() != Some(&it.name) && it.source == "found" && !it.is_marked() && drops.iter().any(|(name, dir)| it.name == *name && it.dir.as_ref() == Some(dir));
                 list.retain(|it| !it.as_object().is_some_and(|it| goes(&Entry::of(it))));
                 let mut is_held = is_held;
                 for (at, it) in adds {
@@ -624,7 +660,7 @@ fn holds_the_keychain(name: &str) -> Refusal {
 struct Edits {
     place: Where,
     /// The one that it is about, by its name that stays and its folder: that name can be another's by then.
-    of: Option<(String, Place)>,
+    of: Option<(String, Place, String)>,
     edit: Edit,
 }
 impl Work for Edits {
@@ -646,13 +682,25 @@ impl Work for Edits {
         };
         let mut came = Ok(());
         let mut change = |map: &mut Map<String, Value>| {
-            let now = List::of(map);
-            let is_it = |(name, folder): &(String, Place)| name == DEFAULT || now.entries.iter().any(|it| it.name == *name && place.folder_of(it).as_ref() == Some(folder));
-            let still = if of.as_ref().is_none_or(is_it) { Ok(()) } else { Err(somebody_was_faster()) };
-            still.and_then(|()| edit.apply(map, &|name| has_sign_in(&now, name))).unwrap_or_else(|why| {
-                came = Err(why);
-                false
-            })
+            List::checked(map)
+                .and_then(|now| {
+                    let seen = before.list.as_ref().expect("shared list").as_ref().map_err(Clone::clone)?;
+                    if &now != seen {
+                        return Err(somebody_was_faster());
+                    }
+                    if let Some((name, folder, method)) = &of {
+                        let implicit = Entry::default_one();
+                        let entry = now.entries.iter().find(|it| it.name == *name).or((name == DEFAULT).then_some(&implicit));
+                        if !entry.is_some_and(|it| place.folder_of(it).as_ref() == Some(folder) && it.method == *method) {
+                            return Err(somebody_was_faster());
+                        }
+                    }
+                    edit.apply(map, &|name| has_sign_in(&now, name))
+                })
+                .unwrap_or_else(|why| {
+                    came = Err(why);
+                    false
+                })
         };
         outside.accounts(&file, &mut change)?;
         came?;
@@ -799,6 +847,19 @@ pub(super) struct Picked {
     pub warns: Option<Line>,
     pub sure: Option<Sure>,
 }
+/// Profile selection, not evidence of a successful sign-in. Only the agent can report that.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedAccount {
+    pub name: String,
+    pub method: String,
+    pub holds: bool,
+    pub own_file: bool,
+}
+pub fn shared_account(model: &Model, harness: &'static dyn Harness, folder: &Place) -> Result<SharedAccount, Refusal> {
+    let one = all(model, harness)?.into_iter().find(|one| one.folder == *folder && !one.is_gone && one.real == one.folder).ok_or_else(somebody_was_faster)?;
+    let (name, method, holds) = one.listed.ok_or_else(somebody_was_faster)?;
+    Ok(SharedAccount { name, method, holds, own_file: one.has_sign_in })
+}
 /// What a worker makes sure of right before the start.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Sure {
@@ -829,7 +890,7 @@ impl Shares {
         let now = list.entries.iter().find(|it| it.name == self.name).or((self.name == DEFAULT).then_some(&default));
         let now = now.filter(|it| self.place.folder_of(it).as_ref() == Some(folder) && it.method == self.method).ok_or_else(somebody_was_faster)?;
         // (a yes to one is no yes to another)
-        if (self.place.holder(&known, list) == Some(&self.name)) != self.holds {
+        if (self.place.holder(&known, list) == Some(&self.name)) != self.holds || known.seen(folder).is_none_or(|it| it.real != *folder || it.is_there.is_none()) {
             return Err(somebody_was_faster());
         }
         match now.needs() {
@@ -1172,7 +1233,7 @@ impl Handle<Harnesses> for AgentAccountRename {
             free_name(&all(cx.model, harness)?, label, Some(&one.folder))?;
         }
         if let Some((name, method, _)) = one.listed {
-            return cx.wait(on::work(Edits { place: place.clone(), of: Some((name.clone(), one.folder)), edit: Edit::Name(name, method, label) }), Changed(place));
+            return cx.wait(on::work(Edits { place: place.clone(), of: Some((name.clone(), one.folder, method.clone())), edit: Edit::Name(name, method, label) }), Changed(place));
         }
         change(cx, &self.harness, &one.folder, |row| row.name = label)?;
         Ok(Done {}.into())
@@ -1186,7 +1247,7 @@ impl Handle<Harnesses> for AgentAccountRemove {
             return Err(Refusal::new(ErrorCode::BadArguments, format!("{} stays: it is what {} has without Deckhand.", one.name, harness.facts().name)));
         }
         choices::nobody_chose(&cx.see(), &self.harness, &one.folder)?;
-        if let Some((name, _, holds)) = one.listed {
+        if let Some((name, method, holds)) = one.listed {
             if holds {
                 return Err(holds_the_keychain(&name));
             }
@@ -1196,7 +1257,7 @@ impl Handle<Harnesses> for AgentAccountRemove {
             }
             // (a folder that is gone needs no guard)
             let dir = (!one.is_gone).then(|| one.folder.clone());
-            return cx.wait(on::work(Edits { place: place.clone(), of: Some((name.clone(), one.folder)), edit: Edit::Remove(name, dir) }), Changed(place));
+            return cx.wait(on::work(Edits { place: place.clone(), of: Some((name.clone(), one.folder, method)), edit: Edit::Remove(name, dir) }), Changed(place));
         }
         change(cx, &self.harness, &one.folder, |row| (row.added, row.removed) = (false, true))?;
         let last = &mut cx.model[Harnesses].last;
@@ -1213,8 +1274,13 @@ impl Handle<Harnesses> for AgentAccountSetDefault {
             return Err(Refusal::new(ErrorCode::NotFound, format!("The folder of {} isn't there.", gone.name)));
         }
         if place.list.is_some() {
-            let of = one.and_then(|it| Some((it.listed?.0, it.folder))).filter(|(name, _)| name != DEFAULT);
-            return cx.wait(on::work(Edits { place: place.clone(), edit: Edit::Default(of.as_ref().map(|(name, _)| name.clone())), of }), Changed(place));
+            let of = one
+                .and_then(|it| {
+                    let (name, method, _) = it.listed?;
+                    Some((name, it.folder, method))
+                })
+                .filter(|(name, ..)| name != DEFAULT);
+            return cx.wait(on::work(Edits { place: place.clone(), edit: Edit::Default(of.as_ref().map(|(name, ..)| name.clone())), of }), Changed(place));
         }
         // (the shell's own is what holds without a choice, whichever that is by then)
         let account = one.filter(|it| !it.is_own).map(|it| Account { name: Line::cleaned(it.name.as_str()), folder: it.folder });

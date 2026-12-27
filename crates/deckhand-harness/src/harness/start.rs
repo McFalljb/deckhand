@@ -227,6 +227,7 @@ pub struct Looks {
     /// What has to be so of the account right then.
     pub(super) sure: Option<Sure>,
     pub(super) conversation: Option<ConversationId>,
+    pub(super) retained: Option<adapter::Retained>,
     pub(super) source: Option<Place>,
     pub(super) folder: Place,
     /// As in the wish. If it has talked since, this was looked for as something else.
@@ -253,6 +254,7 @@ impl Looks {
             harness: *adapter,
             data: setup.data.clone(),
             installed: setup.installed.clone(),
+            retained: adapter.retained(model, wish, &home)?,
             home,
             sure,
             conversation,
@@ -284,6 +286,9 @@ impl Work for Looks {
             self.harness.check_installation(outside.files(), &self.data, self.installed.as_ref().map(Line::as_str))?;
         }
         let conversation = self.conversation.as_ref().map(|it| {
+            if let Some(kept) = &self.retained {
+                return Found { them: vec![adapter::Conversation { conversation: it.clone(), folder: Some(kept.folder.clone()), began: None }], whole: Ok(()) };
+            }
             let Some(path) = &self.source else { return self.harness.find(outside, &self.home, Which::One(it)) };
             match outside.files().at(path, Last::Itself) {
                 Ok(found) => {
@@ -393,7 +398,7 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
     if its.terminal {
         composer::is_new(cx, agent, child, &its.harness);
     }
-    adapter.open(cx, agent, &its)?;
+    adapter.open_talk(cx, agent, &its, &wish.talk, saw.looked.retained.as_ref())?;
     let runs = started::started(cx.model, agent).cloned();
     cx.model[Harnesses].started.insert(agent, Row { runs, begins: Some(its) });
     Ok(Begun { child, warnings, prompt: wish.prompt.clone().filter(|_| !is_given) })

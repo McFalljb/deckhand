@@ -635,7 +635,17 @@ fn a_list_that_somebody_else_has_just_now_stays_theirs() {
     files(&desk).put(LIST, r#"{"accounts":[{"name":"a","dir":"/home/ada/other"}]}"#);
     assert_eq!([renames(&mut desk, &mut window, "shares", "a", "Mine"), removes(&mut desk, &mut window, "shares", "a")], [Some(ErrorCode::Stale); 2]);
     assert_eq!(list(&desk), serde_json::json!({ "accounts": [{ "name": "a", "dir": "/home/ada/other" }] }));
-    for bad in ["[1]", "{ not JSON", &" x".repeat(ACCOUNTS_BYTES_MAX)] {
+    for bad in [
+        "",
+        "  ",
+        r#"{"accounts":[null]}"#,
+        r#"{"accounts":[{"name":"a","dir":7}]}"#,
+        r#"{"accounts":[{"name":"a"},{"name":"a"}]}"#,
+        r#"{"defaultAccount":"gone"}"#,
+        "[1]",
+        "{ not JSON",
+        &" x".repeat(ACCOUNTS_BYTES_MAX),
+    ] {
         files(&desk).put(LIST, bad);
         looks_at_all(&mut desk);
         let it = Wish { harness: "shares".parse().unwrap(), ..by_hand(1) };

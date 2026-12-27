@@ -15,6 +15,7 @@
 
 use std::{collections::BTreeMap, fmt, time::Duration};
 
+use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     activity::Reporter,
     agent::Confinement,
@@ -24,6 +25,7 @@ use deckhand_protocol::{
     text::{HarnessId, Line, Text, Wall},
     version::Release,
 };
+use serde::{Deserialize, Serialize};
 
 use super::{Accounts, Applied, Flags, Has, Installs, Models, Program, Tools, Wish};
 use crate::{
@@ -34,6 +36,17 @@ use crate::{
     },
     model::{Model, place::Place},
 };
+
+/// Evidence of the last complete answer of a conversation kept by a native channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retained {
+    pub owner: AgentId,
+    pub writer: ChildKey,
+    pub revision: u64,
+    pub answer: [u8; 32],
+    pub folder: Place,
+    pub account: Place,
+}
 
 pub trait Harness: Sync {
     fn facts(&self) -> &'static Facts;
@@ -50,6 +63,14 @@ pub trait Harness: Sync {
     /// Reserve any native channel in the launch unit, before output can arrive.
     fn open(&self, _cx: &mut Cx<'_>, _agent: AgentId, _it: &super::Started) -> Result<(), Refusal> {
         Ok(())
+    }
+    /// None for disk discovery; an error if this adapter requires a retained record and lacks one.
+    fn retained(&self, _model: &Model, _wish: &Wish, _home: &Place) -> Result<Option<Retained>, Refusal> {
+        Ok(None)
+    }
+    /// A fork needs its original parent, even though the new program doesn't yet have an id.
+    fn open_talk(&self, cx: &mut Cx<'_>, agent: AgentId, it: &super::Started, _talk: &super::Talk, _parent: Option<&Retained>) -> Result<(), Refusal> {
+        self.open(cx, agent, it)
     }
     /// A native handshake can hold the first prompt even after the program starts.
     fn ready(&self, _model: &Model, _agent: AgentId, _what: &Do) -> Can {

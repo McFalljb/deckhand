@@ -47,8 +47,8 @@ use deckhand_protocol::{
     view::{SettingsView, StartView, StatusView, ToolsView, ViewName, Views},
 };
 
-pub use accounts::{ANTIGRAVITY as ANTIGRAVITYS_ACCOUNTS, Accounts, CLAUDE as CLAUDES_ACCOUNTS, CODEX as CODEXS_ACCOUNTS, From};
-pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Found, Harness, Own, Ready, Types, Way, Which};
+pub use accounts::{ANTIGRAVITY as ANTIGRAVITYS_ACCOUNTS, Accounts, CLAUDE as CLAUDES_ACCOUNTS, CODEX as CODEXS_ACCOUNTS, From, SharedAccount, shared_account};
+pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Found, Harness, Own, Ready, Retained, Types, Way, Which};
 pub use choices::{Applied, account_for, asks_for, is_another_account};
 pub use composer::{Give, HeldId, How, What, drop_all, give, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
 pub use find::{Installed, installed};

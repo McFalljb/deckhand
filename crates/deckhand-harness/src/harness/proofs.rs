@@ -120,6 +120,7 @@ fn looked(wish: &Wish) -> Looks {
         home: place(&format!("/home/ada/.{}", wish.harness)),
         sure: None,
         source: None,
+        retained: None,
         conversation,
         folder: wish.folder.clone(),
         or_new: matches!(wish.talk, Talk::GoesOn { or_new: true, .. }),

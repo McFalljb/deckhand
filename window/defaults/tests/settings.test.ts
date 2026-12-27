@@ -175,6 +175,13 @@ describe("open and closed", () => {
     expect([focuses(), at(), view.shell.is_open()]).toEqual([["settings"], "palette", false]);
   });
 
+  test("a refusal to have the core's focus on it is said", async () => {
+    core.on("view.focus", () => refuse("busy", "Not while it starts."));
+    setUi({ settings_open: true });
+    await settle();
+    expect([focuses(), toasts]).toEqual([["settings"], [["Not while it starts.", "danger"]]]);
+  });
+
   test("the window's own flag has the core look at Settings too, which is when it gathers the lists", async () => {
     setUi({ settings_open: true });
     await settle();
@@ -400,6 +407,7 @@ describe("the pages", () => {
 describe("the switches", () => {
   const on = (id: string) => last(all(control(view, id))[0], "checked");
   const disabled = (id: string) => last(all(control(view, id))[0], "disabled");
+  const hint = (id: string) => last(all(setting(view, id)).find(({ component }) => component === "SettingRow")!, "description");
   const own = (name: string, value: unknown) => ({ type: "setting.set", setting: { name, value } });
   const pi = (extension: string, on: boolean) => ({ type: "agent.extension", harness: "pi", extension, on });
   const flags = (harness: string, on: boolean) => ({ type: "agent.configure", harness, set: { kind: "skip_permissions", on }, place: { default: true } });
@@ -429,7 +437,6 @@ describe("the switches", () => {
   });
 
   test("not read yet, not readable, and not in this core are said, and never shown as off", async () => {
-    const hint = (id: string) => last(all(setting(view, id)).find(({ component }) => component === "SettingRow")!, "description");
     await start(NOTHING);
     await open();
     expect([on("web_access"), disabled("web_access"), hint("web_access").split(" · ")[0]]).toEqual([false, true, "Not read yet"]);
@@ -442,11 +449,25 @@ describe("the switches", () => {
     expect([lacking(undefined, []), lacking({}, [], "torn"), lacking({}, undefined), lacking({}, []), lacking({}, [1]), lacking({}, false)]).toEqual(["Not read yet", "Could not be read", "Not available yet", "None", "", ""]);
   });
 
+  test("while the core is not connected they show what it last had and cannot be pressed, until it is back", async () => {
+    await open("web");
+    for (const state of ["connected", "reconnecting", "offline", "viewed_elsewhere", "connected"]) {
+      const [drawn, off] = [redrawn, state !== "connected"];
+      setUi({ core: { state, detail: "" } });
+      await settle();
+      expect([state, Object.keys(SENT).filter((id) => disabled(id) !== off), on("web_access"), hint("web_access").startsWith("Not connected")]).toEqual([state, [], true, off]);
+      if (state === "reconnecting") expect(redrawn).toBeGreaterThan(drawn);
+    }
+  });
+
   test("what the user is asked about first is the window's to ask: no is no error", async () => {
     core.asksFirst("web.set_access", "Two browsers are cut off.");
     await open("web");
-    core.userAnswersAll(false);
     await flip("web_access", false);
+    expect([core.asks().length, view.sending]).toEqual([1, 1]); // it is asked, and the command waits for that
+    core.userAnswersAll(false);
+    await settle();
+    expect([core.asks(), view.sending]).toEqual([[], 0]);
     expect([toasts, core.did.filter(({ command }) => command.type === "web.set_access"), view.sure.is_open()]).toEqual([[], [], false]);
   });
 
@@ -521,6 +542,21 @@ describe("an answer that comes late", () => {
     expect([view.form.title, field("address").value(), view.dialog.is_open()]).toEqual(["Newer", "127.0.0.1:2", true]);
   });
 
+  test("what a form goes on with is left when it was edited since: the newer draft stays", async () => {
+    for (const edited of [false, true]) {
+      await start();
+      await open("web");
+      core.on("web.set_listen", () => LATER);
+      const then: object[] = [];
+      view.ask(cx, { ...FORM, then: (reply: object) => void then.push(reply) });
+      await fill({ address: "127.0.0.1:1" });
+      if (edited) field("address").set_value("127.0.0.1:2");
+      core.finish(core.running("web.set_listen"), {});
+      await settle();
+      expect([edited, then.length, view.dialog.is_open(), view.form && field("address").value(), view.busy]).toEqual(edited ? [true, 0, true, "127.0.0.1:2", false] : [false, 1, false, null, false]);
+    }
+  });
+
   test("a change of one setting does not take what is typed in another", async () => {
     await open("atlas/Atlas");
     view.edits.pi_path.set_value("/half/typ");
@@ -537,10 +573,34 @@ describe("an answer that comes late", () => {
     await press("undo");
     expect([sent.at(-1), toasts]).toEqual([{ type: "ledger.undo", what: { kind: "change", change: "chg_7" } }, [["Undone", "success"]]]);
     await flip("codex_full_access", true);
-    expect(named("Button", "undo")).toHaveLength(1);
+    const disabled = () => last(named("Button", "undo")[0], "disabled");
+    expect(disabled()).toBe(false);
+    setUi({ core: { state: "offline", detail: "" } });
+    await settle();
+    expect(disabled()).toBe(true);
     show({ atlas: { last_change: "chg_8" } });
     await settle();
     expect(named("Button", "undo")).toEqual([]);
+  });
+});
+
+describe("undo", () => {
+  test("that was done already, and so comes without a reply, is said as done", async () => {
+    await open("web");
+    core.on("agent.configure", () => (show({ atlas: { last_change: "chg_7" } }), { change: "chg_7" }));
+    core.on("ledger.undo", () => refuse("already_done"));
+    await flip("codex_full_access", true);
+    await press("undo");
+    expect([sent.at(-1).type, toasts]).toEqual(["ledger.undo", [["Undone", "success"]]]);
+  });
+
+  test("that found it changed since says that nothing was undone", async () => {
+    await open("web");
+    core.on("agent.configure", () => (show({ atlas: { last_change: "chg_7" } }), { change: "chg_7" }));
+    core.on("ledger.undo", () => ({ undone: [], skipped: [] }));
+    await flip("codex_full_access", true);
+    await press("undo");
+    expect(toasts).toEqual([["Nothing was undone: it was changed again since.", "warning"]]);
   });
 });
 
@@ -585,9 +645,12 @@ describe("what is worked out", () => {
     const names = [...types.match(/export type SettingName = ([^;]*);/)![1].matchAll(/"(\w+)"/g)].map(([, name]) => name);
     const fields = [...types.match(/export type SettingsView = \{ (.*), \};/)![1].matchAll(/(\w+)\??: /g)].map(([, name]) => name).filter((name) => name !== "settings");
     expect([Object.keys(SHOWN.set).sort(), Object.keys(SHOWN.view).sort()]).toEqual([names.sort(), fields.sort()]);
-    const settings = index().filter(({ id, hint }: { id: string; hint: string }) => id && described(id).hint === hint).map(({ id }: { id: string }) => id);
-    for (const id of [...Object.values(SHOWN.set), ...Object.values(SHOWN.view), ...Object.keys(SWITCHES).filter((id) => id !== "pi_ext_memory"), ...settings] as string[])
-      expect([id, Boolean(described(id).label), PAGES.some(([page]: string[]) => page === placeFor(id)?.page)]).toEqual([id, id !== "crew", true]); // (the subagents' list has no words of its own)
+    // … that a search finds, on a page there is
+    const found = new Map<string, { label: string; place: string }>(index().map((one: { id: string; label: string; place: string }) => [one.id, one]));
+    for (const id of [...Object.values(SHOWN.set), ...Object.values(SHOWN.view), ...Object.keys(SWITCHES).filter((id) => id !== "pi_ext_memory")] as string[])
+      expect([id, Boolean(found.get(id)?.label), PAGES.some(([page]: string[]) => page === found.get(id)?.place.split(".")[0])]).toEqual([id, true, true]);
+    for (const { id, hint, place } of index()) if (id && described(id).hint === hint) expect([id, placeFor(id)?.page]).toEqual([id, place.split(".")[0]]);
+    expect([found.get(SHOWN.set.stall_minutes)!.place, SHOWN.view.plugins_paused, SHOWN.view.memory_links]).toEqual(["tools.3", "mods-paused", "memory-links"]);
     expect([placeFor("web"), placeFor("codex_accounts"), placeFor("job_limits"), placeFor("nothing"), placeFor("")]).toEqual([{ page: "web", tab: undefined }, { page: "harnesses", tab: "codex" }, { page: "atlas", tab: 2 }, undefined, undefined]);
     for (const [id, place] of MORE) expect([id, PAGES.some(([page]: string[]) => page === place.split(".")[0])]).toEqual([id, true]);
     expect(new Set(MORE.map(([id]: string[]) => id)).size).toBe(MORE.length);
@@ -597,6 +660,7 @@ describe("what is worked out", () => {
     const labels = (query: string) => search(index(), query).map(({ label }: { label: string }) => label);
     expect(labels("kit gallery")[0]).toBe("Kit Gallery");
     expect(labels("appearance")[0]).toBe("Appearance");
+    expect(search(index(), "stall threshold").map(({ id }: { id: string }) => id)).toEqual([SHOWN.set.stall_minutes]);
     expect(labels("kt gllry")).toEqual(["Kit Gallery"]);
     expect([labels("  "), labels("zzzq")]).toEqual([[], []]);
     expect(labels("a").length).toBeLessThanOrEqual(40);

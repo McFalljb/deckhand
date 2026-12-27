@@ -8,7 +8,7 @@ import { beside, row, toggle } from "./parts.js";
 
 /**
  * One of a view's: how it is in that, what is sent, and why it couldn't be read.
- * @template {keyof Shown} V
+ * @template {Exclude<keyof Shown, "offline">} V
  * @param {V} view
  * @param {(view: Shown[V]) => boolean | undefined} read
  * @param {(on: boolean) => Command} request
@@ -19,7 +19,7 @@ const of = (view, read, request, problem) => ({
   /** @param {Shown} views */
   now: (views) => (views[view] ? read(views[view]) : undefined),
   /** @param {Shown} views */
-  lacks: (views) => lacking(views[view], views[view] && read(views[view]), views[view] && problem?.(views[view])),
+  lacks: (views) => (views.offline ? "Not connected" : lacking(views[view], views[view] && read(views[view]), views[view] && problem?.(views[view]))),
 });
 
 /** What `setting.set` has as on or off. @param {"reduce_motion" | "dim_panes" | "keep_sessions" | "tidy_projects" | "atlas_notifications"} name */

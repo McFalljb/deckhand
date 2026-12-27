@@ -133,10 +133,6 @@ runs:
       shell: bash
       env: { GH_TOKEN: "${{ github.token }}", KEPT: "${{ inputs.kept }}" }
       run: python3 -I .github/scripts/kept.py get "$KEPT"
-    - name: TRIAL every crate of ours is new
-      if: inputs.kept != '' && inputs.kept != 'none'
-      shell: bash
-      run: touch crates/*/src/lib.rs crates/*/src/main.rs window/crates/*/src/lib.rs window/src/main.rs 2>/dev/null || true
     - name: Rust (window/rust-toolchain.toml)
       if: inputs.rust == 'true'
       shell: bash

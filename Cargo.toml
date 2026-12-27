@@ -151,9 +151,11 @@ inherits = "release"
 debug-assertions = true
 overflow-checks = true
 
-# The long tests (scripts/check-rust.sh long): the same, but built faster
+# The long tests (scripts/check-rust.sh long): with the same assertions, but built in half the time
 [profile.long]
-inherits = "sim"
+inherits = "release"
 opt-level = 1
+debug-assertions = true
+overflow-checks = true
 codegen-units = 256
 lto = "off"

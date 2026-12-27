@@ -33,7 +33,7 @@ path = "junit.xml" # target/nextest/default/junit.xml
 # programs only wait for them. The others have a processor to themselves
 [profile.ci]
 [[profile.ci.overrides]]
-filter = 'binary(=logic) | not (package(deckhand-serve) | package(deckhand-holder) | package(deckhand-cli) | package(deckhand-client) | package(deckhand-session) | package(deckhand-plugin-host) | package(deckhand-fake-app))'
+filter = 'not (binary(=lifecycle) | binary(=real) | package(deckhand-cli) | package(deckhand-fake-app))'
 threads-required = 2
 
 [profile.ci.junit]

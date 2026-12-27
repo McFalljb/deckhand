@@ -30,7 +30,7 @@ jobs:
           - { name: linux, os: ubuntu-latest, folders: target, run: scripts/check-rust.sh links }
           - { name: long, os: ubuntu-latest, folders: target, run: scripts/check-rust.sh long-pack && rm target/tests.tar.zst }
           - { name: refused, os: ubuntu-latest, folders: target, run: scripts/check-rust.sh refused }
-          - { name: web, os: ubuntu-latest, folders: target, run: cargo build --locked -p deckhand-sim && cargo build --locked -p deckhand-client --example deckhand-bridge }
+          - { name: web, os: ubuntu-latest, folders: target, run: export CARGO_PROFILE_DEV_OPT_LEVEL=1; cargo build --locked -p deckhand-sim && cargo build --locked -p deckhand-client --example deckhand-bridge }
           - { name: mac, os: macos-15, folders: target, run: BUILD_ONLY=1 scripts/check-rust.sh mac }
           - { name: window-macOS-0, os: macos-15, folders: window/target, run: python3 tests/window.py --part 1/2 }
           - { name: window-macOS-1, os: macos-15, folders: window/target target, run: python3 tests/window.py --part 2/2 }

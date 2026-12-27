@@ -11653,6 +11653,12 @@
             "type": {
               "const": "file.trash",
               "type": "string"
+            },
+            "undoable": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           },
           "required": [
@@ -22517,6 +22523,11 @@
           "type": "string"
         },
         {
+          "const": "clone",
+          "description": "An independent repository.",
+          "type": "string"
+        },
+        {
           "const": "worktree",
           "description": "A checkout of its own that shares the repository's history.",
           "type": "string"
@@ -22760,6 +22771,16 @@
             "$ref": "#/$defs/DockedResource"
           },
           "type": "array"
+        },
+        "unfinished": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -24413,6 +24434,16 @@
             "$ref": "#/$defs/PathProblem"
           },
           "type": "array"
+        },
+        "stopped": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -24918,6 +24949,12 @@
             "$ref": "#/$defs/FileArg"
           },
           "type": "array"
+        },
+        "undoable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
@@ -40465,7 +40502,7 @@
               "type": "string"
             },
             "reply": {
-              "$ref": "#/$defs/Done"
+              "$ref": "#/$defs/TextReply"
             }
           },
           "required": [
@@ -49676,6 +49713,17 @@
       "pattern": "",
       "type": "string"
     },
+    "TextReply": {
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/Text"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
     "TextSize": {
       "enum": [
         "small",
@@ -50438,11 +50486,17 @@
           "$ref": "#/$defs/FileArg"
         },
         "trash": {
-          "$ref": "#/$defs/TrashId"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrashId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
-        "trash",
         "path"
       ],
       "type": "object"
@@ -54597,7 +54651,7 @@
         "$ref": "#/$defs/FileCopyPath"
       },
       "reply": {
-        "$ref": "#/$defs/Done"
+        "$ref": "#/$defs/TextReply"
       }
     },
     "file.create": {

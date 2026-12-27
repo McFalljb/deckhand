@@ -1302,11 +1302,12 @@ Example:
 ### deckhand file trash
 
 ```text
-deckhand file trash <paths>…
+deckhand file trash <paths>… [FLAGS]
 
 Move files or folders to the Trash.
 
-  <paths>…  Files or folders. Needed.
+  <paths>…            Files or folders. Needed.
+  --undoable[=false]  Offer Undo in the local Files tree when every item can be restored. Without it: ask first.
 
 Example:
   deckhand file trash old.md build
@@ -2618,7 +2619,7 @@ deckhand dock create [<name>] [FLAGS]
 Make a Dry Dock: a folder that brings files of several places together.
 
   <name>            A name. Without it: a name of its own.
-  --resources JSON  A list of `{"alias": …, "method": "worktree", "copy" or "symlink", "source": a path, "branch": …}`. `-` reads it from the input. Without it: an empty one.
+  --resources JSON  A list of `{"alias": …, "method": "clone", "worktree", "copy" or "symlink", "source": a path, "branch": …}`. `-` reads it from the input. Without it: an empty one.
   --recipe TEXT     A recipe's id, starting with `recipe_`. Without it: without a recipe.
   --open[=false]    Open it as a project, too. Without it: it is only made.
 
@@ -2648,7 +2649,7 @@ Add a resource to a Dry Dock.
 
   <dock>         A Dry Dock's id, starting with `dock_`. Needed.
   <alias>        What it is called in the dock. Needed.
-  <method>       `worktree`: a checkout of its own. `copy`. `symlink`: the original itself. Needed.
+  <method>       `clone`: a repository of its own. `worktree`: a checkout of its own. `copy`. `symlink`: the original itself. Needed.
   <source>       The folder or file it is made of. Needed.
   --branch TEXT  The branch of a `worktree`. Without it: a new one.
 
@@ -2678,7 +2679,7 @@ deckhand dock recipe-save <name> --resources JSON [FLAGS]
 Save a recipe for Dry Docks.
 
   <name>              A name. Needed.
-  --resources JSON    A list of `{"alias": …, "method": "worktree", "copy" or "symlink", "source": a path, "branch": …}`. `-` reads it from the input. Needed.
+  --resources JSON    A list of `{"alias": …, "method": "clone", "worktree", "copy" or "symlink", "source": a path, "branch": …}`. `-` reads it from the input. Needed.
   --recipe TEXT       A recipe's id, starting with `recipe_`. Without it: a new one.
   --description TEXT  What it is for, in one sentence. Without it: none.
   --tools JSON        A list of `{"tool": …, "set": "on", "off" or "inherit"}`. `-` reads it from the input. Without it: no choice about tools.

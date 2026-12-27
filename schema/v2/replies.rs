@@ -166,7 +166,7 @@ pub static REPLIES: &[&Is] = &[
     &FileTrashReply, // file.trash
     &PathReply, // file.restore
     &Done, // file.reveal_outside
-    &Done, // file.copy_path
+    &TextReply, // file.copy_path
     &TabReply, // file.open
     &FileShowReply, // file.show
     &Done, // file_tree.expand
@@ -465,7 +465,7 @@ pub static DocTab: Is = Record(&[may("compared_with", &Choice), may("doc", &Iden
 pub static DockListReply: Is = Record(&[must("docks", &List(&DockRow)), must("recipes", &List(&RecipeRow))]);
 pub static DockReply: Is = Record(&[must("dock", &Ident("dock")), may("folder", &Text(Others)), may("missing", &List(&Text(Others))), may("project", &Ident("project")), may("session", &Ident("session")), may("tools", &List(&Text(Others))), may("tools_problem", &Text(Others))]);
 pub static DockResource: Is = Record(&[must("alias", &Text(Others)), may("branch", &Text(Others)), must("method", &Choice), must("source", &Text(Others))]);
-pub static DockRow: Is = Record(&[must("created", &Moment), must("dock", &Ident("dock")), may("folder", &Text(Others)), must("name", &Text(Others)), may("opened", &Moment), may("project", &Ident("project")), may("recipe", &Ident("recipe")), must("resources", &List(&DockedResource))]);
+pub static DockRow: Is = Record(&[must("created", &Moment), must("dock", &Ident("dock")), may("folder", &Text(Others)), must("name", &Text(Others)), may("opened", &Moment), may("project", &Ident("project")), may("recipe", &Ident("recipe")), must("resources", &List(&DockedResource)), may("unfinished", &Text(Others))]);
 pub static DockedResource: Is = Record(&[may("at", &Text(Others)), must("live", &Truth), must("resource", &DockResource), may("warning", &Text(Others))]);
 pub static Done: Is = Record(&[]);
 pub static DownloadRow: Is = Record(&[may("asks_first", &Truth), must("done", &Truth), must("download", &Ident("download")), may("failed", &Text(Others)), must("name", &Text(Others)), may("path", &Text(Others)), must("received", &Number), may("total", &Number)]);
@@ -474,7 +474,7 @@ pub static ExecStatusReply: Is = Record(&[may("cancelled", &Truth), may("duratio
 pub static Exit: Is = Record(&[may("code", &Number), may("signal", &Number)]);
 pub static Exited: Is = Record(&[must("outcome", &Outcome)]);
 pub static Failed: Is = Record(&[must("code", &Choice), may("message", &Text(Others))]);
-pub static FileCopyReply: Is = Record(&[must("copied", &Number), must("failed", &List(&PathProblem)), must("path", &Text(Others)), must("skipped", &List(&PathProblem))]);
+pub static FileCopyReply: Is = Record(&[must("copied", &Number), must("failed", &List(&PathProblem)), must("path", &Text(Others)), must("skipped", &List(&PathProblem)), may("stopped", &Text(Others))]);
 pub static FileEntry: Is = Record(&[may("git", &Choice), must("kind", &Choice), must("name", &Text(Others))]);
 pub static FileFindReply: Is = Record(&[must("loading", &Truth), must("more", &Number), must("paths", &List(&Text(Others))), may("problem", &Text(Others)), must("root", &Text(Others))]);
 pub static FileListReply: Is = Record(&[must("entries", &List(&FileEntry)), must("git_pending", &Truth), may("more", &Number), must("path", &Text(Others)), may("problem", &Text(Others))]);
@@ -675,6 +675,7 @@ pub static TemplateChange: Is = Record(&[must("set", &Choice), must("tool", &Tex
 pub static TemplateLink: Is = Record(&[must("applied", &List(&Text(Others))), must("applied_rev", &Number), must("blocked", &List(&Text(Others))), must("changes", &List(&TemplateChange)), must("overridden", &List(&Text(Others))), may("pinned_rev", &Number), must("place", &TemplatePlace), must("template", &Ident("template"))]);
 pub static TemplatePlace: Is = Record(&[may("chats", &Truth), may("project", &Ident("project"))]);
 pub static TemplateReply: Is = Record(&[may("change", &Ident("change")), may("links", &List(&TemplateLink)), must("rev", &Number), must("template", &Ident("template"))]);
+pub static TextReply: Is = Record(&[must("text", &Text(Others))]);
 pub static TimeNews: Is = Record(&[]);
 pub static TimelineLine: Is = Record(&[may("at", &Moment), may("block", &Text(Others)), may("entry", &Text(Others)), must("kind", &Choice), must("text", &Text(Others))]);
 pub static TimelineReply: Is = Record(&[must("lines", &List(&TimelineLine)), may("nap", &NapTask), may("older", &List(&Ident("timeline"))), may("owner", &NoteOwner), may("timeline", &Ident("timeline")), may("waiting", &List(&TimelineWaiting))]);
@@ -686,7 +687,7 @@ pub static ToolPlace: Is = Record(&[may("default", &Truth), may("chats", &Truth)
 pub static ToolRow: Is = Record(&[must("applies", &Choice), must("everywhere", &Choice), may("harnesses", &List(&Ident(""))), must("here", &Choice), must("kind", &Text(Others)), must("locked", &Truth), must("managed", &Truth), must("name", &Text(Others)), may("next_step", &Text(Deckhand)), must("on", &Truth), may("origin", &Text(Others)), may("owner", &Text(Others)), may("project", &Ident("project")), may("reason", &Text(Others)), must("state", &Choice), may("steps", &List(&ToolStep)), must("tool", &Text(Others)), may("version", &Text(Others)), may("why", &Choice)]);
 pub static ToolStep: Is = Record(&[must("outcome", &Text(Others)), must("step", &Text(Others))]);
 pub static ToolsReply: Is = Record(&[may("compare", &List(&ToolElsewhere)), must("managed_only", &ManagedOnly), must("tools", &List(&ToolRow)), may("trace", &List(&ToolElsewhere))]);
-pub static TrashedFile: Is = Record(&[must("path", &Text(Others)), must("trash", &Ident("trash"))]);
+pub static TrashedFile: Is = Record(&[must("path", &Text(Others)), may("trash", &Ident("trash"))]);
 pub static TurnRow: Is = Record(&[must("first_line", &Text(Others)), must("speaker", &Choice), must("turn", &Number)]);
 pub static TypeReply: Is = Record(&[must("chars", &Number), must("page", &PageAfter), must("submitted", &Truth)]);
 pub static UndoConflict: Is = Record(&[must("before", &Ident("")), must("by_agent", &Ident("")), must("now", &Ident("")), must("target", &Text(Others)), must("why", &Text(Others))]);

@@ -163,7 +163,7 @@ const COMPARED: Arg = must("with", Text, "`head` for the last commit, `disk`, or
 const EDITOR: Arg = TAB.about("the id of the file's tab, like `tab_7`");
 const OPEN_APP: Arg = TAB.about("an app tab's id, like `tab_7`");
 const PAGE_TAB: Arg = TAB.about("a browser tab's id, like `tab_7`");
-const RESOURCES: Arg = must("resources", Json, "a list of `{\"alias\": …, \"method\": \"worktree\", \"copy\" or \"symlink\", \"source\": a path, \"branch\": …}`").flag();
+const RESOURCES: Arg = must("resources", Json, "a list of `{\"alias\": …, \"method\": \"clone\", \"worktree\", \"copy\" or \"symlink\", \"source\": a path, \"branch\": …}`").flag();
 const TOOLS: Arg = must("tools", Json, "a list of `{\"tool\": …, \"set\": \"on\", \"off\" or \"inherit\"}`").flag();
 const INHERITED: &str = "`on`, `off`, or `inherit` for what holds without this choice";
 const IN_SCOPE: &str = "{--project}, or {--everywhere}";
@@ -529,7 +529,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         FileCreateFolder => gets!(Changes [PATH.about("the new folder")] "notes").or(NEW_FILE),
         FileMove => gets!(Changes [FROM, TO] "old.md notes/new.md").or(NEW_FILE),
         FileCopy => gets!(Changes [FROM, TO, on("unique", "under another name if there is one already", "it is refused then")] "plan.md plan-2.md").or(NEW_FILE),
-        FileTrash => gets!(Changes [paths("files or folders").from_outside()] "old.md build").or(&[E::NoAccess, E::CredentialsFile]),
+        FileTrash => gets!(Changes [paths("files or folders").from_outside(), on("undoable", "offer Undo in the local Files tree when every item can be restored", "ask first")] "old.md build").or(&[E::NoAccess, E::CredentialsFile]),
         FileRestore => gets!(Changes [must("trash", Text, "its id in the Trash, like `trash_2`")] "trash_2").or(NEW_FILE),
         FileRevealOutside => gets!(Changes [PATH] "build/report.pdf").or(&[E::NoWindow]),
         FileCopyPath => gets!(Changes [PATH] "src/main.rs").or(&[E::NoWindow]),
@@ -590,7 +590,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         DockAddResource => gets!(Changes [
             DOCK,
             must("alias", Line, "what it is called in the dock").into("resource.alias"),
-            must("method", Text, "`worktree`: a checkout of its own. `copy`. `symlink`: the original itself").into("resource.method"),
+            must("method", Text, "`clone`: a repository of its own. `worktree`: a checkout of its own. `copy`. `symlink`: the original itself").into("resource.method"),
             must("source", Path, "the folder or file it is made of").into("resource.source"),
             must("branch", Line, "the branch of a `worktree`").into("resource.branch").may("a new one"),
         ] "dock_review web worktree ~/code/web").or(NEW_FILE),

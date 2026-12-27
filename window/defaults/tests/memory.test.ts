@@ -1,231 +1,416 @@
-// Atlas's memory. (What draws them: jobs.ts.)
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { all, last } from "./load";
-import { Atlas, atlas, begin, cancel, choose, control, CORE, cx, end, everything, hold, named, notes, open, page, panel, press, read, rig, row, rows, sent, settle, slice, store, submit, take, texts, toasts } from "./jobs";
-beforeEach(begin);
-afterEach(end);
+// Atlas's memory page, on Deckhand's own engine (atlas_core.ts). The notes there are, and what is found, are this file's.
+import { beforeEach, describe, expect, test } from "bun:test";
+import type { MemoryHit, NoteOwner, NoteRow } from "../../../schema/v2/protocol.gen.js";
+import { last, STATES } from "./load";
+import { choose, control, controls, core, cx, draw, go, HASH, isOff, LATER, named, NOW, open, own, panel, press, refuse, row, rows, says, sent, settle, setUi, show, start, take, texts, toasts } from "./atlas_core";
+
+const EVERYONE: NoteOwner = { kind: "everyone" }, SITE: NoteOwner = { kind: "project", project: "prj_2" };
+const mine = (id: string, rev: number, text: string, more: Partial<NoteRow> = {}): NoteRow => ({ note: `note_${id}#0000000${rev}`, text, date: NOW, owner: EVERYONE, author: { kind: "user_here" }, pinned: false, locked: false, ...more });
+const hitOf = ({ note, text, owner, owner_name, pinned, locked, date }: NoteRow): MemoryHit => ({ open: note, kind: "notes", title: text, snippet: text, date, owner, ...(owner_name && { owner_name }), pinned, locked });
+const chat = (id: string, title: string, more: Partial<MemoryHit> = {}): MemoryHit => ({ open: `conv_${id}#3-4`, kind: "chats", title, snippet: "…clang first…", date: NOW, harness: "claude", project: "prj_1", turns: 12, failed_calls: 1, ...more });
+
+/** The notes that there are. */
+let notes: NoteRow[] = [];
+const FIRST = [mine("a", 1, "Small commits"), mine("b", 5, "Wants clang", { owner: SITE, owner_name: "website", chats: ["conv_7"], error: "ld: not found" })];
+const put = (...now: NoteRow[]) => (notes = now, news());
+let changes = 20;
+/** The core tells that a note was changed. */
+const news = () => show({ atlas: { last_change: `chg_${++changes}` } });
+const holds = () => {
+  core.on("memory.search", ({ only }) => ({ hits: only === "notes" ? notes.map(hitOf) : [] }));
+  core.on("memory.open", ({ what }) => {
+    const note = notes.find((one) => one.note.split("#")[0] === what.split("#")[0]);
+    return note ? { what, title: note.text, text: note.text, date: note.date, note } : refuse("not_found");
+  });
+};
+/** What was asked of this kind since the last look, without the type. */
+const asked = (type: string) => sent.splice(0).filter((one) => one.type === type).map(({ type, ...args }) => args);
+const memory = () => panel.pages.memory;
+/** The user chooses in a list of choices. */
+async function select(state: any, value: string) {
+  state.set_value(value);
+  expect(state.value()).toBe(value); // it is offered
+  last(named("Select", state)[0], "on_change")(value, cx);
+  await settle();
+}
+const flip = async (id: string, on: boolean) => (last(control(id), "on_change")(on, cx), settle());
+const words = (text: string) => memory().search.set_value(text);
+const enter = async () => (memory().search.fire("submit"), settle());
+const finish = async (type: any, at: number, reply: any) => (core.finish(core.runningAll(type)[at], reply), settle());
+const draft = () => named("CodeEditor")[0]?.args[0];
+const ABOUT = "About Atlas’s memory";
+
+beforeEach(async () => {
+  notes = FIRST;
+  await open("memory");
+  holds();
+  await news();
+  sent.length = 0;
+});
 
 describe("Memory", () => {
   test("notes with their project, and what can be done with one", async () => {
-    await atlas("memory");
-    expect(texts()).toEqual(expect.arrayContaining(["Indexing", "Preference · Every project", "Lesson · deckhand"]));
+    expect([rows(), texts().filter((text) => text.startsWith("Every project ·") || text.startsWith("website ·")).length]).toEqual([[ABOUT, "Small commits", "Wants clang"], 2]);
     await row("Wants clang");
-    await press("note-lock");
-    await press("note-move");
+    expect(texts()).toEqual(expect.arrayContaining(["website", "You", "ld: not found", "note_b#00000005"]));
+    const note = "note_b#00000005";
+    core.on("memory.pin", ({ pinned }) => (put(FIRST[0], mine("b", 6, "Wants clang", { pinned })), { note: "note_b#00000006", owner: EVERYONE, change: "chg_90" }));
+    core.on("memory.lock", ({ locked }) => (put(FIRST[0], mine("b", 7, "Wants clang", { pinned: true, locked })), { note: "note_b#00000007", owner: EVERYONE, change: "chg_91" }));
+    await press("note-pin");
+    await press("note-lock"); // each says the note as it is by then
+    expect([take(), last(control("note-pin"), "label"), last(control("note-lock"), "label"), texts().includes("Pinned"), texts().includes("Locked")]).toEqual([[{ type: "memory.pin", note, pinned: true }, { type: "memory.lock", note: "note_b#00000006", locked: true }], "Unpin", "Unlock", true, true]);
+    core.on("memory.forget", ({ note }) => ({ note: "note_b", change: "chg_92", still_in: ["conv_7"], also: ["note_c#00000001", "note_d#00000001"] }));
     await press("note-forget");
-    await press("note-archive");
-    const one = { type: "memory_curate", id: "mem_2", version: 5 };
-    expect(take()).toEqual([{ ...one, op: "lock" }, { ...one, op: "move", to: "user" }, { ...one, op: "forget" }, { ...one, op: "archive" }]);
-    slice("atlas", { memory: { recent: [{ id: "mem_2", version: 6, tier: "recall", kind: "lesson", title: "Wants clang", locked: true }] } });
-    expect(["note-edit", "note-forget", "note-move"].map((id) => last(control(id), "disabled"))).toEqual([true, true, true]);
-    await press("note-lock");
-    expect(take()).toEqual([{ ...one, version: 6, op: "unlock" }]);
+    expect([take(), toasts, says("What stays: 1 chat where it was said, 2 other notes that say the same."), !!control("memory-learns")]).toEqual([[{ type: "memory.forget", note: "note_b#00000007" }], ["Forgotten. The Audit Log can undo it."], true, true]);
+    core.on("ledger.undo", () => ({ undone: [], skipped: [], conflict: { target: "note_b", before: HASH, by_agent: HASH, now: HASH, why: "Atlas wrote it." } }));
+    await press("memory-undo");
+    expect([take(), toasts.at(-1), control("memory-undo")]).toEqual([[{ type: "ledger.undo", what: { kind: "change", change: "chg_92" } }], "note_b was changed since, so nothing was undone. Atlas wrote it.", undefined]);
+  });
+
+  test("a note goes to everyone, a project or a folder; one of nobody says so", async () => {
+    await put(mine("a", 1, "Lost", { owner: { kind: "unknown" } }), FIRST[1]);
+    expect(texts().some((text) => text.startsWith("Owner unknown ·"))).toBe(true);
+    await row("Lost");
+    expect([texts().includes("Owner unknown"), says("Nobody knows whose note this is"), isOff("note-move")]).toEqual([true, true, true]);
+    core.on("memory.move", ({ owner }) => (notes = [mine("a", 2, "Lost", { owner })], { note: "note_a#00000002", owner, change: "chg_90" }));
+    for (const [value, owner] of [["everyone", EVERYONE], ["prj_2", SITE], ["folder", { kind: "folder", folder: "/work" }]] as const) {
+      await put(mine("a", 1, "Lost", { owner: { kind: "unknown" } }));
+      await select(memory().to, value);
+      own.folder = null;
+      await press("note-move");
+      if (value === "folder") {
+        expect(take()).toEqual([]); // no folder was chosen
+        own.folder = "/work";
+        await press("note-move");
+      }
+      expect([take(), says("Nobody knows")]).toEqual([[{ type: "memory.move", note: "note_a#00000001", owner }], false]);
+      if (value !== "folder") expect(isOff("note-move")).toBe(true); // it is there
+    }
+    expect(texts()).toContain("/work");
+    // before the note is read again, it doesn't say the old owner's name of the new one
+    await put(...FIRST);
+    await row("Wants clang");
+    core.on("memory.open", () => LATER);
+    core.on("memory.move", ({ owner }) => ({ note: "note_b#00000006", owner, change: "chg_91" }));
+    await select(memory().to, "prj_1");
+    await press("note-move");
+    expect(named("Badge")[0].args).toEqual(["deckhand"]);
   });
 
   test("an edit keeps its draft on a refresh, and does not write over another's", async () => {
-    await atlas("memory");
     await row("Small commits");
     await press("note-edit");
-    expect(named("CodeEditor").map((one) => [one.args[0] === panel.pages.memory.text, one.args[0].args[0]])).toEqual([[true, "markdown"]]);
-    panel.pages.memory.text.set_value("Very small commits.");
-    slice("atlas", { unread: 9 });
-    expect(panel.pages.memory.text.value()).toBe("Very small commits.");
-    await press("note-save");
-    expect(take()).toEqual([{ type: "memory_write", op: "update", id: "mem_1", version: 2, text: "Very small commits." }]);
-    await press("note-edit");
-    const { memory } = store.getState().atlas;
-    slice("atlas", { memory: { ...memory, recent: [{ ...memory.recent[0], version: 3 }] } });
-    expect(last(control("note-save"), "disabled")).toBe(true);
+    draft().set_value("Very small commits.");
+    await show({ atlas: { unread: 9 } });
     await press("note-cancel");
-    slice("atlas", { memory: { ...memory, recent: [{ ...memory.recent[0], body: "Token [REDACTED JWT]" }] } });
-    expect(last(control("note-edit"), "disabled")).toBe(true);
+    await press("note-edit");
+    draft().set_value("Tiny commits.");
+    await put(mine("a", 2, "Large commits"), FIRST[1]); // somebody else's
+    expect([draft().value(), texts().includes("Large commits"), last(control("note-save"), "label")]).toEqual(["Tiny commits.", true, "Save over it"]);
+    // and one that nobody has told of yet: it is refused, what is there now is shown, and the draft stays
+    core.on("memory.note", () => refuse("stale", "No longer so."));
+    notes = [mine("a", 3, "Huge commits")];
+    await press("note-save");
+    expect([take(), draft().value(), texts().includes("Huge commits"), toasts]).toEqual([[{ type: "memory.note", text: "Tiny commits.", replace: "note_a#00000002" }], "Tiny commits.", true, ["No longer so."]]);
+    core.on("memory.note", ({ text }) => (notes = [mine("a", 4, text)], { note: "note_a#00000004", owner: EVERYONE, change: "chg_90" }));
+    await press("note-save");
+    expect([take(), draft(), texts().includes("Tiny commits.")]).toEqual([[{ type: "memory.note", text: "Tiny commits.", replace: "note_a#00000003" }], undefined, true]);
+    // what is shown is without its secret: that is not written back
+    await put(mine("a", 5, `Token ${"[REDA" + "CTED JWT]"}`));
+    expect(isOff("note-edit")).toBe(true);
+    // one that is gone can't be saved, and its draft can still be read
+    await put(mine("a", 6, "Again"));
+    await press("note-edit");
+    draft().set_value("Half a thought");
+    await put();
+    expect([says("not there any more"), draft().value(), isOff("note-save"), isOff("note-cancel")]).toEqual([true, "Half a thought", true, false]);
   });
 
   test("a save that is answered late ends its own edit, and no more than was saved", async () => {
-    await atlas("memory");
-    const { memory } = panel.pages;
-    const answer = hold("memory_write");
-    const edit = async (title: string, text: string) => (await row(title), await press("note-edit"), memory.text.set_value(text));
+    core.on("memory.note", () => LATER);
+    const edit = async (title: string, text: string) => (await row(title), await press("note-edit"), draft().set_value(text));
     await edit("Small commits", "Smaller.");
     await press("note-save");
-    await press("note-cancel");
-    await edit("Wants clang", "Wants gcc.");
-    await answer(0, { id: "mem_1", version: 3 });
-    expect([memory.edited?.id, memory.text.value()]).toEqual(["mem_2", "Wants gcc."]);
+    expect(isOff("note-save")).toBe(true);
+    await edit("Wants clang", "Wants gcc."); // another note has a draft of its own
+    await finish("memory.note", 0, { note: "note_a#00000002", owner: EVERYONE, change: "chg_90" });
+    expect([draft().value(), texts().includes("Wants clang")]).toEqual(["Wants gcc.", true]);
+    await row("Small commits");
+    expect(draft()).toBeUndefined();
+    await row("Wants clang");
+    expect(draft().value()).toBe("Wants gcc.");
     // the same note, left and begun again
     await press("note-save");
     await press("note-cancel");
     await press("note-edit");
-    await answer(1, { id: "mem_2", version: 6 });
-    expect(memory.edited?.id).toBe("mem_2");
+    draft().set_value("Wants tcc.");
+    notes = [FIRST[0], mine("b", 6, "Wants gcc.")];
+    await finish("memory.note", 0, { note: "note_b#00000006", owner: EVERYONE, change: "chg_91" });
+    expect([draft().value(), last(control("note-save"), "label")]).toEqual(["Wants tcc.", "Save over it"]);
     // typed on: the rest is an edit of what was saved
-    memory.text.set_value("Wants zig.");
     await press("note-save");
-    memory.text.set_value("Wants zig cc.");
-    await answer(2, { id: "mem_2", version: 7 });
-    expect([memory.edited, memory.text.value()]).toEqual([{ id: "mem_2", version: 7, text: "Wants zig." }, "Wants zig cc."]);
-    const { recent } = store.getState().atlas.memory;
-    slice("atlas", { memory: { recent: [recent[0], { ...recent[1], version: 7, body: "Wants zig." }] } });
+    draft().set_value("Wants tcc and zig.");
+    notes = [FIRST[0], mine("b", 7, "Wants tcc.")];
+    await finish("memory.note", 0, { note: "note_b#00000007", owner: EVERYONE, change: "chg_92" });
+    expect([draft().value(), last(control("note-save"), "label")]).toEqual(["Wants tcc and zig.", "Save"]);
+    sent.length = 0;
     await press("note-save");
-    await answer(3, { id: "mem_2", version: 8 });
-    expect([memory.edited, everything.filter((one) => one.type === "memory_write").map((one) => one.version)]).toEqual([null, [2, 5, 5, 7]]);
+    expect(take()).toEqual([{ type: "memory.note", text: "Wants tcc and zig.", replace: "note_b#00000007" }]);
   });
 
   test("what a search is kept to is a kind the core knows, and the notes' own kind is not sent", async () => {
-    const [, rule] = read(`${CORE}memory_index.odin`).match(/^memory_search_apply ::[\s\S]*?\n\tif (c\.kind .*)\{/m)!;
-    const known = [...rule.matchAll(/c\.kind != "(\w*)"/g)].map(([, kind]) => kind);
-    expect(known).toContain("transcript");
-    rig.answers = { memory_search: { total: 0, hits: [] } };
-    await atlas("memory");
-    const { memory } = panel.pages;
-    memory.search.set_value("clang");
-    const select = (label: string) => named("Select").find((one) => last(one, "label") === label)!;
-    for (const kind of select("Kind").args[0].args[0]) {
-      memory.kind.set_value(kind);
-      memory.search.emit("submit");
-      await settle();
+    words("clang");
+    await enter();
+    expect(asked("memory.search")).toEqual([{ words: "clang", limit: 30 }]);
+    for (const { value } of memory().within.options.slice(1)) {
+      await select(memory().within, value); // (the engine refuses a kind that it doesn't know)
+      expect(asked("memory.search")).toEqual([{ words: "clang", only: value, limit: 30 }]);
     }
-    expect(new Set(take().map((one) => one.kind))).toEqual(new Set([undefined]));
-    const within = select("Search in");
-    expect(within.args[0].args[0].filter((kind: string) => !known.includes(kind))).toEqual([]);
-    expect(within.args[0].args[0].length).toBe(known.length);
-    for (const kind of known) {
-      within.args[0].set_value(kind);
-      last(within, "on_change")(kind, cx); // it is searched already: the choice asks again
-      await settle();
-    }
-    expect(take().map((one) => one.kind ?? "")).toEqual(known);
+    expect(memory().within.options.map((one: any) => one.value)).toEqual(["", "chats", "notes", "skills"]);
+    await select(memory().within, "");
+    sent.length = 0;
+    await select(memory().project, "prj_2");
+    await select(memory().harness, "claude");
+    expect(asked("memory.search")).toEqual([{ words: "clang", project: "prj_2", limit: 30 }, { words: "clang", project: "prj_2", harness: "claude", limit: 30 }]);
+    // without words it lists, the newest first
+    await press("memory-clear");
+    await select(memory().within, "chats");
+    expect(asked("memory.search")).toEqual([{ only: "chats", limit: 30 }]);
+    await select(memory().within, "");
+    expect([asked("memory.search"), rows()]).toEqual([[], [ABOUT, "Small commits", "Wants clang"]]);
   });
 
   test("what was found within one kind is not shown for the same words within another", async () => {
-    rig.answers = { memory_search: ({ kind = "all" }: any) => ({ total: 1, hits: [{ id: kind, kind: "skill", title: `Of ${kind}`, excerpt: "…" }] }) };
-    await atlas("memory");
-    const { memory } = panel.pages;
-    const within = async (kind: string) => {
-      const select = named("Select", memory.within)[0];
-      memory.within.set_value(kind);
-      last(select, "on_change")(kind, cx);
-      await settle();
-    };
-    memory.search.set_value("clang");
-    await within("skill");
+    core.on("memory.search", ({ only = "all" }: any) => ({ hits: [chat("1", `Of ${only}`)] }));
+    words("clang");
+    await select(memory().within, "skills");
+    expect(asked("memory.search")).toEqual([]); // these words nobody has searched for yet
     await press("memory-find");
-    expect([take(), rows().includes("Of skill")]).toEqual([[{ type: "memory_search", query: "clang", limit: 30, kind: "skill" }], true]);
+    expect(rows()).toContain("Of skills");
     await press("memory-clear");
-    memory.search.set_value("clang");
-    expect([memory.within.value(), rows().includes("Of skill")]).toEqual(["", false]);
-    await press("memory-find"); // it is offered: nothing is found for these words yet
-    expect([take(), rows().includes("Of all"), rows().includes("Of skill")]).toEqual([[{ type: "memory_search", query: "clang", limit: 30 }], true, false]);
-
-    // same kind ("") across clear: cache invalidation alone clears results and offers a fresh search
-    await press("memory-clear");
-    memory.search.set_value("clang");
-    expect([memory.within.value(), rows().includes("Of all"), !!control("memory-find")]).toEqual(["", false, true]);
+    words("clang");
+    expect([memory().within.value(), rows().includes("Of skills"), !!control("memory-find")]).toEqual(["", false, true]);
     await press("memory-find");
-    expect([take(), rows().includes("Of all")]).toEqual([[{ type: "memory_search", query: "clang", limit: 30 }], true]);
-
-    // the kind chosen while other words were there
-    memory.search.set_value("gcc");
-    await within("skill");
-    memory.search.set_value("clang");
-    expect([take(), rows().includes("Of all"), !!control("memory-find")]).toEqual([[], false, true]);
-
-    // cleared before it was answered (ok or refused): the stale reply is ignored and leaves no toast
-    const answer = hold("memory_search");
+    expect([rows().includes("Of all"), rows().includes("Of skills")]).toEqual([true, false]);
+    // cleared before it was answered, also with a refusal: nothing of that is shown
+    core.on("memory.search", () => LATER);
+    await press("memory-clear");
+    words("clang");
     await press("memory-find");
     await press("memory-clear");
-    memory.search.set_value("clang");
-    await answer(0, { hits: [{ id: "late", kind: "skill", title: "Of before", excerpt: "…" }] });
+    words("clang");
+    await finish("memory.search", 0, { hits: [chat("2", "Of before")] });
     expect([rows().includes("Of before"), !!control("memory-find")]).toEqual([false, true]);
-    const refused = hold("memory_search");
     await press("memory-find");
     await press("memory-clear");
-    memory.search.set_value("clang");
+    words("clang");
     await press("memory-find");
-    const beforeToasts = toasts.length;
-    await refused(0, { ok: false, error: "stale failure" });
-    expect([toasts.length, memory.asked]).toEqual([beforeToasts, { query: "clang", kind: "" }]);
-    await refused(1, { hits: [{ id: "fresh", kind: "memory", title: "Fresh hit", excerpt: "…" }] });
-    expect(rows().includes("Fresh hit")).toBe(true);
+    await finish("memory.search", 0, refuse("busy", "Stale failure"));
+    expect([says("Stale failure"), toasts, texts().includes("Searching…")]).toEqual([false, [], true]);
+    await finish("memory.search", 0, { hits: [chat("3", "Fresh hit")], nowhere: ["clnag"], indexed: 420 });
+    expect([rows().includes("Fresh hit"), says("still indexing: 42 % is searched"), says("Found nowhere: clnag")]).toEqual([true, true, true]);
   });
 
   test("a search, a page and a hit that are answered late are not taken for the last one", async () => {
-    await atlas("memory");
-    const { memory } = panel.pages;
-    const found = hold("memory_search");
-    memory.search.set_value("clang");
-    memory.search.emit("submit");
-    memory.within.set_value("skill");
-    memory.search.emit("submit");
-    const hit = (id: string) => ({ id, kind: "skill", title: id, excerpt: id });
-    await found(1, { hits: [hit("new"), hit("newer")] });
-    await found(0, { hits: [hit("old")] });
-    expect(rows()).toEqual(expect.arrayContaining(["new", "newer"]));
-    expect(rows()).not.toContain("old");
-    const opened = hold("memory_open");
+    core.on("memory.search", () => LATER);
+    words("clang");
+    await enter();
+    await select(memory().within, "chats");
+    await finish("memory.search", 1, { hits: [chat("1", "new"), chat("2", "newer")] });
+    await finish("memory.search", 0, { hits: [chat("3", "old")] });
+    expect(rows()).toEqual([ABOUT, "new", "newer"]);
+    core.on("memory.open", () => LATER);
     await row("new");
     await press("hit-open");
     await row("newer");
     await press("hit-open");
-    await opened(1, { id: "newer", content: "All of newer" });
-    await opened(0, { id: "new", content: "All of new" });
-    expect(texts()).toContain("All of newer");
+    const said = (text: string) => ({ what: "conv_1#3-4", title: "", text, date: NOW }) as any;
+    await finish("memory.open", 1, said("All of newer"));
+    await finish("memory.open", 0, said("All of new"));
+    expect([texts().includes("All of newer"), texts().includes("All of new")]).toEqual([true, false]);
+    // a page of notes as they were before a change
     await press("memory-clear");
-    const page = hold("memory_list");
+    core.on("memory.search", ({ after }) => (after ? LATER : { hits: notes.map(hitOf), after: "p2" }));
+    await news();
     await press("memory-more");
-    await row("Small commits");
-    await press("note-archive"); // what was read is old from here on
-    await page(0, { items: [{ id: "mem_9", tier: "recall", kind: "fact", title: "Archived since" }] });
-    expect(rows()).not.toContain("Archived since");
+    expect(isOff("memory-more")).toBe(true);
+    await news();
+    await finish("memory.search", 0, { hits: [hitOf(mine("c", 1, "Forgotten since"))] });
+    expect([rows(), isOff("memory-more")]).toEqual([[ABOUT, "Small commits", "Wants clang"], false]);
   });
 
   test("the search filters the notes, and asks the core for the conversations", async () => {
-    rig.answers = { memory_search: { total: 1, hits: [{ id: "h1", kind: "transcript", title: "Fixing clang", excerpt: "…clang first…", project: "deckhand", date: "2025-12-01" }] }, memory_open: { id: "h1", content: "All of it" } };
-    await atlas("memory");
-    const { search } = panel.pages.memory;
-    search.set_value("clang");
-    expect(rows()).toEqual(["About Atlas’s memory", "Wants clang"]);
-    search.emit("submit");
-    await settle();
-    expect(take()).toEqual([{ type: "memory_search", query: "clang", limit: 30 }]);
+    words("clang");
+    expect([rows(), asked("memory.search")]).toEqual([[ABOUT, "Wants clang"], []]);
+    core.on("memory.search", ({ after }) => ({ hits: [after ? chat("2", "More of it") : chat("1", "Fixing clang")], ...(!after && { after: "p2" }) }));
+    await enter();
+    expect([rows(), says("1+ results in conversations and notes"), says("Chat · Claude Code · deckhand · 12 turns · 1 failed call")]).toEqual([[ABOUT, "Fixing clang"], true, true]);
+    await press("memory-more");
+    expect([asked("memory.search"), rows()]).toEqual([[{ words: "clang", limit: 30 }, { words: "clang", limit: 30, after: "p2" }], [ABOUT, "Fixing clang", "More of it"]]);
+    // around the place, on from there, all of it, and one of its turns
+    core.on("memory.open", ({ what, after }) => ({ what, title: "Fixing clang", text: after ? "And then" : `All of ${what}`, date: NOW, ...(!after && { after: "o2" }), ...(!what.includes("#") && { turns: [{ turn: 1, speaker: "user", first_line: "Why?" }] }) }));
     await row("Fixing clang");
+    expect(texts()).toContain("…clang first…");
     await press("hit-open");
-    expect([take(), texts().includes("All of it")]).toEqual([[{ type: "memory_open", id: "h1" }], true]);
-    search.set_value("clang x"); // other words: those hits are not theirs
-    expect(rows()).not.toContain("Fixing clang");
+    await press("hit-more");
+    expect([texts().includes("All of conv_1#3-4\nAnd then"), control("hit-more")]).toEqual([true, undefined]);
+    await press("hit-all");
+    expect(texts()).toContain("User: Why?");
+    await press("hit-turn-1");
+    expect(asked("memory.open")).toEqual([{ what: "conv_1#3-4" }, { what: "conv_1#3-4", after: "o2" }, { what: "conv_1" }, { what: "conv_1#1-1" }]);
+    words("clang x"); // other words: those hits are not theirs
+    expect(rows()).toEqual([ABOUT]);
+    // from a note to the chat that it came from
+    holds();
     await press("memory-clear");
-    await choose("memory-tier", 1);
-    expect(rows()).toEqual(["About Atlas’s memory", "Small commits"]);
+    await row("Wants clang");
+    core.on("memory.open", ({ what }) => ({ what, title: "The linker", text: "It said so.", date: NOW }));
+    await press("note-chat-0");
+    expect([asked("memory.open").at(-1), texts().includes("It said so.")]).toEqual([{ what: "conv_7" }, true]);
   });
 
   test("switches, a new note, more notes and the index", async () => {
-    rig.answers = { memory_list: { items: [{ id: "mem_3", version: 1, tier: "recall", kind: "fact", title: "A third" }], has_more: false } };
-    await atlas("memory");
-    await choose("memory-learns", false);
-    await choose("memory-recall", true);
-    expect([last(control("memory-remember"), "disabled"), last(control("memory-rebuild"), "disabled")]).toEqual([true, true]);
-    panel.pages.memory.remember.set_value("Tea, not coffee");
+    core.on("memory.search", ({ after }) => ({ hits: after ? [hitOf(mine("c", 1, "A third"))] : notes.map(hitOf), ...(!after && { after: "p2" }) }));
+    await news();
     await press("memory-more");
-    expect([rows().includes("A third"), control("memory-more")]).toEqual([true, undefined]);
-    await press("memory-remember");
-    slice("atlas", { memory_indexing: false });
+    expect([rows(), control("memory-more")]).toEqual([[ABOUT, "Small commits", "Wants clang", "A third"], undefined]);
+    await flip("memory-learns", false);
+    await flip("memory-link-prj_2", true);
+    await choose("memory-days", 3);
     await press("memory-rebuild");
-    expect(take()).toEqual([{ type: "set_atlas_learns", on: false }, { type: "set_prompt_recall", on: true }, { type: "memory_list", after: "pos:2" }, { type: "remember", text: "Tea, not coffee" }, { type: "memory_rebuild", async: true }]);
-    expect(panel.pages.memory.remember.value()).toBe("");
+    await press("memory-rebuild-all");
+    expect(take()).toEqual([
+      { type: "memory.set_enabled", on: false }, { type: "memory.link_projects", project: "prj_1", other: "prj_2", linked: true }, { type: "memory.set_retention", days: 0 }, { type: "memory.rebuild" }, { type: "memory.rebuild", from_scratch: true },
+    ]);
+    await show({ atlas: { memory_indexing: true }, settings: { memory_on: false, memory_days: 7, memory_links: [{ project: "prj_2", other: "prj_1" }] } });
+    expect([isOff("memory-rebuild"), isOff("memory-rebuild-all"), texts().includes("Indexing"), last(control("memory-learns"), "checked"), last(control("memory-link-prj_2"), "checked"), control("memory-days").args[1].at(last(control("memory-days"), "index"))]).toEqual([true, true, true, false, true, "7 days"]);
+    // a new note: whose it is goes with it, one that is refused stays, and what was typed since does too
+    expect(isOff("memory-remember")).toBe(true);
+    const { remember, owner } = memory();
+    remember.set_value(" Tea, not coffee ");
+    core.on("memory.note", () => refuse("similar_exists", "Nearly the same is there."));
+    await press("memory-remember");
+    expect([take(), remember.value(), toasts]).toEqual([[{ type: "memory.note", text: "Tea, not coffee", owner: EVERYONE }], " Tea, not coffee ", ["Nearly the same is there."]]);
+    remember.set_value("Tea");
+    expect(control("memory-both")).toBeUndefined(); // that was said of another text
+    remember.set_value("Tea, not coffee");
+    await select(owner, "prj_2");
+    core.on("memory.note", () => LATER);
+    await press("memory-both");
+    remember.set_value("And cake");
+    await finish("memory.note", 0, { note: "note_n#00000001", owner: SITE, change: "chg_90" });
+    expect([take(), remember.value(), texts().includes("Remembered.")]).toEqual([[{ type: "memory.note", text: "Tea, not coffee", owner: SITE, keep_both: true }], "And cake", true]);
+    await press("memory-done");
+    await select(owner, "folder");
+    own.folder = "/work";
+    core.on("memory.note", () => ({ note: "note_o#00000001", owner: { kind: "folder", folder: "/work" } }));
+    await press("memory-remember");
+    expect([take(), remember.value(), control("memory-undo")]).toEqual([[{ type: "memory.note", text: "And cake", owner: { kind: "folder", folder: "/work" } }], "", undefined]);
   });
 
-  test("timelines: all of them, one, into a block, and a summary forgotten", async () => {
-    rig.answers = {
-      memory_timeline: ({ pending_only, scope }: any) => (pending_only ? { total_pending: 2, scopes: [{ scope: "/w", project_id: 1, pending_count: 2, label: "deckhand" }] } : { scope: scope ?? "/w", lines: [{ lo: 0, hi: 3, width: 4, kind: "summary", text: "Four things" }, { lo: 4, hi: 4, width: 1, kind: "entry", text: "One" }] }),
-    };
-    await atlas("memory");
-    await press("timelines-list");
-    expect(control("timeline-7")).toBeUndefined(); // another machine's
-    await press("timeline-1");
-    expect(control("timeline-zoom-4")).toBeUndefined();
-    await press("timeline-zoom-0");
-    await press("timeline-forget-0");
-    const zoomed = { type: "memory_timeline", scope: "/w", block: "0-3" };
-    expect(take()).toEqual([{ type: "memory_timeline", pending_only: true }, { type: "memory_timeline", project_id: 1 }, zoomed, { type: "memory_forget_block", scope: "/w", lo: 0, width: 4 }, zoomed]);
+  test("a change to a text that is nearly another's can be kept beside it", async () => {
+    await row("Small commits");
+    await press("note-edit");
+    draft().set_value("Wants clang!");
+    core.on("memory.note", ({ keep_both }) => (keep_both ? { note: "note_a#00000002", owner: EVERYONE, change: "chg_90" } : refuse("similar_exists", "In any words at all.")));
+    await press("note-save");
+    await press("note-both");
+    expect([take(), draft()]).toEqual([[{ type: "memory.note", text: "Wants clang!", replace: "note_a#00000001" }, { type: "memory.note", text: "Wants clang!", replace: "note_a#00000001", keep_both: true }], undefined]);
+  });
+
+  test("not read, not readable, and nothing there are three things", async () => {
+    const list = () => ["Not read yet", "No notes yet.", "No note matches."].filter((text) => named("ListDetailShell")[0].calls.some(({ name, args }) => name === "row" && JSON.stringify(args[0].drawn, (_, one) => one?.drawn ?? one).includes(text)));
+    await start({ core: { state: "offline" }, atlas_open: true, atlas_tab: "memory" }, { settings: undefined, atlas: undefined });
+    expect([list(), isOff("memory-learns"), control("memory-days"), texts().filter((text) => text === "Not read yet").length]).toEqual([["Not read yet"], true, undefined, 5]);
+    await open("memory");
+    expect(list()).toEqual(["No notes yet."]);
+    words("x");
+    expect(list()).toEqual(["No note matches."]);
+    words("");
+    holds();
+    await news();
+    core.on("memory.search", () => refuse("internal", "It broke."));
+    core.on("memory.open", () => refuse("internal", "It broke, too."));
+    await news();
+    expect([rows().length, says("Could not be read: It broke."), list()]).toEqual([3, true, []]); // the last ones stay
+    await row("Small commits");
+    expect([says("Could not be read: It broke, too."), control("note-forget")]).toEqual([true, undefined]);
+  });
+
+  test("without a link or the right to, nothing is sent and nothing typed is lost; one press sends once", async () => {
+    await row("Small commits");
+    await press("note-edit");
+    draft().set_value("Mine");
+    memory().remember.set_value("Tea");
+    await row(ABOUT);
+    const late = last(control("memory-remember"), "on_click"); // pressed as it was drawn, when the link is gone already
+    setUi({ core: { state: "reconnecting" } });
+    late({}, cx);
+    await settle();
+    expect([take(), toasts, memory().remember.value()]).toEqual([[], [], "Tea"]);
+    setUi({ core: { state: "connected" } });
+    await settle();
+    await row("Small commits");
+    for (const [off, on] of [[() => setUi({ core: { state: "reconnecting" } }), () => setUi({ core: { state: "connected" } })], [() => show({ actions: { can: ["view.focus"] } }), () => show({ actions: null })]] as const) {
+      off();
+      await settle();
+      sent.length = 0;
+      expect([isOff("note-save"), draft().value()]).toEqual([true, "Mine"]);
+      words("clang");
+      await enter();
+      expect([isOff("memory-find"), sent]).toEqual([true, []]);
+      words("");
+      await row(ABOUT);
+      expect(controls().map((one) => one.args[0]).filter((id) => /^memory-/.test(id) && id !== "memory-days" && !isOff(id))).toEqual([]);
+      await choose("memory-days", 0); // (this one has no way to look as if it were off)
+      expect(sent).toEqual([]);
+      on();
+      await settle();
+      await row("Small commits");
+      expect([draft().value(), memory().remember.value(), isOff("note-save")]).toEqual(["Mine", "Tea", false]);
+    }
+    core.on("memory.forget", () => LATER);
+    await press("note-cancel");
+    const twice = last(control("note-forget"), "on_click");
+    await press("note-forget");
+    twice({}, cx);
+    await settle();
+    expect([take(), isOff("note-forget")]).toEqual([[{ type: "memory.forget", note: "note_a#00000001" }], true]);
+    // another note is chosen by the time it is answered: that one stays on screen; and refused, it is there as before
+    await row("Wants clang");
+    expect(isOff("note-forget")).toBe(false);
+    await finish("memory.forget", 0, { note: "note_a", change: "chg_90" });
+    expect([texts().includes("ld: not found"), says("Forgotten.")]).toEqual([true, true]);
+    await go("log");
+    await go("memory");
+    expect(texts()).toContain("ld: not found");
+  });
+
+  test("no state and no id is in two places, and whatever is pressed is a command the core has", async () => {
+    const looks: (() => Promise<any>)[] = [
+      async () => {},
+      async () => row("Wants clang"),
+      async () => (await row("Wants clang"), await press("note-edit")),
+      async () => (core.on("memory.search", () => ({ hits: [chat("1", "Found")], after: "p2" })), words("clang"), await enter(), await row("Found")),
+    ];
+    const types = new Set<string>();
+    for (const look of looks) {
+      const again = async () => (await open("memory"), holds(), await news(), await look(), memory().remember.set_value("Tea"));
+      await again();
+      const drawn = draw(), ids = controls().map((one) => one.args[0]);
+      const states = drawn.flatMap((one) => one.args).filter((value) => STATES.includes(value?.kind));
+      expect([ids.length - new Set(ids).size, states.length - new Set(states).size]).toEqual([0, 0]);
+      for (const id of ids.filter((id) => /^(memory|note|hit)-/.test(id))) {
+        await again();
+        if (isOff(id)) continue;
+        for (const type of ["memory.note", "memory.pin", "memory.lock"] as const) core.on(type, () => ({ note: "note_z#00000001", owner: EVERYONE }));
+        core.on("memory.forget", () => ({ note: "note_z", change: "chg_90" }));
+        if (control(id).component === "Switch") await flip(id, true);
+        else if (control(id).component === "SegmentedControl") await choose(id, 1);
+        else await press(id); // (`settle` fails for one that the protocol does not have)
+        for (const { type } of sent) types.add(type);
+      }
+    }
+    expect([...types].filter((type) => type.startsWith("memory.")).sort()).toEqual(["memory.forget", "memory.link_projects", "memory.lock", "memory.note", "memory.open", "memory.pin", "memory.rebuild", "memory.search", "memory.set_enabled", "memory.set_retention"]);
   });
 });

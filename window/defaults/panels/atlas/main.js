@@ -4,7 +4,7 @@
 
 import { View, div } from "gpui-kit";
 import { Area, IconButton, Row, Stack, WorkspacePage } from "deckhand-ui";
-import { command, run, setUi, store, toast, watch } from "deckhand";
+import { command, run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { isOffline, may, send, shows } from "../modals/parts.js";
 import { whyNot, went } from "../settings/model.js";
@@ -168,11 +168,6 @@ export default class Atlas extends View {
   settled(cx) {
     this.follow();
     cx.notify();
-  }
-
-  /** (for the memory, until that is on the new core) */
-  refused(why) {
-    toast(why, "danger");
   }
 
   /** @param {string} id one of `IDS` of the bar */

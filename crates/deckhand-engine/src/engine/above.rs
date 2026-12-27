@@ -166,6 +166,7 @@ above! {
         fn lets_in(model: &Model, machine: MachineId) -> Result<(), Refusal> { Err(nobody()) }
         /// What this command of another machine's things is about.
         fn about(model: &Model, machine: MachineId, command: &Command) -> Target { Target::new(Reach::PairedMachines, super::command::unknown(command.name())) }
+        fn warning(model: &Model, machine: MachineId, command: &Command) -> Option<super::Warning> { None }
         /// Has the other machine do it.
         fn pass_on(cx: &mut Cx<'_>, machine: MachineId, command: &Command) -> Outcome<Typed> { Err(nobody()) }
         fn visitor(cx: &mut Cx<'_>, from: &Caller, it: Visitor) -> Result<(), Refusal> { Err(nobody()) }

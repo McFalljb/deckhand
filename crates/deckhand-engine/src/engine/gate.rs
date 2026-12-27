@@ -116,6 +116,9 @@ impl<'a> Cx<'a> {
             self.turn.dead.extend(asked.token);
             return Err(Refusal::new(ErrorCode::UnknownToken, "Whoever asked for this may do nothing any more."));
         }
+        if matches!(asked.caller, Caller::UserElsewhere { .. }) && matches!(&*asked.command, Command::PluginAction(_)) {
+            return Err(Refusal::new(ErrorCode::UserOnly, "A plugin must ask under its own identity."));
+        }
         let whose = Whose::of(&asked.command, self.model.domains().commands)?;
         let command = whose.it();
         let about = command.about(self)?;

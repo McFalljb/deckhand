@@ -393,6 +393,9 @@ impl Question {
     fn may_cancel(&self, model: &Model, who: &Caller) -> bool {
         let given = Given(model);
         let asker = who.asker(&given);
+        if matches!(who, Caller::UserElsewhere { .. }) && self.asked.caller != *who {
+            return false;
+        }
         let its = self.asked.caller == *who || matches!(who, Caller::UserHere {}) || may_answer(asker, self.asked.command.name(), &self.seen.about);
         its && offers(asker, CommandName::ConfirmCancel)
     }
@@ -425,7 +428,7 @@ impl Handle<Own> for ConfirmAccept {
             return (cx.model.above().machines.answer)(cx, self.ask, Some(self.token)).unwrap_or_else(|| Err(answered()));
         };
         let right = tokens_match(self.token.reveal(), token.reveal());
-        if !right || !may_answer(cx.caller.asker(&Given(cx.model)), asked.command.name(), &seen.about) {
+        if matches!(cx.caller, Caller::UserElsewhere { .. }) && asked.caller != *cx.caller || !right || !may_answer(cx.caller.asker(&Given(cx.model)), asked.command.name(), &seen.about) {
             return Err(Refusal::new(ErrorCode::UserOnly, "Only somebody who was asked can agree to it."));
         }
         cx.waits_no_more(&asked.caller, self.ask);

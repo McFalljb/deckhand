@@ -622,8 +622,8 @@ impl AnyCommand for Elsewhere {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         Ok((cx.model.above().machines.about)(cx.model, self.machine, &self.command))
     }
-    fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
-        None
+    fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
+        (cx.model.above().machines.warning)(cx.model, self.machine, &self.command)
     }
     fn asks(&self, _: &Cx<'_>) -> String {
         self.command.name().about().into()

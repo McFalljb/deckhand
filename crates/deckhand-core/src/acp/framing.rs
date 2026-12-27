@@ -59,7 +59,7 @@ impl<'de> Deserialize<'de> for RawBytes {
 
 /// One classified message decoded from a complete stdout line.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum IncomingMessage {
+pub(crate) enum IncomingMessage {
     /// Plain-text sign-in link (named exception `antigravity_sign_in_line`).
     SignInLine(String),
     /// Server -> client JSON-RPC request (carries a server-chosen `id`).
@@ -188,6 +188,9 @@ pub(super) fn decode_line(wire: WireMode, raw: &[u8]) -> Result<Option<IncomingM
     let Some(obj) = value.as_object() else {
         return Err(ChannelError::ProtocolViolation { detail: "message must be a JSON object".into() });
     };
+    if wire == WireMode::BareJsonl && obj.contains_key("jsonrpc") {
+        return Err(ChannelError::ProtocolViolation { detail: "unexpected jsonrpc field in bare JSON line".into() });
+    }
     if wire == WireMode::JsonRpc2 && obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return Err(ChannelError::ProtocolViolation { detail: "missing or invalid jsonrpc version (expected \"2.0\")".into() });
     }

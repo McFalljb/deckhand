@@ -229,7 +229,7 @@ pub(crate) const OF_ALL: Domains = Domains {
         browsers: web::FOR_ENGINE,
         machines: machines::FOR_ENGINE,
         bell: toolset::FOR_ENGINE,
-        others: &[&ABOVE_FOLDERS, &ABOVE_LEDGER, &RULES_FOR_FILES, &ABOVE_AGENTS, &ABOVE_USAGE, &ABOVE_HARNESS, &harness::InstallTabs(sessions::install_tab)],
+        others: &[&ABOVE_FOLDERS, &ABOVE_LEDGER, &RULES_FOR_FILES, &ABOVE_AGENTS, &ABOVE_USAGE, &ABOVE_HARNESS, &crate::agents::DIALECT, &harness::InstallTabs(sessions::install_tab)],
     },
 };
 
@@ -253,7 +253,8 @@ pub(crate) static WITH_COPILOT: Domains = Domains {
             &RULES_FOR_FILES,
             &ABOVE_AGENTS,
             &ABOVE_USAGE,
-            &harness::AllAbove::new(&[&crate::agents::Copilot, &harness::scripted::NAMES, &harness::scripted::SILENT]),
+            &crate::agents::DIALECT,
+            &harness::AllAbove::new(&[&crate::agents::Codex, &crate::agents::Copilot, &harness::scripted::NAMES, &harness::scripted::SILENT]),
             &harness::InstallTabs(sessions::install_tab),
         ],
         ..OF_ALL.above
@@ -322,7 +323,7 @@ const RULES_FOR_FILES: docs::AllRules = docs::AllRules::new(&[&crate::jobs::InNo
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];
 
 /// Whom Deckhand can start: each adapter of a coding agent's program. They stand above `harness`.
-const ADAPTERS: &[&dyn harness::Harness] = &[&crate::agents::Copilot];
+const ADAPTERS: &[&dyn harness::Harness] = &[&crate::agents::Codex, &crate::agents::Copilot];
 const ABOVE_HARNESS: harness::AllAbove = harness::AllAbove::new(ADAPTERS);
 #[cfg(test)]
 const TEST_ADAPTERS: &[&dyn harness::Harness] = &[&harness::scripted::NAMES, &harness::scripted::SILENT];

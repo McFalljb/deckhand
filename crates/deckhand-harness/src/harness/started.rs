@@ -221,8 +221,8 @@ pub(super) fn writers_of(model: &Model, own: Option<AgentId>, harness: &HarnessI
 pub fn can(model: &Model, agent: AgentId, what: &Do) -> Can {
     let its = started(model, agent).filter(|its| launch::runs_now(model, its.child) && activity::is_there(model, agent));
     let Some(its) = its else { return Can::NotYet("It doesn't run now.") };
-    let way = adapter::of(model, &its.harness).ok().and_then(|it| start::way(it.facts(), its.terminal, its.program.version));
-    let Some(way) = way else { return Can::No("This Deckhand doesn't know how to speak with it.") };
+    let way = adapter::of(model, &its.harness).ok().and_then(|it| Some((it, start::way(it.facts(), its.terminal, its.program.version)?)));
+    let Some((adapter, way)) = way else { return Can::No("This Deckhand doesn't know how to speak with it.") };
     let can = match what {
         Do::Prompt(_) => way.can.prompt,
         Do::Interrupt => way.can.interrupt,
@@ -231,7 +231,10 @@ pub fn can(model: &Model, agent: AgentId, what: &Do) -> Can {
         Do::Model(_) => way.can.switch,
     };
     let is_there = way.reporter != Reporter::Link || activity::is_linked(model, agent);
-    if can == Can::Yes && !is_there { Can::NotYet("It hasn't connected to Deckhand yet.") } else { can }
+    if can != Can::Yes {
+        return can;
+    }
+    if !is_there { Can::NotYet("It hasn't connected to Deckhand yet.") } else { adapter.ready(model, agent, what) }
 }
 /// Has an agent do this: `cx.wait(harness::tell(cx, agent, what)?, …)`. What it can't is refused, and then nothing has left.
 pub fn tell(cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal> {

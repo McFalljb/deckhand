@@ -1,0 +1,4 @@
+{"conversation":{"conversation":"conv_01a1d0d6-5353-7ff3-9308-ff91070ad530","resumed":false},"facts":[]}
+{"facts":[{"fact":"turn_began","prompt":"Check it"}]}
+{"facts":[{"fact":"dialog_opened","dialog":"permission_prompt","question":"It asks for permission.","waits_for":"permission"}]}
+{"facts":[{"fact":"turn_ended","how":"finished"}]}

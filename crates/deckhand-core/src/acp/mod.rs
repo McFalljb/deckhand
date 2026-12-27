@@ -28,9 +28,25 @@ pub use channel::{
     channel, channel_of_agent, close, decline_permission, in_confirmations, open, send_authenticate, send_custom_request, send_initialize, send_prompt, send_session_fork, send_session_new,
     send_session_resume, send_set_config_option, send_set_mode, set_policy,
 };
+pub(crate) use channel::{open_native, send_native_prompt};
 pub use chat::{ChatLog, StreamRedactor, StreamSuppress, chat};
 pub use evidence::{ActionFingerprint, ToolEvidence};
+pub(crate) use framing::IncomingMessage;
 pub use framing::RawBytes;
+
+/// A native dialect translates *before* the next line, in the unit that stores this line's offset.
+pub(crate) struct Dialect {
+    pub translate: fn(&Model, &mut Channel, IncomingMessage, deckhand_protocol::text::Wall) -> Result<Native, ChannelError>,
+    pub interrupt: fn(&mut Channel, deckhand_protocol::text::Wall) -> bool,
+}
+pub(crate) enum Native {
+    Message(IncomingMessage),
+    Bound(deckhand_protocol::activity::Seen),
+    Final(String),
+    Finished(TurnEnd),
+    Accepted,
+    Handled,
+}
 pub use permissions::{
     ApprovalBinding, AskingKind, BindingMismatch, CheckPurpose, DecisionRecord, DecisionSource, DecisionVerdict, ElicitationAnswer, ElicitationField, ElicitationFieldType, PendingServerRequest,
     PermissionMode, PermissionOption, PermissionPolicy, QueuedReply, ResolutionPolicyKey, ServerRequestPhase, VerificationKey,

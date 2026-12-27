@@ -1,7 +1,10 @@
 //! The adapters of Codex, Antigravity and Copilot.
 
+mod codex;
 mod copilot;
 
+pub(crate) use codex::DIALECT;
+pub use codex::{Codex, codex_titles};
 pub use copilot::{Copilot, copilot_skills};
 
 use crate::{

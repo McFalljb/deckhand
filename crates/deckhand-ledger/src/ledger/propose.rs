@@ -6,13 +6,13 @@
 
 use std::{cmp::Reverse, collections::BTreeSet};
 
-use deckhand_files::secrets::hidden;
+use deckhand_files::secrets::{hidden, hidden_with_parts};
 use deckhand_protocol::{
     activity::NonEmpty,
     caller::Caller,
     command::{
         Command, CommandName,
-        library::{Inherited, InstructionTarget, ProfileScope, ProposalApprove, ProposalDismiss, ProposalList, ProposalReply, ProposalRow, ProposalsReply, SkillOp, ToolScope},
+        library::{Inherited, InstructionTarget, ProfileFields, ProfileScope, ProposalApprove, ProposalDismiss, ProposalList, ProposalReply, ProposalRow, ProposalsReply, SkillOp, ToolScope},
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, ChangeId, ConversationId, PluginId, ProjectId, ProposalId, RejectionId, SessionId, machine_of},
@@ -21,7 +21,7 @@ use deckhand_protocol::{
     text::{FileArg, FileKind, HarnessId, Line, Sha256, Text, Wall},
     version::OrNew,
     view::AttentionView,
-    which::{OrAll, TemplatePlace, ToolPlace},
+    which::{OrAll, TemplatePlace, ThesePlaces, ToolPlace},
 };
 use serde::{Deserialize, Serialize};
 
@@ -253,6 +253,9 @@ pub fn propose(cx: &mut Cx<'_>, what: Proposed) -> Result<ProposalId, Refusal> {
     let scope = canonicalize_scope(cx, what.scope)?;
     let mut command = what.command;
     canonicalize_command(cx, &mut command)?;
+    if json_bytes(&command) > PROPOSAL_COMMAND_BYTES_MAX {
+        return Err(Refusal::new(ErrorCode::TooLarge, "This proposed command is too large for the Inbox."));
+    }
     let reviewed = review(&command).map_err(|msg| Refusal::new(ErrorCode::BadArguments, msg))?;
     let supplied_preview = what.preview.map(clean_preview);
     let preview = match (&reviewed.preview, supplied_preview) {
@@ -266,9 +269,6 @@ pub fn propose(cx: &mut Cx<'_>, what: Proposed) -> Result<ProposalId, Refusal> {
         (ExpectedPreview::Optional, supplied) => supplied,
     };
     validate_reviewed(&scope, preview.as_ref(), &command).map_err(|msg| Refusal::new(ErrorCode::BadArguments, msg))?;
-    if json_bytes(&command) > PROPOSAL_COMMAND_BYTES_MAX {
-        return Err(Refusal::new(ErrorCode::TooLarge, "This proposed command is too large for the Inbox."));
-    }
 
     let scope_key = canonical_scope_key(&scope);
     let signature = what.signature.unwrap_or_else(|| command_signature(&command));
@@ -642,12 +642,14 @@ pub(super) fn review(command: &Command) -> Result<Reviewed, &'static str> {
             if it.hash.is_none() {
                 return Err("agent_profile.set proposal must pin hash");
             }
+            validate_profile_fields(it.fields.as_ref())?;
             Ok(Reviewed { scope: Some(profile_tool_scope(&it.scope)), preview: ExpectedPreview::Derived(it.text.as_ref().map(|t| clean_preview_str(t.as_str()))) })
         }
         Command::AgentProfileCreate(it) => {
             if it.template.is_some() {
                 return Err("template-backed agent_profile.create cannot be proposed without a digest");
             }
+            validate_profile_fields(it.fields.as_ref())?;
             Ok(Reviewed { scope: Some(profile_tool_scope(&it.scope)), preview: ExpectedPreview::Derived(it.body.as_ref().map(|b| clean_preview_str(b.as_str()))) })
         }
         Command::AgentProfileRemove(it) => {
@@ -698,10 +700,10 @@ pub(super) fn review(command: &Command) -> Result<Reviewed, &'static str> {
                     Inherited::Off => "off",
                     Inherited::Inherit => "inherit",
                 };
-                lines.push(format!("{place}: {}={set}", choice.tool.as_str()));
+                lines.push(format!("{place}: {} -> {set}", hidden_with_parts(choice.tool.as_str(), [])));
             }
             let scope = if broad { OrAll::ALL } else { OrAll::This(ToolScope { projects: NonEmpty::new(projects.into_iter().collect()), folders: None, harnesses: None, models: None }) };
-            Ok(Reviewed { scope: Some(scope), preview: ExpectedPreview::Derived(Some(clean_preview_str(&lines.join("\n")))) })
+            Ok(Reviewed { scope: Some(scope), preview: ExpectedPreview::Derived(Some(Words::new(clean_text(&lines.join("\n")).as_str()))) })
         }
         Command::LibraryPromptCreate(it) => {
             if it.from.is_some() {
@@ -813,17 +815,13 @@ fn canonicalize_command(cx: &Cx<'_>, command: &mut Command) -> Result<(), Refusa
             it.harness = normalize_harness(it.harness.clone());
         }
         Command::AgentProfileSet(it) => {
-            if let Some(fields) = it.fields.as_mut()
-                && let Some(OrAll::This(harnesses)) = fields.harnesses.as_mut()
-            {
-                harnesses.harnesses = normalize_harnesses(harnesses.harnesses.clone());
+            if let Some(fields) = it.fields.as_mut() {
+                canonicalize_profile_fields(cx, fields)?;
             }
         }
         Command::AgentProfileCreate(it) => {
-            if let Some(fields) = it.fields.as_mut()
-                && let Some(OrAll::This(harnesses)) = fields.harnesses.as_mut()
-            {
-                harnesses.harnesses = normalize_harnesses(harnesses.harnesses.clone());
+            if let Some(fields) = it.fields.as_mut() {
+                canonicalize_profile_fields(cx, fields)?;
             }
         }
         _ => {}
@@ -848,6 +846,66 @@ fn replace_scope(cx: &Cx<'_>, command: &mut Command, scope: OrAll<ToolScope>) ->
         }
         _ => Err(Refusal::new(ErrorCode::BadArguments, "This proposal has no scope to replace.")),
     }
+}
+
+fn canonicalize_profile_fields(cx: &Cx<'_>, fields: &mut ProfileFields) -> Result<(), Refusal> {
+    if let Some(OrAll::This(harnesses)) = fields.harnesses.as_mut() {
+        harnesses.harnesses = normalize_harnesses(harnesses.harnesses.clone());
+    }
+    if let Some(places) = fields.projects.take() {
+        fields.projects = Some(canonicalize_places(cx, places)?);
+    }
+    Ok(())
+}
+
+fn canonicalize_places(cx: &Cx<'_>, places: OrAll<ThesePlaces>) -> Result<OrAll<ThesePlaces>, Refusal> {
+    match places {
+        OrAll::All(all) => Ok(OrAll::All(all)),
+        OrAll::This(tp) => {
+            if let Some(projects) = &tp.projects
+                && projects.as_slice().iter().any(|project| project.machine.is_some())
+            {
+                return Err(Refusal::new(ErrorCode::BadArguments, "A proposal can only name projects on this machine."));
+            }
+            let folders = match tp.folders {
+                None => None,
+                Some(items) => {
+                    let mut mapped = Vec::with_capacity(items.as_slice().len());
+                    for arg in items.as_slice() {
+                        let place = cx.place(arg, None).map_err(|_| Refusal::new(ErrorCode::BadArguments, format!("Folder {arg} cannot be resolved without a base folder.")))?;
+                        mapped.push(FileArg::from(place.told()));
+                    }
+                    Some(sort_dedup(NonEmpty::new(mapped).expect("still non-empty")))
+                }
+            };
+            Ok(OrAll::This(ThesePlaces { projects: tp.projects.map(sort_dedup), folders }))
+        }
+    }
+}
+
+fn validate_profile_fields(fields: Option<&ProfileFields>) -> Result<(), &'static str> {
+    let Some(fields) = fields else { return Ok(()) };
+    if let Some(OrAll::This(harnesses)) = &fields.harnesses
+        && (harnesses.harnesses.as_slice().iter().any(|h| h.as_str() == "agy") || !is_strictly_sorted(harnesses.harnesses.as_slice()))
+    {
+        return Err("profile harnesses are not canonical");
+    }
+    if let Some(OrAll::This(tp)) = &fields.projects {
+        if let Some(projects) = &tp.projects {
+            if projects.as_slice().iter().any(|p| p.machine.is_some()) {
+                return Err("profile projects name another machine");
+            }
+            if !is_strictly_sorted(projects.as_slice()) {
+                return Err("profile projects are not canonical");
+            }
+        }
+        if let Some(folders) = &tp.folders
+            && (!folders.as_slice().iter().all(is_canonical_folder) || !is_strictly_sorted(folders.as_slice()))
+        {
+            return Err("profile folders are not canonical");
+        }
+    }
+    Ok(())
 }
 
 /// Resolves folders once through `Cx::place` into canonical `Place` paths (refusing unresolved relatives without a base),
@@ -1013,7 +1071,7 @@ fn clean_preview(words: Words) -> Words {
 }
 
 fn clean_preview_str(raw: &str) -> Words {
-    Words::new(clean_text(&hidden(raw)).as_str())
+    Words::new(clean_text(&hidden_with_parts(raw, [])).as_str())
 }
 
 /// Stable hash of the pinned command without its scope, so the same change across different scopes shares a signature
@@ -1035,15 +1093,33 @@ fn total_bytes(model: &Model) -> usize {
 }
 
 fn clean_text(raw: &str) -> Text {
-    let mut s = raw.replace('\0', "");
-    if s.len() > TEXT_BYTES_MAX {
-        let mut end = TEXT_BYTES_MAX;
-        while !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        s.truncate(end);
+    let s = raw.replace('\0', "");
+    if let Ok(text) = Text::new(s.clone()) {
+        return text;
     }
-    Text::new(s).expect("cleaned text")
+    let mut hi = s.len().min(TEXT_BYTES_MAX);
+    while !s.is_char_boundary(hi) {
+        hi -= 1;
+    }
+    if let Ok(text) = Text::new(s[..hi].to_owned()) {
+        return text;
+    }
+    let mut lo = 0usize;
+    while lo < hi {
+        let mut mid = lo + (hi - lo).div_ceil(2);
+        while mid < hi && !s.is_char_boundary(mid) {
+            mid += 1;
+        }
+        if mid == hi {
+            break;
+        }
+        if Text::new(s[..mid].to_owned()).is_ok() {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Text::new(s[..lo].to_owned()).expect("prefix within JSON limit")
 }
 
 /// What always holds for waiting proposals.

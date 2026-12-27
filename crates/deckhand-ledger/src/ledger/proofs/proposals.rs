@@ -23,11 +23,12 @@ use deckhand_protocol::{
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, ChangeId, ProjectId, ProposalId, RejectionId, SessionId},
+    limits::TEXT_BYTES_MAX,
     number::Positive,
     policy::{Act, Decision, Level, PolicyAct, PolicyChange, Reach},
     text::{FileArg, Line, Sha256, Text, Wall},
     view::AttentionView,
-    which::{ForOneHarness, FromSource, OneSkill, OrAll, TemplatePlace, TheseHarnesses, ToolPlace, Yes},
+    which::{ForOneHarness, FromSource, OneSkill, OrAll, TemplatePlace, TheseHarnesses, ThesePlaces, ToolPlace, Yes},
 };
 
 use super::*;
@@ -1160,9 +1161,9 @@ fn displayed_scope_is_bound_to_executable_command_at_stage_and_load() {
         assert_eq!(err.code(), ErrorCode::BadArguments, "mismatched displayed scope vs command scope must be refused");
     });
 
-    // 2. Stored card displaying project 1 (with matching scope_key) while its valid SkillWrite command specifies `all`
+    // 2. Stored card displaying project 1 (with matching scope_key AND matching preview) while its valid SkillWrite command specifies `all`
     // must fail deserialization into `Kept::unread`, stay invisible, and refuse approval with CoreOutdated.
-    let tampered_row = r#"{"kind":"skill","signature":"0000000000000000000000000000000000000000000000000000000000000000","scope_key":"{\"projects\":[\"prj_1\"]}","summary":"only prj_1","scope":{"projects":["prj_1"]},"command":{"type":"skill.write","skill":"tidy","op":"update","version":1,"scope":{"all":true},"body":"->all"},"proposed_by":{"caller":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"at":0},"sessions":1}"#;
+    let tampered_row = r#"{"kind":"skill","signature":"0000000000000000000000000000000000000000000000000000000000000000","scope_key":"{\"projects\":[\"prj_1\"]}","summary":"only prj_1","preview":"->all","scope":{"projects":["prj_1"]},"command":{"type":"skill.write","skill":"tidy","op":"update","version":1,"scope":{"all":true},"body":"->all"},"proposed_by":{"caller":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"at":0},"sessions":1}"#;
     b.desk.there.0.borrow_mut().store.insert(("proposals".into(), serde_json::to_string(&"prop_mismatch").unwrap()), tampered_row.into());
     b.restarts(Ends::Killed);
 
@@ -1318,7 +1319,7 @@ fn tool_activate_scope_and_preview_are_bound_to_all_choices() {
         .unwrap();
         let card = cx.model[Ledger].proposals.get(&id_proj).unwrap();
         let preview = card.preview.as_ref().expect("derived preview").told();
-        assert!(preview.contains("prj_1") && preview.contains("bash") && preview.contains("prj_2") && preview.contains("search"), "preview must name every choice: {preview}");
+        assert_eq!(preview, "prj_1: bash -> on\nprj_2: search -> off", "preview must preserve exact assignments");
 
         // Mixed [prj_1, default, chats] under broad OrAll::ALL -> accepted with explicit per-choice preview.
         let id_mixed = stage(
@@ -1333,15 +1334,43 @@ fn tool_activate_scope_and_preview_are_bound_to_all_choices() {
         )
         .unwrap();
         let mixed_preview = cx.model[Ledger].proposals.get(&id_mixed).unwrap().preview.as_ref().expect("derived preview").told().to_string();
-        assert!(mixed_preview.contains("prj_1") && mixed_preview.contains("default") && mixed_preview.contains("chats"), "mixed preview must list every choice place explicitly: {mixed_preview}");
+        assert_eq!(mixed_preview, "prj_1: bash -> on\ndefault: search -> off\nchats: web -> inherit", "mixed preview must list every choice place and assignment explicitly");
+
+        // Tool named "token" with `on` vs `off` must produce distinct previews (never redacted to the same string).
+        let id_tok_on = stage(cx, vec![choice("token", Inherited::On, ToolPlace::Project(ProjectId::here(1)))], scope_projects(&[1]), None).unwrap();
+        let id_tok_off = stage(cx, vec![choice("token", Inherited::Off, ToolPlace::Project(ProjectId::here(1)))], scope_projects(&[1]), None).unwrap();
+        assert_eq!(cx.model[Ledger].proposals.get(&id_tok_on).unwrap().preview.as_ref().unwrap().told(), "prj_1: token -> on");
+        assert_eq!(cx.model[Ledger].proposals.get(&id_tok_off).unwrap().preview.as_ref().unwrap().told(), "prj_1: token -> off");
+
+        // LibraryTemplateUnlink targeting Chats must reject a narrow project-only card scope.
+        let err = propose::propose(
+            cx,
+            Proposed {
+                kind: Line::new("template").unwrap(),
+                summary: Words::new("unlink chats template"),
+                why: None,
+                preview: None,
+                target: None,
+                scope: scope_projects(&[1]),
+                command: LibraryTemplateUnlink { place: TemplatePlace::Chats(Yes) }.into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::BadArguments, "Chats template unlink must reject narrow project scope");
 
         // Wrong supplied preview for LibraryToolActivate -> refused.
         let err = stage(cx, vec![choice("bash", Inherited::On, ToolPlace::Default(Yes))], OrAll::ALL, Some("wrong preview")).unwrap_err();
         assert_eq!(err.code(), ErrorCode::BadArguments, "wrong supplied preview for tool activate must be refused");
     });
 
-    // Stored tampered LibraryToolActivate displaying prj_1 while targeting default must fail load into unread.
-    let tampered_activate = r#"{"kind":"tools","signature":"0000000000000000000000000000000000000000000000000000000000000000","scope_key":"{\"projects\":[\"prj_1\"]}","summary":"only prj_1","preview":"default: bash=on","scope":{"projects":["prj_1"]},"command":{"type":"library.tool_activate","choices":[{"tool":"bash","set":"on","place":{"default":true}}]},"proposed_by":{"caller":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"at":0},"sessions":1}"#;
+    // Stored tampered LibraryToolActivate displaying prj_1 while targeting default (with matching preview) must fail load into unread.
+    let tampered_activate = r#"{"kind":"tools","signature":"0000000000000000000000000000000000000000000000000000000000000000","scope_key":"{\"projects\":[\"prj_1\"]}","summary":"only prj_1","preview":"default: bash -> on","scope":{"projects":["prj_1"]},"command":{"type":"library.tool_activate","choices":[{"tool":"bash","set":"on","place":{"default":true}}]},"proposed_by":{"caller":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"at":0},"sessions":1}"#;
     b.desk.there.0.borrow_mut().store.insert(("proposals".into(), serde_json::to_string(&"prop_bad_act").unwrap()), tampered_activate.into());
     b.restarts(Ends::Killed);
     assert_eq!(b.ask_user(ProposalApprove { proposal: "prop_bad_act".parse().unwrap(), scope: None }).unwrap_err(), ErrorCode::CoreOutdated);
@@ -1823,4 +1852,144 @@ fn distinct_session_counting_deduplicates_past_64_sessions() {
         assert_eq!(id, first_id);
     }
     assert_eq!(b.list_proposals()[0].sessions, Some(70), "session 65 and 70 must not be double-counted");
+}
+
+#[test]
+fn preview_derivation_never_panics_on_escaped_limit_and_rejects_cr_smuggling() {
+    let mut b = Bench::new();
+
+    // 1. A valid Text that expands past TEXT_BYTES_MAX under redaction + JSON escaping must return TooLarge, never panic.
+    let huge = format!("token=x\n{}", "a".repeat(TEXT_BYTES_MAX - 9));
+    let huge_text = Text::new(huge).expect("fits wire Text limit");
+    let mut huge_cmd = write_cmd("oversized", "->a");
+    huge_cmd.body = Some(huge_text);
+    b.desk.does(|cx| {
+        let err = propose::propose(
+            cx,
+            Proposed {
+                kind: Line::new("skill").unwrap(),
+                summary: Words::new("oversized skill"),
+                why: None,
+                preview: None,
+                target: None,
+                scope: OrAll::ALL,
+                command: huge_cmd.into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::TooLarge, "oversized command must be refused before preview derivation");
+    });
+
+    // 2. Stored card whose SkillWrite.body smuggles extra bytes before `\r` while keeping preview `->reviewed`
+    // must fail deserialization into `Kept::unread`, stay invisible, and refuse approval with CoreOutdated.
+    let cr_tampered = r#"{"kind":"skill","signature":"0000000000000000000000000000000000000000000000000000000000000000","scope_key":"all","summary":"cr tamper","preview":"->reviewed","scope":{"all":true},"command":{"type":"skill.write","skill":"tidy","op":"update","version":1,"scope":{"all":true},"body":"->different\r->reviewed"},"proposed_by":{"caller":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"at":0},"sessions":1}"#;
+    b.desk.there.0.borrow_mut().store.insert(("proposals".into(), serde_json::to_string(&"prop_cr").unwrap()), cr_tampered.into());
+    b.restarts(Ends::Killed);
+
+    let see_here = See { model: b.desk.model(), who: &Caller::UserHere {}, client: None };
+    let (rows, problem) = proposals(&see_here);
+    assert!(rows.is_empty(), "CR-tampered stored card must stay invisible: {rows:?}");
+    assert!(problem.is_some(), "proposals_problem must report unread CR-tampered card");
+    assert_eq!(b.ask_user(ProposalApprove { proposal: "prop_cr".parse().unwrap(), scope: None }).unwrap_err(), ErrorCode::CoreOutdated);
+}
+
+#[test]
+fn profile_usage_folders_canonicalize_and_reject_unresolved_relatives() {
+    let mut b = Bench::new();
+    let digest: Sha256 = "0".repeat(64).parse().unwrap();
+    let make_profile_cmd = |folder: &str| AgentProfileSet {
+        role: Line::new("worker").unwrap(),
+        scope: ProfileScope::Everywhere(ProfileEverywhere {}),
+        fields: Some(ProfileFields { projects: Some(OrAll::This(ThesePlaces { projects: None, folders: NonEmpty::new(vec![FileArg::new(folder).unwrap()]) })), ..Default::default() }),
+        text: Some(Text::new("profile text").unwrap()),
+        hash: Some(digest),
+        reset: None,
+    };
+
+    // Stage with ~/work, dismiss with remember: true, then resubmit with /home/ada/work -> must match dismissal.
+    let mut staged_id = None;
+    b.desk.does(|cx| {
+        let id = propose::propose(
+            cx,
+            Proposed {
+                kind: Line::new("profile").unwrap(),
+                summary: Words::new("profile tilde"),
+                why: None,
+                preview: None,
+                target: None,
+                scope: OrAll::ALL,
+                command: make_profile_cmd("~/work").into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )
+        .unwrap();
+        staged_id = Some(id);
+    });
+    b.ask_user(ProposalDismiss { proposal: staged_id.unwrap(), remember: Some(true), reason: None }).unwrap();
+
+    b.desk.does(|cx| {
+        let err = propose::propose(
+            cx,
+            Proposed {
+                kind: Line::new("profile").unwrap(),
+                summary: Words::new("profile absolute"),
+                why: None,
+                preview: None,
+                target: None,
+                scope: OrAll::ALL,
+                command: make_profile_cmd("/home/ada/work").into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Declined, "canonicalized /home/ada/work must hit remembered ~/work dismissal");
+
+        // Unresolved relative `./~/work` in profile usage folders must be refused at staging.
+        let err = propose::propose(
+            cx,
+            Proposed {
+                kind: Line::new("profile").unwrap(),
+                summary: Words::new("profile bad rel"),
+                why: None,
+                preview: None,
+                target: None,
+                scope: OrAll::ALL,
+                command: make_profile_cmd("./~/work").into(),
+                signature: None,
+                similar_to: None,
+                room: None,
+                locked: false,
+                conversation: None,
+                plugin: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::BadArguments, "unresolved ./~/work in profile folders must be refused");
+    });
+
+    // Stored AgentProfileSet containing non-canonical `./~/work` in fields.projects.folders must fail load into unread
+    // (while an otherwise identical row with canonical `/home/ada/work` loads cleanly).
+    let good_stored = r#"{"kind":"profile","signature":"0000000000000000000000000000000000000000000000000000000000000000","scope_key":"all","summary":"good profile folder","preview":"profile text","scope":{"all":true},"command":{"type":"agent.profile.set","role":"worker","scope":{"kind":"everywhere"},"fields":{"projects":{"folders":["/home/ada/work"]}},"text":"profile text","hash":"0000000000000000000000000000000000000000000000000000000000000000"},"proposed_by":{"caller":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"at":0},"sessions":1}"#;
+    let bad_stored = r#"{"kind":"profile","signature":"0000000000000000000000000000000000000000000000000000000000000000","scope_key":"all","summary":"bad profile folder","preview":"profile text","scope":{"all":true},"command":{"type":"agent.profile.set","role":"worker","scope":{"kind":"everywhere"},"fields":{"projects":{"folders":["./~/work"]}},"text":"profile text","hash":"0000000000000000000000000000000000000000000000000000000000000000"},"proposed_by":{"caller":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"at":0},"sessions":1}"#;
+    b.desk.there.0.borrow_mut().store.insert(("proposals".into(), serde_json::to_string(&"prop_good_prof").unwrap()), good_stored.into());
+    b.desk.there.0.borrow_mut().store.insert(("proposals".into(), serde_json::to_string(&"prop_bad_prof").unwrap()), bad_stored.into());
+    b.restarts(Ends::Killed);
+    assert!(ledger(&b.desk).proposals.get(&"prop_good_prof".parse().unwrap()).is_some(), "canonical agent.profile.set stored row must load");
+    assert_eq!(b.ask_user(ProposalApprove { proposal: "prop_bad_prof".parse().unwrap(), scope: None }).unwrap_err(), ErrorCode::CoreOutdated);
 }

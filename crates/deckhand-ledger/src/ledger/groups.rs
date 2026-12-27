@@ -241,7 +241,9 @@ impl Looks {
                     return Ok(compared(cx, self.group, part, now.hash(), "Somebody has changed it since, and not here. Compare the two before you put anything back.").into());
                 }
                 let (by, n) = on_top;
-                let now = cx.model[Ledger].changes.get(&by).expect("just found").parts[n as usize].hashes().1;
+                let row = cx.model[Ledger].changes.get(&by).expect("just found");
+                let (was, is) = row.parts[n as usize].hashes();
+                let now = if self.foreign == Some(on_top) && row.is_theirs() { was.and_then(|it| cx.see().here(it)).unwrap_or(Image::Nothing.hash()) } else { is };
                 let why = format!("It was changed again since, by {by}. Undo that first, or leave it.");
                 return Ok(compared(cx, self.group, part, now, &why).into());
             }

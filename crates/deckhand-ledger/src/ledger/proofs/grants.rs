@@ -1072,6 +1072,17 @@ fn an_undo_of_a_group_names_what_is_there_now() {
     puts(&room.desk, "/w/tidy", "4");
     let conflict = room.undoes(group).unwrap().conflict.expect("they would lose something");
     assert_eq!(conflict.now, Image::of_text(b"4").hash(), "{}", conflict.why);
+    // An externally observed change (ledger.check) followed by restoring the file reports the restored disk hash.
+    let mut room2 = Room::new();
+    puts(&room2.desk, "/w/tidy", "0");
+    room2.grants(GrantLasts::UntilRevoked, &["skill:tidy", "project:prj_1"]);
+    assert_eq!(room2.writes(skill("tidy", "0>1")), End::Done);
+    let group2 = groups_of(&room2.desk)[0].unwrap();
+    puts(&room2.desk, "/w/tidy", "2");
+    super::single::checks(&mut room2.desk, &mut room2.user, Some("/w/tidy"));
+    puts(&room2.desk, "/w/tidy", "1");
+    let conflict2 = room2.undoes(group2).unwrap().conflict.expect("observed change still lies over it");
+    assert_eq!(conflict2.now, Image::of_text(b"1").hash(), "{}", conflict2.why);
 }
 /// Whoever saves what is there already has changed nothing, and is in nobody's way: neither in that of the group's undo nor of a single one.
 #[test]

@@ -1,24 +1,57 @@
-//! Which window hosts a browser or app tab, and the commands that reach into one.
+//! Browser and app tabs. The tab is the core's, and what is in it the window's: the core asks the window of this machine, and believes an
+//! answer only for what it asked about.
+//!
+//! `browser` has the commands of browser tabs, `route` says whose a tab is and what an answer counts for, and `pages` what is known of a page.
+
+mod browser;
+mod pages;
+#[cfg(test)]
+mod proofs;
+mod route;
 
 use deckhand_protocol::{
+    error::{ErrorCode, Refusal},
     id::TabId,
     message::{AppDoor, TabNews, ToApp},
-    table::Table,
-    view::TabRow,
 };
 
 use crate::{
-    engine::{Cx, above, command::stubs},
-    model::{Domain, Model, rows::state},
-    views::See,
+    engine::{Cx, above, command::stubs, links},
+    model::{self, Domain, Model, rows::state},
+    sessions,
 };
 
+pub use pages::in_tabs;
+
 state! {
-    pub struct TabHost {}
+    pub struct TabHost {
+        pages: Kept<TabId, pages::Page> = "browser_pages",
+        /// Those that the window has open.
+        open: Live<TabId, pages::Open>,
+    }
 }
 #[derive(Debug)]
 pub enum News {}
-impl Domain for TabHost {}
+impl TabHost {
+    fn page(&self, tab: TabId) -> Result<&pages::Page, Refusal> {
+        self.pages.get(&tab).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("Nothing is known of the page in {tab}.")))
+    }
+}
+impl Domain for TabHost {
+    fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        if let Some(sessions::News::TabClosed(tab)) = news.of() {
+            cx.model[TabHost].pages.remove(tab);
+            cx.model[TabHost].open.remove(tab);
+        }
+        // Its pages go with a window. The next one counts its reports anew.
+        if let Some(links::News::Went(link)) = news.of() {
+            cx.model[TabHost].open.remove_each(|_, open| open.link == *link);
+        }
+    }
+    fn check(model: &Model) {
+        pages::check(model);
+    }
+}
 
 /// What it does for the engine.
 pub const FOR_ENGINE: above::Apps = above::Apps { door, app_said, report, starts, to_app };
@@ -41,16 +74,15 @@ pub fn starts(_: &mut Cx<'_>, _: TabId) {}
 /// The window has a line for the app.
 pub fn to_app(_: &mut Cx<'_>, _: ToApp) {}
 /// The window tells what became of a page, or of an app.
-pub fn report(_: &mut Cx<'_>, _: TabNews) {}
-
-/// What a page or an app shows.
-pub fn in_tabs(_: &See<'_>, _: &mut Table<TabId, TabRow>) {}
+pub fn report(cx: &mut Cx<'_>, it: TabNews) {
+    match it {
+        TabNews::Page(it) => pages::report(cx, it),
+        TabNews::Popup(it) => route::popup(cx, &it),
+        TabNews::App(_) | TabNews::Files(_) => {}
+    }
+}
 
 stubs! {
     TabHost;
-    pages: BrowserOpen BrowserNavigate BrowserBack BrowserForward BrowserReload BrowserStop BrowserTabs BrowserRead BrowserScreenshot BrowserWait
-        BrowserConsole BrowserNetwork BrowserClick BrowserHover BrowserType BrowserPress BrowserScroll BrowserSelect BrowserUpload BrowserZoom BrowserFind
-        BrowserFindClose BrowserEdit BrowserDevtools BrowserOpenOutside BrowserDownload BrowserAnswerDialog BrowserAnswerPermission BrowserAnswerPopup
-        BrowserAnswerUpload BrowserStopAgent BrowserTakeOver AppOpen AppList AppRestart AppInput AppEvents AppCall AppScreenshot AppInspect;
-    desk: TerminalOpenLink;
+    pages: AppOpen AppList AppRestart AppInput AppEvents AppCall AppScreenshot AppInspect;
 }

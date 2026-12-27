@@ -370,6 +370,11 @@ impl Step for Adds {
 fn selects(cx: &mut Cx<'_>, project: ProjectId) {
     if !matches!(cx.caller, Caller::UserElsewhere { .. }) {
         cx.model[Workspace].selected.insert(viewer(cx.caller), project);
+        match cx.caller {
+            Caller::UserHere {} => cx.tell(super::News::ChoseProject(None)),
+            Caller::UserInBrowser { .. } => cx.tell(super::News::ChoseProject(cx.client())),
+            _ => {}
+        }
     }
     tree::settle(cx);
 }

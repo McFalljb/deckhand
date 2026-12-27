@@ -408,6 +408,7 @@ mod tests {
     }
 
     // Everything the core keeps from being read, told as the window is told of it: by the environment and by its views.
+    #[cfg(unix)] // (elsewhere the guard hides every file, and AccountRow.folder requires a Unix HostPath)
     #[test]
     fn the_sign_ins_the_core_guards_are_never_shown() {
         let dir = tempfile::tempdir().unwrap();

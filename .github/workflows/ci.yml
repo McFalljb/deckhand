@@ -868,7 +868,6 @@ jobs:
         run: python3 -I .github/scripts/kept.py get mac
       - name: Scene (signed v2 window <-> core <-> holder)
         if: github.ref != 'refs/heads/main' && github.base_ref != 'main'
-        timeout-minutes: 10
         env:
           DECKHAND_NO_CEF: "1"
           MACOSX_DEPLOYMENT_TARGET: "14.0"

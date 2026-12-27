@@ -605,7 +605,7 @@ mod tests {
             // pages of Settings: the left column has none of these
             ("show_tool_library", json!({ "type": "view.focus", "widget": "settings_tools" })),
             ("show_project_settings", json!({ "type": "view.focus", "widget": "settings:project_files" })),
-            ("chat_instructions", json!({ "type": "file.open", "path": "/chats/AGENTS.md", "session": "ses_1" })),
+            ("chat_instructions", json!({ "type": "file.open", "path": Path::new("/chats").join("AGENTS.md"), "session": "ses_1" })),
             ("restart_session_holder", json!({ "type": "holder.restart" })),
             ("edit_project_settings", json!({ "type": "file.show", "path": "/p/.pi/settings.json" })),
         ] {

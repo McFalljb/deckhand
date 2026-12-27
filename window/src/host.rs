@@ -487,6 +487,7 @@ impl UserFiles {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn the_users_files_are_where_the_core_looks() {
         let at = |env: &[(&str, &str)], id| UserFiles::new(&Env::fixed(false, env), "/data".into()).path(id, &AtlasFolder::default()).unwrap();

@@ -871,13 +871,12 @@ fn of_a_repository_only_so_many_checkouts_are_known() {
 
 /// Whoever adds a limit names the test that shows what happens when it is full, each package its own.
 /// (`scripts/check-rust-domains.py` wants every one of them named.)
-const _: fn(crate::limits::Which) -> Option<fn()> = |of| {
+const _: fn(crate::limits::Which) -> fn() = |of| {
     use crate::limits::Which as W;
-    Some(match of {
+    match of {
         W::CHECKOUTS_MAX => of_a_repository_only_so_many_checkouts_are_known,
         W::RECENT_FOLDERS_MAX => the_first_recent_folder_goes_when_there_are_too_many,
         W::TREE_ROOTS_MAX => of_too_many_trees_the_first_shows_its_own_folder_again,
         W::FOLDERS_OPEN_MAX => trees::a_tree_is_kept_and_has_a_bound,
-        _ => return None,
-    })
+    }
 };

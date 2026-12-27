@@ -6,78 +6,32 @@ use std::cell::Cell;
 use deckhand_protocol::{
     authority::{Is, Target},
     command::{
-        Command,
         desk::{Done, TabClose, TabReply},
         files::{ChangesCommit, ChangesDiscard, ChangesList, ChangesListReply, ChangesOpen, ChangesSelect, ChangesStage, ChangesUnstage},
     },
     error::Refusal,
     id::{SessionId, TabId},
     policy::Reach,
-    view::{ViewName, Views},
 };
 
 use super::{super as workspace, seen_at};
 use crate::{
     engine::{
         Cx, Handle, Outcome, Step, Warning,
-        above::Above,
-        command::{AnyCommand, by},
+        command::commands,
         on,
-        testing::{Cast, probe},
+        testing::{Cast, cast},
     },
-    launch::{self, Launches},
-    model::{Domain, Domains, Part, place::Place, rows::state},
+    launch::Launches,
+    model::{Domain, place::Place, rows::state},
     policy::{self, Policy},
-    settings::{self, Settings},
-    terminal::{self, Terminals},
-    views::See,
+    settings::Settings,
+    terminal::Terminals,
     workspace::{AllAbove, Does, Finds, For, InCheckout, IsIn, Reading, Workspace},
 };
 
-static DOMAINS: Domains = Domains {
-    parts: &[Part::of::<Settings>(), Part::of::<Policy>(), Part::of::<Terminals>(), Part::of::<Launches>(), Part::of::<Workspace>(), Part::of::<ChangesTabs>(), Part::of::<probe::Probe>()],
-    commands,
-    views,
-    names_agents: probe::names_agents,
-    above: Above {
-        keeping: settings::FOR_ENGINE,
-        rights: policy::FOR_ENGINE,
-        terminals: terminal::FOR_ENGINE,
-        programs: launch::FOR_ENGINE,
-        folders: workspace::FOR_ENGINE,
-        others: &[&AllAbove::new(&[&Somebody])],
-        ..probe::ABOVE
-    },
-};
-static CAST: Cast = Cast { domains: &DOMAINS, is_on: policy::testing::is_on, says: probe::says, at_the_end: policy::testing::check_all };
+static CAST: Cast = Cast { is_on: policy::testing::is_on, at_the_end: policy::testing::check_all, ..cast!(Settings, Policy, Terminals, Launches, Workspace, ChangesTabs; AllAbove::new(&[&Somebody])) };
 deckhand_engine::desk!(CAST);
-
-macro_rules! commands {
-    ($( $domain:ident: $($command:ident)*; )*) => {
-        fn commands(command: &Command) -> Box<dyn AnyCommand + '_> {
-            match command {
-                $( $( Command::$command(it) => by::<$domain, _>(it), )* )*
-                other => probe::command(other).unwrap_or(Box::new(probe::Nobodys)),
-            }
-        }
-    };
-}
-commands! {
-    Settings: SettingSet;
-    Workspace: ProjectAdd ProjectSelect ProjectRename ProjectRescan WorkspaceForget WorktreeList FileList FileFind FileSearch FileTreeExpand FileTreeCollapseAll
-        FileTreeSetRoot FileTreeFilter FileTreeHideIgnored FileTreePage;
-    ChangesTabs: ChangesOpen ChangesList ChangesSelect ChangesStage ChangesUnstage ChangesDiscard ChangesCommit TabClose;
-}
-fn views(view: ViewName, see: &See<'_>, into: &mut Views) {
-    match view {
-        ViewName::Projects => into.projects = workspace::projects(see),
-        ViewName::FileTree => {
-            into.file_tree = workspace::file_tree(see);
-            into.file_tree.iter_mut().for_each(|view| workspace::changes_in_file_tree(see, view));
-        }
-        _ => probe::view(view, see, into),
-    }
-}
 
 // ---- who knows something of folders
 
@@ -107,7 +61,9 @@ state! {
         of: Kept<TabId, InCheckout> = "changes_tabs",
     }
 }
-impl Domain for ChangesTabs {}
+impl Domain for ChangesTabs {
+    commands! { ChangesOpen ChangesList ChangesSelect ChangesStage ChangesUnstage ChangesDiscard ChangesCommit TabClose }
+}
 const THING: Target = Target::new(Reach::OwnSession, Is::Thing { started: false, taken_over: false });
 fn checkout_of(cx: &Cx<'_>, tab: TabId) -> InCheckout {
     cx.model[ChangesTabs].of.get(&tab).cloned().expect("a test opened it")

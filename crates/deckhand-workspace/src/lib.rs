@@ -3,10 +3,11 @@
 // (tests may read their fixtures; the build without them is checked all the same)
 #![cfg_attr(test, allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::disallowed_types))]
 
+mod limits;
 mod workspace;
 
 #[allow(unused_imports, reason = "the same paths as in every package of the core")]
-use deckhand_engine::{engine, limits, model, views};
+use deckhand_engine::{engine, model, views};
 use deckhand_launch as launch;
 use deckhand_policy as policy;
 use deckhand_settings as settings;

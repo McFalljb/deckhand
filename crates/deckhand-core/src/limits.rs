@@ -11,14 +11,6 @@ deckhand_engine::limits! {
     /// Documents that are saved and that nobody has open any more, with their history, in bytes. They are kept for a client that
     /// can still come back. One with text that isn't saved is never touched, and doesn't count.
     DOCS_LEFT_BYTES_MAX: usize = 64 << 20, Wire DropOldest;
-    /// Checkouts of one repository that are shown. (v1: `WT_MAX`)
-    CHECKOUTS_MAX: usize = 32, Wire DropOldest;
-    /// Folders that were opened by themselves, for the list of the last ones. (v1: `RECENT_FOLDERS_MAX`)
-    RECENT_FOLDERS_MAX: usize = 12, Wire DropOldest;
-    /// Projects whose Files tree shows another checkout, for one viewer. (v1: `FILES_ROOTS_MAX`)
-    TREE_ROOTS_MAX: usize = 32, Wire DropOldest;
-    /// Folders that are open in one tree. (v1: `FILES_EXPANDED_MAX`)
-    FOLDERS_OPEN_MAX: usize = 256, Wire DropOldest;
     /// Pieces of news that wait for one agent. With one more the oldest goes that owes it no answer, and one piece in its place says how many
     /// did. What the user or somebody else has answered, and what expects an answer, never goes: of those there are as many as
     /// `ASKS_PER_CALLER_MAX` and the limits of mail allow (16 unread for one agent, 64 open questions).

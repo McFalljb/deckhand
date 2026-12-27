@@ -56,14 +56,15 @@ use deckhand_protocol::{
     number::Count,
     table::Table,
     text::Wall,
-    view::{FileTreeView, ProjectRow, WorkspacesView},
+    view::{FileTreeView, ProjectRow, ViewName, Views, WorkspacesView},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     engine::{
-        Cx, Now, UnitNo, Warning, above,
-        command::stubs,
+        Cx, Now, UnitNo, Warning,
+        above::{self, ForEngine},
+        command::{commands, stubs},
         io::{
             Where,
             files::{Files, Id, Kind, Last},
@@ -237,6 +238,24 @@ pub enum News {
 /// What it does for the engine.
 pub const FOR_ENGINE: above::Folders = above::Folders { on_disk };
 impl Domain for Workspace {
+    const FOR_ENGINE: ForEngine = ForEngine::Folders(FOR_ENGINE);
+    commands! {
+        ProjectAdd ProjectSelect ProjectRename ProjectRescan WorkspaceForget WorktreeList FileList FileFind FileSearch FileCreate
+        FileCreateFolder FileMove FileCopy FileTrash FileRestore FileRevealOutside FileCopyPath FileTreeExpand FileTreeCollapseAll
+        FileTreeSetRoot FileTreeFilter FileTreeHideIgnored FileTreePage DockList DockAddResource DockRemoveResource DockRecipeSave
+        DockRecipeDelete
+    }
+    fn view(view: ViewName, see: &See<'_>, into: &mut Views) {
+        match view {
+            ViewName::Projects => into.projects = projects(see),
+            ViewName::FileTree => {
+                into.file_tree = file_tree(see);
+                into.file_tree.iter_mut().for_each(|view| changes_in_file_tree(see, view));
+            }
+            ViewName::Workspaces => into.workspaces.iter_mut().for_each(|view| in_workspaces(see, view)),
+            _ => {}
+        }
+    }
     fn start(cx: &mut Cx<'_>) {
         folders::look_at_all(cx);
     }

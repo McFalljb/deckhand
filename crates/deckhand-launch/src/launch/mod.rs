@@ -53,7 +53,8 @@ pub use why::not_now;
 
 use crate::{
     engine::{
-        Cx, Now, above,
+        Cx, Now,
+        above::{self, ForEngine},
         io::ProcessId,
         tokens::{self, Gets, Good, Token},
     },
@@ -382,6 +383,7 @@ fn forget(cx: &mut Cx<'_>, child: ChildKey) -> Option<Start> {
 }
 
 impl Domain for Launches {
+    const FOR_ENGINE: ForEngine = ForEngine::Programs(FOR_ENGINE);
     fn start(cx: &mut Cx<'_>) {
         to_end::start(cx);
     }

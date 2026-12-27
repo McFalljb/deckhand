@@ -14,12 +14,9 @@ use std::{
 use deckhand_holder_wire::record::Step;
 
 use super::*;
-use crate::{
-    engine::testing::{
-        self,
-        orders::{World, by_place, search},
-    },
-    probe::Probe,
+use crate::engine::testing::{
+    self,
+    orders::{World, by_place, search},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,7 +235,7 @@ impl World for Seen {
             Closes(n) => {
                 let its = self.tabs[n - 1].take().expect("just seen");
                 self.desk.does(|cx| {
-                    ["child", "next"].iter().for_each(|row| _ = probe::closes(cx, &format!("{row}.{n}")));
+                    ["child", "next"].iter().for_each(|row| _ = lets_go(cx, &format!("{row}.{n}")));
                     cx.model[Probe].unset(&format!("agent.{n}"));
                     activity::forgotten(cx, agent(its));
                 });
@@ -416,6 +413,14 @@ fn finds(first: &[Then], steps: &[Then], deep: usize, never: &[&str]) {
 /// The first is on its way, and whatever has it goes: its tab, the link, the holder, the core, the machine.
 #[test]
 fn one_conversation_never_has_two_programs_whatever_goes_away() {
+    whatever_goes_away(4);
+}
+#[test]
+#[ignore = "the same for long: with one step more"]
+fn one_conversation_never_has_two_programs_with_one_step_more() {
+    whatever_goes_away(5);
+}
+fn whatever_goes_away(deep: usize) {
     let steps = &[
         Starts(1),
         Starts(2),
@@ -438,16 +443,16 @@ fn one_conversation_never_has_two_programs_whatever_goes_away() {
         TimeGoes,
         Works,
     ];
-    finds(&[Starts(1)], steps, 5, &[]);
+    finds(&[Starts(1)], steps, deep, &[]);
 }
 /// The first runs. It ends, is started again or goes elsewhere, and the other tab wants the conversation all the time.
 #[test]
 fn whoever_starts_again_waits_for_the_old_program_and_so_does_everybody_else() {
-    whoever_starts_again(4, &[]);
+    whoever_starts_again(3, &[]);
 }
 #[test]
-#[ignore = "the same for long: with one step more"]
-fn whoever_starts_again_waits_with_one_step_more_too() {
+#[ignore = "the same for long: with two steps more"]
+fn whoever_starts_again_waits_with_two_steps_more_too() {
     whoever_starts_again(5, &[]);
 }
 fn whoever_starts_again(deep: usize, never: &[&str]) {

@@ -213,7 +213,7 @@ pub(super) fn others(model: &Model, wish: &Wish, account: Option<&Account>, bega
 pub fn can(model: &Model, agent: AgentId, what: &Do) -> Can {
     let its = started(model, agent).filter(|its| launch::runs_now(model, its.child) && activity::is_there(model, agent));
     let Some(its) = its else { return Can::NotYet("It doesn't run now.") };
-    let way = adapter::of(&its.harness).ok().and_then(|it| start::way(it.facts(), its.terminal, its.program.version));
+    let way = adapter::of(model, &its.harness).ok().and_then(|it| start::way(it.facts(), its.terminal, its.program.version));
     let Some(way) = way else { return Can::No("This Deckhand doesn't know how to speak with it.") };
     let can = match what {
         Do::Prompt(_) => way.can.prompt,
@@ -230,7 +230,7 @@ pub fn tell(cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal
     can(cx.model, agent, &what).or_refused()?;
     let harness = started(cx.model, agent).expect("it can do something").harness.clone();
     let is_prompt = matches!(what, Do::Prompt(_));
-    let on = adapter::of(&harness)?.act(cx, agent, what)?;
+    let on = adapter::of(cx.model, &harness)?.act(cx, agent, what)?;
     // (one that is typed counts once the holder has its Enter: `composer`)
     if is_prompt && composer::types_for(cx.model, agent).is_none() {
         activity::prompted(cx, agent);

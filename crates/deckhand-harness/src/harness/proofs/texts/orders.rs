@@ -458,7 +458,7 @@ impl Seen {
                 self.before.push(self.seat.got());
                 ends(&mut self.seat.desk, child);
                 self.hears();
-                self.seat.desk.does(|cx| _ = probe::closes(cx, "child.1"));
+                self.seat.desk.does(|cx| _ = lets_go(cx, "child.1"));
                 let is_full = self.seat.desk.there.0.borrow_mut().trouble.take();
                 self.seat.child = runs(&mut self.seat.desk, &wish(1, Talk::New));
                 // (what the one before had sent off stays so)
@@ -587,17 +587,25 @@ const ENTERED: [Then; 4] = [Gives, TimeGoes, Reads, TimeGoes];
 
 #[test]
 fn whatever_the_user_and_the_program_do_no_text_goes_where_it_shouldnt() {
+    whatever_they_do(3);
+}
+#[test]
+#[ignore = "the same for long: with one step more"]
+fn whatever_they_do_with_one_step_more_no_text_goes_where_it_shouldnt() {
+    whatever_they_do(4);
+}
+fn whatever_they_do(deep: usize) {
     let steps = &[Types, Submits, Asks(true), Asks(false), Works, Mode, Reads, TimeGoes, HookComes, HookIsLost, SendsFirst, DropsAll];
     let never = &["another conversation begins", "another program takes its place", "the core ends", "the link is lost", "an older store is put back"];
-    finds(&[(&[Gives], 4), (&[Types, Reads, Asks(true)], 3), (&PASTED, 3), (&ENTERED, 3)], steps, never);
+    finds(&[(&[Gives], deep), (&[Types, Reads, Asks(true)], deep - 1), (&PASTED, deep - 1), (&ENTERED, deep - 1)], steps, never);
 }
 const ALL_ENDS: [Then; 18] = [Gives, Types, Submits, Asks(true), Works, Clears, Replaced, Arrives, Reads, CoreDies, LinkLost, LinkBack, NoRoom, Refuses, DiskFull, PutBack, TimeGoes, SendsFirst];
 #[test]
 fn whatever_ends_or_lasts_every_text_is_accounted_for() {
-    whatever_ends_or_lasts(2, &["the user has one typed again"]);
+    whatever_ends_or_lasts(1, &["the user has one typed again"]);
 }
 #[test]
-#[ignore = "the same for long: with one step more"]
+#[ignore = "the same for long: with two steps more"]
 fn whatever_ends_or_lasts_every_text_is_accounted_for_too() {
     whatever_ends_or_lasts(3, &[]);
 }

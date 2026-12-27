@@ -1,8 +1,9 @@
 //! What a wish comes to, judged by what the session holder was asked, what is stored, and who is refused.
 
+mod desk;
 mod orders;
 mod picks;
-pub(crate) mod texts;
+mod texts;
 
 use std::time::Duration;
 
@@ -21,19 +22,22 @@ use deckhand_protocol::{
     version::Release,
 };
 
-use super::*;
+use super::{scripted::told, *};
 use crate::{
     activity::{Account, Title, testing::ENDED_AGENTS_KEPT_MAX},
     engine::{
         io::Work,
-        testing::{Desk, Ends, a_worker, disk::Disk, holder::Asked},
+        testing::{Ends, a_worker, disk::Disk, holder::Asked, probe::Probe},
     },
-    launch::{Launches, MayRun, Owner},
+    launch::{
+        Launches, MayRun, Owner,
+        testing::{self, closes as lets_go},
+    },
     model::place::{Place, Words},
     policy::{self, StartedBy},
-    probe::{self, Probe},
     workspace::WorksIn,
 };
+use desk::Desk;
 
 fn agent(n: u64) -> AgentId {
     AgentId::here(n)
@@ -93,7 +97,7 @@ fn looked(wish: &Wish) -> Looks {
     let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
     let path = ["/home/ada/bin", "/usr/bin"].map(place).into();
     Looks {
-        harness: wish.harness.clone(),
+        harness: if wish.harness.as_str() == "silent" { &scripted::SILENT } else { &scripted::NAMES },
         home: place(&format!("/home/ada/.{}", wish.harness)),
         conversation,
         folder: wish.folder.clone(),
@@ -156,7 +160,7 @@ fn ends(desk: &mut Desk, child: ChildKey) {
 /// The tab goes, with its agent and its program.
 fn closes(desk: &mut Desk, n: u64) {
     desk.does(|cx| {
-        probe::closes(cx, &format!("child.{n}"));
+        lets_go(cx, &format!("child.{n}"));
         activity::forgotten(cx, agent(n));
     });
 }
@@ -376,10 +380,10 @@ fn what_an_agent_can_depends_on_its_release_and_on_how_it_runs() {
     assert_eq!([is(&desk, 3), is(&desk, 9)], [Can::NotYet("It hasn't connected to Deckhand yet."), Can::NotYet("It doesn't run now.")]);
     let tells = |desk: &mut Desk, n, what: Do| desk.tries(|cx| tell(cx, agent(n), what).map(drop));
     assert_eq!([code(&tells(&mut desk, 3, give.clone())), code(&tells(&mut desk, 4, give.clone()))], [Some(ErrorCode::NotNow), Some(ErrorCode::Unsupported)]);
-    assert_eq!(desk.model()[Probe].row("told"), None, "a refused one reaches no adapter");
-    for (what, told) in [(give, "is given Go"), (Do::Interrupt, "is interrupted"), (Do::Reload, "reloads"), (Do::Rename(line("Ada")), "is called Ada"), (Do::Model(line("small")), "has small")] {
+    assert_eq!(told(desk.model()), None, "a refused one reaches no adapter");
+    for (what, says) in [(give, "is given Go"), (Do::Interrupt, "is interrupted"), (Do::Reload, "reloads"), (Do::Rename(line("Ada")), "is called Ada"), (Do::Model(line("small")), "has small")] {
         tells(&mut desk, 1, what).unwrap();
-        assert_eq!(desk.model()[Probe].row("told"), Some(&*format!("agt_1 {told}")));
+        assert_eq!(told(desk.model()), Some(&*format!("agt_1 {says}")));
     }
 }
 
@@ -661,9 +665,9 @@ fn what_a_forgotten_agent_has_is_known_until_its_program_is_gone() {
         desk.holder(|holder| holder.reads_all());
         desk.holder(|holder| vec![holder.starts(its)]);
         ends(&mut desk, its);
-        desk.does(|cx| _ = probe::closes(cx, &format!("child.agent-{n}")));
+        desk.does(|cx| _ = lets_go(cx, &format!("child.agent-{n}")));
     }
-    desk.does(|cx| _ = probe::closes(cx, "child.agent-2"));
+    desk.does(|cx| _ = lets_go(cx, "child.agent-2"));
     assert!(!activity::is_there(desk.model(), agent(2)) && has_row(&desk, 2));
     let it = wish(99, goes_on("talk-2"));
     assert_eq!(may(&mut desk, &it), Some(ErrorCode::Busy));
@@ -820,7 +824,7 @@ fn a_reservation_is_not_a_program_that_can_be_told_something() {
     let refused = |desk: &mut Desk| {
         assert_ne!(can(desk.model(), agent(1), &give), Can::Yes);
         assert!(desk.tries(|cx| tell(cx, agent(1), give.clone()).map(drop)).is_err());
-        assert_eq!(desk.model()[Probe].row("told"), None);
+        assert_eq!(told(desk.model()), None);
     };
     refused(&mut desk);
     desk.holder(|holder| holder.reads_all());
@@ -912,8 +916,8 @@ fn agreeing_to_go_on_does_not_end_an_unrelated_unreadable_tab() {
     let mut desk = desk();
     let shell = desk
         .tries(|cx| {
-            let plan = launch::LaunchPlan { role: deckhand_holder_wire::launch::Role::Terminal(SIZE), speaks: None, ..probe::plan(launch::Speaker::Script) };
-            probe::launch(cx, "child.1", plan)
+            let plan = launch::LaunchPlan { role: deckhand_holder_wire::launch::Role::Terminal(SIZE), speaks: None, ..testing::plan(launch::Speaker::Script) };
+            testing::launch(cx, "child.1", plan)
         })
         .unwrap();
     desk.holder(|holder| holder.reads_all());
@@ -1032,7 +1036,7 @@ fn an_ended_program_is_not_callable_while_its_holder_has_yet_to_say_so() {
         }
         assert_ne!(can(desk.model(), agent(1), &Do::Interrupt), Can::Yes);
         assert!(desk.tries(|cx| tell(cx, agent(1), Do::Interrupt).map(drop)).is_err());
-        assert_eq!(desk.model()[Probe].row("told"), None);
+        assert_eq!(told(desk.model()), None);
     }
 }
 
@@ -1071,3 +1075,11 @@ fn giving_up_an_unreadable_record_tells_listeners_it_is_gone() {
     desk.does(|cx| launch::given_up(cx, child));
     assert_eq!(launch::may_run(desk.model(), child), MayRun::No);
 }
+
+/// Whoever adds a limit names the test that shows what happens when it is full.
+const _: fn(crate::limits::Which) -> fn() = |of| {
+    use crate::limits::Which as W;
+    match of {
+        W::HELD_TEXTS_MAX | W::HELD_TEXT_BYTES_MAX => texts::so_many_texts_wait_and_none_is_too_long,
+    }
+};

@@ -547,6 +547,7 @@ dependencies = [
  "deckhand-docs",
  "deckhand-engine",
  "deckhand-files",
+ "deckhand-harness",
  "deckhand-holder-wire",
  "deckhand-launch",
  "deckhand-ledger",
@@ -635,6 +636,25 @@ dependencies = [
  "tempfile",
  "toml_edit",
  "zstd",
+]
+
+[[package]]
+name = "deckhand-harness"
+version = "0.1.0"
+dependencies = [
+ "deckhand-activity",
+ "deckhand-engine",
+ "deckhand-files",
+ "deckhand-holder-wire",
+ "deckhand-launch",
+ "deckhand-policy",
+ "deckhand-protocol",
+ "deckhand-settings",
+ "deckhand-terminal",
+ "deckhand-workspace",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -8,7 +8,6 @@ use deckhand_protocol::{
 use crate::{
     activity,
     engine::{self, Cx, command::AnyCommand},
-    harness,
     launch::{
         Owner,
         testing::{launched, starts},
@@ -45,22 +44,7 @@ impl Domain for Owners {
         if let Some(news) = news.of::<ledger::News>() {
             cx.model[Probe].adds("ledger", &format!("{news:?}"));
         }
-        if let Some(activity::News::Rang { notice, again, .. }) = news.of()
-            && cx.model[Probe].row("listens").is_some()
-        {
-            cx.model[Probe].adds("rang", &format!("{:?}{}", notice.kind, if *again { " again" } else { "" }));
-        }
-        if let Some(harness::News::Composed { held, how }) = news.of() {
-            cx.model[Probe].adds("composed", &format!("{} {how:?}", held.1));
-        }
     }
-}
-/// What was said of texts for an agent's terminal, each by its number.
-#[cfg(test)]
-pub fn composed(model: &Model) -> Vec<(u64, harness::How)> {
-    use harness::How::{Dropped, Taken, Unsure};
-    let how = |how: &str| [Taken, Dropped, Unsure].into_iter().find(|it| format!("{it:?}") == how).expect("one of them");
-    model[Probe].live("composed").unwrap_or_default().lines().map(|line| line.split_once(' ').map(|(n, is)| (n.parse().unwrap(), how(is))).unwrap()).collect()
 }
 /// One view is there or isn't, and `engine::stand_in` shows its own.
 pub fn comes_or_goes(view: ViewName, see: &See<'_>, into: &mut Views) {

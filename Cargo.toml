@@ -21,6 +21,7 @@ deckhand-core = { path = "crates/deckhand-core" }
 deckhand-docs = { path = "crates/deckhand-docs" }
 deckhand-engine = { path = "crates/deckhand-engine" }
 deckhand-files = { path = "crates/deckhand-files" }
+deckhand-harness = { path = "crates/deckhand-harness" }
 deckhand-holder = { path = "crates/deckhand-holder" }
 deckhand-holder-wire = { path = "crates/deckhand-holder-wire" }
 deckhand-launch = { path = "crates/deckhand-launch" }
@@ -132,6 +133,8 @@ opt-level = 1
 [profile.dev.package.deckhand-activity]
 opt-level = 1
 [profile.dev.package.deckhand-memory]
+opt-level = 1
+[profile.dev.package.deckhand-harness]
 opt-level = 1
 
 # Its tests say how long a text written to hurt may take, which says something only for optimised C and Rust.

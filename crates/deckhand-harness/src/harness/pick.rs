@@ -30,7 +30,7 @@ use deckhand_protocol::{
 
 use super::{Wish, adapter, started::started};
 use crate::{
-    activity, library,
+    activity,
     model::Model,
     policy::{self, Origin, StartedBy},
 };
@@ -157,23 +157,22 @@ pub fn pick(profile: &Profile<'_>, asked: &Wants<'_>, starter: Option<&Line>, ha
     Ok(Picked { model, thinking, tools, bounds, at_most, may_start_agents, warnings: warnings.iter().map(|it| Line::cleaned(it)).collect() })
 }
 /// **The wish with what its profile makes of it,** for whoever is about to start it, each time anew: what the profile says by now counts,
-/// and what whoever began it asked for (`Chosen`). Without a profile that is all.
-pub fn on(model: &Model, mut wish: Wish) -> Result<Wish, Refusal> {
+/// and what whoever began it asked for (`Chosen`). Without a profile that is all. `profile`: the one that the wish names (`library` has them).
+pub fn on(model: &Model, mut wish: Wish, profile: Option<Profile<'_>>) -> Result<Wish, Refusal> {
+    assert_eq!(wish.chosen.profile.as_ref(), profile.as_ref().map(|its| its.role), "another profile than the wish names");
     let (rights, starter) = (wish.chosen.rights.clone(), if let StartedBy::Agent { agent, .. } = &wish.by { Some(*agent) } else { None });
     let with = |bounds: Option<Box<Bounds>>| match wish.by.clone() {
         StartedBy::Agent { agent, place, beside, for_job, .. } => StartedBy::Agent { agent, place, beside, for_job, asked: bounds },
         StartedBy::User { role, .. } => StartedBy::User { role, asked: bounds },
         elsewhere => elsewhere,
     };
-    let picked = if let Some(role) = &wish.chosen.profile {
-        let its = library::profile(model, &wish.harness, wish.project, role)?;
+    let picked = if let Some(profile) = profile {
         // (one of another harness has none of its models)
         let is_alike = |agent: &AgentId| started(model, *agent).is_some_and(|its| its.harness == wish.harness);
         let starters = starter.filter(is_alike).and_then(|agent| activity::runs_on(model, agent));
-        let profile = Profile { role, builtin: its.builtin, fields: &its.fields };
         let asked = Wants { by_user: starter.is_none(), model: wish.chosen.model.as_ref(), thinking: wish.chosen.thinking.as_ref(), tools: &wish.tools, rights: rights.as_deref() };
         let would = |bounds: &Bounds| policy::would(model, &wish.agent, &Origin::new(with(Some(Box::new(bounds.clone()))), wish.project, Confinement::None, true));
-        let picked = pick(&profile, &asked, starters.as_ref(), &adapter::of(&wish.harness)?.has(), would)?;
+        let picked = pick(&profile, &asked, starters.as_ref(), &adapter::of(model, &wish.harness)?.has(), would)?;
         Some(Picked { model: picked.model.or(starters), ..picked })
     } else {
         None

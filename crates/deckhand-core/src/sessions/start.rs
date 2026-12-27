@@ -40,8 +40,9 @@ use super::{
 use crate::{
     activity,
     engine::{Cx, GivenUp, LinkId, Outcome, Step, Unasked, UnitNo, on, tokens::Given},
-    harness::{self, Begun, Chosen, Saw, Talk, Wish},
+    harness::{self, Begun, Chosen, Profile, Saw, Talk, Wish},
     launch::{self, How, Launches, MayRun, Owner},
+    library,
     model::{
         self, Model,
         place::{Place, Words},
@@ -132,7 +133,8 @@ impl Start {
         };
         (wish.session, wish.warned) = (session, row.map_or(vec![], |row| row.warned.clone()));
         wish.size = self.starts_with(cx)?.map(|it| it.size);
-        harness::with_its_profile(cx.model, wish)
+        let its = wish.chosen.profile.as_ref().map(|role| library::profile(cx.model, &wish.harness, wish.project, role)).transpose()?;
+        harness::with_its_profile(cx.model, wish, its.as_ref().map(|its| Profile { role: &its.role, builtin: its.builtin, fields: &its.fields }))
     }
     fn starts_with(&self, cx: &Cx<'_>) -> Result<Option<terminal::StartsWith>, Refusal> {
         let (Some(tab), sessions) = (self.tab, &cx.model[Sessions]) else { return Ok(None) };

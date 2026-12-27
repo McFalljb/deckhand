@@ -1,0 +1,41 @@
+[package]
+name = "deckhand-harness"
+description = "A domain of the core: what every coding agent has in common, how it is started and what is typed for it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[features]
+# For the tests of the packages above it, too: see deckhand-engine.
+testing = ["deckhand-activity/testing", "deckhand-engine/testing", "deckhand-launch/testing", "deckhand-policy/testing", "deckhand-terminal/testing", "deckhand-workspace/testing"]
+
+[dependencies]
+deckhand-activity.workspace = true
+deckhand-engine.workspace = true
+deckhand-files.workspace = true
+deckhand-holder-wire.workspace = true
+deckhand-launch.workspace = true
+deckhand-policy.workspace = true
+deckhand-protocol.workspace = true
+deckhand-terminal.workspace = true
+deckhand-workspace.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+deckhand-activity = { workspace = true, features = ["testing"] }
+deckhand-engine = { workspace = true, features = ["testing"] }
+deckhand-launch = { workspace = true, features = ["testing"] }
+deckhand-policy = { workspace = true, features = ["testing"] }
+deckhand-settings.workspace = true
+deckhand-terminal = { workspace = true, features = ["testing"] }
+deckhand-workspace = { workspace = true, features = ["testing"] }
+proptest.workspace = true
+serde_json.workspace = true

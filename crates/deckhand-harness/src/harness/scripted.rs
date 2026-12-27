@@ -1,5 +1,5 @@
-//! Two harnesses that no user has, for tests of what all have in common. Their adapters say what a test needs, and their programs never
-//! run: the made-up session holder has them.
+//! Two harnesses that no user has, for tests of what all have in common, here and in the domains above. Their adapters say what a test
+//! needs, and their programs never run: the made-up session holder has them. A core that is given them has `Script` among its parts.
 
 use std::time::Duration;
 
@@ -13,10 +13,34 @@ use crate::{
         },
         on,
     },
-    model::place::Place,
-    probe::Probe,
+    model::{Domain, Model, place::Place, rows::state},
 };
 use deckhand_protocol::{activity::Reporter, agent::Confinement, error::Refusal, id::ConversationId, text::Wall, version::Release};
+use serde::{
+    Deserialize,
+    de::{IntoDeserializer, value::Error},
+};
+
+state! {
+    /// What a test has these two say, and what they were told.
+    pub struct Script {
+        told: Kept<(), String> = "probe_told",
+        needs: Kept<(AgentId, OfferKind), bool> = "probe_needs",
+    }
+}
+pub enum News {}
+impl Domain for Script {}
+/// The last thing that an agent of theirs was told, like `agt_1 reloads`.
+pub fn told(model: &Model) -> Option<&str> {
+    model[Script].told.get(&()).map(|it| &**it)
+}
+pub fn set_told(cx: &mut Cx<'_>, it: &str) {
+    cx.model[Script].told.insert((), it.into());
+}
+/// It needs this from now on. `restart`: only a new start helps.
+pub fn set_needs(cx: &mut Cx<'_>, agent: AgentId, offer: OfferKind, restart: bool) {
+    cx.model[Script].needs.insert((agent, offer), restart);
+}
 
 pub struct Scripted {
     facts: &'static Facts,
@@ -61,7 +85,7 @@ const FLAGS: &[Flag] = &[
 /// With `--confined=…` it is confined like that, whatever it was to be.
 fn said(flags: &[String]) -> Option<Confinement> {
     let word = flags.iter().find_map(|flag| flag.strip_prefix("--confined="))?;
-    serde_json::from_value(word.into()).ok()
+    Confinement::deserialize(IntoDeserializer::<Error>::into_deserializer(word)).ok()
 }
 
 impl Harness for Scripted {
@@ -113,11 +137,14 @@ impl Harness for Scripted {
             Do::Rename(name) => format!("{agent} is called {name}"),
             Do::Model(model) => format!("{agent} has {model}"),
         };
-        cx.model[Probe].set("told", &what);
+        set_told(cx, &what);
         if let Some(what) = typed {
             return Ok(until_taken(give(cx, agent, Give { what, within: None })?, Duration::from_secs(3600)));
         }
         // (a test says how it went with `Cx::end_of`, or lets the time go by)
         Ok(on::end_of(&agent, Duration::from_secs(1)))
+    }
+    fn needs(&self, model: &Model, agent: AgentId, offer: OfferKind) -> Option<bool> {
+        model[Script].needs.get(&(agent, offer)).copied()
     }
 }

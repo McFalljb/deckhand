@@ -179,6 +179,7 @@ tokio: deckhand-core leads to it
 tokio: deckhand-docs leads to it
 tokio: deckhand-engine leads to it
 tokio: deckhand-fake-app leads to it
+tokio: deckhand-harness leads to it
 tokio: deckhand-launch leads to it
 tokio: deckhand-ledger leads to it
 tokio: deckhand-memory leads to it

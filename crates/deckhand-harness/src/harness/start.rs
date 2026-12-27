@@ -193,7 +193,7 @@ pub struct Begun {
 /// Looks for the program and for the conversation: `cx.wait(on::work(looks), …)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Looks {
-    pub(super) harness: HarnessId,
+    pub(super) harness: &'static dyn Harness,
     /// The folder of the account.
     pub(super) home: Place,
     pub(super) conversation: Option<ConversationId>,
@@ -214,7 +214,7 @@ impl Looks {
         let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
         let own = model[Harnesses].started.get(&wish.agent).and_then(Row::last).map(|its| (its.child, its.conversation.clone()));
         let or_new = matches!(wish.talk, Talk::GoesOn { or_new: true, .. });
-        Ok(Self { harness: wish.harness.clone(), home, conversation, folder: wish.folder.clone(), or_new, path, own })
+        Ok(Self { harness: *adapter, home, conversation, folder: wish.folder.clone(), or_new, path, own })
     }
 }
 impl Work for Looks {
@@ -223,9 +223,8 @@ impl Work for Looks {
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = Duration::from_secs(20);
     fn work(self, outside: &mut dyn Outside) -> Result<Saw, Refusal> {
-        let adapter = adapter::of(&self.harness)?;
-        let program = find_program(outside.files(), &self.path, adapter.facts());
-        let conversation = self.conversation.as_ref().map(|it| adapter.find(outside, &self.home, Which::One(it)));
+        let program = find_program(outside.files(), &self.path, self.harness.facts());
+        let conversation = self.conversation.as_ref().map(|it| self.harness.find(outside, &self.home, Which::One(it)));
         let works_in = WorksIn::look(outside.files(), &self.folder);
         Ok(Saw { looked: self, program, conversation, works_in })
     }
@@ -365,7 +364,7 @@ struct Asked {
 }
 /// `began`: when the conversation did, as the disk says it.
 fn asks(see: &See<'_>, wish: &Wish, began: Option<Wall>) -> Result<Asked, Refusal> {
-    let adapter = adapter::of(&wish.harness)?;
+    let adapter = adapter::of(see.model, &wish.harness)?;
     if let Placement::Sandbox(_) = wish.placement {
         return Err(Refusal::new(ErrorCode::NoSandbox, "Deckhand can't start anything in a sandbox yet."));
     }

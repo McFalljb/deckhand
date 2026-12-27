@@ -14,7 +14,6 @@ pub mod atlas;
 pub mod claude;
 pub mod comments;
 pub mod engine;
-pub mod harness;
 pub mod jobs;
 pub mod library;
 pub mod limits;
@@ -39,6 +38,7 @@ pub use deckhand_docs as docs;
 #[cfg(any(test, feature = "sim"))]
 use deckhand_engine::engine::testing::probe as script;
 pub use deckhand_engine::{HAS_TESTING, model, views};
+pub use deckhand_harness as harness;
 pub use deckhand_launch as launch;
 pub use deckhand_ledger as ledger;
 pub use deckhand_memory as memory;
@@ -46,4 +46,6 @@ pub use deckhand_policy as policy;
 pub use deckhand_settings as settings;
 pub use deckhand_terminal as terminal;
 pub use deckhand_workspace as workspace;
+#[cfg(test)]
+use harness::scripted;
 pub use tables::ALL;

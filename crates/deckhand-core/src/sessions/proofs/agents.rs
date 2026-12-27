@@ -32,7 +32,11 @@ use crate::{
         testing::{finished, for_script},
         tokens::{Gets, Token},
     },
-    harness, launch,
+    harness::{
+        self,
+        scripted::{set_needs, set_told, told},
+    },
+    launch,
     launch::MayRun,
     model::place::Place,
     policy::{self, StartedBy},
@@ -642,7 +646,7 @@ fn the_users_no_leaves_nothing_behind() {
         for (offer, goes) in [(OfferKind::Version, true), (OfferKind::Files, false)] {
             let mut hand = Hand::new();
             let its = hand.talks();
-            hand.desk.does(|cx| cx.model[Probe].set(&format!("needs Version {}", its.agent), "restart"));
+            hand.desk.does(|cx| set_needs(cx, its.agent, OfferKind::Version, true));
             hand.turn(its.agent, true);
             let changed = AgentRestart { which: AgentSet::Changed(ChangedAgents { harness: "scripted".parse().unwrap(), offer: OfferKind::Version }), losing_work: None };
             assert_eq!(hand.asks(changed), Done);
@@ -688,21 +692,21 @@ fn it_reads_its_settings_once_it_is_idle() {
     let [idle, busy, old] = [(); 3].map(|()| hand.talks().agent);
     hand.turn(busy, true);
     hand.desk.does(|cx| {
-        [idle, busy].iter().for_each(|agent| cx.model[Probe].set(&format!("needs Files {agent}"), "reload"));
-        cx.model[Probe].set(&format!("needs Files {old}"), "restart");
+        [idle, busy].iter().for_each(|agent| set_needs(cx, *agent, OfferKind::Files, false));
+        set_needs(cx, old, OfferKind::Files, true);
     });
     let reload = |offer| AgentReload { which: AgentSet::Changed(ChangedAgents { harness: "scripted".parse().unwrap(), offer }) };
     hand.desk.asks(&mut hand.window, reload(OfferKind::Files));
     let reply = hand.desk.reply::<AgentReload>(&mut hand.window);
     assert_eq!((reply.now, reply.once_idle, reply.cant), (vec![idle], vec![busy], vec![old]));
-    let told = |hand: &Hand| hand.desk.model()[Probe].row("told").unwrap().to_string();
+    let told = |hand: &Hand| told(hand.desk.model()).unwrap().to_string();
     assert_eq!(told(&hand), format!("{idle} reloads"));
     hand.turn(busy, false);
     hand.desk.later(Duration::ZERO);
     assert_eq!(told(&hand), format!("{busy} reloads"));
     // It is on its way, so its row is there and it isn't told twice. One that had begun a turn by then says so, and waits for the next time.
     assert!(hand.waits(busy).is_some());
-    hand.desk.does(|cx| cx.model[Probe].set("told", "nothing"));
+    hand.desk.does(|cx| set_told(cx, "nothing"));
     hand.desk.later(Duration::from_millis(500));
     assert_eq!(told(&hand), "nothing");
     hand.answers(busy, Err(ErrorCode::NotNow));
@@ -712,7 +716,7 @@ fn it_reads_its_settings_once_it_is_idle() {
     hand.answers(busy, Err(ErrorCode::Busy));
     assert!(hand.waits(busy).is_none());
     assert_eq!(hand.asks(reload(OfferKind::Tools)), Refused(ErrorCode::NotFound));
-    hand.desk.does(|cx| [idle, busy].iter().for_each(|agent| cx.model[Probe].set(&format!("needs Files {agent}"), "restart")));
+    hand.desk.does(|cx| [idle, busy].iter().for_each(|agent| set_needs(cx, *agent, OfferKind::Files, true)));
     assert_eq!(hand.asks(reload(OfferKind::Files)), Refused(ErrorCode::WrongKind));
 }
 
@@ -787,7 +791,7 @@ fn a_prompt_that_had_to_wait_is_given_once() {
     let its = hand.talks();
     hand.desk.does(|cx| _ = cx.model[Sessions].first.insert(its.agent, text("Build it")));
     hand.desk.later(Duration::ZERO);
-    let told = hand.desk.model()[Probe].row("told").unwrap().to_string();
+    let told = told(hand.desk.model()).unwrap().to_string();
     assert_eq!(told, format!("{} is given Build it", its.agent));
     assert!(hand.desk.model()[Sessions].first.is_empty() && does_nothing(&hand, its.agent), "its program takes no paste yet");
     // It is typed as any other text, and the agent counts as at work once its program has Enter.
@@ -1427,7 +1431,7 @@ fn a_queued_reload_does_not_keep_rights_that_were_taken_away() {
     assert_eq!(hand.asks(PolicySet { change, place: which::Place::Default(which::Yes) }), Done);
     hand.turn(its.agent, false);
     hand.desk.later(Duration::ZERO);
-    assert!(hand.desk.model()[Probe].row("told").is_none());
+    assert!(told(hand.desk.model()).is_none());
     assert!(hand.waits(its.agent).is_none());
 }
 
@@ -1516,13 +1520,13 @@ fn a_reload_already_sent_is_not_sent_again_after_a_crash() {
     let mut hand = Hand::new();
     let its = hand.talks();
     assert_eq!(hand.asks(AgentReload { which: all_of_them() }), Done);
-    assert_eq!(hand.desk.model()[Probe].row("told").unwrap(), format!("{} reloads", its.agent));
-    hand.desk.does(|cx| cx.model[Probe].set("told", "already delivered"));
+    assert_eq!(told(hand.desk.model()).unwrap(), format!("{} reloads", its.agent));
+    hand.desk.does(|cx| set_told(cx, "already delivered"));
     hand.again(Ends::Killed);
     hand.turn(its.agent, true);
     hand.turn(its.agent, false);
     hand.desk.later(Duration::ZERO);
-    assert_eq!(hand.desk.model()[Probe].row("told"), Some("already delivered"));
+    assert_eq!(told(hand.desk.model()), Some("already delivered"));
     assert!(hand.waits(its.agent).is_none());
 }
 

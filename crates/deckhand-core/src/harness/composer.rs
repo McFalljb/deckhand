@@ -162,7 +162,7 @@ pub(super) enum Draft {
 /// How one is typed for this agent, if one is.
 pub(super) fn types_for(model: &Model, agent: AgentId) -> Option<&'static Types> {
     let its = started(model, agent).filter(|its| its.terminal)?;
-    adapter::of(&its.harness).ok()?.facts().types
+    adapter::of(model, &its.harness).ok()?.facts().types
 }
 fn is_unread(model: &Model, agent: AgentId) -> bool {
     let its = &model[Harnesses];
@@ -267,7 +267,7 @@ pub fn give(cx: &mut Cx<'_>, agent: AgentId, it: Give) -> Result<HeldId, Refusal
         can(cx.model, agent, &Do::Prompt(text.clone())).or_refused()?;
     }
     let its = started(cx.model, agent).filter(|its| launch::runs_now(cx.model, its.child)).ok_or_else(|| not_now(HeldWhy::NotRunning))?;
-    let name = adapter::of(&its.harness)?.facts().name;
+    let name = adapter::of(cx.model, &its.harness)?.facts().name;
     let types = types_for(cx.model, agent).ok_or_else(|| Refusal::new(ErrorCode::Unsupported, format!("Deckhand types nothing for {name}.")))?;
     fits(types, name, &what)?;
     if it.within == Some(Duration::ZERO) {
@@ -391,7 +391,7 @@ fn begins(cx: &mut Cx<'_>, id: HeldId, draft: bool) -> Result<(), Refusal> {
     let (agent, now) = (id.0, cx.now().wall);
     ready(cx.model, agent, draft).map_err(not_now)?;
     let its = started(cx.model, agent).expect("it is ready");
-    let (child, facts) = (its.child, adapter::of(&its.harness)?.facts());
+    let (child, facts) = (its.child, adapter::of(cx.model, &its.harness)?.facts());
     let types = facts.types.expect("it is ready");
     let held = cx.model[Harnesses].held.get(&id).expect("it waits");
     // (a rule can be newer than a text)

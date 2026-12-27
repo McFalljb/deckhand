@@ -7,7 +7,7 @@
 //! | whoever starts one again | the same with `restarts`, and once that program is gone `looks` and `start` |
 //! | whoever wants something of one that runs | `can`, `tell` |
 //! | whoever has to know what one runs with | `started` |
-//! | an adapter, in a domain above | implements `Harness`, and has a line in `tables::ADAPTERS` |
+//! | an adapter, in a domain above | implements `Harness`, and is in the `AllAbove` that the core is given |
 //! | whoever has a text for one in a terminal | `give`, then `until_taken` or `News::Composed`. `may_give` says whether it could go at once, and `words_for` why not. Nobody else types there for somebody |
 //! | whoever shows them, or acts for the user | `in_tab`, `send_first`, `drop_all`; `take_back` for whoever gave one |
 
@@ -18,7 +18,7 @@ mod pick;
 #[cfg(test)]
 pub(crate) mod proofs;
 #[cfg(test)]
-pub(crate) mod scripted;
+pub mod scripted;
 mod start;
 mod started;
 
@@ -30,10 +30,10 @@ use deckhand_protocol::{
     },
     id::AgentId,
     text::HarnessId,
-    view::{SettingsView, StartView, StatusView, ToolsView},
+    view::{SettingsView, StartView, StatusView, ToolsView, ViewName, Views},
 };
 
-pub use adapter::{Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Types, Way, Which};
+pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Types, Way, Which};
 pub use composer::{Give, HeldId, How, What, drop_all, give, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, pick};
 pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, looks, restarts, start, warns};
@@ -41,7 +41,10 @@ pub use started::{Started, begins, can, has_run, started, tell};
 
 use crate::{
     activity,
-    engine::{Cx, Handle, Now, Outcome, command::stubs},
+    engine::{
+        Cx, Handle, Now, Outcome,
+        command::{commands, stubs},
+    },
     launch,
     model::{self, Domain, Model, rows::state},
     views::See,
@@ -71,6 +74,20 @@ pub enum News {
     PutOff { harness: HarnessId, offer: OfferKind },
 }
 impl Domain for Harnesses {
+    commands! {
+        AgentInstall AgentConfigure AgentConfigureReset AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove
+        AgentRuleReject AgentRuleRemove AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault AgentReloadLater
+        AgentDismissBanner SetupOpen SetupRefreshShellEnv FolderSet
+    }
+    fn view(view: ViewName, see: &See<'_>, into: &mut Views) {
+        match view {
+            ViewName::Start => into.start = in_start(see),
+            ViewName::Tools => into.tools = tools(see),
+            ViewName::Settings => into.settings.iter_mut().for_each(|view| in_settings(see, view)),
+            ViewName::Status => into.status.iter_mut().for_each(|view| in_status(see, view)),
+            _ => {}
+        }
+    }
     /// (Of a program from before the machine was started anew it is certain only now.)
     fn start(cx: &mut Cx<'_>) {
         let begins = cx.model[Harnesses].started.iter().filter_map(|(_, row)| Some(row.begins.as_ref()?.child));
@@ -108,16 +125,10 @@ impl Domain for Harnesses {
     }
 }
 
-/// Whether an agent needs what is offered of its harness, and whether only a new start helps it (`AgentNeed.restart`). **A stand-in:**
-/// whoever sees that files or versions change says it.
+/// Whether an agent needs what is offered of its harness, and whether only a new start helps it (`AgentNeed.restart`):
+/// its adapter says it.
 pub fn needs(model: &Model, agent: AgentId, offer: OfferKind) -> Option<bool> {
-    #[cfg(test)]
-    return model[crate::probe::Probe].row(&format!("needs {offer:?} {agent}")).map(|how| how == "restart");
-    #[cfg(not(test))]
-    {
-        let _ = (model, agent, offer);
-        None
-    }
+    adapter::of(model, &started(model, agent)?.harness).ok()?.needs(model, agent, offer)
 }
 /// (The offer itself is still to come, with `needs`.)
 impl Handle<Harnesses> for AgentReloadLater {

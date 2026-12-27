@@ -81,8 +81,10 @@ domains! {
     toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harnesses Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
     #[cfg(any(test, feature = "sim"))]
     script: Probe [];
+    #[cfg(test)]
+    scripted: Script [];
     #[cfg(any(test, feature = "sim"))]
-    probe: Owners [Terminals Launches Ledger Activity Memory Harnesses];
+    probe: Owners [Terminals Launches Ledger Activity Memory];
 }
 
 macro_rules! views {
@@ -221,7 +223,7 @@ pub(crate) const OF_ALL: Domains = Domains {
         browsers: web::FOR_ENGINE,
         machines: machines::FOR_ENGINE,
         bell: toolset::FOR_ENGINE,
-        others: &[&ABOVE_FOLDERS, &ABOVE_AGENTS],
+        others: &[&ABOVE_FOLDERS, &ABOVE_AGENTS, &ABOVE_HARNESS],
     },
 };
 
@@ -231,6 +233,7 @@ fn each_who_looks_up_is_given_its_table() {
     let model = crate::model::Model::new(&ALL);
     let _: &workspace::AllAbove = model.given();
     let _: &activity::AllAbove = model.given();
+    let _: &harness::AllAbove = model.given();
 }
 
 /// Whoever stands above `workspace` and knows something of its folders: what is kept for a project, and which conversations there are.
@@ -250,11 +253,11 @@ pub(crate) const RULES_FOR_FILES: &[&dyn docs::Rules] = &[
 /// Whoever has something in a tab that would go with it, and stands above `sessions`. Each is asked before one closes.
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];
 
-/// Whom Deckhand can start: each adapter of a coding agent's program. They stand above `harness`, which asks here for the one that a
-/// wish names.
-pub(crate) const ADAPTERS: &[&dyn harness::Harness] = &[
+/// Whom Deckhand can start: each adapter of a coding agent's program. They stand above `harness`.
+const ADAPTERS: &[&dyn harness::Harness] = &[
     #[cfg(test)]
     &harness::scripted::NAMES,
     #[cfg(test)]
     &harness::scripted::SILENT,
 ];
+const ABOVE_HARNESS: harness::AllAbove = harness::AllAbove::new(ADAPTERS);

@@ -19,7 +19,6 @@ use crate::{
     engine::testing,
     harness::composer::{self, Draft, Give, HeldId, How, What},
     limits::{HELD_TEXT_BYTES_MAX, HELD_TEXTS_MAX},
-    probe::Probe,
     terminal::testing::user_types,
     views::See,
 };
@@ -204,7 +203,7 @@ impl Seat {
     }
     /// All that was said of the texts since this core began.
     fn told(&self) -> Vec<(u64, How)> {
-        crate::probe::composed(self.desk.model())
+        desk::composed(self.desk.model())
     }
     /// The core ends, and the next one finds the holder with so much more of what it was told.
     fn next_core(&mut self, all_arrives: bool) {
@@ -504,7 +503,7 @@ fn whoever_waits_for_a_text_hears_what_became_of_it() {
         it.desk
             .tries(|cx| {
                 let held = composer::give(cx, agent(1), Give { what, within: None })?;
-                cx.begin(composer::until_taken(held, Duration::from_secs(3600)), probe::Notes(format!("end of {text}")))?;
+                cx.begin(composer::until_taken(held, Duration::from_secs(3600)), testing::probe::Notes(format!("end of {text}")))?;
                 Ok(held)
             })
             .unwrap()
@@ -530,7 +529,6 @@ fn whoever_waits_for_a_text_hears_what_became_of_it() {
 #[test]
 fn a_text_goes_with_its_conversation_and_with_its_program_and_the_user_hears_it() {
     let mut it = Seat::silent("scripted");
-    it.desk.does(|cx| cx.model[Probe].set("listens", "1"));
     it.gives("one").unwrap();
     it.begins_talk();
     assert_eq!(it.waits(), ["one"]);

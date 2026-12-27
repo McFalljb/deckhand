@@ -23,7 +23,6 @@ use crate::{
         },
         on,
     },
-    harness,
     launch::{
         Owner,
         testing::{launched, starts},
@@ -63,22 +62,7 @@ impl Domain for Owners {
         if let Some(news) = news.of::<memory::News>() {
             cx.model[Probe].adds("memory", &format!("{news:?}"));
         }
-        if let Some(activity::News::Rang { notice, again, .. }) = news.of()
-            && cx.model[Probe].row("listens").is_some()
-        {
-            cx.model[Probe].adds("rang", &format!("{:?}{}", notice.kind, if *again { " again" } else { "" }));
-        }
-        if let Some(harness::News::Composed { held, how }) = news.of() {
-            cx.model[Probe].adds("composed", &format!("{} {how:?}", held.1));
-        }
     }
-}
-/// What was said of texts for an agent's terminal, each by its number.
-#[cfg(test)]
-pub fn composed(model: &Model) -> Vec<(u64, harness::How)> {
-    use harness::How::{Dropped, Taken, Unsure};
-    let how = |how: &str| [Taken, Dropped, Unsure].into_iter().find(|it| format!("{it:?}") == how).expect("one of them");
-    model[Probe].live("composed").unwrap_or_default().lines().map(|line| line.split_once(' ').map(|(n, is)| (n.parse().unwrap(), how(is))).unwrap()).collect()
 }
 /// The same for a change of files that a script can't say.
 pub fn begin_to_change(cx: &mut Cx<'_>, change: ledger::Change, then: &str) -> Result<(), Refusal> {

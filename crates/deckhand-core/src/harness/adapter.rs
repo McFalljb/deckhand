@@ -1,8 +1,8 @@
 //! What Deckhand has to know of a coding agent's program to start it and to speak with it. Each has an adapter, in a domain above this
-//! one, and a line in `ADAPTERS` (`tables.rs`).
+//! one, and whoever puts the core together names it in `AllAbove`.
 //!
 //! **What is so for every start of a harness is data (`Facts`). What it can't do is a value there, with its reason in words,** and
-//! whoever wants it is refused with that before anything has begun. Four things are done by functions, and each has one caller:
+//! whoever wants it is refused with that before anything has begun. Five things are done by functions, and each has one caller:
 //!
 //! | | | Asked by |
 //! |---|---|---|
@@ -10,12 +10,14 @@
 //! | `plan` | the arguments of one start. It is pure: the same is always the same | `start`, `restarts` |
 //! | `find` | which conversations are on the disk. It only looks, on a worker | `looks`; the history (`sessions`) |
 //! | `act` | gives a prompt, interrupts, reloads. It acts, once | `tell` |
+//! | `needs` | whether one of its agents needs what is offered | `needs` in `mod.rs` |
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, fmt, time::Duration};
 
 use deckhand_protocol::{
     activity::Reporter,
     agent::Confinement,
+    command::agents::OfferKind,
     error::{ErrorCode, Refusal},
     id::{AgentId, ConversationId},
     text::{HarnessId, Line, Text, Wall},
@@ -26,8 +28,7 @@ use super::{Program, Wish};
 use crate::{
     activity::Account,
     engine::{Cx, On, io::Outside},
-    model::place::Place,
-    tables::ADAPTERS,
+    model::{Model, place::Place},
 };
 
 pub trait Harness: Sync {
@@ -39,6 +40,32 @@ pub trait Harness: Sync {
     /// Only `tell` calls it, and has asked before whether that can be. What came of it comes. For one that is at work by then, and can
     /// only do it later, that is `not_now`: every other refusal lasts.
     fn act(&self, cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal>;
+    /// Whether an agent of its harness needs this, and whether only a new start helps it. **A stand-in:** whoever sees that files or
+    /// versions change says it.
+    #[allow(unused_variables, reason = "the names say what each is given")]
+    fn needs(&self, model: &Model, agent: AgentId, offer: OfferKind) -> Option<bool> {
+        None
+    }
+}
+/// (There is one of each harness.)
+impl PartialEq for dyn Harness {
+    fn eq(&self, other: &Self) -> bool {
+        self.facts().harness == other.facts().harness
+    }
+}
+impl fmt::Debug for dyn Harness {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.facts().harness)
+    }
+}
+
+/// Whom Deckhand can start: each adapter of a coding agent's program. They stand above this domain, which asks here for the one that a
+/// wish names. One of `engine::above::Above::others`. Whoever puts a core together makes it, and only this domain sees who is in it.
+pub struct AllAbove(&'static [&'static dyn Harness]);
+impl AllAbove {
+    pub const fn new(adapters: &'static [&'static dyn Harness]) -> Self {
+        Self(adapters)
+    }
 }
 
 /// What is so of a harness, whoever starts it and however.
@@ -198,8 +225,8 @@ pub struct Conversation {
 }
 
 /// The adapter of a harness.
-pub fn of(harness: &HarnessId) -> Result<&'static dyn Harness, Refusal> {
-    let its = ADAPTERS.iter().find(|it| it.facts().harness == harness.as_str());
+pub fn of(model: &Model, harness: &HarnessId) -> Result<&'static dyn Harness, Refusal> {
+    let its = model.given::<AllAbove>().0.iter().find(|it| it.facts().harness == harness.as_str());
     its.copied().ok_or_else(|| Refusal::new(ErrorCode::Unsupported, format!("This Deckhand can't start {harness}.")))
 }
 impl Facts {

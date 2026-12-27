@@ -458,7 +458,7 @@ impl Seen {
                 self.before.push(self.seat.got());
                 ends(&mut self.seat.desk, child);
                 self.hears();
-                self.seat.desk.does(|cx| _ = probe::closes(cx, "child.1"));
+                self.seat.desk.does(|cx| _ = lets_go(cx, "child.1"));
                 let is_full = self.seat.desk.there.0.borrow_mut().trouble.take();
                 self.seat.child = runs(&mut self.seat.desk, &wish(1, Talk::New));
                 // (what the one before had sent off stays so)

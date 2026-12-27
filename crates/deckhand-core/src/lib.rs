@@ -46,4 +46,6 @@ pub use deckhand_policy as policy;
 pub use deckhand_settings as settings;
 pub use deckhand_terminal as terminal;
 pub use deckhand_workspace as workspace;
+#[cfg(test)]
+use harness::scripted;
 pub use tables::ALL;

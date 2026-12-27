@@ -14,12 +14,9 @@ use std::{
 use deckhand_holder_wire::record::Step;
 
 use super::*;
-use crate::{
-    engine::testing::{
-        self,
-        orders::{World, by_place, search},
-    },
-    probe::Probe,
+use crate::engine::testing::{
+    self,
+    orders::{World, by_place, search},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,7 +235,7 @@ impl World for Seen {
             Closes(n) => {
                 let its = self.tabs[n - 1].take().expect("just seen");
                 self.desk.does(|cx| {
-                    ["child", "next"].iter().for_each(|row| _ = probe::closes(cx, &format!("{row}.{n}")));
+                    ["child", "next"].iter().for_each(|row| _ = lets_go(cx, &format!("{row}.{n}")));
                     cx.model[Probe].unset(&format!("agent.{n}"));
                     activity::forgotten(cx, agent(its));
                 });
